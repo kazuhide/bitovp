@@ -27,6 +27,7 @@ export type {
 	UpdateCredentialInput,
 } from "./credentials";
 export { createCredentialStore } from "./credentials";
+export { findOrganizationDeliveryPreset } from "./delivery-presets";
 export { recordUnrestrictedEgress } from "./egress-audit";
 export type { ExperimentContext } from "./encoding-experiments";
 export {

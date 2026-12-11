@@ -127,8 +127,11 @@ function model(name: string) {
 			deleted.push(name);
 			return { count: 1 };
 		}),
-		count: vi.fn(async () =>
-			RESET_PROTECTED_EDITING_MODELS.some((model) => model === name) ? 0 : 1,
+		count: vi.fn(async (args?: { where?: unknown }) =>
+			RESET_PROTECTED_EDITING_MODELS.some((model) => model === name) ||
+			(args?.where && (name === "fileQcJob" || name === "remediationJob"))
+				? 0
+				: 1,
 		),
 		findMany: vi.fn(async () => []),
 		// review-2 C1: watch rules are DISARMED, not deleted, so the harness
@@ -175,6 +178,10 @@ const PRESERVES = [
 	"dnsMappingWriteFence",
 	...RESET_PROTECTED_EDITING_MODELS,
 	...EXPERIMENT_MODELS,
+	"remediationJob",
+	"fileQcFinding",
+	"fileQcTimeSeries",
+	"fileQcJob",
 	"createRequest",
 	// Internal ownership ledgers must survive reset until external cleanup completes.
 	"resetCleanupTask",
@@ -199,6 +206,7 @@ const KEEPS = [
 	"storageLocationPreset",
 	"alertRule",
 	"preset",
+	"qcProfile",
 	"watchRule",
 	"notificationChannel",
 	"notificationRule",
@@ -606,6 +614,37 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 			providerResources: { pointers: [], total: 0, truncated: false },
 		});
 	});
+	it("returns a bounded conflict when a selected File QC report still has active work", async () => {
+		(
+			prisma.remediationJob as { count: ReturnType<typeof vi.fn> }
+		).count.mockResolvedValueOnce(1);
+		const response = await POST(
+			postRequest({ confirm: "RESET", categories: ["fileQcReports"] }),
+		);
+		await expectBoundedResetConflict(response, "RESET_LOCAL_WORK_ACTIVE");
+		expect(deleted).toEqual([]);
+	});
+	it("blocks the selected File QC preview while its work is active", async () => {
+		(prisma.fileQcJob as { count: ReturnType<typeof vi.fn> }).count
+			.mockImplementationOnce(async (args?: { where?: unknown }) =>
+				args?.where ? 1 : 0,
+			)
+			.mockImplementationOnce(async (args?: { where?: unknown }) =>
+				args?.where ? 1 : 0,
+			);
+		const response = await GET(
+			new Request("http://test/api/admin/reset?categories=fileQcReports", {
+				headers: { [ACTOR_HEADER]: "session" },
+			}),
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			blocked: true,
+			selectionBlocked: true,
+			fileQcWorkActive: true,
+		});
+		expect(deleted).toEqual([]);
+	});
 	it("selecting every organization category keeps global data and encoding experiment records", async () => {
 		const response = await POST(
 			postRequest({ confirm: "RESET", categories: RESET_CATEGORIES }),
@@ -850,7 +889,7 @@ describe("GET /api/admin/reset (the preview)", () => {
 		const res = await GET(req);
 		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.deleteCounts).toHaveLength(25);
+		expect(body.deleteCounts).toHaveLength(26);
 		expect(body).toMatchObject({
 			blocked: false,
 			selectionBlocked: false,

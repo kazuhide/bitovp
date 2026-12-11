@@ -43,6 +43,14 @@ export const RESET_PROTECTED_EDITING_MODELS = [
 	"vodClipOperation",
 ] as const;
 
+/** QC reports are cleared together in dependency order. */
+export const RESET_FILE_QC_REPORT_MODELS = [
+	"remediationJob",
+	"fileQcFinding",
+	"fileQcTimeSeries",
+	"fileQcJob",
+] as const;
+
 export const RESET_CATALOG = [
 	{
 		category: "contentLibrary",
@@ -81,6 +89,7 @@ export const RESET_CATALOG = [
 	},
 	{ category: "pseudoLiveFeeds", models: ["feederSession"] },
 	{ category: "vmafMeasurements", models: ["vmafResult", "vmafJob"] },
+	{ category: "fileQcReports", models: RESET_FILE_QC_REPORT_MODELS },
 	{ category: "webhookRegistrations", models: ["webhookRegistration"] },
 	{
 		category: "verificationHistory",
@@ -107,7 +116,7 @@ export const RESET_CATALOG = [
 	{ category: "notificationRules", models: ["notificationRule"] },
 	{ category: "notificationChannels", models: ["notificationChannel"] },
 	{ category: "storagePresets", models: ["storageLocationPreset"] },
-	{ category: "presets", models: ["preset"] },
+	{ category: "presets", models: ["preset", "qcProfile"] },
 	{
 		category: "usageStatistics",
 		models: ["usageDailyStatistic", "usageSweepCursor"],
@@ -141,6 +150,7 @@ export const RESET_DEPENDENCIES: Partial<
 	notificationChannels: ["notificationRules"],
 	presets: ["watchFolders"],
 	credentials: [
+		"fileQcReports",
 		"storageChecks",
 		"storagePresets",
 		"notificationChannels",

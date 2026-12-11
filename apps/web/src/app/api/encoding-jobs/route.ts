@@ -11,7 +11,10 @@ import {
 	vodClipEnabled,
 } from "@bitovp/core";
 import type { EncodingJobStatus, Prisma } from "@bitovp/db";
-import { listVmafCloudProfiles } from "@bitovp/db";
+import {
+	findOrganizationDeliveryPreset,
+	listVmafCloudProfiles,
+} from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -225,7 +228,11 @@ async function verificationKeyLookup(
 ) {
 	const existing = await prisma.encodingJob.findUnique({
 		where: { verificationKey },
-		select: { ...LIST_SELECT, verificationRequestSha256: true },
+		select: {
+			...LIST_SELECT,
+			deliveryWarnings: true,
+			verificationRequestSha256: true,
+		},
 	});
 	return verificationReplay(existing, requestSha256);
 }
@@ -235,13 +242,14 @@ function verificationKeyResponse(
 	verificationKey: string,
 ) {
 	if (verdict.kind === "replay") {
+		const { deliveryWarnings, ...row } = verdict.row;
 		// The resource the caller already paid for, not a twin. 200, not 201:
 		// nothing was created by THIS request.
 		return NextResponse.json(
 			{
-				...verdict.row,
-				error: publicStorageDiagnostic(verdict.row.error),
-				issues: [],
+				...row,
+				error: publicStorageDiagnostic(row.error),
+				issues: Array.isArray(deliveryWarnings) ? deliveryWarnings : [],
 				replayed: true,
 			},
 			{ status: 200 },
@@ -271,16 +279,17 @@ async function ordinaryCreateReplay(
 	);
 	if (receipt.kind === "none") return undefined;
 	if (receipt.kind === "conflict") return createRequestConflictResponse();
-	const row = await prisma.encodingJob.findUnique({
+	const saved = await prisma.encodingJob.findUnique({
 		where: { id: receipt.resourceId },
-		select: LIST_SELECT,
+		select: { ...LIST_SELECT, deliveryWarnings: true },
 	});
-	if (!row) return createRequestGoneResponse();
+	if (!saved) return createRequestGoneResponse();
+	const { deliveryWarnings, ...row } = saved;
 	return NextResponse.json(
 		{
 			...row,
 			error: publicStorageDiagnostic(row.error),
-			issues: [],
+			issues: Array.isArray(deliveryWarnings) ? deliveryWarnings : [],
 			replayed: true,
 		},
 		{ status: 200 },
@@ -416,6 +425,12 @@ export async function POST(req: Request) {
 		}
 		const outcome = await submitEncodingJob(body.data.plan, {
 			validateInputPreparation: validateVodInputPreparation,
+			loadDeliveryPreset: (presetId) =>
+				findOrganizationDeliveryPreset(
+					ctx.prisma,
+					ctx.tenant?.organizationId,
+					presetId,
+				),
 			internalHevcV2AccountId: process.env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
 			//  (review-265 131-A2): the gate rides the SHARED
 			// submit path now, so every door obeys it — this route, re-run,
@@ -532,6 +547,9 @@ export async function POST(req: Request) {
 			}
 			if (outcome.code === "QC_CLOUD_UNAVAILABLE") {
 				return jsonError(503, outcome.message);
+			}
+			if (outcome.code === "FILE_QC_UNAVAILABLE") {
+				return jsonError(422, outcome.message, { code: outcome.code });
 			}
 			if (outcome.code === "QC_DISABLED") {
 				// 422, not 400: the plan is well-formed and would be accepted

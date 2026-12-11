@@ -204,13 +204,72 @@ postgres("tenant PostgreSQL reset", () => {
 					ownerDigest: "a".repeat(64),
 				},
 			});
+			const credential = await client.credential.create({
+				data: { label, provider: "AWS_S3", encryptedSecret: "fixture" },
+			});
+			const digest = "a".repeat(64);
+			const location = {
+				credentialId: credential.id,
+				namespaceId: "fixture",
+				bucket: "media",
+			};
+			const source = await client.fileQcJob.create({
+				data: {
+					...location,
+					direction: "INTAKE",
+					status: "FINISHED",
+					requestHash: digest,
+					targetSha256: digest,
+					encodingJobId: job.id,
+					objectKey: "source.mov",
+					profileSnapshot: {},
+				},
+			});
+			const output = await client.fileQcJob.create({
+				data: {
+					...location,
+					direction: "OUTPUT",
+					status: "CANCELED",
+					requestHash: digest,
+					referenceQcJobId: source.id,
+					objectKey: "output.mov",
+					profileSnapshot: {},
+				},
+			});
+			await client.remediationJob.create({
+				data: {
+					sourceQcJobId: source.id,
+					outputQcJobId: output.id,
+					status: "CANCELED",
+					recipes: [{ kind: "LOUDNESS_2PASS_NORMALIZE" }],
+					srcCredentialId: credential.id,
+					srcNamespaceId: location.namespaceId,
+					srcBucket: location.bucket,
+					srcKey: source.objectKey,
+					srcSha256: digest,
+					dstCredentialId: credential.id,
+					dstNamespaceId: location.namespaceId,
+					dstBucket: location.bucket,
+					dstKey: output.objectKey,
+				},
+			});
 			return { account, job };
 		};
 		const aRows = await makeRows(prisma, "A");
 		const bRows = await makeRows(b, "B");
 		const result = await deleteSelectedData(prisma, RESET_CATEGORIES, cipher);
 		expect(result.requiresSetup).toBe(false);
-		expect(result.deletedCounts).toHaveLength(25);
+		expect(result.deletedCounts).toHaveLength(26);
+		expect(result.deletedCounts).toContainEqual({
+			category: "fileQcReports",
+			count: 3,
+		});
+		expect(await prisma.fileQcJob.count()).toBe(0);
+		expect(await prisma.remediationJob.count()).toBe(0);
+		expect(await prisma.credential.count()).toBe(0);
+		expect(await b.fileQcJob.count()).toBe(2);
+		expect(await b.remediationJob.count()).toBe(1);
+		expect(await b.credential.count()).toBe(1);
 		expect(await prisma.encodingJob.count()).toBe(0);
 		expect(await prisma.bitmovinAccount.count()).toBe(0);
 		expect(await prisma.appSetting.count()).toBe(0);

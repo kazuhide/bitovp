@@ -1500,3 +1500,136 @@ describe("standalone VOD Analysis submission", () => {
 		expect(queueAdd).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("stored delivery specifications at encoding admission", () => {
+	const constraints = [
+		{
+			requirement: "Accepted plan title",
+			path: "name",
+			expect: { eq: plan.name },
+		},
+	];
+	const request = () =>
+		postRequest({
+			plan: {
+				...planWithAccount(),
+				delivery: { specId: PRESET_ID, onDeviation: "REFUSE" },
+			},
+		});
+
+	it("applies a matching delivery preset selected in the authenticated organization", async () => {
+		presetFindFirst.mockResolvedValueOnce({
+			id: PRESET_ID,
+			name: "Delivery template",
+			spec: { constraints },
+		});
+		const response = await POST(request());
+		expect(response.status).toBe(201);
+		expect(presetFindFirst).toHaveBeenCalledExactlyOnceWith({
+			where: { id: PRESET_ID, organizationId: "org", kind: "FULL_PLAN" },
+			select: { id: true, name: true, spec: true },
+		});
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
+	it("refuses an unavailable delivery preset before any job or queue write", async () => {
+		presetFindFirst.mockResolvedValueOnce(null);
+		const response = await POST(request());
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			details: {
+				issues: [
+					expect.objectContaining({ code: "PLAN_DELIVERY_SPEC_UNKNOWN" }),
+				],
+			},
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
+	it("refuses v2 artifact checks until the File QC worker is connected", async () => {
+		presetFindFirst.mockResolvedValueOnce({
+			id: PRESET_ID,
+			name: "Delivery template",
+			spec: {
+				formatVersion: 2,
+				constraints,
+				artifactConstraints: [
+					{
+						id: "video-codec",
+						requirement: "Measured output codec",
+						path: "video.0.codec",
+						expect: { eq: "AVC" },
+					},
+				],
+			},
+		});
+		const response = await POST(request());
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { code: "FILE_QC_UNAVAILABLE" },
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+});
+
+it("records a WARN delivery deviation on the job and returns it on an idempotent replay", async () => {
+	presetFindFirst.mockResolvedValueOnce({
+		id: PRESET_ID,
+		name: "Reviewed delivery spec",
+		spec: {
+			constraints: [
+				{
+					requirement: "fixture-private-requirement",
+					path: "name",
+					expect: { eq: "fixture-private-expected" },
+				},
+			],
+		},
+	});
+	const request = () =>
+		new Request("http://test/api/encoding-jobs", {
+			method: "POST",
+			headers: { "Idempotency-Key": "file-qc-delivery-warning" },
+			body: JSON.stringify({
+				plan: {
+					...planWithAccount(),
+					name: 'fixture-private-value with a " quote',
+					delivery: { specId: PRESET_ID, onDeviation: "WARN" },
+				},
+			}),
+		});
+	const result = await POST(request());
+	expect(result.status).toBe(201);
+	const { issues } = await result.json();
+	expect(issues).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_DELIVERY_DEVIATION",
+			level: "warning",
+		}),
+	);
+	const recorded = create.mock.calls[0]?.[0].data.deliveryWarnings;
+	expect(issues).toEqual(expect.arrayContaining(recorded));
+	expect(JSON.stringify(recorded)).not.toContain("fixture-private-");
+	expect(JSON.stringify(issues)).not.toContain("fixture-private-");
+	expect(recorded).toEqual([
+		expect.objectContaining({
+			path: "name",
+			message: "Delivery requirement at name was not satisfied",
+		}),
+	]);
+	findUnique.mockResolvedValueOnce({
+		id: "00000000-0000-4000-8000-0000000000aa",
+		deliveryWarnings: recorded,
+	});
+	const replay = await POST(request());
+	expect(replay.status).toBe(200);
+	expect(await replay.json()).toMatchObject({
+		issues: recorded,
+		replayed: true,
+	});
+	expect(presetFindFirst).toHaveBeenCalledOnce();
+	expect(create).toHaveBeenCalledOnce();
+	expect(queueAdd).toHaveBeenCalledOnce();
+});

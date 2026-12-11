@@ -91,6 +91,7 @@ const mount = (locale: "en" | "ja" = "en") =>
 beforeEach(() => {
 	vi.clearAllMocks();
 	delete preview.selectionBlocked;
+	delete preview.fileQcWorkActive;
 	delete postResult.deletedCounts;
 	delete postResult.requiresSetup;
 	preview.blocked = false;
@@ -204,6 +205,17 @@ describe("selected reset categories", () => {
 		vi.mocked(apiFetch).mockImplementationOnce(() => new Promise(() => {}));
 		await user.click(screen.getByRole("checkbox", { name: "API tokens" }));
 		await user.type(screen.getByLabelText(/RESET/), "RESET");
+		expect(screen.getByRole("button", { name: "Reset data" })).toBeDisabled();
+	});
+	it("explains the File QC blockage and prevents submission", async () => {
+		preview.selectionBlocked = true;
+		preview.fileQcWorkActive = true;
+		const user = userEvent.setup();
+		mount();
+		await user.type(await screen.findByLabelText(/RESET/), "RESET");
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			/File QC or remediation work is active/,
+		);
 		expect(screen.getByRole("button", { name: "Reset data" })).toBeDisabled();
 	});
 	it("links the blocking live asset and prevents submission of that selection", async () => {
@@ -417,11 +429,11 @@ describe("the reset dialog tells the operator what it is about to cost", () => {
 	it.each([
 		[
 			"en",
-			"A VMAF measurement or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
+			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
 		],
 		[
 			"ja",
-			"VMAF 測定または疑似ライブ配信が実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+			"ファイル QC、VMAF 測定、疑似ライブ配信のいずれかが実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
 		],
 	] as const)("maps a post-preview %s conflict to locale-owned copy", async (locale, expected) => {
 		postError = new ApiError(

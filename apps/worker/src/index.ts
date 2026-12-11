@@ -45,6 +45,7 @@ import {
 	appendResetCleanupEncoding,
 	createBitmovinAccountStore,
 	createCredentialStore,
+	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
 	recordUnrestrictedEgress,
 	resolveInspectedAudioSource,
@@ -561,6 +562,12 @@ const watchSweep = tenantService(() =>
 		enqueueEventJob: enqueueWatchEncoding,
 		submitPlan: async (plan, provenance, eventObjectId) =>
 			submitEncodingJob(plan, {
+				loadDeliveryPreset: (presetId) =>
+					findOrganizationDeliveryPreset(
+						prisma,
+						requireOrganizationId(),
+						presetId,
+					),
 				internalHevcV2AccountId: env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
 				//  (review-265 131-A2): the watch sweep is UNATTENDED —
 				// every 30s, for as long as a rule is armed. Without this gate a

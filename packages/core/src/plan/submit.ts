@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { applyAccountDefaultsToPlan } from "./account-defaults";
 import { compilePlan } from "./compiler";
 import {
@@ -6,7 +7,13 @@ import {
 	deliverySpec,
 } from "./delivery-presets";
 import { isInternalHevcV2Account } from "./internal-hevc-v2";
-import { type EncodingPlan, encodingPlanSchema } from "./schema";
+import { deliverySpecMetaSchema } from "./preset-schemas";
+import { FILE_QC_UNAVAILABLE_MESSAGE } from "./qc-gate";
+import {
+	type EncodingPlan,
+	encodingPlanSchema,
+	planRequestsFileQc,
+} from "./schema";
 import { initStepLog, type StepLogEntry } from "./steplog";
 import {
 	type PlanIssue,
@@ -50,6 +57,7 @@ export type SubmitRefusal = {
 		| "ACCOUNT_MISSING"
 		| "INTERNAL_FEATURE_DISABLED"
 		| "QC_DISABLED"
+		| "FILE_QC_UNAVAILABLE"
 		| "QC_CLOUD_UNAVAILABLE"
 		| "QC_CLOUD_PROFILE_INVALID"
 		| "INPUT_PREPARATION_INVALID";
@@ -82,6 +90,8 @@ export type EncodingJobCreateData = {
 	 * wiring watch:<rule> labels, ). One write site now.
 	 */
 	labels: string[];
+	/** Optional submission evidence, stored with the job and available on replay. */
+	deliveryWarnings?: PlanIssue[];
 	totalSteps: number;
 	doneSteps: 0;
 	/**
@@ -91,6 +101,23 @@ export type EncodingJobCreateData = {
 	 */
 	presetId: string | null;
 	presetRevision: number | null;
+};
+
+export type StoredDeliveryPreset = { id: string; name: string; spec: unknown };
+
+const deliveryPresetLinkSchema = z.object({
+	delivery: z.object({ specId: z.uuid() }),
+});
+
+export function storedDeliveryPresetId(plan: unknown): string | undefined {
+	const result = deliveryPresetLinkSchema.safeParse(plan);
+	return result.success ? result.data.delivery.specId.toLowerCase() : undefined;
+}
+
+const fileQcUnavailable: SubmitRefusal = {
+	ok: false,
+	code: "FILE_QC_UNAVAILABLE",
+	message: FILE_QC_UNAVAILABLE_MESSAGE,
 };
 
 export type SubmitEncodingJobDeps = {
@@ -117,6 +144,10 @@ export type SubmitEncodingJobDeps = {
 	/** Cloud selection must resolve an enabled tenant profile before creating any job.
 	 * Absence or lookup failure refuses cloud work; legacy/LOCAL skips this IO. */
 	cloudVmafProfileAvailable?: (profileId: string) => Promise<boolean>;
+	/** Resolve a delivery preset UUID in the submitting organization. */
+	loadDeliveryPreset?: (
+		presetId: string,
+	) => Promise<StoredDeliveryPreset | null>;
 	/**
 	 * Re-run only: do not re-litigate a delivery commitment recorded when the
 	 * job was first submitted (the spec may have been tightened since).
@@ -149,33 +180,66 @@ export type SubmitEncodingJobDeps = {
  * spec-seeded template, contradicting `importDeliveryPreset`'s own policy
  * that a self-deviation does not reject an import.
  *
- * The refusal carries the deviations in `issues` AND spells them into
- * `message`, because the watch sweep persists only the message (review-210
- * C2): an unattended submitter must be able to act on it without opening
- * the UI.
+ * The refusal carries deviations in `issues` so consumers can render a
+ * bounded summary for unattended submissions.
  *
- * `onDeviation: "WARN"` downgrades EVERYTHING this check can say — including
- * an unknown spec id, which the first cut refused unconditionally because
- * the level was computed after that branch returned (review-210 C1).
+ * `onDeviation: "WARN"` makes plan deviations and unresolved built-in IDs
+ * advisory. An unavailable or invalid organization preset cannot authorize
+ * submission, since it may carry artifact requirements.
  */
-export function checkDeliveryCommitment(plan: EncodingPlan): {
+export function checkDeliveryCommitment(
+	plan: EncodingPlan,
+	preset?: StoredDeliveryPreset | null,
+): {
 	refusal?: SubmitRefusal;
 	warnings?: PlanIssue[];
+	artifactQcRequired?: true;
 } {
 	const commitment = plan.delivery;
 	if (!commitment) {
 		return {};
 	}
 	const warnOnly = commitment.onDeviation === "WARN";
-	const spec = deliverySpec(commitment.specId);
+	const builtIn = deliverySpec(commitment.specId);
+	const meta =
+		!builtIn && preset && preset.id === storedDeliveryPresetId(plan)
+			? deliverySpecMetaSchema.safeParse(preset.spec)
+			: undefined;
+	if (meta && !meta.success) {
+		const message =
+			"The saved delivery preset has invalid specification metadata";
+		return {
+			refusal: {
+				ok: false,
+				code: "DELIVERY_DEVIATION",
+				message,
+				issues: [
+					{
+						code: "PLAN_DELIVERY_SPEC_INVALID",
+						level: "error",
+						message,
+						path: "delivery.specId",
+					},
+				],
+			},
+		};
+	}
+	const spec =
+		builtIn ??
+		(meta?.success && preset
+			? { name: preset.name, constraints: meta.data.constraints }
+			: undefined);
 	if (!spec) {
+		const advisory = warnOnly && storedDeliveryPresetId(plan) === undefined;
 		const issue: PlanIssue = {
 			code: "PLAN_DELIVERY_SPEC_UNKNOWN",
-			level: warnOnly ? "warning" : "error",
-			message: `unknown delivery spec "${commitment.specId}"`,
+			level: advisory ? "warning" : "error",
+			message: advisory
+				? "Delivery specification was not found"
+				: `unknown delivery spec "${commitment.specId}"`,
 			path: "delivery.specId",
 		};
-		if (warnOnly) {
+		if (advisory) {
 			// WARN RECORDS (review-210 I2): the first cut returned silently, so a
 			// WARN commitment was byte-identical to no commitment for the one
 			// submitter this feature exists for.
@@ -190,9 +254,38 @@ export function checkDeliveryCommitment(plan: EncodingPlan): {
 			},
 		};
 	}
+	const artifactQc =
+		meta?.success && meta.data.formatVersion === 2
+			? { artifactQcRequired: true as const }
+			: {};
 	const deviations = checkDeliverySpec(plan, spec);
 	if (deviations.length === 0) {
-		return {};
+		return artifactQc;
+	}
+	// Saved policies can compare any plan field, including signed source URLs.
+	// Keep audit and response messages free of authored text and compared values.
+	if (warnOnly || !builtIn) {
+		const issues: PlanIssue[] = deviations.map((deviation) => {
+			const path =
+				deviation.path.length <= 200 && /^[A-Za-z0-9_.-]+$/.test(deviation.path)
+					? deviation.path
+					: "delivery.specId";
+			return {
+				code: "PLAN_DELIVERY_DEVIATION",
+				level: warnOnly ? "warning" : "error",
+				message: `Delivery requirement at ${path} was not satisfied`,
+				path,
+			};
+		});
+		if (warnOnly) return { ...artifactQc, warnings: issues };
+		return {
+			refusal: {
+				ok: false,
+				code: "DELIVERY_DEVIATION",
+				message: "Plan does not meet the saved delivery specification",
+				issues,
+			},
+		};
 	}
 	const lines = deviations.map((d) => {
 		const bound =
@@ -210,13 +303,10 @@ export function checkDeliveryCommitment(plan: EncodingPlan): {
 	});
 	const issues: PlanIssue[] = deviations.map((d, index) => ({
 		code: "PLAN_DELIVERY_DEVIATION",
-		level: warnOnly ? ("warning" as const) : ("error" as const),
+		level: "error",
 		message: lines[index] as string,
 		path: d.path,
 	}));
-	if (warnOnly) {
-		return { warnings: issues };
-	}
 	return {
 		refusal: {
 			ok: false,
@@ -244,6 +334,9 @@ export async function submitEncodingJob(
 		};
 	}
 	const rawPlan = parsed.data;
+	// Admit the contract for editing and storage. Execution needs the File QC worker
+	// and publication path before any job can request this behavior.
+	if (planRequestsFileQc(rawPlan.qc)) return fileQcUnavailable;
 	const copy = rawPlan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH");
 	if (rawPlan.inputTimelinePreparation || copy) {
 		try {
@@ -356,16 +449,22 @@ export async function submitEncodingJob(
 	 */
 	let deliveryWarnings: PlanIssue[] = [];
 	if (!deps.skipDeliveryCommitment) {
-		const verdict = checkDeliveryCommitment(plan);
+		const presetId = storedDeliveryPresetId(plan);
+		const preset = presetId
+			? await deps.loadDeliveryPreset?.(presetId)
+			: undefined;
+		const verdict = checkDeliveryCommitment(plan, preset);
 		if (verdict.refusal) {
 			return verdict.refusal;
 		}
+		if (verdict.artifactQcRequired) return fileQcUnavailable;
 		deliveryWarnings = verdict.warnings ?? [];
 	}
 	// WARN deviations ride the same observability channel as every other
 	// non-blocking issue (review-210 I2): a WARN commitment must not be
 	// byte-identical to no commitment.
-	await deps.recordEgress([...issues, ...deliveryWarnings], accountId);
+	const submissionIssues = [...issues, ...deliveryWarnings];
+	await deps.recordEgress(submissionIssues, accountId);
 	const stepLog = initStepLog(compilePlan(plan));
 	const row = await deps.createJob({
 		name: plan.name,
@@ -375,6 +474,7 @@ export async function submitEncodingJob(
 		bitmovinAccountId: accountId,
 		region: plan.bitmovin.cloudRegion ?? null,
 		labels: plan.bitmovin.labels ?? [],
+		...(deliveryWarnings.length > 0 ? { deliveryWarnings } : {}),
 		totalSteps: stepLog.length,
 		doneSteps: 0,
 		presetId: deps.provenance?.presetId ?? null,
@@ -388,5 +488,5 @@ export async function submitEncodingJob(
 		await deps.markEnqueueFailed(row.id);
 		throw enqueueErr;
 	}
-	return { ok: true, id: row.id, plan, issues };
+	return { ok: true, id: row.id, plan, issues: submissionIssues };
 }

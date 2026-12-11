@@ -206,6 +206,48 @@ export {
 	feederSrtTargetSchema,
 } from "./feeder/schemas";
 export type {
+	FileQcStageChecks,
+	QcProfileRules,
+	StandardFileQcProfile,
+} from "./file-qc/profiles";
+export {
+	fileQcIgnoreRegionsSchema,
+	qcProfileRulesSchema,
+	standardFileQcProfileSchema,
+	standardFileQcStageChecks,
+} from "./file-qc/profiles";
+export type {
+	ArtifactConstraint,
+	ArtifactConstraintOutcome,
+	ArtifactRegexEvidence,
+} from "./file-qc/spec-v2";
+export {
+	artifactConstraintExpectSchema,
+	artifactConstraintSchema,
+	evaluateArtifactConstraint,
+	evaluateArtifactDeliverySpec,
+} from "./file-qc/spec-v2";
+export type { FileQcDirection, FileQcOnFail } from "./file-qc/types";
+export {
+	fileQcDirectionSchema,
+	fileQcOnFailSchema,
+	fileQcSeveritySchema,
+} from "./file-qc/types";
+export type {
+	FileQcFinding,
+	FileQcTargetIdentity,
+	FileQcVerdict,
+} from "./file-qc/verdict";
+export {
+	allowsFileQcPublication,
+	computeFileQcVerdict,
+	fileQcCompletedReportSchema,
+	fileQcFindingSchema,
+	fileQcReportOverrideSchema,
+	fileQcTargetIdentitySchema,
+	fileQcVerdictSchema,
+} from "./file-qc/verdict";
+export type {
 	IngressConfig,
 	IngressEnv,
 	IngressMode,
@@ -1024,6 +1066,7 @@ export type {
 } from "./plan/qc-gate";
 export {
 	evaluateQcGate,
+	FILE_QC_UNAVAILABLE_MESSAGE,
 	QC_GATE_METRICS,
 	qcGateSchema,
 	qcRuleSeverity,
@@ -1085,6 +1128,7 @@ export {
 	type EncodingSupplement,
 	encodingPlanSchema,
 	encodingSupplementSchema,
+	fileQcPlanSchema,
 	generationTimingSchema,
 	h264RenditionSchema,
 	h265V2PerceptualQualityModeConfigSchema,
@@ -1111,6 +1155,7 @@ export {
 	planMuxingSchema,
 	planOutputSchema,
 	planQcSchema,
+	planRequestsFileQc,
 	playReadyAdditionalInformationSchema,
 	progressiveMovMuxingSchema,
 	progressiveTsMuxingSchema,
@@ -1157,12 +1202,13 @@ export {
 } from "./plan/stream-conditions";
 export type {
 	EncodingJobCreateData,
+	StoredDeliveryPreset,
 	SubmitEncodingJobDeps,
 	SubmitOutcome,
 	SubmitRefusal,
 	SubmitSuccess,
 } from "./plan/submit";
-export { submitEncodingJob } from "./plan/submit";
+export { storedDeliveryPresetId, submitEncodingJob } from "./plan/submit";
 export {
 	encodingTemplateExportUnavailableReason,
 	planToEncodingTemplateYaml,

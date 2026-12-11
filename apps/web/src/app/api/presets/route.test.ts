@@ -107,6 +107,147 @@ describe("POST /api/presets", () => {
 		expect(json).not.toHaveProperty("body");
 	});
 
+	it("persists v2 QC metadata beside the parsed plan", async () => {
+		const artifactConstraint = {
+			id: "video-codec",
+			path: "video.0.codec",
+			requirement: "Measured video codec 🎥",
+			expect: { eq: "h264" },
+		};
+		const spec = {
+			formatVersion: 2,
+			constraints: [
+				{
+					path: "renditions.0.codec",
+					requirement: "Planned video codec",
+					expect: { eq: "H264" },
+				},
+			],
+			artifactConstraints: [artifactConstraint],
+		};
+		create.mockResolvedValueOnce({ id: "p2", name: "delivery" });
+		const response = await POST(
+			postRequest({ name: "delivery", plan: VALID_PLAN, spec }),
+		);
+		expect(response.status).toBe(201);
+		expect(create.mock.calls[0]?.[0]?.data).toMatchObject({
+			body: encodingPlanSchema.parse(VALID_PLAN),
+			spec: {
+				...spec,
+				artifactConstraints: [
+					{ ...artifactConstraint, severity: "ERROR", requireMeasured: true },
+				],
+			},
+		});
+	});
+
+	it("rejects a NUL in a v2 constraint before the preset write", async () => {
+		const response = await POST(
+			postRequest({
+				name: "delivery",
+				plan: VALID_PLAN,
+				spec: {
+					formatVersion: 2,
+					constraints: [
+						{
+							path: "renditions.0.codec",
+							requirement: "Planned video codec",
+							expect: { eq: "H264" },
+						},
+					],
+					artifactConstraints: [
+						{
+							id: "video-codec",
+							path: "video.0.codec",
+							requirement: "Measured\u0000 codec",
+							expect: { eq: "h264" },
+						},
+					],
+				},
+			}),
+		);
+		expect(response.status).toBe(400);
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["source string", { sources: ["https://example.test/a\u0000b"] }],
+		[
+			"rule requirement",
+			{
+				constraints: [
+					{
+						path: "renditions.0.codec",
+						requirement: "Codec\uD800",
+						expect: { eq: "H264" },
+					},
+				],
+			},
+		],
+		[
+			"nested eq object key",
+			{
+				constraints: [
+					{
+						path: "layout",
+						requirement: "Layout",
+						expect: { eq: { nested: [{ "width\u0000": 1 }] } },
+					},
+				],
+			},
+		],
+		[
+			"nested oneOf value",
+			{
+				constraints: [
+					{
+						path: "layout",
+						requirement: "Layout",
+						expect: { oneOf: [{ nested: ["frame\uDC00"] }] },
+					},
+				],
+			},
+		],
+	])("rejects a v2 spec with invalid JSONB text in its %s", async (_case, overrides) => {
+		const response = await POST(
+			postRequest({
+				name: "delivery",
+				plan: VALID_PLAN,
+				spec: {
+					formatVersion: 2,
+					constraints: [
+						{
+							path: "renditions.0.codec",
+							requirement: "Planned video codec",
+							expect: { eq: "H264" },
+						},
+					],
+					artifactConstraints: [
+						{
+							id: "video-codec",
+							path: "video.0.codec",
+							requirement: "Measured codec",
+							expect: { eq: "h264" },
+						},
+					],
+					...overrides,
+				},
+			}),
+		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			error: "Validation failed",
+			details: {
+				fieldErrors: {
+					spec: expect.arrayContaining([
+						"Delivery spec metadata must use JSONB-compatible text and finite numbers",
+					]),
+				},
+			},
+		});
+		expect(create).not.toHaveBeenCalled();
+	});
+
 	it("400s a malformed request (missing plan)", async () => {
 		const res = await POST(postRequest({ name: "no-plan" }));
 		expect(res.status).toBe(400);

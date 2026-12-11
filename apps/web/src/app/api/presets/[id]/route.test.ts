@@ -102,6 +102,35 @@ describe("GET /api/presets/[id]", () => {
 		expect(JSON.stringify(json)).not.toMatch(/accessKey|secretKey|apiKey/i);
 	});
 
+	it("returns the stored v2 QC metadata beside the plan", async () => {
+		const body = samplePresetPlan("fixed-bitrate-hls-on-aws");
+		const spec = {
+			formatVersion: 2,
+			constraints: [
+				{
+					path: "renditions.0.codec",
+					requirement: "Planned codec",
+					expect: { eq: "H264" },
+				},
+			],
+			artifactConstraints: [
+				{
+					id: "actual-codec",
+					path: "video.0.codec",
+					requirement: "Measured codec",
+					expect: { eq: "h264" },
+					severity: "ERROR",
+					requireMeasured: true,
+				},
+			],
+			qcProfileId: "a7438310-ef27-4fc5-9638-404101662da8",
+		};
+		findFirst.mockResolvedValueOnce({ id: ID, kind: "FULL_PLAN", body, spec });
+		const res = await GET(new Request("http://test"), withId(ID));
+		expect(res.status).toBe(200);
+		expect((await res.json()).spec).toEqual(spec);
+	});
+
 	it("400s a non-UUID id before touching the DB", async () => {
 		const res = await GET(new Request("http://test"), withId("not-a-uuid"));
 		expect(res.status).toBe(400);

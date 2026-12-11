@@ -10,7 +10,10 @@ import {
 	type Prisma,
 	retainLibraryInputsBeforeJobDeletion,
 } from "@bitovp/db";
-import { RESET_RETAINED_EXPERIMENT_MODELS } from "@/lib/reset-selection";
+import {
+	RESET_FILE_QC_REPORT_MODELS,
+	RESET_RETAINED_EXPERIMENT_MODELS,
+} from "@/lib/reset-selection";
 import {
 	assertAisaSnapshotCaptured,
 	assertStandaloneVodWorkIdleForReset,
@@ -95,6 +98,7 @@ export const RESET_PRESERVES = [
 	// An unconfirmed provider DNS removal can outlive its local channel and run.
 	"dnsMappingWriteFence",
 	...RESET_RETAINED_EXPERIMENT_MODELS,
+	...RESET_FILE_QC_REPORT_MODELS,
 	"librarySource",
 	"sceneAnalysisRevision",
 	"content",
@@ -126,7 +130,7 @@ export const RESET_PRESERVES = [
 /** Named so a reviewer can check the complement rather than infer it. */
 export const RESET_KEEPS = [
 	// Legacy operational-only reset preserves configuration. Explicit selected
-	// reset maps these to applicationSettings/credentials (the vault is retired).
+	// reset lets the operator select configuration independently.
 	"vmafComputeCredential",
 	"vmafExecutionProfile",
 	"credential",
@@ -134,6 +138,7 @@ export const RESET_KEEPS = [
 	"storageLocationPreset",
 	"alertRule",
 	"preset",
+	"qcProfile",
 	"watchRule",
 	"notificationChannel",
 	"notificationRule",

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { artifactConstraintSchema } from "../file-qc/spec-v2";
+import { fileQcStoredTextSchema } from "../file-qc/types";
 import { liveChannelPlanSchema } from "../live/schema";
 import { qcGateSchema } from "./qc-gate";
 import { encodingPlanSchema } from "./schema";
@@ -24,7 +26,7 @@ import { encodingPlanSchema } from "./schema";
  * an imported delivery preset carries BESIDE its plan (Preset.spec column —
  * body stays the bare plan for every existing consumer).
  */
-export const deliverySpecMetaSchema = z.object({
+const deliverySpecMetaBase = z.object({
 	constraints: z
 		.array(
 			z.object({
@@ -45,6 +47,60 @@ export const deliverySpecMetaSchema = z.object({
 	suggestedGate: qcGateSchema.optional(),
 	sources: z.array(z.string()).optional(),
 });
+/** Check JSON values and object keys before writing v2 metadata to jsonb. */
+function hasStorableDeliveryMetadata(root: object): boolean {
+	const pending: unknown[] = [root];
+	const visited = new WeakSet<object>();
+	while (pending.length > 0) {
+		const value = pending.pop();
+		if (value === null || value === undefined || typeof value === "boolean")
+			continue;
+		if (typeof value === "string") {
+			if (!fileQcStoredTextSchema.safeParse(value).success) return false;
+		} else if (typeof value === "number") {
+			if (!Number.isFinite(value)) return false;
+		} else if (typeof value === "object") {
+			if (visited.has(value)) continue;
+			visited.add(value);
+			for (const [key, child] of Object.entries(value)) {
+				if (!fileQcStoredTextSchema.safeParse(key).success) return false;
+				pending.push(child);
+			}
+		} else {
+			return false;
+		}
+	}
+	return true;
+}
+
+export const deliverySpecMetaSchema = z.union([
+	deliverySpecMetaBase.extend({
+		// Older Preset.spec rows have no version field.
+		formatVersion: z.literal(1).optional(),
+		artifactConstraints: z.never().optional(),
+		qcProfileId: z.never().optional(),
+	}),
+	z
+		.strictObject({
+			...deliverySpecMetaBase.shape,
+			formatVersion: z.literal(2),
+			artifactConstraints: z
+				.array(artifactConstraintSchema)
+				.min(1)
+				.max(200)
+				.refine(
+					(constraints) =>
+						new Set(constraints.map((constraint) => constraint.id)).size ===
+						constraints.length,
+					{ message: "Artifact constraint IDs must be unique" },
+				),
+			qcProfileId: z.uuid().optional(),
+		})
+		.refine(
+			hasStorableDeliveryMetadata,
+			"Delivery spec metadata must use JSONB-compatible text and finite numbers",
+		),
+]);
 export type DeliverySpecMeta = z.infer<typeof deliverySpecMetaSchema>;
 
 export const createPlanPresetSchema = z.object({

@@ -150,12 +150,13 @@ describe("the reset's kept half cannot be destroyed by a foreign key", () => {
 		).toEqual([]);
 		// And the declaration is not empty theatre: the destructive edge that
 		// exists is the one that is declared, and the SetNull edges are exactly
-		// those the registrar and library rely on.
+		// those relied on by the registrar, library and QC reports.
 		expect(
 			crossing.map((e) => `${e.from}.${e.field} → ${e.to} (${e.action})`),
 		).toEqual([
 			"LibrarySource.job → EncodingJob (SetNull)",
 			"AlertRule.liveChannel → LiveChannel (Cascade)",
+			"FileQcJob.encodingJob → EncodingJob (SetNull)",
 			"WebhookRegistration.encodingJob → EncodingJob (SetNull)",
 			"WebhookRegistration.liveChannelRun → LiveChannelRun (SetNull)",
 			"EncodingResourceRemoval.pendingJob → EncodingJob (NoAction)",

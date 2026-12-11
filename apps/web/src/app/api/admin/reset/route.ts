@@ -67,8 +67,10 @@ import {
 import {
 	countResetCategories,
 	deleteSelectedData,
+	hasActiveFileQcWork,
 	SelectedResetBlocked,
 	SelectedResetCmafBlocked,
+	SelectedResetFileQcActive,
 	SelectedResetLibraryEditingBlocked,
 	type SelectedResetOutcome,
 	SelectedResetPublisherActive,
@@ -216,24 +218,29 @@ export async function GET(req: Request) {
 					: resetSelectionSchema.safeParse(requested.split(","));
 			if (!parsed.success) return validationError(parsed.error);
 			const selected = new Set(parsed.data);
-			const [analyses, archives, feeders, deleteCounts] = await Promise.all([
-				selected.has("liveChannels")
-					? resetLiveAnalysisBlockers(ctx.prisma)
-					: [],
-				selected.has("liveChannels")
-					? readResetRtmpArchives(ctx.prisma).then((r) => r.incomplete)
-					: [],
-				selected.has("pseudoLiveFeeds")
-					? resetFeederBlockers(ctx.prisma)
-					: { rows: [], total: 0 },
-				countResetCategories(ctx.prisma, selected),
-			]);
+			const [analyses, archives, feeders, deleteCounts, fileQcWorkActive] =
+				await Promise.all([
+					selected.has("liveChannels")
+						? resetLiveAnalysisBlockers(ctx.prisma)
+						: [],
+					selected.has("liveChannels")
+						? readResetRtmpArchives(ctx.prisma).then((r) => r.incomplete)
+						: [],
+					selected.has("pseudoLiveFeeds")
+						? resetFeederBlockers(ctx.prisma)
+						: { rows: [], total: 0 },
+					countResetCategories(ctx.prisma, selected),
+					selected.has("fileQcReports")
+						? hasActiveFileQcWork(ctx.prisma)
+						: false,
+				]);
 			const channels = [
 				...new Map(
 					[...analyses, ...archives].map((row) => [row.id, row]),
 				).values(),
 			];
-			const selectionBlocked = channels.length > 0 || feeders.total > 0;
+			const selectionBlocked =
+				channels.length > 0 || feeders.total > 0 || fileQcWorkActive;
 			return NextResponse.json(
 				resetPreviewResponseSchema.parse({
 					active: {
@@ -266,6 +273,7 @@ export async function GET(req: Request) {
 					blocked: selectionBlocked,
 					aisaSnapshotRequiredJobHref: null,
 					selectionBlocked,
+					...(fileQcWorkActive ? { fileQcWorkActive: true } : {}),
 					deleteCounts,
 					channelAlertsToDelete: selected.has("channelAlertRules")
 						? await ctx.prisma.alertRule.count({
@@ -460,6 +468,8 @@ export async function POST(req: Request) {
 				});
 			if (err instanceof StandaloneVodWorkRetained)
 				return resetConflict("RESET_VOD_CLIPPING_RETAINED");
+			if (err instanceof SelectedResetFileQcActive)
+				return resetConflict("RESET_LOCAL_WORK_ACTIVE");
 			if (err instanceof SelectedResetPublisherActive)
 				return resetConflict("RESET_ACTIVE_WORK");
 			if (err instanceof IncompleteRtmpArchive)

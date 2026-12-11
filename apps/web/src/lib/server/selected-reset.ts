@@ -62,6 +62,12 @@ export class SelectedResetPublisherActive extends Error {
 	}
 }
 
+export class SelectedResetFileQcActive extends Error {
+	constructor() {
+		super("File QC or remediation work is still active");
+	}
+}
+
 export class SelectedResetBlocked extends Error {
 	constructor() {
 		super("Reset selection is missing required categories");
@@ -113,6 +119,20 @@ const operativeSchedule: Prisma.LiveScheduleWhereInput = {
 		},
 	],
 };
+
+export async function hasActiveFileQcWork(prisma: ResetClient) {
+	const where = {
+		OR: [
+			{ status: { notIn: ["FINISHED", "ERROR", "CANCELED"] } },
+			{ leaseUntil: { gt: new Date() } },
+		],
+	} satisfies Prisma.FileQcJobWhereInput & Prisma.RemediationJobWhereInput;
+	const [qcJobs, remediations] = await Promise.all([
+		prisma.fileQcJob.count({ where }),
+		prisma.remediationJob.count({ where }),
+	]);
+	return qcJobs > 0 || remediations > 0;
+}
 
 async function countProtectedEditing(prisma: ResetClient): Promise<number> {
 	return (
@@ -195,6 +215,12 @@ export async function deleteSelectedData(
 		try {
 			const outcome = await prisma.$transaction(
 				async (tx) => {
+					if (
+						selected.has("fileQcReports") &&
+						(await hasActiveFileQcWork(tx))
+					) {
+						throw new SelectedResetFileQcActive();
+					}
 					if (selected.has("applicationSettings")) {
 						// The collector locks the flag before its Live channel. Take
 						// the same first lock order when both will be deleted.

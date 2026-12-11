@@ -1,7 +1,13 @@
 import { DELIVERY_SPECS } from "@bitovp/core";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
+import {
+	draftFingerprint,
+	draftKey,
+	writeWizardDraft,
+} from "@/lib/wizard-draft";
 import { renderWithQuery as wrap } from "@/test/render";
 import { readVodPlanJson } from "@/test/vod-plan-preview";
 
@@ -16,6 +22,7 @@ vi.mock("next/navigation", () => ({
 	useRouter: () => ({ replace, push: vi.fn() }),
 }));
 
+import { tryImportPresetIntoWizard } from "./plan-to-wizard";
 import { VodWizard } from "./wizard";
 
 /**
@@ -59,6 +66,7 @@ function mockApi(plan: unknown) {
 }
 
 beforeEach(() => {
+	localStorage.clear();
 	vi.clearAllMocks();
 });
 
@@ -221,6 +229,181 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		]);
 		await userEvent.selectOptions(select, "REFUSE");
 		expect(select.value).toBe("REFUSE");
+	});
+
+	const presetId = "00000000-0000-4000-8000-0000000000a9";
+	it.each([
+		{
+			name: "submits the saved preset UUID selected in the wizard",
+			inherited: undefined,
+			version: 1,
+		},
+		{
+			name: "preserves a different inherited commitment when dismissing the loaded spec",
+			inherited: { specId: "mezz-h265-2160p", onDeviation: "WARN" },
+			version: 1,
+		},
+		{
+			name: "preserves an authored commitment to the same v2 preset through dismissal and submission",
+			inherited: { specId: presetId, onDeviation: "WARN" },
+			version: 2,
+		},
+		{
+			name: "edits a REFUSE draft using the same uppercase saved preset UUID",
+			inherited: { specId: presetId.toUpperCase(), onDeviation: "REFUSE" },
+			version: 1,
+			restored: true,
+		},
+		{
+			name: "identifies the failing field when the API refuses a saved v1 commitment",
+			inherited: { specId: presetId, onDeviation: "REFUSE" },
+			version: 1,
+			refused: true,
+		},
+	] as const)("$name", async (fixture) => {
+		const { inherited, version } = fixture;
+		const restored = "restored" in fixture;
+		const accountId = "33333333-3333-4333-8333-333333333333";
+		const credentialId = "44444444-4444-4444-8444-444444444444";
+		const body = {
+			...spec.plan,
+			...(inherited && !restored ? { delivery: inherited } : {}),
+			bitmovin: { ...spec.plan.bitmovin, accountId },
+			inputs: spec.plan.inputs.map((input) => ({ ...input, credentialId })),
+			outputs: spec.plan.outputs.map((output) => ({ ...output, credentialId })),
+		};
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === `/api/presets/${presetId}`)
+				return {
+					id: presetId,
+					name: "Org saved mezz",
+					body,
+					spec: {
+						...(version === 2
+							? {
+									formatVersion: 2,
+									artifactConstraints: [
+										{
+											id: "codec",
+											path: "video.0.codec",
+											requirement: "Measured video codec",
+											expect: { eq: "h264" },
+											severity: "ERROR",
+											requireMeasured: true,
+										},
+									],
+								}
+							: {}),
+						constraints: inherited
+							? [
+									{
+										path: "name",
+										requirement: "Delivery title",
+										expect: { eq: "Required title" },
+									},
+								]
+							: spec.constraints,
+					},
+				};
+			if (url === "/api/auth/session")
+				return {
+					configured: true,
+					authenticated: true,
+					mode: "users",
+					role: "OPERATOR",
+					organizationId: "fixture-organization",
+					effectiveUserId: "fixture-operator",
+				};
+			if (url === "/api/bitmovin-accounts")
+				return [{ id: accountId, label: "Test account" }];
+			if (url === "/api/credentials")
+				return [{ id: credentialId, label: "Storage", provider: "AWS_S3" }];
+			if (url === "/api/encoding-jobs" && init?.method === "POST") {
+				if ("refused" in fixture)
+					throw new ApiError(
+						422,
+						"Saved delivery specification requirements were not satisfied",
+						{
+							issues: [{ code: "PLAN_DELIVERY_DEVIATION", path: "name" }],
+						},
+					);
+				return { id: "submitted" };
+			}
+			return [];
+		});
+
+		if (restored) {
+			const mapped = tryImportPresetIntoWizard(body);
+			if (!mapped.ok) throw new Error("Expected a form-mappable preset");
+			writeWizardDraft(
+				draftKey(
+					["fixture-organization", "fixture-operator"],
+					"vod",
+					`user:${presetId}:${draftFingerprint(body)}`,
+				),
+				"vod",
+				{ ...mapped.state, delivery: inherited },
+				0,
+			);
+		}
+		wrap(<VodWizard userPresetId={presetId} />);
+		let submittedMode = inherited?.onDeviation;
+		if (inherited) {
+			if (restored)
+				await userEvent.click(
+					await screen.findByRole("button", { name: "Restore" }),
+				);
+			await screen.findByText(/Deviates from Org saved mezz/);
+			if (inherited.specId.toLowerCase() === presetId) {
+				const enforcement = screen.getByLabelText("Enforcement");
+				expect(enforcement).toHaveValue(inherited.onDeviation);
+				if (restored) {
+					await userEvent.selectOptions(enforcement, "WARN");
+					expect(enforcement).toHaveValue("WARN");
+					submittedMode = "WARN";
+				}
+			} else {
+				expect(screen.queryByLabelText("Enforcement")).not.toBeInTheDocument();
+			}
+			const commitment = `Enforcing ${inherited.specId} (${submittedMode})`;
+			await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+			expect(
+				screen.queryByText(/Deviates from Org saved mezz/),
+			).not.toBeInTheDocument();
+			expect(screen.getByText(commitment)).toBeInTheDocument();
+		} else {
+			const enforcement = await screen.findByLabelText("Enforcement");
+			expect(enforcement).toHaveValue("");
+			await userEvent.selectOptions(enforcement, "REFUSE");
+		}
+		await userEvent.click(
+			within(
+				screen.getByRole("navigation", { name: /wizard steps/i }),
+			).getByRole("button", { name: /review/i }),
+		);
+		const start = screen.getByRole("button", { name: "Start encoding" });
+		await waitFor(() => expect(start).toBeEnabled());
+		await userEvent.click(start);
+		if ("refused" in fixture) {
+			const headline = await screen.findByText(
+				"Saved delivery specification requirements were not satisfied",
+			);
+			expect(headline.closest('[role="alert"]')).toHaveTextContent("name");
+		}
+		const submitted = () =>
+			apiFetch.mock.calls.find(
+				([url, init]) =>
+					url === "/api/encoding-jobs" && init?.method === "POST",
+			);
+		await waitFor(() => expect(submitted()).toBeDefined());
+		expect(JSON.parse(String(submitted()?.[1]?.body))).toMatchObject({
+			plan: {
+				delivery: {
+					specId: inherited?.specId ?? presetId,
+					onDeviation: submittedMode ?? "REFUSE",
+				},
+			},
+		});
 	});
 
 	it("dismiss clears the commitment FROM THE PLAN, not just from the screen", async () => {

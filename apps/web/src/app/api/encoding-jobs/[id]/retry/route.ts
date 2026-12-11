@@ -1,6 +1,8 @@
 import {
 	encodingPlanSchema,
+	FILE_QC_UNAVAILABLE_MESSAGE,
 	masterKeyFromEnv,
+	planRequestsFileQc,
 	stepLogSchema,
 	validatePlan,
 } from "@bitovp/core";
@@ -49,6 +51,10 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		// and unqualified paired AV concatenation, without migrating or rejecting
 		// saved jobs for unrelated historical configuration rules.
 		const plan = encodingPlanSchema.safeParse(row.plan);
+		if (plan.success && planRequestsFileQc(plan.data.qc))
+			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
+				code: "FILE_QC_UNAVAILABLE",
+			});
 		if (plan.success && plan.data.inputTimelinePreparation) {
 			try {
 				await validateVodInputPreparation(plan.data, true);

@@ -1,5 +1,6 @@
 import { SaxesParser } from "saxes";
 import { z } from "zod";
+import { fileQcOnFailSchema } from "../file-qc/types";
 import { isValidInitSegmentNameTemplate } from "../live/filename-language";
 import { vmafExecutionSchema } from "../vmaf/cloud";
 import { audioMixStreamSchema } from "./audio-mix";
@@ -2417,6 +2418,14 @@ export const vmafModelNameSchema = z
 		"VMAF model must be a libvmaf model name ([A-Za-z0-9._-])",
 	);
 
+export const fileQcPlanSchema = z.strictObject({
+	profileId: z.uuid().optional(),
+	specPresetId: z.uuid().optional(),
+	onFail: fileQcOnFailSchema.default("MARK_ONLY"),
+	compareWithSource: z.boolean().default(true),
+});
+export type FileQcPlan = z.infer<typeof fileQcPlanSchema>;
+
 export const planQcSchema = z.strictObject({
 	vmaf: z.boolean(),
 	/** Independent, no-reference CAMBI measurement. Absent keeps legacy plans. */
@@ -2458,8 +2467,13 @@ export const planQcSchema = z.strictObject({
 	 * ⇒ no compiler output changes and the 73 goldens stay byte-identical.
 	 */
 	gate: qcGateSchema.optional(),
+	fileQc: fileQcPlanSchema.optional(),
 });
 export type PlanQc = z.infer<typeof planQcSchema>;
+
+export function planRequestsFileQc(qc: PlanQc | undefined): boolean {
+	return qc?.fileQc !== undefined || qc?.gate?.onFail === "BLOCK_PUBLISH";
+}
 
 /**
  * Kantar audio watermarking (P5). An ENCODING-level singleton in the API
@@ -2764,7 +2778,7 @@ export const encodingPlanSchema = z.strictObject({
 	delivery: z
 		.strictObject({
 			/**
-			 * A shipped spec id (DELIVERY_SPECS) — unknown ids are refused. The
+			 * A shipped spec id or the UUID of a delivery preset in this organization. The
 			 * bound is not cosmetic: the id is echoed into the refusal message,
 			 * which the watch sweep persists AND emits as a notification, so an
 			 * unbounded value became an oversized notification payload that

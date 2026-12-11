@@ -157,7 +157,9 @@ describe("catalogue parity", () => {
 		// Redundant RTMP includes point names in selection and clipboard buttons.
 		// Push and Pull share shorter source descriptions (runtime measured).
 		// S3 watch folders add Lambda setup, token instructions, and queued-job deletion guidance.
-		pinWithDriftAid(long.length, 1790, "long");
+		// The VOD wizard shows the active delivery spec when viewing another spec.
+		// The selected reset preview explains active File QC work.
+		pinWithDriftAid(long.length, 1792, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -209,7 +211,8 @@ describe("catalogue parity", () => {
 		// Live output and anonymous access labels replace the Push summary labels.
 		// OBS connection fields and the revised startup copy change the short values.
 		// S3 watch folders add trigger, token, and webhook labels.
-		pinWithDriftAid(short.size, 4036, "short");
+		// The reset catalogue adds File QC reports and names QC profiles.
+		pinWithDriftAid(short.size, 4038, "short");
 	});
 
 	/**

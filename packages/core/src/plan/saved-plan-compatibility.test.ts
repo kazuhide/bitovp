@@ -97,3 +97,24 @@ describe("saved plan upgrade compatibility", () => {
 		expect(result).not.toContain("sample-input-bucket");
 	});
 });
+
+it("uses the resolved organization preset for a saved plan's commitment", () => {
+	const spec = DELIVERY_SPECS[0];
+	if (!spec) throw new Error("Missing delivery fixture");
+	const id = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+	const plan = {
+		...spec.plan,
+		delivery: { specId: id, onDeviation: "REFUSE" },
+	};
+	const preset = {
+		id,
+		name: "Stored delivery",
+		spec: { constraints: spec.constraints },
+	};
+	expect(inspectSavedPlanCompatibility(plan, preset).blocking).toBe(false);
+	expect(inspectSavedPlanCompatibility(plan).issues).toContainEqual({
+		code: "PLAN_DELIVERY_SPEC_UNKNOWN",
+		level: "error",
+		path: "delivery.specId",
+	});
+});

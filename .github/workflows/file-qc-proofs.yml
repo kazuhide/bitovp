@@ -6,6 +6,13 @@ on:
       - .github/workflows/file-qc-proofs.yml
       - verification/lean/file-qc/**
       - packages/core/src/file-qc/**
+      - packages/core/src/plan/delivery-presets.ts
+      - packages/core/src/plan/preset-schemas.ts
+      - packages/core/src/plan/qc-gate.ts
+      - packages/core/src/plan/schema.ts
+      - packages/core/package.json
+      - apps/web/package.json
+      - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
   push:
     branches: [main]
@@ -13,6 +20,13 @@ on:
       - .github/workflows/file-qc-proofs.yml
       - verification/lean/file-qc/**
       - packages/core/src/file-qc/**
+      - packages/core/src/plan/delivery-presets.ts
+      - packages/core/src/plan/preset-schemas.ts
+      - packages/core/src/plan/qc-gate.ts
+      - packages/core/src/plan/schema.ts
+      - packages/core/package.json
+      - apps/web/package.json
+      - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
 
 permissions:
@@ -26,6 +40,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install the TypeScript test dependencies
+        run: |
+          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
+          export COREPACK_HOME
+          corepack enable
+          corepack install
+          pnpm --filter @bitovp/web... install --frozen-lockfile --ignore-scripts
       - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
         with:
           lake-package-directory: verification/lean/file-qc
@@ -38,3 +62,7 @@ jobs:
       - name: Check File QC oracle fixtures
         working-directory: verification/lean/file-qc
         run: python3 -B test_cli.py
+      - name: Compare File QC against TypeScript
+        run: >-
+          pnpm --filter @bitovp/web exec tsx --test
+          ../../verification/lean/file-qc/file-qc-agreement.test.ts

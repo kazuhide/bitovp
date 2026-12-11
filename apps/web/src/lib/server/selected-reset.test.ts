@@ -13,6 +13,7 @@ import {
 	countResetCategories,
 	deleteSelectedData,
 	SelectedResetBlocked,
+	SelectedResetFileQcActive,
 } from "./selected-reset";
 
 const state = vi.hoisted(() => ({ active: false }));
@@ -113,6 +114,39 @@ beforeEach(() => {
 });
 
 describe("selected reset", () => {
+	it("deletes selected File QC reports in dependency order", async () => {
+		const f = fixture();
+		const result = await deleteSelectedData(f.client, ["fileQcReports"]);
+		expect(f.events.filter((event) => event.startsWith("delete:"))).toEqual([
+			"delete:remediationJob",
+			"delete:fileQcFinding",
+			"delete:fileQcTimeSeries",
+			"delete:fileQcJob",
+		]);
+		expect(result.deletedCounts).toEqual([
+			{ category: "fileQcReports", count: 4 },
+		]);
+	});
+	it.each([
+		"fileQcJob",
+		"remediationJob",
+	])("blocks reset while %s is active or leased", async (model) => {
+		const f = fixture();
+		f.tables[model]?.count.mockResolvedValue(1);
+		await expect(
+			deleteSelectedData(f.client, ["fileQcReports", "auditHistory"]),
+		).rejects.toBeInstanceOf(SelectedResetFileQcActive);
+		expect(f.tables[model]?.count).toHaveBeenCalledWith({
+			where: {
+				OR: [
+					{ status: { notIn: ["FINISHED", "ERROR", "CANCELED"] } },
+					{ leaseUntil: { gt: expect.any(Date) } },
+				],
+			},
+		});
+		expect(f.events).toEqual([]);
+		expect(f.receipt).not.toHaveBeenCalled();
+	});
 	it("cleans only selected Live archives after a committed deletion and preserves files after a failed transaction", async () => {
 		const f = fixture(),
 			proof = [{ runId: "owned-run" }];
@@ -471,7 +505,7 @@ describe("selected reset", () => {
 			[{ where: { liveChannelId: { not: null } } }],
 			[{ where: { liveChannelId: null } }],
 		]);
-		expect(result.deletedCounts).toHaveLength(25);
+		expect(result.deletedCounts).toHaveLength(26);
 		expect(result.requiresSetup).toBe(false);
 		expect(f.tables.encodingJob?.updateMany).not.toHaveBeenCalled();
 		expect(f.tables.watchRule?.updateMany).not.toHaveBeenCalled();
@@ -585,7 +619,7 @@ describe("selected reset", () => {
 	});
 	it("counts all choices with separate alert rule predicates", async () => {
 		const f = fixture();
-		expect(await countResetCategories(f.client)).toHaveLength(25);
+		expect(await countResetCategories(f.client)).toHaveLength(26);
 		expect(f.tables.alertRule?.count.mock.calls).toEqual([
 			[{ where: { liveChannelId: { not: null } } }],
 			[{ where: { liveChannelId: null } }],

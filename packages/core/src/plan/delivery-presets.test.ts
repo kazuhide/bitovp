@@ -10,6 +10,7 @@ import {
 	exportDeliveryPreset,
 	importDeliveryPreset,
 } from "./delivery-presets";
+import { deliverySpecMetaSchema } from "./preset-schemas";
 import { encodingPlanSchema } from "./schema";
 import { planToEncodingTemplateYaml } from "./template";
 import { validatePlan } from "./validate";
@@ -194,6 +195,54 @@ describe("checkDeliverySpec", () => {
 		const deviations = checkDeliverySpec({}, spec);
 		expect(deviations).toHaveLength(3);
 		expect(deviations.every((d) => d.actual === undefined)).toBe(true);
+	});
+
+	it("matches object-valued eq and oneOf after JSONB reorders keys", () => {
+		const stored = deliverySpecMetaSchema.parse(
+			JSON.parse(`{
+				"constraints": [
+					{
+						"path": "layout",
+						"requirement": "Layout",
+						"expect": {"eq": {"left": 4, "size": {"width": 1920, "height": 1080}, "channels": ["L", "R"]}}
+					},
+					{
+						"path": "layout",
+						"requirement": "Allowed layout",
+						"expect": {"oneOf": [{"left": 4, "size": {"width": 1920, "height": 1080}, "channels": ["L", "R"]}]}
+					}
+				]
+			}`),
+		);
+		const layout = {
+			channels: ["L", "R"],
+			size: { height: 1080, width: 1920 },
+			left: 4,
+		};
+		expect(checkDeliverySpec({ layout }, stored)).toEqual([]);
+		expect(
+			checkDeliverySpec(
+				{ layout: { ...layout, channels: ["R", "L"] } },
+				stored,
+			),
+		).toHaveLength(2);
+	});
+
+	it("refuses an unresolved path even when oneOf contains a missing value", () => {
+		expect(
+			checkDeliverySpec(
+				{},
+				{
+					constraints: [
+						{
+							path: "layout",
+							requirement: "Layout",
+							expect: { oneOf: [undefined, null] },
+						},
+					],
+				},
+			),
+		).toHaveLength(1);
 	});
 
 	it("a range constraint over a non-number fails rather than coercing", () => {
@@ -427,5 +476,147 @@ describe('review-205 I3 — import validates the WHOLE metadata, not just "is ob
 		};
 		file.spec.suggestedGate = { rules: "all-of-them", onFail: "EXPLODE" };
 		expect(importDeliveryPreset(JSON.stringify(file)).ok).toBe(false);
+	});
+});
+
+describe("DeliverySpec v2 import and persisted metadata", () => {
+	const profileId = "3f1f0e8e-2c5b-4a4e-9a64-0f6f4d2c9b11";
+	const artifactConstraint = {
+		id: "video-codec",
+		requirement: "Measured video codec",
+		path: "video.0.codec",
+		expect: { eq: "h264" },
+	};
+
+	function shippedSpec() {
+		const spec = deliverySpec("mezz-h264-1080p-50m");
+		if (!spec) throw new Error("shipped spec missing");
+		return spec;
+	}
+
+	it("preserves an unversioned stored spec and the v1 file serialization", () => {
+		const spec = shippedSpec();
+		const metadata = { constraints: spec.constraints };
+		expect(deliverySpecMetaSchema.parse(metadata)).toEqual(metadata);
+		expect(exportDeliveryPreset(spec)).toBe(
+			JSON.stringify({ formatVersion: 1, spec }, null, 2),
+		);
+		const imported = importDeliveryPreset(exportDeliveryPreset(spec));
+		expect(imported.ok).toBe(true);
+		if (imported.ok) expect(imported.spec).not.toHaveProperty("formatVersion");
+	});
+
+	it("imports v2 constraints beside the unchanged plan checks and exports the version only in the container", () => {
+		const spec = shippedSpec();
+		const raw = JSON.stringify({
+			formatVersion: 2,
+			spec: {
+				...spec,
+				qcProfileId: profileId,
+				artifactConstraints: [artifactConstraint],
+			},
+		});
+		const imported = importDeliveryPreset(raw);
+		if (!imported.ok) throw new Error(imported.error);
+		expect(imported.selfDeviations).toEqual([]);
+		expect(imported.spec).toMatchObject({
+			formatVersion: 2,
+			constraints: spec.constraints,
+			artifactConstraints: [
+				{ ...artifactConstraint, severity: "ERROR", requireMeasured: true },
+			],
+			qcProfileId: profileId,
+		});
+		const exported = exportDeliveryPreset(imported.spec);
+		const file = JSON.parse(exported);
+		expect(file.formatVersion).toBe(2);
+		expect(file.spec).not.toHaveProperty("formatVersion");
+		expect(importDeliveryPreset(exported)).toEqual(imported);
+	});
+
+	it("keeps self-deviations visible for v2 plan constraints", () => {
+		const spec = shippedSpec();
+		const imported = importDeliveryPreset(
+			JSON.stringify({
+				formatVersion: 2,
+				spec: {
+					...spec,
+					constraints: [
+						{
+							requirement: "Intended video codec",
+							path: "renditions.0.codec",
+							expect: { eq: "AV1" },
+						},
+					],
+					artifactConstraints: [artifactConstraint],
+				},
+			}),
+		);
+		if (!imported.ok) throw new Error(imported.error);
+		expect(imported.selfDeviations).toEqual([
+			{
+				requirement: "Intended video codec",
+				path: "renditions.0.codec",
+				expected: { eq: "AV1" },
+				actual: "H264",
+			},
+		]);
+	});
+
+	it("rejects artifact constraints and profile references in v1", () => {
+		const spec = shippedSpec();
+		const metadata = { constraints: spec.constraints };
+		for (const extra of [
+			{ artifactConstraints: [artifactConstraint] },
+			{ qcProfileId: profileId },
+			{ formatVersion: 3 },
+		]) {
+			expect(
+				deliverySpecMetaSchema.safeParse({ ...metadata, ...extra }).success,
+			).toBe(false);
+			expect(
+				importDeliveryPreset(
+					JSON.stringify({ formatVersion: 1, spec: { ...spec, ...extra } }),
+				).ok,
+			).toBe(false);
+		}
+	});
+
+	it("rejects malformed, ambiguous or duplicate v2 artifact constraints", () => {
+		const spec = shippedSpec();
+		for (const invalid of [
+			{ formatVersion: 1, artifactConstraints: [artifactConstraint] },
+			{
+				qcProfileId: "not-a-profile-id",
+				artifactConstraints: [artifactConstraint],
+			},
+			{ artifactConstraints: [] },
+			{ artifactConstraints: [artifactConstraint, artifactConstraint] },
+			{ artifactConstraints: [{ ...artifactConstraint, expect: {} }] },
+			{
+				artifactConstraints: [
+					{ ...artifactConstraint, expect: { oneOf: "h264" } },
+				],
+			},
+			{
+				artifactConstraints: [
+					{ ...artifactConstraint, expect: { regex: "[" } },
+				],
+			},
+		]) {
+			expect(
+				importDeliveryPreset(
+					JSON.stringify({ formatVersion: 2, spec: { ...spec, ...invalid } }),
+				).ok,
+			).toBe(false);
+		}
+		expect(
+			importDeliveryPreset(
+				JSON.stringify({
+					formatVersion: 3,
+					spec: { ...spec, artifactConstraints: [artifactConstraint] },
+				}),
+			).ok,
+		).toBe(false);
 	});
 });

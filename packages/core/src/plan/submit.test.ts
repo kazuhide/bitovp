@@ -350,3 +350,187 @@ describe("submitEncodingJob", () => {
 		]);
 	});
 });
+
+describe("File QC and stored delivery commitments", () => {
+	const presetId = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+	const candidate = encodingPlanSchema.parse(PLAN);
+	const constraints = [
+		{
+			requirement: "Accepted plan name",
+			path: "name",
+			expect: { eq: candidate.name },
+		},
+	];
+	const usedPreset = {
+		...candidate,
+		delivery: { specId: presetId.toUpperCase(), onDeviation: "REFUSE" },
+	};
+	const preset = {
+		id: presetId,
+		name: "Delivery template",
+		spec: { constraints },
+	};
+
+	it("resolves the organization's preset UUID and retains the commitment", async () => {
+		const load = vi.fn(async () => preset);
+		const t = makeDeps({ loadDeliveryPreset: load });
+		expect(await submitEncodingJob(usedPreset, t.deps)).toMatchObject({
+			ok: true,
+		});
+		expect(load).toHaveBeenCalledExactlyOnceWith(presetId);
+		expect(t.created[0]?.plan.delivery).toEqual(usedPreset.delivery);
+	});
+
+	it.each([
+		"REFUSE",
+		"WARN",
+	] as const)("evaluates the stored plan constraints in %s mode", async (onDeviation) => {
+		const t = makeDeps({ loadDeliveryPreset: async () => preset });
+		const outcome = await submitEncodingJob(
+			{
+				...usedPreset,
+				name: "Deviating candidate",
+				delivery: { specId: presetId, onDeviation },
+			},
+			t.deps,
+		);
+		if (onDeviation === "REFUSE") {
+			expect(outcome).toMatchObject({ ok: false, code: "DELIVERY_DEVIATION" });
+			expect(t.enqueued).toEqual([]);
+		} else {
+			expect(outcome).toMatchObject({
+				ok: true,
+				issues: expect.arrayContaining([
+					expect.objectContaining({
+						code: "PLAN_DELIVERY_DEVIATION",
+						level: "warning",
+					}),
+				]),
+			});
+			expect(t.created[0]?.deliveryWarnings).toEqual([
+				expect.objectContaining({
+					code: "PLAN_DELIVERY_DEVIATION",
+					level: "warning",
+				}),
+			]);
+			expect(t.deps.recordEgress).toHaveBeenCalledWith(
+				expect.arrayContaining([
+					expect.objectContaining({
+						code: "PLAN_DELIVERY_DEVIATION",
+						level: "warning",
+					}),
+				]),
+				ACCOUNT_ID,
+			);
+		}
+	});
+
+	it("keeps the saved refusal headline compact and retains every issue", async () => {
+		const failedConstraints = Array.from({ length: 6 }, (_, index) => ({
+			requirement: `Requirement ${index}`,
+			path: "name",
+			expect: { eq: `Different name ${index}` },
+		}));
+		const t = makeDeps({
+			loadDeliveryPreset: async () => ({
+				...preset,
+				spec: { constraints: failedConstraints },
+			}),
+		});
+		expect(await submitEncodingJob(usedPreset, t.deps)).toMatchObject({
+			ok: false,
+			code: "DELIVERY_DEVIATION",
+			message: "Plan does not meet the saved delivery specification",
+			issues: failedConstraints.map(() => ({
+				code: "PLAN_DELIVERY_DEVIATION",
+				level: "error",
+				message: "Delivery requirement at name was not satisfied",
+				path: "name",
+			})),
+		});
+		expect(t.created).toEqual([]);
+		expect(t.enqueued).toEqual([]);
+	});
+
+	it("refuses corrupted saved spec metadata even when plan deviations are advisory", async () => {
+		const t = makeDeps({
+			loadDeliveryPreset: async () => ({
+				...preset,
+				spec: { constraints, formatVersion: 2, artifactConstraints: [] },
+			}),
+		});
+		const outcome = await submitEncodingJob(
+			{
+				...candidate,
+				delivery: { specId: presetId, onDeviation: "WARN" },
+			},
+			t.deps,
+		);
+		expect(outcome).toMatchObject({
+			ok: false,
+			code: "DELIVERY_DEVIATION",
+			issues: [expect.objectContaining({ code: "PLAN_DELIVERY_SPEC_INVALID" })],
+		});
+		expect(t.created).toEqual([]);
+	});
+
+	it("refuses an unavailable stored UUID even when plan deviations are advisory", async () => {
+		const t = makeDeps({ loadDeliveryPreset: async () => null });
+		const outcome = await submitEncodingJob(
+			{
+				...candidate,
+				delivery: { specId: presetId, onDeviation: "WARN" },
+			},
+			t.deps,
+		);
+		expect(outcome).toMatchObject({
+			ok: false,
+			code: "DELIVERY_DEVIATION",
+			issues: [
+				expect.objectContaining({
+					code: "PLAN_DELIVERY_SPEC_UNKNOWN",
+					level: "error",
+				}),
+			],
+		});
+		expect(t.created).toEqual([]);
+		expect(t.enqueued).toEqual([]);
+	});
+
+	it("retains a historical preset commitment during a rerun without reloading it", async () => {
+		const load = vi.fn(async () => null);
+		const t = makeDeps({
+			loadDeliveryPreset: load,
+			skipDeliveryCommitment: true,
+		});
+		expect(await submitEncodingJob(usedPreset, t.deps)).toMatchObject({
+			ok: true,
+		});
+		expect(load).not.toHaveBeenCalled();
+	});
+
+	it("parses the File QC contract and refuses execution before admission side effects", async () => {
+		const plan = encodingPlanSchema.parse({
+			...candidate,
+			qc: { vmaf: false, fileQc: { profileId: presetId } },
+		});
+		expect(plan.qc?.fileQc).toEqual({
+			profileId: presetId,
+			onFail: "MARK_ONLY",
+			compareWithSource: true,
+		});
+		expect(candidate.qc).toBeUndefined();
+		const loadAccount = vi.fn(async () => ({ defaults: {} }));
+		const t = makeDeps({
+			loadAccountDefaults: loadAccount,
+			skipDeliveryCommitment: true,
+		});
+		expect(await submitEncodingJob(plan, t.deps)).toMatchObject({
+			ok: false,
+			code: "FILE_QC_UNAVAILABLE",
+		});
+		expect(loadAccount).not.toHaveBeenCalled();
+		expect(t.deps.recordEgress).not.toHaveBeenCalled();
+		expect(t.created).toEqual([]);
+	});
+});

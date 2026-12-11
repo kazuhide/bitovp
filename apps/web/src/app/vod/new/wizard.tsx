@@ -8,6 +8,7 @@ import {
 	INTERNAL_HEVC_V2_BCF_VERSION,
 	resolveStandaloneVodAnalysisTarget,
 	standaloneVodAnalysisSchema,
+	storedDeliveryPresetId,
 } from "@bitovp/core";
 import {
 	MAX_VOD_TIMELINE_SOURCES,
@@ -156,6 +157,55 @@ import {
 	ManifestSection,
 	measureOnlyLabel,
 } from "./wizard-sections";
+
+function WizardSubmissionError({
+	error,
+	fallback,
+}: {
+	error: unknown;
+	fallback: string;
+}) {
+	const details = error instanceof ApiError ? error.details : null;
+	const issues =
+		details &&
+		typeof details === "object" &&
+		"issues" in details &&
+		Array.isArray(details.issues)
+			? (details.issues as unknown[])
+			: [];
+	const fields = [
+		...new Set(
+			issues.flatMap((issue) => {
+				if (
+					typeof issue !== "object" ||
+					issue === null ||
+					!("code" in issue) ||
+					issue.code !== "PLAN_DELIVERY_DEVIATION" ||
+					!("path" in issue) ||
+					typeof issue.path !== "string" ||
+					issue.path.length > 200 ||
+					!/^[A-Za-z0-9_.-]+$/.test(issue.path)
+				)
+					return [];
+				return [issue.path];
+			}),
+		),
+	];
+	return (
+		<div role="alert" className="space-y-1 text-red-400 text-sm">
+			<p>{error instanceof ApiError ? error.message : fallback}</p>
+			{fields.length > 0 ? (
+				<ul className="max-h-40 space-y-1 overflow-y-auto">
+					{fields.map((field) => (
+						<li key={field}>
+							<code>{field}</code>
+						</li>
+					))}
+				</ul>
+			) : null}
+		</div>
+	);
+}
 
 const STEPS: MessageKey[] = [
 	"wizard.basics",
@@ -506,13 +556,19 @@ export function VodWizard({
 	// edit is checked against the spec the operator started from. Dismissible
 	// — drift is legitimate; silence about it is the only failure mode.
 	const [driftSpec, setDriftSpec] = useState<{
-		/** Shipped DELIVERY_SPECS id — null for user-preset-carried specs,
-		 * which have constraints but no id the submit gate would accept. */
+		/** Shipped delivery spec ID or the UUID of a saved delivery preset. */
 		id: string | null;
 		name: string;
 		constraints: DeliveryConstraint[];
 	} | null>(null);
 	const [driftOpen, setDriftOpen] = useState(false);
+	// Only a new opt-in from this banner is cleared on dismissal. Mode edits
+	// to an existing commitment keep its original ownership.
+	const [chosenDeliveryCommitment, setChosenDeliveryCommitment] =
+		useState<WizardState["delivery"]>();
+	const activeSpecId = storedDeliveryPresetId(state) ?? state.delivery?.specId;
+	const otherDeliveryCommitment =
+		activeSpecId !== driftSpec?.id ? state.delivery : undefined;
 	// Derived, not stored — survives drafts/presets setting the version
 	// externally (P2) without a flag to keep in sync.
 	const pinnedVersion = !ENCODER_VERSION_OPTIONS.some(
@@ -647,8 +703,10 @@ export function VodWizard({
 		retry: false,
 		queryFn: () =>
 			apiFetch<{
+				id: string;
 				name: string;
 				body: Record<string, unknown>;
+				spec?: { constraints: DeliveryConstraint[] } | null;
 				updatedAt: string;
 			}>(`/api/presets/${loadPresetId}`),
 	});
@@ -665,6 +723,7 @@ export function VodWizard({
 		queryFn: () =>
 			apiFetch<{
 				spec: {
+					id: string;
 					name: string;
 					plan: Record<string, unknown>;
 					constraints: DeliveryConstraint[];
@@ -715,23 +774,14 @@ export function VodWizard({
 			: presetName;
 	// A user preset saved FROM a delivery-preset import carries its spec
 	// beside the plan; loading it re-arms the same drift banner.
+	const savedPreset = userPreset.data;
 	const loadedSpec = deliveryPresetId
 		? deliveryPreset.data?.spec
-		: loadPresetId
-			? (
-					userPreset.data as
-						| {
-								name: string;
-								spec?: { constraints: DeliveryConstraint[] } | null;
-						  }
-						| undefined
-				)?.spec && {
-					name: userPreset.data?.name ?? "",
-					constraints: (
-						userPreset.data as unknown as {
-							spec: { constraints: DeliveryConstraint[] };
-						}
-					).spec.constraints,
+		: loadPresetId && savedPreset?.spec
+			? {
+					id: savedPreset.id,
+					name: savedPreset.name,
+					constraints: savedPreset.spec.constraints,
 				}
 			: undefined;
 	useEffect(() => {
@@ -753,7 +803,7 @@ export function VodWizard({
 		setDriftSpec(
 			loadedSpec
 				? {
-						id: (loadedSpec as { id?: string }).id ?? null,
+						id: loadedSpec.id ?? null,
 						name: loadedSpec.name,
 						constraints: loadedSpec.constraints,
 					}
@@ -979,6 +1029,24 @@ export function VodWizard({
 
 	const patch = (partial: Partial<WizardState>) =>
 		setState((prev) => patchWizardState(prev, partial, simple));
+
+	const updateDeliveryCommitment = (
+		specId: string | null,
+		onDeviation?: "WARN" | "REFUSE",
+	) => {
+		if (imported || specId === null || otherDeliveryCommitment) return;
+		const previous = state.delivery;
+		const delivery = onDeviation
+			? { specId: previous?.specId ?? specId, onDeviation }
+			: undefined;
+		setState((prev) =>
+			prev.delivery === previous
+				? patchWizardState(prev, { delivery }, simple)
+				: prev,
+		);
+		if (!previous || previous === chosenDeliveryCommitment)
+			setChosenDeliveryCommitment(delivery);
+	};
 
 	const switchFlow = (next: VodFlow) => {
 		if (!activeFlow || next === activeFlow) return;
@@ -1284,22 +1352,21 @@ export function VodWizard({
 						</div>
 					) : null,
 				)}
-				{driftSpec && !imported ? (
-					/*
-					 * The COMMITMENT control ('s last enum gap, ledger
-					 * #82's plan field). `state.delivery` and its round-trip were
-					 * plumbed when #82 landed, but no form ever wrote it — WARN and
-					 * REFUSE were reachable only by hand-editing plan JSON. This
-					 * strip renders whenever a spec is tracked, DRIFTING OR NOT,
-					 * because committing to a spec you currently satisfy is exactly
-					 * when REFUSE is cheap to adopt. Default is "banner only",
-					 * which preserves the behaviour every existing flow had.
-					 */
+				{!imported && (driftSpec || otherDeliveryCommitment) ? (
 					<div className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
-						<p className="text-sm text-zinc-300">
-							{t("wizardX.deliverySpecLoaded", { name: driftSpec.name })}
-						</p>
-						{driftSpec.id !== null ? (
+						{driftSpec ? (
+							<p className="text-sm text-zinc-300">
+								{t("wizardX.deliverySpecLoaded", { name: driftSpec.name })}
+							</p>
+						) : null}
+						{otherDeliveryCommitment ? (
+							<p className="break-all text-xs text-zinc-400">
+								{t("wizardX.deliveryActiveCommitment", {
+									specId: otherDeliveryCommitment.specId,
+									mode: otherDeliveryCommitment.onDeviation ?? "REFUSE",
+								})}
+							</p>
+						) : driftSpec && driftSpec.id !== null ? (
 							<span className="flex items-center gap-2 text-xs text-zinc-400">
 								{/* htmlFor, not a wrapping label: with the select nested,
 								    the label's accessible text swallows the option text and
@@ -1310,19 +1377,17 @@ export function VodWizard({
 								<SelectNative
 									id="wz-delivery-commit"
 									className="h-8 w-auto text-xs"
-									value={state.delivery?.onDeviation ?? ""}
+									value={
+										state.delivery
+											? (state.delivery.onDeviation ?? "REFUSE")
+											: ""
+									}
 									onChange={(e) => {
-										const value = e.target.value;
-										const id = driftSpec.id;
-										patch({
-											delivery:
-												value === "" || id === null
-													? undefined
-													: {
-															specId: id,
-															onDeviation: value as "REFUSE" | "WARN",
-														},
-										});
+										const mode = e.target.value;
+										updateDeliveryCommitment(
+											driftSpec.id,
+											mode === "WARN" || mode === "REFUSE" ? mode : undefined,
+										);
 									}}
 								>
 									<option value="">{t("wizardX.deliveryCommitNone")}</option>
@@ -1360,15 +1425,13 @@ export function VodWizard({
 									variant="ghost"
 									size="sm"
 									onClick={() => {
-										// Dismiss = stop tracking this spec entirely; drift is
-										// legitimate, silence about it was the failure mode and
-										// the operator has now seen it. The COMMITMENT goes with
-										// it: a dismissed spec that kept refusing submissions
-										// would be invisible enforcement — the exact opposite of
-										// what dismissing says.
 										setDriftSpec(null);
 										setDriftOpen(false);
-										patch({ delivery: undefined });
+										if (
+											state.delivery &&
+											state.delivery === chosenDeliveryCommitment
+										)
+											updateDeliveryCommitment(driftSpec.id);
 									}}
 								>
 									{t("wizardX.deliveryDriftDismiss")}
@@ -1526,11 +1589,10 @@ export function VodWizard({
 							</Field>
 						)}
 						{submit.isError ? (
-							<p role="alert" className="text-red-400 text-sm">
-								{submit.error instanceof ApiError
-									? submit.error.message
-									: t("wizard.submitFailed")}
-							</p>
+							<WizardSubmissionError
+								error={submit.error}
+								fallback={t("wizard.submitFailed")}
+							/>
 						) : null}
 						{pendingPlaceholders > 0 ? (
 							<p role="alert" className="text-red-400 text-sm">
@@ -2445,11 +2507,10 @@ export function VodWizard({
 								</div>
 							) : null}
 							{submit.isError ? (
-								<p role="alert" className="text-red-400 text-sm">
-									{submit.error instanceof ApiError
-										? submit.error.message
-										: t("wizard.submitFailed")}
-								</p>
+								<WizardSubmissionError
+									error={submit.error}
+									fallback={t("wizard.submitFailed")}
+								/>
 							) : null}
 							{updateTemplate.isError ? (
 								<p role="alert" className="text-red-400 text-sm">

@@ -227,7 +227,15 @@ export function ResetClient() {
 						<p className="mt-3 text-xs text-zinc-400">
 							{t("settingsX.resetSelectionKept")}
 						</p>
-						{data.selectionBlocked ? (
+						{data.fileQcWorkActive ? (
+							<p role="alert" className="mt-3 text-amber-300 text-xs">
+								{t("settingsX.resetFileQcWorkActive")}
+							</p>
+						) : null}
+						{data.selectionBlocked &&
+						(!data.fileQcWorkActive ||
+							data.active.totals.liveChannels > 0 ||
+							data.active.totals.pseudoLiveFeeds > 0) ? (
 							<div role="alert" className="mt-3 text-amber-300 text-xs">
 								<p>{t("settingsX.resetLiveOwnershipPending")}</p>
 								<ul>

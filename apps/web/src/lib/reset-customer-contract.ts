@@ -22,6 +22,7 @@ export const RESET_DELETE_CATEGORY_MESSAGE_KEYS = {
 	liveSchedules: "settingsX.resetDeleteLiveSchedules",
 	pseudoLiveFeeds: "settingsX.resetDeletePseudoLiveFeeds",
 	vmafMeasurements: "settingsX.resetDeleteVmafMeasurements",
+	fileQcReports: "settingsX.resetDeleteFileQcReports",
 	storageChecks: "settingsX.resetDeleteStorageChecks",
 	watchFolderHistory: "settingsX.resetDeleteWatchFolderHistory",
 	alertHistory: "settingsX.resetDeleteAlertHistory",
@@ -261,6 +262,7 @@ export const resetPreviewResponseSchema = z
 		watchFoldersToDisable: z.number().int().nonnegative(),
 		confirmation: z.literal("RESET"),
 		selectionBlocked: z.boolean().optional(),
+		fileQcWorkActive: z.literal(true).optional(),
 	})
 	.strict();
 

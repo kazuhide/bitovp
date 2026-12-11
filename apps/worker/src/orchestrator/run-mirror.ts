@@ -329,6 +329,21 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 					if (providerAt && marker?.at && providerAt <= marker.at) {
 						throw new StaleHeartbeatPollError();
 					}
+					// Push and its fallback Pull share the channel-first order. An
+					// earlier Push can own the channel before updating the marker.
+					// Waiting here preserves the Pull's response without holding the run.
+					if (
+						marker &&
+						!(await tryLockCurrentPollChannel(
+							tx,
+							liveChannelId,
+							token.runId,
+							encodingId,
+							"channel-first",
+						))
+					)
+						throw new StaleHeartbeatPollError();
+					signal?.throwIfAborted();
 					let observationAt = at;
 					let sample = redactedSample;
 					let deltas = history.deltas;
@@ -337,6 +352,8 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							...scope,
 							...(marker
 								? {
+										status: "RUNNING" as const,
+										providerTerminalAt: null,
 										lastHeartbeatPushAt: marker.at,
 										lastHeartbeatPushWebhookId: marker.webhookId,
 									}
@@ -360,6 +377,8 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 								AND "liveChannelId" = ${liveChannelId}::uuid
 								AND "bitmovinEncodingId" = ${encodingId}
 								AND "heartbeatPollEpoch" = ${token.epoch}
+								AND status = 'RUNNING'
+								AND "providerTerminalAt" IS NULL
 							FOR UPDATE`;
 						signal?.throwIfAborted();
 						const lastRaw = record(current?.lastHeartbeat)
@@ -390,9 +409,10 @@ export function createHeartbeatDoor(prisma: AppPrismaClient) {
 							data: { lastHeartbeat: sample, lastHeartbeatAt: observationAt },
 						});
 					}
-					// Channel-first transitions may already be waiting for this run.
-					// A miss must roll back the run sample, not just its projection.
+					// The older run-first path never waits behind a transition.
+					// Roll back its sample if the channel or current run moved.
 					if (
+						!marker &&
 						!(await tryLockCurrentPollChannel(
 							tx,
 							liveChannelId,

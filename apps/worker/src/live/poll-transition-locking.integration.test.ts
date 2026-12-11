@@ -455,6 +455,83 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				),
 			).resolves.toBe(false);
 
+			// The inverse crossing: Push owns the channel lock before it
+			// writes the run marker. A newer Pull must wait with no run lock.
+			const writingPush = barrier();
+			const releasePush = barrier();
+			let pushPid = 0;
+			const heldPushClient = instrumentTransactions(tenant, async (tx) => {
+				pushPid = await backendPid(tx);
+				return new Proxy(tx, {
+					get(target, key) {
+						const value = Reflect.get(target, key);
+						if (key !== "$queryRaw") return value;
+						return async (
+							statement: TemplateStringsArray,
+							...values: unknown[]
+						) => {
+							const result = await Reflect.apply(value, target, [
+								statement,
+								...values,
+							]);
+							if (
+								statement.raw.join("").includes('FROM "WebhookRegistration"')
+							) {
+								writingPush.release();
+								await releasePush.ready;
+							}
+							return result;
+						};
+					},
+				});
+			});
+			const concurrentPushAt = new Date(now.getTime() + 5_000);
+			const laterProvider = new Date(now.getTime() + 8_000);
+			const laterRaw = {
+				...crossedRaw,
+				timestamp: laterProvider.toISOString(),
+			};
+			const writingPull = barrier();
+			let pullPid = 0;
+			const crossingPull = createHeartbeatDoor(
+				instrumentTransactions(tenant, async (tx) => {
+					pullPid = await backendPid(tx);
+					writingPull.release();
+					return tx;
+				}),
+			);
+			const pushed = deliver(
+				heldPushClient,
+				concurrentPushAt,
+				"DISCONNECTED",
+				evaluatePush,
+			);
+			await writingPush.ready;
+			const pulled = crossingPull.recordHeartbeat(
+				channel.id,
+				encodingId,
+				new Date(now.getTime() + 4_000),
+				{ at: new Date(now.getTime() + 4_000).toISOString(), raw: laterRaw },
+				{ ...crossedToken, pushObservation: { at: now, webhookId } },
+				{ raw: laterRaw, deltas: {}, receivedAt: laterProvider },
+			);
+			try {
+				await writingPull.ready;
+				await expect(
+					Promise.race([
+						waitForBlockedBy(admin, pullPid, pushPid).then(() => "waiting"),
+						pulled.then((landed) => (landed ? "early write" : "discarded")),
+					]),
+				).resolves.toBe("waiting");
+			} finally {
+				releasePush.release();
+				await Promise.allSettled([pushed, pulled]);
+			}
+			await expect(pushed).resolves.toMatchObject({
+				sample: { source: "PUSH" },
+			});
+			await expect(pulled).resolves.toBe(true);
+
 			await expect(
 				deliver(tenant, next, "CONNECTED", evaluatePush),
 			).resolves.toMatchObject({
@@ -481,6 +558,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				{ at: nextPullAt, source: "POLL" },
 				{ at: now, source: "PUSH" },
 				{ at: crossedProvider, source: "POLL" },
+				{ at: concurrentPushAt, source: "PUSH" },
+				{ at: laterProvider, source: "POLL" },
 				{ at: next, source: "PUSH" },
 			]);
 			expect(

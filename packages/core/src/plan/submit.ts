@@ -180,10 +180,8 @@ export type SubmitEncodingJobDeps = {
  * spec-seeded template, contradicting `importDeliveryPreset`'s own policy
  * that a self-deviation does not reject an import.
  *
- * The refusal carries the deviations in `issues` AND spells them into
- * `message`, because the watch sweep persists only the message (review-210
- * C2): an unattended submitter must be able to act on it without opening
- * the UI.
+ * The refusal carries deviations in `issues` so consumers can render a
+ * bounded summary for unattended submissions.
  *
  * `onDeviation: "WARN"` makes plan deviations and unresolved built-in IDs
  * advisory. An unavailable or invalid organization preset cannot authorize
@@ -284,7 +282,7 @@ export function checkDeliveryCommitment(
 			refusal: {
 				ok: false,
 				code: "DELIVERY_DEVIATION",
-				message: issues.map((issue) => issue.message).join(". "),
+				message: "Plan does not meet the saved delivery specification",
 				issues,
 			},
 		};

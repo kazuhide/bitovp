@@ -754,6 +754,23 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					data: { verdict: "FAIL" },
 				}),
 			).rejects.toThrow("A finished remediation requires its recorded QC pass");
+			await expect(
+				a.$transaction(async (tx) => {
+					await tx.fileQcJob.delete({ where: { id: verified.id } });
+					await tx.fileQcJob.create({
+						data: {
+							...destination,
+							id: verified.id,
+							status: "FINISHED",
+							verdict: "PASS",
+							targetSha256: wrongBytes.targetSha256,
+						},
+					});
+				}),
+			).rejects.toMatchObject({ code: "P2003" });
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: verified.id } }),
+			).resolves.toMatchObject({ targetSha256: digest, verdict: "PASS" });
 		});
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {

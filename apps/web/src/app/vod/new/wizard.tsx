@@ -512,15 +512,12 @@ export function VodWizard({
 		constraints: DeliveryConstraint[];
 	} | null>(null);
 	const [driftOpen, setDriftOpen] = useState(false);
-	// Only the commitment created by this control is editable here. A
-	// loaded plan or restored draft carries its own commitment.
+	// Only a new opt-in from this banner is cleared on dismissal. Mode edits
+	// to an existing commitment keep its original ownership.
 	const [chosenDeliveryCommitment, setChosenDeliveryCommitment] =
 		useState<WizardState["delivery"]>();
-	const carriedDeliveryCommitment =
-		state.delivery === chosenDeliveryCommitment &&
-		state.delivery?.specId === driftSpec?.id
-			? undefined
-			: state.delivery;
+	const otherDeliveryCommitment =
+		state.delivery?.specId !== driftSpec?.id ? state.delivery : undefined;
 	// Derived, not stored — survives drafts/presets setting the version
 	// externally (P2) without a flag to keep in sync.
 	const pinnedVersion = !ENCODER_VERSION_OPTIONS.some(
@@ -986,18 +983,16 @@ export function VodWizard({
 		specId: string | null,
 		onDeviation?: "WARN" | "REFUSE",
 	) => {
-		if (imported || specId === null || carriedDeliveryCommitment) return;
+		if (imported || specId === null || otherDeliveryCommitment) return;
+		const previous = state.delivery;
 		const delivery = onDeviation ? { specId, onDeviation } : undefined;
-		setState((prev) => {
-			if (
-				prev.delivery &&
-				(prev.delivery.specId !== specId ||
-					prev.delivery !== chosenDeliveryCommitment)
-			)
-				return prev;
-			return patchWizardState(prev, { delivery }, simple);
-		});
-		setChosenDeliveryCommitment(delivery);
+		setState((prev) =>
+			prev.delivery === previous
+				? patchWizardState(prev, { delivery }, simple)
+				: prev,
+		);
+		if (!previous || previous === chosenDeliveryCommitment)
+			setChosenDeliveryCommitment(delivery);
 	};
 
 	const switchFlow = (next: VodFlow) => {
@@ -1304,18 +1299,18 @@ export function VodWizard({
 						</div>
 					) : null,
 				)}
-				{!imported && (driftSpec || carriedDeliveryCommitment) ? (
+				{!imported && (driftSpec || otherDeliveryCommitment) ? (
 					<div className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
 						{driftSpec ? (
 							<p className="text-sm text-zinc-300">
 								{t("wizardX.deliverySpecLoaded", { name: driftSpec.name })}
 							</p>
 						) : null}
-						{carriedDeliveryCommitment ? (
+						{otherDeliveryCommitment ? (
 							<p className="break-all text-xs text-zinc-400">
 								{t("wizardX.deliveryActiveCommitment", {
-									specId: carriedDeliveryCommitment.specId,
-									mode: carriedDeliveryCommitment.onDeviation ?? "REFUSE",
+									specId: otherDeliveryCommitment.specId,
+									mode: otherDeliveryCommitment.onDeviation ?? "REFUSE",
 								})}
 							</p>
 						) : driftSpec && driftSpec.id !== null ? (
@@ -1329,7 +1324,11 @@ export function VodWizard({
 								<SelectNative
 									id="wz-delivery-commit"
 									className="h-8 w-auto text-xs"
-									value={state.delivery?.onDeviation ?? ""}
+									value={
+										state.delivery
+											? (state.delivery.onDeviation ?? "REFUSE")
+											: ""
+									}
 									onChange={(e) => {
 										const mode = e.target.value;
 										updateDeliveryCommitment(
@@ -1375,7 +1374,11 @@ export function VodWizard({
 									onClick={() => {
 										setDriftSpec(null);
 										setDriftOpen(false);
-										updateDeliveryCommitment(driftSpec.id);
+										if (
+											state.delivery &&
+											state.delivery === chosenDeliveryCommitment
+										)
+											updateDeliveryCommitment(driftSpec.id);
 									}}
 								>
 									{t("wizardX.deliveryDriftDismiss")}

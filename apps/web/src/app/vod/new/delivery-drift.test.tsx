@@ -2,6 +2,11 @@ import { DELIVERY_SPECS } from "@bitovp/core";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	draftFingerprint,
+	draftKey,
+	writeWizardDraft,
+} from "@/lib/wizard-draft";
 import { renderWithQuery as wrap } from "@/test/render";
 import { readVodPlanJson } from "@/test/vod-plan-preview";
 
@@ -16,6 +21,7 @@ vi.mock("next/navigation", () => ({
 	useRouter: () => ({ replace, push: vi.fn() }),
 }));
 
+import { tryImportPresetIntoWizard } from "./plan-to-wizard";
 import { VodWizard } from "./wizard";
 
 /**
@@ -59,6 +65,7 @@ function mockApi(plan: unknown) {
 }
 
 beforeEach(() => {
+	localStorage.clear();
 	vi.clearAllMocks();
 });
 
@@ -240,12 +247,20 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 			inherited: { specId: presetId, onDeviation: "WARN" },
 			version: 2,
 		},
-	])("$name", async ({ inherited, version }) => {
+		{
+			name: "edits the matching REFUSE restored from a v1 draft and preserves the edit through dismissal",
+			inherited: { specId: presetId, onDeviation: "REFUSE" },
+			version: 1,
+			restored: true,
+		},
+	] as const)("$name", async (fixture) => {
+		const { inherited, version } = fixture;
+		const restored = "restored" in fixture;
 		const accountId = "33333333-3333-4333-8333-333333333333";
 		const credentialId = "44444444-4444-4444-8444-444444444444";
 		const body = {
 			...spec.plan,
-			...(inherited ? { delivery: inherited } : {}),
+			...(inherited && !restored ? { delivery: inherited } : {}),
 			bitmovin: { ...spec.plan.bitmovin, accountId },
 			inputs: spec.plan.inputs.map((input) => ({ ...input, credentialId })),
 			outputs: spec.plan.outputs.map((output) => ({ ...output, credentialId })),
@@ -301,12 +316,40 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 			return [];
 		});
 
+		if (restored) {
+			const mapped = tryImportPresetIntoWizard(body);
+			if (!mapped.ok) throw new Error("Expected a form-mappable preset");
+			writeWizardDraft(
+				draftKey(
+					["fixture-organization", "fixture-operator"],
+					"vod",
+					`user:${presetId}:${draftFingerprint(body)}`,
+				),
+				"vod",
+				{ ...mapped.state, delivery: inherited },
+				0,
+			);
+		}
 		wrap(<VodWizard userPresetId={presetId} />);
+		let submittedMode = inherited?.onDeviation;
 		if (inherited) {
-			const commitment = `Enforcing ${inherited.specId} (${inherited.onDeviation})`;
+			if (restored)
+				await userEvent.click(
+					await screen.findByRole("button", { name: "Restore" }),
+				);
 			await screen.findByText(/Deviates from Org saved mezz/);
-			expect(screen.queryByLabelText("Enforcement")).not.toBeInTheDocument();
-			expect(screen.getByText(commitment)).toBeInTheDocument();
+			if (inherited.specId === presetId) {
+				const enforcement = screen.getByLabelText("Enforcement");
+				expect(enforcement).toHaveValue(inherited.onDeviation);
+				if (restored) {
+					await userEvent.selectOptions(enforcement, "WARN");
+					expect(enforcement).toHaveValue("WARN");
+					submittedMode = "WARN";
+				}
+			} else {
+				expect(screen.queryByLabelText("Enforcement")).not.toBeInTheDocument();
+			}
+			const commitment = `Enforcing ${inherited.specId} (${submittedMode})`;
 			await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 			expect(
 				screen.queryByText(/Deviates from Org saved mezz/),
@@ -333,7 +376,10 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		await waitFor(() => expect(submitted()).toBeDefined());
 		expect(JSON.parse(String(submitted()?.[1]?.body))).toMatchObject({
 			plan: {
-				delivery: inherited ?? { specId: presetId, onDeviation: "REFUSE" },
+				delivery: {
+					specId: inherited?.specId ?? presetId,
+					onDeviation: submittedMode ?? "REFUSE",
+				},
 			},
 		});
 	});

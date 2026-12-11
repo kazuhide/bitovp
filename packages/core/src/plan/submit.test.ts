@@ -425,6 +425,33 @@ describe("File QC and stored delivery commitments", () => {
 		}
 	});
 
+	it("keeps the saved refusal headline compact and retains every issue", async () => {
+		const failedConstraints = Array.from({ length: 6 }, (_, index) => ({
+			requirement: `Requirement ${index}`,
+			path: "name",
+			expect: { eq: `Different name ${index}` },
+		}));
+		const t = makeDeps({
+			loadDeliveryPreset: async () => ({
+				...preset,
+				spec: { constraints: failedConstraints },
+			}),
+		});
+		expect(await submitEncodingJob(usedPreset, t.deps)).toMatchObject({
+			ok: false,
+			code: "DELIVERY_DEVIATION",
+			message: "Plan does not meet the saved delivery specification",
+			issues: failedConstraints.map(() => ({
+				code: "PLAN_DELIVERY_DEVIATION",
+				level: "error",
+				message: "Delivery requirement at name was not satisfied",
+				path: "name",
+			})),
+		});
+		expect(t.created).toEqual([]);
+		expect(t.enqueued).toEqual([]);
+	});
+
 	it("refuses corrupted saved spec metadata even when plan deviations are advisory", async () => {
 		const t = makeDeps({
 			loadDeliveryPreset: async () => ({

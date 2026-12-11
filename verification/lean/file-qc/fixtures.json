@@ -1,0 +1,39 @@
+[
+  {
+    "name": "Three-second head slate fully covers black",
+    "operation": "ignoreRegions",
+    "input": {
+      "target": {"startMs": 0, "endMs": 2000},
+      "minTriggerMs": 500,
+      "durationMs": 12000,
+      "spec": {"headMs": 3000, "tailMs": 0, "explicit": []},
+      "ruleId": "VIDEO_BLACK_FRAME"
+    },
+    "expected": {
+      "remainingIntervals": [],
+      "totalRemainingMs": 0,
+      "effectiveDurationMs": 0,
+      "ignoredByRegion": true,
+      "triggers": false
+    }
+  },
+  {
+    "name": "Missing optional measurement has its own outcome",
+    "operation": "artifactConstraint",
+    "input": {
+      "actual": null,
+      "constraint": {
+        "requireMeasured": false,
+        "expect": {"eq": "null", "notEq": null, "oneOf": null, "gte": null, "lte": null, "regex": null}
+      },
+      "regexEvidence": null
+    },
+    "expected": "skippedOptional"
+  },
+  {
+    "name": "A failed v1 plan remains failed",
+    "operation": "deliverySpec",
+    "input": {"formatVersion": 1, "planCompliant": false, "artifactChecks": []},
+    "expected": false
+  }
+]

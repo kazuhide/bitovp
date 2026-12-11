@@ -1,0 +1,13 @@
+name = "bitovp-file-qc"
+version = "0.1.0"
+defaultTargets = ["bitovp-file-qc-oracle"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "FileQc"
+
+[[lean_exe]]
+name = "bitovp-file-qc-oracle"
+root = "Main"

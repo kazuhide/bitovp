@@ -107,6 +107,40 @@ describe("POST /api/presets", () => {
 		expect(json).not.toHaveProperty("body");
 	});
 
+	it("persists v2 QC metadata beside the parsed plan", async () => {
+		const artifactConstraint = {
+			id: "video-codec",
+			path: "video.0.codec",
+			requirement: "Measured video codec",
+			expect: { eq: "h264" },
+		};
+		const spec = {
+			formatVersion: 2,
+			constraints: [
+				{
+					path: "renditions.0.codec",
+					requirement: "Planned video codec",
+					expect: { eq: "H264" },
+				},
+			],
+			artifactConstraints: [artifactConstraint],
+		};
+		create.mockResolvedValueOnce({ id: "p2", name: "delivery" });
+		const response = await POST(
+			postRequest({ name: "delivery", plan: VALID_PLAN, spec }),
+		);
+		expect(response.status).toBe(201);
+		expect(create.mock.calls[0]?.[0]?.data).toMatchObject({
+			body: encodingPlanSchema.parse(VALID_PLAN),
+			spec: {
+				...spec,
+				artifactConstraints: [
+					{ ...artifactConstraint, severity: "ERROR", requireMeasured: true },
+				],
+			},
+		});
+	});
+
 	it("400s a malformed request (missing plan)", async () => {
 		const res = await POST(postRequest({ name: "no-plan" }));
 		expect(res.status).toBe(400);

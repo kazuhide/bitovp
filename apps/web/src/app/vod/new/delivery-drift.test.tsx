@@ -1,5 +1,5 @@
 import { DELIVERY_SPECS } from "@bitovp/core";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -221,6 +221,65 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		]);
 		await userEvent.selectOptions(select, "REFUSE");
 		expect(select.value).toBe("REFUSE");
+	});
+
+	it("submits a commitment to the saved delivery preset UUID chosen in the wizard", async () => {
+		const presetId = "00000000-0000-4000-8000-0000000000a9";
+		const accountId = "33333333-3333-4333-8333-333333333333";
+		const credentialId = "44444444-4444-4444-8444-444444444444";
+		const body = {
+			...spec.plan,
+			bitmovin: { ...spec.plan.bitmovin, accountId },
+			inputs: spec.plan.inputs.map((input) => ({ ...input, credentialId })),
+			outputs: spec.plan.outputs.map((output) => ({ ...output, credentialId })),
+		};
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === `/api/presets/${presetId}`)
+				return {
+					id: presetId,
+					name: "Org saved mezz",
+					body,
+					spec: { constraints: spec.constraints },
+				};
+			if (url === "/api/auth/session")
+				return {
+					configured: true,
+					authenticated: true,
+					mode: "users",
+					role: "OPERATOR",
+					organizationId: "fixture-organization",
+					effectiveUserId: "fixture-operator",
+				};
+			if (url === "/api/bitmovin-accounts")
+				return [{ id: accountId, label: "Test account" }];
+			if (url === "/api/credentials")
+				return [{ id: credentialId, label: "Storage", provider: "AWS_S3" }];
+			if (url === "/api/encoding-jobs" && init?.method === "POST")
+				return { id: "submitted" };
+			return [];
+		});
+
+		wrap(<VodWizard userPresetId={presetId} />);
+		const enforcement = await screen.findByLabelText("Enforcement");
+		expect(enforcement).toHaveValue("");
+		await userEvent.selectOptions(enforcement, "REFUSE");
+		await userEvent.click(
+			within(
+				screen.getByRole("navigation", { name: /wizard steps/i }),
+			).getByRole("button", { name: /review/i }),
+		);
+		const start = screen.getByRole("button", { name: "Start encoding" });
+		await waitFor(() => expect(start).toBeEnabled());
+		await userEvent.click(start);
+		const submitted = () =>
+			apiFetch.mock.calls.find(
+				([url, init]) =>
+					url === "/api/encoding-jobs" && init?.method === "POST",
+			);
+		await waitFor(() => expect(submitted()).toBeDefined());
+		expect(JSON.parse(String(submitted()?.[1]?.body))).toMatchObject({
+			plan: { delivery: { specId: presetId, onDeviation: "REFUSE" } },
+		});
 	});
 
 	it("dismiss clears the commitment FROM THE PLAN, not just from the screen", async () => {

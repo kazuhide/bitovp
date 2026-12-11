@@ -1,6 +1,7 @@
 import {
 	inspectSavedPlanCompatibility,
 	liveChannelPlanSchema,
+	storedDeliveryPresetId,
 	validateLiveChannel,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "./client";
@@ -35,6 +36,31 @@ export async function readUpgradePreflight(prisma: AppPrismaClient) {
 						watchRules: { select: { id: true, enabled: true } },
 					},
 				});
+				// This administrator reads across tenants. Resolve only each template's
+				// own organization and preset UUID, inside this read-only snapshot.
+				const links = rows.flatMap((row) => {
+					const id =
+						row.kind === "FULL_PLAN"
+							? storedDeliveryPresetId(row.body)
+							: undefined;
+					return id ? [{ id, organizationId: row.organizationId }] : [];
+				});
+				const linked = links.length
+					? await tx.preset.findMany({
+							where: { kind: "FULL_PLAN", OR: links },
+							select: {
+								id: true,
+								organizationId: true,
+								name: true,
+								spec: true,
+							},
+						})
+					: [];
+				const deliveryPresets = new Map(
+					linked
+						.filter((preset) => preset.spec !== null)
+						.map((preset) => [`${preset.organizationId}:${preset.id}`, preset]),
+				);
 				for (const row of rows) {
 					checked++;
 					const live =
@@ -57,7 +83,12 @@ export async function readUpgradePreflight(prisma: AppPrismaClient) {
 									issues: [{ code: "PLAN_PARSE", level: "error" as const }],
 									action: "OPEN_TEMPLATE_AND_RESAVE",
 								}
-						: inspectSavedPlanCompatibility(row.body);
+						: inspectSavedPlanCompatibility(
+								row.body,
+								deliveryPresets.get(
+									`${row.organizationId}:${storedDeliveryPresetId(row.body)}`,
+								),
+							);
 					if (!result.issues.length) continue;
 					affected.push({
 						presetId: row.id,

@@ -113,6 +113,55 @@ describe("DeliveryGallery", () => {
 		expect("plan" in body.spec).toBe(false);
 	});
 
+	it("preserves a v2 file's artifact constraints and profile when saving", async () => {
+		const spec = DELIVERY_SPECS[0];
+		if (!spec) throw new Error("no specs");
+		const qcProfileId = "3f1f0e8e-2c5b-4a4e-9a64-0f6f4d2c9b11";
+		const artifactConstraint = {
+			id: "scan-type",
+			requirement: "Progressive output",
+			path: "video.0.scanType",
+			expect: { eq: "progressive" },
+			severity: "WARN",
+			requireMeasured: false,
+		};
+		wrap(<DeliveryGallery specs={[...DELIVERY_SPECS]} />, "ja");
+		const user = userEvent.setup();
+		await user.upload(
+			await screen.findByLabelText("プリセットファイルを取り込む"),
+			new File(
+				[
+					JSON.stringify({
+						formatVersion: 2,
+						spec: {
+							...spec,
+							qcProfileId,
+							artifactConstraints: [artifactConstraint],
+						},
+					}),
+				],
+				"v2.bitovp-preset.json",
+				{ type: "application/json" },
+			),
+		);
+		await waitFor(() => {
+			expect(apiFetch).toHaveBeenCalledWith(
+				"/api/presets",
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
+		const call = apiFetch.mock.calls.find(([url]) => url === "/api/presets");
+		const body = JSON.parse(String(call?.[1]?.body));
+		expect(body.spec).toEqual({
+			formatVersion: 2,
+			constraints: spec.constraints,
+			suggestedGate: spec.suggestedGate,
+			...(spec.sources ? { sources: spec.sources } : {}),
+			artifactConstraints: [artifactConstraint],
+			qcProfileId,
+		});
+	});
+
 	it("a malformed file shows the error and posts nothing", async () => {
 		wrap(<DeliveryGallery specs={[...DELIVERY_SPECS]} />, "ja");
 		const user = userEvent.setup();

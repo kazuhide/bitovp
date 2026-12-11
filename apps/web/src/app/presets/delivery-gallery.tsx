@@ -37,22 +37,17 @@ export function DeliveryGallery({ specs }: { specs: DeliverySpec[] }) {
 	>(null);
 
 	const save = useMutation({
-		mutationFn: async (spec: DeliverySpec) =>
+		mutationFn: async ({
+			id: _id,
+			name,
+			description,
+			plan,
+			category,
+			...spec
+		}: DeliverySpec) =>
 			apiFetch<{ id: string }>("/api/presets", {
 				method: "POST",
-				body: JSON.stringify({
-					name: spec.name,
-					description: spec.description,
-					plan: spec.plan,
-					category: spec.category,
-					spec: {
-						constraints: spec.constraints,
-						...(spec.suggestedGate
-							? { suggestedGate: spec.suggestedGate }
-							: {}),
-						...(spec.sources ? { sources: spec.sources } : {}),
-					},
-				}),
+				body: JSON.stringify({ name, description, plan, category, spec }),
 			}),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["presets"] });

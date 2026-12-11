@@ -88,6 +88,9 @@ model Credential {
   outputLibraryMediaVersions LibraryMediaVersion[] @relation("EditingOutputCredential")
   renderOutputRuns RenderRun[] @relation("RenderOutputCredential")
   vodClipOperations VodClipOperation[]
+  fileQcJobs FileQcJob[]
+  remediationSources RemediationJob[] @relation("RemediationSourceCredential")
+  remediationDestinations RemediationJob[] @relation("RemediationDestinationCredential")
 
   @@index([provider])
 
@@ -416,6 +419,7 @@ model EncodingJob {
 
   manifests ManifestJob[]
   vmafJobs  VmafJob[]
+  fileQcJobs FileQcJob[]
   librarySources LibrarySource[]
 
   watchedObjects WatchedObject[]
@@ -1860,6 +1864,260 @@ model StorageInspection {
 }
 
 // ---------------------------------------------------------------------------
+// File QC
+// ---------------------------------------------------------------------------
+
+enum FileQcDirection {
+  INTAKE
+  OUTPUT
+}
+
+enum FileQcStatus {
+  PENDING
+  STAGING
+  PROBING
+  ANALYZING
+  EVALUATING
+  FINISHED
+  ERROR
+  CANCELED
+}
+
+enum FileQcVerdict {
+  PASS
+  PASS_WITH_WARNINGS
+  NEEDS_REMEDIATION
+  FAIL
+}
+
+enum FileQcSeverity {
+  INFO
+  WARN
+  ERROR
+  FATAL
+}
+
+enum FileQcCategory {
+  CONTAINER
+  VIDEO_TECH
+  VIDEO_DEFECT
+  HDR_COLOR
+  AUDIO_TECH
+  AUDIO_LOUDNESS
+  AUDIO_DEFECT
+  ARTIFACT_SPEC
+}
+
+enum FileQcReviewStatus {
+  OPEN
+  CONFIRMED
+  WAIVED
+  FALSE_POSITIVE
+}
+
+enum RemediationStatus {
+  PENDING
+  RUNNING
+  VERIFYING
+  FINISHED
+  ERROR
+  CANCELED
+}
+
+model QcProfile {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String          @id @default(uuid()) @db.Uuid
+  slug              String          @db.VarChar(80)
+  name              String          @db.VarChar(120)
+  description       String          @default("")
+  direction         FileQcDirection @default(INTAKE)
+  /// Update with a compare-and-set on this revision and increment on success.
+  revision          Int             @default(1)
+  isBuiltIn         Boolean         @default(false)
+  rules             Json
+  remediationPolicy Json?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  jobs FileQcJob[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, slug])
+  @@index([organizationId, direction])
+}
+
+model FileQcJob {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String          @id @default(uuid()) @db.Uuid
+  direction         FileQcDirection
+  status            FileQcStatus    @default(PENDING)
+  verdict           FileQcVerdict?
+  /// A null trigger key denotes a non-deduplicated manual execution.
+  triggerKey        String?         @db.VarChar(200)
+  requestHash       String          @db.Char(64)
+
+  /// Optional attribution survives parent deletion through the immutable snapshot.
+  encodingJobId     String?         @db.Uuid
+  encodingJob       EncodingJob?    @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
+  presetId          String?         @db.Uuid
+  preset            Preset?         @relation(fields: [presetId], references: [id], onDelete: SetNull)
+  presetRevision    Int?
+  qcProfileId       String?         @db.Uuid
+  qcProfile         QcProfile?      @relation(fields: [qcProfileId], references: [id], onDelete: SetNull)
+  qcProfileRevision Int?
+  referenceQcJobId  String?         @db.Uuid
+  referenceQcJob    FileQcJob?      @relation("FileQcReference", fields: [organizationId, referenceQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "FileQcJob_referenceQcJobId_tenant_fkey")
+  comparedByJobs    FileQcJob[]     @relation("FileQcReference")
+
+  credentialId      String          @db.Uuid
+  credential        Credential      @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  namespaceId       String
+  bucket            String
+  objectKey         String
+  sourceIdentity    Json?
+  targetSha256      String?         @db.Char(64)
+  targetBytes       BigInt?
+
+  /// Effective QC rules and artifact constraints fixed for this job.
+  profileSnapshot    Json
+  /// Report-safe object identity and tool versions.
+  provenance         Json?
+  structuralProbe    Json?
+  signalSummary      Json?
+  recommendedActions Json?
+  findingCounts      Json?
+
+  progressPct       Int             @default(0)
+  currentStage      String?         @db.VarChar(40)
+  leaseToken        String?         @db.Uuid
+  leaseUntil        DateTime?
+  cancelRequestedAt DateTime?
+  attempts          Int             @default(0)
+  error             String?
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  findings     FileQcFinding[]
+  timeSeries   FileQcTimeSeries[]
+  remediations RemediationJob[] @relation("RemediationSourceQc")
+  validations  RemediationJob[] @relation("RemediationOutputQc")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, triggerKey])
+  @@index([organizationId, status, createdAt(sort: Desc)])
+  @@index([organizationId, status, leaseUntil])
+  @@index([organizationId, encodingJobId])
+  @@index([organizationId, presetId])
+  @@index([organizationId, qcProfileId])
+  @@index([organizationId, referenceQcJobId])
+  @@index([organizationId, credentialId, createdAt(sort: Desc)])
+}
+
+model FileQcFinding {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                 String         @id @default(uuid()) @db.Uuid
+  qcJobId            String         @db.Uuid
+  qcJob              FileQcJob      @relation(fields: [qcJobId], references: [id], onDelete: Cascade)
+  ruleId             String         @db.VarChar(80)
+  category           FileQcCategory
+  severity           FileQcSeverity
+  ignoredByRegion    Boolean        @default(false)
+  streamIndex        Int?
+  startSec           Float?
+  endSec             Float?
+  durationSec        Float?
+  startFrame         Int?
+  endFrame           Int?
+  timecodeStart      String?        @db.VarChar(20)
+  timecodeEnd        String?        @db.VarChar(20)
+  measured           Json
+  expected           Json?
+  message            String
+  evidenceThumbnailKey String?
+
+  reviewStatus FileQcReviewStatus @default(OPEN)
+  reviewNote   String?
+  reviewedBy   String?
+  reviewedAt   DateTime?
+  createdAt    DateTime           @default(now())
+
+  @@unique([organizationId, id])
+  @@index([organizationId, qcJobId, severity, startSec])
+  @@index([organizationId, ruleId, createdAt(sort: Desc)])
+}
+
+model FileQcTimeSeries {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id          String    @id @default(uuid()) @db.Uuid
+  qcJobId     String    @db.Uuid
+  qcJob       FileQcJob @relation(fields: [qcJobId], references: [id], onDelete: Cascade)
+  streamTag   String    @db.VarChar(16)
+  metric      String    @db.VarChar(32)
+  intervalMs  Int
+  samplesJson Json?
+  samplesGzip Bytes?
+  createdAt   DateTime  @default(now())
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, qcJobId, streamTag, metric])
+}
+
+model RemediationJob {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String            @id @default(uuid()) @db.Uuid
+  sourceQcJobId     String            @db.Uuid
+  sourceQcJob       FileQcJob         @relation("RemediationSourceQc", fields: [sourceQcJobId], references: [id], onDelete: Restrict)
+  outputQcJobId     String?           @db.Uuid
+  outputQcJob       FileQcJob?        @relation("RemediationOutputQc", fields: [organizationId, outputQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "RemediationJob_outputQcJobId_tenant_fkey")
+  status            RemediationStatus @default(PENDING)
+  recipes           Json
+  srcCredentialId   String            @db.Uuid
+  srcCredential     Credential        @relation("RemediationSourceCredential", fields: [srcCredentialId], references: [id], onDelete: Restrict)
+  srcNamespaceId    String
+  srcBucket         String
+  srcKey            String
+  srcSha256         String            @db.Char(64)
+  dstCredentialId   String            @db.Uuid
+  dstCredential     Credential        @relation("RemediationDestinationCredential", fields: [dstCredentialId], references: [id], onDelete: Restrict)
+  dstNamespaceId    String
+  dstBucket         String
+  dstKey            String
+  dstSha256         String?           @db.Char(64)
+  pass1Stats        Json?
+  redactedArgv      Json?
+  leaseToken        String?           @db.Uuid
+  leaseUntil        DateTime?
+  cancelRequestedAt DateTime?
+  attempts          Int               @default(0)
+  maxAttempts       Int               @default(1)
+  error             String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  startedAt         DateTime?
+  finishedAt        DateTime?
+
+  @@unique([organizationId, id])
+  @@index([organizationId, sourceQcJobId])
+  @@index([organizationId, outputQcJobId])
+  @@index([organizationId, srcCredentialId])
+  @@index([organizationId, dstCredentialId])
+  @@index([organizationId, status, createdAt(sort: Desc)])
+  @@index([organizationId, status, leaseUntil])
+}
+
+// ---------------------------------------------------------------------------
 // Presets, webhooks, audit
 // ---------------------------------------------------------------------------
 
@@ -1913,6 +2171,7 @@ model Preset {
   /// preset's body at launch — nothing reads through these at runtime.
   encodingJobs EncodingJob[]
   liveChannels LiveChannel[]
+  fileQcJobs FileQcJob[]
 
   @@unique([organizationId, kind, name])
 
@@ -3223,6 +3482,11 @@ model Organization {
   vmafJobRows VmafJob[]
   vmafResultRows VmafResult[]
   storageInspectionRows StorageInspection[]
+  qcProfileRows QcProfile[]
+  fileQcJobRows FileQcJob[]
+  fileQcFindingRows FileQcFinding[]
+  fileQcTimeSeriesRows FileQcTimeSeries[]
+  remediationJobRows RemediationJob[]
   vodInputPreviewTaskRows VodInputPreviewTask[]
   presetRows Preset[]
   webhookEventRows WebhookEvent[]

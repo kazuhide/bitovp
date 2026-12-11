@@ -20,6 +20,9 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		outputLibraryMediaVersions: "libraryMediaVersion",
 		renderOutputRuns: "renderRun",
 		vodClipOperations: "vodClipOperation",
+		fileQcJobs: "fileQcJob",
+		remediationSources: "remediationJob",
+		remediationDestinations: "remediationJob",
 	},
 	liveStopNotification: {
 		organization: "organization",
@@ -61,6 +64,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		librarySources: "librarySource",
 		watchedObjects: "watchedObject",
 		webhookRegistrations: "webhookRegistration",
+		fileQcJobs: "fileQcJob",
 	},
 	librarySource: {
 		evidenceReceipts: "libraryEvidenceReceipt",
@@ -253,11 +257,44 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		probe: "vodInputPreviewTask",
 		previews: "vodInputPreviewTask",
 	},
+	qcProfile: {
+		organization: "organization",
+		jobs: "fileQcJob",
+	},
+	fileQcJob: {
+		organization: "organization",
+		encodingJob: "encodingJob",
+		preset: "preset",
+		qcProfile: "qcProfile",
+		referenceQcJob: "fileQcJob",
+		comparedByJobs: "fileQcJob",
+		credential: "credential",
+		findings: "fileQcFinding",
+		timeSeries: "fileQcTimeSeries",
+		remediations: "remediationJob",
+		validations: "remediationJob",
+	},
+	fileQcFinding: {
+		organization: "organization",
+		qcJob: "fileQcJob",
+	},
+	fileQcTimeSeries: {
+		organization: "organization",
+		qcJob: "fileQcJob",
+	},
+	remediationJob: {
+		organization: "organization",
+		sourceQcJob: "fileQcJob",
+		outputQcJob: "fileQcJob",
+		srcCredential: "credential",
+		dstCredential: "credential",
+	},
 	preset: {
 		organization: "organization",
 		watchRules: "watchRule",
 		encodingJobs: "encodingJob",
 		liveChannels: "liveChannel",
+		fileQcJobs: "fileQcJob",
 	},
 	webhookEvent: {
 		organization: "organization",

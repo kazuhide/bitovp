@@ -1571,3 +1571,14 @@ describe("qc.gate round-trip", () => {
 		expect(rebuilt.qc).toBeUndefined();
 	});
 });
+
+it("keeps a File QC request intact in the raw import path", () => {
+	const raw = {
+		...presetPlan("fixed-bitrate-hls-on-aws"),
+		qc: { vmaf: false, fileQc: { onFail: "BLOCK_PUBLISH" } },
+	};
+	expect(tryImportPresetIntoWizard(raw)).toEqual({
+		ok: false,
+		reasonKey: "wizardX.reasonUsesUnrepresentedOptions",
+	});
+});

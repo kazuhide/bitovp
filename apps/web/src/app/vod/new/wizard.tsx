@@ -506,8 +506,7 @@ export function VodWizard({
 	// edit is checked against the spec the operator started from. Dismissible
 	// — drift is legitimate; silence about it is the only failure mode.
 	const [driftSpec, setDriftSpec] = useState<{
-		/** Shipped DELIVERY_SPECS id — null for user-preset-carried specs,
-		 * which have constraints but no id the submit gate would accept. */
+		/** Shipped delivery spec ID or the UUID of a saved delivery preset. */
 		id: string | null;
 		name: string;
 		constraints: DeliveryConstraint[];
@@ -647,8 +646,10 @@ export function VodWizard({
 		retry: false,
 		queryFn: () =>
 			apiFetch<{
+				id: string;
 				name: string;
 				body: Record<string, unknown>;
+				spec?: { constraints: DeliveryConstraint[] } | null;
 				updatedAt: string;
 			}>(`/api/presets/${loadPresetId}`),
 	});
@@ -665,6 +666,7 @@ export function VodWizard({
 		queryFn: () =>
 			apiFetch<{
 				spec: {
+					id: string;
 					name: string;
 					plan: Record<string, unknown>;
 					constraints: DeliveryConstraint[];
@@ -715,23 +717,14 @@ export function VodWizard({
 			: presetName;
 	// A user preset saved FROM a delivery-preset import carries its spec
 	// beside the plan; loading it re-arms the same drift banner.
+	const savedPreset = userPreset.data;
 	const loadedSpec = deliveryPresetId
 		? deliveryPreset.data?.spec
-		: loadPresetId
-			? (
-					userPreset.data as
-						| {
-								name: string;
-								spec?: { constraints: DeliveryConstraint[] } | null;
-						  }
-						| undefined
-				)?.spec && {
-					name: userPreset.data?.name ?? "",
-					constraints: (
-						userPreset.data as unknown as {
-							spec: { constraints: DeliveryConstraint[] };
-						}
-					).spec.constraints,
+		: loadPresetId && savedPreset?.spec
+			? {
+					id: savedPreset.id,
+					name: savedPreset.name,
+					constraints: savedPreset.spec.constraints,
 				}
 			: undefined;
 	useEffect(() => {
@@ -753,7 +746,7 @@ export function VodWizard({
 		setDriftSpec(
 			loadedSpec
 				? {
-						id: (loadedSpec as { id?: string }).id ?? null,
+						id: loadedSpec.id ?? null,
 						name: loadedSpec.name,
 						constraints: loadedSpec.constraints,
 					}

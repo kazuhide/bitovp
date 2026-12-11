@@ -36,6 +36,7 @@ export const GROUPS = [
 			"src/runtime-role.integration.test.ts": 1,
 			"src/notifications.integration.test.ts": 2,
 			"src/tenant-db.integration.test.ts": 10,
+			"src/file-qc.integration.test.ts": 7,
 			"src/tenant-legacy-migration.integration.test.ts": 1,
 			"src/create-request.integration.test.ts": 7,
 			"src/transaction-options.integration.test.ts": 6,

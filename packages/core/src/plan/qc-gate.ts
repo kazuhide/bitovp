@@ -70,8 +70,11 @@ export const qcGateRuleSchema = z.discriminatedUnion("metric", [
 
 export const qcGateSchema = z.strictObject({
 	rules: z.array(qcGateRuleSchema).min(1),
-	onFail: z.enum(["MARK_ONLY", "BLOCK_MANIFESTS"]),
+	onFail: z.enum(["MARK_ONLY", "BLOCK_MANIFESTS", "BLOCK_PUBLISH"]),
 });
+
+export const FILE_QC_UNAVAILABLE_MESSAGE =
+	"File QC execution is unavailable in this deployment";
 
 export type QcGate = z.infer<typeof qcGateSchema>;
 export type QcGateRule = z.infer<typeof qcGateRuleSchema>;

@@ -17,6 +17,7 @@ import {
 	encodingPlanSchema,
 	encodingSupplementSchema,
 	H264_DEFAULT_CONFIG_NAME,
+	planRequestsFileQc,
 	progressiveTsMuxingSchema,
 } from "../plan/schema";
 import {
@@ -156,13 +157,12 @@ export function plansDeepEqual(a: unknown, b: unknown): boolean {
  * say). Checks the PARSED plan so default-materialized arrays are present.
  */
 export function describeFormGap(
-	_plan: EncodingPlan,
+	plan: EncodingPlan,
 ): PresetFallbackReasonKey | null {
-	// Every EncodingPlan feature is now form-representable (storage incl.
-	// Azure/HTTPS, DRM, Dolby, Per-Title, AI Scene, keyframes, NexGuard,
-	// thumbnails). The round-trip gate alone decides mappability — a plan the
-	// form can't yet rebuild exactly (e.g. dual muxing legs) falls back there.
-	return null;
+	// Keep File QC requests intact in the imported plan until the form exposes them.
+	return planRequestsFileQc(plan.qc)
+		? "wizardX.reasonUsesUnrepresentedOptions"
+		: null;
 }
 
 /* ------------------------------------------------------------------ *

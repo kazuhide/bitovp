@@ -1,5 +1,5 @@
 import { encodingPlanSchema } from "./schema";
-import { checkDeliveryCommitment } from "./submit";
+import { checkDeliveryCommitment, type StoredDeliveryPreset } from "./submit";
 import { validatePlan } from "./validate";
 
 export type SavedPlanCompatibility = {
@@ -17,6 +17,7 @@ export type SavedPlanCompatibility = {
  */
 export function inspectSavedPlanCompatibility(
 	raw: unknown,
+	preset?: StoredDeliveryPreset,
 ): SavedPlanCompatibility {
 	const parsed = encodingPlanSchema.safeParse(raw);
 	if (!parsed.success)
@@ -25,7 +26,7 @@ export function inspectSavedPlanCompatibility(
 			issues: [{ code: "PLAN_PARSE", level: "error" }],
 			action: "OPEN_TEMPLATE_AND_RESAVE",
 		};
-	const verdict = checkDeliveryCommitment(parsed.data);
+	const verdict = checkDeliveryCommitment(parsed.data, preset);
 	const issues = [
 		...validatePlan(parsed.data),
 		...(verdict.refusal?.issues ?? verdict.warnings ?? []),

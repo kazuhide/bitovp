@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { artifactConstraintSchema } from "../file-qc/spec-v2";
 import { liveChannelPlanSchema } from "../live/schema";
 import { qcGateSchema } from "./qc-gate";
 import { encodingPlanSchema } from "./schema";
@@ -24,7 +25,7 @@ import { encodingPlanSchema } from "./schema";
  * an imported delivery preset carries BESIDE its plan (Preset.spec column —
  * body stays the bare plan for every existing consumer).
  */
-export const deliverySpecMetaSchema = z.object({
+const deliverySpecMetaBase = z.object({
 	constraints: z
 		.array(
 			z.object({
@@ -45,6 +46,29 @@ export const deliverySpecMetaSchema = z.object({
 	suggestedGate: qcGateSchema.optional(),
 	sources: z.array(z.string()).optional(),
 });
+export const deliverySpecMetaSchema = z.union([
+	deliverySpecMetaBase.extend({
+		// Older Preset.spec rows have no version field.
+		formatVersion: z.literal(1).optional(),
+		artifactConstraints: z.never().optional(),
+		qcProfileId: z.never().optional(),
+	}),
+	z.strictObject({
+		...deliverySpecMetaBase.shape,
+		formatVersion: z.literal(2),
+		artifactConstraints: z
+			.array(artifactConstraintSchema)
+			.min(1)
+			.max(200)
+			.refine(
+				(constraints) =>
+					new Set(constraints.map((constraint) => constraint.id)).size ===
+					constraints.length,
+				{ message: "Artifact constraint IDs must be unique" },
+			),
+		qcProfileId: z.uuid().optional(),
+	}),
+]);
 export type DeliverySpecMeta = z.infer<typeof deliverySpecMetaSchema>;
 
 export const createPlanPresetSchema = z.object({

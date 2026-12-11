@@ -1,5 +1,7 @@
-import { deliverySpecMetaSchema } from "./preset-schemas";
-import type { QcGate } from "./qc-gate";
+import {
+	type DeliverySpecMeta,
+	deliverySpecMetaSchema,
+} from "./preset-schemas";
 import type { EncodingPlan } from "./schema";
 import { encodingPlanSchema } from "./schema";
 
@@ -32,18 +34,13 @@ export type DeliveryConstraint = {
 	expect: { eq?: unknown; gte?: number; lte?: number; oneOf?: unknown[] };
 };
 
-export type DeliverySpec = {
+export type DeliverySpec = DeliverySpecMeta & {
 	id: string;
 	name: string;
 	category: "MEZZANINE" | "BROADCAST_TS" | "AUDIO_MASTER";
 	description: string;
 	/** Placeholder credentials/buckets — the import path's checklist fills them. */
 	plan: EncodingPlan;
-	constraints: DeliveryConstraint[];
-	/** Advisory QC gate : loaded WITH the plan, editable after. */
-	suggestedGate?: QcGate;
-	/** Spec-document references, where a public one exists. */
-	sources?: string[];
 };
 
 export type Deviation = {
@@ -439,17 +436,19 @@ export function deliverySpec(id: string): DeliverySpec | undefined {
  * never carry secrets, only credential ids the import checklist re-binds.
  */
 export const DELIVERY_PRESET_FORMAT_VERSION = 1;
-export type DeliveryPresetFile = {
-	formatVersion: typeof DELIVERY_PRESET_FORMAT_VERSION;
-	spec: DeliverySpec;
-};
+export type DeliveryPresetFile =
+	| {
+			formatVersion: typeof DELIVERY_PRESET_FORMAT_VERSION;
+			spec: Omit<Extract<DeliverySpec, { formatVersion?: 1 }>, "formatVersion">;
+	  }
+	| {
+			formatVersion: 2;
+			spec: Omit<Extract<DeliverySpec, { formatVersion: 2 }>, "formatVersion">;
+	  };
 
 export function exportDeliveryPreset(spec: DeliverySpec): string {
-	const file: DeliveryPresetFile = {
-		formatVersion: DELIVERY_PRESET_FORMAT_VERSION,
-		spec,
-	};
-	return JSON.stringify(file, null, 2);
+	const { formatVersion = DELIVERY_PRESET_FORMAT_VERSION, ...fileSpec } = spec;
+	return JSON.stringify({ formatVersion, spec: fileSpec }, null, 2);
 }
 
 export type DeliveryPresetImport =
@@ -470,41 +469,42 @@ export function importDeliveryPreset(raw: string): DeliveryPresetImport {
 	} catch {
 		return { ok: false, error: "Not valid JSON" };
 	}
-	if (
-		typeof parsed !== "object" ||
-		parsed === null ||
-		(parsed as { formatVersion?: unknown }).formatVersion !==
-			DELIVERY_PRESET_FORMAT_VERSION
-	) {
-		return { ok: false, error: "Not a formatVersion-1 delivery preset file" };
+	const file = parsed as { formatVersion?: unknown; spec?: unknown } | null;
+	const formatVersion = file?.formatVersion;
+	if (formatVersion !== DELIVERY_PRESET_FORMAT_VERSION && formatVersion !== 2) {
+		return { ok: false, error: "Unsupported delivery preset formatVersion" };
 	}
-	const spec = (parsed as { spec?: unknown }).spec;
+	const spec = file?.spec;
 	if (typeof spec !== "object" || spec === null) {
 		return { ok: false, error: "Missing spec object" };
 	}
-	const record = spec as Record<string, unknown>;
+	const {
+		id,
+		name,
+		description,
+		category,
+		plan: rawPlan,
+		formatVersion: specVersion,
+		...metadata
+	} = spec as Record<string, unknown>;
 	if (
-		typeof record.id !== "string" ||
-		typeof record.name !== "string" ||
-		typeof record.description !== "string" ||
-		!["MEZZANINE", "BROADCAST_TS", "AUDIO_MASTER"].includes(
-			record.category as string,
-		) ||
-		!Array.isArray(record.constraints)
+		typeof id !== "string" ||
+		typeof name !== "string" ||
+		typeof description !== "string" ||
+		(category !== "MEZZANINE" &&
+			category !== "BROADCAST_TS" &&
+			category !== "AUDIO_MASTER") ||
+		!Array.isArray(metadata.constraints)
 	) {
 		return { ok: false, error: "Spec is missing required fields" };
 	}
-	// review-205 I3: the hand-rolled checks validated "expect is an object"
-	// and nothing else — a scalar oneOf THREW out of satisfies (the async
-	// caller swallowed it: a silent no-op import), and a quoted-number gte
-	// imported "fine" then always-passed (I4's shape). The schema that
-	// already models exactly this metadata is the validator now.
+	if (specVersion !== undefined && specVersion !== formatVersion) {
+		return { ok: false, error: "Conflicting delivery preset formatVersion" };
+	}
 	const meta = deliverySpecMetaSchema.safeParse({
-		constraints: record.constraints,
-		...(record.suggestedGate !== undefined
-			? { suggestedGate: record.suggestedGate }
-			: {}),
-		...(record.sources !== undefined ? { sources: record.sources } : {}),
+		...metadata,
+		// A v2 file must preserve its version when stored in Preset.spec.
+		...(formatVersion === 2 || specVersion === 1 ? { formatVersion } : {}),
 	});
 	if (!meta.success) {
 		const first = meta.error.issues[0];
@@ -514,7 +514,7 @@ export function importDeliveryPreset(raw: string): DeliveryPresetImport {
 				`Spec invalid: ${first?.path.join(".") ?? ""} ${first?.message ?? ""}`.trim(),
 		};
 	}
-	const plan = encodingPlanSchema.safeParse(record.plan);
+	const plan = encodingPlanSchema.safeParse(rawPlan);
 	if (!plan.success) {
 		return {
 			ok: false,
@@ -522,16 +522,12 @@ export function importDeliveryPreset(raw: string): DeliveryPresetImport {
 		};
 	}
 	const full: DeliverySpec = {
-		id: record.id,
-		name: record.name,
-		category: record.category as DeliverySpec["category"],
-		description: record.description,
+		id,
+		name,
+		category,
+		description,
 		plan: plan.data,
-		constraints: meta.data.constraints as DeliveryConstraint[],
-		...(meta.data.suggestedGate
-			? { suggestedGate: meta.data.suggestedGate }
-			: {}),
-		...(meta.data.sources ? { sources: meta.data.sources } : {}),
+		...meta.data,
 	};
 	return {
 		ok: true,

@@ -8,9 +8,11 @@ import {
 	classifyProviderStatusWord,
 	downgradeJitManifests,
 	encodingPlanSchema,
+	FILE_QC_UNAVAILABLE_MESSAGE,
 	hasRecordedRoleOutputAcl,
 	type JitDowngrade,
 	orchestratorJobSchema,
+	planRequestsFileQc,
 	publicStorageDiagnostic,
 	type QcVerdict,
 	redactSecrets,
@@ -638,6 +640,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							({ entry, attempted }) => attempted && entry.resourceId,
 						));
 				const cleanupOnly = cancelAtSetup || deliveryBlocked;
+				if (!cleanupOnly && planRequestsFileQc(plan.qc))
+					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
 				if (!cleanupOnly)
 					resolveCredential = await preflightAzureEncoderCredentials(
 						entries,

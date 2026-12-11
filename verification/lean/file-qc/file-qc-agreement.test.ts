@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+	type StandardFileQcProfile,
+	standardFileQcProfileSchema,
+	standardFileQcStageChecks,
+} from "../../../packages/core/src/file-qc/profiles";
+import {
+	type ArtifactCheck,
+	type ArtifactRegexEvidence,
+	evaluateArtifactCheck,
+	evaluateArtifactDeliverySpec,
+} from "../../../packages/core/src/file-qc/spec-v2";
+import type {
+	FileQcDirection,
+	FileQcOnFail,
+} from "../../../packages/core/src/file-qc/types";
+import {
+	allowsFileQcPublication,
+	computeFileQcVerdict,
+	type FileQcFinding,
+	type FileQcTargetIdentity,
+} from "../../../packages/core/src/file-qc/verdict";
+
+type Fraction = { num: number; den: number };
+type WireValue =
+	| "null"
+	| { int: { value: number } }
+	| { rat: { value: Fraction } }
+	| { str: { value: string } }
+	| { bool: { value: boolean } };
+
+type WireCheck = {
+	actual: WireValue | null;
+	constraint: {
+		requireMeasured: boolean;
+		expect: {
+			eq: WireValue | null;
+			notEq: WireValue | null;
+			oneOf: WireValue[] | null;
+			gte: Fraction | null;
+			lte: Fraction | null;
+			regex: string | null;
+		};
+	};
+	regexEvidence: ArtifactRegexEvidence | null;
+};
+
+type Approval = { actor: string; reason: string };
+type CompletedReport = {
+	reportId: string;
+	direction: FileQcDirection;
+	target: FileQcTargetIdentity;
+	findings: FileQcFinding[];
+};
+
+type InputByOperation = {
+	artifactConstraint: WireCheck;
+	deliverySpec: {
+		formatVersion: 1 | 2;
+		planCompliant: boolean;
+		artifactChecks: WireCheck[];
+	};
+	verdict: {
+		findings: FileQcFinding[];
+		remediableRules: string[];
+		remediationEnabled: boolean;
+	};
+	publish: {
+		mode: FileQcOnFail;
+		expected: FileQcTargetIdentity;
+		report: CompletedReport | null;
+		override: { reportId: string; approval: Approval } | null;
+	};
+	profile: { profile: StandardFileQcProfile; direction: FileQcDirection };
+};
+
+type Operation = keyof InputByOperation;
+type Request = {
+	[K in Operation]: {
+		schemaVersion: 1;
+		operation: K;
+		input: InputByOperation[K];
+	};
+}[Operation];
+type Fixture = { name: string; request: Request; expected: unknown };
+
+function request<K extends Operation>(
+	operation: K,
+	input: InputByOperation[K],
+) {
+	return { schemaVersion: 1 as const, operation, input };
+}
+
+function decodeValue(value: WireValue | null) {
+	if (value === null) return undefined;
+	if (value === "null") return null;
+	if ("int" in value) return value.int.value;
+	if ("rat" in value) return value.rat.value;
+	if ("str" in value) return value.str.value;
+	return value.bool.value;
+}
+
+function decodeCheck({
+	actual,
+	constraint,
+	regexEvidence,
+}: WireCheck): ArtifactCheck {
+	const expect = constraint.expect;
+	return {
+		actual: decodeValue(actual),
+		constraint: {
+			requireMeasured: constraint.requireMeasured,
+			expect: {
+				eq: decodeValue(expect.eq),
+				notEq: decodeValue(expect.notEq),
+				oneOf: expect.oneOf?.map(decodeValue),
+				gte: expect.gte ?? undefined,
+				lte: expect.lte ?? undefined,
+				regex: expect.regex ?? undefined,
+			},
+		},
+		regexEvidence,
+	};
+}
+
+function evaluateInTypeScript(entry: Request): unknown {
+	switch (entry.operation) {
+		case "artifactConstraint":
+			return evaluateArtifactCheck(decodeCheck(entry.input));
+		case "deliverySpec":
+			return evaluateArtifactDeliverySpec(
+				entry.input.planCompliant,
+				entry.input.artifactChecks.map(decodeCheck),
+			);
+		case "verdict":
+			return computeFileQcVerdict(
+				entry.input.findings,
+				entry.input.remediableRules,
+				entry.input.remediationEnabled,
+			);
+		case "publish": {
+			const { mode, expected, report, override } = entry.input;
+			// Lean's CompletedQc constructor already establishes completion.
+			const completed = report && { ...report, status: "FINISHED" };
+			return allowsFileQcPublication(mode, expected, completed, override);
+		}
+		case "profile":
+			return standardFileQcStageChecks(
+				entry.input.profile,
+				entry.input.direction,
+			);
+	}
+}
+
+const oracle = fileURLToPath(
+	new URL(".lake/build/bin/bitovp-file-qc-oracle", import.meta.url),
+);
+
+function evaluateInLean(requests: readonly Request[]): unknown[] {
+	assert.ok(
+		existsSync(oracle),
+		"Build the file QC oracle with lake build before running agreement",
+	);
+	const result: unknown = JSON.parse(
+		execFileSync(oracle, {
+			input: JSON.stringify(requests),
+			encoding: "utf8",
+			maxBuffer: 4 * 1024 * 1024,
+			timeout: 30_000,
+		}),
+	);
+	assert.ok(Array.isArray(result), "The oracle returned a batch");
+	assert.equal(
+		result.length,
+		requests.length,
+		"The oracle answered every request",
+	);
+	return result;
+}
+
+function handWrittenFixtures(): Fixture[] {
+	return JSON.parse(
+		execFileSync(
+			"python3",
+			[
+				"-B",
+				"-c",
+				[
+					"import json",
+					"from test_cli import artifact_cases, profile_cases, publish_cases, verdict_cases, request",
+					"cases = [*artifact_cases(), *verdict_cases(), *publish_cases(), *profile_cases()]",
+					"print(json.dumps([dict(name=name, request=request(op, data), expected=expected) for name, op, data, expected in cases]))",
+				].join("\n"),
+			],
+			{
+				cwd: new URL(".", import.meta.url),
+				encoding: "utf8",
+				timeout: 10_000,
+			},
+		),
+	);
+}
+
+function deterministicRequests(): Request[] {
+	let state = 0x5143_0001;
+	function sample(limit: number): number {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		return (state >>> 0) % limit;
+	}
+	function pick<T>(values: readonly [T, ...T[]]): T {
+		const value = values[sample(values.length)];
+		assert.ok(value !== undefined);
+		return value;
+	}
+	const formatVersion = () => pick([1, 2] as const);
+	const boolean = () => sample(2) === 1;
+	const rational = (): Fraction => ({
+		num: sample(2_000) - 1_000,
+		den: sample(17),
+	});
+	const rule = () =>
+		pick(["AUDIO_SILENCE", "VIDEO_BLACK_FRAME", "OUTPUT_DURATION_FRAME_DELTA"]);
+	const text = () => pick(["H264", "HEVC", "H264 🎬", "", "0", "null"]);
+
+	function value(): WireValue {
+		switch (sample(5)) {
+			case 0:
+				return "null";
+			case 1:
+				return { int: { value: sample(2_000) - 1_000 } };
+			case 2:
+				return { rat: { value: rational() } };
+			case 3:
+				return { bool: { value: boolean() } };
+			default:
+				return { str: { value: text() } };
+		}
+	}
+
+	function artifactCheck(): WireCheck {
+		const actual = pick([null, value(), value()]);
+		const lower = rational();
+		const regex = pick([null, null, "^H264$", "^HEVC$"]);
+		return {
+			actual,
+			constraint: {
+				requireMeasured: boolean(),
+				expect: {
+					eq: pick([null, actual, value()]),
+					notEq: pick([null, actual, value()]),
+					oneOf: pick([null, [], [value()], [actual ?? "null", value()]]),
+					gte: pick([null, lower, rational()]),
+					lte: pick([null, lower, rational()]),
+					regex,
+				},
+			},
+			regexEvidence:
+				regex && boolean()
+					? {
+							pattern: boolean() ? regex : "^different$",
+							input:
+								typeof actual === "object" &&
+								actual &&
+								"str" in actual &&
+								boolean()
+									? actual.str.value
+									: text(),
+							matched: boolean(),
+						}
+					: null,
+		};
+	}
+
+	function approval(): Approval {
+		return {
+			actor: pick(["reviewer", "reviewer", "", "\u00a0"]),
+			reason: pick(["Verified", "Verified", "", "\u3000\t"]),
+		};
+	}
+
+	function findings(): FileQcFinding[] {
+		return Array.from({ length: sample(5) }, (_, index) => ({
+			id: `finding-${index}`,
+			ruleId: rule(),
+			severity: pick(["INFO", "WARN", "ERROR", "FATAL"]),
+			ignoredByRegion: sample(4) === 0,
+			review: pick<FileQcFinding["review"]>([
+				"OPEN",
+				"CONFIRMED",
+				"FALSE_POSITIVE",
+				{ WAIVED: { approval: approval() } },
+			]),
+		}));
+	}
+
+	const target: FileQcTargetIdentity = {
+		orgId: "org",
+		credentialId: "credential",
+		namespaceId: "store",
+		bucket: "bucket",
+		key: "result 🎬.mov",
+		objectVersion: "v1",
+		sha256: "1".repeat(64),
+		profileDigest: "2".repeat(64),
+		algorithmVersion: "q1",
+	};
+
+	const requests: Request[] = [];
+	for (let index = 0; index < 994; index++) {
+		switch (index % 4) {
+			case 0:
+				requests.push(request("artifactConstraint", artifactCheck()));
+				break;
+			case 1: {
+				const version = formatVersion();
+				requests.push(
+					request("deliverySpec", {
+						formatVersion: version,
+						planCompliant: boolean(),
+						artifactChecks:
+							version === 1
+								? []
+								: Array.from({ length: sample(4) }, artifactCheck),
+					}),
+				);
+				break;
+			}
+			case 2:
+				requests.push(
+					request("verdict", {
+						findings: findings(),
+						remediableRules: Array.from({ length: sample(5) }, rule),
+						remediationEnabled: boolean(),
+					}),
+				);
+				break;
+			case 3: {
+				const field = pick([
+					"orgId",
+					"credentialId",
+					"namespaceId",
+					"bucket",
+					"key",
+					"objectVersion",
+					"sha256",
+					"profileDigest",
+					"algorithmVersion",
+				] as const);
+				const expected = boolean()
+					? target
+					: { ...target, [field]: "3".repeat(64) };
+				const observed = boolean() ? target : expected;
+				requests.push(
+					request("publish", {
+						mode: pick(["BLOCK_PUBLISH", "BLOCK_PUBLISH", "MARK_ONLY"]),
+						expected,
+						report:
+							sample(5) === 0
+								? null
+								: {
+										reportId: pick(["report", "report", "another", "\u3000"]),
+										direction: pick(["OUTPUT", "OUTPUT", "INTAKE"]),
+										target: observed,
+										findings: findings(),
+									},
+						override: boolean()
+							? { reportId: "report", approval: approval() }
+							: null,
+					}),
+				);
+				break;
+			}
+		}
+	}
+	for (const profile of standardFileQcProfileSchema.options) {
+		for (const direction of ["INTAKE", "OUTPUT"] as const) {
+			requests.push(request("profile", { profile, direction }));
+		}
+	}
+	return requests;
+}
+
+test("Lean and TypeScript satisfy the existing artifact, profile, verdict and publication fixtures", () => {
+	const fixtures = handWrittenFixtures();
+	const results = evaluateInLean(fixtures.map((fixture) => fixture.request));
+	for (const [index, fixture] of fixtures.entries()) {
+		assert.deepEqual(results[index], fixture.expected, `Lean: ${fixture.name}`);
+		assert.deepEqual(
+			evaluateInTypeScript(fixture.request),
+			fixture.expected,
+			`TypeScript: ${fixture.name}`,
+		);
+	}
+});
+
+test("Lean and TypeScript agree on 1,000 deterministic artifact, delivery, verdict, publish and profile requests", () => {
+	const requests = deterministicRequests();
+	assert.equal(requests.length, 1_000);
+	const expected = evaluateInLean(requests);
+	for (const [index, entry] of requests.entries()) {
+		assert.deepEqual(
+			evaluateInTypeScript(entry),
+			expected[index],
+			`request ${index}: ${JSON.stringify(entry)}`,
+		);
+	}
+});

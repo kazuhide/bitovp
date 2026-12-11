@@ -5334,3 +5334,24 @@ it.each([
 		expect(sdk.startEncoding).toHaveBeenCalled();
 	}
 });
+
+it("refuses a retained BLOCK_PUBLISH plan before any provider setup", async () => {
+	const plan = encodingPlanSchema.parse({
+		...basePlan,
+		bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+		qc: {
+			vmaf: true,
+			gate: {
+				onFail: "BLOCK_PUBLISH",
+				rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 88 }],
+			},
+		},
+	});
+	const { processor, row, deps, sdk } = setup({ plan });
+	await expect(processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+		"File QC execution is unavailable",
+	);
+	expect(row.status).toBe("ERROR");
+	expect(deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	expect(sdk.createEncoding).not.toHaveBeenCalled();
+});

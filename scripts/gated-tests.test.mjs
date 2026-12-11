@@ -2396,6 +2396,33 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	visit("ffmpeg");
 	assert(made.size > 2);
 
+	const patch = "docker/ffmpeg-file-qc-ebur128.patch";
+	const patchTarget = "/tmp/ffmpeg-file-qc-ebur128.patch";
+	const pin = createHash("sha256")
+		.update(readFileSync(resolve(root, patch)))
+		.digest("hex");
+	const copyPatch = `COPY ${patch} ${patchTarget}`;
+	const installPatch =
+		"RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*";
+	const release = named.get("ffmpeg-build").lines;
+	for (const instruction of [
+		`ARG FFMPEG_FILE_QC_PATCH_SHA256="${pin}"`,
+		copyPatch,
+		installPatch,
+	])
+		assert.equal(release.filter((line) => line === instruction).length, 1);
+	const configureRelease = [
+		"RUN --network=none cd ffmpeg",
+		`printf '%s  %s\\n' "$FFMPEG_FILE_QC_PATCH_SHA256" ${patchTarget} | sha256sum -c --strict`,
+		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
+		`printf '%s-fileqc1\\n' "$FFMPEG_VER" > VERSION`,
+		"./configure ",
+	].join(" && ");
+	assert.equal(
+		release.filter((line) => line.startsWith(configureRelease)).length,
+		1,
+	);
+
 	const sources = [];
 	const open = [];
 	for (const name of made) {
@@ -2460,7 +2487,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 				);
 				assert.doesNotMatch(line, /\b(?:curl|wget|git|pip|npm|pnpm)\b/, line);
 			} else if (instruction === "COPY") {
-				// Nothing comes from the checkout or from another image.
+				// Allow the hash-checked patch in the release stage.
+				if (name === "ffmpeg-build" && line === copyPatch) continue;
 				const copied = /^COPY --from=(\S+) \S+ \S+$/.exec(line);
 				assert(copied && made.has(copied[1]), line);
 			} else {
@@ -2498,17 +2526,17 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"openssl/openssl",
 		"videolan/dav1d",
 	]);
-	// Only the step that installs Debian's compiler and build tools has a
-	// network. It names packages, each with its version if that is pinned, and
-	// no option of apt-get.
-	assert.equal(open.length, 1, open.join("\n"));
+	// Network access is limited to installing the compiler and build tools.
+	assert.equal(open.length, 2, open.join("\n"));
+	assert.equal(open.filter((line) => line === installPatch).length, 1);
+	const installCompiler = open.find((line) => line !== installPatch);
 	assert.match(
-		open[0],
+		installCompiler,
 		/^RUN apt-get update && apt-get install -y --no-install-recommends (?:[a-z0-9][a-z0-9+.-]*(?:=[A-Za-z0-9.+~:-]+)? )+&& rm -rf \/var\/lib\/apt\/lists\/\*$/,
 	);
 	// Tools only: the headers of a development package would let a library of
 	// Debian's be compiled in.
-	assert.doesNotMatch(open[0], /-dev[ =]/, open[0]);
+	assert.doesNotMatch(installCompiler, /-dev[ =]/, installCompiler);
 
 	// FFmpeg reports the revision that is compiled. Each is named once.
 	for (const key of ["FFMPEG_VER", "FFMPEG_COMMIT"])
@@ -2524,7 +2552,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc1\\n' "$FFMPEG_VER" > VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(

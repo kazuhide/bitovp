@@ -5288,6 +5288,8 @@ export const en = {
 		resetDeleteLiveSchedules: "Live schedules and operation history",
 		resetDeletePseudoLiveFeeds: "Pseudo-Live Feed history",
 		resetDeleteVmafMeasurements: "VMAF measurements and results",
+		resetFileQcWorkActive:
+			"File QC or remediation work is active. Wait for it to finish before resetting its history.",
 		resetDeleteFileQcReports: "File QC reports and remediation history",
 		resetDeleteStorageChecks: "Storage check history",
 		resetDeleteWatchFolderHistory: "Watch-folder detection history",

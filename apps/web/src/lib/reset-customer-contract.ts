@@ -262,6 +262,7 @@ export const resetPreviewResponseSchema = z
 		watchFoldersToDisable: z.number().int().nonnegative(),
 		confirmation: z.literal("RESET"),
 		selectionBlocked: z.boolean().optional(),
+		fileQcWorkActive: z.literal(true).optional(),
 	})
 	.strict();
 

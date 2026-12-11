@@ -512,8 +512,15 @@ export function VodWizard({
 		constraints: DeliveryConstraint[];
 	} | null>(null);
 	const [driftOpen, setDriftOpen] = useState(false);
-	const otherDeliveryCommitment =
-		state.delivery?.specId === driftSpec?.id ? undefined : state.delivery;
+	// Only the commitment created by this control is editable here. A
+	// loaded plan or restored draft carries its own commitment.
+	const [chosenDeliveryCommitment, setChosenDeliveryCommitment] =
+		useState<WizardState["delivery"]>();
+	const carriedDeliveryCommitment =
+		state.delivery === chosenDeliveryCommitment &&
+		state.delivery?.specId === driftSpec?.id
+			? undefined
+			: state.delivery;
 	// Derived, not stored — survives drafts/presets setting the version
 	// externally (P2) without a flag to keep in sync.
 	const pinnedVersion = !ENCODER_VERSION_OPTIONS.some(
@@ -979,15 +986,18 @@ export function VodWizard({
 		specId: string | null,
 		onDeviation?: "WARN" | "REFUSE",
 	) => {
-		if (imported || specId === null) return;
+		if (imported || specId === null || carriedDeliveryCommitment) return;
+		const delivery = onDeviation ? { specId, onDeviation } : undefined;
 		setState((prev) => {
-			if (prev.delivery && prev.delivery.specId !== specId) return prev;
-			return patchWizardState(
-				prev,
-				{ delivery: onDeviation ? { specId, onDeviation } : undefined },
-				simple,
-			);
+			if (
+				prev.delivery &&
+				(prev.delivery.specId !== specId ||
+					prev.delivery !== chosenDeliveryCommitment)
+			)
+				return prev;
+			return patchWizardState(prev, { delivery }, simple);
 		});
+		setChosenDeliveryCommitment(delivery);
 	};
 
 	const switchFlow = (next: VodFlow) => {
@@ -1294,18 +1304,18 @@ export function VodWizard({
 						</div>
 					) : null,
 				)}
-				{!imported && (driftSpec || otherDeliveryCommitment) ? (
+				{!imported && (driftSpec || carriedDeliveryCommitment) ? (
 					<div className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
 						{driftSpec ? (
 							<p className="text-sm text-zinc-300">
 								{t("wizardX.deliverySpecLoaded", { name: driftSpec.name })}
 							</p>
 						) : null}
-						{otherDeliveryCommitment ? (
+						{carriedDeliveryCommitment ? (
 							<p className="break-all text-xs text-zinc-400">
 								{t("wizardX.deliveryActiveCommitment", {
-									specId: otherDeliveryCommitment.specId,
-									mode: otherDeliveryCommitment.onDeviation ?? "REFUSE",
+									specId: carriedDeliveryCommitment.specId,
+									mode: carriedDeliveryCommitment.onDeviation ?? "REFUSE",
 								})}
 							</p>
 						) : driftSpec && driftSpec.id !== null ? (

@@ -624,6 +624,27 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 		await expectBoundedResetConflict(response, "RESET_LOCAL_WORK_ACTIVE");
 		expect(deleted).toEqual([]);
 	});
+	it("blocks the selected File QC preview while its work is active", async () => {
+		(prisma.fileQcJob as { count: ReturnType<typeof vi.fn> }).count
+			.mockImplementationOnce(async (args?: { where?: unknown }) =>
+				args?.where ? 1 : 0,
+			)
+			.mockImplementationOnce(async (args?: { where?: unknown }) =>
+				args?.where ? 1 : 0,
+			);
+		const response = await GET(
+			new Request("http://test/api/admin/reset?categories=fileQcReports", {
+				headers: { [ACTOR_HEADER]: "session" },
+			}),
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			blocked: true,
+			selectionBlocked: true,
+			fileQcWorkActive: true,
+		});
+		expect(deleted).toEqual([]);
+	});
 	it("selecting every organization category keeps global data and encoding experiment records", async () => {
 		const response = await POST(
 			postRequest({ confirm: "RESET", categories: RESET_CATEGORIES }),

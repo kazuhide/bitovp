@@ -422,7 +422,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 		});
 
-		it("clears deleted attribution and keeps the QC snapshot, then cascades its findings and samples", async () => {
+		it("keeps live attribution, clears it only on deletion, and cascades findings and samples", async () => {
 			const createAttribution = () =>
 				Promise.all([
 					a.encodingJob.create({
@@ -466,6 +466,24 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}
 			}
 			await expectReattributionRejected();
+			for (const data of [
+				{ encodingJobId: null },
+				{ presetId: null },
+				{ qcProfileId: null },
+			]) {
+				await expect(
+					a.fileQcJob.update({ where: { id: qc.id }, data }),
+				).rejects.toThrow(
+					"File QC request and recorded evidence are immutable",
+				);
+			}
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: qc.id } }),
+			).resolves.toMatchObject({
+				encodingJobId: encoding.id,
+				presetId: preset.id,
+				qcProfileId: profile.id,
+			});
 			await a.encodingJob.delete({ where: { id: encoding.id } });
 			await a.preset.delete({ where: { id: preset.id } });
 			await a.qcProfile.delete({ where: { id: profile.id } });
@@ -545,6 +563,45 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				...jobData(alias.id),
 				objectKey: data.dstKey,
 			};
+			const competingOutput = await a.fileQcJob.create({ data: destination });
+			const bindOutput = (dstSha256: string | null | undefined) =>
+				a.remediationJob.create({
+					data: {
+						...data,
+						dstCredentialId: alias.id,
+						outputQcJobId: competingOutput.id,
+						status: "VERIFYING",
+						dstSha256,
+					},
+				});
+			const commitments = await Promise.allSettled(
+				[digest, "b".repeat(64)].map(bindOutput),
+			);
+			const accepted = commitments.filter(
+				(commitment) => commitment.status === "fulfilled",
+			);
+			expect(accepted).toHaveLength(1);
+			expect(
+				commitments.find((commitment) => commitment.status === "rejected")
+					?.reason,
+			).toMatchObject({
+				message: expect.stringContaining(
+					"Remediation validation has a different output SHA-256 commitment",
+				),
+			});
+			const agreedSha256 = accepted[0]?.value.dstSha256;
+			expect(agreedSha256).toMatch(/^[0-9a-f]{64}$/);
+			await expect(bindOutput(agreedSha256)).resolves.toMatchObject({
+				outputQcJobId: competingOutput.id,
+				dstSha256: agreedSha256,
+			});
+			await expect(
+				a.fileQcJob.update({
+					where: { id: competingOutput.id },
+					data: { targetSha256: agreedSha256 },
+				}),
+			).resolves.toMatchObject({ targetSha256: agreedSha256 });
+
 			const wrongBytes = await a.fileQcJob.create({
 				data: {
 					...destination,
@@ -673,9 +730,24 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(staleWriter).resolves.toMatchObject({
 				error: { code: "P2034" },
 			});
-			await expect(updateResult({ dstSha256: "b".repeat(64) })).rejects.toThrow(
-				"Remediation validation SHA-256 does not match the stored output",
-			);
+			for (const mutation of [
+				{ status: "VERIFYING" },
+				{ outputQcJobId: null },
+				{ dstSha256: null },
+				{ dstSha256: "b".repeat(64) },
+				{ outputQcJobId: wrongBytes.id, dstSha256: wrongBytes.targetSha256 },
+			] satisfies Prisma.RemediationJobUncheckedUpdateInput[]) {
+				await expect(updateResult(mutation)).rejects.toThrow(
+					"Finished remediation status and validation evidence are immutable",
+				);
+			}
+			await expect(
+				a.remediationJob.findUnique({ where: { id: rem.id } }),
+			).resolves.toMatchObject({
+				status: "FINISHED",
+				outputQcJobId: verified.id,
+				dstSha256: digest,
+			});
 			await expect(
 				a.fileQcJob.update({
 					where: { id: verified.id },

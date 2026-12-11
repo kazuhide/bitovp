@@ -91,6 +91,7 @@ const mount = (locale: "en" | "ja" = "en") =>
 beforeEach(() => {
 	vi.clearAllMocks();
 	delete preview.selectionBlocked;
+	delete preview.fileQcWorkActive;
 	delete postResult.deletedCounts;
 	delete postResult.requiresSetup;
 	preview.blocked = false;
@@ -204,6 +205,17 @@ describe("selected reset categories", () => {
 		vi.mocked(apiFetch).mockImplementationOnce(() => new Promise(() => {}));
 		await user.click(screen.getByRole("checkbox", { name: "API tokens" }));
 		await user.type(screen.getByLabelText(/RESET/), "RESET");
+		expect(screen.getByRole("button", { name: "Reset data" })).toBeDisabled();
+	});
+	it("explains the File QC blockage and prevents submission", async () => {
+		preview.selectionBlocked = true;
+		preview.fileQcWorkActive = true;
+		const user = userEvent.setup();
+		mount();
+		await user.type(await screen.findByLabelText(/RESET/), "RESET");
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			/File QC or remediation work is active/,
+		);
 		expect(screen.getByRole("button", { name: "Reset data" })).toBeDisabled();
 	});
 	it("links the blocking live asset and prevents submission of that selection", async () => {

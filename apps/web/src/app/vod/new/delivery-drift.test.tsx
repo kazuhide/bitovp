@@ -223,17 +223,24 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		expect(select.value).toBe("REFUSE");
 	});
 
+	const presetId = "00000000-0000-4000-8000-0000000000a9";
 	it.each([
 		{
 			name: "submits the saved preset UUID selected in the wizard",
 			inherited: undefined,
+			version: 1,
 		},
 		{
 			name: "preserves a different inherited commitment when dismissing the loaded spec",
 			inherited: { specId: "mezz-h265-2160p", onDeviation: "WARN" },
+			version: 1,
 		},
-	])("$name", async ({ inherited }) => {
-		const presetId = "00000000-0000-4000-8000-0000000000a9";
+		{
+			name: "preserves an authored commitment to the same v2 preset through dismissal and submission",
+			inherited: { specId: presetId, onDeviation: "WARN" },
+			version: 2,
+		},
+	])("$name", async ({ inherited, version }) => {
 		const accountId = "33333333-3333-4333-8333-333333333333";
 		const credentialId = "44444444-4444-4444-8444-444444444444";
 		const body = {
@@ -250,6 +257,21 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 					name: "Org saved mezz",
 					body,
 					spec: {
+						...(version === 2
+							? {
+									formatVersion: 2,
+									artifactConstraints: [
+										{
+											id: "codec",
+											path: "video.0.codec",
+											requirement: "Measured video codec",
+											expect: { eq: "h264" },
+											severity: "ERROR",
+											requireMeasured: true,
+										},
+									],
+								}
+							: {}),
 						constraints: inherited
 							? [
 									{

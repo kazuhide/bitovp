@@ -1581,9 +1581,9 @@ it("records a WARN delivery deviation on the job and returns it on an idempotent
 		spec: {
 			constraints: [
 				{
-					requirement: "Named delivery",
+					requirement: "fixture-private-requirement",
 					path: "name",
-					expect: { eq: "expected" },
+					expect: { eq: "fixture-private-expected" },
 				},
 			],
 		},
@@ -1595,7 +1595,7 @@ it("records a WARN delivery deviation on the job and returns it on an idempotent
 			body: JSON.stringify({
 				plan: {
 					...planWithAccount(),
-					name: "deviating",
+					name: 'fixture-private-value with a " quote',
 					delivery: { specId: PRESET_ID, onDeviation: "WARN" },
 				},
 			}),
@@ -1611,6 +1611,14 @@ it("records a WARN delivery deviation on the job and returns it on an idempotent
 	);
 	const recorded = create.mock.calls[0]?.[0].data.deliveryWarnings;
 	expect(issues).toEqual(expect.arrayContaining(recorded));
+	expect(JSON.stringify(recorded)).not.toContain("fixture-private-");
+	expect(JSON.stringify(issues)).not.toContain("fixture-private-");
+	expect(recorded).toEqual([
+		expect.objectContaining({
+			path: "name",
+			message: "Delivery requirement at name was not satisfied",
+		}),
+	]);
 	findUnique.mockResolvedValueOnce({
 		id: "00000000-0000-4000-8000-0000000000aa",
 		deliveryWarnings: recorded,

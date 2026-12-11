@@ -111,7 +111,7 @@ describe("POST /api/presets", () => {
 		const artifactConstraint = {
 			id: "video-codec",
 			path: "video.0.codec",
-			requirement: "Measured video codec",
+			requirement: "Measured video codec 🎥",
 			expect: { eq: "h264" },
 		};
 		const spec = {
@@ -167,6 +167,84 @@ describe("POST /api/presets", () => {
 			}),
 		);
 		expect(response.status).toBe(400);
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["source string", { sources: ["https://example.test/a\u0000b"] }],
+		[
+			"rule requirement",
+			{
+				constraints: [
+					{
+						path: "renditions.0.codec",
+						requirement: "Codec\uD800",
+						expect: { eq: "H264" },
+					},
+				],
+			},
+		],
+		[
+			"nested eq object key",
+			{
+				constraints: [
+					{
+						path: "layout",
+						requirement: "Layout",
+						expect: { eq: { nested: [{ "width\u0000": 1 }] } },
+					},
+				],
+			},
+		],
+		[
+			"nested oneOf value",
+			{
+				constraints: [
+					{
+						path: "layout",
+						requirement: "Layout",
+						expect: { oneOf: [{ nested: ["frame\uDC00"] }] },
+					},
+				],
+			},
+		],
+	])("rejects a v2 spec with invalid JSONB text in its %s", async (_case, overrides) => {
+		const response = await POST(
+			postRequest({
+				name: "delivery",
+				plan: VALID_PLAN,
+				spec: {
+					formatVersion: 2,
+					constraints: [
+						{
+							path: "renditions.0.codec",
+							requirement: "Planned video codec",
+							expect: { eq: "H264" },
+						},
+					],
+					artifactConstraints: [
+						{
+							id: "video-codec",
+							path: "video.0.codec",
+							requirement: "Measured codec",
+							expect: { eq: "h264" },
+						},
+					],
+					...overrides,
+				},
+			}),
+		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			error: "Validation failed",
+			details: {
+				fieldErrors: {
+					spec: expect.arrayContaining([
+						"Delivery spec metadata must use JSONB-compatible text and finite numbers",
+					]),
+				},
+			},
+		});
 		expect(create).not.toHaveBeenCalled();
 	});
 

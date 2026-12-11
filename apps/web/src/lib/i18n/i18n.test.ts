@@ -158,7 +158,8 @@ describe("catalogue parity", () => {
 		// Push and Pull share shorter source descriptions (runtime measured).
 		// S3 watch folders add Lambda setup, token instructions, and queued-job deletion guidance.
 		// The VOD wizard shows the active delivery spec when viewing another spec.
-		pinWithDriftAid(long.length, 1791, "long");
+		// The selected reset preview explains active File QC work.
+		pinWithDriftAid(long.length, 1792, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

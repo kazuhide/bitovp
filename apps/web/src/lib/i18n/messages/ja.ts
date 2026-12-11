@@ -5227,6 +5227,8 @@ export const ja = {
 		resetDeleteLiveSchedules: "ライブ予約と操作履歴",
 		resetDeletePseudoLiveFeeds: "疑似ライブ配信の履歴",
 		resetDeleteVmafMeasurements: "VMAF 測定と結果",
+		resetFileQcWorkActive:
+			"ファイル QC または修正を実行中です。処理が完了してから履歴をリセットしてください。",
 		resetDeleteFileQcReports: "ファイル QC レポートと修正履歴",
 		resetDeleteStorageChecks: "ストレージ確認履歴",
 		resetDeleteWatchFolderHistory: "監視フォルダーの検知履歴",

@@ -236,7 +236,9 @@ export function checkDeliveryCommitment(
 		const issue: PlanIssue = {
 			code: "PLAN_DELIVERY_SPEC_UNKNOWN",
 			level: advisory ? "warning" : "error",
-			message: `unknown delivery spec "${commitment.specId}"`,
+			message: advisory
+				? "Delivery specification was not found"
+				: `unknown delivery spec "${commitment.specId}"`,
 			path: "delivery.specId",
 		};
 		if (advisory) {
@@ -262,6 +264,31 @@ export function checkDeliveryCommitment(
 	if (deviations.length === 0) {
 		return artifactQc;
 	}
+	// Saved policies can compare any plan field, including signed source URLs.
+	// Keep audit and response messages free of authored text and compared values.
+	if (warnOnly || !builtIn) {
+		const issues: PlanIssue[] = deviations.map((deviation) => {
+			const path =
+				deviation.path.length <= 200 && /^[A-Za-z0-9_.-]+$/.test(deviation.path)
+					? deviation.path
+					: "delivery.specId";
+			return {
+				code: "PLAN_DELIVERY_DEVIATION",
+				level: warnOnly ? "warning" : "error",
+				message: `Delivery requirement at ${path} was not satisfied`,
+				path,
+			};
+		});
+		if (warnOnly) return { ...artifactQc, warnings: issues };
+		return {
+			refusal: {
+				ok: false,
+				code: "DELIVERY_DEVIATION",
+				message: issues.map((issue) => issue.message).join(". "),
+				issues,
+			},
+		};
+	}
 	const lines = deviations.map((d) => {
 		const bound =
 			d.expected.eq !== undefined
@@ -278,13 +305,10 @@ export function checkDeliveryCommitment(
 	});
 	const issues: PlanIssue[] = deviations.map((d, index) => ({
 		code: "PLAN_DELIVERY_DEVIATION",
-		level: warnOnly ? ("warning" as const) : ("error" as const),
+		level: "error",
 		message: lines[index] as string,
 		path: d.path,
 	}));
-	if (warnOnly) {
-		return { ...artifactQc, warnings: issues };
-	}
 	return {
 		refusal: {
 			ok: false,

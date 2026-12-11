@@ -325,9 +325,25 @@ BEGIN
      ROW(OLD.id, OLD."direction", OLD."triggerKey", OLD."requestHash",
          OLD."credentialId", OLD."namespaceId", OLD.bucket, OLD."objectKey",
          OLD."profileSnapshot", OLD."presetRevision", OLD."qcProfileRevision")
-     OR (NEW."encodingJobId" IS NOT NULL AND NEW."encodingJobId" IS DISTINCT FROM OLD."encodingJobId")
-     OR (NEW."presetId" IS NOT NULL AND NEW."presetId" IS DISTINCT FROM OLD."presetId")
-     OR (NEW."qcProfileId" IS NOT NULL AND NEW."qcProfileId" IS DISTINCT FROM OLD."qcProfileId")
+     -- The FK's SET NULL runs after the parent is deleted. Keep live attribution.
+     OR (NEW."encodingJobId" IS DISTINCT FROM OLD."encodingJobId" AND (
+       NEW."encodingJobId" IS NOT NULL OR EXISTS (
+         SELECT 1 FROM public."EncodingJob" AS encoding
+         WHERE encoding."organizationId" = OLD."organizationId" AND encoding.id = OLD."encodingJobId"
+       )
+     ))
+     OR (NEW."presetId" IS DISTINCT FROM OLD."presetId" AND (
+       NEW."presetId" IS NOT NULL OR EXISTS (
+         SELECT 1 FROM public."Preset" AS preset
+         WHERE preset."organizationId" = OLD."organizationId" AND preset.id = OLD."presetId"
+       )
+     ))
+     OR (NEW."qcProfileId" IS DISTINCT FROM OLD."qcProfileId" AND (
+       NEW."qcProfileId" IS NOT NULL OR EXISTS (
+         SELECT 1 FROM public."QcProfile" AS profile
+         WHERE profile."organizationId" = OLD."organizationId" AND profile.id = OLD."qcProfileId"
+       )
+     ))
      OR (OLD."referenceQcJobId" IS NOT NULL AND NEW."referenceQcJobId" IS DISTINCT FROM OLD."referenceQcJobId")
      OR (OLD."sourceIdentity" IS NOT NULL AND NEW."sourceIdentity" IS DISTINCT FROM OLD."sourceIdentity")
      OR (OLD."targetSha256" IS NOT NULL AND NEW."targetSha256" IS DISTINCT FROM OLD."targetSha256")
@@ -404,6 +420,10 @@ BEGIN
     END IF;
     check_output := ROW(NEW."outputQcJobId", NEW."dstSha256", NEW.status)
       IS DISTINCT FROM ROW(OLD."outputQcJobId", OLD."dstSha256", OLD.status);
+    IF OLD.status = 'FINISHED' AND check_output THEN
+      RAISE EXCEPTION 'Finished remediation status and validation evidence are immutable'
+        USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_completion_immutable';
+    END IF;
   END IF;
 
   IF check_output AND NEW."outputQcJobId" IS NOT NULL THEN
@@ -425,6 +445,17 @@ BEGIN
     END IF;
     IF validation_sha <> NEW."dstSha256" THEN
       RAISE EXCEPTION 'Remediation validation SHA-256 does not match the stored output'
+        USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_output_digest_check';
+    END IF;
+    -- The output row lock serializes digest commitments even before QC measures it.
+    IF NEW."dstSha256" IS NOT NULL AND EXISTS (
+      SELECT 1 FROM public."RemediationJob" AS other
+      WHERE other."organizationId" = NEW."organizationId"
+        AND other."outputQcJobId" = NEW."outputQcJobId"
+        AND other.id <> NEW.id
+        AND other."dstSha256" <> NEW."dstSha256"
+    ) THEN
+      RAISE EXCEPTION 'Remediation validation has a different output SHA-256 commitment'
         USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_output_digest_check';
     END IF;
   END IF;

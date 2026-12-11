@@ -120,7 +120,7 @@ const operativeSchedule: Prisma.LiveScheduleWhereInput = {
 	],
 };
 
-async function assertFileQcIdleForReset(tx: AppTransactionClient) {
+export async function hasActiveFileQcWork(prisma: ResetClient) {
 	const where = {
 		OR: [
 			{ status: { notIn: ["FINISHED", "ERROR", "CANCELED"] } },
@@ -128,10 +128,10 @@ async function assertFileQcIdleForReset(tx: AppTransactionClient) {
 		],
 	} satisfies Prisma.FileQcJobWhereInput & Prisma.RemediationJobWhereInput;
 	const [qcJobs, remediations] = await Promise.all([
-		tx.fileQcJob.count({ where }),
-		tx.remediationJob.count({ where }),
+		prisma.fileQcJob.count({ where }),
+		prisma.remediationJob.count({ where }),
 	]);
-	if (qcJobs > 0 || remediations > 0) throw new SelectedResetFileQcActive();
+	return qcJobs > 0 || remediations > 0;
 }
 
 async function countProtectedEditing(prisma: ResetClient): Promise<number> {
@@ -215,7 +215,12 @@ export async function deleteSelectedData(
 		try {
 			const outcome = await prisma.$transaction(
 				async (tx) => {
-					if (selected.has("fileQcReports")) await assertFileQcIdleForReset(tx);
+					if (
+						selected.has("fileQcReports") &&
+						(await hasActiveFileQcWork(tx))
+					) {
+						throw new SelectedResetFileQcActive();
+					}
 					if (selected.has("applicationSettings")) {
 						// The collector locks the flag before its Live channel. Take
 						// the same first lock order when both will be deleted.

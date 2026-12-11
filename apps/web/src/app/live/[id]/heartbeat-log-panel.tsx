@@ -1,7 +1,11 @@
 "use client";
 
 import type { LiveChannelStatus, ProviderHeartbeatEvent } from "@bitovp/core";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+	type InfiniteData,
+	useInfiniteQuery,
+	useQuery,
+} from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import type { HeartbeatLogResponse } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import { Badge } from "@/components/ui/badge";
@@ -150,15 +154,16 @@ export function HeartbeatLogPanel({
 	const log = useInfiniteQuery({
 		queryKey: ["live-run-heartbeat-log", channelId, runId],
 		enabled: canRead && runId !== null,
-		...(open &&
-		!timeWindow &&
-		runId &&
-		runId === currentRunId &&
-		!currentRunEnded
+		...(open && !timeWindow && runId && runId === currentRunId
 			? activityQuery("live", {
 					channelId,
 					runId,
-					kinds: ["channel", "heartbeat"],
+					kinds: currentRunEnded ? ["channel"] : ["channel", "heartbeat"],
+					// The sweep publishes the final summary after recording the end.
+					watch: (data) =>
+						!currentRunEnded ||
+						!(data as InfiniteData<HeartbeatLogResponse> | undefined)?.pages[0]
+							?.run?.summary,
 				})
 			: {}),
 		initialPageParam: undefined as string | undefined,

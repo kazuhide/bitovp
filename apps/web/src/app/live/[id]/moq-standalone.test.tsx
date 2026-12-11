@@ -87,6 +87,76 @@ describe("standalone shared MoQ player", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("follows an external restart of a locally ended run and disconnects only on confirmed termination", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mocks.api.mockResolvedValue({
+			status: "ERROR",
+			currentRun: {
+				id: RUN,
+				status: "ERROR",
+				endedAt: "2026-12-11T03:00:00.000Z",
+				providerStatus: "RUNNING",
+				providerTerminalAt: null,
+			},
+		});
+		const view = renderWithQuery(
+			<MoqStandalone channelId={CHANNEL} runId={RUN} />,
+		);
+		const activity = testActivityStream(view.client);
+		const changed = {
+			area: "live",
+			kind: "channel",
+			channelId: CHANNEL,
+			runId: RUN,
+		};
+		try {
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(screen.getByTestId("shared-moq")).toHaveAttribute(
+				"data-active",
+				"false",
+			);
+			expect(activity.connections()).toBe(1);
+			const reads = mocks.api.mock.calls.length;
+			await act(() => vi.advanceTimersByTimeAsync(120_000));
+			expect(mocks.api).toHaveBeenCalledTimes(reads);
+			for (const status of ["PROVISIONING", "RUNNING"]) {
+				mocks.api.mockResolvedValue({
+					status,
+					currentRun: { id: RUN, status, endedAt: null },
+				});
+				activity.send(changed);
+				await act(() => vi.advanceTimersByTimeAsync(1_000));
+				expect(activity.connections()).toBe(1);
+				expect(screen.getByTestId("shared-moq")).toHaveAttribute(
+					"data-active",
+					String(status === "RUNNING"),
+				);
+			}
+			// Old provider snapshots may record a terminal word without a close timestamp.
+			mocks.api.mockResolvedValue({
+				status: "ERROR",
+				currentRun: {
+					id: RUN,
+					status: "ERROR",
+					endedAt: "2026-12-11T04:00:00.000Z",
+					providerStatus: "FINISHED",
+				},
+			});
+			activity.send(changed);
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(screen.getByTestId("shared-moq")).toHaveAttribute(
+				"data-active",
+				"false",
+			);
+			expect(activity.connections()).toBe(0);
+		} finally {
+			activity.close();
+			view.unmount();
+			vi.useRealTimers();
+		}
+	});
+
 	it("shows only a fixed error when run status cannot be read", async () => {
 		mocks.api.mockRejectedValue(
 			new Error("https://private.example/SYNTHETIC_TOKEN"),

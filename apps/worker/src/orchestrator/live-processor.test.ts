@@ -13176,6 +13176,44 @@ describe("Live Heartbeat Push monitoring", () => {
 		expect(t.schedulePushSilence).toHaveBeenCalledTimes(1);
 	});
 
+	it("preserves an in-flight poll's epoch when a terminal receipt arrives", async () => {
+		const t = pushHarness();
+		const inactive = await t.findFirst();
+		t.findFirst.mockResolvedValue({ ...inactive, status: "FAILED" });
+		let entered = () => {};
+		const reading = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		let complete = (_status: { status: "RUNNING" }) => {};
+		const providerRead = new Promise<{ status: "RUNNING" }>((resolve) => {
+			complete = resolve;
+		});
+		vi.mocked(t.sdk.getEncodingStatus).mockImplementationOnce(() => {
+			entered();
+			return providerRead;
+		});
+		const sweeping = t.sweep();
+		await reading;
+		const epoch = t.run.heartbeatPollEpoch;
+		try {
+			await expect(
+				t.sweep.reconcileLifecycle(t.run.id, "push-encoding"),
+			).rejects.toThrow("awaiting provider confirmation");
+			expect(t.run.heartbeatPollEpoch).toBe(epoch);
+		} finally {
+			complete({ status: "RUNNING" });
+			await sweeping;
+		}
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		vi.mocked(t.sdk.getEncodingStatus).mockResolvedValueOnce({
+			status: "FINISHED",
+		});
+		await t.sweep.reconcileLifecycle(t.run.id, "push-encoding");
+		expect(t.row.status).toBe("STOPPED");
+	});
+
 	it("skips an obsolete deadline after hook replacement or run stop", async () => {
 		const t = pushHarness();
 		await t.sweep();

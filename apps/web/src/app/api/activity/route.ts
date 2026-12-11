@@ -14,9 +14,19 @@ export async function GET(req: Request) {
 		if (bearerToken(req.headers.get("authorization")) !== null)
 			throw new AuthContextError(403, "A browser session is required");
 		const tenant = await resolveAuthenticatedContext(req.headers);
+		const { payload } = tenant;
+		const expiresAt = payload
+			? Math.min(
+					payload.exp,
+					payload.abs,
+					payload.mode === "users"
+						? (payload.impersonationExpiresAt ?? Infinity)
+						: Infinity,
+				)
+			: undefined;
 		return createActivityResponse({
 			signal: req.signal,
-			expiresAt: tenant.payload?.exp,
+			expiresAt,
 			authorize: async () => {
 				const current = await resolveAuthenticatedContext(req.headers);
 				return (

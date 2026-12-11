@@ -24,13 +24,8 @@ const MAX_WINDOW_MINUTES = 360;
 export type HeartbeatHistoryResponse = {
 	windowMinutes: number;
 	points: HeartbeatHistoryPoint[];
-	/**
-	 * Which source the points came from. Push (~2s) supersedes poll (~30s) for
-	 * the run(s) in view when present: the two carry the same fields, so mixing
-	 * their per-sample deltas on one axis would fake spikes at the 30s samples.
-	 * Push points fall back to poll when no verified push receipt exists.
-	 */
-	source: "push" | "poll";
+	/** Mixed history uses materialized observations with per-point provenance. */
+	source: "push" | "poll" | "mixed";
 };
 
 /**
@@ -38,8 +33,8 @@ export type HeartbeatHistoryResponse = {
  * take caps the scan. The 360-minute max window at the 2s push cadence is
  * ~10,800 samples, so the cap sits just above that: a fully-covered window is
  * never truncated. A run-scoped (un-windowed) view of a run longer than the cap
- * reads as truncated and falls back to the complete poll series (see GET),
- * rather than superseding poll with a push series that drops the run's tail.
+ * reads as truncated and falls back to the materialized observations,
+ * which retain the history beyond the raw receipt cap.
  */
 const MAX_PUSH_ROWS = 11_000;
 
@@ -146,9 +141,17 @@ export async function GET(req: Request, { params }: RouteParams) {
 							.filter((value): value is string => value !== null),
 					),
 				];
+		const projectedPush = rows.some((row) => row.source === "PUSH");
+		const mixed = projectedPush && rows.some((row) => row.source !== "PUSH");
 		let points: HeartbeatHistoryPoint[] | null = null;
-		let source: HeartbeatHistoryResponse["source"] = "poll";
-		if (runIds.length > 0) {
+		let source: HeartbeatHistoryResponse["source"] = mixed
+			? "mixed"
+			: projectedPush
+				? "push"
+				: "poll";
+		// Mixed histories already have a comparable materialized series.
+		// Replacing it with full-cadence receipts would lose the later Pull.
+		if (!mixed && runIds.length > 0) {
 			const pushRows = await ctx.prisma.webhookEvent.findMany({
 				where: {
 					eventType: "LIVE_ENCODING_HEARTBEAT",
@@ -173,10 +176,17 @@ export async function GET(req: Request, { params }: RouteParams) {
 			}
 		}
 		if (points === null) {
-			const projectedPush = rows.filter((row) => row.source === "PUSH");
-			const visible = projectedPush.length > 0 ? projectedPush : rows;
-			points = downsampleHeartbeats(visible.map(projectHeartbeatRow));
-			if (projectedPush.length > 0) source = "push";
+			points = downsampleHeartbeats(
+				rows.map((row) => ({
+					...projectHeartbeatRow(row),
+					...(mixed
+						? {
+								source:
+									row.source === "PUSH" ? ("push" as const) : ("poll" as const),
+							}
+						: {}),
+				})),
+			);
 		}
 		const payload: HeartbeatHistoryResponse = { windowMinutes, points, source };
 		return NextResponse.json(payload);

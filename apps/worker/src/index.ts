@@ -160,6 +160,7 @@ import {
 import { createEventEmitter } from "./notify/emitter";
 import { createInboundWakePump } from "./notify/inbound-wake";
 import { createNotifyProcessor } from "./notify/processor";
+import { withPendingReceiptRetry } from "./notify/receipt-retry";
 import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "./notify/wake-bus";
 import { pruneOperationAttempts } from "./operation-analytics/retention";
 import {
@@ -2321,7 +2322,13 @@ function startQueueWorker(
 const workers = primaryWorkerQueues(
 	Object.keys(handlers) as QueueKey[],
 	"dedicated",
-).map((key) => startQueueWorker(key, consumeTenantJob(key, handlers[key])));
+).map((key) => {
+	const consume = consumeTenantJob(key, handlers[key]);
+	return startQueueWorker(
+		key,
+		key === "verifiedWebhook" ? withPendingReceiptRetry(consume) : consume,
+	);
+});
 const stopInboundNotifications = listenForDatabaseNotifications({
 	databaseUrl: env.DATABASE_URL,
 	channel: "bitovp_inbound_webhook",

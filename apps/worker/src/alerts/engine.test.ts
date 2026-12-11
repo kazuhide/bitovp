@@ -21,6 +21,7 @@ const RUN_CREATED_AT = new Date("2026-08-13T10:00:00Z");
 type HeartbeatRow = {
 	at: Date;
 	raw: unknown;
+	source?: "POLL" | "PUSH";
 	/** Nullable through #108's two-step move; null = no run carried it. */
 	liveChannelRunId?: string | null;
 };
@@ -267,6 +268,45 @@ beforeEach(() => {
 });
 
 describe("alert engine transitions", () => {
+	it("preserves the disconnect through incomplete Push and resolves on observed reconnect", async () => {
+		const heartbeats: HeartbeatRow[] = [{ ...DISCONNECTED, source: "PUSH" }];
+		const store = makeStore({ heartbeats });
+		const { engine, emitEvent } = makeEngine(store);
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 1,
+			resolved: 0,
+		});
+		heartbeats.push({
+			at: new Date(RUN_CREATED_AT.getTime() + 1_000),
+			source: "PUSH",
+			raw: { output: {} },
+		});
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+		expect(store.events[0]?.resolvedAt).toBeNull();
+		heartbeats.push({
+			at: new Date(RUN_CREATED_AT.getTime() + 2_000),
+			source: "PUSH",
+			raw: { ingest: { status: "UNRECOGNIZED" } },
+		});
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 0,
+		});
+		heartbeats.push({
+			...CONNECTED,
+			at: new Date(RUN_CREATED_AT.getTime() + 3_000),
+			source: "PUSH",
+		});
+		await expect(engine(CH, "RUNNING")).resolves.toEqual({
+			opened: 0,
+			resolved: 1,
+		});
+		expect(emitEvent).toHaveBeenCalledTimes(2);
+	});
+
 	it("does not resolve alerts while a channel transition owns the row", async () => {
 		const store = makeStore({
 			channelLocked: true,

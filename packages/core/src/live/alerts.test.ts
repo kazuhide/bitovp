@@ -1149,3 +1149,130 @@ describe("ingestConnectedFresh (ledger #127 — sample truth × time)", () => {
 		);
 	});
 });
+
+describe("partial Push heartbeat evidence", () => {
+	it.each([
+		"INPUT_DISCONNECTED",
+		"PROGRAM_START_NO_INGEST",
+	])("keeps %s open across partial observations and resolves on a confirmed connection", (metric) => {
+		const options = {
+			rules: [{ id: RULE_ID, metric, threshold: null, windowPolls: 2 }],
+			open: [RULE_ID],
+			programStartAtMs: 0,
+		};
+		const window: HeartbeatObservation[] = [
+			{ ...sample({ atMs: 0, status: "DISCONNECTED" }), source: "PUSH" },
+			{ at: iso(30_000), source: "PUSH", raw: { output: {} } },
+			{ ...sample({ atMs: 60_000, status: "UNRECOGNIZED" }), source: "PUSH" },
+		];
+		expect(evaluate({ ...options, window })).toEqual({ open: [], resolve: [] });
+		expect(
+			evaluate({
+				...options,
+				window: [
+					...window,
+					{
+						...sample({ atMs: 90_000, status: "CONNECTED", healthy: true }),
+						source: "PUSH",
+					},
+				],
+			}),
+		).toEqual({ open: [], resolve: [RULE_ID] });
+	});
+
+	it.each([
+		["BITRATE_BELOW", { bitrate: 500_000 }, { bitrate: 1_000_000 }, 1_000_000],
+		[
+			"FPS_BELOW",
+			{ mediaType: "VIDEO", rate: 12 },
+			{ mediaType: "VIDEO", rate: 24 },
+			24,
+		],
+	] as const)("requires %s recovery from the corresponding numeric measurement", (metric, low, recovered, threshold) => {
+		const options = {
+			rules: [{ id: RULE_ID, metric, threshold, windowPolls: 2 }],
+			open: [RULE_ID],
+		};
+		const window: HeartbeatObservation[] = [
+			{ ...sample({ atMs: 0, streams: [low] }), source: "PUSH" },
+			{ ...sample({ atMs: 30_000, status: "CONNECTED" }), source: "PUSH" },
+		];
+		expect(evaluate({ ...options, window })).toEqual({ open: [], resolve: [] });
+		expect(
+			evaluate({
+				...options,
+				window: [
+					...window,
+					{ ...sample({ atMs: 60_000, streams: [low] }), source: "PUSH" },
+				],
+			}),
+		).toEqual({ open: [], resolve: [] });
+		expect(
+			evaluate({
+				...options,
+				window: [
+					...window,
+					{ ...sample({ atMs: 60_000, streams: [recovered] }), source: "PUSH" },
+				],
+			}),
+		).toEqual({ open: [], resolve: [RULE_ID] });
+	});
+
+	it("keeps the cumulative event baseline and requires an observed event list for silence", () => {
+		const rules = [
+			{
+				id: RULE_ID,
+				metric: "PROVIDER_WARNING",
+				threshold: null,
+				windowPolls: 1,
+			},
+		];
+		const warning = {
+			time: iso(0),
+			details: { eventType: "WARNING", message: "Example warning" },
+		};
+		const withWarning: HeartbeatObservation = {
+			at: iso(0),
+			source: "PUSH",
+			raw: { events: [warning] },
+		};
+		const noEventsField: HeartbeatObservation = {
+			at: iso(30_000),
+			source: "PUSH",
+			raw: { output: {} },
+		};
+		expect(
+			evaluate({
+				rules,
+				window: [withWarning, noEventsField],
+				open: [RULE_ID],
+			}),
+		).toEqual({ open: [], resolve: [] });
+		expect(
+			evaluate({
+				rules,
+				window: [
+					withWarning,
+					noEventsField,
+					{ ...withWarning, at: iso(60_000) },
+				],
+			}),
+		).toEqual({ open: [], resolve: [] });
+		expect(
+			evaluate({
+				rules,
+				window: [withWarning, { ...withWarning, at: iso(30_000) }],
+				open: [RULE_ID],
+			}),
+		).toEqual({ open: [], resolve: [RULE_ID] });
+		expect(
+			evaluate({
+				rules,
+				window: [
+					{ at: iso(0), source: "PUSH", raw: { events: [] } },
+					{ ...withWarning, at: iso(30_000) },
+				],
+			}).open,
+		).toHaveLength(1);
+	});
+});

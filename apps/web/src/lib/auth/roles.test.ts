@@ -575,7 +575,7 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			evaluateRole("ADMIN", "/api/settings/clip-editing/model", "PATCH")
 				.allowed,
 		).toBe(true);
-		expect(guarded.length).toBe(230);
-		expect(methods.length).toBe(326);
+		expect(guarded.length).toBe(231);
+		expect(methods.length).toBe(327);
 	});
 });

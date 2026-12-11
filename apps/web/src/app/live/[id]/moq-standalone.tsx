@@ -1,5 +1,6 @@
 "use client";
 
+import { deriveProviderLifecycle } from "@bitovp/core";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
@@ -33,15 +34,19 @@ export function MoqStandalone({
 					id?: string;
 					status?: string;
 					endedAt?: string | null;
+					providerStatus?: string | null;
 					providerTerminalAt?: string | null;
-				};
+				} | null;
 			}>(`/api/live-channels/${channelId}`);
 			const run = row.currentRun;
+			// Live Start can revive a local ERROR on the same run and encoding.
+			const canRevive = row.status === "ERROR" && run?.status === "ERROR";
 			const followRun =
 				run?.id === runId &&
+				row.status !== "STOPPED" &&
 				run.status !== "STOPPED" &&
-				!run.endedAt &&
-				!run.providerTerminalAt;
+				deriveProviderLifecycle(run, Date.now()) !== "TERMINAL" &&
+				(!run.endedAt || canRevive);
 			return {
 				name: typeof row.name === "string" ? row.name : null,
 				followRun,

@@ -67,6 +67,15 @@ function transitions(
 }
 
 describe("downsampleHeartbeats — transitions survive the reduction", () => {
+	it("retains a brief Pull segment among Push observations with identical input status", () => {
+		const full = series(720, (i) => ({
+			source: i === 361 ? "poll" : "push",
+		}));
+		expect(downsampleHeartbeats(full, 5)).toEqual(
+			[0, 360, 361, 362, 719].map((i) => full[i]),
+		);
+	});
+
 	it("a 40 s disconnect inside a 2,000-poll run is kept, deltas and all", () => {
 		// The audit's shape: a long healthy run, one two-poll excursion whose
 		// packet deltas are unremarkable (so it is NEVER its bucket's worst

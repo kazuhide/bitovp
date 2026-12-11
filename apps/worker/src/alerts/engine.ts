@@ -171,7 +171,7 @@ export function createAlertEngine(deps: {
 				},
 				orderBy: { at: "desc" },
 				take: fetchSize,
-				select: { at: true, raw: true },
+				select: { at: true, raw: true, source: true },
 			});
 			const windowStartsAtRunStart = heartbeats.length < fetchSize;
 			// The evaluator wants newest LAST.
@@ -179,6 +179,7 @@ export function createAlertEngine(deps: {
 				.reverse()
 				.map((row) => ({
 					at: row.at.toISOString(),
+					source: row.source,
 					raw: (row.raw ?? {}) as HeartbeatObservation["raw"],
 				}));
 			const evaluation = evaluateAlertRules({

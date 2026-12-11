@@ -1703,7 +1703,10 @@ export {
 	retainedHlsQcKey,
 	sameQcTargetPopulation,
 } from "./vmaf/targets";
-export { parseHeartbeatEnvelope } from "./webhooks/heartbeat-observation";
+export {
+	parseHeartbeatEnvelope,
+	parsePushHeartbeatEvidence,
+} from "./webhooks/heartbeat-observation";
 export type { HeartbeatRegistrationConfig } from "./webhooks/heartbeat-registration";
 export {
 	heartbeatCustomData,

@@ -133,6 +133,10 @@ export function createActivityResponse(deps: {
 				deps.signal.addEventListener("abort", abort, { once: true });
 				const write = (frame: string) => {
 					if (stopped) return;
+					if (deps.expiresAt !== undefined && deps.expiresAt <= Date.now()) {
+						abort();
+						return;
+					}
 					// A slow reader reconnects and reloads instead of accumulating hints.
 					if ((controller.desiredSize ?? 0) <= 0) {
 						abort();

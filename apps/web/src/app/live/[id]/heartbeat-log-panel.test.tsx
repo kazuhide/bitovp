@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionDto } from "@/lib/auth/dto";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -501,6 +502,84 @@ describe("HeartbeatLogPanel", () => {
 			apiFetch.mock.calls.filter(([url]) => url.includes("heartbeat-receipts")),
 		).toHaveLength(3);
 	});
+
+	it("refreshes a late summary for the ended current run and then detaches", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mockApi("OPERATOR");
+		const original = apiFetch.getMockImplementation();
+		if (!original) throw new Error("fixture missing");
+		const summary = summarizeRunHeartbeats(PAGE_ONE.rows, {
+			computedAt: PAGE_ONE.run.endedAt,
+		});
+		let ended = false;
+		let summarized = false;
+		const logPrefix = `/api/live-channels/${CHANNEL_ID}/runs/${RUN_ID}/heartbeats?`;
+		apiFetch.mockImplementation(async (url: string) =>
+			url.startsWith(logPrefix)
+				? {
+						...PAGE_ONE,
+						run: {
+							...PAGE_ONE.run,
+							status: ended ? "STOPPED" : "RUNNING",
+							endedAt: ended ? PAGE_ONE.run.endedAt : null,
+							summary: summarized ? summary : null,
+						},
+					}
+				: original(url),
+		);
+		const panel = () => (
+			<HeartbeatLogPanel
+				open
+				channelId={CHANNEL_ID}
+				currentRunId={RUN_ID}
+				currentRunStatus={ended ? "STOPPED" : "RUNNING"}
+				currentRunActive={!ended}
+				currentRunEnded={ended}
+			/>
+		);
+		const view = renderWithQuery(panel());
+		const activity = testActivityStream(view.client);
+		const reads = () =>
+			apiFetch.mock.calls.filter(([url]) => url.startsWith(logPrefix)).length;
+		try {
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(activity.connections()).toBe(1);
+			ended = true;
+			view.rerender(panel());
+			await act(() => vi.advanceTimersByTimeAsync(60_000));
+			expect(activity.connections()).toBe(1);
+			expect(
+				screen.queryByText(/Heartbeat.*3 samples/),
+			).not.toBeInTheDocument();
+
+			const before = reads();
+			summarized = true;
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: CHANNEL_ID,
+				runId: NEXT_RUN_ID,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(reads()).toBe(before);
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: CHANNEL_ID,
+				runId: RUN_ID,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1_000));
+			expect(screen.getByText(/Heartbeat.*3 samples/)).toBeInTheDocument();
+			expect(reads()).toBe(before + 1);
+			expect(activity.connections()).toBe(0);
+			await act(() => vi.advanceTimersByTimeAsync(60_000));
+			expect(reads()).toBe(before + 1);
+		} finally {
+			activity.close();
+			view.unmount();
+		}
+	});
+
 	it.each([
 		"STOPPED",
 		"ERROR",

@@ -4,10 +4,10 @@ import {
 	heartbeatRegistrationKey,
 	parseHeartbeatEnvelope,
 	parseHeartbeatRegistrationConfig,
+	parsePushHeartbeatEvidence,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "../heartbeat-cadence";
-import type { LiveHeartbeatSample } from "../orchestrator/sdk-ops";
 
 export type PushHeartbeatReceipt = {
 	eventType: string | null;
@@ -105,10 +105,6 @@ export async function findPushHeartbeatRegistration(
 	};
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export function parsePushHeartbeatReceipt(event: PushHeartbeatReceipt) {
 	if (
 		event.eventType !== "LIVE_ENCODING_HEARTBEAT" ||
@@ -119,27 +115,17 @@ export function parsePushHeartbeatReceipt(event: PushHeartbeatReceipt) {
 		return null;
 	}
 	const packet = parseHeartbeatEnvelope(event.raw);
-	const timestamp = packet?.value.timestamp;
-	const at = new Date(typeof timestamp === "string" ? timestamp : NaN);
-	if (
-		!packet ||
-		!Number.isFinite(at.getTime()) ||
-		at > event.receivedAt ||
-		(!object(packet.value.ingest) &&
-			!object(packet.value.output) &&
-			(!Array.isArray(packet.value.events) || packet.value.events.length === 0))
-	) {
-		return null;
-	}
-	// The receiver has already redacted this signed observation. Readers still
-	// treat absent data as absent, including when only ingest is available.
+	const raw = parsePushHeartbeatEvidence(packet?.value);
+	if (!packet || !raw) return null;
+	const at = new Date(raw.timestamp);
+	if (!Number.isFinite(at.getTime()) || at > event.receivedAt) return null;
 	return {
 		runId: event.liveChannelRunId,
 		tokenHash: event.receiverTokenHash,
 		encodingId: packet.encodingId,
 		providerWebhookId: packet.webhookId,
 		at,
-		raw: packet.value as LiveHeartbeatSample,
+		raw,
 	};
 }
 

@@ -69,6 +69,78 @@ describe("verified Live Heartbeat receipt", () => {
 		});
 	});
 
+	it.each([
+		{ ingest: {} },
+		{ output: {} },
+		{ ingest: { status: "UNKNOWN", streams: [null, {}] } },
+		{ output: { manifests: { hls: [{ manifestUpdates: {} }] } } },
+		{ events: [null, {}] },
+	])("rejects a structurally nonempty receipt without usable evidence (%j)", (value) => {
+		const valid = receipt();
+		expect(
+			parsePushHeartbeatReceipt({
+				...valid,
+				raw: { ...valid.raw, value: { timestamp: SAMPLE, ...value } },
+			}),
+		).toBeNull();
+	});
+
+	it("preserves partial observations while removing malformed nested optional fields", () => {
+		const valid = receipt();
+		const parsed = parsePushHeartbeatReceipt({
+			...valid,
+			raw: {
+				...valid.raw,
+				value: {
+					timestamp: SAMPLE,
+					ingest: {
+						healthy: false,
+						streams: [null, { mediaType: "VIDEO", rate: 30 }],
+					},
+					output: {
+						manifests: { hls: [{ manifestUpdates: {} }] },
+						segments: { totalProcessingStatsMs: { mean: 0 } },
+					},
+					events: [
+						null,
+						{
+							time: SAMPLE,
+							details: { eventType: "WARNING", message: "provider warning" },
+						},
+					],
+				},
+			},
+		});
+		expect(parsed?.raw).toMatchObject({
+			ingest: { healthy: false, streams: [{ mediaType: "VIDEO", rate: 30 }] },
+			output: { segments: { totalProcessingStatsMs: { mean: 0 } } },
+			events: [
+				{ details: { eventType: "WARNING", message: "provider warning" } },
+			],
+		});
+		expect(parsed?.raw.output?.manifests?.hls).toBeUndefined();
+	});
+
+	it.each([
+		{ output: { segments: { totalProcessingStatsMs: { max: 0 } } } },
+		{
+			output: {
+				manifests: {
+					hls: [{ manifestUpdates: [{ manifestUpdateWallClockTime: SAMPLE }] }],
+				},
+			},
+		},
+		{ events: [{ time: SAMPLE, details: { eventType: "DISCONNECT" } }] },
+	])("accepts usable output-only and event-only receipts (%j)", (value) => {
+		const valid = receipt();
+		expect(
+			parsePushHeartbeatReceipt({
+				...valid,
+				raw: { ...valid.raw, value: { timestamp: SAMPLE, ...value } },
+			})?.raw,
+		).toMatchObject(value);
+	});
+
 	it("cannot drive the live mirror with unverified, unbound or future samples", () => {
 		const valid = receipt();
 		expect(

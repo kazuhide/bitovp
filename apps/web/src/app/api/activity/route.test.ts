@@ -44,4 +44,33 @@ describe("GET /api/activity", () => {
 		);
 		await response.body?.cancel();
 	});
+	it("closes view-as activity at its own earlier expiry", async () => {
+		vi.useFakeTimers();
+		try {
+			const unsubscribe = vi.fn();
+			stubs.subscribe.mockImplementationOnce(() => unsubscribe);
+			const now = Date.now();
+			stubs.resolve.mockResolvedValueOnce({
+				organizationId: "00000000-0000-4000-8000-000000000001",
+				actor: "user:1",
+				isImpersonating: true,
+				payload: {
+					mode: "users",
+					exp: now + 60_000,
+					abs: now + 120_000,
+					impersonationExpiresAt: now + 100,
+				},
+			});
+			const response = await GET(
+				new Request("https://bitovp.example/api/activity"),
+			);
+			await vi.advanceTimersByTimeAsync(99);
+			expect(unsubscribe).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(unsubscribe).toHaveBeenCalledTimes(1);
+			expect(await response.text()).toBe(": connected\n\n");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

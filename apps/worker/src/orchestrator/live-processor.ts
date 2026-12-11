@@ -4817,19 +4817,19 @@ export function createLiveHeartbeatSweep(
 				? { id: currentRun.id, createdAt: currentRun.createdAt }
 				: null,
 		] as const;
-		try {
-			if (token) await deps.alertEngine?.(...args, token);
-			else await deps.alertEngine?.(...args);
-		} catch (err) {
-			console.error(
-				`[alerts] evaluation for ${row.id} failed:`,
-				err instanceof Error ? err.message : err,
-			);
-		}
+		if (token) await deps.alertEngine?.(...args, token);
+		else await deps.alertEngine?.(...args);
 	}
 	// Keep ownership across repeat ticks until the physical poll settles. An
 	// injected transport may ignore abort; that must not create more requests.
-	const pendingPolls = new Map<string, object>();
+	const pendingPolls = new Map<
+		string,
+		{
+			runId?: string;
+			encodingId?: string | null;
+			token: HeartbeatPollToken | null;
+		}
+	>();
 	const failedTick: SweepTickResult = {
 		lifecycle: "UNOBSERVED",
 		terminal: false,
@@ -4837,23 +4837,58 @@ export function createLiveHeartbeatSweep(
 		discarded: false,
 		unknownSince: null,
 	};
+	type CapturedTick = {
+		tick: SweepTickResult;
+		token: HeartbeatPollToken | null;
+	};
 	const pollWithinBudget = async (
 		liveChannelId: string,
 		run: RunLifecycleRow | null,
-		token: HeartbeatPollToken | null,
 		statusOnly: boolean,
-	): Promise<SweepTickResult> => {
-		if (pendingPolls.has(liveChannelId)) return failedTick;
-		const owner = {};
-		const controller = new AbortController();
+	): Promise<CapturedTick | null> => {
+		const held = pendingPolls.get(liveChannelId);
+		if (held) {
+			// Staleness can progress while the first physical read is stuck.
+			// Reuse its fence for the same run without claiming another epoch.
+			return held.runId === run?.id &&
+				held.encodingId === run?.bitmovinEncodingId
+				? { tick: failedTick, token: held.token }
+				: null;
+		}
+		const owner = {
+			runId: run?.id,
+			encodingId: run?.bitmovinEncodingId,
+			token: null as HeartbeatPollToken | null,
+		};
 		pendingPolls.set(liveChannelId, owner);
-		const pending = actions
-			.sweepTick(liveChannelId, {
+		const controller = new AbortController();
+		const pending = (async () => {
+			if (run?.bitmovinEncodingId) {
+				// Own the physical poll before bumping its database epoch. A
+				// competing check must not invalidate a read it will skip.
+				const token = await actions.providerLifecycle.claimHeartbeatPoll(run);
+				if (!token) return null;
+				owner.token = token;
+				if (deps.schedulePushSilence && !statusOnly) {
+					owner.token = {
+						...token,
+						pushObservation: {
+							at: run.lastHeartbeatPushAt ?? null,
+							webhookId: run.lastHeartbeatPushWebhookId ?? null,
+						},
+					};
+				}
+			}
+			if (controller.signal.aborted)
+				return { tick: failedTick, token: owner.token };
+			const tick = await actions.sweepTick(liveChannelId, {
 				run,
-				token,
+				token: owner.token,
 				signal: controller.signal,
 				statusOnly,
-			})
+			});
+			return { tick, token: owner.token };
+		})()
 			.catch((err) => {
 				if (!controller.signal.aborted) {
 					console.error(
@@ -4861,18 +4896,16 @@ export function createLiveHeartbeatSweep(
 						err instanceof Error ? err.message : err,
 					);
 				}
-				return failedTick;
+				return { tick: failedTick, token: owner.token };
 			})
 			.finally(() => {
-				if (pendingPolls.get(liveChannelId) === owner) {
-					pendingPolls.delete(liveChannelId);
-				}
+				pendingPolls.delete(liveChannelId);
 			});
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const deadline = new Promise<SweepTickResult>((resolve) => {
+		const deadline = new Promise<CapturedTick>((resolve) => {
 			timer = setTimeout(() => {
 				controller.abort(new Error("Live monitoring deadline exceeded"));
-				resolve(failedTick);
+				resolve({ tick: failedTick, token: owner.token });
 			}, deps.perChannelTimeoutMs ?? HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS);
 		});
 		try {
@@ -4881,6 +4914,7 @@ export function createLiveHeartbeatSweep(
 			clearTimeout(timer);
 		}
 	};
+
 	// One channel's bounded poll followed by awaited alert finalization.
 	const processChannel = async (
 		row: HeartbeatChannel,
@@ -4930,49 +4964,13 @@ export function createLiveHeartbeatSweep(
 				return { pollFailed: true };
 			}
 		}
-		/**
-		 * MEDIUM-1: claim this channel's tick by bumping the run's poll epoch
-		 * with a compare-and-swap on the epoch just read. Two sweeps that
-		 * read the same epoch — two worker processes, or a repeat tick that
-		 * outran the single-flight guard — race here and exactly one wins;
-		 * the loser polls nothing. The winner's token (run, encoding, new
-		 * epoch) fences every write it makes, so a result that settles after
-		 * a LATER sweep has claimed the channel is discarded whole. Not a
-		 * time-based lease: a sweep that reads a fresher epoch may poll again
-		 * inside the interval, but its write supersedes rather than clobbers.
-		 */
-		let token: HeartbeatPollToken | null = null;
-		if (currentRun?.bitmovinEncodingId) {
-			try {
-				token = await actions.providerLifecycle.claimHeartbeatPoll(currentRun);
-				if (!token) {
-					return { pollFailed: false, claimSkipped: true };
-				}
-			} catch (err) {
-				console.error(
-					`[live-channel] poll claim for ${row.id} failed:`,
-					err instanceof Error ? err.message : err,
-				);
-				return { pollFailed: true };
-			}
-		}
-		if (token && currentRun && deps.schedulePushSilence && !opts?.statusOnly) {
-			// A Push that arrives during fallback makes that remote heartbeat
-			// obsolete, even if the real provider status read can still land.
-			token = {
-				...token,
-				pushObservation: {
-					at: currentRun.lastHeartbeatPushAt ?? null,
-					webhookId: currentRun.lastHeartbeatPushWebhookId ?? null,
-				},
-			};
-		}
-		const tick = await pollWithinBudget(
+		const captured = await pollWithinBudget(
 			row.id,
 			currentRun,
-			token,
 			opts?.statusOnly ?? false,
 		);
+		if (!captured) return { pollFailed: false, claimSkipped: true };
+		const { tick, token } = captured;
 		if (tick.terminal) {
 			// Reconciled terminal: the channel left RUNNING under this tick;
 			// the orphan resolver retires its open alerts on the next sweep.
@@ -5017,7 +5015,16 @@ export function createLiveHeartbeatSweep(
 				}
 			}
 		}
-		if (!opts?.statusOnly) await evaluateAlert(row, currentRun, token);
+		if (!opts?.statusOnly && (token || !currentRun?.bitmovinEncodingId)) {
+			try {
+				await evaluateAlert(row, currentRun, token);
+			} catch (err) {
+				console.error(
+					`[alerts] evaluation for ${row.id} failed:`,
+					err instanceof Error ? err.message : err,
+				);
+			}
+		}
 		return { pollFailed };
 	};
 	// at most ONE sweep runs at a time
@@ -5125,19 +5132,20 @@ export function createLiveHeartbeatSweep(
 				},
 			);
 			if (!landed) return;
-			logHeartbeatStateChanges(
-				landed.channelId,
-				heartbeatSampleRef(landed.previous),
-				{ at: landed.sample.at, raw: landed.sample.raw },
-			);
+			if (!landed.replayed) {
+				logHeartbeatStateChanges(
+					landed.channelId,
+					heartbeatSampleRef(landed.previous),
+					{ at: landed.sample.at, raw: landed.sample.raw },
+				);
+			}
 			const channel = await channelForRun(landed.runScope.id);
 			if (!channel) return;
-			await evaluateAlert(
-				channel,
-				{ ...landed.runScope, lastHeartbeatAt: packet.at },
-				landed.token,
-			);
-			await actions.pruneHeartbeatHistory(landed.channelId, landed.sample.at);
+			// A committed sample can be replayed if alert evaluation failed or
+			// the worker stopped before acknowledging its receipt.
+			await evaluateAlert(channel, landed.runScope, landed.token);
+			if (!landed.replayed)
+				await actions.pruneHeartbeatHistory(landed.channelId, landed.sample.at);
 		},
 
 		async reconcileSilence(check: PushSilenceCheck): Promise<void> {

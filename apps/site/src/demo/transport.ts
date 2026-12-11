@@ -45,6 +45,7 @@ const MAX_STORED_CHARACTERS = 800_000;
 const MAX_REQUEST_CHARACTERS = 160_000;
 const SIMULATED_START_MS = 1_200;
 const SIMULATED_VOD_FINISH_MS = 8_000;
+const SIMULATED_HEARTBEAT_MS = 30_000;
 const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
@@ -208,6 +209,13 @@ function restore(storage: Store | undefined, now: number): State {
 	}
 }
 
+function simulatedLiveStatus(entry: Entry, now: number) {
+	if (entry.status !== "AUTO") return entry.status;
+	return now - entry.createdAt < SIMULATED_START_MS
+		? "PROVISIONING"
+		: "RUNNING";
+}
+
 function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	const elapsed = now - entry.createdAt;
 	if (entry.kind === "vod") {
@@ -232,13 +240,12 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
-	const status =
-		entry.status === "AUTO"
-			? elapsed < SIMULATED_START_MS
-				? "PROVISIONING"
-				: "RUNNING"
-			: entry.status;
-	const row = liveRecord(entry.id, entry.plan, now, status);
+	const row = liveRecord(
+		entry.id,
+		entry.plan,
+		now,
+		simulatedLiveStatus(entry, now),
+	);
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
 	if (entry.originPlayback)
 		row.plan = {
@@ -287,6 +294,7 @@ export function createDemoTransport(
 		ReadableStreamDefaultController<Uint8Array>
 	>();
 	const transitionTimers = new Set<ReturnType<typeof setTimeout>>();
+	let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
 	const encoder = new TextEncoder();
 
 	function clearTransitions() {
@@ -297,12 +305,37 @@ export function createDemoTransport(
 	function publishActivity(
 		area: Entry["kind"] | "library" | "qc",
 		channelId?: string,
+		kind: "channel" | "heartbeat" = "channel",
 	) {
-		const change = channelId ? { area, kind: "channel", channelId } : { area };
+		const change = channelId ? { area, kind, channelId } : { area };
 		const frame = encoder.encode(
 			`event: change\ndata: ${JSON.stringify(change)}\n\n`,
 		);
 		for (const listener of activityListeners) listener.enqueue(frame);
+	}
+
+	function runningLiveEntries() {
+		const time = now();
+		return state.entries.filter(
+			(entry) =>
+				entry.kind === "live" && simulatedLiveStatus(entry, time) === "RUNNING",
+		);
+	}
+
+	function reconcileHeartbeats() {
+		if (!activityListeners.size || !runningLiveEntries().length) {
+			clearTimeout(heartbeatTimer);
+			heartbeatTimer = undefined;
+			return;
+		}
+		if (heartbeatTimer !== undefined) return;
+		// The Pages fixture generates local observations at the demo cadence.
+		heartbeatTimer = setTimeout(() => {
+			heartbeatTimer = undefined;
+			for (const entry of runningLiveEntries())
+				publishActivity("live", entry.id, "heartbeat");
+			reconcileHeartbeats();
+		}, SIMULATED_HEARTBEAT_MS);
 	}
 
 	function scheduleTransitions(entry: Entry) {
@@ -321,6 +354,7 @@ export function createDemoTransport(
 					entry.kind,
 					entry.kind === "live" ? entry.id : undefined,
 				);
+				if (entry.kind === "live") reconcileHeartbeats();
 			}, delay);
 			transitionTimers.add(timer);
 		}
@@ -342,12 +376,14 @@ export function createDemoTransport(
 					signal.removeEventListener("abort", abort);
 					activityListeners.delete(controller);
 					if (!activityListeners.size) clearTransitions();
+					reconcileHeartbeats();
 				};
 				signal.addEventListener("abort", abort, { once: true });
 				activityListeners.add(controller);
 				controller.enqueue(encoder.encode("event: ready\ndata: {}\n\n"));
 				if (activityListeners.size === 1)
 					for (const entry of state.entries) scheduleTransitions(entry);
+				reconcileHeartbeats();
 			},
 			cancel() {
 				release?.();
@@ -915,6 +951,7 @@ export function createDemoTransport(
 						entry.generation = Math.min(1000, (entry.generation ?? 0) + 1);
 					} else return error(501);
 					persist();
+					reconcileHeartbeats();
 					return json({ ok: true, id: entry.id, simulated: true });
 				}
 				if (suffix === "alerts" && get) return json({ open: [], history: [] });
@@ -1009,6 +1046,7 @@ export function createDemoTransport(
 		reset() {
 			state = initialState(now());
 			clearTransitions();
+			reconcileHeartbeats();
 			templates.length = 0;
 			deletedReports.clear();
 			heartbeatSnapshots.clear();

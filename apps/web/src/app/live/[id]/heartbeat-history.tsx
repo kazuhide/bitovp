@@ -297,9 +297,16 @@ export function HeartbeatHistory({
 								fontSize: 12,
 							}}
 							labelStyle={{ color: "var(--color-zinc-200)" }}
-							labelFormatter={(v) =>
-								formatDateTime(new Date(Number(v)).toISOString())
-							}
+							labelFormatter={(value, entries) => {
+								const at = formatDateTime(
+									new Date(Number(value)).toISOString(),
+								);
+								const source =
+									entries[0]?.payload?.source ?? history.data?.source;
+								if (source === "push") return `${at} · ${t("moqEncoder.push")}`;
+								if (source === "poll") return `${at} · ${t("moqEncoder.poll")}`;
+								return at;
+							}}
 						/>
 						{SERIES.filter((s) => !hidden.has(s.key)).map((s) => (
 							<Line

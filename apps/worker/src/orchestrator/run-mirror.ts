@@ -419,6 +419,7 @@ async function recordPushHeartbeat(
 				lastHeartbeatAt: true,
 				lastHeartbeatPushAt: true,
 				lastHeartbeatPushWebhookId: true,
+				heartbeatPollEpoch: true,
 			},
 		});
 		if (
@@ -442,10 +443,7 @@ async function recordPushHeartbeat(
 			!registration ||
 			registration.providerWebhookId !== packet.providerWebhookId ||
 			registration.tokenHash !== packet.tokenHash ||
-			packet.at < registration.registeredAt ||
-			(run.lastHeartbeatPushWebhookId === packet.providerWebhookId &&
-				run.lastHeartbeatPushAt &&
-				packet.at <= run.lastHeartbeatPushAt)
+			packet.at < registration.registeredAt
 		) {
 			return null;
 		}
@@ -460,6 +458,50 @@ async function recordPushHeartbeat(
 			FOR SHARE`;
 		if (hook.length !== 1) return null;
 
+		const scope = (epoch: number, lastHeartbeatAt: Date | null) => ({
+			channelId: bound.liveChannelId,
+			runScope: { id: run.id, createdAt: run.createdAt, lastHeartbeatAt },
+			token: {
+				runId: run.id,
+				encodingId: packet.encodingId,
+				epoch,
+			} satisfies HeartbeatPollToken,
+		});
+		if (
+			run.lastHeartbeatPushWebhookId === packet.providerWebhookId &&
+			run.lastHeartbeatPushAt &&
+			packet.at <= run.lastHeartbeatPushAt
+		) {
+			// A retained projection is a durable witness that this verified
+			// sample already landed. Retry alert evaluation against the current
+			// window; a coalesced or older unseen sample remains a no-op.
+			const stored = await tx.liveHeartbeat.findFirst({
+				where: {
+					liveChannelId: bound.liveChannelId,
+					liveChannelRunId: run.id,
+					at: packet.at,
+					source: "PUSH",
+					raw: {
+						path: ["bitovpPushWebhookId"],
+						equals: packet.providerWebhookId,
+					},
+				},
+				select: { raw: true, deltas: true },
+			});
+			if (!stored) return null;
+			return {
+				...scope(run.heartbeatPollEpoch, run.lastHeartbeatAt),
+				replayed: true,
+				previous: null,
+				sample: {
+					at: packet.at.toISOString(),
+					raw: stored.raw as LiveHeartbeatSample,
+					deltas: stored.deltas as Prisma.InputJsonObject,
+					source: "PUSH" as const,
+				},
+			};
+		}
+
 		const previous = record(run.lastHeartbeat) ? run.lastHeartbeat : null;
 		const previousRaw = record(previous?.raw) ? previous.raw : null;
 		const previousIngest = record(previousRaw?.ingest)
@@ -472,8 +514,20 @@ async function recordPushHeartbeat(
 		// projecting connection changes immediately. Full-cadence receipts stay
 		// in WebhookEvent for the signed Push history.
 		const previousMs = run.lastHeartbeatAt?.getTime() ?? -Infinity;
+		const providerMs =
+			typeof previousRaw?.timestamp === "string"
+				? Date.parse(previousRaw.timestamp)
+				: Number.NaN;
+		const previousSampleMs = Number.isFinite(providerMs)
+			? providerMs
+			: previousMs;
 		const sampleMs = packet.at.getTime();
 		const publish =
+			sampleMs > previousSampleMs &&
+			// History and alert windows order materialized rows by at. An
+			// overlapping Pull request can have a later local observation
+			// time even when its provider measurement is older. Accept Push
+			// liveness in that case without writing behind the chart tail.
 			sampleMs > previousMs &&
 			(changedInput ||
 				Math.floor(sampleMs / HEARTBEAT_SWEEP_INTERVAL_MS) >
@@ -504,20 +558,18 @@ async function recordPushHeartbeat(
 				liveChannelRunId: run.id,
 				at: packet.at,
 				source: "PUSH",
-				raw: sample.raw as Prisma.InputJsonValue,
+				raw: {
+					...sample.raw,
+					bitovpPushWebhookId: packet.providerWebhookId,
+				} as Prisma.InputJsonValue,
 				deltas: sample.deltas,
 			},
 		});
 		return {
-			channelId: bound.liveChannelId,
-			runScope: { id: run.id, createdAt: run.createdAt },
+			...scope(persisted.heartbeatPollEpoch, packet.at),
+			replayed: false,
 			previous,
 			sample,
-			token: {
-				runId: run.id,
-				encodingId: packet.encodingId,
-				epoch: persisted.heartbeatPollEpoch,
-			} satisfies HeartbeatPollToken,
 		};
 	});
 }

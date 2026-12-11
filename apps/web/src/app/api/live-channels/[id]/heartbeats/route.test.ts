@@ -311,3 +311,34 @@ describe("GET /api/live-channels/[id]/heartbeats", () => {
 		expect(body.points[0]).toMatchObject({ droppedPacketsVideo: 7 });
 	});
 });
+
+it.each([
+	1, 11_001,
+])("keeps newer Pull after Push falls silent with %i receipts", async (receiptCount) => {
+	const at = "2026-06-12T00:00:00.000Z";
+	const newer = "2026-06-12T00:01:30.000Z";
+	heartbeatFindMany.mockResolvedValueOnce([
+		{
+			...row(at, { droppedPacketsVideo: 3 }),
+			liveChannelRunId: RUN_ID,
+			source: "PUSH",
+		},
+		{
+			...row(newer, { droppedPacketsVideo: 7 }),
+			liveChannelRunId: RUN_ID,
+			source: "POLL",
+		},
+	]);
+	webhookFindMany.mockResolvedValueOnce(
+		Array.from({ length: receiptCount }, () => ({
+			receivedAt: new Date(at),
+			raw: { value: { timestamp: at, ingest: { droppedPacketsVideo: 100 } } },
+		})),
+	);
+	const body = await (await getHistory(`?runId=${RUN_ID}`)).json();
+	expect(body.source).toBe("mixed");
+	expect(body.points).toMatchObject([
+		{ at, source: "push", droppedPacketsVideo: 3 },
+		{ at: newer, source: "poll", droppedPacketsVideo: 7 },
+	]);
+});

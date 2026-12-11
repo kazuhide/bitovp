@@ -119,6 +119,51 @@ describe("isolated demo transport", () => {
 		);
 		expect(created.status).toBe(201);
 	});
+
+	it("generates Heartbeat hints only with a simulated running channel and a subscriber", async () => {
+		vi.useFakeTimers();
+		const { transport, assetFetch, advance } = fixture();
+		const abort = new AbortController();
+		let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+		const channelPath = `/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`;
+		try {
+			expect(vi.getTimerCount()).toBe(0);
+			const response = await transport.fetch("/api/activity", {
+				signal: abort.signal,
+			});
+			reader = response.body?.getReader();
+			if (!reader) throw new Error("Missing demo stream");
+			const decode = (data: Uint8Array | undefined) =>
+				new TextDecoder().decode(data);
+			expect(decode((await reader.read()).value)).toContain("event: ready");
+			expect(vi.getTimerCount()).toBe(1);
+			for (let index = 0; index < 2; index += 1) {
+				advance(30_000);
+				await vi.advanceTimersByTimeAsync(30_000);
+				const message = decode((await reader.read()).value);
+				expect(message).toContain('"kind":"heartbeat"');
+				expect(message).toContain(DEMO_LIVE_CHANNEL_ID);
+				const row = await (await transport.fetch(channelPath)).json();
+				expect(row.currentRun.lastHeartbeatAt).toBe(
+					new Date(initialTime + (index + 1) * 30_000).toISOString(),
+				);
+			}
+			await transport.fetch(`${channelPath}/actions`, post({ action: "stop" }));
+			expect(vi.getTimerCount()).toBe(0);
+			await transport.fetch(
+				`${channelPath}/actions`,
+				post({ action: "start" }),
+			);
+			expect(vi.getTimerCount()).toBe(1);
+			abort.abort();
+			expect(vi.getTimerCount()).toBe(0);
+			expect(assetFetch).not.toHaveBeenCalled();
+		} finally {
+			abort.abort();
+			await reader?.cancel();
+			vi.useRealTimers();
+		}
+	});
 	it("serves populated production-shaped sample screens without a network request", async () => {
 		const { transport, assetFetch } = fixture();
 		const session = await (await transport.fetch("/api/auth/session")).json();

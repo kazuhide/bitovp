@@ -247,6 +247,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			});
 			const pull = createHeartbeatDoor(tenant);
 			const originalAt = new Date(now.getTime() - 30_000);
+			const providerAt = new Date(now.getTime() - 20_000);
+			const pullRaw = {
+				timestamp: providerAt.toISOString(),
+				ingest: { status: "DISCONNECTED" },
+			};
+			const olderProviderPush = new Date(now.getTime() - 25_000);
+			const next = new Date(now.getTime() + 30_000);
 			const token = {
 				runId: run.id,
 				encodingId,
@@ -258,9 +265,9 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					channel.id,
 					encodingId,
 					originalAt,
-					{ at: originalAt.toISOString(), raw: {} },
+					{ at: originalAt.toISOString(), raw: pullRaw },
 					token,
-					{ raw: {}, deltas: {} },
+					{ raw: pullRaw, deltas: {} },
 				),
 			).resolves.toBe(true);
 			function deliver(prisma: AppPrismaClient, at: Date) {
@@ -292,11 +299,23 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				);
 			}
 			await expect(deliver(otherTenant, now)).resolves.toBeNull();
+			await expect(deliver(tenant, olderProviderPush)).resolves.toBeNull();
+			expect(
+				await tenant.liveChannelRun.findUnique({ where: { id: run.id } }),
+			).toMatchObject({
+				lastHeartbeatAt: originalAt,
+				lastHeartbeat: { raw: pullRaw },
+			});
 			await expect(deliver(tenant, now)).resolves.toMatchObject({
 				runScope: { id: run.id },
 				sample: { source: "PUSH" },
+				replayed: false,
 			});
-			await expect(deliver(tenant, now)).resolves.toBeNull();
+			await expect(deliver(tenant, now)).resolves.toMatchObject({
+				replayed: true,
+				token: { runId: run.id, encodingId, epoch: 7 },
+				runScope: { lastHeartbeatAt: now },
+			});
 			await expect(deliver(tenant, originalAt)).resolves.toBeNull();
 			await expect(
 				pull.recordHeartbeat(
@@ -308,13 +327,20 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					{ raw: {}, deltas: {} },
 				),
 			).resolves.toBe(false);
+
+			await expect(deliver(tenant, next)).resolves.toMatchObject({
+				replayed: false,
+			});
+			await expect(deliver(tenant, now)).resolves.toMatchObject({
+				replayed: true,
+				runScope: { lastHeartbeatAt: next },
+			});
+			await expect(deliver(tenant, olderProviderPush)).resolves.toBeNull();
 			await tenant.webhookRegistration.update({
 				where: { id: registration.id },
 				data: { status: "FAILED" },
 			});
-			await expect(
-				deliver(tenant, new Date(now.getTime() + 30_000)),
-			).resolves.toBeNull();
+			await expect(deliver(tenant, now)).resolves.toBeNull();
 			expect(
 				await tenant.liveHeartbeat.findMany({
 					where: { liveChannelRunId: run.id },
@@ -324,13 +350,14 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			).toEqual([
 				{ at: originalAt, source: "POLL" },
 				{ at: now, source: "PUSH" },
+				{ at: next, source: "PUSH" },
 			]);
 			expect(
 				await tenant.liveChannelRun.findUnique({ where: { id: run.id } }),
 			).toMatchObject({
-				lastHeartbeatPushAt: now,
+				lastHeartbeatPushAt: next,
 				lastHeartbeatPushWebhookId: webhookId,
-				lastHeartbeatAt: now,
+				lastHeartbeatAt: next,
 			});
 		});
 

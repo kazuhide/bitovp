@@ -3,6 +3,7 @@ import {
 	heartbeatCustomData,
 	parseHeartbeatEnvelope,
 	parseHeartbeatRegistrationConfig,
+	parsePushHeartbeatEvidence,
 	redactSecrets,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
@@ -43,11 +44,9 @@ export function pushHeartbeatRow(
 ): { at: Date; raw: Record<string, unknown> } | null {
 	const parsed = parseHeartbeatEnvelope(raw);
 	if (!parsed || parsed.encodingId !== encodingId) return null;
-	const sampledAt = parsed.value.timestamp;
-	if (typeof sampledAt !== "string") return null;
-	const ms = Date.parse(sampledAt);
-	if (!Number.isFinite(ms)) return null;
-	return { at: new Date(ms), raw: parsed.value };
+	const sample = parsePushHeartbeatEvidence(parsed.value);
+	if (!sample) return null;
+	return { at: new Date(sample.timestamp), raw: sample };
 }
 
 /** Called only AFTER signature verification. Body-supplied account/run ids have no authority. */

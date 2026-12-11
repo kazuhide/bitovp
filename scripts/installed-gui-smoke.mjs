@@ -84,6 +84,7 @@ const QUEUES = [
 	"feederManager",
 	"storageInspect",
 	"notify",
+	"verifiedWebhook",
 	"startupProbe",
 	"slateNormalize",
 ];
@@ -1467,7 +1468,7 @@ async function install(
 	)?.[1];
 	assert(code, "The first-boot setup code was not issued");
 	notify(
-		`${journeys ? "Independent journey" : worker ? "Primary" : "Independent secondary"} installation: migration passed, web health 200${worker ? ", all 9 worker queue registrations observed" : ""}, bootstrap API 503`,
+		`${journeys ? "Independent journey" : worker ? "Primary" : "Independent secondary"} installation: migration passed, web health 200${worker ? `, all ${QUEUES.length} worker queue registrations observed` : ""}, bootstrap API 503`,
 	);
 	return {
 		compose,

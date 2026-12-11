@@ -315,13 +315,17 @@ describe("streaming File QC observations", () => {
 		]);
 	});
 
-	it("preserves an observed sample in the final bucket before a fallback EOF", () => {
+	it("preserves the newest eligible sample in the final bucket before a fallback EOF", () => {
 		const parser = createFileQcParser({ ...tracks, durationMs: null });
 		parser.writeStderr(
-			row("ebur128@a1", "t: 1.7 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.1 LUFS") +
+			row("ebur128@a1", "t: 1.0 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.0 LUFS") +
 				row(
 					"ebur128@a1",
 					"t: 1.79999 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.2 LUFS",
+				) +
+				row(
+					"ebur128@a1",
+					"t: 1.7 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.1 LUFS",
 				) +
 				row(
 					"ebur128@a1",
@@ -335,25 +339,33 @@ describe("streaming File QC observations", () => {
 	});
 
 	it("rejects whole-file completion after an FFmpeg graph reconfiguration", () => {
-		const parser = createFileQcParser(tracks);
-		parser.writeStderr(
-			row("freezedetect@v0", "freeze_start: 1") +
-				"[fc#0 @ 0xabc] [info] Reconfiguring filter graph because video parameters changed to yuv420p, 320x192\n" +
-				row("freezedetect@v0", "freeze_end: 2") +
-				row("blackdetect@v0", "black_start:4 black_end:6 black_duration:2"),
-		);
-		parser.writeProgress("out_time_us=6000000\nprogress=end\n");
-		const result = parser.finish({ completed: true });
-		expect(result.completed).toBe(false);
-		expect(result.processErrors).toMatchObject({
-			count: 1,
-			evidence: [{ message: "FFmpeg reconfigured the File QC filter graph" }],
-		});
-		expect(result.video[0]).toMatchObject({
-			openFreezeAtMs: 1000,
-			freeze: [],
-			black: [],
-		});
+		for (const reason of [
+			" because video parameters changed to yuv420p, 320x192",
+			" because display matrix changed",
+			" because downmix medatata changed",
+			" because hwaccel changed",
+			"",
+		]) {
+			const parser = createFileQcParser(tracks);
+			parser.writeStderr(
+				row("freezedetect@v0", "freeze_start: 1") +
+					`[fc#1 @ 0xabc] [info] Reconfiguring filter graph${reason}\n` +
+					row("freezedetect@v0", "freeze_end: 2") +
+					row("blackdetect@v0", "black_start:4 black_end:6 black_duration:2"),
+			);
+			parser.writeProgress("out_time_us=6000000\nprogress=end\n");
+			const result = parser.finish({ completed: true });
+			expect(result.completed, reason).toBe(false);
+			expect(result.processErrors).toMatchObject({
+				count: 1,
+				evidence: [{ message: "FFmpeg reconfigured the File QC filter graph" }],
+			});
+			expect(result.video[0]).toMatchObject({
+				openFreezeAtMs: 1000,
+				freeze: [],
+				black: [],
+			});
+		}
 	});
 
 	it("leaves unmatched endpoints open on missing terminal duration or interrupted processing", () => {

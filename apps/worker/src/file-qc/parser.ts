@@ -7,7 +7,10 @@ const MAX_CHANNELS = 64;
 const MAX_FILTER_INSTANCES = 16;
 const MAX_DIAGNOSTICS = 200;
 const MAX_DIAGNOSTIC_LENGTH = 512;
-const MAX_RETAINED_SAMPLES = 200_000;
+const MAX_RETAINED_SAMPLE_BUCKETS = 200_000;
+// ebur128 logs ten measurements per second. Leave room for timestamp
+// rounding while bounding storage for a discontinuous clock.
+const MAX_SAMPLES_PER_BUCKET = 16;
 const DEFAULT_LIMITS = { lineLength: 8192, intervals: 3200, samples: 14400 };
 
 type Chunk = string | Uint8Array;
@@ -156,7 +159,7 @@ type TrackTiming = {
 	pendingEndMs: number | null;
 	fallbackToContainer: boolean;
 };
-type SampleBuckets<T> = Map<number, { first: T; latest: T }>;
+type SampleBuckets<T> = Map<number, T[]>;
 type AudioState = {
 	track: AudioTrack;
 	timing: TrackTiming;
@@ -424,11 +427,10 @@ function byTimestamp<T extends { atMs: number }>(
 	endMs: number | null,
 ): T[] {
 	return [...values.values()]
-		.flatMap(({ first, latest }) => {
-			if (endMs === null || latest.atMs < endMs) return [latest];
-			// When EOF supplies a shorter cutoff, keep an earlier real sample.
-			return first.atMs < endMs ? [first] : [];
-		})
+		.map((samples) =>
+			samples.find((sample) => endMs === null || sample.atMs < endMs),
+		)
+		.filter((sample) => sample !== undefined)
 		.sort((a, b) => a.atMs - b.atMs);
 }
 
@@ -582,7 +584,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	const processErrors: Diagnostics = { count: 0, evidence: [] };
 	let activeLoudness: LoudnessBlock | null = null;
 	let analysis: FileQcAnalysis | undefined;
-	let retainedSamples = 0;
+	let retainedSampleBuckets = 0;
 	let progressBlockTimeUs: number | null = null;
 	let terminalTimeUs: number | null = null;
 	let graphReinitialized = false;
@@ -689,16 +691,28 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		const bucket = Math.floor(sample.atMs / 1000);
 		const retained = series.get(bucket);
 		if (retained) {
-			if (sample.atMs < retained.first.atMs) retained.first = sample;
-			if (sample.atMs >= retained.latest.atMs) retained.latest = sample;
+			// Keep candidates in descending time order until the precise track
+			// end or fallback EOF determines which observation can be reported.
+			const position = retained.findIndex(({ atMs }) => atMs <= sample.atMs);
+			if (position === -1) retained.push(sample);
+			else if (retained[position]?.atMs === sample.atMs)
+				retained[position] = sample;
+			else retained.splice(position, 0, sample);
+			if (retained.length > MAX_SAMPLES_PER_BUCKET) {
+				retained.pop();
+				truncated.samples++;
+			}
 			return;
 		}
-		if (series.size >= maxSamples || retainedSamples >= MAX_RETAINED_SAMPLES) {
+		if (
+			series.size >= maxSamples ||
+			retainedSampleBuckets >= MAX_RETAINED_SAMPLE_BUCKETS
+		) {
 			truncated.samples++;
 			return;
 		}
-		retainedSamples++;
-		series.set(bucket, { first: sample, latest: sample });
+		retainedSampleBuckets++;
+		series.set(bucket, [sample]);
 	}
 
 	function noteDiagnostic(
@@ -981,10 +995,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 		flushLoudness();
 		if (
+			entry.level === "info" &&
 			/^fc#\d+ @ 0x[0-9a-f]+$/iu.test(entry.context) &&
-			/^Reconfiguring filter graph because (?:audio|video) parameters changed\b/u.test(
-				entry.message,
-			)
+			/^Reconfiguring filter graph(?: because .+)?$/u.test(entry.message)
 		) {
 			if (!graphReinitialized)
 				noteDiagnostic(

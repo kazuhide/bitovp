@@ -51,6 +51,7 @@ export async function scanFileQcSignals(options: {
 				audioStreams: structure.audio.map((track) => ({
 					index: track.index,
 					channels: track.channels ?? undefined,
+					channelLayout: track.channelLayout ?? undefined,
 					sampleRate: track.sampleRate ?? undefined,
 					codec: track.codec ?? undefined,
 					isDolbyE: track.isDolbyE === true,

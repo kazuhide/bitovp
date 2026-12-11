@@ -184,8 +184,8 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(quiet?.loudnessSamples.length).toBeLessThanOrEqual(5);
 	});
 
-	it("applies thresholds to the entire trailing black-frame duration", async () => {
-		for (const [milliseconds, minimumBlackMs, reported] of [
+	it("applies black and freeze thresholds through the end of the last frame", async () => {
+		for (const [milliseconds, minimumMs, reported] of [
 			[480, 500, false],
 			[520, 500, true],
 			[1000, 1000, true],
@@ -200,10 +200,15 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 				"-c:v",
 				"ffv1",
 			]);
-			const { analysis } = await inspect(file, { minimumBlackMs });
-			expect(analysis.video[0]?.black).toEqual(
-				reported ? [{ startMs: 1000, endMs: 1000 + milliseconds }] : [],
-			);
+			const { analysis } = await inspect(file, {
+				minimumBlackMs: minimumMs,
+				minimumFreezeMs: minimumMs,
+			});
+			const measured = reported
+				? [{ startMs: 1000, endMs: 1000 + milliseconds }]
+				: [];
+			expect(analysis.video[0]?.black).toEqual(measured);
+			expect(analysis.video[0]?.freeze).toEqual(measured);
 			await rm(file);
 		}
 	});
@@ -232,7 +237,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"pcm_s16le",
 		]);
 		const { structure, analysis } = await inspect(file, {
-			minimumFreezeMs: 700,
+			minimumFreezeMs: 3000,
 			minimumSilenceMs: 500,
 		});
 		expect(structure.video[0]).toMatchObject({
@@ -319,15 +324,16 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		);
 	});
 
-	it("keeps opposite and duplicated stereo signals distinct at 44.1 kHz", async () => {
+	it("measures known L/R stereo at 44.1 kHz and withholds phase for FC+LFE", async () => {
 		const file = media("stereo.wav", [
 			...lavfi(
-				"aevalsrc=0.5*sin(2*PI*440*t)|-0.5*sin(2*PI*440*t):s=44100:d=3.2",
+				"aevalsrc=0.5*sin(2*PI*440*t)|-0.5*sin(2*PI*440*t):s=44100:d=3.2:c=stereo",
 			),
 			"-c:a",
-			"pcm_s16le",
+			"pcm_s24le",
 		]);
 		const first = await inspect(file, { stereoPhase: true });
+		expect(first.structure.audio[0]?.channelLayout).toBe("stereo");
 		const inverted = first.analysis.audio[0]?.phaseSamples;
 		expect(inverted?.map(({ atMs }) => atMs)).toEqual([0, 1000, 2000, 3000]);
 		for (const sample of inverted?.slice(1) ?? []) {
@@ -335,17 +341,34 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		}
 		const secondFile = media("duplicate.mov", [
 			...lavfi(
-				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=44100:d=3.2",
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=44100:d=3.2:c=stereo",
 			),
 			"-c:a",
 			"pcm_s16le",
 		]);
 		await rm(file);
 		const second = await inspect(secondFile, { stereoPhase: true });
+		expect(second.structure.audio[0]?.channelLayout).toBe("stereo");
 		const duplicate = second.analysis.audio[0]?.phaseSamples;
 		expect(duplicate?.map(({ atMs }) => atMs)).toEqual([0, 1000, 2000, 3000]);
 		for (const sample of duplicate?.slice(1) ?? []) {
 			expect(sample.correlationMilli).toBeGreaterThanOrEqual(998);
 		}
+		await rm(secondFile);
+
+		const thirdFile = media("center-and-lfe.wav", [
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*80*t):s=44100:d=3.2:c=FC+LFE",
+			),
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const third = await inspect(thirdFile, { stereoPhase: true });
+		expect(third.structure.audio[0]).toMatchObject({
+			channels: 2,
+			channelLayout: "2 channels (FC+LFE)",
+		});
+		expect(third.analysis.audio[0]?.phaseSamples).toEqual([]);
+		expect(third.analysis.audio[0]?.overall?.sampleCount).toBe(141_120);
 	});
 });

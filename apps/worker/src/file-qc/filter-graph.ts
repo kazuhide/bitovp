@@ -4,6 +4,7 @@ type VideoStream = { index: number; attachedPicture?: boolean };
 type AudioStream = {
 	index: number;
 	channels?: number;
+	channelLayout?: string;
 	sampleRate?: number;
 	codec?: string;
 	isDolbyE: boolean;
@@ -166,21 +167,22 @@ export function buildFileQcFilterGraph(
 		: null;
 	const audioTracks: AudioTrack[] = [];
 	const phaseFiles: PhaseFile[] = [];
-	const branches: string[] = [];
+	// FFmpeg can abort while draining unrelated input streams in the same
+	// graph. Give each decoded stream its own graph and keep a single input.
+	const filterGraphs: string[] = [];
 	const outputs: string[] = [];
 
 	if (video) {
-		let filters = "idet@v0";
+		const idet = `[0:${video.index}]idet@v0`;
+		const branches = [
+			fullScan
+				? `${idet},split=4[vfull][vtap][vblack][vfreeze]`
+				: `${idet}[vfull]`,
+		];
+		outputs.push("[vfull]");
 		if (fullScan) {
 			durationMs(rules.minimumBlackMs, DEFAULT_MINIMUM_BLACK_MS);
 			const minimumFreezeMs = durationMs(rules.minimumFreezeMs, 2_000);
-			filters += `,freezedetect@v0=n=-60dB:d=${minimumFreezeMs}ms,split=3`;
-		}
-		branches.push(
-			`[0:${video.index}]${filters}[vfull]${fullScan ? "[vtap][vblack]" : ""}`,
-		);
-		outputs.push("[vfull]");
-		if (fullScan) {
 			branches.push(`[vtap]${CROP_TAP}[vcrop]`);
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
@@ -190,13 +192,18 @@ export function buildFileQcFilterGraph(
 					"blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98",
 				])}`,
 			);
+			// Measure the final frame through its actual EOF on an unmapped tap.
+			branches.push(
+				`[vfreeze]tpad=stop=1:stop_mode=clone,freezedetect@v0=n=-60dB:d=${minimumFreezeMs}ms,nullsink`,
+			);
 			outputs.push("[vcrop]");
 		}
+		filterGraphs.push(branches.join(";"));
 	}
 
 	for (const [ordinal, stream] of audioStreams.entries()) {
 		const tag: AudioTag = `a${ordinal}`;
-		const { index, isDolbyE, channels, sampleRate } = stream;
+		const { index, isDolbyE, channels, channelLayout, sampleRate } = stream;
 		audioTracks.push({ index, tag, isDolbyE });
 		if (!analyzesAudio || isDolbyE || stream.excludeFromAnalysis) continue;
 		if (channels === undefined || !boundedInt(channels, 1, MAX_AV_INT)) {
@@ -211,10 +218,10 @@ export function buildFileQcFilterGraph(
 		const widePcm =
 			fullScan && /^pcm_s64(?:be|le)(?:_planar)?$/u.test(stream.codec ?? "");
 		const statsTap = widePcm ? `[astats_in${ordinal}]` : "";
-		branches.push(
+		const branches = [
 			`[0:${index}]asplit=${widePcm ? 3 : 2}${decoded}${eof}${statsTap}`,
 			`${eof}${endOfTrackTap(tag, ["apad=pad_len=1"])}`,
-		);
+		];
 		if (widePcm)
 			branches.push(`${statsTap}${astats},aresample=osf=dbl,anullsink`);
 
@@ -235,7 +242,9 @@ export function buildFileQcFilterGraph(
 
 		const output = `[aout${ordinal}]`;
 		outputs.push(output);
-		if (stereoPhase && channels === 2) {
+		// aphasemeter negotiates L/R stereo. Other two-channel layouts would
+		// be remixed before the measurement.
+		if (stereoPhase && channels === 2 && channelLayout === "stereo") {
 			if (sampleRate === undefined || !boundedInt(sampleRate, 1, 768_000)) {
 				throw new Error(
 					"Stereo phase measurement requires the audio sample rate",
@@ -254,6 +263,7 @@ export function buildFileQcFilterGraph(
 		} else {
 			branches.push(`${decoded}${filters.join(",")}${output}`);
 		}
+		filterGraphs.push(branches.join(";"));
 	}
 
 	if (outputs.length === 0) {
@@ -261,7 +271,7 @@ export function buildFileQcFilterGraph(
 	}
 	return {
 		cwd,
-		filterGraph: branches.join(";"),
+		filterGraphs,
 		video,
 		audioTracks,
 		phaseFiles,
@@ -309,8 +319,7 @@ export function buildFileQcCommand(options: {
 			FILE_QC_SINGLE_FILE_DEMUXERS,
 			"-i",
 			inputPath,
-			"-filter_complex",
-			graph.filterGraph,
+			...graph.filterGraphs.flatMap((filters) => ["-filter_complex", filters]),
 			...graph.outputs.flatMap((label) => ["-map", label]),
 			...(graph.video ? ["-fps_mode", "passthrough"] : []),
 			"-f",

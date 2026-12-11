@@ -1,0 +1,17 @@
+[Unit]
+Description=Listen for bitovp deployment requests on Tailscale
+DefaultDependencies=no
+After=sysinit.target tailscaled.service
+PartOf=tailscaled.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Socket]
+BindToDevice=tailscale0
+FreeBind=yes
+Accept=yes
+MaxConnections=8
+MaxConnectionsPerSource=2
+
+[Install]
+WantedBy=tailscaled.service

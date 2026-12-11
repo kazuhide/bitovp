@@ -2,8 +2,12 @@
 set -eu
 
 test "$(id -u)" = 0 || { printf '%s\n' 'Run the installer with sudo on the deployment host.' >&2; exit 1; }
-test "$#" = 1 || { printf '%s\n' 'Usage: install.sh /path/to/host-config.json' >&2; exit 2; }
-config=$1
+config=${1:-}
+enable_trigger=${2:-}
+if test -z "$config" || test "$#" -gt 2 || { test "$#" = 2 && test "$enable_trigger" != --tailscale-trigger; }; then
+  printf '%s\n' 'Usage: install.sh /path/to/host-config.json [--tailscale-trigger]' >&2
+  exit 2
+fi
 source_dir=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd -P)
 operator=/usr/local/lib/bitovp-main-deploy
 units=/etc/systemd/system
@@ -19,6 +23,11 @@ test -x /opt/bitovp/node/bin/node
 test -x /opt/bitovp/node/bin/corepack
 test -d /opt/bitovp/maintenance-releases
 
+if test "$enable_trigger" = --tailscale-trigger; then
+  tailnet_ip=$(tailscale ip -4)
+  python3 -EsB -c 'import ipaddress, sys; ip = ipaddress.IPv4Address(sys.argv[1]); sys.exit(ip not in ipaddress.IPv4Network("100.64.0.0/10"))' "$tailnet_ip"
+fi
+
 install -d -o root -g root -m 0700 "$state" /etc/bitovp-main-deploy
 install -d -o root -g root -m 0755 "$operator"
 install -d -o root -g root -m 0711 "$builds"
@@ -32,7 +41,10 @@ flock -n 9 || { printf '%s\n' 'A deployment is running. Try the installer again 
 
 printf 'u %s - "bitovp native build" %s /usr/sbin/nologin\n' "$builder" "$cache" | systemd-sysusers -
 install -d -o "$builder" -g "$builder" -m 0700 "$cache"
-install -o root -g root -m 0600 "$config" /etc/bitovp-main-deploy/config.json
+if ! test "$config" -ef /etc/bitovp-main-deploy/config.json; then
+  install -o root -g root -m 0600 "$config" /etc/bitovp-main-deploy/config.json
+fi
+install -o root -g root -m 0644 "$source_dir"/deploy_trigger.py "$operator"
 install -o root -g root -m 0644 "$source_dir"/update.py "$source_dir"/application.py \
   "$source_dir"/workload.py "$source_dir"/grafana.py "$source_dir"/probes.py \
   "$source_dir"/watch_admission.py "$source_dir"/web_admission.py "$operator"
@@ -44,5 +56,22 @@ if test -f "$units/bitovp-main-deploy.timer"; then
   unlink "$units/bitovp-main-deploy.timer"
 fi
 
+if test "$enable_trigger" = --tailscale-trigger; then
+  signal_user=bitovp-main-signal
+  printf 'u %s - "bitovp deployment receiver" /nonexistent /usr/sbin/nologin\n' "$signal_user" | systemd-sysusers -
+  install -d -o "$signal_user" -g "$signal_user" -m 0700 /var/lib/bitovp-main-deploy-inbox
+  socket_config="$units/bitovp-main-deploy-trigger.socket.d"
+  install -d -o root -g root -m 0755 "$socket_config"
+  printf '[Socket]\nListenStream=%s:28415\n' "$tailnet_ip" > "$socket_config/10-address.conf"
+  install -o root -g root -m 0644 "$source_dir"/bitovp-main-deploy.path \
+    "$source_dir"/bitovp-main-deploy-trigger.socket \
+    "$source_dir"/bitovp-main-deploy-trigger@.service "$units"
+fi
+
 systemctl daemon-reload
+if test "$enable_trigger" = --tailscale-trigger; then
+  systemctl enable bitovp-main-deploy.path bitovp-main-deploy-trigger.socket
+  systemctl start bitovp-main-deploy.path
+  systemctl restart bitovp-main-deploy-trigger.socket
+fi
 printf '%s\n' 'Installed the on-demand native main deployment service.'

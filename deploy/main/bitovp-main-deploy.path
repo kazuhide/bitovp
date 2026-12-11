@@ -1,0 +1,8 @@
+[Unit]
+Description=Start bitovp deployment when an event is queued
+
+[Path]
+PathExists=/var/lib/bitovp-main-deploy-inbox/pending
+
+[Install]
+WantedBy=multi-user.target

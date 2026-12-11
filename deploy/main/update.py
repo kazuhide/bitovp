@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from deploy_trigger import PENDING as PENDING_TRIGGER
+
 OPERATOR = Path(__file__).resolve().parent
 CONFIG = Path("/etc/bitovp-main-deploy/config.json")
 STATE = Path("/var/lib/bitovp-main-deploy")
@@ -353,10 +355,12 @@ def main():
     os.umask(0o022)
     with (STATE / "lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if args.check else 0))
         except BlockingIOError:
             say("BUSY another deployment owns the lock")
             return
+        if not args.check:
+            PENDING_TRIGGER.unlink(missing_ok=True)
         synchronize(config_read(CONFIG), check_only=args.check)
 
 

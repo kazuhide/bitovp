@@ -329,6 +329,8 @@ model EncodingJob {
   totalSteps         Int               @default(0)
   /// EncodingPlan JSON (zod-validated in packages/core before persisting).
   plan               Json
+  /// Delivery commitment warnings recorded with the accepted submission.
+  deliveryWarnings   Json?
   /// Ordered step log: [{ step, requestedAt, request, response, resourceId }].
   /// CONTRACT: payloads MUST pass through redactSecrets before persisting
   /// (secrets are reconstructable from Credential rows at execution time).

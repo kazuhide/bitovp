@@ -1573,3 +1573,55 @@ describe("stored delivery specifications at encoding admission", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 });
+
+it("records a WARN delivery deviation on the job and returns it on an idempotent replay", async () => {
+	presetFindFirst.mockResolvedValueOnce({
+		id: PRESET_ID,
+		name: "Reviewed delivery spec",
+		spec: {
+			constraints: [
+				{
+					requirement: "Named delivery",
+					path: "name",
+					expect: { eq: "expected" },
+				},
+			],
+		},
+	});
+	const request = () =>
+		new Request("http://test/api/encoding-jobs", {
+			method: "POST",
+			headers: { "Idempotency-Key": "file-qc-delivery-warning" },
+			body: JSON.stringify({
+				plan: {
+					...planWithAccount(),
+					name: "deviating",
+					delivery: { specId: PRESET_ID, onDeviation: "WARN" },
+				},
+			}),
+		});
+	const result = await POST(request());
+	expect(result.status).toBe(201);
+	const { issues } = await result.json();
+	expect(issues).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_DELIVERY_DEVIATION",
+			level: "warning",
+		}),
+	);
+	const recorded = create.mock.calls[0]?.[0].data.deliveryWarnings;
+	expect(issues).toEqual(expect.arrayContaining(recorded));
+	findUnique.mockResolvedValueOnce({
+		id: "00000000-0000-4000-8000-0000000000aa",
+		deliveryWarnings: recorded,
+	});
+	const replay = await POST(request());
+	expect(replay.status).toBe(200);
+	expect(await replay.json()).toMatchObject({
+		issues: recorded,
+		replayed: true,
+	});
+	expect(presetFindFirst).toHaveBeenCalledOnce();
+	expect(create).toHaveBeenCalledOnce();
+	expect(queueAdd).toHaveBeenCalledOnce();
+});

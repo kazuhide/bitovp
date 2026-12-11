@@ -77,6 +77,8 @@ tests):
   account/template; startup-probes returns422 for the same unknown-account message.
   Read the actual status; unchanged invalid bodies are not transient retries.
   Per-Title encoding import also returns 422 when its resource limit is exceeded.
+  Encoding submission returns 422 with `FILE_QC_UNAVAILABLE` when it requires File QC execution and the capability is unavailable.
+  A retry of a saved File QC plan returns 409 with the same code.
   Live-to-VOD reports supported manifest families; incompatible slate input has
   `details.code = "SLATE_INCOMPATIBLE"` and attribute differences before creation.
   Picked sources may enter normalization instead; see Workflow2.

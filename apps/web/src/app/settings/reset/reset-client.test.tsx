@@ -417,11 +417,11 @@ describe("the reset dialog tells the operator what it is about to cost", () => {
 	it.each([
 		[
 			"en",
-			"A VMAF measurement or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
+			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
 		],
 		[
 			"ja",
-			"VMAF 測定または疑似ライブ配信が実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+			"ファイル QC、VMAF 測定、疑似ライブ配信のいずれかが実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
 		],
 	] as const)("maps a post-preview %s conflict to locale-owned copy", async (locale, expected) => {
 		postError = new ApiError(

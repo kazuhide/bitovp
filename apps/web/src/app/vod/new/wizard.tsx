@@ -512,6 +512,8 @@ export function VodWizard({
 		constraints: DeliveryConstraint[];
 	} | null>(null);
 	const [driftOpen, setDriftOpen] = useState(false);
+	const otherDeliveryCommitment =
+		state.delivery?.specId === driftSpec?.id ? undefined : state.delivery;
 	// Derived, not stored — survives drafts/presets setting the version
 	// externally (P2) without a flag to keep in sync.
 	const pinnedVersion = !ENCODER_VERSION_OPTIONS.some(
@@ -973,6 +975,21 @@ export function VodWizard({
 	const patch = (partial: Partial<WizardState>) =>
 		setState((prev) => patchWizardState(prev, partial, simple));
 
+	const updateDeliveryCommitment = (
+		specId: string | null,
+		onDeviation?: "WARN" | "REFUSE",
+	) => {
+		if (imported || specId === null) return;
+		setState((prev) => {
+			if (prev.delivery && prev.delivery.specId !== specId) return prev;
+			return patchWizardState(
+				prev,
+				{ delivery: onDeviation ? { specId, onDeviation } : undefined },
+				simple,
+			);
+		});
+	};
+
 	const switchFlow = (next: VodFlow) => {
 		if (!activeFlow || next === activeFlow) return;
 		const previous = flowSnapshots[next];
@@ -1277,22 +1294,21 @@ export function VodWizard({
 						</div>
 					) : null,
 				)}
-				{driftSpec && !imported ? (
-					/*
-					 * The COMMITMENT control ('s last enum gap, ledger
-					 * #82's plan field). `state.delivery` and its round-trip were
-					 * plumbed when #82 landed, but no form ever wrote it — WARN and
-					 * REFUSE were reachable only by hand-editing plan JSON. This
-					 * strip renders whenever a spec is tracked, DRIFTING OR NOT,
-					 * because committing to a spec you currently satisfy is exactly
-					 * when REFUSE is cheap to adopt. Default is "banner only",
-					 * which preserves the behaviour every existing flow had.
-					 */
+				{!imported && (driftSpec || otherDeliveryCommitment) ? (
 					<div className="flex flex-wrap items-center gap-3 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
-						<p className="text-sm text-zinc-300">
-							{t("wizardX.deliverySpecLoaded", { name: driftSpec.name })}
-						</p>
-						{driftSpec.id !== null ? (
+						{driftSpec ? (
+							<p className="text-sm text-zinc-300">
+								{t("wizardX.deliverySpecLoaded", { name: driftSpec.name })}
+							</p>
+						) : null}
+						{otherDeliveryCommitment ? (
+							<p className="break-all text-xs text-zinc-400">
+								{t("wizardX.deliveryActiveCommitment", {
+									specId: otherDeliveryCommitment.specId,
+									mode: otherDeliveryCommitment.onDeviation ?? "REFUSE",
+								})}
+							</p>
+						) : driftSpec && driftSpec.id !== null ? (
 							<span className="flex items-center gap-2 text-xs text-zinc-400">
 								{/* htmlFor, not a wrapping label: with the select nested,
 								    the label's accessible text swallows the option text and
@@ -1305,17 +1321,11 @@ export function VodWizard({
 									className="h-8 w-auto text-xs"
 									value={state.delivery?.onDeviation ?? ""}
 									onChange={(e) => {
-										const value = e.target.value;
-										const id = driftSpec.id;
-										patch({
-											delivery:
-												value === "" || id === null
-													? undefined
-													: {
-															specId: id,
-															onDeviation: value as "REFUSE" | "WARN",
-														},
-										});
+										const mode = e.target.value;
+										updateDeliveryCommitment(
+											driftSpec.id,
+											mode === "WARN" || mode === "REFUSE" ? mode : undefined,
+										);
 									}}
 								>
 									<option value="">{t("wizardX.deliveryCommitNone")}</option>
@@ -1353,15 +1363,9 @@ export function VodWizard({
 									variant="ghost"
 									size="sm"
 									onClick={() => {
-										// Dismiss = stop tracking this spec entirely; drift is
-										// legitimate, silence about it was the failure mode and
-										// the operator has now seen it. The COMMITMENT goes with
-										// it: a dismissed spec that kept refusing submissions
-										// would be invisible enforcement — the exact opposite of
-										// what dismissing says.
 										setDriftSpec(null);
 										setDriftOpen(false);
-										patch({ delivery: undefined });
+										updateDeliveryCommitment(driftSpec.id);
 									}}
 								>
 									{t("wizardX.deliveryDriftDismiss")}

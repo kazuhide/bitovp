@@ -93,6 +93,7 @@ describe("artifact constraints", () => {
 			{ gte: Number.MAX_SAFE_INTEGER + 1 },
 			{ oneOf: [] },
 			{ regex: "[" },
+			{ regex: "a".repeat(201) },
 			{ gte: 1, lower: 1 },
 		]) {
 			expect(
@@ -106,6 +107,37 @@ describe("artifact constraints", () => {
 			artifactConstraintSchema.safeParse({ ...input, expect: { eq: "🎬" } })
 				.success,
 		).toBe(true);
+	});
+
+	it("rejects null characters in authored text while preserving scalar measurements", () => {
+		const containsNul = "H\u0000264";
+		for (const authored of [
+			{ ...input, requirement: containsNul },
+			{ ...input, expect: { eq: containsNul } },
+			{ ...input, expect: { notEq: containsNul } },
+			{ ...input, expect: { oneOf: [null, containsNul] } },
+			{ ...input, expect: { regex: containsNul } },
+		]) {
+			expect(artifactConstraintSchema.safeParse(authored).success).toBe(false);
+		}
+		expect(
+			artifactConstraintSchema.safeParse({
+				...input,
+				expect: { oneOf: [null] },
+			}).success,
+		).toBe(true);
+		expect(
+			evaluateArtifactCheck({
+				actual: containsNul,
+				constraint: { requireMeasured: true, expect: { eq: containsNul } },
+			}),
+		).toBe("pass");
+		expect(
+			evaluateArtifactCheck({
+				actual: containsNul,
+				constraint: { requireMeasured: true, expect: { notEq: containsNul } },
+			}),
+		).toEqual({ fail: { reason: "mismatch" } });
 	});
 
 	it("never substitutes a regex match for another fact or pattern", () => {
@@ -163,6 +195,7 @@ describe("File QC profile rules", () => {
 			{ startSec: 2, endSec: 1, reason: "Reversed" },
 			{ startSec: 0, endSec: 0.0001, reason: "Below resolution" },
 			{ startSec: 1, endSec: 2, reason: "\u3000\n" },
+			{ startSec: 1, endSec: 2, reason: "Reason\u0000text" },
 		]) {
 			expect(
 				qcProfileRulesSchema.safeParse({

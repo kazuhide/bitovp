@@ -162,8 +162,8 @@ describe("structured customer errors", () => {
 		},
 		{
 			code: "RESET_LOCAL_WORK_ACTIVE",
-			en: /VMAF measurement or pseudo-live feed.*finish or stop/i,
-			ja: /VMAF 測定または疑似ライブ配信.*完了を待つか停止/,
+			en: /File QC job.*pseudo-live feed.*finish or stop/i,
+			ja: /ファイル QC.*疑似ライブ配信.*完了を待つか停止/,
 		},
 		{
 			code: "RESET_ACTIVE_WORK",

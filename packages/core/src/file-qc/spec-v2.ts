@@ -1,8 +1,9 @@
 import { z } from "zod";
 import {
-	fileQcNonblankTextSchema,
 	fileQcRuleIdSchema,
 	fileQcSeveritySchema,
+	fileQcStoredNonblankTextSchema,
+	fileQcStoredTextSchema,
 	fileQcTextSchema,
 } from "./types";
 
@@ -22,12 +23,16 @@ export const artifactNumberSchema = z.union([
 	artifactRationalSchema,
 ]);
 
-export const artifactValueSchema = z.union([
+const artifactNontextValueSchema = z.union([
 	z.null(),
 	z.boolean(),
-	fileQcTextSchema,
 	artifactNumberSchema,
 ]);
+export const artifactValueSchema =
+	artifactNontextValueSchema.or(fileQcTextSchema);
+const artifactStoredValueSchema = artifactNontextValueSchema.or(
+	fileQcStoredTextSchema,
+);
 
 function validRegex(pattern: string): boolean {
 	try {
@@ -38,24 +43,33 @@ function validRegex(pattern: string): boolean {
 	}
 }
 
-const artifactRegexSchema = fileQcTextSchema
+const artifactRegexSchema = fileQcStoredTextSchema
 	.min(1)
 	.max(200)
 	.refine(validRegex, "Invalid regular expression");
 
-export const artifactConstraintExpectSchema = z
+const normalizedArtifactExpectSchema = z
 	.strictObject({
 		eq: artifactValueSchema.optional(),
 		notEq: artifactValueSchema.optional(),
 		oneOf: z.array(artifactValueSchema).min(1).optional(),
 		gte: artifactNumberSchema.optional(),
 		lte: artifactNumberSchema.optional(),
-		regex: artifactRegexSchema.optional(),
+		regex: fileQcTextSchema.min(1).optional(),
 	})
 	.refine(
 		(expect) => Object.values(expect).some((value) => value !== undefined),
 		"At least one constraint operator is required",
 	);
+
+// Authoring validates what the database can store and the matcher can compile.
+export const artifactConstraintExpectSchema =
+	normalizedArtifactExpectSchema.safeExtend({
+		eq: artifactStoredValueSchema.optional(),
+		notEq: artifactStoredValueSchema.optional(),
+		oneOf: z.array(artifactStoredValueSchema).min(1).optional(),
+		regex: artifactRegexSchema.optional(),
+	});
 
 const forbiddenSegments = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -77,7 +91,7 @@ const artifactPathSchema = z
 
 export const artifactConstraintSchema = z.strictObject({
 	id: fileQcRuleIdSchema,
-	requirement: fileQcNonblankTextSchema.max(300),
+	requirement: fileQcStoredNonblankTextSchema.max(300),
 	path: artifactPathSchema,
 	expect: artifactConstraintExpectSchema,
 	severity: fileQcSeveritySchema.default("ERROR"),
@@ -158,7 +172,8 @@ export function evaluateArtifactCheck({
 	constraint,
 	regexEvidence,
 }: ArtifactCheck): ArtifactConstraintOutcome {
-	const parsed = artifactConstraintExpectSchema.safeParse(constraint.expect);
+	// Normalized checks consume a bound result from the matcher.
+	const parsed = normalizedArtifactExpectSchema.safeParse(constraint.expect);
 	if (!parsed.success || typeof constraint.requireMeasured !== "boolean") {
 		return fail("invalidConstraint");
 	}

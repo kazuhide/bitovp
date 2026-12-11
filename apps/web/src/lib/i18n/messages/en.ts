@@ -2200,7 +2200,7 @@ export const en = {
 		resetProviderResourcesUnconfirmed:
 			"Some cloud encoding resources may still be active. Check the listed encoding IDs in Bitmovin, stop any active resources, and try the data reset again.",
 		resetLocalWorkActive:
-			"A VMAF measurement or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
+			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
 		watchS3HandoffPending:
 			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
 		resetActiveWork:
@@ -5275,7 +5275,7 @@ export const en = {
 		resetDeleteNotificationRules: "Notification rules",
 		resetDeleteNotificationChannels: "Notification destinations",
 		resetDeleteStoragePresets: "Storage locations",
-		resetDeletePresets: "Presets",
+		resetDeletePresets: "Presets and QC profiles",
 		resetDeleteUsageStatistics: "Usage statistics",
 		resetDeleteBitmovinAccounts: "Bitmovin accounts",
 		resetDeleteCredentials: "Credentials",
@@ -5288,6 +5288,7 @@ export const en = {
 		resetDeleteLiveSchedules: "Live schedules and operation history",
 		resetDeletePseudoLiveFeeds: "Pseudo-Live Feed history",
 		resetDeleteVmafMeasurements: "VMAF measurements and results",
+		resetDeleteFileQcReports: "File QC reports and remediation history",
 		resetDeleteStorageChecks: "Storage check history",
 		resetDeleteWatchFolderHistory: "Watch-folder detection history",
 		resetDeleteAlertHistory: "Alert history",
@@ -6689,6 +6690,7 @@ export const en = {
 		// Delivery-spec drift banner .
 		deliverySpecLoaded: "Delivery spec: {name}",
 		deliveryCommitmentLabel: "Enforcement",
+		deliveryActiveCommitment: "Enforcing {specId} ({mode})",
 		deliveryCommitNone: "Banner only (no commitment)",
 		deliveryCommitWarn: "Record deviations and proceed (WARN)",
 		deliveryCommitRefuse: "Refuse submission on deviation (REFUSE)",

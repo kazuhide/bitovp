@@ -141,6 +141,35 @@ describe("POST /api/presets", () => {
 		});
 	});
 
+	it("rejects a NUL in a v2 constraint before the preset write", async () => {
+		const response = await POST(
+			postRequest({
+				name: "delivery",
+				plan: VALID_PLAN,
+				spec: {
+					formatVersion: 2,
+					constraints: [
+						{
+							path: "renditions.0.codec",
+							requirement: "Planned video codec",
+							expect: { eq: "H264" },
+						},
+					],
+					artifactConstraints: [
+						{
+							id: "video-codec",
+							path: "video.0.codec",
+							requirement: "Measured\u0000 codec",
+							expect: { eq: "h264" },
+						},
+					],
+				},
+			}),
+		);
+		expect(response.status).toBe(400);
+		expect(create).not.toHaveBeenCalled();
+	});
+
 	it("400s a malformed request (missing plan)", async () => {
 		const res = await POST(postRequest({ name: "no-plan" }));
 		expect(res.status).toBe(400);

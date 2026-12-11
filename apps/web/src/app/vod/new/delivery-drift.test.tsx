@@ -223,12 +223,22 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		expect(select.value).toBe("REFUSE");
 	});
 
-	it("submits a commitment to the saved delivery preset UUID chosen in the wizard", async () => {
+	it.each([
+		{
+			name: "submits the saved preset UUID selected in the wizard",
+			inherited: undefined,
+		},
+		{
+			name: "preserves a different inherited commitment when dismissing the loaded spec",
+			inherited: { specId: "mezz-h265-2160p", onDeviation: "WARN" },
+		},
+	])("$name", async ({ inherited }) => {
 		const presetId = "00000000-0000-4000-8000-0000000000a9";
 		const accountId = "33333333-3333-4333-8333-333333333333";
 		const credentialId = "44444444-4444-4444-8444-444444444444";
 		const body = {
 			...spec.plan,
+			...(inherited ? { delivery: inherited } : {}),
 			bitmovin: { ...spec.plan.bitmovin, accountId },
 			inputs: spec.plan.inputs.map((input) => ({ ...input, credentialId })),
 			outputs: spec.plan.outputs.map((output) => ({ ...output, credentialId })),
@@ -239,7 +249,17 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 					id: presetId,
 					name: "Org saved mezz",
 					body,
-					spec: { constraints: spec.constraints },
+					spec: {
+						constraints: inherited
+							? [
+									{
+										path: "name",
+										requirement: "Delivery title",
+										expect: { eq: "Required title" },
+									},
+								]
+							: spec.constraints,
+					},
 				};
 			if (url === "/api/auth/session")
 				return {
@@ -260,9 +280,21 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 		});
 
 		wrap(<VodWizard userPresetId={presetId} />);
-		const enforcement = await screen.findByLabelText("Enforcement");
-		expect(enforcement).toHaveValue("");
-		await userEvent.selectOptions(enforcement, "REFUSE");
+		if (inherited) {
+			const commitment = `Enforcing ${inherited.specId} (${inherited.onDeviation})`;
+			await screen.findByText(/Deviates from Org saved mezz/);
+			expect(screen.queryByLabelText("Enforcement")).not.toBeInTheDocument();
+			expect(screen.getByText(commitment)).toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+			expect(
+				screen.queryByText(/Deviates from Org saved mezz/),
+			).not.toBeInTheDocument();
+			expect(screen.getByText(commitment)).toBeInTheDocument();
+		} else {
+			const enforcement = await screen.findByLabelText("Enforcement");
+			expect(enforcement).toHaveValue("");
+			await userEvent.selectOptions(enforcement, "REFUSE");
+		}
 		await userEvent.click(
 			within(
 				screen.getByRole("navigation", { name: /wizard steps/i }),
@@ -278,7 +310,9 @@ describe("the delivery COMMITMENT select (ledger #149 — #82's last unreachable
 			);
 		await waitFor(() => expect(submitted()).toBeDefined());
 		expect(JSON.parse(String(submitted()?.[1]?.body))).toMatchObject({
-			plan: { delivery: { specId: presetId, onDeviation: "REFUSE" } },
+			plan: {
+				delivery: inherited ?? { specId: presetId, onDeviation: "REFUSE" },
+			},
 		});
 	});
 

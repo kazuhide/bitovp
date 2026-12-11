@@ -197,6 +197,54 @@ describe("checkDeliverySpec", () => {
 		expect(deviations.every((d) => d.actual === undefined)).toBe(true);
 	});
 
+	it("matches object-valued eq and oneOf after JSONB reorders keys", () => {
+		const stored = deliverySpecMetaSchema.parse(
+			JSON.parse(`{
+				"constraints": [
+					{
+						"path": "layout",
+						"requirement": "Layout",
+						"expect": {"eq": {"left": 4, "size": {"width": 1920, "height": 1080}, "channels": ["L", "R"]}}
+					},
+					{
+						"path": "layout",
+						"requirement": "Allowed layout",
+						"expect": {"oneOf": [{"left": 4, "size": {"width": 1920, "height": 1080}, "channels": ["L", "R"]}]}
+					}
+				]
+			}`),
+		);
+		const layout = {
+			channels: ["L", "R"],
+			size: { height: 1080, width: 1920 },
+			left: 4,
+		};
+		expect(checkDeliverySpec({ layout }, stored)).toEqual([]);
+		expect(
+			checkDeliverySpec(
+				{ layout: { ...layout, channels: ["R", "L"] } },
+				stored,
+			),
+		).toHaveLength(2);
+	});
+
+	it("refuses an unresolved path even when oneOf contains a missing value", () => {
+		expect(
+			checkDeliverySpec(
+				{},
+				{
+					constraints: [
+						{
+							path: "layout",
+							requirement: "Layout",
+							expect: { oneOf: [undefined, null] },
+						},
+					],
+				},
+			),
+		).toHaveLength(1);
+	});
+
 	it("a range constraint over a non-number fails rather than coercing", () => {
 		expect(
 			checkDeliverySpec(

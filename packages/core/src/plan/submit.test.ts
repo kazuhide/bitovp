@@ -398,7 +398,21 @@ describe("File QC and stored delivery commitments", () => {
 			expect(outcome).toMatchObject({ ok: false, code: "DELIVERY_DEVIATION" });
 			expect(t.enqueued).toEqual([]);
 		} else {
-			expect(outcome).toMatchObject({ ok: true });
+			expect(outcome).toMatchObject({
+				ok: true,
+				issues: expect.arrayContaining([
+					expect.objectContaining({
+						code: "PLAN_DELIVERY_DEVIATION",
+						level: "warning",
+					}),
+				]),
+			});
+			expect(t.created[0]?.deliveryWarnings).toEqual([
+				expect.objectContaining({
+					code: "PLAN_DELIVERY_DEVIATION",
+					level: "warning",
+				}),
+			]);
 			expect(t.deps.recordEgress).toHaveBeenCalledWith(
 				expect.arrayContaining([
 					expect.objectContaining({
@@ -431,6 +445,29 @@ describe("File QC and stored delivery commitments", () => {
 			issues: [expect.objectContaining({ code: "PLAN_DELIVERY_SPEC_INVALID" })],
 		});
 		expect(t.created).toEqual([]);
+	});
+
+	it("refuses an unavailable stored UUID even when plan deviations are advisory", async () => {
+		const t = makeDeps({ loadDeliveryPreset: async () => null });
+		const outcome = await submitEncodingJob(
+			{
+				...candidate,
+				delivery: { specId: presetId, onDeviation: "WARN" },
+			},
+			t.deps,
+		);
+		expect(outcome).toMatchObject({
+			ok: false,
+			code: "DELIVERY_DEVIATION",
+			issues: [
+				expect.objectContaining({
+					code: "PLAN_DELIVERY_SPEC_UNKNOWN",
+					level: "error",
+				}),
+			],
+		});
+		expect(t.created).toEqual([]);
+		expect(t.enqueued).toEqual([]);
 	});
 
 	it("retains a historical preset commitment during a rerun without reloading it", async () => {

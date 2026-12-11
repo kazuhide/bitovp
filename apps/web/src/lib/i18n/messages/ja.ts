@@ -2170,7 +2170,7 @@ export const ja = {
 		resetProviderResourcesUnconfirmed:
 			"クラウドのエンコーディングリソースが動作中の可能性があります。表示されたエンコーディング ID を Bitmovin で確認し、動作中のリソースを停止してからデータのリセットを再実行してください。",
 		resetLocalWorkActive:
-			"VMAF 測定または疑似ライブ配信が実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+			"ファイル QC、VMAF 測定、疑似ライブ配信のいずれかが実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
 		watchS3HandoffPending:
 			"S3 ウォッチフォルダーから登録されたジョブが開始してから、ルールや履歴の削除を再実行してください。",
 		resetActiveWork:
@@ -5214,7 +5214,7 @@ export const ja = {
 		resetDeleteNotificationRules: "通知ルール",
 		resetDeleteNotificationChannels: "通知先",
 		resetDeleteStoragePresets: "ストレージ保存先",
-		resetDeletePresets: "プリセット",
+		resetDeletePresets: "プリセットと QC プロファイル",
 		resetDeleteUsageStatistics: "使用量統計",
 		resetDeleteBitmovinAccounts: "Bitmovin アカウント",
 		resetDeleteCredentials: "認証情報",
@@ -5227,6 +5227,7 @@ export const ja = {
 		resetDeleteLiveSchedules: "ライブ予約と操作履歴",
 		resetDeletePseudoLiveFeeds: "疑似ライブ配信の履歴",
 		resetDeleteVmafMeasurements: "VMAF 測定と結果",
+		resetDeleteFileQcReports: "ファイル QC レポートと修正履歴",
 		resetDeleteStorageChecks: "ストレージ確認履歴",
 		resetDeleteWatchFolderHistory: "監視フォルダーの検知履歴",
 		resetDeleteAlertHistory: "アラート履歴",
@@ -6637,6 +6638,7 @@ export const ja = {
 		// Delivery-spec drift banner .
 		deliverySpecLoaded: "配信仕様: {name}",
 		deliveryCommitmentLabel: "要件を満たさない場合の動作",
+		deliveryActiveCommitment: "配信仕様 {specId} を適用中（{mode}）",
 		deliveryCommitNone: "画面に警告だけ表示",
 		deliveryCommitWarn: "不一致を記録して続行（WARN）",
 		deliveryCommitRefuse: "不一致があれば送信しない（REFUSE）",

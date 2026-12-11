@@ -90,6 +90,8 @@ export type EncodingJobCreateData = {
 	 * wiring watch:<rule> labels, ). One write site now.
 	 */
 	labels: string[];
+	/** Optional submission evidence, stored with the job and available on replay. */
+	deliveryWarnings?: PlanIssue[];
 	totalSteps: number;
 	doneSteps: 0;
 	/**
@@ -183,8 +185,9 @@ export type SubmitEncodingJobDeps = {
  * C2): an unattended submitter must be able to act on it without opening
  * the UI.
  *
- * `onDeviation: "WARN"` makes plan deviations and unresolved spec IDs advisory.
- * A stored row with invalid metadata cannot supply a usable specification.
+ * `onDeviation: "WARN"` makes plan deviations and unresolved built-in IDs
+ * advisory. An unavailable or invalid organization preset cannot authorize
+ * submission, since it may carry artifact requirements.
  */
 export function checkDeliveryCommitment(
 	plan: EncodingPlan,
@@ -229,13 +232,14 @@ export function checkDeliveryCommitment(
 			? { name: preset.name, constraints: meta.data.constraints }
 			: undefined);
 	if (!spec) {
+		const advisory = warnOnly && storedDeliveryPresetId(plan) === undefined;
 		const issue: PlanIssue = {
 			code: "PLAN_DELIVERY_SPEC_UNKNOWN",
-			level: warnOnly ? "warning" : "error",
+			level: advisory ? "warning" : "error",
 			message: `unknown delivery spec "${commitment.specId}"`,
 			path: "delivery.specId",
 		};
-		if (warnOnly) {
+		if (advisory) {
 			// WARN RECORDS (review-210 I2): the first cut returned silently, so a
 			// WARN commitment was byte-identical to no commitment for the one
 			// submitter this feature exists for.
@@ -437,7 +441,8 @@ export async function submitEncodingJob(
 	// WARN deviations ride the same observability channel as every other
 	// non-blocking issue (review-210 I2): a WARN commitment must not be
 	// byte-identical to no commitment.
-	await deps.recordEgress([...issues, ...deliveryWarnings], accountId);
+	const submissionIssues = [...issues, ...deliveryWarnings];
+	await deps.recordEgress(submissionIssues, accountId);
 	const stepLog = initStepLog(compilePlan(plan));
 	const row = await deps.createJob({
 		name: plan.name,
@@ -447,6 +452,7 @@ export async function submitEncodingJob(
 		bitmovinAccountId: accountId,
 		region: plan.bitmovin.cloudRegion ?? null,
 		labels: plan.bitmovin.labels ?? [],
+		...(deliveryWarnings.length > 0 ? { deliveryWarnings } : {}),
 		totalSteps: stepLog.length,
 		doneSteps: 0,
 		presetId: deps.provenance?.presetId ?? null,
@@ -460,5 +466,5 @@ export async function submitEncodingJob(
 		await deps.markEnqueueFailed(row.id);
 		throw enqueueErr;
 	}
-	return { ok: true, id: row.id, plan, issues };
+	return { ok: true, id: row.id, plan, issues: submissionIssues };
 }

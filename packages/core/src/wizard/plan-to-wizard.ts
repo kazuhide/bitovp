@@ -8,6 +8,7 @@ import {
 } from "../plan/dolby-digital-metadata";
 import { encodingCustomDataSchema } from "../plan/encoding-custom-data";
 import { isHeAac } from "../plan/he-aac";
+import { jsonValuesEqual as plansDeepEqual } from "../plan/json-equality";
 import { mediaFilterSchema } from "../plan/media-filters";
 import { qcGateSchema } from "../plan/qc-gate";
 import {
@@ -118,32 +119,7 @@ function asBool(value: unknown): boolean | undefined {
 	return typeof value === "boolean" ? value : undefined;
 }
 
-/** Order-insensitive for object keys, order-sensitive for arrays. */
-export function plansDeepEqual(a: unknown, b: unknown): boolean {
-	if (a === b) {
-		return true;
-	}
-	if (Array.isArray(a) || Array.isArray(b)) {
-		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
-			return false;
-		}
-		return a.every((item, index) => plansDeepEqual(item, b[index]));
-	}
-	if (isRecord(a) && isRecord(b)) {
-		// Treat undefined-valued keys as absent — buildPlan leaves a few
-		// (e.g. bitmovin.accountId: undefined) that zod keeps but JSON drops;
-		// matches vitest toEqual / how plans persist as JSON.
-		const aKeys = Object.keys(a).filter((key) => a[key] !== undefined);
-		const bKeys = Object.keys(b).filter((key) => b[key] !== undefined);
-		if (aKeys.length !== bKeys.length) {
-			return false;
-		}
-		return aKeys.every(
-			(key) => Object.hasOwn(b, key) && plansDeepEqual(a[key], b[key]),
-		);
-	}
-	return false;
-}
+export { plansDeepEqual };
 
 /* ------------------------------------------------------------------ *
  * Form-gap detection — features the wizard form deliberately does not

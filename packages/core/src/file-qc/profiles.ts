@@ -3,9 +3,9 @@ import { artifactNumberSchema } from "./spec-v2";
 import {
 	type FileQcDirection,
 	type FileQcOnFail,
-	fileQcNonblankTextSchema,
 	fileQcRuleIdSchema,
 	fileQcSeveritySchema,
+	fileQcStoredNonblankTextSchema,
 } from "./types";
 
 export const standardFileQcProfileSchema = z.enum([
@@ -27,7 +27,7 @@ const explicitIgnoreRangeSchema = z
 	.strictObject({
 		startSec: exclusionSecondsSchema,
 		endSec: exclusionSecondsSchema,
-		reason: fileQcNonblankTextSchema.max(200),
+		reason: fileQcStoredNonblankTextSchema.max(200),
 		ruleIds: z.array(fileQcRuleIdSchema).optional(),
 	})
 	.refine(

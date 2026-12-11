@@ -31,7 +31,7 @@ describe("reset selection", () => {
 		];
 		expect(new Set(classified).size).toBe(classified.length);
 		expect(classified.sort()).toEqual(models.sort());
-		expect(models).toHaveLength(73);
+		expect(models).toHaveLength(78);
 		expect(RESET_PROTECTED_EDITING_MODELS).toContain("libraryFlowEvidencePin");
 		expect(RESET_PROTECTED_EDITING_MODELS).toContain("vodClipOperation");
 		expect(RESET_GLOBAL_MODELS).toEqual([
@@ -88,6 +88,20 @@ describe("reset selection", () => {
 			RESET_CATALOG.find((entry) => entry.category === "credentials")?.models,
 		).toContain("vmafComputeCredential");
 	});
+	it("groups File QC reports and keeps profiles with presets", () => {
+		expect(
+			RESET_CATALOG.find((entry) => entry.category === "fileQcReports")?.models,
+		).toEqual([
+			"remediationJob",
+			"fileQcFinding",
+			"fileQcTimeSeries",
+			"fileQcJob",
+		]);
+		expect(
+			RESET_CATALOG.find((entry) => entry.category === "presets")?.models,
+		).toEqual(["preset", "qcProfile"]);
+		expect(requiredResetCategories(["presets"])).not.toContain("fileQcReports");
+	});
 	it("makes cascade and credential dependencies explicit before deletion", () => {
 		expect(requiredResetCategories(["applicationSettings"])).toEqual(
 			expect.arrayContaining(["applicationSettings", "webhookRegistrations"]),
@@ -104,6 +118,7 @@ describe("reset selection", () => {
 		expect(requiredResetCategories(["credentials"])).toEqual(
 			expect.arrayContaining([
 				"credentials",
+				"fileQcReports",
 				"watchFolders",
 				"watchFolderHistory",
 				"notificationChannels",

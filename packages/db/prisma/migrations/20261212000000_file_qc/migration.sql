@@ -1,5 +1,7 @@
 BEGIN;
 
+ALTER TABLE "EncodingJob" ADD COLUMN "deliveryWarnings" JSONB;
+
 CREATE TYPE "FileQcDirection" AS ENUM ('INTAKE', 'OUTPUT');
 
 CREATE TYPE "FileQcStatus" AS ENUM ('PENDING', 'STAGING', 'PROBING', 'ANALYZING', 'EVALUATING', 'FINISHED', 'ERROR', 'CANCELED');
@@ -247,7 +249,7 @@ ALTER TABLE "QcProfile"
 
 ALTER TABLE "FileQcJob"
   ADD CONSTRAINT "FileQcJob_lease_check" CHECK (("leaseToken" IS NULL) = ("leaseUntil" IS NULL)),
-  ADD CONSTRAINT "FileQcJob_progress_check" CHECK ("progressPct" BETWEEN 0 AND 100 AND "attempts" >= 0),
+  ADD CONSTRAINT "FileQcJob_progress_check" CHECK ("progressPct" >= 0 AND "progressPct" <= 100 AND "attempts" >= 0),
   ADD CONSTRAINT "FileQcJob_digest_check" CHECK (
     "requestHash" ~ '^[0-9a-f]{64}$' AND
     ("targetSha256" IS NULL OR "targetSha256" ~ '^[0-9a-f]{64}$') AND
@@ -323,6 +325,9 @@ BEGIN
      ROW(OLD.id, OLD."direction", OLD."triggerKey", OLD."requestHash",
          OLD."credentialId", OLD."namespaceId", OLD.bucket, OLD."objectKey",
          OLD."profileSnapshot", OLD."presetRevision", OLD."qcProfileRevision")
+     OR (NEW."encodingJobId" IS NOT NULL AND NEW."encodingJobId" IS DISTINCT FROM OLD."encodingJobId")
+     OR (NEW."presetId" IS NOT NULL AND NEW."presetId" IS DISTINCT FROM OLD."presetId")
+     OR (NEW."qcProfileId" IS NOT NULL AND NEW."qcProfileId" IS DISTINCT FROM OLD."qcProfileId")
      OR (OLD."referenceQcJobId" IS NOT NULL AND NEW."referenceQcJobId" IS DISTINCT FROM OLD."referenceQcJobId")
      OR (OLD."sourceIdentity" IS NOT NULL AND NEW."sourceIdentity" IS DISTINCT FROM OLD."sourceIdentity")
      OR (OLD."targetSha256" IS NOT NULL AND NEW."targetSha256" IS DISTINCT FROM OLD."targetSha256")
@@ -331,6 +336,29 @@ BEGIN
   THEN
     RAISE EXCEPTION 'File QC request and recorded evidence are immutable'
       USING ERRCODE = '23514', CONSTRAINT = 'FileQcJob_evidence_immutable';
+  END IF;
+
+  IF NEW."targetSha256" IS DISTINCT FROM OLD."targetSha256" AND EXISTS (
+    SELECT 1 FROM public."RemediationJob" AS remediation
+    WHERE remediation."organizationId" = NEW."organizationId"
+      AND remediation."outputQcJobId" = NEW.id
+      AND remediation."dstSha256" <> NEW."targetSha256"
+  ) THEN
+    RAISE EXCEPTION 'Remediation validation SHA-256 does not match the stored output'
+      USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_output_digest_check';
+  END IF;
+
+  IF ROW(NEW.status, NEW.verdict) IS DISTINCT FROM ROW(OLD.status, OLD.verdict)
+     AND (NEW.status <> 'FINISHED' OR NEW.verdict IS DISTINCT FROM 'PASS')
+     AND EXISTS (
+       SELECT 1 FROM public."RemediationJob" AS remediation
+       WHERE remediation."organizationId" = NEW."organizationId"
+         AND remediation."outputQcJobId" = NEW.id
+         AND remediation.status = 'FINISHED'
+     )
+  THEN
+    RAISE EXCEPTION 'A finished remediation requires its recorded QC pass'
+      USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_completed_qc_check';
   END IF;
   RETURN NEW;
 END;
@@ -343,6 +371,9 @@ CREATE FUNCTION bitovp_bind_file_qc_remediation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 DECLARE
   check_output boolean := true;
+  validation_status "FileQcStatus";
+  validation_verdict "FileQcVerdict";
+  validation_sha char(64);
 BEGIN
   IF TG_OP = 'INSERT' THEN
     PERFORM 1 FROM public."FileQcJob" AS source
@@ -371,20 +402,39 @@ BEGIN
       RAISE EXCEPTION 'Remediation request targets and retry limit are immutable'
         USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_request_immutable';
     END IF;
-    check_output := NEW."outputQcJobId" IS DISTINCT FROM OLD."outputQcJobId";
+    check_output := ROW(NEW."outputQcJobId", NEW."dstSha256", NEW.status)
+      IS DISTINCT FROM ROW(OLD."outputQcJobId", OLD."dstSha256", OLD.status);
   END IF;
 
-  IF check_output AND NEW."outputQcJobId" IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM public."FileQcJob" AS output
+  IF check_output AND NEW."outputQcJobId" IS NOT NULL THEN
+    -- Advance the row version so a snapshot predating this binding cannot
+    -- publish a digest or verdict without seeing the new remediation fence.
+    UPDATE public."FileQcJob" AS output
+    SET status = output.status
     WHERE output."organizationId" = NEW."organizationId"
       AND output.id = NEW."outputQcJobId"
       AND output."credentialId" = NEW."dstCredentialId"
       AND output."namespaceId" = NEW."dstNamespaceId"
       AND output.bucket = NEW."dstBucket"
       AND output."objectKey" = NEW."dstKey"
+    RETURNING output.status, output.verdict, output."targetSha256"
+      INTO validation_status, validation_verdict, validation_sha;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Remediation validation does not match the configured destination'
+        USING ERRCODE = '23503', CONSTRAINT = 'RemediationJob_output_binding';
+    END IF;
+    IF validation_sha <> NEW."dstSha256" THEN
+      RAISE EXCEPTION 'Remediation validation SHA-256 does not match the stored output'
+        USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_output_digest_check';
+    END IF;
+  END IF;
+
+  IF check_output AND NEW.status = 'FINISHED' AND (
+    NEW."dstSha256" IS NULL OR validation_sha IS DISTINCT FROM NEW."dstSha256"
+    OR validation_status IS DISTINCT FROM 'FINISHED' OR validation_verdict IS DISTINCT FROM 'PASS'
   ) THEN
-    RAISE EXCEPTION 'Remediation validation does not match the configured destination'
-      USING ERRCODE = '23503', CONSTRAINT = 'RemediationJob_output_binding';
+    RAISE EXCEPTION 'Remediation completion requires a matching completed QC pass'
+      USING ERRCODE = '23514', CONSTRAINT = 'RemediationJob_completed_qc_check';
   END IF;
   RETURN NEW;
 END;

@@ -226,7 +226,8 @@ function deterministicRequests(): Request[] {
 	});
 	const rule = () =>
 		pick(["AUDIO_SILENCE", "VIDEO_BLACK_FRAME", "OUTPUT_DURATION_FRAME_DELTA"]);
-	const text = () => pick(["H264", "HEVC", "H264 🎬", "", "0", "null"]);
+	const text = () =>
+		pick(["H264", "HEVC", "H264 🎬", "", "0", "null", "H\u0000264"]);
 
 	function value(): WireValue {
 		switch (sample(5)) {
@@ -246,7 +247,14 @@ function deterministicRequests(): Request[] {
 	function artifactCheck(): WireCheck {
 		const actual = pick([null, value(), value()]);
 		const lower = rational();
-		const regex = pick([null, null, "^H264$", "^HEVC$"]);
+		const regex = pick([
+			null,
+			null,
+			"^H264$",
+			"^HEVC$",
+			"[".repeat(201),
+			"H\u0000264",
+		]);
 		return {
 			actual,
 			constraint: {
@@ -397,6 +405,64 @@ test("Lean and TypeScript satisfy the existing artifact, profile, verdict and pu
 			`TypeScript: ${fixture.name}`,
 		);
 	}
+});
+
+test("Lean and TypeScript accept normalized scalar evidence independently of authoring", () => {
+	const subject = "H\u0000264";
+	const actual: WireValue = { str: { value: subject } };
+	const blankExpect: WireCheck["constraint"]["expect"] = {
+		eq: null,
+		notEq: null,
+		oneOf: null,
+		gte: null,
+		lte: null,
+		regex: null,
+	};
+	const cases: { check: WireCheck; expected: unknown }[] = [
+		...["a".repeat(201), "[", subject].map((pattern) => ({
+			check: {
+				actual,
+				constraint: {
+					requireMeasured: true,
+					expect: { ...blankExpect, regex: pattern },
+				},
+				regexEvidence: { pattern, input: subject, matched: true },
+			},
+			expected: "pass",
+		})),
+		{
+			check: {
+				actual,
+				constraint: {
+					requireMeasured: true,
+					expect: { ...blankExpect, regex: "a".repeat(201) },
+				},
+				regexEvidence: {
+					pattern: "a".repeat(200),
+					input: subject,
+					matched: true,
+				},
+			},
+			expected: "unmeasuredFail",
+		},
+		{
+			check: {
+				actual,
+				constraint: {
+					requireMeasured: true,
+					expect: { ...blankExpect, eq: actual, oneOf: [actual] },
+				},
+				regexEvidence: null,
+			},
+			expected: "pass",
+		},
+	];
+	const requests = cases.map(({ check }) =>
+		request("artifactConstraint", check),
+	);
+	const expected = cases.map((entry) => entry.expected);
+	assert.deepEqual(evaluateInLean(requests), expected);
+	assert.deepEqual(requests.map(evaluateInTypeScript), expected);
 });
 
 test("Lean and TypeScript agree on 1,000 deterministic artifact, delivery, verdict, publish and profile requests", () => {

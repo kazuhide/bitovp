@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "./json-equality";
 import {
 	type DeliverySpecMeta,
 	deliverySpecMetaSchema,
@@ -72,21 +73,14 @@ function satisfies(
 	value: unknown,
 	expect: DeliveryConstraint["expect"],
 ): boolean {
+	if (value === undefined) {
+		return false;
+	}
 	if ("eq" in expect) {
-		// review-205 I4: {eq: undefined} on an unresolved path compares
-		// undefined === undefined and PASSES — the exact operator someone
-		// reaches for to express "field is absent", inverting the module's
-		// headline rule. Absence is not expressible in the v1 grammar
-		// ; an undefined bound fails closed.
-		if (expect.eq === undefined) {
-			return false;
-		}
-		return JSON.stringify(value) === JSON.stringify(expect.eq);
+		return expect.eq !== undefined && jsonValuesEqual(value, expect.eq);
 	}
 	if ("oneOf" in expect && expect.oneOf) {
-		return expect.oneOf.some(
-			(candidate) => JSON.stringify(value) === JSON.stringify(candidate),
-		);
+		return expect.oneOf.some((candidate) => jsonValuesEqual(value, candidate));
 	}
 	// gte/lte compose (a range is two constraints or one with both bounds).
 	// review-205 I4: value < NaN is false, so a non-finite bound fell

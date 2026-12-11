@@ -52,7 +52,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		// saved jobs for unrelated historical configuration rules.
 		const plan = encodingPlanSchema.safeParse(row.plan);
 		if (plan.success && planRequestsFileQc(plan.data.qc))
-			return jsonError(422, FILE_QC_UNAVAILABLE_MESSAGE, {
+			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
 				code: "FILE_QC_UNAVAILABLE",
 			});
 		if (plan.success && plan.data.inputTimelinePreparation) {

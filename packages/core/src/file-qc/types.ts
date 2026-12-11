@@ -18,8 +18,23 @@ export const fileQcTextSchema = z
 		"Expected Unicode scalar text",
 	);
 
+function nonblank(value: string): boolean {
+	return value.trim().length > 0;
+}
+
 export const fileQcNonblankTextSchema = fileQcTextSchema.refine(
-	(value) => value.trim().length > 0,
+	nonblank,
+	"Expected nonblank text",
+);
+
+// PostgreSQL text and jsonb cannot store the null character.
+export const fileQcStoredTextSchema = fileQcTextSchema.refine(
+	(value) => !value.includes("\u0000"),
+	"Expected text without U+0000",
+);
+
+export const fileQcStoredNonblankTextSchema = fileQcStoredTextSchema.refine(
+	nonblank,
 	"Expected nonblank text",
 );
 

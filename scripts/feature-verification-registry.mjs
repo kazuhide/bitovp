@@ -70,7 +70,7 @@ export const FEATURES = Object.freeze(
 				"VOD, Live and single-pass feeder creation and request identity",
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
-				"src/app/api/encoding-jobs/route.test.ts": 87,
+				"src/app/api/encoding-jobs/route.test.ts": 88,
 				"src/app/api/live-channels/route.test.ts": 99,
 				"src/app/api/feeder-sessions/route.test.ts": 50,
 			},

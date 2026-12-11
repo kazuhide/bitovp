@@ -69,6 +69,7 @@ import {
 	deleteSelectedData,
 	SelectedResetBlocked,
 	SelectedResetCmafBlocked,
+	SelectedResetFileQcActive,
 	SelectedResetLibraryEditingBlocked,
 	type SelectedResetOutcome,
 	SelectedResetPublisherActive,
@@ -460,6 +461,8 @@ export async function POST(req: Request) {
 				});
 			if (err instanceof StandaloneVodWorkRetained)
 				return resetConflict("RESET_VOD_CLIPPING_RETAINED");
+			if (err instanceof SelectedResetFileQcActive)
+				return resetConflict("RESET_LOCAL_WORK_ACTIVE");
 			if (err instanceof SelectedResetPublisherActive)
 				return resetConflict("RESET_ACTIVE_WORK");
 			if (err instanceof IncompleteRtmpArchive)

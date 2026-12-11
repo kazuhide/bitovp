@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Prisma } from "../generated/client";
 import { type AppPrismaClient, createPrismaClient } from "./client";
 import { createTenantPrismaClient } from "./tenant-client";
 
@@ -422,15 +423,19 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		});
 
 		it("clears deleted attribution and keeps the QC snapshot, then cascades its findings and samples", async () => {
-			const [encoding, preset, profile] = await Promise.all([
-				a.encodingJob.create({
-					data: { name: "Encoding to detach", plan: {} },
-				}),
-				a.preset.create({
-					data: { kind: "FULL_PLAN", name: randomUUID(), body: {} },
-				}),
-				a.qcProfile.create({ data: profileData() }),
-			]);
+			const createAttribution = () =>
+				Promise.all([
+					a.encodingJob.create({
+						data: { name: "Attributed encoding", plan: {} },
+					}),
+					a.preset.create({
+						data: { kind: "FULL_PLAN", name: randomUUID(), body: {} },
+					}),
+					a.qcProfile.create({ data: profileData() }),
+				] as const);
+			const [encoding, preset, profile] = await createAttribution();
+			const [otherEncoding, otherPreset, otherProfile] =
+				await createAttribution();
 			const qc = await a.fileQcJob.create({
 				data: {
 					...jobData(credentialA),
@@ -447,6 +452,20 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const series = await a.fileQcTimeSeries.create({
 				data: { ...timeSeriesData(qc.id), samplesJson: [-24.1] },
 			});
+			async function expectReattributionRejected() {
+				for (const data of [
+					{ encodingJobId: otherEncoding.id },
+					{ presetId: otherPreset.id },
+					{ qcProfileId: otherProfile.id },
+				]) {
+					await expect(
+						a.fileQcJob.update({ where: { id: qc.id }, data }),
+					).rejects.toThrow(
+						"File QC request and recorded evidence are immutable",
+					);
+				}
+			}
+			await expectReattributionRejected();
 			await a.encodingJob.delete({ where: { id: encoding.id } });
 			await a.preset.delete({ where: { id: preset.id } });
 			await a.qcProfile.delete({ where: { id: profile.id } });
@@ -460,6 +479,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				qcProfileRevision: 1,
 				profileSnapshot: snapshot,
 			});
+			await expectReattributionRejected();
 			await a.fileQcJob.delete({ where: { id: qc.id } });
 			await expect(
 				a.fileQcFinding.findUnique({ where: { id: finding.id } }),
@@ -495,41 +515,173 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}),
 			).rejects.toThrow("RemediationJob_destination_check");
 			const rem = await a.remediationJob.create({
-				data: { ...data, dstCredentialId: alias.id },
+				data: { ...data, dstCredentialId: alias.id, maxAttempts: 2 },
 			});
+			const updateResult = (data: Prisma.RemediationJobUncheckedUpdateInput) =>
+				a.remediationJob.update({ where: { id: rem.id }, data });
 			await expect(
-				a.remediationJob.update({
-					where: { id: rem.id },
-					data: { outputQcJobId: differentOutput.id },
-				}),
+				updateResult({ outputQcJobId: differentOutput.id }),
 			).rejects.toMatchObject({ code: "P2003" });
 			await expect(
 				a.remediationJob.findUnique({ where: { id: rem.id } }),
 			).resolves.toMatchObject({ outputQcJobId: null });
 			await expect(
-				a.remediationJob.update({
-					where: { id: rem.id },
-					data: { dstKey: "other-adjusted.mov" },
-				}),
+				updateResult({ dstKey: "other-adjusted.mov" }),
 			).rejects.toThrow(
 				"Remediation request targets and retry limit are immutable",
 			);
+			await expect(updateResult({ attempts: 3 })).rejects.toThrow(
+				"RemediationJob_attempts_check",
+			);
 			await expect(
-				a.remediationJob.update({
-					where: { id: rem.id },
-					data: { attempts: 2 },
-				}),
-			).rejects.toThrow("RemediationJob_attempts_check");
-			await expect(
-				a.remediationJob.update({
-					where: { id: rem.id },
-					data: { attempts: 1, status: "RUNNING" },
-				}),
+				updateResult({ attempts: 1, status: "RUNNING" }),
 			).resolves.toMatchObject({
 				attempts: 1,
-				maxAttempts: 1,
+				maxAttempts: 2,
 				status: "RUNNING",
 			});
+
+			const destination = {
+				...jobData(alias.id),
+				objectKey: data.dstKey,
+			};
+			const wrongBytes = await a.fileQcJob.create({
+				data: {
+					...destination,
+					status: "FINISHED",
+					verdict: "PASS",
+					targetSha256: "b".repeat(64),
+				},
+			});
+			await expect(
+				updateResult({
+					outputQcJobId: wrongBytes.id,
+					dstSha256: digest,
+					status: "VERIFYING",
+				}),
+			).rejects.toThrow(
+				"Remediation validation SHA-256 does not match the stored output",
+			);
+			await expect(
+				updateResult({ status: "FINISHED", dstSha256: digest }),
+			).rejects.toThrow(
+				"Remediation completion requires a matching completed QC pass",
+			);
+
+			const unmeasured = await a.fileQcJob.create({ data: destination });
+			await expect(
+				updateResult({
+					outputQcJobId: unmeasured.id,
+					dstSha256: digest,
+					status: "VERIFYING",
+				}),
+			).resolves.toMatchObject({ status: "VERIFYING" });
+			await expect(updateResult({ status: "FINISHED" })).rejects.toThrow(
+				"Remediation completion requires a matching completed QC pass",
+			);
+			await expect(
+				a.fileQcJob.update({
+					where: { id: unmeasured.id },
+					data: { targetSha256: "b".repeat(64) },
+				}),
+			).rejects.toThrow(
+				"Remediation validation SHA-256 does not match the stored output",
+			);
+
+			await a.fileQcJob.update({
+				where: { id: unmeasured.id },
+				data: {
+					status: "FINISHED",
+					verdict: "PASS_WITH_WARNINGS",
+					targetSha256: digest,
+				},
+			});
+			await expect(updateResult({ status: "FINISHED" })).rejects.toThrow(
+				"Remediation completion requires a matching completed QC pass",
+			);
+			await expect(
+				updateResult({
+					status: "RUNNING",
+					attempts: 2,
+					outputQcJobId: null,
+					dstSha256: null,
+				}),
+			).resolves.toMatchObject({
+				status: "RUNNING",
+				attempts: 2,
+				outputQcJobId: null,
+			});
+
+			const verified = await a.fileQcJob.create({
+				data: {
+					...destination,
+					status: "FINISHED",
+					verdict: "PASS",
+					targetSha256: digest,
+				},
+			});
+			await expect(
+				updateResult({ status: "FINISHED", outputQcJobId: verified.id }),
+			).rejects.toThrow(
+				"Remediation completion requires a matching completed QC pass",
+			);
+			let signalSnapshot!: () => void;
+			const snapshotReady = new Promise<void>((resolve) => {
+				signalSnapshot = resolve;
+			});
+			let allowWrite!: () => void;
+			const writeAllowed = new Promise<void>((resolve) => {
+				allowWrite = resolve;
+			});
+			const staleWriter = a
+				.$transaction(
+					async (tx) => {
+						const before = await tx.remediationJob.findUnique({
+							where: { id: rem.id },
+						});
+						expect(before?.status).toBe("RUNNING");
+						signalSnapshot();
+						await writeAllowed;
+						await tx.fileQcJob.update({
+							where: { id: verified.id },
+							data: { verdict: "FAIL" },
+						});
+					},
+					{ isolationLevel: "RepeatableRead", timeout: 10_000 },
+				)
+				.then(
+					() => ({ error: null }),
+					(error: unknown) => ({ error }),
+				)
+				.finally(signalSnapshot);
+			try {
+				await snapshotReady;
+				await expect(
+					updateResult({
+						status: "FINISHED",
+						outputQcJobId: verified.id,
+						dstSha256: digest,
+					}),
+				).resolves.toMatchObject({
+					status: "FINISHED",
+					outputQcJobId: verified.id,
+					dstSha256: digest,
+				});
+			} finally {
+				allowWrite();
+			}
+			await expect(staleWriter).resolves.toMatchObject({
+				error: { code: "P2034" },
+			});
+			await expect(updateResult({ dstSha256: "b".repeat(64) })).rejects.toThrow(
+				"Remediation validation SHA-256 does not match the stored output",
+			);
+			await expect(
+				a.fileQcJob.update({
+					where: { id: verified.id },
+					data: { verdict: "FAIL" },
+				}),
+			).rejects.toThrow("A finished remediation requires its recorded QC pass");
 		});
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {

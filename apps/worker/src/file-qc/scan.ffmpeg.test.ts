@@ -180,8 +180,38 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(quiet?.silence.at(-1)?.endMs).toBe(4000);
 		expect(quiet?.loudness?.integratedCentiLufs).toBeLessThan(-2400);
 		expect(strong?.loudness?.integratedCentiLufs).toBeGreaterThan(-1000);
-		expect(quiet?.loudnessSamples.length).toBeGreaterThan(0);
-		expect(quiet?.loudnessSamples.length).toBeLessThanOrEqual(5);
+		expect(quiet?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([
+			900, 1900, 2900, 3900,
+		]);
+		expect(strong?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([
+			900, 1900, 2900, 3900,
+		]);
+		await rm(file);
+
+		const partialWindows = media("partial-loudness-windows.mov", [
+			...lavfi(
+				"aevalsrc='if(gt(t,1.020),0.98,0.01)*sin(2*PI*1000*t)':s=48000:d=1.055",
+			),
+			...lavfi("aevalsrc=0.8*sin(2*PI*1000*t):s=44100:d=0.050"),
+			"-map",
+			"0:a",
+			"-map",
+			"1:a",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const plain = await inspect(partialWindows);
+		const withSeries = await inspect(partialWindows, {
+			loudnessTimeSeries: true,
+		});
+		expect(withSeries.analysis.audio.map(({ loudness }) => loudness)).toEqual(
+			plain.analysis.audio.map(({ loudness }) => loudness),
+		);
+		const [tail, short] = withSeries.analysis.audio;
+		expect(tail?.loudness?.truePeakCentiDbTp).toBeGreaterThan(-100);
+		expect(tail?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([900, 1000]);
+		expect(short?.loudness?.truePeakCentiDbTp).toBeGreaterThan(-300);
+		expect(short?.loudnessSamples).toEqual([]);
 	});
 
 	it("applies black and freeze thresholds through the end of the last frame", async () => {
@@ -211,6 +241,41 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			expect(analysis.video[0]?.freeze).toEqual(measured);
 			await rm(file);
 		}
+	});
+
+	it("keeps every loudness summary when sixteen audio tracks end together", async () => {
+		const tracks = Array.from({ length: 16 }, (_, index) => index);
+		const file = media("synchronous-audio.mov", [
+			...lavfi("aevalsrc=0.8*sin(2*PI*1000*t):s=48000:d=1.055"),
+			...tracks.flatMap((index) => [
+				"-map",
+				"0:a",
+				`-filter:a:${index}`,
+				`volume=${-30 + 2 * index}dB`,
+			]),
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const plain = await inspect(file);
+		const withSeries = await inspect(file, { loudnessTimeSeries: true });
+		const measurements = withSeries.analysis.audio.map(
+			({ track, loudness }) => {
+				expect(loudness?.truePeakCentiDbTp).toBeCloseTo(
+					-3_190 + 200 * track.stream,
+					-1,
+				);
+				return loudness;
+			},
+		);
+		expect(measurements).toHaveLength(tracks.length);
+		expect(measurements).toEqual(
+			plain.analysis.audio.map(({ loudness }) => loudness),
+		);
+		expect(
+			withSeries.analysis.audio.every(
+				({ loudnessSamples }) => loudnessSamples.length === 2,
+			),
+		).toBe(true);
 	});
 
 	it("bounds a delayed video freeze and a shorter audio track by their own EOF", async () => {
@@ -253,6 +318,50 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			endMs: 7000,
 		});
 		expect(analysis.durationMs).toBe(9000);
+	});
+
+	it("uses the end of the last variable-duration video frame for tail findings", async () => {
+		const file = media("variable-tail.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.52"),
+			...lavfi("sine=frequency=440:sample_rate=48000:duration=3"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-map",
+			"2:a",
+			"-fps_mode:v",
+			"passthrough",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-enc_time_base:v",
+			"1/1000",
+			"-bsf:v",
+			"setts=duration='if(eq(N,37),1,DURATION)'",
+			"-video_track_timescale",
+			"1000",
+			"-c:a",
+			"pcm_s16le",
+		]);
+		const { structure, analysis } = await inspect(file, {
+			minimumBlackMs: 500,
+			minimumFreezeMs: 500,
+		});
+		expect(structure.video[0]).toMatchObject({ startMs: 0, durationMs: 1481 });
+		expect(analysis.durationMs).toBe(3000);
+		expect(analysis.video[0]).toMatchObject({ black: [], freeze: [] });
+		const belowThreshold = await inspect(file, {
+			minimumBlackMs: 480,
+			minimumFreezeMs: 480,
+		});
+		const tail = [{ startMs: 1000, endMs: 1481 }];
+		expect(belowThreshold.analysis.video[0]).toMatchObject({
+			black: tail,
+			freeze: tail,
+		});
 	});
 
 	it("retains the low bits of 64-bit integer PCM on the native astats tap", async () => {

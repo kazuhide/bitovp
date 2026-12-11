@@ -1,0 +1,71 @@
+--- a/libavfilter/f_ebur128.c
++++ b/libavfilter/f_ebur128.c
+@@ -30,6 +30,7 @@
+ #include <math.h>
+ 
+ #include "libavutil/avassert.h"
++#include "libavutil/bprint.h"
+ #include "libavutil/channel_layout.h"
+ #include "libavutil/dict.h"
+ #include "libavutil/ffmath.h"
+@@ -1059,31 +1060,35 @@
+     }
+ 
+     if (ebur128->nb_channels > 0) {
+-    av_log(ctx, AV_LOG_INFO, "Summary:\n\n"
+-           "  Integrated loudness:\n"
+-           "    I:         %5.1f LUFS\n"
+-           "    Threshold: %5.1f LUFS\n\n"
+-           "  Loudness range:\n"
+-           "    LRA:       %5.1f LU\n"
+-           "    Threshold: %5.1f LUFS\n"
+-           "    LRA low:   %5.1f LUFS\n"
+-           "    LRA high:  %5.1f LUFS",
+-           ebur128->integrated_loudness, ebur128->i400.rel_threshold,
+-           ebur128->loudness_range,      ebur128->i3000.rel_threshold,
+-           ebur128->lra_low, ebur128->lra_high);
+-
+-#define PRINT_PEAK_SUMMARY(str, value, ptype) do {               \
+-    if (ebur128->peak_mode & PEAK_MODE_ ## ptype ## _PEAKS) {    \
+-        av_log(ctx, AV_LOG_INFO, "\n\n  " str " peak:\n"         \
+-               "    Peak:      %5.1f dBFS", value);              \
+-    }                                                            \
+-} while (0)
+-
+-    PRINT_PEAK_SUMMARY("Sample", ebur128->sample_peak, SAMPLES);
+-    PRINT_PEAK_SUMMARY("True",   ebur128->true_peak,   TRUE);
+-    av_log(ctx, AV_LOG_INFO, "\n");
+-    }
+-
++        AVBPrint summary;
++
++        av_bprint_init(&summary, 0, AV_BPRINT_SIZE_UNLIMITED);
++        av_bprintf(&summary, "Summary:\n\n"
++                   "  Integrated loudness:\n"
++                   "    I:         %5.1f LUFS\n"
++                   "    Threshold: %5.1f LUFS\n\n"
++                   "  Loudness range:\n"
++                   "    LRA:       %5.1f LU\n"
++                   "    Threshold: %5.1f LUFS\n"
++                   "    LRA low:   %5.1f LUFS\n"
++                   "    LRA high:  %5.1f LUFS",
++                   ebur128->integrated_loudness, ebur128->i400.rel_threshold,
++                   ebur128->loudness_range,      ebur128->i3000.rel_threshold,
++                   ebur128->lra_low, ebur128->lra_high);
++        if (ebur128->peak_mode & PEAK_MODE_SAMPLES_PEAKS)
++            av_bprintf(&summary, "\n\n  Sample peak:\n"
++                       "    Peak:      %5.1f dBFS", ebur128->sample_peak);
++        if (ebur128->peak_mode & PEAK_MODE_TRUE_PEAKS)
++            av_bprintf(&summary, "\n\n  True peak:\n"
++                       "    Peak:      %5.1f dBFS", ebur128->true_peak);
++
++        /* Keep the summary under one log callback lock across filter graphs. */
++        if (av_bprint_is_complete(&summary))
++            av_log(ctx, AV_LOG_INFO, "%s\n", summary.str);
++        else
++            av_log(ctx, AV_LOG_ERROR, "Could not format EBU R128 summary\n");
++        av_bprint_finalize(&summary, NULL);
++    }
+     av_freep(&ebur128->y_line_ref);
+     av_freep(&ebur128->dsp.y);
+     av_freep(&ebur128->dsp.z);

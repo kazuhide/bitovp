@@ -56,7 +56,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 333;
+const EXPECTED_PLAIN_WORKER_SKIPS = 335;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -205,7 +205,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 41);
+	assert.equal(total(NATIVE_MEDIA), 43);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 29);
@@ -455,7 +455,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 16 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 18 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -741,7 +741,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 15, required 16",
+		"  - tests passed: 17, required 18",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -3352,6 +3352,7 @@ const withMediaInstaller = (check) => {
 		);
 		const reference = "c".repeat(40);
 		const pinned = `FROM scratch\nARG VMAF_MODEL_REF="${reference}"\n`;
+		const sourcePatch = "pinned FFmpeg patch\n";
 		// Of the bytes that the stand-in for curl writes as a model.
 		const digest = sha256("model\n");
 		const listed = [
@@ -3382,6 +3383,7 @@ const withMediaInstaller = (check) => {
 		const install = ({
 			shell,
 			file = pinned,
+			patch = sourcePatch,
 			models = list(listed),
 			script = installer,
 			name = "media",
@@ -3427,6 +3429,10 @@ const withMediaInstaller = (check) => {
 				join(checkout, "docker/vmaf-build-proof.sh"),
 			);
 			writeFileSync(join(checkout, "Dockerfile"), file);
+			writeFileSync(
+				join(checkout, "docker/ffmpeg-file-qc-ebur128.patch"),
+				patch,
+			);
 			// With `models: null` the checkout has no list of models.
 			if (models !== null)
 				writeFileSync(join(checkout, "docker/vmaf-models.sha256"), models);
@@ -3487,8 +3493,12 @@ const withMediaInstaller = (check) => {
 			assert.deepEqual(
 				readdirSync(join(checkout, "docker")).sort(),
 				models === null
-					? ["vmaf-build-proof.sh"]
-					: ["vmaf-build-proof.sh", "vmaf-models.sha256"],
+					? ["ffmpeg-file-qc-ebur128.patch", "vmaf-build-proof.sh"]
+					: [
+							"ffmpeg-file-qc-ebur128.patch",
+							"vmaf-build-proof.sh",
+							"vmaf-models.sha256",
+						],
 			);
 			assert.deepEqual(readdirSync(join(checkout, "scripts")), [
 				"native-media-tools.sh",
@@ -3506,9 +3516,10 @@ const withMediaInstaller = (check) => {
 			};
 		};
 		// The key of a build as the installer defines it: the SHA-256 of the
-		// processor's name and of the sha256sum lines of the three files.
+		// processor's name and of the sha256sum lines of the build inputs.
 		const keyOf = ({
 			file = pinned,
+			patch = sourcePatch,
 			models = list(listed),
 			script = installer,
 			machine = "x86_64",
@@ -3517,6 +3528,7 @@ const withMediaInstaller = (check) => {
 				[
 					machine,
 					`${sha256(file)}  Dockerfile`,
+					`${sha256(patch)}  docker/ffmpeg-file-qc-ebur128.patch`,
 					`${sha256(models)}  docker/vmaf-models.sha256`,
 					`${sha256(script)}  scripts/native-media-tools.sh`,
 					"",
@@ -3575,7 +3587,7 @@ const withMediaInstaller = (check) => {
 			// What the key of a build is made from, then the key itself, from
 			// the installer's input.
 			INPUTS: ({ checkout }) =>
-				`sha256sum[3] Dockerfile docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
+				`sha256sum[4] Dockerfile docker/ffmpeg-file-qc-ebur128.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
 			KEY: ({ directory }) => `sha256sum[0]  in ${directory}`,
 			// The check of a build that is kept, in its directory.
 			KEPT: (entry) =>
@@ -4233,12 +4245,13 @@ test("the installer keeps a build that passed the proof under a key of what it i
 				);
 				assert.equal(strayed.calls.length, 3);
 
-				// Another Dockerfile, list of models, installer or processor
+				// Another Dockerfile, source patch, model list, installer or processor
 				// gives another key: its build is made, and kept beside the
 				// builds of the other keys.
 				const keys = [key];
 				for (const change of [
 					{ file: `${pinned}# another line\n` },
+					{ patch: "updated FFmpeg patch\n" },
 					{ models: `${list(listed)}# another line\n` },
 					{ script: `${installer}# another line\n` },
 					{ machine: "aarch64" },
@@ -4254,7 +4267,7 @@ test("the installer keeps a build that passed the proof under a key of what it i
 					keys.push(keyOf(change));
 					assert.deepEqual(readdirSync(cache).sort(), [...keys].sort());
 				}
-				assert.equal(new Set(keys).size, 5);
+				assert.equal(new Set(keys).size, 6);
 				for (const name of keys) assert.match(name, /^[a-f0-9]{64}$/);
 
 				// Nothing is kept of a build that failed, that lacks a program
@@ -5408,6 +5421,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	);
 	assert.deepEqual(inputs.split(" "), [
 		"Dockerfile",
+		"docker/ffmpeg-file-qc-ebur128.patch",
 		"docker/vmaf-models.sha256",
 		"scripts/native-media-tools.sh",
 	]);
@@ -5420,7 +5434,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	// The step that keeps the cache directory from one run to the next, and
 	// the name of the step that fills or reads it. The key holds what the
 	// installer cannot see in a file, the system and the processor of the
-	// runner, and the same three files.
+	// runner, and the same build inputs.
 	const REUSE =
 		"      - name: Reuse an earlier build of the same FFmpeg sources\n" +
 		"        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n" +

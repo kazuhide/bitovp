@@ -45,6 +45,7 @@ const ZERO: FileQcIdetCounts = {
 
 const tracks = {
 	durationMs: 6000,
+	minimumFreezeMs: 1,
 	audioTracks: [
 		{ stream: 7, isDolbyE: false },
 		{ stream: 2, isDolbyE: true },
@@ -54,6 +55,103 @@ const tracks = {
 };
 
 describe("streaming File QC observations", () => {
+	it("accepts only matching named instances and keeps logical stream ordinals", () => {
+		const filterInstanceSuffix = "01".repeat(16);
+		const otherSuffix = "23".repeat(16);
+		const parser = createFileQcParser({ ...tracks, filterInstanceSuffix });
+		parser.writeStderr(
+			[
+				row(`freezedetect@v0_${otherSuffix}`, "freeze_start: 1"),
+				row("blackdetect@v0", "black_start:1 black_end:2 black_duration:1"),
+				row(`freezedetect@v0_${filterInstanceSuffix}`, "freeze_start: 2"),
+				row(
+					`metadata@v0_${filterInstanceSuffix}`,
+					"frame:0 pts:5000 pts_time:5",
+				),
+				row(`metadata@v0_${filterInstanceSuffix}`, "bitovp.qc.eof=yes"),
+				row(`metadata@v0_${otherSuffix}`, "frame:0 pts:3000 pts_time:3"),
+				row(`metadata@v0_${otherSuffix}`, "bitovp.qc.eof=yes"),
+				row("silencedetect@a1", "silence_start: 1"),
+				row(`silencedetect@a1_${filterInstanceSuffix}`, "silence_start: 3"),
+				row(`silencedetect@a1_${otherSuffix}`, "silence_end: 4"),
+				row(`silencedetect@a1_${filterInstanceSuffix}`, "silence_end: 5"),
+			].join(""),
+		);
+		const result = leanFileQcSignals(parser.finish());
+		expect(result.video[0]).toMatchObject({
+			stream: 0,
+			freeze: [{ startMs: 2000, endMs: 5000 }],
+			black: [],
+		});
+		expect(result.audio[2]).toMatchObject({
+			track: { stream: 4 },
+			silence: [{ startMs: 3000, endMs: 5000 }],
+		});
+	});
+
+	it("requires contiguous terminal loudness summaries from every measured track", () => {
+		const filterInstanceSuffix = "01".repeat(16);
+		const options = {
+			...tracks,
+			filterInstanceSuffix,
+			loudnessStreams: [4, 7],
+		};
+		const summary = (ordinal: number, integrated: number, peak: number) =>
+			row(`ebur128@a${ordinal}_${filterInstanceSuffix}`, "Summary:") +
+			"\n  Integrated loudness:\n" +
+			`    I:         ${integrated} LUFS\n` +
+			"    Threshold: -35.0 LUFS\n\n  Loudness range:\n" +
+			"    LRA:        1.1 LU\n    Threshold: -45.0 LUFS\n" +
+			"    LRA low:   -26.0 LUFS\n    LRA high:  -24.9 LUFS\n\n" +
+			`  True peak:\n    Peak:      ${peak} dBFS\n`;
+		const first = summary(1, -26.1, -11.9);
+		const second = summary(2, -16.3, -2.4);
+		const progress = "out_time_us=6000000\nprogress=end\n";
+
+		const complete = createFileQcParser(options);
+		complete.writeStderr(first + second);
+		complete.writeLoudness(
+			4,
+			"frame:0 pts:4800 pts_time:0.1\nlavfi.r128.M=-20.1\n",
+		);
+		complete.writeLoudness(
+			7,
+			"frame:0 pts:14400 pts_time:0.3\nlavfi.r128.M=-10.1\nlavfi.r128.S=-16.3\nlavfi.r128.I=-16.3\n",
+		);
+		complete.writeLoudness(4, "lavfi.r128.S=-26.1\nlavfi.r128.I=-26.1\n");
+		complete.writeProgress(progress);
+		const result = complete.finish();
+		expect(result.completed).toBe(true);
+		expect(result.audio[2]).toMatchObject({
+			loudness: { integratedCentiLufs: -2610, truePeakCentiDbTp: -1190 },
+			loudnessSamples: [{ atMs: 100, integratedCentiLufs: -2610 }],
+		});
+		expect(result.audio[0]).toMatchObject({
+			loudness: { integratedCentiLufs: -1630, truePeakCentiDbTp: -240 },
+			loudnessSamples: [{ atMs: 300, integratedCentiLufs: -1630 }],
+		});
+
+		const interrupted = createFileQcParser(options);
+		// An astats row can land at the end of the first fragment, where
+		// FFmpeg's global logger is holding an unfinished line.
+		interrupted.writeStderr(
+			first.replace("\n\n  True peak:", "Channel: 1\n\n  True peak:") + second,
+		);
+		interrupted.writeProgress(progress);
+		const incomplete = interrupted.finish();
+		expect(incomplete.completed).toBe(false);
+		expect(incomplete.audio.map(({ loudness }) => loudness)).toEqual([
+			null,
+			null,
+			null,
+		]);
+		expect(incomplete.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "FFmpeg did not emit complete loudness evidence",
+			}),
+		);
+	});
+
 	it("separates sparse global audio inputs using ordinals before Dolby E exclusion", () => {
 		const events: FileQcParserEvent[] = [];
 		const parser = createFileQcParser({
@@ -211,7 +309,7 @@ describe("streaming File QC observations", () => {
 	});
 
 	it("consumes empty intervals and clips positive ranges while retaining late EOF openings", () => {
-		const parser = createFileQcParser(tracks);
+		const parser = createFileQcParser({ ...tracks, minimumBlackMs: 100 });
 		parser.writeStderr(
 			[
 				row("freezedetect@v0", "freeze_start: 6"),
@@ -263,26 +361,47 @@ describe("streaming File QC observations", () => {
 		});
 	});
 
-	it("uses observed stream EOF and each stream's declared fallback", () => {
+	it("caps the estimated video EOF and uses each audio track's own EOF", () => {
 		const parser = createFileQcParser({
 			...tracks,
 			videoTrackEndsMs: { 0: 4500 },
-			audioTrackEndsMs: { 4: 3750 },
+			audioTrackEndsMs: { 4: 3750, 7: 4250 },
 		});
 		parser.writeStderr(
 			row("freezedetect@v0", "freeze_start: 2") +
 				row("silencedetect@a1", "silence_start: 3") +
 				row("silencedetect@a2", "silence_start: 4") +
 				row("metadata@v0", "frame:0 pts:5000 pts_time:5") +
-				row("metadata@v0", "bitovp.qc.eof=yes"),
+				row("metadata@v0", "bitovp.qc.eof=yes") +
+				row("ametadata@a2", "frame:0 pts:4800 pts_time:4.8") +
+				row("ametadata@a2", "bitovp.qc.eof=yes"),
 		);
 		const result = parser.finish();
-		expect(result.video[0]?.freeze).toEqual([{ startMs: 2000, endMs: 5000 }]);
+		expect(result.video[0]?.freeze).toEqual([{ startMs: 2000, endMs: 4500 }]);
 		expect(result.audio[2]?.silence).toEqual([{ startMs: 3000, endMs: 3750 }]);
 		expect(result.audio[0]).toMatchObject({
-			silence: [],
-			openSilenceAtMs: 4000,
+			silence: [{ startMs: 4000, endMs: 4800 }],
+			openSilenceAtMs: null,
 		});
+	});
+
+	it("rechecks minimum black and freeze durations against the bounded EOF", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			minimumBlackMs: 500,
+			minimumFreezeMs: 500,
+			videoTrackEndsMs: { 0: 1481 },
+		});
+		parser.writeStderr(
+			row(
+				"blackdetect@v0",
+				"black_start:1 black_end:1.52 black_duration:0.52",
+			) +
+				row("freezedetect@v0", "freeze_start: 1") +
+				row("metadata@v0", "frame:0 pts:1520 pts_time:1.52") +
+				row("metadata@v0", "bitovp.qc.eof=yes"),
+		);
+		expect(parser.finish().video[0]).toMatchObject({ black: [], freeze: [] });
 	});
 
 	it("applies the black threshold to observed duration before rounding endpoints", () => {

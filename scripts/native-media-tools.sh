@@ -165,15 +165,15 @@ whole() {
 }
 
 # A build is kept under a key that names what it is made from: the processor
-# that it runs on, and the three files that fix the sources, the models and
+# that it runs on, and the files that fix the sources, the local patch, the models and
 # these steps. The key is the SHA-256 of the processor's name and of the
 # sha256sum lines of the files. The workflows that keep the cache directory
-# between runs give the same three files to hashFiles.
+# between runs give the same files to hashFiles.
 entry=
 kept=
 if [ -n "$cache" ]; then
 	machine=$(uname -m)
-	sums=$(cd "$root" && sha256sum Dockerfile docker/vmaf-models.sha256 scripts/native-media-tools.sh)
+	sums=$(cd "$root" && sha256sum Dockerfile docker/ffmpeg-file-qc-ebur128.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh)
 	key=$(printf '%s\n%s\n' "$machine" "$sums" | sha256sum)
 	key=${key%% *}
 	# The key becomes the name of a directory.

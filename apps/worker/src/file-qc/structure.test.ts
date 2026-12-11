@@ -110,9 +110,9 @@ describe("File QC structural evidence", () => {
 			declaredFrameCount: 48,
 			sampleAspectRatio: { num: 16, den: 15 },
 			ffprobeScanOrder: "BFF",
-			containerScanOrder: "TFF",
+			containerScanOrder: "BFF",
 			bitstreamScanOrder: "BFF",
-			scanOrderMatchesContainer: false,
+			scanOrderMatchesContainer: true,
 			color: {
 				primaries: {
 					ffprobe: "bt709",
@@ -156,31 +156,59 @@ describe("File QC structural evidence", () => {
 		expect(unknown.video[0]?.standardFrameRate).toBeNull();
 	});
 
-	it("attributes MOV field order only when the paired fields identify its source", () => {
-		function assess(extra: { ScanType_Original?: string }) {
+	it("uses verified MOV presentation parity and withholds an ambiguous order", () => {
+		function assess(fieldOrder: string, attributes: Record<string, string>) {
 			return normalizeFileQcStructure(
 				{
 					...ffprobe,
 					format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
-					streams: [{ ...video, field_order: "tt" }],
+					streams: [{ ...video, field_order: fieldOrder }],
 				},
 				{
 					media: {
-						track: [{ "@type": "Video", ID: "1", ScanOrder: "TFF", ...extra }],
+						track: [{ "@type": "Video", ID: "1", ...attributes }],
 					},
 				},
 			).video[0];
 		}
-		expect(assess({})).toMatchObject({
+		expect(
+			assess("bt", { ScanOrder: "BFF", ScanOrder_Original: "TFF" }),
+		).toMatchObject({
 			ffprobeScanOrder: "TFF",
+			containerScanOrder: "TFF",
+			bitstreamScanOrder: "TFF",
+			scanOrderMatchesContainer: true,
+		});
+		expect(
+			assess("tb", { ScanOrder: "TFF", ScanType_Original: "Progressive" }),
+		).toMatchObject({
+			containerScanOrder: "BFF",
+			bitstreamScanOrder: "PROGRESSIVE",
+			scanOrderMatchesContainer: false,
+		});
+		expect(assess("tb", { ScanOrder: "TFF" })).toMatchObject({
+			ffprobeScanOrder: "BFF",
 			containerScanOrder: null,
 			bitstreamScanOrder: null,
 			scanOrderMatchesContainer: null,
 		});
-		expect(assess({ ScanType_Original: "Progressive" })).toMatchObject({
-			ffprobeScanOrder: "TFF",
-			containerScanOrder: "TFF",
-			bitstreamScanOrder: "PROGRESSIVE",
+		for (const fieldOrder of ["tt", "bb", "unknown", "bt"]) {
+			expect(
+				assess(fieldOrder, { ScanOrder: "TFF", ScanOrder_Original: "BFF" }),
+			).toMatchObject({
+				containerScanOrder: null,
+				bitstreamScanOrder: "BFF",
+				scanOrderMatchesContainer: null,
+			});
+		}
+		expect(
+			assess("progressive", {
+				ScanType: "Progressive",
+				ScanOrder_Original: "BFF",
+			}),
+		).toMatchObject({
+			containerScanOrder: "PROGRESSIVE",
+			bitstreamScanOrder: "BFF",
 			scanOrderMatchesContainer: false,
 		});
 	});
@@ -242,9 +270,9 @@ describe("File QC structural evidence", () => {
 		}
 		for (const format of ["matroska,webm", "webm"]) {
 			expect(assess(format, "BFF")).toMatchObject({
-				containerScanOrder: "TFF",
+				containerScanOrder: "BFF",
 				bitstreamScanOrder: "BFF",
-				scanOrderMatchesContainer: false,
+				scanOrderMatchesContainer: true,
 			});
 		}
 		const unattributed = {
@@ -261,7 +289,7 @@ describe("File QC structural evidence", () => {
 		const source = {
 			...ffprobe,
 			format: { format_name: "mxf" },
-			streams: [video],
+			streams: [{ ...video, field_order: "tt" }],
 		};
 		function assess(original: string | undefined) {
 			return normalizeFileQcStructure(source, {

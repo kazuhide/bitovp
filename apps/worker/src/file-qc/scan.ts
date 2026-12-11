@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -43,6 +44,7 @@ export async function scanFileQcSignals(options: {
 	const inputPath = requireAbsoluteFileQcPath(options.inputPath);
 	const scratch = await mkdtemp(join(options.scratchDir, "scan-"));
 	try {
+		const filterInstanceSuffix = randomBytes(16).toString("hex");
 		const command = buildFileQcCommand({
 			inputPath,
 			scratchDir: scratch,
@@ -60,10 +62,14 @@ export async function scanFileQcSignals(options: {
 			},
 			rules: options.rules,
 			threads: options.threads,
+			filterInstanceSuffix,
 		});
 		const parser = createFileQcParser({
 			durationMs: structure.container.durationMs,
 			minimumBlackMs: options.rules?.minimumBlackMs,
+			minimumFreezeMs: options.rules?.minimumFreezeMs,
+			filterInstanceSuffix,
+			loudnessStreams: command.loudnessStreams,
 			videoTrackEndsMs: declaredTrackEnds(
 				structure.video,
 				structure.container.startMs,
@@ -82,6 +88,7 @@ export async function scanFileQcSignals(options: {
 				options.inputPath,
 				scratch,
 				...command.phaseFiles.map(({ path }) => path),
+				...command.loudnessFiles.map(({ path }) => path),
 			],
 			onEvent: options.onEvent,
 		});
@@ -124,6 +131,16 @@ export async function scanFileQcSignals(options: {
 		});
 		signal?.throwIfAborted();
 		if (exitCode === 0) {
+			for (const { index, path } of command.loudnessFiles) {
+				try {
+					for await (const chunk of createReadStream(path, { signal })) {
+						parser.writeLoudness(index, chunk);
+					}
+				} catch {
+					signal?.throwIfAborted();
+					throw new Error("File QC could not read loudness measurements");
+				}
+			}
 			for (const { index, path } of command.phaseFiles) {
 				for await (const chunk of createReadStream(path, { signal })) {
 					parser.writePhase(index, chunk);

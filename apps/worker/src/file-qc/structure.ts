@@ -365,6 +365,7 @@ export function normalizeFileQcStructure(
 	const originalIsBitstream = formats.some((format) =>
 		containerScanOrderFormats.has(format),
 	);
+	const containerOrderIsTemporal = formats.includes("mxf");
 
 	const indices = new Set<number>();
 	const streams = ff.streams
@@ -428,8 +429,22 @@ export function normalizeFileQcStructure(
 			const hasOriginal =
 				token(media.ScanOrder_Original) !== null ||
 				token(media.ScanType_Original) !== null;
-			const containerScanOrder =
-				originalIsBitstream && hasOriginal ? order : null;
+			let containerScanOrder: ScanOrder | null = null;
+			if (originalIsBitstream && hasOriginal) {
+				if (containerOrderIsTemporal || order === "PROGRESSIVE") {
+					containerScanOrder = order;
+				} else {
+					// MOV and Matroska primary parity is stored order. A mixed
+					// ffprobe value retains both demuxer-declared parities.
+					// Same-order values can originate in codec probing.
+					if (
+						(stream.field_order === "tb" && order === "TFF") ||
+						(stream.field_order === "bt" && order === "BFF")
+					) {
+						containerScanOrder = ffprobeScanOrder;
+					}
+				}
+			}
 			const bitstreamScanOrder = originalIsBitstream ? originalOrder : null;
 			return {
 				...summarizeStream(stream),

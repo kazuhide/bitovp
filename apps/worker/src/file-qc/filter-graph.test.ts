@@ -68,6 +68,56 @@ describe("File QC FFmpeg command", () => {
 		]);
 	});
 
+	it("binds every named filter while preserving stream labels and sidecar names", () => {
+		const options = {
+			...BASE,
+			probe: {
+				...BASE.probe,
+				audioStreams: [
+					{
+						index: 4,
+						channels: 2,
+						channelLayout: "stereo",
+						sampleRate: 48000,
+						isDolbyE: false,
+					},
+				],
+			},
+			rules: { stereoPhase: true },
+		};
+		const suffix = "0123456789abcdef".repeat(2);
+		const legacy = buildFileQcCommand(options);
+		const bound = buildFileQcCommand({
+			...options,
+			filterInstanceSuffix: suffix,
+		});
+		expect(bound.args).toEqual(
+			legacy.args.map((arg) => arg.replace(/@([av]\d+)/gu, `@$1_${suffix}`)),
+		);
+		expect(bound.video).toEqual(legacy.video);
+		expect(bound.audioTracks).toEqual(legacy.audioTracks);
+		expect(bound.phaseFiles).toEqual(legacy.phaseFiles);
+		const series = buildFileQcCommand({
+			...options,
+			filterInstanceSuffix: suffix,
+			rules: { ...options.rules, loudnessTimeSeries: true },
+		});
+		expect(series.loudnessStreams).toEqual([4]);
+		expect(series.loudnessFiles).toEqual([
+			{ index: 4, path: `${SCRATCH}/loudness-a0.txt` },
+		]);
+		expect(series.filterGraphs[1]).toContain(
+			`ametadata=mode=delete,ebur128@a0_${suffix}=peak=true:framelog=quiet:metadata=1`,
+		);
+		expect(series.outputs).toEqual(legacy.outputs);
+		expect(() =>
+			buildFileQcCommand({
+				...options,
+				filterInstanceSuffix: suffix.toUpperCase(),
+			}),
+		).toThrow(/filter instance suffix/);
+	});
+
 	it("drains each track in its own graph and measures phase for known L/R only", () => {
 		const command = buildFileQcCommand({
 			...BASE,
@@ -116,13 +166,13 @@ describe("File QC FFmpeg command", () => {
 			otherAudioGraph,
 		]);
 		expect(stereoGraph).toContain(
-			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info,asplit=2[aout1][aphase_in1]",
+			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ametadata=mode=delete,ebur128@a1=peak=true:framelog=quiet:metadata=1,asplit=3[aout1][aloudness1][aphase_in1]",
 		);
 		expect(stereoGraph).toContain(
 			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=phase-a1.txt[aphase_out1]",
 		);
 		expect(otherAudioGraph).toContain(
-			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info[aout2]",
+			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ametadata=mode=delete,ebur128@a2=peak=true:framelog=quiet:metadata=1,asplit=2[aout2][aloudness2]",
 		);
 		expect(otherAudioGraph).not.toContain("aphasemeter");
 		expect(command.filterGraphs.join(";")).not.toContain(SCRATCH);

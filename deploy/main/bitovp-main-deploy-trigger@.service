@@ -1,0 +1,18 @@
+[Unit]
+Description=Receive a bitovp deployment request
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/bitovp-main-deploy/deploy_trigger.py
+User=bitovp-main-signal
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=12s
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/bitovp-main-deploy-inbox

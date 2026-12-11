@@ -4,7 +4,8 @@ This on-demand systemd service is for an existing native Linux deployment. It
 deploys the current `main` SHA after the checks required by the branch ruleset
 and the database upgrade rehearsal succeed for that SHA. A newer push during
 the build supersedes that candidate. Packaged releases and Git tags have their
-own release process.
+own release process. A GitHub Actions notification can start the same verifier
+after the required checks finish.
 
 The updater builds with the native Node and Corepack installation under
 `/opt/bitovp/node`. The build user has its own package cache and no access to
@@ -83,8 +84,8 @@ a required check is pending or failed. `WAIT_DEPLOY` means the workload, open
 Web connections or the schema need another check before cutover. Start the
 service again when the condition clears. A failed SHA is eligible for another
 attempt after one hour. A subsequent qualified main SHA is eligible immediately.
-Before maintenance, let any active update finish. Starting the service after an
-interrupted cutover restores the previous release. Install any revised root
+Before maintenance, pause event activation and let any active update finish.
+Starting the service after an interrupted cutover restores the previous release. Install any revised root
 operator explicitly under the same host procedure.
 
 A run that fails with `RollbackPending` could not stop a candidate that did
@@ -92,6 +93,63 @@ not pass verification. That candidate stays installed, and every later run
 fails the same way until one completes the rollback. Check
 `bitovp-web.service`, `bitovp-worker.service` and
 `/var/lib/bitovp-main-deploy/application-cutover.json`.
+
+## Start from GitHub check completion
+
+The [Native production deploy workflow](../../.github/workflows/native-production-deploy.yml)
+listens for completion of CI, Installed GUI, Offline media, Pages and Upgrade
+rehearsal on same-repository pushes to `main`. It checks the current SHA and
+its eligibility against the same GitHub rules and migration checks as the host.
+The notification job runs only when the identity is configured and the
+revision is eligible. When a new workflow provides a required check, add it to
+the completion trigger.
+
+1. On the existing tailnet, create the dedicated `tag:bitovp-ci-deploy`.
+   Grant that tag access to the production host's Tailscale IPv4 address on
+   `tcp:28415`. Check the effective policy for the tag, including wildcard
+   rules, and verify that it has no access to other ports or hosts. Keep the
+   existing host identity and policies for other consumers.
+2. Create a [Tailscale federated identity](https://tailscale.com/docs/features/workload-identity-federation)
+   for the GitHub Actions issuer `https://token.actions.githubusercontent.com`.
+   Give it Auth Keys Write (`auth_keys`) and the dedicated tag. Match the
+   repository ID `1424464142`, ref `refs/heads/main`, and workflow ref
+   `kazuhide/bitovp/.github/workflows/native-production-deploy.yml@refs/heads/main`.
+3. Install the operator from the reviewed and merged revision. Pass
+   `--tailscale-trigger` with the existing native host configuration. This enables
+   the event socket on the host's `tailscale0` interface and the systemd path unit.
+
+   ```sh
+   sudo deploy/main/install.sh /etc/bitovp-main-deploy/config.json --tailscale-trigger
+   systemctl is-active bitovp-main-deploy-trigger.socket bitovp-main-deploy.path
+   ```
+
+4. Store the configured host's Tailscale IPv4 address in the
+   `BITOVP_DEPLOY_TAILSCALE_IP` repository secret. Set
+   `BITOVP_DEPLOY_TAILSCALE_AUDIENCE` and
+   `BITOVP_DEPLOY_TAILSCALE_CLIENT_ID` repository variables to the federated
+   identity's audience and client ID. The runner uses an ephemeral Tailscale
+   node with short-lived identity credentials.
+5. Run `gh workflow run native-production-deploy.yml --ref main` once.
+   The workflow's acknowledgment confirms receipt of the request. Verify the
+   final `DEPLOYED` or `CURRENT` entry in
+   `journalctl -u bitovp-main-deploy.service` and compare `/api/health` to the
+   qualified SHA.
+
+The socket starts an unprivileged receiver. It looks up the connecting peer
+through the local Tailscale daemon and accepts the dedicated deployment tag.
+The receiver records one pending request. The root service records the claim
+under the deployment lock before checking the latest `main`. A request
+received during deployment remains pending until the service exits. A claim
+survives an interrupted run and can be resumed on boot, on the next request,
+or through a manual start. A deferred check or cutover completes the current
+attempt. Use the workflow's manual dispatch after the condition clears.
+
+For maintenance, disable the socket, path and boot recovery units, then let
+any active deployment finish.
+
+```sh
+sudo systemctl disable --now bitovp-main-deploy-trigger.socket bitovp-main-deploy.path bitovp-main-deploy-resume.service
+```
 
 ## Cutover and database recovery
 

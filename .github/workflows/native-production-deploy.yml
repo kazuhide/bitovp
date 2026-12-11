@@ -1,0 +1,103 @@
+name: Native production deploy
+
+on:
+  workflow_run:
+    workflows: [CI, Installed GUI, Offline media, Pages, Upgrade rehearsal]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'kazuhide/bitovp' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.head_repository.full_name == github.repository)) &&
+      vars.BITOVP_DEPLOY_TAILSCALE_CLIENT_ID != '' &&
+      vars.BITOVP_DEPLOY_TAILSCALE_AUDIENCE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.eligibility.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: deploy/main
+      - name: Check this main revision against the native deployment gate
+        id: eligibility
+        env:
+          DEPLOY_ADDRESS: ${{ secrets.BITOVP_DEPLOY_TAILSCALE_IP }}
+        run: python3 -EsB deploy/main/qualify_event.py
+
+  notify:
+    needs: qualify
+    if: needs.qualify.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+    steps:
+      - name: Join the private deployment network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.BITOVP_DEPLOY_TAILSCALE_CLIENT_ID }}
+          audience: ${{ vars.BITOVP_DEPLOY_TAILSCALE_AUDIENCE }}
+          tags: tag:bitovp-ci-deploy
+          version: "1.104.4"
+          sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
+          use-cache: 'false'
+          ping: ${{ secrets.BITOVP_DEPLOY_TAILSCALE_IP }}
+          args: --accept-routes=false
+      - name: Queue the native deployment check
+        env:
+          DEPLOY_ADDRESS: ${{ secrets.BITOVP_DEPLOY_TAILSCALE_IP }}
+        run: |
+          python3 -IB - <<'PY'
+          import os
+          import socket
+          import time
+
+          ACKNOWLEDGMENT = b"QUEUED\n"
+
+          def remaining(deadline):
+              seconds = deadline - time.monotonic()
+              if seconds <= 0:
+                  raise TimeoutError("Deployment notification timed out")
+              return seconds
+
+          def enqueue(address):
+              deadline = time.monotonic() + 10
+              with socket.create_connection((address, 28415), timeout=remaining(deadline)) as connection:
+                  connection.settimeout(remaining(deadline))
+                  connection.sendall(b"bitovp-main-deploy\n")
+                  connection.shutdown(socket.SHUT_WR)
+                  reply = b""
+                  while len(reply) < len(ACKNOWLEDGMENT):
+                      connection.settimeout(remaining(deadline))
+                      chunk = connection.recv(len(ACKNOWLEDGMENT) - len(reply))
+                      if not chunk:
+                          break
+                      reply += chunk
+                  if reply != ACKNOWLEDGMENT:
+                      raise ConnectionError("Unexpected deployment queue acknowledgment")
+
+          for attempt in range(1, 4):
+              try:
+                  enqueue(os.environ["DEPLOY_ADDRESS"])
+                  break
+              except OSError as error:
+                  if attempt == 3:
+                      raise SystemExit(f"x1pro did not acknowledge the deployment request after three attempts ({type(error).__name__})") from None
+                  time.sleep(attempt)
+
+          print("x1pro queued the deployment check. See bitovp-main-deploy.service for the result.")
+          PY

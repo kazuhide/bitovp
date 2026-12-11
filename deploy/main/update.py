@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 OPERATOR = Path(__file__).resolve().parent
 CONFIG = Path("/etc/bitovp-main-deploy/config.json")
 STATE = Path("/var/lib/bitovp-main-deploy")
+PENDING_TRIGGER = Path("/var/lib/bitovp-main-deploy-inbox/pending")
 BUILDS = Path("/var/lib/bitovp-main-build")
 RELEASES = Path("/opt/bitovp/maintenance-releases")
 BUILD_USER = "bitovp-main-build"
@@ -353,11 +354,19 @@ def main():
     os.umask(0o022)
     with (STATE / "lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if args.check else 0))
         except BlockingIOError:
             say("BUSY another deployment owns the lock")
             return
+        in_flight = STATE / "trigger-inflight.json"
+        if not args.check and PENDING_TRIGGER.exists():
+            write_json(in_flight, True)
+            PENDING_TRIGGER.unlink()
+            sync_directory(PENDING_TRIGGER.parent)
         synchronize(config_read(CONFIG), check_only=args.check)
+        if not args.check and in_flight.exists():
+            in_flight.unlink()
+            sync_directory(STATE)
 
 
 if __name__ == "__main__":

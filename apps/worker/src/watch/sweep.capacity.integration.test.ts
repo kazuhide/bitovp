@@ -165,9 +165,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			try {
 				if (admin) {
 					const where = { organizationId: { in: organizations } };
-					await admin.watchedObject.deleteMany({ where });
-					await admin.watchRule.deleteMany({ where });
-					await admin.encodingJob.deleteMany({ where });
+					await admin.$transaction(async (tx) => {
+						await tx.watchedObject.deleteMany({ where });
+						await tx.watchRule.deleteMany({ where });
+						await tx.encodingJob.deleteMany({ where });
+					});
 					await admin.preset.deleteMany({ where });
 					await admin.credential.deleteMany({ where });
 					await admin.organization.deleteMany({

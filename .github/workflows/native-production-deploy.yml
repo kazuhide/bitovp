@@ -56,11 +56,13 @@ jobs:
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
           use-cache: 'false'
           ping: ${{ secrets.BITOVP_DEPLOY_TAILSCALE_IP }}
-          args: --accept-routes=false
+          args: --accept-dns=false
       - name: Queue the native deployment check
         env:
           DEPLOY_ADDRESS: ${{ secrets.BITOVP_DEPLOY_TAILSCALE_IP }}
         run: |
+          # The Tailscale action supplies --accept-routes to tailscale up.
+          sudo tailscale set --accept-routes=false
           python3 -IB - <<'PY'
           import os
           import socket

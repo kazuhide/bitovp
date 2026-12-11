@@ -277,6 +277,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2
           mediainfo --Version
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION='"24.01"' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl
+          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version
+          printf 'MEDIAINFO_PATH=%s\n' "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" >> "$GITHUB_ENV"
       - name: Run every test that drives real FFmpeg
         run: pnpm test:native-media
 

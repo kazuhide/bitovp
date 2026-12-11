@@ -229,6 +229,11 @@ RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
 FROM scratch AS ffmpeg
 COPY --from=ffmpeg-build /out/ /
 
+FROM ffmpeg-toolchain AS file-qc-mediainfo-build
+COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
+RUN --network=none cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie \
+	/tmp/file-qc-mediainfo.c -o /usr/local/bin/bitovp-file-qc-mediainfo -ldl
+
 # HDR QC has a separate library and program. The existing ffmpeg target above
 # keeps its original libvmaf and numerical behavior.
 FROM ffmpeg-toolchain AS ffmpeg-hdr-vmaf
@@ -310,6 +315,7 @@ RUN chmod 0755 /usr/local/share/fonts /usr/local/share/fonts/bitovp /usr/local/s
 
 COPY --from=ffmpeg /bin/ffmpeg /bin/ffprobe /usr/local/bin/
 COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/
+COPY --from=file-qc-mediainfo-build /usr/local/bin/bitovp-file-qc-mediainfo /usr/local/bin/
 
 RUN apt-get update \
 	&& apt-get upgrade -y \
@@ -321,6 +327,7 @@ RUN apt-get update \
 		mediainfo=23.04-1 \
 		libmediainfo0v5=23.04+dfsg-1 \
 	&& /usr/bin/mediainfo --Version \
+	&& /usr/local/bin/bitovp-file-qc-mediainfo --Version \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' \

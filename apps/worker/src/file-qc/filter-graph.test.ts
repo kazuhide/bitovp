@@ -12,12 +12,18 @@ describe("File QC FFmpeg command", () => {
 	it("decodes one input and maps each analysis terminal with quiet stdout", () => {
 		const command = buildFileQcCommand({ ...BASE, threads: 2 });
 		expect(command.video).toEqual({ index: 2, tag: "v0" });
-		expect(command.filterGraph).toMatch(/\[0:2\]idet@v0,blackdetect@v0=d=0.5/);
+		expect(command.filterGraph).toContain("[0:2]idet@v0,freezedetect@v0");
 		expect(command.filterGraph).toContain(
-			"freezedetect@v0=n=-60dB:d=2000ms,split=2[vfull][vtap]",
+			"freezedetect@v0=n=-60dB:d=2000ms,split=3[vfull][vtap][vblack]",
 		);
 		expect(command.filterGraph).toContain(
 			"[vtap]select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',cropdetect@v0=limit=0.09411765:round=2:reset=1:skip=0[vcrop]",
+		);
+		expect(command.filterGraph).toContain(
+			"tpad=stop=1:stop_mode=add:color=white,blackdetect@v0=d=0:",
+		);
+		expect(command.filterGraph).toContain(
+			"metadata@v0=mode=print:key=bitovp.qc.eof,nullsink",
 		);
 		expect(command.args.filter((item) => item === "-i")).toHaveLength(1);
 		const argv = command.args;
@@ -83,13 +89,13 @@ describe("File QC FFmpeg command", () => {
 		]);
 		expect(command.filterGraph).not.toContain("[0:1]");
 		expect(command.filterGraph).toContain(
-			"[0:4]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info,asplit=2[aout1][aphase_in1]",
+			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info,asplit=2[aout1][aphase_in1]",
 		);
 		expect(command.filterGraph).toContain(
 			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=phase-a1.txt[aphase_out1]",
 		);
 		expect(command.filterGraph).toContain(
-			"[0:6]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info[aout2]",
+			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info[aout2]",
 		);
 		expect(command.filterGraph).not.toContain(SCRATCH);
 		expect(command.cwd).toBe(SCRATCH);
@@ -123,7 +129,7 @@ describe("File QC FFmpeg command", () => {
 			{ index: 4, tag: "a2", isDolbyE: false },
 		]);
 		expect(command.filterGraph).not.toMatch(/\[0:[12]\]/);
-		expect(command.filterGraph).toContain("[0:4]silencedetect@a2");
+		expect(command.filterGraph).toContain("[ain2]silencedetect@a2");
 		expect(command.outputs).toEqual(["[vfull]", "[vcrop]", "[aout2]"]);
 	});
 
@@ -136,8 +142,8 @@ describe("File QC FFmpeg command", () => {
 			},
 		});
 		expect(command.video).toBeNull();
-		expect(command.filterGraph).toBe(
-			"[0:1]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl,ebur128@a0=peak=true:framelog=quiet[aout0]",
+		expect(command.filterGraph).toContain(
+			"[ain0]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl,ebur128@a0=peak=true:framelog=quiet[aout0]",
 		);
 		expect(command.outputs).toEqual(["[aout0]"]);
 		expect(command.args).not.toContain("-fps_mode");
@@ -152,9 +158,7 @@ describe("File QC FFmpeg command", () => {
 		expect(
 			buildFileQcCommand({ ...BASE, probe, rules: { signalScan: "TARGETED" } })
 				.filterGraph,
-		).toBe(
-			"[0:2]idet@v0[vfull];[0:4]ebur128@a0=peak=true:framelog=quiet[aout0]",
-		);
+		).toContain("[ain0]ebur128@a0=peak=true:framelog=quiet[aout0]");
 		expect(
 			buildFileQcCommand({
 				...BASE,
@@ -173,9 +177,34 @@ describe("File QC FFmpeg command", () => {
 			},
 			rules: { loudness: false },
 		});
-		expect(command.filterGraph).toBe(
-			"[0:1]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl[aout0]",
+		expect(command.filterGraph).toContain(
+			"[ain0]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl[aout0]",
 		);
+	});
+
+	it("isolates s64 native sample statistics before the silence conversion", () => {
+		const command = buildFileQcCommand({
+			...BASE,
+			probe: {
+				videoStreams: [],
+				audioStreams: [
+					{ index: 1, channels: 1, isDolbyE: false, codec: "pcm_s64le" },
+				],
+			},
+		});
+		expect(command.filterGraph).toContain(
+			"[0:1]asplit=3[ain0][aeof0][astats_in0]",
+		);
+		expect(command.filterGraph).toContain(
+			"[astats_in0]astats@a0=metadata=0:reset=0,aresample=osf=dbl,anullsink",
+		);
+		expect(command.filterGraph).toContain(
+			"[ain0]aresample=osf=dbl,silencedetect@a0=",
+		);
+		expect(command.filterGraph).toContain(
+			"ametadata@a0=mode=print:key=bitovp.qc.eof,anullsink",
+		);
+		expect(command.outputs).toEqual(["[aout0]"]);
 	});
 
 	it("limits the decoded audio tracks after Dolby E exclusion", () => {

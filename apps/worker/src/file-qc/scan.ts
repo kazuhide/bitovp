@@ -2,9 +2,31 @@ import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { buildFileQcCommand, type FileQcGraphRules } from "./filter-graph";
+import {
+	buildFileQcCommand,
+	type FileQcGraphRules,
+	requireAbsoluteFileQcPath,
+} from "./filter-graph";
 import { createFileQcParser, type FileQcParserEvent } from "./parser";
 import type { NormalizedStructuralProbe } from "./structure";
+
+function declaredTrackEnds(
+	tracks: readonly {
+		index: number;
+		startMs: number | null;
+		durationMs: number | null;
+	}[],
+	originMs: number | null,
+): Record<number, number> {
+	const ends: Record<number, number> = {};
+	for (const track of tracks) {
+		if (track.durationMs === null || track.durationMs <= 0) continue;
+		const endMs =
+			(track.startMs ?? originMs ?? 0) + track.durationMs - (originMs ?? 0);
+		if (Number.isSafeInteger(endMs) && endMs > 0) ends[track.index] = endMs;
+	}
+	return ends;
+}
 
 export async function scanFileQcSignals(options: {
 	inputPath: string;
@@ -16,8 +38,9 @@ export async function scanFileQcSignals(options: {
 	signal?: AbortSignal;
 	onEvent?: (event: FileQcParserEvent) => void;
 }) {
-	const { inputPath, structure, signal } = options;
+	const { structure, signal } = options;
 	signal?.throwIfAborted();
+	const inputPath = requireAbsoluteFileQcPath(options.inputPath);
 	const scratch = await mkdtemp(join(options.scratchDir, "scan-"));
 	try {
 		const command = buildFileQcCommand({
@@ -29,6 +52,7 @@ export async function scanFileQcSignals(options: {
 					index: track.index,
 					channels: track.channels ?? undefined,
 					sampleRate: track.sampleRate ?? undefined,
+					codec: track.codec ?? undefined,
 					isDolbyE: track.isDolbyE === true,
 					excludeFromAnalysis: track.skipAudioAnalysis,
 				})),
@@ -38,6 +62,15 @@ export async function scanFileQcSignals(options: {
 		});
 		const parser = createFileQcParser({
 			durationMs: structure.container.durationMs,
+			minimumBlackMs: options.rules?.minimumBlackMs,
+			videoTrackEndsMs: declaredTrackEnds(
+				structure.video,
+				structure.container.startMs,
+			),
+			audioTrackEndsMs: declaredTrackEnds(
+				structure.audio,
+				structure.container.startMs,
+			),
 			videoTracks: command.video ? [command.video.index] : [],
 			audioTracks: command.audioTracks.map((track) => ({
 				stream: track.index,
@@ -45,6 +78,7 @@ export async function scanFileQcSignals(options: {
 			})),
 			privatePaths: [
 				inputPath,
+				options.inputPath,
 				scratch,
 				...command.phaseFiles.map(({ path }) => path),
 			],

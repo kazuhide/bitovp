@@ -2620,6 +2620,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	for (const line of [
 		"COPY --from=ffmpeg /bin/ffmpeg /bin/ffprobe /usr/local/bin/",
 		"COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/",
+		"COPY --from=file-qc-mediainfo-build /usr/local/bin/bitovp-file-qc-mediainfo /usr/local/bin/",
 	])
 		assert(image.lines.includes(line), line);
 	const checks = image.lines.find((line) => line.includes("-filters"));
@@ -2635,6 +2636,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	);
 	for (const check of [
 		" && /usr/bin/mediainfo --Version &&",
+		" && /usr/local/bin/bitovp-file-qc-mediainfo --Version &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' libvmaf ' &&",
@@ -4737,6 +4739,9 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 			"sudo apt-get update",
 			"sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2",
 			"mediainfo --Version",
+			'cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl',
+			'"$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version',
+			'printf \'MEDIAINFO_PATH=%s\\n\' "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" >> "$GITHUB_ENV"',
 			"run: pnpm test:native-media",
 		],
 		"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
@@ -5467,6 +5472,9 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				"          sudo apt-get update\n" +
 				"          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2\n" +
 				"          mediainfo --Version\n" +
+				'          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl\n' +
+				'          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version\n' +
+				'          printf \'MEDIAINFO_PATH=%s\\n\' "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" >> "$GITHUB_ENV"\n' +
 				"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
 		],
 		"offline-media.yml": [

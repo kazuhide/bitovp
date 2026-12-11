@@ -7,6 +7,8 @@ import {
 } from "./filter-graph";
 
 const exec = promisify(execFile);
+const nativeMediaInfo = "/usr/local/bin/bitovp-file-qc-mediainfo";
+const allowedDemuxers = new Set(FILE_QC_SINGLE_FILE_DEMUXERS.split(","));
 const fields = z.record(z.string(), z.unknown());
 const ffprobeSchema = z.object({
 	streams: z.array(fields).max(512),
@@ -63,6 +65,10 @@ function integer(value: unknown): number | null {
 		: null;
 }
 
+function positiveInteger(value: unknown): number | null {
+	return integer(value) || null;
+}
+
 function milliseconds(value: unknown): number | null {
 	if (typeof value !== "string" || !/^-?\d+(?:\.\d+)?$/.test(value))
 		return null;
@@ -70,13 +76,22 @@ function milliseconds(value: unknown): number | null {
 	return Number.isSafeInteger(result) ? result : null;
 }
 
-function reduceRatio(value: unknown, delimiter: "/" | ":"): Ratio | null {
+function reduceRatio(
+	value: unknown,
+	delimiter: "/" | ":",
+	allowZeroNumerator = false,
+): Ratio | null {
 	if (typeof value !== "string") return null;
 	const parts = value.split(delimiter);
 	if (parts.length !== 2) return null;
 	const numerator = integer(parts[0]);
-	const denominator = integer(parts[1]);
-	if (!numerator || !denominator) return null;
+	const denominator = positiveInteger(parts[1]);
+	if (
+		numerator === null ||
+		(!allowZeroNumerator && numerator === 0) ||
+		!denominator
+	)
+		return null;
 	let a = numerator;
 	let b = denominator;
 	while (b > 0) [a, b] = [b, a % b];
@@ -205,15 +220,54 @@ function commercialFormat(fields: RawFields): string | null {
 	);
 }
 
+const audioFormatFields = [
+	"Format",
+	"Format_Commercial",
+	"Format_Commercial_IfAny",
+] as const;
+
+function audioFormats(track: RawFields): string[] {
+	return audioFormatFields
+		.map((field) => token(track[field]))
+		.filter((value): value is string => value !== null);
+}
+
 function hasDolbyE(track: RawFields): boolean {
-	return [
-		track.Format,
-		track.Format_Commercial,
-		track.Format_Commercial_IfAny,
-	].some(
-		(value) =>
-			typeof value === "string" && /^Dolby E(?:$|\s*\(|\s*\/)/i.test(value),
+	return audioFormatFields.some((field) => {
+		const value = track[field];
+		return (
+			typeof value === "string" &&
+			/^Dolby E(?:$|\s*\(|\s*\/)/iu.test(value.trim())
+		);
+	});
+}
+
+function canCarryDolbyE(codec: string | null): boolean {
+	return (
+		codec === null ||
+		codec === "dolby_e" ||
+		codec === "s302m" ||
+		codec.startsWith("pcm_")
 	);
+}
+
+function dolbyEStatus(
+	codec: string | null,
+	media: RawFields,
+	unresolvedDolbyE: boolean,
+): boolean | null {
+	if (codec === "dolby_e" || hasDolbyE(media)) return true;
+	const formats = audioFormats(media);
+	if (codec === null || formats.length === 0) return null;
+	// PCM transport may contain Dolby E. Require a compatible payload
+	// identification with no unassigned Dolby E observation.
+	if (
+		canCarryDolbyE(codec) &&
+		(unresolvedDolbyE ||
+			!formats.every((format) => /^(?:Linear )?PCM(?:$|[ (])/iu.test(format)))
+	)
+		return null;
+	return false;
 }
 
 function staticHdrMetadata(stream: RawFields) {
@@ -240,7 +294,7 @@ function staticHdrMetadata(stream: RawFields) {
 						display.white_point_x,
 						display.white_point_y,
 					),
-					minLuminance: reduceRatio(display.min_luminance, "/"),
+					minLuminance: reduceRatio(display.min_luminance, "/", true),
 					maxLuminance: reduceRatio(display.max_luminance, "/"),
 				}
 			: null,
@@ -280,6 +334,8 @@ export function normalizeFileQcStructure(
 	const mi = mediaInfo === null ? null : mediaInfoSchema.parse(mediaInfo);
 	const tracks = mi?.media.track ?? [];
 	const general = tracks.find((track) => track["@type"] === "General") ?? {};
+	const formats = token(ff.format.format_name)?.split(",") ?? [];
+	const isMxf = formats.includes("mxf");
 
 	const indices = new Set<number>();
 	const streams = ff.streams
@@ -299,12 +355,11 @@ export function normalizeFileQcStructure(
 	);
 	const videoMatches = typeTracks(videoStreams, tracks, "Video");
 	const audioMatches = typeTracks(audioStreams, tracks, "Audio");
-	const unresolvedDolbyE = tracks.some(
-		(track) =>
-			track["@type"] === "Audio" &&
-			hasDolbyE(track) &&
-			!audioMatches.includes(track),
-	);
+	const unresolvedDolbyE = tracks.some((track) => {
+		if (track["@type"] !== "Audio" || !hasDolbyE(track)) return false;
+		const match = audioStreams[audioMatches.indexOf(track)];
+		return !match || !canCarryDolbyE(token(match.codec_name));
+	});
 	const timecodeTracks = tracks.flatMap((track) => {
 		const first = timecode(track.TimeCode_FirstFrame);
 		const last = timecode(track.TimeCode_LastFrame);
@@ -320,7 +375,7 @@ export function normalizeFileQcStructure(
 			mediaInfoAvailable: mi !== null,
 		},
 		container: {
-			formats: token(ff.format.format_name)?.split(",") ?? [],
+			formats,
 			mediaInfoFormat: token(general.Format),
 			formatProfile: token(general.Format_Profile),
 			startMs: milliseconds(ff.format.start_time),
@@ -333,11 +388,23 @@ export function normalizeFileQcStructure(
 			const frameRate = reduceRatio(stream.avg_frame_rate, "/");
 			const nominalFrameRate = reduceRatio(stream.r_frame_rate, "/");
 			const ffprobeScanOrder = scanOrder(stream.field_order);
-			const containerScanOrder = scanOrder(
+			const order = scanOrder(media.ScanOrder, media.ScanType);
+			const originalOrder = scanOrder(
 				media.ScanOrder_Original,
 				media.ScanType_Original,
 			);
-			const bitstreamScanOrder = scanOrder(media.ScanOrder, media.ScanType);
+			// In MXF the descriptor replaces the essence values and moves the
+			// essence into the Original fields when MediaInfo observes a difference.
+			// Without those paired fields a lone MXF order has ambiguous provenance.
+			const hasOriginal =
+				token(media.ScanOrder_Original) !== null ||
+				token(media.ScanType_Original) !== null;
+			const containerScanOrder = isMxf
+				? hasOriginal
+					? order
+					: null
+				: originalOrder;
+			const bitstreamScanOrder = isMxf ? originalOrder : order;
 			return {
 				...summarizeStream(stream),
 				attachedPicture: integer(record(stream.disposition).attached_pic) === 1,
@@ -366,29 +433,26 @@ export function normalizeFileQcStructure(
 			};
 		}),
 		audio: audioStreams.map((stream, ordinal) => {
-			const media = audioMatches[ordinal];
+			const media = audioMatches[ordinal] ?? {};
 			const codec = token(stream.codec_name);
-			const format = media ? commercialFormat(media) : null;
-			const isDolbyE = codec === "dolby_e" || (media ? hasDolbyE(media) : null);
+			const format = commercialFormat(media);
+			const isDolbyE = dolbyEStatus(codec, media, unresolvedDolbyE);
 			return {
 				...summarizeStream(stream),
 				channels: integer(stream.channels),
 				sampleRate: integer(stream.sample_rate),
 				channelLayout: token(stream.channel_layout),
 				bitDepth:
-					(integer(stream.bits_per_raw_sample) ||
-						integer(stream.bits_per_sample)) ??
-					(media ? integer(media.BitDepth) : null),
+					positiveInteger(stream.bits_per_raw_sample) ??
+					positiveInteger(stream.bits_per_sample) ??
+					positiveInteger(media.BitDepth),
 				format,
 				isDolbyE,
 				hasAtmos: format === null ? null : /\bAtmos\b/i.test(format),
-				bitRateMode: media ? token(media.BitRate_Mode) : null,
+				bitRateMode: token(media.BitRate_Mode),
 				skipAudioAnalysis:
 					isDolbyE === true ||
-					(!media &&
-						(unresolvedDolbyE ||
-							codec === "s302m" ||
-							codec?.startsWith("pcm_") === true)),
+					(isDolbyE === null && (unresolvedDolbyE || canCarryDolbyE(codec))),
 			};
 		}),
 		text: streams
@@ -424,6 +488,7 @@ export async function inspectFileQcStructure(
 	inputPath: string,
 	options: {
 		ffprobePath?: string;
+		/** Trusted executable enforcing the staged-file-only MediaInfo boundary. */
 		mediaInfoPath?: string;
 		signal?: AbortSignal;
 	} = {},
@@ -443,6 +508,7 @@ export async function inspectFileQcStructure(
 				maxBuffer: 4 * 1024 * 1024,
 				encoding: "utf8",
 				signal: options.signal,
+				env: binary === nativeMediaInfo ? {} : undefined,
 			});
 			return JSON.parse(result.stdout) as unknown;
 		} catch (error) {
@@ -452,8 +518,8 @@ export async function inspectFileQcStructure(
 			throw new Error(`${tool} did not produce usable structural evidence`);
 		}
 	};
-	const [ffprobe, mediaInfo] = await Promise.allSettled([
-		execute(
+	const ffprobe = ffprobeSchema.parse(
+		await execute(
 			options.ffprobePath ?? process.env.FFPROBE_PATH ?? "ffprobe",
 			[
 				"-v",
@@ -472,14 +538,20 @@ export async function inspectFileQcStructure(
 			],
 			"ffprobe",
 		),
-		execute(
-			options.mediaInfoPath ?? process.env.MEDIAINFO_PATH ?? "mediainfo",
-			["--Output=JSON", "--Full", localInput],
-			"MediaInfo",
-			true,
-		),
-	]);
-	if (ffprobe.status === "rejected") throw ffprobe.reason;
-	if (mediaInfo.status === "rejected") throw mediaInfo.reason;
-	return normalizeFileQcStructure(ffprobe.value, mediaInfo.value);
+	);
+	const formats = token(ffprobe.format.format_name)?.split(",") ?? [];
+	if (!formats.some((format) => allowedDemuxers.has(format)))
+		throw new Error(
+			"ffprobe did not identify a supported single-file container",
+		);
+
+	// A successful allowlisted probe must precede even the confined parser.
+	// The override, if set, is a trusted launcher with the same confinement.
+	const mediaInfo = await execute(
+		options.mediaInfoPath ?? process.env.MEDIAINFO_PATH ?? nativeMediaInfo,
+		["--Output=JSON", "--Full", localInput],
+		"MediaInfo",
+		true,
+	);
+	return normalizeFileQcStructure(ffprobe, mediaInfo);
 }

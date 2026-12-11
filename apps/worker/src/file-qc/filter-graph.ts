@@ -5,6 +5,7 @@ type AudioStream = {
 	index: number;
 	channels?: number;
 	sampleRate?: number;
+	codec?: string;
 	isDolbyE: boolean;
 	/** Structural evidence withheld PCM analysis for this stream. */
 	excludeFromAnalysis?: boolean;
@@ -31,6 +32,8 @@ type PhaseFile = { index: number; tag: AudioTag; path: string };
 
 const MAX_AUDIO_TRACKS = 16;
 const MAX_AV_INT = 2_147_483_647;
+export const DEFAULT_MINIMUM_BLACK_MS = 500;
+export const FILE_QC_EOF_MARKER = "bitovp.qc.eof";
 export const FILE_QC_SINGLE_FILE_DEMUXERS =
 	"mov,matroska,webm,mpegts,mpeg,mxf,avi,wav,aiff,flac,mp3,aac,ogg,nut";
 const CROP_TAP =
@@ -60,6 +63,25 @@ function durationMs(value: number | undefined, fallback: number) {
 		);
 	}
 	return duration;
+}
+
+/** The added frame marks the exact end of the original track. Consume it in
+ * an unmapped sink so padding never reaches other filters or stdout progress. */
+function endOfTrackTap(
+	tag: "v0" | AudioTag,
+	padding: readonly string[],
+): string {
+	const audio = tag.startsWith("a");
+	const metadata = audio ? "ametadata" : "metadata";
+	const sink = audio ? "anullsink" : "nullsink";
+	return [
+		`${metadata}=mode=add:key=${FILE_QC_EOF_MARKER}:value=no`,
+		...padding,
+		`${metadata}=mode=add:key=${FILE_QC_EOF_MARKER}:value=yes`,
+		`${metadata}=mode=select:key=${FILE_QC_EOF_MARKER}:value=yes`,
+		`${metadata}@${tag}=mode=print:key=${FILE_QC_EOF_MARKER}`,
+		sink,
+	].join(",");
 }
 
 /** Analyze the selected input streams exactly once. Sidecars use fixed relative
@@ -150,16 +172,24 @@ export function buildFileQcFilterGraph(
 	if (video) {
 		let filters = "idet@v0";
 		if (fullScan) {
-			const minimumBlackSeconds = durationMs(rules.minimumBlackMs, 500) / 1_000;
+			durationMs(rules.minimumBlackMs, DEFAULT_MINIMUM_BLACK_MS);
 			const minimumFreezeMs = durationMs(rules.minimumFreezeMs, 2_000);
-			filters += `,blackdetect@v0=d=${minimumBlackSeconds}:pix_th=0.10:pic_th=0.98,freezedetect@v0=n=-60dB:d=${minimumFreezeMs}ms,split=2`;
+			filters += `,freezedetect@v0=n=-60dB:d=${minimumFreezeMs}ms,split=3`;
 		}
 		branches.push(
-			`[0:${video.index}]${filters}[vfull]${fullScan ? "[vtap]" : ""}`,
+			`[0:${video.index}]${filters}[vfull]${fullScan ? "[vtap][vblack]" : ""}`,
 		);
 		outputs.push("[vfull]");
 		if (fullScan) {
 			branches.push(`[vtap]${CROP_TAP}[vcrop]`);
+			// blackdetect otherwise reports an EOF tail through the last frame's
+			// start PTS and rounds its duration threshold to whole input ticks.
+			branches.push(
+				`[vblack]${endOfTrackTap("v0", [
+					"tpad=stop=1:stop_mode=add:color=white",
+					"blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98",
+				])}`,
+			);
 			outputs.push("[vcrop]");
 		}
 	}
@@ -173,15 +203,29 @@ export function buildFileQcFilterGraph(
 			throw new Error("File QC requires a channel count for analyzed audio");
 		}
 
+		const decoded = `[ain${ordinal}]`;
+		const eof = `[aeof${ordinal}]`;
+		const astats = `astats@${tag}=metadata=0:reset=0`;
+		// silencedetect cannot accept s64/s64p. Keep the native PCM samples
+		// on a separate stats tap before converting the silence/loudness branch.
+		const widePcm =
+			fullScan && /^pcm_s64(?:be|le)(?:_planar)?$/u.test(stream.codec ?? "");
+		const statsTap = widePcm ? `[astats_in${ordinal}]` : "";
+		branches.push(
+			`[0:${index}]asplit=${widePcm ? 3 : 2}${decoded}${eof}${statsTap}`,
+			`${eof}${endOfTrackTap(tag, ["apad=pad_len=1"])}`,
+		);
+		if (widePcm)
+			branches.push(`${statsTap}${astats},aresample=osf=dbl,anullsink`);
+
 		const filters: string[] = [];
 		if (fullScan) {
+			if (widePcm) filters.push("aresample=osf=dbl");
 			filters.push(
 				`silencedetect@${tag}=n=-50dB:d=${durationMs(rules.minimumSilenceMs, 2_000)}ms`,
-				`astats@${tag}=metadata=0:reset=0`,
-				// Isolate the source sample format upstream from downstream
-				// consumers, including ebur128 and the null muxer's PCM encoder.
-				"aresample=osf=dbl",
 			);
+			// Isolate native stats from ebur128 and the null muxer's PCM encoder.
+			if (!widePcm) filters.push(astats, "aresample=osf=dbl");
 		}
 		if (loudness) {
 			filters.push(
@@ -202,13 +246,13 @@ export function buildFileQcFilterGraph(
 			const phaseFilename = `phase-${tag}.txt`;
 			filters.push("asplit=2");
 			branches.push(
-				`[0:${index}]${filters.join(",")}${output}${tap}`,
+				`${decoded}${filters.join(",")}${output}${tap}`,
 				`${tap}asetnsamples=n=${sampleRate}:p=0,aphasemeter@${tag}=video=0:rate=1,ametadata=mode=print:key=lavfi.aphasemeter.phase:file=${phaseFilename}${phaseOutput}`,
 			);
 			outputs.push(phaseOutput);
 			phaseFiles.push({ index, tag, path: join(cwd, phaseFilename) });
 		} else {
-			branches.push(`[0:${index}]${filters.join(",")}${output}`);
+			branches.push(`${decoded}${filters.join(",")}${output}`);
 		}
 	}
 

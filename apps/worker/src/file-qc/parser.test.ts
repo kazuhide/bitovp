@@ -263,6 +263,99 @@ describe("streaming File QC observations", () => {
 		});
 	});
 
+	it("uses observed stream EOF and each stream's declared fallback", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			videoTrackEndsMs: { 0: 4500 },
+			audioTrackEndsMs: { 4: 3750 },
+		});
+		parser.writeStderr(
+			row("freezedetect@v0", "freeze_start: 2") +
+				row("silencedetect@a1", "silence_start: 3") +
+				row("silencedetect@a2", "silence_start: 4") +
+				row("metadata@v0", "frame:0 pts:5000 pts_time:5") +
+				row("metadata@v0", "bitovp.qc.eof=yes"),
+		);
+		const result = parser.finish();
+		expect(result.video[0]?.freeze).toEqual([{ startMs: 2000, endMs: 5000 }]);
+		expect(result.audio[2]?.silence).toEqual([{ startMs: 3000, endMs: 3750 }]);
+		expect(result.audio[0]).toMatchObject({
+			silence: [],
+			openSilenceAtMs: 4000,
+		});
+	});
+
+	it("applies the black threshold to observed duration before rounding endpoints", () => {
+		const parser = createFileQcParser({ ...tracks, durationMs: 120_002_000 });
+		parser.writeStderr(
+			row(
+				"blackdetect@v0",
+				"black_start:120000.0004 black_end:120000.4999 black_duration:0.4995",
+			) +
+				row(
+					"blackdetect@v0",
+					"black_start:120001.000 black_end:120001.500 black_duration:0.500",
+				),
+		);
+		expect(parser.finish().video[0]?.black).toEqual([
+			{ startMs: 120_001_000, endMs: 120_001_500 },
+		]);
+		const fractionalSecond = createFileQcParser({
+			...tracks,
+			minimumBlackMs: 1001,
+		});
+		fractionalSecond.writeStderr(
+			row(
+				"blackdetect@v0",
+				"black_start:2 black_end:3.001 black_duration:1.001",
+			),
+		);
+		expect(fractionalSecond.finish().video[0]?.black).toEqual([
+			{ startMs: 2000, endMs: 3001 },
+		]);
+	});
+
+	it("preserves an observed sample in the final bucket before a fallback EOF", () => {
+		const parser = createFileQcParser({ ...tracks, durationMs: null });
+		parser.writeStderr(
+			row("ebur128@a1", "t: 1.7 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.1 LUFS") +
+				row(
+					"ebur128@a1",
+					"t: 1.79999 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.2 LUFS",
+				) +
+				row(
+					"ebur128@a1",
+					"t: 1.9 TARGET:-23 LUFS M:-23.0 S:-26.0 I:-24.3 LUFS",
+				),
+		);
+		parser.writeProgress("out_time_us=1800000\nprogress=end\n");
+		expect(parser.finish().audio[2]?.loudnessSamples).toMatchObject([
+			{ atMs: 1700, integratedCentiLufs: -2410 },
+		]);
+	});
+
+	it("rejects whole-file completion after an FFmpeg graph reconfiguration", () => {
+		const parser = createFileQcParser(tracks);
+		parser.writeStderr(
+			row("freezedetect@v0", "freeze_start: 1") +
+				"[fc#0 @ 0xabc] [info] Reconfiguring filter graph because video parameters changed to yuv420p, 320x192\n" +
+				row("freezedetect@v0", "freeze_end: 2") +
+				row("blackdetect@v0", "black_start:4 black_end:6 black_duration:2"),
+		);
+		parser.writeProgress("out_time_us=6000000\nprogress=end\n");
+		const result = parser.finish({ completed: true });
+		expect(result.completed).toBe(false);
+		expect(result.processErrors).toMatchObject({
+			count: 1,
+			evidence: [{ message: "FFmpeg reconfigured the File QC filter graph" }],
+		});
+		expect(result.video[0]).toMatchObject({
+			openFreezeAtMs: 1000,
+			freeze: [],
+			black: [],
+		});
+	});
+
 	it("leaves unmatched endpoints open on missing terminal duration or interrupted processing", () => {
 		for (const completed of [false, true]) {
 			const parser = createFileQcParser({

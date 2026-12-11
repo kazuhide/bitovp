@@ -4960,6 +4960,25 @@ done
 ```
 
 
+### MediaInfo for File QC
+
+File QC probes the staged file with ffprobe before opening it in MediaInfo.
+The worker installs Debian MediaInfo 23.04 and uses a launcher with the pinned
+library. The launcher confines file reads to the staged input and denies
+network access. It requires Linux Landlock ABI 3 or later and reports a probe
+failure if confinement cannot be established.
+
+```dockerfile
+FROM ffmpeg-toolchain AS file-qc-mediainfo-build
+COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
+RUN --network=none cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie \
+  /tmp/file-qc-mediainfo.c -o /usr/local/bin/bitovp-file-qc-mediainfo -ldl
+```
+
+The required native test job builds the same launcher against Ubuntu's pinned
+MediaInfo 24.01 package. A deployment that sets `MEDIAINFO_PATH` must point it
+to the confined launcher.
+
 ## Isolated HDR QC runtime
 
 Added on 2026-11-16 for the measurement protocol in [HDR-QC.md](HDR-QC.md).

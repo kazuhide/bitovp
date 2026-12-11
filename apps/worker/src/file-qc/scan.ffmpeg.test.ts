@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,7 +9,8 @@ import { inspectFileQcStructure } from "./structure";
 
 const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH ?? "ffprobe";
-const mediaInfo = process.env.MEDIAINFO_PATH ?? "mediainfo";
+const mediaInfo =
+	process.env.MEDIAINFO_PATH ?? "/usr/local/bin/bitovp-file-qc-mediainfo";
 
 function present(binary: string, versionArg: string) {
 	try {
@@ -181,6 +182,141 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(strong?.loudness?.integratedCentiLufs).toBeGreaterThan(-1000);
 		expect(quiet?.loudnessSamples.length).toBeGreaterThan(0);
 		expect(quiet?.loudnessSamples.length).toBeLessThanOrEqual(5);
+	});
+
+	it("applies thresholds to the entire trailing black-frame duration", async () => {
+		for (const [milliseconds, minimumBlackMs, reported] of [
+			[480, 500, false],
+			[520, 500, true],
+			[1000, 1000, true],
+		] as const) {
+			const file = media("black-tail.mkv", [
+				...lavfi("testsrc2=s=160x96:r=25:d=1"),
+				...lavfi(`color=black:s=160x96:r=25:d=${milliseconds / 1000}`),
+				"-filter_complex",
+				"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+				"-map",
+				"[v]",
+				"-c:v",
+				"ffv1",
+			]);
+			const { analysis } = await inspect(file, { minimumBlackMs });
+			expect(analysis.video[0]?.black).toEqual(
+				reported ? [{ startMs: 1000, endMs: 1000 + milliseconds }] : [],
+			);
+			await rm(file);
+		}
+	});
+
+	it("bounds a delayed video freeze and a shorter audio track by their own EOF", async () => {
+		const file = media("different-ends.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=2"),
+			...lavfi("color=white:s=160x96:r=25:d=3"),
+			...lavfi("aevalsrc=if(lt(t\\,1)\\,0.3*sin(2*PI*440*t)\\,0):s=48000:d=7"),
+			...lavfi("sine=frequency=880:sample_rate=48000:duration=9"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0,setpts=PTS+1/TB[v]",
+			"-map",
+			"[v]",
+			"-map",
+			"2:a",
+			"-map",
+			"3:a",
+			"-fps_mode:v",
+			"passthrough",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-c:a",
+			"pcm_s16le",
+		]);
+		const { structure, analysis } = await inspect(file, {
+			minimumFreezeMs: 700,
+			minimumSilenceMs: 500,
+		});
+		expect(structure.video[0]).toMatchObject({
+			startMs: 1000,
+			durationMs: 5000,
+		});
+		expect(analysis.video[0]?.freeze.at(-1)).toEqual({
+			startMs: 3000,
+			endMs: 6000,
+		});
+		expect(analysis.audio[0]?.silence.at(-1)).toEqual({
+			startMs: 1000,
+			endMs: 7000,
+		});
+		expect(analysis.durationMs).toBe(9000);
+	});
+
+	it("retains the low bits of 64-bit integer PCM on the native astats tap", async () => {
+		const file = join(root, "wide-pcm.wav");
+		const sampleRate = 48000;
+		const samples = sampleRate / 4;
+		const bytes = Buffer.alloc(44 + samples * 8);
+		bytes.write("RIFF", 0);
+		bytes.writeUInt32LE(bytes.length - 8, 4);
+		bytes.write("WAVEfmt ", 8);
+		bytes.writeUInt32LE(16, 16);
+		bytes.writeUInt16LE(1, 20);
+		bytes.writeUInt16LE(1, 22);
+		bytes.writeUInt32LE(sampleRate, 24);
+		bytes.writeUInt32LE(sampleRate * 8, 28);
+		bytes.writeUInt16LE(8, 32);
+		bytes.writeUInt16LE(64, 34);
+		bytes.write("data", 36);
+		bytes.writeUInt32LE(samples * 8, 40);
+		for (let index = 0; index < samples; index++) {
+			const amplitude = (1n << 60n) - 1n - BigInt(index % 7);
+			bytes.writeBigInt64LE(
+				index % 2 === 0 ? amplitude : -amplitude,
+				44 + index * 8,
+			);
+		}
+		await writeFile(file, bytes);
+		const { structure, analysis } = await inspect(file, { loudness: false });
+		expect(structure.audio[0]).toMatchObject({
+			codec: "pcm_s64le",
+			bitDepth: 64,
+		});
+		expect(analysis.audio[0]?.overall?.bitDepth?.at(-1)).toBe(64);
+		expect(analysis.audio[0]?.overall?.sampleCount).toBe(samples);
+	});
+
+	it("marks a real midstream format change incomplete even if FFmpeg exits successfully", async () => {
+		const first = media("first.ts", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			"-c:v",
+			"libx264",
+			"-f",
+			"mpegts",
+		]);
+		const second = media("second.ts", [
+			...lavfi("testsrc2=s=320x192:r=25:d=1"),
+			"-c:v",
+			"libx264",
+			"-f",
+			"mpegts",
+		]);
+		const file = join(root, "format-change.ts");
+		await writeFile(
+			file,
+			Buffer.concat(await Promise.all([readFile(first), readFile(second)])),
+		);
+		const structure = await inspectFileQcStructure(file);
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: file,
+			scratchDir: root,
+			structure,
+		});
+		expect(exitCode).toBe(0);
+		expect(analysis.completed).toBe(false);
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "FFmpeg reconfigured the File QC filter graph",
+			}),
+		);
 	});
 
 	it("keeps opposite and duplicated stereo signals distinct at 44.1 kHz", async () => {

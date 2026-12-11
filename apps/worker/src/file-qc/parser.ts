@@ -1,4 +1,5 @@
 import { redactSecrets } from "@bitovp/core";
+import { DEFAULT_MINIMUM_BLACK_MS, FILE_QC_EOF_MARKER } from "./filter-graph";
 import { createLineReader } from "./parser-lines";
 
 const MAX_TRACKS = 128;
@@ -130,6 +131,10 @@ export type FileQcAnalysis = {
 
 export type FileQcParserOptions = {
 	durationMs: number | null;
+	minimumBlackMs?: number;
+	/** Declared stream ends relative to the input's presentation origin. */
+	audioTrackEndsMs?: Readonly<Record<number, number | null>>;
+	videoTrackEndsMs?: Readonly<Record<number, number | null>>;
 	audioTracks: readonly AudioTrack[];
 	videoTracks: readonly number[];
 	/** Local names supplied to FFmpeg. The parser never returns these in diagnostics. */
@@ -145,15 +150,23 @@ type IntervalState = {
 	pending: { starts: boolean; atMs: number }[];
 };
 type AstatsBlock = { channel: number | null; stats: AstatsDetails };
+type TrackTiming = {
+	declaredEndMs: number | null;
+	observedEndMs: number | null;
+	pendingEndMs: number | null;
+	fallbackToContainer: boolean;
+};
+type SampleBuckets<T> = Map<number, { first: T; latest: T }>;
 type AudioState = {
 	track: AudioTrack;
+	timing: TrackTiming;
 	silence: IntervalState;
 	channels: Map<number, AstatsDetails>;
 	overall: AstatsDetails | null;
 	astats: Map<string, AstatsBlock>;
 	loudness: LoudnessDetails | null;
-	loudnessSamples: Map<number, LoudnessSample>;
-	phaseSamples: Map<number, PhaseSample>;
+	loudnessSamples: SampleBuckets<LoudnessSample>;
+	phaseSamples: SampleBuckets<PhaseSample>;
 };
 type RepeatCounts = Pick<
 	FileQcIdetCounts,
@@ -161,11 +174,12 @@ type RepeatCounts = Pick<
 >;
 type VideoState = {
 	stream: number;
+	timing: TrackTiming;
 	repeated: Map<string, RepeatCounts>;
 	idet: Map<string, IdetSummary>;
 	black: FileQcInterval[];
 	freeze: IntervalState;
-	cropSamples: Map<number, CropSample>;
+	cropSamples: SampleBuckets<CropSample>;
 };
 type LoudnessBlock = {
 	audio: AudioState;
@@ -182,14 +196,15 @@ const CONTEXT_LOG = new RegExp(
 	"u",
 );
 const NAMED_FILTER =
-	/^(idet|blackdetect|freezedetect|cropdetect|silencedetect|astats|ebur128)@([av][0-9]+) @ (0x[0-9a-f]+)$/iu;
+	/^(idet|blackdetect|freezedetect|cropdetect|silencedetect|astats|ebur128|metadata|ametadata)@([av][0-9]+) @ (0x[0-9a-f]+)$/iu;
 const REPEATED_FIELDS =
 	/^Repeated Fields:\s+Neither:\s*(\d+)\s+Top:\s*(\d+)\s+Bottom:\s*(\d+)$/u;
 const MULTI_FRAME_FIELDS =
 	/^Multi frame detection:\s+TFF:\s*(\d+)\s+BFF:\s*(\d+)\s+Progressive:\s*(\d+)\s+Undetermined:\s*(\d+)$/u;
 const ASTATS_CHANNEL = /^Channel:\s*(\d+)$/u;
 const CROP_RECT = /(?:^|\s)crop=(\d+):(\d+):(\d+):(\d+)(?:\s|$)/u;
-const BLACK_RANGE = /^black_start:(\S+)\s+black_end:(\S+)/u;
+const BLACK_RANGE =
+	/^black_start:(\S+)\s+black_end:(\S+)(?:\s+black_duration:(\S+))?/u;
 const FREEZE_EDGE = /^(?:lavfi\.freezedetect\.)?freeze_(start|end):\s*(\S+)/u;
 const SILENCE_EDGE = /^silence_(start|end):\s*(\S+)/u;
 const TIME = /(?:^|\s)t:\s*(\S+)/u;
@@ -404,8 +419,44 @@ function readLoudnessField(block: LoudnessBlock, line: string): boolean {
 	return true;
 }
 
-function byTimestamp<T extends { atMs: number }>(values: Map<number, T>): T[] {
-	return [...values.values()].sort((a, b) => a.atMs - b.atMs);
+function byTimestamp<T extends { atMs: number }>(
+	values: SampleBuckets<T>,
+	endMs: number | null,
+): T[] {
+	return [...values.values()]
+		.flatMap(({ first, latest }) => {
+			if (endMs === null || latest.atMs < endMs) return [latest];
+			// When EOF supplies a shorter cutoff, keep an earlier real sample.
+			return first.atMs < endMs ? [first] : [];
+		})
+		.sort((a, b) => a.atMs - b.atMs);
+}
+
+function trackTiming(
+	stream: number,
+	declared: Readonly<Record<number, number | null>> | undefined,
+): TrackTiming {
+	const declaredEndMs = declared?.[stream] ?? null;
+	if (
+		declaredEndMs !== null &&
+		(!Number.isSafeInteger(declaredEndMs) || declaredEndMs < 0)
+	)
+		throw new RangeError("Invalid File QC stream end");
+	return {
+		declaredEndMs,
+		observedEndMs: null,
+		pendingEndMs: null,
+		fallbackToContainer: declared === undefined,
+	};
+}
+
+function observeTrackEnd(timing: TrackTiming, message: string): void {
+	const heading = PHASE_FRAME.exec(message);
+	if (heading) timing.pendingEndMs = timestamp(heading[1]);
+	if (message === `${FILE_QC_EOF_MARKER}=yes` && timing.pendingEndMs !== null) {
+		timing.observedEndMs = timing.pendingEndMs;
+		timing.pendingEndMs = null;
+	}
 }
 
 /** The projection uses the options and scalar fields recognized by the Lean oracle. */
@@ -446,6 +497,9 @@ type FinishOptions = {
 
 export function createFileQcParser(options: FileQcParserOptions) {
 	const { onEvent, privatePaths = [] } = options;
+	const minimumBlackMs = options.minimumBlackMs ?? DEFAULT_MINIMUM_BLACK_MS;
+	if (!Number.isSafeInteger(minimumBlackMs) || minimumBlackMs <= 0)
+		throw new RangeError("Invalid File QC black threshold");
 	let durationMs = options.durationMs;
 	if (
 		durationMs !== null &&
@@ -485,6 +539,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	};
 	const audio: AudioState[] = options.audioTracks.map((track) => ({
 		track: { ...track },
+		timing: trackTiming(track.stream, options.audioTrackEndsMs),
 		silence: { open: null, intervals: [], pending: [] },
 		channels: new Map(),
 		overall: null,
@@ -495,6 +550,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	}));
 	const video: VideoState[] = options.videoTracks.map((stream) => ({
 		stream,
+		timing: trackTiming(stream, options.videoTrackEndsMs),
 		repeated: new Map(),
 		idet: new Map(),
 		black: [],
@@ -529,6 +585,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	let retainedSamples = 0;
 	let progressBlockTimeUs: number | null = null;
 	let terminalTimeUs: number | null = null;
+	let graphReinitialized = false;
 
 	function emitAudio(track: AudioState, signal: AudioEvent): void {
 		onEvent?.({ audio: { stream: track.track.stream, signal } });
@@ -538,10 +595,28 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		onEvent?.({ video: { stream: track.stream, signal } });
 	}
 
-	function clipRange(start: number, end: number): FileQcInterval | null {
-		const startMs = durationMs === null ? start : Math.min(durationMs, start);
-		const endMs = durationMs === null ? end : Math.min(durationMs, end);
+	function clipRange(
+		start: number,
+		end: number,
+		bound = durationMs,
+	): FileQcInterval | null {
+		const startMs = bound === null ? start : Math.min(bound, start);
+		const endMs = bound === null ? end : Math.min(bound, end);
 		return startMs < endMs ? { startMs, endMs } : null;
+	}
+
+	function boundedTrackEnd(timing: TrackTiming): number | null {
+		const endMs = timing.observedEndMs ?? timing.declaredEndMs;
+		if (endMs === null) return timing.fallbackToContainer ? durationMs : null;
+		return durationMs === null ? endMs : Math.min(durationMs, endMs);
+	}
+
+	function finishRanges(ranges: FileQcInterval[], endMs: number | null) {
+		return ranges
+			.map(({ startMs, endMs: end }) =>
+				clipRange(startMs, end, endMs ?? durationMs),
+			)
+			.filter((interval) => interval !== null);
 	}
 
 	function appendRange(
@@ -592,30 +667,38 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		else truncated.intervalEdges++;
 	}
 
-	function finishInterval(state: IntervalState, completed: boolean): void {
+	function finishInterval(
+		state: IntervalState,
+		completed: boolean,
+		endMs: number | null,
+	): void {
 		for (const { starts, atMs } of state.pending)
 			applyIntervalEdge(state, starts, atMs);
 		state.pending.length = 0;
-		if (completed && durationMs !== null)
-			applyIntervalEdge(state, false, durationMs);
+		if (endMs !== null && state.open !== null && state.open >= endMs)
+			state.open = null;
+		if (completed && endMs !== null) applyIntervalEdge(state, false, endMs);
+		state.intervals = finishRanges(state.intervals, endMs);
 	}
 
 	function addSample<T extends { atMs: number }>(
-		series: Map<number, T>,
+		series: SampleBuckets<T>,
 		sample: T,
 	): void {
 		if (!withinDuration(sample.atMs)) return;
 		const bucket = Math.floor(sample.atMs / 1000);
-		const last = series.get(bucket);
-		if (
-			!last &&
-			(series.size >= maxSamples || retainedSamples >= MAX_RETAINED_SAMPLES)
-		) {
+		const retained = series.get(bucket);
+		if (retained) {
+			if (sample.atMs < retained.first.atMs) retained.first = sample;
+			if (sample.atMs >= retained.latest.atMs) retained.latest = sample;
+			return;
+		}
+		if (series.size >= maxSamples || retainedSamples >= MAX_RETAINED_SAMPLES) {
 			truncated.samples++;
 			return;
 		}
-		if (!last) retainedSamples++;
-		if (!last || sample.atMs >= last.atMs) series.set(bucket, sample);
+		retainedSamples++;
+		series.set(bucket, { first: sample, latest: sample });
 	}
 
 	function noteDiagnostic(
@@ -832,6 +915,12 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const startMs = timestamp(range?.[1]);
 				const endMs = timestamp(range?.[2]);
 				if (startMs === null || endMs === null) return;
+				const measuredSeconds = numberOf(range?.[3]);
+				const belowMinimum =
+					measuredSeconds === null
+						? endMs - startMs < minimumBlackMs
+						: measuredSeconds < minimumBlackMs / 1_000;
+				if (belowMinimum || endMs <= startMs) return;
 				appendRange(track.black, startMs, endMs);
 				emitVideo(track, { blackInterval: { interval: { startMs, endMs } } });
 				break;
@@ -892,6 +981,22 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 		flushLoudness();
 		if (
+			/^fc#\d+ @ 0x[0-9a-f]+$/iu.test(entry.context) &&
+			/^Reconfiguring filter graph because (?:audio|video) parameters changed\b/u.test(
+				entry.message,
+			)
+		) {
+			if (!graphReinitialized)
+				noteDiagnostic(
+					entry.context,
+					"error",
+					"FFmpeg reconfigured the File QC filter graph",
+					true,
+				);
+			graphReinitialized = true;
+			return;
+		}
+		if (
 			entry.level === "fatal" ||
 			entry.level === "error" ||
 			entry.level === "panic"
@@ -899,10 +1004,25 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			noteDiagnostic(entry.context, entry.level, entry.message, named !== null);
 			return;
 		}
-		if (entry.level !== "info" || !filter || !tag || !pointer) return;
-		if (audioTrack) parseAudio(audioTrack, filter, pointer, entry.message);
+		if (
+			graphReinitialized ||
+			entry.level !== "info" ||
+			!filter ||
+			!tag ||
+			!pointer
+		)
+			return;
 		const videoTrack = videoByTag.get(tag);
-		if (videoTrack) parseVideo(videoTrack, filter, pointer, entry.message);
+		if (audioTrack) {
+			if (filter === "ametadata")
+				observeTrackEnd(audioTrack.timing, entry.message);
+			else parseAudio(audioTrack, filter, pointer, entry.message);
+		}
+		if (videoTrack) {
+			if (filter === "metadata")
+				observeTrackEnd(videoTrack.timing, entry.message);
+			else parseVideo(videoTrack, filter, pointer, entry.message);
+		}
 	}
 
 	function progressLine(line: string): void {
@@ -996,21 +1116,27 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			stderr.finish();
 			flushLoudness();
 			for (const reader of phaseReaders.values()) reader.finish();
+			completed &&= !graphReinitialized;
 			if (durationMs === null && completed && terminalTimeUs !== null) {
-				durationMs = Math.round(terminalTimeUs / 1000);
+				durationMs = Math.max(
+					Math.round(terminalTimeUs / 1000),
+					...[...audio, ...video].map(
+						({ timing }) => timing.observedEndMs ?? 0,
+					),
+				);
 			}
 			for (const track of audio) {
 				for (const block of track.astats.values()) finishAstats(track, block);
 				track.astats.clear();
-				finishInterval(track.silence, completed);
+				finishInterval(track.silence, completed, boundedTrackEnd(track.timing));
 			}
-			for (const track of video) finishInterval(track.freeze, completed);
+			for (const track of video)
+				finishInterval(track.freeze, completed, boundedTrackEnd(track.timing));
 			analysis = {
 				durationMs,
 				audio: audio.map((track) => {
-					const phaseSamples = byTimestamp(track.phaseSamples).filter(
-						({ atMs }) => withinDuration(atMs),
-					);
+					const endMs = boundedTrackEnd(track.timing) ?? durationMs;
+					const phaseSamples = byTimestamp(track.phaseSamples, endMs);
 					for (const sample of phaseSamples)
 						emitAudio(track, { phaseSample: { sample } });
 					return {
@@ -1023,22 +1149,19 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						})),
 						overall: track.overall,
 						loudness: track.loudness,
-						loudnessSamples: byTimestamp(track.loudnessSamples).filter(
-							({ atMs }) => withinDuration(atMs),
-						),
+						loudnessSamples: byTimestamp(track.loudnessSamples, endMs),
 						phaseSamples,
 					};
 				}),
 				video: video.map((track) => ({
 					stream: track.stream,
 					idet: [...track.idet.values()],
-					black: track.black
-						.map(({ startMs, endMs }) => clipRange(startMs, endMs))
-						.filter((interval) => interval !== null),
+					black: finishRanges(track.black, boundedTrackEnd(track.timing)),
 					freeze: track.freeze.intervals,
 					openFreezeAtMs: track.freeze.open,
-					cropSamples: byTimestamp(track.cropSamples).filter(({ atMs }) =>
-						withinDuration(atMs),
+					cropSamples: byTimestamp(
+						track.cropSamples,
+						boundedTrackEnd(track.timing) ?? durationMs,
 					),
 				})),
 				decodeErrors,

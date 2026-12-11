@@ -1,5 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { inspectFileQcStructure, normalizeFileQcStructure } from "./structure";
+
+const execute = vi.hoisted(() => vi.fn());
+
+vi.mock("node:child_process", async () => {
+	const { promisify } = await import("node:util");
+	return { execFile: Object.assign(vi.fn(), { [promisify.custom]: execute }) };
+});
+
+afterEach(() => {
+	execute.mockReset();
+	vi.unstubAllEnvs();
+});
 
 const video = {
 	index: 5,
@@ -181,6 +193,149 @@ describe("File QC structural evidence", () => {
 		]);
 	});
 
+	it("maps MXF descriptor and original essence order and withholds ambiguous lone metadata", () => {
+		const source = {
+			...ffprobe,
+			format: { format_name: "mxf" },
+			streams: [video],
+		};
+		function assess(original: string | undefined) {
+			return normalizeFileQcStructure(source, {
+				media: {
+					track: [
+						{ "@type": "General", Format: "MXF" },
+						{
+							"@type": "Video",
+							ID: "1",
+							ScanOrder: "TFF",
+							ScanOrder_Original: original,
+						},
+					],
+				},
+			}).video[0];
+		}
+		expect(assess("BFF")).toMatchObject({
+			containerScanOrder: "TFF",
+			bitstreamScanOrder: "BFF",
+			scanOrderMatchesContainer: false,
+		});
+		expect(assess(undefined)).toMatchObject({
+			containerScanOrder: null,
+			bitstreamScanOrder: null,
+			scanOrderMatchesContainer: null,
+		});
+	});
+
+	it.each([
+		"pcm_s24le",
+		"s302m",
+	])("withholds %s on blank or contradictory payload evidence", (codec) => {
+		const probe = {
+			...ffprobe,
+			streams: [
+				{ index: 7, id: "0x4", codec_type: "audio", codec_name: codec },
+			],
+		};
+		function assess(format?: string, orphan = false) {
+			return normalizeFileQcStructure(probe, {
+				media: {
+					track: [
+						{ "@type": "Audio", ID: "4", Format: format },
+						...(orphan
+							? [{ "@type": "Audio", ID: "99", Format: "Dolby E / PCM" }]
+							: []),
+					],
+				},
+			});
+		}
+		for (const ambiguous of [undefined, "unknown", "AAC", "SMPTE ST 302"]) {
+			expect(assess(ambiguous).audio[0]).toMatchObject({
+				isDolbyE: null,
+				skipAudioAnalysis: true,
+			});
+		}
+		expect(assess("PCM").audio[0]).toMatchObject({
+			isDolbyE: false,
+			skipAudioAnalysis: false,
+		});
+		const contradictory = assess("PCM", true);
+		expect(contradictory.unresolvedDolbyE).toBe(true);
+		expect(contradictory.audio[0]).toMatchObject({
+			isDolbyE: null,
+			skipAudioAnalysis: true,
+		});
+	});
+
+	it("treats Dolby E on a known compressed track as contradictory evidence", () => {
+		const result = normalizeFileQcStructure(ffprobe, {
+			media: {
+				track: [
+					{ "@type": "Audio", ID: "3", Format: "Dolby E" },
+					{ "@type": "Audio", ID: "4", Format: "PCM" },
+				],
+			},
+		});
+		expect(result.unresolvedDolbyE).toBe(true);
+		expect(result.audio).toMatchObject([
+			{ index: 6, isDolbyE: true, skipAudioAnalysis: true },
+			{ index: 7, isDolbyE: null, skipAudioAnalysis: true },
+		]);
+	});
+
+	it("coalesces unknown bit depth and keeps an HDR minimum luminance of zero", () => {
+		const source = {
+			...ffprobe,
+			streams: [
+				{
+					index: 7,
+					id: "0x4",
+					codec_type: "audio",
+					codec_name: "aac",
+					bits_per_sample: 0,
+				},
+				{
+					index: 8,
+					id: "0x5",
+					codec_type: "audio",
+					codec_name: "pcm_s24le",
+					bits_per_raw_sample: "0",
+					bits_per_sample: 24,
+				},
+				{
+					index: 9,
+					id: "0x6",
+					codec_type: "audio",
+					codec_name: "aac",
+					bits_per_sample: 0,
+				},
+				{
+					...video,
+					side_data_list: [
+						{
+							side_data_type: "Mastering display metadata",
+							min_luminance: "0/10000",
+							max_luminance: "1000/1",
+						},
+					],
+				},
+			],
+		};
+		const report = normalizeFileQcStructure(source, {
+			media: {
+				track: [
+					{ "@type": "Audio", ID: "4", Format: "AAC", BitDepth: "16" },
+					{ "@type": "Audio", ID: "5", Format: "PCM", BitDepth: "16" },
+					{ "@type": "Audio", ID: "6", Format: "AAC", BitDepth: "0" },
+				],
+			},
+		});
+		expect(report.audio.map((track) => track.bitDepth)).toEqual([16, 24, null]);
+		expect(report.video[0]?.hdr.masteringDisplay).toMatchObject({
+			minLuminance: { num: 0, den: 1 },
+			maxLuminance: { num: 1000, den: 1 },
+		});
+	});
+
 	it("rejects duplicate stream identities and nonlocal process inputs", async () => {
 		expect(() =>
 			normalizeFileQcStructure(
@@ -194,5 +349,81 @@ describe("File QC structural evidence", () => {
 		await expect(
 			inspectFileQcStructure("https://media.invalid/input"),
 		).rejects.toThrow("File QC requires an absolute local path");
+	});
+});
+
+describe("File QC structural subprocess boundary", () => {
+	const localPath = "/private/staging/input.mov";
+	const ffprobePath = "/fixture/ffprobe";
+	const probeJson = { stdout: JSON.stringify(ffprobe) };
+
+	it("waits for a supported ffprobe result before invoking the confined MediaInfo executable", async () => {
+		vi.stubEnv("MEDIAINFO_PATH", undefined);
+		let finish!: (value: typeof probeJson) => void;
+		const probe = new Promise<typeof probeJson>((resolve) => {
+			finish = resolve;
+		});
+		execute
+			.mockReturnValueOnce(probe)
+			.mockResolvedValueOnce({ stdout: JSON.stringify(mediaInfo) });
+		const pending = inspectFileQcStructure("/private/staging/./input.mov", {
+			ffprobePath,
+		});
+		expect(execute).toHaveBeenCalledTimes(1);
+		expect(execute).toHaveBeenNthCalledWith(
+			1,
+			ffprobePath,
+			expect.arrayContaining([
+				"-format_whitelist",
+				"-protocol_whitelist",
+				"file",
+				localPath,
+			]),
+			expect.anything(),
+		);
+		finish(probeJson);
+		await expect(pending).resolves.toMatchObject({
+			tools: { mediaInfoAvailable: true },
+		});
+		expect(execute).toHaveBeenNthCalledWith(
+			2,
+			"/usr/local/bin/bitovp-file-qc-mediainfo",
+			["--Output=JSON", "--Full", localPath],
+			expect.objectContaining({ env: {} }),
+		);
+	});
+
+	it("does not invoke MediaInfo for unsupported or failed ffprobe evidence", async () => {
+		execute.mockResolvedValueOnce({
+			stdout: JSON.stringify({ streams: [], format: { format_name: "hls" } }),
+		});
+		await expect(
+			inspectFileQcStructure(localPath, { ffprobePath }),
+		).rejects.toThrow("supported single-file container");
+		expect(execute).toHaveBeenCalledTimes(1);
+		execute.mockRejectedValueOnce(new Error("private process diagnostic"));
+		await expect(
+			inspectFileQcStructure(localPath, { ffprobePath }),
+		).rejects.toThrow("ffprobe did not produce usable structural evidence");
+		expect(execute).toHaveBeenCalledTimes(2);
+	});
+
+	it("withholds missing launcher evidence and fails closed when confinement fails", async () => {
+		const mediaInfoPath = "/fixture/trusted-media-wrapper";
+		execute
+			.mockResolvedValueOnce(probeJson)
+			.mockRejectedValueOnce(
+				Object.assign(new Error("fixture missed"), { code: "ENOENT" }),
+			);
+		await expect(
+			inspectFileQcStructure(localPath, { ffprobePath, mediaInfoPath }),
+		).resolves.toMatchObject({ tools: { mediaInfoAvailable: false } });
+		execute
+			.mockResolvedValueOnce(probeJson)
+			.mockRejectedValueOnce(new Error("private confinement diagnostic"));
+		await expect(
+			inspectFileQcStructure(localPath, { ffprobePath, mediaInfoPath }),
+		).rejects.toThrow("MediaInfo did not produce usable structural evidence");
+		expect(execute).toHaveBeenCalledTimes(4);
 	});
 });

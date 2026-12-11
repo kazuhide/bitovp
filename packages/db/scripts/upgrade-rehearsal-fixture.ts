@@ -34,6 +34,7 @@ type OldClient = Pick<
 	| "appSetting"
 	| "preset"
 	| "watchRule"
+	| "watchedObject"
 	| "encodingJob"
 	| "librarySource"
 	| "content"
@@ -249,6 +250,7 @@ async function main() {
 		});
 		stage = "seeding legacy presets and watch rules";
 		const presetIds = [];
+		const watchRuleIds = [];
 		for (const spec of oldSpecs.DELIVERY_SPECS) {
 			const plan = {
 				...spec.plan,
@@ -258,7 +260,7 @@ async function main() {
 				data: { organizationId, kind: "FULL_PLAN", name: spec.id, body: plan },
 			});
 			presetIds.push(preset.id);
-			await old.watchRule.create({
+			const watchRule = await old.watchRule.create({
 				data: {
 					organizationId,
 					name: spec.id,
@@ -268,6 +270,7 @@ async function main() {
 					outputPrefixTemplate: "{uuid}",
 				},
 			});
+			watchRuleIds.push(watchRule.id);
 		}
 		const plan = oldSpecs.DELIVERY_SPECS[0]?.plan;
 		assert(plan);
@@ -282,6 +285,22 @@ async function main() {
 				bitmovinAccountId: accountId,
 				bitmovinEncodingId: `synthetic-${id}`,
 				finishedAt: new Date(),
+			},
+		});
+		stage = "seeding legacy watch-folder history";
+		const watchRuleId = watchRuleIds[0];
+		assert(watchRuleId);
+		const watchedObject = await old.watchedObject.create({
+			data: {
+				organizationId,
+				watchRuleId,
+				objectKey: "incoming/fixture.mov",
+				contentId: "1024:1720000000000",
+				state: "SUBMITTED",
+				size: 1024n,
+				mtimeMs: 1_720_000_000_000,
+				stableCount: 2,
+				encodingJobId: jobId,
 			},
 		});
 		stage = "seeding the legacy library source";
@@ -494,9 +513,8 @@ async function main() {
 		]);
 		await prepareRuntimeRole(current, fixtureRuntime.username);
 		const upgraded = await snapshotModule.snapshotDatabase(compose, database);
-		// These migrations add defaulted fields and a resource-removal lock row.
-		// Compare every original column and row,
-		// then independently verify the new values assigned to historical rows.
+		// Compare every original column and row. Check added columns and the
+		// resource-removal lock row independently against their expected values.
 		const legacyHashes = await current.$queryRaw<
 			{ name: string; rows: number; sha256: string }[]
 		>`
@@ -504,10 +522,12 @@ async function main() {
 				SELECT 'BitmovinAccount', to_jsonb(a) - 'resourceScopeVersion' - 'resourceScopeSince' - 'resetPriorTenantScopes' FROM "BitmovinAccount" a
 				UNION ALL SELECT 'StorageInspection', to_jsonb(i) - 'verifyAudioCopy' - 'sourceIdentity' FROM "StorageInspection" i
 				UNION ALL SELECT 'PlatformSetting', to_jsonb(p) FROM "PlatformSetting" p WHERE p.key <> 'internal.encoding_resource_removal_epoch'
+				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' FROM "WatchRule" r
+				UNION ALL SELECT 'WatchedObject', to_jsonb(o) - 's3Event' FROM "WatchedObject" o
 			)
 			SELECT t.name, count(l.content)::int AS rows,
 				encode(sha256(convert_to(coalesce(jsonb_agg(l.content ORDER BY l.content::text) FILTER (WHERE l.content IS NOT NULL),'[]'::jsonb)::text,'UTF8')),'hex') AS sha256
-			FROM (VALUES ('BitmovinAccount'),('StorageInspection'),('PlatformSetting')) AS t(name)
+			FROM (VALUES ('BitmovinAccount'),('StorageInspection'),('PlatformSetting'),('WatchRule'),('WatchedObject')) AS t(name)
 			LEFT JOIN legacy l ON l.name=t.name GROUP BY t.name`;
 		const malformedDefaults = await current.$queryRaw<{ bad: boolean }[]>`
 			SELECT EXISTS(SELECT 1 FROM "BitmovinAccount"
@@ -517,6 +537,35 @@ async function main() {
 				OR NOT EXISTS(SELECT 1 FROM "PlatformSetting" WHERE key='internal.encoding_resource_removal_epoch' AND value='null'::jsonb) AS bad`;
 		stage = "checking historical account and storage defaults";
 		assert.equal(malformedDefaults[0]?.bad, false);
+		stage = "checking historical watch-folder defaults";
+		const migratedRules = await current.watchRule.findMany({
+			where: { id: { in: watchRuleIds } },
+			orderBy: { id: "asc" },
+			select: {
+				id: true,
+				enabled: true,
+				triggerMode: true,
+				eventEnabled: true,
+				s3EventTokenHash: true,
+			},
+		});
+		assert.deepEqual(
+			migratedRules,
+			[...watchRuleIds].sort().map((id) => ({
+				id,
+				enabled: true,
+				triggerMode: "POLL",
+				eventEnabled: false,
+				s3EventTokenHash: null,
+			})),
+		);
+		assert.deepEqual(
+			await current.watchedObject.findUniqueOrThrow({
+				where: { id: watchedObject.id },
+				select: { s3Event: true },
+			}),
+			{ s3Event: null },
+		);
 		for (const table of before.tables)
 			if (table.name !== "_prisma_migrations") {
 				stage = `checking preserved columns of ${table.name}`;
@@ -737,6 +786,7 @@ async function main() {
 			checks: [
 				"legacy-password-and-membership",
 				"legacy-data-preserved",
+				"legacy-watch-folders-remain-polling",
 				"same-key-decryption",
 				"editing-history-preserved",
 				"upgraded-export-provenance-and-rls",

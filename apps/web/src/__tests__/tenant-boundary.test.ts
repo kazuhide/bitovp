@@ -58,5 +58,8 @@ describe("production tenant capability boundaries", () => {
 			"lib/server/input-capture-gateway.ts",
 			"lib/server/webhook-receiver.ts",
 		]);
+		expect(importers("getS3WatchDeliveryContext")).toEqual([
+			"app/api/webhooks/watch-folders/[organizationId]/[id]/route.ts",
+		]);
 	});
 });

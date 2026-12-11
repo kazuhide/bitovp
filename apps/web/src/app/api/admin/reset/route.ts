@@ -45,6 +45,7 @@ import {
 import { releaseTemporaryStreamKeys } from "@/lib/server/release-stream-keys";
 import {
 	deleteOperationalData,
+	enabledWatchFolderRules,
 	findActiveWork,
 	isIdle,
 	RESET_DELETES,
@@ -273,7 +274,9 @@ export async function GET(req: Request) {
 						: 0,
 					watchFoldersToDisable:
 						selected.has("watchFolderHistory") && !selected.has("watchFolders")
-							? await ctx.prisma.watchRule.count({ where: { enabled: true } })
+							? await ctx.prisma.watchRule.count({
+									where: enabledWatchFolderRules,
+								})
 							: 0,
 					confirmation: CONFIRMATION,
 				}),
@@ -310,7 +313,7 @@ export async function GET(req: Request) {
 		// told, and one who is NOT told would instead discover the alternative:
 		// every archived object re-encoded and re-billed.
 		const watchFoldersToDisable = await ctx.prisma.watchRule.count({
-			where: { enabled: true },
+			where: enabledWatchFolderRules,
 		});
 		const deleteCounts = RESET_DELETE_CATEGORIES.map((category) => ({
 			category,

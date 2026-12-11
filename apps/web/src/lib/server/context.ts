@@ -3,6 +3,7 @@ import { cipherFromEnv, type SecretCipher } from "@bitovp/core";
 import {
 	createBitmovinAccountStore,
 	createCredentialStore,
+	getIdentityPrisma,
 	getTenantPrisma,
 } from "@bitovp/db";
 import { headers } from "next/headers";
@@ -74,6 +75,33 @@ export function contextForOrganization(
 		credentials: createCredentialStore(prisma, cipher),
 		bitmovinAccounts: createBitmovinAccountStore(prisma, cipher),
 	};
+}
+
+/** Authenticate a rule-specific machine token before returning its tenant client. */
+export async function getS3WatchDeliveryContext(
+	organizationId: string,
+	ruleId: string,
+	tokenHash: string,
+) {
+	// Only known installations get a cached tenant client. The request's
+	// organization and rule IDs select the row; only its token grants access.
+	const organization = await getIdentityPrisma().organization.findFirst({
+		where: { id: organizationId, active: true },
+		select: { id: true },
+	});
+	if (!organization) return null;
+	const prisma = getTenantPrisma(organization.id);
+	const rule = await prisma.watchRule.findFirst({
+		where: {
+			id: ruleId,
+			triggerMode: "AWS_S3_EVENT",
+			s3EventTokenHash: tokenHash,
+		},
+		select: { eventEnabled: true },
+	});
+	return rule
+		? { prisma, organizationId: organization.id, enabled: rule.eventEnabled }
+		: null;
 }
 
 export type ServerContext = Awaited<ReturnType<typeof getServerContext>>;

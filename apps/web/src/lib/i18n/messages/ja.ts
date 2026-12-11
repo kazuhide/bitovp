@@ -2171,6 +2171,8 @@ export const ja = {
 			"クラウドのエンコーディングリソースが動作中の可能性があります。表示されたエンコーディング ID を Bitmovin で確認し、動作中のリソースを停止してからデータのリセットを再実行してください。",
 		resetLocalWorkActive:
 			"VMAF 測定または疑似ライブ配信が実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+		watchS3HandoffPending:
+			"S3 ウォッチフォルダーから登録されたジョブが開始してから、ルールや履歴の削除を再実行してください。",
 		resetActiveWork:
 			"エンコーディングまたはライブ処理が実行中です。実行中の処理を停止し、停止完了を待ってからデータのリセットを再実行してください。",
 		resetVodClippingRetained:
@@ -8412,9 +8414,9 @@ export const ja = {
 
 		title: "監視フォルダ",
 		explainer:
-			"指定したバケットとプレフィックスのファイル一覧を定期的に取得します。新しいオブジェクトのサイズなどが一定であることを確認し、FULL_PLAN プリセットを使ってエンコードジョブを自動で登録します。",
+			"指定したバケットとプレフィックスを監視し、FULL_PLAN プリセットからエンコードジョブを自動で登録します。定期確認または AWS S3 のアップロード完了通知を起点にできます。",
 		noWritesPromise:
-			"監視処理では、対象バケットの一覧取得だけを行います。入力オブジェクトの書き込み・移動や、処理済みマーカーの追加は行いません。処理済みかどうかはアプリ側で管理します。",
+			"入力ファイルは読み取り専用で監視し、処理履歴はアプリのデータベースに保存します。",
 		name: "ルール名",
 		location: "監視場所",
 		pickLocation: "バケット / プレフィックスを選択…",
@@ -8428,6 +8430,31 @@ export const ja = {
 		outputTemplate: "出力プレフィックステンプレート",
 		outputTemplateHint:
 			"トークン(波かっこで記述): basename, ext, date, uuid, rule — 出力はオブジェクトごとのプレフィックス配下に書かれます。",
+		trigger: "開始条件",
+		triggerHelp:
+			"S3 イベントを選ぶとアップロードの完了が起点になります。ルール作成後に Lambda を設定してください。",
+		triggerPoll: "定期確認",
+		triggerS3: "S3 イベント（Lambda）",
+		eventDetails: "Lambda 設定・オブジェクト",
+		eventError: "処理エラー",
+		eventSetup: "Lambda 設定",
+		eventSetupGuide: "設定ガイド",
+		eventWebhookPath: "Webhook パス",
+		eventWebhookPathHelp:
+			"コンソールの公開 URL にこのパスを付け、Lambda に設定してください。",
+		copyEventWebhookPath: "Webhook パスをコピー",
+		generateEventToken: "トークンを発行",
+		rotateEventToken: "トークンを再発行",
+		rotateEventTokenConfirm:
+			"再発行すると現在のトークンは無効になります。Lambda の設定を新しいトークンに更新してください。",
+		eventToken: "Lambda トークン",
+		eventTokenOnce: "閉じる前にトークンをコピーし、Lambda に設定してください。",
+		copyEventToken: "Lambda トークンをコピー",
+		eventTokenFailed:
+			"トークンを発行できませんでした。もう一度お試しください。",
+		eventResetTitle: "S3 イベントの受信を再開しますか？",
+		eventResetBody:
+			"データリセットで「{name}」の処理履歴とトークンが削除されました。ルールを有効にし、Lambda トークンを再発行してください。過去の通知を再送すると再エンコードされ、課金が発生する場合があります。",
 		createButton: "ルールを作成",
 		createFailed: "ルールの作成に失敗しました",
 		noRules:

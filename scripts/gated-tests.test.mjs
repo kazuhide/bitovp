@@ -56,7 +56,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 321;
+const EXPECTED_PLAIN_WORKER_SKIPS = 325;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -222,8 +222,9 @@ test("a plain run may skip the tests that another job runs", () => {
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
-		// two VOD start and two clip export recovery cases.
-		["@bitovp/web", 423],
+		// two VOD start and two clip export recovery cases. S3 watch-folder
+		// events add four PostgreSQL cases.
+		["@bitovp/web", 427],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],

@@ -43,6 +43,8 @@ tests):
 - **Bitmovin's inbound path is not yours.** `/api/webhooks/bitmovin/<scope>/<token>`
   verifies HMAC over the raw body; unknown token404, bad signature401, no persistence.
   Bearer auth cannot replace this. The old scope-less receiver is gone.
+- **AWS S3 watch folder deliveries** use the separate rule-scoped token issued in
+  Settings → Watch folders. See the [Lambda example and receiver contract](./user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda).
   Registration is automatic per encoding. `GET /api/webhook-registrations` is VIEWER;
   OPERATOR `POST /api/webhook-registrations/reconcile` retries waiting registrations.
   `/api/webhook-registration` lists/deletes account-level hooks, not manual creation.
@@ -281,7 +283,8 @@ account with an existing native CMAF protection association.
 
 `POST /api/auth/login` accepts up to **4 KiB**, `POST /api/auth/setup` up to
 **8 KiB**, and `POST /api/webhooks/bitmovin/<scope>/<token>` up to
-**1,000,000 bytes**. These are received UTF-8 byte limits, including streamed
+**1,000,000 bytes**. The S3 watch folder receiver accepts up to **256 KiB**.
+These are received UTF-8 byte limits, including streamed
 bodies; non-ASCII characters can occupy several bytes. An oversized request
 returns **413**. Reduce the payload before retrying. Webhook signatures cover
 the exact received bytes, including whitespace and newlines: do not reformat

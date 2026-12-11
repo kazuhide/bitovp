@@ -29,6 +29,7 @@ import {
 	type QueueKey,
 	REGISTRATION_RECONCILE_INTERVAL_MS,
 	redactSecrets,
+	SecretDecryptError,
 	SLATE_NORMALIZE_PROMOTE_JOB,
 	submitEncodingJob,
 	verifiedWebhookJobSchema,
@@ -243,7 +244,8 @@ import { createVmafWorkerServices } from "./vmaf/worker-services";
 import { createVodInputPreviewSweep } from "./vod-input-preview/cleanup";
 import { createVodInputPreviewProcessor } from "./vod-input-preview/processor";
 import { createVodInputPreviewReservation } from "./vod-input-preview/resources";
-import { createWatchSweep } from "./watch/sweep";
+import { WatchStorageConfigurationError } from "./watch/s3-event";
+import { createWatchEncodingJob, createWatchSweep } from "./watch/sweep";
 import { createRegistrarProvider } from "./webhooks/provider";
 import { createWebhookRegistrar } from "./webhooks/registrar";
 
@@ -456,11 +458,8 @@ const inboundWake = createInboundWakePump({
 			"[dispatch] verified webhook handoff failed; pending receipts retained",
 		),
 });
-// Watch-folder sweep : lists customer buckets (never
-// writes), auto-submits stable new objects through CORE's submitEncodingJob
-// — the same pipeline the API route runs, with worker-process deps. 30s
-// tick; per-rule pollIntervalSec/backoff gate the actual work. Shares the
-// orchestrator producer queue declared above (the #86 continuation's).
+// Polling rules list objects; S3 event rules verify the reported key with HEAD.
+// Both submit through the existing encoding pipeline and use its queue.
 /** Validation context for watch-folder submissions, including DRM and secret egress. */
 const workerValidationOptions = async () => ({
 	secretEgressAllowedHosts: parseSecretEgressAllowlist(
@@ -480,35 +479,63 @@ const workerValidationOptions = async () => ({
 	// diverged once on a gate: this one was declared and never passed.
 	credentialHasPublishingAuth: await credentials.publishingAuthCredentialIds(),
 });
+async function watchBrowser(credentialId: string, s3Event = false) {
+	const credential = await credentials.get(credentialId);
+	if (!credential || (s3Event && credential.provider !== "AWS_S3")) {
+		throw new WatchStorageConfigurationError(
+			"Watch rule storage credential is unavailable",
+		);
+	}
+	let secret: Record<string, string>;
+	try {
+		secret = JSON.parse(await credentials.revealSecret(credentialId)) as Record<
+			string,
+			string
+		>;
+	} catch (error) {
+		if (
+			s3Event &&
+			(error instanceof SyntaxError || error instanceof SecretDecryptError)
+		)
+			throw new WatchStorageConfigurationError(
+				"Watch storage secret could not be read",
+			);
+		throw error;
+	}
+	if (s3Event && (!secret?.accessKeyId || !secret?.secretAccessKey)) {
+		throw new WatchStorageConfigurationError("S3 access keys are missing");
+	}
+	return createBrowserForCredential(
+		{
+			provider: credential.provider as BrowserCredential["provider"],
+			config: (credential.config ?? {}) as Record<string, unknown>,
+			secret,
+		},
+		{
+			endpointAllowlist:
+				process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
+					? undefined
+					: parseStorageEndpointAllowlist(
+							process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
+						),
+			onWarning: (message) => console.warn(`[watch] ${message}`),
+			...(s3Event ? { readTimeoutMs: 5_000 } : {}),
+		},
+	);
+}
+async function enqueueWatchEncoding(jobId: string) {
+	await orchestratorProducerQueue.add(
+		"orchestrate",
+		{ encodingJobId: jobId },
+		{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
+	);
+}
+
 const watchSweep = tenantService(() =>
 	createWatchSweep({
 		prisma,
 		listPage: async (rule, cursor) => {
-			const credential = await credentials.get(rule.credentialId);
-			if (!credential) {
-				throw new Error("Watch rule credential no longer exists");
-			}
-			const secret = JSON.parse(
-				await credentials.revealSecret(rule.credentialId),
-			) as Record<string, string>;
-			const browser = createBrowserForCredential(
-				{
-					provider: credential.provider as BrowserCredential["provider"],
-					config: (credential.config ?? {}) as Record<string, unknown>,
-					secret,
-				},
-				{
-					// : the STORAGE_ENDPOINT_ALLOWED_HOSTS rail for the
-					// sweep's GENERIC_S3 listing — same trust decision as C22.
-					endpointAllowlist:
-						process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
-							? undefined
-							: parseStorageEndpointAllowlist(
-									process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
-								),
-					onWarning: (message) => console.warn(`[watch] ${message}`),
-				},
-			);
+			const browser = await watchBrowser(rule.credentialId);
 			try {
 				const page = await browser.listObjects({
 					bucket: rule.bucket,
@@ -521,7 +548,18 @@ const watchSweep = tenantService(() =>
 				browser.dispose?.();
 			}
 		},
-		submitPlan: async (plan, provenance) =>
+		headObject: async ({ credentialId, bucket, key }) => {
+			const browser = await watchBrowser(credentialId, true);
+			try {
+				if (!browser.headObject)
+					throw new WatchStorageConfigurationError("S3 HEAD unavailable");
+				return await browser.headObject({ bucket, key });
+			} finally {
+				browser.dispose?.();
+			}
+		},
+		enqueueEventJob: enqueueWatchEncoding,
+		submitPlan: async (plan, provenance, eventObjectId) =>
 			submitEncodingJob(plan, {
 				internalHevcV2AccountId: env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
 				//  (review-265 131-A2): the watch sweep is UNATTENDED —
@@ -549,8 +587,9 @@ const watchSweep = tenantService(() =>
 					}),
 				loadAccountDefaults: (accountId) => bitmovinAccounts.get(accountId),
 				createJob: async (data) =>
-					prisma.encodingJob.create({
-						data: {
+					createWatchEncodingJob(
+						prisma,
+						{
 							...data,
 							// #32 §5: the unattended sweep is the creator, matching
 							// its own egress-audit actor above.
@@ -558,14 +597,12 @@ const watchSweep = tenantService(() =>
 							plan: data.plan as unknown as Prisma.InputJsonValue,
 							stepLog: data.stepLog as unknown as Prisma.InputJsonValue,
 						},
-						select: { id: true },
-					}),
+						eventObjectId,
+					),
 				enqueue: async (jobId) => {
-					await orchestratorProducerQueue.add(
-						"orchestrate",
-						{ encodingJobId: jobId },
-						{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
-					);
+					// Event jobs use the same notification and queue handoff in
+					// the initial path and recovery, after the database commit.
+					if (!eventObjectId) await enqueueWatchEncoding(jobId);
 				},
 				markEnqueueFailed: async (jobId) => {
 					await prisma.encodingJob.update({
@@ -579,6 +616,23 @@ const watchSweep = tenantService(() =>
 		uuid: () => randomUUID(),
 	}),
 );
+const watchWake = createInboundWakePump({
+	dispatch: ({ organizationId, eventId }) =>
+		runInOrganization(organizationId, async () => {
+			if (!(await isOrganizationActive())) return;
+			if (eventId === organizationId) {
+				await watchSweep.recoverEventRules();
+			} else {
+				await watchSweep.processEventRule(eventId);
+			}
+		}),
+	recover: () =>
+		forEachOrganization(async () => {
+			if (await isOrganizationActive()) await watchSweep.recoverEventRules();
+		}),
+	failed: () =>
+		console.error("[watch] S3 event dispatch failed; pending uploads retained"),
+});
 const WATCH_SWEEP_INTERVAL_MS = 30_000;
 setTenantInterval(async () => {
 	if (!(await isOrganizationActive())) return;
@@ -2344,9 +2398,29 @@ const stopInboundNotifications = listenForDatabaseNotifications({
 		if (wake) inboundWake.message(wake);
 	},
 });
+const stopWatchNotifications = listenForDatabaseNotifications({
+	databaseUrl: env.DATABASE_URL,
+	channel: "bitovp_watch_folder",
+	ready: watchWake.recover,
+	unavailable: () =>
+		console.warn(
+			"[watch] S3 event subscription disconnected; reconnect will recover pending uploads",
+		),
+	message(payload) {
+		const wake = parseInboundWebhookNotification(payload);
+		if (wake) watchWake.message(wake);
+	},
+});
 void verifiedWebhookQueue.client
 	.then((client) => {
 		if (!stopping) client.on("ready", inboundWake.recover);
+	})
+	.catch(() => {
+		/* The PostgreSQL listener also starts recovery on connection. */
+	});
+void orchestratorProducerQueue.client
+	.then((client) => {
+		if (!stopping) client.on("ready", watchWake.recover);
 	})
 	.catch(() => {
 		/* The PostgreSQL listener also starts recovery on connection. */
@@ -2542,6 +2616,17 @@ const shutdown = createShutdown({
 			},
 			recovery:
 				"pending receipts are recovered on the next listener connection",
+		},
+		{
+			name: "S3 watch-folder events",
+			run: async () => {
+				try {
+					await stopWatchNotifications();
+				} finally {
+					await watchWake.close();
+				}
+			},
+			recovery: "pending uploads are recovered on the next listener connection",
 		},
 		{
 			name: "webhook registrar",

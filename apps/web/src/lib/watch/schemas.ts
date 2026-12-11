@@ -42,6 +42,7 @@ export const watchRuleCreateSchema = z.strictObject({
 	presetId: z.uuid(),
 	outputPrefixTemplate: watchOutputPrefixTemplateSchema,
 	labels: z.array(z.string().min(1).max(64)).max(10).default([]),
+	triggerMode: z.enum(["POLL", "AWS_S3_EVENT"]).default("POLL"),
 	pollIntervalSec: z.number().int().min(60).max(3_600).default(120),
 	stabilityChecks: z.number().int().min(1).max(10).default(2),
 	maxConcurrentJobs: z.number().int().min(1).max(20).default(3),
@@ -49,3 +50,17 @@ export const watchRuleCreateSchema = z.strictObject({
 });
 
 export type WatchRuleCreate = z.infer<typeof watchRuleCreateSchema>;
+
+export function watchRuleResponse<
+	T extends {
+		enabled: boolean;
+		eventEnabled: boolean;
+		triggerMode: WatchRuleCreate["triggerMode"];
+	},
+>(rule: T) {
+	const { eventEnabled, ...fields } = rule;
+	return {
+		...fields,
+		enabled: rule.triggerMode === "AWS_S3_EVENT" ? eventEnabled : rule.enabled,
+	};
+}

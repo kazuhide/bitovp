@@ -7,15 +7,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * same-millisecond P2002 collision (N-10) — and the 201 body (N-11).
  */
 
-const ruleFindUnique = vi.fn();
+const lockRule = vi.fn();
 const objectFindFirst = vi.fn();
 const objectCreate = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
-			watchRule: { findUnique: ruleFindUnique },
-			watchedObject: { findFirst: objectFindFirst, create: objectCreate },
+			$transaction: (run: (tx: unknown) => Promise<Response>) =>
+				run({
+					$queryRaw: lockRule,
+					watchedObject: { findFirst: objectFindFirst, create: objectCreate },
+				}),
 		},
 	}),
 }));
@@ -34,6 +37,7 @@ const SOURCE = {
 	size: 1000n,
 	mtimeMs: 1_723_600_000_000,
 	stableCount: 2,
+	s3Event: null,
 };
 
 const post = (objectId: string = OBJECT_ID) =>
@@ -47,7 +51,7 @@ const post = (objectId: string = OBJECT_ID) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	ruleFindUnique.mockResolvedValue({ enabled: true, extensions: ["mp4"] });
+	lockRule.mockResolvedValue([{ enabled: true, extensions: ["mp4"] }]);
 	// First findFirst call resolves the source row; the second is the
 	// pending-dedup probe. mockResolvedValueOnce chains model that order.
 	objectFindFirst.mockResolvedValueOnce({ ...SOURCE }).mockResolvedValue(null);
@@ -62,6 +66,9 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		const res = await post();
 		expect(res.status).toBe(201);
 		const body = await res.json();
+		const [sql, id] = lockRule.mock.calls[0] as [TemplateStringsArray, string];
+		expect(sql.join("")).toContain("FOR UPDATE");
+		expect(id).toBe(RULE_ID);
 		// N-11: the body is asserted AGAINST THE CREATE, not a hardcoded
 		// lookalike — the response projection is what the UI keys off.
 		expect(objectCreate).toHaveBeenCalledTimes(1);
@@ -80,7 +87,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 	});
 
 	it("409 when the rule is DISABLED — the sweep would never pick the row up (N-7)", async () => {
-		ruleFindUnique.mockResolvedValue({ enabled: false, extensions: [] });
+		lockRule.mockResolvedValue([{ enabled: false, extensions: [] }]);
 		const res = await post();
 		expect(res.status).toBe(409);
 		expect(objectCreate).not.toHaveBeenCalled();
@@ -100,7 +107,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 	});
 
 	it("an EMPTY allowlist admits every extension — parity with the sweep", async () => {
-		ruleFindUnique.mockResolvedValue({ enabled: true, extensions: [] });
+		lockRule.mockResolvedValue([{ enabled: true, extensions: [] }]);
 		objectFindFirst.mockReset();
 		objectFindFirst
 			.mockResolvedValueOnce({ ...SOURCE, objectKey: "in/any.bin" })
@@ -128,7 +135,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		expect(where.OR).toHaveLength(3);
 	});
 
-	it("409 (not 500) when two re-arms land in the same millisecond (N-10)", async () => {
+	it("409 when the bump suffix matches a historical attempt", async () => {
 		const err = new Error("unique") as Error & { code: string };
 		err.code = "P2002";
 		objectCreate.mockRejectedValue(err);
@@ -137,7 +144,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 	});
 
 	it("404 when the rule does not exist", async () => {
-		ruleFindUnique.mockResolvedValue(null);
+		lockRule.mockResolvedValue([]);
 		expect((await post()).status).toBe(404);
 	});
 

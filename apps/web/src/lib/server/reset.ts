@@ -5,6 +5,7 @@ import {
 } from "@bitovp/core";
 import {
 	type AppPrismaClient,
+	type AppTransactionClient,
 	liveChannelAccountId,
 	type Prisma,
 	retainLibraryInputsBeforeJobDeletion,
@@ -237,6 +238,36 @@ export const RESET_DISARMS = [
 	why: string;
 	countKey: string;
 }>;
+
+export const enabledWatchFolderRules = {
+	OR: [{ enabled: true }, { eventEnabled: true }],
+} satisfies Prisma.WatchRuleWhereInput;
+
+/** Hold the rule updates in the transaction that removes detection history. */
+export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
+	const disarm = {
+		enabled: false,
+		eventEnabled: false,
+		scanCursor: null,
+		s3EventTokenHash: null,
+		disarmedByResetAt: new Date(),
+	};
+	// A paused S3 rule loses its delivery history as well. Require the same
+	// acknowledgement and new token before it can receive uploads again.
+	await tx.watchRule.updateMany({
+		where: { triggerMode: "AWS_S3_EVENT", eventEnabled: false },
+		data: disarm,
+	});
+	const disarmed = await tx.watchRule.findMany({
+		where: enabledWatchFolderRules,
+		select: { id: true, name: true },
+	});
+	const { count } = await tx.watchRule.updateMany({
+		where: enabledWatchFolderRules,
+		data: disarm,
+	});
+	return { count, disarmed };
+}
 
 export type ResetModel = (typeof RESET_DELETES)[number];
 export type ResetScopedCountKey =
@@ -1430,6 +1461,8 @@ export async function deleteOperationalData(
 						})
 					).count;
 				};
+				const { count, disarmed } = await disarmWatchFoldersForReset(tx);
+				counts[RESET_DISARMS[0].countKey] = count;
 				for (const model of RESET_DELETES) {
 					// After this model's own children, before its parent — the
 					// scoped delete is subject to the same ordering rule as the
@@ -1445,35 +1478,6 @@ export async function deleteOperationalData(
 					).deleteMany({});
 					counts[model] = count;
 				}
-				// review-2 C1: disarm before returning, INSIDE the same transaction
-				// — the sweep runs every 30 seconds off a setInterval, so a window
-				// between "rows deleted" and "rules disabled" is a window in which
-				// it can start re-submitting.
-				const [watchRules] = RESET_DISARMS;
-				// review-2 N4: ENUMERATE, do not just count. `enabled` is
-				// configuration that was set per rule, and the justification for
-				// disarming rather than deleting is "re-enabling is one click" —
-				// which only holds if the operator knows WHICH rules to click. An
-				// operator who had 4 of 7 rules on deliberately would otherwise see
-				// 7 disabled rules and no way back to their 4.
-				const disarmed = await tx.watchRule.findMany({
-					where: { enabled: true },
-					select: { id: true, name: true },
-				});
-				counts[watchRules.countKey] = (
-					await tx.watchRule.updateMany({
-						where: { enabled: true },
-						// disarmedByResetAt : the stamp that separates
-						// "reset wiped my at-most-once memory" from a fresh rule.
-						// Re-enabling a stamped rule re-detects everything under the
-						// prefix; the PATCH guard makes that explicit.
-						data: {
-							enabled: false,
-							scanCursor: null,
-							disarmedByResetAt: new Date(),
-						},
-					})
-				).count;
 				return { counts, disarmed, encoders };
 			},
 			// Prisma's DEFAULT interactive-transaction timeout is 5 SECONDS, and

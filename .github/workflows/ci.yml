@@ -104,6 +104,8 @@ jobs:
       - run: pnpm typecheck
       - name: Test the MediaPackage CMAF relay
         run: node --test tools/mediapackage-relay/relay.test.mjs
+      - name: Test the S3 watch folder Lambda
+        run: pnpm test:s3-watch-folder
       - name: Test caption alignment without loading models
         run: python3 -B apps/worker/scripts/test-caption-forced-align.py
       - name: Test local semantic gateway without models

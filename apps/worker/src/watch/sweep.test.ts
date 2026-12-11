@@ -44,6 +44,8 @@ type RuleRow = {
 	outputPrefixTemplate: string;
 	labels: string[];
 	enabled: boolean;
+	eventEnabled: boolean;
+	triggerMode: "POLL" | "AWS_S3_EVENT";
 	pollIntervalSec: number;
 	stabilityChecks: number;
 	maxConcurrentJobs: number;
@@ -87,6 +89,8 @@ function makeRule(over: Partial<RuleRow> = {}): RuleRow {
 		outputPrefixTemplate: "out/{basename}",
 		labels: [],
 		enabled: true,
+		eventEnabled: false,
+		triggerMode: "POLL",
 		pollIntervalSec: 120,
 		stabilityChecks: 2,
 		maxConcurrentJobs: 3,
@@ -116,7 +120,10 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 		prisma: {
 			$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ruleId: string) =>
 				rules
-					.filter((rule) => rule.id === ruleId && rule.enabled)
+					.filter(
+						(rule) =>
+							rule.id === ruleId && rule.triggerMode === "POLL" && rule.enabled,
+					)
 					.map((rule) => ({
 						id: rule.id,
 						maxConcurrentJobs: rule.maxConcurrentJobs,
@@ -136,7 +143,16 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 				}
 			}),
 			watchRule: {
-				findMany: vi.fn(async () => rules.map((rule) => ({ ...rule }))),
+				findMany: vi.fn(
+					async (args: { where: Pick<RuleRow, "enabled" | "triggerMode"> }) =>
+						rules
+							.filter(
+								(rule) =>
+									rule.enabled === args.where.enabled &&
+									rule.triggerMode === args.where.triggerMode,
+							)
+							.map((rule) => ({ ...rule })),
+				),
 				update: vi.fn(
 					async (args: {
 						where: { id: string };

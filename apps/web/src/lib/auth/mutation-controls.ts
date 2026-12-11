@@ -419,7 +419,7 @@ export const MUTATION_CONTROLS = {
 	"settings.watch-folders": {
 		minRole: "OPERATOR",
 		source: "app/settings/watch-folders/watch-folders-client.tsx",
-		bindings: 4,
+		bindings: 5,
 	},
 	"settings.webhook-registration": {
 		minRole: "OPERATOR",
@@ -728,7 +728,7 @@ export const MUTATION_SOURCE_CENSUS = {
 		controls: ["settings.player"],
 	},
 	"app/settings/watch-folders/watch-folders-client.tsx": {
-		writeCalls: 4,
+		writeCalls: 5,
 		controls: ["settings.watch-folders"],
 	},
 	"app/settings/webhooks/registration-panel.tsx": {
@@ -1324,6 +1324,10 @@ export const MUTATION_WRITE_FAMILIES = {
 		},
 		{
 			write: "POST /api/watch-rules/x/re-arm",
+			controls: ["settings.watch-folders"],
+		},
+		{
+			write: "POST /api/watch-rules/x/event-token",
 			controls: ["settings.watch-folders"],
 		},
 	],

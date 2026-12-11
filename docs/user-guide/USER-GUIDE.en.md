@@ -1301,18 +1301,18 @@ In the VOD run dialog, check the input, output prefix, and job name for this run
 
 ### Creating a watch folder
 
-A watch folder periodically lists a location and automatically creates VOD jobs when it finds stable input objects. VIEWER can browse rules; creating, enabling, disabling, deleting, and re-encoding require OPERATOR or higher. A continuously running processing service and credentials with permission to list the target storage are required.
+A watch folder creates VOD jobs automatically for input objects in a selected location. It checks for new files periodically by default. AWS S3 rules can also start from upload events delivered by Lambda. VIEWER can browse rules. Creating, enabling, disabling, deleting, and re-encoding require OPERATOR or higher. Keep the worker running and give its storage connection access to the input.
 
 1. Save a complete VOD plan with 1 input first. Use one of the 7 browsable credential types described under "Credential types and storage browsing" in Chapter 13 for the watched location.
 2. Open "Settings" → "Watch folders", enter a rule name, and choose the bucket and prefix to watch, allowed extensions, and saved plan. Use lowercase letters, numbers, and hyphens in the name.
 3. Configure the output prefix template. It must contain `{basename}` or `{uuid}`. Include `{uuid}` as well if inputs may share a name, and keep the expanded output outside the watched input range.
-4. Review the scope and create the rule. Rules created through the GUI are enabled immediately. Existing matching files are also detected, so actual processing can begin as soon as the rule is created.
+4. Review the scope and create the rule. Rules created through the GUI are enabled immediately. With periodic checks, the first pass can detect existing input. With **S3 events (Lambda)**, set up notifications for new uploads. [S3 and Lambda setup](./LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda)
 
-The default check interval is 120 seconds. An object becomes a processing candidate after its key, size, and last-modified time remain the same across 2 observations. This is not a content hash comparison and does not guarantee that an upload has finished. Each sweep examines up to 500 objects and resumes on the next sweep, so large collections or connection errors can delay detection.
+The default periodic check interval is 120 seconds. An object becomes a processing candidate after its key, size, and last-modified time remain the same across 2 observations. Each sweep examines up to 500 objects and resumes on the next sweep, so large collections or connection errors can delay detection.
 
 Open a rule to review detection status, linked jobs, and errors. Monitoring does not move input files or write processed markers. Disabling a rule stops new detection and submission; stopping jobs already created requires a separate job stop action.
 
-"Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Resetting a rule's detection history disables the rule, and enabling it again requires confirmation of re-detection. Objects whose history was removed become eligible again. Updates to the saved plan apply to future jobs; plans in jobs already created do not change.
+"Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Resetting detection history disables the affected rules. Re-enabling a polling rule can detect existing input again. For an S3 event rule, issue a new token after the reset and update the Lambda environment. Updates to the saved plan apply to future jobs.
 
 ## 15. Shared settings and infrastructure
 
@@ -1332,7 +1332,7 @@ Open a rule to review detection status, linked jobs, and errors. Monitoring does
 | Webhooks | Registration status, re-registration, deletion, and receipt history | OPERATOR for registration actions; ADMIN for detailed receipt and audit logs |
 | Infrastructure | Cloud Connect, regions, static IPs, and prewarmed pools | OPERATOR for regular actions; ADMIN to create, start, stop, delete, or schedule pools |
 | Live | Stream keys, DNS, alerts, heartbeat, standby pools, and startup probes | OPERATOR for keys, DNS, and alerts; ADMIN for heartbeat, standby pools, and probes |
-| Watch folders | Periodic input detection and automatic VOD creation | OPERATOR |
+| Watch folders | Automatic VOD creation from periodic checks or S3 events | OPERATOR |
 | API coverage | SDK operations, source references, and workflow evidence | VIEWER for viewing |
 | Organizations | Organization list, creation, deactivation, and view switching | ADMIN screen; platform owner for platform-wide organization management |
 | Access history | Organization access decisions and allowed IPs | ADMIN |
@@ -1454,7 +1454,7 @@ Users, organizations, memberships, other organizations, and platform settings re
 
 Jobs disappearing from the screen does not mean that external encoders have stopped or cloud resources have been released. Information needed for cleanup is retained until cleanup is complete. Keep the processing service running and the required connection permissions available while checking the result. Repeating the reset does not confirm shutdown.
 
-Deleting watch-folder detection history disables the affected rules. Re-enabling them can cause existing files to be processed again. Deleted library content does not automatically return from completed jobs that were retained. Restore needed entries explicitly with "Register in library again" in the job details. Before removing history, check that any required analysis results have already been imported into the library.
+Deleting watch-folder detection history disables the affected rules. Re-enabling a polling rule can detect existing files again. For S3 event rules, issue a new token and update the corresponding Lambda after the reset. To restore removed library entries from retained jobs, use "Register in library again" in the job details. Before removing history, check that any required analysis results have already been imported into the library.
 
 ## 17. Troubleshooting
 
@@ -1479,7 +1479,7 @@ When a problem occurs, identify the operation time and time zone, organization, 
 | Cannot start a cloud measurement | Check the enabled profile, a USD budget greater than 0, working storage, and execution permissions with the administrator. |
 | Scores are low or outputs are missing | Check source/output identity, alignment, model, resolution, measurement generation, sampling, expected output count, and read permissions. |
 | Library results are missing | Check the organization, search mode, words, language, archive filters, and analysis import status. |
-| A watch folder does not work | Check that the rule is enabled, the input range and preset are supported, and the latest sweep succeeded. Keep output outside the watched input prefix. |
+| A watch folder does not work | Check the rule is enabled and review the input, preset, and latest sweep or Lambda delivery. Keep output outside the watched input prefix. |
 | Cannot overwrite saved settings | Check whether another operation updated them. Keep your edits, then reload the latest version. |
 | Notifications or webhooks do not arrive | Check destination settings, the public receiver, registration status, and receipt times. Registration and successful receipt are separate checks. |
 | Cannot save an infrastructure change | Check whether the resource requires deletion and recreation rather than an update. First check encodings using it and other dependencies. |

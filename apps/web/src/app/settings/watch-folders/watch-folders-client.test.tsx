@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
@@ -62,21 +62,40 @@ const RULE = {
 	outputPrefixTemplate: "watch/{basename}",
 	labels: [],
 	enabled: true,
+	triggerMode: "POLL" as "POLL" | "AWS_S3_EVENT",
 	pollIntervalSec: 120,
 	stabilityChecks: 2,
 	maxConcurrentJobs: 3,
 	lastSweepAt: "2026-08-13T11:00:00.000Z",
-	disarmedByResetAt: null,
+	disarmedByResetAt: null as string | null,
 	lastError: null,
 	objectCounts: { SUBMITTED: 2, SEEN: 1, ERROR: 1 },
 };
 
+const WEBHOOK_PATH = `/api/webhooks/watch-folders/00000000-0000-4000-8000-000000000001/${RULE.id}`;
+
 function mockApi(
-	over: { rules?: unknown[]; objects?: unknown[]; reArmError?: Error } = {},
+	over: {
+		rules?: (typeof RULE)[];
+		objects?: unknown[];
+		reArmError?: Error;
+		credentialProvider?: "AWS_S3" | "GENERIC_S3";
+		eventTokenConfigured?: boolean;
+	} = {},
 ) {
+	let tokenConfigured = over.eventTokenConfigured === true;
+	let tokenVersion = 0;
 	apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
 		if (path.endsWith("/re-arm") && over.reArmError) {
 			throw over.reArmError;
+		}
+		if (path.endsWith("/event-token") && init?.method === "POST") {
+			tokenConfigured = true;
+			tokenVersion += 1;
+			return {
+				token: `issued-token-${tokenVersion}`,
+				webhookPath: WEBHOOK_PATH,
+			};
 		}
 		if (init?.method) {
 			return { id: "new" };
@@ -87,8 +106,22 @@ function mockApi(
 		if (path === "/api/presets") {
 			return [{ id: "00000000-0000-4000-8000-0000000000e1", name: "mezz" }];
 		}
+		if (path === "/api/credentials") {
+			return [
+				{
+					id: RULE.credentialId,
+					provider: over.credentialProvider ?? "GENERIC_S3",
+				},
+			];
+		}
 		if (path.startsWith("/api/watch-rules/")) {
-			return { ...RULE, objects: over.objects ?? [] };
+			return {
+				...RULE,
+				...over.rules?.find((rule) => path.endsWith(rule.id)),
+				objects: over.objects ?? [],
+				webhookPath: WEBHOOK_PATH,
+				eventTokenConfigured: tokenConfigured,
+			};
 		}
 		return [];
 	});
@@ -108,7 +141,7 @@ describe("WatchFoldersClient", () => {
 			screen.getByText(/2 submitted · 1 pending · 1 error$/),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/never writes, moves, or marks/),
+			screen.getByText(/read-only access to watch your input files/),
 		).toBeInTheDocument();
 	});
 
@@ -138,8 +171,106 @@ describe("WatchFoldersClient", () => {
 				prefix: "in/",
 				extensions: ["mp4", "mov", "mxf"],
 				outputPrefixTemplate: "watch/{rule}/{date}/{basename}-{uuid}",
+				triggerMode: "POLL",
 			});
 		});
+		expect(screen.queryByLabelText("Trigger")).toBeNull();
+	});
+
+	it("offers an S3 event trigger for AWS S3 and submits the selected mode", async () => {
+		mockApi({ rules: [], credentialProvider: "AWS_S3" });
+		const user = userEvent.setup();
+		renderWithQuery(<WatchFoldersClient />);
+		await user.type(screen.getByLabelText("Rule name"), "mezz-drop");
+		await user.click(screen.getByText("Choose bucket / prefix…"));
+		await user.click(screen.getByRole("button", { name: "mock-pick" }));
+		await user.selectOptions(
+			await screen.findByRole("combobox", { name: "Trigger" }),
+			"S3 events (Lambda)",
+		);
+		await user.selectOptions(
+			screen.getByLabelText("Job template (FULL_PLAN preset)"),
+			RULE.presetId,
+		);
+		await user.click(screen.getByRole("button", { name: "Create rule" }));
+		expect(apiFetch).toHaveBeenCalledWith(
+			"/api/watch-rules",
+			expect.objectContaining({
+				method: "POST",
+				body: expect.stringContaining('"triggerMode":"AWS_S3_EVENT"'),
+			}),
+		);
+	});
+
+	it("copies the webhook path and shows issued tokens for one expanded view", async () => {
+		mockApi({ rules: [{ ...RULE, triggerMode: "AWS_S3_EVENT" }] });
+		const user = userEvent.setup();
+		renderWithQuery(<WatchFoldersClient />);
+		await user.click(
+			await screen.findByRole("button", { name: "Lambda & objects" }),
+		);
+		expect(await screen.findByLabelText("Webhook path")).toHaveValue(
+			WEBHOOK_PATH,
+		);
+		expect(screen.queryByText(/swept /)).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Copy webhook path" }));
+		expect(await navigator.clipboard.readText()).toBe(WEBHOOK_PATH);
+		await user.click(screen.getByRole("button", { name: "Generate token" }));
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/watch-rules/${RULE.id}/event-token`,
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({ rotate: false }),
+			}),
+		);
+		expect(await screen.findByLabelText("Lambda token")).toHaveValue(
+			"issued-token-1",
+		);
+		await user.click(screen.getByRole("button", { name: "Copy Lambda token" }));
+		expect(await navigator.clipboard.readText()).toBe("issued-token-1");
+		await user.click(screen.getByRole("button", { name: "Hide" }));
+		await user.click(screen.getByRole("button", { name: "Lambda & objects" }));
+		expect(
+			await screen.findByRole("button", { name: "Rotate token" }),
+		).toBeEnabled();
+		expect(screen.queryByLabelText("Lambda token")).toBeNull();
+	});
+
+	it("asks before revoking a Lambda token on rotation", async () => {
+		mockApi({
+			rules: [{ ...RULE, triggerMode: "AWS_S3_EVENT" }],
+			eventTokenConfigured: true,
+		});
+		const user = userEvent.setup();
+		renderWithQuery(<WatchFoldersClient />);
+		await user.click(
+			await screen.findByRole("button", { name: "Lambda & objects" }),
+		);
+		await user.click(
+			await screen.findByRole("button", { name: "Rotate token" }),
+		);
+		expect(
+			screen.getByText(/Rotation revokes the previous token immediately/),
+		).toBeInTheDocument();
+		expect(apiFetch).not.toHaveBeenCalledWith(
+			`/api/watch-rules/${RULE.id}/event-token`,
+			expect.anything(),
+		);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Rotate token" }));
+		await user.click(
+			within(screen.getByRole("dialog")).getByRole("button", {
+				name: "Rotate token",
+			}),
+		);
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/watch-rules/${RULE.id}/event-token`,
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({ rotate: true }),
+			}),
+		);
 	});
 
 	it("creating without a location is refused client-side, translated", async () => {
@@ -286,7 +417,7 @@ describe("WatchFoldersClient", () => {
 		expect(screen.getAllByText("監視フォルダ").length).toBeGreaterThan(0);
 		expect(
 			screen.getByText(
-				"監視処理では、対象バケットの一覧取得だけを行います。入力オブジェクトの書き込み・移動や、処理済みマーカーの追加は行いません。処理済みかどうかはアプリ側で管理します。",
+				"入力ファイルは読み取り専用で監視し、処理履歴はアプリのデータベースに保存します。",
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText("投入 2 · 待機 1 · エラー 1")).toBeInTheDocument();

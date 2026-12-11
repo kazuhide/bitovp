@@ -222,7 +222,7 @@ Delivery presets describe output requirements, not provider credentials. See
 | `/settings/infrastructure` | Cloud Connect, static IPs, regions, and prewarmed pools |
 | `/settings/live` | Live defaults, heartbeat interval, alerts, and related resources |
 | `/settings/vmaf` | Quality-worker profiles and cloud credentials |
-| `/settings/watch-folders` | Automatically submit files found under an input prefix |
+| `/settings/watch-folders` | Automatically submit files under an input prefix using periodic checks or AWS S3 events |
 | `/settings/encoding-native` | Browse inputs, outputs, templates, watch folders, codecs, and filters in a saved Bitmovin Encoding account (ADMIN) |
 | `/settings/webhooks` | Public receiver, automatic registrations, and receipt status |
 | `/settings/notifications` | Outbound notifications, event filters, and delivery history |
@@ -266,16 +266,87 @@ Create a rule in `/settings/watch-folders` that links an input prefix to a
 complete `FULL_PLAN` VOD preset with one input placeholder. Keep output outside
 the watched input prefix to avoid processing generated output.
 
-The worker polls object listings; no storage-event notification setup is needed.
-The GUI default interval is 120 seconds. Matching key, size, and modification
-time in two observations is treated as stable; it is not a content hash or an
-absolute upload-completion guarantee. Each pass lists at most 500 objects and
-continues later. Backlogs and failures can delay submission beyond the interval.
+Periodic checks are the default. The worker lists objects every 120 seconds
+with the default settings and treats matching key, size, and modification time
+in two observations as stable. Each pass lists at most 500 objects and continues
+later. Backlogs and failures can delay submission beyond the interval.
 
-The application only lists/reads input storage. It never moves, writes, or marks
-input objects; processed state lives in its database. Re-arm or re-encode an
-object explicitly when needed. If submission became uncertain after a worker
-interruption, check existing jobs before requesting another encoding.
+The worker only reads the source storage. The application stores processed
+state in its database. Re-arm or re-encode an object explicitly when needed.
+If submission became uncertain after a worker interruption, check existing jobs
+before requesting another encoding.
+
+### S3 events with AWS Lambda
+
+An AWS S3 rule can receive completed object uploads through Lambda. The worker
+submits the saved VOD plan within the rule's concurrency limit. [Bitmovin's S3 and Lambda ingest example](https://bitmovin.com/blog/aws-lambda-bitmovin-video-encoder/) · [Amazon S3 event types](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
+
+Give each upload a new key and keep the input available at that key through the
+end of the encoding. Before submission, bitovp uses `HeadObject` to compare the
+current object's ETag, size and version ID with the upload notice. Bitmovin
+receives the key as `inputPath` and reads the object at that key when it fetches
+the input. An optional bucket policy can require `If-None-Match: *` on object
+creation by compatible upload clients. You can also restrict deletes and set
+lifecycle retention on the input prefix to cover the time it takes to encode
+the object. [Bitmovin S3 input setup](https://developer.bitmovin.com/encoding/docs/creating-an-s3-encoding-input-or-output-with-the-bitmovin-api) · [Bitmovin stream input request](../../apps/worker/src/orchestrator/ops/media.ts#L521) · [Amazon S3 conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html)
+
+Each rule records one automatic candidate per exact S3 key. It deduplicates
+later notices for that key, including overwrite notices. If the current
+object fails the identity check, the worker skips the candidate. Upload the
+replacement to a new key to trigger another encoding. Use **Re-encode** to
+request another attempt for an upload that still matches its recorded identity.
+
+1. In **Settings → Watch folders**, choose **S3 events (Lambda)** when creating a
+   rule with an AWS S3 access-key connection. Choose the source bucket and
+   prefix, extensions and saved VOD plan. Keep outputs in another bucket or
+   outside the watched prefix. To move an existing polling workflow, disable
+   its polling rule before attaching the S3 notification to the new rule.
+2. Open the new rule and generate its event token. Copy the webhook path and
+   token. The token is displayed once. Combine the path with the HTTPS origin
+   reachable from Lambda, for example
+   `https://bitovp.example/api/webhooks/watch-folders/{organizationId}/{ruleId}`.
+3. Create a Lambda function with the Node.js 24 runtime in the bucket's AWS
+   Region. Upload the zip below and set the handler to `index.handler`. Set the
+   function timeout to 30 seconds. The forwarder allows up to 5 seconds for
+   each HTTP request. Its execution role needs Lambda logging permissions.
+   bitovp uses the selected S3 credential to inspect the object with
+   `HeadObject`, which requires `s3:GetObject`. [AWS Lambda runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html) · [Lambda timeout settings](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html) · [Amazon S3 HeadObject permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)
+4. Set `BITOVP_WEBHOOK_URL` to the HTTPS webhook URL and `BITOVP_WATCH_TOKEN`
+   to the rule's token in the function environment. If Cloudflare Access
+   protects the host, allow a service token for the webhook path with a
+   **Service Auth** policy. Set `CF_ACCESS_CLIENT_ID` and
+   `CF_ACCESS_CLIENT_SECRET` together. The forwarder uses Cloudflare's two
+   service-token headers and the bitovp token in `Authorization`. [Cloudflare Access service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+5. Add the S3 trigger for the source bucket and select **All object create
+   events**. Set the same input prefix filter as the rule, for example
+   `incoming/`. Configure the Lambda asynchronous failure destination or
+   dead-letter queue so failed deliveries can be replayed. [S3 triggers for Lambda](https://docs.aws.amazon.com/lambda/latest/dg/with-s3.html) · [Lambda asynchronous retries](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)
+
+Create the deployment zip from the repository root.
+
+```sh
+zip -j bitovp-s3-watch-folder.zip tools/s3-watch-folder/index.mjs
+```
+
+Upload a new sample file under the watched prefix to check that a job appears
+under the rule. Use a test encoding account for this check because matching
+uploads can start billable jobs. The notification applies to uploads after
+the S3 trigger is attached. Use a new upload to check the full flow because
+the S3 configuration test event has no object to encode.
+
+The forwarder expects an HTTP 202 receipt from bitovp. HTTP errors and timeouts
+fail the Lambda invocation so AWS can retry. A disabled rule returns 409 and holds
+pending objects until it is enabled again. After enabling the rule or restoring
+connectivity, invoke the function with the original S3 event to replay a failed
+notification. For an on-failure destination, extract the invocation record's
+`requestPayload`. For a dead-letter queue, use the original event from the
+message body. [S3 delivery and ordering](https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html) · [Lambda failed invocation records](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html)
+
+Generating a new token revokes the previous token immediately. Resetting
+watch-folder detection history also revokes the token. Update the Lambda
+environment before resuming deliveries. Keep failed payloads from before a
+history reset separate, since replay can start a new encoding after its
+deduplication record has been removed.
 
 ## Webhooks and coverage
 

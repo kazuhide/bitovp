@@ -1,10 +1,10 @@
 "use client";
 import {
-	type AisaPreviewGeometry,
 	isLibraryFileKind,
 	type LibrarySourceView,
 	type PlayerClientConfig,
 } from "@bitovp/core";
+import type { AisaPreviewGeometry } from "@bitovp/core/aisa-insights";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";

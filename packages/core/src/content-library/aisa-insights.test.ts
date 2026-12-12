@@ -185,4 +185,32 @@ describe("AISA editorial projections", () => {
 			),
 		).toThrow();
 	});
+	it("compares structured credit occurrences without flattening names", () => {
+		const document = {
+			...analysis(),
+			credits: {
+				persons: [
+					{ name: "Alex", role: "Host", department: "" },
+					{ name: "Mira", role: "", department: "" },
+				],
+				songs: [],
+				copyright: "",
+			},
+		};
+		const compare = (
+			persons: NonNullable<
+				NonNullable<
+					ReturnType<typeof parseAisaReviewReference>["credits"]
+				>["persons"]
+			>,
+		) =>
+			compareAisaCatalogMetadata(document, { credits: { persons } })[0]?.status;
+		expect(compare([{ name: "Alex Mira" }])).toBe("DIFFERENT");
+		expect(compare([{ name: "Mira" }, { name: "Alex", role: "Host" }])).toBe(
+			"MATCH",
+		);
+		expect(compare([{ name: "Mira", role: "Host" }, { name: "Alex" }])).toBe(
+			"UNAVAILABLE",
+		);
+	});
 });

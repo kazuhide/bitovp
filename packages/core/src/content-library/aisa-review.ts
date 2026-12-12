@@ -110,6 +110,72 @@ const normalize = (value: string) =>
 	value.normalize("NFC").trim().replace(/\s+/gu, " ");
 type ReviewField = "title" | "description" | "persons" | "songs" | "copyright";
 
+type Credit = { name: string; qualifier?: string };
+
+function compareCredits(
+	field: "persons" | "songs",
+	expected: Credit[],
+	observed: Credit[],
+) {
+	const byName = (credits: Credit[]) => {
+		const groups = new Map<string, string[]>();
+		for (const credit of credits) {
+			const name = normalize(credit.name);
+			if (!name) continue;
+			const qualifiers = groups.get(name) ?? [];
+			qualifiers.push(normalize(credit.qualifier ?? ""));
+			groups.set(name, qualifiers);
+		}
+		return groups;
+	};
+	const expectedGroups = byName(expected);
+	const observedGroups = byName(observed);
+	const render = (groups: Map<string, string[]>) =>
+		[...groups]
+			.flatMap(([name, qualifiers]) =>
+				qualifiers.map((qualifier) =>
+					qualifier ? `${name} · ${qualifier}` : name,
+				),
+			)
+			.sort()
+			.join("\n");
+
+	let status: "MATCH" | "DIFFERENT" | "UNAVAILABLE" =
+		observedGroups.size === 0
+			? "UNAVAILABLE"
+			: observedGroups.size === expectedGroups.size
+				? "MATCH"
+				: "DIFFERENT";
+	if (status === "MATCH") {
+		for (const [name, qualifiers] of expectedGroups) {
+			const actual = observedGroups.get(name);
+			if (!actual || actual.length !== qualifiers.length) {
+				status = "DIFFERENT";
+				break;
+			}
+			const unmatched = [...actual];
+			const required = qualifiers.filter(Boolean);
+			let unreported = 0;
+			for (const qualifier of required) {
+				const match = unmatched.indexOf(qualifier);
+				if (match < 0) unreported++;
+				else unmatched.splice(match, 1);
+			}
+			if (unreported > unmatched.filter((qualifier) => !qualifier).length) {
+				status = "DIFFERENT";
+				break;
+			}
+			if (unreported) status = "UNAVAILABLE";
+		}
+	}
+	return {
+		field,
+		status,
+		expected: render(expectedGroups),
+		observed: render(observedGroups),
+	};
+}
+
 /** Compare only supplied catalog fields. Missing AISA evidence stays unknown. */
 export function compareAisaCatalogMetadata(
 	document: SceneAnalysisDocument,
@@ -138,54 +204,32 @@ export function compareAisaCatalogMetadata(
 		);
 	}
 	if (reference.credits?.persons) {
-		const rendering = (
-			items: ReadonlyArray<{ name: string; role?: string }>,
-			keepRole: boolean,
-		) =>
-			items
-				.map(({ name, role }) =>
-					[name, keepRole ? role : undefined]
-						.filter((value): value is string => Boolean(value))
-						.map(normalize)
-						.join(" · "),
-				)
-				.filter(Boolean)
-				.sort()
-				.join("\n");
-		const keepRole = reference.credits.persons.some(
-			({ role }) => role !== undefined,
-		);
 		fields.push(
-			compare(
+			compareCredits(
 				"persons",
-				rendering(reference.credits.persons, keepRole),
-				rendering(document.credits?.persons ?? [], keepRole),
+				reference.credits.persons.map(({ name, role }) => ({
+					name,
+					qualifier: role,
+				})),
+				(document.credits?.persons ?? []).map(({ name, role }) => ({
+					name,
+					qualifier: role,
+				})),
 			),
 		);
 	}
 	if (reference.credits?.songs) {
-		const rendering = (
-			items: ReadonlyArray<{ name: string; artist?: string }>,
-			keepArtist: boolean,
-		) =>
-			items
-				.map(({ name, artist }) =>
-					[name, keepArtist ? artist : undefined]
-						.filter((value): value is string => Boolean(value))
-						.map(normalize)
-						.join(" · "),
-				)
-				.filter(Boolean)
-				.sort()
-				.join("\n");
-		const keepArtist = reference.credits.songs.some(
-			({ artist }) => artist !== undefined,
-		);
 		fields.push(
-			compare(
+			compareCredits(
 				"songs",
-				rendering(reference.credits.songs, keepArtist),
-				rendering(document.credits?.songs ?? [], keepArtist),
+				reference.credits.songs.map(({ name, artist }) => ({
+					name,
+					qualifier: artist,
+				})),
+				(document.credits?.songs ?? []).map(({ name, artist }) => ({
+					name,
+					qualifier: artist,
+				})),
 			),
 		);
 	}

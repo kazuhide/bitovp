@@ -1,10 +1,7 @@
 "use client";
 
-import {
-	aisaBoxRect,
-	aisaSubjectSampleTime,
-	type SceneAnalysisDocument,
-} from "@bitovp/core";
+import type { SceneAnalysisDocument } from "@bitovp/core";
+import { aisaBoxRect, aisaSubjectSampleTime } from "@bitovp/core/aisa-insights";
 import { useEffect, useState } from "react";
 
 /** The rendered frame excludes letterboxing. Unknown geometry never guesses. */

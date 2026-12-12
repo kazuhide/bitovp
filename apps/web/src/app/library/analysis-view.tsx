@@ -1,15 +1,15 @@
 "use client";
 
+import type { ProviderAnalysisView, SceneAnalysisDocument } from "@bitovp/core";
 import {
 	aisaAdvisoryState,
 	aisaSubjectSampleTime,
-	type ProviderAnalysisView,
-	type SceneAnalysisDocument,
-} from "@bitovp/core";
+} from "@bitovp/core/aisa-insights";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
 import { AisaInsights } from "./aisa-insights";
 import { AnalysisData, AnalysisHighlights } from "./analysis-data";
@@ -29,6 +29,7 @@ export function AnalysisView({
 	currentTime?: number | null;
 }) {
 	const { t } = useT();
+	const copy = useAisaCopy();
 	const [search, setSearch] = useState("");
 	const [offset, setOffset] = useState(0);
 	const scenes =
@@ -290,9 +291,7 @@ export function AnalysisView({
 									<h5 className="mt-2 font-medium">{t("library.subjects")}</h5>
 									{shot.shotAdvisories && (
 										<p className="my-1 text-zinc-400">
-											{t(
-												`library.aisaInsights.advisory.${aisaAdvisoryState(shot)}`,
-											)}
+											{copy.advisory[aisaAdvisoryState(shot)]}
 											{shot.shotAdvisories.advisories.map(
 												({ category, confidence }) =>
 													` · ${category} (${confidence})`,

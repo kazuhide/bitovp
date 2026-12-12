@@ -1,5 +1,6 @@
 "use client";
 
+import type { NormalizedCropRect, SceneAnalysisDocument } from "@bitovp/core";
 import {
 	type AisaFrameCandidate,
 	type AisaFramingAspect,
@@ -12,15 +13,14 @@ import {
 	compareAisaRatingPolicy,
 	formatAisaMarkers,
 	MAX_AISA_REVIEW_REFERENCE_BYTES,
-	type NormalizedCropRect,
 	parseAisaReviewReference,
-	type SceneAnalysisDocument,
 	suggestAisaFrameCrop,
 	suggestAisaFrames,
-} from "@bitovp/core";
+} from "@bitovp/core/aisa-insights";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
 
 type InsightsProps = {
@@ -89,16 +89,13 @@ function TimelineMarkers({
 	analysis: SceneAnalysisDocument;
 	onSeek?: InsightsProps["onSeek"];
 }) {
-	const { t } = useT();
+	const copy = useAisaCopy();
 	const markers = useMemo(() => collectAisaMarkers(analysis), [analysis]);
 	const editTypes = ["SKIP_INTRO", "SKIP_OUTRO", "LOGO", "BUMPER"] as const;
 	return (
-		<section
-			className="space-y-2"
-			aria-label={t("library.aisaInsights.markers")}
-		>
+		<section className="space-y-2" aria-label={copy.markers}>
 			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-				<h4 className="font-medium">{t("library.aisaInsights.markers")}</h4>
+				<h4 className="font-medium">{copy.markers}</h4>
 				{markers.chapters.length > 0 && (
 					<div className="flex flex-wrap gap-1">
 						{(["json", "xml", "vtt"] as const).map((format) => (
@@ -108,7 +105,7 @@ function TimelineMarkers({
 								size="sm"
 								onClick={() => downloadMarkers(markers, format)}
 							>
-								{t(`library.aisaInsights.export.${format}`)}
+								{copy.export[format]}
 							</Button>
 						))}
 					</div>
@@ -124,12 +121,12 @@ function TimelineMarkers({
 							key={kind}
 							className="rounded border border-zinc-700 px-2 py-1"
 						>
-							{t(`library.aisaInsights.marker.${kind}`)} · {count}
+							{copy.marker[kind]} · {count}
 						</span>
 					) : null;
 				})}
 				<span className="rounded border border-zinc-700 px-2 py-1">
-					{t("library.aisaInsights.marker.AD")} · {markers.adBreaks.length}
+					{copy.marker.AD} · {markers.adBreaks.length}
 				</span>
 			</div>
 			{(markers.edits.length > 0 || markers.adBreaks.length > 0) && (
@@ -143,7 +140,7 @@ function TimelineMarkers({
 							<span className="font-mono text-zinc-400">
 								{markerTime(mark.end)}
 							</span>
-							<span>{t(`library.aisaInsights.marker.${mark.kind}`)}</span>
+							<span>{copy.marker[mark.kind]}</span>
 							<span className="break-words text-zinc-400">{mark.title}</span>
 						</li>
 					))}
@@ -154,7 +151,7 @@ function TimelineMarkers({
 						>
 							<SeekTime time={mark.at} onSeek={onSeek} />
 							<span>
-								{t("library.aisaInsights.marker.AD")} · {mark.score}
+								{copy.marker.AD} · {mark.score}
 							</span>
 							<span className="break-words text-zinc-400">{mark.reason}</span>
 						</li>
@@ -183,7 +180,7 @@ function CropDiagram({
 	geometry: AisaPreviewGeometry;
 	aspect: AisaFramingAspect;
 }) {
-	const { t } = useT();
+	const copy = useAisaCopy();
 	const { subjects, crop, openRegion } = suggestAisaFrameCrop(
 		candidate,
 		geometry,
@@ -195,7 +192,7 @@ function CropDiagram({
 				className="relative h-24 w-auto max-w-full overflow-hidden rounded border border-zinc-700 bg-zinc-950"
 				style={{ aspectRatio: geometry.width / geometry.height }}
 				role="img"
-				aria-label={t("library.aisaInsights.framingDiagram", { ratio: aspect })}
+				aria-label={copy.framingDiagram.replace("{ratio}", aspect)}
 			>
 				{crop && (
 					<span
@@ -216,18 +213,12 @@ function CropDiagram({
 			</div>
 			<div className="grid gap-1 text-xs text-zinc-300">
 				<span className="text-amber-300">
-					{t("library.aisaInsights.observedSubjects", {
-						count: candidate.boxCount,
-					})}
+					{copy.observedSubjects.replace("{count}", String(candidate.boxCount))}
 				</span>
 				<span className={crop ? "text-emerald-300" : undefined}>
-					{t(crop ? "library.aisaInsights.crop" : "library.aisaInsights.fit")}
+					{crop ? copy.crop : copy.fit}
 				</span>
-				{openRegion && (
-					<span className="text-sky-300">
-						{t("library.aisaInsights.openRegion")}
-					</span>
-				)}
+				{openRegion && <span className="text-sky-300">{copy.openRegion}</span>}
 			</div>
 		</div>
 	);
@@ -242,21 +233,18 @@ function FrameSuggestions({
 	geometry?: AisaPreviewGeometry;
 	onSeek?: InsightsProps["onSeek"];
 }) {
-	const { t } = useT();
+	const copy = useAisaCopy();
 	const candidates = useMemo(() => suggestAisaFrames(analysis), [analysis]);
 	const [aspect, setAspect] = useState<AisaFramingAspect>("9:16");
 	return (
-		<section
-			className="space-y-2"
-			aria-label={t("library.aisaInsights.frames")}
-		>
+		<section className="space-y-2" aria-label={copy.frames}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<h4 className="font-medium">{t("library.aisaInsights.frames")}</h4>
+				<h4 className="font-medium">{copy.frames}</h4>
 				{geometry && candidates.length > 0 && (
 					<SelectNative
 						className="w-auto"
 						value={aspect}
-						aria-label={t("library.aisaInsights.ratio")}
+						aria-label={copy.ratio}
 						onChange={(event) => {
 							const selected = aisaFramingAspects.find(
 								(item) => item === event.currentTarget.value,
@@ -271,17 +259,11 @@ function FrameSuggestions({
 				)}
 			</div>
 			{candidates.length === 0 ? (
-				<p className="text-sm text-zinc-400">
-					{t("library.aisaInsights.noFrames")}
-				</p>
+				<p className="text-sm text-zinc-400">{copy.noFrames}</p>
 			) : (
 				<>
 					<p className="text-xs text-zinc-400">
-						{t(
-							geometry
-								? "library.aisaInsights.sampleHint"
-								: "library.aisaInsights.geometryPending",
-						)}
+						{geometry ? copy.sampleHint : copy.geometryPending}
 					</p>
 					<ul className="grid gap-2">
 						{candidates.map((candidate) => (
@@ -293,7 +275,7 @@ function FrameSuggestions({
 									<SeekTime time={candidate.time} onSeek={onSeek} />
 									<span className="break-words">{candidate.sceneTitle}</span>
 									<span className="text-xs text-zinc-400">
-										{t(`library.aisaInsights.advisory.${candidate.advisory}`)}
+										{copy.advisory[candidate.advisory]}
 									</span>
 								</div>
 								{geometry && (
@@ -322,6 +304,7 @@ function ContentReview({
 	reference?: InsightsProps["reference"];
 }) {
 	const { t } = useT();
+	const copy = useAisaCopy();
 	const review = useMemo(() => collectAisaReview(analysis), [analysis]);
 	const [upload, setUpload] = useState<AisaReviewReference | null>(null);
 	const [referenceState, setReferenceState] = useState<
@@ -347,11 +330,8 @@ function ContentReview({
 	}
 
 	return (
-		<section
-			className="space-y-2 text-sm"
-			aria-label={t("library.aisaInsights.review")}
-		>
-			<h4 className="font-medium">{t("library.aisaInsights.review")}</h4>
+		<section className="space-y-2 text-sm" aria-label={copy.review}>
+			<h4 className="font-medium">{copy.review}</h4>
 			{(analysis.inputLanguageCodes?.length ?? 0) > 0 && (
 				<p className="text-zinc-300">
 					{t("library.analysisFields.inputLanguageCodes")} ·{" "}
@@ -360,7 +340,7 @@ function ContentReview({
 			)}
 			<details className="rounded border border-zinc-800 p-2">
 				<summary className="cursor-pointer">
-					{t("library.aisaInsights.generatedRatings")} ·{" "}
+					{copy.generatedRatings} ·{" "}
 					{analysis.ratings?.length || t("library.unreported")}
 				</summary>
 				{analysis.ratings?.length ? (
@@ -380,17 +360,14 @@ function ContentReview({
 				) : null}
 			</details>
 			<div className="flex flex-wrap items-center gap-2 text-xs">
-				<span className="font-medium">
-					{t("library.aisaInsights.shotAdvisories")}
-				</span>
+				<span className="font-medium">{copy.shotAdvisories}</span>
 				{(["REPORTED", "NO_FINDINGS", "BLOCKED", "UNAVAILABLE"] as const).map(
 					(state) => (
 						<span
 							key={state}
 							className="rounded border border-zinc-700 px-2 py-0.5"
 						>
-							{t(`library.aisaInsights.advisory.${state}`)} ·{" "}
-							{review.shotCoverage[state]}
+							{copy.advisory[state]} · {review.shotCoverage[state]}
 						</span>
 					),
 				)}
@@ -404,7 +381,7 @@ function ContentReview({
 						>
 							<SeekTime time={shot.start} onSeek={onSeek} />
 							<span className="text-amber-300">
-								{t(`library.aisaInsights.advisory.${shot.state}`)}
+								{copy.advisory[shot.state]}
 							</span>
 							<span className="break-words text-zinc-400">
 								{shot.advisories
@@ -429,12 +406,10 @@ function ContentReview({
 				</ul>
 			)}
 			<details className="rounded border border-zinc-800 p-2">
-				<summary className="cursor-pointer">
-					{t("library.aisaInsights.catalog")}
-				</summary>
+				<summary className="cursor-pointer">{copy.catalog}</summary>
 				<div className="mt-2 space-y-2">
 					<label className="grid gap-1 text-sm">
-						{t("library.aisaInsights.referenceFile")}
+						{copy.referenceFile}
 						<input
 							type="file"
 							accept=".json,application/json"
@@ -448,17 +423,17 @@ function ContentReview({
 						/>
 					</label>
 					<p className="break-words text-xs text-zinc-400">
-						{t("library.aisaInsights.referenceHint")}
+						{copy.referenceHint}
 					</p>
 					{referenceState === "error" && (
 						<p role="alert" className="text-amber-300">
-							{t("library.aisaInsights.referenceInvalid")}
+							{copy.referenceInvalid}
 						</p>
 					)}
 					{upload && (
 						<div className="flex flex-wrap items-center gap-1">
 							<span role="status" className="text-zinc-300">
-								{t("library.aisaInsights.referenceLoaded")}
+								{copy.referenceLoaded}
 							</span>
 							<Button
 								variant="ghost"
@@ -466,7 +441,7 @@ function ContentReview({
 								disabled={referenceState === "reading"}
 								onClick={() => setUpload(null)}
 							>
-								{t("library.aisaInsights.clearReference")}
+								{copy.clearReference}
 							</Button>
 						</div>
 					)}
@@ -479,12 +454,12 @@ function ContentReview({
 											? "library.description"
 											: `library.analysisFields.${field}`,
 									)}{" "}
-									· {t(`library.aisaInsights.catalogState.${status}`)}
+									· {copy.catalogState[status]}
 								</p>
 								{status !== "MATCH" && (
 									<div className="max-h-32 overflow-auto whitespace-pre-wrap text-zinc-400">
 										<p>
-											{t("library.aisaInsights.catalogReference")} · {expected}
+											{copy.catalogReference} · {expected}
 										</p>
 										<p>AISA · {observed || t("library.unreported")}</p>
 									</div>
@@ -494,9 +469,7 @@ function ContentReview({
 					</ul>
 					{ratingResults.length > 0 && (
 						<div className="space-y-1">
-							<p className="font-medium">
-								{t("library.aisaInsights.ratingPolicy")}
-							</p>
+							<p className="font-medium">{copy.ratingPolicy}</p>
 							<ul>
 								{ratingResults.map(
 									({ region, system, observed, allowed, status }, index) => (
@@ -504,11 +477,9 @@ function ContentReview({
 											key={`${region}:${system}:${index}`}
 											className="break-words"
 										>
-											{region} · {system} ·{" "}
-											{t(`library.aisaInsights.catalogState.${status}`)}
+											{region} · {system} · {copy.catalogState[status]}
 											<p className="text-zinc-400">
-												{t("library.aisaInsights.catalogReference")} ·{" "}
-												{allowed.join(", ")} / AISA ·{" "}
+												{copy.catalogReference} · {allowed.join(", ")} / AISA ·{" "}
 												{observed.join(", ") || t("library.unreported")}
 											</p>
 										</li>
@@ -529,7 +500,7 @@ export function AisaInsights({
 	reference,
 	onSeek,
 }: InsightsProps) {
-	const { t } = useT();
+	const copy = useAisaCopy();
 	const [open, setOpen] = useState(false);
 	return (
 		<details
@@ -537,7 +508,7 @@ export function AisaInsights({
 			onToggle={(event) => setOpen(event.currentTarget.open)}
 		>
 			<summary className="cursor-pointer font-semibold focus-visible:outline-2 focus-visible:outline-emerald-400">
-				{t("library.aisaInsights.title")}
+				{copy.title}
 			</summary>
 			{open && (
 				<div className="mt-3 grid gap-4 divide-y divide-zinc-800 [&>section+section]:pt-4">

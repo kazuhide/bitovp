@@ -159,8 +159,7 @@ describe("catalogue parity", () => {
 		// S3 watch folders add Lambda setup, token instructions, and queued-job deletion guidance.
 		// The VOD wizard shows the active delivery spec when viewing another spec.
 		// The selected reset preview explains active File QC work.
-		// AISA metadata adds sample geometry guidance.
-		pinWithDriftAid(long.length, 1794, "long");
+		pinWithDriftAid(long.length, 1792, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -213,8 +212,7 @@ describe("catalogue parity", () => {
 		// OBS connection fields and the revised startup copy change the short values.
 		// S3 watch folders add trigger, token, and webhook labels.
 		// The reset catalogue adds File QC reports and names QC profiles.
-		// AISA editing and review adds marker, framing, and evidence labels.
-		pinWithDriftAid(short.size, 4073, "short");
+		pinWithDriftAid(short.size, 4038, "short");
 	});
 
 	/**

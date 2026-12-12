@@ -9,6 +9,7 @@ import {
 } from "@bitovp/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -209,6 +210,7 @@ function PlaybackAttempt({
 	onRetry,
 }: PlaybackSurfaceProps & { onRetry: () => void }) {
 	const { t } = useT();
+	const aisa = useAisaCopy();
 	/**
 	 * State, not a ref — and this is load-bearing.
 	 *
@@ -1280,9 +1282,7 @@ function PlaybackAttempt({
 						/>
 						{t("library.subjectOverlay")}
 					</label>
-					{showSubjects && (
-						<p className="mt-1">{t("library.subjectOverlayHint")}</p>
-					)}
+					{showSubjects && <p className="mt-1">{aisa.overlayHint}</p>}
 				</div>
 			)}
 			<div className="relative" ref={setOverlayHost}>

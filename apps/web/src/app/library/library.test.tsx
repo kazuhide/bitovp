@@ -8,6 +8,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PlaybackSurfaceProps } from "@/app/vod/jobs/[id]/playback-surface";
 import { DocumentOrganizationContext } from "@/components/providers";
+import { aisaCopy } from "@/lib/aisa-copy";
 import { en } from "@/lib/i18n/messages/en";
 import { renderLocalized, renderWithQuery } from "@/test/render";
 
@@ -101,7 +102,7 @@ const playableSource: LibrarySourceView = {
 
 it("keeps one AISA review disclosure when decoded video dimensions change", () => {
 	renderWithQuery(<SourcePanel source={playableSource} />);
-	const title = en.library.aisaInsights.title;
+	const title = aisaCopy.en.title;
 	expect(screen.getAllByText(title)).toHaveLength(1);
 	const props = playback.mock.calls.at(-1)?.[0] as
 		| PlaybackSurfaceProps

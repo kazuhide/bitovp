@@ -104,6 +104,8 @@ function prepareAppearanceMatch() {
 	subject.description = `A person wearing a ${clothing}.`;
 	scene.content = {
 		objects: [],
+		dynamics: undefined,
+		settings: undefined,
 		characters: [
 			{
 				name: "Mira",

@@ -17,7 +17,8 @@
 		"./local-semantic-diagnostic-probe": "./src/local-semantic-diagnostic-probe.ts",
 		"./local-caption-config": "./src/content-editing/local-caption-config-node.ts",
 		"./local-story-flow-server": "./src/local-story-flow-server.ts",
-		"./local-story-flow-hierarchy": "./src/local-story-flow-hierarchy.ts"
+		"./local-story-flow-hierarchy": "./src/local-story-flow-hierarchy.ts",
+		"./aisa-insights": "./src/aisa-insights.ts"
 	},
 	"scripts": {
 		"test": "vitest run",

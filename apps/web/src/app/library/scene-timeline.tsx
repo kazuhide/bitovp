@@ -1,7 +1,9 @@
 "use client";
-import { aisaEditType, type SceneAnalysisDocument } from "@bitovp/core";
+import type { SceneAnalysisDocument } from "@bitovp/core";
+import { aisaEditType } from "@bitovp/core/aisa-insights";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { InfoHint } from "@/components/ui/info-hint";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
 import { SceneNavigator } from "./scene-navigator";
 
@@ -71,6 +73,7 @@ export function SceneTimeline({
 	onSeek: (seconds: number) => void;
 }) {
 	const { t } = useT();
+	const copy = useAisaCopy();
 	const [zoom, setZoom] = useState(1);
 	const current =
 		time === null
@@ -126,7 +129,7 @@ export function SceneTimeline({
 												</span>
 												{edit && (
 													<span className="block truncate text-zinc-300">
-														{t(`library.aisaInsights.marker.${edit}`)}
+														{copy.marker[edit]}
 													</span>
 												)}
 												<span className="line-clamp-2 break-words">

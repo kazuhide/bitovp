@@ -138,6 +138,34 @@ describe("reconcileStartFailure", () => {
 });
 
 describe("owned START retry control", () => {
+	it("rechecks admission before a retry that would send a fresh START", async () => {
+		const refused = new Error("Synthetic organization deactivation");
+		let sends = 0;
+		let readbacks = 0;
+		const control = {
+			check: async () => {},
+			sleep: async () => {},
+			beforeSend: async () => {
+				if (readbacks > 0) throw refused;
+			},
+		};
+		await expect(
+			startWithRetry1004(
+				async () => {
+					if (++sends === 1) throw err1004();
+				},
+				async () => {
+					readbacks++;
+					return { status: "CREATED" };
+				},
+				control,
+				{ requireCreatedBeforeRetry: true },
+			),
+		).rejects.toBe(refused);
+		expect(sends).toBe(1);
+		expect(readbacks).toBe(1);
+	});
+
 	it.each([
 		"ERROR",
 		"UNKNOWN",

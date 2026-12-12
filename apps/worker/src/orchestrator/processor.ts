@@ -115,6 +115,8 @@ export type OrchestratorDeps = {
 	fileQcStaging?: FileQcStagingDriver;
 	/** Available only to a trusted File QC publication runner. */
 	fileQcDelivery?: FileQcDeliveryHandler;
+	/** Consult the live organization before a fresh staged provider START. */
+	isOrganizationActive?: (organizationId: string) => Promise<boolean>;
 	validateInputPreparation?: (
 		plan: import("@bitovp/core").EncodingPlan,
 	) => Promise<void>;
@@ -1140,6 +1142,14 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
+						...(stagedPublication && {
+							beforeSend: async () => {
+								if (!(await deps.isOrganizationActive?.(row.organizationId)))
+									throw new Error(
+										"Organization is inactive; starting File QC staging was suppressed.",
+									);
+							},
+						}),
 						sleep: deps.sleep,
 					},
 					apiKey: account.apiKey,

@@ -5928,6 +5928,39 @@ describe("trusted staged File QC publication", () => {
 		expect(h.completion).not.toHaveBeenCalled();
 	});
 
+	it("does not dispatch staged START when the organization deactivates during provider qualification", async () => {
+		const h = publicationSetup();
+		let active = true;
+		h.io.assertStartBindings.mockImplementationOnce(async () => {
+			active = false;
+		});
+		const isOrganizationActive = vi.fn(async () => active);
+		const deps = {
+			...h.deps,
+			fileQcStaging: { qualify: h.qualify },
+			isOrganizationActive,
+			makeSdk: (options: Parameters<OrchestratorDeps["makeSdk"]>[0]) => ({
+				...h.sdk,
+				startEncoding: async (...args: Parameters<SdkOps["startEncoding"]>) => {
+					await options.startControl?.beforeSend?.();
+					return h.sdk.startEncoding(...args);
+				},
+			}),
+		};
+		await expect(
+			createOrchestratorProcessor(deps)({ encodingJobId: JOB_ID }),
+		).rejects.toThrow("Organization is inactive");
+		expect(isOrganizationActive).toHaveBeenCalledExactlyOnceWith(
+			publicationOrganization,
+		);
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			fileQcPublicationPhase: "BLOCKED",
+			attemptClaimedAt: null,
+		});
+	});
+
 	it("blocks publication when the provider fails its terminal poll", async () => {
 		const h = publicationSetup();
 		vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({ status: "ERROR" });

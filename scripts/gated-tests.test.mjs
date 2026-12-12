@@ -2415,7 +2415,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"RUN --network=none cd ffmpeg",
 		`printf '%s  %s\\n' "$FFMPEG_FILE_QC_PATCH_SHA256" ${patchTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
-		`printf '%s-fileqc7\\n' "$FFMPEG_VER" > VERSION`,
+		`printf '%s-fileqc8\\n' "$FFMPEG_VER" > VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2552,7 +2552,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc7\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc8\\n' "$FFMPEG_VER" > VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(

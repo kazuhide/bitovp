@@ -71,8 +71,8 @@ appendix is written in the same way.
 ## What is built and where
 
 The build makes two programs, `ffmpeg` and `ffprobe`. They report
-`n8.1.3-34-ga35157abb9-fileqc7`. The upstream revision `a35157abb9` is 34 commits
-after `n8.1.3` on FFmpeg's `release/8.1` branch. The `fileqc7` suffix identifies
+`n8.1.3-34-ga35157abb9-fileqc8`. The upstream revision `a35157abb9` is 34 commits
+after `n8.1.3` on FFmpeg's `release/8.1` branch. The `fileqc8` suffix identifies
 the File QC patch for per-track audio evidence and exact video intervals. The
 programs hold FFmpeg's own codecs, formats and filters, fourteen libraries that
 the same build compiles, and FFmpeg's code for NVIDIA decoding and encoding,
@@ -1490,7 +1490,7 @@ Stage `ffmpeg-build`. One step configures FFmpeg (CI #67, 9.7 s; arm64 #65,
 
 `FFMPEG_VER` records the upstream version. The step checks its commit suffix,
 verifies the File QC patch's SHA-256, applies it with zero fuzz and writes
-the version with its `-fileqc7` suffix to `VERSION`. When configure fails,
+the version with its `-fileqc8` suffix to `VERSION`. When configure fails,
 the step prints the last 60 lines of `ffbuild/config.log`.
 
 ```dockerfile
@@ -1499,13 +1499,13 @@ ARG FFMPEG_COMMIT="a35157abb96167fd7308edc92b55408d5bb084b0"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
-ARG FFMPEG_FILE_QC_PATCH_SHA256="9ee884b7014d9753cc9bd81897e8d742d5d1e96c68ba28d2bcadbb01a0b3928e"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="bce14c97eda778cc93b794e244f06c28d858ad303eaae8a3120c415d9ad5e2a6"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
 RUN --network=none cd ffmpeg \
   && printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
-  && printf '%s-fileqc7\n' "$FFMPEG_VER" > VERSION \
+  && printf '%s-fileqc8\n' "$FFMPEG_VER" > VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \

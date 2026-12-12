@@ -918,6 +918,36 @@ describe("streaming File QC observations", () => {
 		});
 	});
 
+	it("withholds whole-file EOF after an input fault even when FFmpeg drains the decoded prefix", () => {
+		for (const diagnostic of [
+			"[in#0/mov @ 0xabc] [error] Error during demuxing: Invalid data found when processing input",
+			"[in#0/mov @ 0xabc] [warning] corrupt input packet in stream 0",
+			"[out#0/null @ 0xabc] [error] Output failed",
+		]) {
+			const parser = createFileQcParser({
+				...tracks,
+				requireExactVideoEnd: true,
+				minimumFreezeMs: 500,
+			});
+			parser.writeStderr(
+				row(
+					"freezedetect@v0",
+					"lavfi.freezedetect.freeze_start_pts: 1000 tb=1/1000",
+				) +
+					diagnostic +
+					"\n" +
+					row("tpad@v0", "Decoded video frame end: pts=2000 tb=1/1000"),
+			);
+			parser.writeProgress("out_time_us=2000000\nprogress=end\n");
+			const result = parser.finish({ completed: true });
+			expect(result).toMatchObject({
+				completed: false,
+				video: [{ freeze: [], openFreezeAtMs: 1000 }],
+			});
+			expect(result.decodeErrors.count + result.processErrors.count).toBe(1);
+		}
+	});
+
 	it("recognizes real severity tokens, keeps sample bytes split within Unicode, and caps decode evidence", () => {
 		const events: FileQcParserEvent[] = [];
 		const parser = createFileQcParser({

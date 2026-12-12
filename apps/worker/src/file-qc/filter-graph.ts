@@ -339,6 +339,8 @@ export function buildFileQcCommand(options: {
 			"file",
 			"-format_whitelist",
 			FILE_QC_SINGLE_FILE_DEMUXERS,
+			"-err_detect",
+			"explode",
 			"-i",
 			inputPath,
 			...graph.filterGraphs.flatMap((filters) => ["-filter_complex", filters]),

@@ -1372,6 +1372,14 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			return;
 		}
 		if (
+			entry.level === "warning" &&
+			/^in#\d+\b/u.test(entry.context) &&
+			/^corrupt input packet in stream \d+$/u.test(entry.message)
+		) {
+			noteDiagnostic(entry.context, "error", entry.message, false);
+			return;
+		}
+		if (
 			entry.level === "fatal" ||
 			entry.level === "error" ||
 			entry.level === "panic"
@@ -1510,7 +1518,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					phaseIncomplete = true;
 				}
 			}
-			completed &&= !graphReinitialized;
+			// The CLI can flush available frames and report progress=end after a
+			// demux or decode failure. The prefix does not establish whole-file EOF.
+			completed &&= decodeErrors.count === 0 && processErrors.count === 0;
 			if (completed && phaseIncomplete) {
 				noteDiagnostic(
 					"",

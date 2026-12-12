@@ -38,6 +38,8 @@ describe("File QC FFmpeg command", () => {
 			"file",
 			"-format_whitelist",
 			expect.stringContaining("mxf"),
+			"-err_detect",
+			"explode",
 			"-i",
 			BASE.inputPath,
 		]);

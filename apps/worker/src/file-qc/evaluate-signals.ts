@@ -644,20 +644,22 @@ export async function evaluateFileQcSignals(options: {
 		options.referenceRequested &&
 		remediationCadence
 	) {
+		// The inherited intake can predate the cadence change that the
+		// remediation restores. The output's own cadence check remains required.
+		const reference = options.referenceVideoTimeline;
 		if (
-			!matchesRemediationCadence(
-				options.referenceVideoTimeline,
-				remediationCadence.source,
-			)
+			!matchesRemediationCadence(reference, remediationCadence.source) &&
+			!matchesRemediationCadence(reference, remediationCadence.output)
 		)
 			emit(
 				"REMEDIATION_REFERENCE_CADENCE_MISMATCH",
 				"VIDEO_TECH",
 				"ERROR",
-				"The inherited reference does not match the measured input to the telecine conversion",
+				"The inherited reference must match the measured source or corrected cadence and frame count",
 				{
-					reference: options.referenceVideoTimeline ?? null,
+					reference: reference ?? null,
 					expected: remediationCadence.source,
+					expectedAfterCorrection: remediationCadence.output,
 				},
 				{ required: true },
 			);

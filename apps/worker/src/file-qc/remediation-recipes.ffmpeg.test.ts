@@ -2,7 +2,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qcProfileRulesSchema } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { evaluateFileQcSignals } from "./evaluate-signals";
 import { executeRemediation } from "./remediation-executor";
 import {
 	buildRemediationCommand,
@@ -10,6 +12,8 @@ import {
 	parseRemediationLoudnessStats,
 	remediationRecipeSchema,
 } from "./remediation-recipes";
+import { readRemediationVerification } from "./remediation-verification";
+import { scanFileQcSignals } from "./scan";
 import { inspectFileQcStructure } from "./structure";
 
 const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
@@ -166,6 +170,13 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 				"libx264",
 			]),
 		);
+		const reference = await scanFileQcSignals({
+			inputPath: film.path,
+			scratchDir: root,
+			structure: film.structure,
+			captureTimeline: true,
+		});
+		expect(reference.timeline).toMatchObject({ frameCount: 48 });
 		const telecinedPath = join(root, "telecined.mov");
 		run(
 			buildRemediationCommand({
@@ -243,16 +254,54 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 					},
 				}),
 			).rejects.toThrow("verified 3:2 cadence");
+			const recipes = [{ kind: "INVERSE_TELECINE", order }] as const;
 			const { receipt } = await executeRemediation({
 				input,
-				recipes: [{ kind: "INVERSE_TELECINE", order }],
+				recipes,
 				scratchDir: root,
-				async consume({ structure }) {
+				async consume({ path, structure, receipt }) {
 					expect(structure.video[0]).toMatchObject({
 						frameRate: { num: 24_000, den: 1001 },
 						ffprobeScanOrder: "PROGRESSIVE",
 						declaredFrameCount: 48,
 					});
+					const signal = new AbortController().signal;
+					const output = await scanFileQcSignals({
+						inputPath: path,
+						scratchDir: root,
+						structure,
+						captureTimeline: true,
+						signal,
+					});
+					expect(output.timeline).toMatchObject({ frameCount: 48 });
+					const verification: Parameters<typeof evaluateFileQcSignals>[0] = {
+						structure,
+						analysis: output.analysis,
+						observedVideoTimeline: output.timeline,
+						direction: "OUTPUT",
+						requiresSignals: true,
+						requiresMeasuredLoudness: true,
+						remediation: readRemediationVerification(recipes, receipt),
+						profile: qcProfileRulesSchema.parse({
+							formatVersion: 1,
+							standardProfile: "STANDARD_FULL_GUARD",
+						}),
+						artifactConstraints: [],
+						signal,
+					};
+					const independent = await evaluateFileQcSignals(verification);
+					expect(independent.findings).not.toContainEqual(
+						expect.objectContaining({ ruleId: "REMEDIATION_CADENCE_MISMATCH" }),
+					);
+					const inherited = await evaluateFileQcSignals({
+						...verification,
+						referenceRequested: true,
+						referenceVideoTimeline: reference.timeline,
+					});
+					// The matching reference adds no finding. Retain all independent
+					// findings, including those from signal-based field-order detection.
+					expect(inherited.findings).toEqual(independent.findings);
+					expect(inherited.verdict).toBe(independent.verdict);
 				},
 			});
 			expect(receipt.steps[0]?.telecineEvidence).toEqual({

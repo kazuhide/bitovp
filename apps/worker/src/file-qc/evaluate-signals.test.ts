@@ -479,11 +479,34 @@ describe("File QC measured report", () => {
 		expect(report.findings).toEqual([]);
 	});
 
-	it("compares inherited reference and output on the verified telecine clocks", async () => {
+	it.each([
+		{
+			recipe: { kind: "HARD_TELECINE" },
+			sourceFrames: 24,
+			sourceRate: 24_000,
+			outputFrames: 30,
+			outputRate: 30_000,
+			fieldOrder: "tt",
+		},
+		{
+			recipe: { kind: "INVERSE_TELECINE", order: "tff" },
+			sourceFrames: 60,
+			sourceRate: 30_000,
+			outputFrames: 48,
+			outputRate: 24_000,
+			fieldOrder: "progressive",
+		},
+	] as const)("compares an inherited reference on either measured $recipe.kind clock", async ({
+		recipe,
+		sourceFrames,
+		sourceRate,
+		outputFrames,
+		outputRate,
+		fieldOrder,
+	}) => {
 		const parser = measuredParser();
 		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
-		const recipe = { kind: "HARD_TELECINE" } as const;
-		const duration = (frames: number, rate: number): FileQcVideoTimeline => ({
+		const timeline = (frames: number, rate: number): FileQcVideoTimeline => ({
 			clock: "FILTER_PRESENTATION",
 			streamIndex: 0,
 			timeBase: { num: 1, den: rate },
@@ -499,7 +522,11 @@ describe("File QC measured report", () => {
 				{
 					format: { format_name: "mov" },
 					streams: [
-						{ ...video, avg_frame_rate: "30000/1001", field_order: "tt" },
+						{
+							...video,
+							avg_frame_rate: `${outputRate}/1001`,
+							field_order: fieldOrder,
+						},
 					],
 				},
 				{ media: { track: [] } },
@@ -507,30 +534,50 @@ describe("File QC measured report", () => {
 			remediation: {
 				recipes: [recipe],
 				loudness: [],
-				cadence: expectedRemediationCadence(recipe, 24),
+				cadence: expectedRemediationCadence(recipe, sourceFrames),
 			},
 			referenceRequested: true,
-			observedVideoTimeline: duration(30, 30_000),
-			referenceVideoTimeline: duration(24, 24_000),
+			observedVideoTimeline: timeline(outputFrames, outputRate),
 		};
-		await expect(evaluate(input)).resolves.toMatchObject({
-			verdict: "PASS",
-			findings: [],
-		});
+
 		await expect(
-			evaluate({ ...input, observedVideoTimeline: duration(29, 30_000) }),
+			evaluate({
+				...input,
+				referenceVideoTimeline: timeline(sourceFrames, sourceRate),
+			}),
+		).resolves.toMatchObject({ verdict: "PASS", findings: [] });
+		const restoredReference = timeline(outputFrames, outputRate);
+		await expect(
+			evaluate({ ...input, referenceVideoTimeline: restoredReference }),
+		).resolves.toMatchObject({ verdict: "PASS", findings: [] });
+		await expect(
+			evaluate({
+				...input,
+				referenceVideoTimeline: restoredReference,
+				observedVideoTimeline: timeline(outputFrames - 1, outputRate),
+			}),
 		).resolves.toMatchObject({
 			verdict: "FAIL",
 			findings: [{ ruleId: "REMEDIATION_CADENCE_MISMATCH", severity: "ERROR" }],
 		});
-		await expect(
-			evaluate({ ...input, referenceVideoTimeline: duration(23, 24_000) }),
-		).resolves.toMatchObject({
-			verdict: "FAIL",
-			findings: [
-				{ ruleId: "REMEDIATION_REFERENCE_CADENCE_MISMATCH", severity: "ERROR" },
-			],
-		});
+		for (const referenceVideoTimeline of [
+			timeline(sourceFrames - 1, sourceRate),
+			timeline(outputFrames - 1, outputRate),
+			timeline(outputFrames, 25_000),
+			null,
+		]) {
+			await expect(
+				evaluate({ ...input, referenceVideoTimeline }),
+			).resolves.toMatchObject({
+				verdict: "FAIL",
+				findings: [
+					{
+						ruleId: "REMEDIATION_REFERENCE_CADENCE_MISMATCH",
+						severity: "ERROR",
+					},
+				],
+			});
+		}
 	});
 
 	it.each([

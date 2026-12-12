@@ -135,6 +135,56 @@ function prepareAppearanceMatch() {
 }
 
 describe("selected story subjects grounded in AISA coordinates", () => {
+	it.each([
+		false,
+		true,
+	])("checks competing clothing before using a description (exact classification: %s)", (exactClassification) => {
+		const f = prepareAppearanceMatch();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const selected = fixtureItem(characters[0]);
+		selected.description = "Green coat";
+		characters.push({
+			...selected,
+			name: "Nina",
+			description: "Crosses to the window",
+			characterAppearance: {
+				...fixtureItem(selected.characterAppearance),
+				approximateAge: undefined,
+				clothing: "GREEN COAT。",
+			},
+		});
+		const shot = fixtureItem(scene.shots[0]);
+		const rival = fixtureItem(shot.mainSubjects[1]);
+		rival.description = selected.description;
+		shot.mainSubjects = [rival];
+		if (exactClassification) {
+			shot.mainSubjects.push({
+				...rival,
+				classification: "Mira",
+				description: "A different observation",
+				box2d: [300, 180, 700, 300],
+			});
+		}
+
+		const target = resolveLocalStorySubjects(f)[0];
+		expect(target).toMatchObject(
+			exactClassification
+				? {
+						decision: "CROP",
+						reason: "STORY_SUBJECT_MATCHED",
+						subjectIndexes: [1],
+					}
+				: {
+						decision: "FIT",
+						reason: "SUBJECT_UNRESOLVED",
+						subjectIndexes: [],
+						protectedBoxes: [],
+					},
+		);
+		if (!exactClassification) expect(target?.proposal).toBeUndefined();
+	});
+
 	it("requires a unique character description before associating its box", () => {
 		const f = prepareAppearanceMatch();
 		const scene = fixtureItem(f.analysis.scenes[0]);

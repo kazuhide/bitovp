@@ -59,28 +59,42 @@ type StoryScene = ReturnType<
 >["scenes"][number];
 type Character = NonNullable<StoryScene["content"]>["characters"][number];
 
-function appearancePhrases(character: Character): string[] {
-	const observation = character.characterAppearance;
-	if (!observation) return [];
-	return [observation.clothing, observation.distinguishingFeatures]
-		.map((value) => name(value).replace(/[.!?;:,\u3001\u3002]+$/u, ""))
-		.filter((value) => Array.from(value).length >= 18);
-}
+const visualPhrase = (value: string | undefined) =>
+	name(value ?? "")
+		.replace(/[.!?;:,\u3001\u3002]+$/u, "")
+		.trimEnd();
 
-function qualifiedAppearancePhrases(
+function competingVisualPhrases(
 	characters: Character[],
 	character: Character | undefined,
 ) {
+	if (!character) return [];
+	return characters
+		.filter((other) => other !== character)
+		.flatMap((other) => [
+			other.description,
+			other.appearance,
+			...Object.values(other.characterAppearance ?? {}),
+		])
+		.map(visualPhrase)
+		.filter(Boolean);
+}
+
+function qualifiedAppearancePhrases(
+	character: Character | undefined,
+	competingPhrases: string[],
+) {
 	// Age information identifies the new metadata projection, never the
 	// subject. All other characters still count as competing visual evidence.
-	if (character?.characterAppearance?.approximateAge === undefined) return [];
-
-	const otherAppearances = characters
-		.filter((other) => other !== character)
-		.flatMap((other) => [...appearancePhrases(other), name(other.description)]);
-	return appearancePhrases(character).filter(
-		(phrase) => !otherAppearances.some((other) => other.includes(phrase)),
-	);
+	const appearance = character?.characterAppearance;
+	if (appearance?.approximateAge === undefined) return [];
+	return [appearance.clothing, appearance.distinguishingFeatures]
+		.map(visualPhrase)
+		.filter(
+			(phrase) =>
+				Array.from(phrase).length >= 18 &&
+				!competingPhrases.some((other) => other.includes(phrase)),
+		);
 }
 
 /** Resolve shot-local targets through explicit AISA wording and sampled geometry. */
@@ -122,16 +136,13 @@ export function resolveLocalStorySubjects(options: {
 			}
 			const character = named[0];
 			const authoredDescription = character ? name(character.description) : "";
+			const descriptionPhrase = visualPhrase(authoredDescription);
+			const competingPhrases = competingVisualPhrases(characters, character);
 			const uniqueDescription =
-				authoredDescription &&
-				!characters.some(
-					(other) =>
-						other !== character &&
-						name(other.description) === authoredDescription,
-				)
+				descriptionPhrase && !competingPhrases.includes(descriptionPhrase)
 					? authoredDescription
 					: undefined;
-			const phrases = qualifiedAppearancePhrases(characters, character);
+			const phrases = qualifiedAppearancePhrases(character, competingPhrases);
 			const matches = (actual?.mainSubjects ?? []).flatMap((subject, index) => {
 				if (actual && options.input.sceneScope) {
 					const sample = aisaSubjectSampleTime(

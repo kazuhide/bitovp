@@ -28,7 +28,10 @@ import {
 	remediationStructureMismatches,
 	type StoredRemediationLoudnessTarget,
 } from "./remediation-verification";
-import { readFileQcScratchBudget } from "./scratch";
+import {
+	isFileQcScratchCapacityError,
+	readFileQcScratchBudget,
+} from "./scratch";
 import {
 	inspectFileQcStructure,
 	type NormalizedStructuralProbe,
@@ -388,6 +391,13 @@ function assertRemediationStructure(
 	if (issue) throw new Error(issue.message);
 }
 
+function outputScratchFull(nativeWorkStarted: boolean) {
+	return new FileQcMediaError(
+		nativeWorkStarted ? "REMEDIATION_SCRATCH_FULL" : "FILE_QC_SCRATCH_FULL",
+		true,
+	);
+}
+
 /** The output and its directory are owned until the consumer settles. */
 export async function executeRemediation<T>(
 	options: RemediationOptions<T>,
@@ -433,7 +443,11 @@ export async function executeRemediation<T>(
 	const donor = audioSource ? await verifyStagedInput(audioSource) : undefined;
 	const root = await realpath(requireAbsoluteFileQcPath(options.scratchDir));
 	signal?.throwIfAborted();
-	const scratch = await mkdtemp(join(root, "remediation-"));
+	const scratch = await mkdtemp(join(root, "remediation-")).catch((error) => {
+		signal?.throwIfAborted();
+		if (isFileQcScratchCapacityError(error)) throw outputScratchFull(false);
+		throw error;
+	});
 	try {
 		const binary = tools?.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg";
 		const version = await ffmpegVersion(binary, signal);
@@ -558,14 +572,15 @@ export async function executeRemediation<T>(
 			let renderArgs = second.args;
 			let outputBudget: { limit: bigint; error: FileQcMediaError } | undefined;
 			if (maximumOutputBytes !== undefined) {
-				const { availableBytes } = await readFileQcScratchBudget(scratch);
-				if (availableBytes === 0n)
-					throw new FileQcMediaError(
-						nativeWorkStarted
-							? "REMEDIATION_SCRATCH_FULL"
-							: "FILE_QC_SCRATCH_FULL",
-						true,
-					);
+				const { availableBytes } = await readFileQcScratchBudget(scratch).catch(
+					(error) => {
+						signal?.throwIfAborted();
+						if (isFileQcScratchCapacityError(error))
+							throw outputScratchFull(nativeWorkStarted);
+						throw error;
+					},
+				);
+				if (availableBytes === 0n) throw outputScratchFull(nativeWorkStarted);
 				const maximum = BigInt(maximumOutputBytes);
 				const limit = maximum < availableBytes ? maximum : availableBytes;
 				outputBudget = {

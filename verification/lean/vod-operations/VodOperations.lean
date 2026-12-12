@@ -66,8 +66,14 @@ def inRange (fromMs toMs time : Int) : Bool :=
 def finishTime (status : String) (submitted : Int) (finished : Option Int) : Option Int :=
   finished.filter fun endMs => status == "FINISHED" && submitted ≤ endMs
 
-def priorityOf (value : Json) : Option Nat :=
-  value.getNat?.toOption.filter (· ≤ 100)
+def priorityOf (value : Json) : Option Nat := do
+  let .num number := value | none
+  let magnitude := number.mantissa.natAbs
+  -- A larger scale already makes every nonzero magnitude fractional.
+  let divisor := 10 ^ min number.exponent (toString magnitude).length
+  let priority := magnitude / divisor
+  if number.mantissa ≥ 0 && magnitude % divisor == 0 && priority ≤ 100
+  then some priority else none
 
 def withinTarget (targetMs : Nat) (samples : List Nat) : Nat :=
   samples.countP (· ≤ targetMs)
@@ -135,7 +141,9 @@ private def bucketMinutes (buckets : Json) (key : String) : Option JsonNumber :=
 def dailyEncodingMinutes (buckets : Json) : Option Json := do
   let components ← ["SD", "HD", "UHD", "AUDIO", "UNKNOWN"].mapM (bucketMinutes buckets)
   let total := components.foldl addMinutes 0
-  if finiteMinutes total then some (.num total) else none
+  -- Emit an unscaled zero so even a cancellation at high precision is valid JSON.
+  if total.mantissa == 0 then some (.num 0)
+  else if finiteMinutes total then some (.num total) else none
 
 theorem no_buckets_no_billing : dailyEncodingMinutes Json.null = none := rfl
 

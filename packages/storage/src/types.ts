@@ -148,6 +148,14 @@ export class VersionExpectationUnsupportedError extends Error {
 	}
 }
 
+/** The response metadata describes a different byte range than the request. */
+export class InvalidObjectRangeResponseError extends Error {
+	constructor() {
+		super("Storage response does not match the requested byte range");
+		this.name = "InvalidObjectRangeResponseError";
+	}
+}
+
 export type GetObjectInput = {
 	bucket: string;
 	key: string;

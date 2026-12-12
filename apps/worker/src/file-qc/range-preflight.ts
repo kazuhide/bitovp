@@ -7,7 +7,10 @@ import { MediaOperationError } from "../library-editing/process";
 import { createVodRangeBridge } from "../vod-input-preview/range-bridge";
 import { FileQcMediaError, type FileQcObjectSource } from "./media-job";
 import { readFileQcMediaInfoRange } from "./mediainfo-range";
-import { inspectFileQcRangeStructure } from "./structure";
+import {
+	inspectFileQcRangeStructure,
+	type NormalizedStructuralProbe,
+} from "./structure";
 
 async function readMediaInfoChunk(
 	loopbackUrl: string,
@@ -59,6 +62,7 @@ export async function readFileQcRangePreflight(
 		createBrowser?: typeof createBrowserForCredential;
 	},
 ) {
+	options.signal.throwIfAborted();
 	const { credential, identity, bucket, key, namespaceId } = source;
 	if (
 		credential.provider !== "AWS_S3" &&
@@ -75,48 +79,92 @@ export async function readFileQcRangePreflight(
 	if (fileQcStorageNamespace(credential) !== namespaceId) {
 		throw new FileQcMediaError("FILE_QC_STORAGE_NAMESPACE_CHANGED");
 	}
-	const bridge = await createVodRangeBridge({
-		sources: [
-			{
-				source: { key: "input", bucket, objectKey: key, credentialId: "input" },
-				identity,
-			},
-		],
-		browserFor: async () =>
-			(options.createBrowser ?? createBrowserForCredential)(credential, {
-				endpointAllowlist: options.endpointAllowlist,
-				readTimeoutMs: 15_000,
-				disableS3ExpressSessionAuth: true,
-			}),
-		signal: options.signal,
-		maxBytes: 32 * 1024 ** 2,
-		maxRequestBytes: 4 * 1024 ** 2,
-		maxRequests: 128,
-		verifyRangeResponse: true,
-	});
+	const deadline = new AbortController();
+	const signal = AbortSignal.any([options.signal, deadline.signal]);
+	// Keep ffprobe's existing wall-clock allowance as the ceiling for the
+	// entire operation. The individual probe and Range request caps still apply.
+	const timer = setTimeout(
+		() => deadline.abort(new FileQcMediaError("FILE_QC_RANGE_TIMED_OUT", true)),
+		60_000,
+	).unref();
 	try {
-		const loopbackUrl = bridge.urlFor("input");
-		const size = identity.size;
-		const structure = await inspectFileQcRangeStructure(
-			loopbackUrl,
-			options,
-			async () => {
+		const bridge = await createVodRangeBridge({
+			sources: [
+				{
+					source: {
+						key: "input",
+						bucket,
+						objectKey: key,
+						credentialId: "input",
+					},
+					identity,
+				},
+			],
+			browserFor: async () =>
+				(options.createBrowser ?? createBrowserForCredential)(credential, {
+					endpointAllowlist: options.endpointAllowlist,
+					readTimeoutMs: 15_000,
+					disableS3ExpressSessionAuth: true,
+				}),
+			signal,
+			maxBytes: 32 * 1024 ** 2,
+			maxRequestBytes: 4 * 1024 ** 2,
+			maxRequests: 128,
+			verifyRangeResponse: true,
+		}).catch((error: unknown) => {
+			signal.throwIfAborted();
+			throw error;
+		});
+		let structure: NormalizedStructuralProbe;
+		try {
+			const loopbackUrl = bridge.urlFor("input");
+			const size = identity.size;
+			structure = await inspectFileQcRangeStructure(
+				loopbackUrl,
+				{ ffprobePath: options.ffprobePath, signal },
+				async () => {
+					bridge.throwIfFailed();
+					const { mediaInfo } = await readFileQcMediaInfoRange({
+						size,
+						mediaInfoPath: options.mediaInfoPath,
+						signal,
+						readChunk: (offset, length, signal) =>
+							readMediaInfoChunk(loopbackUrl, size, offset, length, signal),
+					});
+					return mediaInfo;
+				},
+			);
+			bridge.throwIfFailed();
+		} catch (error) {
+			options.signal.throwIfAborted();
+			try {
 				bridge.throwIfFailed();
-				const { mediaInfo } = await readFileQcMediaInfoRange({
-					size,
-					mediaInfoPath: options.mediaInfoPath,
-					signal: options.signal,
-					readChunk: (offset, length, signal) =>
-						readMediaInfoChunk(loopbackUrl, size, offset, length, signal),
-				});
-				return mediaInfo;
-			},
-		);
-		bridge.throwIfFailed();
-		const { ffprobeVersion, mediaInfoVersion } = structure.tools;
-		if (bridge.bytesRead === 0 || !ffprobeVersion || !mediaInfoVersion) {
-			throw new FileQcMediaError("FILE_QC_RANGE_EVIDENCE_UNAVAILABLE");
+			} catch (failure) {
+				if (failure instanceof MediaOperationError) {
+					switch (failure.code) {
+						case "SOURCE_CHANGED":
+							throw new FileQcMediaError("FILE_QC_OBJECT_VERSION_CHANGED");
+						case "SOURCE_READ_LIMIT":
+							throw new FileQcMediaError("FILE_QC_RANGE_BUDGET_EXHAUSTED");
+						case "SOURCE_UNVERIFIED":
+						case "SOURCE_UNSUPPORTED":
+							throw new FileQcMediaError("FILE_QC_VERIFIED_RANGE_UNAVAILABLE");
+						default:
+							throw new FileQcMediaError("FILE_QC_STORAGE_READ_FAILED", true);
+					}
+				}
+				throw failure;
+			}
+			signal.throwIfAborted();
+			throw error;
+		} finally {
+			await bridge.close();
 		}
+
+		signal.throwIfAborted();
+		const { ffprobeVersion, mediaInfoVersion } = structure.tools;
+		if (bridge.bytesRead === 0 || !ffprobeVersion || !mediaInfoVersion)
+			throw new FileQcMediaError("FILE_QC_RANGE_EVIDENCE_UNAVAILABLE");
 		return {
 			structure,
 			scope: "STRUCTURAL" as const,
@@ -124,27 +172,7 @@ export async function readFileQcRangePreflight(
 			requests: bridge.requestCount,
 			tools: { ffprobeVersion, mediaInfoVersion },
 		};
-	} catch (error) {
-		try {
-			bridge.throwIfFailed();
-		} catch (failure) {
-			if (failure instanceof MediaOperationError) {
-				switch (failure.code) {
-					case "SOURCE_CHANGED":
-						throw new FileQcMediaError("FILE_QC_OBJECT_VERSION_CHANGED");
-					case "SOURCE_READ_LIMIT":
-						throw new FileQcMediaError("FILE_QC_RANGE_BUDGET_EXHAUSTED");
-					case "SOURCE_UNVERIFIED":
-					case "SOURCE_UNSUPPORTED":
-						throw new FileQcMediaError("FILE_QC_VERIFIED_RANGE_UNAVAILABLE");
-					default:
-						throw new FileQcMediaError("FILE_QC_STORAGE_READ_FAILED", true);
-				}
-			}
-			throw failure;
-		}
-		throw error;
 	} finally {
-		await bridge.close();
+		clearTimeout(timer);
 	}
 }

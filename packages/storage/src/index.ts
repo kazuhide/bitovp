@@ -54,6 +54,7 @@ export type {
 export {
 	clampLimit,
 	describeStorageError,
+	InvalidObjectRangeResponseError,
 	MAX_PAGE_SIZE,
 	ObjectCreateConflictError,
 	ObjectCreateSizeLimitError,

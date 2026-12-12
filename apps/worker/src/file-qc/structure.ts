@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { identifyFileQcRangeContainer } from "@bitovp/core";
 import { z } from "zod";
 import {
 	FILE_QC_SINGLE_FILE_DEMUXERS,
@@ -370,6 +371,7 @@ function summarizeStream(stream: IndexedStream) {
 export function normalizeFileQcStructure(
 	ffprobe: unknown,
 	mediaInfo: unknown | null,
+	options: { requireRangeContainer?: boolean } = {},
 ) {
 	const ff = ffprobeSchema.parse(ffprobe);
 	const mi = mediaInfo === null ? null : mediaInfoSchema.parse(mediaInfo);
@@ -399,6 +401,17 @@ export function normalizeFileQcStructure(
 	);
 	const videoMatches = typeTracks(videoStreams, tracks, "Video");
 	const audioMatches = typeTracks(audioStreams, tracks, "Audio");
+	const mediaInfoFormat = token(general.Format);
+	const rangeContainer = options.requireRangeContainer
+		? normalizeRangeContainer(
+				ff.format,
+				formats,
+				general,
+				mediaInfoFormat,
+				audioStreams,
+				audioMatches,
+			)
+		: {};
 	const unresolvedDolbyE = tracks.some((track) => {
 		if (track["@type"] !== "Audio" || !hasDolbyE(track)) return false;
 		const match = audioStreams[audioMatches.indexOf(track)];
@@ -420,12 +433,13 @@ export function normalizeFileQcStructure(
 		},
 		container: {
 			formats,
-			mediaInfoFormat: token(general.Format),
+			mediaInfoFormat,
 			formatProfile: token(general.Format_Profile),
 			startMs: milliseconds(ff.format.start_time),
 			durationMs: milliseconds(ff.format.duration),
 			sizeBytes: integer(ff.format.size),
 			bitRate: integer(ff.format.bit_rate),
+			...rangeContainer,
 		},
 		video: videoStreams.map((stream, ordinal) => {
 			const media = videoMatches[ordinal] ?? {};
@@ -544,6 +558,51 @@ export function normalizeFileQcStructure(
 	};
 }
 
+function normalizeRangeContainer(
+	format: RawFields,
+	formats: string[],
+	general: RawFields,
+	mediaInfoFormat: string | null,
+	audioStreams: IndexedStream[],
+	audioMatches: (RawFields | undefined)[],
+) {
+	const tags = record(format.tags);
+	const legacyQuickTimePcmTag = audioStreams.find((stream, ordinal) => {
+		const id = streamId(stream.id);
+		const media = audioMatches[ordinal];
+		const entry = stream.codec_tag_string;
+		return (
+			id !== null &&
+			streamId(media?.ID) === id &&
+			media?.Format === "PCM" &&
+			media.CodecID === entry &&
+			((entry === "sowt" && stream.codec_name === "pcm_s16le") ||
+				(entry === "twos" && stream.codec_name === "pcm_s16be"))
+		);
+	})?.codec_tag_string;
+	const proof = identifyFileQcRangeContainer({
+		formats,
+		mediaInfoFormat,
+		rangeEvidence: {
+			ffprobeMajorBrand: tags.major_brand ?? null,
+			mediaInfoMajorBrand: general.CodecID ?? null,
+			ffprobeCompatibleBrands: tags.compatible_brands ?? null,
+			mediaInfoCompatibleBrands:
+				typeof general.CodecID_Compatible === "string"
+					? general.CodecID_Compatible.split("/")
+					: (general.CodecID_Compatible ?? null),
+			mediaInfoProfile: general.Format_Profile ?? null,
+			legacyQuickTimePcmTag: legacyQuickTimePcmTag ?? null,
+		},
+	});
+	if (!proof) {
+		throw new Error(
+			"File QC requires a confirmed MOV or MP4 container for range inspection",
+		);
+	}
+	return { rangeFamily: proof.family, rangeEvidence: proof.evidence };
+}
+
 export type NormalizedStructuralProbe = ReturnType<
 	typeof normalizeFileQcStructure
 >;
@@ -657,7 +716,9 @@ export async function inspectFileQcRangeStructure(
 		],
 		options,
 	);
-	return normalizeFileQcStructure(ffprobe, await readMediaInfo());
+	return normalizeFileQcStructure(ffprobe, await readMediaInfo(), {
+		requireRangeContainer: true,
+	});
 }
 
 export async function inspectFileQcStructure(

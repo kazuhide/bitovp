@@ -135,7 +135,20 @@ const structuralResult = {
 	sourceIdentity,
 	structuralProbe: {
 		tools: { ...inspectionTools, mediaInfoAvailable: true },
-		container: { formats: ["mov", "mp4"], durationMs: 5_000 },
+		container: {
+			formats: ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"],
+			durationMs: 5_000,
+			mediaInfoFormat: "MPEG-4",
+			rangeFamily: "MOV",
+			rangeEvidence: {
+				ffprobeMajorBrand: "qt  ",
+				mediaInfoMajorBrand: "qt  ",
+				ffprobeCompatibleBrands: "qt  ",
+				mediaInfoCompatibleBrands: ["qt  "],
+				mediaInfoProfile: "QuickTime",
+				legacyQuickTimePcmTag: null,
+			},
+		},
 		video: [{ index: 0, codec: "h264" }],
 		audio: [],
 	},
@@ -1456,6 +1469,33 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 				}),
 			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			const container = structuralResult.structuralProbe.container;
+			for (const invalid of [
+				{ formats: container.formats },
+				{ ...container, rangeFamily: "MP4" },
+				{
+					...container,
+					rangeFamily: "MP4",
+					rangeEvidence: {
+						...container.rangeEvidence,
+						ffprobeMajorBrand: "3gp6",
+						mediaInfoMajorBrand: "3gp6",
+						ffprobeCompatibleBrands: "3gp6isomiso2avc1",
+						mediaInfoCompatibleBrands: ["3gp6", "isom", "iso2", "avc1"],
+						mediaInfoProfile: "3GPP Media Release 6 Basic",
+					},
+				},
+			]) {
+				await expect(
+					finalizeFastStructuralFileQcJob(a, lease, {
+						...structuralResult,
+						structuralProbe: {
+							...structuralResult.structuralProbe,
+							container: invalid,
+						},
+					}),
+				).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			}
 			await expect(
 				finalizeFastStructuralFileQcJob(a, lease, structuralResult),
 			).resolves.toBe(true);

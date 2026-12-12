@@ -227,6 +227,7 @@ export {
 	standardFileQcStageChecks,
 	supportsFileQcRemediationOutputProfile,
 } from "./file-qc/profiles";
+export { identifyFileQcRangeContainer } from "./file-qc/range-container";
 export type {
 	FileQcOutputFinding,
 	FileQcReferenceBinding,

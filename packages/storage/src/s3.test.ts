@@ -52,6 +52,7 @@ vi.mock("@aws-sdk/client-s3", () => ({
 import { createS3Browser } from "./s3";
 import {
 	describeStorageError,
+	InvalidObjectRangeResponseError,
 	ObjectVersionMismatchError,
 	VersionExpectationUnsupportedError,
 } from "./types";
@@ -524,32 +525,30 @@ describe("createS3Browser exact-version reads", () => {
 			ContentRange: "bytes 5-14/42",
 			$metadata: { httpStatusCode: 206 },
 		};
-		for (const correction of [
-			{ ContentRange: "bytes 6-15/42" },
-			{ ContentRange: "bytes 5-14/84" },
-			{ ETag: '"etag-2"' },
-			{ VersionId: "v-2" },
-			{ ContentLength: 42 },
-			{ $metadata: { httpStatusCode: 200 } },
-		]) {
+		for (const [correction, expectedError] of [
+			[{ ContentRange: "bytes 6-15/42" }, InvalidObjectRangeResponseError],
+			[{ ContentRange: "bytes 5-14/84" }, InvalidObjectRangeResponseError],
+			[{ ContentLength: 42 }, InvalidObjectRangeResponseError],
+			[{ $metadata: { httpStatusCode: 200 } }, InvalidObjectRangeResponseError],
+			[{ ETag: '"etag-2"' }, ObjectVersionMismatchError],
+			[{ VersionId: "v-2" }, ObjectVersionMismatchError],
+			[
+				{ ContentRange: "bytes 6-15/42", VersionId: "v-2" },
+				ObjectVersionMismatchError,
+			],
+			[{ ContentRange: undefined }, VersionExpectationUnsupportedError],
+			[
+				{ ContentRange: "bytes 6-15/42", VersionId: undefined },
+				VersionExpectationUnsupportedError,
+			],
+		] as const) {
 			const stream = readableBody();
 			send.mockResolvedValueOnce({ ...metadata, ...correction, Body: stream });
 			await expect(browser.getObject?.(input)).rejects.toBeInstanceOf(
-				ObjectVersionMismatchError,
+				expectedError,
 			);
 			expect(stream.destroyed).toBe(true);
 		}
-
-		const missing = readableBody();
-		send.mockResolvedValueOnce({
-			...metadata,
-			ContentRange: undefined,
-			Body: missing,
-		});
-		await expect(browser.getObject?.(input)).rejects.toBeInstanceOf(
-			VersionExpectationUnsupportedError,
-		);
-		expect(missing.destroyed).toBe(true);
 
 		const exact = readableBody();
 		send.mockResolvedValueOnce({ ...metadata, Body: exact });
@@ -657,7 +656,13 @@ describe("createS3Browser exact-version reads", () => {
 		);
 		const browser = createS3Browser({ credentials, region: "us-east-1" });
 		const err = await browser
-			.getObject?.({ bucket: "b", key: "k", expect: { etag: '"old"' } })
+			.getObject?.({
+				bucket: "b",
+				key: "k",
+				expect: { etag: '"old"' },
+				expectSize: 42,
+				range: { start: 5, end: 14 },
+			})
 			.catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(ObjectVersionMismatchError);
 		expect((err as ObjectVersionMismatchError).bucket).toBe("b");

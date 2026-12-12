@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { verificationRequestSha256 } from "@bitovp/core";
 import { parseFileQcProfileSnapshot } from "@bitovp/db";
@@ -226,6 +228,79 @@ it.each([
 	]);
 	expect(mocks.createBrowser).toHaveBeenCalledTimes(2);
 	expect(mocks.dispose).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+	{ upstream: 206, status: 502, error: "Media preview unavailable" },
+	{ upstream: 412, status: 409, error: "The media object has changed" },
+])("returns $status when the S3 endpoint returns $upstream for the pinned slice", async ({
+	upstream,
+	status,
+	error,
+}) => {
+	const requested: unknown[] = [];
+	const server = createServer((request, response) => {
+		const url = new URL(request.url ?? "/", "http://127.0.0.1");
+		requested.push({
+			path: url.pathname,
+			range: request.headers.range,
+			match: request.headers["if-match"],
+			version: url.searchParams.get("versionId"),
+		});
+		if (upstream === 412) {
+			response
+				.writeHead(412, { "Content-Type": "application/xml" })
+				.end("<Error><Code>PreconditionFailed</Code></Error>");
+			return;
+		}
+		response
+			.writeHead(206, {
+				"Content-Range": "bytes 3-8/32",
+				"Content-Length": 6,
+				ETag: sourceIdentity.etag,
+				"x-amz-version-id": sourceIdentity.versionId,
+			})
+			.end("offset");
+	});
+	try {
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const address = server.address();
+		if (!address || typeof address === "string")
+			throw new Error("Missing storage fixture address");
+		vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", "127.0.0.1");
+		selectStorage({
+			...generic,
+			namespaceId: `http://127.0.0.1:${address.port}`,
+			config: { host: "127.0.0.1", port: address.port, ssl: false },
+		});
+		const { createBrowserForCredential } =
+			await vi.importActual<typeof import("@bitovp/storage")>(
+				"@bitovp/storage",
+			);
+		mocks.createBrowser.mockImplementation(createBrowserForCredential);
+		const descriptor = await route();
+		expect(descriptor.status).toBe(200);
+		const { grant } = await descriptor.json();
+		const response = await route(grant);
+		expect(response.status).toBe(status);
+		expect(response.headers.get("Content-Range")).toBeNull();
+		expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+		expect(await response.json()).toEqual({ error });
+		expect(requested).toEqual([
+			{
+				path: "/fixture-media/fixture.mp4",
+				range: "bytes=2-7",
+				match: sourceIdentity.etag,
+				version: sourceIdentity.versionId,
+			},
+		]);
+	} finally {
+		await new Promise<void>((resolve) => {
+			server.close(() => resolve());
+			server.closeAllConnections();
+		});
+	}
 });
 
 it("rejects replay by another viewer, tenant, session and expired grants before opening storage", async () => {

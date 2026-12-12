@@ -4,6 +4,7 @@ import type { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import type { VodInputTimelineSource } from "@bitovp/core/vod-input-timeline";
 import {
+	InvalidObjectRangeResponseError,
 	type ObjectIdentity,
 	type ObjectStorageBrowser,
 	ObjectVersionMismatchError,
@@ -111,9 +112,11 @@ export async function createVodRangeBridge(input: {
 				? new MediaOperationError("SOURCE_CHANGED")
 				: error instanceof VersionExpectationUnsupportedError
 					? new MediaOperationError("SOURCE_UNVERIFIED")
-					: error instanceof MediaOperationError
-						? error
-						: new MediaOperationError("SOURCE_READ_FAILED");
+					: error instanceof InvalidObjectRangeResponseError
+						? new MediaOperationError("SOURCE_RANGE_INVALID")
+						: error instanceof MediaOperationError
+							? error
+							: new MediaOperationError("SOURCE_READ_FAILED");
 		return failure;
 	};
 	const respond = (res: ServerResponse, status: number) => {

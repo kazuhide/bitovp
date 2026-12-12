@@ -17,6 +17,7 @@ import {
 	type BucketCorsRule,
 	clampLimit,
 	type GetObjectInput,
+	InvalidObjectRangeResponseError,
 	type ListObjectsInput,
 	type ListObjectsResult,
 	ObjectCreateConflictError,
@@ -435,17 +436,17 @@ export function createS3Browser(
 					res.ContentLength === undefined ||
 					(range !== undefined && res.ContentRange === undefined) ||
 					(expected?.etag !== undefined && !observed.etag) ||
-					(expected?.versionId !== undefined &&
-						!observed.versionId);
-				const mismatch =
+					(expected?.versionId !== undefined && !observed.versionId);
+				const invalidResponse =
 					res.ContentLength !== responseLength ||
 					res.ContentRange !== expectedContentRange ||
 					(res.$metadata?.httpStatusCode !== undefined &&
-						res.$metadata.httpStatusCode !== (range ? 206 : 200)) ||
+						res.$metadata.httpStatusCode !== (range ? 206 : 200));
+				const mismatchedVersion =
 					(expected?.etag !== undefined && observed.etag !== expected.etag) ||
 					(expected?.versionId !== undefined &&
 						observed.versionId !== expected.versionId);
-				if (missingIdentity || mismatch) {
+				if (missingIdentity || invalidResponse || mismatchedVersion) {
 					// A compatible endpoint can return 200 while ignoring If-Match or
 					// VersionId. Validate the response identity before reading any bytes.
 					(body as unknown as { destroy?: () => void }).destroy?.();
@@ -456,6 +457,8 @@ export function createS3Browser(
 							expected ?? {},
 							"the GET response omitted the required identity metadata",
 						);
+					if (range && !mismatchedVersion)
+						throw new InvalidObjectRangeResponseError();
 					throw new ObjectVersionMismatchError(
 						input.bucket,
 						input.key,

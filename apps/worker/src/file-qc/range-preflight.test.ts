@@ -22,6 +22,7 @@ vi.mock("node:child_process", async (original) => {
 it.each([
 	"stable",
 	"changed",
+	"invalid range",
 	"abandoned seek",
 ] as const)("uses version-bound S3 slices for both structure probes (%s)", async (scenario) => {
 	const bytes = Buffer.from("0123456789abcdef");
@@ -57,9 +58,10 @@ it.each([
 			markStarted();
 			return;
 		}
+		const offset = scenario === "invalid range" && slice.from > 0 ? 1 : 0;
 		response
 			.writeHead(206, {
-				"Content-Range": `bytes ${slice.from}-${slice.to}/${bytes.length}`,
+				"Content-Range": `bytes ${slice.from + offset}-${slice.to + offset}/${bytes.length}`,
 				"Content-Length": String(slice.to - slice.from + 1),
 				ETag:
 					scenario === "changed" && slice.from > 0
@@ -67,7 +69,7 @@ it.each([
 						: '"fixture-etag"',
 				"x-amz-version-id": "fixture-version",
 			})
-			.end(bytes.subarray(slice.from, slice.to + 1));
+			.end(bytes.subarray(slice.from + offset, slice.to + offset + 1));
 	});
 	const directory = await mkdtemp(join(tmpdir(), "file-qc-range-"));
 	try {
@@ -104,7 +106,11 @@ it.each([
 			return {
 				stdout: JSON.stringify({
 					program_version: { version: "fixture-ffprobe" },
-					format: { format_name: "mov,mp4", duration: "1.5" },
+					format: {
+						format_name: "mov,mp4",
+						duration: "1.5",
+						tags: { major_brand: "qt  ", compatible_brands: "qt  " },
+					},
 					streams: [
 						{
 							id: "0x1",
@@ -124,7 +130,10 @@ it.each([
 					const received = [];
 					const json = JSON.stringify({
 						creatingLibrary: { version: "23.04" },
-						media: { track: [{ "@type": "General", Format: "MPEG-4" }] }
+						media: { track: [{
+							"@type": "General", Format: "MPEG-4", Format_Profile: "QuickTime",
+							CodecID: "qt  ", CodecID_Compatible: "qt  "
+						}] }
 					});
 					process.stdout.write("R 8 4\\n");
 					process.stdin.once("end", () => {
@@ -173,12 +182,18 @@ it.each([
 			await expect(result).rejects.toMatchObject({
 				code: "FILE_QC_OBJECT_VERSION_CHANGED",
 			});
+		} else if (scenario === "invalid range") {
+			await expect(result).rejects.toMatchObject({
+				code: "FILE_QC_STORAGE_READ_FAILED",
+				retry: true,
+			});
 		} else {
 			await expect(result).resolves.toMatchObject({
 				scope: "STRUCTURAL",
 				bytesTransferred: 8,
 				requests: scenario === "abandoned seek" ? 3 : 2,
 				structure: {
+					container: { rangeFamily: "MOV" },
 					tools: {
 						ffprobeVersion: "fixture-ffprobe",
 						mediaInfoVersion: "23.04",

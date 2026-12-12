@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { inspectFileQcStructure, normalizeFileQcStructure } from "./structure";
+import {
+	inspectFileQcRangeStructure,
+	inspectFileQcStructure,
+	normalizeFileQcStructure,
+} from "./structure";
 
 const execute = vi.hoisted(() => vi.fn());
 
@@ -448,6 +452,97 @@ describe("File QC structural subprocess boundary", () => {
 	const localPath = "/private/staging/input.mov";
 	const ffprobePath = "/fixture/ffprobe";
 	const probeJson = { stdout: JSON.stringify(ffprobe) };
+
+	it("requires a confirmed MOV or MP4 container only for bounded range inspection", async () => {
+		const formats = "mov,mp4,m4a,3gp,3g2,mj2";
+		const probe = (
+			tags: Record<string, string>,
+			general: Record<string, string>,
+			quickTimePcm = false,
+		) => {
+			execute.mockResolvedValueOnce({
+				stdout: JSON.stringify({
+					...ffprobe,
+					format: { ...ffprobe.format, format_name: formats, tags },
+					streams: quickTimePcm
+						? [
+								{
+									index: 0,
+									id: "0x2",
+									codec_type: "audio",
+									codec_name: "pcm_s16le",
+									codec_tag_string: "sowt",
+								},
+							]
+						: [video],
+				}),
+			});
+			return inspectFileQcRangeStructure(
+				`http://127.0.0.1:1234/${"0".repeat(64)}/0`,
+				{ ffprobePath },
+				async () => ({
+					...mediaInfo,
+					media: {
+						track: [
+							{ "@type": "General", ...general },
+							...(quickTimePcm
+								? [
+										{
+											"@type": "Audio",
+											ID: "2",
+											Format: "PCM",
+											CodecID: "sowt",
+										},
+									]
+								: []),
+						],
+					},
+				}),
+			);
+		};
+		const threeGp = {
+			Format: "MPEG-4",
+			Format_Profile: "3GPP Media Release 6 Basic",
+			CodecID: "3gp6",
+			CodecID_Compatible: "3gp6/isom/iso2/avc1",
+		};
+		await expect(
+			probe(
+				{ major_brand: "3gp6", compatible_brands: "3gp6isomiso2avc1" },
+				threeGp,
+			),
+		).rejects.toThrow("confirmed MOV or MP4");
+		await expect(
+			probe(
+				{ major_brand: "qt  ", compatible_brands: "qt  " },
+				{ Format: "MPEG-4", Format_Profile: "QuickTime", CodecID: "qt  " },
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MOV" } });
+		await expect(
+			probe(
+				{ major_brand: "iso6", compatible_brands: "iso6mp41" },
+				{ Format: "iso6", CodecID: "iso6", CodecID_Compatible: "iso6/mp41" },
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
+		await expect(
+			probe(
+				{ major_brand: "isom", compatible_brands: "isommp41" },
+				{ ...threeGp, CodecID: "isom" },
+			),
+		).rejects.toThrow("confirmed MOV or MP4");
+		await expect(probe({}, { Format: "QuickTime" })).rejects.toThrow(
+			"confirmed MOV or MP4",
+		);
+		await expect(
+			probe({}, { Format: "QuickTime" }, true),
+		).resolves.toMatchObject({ container: { rangeFamily: "MOV" } });
+		expect(
+			normalizeFileQcStructure(
+				{ ...ffprobe, format: { format_name: formats } },
+				{ media: { track: [{ "@type": "General", ...threeGp }] } },
+			).container,
+		).toMatchObject({ formats: formats.split(","), mediaInfoFormat: "MPEG-4" });
+	});
 
 	it("waits for a supported ffprobe result before invoking the confined MediaInfo executable", async () => {
 		vi.stubEnv("MEDIAINFO_PATH", undefined);

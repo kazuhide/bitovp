@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { redactSecrets, verificationRequestSha256 } from "@bitovp/core";
+import {
+	identifyFileQcRangeContainer,
+	redactSecrets,
+	verificationRequestSha256,
+} from "@bitovp/core";
 import type {
 	FileQcJob,
 	FileQcMode,
@@ -503,6 +507,7 @@ export function finalizeFastStructuralFileQcJob(
 				throw new FileQcInvalidRequest("Invalid structural inspection result");
 			const { tools, container, video, audio }: Record<string, unknown> =
 				input.structuralProbe;
+			const proof = identifyFileQcRangeContainer(container);
 			if (
 				!acquisition ||
 				!isRecord(tools) ||
@@ -510,10 +515,8 @@ export function finalizeFastStructuralFileQcJob(
 				tools.mediaInfoVersion !== acquisition.tools.mediaInfoVersion ||
 				tools.mediaInfoAvailable !== true ||
 				!isRecord(container) ||
-				!Array.isArray(container.formats) ||
-				!container.formats.some(
-					(format) => format === "mov" || format === "mp4",
-				) ||
+				!proof ||
+				proof.family !== container.rangeFamily ||
 				!Array.isArray(video) ||
 				!Array.isArray(audio)
 			)

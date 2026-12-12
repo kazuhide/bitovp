@@ -1,6 +1,9 @@
 import { PassThrough, Readable } from "node:stream";
-import type { ObjectStorageBrowser } from "@bitovp/storage";
-import { ObjectVersionMismatchError } from "@bitovp/storage";
+import {
+	InvalidObjectRangeResponseError,
+	type ObjectStorageBrowser,
+	ObjectVersionMismatchError,
+} from "@bitovp/storage";
 import { describe, expect, it, vi } from "vitest";
 import { createVodRangeBridge } from "./range-bridge";
 
@@ -61,30 +64,51 @@ describe("private pinned storage Range bridge", () => {
 			}),
 		).rejects.toMatchObject({ code: "SOURCE_UNVERIFIED" });
 	});
-	it("keeps source changes distinct and never falls back to an unconditional read", async () => {
-		const get = vi.fn(async () => {
-			throw new ObjectVersionMismatchError(
+	it.each([
+		{
+			failure: new ObjectVersionMismatchError(
 				"media",
 				"private/source.mp4",
 				identity,
-			);
+			),
+			code: "SOURCE_CHANGED",
+			status: 409,
+		},
+		{
+			failure: new InvalidObjectRangeResponseError(),
+			code: "SOURCE_RANGE_INVALID",
+			status: 502,
+		},
+	])("rejects $code without fallback or response bytes", async ({
+		failure,
+		code,
+		status,
+	}) => {
+		const get = vi.fn(async () => {
+			throw failure;
 		});
 		const bridge = await createVodRangeBridge({
 			sources: [{ source, identity }],
 			browserFor: async () => fixture(get),
+			verifyRangeResponse: true,
 		});
 		try {
-			expect(
-				(
-					await fetch(bridge.urlFor(source.key), {
-						headers: { Range: "bytes=0-2" },
-					})
-				).status,
-			).toBe(409);
+			const response = await fetch(bridge.urlFor(source.key), {
+				headers: { Range: "bytes=0-2" },
+			});
+			expect(response.status).toBe(status);
+			expect(await response.text()).toBe("");
 			expect(() => bridge.throwIfFailed()).toThrow(
-				expect.objectContaining({ code: "SOURCE_CHANGED" }),
+				expect.objectContaining({ code }),
 			);
-			expect(get).toHaveBeenCalledOnce();
+			expect(get).toHaveBeenCalledExactlyOnceWith({
+				bucket: "media",
+				key: "private/source.mp4",
+				expect: identity,
+				expectSize: 10,
+				range: { start: 0, end: 2 },
+				signal: expect.any(AbortSignal),
+			});
 		} finally {
 			await bridge.close();
 		}

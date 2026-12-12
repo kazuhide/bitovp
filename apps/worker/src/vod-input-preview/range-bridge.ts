@@ -200,6 +200,7 @@ export async function createVodRangeBridge(input: {
 							? { expectSize: entry.identity.size }
 							: {}),
 						range: { start, end },
+						signal,
 					}) as Promise<Readable>,
 					signal,
 					(late) => late.destroy(),

@@ -46,6 +46,7 @@ describe("private pinned storage Range bridge", () => {
 				key: "private/source.mp4",
 				range: { start: 3, end: 6 },
 				expect: identity,
+				signal: expect.any(AbortSignal),
 			});
 			expect(bridge.bytesRead).toBe(4);
 		} finally {
@@ -155,6 +156,7 @@ describe("private pinned storage Range bridge", () => {
 				range: { start: 6, end: 7 },
 				expect: identity,
 				expectSize: 10,
+				signal: expect.any(AbortSignal),
 			});
 			expect(bridge.bytesRead).toBe(8);
 			expect(bridge.requestCount).toBe(2);
@@ -196,15 +198,25 @@ describe("private pinned storage Range bridge", () => {
 		}
 	});
 	it("can close while a storage promise never resolves", async () => {
+		let markStarted: (signal: AbortSignal | undefined) => void = () => {};
+		const started = new Promise<AbortSignal | undefined>((resolve) => {
+			markStarted = resolve;
+		});
 		const bridge = await createVodRangeBridge({
 			sources: [{ source, identity }],
-			browserFor: async () => fixture(() => new Promise(() => {})),
+			browserFor: async () =>
+				fixture(({ signal }) => {
+					markStarted(signal);
+					return new Promise(() => {});
+				}),
 		});
 		const request = fetch(bridge.urlFor(source.key), {
 			headers: { Range: "bytes=0-3" },
 		}).catch(() => undefined);
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		const signal = await started;
+		expect(signal?.aborted).toBe(false);
 		await bridge.close();
+		expect(signal?.aborted).toBe(true);
 		await request;
 	});
 });

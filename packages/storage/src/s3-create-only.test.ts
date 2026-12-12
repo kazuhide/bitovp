@@ -75,6 +75,7 @@ async function fixture(
 		holdResponse?: boolean;
 		publication?: {
 			headStatus?: number;
+			deleteMarker?: boolean;
 			checksumType?: string;
 			checksum?: string;
 			metadataOwner?: string;
@@ -123,6 +124,9 @@ async function fixture(
 				res
 					.writeHead(headStatus, {
 						etag: '"fixture-created"',
+						...(options.publication.deleteMarker
+							? { "x-amz-delete-marker": "true" }
+							: {}),
 						"x-amz-version-id": options.versionId ?? "fixture-v1",
 						"x-amz-meta-bitovp-file-qc-job": metadataOwner,
 						"x-amz-checksum-type": checksumType,
@@ -360,6 +364,18 @@ it("reports absence during recovery while leaving a named version mandatory", as
 	).rejects.toMatchObject({
 		$metadata: { httpStatusCode: 404 },
 	});
+});
+
+it("keeps a current delete marker distinct from a never-written destination", async () => {
+	const f = await fixture({
+		publication: { headStatus: 404, deleteMarker: true },
+	});
+	const read = f.browser.readS3PublicationObject;
+	if (!read) throw new Error("Native delivery operation unavailable");
+	await expect(read(publicationInput(f.input.bucket))).rejects.toBeInstanceOf(
+		ObjectVersionMismatchError,
+	);
+	expect(f.requests.map(({ method }) => method)).toEqual(["HEAD"]);
 });
 
 it("signs a single PUT with If-None-Match and allows only one concurrent creator", async () => {

@@ -682,13 +682,18 @@ export function createS3Browser(
 					const failure = error as {
 						name?: string;
 						$metadata?: { httpStatusCode?: number };
+						$response?: { headers?: Record<string, string> };
 					};
 					if (
 						versionId === undefined &&
 						failure?.$metadata?.httpStatusCode === 404 &&
 						(failure.name === "NotFound" || failure.name === "NoSuchKey")
-					)
+					) {
+						// A current delete marker can hide an accepted older version.
+						if (failure.$response?.headers?.["x-amz-delete-marker"] === "true")
+							throw new ObjectVersionMismatchError(input.bucket, key, {});
 						return null;
+					}
 					throw error;
 				});
 			if (!head) return null;

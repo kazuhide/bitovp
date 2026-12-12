@@ -96,11 +96,12 @@ export async function withSpooledFileQcObject<T>(
 		);
 		let transfer: { sha256: string; bytes: number };
 		try {
+			signal.throwIfAborted();
 			if (!browser.headObject || !browser.getObject) {
 				throw new FileQcMediaError("FILE_QC_VERSIONED_READ_UNAVAILABLE");
 			}
 			const head = await abortableVodOperation(
-				browser.headObject({ bucket, key }),
+				browser.headObject({ bucket, key, signal }),
 				signal,
 			);
 			if (
@@ -113,7 +114,13 @@ export async function withSpooledFileQcObject<T>(
 			}
 			signal.throwIfAborted();
 			const stream = await abortableVodOperation(
-				browser.getObject({ bucket, key, expect: version, expectSize: size }),
+				browser.getObject({
+					bucket,
+					key,
+					expect: version,
+					expectSize: size,
+					signal,
+				}),
 				signal,
 				(late) => (late as Readable).destroy(),
 			);

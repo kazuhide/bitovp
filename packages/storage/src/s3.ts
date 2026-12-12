@@ -197,9 +197,12 @@ export function createS3Browser(
 		async headObject(input: {
 			bucket: string;
 			key: string;
+			signal?: AbortSignal;
 		}): Promise<ObjectIdentity> {
+			input.signal?.throwIfAborted();
 			const res = await client.send(
 				new HeadObjectCommand({ Bucket: input.bucket, Key: input.key }),
+				input.signal ? { abortSignal: input.signal } : undefined,
 			);
 			return {
 				// VERBATIM, quotes included — S3 expects the same string back in
@@ -219,6 +222,7 @@ export function createS3Browser(
 		},
 
 		async getObject(input: GetObjectInput): Promise<NodeJS.ReadableStream> {
+			input.signal?.throwIfAborted();
 			let res: GetObjectCommandOutput;
 			try {
 				const command = new GetObjectCommand({
@@ -260,7 +264,10 @@ export function createS3Browser(
 						},
 					);
 				}
-				res = await client.send(command);
+				res = await client.send(
+					command,
+					input.signal ? { abortSignal: input.signal } : undefined,
+				);
 			} catch (err) {
 				if (input.expect && isPreconditionFailure(err)) {
 					throw new ObjectVersionMismatchError(

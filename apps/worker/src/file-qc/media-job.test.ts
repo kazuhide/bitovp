@@ -57,10 +57,11 @@ describe("File QC version-bound spooling", () => {
 
 	function fixture(body = bytes, head = location.identity) {
 		const getObject = vi.fn(async () => Readable.from([body]));
+		const headObject = vi.fn(async () => head);
 		const dispose = vi.fn();
 		const createBrowser = () => ({
 			getObject,
-			headObject: async () => head,
+			headObject,
 			listBuckets: async () => [],
 			listObjects: async () => ({
 				objects: [],
@@ -71,6 +72,7 @@ describe("File QC version-bound spooling", () => {
 		});
 		return {
 			getObject,
+			headObject,
 			dispose,
 			options: {
 				scratchRoot: scratch,
@@ -80,7 +82,7 @@ describe("File QC version-bound spooling", () => {
 		};
 	}
 	it("hashes the pinned stream while writing and removes only owned scratch", async () => {
-		const { options, getObject, dispose } = fixture();
+		const { options, getObject, headObject, dispose } = fixture();
 		const seen = await withSpooledFileQcObject(
 			location,
 			options,
@@ -91,11 +93,17 @@ describe("File QC version-bound spooling", () => {
 			},
 		);
 		expect(seen).toBe(createHash("sha256").update(bytes).digest("hex"));
+		expect(headObject).toHaveBeenCalledWith({
+			bucket: "source",
+			key: "asset.mov",
+			signal: options.signal,
+		});
 		expect(getObject).toHaveBeenCalledWith({
 			bucket: "source",
 			key: "asset.mov",
 			expect: { etag: '"literal-etag"', versionId: "fixture-version" },
 			expectSize: bytes.length,
+			signal: options.signal,
 		});
 		expect(dispose).toHaveBeenCalledOnce();
 		expect(await readdir(scratch)).toEqual([]);

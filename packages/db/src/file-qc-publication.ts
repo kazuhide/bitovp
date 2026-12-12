@@ -250,8 +250,14 @@ function hasLiveAttemptToken(
 	return (
 		claimedAt !== undefined &&
 		claimedAt === lease.attemptClaimedAt.getTime() &&
-		claimedAt <= now.getTime() &&
-		claimedAt > now.getTime() - ENCODING_ATTEMPT_LEASE_MS
+		attemptTimestampIsLive(claimedAt, now)
+	);
+}
+
+function attemptTimestampIsLive(claimedAt: number, now: Date) {
+	const current = now.getTime();
+	return (
+		claimedAt <= current && claimedAt > current - ENCODING_ATTEMPT_LEASE_MS
 	);
 }
 
@@ -1147,13 +1153,41 @@ async function recordFileQcPublicationBlock(
 	});
 }
 
+class FileQcPublicationTransitionExpired extends Error {}
+
+async function withLivePublicationAttempt<T>(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	transition: (tx: AppTransactionClient) => Promise<T | null>,
+): Promise<T | null> {
+	try {
+		return await prisma.$transaction(async (tx) => {
+			const result = await transition(tx);
+			// Successful transitions validate the exact token under the parent row
+			// lock. Recheck its deadline after writes, even if the token was cleared.
+			if (
+				result !== null &&
+				!attemptTimestampIsLive(
+					lease.attemptClaimedAt.getTime(),
+					await fileQcDatabaseTime(tx),
+				)
+			)
+				throw new FileQcPublicationTransitionExpired();
+			return result;
+		});
+	} catch (error) {
+		if (error instanceof FileQcPublicationTransitionExpired) return null;
+		throw error;
+	}
+}
+
 /** Settle a bound terminal denial before any additional storage I/O. */
 export async function prepareFileQcPublication(
 	prisma: AppPrismaClient,
 	lease: FileQcPublicationLease,
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
-	return prisma.$transaction(async (tx) => {
+	return withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
 		if (assessment?.decision !== "DENIED") return assessment;
 		await recordFileQcPublicationBlock(
@@ -1174,14 +1208,14 @@ export async function rejectOccupiedFileQcDestination(
 	intent: FileQcPublicationIntent,
 ): Promise<boolean> {
 	const organizationId = requireFileQcOrganization(prisma);
-	return prisma.$transaction(async (tx) => {
+	const result = await withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
 		if (
 			assessment?.decision !== "AUTHORIZED" ||
 			verificationRequestSha256(assessment.intent) !==
 				verificationRequestSha256(intent)
 		)
-			return false;
+			return null;
 		await recordFileQcPublicationBlock(
 			tx,
 			organizationId,
@@ -1191,6 +1225,7 @@ export async function rejectOccupiedFileQcDestination(
 		);
 		return true;
 	});
+	return result ?? false;
 }
 
 /** The worker supplies SHA-256 from a new conditional read of the previously pinned version. */
@@ -1206,7 +1241,7 @@ export async function beginFileQcPromotion(
 	const organizationId = requireFileQcOrganization(prisma);
 	const stagingIdentity = parseVersionedObject(input.stagingIdentity);
 	if (stagingIdentity.size > MAX_VOD_INPUT_PREPARATION_BYTES) return null;
-	return prisma.$transaction(async (tx) => {
+	return withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
 		if (
 			assessment?.decision !== "AUTHORIZED" ||
@@ -1269,10 +1304,12 @@ export async function loadFileQcPromotion(
 			!matchesFileQcTargetIdentity(intent.expected, target)
 		)
 			return null;
+		const stagingIdentity = parseVersionedObject(report.sourceIdentity);
+		if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) return null;
 		return {
 			intent,
 			context,
-			stagingIdentity: parseVersionedObject(report.sourceIdentity),
+			stagingIdentity,
 		};
 	});
 }
@@ -1292,12 +1329,12 @@ export async function completeFileQcPublication(
 		receipt.data.byteCount !== identity.size
 	)
 		return false;
-	return prisma.$transaction(async (tx) => {
+	const result = await withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const job = await lockEncodingJob(tx, organizationId, lease.id);
-		if (job?.fileQcPublicationPhase !== "PROMOTING") return false;
+		if (job?.fileQcPublicationPhase !== "PROMOTING") return null;
 		const context = readContext(job.fileQcPublicationContext, organizationId);
 		if (input.bucketOwnerAccountId !== context.destinationOwnerAccountId)
-			return false;
+			return null;
 		const intent = fileQcPublicationIntentSchema.safeParse(
 			job.fileQcPromotionIntent,
 		);
@@ -1308,7 +1345,7 @@ export async function completeFileQcPublication(
 			intent.data.destination.credentialId !== input.credentialId ||
 			intent.data.destination.orgId !== organizationId
 		)
-			return false;
+			return null;
 		const now = await fileQcDatabaseTime(tx);
 		if (
 			!mayCompleteFileQcPublication({
@@ -1318,7 +1355,7 @@ export async function completeFileQcPublication(
 				receipt: receipt.data,
 			})
 		)
-			return false;
+			return null;
 		await tx.encodingJob.update({
 			where: { id: job.id, organizationId },
 			data: {
@@ -1337,4 +1374,5 @@ export async function completeFileQcPublication(
 		});
 		return true;
 	});
+	return result ?? false;
 }

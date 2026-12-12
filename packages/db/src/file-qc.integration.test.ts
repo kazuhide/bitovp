@@ -49,8 +49,10 @@ import {
 	completeFileQcPublication,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,
+	type FileQcPublicationLease,
 	fileQcPublicationTriggerKey,
 	findRecoverableFileQcPublications,
+	loadFileQcPromotion,
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
 	prepareFileQcPublicationAdmission,
@@ -782,6 +784,69 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			>`SELECT pg_backend_pid() AS pid`;
 			if (!row) throw new Error("Missing transaction backend");
 			return row.pid;
+		}
+		async function runPastPublicationAttemptDeadline<T>(
+			id: string,
+			lock: (tx: AppTransactionClient) => Promise<unknown>,
+			waitingQuery: string,
+			run: (lease: FileQcPublicationLease) => Promise<T>,
+		) {
+			const locked = barrier<number>();
+			const release = barrier<void>();
+			const holder = admin.$transaction(
+				async (tx) => {
+					await lock(tx);
+					locked.resolve(await backendPid(tx));
+					await release.promise;
+				},
+				{ timeout: 10_000 },
+			);
+			let request: Promise<T>;
+			let settled: Promise<unknown> | undefined;
+			try {
+				const holderPid = await Promise.race([
+					locked.promise,
+					holder.then(() => {
+						throw new Error("Lock holder settled before the wait");
+					}),
+				]);
+				const now = await fileQcDatabaseTime(admin);
+				const expiresAt = new Date(now.getTime() + 1_800);
+				const lease = {
+					id,
+					attemptClaimedAt: new Date(
+						expiresAt.getTime() - ENCODING_ATTEMPT_LEASE_MS,
+					),
+				};
+				await a.encodingJob.update({
+					where: { id },
+					data: { attemptClaimedAt: lease.attemptClaimedAt },
+				});
+				request = run(lease);
+				settled = Promise.allSettled([request]);
+				await expect
+					.poll(
+						async () => {
+							const [row] = await admin.$queryRaw<{ waiting: boolean }[]>`
+								SELECT EXISTS (
+									SELECT 1 FROM pg_stat_activity
+									WHERE datname = current_database() AND query LIKE ${waitingQuery}
+										AND ${holderPid}::integer = ANY(pg_blocking_pids(pid))
+								) AS waiting`;
+							return row?.waiting;
+						},
+						{ timeout: 1_500 },
+					)
+					.toBe(true);
+				await admin.$queryRaw`
+					SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (
+						${expiresAt}::timestamp - (clock_timestamp() AT TIME ZONE 'UTC')
+					))))::text`;
+			} finally {
+				release.resolve();
+				await Promise.all([holder, settled]);
+			}
+			return request;
 		}
 		async function overlap<T, U>(
 			first: (tx: AppTransactionClient) => Promise<T>,
@@ -3585,6 +3650,22 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				expected: { sha256: publicationDigest },
 			});
 			await expect(
+				runPastPublicationAttemptDeadline(
+					f.lease.id,
+					(tx) =>
+						tx.$queryRaw`SELECT id FROM "FileQcJob" WHERE id = ${f.output.id}::uuid FOR UPDATE`,
+					'%"FileQcJob"%FOR SHARE%',
+					(lease) => loadFileQcPromotion(a, lease),
+				),
+			).resolves.toBeNull();
+			const resumedAt = await claimFileQcPublicationAttempt(a, f.lease.id);
+			if (!resumedAt) throw new Error("Expired promotion was not reclaimable");
+			f.lease.attemptClaimedAt = resumedAt;
+			await expect(loadFileQcPromotion(a, f.lease)).resolves.toMatchObject({
+				intent,
+				stagingIdentity: publicationStagedVersion,
+			});
+			await expect(
 				a.encodingJob.update({
 					where: { id: f.lease.id },
 					data: { cancelRequested: true },
@@ -3730,6 +3811,33 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				),
 			).resolves.toBe(false);
 			await expect(
+				runPastPublicationAttemptDeadline(
+					occupied.lease.id,
+					(tx) =>
+						tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${orgA}::uuid FOR UPDATE`,
+					'%INSERT INTO%"AuditLog"%',
+					(lease) =>
+						rejectOccupiedFileQcDestination(a, lease, availableProof.intent),
+				),
+			).resolves.toBe(false);
+			await expect(
+				a.encodingJob.findUniqueOrThrow({ where: { id: occupied.lease.id } }),
+			).resolves.toMatchObject({ fileQcPublicationPhase: "AWAITING_FILE_QC" });
+			await expect(
+				a.auditLog.count({
+					where: {
+						request: { path: ["encodingJobId"], equals: occupied.lease.id },
+					},
+				}),
+			).resolves.toBe(0);
+			const resumedOccupiedAt = await claimFileQcPublicationAttempt(
+				a,
+				occupied.lease.id,
+			);
+			if (!resumedOccupiedAt)
+				throw new Error("Expired destination check was not reclaimable");
+			occupied.lease.attemptClaimedAt = resumedOccupiedAt;
+			await expect(
 				rejectOccupiedFileQcDestination(
 					a,
 					occupied.lease,
@@ -3759,7 +3867,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					}),
 				]),
 			);
-		});
+		}, 15_000);
 
 		it("rediscovers completed private staging when the attempt parks or expires", async () => {
 			const f = await publicationFixture();
@@ -4085,7 +4193,21 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			).resolves.not.toContainEqual(scheduled);
 			await expect(prepareFileQcPublication(a, expired)).resolves.toBeNull();
 			await expect(prepareFileQcPublication(b, f.lease)).resolves.toBeNull();
+			await expect(
+				runPastPublicationAttemptDeadline(
+					f.lease.id,
+					(tx) =>
+						tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${orgA}::uuid FOR UPDATE`,
+					'%INSERT INTO%"AuditLog"%',
+					(lease) => prepareFileQcPublication(a, lease),
+				),
+			).resolves.toBeNull();
 			await expect(a.auditLog.count({ where: audit })).resolves.toBe(0);
+			await expect(a.encodingJob.findUnique({ where })).resolves.toMatchObject({
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPublicationReportId: f.output.id,
+				status: "RUNNING",
+			});
 
 			await a.encodingJob.update({
 				where,

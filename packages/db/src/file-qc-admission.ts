@@ -1,6 +1,7 @@
 import {
 	artifactConstraintSchema,
 	fileQcDirectionSchema,
+	pinFileQcRangeSource,
 	qcProfileRulesSchema,
 	verificationRequestSha256,
 } from "@bitovp/core";
@@ -77,6 +78,16 @@ export function parseFileQcSourceIdentity(
 		throw new FileQcInvalidRequest("Invalid File QC source identity");
 	}
 	return { size, etag, versionId, generation };
+}
+
+/** Retain only selectors that the verified S3 Range read will enforce. */
+export function parseFastStructuralFileQcSourceIdentity(value: unknown) {
+	const identity = parseFileQcSourceIdentity(value);
+	const pinned =
+		identity.generation === undefined && pinFileQcRangeSource(identity);
+	if (!pinned)
+		throw new FileQcInvalidRequest("Invalid structural inspection evidence");
+	return pinned;
 }
 
 const artifactConstraintsSchema = artifactConstraintSchema
@@ -215,14 +226,12 @@ export function prepareFileQcJobData(
 		qcProfileId,
 		qcProfileRevision,
 		referenceQcJobId,
-		sourceIdentity: parseFileQcSourceIdentity(input.sourceIdentity),
+		sourceIdentity: fast
+			? parseFastStructuralFileQcSourceIdentity(input.sourceIdentity)
+			: parseFileQcSourceIdentity(input.sourceIdentity),
 		profileSnapshot: parseFileQcProfileSnapshot(input.profileSnapshot),
 	};
-	if (
-		fast &&
-		(evidence.sourceIdentity.generation ||
-			evidence.profileSnapshot.artifactConstraints.length)
-	)
+	if (fast && evidence.profileSnapshot.artifactConstraints.length)
 		throw new FileQcInvalidRequest("Invalid structural inspection evidence");
 	const requestHash = verificationRequestSha256(
 		fast ? { ...evidence, mode } : evidence,

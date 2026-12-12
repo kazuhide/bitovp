@@ -20,6 +20,7 @@ import {
 	FileQcInvalidRequest,
 	type FileQcSourceIdentity,
 	isRecord,
+	parseFastStructuralFileQcSourceIdentity,
 	parseFileQcSourceIdentity,
 	requireFileQcOrganization,
 } from "./file-qc-admission";
@@ -426,11 +427,14 @@ async function finalizeFileQcLease(
 }
 
 function boundSourceIdentity(job: LockedJob, value: FileQcSourceIdentity) {
-	const identity = parseFileQcSourceIdentity(value);
-	if (
-		verificationRequestSha256(identity) !==
-		verificationRequestSha256(job.sourceIdentity)
-	)
+	const fast = job.mode === "FAST_STRUCTURAL";
+	const identity = fast
+		? parseFastStructuralFileQcSourceIdentity(value)
+		: parseFileQcSourceIdentity(value);
+	const pinned = fast
+		? parseFastStructuralFileQcSourceIdentity(job.sourceIdentity)
+		: job.sourceIdentity;
+	if (verificationRequestSha256(identity) !== verificationRequestSha256(pinned))
 		throw new Error("File QC evidence does not match the pinned source");
 	return identity;
 }

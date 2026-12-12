@@ -1350,6 +1350,53 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				mode: "FAST_STRUCTURAL" as const,
 				triggerKey: randomUUID(),
 			};
+			const rejectedTrigger = randomUUID();
+			for (const identity of [
+				...[0, -1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1].map(
+					(size) => ({ ...sourceIdentity, size }),
+				),
+				{ size: sourceIdentity.size, etag: "*" },
+				{ size: sourceIdentity.size, etag: 'W/"weak"' },
+				{ size: sourceIdentity.size, etag: '"one", "two"' },
+				{ size: sourceIdentity.size, versionId: "line\nbreak" },
+				{ size: sourceIdentity.size, etag: '"valid"', generation: "1" },
+			]) {
+				await expect(
+					createFileQcJob(a, {
+						...fast,
+						triggerKey: rejectedTrigger,
+						sourceIdentity: identity,
+					}),
+				).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			}
+			await expect(
+				a.fileQcJob.count({ where: { triggerKey: rejectedTrigger } }),
+			).resolves.toBe(0);
+			await expect(
+				createFileQcJob(a, {
+					...data,
+					sourceIdentity: { ...sourceIdentity, size: 0 },
+				}),
+			).resolves.toMatchObject({
+				job: { mode: "FULL", sourceIdentity: { ...sourceIdentity, size: 0 } },
+				replayed: false,
+			});
+			const { job: canonical } = await createFileQcJob(a, {
+				...fast,
+				triggerKey: randomUUID(),
+				sourceIdentity: { ...sourceIdentity, etag: "*" },
+			});
+			expect(canonical.sourceIdentity).toEqual(sourceIdentity);
+			await expect(
+				createFileQcJob(a, { ...fast, triggerKey: canonical.triggerKey }),
+			).resolves.toMatchObject({ job: { id: canonical.id }, replayed: true });
+			const strongTag = { size: sourceIdentity.size, etag: '"strong"' };
+			const { job: tagOnly } = await createFileQcJob(a, {
+				...fast,
+				triggerKey: null,
+				sourceIdentity: { ...strongTag, versionId: "null" },
+			});
+			expect(tagOnly.sourceIdentity).toEqual(strongTag);
 			const matches = await Promise.all([
 				createFileQcJob(a, fast),
 				createFileQcJob(a, fast),
@@ -1469,6 +1516,88 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 				}),
 			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			const { acquisition } = structuralResult;
+			const byteLimit = 32 * 1024 ** 2;
+			const rangeLimit = 128;
+			for (const unbounded of [
+				{ ...acquisition, requests: { ...acquisition.requests, head: 1 } },
+				{ ...acquisition, requests: { head: 0, range: rangeLimit + 1 } },
+				{ ...acquisition, bytesTransferred: byteLimit + 1 },
+			]) {
+				await expect(
+					finalizeFastStructuralFileQcJob(a, lease, {
+						...structuralResult,
+						acquisition: unbounded,
+					}),
+				).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			}
+			await expect(
+				a.fileQcJob.findUniqueOrThrow({ where: { id: job.id } }),
+			).resolves.toMatchObject({
+				status: "PROBING",
+				leaseToken: lease.leaseToken,
+				acquisition: null,
+				structuralProbe: null,
+				provenance: null,
+				finishedAt: null,
+			});
+			const zeroSize = { ...sourceIdentity, size: 0 };
+			const legacy = await a.fileQcJob.create({
+				data: {
+					...jobData(credentialA),
+					mode: "FAST_STRUCTURAL",
+					sourceIdentity: zeroSize,
+				},
+			});
+			const legacyLease = await claimFileQcJob(a, {
+				...claimInput,
+				id: legacy.id,
+			});
+			if (!legacyLease) throw new Error("Expected the legacy inspection lease");
+			await expect(
+				finalizeFastStructuralFileQcJob(a, legacyLease, {
+					...structuralResult,
+					sourceIdentity: zeroSize,
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			await expect(
+				failFileQcJob(a, legacyLease, { retry: true, error: "fixture" }),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUniqueOrThrow({ where: { id: legacy.id } }),
+			).resolves.toMatchObject({ status: "PENDING", acquisition: null });
+			const maximumRead = { ...sourceIdentity, size: byteLimit };
+			const bounded = await a.fileQcJob.create({
+				data: {
+					...jobData(credentialA),
+					mode: "FAST_STRUCTURAL",
+					sourceIdentity: { ...maximumRead, etag: "*" },
+				},
+			});
+			const boundedLease = await claimFileQcJob(a, {
+				...claimInput,
+				id: bounded.id,
+			});
+			if (!boundedLease)
+				throw new Error("Expected an inspection at the read budget");
+			await expect(
+				finalizeFastStructuralFileQcJob(a, boundedLease, {
+					...structuralResult,
+					sourceIdentity: maximumRead,
+					acquisition: {
+						...acquisition,
+						bytesTransferred: byteLimit,
+						requests: { head: 0, range: rangeLimit },
+					},
+				}),
+			).resolves.toBe(true);
+			const measured = await a.fileQcJob.findUniqueOrThrow({
+				where: { id: bounded.id },
+			});
+			expect(measured.provenance).toHaveProperty(
+				"source.identity",
+				maximumRead,
+			);
 			const container = structuralResult.structuralProbe.container;
 			for (const invalid of [
 				{ formats: container.formats },

@@ -1,3 +1,5 @@
+import { FILE_QC_RANGE_LIMITS } from "@bitovp/core";
+
 export const fileQcModes = ["FULL", "FAST_STRUCTURAL"] as const;
 
 export function isFastStructuralFileQcProvider(provider: unknown): boolean {
@@ -27,9 +29,12 @@ function hasOnlyKeys(
 	);
 }
 
-function atLeast(value: unknown, minimum: number): value is number {
+function isPositiveAtMost(value: unknown, maximum: number): value is number {
 	return (
-		typeof value === "number" && Number.isSafeInteger(value) && value >= minimum
+		typeof value === "number" &&
+		Number.isSafeInteger(value) &&
+		value > 0 &&
+		value <= maximum
 	);
 }
 
@@ -45,10 +50,10 @@ export function parseFileQcFastStructuralAcquisition(
 		return null;
 	const { bytesTransferred, requests, tools } = value;
 	if (
-		!atLeast(bytesTransferred, 1) ||
+		!isPositiveAtMost(bytesTransferred, FILE_QC_RANGE_LIMITS.bytes) ||
 		!hasOnlyKeys(requests, ["head", "range"]) ||
-		!atLeast(requests.head, 0) ||
-		!atLeast(requests.range, 1) ||
+		requests.head !== 0 ||
+		!isPositiveAtMost(requests.range, FILE_QC_RANGE_LIMITS.requests) ||
 		!hasOnlyKeys(tools, ["ffprobeVersion", "mediaInfoVersion"]) ||
 		!isFileQcInspectionToolVersion(tools.ffprobeVersion) ||
 		!isFileQcInspectionToolVersion(tools.mediaInfoVersion)

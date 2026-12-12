@@ -111,6 +111,7 @@ export async function readFileQcRangePreflight(
 			maxRequestBytes: 4 * 1024 ** 2,
 			maxRequests: 128,
 			verifyRangeResponse: true,
+			requireExactBoundedRanges: true,
 		}).catch((error: unknown) => {
 			signal.throwIfAborted();
 			throw error;

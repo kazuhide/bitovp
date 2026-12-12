@@ -79,6 +79,8 @@ export async function createVodRangeBridge(input: {
 	maxRequests?: number;
 	timeoutMs?: number;
 	verifyRangeResponse?: boolean;
+	/** Exact slice readers require the full bounded range or a limit error. */
+	requireExactBoundedRanges?: boolean;
 }) {
 	const maxBytes = input.maxBytes ?? 256 * 1024 ** 2;
 	const maxRequestBytes = input.maxRequestBytes ?? 8 * 1024 ** 2;
@@ -159,16 +161,26 @@ export async function createVodRangeBridge(input: {
 				return respond(res, 416);
 			const remaining =
 				maxBytes - (input.verifyRangeResponse ? requestedBytes : transferred);
-			if (++requests > maxRequests || active >= 2 || remaining <= 0) {
-				fail(new MediaOperationError("SOURCE_READ_LIMIT"));
-				return respond(res, 429);
-			}
-			const end = Math.min(
+			const requestedObjectEnd = Math.min(
 				requestedEnd,
 				entry.identity.size - 1,
+			);
+			const end = Math.min(
+				requestedObjectEnd,
 				start + maxRequestBytes - 1,
 				start + remaining - 1,
 			);
+			if (
+				++requests > maxRequests ||
+				active >= 2 ||
+				remaining <= 0 ||
+				(input.requireExactBoundedRanges &&
+					match[2] &&
+					end < requestedObjectEnd)
+			) {
+				fail(new MediaOperationError("SOURCE_READ_LIMIT"));
+				return respond(res, 429);
+			}
 			// Charge the requested span before dispatch. During a seek the
 			// upstream may already have sent more than the bridge consumed.
 			if (input.verifyRangeResponse) requestedBytes += end - start + 1;

@@ -8,6 +8,7 @@ import {
 	fileQcStorageNamespace,
 } from "@bitovp/storage";
 import { expect, it, vi } from "vitest";
+import * as rangeBridge from "../vod-input-preview/range-bridge";
 import { readFileQcRangePreflight } from "./range-preflight";
 
 const executeProbe = vi.hoisted(() => vi.fn());
@@ -24,7 +25,15 @@ it.each([
 	"changed",
 	"invalid range",
 	"abandoned seek",
+	"exact budget",
+	"insufficient budget",
 ] as const)("uses version-bound S3 slices for both structure probes (%s)", async (scenario) => {
+	const budget =
+		scenario === "exact budget"
+			? 8
+			: scenario === "insufficient budget"
+				? 6
+				: null;
 	const bytes = Buffer.from("0123456789abcdef");
 	const requests: { range?: string; match?: string; version?: string }[] = [];
 	let markStarted!: () => void;
@@ -48,7 +57,9 @@ it.each([
 				? { from: 0, to: 3 }
 				: range === "bytes=8-11"
 					? { from: 8, to: 11 }
-					: null;
+					: scenario === "insufficient budget" && range === "bytes=8-9"
+						? { from: 8, to: 9 }
+						: null;
 		if (!slice || url.pathname !== "/media/source.mov") {
 			response.writeHead(400).end();
 			return;
@@ -72,6 +83,14 @@ it.each([
 			.end(bytes.subarray(slice.from + offset, slice.to + offset + 1));
 	});
 	const directory = await mkdtemp(join(tmpdir(), "file-qc-range-"));
+	const createBridge = rangeBridge.createVodRangeBridge;
+	const testBudget = budget
+		? vi
+				.spyOn(rangeBridge, "createVodRangeBridge")
+				.mockImplementationOnce((input) =>
+					createBridge({ ...input, maxBytes: budget, maxRequestBytes: 4 }),
+				)
+		: undefined;
 	try {
 		server.listen(0, "127.0.0.1");
 		await once(server, "listening");
@@ -100,8 +119,9 @@ it.each([
 				await firstClosed;
 			}
 			const response = await fetch(input, {
-				headers: { Range: "bytes=0-3" },
+				headers: { Range: budget ? "bytes=0-" : "bytes=0-3" },
 			});
+			expect(response.status).toBe(206);
 			expect(await response.text()).toBe("0123");
 			return {
 				stdout: JSON.stringify({
@@ -187,6 +207,11 @@ it.each([
 				code: "FILE_QC_STORAGE_READ_FAILED",
 				retry: true,
 			});
+		} else if (scenario === "insufficient budget") {
+			await expect(result).rejects.toMatchObject({
+				code: "FILE_QC_RANGE_BUDGET_EXHAUSTED",
+				retry: false,
+			});
 		} else {
 			await expect(result).resolves.toMatchObject({
 				scope: "STRUCTURAL",
@@ -206,7 +231,8 @@ it.each([
 			credential,
 			expect.objectContaining({ disableS3ExpressSessionAuth: true }),
 		);
-		const requestedRanges = ["bytes=0-3", "bytes=8-11"];
+		const requestedRanges = ["bytes=0-3"];
+		if (scenario !== "insufficient budget") requestedRanges.push("bytes=8-11");
 		if (scenario === "abandoned seek") requestedRanges.unshift("bytes=0-3");
 		expect(requests).toEqual(
 			requestedRanges.map((range) => ({
@@ -216,6 +242,7 @@ it.each([
 			})),
 		);
 	} finally {
+		testBudget?.mockRestore();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		await rm(directory, { recursive: true, force: true });
 	}

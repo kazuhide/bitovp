@@ -769,6 +769,24 @@ describe("streaming File QC observations", () => {
 		]);
 		expect(result.audio[2]?.phaseSamples).toEqual([
 			{ atMs: 7_500, correlationMilli: 1_000 },
+			{ atMs: 9_500, correlationMilli: 1_000 },
+		]);
+	});
+
+	it("compares crop frame PTS with the exact decoded end before rounding", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			requireExactVideoEnd: true,
+		});
+		parser.writeStderr(
+			row("cropdetect@v0", "pts:10006 t:1.0006 crop=144:80:8:6") +
+				row("cropdetect@v0", "pts:10009 t:1.0009 crop=128:72:16:10") +
+				row("tpad@v0", "Decoded video frame end: pts=10009 tb=1/10000"),
+		);
+		const result = parser.finish();
+		expect(result.completed).toBe(true);
+		expect(result.video[0]?.cropSamples).toEqual([
+			{ atMs: 1_001, width: 144, height: 80, x: 8, y: 6 },
 		]);
 	});
 
@@ -811,8 +829,8 @@ describe("streaming File QC observations", () => {
 				row("ametadata@p2", "frame:1 pts:48000 pts_time:1") +
 				row("ametadata@p2", "lavfi.aphasemeter.phase=0.25") +
 				row("astats@a2", "Overall") +
-				row("astats@a2", "Number of samples: 48048") +
-				row("ametadata@a2", "frame:3 pts:48048 pts_time:1.001") +
+				row("astats@a2", "Number of samples: 48001") +
+				row("ametadata@a2", "frame:3 pts:48001 pts_time:1.000021") +
 				row("ametadata@a2", "bitovp.qc.eof=yes") +
 				row("ametadata@a1", "frame:2 pts:44100 pts_time:1") +
 				row("ametadata@a1", "bitovp.qc.eof=yes") +

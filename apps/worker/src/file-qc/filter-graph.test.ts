@@ -93,6 +93,10 @@ describe("File QC FFmpeg command", () => {
 				arg
 					.replace(/@([avp]\d+)/gu, `@$1_${suffix}`)
 					.replace("framelog=quiet", "framelog=quiet:framelog_qc=1")
+					.replace(
+						/(astats@[^=]+)=metadata=0:reset=0/gu,
+						"$1=metadata=0:reset=0:log_qc=1",
+					)
 					.replace(/(ametadata@.*?=mode=print:key=[^,;[\s]+)/gu, "$1:log_qc=1"),
 			),
 		);
@@ -168,7 +172,7 @@ describe("File QC FFmpeg command", () => {
 			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info:framelog_qc=1[aout1]",
 		);
 		expect(stereoGraph).toContain(
-			"[aphase_in1]asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata@p1=mode=print:key=lavfi.aphasemeter.phase[aphase_out1]",
+			"[aphase_in1]asettb=expr=1/sr,asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata@p1=mode=print:key=lavfi.aphasemeter.phase[aphase_out1]",
 		);
 		expect(otherAudioGraph).toContain(
 			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info:framelog_qc=1[aout2]",

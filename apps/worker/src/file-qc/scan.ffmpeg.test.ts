@@ -27,6 +27,26 @@ const haveTools =
 	present(mediaInfo, "--Version");
 const lavfi = (source: string) => ["-f", "lavfi", "-i", source];
 
+function fixtureBox(bytes: Buffer, path: string[]): Buffer {
+	let box = bytes;
+	for (const type of path) {
+		let found: Buffer | undefined;
+		for (let offset = 0; offset + 8 <= box.length; ) {
+			const size = box.readUInt32BE(offset);
+			expect(size).toBeGreaterThanOrEqual(8);
+			expect(offset + size).toBeLessThanOrEqual(box.length);
+			if (box.toString("ascii", offset + 4, offset + 8) === type) {
+				found = box.subarray(offset + 8, offset + size);
+				break;
+			}
+			offset += size;
+		}
+		if (!found) throw new Error(`Missing fixture box ${type}`);
+		box = found;
+	}
+	return box;
+}
+
 describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 	let root: string;
 	beforeEach(async () => {
@@ -411,6 +431,95 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		}
 	}, 30_000);
 
+	it("uses the declared frame-wrapped MXF edit rate for the decoded video end", async () => {
+		const file = media("frame-wrapped.mxf", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1.6"),
+			"-an",
+			"-c:v",
+			"mpeg2video",
+			"-pix_fmt",
+			"yuv422p",
+			"-b:v",
+			"5M",
+		]);
+		const { analysis } = await inspect(file);
+		expect(analysis.video[0]).toMatchObject({ stream: 0, black: [] });
+	});
+
+	it.each([
+		"fragment index",
+		"sample timing repair",
+	])("requires a source-supplied video packet duration with %s", async (source) => {
+		const fragmented = source === "fragment index";
+		const file = media("source-timing.mp4", [
+			...lavfi("testsrc2=s=64x64:r=25:d=1"),
+			...lavfi("color=black:s=64x64:r=25:d=0.52"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-enc_time_base:v",
+			"1/1000",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-bsf:v",
+			"setts=duration='if(eq(N,37),45,DURATION)'",
+			"-video_track_timescale",
+			"1000",
+			...(fragmented
+				? [
+						"-movflags",
+						"+empty_moov+global_sidx+frag_keyframe+default_base_moof",
+					]
+				: []),
+		]);
+		const { analysis } = await inspect(file);
+		expect(analysis.video[0]?.black).toEqual([
+			{ startMs: 1_000, endMs: 1_525 },
+		]);
+		const modified = await readFile(file);
+		if (fragmented) {
+			const trun = fixtureBox(modified, ["moof", "traf", "trun"]);
+			expect(trun.readUInt32BE(0)).toBe(0x305);
+			expect(trun.readUInt32BE(4)).toBe(38);
+			const lastDuration = 16 + (38 - 1) * 8;
+			expect(trun.readUInt32BE(lastDuration)).toBe(45);
+			// The segment index still carries the original segment extent.
+			trun.writeUInt32BE(0, lastDuration);
+		} else {
+			const stts = fixtureBox(modified, [
+				"moov",
+				"trak",
+				"mdia",
+				"minf",
+				"stbl",
+				"stts",
+			]);
+			expect(stts.readUInt32BE(4)).toBe(2);
+			expect(stts.readUInt32BE(stts.length - 4)).toBe(45);
+			stts.writeUInt32BE(0xffff_ffff, stts.length - 4);
+		}
+		const changed = join(root, "changed-timing.mp4");
+		await writeFile(changed, modified);
+		const result = await scanFileQcSignals({
+			inputPath: changed,
+			scratchDir: root,
+			structure: await inspectFileQcStructure(changed),
+		});
+		expect(result.exitCode).not.toBe(0);
+		expect(result.analysis).toMatchObject({
+			completed: false,
+			video: [{ black: [] }],
+		});
+		expect(result.analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
+	});
+
 	it("rejects a VFR end inferred from the nominal rate when the last packet has no duration", async () => {
 		const file = media("without-final-duration.mkv", [
 			...lavfi("testsrc2=s=64x64:r=25:d=6"),
@@ -693,6 +802,22 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		}
 		await rm(stereo);
 
+		const short = media("terminal-phase-window.mov", [
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=44100:d=2:c=stereo",
+			),
+			"-af",
+			"atrim=end_sample=44101",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const shortTrack = await inspect(short, { stereoPhase: true });
+		expect(shortTrack.analysis.completed).toBe(true);
+		expect(
+			shortTrack.analysis.audio[0]?.phaseSamples.map(({ atMs }) => atMs),
+		).toEqual([0, 1000]);
+
+		await rm(short);
 		const thirdFile = media("center-and-lfe.wav", [
 			...lavfi(
 				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*80*t):s=44100:d=3.2:c=FC+LFE",

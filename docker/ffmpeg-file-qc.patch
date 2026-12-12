@@ -538,3 +538,359 @@
                                         blockmore, nb_blockmore,
                                         discard_padding);
              if (res)
+--- a/libavfilter/af_astats.c
++++ b/libavfilter/af_astats.c
+@@ -21,7 +21,9 @@
+
+ #include <float.h>
+ #include <math.h>
+-
++#include <stdarg.h>
++
++#include "libavutil/bprint.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/opt.h"
+ #include "audio.h"
+@@ -108,6 +110,7 @@
+     int metadata;
+     int used;
+     int reset_count;
++    int log_qc;
+     int nb_frames;
+     int maxbitdepth;
+     int measure_perchannel;
+@@ -122,6 +125,7 @@
+ static const AVOption astats_options[] = {
+     { "length", "set the window length", OFFSET(time_constant), AV_OPT_TYPE_DOUBLE, {.dbl=.05}, 0, 10, FLAGS },
+     { "metadata", "inject metadata in the filtergraph", OFFSET(metadata), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
++    { "log_qc", "emit self-identifying File QC statistics", OFFSET(log_qc), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
+     { "reset", "Set the number of frames over which cumulative stats are calculated before being reset", OFFSET(reset_count), AV_OPT_TYPE_INT, {.i64=0}, 0, INT_MAX, FLAGS },
+     { "measure_perchannel", "Select the parameters which are measured per channel", OFFSET(measure_perchannel), AV_OPT_TYPE_FLAGS, {.i64=MEASURE_ALL}, 0, UINT_MAX, FLAGS, .unit = "measure" },
+       { "none"                      , "", 0, AV_OPT_TYPE_CONST, {.i64=MEASURE_NONE                }, 0, 0, FLAGS, .unit = "measure" },
+@@ -748,6 +752,29 @@
+     return ff_filter_frame(inlink->dst->outputs[0], buf);
+ }
+
++static void log_stats(AVFilterContext *ctx, const char *fmt, ...)
++{
++    const AudioStatsContext *s = ctx->priv;
++    va_list args;
++
++    va_start(args, fmt);
++    if (s->log_qc) {
++        AVBPrint row;
++
++        av_bprint_init(&row, 0, AV_BPRINT_SIZE_UNLIMITED);
++        av_vbprintf(&row, fmt, args);
++        if (av_bprint_is_complete(&row))
++            av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] %s",
++                   ctx->name, (void *)ctx, row.str);
++        else
++            av_log(ctx, AV_LOG_ERROR, "Could not format File QC audio statistics\n");
++        av_bprint_finalize(&row, NULL);
++    } else {
++        av_vlog(ctx, AV_LOG_INFO, fmt, args);
++    }
++    va_end(args);
++}
++
+ static void print_stats(AVFilterContext *ctx)
+ {
+     AudioStatsContext *s = ctx->priv;
+@@ -813,114 +840,114 @@
+             max_sigma_x = p->sigma_x;
+
+         if (s->measure_perchannel != MEASURE_NONE)
+-            av_log(ctx, AV_LOG_INFO, "Channel: %d\n", c + 1);
++            log_stats(ctx, "Channel: %d\n", c + 1);
+         if (s->measure_perchannel & MEASURE_DC_OFFSET)
+-            av_log(ctx, AV_LOG_INFO, "DC offset: %f\n", p->sigma_x / p->nb_samples);
++            log_stats(ctx, "DC offset: %f\n", p->sigma_x / p->nb_samples);
+         if (s->measure_perchannel & MEASURE_MIN_LEVEL)
+-            av_log(ctx, AV_LOG_INFO, "Min level: %f\n", p->min);
++            log_stats(ctx, "Min level: %f\n", p->min);
+         if (s->measure_perchannel & MEASURE_MAX_LEVEL)
+-            av_log(ctx, AV_LOG_INFO, "Max level: %f\n", p->max);
++            log_stats(ctx, "Max level: %f\n", p->max);
+         if (s->measure_perchannel & MEASURE_MIN_DIFFERENCE)
+-            av_log(ctx, AV_LOG_INFO, "Min difference: %f\n", p->min_diff);
++            log_stats(ctx, "Min difference: %f\n", p->min_diff);
+         if (s->measure_perchannel & MEASURE_MAX_DIFFERENCE)
+-            av_log(ctx, AV_LOG_INFO, "Max difference: %f\n", p->max_diff);
++            log_stats(ctx, "Max difference: %f\n", p->max_diff);
+         if (s->measure_perchannel & MEASURE_MEAN_DIFFERENCE)
+-            av_log(ctx, AV_LOG_INFO, "Mean difference: %f\n", p->diff1_sum / (p->nb_samples - 1));
++            log_stats(ctx, "Mean difference: %f\n", p->diff1_sum / (p->nb_samples - 1));
+         if (s->measure_perchannel & MEASURE_RMS_DIFFERENCE)
+-            av_log(ctx, AV_LOG_INFO, "RMS difference: %f\n", sqrt(p->diff1_sum_x2 / (p->nb_samples - 1)));
++            log_stats(ctx, "RMS difference: %f\n", sqrt(p->diff1_sum_x2 / (p->nb_samples - 1)));
+         if (s->measure_perchannel & MEASURE_PEAK_LEVEL)
+-            av_log(ctx, AV_LOG_INFO, "Peak level dB: %f\n", LINEAR_TO_DB(FFMAX(-p->nmin, p->nmax)));
++            log_stats(ctx, "Peak level dB: %f\n", LINEAR_TO_DB(FFMAX(-p->nmin, p->nmax)));
+         if (s->measure_perchannel & MEASURE_RMS_LEVEL)
+-            av_log(ctx, AV_LOG_INFO, "RMS level dB: %f\n", LINEAR_TO_DB(sqrt(p->sigma_x2 / p->nb_samples)));
++            log_stats(ctx, "RMS level dB: %f\n", LINEAR_TO_DB(sqrt(p->sigma_x2 / p->nb_samples)));
+         if (s->measure_perchannel & MEASURE_RMS_PEAK)
+-            av_log(ctx, AV_LOG_INFO, "RMS peak dB: %f\n", LINEAR_TO_DB(sqrt(p->max_sigma_x2)));
++            log_stats(ctx, "RMS peak dB: %f\n", LINEAR_TO_DB(sqrt(p->max_sigma_x2)));
+         if (s->measure_perchannel & MEASURE_RMS_TROUGH)
+             if (p->min_sigma_x2 != 1)
+-                av_log(ctx, AV_LOG_INFO, "RMS through dB: %f\n",LINEAR_TO_DB(sqrt(p->min_sigma_x2)));
++                log_stats(ctx, "RMS through dB: %f\n",LINEAR_TO_DB(sqrt(p->min_sigma_x2)));
+         if (s->measure_perchannel & MEASURE_CREST_FACTOR)
+-            av_log(ctx, AV_LOG_INFO, "Crest factor: %f\n", p->sigma_x2 ? FFMAX(-p->nmin, p->nmax) / sqrt(p->sigma_x2 / p->nb_samples) : 1);
++            log_stats(ctx, "Crest factor: %f\n", p->sigma_x2 ? FFMAX(-p->nmin, p->nmax) / sqrt(p->sigma_x2 / p->nb_samples) : 1);
+         if (s->measure_perchannel & MEASURE_FLAT_FACTOR)
+-            av_log(ctx, AV_LOG_INFO, "Flat factor: %f\n", LINEAR_TO_DB((p->min_runs + p->max_runs) / (p->min_count + p->max_count)));
++            log_stats(ctx, "Flat factor: %f\n", LINEAR_TO_DB((p->min_runs + p->max_runs) / (p->min_count + p->max_count)));
+         if (s->measure_perchannel & MEASURE_PEAK_COUNT)
+-            av_log(ctx, AV_LOG_INFO, "Peak count: %"PRId64"\n", p->min_count + p->max_count);
++            log_stats(ctx, "Peak count: %"PRId64"\n", p->min_count + p->max_count);
+         if (s->measure_perchannel & MEASURE_ABS_PEAK_COUNT)
+-            av_log(ctx, AV_LOG_INFO, "Abs Peak count: %"PRId64"\n", p->abs_peak_count);
++            log_stats(ctx, "Abs Peak count: %"PRId64"\n", p->abs_peak_count);
+         if (s->measure_perchannel & MEASURE_NOISE_FLOOR)
+-            av_log(ctx, AV_LOG_INFO, "Noise floor dB: %f\n", LINEAR_TO_DB(p->noise_floor));
++            log_stats(ctx, "Noise floor dB: %f\n", LINEAR_TO_DB(p->noise_floor));
+         if (s->measure_perchannel & MEASURE_NOISE_FLOOR_COUNT)
+-            av_log(ctx, AV_LOG_INFO, "Noise floor count: %"PRId64"\n", p->noise_floor_count);
++            log_stats(ctx, "Noise floor count: %"PRId64"\n", p->noise_floor_count);
+         if (s->measure_perchannel & MEASURE_ENTROPY)
+-            av_log(ctx, AV_LOG_INFO, "Entropy: %f\n", p->entropy);
++            log_stats(ctx, "Entropy: %f\n", p->entropy);
+         if (s->measure_perchannel & MEASURE_BIT_DEPTH) {
+             bit_depth(s, p->mask, depth);
+-            av_log(ctx, AV_LOG_INFO, "Bit depth: %u/%u/%u/%u\n", depth[0], depth[1], depth[2], depth[3]);
++            log_stats(ctx, "Bit depth: %u/%u/%u/%u\n", depth[0], depth[1], depth[2], depth[3]);
+         }
+         if (s->measure_perchannel & MEASURE_DYNAMIC_RANGE)
+-            av_log(ctx, AV_LOG_INFO, "Dynamic range: %f\n", LINEAR_TO_DB(2 * FFMAX(FFABS(p->min), FFABS(p->max))/ p->min_non_zero));
++            log_stats(ctx, "Dynamic range: %f\n", LINEAR_TO_DB(2 * FFMAX(FFABS(p->min), FFABS(p->max))/ p->min_non_zero));
+         if (s->measure_perchannel & MEASURE_ZERO_CROSSINGS)
+-            av_log(ctx, AV_LOG_INFO, "Zero crossings: %"PRId64"\n", p->zero_runs);
++            log_stats(ctx, "Zero crossings: %"PRId64"\n", p->zero_runs);
+         if (s->measure_perchannel & MEASURE_ZERO_CROSSINGS_RATE)
+-            av_log(ctx, AV_LOG_INFO, "Zero crossings rate: %f\n", p->zero_runs/(double)p->nb_samples);
++            log_stats(ctx, "Zero crossings rate: %f\n", p->zero_runs/(double)p->nb_samples);
+         if ((s->is_float || s->is_double) && s->measure_perchannel & MEASURE_NUMBER_OF_NANS)
+-            av_log(ctx, AV_LOG_INFO, "Number of NaNs: %"PRId64"\n", p->nb_nans);
++            log_stats(ctx, "Number of NaNs: %"PRId64"\n", p->nb_nans);
+         if ((s->is_float || s->is_double) && s->measure_perchannel & MEASURE_NUMBER_OF_INFS)
+-            av_log(ctx, AV_LOG_INFO, "Number of Infs: %"PRId64"\n", p->nb_infs);
++            log_stats(ctx, "Number of Infs: %"PRId64"\n", p->nb_infs);
+         if ((s->is_float || s->is_double) && s->measure_perchannel & MEASURE_NUMBER_OF_DENORMALS)
+-            av_log(ctx, AV_LOG_INFO, "Number of denormals: %"PRId64"\n", p->nb_denormals);
++            log_stats(ctx, "Number of denormals: %"PRId64"\n", p->nb_denormals);
+     }
+
+     if (nb_samples == 0 && !s->used)
+         return;
+
+     if (s->measure_overall != MEASURE_NONE)
+-        av_log(ctx, AV_LOG_INFO, "Overall\n");
++        log_stats(ctx, "Overall\n");
+     if (s->measure_overall & MEASURE_DC_OFFSET)
+-        av_log(ctx, AV_LOG_INFO, "DC offset: %f\n", max_sigma_x / (nb_samples / s->nb_channels));
++        log_stats(ctx, "DC offset: %f\n", max_sigma_x / (nb_samples / s->nb_channels));
+     if (s->measure_overall & MEASURE_MIN_LEVEL)
+-        av_log(ctx, AV_LOG_INFO, "Min level: %f\n", min);
++        log_stats(ctx, "Min level: %f\n", min);
+     if (s->measure_overall & MEASURE_MAX_LEVEL)
+-        av_log(ctx, AV_LOG_INFO, "Max level: %f\n", max);
++        log_stats(ctx, "Max level: %f\n", max);
+     if (s->measure_overall & MEASURE_MIN_DIFFERENCE)
+-        av_log(ctx, AV_LOG_INFO, "Min difference: %f\n", min_diff);
++        log_stats(ctx, "Min difference: %f\n", min_diff);
+     if (s->measure_overall & MEASURE_MAX_DIFFERENCE)
+-        av_log(ctx, AV_LOG_INFO, "Max difference: %f\n", max_diff);
++        log_stats(ctx, "Max difference: %f\n", max_diff);
+     if (s->measure_overall & MEASURE_MEAN_DIFFERENCE)
+-        av_log(ctx, AV_LOG_INFO, "Mean difference: %f\n", diff1_sum / (nb_samples - s->nb_channels));
++        log_stats(ctx, "Mean difference: %f\n", diff1_sum / (nb_samples - s->nb_channels));
+     if (s->measure_overall & MEASURE_RMS_DIFFERENCE)
+-        av_log(ctx, AV_LOG_INFO, "RMS difference: %f\n", sqrt(diff1_sum_x2 / (nb_samples - s->nb_channels)));
++        log_stats(ctx, "RMS difference: %f\n", sqrt(diff1_sum_x2 / (nb_samples - s->nb_channels)));
+     if (s->measure_overall & MEASURE_PEAK_LEVEL)
+-        av_log(ctx, AV_LOG_INFO, "Peak level dB: %f\n", LINEAR_TO_DB(FFMAX(-nmin, nmax)));
++        log_stats(ctx, "Peak level dB: %f\n", LINEAR_TO_DB(FFMAX(-nmin, nmax)));
+     if (s->measure_overall & MEASURE_RMS_LEVEL)
+-        av_log(ctx, AV_LOG_INFO, "RMS level dB: %f\n", LINEAR_TO_DB(sqrt(sigma_x2 / nb_samples)));
++        log_stats(ctx, "RMS level dB: %f\n", LINEAR_TO_DB(sqrt(sigma_x2 / nb_samples)));
+     if (s->measure_overall & MEASURE_RMS_PEAK)
+-        av_log(ctx, AV_LOG_INFO, "RMS peak dB: %f\n", LINEAR_TO_DB(sqrt(max_sigma_x2)));
++        log_stats(ctx, "RMS peak dB: %f\n", LINEAR_TO_DB(sqrt(max_sigma_x2)));
+     if (s->measure_overall & MEASURE_RMS_TROUGH)
+         if (min_sigma_x2 != 1)
+-            av_log(ctx, AV_LOG_INFO, "RMS through dB: %f\n", LINEAR_TO_DB(sqrt(min_sigma_x2)));
++            log_stats(ctx, "RMS through dB: %f\n", LINEAR_TO_DB(sqrt(min_sigma_x2)));
+     if (s->measure_overall & MEASURE_FLAT_FACTOR)
+-        av_log(ctx, AV_LOG_INFO, "Flat factor: %f\n", LINEAR_TO_DB((min_runs + max_runs) / (min_count + max_count)));
++        log_stats(ctx, "Flat factor: %f\n", LINEAR_TO_DB((min_runs + max_runs) / (min_count + max_count)));
+     if (s->measure_overall & MEASURE_PEAK_COUNT)
+-        av_log(ctx, AV_LOG_INFO, "Peak count: %f\n", (min_count + max_count) / (double)s->nb_channels);
++        log_stats(ctx, "Peak count: %f\n", (min_count + max_count) / (double)s->nb_channels);
+     if (s->measure_overall & MEASURE_ABS_PEAK_COUNT)
+-        av_log(ctx, AV_LOG_INFO, "Abs Peak count: %f\n", abs_peak_count / (double)s->nb_channels);
++        log_stats(ctx, "Abs Peak count: %f\n", abs_peak_count / (double)s->nb_channels);
+     if (s->measure_overall & MEASURE_NOISE_FLOOR)
+-        av_log(ctx, AV_LOG_INFO, "Noise floor dB: %f\n", LINEAR_TO_DB(noise_floor));
++        log_stats(ctx, "Noise floor dB: %f\n", LINEAR_TO_DB(noise_floor));
+     if (s->measure_overall & MEASURE_NOISE_FLOOR_COUNT)
+-        av_log(ctx, AV_LOG_INFO, "Noise floor count: %f\n", noise_floor_count / (double)s->nb_channels);
++        log_stats(ctx, "Noise floor count: %f\n", noise_floor_count / (double)s->nb_channels);
+     if (s->measure_overall & MEASURE_ENTROPY)
+-        av_log(ctx, AV_LOG_INFO, "Entropy: %f\n", entropy / (double)s->nb_channels);
++        log_stats(ctx, "Entropy: %f\n", entropy / (double)s->nb_channels);
+     if (s->measure_overall & MEASURE_BIT_DEPTH) {
+         bit_depth(s, mask, depth);
+-        av_log(ctx, AV_LOG_INFO, "Bit depth: %u/%u/%u/%u\n", depth[0], depth[1], depth[2], depth[3]);
++        log_stats(ctx, "Bit depth: %u/%u/%u/%u\n", depth[0], depth[1], depth[2], depth[3]);
+     }
+     if (s->measure_overall & MEASURE_NUMBER_OF_SAMPLES)
+-        av_log(ctx, AV_LOG_INFO, "Number of samples: %"PRId64"\n", nb_samples / s->nb_channels);
++        log_stats(ctx, "Number of samples: %"PRId64"\n", nb_samples / s->nb_channels);
+     if ((s->is_float || s->is_double) && s->measure_overall & MEASURE_NUMBER_OF_NANS)
+-        av_log(ctx, AV_LOG_INFO, "Number of NaNs: %f\n", nb_nans / (float)s->nb_channels);
++        log_stats(ctx, "Number of NaNs: %f\n", nb_nans / (float)s->nb_channels);
+     if ((s->is_float || s->is_double) && s->measure_overall & MEASURE_NUMBER_OF_INFS)
+-        av_log(ctx, AV_LOG_INFO, "Number of Infs: %f\n", nb_infs / (float)s->nb_channels);
++        log_stats(ctx, "Number of Infs: %f\n", nb_infs / (float)s->nb_channels);
+     if ((s->is_float || s->is_double) && s->measure_overall & MEASURE_NUMBER_OF_DENORMALS)
+-        av_log(ctx, AV_LOG_INFO, "Number of denormals: %f\n", nb_denormals / (float)s->nb_channels);
++        log_stats(ctx, "Number of denormals: %f\n", nb_denormals / (float)s->nb_channels);
+ }
+
+ static av_cold void uninit(AVFilterContext *ctx)
+--- a/libavcodec/packet.h
++++ b/libavcodec/packet.h
+@@ -664,6 +664,10 @@
+  * The packet duration was estimated from cadence or neighboring packets.
+  */
+ #define AV_PKT_FLAG_INFERRED_DURATION 0x0020
++/**
++ * A frame-wrapped packet spans one unit of the declared stream edit rate.
++ */
++#define AV_PKT_FLAG_DECLARED_EDIT_UNIT 0x0040
+
+ enum AVSideDataParamChangeFlags {
+     AV_SIDE_DATA_PARAM_CHANGE_SAMPLE_RATE    = 0x0004,
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -972,7 +972,8 @@
+             if (!sti->avctx->has_b_frames)
+                 pktl->pkt.pts = cur_dts;
+             pktl->pkt.duration = duration;
+-            pktl->pkt.flags |= AV_PKT_FLAG_INFERRED_DURATION;
++            if (duration != 1 || !(pktl->pkt.flags & AV_PKT_FLAG_DECLARED_EDIT_UNIT))
++                pktl->pkt.flags |= AV_PKT_FLAG_INFERRED_DURATION;
+         } else
+             break;
+         cur_dts = pktl->pkt.dts + pktl->pkt.duration;
+@@ -1068,7 +1069,8 @@
+                                            num * (int64_t) st->time_base.den,
+                                            den * (int64_t) st->time_base.num,
+                                            AV_ROUND_DOWN);
+-            pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
++            if (pkt->duration != 1 || !(pkt->flags & AV_PKT_FLAG_DECLARED_EDIT_UNIT))
++                pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
+         }
+     }
+
+@@ -1271,6 +1273,8 @@
+
+         /* set the duration */
+         out_pkt->duration = (sti->parser->flags & PARSER_FLAG_COMPLETE_FRAMES) ? pkt->duration : 0;
++        if (sti->parser->flags & PARSER_FLAG_COMPLETE_FRAMES)
++            out_pkt->flags |= pkt->flags & AV_PKT_FLAG_DECLARED_EDIT_UNIT;
+         if (out_pkt->duration > 0)
+             out_pkt->flags |= pkt->flags & AV_PKT_FLAG_INFERRED_DURATION;
+         if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -183,6 +183,7 @@
+     unsigned int tts_allocated_size;
+     MOVTimeToSample *tts_data;
+     unsigned int stts_count;
++    int stts_repaired;
+     unsigned int stts_allocated_size;
+     MOVStts *stts_data;
+     unsigned int sdtp_count;
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -3593,6 +3593,7 @@
+         av_log(c->fc, AV_LOG_WARNING, "Duplicated STTS atom\n");
+     av_freep(&sc->stts_data);
+     sc->stts_count = 0;
++    sc->stts_repaired = 0;
+     if (entries >= INT_MAX / sizeof(*sc->stts_data))
+         return AVERROR(ENOMEM);
+
+@@ -3628,6 +3629,7 @@
+             av_log(c->fc, AV_LOG_WARNING, "Too large sample offset %u in stts entry %u with count %u in st:%d. Clipping to 1.\n",
+                    sample_duration, i, sample_count, st->index);
+             sc->stts_data[i].duration = 1;
++            sc->stts_repaired = 1;
+             corrected_dts = av_sat_add64(corrected_dts, (delta_magnitude < 0 ? (int64_t)delta_magnitude : 1) * sample_count);
+         } else {
+             corrected_dts += sample_duration * (uint64_t)sample_count;
+@@ -3640,6 +3642,7 @@
+             uint32_t correction = (sc->stts_data[i].duration > drift) ? drift : sc->stts_data[i].duration - 1;
+             current_dts -= correction * (uint64_t)sample_count;
+             sc->stts_data[i].duration -= correction;
++            sc->stts_repaired |= correction != 0;
+         }
+
+         duration+=(int64_t)sc->stts_data[i].duration*(uint64_t)sc->stts_data[i].count;
+@@ -11382,14 +11385,19 @@
+     }
+     if (sc->stts_count && sc->tts_index < sc->tts_count)
+         pkt->duration = sc->tts_data[sc->tts_index].duration;
++    // A repaired STTS entry can move every following timestamp.
++    if (sc->stts_repaired)
++        pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
+     if (sc->ctts_count && sc->tts_index < sc->tts_count) {
+         pkt->pts = av_sat_add64(pkt->dts, av_sat_add64(sc->dts_shift, sc->tts_data[sc->tts_index].offset));
+     } else {
+         if (pkt->duration == 0) {
+             int64_t next_dts = (sc->current_sample < ffstream(st)->nb_index_entries) ?
+                 ffstream(st)->index_entries[sc->current_sample].timestamp : st->duration;
+-            if (next_dts >= pkt->dts)
++            if (next_dts >= pkt->dts) {
+                 pkt->duration = next_dts - pkt->dts;
++                pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
++            }
+         }
+         pkt->pts = pkt->dts;
+     }
+--- a/libavformat/mxfdec.c
++++ b/libavformat/mxfdec.c
+@@ -181,6 +181,7 @@
+     char *name;
+     uint8_t track_number[4];
+     AVRational edit_rate;
++    int edit_rate_declared;
+     int intra_only;
+     uint64_t sample_count;
+     int64_t original_duration; /* st->duration in SampleRate/EditRate units */
+@@ -2839,6 +2840,10 @@
+         if (st->duration == -1)
+             st->duration = AV_NOPTS_VALUE;
+         st->start_time = component->start_position;
++        source_track->edit_rate_declared =
++            material_track->edit_rate.num > 0 && material_track->edit_rate.den > 0 &&
++            source_track->edit_rate.num > 0 && source_track->edit_rate.den > 0 &&
++            !av_cmp_q(source_track->edit_rate, material_track->edit_rate);
+         if (material_track->edit_rate.num <= 0 ||
+             material_track->edit_rate.den <= 0) {
+             av_log(mxf->fc, AV_LOG_WARNING,
+@@ -4023,6 +4028,10 @@
+         /* see if we have an index table to derive timestamps from */
+         MXFIndexTable *t = mxf_find_index_table(mxf, track->index_sid);
+
++        if (track->wrapping == FrameWrapped && track->edit_rate_declared &&
++            track->edit_units_per_packet == 1)
++            pkt->flags |= AV_PKT_FLAG_DECLARED_EDIT_UNIT;
++
+         if (t && track->sample_count < t->nb_ptses) {
+             pkt->dts = track->sample_count + t->first_dts;
+             pkt->pts = t->ptses[track->sample_count];

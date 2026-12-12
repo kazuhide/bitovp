@@ -171,14 +171,16 @@ type AstatsBlock = { channel: number | null; stats: AstatsDetails };
 type TrackTiming = {
 	declaredEndMs: number | null;
 	observedEndMs: number | null;
-	pendingEndMs: number | null;
+	observedEndPts: bigint | null;
+	pendingEnd: { atMs: number; pts: bigint | null } | null;
 	fallbackToContainer: boolean;
 };
 type SampleBuckets<T> = Map<number, T[]>;
+type TimedSample<T> = T & { pts: bigint | null };
 type PhaseState = {
 	samplesPerWindow: number;
 	windows: number;
-	pendingAtMs: number | null;
+	pending: { atMs: number; pts: bigint } | null;
 	incomplete: boolean;
 };
 type AudioState = {
@@ -193,7 +195,7 @@ type AudioState = {
 	loudnessWindows: number;
 	loudnessWindowReceipt: number | null;
 	phase: PhaseState | null;
-	phaseSamples: SampleBuckets<PhaseSample>;
+	phaseSamples: SampleBuckets<TimedSample<PhaseSample>>;
 };
 type RepeatCounts = Pick<
 	FileQcIdetCounts,
@@ -207,11 +209,12 @@ type VideoState = {
 	timing: TrackTiming;
 	observedEndUs: number | null;
 	decodedEnd: VideoTime | null;
+	decodedEndPts: bigint | null;
 	repeated: Map<string, RepeatCounts>;
 	idet: Map<string, IdetSummary>;
 	black: VideoRange[];
 	freezeEdges: VideoEdge[];
-	cropSamples: SampleBuckets<CropSample>;
+	cropSamples: SampleBuckets<TimedSample<CropSample>>;
 };
 type LoudnessBlock = {
 	audio: AudioState;
@@ -261,9 +264,14 @@ const VIDEO_FRAME_END =
 	/^Decoded video frame end: pts=(\d{1,19}) tb=([1-9]\d{0,9})\/([1-9]\d{0,9})$/u;
 const SILENCE_EDGE = /^silence_(start|end):\s*(\S+)/u;
 const TIME = /(?:^|\s)t:\s*(\S+)/u;
-const METADATA_FRAME = /^frame:\s*(\d+)\s+pts:\s*\S+\s+pts_time:\s*(\S+)$/u;
+const METADATA_FRAME = /^frame:\s*(\d+)\s+pts:\s*(\S+)\s+pts_time:\s*(\S+)$/u;
+const CROP_PTS = /(?:^|\s)pts:\s*(-?\d{1,19})(?:\s|$)/u;
 const LOUDNESS_WINDOW_COUNT = /^File QC windows: (\d+)$/u;
 const ASTATS_VALUE = /^([^:]+):\s*(\S+)$/u;
+
+function parsePts(text: string | undefined): bigint | null {
+	return text && /^-?\d{1,19}$/u.test(text) ? BigInt(text) : null;
+}
 
 function numberOf(text: string | undefined): number | null {
 	if (!text || !NUMERIC.test(text)) return null;
@@ -554,12 +562,10 @@ function readLoudnessField(block: LoudnessBlock, line: string): boolean {
 
 function byTimestamp<T extends { atMs: number }>(
 	values: SampleBuckets<T>,
-	endMs: number | null,
+	withinCoverage: (sample: T) => boolean,
 ): T[] {
 	return [...values.values()]
-		.map((samples) =>
-			samples.find((sample) => endMs === null || sample.atMs < endMs),
-		)
+		.map((samples) => samples.find(withinCoverage))
 		.filter((sample) => sample !== undefined)
 		.sort((a, b) => a.atMs - b.atMs);
 }
@@ -577,7 +583,8 @@ function trackTiming(
 	return {
 		declaredEndMs,
 		observedEndMs: null,
-		pendingEndMs: null,
+		observedEndPts: null,
+		pendingEnd: null,
 		fallbackToContainer: declared === undefined,
 	};
 }
@@ -588,13 +595,19 @@ function observeTrackEnd(
 	useDeclaredUpperBound = false,
 ): void {
 	const heading = METADATA_FRAME.exec(message);
-	if (heading) timing.pendingEndMs = timestamp(heading[2]);
-	if (message === `${FILE_QC_EOF_MARKER}=yes` && timing.pendingEndMs !== null) {
+	if (heading) {
+		const atMs = timestamp(heading[3]);
+		timing.pendingEnd =
+			atMs === null ? null : { atMs, pts: parsePts(heading[2]) };
+	}
+	if (message === `${FILE_QC_EOF_MARKER}=yes` && timing.pendingEnd) {
+		const { atMs, pts } = timing.pendingEnd;
 		timing.observedEndMs =
 			useDeclaredUpperBound && timing.declaredEndMs !== null
-				? Math.min(timing.pendingEndMs, timing.declaredEndMs)
-				: timing.pendingEndMs;
-		timing.pendingEndMs = null;
+				? Math.min(atMs, timing.declaredEndMs)
+				: atMs;
+		timing.observedEndPts = pts;
+		timing.pendingEnd = null;
 	}
 }
 
@@ -707,7 +720,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	const phaseByStream = new Map(
 		phaseStreams.map(({ stream, samplesPerWindow }) => [
 			stream,
-			{ samplesPerWindow, windows: 0, pendingAtMs: null, incomplete: false },
+			{ samplesPerWindow, windows: 0, pending: null, incomplete: false },
 		]),
 	);
 	const audio: AudioState[] = options.audioTracks.map((track) => ({
@@ -729,6 +742,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		timing: trackTiming(stream, options.videoTrackEndsMs),
 		observedEndUs: null,
 		decodedEnd: null,
+		decodedEndPts: null,
 		repeated: new Map(),
 		idet: new Map(),
 		black: [],
@@ -945,8 +959,6 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			// end or fallback EOF determines which observation can be reported.
 			const position = retained.findIndex(({ atMs }) => atMs <= sample.atMs);
 			if (position === -1) retained.push(sample);
-			else if (retained[position]?.atMs === sample.atMs)
-				retained[position] = sample;
 			else retained.splice(position, 0, sample);
 			if (retained.length > MAX_SAMPLES_PER_BUCKET) {
 				retained.pop();
@@ -1278,6 +1290,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const end = decodedVideoTime(ticks?.[1], ticks?.[2], ticks?.[3]);
 				if (end && end.numerator > 0n) {
 					track.decodedEnd = end;
+					track.decodedEndPts = parsePts(ticks?.[1]);
 					track.observedEndUs = Number(
 						(end.numerator * 1_000_000n) / end.denominator,
 					);
@@ -1295,7 +1308,14 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					// The decoded video end can exceed the declared container duration.
 					addSample(
 						track.cropSamples,
-						{ atMs, width, height, x, y },
+						{
+							atMs,
+							width,
+							height,
+							x,
+							y,
+							pts: parsePts(CROP_PTS.exec(message)?.[1]),
+						},
 						requireExactVideoEnd ? null : durationMs,
 					);
 				}
@@ -1422,34 +1442,35 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		const frame = METADATA_FRAME.exec(message);
 		if (frame) {
 			if (
-				phase.pendingAtMs !== null ||
+				phase.pending !== null ||
 				nonnegativeInteger(frame[1]) !== phase.windows
 			) {
 				phase.incomplete = true;
 			}
-			phase.pendingAtMs = timestamp(frame[2]);
+			const atMs = timestamp(frame[3]);
+			const pts = parsePts(frame[2]);
+			phase.pending = atMs === null || pts === null ? null : { atMs, pts };
 			return;
 		}
 
 		const value = numberOf(
 			/^lavfi\.aphasemeter\.phase=(\S+)$/u.exec(message)?.[1],
 		);
-		if (
-			phase.pendingAtMs === null ||
-			value === null ||
-			value < -1 ||
-			value > 1
-		) {
+		if (phase.pending === null || value === null || value < -1 || value > 1) {
 			phase.incomplete = true;
 			truncated.phaseLines++;
 		} else {
 			phase.windows++;
-			addSample(track.phaseSamples, {
-				atMs: phase.pendingAtMs,
-				correlationMilli: Math.round(value * 1000) || 0,
-			});
+			addSample(
+				track.phaseSamples,
+				{
+					...phase.pending,
+					correlationMilli: Math.round(value * 1000) || 0,
+				},
+				null,
+			);
 		}
-		phase.pendingAtMs = null;
+		phase.pending = null;
 	}
 
 	function ensureOpen(): void {
@@ -1480,8 +1501,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				// asetnsamples emits one frame per full window and the unpadded remainder.
 				if (
 					phase.incomplete ||
-					phase.pendingAtMs !== null ||
-					track.timing.observedEndMs === null ||
+					phase.pending !== null ||
+					track.timing.observedEndPts === null ||
 					samples === 0 ||
 					phase.windows !== Math.ceil(samples / phase.samplesPerWindow)
 				) {
@@ -1568,7 +1589,11 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				durationMs,
 				audio: audio.map((track) => {
 					const endMs = boundedTrackEnd(track.timing) ?? durationMs;
-					const phaseSamples = byTimestamp(track.phaseSamples, endMs);
+					const endPts = track.timing.observedEndPts;
+					const phaseSamples = byTimestamp(
+						track.phaseSamples,
+						({ pts }) => endPts !== null && pts !== null && pts < endPts,
+					).map(({ atMs, correlationMilli }) => ({ atMs, correlationMilli }));
 					for (const sample of phaseSamples)
 						emitAudio(track, { phaseSample: { sample } });
 					return {
@@ -1584,7 +1609,10 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						})),
 						overall: track.overall,
 						loudness: track.loudness,
-						loudnessSamples: byTimestamp(track.loudnessSamples, endMs),
+						loudnessSamples: byTimestamp(
+							track.loudnessSamples,
+							({ atMs }) => endMs === null || atMs < endMs,
+						),
 						phaseSamples,
 					};
 				}),
@@ -1600,10 +1628,20 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						idet: [...track.idet.values()],
 						black: finishVideoRanges(track.black, end, minimumBlackMs),
 						...finishVideoFreeze(track.freezeEdges, end, completed),
-						cropSamples: byTimestamp(
-							track.cropSamples,
-							endUs === null ? durationMs : Math.ceil(endUs / 1_000),
-						),
+						cropSamples: byTimestamp(track.cropSamples, ({ atMs, pts }) => {
+							if (track.decodedEndPts !== null && pts !== null) {
+								return pts < track.decodedEndPts;
+							}
+							const cutoff =
+								endUs === null ? durationMs : Math.ceil(endUs / 1_000);
+							return cutoff === null || atMs < cutoff;
+						}).map(({ atMs, width, height, x, y }) => ({
+							atMs,
+							width,
+							height,
+							x,
+							y,
+						})),
 					};
 				}),
 				decodeErrors,

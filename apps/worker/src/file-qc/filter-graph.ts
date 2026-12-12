@@ -82,6 +82,7 @@ function durationMs(value: number | undefined, fallback: number) {
 /** Consume the audio padding sample in an unmapped sink. */
 function audioEndOfTrackTap(instance: string, qcLog: string): string {
 	return [
+		"asettb=expr=1/sr",
 		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=no`,
 		"apad=pad_len=1",
 		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=yes`,
@@ -227,7 +228,7 @@ export function buildFileQcFilterGraph(
 		const decoded = `[ain${ordinal}]`;
 		const eof = `[aeof${ordinal}]`;
 		const instance = `${tag}${instanceSuffix}`;
-		const astats = `astats@${instance}=metadata=0:reset=0`;
+		const astats = `astats@${instance}=metadata=0:reset=0${qcMetadataLog}`;
 		// silencedetect cannot accept s64/s64p. Keep the native PCM samples
 		// on a separate stats tap before converting the silence/loudness branch.
 		const widePcm =
@@ -279,7 +280,7 @@ export function buildFileQcFilterGraph(
 			}
 			const phaseOutput = `[aphase_out${ordinal}]`;
 			branches.push(
-				`${phaseTap}asetnsamples=n=${sampleRate}:p=0,aphasemeter@${instance}=video=0:rate=1,ametadata@p${ordinal}${instanceSuffix}=mode=print:key=lavfi.aphasemeter.phase${qcMetadataLog}${phaseOutput}`,
+				`${phaseTap}asettb=expr=1/sr,asetnsamples=n=${sampleRate}:p=0,aphasemeter@${instance}=video=0:rate=1,ametadata@p${ordinal}${instanceSuffix}=mode=print:key=lavfi.aphasemeter.phase${qcMetadataLog}${phaseOutput}`,
 			);
 			outputs.push(phaseOutput);
 			phaseStreams.push({ stream: index, samplesPerWindow: sampleRate });

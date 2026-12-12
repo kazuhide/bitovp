@@ -205,6 +205,11 @@ export {
 	feederSourceSchema,
 	feederSrtTargetSchema,
 } from "./feeder/schemas";
+export {
+	FILE_QC_RANGE_LIMITS,
+	mayAcceptFileQcAcquisitionEvidence,
+	pinFileQcRangeSource,
+} from "./file-qc/acquisition-policy";
 export type {
 	FileQcIgnoreSpec,
 	FileQcInterval,
@@ -226,6 +231,7 @@ export {
 	standardFileQcStageChecks,
 	supportsFileQcRemediationOutputProfile,
 } from "./file-qc/profiles";
+export { identifyFileQcRangeContainer } from "./file-qc/range-container";
 export type {
 	FileQcOutputFinding,
 	FileQcReferenceBinding,

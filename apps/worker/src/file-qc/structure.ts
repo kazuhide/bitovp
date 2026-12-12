@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { identifyFileQcRangeContainer } from "@bitovp/core";
 import { z } from "zod";
 import {
 	FILE_QC_SINGLE_FILE_DEMUXERS,
@@ -8,6 +9,9 @@ import {
 
 const exec = promisify(execFile);
 const nativeMediaInfo = "/usr/local/bin/bitovp-file-qc-mediainfo";
+// Probes run sequentially. Leave part of the shared 512 MiB reservation
+// for the parent's output buffers, JSON parsing and range bridge.
+const PROBE_ADDRESS_SPACE_BYTES = 384 * 1024 ** 2;
 const allowedDemuxers = new Set(FILE_QC_SINGLE_FILE_DEMUXERS.split(","));
 const containerScanOrderFormats = new Set(["mov", "mxf", "matroska", "webm"]);
 const fields = z.record(z.string(), z.unknown());
@@ -367,6 +371,7 @@ function summarizeStream(stream: IndexedStream) {
 export function normalizeFileQcStructure(
 	ffprobe: unknown,
 	mediaInfo: unknown | null,
+	options: { requireRangeContainer?: boolean } = {},
 ) {
 	const ff = ffprobeSchema.parse(ffprobe);
 	const mi = mediaInfo === null ? null : mediaInfoSchema.parse(mediaInfo);
@@ -396,6 +401,17 @@ export function normalizeFileQcStructure(
 	);
 	const videoMatches = typeTracks(videoStreams, tracks, "Video");
 	const audioMatches = typeTracks(audioStreams, tracks, "Audio");
+	const mediaInfoFormat = token(general.Format);
+	const rangeContainer = options.requireRangeContainer
+		? normalizeRangeContainer(
+				ff.format,
+				formats,
+				general,
+				mediaInfoFormat,
+				audioStreams,
+				audioMatches,
+			)
+		: {};
 	const unresolvedDolbyE = tracks.some((track) => {
 		if (track["@type"] !== "Audio" || !hasDolbyE(track)) return false;
 		const match = audioStreams[audioMatches.indexOf(track)];
@@ -417,12 +433,13 @@ export function normalizeFileQcStructure(
 		},
 		container: {
 			formats,
-			mediaInfoFormat: token(general.Format),
+			mediaInfoFormat,
 			formatProfile: token(general.Format_Profile),
 			startMs: milliseconds(ff.format.start_time),
 			durationMs: milliseconds(ff.format.duration),
 			sizeBytes: integer(ff.format.size),
 			bitRate: integer(ff.format.bit_rate),
+			...rangeContainer,
 		},
 		video: videoStreams.map((stream, ordinal) => {
 			const media = videoMatches[ordinal] ?? {};
@@ -541,79 +558,209 @@ export function normalizeFileQcStructure(
 	};
 }
 
+function normalizeRangeContainer(
+	format: RawFields,
+	formats: string[],
+	general: RawFields,
+	mediaInfoFormat: string | null,
+	audioStreams: IndexedStream[],
+	audioMatches: (RawFields | undefined)[],
+) {
+	const tags = record(format.tags);
+	const legacyQuickTimePcmTag = audioStreams.find((stream, ordinal) => {
+		const id = streamId(stream.id);
+		const media = audioMatches[ordinal];
+		const entry = stream.codec_tag_string;
+		return (
+			id !== null &&
+			streamId(media?.ID) === id &&
+			media?.Format === "PCM" &&
+			media.CodecID === entry &&
+			((entry === "sowt" && stream.codec_name === "pcm_s16le") ||
+				(entry === "twos" && stream.codec_name === "pcm_s16be"))
+		);
+	})?.codec_tag_string;
+	const proof = identifyFileQcRangeContainer({
+		formats,
+		mediaInfoFormat,
+		rangeEvidence: {
+			ffprobeMajorBrand: tags.major_brand ?? null,
+			mediaInfoMajorBrand: general.CodecID ?? null,
+			ffprobeCompatibleBrands: tags.compatible_brands ?? null,
+			mediaInfoCompatibleBrands:
+				typeof general.CodecID_Compatible === "string"
+					? general.CodecID_Compatible.split("/")
+					: (general.CodecID_Compatible ?? null),
+			mediaInfoProfile: general.Format_Profile ?? null,
+			legacyQuickTimePcmTag: legacyQuickTimePcmTag ?? null,
+		},
+	});
+	if (!proof) {
+		throw new Error(
+			"File QC requires a confirmed MOV or MP4 container for range inspection",
+		);
+	}
+	return { rangeFamily: proof.family, rangeEvidence: proof.evidence };
+}
+
 export type NormalizedStructuralProbe = ReturnType<
 	typeof normalizeFileQcStructure
 >;
 
+type FileQcProbeOptions = {
+	ffprobePath?: string;
+	/** Trusted executable enforcing MediaInfo's staged-file and resource limits. */
+	mediaInfoPath?: string;
+	signal?: AbortSignal;
+};
+
+async function executeStructureProbe(
+	binary: string,
+	argv: string[],
+	tool: string,
+	signal?: AbortSignal,
+	optional = false,
+) {
+	try {
+		signal?.throwIfAborted();
+		const execution = exec(binary, argv, {
+			timeout: 60_000,
+			killSignal: "SIGKILL",
+			maxBuffer: 4 * 1024 * 1024,
+			encoding: "utf8",
+			env: binary === nativeMediaInfo ? {} : undefined,
+		});
+		const { child } = execution;
+		const closed = new Promise<void>((resolve) => {
+			child.once("close", () => resolve());
+		});
+		// execFile's killSignal applies to timeout and buffer limits. Cancel
+		// these read-only probes directly and wait for the child and its pipes.
+		const abort = () => {
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			child.kill("SIGKILL");
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		try {
+			if (signal?.aborted) abort();
+			const result = await execution.finally(() => closed);
+			signal?.throwIfAborted();
+			return JSON.parse(result.stdout) as unknown;
+		} finally {
+			signal?.removeEventListener("abort", abort);
+		}
+	} catch (error) {
+		signal?.throwIfAborted();
+		if (optional && (error as NodeJS.ErrnoException).code === "ENOENT")
+			return null;
+		throw new Error(`${tool} did not produce usable structural evidence`);
+	}
+}
+
+async function readFfprobeStructure(
+	input: string,
+	inputOptions: string[],
+	options: FileQcProbeOptions,
+) {
+	let binary = options.ffprobePath ?? process.env.FFPROBE_PATH ?? "ffprobe";
+	let argv = [
+		"-v",
+		"error",
+		"-threads",
+		"1",
+		...inputOptions,
+		"-of",
+		"json",
+		"-show_program_version",
+		"-show_format",
+		"-show_streams",
+		"-show_chapters",
+		"-show_programs",
+		"-show_stream_groups",
+		input,
+	];
+	if (process.platform === "linux") {
+		argv = [`--as=${PROBE_ADDRESS_SPACE_BYTES}`, "--", binary, ...argv];
+		binary = "/usr/bin/prlimit";
+	}
+	const output = await executeStructureProbe(
+		binary,
+		argv,
+		"ffprobe",
+		options.signal,
+	);
+	checkMetadataLogBoundary(output);
+	const ffprobe = ffprobeSchema.parse(output);
+	const formats = token(ffprobe.format.format_name)?.split(",") ?? [];
+	if (!formats.some((format) => allowedDemuxers.has(format))) {
+		throw new Error(
+			"ffprobe did not identify a supported single-file container",
+		);
+	}
+	return ffprobe;
+}
+
+/** Only the bounded loopback bridge may serve the first, MOV-family range probe. */
+export async function inspectFileQcRangeStructure(
+	loopbackUrl: string,
+	options: Pick<FileQcProbeOptions, "ffprobePath" | "signal">,
+	readMediaInfo: () => Promise<unknown>,
+): Promise<NormalizedStructuralProbe> {
+	if (!/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}\/\d+$/u.test(loopbackUrl)) {
+		throw new Error("File QC requires a registered loopback range source");
+	}
+	const ffprobe = await readFfprobeStructure(
+		loopbackUrl,
+		[
+			"-protocol_whitelist",
+			"http,tcp",
+			"-http_proxy",
+			"",
+			"-format_whitelist",
+			"mov",
+			"-max_alloc",
+			"67108864",
+			"-rw_timeout",
+			"15000000",
+			"-probesize",
+			"8388608",
+			"-analyzeduration",
+			"5000000",
+			"-enable_drefs",
+			"0",
+			"-use_absolute_path",
+			"0",
+		],
+		options,
+	);
+	return normalizeFileQcStructure(ffprobe, await readMediaInfo(), {
+		requireRangeContainer: true,
+	});
+}
+
 export async function inspectFileQcStructure(
 	inputPath: string,
-	options: {
-		ffprobePath?: string;
-		/** Trusted executable enforcing the staged-file-only MediaInfo boundary. */
-		mediaInfoPath?: string;
-		signal?: AbortSignal;
-	} = {},
+	options: FileQcProbeOptions = {},
 ): Promise<NormalizedStructuralProbe> {
 	const localInput = requireAbsoluteFileQcPath(inputPath);
-	const execute = async (
-		binary: string,
-		argv: string[],
-		tool: string,
-		optional = false,
-	) => {
-		try {
-			options.signal?.throwIfAborted();
-			const result = await exec(binary, argv, {
-				timeout: 60_000,
-				killSignal: "SIGKILL",
-				maxBuffer: 4 * 1024 * 1024,
-				encoding: "utf8",
-				signal: options.signal,
-				env: binary === nativeMediaInfo ? {} : undefined,
-			});
-			return JSON.parse(result.stdout) as unknown;
-		} catch (error) {
-			options.signal?.throwIfAborted();
-			if (optional && (error as NodeJS.ErrnoException).code === "ENOENT")
-				return null;
-			throw new Error(`${tool} did not produce usable structural evidence`);
-		}
-	};
-	const ffprobeOutput = await execute(
-		options.ffprobePath ?? process.env.FFPROBE_PATH ?? "ffprobe",
+	const ffprobe = await readFfprobeStructure(
+		localInput,
 		[
-			"-v",
-			"error",
 			"-protocol_whitelist",
 			"file",
 			"-format_whitelist",
 			FILE_QC_SINGLE_FILE_DEMUXERS,
-			"-of",
-			"json",
-			"-show_program_version",
-			"-show_format",
-			"-show_streams",
-			"-show_chapters",
-			"-show_programs",
-			"-show_stream_groups",
-			localInput,
 		],
-		"ffprobe",
+		options,
 	);
-	checkMetadataLogBoundary(ffprobeOutput);
-	const ffprobe = ffprobeSchema.parse(ffprobeOutput);
-	const formats = token(ffprobe.format.format_name)?.split(",") ?? [];
-	if (!formats.some((format) => allowedDemuxers.has(format)))
-		throw new Error(
-			"ffprobe did not identify a supported single-file container",
-		);
-
 	// A successful allowlisted probe must precede even the confined parser.
 	// The override, if set, is a trusted launcher with the same confinement.
-	const mediaInfo = await execute(
+	const mediaInfo = await executeStructureProbe(
 		options.mediaInfoPath ?? process.env.MEDIAINFO_PATH ?? nativeMediaInfo,
 		["--Output=JSON", "--Full", localInput],
 		"MediaInfo",
+		options.signal,
 		true,
 	);
 	return normalizeFileQcStructure(ffprobe, mediaInfo);

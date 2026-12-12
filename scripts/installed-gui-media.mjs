@@ -18,32 +18,42 @@ export function installedObjectHandler(objects) {
 		const requestPath = request.url ?? "";
 		const fileQcHost =
 			request.headers.host === `${installedFileQcObject.hostname}:3200`;
+		const fileQcUrl = fileQcHost
+			? new URL(requestPath, installedFileQcObject.endpoint)
+			: null;
 		const legacy =
 			!fileQcHost &&
 			/^\/(tenant-fixture-(?:alpha|beta))\/(?:clip\.mp4|qc-fixture\/qc\/v720\.mp4)$/.exec(
 				requestPath,
 			);
-		const fileQc =
-			fileQcHost &&
-			requestPath.startsWith(`/${installedFileQcObject.key}?`);
-		const object = objects.get(fileQc ? "tenant-fixture-alpha" : legacy?.[1]);
+		const fileQc = fileQcUrl?.pathname === `/${installedFileQcObject.key}`;
+		const list =
+			request.method === "GET" &&
+			fileQcUrl?.pathname === "/" &&
+			fileQcUrl.searchParams.get("list-type") === "2";
+		const object = objects.get(
+			fileQc || list ? "tenant-fixture-alpha" : legacy?.[1],
+		);
 		if (!object || !["GET", "HEAD"].includes(request.method)) {
 			response.writeHead(404).end();
 			return;
 		}
 		const { bytes } = object;
-		const key = fileQc ? installedFileQcObject.accessKeyId : object.key;
-		const etag = fileQc ? installedFileQcObject.etag : object.etag;
-		const version = fileQc
-			? new URL(requestPath, installedFileQcObject.endpoint).searchParams.getAll(
-					"versionId",
-				)
-			: [];
+		const key = fileQc || list ? installedFileQcObject.accessKeyId : object.key;
+		const etag = fileQc || list ? installedFileQcObject.etag : object.etag;
+		const version = fileQcUrl?.searchParams.getAll("versionId") ?? [];
+		const admissionHead =
+			fileQc &&
+			request.method === "HEAD" &&
+			version.length === 0 &&
+			request.headers["if-match"] === undefined &&
+			request.headers.range === undefined;
 		if (
 			!request.headers.authorization?.includes(`Credential=${key}/`) ||
 			(request.headers["if-match"] !== undefined &&
 				request.headers["if-match"] !== etag) ||
 			(fileQc &&
+				!admissionHead &&
 				(request.headers["if-match"] !== etag ||
 					version.length !== 1 ||
 					version[0] !== installedFileQcObject.versionId))
@@ -51,12 +61,23 @@ export function installedObjectHandler(objects) {
 			response.writeHead(412).end();
 			return;
 		}
+		if (list) {
+			response.writeHead(200, { "content-type": "application/xml" });
+			response.end(
+				`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+<Name>${installedFileQcObject.bucket}</Name><IsTruncated>false</IsTruncated>
+<Contents><Key>${installedFileQcObject.key}</Key><ETag>${etag}</ETag><Size>${bytes.length}</Size>
+<LastModified>2026-12-11T00:00:00Z</LastModified><StorageClass>STANDARD</StorageClass></Contents>
+</ListBucketResult>`,
+			);
+			return;
+		}
 		const range = request.headers.range;
 		const bounds = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
 		const start = bounds ? Number(bounds[1]) : 0;
 		const end = bounds ? Number(bounds[2]) : bytes.length - 1;
 		if (
-			(fileQc && !bounds) ||
+			(fileQc && !admissionHead && !bounds) ||
 			(range && !bounds) ||
 			!Number.isSafeInteger(start) ||
 			!Number.isSafeInteger(end) ||

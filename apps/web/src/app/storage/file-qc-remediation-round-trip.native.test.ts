@@ -286,6 +286,7 @@ it.runIf(shouldRun)(
 				};
 			}>(resolve("../worker/src/vmaf/local-resources.ts"));
 			const admitQualityWork = vi.fn(createLocalVmafResources().runCpuWork);
+			const probeBytes = 512 * 1024 ** 2;
 			const workerOptions = {
 				qualityWork: { run: admitQualityWork },
 				prisma,
@@ -330,7 +331,8 @@ it.runIf(shouldRun)(
 			expect(accepted.status, JSON.stringify(acceptedBody)).toBe(201);
 			const sourceQcJobId = z.uuid().parse(acceptedBody.id);
 			await qcWorker.tick();
-			expect(admitQualityWork).toHaveBeenCalledTimes(1);
+			expect(admitQualityWork).toHaveBeenCalledTimes(2);
+			expect(admitQualityWork.mock.calls[0]?.[0]).toBe(probeBytes);
 			const original = await prisma.fileQcJob.findUniqueOrThrow({
 				where: { id: sourceQcJobId },
 			});
@@ -367,7 +369,8 @@ it.runIf(shouldRun)(
 			});
 			const id = z.uuid().parse(postedBody.id);
 			await remediationWorker.tick();
-			expect(admitQualityWork).toHaveBeenCalledTimes(2);
+			expect(admitQualityWork).toHaveBeenCalledTimes(4);
+			expect(admitQualityWork.mock.calls[2]?.[0]).toBe(probeBytes);
 			const unconfirmed = await prisma.remediationJob.findUniqueOrThrow({
 				where: { id },
 			});
@@ -380,7 +383,7 @@ it.runIf(shouldRun)(
 				outputQcJobId: null,
 			});
 			await remediationWorker.tick();
-			expect(admitQualityWork).toHaveBeenCalledTimes(2);
+			expect(admitQualityWork).toHaveBeenCalledTimes(4);
 			const verifying = await prisma.remediationJob.findUniqueOrThrow({
 				where: { id },
 			});
@@ -430,7 +433,8 @@ it.runIf(shouldRun)(
 			});
 			expect(beforeOutputQc.status).toBe("VERIFYING");
 			await qcWorker.tick();
-			expect(admitQualityWork).toHaveBeenCalledTimes(3);
+			expect(admitQualityWork).toHaveBeenCalledTimes(6);
+			expect(admitQualityWork.mock.calls[4]?.[0]).toBe(probeBytes);
 			const verified = await prisma.fileQcJob.findUniqueOrThrow({
 				where: { id: outputQcJobId },
 			});

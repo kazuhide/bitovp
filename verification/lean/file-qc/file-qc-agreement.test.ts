@@ -4,6 +4,17 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	chooseFileQcAcquisition,
+	type FileQcAcquisitionEvidence,
+	type FileQcAcquisitionPolicy,
+	fileQcAcquisitionModeSchema,
+	fileQcAcquisitionScopeSchema,
+	fileQcStoragePlacementSchema,
+	fileQcStructuralStateSchema,
+	mayAcceptFileQcAcquisitionEvidence,
+	pinFileQcRangeSource,
+} from "../../../packages/core/src/file-qc/acquisition-policy";
+import {
 	classifyFileQcIntervalFinding,
 	type FileQcIntervalFindingInput,
 } from "../../../packages/core/src/file-qc/ignore-regions";
@@ -44,6 +55,12 @@ import {
 	type FileQcTargetIdentity,
 } from "../../../packages/core/src/file-qc/verdict";
 
+import {
+	evaluateSampledFieldOrder,
+	SAMPLED_MAX_FRAMES,
+	type SampledFieldOrderInput,
+} from "./sampled-field-order";
+
 type Fraction = { num: number; den: number };
 type WireValue =
 	| "null"
@@ -77,6 +94,10 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
+	chooseAcquisition: FileQcAcquisitionPolicy;
+	acquisitionEvidence: FileQcAcquisitionEvidence;
+	sampledFieldOrder: SampledFieldOrderInput;
 	artifactConstraint: WireCheck;
 	artifactFinding: {
 		outcome: ArtifactConstraintOutcome;
@@ -190,6 +211,25 @@ function evaluateInTypeScript(entry: Request): unknown {
 			assert.equal(tailRegionUnavailable, false);
 			return result;
 		}
+		case "pinRangeSource": {
+			const { size, etag, versionId } = entry.input;
+			const pinned = pinFileQcRangeSource({
+				size,
+				etag: etag ?? undefined,
+				versionId: versionId ?? undefined,
+			});
+			return pinned && {
+				size: pinned.size,
+				etag: pinned.etag ?? null,
+				versionId: pinned.versionId ?? null,
+			};
+		}
+		case "chooseAcquisition":
+			return chooseFileQcAcquisition(entry.input);
+		case "acquisitionEvidence":
+			return mayAcceptFileQcAcquisitionEvidence(entry.input);
+		case "sampledFieldOrder":
+			return evaluateSampledFieldOrder(entry.input);
 		case "referenceDiff": {
 			const { output, intake, ...context } = entry.input;
 			const result = createFileQcReferenceEvaluator({
@@ -595,4 +635,298 @@ test("Lean and TypeScript agree on the small-state remediation capacity boundary
 			`request ${index}: ${JSON.stringify(entry)}`,
 		);
 	}
+});
+
+test("Lean and TypeScript pin only structural sources with a safe size and a concrete selector", () => {
+	const sizes = [
+		[-1, false],
+		[0, false],
+		[1, true],
+		[Number.MAX_SAFE_INTEGER - 1, true],
+		[Number.MAX_SAFE_INTEGER, true],
+	] as const;
+	const tags = [
+		[null, false],
+		["", false],
+		['""', true],
+		["*", false],
+		['"*"', true],
+		['W/"token"', false],
+		['"first", "second"', false],
+		['"token"\n', false],
+		['"token"\r\n', false],
+		['\n"token"', false],
+		['" "', false],
+		['"!"', true],
+		['"inside"quote"', false],
+		['"#"', true],
+		['"~"', true],
+		['"\x7f"', false],
+		['"\x80"', true],
+		['"\xff"', true],
+		['"\u0100"', false],
+		['"a\tb"', false],
+		["bare", false],
+	] as const;
+	const versions = [
+		[null, false],
+		["", false],
+		["null", false],
+		["NULL", true],
+		["version-1", true],
+		["version 1", true],
+		[" version-1", false],
+		["version-1\t", false],
+		["version\n1", false],
+		["version\u0000", false],
+		["version\u001f", false],
+		["\u007f", false],
+		["\u0080", true],
+		["\u0085", true],
+		["\u009f", true],
+		["\u00a0version", false],
+		["version\ufeff", false],
+		["version\u3000", false],
+		["version\u20281", true],
+		["version\u2028", false],
+		["\u180eversion", true],
+		["\ud7ff", true],
+		["\ue000", true],
+		["\u{1f6f0}", true],
+		["\u{10ffff}", true],
+	] as const;
+	const requests: Request[] = [];
+	const expected = [];
+	for (const [size, safe] of sizes)
+		for (const [etag, strong] of tags)
+			for (const [versionId, exact] of versions) {
+				requests.push(request("pinRangeSource", { size, etag, versionId }));
+				expected.push(
+					safe && (strong || exact)
+						? {
+								size,
+								etag: strong ? etag : null,
+								versionId: exact ? versionId : null,
+							}
+						: null,
+				);
+			}
+	assert.equal(requests.length, 2_625);
+	const lean = evaluateInLean(requests);
+	for (const [index, entry] of requests.entries()) {
+		assert.deepEqual(lean[index], expected[index], JSON.stringify(entry));
+		assert.deepEqual(evaluateInTypeScript(entry), expected[index], JSON.stringify(entry));
+	}
+});
+
+test("the range source adapter refuses JavaScript sizes outside the oracle's integer domain", () => {
+	const invalidSizes = [
+		0.25,
+		2.5,
+		Number.MAX_SAFE_INTEGER + 1,
+		Number.NaN,
+		Number.POSITIVE_INFINITY,
+	];
+	for (const size of invalidSizes) {
+		assert.equal(
+			pinFileQcRangeSource({ size, etag: '"recorded"', versionId: "version-1" }),
+			null,
+		);
+	}
+});
+
+test("Lean and TypeScript agree over all File QC acquisition decisions and evidence scopes", () => {
+	const truth = [false, true];
+	const capabilities = truth.flatMap((rangeQualified) =>
+		truth.flatMap((sameRegionWorkerQualified) =>
+			truth.map((wholeTransferAllowed) => ({
+				rangeQualified,
+				sameRegionWorkerQualified,
+				wholeTransferAllowed,
+			})),
+		),
+	);
+	const scopes = fileQcAcquisitionScopeSchema.options;
+	const decisions: Request[] = [];
+	for (const requested of fileQcAcquisitionModeSchema.options) {
+		for (const required of scopes) {
+			for (const placement of fileQcStoragePlacementSchema.options) {
+				for (const structuralState of fileQcStructuralStateSchema.options) {
+					for (const capability of capabilities) {
+						decisions.push(request("chooseAcquisition", {
+							requested,
+							required,
+							placement,
+							structuralState,
+							...capability,
+						}));
+					}
+				}
+			}
+		}
+	}
+	const evidence: Request[] = [];
+	for (const required of scopes) {
+		for (const scope of [null, ...scopes]) {
+			for (const completed of truth) {
+				for (const matchesSource of truth) {
+					for (const mandatoryFactsMeasured of truth) {
+						evidence.push(request("acquisitionEvidence", {
+							required,
+							receipt: { scope, completed, matchesSource, mandatoryFactsMeasured },
+						}));
+					}
+				}
+			}
+		}
+	}
+	const cases = [...decisions, ...evidence];
+	assert.equal(cases.length, 1_536);
+	const agreement = evaluateInLean(cases);
+	for (const [index, entry] of cases.entries()) {
+		const result = evaluateInTypeScript(entry);
+		assert.deepEqual(agreement[index], result, JSON.stringify(entry));
+		if (entry.operation === "acquisitionEvidence") {
+			const { required, receipt } = entry.input;
+			if (required === "FULL" && receipt.scope !== "FULL") assert.equal(result, false);
+		}
+	}
+});
+
+test("sampled decoder flags agree on exact PTS, unknown evidence and acquisition scope", () => {
+	const base = {
+		window: { startMs: 500, endMs: 501 },
+		timeBase: { num: 1, den: 90_000 },
+	};
+	const marking = { interlaced: true, topFieldFirst: true };
+	const boundary = request("sampledFieldOrder", {
+		...base,
+		frames: [
+			{ pts: 44_999, ...marking },
+			{ pts: 45_000, ...marking },
+			{ pts: 45_001, interlaced: true, topFieldFirst: false },
+			{ pts: 45_002, interlaced: false, topFieldFirst: null },
+			{ pts: 45_003, interlaced: null, topFieldFirst: false },
+			{ pts: 45_089, interlaced: true, topFieldFirst: null },
+			{ pts: 45_090, ...marking },
+			{ pts: null, ...marking },
+		],
+	});
+	const wireEvidence = {
+		receipt: {
+			scope: "SAMPLED" as const,
+			completed: true,
+			matchesSource: true,
+			mandatoryFactsMeasured: true,
+		},
+		required: "FULL" as const,
+	};
+	const atFrameLimit = request("sampledFieldOrder", {
+		...base,
+		frames: Array.from({ length: SAMPLED_MAX_FRAMES }, (_, index) => ({
+			pts: 45_000 + index,
+			...marking,
+		})),
+	});
+	const refused = [
+		{
+			...base,
+			frames: [{ pts: 45_000, ...marking }],
+			timeBase: { num: 0, den: 1 },
+		},
+		{
+			...base,
+			frames: [{ pts: 45_000, ...marking }],
+			timeBase: { num: 1, den: 0 },
+		},
+		{ ...base, frames: [], window: { startMs: 500, endMs: 500 } },
+		{ ...base, frames: [], window: { startMs: 501, endMs: 500 } },
+		{ ...base, frames: [], window: { startMs: 500, endMs: 2501 } },
+		{
+			...base,
+			frames: [...atFrameLimit.input.frames, { pts: null, ...marking }],
+		},
+	];
+	const max = Number.MAX_SAFE_INTEGER;
+	const nearLimitPts = 9_007_199_254_740;
+	const largeExactProducts = request("sampledFieldOrder", {
+		window: { startMs: nearLimitPts * 1_000 - 1, endMs: nearLimitPts * 1_000 },
+		timeBase: { num: max - 1, den: max },
+		frames: [
+			{ pts: nearLimitPts - 1, ...marking },
+			{ pts: nearLimitPts, ...marking },
+			{ pts: nearLimitPts + 1, ...marking },
+		],
+	});
+	const flags = [null, false, true];
+	const requests: Request[] = [
+		boundary,
+		request("acquisitionEvidence", wireEvidence),
+		atFrameLimit,
+		...refused.map((input) => request("sampledFieldOrder", input)),
+		largeExactProducts,
+	];
+	for (const timeBase of [
+		base.timeBase,
+		{ num: 299, den: 9_000 },
+		{ num: 1_001, den: 24_000 },
+		{ num: 1, den: 1 },
+	]) {
+		for (const interlaced of flags) {
+			for (const topFieldFirst of flags) {
+				for (const startMs of [0, 1, 500, 1_000, 1_001, 90_000]) {
+					const frames = [null, 0, 1, 20, 45_000, 90_000, max].map((pts) => ({
+						pts,
+						interlaced,
+						topFieldFirst,
+					}));
+					requests.push(
+						request("sampledFieldOrder", {
+							window: { startMs, endMs: startMs + 2_000 },
+							timeBase,
+							frames,
+						}),
+					);
+				}
+			}
+		}
+	}
+
+	const lean = evaluateInLean(requests);
+	assert.deepEqual(lean[0], {
+		scope: "SAMPLED",
+		...base,
+		observations: [
+			{ pts: 45_000, fieldOrder: "TFF" },
+			{ pts: 45_001, fieldOrder: "BFF" },
+			{ pts: 45_002, fieldOrder: "PROGRESSIVE" },
+			{ pts: 45_003, fieldOrder: null },
+			{ pts: 45_089, fieldOrder: null },
+		],
+	});
+	assert.equal(lean[1], false);
+	assert.deepEqual(lean[2], {
+		scope: "SAMPLED",
+		...base,
+		observations: atFrameLimit.input.frames.map(({ pts }) => ({
+			pts,
+			fieldOrder: "TFF",
+		})),
+	});
+	assert.deepEqual(
+		lean.slice(3, 3 + refused.length),
+		refused.map(() => null),
+	);
+	assert.deepEqual(lean[3 + refused.length], {
+		scope: "SAMPLED",
+		window: largeExactProducts.input.window,
+		timeBase: largeExactProducts.input.timeBase,
+		observations: [{ pts: nearLimitPts, fieldOrder: "TFF" }],
+	});
+	for (const [index, entry] of requests.entries())
+		assert.deepEqual(
+			evaluateInTypeScript(entry),
+			lean[index],
+			JSON.stringify(entry),
+		);
 });

@@ -50,6 +50,14 @@ export {
 	claimFeederSinglePassDispatch,
 	hasSupersedingFeederStop,
 } from "./feeder-single-pass";
+export type { FileQcFastStructuralAcquisition } from "./file-qc-acquisition";
+export {
+	fileQcModes,
+	isFastStructuralFileQcKey,
+	isFastStructuralFileQcProvider,
+	isFileQcInspectionToolVersion,
+	parseFileQcFastStructuralAcquisition,
+} from "./file-qc-acquisition";
 export type {
 	CreateFileQcJobInput,
 	FileQcProfileSnapshot,
@@ -66,6 +74,7 @@ export type {
 	FileQcDiscoveryCursor,
 	FileQcFindingData,
 	FileQcTimeSeriesData,
+	FinalizeFastStructuralFileQcJobInput,
 	FinalizeFileQcJobInput,
 } from "./file-qc-jobs";
 export {
@@ -73,6 +82,7 @@ export {
 	claimFileQcJob,
 	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
 	failFileQcJob,
+	finalizeFastStructuralFileQcJob,
 	finalizeFileQcJob,
 	findClaimableFileQcJobs,
 	pageClaimableFileQcJobs,

@@ -7,6 +7,10 @@ import {
 	publicFileQcDetail,
 } from "@/lib/server/file-qc";
 import {
+	canPreviewFileQcFindings,
+	FILE_QC_PLAYBACK_SOURCE_SELECT,
+} from "@/lib/server/file-qc-playback";
+import {
 	invalidIdResponse,
 	jsonError,
 	routeError,
@@ -31,7 +35,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		if (!cursor.success) return validationError(cursor.error);
 		const row = await prisma.fileQcJob.findUnique({
 			where: { id },
-			select: FILE_QC_DETAIL_SELECT,
+			select: { ...FILE_QC_DETAIL_SELECT, ...FILE_QC_PLAYBACK_SOURCE_SELECT },
 		});
 		if (!row) return jsonError(404, "File QC not found");
 		if (
@@ -50,9 +54,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 			...(cursor.data ? { cursor: { id: cursor.data }, skip: 1 } : {}),
 		});
 		const page = findings.slice(0, FINDINGS_PER_PAGE);
+		const canPreviewFindings = await canPreviewFileQcFindings(auth.ctx, row);
 		return NextResponse.json(
 			{
 				...publicFileQcDetail(row, page),
+				...(canPreviewFindings ? { canPreviewFindings: true } : {}),
 				nextFindingCursor:
 					findings.length > FINDINGS_PER_PAGE ? page.at(-1)?.id : undefined,
 			},

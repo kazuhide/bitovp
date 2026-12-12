@@ -39,6 +39,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | Operation | Input contract | Result |
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
+| `sampledFieldOrder` | Requested interval, positive rational video time base, bounded candidate frames with optional integer PTS and decoder flags | `SAMPLED` point observations with optional field order, or `null` for invalid window, time base or candidate count |
 | `artifactConstraint` | `ArtifactCheck` with a normalized scalar and optional regex evidence | `pass`, `unmeasuredFail`, `skippedOptional` or a tagged failure |
 | `artifactFinding` | Artifact constraint outcome and configured severity | Effective finding severity or `null` for a passing or skipped check |
 | `deliverySpec` | `formatVersion`, `planCompliant` and `artifactChecks` | Compliance boolean. Version 1 requires an empty artifact checklist |
@@ -124,3 +125,41 @@ The proofs apply to the normalized values the executable receives.
 Subsequent PRs connect differential tests to the TypeScript evaluators and
 validate the raw FFmpeg and MediaInfo adapters, storage identity resolution,
 lease and RLS behavior, and the installed GUI.
+
+## Sampled field-order verification prototype
+
+The sampled verifier takes one half-open window of up to 2,000 ms on a
+zero-origin presentation timeline and up to 64 candidate frames. It compares
+integer PTS to the window using exact rational arithmetic. An observation with
+missing decoder flags retains a null field order. A frame with no usable PTS
+cannot be located in the window. The report records discrete observations.
+An empty window has no evidence of field order. The sampled scope is
+insufficient for full-file acquisition rules.
+
+The offline fixture uses pinned Linux FFmpeg/ffprobe from the Worker, a
+loopback-only synthetic S3 service and the normal S3 adapter and Range Bridge.
+The fixture selects the first regular H.264 video stream in a MOV/MP4 timebase
+with zero container and stream starts. The interval read is capped at 64
+packets after the seek and the returned frames are validated separately. Container discovery and repeated reads are
+charged against the same bridge limits. A seek can consume the packet budget
+in preroll, so even successful decoding may leave the requested window empty.
+The tested fixture includes that case.
+[ffprobe read interval documentation](https://ffmpeg.org/ffprobe.html)
+
+Run the fixture in a 4 GiB Linux container with the pinned Worker FFmpeg
+tools at `/usr/local/bin/ffmpeg` and `/usr/local/bin/ffprobe`, the checkout
+and its locked Node dependencies, `prlimit`, and only loopback networking.
+
+```sh
+pnpm --filter @bitovp/worker exec tsx \
+  ../../verification/lean/file-qc/sampled-field-order.native.ts
+```
+
+The fixture uses the existing local quality admission with a 512 MiB
+reservation and sets a 384 MiB native address-space limit, one decoder thread
+and a 60-second deadline. The Range Bridge charges each requested span before
+reading, including repeated requests, up to 32 MiB total, 4 MiB per request and
+128 requests. The receipt carries the pinned object identity, measured window,
+bridge byte and request counts, and the ffprobe version. Whole-object SHA and
+QC verdict are absent. The prototype has no API, scheduling or publication
+entry point.

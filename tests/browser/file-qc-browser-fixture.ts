@@ -27,6 +27,7 @@ const NOTE = "Synthetic exception reviewed through the installed GUI";
 const PREVIEW = { startSeconds: 0.5, endSeconds: 1.2 };
 const START_TIMECODE = "00:00:00:15";
 const RECIPE = { kind: "REMUX_TIMECODE", timecode: "01:00:00:00" };
+const FILE_QC_JOBS = "/api/file-qc/jobs";
 
 const mediaScript = `
 const assert = require("node:assert/strict");
@@ -165,6 +166,159 @@ async function verifyRemediationViewer(
 	}
 }
 
+async function verifyStructuralFileQc(
+	page: Page,
+	sql: ReturnType<typeof installedPostgres>,
+	options: {
+		baseURL: string;
+		organizationId: string;
+		credentialId: string;
+		identity: { size: number; etag: string; versionId: string };
+	},
+) {
+	const { baseURL, organizationId, credentialId, identity } = options;
+	const { bucket } = installedFileQcObject;
+	await page.goto("/storage", { waitUntil: "domcontentloaded" });
+	await page
+		.getByLabel("Credential", { exact: true })
+		.selectOption(credentialId);
+	await page
+		.getByRole("textbox", { name: "Bucket name", exact: true })
+		.fill(bucket);
+	await page.getByRole("button", { name: "Open", exact: true }).click();
+	await page.getByRole("button", { name: `Run File QC ${NAME}` }).click();
+	const scope = page.getByLabel("Inspection scope");
+	await expect(scope).toHaveValue("FULL");
+	await scope.selectOption({ label: "Structure only" });
+	await expect(page.getByLabel("QC profile", { exact: true })).toHaveCount(0);
+	const [created] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === FILE_QC_JOBS &&
+				response.request().method() === "POST",
+		),
+		page
+			.getByRole("button", { name: "Inspect structure", exact: true })
+			.click(),
+	]);
+	expect(created.status()).toBe(201);
+	expect(created.request().postDataJSON()).toEqual({
+		credentialId,
+		bucket,
+		objectKey: NAME,
+		direction: "INTAKE",
+		mode: "FAST_STRUCTURAL",
+		requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/u),
+	});
+	const job = await created.json();
+	expect(job).toMatchObject({
+		mode: "FAST_STRUCTURAL",
+		status: "PENDING",
+		verdict: null,
+	});
+	const id: string = job.id;
+	assert.match(id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u);
+	await expect(page).toHaveURL(`${baseURL}/qc/files/${id}`);
+	await expect(page.getByText("Queued", { exact: true })).toBeVisible();
+	await expect(page.getByText("Structure only", { exact: true })).toBeVisible();
+
+	// The Worker stays stopped. The native round-trip lane verifies the actual
+	// probes; render a synthetic completed receipt for the admitted job here.
+	const acquisition = {
+		bytesTransferred: 64,
+		requests: { head: 0, range: 2 },
+		tools: { ffprobeVersion: "synthetic-ffprobe", mediaInfoVersion: "23.04" },
+	};
+	const structuralProbe = {
+		tools: { ...acquisition.tools, mediaInfoAvailable: true },
+		container: {
+			formats: ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"],
+			mediaInfoFormat: "MPEG-4",
+			durationMs: 3000,
+			rangeFamily: "MP4",
+			rangeEvidence: {
+				ffprobeMajorBrand: "isom",
+				mediaInfoMajorBrand: "isom",
+				ffprobeCompatibleBrands: "isomiso2avc1mp41",
+				mediaInfoCompatibleBrands: ["isom", "iso2", "avc1", "mp41"],
+				mediaInfoProfile: "Base Media",
+				legacyQuickTimePcmTag: null,
+			},
+		},
+		video: [{ index: 0, codec: "h264" }],
+		audio: [],
+	};
+	const provenance = {
+		mode: "FAST_STRUCTURAL",
+		source: {
+			orgId: organizationId,
+			credentialId,
+			namespaceId: "s3:aws",
+			bucket,
+			key: NAME,
+			identity,
+		},
+		runtime: acquisition.tools,
+	};
+	const completed = sql(`WITH completed AS (
+UPDATE "FileQcJob" SET status = 'FINISHED', "finishedAt" = now(), "progressPct" = 100,
+  "structuralProbe" = ${sqlJson(structuralProbe)}, "acquisition" = ${sqlJson(acquisition)}, provenance = ${sqlJson(provenance)}
+WHERE "organizationId" = ${sqlText(organizationId)} AND id = ${sqlText(id)} AND mode = 'FAST_STRUCTURAL'
+  AND status = 'PENDING' AND "sourceIdentity" = ${sqlJson(identity)} RETURNING id
+) SELECT id FROM completed;`);
+	expect(completed).toBe(id);
+
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await expect(page.getByText("Finished", { exact: true })).toBeVisible();
+	await expect(page.getByText("Structure only", { exact: true })).toBeVisible();
+	await expect(
+		page.getByText("QC verdict not assessed", { exact: true }).first(),
+	).toBeVisible();
+	const sourceVersion = page.locator("dl > div").filter({
+		has: page.getByText("Object version ID", { exact: true }),
+	});
+	await expect(
+		sourceVersion.getByText(identity.versionId, { exact: true }),
+	).toBeVisible();
+	await expect(
+		page.getByText("Object version digest", { exact: true }),
+	).toHaveCount(0);
+	await expect(page.getByText("Bytes read", { exact: true })).toBeVisible();
+	await expect(page.getByText("Range requests", { exact: true })).toBeVisible();
+	await expect(
+		page.getByText(
+			/^(?:SHA-256|Signal summary|Delivery constraints|Findings|Pass)$/u,
+		),
+	).toHaveCount(0);
+	await expect(
+		page.getByRole("link", { name: /Download (?:PDF report|notice draft)/u }),
+	).toHaveCount(0);
+	const receipt = JSON.parse(
+		(
+			await download(
+				page,
+				page.getByRole("link", { name: "Download JSON report" }),
+				".json",
+			)
+		).toString(),
+	);
+	expect(receipt).toMatchObject({
+		id,
+		mode: "FAST_STRUCTURAL",
+		status: "FINISHED",
+		verdict: null,
+		targetBytes: null,
+		sourceIdentity: identity,
+		acquisition,
+		structuralProbe,
+		provenance,
+		signalSummary: null,
+		findings: [],
+	});
+	expect(receipt).not.toHaveProperty("targetSha256");
+	expect(receipt.provenance).not.toHaveProperty("target");
+}
+
 /** Real installed reports and authorized reads with manually seeded synthetic observations. */
 export async function verifyFileQcBrowser(
 	browser: Browser,
@@ -211,6 +365,7 @@ export async function verifyFileQcBrowser(
 	let priorFeature: { value: unknown; updatedAt: string } | null = null;
 	let reviews = 0;
 	let starts = 0;
+	let structuralRequestKey: string | undefined;
 	const flagsKey = sqlText(FEATURE_FLAGS_KEY);
 	try {
 		await context.addCookies([
@@ -235,6 +390,21 @@ export async function verifyFileQcBrowser(
 				++starts === 1
 			)
 				return route.continue();
+			if (
+				url.origin === baseURL &&
+				url.pathname === FILE_QC_JOBS &&
+				request.method() === "POST" &&
+				structuralRequestKey === undefined
+			) {
+				const payload = request.postDataJSON();
+				if (
+					payload?.mode === "FAST_STRUCTURAL" &&
+					typeof payload.requestKey === "string"
+				) {
+					structuralRequestKey = payload.requestKey;
+					return route.continue();
+				}
+			}
 			unexpected.push("Unexpected network request during File QC review");
 			return route.abort();
 		});
@@ -657,6 +827,15 @@ COMMIT;`);
 				request: { reviewStatus: "WAIVED", reason: NOTE },
 			},
 		]);
+		await context.addCookies([
+			{ name: "ovp-locale", value: "en", url: baseURL },
+		]);
+		await verifyStructuralFileQc(page, sql, {
+			baseURL,
+			organizationId: orgId,
+			credentialId,
+			identity,
+		});
 		const switched = await context.request.post("/api/account/organization", {
 			headers: { origin: baseURL },
 			data: { organizationId: otherOrgId },
@@ -683,7 +862,7 @@ COMMIT;`);
 		info.annotations.push({
 			type: "evidence-scope",
 			description:
-				"Installed File QC version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Synthetic source and verification result with the Worker stopped.",
+				"Installed File QC version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
 		});
 	} finally {
 		try {
@@ -705,10 +884,13 @@ COMMIT;`);
 				if (seedAttempted && organization) {
 					const owned = `"organizationId" = ${sqlText(organization)}`;
 					const setting = `${owned} AND key = ${flagsKey}`;
+					const structuralTrigger = structuralRequestKey
+						? ` OR (mode = 'FAST_STRUCTURAL' AND "triggerKey" = ${sqlText(`manual:${structuralRequestKey}`)})`
+						: "";
 					sql(`BEGIN;
 DELETE FROM "AuditLog" WHERE ${owned} AND path IN (${sqlText(findingPath)}, ${sqlText(remediationPath)});
 DELETE FROM "RemediationJob" WHERE ${owned} AND "sourceQcJobId" = '${id}';
-DELETE FROM "FileQcJob" WHERE ${owned} AND id IN ('${id}', '${verificationId}');
+DELETE FROM "FileQcJob" WHERE ${owned} AND (id IN ('${id}', '${verificationId}')${structuralTrigger});
 DELETE FROM "QcProfile" WHERE ${owned} AND id = '${profileId}';
 DELETE FROM "AccessEvent" WHERE "organizationId" = '${otherOrgId}';
 DELETE FROM "AppSetting" WHERE "organizationId" = '${otherOrgId}';

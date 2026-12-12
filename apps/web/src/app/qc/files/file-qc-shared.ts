@@ -1,5 +1,6 @@
 import type { StandardFileQcProfile } from "@bitovp/core";
 import type {
+	FileQcFastStructuralAcquisition,
 	FileQcFinding,
 	FileQcJob,
 	FileQcSourceIdentity,
@@ -40,6 +41,8 @@ export type FileQcListItem = Pick<
 	createdAt: string;
 	finishedAt: string | null;
 	cancelRequestedAt: string | null;
+	mode?: "FAST_STRUCTURAL";
+	acquisition?: FileQcFastStructuralAcquisition | null;
 };
 
 export type FileQcFindingItem = Pick<
@@ -78,6 +81,7 @@ export type FileQcDetail = FileQcListItem & {
 	error: string | null;
 	targetBytes: string | null;
 	findings: FileQcFindingItem[];
+	canPreviewFindings?: true;
 	nextFindingCursor?: string;
 };
 
@@ -99,6 +103,27 @@ const playbackProbe = z.object({
 		)
 		.length(1),
 });
+
+export function fileQcPlaybackStorage(namespaceId: string | undefined) {
+	if (namespaceId?.startsWith("s3:"))
+		return { provider: "AWS_S3" as const, namespaceId };
+	if (!namespaceId) return null;
+	try {
+		const { origin, protocol } = new URL(namespaceId);
+		if (
+			origin === namespaceId &&
+			(protocol === "https:" || protocol === "http:")
+		)
+			return { provider: "GENERIC_S3" as const, namespaceId };
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+export type FileQcPlaybackStorage = NonNullable<
+	ReturnType<typeof fileQcPlaybackStorage>
+>;
 
 export function fileQcPlaybackVideo(key: string, structuralProbe: unknown) {
 	if (!/\.mp4$/iu.test(key)) return null;

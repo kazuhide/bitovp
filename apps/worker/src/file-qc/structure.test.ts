@@ -1,11 +1,32 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { inspectFileQcStructure, normalizeFileQcStructure } from "./structure";
+import {
+	inspectFileQcRangeStructure,
+	inspectFileQcStructure,
+	normalizeFileQcStructure,
+} from "./structure";
 
 const execute = vi.hoisted(() => vi.fn());
 
-vi.mock("node:child_process", async () => {
+vi.mock("node:child_process", async (original) => {
 	const { promisify } = await import("node:util");
-	return { execFile: Object.assign(vi.fn(), { [promisify.custom]: execute }) };
+	return {
+		...(await original<typeof import("node:child_process")>()),
+		execFile: Object.assign(vi.fn(), {
+			[promisify.custom]: (...args: unknown[]) => {
+				const result = execute(...args);
+				if (result.child) return result;
+				const child = new EventEmitter();
+				const close = () => child.emit("close");
+				void result.then(close, close);
+				return Object.assign(result, { child });
+			},
+		}),
+	};
 });
 
 afterEach(() => {
@@ -449,6 +470,200 @@ describe("File QC structural subprocess boundary", () => {
 	const ffprobePath = "/fixture/ffprobe";
 	const probeJson = { stdout: JSON.stringify(ffprobe) };
 
+	it.each([
+		"ffprobe",
+		"MediaInfo",
+	] as const)("waits for the real %s child to close after caller cancellation", async (tool) => {
+		const directory = await mkdtemp(join(tmpdir(), "file-qc-probe-close-"));
+		const launcher = join(directory, "probe");
+		const { execFile } =
+			await vi.importActual<typeof import("node:child_process")>(
+				"node:child_process",
+			);
+		const realExec = promisify(execFile);
+		let markReady!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			markReady = resolve;
+		});
+		let closed: Promise<void> | undefined;
+		let closeSignal: NodeJS.Signals | null | undefined;
+		if (tool === "MediaInfo") execute.mockResolvedValueOnce(probeJson);
+		execute.mockImplementationOnce((binary, args, options) => {
+			const result = realExec(binary, args, options);
+			closed = new Promise<void>((resolve) => {
+				result.child.once("close", (_code, signal) => {
+					closeSignal = signal;
+					resolve();
+				});
+			});
+			result.child.stdout?.once("data", markReady);
+			return result;
+		});
+		const controller = new AbortController();
+		const reason = new Error("Fixture canceled");
+		const signal = AbortSignal.any([
+			controller.signal,
+			AbortSignal.timeout(4_000),
+		]);
+		try {
+			await writeFile(
+				launcher,
+				"#!/bin/sh\ntrap '' TERM\nprintf 'ready\\n'\nexec /bin/sleep 30\n",
+				{
+					mode: 0o700,
+				},
+			);
+			const outcome = inspectFileQcStructure(localPath, {
+				ffprobePath: tool === "ffprobe" ? launcher : ffprobePath,
+				mediaInfoPath: launcher,
+				signal,
+			}).catch((error: unknown) => error);
+			await Promise.race([
+				ready,
+				outcome.then(() => {
+					throw new Error("The fixture probe closed before it was ready");
+				}),
+			]);
+			controller.abort(reason);
+			expect(await outcome).toBe(reason);
+			expect(closeSignal).toBe("SIGKILL");
+		} finally {
+			controller.abort(reason);
+			await closed;
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("requires a confirmed MOV or MP4 container only for bounded range inspection", async () => {
+		const formats = "mov,mp4,m4a,3gp,3g2,mj2";
+		const probe = (
+			tags: Record<string, string>,
+			general: Record<string, string>,
+			quickTimePcm = false,
+		) => {
+			execute.mockResolvedValueOnce({
+				stdout: JSON.stringify({
+					...ffprobe,
+					format: { ...ffprobe.format, format_name: formats, tags },
+					streams: quickTimePcm
+						? [
+								{
+									index: 0,
+									id: "0x2",
+									codec_type: "audio",
+									codec_name: "pcm_s16le",
+									codec_tag_string: "sowt",
+								},
+							]
+						: [video],
+				}),
+			});
+			return inspectFileQcRangeStructure(
+				`http://127.0.0.1:1234/${"0".repeat(64)}/0`,
+				{ ffprobePath },
+				async () => ({
+					...mediaInfo,
+					media: {
+						track: [
+							{ "@type": "General", ...general },
+							...(quickTimePcm
+								? [
+										{
+											"@type": "Audio",
+											ID: "2",
+											Format: "PCM",
+											CodecID: "sowt",
+										},
+									]
+								: []),
+						],
+					},
+				}),
+			);
+		};
+		const threeGp = {
+			Format: "MPEG-4",
+			Format_Profile: "3GPP Media Release 6 Basic",
+			CodecID: "3gp6",
+			CodecID_Compatible: "3gp6/isom/iso2/avc1",
+		};
+		await expect(
+			probe(
+				{ major_brand: "3gp6", compatible_brands: "3gp6isomiso2avc1" },
+				threeGp,
+			),
+		).rejects.toThrow("confirmed MOV or MP4");
+		await expect(
+			probe(
+				{ major_brand: "qt  ", compatible_brands: "qt  " },
+				{ Format: "MPEG-4", Format_Profile: "QuickTime", CodecID: "qt  " },
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MOV" } });
+		await expect(
+			probe(
+				{ major_brand: "iso6", compatible_brands: "iso6mp41" },
+				{ Format: "iso6", CodecID: "iso6", CodecID_Compatible: "iso6/mp41" },
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
+		for (const [ffprobeBrands, mediaInfoBrands] of [
+			["iso6mp413gp6", "iso6/mp41/3gp6"],
+			["iso6mp413gp6", "iso6/mp41"],
+			["iso6mp41", "iso6/mp41/3g2b"],
+			["iso6mp41mjp2", "iso6/mp41/mjp2"],
+			["iso6mp41zzzz", "iso6/mp41/zzzz"],
+		] as const) {
+			await expect(
+				probe(
+					{ major_brand: "iso6", compatible_brands: ffprobeBrands },
+					{
+						Format: "iso6",
+						CodecID: "iso6",
+						CodecID_Compatible: mediaInfoBrands,
+					},
+				),
+			).rejects.toThrow("confirmed MOV or MP4");
+		}
+		await expect(
+			probe(
+				{ major_brand: "iso6", compatible_brands: "iso6cmfcav01mp41" },
+				{
+					Format: "iso6",
+					CodecID: "iso6",
+					CodecID_Compatible: "iso6/cmfc/av01/mp41",
+				},
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
+		await expect(
+			probe(
+				{ major_brand: "mp42", compatible_brands: "mp423gp6isom" },
+				{
+					Format: "MPEG-4",
+					Format_Profile: "Base Media / Version 2",
+					CodecID: "mp42",
+					CodecID_Compatible: "mp42/3gp6/isom",
+				},
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
+		await expect(
+			probe(
+				{ major_brand: "isom", compatible_brands: "isommp41" },
+				{ ...threeGp, CodecID: "isom" },
+			),
+		).rejects.toThrow("confirmed MOV or MP4");
+		await expect(probe({}, { Format: "QuickTime" })).rejects.toThrow(
+			"confirmed MOV or MP4",
+		);
+		await expect(
+			probe({}, { Format: "QuickTime" }, true),
+		).resolves.toMatchObject({ container: { rangeFamily: "MOV" } });
+		expect(
+			normalizeFileQcStructure(
+				{ ...ffprobe, format: { format_name: formats } },
+				{ media: { track: [{ "@type": "General", ...threeGp }] } },
+			).container,
+		).toMatchObject({ formats: formats.split(","), mediaInfoFormat: "MPEG-4" });
+	});
+
 	it("waits for a supported ffprobe result before invoking the confined MediaInfo executable", async () => {
 		vi.stubEnv("MEDIAINFO_PATH", undefined);
 		let finish!: (value: typeof probeJson) => void;
@@ -462,10 +677,13 @@ describe("File QC structural subprocess boundary", () => {
 			ffprobePath,
 		});
 		expect(execute).toHaveBeenCalledTimes(1);
+		const linux = process.platform === "linux";
 		expect(execute).toHaveBeenNthCalledWith(
 			1,
-			ffprobePath,
+			linux ? "/usr/bin/prlimit" : ffprobePath,
 			expect.arrayContaining([
+				"-threads",
+				"1",
 				"-format_whitelist",
 				"-protocol_whitelist",
 				"file",
@@ -475,6 +693,13 @@ describe("File QC structural subprocess boundary", () => {
 			]),
 			expect.anything(),
 		);
+		if (linux) {
+			expect(execute.mock.calls[0]?.[1].slice(0, 3)).toEqual([
+				"--as=402653184",
+				"--",
+				ffprobePath,
+			]);
+		}
 		finish(probeJson);
 		await expect(pending).resolves.toMatchObject({
 			tools: { mediaInfoAvailable: true },

@@ -10,6 +10,8 @@ export type FileQcQualityWork = {
 };
 
 const MIB = 1024 ** 2;
+export const FILE_QC_STRUCTURAL_PROBE_BYTES = 512 * MIB;
+
 function requiredPositiveInteger(value: number | null): number {
 	if (value === null || !Number.isSafeInteger(value) || value <= 0)
 		throw new ResourceUnavailableError("metadata");

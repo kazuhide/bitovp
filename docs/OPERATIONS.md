@@ -27,6 +27,13 @@ automatically and do not require those manual repairs.
    [post-deployment smoke](#post-deployment-smoke) against the running
    candidate before accepting new work.
 
+Plan a coordinated native schema and Web/Worker upgrade for the File QC
+Q1-1, Q1-3 and structural acquisition migrations. Pre-applying the database
+changes while the older release is running still leaves the native updater at
+`WAIT_DEPLOY`. Q4's single-column migration is eligible for automatic
+application once the running release and database match Q1-3. See the
+[File QC upgrade and rollback steps](./DATABASE-UPGRADES.md#upgrade-file-qc-on-native-linux).
+
 Web startup resolves the native Prisma query engine from the deployed
 `packages/db/generated/client` directory before launching Next.js. Run the
 database client build for the deployment host; a missing engine stops startup.
@@ -368,6 +375,11 @@ For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
 It reports a `-fileqc13` suffix for the audio and video evidence patch. Set
 `MEDIAINFO_PATH` to the compiled `docker/file-qc-mediainfo.c` launcher with
 its pinned MediaInfo library. The launcher requires Landlock ABI 3 or later.
+For structure-only QC, compile the launcher from the same release as the Worker.
+This mode probes the launcher's range protocol before sending storage requests.
+`FILE_QC_RANGE_TOOL_UNAVAILABLE` means the configured launcher did not supply
+range evidence. Use the current release's launcher. Restart the Worker if you
+change `MEDIAINFO_PATH`.
 
 To switch from container services to the host development loop, first release
 the web port and stop the second queue consumer:

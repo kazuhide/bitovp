@@ -11,6 +11,7 @@ import {
 } from "@/lib/server/file-qc-playback";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { serveObjectPreview } from "@/lib/server/object-preview";
+import { fileQcBrowserForCredentialId } from "@/lib/server/storage";
 
 export const runtime = "nodejs";
 
@@ -55,15 +56,22 @@ export async function GET(
 		const grant = url.searchParams.get("grant");
 		if (grant === null && req.method === "GET") {
 			const issued = issueFileQcPlaybackGrant(viewer, preview.receipt);
-			return finish(
-				issued
-					? Response.json({ grant: issued, range: preview.range })
-					: jsonError(403, "Preview session expired"),
+			if (!issued) return finish(jsonError(403, "Preview session expired"));
+			const resolved = await fileQcBrowserForCredentialId(
+				auth.ctx,
+				preview.target.credentialId,
+				preview.storage,
 			);
+			if (!resolved)
+				return finish(jsonError(404, "File QC preview unavailable"));
+			resolved.browser.dispose?.();
+			return finish(Response.json({ grant: issued, range: preview.range }));
 		}
 		if (!grant || !verifyFileQcPlaybackGrant(grant, viewer, preview.receipt))
 			return finish(jsonError(403, "Preview link is invalid or expired"));
-		return finish(await serveObjectPreview(auth.ctx, req, preview.target));
+		return finish(
+			await serveObjectPreview(auth.ctx, req, preview.target, preview.storage),
+		);
 	} catch (error) {
 		return finish(routeError(error));
 	}

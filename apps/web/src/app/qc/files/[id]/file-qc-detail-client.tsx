@@ -18,6 +18,7 @@ import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
+import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { FileQcState } from "../file-qc-badges";
@@ -52,7 +53,6 @@ const verifiedProvenance = z.object({
 		sha256: z.string(),
 		objectVersion: z.string(),
 		profileDigest: z.string(),
-		namespaceId: z.string().optional(),
 	}),
 	runtime: z.object({
 		ffmpegVersion: z.string().nullish(),
@@ -391,16 +391,13 @@ export function FileQcDetailClient({
 	);
 	const provenance = verifiedProvenance.safeParse(job?.provenance);
 	const versionId = job?.sourceIdentity?.versionId;
+	const structureVersionId = versionId === "null" ? undefined : versionId;
 	const playbackVideo =
-		canPreviewEvidence &&
-		assetOrganizationId &&
-		finished &&
-		versionId &&
-		versionId !== "null" &&
-		provenance.data?.target.namespaceId?.startsWith("s3:")
+		canPreviewEvidence && assetOrganizationId && job?.canPreviewFindings
 			? fileQcPlaybackVideo(job.objectKey, job.structuralProbe)
 			: null;
 	const constraints = constraintsSchema.safeParse(job?.signalSummary);
+	const structureOnly = job?.mode === "FAST_STRUCTURAL";
 	const downloads = [
 		{ format: "json", label: t("fileQc.json") },
 		{ format: "pdf", label: t("fileQc.pdf") },
@@ -487,29 +484,62 @@ export function FileQcDetailClient({
 					) : null}
 					{finished && assetOrganizationId ? (
 						<div className="flex flex-wrap gap-2">
-							{downloads.map(({ format, label }) => (
-								<a
-									key={format}
-									download
-									className={buttonVariants({
-										variant: "secondary",
-										size: "sm",
-									})}
-									href={bindPassiveRequestUrl(
-										`/api/file-qc/jobs/${id}/report?format=${format}`,
-										assetOrganizationId,
-									)}
-								>
-									{label}
-								</a>
-							))}
+							{downloads
+								.filter(({ format }) => !structureOnly || format === "json")
+								.map(({ format, label }) => (
+									<a
+										key={format}
+										download
+										className={buttonVariants({
+											variant: "secondary",
+											size: "sm",
+										})}
+										href={bindPassiveRequestUrl(
+											`/api/file-qc/jobs/${id}/report?format=${format}`,
+											assetOrganizationId,
+										)}
+									>
+										{label}
+									</a>
+								))}
 						</div>
 					) : null}
 					<section className="space-y-2 rounded-md border border-zinc-800 p-3">
 						<h2 className="font-medium text-sm text-zinc-100">
 							{t("fileQc.provenance")}
 						</h2>
-						{provenance.success ? (
+						{structureOnly && job.acquisition ? (
+							<>
+								<p className="text-sm text-zinc-400">
+									{t("fileQc.notAssessed")}
+								</p>
+								<dl className="grid gap-2 sm:grid-cols-2">
+									<Fact
+										title={t(
+											structureVersionId
+												? "fileQc.inspectionVersionId"
+												: "fileQc.inspectionEtag",
+										)}
+									>
+										<code>
+											{structureVersionId ??
+												job.sourceIdentity?.etag ??
+												t("fileQc.unresolved")}
+										</code>
+									</Fact>
+									<Fact title={t("fileQc.toolVersions")}>
+										ffprobe {job.acquisition.tools.ffprobeVersion} · MediaInfo{" "}
+										{job.acquisition.tools.mediaInfoVersion}
+									</Fact>
+									<Fact title={t("fileQc.structureBytesRead")}>
+										{formatBytes(job.acquisition.bytesTransferred)}
+									</Fact>
+									<Fact title={t("fileQc.structureRangeRequests")}>
+										{job.acquisition.requests.range}
+									</Fact>
+								</dl>
+							</>
+						) : provenance.success ? (
 							<dl className="grid gap-2 sm:grid-cols-2">
 								<Fact title="SHA-256">
 									<code>{provenance.data.target.sha256}</code>
@@ -541,7 +571,12 @@ export function FileQcDetailClient({
 						title={t("fileQc.measurements")}
 						value={job.structuralProbe}
 					/>
-					<JsonDetails title={t("fileQc.signals")} value={job.signalSummary} />
+					{!structureOnly ? (
+						<JsonDetails
+							title={t("fileQc.signals")}
+							value={job.signalSummary}
+						/>
+					) : null}
 					{job.recommendedActions !== null ? (
 						<JsonDetails
 							title={t("fileQc.actions")}
@@ -586,7 +621,7 @@ export function FileQcDetailClient({
 							</ul>
 						</section>
 					) : null}
-					{finished ? (
+					{finished && !structureOnly ? (
 						<FileQcRemediationPanel
 							id={id}
 							allowStart={
@@ -601,72 +636,74 @@ export function FileQcDetailClient({
 							}
 						/>
 					) : null}
-					<section className="space-y-2">
-						<FieldRow className="justify-between">
-							<h2 className="font-medium text-sm text-zinc-100">
-								{t("fileQc.findings")}
-							</h2>
-							{findings.length > 0 ? (
-								<Field
-									label={t("fileQc.filterSeverity")}
-									htmlFor="file-qc-severity"
-								>
-									<SelectNative
-										id="file-qc-severity"
-										value={severity}
-										onChange={(event) => setSeverity(event.target.value)}
+					{!structureOnly ? (
+						<section className="space-y-2">
+							<FieldRow className="justify-between">
+								<h2 className="font-medium text-sm text-zinc-100">
+									{t("fileQc.findings")}
+								</h2>
+								{findings.length > 0 ? (
+									<Field
+										label={t("fileQc.filterSeverity")}
+										htmlFor="file-qc-severity"
 									>
-										<option value="">{t("fileQc.allSeverities")}</option>
-										{severities.map((value) => (
-											<option key={value} value={value}>
-												{t(`fileQc.severity.${value}`)}
-											</option>
-										))}
-									</SelectNative>
-								</Field>
+										<SelectNative
+											id="file-qc-severity"
+											value={severity}
+											onChange={(event) => setSeverity(event.target.value)}
+										>
+											<option value="">{t("fileQc.allSeverities")}</option>
+											{severities.map((value) => (
+												<option key={value} value={value}>
+													{t(`fileQc.severity.${value}`)}
+												</option>
+											))}
+										</SelectNative>
+									</Field>
+								) : null}
+							</FieldRow>
+							{visibleFindings.length > 0 ? (
+								<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
+									{visibleFindings.map((finding) => (
+										<FindingCard
+											key={finding.id}
+											id={id}
+											finding={finding}
+											finished={finished}
+											assetOrganizationId={assetOrganizationId}
+											previewOpen={previewFindingId === finding.id}
+											setPreview={
+												playbackVideo &&
+												fileQcPlaybackRange(playbackVideo, finding)
+													? setPreviewFindingId
+													: undefined
+											}
+										/>
+									))}
+								</ul>
+							) : (
+								<p className="text-sm text-zinc-400">
+									{t(
+										!finished
+											? "fileQc.unresolved"
+											: findings.length
+												? "fileQc.noMatchingFindings"
+												: "fileQc.noFindings",
+									)}
+								</p>
+							)}
+							{detail.hasNextPage ? (
+								<Button
+									variant="secondary"
+									size="sm"
+									disabled={detail.isFetchingNextPage}
+									onClick={() => detail.fetchNextPage()}
+								>
+									{t("fileQc.more")}
+								</Button>
 							) : null}
-						</FieldRow>
-						{visibleFindings.length > 0 ? (
-							<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-								{visibleFindings.map((finding) => (
-									<FindingCard
-										key={finding.id}
-										id={id}
-										finding={finding}
-										finished={finished}
-										assetOrganizationId={assetOrganizationId}
-										previewOpen={previewFindingId === finding.id}
-										setPreview={
-											playbackVideo &&
-											fileQcPlaybackRange(playbackVideo, finding)
-												? setPreviewFindingId
-												: undefined
-										}
-									/>
-								))}
-							</ul>
-						) : (
-							<p className="text-sm text-zinc-400">
-								{t(
-									!finished
-										? "fileQc.unresolved"
-										: findings.length
-											? "fileQc.noMatchingFindings"
-											: "fileQc.noFindings",
-								)}
-							</p>
-						)}
-						{detail.hasNextPage ? (
-							<Button
-								variant="secondary"
-								size="sm"
-								disabled={detail.isFetchingNextPage}
-								onClick={() => detail.fetchNextPage()}
-							>
-								{t("fileQc.more")}
-							</Button>
-						) : null}
-					</section>
+						</section>
+					) : null}
 				</>
 			) : null}
 		</section>

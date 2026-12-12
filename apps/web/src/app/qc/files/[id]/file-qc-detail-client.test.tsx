@@ -86,7 +86,69 @@ const pending: FileQcDetail = {
 
 beforeEach(() => vi.resetAllMocks());
 
-it("requests the verified interval on demand and restores focus when the viewer closes it", async () => {
+it.each([
+	{
+		identity: { versionId: "pinned-video", etag: '"fixture"' },
+		title: "Object version ID",
+		value: "pinned-video",
+	},
+	{
+		identity: { versionId: "null", etag: '"fixture"' },
+		title: "ETag",
+		value: '"fixture"',
+	},
+])("labels the structural acquisition version evidence as $title", async ({
+	identity,
+	title,
+	value,
+}) => {
+	const job: FileQcDetail = {
+		...pending,
+		status: "FINISHED",
+		mode: "FAST_STRUCTURAL",
+		progressPct: 100,
+		sourceIdentity: { size: 1024 ** 3, ...identity },
+		acquisition: {
+			bytesTransferred: 2 * 1024 ** 2,
+			requests: { head: 0, range: 19 },
+			tools: { ffprobeVersion: "fixture-ffprobe", mediaInfoVersion: "23.04" },
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? { ...OPERATOR_SESSION, organizationId: org }
+			: job,
+	);
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	expect(
+		await screen.findByText("QC verdict not assessed"),
+	).toBeInTheDocument();
+	expect(screen.getByText("Structure only")).toBeInTheDocument();
+	expect(screen.getByText("2.0 MB")).toBeInTheDocument();
+	expect(screen.getByText("19")).toBeInTheDocument();
+	expect(
+		screen.getByText(title, { exact: true }).nextElementSibling,
+	).toHaveTextContent(value);
+	expect(
+		screen.queryByText("Object version digest", { exact: true }),
+	).not.toBeInTheDocument();
+	expect(
+		screen.queryByRole("heading", { name: "Findings" }),
+	).not.toBeInTheDocument();
+	expect(screen.queryByRole("link", { name: /PDF/u })).not.toBeInTheDocument();
+	expect(
+		await screen.findByRole("link", { name: /JSON/u }),
+	).toBeInTheDocument();
+});
+
+it.each([
+	{ namespaceId: "s3:aws", eligible: true },
+	{ namespaceId: "https://objects.example.invalid:9000", eligible: true },
+	{ namespaceId: "https://fixture.blob.core.windows.net", eligible: false },
+])("offers a verified interval only for eligible report storage ($namespaceId)", async ({
+	namespaceId,
+	eligible,
+}) => {
 	const visualFinding: FileQcFindingItem = {
 		...finding,
 		streamIndex: 0,
@@ -97,10 +159,11 @@ it("requests the verified interval on demand and restores focus when the viewer 
 		...pending,
 		status: "FINISHED",
 		objectKey: "fixture.mp4",
+		...(eligible ? { canPreviewFindings: true } : {}),
 		sourceIdentity: { size: 32, versionId: "version-one" },
 		provenance: {
 			target: {
-				namespaceId: "s3:aws",
+				namespaceId,
 				sha256: "a".repeat(64),
 				objectVersion: "object-version",
 				profileDigest: "b".repeat(64),
@@ -138,6 +201,17 @@ it("requests the verified interval on demand and restores focus when the viewer 
 	renderWithQuery(
 		<FileQcDetailClient id={id} assetOrganizationId={org} canPreviewEvidence />,
 	);
+	await screen.findByRole("heading", { name: "Findings" });
+	expect(
+		screen.getByText("Object version digest", { exact: true }),
+	).toBeInTheDocument();
+	if (!eligible) {
+		expect(
+			screen.queryByRole("button", { name: "Preview finding interval" }),
+		).not.toBeInTheDocument();
+		expect(apiFetch).not.toHaveBeenCalledWith(descriptor, expect.anything());
+		return;
+	}
 	const button = await screen.findByRole("button", {
 		name: "Preview finding interval",
 	});

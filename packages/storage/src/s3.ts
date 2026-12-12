@@ -1,5 +1,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { GetObjectCommandOutput } from "@aws-sdk/client-s3";
 import {
 	GetBucketCorsCommand,
@@ -12,11 +14,13 @@ import {
 	type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
+import { TransferSizeLimitError } from "./digest";
 import { addS3HostnameCheck, type S3HostnameCheck } from "./s3-endpoint";
 import {
 	type BucketCorsRule,
 	clampLimit,
 	type GetObjectInput,
+	InvalidObjectRangeResponseError,
 	type ListObjectsInput,
 	type ListObjectsResult,
 	ObjectCreateConflictError,
@@ -104,6 +108,67 @@ function s3ObjectVersion(response: {
 		// S3 uses "null" where no immutable version selector is available.
 		...(VersionId && VersionId !== "null" ? { versionId: VersionId } : {}),
 	};
+}
+
+const MAX_S3_RANGE_ERROR_BYTES = 64 * 1024;
+
+function limitS3RangeErrorBody(
+	command: GetObjectCommand,
+	signal?: AbortSignal,
+) {
+	// The downstream handler returns the raw HTTP response. Smithy collects
+	// error bodies for XML decoding, whereas successful GETs stay streaming.
+	command.middlewareStack.addRelativeTo(
+		(next: ReturnType<typeof command.resolveMiddleware>) =>
+			async (args: Parameters<typeof next>[0]) => {
+				const result = await next(args);
+				const response = result.response as {
+					statusCode: number;
+					headers: Record<string, string>;
+					body?: unknown;
+				};
+				const { body } = response;
+				if (response.statusCode < 300 || body == null) return result;
+				if (!(body instanceof Readable))
+					throw new Error("S3 returned an unsupported error response body");
+				if (response.statusCode === 412) {
+					// Keep the status that proves If-Match failed, without needing XML.
+					body.destroy();
+					response.body = undefined;
+					return result;
+				}
+				if (
+					Number(response.headers["content-length"]) > MAX_S3_RANGE_ERROR_BYTES
+				) {
+					body.destroy();
+					throw new TransferSizeLimitError(MAX_S3_RANGE_ERROR_BYTES);
+				}
+				const chunks: Buffer[] = [];
+				let bytes = 0;
+				await pipeline(
+					body,
+					new Writable({
+						write(chunk: Buffer, _encoding, done) {
+							bytes += chunk.byteLength;
+							if (bytes > MAX_S3_RANGE_ERROR_BYTES)
+								return done(
+									new TransferSizeLimitError(MAX_S3_RANGE_ERROR_BYTES),
+								);
+							chunks.push(chunk);
+							done();
+						},
+					}),
+					{ signal },
+				);
+				response.body = Buffer.concat(chunks, bytes);
+				return result;
+			},
+		{
+			name: "limitS3RangeErrorBody",
+			relation: "after",
+			toMiddleware: "deserializerMiddleware",
+		},
+	);
 }
 
 export function createS3Browser(
@@ -347,6 +412,19 @@ export function createS3Browser(
 
 		async getObject(input: GetObjectInput): Promise<NodeJS.ReadableStream> {
 			input.signal?.throwIfAborted();
+			if (input.range && input.expectSize !== undefined) {
+				const { start, end = input.expectSize - 1 } = input.range;
+				if (
+					!Number.isSafeInteger(input.expectSize) ||
+					!Number.isSafeInteger(start) ||
+					!Number.isSafeInteger(end) ||
+					start < 0 ||
+					end < start ||
+					end >= input.expectSize
+				) {
+					throw new RangeError("Byte range is outside the expected object");
+				}
+			}
 			let res: GetObjectCommandOutput;
 			try {
 				const command = new GetObjectCommand({
@@ -369,6 +447,8 @@ export function createS3Browser(
 							}
 						: {}),
 				});
+				if (input.range && input.expectSize !== undefined)
+					limitS3RangeErrorBody(command, input.signal);
 				if (input.range && options.rangeChecksumsAreWholeObject) {
 					// GCS range checksums describe the complete object, so validating
 					// the returned slice against them always fails. The SDK enables
@@ -412,18 +492,27 @@ export function createS3Browser(
 			const expected = input.expect;
 			if (input.expectSize !== undefined) {
 				const observed = s3ObjectVersion(res);
+				const range = input.range;
+				const end = range?.end ?? input.expectSize - 1;
+				const responseLength = range ? end - range.start + 1 : input.expectSize;
+				const expectedContentRange = range
+					? `bytes ${range.start}-${end}/${input.expectSize}`
+					: undefined;
 				const missingIdentity =
 					res.ContentLength === undefined ||
+					(range !== undefined && res.ContentRange === undefined) ||
 					(expected?.etag !== undefined && !observed.etag) ||
 					(expected?.versionId !== undefined && !observed.versionId);
-				const mismatch =
-					res.ContentLength !== input.expectSize ||
-					res.ContentRange !== undefined ||
-					res.$metadata?.httpStatusCode === 206 ||
+				const invalidResponse =
+					res.ContentLength !== responseLength ||
+					res.ContentRange !== expectedContentRange ||
+					(res.$metadata?.httpStatusCode !== undefined &&
+						res.$metadata.httpStatusCode !== (range ? 206 : 200));
+				const mismatchedVersion =
 					(expected?.etag !== undefined && observed.etag !== expected.etag) ||
 					(expected?.versionId !== undefined &&
 						observed.versionId !== expected.versionId);
-				if (missingIdentity || mismatch) {
+				if (missingIdentity || invalidResponse || mismatchedVersion) {
 					// A compatible endpoint can return 200 while ignoring If-Match or
 					// VersionId. Validate the response identity before reading any bytes.
 					(body as unknown as { destroy?: () => void }).destroy?.();
@@ -434,6 +523,8 @@ export function createS3Browser(
 							expected ?? {},
 							"the GET response omitted the required identity metadata",
 						);
+					if (range && !mismatchedVersion)
+						throw new InvalidObjectRangeResponseError();
 					throw new ObjectVersionMismatchError(
 						input.bucket,
 						input.key,

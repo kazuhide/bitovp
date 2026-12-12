@@ -1,7 +1,9 @@
+import FileQc.AcquisitionPolicy
 import FileQc.ArtifactConstraints
 import FileQc.IgnoreRegions
 import FileQc.Profiles
 import FileQc.ProvenanceAndRemediation
 import FileQc.ReferenceDiff
+import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
 import FileQc.VerdictAndGate

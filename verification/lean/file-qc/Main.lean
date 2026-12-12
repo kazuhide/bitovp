@@ -109,6 +109,10 @@ private def runRequest (json : Json) : Except String Json := do
   match request.operation with
   | "ignoreRegions" => evaluate input fun (i : IgnoreInput) =>
     classifyIntervalFinding i.target i.minTriggerMs i.durationMs i.spec i.ruleId
+  | "pinRangeSource" => evaluate input pinRangeSource
+  | "chooseAcquisition" => evaluate input chooseAcquisition
+  | "acquisitionEvidence" => evaluate input mayAcceptAcquisitionEvidence
+  | "sampledFieldOrder" => evaluate input SampledFieldOrderInput.evaluate
   | "artifactConstraint" => evaluate input evaluateArtifactCheck
   | "artifactFinding" => evaluate input fun (i : ArtifactFindingInput) =>
     i.outcome.findingSeverity i.configured

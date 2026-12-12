@@ -7,6 +7,7 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import {
+	type FileQcJob,
 	type Prisma,
 	parseFileQcProfileSnapshot,
 	parseFileQcSourceIdentity,
@@ -14,32 +15,39 @@ import {
 import { z } from "zod";
 import {
 	fileQcPlaybackRange,
+	fileQcPlaybackStorage,
 	fileQcPlaybackVideo,
 } from "@/app/qc/files/file-qc-shared";
+import { roleAtLeast } from "@/lib/auth/roles";
 import type { AuthenticatedContext } from "@/lib/auth/tenancy";
 import type { ServerContext } from "./context";
+import { fileQcPlaybackCredentialMatches } from "./storage";
 
 const GRANT_TTL_MS = 5 * 60_000;
 const proofSchema = z.object({ target: fileQcTargetIdentitySchema });
+export const FILE_QC_PLAYBACK_SOURCE_SELECT = {
+	credentialId: true,
+	namespaceId: true,
+	bucket: true,
+	objectKey: true,
+	sourceIdentity: true,
+	targetSha256: true,
+	targetBytes: true,
+	profileSnapshot: true,
+	provenance: true,
+	structuralProbe: true,
+} satisfies Prisma.FileQcJobSelect;
+
 const selection = {
 	startSec: true,
 	endSec: true,
 	streamIndex: true,
-	qcJob: {
-		select: {
-			credentialId: true,
-			namespaceId: true,
-			bucket: true,
-			objectKey: true,
-			sourceIdentity: true,
-			targetSha256: true,
-			targetBytes: true,
-			profileSnapshot: true,
-			provenance: true,
-			structuralProbe: true,
-		},
-	},
+	qcJob: { select: FILE_QC_PLAYBACK_SOURCE_SELECT },
 } satisfies Prisma.FileQcFindingSelect;
+
+type PlaybackSourceRow = Prisma.FileQcJobGetPayload<{
+	select: typeof FILE_QC_PLAYBACK_SOURCE_SELECT;
+}>;
 
 export function fileQcPlaybackViewer(tenant: AuthenticatedContext | undefined) {
 	if (!tenant?.payload || tenant.isImpersonating) return null;
@@ -54,6 +62,73 @@ export function fileQcPlaybackViewer(tenant: AuthenticatedContext | undefined) {
 			payload.mode === "users" ? payload.sessionGeneration : null,
 		],
 	};
+}
+
+function fileQcPlaybackSource(job: PlaybackSourceRow, organizationId: string) {
+	const video = fileQcPlaybackVideo(job.objectKey, job.structuralProbe);
+	const proof = proofSchema.safeParse(job.provenance).data?.target;
+	const storage = fileQcPlaybackStorage(job.namespaceId);
+	if (!video || !proof || !storage) return null;
+
+	try {
+		const identity = parseFileQcSourceIdentity(job.sourceIdentity);
+		const { profileDigest } = parseFileQcProfileSnapshot(job.profileSnapshot);
+		if (
+			!identity.versionId ||
+			identity.versionId === "null" ||
+			identity.generation !== undefined ||
+			identity.size <= 0 ||
+			job.targetBytes !== BigInt(identity.size) ||
+			proof.orgId !== organizationId ||
+			proof.credentialId !== job.credentialId ||
+			proof.namespaceId !== job.namespaceId ||
+			proof.bucket !== job.bucket ||
+			proof.key !== job.objectKey ||
+			proof.objectVersion !== verificationRequestSha256(identity) ||
+			proof.sha256 !== job.targetSha256 ||
+			proof.profileDigest !== profileDigest
+		)
+			return null;
+		const object = { bucket: job.bucket, key: job.objectKey };
+		return {
+			video,
+			proof,
+			storage: { ...storage, ...object },
+			target: {
+				credentialId: job.credentialId,
+				...object,
+				size: identity.size,
+				expect: identity,
+				contentType: "video/mp4",
+			},
+		};
+	} catch {
+		return null;
+	}
+}
+
+export async function canPreviewFileQcFindings(
+	ctx: ServerContext,
+	job: PlaybackSourceRow & Pick<FileQcJob, "status" | "mode">,
+) {
+	const tenant = ctx.tenant;
+	if (
+		job.status !== "FINISHED" ||
+		job.mode !== "FULL" ||
+		!tenant ||
+		!roleAtLeast(tenant.role, "OPERATOR") ||
+		!fileQcPlaybackViewer(tenant)
+	)
+		return false;
+
+	const source = fileQcPlaybackSource(job, tenant.organizationId);
+	return source
+		? fileQcPlaybackCredentialMatches(
+				ctx,
+				source.target.credentialId,
+				source.storage,
+			)
+		: false;
 }
 
 export async function readFileQcPlayback(
@@ -72,52 +147,23 @@ export async function readFileQcPlayback(
 		select: selection,
 	});
 	if (!finding) return null;
-	const job = finding.qcJob;
-	const video = fileQcPlaybackVideo(job.objectKey, job.structuralProbe);
-	const range = video && fileQcPlaybackRange(video, finding);
-	const proof = proofSchema.safeParse(job.provenance).data?.target;
-	if (!range || !proof || !job.namespaceId.startsWith("s3:")) return null;
-
-	try {
-		const identity = parseFileQcSourceIdentity(job.sourceIdentity);
-		const { profileDigest } = parseFileQcProfileSnapshot(job.profileSnapshot);
-		if (
-			!identity.versionId ||
-			identity.versionId === "null" ||
-			identity.size <= 0 ||
-			job.targetBytes !== BigInt(identity.size) ||
-			proof.orgId !== organizationId ||
-			proof.credentialId !== job.credentialId ||
-			proof.namespaceId !== job.namespaceId ||
-			proof.bucket !== job.bucket ||
-			proof.key !== job.objectKey ||
-			proof.objectVersion !== verificationRequestSha256(identity) ||
-			proof.sha256 !== job.targetSha256 ||
-			proof.profileDigest !== profileDigest
-		)
-			return null;
-		return {
+	const source = fileQcPlaybackSource(finding.qcJob, organizationId);
+	if (!source) return null;
+	const { video, proof, storage, target } = source;
+	const range = fileQcPlaybackRange(video, finding);
+	if (!range) return null;
+	return {
+		range,
+		storage,
+		receipt: verificationRequestSha256({
+			jobId,
+			findingId,
+			proof,
 			range,
-			receipt: verificationRequestSha256({
-				jobId,
-				findingId,
-				proof,
-				range,
-				size: identity.size,
-			}),
-			target: {
-				credentialId: job.credentialId,
-				namespaceId: job.namespaceId,
-				bucket: job.bucket,
-				key: job.objectKey,
-				size: identity.size,
-				expect: identity,
-				contentType: "video/mp4",
-			},
-		};
-	} catch {
-		return null;
-	}
+			size: target.size,
+		}),
+		target,
+	};
 }
 
 type Viewer = NonNullable<ReturnType<typeof fileQcPlaybackViewer>>;

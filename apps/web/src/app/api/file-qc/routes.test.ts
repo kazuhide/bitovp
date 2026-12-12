@@ -1,8 +1,11 @@
+import { verificationRequestSha256 } from "@bitovp/core";
+import { parseFileQcProfileSnapshot } from "@bitovp/db";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	context: vi.fn(),
 	disabled: vi.fn(),
+	getCredential: vi.fn(),
 	browser: vi.fn(),
 	head: vi.fn(),
 	dispose: vi.fn(),
@@ -148,11 +151,43 @@ const fullJob = {
 		},
 	],
 };
+const acquisition = {
+	bytesTransferred: 512_000,
+	requests: { head: 0, range: 3 },
+	tools: { ffprobeVersion: "n8.1.3-fileqc4", mediaInfoVersion: "23.04" },
+};
+const inspectionIdentity = {
+	size: 900_000,
+	etag: '"inspected"',
+	versionId: "fixture-v1",
+};
+const structuralJob = {
+	...fullJob,
+	mode: "FAST_STRUCTURAL",
+	verdict: null,
+	targetBytes: null,
+	sourceIdentity: inspectionIdentity,
+	acquisition,
+	provenance: {
+		mode: "FAST_STRUCTURAL",
+		source: {
+			orgId: org,
+			credentialId,
+			namespaceId: "s3:aws",
+			bucket: body.bucket,
+			key: body.objectKey,
+			identity: inspectionIdentity,
+		},
+		runtime: acquisition.tools,
+	},
+	findings: [],
+};
 let actor = "";
 let sequence = 0;
 function context(role: string, isImpersonating = false) {
 	return {
 		prisma: mocks.prisma,
+		credentials: { get: mocks.getCredential },
 		tenant: { actor, organizationId: org, role, isImpersonating },
 	};
 }
@@ -176,6 +211,7 @@ beforeEach(() => {
 		lastModified: "dropped",
 	});
 	mocks.browser.mockResolvedValue({
+		provider: "AWS_S3",
 		namespaceId: "s3:aws",
 		browser: { headObject: mocks.head, dispose: mocks.dispose },
 	});
@@ -225,6 +261,137 @@ it("pins one server-resolved version and the normalized intake rules from the or
 		status: "PENDING",
 		verdict: null,
 	});
+});
+
+it("opts into a structural inspection without changing the full request key", async () => {
+	mocks.head.mockResolvedValueOnce(inspectionIdentity);
+	mocks.createJob.mockResolvedValueOnce({
+		job: { ...rows.job, mode: "FAST_STRUCTURAL", acquisition: null },
+		replayed: false,
+	});
+	const response = await start(
+		req("jobs", "POST", { ...body, mode: "FAST_STRUCTURAL" }),
+	);
+	expect(response.status).toBe(201);
+	expect(await response.json()).toMatchObject({
+		id,
+		status: "PENDING",
+		mode: "FAST_STRUCTURAL",
+		verdict: null,
+		acquisition: null,
+	});
+	expect(mocks.createJob).toHaveBeenCalledExactlyOnceWith(
+		mocks.prisma,
+		expect.objectContaining({
+			mode: "FAST_STRUCTURAL",
+			triggerKey: `manual:${requestKey}`,
+			sourceIdentity: expect.objectContaining(inspectionIdentity),
+		}),
+	);
+	const legacy = await start(req("jobs", "POST", { ...body, mode: "FULL" }));
+	expect(legacy.status).toBe(201);
+	expect(await legacy.json()).not.toHaveProperty("acquisition");
+	expect(mocks.createJob.mock.lastCall?.[1]).not.toHaveProperty("mode");
+});
+
+it("limits structural inspection admission to unlinked MOV or MP4 objects on S3", async () => {
+	const fast = { ...body, mode: "FAST_STRUCTURAL" };
+	for (const extra of [
+		{ objectKey: "input.mxf" },
+		{ encodingJobId: id },
+		{ direction: "OUTPUT", referenceQcJobId },
+		{ direction: "OUTPUT", presetId },
+		{ qcProfileId: profileId },
+		{ standardProfile: "STANDARD_FULL_GUARD" },
+	]) {
+		const refused = await start(req("jobs", "POST", { ...fast, ...extra }));
+		expect(refused.status).toBe(400);
+	}
+	expect(mocks.browser).not.toHaveBeenCalled();
+
+	mocks.browser.mockResolvedValueOnce({
+		provider: "GCS",
+		namespaceId: "gcs:test",
+		browser: { headObject: mocks.head, dispose: mocks.dispose },
+	});
+	const unsupported = await start(req("jobs", "POST", fast));
+	expect(unsupported.status).toBe(422);
+	expect(mocks.dispose).toHaveBeenCalledOnce();
+	expect(mocks.head).not.toHaveBeenCalled();
+	expect(mocks.createJob).not.toHaveBeenCalled();
+
+	mocks.browser.mockResolvedValueOnce({
+		provider: "GENERIC_S3",
+		namespaceId: "https://fixture.test",
+		browser: { headObject: mocks.head, dispose: mocks.dispose },
+	});
+	const generic = await start(
+		req("jobs", "POST", { ...fast, objectKey: "input.MP4" }),
+	);
+	expect(generic.status).toBe(201);
+});
+
+it("refuses a completed structural inspection as the intake reference for full QC", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce(structuralJob);
+	const response = await start(
+		req("jobs", "POST", { ...body, direction: "OUTPUT", referenceQcJobId }),
+	);
+	expect(response.status).toBe(409);
+	expect(mocks.browser).not.toHaveBeenCalled();
+	expect(mocks.createJob).not.toHaveBeenCalled();
+});
+
+it("exposes the bounded acquisition on list, details and JSON without a publish certificate", async () => {
+	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([structuralJob]);
+	const listed = await list(req("jobs?mode=FAST_STRUCTURAL"));
+	expect(await listed.json()).toMatchObject({
+		items: [{ id, mode: "FAST_STRUCTURAL", acquisition, verdict: null }],
+	});
+	expect(mocks.prisma.fileQcJob.findMany).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			where: { mode: "FAST_STRUCTURAL" },
+		}),
+	);
+	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([]);
+	await list(req("jobs?mode=FULL"));
+	expect(mocks.prisma.fileQcJob.findMany).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			where: { mode: "FULL" },
+		}),
+	);
+
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(structuralJob);
+	const inspected = await detail(req(`jobs/${id}`), jobParams());
+	const json = await inspected.json();
+	expect(json).toMatchObject({
+		mode: "FAST_STRUCTURAL",
+		acquisition,
+		sourceIdentity: inspectionIdentity,
+		verdict: null,
+		targetBytes: null,
+		findings: [],
+		findingCounts: null,
+		signalSummary: null,
+		provenance: {
+			mode: "FAST_STRUCTURAL",
+			source: { key: body.objectKey, identity: inspectionIdentity },
+			runtime: acquisition.tools,
+		},
+	});
+	expect(json.provenance).not.toHaveProperty("target");
+	const receipt = await report(
+		req(`jobs/${id}/report?format=json`),
+		jobParams(),
+	);
+	expect(receipt.status).toBe(200);
+	expect(await receipt.json()).toMatchObject({ ...json, reportVersion: 1 });
+	for (const format of ["pdf", "notice-ja", "notice-en"]) {
+		const withheld = await report(
+			req(`jobs/${id}/report?format=${format}`),
+			jobParams(),
+		);
+		expect(withheld.status).toBe(409);
+	}
 });
 
 it("refuses caller-supplied version or namespace, viewer writes and out-of-tenant credentials before any byte read", async () => {
@@ -353,6 +520,157 @@ it("keeps provenance bound and out-of-range bytes exact while redacting private 
 	expect(wire).not.toMatch(
 		/private-lease|private-audit-actor|private-provider-key/u,
 	);
+});
+
+it.each([
+	{
+		provider: "AWS_S3",
+		config: { region: "us-east-1" },
+		namespaceId: "s3:aws",
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: { host: "objects.example.invalid", port: 9000, ssl: true },
+		namespaceId: "https://objects.example.invalid:9000",
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: {
+			host: "objects.example.invalid",
+			port: 9000,
+			ssl: false,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		namespaceId: "http://objects.example.invalid:9000",
+		bucket: "media.100.101.102.103",
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: {
+			host: "objects.example.invalid",
+			port: 9000,
+			ssl: true,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		namespaceId: "https://objects.example.invalid:9000",
+		canPreview: false,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: {
+			host: "objects.example.invalid",
+			port: 9000,
+			ssl: true,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		namespaceId: "https://objects.example.invalid:9000",
+		bucketHostnameAllowed: true,
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: { host: "archived.example.invalid", port: 9000, ssl: true },
+		namespaceId: "https://archived.example.invalid:9000",
+		canPreview: false,
+	},
+	{
+		provider: "AZURE_BLOB",
+		config: { accountName: "fixture" },
+		namespaceId: "https://fixture.blob.core.windows.net",
+		canPreview: false,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: { host: "replacement.example.invalid", ssl: true },
+		namespaceId: "https://objects.example.invalid",
+		canPreview: false,
+	},
+])("offers interval playback only for the matched pinned storage ($provider, $namespaceId)", async ({
+	provider,
+	config,
+	namespaceId,
+	canPreview,
+	bucket = body.bucket,
+	bucketHostnameAllowed,
+}) => {
+	const hosts = ["objects.example.invalid", "replacement.example.invalid"];
+	if (bucketHostnameAllowed) hosts.push(`${bucket}.objects.example.invalid`);
+	vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", hosts.join(","));
+	const operator = context("OPERATOR");
+	const now = Date.now();
+	mocks.context.mockResolvedValue({
+		...operator,
+		tenant: {
+			...operator.tenant,
+			payload: {
+				mode: "users",
+				iat: now - 1000,
+				abs: now + 300_000,
+				exp: now + 300_000,
+				sessionGeneration: 1,
+			},
+		},
+	});
+	mocks.getCredential.mockResolvedValue({
+		provider,
+		organizationId: org,
+		config,
+	});
+	const profileSnapshot = {
+		formatVersion: 1,
+		rules: { formatVersion: 1, standardProfile: "STANDARD_FULL_GUARD" },
+	};
+	const key = "fixture.mp4";
+	const target = {
+		...provenance.target,
+		namespaceId,
+		bucket,
+		key,
+		objectVersion: verificationRequestSha256(inspectionIdentity),
+		profileDigest: parseFileQcProfileSnapshot(profileSnapshot).profileDigest,
+	};
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		...fullJob,
+		mode: "FULL",
+		credentialId,
+		namespaceId,
+		bucket,
+		objectKey: key,
+		sourceIdentity: inspectionIdentity,
+		targetBytes: BigInt(inspectionIdentity.size),
+		targetSha256: target.sha256,
+		profileSnapshot,
+		provenance: { ...provenance, target },
+		structuralProbe: {
+			container: { formats: ["mov", "mp4"], startMs: 0, durationMs: 12000 },
+			video: [
+				{
+					index: 0,
+					codec: "h264",
+					attachedPicture: false,
+					startMs: 0,
+					durationMs: 12000,
+				},
+			],
+		},
+	});
+	mocks.prisma.fileQcFinding.findMany.mockResolvedValue([
+		{ ...rows.finding, streamIndex: 0 },
+	]);
+	const response = await detail(req(`jobs/${id}`), jobParams());
+	expect(response.status).toBe(200);
+	const report = await response.json();
+	expect(report).toMatchObject({
+		status: "FINISHED",
+		provenance: { target: { objectVersion: target.objectVersion } },
+		findings: [{ streamIndex: 0 }],
+	});
+	expect(report.canPreviewFindings).toBe(canPreview ? true : undefined);
+	expect(mocks.getCredential).toHaveBeenCalledExactlyOnceWith(credentialId);
+	expect(mocks.browser).not.toHaveBeenCalled();
 });
 
 it("propagates scoped cancel and conditional audited review without caller-supplied attribution", async () => {

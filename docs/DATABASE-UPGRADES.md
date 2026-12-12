@@ -124,6 +124,105 @@ worker, production credentials or an encoding submission.
 Run migrations with the private administrative environment; web and worker use
 restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgrades).
 
+## Upgrade File QC on native Linux
+
+Use a coordinated native schema and application upgrade for
+`20261212000000_file_qc` (Q1-1) and
+`20261212113000_file_qc_credential_retention` (Q1-3). These migrations add
+tables, tenant constraints and triggers, and Q1-3 backfills active credential
+references. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
+checks each migration added since the running Web and Worker release. Applying
+these migrations and leaving the older release running still causes the updater
+to return `WAIT_DEPLOY`, even with matching checksums in `_prisma_migrations`.
+
+Before this maintenance, qualify the installed native operator and its
+protected workload verifier for the exact queue sets of both releases. The
+current standard Worker includes `verified-webhook-inbox`. An operator or
+verifier configured for the previous queue vocabulary cannot validate this
+Worker. Keep native update activation paused until both queue sets have
+passed the installation's qualification.
+
+Once the running Web and Worker include Q1-3 and PostgreSQL has that exact
+migration history, `20261212120000_remediation_recovery` (Q4) fits the native
+automatic migration contract. It adds one column with a default. Automatic
+application also requires `upgrade_db` and the normal cutover checks.
+
+### Add structural File QC acquisition
+
+`20261212121000_file_qc_acquisition` adds the inspection mode, acquisition
+receipts, and database constraints and triggers that protect them. Existing
+jobs use `FULL`. This migration also requires a coordinated explicit upgrade.
+Follow the [existing-database procedure](#before-upgrading-an-existing-database).
+Pause native update activation, drain File QC work, stop database writers,
+and verify the backup and restore before applying the reviewed migration with
+the administrative migration wrapper. Advance Web and all Workers, including
+the dedicated QC worker when configured, to the matching reviewed release.
+For an installation managed by the native main updater, use the candidate
+that its normal CI-qualified build and sealing step prepares at
+`/opt/bitovp/maintenance-releases/main-<full SHA>`. A schema deferral occurs
+after this build and leaves the prepared package available for the maintenance
+cutover. Verify the root-owned `SOURCE_REVISION` and `.bitovp-main-release`
+files both match the complete SHA in the directory name. Prepare the runtime
+as the updater does before activation. The release root's `.env` must be a
+symlink to the existing `/etc/bitovp/runtime.env`, and
+`apps/web/.next/cache` must be writable by the `bitovp` service user.
+Before changing either service, record the previous release's absolute path
+and full SHA. Record which updater drop-ins and release environment files
+already exist. Archive those files and the former release tree with the
+database backup in a protected location outside
+`/opt/bitovp/maintenance-releases`. Verify the archive and a restore. A manual
+cutover may start a new updater release record without a predecessor, so
+subsequent package cleanup can remove the former managed directory.
+
+Create or update both root-owned, mode-0644 `zz-bitovp-main.conf` systemd
+drop-ins with the updater's layout. Substitute the sealed release path, the
+updater state directory, the full SHA, and the role (`web` or `worker`).
+Keep the ownership marker as the first line so the updater can replace the
+files on its next cutover. The empty `ExecStart=` clears the inherited command.
+
+```ini
+# bitovp main native deployment
+[Service]
+WorkingDirectory=<release>/apps/<role>
+EnvironmentFile=<updater-state>/release-<full-SHA>.env
+ExecStart=
+ExecStart=/bin/sh <release>/scripts/start-native-service.sh <role> /opt/bitovp/node/bin/node
+```
+
+The root-owned release environment file must contain `BITOVP_COMMIT` with
+the full SHA and `PRISMA_QUERY_ENGINE_LIBRARY` with the absolute path of
+the packaged engine from that release, in that order. Add
+`ReadWritePaths=<release>/apps/web/.next/cache` to the Web drop-in. Check
+the effective configuration for both units and reload systemd before
+starting either unit. Run the
+[native payload identity smoke](./OPERATIONS.md#post-deployment-smoke).
+
+Before reopening admission and resuming updates from main, verify the running
+release and migration ledger, tenant isolation, existing FULL reports, and a
+structural inspection that records the pinned version and transfer receipt.
+For an application rollback, close structural inspection admission, pause
+updater activation and let compatible workers finish or cancel outstanding
+inspections. Stop all database writers. Older workers can claim structural
+jobs and attempt to seal them as full reports. Verify the former release
+against the retained schema and reports. If it requires a pre-upgrade
+database restore, preserve a database copy and reconcile post-backup writes
+and external effects, including completed reports and acquisition receipts.
+Retain a compatible release until that reconciliation can preserve them.
+
+If cleanup removed the former release, verify and restore its archived tree
+at the recorded absolute path. Restore each saved drop-in and environment
+file. Where a drop-in was originally absent, remove the drop-in created
+by this cutover. Reload systemd and verify both units select the restored
+release before restarting them.
+
+For a predecessor with a packaged launcher, run the native payload identity
+smoke before reopening admission. For the original native v1.4.1 predecessor
+(`6203018192b6`), verify both running units use the restored root, confirm the
+Worker's exact queue connections to Redis, check the loopback Web health and
+compare a served static asset byte for byte with its protected release copy.
+Check that the tunnel is active before reopening admission. See the
+[updater's legacy verification](../deploy/main/application.py#L790).
+
 ## Prepare independent VOD timelines
 
 `20261115100000_vod_input_timeline_preparation` adds `TIMELINE_PREPARE` to

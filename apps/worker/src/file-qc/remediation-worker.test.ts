@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
 import type { BrowserCredential, ObjectStorageBrowser } from "@bitovp/storage";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createTenantDispatcher } from "../tenant/dispatch";
+import { requireOrganizationId } from "../tenant/scope";
 import { ResourceUnavailableError } from "../vmaf/resource-admission";
 import { VmafResourceLeaseError } from "../vmaf/resource-leases";
 import { FileQcMediaError } from "./media-job";
-import type { FileQcQualityWork } from "./quality-work";
+import {
+	FILE_QC_STRUCTURAL_PROBE_BYTES,
+	type FileQcQualityWork,
+} from "./quality-work";
+import { sharedQualityFixture } from "./quality-work.test-support";
 import { createRemediationWorker } from "./remediation-worker";
 
 const mocks = vi.hoisted(() => ({
@@ -94,7 +103,15 @@ const job = {
 
 beforeEach(() => vi.resetAllMocks());
 
-function fixture(size = bytes.length) {
+function fixture(
+	size = bytes.length,
+	overrides?: Partial<
+		Pick<
+			Parameters<typeof createRemediationWorker>[0],
+			"qualityWork" | "scratchRoot"
+		>
+	>,
+) {
 	const prisma = {} as AppPrismaClient;
 	const resolveCredential = vi.fn(
 		async (): Promise<BrowserCredential> => ({
@@ -192,6 +209,7 @@ function fixture(size = bytes.length) {
 		ffmpegPath: "ffmpeg",
 		ffprobePath: "ffprobe",
 		mediaInfoPath: "mediainfo",
+		...overrides,
 	});
 	return {
 		assertOwned,
@@ -319,9 +337,20 @@ it("reserves the target canvas under the shared lease and fences a lost reservat
 	});
 	assertOwned
 		.mockResolvedValueOnce()
+		.mockResolvedValueOnce()
 		.mockRejectedValueOnce(new VmafResourceLeaseError("LOST"));
 	await worker.tick();
-	const [estimate] = reserveQuality.mock.calls[0] ?? [];
+	expect(reserveQuality).toHaveBeenCalledTimes(2);
+	expect(reserveQuality).toHaveBeenNthCalledWith(
+		1,
+		FILE_QC_STRUCTURAL_PROBE_BYTES,
+		{ waitForCapacity: false },
+	);
+	expect(mocks.inspectFileQcStructure).toHaveBeenCalledExactlyOnceWith(
+		"/fixture/master.mov",
+		expect.objectContaining({ signal: ownedSignal }),
+	);
+	const [estimate] = reserveQuality.mock.calls[1] ?? [];
 	expect(estimate).toBeGreaterThan(1024 ** 3);
 	expect(mocks.executeRemediation).toHaveBeenCalledExactlyOnceWith(
 		expect.objectContaining({ signal: ownedSignal, threads: 1 }),
@@ -409,6 +438,113 @@ it("releases a scratch-blocked reservation and advances to a fitting job next ti
 	);
 });
 
+it("refunds a blocked structural probe and removes its spool before the next tenant", async () => {
+	const scratchRoot = await mkdtemp(join(tmpdir(), "remediation-capacity-"));
+	const otherOrganization = "00000000-0000-4000-8000-000000000005";
+	const first = {
+		id: "00000000-0000-4000-8000-000000000011",
+		organizationId,
+		createdAt: new Date(0),
+	};
+	const other = {
+		...first,
+		id: "00000000-0000-4000-8000-000000000012",
+		organizationId: otherOrganization,
+	};
+	const leaseToken = "00000000-0000-4000-8000-000000000013";
+	const MiB = 1024 ** 2;
+	const { qualityWork, sleep } = sharedQualityFixture(() => ({
+		cpuCapacity: 4,
+		memoryLimitBytes: 2048 * MiB,
+		reserveBytes: 0,
+		budgetBytes:
+			requireOrganizationId() === organizationId ? 256 * MiB : 1024 * MiB,
+	}));
+	try {
+		const { prisma, worker, browser } = fixture(bytes.length, {
+			qualityWork,
+			scratchRoot,
+		});
+		mocks.tenantOrganizationId.mockImplementation(requireOrganizationId);
+		mocks.pageClaimableRemediationJobs.mockImplementation(async () => ({
+			candidates: [requireOrganizationId() === organizationId ? first : other],
+			through,
+			hasMore: false,
+		}));
+		mocks.claimRemediationJob.mockImplementation(async (_prisma, { id }) => ({
+			...job,
+			id,
+			leaseToken,
+			srcSha256: sha256,
+			dstSha256: null,
+			sourceQcJob: { ...job.sourceQcJob, sourceIdentity: dstIdentity },
+		}));
+		const { withSpooledFileQcObject } =
+			await vi.importActual<typeof import("./media-job")>("./media-job");
+		const spools = new Map<string, string>();
+		mocks.withSpooledFileQcObject.mockImplementation((source, options, use) =>
+			withSpooledFileQcObject(
+				source,
+				{
+					...options,
+					createBrowser: () => ({
+						...browser,
+						headObject: async () => dstIdentity,
+					}),
+				},
+				async (spool) => {
+					if (requireOrganizationId() === otherOrganization) {
+						const blocked = spools.get(organizationId);
+						if (!blocked)
+							throw new Error("Missing staged source for the blocked probe");
+						await expect(stat(blocked)).rejects.toMatchObject({
+							code: "ENOENT",
+						});
+					}
+					expect(await readFile(spool.path)).toEqual(bytes);
+					spools.set(requireOrganizationId(), spool.directory);
+					return use(spool);
+				},
+			),
+		);
+		const sweep = createTenantDispatcher({
+			organization: {
+				findMany: async () => [
+					{ id: organizationId },
+					{ id: otherOrganization },
+				],
+			},
+		});
+		await sweep(worker.tick);
+
+		expect(sleep).not.toHaveBeenCalled();
+		expect(mocks.failRemediationJob).toHaveBeenNthCalledWith(
+			1,
+			prisma,
+			{ id: first.id, leaseToken },
+			{
+				error: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE",
+				retry: true,
+				waitForCapacity: { attempts: 1, recoveryAttempts: 0, dstSha256: null },
+			},
+		);
+		expect(mocks.inspectFileQcStructure).toHaveBeenCalledOnce();
+		expect(mocks.executeRemediation).toHaveBeenCalledOnce();
+		expect(
+			mocks.commitRemediationDestinationDigest,
+		).toHaveBeenCalledExactlyOnceWith(
+			prisma,
+			{ id: other.id, leaseToken },
+			expect.anything(),
+		);
+		expect(spools.size).toBe(2);
+		for (const spool of spools.values())
+			await expect(stat(spool)).rejects.toMatchObject({ code: "ENOENT" });
+	} finally {
+		await rm(scratchRoot, { recursive: true, force: true });
+	}
+});
+
 it("waits for quality capacity after a missing output without using a replacement render", async () => {
 	const { browser, prisma, reserveQuality, worker } = fixture();
 	const recovery = {
@@ -460,12 +596,31 @@ it("waits for quality capacity after a missing output without using a replacemen
 	expect(browser.putObjectIfAbsent).toHaveBeenCalledOnce();
 });
 
+it("aborts before the probe if its database lease cannot be renewed", async () => {
+	const { prisma, worker } = fixture();
+	mocks.renewRemediationLease.mockResolvedValueOnce(false);
+	await worker.tick();
+	expect(mocks.withSpooledFileQcObject.mock.calls[0]?.[1].signal.aborted).toBe(
+		true,
+	);
+	expect(mocks.inspectFileQcStructure).not.toHaveBeenCalled();
+	expect(mocks.executeRemediation).not.toHaveBeenCalled();
+	expect(mocks.failRemediationJob).toHaveBeenCalledExactlyOnceWith(
+		prisma,
+		lease,
+		{
+			error: "REMEDIATION_PROCESSING_FAILED",
+			retry: true,
+		},
+	);
+});
+
 it("keeps the attempt charged once native work has begun", async () => {
 	const { prisma, worker } = fixture();
 	mocks.executeRemediation.mockImplementationOnce(
 		async ({ beforeNativeWork }) => {
 			await beforeNativeWork();
-			throw new FileQcMediaError("REMEDIATION_SCRATCH_FULL", true);
+			throw new FileQcMediaError("FILE_QC_SCRATCH_FULL", true);
 		},
 	);
 	await worker.tick();
@@ -473,7 +628,7 @@ it("keeps the attempt charged once native work has begun", async () => {
 	expect(mocks.failRemediationJob).toHaveBeenCalledExactlyOnceWith(
 		prisma,
 		lease,
-		{ error: "REMEDIATION_SCRATCH_FULL", retry: true },
+		{ error: "FILE_QC_SCRATCH_FULL", retry: true },
 	);
 });
 

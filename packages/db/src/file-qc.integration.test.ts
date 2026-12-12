@@ -1523,6 +1523,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				{ ...acquisition, requests: { ...acquisition.requests, head: 1 } },
 				{ ...acquisition, requests: { head: 0, range: rangeLimit + 1 } },
 				{ ...acquisition, bytesTransferred: byteLimit + 1 },
+				{
+					...acquisition,
+					bytesTransferred: 4 * 1024 ** 2 + 1,
+					requests: { head: 0, range: 1 },
+				},
 			]) {
 				await expect(
 					finalizeFastStructuralFileQcJob(a, lease, {

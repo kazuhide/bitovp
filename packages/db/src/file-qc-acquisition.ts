@@ -54,6 +54,7 @@ export function parseFileQcFastStructuralAcquisition(
 		!hasOnlyKeys(requests, ["head", "range"]) ||
 		requests.head !== 0 ||
 		!isPositiveAtMost(requests.range, FILE_QC_RANGE_LIMITS.requests) ||
+		bytesTransferred > requests.range * FILE_QC_RANGE_LIMITS.requestBytes ||
 		!hasOnlyKeys(tools, ["ffprobeVersion", "mediaInfoVersion"]) ||
 		!isFileQcInspectionToolVersion(tools.ffprobeVersion) ||
 		!isFileQcInspectionToolVersion(tools.mediaInfoVersion)

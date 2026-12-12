@@ -135,6 +135,13 @@ checks each migration added since the running Web and Worker release. Applying
 these migrations and leaving the older release running still causes the updater
 to return `WAIT_DEPLOY`, even with matching checksums in `_prisma_migrations`.
 
+Before this maintenance, qualify the installed native operator and its
+protected workload verifier for the exact queue sets of both releases. The
+current standard Worker includes `verified-webhook-inbox`. An operator or
+verifier configured for the previous queue vocabulary cannot validate this
+Worker. Keep native update activation paused until both queue sets have
+passed the installation's qualification.
+
 Once the running Web and Worker include Q1-3 and PostgreSQL has that exact
 migration history, `20261212120000_remediation_recovery` (Q4) fits the native
 automatic migration contract. It adds one column with a default. Automatic
@@ -159,26 +166,49 @@ files both match the complete SHA in the directory name. Prepare the runtime
 as the updater does before activation. The release root's `.env` must be a
 symlink to the existing `/etc/bitovp/runtime.env`, and
 `apps/web/.next/cache` must be writable by the `bitovp` service user.
-Update both `zz-bitovp-main.conf` systemd drop-ins to the new release's
-`WorkingDirectory` and packaged `ExecStart`, and point their `EnvironmentFile`
-at the corresponding root-owned `release-<commit>.env` in the updater state
-directory. Its `BITOVP_COMMIT` and `PRISMA_QUERY_ENGINE_LIBRARY` must identify
-the same release and its packaged engine. Add the new cache directory to the
-Web unit's `ReadWritePaths`. Reload systemd before starting either unit, and
-keep the previous drop-ins and environment file for recovery.
-Check the effective startup configuration of both units and run the
-[native payload identity smoke](./OPERATIONS.md#post-deployment-smoke) before
-resuming the updater.
+Before changing either service, record the previous release's absolute path
+and full SHA. Archive its complete release tree, drop-ins, and release
+environment file with the database backup in a protected location outside
+`/opt/bitovp/maintenance-releases`. Verify the archive and a restore. A manual
+cutover may start a new updater release record without a predecessor, so
+subsequent package cleanup can remove the former managed directory.
+
+Create or update both root-owned, mode-0644 `zz-bitovp-main.conf` systemd
+drop-ins with the updater's layout. Substitute the sealed release path, the
+updater state directory, the full SHA, and the role (`web` or `worker`).
+Keep the ownership marker as the first line so the updater can replace the
+files on its next cutover. The empty `ExecStart=` clears the inherited command.
+
+```ini
+# bitovp main native deployment
+[Service]
+WorkingDirectory=<release>/apps/<role>
+EnvironmentFile=<updater-state>/release-<full-SHA>.env
+ExecStart=
+ExecStart=/bin/sh <release>/scripts/start-native-service.sh <role> /opt/bitovp/node/bin/node
+```
+
+The root-owned release environment file must contain `BITOVP_COMMIT` with
+the full SHA and `PRISMA_QUERY_ENGINE_LIBRARY` with the absolute path of
+the packaged engine from that release, in that order. Add
+`ReadWritePaths=<release>/apps/web/.next/cache` to the Web drop-in. Check
+the effective configuration for both units and reload systemd before
+starting either unit. Run the
+[native payload identity smoke](./OPERATIONS.md#post-deployment-smoke).
 
 Before reopening admission and resuming updates from main, verify the running
 release and migration ledger, tenant isolation, existing FULL reports, and a
 structural inspection that records the pinned version and transfer receipt.
-For an application rollback, close structural inspection admission and let
-compatible workers finish or cancel outstanding inspections before restarting
-the previous release. Older workers can claim these jobs and attempt to seal
-them as full reports. Verify the previous release against the retained schema
-and reports. Keep a compatible release or use a verified pre-upgrade backup
-with matching binaries if that compatibility cannot be established.
+For an application rollback, close structural inspection admission, pause
+updater activation and let compatible workers finish or cancel outstanding
+inspections. Stop the database writers before changing releases. If cleanup
+removed the former release, verify and restore its archived tree at the
+recorded absolute path before restoring its drop-ins and environment file.
+Older workers can claim structural jobs and attempt to seal them as full
+reports. Verify the former release against the retained schema and reports.
+If compatibility cannot be established, restore the verified pre-upgrade
+database backup with its matching binaries. Run the native payload identity
+smoke before reopening admission.
 
 ## Prepare independent VOD timelines
 

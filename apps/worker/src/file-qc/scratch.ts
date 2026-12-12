@@ -1,10 +1,10 @@
-import { lstat, mkdir, readdir, rm, statfs } from "node:fs/promises";
+import { lstat, mkdir, opendir, readdir, rm, statfs } from "node:fs/promises";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { requireAbsoluteFileQcPath } from "./filter-graph";
 
 type SpoolLease = { id: string; leaseToken: string };
-type SpoolKind = "file-qc" | "remediation";
+type SpoolKind = "file-qc" | "remediation" | "publication";
 export type FileQcSpoolOwner = SpoolLease & {
 	organizationId: string;
 	kind?: SpoolKind;
@@ -23,7 +23,7 @@ function tenantSpoolRoot(
 		throw new Error("File QC scratch requires an organization UUID");
 	return join(
 		requireAbsoluteFileQcPath(root),
-		`${kind === "remediation" ? ".bitovp-remediation-spools" : ".bitovp-file-qc-spools"}-${organizationId}`,
+		`.bitovp-${kind ?? "file-qc"}-spools-${organizationId}`,
 	);
 }
 
@@ -94,20 +94,67 @@ export async function reclaimFileQcSpools(
 	if (!(await isPrivateFileQcDirectory(location))) return;
 	for (const name of await readdir(location)) {
 		signal.throwIfAborted();
-		const [id = "", leaseToken = "", extra] = name.split(".");
-		if (
-			extra !== undefined ||
-			!FILE_QC_LOCAL_ID.test(id) ||
-			!FILE_QC_LOCAL_ID.test(leaseToken)
-		)
-			continue;
+		const spool = parseSpoolName(name);
+		if (!spool) continue;
 		const directory = join(location, name);
 		if (
 			(await isPrivateFileQcDirectory(directory)) &&
-			(await canReclaim({ organizationId, id, leaseToken }))
+			(await canReclaim({ organizationId, ...spool }))
 		) {
 			signal.throwIfAborted();
 			await rm(directory, { recursive: true, force: true });
 		}
 	}
+}
+
+function parseSpoolName(name: string): SpoolLease | null {
+	const [id = "", leaseToken = "", extra] = name.split(".");
+	return extra === undefined &&
+		FILE_QC_LOCAL_ID.test(id) &&
+		FILE_QC_LOCAL_ID.test(leaseToken)
+		? { id, leaseToken }
+		: null;
+}
+
+const MAX_PREVIOUS_JOB_SPOOLS = 32;
+
+/** Snapshot prior allocations before checking the attempt that can remove them. */
+export async function reclaimPreviousFileQcJobSpools(
+	root: string,
+	owner: FileQcSpoolOwner,
+	ownsAttempt: () => Promise<boolean>,
+	signal: AbortSignal,
+): Promise<boolean> {
+	signal.throwIfAborted();
+	if (!FILE_QC_LOCAL_ID.test(owner.id))
+		throw new Error("File QC scratch requires a job UUID");
+	const location = tenantSpoolRoot(root, owner.organizationId, owner.kind);
+	const prior: string[] = [];
+	if (await isPrivateFileQcDirectory(location)) {
+		for await (const entry of await opendir(location)) {
+			signal.throwIfAborted();
+			const lease = parseSpoolName(entry.name);
+			if (
+				!entry.isDirectory() ||
+				lease?.id !== owner.id ||
+				lease.leaseToken === owner.leaseToken
+			)
+				continue;
+			prior.push(entry.name);
+			if (prior.length >= MAX_PREVIOUS_JOB_SPOOLS) break;
+		}
+	}
+	signal.throwIfAborted();
+	const owned = await ownsAttempt();
+	signal.throwIfAborted();
+	if (!owned) return false;
+	for (const name of prior) {
+		signal.throwIfAborted();
+		const path = join(location, name);
+		if (await isPrivateFileQcDirectory(path)) {
+			signal.throwIfAborted();
+			await rm(path, { recursive: true, force: true });
+		}
+	}
+	return true;
 }

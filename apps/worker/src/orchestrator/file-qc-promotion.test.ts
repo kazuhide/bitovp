@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
@@ -14,6 +21,7 @@ import { deliverFileQcPromotion } from "./file-qc-promotion";
 const db = vi.hoisted(() => ({
 	loadFileQcPromotion: vi.fn(),
 	prepareFileQcPublication: vi.fn(),
+	ownsFileQcPublicationDeliveryAttempt: vi.fn(),
 	beginFileQcPromotion: vi.fn(),
 	rejectOccupiedFileQcDestination: vi.fn(),
 	completeFileQcPublication: vi.fn(),
@@ -84,6 +92,7 @@ async function fixture(readBytes = bytes) {
 	directories.push(scratchRoot);
 	db.loadFileQcPromotion.mockResolvedValue(proof);
 	db.prepareFileQcPublication.mockResolvedValue(null);
+	db.ownsFileQcPublicationDeliveryAttempt.mockResolvedValue(true);
 	db.completeFileQcPublication.mockResolvedValue(true);
 	const headSource = vi.fn(async () => inputIdentity);
 	const readSource = vi.fn(async () => Readable.from([readBytes]));
@@ -133,6 +142,79 @@ async function fixture(readBytes = bytes) {
 	};
 }
 
+const priorToken = "00000000-0000-4000-8000-000000000003";
+const successorToken = "00000000-0000-4000-8000-000000000004";
+const otherTenant = "00000000-0000-4000-8000-000000000005";
+const otherJob = "00000000-0000-4000-8000-000000000006";
+
+function publicationSpoolRoot(root: string, organizationId = orgId) {
+	return join(root, `.bitovp-publication-spools-${organizationId}`);
+}
+
+async function seedSpool(
+	root: string,
+	leaseToken: string,
+	organizationId = orgId,
+	jobId = encodingJobId,
+) {
+	const path = join(
+		publicationSpoolRoot(root, organizationId),
+		`${jobId}.${leaseToken}`,
+		"input.mp4",
+	);
+	await mkdir(dirname(path), { mode: 0o700, recursive: true });
+	await writeFile(path, bytes, { mode: 0o600 });
+	return path;
+}
+
+it("reclaims only prior same-job spools before adopting a verified receipt", async () => {
+	const f = await fixture();
+	const abandoned = await seedSpool(f.options.scratchRoot, priorToken);
+	const unrelated = await seedSpool(
+		f.options.scratchRoot,
+		priorToken,
+		orgId,
+		otherJob,
+	);
+	const foreign = await seedSpool(
+		f.options.scratchRoot,
+		priorToken,
+		otherTenant,
+	);
+	let successor: string | undefined;
+	db.ownsFileQcPublicationDeliveryAttempt.mockImplementationOnce(async () => {
+		// Simulate a successor's allocation after the reclaimer took its snapshot.
+		successor = await seedSpool(f.options.scratchRoot, successorToken);
+		return true;
+	});
+	f.readDelivery.mockResolvedValueOnce(saved);
+	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(true);
+	expect(
+		db.ownsFileQcPublicationDeliveryAttempt,
+	).toHaveBeenCalledExactlyOnceWith(f.options.prisma, {
+		...f.options.lease(),
+		organizationId: orgId,
+	});
+	await expect(readFile(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
+	if (!successor) throw new Error("Missing successor fixture");
+	for (const path of [successor, unrelated, foreign])
+		await expect(readFile(path)).resolves.toEqual(bytes);
+	expect(f.readSource).not.toHaveBeenCalled();
+	expect(f.createDelivery).not.toHaveBeenCalled();
+});
+
+it("leaves the observed spool untouched when the current encoding attempt has expired", async () => {
+	const f = await fixture();
+	const retained = await seedSpool(f.options.scratchRoot, priorToken);
+	db.ownsFileQcPublicationDeliveryAttempt.mockResolvedValueOnce(false);
+	f.readDelivery.mockResolvedValueOnce(saved);
+	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(false);
+	await expect(readFile(retained)).resolves.toEqual(bytes);
+	expect(f.readSource).not.toHaveBeenCalled();
+	expect(f.readDelivery).not.toHaveBeenCalled();
+	expect(db.completeFileQcPublication).not.toHaveBeenCalled();
+});
+
 it("recovers an accepted create after a lost response using one write", async () => {
 	const f = await fixture();
 	f.createDelivery.mockImplementationOnce(async (input) => {
@@ -168,7 +250,9 @@ it("recovers an accepted create after a lost response using one write", async ()
 	);
 	expect(f.stageBrowser.dispose).toHaveBeenCalledOnce();
 	expect(f.deliveryBrowser.dispose).toHaveBeenCalledOnce();
-	expect(await readdir(f.options.scratchRoot)).toEqual([]);
+	expect(await readdir(publicationSpoolRoot(f.options.scratchRoot))).toEqual(
+		[],
+	);
 });
 
 it.each([
@@ -223,7 +307,9 @@ it("leaves a changed staged object unpublished even when it has the same size", 
 	});
 	expect(f.createDelivery).not.toHaveBeenCalled();
 	expect(db.completeFileQcPublication).not.toHaveBeenCalled();
-	expect(await readdir(f.options.scratchRoot)).toEqual([]);
+	expect(await readdir(publicationSpoolRoot(f.options.scratchRoot))).toEqual(
+		[],
+	);
 });
 
 it("rechecks the durable promotion before the first upload", async () => {
@@ -258,6 +344,22 @@ it("attests once and uses the same staged bytes for the first upload", async () 
 		...proof,
 	});
 	db.beginFileQcPromotion.mockResolvedValue(proof.intent);
+	let current = f.options.lease().attemptClaimedAt;
+	f.options.lease = () => ({ id: encodingJobId, attemptClaimedAt: current });
+	let spool: string | undefined;
+	f.readSource.mockImplementationOnce(async () => {
+		const roots = await readdir(publicationSpoolRoot(f.options.scratchRoot));
+		expect(roots).toHaveLength(1);
+		expect(roots[0]).toMatch(/^[a-f0-9-]+\.[a-f0-9-]+$/u);
+		spool = join(publicationSpoolRoot(f.options.scratchRoot), roots[0] ?? "");
+		current = new Date(10_000); // Renewal does not change the allocated spool.
+		return Readable.from([bytes]);
+	});
+	f.createDelivery.mockImplementationOnce(async ({ filePath }) => {
+		expect(dirname(filePath)).toBe(spool);
+		expect(await readFile(filePath)).toEqual(bytes);
+		return storedIdentity;
+	});
 	f.readDelivery.mockResolvedValueOnce(null).mockResolvedValueOnce(saved);
 	expect(await deliverFileQcPromotion(f.options)).toBe(true);
 	expect(f.readSource).toHaveBeenCalledOnce();
@@ -271,7 +373,9 @@ it("attests once and uses the same staged bytes for the first upload", async () 
 			bucketOwnerAccountId: proof.context.stagingOwnerAccountId,
 		},
 	);
-	expect(await readdir(f.options.scratchRoot)).toEqual([]);
+	expect(await readdir(publicationSpoolRoot(f.options.scratchRoot))).toEqual(
+		[],
+	);
 });
 
 it("does not open delivery storage when authorization loses its lease", async () => {
@@ -289,5 +393,7 @@ it("does not open delivery storage when authorization loses its lease", async ()
 	);
 	expect(f.readDelivery).toHaveBeenCalledBefore(db.beginFileQcPromotion);
 	expect(f.createDelivery).not.toHaveBeenCalled();
-	expect(await readdir(f.options.scratchRoot)).toEqual([]);
+	expect(await readdir(publicationSpoolRoot(f.options.scratchRoot))).toEqual(
+		[],
+	);
 });

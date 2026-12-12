@@ -108,6 +108,7 @@ export {
 	fileQcPublicationTriggerKey,
 	findRecoverableFileQcPublications,
 	loadFileQcPromotion,
+	ownsFileQcPublicationDeliveryAttempt,
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
 	readFileQcPromotionCandidate,

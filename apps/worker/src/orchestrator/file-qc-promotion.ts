@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { verificationRequestSha256 } from "@bitovp/core";
 import {
 	type AppPrismaClient,
@@ -5,6 +6,7 @@ import {
 	completeFileQcPublication,
 	type FileQcPublicationLease,
 	loadFileQcPromotion,
+	ownsFileQcPublicationDeliveryAttempt,
 	prepareFileQcPublication,
 	rejectOccupiedFileQcDestination,
 } from "@bitovp/db";
@@ -19,6 +21,10 @@ import {
 	FileQcMediaError,
 	withSpooledFileQcObject,
 } from "../file-qc/media-job";
+import {
+	type FileQcSpoolOwner,
+	reclaimPreviousFileQcJobSpools,
+} from "../file-qc/scratch";
 
 type Promotion = NonNullable<Awaited<ReturnType<typeof loadFileQcPromotion>>>;
 type StagedFile = { path: string; sha256: string; bytes: number };
@@ -30,6 +36,34 @@ type PublicationWorkerOptions = {
 	signal: AbortSignal;
 	createBrowser?: typeof createBrowserForCredential;
 };
+
+type PublicationSpoolOptions = PublicationWorkerOptions & {
+	spoolOwner: FileQcSpoolOwner;
+};
+
+async function preparePublicationSpool(
+	options: PublicationWorkerOptions,
+	promotion: Promotion,
+): Promise<PublicationSpoolOptions | null> {
+	const { prisma, scratchRoot, lease, signal } = options;
+	const spoolOwner = {
+		organizationId: promotion.context.staging.orgId,
+		id: lease().id,
+		leaseToken: randomUUID(),
+		kind: "publication",
+	} satisfies FileQcSpoolOwner;
+	const owned = await reclaimPreviousFileQcJobSpools(
+		scratchRoot,
+		spoolOwner,
+		() =>
+			ownsFileQcPublicationDeliveryAttempt(prisma, {
+				...lease(),
+				organizationId: spoolOwner.organizationId,
+			}),
+		signal,
+	);
+	return owned ? { ...options, spoolOwner } : null;
+}
 
 async function nativePublicationBrowser(
 	options: PublicationWorkerOptions,
@@ -55,7 +89,7 @@ async function nativePublicationBrowser(
 }
 
 async function withStagedPublicationObject<T>(
-	options: PublicationWorkerOptions,
+	options: PublicationSpoolOptions,
 	promotion: Promotion,
 	use: (file: StagedFile) => Promise<T>,
 ): Promise<T> {
@@ -78,6 +112,7 @@ async function withStagedPublicationObject<T>(
 		},
 		{
 			scratchRoot: options.scratchRoot,
+			lease: options.spoolOwner,
 			signal: options.signal,
 			createBrowser: () => {
 				const browser = open();
@@ -109,7 +144,7 @@ function assertStagedFileMatches(
 }
 
 async function deliverAuthorizedFile(
-	options: PublicationWorkerOptions,
+	options: PublicationSpoolOptions,
 	promotion: Promotion,
 	prepared?: { file: StagedFile; begin(): Promise<boolean> },
 ) {
@@ -222,13 +257,18 @@ export async function deliverFileQcPromotion(
 	const { prisma, lease, signal } = options;
 	signal.throwIfAborted();
 	const promoting = await loadFileQcPromotion(prisma, lease());
-	if (promoting) return deliverAuthorizedFile(options, promoting);
+	if (promoting) {
+		const scoped = await preparePublicationSpool(options, promoting);
+		return scoped ? deliverAuthorizedFile(scoped, promoting) : false;
+	}
 	const candidate = await prepareFileQcPublication(prisma, lease());
 	if (candidate?.decision !== "AUTHORIZED") return false;
-	return withStagedPublicationObject(options, candidate, async (file) => {
+	const scoped = await preparePublicationSpool(options, candidate);
+	if (!scoped) return false;
+	return withStagedPublicationObject(scoped, candidate, async (file) => {
 		assertStagedFileMatches(file, candidate.intent);
 		signal.throwIfAborted();
-		return deliverAuthorizedFile(options, candidate, {
+		return deliverAuthorizedFile(scoped, candidate, {
 			file,
 			async begin() {
 				const intent = await beginFileQcPromotion(prisma, lease(), {

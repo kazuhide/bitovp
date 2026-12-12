@@ -381,6 +381,24 @@ function ownsAttempt(
 	);
 }
 
+/** Check delivery ownership after the worker observes its prior spool paths. */
+export async function ownsFileQcPublicationDeliveryAttempt(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease & { organizationId: string },
+): Promise<boolean> {
+	const organizationId = requireFileQcOrganization(prisma);
+	if (lease.organizationId !== organizationId) return false;
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, lease.id);
+		return (
+			job !== null &&
+			(job.fileQcPublicationPhase === "AWAITING_FILE_QC" ||
+				job.fileQcPublicationPhase === "PROMOTING") &&
+			ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
+		);
+	});
+}
+
 /** Renew or relinquish a delivery attempt only while its exact token is live.
  * A pending cancellation is settled before releasing the attempt. */
 export async function updateFileQcPublicationAttempt(

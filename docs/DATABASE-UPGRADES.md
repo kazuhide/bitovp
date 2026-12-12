@@ -167,8 +167,9 @@ as the updater does before activation. The release root's `.env` must be a
 symlink to the existing `/etc/bitovp/runtime.env`, and
 `apps/web/.next/cache` must be writable by the `bitovp` service user.
 Before changing either service, record the previous release's absolute path
-and full SHA. Archive its complete release tree, drop-ins, and release
-environment file with the database backup in a protected location outside
+and full SHA. Record which updater drop-ins and release environment files
+already exist. Archive those files and the former release tree with the
+database backup in a protected location outside
 `/opt/bitovp/maintenance-releases`. Verify the archive and a restore. A manual
 cutover may start a new updater release record without a predecessor, so
 subsequent package cleanup can remove the former managed directory.
@@ -201,14 +202,26 @@ release and migration ledger, tenant isolation, existing FULL reports, and a
 structural inspection that records the pinned version and transfer receipt.
 For an application rollback, close structural inspection admission, pause
 updater activation and let compatible workers finish or cancel outstanding
-inspections. Stop the database writers before changing releases. If cleanup
-removed the former release, verify and restore its archived tree at the
-recorded absolute path before restoring its drop-ins and environment file.
-Older workers can claim structural jobs and attempt to seal them as full
-reports. Verify the former release against the retained schema and reports.
-If compatibility cannot be established, restore the verified pre-upgrade
-database backup with its matching binaries. Run the native payload identity
-smoke before reopening admission.
+inspections. Stop all database writers. Older workers can claim structural
+jobs and attempt to seal them as full reports. Verify the former release
+against the retained schema and reports. If it requires a pre-upgrade
+database restore, preserve a database copy and reconcile post-backup writes
+and external effects, including completed reports and acquisition receipts.
+Retain a compatible release until that reconciliation can preserve them.
+
+If cleanup removed the former release, verify and restore its archived tree
+at the recorded absolute path. Restore each saved drop-in and environment
+file. Where a drop-in was originally absent, remove the drop-in created
+by this cutover. Reload systemd and verify both units select the restored
+release before restarting them.
+
+For a predecessor with a packaged launcher, run the native payload identity
+smoke before reopening admission. For the original native v1.4.1 predecessor
+(`6203018192b6`), verify both running units use the restored root, confirm the
+Worker's exact queue connections to Redis, check the loopback Web health and
+compare a served static asset byte for byte with its protected release copy.
+Check that the tunnel is active before reopening admission. See the
+[updater's legacy verification](../deploy/main/application.py#L790).
 
 ## Prepare independent VOD timelines
 

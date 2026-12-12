@@ -27,15 +27,19 @@ const haveTools =
 	present(mediaInfo, "--Version");
 const lavfi = (source: string) => ["-f", "lavfi", "-i", source];
 
-function fixtureBox(bytes: Buffer, path: string[]): Buffer {
+function fixtureBox(bytes: Buffer, path: string[], occurrence = 0): Buffer {
 	let box = bytes;
-	for (const type of path) {
+	for (const [depth, type] of path.entries()) {
 		let found: Buffer | undefined;
+		let remaining = depth === path.length - 1 ? occurrence : 0;
 		for (let offset = 0; offset + 8 <= box.length; ) {
 			const size = box.readUInt32BE(offset);
 			expect(size).toBeGreaterThanOrEqual(8);
 			expect(offset + size).toBeLessThanOrEqual(box.length);
-			if (box.toString("ascii", offset + 4, offset + 8) === type) {
+			if (
+				box.toString("ascii", offset + 4, offset + 8) === type &&
+				remaining-- === 0
+			) {
 				found = box.subarray(offset + 8, offset + size);
 				break;
 			}
@@ -163,7 +167,12 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		{
 			clock,
 			videoDelaySeconds,
-		}: { clock?: Vp9Clock; videoDelaySeconds?: number } = {},
+			audioInputs,
+		}: {
+			clock?: Vp9Clock;
+			videoDelaySeconds?: number;
+			audioInputs?: readonly string[][];
+		} = {},
 	) {
 		const source = join(root, "generated.ivf");
 		// Six VP9 keyframes from 16×16 white and black lavfi
@@ -177,6 +186,11 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"base64",
 		);
 		await writeFile(source, clock ? vp9AtClock(ivf, clock) : ivf);
+		const audio =
+			audioInputs ??
+			(videoDelaySeconds === undefined
+				? []
+				: [lavfi("sine=frequency=440:sample_rate=48000:duration=2.5")]);
 		const file = media("vp9.mp4", [
 			...(videoDelaySeconds === undefined
 				? []
@@ -185,17 +199,16 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"ivf",
 			"-i",
 			source,
-			...(videoDelaySeconds === undefined
-				? []
-				: [
-						...lavfi("sine=frequency=440:sample_rate=48000:duration=2.5"),
+			...audio.flat(),
+			...(audio.length > 0
+				? [
 						"-map",
 						"0:v",
-						"-map",
-						"1:a",
+						...audio.flatMap((_, index) => ["-map", `${index + 1}:a`]),
 						"-c:a",
 						"aac",
-					]),
+					]
+				: []),
 			"-c:v",
 			"copy",
 			"-movflags",
@@ -307,6 +320,108 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			);
 			expect(analysis.audio[0]?.loudnessSamples.length).toBeGreaterThan(0);
 		}
+	});
+
+	it.each([
+		"FULL",
+		"TARGETED",
+	] as const)("withholds only AAC affected by a finite fragmented MP4 presentation edit in %s", async (signalScan) => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
+			audioInputs: [
+				lavfi(
+					"sine=frequency=440:sample_rate=48000:duration=2.5,volume='if(lt(t,1.2),0.05,1)':eval=frame",
+				),
+				[
+					"-itsoffset",
+					"0.5",
+					...lavfi("sine=frequency=880:sample_rate=44100:duration=2.5"),
+				],
+			],
+		});
+		const bytes = await readFile(file);
+		const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+		const audio = fixtureBox(bytes, ["moov", "trak"], 1);
+		const audioHeader = fixtureBox(audio, ["tkhd"]);
+		const priming = fixtureBox(audio, ["edts", "elst"]);
+		const delayed = fixtureBox(bytes, ["moov", "trak"], 2);
+		const delayEdit = fixtureBox(delayed, ["edts", "elst"]);
+		expect(movie[0]).toBe(0);
+		expect(movie.readUInt32BE(12)).toBe(1_000);
+		expect(fixtureBox(audio, ["mdia", "hdlr"]).toString("ascii", 8, 12)).toBe(
+			"soun",
+		);
+		expect(fixtureBox(audio, ["mdia", "mdhd"]).readUInt32BE(12)).toBe(48_000);
+		expect(fixtureBox(delayed, ["mdia", "mdhd"]).readUInt32BE(12)).toBe(44_100);
+		expect([
+			priming.readUInt32BE(0),
+			priming.readUInt32BE(4),
+			priming.readUInt32BE(8),
+			priming.readInt32BE(12),
+			priming.readUInt32BE(16),
+		]).toEqual([0, 1, 0, 1_024, 1 << 16]);
+		expect([
+			delayEdit.readUInt32BE(4),
+			delayEdit.readUInt32BE(8),
+			delayEdit.readInt32BE(12),
+			delayEdit.readUInt32BE(16),
+			delayEdit.readUInt32BE(20),
+			delayEdit.readInt32BE(24),
+			delayEdit.readUInt32BE(28),
+		]).toEqual([2, 476, -1, 1 << 16, 0, 0, 1 << 16]);
+
+		const rules = { signalScan, loudness: true, loudnessTimeSeries: true };
+		const { analysis: original } = await inspect(file, rules);
+		const [primedTrack, delayedTrack] = original.audio;
+		expect(primedTrack?.loudness?.integratedCentiLufs).toBeGreaterThan(-3_500);
+		expect(delayedTrack?.loudness?.integratedCentiLufs).toEqual(
+			expect.any(Number),
+		);
+		expect(delayedTrack?.loudnessSamples.length).toBeGreaterThan(0);
+
+		// Preserve the priming edit, declare a 1 s presentation and leave the
+		// louder tail in valid fragments so the decoder can expose the mismatch.
+		expect(audioHeader[0]).toBe(0);
+		expect(audioHeader.readUInt32BE(20)).toBe(0);
+		priming.writeUInt32BE(1_000, 8);
+		audioHeader.writeUInt32BE(1_000, 20);
+		const edited = join(root, "edited-aac-presentation.mp4");
+		await writeFile(edited, bytes);
+		const structure = await inspectFileQcStructure(edited);
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: edited,
+			scratchDir: root,
+			structure,
+			rules,
+		});
+		expect(exitCode, signalScan).toBe(0);
+		expect(
+			{
+				completed: analysis.completed,
+				loudness: analysis.audio[0]?.loudness,
+			},
+			signalScan,
+		).toEqual({ completed: false, loudness: null });
+		expect(analysis.decodeErrors.count).toBe(0);
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "File QC audio presentation unverified: stream=1",
+			}),
+		);
+		expect(analysis.audio[0]).toMatchObject({
+			track: { stream: 1 },
+			silence: [],
+			channels: [],
+			overall: null,
+			loudnessSamples: [],
+			phaseSamples: [],
+		});
+		expect(analysis.audio[0]?.observedEndMs).toBeUndefined();
+		expect(analysis.audio[1]).toMatchObject({
+			track: { stream: 2 },
+			loudness: delayedTrack?.loudness,
+			loudnessSamples: delayedTrack?.loudnessSamples,
+			observedEndMs: delayedTrack?.observedEndMs,
+		});
 	});
 
 	it("checks real container tracks, timecode and rational timing before the scan", async () => {

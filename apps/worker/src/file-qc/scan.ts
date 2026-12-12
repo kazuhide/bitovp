@@ -70,6 +70,7 @@ export async function scanFileQcSignals(options: {
 			requireExactVideoEnd:
 				command.video !== null && options.rules?.signalScan !== "TARGETED",
 			filterInstanceSuffix,
+			analyzedAudioStreams: command.analyzedAudioStreams,
 			loudnessStreams: command.loudnessStreams,
 			loudnessTimeSeries: options.rules?.loudnessTimeSeries,
 			phaseStreams: command.phaseStreams,

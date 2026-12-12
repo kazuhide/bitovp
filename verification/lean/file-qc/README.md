@@ -94,6 +94,16 @@ The arithmetic uses unbounded integers. Native FFmpeg fixtures verify MOV
 parsing, packet selection, timestamp bounds, and propagation of sample
 duration evidence through the C adapter.
 
+## Track completeness
+
+Run `lake build +FileQc.TrackCompletenessTest` to verify retention of complete
+audio evidence. An unverified authored presentation denies its own selected
+track and whole-scan completion. Complete audio on another track remains
+eligible when the process succeeds, ends progress, has no decode or unscoped
+error, and the audio track has verified decoder EOF and measurement receipts.
+The proof uses normalized stream indices and evidence. Native tests exercise
+diagnostic attribution and the decoder and filter receipts.
+
 ## Integration evidence
 
 The proofs apply to the normalized values the executable receives.

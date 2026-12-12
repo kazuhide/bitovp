@@ -177,6 +177,7 @@ export function buildFileQcFilterGraph(
 		? { index: videoStreams[0].index, tag: "v0" as const }
 		: null;
 	const audioTracks: AudioTrack[] = [];
+	const analyzedAudioStreams: number[] = [];
 	const phaseStreams: FileQcPhaseStream[] = [];
 	const loudnessStreams: number[] = [];
 	// FFmpeg can abort while draining unrelated input streams in the same
@@ -221,6 +222,7 @@ export function buildFileQcFilterGraph(
 		const { index, isDolbyE, channels, channelLayout, sampleRate } = stream;
 		audioTracks.push({ index, tag, isDolbyE });
 		if (!analyzesAudio || isDolbyE || stream.excludeFromAnalysis) continue;
+		analyzedAudioStreams.push(index);
 		if (channels === undefined || !boundedInt(channels, 1, MAX_AV_INT)) {
 			throw new Error("File QC requires a channel count for analyzed audio");
 		}
@@ -296,6 +298,7 @@ export function buildFileQcFilterGraph(
 		filterGraphs,
 		video,
 		audioTracks,
+		analyzedAudioStreams,
 		phaseStreams,
 		loudnessStreams,
 		outputs,

@@ -146,6 +146,8 @@ export type FileQcParserOptions = {
 	filterInstanceSuffix?: string;
 	/** Full video scans require a terminal observation from the decoded frame. */
 	requireExactVideoEnd?: boolean;
+	/** Global input indices selected for audio measurement. */
+	analyzedAudioStreams?: readonly number[];
 	/** Decoded audio streams whose complete terminal summaries are required. */
 	loudnessStreams?: readonly number[];
 	loudnessTimeSeries?: boolean;
@@ -185,6 +187,7 @@ type PhaseState = {
 };
 type AudioState = {
 	track: AudioTrack;
+	presentationUnavailable: boolean;
 	timing: TrackTiming;
 	silence: IntervalState;
 	channels: Map<number, AstatsDetails>;
@@ -655,6 +658,7 @@ type FinishOptions = {
 export function createFileQcParser(options: FileQcParserOptions) {
 	const {
 		filterInstanceSuffix,
+		analyzedAudioStreams,
 		loudnessStreams,
 		requireExactVideoEnd = false,
 		phaseStreams = [],
@@ -683,8 +687,15 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			.filter(({ isDolbyE }) => !isDolbyE)
 			.map(({ stream }) => stream),
 	);
+	const analyzedAudio =
+		analyzedAudioStreams === undefined
+			? eligibleAudio
+			: new Set(analyzedAudioStreams);
 	if (
 		!validInventory(options.audioTracks.map(({ stream }) => stream)) ||
+		(analyzedAudioStreams !== undefined &&
+			(!validInventory(analyzedAudioStreams) ||
+				analyzedAudioStreams.some((stream) => !eligibleAudio.has(stream)))) ||
 		!validInventory(phaseStreams.map(({ stream }) => stream)) ||
 		phaseStreams.some(
 			({ stream, samplesPerWindow }) =>
@@ -730,6 +741,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	);
 	const audio: AudioState[] = options.audioTracks.map((track) => ({
 		track: { ...track },
+		presentationUnavailable: false,
 		timing: trackTiming(track.stream, options.audioTrackEndsMs),
 		silence: { open: null, intervals: [], pending: [] },
 		channels: new Map(),
@@ -783,7 +795,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	let terminalTimeUs: number | null = null;
 	let graphReinitialized = false;
 	let videoTimingUnavailable = false;
-	let videoOnlyErrors = 0;
+	let scopedMediaErrors = 0;
 	let loudnessIncomplete = false;
 
 	function emitAudio(track: AudioState, signal: AudioEvent): void {
@@ -1015,13 +1027,13 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		if (decode) onEvent?.({ decodeError: { error } });
 	}
 
-	function noteVideoDiagnostic(
+	function noteScopedMediaDiagnostic(
 		context: string,
 		level: string,
 		message: string,
 	) {
 		noteDiagnostic(context, level, message, true);
-		videoOnlyErrors++;
+		scopedMediaErrors++;
 	}
 
 	function flushLoudness(): void {
@@ -1388,14 +1400,19 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			)
 		) {
 			const scope =
-				/^File QC video presentation unverified: stream=(\d+)$/u.exec(
+				/^File QC (audio|video) presentation unverified: stream=(\d+)$/u.exec(
 					entry.message,
 				);
 			if (scope) {
-				const track = video.find(({ stream }) => stream === Number(scope[1]));
+				const stream = Number(scope[2]);
+				if (scope[1] === "audio" && !analyzedAudio.has(stream)) return;
+				const track =
+					scope[1] === "audio"
+						? audio.find((entry) => entry.track.stream === stream)
+						: video.find((entry) => entry.stream === stream);
 				if (track && !track.presentationUnavailable) {
 					track.presentationUnavailable = true;
-					noteVideoDiagnostic(entry.context, "error", entry.message);
+					noteScopedMediaDiagnostic(entry.context, "error", entry.message);
 				}
 				return;
 			}
@@ -1429,7 +1446,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			(filter === "tpad" ||
 				/^Parsed_tpad_\d+ @ 0x[0-9a-f]+$/iu.test(entry.context))
 		) {
-			noteVideoDiagnostic(entry.context, entry.level, entry.message);
+			noteScopedMediaDiagnostic(entry.context, entry.level, entry.message);
 			return;
 		}
 		if (
@@ -1450,12 +1467,16 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			return;
 		if (filter === "ametadata" && tag.startsWith("p")) {
 			const phaseTrack = audioByTag.get(`a${tag.slice(1)}`);
-			if (phaseTrack?.phase && entry.message !== "")
+			if (
+				phaseTrack?.phase &&
+				!phaseTrack.presentationUnavailable &&
+				entry.message !== ""
+			)
 				parsePhase(phaseTrack, phaseTrack.phase, entry.message);
 			return;
 		}
 		const videoTrack = videoByTag.get(tag);
-		if (audioTrack) {
+		if (audioTrack && !audioTrack.presentationUnavailable) {
 			if (filter === "ametadata")
 				observeTrackEnd(audioTrack.timing, entry.message);
 			else parseAudio(audioTrack, filter, pointer, entry.message);
@@ -1554,6 +1575,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			flushLoudness();
 			let phaseIncomplete = false;
 			for (const track of audio) {
+				if (track.presentationUnavailable) continue;
 				for (const block of track.astats.values()) finishAstats(track, block);
 				track.astats.clear();
 				const { phase } = track;
@@ -1576,12 +1598,13 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			let audioCompleted =
 				completed &&
 				decodeErrors.count === 0 &&
-				processErrors.count === videoOnlyErrors;
-			completed = audioCompleted && videoOnlyErrors === 0;
-			// An incomplete video presentation does not attest completion of audio.
-			// Retain audio only when the native process and this track reached EOF.
+				processErrors.count === scopedMediaErrors;
+			completed = audioCompleted && scopedMediaErrors === 0;
+			// Scope errors apply to their own tracks. If the scan is incomplete,
+			// retain audio measurements only with this track's successful EOF receipt.
 			const mayFinishAudio = (track: AudioState) =>
 				audioCompleted &&
+				!track.presentationUnavailable &&
 				(completed || (progress.ended && track.timing.observedEndPts !== null));
 			if (audioCompleted && phaseIncomplete) {
 				noteDiagnostic(
@@ -1594,7 +1617,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				completed = false;
 			}
 			if (completed && videoTimingUnavailable) {
-				noteVideoDiagnostic(
+				noteScopedMediaDiagnostic(
 					"",
 					"error",
 					"FFmpeg did not emit exact video interval boundaries",
@@ -1606,7 +1629,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				requireExactVideoEnd &&
 				video.some((track) => track.observedEndUs === null)
 			) {
-				noteVideoDiagnostic(
+				noteScopedMediaDiagnostic(
 					"",
 					"error",
 					"FFmpeg did not emit a decoded video frame end",
@@ -1616,7 +1639,14 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			if (expectedLoudness) {
 				// Validate the native window count before one-hertz thinning.
 				const missingEvidence = audio.some(
-					({ track, loudness, loudnessWindows, loudnessWindowReceipt }) =>
+					({
+						track,
+						presentationUnavailable,
+						loudness,
+						loudnessWindows,
+						loudnessWindowReceipt,
+					}) =>
+						!presentationUnavailable &&
 						expectedLoudness.has(track.stream) &&
 						(loudness === null ||
 							(collectLoudnessWindows &&
@@ -1664,6 +1694,18 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			analysis = {
 				durationMs,
 				audio: audio.map((track) => {
+					if (track.presentationUnavailable) {
+						return {
+							track: track.track,
+							silence: [],
+							openSilenceAtMs: null,
+							channels: [],
+							overall: null,
+							loudness: null,
+							loudnessSamples: [],
+							phaseSamples: [],
+						};
+					}
 					const endMs = boundedTrackEnd(track.timing) ?? durationMs;
 					const endPts = track.timing.observedEndPts;
 					const phaseSamples = byTimestamp(

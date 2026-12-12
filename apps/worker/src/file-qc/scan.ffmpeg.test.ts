@@ -86,7 +86,13 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			structure,
 			rules,
 		});
-		expect(exitCode).toBe(0);
+		expect(
+			exitCode,
+			JSON.stringify({
+				decode: analysis.decodeErrors.evidence.slice(0, 3),
+				process: analysis.processErrors.evidence.slice(0, 3),
+			}),
+		).toBe(0);
 		expect(analysis.completed).toBe(true);
 		expect(analysis.progress.ended).toBe(true);
 		expect(analysis.decodeErrors.count).toBe(0);
@@ -94,6 +100,45 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(await readdir(root)).toEqual([file.slice(root.length + 1)]);
 		return { structure, analysis };
 	}
+
+	it.each([
+		{ name: "regular MP4", options: ["-movflags", "+faststart"] },
+		{
+			name: "fragmented MP4",
+			options: ["-movflags", "+delay_moov+frag_keyframe"],
+		},
+	])("keeps declared duration after the VP9 parser in $name", async ({
+		options,
+	}) => {
+		const source = join(root, "generated.ivf");
+		// Six VP9 keyframes from 16×16 white and black lavfi
+		// colors at 4 fps. The fixture needs no VP9 encoder in the Worker image.
+		await writeFile(
+			source,
+			Buffer.from(
+				"REtJRgAAIABWUDkwEAAQAAQAAAABAAAABgAAAAAAAAAcAAAAAAAAAAAAAACCSYNCAADwAPYAOCQc" +
+					"GFAAADBgAAAQv//8lNAAHAAAAAEAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL///JTQABwA" +
+					"AAACAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///yU0AAcAAAAAwAAAAAAAACCSYNCAADw" +
+					"APYAOCQcGFAAADBgAAAQv//869gAHAAAAAQAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL//" +
+					"/OvYABwAAAAFAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///zr2AA=",
+				"base64",
+			),
+		);
+		const file = media("vp9.mp4", [
+			"-f",
+			"ivf",
+			"-i",
+			source,
+			"-c:v",
+			"copy",
+			...options,
+		]);
+		await rm(source);
+		const { structure, analysis } = await inspect(file);
+		expect(structure.video[0]?.codec).toBe("vp9");
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 750, endMs: 1500 }]);
+		expect(analysis.durationMs).toBe(1500);
+	});
 
 	it("checks real container tracks, timecode and rational timing before the scan", async () => {
 		const file = media("master.mov", [
@@ -193,6 +238,92 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		).toBe(true);
 		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
 		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1560 }]);
+	});
+
+	it("withholds exact video duration when a MOV edit ends inside the last displayed frame", async () => {
+		const aligned = media("frame-aligned-edit.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.52"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-movie_timescale",
+			"1000",
+			"-video_track_timescale",
+			"1000",
+			"-use_editlist",
+			"1",
+		]);
+		const exact = await inspect(aligned, { minimumBlackMs: 500 });
+		expect(exact.analysis).toMatchObject({
+			completed: true,
+			video: [{ black: [{ startMs: 1_000, endMs: 1_520 }] }],
+		});
+
+		const bytes = await readFile(aligned);
+		const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+		const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+		const track = fixtureBox(bytes, ["moov", "trak", "tkhd"]);
+		expect(edit.readUInt32BE(0)).toBe(0);
+		expect(edit.readUInt32BE(4)).toBe(1);
+		expect(edit.readUInt32BE(8)).toBe(1_520);
+		expect(edit.readInt32BE(12)).toBe(0);
+		expect(edit.readUInt32BE(16)).toBe(1 << 16);
+		expect(movie[0]).toBe(0);
+		expect(track[0]).toBe(0);
+		expect(movie.readUInt32BE(12)).toBe(1_000);
+		expect(movie.readUInt32BE(16)).toBe(1_520);
+		expect(track.readUInt32BE(20)).toBe(1_520);
+		// Author a shorter, unit-rate presentation without altering the samples.
+		const presentationEndMs = 1_495;
+		edit.writeUInt32BE(presentationEndMs, 8);
+		movie.writeUInt32BE(presentationEndMs, 16);
+		track.writeUInt32BE(presentationEndMs, 20);
+		const clipped = join(root, "partial-terminal-edit.mov");
+		await writeFile(clipped, bytes);
+
+		const probe = JSON.parse(
+			execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"stream=time_base,duration_ts:packet=pts,duration",
+					"-of",
+					"json",
+					clipped,
+				],
+				{ encoding: "utf8", timeout: 15_000 },
+			),
+		);
+		expect(probe.streams).toEqual([
+			{ time_base: "1/1000", duration_ts: presentationEndMs },
+		]);
+		expect(probe.packets).toHaveLength(38);
+		expect(probe.packets.at(-1)).toEqual({ pts: 1_480, duration: 40 });
+		const structure = await inspectFileQcStructure(clipped, {
+			ffprobePath: ffprobe,
+			mediaInfoPath: mediaInfo,
+		});
+		const { analysis } = await scanFileQcSignals({
+			inputPath: clipped,
+			scratchDir: root,
+			structure,
+			ffmpegPath: ffmpeg,
+			rules: { minimumBlackMs: 500 },
+		});
+		expect(analysis).toMatchObject({
+			completed: false,
+			video: [{ black: [] }],
+		});
 	});
 
 	it("uses bounded fragment defaults for the last MP4 frame", async () => {

@@ -988,6 +988,38 @@ describe("streaming File QC observations", () => {
 		}
 	});
 
+	it("retains intervals closed by real frames when terminal timing is unavailable", () => {
+		const events: FileQcParserEvent[] = [];
+		const parser = createFileQcParser({
+			...tracks,
+			requireExactVideoEnd: true,
+			onEvent: (event) => events.push(event),
+		});
+		parser.writeStderr(
+			row(
+				"blackdetect@v0",
+				"black_start_pts:0 black_end_pts:750 tb=1/1000 close=frame",
+			) +
+				row(
+					"blackdetect@v0",
+					"black_start_pts:1000 black_end_pts:2000 tb=1/1000 close=padding",
+				),
+		);
+		parser.writeProgress("out_time_us=2000000\nprogress=end\n");
+		const interval = { startMs: 0, endMs: 750 };
+		const result = parser.finish();
+		expect(result.completed).toBe(false);
+		expect(result.video[0]?.black).toEqual([interval]);
+		expect(events).toContainEqual({
+			video: { stream: 0, signal: { blackInterval: { interval } } },
+		});
+		expect(
+			events.filter(
+				(event) => "video" in event && "blackInterval" in event.video.signal,
+			),
+		).toHaveLength(1);
+	});
+
 	it("recognizes real severity tokens, keeps sample bytes split within Unicode, and caps decode evidence", () => {
 		const events: FileQcParserEvent[] = [];
 		const parser = createFileQcParser({

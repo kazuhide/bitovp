@@ -202,7 +202,11 @@ type RepeatCounts = Pick<
 	"repeatNeither" | "repeatTop" | "repeatBottom"
 >;
 type VideoTime = { numerator: bigint; denominator: bigint };
-type VideoRange = { start: VideoTime; end: VideoTime };
+type VideoRange = {
+	start: VideoTime;
+	end: VideoTime;
+	closedBy?: "frame" | "padding";
+};
 type VideoEdge = { starts: boolean; at: VideoTime };
 type VideoState = {
 	stream: number;
@@ -256,7 +260,7 @@ const CROP_RECT = /(?:^|\s)crop=(\d+):(\d+):(\d+):(\d+)(?:\s|$)/u;
 const BLACK_RANGE =
 	/^black_start:(\S+)\s+black_end:(\S+)(?:\s+black_duration:(\S+))?/u;
 const BLACK_TICKS =
-	/^black_start_pts:(-?\d{1,19}) black_end_pts:(-?\d{1,19}) tb=([1-9]\d{0,9})\/([1-9]\d{0,9})$/u;
+	/^black_start_pts:(-?\d{1,19}) black_end_pts:(-?\d{1,19}) tb=([1-9]\d{0,9})\/([1-9]\d{0,9})(?: close=(frame|padding))?$/u;
 const FREEZE_EDGE = /^(?:lavfi\.freezedetect\.)?freeze_(start|end):\s*(\S+)/u;
 const FREEZE_TICKS =
 	/^lavfi\.freezedetect\.freeze_(start|end)_pts: (-?\d{1,19}) tb=([1-9]\d{0,9})\/([1-9]\d{0,9})$/u;
@@ -836,13 +840,14 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		ranges: VideoRange[],
 		start: VideoTime,
 		end: VideoTime,
+		closedBy?: VideoRange["closedBy"],
 	) {
 		if (compareVideoTimes(start, end) >= 0n) return;
 		if (ranges.length >= maxIntervals) {
 			truncated.intervals++;
 			return;
 		}
-		ranges.push({ start, end });
+		ranges.push({ start, end, closedBy });
 	}
 
 	function videoEndUs(track: VideoState): number | null {
@@ -1244,7 +1249,13 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const legacyDuration = numberOf(legacy?.[3]);
 				if (legacyDuration !== null && legacyDuration < minimumBlackMs / 1000)
 					return;
-				appendVideoRange(track.black, start, end);
+				const closedBy = ticks?.[5];
+				appendVideoRange(
+					track.black,
+					start,
+					end,
+					closedBy === "frame" || closedBy === "padding" ? closedBy : undefined,
+				);
 				if (!requireExactVideoEnd) {
 					emitVideo(track, {
 						blackInterval: {
@@ -1635,15 +1646,22 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						(endUs === null
 							? null
 							: { numerator: BigInt(endUs), denominator: 1_000_000n });
-					// Native tpad can feed blackdetect a synthetic white frame while
-					// flushing a prefix. Only a successful scan can use that close.
-					const blackRanges =
-						requireExactVideoEnd && !completed
-							? track.black.filter(
-									(range) =>
-										end !== null && compareVideoTimes(range.end, end) < 0n,
-								)
-							: track.black;
+					const blackRanges = requireExactVideoEnd
+						? track.black.filter((range) => {
+								if (range.closedBy === "frame") return true;
+								// A padding frame only attests the tail of a completed scan.
+								if (range.closedBy === "padding")
+									return (
+										completed &&
+										end !== null &&
+										compareVideoTimes(range.end, end) === 0n
+									);
+								return (
+									completed ||
+									(end !== null && compareVideoTimes(range.end, end) < 0n)
+								);
+							})
+						: track.black;
 					const black = finishVideoRanges(blackRanges, end, minimumBlackMs);
 					if (requireExactVideoEnd) {
 						for (const interval of black)

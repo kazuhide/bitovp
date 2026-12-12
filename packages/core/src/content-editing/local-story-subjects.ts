@@ -68,7 +68,6 @@ function competingVisualPhrases(
 	characters: Character[],
 	character: Character | undefined,
 ) {
-	if (!character) return [];
 	return characters
 		.filter((other) => other !== character)
 		.flatMap((other) => [
@@ -80,21 +79,13 @@ function competingVisualPhrases(
 		.filter(Boolean);
 }
 
-function qualifiedAppearancePhrases(
-	character: Character | undefined,
-	competingPhrases: string[],
-) {
-	// Age information identifies the new metadata projection, never the
-	// subject. All other characters still count as competing visual evidence.
+function distinctiveAppearancePhrases(character: Character | undefined) {
+	// Age information identifies the new metadata projection, never the subject.
 	const appearance = character?.characterAppearance;
 	if (appearance?.approximateAge === undefined) return [];
 	return [appearance.clothing, appearance.distinguishingFeatures]
 		.map(visualPhrase)
-		.filter(
-			(phrase) =>
-				Array.from(phrase).length >= 18 &&
-				!competingPhrases.some((other) => other.includes(phrase)),
-		);
+		.filter((phrase) => Array.from(phrase).length >= 18);
 }
 
 /** Resolve shot-local targets through explicit AISA wording and sampled geometry. */
@@ -135,15 +126,16 @@ export function resolveLocalStorySubjects(options: {
 				break;
 			}
 			const character = named[0];
-			const authoredDescription = character ? name(character.description) : "";
-			const descriptionPhrase = visualPhrase(authoredDescription);
 			const competingPhrases = competingVisualPhrases(characters, character);
-			const uniqueDescription =
-				descriptionPhrase &&
-				!competingPhrases.some((other) => other.includes(descriptionPhrase))
-					? authoredDescription
-					: undefined;
-			const phrases = qualifiedAppearancePhrases(character, competingPhrases);
+			const isUncontested = (phrase: string) =>
+				phrase.length > 0 &&
+				!competingPhrases.some((other) => other.includes(phrase));
+			const exactDescriptions = [
+				key,
+				name(character?.description ?? ""),
+			].filter((description) => isUncontested(visualPhrase(description)));
+			const phrases =
+				distinctiveAppearancePhrases(character).filter(isUncontested);
 			const matches = (actual?.mainSubjects ?? []).flatMap((subject, index) => {
 				if (actual && options.input.sceneScope) {
 					const sample = aisaSubjectSampleTime(
@@ -160,8 +152,7 @@ export function resolveLocalStorySubjects(options: {
 				}
 				const description = name(subject.description);
 				return name(subject.classification) === key ||
-					description === key ||
-					description === uniqueDescription ||
+					exactDescriptions.includes(description) ||
 					phrases.some((phrase) => description.includes(phrase))
 					? [index]
 					: [];

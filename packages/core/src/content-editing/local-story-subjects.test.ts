@@ -192,6 +192,64 @@ describe("selected story subjects grounded in AISA coordinates", () => {
 		if (!exactClassification) expect(target?.proposal).toBeUndefined();
 	});
 
+	it.each([
+		{ selectedName: "Green coat", selectedDescription: "Green coat" },
+		{ selectedName: "Green coat", selectedDescription: "Waits by the door" },
+		{ selectedName: "Mira", selectedDescription: "Waits by the door" },
+	])("rejects contested label wording in shot descriptions ($selectedName: $selectedDescription)", ({
+		selectedName,
+		selectedDescription,
+	}) => {
+		const f = prepareAppearanceMatch();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const selected = fixtureItem(characters[0]);
+		selected.name = selectedName;
+		selected.description = selectedDescription;
+		const label = "Green coat";
+		fixtureItem(f.ledger.events[0]).subjects = [label];
+		const shot = fixtureItem(scene.shots[0]);
+		const observation = fixtureItem(shot.mainSubjects[1]);
+		observation.description = label;
+		shot.mainSubjects = [observation];
+
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			subjectIndexes: [0],
+		});
+
+		characters.push({
+			...selected,
+			name: "Nina",
+			description: "Crosses to the window",
+			characterAppearance: {
+				...fixtureItem(selected.characterAppearance),
+				approximateAge: undefined,
+				clothing: "Thick green coat with brass buttons",
+			},
+		});
+		const contested = resolveLocalStorySubjects(f)[0];
+		expect(contested).toMatchObject({
+			decision: "FIT",
+			reason: "SUBJECT_UNRESOLVED",
+			subjectIndexes: [],
+			protectedBoxes: [],
+		});
+		expect(contested?.proposal).toBeUndefined();
+
+		shot.mainSubjects.push({
+			...observation,
+			classification: label,
+			description: "A different observation",
+			box2d: [300, 180, 700, 300],
+		});
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			reason: "STORY_SUBJECT_MATCHED",
+			subjectIndexes: [1],
+		});
+	});
+
 	it("requires a unique character description before associating its box", () => {
 		const f = prepareAppearanceMatch();
 		const scene = fixtureItem(f.analysis.scenes[0]);

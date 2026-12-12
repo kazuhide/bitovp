@@ -285,6 +285,12 @@ export class AttemptLeaseLostError extends Error {
 	}
 }
 
+class StagingWriteOutcomeUnknown extends AttemptLeaseLostError {
+	constructor(readonly encodingJobId: string) {
+		super(encodingJobId);
+	}
+}
+
 class JitCommitReadbackUnavailable extends Error {}
 
 function completedStagingEncoding(entries: readonly StepLogEntry[]) {
@@ -475,7 +481,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				deps.prisma,
 				{ id: encodingJobId, attemptClaimedAt: heldAt },
 				{ data, guard, release },
-			);
+			).catch(() => {
+				// A committed write can retain the same millisecond lease token.
+				// Stop this delivery before a failure-path write replaces its journal.
+				throw new StagingWriteOutcomeUnknown(encodingJobId);
+			});
 			if (!updated) return false;
 			heldAt = updated.attemptClaimedAt;
 			if (heldAt) resetOwner.ownerToken = heldAt.toISOString();
@@ -744,8 +754,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				{ error: "Waiting to verify the private File QC staging object." },
 				{ bitmovinEncodingId: providerEncodingId, cancelRequested: false },
 				true,
-			).catch(() => null);
-			if (released === null) return publicationResult("LEASE_HELD");
+			);
 			if (!released) return cancelStagedPublication();
 			return publicationResult("FILE_QC_STAGING_PENDING");
 		};
@@ -801,7 +810,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						},
 						{ bitmovinEncodingId: providerEncodingId, cancelRequested: false },
 						true,
-					).catch(() => false);
+					);
 					if (blocked) return publicationResult("QC_FAILED");
 				}
 				// A lost database response can already have parked the job.
@@ -1539,6 +1548,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				);
 			}
 		} catch (error) {
+			if (error instanceof StagingWriteOutcomeUnknown) throw error;
 			if (error instanceof AttemptLeaseLostError)
 				return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
 			throw error;
@@ -2304,6 +2314,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 
 			return { acknowledged: true, encodingJobId, status: "FINISHED" };
 		} catch (err) {
+			if (err instanceof StagingWriteOutcomeUnknown) throw err;
 			if (err instanceof AttemptLeaseLostError) {
 				/**
 				 * Another worker owns this job. Return QUIETLY — exactly as the
@@ -2331,6 +2342,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			const result = await process(jobData, owner);
 			deferLeaseRecovery = result.status === "LEASE_HELD";
 			return result;
+		} catch (error) {
+			if (!(error instanceof StagingWriteOutcomeUnknown)) throw error;
+			// Let the tenant sweep classify the retained journal before another delivery.
+			deferLeaseRecovery = true;
+			return {
+				acknowledged: true as const,
+				encodingJobId: error.encodingJobId,
+				status: "LEASE_LOST",
+			};
 		} finally {
 			await finishResetOwner(
 				deps,

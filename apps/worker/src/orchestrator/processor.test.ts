@@ -5727,16 +5727,17 @@ describe("trusted staged File QC publication", () => {
 	});
 
 	it.each([
-		{ kind: "CREATE_INPUT_S3", status: "DONE", alreadyStarted: false },
-		{ kind: "AWAIT_ENCODING", status: "RUNNING", alreadyStarted: true },
-	] as const)("continues after the committed $kind $status journal reply is lost", async ({
+		{ kind: "CREATE_INPUT_S3", status: "DONE", startStatus: "PENDING" },
+		{ kind: "START_ENCODING", status: "RUNNING", startStatus: "RUNNING" },
+		{ kind: "AWAIT_ENCODING", status: "RUNNING", startStatus: "DONE" },
+	] as const)("retains the committed $kind $status journal when its reply is lost in the same DB millisecond", async ({
 		kind,
 		status,
-		alreadyStarted,
+		startStatus,
 	}) => {
 		const h = publicationSetup();
 		let databaseTime = h.databaseClock().getTime();
-		h.databaseClock.mockImplementation(() => new Date(++databaseTime));
+		h.databaseClock.mockImplementation(() => new Date(databaseTime));
 		const write = db.updateFileQcStagingAttempt;
 		let lostReply = false;
 		vi.spyOn(db, "updateFileQcStagingAttempt").mockImplementation(
@@ -5750,6 +5751,7 @@ describe("trusted staged File QC publication", () => {
 					!lostReply &&
 					persisted?.status === status
 				) {
+					expect(committed.attemptClaimedAt).toEqual(lease.attemptClaimedAt);
 					lostReply = true;
 					throw new Error(
 						"Synthetic lost reply after committing the staging journal",
@@ -5773,22 +5775,36 @@ describe("trusted staged File QC publication", () => {
 					replayed: false,
 				};
 			});
-		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
-			status: "LEASE_LOST",
-		});
+		const outcome = await h
+			.run({ encodingJobId: JOB_ID })
+			.catch((error) => error);
 		expect(lostReply).toBe(true);
+		expect(h.row).toMatchObject({
+			status: "RUNNING",
+			fileQcPublicationPhase: "ADMITTED",
+			attemptClaimedAt: new Date(databaseTime),
+			error: null,
+		});
+		expect(outcome).toMatchObject({ status: "LEASE_LOST" });
 		expect(h.row.stepLog).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
 					kind: "START_ENCODING",
-					status: alreadyStarted ? "DONE" : "PENDING",
+					status: startStatus,
 				}),
 				expect.objectContaining({ kind, status }),
 			]),
 		);
 		expect(h.sdk.createS3Input).toHaveBeenCalledOnce();
-		expect(h.sdk.startEncoding).toHaveBeenCalledTimes(alreadyStarted ? 1 : 0);
+		expect(h.sdk.startEncoding).toHaveBeenCalledTimes(
+			startStatus === "DONE" ? 1 : 0,
+		);
 		expect(h.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
+		expect(h.emitted).toEqual([]);
+		expect(pin).not.toHaveBeenCalled();
+		// A RUNNING START without a receipt stays parked for separate recovery.
+		if (startStatus === "RUNNING") return;
 		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
 			status: "LEASE_HELD",
 		});

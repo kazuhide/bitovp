@@ -17,9 +17,10 @@ export async function POST(req: Request, { params }: RouteParams) {
 		if (!auth.ok) return auth.response;
 		const row = await requestFileQcCancellation(auth.ctx.prisma, id);
 		if (!row) return jsonError(404, "File QC not found");
-		return NextResponse.json(publicFileQcListItem(row), {
-			headers: { "Cache-Control": "no-store" },
-		});
+		return NextResponse.json(
+			publicFileQcListItem(row, auth.canReadPublicationStorage),
+			{ headers: { "Cache-Control": "no-store" } },
+		);
 	} catch (error) {
 		return routeError(error);
 	}

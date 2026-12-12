@@ -262,7 +262,10 @@ function StartForm({
 								.filter((item) => item.mode !== "FAST_STRUCTURAL")
 								.map((item) => (
 									<option key={item.id} value={item.id}>
-										{baseName(item.objectKey)} · {item.createdAt}
+										{item.objectKey
+											? baseName(item.objectKey)
+											: t("fileQc.detail")}{" "}
+										· {item.createdAt}
 									</option>
 								))}
 						</SelectNative>

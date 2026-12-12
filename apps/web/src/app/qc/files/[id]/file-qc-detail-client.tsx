@@ -60,7 +60,7 @@ const matchedIntake = z.object({
 const verifiedProvenance = z.object({
 	target: z.object({
 		sha256: z.string(),
-		objectVersion: z.string(),
+		objectVersion: z.string().optional(),
 		profileDigest: z.string(),
 	}),
 	runtime: z.object({
@@ -466,7 +466,10 @@ export function FileQcDetailClient({
 	const versionId = job?.sourceIdentity?.versionId;
 	const structureVersionId = versionId === "null" ? undefined : versionId;
 	const playbackVideo =
-		canPreviewEvidence && assetOrganizationId && job?.canPreviewFindings
+		canPreviewEvidence &&
+		assetOrganizationId &&
+		job?.canPreviewFindings &&
+		job.objectKey
 			? fileQcPlaybackVideo(job.objectKey, job.structuralProbe)
 			: null;
 	const constraints = constraintsSchema.safeParse(job?.signalSummary);
@@ -502,10 +505,11 @@ export function FileQcDetailClient({
 					<header className="flex flex-wrap items-start justify-between gap-3">
 						<div className="min-w-0">
 							<h1 className="wrap-anywhere mb-2 font-semibold text-xl text-zinc-50">
-								{job.objectKey}
+								{job.objectKey ?? t("fileQc.detail")}
 							</h1>
 							<p className="wrap-anywhere mb-2 text-sm text-zinc-400">
-								{job.bucket} · {t(`fileQc.direction.${job.direction}`)}
+								{job.bucket ? <>{job.bucket} · </> : null}
+								{t(`fileQc.direction.${job.direction}`)}
 							</p>
 							<div aria-live="polite">
 								<FileQcState {...job} />
@@ -628,9 +632,11 @@ export function FileQcDetailClient({
 								<Fact title="SHA-256">
 									<code>{provenance.data.target.sha256}</code>
 								</Fact>
-								<Fact title={t("fileQc.sourceVersion")}>
-									<code>{provenance.data.target.objectVersion}</code>
-								</Fact>
+								{provenance.data.target.objectVersion ? (
+									<Fact title={t("fileQc.sourceVersion")}>
+										<code>{provenance.data.target.objectVersion}</code>
+									</Fact>
+								) : null}
 								<Fact title={t("fileQc.profileDigest")}>
 									<code>{provenance.data.target.profileDigest}</code>
 								</Fact>

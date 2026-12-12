@@ -161,7 +161,9 @@ export async function GET(req: Request) {
 		const page = rows.slice(0, limit);
 		return NextResponse.json(
 			{
-				items: page.map(publicFileQcListItem),
+				items: page.map((row) =>
+					publicFileQcListItem(row, auth.canReadPublicationStorage),
+				),
 				nextCursor: rows.length > limit ? page.at(-1)?.id : undefined,
 			},
 			{ headers: { "Cache-Control": "no-store" } },
@@ -328,10 +330,13 @@ export async function POST(req: Request) {
 				artifactConstraints: specification?.artifactConstraints,
 			},
 		});
-		return NextResponse.json(publicFileQcListItem(job), {
-			status: replayed ? 200 : 201,
-			headers: { "Cache-Control": "no-store" },
-		});
+		return NextResponse.json(
+			publicFileQcListItem(job, auth.canReadPublicationStorage),
+			{
+				status: replayed ? 200 : 201,
+				headers: { "Cache-Control": "no-store" },
+			},
+		);
 	} catch (error) {
 		if (error instanceof FileQcInvalidRequest)
 			return jsonError(400, "Invalid File QC request");

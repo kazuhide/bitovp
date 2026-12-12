@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
+import {
+	ENCODING_JOB_NOT_CANCELABLE,
+	requestEncodingJobCancellation,
+} from "@/lib/server/encoding-job-cancel";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -13,8 +17,8 @@ type RouteParams = { params: Promise<{ id: string }> };
  *
  * The claim is the lock: only a QUEUED|RUNNING job that is NOT already
  * cancel-requested matches, so a terminal job (FINISHED/ERROR/CANCELED), a job
- * already being canceled, or a DRAFT all match zero rows → 409. A second
- * concurrent cancel also matches zero rows (flag already true) → 409. Unlike
+ * already being canceled, currently promoting, or a DRAFT all match zero
+ * rows → 409. A second concurrent cancel also matches zero rows → 409. Unlike
  * the live STOP, NO MASTER_KEY check is needed: this is a pure DB flag flip;
  * the worker (which DOES need the key) already owns the cancel finalize.
  */
@@ -26,27 +30,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
 	}
 	try {
 		const ctx = await getServerContext();
-		// Atomic claim: flip cancelRequested false→true only for a live job that
-		// has not already been asked to cancel. Secret-free; touches no `status`.
-		const { count } = await ctx.prisma.encodingJob.updateMany({
-			where: {
-				id,
-				status: { in: ["QUEUED", "RUNNING"] },
-				cancelRequested: false,
-				OR: [
-					{ fileQcPublicationPhase: null },
-					{ fileQcPublicationPhase: { not: "PROMOTING" } },
-				],
-			},
-			data: { cancelRequested: true },
-		});
-		if (count === 0) {
-			// Already terminal, already canceling, or never cancelable (DRAFT).
-			return jsonError(
-				409,
-				"Job is not cancelable (already finished, canceled, or canceling)",
-			);
-		}
+		if (!(await requestEncodingJobCancellation(ctx.prisma, id)))
+			return jsonError(409, ENCODING_JOB_NOT_CANCELABLE);
 		return NextResponse.json({ id, cancelRequested: true });
 	} catch (err) {
 		return routeError(err);

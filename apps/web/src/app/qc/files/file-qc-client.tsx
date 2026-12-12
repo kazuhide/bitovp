@@ -90,10 +90,11 @@ export function FileQcClient() {
 									href={`/qc/files/${job.id}`}
 									className="wrap-anywhere font-medium text-emerald-300 text-sm hover:underline"
 								>
-									{job.objectKey}
+									{job.objectKey ?? t("fileQc.detail")}
 								</Link>
 								<p className="wrap-anywhere mt-0.5 text-xs text-zinc-400">
-									{job.bucket} · {t(`fileQc.direction.${job.direction}`)} ·{" "}
+									{job.bucket ? <>{job.bucket} · </> : null}
+									{t(`fileQc.direction.${job.direction}`)} ·{" "}
 									{formatDateTime(job.createdAt)}
 								</p>
 							</div>

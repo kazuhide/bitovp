@@ -2,6 +2,7 @@ import "server-only";
 
 import { fileQcTargetIdentitySchema, redactSecrets } from "@bitovp/core";
 import {
+	FILE_QC_PUBLICATION_TRIGGER_PREFIX,
 	isFileQcInspectionToolVersion,
 	type Prisma,
 	parseFileQcFastStructuralAcquisition,
@@ -36,7 +37,13 @@ export async function authorizeFileQcRequest(
 		} as const;
 	const disabled = await requireQcVmafEnabled(ctx.prisma);
 	if (disabled) return { ok: false, response: disabled } as const;
-	return { ok: true, ctx, tenant } as const;
+	return {
+		ok: true,
+		ctx,
+		tenant,
+		canReadPublicationStorage:
+			roleAtLeast(tenant.role, "OPERATOR") && !tenant.isImpersonating,
+	} as const;
 }
 
 export const fileQcMetadataText = z
@@ -57,6 +64,7 @@ export const FILE_QC_LIST_SELECT = {
 	objectKey: true,
 	progressPct: true,
 	encodingJobId: true,
+	triggerKey: true,
 	referenceQcJobId: true,
 	createdAt: true,
 	finishedAt: true,
@@ -110,15 +118,31 @@ type FindingRow = Prisma.FileQcFindingGetPayload<{
 	select: typeof FILE_QC_FINDING_SELECT;
 }>;
 
-export function publicFileQcListItem(row: ListRow): FileQcListItem {
+function publicationStorageWithheld(
+	row: ListRow,
+	canReadPublicationStorage: boolean,
+) {
+	// Manual requests have their own trigger prefix. This marker survives
+	// unlinking the report from its encoding job.
+	return (
+		!canReadPublicationStorage &&
+		row.triggerKey?.startsWith(FILE_QC_PUBLICATION_TRIGGER_PREFIX) === true
+	);
+}
+
+export function publicFileQcListItem(
+	row: ListRow,
+	canReadPublicationStorage: boolean,
+): FileQcListItem {
 	const fast = row.mode === "FAST_STRUCTURAL";
+	const withheld = publicationStorageWithheld(row, canReadPublicationStorage);
 	return {
 		id: row.id,
 		direction: row.direction,
 		status: row.status,
 		verdict: fast ? null : row.verdict,
-		bucket: row.bucket,
-		objectKey: row.objectKey,
+		bucket: withheld ? null : row.bucket,
+		objectKey: withheld ? null : row.objectKey,
 		progressPct: row.progressPct,
 		encodingJobId: row.encodingJobId,
 		referenceQcJobId: row.referenceQcJobId,
@@ -201,13 +225,30 @@ const inspectionProvenanceSchema = z.object({
 export function publicFileQcDetail(
 	row: DetailRow,
 	findings: FindingRow[],
+	canReadPublicationStorage: boolean,
 ): FileQcDetail {
 	const fast = row.mode === "FAST_STRUCTURAL";
+	const withheld = publicationStorageWithheld(row, canReadPublicationStorage);
 	const provenance = (
 		fast ? inspectionProvenanceSchema : provenanceSchema
-	).safeParse(row.provenance);
+	).safeParse(row.provenance).data;
+	let safeProvenance: FileQcDetail["provenance"] = provenance ?? null;
+	if (withheld && provenance) {
+		safeProvenance = {
+			runtime: provenance.runtime,
+			...("target" in provenance
+				? {
+						target: {
+							sha256: provenance.target.sha256,
+							profileDigest: provenance.target.profileDigest,
+							algorithmVersion: provenance.target.algorithmVersion,
+						},
+					}
+				: { mode: provenance.mode }),
+		};
+	}
 	let sourceIdentity: FileQcDetail["sourceIdentity"] = null;
-	if (row.sourceIdentity) {
+	if (!withheld && row.sourceIdentity) {
 		try {
 			sourceIdentity = parseFileQcSourceIdentity(row.sourceIdentity);
 		} catch {
@@ -215,9 +256,9 @@ export function publicFileQcDetail(
 		}
 	}
 	return {
-		...publicFileQcListItem(row),
+		...publicFileQcListItem(row, canReadPublicationStorage),
 		profileSnapshot: fast ? null : redactSecrets(row.profileSnapshot),
-		provenance: provenance.success ? provenance.data : null,
+		provenance: safeProvenance,
 		sourceIdentity,
 		structuralProbe: redactSecrets(row.structuralProbe),
 		signalSummary: fast ? null : redactSecrets(row.signalSummary),

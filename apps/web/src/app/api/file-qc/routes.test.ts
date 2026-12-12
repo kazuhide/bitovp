@@ -1,5 +1,5 @@
 import { verificationRequestSha256 } from "@bitovp/core";
-import { parseFileQcProfileSnapshot } from "@bitovp/db";
+import { fileQcPublicationTriggerKey, parseFileQcProfileSnapshot } from "@bitovp/db";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -181,6 +181,36 @@ const structuralJob = {
 		runtime: acquisition.tools,
 	},
 	findings: [],
+};
+const publicationJobId = "10000000-0000-4000-8000-000000000009";
+const stagingOwnerCredentialId = "10000000-0000-4000-8000-000000000010";
+const stagingSource = {
+	size: 1000,
+	etag: '"fixture-private-etag"',
+	versionId: "fixture-private-version",
+};
+const publicationJob = {
+	...fullJob,
+	direction: "OUTPUT",
+	encodingJobId: publicationJobId,
+	triggerKey: fileQcPublicationTriggerKey(
+		publicationJobId,
+		stagingSource,
+		provenance.target.profileDigest,
+	),
+	bucket: "fixture-private-bucket",
+	objectKey: "fixture-private-prefix/fixture-stage.mp4",
+	sourceIdentity: stagingSource,
+	provenance: {
+		...provenance,
+		target: {
+			...provenance.target,
+			credentialId: stagingOwnerCredentialId,
+			bucket: "fixture-private-bucket",
+			key: "fixture-private-prefix/fixture-stage.mp4",
+			objectVersion: "d".repeat(64),
+		},
+	},
 };
 let actor = "";
 let sequence = 0;
@@ -749,6 +779,101 @@ it("offers comparison authoring only to operators with a pinned full intake repo
 	});
 	expect(await (await get()).json()).not.toHaveProperty("intentionalIntake");
 	expect(mocks.prisma.fileQcFinding.findFirst).not.toHaveBeenCalled();
+});
+
+it("lets a Viewer list, read and export publication QC without revealing private staging storage", async () => {
+	mocks.context.mockResolvedValue(context("VIEWER"));
+	mocks.prisma.fileQcJob.findMany.mockResolvedValue([publicationJob, fullJob]);
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(publicationJob);
+	const listResponse = await list(req("jobs"));
+	expect(listResponse.status).toBe(200);
+	expect(await listResponse.json()).toMatchObject({
+		items: [
+			{
+				id,
+				encodingJobId: publicationJobId,
+				bucket: null,
+				objectKey: null,
+				verdict: "FAIL",
+			},
+			{ bucket: body.bucket, objectKey: body.objectKey },
+		],
+	});
+	const detailResponse = await detail(req(`jobs/${id}`), jobParams());
+	const jsonResponse = await report(
+		req(`jobs/${id}/report?format=json`),
+		jobParams(),
+	);
+	const safeProvenance = {
+		target: {
+			sha256: provenance.target.sha256,
+			profileDigest: provenance.target.profileDigest,
+			algorithmVersion: provenance.target.algorithmVersion,
+		},
+		runtime: provenance.runtime,
+	};
+	for (const response of [detailResponse, jsonResponse]) {
+		expect(response.status).toBe(200);
+		const wire = await response.text();
+		expect(JSON.parse(wire)).toMatchObject({
+			bucket: null,
+			objectKey: null,
+			sourceIdentity: null,
+			provenance: safeProvenance,
+			structuralProbe: { container: { durationMs: 9000 } },
+			signalSummary: fullJob.signalSummary,
+			findings: [{ hasEvidenceThumbnail: true }, { ignoredByRegion: true }],
+		});
+		expect(JSON.parse(wire).provenance).toEqual(safeProvenance);
+		for (const secret of [
+			publicationJob.bucket,
+			publicationJob.objectKey,
+			stagingOwnerCredentialId,
+			stagingSource.etag,
+			stagingSource.versionId,
+			publicationJob.provenance.target.objectVersion,
+			publicationJob.triggerKey,
+		])
+			expect(wire).not.toContain(secret);
+	}
+	for (const format of ["notice-en", "notice-ja", "pdf"]) {
+		const response = await report(
+			req(`jobs/${id}/report?format=${format}`),
+			jobParams(),
+		);
+		expect(response.status).toBe(200);
+		let text = await response.text();
+		if (format === "pdf") {
+			text = Array.from(text.matchAll(/<([a-f\d]+)> Tj/giu), ([, hex]) =>
+				Buffer.from(hex ?? "", "hex")
+					.swap16()
+					.toString("utf16le"),
+			).join(" ");
+		}
+		expect(text).toContain("No signal");
+		expect(text).not.toMatch(
+			/fixture-private|fixture-stage|credentialId|objectVersion/u,
+		);
+	}
+});
+
+it("retains private publication proof for an Operator with an active organization session", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(publicationJob);
+	const response = await detail(req(`jobs/${id}`), jobParams());
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		bucket: publicationJob.bucket,
+		objectKey: publicationJob.objectKey,
+		provenance: publicationJob.provenance,
+		sourceIdentity: stagingSource,
+	});
+	mocks.context.mockResolvedValue(context("ADMIN", true));
+	const impersonated = await detail(req(`jobs/${id}`), jobParams());
+	expect(await impersonated.json()).toMatchObject({
+		bucket: null,
+		objectKey: null,
+		sourceIdentity: null,
+	});
 });
 
 it("propagates scoped cancel and conditional audited review without caller-supplied attribution", async () => {

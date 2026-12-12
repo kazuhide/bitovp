@@ -131,7 +131,15 @@ export async function hasActiveFileQcWork(prisma: ResetClient) {
 		prisma.fileQcJob.count({ where }),
 		prisma.remediationJob.count({ where }),
 		prisma.encodingJob.count({
-			where: { fileQcPublicationPhase: "PROMOTING" },
+			where: {
+				OR: [
+					{ fileQcPublicationPhase: "PROMOTING" },
+					{
+						fileQcPublicationPhase: "AWAITING_FILE_QC",
+						fileQcPublicationReportId: { not: null },
+					},
+				],
+			},
 		}),
 	]);
 	return qcJobs > 0 || remediations > 0 || promotions > 0;
@@ -242,7 +250,7 @@ export async function deleteSelectedData(
 					// Same lock order as capture: job, then source. A late capture cannot
 					// resurrect erased library data from retained FINISHED history.
 					await tx.$queryRaw`SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE`;
-					// Publication uses the parent row lock before authorizing delivery.
+					// Publication pins the report and authorizes delivery under this parent lock.
 					if (selected.has("fileQcReports") && (await hasActiveFileQcWork(tx)))
 						throw new SelectedResetFileQcActive();
 					if (

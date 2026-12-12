@@ -373,7 +373,14 @@ function wirePointerCounts() {
 		};
 		current.count = vi.fn(
 			async (args?: { where?: Record<string, unknown> }) => {
-				if (args?.where?.fileQcPublicationPhase === "PROMOTING") return 0;
+				if (
+					Array.isArray(args?.where?.OR) &&
+					args.where.OR.some(
+						({ fileQcPublicationPhase }) =>
+							fileQcPublicationPhase === "PROMOTING",
+					)
+				)
+					return 0;
 				return args?.where?.bitmovinEncodingId ? total() : 1;
 			},
 		);

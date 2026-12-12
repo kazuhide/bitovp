@@ -58,7 +58,7 @@ function fixture() {
 		].map((model) => [
 			model,
 			{
-				count: vi.fn(async () => 0),
+				count: vi.fn(async (_args?: unknown) => 0),
 				findMany: vi.fn(async (_args?: unknown): Promise<unknown[]> => []),
 				findUnique: vi.fn(async () => null),
 				deleteMany: vi.fn(async (_args?: unknown) => {
@@ -196,8 +196,40 @@ describe("selected reset", () => {
 			'SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE',
 		]);
 		expect(f.tables.encodingJob?.count).toHaveBeenLastCalledWith({
-			where: { fileQcPublicationPhase: "PROMOTING" },
+			where: {
+				OR: [
+					{ fileQcPublicationPhase: "PROMOTING" },
+					{
+						fileQcPublicationPhase: "AWAITING_FILE_QC",
+						fileQcPublicationReportId: { not: null },
+					},
+				],
+			},
 		});
+	});
+	it("retains a finished report pinned to an encoding awaiting File QC", async () => {
+		const f = fixture();
+		f.tables.encodingJob?.count.mockImplementation(async (args) => {
+			const query = args as {
+				where: {
+					OR?: Array<{
+						fileQcPublicationPhase: string;
+						fileQcPublicationReportId?: { not: null };
+					}>;
+				};
+			};
+			return query.where.OR?.some(
+				(where) =>
+					where.fileQcPublicationPhase === "AWAITING_FILE_QC" &&
+					where.fileQcPublicationReportId?.not === null,
+			)
+				? 1
+				: 0;
+		});
+		await expect(
+			deleteSelectedData(f.client, ["fileQcReports"]),
+		).rejects.toBeInstanceOf(SelectedResetFileQcActive);
+		expect(f.tables.fileQcJob?.deleteMany).not.toHaveBeenCalled();
 	});
 	it("cleans only selected Live archives after a committed deletion and preserves files after a failed transaction", async () => {
 		const f = fixture(),

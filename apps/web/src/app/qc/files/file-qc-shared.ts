@@ -32,12 +32,13 @@ export type FileQcListItem = Pick<
 	| "direction"
 	| "status"
 	| "verdict"
-	| "bucket"
-	| "objectKey"
 	| "progressPct"
 	| "encodingJobId"
 	| "referenceQcJobId"
 > & {
+	// Publication staging coordinates are available to Operators only.
+	bucket: string | null;
+	objectKey: string | null;
 	createdAt: string;
 	finishedAt: string | null;
 	cancelRequestedAt: string | null;

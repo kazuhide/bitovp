@@ -16,6 +16,7 @@ import {
 	isFastStructuralFileQcKey,
 	isFastStructuralFileQcProvider,
 } from "./file-qc-acquisition";
+import { fileQcDiscoveryClock } from "./file-qc-clock";
 import { tenantOrganizationId } from "./tenant-client";
 
 export class FileQcRequestConflict extends Error {
@@ -492,7 +493,8 @@ export async function createFileQcJob(
 			input.compareKnownIntakeFindings && referenceQcJobId
 				? await retainIntakeReference(tx, organizationId, referenceQcJobId)
 				: undefined;
-		const admitted = { ...data, referenceSnapshot };
+		const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
+		const admitted = { ...data, referenceSnapshot, createdAt };
 		if (triggerKey === null)
 			return {
 				job: await tx.fileQcJob.create({ data: admitted }),

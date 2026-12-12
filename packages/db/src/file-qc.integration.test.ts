@@ -2508,6 +2508,107 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 		});
 
+		it("uses the same rounded database time for QC admission and discovery", async () => {
+			const source = await finishedRemediationSource();
+			const createdAt = new Date("2001-02-03T04:05:06.001Z");
+			let databaseClock = "2001-02-03 04:05:06.000501+00";
+
+			// Override only this fixture's database clock. PostgreSQL still
+			// rounds the timestamp, and requests keep the ordinary runtime role and RLS.
+			await admin.$executeRaw`CREATE SCHEMA bitovp_test_discovery_clock`;
+			try {
+				await admin.$executeRaw`
+					CREATE FUNCTION bitovp_test_discovery_clock.clock_timestamp()
+					RETURNS timestamptz LANGUAGE SQL STABLE
+					AS $clock$ SELECT current_setting('bitovp.test_discovery_now')::timestamptz $clock$
+				`;
+				await admin.$executeRaw`GRANT USAGE ON SCHEMA bitovp_test_discovery_clock TO PUBLIC`;
+				const base = new Proxy(app, {
+					get(target, property, receiver) {
+						if (property !== "$transaction")
+							return Reflect.get(target, property, receiver);
+						return (run: (tx: AppTransactionClient) => Promise<unknown>) =>
+							target.$transaction(async (tx) => {
+								await tx.$queryRaw`SELECT
+									set_config('search_path', 'bitovp_test_discovery_clock, pg_catalog, public', true),
+									set_config('bitovp.test_discovery_now', ${databaseClock}, true)
+								`;
+								return run(tx);
+							});
+					},
+				});
+				const clocked = createTenantPrismaClient(base, orgA);
+				const correction = remediationInput(source.id, 2);
+				const triggered = {
+					...runtimeJobData(credentialA),
+					triggerKey: randomUUID(),
+				};
+				const remediation = await createRemediationJob(clocked, correction);
+				const manualQc = (
+					await createFileQcJob(clocked, runtimeJobData(credentialA))
+				).job;
+				const automaticQc = (await createFileQcJob(clocked, triggered)).job;
+
+				const remediationPage = await pageClaimableRemediationJobs(
+					clocked,
+					100,
+				);
+				expect(remediationPage.through).toEqual(createdAt);
+				expect(remediation.createdAt).toEqual(createdAt);
+				expect(remediationPage.candidates).toContainEqual({
+					id: remediation.id,
+					organizationId: orgA,
+					createdAt,
+				});
+
+				const lease = await claimRemediationJob(clocked, {
+					id: remediation.id,
+					leaseMs: 30_000,
+				});
+				if (!lease) throw new Error("Missing remediation lease");
+				await expect(
+					commitRemediationDestinationDigest(clocked, lease, {
+						sha256: "b".repeat(64),
+					}),
+				).resolves.toBe(true);
+				const validation = await attachRemediationValidation(clocked, lease, {
+					destinationIdentity: {
+						...sourceIdentity,
+						versionId: "remediation-validation",
+					},
+				});
+				if (!validation) throw new Error("Missing remediation validation");
+
+				const qcPage = await pageClaimableFileQcJobs(clocked, 100);
+				expect(qcPage.through).toEqual(createdAt);
+				for (const job of [manualQc, automaticQc, validation]) {
+					expect(job.createdAt).toEqual(createdAt);
+					expect(qcPage.candidates).toContainEqual({
+						id: job.id,
+						mode: job.mode,
+						organizationId: orgA,
+						createdAt,
+					});
+				}
+
+				databaseClock = "2001-02-03 04:05:07.000501+00";
+				await expect(
+					createRemediationJob(clocked, correction),
+				).resolves.toMatchObject({
+					id: remediation.id,
+					createdAt,
+				});
+				await expect(
+					createFileQcJob(clocked, triggered),
+				).resolves.toMatchObject({
+					replayed: true,
+					job: { id: automaticQc.id, createdAt },
+				});
+			} finally {
+				await admin.$executeRaw`DROP SCHEMA bitovp_test_discovery_clock CASCADE`;
+			}
+		});
+
 		it("bounds remediation leases and preserves the committed digest across retries", async () => {
 			const source = await finishedRemediationSource();
 			const job = await createRemediationJob(a, remediationInput(source.id, 2));

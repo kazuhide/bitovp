@@ -31,6 +31,7 @@ import {
 	type FileQcQualityWork,
 	fileQcAdmissionFailure,
 } from "./quality-work";
+import { readRemediationVerification } from "./remediation-verification";
 import { scanFileQcSignals } from "./scan";
 import { readFileQcScratchBudget, reclaimFileQcSpools } from "./scratch";
 import { inspectFileQcStructure } from "./structure";
@@ -191,12 +192,52 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 				signal.throwIfAborted();
 				const sourceIdentity = parseFileQcSourceIdentity(job.sourceIdentity);
 				const snapshot = parseFileQcProfileSnapshot(job.profileSnapshot);
+				const requiresRemediationVerification =
+					job.triggerKey?.startsWith("remediation-validation:") === true;
+				const verification = requiresRemediationVerification
+					? await prisma.remediationJob.findFirst({
+							where: {
+								outputQcJobId: job.id,
+								organizationId: job.organizationId,
+							},
+							select: {
+								dstSha256: true,
+								status: true,
+								recipes: true,
+								pass1Stats: true,
+							},
+						})
+					: null;
+				if (
+					requiresRemediationVerification &&
+					(verification?.status !== "VERIFYING" || !verification.dstSha256)
+				) {
+					throw new FileQcMediaError("REMEDIATION_VALIDATION_UNAVAILABLE");
+				}
+				let remediation:
+					| ReturnType<typeof readRemediationVerification>
+					| undefined;
+				if (verification) {
+					try {
+						remediation = readRemediationVerification(
+							verification.recipes,
+							verification.pass1Stats,
+						);
+					} catch {
+						throw new FileQcMediaError("REMEDIATION_VALIDATION_UNAVAILABLE");
+					}
+				}
 				const credential = await options.resolveCredential(job.credentialId);
 				const policy = standardFileQcStageChecks(
 					snapshot.rules.standardProfile,
 					job.direction,
 				);
-				const requiresSignals = policy.signalScan !== "STRUCTURE_ONLY";
+				const signalScan = requiresRemediationVerification
+					? "FULL"
+					: policy.signalScan;
+				const loudness =
+					requiresRemediationVerification || policy.loudness !== "OFF";
+				const requiresSignals = signalScan !== "STRUCTURE_ONLY";
 				const result = await withSpooledFileQcObject(
 					{
 						credential,
@@ -212,6 +253,11 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 						endpointAllowlist: options.endpointAllowlist,
 					},
 					async (file) => {
+						if (verification && verification.dstSha256 !== file.sha256) {
+							throw new FileQcMediaError(
+								"REMEDIATION_VALIDATION_CONTENT_CHANGED",
+							);
+						}
 						await advance("PROBING", 30);
 						const structure = await inspectFileQcStructure(file.path, {
 							ffprobePath: options.ffprobePath,
@@ -242,10 +288,10 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									captureTimeline: true,
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									rules: {
-										signalScan: policy.signalScan,
-										loudness: policy.loudness !== "OFF",
-										loudnessTimeSeries: policy.loudness !== "OFF",
-										stereoPhase: policy.signalScan === "FULL",
+										signalScan,
+										loudness,
+										loudnessTimeSeries: loudness,
+										stereoPhase: signalScan === "FULL",
 										minimumBlackMs: fileQcDetectionLength(
 											snapshot.rules,
 											"VIDEO_BLACK",
@@ -300,11 +346,16 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 								artifactConstraints: snapshot.artifactConstraints,
 								direction: job.direction,
 								requiresSignals,
+								requiresMeasuredLoudness: requiresRemediationVerification,
+								remediation,
 								observedVideoTimeline,
 								referenceVideoTimeline: referenceTimeline?.success
 									? referenceTimeline.data
 									: null,
 								referenceRequested: job.referenceQcJobId !== null,
+								remediationEnabled:
+									credential.provider === "AWS_S3" &&
+									!requiresRemediationVerification,
 								signal,
 							});
 							const video = structure.video.find(

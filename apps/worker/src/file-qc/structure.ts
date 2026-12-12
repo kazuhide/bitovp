@@ -518,6 +518,15 @@ export function normalizeFileQcStructure(
 			.map(summarizeStream),
 		timecode: {
 			container: timecode(record(ff.format.tags).timecode),
+			tmcdTracks: streams
+				.filter(
+					(stream) =>
+						stream.codec_type === "data" && stream.codec_tag_string === "tmcd",
+				)
+				.map((stream) => ({
+					index: stream.index,
+					first: timecode(record(stream.tags).timecode),
+				})),
 			ffprobeTracks: streams.flatMap((stream) => {
 				const first = timecode(record(stream.tags).timecode);
 				return first ? [{ index: stream.index, first }] : [];

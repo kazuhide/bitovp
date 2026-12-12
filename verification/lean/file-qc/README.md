@@ -50,6 +50,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | `profile` | Standard profile and direction | Stage checks |
 | `referenceDiff` | Output finding and bound, aligned intake evidence | Original and effective severity with the matched report ID |
 | `remediation` | Remediation step, expected identity of the stored result and post-QC report | Next allowed attempt and post-QC decision |
+| `remediationCapacity` | Retained counters and destination digest, render limit, cancellation, validation presence and optional pre-render capacity wait receipt | Reserved counters for a claim, the next possible render attempt and refunded counters |
 
 For constrained scalars, raw JSON `null` represents absence and the string
 `"null"` represents a measured null. Tagged values use the shape
@@ -81,6 +82,17 @@ fatal finding. The remediation model compares canonical storage addresses,
 bounds attempts, and requires a fresh post-QC report for the stored result in
 the expected direction. That report must earn `PASS` with finding reviews
 reset to open for the verification decision.
+
+The capacity model covers the recorded attempt counters under a matching live
+tenant lease. A temporary scratch or memory refusal can return exactly one
+outstanding reservation when the original digest and counters still match and
+the job has no cancellation or validation report. Refunding a recovery
+reservation requires a remaining render attempt. The same counters can be
+reserved again after a refund. The configured render limit and the three
+recovery attempts bound counted work. Persistent external capacity pressure
+can keep a job queued indefinitely. The PostgreSQL integration checks the lease and its
+transactional updates using the same TypeScript counter decisions compared with
+this oracle.
 
 ## Container edit timing
 

@@ -65,6 +65,8 @@ export type BrowserFactoryOptions = {
 	readTimeoutMs?: number;
 	/** For cancellable S3 reads, avoid the SDK's separate unabortable CreateSession. */
 	disableS3ExpressSessionAuth?: true;
+	/** Allow only AWS S3 credentials and reject SDK endpoint overrides. */
+	requireNativeS3?: boolean;
 	/**
 	 * : the STORAGE_ENDPOINT_ALLOWED_HOSTS rail for GENERIC_S3 —
 	 * the one provider whose endpoint is a free field. Defaults to the
@@ -102,6 +104,8 @@ export function createBrowserForCredential(
 	options: BrowserFactoryOptions = {},
 ): ObjectStorageBrowser {
 	const { provider, config, secret } = credential;
+	if (options.requireNativeS3 && provider !== "AWS_S3")
+		throw new UnsupportedBrowseError("Operation requires an AWS S3 credential");
 	switch (provider) {
 		case "AWS_S3":
 		case "AKAMAI_OBJECT_STORAGE":
@@ -118,6 +122,7 @@ export function createBrowserForCredential(
 				...s3Options(provider, config, accessKeyPair(secret)),
 				readTimeoutMs: options.readTimeoutMs,
 				disableS3ExpressSessionAuth: options.disableS3ExpressSessionAuth,
+				requireNativeEndpoint: options.requireNativeS3,
 				hostnameCheck,
 			});
 			return browser;

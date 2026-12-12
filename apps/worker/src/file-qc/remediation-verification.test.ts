@@ -1,0 +1,184 @@
+import { qcProfileRulesSchema } from "@bitovp/core";
+import { describe, expect, it } from "vitest";
+import { evaluateFileQcSignals } from "./evaluate-signals";
+import { createFileQcParser } from "./parser";
+import { createRemediationDecodedVideoReader } from "./remediation-decoded-video";
+import {
+	expectedRemediationCadence,
+	readRemediationVerification,
+	remediationStructureMismatches,
+} from "./remediation-verification";
+import { normalizeFileQcStructure } from "./structure";
+
+const timecodeRecipe = {
+	kind: "REMUX_TIMECODE",
+	timecode: "01:00:00:00",
+} as const;
+const canvasRecipe = {
+	kind: "PILLARBOX_SCALE_PAD",
+	width: 256,
+	height: 96,
+} as const;
+const codecRecipe = {
+	kind: "NORMALIZE_INTERMEDIATE_CODEC",
+	codec: "H264_INTRA_10BIT",
+} as const;
+const canvasVideo = {
+	index: 0,
+	codec_type: "video",
+	codec_name: "h264",
+	width: 256,
+	height: 96,
+	pix_fmt: "yuv422p10le",
+	sample_aspect_ratio: "1:1",
+	profile: "High 4:2:2 Intra",
+	tags: { timecode: timecodeRecipe.timecode },
+};
+const tmcd = {
+	index: 1,
+	codec_type: "data",
+	codec_tag_string: "tmcd",
+	tags: { timecode: timecodeRecipe.timecode },
+};
+const media = (streams: object[]) =>
+	normalizeFileQcStructure(
+		{ format: { format_name: "mov" }, streams },
+		{ media: { track: [] } },
+	);
+
+describe("remediation result evidence", () => {
+	it("requires a physical timecode track with the requested first address", () => {
+		expect(
+			remediationStructureMismatches(
+				[timecodeRecipe],
+				media([canvasVideo, tmcd]),
+			),
+		).toEqual([]);
+		expect(
+			remediationStructureMismatches([timecodeRecipe], media([canvasVideo])),
+		).toMatchObject([{ ruleId: "REMEDIATION_TIMECODE_MISMATCH" }]);
+		expect(
+			remediationStructureMismatches(
+				[timecodeRecipe],
+				media([canvasVideo, { ...tmcd, tags: { timecode: "01:00:00;00" } }]),
+			),
+		).toMatchObject([{ ruleId: "REMEDIATION_TIMECODE_MISMATCH" }]);
+	});
+
+	it("identifies a wrong canvas or a non-intra/wrong precision video profile", () => {
+		expect(
+			remediationStructureMismatches(
+				[canvasRecipe, codecRecipe],
+				media([canvasVideo]),
+			),
+		).toEqual([]);
+		const wrong = media([
+			{
+				...canvasVideo,
+				width: 254,
+				sample_aspect_ratio: "4:3",
+				profile: "High 4:2:2",
+				pix_fmt: "yuv422p",
+			},
+		]);
+		expect(
+			remediationStructureMismatches([canvasRecipe, codecRecipe], wrong),
+		).toMatchObject([
+			{ ruleId: "REMEDIATION_CANVAS_MISMATCH" },
+			{ ruleId: "REMEDIATION_CODEC_MISMATCH" },
+		]);
+	});
+
+	it("observes the decoded terminal frame duration and rejects gaps", () => {
+		const source = expectedRemediationCadence(
+			{ kind: "HARD_TELECINE" },
+			4,
+		).source;
+		const measure = (delta: number, lastDuration: number) => {
+			const reader = createRemediationDecodedVideoReader(() => {});
+			const rows = Array.from(
+				{ length: 4 },
+				(_, i) =>
+					`frame|key_frame=1|pts=${i * 1001 + (i === 3 ? delta : 0)}|duration=${i === 3 ? lastDuration : 1001}|interlaced_frame=0|top_field_first=0\n`,
+			).join("");
+			const bytes = Buffer.from(`${rows}stream|time_base=1/24000\n`);
+			reader.write(bytes.subarray(0, 43));
+			reader.write(bytes.subarray(43));
+			return reader.finish().matchesCadence(source, "PROGRESSIVE");
+		};
+		expect(measure(0, 1001)).toBe(true);
+		expect(measure(1, 1001)).toBe(false);
+		expect(measure(0, 1000)).toBe(false);
+	});
+
+	it("verifies output audio ordinal 16 after withholding a confirmed Dolby E track", async () => {
+		const recipe = {
+			kind: "LOUDNESS_2PASS_NORMALIZE",
+			audioStreamIndex: 17,
+			targetLufs: -24,
+			truePeakDbtp: -2,
+			targetLra: 5.5,
+		};
+		const verification = readRemediationVerification([recipe], {
+			loudnessTargets: [
+				{
+					audioOrdinal: 16,
+					recipeIndex: 0,
+					targetCentiLufs: -2400,
+					maximumCentiDbTp: -200,
+				},
+			],
+		});
+		expect(verification.loudness).toEqual([
+			{ audioOrdinal: 16, targetLufs: -24, maximumDbTp: -2, maximumLra: 5.5 },
+		]);
+		const streams = Array.from({ length: 17 }, (_, ordinal) => ({
+			index: ordinal + 1,
+			codec_type: "audio",
+			codec_name: ordinal === 0 ? "dolby_e" : "pcm_s24le",
+			channels: 2,
+		}));
+		const structure = normalizeFileQcStructure(
+			{ format: { format_name: "mov", duration: "2" }, streams },
+			{
+				media: {
+					track: streams.map(({ codec_name, index }) => ({
+						"@type": "Audio",
+						StreamOrder: index,
+						Format: codec_name === "dolby_e" ? "Dolby E" : "PCM",
+					})),
+				},
+			},
+		);
+		expect(structure.audio[0]?.isDolbyE).toBe(true);
+		const parser = createFileQcParser({
+			durationMs: 2000,
+			videoTracks: [],
+			audioTracks: structure.audio.map((track) => ({
+				stream: track.index,
+				isDolbyE: track.isDolbyE === true,
+			})),
+		});
+		for (let ordinal = 1; ordinal <= 16; ordinal++) {
+			parser.writeStderr(
+				`[ebur128@a${ordinal} @ 0x${ordinal.toString(16)}] [info] Summary:\n  Integrated loudness:\n    I: -24.0 LUFS\n  Loudness range:\n    LRA: 5.4 LU\n  True peak:\n    Peak: -2.1 dBFS\n`,
+			);
+		}
+		parser.writeProgress("out_time_us=2000000\nprogress=end\n");
+		const report = await evaluateFileQcSignals({
+			structure,
+			analysis: parser.finish(),
+			profile: qcProfileRulesSchema.parse({
+				formatVersion: 1,
+				standardProfile: "STANDARD_FULL_GUARD",
+			}),
+			artifactConstraints: [],
+			direction: "OUTPUT",
+			requiresSignals: true,
+			requiresMeasuredLoudness: true,
+			remediation: verification,
+			signal: new AbortController().signal,
+		});
+		expect(report.verdict, JSON.stringify(report.findings)).toBe("PASS");
+	});
+});

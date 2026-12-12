@@ -234,6 +234,22 @@ export type {
 	FileQcReferenceStatus,
 } from "./file-qc/reference-diff";
 export { createFileQcReferenceEvaluator } from "./file-qc/reference-diff";
+export type { RemediationAttemptReservation } from "./file-qc/remediation-attempts";
+export {
+	refundRemediationCapacityWait,
+	reserveRemediationAttempt,
+	reserveRemediationRenderAttempt,
+} from "./file-qc/remediation-attempts";
+export type {
+	RemediationLoudnessRecipe,
+	RemediationRecipe,
+} from "./file-qc/remediation-recipes";
+export {
+	remediationLoudnessRecipeSchema,
+	remediationRecipeSchema,
+	remediationStreamIndexSchema,
+	remediationTimecodePattern,
+} from "./file-qc/remediation-recipes";
 export type {
 	ArtifactConstraint,
 	ArtifactConstraintOutcome,

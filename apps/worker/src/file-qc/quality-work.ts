@@ -39,6 +39,26 @@ export function estimateFileQcScanBytes(structure: NormalizedStructuralProbe) {
 	return 512 * MIB + 128 * pixels + audioBytes;
 }
 
+/** Plan for additional one-thread encoder and scale/filter frame pools. */
+export function estimateFileQcRemediationBytes(
+	structure: NormalizedStructuralProbe,
+	recipes: readonly RemediationRecipe[],
+) {
+	const video = structure.video.find((track) => !track.attachedPicture);
+	const sourcePixels = video
+		? requiredPositiveInteger(video.width) *
+			requiredPositiveInteger(video.height)
+		: 0;
+	const largestFrame = recipes.reduce(
+		(pixels, recipe) =>
+			recipe.kind === "PILLARBOX_SCALE_PAD"
+				? Math.max(pixels, recipe.width * recipe.height)
+				: pixels,
+		sourcePixels,
+	);
+	return estimateFileQcScanBytes(structure) + 256 * MIB + 192 * largestFrame;
+}
+
 export function fileQcAdmissionFailure(error: unknown): {
 	code: string;
 	retry: boolean;
@@ -63,3 +83,5 @@ export function fileQcAdmissionFailure(error: unknown): {
 			return { code: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE", retry: true };
 	}
 }
+
+import type { RemediationRecipe } from "@bitovp/core";

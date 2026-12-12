@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import {
+	type StandardFileQcProfile,
+	verificationRequestSha256,
+} from "@bitovp/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Prisma } from "../generated/client";
+import type { FileQcJob, FileQcVerdict, Prisma } from "../generated/client";
 import {
 	type AppPrismaClient,
 	type AppTransactionClient,
@@ -11,6 +15,7 @@ import {
 	createFileQcJob,
 	FileQcInvalidRequest,
 	FileQcRequestConflict,
+	type FileQcSourceIdentity,
 	parseFileQcProfileSnapshot,
 } from "./file-qc-admission";
 import {
@@ -29,6 +34,20 @@ import {
 	reviewFileQcFinding,
 	updateQcProfile,
 } from "./file-qc-review";
+import {
+	attachRemediationValidation,
+	authorizeRemediationSpoolReclaim,
+	beginRemediationRenderAfterMissingOutput,
+	claimRemediationJob,
+	commitRemediationDestinationDigest,
+	createRemediationJob,
+	failRemediationJob,
+	findReconcilableRemediationJobs,
+	pageClaimableRemediationJobs,
+	reconcileRemediationValidation,
+	renewRemediationLease,
+	requestRemediationCancellation,
+} from "./remediation-jobs";
 import { createTenantPrismaClient } from "./tenant-client";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
@@ -75,6 +94,35 @@ function runtimeJobData(credentialId: string) {
 		objectKey: "runtime-fixture.mov",
 		sourceIdentity,
 		profileSnapshot: { formatVersion: 1, rules: runtimeProfile },
+	};
+}
+
+function reportEvidence(
+	job: FileQcJob,
+	identity: FileQcSourceIdentity,
+	sha256: string,
+	verdict: FileQcVerdict = "PASS",
+) {
+	return {
+		verdict,
+		sourceIdentity: identity,
+		targetSha256: sha256,
+		targetBytes: BigInt(identity.size),
+		provenance: {
+			target: {
+				orgId: job.organizationId,
+				credentialId: job.credentialId,
+				namespaceId: job.namespaceId,
+				bucket: job.bucket,
+				key: job.objectKey,
+				objectVersion: verificationRequestSha256(identity),
+				sha256,
+				profileDigest: parseFileQcProfileSnapshot(job.profileSnapshot)
+					.profileDigest,
+				algorithmVersion: "file-qc-fixture-v1",
+			},
+		},
+		structuralProbe: {},
 	};
 }
 
@@ -138,6 +186,46 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		let b: AppPrismaClient;
 		let credentialA: string;
 		let credentialB: string;
+
+		function remediationInput(sourceQcJobId: string, maxAttempts = 1) {
+			const id = randomUUID();
+			return {
+				id,
+				sourceQcJobId,
+				destination: {
+					credentialId: credentialA,
+					namespaceId: "source-storage",
+					bucket: "media",
+					key: `qc/derived/${id}/fixed.mov`,
+				},
+				recipes: [{ kind: "LOUDNESS_2PASS_NORMALIZE" }],
+				maxAttempts,
+			};
+		}
+
+		async function finishedRemediationSource(
+			referenceQcJobId?: string,
+			standardProfile: StandardFileQcProfile = "STANDARD_FULL_GUARD",
+		) {
+			const { job } = await createFileQcJob(a, {
+				...runtimeJobData(credentialA),
+				profileSnapshot: {
+					formatVersion: 1,
+					rules: { ...runtimeProfile, standardProfile },
+				},
+				...(referenceQcJobId ? { direction: "OUTPUT", referenceQcJobId } : {}),
+			});
+			const lease = await claimFileQcJob(a, { id: job.id, leaseMs: 30_000 });
+			if (!lease) throw new Error("Could not claim source report");
+			const evidence = reportEvidence(
+				job,
+				sourceIdentity,
+				digest,
+				"NEEDS_REMEDIATION",
+			);
+			expect(await finalizeFileQcJob(a, lease, evidence)).toBe(true);
+			return job;
+		}
 
 		beforeAll(async () => {
 			admin = createPrismaClient(adminUrl);
@@ -1577,6 +1665,457 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					request: { reviewStatus: "WAIVED", reason: written?.reviewNote },
 				},
 			]);
+		});
+
+		it("admits a remediation once against exact tenant source evidence and a distinct destination", async () => {
+			const source = await finishedRemediationSource();
+			const input = remediationInput(source.id);
+			const [first, replay] = await Promise.all([
+				createRemediationJob(a, input),
+				createRemediationJob(a, input),
+			]);
+			expect(replay.id).toBe(first.id);
+			expect(first).toMatchObject({
+				organizationId: orgA,
+				sourceQcJobId: source.id,
+				srcSha256: digest,
+				dstKey: input.destination.key,
+				status: "PENDING",
+			});
+			await expect(createRemediationJob(b, input)).rejects.toBeInstanceOf(
+				FileQcInvalidRequest,
+			);
+			await expect(
+				createRemediationJob(a, { ...input, recipes: [{ kind: "IVTC" }] }),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+			const alias = await a.credential.create({ data: credentialData() });
+			await expect(
+				createRemediationJob(a, {
+					...remediationInput(source.id),
+					destination: {
+						...input.destination,
+						credentialId: alias.id,
+						key: source.objectKey,
+					},
+				}),
+			).rejects.toThrow("distinct destination");
+			const { job: pending } = await createFileQcJob(
+				a,
+				runtimeJobData(credentialA),
+			);
+			await expect(
+				createRemediationJob(a, remediationInput(pending.id)),
+			).rejects.toThrow("sealed source");
+			const badProof = reportEvidence(pending, sourceIdentity, digest);
+			const lease = await claimFileQcJob(a, {
+				id: pending.id,
+				leaseMs: 30_000,
+			});
+			if (!lease) throw new Error("Could not claim malformed evidence fixture");
+			await finalizeFileQcJob(a, lease, {
+				...badProof,
+				provenance: { target: { sha256: digest } },
+			});
+			await expect(
+				createRemediationJob(a, remediationInput(pending.id)),
+			).rejects.toThrow("sealed source");
+			for (const standardProfile of [
+				"STRICT_DUAL_FULL",
+				"OUTPUT_FOCUSED",
+			] as const) {
+				const source = await finishedRemediationSource(
+					undefined,
+					standardProfile,
+				);
+				const request = remediationInput(source.id);
+				await expect(createRemediationJob(a, request)).rejects.toThrow(
+					"required perceptual quality evidence",
+				);
+				expect(
+					await a.remediationJob.findUnique({ where: { id: request.id } }),
+				).toBeNull();
+			}
+		});
+
+		it("bounds remediation leases and preserves the committed digest across retries", async () => {
+			const source = await finishedRemediationSource();
+			const job = await createRemediationJob(a, remediationInput(source.id, 2));
+			const request = { id: job.id, leaseMs: 30_000 };
+			expect(
+				(await pageClaimableRemediationJobs(a, 100)).candidates,
+			).toContainEqual({
+				id: job.id,
+				organizationId: orgA,
+				createdAt: job.createdAt,
+			});
+			await expect(claimRemediationJob(b, request)).resolves.toBeNull();
+			const claims = await Promise.all([
+				claimRemediationJob(a, request),
+				claimRemediationJob(a, request),
+			]);
+			const [first] = claims.filter((claim) => claim !== null);
+			expect(claims.filter(Boolean)).toHaveLength(1);
+			if (!first) throw new Error("Missing remediation lease");
+			expect(first.sourceQcJob.sourceIdentity).toMatchObject(sourceIdentity);
+			await expect(authorizeRemediationSpoolReclaim(a, first)).resolves.toBe(
+				false,
+			);
+			await expect(authorizeRemediationSpoolReclaim(b, first)).resolves.toBe(
+				false,
+			);
+			const outputDigest = "c".repeat(64);
+			await expect(
+				commitRemediationDestinationDigest(a, first, {
+					sha256: outputDigest,
+					pass1Stats: { iteration: 1 },
+				}),
+			).resolves.toBe(true);
+			await a.remediationJob.update({
+				where: { id: job.id },
+				data: { leaseUntil: new Date(0) },
+			});
+			await expect(authorizeRemediationSpoolReclaim(a, first)).resolves.toBe(
+				true,
+			);
+			await expect(
+				renewRemediationLease(a, first, { leaseMs: 30_000 }),
+			).resolves.toBe(false);
+			await expect(
+				commitRemediationDestinationDigest(a, first, { sha256: outputDigest }),
+			).resolves.toBe(false);
+			let next = await claimRemediationJob(a, request);
+			if (!next) throw new Error("Missing renewed remediation");
+			expect(next).toMatchObject({
+				attempts: 1,
+				recoveryAttempts: 1,
+				dstSha256: outputDigest,
+			});
+			expect(next.leaseToken).not.toBe(first.leaseToken);
+			await expect(
+				failRemediationJob(a, next, {
+					error: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE",
+					retry: true,
+					waitForCapacity: next,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				a.remediationJob.findUnique({ where: { id: job.id } }),
+			).resolves.toMatchObject({
+				status: "PENDING",
+				attempts: 1,
+				recoveryAttempts: 0,
+				dstSha256: outputDigest,
+				leaseToken: null,
+			});
+			next = await claimRemediationJob(a, request);
+			if (!next) throw new Error("Missing recovery lease after capacity wait");
+			expect(next).toMatchObject({ attempts: 1, recoveryAttempts: 1 });
+			await expect(
+				failRemediationJob(a, first, { error: "stale" }),
+			).resolves.toBe(false);
+			await expect(
+				commitRemediationDestinationDigest(b, next, { sha256: outputDigest }),
+			).resolves.toBe(false);
+			await expect(
+				commitRemediationDestinationDigest(a, next, { sha256: digest }),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+			await expect(
+				commitRemediationDestinationDigest(a, next, {
+					sha256: outputDigest,
+					pass1Stats: { iteration: 2 },
+				}),
+			).resolves.toBe(true);
+			await expect(
+				renewRemediationLease(a, next, { leaseMs: 30_000 }),
+			).resolves.toBe(true);
+			await expect(
+				beginRemediationRenderAfterMissingOutput(a, next),
+			).resolves.toBe(true);
+			await expect(
+				beginRemediationRenderAfterMissingOutput(a, next),
+			).resolves.toBe(false);
+			// A worker can vanish after the last render's PUT and before attachment.
+			await a.remediationJob.update({
+				where: { id: job.id },
+				data: { leaseUntil: new Date(0) },
+			});
+			for (const recoveryAttempts of [2, 3]) {
+				const recovery = await claimRemediationJob(a, request);
+				if (!recovery) throw new Error("Missing recovery lease");
+				expect(recovery).toMatchObject({
+					attempts: 2,
+					recoveryAttempts,
+					dstSha256: outputDigest,
+				});
+				await expect(
+					beginRemediationRenderAfterMissingOutput(a, recovery),
+				).resolves.toBe(false);
+				await expect(
+					failRemediationJob(a, recovery, {
+						error: "fixture failure",
+						retry: true,
+					}),
+				).resolves.toBe(true);
+			}
+			await expect(claimRemediationJob(a, request)).resolves.toBeNull();
+			await expect(
+				a.remediationJob.findUnique({ where: { id: job.id } }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				leaseToken: null,
+				recoveryAttempts: 3,
+				dstSha256: outputDigest,
+				pass1Stats: { iteration: 1 },
+			});
+			const cancel = await createRemediationJob(
+				a,
+				remediationInput(source.id, 2),
+			);
+			const running = await claimRemediationJob(a, {
+				id: cancel.id,
+				leaseMs: 30_000,
+			});
+			if (!running) throw new Error("Missing cancellable remediation");
+			await expect(
+				requestRemediationCancellation(b, cancel.id),
+			).resolves.toBeNull();
+			await expect(
+				requestRemediationCancellation(a, cancel.id),
+			).resolves.toMatchObject({
+				status: "RUNNING",
+				cancelRequestedAt: expect.any(Date),
+			});
+			await expect(
+				renewRemediationLease(a, running, { leaseMs: 30_000 }),
+			).resolves.toBe(false);
+			await expect(
+				commitRemediationDestinationDigest(a, running, {
+					sha256: outputDigest,
+				}),
+			).resolves.toBe(false);
+			await expect(
+				failRemediationJob(a, running, {
+					error: "FILE_QC_SCRATCH_FULL",
+					retry: true,
+					waitForCapacity: running,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				requestRemediationCancellation(a, cancel.id),
+			).resolves.toMatchObject({
+				status: "CANCELED",
+				error: null,
+				attempts: 1,
+			});
+		});
+
+		it("keeps a final render reservation available and pages past a temporary capacity refusal", async () => {
+			const source = await finishedRemediationSource();
+			const jobs = await Promise.all([
+				createRemediationJob(a, remediationInput(source.id)),
+				createRemediationJob(a, remediationInput(source.id)),
+			]);
+			const [job, later] = jobs.sort((left, right) =>
+				left.id.localeCompare(right.id),
+			);
+			const createdAt = new Date("2000-01-01T00:00:00Z");
+			await a.remediationJob.updateMany({
+				where: { id: { in: jobs.map(({ id }) => id) } },
+				data: { createdAt },
+			});
+			const head = await pageClaimableRemediationJobs(a, 1);
+			const [firstCandidate] = head.candidates;
+			if (!firstCandidate)
+				throw new Error("Missing first remediation candidate");
+			expect(head).toMatchObject({
+				candidates: [{ id: job.id, organizationId: orgA, createdAt }],
+				hasMore: true,
+			});
+			const request = { id: job.id, leaseMs: 30_000 };
+			const initial = await claimRemediationJob(a, request);
+			if (!initial) throw new Error("Missing initial remediation lease");
+			const refusal = {
+				error: "FILE_QC_SCRATCH_FULL",
+				retry: true,
+				waitForCapacity: initial,
+			};
+			await expect(failRemediationJob(b, initial, refusal)).resolves.toBe(
+				false,
+			);
+			const releases = await Promise.all([
+				failRemediationJob(a, initial, refusal),
+				failRemediationJob(a, initial, refusal),
+			]);
+			expect(releases.sort()).toEqual([false, true]);
+			await expect(
+				a.remediationJob.findUnique({ where: { id: job.id } }),
+			).resolves.toMatchObject({
+				status: "PENDING",
+				attempts: 0,
+				leaseToken: null,
+				finishedAt: null,
+			});
+			const cursor = { through: head.through, after: firstCandidate };
+			const next = await pageClaimableRemediationJobs(a, 1, cursor);
+			expect(next.candidates).toEqual([
+				{ id: later.id, organizationId: orgA, createdAt },
+			]);
+			expect(
+				(await pageClaimableRemediationJobs(b, 100, cursor)).candidates,
+			).not.toContainEqual(expect.objectContaining({ id: later.id }));
+			const fitting = await claimRemediationJob(a, {
+				...request,
+				id: later.id,
+			});
+			expect(fitting?.attempts).toBe(1);
+			if (!fitting) throw new Error("Missing fitting remediation");
+			await expect(
+				failRemediationJob(a, fitting, { error: "Fixture cleanup" }),
+			).resolves.toBe(true);
+			const owner = await claimRemediationJob(a, request);
+			if (!owner) throw new Error("Missing later remediation lease");
+			await expect(failRemediationJob(a, initial, refusal)).resolves.toBe(
+				false,
+			);
+			await expect(
+				failRemediationJob(a, owner, {
+					error: "Actual render failure",
+					retry: true,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				a.remediationJob.findUnique({ where: { id: job.id } }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				attempts: 1,
+				leaseToken: null,
+			});
+		});
+
+		it("hands off an exact OUTPUT verifier and accepts only its completed sealed pass", async () => {
+			const reference = await finishedRemediationSource();
+			const source = await finishedRemediationSource(reference.id);
+			const outputDigest = "d".repeat(64);
+			const destinationIdentity = {
+				size: 64,
+				etag: '"adjusted"',
+				versionId: "adjusted-version",
+			};
+			const validation = {
+				destinationIdentity,
+			};
+			for (const verdict of [
+				"PASS",
+				"PASS_WITH_WARNINGS",
+				"CANCELED",
+			] as const) {
+				const request = await createRemediationJob(
+					a,
+					remediationInput(source.id),
+				);
+				let owner = await claimRemediationJob(a, {
+					id: request.id,
+					leaseMs: 30_000,
+				});
+				if (!owner) throw new Error("Missing remediation handoff lease");
+				await expect(
+					attachRemediationValidation(a, owner, validation),
+				).rejects.toThrow("output digest is required");
+				await expect(
+					commitRemediationDestinationDigest(a, owner, {
+						sha256: outputDigest,
+					}),
+				).resolves.toBe(true);
+				if (verdict === "PASS") {
+					await a.remediationJob.update({
+						where: { id: request.id },
+						data: { leaseUntil: new Date(0) },
+					});
+					owner = await claimRemediationJob(a, {
+						id: request.id,
+						leaseMs: 30_000,
+					});
+					if (!owner)
+						throw new Error("Missing verification-only recovery lease");
+					expect(owner).toMatchObject({ attempts: 1, recoveryAttempts: 1 });
+				}
+				await expect(
+					attachRemediationValidation(b, owner, validation),
+				).resolves.toBeNull();
+				const output = await attachRemediationValidation(a, owner, validation);
+				expect(output).toMatchObject({
+					direction: "OUTPUT",
+					referenceQcJobId: reference.id,
+					sourceIdentity: destinationIdentity,
+					profileSnapshot: source.profileSnapshot,
+					credentialId: request.dstCredentialId,
+					namespaceId: request.dstNamespaceId,
+					bucket: request.dstBucket,
+					objectKey: request.dstKey,
+					targetSha256: null,
+				});
+				if (!output) throw new Error("Missing OUTPUT verifier");
+				await expect(
+					attachRemediationValidation(a, owner, validation),
+				).resolves.toBeNull();
+				await expect(
+					failRemediationJob(a, owner, { error: "late" }),
+				).resolves.toBe(false);
+				await expect(
+					reconcileRemediationValidation(b, request.id),
+				).resolves.toBeNull();
+				await expect(
+					reconcileRemediationValidation(a, request.id),
+				).resolves.toMatchObject({
+					status: "VERIFYING",
+					outputQcJobId: output.id,
+					leaseToken: null,
+				});
+				if (verdict === "CANCELED") {
+					await expect(
+						requestRemediationCancellation(a, request.id),
+					).resolves.toMatchObject({
+						status: "CANCELED",
+						outputQcJobId: output.id,
+					});
+					await expect(
+						a.fileQcJob.findUnique({ where: { id: output.id } }),
+					).resolves.toMatchObject({ cancelRequestedAt: expect.any(Date) });
+					continue;
+				}
+				const qcOwner = await claimFileQcJob(a, {
+					id: output.id,
+					leaseMs: 30_000,
+				});
+				if (!qcOwner) throw new Error("Missing output QC lease");
+				if (verdict === "PASS") {
+					await expect(
+						finalizeFileQcJob(
+							a,
+							qcOwner,
+							reportEvidence(output, destinationIdentity, digest, verdict),
+						),
+					).rejects.toThrow("SHA-256 does not match");
+				}
+				await expect(
+					finalizeFileQcJob(
+						a,
+						qcOwner,
+						reportEvidence(output, destinationIdentity, outputDigest, verdict),
+					),
+				).resolves.toBe(true);
+				await expect(
+					findReconcilableRemediationJobs(a),
+				).resolves.toContainEqual({ organizationId: orgA, id: request.id });
+				await expect(
+					reconcileRemediationValidation(a, request.id),
+				).resolves.toMatchObject({
+					status: verdict === "PASS" ? "FINISHED" : "ERROR",
+					outputQcJobId: output.id,
+					dstSha256: outputDigest,
+					finishedAt: expect.any(Date),
+				});
+			}
 		});
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {

@@ -58,7 +58,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 355;
+const EXPECTED_PLAIN_WORKER_SKIPS = 374;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -215,9 +215,9 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 63);
+	assert.equal(total(NATIVE_MEDIA), 82);
 	assert.equal(total([CLIP_RECOVERY]), 2);
-	assert.equal(total([FILE_QC_ROUND_TRIP]), 1);
+	assert.equal(total([FILE_QC_ROUND_TRIP]), 2);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 30);
 	assert.equal(total([REDIS.queues]), 4);
@@ -227,15 +227,15 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 107],
+		["@bitovp/db", 111],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. S3 watch-folder
-		// events add four PostgreSQL cases, and File QC adds a round trip.
-		["@bitovp/web", 428],
+		// events add four PostgreSQL cases. File QC adds two round trips.
+		["@bitovp/web", 429],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -466,7 +466,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 38 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 57 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -752,7 +752,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 37, required 38",
+		"  - tests passed: 56, required 57",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -959,9 +959,9 @@ test("clip recovery requires its two passing cases in the owned PostgreSQL fixtu
 	}
 });
 
-test("File QC round trip requires its passing case with the native media paths and dedicated database", async () => {
+test("File QC round trip requires both passing cases with the native media paths and dedicated database", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "gated-file-qc-fixture-"));
-	const [file] = Object.keys(FILE_QC_ROUND_TRIP.files);
+	const files = Object.keys(FILE_QC_ROUND_TRIP.files);
 	const tools = {
 		FFMPEG_PATH: "/fixture/bin/ffmpeg",
 		FFPROBE_PATH: "/fixture/bin/ffprobe",
@@ -981,7 +981,7 @@ test("File QC round trip requires its passing case with the native media paths a
 					},
 					async (program, args, { env }) => {
 						assert.equal(program, "pnpm");
-						assert(args.includes(file));
+						for (const file of files) assert(args.includes(file));
 						assert.equal(env.PATH, "/fixture/bin");
 						assert.equal(env.BITOVP_TENANT_TEST_ADMIN_URL, ADMIN_URL);
 						assert.equal(env.BITOVP_TENANT_TEST_APP_URL, APP_URL);
@@ -991,11 +991,13 @@ test("File QC round trip requires its passing case with the native media paths a
 						writeFileSync(
 							join(directory, "file-qc-round-trip.json"),
 							JSON.stringify(
-								reportOf([
-									fileResult(join(FILE_QC_ROUND_TRIP.directory, file), [
-										status,
-									]),
-								]),
+								reportOf(
+									files.map((file, index) =>
+										fileResult(join(FILE_QC_ROUND_TRIP.directory, file), [
+											index === 0 ? "passed" : status,
+										]),
+									),
+								),
 							),
 						);
 					},

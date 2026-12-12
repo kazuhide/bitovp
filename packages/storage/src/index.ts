@@ -55,6 +55,8 @@ export {
 	clampLimit,
 	describeStorageError,
 	MAX_PAGE_SIZE,
+	ObjectCreateConflictError,
+	ObjectCreateSizeLimitError,
 	ObjectVersionMismatchError,
 	storageErrorText,
 	UnsupportedBrowseError,

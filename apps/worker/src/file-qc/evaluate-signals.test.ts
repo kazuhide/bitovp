@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import * as artifactRegex from "./artifact-regex";
 import { evaluateFileQcSignals } from "./evaluate-signals";
 import { createFileQcParser, type FileQcParserOptions } from "./parser";
+import { expectedRemediationCadence } from "./remediation-verification";
 import { normalizeFileQcStructure } from "./structure";
+import type { FileQcVideoTimeline } from "./timeline";
 
 const video = {
 	index: 0,
@@ -129,6 +131,165 @@ describe("File QC measured report", () => {
 				ignoredByRegion: false,
 			}),
 		);
+	});
+
+	it("recommends the measured audio track only where the correction can be executed", async () => {
+		const audio = normalizeFileQcStructure(
+			{
+				format: { format_name: "mov", duration: "12" },
+				streams: [
+					{
+						index: 0,
+						id: "1",
+						codec_type: "audio",
+						codec_name: "pcm_s24le",
+						channels: 1,
+						sample_rate: "48000",
+					},
+				],
+			},
+			{
+				media: { track: [{ "@type": "Audio", ID: "1", Format: "PCM" }] },
+			},
+		);
+		const rules = qcProfileRulesSchema.parse({
+			formatVersion: 1,
+			standardProfile: "STANDARD_FULL_GUARD",
+			rules: [
+				{
+					id: "AUDIO_LOUDNESS_TARGET",
+					severity: "ERROR",
+					thresholds: { targetCentiLufs: -2300 },
+				},
+			],
+		});
+		const parser = createFileQcParser({
+			audioTracks: [{ stream: 0, isDolbyE: false }],
+			videoTracks: [],
+			durationMs: 12000,
+		});
+		parser.writeStderr(
+			"[ebur128@a0 @ 0x1] [info] Summary:\n  Integrated loudness:\n    I: -33.0 LUFS\n",
+		);
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const input = {
+			structure: audio,
+			profile: rules,
+			signal,
+			analysis: parser.finish(),
+			artifactConstraints: [],
+			direction: "INTAKE" as const,
+			requiresSignals: true,
+		};
+		const report = await evaluateFileQcSignals({
+			...input,
+			remediationEnabled: true,
+		});
+		expect(report.verdict).toBe("NEEDS_REMEDIATION");
+		expect(report.recommendedActions).toEqual([
+			{
+				ruleIds: ["AUDIO_LOUDNESS_TARGET"],
+				recipe: {
+					kind: "LOUDNESS_2PASS_NORMALIZE",
+					audioStreamIndex: 0,
+					targetLufs: -23,
+					truePeakDbtp: -2,
+					targetLra: 7,
+				},
+			},
+		]);
+		await expect(evaluateFileQcSignals(input)).resolves.toMatchObject({
+			verdict: "FAIL",
+			recommendedActions: undefined,
+		});
+		const validation = await evaluateFileQcSignals({
+			...input,
+			direction: "OUTPUT",
+			requiresMeasuredLoudness: true,
+		});
+		// The fixture includes integrated loudness but no true peak summary.
+		expect(validation.findings).toContainEqual(
+			expect.objectContaining({
+				ruleId: "AUDIO_LOUDNESS_UNMEASURED",
+				severity: "ERROR",
+				streamIndex: 0,
+			}),
+		);
+	});
+
+	it.each([
+		{
+			integrated: "-23.6",
+			peak: "-2.1",
+			range: "6.9",
+			audioOrdinal: 0,
+			verdict: "PASS",
+		},
+		{
+			integrated: "-23.5",
+			peak: "-2.1",
+			range: "6.9",
+			audioOrdinal: 0,
+			verdict: "FAIL",
+		},
+		{
+			integrated: "-24.0",
+			peak: "-2.0",
+			range: "6.9",
+			audioOrdinal: 0,
+			verdict: "FAIL",
+		},
+		{
+			integrated: "-24.0",
+			peak: "-2.1",
+			range: "7.0",
+			audioOrdinal: 0,
+			verdict: "FAIL",
+		},
+		{
+			integrated: "-24.0",
+			peak: "-2.1",
+			range: "6.9",
+			audioOrdinal: 1,
+			verdict: "FAIL",
+		},
+	])("checks conservative terminal evidence ($integrated LUFS, $peak dBTP, $range LU, track $audioOrdinal)", async ({
+		integrated,
+		peak,
+		range,
+		audioOrdinal,
+		verdict,
+	}) => {
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeStderr(
+			`[ebur128@a0 @ 0x1] [info] Summary:\n  Integrated loudness:\n    I: ${integrated} LUFS\n\n  Loudness range:\n    LRA: ${range} LU\n\n  True peak:\n    Peak: ${peak} dBFS\n`,
+		);
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const report = await evaluate({
+			structure: audioStructure("pcm_s24le", "PCM"),
+			analysis: parser.finish(),
+			direction: "OUTPUT",
+			requiresMeasuredLoudness: true,
+			remediation: {
+				recipes: [],
+				cadence: null,
+				loudness: [
+					{ audioOrdinal, targetLufs: -24, maximumDbTp: -2, maximumLra: 7 },
+				],
+			},
+		});
+		expect(report.verdict).toBe(verdict);
+		const finding = report.findings.find(
+			(entry) => entry.ruleId === "REMEDIATION_LOUDNESS_TARGET",
+		);
+		if (verdict === "PASS") expect(finding).toBeUndefined();
+		else
+			expect(finding).toMatchObject({
+				severity: "ERROR",
+				ignoredByRegion: false,
+			});
 	});
 
 	it("publishes each normalized v2 outcome and leaves unknown measurements unavailable", async () => {
@@ -316,6 +477,60 @@ describe("File QC measured report", () => {
 		});
 		expect(report.verdict).toBe("PASS");
 		expect(report.findings).toEqual([]);
+	});
+
+	it("compares inherited reference and output on the verified telecine clocks", async () => {
+		const parser = measuredParser();
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const recipe = { kind: "HARD_TELECINE" } as const;
+		const duration = (frames: number, rate: number): FileQcVideoTimeline => ({
+			clock: "FILTER_PRESENTATION",
+			streamIndex: 0,
+			timeBase: { num: 1, den: rate },
+			firstPts: 0,
+			lastPts: (frames - 1) * 1001,
+			cadenceTicks: 1001,
+			frameCount: frames,
+		});
+		const input: Partial<Evaluation> = {
+			analysis: parser.finish(),
+			direction: "OUTPUT",
+			structure: normalizeFileQcStructure(
+				{
+					format: { format_name: "mov" },
+					streams: [
+						{ ...video, avg_frame_rate: "30000/1001", field_order: "tt" },
+					],
+				},
+				{ media: { track: [] } },
+			),
+			remediation: {
+				recipes: [recipe],
+				loudness: [],
+				cadence: expectedRemediationCadence(recipe, 24),
+			},
+			referenceRequested: true,
+			observedVideoTimeline: duration(30, 30_000),
+			referenceVideoTimeline: duration(24, 24_000),
+		};
+		await expect(evaluate(input)).resolves.toMatchObject({
+			verdict: "PASS",
+			findings: [],
+		});
+		await expect(
+			evaluate({ ...input, observedVideoTimeline: duration(29, 30_000) }),
+		).resolves.toMatchObject({
+			verdict: "FAIL",
+			findings: [{ ruleId: "REMEDIATION_CADENCE_MISMATCH", severity: "ERROR" }],
+		});
+		await expect(
+			evaluate({ ...input, referenceVideoTimeline: duration(23, 24_000) }),
+		).resolves.toMatchObject({
+			verdict: "FAIL",
+			findings: [
+				{ ruleId: "REMEDIATION_REFERENCE_CADENCE_MISMATCH", severity: "ERROR" },
+			],
+		});
 	});
 
 	it.each([

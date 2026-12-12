@@ -11,6 +11,7 @@ import {
 	S3Client,
 	type S3ClientConfig,
 } from "@aws-sdk/client-s3";
+import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import { addS3HostnameCheck, type S3HostnameCheck } from "./s3-endpoint";
 import {
 	type BucketCorsRule,
@@ -18,10 +19,14 @@ import {
 	type GetObjectInput,
 	type ListObjectsInput,
 	type ListObjectsResult,
+	ObjectCreateConflictError,
+	ObjectCreateSizeLimitError,
 	type ObjectIdentity,
 	type ObjectStorageBrowser,
+	type ObjectVersion,
 	ObjectVersionMismatchError,
 	type PutObjectInput,
+	UnsupportedBrowseError,
 	VersionExpectationUnsupportedError,
 } from "./types";
 
@@ -63,6 +68,8 @@ export type S3BrowserOptions = {
 	region: string;
 	/** Full https endpoint for S3-compatible services; omit for AWS. */
 	endpoint?: string;
+	/** Refuse custom endpoint settings on reads as well as create-only writes. */
+	requireNativeEndpoint?: boolean;
 	/** Path-style is required by OCI compat and safest for custom endpoints. */
 	forcePathStyle?: boolean;
 	hostnameCheck?: S3HostnameCheck | undefined;
@@ -73,6 +80,31 @@ export type S3BrowserOptions = {
 	/** GCS XML returns whole-object checksums even for a partial GET. */
 	rangeChecksumsAreWholeObject?: boolean;
 };
+
+function requireNativeS3Endpoint(client: S3Client) {
+	const resolveEndpoint = client.config.endpointProvider;
+	client.config.endpointProvider = (parameters, context) => {
+		// The SDK includes environment and shared-config endpoint overrides.
+		if (parameters.Endpoint !== undefined)
+			throw new UnsupportedBrowseError(
+				"Operation requires a native S3 endpoint",
+			);
+		return resolveEndpoint(parameters, context);
+	};
+}
+
+function s3ObjectVersion(response: {
+	ETag?: string;
+	VersionId?: string;
+}): ObjectVersion {
+	const { ETag, VersionId } = response;
+	return {
+		// Keep the ETag exactly as sent by S3, including quotes.
+		...(ETag ? { etag: ETag } : {}),
+		// S3 uses "null" where no immutable version selector is available.
+		...(VersionId && VersionId !== "null" ? { versionId: VersionId } : {}),
+	};
+}
 
 export function createS3Browser(
 	options: S3BrowserOptions,
@@ -102,6 +134,7 @@ export function createS3Browser(
 			: {}),
 	} satisfies S3ClientConfig;
 	const client = new S3Client(configuration);
+	if (options.requireNativeEndpoint) requireNativeS3Endpoint(client);
 	addS3HostnameCheck(client, options.hostnameCheck);
 	const ownedUploads = new Set<S3Client>();
 	const stripEndpointMarker = (target: S3Client) =>
@@ -157,6 +190,100 @@ export function createS3Browser(
 		stripEndpointMarker(client);
 	}
 
+	async function upload(input: PutObjectInput, createOnly: boolean) {
+		input.signal?.throwIfAborted();
+		if (
+			createOnly &&
+			(input.bucket.startsWith("arn:") || input.bucket.endsWith("--op-s3"))
+		)
+			throw new UnsupportedBrowseError(
+				"Create-only upload requires an S3 bucket name",
+			);
+		const file = await stat(input.filePath);
+		input.signal?.throwIfAborted();
+		if (createOnly && !file.isFile())
+			throw new RangeError("Create-only upload requires a regular file");
+		if (createOnly && file.size > MAX_VOD_INPUT_PREPARATION_BYTES)
+			throw new ObjectCreateSizeLimitError();
+
+		const timeoutMs = input.timeoutMs;
+		if (
+			timeoutMs !== undefined &&
+			(!Number.isSafeInteger(timeoutMs) ||
+				timeoutMs < 1 ||
+				timeoutMs > 4 * 3600_000)
+		)
+			throw new RangeError("Invalid upload timeout");
+
+		const uploadClient =
+			createOnly || timeoutMs !== undefined
+				? new S3Client({
+						...configuration,
+						maxAttempts: 1,
+						...(timeoutMs === undefined
+							? {}
+							: {
+									requestHandler: {
+										requestTimeout: timeoutMs,
+										connectionTimeout: Math.min(
+											options.readTimeoutMs ?? 15_000,
+											timeoutMs,
+										),
+										socketTimeout: Math.min(60_000, timeoutMs),
+										throwOnRequestTimeout: true,
+									},
+								}),
+					})
+				: client;
+		if (uploadClient !== client) {
+			ownedUploads.add(uploadClient);
+			addS3HostnameCheck(uploadClient, options.hostnameCheck);
+			if (options.endpoint) stripEndpointMarker(uploadClient);
+		}
+		const body = createReadStream(input.filePath);
+		const canceled = () => body.destroy();
+		input.signal?.addEventListener("abort", canceled, { once: true });
+		try {
+			input.signal?.throwIfAborted();
+			const command = new PutObjectCommand({
+				Bucket: input.bucket,
+				Key: input.key,
+				Body: body,
+				ContentLength: file.size,
+				...(input.contentType ? { ContentType: input.contentType } : {}),
+				...(createOnly ? { IfNoneMatch: "*" } : {}),
+			});
+			if (
+				uploadClient !== client &&
+				(createOnly || options.requireNativeEndpoint)
+			)
+				requireNativeS3Endpoint(uploadClient);
+			return await uploadClient.send(command, { abortSignal: input.signal });
+		} catch (error) {
+			const failure = error as {
+				name?: string;
+				Code?: string;
+				$metadata?: { httpStatusCode?: number };
+			};
+			const code = failure?.Code ?? failure?.name;
+			if (
+				createOnly &&
+				(failure?.$metadata?.httpStatusCode === 412 ||
+					code === "PreconditionFailed" ||
+					code === "ConditionalRequestConflict")
+			)
+				throw new ObjectCreateConflictError(error);
+			throw error;
+		} finally {
+			input.signal?.removeEventListener("abort", canceled);
+			body.destroy();
+			if (uploadClient !== client) {
+				ownedUploads.delete(uploadClient);
+				uploadClient.destroy();
+			}
+		}
+	}
+
 	return {
 		async listBuckets(): Promise<string[]> {
 			// Unpaginated: AWS pages ListBuckets past 10k buckets — far beyond
@@ -210,15 +337,7 @@ export function createS3Browser(
 				input.signal ? { abortSignal: input.signal } : undefined,
 			);
 			return {
-				// VERBATIM, quotes included — S3 expects the same string back in
-				// If-Match, and normalizing here would make every later read
-				// mismatch for the wrong reason.
-				...(res.ETag ? { etag: res.ETag } : {}),
-				// "null" is what an unversioned bucket reports; it is not a version
-				// and sending it back selects nothing.
-				...(res.VersionId && res.VersionId !== "null"
-					? { versionId: res.VersionId }
-					: {}),
+				...s3ObjectVersion(res),
 				size: res.ContentLength ?? 0,
 				...(res.LastModified
 					? { lastModified: res.LastModified.toISOString() }
@@ -292,18 +411,18 @@ export function createS3Browser(
 			}
 			const expected = input.expect;
 			if (input.expectSize !== undefined) {
+				const observed = s3ObjectVersion(res);
 				const missingIdentity =
 					res.ContentLength === undefined ||
-					(expected?.etag !== undefined && !res.ETag) ||
-					(expected?.versionId !== undefined &&
-						(!res.VersionId || res.VersionId === "null"));
+					(expected?.etag !== undefined && !observed.etag) ||
+					(expected?.versionId !== undefined && !observed.versionId);
 				const mismatch =
 					res.ContentLength !== input.expectSize ||
 					res.ContentRange !== undefined ||
 					res.$metadata?.httpStatusCode === 206 ||
-					(expected?.etag !== undefined && res.ETag !== expected.etag) ||
+					(expected?.etag !== undefined && observed.etag !== expected.etag) ||
 					(expected?.versionId !== undefined &&
-						res.VersionId !== expected.versionId);
+						observed.versionId !== expected.versionId);
 				if (missingIdentity || mismatch) {
 					// A compatible endpoint can return 200 while ignoring If-Match or
 					// VersionId. Validate the response identity before reading any bytes.
@@ -340,67 +459,14 @@ export function createS3Browser(
 			return body as unknown as NodeJS.ReadableStream;
 		},
 
-		async putObject(input: PutObjectInput): Promise<void> {
-			input.signal?.throwIfAborted();
-			const { size } = await stat(input.filePath);
-			input.signal?.throwIfAborted();
-			if (
-				input.timeoutMs !== undefined &&
-				(!Number.isSafeInteger(input.timeoutMs) ||
-					input.timeoutMs < 1 ||
-					input.timeoutMs > 4 * 3600_000)
-			)
-				throw new RangeError("Invalid upload timeout");
-			const uploadClient =
-				input.timeoutMs === undefined
-					? client
-					: new S3Client({
-							...configuration,
-							maxAttempts: 1,
-							requestHandler: {
-								requestTimeout: input.timeoutMs,
-								connectionTimeout: Math.min(
-									options.readTimeoutMs ?? 15_000,
-									input.timeoutMs,
-								),
-								socketTimeout: Math.min(60_000, input.timeoutMs),
-								throwOnRequestTimeout: true,
-							},
-						});
-			if (uploadClient !== client) {
-				ownedUploads.add(uploadClient);
-				addS3HostnameCheck(uploadClient, options.hostnameCheck);
-				if (options.endpoint) stripEndpointMarker(uploadClient);
-			}
-			// Content-Length from the file, so the SDK sends a single signed PUT
-			// (a bodyless-length stream would make it buffer or refuse); the
-			// object lands next to its source with the same credential that read
-			// the source, which is exactly the permission the operator vaulted.
-			const body = createReadStream(input.filePath);
-			const canceled = () => body.destroy();
-			input.signal?.addEventListener("abort", canceled, { once: true });
-			try {
-				input.signal?.throwIfAborted();
-				await uploadClient.send(
-					new PutObjectCommand({
-						Bucket: input.bucket,
-						Key: input.key,
-						Body: body,
-						ContentLength: size,
-						...(input.contentType ? { ContentType: input.contentType } : {}),
-					}),
-					{ abortSignal: input.signal },
-				);
-			} finally {
-				input.signal?.removeEventListener("abort", canceled);
-				// Includes rejection before the body was consumed (signing, credentials).
-				body.destroy();
-				if (uploadClient !== client) {
-					ownedUploads.delete(uploadClient);
-					uploadClient.destroy();
-				}
-			}
+		async putObject(input): Promise<void> {
+			await upload(input, false);
 		},
+		...(options.endpoint === undefined && {
+			async putObjectIfAbsent(input: PutObjectInput) {
+				return s3ObjectVersion(await upload(input, true));
+			},
+		}),
 		async getBucketCors(bucket: string): Promise<BucketCorsRule[] | null> {
 			try {
 				const res = await client.send(

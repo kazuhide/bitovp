@@ -52,7 +52,7 @@ export async function fileQcDiscoveryClock(prisma: AppTransactionClient) {
 	return clock;
 }
 
-function leaseDeadline(now: Date, leaseMs: number): Date {
+export function fileQcLeaseDeadline(now: Date, leaseMs: number): Date {
 	if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > 86_400_000)
 		throw new RangeError("Invalid File QC lease duration");
 	return new Date(now.getTime() + leaseMs);
@@ -268,7 +268,7 @@ export async function claimFileQcJob(
 			if (sourceBytes > input.scratchBudget.availableBytes) return null;
 		}
 		const leaseToken = randomUUID();
-		const leaseUntil = leaseDeadline(now, input.leaseMs);
+		const leaseUntil = fileQcLeaseDeadline(now, input.leaseMs);
 		const claimed = await tx.fileQcJob.update({
 			where,
 			data: {
@@ -313,7 +313,7 @@ export async function renewFileQcLease(
 		if (!job) return false;
 		const now = await fileQcDatabaseTime(tx);
 		if (!ownsLiveLease(job, lease, now) || job.cancelRequestedAt) return false;
-		const deadline = leaseDeadline(now, input.leaseMs);
+		const deadline = fileQcLeaseDeadline(now, input.leaseMs);
 		const canAdvanceStage =
 			input.status === undefined ||
 			stageOrder.indexOf(input.status) >= stageOrder.indexOf(job.status);

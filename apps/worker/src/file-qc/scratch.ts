@@ -4,18 +4,26 @@ import { join } from "node:path";
 import { requireAbsoluteFileQcPath } from "./filter-graph";
 
 type SpoolLease = { id: string; leaseToken: string };
-export type FileQcSpoolOwner = SpoolLease & { organizationId: string };
+type SpoolKind = "file-qc" | "remediation";
+export type FileQcSpoolOwner = SpoolLease & {
+	organizationId: string;
+	kind?: SpoolKind;
+};
 
 export const FILE_QC_LOCAL_ID =
 	/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const SCRATCH_RESERVE_BYTES = 64n * 1024n * 1024n;
 
-function tenantSpoolRoot(root: string, organizationId: string) {
+function tenantSpoolRoot(
+	root: string,
+	organizationId: string,
+	kind?: SpoolKind,
+) {
 	if (!FILE_QC_LOCAL_ID.test(organizationId))
 		throw new Error("File QC scratch requires an organization UUID");
 	return join(
 		requireAbsoluteFileQcPath(root),
-		`.bitovp-file-qc-spools-${organizationId}`,
+		`${kind === "remediation" ? ".bitovp-remediation-spools" : ".bitovp-file-qc-spools"}-${organizationId}`,
 	);
 }
 
@@ -65,7 +73,7 @@ export async function createFileQcSpool(root: string, owner: FileQcSpoolOwner) {
 	const { organizationId, id, leaseToken } = owner;
 	if (!FILE_QC_LOCAL_ID.test(id) || !FILE_QC_LOCAL_ID.test(leaseToken))
 		throw new Error("File QC scratch requires a job and lease UUID");
-	const location = tenantSpoolRoot(root, organizationId);
+	const location = tenantSpoolRoot(root, organizationId, owner.kind);
 	await mkdir(location, { recursive: true, mode: 0o700 });
 	if (!(await isPrivateFileQcDirectory(location)))
 		throw new Error("File QC scratch directory is not private");
@@ -80,8 +88,9 @@ export async function reclaimFileQcSpools(
 	organizationId: string,
 	canReclaim: (owner: FileQcSpoolOwner) => Promise<boolean>,
 	signal: AbortSignal,
+	kind?: SpoolKind,
 ) {
-	const location = tenantSpoolRoot(root, organizationId);
+	const location = tenantSpoolRoot(root, organizationId, kind);
 	if (!(await isPrivateFileQcDirectory(location))) return;
 	for (const name of await readdir(location)) {
 		signal.throwIfAborted();

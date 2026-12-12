@@ -291,6 +291,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/qc/files/[id]/file-qc-detail-client.tsx",
 		bindings: 1,
 	},
+	"qc.files.remediation": {
+		minRole: "OPERATOR",
+		source: "app/qc/files/[id]/file-qc-remediation-panel.tsx",
+		bindings: 1,
+	},
 	"qc.files.review": {
 		minRole: "OPERATOR",
 		source: "app/qc/files/[id]/file-qc-detail-client.tsx",
@@ -666,6 +671,10 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/qc/profiles/file-qc-profiles-client.tsx": {
 		writeCalls: 2,
 		controls: ["qc.profiles.manage"],
+	},
+	"app/qc/files/[id]/file-qc-remediation-panel.tsx": {
+		writeCalls: 2,
+		controls: ["qc.files.remediation"],
 	},
 	"app/qc/files/[id]/file-qc-detail-client.tsx": {
 		writeCalls: 2,
@@ -1165,6 +1174,16 @@ export const MUTATION_WRITE_FAMILIES = {
 		{
 			write: "PATCH /api/file-qc/profiles/x",
 			controls: ["qc.profiles.manage"],
+		},
+	],
+	"app/qc/files/[id]/file-qc-remediation-panel.tsx": [
+		{
+			write: "POST /api/file-qc/jobs/x/remediations",
+			controls: ["qc.files.remediation"],
+		},
+		{
+			write: "POST /api/file-qc/jobs/x/remediations/x/cancel",
+			controls: ["qc.files.remediation"],
 		},
 	],
 	"app/qc/files/[id]/file-qc-detail-client.tsx": [

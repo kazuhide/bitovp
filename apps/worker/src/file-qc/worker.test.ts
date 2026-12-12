@@ -1,9 +1,12 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { StandardFileQcProfile } from "@bitovp/core";
 import {
 	type AppPrismaClient,
+	assertRemediationOutputProfileSupported,
 	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+	FileQcInvalidRequest,
 } from "@bitovp/db";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTenantDispatcher } from "../tenant/dispatch";
@@ -11,6 +14,7 @@ import { requireOrganizationId } from "../tenant/scope";
 import { createLocalVmafResources } from "../vmaf/local-resources";
 import { createSharedVmafExecution } from "../vmaf/shared-execution";
 import { FileQcMediaError } from "./media-job";
+import { createFileQcParser } from "./parser";
 import { createFileQcWorker } from "./worker";
 
 const mocks = vi.hoisted(() => ({
@@ -36,9 +40,6 @@ vi.mock("@bitovp/db", async (original) => ({
 	finalizeFileQcJob: mocks.finalizeFileQcJob,
 	renewFileQcLease: mocks.renewFileQcLease,
 	tenantOrganizationId: mocks.tenantOrganizationId,
-	parseFileQcProfileSnapshot: () => ({
-		rules: { standardProfile: "STANDARD_FULL_GUARD" },
-	}),
 }));
 vi.mock("./media-job", async (original) => ({
 	...(await original<typeof import("./media-job")>()),
@@ -72,12 +73,17 @@ function file(
 	order: number,
 	size: number,
 	millis = 100,
+	standardProfile: StandardFileQcProfile = "STANDARD_FULL_GUARD",
 ) {
 	return {
 		organizationId,
 		id: `00000000-0000-4000-8000-${order.toString().padStart(12, "0")}`,
 		createdAt: new Date(millis),
 		size,
+		profileSnapshot: {
+			formatVersion: 1,
+			rules: { formatVersion: 1, standardProfile },
+		},
 	};
 }
 
@@ -336,4 +342,94 @@ it("defers a 4K capacity refusal and reaches smaller jobs in both organization s
 	).toEqual([other.id, next.id, first.id]);
 	expect(mocks.finalizeFileQcJob).toHaveBeenCalledTimes(3);
 	expect(sleep).not.toHaveBeenCalled();
+});
+
+it.each([
+	{ profile: "STANDARD_FULL_GUARD", canRecommend: true },
+	{ profile: "STRICT_DUAL_FULL", canRecommend: false },
+] as const)("retains measured loudness and suggests only executable remediation for $profile", async ({
+	profile,
+	canRecommend,
+}) => {
+	const source = file(tenantA, 1, 25, 100, profile);
+	const f = await fixture([source], {
+		qualityWork: {
+			async run(_bytes, signal, work) {
+				return work(signal, async () => signal.throwIfAborted());
+			},
+		},
+		resolveCredential: async () => ({
+			provider: "AWS_S3",
+			config: {},
+			secret: {},
+		}),
+	});
+	const { normalizeFileQcStructure } =
+		await vi.importActual<typeof import("./structure")>("./structure");
+	const { evaluateFileQcSignals } =
+		await vi.importActual<typeof import("./evaluate-signals")>(
+			"./evaluate-signals",
+		);
+	mocks.inspectFileQcStructure.mockResolvedValue(
+		normalizeFileQcStructure(
+			{
+				format: { format_name: "mov", duration: "12" },
+				streams: [
+					{
+						index: 0,
+						id: "1",
+						codec_type: "audio",
+						codec_name: "pcm_s24le",
+						channels: 1,
+						sample_rate: "48000",
+					},
+				],
+			},
+			{ media: { track: [{ "@type": "Audio", ID: "1", Format: "PCM" }] } },
+		),
+	);
+	const parser = createFileQcParser({
+		audioTracks: [{ stream: 0, isDolbyE: false }],
+		videoTracks: [],
+		durationMs: 12_000,
+	});
+	parser.writeStderr(
+		"[ebur128@a0 @ 0x1] [info] Summary:\n  Integrated loudness:\n    I: -33.0 LUFS\n",
+	);
+	parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+	mocks.scanFileQcSignals.mockResolvedValue({
+		analysis: parser.finish(),
+		timeline: null,
+	});
+	mocks.evaluateFileQcSignals.mockImplementation(evaluateFileQcSignals);
+
+	await f.tick();
+	expect(mocks.finalizeFileQcJob).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(),
+		{ id: source.id, leaseToken },
+		expect.objectContaining({
+			verdict: "PASS_WITH_WARNINGS",
+			findings: expect.arrayContaining([
+				expect.objectContaining({
+					ruleId: "AUDIO_LOUDNESS_TARGET",
+					severity: "WARN",
+					measured: expect.objectContaining({ integratedCentiLufs: -3300 }),
+				}),
+			]),
+			recommendedActions: canRecommend
+				? [
+						expect.objectContaining({
+							recipe: expect.objectContaining({
+								kind: "LOUDNESS_2PASS_NORMALIZE",
+								audioStreamIndex: 0,
+							}),
+						}),
+					]
+				: undefined,
+		}),
+	);
+	const assertAdmission = () =>
+		assertRemediationOutputProfileSupported(source.profileSnapshot);
+	if (canRecommend) expect(assertAdmission).not.toThrow();
+	else expect(assertAdmission).toThrow(FileQcInvalidRequest);
 });

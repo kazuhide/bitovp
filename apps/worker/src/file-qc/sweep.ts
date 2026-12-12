@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { type Env, parseStorageEndpointAllowlist } from "@bitovp/core";
 import { createSweepLoop } from "../lifecycle";
 import type { createWorkerTenantContext } from "../tenant/worker-context";
+import { createRemediationWorker } from "./remediation-worker";
 import { createFileQcWorker, FILE_QC_SWEEP_INTERVAL_MS } from "./worker";
 
 export function startOwnedFileQcSweep({
@@ -19,13 +20,10 @@ export function startOwnedFileQcSweep({
 		env: Env;
 		owns: () => Promise<boolean>;
 	}) {
-	const worker = createFileQcWorker({
+	const localQcOptions = {
 		...deps,
 		allowNewWork: async () => (await owns()) && (await allowNewWork()),
 		scratchRoot: env.FILE_QC_WORKDIR ?? join(tmpdir(), "bitovp-file-qc"),
-		evidenceRoot:
-			process.env.VOD_INPUT_PREVIEW_DIR ??
-			join(tmpdir(), "bitovp-vod-input-previews"),
 		ffmpegPath: env.FFMPEG_PATH,
 		ffprobePath: env.FFPROBE_PATH,
 		mediaInfoPath: env.MEDIAINFO_PATH,
@@ -35,14 +33,25 @@ export function startOwnedFileQcSweep({
 				: parseStorageEndpointAllowlist(
 						process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
 					),
+	};
+	const fileQcWorker = createFileQcWorker({
+		...localQcOptions,
+		evidenceRoot:
+			process.env.VOD_INPUT_PREVIEW_DIR ??
+			join(tmpdir(), "bitovp-vod-input-previews"),
 	});
+	const remediationWorker = createRemediationWorker(localQcOptions);
 	let running = false;
 	const sweep = createSweepLoop(
 		async () => {
 			if (running) return;
 			running = true;
 			try {
-				if (await owns()) await forEachOrganization(worker.tick);
+				if (await owns())
+					await forEachOrganization(async () => {
+						await fileQcWorker.tick();
+						await remediationWorker.tick();
+					});
 			} finally {
 				running = false;
 			}
@@ -54,7 +63,8 @@ export function startOwnedFileQcSweep({
 	return async () => {
 		clearInterval(timer);
 		sweep.stop();
-		worker.stop();
+		fileQcWorker.stop();
+		remediationWorker.stop();
 		await sweep.drain();
 	};
 }

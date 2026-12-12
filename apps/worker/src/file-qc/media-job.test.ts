@@ -342,18 +342,25 @@ describe("File QC version-bound spooling", () => {
 		).rejects.toThrow("FILE_QC_VERSIONED_READ_UNAVAILABLE");
 		expect(getObject).toHaveBeenCalledOnce();
 	});
-	it("reclaims a killed worker's spool while retaining live and unrelated paths", async () => {
+	it.each([
+		undefined,
+		"remediation",
+	] as const)("reclaims the %s spool of a killed worker while keeping live paths", async (kind) => {
 		const owner = {
 			organizationId: randomUUID(),
 			id: randomUUID(),
 			leaseToken: randomUUID(),
+			kind,
 		};
 		const alive = { ...owner, leaseToken: randomUUID() };
 		const activeDirectory = await createFileQcSpool(scratch, alive);
 		await writeFile(join(activeDirectory, "input.mov"), bytes);
 		const tenantRoot = join(activeDirectory, "..");
 		const deadDirectory = join(tenantRoot, `${owner.id}.${owner.leaseToken}`);
-		const unfinished = join(deadDirectory, "input.mov");
+		const unfinished = join(
+			deadDirectory,
+			kind ? "remediation-render/partial.mov" : "input.mov",
+		);
 		const other = await createFileQcSpool(scratch, {
 			...owner,
 			organizationId: randomUUID(),
@@ -363,6 +370,11 @@ describe("File QC version-bound spooling", () => {
 		await symlink(other, link);
 		const unrelated = join(scratch, "file-qc-unattributed");
 		await writeFile(unrelated, bytes);
+		const otherKind = await createFileQcSpool(scratch, {
+			...owner,
+			kind: kind ? "file-qc" : "remediation",
+		});
+		await writeFile(join(otherKind, "input.mov"), bytes);
 
 		const child = spawn(
 			process.execPath,
@@ -373,6 +385,8 @@ describe("File QC version-bound spooling", () => {
 				"-e",
 				`
 					import { Readable } from "node:stream";
+					import { mkdir, writeFile } from "node:fs/promises";
+					import { join } from "node:path";
 					import { withSpooledFileQcObject } from "./src/file-qc/media-job.ts";
 					const [lease, input, scratchRoot] = JSON.parse(process.argv[1]);
 					const wait = setInterval(() => {}, 1000);
@@ -381,12 +395,18 @@ describe("File QC version-bound spooling", () => {
 							scratchRoot, lease, signal: new AbortController().signal,
 							createBrowser: () => ({
 								headObject: async () => input.identity,
-								getObject: async () => Readable.from((async function* () {
+								getObject: async () => lease.kind ? Readable.from([Buffer.alloc(input.identity.size)]) : Readable.from((async function* () {
 									yield Buffer.from("partial");
 									await new Promise(() => {});
 								})()),
 							}),
-						}, async () => { throw new Error("Unexpected end of the fixture stream"); });
+						}, async ({directory}) => {
+							if (!lease.kind) throw new Error("Unexpected end of the fixture stream");
+							const render = join(directory, "remediation-render");
+							await mkdir(render);
+							await writeFile(join(render, "partial.mov"), "partial");
+							await new Promise(() => {});
+						});
 					} finally {
 						clearInterval(wait);
 					}
@@ -421,6 +441,7 @@ describe("File QC version-bound spooling", () => {
 			owner.organizationId,
 			canReclaim,
 			new AbortController().signal,
+			kind,
 		);
 		expect(
 			canReclaim.mock.calls.map(([lease]) => lease.leaseToken).sort(),
@@ -428,6 +449,7 @@ describe("File QC version-bound spooling", () => {
 		await expect(stat(unfinished)).rejects.toMatchObject({ code: "ENOENT" });
 		expect(await readFile(join(activeDirectory, "input.mov"))).toEqual(bytes);
 		expect(await readFile(unrelated)).toEqual(bytes);
+		expect(await readFile(join(otherKind, "input.mov"))).toEqual(bytes);
 		expect((await stat(link)).isDirectory()).toBe(true);
 		const { options } = fixture();
 		const next = { ...owner, leaseToken: randomUUID() };

@@ -26,6 +26,7 @@ const FINDING = "Synthetic review finding";
 const NOTE = "Synthetic exception reviewed through the installed GUI";
 const PREVIEW = { startSeconds: 0.5, endSeconds: 1.2 };
 const START_TIMECODE = "00:00:00:15";
+const RECIPE = { kind: "REMUX_TIMECODE", timecode: "01:00:00:00" };
 
 const mediaScript = `
 const assert = require("node:assert/strict");
@@ -75,10 +76,104 @@ async function download(page: Page, link: Locator, extension: string) {
 	}
 }
 
+async function verifyRemediationViewer(
+	browser: Browser,
+	options: {
+		baseURL: string;
+		organizationId: string;
+		userId: string;
+		email: string;
+		password: string;
+		sourceId: string;
+		remediationPath: string;
+		verificationId: string;
+		verificationKey: string;
+		unexpected: string[];
+	},
+) {
+	const { baseURL, unexpected } = options;
+	const viewer = await browser.newContext({
+		baseURL,
+		locale: "en-US",
+		serviceWorkers: "block",
+	});
+	try {
+		await viewer.addCookies([
+			{ name: "ovp-locale", value: "en", url: baseURL },
+		]);
+		await viewer.route("**/*", async (route) => {
+			const request = route.request();
+			if (
+				new URL(request.url()).origin === baseURL &&
+				["GET", "HEAD"].includes(request.method())
+			)
+				return route.continue();
+			unexpected.push("Unexpected browser request in File QC viewer session");
+			return route.abort();
+		});
+		const headers = { origin: baseURL };
+		const login = await viewer.request.post("/api/auth/login", {
+			headers,
+			maxRedirects: 0,
+			data: { email: options.email, password: options.password },
+		});
+		expect(login.status()).toBe(200);
+		const page = await viewer.newPage();
+		page.on("pageerror", () =>
+			unexpected.push("Installed File QC viewer page error"),
+		);
+		const [session] = await Promise.all([
+			page.waitForResponse(
+				(response) => new URL(response.url()).pathname === "/api/auth/session",
+			),
+			page.goto(`/qc/files/${options.sourceId}`, {
+				waitUntil: "domcontentloaded",
+			}),
+		]);
+		expect(session.status()).toBe(200);
+		expect(await session.json()).toMatchObject({
+			actorUserId: options.userId,
+			organizationId: options.organizationId,
+			role: "VIEWER",
+			platformOwner: false,
+		});
+		const verification = page.getByRole("link", {
+			name: "Open verification QC",
+		});
+		await expect(verification).toHaveAttribute(
+			"href",
+			`/qc/files/${options.verificationId}`,
+		);
+		await expect(
+			page.getByRole("button", { name: "Run remediation" }),
+		).toHaveCount(0);
+		const refused = await viewer.request.post(options.remediationPath, {
+			headers,
+			maxRedirects: 0,
+			data: { recipe: RECIPE, requestId: randomUUID() },
+		});
+		expect(refused.status()).toBe(403);
+		await verification.click();
+		await expect(page).toHaveURL(
+			`${baseURL}/qc/files/${options.verificationId}`,
+		);
+		await expect(
+			page.getByRole("heading", { name: options.verificationKey, exact: true }),
+		).toBeVisible();
+	} finally {
+		await viewer.close();
+	}
+}
+
 /** Real installed reports and authorized reads with manually seeded synthetic observations. */
 export async function verifyFileQcBrowser(
 	browser: Browser,
-	fixture: InstalledDatabase & { baseURL: string; mediaContainer: string },
+	fixture: InstalledDatabase & {
+		baseURL: string;
+		mediaContainer: string;
+		email: string;
+		password: string;
+	},
 	authenticated: Awaited<ReturnType<BrowserContext["storageState"]>>,
 	credentialId: string,
 	info: TestInfo,
@@ -99,6 +194,10 @@ export async function verifyFileQcBrowser(
 	const findingPath = `${reportPath}/findings/${findingId}`;
 	const previewPath = `${findingPath}/preview`;
 	const orgParam = "expectedOrganizationId";
+	const verificationId = randomUUID();
+	const viewerId = randomUUID();
+	const viewerEmail = `file-qc-viewer-${viewerId}@example.test`;
+	const remediationPath = `${reportPath}/remediations`;
 	const context = await browser.newContext({
 		baseURL,
 		storageState: authenticated,
@@ -111,6 +210,7 @@ export async function verifyFileQcBrowser(
 	let seedAttempted = false;
 	let priorFeature: { value: unknown; updatedAt: string } | null = null;
 	let reviews = 0;
+	let starts = 0;
 	const flagsKey = sqlText(FEATURE_FLAGS_KEY);
 	try {
 		await context.addCookies([
@@ -126,6 +226,13 @@ export async function verifyFileQcBrowser(
 				url.pathname === findingPath &&
 				request.method() === "PATCH" &&
 				++reviews === 1
+			)
+				return route.continue();
+			if (
+				url.origin === baseURL &&
+				url.pathname === remediationPath &&
+				request.method() === "POST" &&
+				++starts === 1
 			)
 				return route.continue();
 			unexpected.push("Unexpected network request during File QC review");
@@ -244,6 +351,11 @@ INSERT INTO "FileQcFinding" ("organizationId", id, "qcJobId", "ruleId", category
 VALUES (${sqlText(orgId)}, '${findingId}', '${id}', 'COLOR_PRIMARIES', 'ARTIFACT_SPEC', 'ERROR', 0,
   ${PREVIEW.startSeconds}, ${PREVIEW.endSeconds}, '${START_TIMECODE}', '{"outcome":"unmeasuredFail"}',
   '{"required":true}', ${sqlText(FINDING)}, '${lease}/${findingId}.jpg');
+INSERT INTO "User" (id, email, "displayName", "passwordHash", role, "updatedAt")
+SELECT '${viewerId}', ${sqlText(viewerEmail)}, 'File QC history viewer', "passwordHash", 'VIEWER', now()
+FROM "User" WHERE email = ${sqlText(fixture.email)} AND "platformOwner";
+INSERT INTO "Membership" (id, "userId", "organizationId", role)
+VALUES ('${randomUUID()}', '${viewerId}', ${sqlText(orgId)}, 'VIEWER');
 COMMIT;`);
 
 		const unsigned = await browser.newContext({
@@ -376,6 +488,118 @@ COMMIT;`);
 		);
 		expect(english.toString()).toContain(FINDING);
 
+		await expect(
+			page.getByRole("heading", { name: "Automatic remediation" }),
+		).toBeVisible();
+		const start = page.getByRole("button", {
+			name: "Run remediation",
+			exact: true,
+		});
+		await expect(start).toBeDisabled();
+		await page.getByLabel("Remediation recipe").selectOption(RECIPE.kind);
+		const timecode = page.getByLabel("Start timecode");
+		await timecode.fill("invalid");
+		await start.click();
+		await expect(
+			page.getByText("Check the selected recipe settings."),
+		).toBeVisible();
+		expect(starts).toBe(0);
+		await timecode.fill(RECIPE.timecode);
+		const [submitted] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					new URL(response.url()).pathname === remediationPath &&
+					response.request().method() === "POST",
+			),
+			start.click(),
+		]);
+		expect(submitted.status()).toBe(202);
+		expect(submitted.request().postDataJSON()).toEqual({
+			recipe: RECIPE,
+			requestId: expect.stringMatching(/^[a-f0-9-]{36}$/u),
+		});
+		const queued = await submitted.json();
+		expect(queued).toMatchObject({ status: "PENDING", outputQcJobId: null });
+		assert.match(queued.id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u);
+		const dstKey = `bitovp-file-qc-remediation/${queued.id}/output.mov`;
+		await expect(page.getByText(dstKey, { exact: true })).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: "Cancel remediation" }),
+		).toBeVisible();
+		expect(
+			JSON.parse(
+				sql(
+					`SELECT recipes FROM "RemediationJob" WHERE ${owned} AND id = ${sqlText(queued.id)} AND "sourceQcJobId" = '${id}' AND "dstKey" = ${sqlText(dstKey)} AND status = 'PENDING';`,
+				),
+			),
+		).toEqual([RECIPE]);
+
+		// Model the completed verification result in the private fixture. The
+		// installed Worker stays stopped, so neither the source nor output is read.
+		const outputIdentity = {
+			...identity,
+			etag: '"synthetic-remediation-output"',
+		};
+		const outputTarget = {
+			...target,
+			key: dstKey,
+			objectVersion: verificationRequestSha256(outputIdentity),
+		};
+		const outputProvenance = { ...provenance, target: outputTarget };
+		sql(`BEGIN;
+INSERT INTO "FileQcJob" ("organizationId", id, direction, status, verdict, "requestHash",
+  "credentialId", "namespaceId", bucket, "objectKey", "sourceIdentity", "targetSha256", "targetBytes",
+  "profileSnapshot", provenance, "structuralProbe", "progressPct", "finishedAt", "updatedAt")
+SELECT "organizationId", '${verificationId}', 'OUTPUT', 'FINISHED', 'PASS', '${verificationRequestSha256(outputTarget)}',
+  "credentialId", "namespaceId", bucket, ${sqlText(dstKey)}, ${sqlJson(outputIdentity)}, "targetSha256", "targetBytes",
+  "profileSnapshot", ${sqlJson(outputProvenance)}, '{"container":{"durationMs":1000}}', 100, now(), now()
+FROM "FileQcJob" WHERE ${owned} AND id = '${id}';
+UPDATE "RemediationJob" SET status = 'FINISHED', "outputQcJobId" = '${verificationId}',
+  "dstSha256" = '${result.sha256}', attempts = 1, "finishedAt" = now(), "updatedAt" = now()
+WHERE ${owned} AND id = ${sqlText(queued.id)} AND "sourceQcJobId" = '${id}' AND status = 'PENDING';
+COMMIT;`);
+		await page.reload({ waitUntil: "domcontentloaded" });
+		await expect(
+			page.getByText("Verification passed", { exact: true }),
+		).toBeVisible();
+		const verification = page.getByRole("link", {
+			name: "Open verification QC",
+		});
+		await expect(verification).toHaveAttribute(
+			"href",
+			`/qc/files/${verificationId}`,
+		);
+		await verification.click();
+		await expect(
+			page.getByRole("heading", { name: dstKey, exact: true }),
+		).toBeVisible();
+		await page.goto(`/qc/files/${id}`, { waitUntil: "domcontentloaded" });
+		await expect(
+			page.getByRole("heading", { name: NAME, exact: true }),
+		).toBeVisible();
+
+		await verifyRemediationViewer(browser, {
+			baseURL,
+			organizationId: orgId,
+			userId: viewerId,
+			email: viewerEmail,
+			password: fixture.password,
+			sourceId: id,
+			remediationPath,
+			verificationId,
+			verificationKey: dstKey,
+			unexpected,
+		});
+		const history = await context.request.get(remediationPath, {
+			maxRedirects: 0,
+		});
+		expect(history.status()).toBe(200);
+		expect(await history.json()).toMatchObject({
+			jobs: [
+				{ id: queued.id, status: "FINISHED", outputQcJobId: verificationId },
+			],
+		});
+
 		await context.addCookies([
 			{ name: "ovp-locale", value: "ja", url: baseURL },
 		]);
@@ -455,10 +679,11 @@ COMMIT;`);
 		}
 		expect(unexpected).toEqual([]);
 		expect(reviews).toBe(1);
+		expect(starts).toBe(1);
 		info.annotations.push({
 			type: "evidence-scope",
 			description:
-				"Installed authenticated File QC profile/list/detail, version-bound interval playback and JPEG after reload, JSON/PDF and bilingual notices, audited waiver, and cross-organization denial. Synthetic report; Worker stopped.",
+				"Installed File QC version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Synthetic source and verification result with the Worker stopped.",
 		});
 	} finally {
 		try {
@@ -481,13 +706,17 @@ COMMIT;`);
 					const owned = `"organizationId" = ${sqlText(organization)}`;
 					const setting = `${owned} AND key = ${flagsKey}`;
 					sql(`BEGIN;
-DELETE FROM "AuditLog" WHERE ${owned} AND path = ${sqlText(findingPath)};
-DELETE FROM "FileQcJob" WHERE ${owned} AND id = '${id}';
+DELETE FROM "AuditLog" WHERE ${owned} AND path IN (${sqlText(findingPath)}, ${sqlText(remediationPath)});
+DELETE FROM "RemediationJob" WHERE ${owned} AND "sourceQcJobId" = '${id}';
+DELETE FROM "FileQcJob" WHERE ${owned} AND id IN ('${id}', '${verificationId}');
 DELETE FROM "QcProfile" WHERE ${owned} AND id = '${profileId}';
 DELETE FROM "AccessEvent" WHERE "organizationId" = '${otherOrgId}';
 DELETE FROM "AppSetting" WHERE "organizationId" = '${otherOrgId}';
 DELETE FROM "Membership" WHERE "organizationId" = '${otherOrgId}';
 DELETE FROM "Organization" WHERE id = '${otherOrgId}';
+DELETE FROM "AccessEvent" WHERE ${owned} AND "userId" = '${viewerId}';
+DELETE FROM "Membership" WHERE ${owned} AND "userId" = '${viewerId}';
+DELETE FROM "User" WHERE id = '${viewerId}';
 ${
 	priorFeature
 		? `UPDATE "AppSetting" SET value = ${sqlJson(priorFeature.value)}, "updatedAt" = ${sqlText(priorFeature.updatedAt)} WHERE ${setting};`

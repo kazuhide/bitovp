@@ -8,6 +8,7 @@ import {
 	type FileQcDirection,
 	normalizeFileQcIgnoreRegions,
 	type QcProfileRules,
+	remediationLoudnessRecipeSchema,
 	standardFileQcStageChecks,
 } from "@bitovp/core";
 import type { Prisma } from "@bitovp/db";
@@ -18,6 +19,13 @@ import {
 	type FileQcAnalysis,
 	type FileQcInterval,
 } from "./parser";
+import {
+	matchesRemediationCadence,
+	REMEDIATION_INTEGRATED_TOLERANCE_LU,
+	type readRemediationVerification,
+	remediationLoudnessMeetsTarget,
+	remediationStructureMismatches,
+} from "./remediation-verification";
 import type { NormalizedStructuralProbe } from "./structure";
 import type { FileQcVideoTimeline } from "./timeline";
 
@@ -106,10 +114,13 @@ export async function evaluateFileQcSignals(options: {
 	artifactConstraints: readonly ArtifactConstraint[];
 	direction: FileQcDirection;
 	requiresSignals: boolean;
+	requiresMeasuredLoudness?: boolean;
+	remediation?: ReturnType<typeof readRemediationVerification>;
 	signal: AbortSignal;
 	observedVideoTimeline?: FileQcVideoTimeline | null;
 	referenceVideoTimeline?: FileQcVideoTimeline | null;
 	referenceRequested?: boolean;
+	remediationEnabled?: boolean;
 }) {
 	const { structure, analysis, profile } = options;
 	const findings: Finding[] = [];
@@ -208,6 +219,62 @@ export async function evaluateFileQcSignals(options: {
 			{ required: true },
 		);
 	}
+	const remediationCadence = options.remediation?.cadence;
+	if (options.remediation) {
+		for (const issue of remediationStructureMismatches(
+			options.remediation.recipes,
+			structure,
+		))
+			emit(
+				issue.ruleId,
+				issue.category,
+				"ERROR",
+				issue.message,
+				issue.measured,
+				{ required: true },
+			);
+	}
+	if (
+		remediationCadence &&
+		!matchesRemediationCadence(
+			options.observedVideoTimeline,
+			remediationCadence.output,
+		)
+	)
+		emit(
+			"REMEDIATION_CADENCE_MISMATCH",
+			"VIDEO_TECH",
+			"ERROR",
+			"The decoded cadence or frame count does not match the requested telecine correction",
+			{
+				observed: options.observedVideoTimeline ?? null,
+				expected: remediationCadence.output,
+			},
+			{ required: true },
+		);
+	for (const target of options.remediation?.loudness ?? []) {
+		const streamIndex = structure.audio[target.audioOrdinal]?.index;
+		const measurements =
+			analysis?.completed && analysis.progress.ended
+				? analysis.audio.find(({ track }) => track.stream === streamIndex)
+						?.loudness
+				: undefined;
+		if (!remediationLoudnessMeetsTarget(measurements, target))
+			emit(
+				"REMEDIATION_LOUDNESS_TARGET",
+				"AUDIO_LOUDNESS",
+				"ERROR",
+				"The output track did not verify the requested loudness correction",
+				{
+					...target,
+					integratedCentiLufs: measurements?.integratedCentiLufs ?? null,
+					truePeakCentiDbTp: measurements?.truePeakCentiDbTp ?? null,
+					rangeCentiLu: measurements?.rangeCentiLu ?? null,
+					toleranceCentiLu: REMEDIATION_INTEGRATED_TOLERANCE_LU * 100,
+				},
+				{ streamIndex, required: true },
+			);
+	}
 	if (structure.unresolvedDolbyE) {
 		emit(
 			"AUDIO_TRACK_UNRESOLVED",
@@ -225,7 +292,9 @@ export async function evaluateFileQcSignals(options: {
 	if (
 		options.requiresSignals &&
 		!dolbyEOnly &&
-		(!analysis?.completed || !analysis.progress.ended)
+		(!analysis?.completed ||
+			!analysis.progress.ended ||
+			analysis.processErrors.count > 0)
 	) {
 		emit(
 			"MEDIA_SIGNAL_SCAN_INCOMPLETE",
@@ -389,6 +458,22 @@ export async function evaluateFileQcSignals(options: {
 		const track = analysis?.audio.find(
 			({ track }) => track.stream === streamIndex,
 		);
+		if (
+			options.requiresMeasuredLoudness &&
+			!audio.skipAudioAnalysis &&
+			(track?.loudness?.integratedCentiLufs == null ||
+				(track.loudness.truePeakCentiDbTp === null &&
+					!track.loudness.truePeakIsNegativeInfinity))
+		) {
+			emit(
+				"AUDIO_LOUDNESS_UNMEASURED",
+				"AUDIO_LOUDNESS",
+				"ERROR",
+				"Verification requires integrated loudness and true peak evidence",
+				{},
+				{ streamIndex, required: true },
+			);
+		}
 		if (!track) continue;
 		for (const interval of track.silence) {
 			emit(
@@ -554,7 +639,31 @@ export async function evaluateFileQcSignals(options: {
 		}
 	}
 
-	if (options.direction === "OUTPUT" && options.referenceRequested) {
+	if (
+		options.direction === "OUTPUT" &&
+		options.referenceRequested &&
+		remediationCadence
+	) {
+		// The inherited intake can predate the cadence change that the
+		// remediation restores. The output's own cadence check remains required.
+		const reference = options.referenceVideoTimeline;
+		if (
+			!matchesRemediationCadence(reference, remediationCadence.source) &&
+			!matchesRemediationCadence(reference, remediationCadence.output)
+		)
+			emit(
+				"REMEDIATION_REFERENCE_CADENCE_MISMATCH",
+				"VIDEO_TECH",
+				"ERROR",
+				"The inherited reference must match the measured source or corrected cadence and frame count",
+				{
+					reference: reference ?? null,
+					expected: remediationCadence.source,
+					expectedAfterCorrection: remediationCadence.output,
+				},
+				{ required: true },
+			);
+	} else if (options.direction === "OUTPUT" && options.referenceRequested) {
 		const output = options.observedVideoTimeline;
 		const input = options.referenceVideoTimeline;
 		const cadence = (timeline: FileQcVideoTimeline) =>
@@ -676,6 +785,84 @@ export async function evaluateFileQcSignals(options: {
 		});
 	}
 
+	const loudnessRecommendations = new Map<
+		number,
+		{
+			ruleIds: string[];
+			recipe: ReturnType<typeof remediationLoudnessRecipeSchema.parse>;
+		}
+	>();
+	if (
+		options.remediationEnabled &&
+		analysis?.completed &&
+		analysis.progress.ended &&
+		!findings.some((finding) => finding.severity === "FATAL")
+	) {
+		for (const audio of structure.audio) {
+			if (
+				!audio.codec ||
+				audio.skipAudioAnalysis ||
+				audio.isDolbyE !== false ||
+				audio.hasAtmos === true ||
+				!audio.channels ||
+				!audio.sampleRate
+			)
+				continue;
+			const report = analysis.audio.find(
+				({ track }) => track.stream === audio.index,
+			);
+			const integrated = report?.loudness?.integratedCentiLufs;
+			if (integrated == null || integrated <= -7_000) continue;
+			const affected = findings.filter(
+				(finding) =>
+					finding.category === "AUDIO_LOUDNESS" &&
+					(finding.severity === "WARN" || finding.severity === "ERROR") &&
+					!finding.ignoredByRegion &&
+					finding.streamIndex === audio.index &&
+					["AUDIO_LOUDNESS_TARGET", "AUDIO_TRUE_PEAK"].includes(finding.ruleId),
+			);
+			if (affected.length === 0) continue;
+			const recipe = remediationLoudnessRecipeSchema.safeParse({
+				kind: "LOUDNESS_2PASS_NORMALIZE",
+				audioStreamIndex: audio.index,
+				targetLufs:
+					fileQcThreshold(
+						profile,
+						"AUDIO_LOUDNESS_TARGET",
+						"targetCentiLufs",
+						-2_400,
+					) / 100,
+				truePeakDbtp:
+					fileQcThreshold(
+						profile,
+						"AUDIO_TRUE_PEAK",
+						"maximumCentiDbTp",
+						-200,
+					) / 100,
+			});
+			if (recipe.success) {
+				loudnessRecommendations.set(audio.index, {
+					ruleIds: affected.map(({ ruleId }) => ruleId),
+					recipe: recipe.data,
+				});
+			}
+		}
+	}
+	const recommendedActions = [...loudnessRecommendations.values()];
+	const candidateRules = new Set(
+		recommendedActions.flatMap(({ ruleIds }) => ruleIds),
+	);
+	for (const finding of findings) {
+		if (
+			finding.severity === "ERROR" &&
+			!finding.ignoredByRegion &&
+			(finding.category !== "AUDIO_LOUDNESS" ||
+				!loudnessRecommendations
+					.get(finding.streamIndex ?? -1)
+					?.ruleIds.includes(finding.ruleId))
+		)
+			candidateRules.delete(finding.ruleId);
+	}
 	const verdict = computeFileQcVerdict(
 		findings.map((finding, i) => ({
 			id: String(i),
@@ -684,8 +871,8 @@ export async function evaluateFileQcSignals(options: {
 			ignoredByRegion: finding.ignoredByRegion ?? false,
 			review: "OPEN",
 		})),
-		[],
-		false,
+		[...candidateRules],
+		options.remediationEnabled === true,
 	);
 	const count = { INFO: 0, WARN: 0, ERROR: 0, FATAL: 0 };
 	for (const finding of findings) {
@@ -696,6 +883,8 @@ export async function evaluateFileQcSignals(options: {
 		verdict,
 		findings,
 		findingCounts: count,
+		recommendedActions:
+			recommendedActions.length > 0 ? recommendedActions : undefined,
 		signalSummary:
 			artifactConstraintResults.length > 0
 				? { ...summary, artifactConstraintResults }

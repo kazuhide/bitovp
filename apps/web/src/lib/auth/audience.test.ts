@@ -469,6 +469,18 @@ const MIXED_SURFACES: readonly SurfaceContract[] = [
 	{
 		page: "/qc/files/[id]",
 		floor: "OPERATOR",
+		api: "/api/file-qc/jobs/job-1/remediations",
+		method: "POST",
+	},
+	{
+		page: "/qc/files/[id]",
+		floor: "OPERATOR",
+		api: "/api/file-qc/jobs/job-1/remediations/remediation-1/cancel",
+		method: "POST",
+	},
+	{
+		page: "/qc/files/[id]",
+		floor: "OPERATOR",
 		api: "/api/file-qc/jobs/job-1/cancel",
 		method: "POST",
 	},

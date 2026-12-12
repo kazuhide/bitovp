@@ -1,6 +1,10 @@
 "use client";
 
 import {
+	standardFileQcProfileSchema,
+	supportsFileQcRemediationOutputProfile,
+} from "@bitovp/core";
+import {
 	useInfiniteQuery,
 	useMutation,
 	useQueryClient,
@@ -25,8 +29,16 @@ import {
 	isActiveFileQcStatus,
 } from "../file-qc-shared";
 import { FileQcFindingPlayback } from "./file-qc-finding-playback";
+import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
 
 const detailKey = (id: string) => ["file-qc-detail", id] as const;
+const audioInventory = z.object({
+	audio: z.array(z.object({ index: z.number().int().nonnegative() })),
+});
+const remediationProfileSnapshot = z.object({
+	formatVersion: z.literal(1),
+	rules: z.object({ standardProfile: standardFileQcProfileSchema }),
+});
 const reviewStatuses = [
 	"OPEN",
 	"CONFIRMED",
@@ -373,6 +385,10 @@ export function FileQcDetailClient({
 		: findings;
 	const active = job && isActiveFileQcStatus(job.status);
 	const finished = job?.status === "FINISHED";
+	const audio = audioInventory.safeParse(job?.structuralProbe);
+	const remediationProfile = remediationProfileSnapshot.safeParse(
+		job?.profileSnapshot,
+	);
 	const provenance = verifiedProvenance.safeParse(job?.provenance);
 	const versionId = job?.sourceIdentity?.versionId;
 	const playbackVideo =
@@ -569,6 +585,21 @@ export function FileQcDetailClient({
 								)}
 							</ul>
 						</section>
+					) : null}
+					{finished ? (
+						<FileQcRemediationPanel
+							id={id}
+							allowStart={
+								remediationProfile.success &&
+								supportsFileQcRemediationOutputProfile(
+									remediationProfile.data.rules.standardProfile,
+								)
+							}
+							recommendedActions={job.recommendedActions}
+							audioIndexes={
+								audio.success ? audio.data.audio.map(({ index }) => index) : []
+							}
+						/>
 					) : null}
 					<section className="space-y-2">
 						<FieldRow className="justify-between">

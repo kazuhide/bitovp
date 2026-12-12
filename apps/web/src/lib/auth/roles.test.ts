@@ -589,7 +589,8 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		const previewPath = "/api/file-qc/jobs/j/findings/f/preview";
 		expect(evaluateRole("VIEWER", previewPath, "GET").allowed).toBe(false);
 		expect(evaluateRole("OPERATOR", previewPath, "GET").allowed).toBe(true);
-		expect(guarded.length).toBe(243);
-		expect(methods.length).toBe(343);
+		// Remediation adds one read handler and two operator mutation handlers.
+		expect(guarded.length).toBe(245);
+		expect(methods.length).toBe(346);
 	});
 });

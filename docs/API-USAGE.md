@@ -810,6 +810,19 @@ a short-lived grant tied to the finding, session and recorded object version.
 An ADMIN can add an organization profile with `POST` and edit it with
 `PATCH /api/file-qc/profiles/<id>`. Include `expectedRevision` when editing.
 
+For a finished File QC report, an OPERATOR can submit a correction to
+`POST /api/file-qc/jobs/<id>/remediations`. For example,
+`{"recipe":{"kind":"LOUDNESS_2PASS_NORMALIZE","audioStreamIndex":1,"targetLufs":-24}}`
+normalizes one measured track. Include a `requestId` UUID to reuse the request
+after an ambiguous response. The source credential must support a native S3
+create-only upload. The correction uses a separate key in the source bucket.
+
+`GET /api/file-qc/jobs/<id>/remediations` returns up to 50 recent corrections.
+The response includes `outputQcJobId` after the version-bound output joins the
+QC queue. `FINISHED` means the exact corrected output passed verification.
+An OPERATOR can request cancellation with
+`POST /api/file-qc/jobs/<id>/remediations/<remediationId>/cancel`.
+
 ## Workflow 4 — presets as job templates
 
 ```bash

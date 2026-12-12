@@ -177,8 +177,10 @@ The installed File QC case seeds a tenant-scoped report with a JPEG from
 synthetic media. It checks the profile list, report and thumbnail after reload,
 JSON and PDF downloads, notices in both languages, and a reasoned review with
 audit readback. It also checks that unsigned report and thumbnail requests
-are refused. The stopped Worker and synthetic report scope the result to
-installed Web behavior and persisted evidence.
+are refused. The administrator queues a remediation from the report, and a
+separate viewer can open its synthetic verification link and receives a refusal
+when submitting a remediation. The stopped Worker scopes the result to installed
+Web behavior and persisted evidence.
 
 See [the Bombadil evaluation](./bombadil-evaluation.md) for scope, retained
 artifacts and the distinction between component and installed evidence.

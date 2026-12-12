@@ -56,6 +56,12 @@ private structure RemediationOutput where
   outputPasses : Bool
   deriving ToJson
 
+private structure RemediationCapacityResult where
+  claim : Option RemediationAttemptCounts
+  nextRenderAttempt : Option Nat
+  refund : Option RemediationAttemptCounts
+  deriving ToJson
+
 /-- Canonical records include every field, with null for absent options. Reject misspelled
 and unknown fields throughout the request, including nested named event variants. -/
 private def decode [FromJson α] [ToJson α] (json : Json) : Except String α := do
@@ -120,6 +126,11 @@ private def runRequest (json : Json) : Except String Json := do
     { nextAttempt := nextAttempt i.step
       outputPasses := i.output.any fun output => remediationOutputPasses i.step output i.postQc
       : RemediationOutput }
+  | "remediationCapacity" => evaluate input fun (i : RemediationCapacityInput) =>
+    { claim := reserveRemediationAttempt i.current i.maxAttempts
+      nextRenderAttempt := reserveRemediationRenderAttempt i.current i.maxAttempts
+      refund := refundRemediationCapacityWait i
+      : RemediationCapacityResult }
   | _ => throw "unknown operation"
 
 private inductive JsonStringScan where

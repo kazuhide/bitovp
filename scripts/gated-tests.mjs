@@ -69,6 +69,8 @@ export const NATIVE_MEDIA = [
 		directory: "apps/worker",
 		files: {
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
+			"src/file-qc/remediation-executor.ffmpeg.test.ts": 15,
+			"src/file-qc/remediation-recipes.ffmpeg.test.ts": 4,
 			"src/file-qc/scan.ffmpeg.test.ts": 30,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
@@ -86,7 +88,10 @@ export const CLIP_RECOVERY = {
 export const FILE_QC_ROUND_TRIP = {
 	workspace: "@bitovp/web",
 	directory: "apps/web",
-	files: { "src/app/storage/file-qc-round-trip.native.test.ts": 1 },
+	files: {
+		"src/app/storage/file-qc-round-trip.native.test.ts": 1,
+		"src/app/storage/file-qc-remediation-round-trip.native.test.ts": 1,
+	},
 };
 
 /**
@@ -446,7 +451,7 @@ export async function runFileQcRoundTrip(
 					timeout: LIMIT,
 				},
 			);
-			notify("File QC round trip: 1 measured report case passed, 0 skipped");
+			notify("File QC round trip: 2 measured cases passed, 0 skipped");
 		},
 	});
 }

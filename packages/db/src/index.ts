@@ -189,6 +189,25 @@ export {
 	readLiveToVodAttempt,
 } from "./live-to-vod-state";
 export type {
+	CreateRemediationJobInput,
+	RemediationLease,
+} from "./remediation-jobs";
+export {
+	assertRemediationOutputProfileSupported,
+	attachRemediationValidation,
+	authorizeRemediationSpoolReclaim,
+	beginRemediationRenderAfterMissingOutput,
+	claimRemediationJob,
+	commitRemediationDestinationDigest,
+	createRemediationJob,
+	failRemediationJob,
+	findReconcilableRemediationJobs,
+	pageClaimableRemediationJobs,
+	reconcileRemediationValidation,
+	renewRemediationLease,
+	requestRemediationCancellation,
+} from "./remediation-jobs";
+export type {
 	ResetCleanupAccount,
 	ResetCleanupEncoding,
 	ResetCleanupPayload,

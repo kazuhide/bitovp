@@ -166,6 +166,44 @@ def remediation_cases():
         yield name, "remediation", data | changes, dict(nextAttempt=next_attempt, outputPasses=passes)
 
 
+def remediation_capacity_cases():
+    fresh = dict(attempts=1, recoveryAttempts=0, dstSha256=None)
+    recovery = dict(attempts=1, recoveryAttempts=3, dstSha256="a" * 64)
+    readback = recovery | dict(recoveryAttempts=2)
+    idle = fresh | dict(attempts=0)
+    data = dict(current=fresh, maxAttempts=1, canceled=False, hasValidation=False,
+                error="FILE_QC_SCRATCH_FULL", waitForCapacity=fresh)
+    recovering = data | dict(current=recovery, maxAttempts=2, waitForCapacity=recovery,
+                             error="FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE")
+    no_attempt = dict(claim=None, nextRenderAttempt=None, refund=None)
+    yield "return the last render reservation", "remediationCapacity", data, no_attempt | dict(
+        refund=dict(attempts=0, recoveryAttempts=0))
+    yield "return the last recovery reservation", "remediationCapacity", recovering, no_attempt | dict(
+        nextRenderAttempt=2, refund=dict(attempts=1, recoveryAttempts=2))
+    yield "read-only recovery at the render limit", "remediationCapacity", recovering | dict(
+        current=readback, maxAttempts=1, waitForCapacity=readback), no_attempt | dict(
+            claim=dict(attempts=1, recoveryAttempts=3))
+    yield "changed destination digest", "remediationCapacity", recovering | dict(
+        waitForCapacity=recovery | dict(dstSha256="b" * 64)), no_attempt | dict(nextRenderAttempt=2)
+    yield "reserve the first render from zero", "remediationCapacity", data | dict(
+        current=idle, waitForCapacity=idle), no_attempt | dict(
+            claim=dict(attempts=1, recoveryAttempts=0), nextRenderAttempt=1)
+    for count in [-1, 4]:
+        for destination in [None, recovery["dstSha256"]]:
+            invalid = readback | dict(recoveryAttempts=count, dstSha256=destination)
+            request = recovering | dict(current=invalid, waitForCapacity=invalid)
+            yield (f"reject corrupt recovery count {count} with destination {destination is not None}",
+                   "remediationCapacity", request, no_attempt)
+    for name, changes in [
+        ("canceled reservation", dict(canceled=True)),
+        ("linked validation report", dict(hasValidation=True)),
+        ("no pre-render wait receipt", dict(waitForCapacity=None)),
+        ("outdated attempt count", dict(waitForCapacity=fresh | dict(attempts=0))),
+        ("failed upload", dict(error="REMEDIATION_UPLOAD_UNCONFIRMED")),
+    ]:
+        yield name, "remediationCapacity", data | changes, no_attempt
+
+
 def profile_cases():
     stages = {
         "STANDARD_FULL_GUARD": (("FULL", "REQUIRED", "OFF"), ("TARGETED", "IF_AUDIO_CHANGED", "BY_POLICY")),
@@ -286,6 +324,9 @@ class OracleTest(unittest.TestCase):
 
     def test_remediation(self):
         self.assert_cases(remediation_cases())
+
+    def test_remediation_capacity(self):
+        self.assert_cases(remediation_capacity_cases())
 
     def test_profiles(self):
         self.assert_cases(profile_cases())

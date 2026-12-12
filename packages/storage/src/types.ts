@@ -198,6 +198,27 @@ export type PutObjectInput = {
 	signal?: AbortSignal;
 };
 
+/** The destination key already exists or a concurrent conditional write conflicted. */
+export class ObjectCreateConflictError extends Error {
+	constructor(cause?: unknown) {
+		super(
+			"The destination object could not be created because of a write conflict",
+			{
+				cause,
+			},
+		);
+		this.name = "ObjectCreateConflictError";
+	}
+}
+
+/** The local file exceeds the single-request create-only upload limit. */
+export class ObjectCreateSizeLimitError extends RangeError {
+	constructor() {
+		super("Create-only upload exceeds the single PUT size limit");
+		this.name = "ObjectCreateSizeLimitError";
+	}
+}
+
 export type BucketCorsRule = {
 	allowedOrigins: string[];
 	allowedMethods: string[];
@@ -226,6 +247,8 @@ export interface ObjectStorageBrowser {
 	 * and the caller says so instead of guessing an upload path.
 	 */
 	putObject?(input: PutObjectInput): Promise<void>;
+	/** Atomically create a new key and return the provider's write identity. */
+	putObjectIfAbsent?(input: PutObjectInput): Promise<ObjectVersion>;
 	/**
 	 * Optional capability: the object's current version identity, without
 	 * transferring it (audit CRITICAL-2).

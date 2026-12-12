@@ -19,6 +19,12 @@ import {
 	type FileQcReferenceReport,
 } from "../../../packages/core/src/file-qc/reference-diff";
 import {
+	refundRemediationCapacityWait,
+	type RemediationCapacityInput,
+	reserveRemediationAttempt,
+	reserveRemediationRenderAttempt,
+} from "../../../packages/core/src/file-qc/remediation-attempts";
+import {
 	type ArtifactCheck,
 	type ArtifactConstraint,
 	type ArtifactConstraintOutcome,
@@ -98,6 +104,7 @@ type InputByOperation = {
 		intake: Omit<FileQcReferenceReport, "status"> | null;
 		output: FileQcOutputFinding;
 	};
+	remediationCapacity: RemediationCapacityInput;
 };
 
 type Operation = keyof InputByOperation;
@@ -195,6 +202,14 @@ function evaluateInTypeScript(entry: Request): unknown {
 				matchedIntakeReportId: result.matchedIntakeReportId,
 			};
 		}
+		case "remediationCapacity": {
+			const { current, maxAttempts } = entry.input;
+			return {
+				claim: reserveRemediationAttempt(current, maxAttempts),
+				nextRenderAttempt: reserveRemediationRenderAttempt(current, maxAttempts),
+				refund: refundRemediationCapacityWait(entry.input),
+			};
+		}
 	}
 }
 
@@ -233,8 +248,8 @@ function handWrittenFixtures(): Fixture[] {
 				"-c",
 				[
 					"import json",
-					"from test_cli import artifact_cases, profile_cases, publish_cases, reference_cases, region_cases, verdict_cases, request",
-					"cases = [*artifact_cases(), *verdict_cases(), *publish_cases(), *profile_cases(), *region_cases(), *reference_cases()]",
+					"from test_cli import artifact_cases, profile_cases, publish_cases, reference_cases, region_cases, remediation_capacity_cases, verdict_cases, request",
+					"cases = [*artifact_cases(), *verdict_cases(), *publish_cases(), *profile_cases(), *region_cases(), *reference_cases(), *remediation_capacity_cases()]",
 					"print(json.dumps([dict(name=name, request=request(op, data), expected=expected) for name, op, data, expected in cases]))",
 				].join("\n"),
 			],
@@ -436,7 +451,7 @@ function deterministicRequests(): Request[] {
 	return requests;
 }
 
-test("Lean and TypeScript satisfy the existing artifact, verdict, publication, profile, interval and reference fixtures", () => {
+test("Lean and TypeScript satisfy the handwritten File QC fixtures", () => {
 	const fixtures = handWrittenFixtures();
 	const results = evaluateInLean(fixtures.map((fixture) => fixture.request));
 	for (const [index, fixture] of fixtures.entries()) {
@@ -529,6 +544,49 @@ test("Lean and TypeScript agree on every DeliverySpec outcome and configured sev
 test("Lean and TypeScript agree on 1,000 deterministic artifact, delivery, verdict, publish and profile requests", () => {
 	const requests = deterministicRequests();
 	assert.equal(requests.length, 1_000);
+	const expected = evaluateInLean(requests);
+	for (const [index, entry] of requests.entries()) {
+		assert.deepEqual(
+			evaluateInTypeScript(entry),
+			expected[index],
+			`request ${index}: ${JSON.stringify(entry)}`,
+		);
+	}
+});
+
+test("Lean and TypeScript agree on the small-state remediation capacity boundary", () => {
+	const requests: Request[] = [];
+	for (const maxAttempts of [1, 2, 3]) {
+		for (let attempts = 0; attempts <= maxAttempts; attempts++) {
+			for (const recoveryAttempts of [-1, 0, 1, 2, 3, 4]) {
+				for (const dstSha256 of [null, "a".repeat(64)]) {
+					const current = { attempts, recoveryAttempts, dstSha256 };
+					const candidate = {
+						current,
+						maxAttempts,
+						canceled: false,
+						hasValidation: false,
+						error: "FILE_QC_SCRATCH_FULL",
+						waitForCapacity: current,
+					};
+					const variants: Partial<RemediationCapacityInput>[] = [
+						{},
+						{ error: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE" },
+						{ error: "REMEDIATION_UPLOAD_UNCONFIRMED" },
+						{ canceled: true },
+						{ hasValidation: true },
+						{ waitForCapacity: null },
+						{ waitForCapacity: { ...current, attempts: attempts + 1 } },
+						{ waitForCapacity: { ...current, recoveryAttempts: recoveryAttempts + 1 } },
+						{ waitForCapacity: { ...current, dstSha256: "b".repeat(64) } },
+					];
+					for (const variant of variants)
+						requests.push(request("remediationCapacity", { ...candidate, ...variant }));
+				}
+			}
+		}
+	}
+	assert.equal(requests.length, 972);
 	const expected = evaluateInLean(requests);
 	for (const [index, entry] of requests.entries()) {
 		assert.deepEqual(

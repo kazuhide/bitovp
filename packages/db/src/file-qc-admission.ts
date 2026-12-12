@@ -149,12 +149,11 @@ function isRevision(value: number | null): boolean {
 	);
 }
 
-/** Posts an immutable request; manual requests without a trigger create separate reports. */
-export async function createFileQcJob(
-	prisma: AppPrismaClient,
+/** Prepare immutable job evidence for insertion in the caller's tenant transaction. */
+export function prepareFileQcJobData(
+	organizationId: string,
 	input: CreateFileQcJobInput,
 ) {
-	const organizationId = requireFileQcOrganization(prisma);
 	const {
 		credentialId,
 		namespaceId,
@@ -197,6 +196,24 @@ export async function createFileQcJob(
 		profileSnapshot: parseFileQcProfileSnapshot(input.profileSnapshot),
 	};
 	const requestHash = verificationRequestSha256(evidence);
+	return { ...evidence, organizationId, triggerKey, requestHash };
+}
+
+/** Posts an immutable request; manual requests without a trigger create separate reports. */
+export async function createFileQcJob(
+	prisma: AppPrismaClient,
+	input: CreateFileQcJobInput,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	const data = prepareFileQcJobData(organizationId, input);
+	const {
+		triggerKey,
+		requestHash,
+		qcProfileId,
+		qcProfileRevision,
+		direction,
+		profileSnapshot,
+	} = data;
 
 	return prisma.$transaction(async (tx) => {
 		if (triggerKey !== null) {
@@ -221,18 +238,17 @@ export async function createFileQcJob(
 			const rules = qcProfileRulesSchema.safeParse(profile?.rules);
 			if (
 				!profile ||
-				profile.direction !== direction.data ||
+				profile.direction !== direction ||
 				profile.revision !== qcProfileRevision ||
 				!rules.success ||
 				verificationRequestSha256(rules.data) !==
-					verificationRequestSha256(evidence.profileSnapshot.rules)
+					verificationRequestSha256(profileSnapshot.rules)
 			) {
 				throw new FileQcRequestConflict(
 					"Selected QC profile no longer matches",
 				);
 			}
 		}
-		const data = { ...evidence, organizationId, triggerKey, requestHash };
 		if (triggerKey === null)
 			return { job: await tx.fileQcJob.create({ data }), replayed: false };
 

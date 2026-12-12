@@ -1,10 +1,13 @@
 import { BITMOVIN_METHODOLOGY, BITMOVIN_PAYG } from "@bitovp/core/work-order";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import type {
-	WorkOrderPreview,
-	WorkOrderPreviewRequest,
-	WorkOrderPreviewRow,
+import type { SealedCreationReceipt } from "@/lib/creation-submission";
+import {
+	type WorkOrderPreview,
+	type WorkOrderPreviewRequest,
+	type WorkOrderPreviewRow,
+	type WorkOrderReviewedBatch,
+	workOrderCanQueue,
 } from "./contract";
 import type { IntakeCopy } from "./copy";
 
@@ -103,18 +106,18 @@ export function IntakeResults({
 	copy,
 	locale,
 	reviewed,
-	queued,
+	receipts,
 	working,
 	queue,
 }: {
 	copy: IntakeCopy;
 	locale: string;
-	reviewed: { request: WorkOrderPreviewRequest; result: WorkOrderPreview };
-	queued: Record<string, string>;
+	reviewed: WorkOrderReviewedBatch;
+	receipts: ReadonlyMap<string, SealedCreationReceipt>;
 	working?: string;
 	queue: (row: WorkOrderPreviewRow) => Promise<void>;
 }) {
-	const { result, request } = reviewed;
+	const { result, request, rowDigests } = reviewed;
 	const { numeric, currency } = valueFormat(locale, copy);
 	return (
 		<section aria-labelledby="intake-review" className="space-y-5">
@@ -136,9 +139,17 @@ export function IntakeResults({
 							? null
 							: estimate.baseMilliMinutes / 1000;
 					const rate = request.pricing.contractUsdPerBillableMinute;
-					const jobId = Object.hasOwn(queued, row.id)
-						? queued[row.id]
-						: undefined;
+					const intentDigest = rowDigests.get(row.id);
+					const receipt = intentDigest ? receipts.get(intentDigest) : undefined;
+					const jobId =
+						receipt?.status === "accepted" ? receipt.resourceId : undefined;
+					const canQueue = workOrderCanQueue(row.launchDigest, receipt);
+					const receiptNotice =
+						receipt?.status === "gone"
+							? copy.receiptGone
+							: receipt?.status === "pending" && !canQueue
+								? copy.receiptPending
+								: undefined;
 					return (
 						<li
 							key={row.id}
@@ -147,18 +158,24 @@ export function IntakeResults({
 							<div className="min-w-0">
 								<h3 className="break-all font-semibold">{row.name}</h3>
 								<p className="break-all text-sm text-zinc-400">
-									{row.id} / {row.template}
+									{row.id}
+									{!jobId && ` / ${row.template}`}
 								</p>
-								<p className="mt-2 text-sm text-zinc-300">
-									{copy.priority} {numeric(row.priority)} · AISA{" "}
-									{row.aisa ? "ON" : "OFF"}
-								</p>
-								{row.regions.length > 0 && (
+								{!jobId && (
+									<p className="mt-2 text-sm text-zinc-300">
+										{copy.priority} {numeric(row.priority)} · AISA{" "}
+										{row.aisa ? "ON" : "OFF"}
+									</p>
+								)}
+								{!jobId && row.regions.length > 0 && (
 									<p className="break-words text-sm text-zinc-400">
 										{copy.region} {row.regions.join(", ")}
 									</p>
 								)}
-								{row.errors.length > 0 && (
+								{receiptNotice && (
+									<p className="text-sm text-amber-300">{receiptNotice}</p>
+								)}
+								{!jobId && row.errors.length > 0 && (
 									<ul
 										aria-label={copy.error}
 										className="mt-1 space-y-1 text-sm text-red-300"
@@ -173,65 +190,67 @@ export function IntakeResults({
 									</ul>
 								)}
 							</div>
-							<div className="min-w-0">
-								<p className="text-sm text-zinc-300">
-									{copy.encoding}{" "}
-									<strong className="text-zinc-50 tabular-nums">
-										{numeric(minutes)}
-									</strong>
-								</p>
-								{rate !== undefined && (
+							{!jobId && (
+								<div className="min-w-0">
 									<p className="text-sm text-zinc-300">
-										{copy.baseUsd}{" "}
+										{copy.encoding}{" "}
 										<strong className="text-zinc-50 tabular-nums">
-											{currency(minutes === null ? null : minutes * rate)}
+											{numeric(minutes)}
 										</strong>
 									</p>
-								)}
-								{row.operationCount !== undefined && (
-									<details className="mt-1 space-y-1">
-										<summary className="cursor-pointer text-sm text-zinc-200">
-											{copy.plan}
-										</summary>
-										<p className="text-xs text-zinc-400">
-											{copy.operationCount} {numeric(row.operationCount)}
+									{rate !== undefined && (
+										<p className="text-sm text-zinc-300">
+											{copy.baseUsd}{" "}
+											<strong className="text-zinc-50 tabular-nums">
+												{currency(minutes === null ? null : minutes * rate)}
+											</strong>
 										</p>
-										<p className="break-all text-xs text-zinc-400">
-											{row.destinations?.join(", ")} · {row.outputPrefix}
-										</p>
-										<p className="text-xs text-zinc-400">
-											{copy.estimateInput} {row.inputCodec ?? copy.unknown} /{" "}
-											{numeric(row.inputBitrateMbps)} Mbps /{" "}
-											{numeric(row.durationSeconds)} s
-										</p>
-										{estimate && (
+									)}
+									{row.operationCount !== undefined && (
+										<details className="mt-1 space-y-1">
+											<summary className="cursor-pointer text-sm text-zinc-200">
+												{copy.plan}
+											</summary>
 											<p className="text-xs text-zinc-400">
-												{copy.encodeFactors}{" "}
-												{[
-													estimate.weightedOutputFactor,
-													estimate.codecMultiplier,
-													estimate.bitrateMultiplier,
-													estimate.passMultiplier,
-												]
-													.map(numeric)
-													.join(" × ")}
+												{copy.operationCount} {numeric(row.operationCount)}
 											</p>
-										)}
-										{row.warnings.map((warning) => (
-											<p
-												key={warning}
-												className="break-all text-xs text-amber-300"
-											>
-												{warning}
+											<p className="break-all text-xs text-zinc-400">
+												{row.destinations?.join(", ")} · {row.outputPrefix}
 											</p>
-										))}
-									</details>
-								)}
-							</div>
+											<p className="text-xs text-zinc-400">
+												{copy.estimateInput} {row.inputCodec ?? copy.unknown} /{" "}
+												{numeric(row.inputBitrateMbps)} Mbps /{" "}
+												{numeric(row.durationSeconds)} s
+											</p>
+											{estimate && (
+												<p className="text-xs text-zinc-400">
+													{copy.encodeFactors}{" "}
+													{[
+														estimate.weightedOutputFactor,
+														estimate.codecMultiplier,
+														estimate.bitrateMultiplier,
+														estimate.passMultiplier,
+													]
+														.map(numeric)
+														.join(" × ")}
+												</p>
+											)}
+											{row.warnings.map((warning) => (
+												<p
+													key={warning}
+													className="break-all text-xs text-amber-300"
+												>
+													{warning}
+												</p>
+											))}
+										</details>
+									)}
+								</div>
+							)}
 							{jobId ? (
 								<Link
 									href={`/vod/jobs/${jobId}`}
-									className="justify-self-start text-sm text-emerald-300 underline underline-offset-4"
+									className="justify-self-start text-sm text-emerald-300 underline underline-offset-4 lg:col-start-3"
 								>
 									{copy.queued}
 								</Link>
@@ -239,7 +258,7 @@ export function IntakeResults({
 								<Button
 									type="button"
 									variant="secondary"
-									disabled={!row.launchDigest || working !== undefined}
+									disabled={!canQueue || working !== undefined}
 									className="justify-self-start"
 									onClick={() => void queue(row)}
 								>

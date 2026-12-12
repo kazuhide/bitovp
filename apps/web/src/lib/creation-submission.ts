@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { apiFetch } from "./api";
+import { ApiError, apiFetch } from "./api";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
@@ -31,12 +31,23 @@ export class CreationSubmissionError extends Error {
 }
 
 const baseSchema = z.object({ id: z.uuid(), createdAt: z.number().finite() });
+const receiptSealSchema = z.strictObject({
+	batch: z.string().regex(/^[a-f0-9]{32}$/),
+	requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type CreationReceiptSeal = z.infer<typeof receiptSealSchema>;
+export type SealedCreationReceipt =
+	| { intentDigest: string; status: "accepted"; resourceId: string }
+	| { intentDigest: string; status: "pending"; requestSha256: string }
+	| { intentDigest: string; status: "gone" };
+
 const pendingSchema = baseSchema.extend({
 	digest: z.string().regex(/^[a-f0-9]{64}$/),
 	nonce: z.string().regex(/^[a-f0-9]{32}$/),
 	requestKey: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
 	format: z.literal("effective-template").optional(),
 	currentLiveWizard: z.literal(true).optional(),
+	seal: receiptSealSchema.optional(),
 });
 const stateSchema = z.object({
 	version: z.literal(1),
@@ -69,6 +80,10 @@ async function sha256(value: string) {
 		new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
 		(byte) => byte.toString(16).padStart(2, "0"),
 	).join("");
+}
+
+export function creationIntentDigest(intent: unknown) {
+	return sha256(canonicalJson(intent));
 }
 
 /** Persist only request digests and random seed metadata, never plans or credentials.
@@ -112,23 +127,34 @@ export function createSubmissionClient(
 			throw new CreationSubmissionError("storage");
 		}
 	}
+	function lookupReceipt(receipt: PendingCreation, requestSha256: string) {
+		beforeSend?.();
+		return send(endpoint, {
+			method: "GET",
+			cache: "no-store",
+			headers: {
+				...headers,
+				"Idempotency-Key": receipt.requestKey,
+				[CREATE_REQUEST_DIGEST_HEADER]: requestSha256,
+			},
+		});
+	}
+
 	async function sendRequest(
 		receipt: PendingCreation,
 		body: unknown,
 		replayOnly = false,
 	) {
-		const digest = replayOnly
-			? await sha256(canonicalCreateRequestJson(body))
-			: undefined;
+		if (replayOnly)
+			return lookupReceipt(
+				receipt,
+				await sha256(canonicalCreateRequestJson(body)),
+			);
 		beforeSend?.();
 		return send(endpoint, {
-			method: replayOnly ? "GET" : "POST",
-			headers: {
-				...headers,
-				"Idempotency-Key": receipt.requestKey,
-				...(digest && { [CREATE_REQUEST_DIGEST_HEADER]: digest }),
-			},
-			...(replayOnly ? { cache: "no-store" } : { body: JSON.stringify(body) }),
+			method: "POST",
+			headers: { ...headers, "Idempotency-Key": receipt.requestKey },
+			body: JSON.stringify(body),
 		});
 	}
 	return {
@@ -150,13 +176,51 @@ export function createSubmissionClient(
 				nonce: state.formSeed.id.replaceAll("-", ""),
 			};
 		},
+		async recoverSealed(batch: string): Promise<SealedCreationReceipt[]> {
+			const recovered: SealedCreationReceipt[] = [];
+			for (const entry of read().pending) {
+				if (entry.seal?.batch !== batch) continue;
+				const { requestSha256 } = entry.seal;
+				const intentDigest = entry.digest;
+				try {
+					const response = z
+						.object({ id: z.uuid() })
+						.safeParse(await lookupReceipt(entry, requestSha256));
+					if (!response.success) throw new CreationSubmissionError("response");
+					recovered.push({
+						intentDigest,
+						status: "accepted",
+						resourceId: response.data.id,
+					});
+				} catch (error) {
+					const code = creationErrorCode(error);
+					if (code === CREATE_REQUEST_NOT_FOUND) {
+						recovered.push({ intentDigest, status: "pending", requestSha256 });
+						continue;
+					}
+					if (code === "CREATE_REQUEST_GONE") {
+						recovered.push({ intentDigest, status: "gone" });
+						continue;
+					}
+					throw error;
+				}
+			}
+			// Keep the seal available if the page reloads before an accepted
+			// receipt has been shown. Future lookups remain read-only.
+			return recovered;
+		},
+
 		submit<T>(
 			intent: unknown,
 			buildBody?: CreationBody,
 			compatibility?: CreationCompatibility,
+			receiptSeal?: CreationReceiptSeal,
 		): Promise<T> {
 			try {
 				const serialized = canonicalJson(intent);
+				const seal = receiptSeal
+					? receiptSealSchema.parse(receiptSeal)
+					: undefined;
 				const flightKey = `${storageKey}:${serialized}`;
 				let flights = inFlight.get(storage);
 				if (!flights) {
@@ -259,6 +323,7 @@ export function createSubmissionClient(
 							pending = {
 								...base,
 								digest,
+								...(seal ? { seal } : {}),
 								requestKey,
 								nonce,
 								...(compatibility?.currentLiveWizard
@@ -267,6 +332,19 @@ export function createSubmissionClient(
 							};
 							write({ ...current, pending: [...current.pending, pending] });
 						}
+					}
+					if (
+						seal &&
+						(pending.seal?.batch !== seal.batch ||
+							pending.seal.requestSha256 !== seal.requestSha256)
+					) {
+						throw new ApiError(
+							409,
+							"Earlier work order receipt is unresolved",
+							{
+								code: "WORK_ORDER_RECEIPT_PENDING",
+							},
+						);
 					}
 					if (!foundReplay) {
 						const payload = build

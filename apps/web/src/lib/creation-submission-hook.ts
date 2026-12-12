@@ -8,6 +8,7 @@ import { SESSION_QUERY_KEY, useSession } from "./auth/use-session";
 import {
 	type CreationBody,
 	type CreationCompatibility,
+	type CreationReceiptSeal,
 	type CreationSeed,
 	CreationSubmissionError,
 	createSubmissionClient,
@@ -121,60 +122,70 @@ export function useCreationSubmission(
 			return "unavailable";
 		}
 	}
-	return {
-		liveReceiptStatus: liveReceiptStatus(),
-		retryLiveReceipt: session.refetch,
-		seed,
-		seedError,
-		async submit<T>(
-			intent: unknown,
-			buildBody?: CreationBody,
-			compatibility?: CreationCompatibility,
-		): Promise<T> {
-			// A paused request keeps its clicked scope; authorize it again with
-			// the verified session in effect when transport actually resumes.
-			const current = verified.current;
-			const expectedScope = current
-				? JSON.stringify([...current, kind, context])
-				: null;
+	function clientForVerifiedSession() {
+		// Recheck a captured operation when its transport actually resumes.
+		const current = verified.current;
+		const expectedScope = current
+			? JSON.stringify([...current, kind, context])
+			: null;
+		const unavailable = () =>
+			new ApiError(409, t("creationSubmission.sessionUnavailable"));
+		const verify = () => {
 			if (
 				!current ||
 				JSON.stringify(current) !== owner ||
 				expectedScope !== currentScope.current ||
 				!sessionStillVerified(owner)
 			)
+				throw unavailable();
+		};
+		verify();
+		if (!current) throw unavailable();
+		if (prepareSeed && !seed) throw seedError ?? unavailable();
+		return createSubmissionClient([...current, kind, context], {
+			storage: sessionStorage,
+			send,
+			preparedSeed: retainBatchSeed ? (seed ?? undefined) : undefined,
+			headers: { [CREATE_SESSION_HEADER]: JSON.stringify(current) },
+			beforeSend: verify,
+		});
+	}
+
+	async function verifiedOperation<T>(
+		operation: (
+			client: ReturnType<typeof createSubmissionClient>,
+		) => Promise<T>,
+	) {
+		try {
+			return await operation(clientForVerifiedSession());
+		} catch (error) {
+			if (creationErrorCode(error) === CREATE_SESSION_CHANGED)
 				throw new ApiError(409, t("creationSubmission.sessionUnavailable"));
-			if (prepareSeed && !seed)
-				throw (
-					seedError ??
-					new ApiError(409, t("creationSubmission.sessionUnavailable"))
-				);
-			try {
-				return await createSubmissionClient([...current, kind, context], {
-					storage: sessionStorage,
-					send,
-					preparedSeed: retainBatchSeed ? (seed ?? undefined) : undefined,
-					headers: { [CREATE_SESSION_HEADER]: JSON.stringify(current) },
-					beforeSend: () => {
-						if (
-							currentScope.current !== expectedScope ||
-							!sessionStillVerified(owner)
-						)
-							throw new ApiError(
-								409,
-								t("creationSubmission.sessionUnavailable"),
-							);
-					},
-				}).submit<T>(intent, buildBody, compatibility);
-			} catch (error) {
-				if (creationErrorCode(error) === CREATE_SESSION_CHANGED)
-					throw new ApiError(409, t("creationSubmission.sessionUnavailable"));
-				if (error instanceof CreationSubmissionError)
-					throw new ApiError(409, t(submissionMessages[error.reason]));
-				if (error instanceof DOMException && error.name === "SecurityError")
-					throw new ApiError(409, t("creationSubmission.storageUnavailable"));
-				throw error;
-			}
+			if (error instanceof CreationSubmissionError)
+				throw new ApiError(409, t(submissionMessages[error.reason]));
+			if (error instanceof DOMException && error.name === "SecurityError")
+				throw new ApiError(409, t("creationSubmission.storageUnavailable"));
+			throw error;
+		}
+	}
+
+	return {
+		liveReceiptStatus: liveReceiptStatus(),
+		retryLiveReceipt: session.refetch,
+		seed,
+		seedError,
+		recoverSealed(batch: string) {
+			return verifiedOperation((client) => client.recoverSealed(batch));
+		},
+		submit<T>(
+			intent: unknown,
+			buildBody?: CreationBody,
+			compatibility?: CreationCompatibility,
+			receiptSeal?: CreationReceiptSeal,
+		): Promise<T> {
+			return verifiedOperation((client) =>
+				client.submit<T>(intent, buildBody, compatibility, receiptSeal),
+			);
 		},
 	};
 }

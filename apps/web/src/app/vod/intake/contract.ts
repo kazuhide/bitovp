@@ -4,6 +4,7 @@ import type {
 	WorkOrderMapping,
 	WorkOrderPricing,
 } from "@bitovp/core/work-order";
+import type { SealedCreationReceipt } from "@/lib/creation-submission";
 
 export const WORK_ORDER_ENDPOINT = "/api/work-orders";
 
@@ -48,3 +49,20 @@ export type WorkOrderPreview = {
 	monthlyAisa: { all: AisaScenario; flagged: AisaScenario };
 	bundles: { orderIds: string[]; savedBaseMilliMinutes: number | null }[];
 };
+
+export type WorkOrderReviewedBatch = {
+	request: WorkOrderPreviewRequest;
+	result: WorkOrderPreview;
+	rowDigests: ReadonlyMap<string, string>;
+};
+
+export function workOrderCanQueue(
+	launchDigest: string | undefined,
+	receipt: SealedCreationReceipt | undefined,
+) {
+	return (
+		launchDigest !== undefined &&
+		(!receipt ||
+			(receipt.status === "pending" && receipt.requestSha256 === launchDigest))
+	);
+}

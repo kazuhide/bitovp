@@ -60,6 +60,43 @@ it("recovers a later work order row with the original batch seed after reload", 
 	);
 });
 
+it("reads a sealed receipt with its original digest and refuses replacing that digest on retry", async () => {
+	const batch = "a".repeat(32);
+	const original = { batch, requestSha256: "b".repeat(64) };
+	const replacement = { batch, requestSha256: "c".repeat(64) };
+	const submission = client();
+	await expect(
+		submission.submit(body, undefined, undefined, original),
+	).rejects.toThrow("response lost");
+	expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
+	expect(await submission.recoverSealed("f".repeat(32))).toEqual([]);
+	expect(send).toHaveBeenCalledTimes(1);
+	await expect(
+		submission.submit(body, undefined, undefined, replacement),
+	).rejects.toMatchObject({
+		status: 409,
+		details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+	});
+	expect(send).toHaveBeenCalledTimes(1);
+
+	const confirmedId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+	send.mockResolvedValueOnce({ id: confirmedId });
+	const restored = await client().recoverSealed(batch);
+	expect(restored).toEqual([
+		{
+			intentDigest: expect.any(String),
+			status: "accepted",
+			resourceId: confirmedId,
+		},
+	]);
+	expect(request(1).method).toBe("GET");
+	expect(key(1)).toBe(key());
+	expect(
+		new Headers(request(1).headers).get("x-bitovp-create-request-digest"),
+	).toBe(original.requestSha256);
+	expect(request(1).body).toBeUndefined();
+});
+
 it("claims a durable base synchronously before hashing or sending", async () => {
 	const pending = client().submit(body);
 	expect(sessionStorage.length).toBe(1);

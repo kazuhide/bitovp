@@ -8,6 +8,10 @@ import { type FormEvent, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
+import {
+	creationIntentDigest,
+	type SealedCreationReceipt,
+} from "@/lib/creation-submission";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -15,12 +19,18 @@ import {
 	type WorkOrderPreview,
 	type WorkOrderPreviewRequest,
 	type WorkOrderPreviewRow,
+	type WorkOrderReviewedBatch,
+	workOrderCanQueue,
 } from "./contract";
 import { type IntakeCopy, intakeCopy } from "./copy";
 import { IntakeResults } from "./estimate-view";
 
-const sendWorkOrder = (_path: string, init: RequestInit) =>
-	apiFetch(WORK_ORDER_ENDPOINT, init);
+const sendWorkOrder = (path: string, init: RequestInit) =>
+	apiFetch(init.method === "GET" ? path : WORK_ORDER_ENDPOINT, init);
+
+function workOrderIntent(seed: string, id: string) {
+	return { id, seed };
+}
 
 function formatError(error: unknown, copy: IntakeCopy) {
 	if (!(error instanceof ApiError)) return copy.error;
@@ -31,6 +41,8 @@ function formatError(error: unknown, copy: IntakeCopy) {
 	} | null;
 	if (details?.code === "WORK_ORDER_PREVIEW_CHANGED")
 		return copy.previewChanged;
+	if (details?.code === "WORK_ORDER_RECEIPT_PENDING")
+		return copy.receiptPending;
 	const cause =
 		details?.code && Object.hasOwn(copy.security, details.code)
 			? copy.security[details.code]
@@ -38,8 +50,6 @@ function formatError(error: unknown, copy: IntakeCopy) {
 	const subject = [details?.row, details?.field].filter(Boolean).join(" / ");
 	return subject ? `${cause} (${subject})` : cause;
 }
-
-type Reviewed = { request: WorkOrderPreviewRequest; result: WorkOrderPreview };
 
 export function IntakeClient() {
 	const { locale } = useT();
@@ -65,43 +75,80 @@ export function IntakeClient() {
 		paygAisaAllowanceMinutes: 0,
 	});
 	const [rate, setRate] = useState("");
-	const [reviewed, setReviewed] = useState<Reviewed>();
+	const [reviewed, setReviewed] = useState<WorkOrderReviewedBatch>();
 	const [working, setWorking] = useState<string>();
-	const [queued, setQueued] = useState<Record<string, string>>({});
+	const [readingFile, setReadingFile] = useState(false);
+	const [receipts, setReceipts] = useState<
+		ReadonlyMap<string, SealedCreationReceipt>
+	>(() => new Map());
+	const [recoveredJobs, setRecoveredJobs] = useState<string[]>([]);
 	const [error, setError] = useState<string>();
-	const fileRead = useRef(0);
+	const currentReview = useRef<WorkOrderReviewedBatch | undefined>(undefined);
+	const currentReceipts = useRef(receipts);
+	const revision = useRef(0);
+	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
 
+	function addReceipts(entries: SealedCreationReceipt[]) {
+		if (entries.length === 0) return;
+		const next = new Map(currentReceipts.current);
+		for (const entry of entries) next.set(entry.intentDigest, entry);
+		currentReceipts.current = next;
+		setReceipts(next);
+	}
+
+	function cancelFileRead() {
+		fileRead.current = undefined;
+		setReadingFile(false);
+	}
+
 	function clearPreview() {
-		fileRead.current++;
+		revision.current++;
+		currentReview.current = undefined;
 		setReviewed(undefined);
+		setRecoveredJobs([]);
 		setError(undefined);
 	}
 
 	async function upload(file: File | undefined) {
 		if (!file || inFlight.current) return;
+		cancelFileRead();
 		clearPreview();
-		const generation = fileRead.current;
+		setText("");
 		if (file.size > MAX_WORK_ORDER_BYTES) {
 			setError(copy.security.DOCUMENT_TOO_LARGE);
 			return;
 		}
+		const generation = revision.current;
+		fileRead.current = generation;
+		setReadingFile(true);
 		try {
 			const content = new TextDecoder("utf-8", { fatal: true }).decode(
 				await file.arrayBuffer(),
 			);
-			if (fileRead.current !== generation || inFlight.current) return;
+			if (fileRead.current !== generation) return;
 			setText(content);
 			setFormat(content.trimStart().startsWith("<") ? "XML" : "JSON");
 		} catch {
 			if (fileRead.current === generation) setError(copy.error);
+		} finally {
+			if (fileRead.current === generation) {
+				fileRead.current = undefined;
+				setReadingFile(false);
+			}
 		}
 	}
 
 	async function preview(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (inFlight.current || !creation.seed || !text.trim()) return;
+		if (
+			inFlight.current ||
+			fileRead.current !== undefined ||
+			!creation.seed ||
+			!text.trim()
+		)
+			return;
 		const enteredRate = rate.trim() === "" ? undefined : Number(rate);
 		if (
 			enteredRate !== undefined &&
@@ -119,25 +166,60 @@ export function IntakeClient() {
 		}
 		inFlight.current = true;
 		setWorking("preview");
-		setError(undefined);
-		setReviewed(undefined);
-		const request: WorkOrderPreviewRequest = {
+		clearPreview();
+		const generation = revision.current;
+		const batch = {
 			format,
 			document: text,
 			mapping: profile,
 			defaultTemplateId: selectedTemplate || undefined,
-			seed: creation.seed.nonce,
 			aisaSelection: selection,
-			pricing: { ...pricing, contractUsdPerBillableMinute: enteredRate },
 		};
 		try {
+			// The same file and job settings keep the same namespace across
+			// retries. Editing a job setting or loading another file uses a
+			// different namespace. Pricing inputs never change the plan.
+			const seed = (
+				await creationIntentDigest({
+					batch,
+					formNonce: creation.seed.nonce,
+				})
+			).slice(0, 32);
+			if (generation !== revision.current) return;
+			const recovered = await creation.recoverSealed(seed);
+			if (generation !== revision.current) return;
+			addReceipts(recovered);
+			setRecoveredJobs(
+				recovered.flatMap((entry) =>
+					entry.status === "accepted" ? [entry.resourceId] : [],
+				),
+			);
+			const request = {
+				...batch,
+				seed,
+				pricing: { ...pricing, contractUsdPerBillableMinute: enteredRate },
+			};
 			const result = await apiFetch<WorkOrderPreview>(WORK_ORDER_ENDPOINT, {
 				method: "POST",
 				body: JSON.stringify(request),
 			});
-			setReviewed({ request, result });
+			const rowDigests = new Map(
+				await Promise.all(
+					result.rows.map(
+						async ({ id }) =>
+							[
+								id,
+								await creationIntentDigest(workOrderIntent(seed, id)),
+							] as const,
+					),
+				),
+			);
+			if (generation !== revision.current) return;
+			const next = { request, result, rowDigests };
+			currentReview.current = next;
+			setReviewed(next);
 		} catch (error) {
-			setError(formatError(error, copy));
+			if (generation === revision.current) setError(formatError(error, copy));
 		} finally {
 			inFlight.current = false;
 			setWorking(undefined);
@@ -146,26 +228,34 @@ export function IntakeClient() {
 
 	async function queue(row: WorkOrderPreviewRow) {
 		const digest = row.launchDigest;
+		const intentDigest = reviewed?.rowDigests.get(row.id);
 		if (
 			!reviewed ||
+			reviewed !== currentReview.current ||
 			!digest ||
+			!intentDigest ||
 			inFlight.current ||
-			Object.hasOwn(queued, row.id)
+			fileRead.current !== undefined ||
+			!workOrderCanQueue(digest, currentReceipts.current.get(intentDigest))
 		)
 			return;
+		const { request } = reviewed;
 		inFlight.current = true;
 		setWorking(row.id);
 		setError(undefined);
 		try {
 			const result = await creation.submit<{ id: string }>(
-				{ id: row.id, seed: reviewed.request.seed },
-				() => ({ ...reviewed.request, submit: { id: row.id, digest } }),
+				workOrderIntent(request.seed, row.id),
+				() => ({ ...request, submit: { id: row.id, digest } }),
+				undefined,
+				{ batch: request.seed, requestSha256: digest },
 			);
-			setQueued((items) => ({ ...items, [row.id]: result.id }));
+			addReceipts([
+				{ intentDigest, status: "accepted", resourceId: result.id },
+			]);
 		} catch (error) {
+			if (error instanceof ApiError && error.status === 409) clearPreview();
 			setError(formatError(error, copy));
-			if (error instanceof ApiError && error.status === 409)
-				setReviewed(undefined);
 		} finally {
 			inFlight.current = false;
 			setWorking(undefined);
@@ -233,6 +323,7 @@ export function IntakeClient() {
 								className="w-full resize-y font-mono text-xs"
 								maxLength={MAX_WORK_ORDER_BYTES}
 								onChange={(event) => {
+									cancelFileRead();
 									clearPreview();
 									setText(event.target.value);
 								}}
@@ -412,7 +503,10 @@ export function IntakeClient() {
 							)}
 						</div>
 					</details>
-					<Button type="submit" disabled={!creation.seed || !text.trim()}>
+					<Button
+						type="submit"
+						disabled={readingFile || !creation.seed || !text.trim()}
+					>
 						{working === "preview" ? copy.previewing : copy.preview}
 					</Button>
 				</fieldset>
@@ -425,12 +519,27 @@ export function IntakeClient() {
 					{error ?? creation.seedError?.message}
 				</p>
 			)}
+			{!reviewed && recoveredJobs.length > 0 && (
+				<ul className="space-y-1 text-sm" aria-label={copy.recovered}>
+					{recoveredJobs.map((id) => (
+						<li key={id}>
+							<Link
+								className="text-emerald-300 underline underline-offset-4"
+								href={`/vod/jobs/${id}`}
+							>
+								{copy.recovered}
+							</Link>
+						</li>
+					))}
+				</ul>
+			)}
+
 			{reviewed && (
 				<IntakeResults
 					copy={copy}
 					locale={locale}
 					reviewed={reviewed}
-					queued={queued}
+					receipts={receipts}
 					working={working}
 					queue={queue}
 				/>

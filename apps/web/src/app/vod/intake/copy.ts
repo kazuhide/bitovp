@@ -57,12 +57,20 @@ const en = {
 	queue: "Queue encoding",
 	queuing: "Queuing…",
 	queued: "Open queued job",
+	recovered: "Open recovered job",
+	receiptPending:
+		"An earlier submission is still unresolved. Preview again to check its receipt.",
+	receiptGone: "The job from the earlier submission was removed.",
 	error: "The work order request failed.",
 	previewChanged: "The plan changed. Preview again before queuing.",
 	security: {
 		PUBLIC_READ: "The plan contains a public output ACL.",
 		REGION_OUTSIDE_ALLOWLIST:
 			"An encoding or fallback region is outside the deployment allowlist.",
+		SUPPLEMENT_SOURCE_UNSUPPORTED:
+			"Choose a template without a separate caption source supplement.",
+		QC_MIRROR_PATH_UNSUPPORTED:
+			"Set a relative, non-empty QC mirror folder in the template.",
 		AISA_TEMPLATE_REQUIRED:
 			"Choose a template with AISA configured for this order.",
 		SOURCE_MAPPING_REQUIRED: "Map each source site in this template.",
@@ -141,12 +149,20 @@ const ja: typeof en = {
 	queue: "エンコードを投入",
 	queuing: "投入中…",
 	queued: "投入済みジョブを開く",
+	recovered: "復元したジョブを開く",
+	receiptPending:
+		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",
+	receiptGone: "先に投入したジョブは削除されています。",
 	error: "作業指示を処理できませんでした。",
 	previewChanged: "プランが変わりました。再度確認してから投入してください。",
 	security: {
 		PUBLIC_READ: "プランに公開読み取りの ACL が含まれています。",
 		REGION_OUTSIDE_ALLOWLIST:
 			"プランまたはフォールバックのリージョンが許可範囲外です。",
+		SUPPLEMENT_SOURCE_UNSUPPORTED:
+			"別ファイルの字幕を参照する補助設定のないテンプレートを選択してください。",
+		QC_MIRROR_PATH_UNSUPPORTED:
+			"テンプレートの QC ミラーに有効な相対フォルダを設定してください。",
 		AISA_TEMPLATE_REQUIRED: "AISA を設定済みのテンプレートを指定してください。",
 		SOURCE_MAPPING_REQUIRED:
 			"テンプレートの各入力箇所にファイルを割り当ててください。",

@@ -19,6 +19,8 @@ const global = new Set([
 ]);
 const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
 const immediateCredentialRelations = new Set([
+	"EncodingJob.activeFileQcStagingCredentialId",
+	"EncodingJob.activeFileQcDestinationCredentialId",
 	"FileQcJob.activeCredentialId",
 	"RemediationJob.activeSrcCredentialId",
 	"RemediationJob.activeDstCredentialId",
@@ -128,12 +130,20 @@ describe("schema-derived organization enforcement coverage", () => {
 					immediate.add(key);
 					continue;
 				}
+				if (key === "EncodingJob.fileQcPublicationReportId") {
+					expect(fields, key).toEqual(["fileQcPublicationReportId"]);
+					expect(relation[1], key).toBe("FileQcJob");
+					expect(sql, key).toMatch(
+						/ADD CONSTRAINT "EncodingJob_fileQcPublicationReportId_tenant_fkey"\s+FOREIGN KEY \("organizationId",\s*"fileQcPublicationReportId"\)\s+REFERENCES "FileQcJob"\("organizationId",\s*(?:"id"|id)\)\s+ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED[,;]/,
+					);
+					continue;
+				}
 				expect(sql).toContain(
 					`FOREIGN KEY ("organizationId","${foreignField}") REFERENCES "${relation[1]}"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED`,
 				);
 			}
 		}
-		expect(references).toBe(92);
+		expect(references).toBe(95);
 		expect(immediate).toEqual(immediateCredentialRelations);
 	});
 });

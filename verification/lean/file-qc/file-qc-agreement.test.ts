@@ -1001,7 +1001,7 @@ test("The publication fence agrees on the lease, cancellation, report, and desti
 		credentialId: "staging-credential",
 		namespaceId: "object-store",
 		bucket: "staging",
-		key: "job.mp4",
+		key: "bitovp-file-qc-staging/job.mp4",
 		objectVersion: "staged-version",
 		sha256: "a".repeat(64),
 		profileDigest: "b".repeat(64),
@@ -1126,6 +1126,26 @@ test("The publication fence agrees on the lease, cancellation, report, and desti
 			}
 		}
 	}
+	const reservedDestination = {
+		...destination,
+		object: { ...destination.object, key: expected.key },
+	};
+	checks.push(
+		{
+			operation: "beginPromotion",
+			input: { ...waiting, intent: { ...intent, destination: reservedDestination } },
+			expected: false,
+		},
+		{
+			operation: "completePublication",
+			input: {
+				...promoting,
+				intent: { ...intent, destination: reservedDestination },
+				receipt: { ...delivered, object: reservedDestination.object },
+			},
+			expected: false,
+		},
+	);
 	const invalidStaged = [
 		null,
 		{ ...staged, encodingJobId: "another-encoding" },
@@ -1210,7 +1230,7 @@ test("The publication fence agrees on the lease, cancellation, report, and desti
 		);
 	}
 	const outputs = checks.map((check) => check.expected);
-	assert.equal(outputs.length, 2_598);
+	assert.equal(outputs.length, 2_600);
 	assert.deepEqual(
 		evaluateInLean(
 			checks.map(({ operation, input }) => ({

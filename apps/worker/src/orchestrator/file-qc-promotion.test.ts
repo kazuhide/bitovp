@@ -38,7 +38,11 @@ const target = (credentialId: string, bucket: string, key: string) => ({
 	credentialId,
 	object: { namespaceId: "s3:aws", bucket, key },
 });
-const staging = target("staging-credential", "stage", "private/job.mp4");
+const staging = target(
+	"staging-credential",
+	"stage",
+	"bitovp-file-qc-staging/job.mp4",
+);
 const destination = target(
 	"delivery-credential",
 	"delivery",

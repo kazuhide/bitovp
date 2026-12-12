@@ -5394,7 +5394,7 @@ const publicationAdmission: FileQcPublicationAdmission = {
 		object: {
 			namespaceId: "s3:aws",
 			bucket: "private-stage",
-			key: "staging/encoded.mp4",
+			key: "bitovp-file-qc-staging/encoded.mp4",
 		},
 	},
 	stagingOwnerAccountId: "100000000001",
@@ -5519,7 +5519,7 @@ function publicationSetup(overrides: Record<string, unknown> = {}) {
 					compileFileQcStagingOperations(publicationPlan, {
 						credentialId: publicationStagingCredential,
 						bucket: "private-stage",
-						objectKey: "staging/encoded.mp4",
+						objectKey: "bitovp-file-qc-staging/encoded.mp4",
 					}),
 				),
 			),

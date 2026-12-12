@@ -476,7 +476,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const stagingTarget = {
 				credentialId: stagingCredential.id,
 				bucket: "staging-bucket",
-				objectKey: `staging/${id}/encoded.mp4`,
+				objectKey: `bitovp-file-qc-staging/${id}/encoded.mp4`,
 			};
 			await a.encodingJob.create({
 				data: {
@@ -3976,7 +3976,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					...f.admission.staging,
 					object: {
 						...f.admission.staging.object,
-						key: `staging/${randomUUID()}/encoded.mp4`,
+						key: `bitovp-file-qc-staging/${randomUUID()}/encoded.mp4`,
 					},
 				},
 				destination: {
@@ -4052,6 +4052,30 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			]);
 			expect(ids).toHaveLength(1);
 			expect(await a.encodingJob.count({ where })).toBe(1);
+
+			const anotherStage = `${context.staging.object.key}/another-encoded.mp4`;
+			await expect(
+				a.encodingJob.create({
+					data: {
+						name: "Cross-role storage collision",
+						status: "QUEUED",
+						plan: JSON.parse(JSON.stringify(plan)),
+						stepLog: [],
+						fileQcPublicationPhase: "ADMITTED",
+						fileQcPublicationContext: {
+							...context,
+							staging: {
+								...context.staging,
+								object: { ...context.staging.object, key: anotherStage },
+							},
+							destination: {
+								...context.destination,
+								object: context.staging.object,
+							},
+						},
+					},
+				}),
+			).rejects.toThrow("EncodingJob_file_qc_publication_key_roles");
 		}, 15_000);
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {

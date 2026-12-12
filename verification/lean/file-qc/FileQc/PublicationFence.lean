@@ -40,11 +40,22 @@ structure PromotionInput where
   receipt : Option StagedReportReceipt
   deriving FromJson, ToJson
 
+def publicationStagingKey (key : String) : Bool :=
+  key.startsWith "bitovp-file-qc-staging/"
+
+/-- Two separately admitted publications cannot assign the same key to opposite roles. -/
+theorem publication_key_roles_are_disjoint (staging delivery : String)
+    (stage : publicationStagingKey staging = true)
+    (deliver : publicationStagingKey delivery = false) : staging ≠ delivery := by
+  intro same
+  rw [same, deliver] at stage
+  cases stage
+
 def FilePublicationIntent.valid (intent : FilePublicationIntent) : Bool :=
   [intent.encodingJobId, intent.reportId, intent.referenceReportId].all nonblank &&
     intent.expected.valid && intent.destination.valid &&
-    decide (0 < intent.byteCount ∧ intent.expected.orgId = intent.destination.orgId ∧
-      intent.expected.address ≠ intent.destination.object)
+    decide (0 < intent.byteCount ∧ intent.expected.orgId = intent.destination.orgId) &&
+    publicationStagingKey intent.expected.key && !publicationStagingKey intent.destination.object.key
 
 def StagedReportReceipt.permits (receipt : StagedReportReceipt) (intent : FilePublicationIntent) : Bool :=
   decide (receipt.status = .FINISHED ∧ receipt.encodingJobId = intent.encodingJobId ∧

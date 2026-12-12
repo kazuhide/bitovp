@@ -35,18 +35,30 @@ export type FileQcPublicationIntent = z.infer<
 	typeof fileQcPublicationIntentSchema
 >;
 
-export const fileQcPublicationAdmissionSchema = z.strictObject({
-	staging: storageTargetSchema,
-	stagingOwnerAccountId: z.string().regex(/^[0-9]{12}$/u),
-	destination: storageTargetSchema,
-	destinationOwnerAccountId: z.string().regex(/^[0-9]{12}$/u),
-	referenceReportId: z.uuid(),
-	referenceTarget: fileQcTargetIdentitySchema,
-	outputToReferenceOffsetSeconds: fileQcTimelineOffsetSchema,
-	profileSnapshot: z.unknown(),
-	presetRevision: z.int().positive().nullable(),
-	algorithmVersion: fileQcNonblankTextSchema,
-});
+function isPublicationStagingKey(key: string) {
+	return key.startsWith("bitovp-file-qc-staging/");
+}
+
+export const fileQcPublicationAdmissionSchema = z
+	.strictObject({
+		staging: storageTargetSchema,
+		stagingOwnerAccountId: z.string().regex(/^[0-9]{12}$/u),
+		destination: storageTargetSchema,
+		destinationOwnerAccountId: z.string().regex(/^[0-9]{12}$/u),
+		referenceReportId: z.uuid(),
+		referenceTarget: fileQcTargetIdentitySchema,
+		outputToReferenceOffsetSeconds: fileQcTimelineOffsetSchema,
+		profileSnapshot: z.unknown(),
+		presetRevision: z.int().positive().nullable(),
+		algorithmVersion: fileQcNonblankTextSchema,
+	})
+	.refine(
+		({ staging, destination, referenceTarget }) =>
+			isPublicationStagingKey(staging.object.key) &&
+			!isPublicationStagingKey(destination.object.key) &&
+			!isPublicationStagingKey(referenceTarget.key),
+		"Invalid File QC publication key scope",
+	);
 export type FileQcPublicationAdmission = z.infer<
 	typeof fileQcPublicationAdmissionSchema
 >;
@@ -103,10 +115,11 @@ function sameObject(left: Address, right: Address): boolean {
 	);
 }
 
-function distinctOrganizationObjects(intent: Intent): boolean {
+function validPublicationKeyRoles(intent: Intent): boolean {
 	return (
 		intent.expected.orgId === intent.destination.orgId &&
-		!sameObject(intent.expected, intent.destination.object)
+		isPublicationStagingKey(intent.expected.key) &&
+		!isPublicationStagingKey(intent.destination.object.key)
 	);
 }
 
@@ -121,7 +134,7 @@ export function mayBeginFileQcPromotion(input: unknown): boolean {
 		ownsLease &&
 		!cancelPending &&
 		!resetPending &&
-		distinctOrganizationObjects(intent) &&
+		validPublicationKeyRoles(intent) &&
 		receipt !== null &&
 		receipt.encodingJobId === intent.encodingJobId &&
 		receipt.report.reportId === intent.reportId &&
@@ -146,7 +159,7 @@ export function mayCompleteFileQcPublication(input: unknown): boolean {
 	return (
 		phase === "PROMOTING" &&
 		ownsLease &&
-		distinctOrganizationObjects(intent) &&
+		validPublicationKeyRoles(intent) &&
 		receipt !== null &&
 		receipt.objectVersion !== "null" &&
 		receipt.ownerJobId === intent.encodingJobId &&

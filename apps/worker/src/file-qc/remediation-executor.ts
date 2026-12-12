@@ -87,6 +87,7 @@ type RemediationOptions<T> = {
 	nativeIdleTimeoutMs?: number;
 	signal?: AbortSignal;
 	supervisedRunner?: ProcessRunner;
+	beforeNativeWork?(): Promise<void>;
 	consume(output: LocalRemediationOutput, signal?: AbortSignal): Promise<T>;
 };
 
@@ -436,6 +437,13 @@ export async function executeRemediation<T>(
 	try {
 		const binary = tools?.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg";
 		const version = await ffmpegVersion(binary, signal);
+		let nativeWorkStarted = false;
+		const beginNativeWork = async () => {
+			if (nativeWorkStarted) return;
+			await options.beforeNativeWork?.();
+			signal?.throwIfAborted();
+			nativeWorkStarted = true;
+		};
 		const steps: RemediationStepReceipt[] = [];
 		const loudnessTargets = new Map<number, StoredRemediationLoudnessTarget>();
 		const inspectDecodedVideo = ({
@@ -476,6 +484,7 @@ export async function executeRemediation<T>(
 					threads,
 				});
 				step.redactedArgv.push(first.redactedArgv);
+				await beginNativeWork();
 				step.pass1Stats = await runPass(binary, first.args, scratch, {
 					idleTimeoutMs,
 					expectLoudness: true,
@@ -492,6 +501,7 @@ export async function executeRemediation<T>(
 					outputFd: cadenceFd,
 				});
 				step.redactedArgv.push(cadence.redactedArgv);
+				await beginNativeWork();
 				await runPass(binary, cadence.args, scratch, {
 					idleTimeoutMs,
 					requireStableVideo: true,
@@ -507,6 +517,7 @@ export async function executeRemediation<T>(
 				);
 				await assertStable(input);
 			} else if (recipe.kind === "HARD_TELECINE") {
+				await beginNativeWork();
 				const decoded = await inspectDecodedVideo(input);
 				stepCadence = expectedRemediationCadence(recipe, decoded.frameCount);
 				if (!decoded.matchesCadence(stepCadence.source, "PROGRESSIVE"))
@@ -549,7 +560,12 @@ export async function executeRemediation<T>(
 			if (maximumOutputBytes !== undefined) {
 				const { availableBytes } = await readFileQcScratchBudget(scratch);
 				if (availableBytes === 0n)
-					throw new FileQcMediaError("REMEDIATION_SCRATCH_FULL", true);
+					throw new FileQcMediaError(
+						nativeWorkStarted
+							? "REMEDIATION_SCRATCH_FULL"
+							: "FILE_QC_SCRATCH_FULL",
+						true,
+					);
 				const maximum = BigInt(maximumOutputBytes);
 				const limit = maximum < availableBytes ? maximum : availableBytes;
 				outputBudget = {
@@ -570,6 +586,7 @@ export async function executeRemediation<T>(
 					...second.args,
 				];
 			}
+			await beginNativeWork();
 			try {
 				await runPass(renderBinary, renderArgs, scratch, {
 					idleTimeoutMs,

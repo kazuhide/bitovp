@@ -151,18 +151,21 @@ function fixture(size = bytes.length) {
 				sha256: srcSha256,
 			}),
 	);
-	mocks.executeRemediation.mockImplementation(async ({ consume }) =>
-		consume({
-			path: "/fixture/correction.mov",
-			receipt: {
-				sha256,
-				size,
-				steps: [],
-				runtime: {},
-				algorithmVersion: "fixture",
-				loudnessTargets,
-			},
-		}),
+	mocks.executeRemediation.mockImplementation(
+		async ({ beforeNativeWork, consume }) => {
+			await beforeNativeWork();
+			return consume({
+				path: "/fixture/correction.mov",
+				receipt: {
+					sha256,
+					size,
+					steps: [],
+					runtime: {},
+					algorithmVersion: "fixture",
+					loudnessTargets,
+				},
+			});
+		},
 	);
 	const ownedSignal = new AbortController().signal;
 	const assertOwned = vi.fn(async () => {});
@@ -457,16 +460,42 @@ it("waits for quality capacity after a missing output without using a replacemen
 	expect(browser.putObjectIfAbsent).toHaveBeenCalledOnce();
 });
 
-it("keeps the attempt charged once rendering was admitted", async () => {
+it("keeps the attempt charged once native work has begun", async () => {
 	const { prisma, worker } = fixture();
-	mocks.executeRemediation.mockRejectedValueOnce(
-		new FileQcMediaError("FILE_QC_SCRATCH_FULL", true),
+	mocks.executeRemediation.mockImplementationOnce(
+		async ({ beforeNativeWork }) => {
+			await beforeNativeWork();
+			throw new FileQcMediaError("REMEDIATION_SCRATCH_FULL", true);
+		},
 	);
 	await worker.tick();
 	expect(mocks.executeRemediation).toHaveBeenCalledOnce();
 	expect(mocks.failRemediationJob).toHaveBeenCalledExactlyOnceWith(
 		prisma,
 		lease,
-		{ error: "FILE_QC_SCRATCH_FULL", retry: true },
+		{ error: "REMEDIATION_SCRATCH_FULL", retry: true },
 	);
+});
+
+it("refunds the reserved attempt when output scratch is full before native work", async () => {
+	const { browser, prisma, worker } = fixture();
+	mocks.executeRemediation.mockRejectedValueOnce(
+		new FileQcMediaError("FILE_QC_SCRATCH_FULL", true),
+	);
+	await worker.tick();
+	expect(mocks.failRemediationJob).toHaveBeenCalledExactlyOnceWith(
+		prisma,
+		lease,
+		{
+			error: "FILE_QC_SCRATCH_FULL",
+			retry: true,
+			waitForCapacity: {
+				attempts: 1,
+				recoveryAttempts: 0,
+				dstSha256: null,
+			},
+		},
+	);
+	expect(mocks.commitRemediationDestinationDigest).not.toHaveBeenCalled();
+	expect(browser.putObjectIfAbsent).not.toHaveBeenCalled();
 });

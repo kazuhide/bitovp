@@ -119,7 +119,7 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 
 			const lease = { id: job.id, leaseToken: job.leaseToken };
 			const { attempts, recoveryAttempts, dstSha256 } = job;
-			let renderAdmitted = false;
+			let nativeWorkStarted = false;
 			let heartbeat: Promise<void> | null = null;
 			const verifyLease = async () => {
 				signal.throwIfAborted();
@@ -252,18 +252,6 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 									ownedSignal.throwIfAborted();
 								};
 								await verifyOwnedLease();
-								renderAdmitted = true;
-								if (
-									dstSha256 !== null &&
-									!(await beginRemediationRenderAfterMissingOutput(
-										prisma,
-										lease,
-									))
-								)
-									throw new FileQcMediaError(
-										"REMEDIATION_OUTPUT_NOT_YET_FOUND",
-										true,
-									);
 								await executeRemediation({
 									input: { path: input.path, structure },
 									recipes,
@@ -279,6 +267,21 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 									threads: 1,
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									tools,
+									beforeNativeWork: async () => {
+										await verifyOwnedLease();
+										if (
+											dstSha256 !== null &&
+											!(await beginRemediationRenderAfterMissingOutput(
+												prisma,
+												lease,
+											))
+										)
+											throw new FileQcMediaError(
+												"REMEDIATION_OUTPUT_NOT_YET_FOUND",
+												true,
+											);
+										nativeWorkStarted = true;
+									},
 									consume: async ({ path, receipt }) => {
 										if (receipt.size > MAX_VOD_INPUT_PREPARATION_BYTES)
 											throw new FileQcMediaError(
@@ -333,7 +336,7 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 						? error
 						: fileQcAdmissionFailure(error);
 				const waitForCapacity =
-					!renderAdmitted &&
+					!nativeWorkStarted &&
 					(mediaError?.code === "FILE_QC_SCRATCH_FULL" ||
 						mediaError?.code === "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE");
 				await failRemediationJob(prisma, lease, {

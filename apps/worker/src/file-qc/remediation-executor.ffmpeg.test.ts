@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeRemediation } from "./remediation-executor";
 import { remediationRecipeSchema } from "./remediation-recipes";
+import * as scratch from "./scratch";
 import { inspectFileQcStructure, normalizeFileQcStructure } from "./structure";
 
 let root: string;
@@ -145,17 +146,38 @@ process.exitCode = spawnSync(ffmpeg, args, { stdio: "inherit" }).status;
 			{ mode: 0o700 },
 		);
 		const consume = vi.fn();
-		await expect(
-			executeRemediation({
-				input: verifiedInput(),
-				recipes: [timecodeRecipe],
-				scratchDir,
-				tools,
-				maximumOutputBytes: 8,
-				fileSizeLimiterPath: limiter,
-				consume,
-			}),
-		).rejects.toThrow("REMEDIATION_OUTPUT_TOO_LARGE");
+		const beforeNativeWork = vi.fn(async () => {});
+		const options = {
+			input: verifiedInput(),
+			recipes: [timecodeRecipe],
+			scratchDir,
+			tools,
+			maximumOutputBytes: 8,
+			fileSizeLimiterPath: limiter,
+			beforeNativeWork,
+			consume,
+		};
+		const budget = vi
+			.spyOn(scratch, "readFileQcScratchBudget")
+			.mockResolvedValueOnce({
+				root: scratchDir,
+				availableBytes: 0n,
+				maximumBytes: 1024n,
+			});
+		try {
+			await expect(executeRemediation(options)).rejects.toMatchObject({
+				code: "FILE_QC_SCRATCH_FULL",
+				retry: true,
+			});
+			expect(beforeNativeWork).not.toHaveBeenCalled();
+			await expect(access(started)).rejects.toMatchObject({ code: "ENOENT" });
+		} finally {
+			budget.mockRestore();
+		}
+		await expect(executeRemediation(options)).rejects.toThrow(
+			"REMEDIATION_OUTPUT_TOO_LARGE",
+		);
+		expect(beforeNativeWork).toHaveBeenCalledOnce();
 		expect(await readFile(started, "utf8")).toBe("--fsize=8:8");
 		expect(consume).not.toHaveBeenCalled();
 		expect(await readFile(source, "utf8")).toBe(sourceBytes);

@@ -1,3 +1,4 @@
+import { renditionSetsVideoEncodingMode } from "../plan/codec-controls";
 import type { EncodingPlan, PlanRendition } from "../plan/schema";
 import type { WorkOrder } from "./import";
 
@@ -171,8 +172,10 @@ export function estimateWorkOrder(order: WorkOrder, plan: EncodingPlan) {
 			: workOrderBitrateMultiplierPercent(order.inputBitrateMbps);
 	const outputFactorMilli = estimateSimpleOutputFactor(plan);
 	const mode = plan.generation.encodingMode;
+	const modeConflict =
+		mode !== undefined && plan.renditions.some(renditionSetsVideoEncodingMode);
 	const jobPercent =
-		mode === "SMART_PASS"
+		mode === "SMART_PASS" || modeConflict
 			? null
 			: mode === "THREE_PASS"
 				? 200

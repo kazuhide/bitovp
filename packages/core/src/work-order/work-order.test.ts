@@ -47,7 +47,6 @@ const withDimensions = {
 	renditions: template.renditions.map((stream) =>
 		stream.codec === "H264" ? { ...stream, width: 1920 } : stream,
 	),
-	generation: { ...template.generation, encodingMode: "TWO_PASS" as const },
 };
 
 describe("work order document intake", () => {
@@ -137,12 +136,18 @@ describe("work order estimates and compatibility", () => {
 	it("preserves unknown base units and calculates known 10-second and pass factors", () => {
 		expect(estimateWorkOrder(order(), template).baseMilliMinutes).toBeNull();
 		expect(estimateWorkOrder(order(), withDimensions)).toMatchObject({
-			baseMilliMinutes: 14_532,
+			baseMilliMinutes: 11_625,
 			weightedOutputFactor: 4.65,
 			codecMultiplier: 2,
 			bitrateMultiplier: 1.25,
-			passMultiplier: 1.25,
+			passMultiplier: 1,
 		});
+		expect(
+			estimateWorkOrder(order(), {
+				...withDimensions,
+				generation: { ...withDimensions.generation, encodingMode: "TWO_PASS" },
+			}),
+		).toMatchObject({ baseMilliMinutes: null, passMultiplier: null });
 		expect(
 			estimateWorkOrder({ ...order(), inputBitrateMbps: 2001 }, withDimensions)
 				.baseMilliMinutes,
@@ -224,7 +229,7 @@ describe("work order estimates and compatibility", () => {
 		expect(proposeWorkOrderBundles([a, b])).toMatchObject([
 			{
 				orderIds: ["a", "b"],
-				savedBaseMilliMinutes: 14_532,
+				savedBaseMilliMinutes: 11_625,
 				proposedPlan: { deliveryMirrors: [{ outputKey: "intake-mirror-0" }] },
 			},
 		]);

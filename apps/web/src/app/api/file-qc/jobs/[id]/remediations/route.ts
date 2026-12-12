@@ -11,6 +11,7 @@ import { z } from "zod";
 import { authorizeFileQcRequest } from "@/lib/server/file-qc";
 import {
 	invalidIdResponse,
+	isFileQcCredentialConflict,
 	jsonError,
 	readJson,
 	routeError,
@@ -19,6 +20,8 @@ import {
 
 type RouteParams = { params: Promise<{ id: string }> };
 const responseHeaders = { "Cache-Control": "no-store" };
+const protectedCredentialRequired =
+	"This credential cannot create a protected remediation output";
 const remediationSelect = {
 	id: true,
 	status: true,
@@ -76,30 +79,30 @@ export async function POST(req: Request, { params }: RouteParams) {
 	try {
 		const auth = await authorizeFileQcRequest(req, "OPERATOR");
 		if (!auth.ok) return auth.response;
+		const { ctx, tenant } = auth;
 		const input = remediationRequestSchema.safeParse(await readJson(req));
 		if (!input.success) return validationError(input.error);
-		const source = await auth.ctx.prisma.fileQcJob.findUnique({
+		const source = await ctx.prisma.fileQcJob.findUnique({
 			where: { id },
 			select: {
 				bucket: true,
 				credentialId: true,
 				namespaceId: true,
-				credential: { select: { provider: true } },
 			},
 		});
 		if (!source) return jsonError(404, "File QC not found");
-		if (source.credential.provider !== "AWS_S3") {
-			return jsonError(
-				409,
-				"This credential cannot create a protected remediation output",
-			);
-		}
+		const credential = await ctx.prisma.credential.findUnique({
+			where: { id: source.credentialId, organizationId: tenant.organizationId },
+			select: { provider: true },
+		});
+		if (credential?.provider !== "AWS_S3")
+			return jsonError(409, protectedCredentialRequired);
 		const remediationId = stableRemediationId(
-			auth.tenant.organizationId,
+			tenant.organizationId,
 			id,
 			input.data.requestId,
 		);
-		const job = await createRemediationJob(auth.ctx.prisma, {
+		const job = await createRemediationJob(ctx.prisma, {
 			id: remediationId,
 			sourceQcJobId: id,
 			recipes: [input.data.recipe],
@@ -116,6 +119,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 			{ status: 202, headers: responseHeaders },
 		);
 	} catch (error) {
+		if (isFileQcCredentialConflict(error))
+			return jsonError(409, protectedCredentialRequired);
 		if (error instanceof FileQcRequestConflict) {
 			return jsonError(
 				409,

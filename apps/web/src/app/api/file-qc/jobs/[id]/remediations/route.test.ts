@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
 	const tenantClient = () => ({
+		credential: { findUnique: vi.fn() },
 		fileQcJob: { findUnique: vi.fn() },
 		remediationJob: { findUnique: vi.fn(), findMany: vi.fn() },
 	});
@@ -41,7 +42,11 @@ const source = {
 	credentialId,
 	bucket: "fixture-protected-media",
 	namespaceId: "s3:aws",
-	credential: { provider: "AWS_S3" },
+};
+const retainedSource = {
+	...source,
+	activeCredentialId: null,
+	credential: null,
 };
 const input = { requestId, recipe: { kind: "LOUDNESS_2PASS_NORMALIZE" } };
 
@@ -83,8 +88,12 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.context.mockResolvedValue(context());
 	mocks.featureGate.mockResolvedValue(null);
-	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(source);
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(retainedSource);
 	mocks.otherPrisma.fileQcJob.findUnique.mockResolvedValue(null);
+	mocks.prisma.credential.findUnique.mockResolvedValue({ provider: "AWS_S3" });
+	mocks.otherPrisma.credential.findUnique.mockResolvedValue({
+		provider: "AWS_S3",
+	});
 	mocks.prisma.remediationJob.findMany.mockResolvedValue([]);
 	mocks.otherPrisma.remediationJob.findMany.mockResolvedValue([]);
 	mocks.prisma.remediationJob.findUnique.mockImplementation(
@@ -103,7 +112,7 @@ beforeEach(() => {
 	}));
 });
 
-it("derives a protected destination from the scoped native S3 source and reuses it on replay", async () => {
+it("uses a retained report's live native S3 credential and reuses the destination on replay", async () => {
 	const first = await startJob();
 	const replay = await startJob();
 	expect(first.status).toBe(202);
@@ -125,8 +134,12 @@ it("derives a protected destination from the scoped native S3 source and reuses 
 			credentialId: true,
 			namespaceId: true,
 			bucket: true,
-			credential: { select: { provider: true } },
 		},
+	});
+	expect(mocks.prisma.credential.findUnique).toHaveBeenCalledTimes(2);
+	expect(mocks.prisma.credential.findUnique).toHaveBeenCalledWith({
+		where: { id: credentialId, organizationId },
+		select: { provider: true },
 	});
 	const admission = {
 		id: receipt.id,
@@ -171,9 +184,15 @@ it("separates request identities by source and authenticated tenant", async () =
 	expect(differentSource.id).not.toBe(first.id);
 
 	mocks.context.mockResolvedValue(context({ other: true }));
-	mocks.otherPrisma.fileQcJob.findUnique.mockResolvedValue(source);
+	mocks.otherPrisma.fileQcJob.findUnique.mockResolvedValue(retainedSource);
 	const sameRefInOtherTenant = await (await startJob()).json();
 	expect(sameRefInOtherTenant.id).not.toBe(first.id);
+	expect(
+		mocks.otherPrisma.credential.findUnique,
+	).toHaveBeenCalledExactlyOnceWith({
+		where: { id: credentialId, organizationId: otherOrganizationId },
+		select: { provider: true },
+	});
 	expect(mocks.create).toHaveBeenLastCalledWith(
 		mocks.otherPrisma,
 		expect.objectContaining({
@@ -238,6 +257,7 @@ it("keeps foreign report reads, submissions, and cancellations scoped to the aut
 	expect(mocks.otherPrisma.fileQcJob.findUnique).toHaveBeenCalledWith(
 		expect.objectContaining({ where: { id: sourceId } }),
 	);
+	expect(mocks.otherPrisma.credential.findUnique).not.toHaveBeenCalled();
 	expect(mocks.otherPrisma.remediationJob.findUnique).toHaveBeenCalledWith({
 		where: { id: remediationId, sourceQcJobId: sourceId },
 		select: { id: true },
@@ -253,16 +273,37 @@ it.each([
 	"GENERIC_S3",
 	"GCS_SERVICE_ACCOUNT",
 ])("refuses to queue a protected upload with %s credentials", async (provider) => {
-	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
-		...source,
-		credential: { provider },
-	});
+	mocks.prisma.credential.findUnique.mockResolvedValue({ provider });
 	const response = await startJob();
 	expect(response.status).toBe(409);
 	expect(await response.json()).toEqual({
 		error: "This credential cannot create a protected remediation output",
 	});
 	expect(mocks.create).not.toHaveBeenCalled();
+});
+
+it("refuses remediation when the retained report's credential has been deleted", async () => {
+	mocks.prisma.credential.findUnique.mockResolvedValue(null);
+	const response = await startJob();
+	expect(response.status).toBe(409);
+	expect(await response.json()).toEqual({
+		error: "This credential cannot create a protected remediation output",
+	});
+	expect(mocks.create).not.toHaveBeenCalled();
+});
+
+it.each([
+	"RemediationJob_activeSrcCredentialId_tenant_fkey",
+	"RemediationJob_activeDstCredentialId_tenant_fkey (index)",
+])("rejects a credential deleted between lookup and queue admission (%s)", async (field_name) => {
+	mocks.create.mockRejectedValueOnce({ code: "P2003", meta: { field_name } });
+	const response = await startJob();
+	expect(response.status).toBe(409);
+	expect(await response.json()).toEqual({
+		error: "This credential cannot create a protected remediation output",
+	});
+	expect(mocks.prisma.credential.findUnique).toHaveBeenCalledOnce();
+	expect(mocks.create).toHaveBeenCalledOnce();
 });
 
 it("rejects caller-specified storage paths, invalid recipes and invalid route IDs before admission", async () => {

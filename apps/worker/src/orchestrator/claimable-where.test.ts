@@ -73,6 +73,43 @@ describe("claimableWhere", () => {
 });
 
 describe("inactive organization File QC delivery", () => {
+	it("closes unstarted admitted work and releases its publication reservations", async () => {
+		const id = "00000000-0000-4000-8000-0000000000aa";
+		const updatedAt = new Date();
+		const findUnique = vi.fn(async () => ({
+			fileQcPublicationPhase: "ADMITTED",
+			cancelRequested: false,
+			bitmovinEncodingId: null,
+			status: "QUEUED",
+			updatedAt,
+		}));
+		const updateMany = vi.fn(async () => ({ count: 1 }));
+		const prisma = {
+			encodingJob: {
+				findUnique,
+				findFirst: vi.fn().mockResolvedValue(null),
+				updateMany,
+			},
+		} as unknown as AppPrismaClient;
+		await expect(
+			admitInactiveOrganization(prisma, "orchestrator", { encodingJobId: id }),
+		).resolves.toBe(false);
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					id,
+					updatedAt,
+					fileQcPublicationPhase: "ADMITTED",
+				}),
+				data: expect.objectContaining({
+					status: "ERROR",
+					fileQcPublicationPhase: "BLOCKED",
+					attemptClaimedAt: null,
+				}),
+			}),
+		);
+	});
+
 	it.each([
 		{ phase: "AWAITING_FILE_QC", cancel: false, allowed: false },
 		{ phase: "AWAITING_FILE_QC", cancel: true, allowed: true },

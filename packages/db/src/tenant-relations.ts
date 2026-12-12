@@ -69,6 +69,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		fileQcJobs: "fileQcJob",
 		fileQcStagingCredential: "credential",
 		fileQcDestinationCredential: "credential",
+		fileQcIntakeReport: "fileQcJob",
 		fileQcPublicationReport: "fileQcJob",
 	},
 	librarySource: {
@@ -270,6 +271,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		organization: "organization",
 		encodingJob: "encodingJob",
 		publicationFor: "encodingJob",
+		intakeForPublications: "encodingJob",
 		preset: "preset",
 		qcProfile: "qcProfile",
 		referenceQcJob: "fileQcJob",

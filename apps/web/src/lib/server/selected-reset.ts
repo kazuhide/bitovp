@@ -132,13 +132,9 @@ export async function hasActiveFileQcWork(prisma: ResetClient) {
 		prisma.remediationJob.count({ where }),
 		prisma.encodingJob.count({
 			where: {
-				OR: [
-					{ fileQcPublicationPhase: "PROMOTING" },
-					{
-						fileQcPublicationPhase: "AWAITING_FILE_QC",
-						fileQcPublicationReportId: { not: null },
-					},
-				],
+				fileQcPublicationPhase: {
+					in: ["ADMITTED", "AWAITING_FILE_QC", "PROMOTING"],
+				},
 			},
 		}),
 	]);
@@ -384,6 +380,13 @@ export async function deleteSelectedData(
 		} catch (error) {
 			if (selected.has("vodJobs") && isForeignKeyViolation(error))
 				await assertNoJobEvidenceReferences(prisma);
+			if (
+				selected.has("fileQcReports") &&
+				isForeignKeyViolation(error) &&
+				(await hasActiveFileQcWork(prisma))
+			) {
+				throw new SelectedResetFileQcActive();
+			}
 			const conflict = error as { code?: string; meta?: { code?: string } };
 			if (
 				selected.has("contentLibrary") &&

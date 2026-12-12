@@ -131,6 +131,7 @@ export async function admitInactiveOrganization(
 				...claimable,
 				cancelRequested: false,
 				updatedAt: row.updatedAt,
+				fileQcPublicationPhase: row.fileQcPublicationPhase,
 				NOT: roleManifestStopPendingWhere,
 				AND: [outsideFileQcDeliveryWhere],
 			},
@@ -138,6 +139,9 @@ export async function admitInactiveOrganization(
 				status: "ERROR",
 				error: INACTIVE_ORGANIZATION_ERROR,
 				attemptClaimedAt: null,
+				...(row.fileQcPublicationPhase === "ADMITTED" && {
+					fileQcPublicationPhase: "BLOCKED",
+				}),
 			},
 		});
 		// Cancel persists the request without publishing another delivery.

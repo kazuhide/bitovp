@@ -396,7 +396,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			return target;
 		}
 
-		async function publicationFixture() {
+		async function publicationFixture(
+			beforeOutput?: (referenceReportId: string) => Promise<void>,
+		) {
 			const [stagingCredential, destinationCredential] = await Promise.all([
 				a.credential.create({ data: credentialData() }),
 				a.credential.create({ data: credentialData() }),
@@ -526,6 +528,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				algorithmVersion: "file-qc-v1",
 			} satisfies FileQcPublicationAdmission;
 			expect(await admitFileQcPublication(a, id, admission)).toBe(true);
+			await beforeOutput?.(source.id);
 			const attemptClaimedAt = new Date(Date.now() - 1_000);
 			const lease = { id, attemptClaimedAt };
 			const bitmovinEncodingId = randomUUID();
@@ -629,9 +632,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				if (!admin) return;
 				const where = { organizationId: { in: organizations } };
 				await admin.remediationJob.deleteMany({ where });
+				await admin.encodingJob.deleteMany({ where });
 				await admin.fileQcJob.deleteMany({ where });
 				await admin.qcProfile.deleteMany({ where });
-				await admin.encodingJob.deleteMany({ where });
 				await admin.bitmovinAccount.deleteMany({ where });
 				await admin.preset.deleteMany({ where });
 				await admin.credential.deleteMany({ where });
@@ -3333,7 +3336,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		});
 
 		it("requires an automatic staged report and yields publication to earlier cancellation", async () => {
-			const f = await publicationFixture();
+			const f = await publicationFixture(async (referenceReportId) => {
+				await expect(
+					a.fileQcJob.delete({ where: { id: referenceReportId } }),
+				).rejects.toMatchObject({ code: "P2003" });
+			});
 			const { job: manual } = await createFileQcJob(a, f.outputRequest);
 			expect(
 				await pinFileQcPublicationReport(a, f.lease, {
@@ -3402,6 +3409,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				fileQcPublicationPhase: "CANCELED",
 				activeFileQcStagingCredentialId: null,
 				activeFileQcDestinationCredentialId: null,
+				activeFileQcIntakeReportId: null,
 				attemptClaimedAt: null,
 			});
 		});
@@ -3415,10 +3423,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				staging: {
 					...f.admission.staging,
 					credentialId: stage.id,
-				object: {
-					...f.admission.staging.object,
-					key: `bitovp-file-qc-staging/${randomUUID()}/encoded.mp4`,
-				},
+					object: {
+						...f.admission.staging.object,
+						key: `bitovp-file-qc-staging/${randomUUID()}/encoded.mp4`,
+					},
 				},
 				destination: {
 					...f.admission.destination,

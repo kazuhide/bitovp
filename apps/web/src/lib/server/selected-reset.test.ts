@@ -197,34 +197,25 @@ describe("selected reset", () => {
 		]);
 		expect(f.tables.encodingJob?.count).toHaveBeenLastCalledWith({
 			where: {
-				OR: [
-					{ fileQcPublicationPhase: "PROMOTING" },
-					{
-						fileQcPublicationPhase: "AWAITING_FILE_QC",
-						fileQcPublicationReportId: { not: null },
-					},
-				],
+				fileQcPublicationPhase: {
+					in: ["ADMITTED", "AWAITING_FILE_QC", "PROMOTING"],
+				},
 			},
 		});
 	});
-	it("retains a finished report pinned to an encoding awaiting File QC", async () => {
+	it.each([
+		"ADMITTED",
+		"AWAITING_FILE_QC",
+		"PROMOTING",
+	])("retains File QC evidence while an encoding publication is %s", async (phase) => {
 		const f = fixture();
 		f.tables.encodingJob?.count.mockImplementation(async (args) => {
 			const query = args as {
 				where: {
-					OR?: Array<{
-						fileQcPublicationPhase: string;
-						fileQcPublicationReportId?: { not: null };
-					}>;
+					fileQcPublicationPhase?: { in: string[] };
 				};
 			};
-			return query.where.OR?.some(
-				(where) =>
-					where.fileQcPublicationPhase === "AWAITING_FILE_QC" &&
-					where.fileQcPublicationReportId?.not === null,
-			)
-				? 1
-				: 0;
+			return query.where.fileQcPublicationPhase?.in.includes(phase) ? 1 : 0;
 		});
 		await expect(
 			deleteSelectedData(f.client, ["fileQcReports"]),

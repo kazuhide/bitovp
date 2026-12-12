@@ -406,6 +406,8 @@ model EncodingJob {
   fileQcStagingCredential Credential? @relation("FileQcPublicationStagingCredential", fields: [organizationId, activeFileQcStagingCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcStagingCredentialId_tenant_fkey")
   activeFileQcDestinationCredentialId String? @db.Uuid
   fileQcDestinationCredential Credential? @relation("FileQcPublicationDestinationCredential", fields: [organizationId, activeFileQcDestinationCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcDestinationCredentialId_tenant_fkey")
+  activeFileQcIntakeReportId String? @db.Uuid
+  fileQcIntakeReport FileQcJob? @relation("EncodingFileQcPublicationIntake", fields: [organizationId, activeFileQcIntakeReportId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcIntakeReportId_tenant_fkey")
   fileQcPublicationReportId String? @db.Uuid
   fileQcPublicationReport FileQcJob? @relation("EncodingFileQcPublicationReport", fields: [fileQcPublicationReportId], references: [id], onDelete: SetNull)
   fileQcPromotionIntent Json?
@@ -458,6 +460,7 @@ model EncodingJob {
   @@index([organizationId, fileQcPublicationReportId], map: "EncodingJob_file_qc_publication_report_idx")
   @@index([organizationId, activeFileQcStagingCredentialId], map: "EncodingJob_activeFileQcStagingCredentialId_idx")
   @@index([organizationId, activeFileQcDestinationCredentialId], map: "EncodingJob_activeFileQcDestinationCredentialId_idx")
+  @@index([organizationId, activeFileQcIntakeReportId], map: "EncodingJob_activeFileQcIntakeReportId_idx")
 
   @@unique([organizationId, id])
   @@index([organizationId])
@@ -2009,6 +2012,7 @@ model FileQcJob {
   referenceQcJob    FileQcJob?      @relation("FileQcReference", fields: [organizationId, referenceQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "FileQcJob_referenceQcJobId_tenant_fkey")
   comparedByJobs    FileQcJob[]     @relation("FileQcReference")
   publicationFor    EncodingJob[]  @relation("EncodingFileQcPublicationReport")
+  intakeForPublications EncodingJob[] @relation("EncodingFileQcPublicationIntake")
 
   /// The request's credential UUID is retained even after removal.
   credentialId      String          @db.Uuid

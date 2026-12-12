@@ -18,12 +18,13 @@ const global = new Set([
 	"PlatformSetting",
 ]);
 const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
-const immediateCredentialRelations = new Set([
-	"EncodingJob.activeFileQcStagingCredentialId",
-	"EncodingJob.activeFileQcDestinationCredentialId",
-	"FileQcJob.activeCredentialId",
-	"RemediationJob.activeSrcCredentialId",
-	"RemediationJob.activeDstCredentialId",
+const immediateParentRelations = new Map([
+	["EncodingJob.activeFileQcStagingCredentialId", "Credential"],
+	["EncodingJob.activeFileQcDestinationCredentialId", "Credential"],
+	["EncodingJob.activeFileQcIntakeReportId", "FileQcJob"],
+	["FileQcJob.activeCredentialId", "Credential"],
+	["RemediationJob.activeSrcCredentialId", "Credential"],
+	["RemediationJob.activeDstCredentialId", "Credential"],
 ]);
 
 describe("schema-derived organization enforcement coverage", () => {
@@ -88,7 +89,7 @@ describe("schema-derived organization enforcement coverage", () => {
 		}
 	});
 
-	it("checks every tenant parent relation, including immediate active credential retention", () => {
+	it("checks every tenant parent relation, including immediate retention for active jobs", () => {
 		const tenantNames = new Set(
 			models
 				.filter((model) => !global.has(model[1] ?? ""))
@@ -113,18 +114,19 @@ describe("schema-derived organization enforcement coverage", () => {
 						: ["organizationId", "organizationId", "id"],
 				);
 				const key = `${model[1]}.${foreignField}`;
-				if (immediateCredentialRelations.has(key)) {
-					// These active references serialize admission and credential deletion.
+				const retainedParent = immediateParentRelations.get(key);
+				if (retainedParent) {
+					// These active references serialize admission and parent deletion.
 					// A terminal record retains its historical ID in a separate field.
 					const constraint = `${model[1]}_${foreignField}_tenant_fkey`;
 					expect(fields, key).toEqual(["organizationId", foreignField]);
-					expect(relation[1], key).toBe("Credential");
+					expect(relation[1], key).toBe(retainedParent);
 					expect(model[2], key).toContain(
 						`onDelete: Restrict, onUpdate: NoAction, map: "${constraint}")`,
 					);
 					expect(sql, key).toMatch(
 						new RegExp(
-							`ADD CONSTRAINT "${constraint}"\\s+FOREIGN KEY \\("organizationId",\\s*"${foreignField}"\\)\\s+REFERENCES "Credential"\\("organizationId",\\s*(?:"id"|id)\\) ON DELETE RESTRICT ON UPDATE NO ACTION[,;]`,
+							`ADD CONSTRAINT "${constraint}"\\s+FOREIGN KEY \\("organizationId",\\s*"${foreignField}"\\)\\s+REFERENCES "${retainedParent}"\\("organizationId",\\s*(?:"id"|id)\\) ON DELETE RESTRICT ON UPDATE NO ACTION[,;]`,
 						),
 					);
 					immediate.add(key);
@@ -143,7 +145,7 @@ describe("schema-derived organization enforcement coverage", () => {
 				);
 			}
 		}
-		expect(references).toBe(95);
-		expect(immediate).toEqual(immediateCredentialRelations);
+		expect(references).toBe(96);
+		expect(immediate).toEqual(new Set(immediateParentRelations.keys()));
 	});
 });

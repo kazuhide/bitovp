@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { qcProfileRulesSchema } from "./profiles";
+import { mayBeginFileQcPromotion } from "./publication-fence";
 import {
 	artifactConstraintSchema,
 	evaluateArtifactCheck,
@@ -280,4 +281,54 @@ it("keeps an approved fatal waiver blocking publication and the QC verdict", () 
 			findings: [{ ...fatal, severity: "ERROR" }],
 		}),
 	).toBe(true);
+});
+
+it("keeps an accepted cancellation blocking File QC publication", () => {
+	const stagedTarget = {
+		...target,
+		key: "bitovp-file-qc-staging/checked.mp4",
+	};
+	const intent = {
+		encodingJobId: "encoding",
+		reportId: "report",
+		referenceReportId: "intake",
+		expected: stagedTarget,
+		byteCount: 128,
+		destination: {
+			orgId: target.orgId,
+			credentialId: "delivery-credential",
+			object: {
+				namespaceId: target.namespaceId,
+				bucket: "delivery",
+				key: "verified.mov",
+			},
+		},
+	};
+	const ready = {
+		phase: "AWAITING_FILE_QC",
+		ownsLease: true,
+		cancelPending: false,
+		resetPending: false,
+		intent,
+		receipt: {
+			encodingJobId: intent.encodingJobId,
+			referenceReportId: intent.referenceReportId,
+			byteCount: intent.byteCount,
+			status: "FINISHED",
+			measuredVerdict: "PASS",
+			requiredEvidenceComplete: true,
+			report: {
+				reportId: intent.reportId,
+				direction: "OUTPUT",
+				target: stagedTarget,
+				findings: [],
+			},
+		},
+	};
+	expect(mayBeginFileQcPromotion(ready)).toBe(true);
+	expect(
+		mayBeginFileQcPromotion({ ...ready, cancelPending: true }),
+		"An accepted cancellation must keep publication blocked",
+	).toBe(false);
+	expect(mayBeginFileQcPromotion({ ...ready, ownsLease: false })).toBe(false);
 });

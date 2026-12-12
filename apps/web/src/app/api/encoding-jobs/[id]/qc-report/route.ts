@@ -22,6 +22,7 @@ import {
 	type PublicBandingExecution,
 } from "@/lib/server/banding-public";
 import { getServerContext } from "@/lib/server/context";
+import { publicFileQcEncodingError } from "@/lib/server/file-qc";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -136,6 +137,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 				labels: true,
 				status: true,
 				error: true,
+				fileQcPublicationPhase: true,
 				createdAt: true,
 				qcVerdict: true,
 				qcOverriddenAt: true,
@@ -362,7 +364,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 				name: job.name,
 				labels: job.labels,
 				status: job.status,
-				error: publicStorageDiagnostic(job.error),
+				error: publicFileQcEncodingError(
+					job.error,
+					job.fileQcPublicationPhase,
+					ctx.tenant,
+				),
 				createdAt: job.createdAt.toISOString(),
 			},
 			// sha256 of the stored plan JSON: ties the report to the exact

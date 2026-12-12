@@ -84,7 +84,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		const canPreviewFindings = await canPreviewFileQcFindings(auth.ctx, row);
 		return NextResponse.json(
 			{
-				...publicFileQcDetail(row, page),
+				...publicFileQcDetail(row, page, auth.canReadPublicationStorage),
 				intentionalIntake,
 				...(canPreviewFindings ? { canPreviewFindings: true } : {}),
 				nextFindingCursor:

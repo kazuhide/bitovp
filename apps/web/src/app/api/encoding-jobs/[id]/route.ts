@@ -2,14 +2,20 @@ import {
 	markWithheldPlanSources,
 	publicStorageDiagnostic,
 	publicVodSourceProjection,
+	stepLogSchema,
 } from "@bitovp/core";
-import { mergeEncodingJobSnapshot } from "@bitovp/db";
+import {
+	type FileQcPublicationPhase,
+	mergeEncodingJobSnapshot,
+} from "@bitovp/db";
 import { NextResponse } from "next/server";
+import { roleAtLeast } from "@/lib/auth/roles";
 import { bitmovinClientForAccount } from "@/lib/server/bitmovin";
 import type { ServerContext } from "@/lib/server/context";
 import { getServerContext } from "@/lib/server/context";
 import { credentialRefsForPlan } from "@/lib/server/credential-refs";
 import { deleteEncodingJobLocally } from "@/lib/server/delete-jobs";
+import { readFeatureFlags } from "@/lib/server/feature-flags";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { playbackLinksForPlan } from "@/lib/server/playback-links";
 import { standaloneVodAnalysisView } from "@/lib/server/standalone-vod-analysis";
@@ -106,6 +112,29 @@ async function encodingTimesFor(
 	}
 }
 
+export type FileQcPublicationSummary = {
+	phase: FileQcPublicationPhase;
+	reportId: string | null;
+};
+
+/** Retain step progress without exposing private execution targets or provider payloads. */
+function fileQcStepProgress(stepLog: unknown) {
+	return stepLogSchema
+		.safeParse(stepLog)
+		.data?.map(
+			({ step, kind, status, resourceId, refs, startedAt, finishedAt }) => ({
+				step,
+				kind,
+				status,
+				resourceId,
+				refs,
+				startedAt,
+				finishedAt,
+				payload: {},
+			}),
+		);
+}
+
 /**
  * Full row incl. plan + step log (snapshots are stored redacted), plus the
  * manifest playback links derived HERE rather than in the browser
@@ -130,12 +159,57 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		if (!row) {
 			return jsonError(404, "Not found");
 		}
-		const safe = publicVodSourceProjection(row, row.plan, row.stepLog);
+		const {
+			fileQcPublicationPhase: phase,
+			fileQcPublicationReportId: retainedReportId,
+			fileQcPublicationContext: _publicationContext,
+			activeFileQcStagingCredentialId: _activeStagingCredential,
+			activeFileQcDestinationCredentialId: _activeDestinationCredential,
+			activeFileQcIntakeReportId: _activeIntakeReport,
+			fileQcPromotionIntent: _promotionIntent,
+			fileQcPublicationReceipt: _publicationReceipt,
+			...detail
+		} = row;
+		const { tenant } = ctx;
+		let reportId: string | null = null;
+		if (
+			phase &&
+			retainedReportId &&
+			tenant &&
+			tenant.organizationId === row.organizationId &&
+			roleAtLeast(tenant.role, "VIEWER") &&
+			(await readFeatureFlags(ctx.prisma)).qcVmaf
+		) {
+			const report = await ctx.prisma.fileQcJob.findFirst({
+				where: {
+					id: retainedReportId,
+					organizationId: tenant.organizationId,
+					encodingJobId: row.id,
+					direction: "OUTPUT",
+				},
+				select: { id: true },
+			});
+			reportId = report?.id ?? null;
+		}
+		const safe = publicVodSourceProjection(detail, row.plan, row.stepLog);
 		return NextResponse.json({
 			...safe,
 			plan: markWithheldPlanSources(row.plan, safe.plan),
-			error: publicStorageDiagnostic(safe.error),
-			playbackLinks: await playbackLinksForPlan(ctx, row.plan),
+			...(phase
+				? {
+						fileQcPublication: {
+							phase,
+							reportId,
+						} satisfies FileQcPublicationSummary,
+						stepLog: fileQcStepProgress(row.stepLog),
+						snapshots: null,
+						error: null,
+						playbackLinks: [],
+					}
+				: {
+						error: publicStorageDiagnostic(safe.error),
+						playbackLinks: await playbackLinksForPlan(ctx, row.plan),
+					}),
 			// Labels for the storage panel — `{id, label, provider}` for the
 			// credentials this plan names, and nothing else (see credential-refs.ts).
 			// Optional on the wire, so a response cached before this field existed

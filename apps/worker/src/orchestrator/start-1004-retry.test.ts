@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	isStart1004,
 	reconcileStartFailure,
@@ -138,6 +138,60 @@ describe("reconcileStartFailure", () => {
 });
 
 describe("owned START retry control", () => {
+	it("reads staged admission after the last lease and cancellation check", async () => {
+		const refused = new Error("Synthetic organization deactivation");
+		let checks = 0;
+		let active = true;
+		const send = vi.fn(async () => undefined);
+		const readStatus = vi.fn(async () => ({ status: "CREATED" }));
+
+		await expect(
+			startWithRetry1004(send, readStatus, {
+				check: async () => {
+					if (++checks === 2) {
+						await Promise.resolve();
+						active = false;
+					}
+				},
+				beforeSend: async () => {
+					if (!active) throw refused;
+				},
+				sleep: async () => {},
+			}),
+		).rejects.toBe(refused);
+		expect(checks).toBe(2);
+		expect(send).not.toHaveBeenCalled();
+		expect(readStatus).not.toHaveBeenCalled();
+	});
+
+	it("rechecks admission before a retry that would send a fresh START", async () => {
+		const refused = new Error("Synthetic organization deactivation");
+		let sends = 0;
+		let readbacks = 0;
+		const control = {
+			check: async () => {},
+			sleep: async () => {},
+			beforeSend: async () => {
+				if (readbacks > 0) throw refused;
+			},
+		};
+		await expect(
+			startWithRetry1004(
+				async () => {
+					if (++sends === 1) throw err1004();
+				},
+				async () => {
+					readbacks++;
+					return { status: "CREATED" };
+				},
+				control,
+				{ requireCreatedBeforeRetry: true },
+			),
+		).rejects.toBe(refused);
+		expect(sends).toBe(1);
+		expect(readbacks).toBe(1);
+	});
+
 	it.each([
 		"ERROR",
 		"UNKNOWN",

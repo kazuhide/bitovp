@@ -92,6 +92,39 @@ export {
 	renewFileQcLease,
 	requestFileQcCancellation,
 } from "./file-qc-jobs";
+export type {
+	FileQcPublicationLease,
+	VerifiedFileQcDelivery,
+} from "./file-qc-publication";
+export {
+	admitFileQcPublication,
+	attemptLeaseAvailable,
+	authorizeFileQcStageStart,
+	beginFileQcPromotion,
+	claimFileQcPublicationAttempt,
+	claimFileQcPublicationAttemptForDelivery,
+	completeFileQcPublication,
+	createAndPinFileQcPublicationReport,
+	ENCODING_ATTEMPT_LEASE_MS,
+	FILE_QC_PUBLICATION_TRIGGER_PREFIX,
+	fileQcPublicationTriggerKey,
+	findRecoverableFileQcPublications,
+	findTerminalFileQcPublicationIds,
+	loadFileQcPromotion,
+	ownsFileQcPublicationDeliveryAttempt,
+	pinFileQcPublicationReport,
+	prepareFileQcPublication,
+	readFileQcPromotionCandidate,
+	recordAbandonedFileQcStagingFailure,
+	rejectFirstFileQcPublicationConflict,
+	rejectOccupiedFileQcDestination,
+	updateFileQcPublicationAttempt,
+	updateFileQcStagingAttempt,
+} from "./file-qc-publication";
+export {
+	createAdmittedFileQcEncodingJob,
+	createAdmittedFileQcEncodingJobInTransaction,
+} from "./file-qc-publication-submission";
 export {
 	createQcProfile,
 	reviewFileQcFinding,

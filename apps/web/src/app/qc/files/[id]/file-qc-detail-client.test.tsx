@@ -141,6 +141,39 @@ it.each([
 	).toBeInTheDocument();
 });
 
+it("shows a Viewer's completed report and evidence with the publication target withheld", async () => {
+	const digest = "a".repeat(64);
+	const job: FileQcDetail = {
+		...pending,
+		direction: "OUTPUT",
+		status: "FINISHED",
+		verdict: "FAIL",
+		bucket: null,
+		objectKey: null,
+		provenance: {
+			target: { sha256: digest, profileDigest: "b".repeat(64) },
+			runtime: { ffmpegVersion: "fixture-ffmpeg" },
+		},
+		findings: [finding],
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? { ...OPERATOR_SESSION, organizationId: org, role: "VIEWER" }
+			: job,
+	);
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	expect(
+		await screen.findByRole("heading", { name: "File QC report" }),
+	).toBeInTheDocument();
+	expect(screen.getByText(digest)).toBeInTheDocument();
+	expect(screen.getByText(/FFmpeg fixture-ffmpeg/u)).toBeInTheDocument();
+	expect(screen.getByText("No signal")).toBeInTheDocument();
+	expect(screen.queryByText("Object version digest")).not.toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: "Preview finding interval" }),
+	).not.toBeInTheDocument();
+});
+
 it.each([
 	{ namespaceId: "s3:aws", eligible: true },
 	{ namespaceId: "https://objects.example.invalid:9000", eligible: true },

@@ -122,6 +122,13 @@ describe("GET/DELETE /api/credentials/[id]", () => {
 		{ constraint: "FileQcJob_activeCredentialId_tenant_fkey" },
 		{ field_name: "RemediationJob_activeSrcCredentialId_tenant_fkey" },
 		{ field_name: "RemediationJob_activeDstCredentialId_tenant_fkey (index)" },
+		{
+			field_name:
+				"EncodingJob_activeFileQcStagingCredentialId_tenant_fkey (index)",
+		},
+		{
+			constraint: "EncodingJob_activeFileQcDestinationCredentialId_tenant_fkey",
+		},
 	])("reports an active File QC credential dependency (%j)", async (meta) => {
 		remove.mockRejectedValueOnce({ code: "P2003", meta });
 		const res = await DELETE(new Request("http://test"), params(ID));

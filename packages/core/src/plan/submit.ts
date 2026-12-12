@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+	type FileQcPublicationAdmission,
+	fileQcPublicationAdmissionSchema,
+} from "../file-qc/publication-fence";
 import { applyAccountDefaultsToPlan } from "./account-defaults";
 import { compilePlan } from "./compiler";
 import {
@@ -6,6 +10,7 @@ import {
 	DELIVERY_SPECS,
 	deliverySpec,
 } from "./delivery-presets";
+import { compileFileQcStagingOperations } from "./file-qc-staging";
 import { isInternalHevcV2Account } from "./internal-hevc-v2";
 import { deliverySpecMetaSchema } from "./preset-schemas";
 import { FILE_QC_UNAVAILABLE_MESSAGE } from "./qc-gate";
@@ -42,9 +47,9 @@ import {
  * account id it wrote one row this pipeline no longer writes; recorded
  * here rather than silently changed.
  *
- * Enqueue failure: the created row is marked ERROR (recoverable via
- * /retry) and the error RETHROWN — both existing callers surface it as a
- * 500 and the sweep will surface it as a failed sweep item.
+ * An ordinary enqueue failure marks the row ERROR and rethrows so /retry
+ * can recover it. File QC publication retains its queued admission and
+ * returns the job ID for durable queue recovery.
  */
 
 export type SubmitRefusal = {
@@ -71,6 +76,8 @@ export type SubmitSuccess = {
 	id: string;
 	plan: EncodingPlan;
 	issues: PlanIssue[];
+	/** Set on a committed File QC admission whose queue delivery is unconfirmed. */
+	enqueueConfirmed?: false;
 };
 
 export type SubmitOutcome = SubmitSuccess | SubmitRefusal;
@@ -168,6 +175,29 @@ export type SubmitEncodingJobDeps = {
 	/** Marks the created row ERROR after an enqueue failure (then rethrow). */
 	markEnqueueFailed(jobId: string): Promise<void>;
 };
+
+export type SubmitFileQcEncodingJobDeps = Omit<
+	SubmitEncodingJobDeps,
+	"createJob" | "markEnqueueFailed" | "skipDeliveryCommitment"
+> & {
+	/** Commit the queued job and its validated File QC context together. */
+	createAdmittedJob(
+		data: EncodingJobCreateData,
+		admission: FileQcPublicationAdmission,
+	): Promise<{ id: string } | null>;
+};
+
+type SubmissionPersistence =
+	| {
+			kind: "ordinary";
+			create: SubmitEncodingJobDeps["createJob"];
+			markEnqueueFailed: SubmitEncodingJobDeps["markEnqueueFailed"];
+	  }
+	| {
+			kind: "fileQc";
+			admission: FileQcPublicationAdmission;
+			create: SubmitFileQcEncodingJobDeps["createAdmittedJob"];
+	  };
 
 /**
  * : enforce a plan's delivery commitment HERE, at the submit
@@ -320,9 +350,36 @@ export function checkDeliveryCommitment(
 	};
 }
 
-export async function submitEncodingJob(
+export function submitEncodingJob(
 	rawPlanInput: unknown,
 	deps: SubmitEncodingJobDeps,
+): Promise<SubmitOutcome> {
+	return submitEncodingJobWithPersistence(rawPlanInput, deps, {
+		kind: "ordinary",
+		create: (data) => deps.createJob(data),
+		markEnqueueFailed: (jobId) => deps.markEnqueueFailed(jobId),
+	});
+}
+
+/** Internal entry for a caller that has qualified the versioned storage and its scope. */
+export async function submitFileQcEncodingJob(
+	rawPlanInput: unknown,
+	admission: FileQcPublicationAdmission,
+	deps: SubmitFileQcEncodingJobDeps,
+): Promise<SubmitOutcome> {
+	const parsed = fileQcPublicationAdmissionSchema.safeParse(admission);
+	if (!parsed.success) return fileQcUnavailable;
+	return submitEncodingJobWithPersistence(rawPlanInput, deps, {
+		kind: "fileQc",
+		admission: parsed.data,
+		create: (data, context) => deps.createAdmittedJob(data, context),
+	});
+}
+
+async function submitEncodingJobWithPersistence(
+	rawPlanInput: unknown,
+	deps: Omit<SubmitEncodingJobDeps, "createJob" | "markEnqueueFailed">,
+	persistence: SubmissionPersistence,
 ): Promise<SubmitOutcome> {
 	const parsed = encodingPlanSchema.safeParse(rawPlanInput);
 	if (!parsed.success) {
@@ -334,11 +391,18 @@ export async function submitEncodingJob(
 		};
 	}
 	const rawPlan = parsed.data;
-	// Admit the contract for editing and storage. Execution needs the File QC worker
-	// and publication path before any job can request this behavior.
-	if (planRequestsFileQc(rawPlan.qc)) return fileQcUnavailable;
+	const skipDeliveryCommitment =
+		persistence.kind === "ordinary" && deps.skipDeliveryCommitment;
+	if (persistence.kind === "fileQc") {
+		if (
+			rawPlan.qc?.fileQc?.onFail !== "BLOCK_PUBLISH" ||
+			!rawPlan.qc.fileQc.compareWithSource
+		)
+			return fileQcUnavailable;
+	} else if (planRequestsFileQc(rawPlan.qc)) return fileQcUnavailable;
 	const copy = rawPlan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH");
 	if (rawPlan.inputTimelinePreparation || copy) {
+		if (persistence.kind === "fileQc") return fileQcUnavailable;
 		try {
 			if (!deps.validateInputPreparation)
 				throw new Error("INPUT_PREPARATION_VALIDATOR_REQUIRED");
@@ -375,7 +439,8 @@ export async function submitEncodingJob(
 		(rawPlan.qc?.vmaf ||
 			rawPlan.qc?.psnr ||
 			rawPlan.qc?.banding ||
-			rawPlan.qc?.gate) &&
+			rawPlan.qc?.gate ||
+			persistence.kind === "fileQc") &&
 		!(await deps.qcVmafEnabled())
 	) {
 		return {
@@ -448,7 +513,7 @@ export async function submitEncodingJob(
 	 * re-litigated; new submissions are.
 	 */
 	let deliveryWarnings: PlanIssue[] = [];
-	if (!deps.skipDeliveryCommitment) {
+	if (!skipDeliveryCommitment) {
 		const presetId = storedDeliveryPresetId(plan);
 		const preset = presetId
 			? await deps.loadDeliveryPreset?.(presetId)
@@ -457,16 +522,36 @@ export async function submitEncodingJob(
 		if (verdict.refusal) {
 			return verdict.refusal;
 		}
-		if (verdict.artifactQcRequired) return fileQcUnavailable;
+		if (verdict.artifactQcRequired && persistence.kind === "ordinary")
+			return fileQcUnavailable;
 		deliveryWarnings = verdict.warnings ?? [];
 	}
 	// WARN deviations ride the same observability channel as every other
 	// non-blocking issue (review-210 I2): a WARN commitment must not be
 	// byte-identical to no commitment.
 	const submissionIssues = [...issues, ...deliveryWarnings];
+	let stagingLog: StepLogEntry[] | undefined;
+	if (persistence.kind === "fileQc") {
+		const { staging } = persistence.admission;
+		try {
+			stagingLog = initStepLog(
+				compileFileQcStagingOperations(
+					plan,
+					{
+						credentialId: staging.credentialId,
+						bucket: staging.object.bucket,
+						objectKey: staging.object.key,
+					},
+					deps.validationOptions,
+				),
+			);
+		} catch {
+			return fileQcUnavailable;
+		}
+	}
 	await deps.recordEgress(submissionIssues, accountId);
-	const stepLog = initStepLog(compilePlan(plan));
-	const row = await deps.createJob({
+	const stepLog = stagingLog ?? initStepLog(compilePlan(plan));
+	const data: EncodingJobCreateData = {
 		name: plan.name,
 		status: "QUEUED",
 		plan,
@@ -479,14 +564,25 @@ export async function submitEncodingJob(
 		doneSteps: 0,
 		presetId: deps.provenance?.presetId ?? null,
 		presetRevision: deps.provenance?.presetRevision ?? null,
-	});
+	};
+	const row =
+		persistence.kind === "fileQc"
+			? await persistence.create(data, persistence.admission)
+			: await persistence.create(data);
+	if (!row) return fileQcUnavailable;
+	const accepted: SubmitSuccess = {
+		ok: true,
+		id: row.id,
+		plan,
+		issues: submissionIssues,
+	};
 	try {
 		await deps.enqueue(row.id);
 	} catch (enqueueErr) {
-		// Redis down: mark ERROR so /retry can recover the row instead of
-		// stranding it in QUEUED forever.
-		await deps.markEnqueueFailed(row.id);
+		if (persistence.kind === "fileQc")
+			return { ...accepted, enqueueConfirmed: false };
+		await persistence.markEnqueueFailed(row.id);
 		throw enqueueErr;
 	}
-	return { ok: true, id: row.id, plan, issues: submissionIssues };
+	return accepted;
 }

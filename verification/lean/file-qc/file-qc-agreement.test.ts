@@ -24,6 +24,11 @@ import {
 	standardFileQcStageChecks,
 } from "../../../packages/core/src/file-qc/profiles";
 import {
+	mayBeginFileQcPromotion,
+	mayCompleteFileQcPublication,
+	mayRejectFirstFileQcPublicationConflict,
+} from "../../../packages/core/src/file-qc/publication-fence";
+import {
 	createFileQcReferenceEvaluator,
 	type FileQcOutputFinding,
 	type FileQcReferenceAudioObservation,
@@ -121,6 +126,9 @@ type InputByOperation = {
 		report: CompletedReport | null;
 		override: { reportId: string; approval: Approval } | null;
 	};
+	firstPublicationConflict: Parameters<
+		typeof mayRejectFirstFileQcPublicationConflict
+	>[0];
 	profile: { profile: StandardFileQcProfile; direction: FileQcDirection };
 	ignoreRegions: FileQcIntervalFindingInput & { durationMs: number };
 	referenceDiff: Omit<FileQcReferenceContext, "intake"> & {
@@ -206,6 +214,8 @@ function evaluateInTypeScript(entry: Request): unknown {
 			const completed = report && { ...report, status: "FINISHED" };
 			return allowsFileQcPublication(mode, expected, completed, override);
 		}
+		case "firstPublicationConflict":
+			return mayRejectFirstFileQcPublicationConflict(entry.input);
 		case "profile":
 			return standardFileQcStageChecks(
 				entry.input.profile,
@@ -268,7 +278,9 @@ const oracle = fileURLToPath(
 	new URL(".lake/build/bin/bitovp-file-qc-oracle", import.meta.url),
 );
 
-function evaluateInLean(requests: readonly Request[]): unknown[] {
+function evaluateInLean(
+	requests: readonly { schemaVersion: 1; operation: string; input: unknown }[],
+): unknown[] {
 	assert.ok(
 		existsSync(oracle),
 		"Build the file QC oracle with lake build before running agreement",
@@ -987,4 +999,347 @@ test("sampled decoder flags agree on exact PTS, unknown evidence and acquisition
 			lean[index],
 			JSON.stringify(entry),
 		);
+});
+
+test("The publication fence agrees on the lease, cancellation, report, and destination", () => {
+	const expected = {
+		orgId: "organization",
+		credentialId: "staging-credential",
+		namespaceId: "object-store",
+		bucket: "staging",
+		key: "bitovp-file-qc-staging/job.mp4",
+		objectVersion: "staged-version",
+		sha256: "a".repeat(64),
+		profileDigest: "b".repeat(64),
+		algorithmVersion: "file-qc-v1",
+	};
+	const destination = {
+		orgId: expected.orgId,
+		credentialId: "delivery-credential",
+		object: {
+			namespaceId: expected.namespaceId,
+			bucket: "delivery",
+			key: "out.mp4",
+		},
+	};
+	const intent = {
+		encodingJobId: "encoding",
+		reportId: "output-report",
+		referenceReportId: "input-report",
+		expected,
+		byteCount: 42,
+		destination,
+	};
+	const staged = {
+		encodingJobId: intent.encodingJobId,
+		referenceReportId: intent.referenceReportId,
+		byteCount: intent.byteCount,
+		status: "FINISHED",
+		measuredVerdict: "PASS",
+		requiredEvidenceComplete: true,
+		report: {
+			reportId: intent.reportId,
+			direction: "OUTPUT",
+			target: expected,
+			findings: [] as FileQcFinding[],
+		},
+	};
+	const delivered = {
+		ownerJobId: intent.encodingJobId,
+		object: destination.object,
+		objectVersion: "stored-version",
+		sha256: expected.sha256,
+		byteCount: intent.byteCount,
+	};
+	const waiting = {
+		phase: "AWAITING_FILE_QC",
+		ownsLease: true,
+		cancelPending: false,
+		resetPending: false,
+		intent,
+		receipt: staged,
+	};
+	const promoting = {
+		phase: "PROMOTING",
+		ownsLease: true,
+		intent,
+		receipt: delivered,
+	};
+	const checks: {
+		operation: "beginPromotion" | "completePublication";
+		input: unknown;
+		expected: boolean;
+	}[] = [];
+	for (const phase of [
+		"AWAITING_FILE_QC",
+		"PROMOTING",
+		"PUBLISHED",
+		"BLOCKED",
+		"CANCELED",
+	]) {
+		for (const ownsLease of [true, false]) {
+			checks.push({
+				operation: "completePublication",
+				input: { ...promoting, phase, ownsLease },
+				expected: phase === "PROMOTING" && ownsLease,
+			});
+			for (let flags = 0; flags < 8; flags++) {
+				const cancelPending = (flags & 1) !== 0;
+				const resetPending = (flags & 2) !== 0;
+				const requiredEvidenceComplete = (flags & 4) !== 0;
+				for (const status of [
+					"PENDING",
+					"STAGING",
+					"PROBING",
+					"ANALYZING",
+					"EVALUATING",
+					"FINISHED",
+					"ERROR",
+					"CANCELED",
+				]) {
+					for (const measuredVerdict of [
+						"PASS",
+						"PASS_WITH_WARNINGS",
+						"NEEDS_REMEDIATION",
+						"FAIL",
+					]) {
+						checks.push({
+							operation: "beginPromotion",
+							input: {
+								...waiting,
+								phase,
+								ownsLease,
+								cancelPending,
+								resetPending,
+								receipt: {
+									...staged,
+									status,
+									measuredVerdict,
+									requiredEvidenceComplete,
+								},
+							},
+							expected:
+								phase === "AWAITING_FILE_QC" &&
+								ownsLease &&
+								!cancelPending &&
+								!resetPending &&
+								requiredEvidenceComplete &&
+								status === "FINISHED" &&
+								["PASS", "PASS_WITH_WARNINGS"].includes(measuredVerdict),
+						});
+					}
+				}
+			}
+		}
+	}
+	const reservedDestination = {
+		...destination,
+		object: { ...destination.object, key: expected.key },
+	};
+	checks.push(
+		{
+			operation: "beginPromotion",
+			input: { ...waiting, intent: { ...intent, destination: reservedDestination } },
+			expected: false,
+		},
+		{
+			operation: "completePublication",
+			input: {
+				...promoting,
+				intent: { ...intent, destination: reservedDestination },
+				receipt: { ...delivered, object: reservedDestination.object },
+			},
+			expected: false,
+		},
+	);
+	const invalidStaged = [
+		null,
+		{ ...staged, encodingJobId: "another-encoding" },
+		{ ...staged, referenceReportId: "another-reference" },
+		{ ...staged, byteCount: 43 },
+		{ ...staged, report: { ...staged.report, direction: "INTAKE" } },
+		{ ...staged, report: { ...staged.report, reportId: "manual-report" } },
+		...[true, false].map((ignoredByRegion) => ({
+			...staged,
+			report: {
+				...staged.report,
+				findings: [
+					{
+						id: "fatal",
+						ruleId: "MEDIA_DECODE_ERROR",
+						severity: "FATAL",
+						ignoredByRegion,
+						review: { WAIVED: { approval: { actor: "a", reason: "b" } } },
+					},
+				],
+			},
+		})),
+		...Object.keys(expected).map((field) => ({
+			...staged,
+			report: {
+				...staged.report,
+				target: {
+					...expected,
+					[field]:
+						field === "sha256" || field === "profileDigest"
+							? "c".repeat(64)
+							: "another-value",
+				},
+			},
+		})),
+	];
+	for (const receipt of invalidStaged) {
+		checks.push({
+			operation: "beginPromotion",
+			input: { ...waiting, receipt },
+			expected: false,
+		});
+	}
+	for (const receipt of [
+		null,
+		{ ...delivered, ownerJobId: "another-encoding" },
+		{ ...delivered, objectVersion: "" },
+		{ ...delivered, objectVersion: "null" },
+		{ ...delivered, sha256: "d".repeat(64) },
+		{ ...delivered, byteCount: 43 },
+		{ ...delivered, object: { ...delivered.object, key: "other.mp4" } },
+	]) {
+		checks.push({
+			operation: "completePublication",
+			input: { ...promoting, receipt },
+			expected: false,
+		});
+	}
+	for (const invalidDestination of [
+		{ ...destination, orgId: "another-organization" },
+		{
+			...destination,
+			object: {
+				namespaceId: expected.namespaceId,
+				bucket: expected.bucket,
+				key: expected.key,
+			},
+		},
+	]) {
+		const invalidIntent = { ...intent, destination: invalidDestination };
+		checks.push(
+			{
+				operation: "beginPromotion",
+				input: { ...waiting, intent: invalidIntent },
+				expected: false,
+			},
+			{
+				operation: "completePublication",
+				input: { ...promoting, intent: invalidIntent },
+				expected: false,
+			},
+		);
+	}
+	const outputs = checks.map((check) => check.expected);
+	assert.equal(outputs.length, 2_600);
+	assert.deepEqual(
+		evaluateInLean(
+			checks.map(({ operation, input }) => ({
+				schemaVersion: 1,
+				operation,
+				input,
+			})),
+		),
+		outputs,
+	);
+	assert.deepEqual(
+		checks.map(({ operation, input }) =>
+			operation === "beginPromotion"
+				? mayBeginFileQcPromotion(input)
+				: mayCompleteFileQcPublication(input),
+		),
+		outputs,
+	);
+});
+
+test("The first conditional create conflict requires the prepared token, intent and named version", () => {
+	const token = "a".repeat(64);
+	const intent = "b".repeat(64);
+	const anotherDigest = "c".repeat(64);
+	const whitespace =
+		" \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
+		"\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+	const versions: [version: string | null, named: boolean][] = [
+		[null, false],
+		["", false],
+		[whitespace, false],
+		["null", false],
+		[whitespace + "null" + whitespace, false],
+		["opaque-version", true],
+		[whitespace + "opaque-version" + whitespace, true],
+		["NULL", true],
+		["nu ll", true],
+		["\u0085", true],
+		["null\u0085", true],
+		["v".repeat(1023), true],
+		["v".repeat(1024), true],
+		["v".repeat(1025), false],
+		[" " + "v".repeat(1023), true],
+		[" " + "v".repeat(1024), false],
+		["界".repeat(341) + "v", true],
+		["界".repeat(341) + "vv", false],
+		["🧪".repeat(255) + "abc", true],
+		["🧪".repeat(256), true],
+		["🧪".repeat(256) + "v", false],
+		["v".repeat(1022) + "\u00a0", true],
+		["v".repeat(1023) + "\u00a0", false],
+	];
+	const checks = [];
+	for (const [storedFirstCreateTokenSha256, originalToken] of [
+		[token, true],
+		[anotherDigest, false],
+		[null, false],
+	] as const) {
+		for (const [storedIntentSha256, sameIntent] of [
+			[intent, true],
+			[anotherDigest, false],
+		] as const) {
+			for (const [observedVersionId, named] of versions) {
+				checks.push({
+					request: request("firstPublicationConflict", {
+						firstCreateTokenSha256: token,
+						storedFirstCreateTokenSha256,
+						intentSha256: intent,
+						storedIntentSha256,
+						observedVersionId,
+					}),
+					expected: originalToken && sameIntent && named,
+				});
+			}
+		}
+	}
+	assert.equal(checks.length, 138);
+	const lean = evaluateInLean(checks.map((entry) => entry.request));
+	for (const [index, entry] of checks.entries()) {
+		const diagnostic = JSON.stringify(entry.request.input);
+		assert.equal(lean[index], entry.expected, diagnostic);
+		assert.equal(evaluateInTypeScript(entry.request), entry.expected, diagnostic);
+	}
+
+	const retained = {
+		firstCreateTokenSha256: token,
+		storedFirstCreateTokenSha256: token,
+		intentSha256: intent,
+		storedIntentSha256: intent,
+		observedVersionId: "opaque-version",
+	};
+	assert.equal(
+		mayRejectFirstFileQcPublicationConflict({
+			...retained,
+			storedFirstCreateTokenSha256: undefined,
+		}),
+		false,
+	);
+	assert.equal(
+		mayRejectFirstFileQcPublicationConflict({
+			...retained,
+			observedVersionId: undefined,
+		}),
+		false,
+	);
 });

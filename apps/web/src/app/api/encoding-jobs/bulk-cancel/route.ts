@@ -7,6 +7,10 @@ import {
 } from "@/lib/bulk-ops";
 import { getServerContext } from "@/lib/server/context";
 import {
+	ENCODING_JOB_NOT_CANCELABLE,
+	requestEncodingJobCancellation,
+} from "@/lib/server/encoding-job-cancel";
+import {
 	jsonError,
 	readJson,
 	routeError,
@@ -27,11 +31,11 @@ const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
  * EXACTLY its semantics per id:
  *
  *  - the atomic claim IS the lock: `updateMany` matching only QUEUED|RUNNING
- *    rows that are not already cancel-requested, writing ONLY `cancelRequested`.
+ *    rows that are not cancel-requested or promoting, writing ONLY `cancelRequested`.
  *    `status` is never in `data` — the orchestrator worker is the single writer
  *    of `status` and owns the terminal CANCELED transition;
- *  - a 0-count claim (terminal, already canceling, DRAFT, or gone) is not an
- *    error: the id lands in `skipped` with its reason, mirroring the single
+ *  - a 0-count claim (terminal, already canceling, promoting, DRAFT, or gone)
+ *    places the id in `skipped` with its reason, mirroring the single
  *    route's 409 message;
  *  - partial failure is isolated like bulk-re-run: one id's DB error is reported
  *    against that id and the remaining ids still run.
@@ -57,20 +61,8 @@ export async function POST(req: Request) {
 		const skipped: BulkSkip[] = [];
 		for (const id of ids) {
 			try {
-				const { count } = await ctx.prisma.encodingJob.updateMany({
-					where: {
-						id,
-						status: { in: ["QUEUED", "RUNNING"] },
-						cancelRequested: false,
-					},
-					data: { cancelRequested: true },
-				});
-				if (count === 0) {
-					skipped.push({
-						id,
-						reason:
-							"Job is not cancelable (already finished, canceled, or canceling)",
-					});
+				if (!(await requestEncodingJobCancellation(ctx.prisma, id))) {
+					skipped.push({ id, reason: ENCODING_JOB_NOT_CANCELABLE });
 					continue;
 				}
 				canceled.push(id);

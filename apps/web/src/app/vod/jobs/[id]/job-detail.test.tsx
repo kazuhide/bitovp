@@ -196,6 +196,58 @@ function jobRow(over: Record<string, unknown> = {}) {
 	};
 }
 
+describe("File QC publication on the VOD detail", () => {
+	const reportId = "00000000-0000-4000-8000-000000000002";
+
+	it("shows pending File QC and links only to the retained report", async () => {
+		mockApi({
+			row: {
+				status: "RUNNING",
+				fileQcPublication: { phase: "AWAITING_FILE_QC", reportId },
+				playbackLinks: [
+					{ url: "https://media.invalid/staged.m3u8", kind: "HLS" },
+				],
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByText("Waiting for output QC")).toBeVisible();
+		expect(
+			screen.getByRole("link", { name: "View File QC report" }),
+		).toHaveAttribute("href", `/qc/files/${reportId}`);
+		expect(screen.queryByText(/staged\.m3u8/)).not.toBeInTheDocument();
+		expect(screen.queryByText("Delivery verified")).not.toBeInTheDocument();
+	});
+
+	it("shows Japanese verification in progress without offering cancellation", async () => {
+		mockApi({
+			row: {
+				status: "RUNNING",
+				fileQcPublication: { phase: "PROMOTING", reportId },
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />, "ja");
+		expect(await screen.findByText("配信先を検証中")).toBeVisible();
+		expect(
+			screen.getByRole("link", { name: "File QC レポートを見る" }),
+		).toHaveAttribute("href", `/qc/files/${reportId}`);
+		expect(
+			screen.queryByRole("button", { name: messagesFor("ja").common.cancel }),
+		).not.toBeInTheDocument();
+		expect(screen.queryByText("配信確認済み")).not.toBeInTheDocument();
+	});
+
+	it("shows verified delivery from the durable published state", async () => {
+		mockApi({
+			row: { fileQcPublication: { phase: "PUBLISHED", reportId: null } },
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByText("Delivery verified")).toBeVisible();
+		expect(
+			screen.queryByRole("link", { name: "View File QC report" }),
+		).not.toBeInTheDocument();
+	});
+});
+
 it("discloses the full clipped job name beside its existing controls", async () => {
 	const name = "InterBEE 2026 / tall and long confidence run / "
 		.repeat(9)
@@ -2700,6 +2752,24 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 			view.unmount();
 			vi.useRealTimers();
 		}
+	});
+
+	it("withholds legacy force-delivery even if a blocked File QC row carries a legacy gate", async () => {
+		mockApi({
+			row: {
+				...GATED_PLAN_ROW,
+				fileQcPublication: { phase: "BLOCKED", reportId: null },
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByText("Publication blocked")).toBeVisible();
+		expect(screen.queryByText("QC gate")).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Deliver anyway" }),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("link", { name: "View File QC report" }),
+		).not.toBeInTheDocument();
 	});
 
 	it("OFF hides the lab surfaces but KEEPS the QC gate panel for a job that carries a gate — the recovery clause", async () => {

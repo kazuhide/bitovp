@@ -47,6 +47,7 @@ import {
 	createCredentialStore,
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
+	recordAbandonedFileQcStagingFailure,
 	recordUnrestrictedEgress,
 	resolveInspectedAudioSource,
 } from "@bitovp/db";
@@ -2131,6 +2132,7 @@ function startQueueWorker(
 					const encodingJobId = (job?.data as { encodingJobId?: string })
 						?.encodingJobId;
 					if (encodingJobId) {
+						const fallbackError = redactSecrets(failureMessage);
 						await prisma.encodingJob
 							.updateMany({
 								// Only a row nobody holds — or one whose holder stopped
@@ -2149,6 +2151,7 @@ function startQueueWorker(
 									// The tenant recovery sweep requeues durable manifest stops
 									// even if this BullMQ delivery could not move to delayed.
 									NOT: roleManifestStopPendingWhere,
+									fileQcPublicationPhase: null,
 								},
 								// Redacted like every other persisted error string —
 								// this is the one path outside the processors.
@@ -2158,11 +2161,11 @@ function startQueueWorker(
 								// window nobody is renewing.
 								data: {
 									status: "ERROR",
-									error: redactSecrets(failureMessage),
+									error: fallbackError,
 									attemptClaimedAt: null,
 								},
 							})
-							.then(({ count }) => {
+							.then(async ({ count }) => {
 								// marking the row
 								// ERROR stops it wedging, but the ENCODING this job may have
 								// started at Bitmovin keeps billing — and the cancel API
@@ -2170,7 +2173,14 @@ function startQueueWorker(
 								// what makes every later cancel 409. Nothing else in the
 								// product could stop it. Guarded on count so only the handler
 								// that actually performed the transition acts.
-								if (count === 0) {
+								if (
+									count === 0 &&
+									!(await recordAbandonedFileQcStagingFailure(
+										prisma,
+										encodingJobId,
+										fallbackError,
+									))
+								) {
 									return;
 								}
 								// unattendedOnly: stopping an ATTENDED job's encoding would

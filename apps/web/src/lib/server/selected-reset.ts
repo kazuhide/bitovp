@@ -120,18 +120,30 @@ const operativeSchedule: Prisma.LiveScheduleWhereInput = {
 	],
 };
 
-export async function hasActiveFileQcWork(prisma: ResetClient) {
+export async function hasActiveFileQcWork(
+	prisma: ResetClient,
+	selected: ReadonlySet<ResetCategory>,
+) {
+	const includesReports = selected.has("fileQcReports");
+	if (!includesReports && !selected.has("vodJobs")) return false;
 	const where = {
 		OR: [
 			{ status: { notIn: ["FINISHED", "ERROR", "CANCELED"] } },
 			{ leaseUntil: { gt: new Date() } },
 		],
 	} satisfies Prisma.FileQcJobWhereInput & Prisma.RemediationJobWhereInput;
-	const [qcJobs, remediations] = await Promise.all([
-		prisma.fileQcJob.count({ where }),
-		prisma.remediationJob.count({ where }),
+	const [qcJobs, remediations, promotions] = await Promise.all([
+		includesReports ? prisma.fileQcJob.count({ where }) : 0,
+		includesReports ? prisma.remediationJob.count({ where }) : 0,
+		prisma.encodingJob.count({
+			where: {
+				fileQcPublicationPhase: {
+					in: ["ADMITTED", "AWAITING_FILE_QC", "PROMOTING"],
+				},
+			},
+		}),
 	]);
-	return qcJobs > 0 || remediations > 0;
+	return qcJobs > 0 || remediations > 0 || promotions > 0;
 }
 
 async function countProtectedEditing(prisma: ResetClient): Promise<number> {
@@ -215,8 +227,7 @@ export async function deleteSelectedData(
 		try {
 			const outcome = await prisma.$transaction(
 				async (tx) => {
-					// The Worker reclaims local evidence once these report rows disappear.
-					if (selected.has("fileQcReports") && (await hasActiveFileQcWork(tx)))
+					if (await hasActiveFileQcWork(tx, selected))
 						throw new SelectedResetFileQcActive();
 					if (selected.has("applicationSettings")) {
 						// The collector locks the flag before its Live channel. Take
@@ -240,6 +251,9 @@ export async function deleteSelectedData(
 					// Same lock order as capture: job, then source. A late capture cannot
 					// resurrect erased library data from retained FINISHED history.
 					await tx.$queryRaw`SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE`;
+					// Publication pins the report and authorizes delivery under this parent lock.
+					if (await hasActiveFileQcWork(tx, selected))
+						throw new SelectedResetFileQcActive();
 					if (
 						selected.has("liveChannels") ||
 						selected.has("verificationHistory")
@@ -371,6 +385,12 @@ export async function deleteSelectedData(
 		} catch (error) {
 			if (selected.has("vodJobs") && isForeignKeyViolation(error))
 				await assertNoJobEvidenceReferences(prisma);
+			if (
+				isForeignKeyViolation(error) &&
+				(await hasActiveFileQcWork(prisma, selected))
+			) {
+				throw new SelectedResetFileQcActive();
+			}
 			const conflict = error as { code?: string; meta?: { code?: string } };
 			if (
 				selected.has("contentLibrary") &&

@@ -50,6 +50,10 @@ export type {
 	ObjectIdentity,
 	ObjectStorageBrowser,
 	ObjectVersion,
+	S3PublicationBucket,
+	S3PublicationObject,
+	S3PublicationSource,
+	S3VerifiedPublicationObject,
 	StorageObject,
 } from "./types";
 export {
@@ -60,6 +64,7 @@ export {
 	ObjectCreateConflictError,
 	ObjectCreateSizeLimitError,
 	ObjectVersionMismatchError,
+	S3PublicationDestinationOccupiedError,
 	storageErrorText,
 	UnsupportedBrowseError,
 	VersionExpectationUnsupportedError,

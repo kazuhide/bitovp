@@ -3700,7 +3700,7 @@
 			"entrypoint": {
 				"httpVerb": "POST",
 				"path": "/api/encoding-jobs/[id]/cancel",
-				"anchor": "ctx.prisma.encodingJob.updateMany("
+				"anchor": "await requestEncodingJobCancellation(ctx.prisma, id)"
 			},
 			"transport": {
 				"file": "apps/worker/src/orchestrator/ops/encoding.ts",

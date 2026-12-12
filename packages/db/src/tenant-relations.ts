@@ -21,6 +21,8 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		renderOutputRuns: "renderRun",
 		vodClipOperations: "vodClipOperation",
 		fileQcJobs: "fileQcJob",
+		stagedFileQcPublications: "encodingJob",
+		deliveredFileQcPublications: "encodingJob",
 		remediationSources: "remediationJob",
 		remediationDestinations: "remediationJob",
 	},
@@ -65,6 +67,10 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		watchedObjects: "watchedObject",
 		webhookRegistrations: "webhookRegistration",
 		fileQcJobs: "fileQcJob",
+		fileQcStagingCredential: "credential",
+		fileQcDestinationCredential: "credential",
+		fileQcIntakeReport: "fileQcJob",
+		fileQcPublicationReport: "fileQcJob",
 	},
 	librarySource: {
 		evidenceReceipts: "libraryEvidenceReceipt",
@@ -264,6 +270,8 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 	fileQcJob: {
 		organization: "organization",
 		encodingJob: "encodingJob",
+		publicationFor: "encodingJob",
+		intakeForPublications: "encodingJob",
 		preset: "preset",
 		qcProfile: "qcProfile",
 		referenceQcJob: "fileQcJob",

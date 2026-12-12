@@ -223,7 +223,8 @@ describe("catalogue parity", () => {
 		// Remediation adds recipe, settings, and history labels.
 		// Structural inspection adds seven unique short Japanese labels.
 		// Intake comparison adds six unique short Japanese labels.
-		pinWithDriftAid(short.size, 4166, "short");
+		// File QC publication adds seven brief VOD detail labels.
+		pinWithDriftAid(short.size, 4173, "short");
 	});
 
 	/**

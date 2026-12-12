@@ -1,11 +1,17 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { AUDIO_CODECS, encodingPlanSchema } from "./schema";
+import type { FileQcPublicationAdmission } from "../file-qc/publication-fence";
+import {
+	AUDIO_CODECS,
+	type EncodingPlanInput,
+	encodingPlanSchema,
+} from "./schema";
 import {
 	type EncodingJobCreateData,
 	type SubmitEncodingJobDeps,
 	submitEncodingJob,
+	submitFileQcEncodingJob,
 } from "./submit";
 
 /**
@@ -532,5 +538,247 @@ describe("File QC and stored delivery commitments", () => {
 		expect(loadAccount).not.toHaveBeenCalled();
 		expect(t.deps.recordEgress).not.toHaveBeenCalled();
 		expect(t.created).toEqual([]);
+	});
+});
+
+const SOURCE_CREDENTIAL = "00000000-0000-4000-8000-000000000010";
+const STAGING_CREDENTIAL = "00000000-0000-4000-8000-000000000011";
+const DELIVERY_CREDENTIAL = "00000000-0000-4000-8000-000000000012";
+const ORGANIZATION = "00000000-0000-4000-8000-000000000013";
+
+const singleFilePlan = {
+	planVersion: 1,
+	name: "Qualified file",
+	bitmovin: { accountId: ACCOUNT_ID },
+	inputs: [
+		{
+			key: "source",
+			kind: "S3",
+			bucket: "source-media",
+			credentialId: SOURCE_CREDENTIAL,
+		},
+	],
+	outputs: [
+		{
+			key: "delivery",
+			kind: "S3",
+			bucket: "delivery-media",
+			credentialId: DELIVERY_CREDENTIAL,
+		},
+	],
+	ingest: [
+		{
+			key: "picture",
+			inputKey: "source",
+			inputPath: "source.mp4",
+			selectionMode: "VIDEO_RELATIVE",
+		},
+		{
+			key: "sound",
+			inputKey: "source",
+			inputPath: "source.mp4",
+			selectionMode: "AUDIO_RELATIVE",
+		},
+	],
+	renditions: [
+		{
+			key: "picture",
+			ingestKey: "picture",
+			codec: "H264",
+			height: 720,
+			bitrate: 2_000_000,
+		},
+		{
+			key: "sound",
+			ingestKey: "sound",
+			codec: "AAC",
+			bitrate: 128_000,
+			rate: 48_000,
+		},
+	],
+	muxings: [
+		{
+			key: "mp4",
+			kind: "MP4",
+			streamKey: "picture",
+			additionalStreamKeys: ["sound"],
+			filename: "deliver.mp4",
+			destination: {
+				outputKey: "delivery",
+				path: "/finished/",
+				acl: "PRIVATE",
+			},
+		},
+	],
+	generation: { timing: "POST_ENCODING" },
+	qc: { vmaf: false, fileQc: { onFail: "BLOCK_PUBLISH" } },
+} satisfies EncodingPlanInput;
+
+const qualifiedAdmission: FileQcPublicationAdmission = {
+	staging: {
+		orgId: ORGANIZATION,
+		credentialId: STAGING_CREDENTIAL,
+		object: {
+			namespaceId: "s3:aws",
+			bucket: "private-staging",
+			key: "bitovp-file-qc-staging/encode.mp4",
+		},
+	},
+	stagingOwnerAccountId: "100000000001",
+	destination: {
+		orgId: ORGANIZATION,
+		credentialId: DELIVERY_CREDENTIAL,
+		object: {
+			namespaceId: "s3:aws",
+			bucket: "delivery-media",
+			key: "finished/deliver.mp4",
+		},
+	},
+	destinationOwnerAccountId: "100000000002",
+	referenceReportId: "00000000-0000-4000-8000-000000000014",
+	referenceTarget: {
+		orgId: ORGANIZATION,
+		credentialId: SOURCE_CREDENTIAL,
+		namespaceId: "s3:aws",
+		bucket: "source-media",
+		key: "source.mp4",
+		objectVersion: "a".repeat(64),
+		sha256: "b".repeat(64),
+		profileDigest: "c".repeat(64),
+		algorithmVersion: "file-qc-v1",
+	},
+	outputToReferenceOffsetSeconds: { num: 0, den: 1 },
+	profileSnapshot: {
+		formatVersion: 1,
+		rules: { formatVersion: 1, standardProfile: "STANDARD_FULL_GUARD" },
+	},
+	presetRevision: null,
+	algorithmVersion: "file-qc-v1",
+};
+
+describe("submitFileQcEncodingJob", () => {
+	it("acknowledges a durable admission with unconfirmed Redis delivery", async () => {
+		const unavailable = new Error("Redis delivery was unconfirmed");
+		const enqueue = vi.fn(async () => {
+			throw unavailable;
+		});
+		const t = makeDeps({ enqueue });
+		const createAdmittedJob = vi.fn(async (_data: EncodingJobCreateData) => ({
+			id: "admitted-job",
+		}));
+
+		await expect(
+			submitFileQcEncodingJob(singleFilePlan, qualifiedAdmission, {
+				...t.deps,
+				createAdmittedJob,
+			}),
+		).resolves.toMatchObject({
+			ok: true,
+			id: "admitted-job",
+			enqueueConfirmed: false,
+		});
+		expect(createAdmittedJob).toHaveBeenCalledOnce();
+		expect(createAdmittedJob.mock.calls[0]?.[0].status).toBe("QUEUED");
+		expect(enqueue).toHaveBeenCalledExactlyOnceWith("admitted-job");
+		expect(t.failed).toEqual([]);
+	});
+
+	it("uses ordinary defaults and validation, then queues only the committed staged plan", async () => {
+		const t = makeDeps({
+			loadAccountDefaults: async () => ({
+				defaults: { schedulingPriority: 70 },
+			}),
+		});
+		const createAdmittedJob = vi.fn(
+			async (
+				_data: EncodingJobCreateData,
+				_context: FileQcPublicationAdmission,
+			) => ({ id: "admitted-job" }),
+		);
+		const unqualified = await submitEncodingJob(singleFilePlan, t.deps);
+		expect(unqualified).toMatchObject({
+			ok: false,
+			code: "FILE_QC_UNAVAILABLE",
+		});
+		expect(
+			await submitFileQcEncodingJob(singleFilePlan, qualifiedAdmission, {
+				...t.deps,
+				createAdmittedJob,
+			}),
+		).toMatchObject({ ok: true, id: "admitted-job" });
+		expect(createAdmittedJob).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				plan: expect.objectContaining({
+					bitmovin: expect.objectContaining({ schedulingPriority: 70 }),
+					outputs: [expect.objectContaining(singleFilePlan.outputs[0])],
+				}),
+				status: "QUEUED",
+			}),
+			qualifiedAdmission,
+		);
+		const staged = createAdmittedJob.mock.calls[0]?.[0].stepLog;
+		expect(staged?.filter((step) => step.kind === "CREATE_OUTPUT_S3")).toEqual([
+			expect.objectContaining({
+				payload: expect.objectContaining({
+					bucketName: "private-staging",
+					credentialId: STAGING_CREDENTIAL,
+				}),
+			}),
+		]);
+		expect(JSON.stringify(staged)).not.toMatch(
+			/delivery-media|finished\/deliver|deliver\.mp4/u,
+		);
+		expect(t.created).toEqual([]);
+		expect(t.enqueued).toEqual(["admitted-job"]);
+	});
+
+	it("refuses unsafe or incomplete admission and never queues a declined database write", async () => {
+		const t = makeDeps();
+		const createAdmittedJob = vi.fn(async () => null);
+		const internal = { ...t.deps, createAdmittedJob };
+		for (const unsupported of [
+			{
+				...singleFilePlan,
+				qc: { vmaf: false, fileQc: { onFail: "MARK_ONLY" } },
+			},
+			{
+				...singleFilePlan,
+				qc: {
+					vmaf: false,
+					fileQc: { onFail: "BLOCK_PUBLISH", compareWithSource: false },
+				},
+			},
+			{
+				...singleFilePlan,
+				muxings: [{ ...singleFilePlan.muxings[0], fragmentDuration: 2 }],
+			},
+		]) {
+			expect(
+				await submitFileQcEncodingJob(
+					unsupported,
+					qualifiedAdmission,
+					internal,
+				),
+			).toMatchObject({ ok: false, code: "FILE_QC_UNAVAILABLE" });
+		}
+		expect(
+			await submitFileQcEncodingJob(
+				singleFilePlan,
+				{ ...qualifiedAdmission, stagingOwnerAccountId: "" },
+				internal,
+			),
+		).toMatchObject({ ok: false, code: "FILE_QC_UNAVAILABLE" });
+		expect(createAdmittedJob).not.toHaveBeenCalled();
+		expect(t.deps.recordEgress).not.toHaveBeenCalled();
+		expect(
+			await submitFileQcEncodingJob(
+				singleFilePlan,
+				qualifiedAdmission,
+				internal,
+			),
+		).toMatchObject({ ok: false, code: "FILE_QC_UNAVAILABLE" });
+		expect(createAdmittedJob).toHaveBeenCalledOnce();
+		expect(t.created).toEqual([]);
+		expect(t.enqueued).toEqual([]);
 	});
 });

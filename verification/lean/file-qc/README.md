@@ -45,6 +45,10 @@ positive denominator. Intervals use integer milliseconds and denote
 | `deliverySpec` | `formatVersion`, `planCompliant` and `artifactChecks` | Compliance boolean. Version 1 requires an empty artifact checklist |
 | `verdict` | Findings, remediable rule IDs and remediation setting | `PASS`, `PASS_WITH_WARNINGS`, `NEEDS_REMEDIATION` or `FAIL` |
 | `publish` | Gate mode, expected target, completed QC report and optional report-bound approval | Publication decision |
+| `beginPromotion` | Waiting state, transaction lease, competing cancel/reset, retained staged report and delivery intent | Permission to commit the promotion state |
+| `completePublication` | Promotion state, transaction lease and version-bound destination receipt | Permission to mark the verified destination published |
+| `firstPublicationConflict` | Prepared and stored token and intent digests plus the raw observed destination version | Whether the evidence permits blocking a live, locked promotion |
+| `stagingWake` | Publication row scope, durable progress, retained encoding ID, and staging journal | Hold, resume the unstarted steps, or poll the exact retained encoding |
 | `aggregateSignals` | Media duration, stream inventory and normalized events | Per-stream summaries and decoder evidence |
 | `fieldOrder` | Declarations, idet counts and confidence threshold | Three-way mismatch evidence or `null` |
 | `loudness` | Audio track, measured summary and bounds | In-range, out-of-range, unmeasured or excluded Dolby E |
@@ -125,6 +129,27 @@ The proofs apply to the normalized values the executable receives.
 Subsequent PRs connect differential tests to the TypeScript evaluators and
 validate the raw FFmpeg and MediaInfo adapters, storage identity resolution,
 lease and RLS behavior, and the installed GUI.
+
+## Staging recovery
+
+The `stagingWake` operation models journal eligibility for a running job in the
+`ADMITTED` publication phase. An unstarted journal can resume after a contiguous
+prefix of completed creates with retained resource IDs. The pending suffix,
+including START and AWAIT, must contain only compiled step fields. Once START is
+done with a boolean `started: true` receipt, the sole permitted action is to
+poll the existing encoding. Both terminal steps must reference the same CREATE
+step, and its recorded ID must match the row. Cancellation and QC override
+exclude this wake path.
+
+The shared `fixtures_stage_wake.json` cases merge the defaults with each
+`input`. The Lean CLI compares the exact decision and retained ID. A database
+fixture can apply the same `stepLog`, `doneSteps`, and `bitmovinEncodingId` to
+a stale, unleased publication row and compare discovery with the expected
+decision. Set `recoverStaging: true` and pass `allowUnstarted` through
+`allowNewPromotion`. Ordinary database tests can read the fixtures directly.
+The oracle models the staging journal on the compiled string field domain.
+Transaction scope, leases, candidate limits, plan recompilation, and provider
+calls are exercised at their respective runtime boundaries.
 
 ## Sampled field-order verification prototype
 

@@ -238,6 +238,24 @@ intentional finding in a way that preserves its intent. Keep a compatible
 application or restore and reconcile the verified pre-upgrade backup before
 allowing reviewer writes from the older release.
 
+### Enable File QC publication
+
+Apply `20261212132000_file_qc_publication`,
+`20261212133000_file_qc_publication_targets`,
+`20261212134000_file_qc_publication_key_roles`, and
+`20261212135000_file_qc_publication_retention` during the coordinated cutover
+above. These migrations add publication state, destination reservations and
+foreign keys for active references. The qualified staging driver is opt-in.
+Confirm that its source and staging access preserve the version and private
+storage evidence before enabling publication admission.
+
+Keep admission closed during rollback. Use compatible workers to settle active
+publication and reconcile any uncertain storage write before replacing them.
+Verify that outstanding attempts have reached a terminal state and archive
+their audit records with the corresponding storage versions. Restore the
+verified pre-upgrade database with the matching application only after
+reconciling any publication or encoding created after the backup.
+
 ## Prepare independent VOD timelines
 
 `20261115100000_vod_input_timeline_preparation` adds `TIMELINE_PREPARE` to

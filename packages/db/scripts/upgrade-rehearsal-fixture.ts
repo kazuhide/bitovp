@@ -520,7 +520,16 @@ async function main() {
 		>`
 			WITH legacy(name, content) AS (
 				SELECT 'BitmovinAccount', to_jsonb(a) - 'resourceScopeVersion' - 'resourceScopeSince' - 'resetPriorTenantScopes' FROM "BitmovinAccount" a
-				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' FROM "EncodingJob" j
+				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' - ARRAY[
+					'fileQcPublicationPhase',
+					'fileQcPublicationContext',
+					'fileQcPublicationReportId',
+					'fileQcPromotionIntent',
+					'fileQcPublicationReceipt',
+					'activeFileQcStagingCredentialId',
+					'activeFileQcDestinationCredentialId',
+					'activeFileQcIntakeReportId'
+				]::text[] FROM "EncodingJob" j
 				UNION ALL SELECT 'StorageInspection', to_jsonb(i) - 'verifyAudioCopy' - 'sourceIdentity' FROM "StorageInspection" i
 				UNION ALL SELECT 'PlatformSetting', to_jsonb(p) FROM "PlatformSetting" p WHERE p.key <> 'internal.encoding_resource_removal_epoch'
 				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' FROM "WatchRule" r
@@ -539,6 +548,20 @@ async function main() {
 				OR NOT EXISTS(SELECT 1 FROM "PlatformSetting" WHERE key='internal.encoding_resource_removal_epoch' AND value='null'::jsonb) AS bad`;
 		stage = "checking historical account, storage and delivery defaults";
 		assert.equal(malformedDefaults[0]?.bad, false);
+		stage = "checking historical File QC publication defaults";
+		const malformedPublicationDefaults = await current.$queryRaw<
+			{ bad: boolean }[]
+		>`
+			SELECT EXISTS(SELECT 1 FROM "EncodingJob"
+				WHERE "fileQcPublicationPhase" IS NOT NULL
+					OR "fileQcPublicationContext" IS NOT NULL
+					OR "fileQcPublicationReportId" IS NOT NULL
+					OR "fileQcPromotionIntent" IS NOT NULL
+					OR "fileQcPublicationReceipt" IS NOT NULL
+					OR "activeFileQcStagingCredentialId" IS NOT NULL
+					OR "activeFileQcDestinationCredentialId" IS NOT NULL
+					OR "activeFileQcIntakeReportId" IS NOT NULL) AS bad`;
+		assert.equal(malformedPublicationDefaults[0]?.bad, false);
 		stage = "checking historical watch-folder defaults";
 		const migratedRules = await current.watchRule.findMany({
 			where: { id: { in: watchRuleIds } },
@@ -788,6 +811,7 @@ async function main() {
 			checks: [
 				"legacy-password-and-membership",
 				"legacy-data-preserved",
+				"legacy-file-qc-publication-columns-null",
 				"legacy-watch-folders-remain-polling",
 				"same-key-decryption",
 				"editing-history-preserved",

@@ -109,7 +109,7 @@ export async function DELETE(_req: Request, { params }: RouteParams) {
 		if (isFileQcCredentialConflict(err))
 			return jsonError(
 				409,
-				"A pending or running File QC or remediation job uses this storage credential",
+				"An active File QC, remediation or publication job uses this storage credential",
 				customerErrorDetails("FILE_QC_CREDENTIAL_IN_USE"),
 			);
 		if (isVodClipOutputCredentialConflict(err))

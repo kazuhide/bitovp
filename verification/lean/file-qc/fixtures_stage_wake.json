@@ -1,0 +1,266 @@
+{
+  "defaults": {
+    "status": "RUNNING",
+    "fileQcPublicationPhase": "ADMITTED",
+    "cancelRequested": false,
+    "qcOverridden": false,
+    "allowUnstarted": true,
+    "bitmovinAccountId": null
+  },
+  "cases": [
+    {
+      "name": "pristine journal before first create",
+      "input": {
+        "doneSteps": 0,
+        "bitmovinEncodingId": null,
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "PENDING"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "RESUME_UNSTARTED"
+    },
+    {
+      "name": "one retained create before untouched setup suffix",
+      "input": {
+        "doneSteps": 1,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "RESUME_UNSTARTED"
+    },
+    {
+      "name": "fully prepared before first START",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "RESUME_UNSTARTED"
+    },
+    {
+      "name": "unstarted recovery disabled",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "allowUnstarted": false,
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "START dispatch in flight",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "RUNNING", "startedAt": "2026-12-12T00:00:00Z"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "PENDING START carries a prior dispatch time",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING", "startedAt": "2026-12-12T00:00:00Z"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "DONE create after PENDING create",
+      "input": {
+        "doneSteps": 0,
+        "bitmovinEncodingId": null,
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "PENDING"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "completed create has no retained resource ID",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "completed create retains an unresolved dispatch marker",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092", "childCreateDispatch": "DISPATCHING"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "completed create claims an account absent from the row",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092", "resourceAccount": {"id": "00000000-0000-4000-8000-000000000093"}},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "DONE prefix count is not a valid progress counter",
+      "input": {
+        "doneSteps": -1,
+        "bitmovinEncodingId": null,
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "PENDING"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "final entry is not AWAIT_ENCODING",
+      "input": {
+        "doneSteps": 2,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"},
+          {"step": "await", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "confirmed START with pending AWAIT",
+      "input": {
+        "doneSteps": 3,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "response": {"started": true}},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": {"POLL_RETAINED": {"encodingId": "00000000-0000-4000-8000-000000000091"}}
+    },
+    {
+      "name": "confirmed START can resume a running AWAIT with progress",
+      "input": {
+        "doneSteps": 3,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "allowUnstarted": false,
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "response": {"started": true}},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "RUNNING", "startedAt": "2026-12-12T00:00:00Z", "response": {"status": "RUNNING"}}
+        ]
+      },
+      "expected": {"POLL_RETAINED": {"encodingId": "00000000-0000-4000-8000-000000000091"}}
+    },
+    {
+      "name": "START receipt explicitly unconfirmed",
+      "input": {
+        "doneSteps": 3,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "response": {"started": false}},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "START receipt uses a string instead of a boolean",
+      "input": {
+        "doneSteps": 3,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "response": {"started": "true"}},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "recorded encoding ID changed",
+      "input": {
+        "doneSteps": 3,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000093",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "response": {"started": true}},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    },
+    {
+      "name": "AWAIT references a different encoding step",
+      "input": {
+        "doneSteps": 3,
+        "bitmovinEncodingId": "00000000-0000-4000-8000-000000000091",
+        "stepLog": [
+          {"step": "encoding", "kind": "CREATE_ENCODING", "payload": {}, "refs": {}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000091"},
+          {"step": "muxing", "kind": "CREATE_MUXING_MP4", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "resourceId": "00000000-0000-4000-8000-000000000092"},
+          {"step": "start", "kind": "START_ENCODING", "payload": {}, "refs": {"encodingId": "encoding"}, "status": "DONE", "response": {"started": true}},
+          {"step": "await", "kind": "AWAIT_ENCODING", "payload": {}, "refs": {"encodingId": "different-encoding"}, "status": "PENDING"}
+        ]
+      },
+      "expected": "HOLD"
+    }
+  ]
+}

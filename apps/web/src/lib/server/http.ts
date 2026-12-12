@@ -55,7 +55,9 @@ export function isFileQcCredentialConflict(err: unknown) {
 	return (
 		constraint === "FileQcJob_activeCredentialId_tenant_fkey" ||
 		constraint === "RemediationJob_activeSrcCredentialId_tenant_fkey" ||
-		constraint === "RemediationJob_activeDstCredentialId_tenant_fkey"
+		constraint === "RemediationJob_activeDstCredentialId_tenant_fkey" ||
+		constraint === "EncodingJob_activeFileQcStagingCredentialId_tenant_fkey" ||
+		constraint === "EncodingJob_activeFileQcDestinationCredentialId_tenant_fkey"
 	);
 }
 

@@ -206,6 +206,31 @@ export type PutObjectInput = {
 	signal?: AbortSignal;
 };
 
+export type S3PublicationBucket = {
+	bucket: string;
+	expectedBucketOwner: string;
+	signal?: AbortSignal;
+};
+
+export type S3PublicationObject = S3PublicationBucket & {
+	key: string;
+	ownerJobId: string;
+	sha256: string;
+	byteCount: number;
+};
+
+export type S3PublicationSource = S3PublicationBucket & {
+	key: string;
+};
+
+export type S3VerifiedPublicationObject = {
+	versionId: string;
+	etag: string;
+	ownerJobId: string;
+	sha256: string;
+	size: number;
+};
+
 /** The destination key already exists or a concurrent conditional write conflicted. */
 export class ObjectCreateConflictError extends Error {
 	constructor(cause?: unknown) {
@@ -219,7 +244,20 @@ export class ObjectCreateConflictError extends Error {
 	}
 }
 
-/** The local file exceeds the single-request create-only upload limit. */
+/** An owner-pinned HEAD identified a different current version at the delivery key. */
+export class S3PublicationDestinationOccupiedError extends ObjectVersionMismatchError {
+	constructor(
+		bucket: string,
+		key: string,
+		readonly observedVersionId: string,
+	) {
+		super(bucket, key, {});
+		this.name = "S3PublicationDestinationOccupiedError";
+		this.message = "A different S3 object occupies the File QC delivery key";
+	}
+}
+
+/** The object cannot be delivered through a single create-only upload. */
 export class ObjectCreateSizeLimitError extends RangeError {
 	constructor() {
 		super("Create-only upload exceeds the single PUT size limit");
@@ -257,6 +295,27 @@ export interface ObjectStorageBrowser {
 	putObject?(input: PutObjectInput): Promise<void>;
 	/** Atomically create a new key and return the provider's write identity. */
 	putObjectIfAbsent?(input: PutObjectInput): Promise<ObjectVersion>;
+	/** Verify the versioning, ownership and public access settings of a native delivery bucket. */
+	verifyS3PublicationBucket?(input: S3PublicationBucket): Promise<void>;
+	/** Fetch a staging object's exact version, ETag, and size in its owner account. */
+	headS3PublicationSource?(
+		input: S3PublicationSource,
+	): Promise<ObjectIdentity & { versionId: string; etag: string }>;
+	/** Read the exact staging version from the approved owner account. */
+	getS3PublicationSource?(
+		input: S3PublicationSource & {
+			expect: { versionId: string; etag: string };
+			expectSize: number;
+		},
+	): Promise<NodeJS.ReadableStream>;
+	/** Create an MP4 with a storage-verified SHA-256 and a durable execution marker. */
+	createS3PublicationObject?(
+		input: S3PublicationObject & Pick<PutObjectInput, "filePath" | "timeoutMs">,
+	): Promise<ObjectVersion>;
+	/** A null result is reserved for an absent key during recovery. */
+	readS3PublicationObject?(
+		input: S3PublicationObject & { versionId?: string },
+	): Promise<S3VerifiedPublicationObject | null>;
 	/**
 	 * Optional capability: the object's current version identity, without
 	 * transferring it (audit CRITICAL-2).

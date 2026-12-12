@@ -91,6 +91,8 @@ model Credential {
   fileQcJobs FileQcJob[]
   remediationSources RemediationJob[] @relation("RemediationSourceCredential")
   remediationDestinations RemediationJob[] @relation("RemediationDestinationCredential")
+  stagedFileQcPublications EncodingJob[] @relation("FileQcPublicationStagingCredential")
+  deliveredFileQcPublications EncodingJob[] @relation("FileQcPublicationDestinationCredential")
 
   @@index([provider])
 
@@ -226,6 +228,15 @@ enum EncodingJobStatus {
   CANCELED
   AWAITING_QC
   QC_FAILED
+}
+
+enum FileQcPublicationPhase {
+  ADMITTED
+  AWAITING_FILE_QC
+  PROMOTING
+  PUBLISHED
+  BLOCKED
+  CANCELED
 }
 
 /// Durable acceptance receipt for a paid GUI create request. Kept after deletion
@@ -387,6 +398,20 @@ model EncodingJob {
   /// the override route's atomic QC_FAILED→QUEUED claim (audited there);
   /// the evidence report states it — a forced delivery is never silent.
   qcOverriddenAt     DateTime?
+  /// Separate from VMAF; null for existing encoding jobs.
+  fileQcPublicationPhase FileQcPublicationPhase?
+  fileQcPublicationContext Json?
+  /// Retained by PostgreSQL until this publication reaches a terminal phase.
+  activeFileQcStagingCredentialId String? @db.Uuid
+  fileQcStagingCredential Credential? @relation("FileQcPublicationStagingCredential", fields: [organizationId, activeFileQcStagingCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcStagingCredentialId_tenant_fkey")
+  activeFileQcDestinationCredentialId String? @db.Uuid
+  fileQcDestinationCredential Credential? @relation("FileQcPublicationDestinationCredential", fields: [organizationId, activeFileQcDestinationCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcDestinationCredentialId_tenant_fkey")
+  activeFileQcIntakeReportId String? @db.Uuid
+  fileQcIntakeReport FileQcJob? @relation("EncodingFileQcPublicationIntake", fields: [organizationId, activeFileQcIntakeReportId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcIntakeReportId_tenant_fkey")
+  fileQcPublicationReportId String? @db.Uuid
+  fileQcPublicationReport FileQcJob? @relation("EncodingFileQcPublicationReport", fields: [fileQcPublicationReportId], references: [id], onDelete: SetNull)
+  fileQcPromotionIntent Json?
+  fileQcPublicationReceipt Json?
   error              String?
   /// The moment the orchestrator's SINGLE terminal transition wrote FINISHED
   /// (review-259 116-A1). `updatedAt` is NOT that moment: it is @updatedAt,
@@ -432,6 +457,10 @@ model EncodingJob {
   @@index([finishedAt(sort: Desc)])
   @@index([bitmovinAccountId])
   @@index([presetId])
+  @@index([organizationId, fileQcPublicationReportId], map: "EncodingJob_file_qc_publication_report_idx")
+  @@index([organizationId, activeFileQcStagingCredentialId], map: "EncodingJob_activeFileQcStagingCredentialId_idx")
+  @@index([organizationId, activeFileQcDestinationCredentialId], map: "EncodingJob_activeFileQcDestinationCredentialId_idx")
+  @@index([organizationId, activeFileQcIntakeReportId], map: "EncodingJob_activeFileQcIntakeReportId_idx")
 
   @@unique([organizationId, id])
   @@index([organizationId])
@@ -1982,6 +2011,8 @@ model FileQcJob {
   referenceSnapshot Json?
   referenceQcJob    FileQcJob?      @relation("FileQcReference", fields: [organizationId, referenceQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "FileQcJob_referenceQcJobId_tenant_fkey")
   comparedByJobs    FileQcJob[]     @relation("FileQcReference")
+  publicationFor    EncodingJob[]  @relation("EncodingFileQcPublicationReport")
+  intakeForPublications EncodingJob[] @relation("EncodingFileQcPublicationIntake")
 
   /// The request's credential UUID is retained even after removal.
   credentialId      String          @db.Uuid

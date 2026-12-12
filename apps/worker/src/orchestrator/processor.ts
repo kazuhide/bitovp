@@ -9,6 +9,7 @@ import {
 	downgradeJitManifests,
 	encodingPlanSchema,
 	FILE_QC_UNAVAILABLE_MESSAGE,
+	fileQcPublicationAdmissionSchema,
 	hasRecordedRoleOutputAcl,
 	type JitDowngrade,
 	orchestratorJobSchema,
@@ -24,7 +25,25 @@ import {
 	verificationRequestSha256,
 	vodOutputKinds,
 } from "@bitovp/core";
-import { type AppPrismaClient, autoTriggerKey, type Prisma } from "@bitovp/db";
+import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
+import {
+	type AppPrismaClient,
+	attemptLeaseAvailable,
+	authorizeFileQcStageStart,
+	autoTriggerKey,
+	claimFileQcPublicationAttemptForDelivery,
+	createAndPinFileQcPublicationReport,
+	ENCODING_ATTEMPT_LEASE_MS,
+	type Prisma,
+	parseFileQcProfileSnapshot,
+	parseFileQcSourceIdentity,
+	updateFileQcPublicationAttempt,
+	updateFileQcStagingAttempt,
+} from "@bitovp/db";
+import {
+	fileQcStorageNamespace,
+	ObjectCreateSizeLimitError,
+} from "@bitovp/storage";
 import { hasVodTerminalRegistrations } from "../notify/dispatcher";
 import type { EmitProductEvent } from "../notify/emitter";
 import type { WakeWatch } from "../notify/wake-bus";
@@ -42,6 +61,16 @@ import {
 	executeStep,
 	type ResolvedCredential,
 } from "./executor";
+import {
+	type FileQcDeliveryHandler,
+	isFileQcDeliveryPhase,
+	runFileQcDeliveryAttempt,
+} from "./file-qc-delivery-attempt";
+import type {
+	FileQcStagingDriver,
+	QualifiedFileQcStaging,
+} from "./file-qc-stage-driver";
+import { verifyFileQcStagingStepLog } from "./file-qc-staging";
 import {
 	assertInternalHevcV2Access,
 	type InternalHevcV2,
@@ -83,6 +112,10 @@ import { createVodStatusWait } from "./vod-status-wait";
  */
 
 export type OrchestratorDeps = {
+	/** Available only to a trusted, version-qualified staged publication runner. */
+	fileQcStaging?: FileQcStagingDriver;
+	/** Available only to a trusted File QC publication runner. */
+	fileQcDelivery?: FileQcDeliveryHandler;
 	validateInputPreparation?: (
 		plan: import("@bitovp/core").EncodingPlan,
 	) => Promise<void>;
@@ -177,7 +210,7 @@ export type OrchestratorDeps = {
  * lingers before a redelivery may proceed — and a redelivery arriving inside
  * it returns quietly rather than starting a second tree.
  */
-export const ATTEMPT_LEASE_MS = 10 * 60 * 1000;
+export const ATTEMPT_LEASE_MS = ENCODING_ATTEMPT_LEASE_MS;
 
 /**
  * The rows a delivery may take over: non-terminal, and either unclaimed or held by
@@ -208,16 +241,7 @@ export function claimableWhere(
 	};
 }
 
-export function attemptLeaseAvailable(
-	now: Date,
-): Pick<ReturnType<typeof claimableWhere>, "OR"> {
-	return {
-		OR: [
-			{ attemptClaimedAt: null },
-			{ attemptClaimedAt: { lt: new Date(now.getTime() - ATTEMPT_LEASE_MS) } },
-		],
-	};
-}
+export { attemptLeaseAvailable };
 
 /*
  * Two properties of the timestamp lease that are NOT attempt-scoped, written down
@@ -261,7 +285,31 @@ export class AttemptLeaseLostError extends Error {
 	}
 }
 
+class StagingWriteOutcomeUnknown extends AttemptLeaseLostError {
+	constructor(readonly encodingJobId: string) {
+		super(encodingJobId);
+	}
+}
+
 class JitCommitReadbackUnavailable extends Error {}
+
+function completedStagingEncoding(entries: readonly StepLogEntry[]) {
+	const wait = entries.at(-1);
+	if (wait?.kind !== "AWAIT_ENCODING" || wait.status !== "DONE") return null;
+	const response = wait.response;
+	const encoding = entries.find(({ step }) => step === wait.refs.encodingId);
+	if (
+		entries.some(({ status }) => status !== "DONE") ||
+		encoding?.kind !== "CREATE_ENCODING" ||
+		!encoding.resourceId ||
+		!response ||
+		typeof response !== "object" ||
+		!("status" in response) ||
+		response.status !== "FINISHED"
+	)
+		throw new Error("Missing durable completion for File QC staging");
+	return encoding.resourceId;
+}
 
 function isTemporaryAccountReadError(error: unknown): boolean {
 	// Initialization errors use errorCode. Tenant-scoped reads can also fail
@@ -324,6 +372,17 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// failure is PR4's audited override, never a redelivered queue job.
 			return { acknowledged: true, encodingJobId, status: row.status };
 		}
+		if (
+			!deps.fileQcDelivery &&
+			isFileQcDeliveryPhase(row.fileQcPublicationPhase) &&
+			(row.fileQcPublicationPhase === "PROMOTING" || !row.cancelRequested)
+		) {
+			return {
+				acknowledged: true,
+				encodingJobId,
+				status: row.fileQcPublicationPhase,
+			};
+		}
 
 		/*
 		 * TAKE THE ATTEMPT LEASE, atomically — before any write, any SDK call
@@ -345,16 +404,31 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * mid-attempt cannot wedge the job; an alive worker renews it on every
 		 * poll tick and every persist (see `renewLease` / `persist`).
 		 */
-		const claimNowMs = new Date(deps.now()).getTime();
-		const claimed = await deps.prisma.encodingJob.updateMany({
-			where: claimableWhere(
+		let heldAt: Date | null;
+		if (row.fileQcPublicationPhase) {
+			const claim = await claimFileQcPublicationAttemptForDelivery(
+				deps.prisma,
 				encodingJobId,
-				["QUEUED", "RUNNING", "AWAITING_QC"],
-				new Date(claimNowMs),
-			),
-			data: { attemptClaimedAt: new Date(claimNowMs) },
-		});
-		if (claimed.count === 0) {
+			);
+			if (claim === "STAGING_HOLD")
+				return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
+			heldAt = claim;
+		} else {
+			const now = new Date(deps.now());
+			const claimed = await deps.prisma.encodingJob.updateMany({
+				where: {
+					...claimableWhere(
+						encodingJobId,
+						["QUEUED", "RUNNING", "AWAITING_QC"],
+						now,
+					),
+					fileQcPublicationPhase: null,
+				},
+				data: { attemptClaimedAt: now },
+			});
+			heldAt = claimed.count ? now : null;
+		}
+		if (!heldAt) {
 			// The row may have been deleted or become terminal after our first
 			// read. Only actual contention on resumable work needs redelivery.
 			const current = await deps.prisma.encodingJob.findUnique({
@@ -384,7 +458,6 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * cut kept the old Date here after releasing, which refused exactly that
 		 * ERROR write and turned a real trigger failure into a silent LEASE_LOST.
 		 */
-		let heldAt: Date | null = new Date(claimNowMs);
 		resetOwner.ownerToken = heldAt.toISOString();
 		/**
 		 * RE-READ after winning (the live lease's own lesson, review of #182):
@@ -398,17 +471,46 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			return { acknowledged: true, encodingJobId, status: "MISSING" };
 		}
 		row = claimedRow;
+		const publicationPhase = row.fileQcPublicationPhase ?? null;
+		if (
+			publicationPhase &&
+			row.attemptClaimedAt?.getTime() !== heldAt.getTime()
+		)
+			return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
+		const writeStagingAttempt = async (
+			data: Prisma.EncodingJobUncheckedUpdateManyInput,
+			guard: Prisma.EncodingJobWhereInput = {},
+			release = false,
+		) => {
+			if (!heldAt) return false;
+			const updated = await updateFileQcStagingAttempt(
+				deps.prisma,
+				{ id: encodingJobId, attemptClaimedAt: heldAt },
+				{ data, guard, release },
+			).catch(() => {
+				// A committed write can retain the same millisecond lease token.
+				// Stop this delivery before a failure-path write replaces its journal.
+				throw new StagingWriteOutcomeUnknown(encodingJobId);
+			});
+			if (!updated) return false;
+			heldAt = updated.attemptClaimedAt;
+			if (heldAt) resetOwner.ownerToken = heldAt.toISOString();
+			return true;
+		};
 		/**
 		 * Renew on every poll tick, with the timestamp itself as the token. A
 		 * bare "refresh" would be incoherent — with no owner, a worker whose
 		 * lease had already gone stale would extend whoever took it. So the
 		 * renewal only matches while `attemptClaimedAt` is still OUR value.
 		 */
-		const renewLease = async (): Promise<boolean> => {
+		const renewLease = async (
+			data: Prisma.EncodingJobUncheckedUpdateManyInput = {},
+		): Promise<boolean> => {
+			if (publicationPhase === "ADMITTED") return writeStagingAttempt(data);
 			const next = new Date(new Date(deps.now()).getTime());
 			const { count } = await deps.prisma.encodingJob.updateMany({
 				where: { id: encodingJobId, attemptClaimedAt: heldAt },
-				data: { attemptClaimedAt: next },
+				data: { ...data, attemptClaimedAt: next },
 			});
 			if (count === 0) {
 				return false;
@@ -448,7 +550,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			id: string,
 			stepEntries: StepLogEntry[],
 			extra: Record<string, unknown> = {},
-			guard: Record<string, unknown> = {},
+			guard: Prisma.EncodingJobWhereInput = {},
 		): Promise<boolean> => {
 			const doneSteps = stepEntries.reduce(
 				(count, entry) => (entry.status === "DONE" ? count + 1 : count),
@@ -457,6 +559,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			const leaving = extra.status !== undefined && extra.status !== "RUNNING";
 			const originalLease = heldAt;
 			const pending = pendingJitCommit;
+			const data = {
+				stepLog: stepEntries as unknown as Prisma.InputJsonValue,
+				doneSteps,
+				...extra,
+				// Preserve the plan and progress count with the rewritten log.
+				...pending?.fields,
+			};
+			if (publicationPhase === "ADMITTED")
+				return writeStagingAttempt(data, guard, leaving);
 			const next = new Date(deps.now());
 			// Recovery must be able to distinguish a write that landed from its
 			// previous lease, even when both times came from the same clock tick.
@@ -466,18 +577,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				.updateMany({
 					where: { id, attemptClaimedAt: originalLease, ...guard },
 					data: {
-						stepLog: stepEntries as unknown as Prisma.InputJsonValue,
-						doneSteps,
-						...extra,
-						// Preserve the plan and progress count with the rewritten log.
-						...pending?.fields,
-						// finishedAt is DERIVED here, inside the funnel, not passed by
-						// call sites (review-259 pre-check on 116-A1): persist is the
-						// single writer of the FINISHED transition, and deriving the
-						// stamp from the status being written means a future FINISHED
-						// writer cannot silently omit it — @updatedAt cannot serve as
-						// the finish time because any later write (a MARK_ONLY VMAF
-						// verdict, a snapshot backfill) bumps it.
+						...data,
+						// Derive the completion stamp in the same write as FINISHED.
 						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
 						attemptClaimedAt: leaving ? null : next,
 					},
@@ -562,7 +663,169 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			};
 		};
 
-		if (row.status === "AWAITING_QC") {
+		const publicationResult = (status: string) => ({
+			acknowledged: true as const,
+			encodingJobId,
+			status,
+		});
+		const cancelStagedPublication = async () => {
+			if (!heldAt) return publicationResult("LEASE_LOST");
+			const canceled =
+				publicationPhase === "ADMITTED"
+					? await writeStagingAttempt(
+							{
+								status: "CANCELED",
+								fileQcPublicationPhase: "CANCELED",
+								error: null,
+							},
+							{ cancelRequested: true },
+							true,
+						)
+					: (
+							await updateFileQcPublicationAttempt(
+								deps.prisma,
+								{ id: encodingJobId, attemptClaimedAt: heldAt },
+								"PARK",
+							)
+						)?.phase === "CANCELED";
+			if (!canceled) return publicationResult("LEASE_LOST");
+			heldAt = null;
+			await deps.emitEvent?.({
+				kind: "JOB_CANCELED",
+				jobId: encodingJobId,
+				name: row.name,
+				labels: row.labels,
+				path: `/vod/jobs/${encodingJobId}`,
+			});
+			return publicationResult("CANCELED");
+		};
+		if (publicationPhase && publicationPhase !== "ADMITTED") {
+			if (publicationPhase === "AWAITING_FILE_QC" && row.cancelRequested)
+				return cancelStagedPublication();
+			if (
+				isFileQcDeliveryPhase(publicationPhase) &&
+				deps.fileQcDelivery &&
+				heldAt
+			) {
+				const { status, event } = await runFileQcDeliveryAttempt({
+					prisma: deps.prisma,
+					lease: { id: encodingJobId, attemptClaimedAt: heldAt },
+					deliver: deps.fileQcDelivery,
+					onRenewed: (at) => {
+						resetOwner.ownerToken = at.toISOString();
+					},
+				});
+				if (event) {
+					await deps
+						.emitEvent?.({
+							kind: event,
+							jobId: encodingJobId,
+							name: row.name,
+							labels: row.labels,
+							path: `/vod/jobs/${encodingJobId}`,
+						})
+						.catch(() => {
+							console.warn(
+								`[orchestrator] job ${encodingJobId}: ${event} notification failed`,
+							);
+						});
+				}
+				return publicationResult(status);
+			}
+			const { count } = await deps.prisma.encodingJob.updateMany({
+				where: {
+					id: encodingJobId,
+					attemptClaimedAt: heldAt,
+					fileQcPublicationPhase: publicationPhase,
+				},
+				data: { attemptClaimedAt: null },
+			});
+			return publicationResult(count ? publicationPhase : "LEASE_LOST");
+		}
+		const deferStagedPublication = async (providerEncodingId: string) => {
+			if (!heldAt) return publicationResult("LEASE_LOST");
+			const current = await deps.prisma.encodingJob
+				.findUnique({ where: { id: encodingJobId } })
+				.catch(() => undefined);
+			if (current === undefined) return publicationResult("LEASE_HELD");
+			if (
+				current?.fileQcPublicationPhase === "AWAITING_FILE_QC" ||
+				current?.fileQcPublicationPhase === "PROMOTING"
+			)
+				return publicationResult(current.fileQcPublicationPhase);
+			if (current?.attemptClaimedAt?.getTime() !== heldAt.getTime())
+				return publicationResult("LEASE_LOST");
+			if (current.cancelRequested) return cancelStagedPublication();
+			const released = await writeStagingAttempt(
+				{ error: "Waiting to verify the private File QC staging object." },
+				{ bitmovinEncodingId: providerEncodingId, cancelRequested: false },
+				true,
+			);
+			if (!released) return cancelStagedPublication();
+			return publicationResult("FILE_QC_STAGING_PENDING");
+		};
+		const parkStagedPublication = async (
+			qualified: QualifiedFileQcStaging,
+			providerEncodingId: string,
+			expectedOwner: string,
+		) => {
+			if (!heldAt) return publicationResult("LEASE_LOST");
+			try {
+				const current = await deps.prisma.encodingJob.findUnique({
+					where: { id: encodingJobId },
+				});
+				if (
+					current?.fileQcPublicationPhase !== "ADMITTED" ||
+					current.bitmovinEncodingId !== providerEncodingId ||
+					current.attemptClaimedAt?.getTime() !== heldAt.getTime()
+				)
+					return publicationResult("LEASE_LOST");
+				if (current.cancelRequested) return cancelStagedPublication();
+				const staged = await qualified.readStagedObject(providerEncodingId);
+				const version =
+					staged && parseFileQcSourceIdentity(staged.stagingIdentity);
+				if (
+					staged?.bucketOwnerAccountId === expectedOwner &&
+					version &&
+					version.etag &&
+					version.versionId &&
+					version.versionId !== "null" &&
+					!version.generation &&
+					version.size > 0
+				) {
+					if (version.size > MAX_VOD_INPUT_PREPARATION_BYTES)
+						throw new ObjectCreateSizeLimitError();
+					if (
+						await createAndPinFileQcPublicationReport(
+							deps.prisma,
+							{ id: encodingJobId, attemptClaimedAt: heldAt },
+							{ stagingIdentity: version, bucketOwnerAccountId: expectedOwner },
+						)
+					) {
+						heldAt = null;
+						return publicationResult("AWAITING_FILE_QC");
+					}
+				}
+			} catch (error) {
+				if (error instanceof ObjectCreateSizeLimitError) {
+					const blocked = await writeStagingAttempt(
+						{
+							status: "QC_FAILED",
+							fileQcPublicationPhase: "BLOCKED",
+							error: "The staged MP4 exceeds the File QC delivery size limit.",
+						},
+						{ bitmovinEncodingId: providerEncodingId, cancelRequested: false },
+						true,
+					);
+					if (blocked) return publicationResult("QC_FAILED");
+				}
+				// A lost database response can already have parked the job.
+				// Reconcile under the retained attempt and never write after a release.
+			}
+			return deferStagedPublication(providerEncodingId);
+		};
+
+		if (row.status === "AWAITING_QC" && !publicationPhase) {
 			// Continuation entry . The claim SERIALIZES
 			// deliveries that arrive while the row is parked: whichever loses
 			// this CAS returns without touching the step log. It is a claim,
@@ -600,6 +863,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let plan: ReturnType<typeof encodingPlanSchema.parse>;
 		let entries: ReturnType<typeof stepLogSchema.parse>;
 		let resolveCredential = deps.resolveCredential;
+		let stagedPublication:
+			| { io: QualifiedFileQcStaging; ownerAccountId: string }
+			| undefined;
 		let sdk: SdkOps;
 		// : which step is executing, for the create-op stamp. Cleared on
 		// BOTH exits of executeStep (the DONE path and the catch), so poll,
@@ -639,10 +905,118 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							({ entry, attempted }) => attempted && entry.resourceId,
 						));
 				const cleanupOnly = cancelAtSetup || deliveryBlocked;
-				// Submission already settled the delivery preset against the saved plan.
-				if (!cleanupOnly && planRequestsFileQc(plan.qc))
+				if (publicationPhase === "ADMITTED") {
+					const driver = deps.fileQcStaging;
+					const parsed = fileQcPublicationAdmissionSchema.safeParse(
+						row.fileQcPublicationContext,
+					);
+					if (
+						!parsed.success ||
+						deliveryBlocked ||
+						row.qcOverriddenAt ||
+						(row.status !== "QUEUED" && row.status !== "RUNNING") ||
+						plan.qc?.fileQc?.onFail !== "BLOCK_PUBLISH" ||
+						!plan.qc.fileQc.compareWithSource ||
+						!plan.bitmovin.accountId ||
+						plan.bitmovin.accountId !== row.bitmovinAccountId
+					)
+						throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
+					const admission = {
+						...parsed.data,
+						profileSnapshot: parseFileQcProfileSnapshot(
+							parsed.data.profileSnapshot,
+						),
+					};
+					const { staging, destination, referenceTarget } = admission;
+					const organizationId = row.organizationId;
+					const [sourceInput] = plan.inputs;
+					if (
+						![staging.orgId, destination.orgId, referenceTarget.orgId].every(
+							(id) => id === organizationId,
+						) ||
+						staging.object.namespaceId !== "s3:aws" ||
+						referenceTarget.namespaceId !== "s3:aws" ||
+						sourceInput?.kind !== "S3" ||
+						sourceInput.credentialId !== referenceTarget.credentialId ||
+						sourceInput.bucket !== referenceTarget.bucket ||
+						plan.ingest[0]?.inputPath.replace(/^\//u, "") !==
+							referenceTarget.key ||
+						admission.presetRevision !== row.presetRevision
+					)
+						throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
+					entries = verifyFileQcStagingStepLog(
+						plan,
+						{
+							credentialId: staging.credentialId,
+							bucket: staging.object.bucket,
+							objectKey: staging.object.key,
+						},
+						row.stepLog,
+					);
+					resetOwner.entries = entries;
+					const completedEncoding = completedStagingEncoding(entries);
+					if (completedEncoding && completedEncoding !== row.bitmovinEncodingId)
+						throw new Error(
+							"File QC staged encoding does not match the retained provider ID",
+						);
+					if (
+						cancelAtSetup &&
+						(completedEncoding ||
+							!entries.some(
+								(entry) =>
+									entry.kind === "CREATE_ENCODING" &&
+									(entry.startedAt || entry.resourceId),
+							))
+					)
+						return cancelStagedPublication();
+					if (!cleanupOnly) {
+						if (!driver) throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
+						const qualified = await driver
+							.qualify({
+								encodingJobId,
+								organizationId: row.organizationId,
+								plan: structuredClone(plan),
+								admission: structuredClone(admission),
+								entries: structuredClone(entries),
+								providerEncodingId: row.bitmovinEncodingId,
+							})
+							.catch(() => null);
+						if (!qualified) {
+							if (completedEncoding)
+								return deferStagedPublication(completedEncoding);
+							throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
+						}
+						if (completedEncoding)
+							return parkStagedPublication(
+								qualified,
+								completedEncoding,
+								admission.stagingOwnerAccountId,
+							);
+						stagedPublication = {
+							io: qualified,
+							ownerAccountId: admission.stagingOwnerAccountId,
+						};
+						resolveCredential = async (id) => {
+							if (
+								id !== staging.credentialId &&
+								id !== referenceTarget.credentialId
+							)
+								throw new Error("Unqualified credential in File QC staging");
+							const qualifiedCredential = await qualified.resolveCredential(id);
+							const { provider, config } = qualifiedCredential;
+							if (
+								provider !== "AWS_S3" ||
+								fileQcStorageNamespace({ provider, config }) !== "s3:aws"
+							)
+								throw new Error(
+									"File QC staging requires its qualified native S3 credential",
+								);
+							return qualifiedCredential;
+						};
+					}
+				} else if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
-				if (!cleanupOnly)
+				if (!cleanupOnly && !stagedPublication)
 					resolveCredential = await preflightAzureEncoderCredentials(
 						entries,
 						deps.resolveCredential,
@@ -782,6 +1156,27 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
+						...(stagedPublication && {
+							beforeSend: async (attempted) => {
+								if (!heldAt) throw new AttemptLeaseLostError(encodingJobId);
+								const authorization = await authorizeFileQcStageStart(
+									deps.prisma,
+									{ id: encodingJobId, attemptClaimedAt: heldAt },
+								);
+								switch (authorization) {
+									case "AUTHORIZED":
+										return;
+									case "CANCELED":
+										throw new CancelRequested(stampStep ?? "start", !attempted);
+									case "INACTIVE":
+										throw new Error(
+											"Organization is inactive; starting File QC staging was suppressed.",
+										);
+									case "LEASE_LOST":
+										throw new AttemptLeaseLostError(encodingJobId);
+								}
+							},
+						}),
 						sleep: deps.sleep,
 					},
 					apiKey: account.apiKey,
@@ -900,19 +1295,33 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				);
 				// Fenced and RELEASED like every other leaving write: a retry after
 				// this ERROR must be able to claim immediately.
-				const failed = await deps.prisma.encodingJob.updateMany({
-					where: {
-						id: encodingJobId,
-						attemptClaimedAt: heldAt,
-						cancelRequested: cancelAtSetup,
-					},
-					data: {
-						status: "ERROR",
-						error: message,
-						attemptClaimedAt: null,
-					},
-				});
-				if (!failed.count) {
+				const guard = { cancelRequested: cancelAtSetup };
+				const failed =
+					publicationPhase === "ADMITTED"
+						? await writeStagingAttempt(
+								{
+									status: "ERROR",
+									fileQcPublicationPhase: "BLOCKED",
+									error: message,
+								},
+								guard,
+								true,
+							)
+						: (
+								await deps.prisma.encodingJob.updateMany({
+									where: {
+										id: encodingJobId,
+										attemptClaimedAt: heldAt,
+										...guard,
+									},
+									data: {
+										status: "ERROR",
+										error: message,
+										attemptClaimedAt: null,
+									},
+								})
+							).count > 0;
+				if (!failed) {
 					// A successful cancel and a setup failure compete for the same
 					// row. Retain this lease and make one cancellation-only pass when
 					// the operator won. A displaced worker must perform no provider I/O.
@@ -981,11 +1390,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const assertStopLease = async () => {
 			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
 		};
-		const stopEncodingScope = [...outputKinds.values()].includes(
-			"S3_ROLE_BASED",
-		)
-			? { matches: recordedAccountMatches, beforeStop: assertStopLease }
-			: undefined;
+		const stopEncodingScope =
+			publicationPhase === "ADMITTED" ||
+			[...outputKinds.values()].includes("S3_ROLE_BASED")
+				? { matches: recordedAccountMatches, beforeStop: assertStopLease }
+				: undefined;
 		const blockRoleDelivery = async (steps: readonly StepLogEntry[]) => {
 			for (const step of steps) step.roleDeliveryBlocked = true;
 			await persist(encodingJobId, entries, { status: "RUNNING" });
@@ -1069,6 +1478,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				)?.bitmovinEncodingId ?? null;
 			await persist(encodingJobId, entries, {
 				status: "CANCELED",
+				...(publicationPhase === "ADMITTED"
+					? { fileQcPublicationPhase: "CANCELED" }
+					: {}),
 				error: null,
 				encoderStoppedConfirmedFor:
 					pointer && terminal.has(pointer) ? pointer : null,
@@ -1142,31 +1554,26 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				);
 			}
 		} catch (error) {
+			if (error instanceof StagingWriteOutcomeUnknown) throw error;
 			if (error instanceof AttemptLeaseLostError)
 				return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
 			throw error;
 		}
 
-		{
-			const next = new Date(new Date(deps.now()).getTime());
-			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: { id: encodingJobId, attemptClaimedAt: heldAt },
-				data: {
-					status: "RUNNING",
-					bitmovinAccountId: accountId,
-					error: null,
-					attemptClaimedAt: next,
-				},
-			});
-			if (count === 0) {
-				console.warn(new AttemptLeaseLostError(encodingJobId).message);
-				return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
-			}
-			heldAt = next;
-			resetOwner.ownerToken = next.toISOString();
+		if (
+			!(await renewLease({
+				status: "RUNNING",
+				bitmovinAccountId: accountId,
+				error: null,
+			}))
+		) {
+			console.warn(new AttemptLeaseLostError(encodingJobId).message);
+			return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
 		}
 
-		const captureIngestInput = deps.captureIngestInput;
+		const captureIngestInput = stagedPublication
+			? undefined
+			: deps.captureIngestInput;
 		const ctx: ExecutorContext = {
 			sdk,
 			ids,
@@ -1365,7 +1772,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			for (const entry of entries) {
 				const previousResponse = entry.response;
 				const priorNote =
-					typeof previousResponse === "object" && previousResponse !== null
+					!stagedPublication &&
+					typeof previousResponse === "object" &&
+					previousResponse !== null
 						? (previousResponse as { jitDowngrade?: unknown }).jitDowngrade
 						: undefined;
 				const unverifiedFallback =
@@ -1520,6 +1929,24 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				const inspectStartOnResume =
 					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
 				try {
+					if (stagedPublication && entry.kind === "START_ENCODING") {
+						const providerEncodingId = soleStep && ids.get(soleStep);
+						if (!providerEncodingId)
+							throw new Error("Missing qualified File QC provider encoding");
+						await stagedPublication.io
+							.assertStartBindings({
+								providerEncodingId,
+								entries: structuredClone(entries),
+							})
+							.catch(() => {
+								throw new Error(
+									"File QC provider bindings could not be verified",
+								);
+							});
+						if (!(await renewLease()))
+							throw new AttemptLeaseLostError(encodingJobId);
+						if (await checkCancel()) return await finalizeCancel();
+					}
 					if (verifyCompletedFallback) {
 						await confirmRecordedJitFallback(entry, ctx);
 						if (await checkCancel()) return await finalizeCancel();
@@ -1820,7 +2247,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						!(await persistIf(
 							encodingJobId,
 							entries,
-							{ status: "ERROR", error: message },
+							{
+								status: "ERROR",
+								error: message,
+								...(publicationPhase === "ADMITTED"
+									? { fileQcPublicationPhase: "BLOCKED" }
+									: {}),
+							},
 							cancelableFailure ? { cancelRequested: false } : {},
 						))
 					) {
@@ -1848,6 +2281,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				}
 			}
 
+			if (stagedPublication) {
+				const providerEncodingId = completedStagingEncoding(entries);
+				if (!providerEncodingId)
+					throw new Error("Missing durable completion for File QC staging");
+				return parkStagedPublication(
+					stagedPublication.io,
+					providerEncodingId,
+					stagedPublication.ownerAccountId,
+				);
+			}
 			await persist(encodingJobId, entries, { status: "FINISHED" });
 			await deps.emitEvent?.({
 				kind: "JOB_FINISHED",
@@ -1877,6 +2320,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 
 			return { acknowledged: true, encodingJobId, status: "FINISHED" };
 		} catch (err) {
+			if (err instanceof StagingWriteOutcomeUnknown) throw err;
 			if (err instanceof AttemptLeaseLostError) {
 				/**
 				 * Another worker owns this job. Return QUIETLY — exactly as the
@@ -1904,6 +2348,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			const result = await process(jobData, owner);
 			deferLeaseRecovery = result.status === "LEASE_HELD";
 			return result;
+		} catch (error) {
+			if (!(error instanceof StagingWriteOutcomeUnknown)) throw error;
+			// Let the tenant sweep classify the retained journal before another delivery.
+			deferLeaseRecovery = true;
+			return {
+				acknowledged: true as const,
+				encodingJobId: error.encodingJobId,
+				status: "LEASE_LOST",
+			};
 		} finally {
 			await finishResetOwner(
 				deps,

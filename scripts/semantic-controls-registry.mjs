@@ -5,10 +5,13 @@ const unresolvedArtifactPath =
 const fatalWaiver =
 	"keeps an approved fatal waiver blocking publication and the QC verdict";
 
+const publicationCanceled =
+	"keeps an accepted cancellation blocking File QC publication";
+
 const fileQcSuite = {
 	workspace: "@bitovp/core",
 	directory: "packages/core",
-	files: { "src/file-qc/file-qc.test.ts": 10 },
+	files: { "src/file-qc/file-qc.test.ts": 11 },
 	cases: [
 		"artifact constraints parses profile-grade defaults and compares decimal and rational endpoints exactly",
 		missingArtifactFact,
@@ -20,6 +23,7 @@ const fileQcSuite = {
 		"File QC profile rules rejects duplicate rules, mismatched versions and invalid exclusion intervals",
 		"requires an actual terminal output report even when the identity and findings match",
 		fatalWaiver,
+		publicationCanceled,
 	],
 	timeoutMs: 60_000,
 };
@@ -363,6 +367,19 @@ const controls = [
 				"AssertionError: A required artifact fact must be measured: expected true to be false // Object.is equality",
 			[unresolvedArtifactPath]:
 				"AssertionError: expected 'pass' to be 'unmeasuredFail' // Object.is equality",
+		},
+	},
+	{
+		...fileQcSuite,
+		id: "file-qc-publication-cancellation",
+		purpose:
+			"An accepted cancellation must prevent authorization of File QC publication.",
+		source: "packages/core/src/file-qc/publication-fence.ts",
+		anchor: "ownsLease &&\n\t\t!cancelPending &&",
+		replacement: "ownsLease &&",
+		failures: {
+			[publicationCanceled]:
+				"AssertionError: An accepted cancellation must keep publication blocked: expected true to be false // Object.is equality",
 		},
 	},
 ];

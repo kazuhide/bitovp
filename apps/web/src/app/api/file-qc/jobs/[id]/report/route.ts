@@ -60,7 +60,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 			);
 		if (row.findings.length > MAX_REPORT_FINDINGS)
 			return jsonError(409, "The File QC report exceeds the export limit");
-		const report = publicFileQcDetail(row, row.findings);
+		const report = publicFileQcDetail(
+			row,
+			row.findings,
+			auth.canReadPublicationStorage,
+		);
 		const fileName = `file-qc-${id}`;
 		const headers = {
 			"Cache-Control": "private, no-store",

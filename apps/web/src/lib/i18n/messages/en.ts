@@ -2194,7 +2194,7 @@ export const en = {
 		vodClipCredentialInUse:
 			"This storage credential is used by VOD clipping and cannot be deleted.",
 		fileQcCredentialInUse:
-			"A pending or running File QC or remediation job uses this storage credential.",
+			"An active File QC, remediation or publication job uses this storage credential.",
 		storageBrowseUnsupported:
 			"This credential cannot browse storage from this screen. Enter the bucket and object path manually, or choose a browsable storage credential.",
 		resetCleanupUnconfirmed:
@@ -3015,6 +3015,13 @@ export const en = {
 		vmafReports: "VMAF reports",
 		measureVmaf: "Measure VMAF again",
 		// QC gate panel .
+		fileQcPreparing: "Preparing output for QC",
+		fileQcWaiting: "Waiting for output QC",
+		fileQcVerifying: "Verifying delivery",
+		fileQcPublished: "Delivery verified",
+		fileQcBlocked: "Publication blocked",
+		fileQcCanceled: "Publication canceled",
+		fileQcReport: "View File QC report",
 		qcGateTitle: "QC gate",
 		qcGateAwaiting: "Awaiting measurement",
 		qcGateMeasurementFailed: "Measurement failed",

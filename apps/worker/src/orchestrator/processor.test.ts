@@ -1,17 +1,26 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	compileFileQcStagingOperations,
 	compilePlan,
 	downgradeJitManifests,
 	encodingPlanSchema,
+	type FileQcPublicationAdmission,
 	initStepLog,
 	reseedFailedSteps,
 	type StepLogEntry,
 } from "@bitovp/core";
+import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
+import * as db from "@bitovp/db";
+import { ObjectCreateSizeLimitError } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedCredential } from "./executor";
 import { fakeSdk as baseFakeSdk } from "./fake-sdk";
+import type {
+	FileQcStagingDriver,
+	QualifiedFileQcStaging,
+} from "./file-qc-stage-driver";
 import { applyJitFallback } from "./jit-fallback";
 import { makeWorkerSdk } from "./make-sdk";
 import { VerificationProviderIdPersistenceError } from "./ops/encoding";
@@ -27,6 +36,7 @@ import {
 	VerificationProviderIdDefinitelyNotPersistedError,
 	VerificationProviderOwnershipLostError,
 } from "./stamping-fetch";
+import { startWithRetry1004 } from "./start-1004-retry";
 
 const fixturePath = join(
 	__dirname,
@@ -53,8 +63,10 @@ function whereMatches(
 	where: WhereClause,
 ): boolean {
 	for (const [field, cond] of Object.entries(where)) {
-		if (field === "OR") {
-			if (!(cond as WhereClause[]).some((c) => whereMatches(row, c))) {
+		if (field === "OR" || field === "AND") {
+			const clauses = cond as WhereClause[];
+			const matches = (c: WhereClause) => whereMatches(row, c);
+			if (!(field === "OR" ? clauses.some(matches) : clauses.every(matches))) {
 				return false;
 			}
 			continue;
@@ -5373,4 +5385,990 @@ it("resumes a retained plan without rereading its historical delivery preset", a
 	});
 	expect(findFirst).not.toHaveBeenCalled();
 	expect(sdk.createEncoding).toHaveBeenCalledOnce();
+});
+
+const publicationOrganization = "00000000-0000-4000-8000-000000000020";
+const publicationSourceCredential = "00000000-0000-4000-8000-000000000021";
+const publicationStagingCredential = "00000000-0000-4000-8000-000000000022";
+const publicationDestinationCredential = "00000000-0000-4000-8000-000000000023";
+
+const publicationAdmission: FileQcPublicationAdmission = {
+	staging: {
+		orgId: publicationOrganization,
+		credentialId: publicationStagingCredential,
+		object: {
+			namespaceId: "s3:aws",
+			bucket: "private-stage",
+			key: "bitovp-file-qc-staging/encoded.mp4",
+		},
+	},
+	stagingOwnerAccountId: "100000000001",
+	destination: {
+		orgId: publicationOrganization,
+		credentialId: publicationDestinationCredential,
+		object: {
+			namespaceId: "s3:aws",
+			bucket: "protected-delivery",
+			key: "delivery/final.mp4",
+		},
+	},
+	destinationOwnerAccountId: "100000000002",
+	referenceReportId: "00000000-0000-4000-8000-000000000024",
+	referenceTarget: {
+		orgId: publicationOrganization,
+		credentialId: publicationSourceCredential,
+		namespaceId: "s3:aws",
+		bucket: "source-media",
+		key: "source.mp4",
+		objectVersion: "a".repeat(64),
+		sha256: "b".repeat(64),
+		profileDigest: "c".repeat(64),
+		algorithmVersion: "file-qc-v1",
+	},
+	outputToReferenceOffsetSeconds: { num: 0, den: 1 },
+	profileSnapshot: {
+		formatVersion: 1,
+		rules: { formatVersion: 1, standardProfile: "STANDARD_FULL_GUARD" },
+	},
+	presetRevision: null,
+	algorithmVersion: "file-qc-v1",
+};
+const stagedObject = {
+	stagingIdentity: {
+		size: 1024,
+		etag: '"fixture"',
+		versionId: "stage-version",
+	},
+	bucketOwnerAccountId: publicationAdmission.stagingOwnerAccountId,
+};
+const publicationReportId = "00000000-0000-4000-8000-000000000025";
+const publicationPlan = encodingPlanSchema.parse({
+	planVersion: 1,
+	name: "Single-file publication fixture",
+	bitmovin: { accountId: ACCOUNT_ID },
+	inputs: [
+		{
+			key: "source",
+			kind: "S3",
+			bucket: "source-media",
+			credentialId: publicationSourceCredential,
+		},
+	],
+	outputs: [
+		{
+			key: "delivery",
+			kind: "S3",
+			bucket: "protected-delivery",
+			credentialId: publicationDestinationCredential,
+		},
+	],
+	ingest: [
+		{
+			key: "picture",
+			inputKey: "source",
+			inputPath: "source.mp4",
+			selectionMode: "VIDEO_RELATIVE",
+		},
+		{
+			key: "sound",
+			inputKey: "source",
+			inputPath: "source.mp4",
+			selectionMode: "AUDIO_RELATIVE",
+		},
+	],
+	renditions: [
+		{
+			key: "picture",
+			ingestKey: "picture",
+			codec: "H264",
+			height: 720,
+			bitrate: 2_000_000,
+		},
+		{
+			key: "sound",
+			ingestKey: "sound",
+			codec: "AAC",
+			bitrate: 128_000,
+			rate: 48_000,
+		},
+	],
+	muxings: [
+		{
+			key: "mp4",
+			kind: "MP4",
+			streamKey: "picture",
+			additionalStreamKeys: ["sound"],
+			filename: "final.mp4",
+			destination: {
+				outputKey: "delivery",
+				path: "/delivery/",
+				acl: "PRIVATE",
+			},
+		},
+	],
+	generation: { timing: "POST_ENCODING" },
+	qc: { vmaf: false, fileQc: { onFail: "BLOCK_PUBLISH" } },
+});
+
+function publicationSetup(overrides: Record<string, unknown> = {}) {
+	const h = setup({
+		organizationId: publicationOrganization,
+		bitmovinAccountId: ACCOUNT_ID,
+		presetRevision: null,
+		plan: publicationPlan,
+		fileQcPublicationPhase: "ADMITTED",
+		fileQcPublicationContext: publicationAdmission,
+		stepLog: JSON.parse(
+			JSON.stringify(
+				initStepLog(
+					compileFileQcStagingOperations(publicationPlan, {
+						credentialId: publicationStagingCredential,
+						bucket: "private-stage",
+						objectKey: "bitovp-file-qc-staging/encoded.mp4",
+					}),
+				),
+			),
+		),
+		...overrides,
+	});
+	const databaseClock = vi.fn(() => new Date("2026-06-11T00:00:00Z"));
+	const canResumeStaging = vi.fn(() => true);
+	Object.assign(h.prisma.encodingJob, {
+		findFirst: async () => {
+			const wait = (h.row.stepLog as StepLogEntry[]).at(-1);
+			return h.row.bitmovinEncodingId &&
+				wait?.kind === "AWAIT_ENCODING" &&
+				wait.status === "DONE" &&
+				(wait.response as { status?: string } | undefined)?.status ===
+					"FINISHED"
+				? { id: h.row.id }
+				: null;
+		},
+	});
+	Object.assign(h.prisma, {
+		[Symbol.for("bitovp.tenantOrganization")]: publicationOrganization,
+		$transaction: async (fn: (tx: AppPrismaClient) => Promise<unknown>) =>
+			fn(h.prisma),
+		$queryRaw: async (
+			sql: TemplateStringsArray,
+			organizationId?: string,
+			id?: string,
+		) => {
+			const query = sql.join(" ");
+			if (query.includes("clock_timestamp()"))
+				return [{ now: databaseClock() }];
+			if (query.includes("bitovp_lock_file_qc_publication_active_org()"))
+				return [{ active: true }];
+			if (query.includes("jsonb_array_elements(journal.entries)"))
+				return organizationId === h.row.organizationId && canResumeStaging()
+					? [{ id: h.row.id }]
+					: [];
+			if (query.includes('FROM "EncodingJob"') && query.includes("FOR UPDATE"))
+				return organizationId === h.row.organizationId && id === h.row.id
+					? [{ id }]
+					: [];
+			throw new Error("Unexpected query in publication processor fixture");
+		},
+	});
+	const io = {
+		resolveCredential: vi.fn<QualifiedFileQcStaging["resolveCredential"]>(
+			async () => ({
+				provider: "AWS_S3",
+				config: { region: "us-east-1" },
+				secret: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+			}),
+		),
+		assertStartBindings: vi.fn<QualifiedFileQcStaging["assertStartBindings"]>(
+			async () => {},
+		),
+		readStagedObject: vi.fn<QualifiedFileQcStaging["readStagedObject"]>(
+			async () => stagedObject,
+		),
+	};
+	const qualify = vi.fn<FileQcStagingDriver["qualify"]>(async () => io);
+	const completion = vi.fn(async () => {});
+	const captureIngestInput = vi.fn(async () => null);
+	const run = createOrchestratorProcessor({
+		...h.deps,
+		fileQcStaging: { qualify },
+		onVodFinished: completion,
+		captureIngestInput,
+	});
+	return {
+		...h,
+		io,
+		qualify,
+		run,
+		completion,
+		captureIngestInput,
+		databaseClock,
+		canResumeStaging,
+	};
+}
+
+describe("trusted staged File QC publication", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it("requires both the trusted capability and an admitted row before provider setup", async () => {
+		const absent = publicationSetup();
+		await expect(absent.processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"File QC execution is unavailable",
+		);
+		expect(absent.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(absent.sdk.createEncoding).not.toHaveBeenCalled();
+		const unadmitted = publicationSetup({ fileQcPublicationPhase: null });
+		await expect(unadmitted.run({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"File QC execution is unavailable",
+		);
+		expect(unadmitted.qualify).not.toHaveBeenCalled();
+		expect(unadmitted.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+
+	it("rejects a retained direct or tampered output before calling the driver", async () => {
+		const h = publicationSetup({
+			stepLog: initStepLog(compilePlan(publicationPlan)),
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"staging operations do not match",
+		);
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			fileQcPublicationPhase: "BLOCKED",
+		});
+		expect(h.qualify).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createS3Output).not.toHaveBeenCalled();
+	});
+
+	it("parks a completed provider run without overwriting a successor's lease or notifying delivery", async () => {
+		const h = publicationSetup();
+		const successor = new Date("2026-06-11T00:00:01Z");
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockImplementation(async (_prisma, lease, version) => {
+				expect(lease).toEqual({
+					id: JOB_ID,
+					attemptClaimedAt: h.row.attemptClaimedAt,
+				});
+				expect(version).toEqual(stagedObject);
+				expect(h.row).toMatchObject({
+					status: "RUNNING",
+					bitmovinEncodingId: "bm-encoding",
+					stepLog: expect.arrayContaining([
+						expect.objectContaining({
+							kind: "AWAIT_ENCODING",
+							status: "DONE",
+							response: expect.objectContaining({ status: "FINISHED" }),
+						}),
+					]),
+				});
+				Object.assign(h.row, {
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: publicationReportId,
+					attemptClaimedAt: successor,
+				});
+				const job = { id: publicationReportId } as NonNullable<
+					Awaited<ReturnType<typeof db.createAndPinFileQcPublicationReport>>
+				>["job"];
+				return { job, replayed: false };
+			});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(h.row.attemptClaimedAt).toEqual(successor);
+		expect(h.qualify).toHaveBeenCalledOnce();
+		expect(h.io.assertStartBindings).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ providerEncodingId: "bm-encoding" }),
+		);
+		expect(h.io.readStagedObject).toHaveBeenCalledExactlyOnceWith(
+			"bm-encoding",
+		);
+		expect(h.io.resolveCredential.mock.calls.flat().sort()).toEqual(
+			[publicationSourceCredential, publicationStagingCredential].sort(),
+		);
+		expect(h.deps.resolveCredential).not.toHaveBeenCalled();
+		expect(h.captureIngestInput).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		h.row.fileQcPublicationPhase = "PROMOTING";
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "PROMOTING",
+		});
+		expect(pin).toHaveBeenCalledOnce();
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.row.attemptClaimedAt).toEqual(successor);
+		expect(h.completion).not.toHaveBeenCalled();
+		expect(h.emitted.map(({ kind }) => kind)).not.toContain("JOB_FINISHED");
+	});
+
+	it("replays staging readback before constructing the SDK and reconciles a lost park response", async () => {
+		const h = publicationSetup();
+		h.io.readStagedObject.mockRejectedValueOnce(
+			new Error("Synthetic transient staging read failure"),
+		);
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockRejectedValueOnce(
+				new Error("Synthetic transient report insertion failure"),
+			)
+			.mockImplementationOnce(async () => {
+				Object.assign(h.row, {
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: publicationReportId,
+					attemptClaimedAt: null,
+				});
+				throw new Error("Synthetic lost database reply after commit");
+			});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "FILE_QC_STAGING_PENDING",
+		});
+		expect(pin).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "RUNNING",
+			fileQcPublicationPhase: "ADMITTED",
+			attemptClaimedAt: null,
+			updatedAt: h.databaseClock(),
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "FILE_QC_STAGING_PENDING",
+		});
+		expect(h.row.attemptClaimedAt).toBeNull();
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(h.deps.revealBitmovinAccount).toHaveBeenCalledOnce();
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledOnce();
+		expect(pin).toHaveBeenCalledTimes(2);
+		expect(h.completion).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ kind: "CREATE_INPUT_S3", status: "DONE", startStatus: "PENDING" },
+		{ kind: "START_ENCODING", status: "RUNNING", startStatus: "RUNNING" },
+		{ kind: "AWAIT_ENCODING", status: "RUNNING", startStatus: "DONE" },
+	] as const)("retains the committed $kind $status journal when its reply is lost in the same DB millisecond", async ({
+		kind,
+		status,
+		startStatus,
+	}) => {
+		const h = publicationSetup();
+		let databaseTime = h.databaseClock().getTime();
+		h.databaseClock.mockImplementation(() => new Date(databaseTime));
+		const write = db.updateFileQcStagingAttempt;
+		let lostReply = false;
+		vi.spyOn(db, "updateFileQcStagingAttempt").mockImplementation(
+			async (prisma, lease, update) => {
+				const committed = await write(prisma, lease, update);
+				const persisted = (
+					update.data.stepLog as StepLogEntry[] | undefined
+				)?.find((entry) => entry.kind === kind);
+				if (
+					committed?.attemptClaimedAt &&
+					!lostReply &&
+					persisted?.status === status
+				) {
+					expect(committed.attemptClaimedAt).toEqual(lease.attemptClaimedAt);
+					lostReply = true;
+					throw new Error(
+						"Synthetic lost reply after committing the staging journal",
+					);
+				}
+				return committed;
+			},
+		);
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockImplementation(async () => {
+				Object.assign(h.row, {
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: publicationReportId,
+					attemptClaimedAt: null,
+				});
+				return {
+					job: { id: publicationReportId } as NonNullable<
+						Awaited<ReturnType<typeof db.createAndPinFileQcPublicationReport>>
+					>["job"],
+					replayed: false,
+				};
+			});
+		const outcome = await h
+			.run({ encodingJobId: JOB_ID })
+			.catch((error) => error);
+		expect(lostReply).toBe(true);
+		expect(h.row).toMatchObject({
+			status: "RUNNING",
+			fileQcPublicationPhase: "ADMITTED",
+			attemptClaimedAt: new Date(databaseTime),
+			error: null,
+		});
+		expect(outcome).toMatchObject({ status: "LEASE_LOST" });
+		expect(h.row.stepLog).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "START_ENCODING",
+					status: startStatus,
+				}),
+				expect.objectContaining({ kind, status }),
+			]),
+		);
+		expect(h.sdk.createS3Input).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledTimes(
+			startStatus === "DONE" ? 1 : 0,
+		);
+		expect(h.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
+		expect(h.emitted).toEqual([]);
+		expect(pin).not.toHaveBeenCalled();
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_HELD",
+		});
+		databaseTime += db.ENCODING_ATTEMPT_LEASE_MS + 1_000;
+		if (startStatus === "RUNNING") {
+			h.canResumeStaging.mockReturnValue(false);
+			vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({
+				status: "CREATED",
+			});
+			await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+				acknowledged: true,
+				status: "LEASE_LOST",
+			});
+			expect(h.canResumeStaging).toHaveBeenCalledOnce();
+			expect(h.qualify).toHaveBeenCalledOnce();
+			expect(h.sdk.getEncodingStatus).not.toHaveBeenCalled();
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				fileQcPublicationPhase: "ADMITTED",
+				stepLog: expect.arrayContaining([
+					expect.objectContaining({ kind, status }),
+				]),
+			});
+			return;
+		}
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.createS3Input).toHaveBeenCalledOnce();
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
+			h.row.bitmovinEncodingId,
+		);
+		expect(pin).toHaveBeenCalledOnce();
+	});
+
+	it("pins a staged report even when the Worker clock is ahead of the database", async () => {
+		const h = publicationSetup();
+		const databaseNow = new Date("2026-06-11T00:00:00Z");
+		const run = createOrchestratorProcessor({
+			...h.deps,
+			fileQcStaging: { qualify: h.qualify },
+			now: () => "2026-06-11T03:00:00.000Z",
+		});
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockImplementation(async (prisma, lease) => {
+				expect(prisma).toBe(h.prisma);
+				if (lease.attemptClaimedAt > databaseNow) return null;
+				Object.assign(h.row, {
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: publicationReportId,
+					attemptClaimedAt: null,
+				});
+				const job = { id: publicationReportId } as NonNullable<
+					Awaited<ReturnType<typeof db.createAndPinFileQcPublicationReport>>
+				>["job"];
+				return { job, replayed: false };
+			});
+		await expect(run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(pin).toHaveBeenCalledExactlyOnceWith(
+			h.prisma,
+			{ id: JOB_ID, attemptClaimedAt: databaseNow },
+			stagedObject,
+		);
+		const leaseWrites = h.updates.flatMap(({ attemptClaimedAt }) =>
+			attemptClaimedAt instanceof Date ? [attemptClaimedAt] : [],
+		);
+		expect(leaseWrites.length).toBeGreaterThan(1);
+		expect(
+			leaseWrites.every((value) => value.getTime() === databaseNow.getTime()),
+		).toBe(true);
+	});
+
+	it("honors cancellation before the provider and while a staged report is pending", async () => {
+		for (const phase of ["ADMITTED", "AWAITING_FILE_QC"] as const) {
+			const h = publicationSetup({
+				status: phase === "ADMITTED" ? "QUEUED" : "RUNNING",
+				fileQcPublicationPhase: phase,
+				cancelRequested: true,
+			});
+			await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+				status: "CANCELED",
+			});
+			expect(h.row).toMatchObject({
+				status: "CANCELED",
+				fileQcPublicationPhase: "CANCELED",
+				attemptClaimedAt: null,
+			});
+			expect(h.qualify).not.toHaveBeenCalled();
+			expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+			expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		}
+	});
+
+	it("settles cancellation on the next wake after a failed staged read", async () => {
+		const h = publicationSetup();
+		h.io.readStagedObject.mockResolvedValueOnce(null);
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "FILE_QC_STAGING_PENDING",
+		});
+		h.row.cancelRequested = true;
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "CANCELED",
+		});
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			fileQcPublicationPhase: "CANCELED",
+			attemptClaimedAt: null,
+		});
+		expect(h.qualify).toHaveBeenCalledOnce();
+		expect(h.io.readStagedObject).toHaveBeenCalledOnce();
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
+		expect(h.emitted.map(({ kind }) => kind)).toEqual(["JOB_CANCELED"]);
+	});
+
+	it("uses the recorded provider encoding to stop staged work after losing the staging driver", async () => {
+		const h = publicationSetup({
+			status: "RUNNING",
+			cancelRequested: true,
+			bitmovinEncodingId: "bm-encoding",
+		});
+		h.row.stepLog = (h.row.stepLog as StepLogEntry[]).map((entry) =>
+			entry.kind === "CREATE_ENCODING"
+				? { ...entry, status: "DONE", resourceId: "bm-encoding" }
+				: entry,
+		);
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "RUNNING" })
+			.mockResolvedValueOnce({ status: "CANCELED" });
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "CANCELED",
+			},
+		);
+		expect(h.sdk.stopEncoding).toHaveBeenCalledExactlyOnceWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			fileQcPublicationPhase: "CANCELED",
+			attemptClaimedAt: null,
+			encoderStoppedConfirmedFor: "bm-encoding",
+		});
+	});
+
+	it.each([
+		"identity",
+		"native HEAD refusal",
+	] as const)("blocks an oversized staged object from %s without a QC retry", async (evidence) => {
+		const h = publicationSetup();
+		if (evidence === "identity") {
+			h.io.readStagedObject.mockResolvedValueOnce({
+				...stagedObject,
+				stagingIdentity: {
+					...stagedObject.stagingIdentity,
+					size: MAX_VOD_INPUT_PREPARATION_BYTES + 1,
+				},
+			});
+		} else {
+			h.io.readStagedObject.mockRejectedValueOnce(
+				new ObjectCreateSizeLimitError(),
+			);
+		}
+		const pin = vi.spyOn(db, "createAndPinFileQcPublicationReport");
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "QC_FAILED",
+		});
+		expect(pin).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "QC_FAILED",
+			fileQcPublicationPhase: "BLOCKED",
+			attemptClaimedAt: null,
+		});
+		expect(h.completion).not.toHaveBeenCalled();
+	});
+
+	it("leaves a successor's attempt intact when the staging read outlives its owner", async () => {
+		const h = publicationSetup();
+		const successor = new Date("2026-06-11T00:00:01Z");
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockResolvedValue(null);
+		h.io.readStagedObject.mockImplementationOnce(async () => {
+			h.row.attemptClaimedAt = successor;
+			return stagedObject;
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_LOST",
+		});
+		expect(pin).toHaveBeenCalledExactlyOnceWith(
+			h.prisma,
+			{ id: JOB_ID, attemptClaimedAt: new Date("2026-06-11T00:00:00Z") },
+			stagedObject,
+		);
+		expect(h.row).toMatchObject({
+			status: "RUNNING",
+			fileQcPublicationPhase: "ADMITTED",
+			attemptClaimedAt: successor,
+			error: null,
+		});
+		expect(h.completion).not.toHaveBeenCalled();
+	});
+
+	it("honors late cancellation after the terminal poll before reading staged media", async () => {
+		const h = publicationSetup();
+		vi.mocked(h.sdk.getEncodingStatus).mockImplementationOnce(async () => {
+			h.row.cancelRequested = true;
+			return { status: "FINISHED" };
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "CANCELED",
+		});
+		expect(h.io.readStagedObject).not.toHaveBeenCalled();
+		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
+		expect(h.completion).not.toHaveBeenCalled();
+	});
+
+	it("blocks START when configured provider bindings cannot be confirmed", async () => {
+		const h = publicationSetup();
+		h.io.assertStartBindings.mockRejectedValueOnce(
+			new Error("Synthetic mismatched provider binding"),
+		);
+		await expect(h.run({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"File QC provider bindings could not be verified",
+		);
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			fileQcPublicationPhase: "BLOCKED",
+			attemptClaimedAt: null,
+		});
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.io.readStagedObject).not.toHaveBeenCalled();
+		expect(h.completion).not.toHaveBeenCalled();
+	});
+
+	it("does not send a staged START when cancellation wins the final authorization", async () => {
+		const h = publicationSetup();
+		const authorize = vi
+			.spyOn(db, "authorizeFileQcStageStart")
+			.mockImplementationOnce(async () => {
+				await Promise.resolve();
+				h.row.cancelRequested = true;
+				return "CANCELED";
+			});
+		const deps = {
+			...h.deps,
+			fileQcStaging: { qualify: h.qualify },
+			makeSdk: (options: Parameters<OrchestratorDeps["makeSdk"]>[0]) => ({
+				...h.sdk,
+				startEncoding: async (...args: Parameters<SdkOps["startEncoding"]>) =>
+					(
+						await startWithRetry1004(
+							() => h.sdk.startEncoding(...args),
+							() => h.sdk.getEncodingStatus(args[0]),
+							options.startControl,
+						)
+					).result,
+			}),
+		};
+
+		await expect(
+			createOrchestratorProcessor(deps)({ encodingJobId: JOB_ID }),
+		).resolves.toMatchObject({ status: "CANCELED" });
+		expect(authorize).toHaveBeenCalledExactlyOnceWith(h.prisma, {
+			id: JOB_ID,
+			attemptClaimedAt: expect.any(Date),
+		});
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+
+	it("does not dispatch staged START when the organization deactivates during provider qualification", async () => {
+		const h = publicationSetup();
+		let active = true;
+		h.io.assertStartBindings.mockImplementationOnce(async () => {
+			active = false;
+		});
+		const authorize = vi
+			.spyOn(db, "authorizeFileQcStageStart")
+			.mockImplementationOnce(async () => (active ? "AUTHORIZED" : "INACTIVE"));
+		const deps = {
+			...h.deps,
+			fileQcStaging: { qualify: h.qualify },
+			makeSdk: (options: Parameters<OrchestratorDeps["makeSdk"]>[0]) => ({
+				...h.sdk,
+				startEncoding: async (...args: Parameters<SdkOps["startEncoding"]>) => {
+					await options.startControl?.beforeSend?.(false);
+					return h.sdk.startEncoding(...args);
+				},
+			}),
+		};
+		await expect(
+			createOrchestratorProcessor(deps)({ encodingJobId: JOB_ID }),
+		).rejects.toThrow("Organization is inactive");
+		expect(authorize).toHaveBeenCalledExactlyOnceWith(h.prisma, {
+			id: JOB_ID,
+			attemptClaimedAt: expect.any(Date),
+		});
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			fileQcPublicationPhase: "BLOCKED",
+			attemptClaimedAt: null,
+		});
+	});
+
+	it("blocks publication when the provider fails its terminal poll", async () => {
+		const h = publicationSetup();
+		vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({ status: "ERROR" });
+		await expect(h.run({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"ended ERROR",
+		);
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			fileQcPublicationPhase: "BLOCKED",
+			attemptClaimedAt: null,
+		});
+		expect(h.io.readStagedObject).not.toHaveBeenCalled();
+		expect(h.completion).not.toHaveBeenCalled();
+		expect(h.emitted.map(({ kind }) => kind)).not.toContain("JOB_FINISHED");
+	});
+});
+
+function deliverySetup(phase: "AWAITING_FILE_QC" | "PROMOTING") {
+	const h = publicationSetup({
+		status: "RUNNING",
+		fileQcPublicationPhase: phase,
+		attemptClaimedAt: null,
+	});
+	const deliver = vi.fn<NonNullable<OrchestratorDeps["fileQcDelivery"]>>(
+		async () => false,
+	);
+	const updateAttempt = vi
+		.spyOn(db, "updateFileQcPublicationAttempt")
+		.mockResolvedValue(null);
+	const run = createOrchestratorProcessor({
+		...h.deps,
+		fileQcDelivery: deliver,
+		onVodFinished: h.completion,
+	});
+	const recordDelivery = () => {
+		Object.assign(h.row, {
+			fileQcPublicationPhase: "PUBLISHED",
+			fileQcPublicationReceipt: {
+				ownerJobId: JOB_ID,
+				object: publicationAdmission.destination.object,
+				objectVersion: "confirmed-version",
+				sha256: "c".repeat(64),
+				byteCount: 4096,
+				credentialId: publicationAdmission.destination.credentialId,
+			},
+			attemptClaimedAt: null,
+			status: "FINISHED",
+		});
+	};
+	return { ...h, run, deliver, updateAttempt, recordDelivery };
+}
+
+describe("trusted File QC delivery continuation", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it("emits completion once after durable publication and never runs the provider or legacy completion", async () => {
+		const h = deliverySetup("PROMOTING");
+		h.deliver.mockImplementationOnce(async ({ prisma, lease, signal }) => {
+			expect(prisma).toBe(h.prisma);
+			expect(lease()).toEqual({
+				id: JOB_ID,
+				attemptClaimedAt: h.row.attemptClaimedAt,
+			});
+			expect(signal.aborted).toBe(false);
+			h.recordDelivery();
+			return true;
+		});
+		for (let run = 0; run < 2; run++) {
+			await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+				status: "FINISHED",
+			});
+		}
+		expect(h.deliver).toHaveBeenCalledOnce();
+		expect(h.emitted.map(({ kind }) => kind)).toEqual(["JOB_FINISHED"]);
+		expect(h.updateAttempt).not.toHaveBeenCalled();
+		expect(h.completion).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.updates).toEqual([
+			{ attemptClaimedAt: expect.any(Date), updatedAt: expect.any(Date) },
+		]);
+	});
+
+	it("parks incomplete work and uses the retained phase after a stage-to-promotion error", async () => {
+		const h = deliverySetup("AWAITING_FILE_QC");
+		h.deliver.mockImplementationOnce(async () => {
+			h.row.fileQcPublicationPhase = "PROMOTING";
+			throw new Error("Synthetic destination transport failure");
+		});
+		h.updateAttempt.mockImplementation(async (_prisma, lease, action) => {
+			expect(action).toBe("PARK");
+			expect(lease.attemptClaimedAt).toEqual(h.row.attemptClaimedAt);
+			h.row.attemptClaimedAt = null;
+			return { phase: "PROMOTING", attemptClaimedAt: null };
+		});
+		for (let run = 0; run < 2; run++) {
+			await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+				status: "PROMOTING",
+			});
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				fileQcPublicationPhase: "PROMOTING",
+				attemptClaimedAt: null,
+			});
+		}
+		expect(h.deliver).toHaveBeenCalledTimes(2);
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.emitted).toEqual([]);
+	});
+
+	it("does not emit for an unconfirmed or ambiguous delivery result", async () => {
+		const h = deliverySetup("AWAITING_FILE_QC");
+		h.deliver.mockResolvedValueOnce(true);
+		h.updateAttempt.mockImplementationOnce(async () => {
+			h.row.attemptClaimedAt = null;
+			return { phase: "AWAITING_FILE_QC", attemptClaimedAt: null };
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(h.emitted).toEqual([]);
+
+		h.deliver.mockImplementationOnce(async () => {
+			h.recordDelivery();
+			throw new Error("Synthetic lost database response after commit");
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(h.updateAttempt).toHaveBeenCalledOnce();
+		expect(h.emitted).toEqual([]);
+	});
+
+	it("acknowledges a retained File QC denial without falling through to legacy completion or recovery", async () => {
+		const h = deliverySetup("AWAITING_FILE_QC");
+		h.deliver.mockImplementationOnce(async () => {
+			Object.assign(h.row, {
+				status: "QC_FAILED",
+				fileQcPublicationPhase: "BLOCKED",
+				attemptClaimedAt: null,
+			});
+			return false;
+		});
+		for (let run = 0; run < 2; run++) {
+			await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+				status: "QC_FAILED",
+			});
+		}
+		expect(h.deliver).toHaveBeenCalledOnce();
+		expect(h.updateAttempt).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.emitted).toEqual([]);
+	});
+
+	it("settles a cancellation received during an awaiting attempt", async () => {
+		const h = deliverySetup("AWAITING_FILE_QC");
+		h.deliver.mockImplementationOnce(async () => {
+			h.row.cancelRequested = true;
+			return false;
+		});
+		h.updateAttempt.mockImplementationOnce(async (_prisma, lease, action) => {
+			expect(action).toBe("PARK");
+			expect(lease.attemptClaimedAt).toEqual(h.row.attemptClaimedAt);
+			expect(h.row.cancelRequested).toBe(true);
+			Object.assign(h.row, {
+				status: "CANCELED",
+				fileQcPublicationPhase: "CANCELED",
+				attemptClaimedAt: null,
+			});
+			return { phase: "CANCELED", attemptClaimedAt: null };
+		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "CANCELED",
+		});
+		expect(h.emitted.map(({ kind }) => kind)).toEqual(["JOB_CANCELED"]);
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+
+	it("renews the live attempt and aborts the handler when a successor owns it", async () => {
+		vi.useFakeTimers();
+		const h = deliverySetup("PROMOTING");
+		const renewedAt = new Date("2026-06-11T00:01:40Z");
+		const successor = new Date("2026-06-11T00:02:00Z");
+		let markStarted!: (options: Parameters<typeof h.deliver>[0]) => void;
+		const started = new Promise<Parameters<typeof h.deliver>[0]>((resolve) => {
+			markStarted = resolve;
+		});
+		h.deliver.mockImplementationOnce(async (options) => {
+			markStarted(options);
+			await new Promise<void>((resolve) =>
+				options.signal.addEventListener("abort", () => resolve(), {
+					once: true,
+				}),
+			);
+			return false;
+		});
+		h.updateAttempt.mockImplementationOnce(async (_prisma, lease, action) => {
+			expect(action).toBe("RENEW");
+			expect(lease.attemptClaimedAt).toEqual(h.row.attemptClaimedAt);
+			h.row.attemptClaimedAt = renewedAt;
+			return { phase: "PROMOTING", attemptClaimedAt: renewedAt };
+		});
+		const result = h.run({ encodingJobId: JOB_ID });
+		const options = await started;
+		await vi.advanceTimersByTimeAsync(db.ENCODING_ATTEMPT_LEASE_MS / 6);
+		expect(options.lease().attemptClaimedAt).toEqual(renewedAt);
+		h.row.attemptClaimedAt = successor;
+		await vi.advanceTimersByTimeAsync(db.ENCODING_ATTEMPT_LEASE_MS / 6);
+		expect(options.signal.aborted).toBe(true);
+		await expect(result).resolves.toMatchObject({ status: "LEASE_LOST" });
+		expect(h.updateAttempt).toHaveBeenLastCalledWith(
+			h.prisma,
+			{ id: JOB_ID, attemptClaimedAt: renewedAt },
+			"PARK",
+		);
+		expect(h.row.attemptClaimedAt).toEqual(successor);
+		expect(h.emitted).toEqual([]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("retains queue lease recovery if parking could not be confirmed", async () => {
+		const h = deliverySetup("PROMOTING");
+		h.updateAttempt.mockRejectedValueOnce(new Error("Synthetic DB outage"));
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_HELD",
+		});
+		expect(h.row).toMatchObject({
+			status: "RUNNING",
+			fileQcPublicationPhase: "PROMOTING",
+			attemptClaimedAt: expect.any(Date),
+		});
+		expect(h.emitted).toEqual([]);
+	});
 });

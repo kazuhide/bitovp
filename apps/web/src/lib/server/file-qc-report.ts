@@ -40,13 +40,13 @@ export function fileQcNotice(report: FileQcDetail, language: "ja" | "en") {
 	const jp = language === "ja";
 	// The notice goes to a supplier. Use the filename without the internal
 	// location and include only active actionable findings.
-	const name = singleLine(
-		report.objectKey.split("/").at(-1) ?? report.objectKey,
-	);
+	const key = report.objectKey;
+	const name = key ? singleLine(key.split("/").at(-1) ?? key) : null;
+	const subject = jp
+		? "件名　納品ファイルの QC 結果"
+		: "Subject: Delivery file QC findings";
 	const lines = [
-		jp
-			? `件名　納品ファイルの QC 結果（${name}）`
-			: `Subject: Delivery file QC findings (${name})`,
+		name ? (jp ? `${subject}（${name}）` : `${subject} (${name})`) : subject,
 		"",
 		jp
 			? "納品ファイルの検査結果をお知らせします。"
@@ -98,7 +98,8 @@ function reportContent(
 	const line = (text: string) => blocks.push({ text });
 	line("File QC report");
 	line(`Report ID  ${report.id}`);
-	line(`Object  ${report.bucket}/${singleLine(report.objectKey)}`);
+	if (report.bucket && report.objectKey)
+		line(`Object  ${report.bucket}/${singleLine(report.objectKey)}`);
 	line(`Direction  ${report.direction}`);
 	line(`Verdict  ${report.verdict ?? "Unresolved"}`);
 	line(`Finished  ${report.finishedAt ?? "Unresolved"}`);

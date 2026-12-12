@@ -5,7 +5,11 @@ import { pipeline } from "node:stream/promises";
 import type { GetObjectCommandOutput } from "@aws-sdk/client-s3";
 import {
 	GetBucketCorsCommand,
+	GetBucketOwnershipControlsCommand,
+	GetBucketPolicyStatusCommand,
+	GetBucketVersioningCommand,
 	GetObjectCommand,
+	GetPublicAccessBlockCommand,
 	HeadObjectCommand,
 	ListBucketsCommand,
 	ListObjectsV2Command,
@@ -30,6 +34,10 @@ import {
 	type ObjectVersion,
 	ObjectVersionMismatchError,
 	type PutObjectInput,
+	type S3PublicationBucket,
+	S3PublicationDestinationOccupiedError,
+	type S3PublicationObject,
+	type S3PublicationSource,
 	UnsupportedBrowseError,
 	VersionExpectationUnsupportedError,
 } from "./types";
@@ -171,6 +179,48 @@ function limitS3RangeErrorBody(
 	);
 }
 
+const publicationOwnerMetadata = "bitovp-file-qc-job";
+
+function s3PublicationBucket(input: S3PublicationBucket) {
+	if (
+		!/^\d{12}$/u.test(input.expectedBucketOwner) ||
+		!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/u.test(input.bucket) ||
+		/(?:--op-s3|--x-s3|-s3alias|\.mrap)$/u.test(input.bucket)
+	) {
+		throw new RangeError(
+			"File QC publication requires a named S3 bucket and owner",
+		);
+	}
+	input.signal?.throwIfAborted();
+	return {
+		Bucket: input.bucket,
+		ExpectedBucketOwner: input.expectedBucketOwner,
+	};
+}
+
+function requireS3PublicationKey(key: string) {
+	if (
+		!/\.mp4$/iu.test(key) ||
+		Buffer.byteLength(key) > 1024 ||
+		key.includes("\0")
+	)
+		throw new RangeError("Invalid S3 File QC publication key");
+}
+
+function s3PublicationChecksum(input: S3PublicationObject) {
+	requireS3PublicationKey(input.key);
+	if (
+		!/^[a-f0-9]{64}$/u.test(input.sha256) ||
+		!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(input.ownerJobId) ||
+		!Number.isSafeInteger(input.byteCount) ||
+		input.byteCount < 1 ||
+		input.byteCount > MAX_VOD_INPUT_PREPARATION_BYTES
+	) {
+		throw new RangeError("Invalid S3 File QC publication receipt");
+	}
+	return Buffer.from(input.sha256, "hex").toString("base64");
+}
+
 export function createS3Browser(
 	options: S3BrowserOptions,
 ): ObjectStorageBrowser {
@@ -255,7 +305,11 @@ export function createS3Browser(
 		stripEndpointMarker(client);
 	}
 
-	async function upload(input: PutObjectInput, createOnly: boolean) {
+	async function upload(
+		input: PutObjectInput,
+		createOnly: boolean,
+		publication?: S3PublicationObject,
+	) {
 		input.signal?.throwIfAborted();
 		if (
 			createOnly &&
@@ -270,6 +324,16 @@ export function createS3Browser(
 			throw new RangeError("Create-only upload requires a regular file");
 		if (createOnly && file.size > MAX_VOD_INPUT_PREPARATION_BYTES)
 			throw new ObjectCreateSizeLimitError();
+		if (publication && file.size !== publication.byteCount)
+			throw new Error("The staged file length changed before publication");
+		const publicationFields = publication
+			? {
+					...s3PublicationBucket(publication),
+					ChecksumAlgorithm: "SHA256" as const,
+					ChecksumSHA256: s3PublicationChecksum(publication),
+					Metadata: { [publicationOwnerMetadata]: publication.ownerJobId },
+				}
+			: undefined;
 
 		const timeoutMs = input.timeoutMs;
 		if (
@@ -317,6 +381,7 @@ export function createS3Browser(
 				ContentLength: file.size,
 				...(input.contentType ? { ContentType: input.contentType } : {}),
 				...(createOnly ? { IfNoneMatch: "*" } : {}),
+				...publicationFields,
 			});
 			if (
 				uploadClient !== client &&
@@ -331,11 +396,13 @@ export function createS3Browser(
 				$metadata?: { httpStatusCode?: number };
 			};
 			const code = failure?.Code ?? failure?.name;
+			const status = failure?.$metadata?.httpStatusCode;
 			if (
 				createOnly &&
-				(failure?.$metadata?.httpStatusCode === 412 ||
-					code === "PreconditionFailed" ||
-					code === "ConditionalRequestConflict")
+				(status === 412 ||
+					(code === "ConditionalRequestConflict" &&
+						(!publication || status === 409)) ||
+					(!publication && code === "PreconditionFailed"))
 			)
 				throw new ObjectCreateConflictError(error);
 			throw error;
@@ -348,6 +415,348 @@ export function createS3Browser(
 			}
 		}
 	}
+
+	async function readObject(
+		input: GetObjectInput,
+		publication?: S3PublicationBucket,
+	): Promise<NodeJS.ReadableStream> {
+		const signal = publication?.signal ?? input.signal;
+		signal?.throwIfAborted();
+		if (input.range && input.expectSize !== undefined) {
+			const { start, end = input.expectSize - 1 } = input.range;
+			if (
+				!Number.isSafeInteger(input.expectSize) ||
+				!Number.isSafeInteger(start) ||
+				!Number.isSafeInteger(end) ||
+				start < 0 ||
+				end < start ||
+				end >= input.expectSize
+			) {
+				throw new RangeError("Byte range is outside the expected object");
+			}
+		}
+		let res: GetObjectCommandOutput;
+		try {
+			const command = new GetObjectCommand({
+				Bucket: input.bucket,
+				Key: input.key,
+				...(publication && s3PublicationBucket(publication)),
+				// Exact-version read (audit CRITICAL-2). VersionId selects the
+				// version; If-Match refuses a substitute. Both are sent when both
+				// were recorded — on a versioned bucket VersionId alone is
+				// sufficient, but If-Match also covers the unversioned case, and
+				// an object that has both must satisfy both.
+				...(input.expect?.versionId
+					? { VersionId: input.expect.versionId }
+					: {}),
+				...(input.expect?.etag ? { IfMatch: input.expect.etag } : {}),
+				// HTTP Range: "bytes=start-end" (inclusive), "bytes=start-"
+				// for an open-ended tail read.
+				...(input.range
+					? {
+							Range: `bytes=${input.range.start}-${input.range.end ?? ""}`,
+						}
+					: {}),
+			});
+			if (input.range && input.expectSize !== undefined)
+				limitS3RangeErrorBody(command, signal);
+			if (input.range && options.rangeChecksumsAreWholeObject) {
+				// GCS range checksums describe the complete object, so validating
+				// the returned slice against them always fails. The SDK enables
+				// ChecksumMode by default; omit it after that input middleware and
+				// before serialization. Full reads retain checksum validation.
+				// https://docs.cloud.google.com/storage/docs/xml-api/get-object-download
+				command.middlewareStack.addRelativeTo(
+					(next: ReturnType<typeof command.resolveMiddleware>) =>
+						async (args: Parameters<typeof next>[0]) => {
+							delete args.input.ChecksumMode;
+							return next(args);
+						},
+					{
+						name: "omitWholeObjectChecksumForGcsRange",
+						relation: "after",
+						toMiddleware: "flexibleChecksumsInputMiddleware",
+					},
+				);
+			}
+			res = await client.send(
+				command,
+				signal ? { abortSignal: signal } : undefined,
+			);
+		} catch (err) {
+			if (input.expect && isPreconditionFailure(err)) {
+				throw new ObjectVersionMismatchError(
+					input.bucket,
+					input.key,
+					input.expect,
+					err,
+				);
+			}
+			throw err;
+		}
+		const body = res.Body as { pipe?: unknown } | undefined;
+		// In Node the SDK yields a Readable; web/Blob bodies would mean a
+		// non-Node runtime, which the feeder never runs in.
+		if (!body || typeof body.pipe !== "function") {
+			throw new Error("S3 GetObject returned no readable body stream");
+		}
+		const expected = input.expect;
+		if (input.expectSize !== undefined) {
+			const observed = s3ObjectVersion(res);
+			const range = input.range;
+			const end = range?.end ?? input.expectSize - 1;
+			const responseLength = range ? end - range.start + 1 : input.expectSize;
+			const expectedContentRange = range
+				? `bytes ${range.start}-${end}/${input.expectSize}`
+				: undefined;
+			const missingIdentity =
+				res.ContentLength === undefined ||
+				(range !== undefined && res.ContentRange === undefined) ||
+				(expected?.etag !== undefined && !observed.etag) ||
+				(expected?.versionId !== undefined && !observed.versionId);
+			const invalidResponse =
+				res.ContentLength !== responseLength ||
+				res.ContentRange !== expectedContentRange ||
+				(res.$metadata?.httpStatusCode !== undefined &&
+					res.$metadata.httpStatusCode !== (range ? 206 : 200));
+			const mismatchedVersion =
+				(expected?.etag !== undefined && observed.etag !== expected.etag) ||
+				(expected?.versionId !== undefined &&
+					observed.versionId !== expected.versionId);
+			if (missingIdentity || invalidResponse || mismatchedVersion) {
+				// A compatible endpoint can return 200 while ignoring If-Match or
+				// VersionId. Validate the response identity before reading any bytes.
+				(body as unknown as { destroy?: () => void }).destroy?.();
+				if (missingIdentity)
+					throw new VersionExpectationUnsupportedError(
+						input.bucket,
+						input.key,
+						expected ?? {},
+						"the GET response omitted the required identity metadata",
+					);
+				if (range && !mismatchedVersion)
+					throw new InvalidObjectRangeResponseError();
+				throw new ObjectVersionMismatchError(
+					input.bucket,
+					input.key,
+					expected ?? {},
+				);
+			}
+		}
+		// Range support is OPTIONAL in HTTP, and GENERIC_S3 points at whatever
+		// endpoint the customer configured (C10: Akamai/Linode, OCI, MinIO,
+		// Ceph, …). A server that does not implement it answers 200 with the
+		// WHOLE object instead of 206 with a slice, and `Content-Range` is the
+		// only thing in the response that tells them apart. Callers ask for a
+		// range to bound what they read; handing them the whole object would
+		// turn a bounded preview into an unbounded download.
+		if (input.range && !res.ContentRange) {
+			(body as unknown as { destroy?: () => void }).destroy?.();
+			throw new Error(
+				`storage endpoint ignored the byte-range request for ${input.key} ` +
+					"(no Content-Range in the response), so the reply is the whole " +
+					"object rather than the requested slice",
+			);
+		}
+		return body as unknown as NodeJS.ReadableStream;
+	}
+
+	const publicationOperations = {
+		async verifyS3PublicationBucket(input: S3PublicationBucket) {
+			const bucket = s3PublicationBucket(input);
+			const request = { abortSignal: input.signal };
+			const [version, ownership, access, policy] = await Promise.all([
+				client.send(new GetBucketVersioningCommand(bucket), request),
+				client.send(new GetBucketOwnershipControlsCommand(bucket), request),
+				client.send(new GetPublicAccessBlockCommand(bucket), request),
+				client
+					.send(new GetBucketPolicyStatusCommand(bucket), request)
+					.catch((error: unknown) => {
+						if ((error as { name?: string })?.name === "NoSuchBucketPolicy")
+							return { PolicyStatus: { IsPublic: false } };
+						throw error;
+					}),
+			]);
+			const rules = ownership.OwnershipControls?.Rules;
+			const publicAccess = access.PublicAccessBlockConfiguration;
+			if (
+				version.Status !== "Enabled" ||
+				rules?.length !== 1 ||
+				rules[0]?.ObjectOwnership !== "BucketOwnerEnforced" ||
+				publicAccess?.BlockPublicAcls !== true ||
+				publicAccess.IgnorePublicAcls !== true ||
+				publicAccess.BlockPublicPolicy !== true ||
+				publicAccess.RestrictPublicBuckets !== true ||
+				policy.PolicyStatus?.IsPublic !== false
+			) {
+				throw new UnsupportedBrowseError(
+					"The S3 delivery bucket is not qualified",
+				);
+			}
+		},
+		async headS3PublicationSource(input: S3PublicationSource) {
+			requireS3PublicationKey(input.key);
+			const head = await client.send(
+				new HeadObjectCommand({
+					...s3PublicationBucket(input),
+					Key: input.key,
+				}),
+				{ abortSignal: input.signal },
+			);
+			const { versionId, etag } = s3ObjectVersion(head);
+			const size = head.ContentLength;
+			if (
+				head.DeleteMarker ||
+				!versionId ||
+				!etag ||
+				size === undefined ||
+				!Number.isSafeInteger(size) ||
+				size < 1
+			) {
+				throw new VersionExpectationUnsupportedError(
+					input.bucket,
+					input.key,
+					{},
+					"the staging object has no verifiable version, ETag, or length",
+				);
+			}
+			if (size > MAX_VOD_INPUT_PREPARATION_BYTES)
+				throw new ObjectCreateSizeLimitError();
+			return { versionId, etag, size };
+		},
+		getS3PublicationSource(
+			input: S3PublicationSource & {
+				expect: { versionId: string; etag: string };
+				expectSize: number;
+			},
+		) {
+			requireS3PublicationKey(input.key);
+			const { expect, expectSize } = input;
+			if (
+				!expect.etag.trim() ||
+				!expect.versionId.trim() ||
+				expect.versionId === "null" ||
+				!Number.isSafeInteger(expectSize) ||
+				expectSize < 1 ||
+				expectSize > MAX_VOD_INPUT_PREPARATION_BYTES
+			) {
+				throw new VersionExpectationUnsupportedError(
+					input.bucket,
+					input.key,
+					expect,
+					"the staging read is missing the pinned version, ETag, or length",
+				);
+			}
+			return readObject(
+				{ bucket: input.bucket, key: input.key, expect, expectSize },
+				input,
+			);
+		},
+		async createS3PublicationObject(
+			input: S3PublicationObject &
+				Pick<PutObjectInput, "filePath" | "timeoutMs">,
+		) {
+			return s3ObjectVersion(
+				await upload({ ...input, contentType: "video/mp4" }, true, input),
+			);
+		},
+		async readS3PublicationObject(
+			input: S3PublicationObject & { versionId?: string },
+		) {
+			const { key, versionId, signal, sha256, ownerJobId, byteCount } = input;
+			const bucket = s3PublicationBucket(input);
+			const checksum = s3PublicationChecksum(input);
+			if (
+				versionId !== undefined &&
+				(!versionId.trim() || versionId === "null")
+			)
+				throw new RangeError("Invalid S3 publication object version");
+			const head = await client
+				.send(
+					new HeadObjectCommand({
+						...bucket,
+						Key: key,
+						VersionId: versionId,
+						ChecksumMode: "ENABLED",
+					}),
+					{ abortSignal: signal },
+				)
+				.catch((error: unknown) => {
+					signal?.throwIfAborted();
+					const failure = error as {
+						name?: string;
+						$metadata?: { httpStatusCode?: number };
+						$response?: { headers?: Record<string, string> };
+					};
+					if (
+						versionId === undefined &&
+						failure?.$metadata?.httpStatusCode === 404 &&
+						(failure.name === "NotFound" || failure.name === "NoSuchKey")
+					) {
+						// A current delete marker can hide an accepted older version.
+						if (failure.$response?.headers?.["x-amz-delete-marker"] === "true")
+							throw new ObjectVersionMismatchError(input.bucket, key, {});
+						return null;
+					}
+					throw error;
+				});
+			if (!head) return null;
+			signal?.throwIfAborted();
+			const observed = s3ObjectVersion(head);
+			if (
+				!observed.etag ||
+				!observed.versionId ||
+				(versionId !== undefined && versionId !== observed.versionId) ||
+				head.DeleteMarker
+			) {
+				throw new ObjectVersionMismatchError(input.bucket, key, { versionId });
+			}
+			const owner = head.Metadata?.[publicationOwnerMetadata];
+			const differingOwner =
+				owner !== ownerJobId && (owner !== undefined || !head.MissingMeta);
+			const differingLength =
+				head.ContentLength !== undefined &&
+				Number.isSafeInteger(head.ContentLength) &&
+				head.ContentLength >= 0 &&
+				head.ContentLength !== byteCount;
+			const differingChecksum =
+				head.ChecksumType === "FULL_OBJECT" &&
+				/^[A-Za-z0-9+/]{43}=$/u.test(head.ChecksumSHA256 ?? "") &&
+				head.ChecksumSHA256 !== checksum;
+			if (
+				versionId === undefined &&
+				(differingOwner || differingLength || differingChecksum)
+			) {
+				throw new S3PublicationDestinationOccupiedError(
+					input.bucket,
+					key,
+					observed.versionId,
+				);
+			}
+			if (
+				owner !== ownerJobId ||
+				head.ContentLength !== byteCount ||
+				head.ChecksumType !== "FULL_OBJECT" ||
+				head.ChecksumSHA256 !== checksum
+			) {
+				throw new ObjectVersionMismatchError(input.bucket, key, { versionId });
+			}
+			return {
+				versionId: observed.versionId,
+				etag: observed.etag,
+				ownerJobId,
+				sha256,
+				size: byteCount,
+			};
+		},
+	} satisfies Pick<
+		ObjectStorageBrowser,
+		| "verifyS3PublicationBucket"
+		| "headS3PublicationSource"
+		| "getS3PublicationSource"
+		| "createS3PublicationObject"
+		| "readS3PublicationObject"
+	>;
 
 	return {
 		async listBuckets(): Promise<string[]> {
@@ -410,145 +819,7 @@ export function createS3Browser(
 			};
 		},
 
-		async getObject(input: GetObjectInput): Promise<NodeJS.ReadableStream> {
-			input.signal?.throwIfAborted();
-			if (input.range && input.expectSize !== undefined) {
-				const { start, end = input.expectSize - 1 } = input.range;
-				if (
-					!Number.isSafeInteger(input.expectSize) ||
-					!Number.isSafeInteger(start) ||
-					!Number.isSafeInteger(end) ||
-					start < 0 ||
-					end < start ||
-					end >= input.expectSize
-				) {
-					throw new RangeError("Byte range is outside the expected object");
-				}
-			}
-			let res: GetObjectCommandOutput;
-			try {
-				const command = new GetObjectCommand({
-					Bucket: input.bucket,
-					Key: input.key,
-					// Exact-version read (audit CRITICAL-2). VersionId selects the
-					// version; If-Match refuses a substitute. Both are sent when both
-					// were recorded — on a versioned bucket VersionId alone is
-					// sufficient, but If-Match also covers the unversioned case, and
-					// an object that has both must satisfy both.
-					...(input.expect?.versionId
-						? { VersionId: input.expect.versionId }
-						: {}),
-					...(input.expect?.etag ? { IfMatch: input.expect.etag } : {}),
-					// HTTP Range: "bytes=start-end" (inclusive), "bytes=start-"
-					// for an open-ended tail read.
-					...(input.range
-						? {
-								Range: `bytes=${input.range.start}-${input.range.end ?? ""}`,
-							}
-						: {}),
-				});
-				if (input.range && input.expectSize !== undefined)
-					limitS3RangeErrorBody(command, input.signal);
-				if (input.range && options.rangeChecksumsAreWholeObject) {
-					// GCS range checksums describe the complete object, so validating
-					// the returned slice against them always fails. The SDK enables
-					// ChecksumMode by default; omit it after that input middleware and
-					// before serialization. Full reads retain checksum validation.
-					// https://docs.cloud.google.com/storage/docs/xml-api/get-object-download
-					command.middlewareStack.addRelativeTo(
-						(next: ReturnType<typeof command.resolveMiddleware>) =>
-							async (args: Parameters<typeof next>[0]) => {
-								delete args.input.ChecksumMode;
-								return next(args);
-							},
-						{
-							name: "omitWholeObjectChecksumForGcsRange",
-							relation: "after",
-							toMiddleware: "flexibleChecksumsInputMiddleware",
-						},
-					);
-				}
-				res = await client.send(
-					command,
-					input.signal ? { abortSignal: input.signal } : undefined,
-				);
-			} catch (err) {
-				if (input.expect && isPreconditionFailure(err)) {
-					throw new ObjectVersionMismatchError(
-						input.bucket,
-						input.key,
-						input.expect,
-						err,
-					);
-				}
-				throw err;
-			}
-			const body = res.Body as { pipe?: unknown } | undefined;
-			// In Node the SDK yields a Readable; web/Blob bodies would mean a
-			// non-Node runtime, which the feeder never runs in.
-			if (!body || typeof body.pipe !== "function") {
-				throw new Error("S3 GetObject returned no readable body stream");
-			}
-			const expected = input.expect;
-			if (input.expectSize !== undefined) {
-				const observed = s3ObjectVersion(res);
-				const range = input.range;
-				const end = range?.end ?? input.expectSize - 1;
-				const responseLength = range ? end - range.start + 1 : input.expectSize;
-				const expectedContentRange = range
-					? `bytes ${range.start}-${end}/${input.expectSize}`
-					: undefined;
-				const missingIdentity =
-					res.ContentLength === undefined ||
-					(range !== undefined && res.ContentRange === undefined) ||
-					(expected?.etag !== undefined && !observed.etag) ||
-					(expected?.versionId !== undefined && !observed.versionId);
-				const invalidResponse =
-					res.ContentLength !== responseLength ||
-					res.ContentRange !== expectedContentRange ||
-					(res.$metadata?.httpStatusCode !== undefined &&
-						res.$metadata.httpStatusCode !== (range ? 206 : 200));
-				const mismatchedVersion =
-					(expected?.etag !== undefined && observed.etag !== expected.etag) ||
-					(expected?.versionId !== undefined &&
-						observed.versionId !== expected.versionId);
-				if (missingIdentity || invalidResponse || mismatchedVersion) {
-					// A compatible endpoint can return 200 while ignoring If-Match or
-					// VersionId. Validate the response identity before reading any bytes.
-					(body as unknown as { destroy?: () => void }).destroy?.();
-					if (missingIdentity)
-						throw new VersionExpectationUnsupportedError(
-							input.bucket,
-							input.key,
-							expected ?? {},
-							"the GET response omitted the required identity metadata",
-						);
-					if (range && !mismatchedVersion)
-						throw new InvalidObjectRangeResponseError();
-					throw new ObjectVersionMismatchError(
-						input.bucket,
-						input.key,
-						expected ?? {},
-					);
-				}
-			}
-			// Range support is OPTIONAL in HTTP, and GENERIC_S3 points at whatever
-			// endpoint the customer configured (C10: Akamai/Linode, OCI, MinIO,
-			// Ceph, …). A server that does not implement it answers 200 with the
-			// WHOLE object instead of 206 with a slice, and `Content-Range` is the
-			// only thing in the response that tells them apart. Callers ask for a
-			// range to bound what they read; handing them the whole object would
-			// turn a bounded preview into an unbounded download.
-			if (input.range && !res.ContentRange) {
-				(body as unknown as { destroy?: () => void }).destroy?.();
-				throw new Error(
-					`storage endpoint ignored the byte-range request for ${input.key} ` +
-						"(no Content-Range in the response), so the reply is the whole " +
-						"object rather than the requested slice",
-				);
-			}
-			return body as unknown as NodeJS.ReadableStream;
-		},
+		getObject: readObject,
 
 		async putObject(input): Promise<void> {
 			await upload(input, false);
@@ -558,6 +829,9 @@ export function createS3Browser(
 				return s3ObjectVersion(await upload(input, true));
 			},
 		}),
+		...(options.endpoint === undefined &&
+			options.requireNativeEndpoint &&
+			publicationOperations),
 		async getBucketCors(bucket: string): Promise<BucketCorsRule[] | null> {
 			try {
 				const res = await client.send(

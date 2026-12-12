@@ -93,6 +93,10 @@ describe("POST /api/encoding-jobs/bulk-cancel", () => {
 				id: a,
 				status: { in: ["QUEUED", "RUNNING"] },
 				cancelRequested: false,
+				OR: [
+					{ fileQcPublicationPhase: null },
+					{ fileQcPublicationPhase: { not: "PROMOTING" } },
+				],
 			},
 			data: { cancelRequested: true },
 		});
@@ -130,6 +134,42 @@ describe("POST /api/encoding-jobs/bulk-cancel", () => {
 					"Job is not cancelable (already finished, canceled, or canceling)",
 			},
 		]);
+	});
+
+	it("skips a job entering File QC promotion and still cancels ordinary jobs", async () => {
+		const promoting = id(1);
+		const ordinary = id(2);
+		updateMany.mockImplementation(
+			async ({
+				where,
+			}: {
+				where: {
+					id: string;
+					OR?: Array<{ fileQcPublicationPhase: null | { not: string } }>;
+				};
+			}) => {
+				if (where.id !== promoting) return { count: 1 };
+				if (
+					where.OR?.some(
+						({ fileQcPublicationPhase: phase }) => phase?.not === "PROMOTING",
+					)
+				)
+					return { count: 0 };
+				throw new Error("File QC promotion no longer permits cancellation");
+			},
+		);
+		const response = await POST(postRequest({ ids: [promoting, ordinary] }));
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			canceled: [ordinary],
+			skipped: [
+				{
+					id: promoting,
+					reason:
+						"Job is not cancelable (already finished, canceled, or canceling)",
+				},
+			],
+		});
 	});
 
 	it("isolates a per-id DB failure so the remaining ids still claim — and logs it", async () => {

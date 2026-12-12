@@ -58,7 +58,7 @@ function fixture() {
 		].map((model) => [
 			model,
 			{
-				count: vi.fn(async () => 0),
+				count: vi.fn(async (_args?: unknown) => 0),
 				findMany: vi.fn(async (_args?: unknown): Promise<unknown[]> => []),
 				findUnique: vi.fn(async () => null),
 				deleteMany: vi.fn(async (_args?: unknown) => {
@@ -183,6 +183,44 @@ describe("selected reset", () => {
 		});
 		expect(f.events).toEqual([]);
 		expect(f.receipt).not.toHaveBeenCalled();
+	});
+	it("rejects a File QC promotion that begins before reset acquires the encoding lock", async () => {
+		const f = fixture();
+		f.tables.encodingJob?.count
+			.mockResolvedValueOnce(0)
+			.mockResolvedValueOnce(1);
+		await expect(
+			deleteSelectedData(f.client, ["fileQcReports"]),
+		).rejects.toBeInstanceOf(SelectedResetFileQcActive);
+		expect(f.events).toEqual([
+			'SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE',
+		]);
+		expect(f.tables.encodingJob?.count).toHaveBeenLastCalledWith({
+			where: {
+				fileQcPublicationPhase: {
+					in: ["ADMITTED", "AWAITING_FILE_QC", "PROMOTING"],
+				},
+			},
+		});
+	});
+	it.each([
+		"ADMITTED",
+		"AWAITING_FILE_QC",
+		"PROMOTING",
+	])("retains File QC evidence while an encoding publication is %s", async (phase) => {
+		const f = fixture();
+		f.tables.encodingJob?.count.mockImplementation(async (args) => {
+			const query = args as {
+				where: {
+					fileQcPublicationPhase?: { in: string[] };
+				};
+			};
+			return query.where.fileQcPublicationPhase?.in.includes(phase) ? 1 : 0;
+		});
+		await expect(
+			deleteSelectedData(f.client, ["fileQcReports"]),
+		).rejects.toBeInstanceOf(SelectedResetFileQcActive);
+		expect(f.tables.fileQcJob?.deleteMany).not.toHaveBeenCalled();
 	});
 	it("cleans only selected Live archives after a committed deletion and preserves files after a failed transaction", async () => {
 		const f = fixture(),

@@ -30,6 +30,8 @@ vi.mock("node:child_process", async (original) => {
 
 it.each([
 	"stable",
+	"strong tag with null version",
+	"named version with unusable tag",
 	"changed",
 	"invalid range",
 	"abandoned seek",
@@ -44,6 +46,9 @@ it.each([
 				? 6
 				: null;
 	const bytes = Buffer.from("0123456789abcdef");
+	const tagOnly = scenario === "strong tag with null version";
+	const versionOnly = scenario === "named version with unusable tag";
+	const version = tagOnly ? "null" : "fixture-version";
 	const requests: { range?: string; match?: string; version?: string }[] = [];
 	let markStarted!: () => void;
 	let markClosed!: () => void;
@@ -87,7 +92,7 @@ it.each([
 					scenario === "changed" && slice.from > 0
 						? '"changed"'
 						: '"fixture-etag"',
-				"x-amz-version-id": "fixture-version",
+				"x-amz-version-id": version,
 			})
 			.end(bytes.subarray(slice.from + offset, slice.to + offset + 1));
 	});
@@ -201,8 +206,8 @@ it.each([
 				key: "source.mov",
 				identity: {
 					size: bytes.length,
-					etag: '"fixture-etag"',
-					versionId: "fixture-version",
+					etag: versionOnly ? "*" : '"fixture-etag"',
+					versionId: version,
 				},
 			},
 			{
@@ -261,8 +266,8 @@ it.each([
 		expect(requests).toEqual(
 			requestedRanges.map((range) => ({
 				range,
-				match: '"fixture-etag"',
-				version: "fixture-version",
+				match: versionOnly ? undefined : '"fixture-etag"',
+				version: tagOnly ? undefined : version,
 			})),
 		);
 	} finally {

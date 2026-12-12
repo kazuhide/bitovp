@@ -1,4 +1,5 @@
 import { get, type IncomingMessage } from "node:http";
+import { FILE_QC_RANGE_LIMITS, pinFileQcRangeSource } from "@bitovp/core";
 import {
 	createBrowserForCredential,
 	fileQcStorageNamespace,
@@ -74,12 +75,8 @@ export async function readFileQcRangePreflight(
 	) {
 		throw new FileQcMediaError("FILE_QC_VERIFIED_RANGE_UNAVAILABLE");
 	}
-	if (
-		!identity.etag?.trim() &&
-		(!identity.versionId?.trim() || identity.versionId === "null")
-	) {
-		throw new FileQcMediaError("FILE_QC_OBJECT_VERSION_UNAVAILABLE");
-	}
+	const pinned = pinFileQcRangeSource(identity);
+	if (!pinned) throw new FileQcMediaError("FILE_QC_OBJECT_VERSION_UNAVAILABLE");
 	if (fileQcStorageNamespace(credential) !== namespaceId) {
 		throw new FileQcMediaError("FILE_QC_STORAGE_NAMESPACE_CHANGED");
 	}
@@ -111,7 +108,7 @@ export async function readFileQcRangePreflight(
 						objectKey: key,
 						credentialId: "input",
 					},
-					identity,
+					identity: pinned,
 				},
 			],
 			browserFor: async () =>
@@ -121,9 +118,9 @@ export async function readFileQcRangePreflight(
 					disableS3ExpressSessionAuth: true,
 				}),
 			signal,
-			maxBytes: 32 * 1024 ** 2,
-			maxRequestBytes: 4 * 1024 ** 2,
-			maxRequests: 128,
+			maxBytes: FILE_QC_RANGE_LIMITS.bytes,
+			maxRequestBytes: FILE_QC_RANGE_LIMITS.requestBytes,
+			maxRequests: FILE_QC_RANGE_LIMITS.requests,
 			verifyRangeResponse: true,
 			requireExactBoundedRanges: true,
 		}).catch((error: unknown) => {
@@ -133,7 +130,7 @@ export async function readFileQcRangePreflight(
 		let structure: NormalizedStructuralProbe;
 		try {
 			const loopbackUrl = bridge.urlFor("input");
-			const size = identity.size;
+			const size = pinned.size;
 			structure = await inspectFileQcRangeStructure(
 				loopbackUrl,
 				{ ffprobePath: options.ffprobePath, signal },
@@ -171,6 +168,8 @@ export async function readFileQcRangePreflight(
 				throw failure;
 			}
 			signal.throwIfAborted();
+			if (error instanceof MediaInfoRangeError && error.code === "TIMEOUT")
+				throw new FileQcMediaError("FILE_QC_RANGE_TIMED_OUT", true);
 			throw error;
 		} finally {
 			await bridge.close();

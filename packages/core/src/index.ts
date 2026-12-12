@@ -205,7 +205,11 @@ export {
 	feederSourceSchema,
 	feederSrtTargetSchema,
 } from "./feeder/schemas";
-export { mayAcceptFileQcAcquisitionEvidence } from "./file-qc/acquisition-policy";
+export {
+	FILE_QC_RANGE_LIMITS,
+	mayAcceptFileQcAcquisitionEvidence,
+	pinFileQcRangeSource,
+} from "./file-qc/acquisition-policy";
 export type {
 	FileQcIgnoreSpec,
 	FileQcInterval,

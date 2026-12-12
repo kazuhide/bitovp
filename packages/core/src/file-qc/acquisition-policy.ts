@@ -1,5 +1,37 @@
 import { z } from "zod";
 
+export const FILE_QC_RANGE_LIMITS = {
+	bytes: 32 * 1024 ** 2,
+	requestBytes: 4 * 1024 ** 2,
+	requests: 128,
+} as const;
+
+const strongEntityTag = /^"[\x21\x23-\x7e\x80-\xff]*"(?![\s\S])/u;
+
+/** A structural read needs a known length and an exact S3 version selector. */
+export function pinFileQcRangeSource(identity: {
+	size: number;
+	etag?: string;
+	versionId?: string;
+}) {
+	const { size } = identity;
+	const etag =
+		identity.etag !== undefined && strongEntityTag.test(identity.etag)
+			? identity.etag
+			: undefined;
+	const rawVersion = identity.versionId;
+	const versionId =
+		rawVersion &&
+		rawVersion !== "null" &&
+		rawVersion.trim() === rawVersion &&
+		/^[\u0020-\u007e\u0080-\u{10ffff}]+(?![\s\S])/u.test(rawVersion)
+			? rawVersion
+			: undefined;
+	if (!Number.isSafeInteger(size) || size <= 0 || (!etag && !versionId))
+		return null;
+	return { size, etag, versionId };
+}
+
 export const fileQcAcquisitionModeSchema = z.enum([
 	"AUTO",
 	"FAST_STRUCTURAL",

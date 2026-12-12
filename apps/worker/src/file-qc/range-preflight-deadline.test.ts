@@ -1,11 +1,19 @@
 import { expect, it, vi } from "vitest";
 import type { FileQcObjectSource } from "./media-job";
-import { readFileQcMediaInfoRange } from "./mediainfo-range";
+import {
+	hasFileQcMediaInfoRangeProtocol,
+	MediaInfoRangeError,
+	readFileQcMediaInfoRange,
+} from "./mediainfo-range";
 import { readFileQcRangePreflight } from "./range-preflight";
 import { inspectFileQcRangeStructure } from "./structure";
 
 vi.mock("./structure", () => ({ inspectFileQcRangeStructure: vi.fn() }));
-vi.mock("./mediainfo-range", () => ({ readFileQcMediaInfoRange: vi.fn() }));
+vi.mock("./mediainfo-range", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./mediainfo-range")>()),
+	hasFileQcMediaInfoRangeProtocol: vi.fn(async () => true),
+	readFileQcMediaInfoRange: vi.fn(),
+}));
 
 const source: FileQcObjectSource = {
 	credential: { provider: "AWS_S3", config: {}, secret: {} },
@@ -22,6 +30,42 @@ function deferred<T = void>() {
 	});
 	return { promise, resolve };
 }
+
+it("keeps the MediaInfo probe's shorter timeout retryable", async () => {
+	vi.mocked(inspectFileQcRangeStructure).mockImplementationOnce(
+		async (_url, _options, readMediaInfo) => {
+			await readMediaInfo();
+			throw new Error("The fixture expected MediaInfo to time out");
+		},
+	);
+	vi.mocked(readFileQcMediaInfoRange).mockRejectedValueOnce(
+		new MediaInfoRangeError("TIMEOUT"),
+	);
+
+	await expect(
+		readFileQcRangePreflight(source, { signal: new AbortController().signal }),
+	).rejects.toMatchObject({ code: "FILE_QC_RANGE_TIMED_OUT", retry: true });
+});
+
+it.each([
+	{ etag: "*" },
+	{ etag: 'W/"fixture"' },
+	{ etag: '"a", "b"' },
+	{ etag: '"fixture"\n' },
+	{ etag: "*", versionId: "null" },
+	{ versionId: "retained\nbut-invalid" },
+	{ etag: '"fixture"', size: 0 },
+])("refuses an unpinned range source before checking the launcher (%j)", async (identity) => {
+	const supported = vi.mocked(hasFileQcMediaInfoRangeProtocol);
+	supported.mockClear();
+	await expect(
+		readFileQcRangePreflight(
+			{ ...source, identity: { size: 16, ...identity } },
+			{ signal: new AbortController().signal },
+		),
+	).rejects.toMatchObject({ code: "FILE_QC_OBJECT_VERSION_UNAVAILABLE" });
+	expect(supported).not.toHaveBeenCalled();
+});
 
 it.each([
 	"deadline",

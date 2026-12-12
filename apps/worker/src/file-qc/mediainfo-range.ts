@@ -2,11 +2,12 @@ import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { isUint8Array } from "node:util/types";
+import { FILE_QC_RANGE_LIMITS } from "@bitovp/core";
 
 const nativeMediaInfo = "/usr/local/bin/bitovp-file-qc-mediainfo";
 const CHUNK_BYTES = 64 * 1024;
 const MAX_REQUESTS = 512;
-const MAX_BYTES = 32 * 1024 ** 2;
+const MAX_BYTES = FILE_QC_RANGE_LIMITS.bytes;
 const MAX_JSON_BYTES = 4 * 1024 ** 2;
 const MAX_HEADER_BYTES = 32;
 const DEFAULT_TIMEOUT_MS = 30_000;

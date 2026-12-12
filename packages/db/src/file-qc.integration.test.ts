@@ -4105,7 +4105,13 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				Date.now() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
 			);
 			const job = await a.encodingJob.findUniqueOrThrow({ where });
-			const completed = job.stepLog as Prisma.InputJsonArray;
+			const completed = (job.stepLog as Prisma.InputJsonObject[]).map((step) =>
+				step.kind === "START_ENCODING"
+					? { ...step, response: { started: true } }
+					: step.kind === "AWAIT_ENCODING"
+						? step
+						: { ...step, resourceId: step.resourceId ?? randomUUID() },
+			);
 			const last = completed.at(-1) as Prisma.InputJsonObject;
 			const stillEncoding = [
 				...completed.slice(0, -1),
@@ -4115,6 +4121,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				where,
 				data: {
 					stepLog: stillEncoding,
+					doneSteps: stillEncoding.length - 1,
 					attemptClaimedAt: f.lease.attemptClaimedAt,
 					updatedAt: old,
 				},
@@ -4142,9 +4149,29 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				findRecoverableFileQcPublications(b, resumeStaging),
 			).resolves.not.toContainEqual(scheduled);
+			await expect(
+				recordAbandonedFileQcStagingFailure(
+					a,
+					where.id,
+					"Late queue failure during verified provider wait",
+				),
+			).resolves.toBe(false);
+			await expect(a.encodingJob.findUnique({ where })).resolves.toMatchObject({
+				status: "RUNNING",
+				fileQcPublicationPhase: "ADMITTED",
+				stepLog: stillEncoding,
+			});
+			await a.encodingJob.update({
+				where,
+				data: { bitmovinEncodingId: randomUUID(), updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a, resumeStaging),
+			).resolves.not.toContainEqual(scheduled);
 			await a.encodingJob.update({
 				where,
 				data: {
+					bitmovinEncodingId: job.bitmovinEncodingId,
 					stepLog: completed,
 					attemptClaimedAt: f.lease.attemptClaimedAt,
 					updatedAt: old,
@@ -4229,25 +4256,32 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const retained = await a.encodingJob.findUniqueOrThrow({
 				where: abandonedWhere,
 			});
-			const retainedLog = retained.stepLog as Prisma.InputJsonArray;
-			const unfinished = [
-				...retainedLog.slice(0, -1),
-				{
-					...(retainedLog.at(-1) as Prisma.InputJsonObject),
-					status: "RUNNING",
-					response: null,
-				},
-			];
+			const retainedLog = retained.stepLog as Prisma.InputJsonObject[];
+			const unfinished = retainedLog.map((step) => {
+				if (step.kind === "START_ENCODING")
+					return { ...step, status: "RUNNING", startedAt: old.toISOString() };
+				if (step.kind === "AWAIT_ENCODING") {
+					const { response: _response, ...pending } = step;
+					return { ...pending, status: "PENDING" };
+				}
+				return { ...step, resourceId: step.resourceId ?? randomUUID() };
+			});
 			await a.encodingJob.update({
 				where: abandonedWhere,
-				data: { stepLog: unfinished },
+				data: { stepLog: unfinished, doneSteps: unfinished.length - 2 },
 			});
 			await expect(
 				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
 			).resolves.toBe(false);
 			await a.encodingJob.update({
 				where: abandonedWhere,
-				data: { attemptClaimedAt: expired },
+				data: { attemptClaimedAt: expired, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a, resumeStaging),
+			).resolves.not.toContainEqual({
+				...abandonedWhere,
+				organizationId: orgA,
 			});
 			await expect(
 				recordAbandonedFileQcStagingFailure(b, abandonedWhere.id, failure),
@@ -5209,6 +5243,90 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
 			if (!attemptClaimedAt)
 				throw new Error("Expected a pristine RUNNING recovery claim");
+			const { stepLog } = await a.encodingJob.findUniqueOrThrow({
+				where: { id },
+			});
+			const [first, ...remaining] = stepLog as Prisma.InputJsonObject[];
+			if (first?.kind !== "CREATE_INPUT_S3")
+				throw new Error("Expected the first staged input");
+			const confirmed = [
+				{
+					...first,
+					status: "DONE",
+					resourceId: randomUUID(),
+					finishedAt: now.toISOString(),
+				},
+				...remaining,
+			];
+			await expect(
+				updateFileQcStagingAttempt(
+					a,
+					{ id, attemptClaimedAt },
+					{
+						data: { stepLog: confirmed, doneSteps: 1 },
+						guard: {},
+						release: false,
+					},
+				),
+			).resolves.toMatchObject({ attemptClaimedAt: expect.any(Date) });
+			await a.encodingJob.update({
+				where: { id },
+				data: { attemptClaimedAt: expired, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a, recovery),
+			).resolves.toContainEqual(job);
+			await expect(
+				recordAbandonedFileQcStagingFailure(
+					a,
+					id,
+					"Late queue failure after the confirmed input",
+				),
+			).resolves.toBe(false);
+			await expect(
+				a.encodingJob.findUnique({ where: { id } }),
+			).resolves.toMatchObject({
+				status: "RUNNING",
+				stepLog: confirmed,
+				doneSteps: 1,
+			});
+			await expect(
+				findRecoverableFileQcPublications(a, {
+					...recovery,
+					allowNewPromotion: false,
+				}),
+			).resolves.not.toContainEqual(scheduled);
+			for (const unsafeJournal of [
+				[{ ...first, status: "DONE" }, ...remaining],
+				[
+					first,
+					...remaining.map((step, index) =>
+						index === 0
+							? { ...step, status: "DONE", resourceId: randomUUID() }
+							: step,
+					),
+				],
+				confirmed.map((step) =>
+					step.kind === "START_ENCODING"
+						? { ...step, startedAt: now.toISOString() }
+						: step,
+				),
+			]) {
+				await a.encodingJob.update({
+					where: { id },
+					data: { stepLog: unsafeJournal, updatedAt: old },
+				});
+				await expect(
+					findRecoverableFileQcPublications(a, recovery),
+				).resolves.not.toContainEqual(scheduled);
+			}
+			await a.encodingJob.update({
+				where: { id },
+				data: { stepLog: confirmed, updatedAt: old },
+			});
+			attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
+			if (!attemptClaimedAt)
+				throw new Error("Expected a confirmed prefix recovery claim");
 			await a.encodingJob.update({
 				where: { id },
 				data: { cancelRequested: true, updatedAt: old },

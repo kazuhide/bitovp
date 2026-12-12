@@ -5726,7 +5726,14 @@ describe("trusted staged File QC publication", () => {
 		expect(h.completion).not.toHaveBeenCalled();
 	});
 
-	it("resumes only the recorded encoding wait after a committed journal reply is lost", async () => {
+	it.each([
+		{ kind: "CREATE_INPUT_S3", status: "DONE", alreadyStarted: false },
+		{ kind: "AWAIT_ENCODING", status: "RUNNING", alreadyStarted: true },
+	] as const)("continues after the committed $kind $status journal reply is lost", async ({
+		kind,
+		status,
+		alreadyStarted,
+	}) => {
 		const h = publicationSetup();
 		let databaseTime = h.databaseClock().getTime();
 		h.databaseClock.mockImplementation(() => new Date(++databaseTime));
@@ -5735,18 +5742,17 @@ describe("trusted staged File QC publication", () => {
 		vi.spyOn(db, "updateFileQcStagingAttempt").mockImplementation(
 			async (prisma, lease, update) => {
 				const committed = await write(prisma, lease, update);
-				const wait = (update.data.stepLog as StepLogEntry[] | undefined)?.at(
-					-1,
-				);
+				const persisted = (
+					update.data.stepLog as StepLogEntry[] | undefined
+				)?.find((entry) => entry.kind === kind);
 				if (
 					committed?.attemptClaimedAt &&
 					!lostReply &&
-					wait?.kind === "AWAIT_ENCODING" &&
-					wait.status === "RUNNING"
+					persisted?.status === status
 				) {
 					lostReply = true;
 					throw new Error(
-						"Synthetic lost reply after committing the await journal",
+						"Synthetic lost reply after committing the staging journal",
 					);
 				}
 				return committed;
@@ -5773,11 +5779,15 @@ describe("trusted staged File QC publication", () => {
 		expect(lostReply).toBe(true);
 		expect(h.row.stepLog).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ kind: "START_ENCODING", status: "DONE" }),
-				expect.objectContaining({ kind: "AWAIT_ENCODING", status: "RUNNING" }),
+				expect.objectContaining({
+					kind: "START_ENCODING",
+					status: alreadyStarted ? "DONE" : "PENDING",
+				}),
+				expect.objectContaining({ kind, status }),
 			]),
 		);
-		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.createS3Input).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledTimes(alreadyStarted ? 1 : 0);
 		expect(h.sdk.getEncodingStatus).not.toHaveBeenCalled();
 		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
 			status: "LEASE_HELD",
@@ -5787,6 +5797,7 @@ describe("trusted staged File QC publication", () => {
 			status: "AWAITING_FILE_QC",
 		});
 		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.createS3Input).toHaveBeenCalledOnce();
 		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
 		expect(h.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
 			h.row.bitmovinEncodingId,

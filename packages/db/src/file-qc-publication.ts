@@ -30,10 +30,10 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
-import type {
-	EncodingJob,
-	FileQcJob,
-	FileQcStatus,
+import {
+	type EncodingJob,
+	type FileQcJob,
+	type FileQcStatus,
 	Prisma,
 } from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
@@ -100,22 +100,80 @@ const pristineStagingWhere = {
 	qcOverriddenAt: null,
 } satisfies Prisma.EncodingJobWhereInput;
 
-const waitingForStagedEncodingWhere = {
-	fileQcPublicationPhase: "ADMITTED",
-	bitmovinEncodingId: { not: null },
-	qcOverriddenAt: null,
-	AND: [
-		{ stepLog: { path: ["-2", "kind"], equals: "START_ENCODING" } },
-		{ stepLog: { path: ["-2", "status"], equals: "DONE" } },
-		{ stepLog: { path: ["-1", "kind"], equals: "AWAIT_ENCODING" } },
-		{
-			OR: [
-				{ stepLog: { path: ["-1", "status"], equals: "PENDING" } },
-				{ stepLog: { path: ["-1", "status"], equals: "RUNNING" } },
-			],
-		},
-	],
-} satisfies Prisma.EncodingJobWhereInput;
+const FILE_QC_PUBLICATION_RECOVERY_BATCH = 20;
+
+/**
+ * Classify the retained journal before limiting recovery candidates. The
+ * processor still verifies the compiled plan, provider IDs and its live claim.
+ */
+async function findResumableFileQcStagingIds(
+	tx: AppTransactionClient,
+	organizationId: string,
+	scope: Prisma.Sql,
+	allowUnstarted: boolean,
+) {
+	const jobs = await tx.$queryRaw<{ id: string }[]>`
+		SELECT job.id FROM "EncodingJob" AS job
+		CROSS JOIN LATERAL (
+			SELECT CASE jsonb_typeof(job."stepLog")
+				WHEN 'array' THEN job."stepLog" ELSE '[]'::jsonb
+			END AS entries
+		) AS journal
+		CROSS JOIN LATERAL (
+			SELECT jsonb_array_length(journal.entries) AS total
+		) AS journal_length
+		WHERE job."organizationId" = ${organizationId}::uuid
+			AND job.status = 'RUNNING' AND job."fileQcPublicationPhase" = 'ADMITTED'
+			AND job."qcOverriddenAt" IS NULL AND NOT job."cancelRequested"
+			AND (${scope})
+			AND journal.entries -> -2 ->> 'kind' = 'START_ENCODING'
+			AND journal.entries -> -1 ->> 'kind' = 'AWAIT_ENCODING'
+			AND (
+				(${allowUnstarted} AND job."doneSteps" BETWEEN 0 AND journal_length.total - 2)
+				OR (job."doneSteps" = journal_length.total - 1 AND job."bitmovinEncodingId" IS NOT NULL)
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM jsonb_array_elements(journal.entries)
+					WITH ORDINALITY AS step(entry, ordinal)
+				WHERE (CASE
+					WHEN jsonb_typeof(step.entry) <> 'object' THEN false
+					WHEN step.ordinal <= job."doneSteps" THEN
+						step.entry ->> 'status' = 'DONE' AND (
+							(step.ordinal = journal_length.total - 1
+								AND step.entry -> 'response' -> 'started' = 'true'::jsonb)
+							OR (
+								step.ordinal < journal_length.total - 1
+								AND left(step.entry ->> 'kind', 7) = 'CREATE_'
+								AND jsonb_typeof(step.entry -> 'resourceId') = 'string'
+								AND btrim(step.entry ->> 'resourceId') <> ''
+								AND NOT (step.entry ?| ARRAY['error', 'adoptExistingOnly',
+									'childCreateDispatch', 'roleDeliveryBlocked', 'roleStorageCreate'])
+								AND (NOT (step.entry ? 'resourceAccount')
+									OR step.entry -> 'resourceAccount' ->> 'id' = job."bitmovinAccountId"::text)
+							)
+						)
+					WHEN step.ordinal = journal_length.total
+						AND job."doneSteps" = journal_length.total - 1 THEN
+						step.entry ->> 'status' IN ('PENDING', 'RUNNING')
+					ELSE
+						(step.ordinal >= journal_length.total - 1
+							OR left(step.entry ->> 'kind', 7) = 'CREATE_')
+						AND step.entry ->> 'status' = 'PENDING'
+						AND step.entry - ARRAY['step', 'kind', 'payload', 'refs', 'status'] = '{}'::jsonb
+				END) IS NOT TRUE
+			)
+			AND EXISTS (
+				SELECT 1 FROM jsonb_array_elements(journal.entries) AS encoding(entry)
+				WHERE encoding.entry ->> 'kind' = 'CREATE_ENCODING'
+					AND encoding.entry ->> 'step' = journal.entries -> -2 -> 'refs' ->> 'encodingId'
+					AND encoding.entry ->> 'step' = journal.entries -> -1 -> 'refs' ->> 'encodingId'
+					AND job."bitmovinEncodingId" IS NOT DISTINCT FROM encoding.entry ->> 'resourceId'
+			)
+		ORDER BY job."updatedAt" ASC, job.id ASC
+		LIMIT ${FILE_QC_PUBLICATION_RECOVERY_BATCH}
+	`;
+	return jobs.map(({ id }) => id);
+}
 
 const awaitingPromotionWhere = {
 	fileQcPublicationPhase: "AWAITING_FILE_QC",
@@ -139,19 +197,22 @@ export async function findRecoverableFileQcPublications(
 	{ recoverStaging = false, allowNewPromotion = true } = {},
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
-	const resumeStaging: Prisma.EncodingJobWhereInput[] = recoverStaging
-		? [
-				// Before any operation was attempted, or after a durable START
-				// when the only unfinished operation is polling its exact ID.
-				{
-					...pristineStagingWhere,
-					stepLog: { path: ["0", "status"], equals: "PENDING" },
-				},
-				waitingForStagedEncodingWhere,
-			]
-		: [];
 	return prisma.$transaction(async (tx) => {
 		const now = await fileQcDatabaseTime(tx);
+		const staleBefore = new Date(now.getTime() - 30_000);
+		const expiredBefore = new Date(now.getTime() - ENCODING_ATTEMPT_LEASE_MS);
+		const resumable = recoverStaging
+			? await findResumableFileQcStagingIds(
+					tx,
+					organizationId,
+					Prisma.sql`
+						(job."updatedAt" < ${staleBefore} OR job."updatedAt" > ${now})
+						AND (job."attemptClaimedAt" IS NULL OR
+							job."attemptClaimedAt" < ${expiredBefore} OR job."attemptClaimedAt" > ${now})
+					`,
+					allowNewPromotion,
+				)
+			: [];
 		const jobs = await tx.encodingJob.findMany({
 			where: {
 				organizationId,
@@ -159,7 +220,7 @@ export async function findRecoverableFileQcPublications(
 					publicationAttemptLeaseAvailable(now),
 					{
 						OR: [
-							{ updatedAt: { lt: new Date(now.getTime() - 30_000) } },
+							{ updatedAt: { lt: staleBefore } },
 							{ updatedAt: { gt: now } },
 							{ cancelRequested: true },
 						],
@@ -175,7 +236,7 @@ export async function findRecoverableFileQcPublications(
 								OR: [
 									cancelingStagingWhere,
 									{ ...completedStagingWhere, qcOverriddenAt: null },
-									...resumeStaging,
+									...(resumable.length > 0 ? [{ id: { in: resumable } }] : []),
 									{ fileQcPublicationPhase: "PROMOTING" },
 									{
 										fileQcPublicationPhase: "AWAITING_FILE_QC",
@@ -195,7 +256,7 @@ export async function findRecoverableFileQcPublications(
 				cancelRequested: true,
 			},
 			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
-			take: 20,
+			take: FILE_QC_PUBLICATION_RECOVERY_BATCH,
 		});
 		return jobs.map(({ id, organizationId, status, cancelRequested }) => ({
 			id,
@@ -440,7 +501,7 @@ export async function updateFileQcStagingAttempt(
 	});
 }
 
-/** A failed queue delivery can abandon only unowned, unfinished staging. */
+/** A failed queue delivery cannot abandon a staging journal that can resume safely. */
 export async function recordAbandonedFileQcStagingFailure(
 	prisma: AppPrismaClient,
 	id: string,
@@ -456,6 +517,23 @@ export async function recordAbandonedFileQcStagingFailure(
 		});
 		if (completed) return false;
 		const now = await fileQcDatabaseTime(tx);
+		if (
+			job.attemptClaimedAt &&
+			attemptTimestampIsLive(job.attemptClaimedAt.getTime(), now)
+		)
+			return false;
+		if (
+			job.status === "RUNNING" &&
+			(
+				await findResumableFileQcStagingIds(
+					tx,
+					organizationId,
+					Prisma.sql`job.id = ${id}::uuid`,
+					true,
+				)
+			).length > 0
+		)
+			return false;
 		const { count } = await tx.encodingJob.updateMany({
 			where: {
 				id,

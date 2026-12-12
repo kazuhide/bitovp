@@ -608,8 +608,7 @@ export function createS3Browser(
 				!etag ||
 				size === undefined ||
 				!Number.isSafeInteger(size) ||
-				size < 1 ||
-				size > MAX_VOD_INPUT_PREPARATION_BYTES
+				size < 1
 			) {
 				throw new VersionExpectationUnsupportedError(
 					input.bucket,
@@ -618,6 +617,8 @@ export function createS3Browser(
 					"the staging object has no verifiable version, ETag, or length",
 				);
 			}
+			if (size > MAX_VOD_INPUT_PREPARATION_BYTES)
+				throw new ObjectCreateSizeLimitError();
 			return { versionId, etag, size };
 		},
 		getS3PublicationSource(

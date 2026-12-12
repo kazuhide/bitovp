@@ -25,6 +25,7 @@ import {
 	verificationRequestSha256,
 	vodOutputKinds,
 } from "@bitovp/core";
+import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import {
 	type AppPrismaClient,
 	attemptLeaseAvailable,
@@ -38,7 +39,10 @@ import {
 	updateFileQcPublicationAttempt,
 	updateFileQcStagingAttempt,
 } from "@bitovp/db";
-import { fileQcStorageNamespace } from "@bitovp/storage";
+import {
+	fileQcStorageNamespace,
+	ObjectCreateSizeLimitError,
+} from "@bitovp/storage";
 import { hasVodTerminalRegistrations } from "../notify/dispatcher";
 import type { EmitProductEvent } from "../notify/emitter";
 import type { WakeWatch } from "../notify/wake-bus";
@@ -771,17 +775,34 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					version.versionId &&
 					version.versionId !== "null" &&
 					!version.generation &&
-					version.size > 0 &&
-					(await createAndPinFileQcPublicationReport(
-						deps.prisma,
-						{ id: encodingJobId, attemptClaimedAt: heldAt },
-						{ stagingIdentity: version, bucketOwnerAccountId: expectedOwner },
-					))
+					version.size > 0
 				) {
-					heldAt = null;
-					return publicationResult("AWAITING_FILE_QC");
+					if (version.size > MAX_VOD_INPUT_PREPARATION_BYTES)
+						throw new ObjectCreateSizeLimitError();
+					if (
+						await createAndPinFileQcPublicationReport(
+							deps.prisma,
+							{ id: encodingJobId, attemptClaimedAt: heldAt },
+							{ stagingIdentity: version, bucketOwnerAccountId: expectedOwner },
+						)
+					) {
+						heldAt = null;
+						return publicationResult("AWAITING_FILE_QC");
+					}
 				}
-			} catch {
+			} catch (error) {
+				if (error instanceof ObjectCreateSizeLimitError) {
+					const blocked = await writeStagingAttempt(
+						{
+							status: "QC_FAILED",
+							fileQcPublicationPhase: "BLOCKED",
+							error: "The staged MP4 exceeds the File QC delivery size limit.",
+						},
+						{ bitmovinEncodingId: providerEncodingId, cancelRequested: false },
+						true,
+					).catch(() => false);
+					if (blocked) return publicationResult("QC_FAILED");
+				}
 				// A lost database response can already have parked the job.
 				// Reconcile under the retained attempt and never write after a release.
 			}
@@ -932,49 +953,51 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							))
 					)
 						return cancelStagedPublication();
-					if (!driver) throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
-					const qualified = await driver
-						.qualify({
-							encodingJobId,
-							organizationId: row.organizationId,
-							plan: structuredClone(plan),
-							admission: structuredClone(admission),
-							entries: structuredClone(entries),
-							providerEncodingId: row.bitmovinEncodingId,
-						})
-						.catch(() => null);
-					if (!qualified) {
+					if (!cleanupOnly) {
+						if (!driver) throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
+						const qualified = await driver
+							.qualify({
+								encodingJobId,
+								organizationId: row.organizationId,
+								plan: structuredClone(plan),
+								admission: structuredClone(admission),
+								entries: structuredClone(entries),
+								providerEncodingId: row.bitmovinEncodingId,
+							})
+							.catch(() => null);
+						if (!qualified) {
+							if (completedEncoding)
+								return deferStagedPublication(completedEncoding);
+							throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
+						}
 						if (completedEncoding)
-							return deferStagedPublication(completedEncoding);
-						throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
-					}
-					if (completedEncoding)
-						return parkStagedPublication(
-							qualified,
-							completedEncoding,
-							admission.stagingOwnerAccountId,
-						);
-					stagedPublication = {
-						io: qualified,
-						ownerAccountId: admission.stagingOwnerAccountId,
-					};
-					resolveCredential = async (id) => {
-						if (
-							id !== staging.credentialId &&
-							id !== referenceTarget.credentialId
-						)
-							throw new Error("Unqualified credential in File QC staging");
-						const qualifiedCredential = await qualified.resolveCredential(id);
-						const { provider, config } = qualifiedCredential;
-						if (
-							provider !== "AWS_S3" ||
-							fileQcStorageNamespace({ provider, config }) !== "s3:aws"
-						)
-							throw new Error(
-								"File QC staging requires its qualified native S3 credential",
+							return parkStagedPublication(
+								qualified,
+								completedEncoding,
+								admission.stagingOwnerAccountId,
 							);
-						return qualifiedCredential;
-					};
+						stagedPublication = {
+							io: qualified,
+							ownerAccountId: admission.stagingOwnerAccountId,
+						};
+						resolveCredential = async (id) => {
+							if (
+								id !== staging.credentialId &&
+								id !== referenceTarget.credentialId
+							)
+								throw new Error("Unqualified credential in File QC staging");
+							const qualifiedCredential = await qualified.resolveCredential(id);
+							const { provider, config } = qualifiedCredential;
+							if (
+								provider !== "AWS_S3" ||
+								fileQcStorageNamespace({ provider, config }) !== "s3:aws"
+							)
+								throw new Error(
+									"File QC staging requires its qualified native S3 credential",
+								);
+							return qualifiedCredential;
+						};
+					}
 				} else if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
 				if (!cleanupOnly && !stagedPublication)
@@ -1331,7 +1354,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
 		};
 		const stopEncodingScope =
-			stagedPublication || [...outputKinds.values()].includes("S3_ROLE_BASED")
+			publicationPhase === "ADMITTED" ||
+			[...outputKinds.values()].includes("S3_ROLE_BASED")
 				? { matches: recordedAccountMatches, beforeStop: assertStopLease }
 				: undefined;
 		const blockRoleDelivery = async (steps: readonly StepLogEntry[]) => {

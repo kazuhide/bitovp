@@ -10,8 +10,10 @@ import {
 	reseedFailedSteps,
 	type StepLogEntry,
 } from "@bitovp/core";
+import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
 import * as db from "@bitovp/db";
+import { ObjectCreateSizeLimitError } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedCredential } from "./executor";
 import { fakeSdk as baseFakeSdk } from "./fake-sdk";
@@ -5805,6 +5807,66 @@ describe("trusted staged File QC publication", () => {
 		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
 		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
 		expect(h.emitted.map(({ kind }) => kind)).toEqual(["JOB_CANCELED"]);
+	});
+
+	it("uses the recorded provider encoding to stop staged work after losing the staging driver", async () => {
+		const h = publicationSetup({
+			status: "RUNNING",
+			cancelRequested: true,
+			bitmovinEncodingId: "bm-encoding",
+		});
+		h.row.stepLog = (h.row.stepLog as StepLogEntry[]).map((entry) =>
+			entry.kind === "CREATE_ENCODING"
+				? { ...entry, status: "DONE", resourceId: "bm-encoding" }
+				: entry,
+		);
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "RUNNING" })
+			.mockResolvedValueOnce({ status: "CANCELED" });
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "CANCELED",
+			},
+		);
+		expect(h.sdk.stopEncoding).toHaveBeenCalledExactlyOnceWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			fileQcPublicationPhase: "CANCELED",
+			attemptClaimedAt: null,
+			encoderStoppedConfirmedFor: "bm-encoding",
+		});
+	});
+
+	it.each([
+		"identity",
+		"native HEAD refusal",
+	] as const)("blocks an oversized staged object from %s without a QC retry", async (evidence) => {
+		const h = publicationSetup();
+		if (evidence === "identity") {
+			h.io.readStagedObject.mockResolvedValueOnce({
+				...stagedObject,
+				stagingIdentity: {
+					...stagedObject.stagingIdentity,
+					size: MAX_VOD_INPUT_PREPARATION_BYTES + 1,
+				},
+			});
+		} else {
+			h.io.readStagedObject.mockRejectedValueOnce(
+				new ObjectCreateSizeLimitError(),
+			);
+		}
+		const pin = vi.spyOn(db, "createAndPinFileQcPublicationReport");
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "QC_FAILED",
+		});
+		expect(pin).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "QC_FAILED",
+			fileQcPublicationPhase: "BLOCKED",
+			attemptClaimedAt: null,
+		});
+		expect(h.completion).not.toHaveBeenCalled();
 	});
 
 	it("leaves a successor's attempt intact when the staging read outlives its owner", async () => {

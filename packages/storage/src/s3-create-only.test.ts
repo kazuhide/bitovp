@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createS3Browser } from "./s3";
 import {
 	ObjectCreateConflictError,
+	ObjectCreateSizeLimitError,
 	ObjectVersionMismatchError,
 	UnsupportedBrowseError,
 } from "./types";
@@ -336,6 +337,22 @@ it("pins the expected stage owner, version, ETag, and byte count across HEAD and
 		},
 	]);
 	expect(f.requests[1]?.url).toContain("versionId=fixture-v1");
+});
+
+it("identifies a staged publication beyond the supported write size from one HEAD", async () => {
+	const f = await fixture({
+		publication: { length: MAX_VOD_INPUT_PREPARATION_BYTES + 1 },
+	});
+	const head = f.browser.headS3PublicationSource;
+	if (!head) throw new Error("Native publication source unavailable");
+	await expect(
+		head({
+			bucket: f.input.bucket,
+			key: "stage/oversized.mp4",
+			expectedBucketOwner,
+		}),
+	).rejects.toBeInstanceOf(ObjectCreateSizeLimitError);
+	expect(f.requests.map(({ method }) => method)).toEqual(["HEAD"]);
 });
 
 it.each([

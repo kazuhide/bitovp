@@ -244,7 +244,7 @@ export class ObjectCreateConflictError extends Error {
 	}
 }
 
-/** The local file exceeds the single-request create-only upload limit. */
+/** The object cannot be delivered through a single create-only upload. */
 export class ObjectCreateSizeLimitError extends RangeError {
 	constructor() {
 		super("Create-only upload exceeds the single PUT size limit");

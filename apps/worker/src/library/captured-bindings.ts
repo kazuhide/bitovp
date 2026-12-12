@@ -8,6 +8,7 @@ import {
 	normalizationCaptureReceiptSchema,
 	normalizeSceneAnalysis,
 	redactSecrets,
+	type SceneAnalysisDocument,
 	sceneAnalysisLocales,
 	verifyAutomaticAnalysisBinding,
 } from "@bitovp/core";
@@ -35,6 +36,50 @@ function captureFail(): never {
 function bindingFail(): never {
 	throw new Error("CAPTURED_BINDING_UNVERIFIED");
 }
+
+function preAdvisoryObservationProjection(
+	document: SceneAnalysisDocument,
+): SceneAnalysisDocument {
+	return {
+		...document,
+		scenes: document.scenes.map((scene) => ({
+			...scene,
+			shots: scene.shots.map((shot) => {
+				if (!shot.shotAdvisories?.advisoriesObserved) return shot;
+				const { advisoriesObserved: _observed, ...assessment } =
+					shot.shotAdvisories;
+				return { ...shot, shotAdvisories: assessment };
+			}),
+		})),
+	};
+}
+
+function preAssetMetadataProjection(document: SceneAnalysisDocument) {
+	const {
+		inputLanguageCodes: _languages,
+		ratings: _ratings,
+		...legacy
+	} = document;
+	return {
+		...legacy,
+		scenes: legacy.scenes.map((scene) => {
+			if (!scene.content) return scene;
+			return {
+				...scene,
+				content: {
+					...scene.content,
+					characters: scene.content.characters.map((character) => {
+						if (!character.characterAppearance) return character;
+						const { approximateAge: _age, ...appearance } =
+							character.characterAppearance;
+						return { ...character, characterAppearance: appearance };
+					}),
+				},
+			};
+		}),
+	};
+}
+
 const transformHash = (input: CapturedOriginalInput) =>
 	hashEditingEvidence({
 		kind: "IDENTITY_SINGLE_INPUT_V1",
@@ -195,14 +240,25 @@ export async function recordAuthoritativeAnalysisCapture(input: {
 				proof.data.ingestStreamId === captured.ingestStreamId
 			);
 		});
-		// Existing storage imports are eligible only when both complete values match
-		// the authoritative GET. No rawHash-only adoption or numeric tolerance.
+		// Match the exact raw response and one complete normalization projection.
+		// Earlier imports stripped these additive metadata fields. Keep their
+		// stored document intact and bind the receipt to its actual hash.
 		if (exact) return { analysisRevisionId: prior.id };
-		if (
-			hashEditingEvidence(prior.raw) !== hashEditingEvidence(raw) ||
-			hashEditingEvidence(prior.document) !== hashEditingEvidence(document)
-		)
+		if (hashEditingEvidence(prior.raw) !== hashEditingEvidence(raw))
 			captureFail();
+		const priorDocumentHash = hashEditingEvidence(prior.document);
+		if (priorDocumentHash !== hashEditingEvidence(document)) {
+			const beforeAdvisoryObservation =
+				preAdvisoryObservationProjection(document);
+			if (
+				priorDocumentHash !== hashEditingEvidence(beforeAdvisoryObservation) &&
+				priorDocumentHash !==
+					hashEditingEvidence(
+						preAssetMetadataProjection(beforeAdvisoryObservation),
+					)
+			)
+				captureFail();
+		}
 	}
 	const analysis =
 		prior ??

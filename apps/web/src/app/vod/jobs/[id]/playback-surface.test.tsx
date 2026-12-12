@@ -7,6 +7,7 @@ import type {
 	LoaderContext,
 } from "hls.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { aisaCopy } from "@/lib/aisa-copy";
 import { en } from "@/lib/i18n/messages/en";
 import { ja } from "@/lib/i18n/messages/ja";
 import { renderLocalized as renderL } from "@/test/render";
@@ -172,6 +173,7 @@ vi.mock("shaka-player", () => ({
 import {
 	FIRST_SEGMENT_ATTEMPTS,
 	PlaybackSurface,
+	type PlaybackSurfaceProps,
 	SHAKA_RECOVERY_STALL_MS,
 } from "./playback-surface";
 import { PlayerDialog } from "./player-dialog";
@@ -202,6 +204,7 @@ beforeEach(() => {
 	shakaVariantTracks.push({ active: true, audioId: 1, videoId: 2 });
 	bitmovinLoadError = undefined;
 	bitmovinError = null;
+	bitmovinDecodedVideo = null;
 	// jsdom's canPlayType returns "" so the native-HLS branch is skipped and the
 	// hls.js path (the one every non-Safari browser takes) is exercised.
 });
@@ -240,6 +243,34 @@ const analysis = normalizeSceneAnalysis({
 		},
 	],
 });
+const subjectAnalysis = normalizeSceneAnalysis({
+	metadata: { version: "1.211.0" },
+	duration: 10,
+	scenes: [
+		{
+			id: JOB,
+			title: "Shot scene",
+			startInSeconds: 0,
+			endInSeconds: 10,
+			shots: [
+				{
+					startInSeconds: 2,
+					endInSeconds: 5,
+					mainSubjects: [
+						{
+							classification: "Observed person",
+							description: "At this shot",
+							appearanceTimeInSeconds: 1,
+							centerX: 20,
+							centerY: 30,
+							box2d: [200, 100, 700, 800],
+						},
+					],
+				},
+			],
+		},
+	],
+});
 
 describe("PlaybackSurface — scene overlay", () => {
 	it("emits the media clock to fresh callback props without reloading and clears it on failure", async () => {
@@ -263,39 +294,99 @@ describe("PlaybackSurface — scene overlay", () => {
 		act(() => fatal?.());
 		expect(second).toHaveBeenLastCalledWith(null);
 	});
-	it("toggles current-shot subject observations independently from summaries", async () => {
-		const sceneAnalysis = normalizeSceneAnalysis({
-			metadata: { version: "1" },
-			duration: 10,
-			scenes: [
-				{
-					id: JOB,
-					title: "Shot scene",
-					startInSeconds: 0,
-					endInSeconds: 10,
-					shots: [
-						{
-							startInSeconds: 2,
-							endInSeconds: 5,
-							mainSubjects: [
-								{
-									classification: "Observed person",
-									description: "At this shot",
-									appearanceTimeInSeconds: 1,
-									centerX: 20,
-									centerY: 30,
-								},
-							],
-						},
-					],
-				},
-			],
+	it("reports fresh native decoder dimensions and clears them on source changes and failure", async () => {
+		const dimensions = vi.fn();
+		const view = renderL(
+			<PlaybackSurface url={URL_HLS} kind="HLS" onVideoGeometry={dimensions} />,
+		);
+		await waitFor(() => expect(attached).toHaveLength(2));
+		const video = view.container.querySelector("video");
+		if (!video) throw new Error("Missing video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			videoWidth: { value: 1920, configurable: true },
+			videoHeight: { value: 1080, configurable: true },
 		});
+		fireEvent(video, new Event("resize"));
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 1920,
+			height: 1080,
+			aisaFramingConfirmed: false,
+		});
+		Object.defineProperties(video, {
+			videoWidth: { value: 1280 },
+			videoHeight: { value: 720 },
+		});
+		fireEvent(video, new Event("resize"));
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 1280,
+			height: 720,
+			aisaFramingConfirmed: false,
+		});
+
+		view.rerender(
+			<PlaybackSurface
+				url={`${URL_HLS}?new=1`}
+				kind="HLS"
+				onVideoGeometry={dimensions}
+			/>,
+		);
+		await waitFor(() => expect(attached).toHaveLength(4));
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		fireEvent(video, new Event("resize"));
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		Object.defineProperties(video, {
+			videoWidth: { value: 720 },
+			videoHeight: { value: 1280 },
+		});
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 720,
+			height: 1280,
+			aisaFramingConfirmed: false,
+		});
+		act(() => fatal?.());
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+	});
+	it("observes Bitmovin Player's own video and removes dimension listeners on unmount", async () => {
+		const dimensions = vi.fn();
 		const view = renderL(
 			<PlaybackSurface
 				url={URL_HLS}
 				kind="HLS"
-				sceneAnalysis={sceneAnalysis}
+				player={{ provider: "bitmovin", playerLicenseKey: "test-key" }}
+				onVideoGeometry={dimensions}
+			/>,
+		);
+		await waitFor(() => expect(bitmovinDecodedVideo).not.toBeNull());
+		const video = bitmovinDecodedVideo;
+		if (!video) throw new Error("Missing Bitmovin video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			videoWidth: { value: 1080 },
+			videoHeight: { value: 1920 },
+		});
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 1080,
+			height: 1920,
+			aisaFramingConfirmed: false,
+		});
+		fireEvent.emptied(video);
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		view.unmount();
+		const calls = dimensions.mock.calls.length;
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenCalledTimes(calls);
+	});
+	it("uses shot-level centers on an adaptive source independently from scene summaries", async () => {
+		const view = renderL(
+			<PlaybackSurface
+				url={URL_HLS}
+				kind="HLS"
+				sceneAnalysis={subjectAnalysis}
 			/>,
 		);
 		await waitFor(() => expect(attached).toHaveLength(2));
@@ -314,6 +405,12 @@ describe("PlaybackSurface — scene overlay", () => {
 			screen.getByRole("checkbox", { name: "Show subject observations" }),
 		);
 		expect(await screen.findByText("Observed person")).toBeInTheDocument();
+		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		fireEvent(video, new Event("resize"));
+		expect(screen.getByTitle("At this shot")).toHaveStyle({
+			left: "20%",
+			top: "30%",
+		});
 		fireEvent.click(
 			screen.getByRole("checkbox", { name: "Show scene overlay" }),
 		);
@@ -325,6 +422,89 @@ describe("PlaybackSurface — scene overlay", () => {
 		act(() => fatal?.());
 		expect(screen.queryByText("Observed person")).not.toBeInTheDocument();
 		expect(attached).toHaveLength(2);
+	});
+	it.each([
+		"url",
+		"kind",
+		"preview",
+		"revision",
+	] as const)("requires framing confirmation for rectangles and clears it when the %s changes at equal dimensions", (changed) => {
+		const file = "https://example.test/preview";
+		const geometry = vi.fn();
+		const preview = (overrides?: Partial<PlaybackSurfaceProps>) => (
+			<PlaybackSurface
+				url={file}
+				kind="MP4"
+				previewId="preview-a"
+				sceneAnalysis={subjectAnalysis}
+				sceneAnalysisRevisionId="revision-a"
+				onVideoGeometry={geometry}
+				{...overrides}
+			/>
+		);
+		const view = renderL(preview());
+		const video = view.container.querySelector("video");
+		if (!video) throw new Error("Missing video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			clientWidth: { value: 400 },
+			clientHeight: { value: 225 },
+			videoWidth: { value: 1920 },
+			videoHeight: { value: 1080 },
+		});
+		const toggle = screen.getByRole("checkbox", {
+			name: "Show subject observations",
+		});
+		const confirm = () =>
+			screen.getByRole("checkbox", { name: aisaCopy.en.confirmGeometry });
+		const expectedGeometry = {
+			width: 1920,
+			height: 1080,
+			analysisRevisionId: "revision-a",
+		};
+		fireEvent.loadedMetadata(video);
+		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		fireEvent.click(toggle);
+		expect(confirm()).not.toBeChecked();
+		expect(screen.getByTitle("At this shot").style.width).toBe("");
+		expect(geometry).toHaveBeenLastCalledWith({
+			...expectedGeometry,
+			aisaFramingConfirmed: false,
+		});
+		fireEvent.click(confirm());
+		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
+		expect(geometry).toHaveBeenLastCalledWith({
+			...expectedGeometry,
+			aisaFramingConfirmed: true,
+		});
+		fireEvent.click(confirm());
+		expect(screen.getByTitle("At this shot").style.width).toBe("");
+		fireEvent.click(confirm());
+		const changes: Record<typeof changed, Partial<PlaybackSurfaceProps>> = {
+			url: { url: `${file}?alternate=1` },
+			kind: { kind: "WEBM" },
+			preview: { previewId: "preview-b" },
+			revision: { sceneAnalysisRevisionId: "revision-b" },
+		};
+		view.rerender(preview(changes[changed]));
+		if (changed === "revision") {
+			expect(toggle).toBeChecked();
+			expect(screen.getByTitle("At this shot").style.width).toBe("");
+			expect(geometry).toHaveBeenLastCalledWith({
+				...expectedGeometry,
+				analysisRevisionId: "revision-b",
+				aisaFramingConfirmed: false,
+			});
+		} else {
+			expect(toggle).not.toBeChecked();
+			fireEvent.loadedMetadata(video);
+			fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+			expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		}
+		expect(confirm()).not.toBeChecked();
+		view.rerender(preview());
+		fireEvent.loadedMetadata(video);
+		expect(confirm()).not.toBeChecked();
 	});
 	it.each([
 		"rail",
@@ -1524,6 +1704,7 @@ let bitmovinError:
 	| ((event: { code?: number; name?: string; data?: unknown }) => void)
 	| null = null;
 let bitmovinTime: ((event: { time: number }) => void) | null = null;
+let bitmovinDecodedVideo: HTMLVideoElement | null = null;
 let uiBuilt = 0;
 let uiReleased = 0;
 let playerDestroyed = 0;
@@ -1545,6 +1726,7 @@ vi.mock("bitmovin-player-ui", () => ({
 vi.mock("bitmovin-player", () => {
 	class Player {
 		config: { key?: string; ui?: boolean };
+		decodedVideo = document.createElement("video");
 		constructor(_el: HTMLElement, config: { key?: string; ui?: boolean }) {
 			this.config = config;
 			bitmovinCalls.push({ key: config.key, ui: config.ui });
@@ -1561,6 +1743,10 @@ vi.mock("bitmovin-player", () => {
 		}
 		seek(seconds: number) {
 			return bitmovinSeek(seconds);
+		}
+		getVideoElement() {
+			bitmovinDecodedVideo = this.decodedVideo;
+			return this.decodedVideo;
 		}
 		async load(source: unknown) {
 			const last = bitmovinCalls[bitmovinCalls.length - 1];

@@ -44,23 +44,55 @@ const subject = z.object({
 	centerY: z.number().finite().min(0).max(100),
 	box2d: optionalSubjectBox2d,
 });
+const advisoryFields = z.object({
+	status: z.string().min(1).max(128),
+	advisories: z
+		.array(
+			z
+				.object({
+					category: z.string().min(1).max(128),
+					confidence: z.string().min(1).max(128),
+					reason: text(),
+				})
+				.nullable(),
+		)
+		.max(200)
+		.nullish(),
+});
+const storedShotAdvisories = advisoryFields
+	.extend({ advisoriesObserved: z.literal(true).optional() })
+	.transform(({ status, advisories, advisoriesObserved }) => {
+		const entries = (advisories ?? []).filter((entry) => entry !== null);
+		return {
+			status,
+			advisories: entries,
+			// A list of null placeholders is insufficient to identify a clean shot.
+			...(advisoriesObserved &&
+			advisories &&
+			(advisories.length === 0 || entries.length > 0)
+				? { advisoriesObserved }
+				: {}),
+		};
+	});
+
 const shotFields = z.object({
 	startInSeconds: seconds,
 	endInSeconds: seconds,
 	detailedDescription: text(),
 	keywords,
 	mainSubjects: list(subject),
+	shotAdvisories: optional(storedShotAdvisories),
+});
+const providerShotFields = shotFields.extend({
 	shotAdvisories: optional(
-		z.object({
-			status: z.string().min(1).max(128),
-			advisories: list(
-				z.object({
-					category: z.string().min(1).max(128),
-					confidence: z.string().min(1).max(128),
-					reason: text(),
-				}),
-			),
-		}),
+		advisoryFields.transform(({ status, advisories }) => ({
+			status,
+			advisories,
+			// advisoryFields strips an incoming marker before deriving this one.
+			...(Array.isArray(advisories)
+				? { advisoriesObserved: true as const }
+				: {}),
+		})),
 	),
 });
 const shot = shotFields.superRefine((value, ctx) => {
@@ -92,6 +124,7 @@ const character = z.object({
 		z.object({
 			summary: text(),
 			gender: text(512),
+			approximateAge: optional(z.string().max(128)),
 			hairColor: text(512),
 			hairStyle: text(512),
 			hairFullness: text(512),
@@ -183,6 +216,12 @@ export const sceneAnalysisDocumentSchema = z
 		keywords,
 		sensitiveTopics: keywords,
 		iabSensitiveTopicTaxonomies: keywords,
+		inputLanguageCodes: optional(list(z.string().min(1).max(128))),
+		ratings: optional(
+			list(
+				z.object({ region: text(128), system: text(512), rating: text(128) }),
+			),
+		),
 		credits: optional(
 			z.object({
 				persons: list(
@@ -230,7 +269,10 @@ export const sceneAnalysisDocumentSchema = z
 const document = z
 	.object({
 		...sceneAnalysisDocumentSchema.shape,
-		scenes: list(sceneFields.extend({ shots: list(shotFields, 5_000) }), 5_000),
+		scenes: list(
+			sceneFields.extend({ shots: list(providerShotFields, 5_000) }),
+			5_000,
+		),
 		providerVersion: z.unknown().optional(),
 		metadata: z.object({ version: z.string().trim().min(1).max(128) }),
 	})

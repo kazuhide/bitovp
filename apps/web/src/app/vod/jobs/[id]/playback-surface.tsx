@@ -9,6 +9,7 @@ import {
 } from "@bitovp/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -58,9 +59,57 @@ function isBitmovinMediaAccessDenied(value: unknown): boolean {
 	);
 }
 
+type VideoDimensions = { width: number; height: number };
+export type VideoPreviewGeometry = VideoDimensions & {
+	aisaFramingConfirmed: boolean;
+	analysisRevisionId?: string;
+};
+
+function observeVideoDimensions(
+	video: HTMLVideoElement,
+	onChange: (value: VideoDimensions | null) => void,
+	metadataAvailable = false,
+) {
+	let hasMetadata = metadataAvailable;
+	const update = () => {
+		if (!hasMetadata) return;
+		const { videoWidth: width, videoHeight: height } = video;
+		onChange(
+			video.readyState >= 1 &&
+				Number.isSafeInteger(width) &&
+				Number.isSafeInteger(height) &&
+				width > 0 &&
+				height > 0
+				? { width, height }
+				: null,
+		);
+	};
+	const loaded = () => {
+		hasMetadata = true;
+		update();
+	};
+	const emptied = () => {
+		hasMetadata = false;
+		onChange(null);
+	};
+	video.addEventListener("loadedmetadata", loaded);
+	video.addEventListener("resize", update);
+	video.addEventListener("emptied", emptied);
+	update();
+	return {
+		update,
+		stop() {
+			video.removeEventListener("loadedmetadata", loaded);
+			video.removeEventListener("resize", update);
+			video.removeEventListener("emptied", emptied);
+		},
+	};
+}
+
 export type PlaybackSurfaceProps = {
 	url: string | null;
 	kind: "HLS" | "DASH" | LibraryFileKind | null;
+	previewId?: string;
 	/**
 	 *  (design §4.2): the NARROW config object — never the
 	 * settings row. Absent = the open-source default, which is also what
@@ -104,8 +153,11 @@ export type PlaybackSurfaceProps = {
 	/** Absolute media seconds; increment requestId to seek to the same time again. */
 	seekRequest?: { seconds: number; requestId: number };
 	sceneAnalysis?: SceneAnalysisDocument;
+	sceneAnalysisRevisionId?: string;
 	/** Actual media clock; null while unavailable or playback has failed. */
 	onTimeChange?: (time: number | null) => void;
+	/** Active video's intrinsic display dimensions after metadata is available. */
+	onVideoGeometry?: (value: VideoPreviewGeometry | null) => void;
 	/** Optional shared controls; decoding and cleanup remain owned by this surface. */
 	onControl?: (control: PlaybackControl | null) => void;
 	controls?: boolean;
@@ -150,6 +202,7 @@ export function PlaybackSurface(props: PlaybackSurfaceProps) {
 function PlaybackAttempt({
 	url,
 	kind,
+	previewId,
 	diagnose,
 	autoPlay = false,
 	waitForFirstSegment = false,
@@ -157,12 +210,15 @@ function PlaybackAttempt({
 	analyticsMeta,
 	seekRequest,
 	sceneAnalysis,
+	sceneAnalysisRevisionId,
 	onTimeChange,
+	onVideoGeometry,
 	onControl,
 	controls = true,
 	onRetry,
 }: PlaybackSurfaceProps & { onRetry: () => void }) {
 	const { t } = useT();
+	const aisa = useAisaCopy();
 	/**
 	 * State, not a ref — and this is load-bearing.
 	 *
@@ -179,6 +235,83 @@ function PlaybackAttempt({
 	/** Bitmovin Player renders its OWN video element into this container. */
 	const [container, setContainer] = useState<HTMLDivElement | null>(null);
 	const [playbackError, setPlaybackError] = useState<string | null>(null);
+	const useBitmovin = player?.provider === "bitmovin";
+	const sourceIdentity = useMemo(
+		() => ({ url, kind, previewId, useBitmovin }),
+		[url, kind, previewId, useBitmovin],
+	);
+	const [dimensionSample, setDimensionSample] = useState<{
+		source: typeof sourceIdentity;
+		value: VideoDimensions;
+	} | null>(null);
+	const reportDimensions = useCallback(
+		(value: VideoDimensions | null) => {
+			setDimensionSample((previous) => {
+				if (!value) return null;
+				if (
+					previous?.source === sourceIdentity &&
+					previous.value.width === value.width &&
+					previous.value.height === value.height
+				)
+					return previous;
+				return { source: sourceIdentity, value };
+			});
+		},
+		[sourceIdentity],
+	);
+	const activeDimensions =
+		!playbackError && dimensionSample?.source === sourceIdentity
+			? dimensionSample.value
+			: null;
+	const filePreview = isLibraryFileKind(kind);
+	const hasSubjectBoxes = useMemo(
+		() =>
+			sceneAnalysis?.scenes.some((scene) =>
+				scene.shots.some((shot) =>
+					shot.mainSubjects.some((subject) => subject.box2d),
+				),
+			) ?? false,
+		[sceneAnalysis],
+	);
+	const framingEvidence = useMemo(
+		() => ({
+			dimensions: activeDimensions,
+			analysis: sceneAnalysis,
+			revisionId: sceneAnalysisRevisionId,
+		}),
+		[activeDimensions, sceneAnalysis, sceneAnalysisRevisionId],
+	);
+	const [confirmedFraming, setConfirmedFraming] = useState<
+		typeof framingEvidence | null
+	>(null);
+	const canConfirmFraming =
+		filePreview &&
+		hasSubjectBoxes &&
+		!!activeDimensions &&
+		!!sceneAnalysisRevisionId;
+	const framingConfirmed =
+		canConfirmFraming && confirmedFraming === framingEvidence;
+	const latestGeometryListener = useRef(onVideoGeometry);
+	useEffect(() => {
+		latestGeometryListener.current = onVideoGeometry;
+		onVideoGeometry?.(
+			activeDimensions
+				? {
+						...activeDimensions,
+						aisaFramingConfirmed: framingConfirmed,
+						...(sceneAnalysisRevisionId && {
+							analysisRevisionId: sceneAnalysisRevisionId,
+						}),
+					}
+				: null,
+		);
+	}, [
+		onVideoGeometry,
+		activeDimensions,
+		framingConfirmed,
+		sceneAnalysisRevisionId,
+	]);
+	useEffect(() => () => latestGeometryListener.current?.(null), []);
 	const controlPort = useRef<ReturnType<typeof videoPlaybackControl> | null>(
 		null,
 	);
@@ -187,7 +320,10 @@ function PlaybackAttempt({
 	}, [playbackError]);
 	const [mediaTime, setMediaTime] = useState<number | null>(null);
 	const [showScenes, setShowScenes] = useState(true);
-	const [showSubjects, setShowSubjects] = useState(false);
+	const [showSubjectsFor, setShowSubjectsFor] = useState<
+		typeof sourceIdentity | null
+	>(null);
+	const showSubjects = showSubjectsFor === sourceIdentity;
 	const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
 	const hasSubjects = useMemo(
 		() =>
@@ -349,7 +485,6 @@ function PlaybackAttempt({
 			});
 	}, [kind, url, t, scope, diagnoseId, manifestKey]);
 
-	const useBitmovin = player?.provider === "bitmovin";
 	const playerLicenseKey =
 		player?.provider === "bitmovin" ? player.playerLicenseKey : undefined;
 	const analyticsKey =
@@ -372,6 +507,7 @@ function PlaybackAttempt({
 		}
 		setPlaybackError(null);
 		setMediaTime(null);
+		reportDimensions(null);
 		clearDiagnosis();
 		setWaiting(null);
 		setRecovery(null);
@@ -495,9 +631,19 @@ function PlaybackAttempt({
 					setMediaTime(Number.isFinite(time) ? time : null);
 			};
 			if (loaded) instance.on(PlayerEvent.TimeChanged, onTimeChanged);
+			const decodedVideo = loaded ? instance.getVideoElement() : null;
+			const dimensionObserver = decodedVideo
+				? observeVideoDimensions(
+						decodedVideo,
+						(size) => {
+							if (!cancelled) reportDimensions(size);
+						},
+						true,
+					)
+				: null;
 			const port =
-				loaded && onControl
-					? videoPlaybackControl(instance.getVideoElement(), {
+				decodedVideo && onControl
+					? videoPlaybackControl(decodedVideo, {
 							play: async () => {
 								await instance.play();
 							},
@@ -534,6 +680,7 @@ function PlaybackAttempt({
 					port.release();
 					if (controlPort.current === port) controlPort.current = null;
 				}
+				dimensionObserver?.stop();
 				unbindSeek();
 				instance.off(PlayerEvent.TimeChanged, onTimeChanged);
 				instance.off(PlayerEvent.Error, onError as never);
@@ -565,6 +712,7 @@ function PlaybackAttempt({
 		analyticsJobId,
 		clearDiagnosis,
 		bindSeek,
+		reportDimensions,
 		onControl,
 		controls,
 	]);
@@ -575,6 +723,7 @@ function PlaybackAttempt({
 		}
 		setPlaybackError(null);
 		setMediaTime(null);
+		reportDimensions(null);
 		clearDiagnosis();
 		setWaiting(null);
 		setRecovery(null);
@@ -597,7 +746,13 @@ function PlaybackAttempt({
 				: seconds;
 			return true;
 		});
-		const onMetadata = () => applySeek.current?.();
+		const dimensionObserver = observeVideoDimensions(video, (size) => {
+			if (!cancelled && sourceAttached) reportDimensions(size);
+		});
+		const onMetadata = () => {
+			applySeek.current?.();
+			dimensionObserver.update();
+		};
 		video.addEventListener("loadedmetadata", onMetadata);
 
 		/**
@@ -1077,6 +1232,7 @@ function PlaybackAttempt({
 			}
 			unbindSeek();
 			video.removeEventListener("loadedmetadata", onMetadata);
+			dimensionObserver.stop();
 			cleanup();
 		};
 		// `t` is in the list because the effect's error path formats copy with it;
@@ -1091,6 +1247,7 @@ function PlaybackAttempt({
 		waitForFirstSegment,
 		useBitmovin,
 		bindSeek,
+		reportDimensions,
 		onControl,
 	]);
 
@@ -1175,12 +1332,36 @@ function PlaybackAttempt({
 						<input
 							type="checkbox"
 							checked={showSubjects}
-							onChange={(event) => setShowSubjects(event.target.checked)}
+							onChange={(event) =>
+								setShowSubjectsFor(event.target.checked ? sourceIdentity : null)
+							}
 						/>
 						{t("library.subjectOverlay")}
 					</label>
+					{canConfirmFraming && (
+						<label className="mt-1 flex items-start gap-2">
+							<input
+								type="checkbox"
+								checked={framingConfirmed}
+								onChange={(event) =>
+									setConfirmedFraming(
+										event.currentTarget.checked ? framingEvidence : null,
+									)
+								}
+							/>
+							{aisa.confirmGeometry}
+						</label>
+					)}
 					{showSubjects && (
-						<p className="mt-1">{t("library.subjectOverlayHint")}</p>
+						<p className="mt-1">
+							{hasSubjectBoxes
+								? framingConfirmed
+									? aisa.overlayHint
+									: canConfirmFraming
+										? aisa.unconfirmedOverlayHint
+										: aisa.adaptiveOverlayHint
+								: t("library.subjectOverlayHint")}
+						</p>
 					)}
 				</div>
 			)}
@@ -1223,6 +1404,7 @@ function PlaybackAttempt({
 						host={overlayHost}
 						analysis={sceneAnalysis}
 						time={playbackError ? null : mediaTime}
+						showRectangles={framingConfirmed}
 					/>
 				)}
 			</div>

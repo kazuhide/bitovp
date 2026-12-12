@@ -1599,12 +1599,11 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			}
 			// The CLI can flush available frames and report progress=end after a
 			// demux or decode failure. The prefix does not establish whole-file EOF.
-			const processCompleted =
-				completed &&
-				decodeErrors.count === 0 &&
-				processErrors.count === scopedMediaErrors;
-			let audioCompleted = processCompleted;
-			completed = processCompleted && scopedMediaErrors === 0;
+			const nativeExitedCleanly = completed && decodeErrors.count === 0;
+			const processHasOnlyScopedErrors = () =>
+				nativeExitedCleanly && processErrors.count === scopedMediaErrors;
+			let audioCompleted = processHasOnlyScopedErrors();
+			completed = audioCompleted && scopedMediaErrors === 0;
 			// Scope errors apply to their own tracks. If the scan is incomplete,
 			// retain audio measurements only with this track's successful EOF receipt.
 			const mayFinishAudio = (track: AudioState) =>
@@ -1752,7 +1751,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						};
 					}
 					const videoCompleted =
-						processCompleted &&
+						processHasOnlyScopedErrors() &&
 						!track.timingUnavailable &&
 						(completed ||
 							(progress.ended &&

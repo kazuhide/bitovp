@@ -1056,6 +1056,36 @@ describe("streaming File QC observations", () => {
 		]);
 	});
 
+	it("keeps terminal video unverified when an audio receipt is missing", () => {
+		const parser = createFileQcParser({
+			...tracks,
+			requireExactVideoEnd: true,
+			loudnessStreams: [7],
+		});
+		parser.writeStderr(
+			row(
+				"blackdetect@v0",
+				"black_start_pts:0 black_end_pts:750 tb=1/1000 close=frame",
+			) +
+				row(
+					"blackdetect@v0",
+					"black_start_pts:1000 black_end_pts:2000 tb=1/1000 close=padding",
+				) +
+				row("tpad@v0", "Decoded video frame end: pts=2000 tb=1/1000"),
+		);
+		parser.writeProgress("out_time_us=2000000\nprogress=end\n");
+		const result = parser.finish();
+		expect(result).toMatchObject({
+			completed: false,
+			video: [{ black: [{ startMs: 0, endMs: 750 }] }],
+		});
+		expect(result.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "FFmpeg did not emit complete loudness evidence",
+			}),
+		);
+	});
+
 	it("recognizes real severity tokens, keeps sample bytes split within Unicode, and caps decode evidence", () => {
 		const events: FileQcParserEvent[] = [];
 		const parser = createFileQcParser({

@@ -179,6 +179,21 @@ async function findResumableFileQcStagingIds(
 	return jobs.map(({ id }) => id);
 }
 
+async function hasResumableFileQcStaging(
+	tx: AppTransactionClient,
+	organizationId: string,
+	id: string,
+	allowUnstarted: boolean,
+) {
+	const matches = await findResumableFileQcStagingIds(
+		tx,
+		organizationId,
+		dbSql`job.id = ${id}::uuid`,
+		allowUnstarted,
+	);
+	return matches.length > 0;
+}
+
 const awaitingPromotionWhere = {
 	fileQcPublicationPhase: "AWAITING_FILE_QC",
 	qcOverriddenAt: null,
@@ -426,6 +441,15 @@ export async function claimFileQcPublicationAttempt(
 	prisma: AppPrismaClient,
 	id: string,
 ) {
+	const claim = await claimFileQcPublicationAttemptForDelivery(prisma, id);
+	return claim === "STAGING_HOLD" ? null : claim;
+}
+
+/** Distinguish a stale staging delivery from another Worker's live lease. */
+export async function claimFileQcPublicationAttemptForDelivery(
+	prisma: AppPrismaClient,
+	id: string,
+): Promise<Date | "STAGING_HOLD" | null> {
 	const organizationId = requireFileQcOrganization(prisma);
 	return prisma.$transaction(async (tx) => {
 		const job = await lockEncodingJob(tx, organizationId, id);
@@ -447,6 +471,29 @@ export async function claimFileQcPublicationAttempt(
 				now.getTime() - ENCODING_ATTEMPT_LEASE_MS
 		)
 			return null;
+		if (
+			job.fileQcPublicationPhase === "ADMITTED" &&
+			job.status === "RUNNING" &&
+			!job.cancelRequested
+		) {
+			if (job.qcOverriddenAt) return "STAGING_HOLD";
+			const completed = await tx.encodingJob.findFirst({
+				where: { id, organizationId, ...completedStagingWhere },
+				select: { id: true },
+			});
+			// Discovery may have seen an older, safe journal. Check the retained
+			// evidence under the same row lock before granting a new lease.
+			if (
+				!completed &&
+				!(await hasResumableFileQcStaging(
+					tx,
+					organizationId,
+					id,
+					await lockActivePublicationOrganization(tx),
+				))
+			)
+				return "STAGING_HOLD";
+		}
 		await tx.encodingJob.update({
 			where: { id, organizationId },
 			data: { attemptClaimedAt: now, updatedAt: now },
@@ -528,14 +575,7 @@ export async function recordAbandonedFileQcStagingFailure(
 			return false;
 		if (
 			job.status === "RUNNING" &&
-			(
-				await findResumableFileQcStagingIds(
-					tx,
-					organizationId,
-					dbSql`job.id = ${id}::uuid`,
-					true,
-				)
-			).length > 0
+			(await hasResumableFileQcStaging(tx, organizationId, id, true))
 		)
 			return false;
 		const { count } = await tx.encodingJob.updateMany({

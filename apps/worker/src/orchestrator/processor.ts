@@ -31,7 +31,7 @@ import {
 	attemptLeaseAvailable,
 	authorizeFileQcStageStart,
 	autoTriggerKey,
-	claimFileQcPublicationAttempt,
+	claimFileQcPublicationAttemptForDelivery,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,
 	type Prisma,
@@ -406,7 +406,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 */
 		let heldAt: Date | null;
 		if (row.fileQcPublicationPhase) {
-			heldAt = await claimFileQcPublicationAttempt(deps.prisma, encodingJobId);
+			const claim = await claimFileQcPublicationAttemptForDelivery(
+				deps.prisma,
+				encodingJobId,
+			);
+			if (claim === "STAGING_HOLD")
+				return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
+			heldAt = claim;
 		} else {
 			const now = new Date(deps.now());
 			const claimed = await deps.prisma.encodingJob.updateMany({

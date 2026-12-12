@@ -102,6 +102,7 @@ export {
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,
 	claimFileQcPublicationAttempt,
+	claimFileQcPublicationAttemptForDelivery,
 	completeFileQcPublication,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,

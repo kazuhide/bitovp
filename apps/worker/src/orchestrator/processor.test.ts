@@ -5532,6 +5532,19 @@ function publicationSetup(overrides: Record<string, unknown> = {}) {
 		...overrides,
 	});
 	const databaseClock = vi.fn(() => new Date("2026-06-11T00:00:00Z"));
+	const canResumeStaging = vi.fn(() => true);
+	Object.assign(h.prisma.encodingJob, {
+		findFirst: async () => {
+			const wait = (h.row.stepLog as StepLogEntry[]).at(-1);
+			return h.row.bitmovinEncodingId &&
+				wait?.kind === "AWAIT_ENCODING" &&
+				wait.status === "DONE" &&
+				(wait.response as { status?: string } | undefined)?.status ===
+					"FINISHED"
+				? { id: h.row.id }
+				: null;
+		},
+	});
 	Object.assign(h.prisma, {
 		[Symbol.for("bitovp.tenantOrganization")]: publicationOrganization,
 		$transaction: async (fn: (tx: AppPrismaClient) => Promise<unknown>) =>
@@ -5544,6 +5557,12 @@ function publicationSetup(overrides: Record<string, unknown> = {}) {
 			const query = sql.join(" ");
 			if (query.includes("clock_timestamp()"))
 				return [{ now: databaseClock() }];
+			if (query.includes("bitovp_lock_file_qc_publication_active_org()"))
+				return [{ active: true }];
+			if (query.includes("jsonb_array_elements(journal.entries)"))
+				return organizationId === h.row.organizationId && canResumeStaging()
+					? [{ id: h.row.id }]
+					: [];
 			if (query.includes('FROM "EncodingJob"') && query.includes("FOR UPDATE"))
 				return organizationId === h.row.organizationId && id === h.row.id
 					? [{ id }]
@@ -5583,6 +5602,7 @@ function publicationSetup(overrides: Record<string, unknown> = {}) {
 		completion,
 		captureIngestInput,
 		databaseClock,
+		canResumeStaging,
 	};
 }
 
@@ -5803,12 +5823,32 @@ describe("trusted staged File QC publication", () => {
 		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
 		expect(h.emitted).toEqual([]);
 		expect(pin).not.toHaveBeenCalled();
-		// A RUNNING START without a receipt stays parked for separate recovery.
-		if (startStatus === "RUNNING") return;
 		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
 			status: "LEASE_HELD",
 		});
 		databaseTime += db.ENCODING_ATTEMPT_LEASE_MS + 1_000;
+		if (startStatus === "RUNNING") {
+			h.canResumeStaging.mockReturnValue(false);
+			vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({
+				status: "CREATED",
+			});
+			await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+				acknowledged: true,
+				status: "LEASE_LOST",
+			});
+			expect(h.canResumeStaging).toHaveBeenCalledOnce();
+			expect(h.qualify).toHaveBeenCalledOnce();
+			expect(h.sdk.getEncodingStatus).not.toHaveBeenCalled();
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+			expect(h.row).toMatchObject({
+				status: "RUNNING",
+				fileQcPublicationPhase: "ADMITTED",
+				stepLog: expect.arrayContaining([
+					expect.objectContaining({ kind, status }),
+				]),
+			});
+			return;
+		}
 		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
 			status: "AWAITING_FILE_QC",
 		});

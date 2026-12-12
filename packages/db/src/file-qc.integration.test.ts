@@ -48,6 +48,7 @@ import {
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,
 	claimFileQcPublicationAttempt,
+	claimFileQcPublicationAttemptForDelivery,
 	completeFileQcPublication,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,
@@ -4145,6 +4146,23 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					recovered.some(({ id }) => id === where.id),
 					name,
 				).toBe(expected !== "HOLD");
+				if (!allowUnstarted)
+					await admin.organization.update({
+						where: { id: orgA },
+						data: { active: false },
+					});
+				try {
+					expect(
+						await claimFileQcPublicationAttemptForDelivery(a, where.id),
+						name,
+					).toEqual(expected === "HOLD" ? "STAGING_HOLD" : expect.any(Date));
+				} finally {
+					if (!allowUnstarted)
+						await admin.organization.update({
+							where: { id: orgA },
+							data: { active: true },
+						});
+				}
 			}
 			const completed = (job.stepLog as Prisma.InputJsonObject[]).map((step) =>
 				step.kind === "START_ENCODING"
@@ -4299,19 +4317,47 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				where: abandonedWhere,
 			});
 			const retainedLog = retained.stepLog as Prisma.InputJsonObject[];
-			const unfinished = retainedLog.map((step) => {
+			const prepared = retainedLog.map<Prisma.InputJsonObject>((step) => {
 				if (step.kind === "START_ENCODING")
-					return { ...step, status: "RUNNING", startedAt: old.toISOString() };
+					return { ...step, status: "PENDING" };
 				if (step.kind === "AWAIT_ENCODING") {
 					const { response: _response, ...pending } = step;
 					return { ...pending, status: "PENDING" };
 				}
 				return { ...step, resourceId: step.resourceId ?? randomUUID() };
 			});
+			const done = prepared.length - 2;
 			await a.encodingJob.update({
 				where: abandonedWhere,
-				data: { stepLog: unfinished, doneSteps: unfinished.length - 2 },
+				data: {
+					stepLog: prepared,
+					doneSteps: done,
+					attemptClaimedAt: expired,
+					updatedAt: old,
+				},
 			});
+			const staleDelivery = (
+				await findRecoverableFileQcPublications(a, resumeStaging)
+			).find(({ id }) => id === abandonedWhere.id);
+			if (!staleDelivery) throw new Error("Expected a prepared staging job");
+			const starter = await claimFileQcPublicationAttempt(a, staleDelivery.id);
+			if (!starter) throw new Error("Expected the first staging claim");
+			const unfinished = prepared.map((step) =>
+				step.kind === "START_ENCODING"
+					? { ...step, status: "RUNNING", startedAt: old.toISOString() }
+					: step,
+			);
+			await expect(
+				updateFileQcStagingAttempt(
+					a,
+					{ id: staleDelivery.id, attemptClaimedAt: starter },
+					{
+						data: { stepLog: unfinished, doneSteps: done },
+						guard: {},
+						release: false,
+					},
+				),
+			).resolves.toMatchObject({ attemptClaimedAt: expect.any(Date) });
 			await expect(
 				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
 			).resolves.toBe(false);
@@ -4321,9 +4367,17 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 			await expect(
 				findRecoverableFileQcPublications(a, resumeStaging),
-			).resolves.not.toContainEqual({
-				...abandonedWhere,
-				organizationId: orgA,
+			).resolves.not.toContainEqual(staleDelivery);
+			await expect(
+				claimFileQcPublicationAttemptForDelivery(a, staleDelivery.id),
+			).resolves.toBe("STAGING_HOLD");
+			await expect(
+				a.encodingJob.findUnique({ where: abandonedWhere }),
+			).resolves.toMatchObject({
+				status: "RUNNING",
+				fileQcPublicationPhase: "ADMITTED",
+				attemptClaimedAt: expired,
+				stepLog: unfinished,
 			});
 			await expect(
 				recordAbandonedFileQcStagingFailure(b, abandonedWhere.id, failure),

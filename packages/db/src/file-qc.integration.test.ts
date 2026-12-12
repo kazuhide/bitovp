@@ -13,6 +13,7 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import stagedWakeFixture from "../../../verification/lean/file-qc/fixtures_stage_wake.json";
 import type { FileQcJob, FileQcVerdict, Prisma } from "../generated/client";
 import {
 	type AppPrismaClient,
@@ -4105,6 +4106,46 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				Date.now() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
 			);
 			const job = await a.encodingJob.findUniqueOrThrow({ where });
+			const { defaults, cases } = stagedWakeFixture;
+			expect(cases.length).toBeGreaterThan(0);
+			for (const { name, input, expected } of cases) {
+				const {
+					status,
+					fileQcPublicationPhase,
+					cancelRequested,
+					qcOverridden,
+					bitmovinAccountId,
+					allowUnstarted,
+					doneSteps,
+					bitmovinEncodingId,
+					stepLog,
+				} = { ...defaults, ...input };
+				expect(job, name).toMatchObject({
+					status,
+					fileQcPublicationPhase,
+					cancelRequested,
+					bitmovinAccountId,
+				});
+				expect(job.qcOverriddenAt !== null, name).toBe(qcOverridden);
+				await a.encodingJob.update({
+					where,
+					data: {
+						doneSteps,
+						bitmovinEncodingId,
+						stepLog,
+						attemptClaimedAt: null,
+						updatedAt: old,
+					},
+				});
+				const recovered = await findRecoverableFileQcPublications(a, {
+					...resumeStaging,
+					allowNewPromotion: allowUnstarted,
+				});
+				expect(
+					recovered.some(({ id }) => id === where.id),
+					name,
+				).toBe(expected !== "HOLD");
+			}
 			const completed = (job.stepLog as Prisma.InputJsonObject[]).map((step) =>
 				step.kind === "START_ENCODING"
 					? { ...step, response: { started: true } }
@@ -4122,6 +4163,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				data: {
 					stepLog: stillEncoding,
 					doneSteps: stillEncoding.length - 1,
+					bitmovinEncodingId: job.bitmovinEncodingId,
 					attemptClaimedAt: f.lease.attemptClaimedAt,
 					updatedAt: old,
 				},

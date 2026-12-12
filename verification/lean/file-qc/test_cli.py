@@ -319,6 +319,13 @@ class OracleTest(unittest.TestCase):
     def test_publish(self):
         self.assert_cases(publish_cases())
 
+    def test_staging_wake(self):
+        fixture = json.loads((ROOT / "fixtures_stage_wake.json").read_text(encoding="utf-8"))
+        self.assert_cases(
+            (case["name"], "stagingWake", fixture["defaults"] | case["input"], case["expected"])
+            for case in fixture["cases"]
+        )
+
     def test_signals(self):
         self.assert_cases(signal_cases())
 

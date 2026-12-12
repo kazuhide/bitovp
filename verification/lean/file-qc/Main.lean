@@ -124,6 +124,7 @@ private def runRequest (json : Json) : Except String Json := do
   | "beginPromotion" => evaluate input mayBeginFilePromotion
   | "completePublication" => evaluate input mayCompleteFilePublication
   | "firstPublicationConflict" => evaluate input mayRejectFirstPublicationConflict
+  | "stagingWake" => evaluate input stagingWakeDecision
   | "aggregateSignals" => evaluateSignals input
   | "fieldOrder" => evaluate input FieldOrderInput.evaluate
   | "loudness" => evaluate input LoudnessInput.evaluate

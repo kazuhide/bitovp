@@ -7,4 +7,5 @@ import FileQc.PublicationFence
 import FileQc.ReferenceDiff
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
+import FileQc.StagingWake
 import FileQc.VerdictAndGate

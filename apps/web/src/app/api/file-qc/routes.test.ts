@@ -1,5 +1,8 @@
 import { verificationRequestSha256 } from "@bitovp/core";
-import { fileQcPublicationTriggerKey, parseFileQcProfileSnapshot } from "@bitovp/db";
+import {
+	fileQcPublicationTriggerKey,
+	parseFileQcProfileSnapshot,
+} from "@bitovp/db";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({

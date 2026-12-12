@@ -482,9 +482,7 @@ async function persistFileQcJobRequest(
 			verificationRequestSha256(rules.data) !==
 				verificationRequestSha256(profileSnapshot.rules)
 		) {
-			throw new FileQcRequestConflict(
-				"Selected QC profile no longer matches",
-			);
+			throw new FileQcRequestConflict("Selected QC profile no longer matches");
 		}
 	}
 	const referenceSnapshot =
@@ -494,7 +492,10 @@ async function persistFileQcJobRequest(
 	const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
 	const admitted = { ...data, referenceSnapshot, createdAt };
 	if (triggerKey === null)
-		return { job: await tx.fileQcJob.create({ data: admitted }), replayed: false };
+		return {
+			job: await tx.fileQcJob.create({ data: admitted }),
+			replayed: false,
+		};
 	const [created] = await tx.fileQcJob.createManyAndReturn({
 		data: admitted,
 		skipDuplicates: true,
@@ -530,6 +531,10 @@ export async function createFileQcJob(
 	const organizationId = requireFileQcOrganization(prisma);
 	const data = prepareFileQcJobData(organizationId, input);
 	return prisma.$transaction((tx) =>
-		persistFileQcJobRequest(tx, data, input.compareKnownIntakeFindings === true),
+		persistFileQcJobRequest(
+			tx,
+			data,
+			input.compareKnownIntakeFindings === true,
+		),
 	);
 }

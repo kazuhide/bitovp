@@ -6,6 +6,7 @@ import {
 	canonicalCreateRequestJson,
 	creationErrorCode,
 } from "./creation-submission-contract";
+import { canonicalJson, sha256 } from "./creation-submission-digest";
 
 type SubmissionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type CreationSeed = { createdAt: number; nonce: string };
@@ -47,29 +48,6 @@ const stateSchema = z.object({
 type SubmissionState = z.infer<typeof stateSchema>;
 type PendingCreation = z.infer<typeof pendingSchema>;
 const inFlight = new WeakMap<object, Map<string, Promise<unknown>>>();
-
-function canonicalJson(value: unknown): string {
-	const normalized: unknown = JSON.parse(JSON.stringify(value));
-	const sort = (node: unknown): unknown => {
-		if (Array.isArray(node)) return node.map(sort);
-		if (node !== null && typeof node === "object")
-			return Object.fromEntries(
-				Object.entries(node)
-					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-					.map(([key, entry]) => [key, sort(entry)]),
-			);
-		return node;
-	};
-	return JSON.stringify(sort(normalized));
-}
-
-async function sha256(value: string) {
-	const bytes = new TextEncoder().encode(value);
-	return Array.from(
-		new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
-		(byte) => byte.toString(16).padStart(2, "0"),
-	).join("");
-}
 
 /** Persist only request digests and random seed metadata, never plans or credentials.
  * Each browser tab owns its session storage; independent tabs create independent intents.

@@ -49,6 +49,7 @@ describe("who may skip the delivery commitment", () => {
 		expect(submitCallers()).toEqual([
 			"apps/web/src/app/api/encoding-jobs/route.ts",
 			"apps/web/src/lib/server/rerun-job.ts",
+			"apps/web/src/lib/server/work-order-preflight.ts",
 			"apps/worker/src/index.ts",
 		]);
 	});

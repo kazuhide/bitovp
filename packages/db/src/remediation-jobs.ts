@@ -24,6 +24,7 @@ import {
 import {
 	type FileQcDiscoveryCursor,
 	fileQcDatabaseTime,
+	fileQcDiscoveryClock,
 	fileQcLeaseDeadline,
 } from "./file-qc-jobs";
 
@@ -238,8 +239,8 @@ export async function pageClaimableRemediationJobs(
 	const organizationId = requireFileQcOrganization(prisma);
 	const take = discoveryLimit(limit);
 	return prisma.$transaction(async (tx) => {
-		const now = await fileQcDatabaseTime(tx);
-		const through = cursor?.through ?? now;
+		const { now, createdThrough } = await fileQcDiscoveryClock(tx);
+		const through = cursor?.through ?? createdThrough;
 		const after = cursor?.after;
 		const rows = await tx.remediationJob.findMany({
 			where: {

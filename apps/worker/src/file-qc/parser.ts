@@ -210,6 +210,7 @@ type VideoRange = {
 type VideoEdge = { starts: boolean; at: VideoTime };
 type VideoState = {
 	stream: number;
+	presentationUnavailable: boolean;
 	timing: TrackTiming;
 	observedEndUs: number | null;
 	decodedEnd: VideoTime | null;
@@ -743,6 +744,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	}));
 	const video: VideoState[] = options.videoTracks.map((stream) => ({
 		stream,
+		presentationUnavailable: false,
 		timing: trackTiming(stream, options.videoTrackEndsMs),
 		observedEndUs: null,
 		decodedEnd: null,
@@ -1370,6 +1372,25 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 		flushLoudness();
 		if (
+			entry.level === "warning" &&
+			/^(?:in#0(?:\/mov,mp4,m4a,3gp,3g2,mj2)?|mov,mp4,m4a,3gp,3g2,mj2) @ 0x[0-9a-f]+$/iu.test(
+				entry.context,
+			)
+		) {
+			const scope =
+				/^File QC video presentation unverified: stream=(\d+)$/u.exec(
+					entry.message,
+				);
+			if (scope) {
+				const track = video.find(({ stream }) => stream === Number(scope[1]));
+				if (track && !track.presentationUnavailable) {
+					track.presentationUnavailable = true;
+					noteDiagnostic(entry.context, "error", entry.message, true);
+				}
+				return;
+			}
+		}
+		if (
 			entry.level === "info" &&
 			/^fc#\d+ @ 0x[0-9a-f]+$/iu.test(entry.context) &&
 			/^Reconfiguring filter graph(?: because .+)?$/u.test(entry.message)
@@ -1420,7 +1441,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				observeTrackEnd(audioTrack.timing, entry.message);
 			else parseAudio(audioTrack, filter, pointer, entry.message);
 		}
-		if (videoTrack) {
+		if (videoTrack && !videoTrack.presentationUnavailable) {
 			if (filter === "metadata" && !requireExactVideoEnd)
 				observeTrackEnd(videoTrack.timing, entry.message, true);
 			else parseVideo(videoTrack, filter, pointer, entry.message);
@@ -1640,6 +1661,17 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					};
 				}),
 				video: video.map((track) => {
+					// An unsupported edit can put real decoded frames outside the presentation.
+					if (track.presentationUnavailable) {
+						return {
+							stream: track.stream,
+							idet: [],
+							black: [],
+							freeze: [],
+							openFreezeAtMs: null,
+							cropSamples: [],
+						};
+					}
 					const endUs = videoEndUs(track);
 					const end =
 						track.decodedEnd ??

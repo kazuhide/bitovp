@@ -124,30 +124,85 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		return { structure, analysis };
 	}
 
-	async function vp9Mp4(movFlags: string) {
+	type Vp9Clock = {
+		fps: number;
+		frames: number;
+		blackAt: number;
+		blackUntil?: number;
+	};
+
+	function vp9AtClock(
+		ivf: Buffer,
+		{ fps, frames, blackAt, blackUntil = frames }: Vp9Clock,
+	) {
+		const header = Buffer.from(ivf.subarray(0, 32));
+		const pictures: Buffer[] = [];
+		for (let offset = header.length; offset < ivf.length; ) {
+			const bytes = ivf.readUInt32LE(offset);
+			const next = offset + 12 + bytes;
+			pictures.push(ivf.subarray(offset, next));
+			offset = next;
+		}
+		expect(pictures).toHaveLength(6);
+		header.writeUInt32LE(fps, 16);
+		header.writeUInt32LE(frames, 24);
+		return Buffer.concat([
+			header,
+			...Array.from({ length: frames }, (_, index) => {
+				const sample = pictures[index >= blackAt && index < blackUntil ? 3 : 0];
+				if (!sample) throw new Error("Missing synthetic VP9 frame");
+				const packet = Buffer.from(sample);
+				packet.writeBigUInt64LE(BigInt(index), 4);
+				return packet;
+			}),
+		]);
+	}
+
+	async function vp9Mp4(
+		movFlags: string,
+		{
+			clock,
+			videoDelaySeconds,
+		}: { clock?: Vp9Clock; videoDelaySeconds?: number } = {},
+	) {
 		const source = join(root, "generated.ivf");
 		// Six VP9 keyframes from 16×16 white and black lavfi
 		// colors at 4 fps. The fixture needs no VP9 encoder in the Worker image.
-		await writeFile(
-			source,
-			Buffer.from(
-				"REtJRgAAIABWUDkwEAAQAAQAAAABAAAABgAAAAAAAAAcAAAAAAAAAAAAAACCSYNCAADwAPYAOCQc" +
-					"GFAAADBgAAAQv//8lNAAHAAAAAEAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL///JTQABwA" +
-					"AAACAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///yU0AAcAAAAAwAAAAAAAACCSYNCAADw" +
-					"APYAOCQcGFAAADBgAAAQv//869gAHAAAAAQAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL//" +
-					"/OvYABwAAAAFAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///zr2AA=",
-				"base64",
-			),
+		const ivf = Buffer.from(
+			"REtJRgAAIABWUDkwEAAQAAQAAAABAAAABgAAAAAAAAAcAAAAAAAAAAAAAACCSYNCAADwAPYAOCQc" +
+				"GFAAADBgAAAQv//8lNAAHAAAAAEAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL///JTQABwA" +
+				"AAACAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///yU0AAcAAAAAwAAAAAAAACCSYNCAADw" +
+				"APYAOCQcGFAAADBgAAAQv//869gAHAAAAAQAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL//" +
+				"/OvYABwAAAAFAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///zr2AA=",
+			"base64",
 		);
+		await writeFile(source, clock ? vp9AtClock(ivf, clock) : ivf);
 		const file = media("vp9.mp4", [
+			...(videoDelaySeconds === undefined
+				? []
+				: ["-itsoffset", String(videoDelaySeconds)]),
 			"-f",
 			"ivf",
 			"-i",
 			source,
+			...(videoDelaySeconds === undefined
+				? []
+				: [
+						...lavfi("sine=frequency=440:sample_rate=48000:duration=2.5"),
+						"-map",
+						"0:v",
+						"-map",
+						"1:a",
+						"-c:a",
+						"aac",
+					]),
 			"-c:v",
 			"copy",
 			"-movflags",
 			movFlags,
+			...(clock
+				? ["-movie_timescale", "1000", "-video_track_timescale", "12288"]
+				: []),
 		]);
 		await rm(source);
 
@@ -167,9 +222,52 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(analysis.durationMs).toBe(1500);
 	});
 
-	it("withholds a fragmented MP4 terminal measurement when an edit sets a finite presentation end", async () => {
-		const file = await vp9Mp4("+delay_moov+frag_keyframe");
+	it("keeps the decoded terminal interval when fragmented VP9 video starts after audio", async () => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
+			videoDelaySeconds: 1,
+		});
 		const bytes = await readFile(file);
+		const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+		const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+		expect(movie[0]).toBe(0);
+		expect(movie.readUInt32BE(12)).toBe(1_000);
+		expect(edit.readUInt32BE(0)).toBe(0);
+		expect(edit.readUInt32BE(4)).toBe(2);
+		expect([
+			edit.readUInt32BE(8),
+			edit.readInt32BE(12),
+			edit.readUInt32BE(16),
+		]).toEqual([1_000, -1, 1 << 16]);
+		expect([
+			edit.readUInt32BE(20),
+			edit.readInt32BE(24),
+			edit.readUInt32BE(28),
+		]).toEqual([0, 0, 1 << 16]);
+
+		const { structure, analysis } = await inspect(file);
+		expect(structure.video[0]).toMatchObject({ codec: "vp9", startMs: 1_000 });
+		expect(analysis.video[0]?.black).toEqual([
+			{ startMs: 1_750, endMs: 2_500 },
+		]);
+	});
+
+	it("keeps the exact sample end when the regular MP4 edit extends slightly past it", async () => {
+		const file = await vp9Mp4("+faststart", {
+			clock: { fps: 24, frames: 37, blackAt: 24 },
+		});
+		const bytes = await readFile(file);
+		const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+		expect(edit.readUInt32BE(8)).toBe(1542);
+		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1542 }]);
+	});
+
+	it("withholds a fragmented MP4 terminal measurement when an edit sets a finite presentation end", async () => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
+			clock: { fps: 4, frames: 8, blackAt: 3, blackUntil: 6 },
+		});
+		const bytes = await readFile(file);
+		// The first white frame after the black is beyond the authored endpoint.
 		setSingleVideoEdit(bytes, 0, 1375);
 		const edited = join(root, "edited-presentation.mp4");
 		await writeFile(edited, bytes);
@@ -194,7 +292,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		});
 		expect(analysis.processErrors.evidence).toContainEqual(
 			expect.objectContaining({
-				message: "Decoded video frame end is unavailable",
+				message: "File QC video presentation unverified: stream=0",
 			}),
 		);
 	});

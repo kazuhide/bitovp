@@ -1020,6 +1020,42 @@ describe("streaming File QC observations", () => {
 		).toHaveLength(1);
 	});
 
+	it("discards closed intervals from an unverified edit and retains the other stream's evidence", () => {
+		const events: FileQcParserEvent[] = [];
+		const parser = createFileQcParser({
+			...tracks,
+			requireExactVideoEnd: true,
+			videoTracks: [0, 3],
+			onEvent: (event) => events.push(event),
+		});
+		for (const filter of ["blackdetect@v0", "blackdetect@v1"]) {
+			parser.writeStderr(
+				row(
+					filter,
+					"black_start_pts:0 black_end_pts:750 tb=1/1000 close=frame",
+				),
+			);
+		}
+		const receipt =
+			"[in#0 @ 0x111] [warning] File QC video presentation unverified: stream=3\n";
+		parser.writeStderr(receipt.repeat(2));
+		parser.writeProgress("out_time_us=2000000\nprogress=end\n");
+		const interval = { startMs: 0, endMs: 750 };
+		const result = parser.finish();
+		expect(result).toMatchObject({
+			completed: false,
+			video: [
+				{ stream: 0, black: [interval] },
+				{ stream: 3, black: [] },
+			],
+			decodeErrors: { count: 0 },
+			processErrors: { count: 1 },
+		});
+		expect(events).toEqual([
+			{ video: { stream: 0, signal: { blackInterval: { interval } } } },
+		]);
+	});
+
 	it("recognizes real severity tokens, keeps sample bytes split within Unicode, and caps decode evidence", () => {
 		const events: FileQcParserEvent[] = [];
 		const parser = createFileQcParser({

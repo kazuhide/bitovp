@@ -81,6 +81,19 @@ bounds attempts, and requires a fresh post-QC report for the stored result in
 the expected direction. That report must earn `PASS` with finding reviews
 reset to open for the verification decision.
 
+## Container edit timing
+
+Run `lake build +FileQc.ContainerEditTest` to verify integer sample boundaries
+under a unit-rate edit on two positive timescales. Sample starts use a strict
+comparison with the ceiling of the exact edit end. Whole-sample evidence uses
+an inclusive comparison with its floor. At a fractional end, rounding down for
+start selection omits the sample start at the last included tick. An exact
+leading empty shift preserves the interval extent.
+
+The arithmetic uses unbounded integers. Native FFmpeg fixtures verify MOV
+parsing, packet selection, timestamp bounds, and propagation of sample
+duration evidence through the C adapter.
+
 ## Integration evidence
 
 The proofs apply to the normalized values the executable receives.

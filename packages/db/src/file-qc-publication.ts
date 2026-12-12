@@ -30,13 +30,17 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
-import {
-	type EncodingJob,
-	type FileQcJob,
-	type FileQcStatus,
+import type {
+	EncodingJob,
+	FileQcJob,
+	FileQcStatus,
 	Prisma,
 } from "../generated/client";
-import type { AppPrismaClient, AppTransactionClient } from "./client";
+import {
+	type AppPrismaClient,
+	type AppTransactionClient,
+	dbSql,
+} from "./client";
 import {
 	createFileQcJobInTransaction,
 	FileQcInvalidRequest,
@@ -205,7 +209,7 @@ export async function findRecoverableFileQcPublications(
 			? await findResumableFileQcStagingIds(
 					tx,
 					organizationId,
-					Prisma.sql`
+					dbSql`
 						(job."updatedAt" < ${staleBefore} OR job."updatedAt" > ${now})
 						AND (job."attemptClaimedAt" IS NULL OR
 							job."attemptClaimedAt" < ${expiredBefore} OR job."attemptClaimedAt" > ${now})
@@ -528,7 +532,7 @@ export async function recordAbandonedFileQcStagingFailure(
 				await findResumableFileQcStagingIds(
 					tx,
 					organizationId,
-					Prisma.sql`job.id = ${id}::uuid`,
+					dbSql`job.id = ${id}::uuid`,
 					true,
 				)
 			).length > 0

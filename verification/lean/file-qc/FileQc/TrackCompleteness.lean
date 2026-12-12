@@ -32,8 +32,8 @@ def TrackEvidence.complete (track : TrackEvidence) (scan : ScanEvidence) : Bool 
 def scanComplete (scan : ScanEvidence) (selected : List TrackEvidence) : Bool :=
   scan.completedProcess && selected.all (·.complete scan)
 
-def retainCompleteAudio (scan : ScanEvidence) (track : TrackEvidence) : Bool :=
-  decide (track.kind = .audio) && scan.completedProcess && track.complete scan
+def retainCompleteTrack (scan : ScanEvidence) (track : TrackEvidence) : Bool :=
+  scan.completedProcess && track.complete scan
 
 theorem unverified_presentation_denies_track (scan : ScanEvidence) (track : TrackEvidence)
     (affected : track.stream ∈ scan.unverifiedPresentation) :
@@ -50,41 +50,41 @@ theorem unverified_selected_presentation_denies_scan (scan : ScanEvidence)
   have certified := completed.2 track present
   simp [unverified_presentation_denies_track scan track affected] at certified
 
-theorem affected_audio_evidence_is_withheld (scan : ScanEvidence) (track : TrackEvidence)
+theorem affected_track_evidence_is_withheld (scan : ScanEvidence) (track : TrackEvidence)
     (affected : track.stream ∈ scan.unverifiedPresentation) :
-    retainCompleteAudio scan track = false := by
-  simp [retainCompleteAudio, unverified_presentation_denies_track scan track affected]
+    retainCompleteTrack scan track = false := by
+  simp [retainCompleteTrack, unverified_presentation_denies_track scan track affected]
 
-theorem audio_retention_requires_exact_scope_and_completion (scan : ScanEvidence)
+theorem retention_requires_exact_scope_and_completion (scan : ScanEvidence)
     (track : TrackEvidence) :
-    retainCompleteAudio scan track = true ↔
-      track.kind = .audio ∧ scan.processSucceeded = true ∧ scan.progressEnded = true ∧
+    retainCompleteTrack scan track = true ↔
+      scan.processSucceeded = true ∧ scan.progressEnded = true ∧
       scan.decodeError = false ∧ scan.unscopedError = false ∧
       track.stream ∉ scan.unverifiedPresentation ∧ track.decoderEofVerified = true ∧
       track.measurementsVerified = true := by
-  simp [retainCompleteAudio, ScanEvidence.completedProcess, TrackEvidence.complete, and_assoc]
+  simp [retainCompleteTrack, ScanEvidence.completedProcess, TrackEvidence.complete, and_assoc]
 
-theorem incomplete_process_denies_audio_retention (scan : ScanEvidence) (track : TrackEvidence)
+theorem incomplete_process_denies_track_retention (scan : ScanEvidence) (track : TrackEvidence)
     (incomplete : scan.completedProcess = false) :
-    retainCompleteAudio scan track = false := by
-  simp [retainCompleteAudio, incomplete]
+    retainCompleteTrack scan track = false := by
+  simp [retainCompleteTrack, incomplete]
 
-theorem foreign_presentation_diagnostic_preserves_audio (scan : ScanEvidence)
+theorem foreign_presentation_diagnostic_preserves_track (scan : ScanEvidence)
     (track : TrackEvidence) (other : Nat) (different : track.stream ≠ other) :
-    retainCompleteAudio
+    retainCompleteTrack
       { scan with unverifiedPresentation := other :: scan.unverifiedPresentation } track =
-    retainCompleteAudio scan track := by
-  simp [retainCompleteAudio, ScanEvidence.completedProcess, TrackEvidence.complete, different]
+    retainCompleteTrack scan track := by
+  simp [retainCompleteTrack, ScanEvidence.completedProcess, TrackEvidence.complete, different]
 
-theorem scoped_failure_preserves_independent_audio (scan : ScanEvidence)
-    (selected : List TrackEvidence) (affected audio : TrackEvidence)
-    (present : affected ∈ selected) (different : audio.stream ≠ affected.stream)
-    (retained : retainCompleteAudio scan audio = true) :
+theorem scoped_failure_preserves_independent_track (scan : ScanEvidence)
+    (selected : List TrackEvidence) (affected independent : TrackEvidence)
+    (present : affected ∈ selected) (different : independent.stream ≠ affected.stream)
+    (retained : retainCompleteTrack scan independent = true) :
     let flagged := { scan with
       unverifiedPresentation := affected.stream :: scan.unverifiedPresentation }
-    scanComplete flagged selected = false ∧ retainCompleteAudio flagged audio = true := by
+    scanComplete flagged selected = false ∧ retainCompleteTrack flagged independent = true := by
   constructor
   · exact unverified_selected_presentation_denies_scan _ selected affected present (by simp)
-  · exact (foreign_presentation_diagnostic_preserves_audio scan audio _ different).trans retained
+  · exact (foreign_presentation_diagnostic_preserves_track scan independent _ different).trans retained
 
 end bitovp.FileQc.TrackCompleteness

@@ -369,8 +369,20 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			delayEdit.readUInt32BE(28),
 		]).toEqual([2, 476, -1, 1 << 16, 0, 0, 1 << 16]);
 
-		const rules = { signalScan, loudness: true, loudnessTimeSeries: true };
+		const rules = {
+			signalScan,
+			loudness: true,
+			loudnessTimeSeries: true,
+			minimumFreezeMs: 400,
+		};
 		const { analysis: original } = await inspect(file, rules);
+		if (signalScan === "FULL") {
+			expect(original.video[0]?.black.at(-1)).toEqual({
+				startMs: 750,
+				endMs: 1_500,
+			});
+			expect(original.video[0]?.freeze.at(-1)?.endMs).toBe(1_500);
+		}
 		const [primedTrack, delayedTrack] = original.audio;
 		expect(primedTrack?.loudness?.integratedCentiLufs).toBeGreaterThan(-3_500);
 		expect(delayedTrack?.loudness?.integratedCentiLufs).toEqual(
@@ -422,6 +434,13 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			loudnessSamples: delayedTrack?.loudnessSamples,
 			observedEndMs: delayedTrack?.observedEndMs,
 		});
+		if (signalScan === "FULL") {
+			expect(analysis.video[0]).toMatchObject({
+				black: original.video[0]?.black,
+				freeze: original.video[0]?.freeze,
+				openFreezeAtMs: null,
+			});
+		}
 	});
 
 	it("checks real container tracks, timecode and rational timing before the scan", async () => {

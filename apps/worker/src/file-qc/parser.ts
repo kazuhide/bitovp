@@ -214,6 +214,7 @@ type VideoEdge = { starts: boolean; at: VideoTime };
 type VideoState = {
 	stream: number;
 	presentationUnavailable: boolean;
+	timingUnavailable: boolean;
 	timing: TrackTiming;
 	observedEndUs: number | null;
 	decodedEnd: VideoTime | null;
@@ -757,6 +758,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	const video: VideoState[] = options.videoTracks.map((stream) => ({
 		stream,
 		presentationUnavailable: false,
+		timingUnavailable: false,
 		timing: trackTiming(stream, options.videoTrackEndsMs),
 		observedEndUs: null,
 		decodedEnd: null,
@@ -794,7 +796,6 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	let progressBlockTimeUs: number | null = null;
 	let terminalTimeUs: number | null = null;
 	let graphReinitialized = false;
-	let videoTimingUnavailable = false;
 	let scopedMediaErrors = 0;
 	let loudnessIncomplete = false;
 
@@ -1251,7 +1252,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const legacy = ticks ? null : BLACK_RANGE.exec(message);
 				if (!ticks && !legacy) {
 					if (requireExactVideoEnd && message.startsWith("black_start_pts:"))
-						videoTimingUnavailable = true;
+						track.timingUnavailable = true;
 					return;
 				}
 				const start = ticks
@@ -1261,7 +1262,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					? decodedVideoTime(ticks[2], ticks[3], ticks[4])
 					: legacyVideoTime(legacy?.[2]);
 				if (requireExactVideoEnd && (!ticks || !start || !end)) {
-					videoTimingUnavailable = true;
+					track.timingUnavailable = true;
 					return;
 				}
 				if (
@@ -1300,14 +1301,14 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						requireExactVideoEnd &&
 						/^lavfi\.freezedetect\.freeze_(?:start|end)_pts:/u.test(message)
 					)
-						videoTimingUnavailable = true;
+						track.timingUnavailable = true;
 					return;
 				}
 				const at = ticks
 					? decodedVideoTime(ticks[2], ticks[3], ticks[4])
 					: legacyVideoTime(edge[2]);
 				if (requireExactVideoEnd && (!ticks || !at)) {
-					videoTimingUnavailable = true;
+					track.timingUnavailable = true;
 					return;
 				}
 				if (!at) return;
@@ -1446,6 +1447,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			(filter === "tpad" ||
 				/^Parsed_tpad_\d+ @ 0x[0-9a-f]+$/iu.test(entry.context))
 		) {
+			const selected = tag ? videoByTag.get(tag) : undefined;
+			for (const track of selected ? [selected] : video)
+				track.timingUnavailable = true;
 			noteScopedMediaDiagnostic(entry.context, entry.level, entry.message);
 			return;
 		}
@@ -1595,11 +1599,12 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			}
 			// The CLI can flush available frames and report progress=end after a
 			// demux or decode failure. The prefix does not establish whole-file EOF.
-			let audioCompleted =
+			const processCompleted =
 				completed &&
 				decodeErrors.count === 0 &&
 				processErrors.count === scopedMediaErrors;
-			completed = audioCompleted && scopedMediaErrors === 0;
+			let audioCompleted = processCompleted;
+			completed = processCompleted && scopedMediaErrors === 0;
 			// Scope errors apply to their own tracks. If the scan is incomplete,
 			// retain audio measurements only with this track's successful EOF receipt.
 			const mayFinishAudio = (track: AudioState) =>
@@ -1616,7 +1621,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				audioCompleted = false;
 				completed = false;
 			}
-			if (completed && videoTimingUnavailable) {
+			if (completed && video.some((track) => track.timingUnavailable)) {
 				noteScopedMediaDiagnostic(
 					"",
 					"error",
@@ -1746,6 +1751,13 @@ export function createFileQcParser(options: FileQcParserOptions) {
 							cropSamples: [],
 						};
 					}
+					const videoCompleted =
+						processCompleted &&
+						!track.timingUnavailable &&
+						(completed ||
+							(progress.ended &&
+								requireExactVideoEnd &&
+								track.decodedEnd !== null));
 					const endUs = videoEndUs(track);
 					const end =
 						track.decodedEnd ??
@@ -1755,15 +1767,15 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					const blackRanges = requireExactVideoEnd
 						? track.black.filter((range) => {
 								if (range.closedBy === "frame") return true;
-								// A padding frame only attests the tail of a completed scan.
+								// A padding frame only attests the tail of a completed track.
 								if (range.closedBy === "padding")
 									return (
-										completed &&
+										videoCompleted &&
 										end !== null &&
 										compareVideoTimes(range.end, end) === 0n
 									);
 								return (
-									completed ||
+									videoCompleted ||
 									(end !== null && compareVideoTimes(range.end, end) < 0n)
 								);
 							})
@@ -1777,7 +1789,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						stream: track.stream,
 						idet: [...track.idet.values()],
 						black,
-						...finishVideoFreeze(track.freezeEdges, end, completed),
+						...finishVideoFreeze(track.freezeEdges, end, videoCompleted),
 						cropSamples: byTimestamp(track.cropSamples, ({ atMs, pts }) => {
 							if (track.decodedEndPts !== null && pts !== null) {
 								return pts < track.decodedEndPts;

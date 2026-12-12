@@ -5,7 +5,7 @@ import { aisaCopy } from "@/lib/aisa-copy";
 import { renderLocalized } from "@/test/render";
 import { AisaInsights } from "./aisa-insights";
 
-it("confirms framing per preview, even when two preview links have the same dimensions", () => {
+it("displays crops only with the player's current framing confirmation", () => {
 	const document = normalizeSceneAnalysis({
 		metadata: { version: "1.211.0" },
 		duration: 10,
@@ -39,7 +39,7 @@ it("confirms framing per preview, even when two preview links have the same dime
 		<AisaInsights
 			document={document}
 			filePreview
-			geometry={geometry}
+			geometry={{ ...geometry, aisaFramingConfirmed: false }}
 			previewKey="preview-a"
 		/>,
 	);
@@ -47,21 +47,25 @@ it("confirms framing per preview, even when two preview links have the same dime
 	if (!details) throw new Error("Missing details element");
 	details.open = true;
 	fireEvent(details, new Event("toggle"));
-	const confirm = () =>
-		screen.getByRole("checkbox", { name: aisaCopy.en.confirmGeometry });
 	const cropRatio = () =>
 		screen.queryByRole("combobox", { name: aisaCopy.en.ratio });
 	expect(cropRatio()).toBeNull();
-	fireEvent.click(confirm());
+	view.rerender(
+		<AisaInsights
+			document={document}
+			filePreview
+			geometry={{ ...geometry, aisaFramingConfirmed: true }}
+			previewKey="preview-a"
+		/>,
+	);
 	expect(cropRatio()).toBeInTheDocument();
 	view.rerender(
 		<AisaInsights
 			document={document}
 			filePreview
-			geometry={geometry}
+			geometry={{ ...geometry, aisaFramingConfirmed: false }}
 			previewKey="preview-b"
 		/>,
 	);
 	expect(cropRatio()).toBeNull();
-	expect(confirm()).not.toBeChecked();
 });

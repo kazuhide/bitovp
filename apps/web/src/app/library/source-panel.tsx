@@ -4,11 +4,13 @@ import {
 	type LibrarySourceView,
 	type PlayerClientConfig,
 } from "@bitovp/core";
-import type { AisaPreviewGeometry } from "@bitovp/core/aisa-insights";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { PlaybackSurface } from "@/app/vod/jobs/[id]/playback-surface";
+import {
+	PlaybackSurface,
+	type VideoPreviewGeometry,
+} from "@/app/vod/jobs/[id]/playback-surface";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { SelectNative } from "@/components/ui/input";
@@ -84,21 +86,27 @@ export function SourcePanel({
 		? JSON.stringify([link.key, link.kind, link.url])
 		: null;
 	const filePreview = isLibraryFileKind(link?.kind);
-	const [videoDimensions, setVideoDimensions] = useState<{
+	const [videoGeometry, setVideoGeometry] = useState<{
 		previewKey: string;
-		geometry: AisaPreviewGeometry;
+		analysisId: string;
+		geometry: VideoPreviewGeometry;
 	} | null>(null);
-	const updateVideoDimensions = useCallback(
-		(geometry: AisaPreviewGeometry | null) => {
-			setVideoDimensions(
-				previewKey && geometry ? { previewKey, geometry } : null,
+	const analysisId = analysis?.id;
+	const updateVideoGeometry = useCallback(
+		(geometry: VideoPreviewGeometry | null) => {
+			setVideoGeometry(
+				previewKey && analysisId && geometry
+					? { previewKey, analysisId, geometry }
+					: null,
 			);
 		},
-		[previewKey],
+		[previewKey, analysisId],
 	);
 	const previewGeometry =
-		filePreview && videoDimensions?.previewKey === previewKey
-			? videoDimensions?.geometry
+		filePreview &&
+		videoGeometry?.previewKey === previewKey &&
+		videoGeometry.analysisId === analysisId
+			? videoGeometry.geometry
 			: undefined;
 	const seek = useCallback(
 		(seconds: number) => {
@@ -204,7 +212,7 @@ export function SourcePanel({
 										setSelectedLink(e.target.value);
 										setSeekRequest(undefined);
 										setMediaTime(null);
-										setVideoDimensions(null);
+										setVideoGeometry(null);
 									}}
 								>
 									{playable.map((item) => (
@@ -226,9 +234,7 @@ export function SourcePanel({
 									seekRequest={seekRequest}
 									sceneAnalysis={analysis?.document}
 									onTimeChange={setMediaTime}
-									onVideoDimensions={
-										analysis ? updateVideoDimensions : undefined
-									}
+									onVideoGeometry={analysis ? updateVideoGeometry : undefined}
 								/>
 							</>
 						) : (

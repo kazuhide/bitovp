@@ -60,6 +60,9 @@ function isBitmovinMediaAccessDenied(value: unknown): boolean {
 }
 
 type VideoDimensions = { width: number; height: number };
+export type VideoPreviewGeometry = VideoDimensions & {
+	aisaFramingConfirmed: boolean;
+};
 
 function observeVideoDimensions(
 	video: HTMLVideoElement,
@@ -151,7 +154,7 @@ export type PlaybackSurfaceProps = {
 	/** Actual media clock; null while unavailable or playback has failed. */
 	onTimeChange?: (time: number | null) => void;
 	/** Active video's intrinsic display dimensions after metadata is available. */
-	onVideoDimensions?: (value: VideoDimensions | null) => void;
+	onVideoGeometry?: (value: VideoPreviewGeometry | null) => void;
 	/** Optional shared controls; decoding and cleanup remain owned by this surface. */
 	onControl?: (control: PlaybackControl | null) => void;
 	controls?: boolean;
@@ -204,7 +207,7 @@ function PlaybackAttempt({
 	seekRequest,
 	sceneAnalysis,
 	onTimeChange,
-	onVideoDimensions,
+	onVideoGeometry,
 	onControl,
 	controls = true,
 	onRetry,
@@ -255,12 +258,37 @@ function PlaybackAttempt({
 		!playbackError && dimensionSample?.source === sourceIdentity
 			? dimensionSample.value
 			: null;
-	const latestDimensionsListener = useRef(onVideoDimensions);
+	const filePreview = isLibraryFileKind(kind);
+	const hasSubjectBoxes = useMemo(
+		() =>
+			sceneAnalysis?.scenes.some((scene) =>
+				scene.shots.some((shot) =>
+					shot.mainSubjects.some((subject) => subject.box2d),
+				),
+			) ?? false,
+		[sceneAnalysis],
+	);
+	const framingEvidence = useMemo(
+		() => ({ dimensions: activeDimensions, analysis: sceneAnalysis }),
+		[activeDimensions, sceneAnalysis],
+	);
+	const [confirmedFraming, setConfirmedFraming] = useState<
+		typeof framingEvidence | null
+	>(null);
+	const canConfirmFraming =
+		filePreview && hasSubjectBoxes && !!activeDimensions;
+	const framingConfirmed =
+		canConfirmFraming && confirmedFraming === framingEvidence;
+	const latestGeometryListener = useRef(onVideoGeometry);
 	useEffect(() => {
-		latestDimensionsListener.current = onVideoDimensions;
-		onVideoDimensions?.(activeDimensions);
-	}, [onVideoDimensions, activeDimensions]);
-	useEffect(() => () => latestDimensionsListener.current?.(null), []);
+		latestGeometryListener.current = onVideoGeometry;
+		onVideoGeometry?.(
+			activeDimensions
+				? { ...activeDimensions, aisaFramingConfirmed: framingConfirmed }
+				: null,
+		);
+	}, [onVideoGeometry, activeDimensions, framingConfirmed]);
+	useEffect(() => () => latestGeometryListener.current?.(null), []);
 	const controlPort = useRef<ReturnType<typeof videoPlaybackControl> | null>(
 		null,
 	);
@@ -273,7 +301,6 @@ function PlaybackAttempt({
 		typeof sourceIdentity | null
 	>(null);
 	const showSubjects = showSubjectsFor === sourceIdentity;
-	const allowSubjectRectangles = isLibraryFileKind(kind);
 	const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
 	const hasSubjects = useMemo(
 		() =>
@@ -1288,11 +1315,27 @@ function PlaybackAttempt({
 						/>
 						{t("library.subjectOverlay")}
 					</label>
+					{canConfirmFraming && (
+						<label className="mt-1 flex items-start gap-2">
+							<input
+								type="checkbox"
+								checked={framingConfirmed}
+								onChange={(event) =>
+									setConfirmedFraming(
+										event.currentTarget.checked ? framingEvidence : null,
+									)
+								}
+							/>
+							{aisa.confirmGeometry}
+						</label>
+					)}
 					{showSubjects && (
 						<p className="mt-1">
-							{allowSubjectRectangles
+							{framingConfirmed
 								? aisa.overlayHint
-								: aisa.adaptiveOverlayHint}
+								: filePreview
+									? aisa.unconfirmedOverlayHint
+									: aisa.adaptiveOverlayHint}
 						</p>
 					)}
 				</div>
@@ -1336,7 +1379,7 @@ function PlaybackAttempt({
 						host={overlayHost}
 						analysis={sceneAnalysis}
 						time={playbackError ? null : mediaTime}
-						showRectangles={allowSubjectRectangles}
+						showRectangles={framingConfirmed}
 					/>
 				)}
 			</div>

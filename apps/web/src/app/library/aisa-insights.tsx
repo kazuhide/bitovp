@@ -18,6 +18,7 @@ import {
 	suggestAisaFrames,
 } from "@bitovp/core/aisa-insights";
 import { useMemo, useState } from "react";
+import type { VideoPreviewGeometry } from "@/app/vod/jobs/[id]/playback-surface";
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
 import { useAisaCopy } from "@/lib/aisa-copy";
@@ -25,7 +26,7 @@ import { useT } from "@/lib/i18n/context";
 
 type InsightsProps = {
 	document: SceneAnalysisDocument;
-	geometry?: AisaPreviewGeometry;
+	geometry?: VideoPreviewGeometry;
 	filePreview?: boolean;
 	previewKey?: string;
 	reference?: { title: string; description: string };
@@ -234,16 +235,17 @@ function FrameSuggestions({
 	onSeek,
 }: {
 	analysis: SceneAnalysisDocument;
-	geometry?: AisaPreviewGeometry;
+	geometry?: VideoPreviewGeometry;
 	filePreview: boolean;
 	onSeek?: InsightsProps["onSeek"];
 }) {
 	const copy = useAisaCopy();
 	const candidates = useMemo(() => suggestAisaFrames(analysis), [analysis]);
 	const [aspect, setAspect] = useState<AisaFramingAspect>("9:16");
-	const [confirmed, setConfirmed] = useState(false);
 	const fileGeometry = filePreview ? geometry : undefined;
-	const cropGeometry = confirmed ? fileGeometry : undefined;
+	const cropGeometry = fileGeometry?.aisaFramingConfirmed
+		? fileGeometry
+		: undefined;
 	return (
 		<section className="space-y-2" aria-label={copy.frames}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -270,23 +272,14 @@ function FrameSuggestions({
 				<p className="text-sm text-zinc-400">{copy.noFrames}</p>
 			) : (
 				<>
-					{fileGeometry && (
-						<label className="flex items-start gap-2 text-sm text-zinc-300">
-							<input
-								type="checkbox"
-								checked={confirmed}
-								className="mt-1 accent-emerald-400"
-								onChange={(event) => setConfirmed(event.currentTarget.checked)}
-							/>
-							{copy.confirmGeometry}
-						</label>
-					)}
 					<p className="text-xs text-zinc-400">
-						{fileGeometry
+						{cropGeometry
 							? copy.sampleHint
-							: filePreview
-								? copy.geometryPending
-								: copy.filePreviewRequired}
+							: fileGeometry
+								? copy.geometryUnconfirmed
+								: filePreview
+									? copy.geometryPending
+									: copy.filePreviewRequired}
 					</p>
 					<ul className="grid gap-2">
 						{candidates.map((candidate) => (

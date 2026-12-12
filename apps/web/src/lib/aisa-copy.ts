@@ -27,6 +27,8 @@ export const aisaCopy = {
 		sampleHint: "Crop and placement suggestions describe the sampled frame.",
 		geometryPending:
 			"Play a preview to load its dimensions for crop suggestions.",
+		geometryUnconfirmed:
+			"Confirm framing above the player to see crop suggestions.",
 		filePreviewRequired: "Choose an MP4 or WebM preview for crop suggestions.",
 		review: "Content review",
 		generatedRatings: "AISA rating estimates",
@@ -52,8 +54,9 @@ export const aisaCopy = {
 			DIFFERENT: "Differs",
 			UNAVAILABLE: "AISA unreported",
 		},
-		overlayHint:
-			"Choose a preview with the same orientation and framing as the AISA source. Rectangles show the most recent sample.",
+		overlayHint: "Rectangles show the most recent sample.",
+		unconfirmedOverlayHint:
+			"Dots summarize the shot. Confirm framing to show rectangles.",
 		adaptiveOverlayHint:
 			"Dots summarize the shot. Choose a matching MP4 or WebM preview for rectangles.",
 		confirmGeometry:
@@ -85,6 +88,8 @@ export const aisaCopy = {
 		sampleHint: "クロップと配置案はサンプルフレームに対応します。",
 		geometryPending:
 			"再生プレビューで映像サイズを取得するとクロップ候補を表示します。",
+		geometryUnconfirmed:
+			"プレイヤーの上で画角を確認するとクロップ候補を表示します。",
 		filePreviewRequired:
 			"クロップ候補を見るには MP4 または WebM を選んでください。",
 		review: "内容確認",
@@ -111,8 +116,9 @@ export const aisaCopy = {
 			DIFFERENT: "差分あり",
 			UNAVAILABLE: "AISA 未報告",
 		},
-		overlayHint:
-			"AISA の入力と同じ向き・画角のプレビューを選んでください。矩形は直前の観測位置です。",
+		overlayHint: "矩形は直前の観測位置です。",
+		unconfirmedOverlayHint:
+			"点はショット内の観測位置です。画角を確認すると矩形を表示します。",
 		adaptiveOverlayHint:
 			"点はショット内の観測位置です。矩形を見るには、同じ向き・画角の MP4 または WebM を選んでください。",
 		confirmGeometry:

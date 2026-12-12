@@ -107,10 +107,10 @@ it("keeps one AISA review disclosure when decoded video dimensions change", () =
 	const props = playback.mock.calls.at(-1)?.[0] as
 		| PlaybackSurfaceProps
 		| undefined;
-	const report = props?.onVideoDimensions;
+	const report = props?.onVideoGeometry;
 	if (!report) throw new Error("Missing video dimension listener");
-	act(() => report({ width: 1920, height: 1080 }));
-	act(() => report({ width: 1280, height: 720 }));
+	act(() => report({ width: 1920, height: 1080, aisaFramingConfirmed: false }));
+	act(() => report({ width: 1280, height: 720, aisaFramingConfirmed: false }));
 	expect(screen.getAllByText(title)).toHaveLength(1);
 });
 
@@ -183,17 +183,17 @@ it.each([
 	fireEvent(details, new Event("toggle"));
 	const currentPlayer = () =>
 		playback.mock.calls.at(-1)?.[0] as PlaybackSurfaceProps | undefined;
-	const reportDimensions = () => {
-		const report = currentPlayer()?.onVideoDimensions;
+	const reportGeometry = (aisaFramingConfirmed = false) => {
+		const report = currentPlayer()?.onVideoGeometry;
 		if (!report) throw new Error("Missing video dimension listener");
-		act(() => report({ width: 1920, height: 1080 }));
+		act(() => report({ width: 1920, height: 1080, aisaFramingConfirmed }));
 	};
 	const candidates = () =>
 		within(screen.getByRole("region", { name: copy.frames }));
 	const ratio = () =>
 		candidates().queryByRole("combobox", { name: copy.ratio });
 	const preview = screen.getByRole("combobox", { name: en.library.playback });
-	reportDimensions();
+	reportGeometry();
 	expect(candidates().getByText(copy.filePreviewRequired)).toBeInTheDocument();
 	expect(candidates().queryByRole("checkbox")).not.toBeInTheDocument();
 	expect(ratio()).not.toBeInTheDocument();
@@ -201,15 +201,17 @@ it.each([
 	expect(currentPlayer()?.seekRequest?.seconds).toBe(2.75);
 
 	fireEvent.change(preview, { target: { value: "mp4" } });
-	reportDimensions();
+	reportGeometry();
 	expect(ratio()).not.toBeInTheDocument();
-	fireEvent.click(
-		candidates().getByRole("checkbox", { name: copy.confirmGeometry }),
-	);
+	expect(candidates().getByText(copy.geometryUnconfirmed)).toBeInTheDocument();
+	reportGeometry(true);
 	expect(ratio()).toBeInTheDocument();
+	reportGeometry();
+	expect(ratio()).not.toBeInTheDocument();
+	reportGeometry(true);
 
 	fireEvent.change(preview, { target: { value: "adaptive" } });
-	reportDimensions();
+	reportGeometry();
 	expect(candidates().queryByRole("checkbox")).not.toBeInTheDocument();
 	expect(ratio()).not.toBeInTheDocument();
 });

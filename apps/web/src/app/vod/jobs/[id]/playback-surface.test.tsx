@@ -7,6 +7,7 @@ import type {
 	LoaderContext,
 } from "hls.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { aisaCopy } from "@/lib/aisa-copy";
 import { en } from "@/lib/i18n/messages/en";
 import { ja } from "@/lib/i18n/messages/ja";
 import { renderLocalized as renderL } from "@/test/render";
@@ -295,11 +296,7 @@ describe("PlaybackSurface — scene overlay", () => {
 	it("reports fresh native decoder dimensions and clears them on source changes and failure", async () => {
 		const dimensions = vi.fn();
 		const view = renderL(
-			<PlaybackSurface
-				url={URL_HLS}
-				kind="HLS"
-				onVideoDimensions={dimensions}
-			/>,
+			<PlaybackSurface url={URL_HLS} kind="HLS" onVideoGeometry={dimensions} />,
 		);
 		await waitFor(() => expect(attached).toHaveLength(2));
 		const video = view.container.querySelector("video");
@@ -312,19 +309,27 @@ describe("PlaybackSurface — scene overlay", () => {
 		fireEvent(video, new Event("resize"));
 		expect(dimensions).toHaveBeenLastCalledWith(null);
 		fireEvent.loadedMetadata(video);
-		expect(dimensions).toHaveBeenLastCalledWith({ width: 1920, height: 1080 });
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 1920,
+			height: 1080,
+			aisaFramingConfirmed: false,
+		});
 		Object.defineProperties(video, {
 			videoWidth: { value: 1280 },
 			videoHeight: { value: 720 },
 		});
 		fireEvent(video, new Event("resize"));
-		expect(dimensions).toHaveBeenLastCalledWith({ width: 1280, height: 720 });
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 1280,
+			height: 720,
+			aisaFramingConfirmed: false,
+		});
 
 		view.rerender(
 			<PlaybackSurface
 				url={`${URL_HLS}?new=1`}
 				kind="HLS"
-				onVideoDimensions={dimensions}
+				onVideoGeometry={dimensions}
 			/>,
 		);
 		await waitFor(() => expect(attached).toHaveLength(4));
@@ -336,7 +341,11 @@ describe("PlaybackSurface — scene overlay", () => {
 			videoHeight: { value: 1280 },
 		});
 		fireEvent.loadedMetadata(video);
-		expect(dimensions).toHaveBeenLastCalledWith({ width: 720, height: 1280 });
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 720,
+			height: 1280,
+			aisaFramingConfirmed: false,
+		});
 		act(() => fatal?.());
 		expect(dimensions).toHaveBeenLastCalledWith(null);
 	});
@@ -347,7 +356,7 @@ describe("PlaybackSurface — scene overlay", () => {
 				url={URL_HLS}
 				kind="HLS"
 				player={{ provider: "bitmovin", playerLicenseKey: "test-key" }}
-				onVideoDimensions={dimensions}
+				onVideoGeometry={dimensions}
 			/>,
 		);
 		await waitFor(() => expect(bitmovinDecodedVideo).not.toBeNull());
@@ -359,7 +368,11 @@ describe("PlaybackSurface — scene overlay", () => {
 			videoHeight: { value: 1920 },
 		});
 		fireEvent.loadedMetadata(video);
-		expect(dimensions).toHaveBeenLastCalledWith({ width: 1080, height: 1920 });
+		expect(dimensions).toHaveBeenLastCalledWith({
+			width: 1080,
+			height: 1920,
+			aisaFramingConfirmed: false,
+		});
 		fireEvent.emptied(video);
 		expect(dimensions).toHaveBeenLastCalledWith(null);
 		view.unmount();
@@ -412,10 +425,16 @@ describe("PlaybackSurface — scene overlay", () => {
 	it.each([
 		"url",
 		"kind",
-	] as const)("clears an enabled file rectangle when the preview %s changes at equal dimensions", (changed) => {
+	] as const)("requires framing confirmation for rectangles and clears it when the preview %s changes at equal dimensions", (changed) => {
 		const file = "https://example.test/preview";
+		const geometry = vi.fn();
 		const preview = (url: string, kind: "MP4" | "WEBM") => (
-			<PlaybackSurface url={url} kind={kind} sceneAnalysis={subjectAnalysis} />
+			<PlaybackSurface
+				url={url}
+				kind={kind}
+				sceneAnalysis={subjectAnalysis}
+				onVideoGeometry={geometry}
+			/>
 		);
 		const view = renderL(preview(file, "MP4"));
 		const video = view.container.querySelector("video");
@@ -430,19 +449,41 @@ describe("PlaybackSurface — scene overlay", () => {
 		const toggle = screen.getByRole("checkbox", {
 			name: "Show subject observations",
 		});
+		const confirm = () =>
+			screen.getByRole("checkbox", { name: aisaCopy.en.confirmGeometry });
+		const expectedGeometry = { width: 1920, height: 1080 };
+		fireEvent.loadedMetadata(video);
 		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
 		fireEvent.click(toggle);
+		expect(confirm()).not.toBeChecked();
+		expect(screen.getByTitle("At this shot").style.width).toBe("");
+		expect(geometry).toHaveBeenLastCalledWith({
+			...expectedGeometry,
+			aisaFramingConfirmed: false,
+		});
+		fireEvent.click(confirm());
 		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
+		expect(geometry).toHaveBeenLastCalledWith({
+			...expectedGeometry,
+			aisaFramingConfirmed: true,
+		});
+		fireEvent.click(confirm());
+		expect(screen.getByTitle("At this shot").style.width).toBe("");
+		fireEvent.click(confirm());
 		view.rerender(
 			changed === "url"
 				? preview(`${file}?alternate=1`, "MP4")
 				: preview(file, "WEBM"),
 		);
 		expect(toggle).not.toBeChecked();
+		fireEvent.loadedMetadata(video);
+		expect(confirm()).not.toBeChecked();
 		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
 		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
 		view.rerender(preview(file, "MP4"));
 		expect(toggle).not.toBeChecked();
+		fireEvent.loadedMetadata(video);
+		expect(confirm()).not.toBeChecked();
 	});
 	it.each([
 		"rail",

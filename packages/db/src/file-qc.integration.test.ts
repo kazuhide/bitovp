@@ -2167,6 +2167,105 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			]);
 		});
 
+		it("retains only reviewed intentional findings and freezes their reference evidence", async () => {
+			const { job } = await createFileQcJob(a, runtimeJobData(credentialA));
+			const lease = await claimFileQcJob(a, { id: job.id, leaseMs: 30_000 });
+			if (!lease) throw new Error("Expected a File QC claim");
+			const { qcJobId: _findingJob, ...finding } = findingData(job.id);
+			const evidence = reportEvidence(job, sourceIdentity, digest, "FAIL");
+			await expect(
+				finalizeFileQcJob(a, lease, {
+					...evidence,
+					findings: [{ ...finding, streamIndex: 0 }],
+				}),
+			).resolves.toBe(true);
+			const reportFinding = await a.fileQcFinding.findFirstOrThrow({
+				where: { qcJobId: job.id },
+			});
+			const actor = "user:fixture";
+			const ordinary = await reviewFileQcFinding(a, job.id, reportFinding.id, {
+				actor,
+				reviewStatus: "CONFIRMED",
+				reason: "Confirmed the observation",
+				expectedReviewedAt: null,
+			});
+			expect(ordinary).toMatchObject({ confirmedIntentional: false });
+			if (!ordinary) throw new Error("Expected the confirmation");
+			const request = {
+				...runtimeJobData(credentialA),
+				direction: "OUTPUT" as const,
+				referenceQcJobId: job.id,
+				profileSnapshot: {
+					formatVersion: 1,
+					rules: { ...runtimeProfile, standardProfile: "STRICT_DUAL_FULL" },
+				},
+			};
+			const { job: legacy } = await createFileQcJob(a, request);
+			expect(legacy.referenceSnapshot).toBeNull();
+			const { job: unapproved } = await createFileQcJob(a, {
+				...request,
+				compareKnownIntakeFindings: true,
+			});
+			expect(unapproved.referenceSnapshot).toMatchObject({ findings: [] });
+			const approved = await reviewFileQcFinding(a, job.id, reportFinding.id, {
+				actor,
+				reviewStatus: "CONFIRMED",
+				reason: "Intentional silence during the slate",
+				expectedReviewedAt: ordinary.reviewedAt,
+				confirmedIntentional: true,
+			});
+			expect(approved).toMatchObject({ confirmedIntentional: true });
+			if (!approved) throw new Error("Expected the intentional confirmation");
+			const { job: bound } = await createFileQcJob(a, {
+				...request,
+				compareKnownIntakeFindings: true,
+			});
+			expect(bound.referenceSnapshot).toMatchObject({
+				reportId: job.id,
+				target: evidence.provenance.target,
+				byteCount: 42,
+				findings: [
+					{
+						findingId: reportFinding.id,
+						streamIndex: 0,
+						ruleId: "AUDIO_SILENCE",
+						interval: { startMs: 1000, endMs: 5000 },
+					},
+				],
+			});
+			await expect(
+				a.fileQcJob.update({
+					where: { id: bound.id },
+					data: { referenceSnapshot: {} },
+				}),
+			).rejects.toThrow(/reference snapshot is immutable/u);
+			await expect(
+				createFileQcJob(b, {
+					...request,
+					credentialId: credentialB,
+					compareKnownIntakeFindings: true,
+				}),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+
+			await expect(
+				reviewFileQcFinding(a, job.id, reportFinding.id, {
+					actor,
+					reviewStatus: "CONFIRMED",
+					expectedReviewedAt: approved.reviewedAt,
+					reason: "Intent could not be confirmed",
+					confirmedIntentional: false,
+				}),
+			).resolves.toMatchObject({ confirmedIntentional: false });
+			await expect(
+				createFileQcJob(a, { ...request, compareKnownIntakeFindings: true }),
+			).resolves.toMatchObject({
+				job: { referenceSnapshot: { findings: [] } },
+			});
+			await expect(
+				a.fileQcJob.findUniqueOrThrow({ where: { id: bound.id } }),
+			).resolves.toMatchObject({ referenceSnapshot: bound.referenceSnapshot });
+		});
+
 		it("admits a remediation once against exact tenant source evidence and a distinct destination", async () => {
 			const source = await finishedRemediationSource();
 			const input = remediationInput(source.id);

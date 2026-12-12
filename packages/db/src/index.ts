@@ -65,10 +65,12 @@ export type {
 } from "./file-qc-admission";
 export {
 	createFileQcJob,
+	FILE_QC_INTAKE_REFERENCE_SELECT,
 	FileQcInvalidRequest,
 	FileQcRequestConflict,
 	parseFileQcProfileSnapshot,
 	parseFileQcSourceIdentity,
+	verifiedFileQcIntakeReference,
 } from "./file-qc-admission";
 export type {
 	FileQcDiscoveryCursor,

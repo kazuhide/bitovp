@@ -77,6 +77,7 @@ const startSchema = z
 		qcProfileId: z.uuid().optional(),
 		presetId: z.uuid().optional(),
 		referenceQcJobId: z.uuid().optional(),
+		compareKnownIntakeFindings: z.boolean().optional(),
 		requestKey: z.uuid().optional(),
 	})
 	.refine(
@@ -98,6 +99,18 @@ const startSchema = z
 		{
 			message: "Structural inspection supports MOV and MP4 files",
 			path: ["objectKey"],
+		},
+	)
+	.refine(
+		({ mode, direction, referenceQcJobId, compareKnownIntakeFindings }) =>
+			!compareKnownIntakeFindings ||
+			(direction === "OUTPUT" &&
+				mode !== "FAST_STRUCTURAL" &&
+				referenceQcJobId !== undefined),
+		{
+			path: ["compareKnownIntakeFindings"],
+			message:
+				"Intentional intake comparison requires a full output check and an intake reference",
 		},
 	)
 	.refine(
@@ -178,6 +191,7 @@ export async function POST(req: Request) {
 			qcProfileId,
 			presetId,
 			referenceQcJobId,
+			compareKnownIntakeFindings,
 			requestKey,
 		} = parsed.data;
 		const preset = presetId
@@ -223,6 +237,14 @@ export async function POST(req: Request) {
 			},
 		);
 		if (!rules.success) return jsonError(409, "QC profile cannot be used");
+		if (
+			compareKnownIntakeFindings &&
+			rules.data.standardProfile !== "STRICT_DUAL_FULL"
+		)
+			return jsonError(
+				400,
+				"Intentional intake comparison requires the strict full profile",
+			);
 
 		if (referenceQcJobId) {
 			const reference = await ctx.prisma.fileQcJob.findUnique({
@@ -293,6 +315,7 @@ export async function POST(req: Request) {
 			bucket,
 			objectKey,
 			referenceQcJobId,
+			...(compareKnownIntakeFindings ? { compareKnownIntakeFindings } : {}),
 			presetId: preset?.id,
 			presetRevision: preset?.revision,
 			triggerKey: requestKey ? `manual:${requestKey}` : undefined,

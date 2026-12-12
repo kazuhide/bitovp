@@ -36,6 +36,7 @@ import {
 	fileQcAdmissionFailure,
 } from "./quality-work";
 import { readFileQcRangePreflight } from "./range-preflight";
+import { createObservedFileQcIntakeComparison } from "./reference-comparison";
 import { readRemediationVerification } from "./remediation-verification";
 import { scanFileQcSignals } from "./scan";
 import { readFileQcScratchBudget, reclaimFileQcSpools } from "./scratch";
@@ -406,10 +407,15 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 											organizationId: job.organizationId,
 										},
 										select: {
+											id: true,
+											mode: true,
 											direction: true,
 											status: true,
 											structuralProbe: true,
 											targetSha256: true,
+											...(job.referenceSnapshot
+												? { provenance: true, signalSummary: true }
+												: {}),
 										},
 									})
 								: null;
@@ -425,6 +431,27 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 											referenceProbe.observedVideoTimeline,
 										)
 									: null;
+							const knownIntakeComparison =
+								job.referenceSnapshot &&
+								policy.compareKnownIntakeFindings &&
+								!requiresRemediationVerification
+									? createObservedFileQcIntakeComparison({
+											profile: snapshot.rules.standardProfile,
+											jobId: job.id,
+											organizationId: job.organizationId,
+											expected: job.referenceSnapshot,
+											reference: referenceQcJob,
+											file,
+											outputAlgorithmVersion: FILE_QC_ALGORITHM_VERSION,
+											outputTools: {
+												...structure.tools,
+												ffmpegVersion: ffmpeg,
+											},
+											outputAnalysis: analysis,
+											outputTimeline: observedVideoTimeline,
+											referenceTimeline: referenceTimeline?.data ?? null,
+										})
+									: undefined;
 							const report = await evaluateFileQcSignals({
 								profile: snapshot.rules,
 								structure,
@@ -439,6 +466,7 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									? referenceTimeline.data
 									: null,
 								referenceRequested: job.referenceQcJobId !== null,
+								compareKnownIntakeFinding: knownIntakeComparison,
 								remediationEnabled:
 									credential.provider === "AWS_S3" &&
 									!requiresRemediationVerification &&

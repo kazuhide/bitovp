@@ -381,6 +381,16 @@ This mode probes the launcher's range protocol before sending storage requests.
 range evidence. Use the current release's launcher. Restart the Worker if you
 change `MEDIAINFO_PATH`.
 
+For byte-preserving deliveries, the finding review API accepts
+`confirmedIntentional: true` with `reviewStatus: "CONFIRMED"` and a reason for
+measured intake black or silence. Submit the versioned output with
+`compareKnownIntakeFindings: true`, a `STRICT_DUAL_FULL` profile, and the
+intake report ID. Admission retains the verified intake identity and the
+review decisions available at that time. The worker requires the same SHA-256
+and matching measured clocks for the stream. A wholly covered finding becomes
+`INFO` and retains its original severity and matched intake report in the
+measured evidence. Reference IDs also support frame cadence and count comparison.
+
 To switch from container services to the host development loop, first release
 the web port and stop the second queue consumer:
 

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
 	type FileQcInterval,
 	isPositiveFileQcInterval,
@@ -17,6 +18,53 @@ import {
 
 type Severity = FileQcFinding["severity"];
 type EligibleRule = "VIDEO_BLACK_FRAME" | "AUDIO_SILENCE";
+
+export const fileQcReferenceSnapshotSchema = z.object({
+	formatVersion: z.literal(1),
+	reportId: z.uuid(),
+	target: fileQcTargetIdentitySchema,
+	byteCount: z.number().int().positive(),
+	findings: z
+		.array(
+			z.object({
+				findingId: z.uuid(),
+				ruleId: z.enum(["VIDEO_BLACK_FRAME", "AUDIO_SILENCE"]),
+				streamIndex: z.number().int().nonnegative(),
+				interval: z
+					.object({
+						startMs: z.number().int().nonnegative(),
+						endMs: z.number().int().nonnegative(),
+					})
+					.refine(isPositiveFileQcInterval),
+				reviewedAt: z.iso.datetime(),
+			}),
+		)
+		.max(4_000),
+});
+
+/** The report's retained video rule ID predates the reference comparison contract. */
+export function fileQcReferenceRule(
+	ruleId: string,
+	category: string,
+): EligibleRule | null {
+	if (ruleId === "VIDEO_BLACK" && category === "VIDEO_DEFECT")
+		return "VIDEO_BLACK_FRAME";
+	if (ruleId === "AUDIO_SILENCE" && category === "AUDIO_DEFECT")
+		return "AUDIO_SILENCE";
+	return null;
+}
+
+export function fileQcReviewedInterval(
+	startSec: number | null,
+	endSec: number | null,
+) {
+	if (startSec === null || endSec === null) return null;
+	const startMs = Math.round(startSec * 1_000);
+	const endMs = Math.round(endSec * 1_000);
+	if (startMs / 1_000 !== startSec || endMs / 1_000 !== endSec) return null;
+	const interval = { startMs, endMs };
+	return isPositiveFileQcInterval(interval) ? interval : null;
+}
 
 export type FileQcReferenceBinding = {
 	reportId: string;

@@ -346,3 +346,98 @@ it("requires a waiver reason and submits the review against the displayed revisi
 	).toBeInTheDocument();
 	expect(screen.getByText("Fail")).toBeInTheDocument();
 });
+
+it("requires a reason to confirm an intentional intake interval in Japanese", async () => {
+	let state = finding;
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH") {
+			state = {
+				...state,
+				reviewStatus: "CONFIRMED",
+				confirmedIntentional: true,
+				reviewNote: "演出上の無音区間",
+				reviewedAt: "2026-12-10T03:06:00.000Z",
+			};
+			return state;
+		}
+		return {
+			...pending,
+			status: "FINISHED",
+			intentionalIntake: {
+				hasConfirmedFindings: state.confirmedIntentional === true,
+			},
+			findings: [{ ...state, ruleId: "AUDIO_SILENCE" }],
+		};
+	});
+	const user = userEvent.setup();
+	renderWithQuery(<FileQcDetailClient id={id} />, "ja");
+	expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+	await user.selectOptions(
+		await screen.findByLabelText("レビュー状態"),
+		"CONFIRMED",
+	);
+	const intentional = screen.getByRole("checkbox", {
+		name: "意図的な区間として確認",
+	});
+	await user.click(intentional);
+	const save = screen.getByRole("button", { name: "保存" });
+	expect(save).toBeDisabled();
+	const reason = screen.getByLabelText("レビュー理由");
+	expect(reason).toBeRequired();
+	await user.type(reason, "演出上の無音区間");
+	await user.click(save);
+	await waitFor(() =>
+		expect(apiFetch).toHaveBeenCalledWith(
+			`/api/file-qc/jobs/${id}/findings/${finding.id}`,
+			{
+				method: "PATCH",
+				body: JSON.stringify({
+					reviewStatus: "CONFIRMED",
+					reviewNote: "演出上の無音区間",
+					confirmedIntentional: true,
+					expectedReviewedAt: null,
+				}),
+			},
+		),
+	);
+	expect(
+		await screen.findByText("意図的な区間", { exact: true }),
+	).toBeInTheDocument();
+	expect(
+		screen.getByRole("link", { name: "ストレージで出力コピーを選択" }),
+	).toHaveAttribute("href", "/storage");
+});
+
+it("shows the retained original severity and links the matched intake report", async () => {
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? { ...OPERATOR_SESSION, role: "VIEWER" }
+			: {
+					...pending,
+					status: "FINISHED",
+					direction: "OUTPUT",
+					referenceQcJobId: finding.id,
+					findings: [
+						{
+							...finding,
+							severity: "INFO",
+							measured: {
+								referenceComparison: {
+									originalSeverity: "ERROR",
+									effectiveSeverity: "INFO",
+									matchedIntakeReportId: finding.id,
+									status: "MATCHED",
+								},
+							},
+						},
+					],
+				},
+	);
+	renderWithQuery(<FileQcDetailClient id={id} />);
+	expect(
+		await screen.findByRole("link", { name: "View matched intake report" }),
+	).toHaveAttribute("href", `/qc/files/${finding.id}`);
+	expect(screen.getByText("Original severity was Error")).toBeInTheDocument();
+	expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+});

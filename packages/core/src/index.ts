@@ -240,7 +240,12 @@ export type {
 	FileQcReferenceReport,
 	FileQcReferenceStatus,
 } from "./file-qc/reference-diff";
-export { createFileQcReferenceEvaluator } from "./file-qc/reference-diff";
+export {
+	createFileQcReferenceEvaluator,
+	fileQcReferenceRule,
+	fileQcReferenceSnapshotSchema,
+	fileQcReviewedInterval,
+} from "./file-qc/reference-diff";
 export type { RemediationAttemptReservation } from "./file-qc/remediation-attempts";
 export {
 	isValidRemediationRecoveryCount,

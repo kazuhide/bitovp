@@ -484,6 +484,34 @@ it("seals a stored v2 specification with the required profile revision and finis
 			}),
 		}),
 	);
+	expect(
+		(
+			await start(
+				req("jobs", "POST", {
+					...data,
+					compareKnownIntakeFindings: true,
+					referenceSnapshot: { target: provenance },
+				}),
+			)
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await start(
+				req("jobs", "POST", {
+					...data,
+					compareKnownIntakeFindings: true,
+				}),
+			)
+		).status,
+	).toBe(200);
+	expect(mocks.createJob).toHaveBeenLastCalledWith(
+		mocks.prisma,
+		expect.objectContaining({
+			compareKnownIntakeFindings: true,
+			referenceQcJobId,
+		}),
+	);
 });
 
 it("keeps list cursors tenant-scoped and honors the feature flag", async () => {
@@ -673,6 +701,56 @@ it.each([
 	expect(mocks.browser).not.toHaveBeenCalled();
 });
 
+it("offers comparison authoring only to operators with a pinned full intake report", async () => {
+	const profileSnapshot = {
+		formatVersion: 1,
+		rules: { formatVersion: 1, standardProfile: "STANDARD_FULL_GUARD" },
+	};
+	const pinned = {
+		...fullJob,
+		mode: "FULL",
+		credentialId,
+		namespaceId: provenance.target.namespaceId,
+		sourceIdentity: inspectionIdentity,
+		profileSnapshot,
+		targetSha256: provenance.target.sha256,
+		targetBytes: BigInt(inspectionIdentity.size),
+		provenance: {
+			...provenance,
+			target: {
+				...provenance.target,
+				objectVersion: verificationRequestSha256(inspectionIdentity),
+				profileDigest:
+					parseFileQcProfileSnapshot(profileSnapshot).profileDigest,
+			},
+		},
+	};
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(pinned);
+	const get = () => detail(req(`jobs/${id}`), jobParams());
+	expect(await (await get()).json()).toMatchObject({
+		intentionalIntake: { hasConfirmedFindings: false },
+	});
+	mocks.prisma.fileQcFinding.findFirst.mockResolvedValueOnce({ id: findingId });
+	expect(await (await get()).json()).toMatchObject({
+		intentionalIntake: { hasConfirmedFindings: true },
+	});
+	expect(mocks.prisma.fileQcFinding.findFirst).toHaveBeenLastCalledWith({
+		where: { qcJobId: id, organizationId: org, confirmedIntentional: true },
+		select: { id: true },
+	});
+	mocks.prisma.fileQcFinding.findFirst.mockClear();
+	for (const tenant of [context("VIEWER"), context("OPERATOR", true)]) {
+		mocks.context.mockResolvedValueOnce(tenant);
+		expect(await (await get()).json()).not.toHaveProperty("intentionalIntake");
+	}
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({
+		...pinned,
+		sourceIdentity: { ...inspectionIdentity, versionId: "replacement" },
+	});
+	expect(await (await get()).json()).not.toHaveProperty("intentionalIntake");
+	expect(mocks.prisma.fileQcFinding.findFirst).not.toHaveBeenCalled();
+});
+
 it("propagates scoped cancel and conditional audited review without caller-supplied attribution", async () => {
 	mocks.cancelJob.mockResolvedValue({
 		...rows.job,
@@ -728,6 +806,54 @@ it("propagates scoped cancel and conditional audited review without caller-suppl
 	expect(
 		(await review(req(path, "PATCH", change), findingParams())).status,
 	).toBe(409);
+});
+
+it("forwards an explicit intentional confirmation with the authenticated reviewer and a reason", async () => {
+	const path = `jobs/${id}/findings/${findingId}`;
+	const change = {
+		reviewStatus: "CONFIRMED",
+		expectedReviewedAt: null,
+		reviewNote: "Intentional silence during the slate",
+		confirmedIntentional: true,
+	};
+	expect(
+		(
+			await review(
+				req(path, "PATCH", { ...change, reviewNote: undefined }),
+				findingParams(),
+			)
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await review(
+				req(path, "PATCH", { ...change, reviewStatus: "WAIVED" }),
+				findingParams(),
+			)
+		).status,
+	).toBe(400);
+	expect(mocks.reviewFinding).not.toHaveBeenCalled();
+	mocks.reviewFinding.mockResolvedValue({
+		...rows.finding,
+		reviewStatus: "CONFIRMED",
+		confirmedIntentional: true,
+		reviewedAt: createdAt,
+	});
+	const response = await review(req(path, "PATCH", change), findingParams());
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({ confirmedIntentional: true });
+	expect(mocks.reviewFinding).toHaveBeenCalledExactlyOnceWith(
+		mocks.prisma,
+		id,
+		findingId,
+		{
+			actor,
+			reviewStatus: "CONFIRMED",
+			confirmedIntentional: true,
+			reason: change.reviewNote,
+			expectedReviewedAt: null,
+		},
+	);
 });
 
 it("allows selecting built-in/custom profiles and reserves CAS edits for the organization administrator", async () => {

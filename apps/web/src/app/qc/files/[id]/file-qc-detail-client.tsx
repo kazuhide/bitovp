@@ -1,5 +1,6 @@
 "use client";
 
+import { fileQcReferenceRule, fileQcReviewedInterval } from "@bitovp/core";
 import {
 	standardFileQcProfileSchema,
 	supportsFileQcRemediationOutputProfile,
@@ -47,6 +48,13 @@ const reviewStatuses = [
 	"FALSE_POSITIVE",
 ] as const;
 const severities = ["FATAL", "ERROR", "WARN", "INFO"] as const;
+const matchedIntake = z.object({
+	referenceComparison: z.object({
+		status: z.literal("MATCHED"),
+		originalSeverity: z.enum(["WARN", "ERROR"]),
+		matchedIntakeReportId: z.uuid(),
+	}),
+});
 
 const verifiedProvenance = z.object({
 	target: z.object({
@@ -108,9 +116,11 @@ function JsonDetails({ title, value }: { title: string; value: unknown }) {
 function FindingReview({
 	id,
 	finding,
+	canConfirmIntent,
 }: {
 	id: string;
 	finding: FileQcFindingItem;
+	canConfirmIntent: boolean;
 }) {
 	const { t } = useT();
 	const canReview = useMutationAccess("qc.files.review");
@@ -118,6 +128,11 @@ function FindingReview({
 	const controlId = useId();
 	const [reviewStatus, setReviewStatus] = useState(finding.reviewStatus);
 	const [note, setNote] = useState(finding.reviewNote ?? "");
+	const [intentional, setIntentional] = useState(
+		finding.confirmedIntentional === true,
+	);
+	const confirmedIntentional =
+		canConfirmIntent && reviewStatus === "CONFIRMED" && intentional;
 	const review = useMutation({
 		mutationFn: () =>
 			apiFetch<FileQcFindingItem>(
@@ -127,16 +142,27 @@ function FindingReview({
 					body: JSON.stringify({
 						reviewStatus,
 						reviewNote: note.trim() || undefined,
+						...(confirmedIntentional || finding.confirmedIntentional
+							? { confirmedIntentional }
+							: {}),
 						expectedReviewedAt: finding.reviewedAt,
 					}),
 				},
 			),
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: detailKey(id) }),
+		onSuccess: () =>
+			Promise.all([
+				queryClient.invalidateQueries({ queryKey: detailKey(id) }),
+				queryClient.invalidateQueries({
+					queryKey: ["file-qc-intentional-reference", id],
+				}),
+			]),
 	});
-	const needsReason = reviewStatus === "WAIVED";
+	const needsReason = reviewStatus === "WAIVED" || confirmedIntentional;
 	const changed =
 		reviewStatus !== finding.reviewStatus ||
-		note.trim() !== (finding.reviewNote ?? "");
+		note.trim() !== (finding.reviewNote ?? "") ||
+		(canConfirmIntent &&
+			confirmedIntentional !== (finding.confirmedIntentional === true));
 	return canReview ? (
 		<form
 			className="space-y-2"
@@ -156,11 +182,12 @@ function FindingReview({
 					<SelectNative
 						id={`${controlId}-status`}
 						value={reviewStatus}
-						onChange={(event) =>
+						onChange={(event) => {
 							setReviewStatus(
 								event.target.value as FileQcFindingItem["reviewStatus"],
-							)
-						}
+							);
+							if (event.target.value !== "CONFIRMED") setIntentional(false);
+						}}
 						disabled={review.isPending}
 					>
 						{reviewStatuses
@@ -177,6 +204,18 @@ function FindingReview({
 							))}
 					</SelectNative>
 				</Field>
+				{canConfirmIntent && reviewStatus === "CONFIRMED" ? (
+					<label className="flex w-fit items-center gap-2 text-sm text-zinc-200">
+						<input
+							type="checkbox"
+							className="size-4 accent-emerald-500"
+							checked={intentional}
+							disabled={review.isPending}
+							onChange={(event) => setIntentional(event.target.checked)}
+						/>
+						{t("fileQc.confirmIntentional")}
+					</label>
+				) : null}
 				<Field label={t("fileQc.reviewReason")} htmlFor={`${controlId}-reason`}>
 					<Input
 						id={`${controlId}-reason`}
@@ -212,6 +251,8 @@ function FindingCard({
 	id,
 	finding,
 	finished,
+	intakeReference,
+	referenceQcJobId,
 	assetOrganizationId,
 	previewOpen,
 	setPreview,
@@ -219,12 +260,16 @@ function FindingCard({
 	id: string;
 	finding: FileQcFindingItem;
 	finished: boolean;
+	intakeReference?: boolean;
+	referenceQcJobId: string | null;
 	assetOrganizationId?: string;
 	previewOpen: boolean;
 	setPreview?: (findingId: string | null) => void;
 }) {
 	const { t } = useT();
 	const previewButton = useRef<HTMLButtonElement>(null);
+	const match = matchedIntake.safeParse(finding.measured).data
+		?.referenceComparison;
 	const thumbnail =
 		finding.hasEvidenceThumbnail && assetOrganizationId
 			? bindPassiveRequestUrl(
@@ -251,8 +296,26 @@ function FindingCard({
 				</Badge>
 				{finding.ignoredByRegion ? <Badge>{t("fileQc.ignored")}</Badge> : null}
 				<Badge>{t(`fileQc.review.${finding.reviewStatus}`)}</Badge>
+				{finding.confirmedIntentional ? (
+					<Badge>{t("fileQc.intentional")}</Badge>
+				) : null}
 			</div>
 			<p className="wrap-anywhere text-sm text-zinc-200">{finding.message}</p>
+			{match && match.matchedIntakeReportId === referenceQcJobId ? (
+				<p className="flex flex-wrap gap-x-3 text-xs text-zinc-300">
+					<Link
+						href={`/qc/files/${match.matchedIntakeReportId}`}
+						className="text-emerald-300 hover:underline"
+					>
+						{t("fileQc.matchedIntake")}
+					</Link>
+					<span>
+						{t("fileQc.originalSeverity", {
+							severity: t(`fileQc.severity.${match.originalSeverity}`),
+						})}
+					</span>
+				</p>
+			) : null}
 			<dl className="flex flex-wrap gap-x-4 gap-y-1">
 				{finding.streamIndex !== null ? (
 					<Fact title={t("fileQc.stream")}>{finding.streamIndex}</Fact>
@@ -336,6 +399,14 @@ function FindingCard({
 					key={finding.reviewedAt ?? "open"}
 					id={id}
 					finding={finding}
+					canConfirmIntent={Boolean(
+						intakeReference &&
+							(finding.severity === "WARN" || finding.severity === "ERROR") &&
+							finding.streamIndex !== null &&
+							finding.streamIndex >= 0 &&
+							fileQcReferenceRule(finding.ruleId, finding.category) &&
+							fileQcReviewedInterval(finding.startSec, finding.endSec),
+					)}
 				/>
 			) : null}
 		</li>
@@ -354,6 +425,7 @@ export function FileQcDetailClient({
 	const { t, locale } = useT();
 	const queryClient = useQueryClient();
 	const canCancel = useMutationAccess("qc.files.cancel");
+	const canStart = useMutationAccess("qc.files.start");
 	const [severity, setSeverity] = useState<string>("");
 	const [previewFindingId, setPreviewFindingId] = useState<string | null>(null);
 	const detail = useInfiniteQuery({
@@ -439,6 +511,17 @@ export function FileQcDetailClient({
 							</div>
 						</div>
 						<div className="flex flex-wrap gap-2">
+							{canStart && job.intentionalIntake?.hasConfirmedFindings ? (
+								<Link
+									href="/storage"
+									className={buttonVariants({
+										variant: "secondary",
+										size: "sm",
+									})}
+								>
+									{t("fileQc.chooseOutputCopy")}
+								</Link>
+							) : null}
 							{active && canCancel && !job.cancelRequestedAt ? (
 								<Button
 									variant="destructive"
@@ -670,6 +753,8 @@ export function FileQcDetailClient({
 											id={id}
 											finding={finding}
 											finished={finished}
+											intakeReference={job.intentionalIntake !== undefined}
+											referenceQcJobId={job.referenceQcJobId}
 											assetOrganizationId={assetOrganizationId}
 											previewOpen={previewFindingId === finding.id}
 											setPreview={

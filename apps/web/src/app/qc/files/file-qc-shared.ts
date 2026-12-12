@@ -67,6 +67,7 @@ export type FileQcFindingItem = Pick<
 	| "reviewNote"
 > & {
 	hasEvidenceThumbnail: boolean;
+	confirmedIntentional?: boolean;
 	reviewedAt: string | null;
 };
 
@@ -83,6 +84,7 @@ export type FileQcDetail = FileQcListItem & {
 	findings: FileQcFindingItem[];
 	canPreviewFindings?: true;
 	nextFindingCursor?: string;
+	intentionalIntake?: { hasConfirmedFindings: boolean };
 };
 
 const playbackProbe = z.object({

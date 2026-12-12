@@ -1,5 +1,7 @@
 import {
 	fileQcDirectionSchema,
+	fileQcReferenceRule,
+	fileQcReviewedInterval,
 	qcProfileRulesSchema,
 	redactSecrets,
 } from "@bitovp/core";
@@ -104,37 +106,78 @@ export async function reviewFileQcFinding(
 		actor: string;
 		reviewStatus: FileQcReviewStatus;
 		reason?: string;
+		confirmedIntentional?: boolean;
 		expectedReviewedAt: Date | null;
 	},
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
-	const { actor, reviewStatus, expectedReviewedAt } = input;
+	const {
+		actor,
+		reviewStatus,
+		expectedReviewedAt,
+		confirmedIntentional = false,
+	} = input;
 	const reason = input.reason?.trim();
 	if (
 		!isFileQcText(actor) ||
 		(expectedReviewedAt !== null &&
 			!Number.isFinite(expectedReviewedAt.getTime())) ||
 		(reason && (!isFileQcText(reason) || reason.length > 2_000)) ||
-		(reviewStatus === "WAIVED" && !reason)
+		(reviewStatus === "WAIVED" && !reason) ||
+		(confirmedIntentional && (reviewStatus !== "CONFIRMED" || !reason))
 	) {
 		throw new FileQcInvalidRequest("Invalid File QC finding review");
 	}
 	const reviewNote = reason ? redactSecrets(reason) : null;
 	return prisma.$transaction(async (tx) => {
+		const scope = {
+			id: findingId,
+			qcJobId: jobId,
+			organizationId,
+			reviewedAt: expectedReviewedAt,
+			qcJob: {
+				status: "FINISHED" as const,
+				...(confirmedIntentional
+					? { direction: "INTAKE" as const, mode: "FULL" as const }
+					: {}),
+			},
+		};
+		if (confirmedIntentional) {
+			const measured = await tx.fileQcFinding.findFirst({
+				where: scope,
+				select: {
+					ruleId: true,
+					category: true,
+					severity: true,
+					streamIndex: true,
+					startSec: true,
+					endSec: true,
+				},
+			});
+			if (
+				!measured ||
+				(measured.severity !== "WARN" && measured.severity !== "ERROR") ||
+				measured.streamIndex === null ||
+				measured.streamIndex < 0 ||
+				!fileQcReferenceRule(measured.ruleId, measured.category) ||
+				!fileQcReviewedInterval(measured.startSec, measured.endSec)
+			)
+				return null;
+		}
 		const now = await fileQcDatabaseTime(tx);
 		// A repeat review must advance the CAS value, even within a single ms.
 		const reviewedAt = new Date(
 			Math.max(now.getTime(), (expectedReviewedAt?.getTime() ?? 0) + 1),
 		);
 		const [finding] = await tx.fileQcFinding.updateManyAndReturn({
-			where: {
-				id: findingId,
-				qcJobId: jobId,
-				organizationId,
-				reviewedAt: expectedReviewedAt,
-				qcJob: { status: "FINISHED" },
+			where: scope,
+			data: {
+				reviewStatus,
+				reviewNote,
+				reviewedAt,
+				reviewedBy: actor,
+				confirmedIntentional,
 			},
-			data: { reviewStatus, reviewNote, reviewedAt, reviewedBy: actor },
 		});
 		if (!finding) return null;
 		await tx.auditLog.create({
@@ -143,7 +186,13 @@ export async function reviewFileQcFinding(
 				actor,
 				method: "PATCH",
 				path: `/api/file-qc/jobs/${jobId}/findings/${findingId}`,
-				request: { reviewStatus, reason: reviewNote },
+				request: {
+					reviewStatus,
+					reason: reviewNote,
+					...(input.confirmedIntentional === undefined
+						? {}
+						: { confirmedIntentional }),
+				},
 				statusCode: 200,
 			},
 		});

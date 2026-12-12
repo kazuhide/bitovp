@@ -164,7 +164,8 @@ describe("catalogue parity", () => {
 		// File QC explains why an active job retains a credential.
 		// Remediation describes separate output and failed admission.
 		// Structural inspection adds one long guidance value.
-		pinWithDriftAid(long.length, 1801, "long");
+		// Intake comparison adds two long guidance values.
+		pinWithDriftAid(long.length, 1803, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -221,7 +222,8 @@ describe("catalogue parity", () => {
 		// Profile management adds compact editor and list labels.
 		// Remediation adds recipe, settings, and history labels.
 		// Structural inspection adds seven unique short Japanese labels.
-		pinWithDriftAid(short.size, 4160, "short");
+		// Intake comparison adds six unique short Japanese labels.
+		pinWithDriftAid(short.size, 4166, "short");
 	});
 
 	/**

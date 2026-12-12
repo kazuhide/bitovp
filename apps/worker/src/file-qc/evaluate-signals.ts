@@ -19,6 +19,7 @@ import {
 	type FileQcAnalysis,
 	type FileQcInterval,
 } from "./parser";
+import type { FileQcIntakeComparison } from "./reference-comparison";
 import {
 	matchesRemediationCadence,
 	REMEDIATION_INTEGRATED_TOLERANCE_LU,
@@ -120,6 +121,7 @@ export async function evaluateFileQcSignals(options: {
 	observedVideoTimeline?: FileQcVideoTimeline | null;
 	referenceVideoTimeline?: FileQcVideoTimeline | null;
 	referenceRequested?: boolean;
+	compareKnownIntakeFinding?: FileQcIntakeComparison;
 	remediationEnabled?: boolean;
 }) {
 	const { structure, analysis, profile } = options;
@@ -184,10 +186,27 @@ export async function evaluateFileQcSignals(options: {
 					})
 				: null;
 		if (effective && !effective.ignoredByRegion && !effective.triggers) return;
+		const comparison =
+			interval &&
+			details.streamIndex !== undefined &&
+			!effective?.ignoredByRegion &&
+			!details.required &&
+			(effectiveSeverity === "WARN" || effectiveSeverity === "ERROR") &&
+			options.direction === "OUTPUT" &&
+			profile.standardProfile === "STRICT_DUAL_FULL"
+				? options.compareKnownIntakeFinding?.(
+						ruleId,
+						category,
+						details.streamIndex,
+						interval,
+						effectiveSeverity,
+					)
+				: null;
+		const match = comparison?.status === "MATCHED" ? comparison : null;
 		findings.push({
 			ruleId,
 			category,
-			severity: effectiveSeverity,
+			severity: match?.effectiveSeverity ?? effectiveSeverity,
 			message,
 			ignoredByRegion: effective?.ignoredByRegion ?? false,
 			streamIndex: details.streamIndex,
@@ -198,14 +217,17 @@ export async function evaluateFileQcSignals(options: {
 						durationSec: (interval.endMs - interval.startMs) / 1_000,
 					}
 				: {}),
-			measured: effective
-				? {
-						...measured,
-						remainingIntervals: effective.remainingIntervals,
-						effectiveDurationMs: effective.effectiveDurationMs,
-						tailRegionUnavailable: effective.tailRegionUnavailable,
-					}
-				: measured,
+			measured: {
+				...measured,
+				...(effective
+					? {
+							remainingIntervals: effective.remainingIntervals,
+							effectiveDurationMs: effective.effectiveDurationMs,
+							tailRegionUnavailable: effective.tailRegionUnavailable,
+						}
+					: {}),
+				...(match ? { referenceComparison: match } : {}),
+			},
 		});
 	}
 

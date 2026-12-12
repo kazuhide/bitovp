@@ -95,6 +95,7 @@ export const FILE_QC_FINDING_SELECT = {
 	expected: true,
 	evidenceThumbnailKey: true,
 	reviewStatus: true,
+	confirmedIntentional: true,
 	reviewNote: true,
 	reviewedAt: true,
 } satisfies Prisma.FileQcFindingSelect;
@@ -156,6 +157,7 @@ export function publicFileQcFinding(row: FindingRow): FileQcFindingItem {
 		expected: redactSecrets(row.expected),
 		hasEvidenceThumbnail: row.evidenceThumbnailKey !== null,
 		reviewStatus: row.reviewStatus,
+		...(row.confirmedIntentional ? { confirmedIntentional: true } : {}),
 		reviewNote: redactSecrets(row.reviewNote),
 		reviewedAt: row.reviewedAt?.toISOString() ?? null,
 	};

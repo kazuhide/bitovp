@@ -1,7 +1,8 @@
 "use client";
 
-import { fileQcReferenceRule, fileQcReviewedInterval } from "@bitovp/core";
 import {
+	fileQcReferenceRule,
+	fileQcReviewedInterval,
 	standardFileQcProfileSchema,
 	supportsFileQcRemediationOutputProfile,
 } from "@bitovp/core";

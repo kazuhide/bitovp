@@ -17,6 +17,7 @@ import {
 	FileQcRequestConflict,
 	type FileQcSourceIdentity,
 	parseFileQcProfileSnapshot,
+	prepareFileQcJobData,
 } from "./file-qc-admission";
 import {
 	authorizeFileQcSpoolReclaim,
@@ -2168,7 +2169,12 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		});
 
 		it("retains only reviewed intentional findings and freezes their reference evidence", async () => {
-			const { job } = await createFileQcJob(a, runtimeJobData(credentialA));
+			const job = await a.fileQcJob.create({
+				data: {
+					...prepareFileQcJobData(orgA, runtimeJobData(credentialA)),
+					id: "a0000000-0000-4000-8000-000000000001",
+				},
+			});
 			const lease = await claimFileQcJob(a, { id: job.id, leaseMs: 30_000 });
 			if (!lease) throw new Error("Expected a File QC claim");
 			const { qcJobId: _findingJob, ...finding } = findingData(job.id);
@@ -2218,8 +2224,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			if (!approved) throw new Error("Expected the intentional confirmation");
 			const { job: bound } = await createFileQcJob(a, {
 				...request,
+				referenceQcJobId: job.id.toUpperCase(),
 				compareKnownIntakeFindings: true,
 			});
+			expect(bound.referenceQcJobId).toBe(job.id);
 			expect(bound.referenceSnapshot).toMatchObject({
 				reportId: job.id,
 				target: evidence.provenance.target,

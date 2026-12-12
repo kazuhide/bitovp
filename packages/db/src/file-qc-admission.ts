@@ -340,6 +340,7 @@ async function retainIntakeReference(
 		},
 		select: {
 			...FILE_QC_INTAKE_REFERENCE_SELECT,
+			id: true,
 			findings: {
 				where: { confirmedIntentional: true },
 				orderBy: { id: "asc" },
@@ -385,7 +386,7 @@ async function retainIntakeReference(
 	});
 	const snapshot = fileQcReferenceSnapshotSchema.safeParse({
 		formatVersion: 1,
-		reportId,
+		reportId: report.id,
 		...reference,
 		findings,
 	});

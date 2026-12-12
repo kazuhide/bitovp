@@ -54,6 +54,7 @@ import {
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
 	readFileQcPromotionCandidate,
+	rejectOccupiedFileQcDestination,
 	updateFileQcPublicationAttempt,
 	updateFileQcStagingAttempt,
 	type VerifiedFileQcDelivery,
@@ -3575,6 +3576,61 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				a.fileQcJob.delete({ where: { id: f.output.id } }),
 			).resolves.toMatchObject({ id: f.output.id });
+
+			const occupied = await publicationFixture();
+			expect(
+				await pinFileQcPublicationReport(a, occupied.lease, occupied.staged),
+			).toBe(true);
+			await finishPublicationReport(occupied.output, publicationDigest);
+			const availableProof = await readFileQcPromotionCandidate(
+				a,
+				occupied.lease,
+			);
+			if (!availableProof) throw new Error("Missing verified staging proof");
+			await expect(
+				rejectOccupiedFileQcDestination(
+					b,
+					occupied.lease,
+					availableProof.intent,
+				),
+			).resolves.toBe(false);
+			await expect(
+				rejectOccupiedFileQcDestination(
+					a,
+					{ id: occupied.lease.id, attemptClaimedAt: expired.attemptClaimedAt },
+					availableProof.intent,
+				),
+			).resolves.toBe(false);
+			await expect(
+				rejectOccupiedFileQcDestination(
+					a,
+					occupied.lease,
+					availableProof.intent,
+				),
+			).resolves.toBe(true);
+			await expect(
+				a.encodingJob.findUniqueOrThrow({ where: { id: occupied.lease.id } }),
+			).resolves.toMatchObject({
+				fileQcPublicationPhase: "BLOCKED",
+				status: "QC_FAILED",
+				attemptClaimedAt: null,
+				fileQcPromotionIntent: null,
+				fileQcPublicationReceipt: null,
+			});
+			await expect(
+				a.auditLog.findMany({ where: { actor: "worker:file-qc-publication" } }),
+			).resolves.toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						request: { encodingJobId: occupied.lease.id },
+						response: {
+							phase: "BLOCKED",
+							reason: "DESTINATION_OCCUPIED",
+							reportId: occupied.output.id,
+						},
+					}),
+				]),
+			);
 		});
 
 		it("rediscovers completed private staging when the attempt parks or expires", async () => {

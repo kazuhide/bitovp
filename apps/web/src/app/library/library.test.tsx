@@ -183,10 +183,20 @@ it.each([
 	fireEvent(details, new Event("toggle"));
 	const currentPlayer = () =>
 		playback.mock.calls.at(-1)?.[0] as PlaybackSurfaceProps | undefined;
-	const reportGeometry = (aisaFramingConfirmed = false) => {
+	const reportGeometry = (
+		aisaFramingConfirmed = false,
+		analysisRevisionId = saved.id,
+	) => {
 		const report = currentPlayer()?.onVideoGeometry;
 		if (!report) throw new Error("Missing video dimension listener");
-		act(() => report({ width: 1920, height: 1080, aisaFramingConfirmed }));
+		act(() =>
+			report({
+				width: 1920,
+				height: 1080,
+				aisaFramingConfirmed,
+				analysisRevisionId,
+			}),
+		);
 	};
 	const candidates = () =>
 		within(screen.getByRole("region", { name: copy.frames }));
@@ -204,6 +214,8 @@ it.each([
 	reportGeometry();
 	expect(ratio()).not.toBeInTheDocument();
 	expect(candidates().getByText(copy.geometryUnconfirmed)).toBeInTheDocument();
+	reportGeometry(true, "obsolete-analysis");
+	expect(ratio()).not.toBeInTheDocument();
 	reportGeometry(true);
 	expect(ratio()).toBeInTheDocument();
 	reportGeometry();

@@ -62,6 +62,7 @@ function isBitmovinMediaAccessDenied(value: unknown): boolean {
 type VideoDimensions = { width: number; height: number };
 export type VideoPreviewGeometry = VideoDimensions & {
 	aisaFramingConfirmed: boolean;
+	analysisRevisionId?: string;
 };
 
 function observeVideoDimensions(
@@ -108,6 +109,7 @@ function observeVideoDimensions(
 export type PlaybackSurfaceProps = {
 	url: string | null;
 	kind: "HLS" | "DASH" | LibraryFileKind | null;
+	previewId?: string;
 	/**
 	 *  (design §4.2): the NARROW config object — never the
 	 * settings row. Absent = the open-source default, which is also what
@@ -151,6 +153,7 @@ export type PlaybackSurfaceProps = {
 	/** Absolute media seconds; increment requestId to seek to the same time again. */
 	seekRequest?: { seconds: number; requestId: number };
 	sceneAnalysis?: SceneAnalysisDocument;
+	sceneAnalysisRevisionId?: string;
 	/** Actual media clock; null while unavailable or playback has failed. */
 	onTimeChange?: (time: number | null) => void;
 	/** Active video's intrinsic display dimensions after metadata is available. */
@@ -199,6 +202,7 @@ export function PlaybackSurface(props: PlaybackSurfaceProps) {
 function PlaybackAttempt({
 	url,
 	kind,
+	previewId,
 	diagnose,
 	autoPlay = false,
 	waitForFirstSegment = false,
@@ -206,6 +210,7 @@ function PlaybackAttempt({
 	analyticsMeta,
 	seekRequest,
 	sceneAnalysis,
+	sceneAnalysisRevisionId,
 	onTimeChange,
 	onVideoGeometry,
 	onControl,
@@ -232,8 +237,8 @@ function PlaybackAttempt({
 	const [playbackError, setPlaybackError] = useState<string | null>(null);
 	const useBitmovin = player?.provider === "bitmovin";
 	const sourceIdentity = useMemo(
-		() => ({ url, kind, useBitmovin }),
-		[url, kind, useBitmovin],
+		() => ({ url, kind, previewId, useBitmovin }),
+		[url, kind, previewId, useBitmovin],
 	);
 	const [dimensionSample, setDimensionSample] = useState<{
 		source: typeof sourceIdentity;
@@ -269,14 +274,21 @@ function PlaybackAttempt({
 		[sceneAnalysis],
 	);
 	const framingEvidence = useMemo(
-		() => ({ dimensions: activeDimensions, analysis: sceneAnalysis }),
-		[activeDimensions, sceneAnalysis],
+		() => ({
+			dimensions: activeDimensions,
+			analysis: sceneAnalysis,
+			revisionId: sceneAnalysisRevisionId,
+		}),
+		[activeDimensions, sceneAnalysis, sceneAnalysisRevisionId],
 	);
 	const [confirmedFraming, setConfirmedFraming] = useState<
 		typeof framingEvidence | null
 	>(null);
 	const canConfirmFraming =
-		filePreview && hasSubjectBoxes && !!activeDimensions;
+		filePreview &&
+		hasSubjectBoxes &&
+		!!activeDimensions &&
+		!!sceneAnalysisRevisionId;
 	const framingConfirmed =
 		canConfirmFraming && confirmedFraming === framingEvidence;
 	const latestGeometryListener = useRef(onVideoGeometry);
@@ -284,10 +296,21 @@ function PlaybackAttempt({
 		latestGeometryListener.current = onVideoGeometry;
 		onVideoGeometry?.(
 			activeDimensions
-				? { ...activeDimensions, aisaFramingConfirmed: framingConfirmed }
+				? {
+						...activeDimensions,
+						aisaFramingConfirmed: framingConfirmed,
+						...(sceneAnalysisRevisionId && {
+							analysisRevisionId: sceneAnalysisRevisionId,
+						}),
+					}
 				: null,
 		);
-	}, [onVideoGeometry, activeDimensions, framingConfirmed]);
+	}, [
+		onVideoGeometry,
+		activeDimensions,
+		framingConfirmed,
+		sceneAnalysisRevisionId,
+	]);
 	useEffect(() => () => latestGeometryListener.current?.(null), []);
 	const controlPort = useRef<ReturnType<typeof videoPlaybackControl> | null>(
 		null,

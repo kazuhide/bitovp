@@ -173,6 +173,7 @@ vi.mock("shaka-player", () => ({
 import {
 	FIRST_SEGMENT_ATTEMPTS,
 	PlaybackSurface,
+	type PlaybackSurfaceProps,
 	SHAKA_RECOVERY_STALL_MS,
 } from "./playback-surface";
 import { PlayerDialog } from "./player-dialog";
@@ -425,18 +426,23 @@ describe("PlaybackSurface — scene overlay", () => {
 	it.each([
 		"url",
 		"kind",
-	] as const)("requires framing confirmation for rectangles and clears it when the preview %s changes at equal dimensions", (changed) => {
+		"preview",
+		"revision",
+	] as const)("requires framing confirmation for rectangles and clears it when the %s changes at equal dimensions", (changed) => {
 		const file = "https://example.test/preview";
 		const geometry = vi.fn();
-		const preview = (url: string, kind: "MP4" | "WEBM") => (
+		const preview = (overrides?: Partial<PlaybackSurfaceProps>) => (
 			<PlaybackSurface
-				url={url}
-				kind={kind}
+				url={file}
+				kind="MP4"
+				previewId="preview-a"
 				sceneAnalysis={subjectAnalysis}
+				sceneAnalysisRevisionId="revision-a"
 				onVideoGeometry={geometry}
+				{...overrides}
 			/>
 		);
-		const view = renderL(preview(file, "MP4"));
+		const view = renderL(preview());
 		const video = view.container.querySelector("video");
 		if (!video) throw new Error("Missing video");
 		Object.defineProperties(video, {
@@ -451,7 +457,11 @@ describe("PlaybackSurface — scene overlay", () => {
 		});
 		const confirm = () =>
 			screen.getByRole("checkbox", { name: aisaCopy.en.confirmGeometry });
-		const expectedGeometry = { width: 1920, height: 1080 };
+		const expectedGeometry = {
+			width: 1920,
+			height: 1080,
+			analysisRevisionId: "revision-a",
+		};
 		fireEvent.loadedMetadata(video);
 		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
 		fireEvent.click(toggle);
@@ -470,18 +480,29 @@ describe("PlaybackSurface — scene overlay", () => {
 		fireEvent.click(confirm());
 		expect(screen.getByTitle("At this shot").style.width).toBe("");
 		fireEvent.click(confirm());
-		view.rerender(
-			changed === "url"
-				? preview(`${file}?alternate=1`, "MP4")
-				: preview(file, "WEBM"),
-		);
-		expect(toggle).not.toBeChecked();
-		fireEvent.loadedMetadata(video);
+		const changes: Record<typeof changed, Partial<PlaybackSurfaceProps>> = {
+			url: { url: `${file}?alternate=1` },
+			kind: { kind: "WEBM" },
+			preview: { previewId: "preview-b" },
+			revision: { sceneAnalysisRevisionId: "revision-b" },
+		};
+		view.rerender(preview(changes[changed]));
+		if (changed === "revision") {
+			expect(toggle).toBeChecked();
+			expect(screen.getByTitle("At this shot").style.width).toBe("");
+			expect(geometry).toHaveBeenLastCalledWith({
+				...expectedGeometry,
+				analysisRevisionId: "revision-b",
+				aisaFramingConfirmed: false,
+			});
+		} else {
+			expect(toggle).not.toBeChecked();
+			fireEvent.loadedMetadata(video);
+			fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+			expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		}
 		expect(confirm()).not.toBeChecked();
-		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
-		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
-		view.rerender(preview(file, "MP4"));
-		expect(toggle).not.toBeChecked();
+		view.rerender(preview());
 		fireEvent.loadedMetadata(video);
 		expect(confirm()).not.toBeChecked();
 	});

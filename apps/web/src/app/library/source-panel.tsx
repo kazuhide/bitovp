@@ -88,24 +88,20 @@ export function SourcePanel({
 	const filePreview = isLibraryFileKind(link?.kind);
 	const [videoGeometry, setVideoGeometry] = useState<{
 		previewKey: string;
-		analysisId: string;
 		geometry: VideoPreviewGeometry;
 	} | null>(null);
-	const analysisId = analysis?.id;
 	const updateVideoGeometry = useCallback(
 		(geometry: VideoPreviewGeometry | null) => {
 			setVideoGeometry(
-				previewKey && analysisId && geometry
-					? { previewKey, analysisId, geometry }
-					: null,
+				previewKey && geometry ? { previewKey, geometry } : null,
 			);
 		},
-		[previewKey, analysisId],
+		[previewKey],
 	);
 	const previewGeometry =
 		filePreview &&
 		videoGeometry?.previewKey === previewKey &&
-		videoGeometry.analysisId === analysisId
+		videoGeometry.geometry.analysisRevisionId === analysis?.id
 			? videoGeometry.geometry
 			: undefined;
 	const seek = useCallback(
@@ -223,6 +219,7 @@ export function SourcePanel({
 								</SelectNative>
 								<PlaybackSurface
 									url={link.url}
+									previewId={link.key}
 									kind={
 										isLibraryFileKind(link.kind)
 											? link.kind
@@ -233,6 +230,7 @@ export function SourcePanel({
 									player={player}
 									seekRequest={seekRequest}
 									sceneAnalysis={analysis?.document}
+									sceneAnalysisRevisionId={analysis?.id}
 									onTimeChange={setMediaTime}
 									onVideoGeometry={analysis ? updateVideoGeometry : undefined}
 								/>

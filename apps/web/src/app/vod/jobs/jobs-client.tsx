@@ -44,6 +44,7 @@ import {
 	readOperationListReturn,
 	recordOperationListOpen,
 } from "@/lib/operation-list-return";
+import { intakeCopy } from "../intake/copy";
 
 // The status contract lives in a UI-free module (`lib/job-status`) because the
 // server routes gate on the SAME `isActiveJobStatus`; re-exported here so every
@@ -152,7 +153,7 @@ function readStoredColumns(): Set<ColumnKey> {
 
 export function JobsClient() {
 	const qcVmafEnabled = useQcVmafEnabled();
-	const { t } = useT();
+	const { t, locale } = useT();
 	const organizationId = useDocumentOrganization();
 	const canOperate = useMutationAccess("vod.jobs.list");
 	const queryClient = useQueryClient();
@@ -392,19 +393,27 @@ export function JobsClient() {
 
 	return (
 		<section>
-			<header className="flex items-center justify-between">
+			<header className="flex flex-wrap items-center justify-between gap-3">
 				<div>
 					<h1 className="font-semibold text-xl text-zinc-50">
 						{t("jobs.title")}
 					</h1>
 				</div>
 				<RoleAccess control="vod.jobs.list">
-					<Link
-						href="/vod/new"
-						className="inline-flex h-9 items-center rounded-md bg-emerald-600 px-4 font-medium text-sm text-white transition-colors hover:bg-emerald-500"
-					>
-						{t("jobs.newJob")}
-					</Link>
+					<div className="flex flex-wrap gap-2">
+						<Link
+							href="/vod/intake"
+							className="inline-flex h-9 items-center rounded-md border border-zinc-700 px-4 font-medium text-sm text-zinc-100 hover:bg-zinc-800"
+						>
+							{intakeCopy(locale).title}
+						</Link>
+						<Link
+							href="/vod/new"
+							className="inline-flex h-9 items-center rounded-md bg-emerald-600 px-4 font-medium text-sm text-white transition-colors hover:bg-emerald-500"
+						>
+							{t("jobs.newJob")}
+						</Link>
+					</div>
 				</RoleAccess>
 			</header>
 

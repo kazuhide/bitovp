@@ -353,6 +353,12 @@ const PRIMARY_SURFACES: readonly SurfaceContract[] = [
 		method: "GET",
 	},
 	{
+		page: "/vod/intake",
+		floor: "OPERATOR",
+		api: "/api/work-orders",
+		method: "POST",
+	},
+	{
 		page: "/vod/new",
 		floor: "OPERATOR",
 		api: "/api/encoding-jobs",

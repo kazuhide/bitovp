@@ -1,0 +1,279 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { encodingPlanSchema } from "@bitovp/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
+import { POST } from "./route";
+
+const mocks = vi.hoisted(() => ({
+	getServerContext: vi.fn(),
+	findTemplates: vi.fn(),
+	getAccount: vi.fn(),
+	submitOptions: vi.fn(async () => ({})),
+	jobLookup: vi.fn(),
+	jobCreate: vi.fn(),
+}));
+vi.mock("@/lib/server/context", () => ({
+	getServerContext: mocks.getServerContext,
+}));
+vi.mock("@/lib/server/plan-validation", () => ({
+	submitterValidationOptions: mocks.submitOptions,
+}));
+vi.mock("@/lib/server/feature-flags", () => ({
+	readFeatureFlags: async () => ({ qcVmaf: false }),
+}));
+vi.mock("@bitovp/db", () => ({
+	findOrganizationDeliveryPreset: async () => null,
+	listVmafCloudProfiles: async () => [],
+}));
+vi.mock("@/app/api/encoding-jobs/route", () => ({
+	GET: mocks.jobLookup,
+	POST: mocks.jobCreate,
+}));
+
+const templateId = "00000000-0000-4000-8000-000000000101";
+const accountId = "00000000-0000-4000-8000-000000000102";
+const organizationId = "00000000-0000-4000-8000-000000000103";
+const jobId = "00000000-0000-4000-8000-000000000104";
+const fixture = encodingPlanSchema.parse(
+	JSON.parse(
+		readFileSync(
+			join(
+				__dirname,
+				"../../../../../../packages/core/src/plan/__fixtures__/mp4-muxed-av-progressive.plan.json",
+			),
+			"utf8",
+		),
+	),
+);
+const template = {
+	id: templateId,
+	name: "Progressive file",
+	revision: 3,
+	body: {
+		...fixture,
+		bitmovin: { ...fixture.bitmovin, accountId },
+		muxings: fixture.muxings.map((muxing) => ({
+			...muxing,
+			destination: { ...muxing.destination, acl: "PRIVATE" },
+		})),
+	},
+};
+const context = {
+	tenant: {
+		organizationId,
+		actor: "session",
+		isImpersonating: false,
+		role: "OPERATOR",
+	},
+	prisma: { preset: { findMany: mocks.findTemplates } },
+	bitmovinAccounts: { get: mocks.getAccount },
+};
+const input = {
+	format: "XML",
+	document:
+		"<workOrder><id>wo-1</id><name>Promo</name><source>folder/promo.mov</source><priority>91</priority></workOrder>",
+	defaultTemplateId: templateId,
+	seed: "4".repeat(32),
+	aisaSelection: "FLAGGED",
+	pricing: {
+		aisaBilling: "CONTRACT",
+		monthlyRepeats: 1,
+		paygAisaAllowanceMinutes: 0,
+	},
+};
+function post(extra = {}, withReceipt = false) {
+	return POST(
+		new Request("http://local.test/api/work-orders", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				...(withReceipt
+					? {
+							"Idempotency-Key": "fixture-intake",
+							[CREATE_SESSION_HEADER]: JSON.stringify([
+								organizationId,
+								"main:password",
+							]),
+						}
+					: {}),
+			},
+			body: JSON.stringify({ ...input, ...extra }),
+		}),
+	);
+}
+
+describe("work order route", () => {
+	afterEach(() => vi.unstubAllEnvs());
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.stubEnv("BITOVP_WORK_ORDER_ALLOWED_REGIONS", "AWS_AP_NORTHEAST_1");
+		mocks.getServerContext.mockResolvedValue(context);
+		mocks.findTemplates.mockResolvedValue([template]);
+		mocks.getAccount.mockResolvedValue({ defaults: {} });
+		mocks.jobLookup.mockImplementation(async () =>
+			Response.json(
+				{ details: { code: "CREATE_REQUEST_NOT_FOUND" } },
+				{ status: 404 },
+			),
+		);
+		mocks.jobCreate.mockImplementation(async () =>
+			Response.json({ id: jobId }, { status: 201 }),
+		);
+	});
+	it("previews without writes and submits the identical validated plan through the normal VOD handler", async () => {
+		const preview = await post();
+		expect(preview.status).toBe(200);
+		const { rows } = await preview.json();
+		expect(rows[0]).toMatchObject({
+			id: "wo-1",
+			priority: 91,
+			aisa: false,
+			errors: [],
+			launchDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+		expect(JSON.stringify(rows[0])).not.toContain("sample-input-bucket");
+		expect(mocks.findTemplates).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: { kind: "FULL_PLAN", id: { in: [templateId] } },
+			}),
+		);
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+		const submit = await post(
+			{ submit: { id: "wo-1", digest: rows[0].launchDigest } },
+			true,
+		);
+		expect(submit.status).toBe(201);
+		const forwarded: Request = mocks.jobCreate.mock.calls[0]?.[0];
+		expect(new URL(forwarded.url).pathname).toBe("/api/encoding-jobs");
+		expect(forwarded.headers.get("Idempotency-Key")).toBe("fixture-intake");
+		expect(await forwarded.json()).toMatchObject({
+			presetId: templateId,
+			presetRevision: 3,
+			plan: {
+				name: "Promo",
+				bitmovin: { schedulingPriority: 91, fallbackCloudRegions: [] },
+				ingest: [
+					{ inputPath: "folder/promo.mov" },
+					{ inputPath: "folder/promo.mov" },
+				],
+			},
+		});
+	});
+
+	it("reports template drift before the canonical handler can create a row", async () => {
+		const prior = await (await post()).json();
+		mocks.findTemplates.mockResolvedValue([
+			{ ...template, revision: template.revision + 1 },
+		]);
+		const stale = await post(
+			{
+				submit: { id: "wo-1", digest: prior.rows[0].launchDigest },
+			},
+			true,
+		);
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({
+			details: { code: "WORK_ORDER_PREVIEW_CHANGED" },
+		});
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+
+		const refreshed = await (await post()).json();
+		expect(refreshed.rows[0].launchDigest).not.toBe(prior.rows[0].launchDigest);
+		const accepted = await post(
+			{
+				submit: { id: "wo-1", digest: refreshed.rows[0].launchDigest },
+			},
+			true,
+		);
+		expect(accepted.status).toBe(201);
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
+	});
+
+	it("refuses a fallback newly added after preview and exposes public ACL refusal", async () => {
+		const { rows } = await (await post()).json();
+		mocks.getAccount.mockResolvedValue({
+			defaults: { fallbackRegions: ["AWS_US_EAST_1"] },
+		});
+		const result = await post(
+			{ submit: { id: "wo-1", digest: rows[0].launchDigest } },
+			true,
+		);
+		expect(result.status).toBe(409);
+		expect(await result.json()).toMatchObject({
+			details: { errors: ["REGION_OUTSIDE_ALLOWLIST"] },
+		});
+		mocks.findTemplates.mockResolvedValue([
+			{ ...template, body: { ...template.body, muxings: fixture.muxings } },
+		]);
+		expect(await (await post()).json()).toMatchObject({
+			rows: [{ errors: ["PUBLIC_READ", "REGION_OUTSIDE_ALLOWLIST"] }],
+		});
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+	});
+
+	it("keeps AISA only on flagged orders when a template supplies its output", async () => {
+		mocks.findTemplates.mockResolvedValue([
+			{
+				...template,
+				body: {
+					...template.body,
+					bitmovin: { ...template.body.bitmovin, encoderVersion: "BETA" },
+					aiSceneAnalysis: {
+						assetDescription: {
+							filename: "asset-description",
+							destination: {
+								outputKey: "origin",
+								path: "analysis/",
+								acl: "PRIVATE",
+							},
+						},
+					},
+				},
+			},
+		]);
+		const document = input.document.replace(
+			"</workOrder>",
+			"<aisa>true</aisa></workOrder>",
+		);
+		const { rows } = await (await post({ document })).json();
+		expect(rows[0]).toMatchObject({ aisa: true, errors: [] });
+		const result = await post(
+			{ document, submit: { id: "wo-1", digest: rows[0].launchDigest } },
+			true,
+		);
+		expect(result.status).toBe(201);
+		const forwarded: Request = mocks.jobCreate.mock.calls[0]?.[0];
+		expect(await forwarded.json()).toMatchObject({
+			plan: {
+				aiSceneAnalysis: {
+					assetDescription: { filename: "asset-description" },
+				},
+			},
+		});
+		const off = await (await post({ document, aisaSelection: "OFF" })).json();
+		expect(off.rows[0]).toMatchObject({ aisa: false, errors: [] });
+		expect(off.rows[0].launchDigest).not.toBe(rows[0].launchDigest);
+	});
+
+	it("recovers a lost response before checking templates and rejects viewing or impersonation", async () => {
+		mocks.jobLookup.mockResolvedValueOnce(
+			Response.json({ id: jobId, replayed: true }),
+		);
+		mocks.findTemplates.mockResolvedValue([]);
+		const response = await post(
+			{ submit: { id: "wo-1", digest: "a".repeat(64) } },
+			true,
+		);
+		expect(await response.json()).toMatchObject({ id: jobId, replayed: true });
+		expect(mocks.findTemplates).not.toHaveBeenCalled();
+		for (const variant of [{ role: "VIEWER" }, { isImpersonating: true }]) {
+			mocks.getServerContext.mockResolvedValue({
+				...context,
+				tenant: { ...context.tenant, ...variant },
+			});
+			expect((await post()).status).toBe(403);
+		}
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+	});
+});

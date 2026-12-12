@@ -100,6 +100,13 @@ export const PAGE_ACCESS_RULES: readonly PageAccessRule[] = [
 		reason: "the wipe surface: /api/admin is ADMIN",
 	},
 	{
+		prefix: "/vod/intake",
+		audience: "customer",
+		minRole: "OPERATOR",
+		reason:
+			"Work order validation and job creation are operational POST requests",
+	},
+	{
 		prefix: "/vod/new",
 		audience: "customer",
 		minRole: "OPERATOR",

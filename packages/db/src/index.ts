@@ -68,6 +68,7 @@ export {
 	FILE_QC_INTAKE_REFERENCE_SELECT,
 	FileQcInvalidRequest,
 	FileQcRequestConflict,
+	fileQcReferenceMeasurementSha256,
 	parseFileQcProfileSnapshot,
 	parseFileQcSourceIdentity,
 	verifiedFileQcIntakeReference,

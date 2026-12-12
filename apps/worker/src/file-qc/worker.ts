@@ -456,7 +456,6 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 											},
 											outputAnalysis: analysis,
 											outputTimeline: observedVideoTimeline,
-											referenceTimeline: referenceTimeline?.data ?? null,
 										})
 									: undefined;
 							const report = await evaluateFileQcSignals({

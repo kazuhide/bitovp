@@ -61,6 +61,7 @@ export const fileQcReferenceSnapshotSchema = z.object({
 	reportId: z.uuid(),
 	target: fileQcTargetIdentitySchema,
 	byteCount: z.number().int().positive(),
+	measurementSha256: fileQcTargetIdentitySchema.shape.sha256,
 	findings: z
 		.array(
 			z.object({

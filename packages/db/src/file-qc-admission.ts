@@ -282,6 +282,23 @@ export const FILE_QC_INTAKE_REFERENCE_SELECT = {
 	targetBytes: true,
 } satisfies Prisma.FileQcJobSelect;
 
+/** The persisted measurements used to compare observations against a finished intake. */
+export function fileQcReferenceMeasurementSha256({
+	provenance,
+	structuralProbe,
+	signalSummary,
+}: {
+	provenance: unknown;
+	structuralProbe: unknown;
+	signalSummary: unknown;
+}) {
+	return verificationRequestSha256({
+		provenance,
+		structuralProbe,
+		signalSummary,
+	});
+}
+
 export function verifiedFileQcIntakeReference(
 	report: Prisma.FileQcJobGetPayload<{
 		select: typeof FILE_QC_INTAKE_REFERENCE_SELECT;
@@ -341,6 +358,8 @@ async function retainIntakeReference(
 		select: {
 			...FILE_QC_INTAKE_REFERENCE_SELECT,
 			id: true,
+			structuralProbe: true,
+			signalSummary: true,
 			findings: {
 				where: { confirmedIntentional: true },
 				orderBy: { id: "asc" },
@@ -388,6 +407,7 @@ async function retainIntakeReference(
 		formatVersion: 1,
 		reportId: report.id,
 		...reference,
+		measurementSha256: fileQcReferenceMeasurementSha256(report),
 		findings,
 	});
 	if (!snapshot.success) throw unavailable();

@@ -2178,7 +2178,15 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const lease = await claimFileQcJob(a, { id: job.id, leaseMs: 30_000 });
 			if (!lease) throw new Error("Expected a File QC claim");
 			const { qcJobId: _findingJob, ...finding } = findingData(job.id);
-			const evidence = reportEvidence(job, sourceIdentity, digest, "FAIL");
+			const initialTrack = {
+				track: { stream: 0, isDolbyE: false },
+				silence: [{ startMs: 1_000, endMs: 5_000 }],
+			};
+			const signalSummary = { completed: true, audio: [initialTrack] };
+			const evidence = {
+				...reportEvidence(job, sourceIdentity, digest, "FAIL"),
+				signalSummary,
+			};
 			await expect(
 				finalizeFileQcJob(a, lease, {
 					...evidence,
@@ -2222,16 +2230,29 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 			expect(approved).toMatchObject({ confirmedIntentional: true });
 			if (!approved) throw new Error("Expected the intentional confirmation");
-			const { job: bound } = await createFileQcJob(a, {
+			const boundRequest = {
 				...request,
 				referenceQcJobId: job.id.toUpperCase(),
 				compareKnownIntakeFindings: true,
+				triggerKey: randomUUID(),
+			};
+			const { job: bound } = await createFileQcJob(a, boundRequest);
+			const select = {
+				provenance: true,
+				structuralProbe: true,
+				signalSummary: true,
+			} as const;
+			const initialMeasurements = await a.fileQcJob.findUniqueOrThrow({
+				where: { id: job.id },
+				select,
 			});
+			const measurementSha256 = verificationRequestSha256(initialMeasurements);
 			expect(bound.referenceQcJobId).toBe(job.id);
 			expect(bound.referenceSnapshot).toMatchObject({
 				reportId: job.id,
 				target: evidence.provenance.target,
 				byteCount: 42,
+				measurementSha256,
 				findings: [
 					{
 						findingId: reportFinding.id,
@@ -2254,6 +2275,37 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					compareKnownIntakeFindings: true,
 				}),
 			).rejects.toBeInstanceOf(FileQcRequestConflict);
+
+			const updatedMeasurements = await a.fileQcJob.update({
+				where: { id: job.id },
+				data: {
+					signalSummary: {
+						...signalSummary,
+						audio: [
+							{
+								...initialTrack,
+								observedClock: {
+									firstPts: 0,
+									endPts: 240_000,
+									sampleRate: 48_000,
+								},
+							},
+						],
+					},
+				},
+				select,
+			});
+			const updatedSha256 = verificationRequestSha256(updatedMeasurements);
+			expect(updatedSha256).not.toBe(measurementSha256);
+			await expect(createFileQcJob(a, boundRequest)).resolves.toMatchObject({
+				replayed: true,
+				job: { id: bound.id, referenceSnapshot: { measurementSha256 } },
+			});
+			await expect(
+				createFileQcJob(a, { ...request, compareKnownIntakeFindings: true }),
+			).resolves.toMatchObject({
+				job: { referenceSnapshot: { measurementSha256: updatedSha256 } },
+			});
 
 			await expect(
 				reviewFileQcFinding(a, job.id, reportFinding.id, {

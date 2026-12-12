@@ -1,4 +1,4 @@
-import { qcProfileRulesSchema } from "@bitovp/core";
+import { qcProfileRulesSchema, verificationRequestSha256 } from "@bitovp/core";
 import { expect, it } from "vitest";
 import { evaluateFileQcSignals } from "./evaluate-signals";
 import type { FileQcAnalysis } from "./parser";
@@ -80,7 +80,7 @@ const timeline: FileQcVideoTimeline = {
 	lastPts: 99,
 	cadenceTicks: 1,
 };
-const expected = {
+const retainedFindings = {
 	formatVersion: 1,
 	reportId,
 	target,
@@ -108,11 +108,21 @@ const reference = {
 	status: "FINISHED",
 	mode: "FULL",
 	provenance: { target, runtime },
+	targetSha256: target.sha256,
+	structuralProbe: { observedVideoTimeline: timeline },
 	signalSummary: {
 		...scan,
 		video: [{ ...scan.video[0], black: [intakeBlack] }],
 	},
 } as const;
+const expected = {
+	...retainedFindings,
+	measurementSha256: verificationRequestSha256({
+		provenance: reference.provenance,
+		structuralProbe: reference.structuralProbe,
+		signalSummary: reference.signalSummary,
+	}),
+};
 const input = {
 	profile: "STRICT_DUAL_FULL",
 	jobId,
@@ -124,7 +134,6 @@ const input = {
 	outputTools: runtime,
 	outputAnalysis: scan,
 	outputTimeline: timeline,
-	referenceTimeline: timeline,
 } as const satisfies Parameters<typeof createObservedFileQcIntakeComparison>[0];
 
 it("retains matched findings and their original severity in the measured output report", async () => {
@@ -204,6 +213,76 @@ it("keeps silence severity when the exact decoded audio clock is absent or diffe
 			compare?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, outputBlack, "ERROR"),
 		).toMatchObject({ status: "MATCHED" });
 	}
+});
+
+it("withholds comparison when missing or different intake measurements are replaced after admission", () => {
+	const track = scan.audio[0];
+	if (!track) throw new Error("Missing fixture audio stream");
+	const admittedSignalSummary = {
+		...reference.signalSummary,
+		audio: [{ ...track, observedClock: undefined }],
+	};
+	const expectedAtAdmission = {
+		...expected,
+		measurementSha256: verificationRequestSha256({
+			provenance: reference.provenance,
+			structuralProbe: reference.structuralProbe,
+			signalSummary: admittedSignalSummary,
+		}),
+	};
+	const before = createObservedFileQcIntakeComparison({
+		...input,
+		expected: expectedAtAdmission,
+		reference: { ...reference, signalSummary: admittedSignalSummary },
+	});
+	expect(
+		before?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, silence, "ERROR"),
+	).toBeNull();
+	expect(
+		before?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, outputBlack, "ERROR"),
+	).toMatchObject({
+		status: "MATCHED",
+	});
+	const after = createObservedFileQcIntakeComparison({
+		...input,
+		expected: expectedAtAdmission,
+	});
+	expect(
+		after?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, silence, "ERROR")?.status,
+	).not.toBe("MATCHED");
+
+	const retainedMeasurements = {
+		provenance: reference.provenance,
+		structuralProbe: reference.structuralProbe,
+		signalSummary: reference.signalSummary,
+	};
+	for (const original of [
+		{ ...retainedMeasurements, signalSummary: null },
+		{ ...retainedMeasurements, structuralProbe: {} },
+		{
+			...retainedMeasurements,
+			provenance: {
+				target,
+				runtime: { ...runtime, ffmpegVersion: "prior-ffmpeg" },
+			},
+		},
+	]) {
+		expect(
+			createObservedFileQcIntakeComparison({
+				...input,
+				expected: {
+					...expected,
+					measurementSha256: verificationRequestSha256(original),
+				},
+			}),
+		).toBeUndefined();
+	}
+	expect(
+		createObservedFileQcIntakeComparison({
+			...input,
+			expected: retainedFindings,
+		}),
+	).toBeUndefined();
 });
 
 it.each([

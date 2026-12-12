@@ -8,6 +8,7 @@ import {
 	type StandardFileQcProfile,
 	verificationRequestSha256,
 } from "@bitovp/core";
+import { fileQcReferenceMeasurementSha256 } from "@bitovp/db";
 import { z } from "zod";
 import type { FileQcAnalysis, FileQcInterval } from "./parser";
 import {
@@ -57,6 +58,9 @@ const provenance = z.object({
 	target: fileQcTargetIdentitySchema,
 	runtime: toolVersions,
 });
+const timelineProbe = z.object({
+	observedVideoTimeline: fileQcVideoTimelineSchema,
+});
 
 function containsInterval(
 	ranges: readonly FileQcInterval[],
@@ -88,14 +92,15 @@ export function createObservedFileQcIntakeComparison(input: {
 		direction: "INTAKE" | "OUTPUT";
 		mode: "FULL" | "FAST_STRUCTURAL";
 		provenance: unknown;
+		structuralProbe: unknown;
 		signalSummary: unknown;
+		targetSha256: string | null;
 	} | null;
 	file: { sha256: string; bytes: number };
 	outputAlgorithmVersion: string;
 	outputTools: unknown;
 	outputAnalysis: FileQcAnalysis | null;
 	outputTimeline: FileQcVideoTimeline | null;
-	referenceTimeline: FileQcVideoTimeline | null;
 }): FileQcIntakeComparison | undefined {
 	const { reference, file } = input;
 	const expected = fileQcReferenceSnapshotSchema.safeParse(input.expected).data;
@@ -105,9 +110,11 @@ export function createObservedFileQcIntakeComparison(input: {
 		reference?.mode !== "FULL" ||
 		reference.direction !== "INTAKE" ||
 		reference.status !== "FINISHED" ||
+		reference.targetSha256 !== expected.target.sha256 ||
 		file.sha256 !== expected.target.sha256 ||
 		file.bytes !== expected.byteCount ||
-		input.outputAlgorithmVersion !== expected.target.algorithmVersion
+		input.outputAlgorithmVersion !== expected.target.algorithmVersion ||
+		fileQcReferenceMeasurementSha256(reference) !== expected.measurementSha256
 	)
 		return undefined;
 	const observed = provenance.safeParse(reference.provenance).data;
@@ -124,9 +131,8 @@ export function createObservedFileQcIntakeComparison(input: {
 	)
 		return undefined;
 
-	const intakeTimeline = fileQcVideoTimelineSchema.safeParse(
-		input.referenceTimeline,
-	).data;
+	const intakeTimeline = timelineProbe.safeParse(reference.structuralProbe).data
+		?.observedVideoTimeline;
 	const outputTimeline = fileQcVideoTimelineSchema.safeParse(
 		input.outputTimeline,
 	).data;

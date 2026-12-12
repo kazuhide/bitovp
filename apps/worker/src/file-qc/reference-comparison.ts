@@ -4,6 +4,7 @@ import {
 	fileQcReferenceRule,
 	fileQcReferenceSnapshotSchema,
 	fileQcTargetIdentitySchema,
+	matchesFileQcReferenceAudioClock,
 	type StandardFileQcProfile,
 	verificationRequestSha256,
 } from "@bitovp/core";
@@ -16,13 +17,6 @@ import {
 
 const index = z.number().int().nonnegative();
 const interval = z.object({ startMs: index, endMs: index });
-const audioClock = z
-	.strictObject({
-		firstPts: z.int(),
-		endPts: z.int(),
-		sampleRate: z.int().min(1).max(768_000),
-	})
-	.refine(({ firstPts, endPts }) => firstPts < endPts);
 const scan = z
 	.object({
 		completed: z.literal(true),
@@ -154,17 +148,12 @@ export function createObservedFileQcIntakeComparison(input: {
 			const matched = output.audio.find(
 				({ track: candidate }) => candidate.stream === track.track.stream,
 			);
-			const intakeClock = audioClock.safeParse(track.observedClock).data;
-			const outputClock = audioClock.safeParse(matched?.observedClock).data;
 			if (
 				!matched ||
-				track.track.isDolbyE ||
-				matched.track.isDolbyE ||
-				!intakeClock ||
-				!outputClock ||
-				intakeClock.sampleRate !== outputClock.sampleRate ||
-				intakeClock.firstPts !== outputClock.firstPts ||
-				intakeClock.endPts !== outputClock.endPts
+				!matchesFileQcReferenceAudioClock(
+					{ ...track.track, clock: track.observedClock },
+					{ ...matched.track, clock: matched.observedClock },
+				)
 			)
 				return [];
 			return [

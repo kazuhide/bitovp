@@ -19,6 +19,43 @@ import {
 type Severity = FileQcFinding["severity"];
 type EligibleRule = "VIDEO_BLACK_FRAME" | "AUDIO_SILENCE";
 
+const observedAudioClockSchema = z
+	.strictObject({
+		firstPts: z.int(),
+		endPts: z.int(),
+		sampleRate: z.int().min(1).max(768_000),
+	})
+	.refine(({ firstPts, endPts }) => firstPts < endPts);
+
+export type FileQcReferenceAudioObservation = {
+	stream: number;
+	isDolbyE: boolean;
+	clock: unknown;
+};
+
+export function matchesFileQcReferenceAudioClock(
+	intake: FileQcReferenceAudioObservation,
+	output: FileQcReferenceAudioObservation,
+): boolean {
+	if (
+		!Number.isSafeInteger(intake.stream) ||
+		intake.stream < 0 ||
+		intake.stream !== output.stream ||
+		intake.isDolbyE !== false ||
+		output.isDolbyE !== false
+	)
+		return false;
+	const expected = observedAudioClockSchema.safeParse(intake.clock).data;
+	const measured = observedAudioClockSchema.safeParse(output.clock).data;
+	return (
+		expected !== undefined &&
+		measured !== undefined &&
+		expected.firstPts === measured.firstPts &&
+		expected.endPts === measured.endPts &&
+		expected.sampleRate === measured.sampleRate
+	);
+}
+
 export const fileQcReferenceSnapshotSchema = z.object({
 	formatVersion: z.literal(1),
 	reportId: z.uuid(),

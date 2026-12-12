@@ -245,6 +245,7 @@ export {
 	fileQcReferenceRule,
 	fileQcReferenceSnapshotSchema,
 	fileQcReviewedInterval,
+	matchesFileQcReferenceAudioClock,
 } from "./file-qc/reference-diff";
 export type { RemediationAttemptReservation } from "./file-qc/remediation-attempts";
 export {

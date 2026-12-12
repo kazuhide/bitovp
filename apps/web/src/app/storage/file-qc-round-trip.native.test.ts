@@ -365,6 +365,7 @@ it.runIf(run)(
 				512 * 1024 ** 2,
 				expect.any(AbortSignal),
 				expect.any(Function),
+				{ waitForCapacity: false },
 			);
 			expect(admitQualityWork).toHaveBeenNthCalledWith(
 				2,

@@ -1,3 +1,8 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	inspectFileQcRangeStructure,
@@ -7,9 +12,21 @@ import {
 
 const execute = vi.hoisted(() => vi.fn());
 
-vi.mock("node:child_process", async () => {
+vi.mock("node:child_process", async (original) => {
 	const { promisify } = await import("node:util");
-	return { execFile: Object.assign(vi.fn(), { [promisify.custom]: execute }) };
+	return {
+		...(await original<typeof import("node:child_process")>()),
+		execFile: Object.assign(vi.fn(), {
+			[promisify.custom]: (...args: unknown[]) => {
+				const result = execute(...args);
+				if (result.child) return result;
+				const child = new EventEmitter();
+				const close = () => child.emit("close");
+				void result.then(close, close);
+				return Object.assign(result, { child });
+			},
+		}),
+	};
 });
 
 afterEach(() => {
@@ -452,6 +469,70 @@ describe("File QC structural subprocess boundary", () => {
 	const localPath = "/private/staging/input.mov";
 	const ffprobePath = "/fixture/ffprobe";
 	const probeJson = { stdout: JSON.stringify(ffprobe) };
+
+	it.each([
+		"ffprobe",
+		"MediaInfo",
+	] as const)("waits for the real %s child to close after caller cancellation", async (tool) => {
+		const directory = await mkdtemp(join(tmpdir(), "file-qc-probe-close-"));
+		const launcher = join(directory, "probe");
+		const { execFile } =
+			await vi.importActual<typeof import("node:child_process")>(
+				"node:child_process",
+			);
+		const realExec = promisify(execFile);
+		let markReady!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			markReady = resolve;
+		});
+		let closed: Promise<void> | undefined;
+		let closeSignal: NodeJS.Signals | null | undefined;
+		if (tool === "MediaInfo") execute.mockResolvedValueOnce(probeJson);
+		execute.mockImplementationOnce((binary, args, options) => {
+			const result = realExec(binary, args, options);
+			closed = new Promise<void>((resolve) => {
+				result.child.once("close", (_code, signal) => {
+					closeSignal = signal;
+					resolve();
+				});
+			});
+			result.child.stdout?.once("data", markReady);
+			return result;
+		});
+		const controller = new AbortController();
+		const reason = new Error("Fixture canceled");
+		const signal = AbortSignal.any([
+			controller.signal,
+			AbortSignal.timeout(4_000),
+		]);
+		try {
+			await writeFile(
+				launcher,
+				"#!/bin/sh\ntrap '' TERM\nprintf 'ready\\n'\nexec /bin/sleep 30\n",
+				{
+					mode: 0o700,
+				},
+			);
+			const outcome = inspectFileQcStructure(localPath, {
+				ffprobePath: tool === "ffprobe" ? launcher : ffprobePath,
+				mediaInfoPath: launcher,
+				signal,
+			}).catch((error: unknown) => error);
+			await Promise.race([
+				ready,
+				outcome.then(() => {
+					throw new Error("The fixture probe closed before it was ready");
+				}),
+			]);
+			controller.abort(reason);
+			expect(await outcome).toBe(reason);
+			expect(closeSignal).toBe("SIGKILL");
+		} finally {
+			controller.abort(reason);
+			await closed;
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
 
 	it("requires a confirmed MOV or MP4 container only for bounded range inspection", async () => {
 		const formats = "mov,mp4,m4a,3gp,3g2,mj2";

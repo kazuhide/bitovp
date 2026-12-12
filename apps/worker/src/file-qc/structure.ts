@@ -623,15 +623,33 @@ async function executeStructureProbe(
 ) {
 	try {
 		signal?.throwIfAborted();
-		const result = await exec(binary, argv, {
+		const execution = exec(binary, argv, {
 			timeout: 60_000,
 			killSignal: "SIGKILL",
 			maxBuffer: 4 * 1024 * 1024,
 			encoding: "utf8",
-			signal,
 			env: binary === nativeMediaInfo ? {} : undefined,
 		});
-		return JSON.parse(result.stdout) as unknown;
+		const { child } = execution;
+		const closed = new Promise<void>((resolve) => {
+			child.once("close", () => resolve());
+		});
+		// execFile's killSignal applies to timeout and buffer limits. Cancel
+		// these read-only probes directly and wait for the child and its pipes.
+		const abort = () => {
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			child.kill("SIGKILL");
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		try {
+			if (signal?.aborted) abort();
+			const result = await execution.finally(() => closed);
+			signal?.throwIfAborted();
+			return JSON.parse(result.stdout) as unknown;
+		} finally {
+			signal?.removeEventListener("abort", abort);
+		}
 	} catch (error) {
 		signal?.throwIfAborted();
 		if (optional && (error as NodeJS.ErrnoException).code === "ENOENT")

@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -16,7 +16,15 @@ vi.mock("node:child_process", async (original) => {
 	const { promisify } = await import("node:util");
 	return {
 		...(await original<typeof import("node:child_process")>()),
-		execFile: Object.assign(vi.fn(), { [promisify.custom]: executeProbe }),
+		execFile: Object.assign(vi.fn(), {
+			[promisify.custom]: (...args: unknown[]) => {
+				const result = executeProbe(...args);
+				const child = new EventEmitter();
+				const close = () => child.emit("close");
+				void result.then(close, close);
+				return Object.assign(result, { child });
+			},
+		}),
 	};
 });
 

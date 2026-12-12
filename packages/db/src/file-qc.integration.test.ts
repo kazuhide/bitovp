@@ -1115,7 +1115,15 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const credential = await tenant.credential.create({
 				data: credentialData(),
 			});
-			const tied = new Date("2026-01-01T00:00:00.000Z");
+			const [clockEdge] = await tenant.$queryRaw<
+				{ now: Date; createdAt: Date }[]
+			>`
+				SELECT observed AS "now", observed::timestamp(3) AS "createdAt"
+				FROM (VALUES (TIMESTAMP '2026-01-01 00:00:00.000750')) AS clock(observed)
+			`;
+			if (!clockEdge) throw new Error("Missing fixture clock");
+			const tied = clockEdge.createdAt;
+			expect(tied.getTime()).toBe(clockEdge.now.getTime() + 1);
 			const entry = (position: number, size: number, createdAt = tied) => ({
 				...jobData(credential.id),
 				id: `00000000-0000-4000-8000-${position.toString().padStart(12, "0")}`,
@@ -1149,6 +1157,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			if (!after) throw new Error("Missing discovery cursor");
 			const cursor = { through: first.through, after };
 			await tenant.fileQcJob.delete({ where: { id: after.id } });
+			await tenant.fileQcJob.update({
+				where: { id: smaller.id },
+				data: { createdAt: first.through },
+			});
 			const arrival = entry(10, 25, new Date(first.through.getTime() + 1));
 			await tenant.fileQcJob.create({ data: arrival });
 			const second = await pageClaimableFileQcJobs(tenant, 8, cursor);

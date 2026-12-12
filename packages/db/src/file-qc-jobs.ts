@@ -40,6 +40,18 @@ export async function fileQcDatabaseTime(prisma: AppTransactionClient) {
 	return clock.now;
 }
 
+/** Match the stored creation precision while keeping the lease comparison clock. */
+export async function fileQcDiscoveryClock(prisma: AppTransactionClient) {
+	const [clock] = await prisma.$queryRaw<{ now: Date; createdThrough: Date }[]>`
+		WITH clock AS MATERIALIZED (
+			SELECT (clock_timestamp() AT TIME ZONE 'UTC') AS "now"
+		)
+		SELECT "now", "now"::timestamp(3) AS "createdThrough" FROM clock
+	`;
+	if (!clock) throw new Error("File QC database clock unavailable");
+	return clock;
+}
+
 function leaseDeadline(now: Date, leaseMs: number): Date {
 	if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > 86_400_000)
 		throw new RangeError("Invalid File QC lease duration");
@@ -171,8 +183,8 @@ export async function pageClaimableFileQcJobs(
 	)
 		throw new RangeError("Invalid File QC discovery limit");
 	return prisma.$transaction(async (tx) => {
-		const now = await fileQcDatabaseTime(tx);
-		const through = cursor?.through ?? now;
+		const { now, createdThrough } = await fileQcDiscoveryClock(tx);
+		const through = cursor?.through ?? createdThrough;
 		const after = cursor?.after;
 		const rows = await tx.fileQcJob.findMany({
 			where: {

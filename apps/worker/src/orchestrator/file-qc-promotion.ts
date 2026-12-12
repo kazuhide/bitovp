@@ -34,6 +34,10 @@ type StagedFile = { path: string; sha256: string; bytes: number };
 type PublicationWorkerOptions = {
 	prisma: AppPrismaClient;
 	lease: () => FileQcPublicationLease;
+	/** Serialize this terminal write with renewal of the same delivery attempt. */
+	settleFirstConflict?: (
+		settle: (lease: FileQcPublicationLease) => Promise<boolean>,
+	) => Promise<boolean>;
 	resolveCredential(id: string): Promise<BrowserCredential>;
 	scratchRoot: string;
 	signal: AbortSignal;
@@ -235,15 +239,15 @@ async function deliverAuthorizedFile(
 					)
 						throw error;
 					signal.throwIfAborted();
-					const blocked = await rejectFirstFileQcPublicationConflict(
-						prisma,
-						lease(),
-						{
+					const reject = (ownedLease: FileQcPublicationLease) =>
+						rejectFirstFileQcPublicationConflict(prisma, ownedLease, {
 							intent,
 							firstCreateToken: prepared.firstCreateToken,
 							observedVersionId: error.observedVersionId,
-						},
-					);
+						});
+					const blocked = await (options.settleFirstConflict
+						? options.settleFirstConflict(reject)
+						: reject(lease()));
 					if (!blocked) throw error;
 					return null;
 				}

@@ -3614,6 +3614,84 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const candidate = await readFileQcPromotionCandidate(a, f.lease);
 			expect(candidate?.stagingIdentity).toEqual(publicationStagedVersion);
 			expect(await readFileQcPromotionCandidate(b, f.lease)).toBeNull();
+			await expect(prepareFileQcPublication(a, f.lease)).resolves.toMatchObject(
+				{
+					decision: "AUTHORIZED",
+				},
+			);
+			const activityLocked = barrier<number>();
+			const releaseActivity = barrier<void>();
+			const deactivation = admin.$transaction(
+				async (tx) => {
+					await tx.organization.update({
+						where: { id: orgA },
+						data: { active: false },
+					});
+					activityLocked.resolve(await backendPid(tx));
+					await releaseActivity.promise;
+				},
+				{ timeout: 10_000 },
+			);
+			try {
+				const holder = await Promise.race([
+					activityLocked.promise,
+					deactivation.then(() => {
+						throw new Error(
+							"Organization update settled before the lock check",
+						);
+					}),
+				]);
+				let settled = false;
+				let waitedForActivity = false;
+				const attempt = beginFileQcPromotion(a, f.lease, f.readback).finally(
+					() => {
+						settled = true;
+					},
+				);
+				const outcomes = Promise.allSettled([deactivation, attempt]);
+				try {
+					await expect
+						.poll(async () => {
+							const [state] = await admin.$queryRaw<{ waiting: boolean }[]>`
+							SELECT EXISTS (
+								SELECT 1 FROM pg_stat_activity
+								WHERE datname = current_database() AND query LIKE '%UPDATE%"EncodingJob"%'
+									AND ${holder}::integer = ANY(pg_blocking_pids(pid))
+							) AS waiting`;
+							waitedForActivity ||= state?.waiting === true;
+							return waitedForActivity || settled;
+						})
+						.toBe(true);
+				} finally {
+					releaseActivity.resolve();
+					await outcomes;
+				}
+				await deactivation;
+				const racedIntent = await attempt;
+				// Release a fixture promotion before a failed assertion so teardown can remove it.
+				if (racedIntent)
+					await completeFileQcPublication(a, f.lease, f.delivery);
+				expect(racedIntent).toBeNull();
+				expect(waitedForActivity).toBe(true);
+				await expect(prepareFileQcPublication(a, f.lease)).resolves.toBeNull();
+				await expect(
+					readFileQcPromotionCandidate(a, f.lease),
+				).resolves.toBeNull();
+				await expect(
+					a.encodingJob.findUniqueOrThrow({ where: { id: f.lease.id } }),
+				).resolves.toMatchObject({
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: f.output.id,
+					fileQcPromotionIntent: null,
+					fileQcPublicationReceipt: null,
+					attemptClaimedAt: f.lease.attemptClaimedAt,
+				});
+			} finally {
+				await admin.organization.update({
+					where: { id: orgA },
+					data: { active: true },
+				});
+			}
 			expect(
 				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
 			).toMatchObject({
@@ -3744,9 +3822,23 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 				}),
 			).toBe(false);
-			expect(await completeFileQcPublication(a, f.lease, f.delivery)).toBe(
-				true,
-			);
+			await admin.organization.update({
+				where: { id: orgA },
+				data: { active: false },
+			});
+			try {
+				await expect(loadFileQcPromotion(a, f.lease)).resolves.toEqual(
+					candidate,
+				);
+				expect(await completeFileQcPublication(a, f.lease, f.delivery)).toBe(
+					true,
+				);
+			} finally {
+				await admin.organization.update({
+					where: { id: orgA },
+					data: { active: true },
+				});
+			}
 			await expect(
 				recordAbandonedFileQcStagingFailure(
 					a,

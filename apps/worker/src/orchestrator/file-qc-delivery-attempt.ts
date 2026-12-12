@@ -32,7 +32,7 @@ export const outsideFileQcDeliveryWhere = {
 export type FileQcDeliveryHandler = (
 	options: Pick<
 		Parameters<typeof deliverFileQcPromotion>[0],
-		"prisma" | "lease" | "signal"
+		"prisma" | "lease" | "settleFirstConflict" | "signal"
 	>,
 ) => Promise<boolean>;
 
@@ -61,8 +61,9 @@ export async function runFileQcDeliveryAttempt({
 	let lease = initialLease;
 	let renewing: Promise<void> | undefined;
 	let renewalUnconfirmed = false;
+	let settlingFirstConflict = false;
 	const timer = setInterval(() => {
-		if (renewing || controller.signal.aborted) return;
+		if (renewing || settlingFirstConflict || controller.signal.aborted) return;
 		renewing = updateFileQcPublicationAttempt(prisma, lease, "RENEW")
 			.then((result) => {
 				if (!result?.attemptClaimedAt) {
@@ -89,6 +90,16 @@ export async function runFileQcDeliveryAttempt({
 			lease: () => {
 				controller.signal.throwIfAborted();
 				return lease;
+			},
+			async settleFirstConflict(settle) {
+				settlingFirstConflict = true;
+				try {
+					await renewing;
+					controller.signal.throwIfAborted();
+					return await settle(lease);
+				} finally {
+					settlingFirstConflict = false;
+				}
 			},
 			signal: controller.signal,
 		});

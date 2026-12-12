@@ -41,6 +41,16 @@ ALTER TABLE "EncodingJob"
 
 CREATE INDEX "EncodingJob_file_qc_publication_report_idx" ON "EncodingJob"("organizationId", "fileQcPublicationReportId");
 
+CREATE FUNCTION bitovp_lock_file_qc_publication_active_org() RETURNS boolean
+LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, public AS $$
+  SELECT COALESCE((
+    SELECT true FROM public."Organization" AS org
+    WHERE org.id = NULLIF(current_setting('bitovp.organization_id', true), '')::uuid
+      AND org.active
+    FOR SHARE
+  ), false)
+$$;
+
 CREATE FUNCTION bitovp_keep_file_qc_publication() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 DECLARE
@@ -133,6 +143,14 @@ BEGIN
   THEN
     RAISE EXCEPTION 'File QC publication requires its retained output report'
       USING ERRCODE = '23514', CONSTRAINT = 'EncodingJob_file_qc_publication_transition';
+  END IF;
+  -- Serialize the first write authorization with deactivation. An existing
+  -- promotion retains its authority to confirm the storage outcome.
+  IF OLD."fileQcPublicationPhase" = 'AWAITING_FILE_QC'
+     AND NEW."fileQcPublicationPhase" = 'PROMOTING'
+     AND NOT bitovp_lock_file_qc_publication_active_org()
+  THEN
+    RETURN NULL;
   END IF;
   RETURN NEW;
 END;

@@ -1159,15 +1159,26 @@ async function assessFileQcPromotion(
 	);
 }
 
+async function lockActivePublicationOrganization(tx: AppTransactionClient) {
+	const [organization] = await tx.$queryRaw<{ active: boolean }[]>`
+		SELECT public.bitovp_lock_file_qc_publication_active_org() AS active
+	`;
+	return organization?.active === true;
+}
+
 /** Read-only inspection of authorization for the retained staged report. */
 export async function readFileQcPromotionCandidate(
 	prisma: AppPrismaClient,
 	lease: FileQcPublicationLease,
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
-	return prisma.$transaction(async (tx) => {
+	return withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
-		if (assessment?.decision !== "AUTHORIZED") return null;
+		if (
+			assessment?.decision !== "AUTHORIZED" ||
+			!(await lockActivePublicationOrganization(tx))
+		)
+			return null;
 		const { intent, context, stagingIdentity } = assessment;
 		return { intent, context, stagingIdentity };
 	});
@@ -1250,6 +1261,8 @@ export async function prepareFileQcPublication(
 	const organizationId = requireFileQcOrganization(prisma);
 	return withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
+		if (assessment?.decision === "AUTHORIZED")
+			return (await lockActivePublicationOrganization(tx)) ? assessment : null;
 		if (assessment?.decision !== "DENIED") return assessment;
 		await recordFileQcPublicationBlock(
 			tx,
@@ -1320,7 +1333,8 @@ export async function beginFileQcPromotion(
 		)
 			return null;
 		const { intent } = assessment;
-		await tx.encodingJob.update({
+		// The transition trigger locks the current organization's active row.
+		const { count } = await tx.encodingJob.updateMany({
 			where: { id: lease.id, organizationId },
 			data: {
 				fileQcPublicationPhase: "PROMOTING",
@@ -1332,7 +1346,7 @@ export async function beginFileQcPromotion(
 				},
 			},
 		});
-		return intent;
+		return count ? intent : null;
 	});
 }
 

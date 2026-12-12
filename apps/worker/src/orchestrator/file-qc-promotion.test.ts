@@ -10,7 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
-import type { AppPrismaClient } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	ENCODING_ATTEMPT_LEASE_MS,
+	type FileQcPublicationLease,
+} from "@bitovp/db";
 import {
 	type BrowserCredential,
 	ObjectCreateConflictError,
@@ -18,6 +22,7 @@ import {
 	S3PublicationDestinationOccupiedError,
 } from "@bitovp/storage";
 import { afterEach, expect, it, vi } from "vitest";
+import { runFileQcDeliveryAttempt } from "./file-qc-delivery-attempt";
 import { deliverFileQcPromotion } from "./file-qc-promotion";
 
 const db = vi.hoisted(() => ({
@@ -28,6 +33,7 @@ const db = vi.hoisted(() => ({
 	rejectOccupiedFileQcDestination: vi.fn(),
 	rejectFirstFileQcPublicationConflict: vi.fn(),
 	completeFileQcPublication: vi.fn(),
+	updateFileQcPublicationAttempt: vi.fn(),
 }));
 vi.mock("@bitovp/db", async (original) => ({
 	...(await original<typeof import("@bitovp/db")>()),
@@ -99,7 +105,16 @@ function competingDestination() {
 	);
 }
 
+function deferred<T = void>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
 afterEach(async () => {
+	vi.useRealTimers();
 	await Promise.all(
 		directories
 			.splice(0)
@@ -276,27 +291,87 @@ it("recovers an accepted create after a lost response using one write", async ()
 	);
 });
 
-it("settles a definitive first conditional conflict after reading a different version with a renewed lease", async () => {
+it("settles the original first conflict across an in-flight renewal of its own lease", async () => {
 	const f = await fixture();
 	prepareFirstPromotion();
-	let claimedAt = new Date(0);
-	f.options.lease = () => ({ id: encodingJobId, attemptClaimedAt: claimedAt });
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	const initial = f.options.lease();
+	const renewed = { ...initial, attemptClaimedAt: new Date(10_000) };
+	const renewal = deferred<{
+		phase: "PROMOTING";
+		attemptClaimedAt: Date;
+	}>();
+	const readback = deferred();
+	const writing = deferred();
+	const finishWrite = deferred();
+	let blocked = false;
+	const prisma = {
+		encodingJob: {
+			findUnique: async () => ({
+				status: blocked ? "QC_FAILED" : "RUNNING",
+				fileQcPublicationPhase: blocked ? "BLOCKED" : "PROMOTING",
+				attemptClaimedAt: blocked ? null : renewed.attemptClaimedAt,
+			}),
+		},
+	} as unknown as AppPrismaClient;
+	db.updateFileQcPublicationAttempt.mockImplementation(
+		(_prisma, _lease, method) =>
+			method === "RENEW"
+				? renewal.promise
+				: Promise.resolve({ phase: "PROMOTING", attemptClaimedAt: null }),
+	);
+	db.rejectFirstFileQcPublicationConflict.mockImplementation(
+		async (_prisma, lease: FileQcPublicationLease) => {
+			if (lease.attemptClaimedAt !== renewed.attemptClaimedAt) return false;
+			writing.resolve();
+			await finishWrite.promise;
+			blocked = true;
+			return true;
+		},
+	);
 	f.createDelivery.mockRejectedValueOnce(new ObjectCreateConflictError());
 	f.readDelivery
 		.mockResolvedValueOnce(null)
 		.mockImplementationOnce(async () => {
-			claimedAt = new Date(10_000);
+			vi.advanceTimersByTime(ENCODING_ATTEMPT_LEASE_MS / 6);
+			readback.resolve();
 			throw competingDestination();
 		});
-	db.rejectFirstFileQcPublicationConflict.mockResolvedValueOnce(true);
 
-	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(false);
+	const result = runFileQcDeliveryAttempt({
+		prisma,
+		lease: initial,
+		deliver: (options) => deliverFileQcPromotion({ ...f.options, ...options }),
+		onRenewed: vi.fn(),
+	});
+	await readback.promise;
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const writesBeforeRenewal =
+		db.rejectFirstFileQcPublicationConflict.mock.calls.length;
+	renewal.resolve({
+		phase: "PROMOTING",
+		attemptClaimedAt: renewed.attemptClaimedAt,
+	});
+	const terminalWriteInFlight = await Promise.race([
+		writing.promise.then(() => true),
+		result.then(() => false),
+	]);
+	if (terminalWriteInFlight)
+		vi.advanceTimersByTime(ENCODING_ATTEMPT_LEASE_MS / 6);
+	finishWrite.resolve();
+	await expect(result).resolves.toEqual({ status: "QC_FAILED" });
+	expect(writesBeforeRenewal).toBe(0);
+	expect(db.updateFileQcPublicationAttempt).toHaveBeenCalledExactlyOnceWith(
+		prisma,
+		initial,
+		"RENEW",
+	);
 	expect(f.readDelivery).toHaveBeenCalledTimes(2);
 	expect(f.createDelivery).toHaveBeenCalledOnce();
 	expect(f.createDelivery).toHaveBeenCalledAfter(db.beginFileQcPromotion);
 	expect(
 		db.rejectFirstFileQcPublicationConflict,
-	).toHaveBeenCalledExactlyOnceWith(f.options.prisma, f.options.lease(), {
+	).toHaveBeenCalledExactlyOnceWith(prisma, renewed, {
 		intent: proof.intent,
 		firstCreateToken:
 			db.beginFileQcPromotion.mock.calls[0]?.[2].firstCreateToken,

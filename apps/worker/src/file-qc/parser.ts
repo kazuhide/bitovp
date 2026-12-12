@@ -1245,14 +1245,16 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				if (legacyDuration !== null && legacyDuration < minimumBlackMs / 1000)
 					return;
 				appendVideoRange(track.black, start, end);
-				emitVideo(track, {
-					blackInterval: {
-						interval: {
-							startMs: reportVideoTimeMs(start),
-							endMs: reportVideoTimeMs(end),
+				if (!requireExactVideoEnd) {
+					emitVideo(track, {
+						blackInterval: {
+							interval: {
+								startMs: reportVideoTimeMs(start),
+								endMs: reportVideoTimeMs(end),
+							},
 						},
-					},
-				});
+					});
+				}
 				break;
 			}
 			case "freezedetect": {
@@ -1633,10 +1635,24 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						(endUs === null
 							? null
 							: { numerator: BigInt(endUs), denominator: 1_000_000n });
+					// Native tpad can feed blackdetect a synthetic white frame while
+					// flushing a prefix. Only a successful scan can use that close.
+					const blackRanges =
+						requireExactVideoEnd && !completed
+							? track.black.filter(
+									(range) =>
+										end !== null && compareVideoTimes(range.end, end) < 0n,
+								)
+							: track.black;
+					const black = finishVideoRanges(blackRanges, end, minimumBlackMs);
+					if (requireExactVideoEnd) {
+						for (const interval of black)
+							emitVideo(track, { blackInterval: { interval } });
+					}
 					return {
 						stream: track.stream,
 						idet: [...track.idet.values()],
-						black: finishVideoRanges(track.black, end, minimumBlackMs),
+						black,
 						...finishVideoFreeze(track.freezeEdges, end, completed),
 						cropSamples: byTimestamp(track.cropSamples, ({ atMs, pts }) => {
 							if (track.decodedEndPts !== null && pts !== null) {

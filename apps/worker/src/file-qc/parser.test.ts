@@ -948,6 +948,46 @@ describe("streaming File QC observations", () => {
 		}
 	});
 
+	it("emits an EOF black interval only after a successful native scan", () => {
+		for (const inputFailed of [false, true]) {
+			const events: FileQcParserEvent[] = [];
+			const parser = createFileQcParser({
+				...tracks,
+				requireExactVideoEnd: true,
+				minimumBlackMs: 500,
+				onEvent: (event) => events.push(event),
+			});
+			parser.writeStderr(
+				row("blackdetect@v0", "black_start_pts:0 black_end_pts:750 tb=1/1000") +
+					row("tpad@v0", "Decoded video frame end: pts=2000 tb=1/1000") +
+					row(
+						"blackdetect@v0",
+						"black_start_pts:1000 black_end_pts:2000 tb=1/1000",
+					),
+			);
+			expect(events).toEqual([]);
+			if (inputFailed)
+				parser.writeStderr("[in#0/mov @ 0x1] [error] Error during demuxing\n");
+			parser.writeProgress("out_time_us=2000000\nprogress=end\n");
+			const result = parser.finish({ completed: true });
+			const intervals = [
+				{ startMs: 0, endMs: 750 },
+				...(inputFailed ? [] : [{ startMs: 1_000, endMs: 2_000 }]),
+			];
+			expect(result.completed).toBe(!inputFailed);
+			expect(result.video[0]?.black).toEqual(intervals);
+			expect(
+				events.filter(
+					(event) => "video" in event && "blackInterval" in event.video.signal,
+				),
+			).toEqual(
+				intervals.map((interval) => ({
+					video: { stream: 0, signal: { blackInterval: { interval } } },
+				})),
+			);
+		}
+	});
+
 	it("recognizes real severity tokens, keeps sample bytes split within Unicode, and caps decode evidence", () => {
 		const events: FileQcParserEvent[] = [];
 		const parser = createFileQcParser({

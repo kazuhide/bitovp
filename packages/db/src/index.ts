@@ -103,12 +103,14 @@ export {
 	completeFileQcPublication,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,
+	FILE_QC_PUBLICATION_TRIGGER_PREFIX,
 	fileQcPublicationTriggerKey,
 	findRecoverableFileQcPublications,
 	loadFileQcPromotion,
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
 	readFileQcPromotionCandidate,
+	rejectOccupiedFileQcDestination,
 	updateFileQcPublicationAttempt,
 } from "./file-qc-publication";
 export {

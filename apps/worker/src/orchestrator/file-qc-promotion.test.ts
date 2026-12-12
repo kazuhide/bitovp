@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { AppPrismaClient } from "@bitovp/db";
-import type { BrowserCredential } from "@bitovp/storage";
+import {
+	type BrowserCredential,
+	ObjectVersionMismatchError,
+} from "@bitovp/storage";
 import { afterEach, expect, it, vi } from "vitest";
 import { deliverFileQcPromotion } from "./file-qc-promotion";
 
@@ -12,6 +15,7 @@ const db = vi.hoisted(() => ({
 	loadFileQcPromotion: vi.fn(),
 	prepareFileQcPublication: vi.fn(),
 	beginFileQcPromotion: vi.fn(),
+	rejectOccupiedFileQcDestination: vi.fn(),
 	completeFileQcPublication: vi.fn(),
 }));
 vi.mock("@bitovp/db", async (original) => ({
@@ -167,6 +171,35 @@ it("recovers an accepted create after a lost response using one write", async ()
 	expect(await readdir(f.options.scratchRoot)).toEqual([]);
 });
 
+it("blocks an occupied delivery key before recording any promotion", async () => {
+	const f = await fixture();
+	db.loadFileQcPromotion.mockResolvedValueOnce(null);
+	db.prepareFileQcPublication.mockResolvedValueOnce({
+		decision: "AUTHORIZED",
+		...proof,
+	});
+	db.beginFileQcPromotion.mockResolvedValueOnce(proof.intent);
+	f.readDelivery.mockRejectedValueOnce(
+		new ObjectVersionMismatchError(
+			destination.object.bucket,
+			destination.object.key,
+			{},
+		),
+	);
+	db.rejectOccupiedFileQcDestination.mockResolvedValueOnce(true);
+
+	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(false);
+	expect(db.beginFileQcPromotion).not.toHaveBeenCalled();
+	expect(db.rejectOccupiedFileQcDestination).toHaveBeenCalledExactlyOnceWith(
+		f.options.prisma,
+		f.options.lease(),
+		proof.intent,
+	);
+	expect(f.createDelivery).not.toHaveBeenCalled();
+	expect(db.completeFileQcPublication).not.toHaveBeenCalled();
+	expect(f.deliveryBrowser.dispose).toHaveBeenCalledOnce();
+});
+
 it("adopts an already verified destination without opening the staging object", async () => {
 	const f = await fixture();
 	f.readDelivery.mockResolvedValueOnce(saved);
@@ -244,7 +277,10 @@ it("does not open delivery storage when authorization loses its lease", async ()
 	db.beginFileQcPromotion.mockResolvedValue(null);
 	expect(await deliverFileQcPromotion(f.options)).toBe(false);
 	expect(f.readSource).toHaveBeenCalledOnce();
-	expect(f.readDelivery).not.toHaveBeenCalled();
+	expect(f.readDelivery).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ key: destination.object.key }),
+	);
+	expect(f.readDelivery).toHaveBeenCalledBefore(db.beginFileQcPromotion);
 	expect(f.createDelivery).not.toHaveBeenCalled();
 	expect(await readdir(f.options.scratchRoot)).toEqual([]);
 });

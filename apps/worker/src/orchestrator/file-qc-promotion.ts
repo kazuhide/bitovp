@@ -6,12 +6,14 @@ import {
 	type FileQcPublicationLease,
 	loadFileQcPromotion,
 	prepareFileQcPublication,
+	rejectOccupiedFileQcDestination,
 } from "@bitovp/db";
 import {
 	type BrowserCredential,
 	createBrowserForCredential,
 	fileQcStorageNamespace,
 	type ObjectVersion,
+	ObjectVersionMismatchError,
 } from "@bitovp/storage";
 import {
 	FileQcMediaError,
@@ -109,7 +111,7 @@ function assertStagedFileMatches(
 async function deliverAuthorizedFile(
 	options: PublicationWorkerOptions,
 	promotion: Promotion,
-	spooled?: StagedFile,
+	prepared?: { file: StagedFile; begin(): Promise<boolean> },
 ) {
 	const { prisma, lease, signal } = options;
 	const { intent, context } = promotion;
@@ -133,7 +135,16 @@ async function deliverAuthorizedFile(
 			throw new FileQcMediaError("FILE_QC_PUBLICATION_STORAGE_UNAVAILABLE");
 		}
 		await qualify(scope);
-		let receipt = await read(scope);
+		let receipt: Awaited<ReturnType<typeof read>>;
+		try {
+			receipt = await read(scope);
+		} catch (error) {
+			if (!prepared || !(error instanceof ObjectVersionMismatchError))
+				throw error;
+			await rejectOccupiedFileQcDestination(prisma, lease(), intent);
+			return false;
+		}
+		if (prepared && !(await prepared.begin())) return false;
 		if (!receipt) {
 			const createFromSpool = async (file: StagedFile) => {
 				assertStagedFileMatches(file, intent);
@@ -166,8 +177,8 @@ async function deliverAuthorizedFile(
 					throw new FileQcMediaError("FILE_QC_PUBLICATION_UNCONFIRMED", true);
 				return saved;
 			};
-			receipt = spooled
-				? await createFromSpool(spooled)
+			receipt = prepared
+				? await createFromSpool(prepared.file)
 				: await withStagedPublicationObject(
 						options,
 						promotion,
@@ -211,17 +222,20 @@ export async function deliverFileQcPromotion(
 	return withStagedPublicationObject(options, candidate, async (file) => {
 		assertStagedFileMatches(file, candidate.intent);
 		signal.throwIfAborted();
-		const intent = await beginFileQcPromotion(prisma, lease(), {
-			stagingIdentity: candidate.stagingIdentity,
-			stagingSha256: file.sha256,
-			bucketOwnerAccountId: candidate.context.stagingOwnerAccountId,
+		return deliverAuthorizedFile(options, candidate, {
+			file,
+			async begin() {
+				const intent = await beginFileQcPromotion(prisma, lease(), {
+					stagingIdentity: candidate.stagingIdentity,
+					stagingSha256: file.sha256,
+					bucketOwnerAccountId: candidate.context.stagingOwnerAccountId,
+				});
+				return (
+					intent !== null &&
+					verificationRequestSha256(intent) ===
+						verificationRequestSha256(candidate.intent)
+				);
+			},
 		});
-		if (
-			!intent ||
-			verificationRequestSha256(intent) !==
-				verificationRequestSha256(candidate.intent)
-		)
-			return false;
-		return deliverAuthorizedFile(options, { ...candidate, intent }, file);
 	});
 }

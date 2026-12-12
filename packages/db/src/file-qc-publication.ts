@@ -28,7 +28,7 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
-import type { FileQcJob, FileQcStatus } from "../generated/client";
+import type { FileQcJob, FileQcStatus, Prisma } from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
 	createFileQcJobInTransaction,
@@ -306,16 +306,19 @@ function matchesStaging(
 	);
 }
 
+export const FILE_QC_PUBLICATION_TRIGGER_PREFIX = "vod-publication:";
+
 /** Use for the paired automatic OUTPUT request created before pinning its ID. */
 export function fileQcPublicationTriggerKey(
 	encodingJobId: string,
 	stagingIdentity: FileQcSourceIdentity,
 	profileDigest: string,
 ) {
-	return `vod-publication:${encodingJobId}:${verificationRequestSha256({
+	const commitment = verificationRequestSha256({
 		identity: parseVersionedObject(stagingIdentity),
 		profileDigest,
-	})}`;
+	});
+	return `${FILE_QC_PUBLICATION_TRIGGER_PREFIX}${encodingJobId}:${commitment}`;
 }
 
 async function matchesPublicationRules(
@@ -920,6 +923,34 @@ export async function readFileQcPromotionCandidate(
 	});
 }
 
+async function recordFileQcPublicationBlock(
+	tx: AppTransactionClient,
+	organizationId: string,
+	lease: FileQcPublicationLease,
+	error: string,
+	evidence: Prisma.InputJsonObject,
+) {
+	await tx.encodingJob.update({
+		where: { id: lease.id, organizationId },
+		data: {
+			fileQcPublicationPhase: "BLOCKED",
+			status: "QC_FAILED",
+			attemptClaimedAt: null,
+			error,
+		},
+	});
+	await tx.auditLog.create({
+		data: {
+			organizationId,
+			actor: "worker:file-qc-publication",
+			method: "BLOCK",
+			path: "worker:file-qc-publication",
+			request: { encodingJobId: lease.id },
+			response: { phase: "BLOCKED", ...evidence },
+		},
+	});
+}
+
 /** Settle a bound terminal denial before any additional storage I/O. */
 export async function prepareFileQcPublication(
 	prisma: AppPrismaClient,
@@ -929,26 +960,40 @@ export async function prepareFileQcPublication(
 	return prisma.$transaction(async (tx) => {
 		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
 		if (assessment?.decision !== "DENIED") return assessment;
-		await tx.encodingJob.update({
-			where: { id: lease.id, organizationId },
-			data: {
-				fileQcPublicationPhase: "BLOCKED",
-				status: "QC_FAILED",
-				attemptClaimedAt: null,
-				error: "File QC did not approve this output.",
-			},
-		});
-		await tx.auditLog.create({
-			data: {
-				organizationId,
-				actor: "worker:file-qc-publication",
-				method: "BLOCK",
-				path: "worker:file-qc-publication",
-				request: { encodingJobId: lease.id },
-				response: { phase: "BLOCKED", ...assessment.evidence },
-			},
-		});
+		await recordFileQcPublicationBlock(
+			tx,
+			organizationId,
+			lease,
+			"File QC did not approve this output.",
+			assessment.evidence,
+		);
 		return { decision: "DENIED" } as const;
+	});
+}
+
+/** Close the waiting job when the destination failed its first identity check. */
+export async function rejectOccupiedFileQcDestination(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	intent: FileQcPublicationIntent,
+): Promise<boolean> {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
+		if (
+			assessment?.decision !== "AUTHORIZED" ||
+			verificationRequestSha256(assessment.intent) !==
+				verificationRequestSha256(intent)
+		)
+			return false;
+		await recordFileQcPublicationBlock(
+			tx,
+			organizationId,
+			lease,
+			"The File QC delivery key is occupied.",
+			{ reason: "DESTINATION_OCCUPIED", reportId: intent.reportId },
+		);
+		return true;
 	});
 }
 

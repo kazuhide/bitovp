@@ -33,6 +33,14 @@ export async function isPrivateFileQcDirectory(path: string): Promise<boolean> {
 	}
 }
 
+export function isFileQcScratchCapacityError(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		"code" in error &&
+		(error.code === "ENOSPC" || error.code === "EDQUOT")
+	);
+}
+
 export async function readFileQcScratchBudget(configuredRoot: string) {
 	const root = requireAbsoluteFileQcPath(configuredRoot);
 	await mkdir(root, { recursive: true, mode: 0o700 });

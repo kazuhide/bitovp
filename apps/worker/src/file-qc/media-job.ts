@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { close, createWriteStream, open, write, writev } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { Readable } from "node:stream";
@@ -20,6 +20,7 @@ import { abortableVodOperation } from "../vod-input-preview/range-bridge";
 import {
 	createFileQcSpool,
 	type FileQcSpoolOwner,
+	isFileQcScratchCapacityError,
 	readFileQcScratchBudget,
 } from "./scratch";
 
@@ -38,6 +39,21 @@ export class FileQcMediaError extends Error {
 	) {
 		super(code);
 	}
+}
+
+function localScratchError<T>(error: T) {
+	return isFileQcScratchCapacityError(error)
+		? new FileQcMediaError("FILE_QC_SCRATCH_FULL", true)
+		: error;
+}
+
+// Mark failures at the local file boundary. Pipeline forwards upstream errors
+// to the same sink, so the sink's error event does not identify their origin.
+function reportScratchFileError<T extends unknown[]>(
+	done: (error: NodeJS.ErrnoException | null, ...result: T) => void,
+) {
+	return (error: NodeJS.ErrnoException | null, ...result: T) =>
+		done(localScratchError(error), ...result);
 }
 
 export async function withSpooledFileQcObject<T>(
@@ -70,17 +86,22 @@ export async function withSpooledFileQcObject<T>(
 	if (!Number.isSafeInteger(size) || size <= 0) {
 		throw new FileQcMediaError("FILE_QC_INVALID_OBJECT_SIZE");
 	}
+	const onScratchFailure = (error: unknown): never => {
+		signal.throwIfAborted();
+		throw localScratchError(error);
+	};
 	const { root, availableBytes, maximumBytes } = await readFileQcScratchBudget(
 		options.scratchRoot,
-	);
+	).catch(onScratchFailure);
 	if (BigInt(size) > maximumBytes)
 		throw new FileQcMediaError("FILE_QC_SCRATCH_CAPACITY_EXCEEDED");
 	if (BigInt(size) > availableBytes) {
 		throw new FileQcMediaError("FILE_QC_SCRATCH_FULL", true);
 	}
-	const directory = options.lease
-		? await createFileQcSpool(root, options.lease)
-		: await mkdtemp(join(root, "file-qc-"));
+	const directory = await (options.lease
+		? createFileQcSpool(root, options.lease)
+		: mkdtemp(join(root, "file-qc-"))
+	).catch(onScratchFailure);
 	try {
 		const extension = extname(key).toLowerCase();
 		const path = join(
@@ -125,7 +146,31 @@ export async function withSpooledFileQcObject<T>(
 				signal,
 				(late) => (late as Readable).destroy(),
 			);
-			const sink = createWriteStream(path, { flags: "wx", mode: 0o600 });
+			const sink = createWriteStream(path, {
+				flags: "wx",
+				mode: 0o600,
+				fs: {
+					open(path, flags, mode, done) {
+						open(path, flags, mode, reportScratchFileError(done));
+					},
+					write(fd, buffer, offset, length, position, done) {
+						write(
+							fd,
+							buffer,
+							offset,
+							length,
+							position,
+							reportScratchFileError(done),
+						);
+					},
+					writev(fd, buffers, position, done) {
+						writev(fd, buffers, position, reportScratchFileError(done));
+					},
+					close(fd, done) {
+						close(fd, reportScratchFileError(done));
+					},
+				},
+			});
 			transfer = await pipeWithDigest(stream, sink, {
 				signal,
 				maximumBytes: size,

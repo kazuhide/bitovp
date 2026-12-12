@@ -783,6 +783,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	let terminalTimeUs: number | null = null;
 	let graphReinitialized = false;
 	let videoTimingUnavailable = false;
+	let videoOnlyErrors = 0;
 	let loudnessIncomplete = false;
 
 	function emitAudio(track: AudioState, signal: AudioEvent): void {
@@ -1012,6 +1013,15 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		};
 		if (holder.evidence.length < MAX_DIAGNOSTICS) holder.evidence.push(error);
 		if (decode) onEvent?.({ decodeError: { error } });
+	}
+
+	function noteVideoDiagnostic(
+		context: string,
+		level: string,
+		message: string,
+	) {
+		noteDiagnostic(context, level, message, true);
+		videoOnlyErrors++;
 	}
 
 	function flushLoudness(): void {
@@ -1385,7 +1395,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const track = video.find(({ stream }) => stream === Number(scope[1]));
 				if (track && !track.presentationUnavailable) {
 					track.presentationUnavailable = true;
-					noteDiagnostic(entry.context, "error", entry.message, true);
+					noteVideoDiagnostic(entry.context, "error", entry.message);
 				}
 				return;
 			}
@@ -1411,6 +1421,15 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			/^corrupt input packet in stream \d+$/u.test(entry.message)
 		) {
 			noteDiagnostic(entry.context, "error", entry.message, false);
+			return;
+		}
+		if (
+			entry.level === "error" &&
+			entry.message === "Decoded video frame end is unavailable" &&
+			(filter === "tpad" ||
+				/^Parsed_tpad_\d+ @ 0x[0-9a-f]+$/iu.test(entry.context))
+		) {
+			noteVideoDiagnostic(entry.context, entry.level, entry.message);
 			return;
 		}
 		if (
@@ -1554,22 +1573,31 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			}
 			// The CLI can flush available frames and report progress=end after a
 			// demux or decode failure. The prefix does not establish whole-file EOF.
-			completed &&= decodeErrors.count === 0 && processErrors.count === 0;
-			if (completed && phaseIncomplete) {
+			let audioCompleted =
+				completed &&
+				decodeErrors.count === 0 &&
+				processErrors.count === videoOnlyErrors;
+			completed = audioCompleted && videoOnlyErrors === 0;
+			// An incomplete video presentation does not attest completion of audio.
+			// Retain audio only when the native process and this track reached EOF.
+			const mayFinishAudio = (track: AudioState) =>
+				audioCompleted &&
+				(completed || (progress.ended && track.timing.observedEndPts !== null));
+			if (audioCompleted && phaseIncomplete) {
 				noteDiagnostic(
 					"",
 					"error",
 					"FFmpeg did not emit complete stereo phase evidence",
 					true,
 				);
+				audioCompleted = false;
 				completed = false;
 			}
 			if (completed && videoTimingUnavailable) {
-				noteDiagnostic(
+				noteVideoDiagnostic(
 					"",
 					"error",
 					"FFmpeg did not emit exact video interval boundaries",
-					true,
 				);
 				completed = false;
 			}
@@ -1578,11 +1606,10 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				requireExactVideoEnd &&
 				video.some((track) => track.observedEndUs === null)
 			) {
-				noteDiagnostic(
+				noteVideoDiagnostic(
 					"",
 					"error",
 					"FFmpeg did not emit a decoded video frame end",
-					true,
 				);
 				completed = false;
 			}
@@ -1595,17 +1622,18 @@ export function createFileQcParser(options: FileQcParserOptions) {
 							(collectLoudnessWindows &&
 								loudnessWindows !== loudnessWindowReceipt)),
 				);
-				if (completed && (loudnessIncomplete || missingEvidence)) {
+				if (audioCompleted && (loudnessIncomplete || missingEvidence)) {
 					noteDiagnostic(
 						"",
 						"error",
 						"FFmpeg did not emit complete loudness evidence",
 						true,
 					);
+					audioCompleted = false;
 					completed = false;
 				}
 				for (const track of audio) {
-					if (!completed) {
+					if (!mayFinishAudio(track)) {
 						track.loudness = null;
 						track.loudnessSamples.clear();
 					} else if (track.loudness) {
@@ -1627,7 +1655,11 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				);
 			}
 			for (const track of audio) {
-				finishInterval(track.silence, completed, boundedTrackEnd(track.timing));
+				finishInterval(
+					track.silence,
+					mayFinishAudio(track),
+					boundedTrackEnd(track.timing),
+				);
 			}
 			analysis = {
 				durationMs,

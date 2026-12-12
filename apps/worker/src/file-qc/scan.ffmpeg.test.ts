@@ -265,6 +265,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 	it("withholds a fragmented MP4 terminal measurement when an edit sets a finite presentation end", async () => {
 		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
 			clock: { fps: 4, frames: 8, blackAt: 3, blackUntil: 6 },
+			videoDelaySeconds: 0,
 		});
 		const bytes = await readFile(file);
 		// The first white frame after the black is beyond the authored endpoint.
@@ -272,29 +273,40 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		const edited = join(root, "edited-presentation.mp4");
 		await writeFile(edited, bytes);
 		const structure = await inspectFileQcStructure(edited);
-		const { analysis, exitCode } = await scanFileQcSignals({
-			inputPath: edited,
-			scratchDir: root,
-			structure,
-			rules: { minimumBlackMs: 700 },
-		});
-		expect(exitCode).toBe(0);
-		expect(
-			analysis,
-			JSON.stringify({
-				decode: analysis.decodeErrors.evidence,
-				process: analysis.processErrors.evidence,
-			}),
-		).toMatchObject({
-			completed: false,
-			video: [{ black: [] }],
-			decodeErrors: { count: 0 },
-		});
-		expect(analysis.processErrors.evidence).toContainEqual(
-			expect.objectContaining({
-				message: "File QC video presentation unverified: stream=0",
-			}),
-		);
+		for (const signalScan of ["FULL", "TARGETED"] as const) {
+			const { analysis, exitCode } = await scanFileQcSignals({
+				inputPath: edited,
+				scratchDir: root,
+				structure,
+				rules: {
+					signalScan,
+					minimumBlackMs: 700,
+					loudnessTimeSeries: true,
+				},
+			});
+			expect(exitCode).toBe(0);
+			expect(
+				analysis,
+				JSON.stringify({
+					decode: analysis.decodeErrors.evidence,
+					process: analysis.processErrors.evidence,
+				}),
+			).toMatchObject({
+				completed: false,
+				video: [{ black: [] }],
+				decodeErrors: { count: 0 },
+			});
+			expect(analysis.processErrors.evidence).toContainEqual(
+				expect.objectContaining({
+					message: "File QC video presentation unverified: stream=0",
+				}),
+			);
+			expect(analysis.audio[0]?.observedEndMs).toBeGreaterThan(2000);
+			expect(analysis.audio[0]?.loudness).toEqual(
+				expect.objectContaining({ integratedCentiLufs: expect.any(Number) }),
+			);
+			expect(analysis.audio[0]?.loudnessSamples.length).toBeGreaterThan(0);
+		}
 	});
 
 	it("checks real container tracks, timecode and rational timing before the scan", async () => {

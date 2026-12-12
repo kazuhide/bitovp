@@ -1,0 +1,504 @@
+import { artifactConstraintSchema, qcProfileRulesSchema } from "@bitovp/core";
+import { describe, expect, it, vi } from "vitest";
+import * as artifactRegex from "./artifact-regex";
+import { evaluateFileQcSignals } from "./evaluate-signals";
+import { createFileQcParser, type FileQcParserOptions } from "./parser";
+import { normalizeFileQcStructure } from "./structure";
+
+const video = {
+	index: 0,
+	codec_type: "video",
+	codec_name: "mpeg4",
+	width: 160,
+	avg_frame_rate: "25/1",
+};
+const structure = normalizeFileQcStructure(
+	{
+		format: { format_name: "mov", duration: "12" },
+		streams: [video],
+	},
+	{ media: { track: [{ "@type": "General", Format: "MPEG-4" }] } },
+);
+
+const profile = qcProfileRulesSchema.parse({
+	formatVersion: 1,
+	standardProfile: "STANDARD_FULL_GUARD",
+	ignoreRegions: { headSec: 2 },
+});
+const signal = new AbortController().signal;
+
+function audioStructure(codec: string, format?: string, includeVideo = true) {
+	return normalizeFileQcStructure(
+		{
+			format: { format_name: "mov", duration: "12" },
+			streams: [
+				...(includeVideo ? [video] : []),
+				{ index: 1, codec_type: "audio", codec_name: codec, channels: 2 },
+			],
+		},
+		{
+			media: {
+				track: [
+					{ "@type": "General", Format: "MPEG-4" },
+					{ "@type": "Audio", Format: format },
+				],
+			},
+		},
+	);
+}
+
+function measuredParser(options: Partial<FileQcParserOptions> = {}) {
+	return createFileQcParser({
+		audioTracks: [],
+		videoTracks: [0],
+		durationMs: 12_000,
+		...options,
+	});
+}
+
+type Evaluation = Parameters<typeof evaluateFileQcSignals>[0];
+function evaluate(overrides: Partial<Evaluation>) {
+	return evaluateFileQcSignals({
+		structure,
+		profile,
+		signal,
+		analysis: null,
+		artifactConstraints: [],
+		direction: "INTAKE",
+		requiresSignals: true,
+		...overrides,
+	});
+}
+
+describe("File QC measured report", () => {
+	it("keeps excluded findings for audit and counts only active observations", async () => {
+		const parser = createFileQcParser({
+			audioTracks: [],
+			videoTracks: [0],
+			durationMs: 12000,
+		});
+		parser.writeStderr(
+			"[blackdetect@v0 @ 0x111] [info] black_start:0 black_end:1 black_duration:1\n" +
+				"[blackdetect@v0 @ 0x111] [info] black_start:4 black_end:6 black_duration:2\n",
+		);
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const report = await evaluateFileQcSignals({
+			structure,
+			profile,
+			signal,
+			analysis: parser.finish(),
+			artifactConstraints: [],
+			direction: "INTAKE",
+			requiresSignals: true,
+		});
+		expect(report).toMatchObject({
+			verdict: "FAIL",
+			findingCounts: { ERROR: 1, FATAL: 0 },
+			findings: [
+				{
+					ruleId: "VIDEO_BLACK",
+					ignoredByRegion: true,
+					startSec: 0,
+					endSec: 1,
+				},
+				{
+					ruleId: "VIDEO_BLACK",
+					ignoredByRegion: false,
+					startSec: 4,
+					endSec: 6,
+				},
+			],
+		});
+	});
+
+	it("requires a complete signal scan and prevents an exclusion from clearing a fatal finding", async () => {
+		const report = await evaluateFileQcSignals({
+			structure,
+			profile,
+			signal,
+			analysis: null,
+			artifactConstraints: [],
+			direction: "OUTPUT",
+			requiresSignals: true,
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findings).toContainEqual(
+			expect.objectContaining({
+				ruleId: "MEDIA_SIGNAL_SCAN_INCOMPLETE",
+				severity: "FATAL",
+				ignoredByRegion: false,
+			}),
+		);
+	});
+
+	it("publishes each normalized v2 outcome and leaves unknown measurements unavailable", async () => {
+		const rules = [
+			{ id: "codec", path: "video.0.codec", expect: { regex: "^mpeg4$" } },
+			{ id: "width", path: "video.0.width", expect: { eq: 160 } },
+			{
+				id: "height",
+				path: "video.0.height",
+				expect: { eq: null },
+				severity: "INFO",
+			},
+			{
+				id: "timecode",
+				path: "timecode.container",
+				expect: { eq: "01:00:00:00" },
+				requireMeasured: false,
+			},
+		].map((rule) =>
+			artifactConstraintSchema.parse({ ...rule, requirement: rule.id }),
+		);
+		const report = await evaluateFileQcSignals({
+			structure,
+			profile,
+			signal,
+			analysis: null,
+			artifactConstraints: rules,
+			direction: "OUTPUT",
+			requiresSignals: false,
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findings).toEqual([
+			expect.objectContaining({
+				ruleId: "height",
+				category: "ARTIFACT_SPEC",
+				severity: "ERROR",
+			}),
+		]);
+		expect(report.signalSummary).toMatchObject({
+			artifactConstraintResults: [
+				{ id: "codec", outcome: "pass" },
+				{ id: "width", outcome: "pass" },
+				{ id: "height", outcome: "unmeasuredFail", severity: "INFO" },
+				{ id: "timecode", outcome: "skippedOptional" },
+			],
+		});
+	});
+
+	it("fails an output if an advisory regex on a present fact could not be measured", async () => {
+		const check = vi.spyOn(artifactRegex, "matchFileQcArtifactRegex");
+		check.mockResolvedValueOnce(undefined);
+		try {
+			const report = await evaluate({
+				direction: "OUTPUT",
+				requiresSignals: false,
+				artifactConstraints: [
+					artifactConstraintSchema.parse({
+						id: "codec",
+						path: "video.0.codec",
+						expect: { regex: "^mpeg4$" },
+						requirement: "Preferred codec",
+						severity: "INFO",
+						requireMeasured: false,
+					}),
+				],
+			});
+			expect(check).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.objectContaining({
+					video: [expect.objectContaining({ codec: "mpeg4" })],
+				}),
+				signal,
+			);
+			expect(report.verdict).toBe("FAIL");
+			expect(report.signalSummary).toMatchObject({
+				artifactConstraintResults: [{ id: "codec", outcome: "unmeasuredFail" }],
+			});
+			expect(report.findings).toMatchObject([
+				{ ruleId: "codec", category: "ARTIFACT_SPEC", severity: "ERROR" },
+			]);
+		} finally {
+			check.mockRestore();
+		}
+	});
+
+	it("retains advisory severity for a measured DeliverySpec mismatch", async () => {
+		const report = await evaluate({
+			direction: "OUTPUT",
+			requiresSignals: false,
+			artifactConstraints: [
+				artifactConstraintSchema.parse({
+					id: "width",
+					path: "video.0.width",
+					expect: { eq: 1920 },
+					requirement: "Preferred width",
+					severity: "INFO",
+				}),
+			],
+		});
+		expect(report.verdict).toBe("PASS");
+		expect(report.findings).toMatchObject([
+			{ ruleId: "width", severity: "INFO", category: "ARTIFACT_SPEC" },
+		]);
+	});
+
+	it.each([
+		"pcm_s24le",
+		"s302m",
+	])("reports a withheld %s payload despite a complete video scan", async (codec) => {
+		const probe = audioStructure(codec);
+		expect(probe.audio[0]).toMatchObject({
+			skipAudioAnalysis: true,
+			isDolbyE: null,
+		});
+		expect(probe.unresolvedDolbyE).toBe(false);
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const report = await evaluate({
+			structure: probe,
+			analysis: parser.finish(),
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findings).toContainEqual(
+			expect.objectContaining({
+				ruleId: "AUDIO_SIGNAL_EVIDENCE_UNAVAILABLE",
+				severity: "ERROR",
+				streamIndex: 1,
+				ignoredByRegion: false,
+			}),
+		);
+	});
+
+	it("accepts a confirmed Dolby E-only file without a PCM scan", async () => {
+		const probe = audioStructure("s302m", "Dolby E", false);
+		expect(probe.audio[0]).toMatchObject({
+			skipAudioAnalysis: true,
+			isDolbyE: true,
+		});
+		const report = await evaluate({ structure: probe });
+		expect(report.verdict).toBe("PASS");
+		expect(report.findings).toMatchObject([
+			{ ruleId: "AUDIO_DOLBY_E_DETECTED", severity: "INFO", streamIndex: 1 },
+		]);
+	});
+
+	it("permits unresolved audio when the intake profile requests structure only", async () => {
+		const report = await evaluate({
+			structure: audioStructure("pcm_s24le"),
+			profile: { ...profile, standardProfile: "OUTPUT_FOCUSED" },
+			requiresSignals: false,
+		});
+		expect(report.verdict).toBe("PASS");
+		expect(report.findings).toEqual([]);
+	});
+
+	it.each([
+		"OUTPUT_FOCUSED",
+		"STRICT_DUAL_FULL",
+	] as const)("withholds an output pass when %s requires perceptual evidence", async (standardProfile) => {
+		const parser = measuredParser();
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const report = await evaluate({
+			profile: { ...profile, standardProfile },
+			analysis: parser.finish(),
+			direction: "OUTPUT",
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findings).toMatchObject([
+			{
+				ruleId: "VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE",
+				severity: "ERROR",
+				ignoredByRegion: false,
+			},
+		]);
+	});
+
+	it("permits a complete standard output when perceptual quality is by policy", async () => {
+		const parser = measuredParser();
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const report = await evaluate({
+			analysis: parser.finish(),
+			direction: "OUTPUT",
+		});
+		expect(report.verdict).toBe("PASS");
+		expect(report.findings).toEqual([]);
+	});
+
+	it.each([
+		null,
+		5,
+		6,
+	])("uses the full sustained phase run when the next sample is at %s", async (nextSample) => {
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const analysis = parser.finish();
+		const audio = analysis.audio[0];
+		if (!audio) throw new Error("Expected stereo audio");
+		audio.phaseSamples = Array.from({ length: 5 }, (_, second) => ({
+			atMs: second * 1_000,
+			correlationMilli: -900,
+		}));
+		if (nextSample !== null) {
+			audio.phaseSamples.push({
+				atMs: nextSample * 1_000,
+				correlationMilli: nextSample === 5 ? 900 : -900,
+			});
+		}
+		const report = await evaluate({
+			structure: audioStructure("pcm_s24le", "PCM"),
+			analysis,
+		});
+		expect(report.verdict).toBe("PASS_WITH_WARNINGS");
+		expect(report.findings).toMatchObject([
+			{
+				ruleId: "AUDIO_PHASE_INVERTED",
+				startSec: 0,
+				endSec: 5,
+				ignoredByRegion: false,
+				measured: { remainingIntervals: [{ startMs: 2_000, endMs: 5_000 }] },
+			},
+		]);
+	});
+
+	it("clips sustained inversion to the measured audio track end before classifying it", async () => {
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const analysis = parser.finish();
+		const audio = analysis.audio[0];
+		if (!audio) throw new Error("Expected stereo audio");
+		audio.observedEndMs = 3_200;
+		audio.phaseSamples = Array.from({ length: 4 }, (_, second) => ({
+			atMs: second * 1_000,
+			correlationMilli: -900,
+		}));
+		const report = await evaluate({
+			structure: audioStructure("pcm_s24le", "PCM"),
+			analysis,
+			profile: {
+				...profile,
+				ignoreRegions: { ...profile.ignoreRegions, headSec: 3.2 },
+			},
+		});
+		expect(report.verdict).toBe("PASS");
+		expect(report.findings).toMatchObject([
+			{
+				ruleId: "AUDIO_PHASE_INVERTED",
+				startSec: 0,
+				endSec: 3.2,
+				ignoredByRegion: true,
+			},
+		]);
+	});
+
+	it("applies profile severity before evaluating ignore regions", async () => {
+		const parser = measuredParser();
+		parser.writeStderr(
+			"[blackdetect@v0 @ 0x111] [info] black_start:0 black_end:1 black_duration:1\n",
+		);
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const report = await evaluate({
+			profile: {
+				...profile,
+				rules: [
+					{
+						id: "VIDEO_BLACK",
+						severity: "FATAL",
+						enabled: true,
+						thresholds: {},
+					},
+				],
+			},
+			analysis: parser.finish(),
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findingCounts.FATAL).toBe(1);
+		expect(report.findings).toMatchObject([
+			{ ruleId: "VIDEO_BLACK", severity: "FATAL", ignoredByRegion: false },
+		]);
+	});
+
+	it.each([
+		"continue",
+		"end",
+	])("keeps a defect at the shortened declared tail when progress is %s", async (progress) => {
+		const parser = measuredParser({ durationMs: 8_000 });
+		parser.writeStderr(
+			"[blackdetect@v0 @ 0x111] [info] black_start:7 black_end:8 black_duration:1\n",
+		);
+		parser.writeProgress(`out_time_us=10000000\nprogress=${progress}\n`);
+		const report = await evaluate({
+			profile: {
+				...profile,
+				ignoreRegions: { ...profile.ignoreRegions, tailSec: 1 },
+			},
+			analysis: parser.finish(),
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findings).toContainEqual(
+			expect.objectContaining({
+				ruleId: "VIDEO_BLACK",
+				startSec: 7,
+				endSec: 8,
+				ignoredByRegion: false,
+				measured: expect.objectContaining({
+					tailRegionUnavailable: progress === "continue",
+				}),
+			}),
+		);
+	});
+
+	it("withholds a tail exclusion when skipped Dolby E can extend past decoded video", async () => {
+		const probe = audioStructure("s302m", "Dolby E");
+		const dolby = probe.audio[0];
+		if (!dolby) throw new Error("Expected Dolby E audio");
+		probe.audio[0] = {
+			...dolby,
+			durationMs: 12_000,
+			isDolbyE: true,
+			skipAudioAnalysis: true,
+		};
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: true }],
+			durationMs: 12_000,
+		});
+		parser.writeStderr(
+			"[blackdetect@v0 @ 0x111] [info] black_start:7 black_end:8 black_duration:1\n",
+		);
+		parser.writeProgress("out_time_us=8000000\nprogress=end\n");
+		const report = await evaluate({
+			structure: probe,
+			profile: {
+				...profile,
+				ignoreRegions: { ...profile.ignoreRegions, tailSec: 1 },
+			},
+			analysis: parser.finish(),
+		});
+		expect(report.verdict).toBe("FAIL");
+		expect(report.findings).toContainEqual(
+			expect.objectContaining({
+				ruleId: "VIDEO_BLACK",
+				startSec: 7,
+				endSec: 8,
+				ignoredByRegion: false,
+				measured: expect.objectContaining({ tailRegionUnavailable: true }),
+			}),
+		);
+	});
+
+	it("keeps a defect at the observed tail as an ignored audit finding", async () => {
+		const parser = measuredParser({ durationMs: 8_000 });
+		parser.writeStderr(
+			"[blackdetect@v0 @ 0x111] [info] black_start:7 black_end:8 black_duration:1\n",
+		);
+		parser.writeProgress("out_time_us=8000000\nprogress=end\n");
+		const report = await evaluate({
+			profile: {
+				...profile,
+				ignoreRegions: { ...profile.ignoreRegions, tailSec: 1 },
+			},
+			analysis: parser.finish(),
+		});
+		expect(report.verdict).toBe("PASS");
+		expect(report.findings).toMatchObject([
+			{ ruleId: "VIDEO_BLACK", startSec: 7, endSec: 8, ignoredByRegion: true },
+		]);
+	});
+});

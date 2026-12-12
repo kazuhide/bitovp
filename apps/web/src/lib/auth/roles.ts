@@ -75,6 +75,18 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
  */
 export const ROUTE_RULES: readonly RouteRule[] = [
 	{
+		prefix: "/api/file-qc/jobs/[id]/findings/[findingId]/preview",
+		methods: ["GET", "HEAD"],
+		minRole: "OPERATOR",
+		reason: "Interval playback reads bytes of the original storage object",
+	},
+	{
+		prefix: "/api/file-qc/profiles",
+		methods: WRITE_METHODS,
+		minRole: "ADMIN",
+		reason: "Organization File QC rule profile administration",
+	},
+	{
 		prefix: "/api/encoding-native",
 		minRole: "ADMIN",
 		reason: "Account-wide Bitmovin Encoding resource inventory",

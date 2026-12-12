@@ -101,7 +101,7 @@ The required `quality` status checks the results of `quality-checks` and
 report success. The workflow contract test exercises the result combinations,
 including missing, failed, skipped and cancelled prerequisites.
 
-The `semantic-controls` job applies five fixed faults in its own clean hosted
+The `semantic-controls` job applies seven fixed faults in its own clean hosted
 checkout. Every control runs the identical complete selected test files in
 three phases: original source, one precisely anchored mutation, and byte-for-byte
 restored source. The expected case names, counts and behavioral failures are
@@ -115,6 +115,8 @@ assertion, surviving mutant or failed restoration fails the job.
 | HDR measurement context | Classify every imported result using the first result | The expected per-result HDR group is missing |
 | Child process lifetime | Resolve on abort before the child closes | The lifetime/retention assertions observe premature completion |
 | Provider release acceptance | Restore the prior CLI exit behavior that accepted skipped or missing outcomes | The same CLI cases fail the assertions for missing, skipped, incomplete or mismatched required evidence |
+| Fatal File QC findings | Apply review dispositions to fatal findings before checking their severity | A waived fatal finding still blocks publication with a valid report override |
+| Required DeliverySpec measurements | Treat all unresolved constraint paths as optional | The required missing value fails its constraint and the artifact cannot pass delivery evaluation |
 
 The separate mandatory PostgreSQL control removes only the LOCAL QC update's
 status predicate. A second connection commits completion after the route's
@@ -170,6 +172,13 @@ reload, repeat cancellation and retained partial results; an unauthenticated
 request must be refused. Accepted cancellation is not evidence of real process
 termination. Owned rows, temporary feature configuration, browsers and child
 processes must be restored or removed on success and failure.
+
+The installed File QC case seeds a tenant-scoped report with a JPEG from
+synthetic media. It checks the profile list, report and thumbnail after reload,
+JSON and PDF downloads, notices in both languages, and a reasoned review with
+audit readback. It also checks that unsigned report and thumbnail requests
+are refused. The stopped Worker and synthetic report scope the result to
+installed Web behavior and persisted evidence.
 
 See [the Bombadil evaluation](./bombadil-evaluation.md) for scope, retained
 artifacts and the distinction between component and installed evidence.

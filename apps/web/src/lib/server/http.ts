@@ -50,6 +50,15 @@ export function isVodClipOutputCredentialConflict(err: unknown) {
 	);
 }
 
+export function isFileQcCredentialConflict(err: unknown) {
+	const constraint = foreignKeyConstraint(err);
+	return (
+		constraint === "FileQcJob_activeCredentialId_tenant_fkey" ||
+		constraint === "RemediationJob_activeSrcCredentialId_tenant_fkey" ||
+		constraint === "RemediationJob_activeDstCredentialId_tenant_fkey"
+	);
+}
+
 /** The runtime Prisma driver reports the deferred owner constraint at commit. */
 export function isPendingResourceRemovalConflict(err: unknown) {
 	const constraint = foreignKeyConstraint(err);

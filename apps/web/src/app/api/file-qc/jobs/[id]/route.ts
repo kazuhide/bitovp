@@ -1,0 +1,64 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+	authorizeFileQcRequest,
+	FILE_QC_DETAIL_SELECT,
+	FILE_QC_FINDING_SELECT,
+	publicFileQcDetail,
+} from "@/lib/server/file-qc";
+import {
+	invalidIdResponse,
+	jsonError,
+	routeError,
+	validationError,
+} from "@/lib/server/http";
+
+type RouteParams = { params: Promise<{ id: string }> };
+const FINDINGS_PER_PAGE = 100;
+const cursorSchema = z.uuid().optional();
+
+export async function GET(req: Request, { params }: RouteParams) {
+	const { id } = await params;
+	const invalid = invalidIdResponse(id);
+	if (invalid) return invalid;
+	try {
+		const auth = await authorizeFileQcRequest(req);
+		if (!auth.ok) return auth.response;
+		const { prisma } = auth.ctx;
+		const cursor = cursorSchema.safeParse(
+			new URL(req.url).searchParams.get("findingCursor") ?? undefined,
+		);
+		if (!cursor.success) return validationError(cursor.error);
+		const row = await prisma.fileQcJob.findUnique({
+			where: { id },
+			select: FILE_QC_DETAIL_SELECT,
+		});
+		if (!row) return jsonError(404, "File QC not found");
+		if (
+			cursor.data &&
+			!(await prisma.fileQcFinding.findFirst({
+				where: { id: cursor.data, qcJobId: id },
+				select: { id: true },
+			}))
+		)
+			return jsonError(404, "File QC finding cursor not found");
+		const findings = await prisma.fileQcFinding.findMany({
+			where: { qcJobId: id },
+			select: FILE_QC_FINDING_SELECT,
+			orderBy: [{ severity: "desc" }, { startSec: "asc" }, { id: "asc" }],
+			take: FINDINGS_PER_PAGE + 1,
+			...(cursor.data ? { cursor: { id: cursor.data }, skip: 1 } : {}),
+		});
+		const page = findings.slice(0, FINDINGS_PER_PAGE);
+		return NextResponse.json(
+			{
+				...publicFileQcDetail(row, page),
+				nextFindingCursor:
+					findings.length > FINDINGS_PER_PAGE ? page.at(-1)?.id : undefined,
+			},
+			{ headers: { "Cache-Control": "no-store" } },
+		);
+	} catch (error) {
+		return routeError(error);
+	}
+}

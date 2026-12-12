@@ -50,7 +50,11 @@ vi.mock("@aws-sdk/client-s3", () => ({
 }));
 
 import { createS3Browser } from "./s3";
-import { describeStorageError, ObjectVersionMismatchError } from "./types";
+import {
+	describeStorageError,
+	ObjectVersionMismatchError,
+	VersionExpectationUnsupportedError,
+} from "./types";
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -471,6 +475,37 @@ describe("createS3Browser exact-version reads", () => {
 		const input = lastInput("GetObject");
 		expect(input.VersionId).toBe("v-9");
 		expect(input.IfMatch).toBe('"abc123"');
+	});
+
+	it("requires the GET metadata before streaming a size-bound object", async () => {
+		const rejected = readableBody();
+		const destroy = vi.spyOn(rejected, "destroy");
+		const browser = createS3Browser({ credentials, region: "us-east-1" });
+		const input = {
+			bucket: "b",
+			key: "k",
+			expect: { etag: '"abc123"', versionId: "v-9" },
+			expectSize: 42,
+		};
+		send.mockResolvedValueOnce({
+			Body: rejected,
+			ETag: '"abc123"',
+			ContentLength: 42,
+		});
+		await expect(browser.getObject?.(input)).rejects.toBeInstanceOf(
+			VersionExpectationUnsupportedError,
+		);
+		expect(destroy).toHaveBeenCalledExactlyOnceWith();
+
+		const accepted = readableBody();
+		send.mockResolvedValueOnce({
+			Body: accepted,
+			ETag: '"abc123"',
+			ContentLength: 42,
+			VersionId: "v-9",
+		});
+		await expect(browser.getObject?.(input)).resolves.toBe(accepted);
+		expect(accepted.destroyed).toBe(false);
 	});
 
 	it("sends NEITHER when no expectation is given (browsing stays unconditional)", async () => {

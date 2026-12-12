@@ -107,6 +107,7 @@ describe("API usage documentation contract", () => {
 			"audit-logs",
 			"encoding-jobs",
 			"feeder-sessions",
+			"file-qc/jobs",
 			"live-channels",
 			"live-channels/[id]/runs/[runId]/heartbeat-receipts",
 
@@ -125,6 +126,7 @@ describe("API usage documentation contract", () => {
 			7: "seven",
 			8: "eight",
 			9: "nine",
+			10: "ten",
 		};
 		const word = NUMERAL[paginated.length];
 		expect(word, `no numeral for ${paginated.length}`).toBeDefined();
@@ -146,7 +148,7 @@ describe("API usage documentation contract", () => {
 			return /(?:jsonError|liveToVodRequestError)\(\s*422\b/.test(t);
 		});
 
-		expect(withA422).toHaveLength(19);
+		expect(withA422).toHaveLength(20);
 		expect(DOC).toContain(
 			"Per-Title encoding import also returns 422 when its resource limit is exceeded",
 		);

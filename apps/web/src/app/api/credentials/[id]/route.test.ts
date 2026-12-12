@@ -112,6 +112,25 @@ describe("GET/DELETE /api/credentials/[id]", () => {
 		expect(res.status).toBe(204);
 	});
 
+	it("returns 404 when the organization cannot see the credential", async () => {
+		remove.mockRejectedValueOnce({ code: "P2025" });
+		const res = await DELETE(new Request("http://test"), params(ID));
+		expect(res.status).toBe(404);
+	});
+
+	it.each([
+		{ constraint: "FileQcJob_activeCredentialId_tenant_fkey" },
+		{ field_name: "RemediationJob_activeSrcCredentialId_tenant_fkey" },
+		{ field_name: "RemediationJob_activeDstCredentialId_tenant_fkey (index)" },
+	])("reports an active File QC credential dependency (%j)", async (meta) => {
+		remove.mockRejectedValueOnce({ code: "P2003", meta });
+		const res = await DELETE(new Request("http://test"), params(ID));
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "FILE_QC_CREDENTIAL_IN_USE" },
+		});
+	});
+
 	it.each([
 		{ constraint: "VodClipOperation_outputCredentialId_fkey" },
 		{ field_name: "VodClipOperation_outputCredentialId_fkey" },

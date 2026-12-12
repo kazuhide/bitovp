@@ -13,7 +13,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -21,10 +21,16 @@ import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { ApiError, apiFetch } from "@/lib/api";
+import { useRoleAccess } from "@/lib/auth/use-role-access";
+import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { prefixCrumbs } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { isBucketDenied } from "@/lib/storage-error-keys";
 import { useStorageErrorText } from "@/lib/use-storage-error-text";
+import {
+	FileQcStartDialog,
+	type FileQcStartTarget,
+} from "./file-qc-start-dialog";
 import {
 	type BucketOwnerSearch,
 	findCredentialForBucket,
@@ -177,6 +183,10 @@ export function StorageClient() {
 	// The object currently being ffprobed; null closes the dialog. Carries the
 	// page's credential/bucket context, so inspection never re-asks for either.
 	const [inspecting, setInspecting] = useState<InspectTarget | null>(null);
+	const [qcTarget, setQcTarget] = useState<FileQcStartTarget | null>(null);
+	const qcTrigger = useRef<HTMLButtonElement>(null);
+	const canStartFileQc = useRoleAccess("OPERATOR");
+	const qcEnabled = useQcVmafEnabled();
 	const [queryInput, setQueryInput] = useState("");
 	const [extInput, setExtInput] = useState("");
 	const [search, setSearch] = useState("");
@@ -317,6 +327,7 @@ export function StorageClient() {
 		setPrefix("");
 		setSelection({});
 		setInspecting(null);
+		setQcTarget(null);
 		clearSearch();
 	}
 
@@ -325,6 +336,7 @@ export function StorageClient() {
 		setPrefix(atPrefix);
 		// An inspection is bound to credential+bucket+key — drop it on a switch.
 		setInspecting(null);
+		setQcTarget(null);
 		clearSearch();
 		// A location-bound output selection must not survive a bucket/preset
 		// switch — saving it would persist the previously browsed location.
@@ -651,6 +663,14 @@ export function StorageClient() {
 											objectSize: size,
 										})
 									}
+									onRunFileQc={
+										qcEnabled && canStartFileQc && credentialId && bucket
+											? (objectKey, trigger) => {
+													qcTrigger.current = trigger;
+													setQcTarget({ credentialId, bucket, objectKey });
+												}
+											: undefined
+									}
 									search={{
 										query: queryInput,
 										extension: extInput,
@@ -708,6 +728,17 @@ export function StorageClient() {
 			</div>
 
 			<InspectDialog target={inspecting} onClose={() => setInspecting(null)} />
+			{qcEnabled ? (
+				<FileQcStartDialog
+					target={qcTarget}
+					onClose={() => setQcTarget(null)}
+					onCloseAutoFocus={(event) => {
+						if (!qcTrigger.current?.isConnected) return;
+						event.preventDefault();
+						qcTrigger.current.focus();
+					}}
+				/>
+			) : null}
 		</section>
 	);
 }

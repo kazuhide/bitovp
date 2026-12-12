@@ -33,6 +33,7 @@ import {
 	installedDiagnosticSteps,
 } from "./bombadil-installed.mjs";
 import { proveDatabaseRestore } from "./database-restore-proof.mjs";
+import { installedFileQcObject } from "./installed-gui-media.mjs";
 import {
 	assertPendingSubmissions,
 	assertSubmissionIsolation,
@@ -67,6 +68,7 @@ export const CASES = [
 	"decode and seek QC comparison previews and inspect violin distributions",
 	"explore installed VOD configuration with Bombadil and replay a fault",
 	"cancel LOCAL QC and retain its result after reload",
+	"read exported File QC evidence and retain an audited review",
 	"keep clip and QC media isolated when switching organizations",
 	"keep Japanese Live VOD and QC details usable across viewport widths",
 	"keep late signed Push receipts and fenced Poll results on their own airing",
@@ -267,7 +269,13 @@ export function composeOverride({
     ${owned}
     ${build("Dockerfile.web")}
     image: bitovp-gui-web:${imageId}
-    ports: !override []${transport}
+    ports: !override []${transport}${
+			journeys
+				? ""
+				: `
+    environment:
+      AWS_ENDPOINT_URL_S3: ${JSON.stringify(installedFileQcObject.endpoint)}`
+		}
     restart: "no"
   gateway:
     ${owned}
@@ -292,11 +300,12 @@ export function composeOverride({
     command: []
     volumes:
       - ${mount("scripts/installed-gui-media.mjs", "/fixture-media.mjs")}
+      - "input-previews:/vod-input-previews"
       - ${mount("tests/browser/fixtures/safari-qc-frame-marker.mp4", "/fixture-media/alpha.mp4")}
       - ${mount("tests/browser/fixtures/safari-qc-frame-marker-b.mp4", "/fixture-media/beta.mp4")}
     networks:
       default:
-        aliases: ["media-fixture.internal"]
+        aliases: ["media-fixture.internal", ${JSON.stringify(installedFileQcObject.hostname)}]
     mem_limit: 128m
     memswap_limit: 128m
     read_only: true
@@ -461,6 +470,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 							[
 								"installed-detail-layout.ts",
 								"installed-list-return.ts",
+								"file-qc-browser-fixture.ts",
 							].includes(file) &&
 							Number.isInteger(line) &&
 							line > 0 &&
@@ -503,7 +513,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 						if (typeof error?.stack === "string") {
 							const stack = error.stack.slice(0, 10_000);
 							for (const match of stack.matchAll(
-								/(?:^|[/\\])(installed-(?:detail-layout|list-return)\.ts):([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
+								/(?:^|[/\\])((?:installed-(?:detail-layout|list-return)|file-qc-browser-fixture)\.ts):([1-9]\d{0,3}):[1-9]\d{0,3}\b/g,
 							))
 								addDetail(match[1], Number(match[2]));
 							for (const match of stack.matchAll(
@@ -1714,6 +1724,11 @@ export async function runFixture({
 						"ps",
 						"--quiet",
 						"postgres",
+					]),
+					mediaContainer: await primary.compose([
+						"ps",
+						"--quiet",
+						"fixture-media",
 					]),
 				}),
 				{ mode: 0o600, flag: "wx" },

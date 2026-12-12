@@ -24,6 +24,7 @@ import {
 	recordConsoleError,
 	selectGuiStates,
 } from "./diagnostics";
+import { verifyFileQcBrowser } from "./file-qc-browser-fixture";
 import { verifyStoredHdrComparison } from "./hdr-qc-journey";
 import { verifyInstalledBombadil } from "./installed-bombadil";
 import { verifyInstalledDetailLayout } from "./installed-detail-layout";
@@ -1741,6 +1742,18 @@ test("cancel LOCAL QC and retain its result after reload", async ({
 		authenticated,
 		info,
 		fixture,
+	);
+});
+
+test("read exported File QC evidence and retain an audited review", async ({
+	browser,
+}, info) => {
+	await verifyFileQcBrowser(
+		browser,
+		fixture,
+		authenticated,
+		syntheticProvider.credentialId,
+		info,
 	);
 });
 

@@ -122,7 +122,7 @@ function splitSentences(path: string): Split[] {
  * moving the space into the English tail would run an English error straight into the
  * Japanese sentence. The cost is one space after 「。」 on an error line.
  */
-const EXEMPT = ["app/storage/storage-client.tsx:413"];
+const EXEMPT = "app/storage/storage-client.tsx:425";
 
 describe("composed Japanese sentences", () => {
 	const all = tsxFiles(SRC).flatMap(splitSentences);
@@ -131,7 +131,7 @@ describe("composed Japanese sentences", () => {
 		expect(
 			all
 				.map((s) => `${s.file}:${s.line}  ${s.around}`)
-				.filter((s) => !EXEMPT.some((e) => s.startsWith(e))),
+				.filter((s) => !s.startsWith(`${EXEMPT}  `)),
 			'delete the {" "} and put the space English needs inside its English value',
 		).toEqual([]);
 	});
@@ -139,8 +139,6 @@ describe("composed Japanese sentences", () => {
 	it("still finds the exempt split, so the scan cannot pass over nothing", () => {
 		// Same reason as `untranslated-jsx-text.test.ts`: an empty population reports
 		// clean. This one has exactly one known instance, so it doubles as the smoke test.
-		expect(all.map((s) => `${s.file}:${s.line}`)).toContain(
-			"app/storage/storage-client.tsx:413",
-		);
+		expect(all.map((s) => `${s.file}:${s.line}`)).toContain(EXEMPT);
 	});
 });

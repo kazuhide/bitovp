@@ -22,6 +22,7 @@ import {
 	type ObjectStorageBrowser,
 	ObjectVersionMismatchError,
 	type PutObjectInput,
+	VersionExpectationUnsupportedError,
 } from "./types";
 
 /**
@@ -67,6 +68,8 @@ export type S3BrowserOptions = {
 	hostnameCheck?: S3HostnameCheck | undefined;
 	/** Opt-in readiness reads: one attempt with SDK request timeouts. */
 	readTimeoutMs?: number;
+	/** Use standard SigV4 for S3 Express directory buckets. */
+	disableS3ExpressSessionAuth?: true;
 	/** GCS XML returns whole-object checksums even for a partial GET. */
 	rangeChecksumsAreWholeObject?: boolean;
 };
@@ -77,6 +80,9 @@ export function createS3Browser(
 	const configuration = {
 		region: options.region,
 		credentials: options.credentials,
+		...(options.disableS3ExpressSessionAuth
+			? { disableS3ExpressSessionAuth: true }
+			: {}),
 		...(options.readTimeoutMs === undefined
 			? {}
 			: {
@@ -196,9 +202,12 @@ export function createS3Browser(
 		async headObject(input: {
 			bucket: string;
 			key: string;
+			signal?: AbortSignal;
 		}): Promise<ObjectIdentity> {
+			input.signal?.throwIfAborted();
 			const res = await client.send(
 				new HeadObjectCommand({ Bucket: input.bucket, Key: input.key }),
+				input.signal ? { abortSignal: input.signal } : undefined,
 			);
 			return {
 				// VERBATIM, quotes included — S3 expects the same string back in
@@ -218,6 +227,7 @@ export function createS3Browser(
 		},
 
 		async getObject(input: GetObjectInput): Promise<NodeJS.ReadableStream> {
+			input.signal?.throwIfAborted();
 			let res: GetObjectCommandOutput;
 			try {
 				const command = new GetObjectCommand({
@@ -259,7 +269,10 @@ export function createS3Browser(
 						},
 					);
 				}
-				res = await client.send(command);
+				res = await client.send(
+					command,
+					input.signal ? { abortSignal: input.signal } : undefined,
+				);
 			} catch (err) {
 				if (input.expect && isPreconditionFailure(err)) {
 					throw new ObjectVersionMismatchError(
@@ -276,6 +289,38 @@ export function createS3Browser(
 			// non-Node runtime, which the feeder never runs in.
 			if (!body || typeof body.pipe !== "function") {
 				throw new Error("S3 GetObject returned no readable body stream");
+			}
+			const expected = input.expect;
+			if (input.expectSize !== undefined) {
+				const missingIdentity =
+					res.ContentLength === undefined ||
+					(expected?.etag !== undefined && !res.ETag) ||
+					(expected?.versionId !== undefined &&
+						(!res.VersionId || res.VersionId === "null"));
+				const mismatch =
+					res.ContentLength !== input.expectSize ||
+					res.ContentRange !== undefined ||
+					res.$metadata?.httpStatusCode === 206 ||
+					(expected?.etag !== undefined && res.ETag !== expected.etag) ||
+					(expected?.versionId !== undefined &&
+						res.VersionId !== expected.versionId);
+				if (missingIdentity || mismatch) {
+					// A compatible endpoint can return 200 while ignoring If-Match or
+					// VersionId. Validate the response identity before reading any bytes.
+					(body as unknown as { destroy?: () => void }).destroy?.();
+					if (missingIdentity)
+						throw new VersionExpectationUnsupportedError(
+							input.bucket,
+							input.key,
+							expected ?? {},
+							"the GET response omitted the required identity metadata",
+						);
+					throw new ObjectVersionMismatchError(
+						input.bucket,
+						input.key,
+						expected ?? {},
+					);
+				}
 			}
 			// Range support is OPTIONAL in HTTP, and GENERIC_S3 points at whatever
 			// endpoint the customer configured (C10: Akamai/Linode, OCI, MinIO,

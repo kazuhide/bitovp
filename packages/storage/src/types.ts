@@ -165,6 +165,12 @@ export type GetObjectInput = {
 	 */
 	expect?: ObjectVersion;
 	/**
+	 * Expected length of the whole object. S3-compatible drivers verify the
+	 * GET response length and recorded selectors before handing out its
+	 * stream. Callers still check bytes actually transferred.
+	 */
+	expectSize?: number;
+	/**
 	 * Optional byte range (inclusive `end`, HTTP Range semantics). The storage
 	 * INSPECT preview reads a bounded head — and, for a non-faststart MP4 whose
 	 * moov sits at the end, a bounded tail — instead of pulling a multi-GB
@@ -172,6 +178,8 @@ export type GetObjectInput = {
 	 * spool case, which genuinely needs every byte).
 	 */
 	range?: { start: number; end?: number };
+	/** Cancel the request when the storage driver supports signals. */
+	signal?: AbortSignal;
 };
 
 /**
@@ -227,9 +235,13 @@ export interface ObjectStorageBrowser {
 	 * over a prefix; this asks about ONE object and returns the version
 	 * selectors a later `getObject({ expect })` can demand. Throws whatever the
 	 * provider throws for a missing object; callers that mean "is it there"
-	 * should keep using the listing.
+	 * should keep using the listing. S3 drivers honor the optional request signal.
 	 */
-	headObject?(input: { bucket: string; key: string }): Promise<ObjectIdentity>;
+	headObject?(input: {
+		bucket: string;
+		key: string;
+		signal?: AbortSignal;
+	}): Promise<ObjectIdentity>;
 	/**
 	 * Optional capability: read the bucket's CORS configuration.
 	 *

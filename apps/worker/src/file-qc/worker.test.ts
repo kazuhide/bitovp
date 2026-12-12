@@ -1,0 +1,339 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	type AppPrismaClient,
+	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+} from "@bitovp/db";
+import { afterEach, expect, it, vi } from "vitest";
+import { createTenantDispatcher } from "../tenant/dispatch";
+import { requireOrganizationId } from "../tenant/scope";
+import { createLocalVmafResources } from "../vmaf/local-resources";
+import { createSharedVmafExecution } from "../vmaf/shared-execution";
+import { FileQcMediaError } from "./media-job";
+import { createFileQcWorker } from "./worker";
+
+const mocks = vi.hoisted(() => ({
+	findClaimableFileQcJobs: vi.fn(),
+	pageClaimableFileQcJobs: vi.fn(),
+	claimFileQcJob: vi.fn(),
+	failFileQcJob: vi.fn(),
+	finalizeFileQcJob: vi.fn(),
+	renewFileQcLease: vi.fn(),
+	withSpooledFileQcObject: vi.fn(),
+	inspectFileQcStructure: vi.fn(),
+	scanFileQcSignals: vi.fn(),
+	evaluateFileQcSignals: vi.fn(),
+	tenantOrganizationId: vi.fn(),
+	readFileQcScratchBudget: vi.fn(),
+}));
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	findClaimableFileQcJobs: mocks.findClaimableFileQcJobs,
+	pageClaimableFileQcJobs: mocks.pageClaimableFileQcJobs,
+	claimFileQcJob: mocks.claimFileQcJob,
+	failFileQcJob: mocks.failFileQcJob,
+	finalizeFileQcJob: mocks.finalizeFileQcJob,
+	renewFileQcLease: mocks.renewFileQcLease,
+	tenantOrganizationId: mocks.tenantOrganizationId,
+	parseFileQcProfileSnapshot: () => ({
+		rules: { standardProfile: "STANDARD_FULL_GUARD" },
+	}),
+}));
+vi.mock("./media-job", async (original) => ({
+	...(await original<typeof import("./media-job")>()),
+	withSpooledFileQcObject: mocks.withSpooledFileQcObject,
+}));
+vi.mock("./structure", () => ({
+	inspectFileQcStructure: mocks.inspectFileQcStructure,
+}));
+vi.mock("./scan", () => ({ scanFileQcSignals: mocks.scanFileQcSignals }));
+vi.mock("./evaluate-signals", () => ({
+	evaluateFileQcSignals: mocks.evaluateFileQcSignals,
+	fileQcDetectionLength: (_rules: unknown, _rule: string, fallback: number) =>
+		fallback,
+}));
+vi.mock("./evidence-cleanup", () => ({
+	createFileQcEvidenceReclaimer: () => async () => {},
+}));
+vi.mock("./scratch", async (original) => ({
+	...(await original<typeof import("./scratch")>()),
+	reclaimFileQcSpools: async () => {},
+	readFileQcScratchBudget: mocks.readFileQcScratchBudget,
+}));
+
+const tenantA = "00000000-0000-4000-8000-0000000000aa";
+const tenantB = "00000000-0000-4000-8000-0000000000bb";
+const leaseToken = "00000000-0000-4000-8000-0000000000cc";
+const ownedRoots: string[] = [];
+
+function file(
+	organizationId: string,
+	order: number,
+	size: number,
+	millis = 100,
+) {
+	return {
+		organizationId,
+		id: `00000000-0000-4000-8000-${order.toString().padStart(12, "0")}`,
+		createdAt: new Date(millis),
+		size,
+	};
+}
+
+async function fixture(
+	files: ReturnType<typeof file>[],
+	scan?: Pick<
+		Parameters<typeof createFileQcWorker>[0],
+		"qualityWork" | "resolveCredential"
+	>,
+) {
+	const scratchRoot = await mkdtemp(join(tmpdir(), "file-qc-sweep-test-"));
+	ownedRoots.push(scratchRoot);
+	let organizationId = tenantA;
+	let now = new Date(200);
+	let availableBytes = 50n;
+	const claimed: string[] = [];
+	const queue = () =>
+		files.filter(
+			(candidate) =>
+				candidate.organizationId === organizationId &&
+				!claimed.includes(candidate.id),
+		);
+	mocks.tenantOrganizationId.mockImplementation(() => organizationId);
+	mocks.readFileQcScratchBudget.mockImplementation(async () => ({
+		availableBytes,
+		maximumBytes: 100n,
+	}));
+	mocks.findClaimableFileQcJobs.mockImplementation(async (_client, limit) =>
+		queue().slice(0, limit),
+	);
+	mocks.pageClaimableFileQcJobs.mockImplementation(
+		async (_client, limit, cursor) => {
+			const through = cursor?.through ?? now;
+			const eligible = queue().filter(
+				({ id, createdAt }) =>
+					createdAt <= through &&
+					(!cursor ||
+						createdAt > cursor.after.createdAt ||
+						(createdAt.getTime() === cursor.after.createdAt.getTime() &&
+							id > cursor.after.id)),
+			);
+			return {
+				through,
+				candidates: eligible.slice(0, limit),
+				hasMore: eligible.length > limit,
+			};
+		},
+	);
+	mocks.claimFileQcJob.mockImplementation(
+		async (_client, { id, scratchBudget }) => {
+			const candidate = queue().find((job) => job.id === id);
+			if (!candidate || BigInt(candidate.size) > scratchBudget.availableBytes)
+				return null;
+			claimed.push(id);
+			return {
+				...candidate,
+				leaseToken,
+				direction: "INTAKE",
+				credentialId: candidate.id,
+				objectKey: candidate.id,
+				referenceQcJobId: null,
+				sourceIdentity: { size: candidate.size, versionId: "fixture" },
+			};
+		},
+	);
+	mocks.failFileQcJob.mockImplementation(async (_db, lease, failure) => {
+		if (failure.waitForScanCapacity)
+			claimed.splice(claimed.indexOf(lease.id), 1);
+		return true;
+	});
+	mocks.renewFileQcLease.mockResolvedValue(true);
+	mocks.finalizeFileQcJob.mockResolvedValue(true);
+	const ffmpegPath = join(scratchRoot, "fixture-ffmpeg");
+	if (scan) {
+		await writeFile(
+			ffmpegPath,
+			"#!/bin/sh\nprintf 'ffmpeg version fixture\\n'\n",
+			{ mode: 0o700 },
+		);
+		mocks.withSpooledFileQcObject.mockImplementation(
+			async (source, _opts, use) =>
+				use({
+					path: source.key,
+					directory: scratchRoot,
+					sha256: "a".repeat(64),
+					bytes: 25,
+				}),
+		);
+		mocks.scanFileQcSignals.mockResolvedValue({
+			analysis: null,
+			timeline: null,
+		});
+		mocks.evaluateFileQcSignals.mockResolvedValue({
+			findings: [],
+			verdict: "PASS",
+		});
+	}
+	const worker = createFileQcWorker({
+		prisma: {} as AppPrismaClient,
+		resolveCredential: async () => {
+			throw new FileQcMediaError("FILE_QC_SOURCE_CHANGED");
+		},
+		allowNewWork: async () => true,
+		qualityWork: { run: vi.fn() },
+		scratchRoot,
+		evidenceRoot: scratchRoot,
+		ffmpegPath,
+		ffprobePath: "unused",
+		mediaInfoPath: "unused",
+		...scan,
+	});
+	return {
+		claimed,
+		async tick(org = tenantA) {
+			organizationId = org;
+			await worker.tick();
+		},
+		setAvailable(bytes: bigint) {
+			availableBytes = bytes;
+		},
+		setTime(millis: number) {
+			now = new Date(millis);
+		},
+	};
+}
+
+afterEach(async () => {
+	vi.resetAllMocks();
+	await Promise.all(
+		ownedRoots
+			.splice(0)
+			.map((path) => rm(path, { force: true, recursive: true })),
+	);
+});
+
+it("reaches a smaller ninth job on the next sweep while all eight older jobs still await capacity", async () => {
+	const older = Array.from({ length: 8 }, (_, i) => file(tenantA, i + 1, 80));
+	const smaller = file(tenantA, 9, 25);
+	const f = await fixture([...older, smaller]);
+	await f.tick();
+	expect(mocks.claimFileQcJob.mock.calls.map(([, { id }]) => id)).toEqual(
+		older.map(({ id }) => id),
+	);
+	expect(f.claimed).toEqual([]);
+	await f.tick();
+	expect(f.claimed).toEqual([smaller.id]);
+	expect(mocks.claimFileQcJob).toHaveBeenCalledTimes(9);
+});
+
+it("keeps tenant cursors independent and reconsiders older jobs after reaching the pass boundary", async () => {
+	const older = Array.from({ length: 8 }, (_, i) => file(tenantA, i + 1, 80));
+	const last = file(tenantA, 9, 25);
+	const otherTenant = file(tenantB, 10, 25);
+	const candidates = [...older, last, otherTenant];
+	const f = await fixture(candidates);
+	await f.tick(tenantA);
+	await f.tick(tenantB);
+	expect(f.claimed).toEqual([otherTenant.id]);
+	candidates.push(file(tenantA, 11, 25, 300));
+	f.setTime(400);
+	await f.tick(tenantA);
+	expect(f.claimed).toEqual([otherTenant.id, last.id]);
+	f.setAvailable(90n);
+	await f.tick(tenantA);
+	expect(f.claimed).toEqual([otherTenant.id, last.id, older[0]?.id]);
+});
+
+it("defers a 4K capacity refusal and reaches smaller jobs in both organization sweeps", async () => {
+	const first = file(tenantA, 1, 25);
+	const next = file(tenantA, 2, 25);
+	const other = file(tenantB, 3, 25);
+	const GiB = 1024 ** 3;
+	let availableBytes = GiB;
+	const readResources = () => ({
+		cpuCapacity: 4,
+		memoryLimitBytes: 4 * GiB,
+		reserveBytes: 0,
+		budgetBytes: availableBytes,
+	});
+	const sleep = vi.fn(async () => {
+		throw new Error(
+			"File QC must return to discovery before waiting for capacity",
+		);
+	});
+	const shared = createSharedVmafExecution({
+		hostKey: async () => "a".repeat(64),
+		readResources,
+		sleep,
+		leases: {
+			async run(_request, signal, work) {
+				return work({
+					signal,
+					assertOwned: async () => signal.throwIfAborted(),
+					fitsHeadroom: async () => true,
+				});
+			},
+		},
+	});
+	const resources = createLocalVmafResources({
+		readResources,
+		execute: shared.run,
+	});
+	const f = await fixture([first, next, other], {
+		qualityWork: { run: resources.runCpuWork },
+		resolveCredential: async () => ({
+			provider: "AWS_S3",
+			config: {},
+			secret: {},
+		}),
+	});
+	mocks.inspectFileQcStructure.mockImplementation(async (id) => ({
+		video: [
+			id === first.id
+				? { width: 3840, height: 2160 }
+				: { width: 1920, height: 1080 },
+		],
+		audio: [],
+		tools: {},
+	}));
+	const sweep = createTenantDispatcher({
+		organization: { findMany: async () => [{ id: tenantA }, { id: tenantB }] },
+	});
+	const tick = () => sweep(() => f.tick(requireOrganizationId()));
+
+	await tick();
+	expect(mocks.failFileQcJob).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(),
+		{ id: first.id, leaseToken },
+		expect.objectContaining({
+			error: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE",
+			waitForScanCapacity: true,
+		}),
+	);
+	expect(mocks.renewFileQcLease).toHaveBeenCalledWith(
+		expect.anything(),
+		{ id: first.id, leaseToken },
+		expect.objectContaining({
+			status: "PROBING",
+			currentStage: FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+		}),
+	);
+	expect(
+		mocks.scanFileQcSignals.mock.calls.map(([{ inputPath }]) => inputPath),
+	).toEqual([other.id]);
+
+	await tick();
+	expect(
+		mocks.scanFileQcSignals.mock.calls.map(([{ inputPath }]) => inputPath),
+	).toEqual([other.id, next.id]);
+	expect(mocks.failFileQcJob).toHaveBeenCalledTimes(1);
+
+	availableBytes = 2 * GiB;
+	await tick();
+	expect(
+		mocks.scanFileQcSignals.mock.calls.map(([{ inputPath }]) => inputPath),
+	).toEqual([other.id, next.id, first.id]);
+	expect(mocks.finalizeFileQcJob).toHaveBeenCalledTimes(3);
+	expect(sleep).not.toHaveBeenCalled();
+});

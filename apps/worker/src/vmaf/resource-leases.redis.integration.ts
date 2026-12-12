@@ -5,13 +5,16 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createLocalVmafResources } from "./local-resources";
 import {
 	createVmafResourceLeases,
 	type ResourceLeaseRedis,
 	VMAF_GPU_COMPUTE_CREDITS,
 	type VmafResourceLeaseRequest,
 } from "./resource-leases";
+
+import { createSharedVmafExecution } from "./shared-execution";
 
 let socket: string | undefined;
 let ownedServer: Awaited<ReturnType<typeof privateRedis>> | undefined;
@@ -223,6 +226,116 @@ async function managers(
 		queue: `${prefix}:host:host-a:queue`,
 	};
 }
+
+it("shares host reservations between File QC and VMAF through contention and cancellation", async () => {
+	const m = await managers();
+	const hostKey = "a".repeat(64);
+	const waiters = m.waiting.replace(":host-a:", `:${hostKey}:`);
+	const GiB = 1024 ** 3;
+	const readResources = () => ({
+		cpuCapacity: 8,
+		memoryLimitBytes: 4 * GiB,
+		budgetBytes: 4 * GiB,
+		reserveBytes: 0,
+	});
+	const shared = createSharedVmafExecution({
+		hostKey: async () => hostKey,
+		readResources,
+		leases: m.a,
+	});
+	const resources = createLocalVmafResources({
+		readResources,
+		execute: shared.run,
+	});
+	const media = {
+		width: 1920,
+		height: 1080,
+		fps: 24,
+		bitDepth: 8,
+		chromaFactor: 1,
+		codec: "h264",
+		durationSeconds: 10,
+	};
+	const pair = {
+		reference: media,
+		distorted: media,
+		model: "vmaf_v0.6.1" as const,
+	};
+	const controller = new AbortController();
+	const scanCancel = new AbortController();
+	const waitingCancel = new AbortController();
+	const firstHold = deferred();
+	const scanHold = deferred();
+	const session = resources.begin(controller.signal);
+	const order: string[] = [];
+	const pending: Promise<unknown>[] = [];
+	const score = (name: string, hold?: Promise<void>) =>
+		session.run(name, pair, 1, async () => {
+			order.push(name);
+			await hold;
+		});
+	const reason = new Error("Synthetic File QC cancellation");
+	try {
+		pending.push(score("initial scoring", firstHold.promise));
+		await until(() => order.length === 1);
+		const waiting = resources.runCpuWork(
+			GiB,
+			waitingCancel.signal,
+			async () => {
+				order.push("cancelled while queued");
+			},
+		);
+		pending.push(waiting);
+		await until(async () => (await admin.hlen(waiters)) === 1);
+		const refused = vi.fn(async () => {});
+		await expect(
+			resources.runCpuWork(GiB, AbortSignal.timeout(2_000), refused, {
+				waitForCapacity: false,
+			}),
+		).rejects.toMatchObject({ reason: "headroom" });
+		expect(refused).not.toHaveBeenCalled();
+		expect(await admin.hlen(waiters)).toBe(1);
+		expect(await admin.hlen(m.active)).toBe(1);
+		const waitingRejected = expect(waiting).rejects.toBe(reason);
+		waitingCancel.abort(reason);
+		await waitingRejected;
+		await until(async () => (await admin.hlen(waiters)) === 0);
+
+		const scan = resources.runCpuWork(GiB, scanCancel.signal, async () => {
+			order.push("file scan");
+			await scanHold.promise;
+		});
+		pending.push(scan);
+		await until(async () => (await admin.hlen(waiters)) === 1);
+		pending.push(score("next scoring"));
+		await until(async () => (await admin.hlen(waiters)) === 2);
+		expect(order).toEqual(["initial scoring"]);
+
+		firstHold.resolve();
+		await until(() => order.length === 2);
+		expect(order).toEqual(["initial scoring", "file scan"]);
+		const scanRejected = expect(scan).rejects.toBe(reason);
+		scanCancel.abort(reason);
+		expect(await admin.hlen(m.active)).toBe(1);
+		expect(order).toHaveLength(2);
+		scanHold.resolve();
+		await scanRejected;
+		await until(() => order.length === 3);
+		expect(order).toEqual(["initial scoring", "file scan", "next scoring"]);
+	} finally {
+		controller.abort();
+		waitingCancel.abort();
+		scanCancel.abort();
+		firstHold.resolve();
+		scanHold.resolve();
+		await Promise.allSettled(pending);
+	}
+	expect(session.report()).toMatchObject({
+		active: 0,
+		queued: 0,
+		maxObservedActive: 1,
+	});
+});
 
 it("two independent clients run eight units through one two-comparison GPU pool", async () => {
 	const m = await managers();

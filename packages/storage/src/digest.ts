@@ -43,6 +43,12 @@ export type DigestedTransfer = {
  * passed. Rejects if either end fails (an aborted signal included); the caller
  * owns cleanup of a partial destination, exactly as it did before this existed.
  */
+export class TransferSizeLimitError extends Error {
+	constructor(readonly maximumBytes: number) {
+		super("The byte stream exceeded its admitted size");
+	}
+}
+
 export async function pipeWithDigest(
 	source: NodeJS.ReadableStream,
 	sink: NodeJS.WritableStream,
@@ -55,7 +61,7 @@ export async function pipeWithDigest(
 	 * absent, so the VMAF callers — bounded oneshots with no mid-run stop —
 	 * are unchanged.
 	 */
-	opts?: { signal?: AbortSignal },
+	opts?: { signal?: AbortSignal; maximumBytes?: number },
 ): Promise<DigestedTransfer> {
 	const hash = createHash("sha256");
 	let bytes = 0;
@@ -63,8 +69,12 @@ export async function pipeWithDigest(
 		transform(chunk, _enc, done) {
 			// Buffer.from without a copy: chunk is already a Buffer for a byte
 			// stream, and `hash.update` does not retain it.
-			hash.update(chunk);
 			bytes += chunk.length;
+			if (opts?.maximumBytes !== undefined && bytes > opts.maximumBytes) {
+				done(new TransferSizeLimitError(opts.maximumBytes));
+				return;
+			}
+			hash.update(chunk);
 			done(null, chunk);
 		},
 	});

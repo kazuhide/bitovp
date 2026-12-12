@@ -7,6 +7,7 @@ import {
 	type BrowserCredential,
 	createBrowserForCredential,
 	describeStorageError,
+	fileQcStorageNamespace,
 	type ObjectStorageBrowser,
 	storageErrorText,
 	UnsupportedBrowseError,
@@ -70,8 +71,21 @@ export async function browserForCredentialId(
 	stopIf?: (config: Record<string, unknown>) => boolean,
 	options?: { readTimeoutMs: number },
 ): Promise<ObjectStorageBrowser | null | "stopped"> {
-	// Overloads above: a caller that passes no `stopIf` cannot receive "stopped",
-	// so the existing browse routes keep their original two-case return type.
+	const resolved = await resolveStorageBrowser(
+		ctx,
+		credentialId,
+		stopIf,
+		options,
+	);
+	return resolved && resolved !== "stopped" ? resolved.browser : resolved;
+}
+
+async function resolveStorageBrowser(
+	ctx: Awaited<ReturnType<typeof getServerContext>>,
+	credentialId: string,
+	stopIf?: (config: Record<string, unknown>) => boolean,
+	options?: { readTimeoutMs: number },
+) {
 	const credential = await ctx.credentials.get(credentialId);
 	if (!credential) {
 		return null;
@@ -88,7 +102,7 @@ export async function browserForCredentialId(
 	 * should not grant more than that (review finding).
 	 */
 	if (stopIf?.({ ...((credential.config ?? {}) as Record<string, unknown>) })) {
-		return "stopped";
+		return "stopped" as const;
 	}
 	const secretJson = await ctx.credentials.revealSecret(credentialId);
 	let secret: Record<string, string>;
@@ -104,14 +118,32 @@ export async function browserForCredentialId(
 		config: (credential.config ?? {}) as Record<string, unknown>,
 		secret,
 	};
-	return createBrowserForCredential(browserCredential, {
+	const browser = createBrowserForCredential(browserCredential, {
 		...options,
-		// : the STORAGE_ENDPOINT_ALLOWED_HOSTS rail — GENERIC_S3's
-		// free endpoint is the SSRF reach C22 names. Parsed per call so a
-		// throwing parse surfaces as a request error, not a module-load crash.
+		// Parse per call so an invalid allowlist surfaces as a request error.
 		endpointAllowlist: storageEndpointAllowlist(),
 		onWarning: warnUnrestrictedEndpointOnce,
 	});
+	return { browser, browserCredential };
+}
+
+export async function fileQcBrowserForCredentialId(
+	ctx: Awaited<ReturnType<typeof getServerContext>>,
+	credentialId: string,
+) {
+	const resolved = await resolveStorageBrowser(ctx, credentialId, undefined, {
+		readTimeoutMs: 15_000,
+	});
+	if (!resolved || resolved === "stopped") return null;
+	try {
+		return {
+			browser: resolved.browser,
+			namespaceId: fileQcStorageNamespace(resolved.browserCredential),
+		};
+	} catch (error) {
+		resolved.browser.dispose?.();
+		throw error;
+	}
 }
 
 /**

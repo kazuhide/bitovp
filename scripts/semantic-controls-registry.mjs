@@ -1,3 +1,29 @@
+const missingArtifactFact =
+	"artifact constraints distinguishes measured null, a missing fact and an optional absence";
+const unresolvedArtifactPath =
+	"artifact constraints rejects noncanonical paths and binds checks to own facts";
+const fatalWaiver =
+	"keeps an approved fatal waiver blocking publication and the QC verdict";
+
+const fileQcSuite = {
+	workspace: "@bitovp/core",
+	directory: "packages/core",
+	files: { "src/file-qc/file-qc.test.ts": 10 },
+	cases: [
+		"artifact constraints parses profile-grade defaults and compares decimal and rational endpoints exactly",
+		missingArtifactFact,
+		unresolvedArtifactPath,
+		"artifact constraints rejects invalid bounds, operators and malformed string scalars",
+		"artifact constraints rejects null characters in authored text while preserving scalar measurements",
+		"artifact constraints never substitutes a regex match for another fact or pattern",
+		"File QC profile rules supplies an empty region policy and explicit named rule settings",
+		"File QC profile rules rejects duplicate rules, mismatched versions and invalid exclusion intervals",
+		"requires an actual terminal output report even when the identity and findings match",
+		fatalWaiver,
+	],
+	timeoutMs: 60_000,
+};
+
 /** Fixed product faults, qualified against identical complete suites. No provider or media work. */
 const controls = [
 	{
@@ -308,6 +334,36 @@ const controls = [
 				"AssertionError: expected +0 to be 1 // Object.is equality",
 		},
 		timeoutMs: 60000,
+	},
+	{
+		...fileQcSuite,
+		id: "file-qc-fatal-waiver",
+		purpose:
+			"An approved waiver must leave a fatal finding blocking publication.",
+		source: "packages/core/src/file-qc/verdict.ts",
+		anchor: 'if (finding.severity === "FATAL") return true;',
+		replacement:
+			'if (finding.severity === "FATAL" && typeof finding.review === "string") return true;',
+		failures: {
+			[fatalWaiver]:
+				"AssertionError: An approved fatal waiver must keep publication blocked: expected true to be false // Object.is equality",
+		},
+	},
+	{
+		...fileQcSuite,
+		id: "file-qc-required-artifact-evidence",
+		purpose: "Required DeliverySpec v2 artifact facts must be measured.",
+		source: "packages/core/src/file-qc/spec-v2.ts",
+		anchor:
+			'return constraint.requireMeasured ? "unmeasuredFail" : "skippedOptional";',
+		replacement:
+			'return constraint.requireMeasured ? "pass" : "skippedOptional";',
+		failures: {
+			[missingArtifactFact]:
+				"AssertionError: A required artifact fact must be measured: expected true to be false // Object.is equality",
+			[unresolvedArtifactPath]:
+				"AssertionError: expected 'pass' to be 'unmeasuredFail' // Object.is equality",
+		},
 	},
 ];
 export const CONTROLS = Object.freeze(

@@ -30,9 +30,11 @@ import { atStep, failureLines, GateFailure } from "./gate-report.mjs";
 import {
 	auditSkips,
 	CLIP_RECOVERY,
+	FILE_QC_ROUND_TRIP,
 	NATIVE_MEDIA,
 	REDIS,
 	runClipRecovery,
+	runFileQcRoundTrip,
 	runNativeMedia,
 	runRedis,
 	scriptProblems,
@@ -56,7 +58,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 354;
+const EXPECTED_PLAIN_WORKER_SKIPS = 355;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -125,7 +127,14 @@ const plainRun = (workspace, change = (files) => files) =>
 	reportOf(
 		change([
 			fileResult("src/always.test.ts", ["passed", "passed"]),
-			...[...GROUPS, ...NATIVE_MEDIA, CLIP_RECOVERY, REDIS.queues, REDIS.web]
+			...[
+				...GROUPS,
+				...NATIVE_MEDIA,
+				CLIP_RECOVERY,
+				FILE_QC_ROUND_TRIP,
+				REDIS.queues,
+				REDIS.web,
+			]
 				.filter((group) => group.workspace === workspace)
 				.flatMap((group) =>
 					Object.entries(group.files).map(([file, tests]) =>
@@ -143,6 +152,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		...GROUPS,
 		...NATIVE_MEDIA,
 		CLIP_RECOVERY,
+		FILE_QC_ROUND_TRIP,
 		REDIS.queues,
 		REDIS.leases,
 		REDIS.web,
@@ -205,10 +215,11 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 62);
+	assert.equal(total(NATIVE_MEDIA), 63);
 	assert.equal(total([CLIP_RECOVERY]), 2);
+	assert.equal(total([FILE_QC_ROUND_TRIP]), 1);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
-	assert.equal(total([REDIS.leases]), 29);
+	assert.equal(total([REDIS.leases]), 30);
 	assert.equal(total([REDIS.queues]), 4);
 	assert.equal(total([REDIS.web]), 10);
 });
@@ -216,15 +227,15 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 100],
+		["@bitovp/db", 107],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. S3 watch-folder
-		// events add four PostgreSQL cases.
-		["@bitovp/web", 427],
+		// events add four PostgreSQL cases, and File QC adds a round trip.
+		["@bitovp/web", 428],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -455,7 +466,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 37 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 38 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -741,7 +752,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 36, required 37",
+		"  - tests passed: 37, required 38",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -948,6 +959,55 @@ test("clip recovery requires its two passing cases in the owned PostgreSQL fixtu
 	}
 });
 
+test("File QC round trip requires its passing case with the native media paths and dedicated database", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "gated-file-qc-fixture-"));
+	const [file] = Object.keys(FILE_QC_ROUND_TRIP.files);
+	const tools = {
+		FFMPEG_PATH: "/fixture/bin/ffmpeg",
+		FFPROBE_PATH: "/fixture/bin/ffprobe",
+		MEDIAINFO_PATH: "/fixture/bin/mediainfo",
+	};
+	try {
+		const check = (status) =>
+			runFileQcRoundTrip({ root, env: tools, notify: () => {} }, ({ run }) =>
+				run(
+					{
+						directory,
+						env: {
+							PATH: "/fixture/bin",
+							BITOVP_TENANT_TEST_ADMIN_URL: ADMIN_URL,
+							BITOVP_TENANT_TEST_APP_URL: APP_URL,
+						},
+					},
+					async (program, args, { env }) => {
+						assert.equal(program, "pnpm");
+						assert(args.includes(file));
+						assert.equal(env.PATH, "/fixture/bin");
+						assert.equal(env.BITOVP_TENANT_TEST_ADMIN_URL, ADMIN_URL);
+						assert.equal(env.BITOVP_TENANT_TEST_APP_URL, APP_URL);
+						assert.equal(env.BITOVP_FILE_QC_ROUND_TRIP_TEST, "1");
+						for (const [key, path] of Object.entries(tools))
+							assert.equal(env[key], path);
+						writeFileSync(
+							join(directory, "file-qc-round-trip.json"),
+							JSON.stringify(
+								reportOf([
+									fileResult(join(FILE_QC_ROUND_TRIP.directory, file), [
+										status,
+									]),
+								]),
+							),
+						);
+					},
+				),
+			);
+		await check("passed");
+		await assert.rejects(check("skipped"), /File QC round trip tests/u);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 // A stand-in for the commands, the PostgreSQL fixture and the servers of a
 // Redis run. `vitest` gives the report of a group; `during` looks at the
 // fixture's private directory while the queue tests run.
@@ -1058,7 +1118,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"Redis server 8.10.3",
-		"@bitovp/worker: 29 resource lease tests passed, 0 skipped",
+		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
 		"@bitovp/worker: 4 queue tests passed against Redis and PostgreSQL, 0 skipped",
 		"@bitovp/web: 10 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
 	]);
@@ -1283,8 +1343,8 @@ test("a Redis run names the part that did not run, and stops the servers it star
 		"Step: running the resource lease tests",
 		"Reason: Redis tests must all run and pass",
 		"  - skipped tests: 1, required 0",
-		"  - tests passed: 28, required 29",
-		`  - ${lease}: 28 of 29 tests passed, 29 required`,
+		"  - tests passed: 29, required 30",
+		`  - ${lease}: 29 of 30 tests passed, 30 required`,
 		`  - "skipped": apps/worker/${lease} > test 4`,
 	]);
 	assert.deepEqual(skippedLease.notes, ["Redis server 8.10.3"]);
@@ -1305,8 +1365,8 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	assert.deepEqual(extra.lines.slice(0, 5), [
 		"Step: running the resource lease tests",
 		"Reason: Redis tests must all run and pass",
-		"  - tests discovered: 30, required 29",
-		"  - tests passed: 30, required 29",
+		"  - tests discovered: 31, required 30",
+		"  - tests passed: 31, required 30",
 		"  - src/vmaf/more.redis.integration.ts: not a required Redis test file",
 	]);
 
@@ -1331,7 +1391,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(skippedQueue.notes, [
 		"Redis server 8.10.3",
-		"@bitovp/worker: 29 resource lease tests passed, 0 skipped",
+		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
 	]);
 	assert.deepEqual(
 		skippedQueue.servers.map(({ stopped }) => stopped),
@@ -1856,7 +1916,7 @@ test("the Redis command reaches the fixture, and a failure there is reported wit
 		assert.equal(failed.status, 1);
 		assert.deepEqual(failed.stdout.trimEnd().split("\n"), [
 			"Redis server 8.10.3",
-			"@bitovp/worker: 29 resource lease tests passed, 0 skipped",
+			"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
 			"Preparing dedicated PostgreSQL runtime role and migrations",
 			"Dedicated PostgreSQL fixture and private files removed",
 		]);
@@ -1922,7 +1982,7 @@ test("a signal stops the command that is running, and the fixture is removed all
 	assert.equal(alive(hanging), false);
 	assert.deepEqual(printed.stdout.trimEnd().split("\n"), [
 		"Redis server 8.10.3",
-		"@bitovp/worker: 29 resource lease tests passed, 0 skipped",
+		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
 		"Preparing dedicated PostgreSQL runtime role and migrations",
 		"Dedicated PostgreSQL fixture and private files removed",
 	]);

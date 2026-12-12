@@ -26,6 +26,7 @@ export const CUSTOMER_ERROR_CODES = [
 	"TENANT_IP_INVALID",
 	"STORAGE_ENDPOINT_NOT_ALLOWED",
 	"VOD_CLIP_CREDENTIAL_IN_USE",
+	"FILE_QC_CREDENTIAL_IN_USE",
 	"STORAGE_BROWSE_UNSUPPORTED",
 	"RESET_CLEANUP_UNCONFIRMED",
 	"RESET_PROVIDER_RESOURCES_UNCONFIRMED",
@@ -261,6 +262,8 @@ export function localizedCustomerError(
 			return t("customerError.storageEndpointNotAllowed");
 		case "VOD_CLIP_CREDENTIAL_IN_USE":
 			return t("customerError.vodClipCredentialInUse");
+		case "FILE_QC_CREDENTIAL_IN_USE":
+			return t("customerError.fileQcCredentialInUse");
 		case "STORAGE_BROWSE_UNSUPPORTED":
 			return t("customerError.storageBrowseUnsupported");
 		case "RESET_CLEANUP_UNCONFIRMED":

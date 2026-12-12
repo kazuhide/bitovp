@@ -12,6 +12,7 @@ import { createCredentialStore } from "@bitovp/db";
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { createNodeProcessRunner } from "./feeder/process-runner";
+import { startOwnedFileQcSweep } from "./file-qc/sweep";
 import { createEventEmitter } from "./notify/emitter";
 import {
 	DEFAULT_LONG_JOB_MAX_STALLED_COUNT,
@@ -44,10 +45,16 @@ const envFile = resolve(import.meta.dirname, "../../../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 const env = loadEnv();
 const key = dedicatedVmafOwner(env.VMAF_QUEUE_OWNER);
-const { basePrisma, prisma, forEachOrganization, consumeTenantJob } =
-	createWorkerTenantContext(env.DATABASE_URL);
+const {
+	basePrisma,
+	prisma,
+	forEachOrganization,
+	consumeTenantJob,
+	isOrganizationActive,
+} = createWorkerTenantContext(env.DATABASE_URL);
 const cipher = cipherFromEnv();
 const credentials = createCredentialStore(prisma, cipher);
+const resolveCredential = createWorkerStorageCredentialResolver(credentials);
 const redis = new Redis(env.REDIS_URL, { lazyConnect: true });
 const ownerRedis = createVmafOwnershipConnection(env.REDIS_URL);
 const ownership = createVmafQueueRegistry(ownerRedis);
@@ -124,7 +131,7 @@ try {
 		prisma,
 		cipher,
 		processorDeps: {
-			resolveCredential: createWorkerStorageCredentialResolver(credentials),
+			resolveCredential,
 			now: () => new Date().toISOString(),
 		},
 		emitEvent,
@@ -197,7 +204,7 @@ try {
 					);
 					shutdown(1);
 				});
-				stopSweep = startOwnedVmafReconciliation(
+				const stopReconcile = startOwnedVmafReconciliation(
 					ownsQueue,
 					forEachOrganization,
 					{
@@ -206,6 +213,18 @@ try {
 						orchestratorQueue: orchestratorProducerQueue,
 					},
 				);
+				const stopFileQc = startOwnedFileQcSweep({
+					owns: ownsQueue,
+					forEachOrganization,
+					env,
+					prisma,
+					resolveCredential,
+					allowNewWork: isOrganizationActive,
+					qualityWork: runtime.qualityWork,
+				});
+				stopSweep = async () => {
+					await Promise.all([stopReconcile(), stopFileQc()]);
+				};
 			},
 			close,
 		},

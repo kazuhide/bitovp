@@ -51,6 +51,40 @@ export {
 	hasSupersedingFeederStop,
 } from "./feeder-single-pass";
 export type {
+	CreateFileQcJobInput,
+	FileQcProfileSnapshot,
+	FileQcSourceIdentity,
+} from "./file-qc-admission";
+export {
+	createFileQcJob,
+	FileQcInvalidRequest,
+	FileQcRequestConflict,
+	parseFileQcProfileSnapshot,
+	parseFileQcSourceIdentity,
+} from "./file-qc-admission";
+export type {
+	FileQcDiscoveryCursor,
+	FileQcFindingData,
+	FileQcTimeSeriesData,
+	FinalizeFileQcJobInput,
+} from "./file-qc-jobs";
+export {
+	authorizeFileQcSpoolReclaim,
+	claimFileQcJob,
+	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+	failFileQcJob,
+	finalizeFileQcJob,
+	findClaimableFileQcJobs,
+	pageClaimableFileQcJobs,
+	renewFileQcLease,
+	requestFileQcCancellation,
+} from "./file-qc-jobs";
+export {
+	createQcProfile,
+	reviewFileQcFinding,
+	updateQcProfile,
+} from "./file-qc-review";
+export type {
 	AuthenticationToken,
 	IdentityPrismaClient,
 	IdentityTransactionClient,

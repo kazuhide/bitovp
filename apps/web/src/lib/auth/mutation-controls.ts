@@ -276,6 +276,26 @@ export const MUTATION_CONTROLS = {
 		source: "app/vod/jobs/[id]/qc-gate-panel.tsx",
 		bindings: 1,
 	},
+	"qc.profiles.manage": {
+		minRole: "ADMIN",
+		source: "app/qc/profiles/file-qc-profiles-client.tsx",
+		bindings: 1,
+	},
+	"qc.files.start": {
+		minRole: "OPERATOR",
+		source: "app/storage/file-qc-start-dialog.tsx",
+		bindings: 1,
+	},
+	"qc.files.cancel": {
+		minRole: "OPERATOR",
+		source: "app/qc/files/[id]/file-qc-detail-client.tsx",
+		bindings: 1,
+	},
+	"qc.files.review": {
+		minRole: "OPERATOR",
+		source: "app/qc/files/[id]/file-qc-detail-client.tsx",
+		bindings: 1,
+	},
 	"qc.jobs": {
 		minRole: "OPERATOR",
 		source: "app/qc/vmaf-lab-client.tsx",
@@ -642,6 +662,18 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/presets/my-presets.tsx": {
 		writeCalls: 1,
 		controls: ["presets.user"],
+	},
+	"app/qc/profiles/file-qc-profiles-client.tsx": {
+		writeCalls: 2,
+		controls: ["qc.profiles.manage"],
+	},
+	"app/qc/files/[id]/file-qc-detail-client.tsx": {
+		writeCalls: 2,
+		controls: ["qc.files.cancel", "qc.files.review"],
+	},
+	"app/storage/file-qc-start-dialog.tsx": {
+		writeCalls: 1,
+		controls: ["qc.files.start"],
 	},
 	"app/qc/[id]/vmaf-report.tsx": {
 		writeCalls: 2,
@@ -1127,6 +1159,23 @@ export const MUTATION_WRITE_FAMILIES = {
 	],
 	"app/presets/my-presets.tsx": [
 		{ write: "DELETE /api/presets/x", controls: ["presets.user"] },
+	],
+	"app/qc/profiles/file-qc-profiles-client.tsx": [
+		{ write: "POST /api/file-qc/profiles", controls: ["qc.profiles.manage"] },
+		{
+			write: "PATCH /api/file-qc/profiles/x",
+			controls: ["qc.profiles.manage"],
+		},
+	],
+	"app/qc/files/[id]/file-qc-detail-client.tsx": [
+		{ write: "POST /api/file-qc/jobs/x/cancel", controls: ["qc.files.cancel"] },
+		{
+			write: "PATCH /api/file-qc/jobs/x/findings/x",
+			controls: ["qc.files.review"],
+		},
+	],
+	"app/storage/file-qc-start-dialog.tsx": [
+		{ write: "POST /api/file-qc/jobs", controls: ["qc.files.start"] },
 	],
 	"app/qc/[id]/vmaf-report.tsx": [
 		{ write: "DELETE /api/vmaf-jobs/x", controls: ["qc.report.delete"] },

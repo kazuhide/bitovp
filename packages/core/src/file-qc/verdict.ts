@@ -104,6 +104,13 @@ export const fileQcReportOverrideSchema = z.strictObject({
 
 const targetFields = fileQcTargetIdentitySchema.keyof().options;
 
+export function matchesFileQcTargetIdentity(
+	expected: FileQcTargetIdentity,
+	observed: FileQcTargetIdentity,
+): boolean {
+	return targetFields.every((field) => expected[field] === observed[field]);
+}
+
 /** A blocking gate requires the terminal output report for the exact stored target. */
 export function allowsFileQcPublication(
 	mode: FileQcOnFail,
@@ -123,13 +130,8 @@ export function allowsFileQcPublication(
 	) {
 		return false;
 	}
-	if (
-		!targetFields.every(
-			(field) => target.data[field] === report.data.target[field],
-		)
-	) {
+	if (!matchesFileQcTargetIdentity(target.data, report.data.target))
 		return false;
-	}
 
 	const active = report.data.findings.filter(isActive);
 	if (active.some((finding) => finding.severity === "FATAL")) return false;

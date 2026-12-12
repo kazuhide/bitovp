@@ -74,7 +74,7 @@ export async function POST(req: Request) {
 			try {
 				const source = await ctx.prisma.encodingJob.findUnique({
 					where: { id },
-					select: { id: true, plan: true },
+					select: { id: true, organizationId: true, plan: true },
 				});
 				if (!source) {
 					failed.push({ sourceId: id, error: "Not found" });

@@ -497,7 +497,7 @@ describe("File QC and stored delivery commitments", () => {
 		expect(t.enqueued).toEqual([]);
 	});
 
-	it("retains a historical preset commitment during a rerun without reloading it", async () => {
+	it("retains a historical delivery commitment without consulting the current preset", async () => {
 		const load = vi.fn(async () => null);
 		const t = makeDeps({
 			loadDeliveryPreset: load,

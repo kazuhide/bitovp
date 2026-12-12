@@ -114,6 +114,18 @@ export type ArtifactConstraintOutcome =
 	| "skippedOptional"
 	| { fail: { reason: ArtifactConstraintFailure } };
 
+/** Advisory severity applies to observed differences. Unavailable or invalid checks are blocking. */
+export function artifactConstraintFindingSeverity(
+	outcome: ArtifactConstraintOutcome,
+	configuredSeverity: ArtifactConstraint["severity"],
+): ArtifactConstraint["severity"] | null {
+	if (outcome === "pass" || outcome === "skippedOptional") return null;
+	if (typeof outcome === "object" && outcome.fail.reason === "mismatch") {
+		return configuredSeverity;
+	}
+	return configuredSeverity === "FATAL" ? "FATAL" : "ERROR";
+}
+
 type ArtifactFraction = { num: bigint; den: bigint };
 
 function fraction(value: ArtifactNumber): ArtifactFraction {
@@ -210,7 +222,9 @@ export function evaluateArtifactCheck({
 	return regexEvidence.matched === true ? "pass" : fail("mismatch");
 }
 
-function resolveArtifactFact(facts: unknown, path: string): unknown {
+/** Resolve a normalized fact without invoking getters or inherited properties. */
+export function resolveArtifactFact(facts: unknown, path: string): unknown {
+	if (!artifactPathSchema.safeParse(path).success) return undefined;
 	let value = facts;
 	for (const segment of path.split(".")) {
 		if (typeof value !== "object" || value === null) return undefined;

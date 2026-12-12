@@ -10,6 +10,7 @@ import { customerErrorDetails } from "@/lib/customer-error";
 import { getServerContext } from "@/lib/server/context";
 import {
 	invalidIdResponse,
+	isFileQcCredentialConflict,
 	isVodClipOutputCredentialConflict,
 	jsonError,
 	readJson,
@@ -105,6 +106,12 @@ export async function DELETE(_req: Request, { params }: RouteParams) {
 		await ctx.credentials.remove(id);
 		return new NextResponse(null, { status: 204 });
 	} catch (err) {
+		if (isFileQcCredentialConflict(err))
+			return jsonError(
+				409,
+				"A pending or running File QC or remediation job uses this storage credential",
+				customerErrorDetails("FILE_QC_CREDENTIAL_IN_USE"),
+			);
 		if (isVodClipOutputCredentialConflict(err))
 			return jsonError(
 				409,

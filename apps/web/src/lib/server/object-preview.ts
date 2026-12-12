@@ -7,7 +7,10 @@ import {
 	ObjectVersionMismatchError,
 } from "@bitovp/storage";
 import type { getServerContext } from "./context";
-import { browserForCredentialId } from "./storage";
+import {
+	browserForCredentialId,
+	fileQcBrowserForCredentialId,
+} from "./storage";
 export type ObjectPreviewTarget = {
 	credentialId: string;
 	bucket: string;
@@ -15,6 +18,7 @@ export type ObjectPreviewTarget = {
 	size: number;
 	expect: ObjectIdentity;
 	contentType: string;
+	namespaceId?: string;
 };
 const MAX_READ = 4 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -89,12 +93,26 @@ export async function serveObjectPreview(
 	abort.signal.addEventListener("abort", () => rejectAbort?.(), { once: true });
 	const transfer = async () => {
 		try {
-			browser = await browserForCredentialId(
-				ctx,
-				target.credentialId,
-				undefined,
-				{ readTimeoutMs: TIMEOUT_MS },
-			);
+			if (target.namespaceId !== undefined) {
+				const resolved = await fileQcBrowserForCredentialId(
+					ctx,
+					target.credentialId,
+				);
+				browser = resolved?.browser ?? null;
+				if (resolved && resolved.namespaceId !== target.namespaceId)
+					throw new ObjectVersionMismatchError(
+						target.bucket,
+						target.key,
+						target.expect,
+					);
+			} else {
+				browser = await browserForCredentialId(
+					ctx,
+					target.credentialId,
+					undefined,
+					{ readTimeoutMs: TIMEOUT_MS },
+				);
+			}
 			if (abort.signal.aborted) throw new Error("Preview canceled");
 			if (!browser?.getObject) throw new Error("Preview unavailable");
 			stream = (await browser.getObject({

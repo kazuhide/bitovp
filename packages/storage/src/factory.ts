@@ -63,6 +63,8 @@ function s3Options(
 export type BrowserFactoryOptions = {
 	/** Readiness-only SDK request timeout + no automatic retry; not a hard I/O deadline. */
 	readTimeoutMs?: number;
+	/** For cancellable S3 reads, avoid the SDK's separate unabortable CreateSession. */
+	disableS3ExpressSessionAuth?: true;
 	/**
 	 * : the STORAGE_ENDPOINT_ALLOWED_HOSTS rail for GENERIC_S3 —
 	 * the one provider whose endpoint is a free field. Defaults to the
@@ -115,6 +117,7 @@ export function createBrowserForCredential(
 			const browser = createS3Browser({
 				...s3Options(provider, config, accessKeyPair(secret)),
 				readTimeoutMs: options.readTimeoutMs,
+				disableS3ExpressSessionAuth: options.disableS3ExpressSessionAuth,
 				hostnameCheck,
 			});
 			return browser;
@@ -129,6 +132,7 @@ export function createBrowserForCredential(
 					secretAccessKey: secret.secret ?? "",
 				}),
 				readTimeoutMs: options.readTimeoutMs,
+				disableS3ExpressSessionAuth: options.disableS3ExpressSessionAuth,
 				rangeChecksumsAreWholeObject: true,
 			});
 		case "GCS_SERVICE_ACCOUNT":

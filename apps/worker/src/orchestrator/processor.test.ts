@@ -5355,3 +5355,22 @@ it("refuses a retained BLOCK_PUBLISH plan before any provider setup", async () =
 	expect(deps.revealBitmovinAccount).not.toHaveBeenCalled();
 	expect(sdk.createEncoding).not.toHaveBeenCalled();
 });
+
+it("resumes a retained plan without rereading its historical delivery preset", async () => {
+	const plan = encodingPlanSchema.parse({
+		...basePlan,
+		bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+		delivery: { specId: ACCOUNT_ID, onDeviation: "WARN" },
+	});
+	const { processor, deps, sdk } = setup({
+		plan,
+		stepLog: initStepLog(compilePlan(plan)),
+	});
+	const findFirst = vi.fn(async () => null);
+	Object.assign(deps.prisma, { preset: { findFirst } });
+	await expect(processor({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+		status: "FINISHED",
+	});
+	expect(findFirst).not.toHaveBeenCalled();
+	expect(sdk.createEncoding).toHaveBeenCalledOnce();
+});

@@ -816,3 +816,74 @@ it("retains plan metadata as a report snapshot and clears failed resolver queue 
 		"Measured end-to-end with CPU verification",
 	]);
 });
+
+it("makes File QC and legacy scoring share the same FIFO reservation", async () => {
+	const service = createLocalVmafResources({ readResources: ampleResources });
+	const controller = new AbortController();
+	const session = service.begin(controller.signal);
+	const scoringHold = deferred();
+	const scanHold = deferred();
+	const order: string[] = [];
+	const score = (name: string, hold?: Promise<void>) =>
+		session.run(name, pair, 1, async () => {
+			order.push(name);
+			await hold;
+		});
+
+	const first = score("score first", scoringHold.promise);
+	const refused = vi.fn(async () => {});
+	const scan = service.runCpuWork(GiB, controller.signal, async () => {
+		order.push("scan");
+		await scanHold.promise;
+	});
+	const next = score("score after");
+	try {
+		await vi.waitFor(() => expect(order).toEqual(["score first"]));
+		await expect(
+			service.runCpuWork(GiB, AbortSignal.timeout(1_000), refused, {
+				waitForCapacity: false,
+			}),
+		).rejects.toMatchObject({ reason: "headroom" });
+		expect(refused).not.toHaveBeenCalled();
+		expect(session.report()).toMatchObject({ active: 1, queued: 2 });
+		scoringHold.resolve();
+		await vi.waitFor(() => expect(order).toEqual(["score first", "scan"]));
+		expect(session.report()).toMatchObject({ active: 1, queued: 1 });
+	} finally {
+		scoringHold.resolve();
+		scanHold.resolve();
+		await Promise.all([first, scan, next]);
+	}
+	expect(order).toEqual(["score first", "scan", "score after"]);
+	expect(session.report()).toMatchObject({
+		active: 0,
+		queued: 0,
+		maxObservedActive: 1,
+	});
+});
+
+it("refuses unmeasured or impossible File QC work even with manual settings", async () => {
+	let available: number | undefined;
+	const service = createLocalVmafResources({
+		threads: 1,
+		concurrency: 1,
+		readResources: () => ({
+			cpuCapacity: 4,
+			budgetBytes: available,
+			memoryLimitBytes: 2 * GiB,
+			reserveBytes: 0,
+		}),
+	});
+	const child = vi.fn(async () => {});
+	const signal = new AbortController().signal;
+	await expect(service.runCpuWork(GiB, signal, child)).rejects.toMatchObject({
+		reason: "unknown",
+	});
+	available = GiB;
+	await expect(
+		service.runCpuWork(3 * GiB, signal, child),
+	).rejects.toMatchObject({
+		reason: "estimate",
+	});
+	expect(child).not.toHaveBeenCalled();
+});

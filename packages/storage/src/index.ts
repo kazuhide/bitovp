@@ -6,11 +6,13 @@ export {
 	digestStream,
 	pipeWithDigest,
 	ShortReadError,
+	TransferSizeLimitError,
 } from "./digest";
 export type { BrowserCredential } from "./factory";
 // `akamaiRegionFromHost` moved to @bitovp/core (credentials/addressing) so the
 // playback URL builder shares it — import it from there.
 export { createBrowserForCredential } from "./factory";
+export { fileQcStorageNamespace } from "./file-qc-namespace";
 export { createGcsBrowser } from "./gcs";
 export {
 	assertSafeProbePrefix,

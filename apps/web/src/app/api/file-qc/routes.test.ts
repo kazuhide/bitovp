@@ -1,0 +1,500 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+	context: vi.fn(),
+	disabled: vi.fn(),
+	browser: vi.fn(),
+	head: vi.fn(),
+	dispose: vi.fn(),
+	createJob: vi.fn(),
+	cancelJob: vi.fn(),
+	reviewFinding: vi.fn(),
+	updateProfile: vi.fn(),
+	readThumbnail: vi.fn(),
+	prisma: {
+		preset: { findFirst: vi.fn() },
+		qcProfile: { findUnique: vi.fn(), findMany: vi.fn() },
+		fileQcJob: { findUnique: vi.fn(), findMany: vi.fn() },
+		fileQcFinding: { findFirst: vi.fn(), findMany: vi.fn() },
+	},
+}));
+
+vi.mock("@/lib/server/context", () => ({ getServerContext: mocks.context }));
+vi.mock("@/lib/server/feature-flags", () => ({
+	requireQcVmafEnabled: mocks.disabled,
+}));
+vi.mock("@/lib/server/storage", async (original) => ({
+	...(await original<Record<string, unknown>>()),
+	fileQcBrowserForCredentialId: mocks.browser,
+}));
+vi.mock("@/lib/server/file-qc-thumbnail", () => ({
+	readFileQcThumbnail: mocks.readThumbnail,
+}));
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<Record<string, unknown>>()),
+	createFileQcJob: mocks.createJob,
+	requestFileQcCancellation: mocks.cancelJob,
+	reviewFileQcFinding: mocks.reviewFinding,
+	updateQcProfile: mocks.updateProfile,
+}));
+
+import { POST as cancel } from "./jobs/[id]/cancel/route";
+import { PATCH as review } from "./jobs/[id]/findings/[findingId]/route";
+import { GET as thumbnail } from "./jobs/[id]/findings/[findingId]/thumbnail/route";
+import { GET as report } from "./jobs/[id]/report/route";
+import { GET as detail } from "./jobs/[id]/route";
+import { GET as list, POST as start } from "./jobs/route";
+import { PATCH as updateProfile } from "./profiles/[id]/route";
+import { GET as listProfiles } from "./profiles/route";
+
+const org = "10000000-0000-4000-8000-000000000001";
+const id = "10000000-0000-4000-8000-000000000002";
+const credentialId = "10000000-0000-4000-8000-000000000003";
+const requestKey = "10000000-0000-4000-8000-000000000004";
+const findingId = "10000000-0000-4000-8000-000000000005";
+const presetId = "10000000-0000-4000-8000-000000000006";
+const profileId = "10000000-0000-4000-8000-000000000007";
+const referenceQcJobId = "10000000-0000-4000-8000-000000000008";
+const body = {
+	credentialId,
+	bucket: "fixture-bucket",
+	objectKey: "検証/input.mov",
+	requestKey,
+};
+const createdAt = new Date("2026-12-10T00:00:00Z");
+const rows = {
+	job: {
+		id,
+		status: "PENDING",
+		direction: "INTAKE",
+		verdict: null,
+		bucket: body.bucket,
+		objectKey: body.objectKey,
+		progressPct: 0,
+		encodingJobId: null,
+		referenceQcJobId: null,
+		createdAt,
+		finishedAt: null,
+		cancelRequestedAt: null,
+	},
+	finding: {
+		id: findingId,
+		ruleId: "audio-silent",
+		category: "AUDIO_DEFECT",
+		severity: "ERROR",
+		ignoredByRegion: false,
+		streamIndex: 2,
+		startSec: 2,
+		endSec: 9,
+		durationSec: 7,
+		startFrame: null,
+		endFrame: null,
+		timecodeStart: "00:00:02:00",
+		timecodeEnd: "00:00:09:00",
+		message: "No signal",
+		measured: { level: "-inf" },
+		expected: "Audio signal",
+		evidenceThumbnailKey: "private-lease/path",
+		reviewStatus: "OPEN",
+		reviewNote: null,
+		reviewedAt: null,
+		reviewedBy: "private-audit-actor",
+	},
+};
+const provenance = {
+	target: {
+		orgId: org,
+		credentialId,
+		namespaceId: "s3:aws",
+		bucket: body.bucket,
+		key: body.objectKey,
+		objectVersion: "a".repeat(64),
+		sha256: "b".repeat(64),
+		profileDigest: "c".repeat(64),
+		algorithmVersion: "file-qc-v1",
+	},
+	runtime: {
+		ffmpegVersion: "9.1",
+		ffprobeVersion: "9.1",
+		mediaInfoVersion: "26.05",
+	},
+};
+const fullJob = {
+	...rows.job,
+	status: "FINISHED",
+	verdict: "FAIL",
+	finishedAt: createdAt,
+	structuralProbe: {
+		container: { durationMs: 9000 },
+		apiKey: "private-provider-key",
+	},
+	signalSummary: {
+		artifactConstraintResults: [{ id: "duration", outcome: "unmeasuredFail" }],
+	},
+	profileSnapshot: { rules: { formatVersion: 1 } },
+	recommendedActions: null,
+	findingCounts: { ERROR: 1 },
+	targetBytes: 2n ** 53n + 1n,
+	provenance,
+	error: null,
+	leaseToken: "private-lease-token",
+	findings: [
+		rows.finding,
+		{
+			...rows.finding,
+			id: credentialId,
+			ruleId: "discard-this",
+			ignoredByRegion: true,
+		},
+	],
+};
+let actor = "";
+let sequence = 0;
+function context(role: string, isImpersonating = false) {
+	return {
+		prisma: mocks.prisma,
+		tenant: { actor, organizationId: org, role, isImpersonating },
+	};
+}
+function req(path: string, method = "GET", data?: unknown) {
+	return new Request(`http://test/api/file-qc/${path}`, {
+		method,
+		body: data === undefined ? undefined : JSON.stringify(data),
+	});
+}
+const jobParams = () => ({ params: Promise.resolve({ id }) });
+const findingParams = () => ({ params: Promise.resolve({ id, findingId }) });
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	actor = `user:fixture-${++sequence}`;
+	mocks.context.mockResolvedValue(context("OPERATOR"));
+	mocks.disabled.mockResolvedValue(null);
+	mocks.head.mockResolvedValue({
+		size: 1000,
+		etag: '"strong-etag"',
+		lastModified: "dropped",
+	});
+	mocks.browser.mockResolvedValue({
+		namespaceId: "s3:aws",
+		browser: { headObject: mocks.head, dispose: mocks.dispose },
+	});
+	mocks.createJob.mockResolvedValue({ job: rows.job, replayed: false });
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(fullJob);
+	mocks.prisma.fileQcFinding.findMany.mockResolvedValue(fullJob.findings);
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("pins one server-resolved version and the normalized intake rules from the organization context", async () => {
+	const response = await start(req("jobs", "POST", body));
+	expect(response.status).toBe(201);
+	expect(mocks.browser).toHaveBeenCalledWith(context("OPERATOR"), credentialId);
+	expect(mocks.head).toHaveBeenCalledExactlyOnceWith({
+		bucket: body.bucket,
+		key: body.objectKey,
+	});
+	expect(mocks.dispose).toHaveBeenCalledOnce();
+	expect(mocks.createJob).toHaveBeenCalledExactlyOnceWith(
+		mocks.prisma,
+		expect.objectContaining({
+			credentialId,
+			bucket: body.bucket,
+			objectKey: body.objectKey,
+			direction: "INTAKE",
+			namespaceId: "s3:aws",
+			triggerKey: `manual:${requestKey}`,
+			sourceIdentity: expect.objectContaining({
+				size: 1000,
+				etag: '"strong-etag"',
+			}),
+			profileSnapshot: {
+				formatVersion: 1,
+				artifactConstraints: undefined,
+				rules: {
+					formatVersion: 1,
+					standardProfile: "STANDARD_FULL_GUARD",
+					ignoreRegions: { headSec: 0, tailSec: 0, explicitRanges: [] },
+					rules: [],
+				},
+			},
+		}),
+	);
+	expect(await response.json()).toMatchObject({
+		id,
+		status: "PENDING",
+		verdict: null,
+	});
+});
+
+it("refuses caller-supplied version or namespace, viewer writes and out-of-tenant credentials before any byte read", async () => {
+	expect(
+		(
+			await start(
+				req("jobs", "POST", {
+					...body,
+					namespaceId: "claimed",
+					sourceIdentity: { etag: '"a"' },
+				}),
+			)
+		).status,
+	).toBe(400);
+	mocks.context.mockResolvedValue(context("VIEWER"));
+	expect((await start(req("jobs", "POST", body))).status).toBe(403);
+	mocks.context.mockResolvedValue(context("OPERATOR", true));
+	expect((await start(req("jobs", "POST", body))).status).toBe(403);
+	mocks.context.mockResolvedValue(context("OPERATOR"));
+	mocks.browser.mockResolvedValue(null);
+	expect((await start(req("jobs", "POST", body))).status).toBe(404);
+	expect(mocks.head).not.toHaveBeenCalled();
+	expect(mocks.createJob).not.toHaveBeenCalled();
+});
+
+it("fails closed if the backend cannot bind an immutable object version", async () => {
+	mocks.head.mockResolvedValue({ size: 1000, versionId: "null" });
+	expect((await start(req("jobs", "POST", body))).status).toBe(422);
+	expect(mocks.dispose).toHaveBeenCalledOnce();
+	expect(mocks.createJob).not.toHaveBeenCalled();
+});
+
+it("seals a stored v2 specification with the required profile revision and finished intake reference", async () => {
+	const constraint = {
+		id: "length",
+		path: "container.durationMs",
+		requirement: "Delivery length",
+		severity: "ERROR",
+		expect: { gte: 500 },
+		requireMeasured: true,
+	};
+	mocks.prisma.preset.findFirst.mockResolvedValue({
+		id: presetId,
+		revision: 8,
+		spec: {
+			formatVersion: 2,
+			qcProfileId: profileId,
+			constraints: [
+				{ requirement: "Plan name", path: "name", expect: { eq: "Fixture" } },
+			],
+			artifactConstraints: [constraint],
+		},
+	});
+	mocks.prisma.qcProfile.findUnique.mockResolvedValue({
+		id: profileId,
+		revision: 9,
+		direction: "OUTPUT",
+		rules: { formatVersion: 1, standardProfile: "STRICT_DUAL_FULL" },
+	});
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		direction: "INTAKE",
+		status: "FINISHED",
+		provenance,
+	});
+	const data = { ...body, direction: "OUTPUT", presetId, referenceQcJobId };
+	expect(
+		(
+			await start(
+				req("jobs", "POST", {
+					...data,
+					standardProfile: "STANDARD_FULL_GUARD",
+				}),
+			)
+		).status,
+	).toBe(409);
+	expect(mocks.head).not.toHaveBeenCalled();
+	mocks.createJob.mockResolvedValue({ job: rows.job, replayed: true });
+	expect((await start(req("jobs", "POST", data))).status).toBe(200);
+	expect(mocks.createJob).toHaveBeenCalledWith(
+		mocks.prisma,
+		expect.objectContaining({
+			presetId,
+			presetRevision: 8,
+			qcProfileId: profileId,
+			qcProfileRevision: 9,
+			referenceQcJobId,
+			profileSnapshot: expect.objectContaining({
+				rules: expect.objectContaining({ standardProfile: "STRICT_DUAL_FULL" }),
+				artifactConstraints: [constraint],
+			}),
+		}),
+	);
+});
+
+it("keeps list cursors tenant-scoped and honors the feature flag", async () => {
+	mocks.disabled.mockResolvedValueOnce(new Response(null, { status: 404 }));
+	expect((await list(req("jobs"))).status).toBe(404);
+	expect(mocks.prisma.fileQcJob.findMany).not.toHaveBeenCalled();
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce(null);
+	expect((await list(req(`jobs?cursor=${id}`))).status).toBe(404);
+	expect(mocks.prisma.fileQcJob.findMany).not.toHaveBeenCalled();
+	mocks.prisma.fileQcJob.findMany.mockResolvedValue([rows.job]);
+	const res = await list(req("jobs?direction=INTAKE&status=PENDING&limit=3"));
+	expect(await res.json()).toEqual({
+		items: [{ ...rows.job, createdAt: createdAt.toISOString() }],
+	});
+	expect(mocks.prisma.fileQcJob.findMany).toHaveBeenCalledWith(
+		expect.objectContaining({
+			where: { direction: "INTAKE", status: "PENDING" },
+			take: 4,
+		}),
+	);
+});
+
+it("keeps provenance bound and out-of-range bytes exact while redacting private report fields", async () => {
+	const response = await detail(req(`jobs/${id}`), jobParams());
+	const wire = await response.text();
+	const parsed = JSON.parse(wire);
+	expect(response.status).toBe(200);
+	expect(parsed).toMatchObject({
+		provenance,
+		signalSummary: fullJob.signalSummary,
+		targetBytes: "9007199254740993",
+		findings: [{ hasEvidenceThumbnail: true }, { ignoredByRegion: true }],
+	});
+	expect(wire).not.toMatch(
+		/private-lease|private-audit-actor|private-provider-key/u,
+	);
+});
+
+it("propagates scoped cancel and conditional audited review without caller-supplied attribution", async () => {
+	mocks.cancelJob.mockResolvedValue({
+		...rows.job,
+		status: "CANCELED",
+		cancelRequestedAt: createdAt,
+	});
+	const response = await cancel(req(`jobs/${id}/cancel`, "POST"), jobParams());
+	expect(await response.json()).toMatchObject({ status: "CANCELED" });
+	expect(mocks.cancelJob).toHaveBeenCalledExactlyOnceWith(mocks.prisma, id);
+	const path = `jobs/${id}/findings/${findingId}`;
+	const change = {
+		reviewStatus: "WAIVED",
+		expectedReviewedAt: null,
+		reviewNote: "Accepted exception",
+	};
+	expect(
+		(
+			await review(
+				req(path, "PATCH", { ...change, reviewNote: "  " }),
+				findingParams(),
+			)
+		).status,
+	).toBe(400);
+	expect(
+		(
+			await review(
+				req(path, "PATCH", { ...change, actor: "forged" }),
+				findingParams(),
+			)
+		).status,
+	).toBe(400);
+	mocks.reviewFinding.mockResolvedValue({
+		...rows.finding,
+		reviewStatus: "WAIVED",
+		reviewedAt: createdAt,
+	});
+	expect(
+		(await review(req(path, "PATCH", change), findingParams())).status,
+	).toBe(200);
+	expect(mocks.reviewFinding).toHaveBeenCalledExactlyOnceWith(
+		mocks.prisma,
+		id,
+		findingId,
+		{
+			actor,
+			reviewStatus: "WAIVED",
+			reason: "Accepted exception",
+			expectedReviewedAt: null,
+		},
+	);
+	mocks.reviewFinding.mockResolvedValue(null);
+	mocks.prisma.fileQcFinding.findFirst.mockResolvedValue({ id: findingId });
+	expect(
+		(await review(req(path, "PATCH", change), findingParams())).status,
+	).toBe(409);
+});
+
+it("allows selecting built-in/custom profiles and reserves CAS edits for the organization administrator", async () => {
+	mocks.prisma.qcProfile.findMany.mockResolvedValue([]);
+	expect(await (await listProfiles(req("profiles"))).json()).toEqual({
+		standards: ["STANDARD_FULL_GUARD", "OUTPUT_FOCUSED", "STRICT_DUAL_FULL"],
+		items: [],
+	});
+	const path = `profiles/${id}`;
+	const patch = { expectedRevision: 3, name: "Custom review" };
+	expect(
+		(await updateProfile(req(path, "PATCH", patch), jobParams())).status,
+	).toBe(403);
+	expect(mocks.updateProfile).not.toHaveBeenCalled();
+	mocks.context.mockResolvedValue(context("ADMIN"));
+	mocks.prisma.qcProfile.findUnique.mockResolvedValue({ id });
+	mocks.updateProfile.mockResolvedValue(null);
+	expect(
+		(await updateProfile(req(path, "PATCH", patch), jobParams())).status,
+	).toBe(409);
+	expect(mocks.updateProfile).toHaveBeenCalledWith(mocks.prisma, id, patch);
+});
+
+it("downloads completed JSON, PDF and localized draft formats without releasing ignored findings to the draft", async () => {
+	const json = await report(req(`jobs/${id}/report?format=json`), jobParams());
+	expect(json.headers.get("content-disposition")).toContain(".json");
+	expect(await json.json()).toMatchObject({
+		reportVersion: 1,
+		provenance,
+		findings: expect.any(Array),
+	});
+	const pdf = await report(req(`jobs/${id}/report?format=pdf`), jobParams());
+	expect(pdf.headers.get("content-type")).toBe("application/pdf");
+	const bytes = Buffer.from(await pdf.arrayBuffer());
+	expect(bytes.subarray(0, 8).toString()).toBe("%PDF-1.4");
+	const notice = await report(
+		req(`jobs/${id}/report?format=notice-ja`),
+		jobParams(),
+	);
+	const text = await notice.text();
+	expect(text).toContain("納品ファイルの QC 結果");
+	expect(text).toContain("00:00:02:00");
+	expect(text).toContain("No signal");
+	expect(text).not.toMatch(/discard-this|private-lease|fixture-bucket/u);
+	const english = await report(
+		req(`jobs/${id}/report?format=notice-en`),
+		jobParams(),
+	);
+	expect(await english.text()).toContain("Subject: Delivery file QC findings");
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({
+		...fullJob,
+		status: "ANALYZING",
+	});
+	expect(
+		(await report(req(`jobs/${id}/report?format=json`), jobParams())).status,
+	).toBe(409);
+});
+
+it("looks up thumbnails by job and finding and serves only the authorized organization bytes", async () => {
+	const path = `jobs/${id}/findings/${findingId}/thumbnail`;
+	mocks.context.mockResolvedValue(context("VIEWER", true));
+	expect((await thumbnail(req(path), findingParams())).status).toBe(403);
+	mocks.context.mockResolvedValue(context("VIEWER"));
+	mocks.prisma.fileQcFinding.findFirst.mockResolvedValueOnce(null);
+	expect((await thumbnail(req(path), findingParams())).status).toBe(404);
+	expect(mocks.readThumbnail).not.toHaveBeenCalled();
+	mocks.prisma.fileQcFinding.findFirst.mockResolvedValueOnce({
+		evidenceThumbnailKey: "lease/finding.jpg",
+	});
+	mocks.readThumbnail.mockResolvedValueOnce({
+		bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+	});
+	const response = await thumbnail(req(path), findingParams());
+	expect(response.status).toBe(200);
+	expect(response.headers.get("cache-control")).toBe("private, no-store");
+	expect(response.headers.get("content-type")).toBe("image/jpeg");
+	expect(mocks.prisma.fileQcFinding.findFirst).toHaveBeenCalledWith(
+		expect.objectContaining({
+			where: { id: findingId, qcJobId: id, qcJob: { status: "FINISHED" } },
+		}),
+	);
+	expect(mocks.readThumbnail).toHaveBeenCalledExactlyOnceWith(
+		org,
+		id,
+		findingId,
+		"lease/finding.jpg",
+	);
+});

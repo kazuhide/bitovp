@@ -69,7 +69,7 @@ export const NATIVE_MEDIA = [
 		directory: "apps/worker",
 		files: {
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
-			"src/file-qc/scan.ffmpeg.test.ts": 29,
+			"src/file-qc/scan.ffmpeg.test.ts": 30,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
 			"src/vmaf/live-two-loop-ffmpeg.test.ts": 3,
@@ -81,6 +81,12 @@ export const CLIP_RECOVERY = {
 	workspace: "@bitovp/web",
 	directory: "apps/web",
 	files: { "src/lib/server/clip-export-recovery.native.test.ts": 2 },
+};
+
+export const FILE_QC_ROUND_TRIP = {
+	workspace: "@bitovp/web",
+	directory: "apps/web",
+	files: { "src/app/storage/file-qc-round-trip.native.test.ts": 1 },
 };
 
 /**
@@ -107,7 +113,7 @@ export const REDIS = {
 		workspace: "@bitovp/worker",
 		directory: "apps/worker",
 		config: "vitest.resource-leases.config.ts",
-		files: { "src/vmaf/resource-leases.redis.integration.ts": 29 },
+		files: { "src/vmaf/resource-leases.redis.integration.ts": 30 },
 	},
 	queues: {
 		workspace: "@bitovp/worker",
@@ -145,7 +151,10 @@ function allowances(workspace, root) {
 	const allowed = new Map();
 	for (const [groups, where] of [
 		[GROUPS, "the PostgreSQL integration job runs them"],
-		[[...NATIVE_MEDIA, CLIP_RECOVERY], "the native media job runs them"],
+		[
+			[...NATIVE_MEDIA, CLIP_RECOVERY, FILE_QC_ROUND_TRIP],
+			"the native media job runs them",
+		],
 		[[REDIS.queues, REDIS.web], "the Redis integration job runs them"],
 	])
 		for (const group of groups)
@@ -403,6 +412,41 @@ export async function runClipRecovery(
 			notify(
 				"Clip recovery: both real PostgreSQL and FFmpeg cases passed, 0 skipped",
 			);
+		},
+	});
+}
+
+/** Exercise the Storage UI, database lease and native File QC worker together. */
+export async function runFileQcRoundTrip(
+	{ root = ROOT, env = process.env, signal, notify = console.log } = {},
+	fixture = runFixture,
+) {
+	await fixture({
+		root,
+		env,
+		signal,
+		notify,
+		run: async ({ directory, env: testEnv }, execute) => {
+			await runListed(
+				FILE_QC_ROUND_TRIP,
+				"File QC round trip",
+				join(directory, "file-qc-round-trip.json"),
+				execute,
+				{
+					cwd: root,
+					env: {
+						...testEnv,
+						...testEnvironment(testEnv),
+						FFMPEG_PATH: env.FFMPEG_PATH || "ffmpeg",
+						FFPROBE_PATH: env.FFPROBE_PATH || "ffprobe",
+						MEDIAINFO_PATH: env.MEDIAINFO_PATH || "mediainfo",
+						BITOVP_FILE_QC_ROUND_TRIP_TEST: "1",
+					},
+					signal,
+					timeout: LIMIT,
+				},
+			);
+			notify("File QC round trip: 1 measured report case passed, 0 skipped");
 		},
 	});
 }
@@ -674,8 +718,10 @@ export function auditSkips(workspace, reportPath, { root = ROOT } = {}) {
 
 async function main(signal) {
 	const [mode, ...rest] = process.argv.slice(2);
-	if (mode === "--native-media" && rest.length === 0)
-		return runNativeMedia({ signal });
+	if (mode === "--native-media" && rest.length === 0) {
+		await runNativeMedia({ signal });
+		return runFileQcRoundTrip({ signal });
+	}
 	if (mode === "--clip-recovery" && rest.length === 0)
 		return runClipRecovery({ signal });
 	if (mode === "--redis" && rest.length === 0) return runRedis({ signal });

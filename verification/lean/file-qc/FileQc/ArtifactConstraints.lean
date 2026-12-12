@@ -147,6 +147,25 @@ def ConstraintOutcome.isCompliant : ConstraintOutcome → Bool
   | .pass | .skippedOptional => true
   | .fail _ | .unmeasuredFail => false
 
+/-- Unavailable or invalid measurements block. Advisory severity is for observed differences. -/
+def ConstraintOutcome.findingSeverity (outcome : ConstraintOutcome)
+    (configured : Severity) : Option Severity :=
+  match outcome with
+  | .pass | .skippedOptional => none
+  | .fail .mismatch => some configured
+  | .fail _ | .unmeasuredFail =>
+    match configured with
+    | .FATAL => some .FATAL
+    | _ => some .ERROR
+
+theorem unmeasured_constraint_is_blocking (configured : Severity) :
+    ConstraintOutcome.unmeasuredFail.findingSeverity configured = some .ERROR ∨
+    ConstraintOutcome.unmeasuredFail.findingSeverity configured = some .FATAL := by
+  cases configured <;> decide
+
+theorem measured_mismatch_retains_severity (configured : Severity) :
+    (ConstraintOutcome.fail .mismatch).findingSeverity configured = some configured := rfl
+
 def deliverySpecCompliant (planCompliant : Bool) (checks : List ArtifactCheck) : Bool :=
   planCompliant && checks.all (fun check => (evaluateArtifactCheck check).isCompliant)
 

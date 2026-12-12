@@ -7,8 +7,7 @@ import {
 	submitEncodingJob,
 	validatePlan,
 } from "@bitovp/core";
-import type { Prisma } from "@bitovp/db";
-import { listVmafCloudProfiles } from "@bitovp/db";
+import { listVmafCloudProfiles, type Prisma } from "@bitovp/db";
 import type { ServerContext } from "@/lib/server/context";
 import {
 	recordUnrestrictedEgress,
@@ -65,7 +64,7 @@ export class ReRunPlanError extends Error {
  */
 export async function reRunJob(
 	deps: ReRunDeps,
-	sourceJob: { id: string; plan: unknown },
+	sourceJob: { id: string; organizationId: string; plan: unknown },
 	decodingErrorMode?: EncodingPlan["bitmovin"]["decodingErrorMode"],
 ): Promise<{ sourceId: string; newId: string }> {
 	// Pre-parse for the re-run-specific error MESSAGES (the pipeline's own

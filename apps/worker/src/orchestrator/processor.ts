@@ -24,8 +24,7 @@ import {
 	verificationRequestSha256,
 	vodOutputKinds,
 } from "@bitovp/core";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
-import { autoTriggerKey } from "@bitovp/db";
+import { type AppPrismaClient, autoTriggerKey, type Prisma } from "@bitovp/db";
 import { hasVodTerminalRegistrations } from "../notify/dispatcher";
 import type { EmitProductEvent } from "../notify/emitter";
 import type { WakeWatch } from "../notify/wake-bus";
@@ -640,6 +639,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							({ entry, attempted }) => attempted && entry.resourceId,
 						));
 				const cleanupOnly = cancelAtSetup || deliveryBlocked;
+				// Submission already settled the delivery preset against the saved plan.
 				if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
 				if (!cleanupOnly)

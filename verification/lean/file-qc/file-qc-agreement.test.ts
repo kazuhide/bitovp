@@ -4,12 +4,25 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	classifyFileQcIntervalFinding,
+	type FileQcIntervalFindingInput,
+} from "../../../packages/core/src/file-qc/ignore-regions";
+import {
 	type StandardFileQcProfile,
 	standardFileQcProfileSchema,
 	standardFileQcStageChecks,
 } from "../../../packages/core/src/file-qc/profiles";
 import {
+	createFileQcReferenceEvaluator,
+	type FileQcOutputFinding,
+	type FileQcReferenceContext,
+	type FileQcReferenceReport,
+} from "../../../packages/core/src/file-qc/reference-diff";
+import {
 	type ArtifactCheck,
+	type ArtifactConstraint,
+	type ArtifactConstraintOutcome,
+	artifactConstraintFindingSeverity,
 	type ArtifactRegexEvidence,
 	evaluateArtifactCheck,
 	evaluateArtifactDeliverySpec,
@@ -59,6 +72,10 @@ type CompletedReport = {
 
 type InputByOperation = {
 	artifactConstraint: WireCheck;
+	artifactFinding: {
+		outcome: ArtifactConstraintOutcome;
+		configured: ArtifactConstraint["severity"];
+	};
 	deliverySpec: {
 		formatVersion: 1 | 2;
 		planCompliant: boolean;
@@ -76,6 +93,11 @@ type InputByOperation = {
 		override: { reportId: string; approval: Approval } | null;
 	};
 	profile: { profile: StandardFileQcProfile; direction: FileQcDirection };
+	ignoreRegions: FileQcIntervalFindingInput & { durationMs: number };
+	referenceDiff: Omit<FileQcReferenceContext, "intake"> & {
+		intake: Omit<FileQcReferenceReport, "status"> | null;
+		output: FileQcOutputFinding;
+	};
 };
 
 type Operation = keyof InputByOperation;
@@ -131,6 +153,8 @@ function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
 		case "artifactConstraint":
 			return evaluateArtifactCheck(decodeCheck(entry.input));
+		case "artifactFinding":
+			return artifactConstraintFindingSeverity(entry.input.outcome, entry.input.configured);
 		case "deliverySpec":
 			return evaluateArtifactDeliverySpec(
 				entry.input.planCompliant,
@@ -153,6 +177,24 @@ function evaluateInTypeScript(entry: Request): unknown {
 				entry.input.profile,
 				entry.input.direction,
 			);
+		case "ignoreRegions": {
+			const { tailRegionUnavailable, ...result } =
+				classifyFileQcIntervalFinding(entry.input);
+			assert.equal(tailRegionUnavailable, false);
+			return result;
+		}
+		case "referenceDiff": {
+			const { output, intake, ...context } = entry.input;
+			const result = createFileQcReferenceEvaluator({
+				...context,
+				intake: intake && { ...intake, status: "FINISHED" },
+			})(output);
+			return {
+				originalSeverity: result.originalSeverity,
+				effectiveSeverity: result.effectiveSeverity,
+				matchedIntakeReportId: result.matchedIntakeReportId,
+			};
+		}
 	}
 }
 
@@ -191,8 +233,8 @@ function handWrittenFixtures(): Fixture[] {
 				"-c",
 				[
 					"import json",
-					"from test_cli import artifact_cases, profile_cases, publish_cases, verdict_cases, request",
-					"cases = [*artifact_cases(), *verdict_cases(), *publish_cases(), *profile_cases()]",
+					"from test_cli import artifact_cases, profile_cases, publish_cases, reference_cases, region_cases, verdict_cases, request",
+					"cases = [*artifact_cases(), *verdict_cases(), *publish_cases(), *profile_cases(), *region_cases(), *reference_cases()]",
 					"print(json.dumps([dict(name=name, request=request(op, data), expected=expected) for name, op, data, expected in cases]))",
 				].join("\n"),
 			],
@@ -394,7 +436,7 @@ function deterministicRequests(): Request[] {
 	return requests;
 }
 
-test("Lean and TypeScript satisfy the existing artifact, profile, verdict and publication fixtures", () => {
+test("Lean and TypeScript satisfy the existing artifact, verdict, publication, profile, interval and reference fixtures", () => {
 	const fixtures = handWrittenFixtures();
 	const results = evaluateInLean(fixtures.map((fixture) => fixture.request));
 	for (const [index, fixture] of fixtures.entries()) {
@@ -461,6 +503,25 @@ test("Lean and TypeScript accept normalized scalar evidence independently of aut
 		request("artifactConstraint", check),
 	);
 	const expected = cases.map((entry) => entry.expected);
+	assert.deepEqual(evaluateInLean(requests), expected);
+	assert.deepEqual(requests.map(evaluateInTypeScript), expected);
+});
+
+test("Lean and TypeScript agree on every DeliverySpec outcome and configured severity", () => {
+	const cases = [
+		{ outcome: "pass", expected: [null, null, null, null] },
+		{ outcome: "skippedOptional", expected: [null, null, null, null] },
+		{ outcome: "unmeasuredFail", expected: ["ERROR", "ERROR", "ERROR", "FATAL"] },
+		{ outcome: { fail: { reason: "mismatch" } }, expected: ["INFO", "WARN", "ERROR", "FATAL"] },
+		{ outcome: { fail: { reason: "invalidMeasurement" } }, expected: ["ERROR", "ERROR", "ERROR", "FATAL"] },
+		{ outcome: { fail: { reason: "invalidConstraint" } }, expected: ["ERROR", "ERROR", "ERROR", "FATAL"] },
+		{ outcome: { fail: { reason: "invertedRange" } }, expected: ["ERROR", "ERROR", "ERROR", "FATAL"] },
+	] as const;
+	const configuredSeverities = ["INFO", "WARN", "ERROR", "FATAL"] as const;
+	const requests = cases.flatMap(({ outcome }) =>
+		configuredSeverities.map((configured) => request("artifactFinding", { outcome, configured })),
+	);
+	const expected = cases.flatMap((entry) => entry.expected);
 	assert.deepEqual(evaluateInLean(requests), expected);
 	assert.deepEqual(requests.map(evaluateInTypeScript), expected);
 });

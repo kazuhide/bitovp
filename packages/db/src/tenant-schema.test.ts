@@ -18,6 +18,11 @@ const global = new Set([
 	"PlatformSetting",
 ]);
 const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
+const immediateCredentialRelations = new Set([
+	"FileQcJob.activeCredentialId",
+	"RemediationJob.activeSrcCredentialId",
+	"RemediationJob.activeDstCredentialId",
+]);
 
 describe("schema-derived organization enforcement coverage", () => {
 	it("retains the exact private credential from VOD delivery bindings", () => {
@@ -81,13 +86,14 @@ describe("schema-derived organization enforcement coverage", () => {
 		}
 	});
 
-	it("adds a deferred same-org check for every declared tenant-to-tenant parent relation", () => {
+	it("checks every tenant parent relation, including immediate active credential retention", () => {
 		const tenantNames = new Set(
 			models
 				.filter((model) => !global.has(model[1] ?? ""))
 				.map((model) => model[1]),
 		);
 		let references = 0;
+		const immediate = new Set<string>();
 		for (const model of models) {
 			for (const relation of (model[2] ?? "").matchAll(
 				/^\s+\w+\s+(\w+)\??\s+@relation\([^\n]*fields: \[([^\]]+)\], references: \[([^\]]+)\]/gm,
@@ -104,11 +110,30 @@ describe("schema-derived organization enforcement coverage", () => {
 						? ["id"]
 						: ["organizationId", "organizationId", "id"],
 				);
+				const key = `${model[1]}.${foreignField}`;
+				if (immediateCredentialRelations.has(key)) {
+					// These active references serialize admission and credential deletion.
+					// A terminal record retains its historical ID in a separate field.
+					const constraint = `${model[1]}_${foreignField}_tenant_fkey`;
+					expect(fields, key).toEqual(["organizationId", foreignField]);
+					expect(relation[1], key).toBe("Credential");
+					expect(model[2], key).toContain(
+						`onDelete: Restrict, onUpdate: NoAction, map: "${constraint}")`,
+					);
+					expect(sql, key).toMatch(
+						new RegExp(
+							`ADD CONSTRAINT "${constraint}"\\s+FOREIGN KEY \\("organizationId",\\s*"${foreignField}"\\)\\s+REFERENCES "Credential"\\("organizationId",\\s*(?:"id"|id)\\) ON DELETE RESTRICT ON UPDATE NO ACTION[,;]`,
+						),
+					);
+					immediate.add(key);
+					continue;
+				}
 				expect(sql).toContain(
 					`FOREIGN KEY ("organizationId","${foreignField}") REFERENCES "${relation[1]}"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED`,
 				);
 			}
 		}
 		expect(references).toBe(92);
+		expect(immediate).toEqual(immediateCredentialRelations);
 	});
 });

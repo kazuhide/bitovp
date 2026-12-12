@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FileQcGraphRules } from "./filter-graph";
 import { scanFileQcSignals } from "./scan";
 import { inspectFileQcStructure } from "./structure";
+import { captureFileQcThumbnails, fileQcEvidenceDirectory } from "./thumbnails";
+import { compareFileQcVideoTimelines } from "./timeline";
 
 const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH ?? "ffprobe";
@@ -443,6 +445,58 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		}
 	});
 
+	it("captures a one-frame difference in the same FFmpeg scan", async () => {
+		const input = lavfi("testsrc2=s=64x64:r=30000/1001:d=2.1");
+		const original = media("reference.mov", [
+			...input,
+			"-frames:v",
+			"60",
+			"-c:v",
+			"mpeg4",
+		]);
+		const trimmed = media("trimmed.mov", [
+			...input,
+			"-vf",
+			"trim=start_frame=1:end_frame=60,setpts=PTS-STARTPTS",
+			"-c:v",
+			"mpeg4",
+		]);
+
+		async function capture(path: string) {
+			const structure = await inspectFileQcStructure(path);
+			const result = await scanFileQcSignals({
+				inputPath: path,
+				scratchDir: root,
+				structure,
+				captureTimeline: true,
+			});
+			expect(result.exitCode).toBe(0);
+			expect(result.timeline).not.toBeNull();
+			return result.timeline;
+		}
+
+		const expected = await capture(original);
+		const output = await capture(trimmed);
+		expect(expected?.frameCount).toBe(60);
+		expect(output?.frameCount).toBe(59);
+		expect(
+			compareFileQcVideoTimelines({
+				expected,
+				output,
+				// This fixture deliberately rebases a trim of exactly one frame.
+				outputToExpectedOffsetSeconds: { num: 1001, den: 30000 },
+			}),
+		).toMatchObject({
+			status: "DIFFERENT",
+			frameDelta: -1,
+			missingPosition: "LEADING",
+		});
+		expect((await readdir(root)).sort()).toEqual([
+			"reference.mov",
+			"trimmed.mov",
+		]);
+	});
+
 	it("checks real container tracks, timecode and rational timing before the scan", async () => {
 		const file = media("master.mov", [
 			...lavfi("testsrc2=s=160x96:r=25:d=1.6"),
@@ -678,6 +732,39 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			]),
 		);
 		expect(video?.cropSamples.length).toBeLessThanOrEqual(6);
+		const orgId = "00000000-0000-4000-8000-000000000001";
+		const jobId = "00000000-0000-4000-8000-000000000002";
+		const leaseToken = "00000000-0000-4000-8000-000000000003";
+		const directory = fileQcEvidenceDirectory(root, orgId, jobId, leaseToken);
+		const findings: import("@bitovp/db").FileQcFindingData[] = [
+			{
+				ruleId: "VIDEO_BLACK",
+				category: "VIDEO_DEFECT",
+				severity: "ERROR",
+				message: "Black interval",
+				startSec: 0,
+				endSec: 1,
+				measured: {},
+			},
+		];
+		await captureFileQcThumbnails({
+			findings,
+			directory,
+			leaseToken,
+			path: file,
+			videoStreamIndex: 0,
+			ffmpegPath: ffmpeg,
+			signal: new AbortController().signal,
+		});
+		const finding = findings[0];
+		expect(finding?.evidenceThumbnailKey).toBe(
+			`${leaseToken}/${finding?.id}.jpg`,
+		);
+		expect(
+			Array.from(
+				(await readFile(join(directory, `${finding?.id}.jpg`))).subarray(0, 2),
+			),
+		).toEqual([255, 216]);
 	});
 
 	it("measures original PCM, silence and loudness independently on two audio tracks", async () => {

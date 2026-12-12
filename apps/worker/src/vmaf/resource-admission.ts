@@ -1,5 +1,12 @@
+export type ResourceAdmissionOptions = {
+	/** Refuse unavailable capacity without staying in the coordinator's queue. */
+	waitForCapacity?: boolean;
+};
+
 export class ResourceUnavailableError extends Error {
-	constructor(reason: "estimate" | "headroom" | "unknown" | "metadata") {
+	constructor(
+		readonly reason: "estimate" | "headroom" | "unknown" | "metadata",
+	) {
 		super(
 			reason === "estimate"
 				? "Quality measurement requires more memory than this worker can safely provide. Reduce VMAF_THREADS or increase worker memory."
@@ -17,6 +24,7 @@ type Waiter = {
 	bytes: number;
 	charge: number;
 	signal: AbortSignal;
+	waitForCapacity: boolean;
 	resolve(release: () => void): void;
 	reject(error: unknown): void;
 	cancel(): void;
@@ -81,6 +89,17 @@ export function createResourceAdmission(options: {
 				});
 				continue;
 			}
+			if (!waiter.waitForCapacity) {
+				remove(waiter);
+				waiter.reject(
+					new ResourceUnavailableError(
+						available === undefined || !Number.isFinite(available)
+							? "unknown"
+							: "headroom",
+					),
+				);
+				continue;
+			}
 			// A valid holder may take minutes. Only external pressure with no
 			// active holder has a diagnostic deadline; release also wakes us.
 			if (holders > 0) externalStallSince = undefined;
@@ -102,7 +121,12 @@ export function createResourceAdmission(options: {
 		externalStallSince = undefined;
 	}
 
-	const acquire = (bytes: number, signal: AbortSignal, exclusive = false) =>
+	const acquire = (
+		bytes: number,
+		signal: AbortSignal,
+		exclusive = false,
+		admission?: ResourceAdmissionOptions,
+	) =>
 		new Promise<() => void>((resolve, reject) => {
 			if (signal.aborted) return reject(signal.reason);
 			if (
@@ -115,6 +139,7 @@ export function createResourceAdmission(options: {
 				bytes,
 				charge: exclusive ? options.capacityBytes : bytes,
 				signal,
+				waitForCapacity: admission?.waitForCapacity !== false,
 				resolve,
 				reject,
 				cancel: () => {
@@ -126,6 +151,11 @@ export function createResourceAdmission(options: {
 			signal.addEventListener("abort", waiter.cancel, { once: true });
 			queue.push(waiter);
 			drain();
+			if (!waiter.waitForCapacity && queue.includes(waiter)) {
+				remove(waiter);
+				reject(new ResourceUnavailableError("headroom"));
+				drain();
+			}
 		});
 	return {
 		acquire,
@@ -134,8 +164,9 @@ export function createResourceAdmission(options: {
 			signal: AbortSignal,
 			work: () => Promise<T>,
 			exclusive = false,
+			admission?: ResourceAdmissionOptions,
 		): Promise<T> {
-			const release = await acquire(bytes, signal, exclusive);
+			const release = await acquire(bytes, signal, exclusive, admission);
 			try {
 				signal.throwIfAborted();
 				return await work();

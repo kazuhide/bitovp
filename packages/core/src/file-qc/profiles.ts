@@ -147,3 +147,13 @@ export function standardFileQcStageChecks(
 		publicationGate: output ? "BLOCK_PUBLISH" : null,
 	};
 }
+
+/** Remediation must verify the frozen output policy without a perceptual scorer. */
+export function supportsFileQcRemediationOutputProfile(
+	profile: StandardFileQcProfile,
+): boolean {
+	return (
+		standardFileQcStageChecks(profile, "OUTPUT").perceptualQuality !==
+		"REQUIRED"
+	);
+}

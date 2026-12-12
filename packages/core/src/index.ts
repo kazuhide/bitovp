@@ -224,6 +224,7 @@ export {
 	qcProfileRulesSchema,
 	standardFileQcProfileSchema,
 	standardFileQcStageChecks,
+	supportsFileQcRemediationOutputProfile,
 } from "./file-qc/profiles";
 export type {
 	FileQcOutputFinding,

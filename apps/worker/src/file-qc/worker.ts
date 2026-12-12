@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
 	standardFileQcStageChecks,
+	supportsFileQcRemediationOutputProfile,
 	verificationRequestSha256,
 } from "@bitovp/core";
 import {
@@ -355,7 +356,10 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 								referenceRequested: job.referenceQcJobId !== null,
 								remediationEnabled:
 									credential.provider === "AWS_S3" &&
-									!requiresRemediationVerification,
+									!requiresRemediationVerification &&
+									supportsFileQcRemediationOutputProfile(
+										snapshot.rules.standardProfile,
+									),
 								signal,
 							});
 							const video = structure.video.find(

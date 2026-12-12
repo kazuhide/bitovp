@@ -6,7 +6,7 @@ import {
 	refundRemediationCapacityWait,
 	reserveRemediationAttempt,
 	reserveRemediationRenderAttempt,
-	standardFileQcStageChecks,
+	supportsFileQcRemediationOutputProfile,
 	verificationRequestSha256,
 } from "@bitovp/core";
 import type { FileQcJob, Prisma, RemediationJob } from "../generated/client";
@@ -57,10 +57,7 @@ type SealedFileQcReport = Omit<FileQcJob, "sourceIdentity" | "targetSha256"> & {
 
 export function assertRemediationOutputProfileSupported(snapshot: unknown) {
 	const { rules } = parseFileQcProfileSnapshot(snapshot);
-	if (
-		standardFileQcStageChecks(rules.standardProfile, "OUTPUT")
-			.perceptualQuality === "REQUIRED"
-	)
+	if (!supportsFileQcRemediationOutputProfile(rules.standardProfile))
 		throw new FileQcInvalidRequest(
 			"Remediation cannot verify the required perceptual quality evidence",
 		);

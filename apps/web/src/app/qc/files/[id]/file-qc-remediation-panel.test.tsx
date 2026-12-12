@@ -105,6 +105,48 @@ it("presents remediation only once the source QC has finished and keeps read-onl
 	).not.toBeInTheDocument();
 });
 
+it.each([
+	{ standardProfile: "STANDARD_FULL_GUARD", canStart: true },
+	{ standardProfile: "STRICT_DUAL_FULL", canStart: false },
+	{ standardProfile: "OUTPUT_FOCUSED", canStart: false },
+])("keeps historical remediation evidence while applying $standardProfile to new actions", async ({
+	standardProfile,
+	canStart,
+}) => {
+	const job: FileQcDetail = {
+		...pending,
+		status: "FINISHED",
+		verdict: "NEEDS_REMEDIATION",
+		finishedAt: media.createdAt,
+		profileSnapshot: {
+			formatVersion: 1,
+			rules: { formatVersion: 1, standardProfile },
+		},
+		recommendedActions: [
+			{
+				ruleIds: ["AUDIO_LOUDNESS_TARGET"],
+				recipe: { kind: "LOUDNESS_2PASS_NORMALIZE", audioStreamIndex: 7 },
+			},
+		],
+	};
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url === `/api/file-qc/jobs/${id}`) return job;
+		if (url === endpoint) return { jobs: [media, complete] };
+		throw new Error(`Unexpected request ${url}`);
+	});
+	renderWithQuery(<FileQcDetailClient id={id} />);
+	await screen.findByRole("button", { name: "Cancel remediation" });
+	expect(screen.getByText("remediation/complete.mov")).toBeVisible();
+	const user = userEvent.setup();
+	await user.click(screen.getByText("Recommended actions"));
+	expect(screen.getByText(/LOUDNESS_2PASS_NORMALIZE/)).toBeVisible();
+	expect(
+		screen.queryAllByRole("button", { name: "Run remediation" }),
+	).toHaveLength(canStart ? 1 : 0);
+	expect(starts()).toEqual([]);
+});
+
 it("prefills the measured loudness correction and waits for an operator to submit it", async () => {
 	apiFetch.mockImplementation(async (url: string) => {
 		if (url === "/api/auth/session") return OPERATOR_SESSION;

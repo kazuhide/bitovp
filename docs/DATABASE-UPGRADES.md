@@ -223,6 +223,21 @@ compare a served static asset byte for byte with its protected release copy.
 Check that the tunnel is active before reopening admission. See the
 [updater's legacy verification](../deploy/main/application.py#L790).
 
+### Add reviewed intake comparison
+
+`20261212122000_file_qc_reference_intent` adds immutable output reference
+snapshots and an operator-only review intent for intake findings. Follow the
+coordinated cutover above. Keep intake review and paired output admission closed
+until the schema and the corresponding Web and Worker are running. Verify the
+tenant boundary, the preserved findings, and the binding between the admitted
+measurement and the actual reference used by the Worker.
+
+Before a rollback, stop admitting paired scans and let compatible workers settle
+existing ones. Releases that predate this migration cannot update a confirmed
+intentional finding in a way that preserves its intent. Keep a compatible
+application or restore and reconcile the verified pre-upgrade backup before
+allowing reviewer writes from the older release.
+
 ## Prepare independent VOD timelines
 
 `20261115100000_vod_input_timeline_preparation` adds `TIMELINE_PREPARE` to

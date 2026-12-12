@@ -14,16 +14,16 @@ const id = (number: number) =>
 const canonicalUs = (frame: number) =>
 	Number((BigInt(frame) * 1_000_000n + 29n) / 30n);
 
-function fixture(cut = 5 / 24, appearance = 0) {
+function fixture(cut = 5 / 24, appearance = 0, sourceFps = 24) {
 	const mediaVersionId = id(1),
 		sceneId = id(2);
 	const source = {
 		width: 80,
 		height: 60,
 		codec: "h264" as const,
-		fps: { num: 24, den: 1 },
-		timeBase: { num: 1, den: 24_000 },
-		frameCount: 48,
+		fps: { num: sourceFps, den: 1 },
+		timeBase: { num: 1, den: sourceFps * 1_000 },
+		frameCount: sourceFps * 2,
 		durationUs: 2_000_000,
 		videoPtsHash: hashEditingEvidence({ fixture: "strict decoded CFR24" }),
 		colorProfile: "BT709_8BIT_LIMITED" as const,
@@ -153,6 +153,21 @@ describe("tracking consumes only a verified prepared-clock partition entry", () 
 			seed: { sourceFrame: 0, sourceTimeUs: 0 },
 		});
 	});
+	it("snaps a decimal shot-relative appearance to the observed prepared frame", () => {
+		const f = fixture(0.2, 0.666667, 30);
+		const shot = trackingShotFromAnalysis({
+			sceneId: f.sceneId,
+			shotIndex: 1,
+			shot: f.shots[1],
+			sourceStartUs: 0,
+			preparedPartition: f.preparedPartition,
+		});
+		expect(shot?.seed).toMatchObject({
+			sourceFrame: 26,
+			sourceTimeUs: canonicalUs(26),
+		});
+	});
+
 	it("retains legacy strict bounds when no partition is supplied", () => {
 		const f = fixture();
 		expect(

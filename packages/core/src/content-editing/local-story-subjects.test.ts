@@ -96,7 +96,228 @@ function fixture(
 	};
 }
 
+function prepareAppearanceMatch() {
+	const f = fixture();
+	const scene = fixtureItem(f.analysis.scenes[0]);
+	const subject = fixtureItem(fixtureItem(scene.shots[0]).mainSubjects[1]);
+	const clothing = "red raincoat with reflective silver cuffs";
+	subject.description = `A person wearing a ${clothing}.`;
+	scene.content = {
+		objects: [],
+		dynamics: undefined,
+		settings: undefined,
+		characters: [
+			{
+				name: "Mira",
+				playedBy: "",
+				description: "Waits beside the ladder.",
+				appearance: undefined,
+				characterAppearance: {
+					summary: "",
+					gender: "",
+					approximateAge: "THIRTIES",
+					hairColor: "",
+					hairStyle: "",
+					hairFullness: "",
+					facialHair: "",
+					physicalBuild: "",
+					distinguishingFeatures: "",
+					clothing,
+				},
+			},
+		],
+	};
+	f.ledger.events[0] = {
+		...fixtureItem(f.ledger.events[0]),
+		subjects: ["Mira"],
+	};
+	return f;
+}
+
 describe("selected story subjects grounded in AISA coordinates", () => {
+	it.each([
+		{ clothing: "GREEN COAT。", exactClassification: false },
+		{
+			clothing: "Thick green coat with brass buttons",
+			exactClassification: false,
+		},
+		{ clothing: "GREEN COAT。", exactClassification: true },
+	])("checks competing clothing $clothing (exact classification: $exactClassification)", ({
+		clothing,
+		exactClassification,
+	}) => {
+		const f = prepareAppearanceMatch();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const selected = fixtureItem(characters[0]);
+		selected.description = "Green coat";
+		characters.push({
+			...selected,
+			name: "Nina",
+			description: "Crosses to the window",
+			characterAppearance: {
+				...fixtureItem(selected.characterAppearance),
+				approximateAge: undefined,
+				clothing,
+			},
+		});
+		const shot = fixtureItem(scene.shots[0]);
+		const rival = fixtureItem(shot.mainSubjects[1]);
+		rival.description = selected.description;
+		shot.mainSubjects = [rival];
+		if (exactClassification) {
+			shot.mainSubjects.push({
+				...rival,
+				classification: "Mira",
+				description: "A different observation",
+				box2d: [300, 180, 700, 300],
+			});
+		}
+
+		const target = resolveLocalStorySubjects(f)[0];
+		expect(target).toMatchObject(
+			exactClassification
+				? {
+						decision: "CROP",
+						reason: "STORY_SUBJECT_MATCHED",
+						subjectIndexes: [1],
+					}
+				: {
+						decision: "FIT",
+						reason: "SUBJECT_UNRESOLVED",
+						subjectIndexes: [],
+						protectedBoxes: [],
+					},
+		);
+		if (!exactClassification) expect(target?.proposal).toBeUndefined();
+	});
+
+	it.each([
+		{ selectedName: "Green coat", selectedDescription: "Green coat" },
+		{ selectedName: "Green coat", selectedDescription: "Waits by the door" },
+		{ selectedName: "Mira", selectedDescription: "Waits by the door" },
+	])("rejects contested label wording in shot descriptions ($selectedName: $selectedDescription)", ({
+		selectedName,
+		selectedDescription,
+	}) => {
+		const f = prepareAppearanceMatch();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const selected = fixtureItem(characters[0]);
+		selected.name = selectedName;
+		selected.description = selectedDescription;
+		const label = "Green coat";
+		fixtureItem(f.ledger.events[0]).subjects = [label];
+		const shot = fixtureItem(scene.shots[0]);
+		const observation = fixtureItem(shot.mainSubjects[1]);
+		observation.description = label;
+		shot.mainSubjects = [observation];
+
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			subjectIndexes: [0],
+		});
+
+		characters.push({
+			...selected,
+			name: "Nina",
+			description: "Crosses to the window",
+			characterAppearance: {
+				...fixtureItem(selected.characterAppearance),
+				approximateAge: undefined,
+				clothing: "Thick green coat with brass buttons",
+			},
+		});
+		const contested = resolveLocalStorySubjects(f)[0];
+		expect(contested).toMatchObject({
+			decision: "FIT",
+			reason: "SUBJECT_UNRESOLVED",
+			subjectIndexes: [],
+			protectedBoxes: [],
+		});
+		expect(contested?.proposal).toBeUndefined();
+
+		shot.mainSubjects.push({
+			...observation,
+			classification: label,
+			description: "A different observation",
+			box2d: [300, 180, 700, 300],
+		});
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			reason: "STORY_SUBJECT_MATCHED",
+			subjectIndexes: [1],
+		});
+	});
+
+	it("requires a unique character description before associating its box", () => {
+		const f = prepareAppearanceMatch();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const character = fixtureItem(characters[0]);
+		const subject = fixtureItem(fixtureItem(scene.shots[0]).mainSubjects[1]);
+		subject.description = character.description;
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			subjectIndexes: [1],
+		});
+		characters.push({
+			...character,
+			name: "Nina",
+			characterAppearance: undefined,
+		});
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "FIT",
+			reason: "SUBJECT_UNRESOLVED",
+		});
+	});
+
+	it("keeps the valid exact microsecond just before the shot endpoint", () => {
+		const f = fixture();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const shot = fixtureItem(scene.shots[0]);
+		scene.startInSeconds = shot.startInSeconds = 0.2;
+		scene.endInSeconds = shot.endInSeconds = 2.000002;
+		f.analysis.duration = 3;
+		fixtureItem(shot.mainSubjects[0]).appearanceTimeInSeconds = 1.800001;
+		f.input = buildLocalStoryInput({
+			analysis: f.analysis,
+			timeMap: {
+				...f.input.timeMap,
+				sourceStartUs: 0,
+				sourceEndUs: 3_000_000,
+				editingEndFrame: 90,
+			},
+		});
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			sourceAppearanceUs: 2_000_001,
+		});
+	});
+
+	it("uses unique distinctive provider wording for a named role and refuses shared wording", () => {
+		const fixture = prepareAppearanceMatch();
+		expect(resolveLocalStorySubjects(fixture)[0]).toMatchObject({
+			decision: "CROP",
+			subjectIndexes: [1],
+			sourceAppearanceUs: 101_000_000,
+		});
+		const scene = fixtureItem(fixture.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const first = fixtureItem(characters[0]);
+		characters.push({
+			...first,
+			name: "Mina",
+			characterAppearance: {
+				...fixtureItem(first.characterAppearance),
+				approximateAge: undefined,
+			},
+		});
+		expect(resolveLocalStorySubjects(fixture)[0]).toMatchObject({
+			decision: "FIT",
+			reason: "SUBJECT_UNRESOLVED",
+		});
+	});
 	it("selects a key object among several subjects and keeps original source clock and stable target identity", () => {
 		const f = fixture();
 		const [target] = resolveLocalStorySubjects(f);

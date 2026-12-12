@@ -7,7 +7,10 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { PlaybackSurface } from "@/app/vod/jobs/[id]/playback-surface";
+import {
+	PlaybackSurface,
+	type VideoPreviewGeometry,
+} from "@/app/vod/jobs/[id]/playback-surface";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { SelectNative } from "@/components/ui/input";
@@ -15,6 +18,7 @@ import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
 import type { LibrarySceneSelection } from "@/lib/library-scenes";
+import { AisaInsights } from "./aisa-insights";
 import { AnalysisData, AnalysisHighlights } from "./analysis-data";
 import { AnalysisView } from "./analysis-view";
 import { ContentCredits } from "./content-credits";
@@ -24,12 +28,14 @@ export function SourcePanel({
 	player = { provider: "native" },
 	initialLocale,
 	initialScene,
+	catalogReference,
 	embeddedPlayback,
 }: {
 	source: LibrarySourceView;
 	player?: PlayerClientConfig;
 	initialLocale?: string;
 	initialScene?: LibrarySceneSelection;
+	catalogReference?: { title: string; description: string };
 	embeddedPlayback?: {
 		locale: string;
 		onLocaleChange: (locale: string) => void;
@@ -76,6 +82,28 @@ export function SourcePanel({
 	const [selectedLink, setSelectedLink] = useState("");
 	const link =
 		playable.find((item) => item.key === selectedLink) ?? playable[0];
+	const previewKey = link
+		? JSON.stringify([link.key, link.kind, link.url])
+		: null;
+	const filePreview = isLibraryFileKind(link?.kind);
+	const [videoGeometry, setVideoGeometry] = useState<{
+		previewKey: string;
+		geometry: VideoPreviewGeometry;
+	} | null>(null);
+	const updateVideoGeometry = useCallback(
+		(geometry: VideoPreviewGeometry | null) => {
+			setVideoGeometry(
+				previewKey && geometry ? { previewKey, geometry } : null,
+			);
+		},
+		[previewKey],
+	);
+	const previewGeometry =
+		filePreview &&
+		videoGeometry?.previewKey === previewKey &&
+		videoGeometry.geometry.analysisRevisionId === analysis?.id
+			? videoGeometry.geometry
+			: undefined;
 	const seek = useCallback(
 		(seconds: number) => {
 			setMediaTime(seconds);
@@ -180,6 +208,7 @@ export function SourcePanel({
 										setSelectedLink(e.target.value);
 										setSeekRequest(undefined);
 										setMediaTime(null);
+										setVideoGeometry(null);
 									}}
 								>
 									{playable.map((item) => (
@@ -190,6 +219,7 @@ export function SourcePanel({
 								</SelectNative>
 								<PlaybackSurface
 									url={link.url}
+									previewId={link.key}
 									kind={
 										isLibraryFileKind(link.kind)
 											? link.kind
@@ -200,7 +230,9 @@ export function SourcePanel({
 									player={player}
 									seekRequest={seekRequest}
 									sceneAnalysis={analysis?.document}
+									sceneAnalysisRevisionId={analysis?.id}
 									onTimeChange={setMediaTime}
+									onVideoGeometry={analysis ? updateVideoGeometry : undefined}
 								/>
 							</>
 						) : (
@@ -297,8 +329,17 @@ export function SourcePanel({
 						)}
 						<AnalysisHighlights providerAnalysis={analysis.providerAnalysis} />
 						<ContentCredits credits={analysis.document.credits} />
+						<AisaInsights
+							key={`insights:${analysis.id}`}
+							document={analysis.document}
+							filePreview={filePreview}
+							geometry={previewGeometry}
+							previewKey={previewKey ?? undefined}
+							reference={catalogReference}
+							onSeek={link ? seek : undefined}
+						/>
 						<AnalysisData
-							key={analysis.id}
+							key={`data:${analysis.id}`}
 							document={analysis.document}
 							providerAnalysis={analysis.providerAnalysis}
 						/>

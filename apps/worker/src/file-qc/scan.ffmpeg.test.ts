@@ -446,6 +446,27 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(analysis.video[0]).toMatchObject({ stream: 0, black: [] });
 	});
 
+	it("measures the last edit unit in an indexed clip-wrapped DNxHD MXF", async () => {
+		const file = media("clip-wrapped.mxf", [
+			...lavfi("color=c=black:s=1920x1080:r=25:d=0.64"),
+			"-an",
+			"-c:v",
+			"dnxhd",
+			"-pix_fmt",
+			"yuv422p",
+			"-b:v",
+			"120M",
+			"-f",
+			"mxf_opatom",
+		]);
+		const { structure, analysis } = await inspect(file);
+		expect(structure.video[0]).toMatchObject({
+			codec: "dnxhd",
+			nominalFrameRate: { num: 25, den: 1 },
+		});
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 0, endMs: 640 }]);
+	});
+
 	it.each([
 		"fragment index",
 		"sample timing repair",

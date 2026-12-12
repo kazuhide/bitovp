@@ -237,6 +237,7 @@ export type {
 export { createFileQcReferenceEvaluator } from "./file-qc/reference-diff";
 export type { RemediationAttemptReservation } from "./file-qc/remediation-attempts";
 export {
+	isValidRemediationRecoveryCount,
 	refundRemediationCapacityWait,
 	reserveRemediationAttempt,
 	reserveRemediationRenderAttempt,

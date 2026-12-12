@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
 	fileQcTargetIdentitySchema,
+	isValidRemediationRecoveryCount,
 	type RemediationAttemptReservation,
 	redactSecrets,
 	refundRemediationCapacityWait,
@@ -34,6 +35,8 @@ const targetFields = fileQcTargetIdentitySchema.keyof().options;
 const requestStatuses = ["PENDING", "RUNNING"] as const;
 const terminalQcStatuses = ["FINISHED", "ERROR", "CANCELED"] as const;
 const clearedLease = { leaseToken: null, leaseUntil: null };
+const invalidRecoveryCountError =
+	"Remediation recovery attempt count is invalid";
 
 export type CreateRemediationJobInput = {
 	/** Server-generated ID also used when deriving the destination key. */
@@ -288,17 +291,20 @@ export async function claimRemediationJob(
 		if (job.leaseUntil && job.leaseUntil > now) return null;
 		const reservation = reserveRemediationAttempt(job, job.maxAttempts);
 		if (job.cancelRequestedAt || reservation === null) {
+			const failureReason = !isValidRemediationRecoveryCount(
+				job.recoveryAttempts,
+			)
+				? invalidRecoveryCountError
+				: job.dstSha256 !== null
+					? "Remediation output recovery attempts exhausted"
+					: "Remediation worker attempts exhausted";
 			await tx.remediationJob.update({
 				where,
 				data: {
 					...clearedLease,
 					status: job.cancelRequestedAt ? "CANCELED" : "ERROR",
 					finishedAt: now,
-					error: job.cancelRequestedAt
-						? null
-						: job.dstSha256 !== null
-							? "Remediation output recovery attempts exhausted"
-							: "Remediation worker attempts exhausted",
+					error: job.cancelRequestedAt ? null : failureReason,
 				},
 			});
 			return null;
@@ -363,7 +369,8 @@ async function withRemediationLease<T>(
 		if (
 			job?.status !== "RUNNING" ||
 			job.leaseToken !== lease.leaseToken ||
-			!job.leaseUntil
+			!job.leaseUntil ||
+			!isValidRemediationRecoveryCount(job.recoveryAttempts)
 		)
 			return null;
 		const now = await fileQcDatabaseTime(tx);
@@ -399,10 +406,7 @@ export async function beginRemediationRenderAfterMissingOutput(
 ): Promise<boolean> {
 	return (
 		(await withRemediationLease(prisma, lease, async (tx, job) => {
-			const attempts = reserveRemediationRenderAttempt(
-				job.attempts,
-				job.maxAttempts,
-			);
+			const attempts = reserveRemediationRenderAttempt(job, job.maxAttempts);
 			if (
 				job.cancelRequestedAt ||
 				job.dstSha256 === null ||
@@ -536,13 +540,17 @@ export async function reconcileRemediationValidation(
 	return prisma.$transaction(async (tx) => {
 		const job = await lockRemediationJob(tx, organizationId, id);
 		if (job?.status !== "VERIFYING") return job ?? null;
-		const [output] = job.outputQcJobId
-			? await tx.$queryRaw<FileQcJob[]>`
+		const validRecoveryCount = isValidRemediationRecoveryCount(
+			job.recoveryAttempts,
+		);
+		const [output] =
+			validRecoveryCount && job.outputQcJobId
+				? await tx.$queryRaw<FileQcJob[]>`
 				SELECT * FROM "FileQcJob"
 				WHERE "organizationId" = ${organizationId}::uuid AND id = ${job.outputQcJobId}::uuid
 				FOR UPDATE
 			`
-			: [];
+				: [];
 		const canceled = job.cancelRequestedAt !== null;
 		if (
 			!canceled &&
@@ -560,16 +568,16 @@ export async function reconcileRemediationValidation(
 			sealed.bucket === job.dstBucket &&
 			sealed.objectKey === job.dstKey &&
 			sealed.triggerKey === `remediation-validation:${job.id}`;
+		const failureReason = validRecoveryCount
+			? "Remediation verification did not produce a matching QC pass"
+			: invalidRecoveryCountError;
 		return tx.remediationJob.update({
 			where,
 			data: {
 				...clearedLease,
 				status: canceled ? "CANCELED" : verified ? "FINISHED" : "ERROR",
 				finishedAt: await fileQcDatabaseTime(tx),
-				error:
-					canceled || verified
-						? null
-						: "Remediation verification did not produce a matching QC pass",
+				error: canceled || verified ? null : failureReason,
 			},
 		});
 	});

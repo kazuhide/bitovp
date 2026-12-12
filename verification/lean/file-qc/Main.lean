@@ -128,7 +128,7 @@ private def runRequest (json : Json) : Except String Json := do
       : RemediationOutput }
   | "remediationCapacity" => evaluate input fun (i : RemediationCapacityInput) =>
     { claim := reserveRemediationAttempt i.current i.maxAttempts
-      nextRenderAttempt := reserveRemediationRenderAttempt i.current.attempts i.maxAttempts
+      nextRenderAttempt := reserveRemediationRenderAttempt i.current i.maxAttempts
       refund := refundRemediationCapacityWait i
       : RemediationCapacityResult }
   | _ => throw "unknown operation"

@@ -188,6 +188,12 @@ def remediation_capacity_cases():
     yield "reserve the first render from zero", "remediationCapacity", data | dict(
         current=idle, waitForCapacity=idle), no_attempt | dict(
             claim=dict(attempts=1, recoveryAttempts=0), nextRenderAttempt=1)
+    for count in [-1, 4]:
+        for destination in [None, recovery["dstSha256"]]:
+            invalid = readback | dict(recoveryAttempts=count, dstSha256=destination)
+            request = recovering | dict(current=invalid, waitForCapacity=invalid)
+            yield (f"reject corrupt recovery count {count} with destination {destination is not None}",
+                   "remediationCapacity", request, no_attempt)
     for name, changes in [
         ("canceled reservation", dict(canceled=True)),
         ("linked validation report", dict(hasValidation=True)),

@@ -206,10 +206,7 @@ function evaluateInTypeScript(entry: Request): unknown {
 			const { current, maxAttempts } = entry.input;
 			return {
 				claim: reserveRemediationAttempt(current, maxAttempts),
-				nextRenderAttempt: reserveRemediationRenderAttempt(
-					current.attempts,
-					maxAttempts,
-				),
+				nextRenderAttempt: reserveRemediationRenderAttempt(current, maxAttempts),
 				refund: refundRemediationCapacityWait(entry.input),
 			};
 		}
@@ -561,7 +558,7 @@ test("Lean and TypeScript agree on the small-state remediation capacity boundary
 	const requests: Request[] = [];
 	for (const maxAttempts of [1, 2, 3]) {
 		for (let attempts = 0; attempts <= maxAttempts; attempts++) {
-			for (const recoveryAttempts of [0, 1, 2, 3]) {
+			for (const recoveryAttempts of [-1, 0, 1, 2, 3, 4]) {
 				for (const dstSha256 of [null, "a".repeat(64)]) {
 					const current = { attempts, recoveryAttempts, dstSha256 };
 					const candidate = {
@@ -589,7 +586,7 @@ test("Lean and TypeScript agree on the small-state remediation capacity boundary
 			}
 		}
 	}
-	assert.equal(requests.length, 648);
+	assert.equal(requests.length, 972);
 	const expected = evaluateInLean(requests);
 	for (const [index, entry] of requests.entries()) {
 		assert.deepEqual(

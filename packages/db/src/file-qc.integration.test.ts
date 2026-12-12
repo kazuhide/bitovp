@@ -1737,6 +1737,118 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			}
 		});
 
+		it("rejects invalid remediation recovery counts at claim, under a live lease, and at verification", async () => {
+			const source = await finishedRemediationSource();
+			const outputDigest = "c".repeat(64);
+			for (const recoveryAttempts of [-1, 4]) {
+				const job = await createRemediationJob(
+					a,
+					remediationInput(source.id, 2),
+				);
+				const where = { id: job.id };
+				const request = { id: job.id, leaseMs: 30_000 };
+				const running = await claimRemediationJob(a, request);
+				if (!running) throw new Error("Missing remediation lease");
+				await expect(
+					commitRemediationDestinationDigest(a, running, {
+						sha256: outputDigest,
+					}),
+				).resolves.toBe(true);
+
+				// Simulate a damaged retained counter, outside the supported application transitions.
+				const corrupt = await admin.remediationJob.update({
+					where,
+					data: { recoveryAttempts },
+				});
+				await expect(renewRemediationLease(a, running, request)).resolves.toBe(
+					false,
+				);
+				await expect(
+					beginRemediationRenderAfterMissingOutput(a, running),
+				).resolves.toBe(false);
+				await expect(
+					commitRemediationDestinationDigest(a, running, {
+						sha256: outputDigest,
+					}),
+				).resolves.toBe(false);
+				await expect(
+					attachRemediationValidation(a, running, {
+						destinationIdentity: sourceIdentity,
+					}),
+				).resolves.toBeNull();
+				await expect(
+					failRemediationJob(a, running, {
+						error: "FILE_QC_SCRATCH_FULL",
+						retry: true,
+						waitForCapacity: corrupt,
+					}),
+				).resolves.toBe(false);
+				await expect(a.remediationJob.findUnique({ where })).resolves.toEqual(
+					corrupt,
+				);
+
+				await admin.remediationJob.update({
+					where,
+					data: { leaseUntil: new Date(0) },
+				});
+				await expect(claimRemediationJob(b, request)).resolves.toBeNull();
+				await expect(
+					a.remediationJob.findUnique({ where }),
+				).resolves.toMatchObject({
+					leaseToken: running.leaseToken,
+				});
+				await expect(claimRemediationJob(a, request)).resolves.toBeNull();
+				await expect(
+					a.remediationJob.findUnique({ where }),
+				).resolves.toMatchObject({
+					status: "ERROR",
+					attempts: 1,
+					recoveryAttempts,
+					leaseToken: null,
+					dstSha256: outputDigest,
+					error: "Remediation recovery attempt count is invalid",
+				});
+			}
+
+			const job = await createRemediationJob(a, remediationInput(source.id));
+			const running = await claimRemediationJob(a, {
+				id: job.id,
+				leaseMs: 30_000,
+			});
+			if (!running) throw new Error("Missing validation fixture lease");
+			await commitRemediationDestinationDigest(a, running, {
+				sha256: outputDigest,
+			});
+			const validation = await attachRemediationValidation(a, running, {
+				destinationIdentity: sourceIdentity,
+			});
+			if (!validation) throw new Error("Missing validation fixture");
+			const verifier = await claimFileQcJob(a, {
+				id: validation.id,
+				leaseMs: 30_000,
+			});
+			if (!verifier) throw new Error("Missing validation fixture QC lease");
+			await expect(
+				finalizeFileQcJob(
+					a,
+					verifier,
+					reportEvidence(validation, sourceIdentity, outputDigest),
+				),
+			).resolves.toBe(true);
+			await admin.remediationJob.update({
+				where: { id: job.id },
+				data: { recoveryAttempts: 4 },
+			});
+			await expect(
+				reconcileRemediationValidation(a, job.id),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				recoveryAttempts: 4,
+				outputQcJobId: validation.id,
+				error: "Remediation recovery attempt count is invalid",
+			});
+		});
+
 		it("bounds remediation leases and preserves the committed digest across retries", async () => {
 			const source = await finishedRemediationSource();
 			const job = await createRemediationJob(a, remediationInput(source.id, 2));

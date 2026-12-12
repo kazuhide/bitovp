@@ -89,10 +89,11 @@ outstanding reservation when the original digest and counters still match and
 the job has no cancellation or validation report. Refunding a recovery
 reservation requires a remaining render attempt. The same counters can be
 reserved again after a refund. The configured render limit and the three
-recovery attempts bound counted work. Persistent external capacity pressure
-can keep a job queued indefinitely. The PostgreSQL integration checks the lease and its
-transactional updates using the same TypeScript counter decisions compared with
-this oracle.
+recovery attempts bound counted work. A retained recovery count outside
+`[0, 3]` denies a claim, a resumed render, and a refund. Persistent external
+capacity pressure can keep a job queued indefinitely. The PostgreSQL
+integration checks the lease and its transactional updates using the same
+TypeScript counter decisions compared with this oracle.
 
 ## Container edit timing
 

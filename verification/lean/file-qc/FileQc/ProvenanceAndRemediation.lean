@@ -159,12 +159,12 @@ theorem remaining_attempts_decrease (step : RemediationStep) (next : Nat)
 
 structure RemediationAttemptCounts where
   attempts : Nat
-  recoveryAttempts : Nat
+  recoveryAttempts : Int
   deriving FromJson, ToJson
 
 structure RemediationAttemptReservation where
   attempts : Nat
-  recoveryAttempts : Nat
+  recoveryAttempts : Int
   dstSha256 : Option String
   deriving DecidableEq, FromJson, ToJson
 
@@ -178,23 +178,30 @@ structure RemediationCapacityInput where
   waitForCapacity : Option RemediationAttemptReservation
   deriving FromJson, ToJson
 
-def remediationRecoveryAttemptLimit : Nat := 3
+def remediationRecoveryAttemptLimit : Int := 3
 
-def reserveRemediationRenderAttempt (attempts maxAttempts : Nat) : Option Nat :=
-  if attempts < maxAttempts then some (attempts + 1) else none
+def isValidRemediationRecoveryCount (count : Int) : Bool :=
+  decide (0 ≤ count ∧ count ≤ remediationRecoveryAttemptLimit)
+
+def reserveRemediationRenderAttempt (current : RemediationAttemptReservation) (maxAttempts : Nat) :
+    Option Nat :=
+  if isValidRemediationRecoveryCount current.recoveryAttempts && decide (current.attempts < maxAttempts)
+    then some (current.attempts + 1) else none
 
 def reserveRemediationAttempt (current : RemediationAttemptReservation) (maxAttempts : Nat) :
     Option RemediationAttemptCounts :=
   match current.dstSha256 with
-  | none => (reserveRemediationRenderAttempt current.attempts maxAttempts).map
+  | none => (reserveRemediationRenderAttempt current maxAttempts).map
       fun next => ⟨next, current.recoveryAttempts⟩
   | some _ =>
-    if current.recoveryAttempts < remediationRecoveryAttemptLimit then
+    if isValidRemediationRecoveryCount current.recoveryAttempts &&
+      decide (current.recoveryAttempts < remediationRecoveryAttemptLimit) then
       some ⟨current.attempts, current.recoveryAttempts + 1⟩
     else none
 
 def RemediationCapacityInput.matches (input : RemediationCapacityInput) : Bool :=
-  !input.canceled && !input.hasValidation &&
+  isValidRemediationRecoveryCount input.current.recoveryAttempts &&
+    !input.canceled && !input.hasValidation &&
     (input.error == "FILE_QC_SCRATCH_FULL" ||
       input.error == "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE") &&
     decide (input.waitForCapacity = some input.current)
@@ -214,38 +221,76 @@ def refundRemediationCapacityWait (input : RemediationCapacityInput) :
       else none
   else none
 
-theorem reserved_remediation_render_is_bounded {attempts maxAttempts next : Nat}
-    (reserved : reserveRemediationRenderAttempt attempts maxAttempts = some next) :
-    next = attempts + 1 ∧ next ≤ maxAttempts := by
+theorem invalid_remediation_recovery_count_denies_transitions (input : RemediationCapacityInput)
+    (outside : input.current.recoveryAttempts < 0 ∨
+      remediationRecoveryAttemptLimit < input.current.recoveryAttempts) :
+    reserveRemediationAttempt input.current input.maxAttempts = none ∧
+    reserveRemediationRenderAttempt input.current input.maxAttempts = none ∧
+    refundRemediationCapacityWait input = none := by
+  have invalid : isValidRemediationRecoveryCount input.current.recoveryAttempts = false := by
+    simp [isValidRemediationRecoveryCount]
+    omega
+  cases digest : input.current.dstSha256 <;>
+    simp [reserveRemediationAttempt, reserveRemediationRenderAttempt, refundRemediationCapacityWait,
+      RemediationCapacityInput.matches, invalid, digest]
+
+theorem reserved_remediation_render_is_bounded
+    {current : RemediationAttemptReservation} {maxAttempts next : Nat}
+    (reserved : reserveRemediationRenderAttempt current maxAttempts = some next) :
+    next = current.attempts + 1 ∧ next ≤ maxAttempts ∧
+      isValidRemediationRecoveryCount current.recoveryAttempts = true := by
   unfold reserveRemediationRenderAttempt at reserved
-  split at reserved <;> simp_all <;> omega
+  split at reserved
+  · rename_i eligible
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at eligible
+    injection reserved with charged
+    subst next
+    exact ⟨rfl, Nat.succ_le_of_lt eligible.2, eligible.1⟩
+  · contradiction
 
 theorem counted_remediation_retry_is_bounded (current : RemediationAttemptReservation)
     (maxAttempts : Nat) (next : RemediationAttemptCounts)
     (renderBound : current.attempts ≤ maxAttempts)
-    (recoveryBound : current.recoveryAttempts ≤ remediationRecoveryAttemptLimit)
     (reserved : reserveRemediationAttempt current maxAttempts = some next) :
-    next.attempts ≤ maxAttempts ∧ next.recoveryAttempts ≤ remediationRecoveryAttemptLimit ∧
-      next.attempts + next.recoveryAttempts = current.attempts + current.recoveryAttempts + 1 := by
-  cases digest : current.dstSha256 with
-  | none =>
-    cases render : reserveRemediationRenderAttempt current.attempts maxAttempts with
-    | none => simp [reserveRemediationAttempt, digest, render] at reserved
-    | some count =>
-      have bound := reserved_remediation_render_is_bounded render
-      simp [reserveRemediationAttempt, digest, render] at reserved
-      subst next
-      exact ⟨bound.2, recoveryBound, by simp [bound.1]; omega⟩
-  | some _ =>
-    by_cases recovery : current.recoveryAttempts < remediationRecoveryAttemptLimit
-    · simp [reserveRemediationAttempt, digest, recovery] at reserved
-      subst next
-      exact ⟨renderBound, Nat.succ_le_of_lt recovery, (Nat.add_assoc _ _ _).symm⟩
-    · simp [reserveRemediationAttempt, digest, recovery] at reserved
+    next.attempts ≤ maxAttempts ∧ 0 ≤ next.recoveryAttempts ∧
+      next.recoveryAttempts ≤ remediationRecoveryAttemptLimit ∧
+      (next.attempts : Int) + next.recoveryAttempts =
+        (current.attempts : Int) + current.recoveryAttempts + 1 := by
+  cases validity : isValidRemediationRecoveryCount current.recoveryAttempts
+  · cases digest : current.dstSha256 <;>
+      simp [reserveRemediationAttempt, reserveRemediationRenderAttempt, validity, digest] at reserved
+  · have recoveryBound : 0 ≤ current.recoveryAttempts ∧
+        current.recoveryAttempts ≤ remediationRecoveryAttemptLimit := by
+      simpa [isValidRemediationRecoveryCount] using validity
+    cases digest : current.dstSha256 with
+    | none =>
+      cases render : reserveRemediationRenderAttempt current maxAttempts with
+      | none => simp [reserveRemediationAttempt, digest, render] at reserved
+      | some count =>
+        have bound := reserved_remediation_render_is_bounded render
+        simp [reserveRemediationAttempt, digest, render] at reserved
+        subst next
+        refine ⟨bound.2.1, recoveryBound.1, recoveryBound.2, ?_⟩
+        change (count : Int) + current.recoveryAttempts =
+          (current.attempts : Int) + current.recoveryAttempts + 1
+        have charged := bound.1
+        omega
+    | some _ =>
+      by_cases recovery : current.recoveryAttempts < remediationRecoveryAttemptLimit
+      · simp [reserveRemediationAttempt, digest, validity, recovery] at reserved
+        subst next
+        change current.attempts ≤ maxAttempts ∧ 0 ≤ current.recoveryAttempts + 1 ∧
+          current.recoveryAttempts + 1 ≤ remediationRecoveryAttemptLimit ∧
+          (current.attempts : Int) + (current.recoveryAttempts + 1) =
+            (current.attempts : Int) + current.recoveryAttempts + 1
+        have lower := recoveryBound.1
+        omega
+      · simp [reserveRemediationAttempt, digest, validity, recovery] at reserved
 
 theorem remediation_capacity_refund_requires_matched_refusal (input : RemediationCapacityInput)
     (next : RemediationAttemptCounts)
     (refunded : refundRemediationCapacityWait input = some next) :
+    isValidRemediationRecoveryCount input.current.recoveryAttempts = true ∧
     input.canceled = false ∧ input.hasValidation = false ∧
     (input.error = "FILE_QC_SCRATCH_FULL" ∨
       input.error = "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE") ∧
@@ -261,7 +306,8 @@ theorem remediation_capacity_refund_returns_exactly_one_reservation (input : Rem
     (input.current.dstSha256 = none ∧ next.attempts + 1 = input.current.attempts ∧
       next.recoveryAttempts = input.current.recoveryAttempts) ∨
     (input.current.dstSha256 ≠ none ∧ next.recoveryAttempts + 1 = input.current.recoveryAttempts ∧
-      next.attempts = input.current.attempts ∧ input.current.attempts < input.maxAttempts) := by
+      next.attempts = input.current.attempts ∧ input.current.attempts < input.maxAttempts ∧
+      0 < input.current.recoveryAttempts) := by
   cases matched : input.matches
   · simp [refundRemediationCapacityWait, matched] at refunded
   · cases digest : input.current.dstSha256 with
@@ -275,7 +321,9 @@ theorem remediation_capacity_refund_returns_exactly_one_reservation (input : Rem
       by_cases charge : 0 < input.current.recoveryAttempts ∧ input.current.attempts < input.maxAttempts
       · simp [refundRemediationCapacityWait, matched, digest, charge] at refunded
         subst next
-        exact Or.inr ⟨by simp, Nat.sub_add_cancel (Nat.succ_le_of_lt charge.1), rfl, charge.2⟩
+        refine Or.inr ⟨by simp, ?_, rfl, charge.2, charge.1⟩
+        change input.current.recoveryAttempts - 1 + 1 = input.current.recoveryAttempts
+        omega
       · simp [refundRemediationCapacityWait, matched, digest, charge] at refunded
 
 /-- Re-admission after a refund restores the previous exact counters.
@@ -283,17 +331,25 @@ Actual counted attempts remain bounded. -/
 theorem remediation_capacity_refund_then_reserve (input : RemediationCapacityInput)
     (next : RemediationAttemptCounts)
     (renderBound : input.current.attempts ≤ input.maxAttempts)
-    (recoveryBound : input.current.recoveryAttempts ≤ remediationRecoveryAttemptLimit)
     (refunded : refundRemediationCapacityWait input = some next) :
     reserveRemediationAttempt ⟨next.attempts, next.recoveryAttempts, input.current.dstSha256⟩
       input.maxAttempts = some ⟨input.current.attempts, input.current.recoveryAttempts⟩ := by
+  have valid := (remediation_capacity_refund_requires_matched_refusal input next refunded).1
   rcases remediation_capacity_refund_returns_exactly_one_reservation input next refunded with
-    ⟨digest, render, recovery⟩ | ⟨digest, recovery, render, _⟩
+    ⟨digest, render, recovery⟩ | ⟨digest, recovery, render, _, positive⟩
   · have below : next.attempts < input.maxAttempts := by omega
-    simp [reserveRemediationAttempt, digest, reserveRemediationRenderAttempt, below, render, recovery]
-  · have below : next.recoveryAttempts < remediationRecoveryAttemptLimit := by omega
+    simp [reserveRemediationAttempt, reserveRemediationRenderAttempt, digest, below, render, recovery, valid]
+  · have currentBound : 0 ≤ input.current.recoveryAttempts ∧
+        input.current.recoveryAttempts ≤ remediationRecoveryAttemptLimit := by
+      simpa [isValidRemediationRecoveryCount] using valid
+    have below : next.recoveryAttempts < remediationRecoveryAttemptLimit := by
+      have := currentBound.2
+      omega
+    have nextValid : isValidRemediationRecoveryCount next.recoveryAttempts = true := by
+      simp [isValidRemediationRecoveryCount]
+      omega
     cases tag : input.current.dstSha256 with
     | none => exact (digest tag).elim
-    | some _ => simp [reserveRemediationAttempt, below, render, recovery]
+    | some _ => simp [reserveRemediationAttempt, nextValid, below, render, recovery]
 
 end bitovp.FileQc

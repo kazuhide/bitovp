@@ -18,23 +18,32 @@ export type RemediationCapacityInput = {
 
 const recoveryAttemptLimit = 3;
 
+export function isValidRemediationRecoveryCount(count: number): boolean {
+	return Number.isInteger(count) && count >= 0 && count <= recoveryAttemptLimit;
+}
+
 export function reserveRemediationRenderAttempt(
-	attempts: number,
+	{ attempts, recoveryAttempts }: RemediationAttemptCounts,
 	maxAttempts: number,
 ): number | null {
-	return attempts < maxAttempts ? attempts + 1 : null;
+	return isValidRemediationRecoveryCount(recoveryAttempts) &&
+		attempts < maxAttempts
+		? attempts + 1
+		: null;
 }
 
 export function reserveRemediationAttempt(
-	{ attempts, recoveryAttempts, dstSha256 }: RemediationAttemptReservation,
+	current: RemediationAttemptReservation,
 	maxAttempts: number,
 ): RemediationAttemptCounts | null {
+	const { attempts, recoveryAttempts, dstSha256 } = current;
 	if (dstSha256 !== null) {
-		return recoveryAttempts < recoveryAttemptLimit
+		return isValidRemediationRecoveryCount(recoveryAttempts) &&
+			recoveryAttempts < recoveryAttemptLimit
 			? { attempts, recoveryAttempts: recoveryAttempts + 1 }
 			: null;
 	}
-	const next = reserveRemediationRenderAttempt(attempts, maxAttempts);
+	const next = reserveRemediationRenderAttempt(current, maxAttempts);
 	return next === null ? null : { attempts: next, recoveryAttempts };
 }
 
@@ -49,6 +58,7 @@ export function refundRemediationCapacityWait({
 }: RemediationCapacityInput): RemediationAttemptCounts | null {
 	const { attempts, recoveryAttempts, dstSha256 } = current;
 	if (
+		!isValidRemediationRecoveryCount(recoveryAttempts) ||
 		canceled ||
 		hasValidation ||
 		waitForCapacity === null ||

@@ -95,9 +95,18 @@ export async function findRecoverableFileQcPublications(
 		return tx.encodingJob.findMany({
 			where: {
 				organizationId,
-				status: "RUNNING",
 				AND: [
 					publicationAttemptLeaseAvailable(now),
+					{
+						OR: [
+							{ status: "RUNNING" },
+							{
+								status: "QUEUED",
+								fileQcPublicationPhase: "ADMITTED",
+								cancelRequested: true,
+							},
+						],
+					},
 					{
 						OR: [
 							{ updatedAt: { lt: new Date(now.getTime() - 30_000) } },
@@ -107,6 +116,7 @@ export async function findRecoverableFileQcPublications(
 					},
 					{
 						OR: [
+							{ fileQcPublicationPhase: "ADMITTED", cancelRequested: true },
 							{
 								...completedStagingWhere,
 								qcOverriddenAt: null,
@@ -319,6 +329,40 @@ export async function updateFileQcStagingAttempt(
 			data: { ...input.data, attemptClaimedAt, updatedAt: now },
 		});
 		return count ? { attemptClaimedAt } : null;
+	});
+}
+
+/** A failed queue delivery can abandon only unowned, unfinished staging. */
+export async function recordAbandonedFileQcStagingFailure(
+	prisma: AppPrismaClient,
+	id: string,
+	error: string,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, id);
+		if (!job || !canRunStaging(job) || job.cancelRequested) return false;
+		const completed = await tx.encodingJob.findFirst({
+			where: { id, organizationId, ...completedStagingWhere },
+			select: { id: true },
+		});
+		if (completed) return false;
+		const now = await fileQcDatabaseTime(tx);
+		const { count } = await tx.encodingJob.updateMany({
+			where: {
+				id,
+				organizationId,
+				...publicationAttemptLeaseAvailable(now),
+			},
+			data: {
+				status: "ERROR",
+				fileQcPublicationPhase: "BLOCKED",
+				attemptClaimedAt: null,
+				updatedAt: now,
+				error,
+			},
+		});
+		return count > 0;
 	});
 }
 

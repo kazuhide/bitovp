@@ -111,6 +111,7 @@ export {
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
 	readFileQcPromotionCandidate,
+	recordAbandonedFileQcStagingFailure,
 	rejectOccupiedFileQcDestination,
 	updateFileQcPublicationAttempt,
 	updateFileQcStagingAttempt,

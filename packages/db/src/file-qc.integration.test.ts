@@ -54,6 +54,7 @@ import {
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
 	readFileQcPromotionCandidate,
+	recordAbandonedFileQcStagingFailure,
 	rejectOccupiedFileQcDestination,
 	updateFileQcPublicationAttempt,
 	updateFileQcStagingAttempt,
@@ -3470,6 +3471,13 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				fileQcPromotionIntent: null,
 			});
 			const intent = await beginFileQcPromotion(a, f.lease, f.readback);
+			await expect(
+				recordAbandonedFileQcStagingFailure(
+					a,
+					f.lease.id,
+					"Synthetic late queue failure",
+				),
+			).resolves.toBe(false);
 			expect(candidate?.intent).toEqual(intent);
 			expect(intent).toMatchObject({
 				encodingJobId: f.lease.id,
@@ -3552,6 +3560,13 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(await completeFileQcPublication(a, f.lease, f.delivery)).toBe(
 				true,
 			);
+			await expect(
+				recordAbandonedFileQcStagingFailure(
+					a,
+					f.lease.id,
+					"Synthetic late queue failure",
+				),
+			).resolves.toBe(false);
 			expect(
 				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
 			).toMatchObject({
@@ -3674,6 +3689,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				findRecoverableFileQcPublications(a),
 			).resolves.toContainEqual(scheduled);
+			const failure = "Synthetic late queue failure";
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, where.id, failure),
+			).resolves.toBe(false);
 			await expect(
 				findRecoverableFileQcPublications(b),
 			).resolves.not.toContainEqual(scheduled);
@@ -3681,6 +3700,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				claimFileQcPublicationAttempt(b, where.id),
 			).resolves.toBeNull();
 			const databaseBefore = await a.$transaction(fileQcDatabaseTime);
+			const expired = new Date(
+				databaseBefore.getTime() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
+			);
 			const future = new Date(databaseBefore.getTime() + 3 * 60 * 60 * 1_000);
 			await a.encodingJob.update({
 				where,
@@ -3689,6 +3711,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				findRecoverableFileQcPublications(a),
 			).resolves.toContainEqual(scheduled);
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, where.id, failure),
+			).resolves.toBe(false);
 			const contenders = await Promise.all([
 				claimFileQcPublicationAttempt(a, where.id),
 				claimFileQcPublicationAttempt(a, where.id),
@@ -3728,9 +3753,79 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				findRecoverableFileQcPublications(a),
 			).resolves.not.toContainEqual(scheduled);
-			const expired = new Date(
-				databaseBefore.getTime() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
-			);
+			const abandoned = await publicationFixture();
+			const abandonedWhere = { id: abandoned.lease.id };
+			const retained = await a.encodingJob.findUniqueOrThrow({
+				where: abandonedWhere,
+			});
+			const retainedLog = retained.stepLog as Prisma.InputJsonArray;
+			const unfinished = [
+				...retainedLog.slice(0, -1),
+				{
+					...(retainedLog.at(-1) as Prisma.InputJsonObject),
+					status: "RUNNING",
+					response: null,
+				},
+			];
+			await a.encodingJob.update({
+				where: abandonedWhere,
+				data: { stepLog: unfinished },
+			});
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
+			).resolves.toBe(false);
+			await a.encodingJob.update({
+				where: abandonedWhere,
+				data: { attemptClaimedAt: expired },
+			});
+			await expect(
+				recordAbandonedFileQcStagingFailure(b, abandonedWhere.id, failure),
+			).resolves.toBe(false);
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
+			).resolves.toBe(true);
+			await expect(
+				a.encodingJob.findUnique({ where: abandonedWhere }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				fileQcPublicationPhase: "BLOCKED",
+				attemptClaimedAt: null,
+				error: failure,
+				stepLog: unfinished,
+			});
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
+			).resolves.toBe(false);
+
+			const canceled = await publicationFixture();
+			const canceledWhere = { id: canceled.lease.id };
+			const { staging } = canceled.admission;
+			await a.encodingJob.update({
+				where: canceledWhere,
+				data: {
+					status: "QUEUED",
+					cancelRequested: true,
+					attemptClaimedAt: null,
+					bitmovinEncodingId: null,
+					stepLog: JSON.parse(
+						JSON.stringify(
+							initStepLog(
+								compileFileQcStagingOperations(canceled.plan, {
+									credentialId: staging.credentialId,
+									bucket: staging.object.bucket,
+									objectKey: staging.object.key,
+								}),
+							),
+						),
+					),
+				},
+			});
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, canceledWhere.id, failure),
+			).resolves.toBe(false);
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.toContainEqual({ ...canceledWhere, organizationId: orgA });
 			await a.encodingJob.update({
 				where,
 				data: {
@@ -3783,6 +3878,13 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				findRecoverableFileQcPublications(a),
 			).resolves.toContainEqual(scheduled);
+			await expect(
+				recordAbandonedFileQcStagingFailure(
+					a,
+					where.id,
+					"Synthetic late queue failure",
+				),
+			).resolves.toBe(false);
 			await expect(prepareFileQcPublication(a, f.lease)).resolves.toBeNull();
 			const attemptClaimedAt = await claimFileQcPublicationAttempt(a, where.id);
 			if (!attemptClaimedAt) throw new Error("Missing File QC delivery lease");

@@ -37,7 +37,7 @@ describe("claimableWhere", () => {
 		).toEqual({ in: ["QUEUED", "RUNNING", "AWAITING_QC"] });
 	});
 
-	it("the failed handler uses the shared lease guard and preserves pending manifest stops", () => {
+	it("the failed handler uses the Worker clock for ordinary jobs and delegates publication to its database fence", () => {
 		const source = readFileSync(
 			new URL("../index.ts", import.meta.url),
 			"utf8",
@@ -50,7 +50,17 @@ describe("claimableWhere", () => {
 			/where:\s*\{\s*\.\.\.claimableWhere\(\s*encodingJobId,\s*\["QUEUED", "RUNNING"\],/,
 		);
 		expect(handler).toMatch(/NOT:\s*roleManifestStopPendingWhere,/);
-		expect(handler).toMatch(/AND:\s*\[outsideFileQcDeliveryWhere\]/);
+		expect(handler).toMatch(/fileQcPublicationPhase:\s*null,/);
+		expect(handler).toMatch(
+			/count\s*===\s*0\s*&&\s*!\(await\s+recordAbandonedFileQcStagingFailure\(/,
+		);
+		expect(
+			handler.indexOf("await recordAbandonedFileQcStagingFailure("),
+		).toBeLessThan(handler.indexOf("return stopRemoteEncodingsFor("));
+		expect(handler).not.toMatch(/where:\s*\{\s*id: encodingJobId,\s*status:/);
+	});
+
+	it("keeps the existing inactive-organization guard for delivery phases", () => {
 		expect(outsideFileQcDeliveryWhere).toEqual({
 			OR: [
 				{ fileQcPublicationPhase: null },
@@ -59,7 +69,6 @@ describe("claimableWhere", () => {
 				},
 			],
 		});
-		expect(handler).not.toMatch(/where:\s*\{\s*id: encodingJobId,\s*status:/);
 	});
 });
 

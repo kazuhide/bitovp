@@ -54,6 +54,7 @@ it.each([
 	{ etag: '"fixture"\n' },
 	{ etag: "*", versionId: "null" },
 	{ versionId: "retained\nbut-invalid" },
+	{ versionId: "\ud800" },
 	{ etag: '"fixture"', size: 0 },
 ])("refuses an unpinned range source before checking the launcher (%j)", async (identity) => {
 	const supported = vi.mocked(hasFileQcMediaInfoRangeProtocol);

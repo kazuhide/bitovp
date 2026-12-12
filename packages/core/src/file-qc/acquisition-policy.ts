@@ -24,7 +24,9 @@ export function pinFileQcRangeSource(identity: {
 		rawVersion &&
 		rawVersion !== "null" &&
 		rawVersion.trim() === rawVersion &&
-		/^[\u0020-\u007e\u0080-\u{10ffff}]+(?![\s\S])/u.test(rawVersion)
+		/^[\u0020-\u007e\u0080-\ud7ff\ue000-\u{10ffff}]+(?![\s\S])/u.test(
+			rawVersion,
+		)
 			? rawVersion
 			: undefined;
 	if (!Number.isSafeInteger(size) || size <= 0 || (!etag && !versionId))

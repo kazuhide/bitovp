@@ -64,6 +64,7 @@ export {
 	ObjectCreateConflictError,
 	ObjectCreateSizeLimitError,
 	ObjectVersionMismatchError,
+	S3PublicationDestinationOccupiedError,
 	storageErrorText,
 	UnsupportedBrowseError,
 	VersionExpectationUnsupportedError,

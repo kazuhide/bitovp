@@ -59,6 +59,7 @@ import {
 	prepareFileQcPublicationAdmission,
 	readFileQcPromotionCandidate,
 	recordAbandonedFileQcStagingFailure,
+	rejectFirstFileQcPublicationConflict,
 	rejectOccupiedFileQcDestination,
 	updateFileQcPublicationAttempt,
 	updateFileQcStagingAttempt,
@@ -3629,7 +3630,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				).rejects.toMatchObject({
 					code: "P2003",
 				});
-			const intent = await beginFileQcPromotion(a, f.lease, f.readback);
+			const firstCreateToken = randomUUID();
+			const intent = await beginFileQcPromotion(a, f.lease, {
+				...f.readback,
+				firstCreateToken,
+			});
 			await expect(
 				recordAbandonedFileQcStagingFailure(
 					a,
@@ -3662,8 +3667,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const resumedAt = await claimFileQcPublicationAttempt(a, f.lease.id);
 			if (!resumedAt) throw new Error("Expired promotion was not reclaimable");
 			f.lease.attemptClaimedAt = resumedAt;
-			await expect(loadFileQcPromotion(a, f.lease)).resolves.toMatchObject({
+			await expect(loadFileQcPromotion(a, f.lease)).resolves.toEqual({
 				intent,
+				context: candidate?.context,
 				stagingIdentity: publicationStagedVersion,
 			});
 			await expect(
@@ -3757,7 +3763,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				status: "FINISHED",
 				finishedAt: expect.any(Date),
 				attemptClaimedAt: null,
-				fileQcPromotionIntent: intent,
+				fileQcPromotionIntent: {
+					...intent,
+					firstCreateTokenSha256: verificationRequestSha256(firstCreateToken),
+				},
 				fileQcPublicationReceipt: {
 					...f.delivery.receipt,
 					credentialId: f.delivery.credentialId,
@@ -3868,6 +3877,129 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					}),
 				]),
 			);
+
+			const raced = await publicationFixture();
+			expect(
+				await pinFileQcPublicationReport(a, raced.lease, raced.staged),
+			).toBe(true);
+			await finishPublicationReport(raced.output, publicationDigest);
+			const raceToken = randomUUID();
+			const raceIntent = await beginFileQcPromotion(a, raced.lease, {
+				...raced.readback,
+				firstCreateToken: raceToken,
+			});
+			if (!raceIntent) throw new Error("Missing first promotion intent");
+			const contender = {
+				status: "QUEUED" as const,
+				name: "Reservation after a first conditional refusal",
+				plan: JSON.parse(JSON.stringify(raced.plan)),
+				stepLog: [],
+				fileQcPublicationPhase: "ADMITTED" as const,
+				fileQcPublicationContext: {
+					...raced.admission,
+					staging: {
+						...raced.admission.staging,
+						object: {
+							...raced.admission.staging.object,
+							key: `bitovp-file-qc-staging/${randomUUID()}/encoded.mp4`,
+						},
+					},
+				},
+			};
+			await expect(
+				a.encodingJob.create({ data: contender }),
+			).rejects.toMatchObject({
+				code: "P2002",
+			});
+			const proof = {
+				intent: raceIntent,
+				firstCreateToken: raceToken,
+				observedVersionId: "competing-destination-version",
+			};
+			const auditEvent = {
+				actor: "worker:file-qc-publication",
+				method: "BLOCK",
+				path: "worker:file-qc-publication",
+				request: { encodingJobId: raced.lease.id },
+				response: {
+					phase: "BLOCKED",
+					reason: "FIRST_CONDITIONAL_CREATE_CONFLICT",
+					reportId: raced.output.id,
+					observedVersionId: proof.observedVersionId,
+					firstCreateTokenSha256: verificationRequestSha256(raceToken),
+				},
+			};
+			const priorAudit = await a.auditLog.create({ data: auditEvent });
+			await expect(
+				a.encodingJob.update({
+					where: { id: raced.lease.id },
+					data: {
+						fileQcPublicationPhase: "BLOCKED",
+						status: "QC_FAILED",
+						attemptClaimedAt: null,
+					},
+				}),
+			).rejects.toThrow(/state and recorded evidence/u);
+			await admin.auditLog.delete({ where: { id: priorAudit.id } });
+			await expect(
+				rejectFirstFileQcPublicationConflict(b, raced.lease, proof),
+			).resolves.toBe(false);
+			await expect(
+				rejectFirstFileQcPublicationConflict(a, raced.lease, {
+					...proof,
+					firstCreateToken: randomUUID(),
+				}),
+			).resolves.toBe(false);
+			await expect(
+				rejectFirstFileQcPublicationConflict(a, raced.lease, {
+					...proof,
+					intent: { ...raceIntent, byteCount: raceIntent.byteCount + 1 },
+				}),
+			).resolves.toBe(false);
+			const raceRenewal = await updateFileQcPublicationAttempt(
+				a,
+				raced.lease,
+				"RENEW",
+			);
+			if (!raceRenewal?.attemptClaimedAt) throw new Error("Lease not renewed");
+			await expect(
+				rejectFirstFileQcPublicationConflict(a, raced.lease, proof),
+			).resolves.toBe(false);
+			raced.lease.attemptClaimedAt = raceRenewal.attemptClaimedAt;
+			await expect(
+				rejectFirstFileQcPublicationConflict(a, raced.lease, proof),
+			).resolves.toBe(true);
+			await expect(
+				rejectFirstFileQcPublicationConflict(a, raced.lease, proof),
+			).resolves.toBe(false);
+			await expect(
+				a.encodingJob.findUniqueOrThrow({ where: { id: raced.lease.id } }),
+			).resolves.toMatchObject({
+				fileQcPublicationPhase: "BLOCKED",
+				status: "QC_FAILED",
+				attemptClaimedAt: null,
+				activeFileQcStagingCredentialId: null,
+				activeFileQcDestinationCredentialId: null,
+				activeFileQcIntakeReportId: null,
+				fileQcPublicationReportId: raced.output.id,
+				fileQcPublicationReceipt: null,
+				fileQcPromotionIntent: {
+					...raceIntent,
+					firstCreateTokenSha256: verificationRequestSha256(raceToken),
+				},
+			});
+			await expect(
+				a.auditLog.findMany({
+					where: {
+						request: { path: ["encodingJobId"], equals: raced.lease.id },
+					},
+				}),
+			).resolves.toMatchObject([auditEvent]);
+			await expect(
+				a.encodingJob.create({ data: contender }),
+			).resolves.toMatchObject({
+				fileQcPublicationPhase: "ADMITTED",
+			});
 		}, 15_000);
 
 		it("rediscovers completed private staging when the attempt parks or expires", async () => {

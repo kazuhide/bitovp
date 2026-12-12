@@ -13,7 +13,9 @@ import { Readable } from "node:stream";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
 	type BrowserCredential,
+	ObjectCreateConflictError,
 	ObjectVersionMismatchError,
+	S3PublicationDestinationOccupiedError,
 } from "@bitovp/storage";
 import { afterEach, expect, it, vi } from "vitest";
 import { deliverFileQcPromotion } from "./file-qc-promotion";
@@ -24,6 +26,7 @@ const db = vi.hoisted(() => ({
 	ownsFileQcPublicationDeliveryAttempt: vi.fn(),
 	beginFileQcPromotion: vi.fn(),
 	rejectOccupiedFileQcDestination: vi.fn(),
+	rejectFirstFileQcPublicationConflict: vi.fn(),
 	completeFileQcPublication: vi.fn(),
 }));
 vi.mock("@bitovp/db", async (original) => ({
@@ -76,7 +79,25 @@ const proof = {
 	stagingIdentity: inputIdentity,
 };
 const saved = { ...storedIdentity, sha256, ownerJobId: encodingJobId };
+const competingVersion = "different-destination-version";
 const directories: string[] = [];
+
+function prepareFirstPromotion() {
+	db.loadFileQcPromotion.mockResolvedValueOnce(null);
+	db.prepareFileQcPublication.mockResolvedValueOnce({
+		decision: "AUTHORIZED",
+		...proof,
+	});
+	db.beginFileQcPromotion.mockResolvedValueOnce(proof.intent);
+}
+
+function competingDestination() {
+	return new S3PublicationDestinationOccupiedError(
+		destination.object.bucket,
+		destination.object.key,
+		competingVersion,
+	);
+}
 
 afterEach(async () => {
 	await Promise.all(
@@ -255,6 +276,95 @@ it("recovers an accepted create after a lost response using one write", async ()
 	);
 });
 
+it("settles a definitive first conditional conflict after reading a different version with a renewed lease", async () => {
+	const f = await fixture();
+	prepareFirstPromotion();
+	let claimedAt = new Date(0);
+	f.options.lease = () => ({ id: encodingJobId, attemptClaimedAt: claimedAt });
+	f.createDelivery.mockRejectedValueOnce(new ObjectCreateConflictError());
+	f.readDelivery
+		.mockResolvedValueOnce(null)
+		.mockImplementationOnce(async () => {
+			claimedAt = new Date(10_000);
+			throw competingDestination();
+		});
+	db.rejectFirstFileQcPublicationConflict.mockResolvedValueOnce(true);
+
+	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(false);
+	expect(f.readDelivery).toHaveBeenCalledTimes(2);
+	expect(f.createDelivery).toHaveBeenCalledOnce();
+	expect(f.createDelivery).toHaveBeenCalledAfter(db.beginFileQcPromotion);
+	expect(
+		db.rejectFirstFileQcPublicationConflict,
+	).toHaveBeenCalledExactlyOnceWith(f.options.prisma, f.options.lease(), {
+		intent: proof.intent,
+		firstCreateToken:
+			db.beginFileQcPromotion.mock.calls[0]?.[2].firstCreateToken,
+		observedVersionId: competingVersion,
+	});
+	expect(db.completeFileQcPublication).not.toHaveBeenCalled();
+	expect(await readdir(publicationSpoolRoot(f.options.scratchRoot))).toEqual(
+		[],
+	);
+});
+
+it.each([
+	{ first: false, conditional: true, readback: competingDestination() },
+	{ first: true, conditional: false, readback: competingDestination() },
+	{
+		first: true,
+		conditional: true,
+		readback: new ObjectVersionMismatchError(
+			destination.object.bucket,
+			destination.object.key,
+			{},
+		),
+	},
+])("retains an ambiguous write for recovery (%j)", async ({
+	first,
+	conditional,
+	readback,
+}) => {
+	const f = await fixture();
+	if (first) prepareFirstPromotion();
+	f.createDelivery.mockRejectedValueOnce(
+		conditional
+			? new ObjectCreateConflictError()
+			: new Error("fixture response lost"),
+	);
+	f.readDelivery.mockResolvedValueOnce(null).mockRejectedValueOnce(readback);
+
+	await expect(deliverFileQcPromotion(f.options)).rejects.toBe(readback);
+	expect(f.createDelivery).toHaveBeenCalledOnce();
+	expect(db.rejectFirstFileQcPublicationConflict).not.toHaveBeenCalled();
+	expect(db.completeFileQcPublication).not.toHaveBeenCalled();
+});
+
+it("leaves a first conflict recoverable when the terminal write loses ownership", async () => {
+	const f = await fixture();
+	prepareFirstPromotion();
+	const competing = competingDestination();
+	f.createDelivery.mockRejectedValueOnce(new ObjectCreateConflictError());
+	f.readDelivery.mockResolvedValueOnce(null).mockRejectedValueOnce(competing);
+	db.rejectFirstFileQcPublicationConflict.mockResolvedValueOnce(false);
+
+	await expect(deliverFileQcPromotion(f.options)).rejects.toBe(competing);
+	expect(db.rejectFirstFileQcPublicationConflict).toHaveBeenCalledOnce();
+	expect(db.completeFileQcPublication).not.toHaveBeenCalled();
+});
+
+it("adopts a matching committed version after a first conditional conflict", async () => {
+	const f = await fixture();
+	prepareFirstPromotion();
+	f.createDelivery.mockRejectedValueOnce(new ObjectCreateConflictError());
+	f.readDelivery.mockResolvedValueOnce(null).mockResolvedValueOnce(saved);
+
+	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(true);
+	expect(f.createDelivery).toHaveBeenCalledOnce();
+	expect(db.rejectFirstFileQcPublicationConflict).not.toHaveBeenCalled();
+	expect(db.completeFileQcPublication).toHaveBeenCalledOnce();
+});
+
 it.each([
 	"different object",
 	"matching receipt",
@@ -371,6 +481,7 @@ it("attests once and uses the same staged bytes for the first upload", async () 
 			stagingIdentity: inputIdentity,
 			stagingSha256: sha256,
 			bucketOwnerAccountId: proof.context.stagingOwnerAccountId,
+			firstCreateToken: expect.any(String),
 		},
 	);
 	expect(await readdir(publicationSpoolRoot(f.options.scratchRoot))).toEqual(

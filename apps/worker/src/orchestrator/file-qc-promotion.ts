@@ -8,14 +8,17 @@ import {
 	loadFileQcPromotion,
 	ownsFileQcPublicationDeliveryAttempt,
 	prepareFileQcPublication,
+	rejectFirstFileQcPublicationConflict,
 	rejectOccupiedFileQcDestination,
 } from "@bitovp/db";
 import {
 	type BrowserCredential,
 	createBrowserForCredential,
 	fileQcStorageNamespace,
+	ObjectCreateConflictError,
 	type ObjectVersion,
 	ObjectVersionMismatchError,
+	S3PublicationDestinationOccupiedError,
 } from "@bitovp/storage";
 import {
 	FileQcMediaError,
@@ -146,7 +149,11 @@ function assertStagedFileMatches(
 async function deliverAuthorizedFile(
 	options: PublicationSpoolOptions,
 	promotion: Promotion,
-	prepared?: { file: StagedFile; begin(): Promise<boolean> },
+	prepared?: {
+		file: StagedFile;
+		firstCreateToken: string;
+		begin(): Promise<boolean>;
+	},
 ) {
 	const { prisma, lease, signal } = options;
 	const { intent, context } = promotion;
@@ -202,18 +209,44 @@ async function deliverAuthorizedFile(
 					return null;
 				signal.throwIfAborted();
 				let created: ObjectVersion | undefined;
+				let definitiveConflict = false;
 				try {
 					created = await create({
 						...scope,
 						filePath: file.path,
 						timeoutMs: 3_600_000,
 					});
-				} catch {
+				} catch (error) {
 					// A response can be lost after S3 has accepted the complete body.
 					// Resolve the existing key before any future delivery tries again.
 					signal.throwIfAborted();
+					definitiveConflict = error instanceof ObjectCreateConflictError;
 				}
-				const saved = await read({ ...scope, versionId: created?.versionId });
+				let saved: Awaited<ReturnType<typeof read>>;
+				try {
+					saved = await read({ ...scope, versionId: created?.versionId });
+				} catch (error) {
+					if (
+						!prepared ||
+						!definitiveConflict ||
+						!(error instanceof S3PublicationDestinationOccupiedError) ||
+						error.bucket !== scope.bucket ||
+						error.key !== scope.key
+					)
+						throw error;
+					signal.throwIfAborted();
+					const blocked = await rejectFirstFileQcPublicationConflict(
+						prisma,
+						lease(),
+						{
+							intent,
+							firstCreateToken: prepared.firstCreateToken,
+							observedVersionId: error.observedVersionId,
+						},
+					);
+					if (!blocked) throw error;
+					return null;
+				}
 				if (!saved)
 					throw new FileQcMediaError("FILE_QC_PUBLICATION_UNCONFIRMED", true);
 				return saved;
@@ -268,13 +301,16 @@ export async function deliverFileQcPromotion(
 	return withStagedPublicationObject(scoped, candidate, async (file) => {
 		assertStagedFileMatches(file, candidate.intent);
 		signal.throwIfAborted();
+		const firstCreateToken = randomUUID();
 		return deliverAuthorizedFile(scoped, candidate, {
 			file,
+			firstCreateToken,
 			async begin() {
 				const intent = await beginFileQcPromotion(prisma, lease(), {
 					stagingIdentity: candidate.stagingIdentity,
 					stagingSha256: file.sha256,
 					bucketOwnerAccountId: candidate.context.stagingOwnerAccountId,
+					firstCreateToken,
 				});
 				return (
 					intent !== null &&

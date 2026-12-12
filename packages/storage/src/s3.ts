@@ -35,6 +35,7 @@ import {
 	ObjectVersionMismatchError,
 	type PutObjectInput,
 	type S3PublicationBucket,
+	S3PublicationDestinationOccupiedError,
 	type S3PublicationObject,
 	type S3PublicationSource,
 	UnsupportedBrowseError,
@@ -395,11 +396,13 @@ export function createS3Browser(
 				$metadata?: { httpStatusCode?: number };
 			};
 			const code = failure?.Code ?? failure?.name;
+			const status = failure?.$metadata?.httpStatusCode;
 			if (
 				createOnly &&
-				(failure?.$metadata?.httpStatusCode === 412 ||
-					code === "PreconditionFailed" ||
-					code === "ConditionalRequestConflict")
+				(status === 412 ||
+					(code === "ConditionalRequestConflict" &&
+						(!publication || status === 409)) ||
+					(!publication && code === "PreconditionFailed"))
 			)
 				throw new ObjectCreateConflictError(error);
 			throw error;
@@ -698,13 +701,40 @@ export function createS3Browser(
 					throw error;
 				});
 			if (!head) return null;
+			signal?.throwIfAborted();
 			const observed = s3ObjectVersion(head);
 			if (
 				!observed.etag ||
 				!observed.versionId ||
 				(versionId !== undefined && versionId !== observed.versionId) ||
-				head.DeleteMarker ||
-				head.Metadata?.[publicationOwnerMetadata] !== ownerJobId ||
+				head.DeleteMarker
+			) {
+				throw new ObjectVersionMismatchError(input.bucket, key, { versionId });
+			}
+			const owner = head.Metadata?.[publicationOwnerMetadata];
+			const differingOwner =
+				owner !== ownerJobId && (owner !== undefined || !head.MissingMeta);
+			const differingLength =
+				head.ContentLength !== undefined &&
+				Number.isSafeInteger(head.ContentLength) &&
+				head.ContentLength >= 0 &&
+				head.ContentLength !== byteCount;
+			const differingChecksum =
+				head.ChecksumType === "FULL_OBJECT" &&
+				/^[A-Za-z0-9+/]{43}=$/u.test(head.ChecksumSHA256 ?? "") &&
+				head.ChecksumSHA256 !== checksum;
+			if (
+				versionId === undefined &&
+				(differingOwner || differingLength || differingChecksum)
+			) {
+				throw new S3PublicationDestinationOccupiedError(
+					input.bucket,
+					key,
+					observed.versionId,
+				);
+			}
+			if (
+				owner !== ownerJobId ||
 				head.ContentLength !== byteCount ||
 				head.ChecksumType !== "FULL_OBJECT" ||
 				head.ChecksumSHA256 !== checksum

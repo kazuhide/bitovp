@@ -24,6 +24,9 @@ ALTER TABLE "EncodingJob"
       AND ("fileQcPublicationPhase" <> 'ADMITTED' OR "fileQcPublicationReportId" IS NULL)
       AND CASE WHEN "fileQcPublicationPhase" IN ('PROMOTING', 'PUBLISHED')
         THEN jsonb_typeof("fileQcPromotionIntent") IS NOT DISTINCT FROM 'object'
+        WHEN "fileQcPublicationPhase" = 'BLOCKED' AND "fileQcPromotionIntent" IS NOT NULL
+        THEN jsonb_typeof("fileQcPromotionIntent") IS NOT DISTINCT FROM 'object'
+          AND status = 'QC_FAILED' AND "attemptClaimedAt" IS NULL
         ELSE "fileQcPromotionIntent" IS NULL END
       AND CASE WHEN "fileQcPublicationPhase" = 'PUBLISHED'
         THEN jsonb_typeof("fileQcPublicationReceipt") IS NOT DISTINCT FROM 'object'
@@ -40,6 +43,8 @@ CREATE INDEX "EncodingJob_file_qc_publication_report_idx" ON "EncodingJob"("orga
 
 CREATE FUNCTION bitovp_keep_file_qc_publication() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  first_write_refused boolean := false;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD."fileQcPublicationPhase" = 'PROMOTING' THEN
@@ -57,15 +62,44 @@ BEGIN
       USING ERRCODE = '23514', CONSTRAINT = 'EncodingJob_file_qc_publication_transition';
   END IF;
 
+  IF OLD."fileQcPublicationPhase" = 'PROMOTING' AND NEW."fileQcPublicationPhase" = 'BLOCKED' THEN
+    -- A first conditional refusal can release reservations only with the audit
+    -- evidence inserted by this transaction for the original promotion intent.
+    first_write_refused :=
+      OLD."fileQcPublicationReceipt" IS NULL AND NEW."fileQcPublicationReceipt" IS NULL
+      AND OLD."attemptClaimedAt" IS NOT NULL AND NEW."attemptClaimedAt" IS NULL
+      AND NEW.status = 'QC_FAILED'
+      AND NEW."fileQcPublicationReportId" = OLD."fileQcPublicationReportId"
+      AND EXISTS (
+        SELECT 1 FROM public."AuditLog" AS audit
+        WHERE audit."organizationId" = OLD."organizationId" AND audit.xmin = pg_current_xact_id()::xid
+          AND audit.actor = 'worker:file-qc-publication' AND audit.method = 'BLOCK'
+          AND audit.path = 'worker:file-qc-publication'
+          AND audit.request->>'encodingJobId' = OLD.id::text
+          AND audit.response->>'phase' = 'BLOCKED'
+          AND audit.response->>'reason' = 'FIRST_CONDITIONAL_CREATE_CONFLICT'
+          AND audit.response->>'reportId' = OLD."fileQcPublicationReportId"::text
+          AND audit.response->>'firstCreateTokenSha256' = OLD."fileQcPromotionIntent"->>'firstCreateTokenSha256'
+          AND audit.response->>'firstCreateTokenSha256' ~ '^[0-9a-f]{64}$'
+          AND jsonb_typeof(audit.response->'observedVersionId') = 'string'
+          AND octet_length(audit.response->>'observedVersionId') BETWEEN 1 AND 1024
+          AND btrim(audit.response->>'observedVersionId') NOT IN ('', 'null')
+      );
+  END IF;
+
   IF NEW."fileQcPublicationPhase" IS NULL
      OR (NEW."fileQcPublicationPhase" IS DISTINCT FROM OLD."fileQcPublicationPhase" AND NOT (
        (OLD."fileQcPublicationPhase" = 'ADMITTED' AND NEW."fileQcPublicationPhase" IN ('AWAITING_FILE_QC', 'BLOCKED', 'CANCELED'))
        OR (OLD."fileQcPublicationPhase" = 'AWAITING_FILE_QC' AND NEW."fileQcPublicationPhase" IN ('PROMOTING', 'BLOCKED', 'CANCELED'))
-       OR (OLD."fileQcPublicationPhase" = 'PROMOTING' AND NEW."fileQcPublicationPhase" = 'PUBLISHED')
+       OR (OLD."fileQcPublicationPhase" = 'PROMOTING' AND (
+         NEW."fileQcPublicationPhase" = 'PUBLISHED' OR first_write_refused IS TRUE
+       ))
      ))
      OR NEW."fileQcPublicationContext" IS DISTINCT FROM OLD."fileQcPublicationContext"
      OR NEW.plan IS DISTINCT FROM OLD.plan
      OR NEW."presetRevision" IS DISTINCT FROM OLD."presetRevision"
+     OR (OLD."fileQcPromotionIntent" IS NULL AND NEW."fileQcPromotionIntent" IS NOT NULL
+       AND NOT (OLD."fileQcPublicationPhase" = 'AWAITING_FILE_QC' AND NEW."fileQcPublicationPhase" = 'PROMOTING'))
      OR (OLD."fileQcPromotionIntent" IS NOT NULL AND NEW."fileQcPromotionIntent" IS DISTINCT FROM OLD."fileQcPromotionIntent")
      OR (OLD."fileQcPublicationReceipt" IS NOT NULL AND NEW."fileQcPublicationReceipt" IS DISTINCT FROM OLD."fileQcPublicationReceipt")
   THEN

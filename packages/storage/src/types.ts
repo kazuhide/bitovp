@@ -244,6 +244,19 @@ export class ObjectCreateConflictError extends Error {
 	}
 }
 
+/** An owner-pinned HEAD identified a different current version at the delivery key. */
+export class S3PublicationDestinationOccupiedError extends ObjectVersionMismatchError {
+	constructor(
+		bucket: string,
+		key: string,
+		readonly observedVersionId: string,
+	) {
+		super(bucket, key, {});
+		this.name = "S3PublicationDestinationOccupiedError";
+		this.message = "A different S3 object occupies the File QC delivery key";
+	}
+}
+
 /** The object cannot be delivered through a single create-only upload. */
 export class ObjectCreateSizeLimitError extends RangeError {
 	constructor() {

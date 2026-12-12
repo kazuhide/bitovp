@@ -11,6 +11,7 @@ import {
 	ObjectCreateConflictError,
 	ObjectCreateSizeLimitError,
 	ObjectVersionMismatchError,
+	S3PublicationDestinationOccupiedError,
 	UnsupportedBrowseError,
 } from "./types";
 
@@ -79,7 +80,8 @@ async function fixture(
 			deleteMarker?: boolean;
 			checksumType?: string;
 			checksum?: string;
-			metadataOwner?: string;
+			metadataOwner?: string | null;
+			missingMeta?: number;
 			length?: number;
 			publicPolicy?: boolean;
 		};
@@ -120,6 +122,7 @@ async function fixture(
 					checksumType = "FULL_OBJECT",
 					checksum = base64Sha256,
 					metadataOwner = ownerJobId,
+					missingMeta,
 					length = fileContent.length,
 				} = options.publication;
 				res
@@ -129,7 +132,12 @@ async function fixture(
 							? { "x-amz-delete-marker": "true" }
 							: {}),
 						"x-amz-version-id": options.versionId ?? "fixture-v1",
-						"x-amz-meta-bitovp-file-qc-job": metadataOwner,
+						...(metadataOwner === null
+							? {}
+							: { "x-amz-meta-bitovp-file-qc-job": metadataOwner }),
+						...(missingMeta === undefined
+							? {}
+							: { "x-amz-missing-meta": String(missingMeta) }),
 						"x-amz-checksum-type": checksumType,
 						"x-amz-checksum-sha256": checksum,
 						"content-length": String(length),
@@ -356,17 +364,36 @@ it("identifies a staged publication beyond the supported write size from one HEA
 });
 
 it.each([
-	{ metadataOwner: "another-job" },
-	{ checksumType: "COMPOSITE" },
-	{ checksum: "AA==", length: fileContent.length },
-	{ length: fileContent.length - 1 },
-])("refuses a conflicting publication receipt %j", async (publication) => {
+	{ publication: { metadataOwner: "another-job" }, occupied: true },
+	{ publication: { metadataOwner: null }, occupied: true },
+	{ publication: { length: fileContent.length - 1 }, occupied: true },
+	{
+		publication: { checksum: Buffer.alloc(32, 42).toString("base64") },
+		occupied: true,
+	},
+	{ publication: { checksumType: "COMPOSITE" }, occupied: false },
+	{ publication: { checksum: "AA==" }, occupied: false },
+	{ publication: { metadataOwner: null, missingMeta: 1 }, occupied: false },
+])("classifies successful owner-pinned readback %j", async ({
+	publication,
+	occupied,
+}) => {
 	const f = await fixture({ publication });
 	const read = f.browser.readS3PublicationObject;
 	if (!read) throw new Error("Native delivery operations unavailable");
-	await expect(read(publicationInput(f.input.bucket))).rejects.toBeInstanceOf(
-		ObjectVersionMismatchError,
+	const result = await read(publicationInput(f.input.bucket)).catch(
+		(error: unknown) => error,
 	);
+	expect(result).toBeInstanceOf(ObjectVersionMismatchError);
+	if (occupied) {
+		expect(result).toBeInstanceOf(S3PublicationDestinationOccupiedError);
+		expect(result).toMatchObject({
+			bucket: f.input.bucket,
+			observedVersionId: "fixture-v1",
+		});
+	} else {
+		expect(result).not.toBeInstanceOf(S3PublicationDestinationOccupiedError);
+	}
 	expect(f.requests.map(({ method }) => method)).toEqual(["HEAD"]);
 });
 
@@ -389,9 +416,11 @@ it("keeps a current delete marker distinct from a never-written destination", as
 	});
 	const read = f.browser.readS3PublicationObject;
 	if (!read) throw new Error("Native delivery operation unavailable");
-	await expect(read(publicationInput(f.input.bucket))).rejects.toBeInstanceOf(
-		ObjectVersionMismatchError,
+	const result = await read(publicationInput(f.input.bucket)).catch(
+		(error: unknown) => error,
 	);
+	expect(result).toBeInstanceOf(ObjectVersionMismatchError);
+	expect(result).not.toBeInstanceOf(S3PublicationDestinationOccupiedError);
 	expect(f.requests.map(({ method }) => method)).toEqual(["HEAD"]);
 });
 
@@ -437,6 +466,29 @@ it.each([
 		await attempt.rejects.toMatchObject({ name: "SlowDown" });
 	}
 	expect(f.requests).toHaveLength(1);
+	expect(f.requests[0]?.headers["if-none-match"]).toBe("*");
+});
+
+it.each([
+	{ status: 412, code: "PreconditionFailed", definite: true },
+	{ status: 409, code: "ConditionalRequestConflict", definite: true },
+	{ status: 503, code: "ConditionalRequestConflict", definite: false },
+])("classifies one native publication write response $status", async ({
+	status,
+	code,
+	definite,
+}) => {
+	const f = await fixture({ response: { status, code }, publication: {} });
+	const create = f.browser.createS3PublicationObject;
+	if (!create) throw new Error("Native delivery operations unavailable");
+	const result = await create({
+		...publicationInput(f.input.bucket),
+		filePath: f.input.filePath,
+	}).catch((error: unknown) => error);
+	expect(result).toBeInstanceOf(Error);
+	if (definite) expect(result).toBeInstanceOf(ObjectCreateConflictError);
+	else expect(result).not.toBeInstanceOf(ObjectCreateConflictError);
+	expect(f.requests.map(({ method }) => method)).toEqual(["PUT"]);
 	expect(f.requests[0]?.headers["if-none-match"]).toBe("*");
 });
 

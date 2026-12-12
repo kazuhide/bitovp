@@ -48,12 +48,10 @@ export function IntakeClient() {
 		queryKey: ["presets", "FULL_PLAN", "work-order-picker"],
 		queryFn: () => apiFetch<{ id: string; name: string }[]>("/api/presets"),
 	});
-	const creation = useCreationSubmission(
-		"vod",
-		"work-order",
-		true,
-		sendWorkOrder,
-	);
+	const creation = useCreationSubmission("vod", "work-order", true, {
+		send: sendWorkOrder,
+		retainBatchSeed: true,
+	});
 	const [format, setFormat] =
 		useState<WorkOrderPreviewRequest["format"]>("XML");
 	const [text, setText] = useState("");

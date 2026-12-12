@@ -30,6 +30,36 @@ it("keeps the same request after a lost response, manual retry and reload", asyn
 	expect(JSON.stringify(sessionStorage)).not.toContain("Job");
 });
 
+it("recovers a later work order row with the original batch seed after reload", async () => {
+	const batchScope = ["org", "user", "vod", "work-order"];
+	const options = { storage: sessionStorage, send };
+	const form = createSubmissionClient(batchScope, options);
+	const batchSeed = form.getSeed();
+	const submit = (id: string, seed: typeof batchSeed) =>
+		createSubmissionClient(batchScope, {
+			...options,
+			preparedSeed: seed,
+		}).submit({
+			id,
+			seed: seed.nonce,
+		});
+	send.mockResolvedValueOnce({ id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1" });
+	await submit("row-a", batchSeed);
+	expect(sessionStorage.length).toBe(0);
+	await expect(submit("row-b", batchSeed)).rejects.toThrow("response lost");
+
+	const reloadedSeed = createSubmissionClient(batchScope, options).getSeed();
+	expect(reloadedSeed).toEqual(batchSeed);
+	send.mockResolvedValueOnce({ id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2" });
+	await submit("row-b", reloadedSeed);
+	expect(key(1)).not.toBe(key());
+	expect(key(2)).toBe(key(1));
+	expect(request(2).body).toBe(request(1).body);
+	expect(createSubmissionClient(batchScope, options).getSeed().nonce).not.toBe(
+		batchSeed.nonce,
+	);
+});
+
 it("claims a durable base synchronously before hashing or sending", async () => {
 	const pending = client().submit(body);
 	expect(sessionStorage.length).toBe(1);

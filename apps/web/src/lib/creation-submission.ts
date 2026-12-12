@@ -81,11 +81,14 @@ export function createSubmissionClient(
 		send = apiFetch,
 		beforeSend,
 		headers = {},
+		preparedSeed,
 	}: {
 		storage: SubmissionStorage;
 		send?: (path: string, init: RequestInit) => Promise<unknown>;
 		beforeSend?: () => void;
 		headers?: Record<string, string>;
+		/** Bind sequential submissions to the seed displayed by a batch preview. */
+		preparedSeed?: CreationSeed;
 	},
 ) {
 	const storageKey = `bitovp.creation-intent:${JSON.stringify(scope)}`;
@@ -163,8 +166,30 @@ export function createSubmissionClient(
 				const active = flights.get(flightKey);
 				if (active) return active as Promise<T>;
 				const initial = read();
+				const preparedBase = preparedSeed
+					? baseSchema.parse({
+							id: preparedSeed.nonce.replace(
+								/^([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/u,
+								"$1-$2-$3-$4-$5",
+							),
+							createdAt: preparedSeed.createdAt,
+						})
+					: undefined;
+				if (
+					preparedBase &&
+					initial.base &&
+					(initial.base.id !== preparedBase.id ||
+						initial.base.createdAt !== preparedBase.createdAt)
+				) {
+					throw new CreationSubmissionError("storage");
+				}
 				if (!initial.base) {
-					initial.base = { id: crypto.randomUUID(), createdAt: Date.now() };
+					// An acknowledged row clears the local receipt. The next row of
+					// the same preview still uses the reviewed output namespace.
+					initial.base = preparedBase ?? {
+						id: crypto.randomUUID(),
+						createdAt: Date.now(),
+					};
 					write(initial);
 				}
 				const base = initial.base;

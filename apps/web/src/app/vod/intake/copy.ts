@@ -52,7 +52,7 @@ const en = {
 	unknown: "Unknown",
 	bundle: "Compatible delivery bundles",
 	bundleNote:
-		"These S3 deliveries can share one encoding at the same relative paths. Queue actions below still submit individual orders.",
+		"These S3 deliveries can share one encoding at the same relative paths. Queue encoding submits one order at a time.",
 	saved: "Billable encoding minutes saved",
 	queue: "Queue encoding",
 	queuing: "Queuing…",

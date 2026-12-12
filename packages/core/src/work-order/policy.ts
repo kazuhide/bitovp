@@ -42,11 +42,11 @@ export function observeWorkOrderPolicy(
 		infrastructure && region === "EXTERNAL"
 			? infrastructure.cloudRegion
 			: region;
+	const encodingRegions = plan.encodings?.length
+		? plan.encodings.map((encoding) => resolve(encoding.cloudRegion ?? primary))
+		: [resolve(primary)];
 	const regions = new Set([
-		resolve(primary),
-		...(plan.encodings?.map((encoding) =>
-			resolve(encoding.cloudRegion ?? primary),
-		) ?? []),
+		...encodingRegions,
 		...(plan.bitmovin.fallbackCloudRegions ?? []),
 	]);
 	let publicRead = false;

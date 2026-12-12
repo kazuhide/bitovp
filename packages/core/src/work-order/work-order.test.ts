@@ -190,6 +190,32 @@ describe("work order estimates and compatibility", () => {
 		).toEqual(["PUBLIC_READ", "REGION_OUTSIDE_ALLOWLIST"]);
 	});
 
+	it("checks each compiled region and each fallback for explicit sibling encodings", () => {
+		const first = {
+			key: "first",
+			name: "First",
+			cloudRegion: "AWS_AP_NORTHEAST_1",
+		};
+		const plan = {
+			...template,
+			bitmovin: { ...template.bitmovin, cloudRegion: "AUTO" },
+			encodings: [
+				first,
+				{ key: "second", name: "Second", cloudRegion: "AWS_AP_NORTHEAST_1" },
+			],
+		};
+		expect(observeWorkOrderPolicy(plan).regions).toEqual([
+			"AWS_AP_NORTHEAST_1",
+		]);
+		expect(
+			observeWorkOrderPolicy({
+				...plan,
+				encodings: [first, { key: "second", name: "Second" }],
+				bitmovin: { ...plan.bitmovin, fallbackCloudRegions: ["AWS_US_EAST_1"] },
+			}).regions,
+		).toEqual(["AWS_AP_NORTHEAST_1", "AUTO", "AWS_US_EAST_1"]);
+	});
+
 	it("finds only provably compatible distinct S3 outputs and never copies a template source path", () => {
 		function entry(id: string, bucket: string, source = "incoming/ep001.mov") {
 			const result = instantiateWorkOrder(

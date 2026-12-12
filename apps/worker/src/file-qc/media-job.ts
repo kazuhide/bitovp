@@ -92,6 +92,7 @@ export async function withSpooledFileQcObject<T>(
 			{
 				endpointAllowlist: options.endpointAllowlist,
 				readTimeoutMs: 30_000,
+				disableS3ExpressSessionAuth: true,
 			},
 		);
 		let transfer: { sha256: string; bytes: number };

@@ -59,7 +59,7 @@ describe("File QC version-bound spooling", () => {
 		const getObject = vi.fn(async () => Readable.from([body]));
 		const headObject = vi.fn(async () => head);
 		const dispose = vi.fn();
-		const createBrowser = () => ({
+		const createBrowser = vi.fn(() => ({
 			getObject,
 			headObject,
 			listBuckets: async () => [],
@@ -69,7 +69,7 @@ describe("File QC version-bound spooling", () => {
 				nextCursor: undefined,
 			}),
 			dispose,
-		});
+		}));
 		return {
 			getObject,
 			headObject,
@@ -93,6 +93,10 @@ describe("File QC version-bound spooling", () => {
 			},
 		);
 		expect(seen).toBe(createHash("sha256").update(bytes).digest("hex"));
+		expect(options.createBrowser).toHaveBeenCalledWith(
+			location.credential,
+			expect.objectContaining({ disableS3ExpressSessionAuth: true }),
+		);
 		expect(headObject).toHaveBeenCalledWith({
 			bucket: "source",
 			key: "asset.mov",

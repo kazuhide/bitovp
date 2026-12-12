@@ -68,6 +68,8 @@ export type S3BrowserOptions = {
 	hostnameCheck?: S3HostnameCheck | undefined;
 	/** Opt-in readiness reads: one attempt with SDK request timeouts. */
 	readTimeoutMs?: number;
+	/** Use standard SigV4 for S3 Express directory buckets. */
+	disableS3ExpressSessionAuth?: true;
 	/** GCS XML returns whole-object checksums even for a partial GET. */
 	rangeChecksumsAreWholeObject?: boolean;
 };
@@ -78,6 +80,9 @@ export function createS3Browser(
 	const configuration = {
 		region: options.region,
 		credentials: options.credentials,
+		...(options.disableS3ExpressSessionAuth
+			? { disableS3ExpressSessionAuth: true }
+			: {}),
 		...(options.readTimeoutMs === undefined
 			? {}
 			: {

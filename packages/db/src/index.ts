@@ -100,6 +100,7 @@ export {
 	admitFileQcPublication,
 	attemptLeaseAvailable,
 	beginFileQcPromotion,
+	claimFileQcPublicationAttempt,
 	completeFileQcPublication,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,
@@ -112,6 +113,7 @@ export {
 	readFileQcPromotionCandidate,
 	rejectOccupiedFileQcDestination,
 	updateFileQcPublicationAttempt,
+	updateFileQcStagingAttempt,
 } from "./file-qc-publication";
 export {
 	createAdmittedFileQcEncodingJob,

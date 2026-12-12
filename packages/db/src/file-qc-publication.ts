@@ -28,7 +28,12 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
-import type { FileQcJob, FileQcStatus, Prisma } from "../generated/client";
+import type {
+	EncodingJob,
+	FileQcJob,
+	FileQcStatus,
+	Prisma,
+} from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
 	createFileQcJobInTransaction,
@@ -57,11 +62,28 @@ export function attemptLeaseAvailable(now: Date): {
 	};
 }
 
+function publicationAttemptLeaseAvailable(now: Date) {
+	return {
+		// A claim written by a fast Worker before the database clock fence cannot hold the lease.
+		OR: [...attemptLeaseAvailable(now).OR, { attemptClaimedAt: { gt: now } }],
+	} satisfies Prisma.EncodingJobWhereInput;
+}
+
 const terminalReportStatuses: FileQcStatus[] = [
 	"FINISHED",
 	"ERROR",
 	"CANCELED",
 ];
+
+const completedStagingWhere = {
+	fileQcPublicationPhase: "ADMITTED",
+	bitmovinEncodingId: { not: null },
+	AND: [
+		{ stepLog: { path: ["-1", "kind"], equals: "AWAIT_ENCODING" } },
+		{ stepLog: { path: ["-1", "status"], equals: "DONE" } },
+		{ stepLog: { path: ["-1", "response", "status"], equals: "FINISHED" } },
+	],
+} satisfies Prisma.EncodingJobWhereInput;
 
 /** This bounded read schedules work. The processor must still acquire the attempt. */
 export async function findRecoverableFileQcPublications(
@@ -74,11 +96,21 @@ export async function findRecoverableFileQcPublications(
 			where: {
 				organizationId,
 				status: "RUNNING",
-				updatedAt: { lt: new Date(now.getTime() - 30_000) },
 				AND: [
-					attemptLeaseAvailable(now),
+					publicationAttemptLeaseAvailable(now),
 					{
 						OR: [
+							{ updatedAt: { lt: new Date(now.getTime() - 30_000) } },
+							{ updatedAt: { gt: now } },
+							{ cancelRequested: true },
+						],
+					},
+					{
+						OR: [
+							{
+								...completedStagingWhere,
+								qcOverriddenAt: null,
+							},
 							{ fileQcPublicationPhase: "PROMOTING" },
 							{
 								fileQcPublicationPhase: "AWAITING_FILE_QC",
@@ -87,12 +119,17 @@ export async function findRecoverableFileQcPublications(
 							{
 								fileQcPublicationPhase: "AWAITING_FILE_QC",
 								qcOverriddenAt: null,
-								fileQcPublicationReport: {
-									is: {
-										status: { in: terminalReportStatuses },
-										finishedAt: { not: null },
+								OR: [
+									{ fileQcPublicationReportId: null },
+									{
+										fileQcPublicationReport: {
+											is: {
+												status: { in: terminalReportStatuses },
+												finishedAt: { not: null },
+											},
+										},
 									},
-								},
+								],
 							},
 						],
 					},
@@ -194,19 +231,95 @@ async function lockReport(
 		: null;
 }
 
-function holdsLiveAttempt(
-	job: { status: string; attemptClaimedAt: Date | null },
+function hasLiveAttemptToken(
+	job: Pick<EncodingJob, "attemptClaimedAt">,
 	lease: FileQcPublicationLease,
 	now: Date,
 ) {
 	const claimedAt = job.attemptClaimedAt?.getTime();
 	return (
-		job.status === "RUNNING" &&
 		claimedAt !== undefined &&
 		claimedAt === lease.attemptClaimedAt.getTime() &&
 		claimedAt <= now.getTime() &&
 		claimedAt > now.getTime() - ENCODING_ATTEMPT_LEASE_MS
 	);
+}
+
+function holdsLiveAttempt(
+	job: Pick<EncodingJob, "status" | "attemptClaimedAt">,
+	lease: FileQcPublicationLease,
+	now: Date,
+) {
+	return job.status === "RUNNING" && hasLiveAttemptToken(job, lease, now);
+}
+
+function canRunStaging(job: EncodingJob) {
+	return (
+		job.fileQcPublicationPhase === "ADMITTED" &&
+		(job.status === "QUEUED" || job.status === "RUNNING")
+	);
+}
+
+/** Claim a publication attempt using the same database clock that validates it. */
+export async function claimFileQcPublicationAttempt(
+	prisma: AppPrismaClient,
+	id: string,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, id);
+		if (
+			!job ||
+			(!canRunStaging(job) &&
+				!(
+					job.status === "RUNNING" &&
+					(job.fileQcPublicationPhase === "AWAITING_FILE_QC" ||
+						job.fileQcPublicationPhase === "PROMOTING")
+				))
+		)
+			return null;
+		const now = await fileQcDatabaseTime(tx);
+		if (
+			job.attemptClaimedAt &&
+			job.attemptClaimedAt <= now &&
+			job.attemptClaimedAt.getTime() >=
+				now.getTime() - ENCODING_ATTEMPT_LEASE_MS
+		)
+			return null;
+		await tx.encodingJob.update({
+			where: { id, organizationId },
+			data: { attemptClaimedAt: now, updatedAt: now },
+		});
+		return now;
+	});
+}
+
+/** Update the staging journal or release it while the exact owner is live. */
+export async function updateFileQcStagingAttempt(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	input: {
+		data: Omit<
+			Prisma.EncodingJobUncheckedUpdateManyInput,
+			"attemptClaimedAt" | "updatedAt"
+		>;
+		guard: Prisma.EncodingJobWhereInput;
+		release: boolean;
+	},
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, lease.id);
+		if (!job || !canRunStaging(job) || job.qcOverriddenAt) return null;
+		const now = await fileQcDatabaseTime(tx);
+		if (!hasLiveAttemptToken(job, lease, now)) return null;
+		const attemptClaimedAt = input.release ? null : now;
+		const { count } = await tx.encodingJob.updateMany({
+			where: { id: lease.id, organizationId, AND: [input.guard] },
+			data: { ...input.data, attemptClaimedAt, updatedAt: now },
+		});
+		return count ? { attemptClaimedAt } : null;
+	});
 }
 
 function ownsAttempt(
@@ -248,6 +361,7 @@ export async function updateFileQcPublicationAttempt(
 					fileQcPublicationPhase: "CANCELED",
 					status: "CANCELED",
 					attemptClaimedAt: null,
+					updatedAt: now,
 					error: null,
 				},
 			});
@@ -255,7 +369,10 @@ export async function updateFileQcPublicationAttempt(
 		}
 		if (job.qcOverriddenAt) return null;
 		const attemptClaimedAt = action === "RENEW" ? now : null;
-		await tx.encodingJob.update({ where, data: { attemptClaimedAt } });
+		await tx.encodingJob.update({
+			where,
+			data: { attemptClaimedAt, updatedAt: now },
+		});
 		return { phase, attemptClaimedAt };
 	});
 }
@@ -591,9 +708,10 @@ export async function pinFileQcPublicationReport(
 		if (!candidate) return false;
 		const { job } = candidate;
 		const report = await lockReport(tx, organizationId, input.reportId);
+		const now = await fileQcDatabaseTime(tx);
 		if (
 			!matchesPublicationReport(report, candidate, stagingIdentity) ||
-			!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
+			!ownsAttempt(job, lease, now)
 		)
 			return false;
 		if (job.fileQcPublicationPhase === "AWAITING_FILE_QC")
@@ -603,6 +721,7 @@ export async function pinFileQcPublicationReport(
 			data: {
 				fileQcPublicationReportId: report.id,
 				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				updatedAt: now,
 			},
 		});
 		return true;
@@ -674,7 +793,8 @@ export async function createAndPinFileQcPublicationReport(
 					profileSnapshot: context.profileSnapshot,
 				});
 			}
-			if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) {
+			const now = await fileQcDatabaseTime(tx);
+			if (!ownsAttempt(job, lease, now)) {
 				// Throw inside the transaction so a newly inserted report is rolled back.
 				throw new PublicationPinNoLongerOwned();
 			}
@@ -684,6 +804,8 @@ export async function createAndPinFileQcPublicationReport(
 					fileQcPublicationReportId: created.job.id,
 					fileQcPublicationPhase: "AWAITING_FILE_QC",
 					attemptClaimedAt: null,
+					updatedAt: now,
+					error: null,
 				},
 			});
 			return created;
@@ -747,18 +869,25 @@ async function assessFileQcPromotion(
 	const job = await lockEncodingJob(tx, organizationId, lease.id);
 	if (
 		job?.fileQcPublicationPhase !== "AWAITING_FILE_QC" ||
-		!job.fileQcPublicationReportId ||
 		job.cancelRequested ||
 		job.qcOverriddenAt
 	)
 		return null;
 	const context = readContext(job.fileQcPublicationContext, organizationId);
-	const output = await lockReport(
-		tx,
-		organizationId,
-		job.fileQcPublicationReportId,
-	);
-	if (!output) return null;
+	const output = job.fileQcPublicationReportId
+		? await lockReport(tx, organizationId, job.fileQcPublicationReportId)
+		: null;
+	if (!output) {
+		if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) return null;
+		return {
+			decision: "DENIED",
+			evidence: {
+				reason: "REPORT_MISSING",
+				reportId: job.fileQcPublicationReportId,
+				referenceReportId: context.referenceReportId,
+			},
+		} as const;
+	}
 	if (!terminalReportStatuses.includes(output.status))
 		return ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
 			? ({ decision: "PENDING" } as const)

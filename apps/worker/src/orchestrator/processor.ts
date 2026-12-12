@@ -29,11 +29,14 @@ import {
 	type AppPrismaClient,
 	attemptLeaseAvailable,
 	autoTriggerKey,
+	claimFileQcPublicationAttempt,
 	createAndPinFileQcPublicationReport,
 	ENCODING_ATTEMPT_LEASE_MS,
 	type Prisma,
 	parseFileQcProfileSnapshot,
 	parseFileQcSourceIdentity,
+	updateFileQcPublicationAttempt,
+	updateFileQcStagingAttempt,
 } from "@bitovp/db";
 import { fileQcStorageNamespace } from "@bitovp/storage";
 import { hasVodTerminalRegistrations } from "../notify/dispatcher";
@@ -390,16 +393,25 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * mid-attempt cannot wedge the job; an alive worker renews it on every
 		 * poll tick and every persist (see `renewLease` / `persist`).
 		 */
-		const claimNowMs = new Date(deps.now()).getTime();
-		const claimed = await deps.prisma.encodingJob.updateMany({
-			where: claimableWhere(
-				encodingJobId,
-				["QUEUED", "RUNNING", "AWAITING_QC"],
-				new Date(claimNowMs),
-			),
-			data: { attemptClaimedAt: new Date(claimNowMs) },
-		});
-		if (claimed.count === 0) {
+		let heldAt: Date | null;
+		if (row.fileQcPublicationPhase) {
+			heldAt = await claimFileQcPublicationAttempt(deps.prisma, encodingJobId);
+		} else {
+			const now = new Date(deps.now());
+			const claimed = await deps.prisma.encodingJob.updateMany({
+				where: {
+					...claimableWhere(
+						encodingJobId,
+						["QUEUED", "RUNNING", "AWAITING_QC"],
+						now,
+					),
+					fileQcPublicationPhase: null,
+				},
+				data: { attemptClaimedAt: now },
+			});
+			heldAt = claimed.count ? now : null;
+		}
+		if (!heldAt) {
 			// The row may have been deleted or become terminal after our first
 			// read. Only actual contention on resumable work needs redelivery.
 			const current = await deps.prisma.encodingJob.findUnique({
@@ -429,7 +441,6 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * cut kept the old Date here after releasing, which refused exactly that
 		 * ERROR write and turned a real trigger failure into a silent LEASE_LOST.
 		 */
-		let heldAt: Date | null = new Date(claimNowMs);
 		resetOwner.ownerToken = heldAt.toISOString();
 		/**
 		 * RE-READ after winning (the live lease's own lesson, review of #182):
@@ -443,22 +454,42 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			return { acknowledged: true, encodingJobId, status: "MISSING" };
 		}
 		row = claimedRow;
+		const publicationPhase = row.fileQcPublicationPhase ?? null;
 		if (
-			row.fileQcPublicationPhase &&
-			row.attemptClaimedAt?.getTime() !== claimNowMs
+			publicationPhase &&
+			row.attemptClaimedAt?.getTime() !== heldAt.getTime()
 		)
 			return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
+		const writeStagingAttempt = async (
+			data: Prisma.EncodingJobUncheckedUpdateManyInput,
+			guard: Prisma.EncodingJobWhereInput = {},
+			release = false,
+		) => {
+			if (!heldAt) return false;
+			const updated = await updateFileQcStagingAttempt(
+				deps.prisma,
+				{ id: encodingJobId, attemptClaimedAt: heldAt },
+				{ data, guard, release },
+			);
+			if (!updated) return false;
+			heldAt = updated.attemptClaimedAt;
+			if (heldAt) resetOwner.ownerToken = heldAt.toISOString();
+			return true;
+		};
 		/**
 		 * Renew on every poll tick, with the timestamp itself as the token. A
 		 * bare "refresh" would be incoherent — with no owner, a worker whose
 		 * lease had already gone stale would extend whoever took it. So the
 		 * renewal only matches while `attemptClaimedAt` is still OUR value.
 		 */
-		const renewLease = async (): Promise<boolean> => {
+		const renewLease = async (
+			data: Prisma.EncodingJobUncheckedUpdateManyInput = {},
+		): Promise<boolean> => {
+			if (publicationPhase === "ADMITTED") return writeStagingAttempt(data);
 			const next = new Date(new Date(deps.now()).getTime());
 			const { count } = await deps.prisma.encodingJob.updateMany({
 				where: { id: encodingJobId, attemptClaimedAt: heldAt },
-				data: { attemptClaimedAt: next },
+				data: { ...data, attemptClaimedAt: next },
 			});
 			if (count === 0) {
 				return false;
@@ -498,7 +529,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			id: string,
 			stepEntries: StepLogEntry[],
 			extra: Record<string, unknown> = {},
-			guard: Record<string, unknown> = {},
+			guard: Prisma.EncodingJobWhereInput = {},
 		): Promise<boolean> => {
 			const doneSteps = stepEntries.reduce(
 				(count, entry) => (entry.status === "DONE" ? count + 1 : count),
@@ -507,6 +538,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			const leaving = extra.status !== undefined && extra.status !== "RUNNING";
 			const originalLease = heldAt;
 			const pending = pendingJitCommit;
+			const data = {
+				stepLog: stepEntries as unknown as Prisma.InputJsonValue,
+				doneSteps,
+				...extra,
+				// Preserve the plan and progress count with the rewritten log.
+				...pending?.fields,
+			};
+			if (publicationPhase === "ADMITTED")
+				return writeStagingAttempt(data, guard, leaving);
 			const next = new Date(deps.now());
 			// Recovery must be able to distinguish a write that landed from its
 			// previous lease, even when both times came from the same clock tick.
@@ -516,18 +556,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				.updateMany({
 					where: { id, attemptClaimedAt: originalLease, ...guard },
 					data: {
-						stepLog: stepEntries as unknown as Prisma.InputJsonValue,
-						doneSteps,
-						...extra,
-						// Preserve the plan and progress count with the rewritten log.
-						...pending?.fields,
-						// finishedAt is DERIVED here, inside the funnel, not passed by
-						// call sites (review-259 pre-check on 116-A1): persist is the
-						// single writer of the FINISHED transition, and deriving the
-						// stamp from the status being written means a future FINISHED
-						// writer cannot silently omit it — @updatedAt cannot serve as
-						// the finish time because any later write (a MARK_ONLY VMAF
-						// verdict, a snapshot backfill) bumps it.
+						...data,
+						// Derive the completion stamp in the same write as FINISHED.
 						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
 						attemptClaimedAt: leaving ? null : next,
 					},
@@ -612,7 +642,6 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			};
 		};
 
-		const publicationPhase = row.fileQcPublicationPhase ?? null;
 		const publicationResult = (status: string) => ({
 			acknowledged: true as const,
 			encodingJobId,
@@ -620,21 +649,25 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		});
 		const cancelStagedPublication = async () => {
 			if (!heldAt) return publicationResult("LEASE_LOST");
-			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: {
-					id: encodingJobId,
-					attemptClaimedAt: heldAt,
-					fileQcPublicationPhase: publicationPhase,
-					cancelRequested: true,
-				},
-				data: {
-					status: "CANCELED",
-					fileQcPublicationPhase: "CANCELED",
-					attemptClaimedAt: null,
-					error: null,
-				},
-			});
-			if (!count) return publicationResult("LEASE_LOST");
+			const canceled =
+				publicationPhase === "ADMITTED"
+					? await writeStagingAttempt(
+							{
+								status: "CANCELED",
+								fileQcPublicationPhase: "CANCELED",
+								error: null,
+							},
+							{ cancelRequested: true },
+							true,
+						)
+					: (
+							await updateFileQcPublicationAttempt(
+								deps.prisma,
+								{ id: encodingJobId, attemptClaimedAt: heldAt },
+								"PARK",
+							)
+						)?.phase === "CANCELED";
+			if (!canceled) return publicationResult("LEASE_LOST");
 			heldAt = null;
 			await deps.emitEvent?.({
 				kind: "JOB_CANCELED",
@@ -702,24 +735,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			if (current?.attemptClaimedAt?.getTime() !== heldAt.getTime())
 				return publicationResult("LEASE_LOST");
 			if (current.cancelRequested) return cancelStagedPublication();
-			const released = await deps.prisma.encodingJob
-				.updateMany({
-					where: {
-						id: encodingJobId,
-						attemptClaimedAt: heldAt,
-						fileQcPublicationPhase: "ADMITTED",
-						bitmovinEncodingId: providerEncodingId,
-						cancelRequested: false,
-					},
-					data: {
-						attemptClaimedAt: null,
-						error: "Waiting to verify the private File QC staging object.",
-					},
-				})
-				.catch(() => null);
-			if (!released) return publicationResult("LEASE_HELD");
-			if (!released.count) return publicationResult("LEASE_LOST");
-			heldAt = null;
+			const released = await writeStagingAttempt(
+				{ error: "Waiting to verify the private File QC staging object." },
+				{ bitmovinEncodingId: providerEncodingId, cancelRequested: false },
+				true,
+			).catch(() => null);
+			if (released === null) return publicationResult("LEASE_HELD");
+			if (!released) return cancelStagedPublication();
 			return publicationResult("FILE_QC_STAGING_PENDING");
 		};
 		const parkStagedPublication = async (
@@ -1213,22 +1235,33 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				);
 				// Fenced and RELEASED like every other leaving write: a retry after
 				// this ERROR must be able to claim immediately.
-				const failed = await deps.prisma.encodingJob.updateMany({
-					where: {
-						id: encodingJobId,
-						attemptClaimedAt: heldAt,
-						cancelRequested: cancelAtSetup,
-					},
-					data: {
-						status: "ERROR",
-						...(publicationPhase === "ADMITTED"
-							? { fileQcPublicationPhase: "BLOCKED" }
-							: {}),
-						error: message,
-						attemptClaimedAt: null,
-					},
-				});
-				if (!failed.count) {
+				const guard = { cancelRequested: cancelAtSetup };
+				const failed =
+					publicationPhase === "ADMITTED"
+						? await writeStagingAttempt(
+								{
+									status: "ERROR",
+									fileQcPublicationPhase: "BLOCKED",
+									error: message,
+								},
+								guard,
+								true,
+							)
+						: (
+								await deps.prisma.encodingJob.updateMany({
+									where: {
+										id: encodingJobId,
+										attemptClaimedAt: heldAt,
+										...guard,
+									},
+									data: {
+										status: "ERROR",
+										error: message,
+										attemptClaimedAt: null,
+									},
+								})
+							).count > 0;
+				if (!failed) {
 					// A successful cancel and a setup failure compete for the same
 					// row. Retain this lease and make one cancellation-only pass when
 					// the operator won. A displaced worker must perform no provider I/O.
@@ -1465,23 +1498,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			throw error;
 		}
 
-		{
-			const next = new Date(new Date(deps.now()).getTime());
-			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: { id: encodingJobId, attemptClaimedAt: heldAt },
-				data: {
-					status: "RUNNING",
-					bitmovinAccountId: accountId,
-					error: null,
-					attemptClaimedAt: next,
-				},
-			});
-			if (count === 0) {
-				console.warn(new AttemptLeaseLostError(encodingJobId).message);
-				return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
-			}
-			heldAt = next;
-			resetOwner.ownerToken = next.toISOString();
+		if (
+			!(await renewLease({
+				status: "RUNNING",
+				bitmovinAccountId: accountId,
+				error: null,
+			}))
+		) {
+			console.warn(new AttemptLeaseLostError(encodingJobId).message);
+			return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
 		}
 
 		const captureIngestInput = stagedPublication

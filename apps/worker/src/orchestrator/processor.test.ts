@@ -60,8 +60,10 @@ function whereMatches(
 	where: WhereClause,
 ): boolean {
 	for (const [field, cond] of Object.entries(where)) {
-		if (field === "OR") {
-			if (!(cond as WhereClause[]).some((c) => whereMatches(row, c))) {
+		if (field === "OR" || field === "AND") {
+			const clauses = cond as WhereClause[];
+			const matches = (c: WhereClause) => whereMatches(row, c);
+			if (!(field === "OR" ? clauses.some(matches) : clauses.every(matches))) {
 				return false;
 			}
 			continue;
@@ -5526,6 +5528,26 @@ function publicationSetup(overrides: Record<string, unknown> = {}) {
 		),
 		...overrides,
 	});
+	const databaseClock = vi.fn(() => new Date("2026-06-11T00:00:00Z"));
+	Object.assign(h.prisma, {
+		[Symbol.for("bitovp.tenantOrganization")]: publicationOrganization,
+		$transaction: async (fn: (tx: AppPrismaClient) => Promise<unknown>) =>
+			fn(h.prisma),
+		$queryRaw: async (
+			sql: TemplateStringsArray,
+			organizationId?: string,
+			id?: string,
+		) => {
+			const query = sql.join(" ");
+			if (query.includes("clock_timestamp()"))
+				return [{ now: databaseClock() }];
+			if (query.includes('FROM "EncodingJob"') && query.includes("FOR UPDATE"))
+				return organizationId === h.row.organizationId && id === h.row.id
+					? [{ id }]
+					: [];
+			throw new Error("Unexpected query in publication processor fixture");
+		},
+	});
 	const io = {
 		resolveCredential: vi.fn<QualifiedFileQcStaging["resolveCredential"]>(
 			async () => ({
@@ -5550,7 +5572,15 @@ function publicationSetup(overrides: Record<string, unknown> = {}) {
 		onVodFinished: completion,
 		captureIngestInput,
 	});
-	return { ...h, io, qualify, run, completion, captureIngestInput };
+	return {
+		...h,
+		io,
+		qualify,
+		run,
+		completion,
+		captureIngestInput,
+		databaseClock,
+	};
 }
 
 describe("trusted staged File QC publication", () => {
@@ -5653,13 +5683,15 @@ describe("trusted staged File QC publication", () => {
 
 	it("replays staging readback before constructing the SDK and reconciles a lost park response", async () => {
 		const h = publicationSetup();
-		h.io.readStagedObject.mockResolvedValueOnce({
-			...stagedObject,
-			bucketOwnerAccountId: publicationAdmission.destinationOwnerAccountId,
-		});
+		h.io.readStagedObject.mockRejectedValueOnce(
+			new Error("Synthetic transient staging read failure"),
+		);
 		const pin = vi
 			.spyOn(db, "createAndPinFileQcPublicationReport")
-			.mockImplementation(async () => {
+			.mockRejectedValueOnce(
+				new Error("Synthetic transient report insertion failure"),
+			)
+			.mockImplementationOnce(async () => {
 				Object.assign(h.row, {
 					fileQcPublicationPhase: "AWAITING_FILE_QC",
 					fileQcPublicationReportId: publicationReportId,
@@ -5675,20 +5707,66 @@ describe("trusted staged File QC publication", () => {
 			status: "RUNNING",
 			fileQcPublicationPhase: "ADMITTED",
 			attemptClaimedAt: null,
+			updatedAt: h.databaseClock(),
 		});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "FILE_QC_STAGING_PENDING",
+		});
+		expect(h.row.attemptClaimedAt).toBeNull();
 		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
 			status: "AWAITING_FILE_QC",
 		});
 		expect(h.deps.revealBitmovinAccount).toHaveBeenCalledOnce();
 		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
 		expect(h.sdk.getEncodingStatus).toHaveBeenCalledOnce();
-		expect(pin).toHaveBeenCalledOnce();
+		expect(pin).toHaveBeenCalledTimes(2);
 		expect(h.completion).not.toHaveBeenCalled();
+	});
+
+	it("pins a staged report even when the Worker clock is ahead of the database", async () => {
+		const h = publicationSetup();
+		const databaseNow = new Date("2026-06-11T00:00:00Z");
+		const run = createOrchestratorProcessor({
+			...h.deps,
+			fileQcStaging: { qualify: h.qualify },
+			now: () => "2026-06-11T03:00:00.000Z",
+		});
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockImplementation(async (prisma, lease) => {
+				expect(prisma).toBe(h.prisma);
+				if (lease.attemptClaimedAt > databaseNow) return null;
+				Object.assign(h.row, {
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: publicationReportId,
+					attemptClaimedAt: null,
+				});
+				const job = { id: publicationReportId } as NonNullable<
+					Awaited<ReturnType<typeof db.createAndPinFileQcPublicationReport>>
+				>["job"];
+				return { job, replayed: false };
+			});
+		await expect(run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(pin).toHaveBeenCalledExactlyOnceWith(
+			h.prisma,
+			{ id: JOB_ID, attemptClaimedAt: databaseNow },
+			stagedObject,
+		);
+		const leaseWrites = h.updates.flatMap(({ attemptClaimedAt }) =>
+			attemptClaimedAt instanceof Date ? [attemptClaimedAt] : [],
+		);
+		expect(leaseWrites.length).toBeGreaterThan(1);
+		expect(
+			leaseWrites.every((value) => value.getTime() === databaseNow.getTime()),
+		).toBe(true);
 	});
 
 	it("honors cancellation before the provider and while a staged report is pending", async () => {
 		for (const phase of ["ADMITTED", "AWAITING_FILE_QC"] as const) {
 			const h = publicationSetup({
+				status: phase === "ADMITTED" ? "QUEUED" : "RUNNING",
 				fileQcPublicationPhase: phase,
 				cancelRequested: true,
 			});
@@ -5704,6 +5782,29 @@ describe("trusted staged File QC publication", () => {
 			expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
 			expect(h.sdk.createEncoding).not.toHaveBeenCalled();
 		}
+	});
+
+	it("settles cancellation on the next wake after a failed staged read", async () => {
+		const h = publicationSetup();
+		h.io.readStagedObject.mockResolvedValueOnce(null);
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "FILE_QC_STAGING_PENDING",
+		});
+		h.row.cancelRequested = true;
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "CANCELED",
+		});
+		expect(h.row).toMatchObject({
+			status: "CANCELED",
+			fileQcPublicationPhase: "CANCELED",
+			attemptClaimedAt: null,
+		});
+		expect(h.qualify).toHaveBeenCalledOnce();
+		expect(h.io.readStagedObject).toHaveBeenCalledOnce();
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
+		expect(h.emitted.map(({ kind }) => kind)).toEqual(["JOB_CANCELED"]);
 	});
 
 	it("leaves a successor's attempt intact when the staging read outlives its owner", async () => {
@@ -5846,7 +5947,9 @@ describe("trusted File QC delivery continuation", () => {
 		expect(h.completion).not.toHaveBeenCalled();
 		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
 		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
-		expect(h.updates).toEqual([{ attemptClaimedAt: expect.any(Date) }]);
+		expect(h.updates).toEqual([
+			{ attemptClaimedAt: expect.any(Date), updatedAt: expect.any(Date) },
+		]);
 	});
 
 	it("parks incomplete work and uses the retained phase after a stage-to-promotion error", async () => {

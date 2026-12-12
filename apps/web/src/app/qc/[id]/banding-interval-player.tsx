@@ -205,11 +205,13 @@ export function BandingIntervalPlayer({
 	label,
 	range,
 	onClose,
+	ariaLabel,
 }: {
 	url: string;
 	label: string;
 	range: Interval;
 	onClose: () => void;
+	ariaLabel?: string;
 }) {
 	const { t } = useT();
 	const { videoRef, actions, status, failure } = useIntervalVideo(url, range);
@@ -219,7 +221,7 @@ export function BandingIntervalPlayer({
 		<section
 			ref={section}
 			tabIndex={-1}
-			aria-label={t("banding.previewTitle", { label })}
+			aria-label={ariaLabel ?? t("banding.previewTitle", { label })}
 			className="mt-4 space-y-3 rounded-lg border border-zinc-700 bg-zinc-950 p-3 outline-none focus-visible:outline-2 focus-visible:outline-emerald-500"
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2">

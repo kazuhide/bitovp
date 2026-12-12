@@ -38,7 +38,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const ctx = await getServerContext();
 		const source = await ctx.prisma.encodingJob.findUnique({
 			where: { id },
-			select: { id: true, plan: true, status: true },
+			select: { id: true, organizationId: true, plan: true, status: true },
 		});
 		if (!source) {
 			return jsonError(404, "Not found");

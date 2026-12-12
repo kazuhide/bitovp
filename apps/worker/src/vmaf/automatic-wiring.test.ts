@@ -19,7 +19,7 @@ import {
 	startStandardVmafConsumer,
 	waitForVmafBrokerClose,
 } from "./queue-ownership";
-import { primaryWorkerQueues } from "./worker-role";
+import { primaryWorkerQueues, startDedicatedVmafConsumer } from "./worker-role";
 import { createVmafWorkerServices } from "./worker-services";
 
 // Execute the actual bootstrap declarations without importing index.ts, which
@@ -228,14 +228,15 @@ it.each([
 				execute,
 			}
 		: undefined;
-	const resource = {},
+	const resource = { runCpuWork: vi.fn() },
 		createResources = vi.fn((_deps: unknown) => resource),
 		vod = vi.fn((_deps: unknown) => ({})),
 		live = vi.fn((_deps: unknown) => ({})),
 		inspect = vi.fn((_deps: unknown) => ({}));
-	load(
+	const { qualityWork } = load(
 		[
 			"localVmafResources",
+			"qualityWork",
 			"vmafProcessor",
 			"liveVmafProcessor",
 			"storageInspectProcessor",
@@ -274,6 +275,10 @@ it.each([
 	);
 	expect(createResources.mock.calls[0]?.[0]).toMatchObject({
 		execute: available ? execute : undefined,
+	});
+	expect(qualityWork).toEqual({
+		run: resource.runCpuWork,
+		supervisedRunner: available ? supervised : undefined,
 	});
 	expect(vod.mock.calls[0]?.[0]).toMatchObject({
 		runner: raw,
@@ -410,6 +415,9 @@ it("authenticates before classification and keeps local, cloud, and terminal par
 		guardVmafQueueOwnership,
 		startQueueWorker,
 		startOwnedVmafReconciliation: () => async () => {},
+		startOwnedFileQcSweep: () => async () => {},
+		resolveStorageCredential: vi.fn(),
+		isOrganizationActive: vi.fn(),
 		forEachOrganization: vi.fn(),
 		prisma,
 		vmafQueue: {},
@@ -470,6 +478,9 @@ it.each([
 	const admitVmaf = vi.fn((handler: unknown) => handler);
 	const stopSweep = vi.fn(async () => {});
 	const startOwnedVmafReconciliation = vi.fn(() => stopSweep);
+	const stopFileQc = vi.fn(async () => {});
+	const startOwnedFileQcSweep = vi.fn(() => stopFileQc);
+	const qualityWork = { run: vi.fn() };
 	const closeVmafBullWorker = vi.fn(
 		async (
 			_worker: unknown,
@@ -484,7 +495,7 @@ it.each([
 		{
 			env: { VMAF_QUEUE_OWNER: mode },
 			handlers,
-			vmafRuntime: { admitVmaf },
+			vmafRuntime: { admitVmaf, qualityWork },
 			vmafOwnership,
 			vmafOwnerConnection: connection.wait,
 			consumeTenantJob,
@@ -494,6 +505,9 @@ it.each([
 			startStandardVmafConsumer,
 			guardVmafQueueOwnership,
 			startOwnedVmafReconciliation,
+			startOwnedFileQcSweep,
+			resolveStorageCredential: vi.fn(),
+			isOrganizationActive: vi.fn(),
 			closeVmafBullWorker,
 			forEachOrganization: vi.fn(),
 			prisma: {},
@@ -518,6 +532,7 @@ it.each([
 		expect(consumeTenantJob.mock.calls).toEqual(otherHandlers);
 		expect(vmafOwnership.claim).not.toHaveBeenCalled();
 		expect(startOwnedVmafReconciliation).not.toHaveBeenCalled();
+		expect(startOwnedFileQcSweep).not.toHaveBeenCalled();
 		if (mode === "dedicated") {
 			expect(standardVmaf).toBeUndefined();
 			return;
@@ -538,11 +553,80 @@ it.each([
 			expect.any(Function),
 		);
 		expect(startOwnedVmafReconciliation).toHaveBeenCalledOnce();
+		expect(startOwnedFileQcSweep).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ qualityWork, owns: expect.any(Function) }),
+		);
 	} finally {
 		connection.release();
 		await standardVmaf?.close();
 	}
 	expect(stopSweep).toHaveBeenCalledOnce();
+	expect(stopFileQc).toHaveBeenCalledOnce();
+});
+
+it("starts and drains File QC only after the dedicated consumer verifies ownership", async () => {
+	const dedicated = ts.createSourceFile(
+		"vmaf-only.ts",
+		readFileSync(new URL("../vmaf-only.ts", import.meta.url), "utf8"),
+		ts.ScriptTarget.Latest,
+		true,
+	);
+	const bootstrap = dedicated.statements
+		.find(ts.isTryStatement)
+		?.tryBlock.statements.find(
+			(statement) =>
+				ts.isExpressionStatement(statement) &&
+				ts.isAwaitExpression(statement.expression) &&
+				ts.isCallExpression(statement.expression.expression) &&
+				statement.expression.expression.expression.getText(dedicated) ===
+					"startDedicatedVmafConsumer",
+		);
+	if (!bootstrap) throw new Error("Dedicated startup call unavailable");
+	const ready = barrier();
+	const stopFileQc = vi.fn(async () => {});
+	const startOwnedFileQcSweep = vi.fn(() => stopFileQc);
+	const ownsQueue = vi.fn(async () => true);
+	const qualityWork = { run: vi.fn() };
+	const pending: Promise<() => Promise<void>> = evaluate(
+		`return (async () => {
+			let started = false, stopSweep;
+			${bootstrap.getText(dedicated)}
+			return stopSweep;
+		})();`,
+		{
+			startDedicatedVmafConsumer,
+			registration: new AbortController(),
+			consumer: {
+				waitUntilReady: async () => {
+					await ready.wait;
+					return { options: { connectionName: "dedicated", db: 0 } };
+				},
+				run: vi.fn(async () => {}),
+			},
+			queue: { getWorkers: async () => [{ rawname: "dedicated", db: "0" }] },
+			ownsQueue,
+			startOwnedFileQcSweep,
+			startOwnedVmafReconciliation: () => async () => {},
+			runtime: { qualityWork },
+			forEachOrganization: vi.fn(),
+			isOrganizationActive: vi.fn(),
+			resolveCredential: vi.fn(),
+			close: vi.fn(),
+			env: {},
+			prisma: {},
+			scopedVmafQueue: {},
+			orchestratorProducerQueue: {},
+		},
+	);
+	expect(startOwnedFileQcSweep).not.toHaveBeenCalled();
+	ready.release();
+	const stop = await pending;
+	expect(ownsQueue).toHaveBeenCalledOnce();
+	expect(startOwnedFileQcSweep).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ owns: ownsQueue, qualityWork }),
+	);
+	await stop();
+	expect(stopFileQc).toHaveBeenCalledOnce();
 });
 
 it.each([

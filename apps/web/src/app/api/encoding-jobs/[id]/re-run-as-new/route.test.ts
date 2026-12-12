@@ -131,6 +131,20 @@ describe("POST /api/encoding-jobs/[id]/re-run-as-new", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
+	it("reuses the historical delivery commitment when the original preset is gone", async () => {
+		const delivery = { specId: SOURCE_ID, onDeviation: "REFUSE" };
+		findUnique.mockResolvedValueOnce({
+			id: SOURCE_ID,
+			status: "FINISHED",
+			organizationId: ACCOUNT_ID,
+			plan: { ...planWithAccount(), delivery },
+		});
+		const res = await POST(req(), params);
+		expect(res.status).toBe(201);
+		expect(create.mock.calls[0]?.[0]?.data.plan.delivery).toEqual(delivery);
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
 	it("rechecks a saved cloud profile before creating a re-run", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: SOURCE_ID,

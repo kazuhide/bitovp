@@ -165,6 +165,12 @@ export type GetObjectInput = {
 	 */
 	expect?: ObjectVersion;
 	/**
+	 * Expected length of the whole object. S3-compatible drivers verify the
+	 * GET response length and recorded selectors before handing out its
+	 * stream. Callers still check bytes actually transferred.
+	 */
+	expectSize?: number;
+	/**
 	 * Optional byte range (inclusive `end`, HTTP Range semantics). The storage
 	 * INSPECT preview reads a bounded head — and, for a non-faststart MP4 whose
 	 * moov sits at the end, a bounded tail — instead of pulling a multi-GB

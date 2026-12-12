@@ -57,7 +57,7 @@ export function createNodeProcessRunner(): ProcessRunner {
 		},
 
 		run(bin, argv, options) {
-			return new Promise((resolve) => {
+			return new Promise((resolve, reject) => {
 				// Node otherwise spawns first and only then delivers the preexisting abort.
 				if (options?.signal?.aborted) {
 					resolve({
@@ -69,6 +69,30 @@ export function createNodeProcessRunner(): ProcessRunner {
 				}
 				const abortKillAfterMs = options?.abortKillAfterMs;
 				const heartbeat = options?.heartbeat;
+				const extra = options?.extraOutput;
+				if (heartbeat && extra?.fd === 3)
+					throw new Error("FD 3 is reserved for the process heartbeat");
+				const raw = extra || options?.onStdoutChunk || options?.onStderrChunk;
+				const streamAbort = raw ? new AbortController() : undefined;
+				const signal =
+					streamAbort && options?.signal
+						? AbortSignal.any([streamAbort.signal, options.signal])
+						: (streamAbort?.signal ?? options?.signal);
+				let streamError: Error | undefined;
+				const failStream = () => {
+					streamError ??= new Error("Could not read process output");
+					streamAbort?.abort();
+				};
+				const consume =
+					<T>(callback: (value: T) => void) =>
+					(value: T) => {
+						if (streamError) return;
+						try {
+							callback(value);
+						} catch {
+							failStream();
+						}
+					};
 				if (
 					heartbeat &&
 					(!Number.isSafeInteger(heartbeat.intervalMs) ||
@@ -99,12 +123,15 @@ export function createNodeProcessRunner(): ProcessRunner {
 				// Node emits AbortError when it sends SIGTERM, before the child
 				// necessarily exits. Keep ownership until close so memory admission
 				// cannot start a replacement while that child is still shutting down.
+				const stdio: ("ignore" | "pipe")[] = ["ignore", "pipe", "pipe"];
+				if (heartbeat || extra?.fd === 3) stdio.push("pipe");
+				else if (extra?.fd === 4) stdio.push("ignore");
+				if (extra?.fd === 4) stdio.push("pipe");
 				const child = spawn(bin, argv, {
-					stdio: heartbeat
-						? ["ignore", "pipe", "pipe", "pipe"]
-						: ["ignore", "pipe", "pipe"],
+					stdio,
+					cwd: options?.cwd,
 					shell: false,
-					...(options?.signal ? { signal: options.signal } : {}),
+					...(signal ? { signal } : {}),
 				});
 				let stdout = "";
 				let stderr = "";
@@ -144,14 +171,15 @@ export function createNodeProcessRunner(): ProcessRunner {
 						child.removeListener("exit", onExit);
 						child.removeListener("error", onError);
 						child.removeListener("close", onClose);
-						resolve(result);
+						if (streamError) reject(streamError);
+						else resolve(result);
 					}
 				};
 				const onError = (err: Error) => {
 					if (
 						child.pid !== undefined &&
 						(err.name === "AbortError" ||
-							(abortKillAfterMs !== undefined && options?.signal?.aborted))
+							(abortKillAfterMs !== undefined && signal?.aborted))
 					) {
 						aborted = true;
 						stderr += err.message;
@@ -192,6 +220,12 @@ export function createNodeProcessRunner(): ProcessRunner {
 						stderr += err.message;
 						return;
 					}
+					if (raw) {
+						failStream();
+						// A signal error can leave the child alive. Keep the
+						// reservation until its process and output pipes close.
+						if (child.pid !== undefined) return;
+					}
 					settle({ code: null, stdout, stderr: `${stderr}${err.message}` });
 				};
 				const onClose = (code: number | null) =>
@@ -200,7 +234,10 @@ export function createNodeProcessRunner(): ProcessRunner {
 						stdout,
 						stderr,
 					});
-				if (child.stdout && options?.onStdoutLine) {
+				if (options?.onStdoutChunk) {
+					child.stdout?.on("data", consume(options.onStdoutChunk));
+					child.stdout?.once("error", failStream);
+				} else if (child.stdout && options?.onStdoutLine) {
 					createInterface({ input: child.stdout }).on(
 						"line",
 						options.onStdoutLine,
@@ -210,9 +247,20 @@ export function createNodeProcessRunner(): ProcessRunner {
 						stdout += chunk.toString("utf8");
 					});
 				}
-				child.stderr?.on("data", (chunk: Buffer) => {
-					stderr += chunk.toString("utf8");
-				});
+				if (options?.onStderrChunk) {
+					child.stderr?.on("data", consume(options.onStderrChunk));
+					child.stderr?.once("error", failStream);
+				} else {
+					child.stderr?.on("data", (chunk: Buffer) => {
+						stderr += chunk.toString("utf8");
+					});
+				}
+				if (extra) {
+					const pipe = child.stdio[extra.fd];
+					pipe?.on("data", consume(extra.onChunk));
+					pipe?.once("end", consume(extra.onEnd));
+					pipe?.once("error", failStream);
+				}
 				child.on("error", onError);
 				child.once("exit", onExit);
 				child.once("close", onClose);

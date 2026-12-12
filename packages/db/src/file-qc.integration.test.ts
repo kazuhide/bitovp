@@ -2,7 +2,33 @@ import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Prisma } from "../generated/client";
-import { type AppPrismaClient, createPrismaClient } from "./client";
+import {
+	type AppPrismaClient,
+	type AppTransactionClient,
+	createPrismaClient,
+} from "./client";
+import {
+	createFileQcJob,
+	FileQcInvalidRequest,
+	FileQcRequestConflict,
+	parseFileQcProfileSnapshot,
+} from "./file-qc-admission";
+import {
+	authorizeFileQcSpoolReclaim,
+	claimFileQcJob,
+	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+	failFileQcJob,
+	finalizeFileQcJob,
+	findClaimableFileQcJobs,
+	pageClaimableFileQcJobs,
+	renewFileQcLease,
+	requestFileQcCancellation,
+} from "./file-qc-jobs";
+import {
+	createQcProfile,
+	reviewFileQcFinding,
+	updateQcProfile,
+} from "./file-qc-review";
 import { createTenantPrismaClient } from "./tenant-client";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
@@ -31,6 +57,24 @@ function jobData(credentialId: string) {
 		bucket: "media",
 		objectKey: "original.mov",
 		profileSnapshot: snapshot,
+	};
+}
+
+const runtimeProfile = {
+	formatVersion: 1,
+	standardProfile: "STANDARD_FULL_GUARD",
+};
+const sourceIdentity = { versionId: "published-version", size: 42 };
+
+function runtimeJobData(credentialId: string) {
+	return {
+		direction: "INTAKE" as const,
+		credentialId,
+		namespaceId: "source-storage",
+		bucket: "media",
+		objectKey: "runtime-fixture.mov",
+		sourceIdentity,
+		profileSnapshot: { formatVersion: 1, rules: runtimeProfile },
 	};
 }
 
@@ -125,6 +169,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await admin.encodingJob.deleteMany({ where });
 				await admin.preset.deleteMany({ where });
 				await admin.credential.deleteMany({ where });
+				await admin.auditLog.deleteMany({ where });
 				await admin.organization.deleteMany({
 					where: { id: { in: organizations } },
 				});
@@ -132,6 +177,218 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await app?.$disconnect();
 				await admin?.$disconnect();
 			}
+		});
+
+		it("releases terminal File QC and remediation credentials while retaining reports and review audit", async () => {
+			const source = await a.credential.create({ data: credentialData() });
+			const destination = await a.credential.create({ data: credentialData() });
+			const provenance = {
+				target: { credentialId: source.id, sha256: digest },
+			};
+			const completed = await a.fileQcJob.create({
+				data: {
+					...completedJobData(source.id),
+					provenance,
+					structuralProbe: { durationMs: 5000 },
+					signalSummary: { durationMs: 5000 },
+				},
+			});
+			const canceled = await createFileQcJob(a, runtimeJobData(source.id));
+			await expect(
+				requestFileQcCancellation(a, canceled.job.id),
+			).resolves.toMatchObject({
+				status: "CANCELED",
+			});
+			const finding = await a.fileQcFinding.create({
+				data: findingData(completed.id),
+			});
+			await a.fileQcTimeSeries.create({
+				data: { ...timeSeriesData(completed.id), samplesJson: [-23] },
+			});
+			await reviewFileQcFinding(a, completed.id, finding.id, {
+				actor: "user:fixture",
+				reviewStatus: "WAIVED",
+				reason: "Accepted measurement for this delivery",
+				expectedReviewedAt: null,
+			});
+			const repair = {
+				...remediationData(completed.id, source.id),
+				dstCredentialId: destination.id,
+			};
+			const output = await a.fileQcJob.create({
+				data: {
+					...completedJobData(destination.id),
+					direction: "OUTPUT",
+					verdict: "PASS",
+					objectKey: repair.dstKey,
+				},
+			});
+			const remediation = await a.remediationJob.create({
+				data: {
+					...repair,
+					status: "VERIFYING",
+					outputQcJobId: output.id,
+					dstSha256: digest,
+				},
+			});
+			await expect(
+				a.fileQcJob.create({ data: completedJobData(credentialB) }),
+			).rejects.toMatchObject({ code: "P2003" });
+			await expect(
+				a.remediationJob.create({
+					data: { ...repair, status: "CANCELED", dstCredentialId: credentialB },
+				}),
+			).rejects.toMatchObject({ code: "P2003" });
+			await expect(
+				b.credential.delete({ where: { id: source.id } }),
+			).rejects.toMatchObject({
+				code: "P2025",
+			});
+			for (const id of [source.id, destination.id]) {
+				await expect(
+					a.credential.delete({ where: { id } }),
+				).rejects.toMatchObject({
+					code: "P2003",
+				});
+			}
+			await a.remediationJob.update({
+				where: { id: remediation.id },
+				data: { status: "FINISHED" },
+			});
+			await a.credential.delete({ where: { id: source.id } });
+			await a.credential.delete({ where: { id: destination.id } });
+			await expect(
+				a.fileQcJob.findUniqueOrThrow({
+					where: { id: completed.id },
+					include: { findings: true, timeSeries: true },
+				}),
+			).resolves.toMatchObject({
+				credentialId: source.id,
+				provenance,
+				structuralProbe: completed.structuralProbe,
+				signalSummary: completed.signalSummary,
+				findings: [{ id: finding.id, reviewStatus: "WAIVED" }],
+				timeSeries: [{ samplesJson: [-23] }],
+			});
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: canceled.job.id } }),
+			).resolves.toMatchObject({
+				credentialId: source.id,
+				status: "CANCELED",
+			});
+			await expect(
+				a.remediationJob.findUnique({ where: { id: remediation.id } }),
+			).resolves.toMatchObject({
+				status: "FINISHED",
+				srcCredentialId: source.id,
+				dstCredentialId: destination.id,
+				outputQcJobId: output.id,
+				dstSha256: digest,
+			});
+			await expect(
+				a.auditLog.findFirst({
+					where: {
+						path: `/api/file-qc/jobs/${completed.id}/findings/${finding.id}`,
+					},
+				}),
+			).resolves.toMatchObject({
+				actor: "user:fixture",
+				request: {
+					reviewStatus: "WAIVED",
+					reason: "Accepted measurement for this delivery",
+				},
+			});
+		});
+
+		it("serializes File QC admission and credential deletion in both lock orders", async () => {
+			function barrier<T>() {
+				let resolve!: (value: T) => void;
+				const promise = new Promise<T>((done) => {
+					resolve = done;
+				});
+				return { promise, resolve };
+			}
+			async function backendPid(tx: AppTransactionClient) {
+				const [row] = await tx.$queryRaw<
+					{ pid: number }[]
+				>`SELECT pg_backend_pid() AS pid`;
+				if (!row) throw new Error("Missing transaction backend");
+				return row.pid;
+			}
+			async function overlap<T, U>(
+				first: (tx: AppTransactionClient) => Promise<T>,
+				second: (tx: AppTransactionClient) => Promise<U>,
+			) {
+				const written = barrier<number>();
+				const release = barrier<void>();
+				const waiting = barrier<number>();
+				const owner = a.$transaction(async (tx) => {
+					const pid = await backendPid(tx);
+					const result = await first(tx);
+					written.resolve(pid);
+					await release.promise;
+					return result;
+				});
+				const ownerPid = await Promise.race([
+					written.promise,
+					owner.then(() => {
+						throw new Error("Owner settled before its write barrier");
+					}),
+				]);
+				const contender = a.$transaction(async (tx) => {
+					waiting.resolve(await backendPid(tx));
+					return second(tx);
+				});
+				const outcomes = Promise.allSettled([owner, contender]);
+				try {
+					const pid = await Promise.race([
+						waiting.promise,
+						contender.then(() => {
+							throw new Error(
+								"Contender settled before its transaction started",
+							);
+						}),
+					]);
+					await expect
+						.poll(async () => {
+							const [row] = await admin.$queryRaw<{ blocked: boolean }[]>`
+								SELECT ${ownerPid}::integer = ANY(pg_blocking_pids(${pid}::integer)) AS blocked`;
+							return row?.blocked;
+						})
+						.toBe(true);
+				} finally {
+					release.resolve();
+					await outcomes;
+				}
+				return outcomes;
+			}
+
+			const inUse = await a.credential.create({ data: credentialData() });
+			const [admitted, refused] = await overlap(
+				(tx) => tx.fileQcJob.create({ data: jobData(inUse.id) }),
+				(tx) => tx.credential.delete({ where: { id: inUse.id } }),
+			);
+			expect(admitted.status).toBe("fulfilled");
+			expect(refused).toMatchObject({
+				status: "rejected",
+				reason: { code: "P2003" },
+			});
+			expect(
+				await a.credential.findUnique({ where: { id: inUse.id } }),
+			).not.toBeNull();
+			const removed = await a.credential.create({ data: credentialData() });
+			const [deleted, lost] = await overlap(
+				(tx) => tx.credential.delete({ where: { id: removed.id } }),
+				(tx) => tx.fileQcJob.create({ data: jobData(removed.id) }),
+			);
+			expect(deleted.status).toBe("fulfilled");
+			expect(lost).toMatchObject({
+				status: "rejected",
+				reason: { code: "P2003" },
+			});
+			expect(
+				await a.fileQcJob.count({ where: { credentialId: removed.id } }),
+			).toBe(0);
 		});
 
 		it("isolates the five tables in the runtime role and preserves report evidence", async () => {
@@ -771,6 +1028,543 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				a.fileQcJob.findUnique({ where: { id: verified.id } }),
 			).resolves.toMatchObject({ targetSha256: digest, verdict: "PASS" });
+		});
+
+		it("validates and freezes a selected profile while deduplicating a captured object", async () => {
+			const profile = await createQcProfile(a, {
+				slug: randomUUID(),
+				name: "Runtime QC profile",
+				direction: "INTAKE",
+				rules: runtimeProfile,
+			});
+			const triggerKey = randomUUID();
+			const data = {
+				...runtimeJobData(credentialA),
+				triggerKey,
+				qcProfileId: profile.id,
+				qcProfileRevision: profile.revision,
+			};
+			const [first, second] = await Promise.all([
+				createFileQcJob(a, data),
+				createFileQcJob(a, {
+					...data,
+					sourceIdentity: { size: 42, versionId: "published-version" },
+				}),
+			]);
+			expect(first.job.id).toBe(second.job.id);
+			expect([first.replayed, second.replayed].sort()).toEqual([false, true]);
+			expect(first.job.profileSnapshot).toEqual(
+				parseFileQcProfileSnapshot(data.profileSnapshot),
+			);
+			await expect(
+				createFileQcJob(b, { ...runtimeJobData(credentialB), triggerKey }),
+			).resolves.toMatchObject({
+				job: { organizationId: orgB },
+				replayed: false,
+			});
+			await expect(
+				createFileQcJob(a, { ...data, objectKey: "another.mov" }),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+			await expect(
+				createFileQcJob(a, {
+					...data,
+					triggerKey: randomUUID(),
+					profileSnapshot: { formatVersion: 1, rules: {} },
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			await expect(
+				createFileQcJob(a, {
+					...data,
+					triggerKey: randomUUID(),
+					sourceIdentity: { size: 42, versionId: "null" },
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+
+			const changes = await Promise.all([
+				updateQcProfile(a, profile.id, { expectedRevision: 1, name: "Edit A" }),
+				updateQcProfile(a, profile.id, { expectedRevision: 1, name: "Edit B" }),
+			]);
+			expect(changes.filter(Boolean)).toHaveLength(1);
+			expect(changes.find(Boolean)?.revision).toBe(2);
+			await expect(
+				updateQcProfile(b, profile.id, {
+					expectedRevision: 2,
+					name: "Other org",
+				}),
+			).resolves.toBeNull();
+			await expect(
+				createFileQcJob(a, { ...data, triggerKey: randomUUID() }),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+			await expect(createFileQcJob(a, data)).resolves.toMatchObject({
+				job: { id: first.job.id, qcProfileRevision: 1 },
+				replayed: true,
+			});
+		});
+
+		it("pages tied timestamps past scratch refusals and a removed cursor while excluding arrivals in the same pass", async () => {
+			const organizationId = randomUUID();
+			organizations.push(organizationId);
+			await admin.organization.create({
+				data: {
+					id: organizationId,
+					name: "QC sweep fixture",
+					slug: `qc-${organizationId}`,
+				},
+			});
+			const tenant = createTenantPrismaClient(app, organizationId);
+			const credential = await tenant.credential.create({
+				data: credentialData(),
+			});
+			const tied = new Date("2026-01-01T00:00:00.000Z");
+			const entry = (position: number, size: number, createdAt = tied) => ({
+				...jobData(credential.id),
+				id: `00000000-0000-4000-8000-${position.toString().padStart(12, "0")}`,
+				createdAt,
+				sourceIdentity: { size, versionId: "fixture" },
+			});
+			const older = Array.from({ length: 8 }, (_, i) => entry(i + 1, 80));
+			const smaller = entry(9, 25);
+			await tenant.fileQcJob.createMany({
+				data: [smaller, ...older.toReversed()],
+			});
+			const first = await pageClaimableFileQcJobs(tenant, 8);
+			expect(first.candidates.map(({ id }) => id)).toEqual(
+				older.map(({ id }) => id),
+			);
+			expect(first.hasMore).toBe(true);
+			const scratchBudget = { availableBytes: 50n, maximumBytes: 100n };
+			for (const { id } of first.candidates)
+				await expect(
+					claimFileQcJob(tenant, { id, scratchBudget, leaseMs: 30_000 }),
+				).resolves.toBeNull();
+			const unclaimed = await tenant.fileQcJob.findMany({
+				where: { id: { in: older.map(({ id }) => id) } },
+				select: { status: true, attempts: true, leaseToken: true },
+			});
+			expect(unclaimed).toEqual(
+				older.map(() => ({ status: "PENDING", attempts: 0, leaseToken: null })),
+			);
+
+			const after = first.candidates.at(-1);
+			if (!after) throw new Error("Missing discovery cursor");
+			const cursor = { through: first.through, after };
+			await tenant.fileQcJob.delete({ where: { id: after.id } });
+			const arrival = entry(10, 25, new Date(first.through.getTime() + 1));
+			await tenant.fileQcJob.create({ data: arrival });
+			const second = await pageClaimableFileQcJobs(tenant, 8, cursor);
+			expect(second).toMatchObject({
+				through: first.through,
+				hasMore: false,
+				candidates: [{ id: smaller.id, organizationId }],
+			});
+			await expect(
+				pageClaimableFileQcJobs(b, 8, cursor),
+			).resolves.toMatchObject({
+				candidates: expect.not.arrayContaining([
+					expect.objectContaining({ organizationId }),
+				]),
+			});
+			const owners = await Promise.all([
+				claimFileQcJob(tenant, {
+					id: smaller.id,
+					scratchBudget,
+					leaseMs: 30_000,
+				}),
+				claimFileQcJob(tenant, {
+					id: smaller.id,
+					scratchBudget,
+					leaseMs: 30_000,
+				}),
+			]);
+			expect(owners.filter(Boolean)).toHaveLength(1);
+			expect(owners.find(Boolean)).toMatchObject({
+				status: "STAGING",
+				attempts: 1,
+			});
+			const nextPass = await pageClaimableFileQcJobs(tenant, 8);
+			expect(nextPass.candidates.map(({ id }) => id)).toEqual([
+				...older.slice(0, -1).map(({ id }) => id),
+				arrival.id,
+			]);
+		});
+
+		it("fences discovery and ownership and settles cancellation and exhausted retries", async () => {
+			const {
+				job: { id },
+			} = await createFileQcJob(a, runtimeJobData(credentialA));
+			const request = { id, leaseMs: 30_000 };
+			await expect(findClaimableFileQcJobs(a, 100)).resolves.toContainEqual({
+				id,
+				organizationId: orgA,
+			});
+			await expect(findClaimableFileQcJobs(b, 100)).resolves.not.toContainEqual(
+				{
+					id,
+					organizationId: orgA,
+				},
+			);
+			await expect(claimFileQcJob(b, request)).resolves.toBeNull();
+			const pressure = {
+				...request,
+				scratchBudget: { availableBytes: 20n, maximumBytes: 100n },
+			};
+			for (let attempt = 0; attempt < 4; attempt++)
+				await expect(claimFileQcJob(a, pressure)).resolves.toBeNull();
+			await expect(
+				a.fileQcJob.findUnique({ where: { id } }),
+			).resolves.toMatchObject({
+				status: "PENDING",
+				attempts: 0,
+				leaseToken: null,
+			});
+			const oversized = await createFileQcJob(a, runtimeJobData(credentialA));
+			await expect(
+				claimFileQcJob(a, {
+					id: oversized.job.id,
+					leaseMs: request.leaseMs,
+					scratchBudget: { availableBytes: 20n, maximumBytes: 30n },
+				}),
+			).resolves.toBeNull();
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: oversized.job.id } }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				attempts: 0,
+				error: "FILE_QC_SCRATCH_CAPACITY_EXCEEDED",
+			});
+			const latePressure = await claimFileQcJob(a, request);
+			if (!latePressure) throw new Error("Expected a temporary staging claim");
+			await expect(
+				failFileQcJob(a, latePressure, {
+					error: "FILE_QC_SCRATCH_FULL",
+					waitForScratch: true,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id } }),
+			).resolves.toMatchObject({
+				status: "PENDING",
+				attempts: 0,
+				leaseToken: null,
+			});
+
+			const competing = await Promise.all([
+				claimFileQcJob(a, request),
+				claimFileQcJob(a, request),
+			]);
+			expect(competing.filter(Boolean)).toHaveLength(1);
+			const first = competing.find((row) => row !== null);
+			if (!first) throw new Error("Expected the first File QC claim");
+			await expect(
+				claimFileQcJob(a, {
+					...request,
+					scratchBudget: { availableBytes: 0n, maximumBytes: 0n },
+				}),
+			).resolves.toBeNull();
+			await expect(authorizeFileQcSpoolReclaim(a, first)).resolves.toBe(false);
+			await expect(authorizeFileQcSpoolReclaim(b, first)).resolves.toBe(false);
+			await expect(
+				renewFileQcLease(a, first, {
+					leaseMs: 30_000,
+					status: "ANALYZING",
+					progressPct: 50,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				renewFileQcLease(a, first, {
+					leaseMs: 30_000,
+					status: "PROBING",
+					progressPct: 10,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id } }),
+			).resolves.toMatchObject({
+				status: "ANALYZING",
+				currentStage: "ANALYZING",
+				progressPct: 50,
+			});
+			await a.fileQcJob.update({
+				where: { id },
+				data: { leaseUntil: new Date(0) },
+			});
+			await expect(authorizeFileQcSpoolReclaim(a, first)).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id } }),
+			).resolves.toMatchObject({
+				attempts: 1,
+				leaseToken: null,
+				leaseUntil: null,
+			});
+			await expect(
+				renewFileQcLease(a, first, { leaseMs: 30_000 }),
+			).resolves.toBe(false);
+			const second = await claimFileQcJob(a, request);
+			if (!second) throw new Error("Expected the second File QC claim");
+			expect(second.leaseToken).not.toBe(first.leaseToken);
+			await expect(authorizeFileQcSpoolReclaim(a, first)).resolves.toBe(true);
+			await expect(authorizeFileQcSpoolReclaim(a, second)).resolves.toBe(false);
+			await expect(
+				failFileQcJob(a, first, { error: "Stale worker" }),
+			).resolves.toBe(false);
+			await expect(
+				renewFileQcLease(b, second, { leaseMs: 30_000 }),
+			).resolves.toBe(false);
+			await expect(
+				failFileQcJob(a, second, { error: "Retry", retry: true }),
+			).resolves.toBe(true);
+			await expect(claimFileQcJob(a, request)).resolves.toMatchObject({
+				attempts: 3,
+			});
+			await a.fileQcJob.update({
+				where: { id },
+				data: { leaseUntil: new Date(0) },
+			});
+			await expect(claimFileQcJob(a, request)).resolves.toBeNull();
+			await expect(
+				a.fileQcJob.findUnique({ where: { id } }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				attempts: 3,
+				leaseToken: null,
+				leaseUntil: null,
+			});
+
+			const { job: canceled } = await createFileQcJob(
+				a,
+				runtimeJobData(credentialA),
+			);
+			const live = await claimFileQcJob(a, {
+				id: canceled.id,
+				leaseMs: 30_000,
+			});
+			if (!live) throw new Error("Expected the live File QC claim");
+			await expect(
+				requestFileQcCancellation(b, canceled.id),
+			).resolves.toBeNull();
+			await expect(
+				requestFileQcCancellation(a, canceled.id),
+			).resolves.toMatchObject({
+				status: "STAGING",
+				cancelRequestedAt: expect.any(Date),
+			});
+			await expect(
+				renewFileQcLease(a, live, { leaseMs: 30_000 }),
+			).resolves.toBe(false);
+			await expect(
+				failFileQcJob(a, live, { error: "Canceled", retry: true }),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: canceled.id } }),
+			).resolves.toMatchObject({
+				status: "CANCELED",
+				leaseToken: null,
+				error: null,
+			});
+			await a.fileQcJob.delete({ where: { id: canceled.id } });
+			await expect(authorizeFileQcSpoolReclaim(a, live)).resolves.toBe(true);
+			await expect(authorizeFileQcSpoolReclaim(b, live)).resolves.toBe(false);
+		});
+
+		it("requeues only live pre-scan capacity refusals without consuming attempts", async () => {
+			const { job } = await createFileQcJob(a, runtimeJobData(credentialA));
+			const claim = async (id = job.id) => {
+				const lease = await claimFileQcJob(a, { id, leaseMs: 30_000 });
+				if (!lease) throw new Error("Expected an available File QC claim");
+				return lease;
+			};
+			const waitForScanCapacity = {
+				error: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE",
+				waitForScanCapacity: true,
+				retry: true,
+			};
+			const markWaitingForCapacity = (
+				lease: Awaited<ReturnType<typeof claim>>,
+			) =>
+				renewFileQcLease(a, lease, {
+					leaseMs: 30_000,
+					status: "PROBING",
+					progressPct: 40,
+					currentStage: FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+				});
+
+			for (let attempts = 1; attempts <= 2; attempts++) {
+				const lease = await claim();
+				expect(lease.attempts).toBe(attempts);
+				await expect(
+					failFileQcJob(a, lease, {
+						error: "Coordinator unavailable",
+						retry: true,
+					}),
+				).resolves.toBe(true);
+			}
+			for (let refusal = 0; refusal < 4; refusal++) {
+				const lease = await claim();
+				expect(lease.attempts).toBe(3);
+				await expect(markWaitingForCapacity(lease)).resolves.toBe(true);
+				await expect(
+					failFileQcJob(b, lease, waitForScanCapacity),
+				).resolves.toBe(false);
+				await expect(
+					failFileQcJob(a, lease, waitForScanCapacity),
+				).resolves.toBe(true);
+				await expect(
+					failFileQcJob(a, lease, waitForScanCapacity),
+				).resolves.toBe(false);
+				await expect(
+					a.fileQcJob.findUnique({ where: { id: job.id } }),
+				).resolves.toMatchObject({
+					status: "PENDING",
+					attempts: 2,
+					leaseToken: null,
+					leaseUntil: null,
+					currentStage: null,
+					progressPct: 0,
+					finishedAt: null,
+					error: waitForScanCapacity.error,
+				});
+			}
+			const analyzing = await claim();
+			await expect(markWaitingForCapacity(analyzing)).resolves.toBe(true);
+			await expect(
+				renewFileQcLease(a, analyzing, {
+					leaseMs: 30_000,
+					status: "ANALYZING",
+					progressPct: 45,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				failFileQcJob(a, analyzing, waitForScanCapacity),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: job.id } }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				attempts: 3,
+				leaseToken: null,
+			});
+
+			const { job: canceled } = await createFileQcJob(
+				a,
+				runtimeJobData(credentialA),
+			);
+			const lease = await claim(canceled.id);
+			await expect(markWaitingForCapacity(lease)).resolves.toBe(true);
+			await requestFileQcCancellation(a, canceled.id);
+			await expect(failFileQcJob(a, lease, waitForScanCapacity)).resolves.toBe(
+				true,
+			);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: canceled.id } }),
+			).resolves.toMatchObject({
+				status: "CANCELED",
+				attempts: 1,
+				leaseToken: null,
+				error: null,
+			});
+		});
+
+		it("publishes findings and series atomically and retains the audit of one review CAS", async () => {
+			const { job } = await createFileQcJob(a, runtimeJobData(credentialA));
+			const claim = await claimFileQcJob(a, { id: job.id, leaseMs: 30_000 });
+			if (!claim) throw new Error("Expected a File QC claim");
+			const { qcJobId: _findingJob, ...finding } = findingData(job.id);
+			const { qcJobId: _seriesJob, ...sample } = timeSeriesData(job.id);
+			const input = {
+				verdict: "FAIL" as const,
+				sourceIdentity,
+				targetSha256: digest,
+				targetBytes: 42n,
+				provenance: { ffmpegVersion: "fixture" },
+				structuralProbe: { durationMs: 5000 },
+				findings: [finding],
+				timeSeries: [{ ...sample, samplesJson: [-23] }],
+			};
+			await expect(finalizeFileQcJob(b, claim, input)).resolves.toBe(false);
+			await expect(
+				finalizeFileQcJob(a, { ...claim, leaseToken: randomUUID() }, input),
+			).resolves.toBe(false);
+			await expect(
+				finalizeFileQcJob(a, claim, { ...input, targetBytes: 41n }),
+			).rejects.toThrow("File QC evidence does not match the pinned source");
+			await expect(
+				finalizeFileQcJob(a, claim, {
+					...input,
+					timeSeries: [{ ...sample, intervalMs: 0, samplesJson: [-23] }],
+				}),
+			).rejects.toThrow("FileQcTimeSeries_samples_check");
+			await expect(
+				a.fileQcJob.findUnique({
+					where: { id: job.id },
+					include: { findings: true, timeSeries: true },
+				}),
+			).resolves.toMatchObject({
+				status: "STAGING",
+				verdict: null,
+				leaseToken: claim.leaseToken,
+				findings: [],
+				timeSeries: [],
+			});
+			await expect(finalizeFileQcJob(a, claim, input)).resolves.toBe(true);
+			await expect(finalizeFileQcJob(a, claim, input)).resolves.toBe(false);
+			const result = await a.fileQcJob.findUniqueOrThrow({
+				where: { id: job.id },
+				include: { findings: true, timeSeries: true },
+			});
+			expect(result).toMatchObject({
+				status: "FINISHED",
+				verdict: "FAIL",
+				leaseToken: null,
+				progressPct: 100,
+				targetSha256: digest,
+				targetBytes: 42n,
+				findings: [{ ...finding, reviewStatus: "OPEN" }],
+				timeSeries: [{ ...sample, samplesJson: [-23] }],
+			});
+			const reportFinding = result.findings[0];
+			if (!reportFinding) throw new Error("Expected a File QC finding");
+			const review = {
+				actor: "user:fixture",
+				reviewStatus: "WAIVED" as const,
+				expectedReviewedAt: null,
+			};
+			await expect(
+				reviewFileQcFinding(a, job.id, reportFinding.id, review),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			await expect(
+				reviewFileQcFinding(b, job.id, reportFinding.id, {
+					...review,
+					reason: "Other org",
+				}),
+			).resolves.toBeNull();
+			const reviews = await Promise.all([
+				reviewFileQcFinding(a, job.id, reportFinding.id, {
+					...review,
+					reason: "Approved A",
+				}),
+				reviewFileQcFinding(a, job.id, reportFinding.id, {
+					...review,
+					reason: "Approved B",
+				}),
+			]);
+			expect(reviews.filter(Boolean)).toHaveLength(1);
+			const written = reviews.find(Boolean);
+			expect(written).toMatchObject({
+				reviewStatus: "WAIVED",
+				reviewedBy: "user:fixture",
+			});
+			await expect(
+				a.auditLog.findMany({
+					where: {
+						path: `/api/file-qc/jobs/${job.id}/findings/${reportFinding.id}`,
+					},
+				}),
+			).resolves.toMatchObject([
+				{
+					actor: "user:fixture",
+					request: { reviewStatus: "WAIVED", reason: written?.reviewNote },
+				},
+			]);
 		});
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {

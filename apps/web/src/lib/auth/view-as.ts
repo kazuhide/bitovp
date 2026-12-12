@@ -14,6 +14,7 @@ const API_PREFIXES = [
 	"/api/live-channels",
 	"/api/library",
 	"/api/vmaf-jobs",
+	"/api/file-qc/jobs",
 	"/api/presets",
 	"/api/storage-presets",
 	"/api/alert-rules",
@@ -29,6 +30,11 @@ export function viewAsMayRead(path: string, method: string): boolean {
 	if (method !== "GET" && method !== "HEAD") return false;
 	if (
 		/\/storage(?:\/|$)|stream-keys|final-heartbeat|\/export(?:\/|$)/.test(path)
+	)
+		return false;
+	if (
+		under(path, "/api/file-qc/jobs") &&
+		/(?:\/report|\/thumbnail|\/preview)$/u.test(path)
 	)
 		return false;
 	if (path === "/") return true;

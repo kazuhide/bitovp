@@ -215,12 +215,9 @@ export async function deleteSelectedData(
 		try {
 			const outcome = await prisma.$transaction(
 				async (tx) => {
-					if (
-						selected.has("fileQcReports") &&
-						(await hasActiveFileQcWork(tx))
-					) {
+					// The Worker reclaims local evidence once these report rows disappear.
+					if (selected.has("fileQcReports") && (await hasActiveFileQcWork(tx)))
 						throw new SelectedResetFileQcActive();
-					}
 					if (selected.has("applicationSettings")) {
 						// The collector locks the flag before its Live channel. Take
 						// the same first lock order when both will be deleted.

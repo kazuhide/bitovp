@@ -474,8 +474,9 @@ selected resources for each comparison in `params.localResources`.
 
 ### Dedicated QC worker
 
-The primary worker consumes the QC queue by default. To move consumption to a
-dedicated process, stop existing QC consumers after their active jobs complete.
+The primary worker consumes the VMAF queue and polls PostgreSQL for File QC
+by default. To move both duties to a dedicated process, stop existing QC
+consumers after their active jobs complete.
 Set `VMAF_QUEUE_OWNER=dedicated` in the shared environment for both processes.
 Use the same bitovp revision, PostgreSQL database and schema, Redis database,
 and model configuration. Keep older worker binaries stopped after the handoff.
@@ -497,6 +498,21 @@ Redis, Sentinel, Cluster, or a managed endpoint that can promote or replace its
 writer. Dedicated mode checks the server role and replication information.
 The dedicated Redis credentials must allow `INFO`, `WAITAOF`, and read-only
 `CONFIG GET` for the AOF settings.
+
+Give the dedicated process the File QC FFmpeg and MediaInfo binaries, the
+storage endpoint allowlist, and a writable local `FILE_QC_WORKDIR`. Mount the
+same `VOD_INPUT_PREVIEW_DIR` used by Web in the dedicated worker with write
+access so Web can serve evidence. Web needs read access to that directory.
+
+File QC admits full and targeted FFmpeg scans through the same CPU and memory
+reservation as local VMAF and holds it through sequential thumbnail extraction.
+The estimate uses reported dimensions and audio metadata to size the
+single-threaded software graph. A job fails with a resource error if its
+estimate exceeds the worker's budget or required measurements are unavailable.
+Jobs wait while other work holds capacity. In the standard in-process fallback,
+persistent external memory pressure times out and is retried. File QC honors
+database cancellation while waiting and while running. Native deployments use
+the same child supervisor as VMAF.
 
 The primary announces its writable PostgreSQL session's database and schema
 while its orchestration and notification workers are ready. The dedicated

@@ -8,13 +8,17 @@ import { buildPlan, DEFAULT_WIZARD_STATE } from "@bitovp/core/wizard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const findUnique = vi.fn();
+const findPreset = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
 const queueAdd = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
-		prisma: { encodingJob: { findUnique, updateMany, update } },
+		prisma: {
+			encodingJob: { findUnique, updateMany, update },
+			preset: { findFirst: findPreset },
+		},
 	}),
 }));
 
@@ -380,6 +384,46 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			"PENDING",
 		);
 		expect(queueAdd).toHaveBeenCalled();
+	});
+
+	it("retries a plan whose historical delivery preset was deleted", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			plan: {
+				...nativeQcPlan(),
+				internal: undefined,
+				delivery: { specId: ID, onDeviation: "WARN" },
+			},
+			stepLog: [],
+		});
+		findPreset.mockResolvedValueOnce(null);
+		const response = await POST(req(), params);
+		expect(await response.json()).toEqual({ id: ID, status: "QUEUED" });
+		expect(response.status).toBe(200);
+		expect(findPreset).not.toHaveBeenCalled();
+		expect(updateMany).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
+	it("refuses an explicit File QC plan before claiming a retry", async () => {
+		const historical = nativeQcPlan();
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			plan: {
+				...historical,
+				qc: { ...historical.qc, fileQc: { profileId: ID } },
+			},
+			stepLog: [],
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			details: { code: "FILE_QC_UNAVAILABLE" },
+		});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
 	it("409s when another retry claimed the row first", async () => {

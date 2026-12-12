@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import WebTestSequencer from "../apps/web/vitest-sequencer.mjs";
-import { CLIP_RECOVERY, REDIS } from "./gated-tests.mjs";
+import { CLIP_RECOVERY, FILE_QC_ROUND_TRIP, REDIS } from "./gated-tests.mjs";
 import { GROUPS } from "./postgres-integration.mjs";
 import {
 	aggregateReports,
@@ -38,7 +38,7 @@ const identity = {
 	runAttempt: "1",
 };
 const clone = (value) => structuredClone(value);
-const allowed = [...GROUPS, CLIP_RECOVERY, REDIS.web]
+const allowed = [...GROUPS, CLIP_RECOVERY, FILE_QC_ROUND_TRIP, REDIS.web]
 	.filter((group) => group.workspace === "@bitovp/web")
 	.flatMap((group) =>
 		Object.entries(group.files).map(([file, count]) => ({
@@ -238,10 +238,14 @@ test("resource metadata contains only bounded sanitized CPU observations and the
 test("four complete shards preserve the required skips and the full source inventory", () => {
 	assert.equal(SHARD_COUNT, 4);
 	const merged = aggregate(receipts());
+	const expectedSkips = allowed.reduce(
+		(total, file) => total + file.assertionResults.length,
+		0,
+	);
 	assert.equal(merged.testResults.length, files.length);
-	assert.equal(merged.numPendingTests, 427);
-	assert.equal(merged.numPassedTests, 8);
-	assert.equal(merged.numTotalTests, 435);
+	assert.equal(merged.numPendingTests, expectedSkips);
+	assert.equal(merged.numPassedTests, normal.length);
+	assert.equal(merged.numTotalTests, expectedSkips + normal.length);
 });
 
 test("receipt projection excludes diagnostics, test names, snapshots, metadata and environment", () => {

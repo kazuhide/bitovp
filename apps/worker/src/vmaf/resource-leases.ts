@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import {
+	type ResourceAdmissionOptions,
+	ResourceUnavailableError,
+} from "./resource-admission";
 
 /** Exact common denominator for concurrency values from 1 through 32. */
 export const VMAF_GPU_COMPUTE_CREDITS = 144403552893600;
@@ -316,6 +320,7 @@ export function createVmafResourceLeases(options: {
 			request: VmafResourceLeaseRequest,
 			callerSignal: AbortSignal,
 			work: (lease: VmafResourceLeaseContext) => Promise<T>,
+			admission?: ResourceAdmissionOptions,
 		): Promise<T> {
 			const payload = reservation(request);
 			callerSignal.throwIfAborted();
@@ -433,6 +438,9 @@ export function createVmafResourceLeases(options: {
 				for (;;) {
 					controller.signal.throwIfAborted();
 					if (await operation("acquire")) break;
+					controller.signal.throwIfAborted();
+					if (admission?.waitForCapacity === false)
+						throw new ResourceUnavailableError("headroom");
 					await pause(pollMs, controller.signal);
 				}
 				controller.signal.throwIfAborted();

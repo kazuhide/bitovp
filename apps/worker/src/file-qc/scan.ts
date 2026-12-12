@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { createNodeProcessRunner } from "../feeder/process-runner";
+import type { ProcessRunner } from "../feeder/supervisor";
 import {
 	buildFileQcCommand,
 	type FileQcGraphRules,
@@ -9,6 +10,7 @@ import {
 } from "./filter-graph";
 import { createFileQcParser, type FileQcParserEvent } from "./parser";
 import type { NormalizedStructuralProbe } from "./structure";
+import { createFileQcTimelineCapture } from "./timeline";
 
 function declaredTrackEnds(
 	tracks: readonly {
@@ -34,7 +36,9 @@ export async function scanFileQcSignals(options: {
 	structure: NormalizedStructuralProbe;
 	rules?: FileQcGraphRules;
 	threads?: number;
+	captureTimeline?: boolean;
 	ffmpegPath?: string;
+	supervisedRunner?: ProcessRunner;
 	signal?: AbortSignal;
 	onEvent?: (event: FileQcParserEvent) => void;
 }) {
@@ -91,44 +95,62 @@ export async function scanFileQcSignals(options: {
 			onEvent: options.onEvent,
 		});
 
+		const timelineCapture =
+			options.captureTimeline && command.video
+				? createFileQcTimelineCapture(command.video.index)
+				: null;
+		// Output options precede the null muxer destination. The stats pipe
+		// is drained during the scan so it retains no per-frame file.
+		// The Linux guardian consumes FD 3 for its parent heartbeat.
+		const timelineFd = options.supervisedRunner ? 4 : 3;
+		const args = timelineCapture
+			? [
+					...command.args.slice(0, -1),
+					"-enc_time_base:v:0",
+					"filter",
+					"-stats_enc_pre:v:0",
+					`pipe:${timelineFd}`,
+					"-stats_enc_pre_fmt:v:0",
+					"{n} {tb} {pts}",
+					"-",
+				]
+			: command.args;
+
 		signal?.throwIfAborted();
-		const child = spawn(
-			options.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg",
-			command.args,
-			{
+		let timelineEnded = false;
+		const { code: exitCode } = await (
+			options.supervisedRunner ?? createNodeProcessRunner()
+		)
+			.run(options.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg", args, {
 				cwd: command.cwd,
-				stdio: ["ignore", "pipe", "pipe"],
-				killSignal: "SIGKILL",
 				signal,
-			},
-		);
-		const exitCode = await new Promise<number | null>((resolve, reject) => {
-			let processError: Error | null = null;
-			const consume =
-				(parse: (chunk: Uint8Array) => void) => (chunk: Uint8Array) => {
-					if (processError) return;
-					try {
-						parse(chunk);
-					} catch {
-						processError = new Error("File QC could not read FFmpeg evidence");
-						child.kill("SIGKILL");
-					}
-				};
-			child.stdout.on("data", consume(parser.writeProgress));
-			child.stderr.on("data", consume(parser.writeStderr));
-			child.once("error", () => {
-				processError ??= new Error("File QC could not run FFmpeg");
+				abortKillAfterMs: 250,
+				onStdoutChunk: parser.writeProgress,
+				onStderrChunk: parser.writeStderr,
+				extraOutput: timelineCapture
+					? {
+							fd: timelineFd,
+							onChunk: timelineCapture.write,
+							onEnd: () => {
+								timelineEnded = true;
+							},
+						}
+					: undefined,
+			})
+			.catch((error: unknown) => {
+				signal?.throwIfAborted();
+				throw error;
 			});
-			child.once("close", (code) => {
-				if (processError) reject(processError);
-				else resolve(code);
-			});
-		}).catch((error: unknown) => {
-			signal?.throwIfAborted();
-			throw error;
-		});
 		signal?.throwIfAborted();
-		return { exitCode, analysis: parser.finish({ completed: exitCode === 0 }) };
+		const analysis = parser.finish({ completed: exitCode === 0 });
+		const timeline = timelineCapture?.finish(
+			timelineEnded &&
+				analysis.completed &&
+				analysis.progress.ended &&
+				analysis.decodeErrors.count === 0 &&
+				analysis.processErrors.count === 0,
+		);
+		return { exitCode, analysis, timeline: timeline ?? null };
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

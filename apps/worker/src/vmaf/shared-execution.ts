@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { ResourceUnavailableError } from "./resource-admission";
+import {
+	type ResourceAdmissionOptions,
+	ResourceUnavailableError,
+} from "./resource-admission";
 import {
 	VMAF_GPU_COMPUTE_CREDITS,
 	type VmafResourceLeaseContext,
@@ -22,6 +25,7 @@ type Leases = {
 		request: VmafResourceLeaseRequest,
 		signal: AbortSignal,
 		work: (context: VmafResourceLeaseContext) => Promise<T>,
+		admission?: ResourceAdmissionOptions,
 	): Promise<T>;
 };
 
@@ -59,6 +63,7 @@ export function createSharedVmafExecution(deps: {
 				signal: AbortSignal,
 				assertOwned: () => Promise<void>,
 			) => Promise<T>,
+			admission?: ResourceAdmissionOptions,
 		): Promise<T> {
 			if (
 				!Number.isSafeInteger(plan.estimatedBytes) ||
@@ -89,6 +94,11 @@ export function createSharedVmafExecution(deps: {
 			const sample = async (activeSignal = signal) => {
 				activeSignal.throwIfAborted();
 				const host = read();
+				if (
+					admission?.waitForCapacity === false &&
+					(host.budgetBytes === undefined || !Number.isFinite(host.budgetBytes))
+				)
+					throw new ResourceUnavailableError("unknown");
 				const gpu = device ? await device.read(activeSignal) : undefined;
 				const total = gpu?.totalBytes;
 				if (
@@ -121,6 +131,12 @@ export function createSharedVmafExecution(deps: {
 				(!plan.gpu ||
 					available.gpuAvailable === undefined ||
 					available.gpuAvailable >= plan.gpu.bytes);
+			const waitForHeadroom = async () => {
+				signal.throwIfAborted();
+				if (admission?.waitForCapacity === false)
+					throw new ResourceUnavailableError("headroom");
+				await sleep(signal);
+			};
 			for (;;) {
 				const available = await sample();
 				if (
@@ -129,7 +145,7 @@ export function createSharedVmafExecution(deps: {
 				)
 					throw new ResourceUnavailableError("estimate");
 				if (!fits(available)) {
-					await sleep(signal);
+					await waitForHeadroom();
 					continue;
 				}
 				const exclusive = plan.exclusive;
@@ -198,9 +214,10 @@ export function createSharedVmafExecution(deps: {
 						await context.assertOwned();
 						return value;
 					},
+					admission,
 				);
 				if (result !== retry) return result as T;
-				await sleep(signal);
+				await waitForHeadroom();
 			}
 		},
 	};

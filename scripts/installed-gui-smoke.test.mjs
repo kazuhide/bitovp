@@ -357,15 +357,27 @@ test("overrides both root env files, all published ports and the media bind moun
 	assert.match(text, /networks:\n {2}default:\n {4}labels:/);
 	assert.match(text, /networks:\n {2}default:[\s\S]*\n {4}internal: true/);
 	assert.match(text, / {2}web:[\s\S]*ports: !override \[\]/);
+	assert.match(
+		text,
+		/^ {6}AWS_ENDPOINT_URL_S3: "http:\/\/media-fixture\.internal:3200"$/m,
+	);
 	assert.match(text, / {2}gateway:[\s\S]*127\.0\.0\.1::3100/);
 	const media = text.slice(
 		text.indexOf("  fixture-media:"),
 		text.indexOf("\nnetworks:"),
 	);
-	assert.match(media, /"media-fixture\.internal"/);
+	assert.match(
+		media,
+		/aliases: \["media-fixture\.internal", "synthetic-installed-media\.media-fixture\.internal"\]/,
+	);
+	assert.match(media, /"input-previews:\/vod-input-previews"/);
 	assert.doesNotMatch(media, /ports:|fixture-access|network_mode:/);
 	assert(!text.includes("verify-runs"));
 	assert(!text.includes("3330"));
+	assert.doesNotMatch(
+		composeOverride({ id, directory: "/private/smoke", journeys: true }),
+		/AWS_ENDPOINT_URL_S3/,
+	);
 	assert.throws(() =>
 		composeOverride({ id: "main", directory: "/private/smoke" }),
 	);
@@ -855,7 +867,7 @@ test("a run that refuses the FFmpeg directory it is given ends before it makes o
 	}
 });
 test("retains decoded QC coverage and requires durable cancellation and the added installed journeys", () => {
-	assert.equal(CASES.length, 20);
+	assert.equal(CASES.length, 21);
 	assert.equal(
 		CASES[2],
 		"configure CMAF DASH Content Protection in Encoding resources",
@@ -871,6 +883,7 @@ test("retains decoded QC coverage and requires durable cancellation and the adde
 	assert.deepEqual(CASES.slice(14), [
 		"explore installed VOD configuration with Bombadil and replay a fault",
 		"cancel LOCAL QC and retain its result after reload",
+		"read exported File QC evidence and retain an audited review",
 		"keep clip and QC media isolated when switching organizations",
 		"keep Japanese Live VOD and QC details usable across viewport widths",
 		"keep late signed Push receipts and fenced Poll results on their own airing",

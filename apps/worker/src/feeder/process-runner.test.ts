@@ -12,6 +12,54 @@ import { createNodeProcessRunner } from "./process-runner";
  * admission until the child and its output streams physically close.
  */
 describe("createNodeProcessRunner().run", () => {
+	it("streams separate evidence on FD 4 while the guardian uses FD 3", async () => {
+		const runner = createNodeProcessRunner();
+		let stdout = "",
+			stderr = "",
+			timeline = "",
+			timelineClosed = false;
+		const toText = (chunk: Uint8Array) => Buffer.from(chunk).toString("utf8");
+		const outcome = await runner.run(
+			process.execPath,
+			[
+				"-e",
+				`
+				const fs = require("node:fs");
+				const line = Buffer.alloc(2);
+				if (fs.readSync(3, line) !== 2 || line.toString() !== "1\\n") process.exit(65);
+				fs.writeSync(1, "progress");
+				fs.writeSync(2, "analysis");
+				fs.writeSync(4, "frame timeline");
+			`,
+			],
+			{
+				onStdoutChunk: (chunk) => {
+					stdout += toText(chunk);
+				},
+				onStderrChunk: (chunk) => {
+					stderr += toText(chunk);
+				},
+				heartbeat: { intervalMs: 5000, read: () => "1\n" },
+				extraOutput: {
+					fd: 4,
+					onChunk: (chunk) => {
+						timeline += toText(chunk);
+					},
+					onEnd: () => {
+						timelineClosed = true;
+					},
+				},
+			},
+		);
+		expect(outcome).toEqual({ code: 0, stdout: "", stderr: "" });
+		expect({ stdout, stderr, timeline, timelineClosed }).toEqual({
+			stdout: "progress",
+			stderr: "analysis",
+			timeline: "frame timeline",
+			timelineClosed: true,
+		});
+	});
+
 	it.each([
 		"ignored SIGTERM",
 		"failed SIGTERM",
@@ -34,7 +82,11 @@ describe("createNodeProcessRunner().run", () => {
 				capacityBytes: 1,
 				availableBytes: () => 1,
 			});
-			const options = { signal: aborter.signal, abortKillAfterMs: 250 };
+			const options = {
+				signal: aborter.signal,
+				abortKillAfterMs: 250,
+				onStderrChunk: () => {},
+			};
 			first = gate
 				.run(1, aborter.signal, () =>
 					createNodeProcessRunner().run(

@@ -156,6 +156,12 @@ export function VmafLabClient() {
 				</div>
 				{/* : measure an EXISTING finished job from here. */}
 				<div className="flex shrink-0 flex-wrap items-center gap-2">
+					<Link
+						href="/qc/files"
+						className="text-emerald-400 text-sm hover:underline"
+					>
+						{t("fileQc.title")}
+					</Link>
 					{selectedIds.length > 0 ? (
 						<span className="text-xs text-zinc-500">
 							{t("uiX.selectedCount", { count: selectedIds.length })}

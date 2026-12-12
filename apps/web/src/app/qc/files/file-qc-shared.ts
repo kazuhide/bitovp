@@ -1,0 +1,138 @@
+import type { StandardFileQcProfile } from "@bitovp/core";
+import type {
+	FileQcFinding,
+	FileQcJob,
+	FileQcSourceIdentity,
+	FileQcStatus,
+	Prisma,
+	QcProfile,
+} from "@bitovp/db";
+import { z } from "zod";
+
+export type FileQcProfileItem = Pick<
+	QcProfile,
+	| "id"
+	| "slug"
+	| "name"
+	| "description"
+	| "direction"
+	| "revision"
+	| "isBuiltIn"
+	| "rules"
+>;
+export type FileQcProfileList = {
+	standards: StandardFileQcProfile[];
+	items: FileQcProfileItem[];
+};
+
+export type FileQcListItem = Pick<
+	FileQcJob,
+	| "id"
+	| "direction"
+	| "status"
+	| "verdict"
+	| "bucket"
+	| "objectKey"
+	| "progressPct"
+	| "encodingJobId"
+	| "referenceQcJobId"
+> & {
+	createdAt: string;
+	finishedAt: string | null;
+	cancelRequestedAt: string | null;
+};
+
+export type FileQcFindingItem = Pick<
+	FileQcFinding,
+	| "id"
+	| "ruleId"
+	| "category"
+	| "severity"
+	| "ignoredByRegion"
+	| "streamIndex"
+	| "startSec"
+	| "endSec"
+	| "durationSec"
+	| "startFrame"
+	| "endFrame"
+	| "timecodeStart"
+	| "timecodeEnd"
+	| "message"
+	| "measured"
+	| "expected"
+	| "reviewStatus"
+	| "reviewNote"
+> & {
+	hasEvidenceThumbnail: boolean;
+	reviewedAt: string | null;
+};
+
+export type FileQcDetail = FileQcListItem & {
+	profileSnapshot: Prisma.JsonValue;
+	provenance: Prisma.JsonValue;
+	sourceIdentity: FileQcSourceIdentity | null;
+	structuralProbe: Prisma.JsonValue;
+	signalSummary: Prisma.JsonValue;
+	recommendedActions: Prisma.JsonValue;
+	findingCounts: Prisma.JsonValue;
+	error: string | null;
+	targetBytes: string | null;
+	findings: FileQcFindingItem[];
+	nextFindingCursor?: string;
+};
+
+const playbackProbe = z.object({
+	container: z.object({
+		formats: z.array(z.string()),
+		startMs: z.literal(0),
+		durationMs: z.number().positive(),
+	}),
+	video: z
+		.array(
+			z.object({
+				index: z.number().int().nonnegative(),
+				codec: z.literal("h264"),
+				attachedPicture: z.literal(false),
+				startMs: z.literal(0),
+				durationMs: z.number().positive(),
+			}),
+		)
+		.length(1),
+});
+
+export function fileQcPlaybackVideo(key: string, structuralProbe: unknown) {
+	if (!/\.mp4$/iu.test(key)) return null;
+	const probe = playbackProbe.safeParse(structuralProbe);
+	const video = probe.data?.video[0];
+	// The existing interval player addresses offsets from the first frame.
+	// File QC timings are relative to the container, so the two must align.
+	if (!video || !probe.data?.container.formats.includes("mp4")) return null;
+	return {
+		index: video.index,
+		durationSec:
+			Math.min(video.durationMs, probe.data.container.durationMs) / 1000,
+	};
+}
+
+export function fileQcPlaybackRange(
+	video: NonNullable<ReturnType<typeof fileQcPlaybackVideo>>,
+	finding: Pick<FileQcFindingItem, "streamIndex" | "startSec" | "endSec">,
+) {
+	const { streamIndex, startSec, endSec } = finding;
+	if (
+		streamIndex !== video.index ||
+		startSec === null ||
+		endSec === null ||
+		!Number.isFinite(startSec) ||
+		!Number.isFinite(endSec) ||
+		startSec < 0 ||
+		endSec <= startSec ||
+		endSec > video.durationSec
+	)
+		return null;
+	return { startSeconds: startSec, endSeconds: endSec };
+}
+
+export function isActiveFileQcStatus(status: FileQcStatus) {
+	return status !== "FINISHED" && status !== "ERROR" && status !== "CANCELED";
+}

@@ -1,5 +1,6 @@
 import {
 	createResourceAdmission,
+	type ResourceAdmissionOptions,
 	ResourceUnavailableError,
 } from "./resource-admission";
 import {
@@ -59,8 +60,18 @@ export type LocalVmafResources = {
 	begin(signal: AbortSignal): LocalVmafResourceSession;
 	jobCapacity?(): number;
 };
+/** Run bounded CPU-only quality work under the scoring manager's exclusive
+ * reservation. Pass the granted signal to child processes and await their
+ * close before returning. A callback can run sequential stages on this lease. */
+export type LocalQualityWork = <T>(
+	estimatedBytes: number,
+	signal: AbortSignal,
+	work: (signal: AbortSignal, assertOwned: () => Promise<void>) => Promise<T>,
+	admission?: ResourceAdmissionOptions,
+) => Promise<T>;
 export type SharedLocalVmafResources = LocalVmafResources & {
 	jobCapacity(): number;
+	runCpuWork: LocalQualityWork;
 };
 function copyUnit(unit: LocalResourceUnit): LocalResourceUnit {
 	return {
@@ -89,6 +100,7 @@ export function createLocalVmafResources(
 				signal: AbortSignal,
 				assertOwned: () => Promise<void>,
 			) => Promise<T>,
+			admission?: ResourceAdmissionOptions,
 		) => Promise<T>;
 	} = {},
 ): SharedLocalVmafResources {
@@ -199,10 +211,92 @@ export function createLocalVmafResources(
 			drain();
 		});
 	}
+	function executePlan<T>(
+		plan: LocalResourcePlan,
+		signal: AbortSignal,
+		launch: (
+			signal: AbortSignal,
+			assertOwned?: () => Promise<void>,
+		) => Promise<T>,
+		admissionOptions?: ResourceAdmissionOptions,
+	) {
+		if (options.execute)
+			return options.execute(plan, signal, launch, admissionOptions);
+		if (!admission) throw new ResourceUnavailableError("unknown");
+		return admission.run(
+			plan.estimatedBytes,
+			signal,
+			() => launch(signal),
+			plan.exclusive,
+			admissionOptions,
+		);
+	}
 	return {
 		jobCapacity: () => {
 			refresh();
 			return preparationCapacity;
+		},
+		async runCpuWork(estimatedBytes, signal, work, admissionOptions) {
+			signal.throwIfAborted();
+			refresh();
+			const baseline = snapshot as LocalResources;
+			const available = read().budgetBytes;
+			const budget = baseline.budgetBytes;
+			if (
+				budget === undefined ||
+				!Number.isFinite(budget) ||
+				available === undefined ||
+				!Number.isFinite(available)
+			)
+				throw new ResourceUnavailableError("unknown");
+			if (
+				!Number.isSafeInteger(estimatedBytes) ||
+				estimatedBytes <= 0 ||
+				estimatedBytes > budget
+			)
+				throw new ResourceUnavailableError("estimate");
+			const plan: LocalResourcePlan = {
+				threads: 1,
+				decoderThreads: 1,
+				concurrency: 1,
+				estimatedBytes,
+				exclusive: true,
+				manualFallback: false,
+				cpuChargePerComparison: baseline.cpuCapacity,
+			};
+			busy++;
+			pendingRuns++;
+			observeQueue();
+			let waiting = true;
+			try {
+				return await executePlan(
+					plan,
+					signal,
+					async (runSignal, assertOwned) => {
+						pendingRuns--;
+						waiting = false;
+						active++;
+						maxObservedActive = Math.max(maxObservedActive, active);
+						const check = async () => {
+							runSignal.throwIfAborted();
+							await assertOwned?.();
+							runSignal.throwIfAborted();
+						};
+						try {
+							await check();
+							const result = await work(runSignal, check);
+							await check();
+							return result;
+						} finally {
+							active--;
+						}
+					},
+					admissionOptions,
+				);
+			} finally {
+				if (waiting) pendingRuns--;
+				busy--;
+			}
 		},
 		begin(signal) {
 			refresh();
@@ -403,25 +497,15 @@ export function createLocalVmafResources(
 								active--;
 							}
 						};
-						if (options.execute)
-							return await options.execute(plan, signal, launch);
-						if (plan.manualFallback) {
-							if (!fallbackReported) {
-								fallbackReported = true;
-								(options.onDiagnostic ?? console.warn)(
-									"Manual quality resource settings are active; available memory could not be detected, so automatic memory admission is unavailable.",
-								);
-							}
-							return await launch(signal);
+						if (options.execute || !plan.manualFallback)
+							return await executePlan(plan, signal, launch);
+						if (!fallbackReported) {
+							fallbackReported = true;
+							(options.onDiagnostic ?? console.warn)(
+								"Manual quality resource settings are active; available memory could not be detected, so automatic memory admission is unavailable.",
+							);
 						}
-						if (!admission)
-							throw new Error("Local memory admission is unavailable");
-						return await admission.run(
-							plan.estimatedBytes,
-							signal,
-							() => launch(signal),
-							plan.exclusive,
-						);
+						return await launch(signal);
 					} finally {
 						if (waiting) pendingRuns--;
 						busy--;

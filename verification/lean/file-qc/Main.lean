@@ -22,6 +22,11 @@ private structure DeliveryInput where
   artifactChecks : List ArtifactCheck
   deriving FromJson, ToJson
 
+private structure ArtifactFindingInput where
+  outcome : ConstraintOutcome
+  configured : Severity
+  deriving FromJson, ToJson
+
 private structure VerdictInput where
   findings : List Finding
   remediableRules : List String
@@ -99,6 +104,8 @@ private def runRequest (json : Json) : Except String Json := do
   | "ignoreRegions" => evaluate input fun (i : IgnoreInput) =>
     classifyIntervalFinding i.target i.minTriggerMs i.durationMs i.spec i.ruleId
   | "artifactConstraint" => evaluate input evaluateArtifactCheck
+  | "artifactFinding" => evaluate input fun (i : ArtifactFindingInput) =>
+    i.outcome.findingSeverity i.configured
   | "deliverySpec" => evaluateDelivery input
   | "verdict" => evaluate input fun (i : VerdictInput) =>
     computeVerdict i.findings i.remediableRules i.remediationEnabled

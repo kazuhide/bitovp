@@ -1975,8 +1975,11 @@ model FileQcJob {
   referenceQcJob    FileQcJob?      @relation("FileQcReference", fields: [organizationId, referenceQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "FileQcJob_referenceQcJobId_tenant_fkey")
   comparedByJobs    FileQcJob[]     @relation("FileQcReference")
 
+  /// The request's credential UUID is retained even after removal.
   credentialId      String          @db.Uuid
-  credential        Credential      @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  /// Maintained by the database until the job reaches a terminal status.
+  activeCredentialId String?       @db.Uuid
+  credential        Credential?    @relation(fields: [organizationId, activeCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "FileQcJob_activeCredentialId_tenant_fkey")
   namespaceId       String
   bucket            String
   objectKey         String
@@ -2019,6 +2022,7 @@ model FileQcJob {
   @@index([organizationId, qcProfileId])
   @@index([organizationId, referenceQcJobId])
   @@index([organizationId, credentialId, createdAt(sort: Desc)])
+  @@index([organizationId, activeCredentialId])
 }
 
 model FileQcFinding {
@@ -2086,13 +2090,15 @@ model RemediationJob {
   status            RemediationStatus @default(PENDING)
   recipes           Json
   srcCredentialId   String            @db.Uuid
-  srcCredential     Credential        @relation("RemediationSourceCredential", fields: [srcCredentialId], references: [id], onDelete: Restrict)
+  activeSrcCredentialId String?       @db.Uuid
+  srcCredential     Credential?       @relation("RemediationSourceCredential", fields: [organizationId, activeSrcCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "RemediationJob_activeSrcCredentialId_tenant_fkey")
   srcNamespaceId    String
   srcBucket         String
   srcKey            String
   srcSha256         String            @db.Char(64)
   dstCredentialId   String            @db.Uuid
-  dstCredential     Credential        @relation("RemediationDestinationCredential", fields: [dstCredentialId], references: [id], onDelete: Restrict)
+  activeDstCredentialId String?       @db.Uuid
+  dstCredential     Credential?       @relation("RemediationDestinationCredential", fields: [organizationId, activeDstCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "RemediationJob_activeDstCredentialId_tenant_fkey")
   dstNamespaceId    String
   dstBucket         String
   dstKey            String
@@ -2115,6 +2121,8 @@ model RemediationJob {
   @@index([organizationId, outputQcJobId])
   @@index([organizationId, srcCredentialId])
   @@index([organizationId, dstCredentialId])
+  @@index([organizationId, activeSrcCredentialId])
+  @@index([organizationId, activeDstCredentialId])
   @@index([organizationId, status, createdAt(sort: Desc)])
   @@index([organizationId, status, leaseUntil])
 }

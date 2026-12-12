@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AesGcmCipher } from "@bitovp/core";
 import type { AppPrismaClient, ResetCleanupPayload } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,6 +129,40 @@ describe("selected reset", () => {
 		expect(result.deletedCounts).toEqual([
 			{ category: "fileQcReports", count: 4 },
 		]);
+	});
+	it("leaves evidence on the read-only Web volume for Worker cleanup", async () => {
+		const root = await mkdtemp(join(tmpdir(), "file-qc-reset-"));
+		const organizationId = "00000000-0000-4000-8000-0000000000aa";
+		const id = "00000000-0000-4000-8000-0000000000bb";
+		const siblingId = "00000000-0000-4000-8000-0000000000cc";
+		const deleted = join(root, "file-qc", organizationId, id);
+		const retained = join(root, "file-qc", organizationId, siblingId);
+		const f = fixture();
+		vi.stubEnv("VOD_INPUT_PREVIEW_DIR", root);
+		try {
+			for (const directory of [deleted, retained]) {
+				await mkdir(join(directory, "lease"), { recursive: true });
+				await writeFile(join(directory, "lease", "evidence.jpg"), "evidence");
+			}
+			f.tables.fileQcJob?.deleteMany.mockRejectedValueOnce(
+				new Error("database delete failed"),
+			);
+			await expect(
+				deleteSelectedData(f.client, ["fileQcReports"]),
+			).rejects.toThrow("database delete failed");
+			await expect(stat(deleted)).resolves.toBeDefined();
+			await deleteSelectedData(f.client, ["fileQcReports"]);
+			expect(f.tables.fileQcJob?.findMany).not.toHaveBeenCalled();
+			await expect(
+				stat(join(deleted, "lease", "evidence.jpg")),
+			).resolves.toBeDefined();
+			await expect(
+				stat(join(retained, "lease", "evidence.jpg")),
+			).resolves.toBeDefined();
+		} finally {
+			vi.unstubAllEnvs();
+			await rm(root, { force: true, recursive: true });
+		}
 	});
 	it.each([
 		"fileQcJob",

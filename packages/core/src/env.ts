@@ -55,6 +55,12 @@ const envSchema = z.object({
 	/** ffmpeg/ffprobe binaries (P3 feeder, P4 VMAF). PATH lookup by default. */
 	FFMPEG_PATH: z.string().min(1).default("ffmpeg"),
 	FFPROBE_PATH: z.string().min(1).default("ffprobe"),
+	MEDIAINFO_PATH: z
+		.string()
+		.min(1)
+		.default("/usr/local/bin/bitovp-file-qc-mediainfo"),
+	/** Override with an absolute path on the local QC scratch volume. */
+	FILE_QC_WORKDIR: z.string().min(1).optional(),
 	/** Feeder source spool directory (default: <os tmpdir>/bitovp-feeder). */
 	FEEDER_SPOOL_DIR: z.string().min(1).optional(),
 	/** VMAF runner working directory (default: <os tmpdir>/bitovp-vmaf). */

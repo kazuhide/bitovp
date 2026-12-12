@@ -53,8 +53,8 @@ tests):
 - A database outage during verification is a
   `503 {"error":"Token verification is unavailable (database)"}` — your
   credential is fine; retry.
-- **Pagination is the EXCEPTION.** Exactly nine collection routes use cursor
-  pagination — `access-events`, `audit-logs`, `encoding-jobs`, `feeder-sessions` (name-only `liveChannel: {name}`), `live-channels`,
+- **Pagination is the EXCEPTION.** Exactly ten collection routes use cursor
+  pagination — `access-events`, `audit-logs`, `encoding-jobs`, `feeder-sessions` (name-only `liveChannel: {name}`), `file-qc/jobs`, `live-channels`,
   `live-channels/[id]/runs/[runId]/heartbeats` (the per-run heartbeat log, ≤ 500
   rows a page, `from`/`to`/`cursor`), `live-channels/[id]/runs/[runId]/heartbeat-receipts` (Push, default100/max200), `vmaf-jobs`, `webhook-events` (heartbeat pushes are left out unless `includeHeartbeats=1`) — and they are the ones that
   return an envelope with `nextCursor`. Other collections return a bare array
@@ -68,7 +68,7 @@ tests):
   Non-paginated collections have neither `items` nor `nextCursor`,
   and some are unbounded. **Read each route before looping**: neither pagination
   nor arrays are universal.
-- **On the nine that do paginate by cursor, a missing `nextCursor` is the ONLY end-of-list
+- **On the ten that do paginate by cursor, a missing `nextCursor` is the ONLY end-of-list
   signal; a short page does NOT mean the end** (C6). Loop until it is absent.
 - **400 is a SHAPE failure; 422 is a SEMANTIC one.** This is the intended
   distinction for new routes: malformed bodies carry zod issues; valid but
@@ -90,7 +90,7 @@ tests):
   `/api/credentials`, `/api/bitmovin-accounts`, `/api/infrastructure/prewarmed-pools`,
   `/api/live/standby-pools`, settings (including `/api/settings/startup-probes/run`),
   `/api/live-channels/[id]/runs/[runId]/heartbeats/export`,
-  `/api/encoding-native`,
+  `/api/encoding-native`, writes under `/api/file-qc/profiles`,
   and `POST /api/per-title-simulator/encodings/import`.
   Refusal: `403 {"error":"This action requires the ADMIN role","minRole":"ADMIN"}`.
   OPERATOR is also required for credential-bearing reads at
@@ -785,6 +785,30 @@ videos. `GET /api/vmaf-jobs/<id>/preview?resultId=<uuid>` is authenticated,
 feature-gated and version-pinned; no arbitrary URL/key input. Single byte ranges
 are capped at4MiB (206); invalid ranges return416, unavailable/changed media fails
 closed. Missing provenance/FPS and unretained Live captures have no preview.
+
+### File QC for stored media
+
+`GET /api/file-qc/jobs` lists reports in your organization. Use `cursor`, `limit`
+(default 30, maximum 100), `direction`, `status`, `verdict`, or `encodingJobId`.
+`GET /api/file-qc/jobs/<id>` returns the findings, saved profile, and measurements.
+
+An OPERATOR can submit `{\"credentialId\":\"<id>\",\"bucket\":\"input\",\"objectKey\":\"master.mov\"}`
+to `POST /api/file-qc/jobs`. The default direction is `INTAKE`.
+For `OUTPUT`, supply `referenceQcJobId` to compare with an intake report and
+`presetId` to evaluate its DeliverySpec v2 artifact constraints. Supply a
+`requestKey` UUID when submitting work that may need to be retried.
+
+Use `GET /api/file-qc/jobs/<id>/report` for a finished job with
+`format=json`, `pdf`, `notice-ja`, or `notice-en`. An OPERATOR can cancel a job
+through `POST /api/file-qc/jobs/<id>/cancel` and review findings with
+`PATCH /api/file-qc/jobs/<id>/findings/<findingId>`. A waiver requires a reason.
+An OPERATOR signed in to the browser can preview a visual finding for a
+versioned H.264 MP4 in AWS S3 with a zero-origin timeline. The browser uses
+a short-lived grant tied to the finding, session and recorded object version.
+
+`GET /api/file-qc/profiles` lists built-in profiles and organization profiles.
+An ADMIN can add an organization profile with `POST` and edit it with
+`PATCH /api/file-qc/profiles/<id>`. Include `expectedRevision` when editing.
 
 ## Workflow 4 — presets as job templates
 

@@ -232,6 +232,15 @@ export type ProcessRunner = {
 			abortKillAfterMs?: number;
 			/** Consume large probe output incrementally instead of retaining it. */
 			onStdoutLine?: (line: string) => void;
+			cwd?: string;
+			/** Raw output callbacks drain their stream without buffering. */
+			onStdoutChunk?: (chunk: Uint8Array) => void;
+			onStderrChunk?: (chunk: Uint8Array) => void;
+			extraOutput?: {
+				fd: 3 | 4;
+				onChunk(chunk: Uint8Array): void;
+				onEnd(): void;
+			};
 			/** Opt-in guardian protocol: fresh absolute deadlines on private FD 3. */
 			heartbeat?: { intervalMs: number; read(): string };
 		},

@@ -585,7 +585,11 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		expect(evaluateRole("OPERATOR", workOrders, "POST").minRole).toBe(
 			"OPERATOR",
 		);
-		expect(guarded.length).toBe(233);
-		expect(methods.length).toBe(329);
+		// File QC adds authenticated metadata, operator execution and administrator profile edits.
+		const previewPath = "/api/file-qc/jobs/j/findings/f/preview";
+		expect(evaluateRole("VIEWER", previewPath, "GET").allowed).toBe(false);
+		expect(evaluateRole("OPERATOR", previewPath, "GET").allowed).toBe(true);
+		expect(guarded.length).toBe(243);
+		expect(methods.length).toBe(343);
 	});
 });

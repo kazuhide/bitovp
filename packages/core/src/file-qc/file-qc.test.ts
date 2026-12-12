@@ -4,8 +4,9 @@ import {
 	artifactConstraintSchema,
 	evaluateArtifactCheck,
 	evaluateArtifactConstraint,
+	evaluateArtifactDeliverySpec,
 } from "./spec-v2";
-import { allowsFileQcPublication } from "./verdict";
+import { allowsFileQcPublication, computeFileQcVerdict } from "./verdict";
 
 describe("artifact constraints", () => {
 	const input = {
@@ -37,6 +38,15 @@ describe("artifact constraints", () => {
 			path: "video.0.aperture",
 			expect: { eq: null },
 		});
+		expect(
+			evaluateArtifactDeliverySpec(true, [{ constraint }]),
+			"A required artifact fact must be measured",
+		).toBe(false);
+		expect(
+			evaluateArtifactDeliverySpec(true, [
+				{ constraint: { ...constraint, requireMeasured: false } },
+			]),
+		).toBe(true);
 		expect(
 			evaluateArtifactConstraint(constraint, { video: [{ aperture: null }] }),
 		).toBe("pass");
@@ -207,18 +217,19 @@ describe("File QC profile rules", () => {
 	});
 });
 
+const target = {
+	orgId: "org",
+	credentialId: "credential",
+	namespaceId: "store",
+	bucket: "bucket",
+	key: "file.mov",
+	objectVersion: "version",
+	sha256: "1".repeat(64),
+	profileDigest: "2".repeat(64),
+	algorithmVersion: "q1",
+};
+
 it("requires an actual terminal output report even when the identity and findings match", () => {
-	const target = {
-		orgId: "org",
-		credentialId: "credential",
-		namespaceId: "store",
-		bucket: "bucket",
-		key: "file.mov",
-		objectVersion: "version",
-		sha256: "1".repeat(64),
-		profileDigest: "2".repeat(64),
-		algorithmVersion: "q1",
-	};
 	const report = {
 		reportId: "report",
 		target,
@@ -236,6 +247,37 @@ it("requires an actual terminal output report even when the identity and finding
 		allowsFileQcPublication("BLOCK_PUBLISH", target, {
 			...report,
 			status: "FINISHED",
+		}),
+	).toBe(true);
+});
+
+it("keeps an approved fatal waiver blocking publication and the QC verdict", () => {
+	const approval = { actor: "reviewer", reason: "Reviewed the artifact" };
+	const fatal = {
+		id: "finding",
+		ruleId: "DECODE_CORRUPTION",
+		severity: "FATAL" as const,
+		ignoredByRegion: false,
+		review: { WAIVED: { approval } },
+	};
+	const report = {
+		reportId: "report",
+		status: "FINISHED",
+		direction: "OUTPUT",
+		target,
+		findings: [fatal],
+	};
+	const override = { reportId: report.reportId, approval };
+
+	expect(
+		allowsFileQcPublication("BLOCK_PUBLISH", target, report, override),
+		"An approved fatal waiver must keep publication blocked",
+	).toBe(false);
+	expect(computeFileQcVerdict([fatal], [], false)).toBe("FAIL");
+	expect(
+		allowsFileQcPublication("BLOCK_PUBLISH", target, {
+			...report,
+			findings: [{ ...fatal, severity: "ERROR" }],
 		}),
 	).toBe(true);
 });

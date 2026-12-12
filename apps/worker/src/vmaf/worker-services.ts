@@ -91,6 +91,10 @@ export async function createVmafWorkerServices({
 		concurrency: env.VMAF_CONCURRENCY,
 		execute: automaticVmafRuntime?.execute,
 	});
+	const qualityWork = {
+		run: localVmafResources.runCpuWork,
+		supervisedRunner: automaticVmafRuntime?.runner,
+	};
 	const vmafSubsample = env.VMAF_SUBSAMPLE;
 	const resolveModelPath = createVmafModelResolver({
 		sdrDir: env.VMAF_MODEL_DIR,
@@ -239,6 +243,7 @@ export async function createVmafWorkerServices({
 	return {
 		dispatchVmaf,
 		admitVmaf,
+		qualityWork,
 		concurrency: VMAF_JOB_CONCURRENCY,
 		reconcileCloud: vmafCloud.reconcile,
 		isModelAvailable: (model: string) =>

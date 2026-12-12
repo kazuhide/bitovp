@@ -206,6 +206,15 @@ export {
 	feederSrtTargetSchema,
 } from "./feeder/schemas";
 export type {
+	FileQcIgnoreSpec,
+	FileQcInterval,
+	FileQcIntervalFindingInput,
+} from "./file-qc/ignore-regions";
+export {
+	classifyFileQcIntervalFinding,
+	normalizeFileQcIgnoreRegions,
+} from "./file-qc/ignore-regions";
+export type {
 	FileQcStageChecks,
 	QcProfileRules,
 	StandardFileQcProfile,
@@ -217,15 +226,26 @@ export {
 	standardFileQcStageChecks,
 } from "./file-qc/profiles";
 export type {
+	FileQcOutputFinding,
+	FileQcReferenceBinding,
+	FileQcReferenceContext,
+	FileQcReferenceDecision,
+	FileQcReferenceReport,
+	FileQcReferenceStatus,
+} from "./file-qc/reference-diff";
+export { createFileQcReferenceEvaluator } from "./file-qc/reference-diff";
+export type {
 	ArtifactConstraint,
 	ArtifactConstraintOutcome,
 	ArtifactRegexEvidence,
 } from "./file-qc/spec-v2";
 export {
 	artifactConstraintExpectSchema,
+	artifactConstraintFindingSeverity,
 	artifactConstraintSchema,
 	evaluateArtifactConstraint,
 	evaluateArtifactDeliverySpec,
+	resolveArtifactFact,
 } from "./file-qc/spec-v2";
 export type { FileQcDirection, FileQcOnFail } from "./file-qc/types";
 export {
@@ -1208,7 +1228,10 @@ export type {
 	SubmitRefusal,
 	SubmitSuccess,
 } from "./plan/submit";
-export { storedDeliveryPresetId, submitEncodingJob } from "./plan/submit";
+export {
+	storedDeliveryPresetId,
+	submitEncodingJob,
+} from "./plan/submit";
 export {
 	encodingTemplateExportUnavailableReason,
 	planToEncodingTemplateYaml,

@@ -73,6 +73,7 @@ import {
 	FEEDER_TAKEOVER_DRAIN_MS,
 } from "./feeder/processor";
 import { createFeederOrphanReconciler } from "./feeder/reconcile-orphans";
+import { startOwnedFileQcSweep } from "./file-qc/sweep";
 import { createHandlers, HEARTBEAT_SWEEP_JOB } from "./handlers";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "./heartbeat-cadence";
 import { createIngressMonitor } from "./ingress/monitor";
@@ -2456,9 +2457,22 @@ const standardVmaf =
 							orchestratorQueue: orchestratorProducerQueue,
 						},
 					);
+					const stopFileQc = startOwnedFileQcSweep({
+						owns,
+						forEachOrganization,
+						env,
+						prisma,
+						resolveCredential: resolveStorageCredential,
+						allowNewWork: isOrganizationActive,
+						qualityWork: vmafRuntime.qualityWork,
+					});
 					return {
 						close: () =>
-							closeVmafBullWorker(worker, handle.drain, { stopSweep }),
+							closeVmafBullWorker(worker, handle.drain, {
+								stopSweep: async () => {
+									await Promise.all([stopSweep(), stopFileQc()]);
+								},
+							}),
 					};
 				},
 			)

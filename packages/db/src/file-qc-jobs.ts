@@ -1,0 +1,501 @@
+import { randomUUID } from "node:crypto";
+import { redactSecrets, verificationRequestSha256 } from "@bitovp/core";
+import type {
+	FileQcJob,
+	FileQcStatus,
+	FileQcVerdict,
+	Prisma,
+} from "../generated/client";
+import type { AppPrismaClient, AppTransactionClient } from "./client";
+import {
+	FileQcInvalidRequest,
+	type FileQcSourceIdentity,
+	parseFileQcSourceIdentity,
+	requireFileQcOrganization,
+} from "./file-qc-admission";
+
+const activeStatuses = [
+	"PENDING",
+	"STAGING",
+	"PROBING",
+	"ANALYZING",
+	"EVALUATING",
+] as const satisfies readonly FileQcStatus[];
+
+type RunningFileQcStatus = Exclude<(typeof activeStatuses)[number], "PENDING">;
+type FileQcLease = { id: string; leaseToken: string };
+type LeasedFileQcJob = FileQcJob & { leaseToken: string; leaseUntil: Date };
+
+export const FILE_QC_WAITING_FOR_SCAN_CAPACITY = "WAITING_FOR_SCAN_CAPACITY";
+
+const maxAttempts = 3;
+const expiredLeaseError = "File QC worker lease expired after three attempts";
+const scratchCapacityError = "FILE_QC_SCRATCH_CAPACITY_EXCEEDED";
+
+export async function fileQcDatabaseTime(prisma: AppTransactionClient) {
+	const [clock] = await prisma.$queryRaw<{ now: Date }[]>`
+		SELECT (clock_timestamp() AT TIME ZONE 'UTC') AS "now"
+	`;
+	if (!clock) throw new Error("File QC database clock unavailable");
+	return clock.now;
+}
+
+function leaseDeadline(now: Date, leaseMs: number): Date {
+	if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > 86_400_000)
+		throw new RangeError("Invalid File QC lease duration");
+	return new Date(now.getTime() + leaseMs);
+}
+
+async function lockFileQcJob(
+	tx: AppTransactionClient,
+	organizationId: string,
+	id: string,
+) {
+	const [job] = await tx.$queryRaw<
+		Pick<
+			FileQcJob,
+			| "id"
+			| "status"
+			| "leaseToken"
+			| "leaseUntil"
+			| "cancelRequestedAt"
+			| "attempts"
+			| "startedAt"
+			| "progressPct"
+			| "currentStage"
+			| "sourceIdentity"
+		>[]
+	>`
+		SELECT id, status, "leaseToken", "leaseUntil", "cancelRequestedAt", attempts,
+			"startedAt", "progressPct", "currentStage", "sourceIdentity"
+		FROM "FileQcJob"
+		WHERE "organizationId" = ${organizationId}::uuid AND id = ${id}::uuid
+		FOR UPDATE
+	`;
+	return job;
+}
+
+type LockedJob = NonNullable<Awaited<ReturnType<typeof lockFileQcJob>>>;
+
+function canRun(job: LockedJob): boolean {
+	return activeStatuses.some((status) => status === job.status);
+}
+
+function ownsLiveLease(
+	job: LockedJob | undefined,
+	lease: FileQcLease,
+	now: Date,
+): job is LockedJob & { leaseUntil: Date } {
+	return Boolean(
+		job &&
+			canRun(job) &&
+			job.leaseToken === lease.leaseToken &&
+			job.leaseUntil &&
+			job.leaseUntil > now,
+	);
+}
+
+const clearedLease = { leaseToken: null, leaseUntil: null, currentStage: null };
+
+/** Authorize reclaim of a Worker-owned spool in the client's tenant. */
+export async function authorizeFileQcSpoolReclaim(
+	prisma: AppPrismaClient,
+	lease: FileQcLease & { organizationId: string },
+): Promise<boolean> {
+	const organizationId = requireFileQcOrganization(prisma);
+	if (lease.organizationId !== organizationId) return false;
+	return prisma.$transaction(async (tx) => {
+		const job = await lockFileQcJob(tx, organizationId, lease.id);
+		// A removed job or superseded token cannot be renewed.
+		if (!job || job.leaseToken !== lease.leaseToken) return true;
+		const now = await fileQcDatabaseTime(tx);
+		if (ownsLiveLease(job, lease, now)) return false;
+		// Clear the expired token before releasing the lock, including when
+		// the database clock later moves backward. Claim still owns retries.
+		await tx.fileQcJob.update({
+			where: { id: lease.id, organizationId },
+			data: clearedLease,
+		});
+		return true;
+	});
+}
+
+function claimableFileQcWhere(organizationId: string, now: Date) {
+	return {
+		organizationId,
+		status: { in: [...activeStatuses] },
+		OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+	} satisfies Prisma.FileQcJobWhereInput;
+}
+
+const claimableFileQcOrder = [
+	{ createdAt: "asc" },
+	{ id: "asc" },
+] satisfies Prisma.FileQcJobOrderByWithRelationInput[];
+
+export type FileQcDiscoveryCursor = {
+	through: Date;
+	after: Pick<FileQcJob, "createdAt" | "id">;
+};
+
+/** Includes abandoned jobs that the sweep needs to settle after cancellation or exhaustion. */
+export async function findClaimableFileQcJobs(
+	prisma: AppPrismaClient,
+	limit = 25,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	if (!Number.isSafeInteger(limit) || limit <= 0)
+		throw new RangeError("Invalid File QC discovery limit");
+	return prisma.$transaction(async (tx) => {
+		const now = await fileQcDatabaseTime(tx);
+		return tx.fileQcJob.findMany({
+			where: claimableFileQcWhere(organizationId, now),
+			orderBy: claimableFileQcOrder,
+			select: { id: true, organizationId: true },
+			take: limit,
+		});
+	});
+}
+
+/** Seek past examined candidates while keeping one pass finite during new submissions. */
+export async function pageClaimableFileQcJobs(
+	prisma: AppPrismaClient,
+	limit: number,
+	cursor?: FileQcDiscoveryCursor,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	if (
+		!Number.isSafeInteger(limit) ||
+		limit <= 0 ||
+		!Number.isSafeInteger(limit + 1)
+	)
+		throw new RangeError("Invalid File QC discovery limit");
+	return prisma.$transaction(async (tx) => {
+		const now = await fileQcDatabaseTime(tx);
+		const through = cursor?.through ?? now;
+		const after = cursor?.after;
+		const rows = await tx.fileQcJob.findMany({
+			where: {
+				...claimableFileQcWhere(organizationId, now),
+				createdAt: { lte: through },
+				...(after
+					? {
+							AND: [
+								{
+									OR: [
+										{ createdAt: { gt: after.createdAt } },
+										{ createdAt: after.createdAt, id: { gt: after.id } },
+									],
+								},
+							],
+						}
+					: {}),
+			},
+			orderBy: claimableFileQcOrder,
+			select: { id: true, organizationId: true, createdAt: true },
+			take: limit + 1,
+		});
+		return {
+			through,
+			candidates: rows.slice(0, limit),
+			hasMore: rows.length > limit,
+		};
+	});
+}
+
+export async function claimFileQcJob(
+	prisma: AppPrismaClient,
+	input: {
+		id: string;
+		leaseMs: number;
+		scratchBudget?: { availableBytes: bigint; maximumBytes: bigint };
+	},
+): Promise<LeasedFileQcJob | null> {
+	const organizationId = requireFileQcOrganization(prisma);
+	const where = { id: input.id, organizationId };
+	return prisma.$transaction(async (tx) => {
+		const job = await lockFileQcJob(tx, organizationId, input.id);
+		if (!job || !canRun(job)) return null;
+		// Check after the row lock so a worker that waited on it uses DB time.
+		const now = await fileQcDatabaseTime(tx);
+		if (job.leaseUntil && job.leaseUntil > now) return null;
+		if (job.cancelRequestedAt || job.attempts >= maxAttempts) {
+			await tx.fileQcJob.update({
+				where,
+				data: {
+					...clearedLease,
+					status: job.cancelRequestedAt ? "CANCELED" : "ERROR",
+					finishedAt: now,
+					error: job.cancelRequestedAt ? null : expiredLeaseError,
+				},
+			});
+			return null;
+		}
+		if (input.scratchBudget) {
+			let sourceBytes = 0n;
+			try {
+				sourceBytes = BigInt(
+					parseFileQcSourceIdentity(job.sourceIdentity).size,
+				);
+			} catch (error) {
+				// Let the regular Worker path diagnose old or invalid identity data.
+				if (!(error instanceof FileQcInvalidRequest)) throw error;
+			}
+			if (sourceBytes > input.scratchBudget.maximumBytes) {
+				await tx.fileQcJob.update({
+					where,
+					data: {
+						...clearedLease,
+						status: "ERROR",
+						finishedAt: now,
+						error: scratchCapacityError,
+					},
+				});
+				return null;
+			}
+			if (sourceBytes > input.scratchBudget.availableBytes) return null;
+		}
+		const leaseToken = randomUUID();
+		const leaseUntil = leaseDeadline(now, input.leaseMs);
+		const claimed = await tx.fileQcJob.update({
+			where,
+			data: {
+				status: "STAGING",
+				currentStage: "STAGING",
+				progressPct: 0,
+				attempts: { increment: 1 },
+				startedAt: job.startedAt ?? now,
+				error: null,
+				finishedAt: null,
+				leaseToken,
+				leaseUntil,
+			},
+		});
+		return { ...claimed, leaseToken, leaseUntil };
+	});
+}
+
+const stageOrder: readonly FileQcStatus[] = activeStatuses;
+
+export async function renewFileQcLease(
+	prisma: AppPrismaClient,
+	lease: FileQcLease,
+	input: {
+		leaseMs: number;
+		status?: RunningFileQcStatus;
+		progressPct?: number;
+		currentStage?: string;
+	},
+): Promise<boolean> {
+	const organizationId = requireFileQcOrganization(prisma);
+	if (
+		input.progressPct !== undefined &&
+		(!Number.isInteger(input.progressPct) ||
+			input.progressPct < 0 ||
+			input.progressPct > 100)
+	) {
+		throw new RangeError("Invalid File QC progress");
+	}
+	return prisma.$transaction(async (tx) => {
+		const job = await lockFileQcJob(tx, organizationId, lease.id);
+		if (!job) return false;
+		const now = await fileQcDatabaseTime(tx);
+		if (!ownsLiveLease(job, lease, now) || job.cancelRequestedAt) return false;
+		const deadline = leaseDeadline(now, input.leaseMs);
+		const canAdvanceStage =
+			input.status === undefined ||
+			stageOrder.indexOf(input.status) >= stageOrder.indexOf(job.status);
+		await tx.fileQcJob.update({
+			where: { id: lease.id, organizationId },
+			data: {
+				leaseUntil: job.leaseUntil > deadline ? job.leaseUntil : deadline,
+				status: canAdvanceStage ? input.status : undefined,
+				currentStage: canAdvanceStage
+					? (input.currentStage ?? input.status)
+					: undefined,
+				progressPct:
+					input.progressPct === undefined
+						? undefined
+						: Math.max(job.progressPct, input.progressPct),
+			},
+		});
+		return true;
+	});
+}
+
+export type FileQcFindingData = Omit<
+	Prisma.FileQcFindingCreateManyInput,
+	| "organizationId"
+	| "qcJobId"
+	| "reviewStatus"
+	| "reviewNote"
+	| "reviewedBy"
+	| "reviewedAt"
+	| "createdAt"
+>;
+
+export type FileQcTimeSeriesData = Omit<
+	Prisma.FileQcTimeSeriesCreateManyInput,
+	"organizationId" | "qcJobId" | "createdAt"
+>;
+
+export type FinalizeFileQcJobInput = {
+	verdict: FileQcVerdict;
+	sourceIdentity: FileQcSourceIdentity;
+	targetSha256: string;
+	targetBytes: bigint;
+	provenance: Prisma.InputJsonValue;
+	structuralProbe: Prisma.InputJsonValue;
+	signalSummary?: Prisma.InputJsonValue;
+	recommendedActions?: Prisma.InputJsonValue;
+	findingCounts?: Prisma.InputJsonValue;
+	findings?: readonly FileQcFindingData[];
+	timeSeries?: readonly FileQcTimeSeriesData[];
+};
+
+class LeaseExpiredDuringFinalization extends Error {}
+
+/** Findings and time series only become visible with the terminal report. */
+export async function finalizeFileQcJob(
+	prisma: AppPrismaClient,
+	lease: FileQcLease,
+	input: FinalizeFileQcJobInput,
+): Promise<boolean> {
+	const organizationId = requireFileQcOrganization(prisma);
+	try {
+		return await prisma.$transaction(async (tx) => {
+			const job = await lockFileQcJob(tx, organizationId, lease.id);
+			if (!job) return false;
+			const now = await fileQcDatabaseTime(tx);
+			if (!ownsLiveLease(job, lease, now) || job.cancelRequestedAt)
+				return false;
+			const sourceIdentity = parseFileQcSourceIdentity(input.sourceIdentity);
+			if (
+				verificationRequestSha256(sourceIdentity) !==
+					verificationRequestSha256(job.sourceIdentity) ||
+				input.targetBytes !== BigInt(sourceIdentity.size)
+			) {
+				throw new Error("File QC evidence does not match the pinned source");
+			}
+
+			const resultScope = { organizationId, qcJobId: lease.id };
+			await tx.fileQcFinding.deleteMany({ where: resultScope });
+			await tx.fileQcTimeSeries.deleteMany({ where: resultScope });
+			if (input.findings?.length)
+				await tx.fileQcFinding.createMany({
+					data: input.findings.map((finding) => ({
+						...finding,
+						...resultScope,
+					})),
+				});
+			if (input.timeSeries?.length)
+				await tx.fileQcTimeSeries.createMany({
+					data: input.timeSeries.map((series) => ({
+						...series,
+						...resultScope,
+					})),
+				});
+			const finishedAt = await fileQcDatabaseTime(tx);
+			if (job.leaseUntil <= finishedAt)
+				throw new LeaseExpiredDuringFinalization();
+			await tx.fileQcJob.update({
+				where: { id: lease.id, organizationId },
+				data: {
+					...clearedLease,
+					status: "FINISHED",
+					progressPct: 100,
+					verdict: input.verdict,
+					sourceIdentity,
+					targetSha256: input.targetSha256,
+					targetBytes: input.targetBytes,
+					provenance: input.provenance,
+					structuralProbe: input.structuralProbe,
+					signalSummary: input.signalSummary,
+					recommendedActions: input.recommendedActions,
+					findingCounts: input.findingCounts,
+					error: null,
+					finishedAt,
+				},
+			});
+			return true;
+		});
+	} catch (error) {
+		if (error instanceof LeaseExpiredDuringFinalization) return false;
+		throw error;
+	}
+}
+
+/** A cancellation requested before this write wins over both retry and failure. */
+export async function failFileQcJob(
+	prisma: AppPrismaClient,
+	lease: FileQcLease,
+	input: {
+		error: string;
+		retry?: boolean;
+		waitForScratch?: boolean;
+		waitForScanCapacity?: boolean;
+	},
+): Promise<boolean> {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockFileQcJob(tx, organizationId, lease.id);
+		if (!job) return false;
+		const now = await fileQcDatabaseTime(tx);
+		if (!ownsLiveLease(job, lease, now)) return false;
+		const canceled = job.cancelRequestedAt !== null;
+		const waitingForCapacity =
+			!canceled &&
+			job.attempts > 0 &&
+			((input.waitForScratch === true && job.status === "STAGING") ||
+				(input.waitForScanCapacity === true &&
+					job.status === "PROBING" &&
+					job.currentStage === FILE_QC_WAITING_FOR_SCAN_CAPACITY));
+		const retry =
+			waitingForCapacity ||
+			(!canceled && input.retry === true && job.attempts < maxAttempts);
+		await tx.fileQcJob.update({
+			where: { id: lease.id, organizationId },
+			data: {
+				...clearedLease,
+				status: canceled ? "CANCELED" : retry ? "PENDING" : "ERROR",
+				attempts: waitingForCapacity ? { decrement: 1 } : undefined,
+				progressPct: waitingForCapacity ? 0 : undefined,
+				error: canceled ? null : redactSecrets(input.error).slice(0, 2_000),
+				finishedAt: retry ? null : now,
+			},
+		});
+		return true;
+	});
+}
+
+/** Queued or abandoned work cancels immediately; an active worker owns cleanup. */
+export async function requestFileQcCancellation(
+	prisma: AppPrismaClient,
+	id: string,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	const where = { id, organizationId };
+	return prisma.$transaction(async (tx) => {
+		const job = await lockFileQcJob(tx, organizationId, id);
+		if (!job) return null;
+		if (!canRun(job)) return tx.fileQcJob.findUnique({ where });
+
+		const now = await fileQcDatabaseTime(tx);
+		const cancelRequestedAt = job.cancelRequestedAt ?? now;
+		if (job.leaseUntil && job.leaseUntil > now)
+			return job.cancelRequestedAt
+				? tx.fileQcJob.findUnique({ where })
+				: tx.fileQcJob.update({ where, data: { cancelRequestedAt } });
+
+		return tx.fileQcJob.update({
+			where,
+			data: {
+				...clearedLease,
+				status: "CANCELED",
+				cancelRequestedAt,
+				finishedAt: now,
+				error: null,
+			},
+		});
+	});
+}

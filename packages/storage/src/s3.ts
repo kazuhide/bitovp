@@ -22,6 +22,7 @@ import {
 	type ObjectStorageBrowser,
 	ObjectVersionMismatchError,
 	type PutObjectInput,
+	VersionExpectationUnsupportedError,
 } from "./types";
 
 /**
@@ -276,6 +277,38 @@ export function createS3Browser(
 			// non-Node runtime, which the feeder never runs in.
 			if (!body || typeof body.pipe !== "function") {
 				throw new Error("S3 GetObject returned no readable body stream");
+			}
+			const expected = input.expect;
+			if (input.expectSize !== undefined) {
+				const missingIdentity =
+					res.ContentLength === undefined ||
+					(expected?.etag !== undefined && !res.ETag) ||
+					(expected?.versionId !== undefined &&
+						(!res.VersionId || res.VersionId === "null"));
+				const mismatch =
+					res.ContentLength !== input.expectSize ||
+					res.ContentRange !== undefined ||
+					res.$metadata?.httpStatusCode === 206 ||
+					(expected?.etag !== undefined && res.ETag !== expected.etag) ||
+					(expected?.versionId !== undefined &&
+						res.VersionId !== expected.versionId);
+				if (missingIdentity || mismatch) {
+					// A compatible endpoint can return 200 while ignoring If-Match or
+					// VersionId. Validate the response identity before reading any bytes.
+					(body as unknown as { destroy?: () => void }).destroy?.();
+					if (missingIdentity)
+						throw new VersionExpectationUnsupportedError(
+							input.bucket,
+							input.key,
+							expected ?? {},
+							"the GET response omitted the required identity metadata",
+						);
+					throw new ObjectVersionMismatchError(
+						input.bucket,
+						input.key,
+						expected ?? {},
+					);
+				}
 			}
 			// Range support is OPTIONAL in HTTP, and GENERIC_S3 points at whatever
 			// endpoint the customer configured (C10: Akamai/Linode, OCI, MinIO,

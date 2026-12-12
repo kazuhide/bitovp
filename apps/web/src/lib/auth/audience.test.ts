@@ -194,6 +194,24 @@ const PRIMARY_SURFACES: readonly SurfaceContract[] = [
 	},
 	{ page: "/qc", floor: "VIEWER", api: "/api/vmaf-jobs", method: "GET" },
 	{
+		page: "/qc/files",
+		floor: "VIEWER",
+		api: "/api/file-qc/jobs",
+		method: "GET",
+	},
+	{
+		page: "/qc/profiles",
+		floor: "VIEWER",
+		api: "/api/file-qc/profiles",
+		method: "GET",
+	},
+	{
+		page: "/qc/files/[id]",
+		floor: "VIEWER",
+		api: "/api/file-qc/jobs/job-1",
+		method: "GET",
+	},
+	{
 		page: "/settings/api-coverage",
 		floor: "VIEWER",
 	},
@@ -430,6 +448,36 @@ const MIXED_SURFACES: readonly SurfaceContract[] = [
 	},
 	{ page: "/presets", floor: "OPERATOR", api: "/api/presets", method: "POST" },
 	{ page: "/qc", floor: "OPERATOR", api: "/api/vmaf-jobs", method: "POST" },
+	{
+		page: "/storage",
+		floor: "OPERATOR",
+		api: "/api/file-qc/jobs",
+		method: "POST",
+	},
+	{
+		page: "/qc/profiles",
+		floor: "ADMIN",
+		api: "/api/file-qc/profiles",
+		method: "POST",
+	},
+	{
+		page: "/qc/profiles",
+		floor: "ADMIN",
+		api: "/api/file-qc/profiles/profile-1",
+		method: "PATCH",
+	},
+	{
+		page: "/qc/files/[id]",
+		floor: "OPERATOR",
+		api: "/api/file-qc/jobs/job-1/cancel",
+		method: "POST",
+	},
+	{
+		page: "/qc/files/[id]",
+		floor: "OPERATOR",
+		api: "/api/file-qc/jobs/job-1/findings/finding-1",
+		method: "PATCH",
+	},
 	{
 		page: "/qc/[id]",
 		floor: "OPERATOR",

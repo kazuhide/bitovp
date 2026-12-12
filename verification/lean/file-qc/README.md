@@ -40,6 +40,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
 | `artifactConstraint` | `ArtifactCheck` with a normalized scalar and optional regex evidence | `pass`, `unmeasuredFail`, `skippedOptional` or a tagged failure |
+| `artifactFinding` | Artifact constraint outcome and configured severity | Effective finding severity or `null` for a passing or skipped check |
 | `deliverySpec` | `formatVersion`, `planCompliant` and `artifactChecks` | Compliance boolean. Version 1 requires an empty artifact checklist |
 | `verdict` | Findings, remediable rule IDs and remediation setting | `PASS`, `PASS_WITH_WARNINGS`, `NEEDS_REMEDIATION` or `FAIL` |
 | `publish` | Gate mode, expected target, completed QC report and optional report-bound approval | Publication decision |

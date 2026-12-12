@@ -1,6 +1,7 @@
 "use client";
 
 import {
+	ClipboardCheck,
 	Download,
 	FolderOpen,
 	Link as LinkIcon,
@@ -51,6 +52,7 @@ type ObjectTableProps = {
 	onCopyUri?: (path: string) => void;
 	/** ffprobe preview of one object (browser only, not the wizard picker). */
 	onInspect?: (key: string, size?: number) => void;
+	onRunFileQc?: (key: string, trigger: HTMLButtonElement) => void;
 	/** Present ⇒ searching happens server-side (see ObjectTableSearch). */
 	search?: ObjectTableSearch;
 };
@@ -68,6 +70,7 @@ export function ObjectTable({
 	onUseAsOutput,
 	onCopyUri,
 	onInspect,
+	onRunFileQc,
 	search,
 }: ObjectTableProps) {
 	const { t } = useT();
@@ -232,6 +235,19 @@ export function ObjectTable({
 											>
 												<ScanSearch aria-hidden className="h-3.5 w-3.5" />
 												{t("storage.inspect")}
+											</Button>
+										) : null}
+										{onRunFileQc && !obj.key.endsWith("/") ? (
+											<Button
+												variant="ghost"
+												size="sm"
+												aria-label={`${t("fileQc.start")} ${obj.key}`}
+												onClick={(event) =>
+													onRunFileQc(obj.key, event.currentTarget)
+												}
+											>
+												<ClipboardCheck aria-hidden className="h-3.5 w-3.5" />
+												{t("fileQc.start")}
 											</Button>
 										) : null}
 										{onCopyUri ? (

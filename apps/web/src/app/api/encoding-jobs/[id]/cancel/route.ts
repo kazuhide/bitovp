@@ -33,6 +33,10 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				id,
 				status: { in: ["QUEUED", "RUNNING"] },
 				cancelRequested: false,
+				OR: [
+					{ fileQcPublicationPhase: null },
+					{ fileQcPublicationPhase: { not: "PROMOTING" } },
+				],
 			},
 			data: { cancelRequested: true },
 		});

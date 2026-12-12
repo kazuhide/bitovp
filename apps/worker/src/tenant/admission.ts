@@ -15,6 +15,7 @@ import {
 	hasCommittedStart,
 	suppressInactiveProvision,
 } from "../live/reconcile-stranded-runs";
+import { outsideFileQcDeliveryWhere } from "../orchestrator/file-qc-delivery-attempt";
 import { roleManifestStopPendingWhere } from "../orchestrator/manifest-stop-recovery";
 import { claimableWhere } from "../orchestrator/processor";
 import { scheduledStartScheduleId } from "../scheduler/schedule-outcome";
@@ -90,6 +91,7 @@ export async function admitInactiveOrganization(
 				select: {
 					cancelRequested: true,
 					bitmovinEncodingId: true,
+					fileQcPublicationPhase: true,
 					stepLog: true,
 					status: true,
 					updatedAt: true,
@@ -98,6 +100,10 @@ export async function admitInactiveOrganization(
 		const claimable = claimableWhere(id, ["QUEUED", "RUNNING"], new Date());
 		const canContinue = async (row: Awaited<ReturnType<typeof read>>) => {
 			if (!row) return false;
+			// AWAITING has no authorization for a destination write yet.
+			if (row.fileQcPublicationPhase === "AWAITING_FILE_QC")
+				return row.cancelRequested;
+			if (row.fileQcPublicationPhase === "PROMOTING") return true;
 			if (
 				row.cancelRequested ||
 				(row.bitmovinEncodingId &&
@@ -126,6 +132,7 @@ export async function admitInactiveOrganization(
 				cancelRequested: false,
 				updatedAt: row.updatedAt,
 				NOT: roleManifestStopPendingWhere,
+				AND: [outsideFileQcDeliveryWhere],
 			},
 			data: {
 				status: "ERROR",

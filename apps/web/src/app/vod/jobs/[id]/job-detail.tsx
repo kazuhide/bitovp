@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { FileQcPublicationSummary } from "@/app/api/encoding-jobs/[id]/route";
 import {
 	JobAnalysisPanel,
 	useJobAnalysis,
@@ -50,6 +51,7 @@ import {
 	ChangeEncodingPriority,
 	MoveEncodingInfrastructure,
 } from "./encoding-priority";
+import { FileQcPublicationStatus } from "./file-qc-publication-status";
 import { InputFilesPanel } from "./input-files-panel";
 import { OverviewStrip } from "./overview-strip";
 import { PerTitleResultsPanel } from "./per-title-results-panel";
@@ -83,6 +85,7 @@ type JobRow = JobListItem & {
 	qcVerdict?: QcVerdict | null;
 	/** Delivery-forced timestamp . */
 	qcOverriddenAt?: string | null;
+	fileQcPublication?: FileQcPublicationSummary;
 	/** Template provenance : copied at launch; optional so a
 	 * response cached before the columns existed still renders. */
 	presetRevision?: number | null;
@@ -312,7 +315,8 @@ export function JobDetail({
 
 	const row = job.data;
 	const entries = stepLogSchema.safeParse(row.stepLog);
-	const links = row.playbackLinks ?? [];
+	const fileQcPublication = row.fileQcPublication;
+	const links = fileQcPublication ? [] : (row.playbackLinks ?? []);
 	/**
 	 * Playable NOW, per : a finished job only (rev433 —
 	 * a running job's manifests, just-in-time or post-encoding, are not
@@ -422,7 +426,10 @@ export function JobDetail({
 	// QUEUED/RUNNING) — the button is replaced by that derived indicator.
 	const isActive = isActiveJobStatus(row.status);
 	const canceling = row.cancelRequested && isActive;
-	const cancelable = isActive && !row.cancelRequested;
+	const cancelable =
+		isActive &&
+		!row.cancelRequested &&
+		fileQcPublication?.phase !== "PROMOTING";
 	const activeEncoding = entries.success
 		? entries.data.find(
 				(entry) =>
@@ -472,6 +479,9 @@ export function JobDetail({
 						</span>
 					) : null}
 				</div>
+				{fileQcPublication ? (
+					<FileQcPublicationStatus {...fileQcPublication} />
+				) : null}
 				<RoleAccess control="vod.job.detail">
 					<div className="flex flex-wrap items-center gap-2">
 						<Button
@@ -700,7 +710,7 @@ export function JobDetail({
 								/>
 							) : null}
 
-							{detail?.plan.qc?.gate ? (
+							{!fileQcPublication && detail?.plan.qc?.gate ? (
 								<QcGatePanel
 									gate={detail.plan.qc.gate}
 									verdict={row.qcVerdict ?? null}
@@ -940,7 +950,7 @@ export function JobDetail({
 							{entries.success ? (
 								<ResourcesTab
 									entries={entries.data}
-									jobId={id}
+									jobId={fileQcPublication ? undefined : id}
 									plan={row.plan}
 								/>
 							) : (

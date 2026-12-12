@@ -228,6 +228,15 @@ enum EncodingJobStatus {
   QC_FAILED
 }
 
+enum FileQcPublicationPhase {
+  ADMITTED
+  AWAITING_FILE_QC
+  PROMOTING
+  PUBLISHED
+  BLOCKED
+  CANCELED
+}
+
 /// Durable acceptance receipt for a paid GUI create request. Kept after deletion
 /// and reset so a delayed retry cannot create another resource.
 model CreateRequest {
@@ -387,6 +396,13 @@ model EncodingJob {
   /// the override route's atomic QC_FAILED→QUEUED claim (audited there);
   /// the evidence report states it — a forced delivery is never silent.
   qcOverriddenAt     DateTime?
+  /// Separate from VMAF; null for existing encoding jobs.
+  fileQcPublicationPhase FileQcPublicationPhase?
+  fileQcPublicationContext Json?
+  fileQcPublicationReportId String? @db.Uuid
+  fileQcPublicationReport FileQcJob? @relation("EncodingFileQcPublicationReport", fields: [fileQcPublicationReportId], references: [id], onDelete: SetNull)
+  fileQcPromotionIntent Json?
+  fileQcPublicationReceipt Json?
   error              String?
   /// The moment the orchestrator's SINGLE terminal transition wrote FINISHED
   /// (review-259 116-A1). `updatedAt` is NOT that moment: it is @updatedAt,
@@ -432,6 +448,7 @@ model EncodingJob {
   @@index([finishedAt(sort: Desc)])
   @@index([bitmovinAccountId])
   @@index([presetId])
+  @@index([organizationId, fileQcPublicationReportId], map: "EncodingJob_file_qc_publication_report_idx")
 
   @@unique([organizationId, id])
   @@index([organizationId])
@@ -1982,6 +1999,7 @@ model FileQcJob {
   referenceSnapshot Json?
   referenceQcJob    FileQcJob?      @relation("FileQcReference", fields: [organizationId, referenceQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "FileQcJob_referenceQcJobId_tenant_fkey")
   comparedByJobs    FileQcJob[]     @relation("FileQcReference")
+  publicationFor    EncodingJob[]  @relation("EncodingFileQcPublicationReport")
 
   /// The request's credential UUID is retained even after removal.
   credentialId      String          @db.Uuid

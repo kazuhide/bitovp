@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import {
+	compileFileQcStagingOperations,
+	compilePlan,
+	type EncodingJobCreateData,
+	type EncodingPlanInput,
+	type FileQcPublicationAdmission,
+	type FileQcTargetIdentity,
+	initStepLog,
 	type StandardFileQcProfile,
+	submitFileQcEncodingJob,
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,12 +19,14 @@ import {
 	type AppTransactionClient,
 	createPrismaClient,
 } from "./client";
+import { findOrganizationDeliveryPreset } from "./delivery-presets";
 import {
 	createFileQcJob,
 	FileQcInvalidRequest,
 	FileQcRequestConflict,
 	type FileQcSourceIdentity,
 	parseFileQcProfileSnapshot,
+	parseFileQcSourceIdentity,
 	prepareFileQcJobData,
 } from "./file-qc-admission";
 import {
@@ -31,6 +41,21 @@ import {
 	renewFileQcLease,
 	requestFileQcCancellation,
 } from "./file-qc-jobs";
+import {
+	admitFileQcPublication,
+	beginFileQcPromotion,
+	completeFileQcPublication,
+	createAndPinFileQcPublicationReport,
+	ENCODING_ATTEMPT_LEASE_MS,
+	fileQcPublicationTriggerKey,
+	findRecoverableFileQcPublications,
+	pinFileQcPublicationReport,
+	prepareFileQcPublication,
+	readFileQcPromotionCandidate,
+	updateFileQcPublicationAttempt,
+	type VerifiedFileQcDelivery,
+} from "./file-qc-publication";
+import { createAdmittedFileQcEncodingJob } from "./file-qc-publication-submission";
 import {
 	createQcProfile,
 	reviewFileQcFinding,
@@ -86,6 +111,50 @@ const runtimeProfile = {
 	standardProfile: "STANDARD_FULL_GUARD",
 };
 const sourceIdentity = { versionId: "published-version", size: 42 };
+
+const publicationSourceVersion = {
+	size: 160,
+	versionId: "input-version",
+	etag: '"input"',
+};
+const publicationStagedVersion = {
+	size: 144,
+	versionId: "staged-version",
+	etag: '"staged"',
+};
+const publicationOutputVersion = {
+	size: 144,
+	versionId: "output-version",
+	etag: '"output"',
+};
+const publicationDigest = "b".repeat(64);
+const publicationProfile = {
+	formatVersion: 1,
+	rules: runtimeProfile,
+	artifactConstraints: [
+		{
+			id: "FRAME_COUNT",
+			requirement: "20 video frames",
+			path: "video.0.frameCount",
+			expect: { eq: 20 },
+		},
+	],
+};
+const timelineFixture = {
+	clock: "FILTER_PRESENTATION",
+	streamIndex: 0,
+	timeBase: { num: 1, den: 25 },
+	frameCount: 20,
+	firstPts: 0,
+	lastPts: 19,
+	cadenceTicks: 1,
+};
+const publicationScan = {
+	completed: true,
+	progress: { ended: true },
+	decodeErrors: { count: 0 },
+	processErrors: { count: 0 },
+};
 
 function runtimeJobData(credentialId: string) {
 	return {
@@ -261,6 +330,264 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			return job;
 		}
 
+		async function finishPublicationReport(
+			report: FileQcJob,
+			sha256: string,
+			options: { missingConstraint?: boolean; missingTimeline?: boolean } = {},
+		) {
+			const identity = parseFileQcSourceIdentity(report.sourceIdentity);
+			const { profileDigest, artifactConstraints } = parseFileQcProfileSnapshot(
+				report.profileSnapshot,
+			);
+			const target: FileQcTargetIdentity = {
+				orgId: report.organizationId,
+				credentialId: report.credentialId,
+				namespaceId: report.namespaceId,
+				bucket: report.bucket,
+				key: report.objectKey,
+				objectVersion: verificationRequestSha256(identity),
+				sha256,
+				profileDigest,
+				algorithmVersion: "file-qc-v1",
+			};
+			const lease = await claimFileQcJob(a, { id: report.id, leaseMs: 30_000 });
+			if (!lease) throw new Error("Missing fixture QC lease");
+			expect(
+				await finalizeFileQcJob(a, lease, {
+					verdict: "PASS",
+					sourceIdentity: identity,
+					targetBytes: BigInt(identity.size),
+					targetSha256: sha256,
+					provenance: {
+						target,
+						runtime: {
+							ffmpegVersion: "fixture",
+							ffprobeVersion: "fixture",
+							mediaInfoAvailable: true,
+						},
+					},
+					structuralProbe: options.missingTimeline
+						? {}
+						: { observedVideoTimeline: timelineFixture },
+					signalSummary: {
+						...publicationScan,
+						...(options.missingConstraint
+							? {}
+							: {
+									artifactConstraintResults: artifactConstraints.map(
+										({ id, requirement, path, severity }) => ({
+											id,
+											requirement,
+											path,
+											severity,
+											outcome: "pass",
+										}),
+									),
+								}),
+					},
+				}),
+			).toBe(true);
+			return target;
+		}
+
+		async function publicationFixture() {
+			const [stagingCredential, destinationCredential] = await Promise.all([
+				a.credential.create({ data: credentialData() }),
+				a.credential.create({ data: credentialData() }),
+			]);
+			const id = randomUUID();
+			const plan: EncodingPlanInput = {
+				planVersion: 1,
+				name: "Publication fixture",
+				bitmovin: {},
+				inputs: [
+					{
+						key: "input",
+						kind: "S3",
+						bucket: "source-bucket",
+						credentialId: credentialA,
+					},
+				],
+				outputs: [
+					{
+						key: "delivery",
+						kind: "S3",
+						bucket: "delivery-bucket",
+						credentialId: destinationCredential.id,
+					},
+				],
+				ingest: [
+					{
+						key: "video",
+						inputKey: "input",
+						inputPath: "incoming/source.mp4",
+						selectionMode: "VIDEO_RELATIVE",
+					},
+					{
+						key: "audio",
+						inputKey: "input",
+						inputPath: "incoming/source.mp4",
+						selectionMode: "AUDIO_RELATIVE",
+					},
+				],
+				renditions: [
+					{
+						key: "video",
+						ingestKey: "video",
+						codec: "H264",
+						height: 720,
+						bitrate: 2_000_000,
+					},
+					{
+						key: "audio",
+						ingestKey: "audio",
+						codec: "AAC",
+						bitrate: 128_000,
+						rate: 48_000,
+					},
+				],
+				muxings: [
+					{
+						key: "download",
+						kind: "MP4",
+						streamKey: "video",
+						additionalStreamKeys: ["audio"],
+						filename: `${id}.mp4`,
+						destination: {
+							outputKey: "delivery",
+							path: "/delivery/files/",
+							acl: "PRIVATE",
+						},
+					},
+				],
+				generation: { timing: "POST_ENCODING" },
+				qc: { vmaf: false, fileQc: { onFail: "BLOCK_PUBLISH" } },
+			};
+			const { job: source } = await createFileQcJob(a, {
+				direction: "INTAKE",
+				credentialId: credentialA,
+				namespaceId: "s3:aws",
+				bucket: "source-bucket",
+				objectKey: "incoming/source.mp4",
+				sourceIdentity: publicationSourceVersion,
+				profileSnapshot: { formatVersion: 1, rules: runtimeProfile },
+			});
+			const referenceTarget = await finishPublicationReport(source, digest);
+			const stagingTarget = {
+				credentialId: stagingCredential.id,
+				bucket: "staging-bucket",
+				objectKey: `staging/${id}/encoded.mp4`,
+			};
+			await a.encodingJob.create({
+				data: {
+					id,
+					status: "QUEUED",
+					name: plan.name,
+					plan: JSON.parse(JSON.stringify(plan)),
+					stepLog: JSON.parse(
+						JSON.stringify(
+							initStepLog(compileFileQcStagingOperations(plan, stagingTarget)),
+						),
+					),
+				},
+			});
+			const admission = {
+				stagingOwnerAccountId: "100000000001",
+				staging: {
+					orgId: orgA,
+					credentialId: stagingCredential.id,
+					object: {
+						namespaceId: "s3:aws",
+						bucket: stagingTarget.bucket,
+						key: stagingTarget.objectKey,
+					},
+				},
+				destinationOwnerAccountId: "100000000002",
+				destination: {
+					orgId: orgA,
+					credentialId: destinationCredential.id,
+					object: {
+						namespaceId: "s3:aws",
+						bucket: "delivery-bucket",
+						key: `delivery/files/${id}.mp4`,
+					},
+				},
+				referenceReportId: source.id,
+				referenceTarget,
+				outputToReferenceOffsetSeconds: { num: 0, den: 1 },
+				profileSnapshot: publicationProfile,
+				presetRevision: null,
+				algorithmVersion: "file-qc-v1",
+			} satisfies FileQcPublicationAdmission;
+			expect(await admitFileQcPublication(a, id, admission)).toBe(true);
+			const attemptClaimedAt = new Date(Date.now() - 1_000);
+			const lease = { id, attemptClaimedAt };
+			await a.encodingJob.update({
+				where: { id },
+				data: {
+					status: "RUNNING",
+					bitmovinEncodingId: randomUUID(),
+					attemptClaimedAt,
+					stepLog: JSON.parse(
+						JSON.stringify(
+							initStepLog(
+								compileFileQcStagingOperations(plan, stagingTarget),
+							).map((step) => ({ ...step, status: "DONE" })),
+						),
+					),
+				},
+			});
+			const outputRequest = {
+				direction: "OUTPUT" as const,
+				encodingJobId: id,
+				referenceQcJobId: source.id,
+				...stagingTarget,
+				namespaceId: "s3:aws",
+				sourceIdentity: publicationStagedVersion,
+				profileSnapshot: publicationProfile,
+			};
+			const { job: output } = await createFileQcJob(a, {
+				...outputRequest,
+				triggerKey: fileQcPublicationTriggerKey(
+					id,
+					publicationStagedVersion,
+					parseFileQcProfileSnapshot(publicationProfile).profileDigest,
+				),
+			});
+			const staged = {
+				reportId: output.id,
+				stagingIdentity: publicationStagedVersion,
+				bucketOwnerAccountId: admission.stagingOwnerAccountId,
+			};
+			const readback = {
+				stagingIdentity: publicationStagedVersion,
+				stagingSha256: publicationDigest,
+				bucketOwnerAccountId: admission.stagingOwnerAccountId,
+			};
+			const delivery = {
+				credentialId: destinationCredential.id,
+				bucketOwnerAccountId: admission.destinationOwnerAccountId,
+				sourceIdentity: publicationOutputVersion,
+				receipt: {
+					ownerJobId: id,
+					object: admission.destination.object,
+					objectVersion: publicationOutputVersion.versionId,
+					sha256: publicationDigest,
+					byteCount: publicationOutputVersion.size,
+				},
+			} satisfies VerifiedFileQcDelivery;
+			return {
+				admission,
+				delivery,
+				lease,
+				output,
+				outputRequest,
+				plan,
+				readback,
+				staged,
+			};
+		}
+
 		beforeAll(async () => {
 			admin = createPrismaClient(adminUrl);
 			app = createPrismaClient(appUrl);
@@ -289,6 +616,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await admin.fileQcJob.deleteMany({ where });
 				await admin.qcProfile.deleteMany({ where });
 				await admin.encodingJob.deleteMany({ where });
+				await admin.bitmovinAccount.deleteMany({ where });
 				await admin.preset.deleteMany({ where });
 				await admin.credential.deleteMany({ where });
 				await admin.auditLog.deleteMany({ where });
@@ -2989,6 +3317,742 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				});
 			}
 		});
+
+		it("requires an automatic staged report and yields publication to earlier cancellation", async () => {
+			const f = await publicationFixture();
+			const { job: manual } = await createFileQcJob(a, f.outputRequest);
+			expect(
+				await pinFileQcPublicationReport(a, f.lease, {
+					...f.staged,
+					reportId: manual.id,
+				}),
+			).toBe(false);
+			expect(await pinFileQcPublicationReport(b, f.lease, f.staged)).toBe(
+				false,
+			);
+			expect(
+				await pinFileQcPublicationReport(a, f.lease, {
+					...f.staged,
+					bucketOwnerAccountId: f.admission.destinationOwnerAccountId,
+				}),
+			).toBe(false);
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			await finishPublicationReport(f.output, publicationDigest);
+			await a.encodingJob.update({
+				where: { id: f.lease.id },
+				data: { cancelRequested: true },
+			});
+			expect(await beginFileQcPromotion(a, f.lease, f.readback)).toBeNull();
+			expect(
+				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).toMatchObject({
+				cancelRequested: true,
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPromotionIntent: null,
+			});
+			await expect(
+				updateFileQcPublicationAttempt(a, f.lease, "RENEW"),
+			).resolves.toBeNull();
+			const expired = {
+				id: f.lease.id,
+				attemptClaimedAt: new Date(
+					Date.now() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
+				),
+			};
+			await a.encodingJob.update({
+				where: { id: f.lease.id },
+				data: {
+					attemptClaimedAt: expired.attemptClaimedAt,
+					updatedAt: new Date(Date.now() - 60_000),
+				},
+			});
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.toContainEqual({
+				organizationId: orgA,
+				id: f.lease.id,
+			});
+			await expect(prepareFileQcPublication(a, expired)).resolves.toBeNull();
+			await a.encodingJob.update({
+				where: { id: f.lease.id },
+				data: { attemptClaimedAt: f.lease.attemptClaimedAt },
+			});
+			await expect(
+				updateFileQcPublicationAttempt(a, f.lease, "PARK"),
+			).resolves.toEqual({ phase: "CANCELED", attemptClaimedAt: null });
+			await expect(
+				a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).resolves.toMatchObject({
+				status: "CANCELED",
+				fileQcPublicationPhase: "CANCELED",
+				attemptClaimedAt: null,
+			});
+		});
+
+		it("binds live ownership, protected evidence, and the exact delivered version even when other bytes have the same size", async () => {
+			const f = await publicationFixture();
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			expect(await readFileQcPromotionCandidate(a, f.lease)).toBeNull();
+			expect(await beginFileQcPromotion(a, f.lease, f.readback)).toBeNull();
+			await finishPublicationReport(f.output, publicationDigest);
+			expect(
+				await beginFileQcPromotion(a, f.lease, {
+					...f.readback,
+					stagingSha256: "c".repeat(64),
+				}),
+			).toBeNull();
+			expect(
+				await beginFileQcPromotion(a, f.lease, {
+					...f.readback,
+					stagingIdentity: {
+						...publicationStagedVersion,
+						versionId: "changed-version",
+					},
+				}),
+			).toBeNull();
+			const expired = {
+				id: f.lease.id,
+				attemptClaimedAt: new Date(
+					Date.now() - ENCODING_ATTEMPT_LEASE_MS - 2_000,
+				),
+			};
+			await a.encodingJob.update({
+				where: { id: expired.id },
+				data: { attemptClaimedAt: expired.attemptClaimedAt },
+			});
+			expect(await beginFileQcPromotion(a, expired, f.readback)).toBeNull();
+			for (const action of ["RENEW", "PARK"] as const) {
+				await expect(
+					updateFileQcPublicationAttempt(a, expired, action),
+				).resolves.toBeNull();
+			}
+			await a.encodingJob.update({
+				where: { id: f.lease.id },
+				data: { attemptClaimedAt: f.lease.attemptClaimedAt },
+			});
+			const initialLease = { ...f.lease };
+			await expect(
+				updateFileQcPublicationAttempt(b, initialLease, "RENEW"),
+			).resolves.toBeNull();
+			const renewed = await updateFileQcPublicationAttempt(
+				a,
+				initialLease,
+				"RENEW",
+			);
+			expect(renewed?.phase).toBe("AWAITING_FILE_QC");
+			if (!renewed?.attemptClaimedAt) throw new Error("Lease not renewed");
+			f.lease.attemptClaimedAt = renewed.attemptClaimedAt;
+			await expect(
+				updateFileQcPublicationAttempt(a, initialLease, "PARK"),
+			).resolves.toBeNull();
+			const candidate = await readFileQcPromotionCandidate(a, f.lease);
+			expect(candidate?.stagingIdentity).toEqual(publicationStagedVersion);
+			expect(await readFileQcPromotionCandidate(b, f.lease)).toBeNull();
+			expect(
+				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).toMatchObject({
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPromotionIntent: null,
+			});
+			const intent = await beginFileQcPromotion(a, f.lease, f.readback);
+			expect(candidate?.intent).toEqual(intent);
+			expect(intent).toMatchObject({
+				encodingJobId: f.lease.id,
+				reportId: f.output.id,
+				byteCount: publicationStagedVersion.size,
+				expected: { sha256: publicationDigest },
+			});
+			await expect(
+				a.encodingJob.update({
+					where: { id: f.lease.id },
+					data: { cancelRequested: true },
+				}),
+			).rejects.toThrow();
+			await expect(
+				a.encodingJob.delete({ where: { id: f.lease.id } }),
+			).rejects.toThrow(/delivery confirmation/u);
+			await expect(
+				a.fileQcJob.delete({ where: { id: f.output.id } }),
+			).rejects.toThrow(/retained File QC publication report/u);
+			await expect(
+				a.encodingJob.update({
+					where: { id: f.lease.id },
+					data: { fileQcPublicationPhase: "BLOCKED" },
+				}),
+			).rejects.toThrow();
+			await expect(
+				updateFileQcPublicationAttempt(a, f.lease, "PARK"),
+			).resolves.toEqual({ phase: "PROMOTING", attemptClaimedAt: null });
+			await a.encodingJob.update({
+				where: { id: f.lease.id },
+				data: { updatedAt: new Date(Date.now() - 60_000) },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.toContainEqual({
+				organizationId: orgA,
+				id: f.lease.id,
+			});
+			await expect(
+				updateFileQcPublicationAttempt(a, f.lease, "RENEW"),
+			).resolves.toBeNull();
+			f.lease.attemptClaimedAt = new Date();
+			await a.encodingJob.update({
+				where: { id: f.lease.id },
+				data: { attemptClaimedAt: f.lease.attemptClaimedAt },
+			});
+			expect(await completeFileQcPublication(a, expired, f.delivery)).toBe(
+				false,
+			);
+			expect(await completeFileQcPublication(b, f.lease, f.delivery)).toBe(
+				false,
+			);
+			expect(
+				await completeFileQcPublication(a, f.lease, {
+					...f.delivery,
+					bucketOwnerAccountId: f.admission.stagingOwnerAccountId,
+				}),
+			).toBe(false);
+			expect(
+				await completeFileQcPublication(a, f.lease, {
+					...f.delivery,
+					receipt: { ...f.delivery.receipt, sha256: "c".repeat(64) },
+				}),
+			).toBe(false);
+			expect(
+				await completeFileQcPublication(a, f.lease, {
+					...f.delivery,
+					receipt: { ...f.delivery.receipt, ownerJobId: randomUUID() },
+				}),
+			).toBe(false);
+			expect(
+				await completeFileQcPublication(a, f.lease, {
+					...f.delivery,
+					receipt: {
+						...f.delivery.receipt,
+						objectVersion: "different-version",
+					},
+				}),
+			).toBe(false);
+			expect(await completeFileQcPublication(a, f.lease, f.delivery)).toBe(
+				true,
+			);
+			expect(
+				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).toMatchObject({
+				fileQcPublicationPhase: "PUBLISHED",
+				status: "FINISHED",
+				finishedAt: expect.any(Date),
+				attemptClaimedAt: null,
+				fileQcPromotionIntent: intent,
+				fileQcPublicationReceipt: {
+					...f.delivery.receipt,
+					credentialId: f.delivery.credentialId,
+					bucketOwnerAccountId: f.delivery.bucketOwnerAccountId,
+					sourceIdentity: publicationOutputVersion,
+				},
+			});
+			await expect(
+				a.encodingJob.update({
+					where: { id: f.lease.id },
+					data: { fileQcPublicationReceipt: {} },
+				}),
+			).rejects.toThrow();
+			await expect(
+				a.fileQcJob.delete({ where: { id: f.output.id } }),
+			).resolves.toMatchObject({ id: f.output.id });
+		});
+
+		it("wakes only ready unowned reports and records a bound denial once", async () => {
+			const f = await publicationFixture();
+			const scheduled = { id: f.lease.id, organizationId: orgA };
+			const old = new Date(Date.now() - 60_000);
+			const where = { id: f.lease.id };
+			const audit = {
+				path: "worker:file-qc-publication",
+				request: { path: ["encodingJobId"], equals: f.lease.id },
+			};
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			await expect(prepareFileQcPublication(a, f.lease)).resolves.toEqual({
+				decision: "PENDING",
+			});
+			await a.encodingJob.update({
+				where,
+				data: { attemptClaimedAt: null, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.not.toContainEqual(scheduled);
+			await finishPublicationReport(f.output, publicationDigest, {
+				missingConstraint: true,
+			});
+			await a.encodingJob.update({
+				where,
+				data: { attemptClaimedAt: f.lease.attemptClaimedAt, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.not.toContainEqual(scheduled);
+			const expired = {
+				id: f.lease.id,
+				attemptClaimedAt: new Date(
+					Date.now() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
+				),
+			};
+			await a.encodingJob.update({
+				where,
+				data: { attemptClaimedAt: expired.attemptClaimedAt, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.toContainEqual(scheduled);
+			await expect(
+				findRecoverableFileQcPublications(b),
+			).resolves.not.toContainEqual(scheduled);
+			await expect(prepareFileQcPublication(a, expired)).resolves.toBeNull();
+			await expect(prepareFileQcPublication(b, f.lease)).resolves.toBeNull();
+			await expect(a.auditLog.count({ where: audit })).resolves.toBe(0);
+
+			await a.encodingJob.update({
+				where,
+				data: { attemptClaimedAt: f.lease.attemptClaimedAt },
+			});
+			const outcomes = await Promise.all([
+				prepareFileQcPublication(a, f.lease),
+				prepareFileQcPublication(a, f.lease),
+			]);
+			expect(outcomes).toContainEqual({ decision: "DENIED" });
+			expect(outcomes).toContain(null);
+			await expect(a.encodingJob.findUnique({ where })).resolves.toMatchObject({
+				status: "QC_FAILED",
+				fileQcPublicationPhase: "BLOCKED",
+				fileQcPublicationReportId: f.output.id,
+				fileQcPromotionIntent: null,
+				attemptClaimedAt: null,
+			});
+			await expect(
+				a.auditLog.findMany({ where: audit }),
+			).resolves.toMatchObject([
+				{
+					actor: "worker:file-qc-publication",
+					response: {
+						phase: "BLOCKED",
+						reason: "REQUIRED_EVIDENCE_MISSING",
+						reportId: f.output.id,
+						referenceReportId: f.admission.referenceReportId,
+						reportStatus: "FINISHED",
+						measuredVerdict: "PASS",
+						sha256: publicationDigest,
+						objectVersion: verificationRequestSha256(publicationStagedVersion),
+					},
+				},
+			]);
+			await a.encodingJob.update({ where, data: { updatedAt: old } });
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.not.toContainEqual(scheduled);
+		});
+
+		it("settles a terminal QC execution without asserting that bytes were measured", async () => {
+			for (const status of ["ERROR", "CANCELED"] as const) {
+				const f = await publicationFixture();
+				expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(
+					true,
+				);
+				if (status === "CANCELED") {
+					await expect(
+						requestFileQcCancellation(a, f.output.id),
+					).resolves.toMatchObject({ status });
+				} else {
+					const qcLease = await claimFileQcJob(a, {
+						id: f.output.id,
+						leaseMs: 30_000,
+					});
+					if (!qcLease) throw new Error("Missing output QC lease");
+					await expect(
+						failFileQcJob(a, qcLease, { error: "Synthetic report failure" }),
+					).resolves.toBe(true);
+				}
+				await expect(prepareFileQcPublication(a, f.lease)).resolves.toEqual({
+					decision: "DENIED",
+				});
+				await expect(
+					a.auditLog.findMany({
+						where: {
+							path: "worker:file-qc-publication",
+							request: { path: ["encodingJobId"], equals: f.lease.id },
+						},
+					}),
+				).resolves.toMatchObject([
+					{
+						response: {
+							phase: "BLOCKED",
+							reason: status === "ERROR" ? "REPORT_ERROR" : "REPORT_CANCELED",
+							reportId: f.output.id,
+							reportStatus: status,
+							measuredVerdict: null,
+							sha256: null,
+						},
+					},
+				]);
+			}
+		});
+
+		it("requires measured constraints and lets a report deletion that owns the parent lock win", async () => {
+			for (const missingEvidence of [
+				{ missingConstraint: true },
+				{ missingTimeline: true },
+			]) {
+				const missing = await publicationFixture();
+				await finishPublicationReport(
+					missing.output,
+					publicationDigest,
+					missingEvidence,
+				);
+				expect(
+					await pinFileQcPublicationReport(a, missing.lease, missing.staged),
+				).toBe(true);
+				expect(
+					await beginFileQcPromotion(a, missing.lease, missing.readback),
+				).toBeNull();
+			}
+
+			const f = await publicationFixture();
+			await finishPublicationReport(f.output, publicationDigest);
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			let releaseLocked = () => {};
+			let releaseRemoveReport = () => {};
+			const locked = new Promise<void>((resolve) => {
+				releaseLocked = resolve;
+			});
+			const removeReport = new Promise<void>((resolve) => {
+				releaseRemoveReport = resolve;
+			});
+			const reset = a.$transaction(async (tx) => {
+				await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${f.lease.id}::uuid FOR UPDATE`;
+				releaseLocked();
+				await removeReport;
+				await tx.fileQcJob.delete({ where: { id: f.output.id } });
+			});
+			await locked;
+			const attempt = prepareFileQcPublication(a, f.lease);
+			releaseRemoveReport();
+			await expect(reset).resolves.toBeUndefined();
+			expect(await attempt).toBeNull();
+			expect(
+				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).toMatchObject({
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPublicationReportId: null,
+				fileQcPromotionIntent: null,
+			});
+		}, 15_000);
+
+		it("atomically creates one automatic output report and safely releases and resumes the encoding attempt", async () => {
+			const f = await publicationFixture();
+			await a.fileQcJob.delete({ where: { id: f.output.id } });
+			expect(
+				await createAndPinFileQcPublicationReport(
+					a,
+					{
+						id: f.lease.id,
+						attemptClaimedAt: new Date(f.lease.attemptClaimedAt.getTime() - 1),
+					},
+					f.staged,
+				),
+			).toBeNull();
+			expect(
+				await createAndPinFileQcPublicationReport(b, f.lease, f.staged),
+			).toBeNull();
+			expect(
+				await createAndPinFileQcPublicationReport(a, f.lease, {
+					...f.staged,
+					bucketOwnerAccountId: f.admission.destinationOwnerAccountId,
+				}),
+			).toBeNull();
+			expect(
+				await a.fileQcJob.count({ where: { encodingJobId: f.lease.id } }),
+			).toBe(0);
+
+			const attempts = await Promise.all([
+				createAndPinFileQcPublicationReport(a, f.lease, f.staged),
+				createAndPinFileQcPublicationReport(a, f.lease, f.staged),
+			]);
+			const saved = attempts.find((result) => result !== null);
+			if (!saved) throw new Error("No automatic output report was pinned");
+			expect(attempts.filter(Boolean)).toHaveLength(1);
+			expect(saved).toMatchObject({
+				job: {
+					direction: "OUTPUT",
+					encodingJobId: f.lease.id,
+					referenceQcJobId: f.admission.referenceReportId,
+					sourceIdentity: publicationStagedVersion,
+					status: "PENDING",
+				},
+				replayed: false,
+			});
+			expect(
+				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).toMatchObject({
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPublicationReportId: saved.job.id,
+				attemptClaimedAt: null,
+			});
+			const lease = {
+				id: f.lease.id,
+				attemptClaimedAt: new Date(Date.now() - 100),
+			};
+			await a.encodingJob.update({
+				where: { id: lease.id },
+				data: { attemptClaimedAt: lease.attemptClaimedAt },
+			});
+			expect(
+				await createAndPinFileQcPublicationReport(a, lease, {
+					...f.staged,
+					stagingIdentity: {
+						...publicationStagedVersion,
+						versionId: "different",
+					},
+				}),
+			).toBeNull();
+			expect(
+				await createAndPinFileQcPublicationReport(a, lease, f.staged),
+			).toMatchObject({
+				job: { id: saved.job.id },
+				replayed: true,
+			});
+			expect(
+				await a.fileQcJob.count({ where: { encodingJobId: f.lease.id } }),
+			).toBe(1);
+			await a.fileQcJob.delete({ where: { id: saved.job.id } });
+			await a.encodingJob.update({
+				where: { id: lease.id },
+				data: { attemptClaimedAt: lease.attemptClaimedAt },
+			});
+			expect(
+				await createAndPinFileQcPublicationReport(a, lease, f.staged),
+			).toBeNull();
+			expect(
+				await a.fileQcJob.count({ where: { encodingJobId: f.lease.id } }),
+			).toBe(0);
+		}, 15_000);
+
+		it("rolls back the new automatic output when its attempt expires while inserting", async () => {
+			const f = await publicationFixture();
+			await a.fileQcJob.delete({ where: { id: f.output.id } });
+			let signalLocked = () => {};
+			let releaseCredential = () => {};
+			const locked = new Promise<void>((resolve) => {
+				signalLocked = resolve;
+			});
+			const unblock = new Promise<void>((resolve) => {
+				releaseCredential = resolve;
+			});
+			const holder = a.$transaction(
+				async (tx) => {
+					await tx.$queryRaw`SELECT id FROM "Credential" WHERE id = ${f.admission.staging.credentialId}::uuid FOR UPDATE`;
+					signalLocked();
+					await unblock;
+				},
+				{ timeout: 10_000 },
+			);
+			await locked;
+
+			const [clock] = await admin.$queryRaw<
+				{ now: Date }[]
+			>`SELECT clock_timestamp() AS now`;
+			if (!clock) throw new Error("Missing fixture database clock");
+			const expiresAt = clock.now.getTime() + 1_800;
+			const lease = {
+				id: f.lease.id,
+				attemptClaimedAt: new Date(expiresAt - ENCODING_ATTEMPT_LEASE_MS),
+			};
+			await a.encodingJob.update({
+				where: { id: lease.id },
+				data: { attemptClaimedAt: lease.attemptClaimedAt },
+			});
+			const request = createAndPinFileQcPublicationReport(a, lease, f.staged);
+			let observedInsert = false;
+			try {
+				while (Date.now() < expiresAt) {
+					const [state] = await admin.$queryRaw<{ waiting: boolean }[]>`
+						SELECT EXISTS (
+							SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+							  AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO%"FileQcJob"%'
+						) AS waiting
+					`;
+					if (state?.waiting) {
+						observedInsert = true;
+						break;
+					}
+					await new Promise((resolve) => setTimeout(resolve, 20));
+				}
+				await new Promise((resolve) =>
+					setTimeout(resolve, Math.max(0, expiresAt - Date.now() + 80)),
+				);
+			} finally {
+				releaseCredential();
+				await holder;
+			}
+			const result = await request;
+			expect(observedInsert).toBe(true);
+			expect(result).toBeNull();
+			expect(
+				await a.fileQcJob.count({ where: { encodingJobId: lease.id } }),
+			).toBe(0);
+			expect(
+				await a.encodingJob.findUnique({ where: { id: lease.id } }),
+			).toMatchObject({
+				fileQcPublicationPhase: "ADMITTED",
+				fileQcPublicationReportId: null,
+				attemptClaimedAt: lease.attemptClaimedAt,
+			});
+			const fresh = {
+				id: lease.id,
+				attemptClaimedAt: new Date(Date.now() - 100),
+			};
+			await a.encodingJob.update({
+				where: { id: lease.id },
+				data: {
+					attemptClaimedAt: fresh.attemptClaimedAt,
+					cancelRequested: true,
+				},
+			});
+			expect(
+				await createAndPinFileQcPublicationReport(a, fresh, f.staged),
+			).toBeNull();
+			expect(
+				await a.fileQcJob.count({ where: { encodingJobId: lease.id } }),
+			).toBe(0);
+		}, 15_000);
+
+		it("commits only a qualified staged submission and atomically reserves its distinct object keys", async () => {
+			const f = await publicationFixture();
+			const account = await a.bitmovinAccount.create({
+				data: { label: "Publication case", encryptedApiKey: "fixture" },
+			});
+			const profile = await createQcProfile(a, {
+				slug: randomUUID(),
+				name: "Qualification case",
+				direction: "OUTPUT",
+				rules: runtimeProfile,
+			});
+			const name = "Atomic staged submission";
+			const spec = await a.preset.create({
+				data: {
+					kind: "FULL_PLAN",
+					name,
+					body: {},
+					spec: {
+						formatVersion: 2,
+						constraints: [
+							{
+								requirement: "Match submitted name",
+								path: "name",
+								expect: { eq: name },
+							},
+						],
+						artifactConstraints: publicationProfile.artifactConstraints,
+						qcProfileId: profile.id,
+					},
+				},
+			});
+			const muxing = f.plan.muxings[0];
+			if (muxing?.kind !== "MP4")
+				throw new Error("Expected the single MP4 fixture");
+			const filename = `${randomUUID()}.mp4`;
+			const plan = {
+				...f.plan,
+				name,
+				bitmovin: { accountId: account.id },
+				delivery: { specId: spec.id, onDeviation: "REFUSE" },
+				muxings: [{ ...muxing, filename }],
+				qc: { vmaf: false, fileQc: { onFail: "BLOCK_PUBLISH" } },
+			} satisfies EncodingPlanInput;
+			const context = {
+				...f.admission,
+				staging: {
+					...f.admission.staging,
+					object: {
+						...f.admission.staging.object,
+						key: `staging/${randomUUID()}/encoded.mp4`,
+					},
+				},
+				destination: {
+					...f.admission.destination,
+					object: {
+						...f.admission.destination.object,
+						key: `delivery/files/${filename}`,
+					},
+				},
+			};
+			const ids: string[] = [];
+			const deps = {
+				validationOptions: {},
+				loadAccountDefaults: async () => ({ defaults: {} }),
+				loadDeliveryPreset: (id: string) =>
+					findOrganizationDeliveryPreset(a, orgA, id),
+				recordEgress: async () => {},
+				createAdmittedJob: (
+					data: EncodingJobCreateData,
+					admission: FileQcPublicationAdmission,
+				) => createAdmittedFileQcEncodingJob(a, data, admission),
+				enqueue: async (id: string) => {
+					const row = await a.encodingJob.findUniqueOrThrow({ where: { id } });
+					expect(row).toMatchObject({
+						status: "QUEUED",
+						fileQcPublicationPhase: "ADMITTED",
+						fileQcPublicationContext: {
+							staging: context.staging,
+							destination: context.destination,
+						},
+					});
+					expect(JSON.stringify(row.stepLog)).not.toContain(filename);
+					ids.push(id);
+				},
+				markEnqueueFailed: async () => {
+					throw new Error("The fixture queue must succeed");
+				},
+			};
+			const where = { name };
+			await expect(
+				submitFileQcEncodingJob(
+					plan,
+					{
+						...context,
+						profileSnapshot: { ...publicationProfile, artifactConstraints: [] },
+					},
+					deps,
+				),
+			).resolves.toMatchObject({ ok: false, code: "FILE_QC_UNAVAILABLE" });
+			await expect(
+				submitFileQcEncodingJob(plan, context, {
+					...deps,
+					createAdmittedJob: (data, admission) =>
+						deps.createAdmittedJob(
+							{
+								...data,
+								stepLog: initStepLog(compilePlan(data.plan)),
+							},
+							admission,
+						),
+				}),
+			).resolves.toMatchObject({ ok: false, code: "FILE_QC_UNAVAILABLE" });
+			expect(await a.encodingJob.count({ where })).toBe(0);
+			expect(ids).toEqual([]);
+
+			const submitted = await Promise.all([
+				submitFileQcEncodingJob(plan, context, deps),
+				submitFileQcEncodingJob(plan, context, deps),
+			]);
+			expect(submitted.filter((result) => result.ok)).toHaveLength(1);
+			expect(submitted.filter((result) => !result.ok)).toMatchObject([
+				{ code: "FILE_QC_UNAVAILABLE" },
+			]);
+			expect(ids).toHaveLength(1);
+			expect(await a.encodingJob.count({ where })).toBe(1);
+		}, 15_000);
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {
 			const qc = await a.fileQcJob.create({ data: jobData(credentialA) });

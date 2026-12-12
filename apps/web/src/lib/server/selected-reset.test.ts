@@ -184,6 +184,21 @@ describe("selected reset", () => {
 		expect(f.events).toEqual([]);
 		expect(f.receipt).not.toHaveBeenCalled();
 	});
+	it("rejects a File QC promotion that begins before reset acquires the encoding lock", async () => {
+		const f = fixture();
+		f.tables.encodingJob?.count
+			.mockResolvedValueOnce(0)
+			.mockResolvedValueOnce(1);
+		await expect(
+			deleteSelectedData(f.client, ["fileQcReports"]),
+		).rejects.toBeInstanceOf(SelectedResetFileQcActive);
+		expect(f.events).toEqual([
+			'SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE',
+		]);
+		expect(f.tables.encodingJob?.count).toHaveBeenLastCalledWith({
+			where: { fileQcPublicationPhase: "PROMOTING" },
+		});
+	});
 	it("cleans only selected Live archives after a committed deletion and preserves files after a failed transaction", async () => {
 		const f = fixture(),
 			proof = [{ runId: "owned-run" }];

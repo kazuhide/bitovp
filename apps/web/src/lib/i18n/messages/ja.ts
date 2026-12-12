@@ -2975,6 +2975,13 @@ export const ja = {
 		vmafReports: "VMAF レポート",
 		measureVmaf: "VMAF を再計測",
 		// QC gate panel .
+		fileQcPreparing: "出力 QC の準備中",
+		fileQcWaiting: "出力 QC の判定待ち",
+		fileQcVerifying: "配信先を検証中",
+		fileQcPublished: "配信確認済み",
+		fileQcBlocked: "公開ブロック",
+		fileQcCanceled: "公開を中止",
+		fileQcReport: "File QC レポートを見る",
 		qcGateTitle: "QC ゲート",
 		qcGateAwaiting: "測定待ち",
 		qcGateMeasurementFailed: "測定失敗",

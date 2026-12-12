@@ -24,6 +24,10 @@ import {
 	standardFileQcStageChecks,
 } from "../../../packages/core/src/file-qc/profiles";
 import {
+	mayBeginFileQcPromotion,
+	mayCompleteFileQcPublication,
+} from "../../../packages/core/src/file-qc/publication-fence";
+import {
 	createFileQcReferenceEvaluator,
 	type FileQcOutputFinding,
 	type FileQcReferenceAudioObservation,
@@ -268,7 +272,9 @@ const oracle = fileURLToPath(
 	new URL(".lake/build/bin/bitovp-file-qc-oracle", import.meta.url),
 );
 
-function evaluateInLean(requests: readonly Request[]): unknown[] {
+function evaluateInLean(
+	requests: readonly { schemaVersion: 1; operation: string; input: unknown }[],
+): unknown[] {
 	assert.ok(
 		existsSync(oracle),
 		"Build the file QC oracle with lake build before running agreement",
@@ -987,4 +993,240 @@ test("sampled decoder flags agree on exact PTS, unknown evidence and acquisition
 			lean[index],
 			JSON.stringify(entry),
 		);
+});
+
+test("The publication fence agrees on the lease, cancellation, report, and destination", () => {
+	const expected = {
+		orgId: "organization",
+		credentialId: "staging-credential",
+		namespaceId: "object-store",
+		bucket: "staging",
+		key: "job.mp4",
+		objectVersion: "staged-version",
+		sha256: "a".repeat(64),
+		profileDigest: "b".repeat(64),
+		algorithmVersion: "file-qc-v1",
+	};
+	const destination = {
+		orgId: expected.orgId,
+		credentialId: "delivery-credential",
+		object: {
+			namespaceId: expected.namespaceId,
+			bucket: "delivery",
+			key: "out.mp4",
+		},
+	};
+	const intent = {
+		encodingJobId: "encoding",
+		reportId: "output-report",
+		referenceReportId: "input-report",
+		expected,
+		byteCount: 42,
+		destination,
+	};
+	const staged = {
+		encodingJobId: intent.encodingJobId,
+		referenceReportId: intent.referenceReportId,
+		byteCount: intent.byteCount,
+		status: "FINISHED",
+		measuredVerdict: "PASS",
+		requiredEvidenceComplete: true,
+		report: {
+			reportId: intent.reportId,
+			direction: "OUTPUT",
+			target: expected,
+			findings: [] as FileQcFinding[],
+		},
+	};
+	const delivered = {
+		ownerJobId: intent.encodingJobId,
+		object: destination.object,
+		objectVersion: "stored-version",
+		sha256: expected.sha256,
+		byteCount: intent.byteCount,
+	};
+	const waiting = {
+		phase: "AWAITING_FILE_QC",
+		ownsLease: true,
+		cancelPending: false,
+		resetPending: false,
+		intent,
+		receipt: staged,
+	};
+	const promoting = {
+		phase: "PROMOTING",
+		ownsLease: true,
+		intent,
+		receipt: delivered,
+	};
+	const checks: {
+		operation: "beginPromotion" | "completePublication";
+		input: unknown;
+		expected: boolean;
+	}[] = [];
+	for (const phase of [
+		"AWAITING_FILE_QC",
+		"PROMOTING",
+		"PUBLISHED",
+		"BLOCKED",
+		"CANCELED",
+	]) {
+		for (const ownsLease of [true, false]) {
+			checks.push({
+				operation: "completePublication",
+				input: { ...promoting, phase, ownsLease },
+				expected: phase === "PROMOTING" && ownsLease,
+			});
+			for (let flags = 0; flags < 8; flags++) {
+				const cancelPending = (flags & 1) !== 0;
+				const resetPending = (flags & 2) !== 0;
+				const requiredEvidenceComplete = (flags & 4) !== 0;
+				for (const status of [
+					"PENDING",
+					"STAGING",
+					"PROBING",
+					"ANALYZING",
+					"EVALUATING",
+					"FINISHED",
+					"ERROR",
+					"CANCELED",
+				]) {
+					for (const measuredVerdict of [
+						"PASS",
+						"PASS_WITH_WARNINGS",
+						"NEEDS_REMEDIATION",
+						"FAIL",
+					]) {
+						checks.push({
+							operation: "beginPromotion",
+							input: {
+								...waiting,
+								phase,
+								ownsLease,
+								cancelPending,
+								resetPending,
+								receipt: {
+									...staged,
+									status,
+									measuredVerdict,
+									requiredEvidenceComplete,
+								},
+							},
+							expected:
+								phase === "AWAITING_FILE_QC" &&
+								ownsLease &&
+								!cancelPending &&
+								!resetPending &&
+								requiredEvidenceComplete &&
+								status === "FINISHED" &&
+								["PASS", "PASS_WITH_WARNINGS"].includes(measuredVerdict),
+						});
+					}
+				}
+			}
+		}
+	}
+	const invalidStaged = [
+		null,
+		{ ...staged, encodingJobId: "another-encoding" },
+		{ ...staged, referenceReportId: "another-reference" },
+		{ ...staged, byteCount: 43 },
+		{ ...staged, report: { ...staged.report, direction: "INTAKE" } },
+		{ ...staged, report: { ...staged.report, reportId: "manual-report" } },
+		...[true, false].map((ignoredByRegion) => ({
+			...staged,
+			report: {
+				...staged.report,
+				findings: [
+					{
+						id: "fatal",
+						ruleId: "MEDIA_DECODE_ERROR",
+						severity: "FATAL",
+						ignoredByRegion,
+						review: { WAIVED: { approval: { actor: "a", reason: "b" } } },
+					},
+				],
+			},
+		})),
+		...Object.keys(expected).map((field) => ({
+			...staged,
+			report: {
+				...staged.report,
+				target: {
+					...expected,
+					[field]:
+						field === "sha256" || field === "profileDigest"
+							? "c".repeat(64)
+							: "another-value",
+				},
+			},
+		})),
+	];
+	for (const receipt of invalidStaged) {
+		checks.push({
+			operation: "beginPromotion",
+			input: { ...waiting, receipt },
+			expected: false,
+		});
+	}
+	for (const receipt of [
+		null,
+		{ ...delivered, ownerJobId: "another-encoding" },
+		{ ...delivered, objectVersion: "" },
+		{ ...delivered, objectVersion: "null" },
+		{ ...delivered, sha256: "d".repeat(64) },
+		{ ...delivered, byteCount: 43 },
+		{ ...delivered, object: { ...delivered.object, key: "other.mp4" } },
+	]) {
+		checks.push({
+			operation: "completePublication",
+			input: { ...promoting, receipt },
+			expected: false,
+		});
+	}
+	for (const invalidDestination of [
+		{ ...destination, orgId: "another-organization" },
+		{
+			...destination,
+			object: {
+				namespaceId: expected.namespaceId,
+				bucket: expected.bucket,
+				key: expected.key,
+			},
+		},
+	]) {
+		const invalidIntent = { ...intent, destination: invalidDestination };
+		checks.push(
+			{
+				operation: "beginPromotion",
+				input: { ...waiting, intent: invalidIntent },
+				expected: false,
+			},
+			{
+				operation: "completePublication",
+				input: { ...promoting, intent: invalidIntent },
+				expected: false,
+			},
+		);
+	}
+	const outputs = checks.map((check) => check.expected);
+	assert.equal(outputs.length, 2_598);
+	assert.deepEqual(
+		evaluateInLean(
+			checks.map(({ operation, input }) => ({
+				schemaVersion: 1,
+				operation,
+				input,
+			})),
+		),
+		outputs,
+	);
+	assert.deepEqual(
+		checks.map(({ operation, input }) =>
+			operation === "beginPromotion"
+				? mayBeginFileQcPromotion(input)
+				: mayCompleteFileQcPublication(input),
+		),
+		outputs,
+	);
 });

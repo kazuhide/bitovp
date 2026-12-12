@@ -50,6 +50,10 @@ export type {
 	ObjectIdentity,
 	ObjectStorageBrowser,
 	ObjectVersion,
+	S3PublicationBucket,
+	S3PublicationObject,
+	S3PublicationSource,
+	S3VerifiedPublicationObject,
 	StorageObject,
 } from "./types";
 export {

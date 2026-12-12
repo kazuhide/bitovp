@@ -415,14 +415,13 @@ async function retainIntakeReference(
 	return snapshot.data;
 }
 
-/** Posts an immutable request; manual requests without a trigger create separate reports. */
-export async function createFileQcJob(
-	prisma: AppPrismaClient,
-	input: CreateFileQcJobInput,
+async function persistFileQcJobRequest(
+	tx: AppTransactionClient,
+	data: ReturnType<typeof prepareFileQcJobData>,
+	compareKnownIntakeFindings: boolean,
 ) {
-	const organizationId = requireFileQcOrganization(prisma);
-	const data = prepareFileQcJobData(organizationId, input);
 	const {
+		organizationId,
 		mode,
 		credentialId,
 		referenceQcJobId,
@@ -435,83 +434,102 @@ export async function createFileQcJob(
 	} = data;
 	const fast = mode === "FAST_STRUCTURAL";
 
-	return prisma.$transaction(async (tx) => {
-		if (triggerKey !== null) {
-			const prior = await tx.fileQcJob.findUnique({
-				where: { organizationId_triggerKey: { organizationId, triggerKey } },
-			});
-			if (prior) {
-				if (prior.mode !== mode || prior.requestHash !== requestHash)
-					throw new FileQcRequestConflict("File QC trigger already used");
-				return { job: prior, replayed: true };
-			}
-		}
-		if (fast) {
-			const credential = await tx.credential.findUnique({
-				where: { id: credentialId, organizationId },
-				select: { provider: true },
-			});
-			if (!isFastStructuralFileQcProvider(credential?.provider))
-				throw new FileQcInvalidRequest(
-					"Structural inspection requires an S3 credential",
-				);
-		}
-		if (referenceQcJobId !== null) {
-			const reference = await tx.fileQcJob.findUnique({
-				where: { id: referenceQcJobId, organizationId },
-				select: { mode: true },
-			});
-			if (reference?.mode === "FAST_STRUCTURAL")
-				throw new FileQcInvalidRequest(
-					"A structural inspection cannot serve as a File QC reference",
-				);
-		}
-		if (qcProfileId !== null) {
-			const [profile] = await tx.$queryRaw<
-				{ direction: FileQcDirection; revision: number; rules: unknown }[]
-			>`
-				SELECT direction, revision, rules FROM "QcProfile"
-				WHERE "organizationId" = ${organizationId}::uuid
-					AND id = ${qcProfileId}::uuid
-				FOR SHARE
-			`;
-			const rules = qcProfileRulesSchema.safeParse(profile?.rules);
-			if (
-				!profile ||
-				profile.direction !== direction ||
-				profile.revision !== qcProfileRevision ||
-				!rules.success ||
-				verificationRequestSha256(rules.data) !==
-					verificationRequestSha256(profileSnapshot.rules)
-			) {
-				throw new FileQcRequestConflict(
-					"Selected QC profile no longer matches",
-				);
-			}
-		}
-		const referenceSnapshot =
-			input.compareKnownIntakeFindings && referenceQcJobId
-				? await retainIntakeReference(tx, organizationId, referenceQcJobId)
-				: undefined;
-		const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
-		const admitted = { ...data, referenceSnapshot, createdAt };
-		if (triggerKey === null)
-			return {
-				job: await tx.fileQcJob.create({ data: admitted }),
-				replayed: false,
-			};
-
-		const [created] = await tx.fileQcJob.createManyAndReturn({
-			data: admitted,
-			skipDuplicates: true,
-		});
-		if (created) return { job: created, replayed: false };
-
+	if (triggerKey !== null) {
 		const prior = await tx.fileQcJob.findUnique({
 			where: { organizationId_triggerKey: { organizationId, triggerKey } },
 		});
-		if (!prior || prior.mode !== mode || prior.requestHash !== requestHash)
-			throw new FileQcRequestConflict("File QC trigger already used");
-		return { job: prior, replayed: true };
+		if (prior) {
+			if (prior.mode !== mode || prior.requestHash !== requestHash)
+				throw new FileQcRequestConflict("File QC trigger already used");
+			return { job: prior, replayed: true };
+		}
+	}
+	if (fast) {
+		const credential = await tx.credential.findUnique({
+			where: { id: credentialId, organizationId },
+			select: { provider: true },
+		});
+		if (!isFastStructuralFileQcProvider(credential?.provider))
+			throw new FileQcInvalidRequest(
+				"Structural inspection requires an S3 credential",
+			);
+	}
+	if (referenceQcJobId !== null) {
+		const reference = await tx.fileQcJob.findUnique({
+			where: { id: referenceQcJobId, organizationId },
+			select: { mode: true },
+		});
+		if (reference?.mode === "FAST_STRUCTURAL")
+			throw new FileQcInvalidRequest(
+				"A structural inspection cannot serve as a File QC reference",
+			);
+	}
+	if (qcProfileId !== null) {
+		const [profile] = await tx.$queryRaw<
+			{ direction: FileQcDirection; revision: number; rules: unknown }[]
+		>`
+			SELECT direction, revision, rules FROM "QcProfile"
+			WHERE "organizationId" = ${organizationId}::uuid
+				AND id = ${qcProfileId}::uuid
+			FOR SHARE
+		`;
+		const rules = qcProfileRulesSchema.safeParse(profile?.rules);
+		if (
+			!profile ||
+			profile.direction !== direction ||
+			profile.revision !== qcProfileRevision ||
+			!rules.success ||
+			verificationRequestSha256(rules.data) !==
+				verificationRequestSha256(profileSnapshot.rules)
+		) {
+			throw new FileQcRequestConflict(
+				"Selected QC profile no longer matches",
+			);
+		}
+	}
+	const referenceSnapshot =
+		compareKnownIntakeFindings && referenceQcJobId
+			? await retainIntakeReference(tx, organizationId, referenceQcJobId)
+			: undefined;
+	const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
+	const admitted = { ...data, referenceSnapshot, createdAt };
+	if (triggerKey === null)
+		return { job: await tx.fileQcJob.create({ data: admitted }), replayed: false };
+	const [created] = await tx.fileQcJob.createManyAndReturn({
+		data: admitted,
+		skipDuplicates: true,
 	});
+	if (created) return { job: created, replayed: false };
+
+	const prior = await tx.fileQcJob.findUnique({
+		where: { organizationId_triggerKey: { organizationId, triggerKey } },
+	});
+	if (!prior || prior.mode !== mode || prior.requestHash !== requestHash)
+		throw new FileQcRequestConflict("File QC trigger already used");
+	return { job: prior, replayed: true };
+}
+
+/** Use within a tenant transaction that already holds the owning job lock. */
+export function createFileQcJobInTransaction(
+	tx: AppTransactionClient,
+	organizationId: string,
+	input: CreateFileQcJobInput,
+) {
+	return persistFileQcJobRequest(
+		tx,
+		prepareFileQcJobData(organizationId, input),
+		input.compareKnownIntakeFindings === true,
+	);
+}
+
+/** Posts an immutable request; manual requests without a trigger create separate reports. */
+export async function createFileQcJob(
+	prisma: AppPrismaClient,
+	input: CreateFileQcJobInput,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	const data = prepareFileQcJobData(organizationId, input);
+	return prisma.$transaction((tx) =>
+		persistFileQcJobRequest(tx, data, input.compareKnownIntakeFindings === true),
+	);
 }

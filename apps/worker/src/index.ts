@@ -166,6 +166,7 @@ import { createNotifyProcessor } from "./notify/processor";
 import { withPendingReceiptRetry } from "./notify/receipt-retry";
 import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "./notify/wake-bus";
 import { pruneOperationAttempts } from "./operation-analytics/retention";
+import { outsideFileQcDeliveryWhere } from "./orchestrator/file-qc-delivery-attempt";
 import {
 	createLiveChannelProcessor,
 	createLiveHeartbeatSweep,
@@ -2149,6 +2150,7 @@ function startQueueWorker(
 									// The tenant recovery sweep requeues durable manifest stops
 									// even if this BullMQ delivery could not move to delayed.
 									NOT: roleManifestStopPendingWhere,
+									AND: [outsideFileQcDeliveryWhere],
 								},
 								// Redacted like every other persisted error string —
 								// this is the one path outside the processors.

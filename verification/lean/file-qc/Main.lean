@@ -121,6 +121,8 @@ private def runRequest (json : Json) : Except String Json := do
     computeVerdict i.findings i.remediableRules i.remediationEnabled
   | "publish" => evaluate input fun (i : PublishInput) =>
     allowsPublication i.mode i.expected i.report i.override
+  | "beginPromotion" => evaluate input mayBeginFilePromotion
+  | "completePublication" => evaluate input mayCompleteFilePublication
   | "aggregateSignals" => evaluateSignals input
   | "fieldOrder" => evaluate input FieldOrderInput.evaluate
   | "loudness" => evaluate input LoudnessInput.evaluate

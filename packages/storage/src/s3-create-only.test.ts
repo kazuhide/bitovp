@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
@@ -6,7 +7,11 @@ import type { S3ClientConfig } from "@aws-sdk/client-s3";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import { afterEach, expect, it, vi } from "vitest";
 import { createS3Browser } from "./s3";
-import { ObjectCreateConflictError, UnsupportedBrowseError } from "./types";
+import {
+	ObjectCreateConflictError,
+	ObjectVersionMismatchError,
+	UnsupportedBrowseError,
+} from "./types";
 
 const transport = vi.hoisted(() => ({ port: 0 }));
 
@@ -42,6 +47,10 @@ vi.mock("@aws-sdk/client-s3", async (importOriginal) => {
 const cleanup: (() => Promise<void>)[] = [];
 const credentials = { accessKeyId: "fixture", secretAccessKey: "fixture" };
 const fileContent = Buffer.from("prepared fixture media");
+const expectedBucketOwner = "123456789012";
+const ownerJobId = "00000000-0000-4000-8000-000000000001";
+const sha256 = createHash("sha256").update(fileContent).digest("hex");
+const base64Sha256 = Buffer.from(sha256, "hex").toString("base64");
 
 afterEach(async () => {
 	try {
@@ -64,6 +73,14 @@ async function fixture(
 		response?: { status: number; code: string };
 		versionId?: string;
 		holdResponse?: boolean;
+		publication?: {
+			headStatus?: number;
+			checksumType?: string;
+			checksum?: string;
+			metadataOwner?: string;
+			length?: number;
+			publicPolicy?: boolean;
+		};
 	} = {},
 ) {
 	const root = await mkdtemp(join(tmpdir(), "bitovp-s3-create-"));
@@ -95,6 +112,53 @@ async function fixture(
 		req.on("end", () => {
 			request.body = Buffer.concat(chunks);
 			if (options.holdResponse) return;
+			if (options.publication && req.method === "HEAD") {
+				const {
+					headStatus = 200,
+					checksumType = "FULL_OBJECT",
+					checksum = base64Sha256,
+					metadataOwner = ownerJobId,
+					length = fileContent.length,
+				} = options.publication;
+				res
+					.writeHead(headStatus, {
+						etag: '"fixture-created"',
+						"x-amz-version-id": options.versionId ?? "fixture-v1",
+						"x-amz-meta-bitovp-file-qc-job": metadataOwner,
+						"x-amz-checksum-type": checksumType,
+						"x-amz-checksum-sha256": checksum,
+						"content-length": String(length),
+					})
+					.end();
+				return;
+			}
+			if (options.publication && req.method === "GET") {
+				const query = new URL(request.url, "http://127.0.0.1").searchParams;
+				const xml = query.has("versioning")
+					? "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
+					: query.has("ownershipControls")
+						? "<OwnershipControls><Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>"
+						: query.has("publicAccessBlock")
+							? "<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>"
+							: query.has("policyStatus")
+								? `<PolicyStatus><IsPublic>${options.publication.publicPolicy ?? false}</IsPublic></PolicyStatus>`
+								: null;
+				if (xml)
+					res.writeHead(200, { "content-type": "application/xml" }).end(xml);
+				else if (
+					query.get("versionId") === "fixture-v1" &&
+					req.headers["if-match"] === '"fixture-created"'
+				) {
+					res
+						.writeHead(200, {
+							etag: '"fixture-created"',
+							"x-amz-version-id": "fixture-v1",
+							"content-length": fileContent.length,
+						})
+						.end(fileContent);
+				} else res.writeHead(400).end();
+				return;
+			}
 			const conflict =
 				req.headers["if-none-match"] === "*" && created.has(request.url);
 			const error =
@@ -128,7 +192,11 @@ async function fixture(
 	if (!address || typeof address === "string")
 		throw new Error("Expected loopback address");
 	transport.port = address.port;
-	const browser = createS3Browser({ credentials, region: "us-east-1" });
+	const browser = createS3Browser({
+		credentials,
+		region: "us-east-1",
+		requireNativeEndpoint: options.publication !== undefined,
+	});
 	cleanup.push(async () => browser.dispose?.());
 	if (!browser.putObjectIfAbsent)
 		throw new Error("AWS create-only upload unavailable");
@@ -147,6 +215,152 @@ async function fixture(
 		closed,
 	};
 }
+
+function publicationInput(bucket: string) {
+	return {
+		bucket,
+		key: "approved/fixture.mp4",
+		expectedBucketOwner,
+		ownerJobId,
+		sha256,
+		byteCount: fileContent.length,
+	};
+}
+
+it("creates one owner-bound MP4 and reads a full checksum for the exact stored version", async () => {
+	const f = await fixture({ publication: {} });
+	const {
+		verifyS3PublicationBucket,
+		createS3PublicationObject,
+		readS3PublicationObject,
+	} = f.browser;
+	if (
+		!verifyS3PublicationBucket ||
+		!createS3PublicationObject ||
+		!readS3PublicationObject
+	)
+		throw new Error("Native delivery operations unavailable");
+	const input = publicationInput(f.input.bucket);
+	await verifyS3PublicationBucket(input);
+	const result = await createS3PublicationObject({
+		...input,
+		filePath: f.input.filePath,
+	});
+	expect(result.versionId).toBe("fixture-v1");
+	await expect(
+		readS3PublicationObject({ ...input, versionId: result.versionId }),
+	).resolves.toEqual({
+		versionId: "fixture-v1",
+		etag: '"fixture-created"',
+		size: fileContent.length,
+		ownerJobId,
+		sha256,
+	});
+	expect(f.requests.map(({ method }) => method)).toEqual([
+		"GET",
+		"GET",
+		"GET",
+		"GET",
+		"PUT",
+		"HEAD",
+	]);
+	expect(
+		f.requests.every(
+			({ headers }) =>
+				headers["x-amz-expected-bucket-owner"] === expectedBucketOwner,
+		),
+	).toBe(true);
+	const put = f.requests.find(({ method }) => method === "PUT");
+	expect(put?.headers).toMatchObject({
+		"if-none-match": "*",
+		"content-type": "video/mp4",
+		"x-amz-checksum-sha256": base64Sha256,
+		"x-amz-meta-bitovp-file-qc-job": ownerJobId,
+	});
+	expect(put?.headers["x-amz-acl"]).toBeUndefined();
+	expect(put?.body).toEqual(fileContent);
+	const head = f.requests.at(-1);
+	expect(head?.headers["x-amz-checksum-mode"]).toBe("ENABLED");
+	expect(head?.url).toContain("versionId=fixture-v1");
+});
+
+it("refuses publication qualification when the bucket policy is public", async () => {
+	const f = await fixture({ publication: { publicPolicy: true } });
+	const verify = f.browser.verifyS3PublicationBucket;
+	if (!verify) throw new Error("Native delivery operations unavailable");
+	await expect(verify(publicationInput(f.input.bucket))).rejects.toBeInstanceOf(
+		UnsupportedBrowseError,
+	);
+	expect(f.requests.map(({ method }) => method)).toEqual([
+		"GET",
+		"GET",
+		"GET",
+		"GET",
+	]);
+});
+
+it("pins the expected stage owner, version, ETag, and byte count across HEAD and GET", async () => {
+	const f = await fixture({ publication: {} });
+	const { headS3PublicationSource, getS3PublicationSource } = f.browser;
+	if (!headS3PublicationSource || !getS3PublicationSource)
+		throw new Error("Native publication reads unavailable");
+	const source = {
+		bucket: f.input.bucket,
+		key: "stage/fixture.mp4",
+		expectedBucketOwner,
+	};
+	const { size, ...expectation } = await headS3PublicationSource(source);
+	const read = await getS3PublicationSource({
+		...source,
+		expect: expectation,
+		expectSize: size,
+	});
+	const chunks: Buffer[] = [];
+	for await (const chunk of read) chunks.push(Buffer.from(chunk));
+	expect(Buffer.concat(chunks)).toEqual(fileContent);
+	expect(f.requests).toMatchObject([
+		{
+			method: "HEAD",
+			headers: { "x-amz-expected-bucket-owner": expectedBucketOwner },
+		},
+		{
+			method: "GET",
+			headers: {
+				"x-amz-expected-bucket-owner": expectedBucketOwner,
+				"if-match": '"fixture-created"',
+			},
+		},
+	]);
+	expect(f.requests[1]?.url).toContain("versionId=fixture-v1");
+});
+
+it.each([
+	{ metadataOwner: "another-job" },
+	{ checksumType: "COMPOSITE" },
+	{ checksum: "AA==", length: fileContent.length },
+	{ length: fileContent.length - 1 },
+])("refuses a conflicting publication receipt %j", async (publication) => {
+	const f = await fixture({ publication });
+	const read = f.browser.readS3PublicationObject;
+	if (!read) throw new Error("Native delivery operations unavailable");
+	await expect(read(publicationInput(f.input.bucket))).rejects.toBeInstanceOf(
+		ObjectVersionMismatchError,
+	);
+	expect(f.requests.map(({ method }) => method)).toEqual(["HEAD"]);
+});
+
+it("reports absence during recovery while leaving a named version mandatory", async () => {
+	const f = await fixture({ publication: { headStatus: 404 } });
+	const read = f.browser.readS3PublicationObject;
+	if (!read) throw new Error("Native delivery operations unavailable");
+	const input = publicationInput(f.input.bucket);
+	await expect(read(input)).resolves.toBeNull();
+	await expect(
+		read({ ...input, versionId: "fixture-v1" }),
+	).rejects.toMatchObject({
+		$metadata: { httpStatusCode: 404 },
+	});
+});
 
 it("signs a single PUT with If-None-Match and allows only one concurrent creator", async () => {
 	const f = await fixture();

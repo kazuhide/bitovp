@@ -233,6 +233,18 @@ export {
 } from "./file-qc/profiles";
 export { identifyFileQcRangeContainer } from "./file-qc/range-container";
 export type {
+	FileQcDeliveredReceipt,
+	FileQcPublicationAdmission,
+	FileQcPublicationIntent,
+} from "./file-qc/publication-fence";
+export {
+	fileQcDeliveredReceiptSchema,
+	fileQcPublicationAdmissionSchema,
+	fileQcPublicationIntentSchema,
+	mayBeginFileQcPromotion,
+	mayCompleteFileQcPublication,
+} from "./file-qc/publication-fence";
+export type {
 	FileQcOutputFinding,
 	FileQcReferenceBinding,
 	FileQcReferenceContext,
@@ -277,6 +289,11 @@ export {
 	evaluateArtifactDeliverySpec,
 	resolveArtifactFact,
 } from "./file-qc/spec-v2";
+export type { FileQcVideoTimeline } from "./file-qc/timeline";
+export {
+	compareFileQcVideoTimelines,
+	fileQcVideoTimelineSchema,
+} from "./file-qc/timeline";
 export type { FileQcDirection, FileQcOnFail } from "./file-qc/types";
 export {
 	fileQcDirectionSchema,
@@ -296,6 +313,7 @@ export {
 	fileQcReportOverrideSchema,
 	fileQcTargetIdentitySchema,
 	fileQcVerdictSchema,
+	matchesFileQcTargetIdentity,
 } from "./file-qc/verdict";
 export type {
 	IngressConfig,
@@ -929,6 +947,10 @@ export {
 	supportsSupplementVideoCodec,
 	validateEncodingSupplements,
 } from "./plan/encoding-supplements";
+export {
+	compileFileQcStagingOperations,
+	type FileQcStagingTarget,
+} from "./plan/file-qc-staging";
 export { VOD_FIXTURES } from "./plan/fixtures";
 export {
 	hasPrivateStorageLocator,
@@ -1009,7 +1031,11 @@ export {
 	objectInputReceipts,
 	vodObjectPathFields,
 } from "./plan/object-input-path";
-export { outputFileKeys, outputStorageKeys } from "./plan/output-files";
+export {
+	outputFileKeys,
+	outputFilePath,
+	outputStorageKeys,
+} from "./plan/output-files";
 export { PER_TITLE_SIMULATOR_MAX_BITRATE } from "./plan/per-title-candidate-api";
 export { findCapReachingMaximumStep } from "./plan/per-title-cap-reach";
 export {
@@ -1254,13 +1280,16 @@ export type {
 	EncodingJobCreateData,
 	StoredDeliveryPreset,
 	SubmitEncodingJobDeps,
+	SubmitFileQcEncodingJobDeps,
 	SubmitOutcome,
 	SubmitRefusal,
 	SubmitSuccess,
 } from "./plan/submit";
 export {
+	checkDeliveryCommitment,
 	storedDeliveryPresetId,
 	submitEncodingJob,
+	submitFileQcEncodingJob,
 } from "./plan/submit";
 export {
 	encodingTemplateExportUnavailableReason,

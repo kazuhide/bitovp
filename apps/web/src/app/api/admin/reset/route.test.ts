@@ -371,8 +371,11 @@ function wirePointerCounts() {
 		const current = prisma[modelName] as {
 			count: ReturnType<typeof vi.fn>;
 		};
-		current.count = vi.fn(async (args?: { where?: Record<string, unknown> }) =>
-			args?.where?.bitmovinEncodingId ? total() : 1,
+		current.count = vi.fn(
+			async (args?: { where?: Record<string, unknown> }) => {
+				if (args?.where?.fileQcPublicationPhase === "PROMOTING") return 0;
+				return args?.where?.bitmovinEncodingId ? total() : 1;
+			},
 		);
 	};
 	wire("encodingJob", () => pointerTotals.jobs);

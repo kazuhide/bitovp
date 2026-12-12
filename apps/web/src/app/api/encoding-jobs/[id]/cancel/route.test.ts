@@ -39,6 +39,10 @@ describe("POST /api/encoding-jobs/[id]/cancel", () => {
 				id: JOB_ID,
 				status: { in: ["QUEUED", "RUNNING"] },
 				cancelRequested: false,
+				OR: [
+					{ fileQcPublicationPhase: null },
+					{ fileQcPublicationPhase: { not: "PROMOTING" } },
+				],
 			},
 			data: { cancelRequested: true },
 		});

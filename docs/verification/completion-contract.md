@@ -101,7 +101,7 @@ The required `quality` status checks the results of `quality-checks` and
 report success. The workflow contract test exercises the result combinations,
 including missing, failed, skipped and cancelled prerequisites.
 
-The `semantic-controls` job applies seven fixed faults in its own clean hosted
+The `semantic-controls` job applies eight fixed faults in its own clean hosted
 checkout. Every control runs the identical complete selected test files in
 three phases: original source, one precisely anchored mutation, and byte-for-byte
 restored source. The expected case names, counts and behavioral failures are
@@ -117,6 +117,7 @@ assertion, surviving mutant or failed restoration fails the job.
 | Provider release acceptance | Restore the prior CLI exit behavior that accepted skipped or missing outcomes | The same CLI cases fail the assertions for missing, skipped, incomplete or mismatched required evidence |
 | Fatal File QC findings | Apply review dispositions to fatal findings before checking their severity | A waived fatal finding still blocks publication with a valid report override |
 | Required DeliverySpec measurements | Treat all unresolved constraint paths as optional | The required missing value fails its constraint and the artifact cannot pass delivery evaluation |
+| File QC publication cancellation | Ignore an accepted cancel when authorizing delivery | A completed output report with valid evidence remains blocked after cancellation wins |
 
 The separate mandatory PostgreSQL control removes only the LOCAL QC update's
 status predicate. A second connection commits completion after the route's

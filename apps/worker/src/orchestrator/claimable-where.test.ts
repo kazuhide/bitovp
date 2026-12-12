@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import type { AppPrismaClient } from "@bitovp/db";
+import { describe, expect, it, vi } from "vitest";
+import { admitInactiveOrganization } from "../tenant/admission";
+import { outsideFileQcDeliveryWhere } from "./file-qc-delivery-attempt";
 import { ATTEMPT_LEASE_MS, claimableWhere } from "./processor";
 
 /**
@@ -47,6 +50,49 @@ describe("claimableWhere", () => {
 			/where:\s*\{\s*\.\.\.claimableWhere\(\s*encodingJobId,\s*\["QUEUED", "RUNNING"\],/,
 		);
 		expect(handler).toMatch(/NOT:\s*roleManifestStopPendingWhere,/);
+		expect(handler).toMatch(/AND:\s*\[outsideFileQcDeliveryWhere\]/);
+		expect(outsideFileQcDeliveryWhere).toEqual({
+			OR: [
+				{ fileQcPublicationPhase: null },
+				{
+					fileQcPublicationPhase: { notIn: ["AWAITING_FILE_QC", "PROMOTING"] },
+				},
+			],
+		});
 		expect(handler).not.toMatch(/where:\s*\{\s*id: encodingJobId,\s*status:/);
+	});
+});
+
+describe("inactive organization File QC delivery", () => {
+	it.each([
+		{ phase: "AWAITING_FILE_QC", cancel: false, allowed: false },
+		{ phase: "AWAITING_FILE_QC", cancel: true, allowed: true },
+		{ phase: "PROMOTING", cancel: false, allowed: true },
+	])("keeps $phase with cancel=$cancel from the generic error transition", async ({
+		phase,
+		cancel,
+		allowed,
+	}) => {
+		const id = "00000000-0000-4000-8000-0000000000aa";
+		const findUnique = vi.fn(async () => ({
+			fileQcPublicationPhase: phase,
+			cancelRequested: cancel,
+			status: "RUNNING",
+			updatedAt: new Date(),
+		}));
+		const updateMany = vi.fn(async () => ({ count: 0 }));
+		const prisma = {
+			encodingJob: { findUnique, updateMany },
+		} as unknown as AppPrismaClient;
+		await expect(
+			admitInactiveOrganization(prisma, "orchestrator", { encodingJobId: id }),
+		).resolves.toBe(allowed);
+		if (allowed) expect(updateMany).not.toHaveBeenCalled();
+		else
+			expect(updateMany).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					where: expect.objectContaining({ AND: [outsideFileQcDeliveryWhere] }),
+				}),
+			);
 	});
 });

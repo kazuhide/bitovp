@@ -1,0 +1,1099 @@
+import {
+	type ArtifactConstraint,
+	checkDeliveryCommitment,
+	compareFileQcVideoTimelines,
+	compileFileQcStagingOperations,
+	deliverySpecMetaSchema,
+	type EncodingPlan,
+	encodingPlanSchema,
+	type FileQcDeliveredReceipt,
+	type FileQcPublicationAdmission,
+	type FileQcPublicationIntent,
+	type FileQcTargetIdentity,
+	fileQcDeliveredReceiptSchema,
+	fileQcPublicationAdmissionSchema,
+	fileQcPublicationIntentSchema,
+	fileQcTargetIdentitySchema,
+	fileQcVideoTimelineSchema,
+	initStepLog,
+	matchesFileQcTargetIdentity,
+	mayBeginFileQcPromotion,
+	mayCompleteFileQcPublication,
+	outputFilePath,
+	qcProfileRulesSchema,
+	type StoredDeliveryPreset,
+	standardFileQcStageChecks,
+	stepLogSchema,
+	storedDeliveryPresetId,
+	verificationRequestSha256,
+} from "@bitovp/core";
+import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
+import type { FileQcJob, FileQcStatus } from "../generated/client";
+import type { AppPrismaClient, AppTransactionClient } from "./client";
+import {
+	createFileQcJobInTransaction,
+	FileQcInvalidRequest,
+	type FileQcSourceIdentity,
+	parseFileQcProfileSnapshot,
+	parseFileQcSourceIdentity,
+	requireFileQcOrganization,
+} from "./file-qc-admission";
+import { fileQcDatabaseTime } from "./file-qc-jobs";
+
+export const ENCODING_ATTEMPT_LEASE_MS = 10 * 60 * 1_000;
+
+export function attemptLeaseAvailable(now: Date): {
+	OR: [{ attemptClaimedAt: null }, { attemptClaimedAt: { lt: Date } }];
+} {
+	return {
+		OR: [
+			{ attemptClaimedAt: null },
+			{
+				attemptClaimedAt: {
+					lt: new Date(now.getTime() - ENCODING_ATTEMPT_LEASE_MS),
+				},
+			},
+		],
+	};
+}
+
+const terminalReportStatuses: FileQcStatus[] = [
+	"FINISHED",
+	"ERROR",
+	"CANCELED",
+];
+
+/** This bounded read schedules work. The processor must still acquire the attempt. */
+export async function findRecoverableFileQcPublications(
+	prisma: AppPrismaClient,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const now = await fileQcDatabaseTime(tx);
+		return tx.encodingJob.findMany({
+			where: {
+				organizationId,
+				status: "RUNNING",
+				updatedAt: { lt: new Date(now.getTime() - 30_000) },
+				AND: [
+					attemptLeaseAvailable(now),
+					{
+						OR: [
+							{ fileQcPublicationPhase: "PROMOTING" },
+							{
+								fileQcPublicationPhase: "AWAITING_FILE_QC",
+								cancelRequested: true,
+							},
+							{
+								fileQcPublicationPhase: "AWAITING_FILE_QC",
+								qcOverriddenAt: null,
+								fileQcPublicationReport: {
+									is: {
+										status: { in: terminalReportStatuses },
+										finishedAt: { not: null },
+									},
+								},
+							},
+						],
+					},
+				],
+			},
+			select: { id: true, organizationId: true },
+			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+			take: 20,
+		});
+	});
+}
+
+export type FileQcPublicationLease = {
+	id: string;
+	attemptClaimedAt: Date;
+};
+
+type PublicationAddress = FileQcPublicationAdmission["staging"];
+type VersionedObject = FileQcSourceIdentity & {
+	versionId: string;
+	etag: string;
+};
+
+function jsonRecord(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function parseVersionedObject(value: unknown): VersionedObject {
+	const identity = parseFileQcSourceIdentity(value);
+	if (
+		!identity.versionId ||
+		identity.versionId === "null" ||
+		!identity.etag ||
+		identity.generation ||
+		identity.size < 1
+	)
+		throw new FileQcInvalidRequest(
+			"File QC publication requires a versioned S3 object",
+		);
+	return {
+		size: identity.size,
+		versionId: identity.versionId,
+		etag: identity.etag,
+	};
+}
+
+function readContext(value: unknown, organizationId: string) {
+	const parsed = fileQcPublicationAdmissionSchema.safeParse(value);
+	if (!parsed.success)
+		throw new FileQcInvalidRequest("Invalid File QC publication context");
+	const context = parsed.data;
+	const { staging, destination, referenceTarget } = context;
+	const profileSnapshot = parseFileQcProfileSnapshot(context.profileSnapshot);
+	if (
+		![staging.orgId, destination.orgId, referenceTarget.orgId].every(
+			(id) => id === organizationId,
+		) ||
+		staging.object.namespaceId !== "s3:aws" ||
+		destination.object.namespaceId !== "s3:aws" ||
+		referenceTarget.namespaceId !== "s3:aws" ||
+		(staging.object.bucket === destination.object.bucket &&
+			staging.object.key === destination.object.key) ||
+		(destination.object.bucket === referenceTarget.bucket &&
+			destination.object.key === referenceTarget.key)
+	)
+		throw new FileQcInvalidRequest("Invalid File QC publication storage scope");
+	return { ...context, profileSnapshot };
+}
+
+async function lockEncodingJob(
+	tx: AppTransactionClient,
+	organizationId: string,
+	id: string,
+) {
+	const [locked] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT id FROM "EncodingJob"
+		WHERE "organizationId" = ${organizationId}::uuid AND id = ${id}::uuid
+		FOR UPDATE
+	`;
+	return locked
+		? tx.encodingJob.findUnique({ where: { id: locked.id, organizationId } })
+		: null;
+}
+
+async function lockReport(
+	tx: AppTransactionClient,
+	organizationId: string,
+	id: string,
+) {
+	const [locked] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT id FROM "FileQcJob"
+		WHERE "organizationId" = ${organizationId}::uuid AND id = ${id}::uuid
+		FOR SHARE
+	`;
+	return locked
+		? tx.fileQcJob.findUnique({ where: { id: locked.id, organizationId } })
+		: null;
+}
+
+function holdsLiveAttempt(
+	job: { status: string; attemptClaimedAt: Date | null },
+	lease: FileQcPublicationLease,
+	now: Date,
+) {
+	const claimedAt = job.attemptClaimedAt?.getTime();
+	return (
+		job.status === "RUNNING" &&
+		claimedAt !== undefined &&
+		claimedAt === lease.attemptClaimedAt.getTime() &&
+		claimedAt <= now.getTime() &&
+		claimedAt > now.getTime() - ENCODING_ATTEMPT_LEASE_MS
+	);
+}
+
+function ownsAttempt(
+	job: Parameters<typeof holdsLiveAttempt>[0] & {
+		cancelRequested: boolean;
+		qcOverriddenAt: Date | null;
+	},
+	lease: FileQcPublicationLease,
+	now: Date,
+) {
+	return (
+		holdsLiveAttempt(job, lease, now) &&
+		!job.cancelRequested &&
+		job.qcOverriddenAt === null
+	);
+}
+
+/** Renew or relinquish a delivery attempt only while its exact token is live.
+ * A pending cancellation is settled before releasing the attempt. */
+export async function updateFileQcPublicationAttempt(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	action: "RENEW" | "PARK",
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, lease.id);
+		if (!job) return null;
+		const phase = job.fileQcPublicationPhase;
+		if (phase !== "AWAITING_FILE_QC" && phase !== "PROMOTING") return null;
+		const now = await fileQcDatabaseTime(tx);
+		if (!holdsLiveAttempt(job, lease, now)) return null;
+		const where = { id: lease.id, organizationId };
+		if (job.cancelRequested) {
+			if (action !== "PARK" || phase !== "AWAITING_FILE_QC") return null;
+			await tx.encodingJob.update({
+				where,
+				data: {
+					fileQcPublicationPhase: "CANCELED",
+					status: "CANCELED",
+					attemptClaimedAt: null,
+					error: null,
+				},
+			});
+			return { phase: "CANCELED", attemptClaimedAt: null } as const;
+		}
+		if (job.qcOverriddenAt) return null;
+		const attemptClaimedAt = action === "RENEW" ? now : null;
+		await tx.encodingJob.update({ where, data: { attemptClaimedAt } });
+		return { phase, attemptClaimedAt };
+	});
+}
+
+function recordedTarget(report: FileQcJob) {
+	const target = fileQcTargetIdentitySchema.safeParse(
+		jsonRecord(report.provenance)?.target,
+	);
+	if (
+		!target.success ||
+		report.status !== "FINISHED" ||
+		!report.finishedAt ||
+		!report.targetSha256
+	)
+		return null;
+	const identity = parseVersionedObject(report.sourceIdentity);
+	const profile = parseFileQcProfileSnapshot(report.profileSnapshot);
+	const expected: FileQcTargetIdentity = {
+		orgId: report.organizationId,
+		credentialId: report.credentialId,
+		namespaceId: report.namespaceId,
+		bucket: report.bucket,
+		key: report.objectKey,
+		objectVersion: verificationRequestSha256(identity),
+		sha256: report.targetSha256,
+		profileDigest: profile.profileDigest,
+		algorithmVersion: target.data.algorithmVersion,
+	};
+	return report.targetBytes === BigInt(identity.size) &&
+		matchesFileQcTargetIdentity(expected, target.data)
+		? target.data
+		: null;
+}
+
+function matchesStaging(
+	report: FileQcJob,
+	address: PublicationAddress,
+	backup: VersionedObject,
+) {
+	return (
+		report.organizationId === address.orgId &&
+		report.credentialId === address.credentialId &&
+		report.namespaceId === address.object.namespaceId &&
+		report.bucket === address.object.bucket &&
+		report.objectKey === address.object.key &&
+		verificationRequestSha256(parseVersionedObject(report.sourceIdentity)) ===
+			verificationRequestSha256(backup)
+	);
+}
+
+/** Use for the paired automatic OUTPUT request created before pinning its ID. */
+export function fileQcPublicationTriggerKey(
+	encodingJobId: string,
+	stagingIdentity: FileQcSourceIdentity,
+	profileDigest: string,
+) {
+	return `vod-publication:${encodingJobId}:${verificationRequestSha256({
+		identity: parseVersionedObject(stagingIdentity),
+		profileDigest,
+	})}`;
+}
+
+async function matchesPublicationRules(
+	tx: AppTransactionClient,
+	organizationId: string,
+	plan: EncodingPlan,
+	profile: ReturnType<typeof parseFileQcProfileSnapshot>,
+) {
+	if (
+		standardFileQcStageChecks(profile.rules.standardProfile, "OUTPUT")
+			.perceptualQuality === "REQUIRED"
+	)
+		return null;
+	const deliveryId = storedDeliveryPresetId(plan);
+	const profileIds = new Set<string>();
+	if (plan.qc?.fileQc?.profileId)
+		profileIds.add(plan.qc.fileQc.profileId.toLowerCase());
+	const presetIds = new Set(
+		[deliveryId, plan.qc?.fileQc?.specPresetId?.toLowerCase()].filter(
+			(id): id is string => id !== undefined,
+		),
+	);
+	let savedDelivery: StoredDeliveryPreset | undefined;
+	const artifactRules = new Map(
+		profile.artifactConstraints.map((rule) => [
+			rule.id,
+			verificationRequestSha256(rule),
+		]),
+	);
+	for (const id of [...presetIds].sort()) {
+		const [preset] = await tx.$queryRaw<StoredDeliveryPreset[]>`
+			SELECT id, name, spec FROM "Preset"
+			WHERE "organizationId" = ${organizationId}::uuid AND id = ${id}::uuid
+			  AND kind = 'FULL_PLAN'
+			FOR SHARE
+		`;
+		const meta = deliverySpecMetaSchema.safeParse(preset?.spec);
+		if (!preset || !meta.success) return null;
+		if (id === deliveryId) savedDelivery = preset;
+		if (meta.data.formatVersion === 2) {
+			if (meta.data.qcProfileId)
+				profileIds.add(meta.data.qcProfileId.toLowerCase());
+			if (
+				meta.data.artifactConstraints.some(
+					(rule) =>
+						artifactRules.get(rule.id) !== verificationRequestSha256(rule),
+				)
+			)
+				return null;
+		}
+	}
+	for (const id of [...profileIds].sort()) {
+		const [selected] = await tx.$queryRaw<{ rules: unknown }[]>`
+			SELECT rules FROM "QcProfile"
+			WHERE "organizationId" = ${organizationId}::uuid AND id = ${id}::uuid
+			  AND direction = 'OUTPUT'
+			FOR SHARE
+		`;
+		const rules = qcProfileRulesSchema.safeParse(selected?.rules);
+		if (
+			!rules.success ||
+			verificationRequestSha256(rules.data) !==
+				verificationRequestSha256(profile.rules)
+		)
+			return null;
+	}
+	const commitment = checkDeliveryCommitment(plan, savedDelivery);
+	return commitment.refusal ? null : (commitment.warnings ?? []);
+}
+
+/** Resolve the frozen evidence and regenerate the only allowed initial step log. */
+export async function prepareFileQcPublicationAdmission(
+	tx: AppTransactionClient,
+	organizationId: string,
+	planInput: unknown,
+	presetRevision: number | null,
+	request: FileQcPublicationAdmission,
+) {
+	const context = readContext(request, organizationId);
+	const parsed = encodingPlanSchema.safeParse(planInput);
+	if (!parsed.success || presetRevision !== context.presetRevision) return null;
+	const plan = parsed.data;
+	const [input] = plan.inputs;
+	const [output] = plan.outputs;
+	const muxing = plan.muxings[0];
+	if (
+		plan.qc?.fileQc?.onFail !== "BLOCK_PUBLISH" ||
+		!plan.qc.fileQc.compareWithSource ||
+		input?.kind !== "S3" ||
+		output?.kind !== "S3" ||
+		muxing?.kind !== "MP4" ||
+		!muxing.destination ||
+		input.credentialId !== context.referenceTarget.credentialId ||
+		input.bucket !== context.referenceTarget.bucket ||
+		plan.ingest[0]?.inputPath.replace(/^\//u, "") !==
+			context.referenceTarget.key ||
+		output.credentialId !== context.destination.credentialId ||
+		output.bucket !== context.destination.object.bucket ||
+		outputFilePath(muxing.destination.path, muxing.filename) !==
+			context.destination.object.key
+	)
+		return null;
+	let stepLog: ReturnType<typeof initStepLog>;
+	try {
+		stepLog = initStepLog(
+			compileFileQcStagingOperations(plan, {
+				credentialId: context.staging.credentialId,
+				bucket: context.staging.object.bucket,
+				objectKey: context.staging.object.key,
+			}),
+		);
+	} catch {
+		return null;
+	}
+	const warnings = await matchesPublicationRules(
+		tx,
+		organizationId,
+		plan,
+		context.profileSnapshot,
+	);
+	if (!warnings) return null;
+	const credentialIds = [
+		...new Set([
+			context.staging.credentialId,
+			context.destination.credentialId,
+			input.credentialId,
+		]),
+	];
+	if (
+		(await tx.credential.count({
+			where: { organizationId, provider: "AWS_S3", id: { in: credentialIds } },
+		})) !== credentialIds.length
+	)
+		return null;
+	const reference = await lockReport(
+		tx,
+		organizationId,
+		context.referenceReportId,
+	);
+	const target =
+		reference?.direction === "INTAKE" ? recordedTarget(reference) : null;
+	const timeline = fileQcVideoTimelineSchema.safeParse(
+		jsonRecord(reference?.structuralProbe)?.observedVideoTimeline,
+	);
+	if (
+		!target ||
+		!reference ||
+		!completeMeasurement(reference) ||
+		!timeline.data?.cadenceTicks ||
+		!matchesFileQcTargetIdentity(context.referenceTarget, target)
+	)
+		return null;
+	return { context, plan, stepLog, warnings };
+}
+
+/** Bind server-qualified evidence to an existing queued row with a pristine staged log. */
+export async function admitFileQcPublication(
+	prisma: AppPrismaClient,
+	id: string,
+	input: FileQcPublicationAdmission,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, id);
+		if (job?.status !== "QUEUED" || job.attemptClaimedAt || job.cancelRequested)
+			return false;
+		if (job.fileQcPublicationPhase === "ADMITTED")
+			return (
+				verificationRequestSha256(job.fileQcPublicationContext) ===
+				verificationRequestSha256(readContext(input, organizationId))
+			);
+		if (job.fileQcPublicationPhase !== null) return false;
+		const prepared = await prepareFileQcPublicationAdmission(
+			tx,
+			organizationId,
+			job.plan,
+			job.presetRevision,
+			input,
+		);
+		if (
+			!prepared ||
+			verificationRequestSha256(job.stepLog) !==
+				verificationRequestSha256(prepared.stepLog)
+		)
+			return false;
+		await tx.encodingJob.update({
+			where: { id, organizationId },
+			data: {
+				fileQcPublicationPhase: "ADMITTED",
+				fileQcPublicationContext: prepared.context,
+			},
+		});
+		return true;
+	});
+}
+
+type FileQcPublicationStaging = {
+	stagingIdentity: FileQcSourceIdentity;
+	bucketOwnerAccountId: string;
+};
+
+async function lockPinCandidate(
+	tx: AppTransactionClient,
+	organizationId: string,
+	lease: FileQcPublicationLease,
+	bucketOwnerAccountId: string,
+) {
+	const job = await lockEncodingJob(tx, organizationId, lease.id);
+	if (
+		!job ||
+		(job.fileQcPublicationPhase !== "ADMITTED" &&
+			job.fileQcPublicationPhase !== "AWAITING_FILE_QC") ||
+		!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
+	)
+		return null;
+	const steps = stepLogSchema.safeParse(job.stepLog);
+	const waits = steps.data?.filter((step) => step.kind === "AWAIT_ENCODING");
+	if (
+		!job.bitmovinEncodingId ||
+		waits?.length !== 1 ||
+		waits[0]?.status !== "DONE"
+	)
+		return null;
+	const context = readContext(job.fileQcPublicationContext, organizationId);
+	return bucketOwnerAccountId === context.stagingOwnerAccountId
+		? { job, context }
+		: null;
+}
+
+type PinCandidate = NonNullable<Awaited<ReturnType<typeof lockPinCandidate>>>;
+
+function matchesPublicationReport(
+	report: FileQcJob | null,
+	{ job, context }: PinCandidate,
+	stagingIdentity: VersionedObject,
+): report is FileQcJob {
+	return (
+		report?.direction === "OUTPUT" &&
+		report.encodingJobId === job.id &&
+		report.referenceQcJobId === context.referenceReportId &&
+		report.presetRevision === context.presetRevision &&
+		report.triggerKey ===
+			fileQcPublicationTriggerKey(
+				job.id,
+				stagingIdentity,
+				context.profileSnapshot.profileDigest,
+			) &&
+		matchesStaging(report, context.staging, stagingIdentity) &&
+		parseFileQcProfileSnapshot(report.profileSnapshot).profileDigest ===
+			context.profileSnapshot.profileDigest
+	);
+}
+
+/** Hold the prepared output row against deletion while recording its automatic association. */
+export async function pinFileQcPublicationReport(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	input: FileQcPublicationStaging & { reportId: string },
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	const stagingIdentity = parseVersionedObject(input.stagingIdentity);
+	if (stagingIdentity.size > MAX_VOD_INPUT_PREPARATION_BYTES) return false;
+	return prisma.$transaction(async (tx) => {
+		const candidate = await lockPinCandidate(
+			tx,
+			organizationId,
+			lease,
+			input.bucketOwnerAccountId,
+		);
+		if (!candidate) return false;
+		const { job } = candidate;
+		const report = await lockReport(tx, organizationId, input.reportId);
+		if (
+			!matchesPublicationReport(report, candidate, stagingIdentity) ||
+			!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
+		)
+			return false;
+		if (job.fileQcPublicationPhase === "AWAITING_FILE_QC")
+			return job.fileQcPublicationReportId === report.id;
+		await tx.encodingJob.update({
+			where: { id: job.id, organizationId },
+			data: {
+				fileQcPublicationReportId: report.id,
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+			},
+		});
+		return true;
+	});
+}
+
+class PublicationPinNoLongerOwned extends Error {}
+
+/** Create one automatic OUTPUT request and release the attempt as the parent parks. */
+export async function createAndPinFileQcPublicationReport(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	input: FileQcPublicationStaging,
+): Promise<{ job: FileQcJob; replayed: boolean } | null> {
+	const organizationId = requireFileQcOrganization(prisma);
+	const stagingIdentity = parseVersionedObject(input.stagingIdentity);
+	if (stagingIdentity.size > MAX_VOD_INPUT_PREPARATION_BYTES) return null;
+	try {
+		return await prisma.$transaction(async (tx) => {
+			const candidate = await lockPinCandidate(
+				tx,
+				organizationId,
+				lease,
+				input.bucketOwnerAccountId,
+			);
+			if (!candidate) return null;
+			const { job, context } = candidate;
+			let created: { job: FileQcJob; replayed: boolean };
+
+			if (job.fileQcPublicationPhase === "AWAITING_FILE_QC") {
+				if (!job.fileQcPublicationReportId) return null;
+				const retained = await lockReport(
+					tx,
+					organizationId,
+					job.fileQcPublicationReportId,
+				);
+				if (!matchesPublicationReport(retained, candidate, stagingIdentity))
+					return null;
+				created = { job: retained, replayed: true };
+			} else {
+				const reference = await lockReport(
+					tx,
+					organizationId,
+					context.referenceReportId,
+				);
+				const target =
+					reference?.direction === "INTAKE" ? recordedTarget(reference) : null;
+				if (
+					!target ||
+					!matchesFileQcTargetIdentity(target, context.referenceTarget)
+				)
+					return null;
+				created = await createFileQcJobInTransaction(tx, organizationId, {
+					direction: "OUTPUT",
+					encodingJobId: job.id,
+					presetId: job.presetId,
+					presetRevision: context.presetRevision,
+					referenceQcJobId: context.referenceReportId,
+					triggerKey: fileQcPublicationTriggerKey(
+						job.id,
+						stagingIdentity,
+						context.profileSnapshot.profileDigest,
+					),
+					credentialId: context.staging.credentialId,
+					namespaceId: context.staging.object.namespaceId,
+					bucket: context.staging.object.bucket,
+					objectKey: context.staging.object.key,
+					sourceIdentity: stagingIdentity,
+					profileSnapshot: context.profileSnapshot,
+				});
+			}
+			if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) {
+				// Throw inside the transaction so a newly inserted report is rolled back.
+				throw new PublicationPinNoLongerOwned();
+			}
+			await tx.encodingJob.update({
+				where: { id: job.id, organizationId },
+				data: {
+					fileQcPublicationReportId: created.job.id,
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					attemptClaimedAt: null,
+				},
+			});
+			return created;
+		});
+	} catch (error) {
+		if (error instanceof PublicationPinNoLongerOwned) return null;
+		throw error;
+	}
+}
+
+function measuredConstraints(
+	summary: Record<string, unknown>,
+	rules: readonly ArtifactConstraint[],
+) {
+	const results = summary.artifactConstraintResults ?? [];
+	return (
+		Array.isArray(results) &&
+		results.length === rules.length &&
+		rules.every((rule, index) => {
+			const result = jsonRecord(results[index]);
+			if (
+				result?.id !== rule.id ||
+				result.path !== rule.path ||
+				result.requirement !== rule.requirement ||
+				result.severity !== rule.severity
+			)
+				return false;
+			return (
+				result.outcome === "pass" ||
+				(!rule.requireMeasured && result.outcome === "skippedOptional") ||
+				((rule.severity === "WARN" || rule.severity === "INFO") &&
+					jsonRecord(jsonRecord(result.outcome)?.fail)?.reason === "mismatch")
+			);
+		})
+	);
+}
+
+function completeMeasurement(report: FileQcJob) {
+	const summary = jsonRecord(report.signalSummary);
+	const structure = jsonRecord(report.structuralProbe);
+	const runtime = jsonRecord(jsonRecord(report.provenance)?.runtime);
+	return (
+		summary?.completed === true &&
+		jsonRecord(summary.progress)?.ended === true &&
+		jsonRecord(summary.decodeErrors)?.count === 0 &&
+		jsonRecord(summary.processErrors)?.count === 0 &&
+		runtime?.mediaInfoAvailable === true &&
+		typeof runtime.ffmpegVersion === "string" &&
+		runtime.ffmpegVersion.length > 0 &&
+		typeof runtime.ffprobeVersion === "string" &&
+		runtime.ffprobeVersion.length > 0 &&
+		structure !== undefined
+	);
+}
+
+async function assessFileQcPromotion(
+	tx: AppTransactionClient,
+	organizationId: string,
+	lease: FileQcPublicationLease,
+) {
+	const job = await lockEncodingJob(tx, organizationId, lease.id);
+	if (
+		job?.fileQcPublicationPhase !== "AWAITING_FILE_QC" ||
+		!job.fileQcPublicationReportId ||
+		job.cancelRequested ||
+		job.qcOverriddenAt
+	)
+		return null;
+	const context = readContext(job.fileQcPublicationContext, organizationId);
+	const output = await lockReport(
+		tx,
+		organizationId,
+		job.fileQcPublicationReportId,
+	);
+	if (!output) return null;
+	if (!terminalReportStatuses.includes(output.status))
+		return ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
+			? ({ decision: "PENDING" } as const)
+			: null;
+	const reportFinishedAt = output.finishedAt?.toISOString();
+	if (!reportFinishedAt) return null;
+	const stagingIdentity = parseVersionedObject(output.sourceIdentity);
+	if (
+		stagingIdentity.size > MAX_VOD_INPUT_PREPARATION_BYTES ||
+		!matchesPublicationReport(output, { job, context }, stagingIdentity)
+	)
+		return null;
+	const reference = await lockReport(
+		tx,
+		organizationId,
+		context.referenceReportId,
+	);
+	const referenceTarget = reference && recordedTarget(reference);
+	if (
+		reference?.direction !== "INTAKE" ||
+		!referenceTarget ||
+		!matchesFileQcTargetIdentity(context.referenceTarget, referenceTarget)
+	)
+		return null;
+	const objectVersion = verificationRequestSha256(stagingIdentity);
+	const denied = (
+		reason:
+			| "REPORT_ERROR"
+			| "REPORT_CANCELED"
+			| "REQUIRED_EVIDENCE_MISSING"
+			| "QC_NOT_PASSED",
+		sha256: string | null,
+	) => ({
+		decision: "DENIED" as const,
+		evidence: {
+			reason,
+			reportId: output.id,
+			referenceReportId: reference.id,
+			reportStatus: output.status,
+			reportFinishedAt,
+			objectVersion,
+			sha256,
+			profileDigest: context.profileSnapshot.profileDigest,
+			algorithmVersion: context.algorithmVersion,
+			measuredVerdict: output.verdict,
+		},
+	});
+	if (output.status !== "FINISHED") {
+		if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) return null;
+		return denied(
+			output.status === "ERROR" ? "REPORT_ERROR" : "REPORT_CANCELED",
+			null,
+		);
+	}
+
+	const target = recordedTarget(output);
+	if (!target || !output.verdict) return null;
+	const intent = fileQcPublicationIntentSchema.safeParse({
+		encodingJobId: job.id,
+		reportId: job.fileQcPublicationReportId,
+		referenceReportId: context.referenceReportId,
+		byteCount: stagingIdentity.size,
+		destination: context.destination,
+		expected: {
+			orgId: organizationId,
+			credentialId: context.staging.credentialId,
+			...context.staging.object,
+			objectVersion,
+			sha256: target.sha256,
+			profileDigest: context.profileSnapshot.profileDigest,
+			algorithmVersion: context.algorithmVersion,
+		},
+	});
+	if (
+		!intent.success ||
+		!matchesFileQcTargetIdentity(intent.data.expected, target)
+	)
+		return null;
+	const outputTimeline = fileQcVideoTimelineSchema.safeParse(
+		jsonRecord(output.structuralProbe)?.observedVideoTimeline,
+	);
+	const referenceTimeline = fileQcVideoTimelineSchema.safeParse(
+		jsonRecord(reference.structuralProbe)?.observedVideoTimeline,
+	);
+	const timeline = compareFileQcVideoTimelines({
+		expected: referenceTimeline.data ?? null,
+		output: outputTimeline.data ?? null,
+		outputToExpectedOffsetSeconds: context.outputToReferenceOffsetSeconds,
+	});
+	const findings = await tx.$queryRaw<
+		{
+			id: string;
+			ruleId: string;
+			severity: string;
+			ignoredByRegion: boolean;
+		}[]
+	>`
+		SELECT id, "ruleId", severity, "ignoredByRegion" FROM "FileQcFinding"
+		WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${output.id}::uuid
+		ORDER BY id FOR SHARE
+	`;
+	const summary = jsonRecord(output.signalSummary);
+	const requiredEvidenceComplete =
+		summary !== undefined &&
+		completeMeasurement(output) &&
+		completeMeasurement(reference) &&
+		timeline.status === "MATCH" &&
+		measuredConstraints(summary, context.profileSnapshot.artifactConstraints);
+	if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) return null;
+	// The Lean-backed promotion guard remains the only path to a storage read.
+	if (
+		mayBeginFileQcPromotion({
+			phase: job.fileQcPublicationPhase,
+			ownsLease: true,
+			cancelPending: job.cancelRequested,
+			// A reset that can remove this job or report acquires this same parent lock.
+			resetPending: false,
+			intent: intent.data,
+			receipt: {
+				encodingJobId: output.encodingJobId,
+				referenceReportId: output.referenceQcJobId,
+				status: output.status,
+				measuredVerdict: output.verdict,
+				byteCount: Number(output.targetBytes),
+				requiredEvidenceComplete,
+				report: {
+					reportId: output.id,
+					direction: output.direction,
+					target,
+					findings: findings.map((finding) => ({
+						...finding,
+						review: "OPEN",
+					})),
+				},
+			},
+		})
+	)
+		return {
+			decision: "AUTHORIZED",
+			intent: intent.data,
+			context,
+			stagingIdentity,
+		} as const;
+
+	return denied(
+		requiredEvidenceComplete ? "QC_NOT_PASSED" : "REQUIRED_EVIDENCE_MISSING",
+		target.sha256,
+	);
+}
+
+/** Read-only inspection of authorization for the retained staged report. */
+export async function readFileQcPromotionCandidate(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
+		if (assessment?.decision !== "AUTHORIZED") return null;
+		const { intent, context, stagingIdentity } = assessment;
+		return { intent, context, stagingIdentity };
+	});
+}
+
+/** Settle a bound terminal denial before any additional storage I/O. */
+export async function prepareFileQcPublication(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
+		if (assessment?.decision !== "DENIED") return assessment;
+		await tx.encodingJob.update({
+			where: { id: lease.id, organizationId },
+			data: {
+				fileQcPublicationPhase: "BLOCKED",
+				status: "QC_FAILED",
+				attemptClaimedAt: null,
+				error: "File QC did not approve this output.",
+			},
+		});
+		await tx.auditLog.create({
+			data: {
+				organizationId,
+				actor: "worker:file-qc-publication",
+				method: "BLOCK",
+				path: "worker:file-qc-publication",
+				request: { encodingJobId: lease.id },
+				response: { phase: "BLOCKED", ...assessment.evidence },
+			},
+		});
+		return { decision: "DENIED" } as const;
+	});
+}
+
+/** The worker supplies SHA-256 from a new conditional read of the previously pinned version. */
+export async function beginFileQcPromotion(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	input: {
+		stagingIdentity: FileQcSourceIdentity;
+		stagingSha256: string;
+		bucketOwnerAccountId: string;
+	},
+): Promise<FileQcPublicationIntent | null> {
+	const organizationId = requireFileQcOrganization(prisma);
+	const stagingIdentity = parseVersionedObject(input.stagingIdentity);
+	if (stagingIdentity.size > MAX_VOD_INPUT_PREPARATION_BYTES) return null;
+	return prisma.$transaction(async (tx) => {
+		const assessment = await assessFileQcPromotion(tx, organizationId, lease);
+		if (
+			assessment?.decision !== "AUTHORIZED" ||
+			input.bucketOwnerAccountId !== assessment.context.stagingOwnerAccountId ||
+			verificationRequestSha256(stagingIdentity) !==
+				assessment.intent.expected.objectVersion ||
+			input.stagingSha256 !== assessment.intent.expected.sha256
+		)
+			return null;
+		const { intent } = assessment;
+		await tx.encodingJob.update({
+			where: { id: lease.id, organizationId },
+			data: {
+				fileQcPublicationPhase: "PROMOTING",
+				fileQcPromotionIntent: intent,
+			},
+		});
+		return intent;
+	});
+}
+
+export type VerifiedFileQcDelivery = {
+	receipt: FileQcDeliveredReceipt;
+	credentialId: string;
+	bucketOwnerAccountId: string;
+	sourceIdentity: FileQcSourceIdentity;
+};
+
+/** Recover only the promotion authorized for this live attempt. */
+export async function loadFileQcPromotion(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, lease.id);
+		if (
+			job?.fileQcPublicationPhase !== "PROMOTING" ||
+			!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))
+		)
+			return null;
+		const intent = fileQcPublicationIntentSchema.parse(
+			job.fileQcPromotionIntent,
+		);
+		const context = readContext(job.fileQcPublicationContext, organizationId);
+		if (
+			intent.encodingJobId !== job.id ||
+			intent.reportId !== job.fileQcPublicationReportId ||
+			intent.expected.orgId !== organizationId ||
+			intent.destination.orgId !== organizationId ||
+			verificationRequestSha256(intent.destination) !==
+				verificationRequestSha256(context.destination)
+		)
+			return null;
+		const report = await lockReport(tx, organizationId, intent.reportId);
+		const target = report && recordedTarget(report);
+		if (
+			!report ||
+			!target ||
+			!matchesFileQcTargetIdentity(intent.expected, target)
+		)
+			return null;
+		return {
+			intent,
+			context,
+			stagingIdentity: parseVersionedObject(report.sourceIdentity),
+		};
+	});
+}
+
+/** Record the destination ownership and exact version readback together with the terminal transition. */
+export async function completeFileQcPublication(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+	input: VerifiedFileQcDelivery,
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	const identity = parseVersionedObject(input.sourceIdentity);
+	const receipt = fileQcDeliveredReceiptSchema.safeParse(input.receipt);
+	if (
+		!receipt.success ||
+		receipt.data.objectVersion !== identity.versionId ||
+		receipt.data.byteCount !== identity.size
+	)
+		return false;
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, lease.id);
+		if (job?.fileQcPublicationPhase !== "PROMOTING") return false;
+		const context = readContext(job.fileQcPublicationContext, organizationId);
+		if (input.bucketOwnerAccountId !== context.destinationOwnerAccountId)
+			return false;
+		const intent = fileQcPublicationIntentSchema.safeParse(
+			job.fileQcPromotionIntent,
+		);
+		if (
+			!intent.success ||
+			intent.data.encodingJobId !== job.id ||
+			intent.data.reportId !== job.fileQcPublicationReportId ||
+			intent.data.destination.credentialId !== input.credentialId ||
+			intent.data.destination.orgId !== organizationId
+		)
+			return false;
+		const now = await fileQcDatabaseTime(tx);
+		if (
+			!mayCompleteFileQcPublication({
+				phase: job.fileQcPublicationPhase,
+				ownsLease: ownsAttempt(job, lease, now),
+				intent: intent.data,
+				receipt: receipt.data,
+			})
+		)
+			return false;
+		await tx.encodingJob.update({
+			where: { id: job.id, organizationId },
+			data: {
+				fileQcPublicationPhase: "PUBLISHED",
+				fileQcPublicationReceipt: {
+					...receipt.data,
+					credentialId: input.credentialId,
+					bucketOwnerAccountId: input.bucketOwnerAccountId,
+					sourceIdentity: identity,
+				},
+				status: "FINISHED",
+				finishedAt: now,
+				attemptClaimedAt: null,
+				error: null,
+			},
+		});
+		return true;
+	});
+}

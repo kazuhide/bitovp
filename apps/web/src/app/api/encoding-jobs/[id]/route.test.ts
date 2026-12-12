@@ -14,6 +14,9 @@ const jobUpdate = vi.fn();
 const mergeSnapshot = vi.fn();
 const clientFor = vi.fn();
 const credentialFindMany = vi.fn();
+const fileQcFindFirst = vi.fn();
+const settingFindUnique = vi.fn();
+const authenticatedTenant = vi.fn();
 
 vi.mock("@/lib/server/bitmovin", () => ({
 	bitmovinClientForAccount: (...args: unknown[]) => clientFor(...args),
@@ -47,7 +50,10 @@ const $transaction = vi.fn((cb: (t: typeof tx) => Promise<unknown>) => cb(tx));
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
+		tenant: authenticatedTenant(),
 		prisma: {
+			appSetting: { findUnique: settingFindUnique },
+			fileQcJob: { findFirst: fileQcFindFirst },
 			libraryEvidenceReceipt: { count: vi.fn(async () => 0) },
 			vodClipOperation: { findMany: vi.fn(async () => []) },
 			encodingJob: { findUnique, deleteMany: jobDeleteMany, update: jobUpdate },
@@ -422,6 +428,9 @@ it.each([
 });
 beforeEach(() => {
 	vi.clearAllMocks();
+	authenticatedTenant.mockReturnValue(undefined);
+	settingFindUnique.mockResolvedValue(null);
+	fileQcFindFirst.mockResolvedValue(null);
 	lockJob.mockResolvedValue([]);
 	snapshotJobs.mockResolvedValue([]);
 	findCapturedSource.mockResolvedValue(null);
@@ -450,6 +459,138 @@ function timesRow(over: Record<string, unknown> = {}) {
 		...over,
 	};
 }
+
+describe("GET /api/encoding-jobs/[id] File QC publication", () => {
+	const organizationId = "00000000-0000-4000-8000-000000000001";
+	const reportId = "00000000-0000-4000-8000-000000000002";
+	const privateObject = "private-staging/encoded.mp4";
+	const url = `http://test/api/encoding-jobs/${JOB_ID}`;
+	const step = {
+		step: "muxing:output",
+		kind: "CREATE_MUXING_MP4",
+		status: "DONE",
+		payload: { filename: privateObject },
+		refs: { outputId: "output:file-qc-staging" },
+		request: { outputPath: privateObject },
+		response: { path: privateObject },
+		error: privateObject,
+	};
+
+	it("projects only publication state and a scoped output report for an authorized Viewer", async () => {
+		authenticatedTenant.mockReturnValue({ organizationId, role: "VIEWER" });
+		settingFindUnique.mockResolvedValue({ value: { qcVmaf: true } });
+		fileQcFindFirst.mockResolvedValue({ id: reportId });
+		findUnique.mockResolvedValueOnce(
+			timesRow({
+				organizationId,
+				status: "RUNNING",
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPublicationReportId: reportId,
+				fileQcPublicationContext: { key: privateObject },
+				fileQcPromotionIntent: { key: privateObject },
+				fileQcPublicationReceipt: { key: privateObject },
+				stepLog: [step],
+				snapshots: { provider: { key: privateObject } },
+				error: privateObject,
+			}),
+		);
+		const response = await GET(new Request(url), ctx(JOB_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body.fileQcPublication).toEqual({
+			phase: "AWAITING_FILE_QC",
+			reportId,
+		});
+		expect(fileQcFindFirst).toHaveBeenCalledExactlyOnceWith({
+			where: {
+				id: reportId,
+				organizationId,
+				encodingJobId: JOB_ID,
+				direction: "OUTPUT",
+			},
+			select: { id: true },
+		});
+		expect(body.playbackLinks).toEqual([]);
+		expect(body.stepLog).toEqual([
+			{
+				step: step.step,
+				kind: step.kind,
+				status: step.status,
+				refs: step.refs,
+				payload: {},
+			},
+		]);
+		expect(body.error).toBeNull();
+		for (const field of [
+			"fileQcPublicationPhase",
+			"fileQcPublicationContext",
+			"fileQcPromotionIntent",
+			"fileQcPublicationReceipt",
+			"fileQcPublicationReportId",
+		])
+			expect(body).not.toHaveProperty(field);
+		expect(JSON.stringify(body)).not.toContain(privateObject);
+	});
+
+	it.each([
+		{
+			scenario: "QC disabled",
+			qcVmaf: false,
+			tenantOrganization: organizationId,
+			lookup: false,
+		},
+		{
+			scenario: "wrong tenant",
+			qcVmaf: true,
+			tenantOrganization: "other-tenant",
+			lookup: false,
+		},
+		{
+			scenario: "report no longer retained",
+			qcVmaf: true,
+			tenantOrganization: organizationId,
+			lookup: true,
+		},
+	])("keeps the state without an inaccessible report when $scenario", async ({
+		qcVmaf,
+		tenantOrganization,
+		lookup,
+	}) => {
+		authenticatedTenant.mockReturnValue({
+			organizationId: tenantOrganization,
+			role: "VIEWER",
+		});
+		settingFindUnique.mockResolvedValue({ value: { qcVmaf } });
+		findUnique.mockResolvedValueOnce(
+			timesRow({
+				organizationId,
+				status: "QC_FAILED",
+				fileQcPublicationPhase: "BLOCKED",
+				fileQcPublicationReportId: reportId,
+			}),
+		);
+		const response = await GET(new Request(url), ctx(JOB_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body.fileQcPublication).toEqual({
+			phase: "BLOCKED",
+			reportId: null,
+		});
+		expect(JSON.stringify(body)).not.toContain(reportId);
+		expect(fileQcFindFirst).toHaveBeenCalledTimes(Number(lookup));
+	});
+
+	it("does not query File QC for ordinary VOD detail", async () => {
+		findUnique.mockResolvedValueOnce(timesRow({ stepLog: [step] }));
+		const response = await GET(new Request(url), ctx(JOB_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body.stepLog).toEqual([step]);
+		expect(body).not.toHaveProperty("fileQcPublication");
+		expect(fileQcFindFirst).not.toHaveBeenCalled();
+		expect(settingFindUnique).not.toHaveBeenCalled();
+	});
+});
 
 describe("GET /api/encoding-jobs/[id]", () => {
 	it("400s a non-uuid id before touching the DB", async () => {

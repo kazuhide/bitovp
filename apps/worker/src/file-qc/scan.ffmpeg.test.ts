@@ -140,6 +140,61 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(JSON.stringify(structure)).not.toContain(root);
 	});
 
+	it("keeps the presentation end of MOV frames decoded out of order", async () => {
+		const file = media("presentation-order.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.56"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"libx264",
+			"-crf",
+			"14",
+			"-bf",
+			"3",
+			"-x264-params",
+			"b-adapt=0:scenecut=0",
+		]);
+		const ctts = fixtureBox(await readFile(file), [
+			"moov",
+			"trak",
+			"mdia",
+			"minf",
+			"stbl",
+			"ctts",
+		]);
+		const packets = execFileSync(
+			ffprobe,
+			[
+				"-v",
+				"error",
+				"-select_streams",
+				"v:0",
+				"-show_entries",
+				"packet=pts",
+				"-of",
+				"csv=p=0",
+				file,
+			],
+			{ encoding: "utf8", timeout: 15_000 },
+		)
+			.trim()
+			.split("\n")
+			.map(Number);
+		expect(ctts.readUInt32BE(4)).toBeGreaterThan(1);
+		expect(packets).toHaveLength(39);
+		expect(
+			packets.some((pts, index) => {
+				const previous = packets[index - 1];
+				return previous !== undefined && pts < previous;
+			}),
+		).toBe(true);
+		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1560 }]);
+	});
+
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {
 		const file = media("bars-and-freeze.mkv", [
 			...lavfi("color=c=black:s=160x96:r=25:d=1"),
@@ -446,8 +501,11 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(analysis.video[0]).toMatchObject({ stream: 0, black: [] });
 	});
 
-	it("measures the last edit unit in an indexed clip-wrapped DNxHD MXF", async () => {
-		const file = media("clip-wrapped.mxf", [
+	it.each([
+		["frame-wrapped OP1a", "mxf"],
+		["indexed clip-wrapped OP-Atom", "mxf_opatom"],
+	])("measures the last edit unit in a %s DNxHD MXF", async (_, format) => {
+		const file = media(`${format}.mxf`, [
 			...lavfi("color=c=black:s=1920x1080:r=25:d=0.64"),
 			"-an",
 			"-c:v",
@@ -457,7 +515,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"-b:v",
 			"120M",
 			"-f",
-			"mxf_opatom",
+			format,
 		]);
 		const { structure, analysis } = await inspect(file);
 		expect(structure.video[0]).toMatchObject({

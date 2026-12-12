@@ -774,71 +774,156 @@
  static av_cold void uninit(AVFilterContext *ctx)
 --- a/libavformat/isom.h
 +++ b/libavformat/isom.h
-@@ -183,11 +183,13 @@
+@@ -183,11 +183,14 @@
      unsigned int tts_allocated_size;
      MOVTimeToSample *tts_data;
      unsigned int stts_count;
-+    int sample_timing_repaired;
++    int stts_repaired;
      unsigned int stts_allocated_size;
      MOVStts *stts_data;
      unsigned int sdtp_count;
      uint8_t *sdtp_data;
      unsigned int ctts_count;
 +    int ctts_present;
++    int ctts_unreliable;
      unsigned int ctts_allocated_size;
      MOVCtts *ctts_data;
      unsigned int stsc_count;
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
-@@ -3593,6 +3593,7 @@
+@@ -3582,15 +3582,26 @@
+     st = c->fc->streams[c->fc->nb_streams-1];
+     sc = st->priv_data;
+
++    if (atom.size < 8) {
++        sc->stts_repaired = 1;
++        return 0;
++    }
++
+     avio_r8(pb); /* version */
+     avio_rb24(pb); /* flags */
+     entries = avio_rb32(pb);
++    if (entries > (atom.size - 8) / 8) {
++        sc->stts_repaired = 1;
++        entries = (atom.size - 8) / 8;
++    }
+
+     av_log(c->fc, AV_LOG_TRACE, "track[%u].stts.entries = %u\n",
+             c->fc->nb_streams-1, entries);
+
+-    if (sc->stts_data)
++    if (sc->stts_data) {
++        sc->stts_repaired = 1;
          av_log(c->fc, AV_LOG_WARNING, "Duplicated STTS atom\n");
++    }
      av_freep(&sc->stts_data);
      sc->stts_count = 0;
-+    sc->sample_timing_repaired = 0;
      if (entries >= INT_MAX / sizeof(*sc->stts_data))
-         return AVERROR(ENOMEM);
-
-@@ -3628,6 +3629,7 @@
+@@ -3628,6 +3639,7 @@
              av_log(c->fc, AV_LOG_WARNING, "Too large sample offset %u in stts entry %u with count %u in st:%d. Clipping to 1.\n",
                     sample_duration, i, sample_count, st->index);
              sc->stts_data[i].duration = 1;
-+            sc->sample_timing_repaired = 1;
++            sc->stts_repaired = 1;
              corrected_dts = av_sat_add64(corrected_dts, (delta_magnitude < 0 ? (int64_t)delta_magnitude : 1) * sample_count);
          } else {
              corrected_dts += sample_duration * (uint64_t)sample_count;
-@@ -3640,6 +3642,7 @@
+@@ -3640,6 +3652,7 @@
              uint32_t correction = (sc->stts_data[i].duration > drift) ? drift : sc->stts_data[i].duration - 1;
              current_dts -= correction * (uint64_t)sample_count;
              sc->stts_data[i].duration -= correction;
-+            sc->sample_timing_repaired |= correction != 0;
++            sc->stts_repaired |= correction != 0;
          }
 
          duration+=(int64_t)sc->stts_data[i].duration*(uint64_t)sc->stts_data[i].count;
-@@ -3745,6 +3748,7 @@
+@@ -3656,6 +3669,7 @@
+     }
+
+     if (pb->eof_reached) {
++        sc->stts_repaired = 1;
+         av_log(c->fc, AV_LOG_WARNING, "reached eof, corrupted STTS atom\n");
+         return AVERROR_EOF;
+     }
+@@ -3745,10 +3759,21 @@
          return 0;
      st = c->fc->streams[c->fc->nb_streams-1];
      sc = st->priv_data;
+-
+-    avio_r8(pb); /* version */
++    sc->ctts_unreliable |= sc->ctts_present;
 +    sc->ctts_present = 1;
-
-     avio_r8(pb); /* version */
++    if (atom.size < 8) {
++        sc->ctts_unreliable = 1;
++        return 0;
++    }
++
++    if (avio_r8(pb) > 1) /* version */
++        sc->ctts_unreliable = 1;
      avio_rb24(pb); /* flags */
-@@ -4682,6 +4686,10 @@
+     entries = avio_rb32(pb);
++    if (entries > (atom.size - 8) / 8) {
++        sc->ctts_unreliable = 1;
++        entries = (atom.size - 8) / 8;
++    }
+
+     av_log(c->fc, AV_LOG_TRACE, "track[%u].ctts.entries = %u\n", c->fc->nb_streams - 1, entries);
+
+@@ -3772,6 +3797,7 @@
+         int duration = avio_rb32(pb);
+
+         if (count <= 0) {
++            sc->ctts_unreliable = 1;
+             av_log(c->fc, AV_LOG_TRACE,
+                    "ignoring CTTS entry with count=%d duration=%d\n",
+                    count, duration);
+@@ -3802,6 +3828,7 @@
+     sc->ctts_count = ctts_count;
+
+     if (pb->eof_reached) {
++        sc->ctts_unreliable = 1;
+         av_log(c->fc, AV_LOG_WARNING, "reached eof, corrupted CTTS atom\n");
+         return AVERROR_EOF;
+     }
+@@ -4682,11 +4709,22 @@
          sc->tts_count = idx;
      } else
          sc->ctts_count = 0;
-+    // The uncovered samples retain zero offsets after merging STTS.
-+    // Any of them may present last, even if decoding can still proceed.
-+    if ((flags & MOV_MERGE_STTS) && sc->ctts_present && idx < sc->sample_count)
-+        sc->sample_timing_repaired = 1;
++    // Expansion stops at sample_count, so inspect the original runs as well.
++    // A padded or truncated composition table cannot prove presentation time.
++    if ((flags & MOV_MERGE_STTS) && sc->ctts_present) {
++        uint64_t ctts_samples = 0;
++
++        for (unsigned int i = 0; i < sc->ctts_count && ctts_samples <= sc->sample_count; i++)
++            ctts_samples += sc->ctts_data[i].count;
++        if (ctts_samples != sc->sample_count)
++            sc->ctts_unreliable = 1;
++    }
      av_freep(&sc->ctts_data);
      sc->ctts_allocated_size = 0;
 
-@@ -11382,14 +11390,19 @@
+     idx = 0;
+     if (stts) {
++        uint64_t stts_samples = 0;
+         MOVTimeToSample *tts_data = av_fast_realloc(sc->tts_data, &sc->tts_allocated_size,
+                                                     sc->sample_count * sizeof(*sc->tts_data));
+         if (!tts_data)
+@@ -4703,6 +4741,11 @@
+                 sc->tts_data[idx].duration = sc->stts_data[i].duration;
+                 sc->tts_data[idx++].count = 1;
+             }
++
++        for (unsigned int i = 0; i < sc->stts_count && stts_samples <= sc->sample_count; i++)
++            stts_samples += sc->stts_data[i].count;
++        if (stts_samples != sc->sample_count)
++            sc->stts_repaired = 1;
+
+         sc->tts_count = FFMAX(sc->tts_count, idx);
+     } else
+@@ -11382,14 +11425,19 @@
      }
      if (sc->stts_count && sc->tts_index < sc->tts_count)
          pkt->duration = sc->tts_data[sc->tts_index].duration;
 +    // A repaired decode time or composition offset cannot prove the frame end.
-+    if (sc->sample_timing_repaired)
++    if (sc->stts_repaired || sc->ctts_unreliable)
 +        pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
      if (sc->ctts_count && sc->tts_index < sc->tts_count) {
          pkt->pts = av_sat_add64(pkt->dts, av_sat_add64(sc->dts_shift, sc->tts_data[sc->tts_index].offset));
@@ -929,20 +1014,22 @@
          (next_ofs = mxf_essence_container_end(mxf, t->body_sid)) <= 0) {
          av_log(mxf->fc, AV_LOG_ERROR, "unable to compute the size of the last packet\n");
          return -1;
-@@ -4014,7 +4025,34 @@
+@@ -4014,7 +4025,68 @@
      return 0;
  }
 
 -static int mxf_set_pts(MXFContext *mxf, AVStream *st, AVPacket *pkt)
-+/* A clip packet proves one edit unit when a real constant-byte index declares
-+ * both its exact start and extent. This also covers the last clip packet,
-+ * whose next offset may use the end of the essence container for reading. */
++/* A clip packet proves one edit unit when a real index declares its start
++ * and its full extent is known. */
 +static int mxf_has_indexed_clip_unit(MXFContext *mxf, AVStream *st,
-+                                    MXFIndexTable *table, const AVPacket *pkt)
++                                    MXFIndexTable *table, const AVPacket *pkt,
++                                    int64_t klv_end)
 +{
 +    MXFTrack *track = st->priv_data;
-+    const MXFIndexTableSegment *segment;
++    const MXFIndexTableSegment *segment, *next_segment;
 +    int64_t edit_unit, indexed_unit, indexed_offset;
++    int64_t packet_end;
++    uint64_t units, entries, last_start, last_end;
 +
 +    if (!table || !table->nb_segments ||
 +        track->sample_count > INT64_MAX ||
@@ -954,55 +1041,95 @@
 +                                      &indexed_unit, &indexed_offset, NULL, 0, &segment) < 0)
 +        return 0;
 +
-+    return !segment->inferred &&
-+           !av_cmp_q(segment->index_edit_rate, track->edit_rate) &&
-+           indexed_unit == edit_unit && indexed_offset == pkt->pos &&
-+           segment->edit_unit_byte_count == (unsigned)pkt->size;
++    if (segment->inferred || av_cmp_q(segment->index_edit_rate, track->edit_rate) ||
++        indexed_unit != edit_unit || indexed_offset != pkt->pos)
++        return 0;
++
++    if (segment->edit_unit_byte_count)
++        return segment->edit_unit_byte_count == (unsigned)pkt->size;
++
++    if (st->codecpar->codec_id != AV_CODEC_ID_DNXHD || edit_unit == INT64_MAX ||
++        pkt->pos < 0 || pkt->pos >= klv_end || pkt->size > klv_end - pkt->pos ||
++        segment->nb_index_entries <= 0 || !segment->stream_offset_entries)
++        return 0;
++    units = segment->index_duration;
++    entries = segment->nb_index_entries;
++    if (!units || units > entries ||
++        (entries != units && entries != units + 1 && entries != 2 * units + 1))
++        return 0;
++
++    packet_end = pkt->pos + pkt->size;
++    if (mxf_edit_unit_absolute_offset(mxf, table, edit_unit + 1, track->edit_rate,
++                                      &indexed_unit, &indexed_offset, NULL, 0,
++                                      &next_segment) >= 0)
++        return !next_segment->inferred &&
++               !av_cmp_q(next_segment->index_edit_rate, track->edit_rate) &&
++               indexed_unit == edit_unit + 1 && indexed_offset == packet_end;
++
++    /* Only the declared final edit unit may end at the original KLV boundary.
++     * If the index has an Avid terminal entry, it must agree with that extent. */
++    if (segment != table->segments[table->nb_segments - 1] ||
++        edit_unit - segment->index_start_position != units - 1 ||
++        edit_unit + 1 != track->original_duration || packet_end != klv_end)
++        return 0;
++    if (entries == units)
++        return 1;
++    last_start = segment->stream_offset_entries[entries - (entries == units + 1 ? 2 : 3)];
++    last_end = segment->stream_offset_entries[entries - 1];
++    return last_end > last_start && last_end - last_start == (unsigned)pkt->size;
 +}
 +
 +static int mxf_set_pts(MXFContext *mxf, AVStream *st, AVPacket *pkt,
-+                       int complete_packet)
++                       int complete_packet, int64_t klv_end)
  {
      AVCodecParameters *par = st->codecpar;
      MXFTrack *track = st->priv_data;
-@@ -4022,15 +4060,26 @@
+@@ -4022,15 +4094,26 @@
      if (par->codec_type == AVMEDIA_TYPE_VIDEO) {
          /* see if we have an index table to derive timestamps from */
          MXFIndexTable *t = mxf_find_index_table(mxf, track->index_sid);
 +        const int single_edit_unit = complete_packet && track->edit_rate_declared &&
 +                                     track->edit_units_per_packet == 1;
-+        const int indexed_clip_unit = single_edit_unit && track->wrapping == ClipWrapped &&
-+                                       mxf_has_indexed_clip_unit(mxf, st, t, pkt);
++        const int declared_packet_unit = single_edit_unit &&
++            (track->wrapping == FrameWrapped ||
++             (track->wrapping == ClipWrapped && mxf_has_indexed_clip_unit(mxf, st, t, pkt, klv_end)));
 
          if (t && track->sample_count < t->nb_ptses) {
              pkt->dts = track->sample_count + t->first_dts;
              pkt->pts = t->ptses[track->sample_count];
 -        } else if (track->intra_only) {
 +        } else if (track->intra_only ||
-+                   (par->codec_id == AV_CODEC_ID_DNXHD && indexed_clip_unit)) {
++                   (par->codec_id == AV_CODEC_ID_DNXHD && declared_packet_unit)) {
              /* intra-only -> PTS = EditUnit.
               * let utils.c figure out DTS since it can be < PTS if low_delay = 0 (Sony IMX30) */
              pkt->pts = track->sample_count;
          }
 +        // Without a demuxer PTS, the CLI can extrapolate a decoded frame time.
 +        // A declared edit rate alone does not make that presentation time exact.
-+        if (single_edit_unit && pkt->pts != AV_NOPTS_VALUE &&
-+            (track->wrapping == FrameWrapped || indexed_clip_unit))
++        if (declared_packet_unit && pkt->pts != AV_NOPTS_VALUE)
 +            pkt->flags |= AV_PKT_FLAG_DECLARED_EDIT_UNIT;
 +
          track->sample_count++;
      } else if (par->codec_type == AVMEDIA_TYPE_AUDIO) {
          int ret = mxf_set_audio_pts(mxf, par, pkt);
-@@ -4153,7 +4202,7 @@
+@@ -4081,6 +4164,7 @@
+             IS_KLV_KEY(klv.key, mxf_avid_essence_element_key)) {
+             int body_sid = find_body_sid_by_absolute_offset(mxf, klv.offset);
+             int index = mxf_get_stream_index(s, &klv, body_sid);
++            const int64_t klv_end = klv.next_klv;
+             int64_t next_ofs;
+             AVStream *st;
+             MXFTrack *track;
+@@ -4153,7 +4237,7 @@
              pkt->stream_index = index;
              pkt->pos = klv.offset;
 
 -            ret = mxf_set_pts(mxf, st, pkt);
-+            ret = mxf_set_pts(mxf, st, pkt, klv.length > 0 && pkt->size == klv.length);
++            ret = mxf_set_pts(mxf, st, pkt, klv.length > 0 && pkt->size == klv.length, klv_end);
              if (ret < 0) {
                  mxf->current_klv_data = (KLVPacket){{0}};
                  return ret;
-@@ -4313,7 +4362,7 @@
+@@ -4313,7 +4397,7 @@
          if (source_track->wrapping == UnknownWrapped)
              av_log(mxf->fc, AV_LOG_WARNING, "attempted seek in an UnknownWrapped essence\n");
 

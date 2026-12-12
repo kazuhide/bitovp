@@ -56,7 +56,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 325;
+const EXPECTED_PLAIN_WORKER_SKIPS = 354;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -205,7 +205,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 33);
+	assert.equal(total(NATIVE_MEDIA), 62);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 29);
@@ -448,13 +448,14 @@ test("a native media run passes only when every listed test ran and passed", asy
 			VMAF_MODEL_DIR: "/tools/model",
 			FFMPEG_PATH: "/tools/bin/ffmpeg",
 			FFPROBE_PATH: "/tools/bin/ffprobe",
+			MEDIAINFO_PATH: "/tools/bin/mediainfo",
 			GITHUB_TOKEN: "not for a child",
 		},
 	});
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 8 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 37 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -502,6 +503,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 			VMAF_MODEL_DIR: "/tools/model",
 			FFMPEG_PATH: "/tools/bin/ffmpeg",
 			FFPROBE_PATH: "/tools/bin/ffprobe",
+			MEDIAINFO_PATH: "/tools/bin/mediainfo",
 		});
 	}
 	// The reports are private scratch and do not outlive the run.
@@ -739,7 +741,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 7, required 8",
+		"  - tests passed: 36, required 37",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -2394,6 +2396,33 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	visit("ffmpeg");
 	assert(made.size > 2);
 
+	const patch = "docker/ffmpeg-file-qc.patch";
+	const patchTarget = "/tmp/ffmpeg-file-qc.patch";
+	const pin = createHash("sha256")
+		.update(readFileSync(resolve(root, patch)))
+		.digest("hex");
+	const copyPatch = `COPY ${patch} ${patchTarget}`;
+	const installPatch =
+		"RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*";
+	const release = named.get("ffmpeg-build").lines;
+	for (const instruction of [
+		`ARG FFMPEG_FILE_QC_PATCH_SHA256="${pin}"`,
+		copyPatch,
+		installPatch,
+	])
+		assert.equal(release.filter((line) => line === instruction).length, 1);
+	const configureRelease = [
+		"RUN --network=none cd ffmpeg",
+		`printf '%s  %s\\n' "$FFMPEG_FILE_QC_PATCH_SHA256" ${patchTarget} | sha256sum -c --strict`,
+		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
+		`printf '%s-fileqc13\\n' "$FFMPEG_VER" > VERSION`,
+		"./configure ",
+	].join(" && ");
+	assert.equal(
+		release.filter((line) => line.startsWith(configureRelease)).length,
+		1,
+	);
+
 	const sources = [];
 	const open = [];
 	for (const name of made) {
@@ -2458,7 +2487,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 				);
 				assert.doesNotMatch(line, /\b(?:curl|wget|git|pip|npm|pnpm)\b/, line);
 			} else if (instruction === "COPY") {
-				// Nothing comes from the checkout or from another image.
+				// Allow the hash-checked patch in the release stage.
+				if (name === "ffmpeg-build" && line === copyPatch) continue;
 				const copied = /^COPY --from=(\S+) \S+ \S+$/.exec(line);
 				assert(copied && made.has(copied[1]), line);
 			} else {
@@ -2496,17 +2526,17 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"openssl/openssl",
 		"videolan/dav1d",
 	]);
-	// Only the step that installs Debian's compiler and build tools has a
-	// network. It names packages, each with its version if that is pinned, and
-	// no option of apt-get.
-	assert.equal(open.length, 1, open.join("\n"));
+	// Network access is limited to installing the compiler and build tools.
+	assert.equal(open.length, 2, open.join("\n"));
+	assert.equal(open.filter((line) => line === installPatch).length, 1);
+	const installCompiler = open.find((line) => line !== installPatch);
 	assert.match(
-		open[0],
+		installCompiler,
 		/^RUN apt-get update && apt-get install -y --no-install-recommends (?:[a-z0-9][a-z0-9+.-]*(?:=[A-Za-z0-9.+~:-]+)? )+&& rm -rf \/var\/lib\/apt\/lists\/\*$/,
 	);
 	// Tools only: the headers of a development package would let a library of
 	// Debian's be compiled in.
-	assert.doesNotMatch(open[0], /-dev[ =]/, open[0]);
+	assert.doesNotMatch(installCompiler, /-dev[ =]/, installCompiler);
 
 	// FFmpeg reports the revision that is compiled. Each is named once.
 	for (const key of ["FFMPEG_VER", "FFMPEG_COMMIT"])
@@ -2522,7 +2552,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc13\\n' "$FFMPEG_VER" > VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(
@@ -2618,10 +2648,23 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	for (const line of [
 		"COPY --from=ffmpeg /bin/ffmpeg /bin/ffprobe /usr/local/bin/",
 		"COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/",
+		"COPY --from=file-qc-mediainfo-build /usr/local/bin/bitovp-file-qc-mediainfo /usr/local/bin/",
 	])
 		assert(image.lines.includes(line), line);
 	const checks = image.lines.find((line) => line.includes("-filters"));
+	assert(checks, "Worker runtime capability checks");
+	const packages = checks
+		.match(/ && apt-get install -y --no-install-recommends ([^&]+) &&/)?.[1]
+		?.split(" ");
+	assert.deepEqual(
+		packages?.filter(
+			(name) => name.startsWith("mediainfo") || name.startsWith("libmediainfo"),
+		),
+		["mediainfo=23.04-1", "libmediainfo0v5=23.04+dfsg-1"],
+	);
 	for (const check of [
+		" && /usr/bin/mediainfo --Version &&",
+		" && /usr/local/bin/bitovp-file-qc-mediainfo --Version &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' libvmaf ' &&",
@@ -3337,6 +3380,7 @@ const withMediaInstaller = (check) => {
 		);
 		const reference = "c".repeat(40);
 		const pinned = `FROM scratch\nARG VMAF_MODEL_REF="${reference}"\n`;
+		const sourcePatch = "pinned FFmpeg patch\n";
 		// Of the bytes that the stand-in for curl writes as a model.
 		const digest = sha256("model\n");
 		const listed = [
@@ -3367,6 +3411,7 @@ const withMediaInstaller = (check) => {
 		const install = ({
 			shell,
 			file = pinned,
+			patch = sourcePatch,
 			models = list(listed),
 			script = installer,
 			name = "media",
@@ -3412,6 +3457,7 @@ const withMediaInstaller = (check) => {
 				join(checkout, "docker/vmaf-build-proof.sh"),
 			);
 			writeFileSync(join(checkout, "Dockerfile"), file);
+			writeFileSync(join(checkout, "docker/ffmpeg-file-qc.patch"), patch);
 			// With `models: null` the checkout has no list of models.
 			if (models !== null)
 				writeFileSync(join(checkout, "docker/vmaf-models.sha256"), models);
@@ -3472,8 +3518,12 @@ const withMediaInstaller = (check) => {
 			assert.deepEqual(
 				readdirSync(join(checkout, "docker")).sort(),
 				models === null
-					? ["vmaf-build-proof.sh"]
-					: ["vmaf-build-proof.sh", "vmaf-models.sha256"],
+					? ["ffmpeg-file-qc.patch", "vmaf-build-proof.sh"]
+					: [
+							"ffmpeg-file-qc.patch",
+							"vmaf-build-proof.sh",
+							"vmaf-models.sha256",
+						],
 			);
 			assert.deepEqual(readdirSync(join(checkout, "scripts")), [
 				"native-media-tools.sh",
@@ -3491,9 +3541,10 @@ const withMediaInstaller = (check) => {
 			};
 		};
 		// The key of a build as the installer defines it: the SHA-256 of the
-		// processor's name and of the sha256sum lines of the three files.
+		// processor's name and of the sha256sum lines of the build inputs.
 		const keyOf = ({
 			file = pinned,
+			patch = sourcePatch,
 			models = list(listed),
 			script = installer,
 			machine = "x86_64",
@@ -3502,6 +3553,7 @@ const withMediaInstaller = (check) => {
 				[
 					machine,
 					`${sha256(file)}  Dockerfile`,
+					`${sha256(patch)}  docker/ffmpeg-file-qc.patch`,
 					`${sha256(models)}  docker/vmaf-models.sha256`,
 					`${sha256(script)}  scripts/native-media-tools.sh`,
 					"",
@@ -3560,7 +3612,7 @@ const withMediaInstaller = (check) => {
 			// What the key of a build is made from, then the key itself, from
 			// the installer's input.
 			INPUTS: ({ checkout }) =>
-				`sha256sum[3] Dockerfile docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
+				`sha256sum[4] Dockerfile docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
 			KEY: ({ directory }) => `sha256sum[0]  in ${directory}`,
 			// The check of a build that is kept, in its directory.
 			KEPT: (entry) =>
@@ -4218,12 +4270,13 @@ test("the installer keeps a build that passed the proof under a key of what it i
 				);
 				assert.equal(strayed.calls.length, 3);
 
-				// Another Dockerfile, list of models, installer or processor
+				// Another Dockerfile, source patch, model list, installer or processor
 				// gives another key: its build is made, and kept beside the
 				// builds of the other keys.
 				const keys = [key];
 				for (const change of [
 					{ file: `${pinned}# another line\n` },
+					{ patch: "updated FFmpeg patch\n" },
 					{ models: `${list(listed)}# another line\n` },
 					{ script: `${installer}# another line\n` },
 					{ machine: "aarch64" },
@@ -4239,7 +4292,7 @@ test("the installer keeps a build that passed the proof under a key of what it i
 					keys.push(keyOf(change));
 					assert.deepEqual(readdirSync(cache).sort(), [...keys].sort());
 				}
-				assert.equal(new Set(keys).size, 5);
+				assert.equal(new Set(keys).size, 6);
 				for (const name of keys) assert.match(name, /^[a-f0-9]{64}$/);
 
 				// Nothing is kept of a build that failed, that lacks a program
@@ -4714,12 +4767,19 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 	gatedJob(
 		"native-media",
 		[
+			"runs-on: ubuntu-24.04",
 			"run: pnpm install --frozen-lockfile",
 			"run: pnpm test:gated-runner",
 			'sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"',
 			`printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"`,
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
 			"run: node scripts/gated-tests.mjs --clip-recovery",
+			"sudo apt-get update",
+			"sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2",
+			"mediainfo --Version",
+			'cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl',
+			'"$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version',
+			'printf \'MEDIAINFO_PATH=%s\\n\' "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" >> "$GITHUB_ENV"',
 			"run: pnpm test:native-media",
 		],
 		"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
@@ -5386,6 +5446,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	);
 	assert.deepEqual(inputs.split(" "), [
 		"Dockerfile",
+		"docker/ffmpeg-file-qc.patch",
 		"docker/vmaf-models.sha256",
 		"scripts/native-media-tools.sh",
 	]);
@@ -5398,7 +5459,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	// The step that keeps the cache directory from one run to the next, and
 	// the name of the step that fills or reads it. The key holds what the
 	// installer cannot see in a file, the system and the processor of the
-	// runner, and the same three files.
+	// runner, and the same build inputs.
 	const REUSE =
 		"      - name: Reuse an earlier build of the same FFmpeg sources\n" +
 		"        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n" +
@@ -5445,6 +5506,14 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				`          printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"\n` +
 				"      - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg\n" +
 				"        run: node scripts/gated-tests.mjs --clip-recovery\n" +
+				"      - name: Install pinned MediaInfo for File QC fixtures\n" +
+				"        run: |\n" +
+				"          sudo apt-get update\n" +
+				"          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2\n" +
+				"          mediainfo --Version\n" +
+				'          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl\n' +
+				'          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version\n' +
+				'          printf \'MEDIAINFO_PATH=%s\\n\' "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" >> "$GITHUB_ENV"\n' +
 				"      - name: Run every test that drives real FFmpeg\n        run: pnpm test:native-media\n",
 		],
 		"offline-media.yml": [

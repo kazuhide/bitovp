@@ -1,0 +1,1374 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FileQcGraphRules } from "./filter-graph";
+import { scanFileQcSignals } from "./scan";
+import { inspectFileQcStructure } from "./structure";
+
+const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
+const ffprobe = process.env.FFPROBE_PATH ?? "ffprobe";
+const mediaInfo =
+	process.env.MEDIAINFO_PATH ?? "/usr/local/bin/bitovp-file-qc-mediainfo";
+
+function present(binary: string, versionArg: string) {
+	try {
+		execFileSync(binary, [versionArg], { stdio: "ignore", timeout: 3_000 });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+const haveTools =
+	present(ffmpeg, "-version") &&
+	present(ffprobe, "-version") &&
+	present(mediaInfo, "--Version");
+const lavfi = (source: string) => ["-f", "lavfi", "-i", source];
+
+function fixtureBox(bytes: Buffer, path: string[], occurrence = 0): Buffer {
+	let box = bytes;
+	for (const [depth, type] of path.entries()) {
+		let found: Buffer | undefined;
+		let remaining = depth === path.length - 1 ? occurrence : 0;
+		for (let offset = 0; offset + 8 <= box.length; ) {
+			const size = box.readUInt32BE(offset);
+			expect(size).toBeGreaterThanOrEqual(8);
+			expect(offset + size).toBeLessThanOrEqual(box.length);
+			if (
+				box.toString("ascii", offset + 4, offset + 8) === type &&
+				remaining-- === 0
+			) {
+				found = box.subarray(offset + 8, offset + size);
+				break;
+			}
+			offset += size;
+		}
+		if (!found) throw new Error(`Missing fixture box ${type}`);
+		box = found;
+	}
+	return box;
+}
+
+function setSingleVideoEdit(
+	bytes: Buffer,
+	originalEndMs: number,
+	endMs: number,
+) {
+	const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+	const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+	const track = fixtureBox(bytes, ["moov", "trak", "tkhd"]);
+	expect(edit.readUInt32BE(0)).toBe(0);
+	expect(edit.readUInt32BE(4)).toBe(1);
+	expect(edit.readUInt32BE(8)).toBe(originalEndMs);
+	expect(edit.readInt32BE(12)).toBe(0);
+	expect(edit.readUInt32BE(16)).toBe(1 << 16);
+	expect(movie[0]).toBe(0);
+	expect(track[0]).toBe(0);
+	expect(movie.readUInt32BE(12)).toBe(1_000);
+	expect(movie.readUInt32BE(16)).toBe(originalEndMs);
+	expect(track.readUInt32BE(20)).toBe(originalEndMs);
+	edit.writeUInt32BE(endMs, 8);
+	movie.writeUInt32BE(endMs, 16);
+	track.writeUInt32BE(endMs, 20);
+}
+
+describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
+	let root: string;
+	beforeEach(async () => {
+		root = await mkdtemp(join(tmpdir(), "file-qc media:"));
+	});
+	afterEach(async () => {
+		await rm(root, { recursive: true, force: true });
+	});
+
+	function media(name: string, args: string[]) {
+		const file = join(root, name);
+		execFileSync(
+			ffmpeg,
+			[
+				"-nostdin",
+				"-v",
+				"error",
+				"-filter_threads",
+				"1",
+				"-filter_complex_threads",
+				"1",
+				...args,
+				"-threads",
+				"1",
+				file,
+			],
+			{ stdio: ["ignore", "ignore", "pipe"], timeout: 15_000 },
+		);
+		return file;
+	}
+
+	async function inspect(file: string, rules?: FileQcGraphRules) {
+		const structure = await inspectFileQcStructure(file);
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: file,
+			scratchDir: root,
+			structure,
+			rules,
+		});
+		expect(
+			exitCode,
+			JSON.stringify({
+				decode: analysis.decodeErrors.evidence.slice(0, 3),
+				process: analysis.processErrors.evidence.slice(0, 3),
+			}),
+		).toBe(0);
+		expect(analysis.completed).toBe(true);
+		expect(analysis.progress.ended).toBe(true);
+		expect(analysis.decodeErrors.count).toBe(0);
+		expect(analysis.processErrors.count).toBe(0);
+		expect(await readdir(root)).toEqual([file.slice(root.length + 1)]);
+		return { structure, analysis };
+	}
+
+	type Vp9Clock = {
+		fps: number;
+		frames: number;
+		blackAt: number;
+		blackUntil?: number;
+	};
+
+	function vp9AtClock(
+		ivf: Buffer,
+		{ fps, frames, blackAt, blackUntil = frames }: Vp9Clock,
+	) {
+		const header = Buffer.from(ivf.subarray(0, 32));
+		const pictures: Buffer[] = [];
+		for (let offset = header.length; offset < ivf.length; ) {
+			const bytes = ivf.readUInt32LE(offset);
+			const next = offset + 12 + bytes;
+			pictures.push(ivf.subarray(offset, next));
+			offset = next;
+		}
+		expect(pictures).toHaveLength(6);
+		header.writeUInt32LE(fps, 16);
+		header.writeUInt32LE(frames, 24);
+		return Buffer.concat([
+			header,
+			...Array.from({ length: frames }, (_, index) => {
+				const sample = pictures[index >= blackAt && index < blackUntil ? 3 : 0];
+				if (!sample) throw new Error("Missing synthetic VP9 frame");
+				const packet = Buffer.from(sample);
+				packet.writeBigUInt64LE(BigInt(index), 4);
+				return packet;
+			}),
+		]);
+	}
+
+	async function vp9Mp4(
+		movFlags: string,
+		{
+			clock,
+			videoDelaySeconds,
+			audioInputs,
+		}: {
+			clock?: Vp9Clock;
+			videoDelaySeconds?: number;
+			audioInputs?: readonly string[][];
+		} = {},
+	) {
+		const source = join(root, "generated.ivf");
+		// Six VP9 keyframes from 16×16 white and black lavfi
+		// colors at 4 fps. The fixture needs no VP9 encoder in the Worker image.
+		const ivf = Buffer.from(
+			"REtJRgAAIABWUDkwEAAQAAQAAAABAAAABgAAAAAAAAAcAAAAAAAAAAAAAACCSYNCAADwAPYAOCQc" +
+				"GFAAADBgAAAQv//8lNAAHAAAAAEAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL///JTQABwA" +
+				"AAACAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///yU0AAcAAAAAwAAAAAAAACCSYNCAADw" +
+				"APYAOCQcGFAAADBgAAAQv//869gAHAAAAAQAAAAAAAAAgkmDQgAA8AD2ADgkHBhQAAAwYAAAEL//" +
+				"/OvYABwAAAAFAAAAAAAAAIJJg0IAAPAA9gA4JBwYUAAAMGAAABC///zr2AA=",
+			"base64",
+		);
+		await writeFile(source, clock ? vp9AtClock(ivf, clock) : ivf);
+		const audio =
+			audioInputs ??
+			(videoDelaySeconds === undefined
+				? []
+				: [lavfi("sine=frequency=440:sample_rate=48000:duration=2.5")]);
+		const file = media("vp9.mp4", [
+			...(videoDelaySeconds === undefined
+				? []
+				: ["-itsoffset", String(videoDelaySeconds)]),
+			"-f",
+			"ivf",
+			"-i",
+			source,
+			...audio.flat(),
+			...(audio.length > 0
+				? [
+						"-map",
+						"0:v",
+						...audio.flatMap((_, index) => ["-map", `${index + 1}:a`]),
+						"-c:a",
+						"aac",
+					]
+				: []),
+			"-c:v",
+			"copy",
+			"-movflags",
+			movFlags,
+			...(clock
+				? ["-movie_timescale", "1000", "-video_track_timescale", "12288"]
+				: []),
+		]);
+		await rm(source);
+
+		return file;
+	}
+
+	it.each([
+		{ name: "regular MP4", movFlags: "+faststart" },
+		{ name: "fragmented MP4", movFlags: "+delay_moov+frag_keyframe" },
+	])("keeps declared duration after the VP9 parser in $name", async ({
+		movFlags,
+	}) => {
+		const file = await vp9Mp4(movFlags);
+		const { structure, analysis } = await inspect(file);
+		expect(structure.video[0]?.codec).toBe("vp9");
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 750, endMs: 1500 }]);
+		expect(analysis.durationMs).toBe(1500);
+	});
+
+	it("keeps the decoded terminal interval when fragmented VP9 video starts after audio", async () => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
+			videoDelaySeconds: 1,
+		});
+		const bytes = await readFile(file);
+		const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+		const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+		expect(movie[0]).toBe(0);
+		expect(movie.readUInt32BE(12)).toBe(1_000);
+		expect(edit.readUInt32BE(0)).toBe(0);
+		expect(edit.readUInt32BE(4)).toBe(2);
+		expect([
+			edit.readUInt32BE(8),
+			edit.readInt32BE(12),
+			edit.readUInt32BE(16),
+		]).toEqual([1_000, -1, 1 << 16]);
+		expect([
+			edit.readUInt32BE(20),
+			edit.readInt32BE(24),
+			edit.readUInt32BE(28),
+		]).toEqual([0, 0, 1 << 16]);
+
+		const { structure, analysis } = await inspect(file);
+		expect(structure.video[0]).toMatchObject({ codec: "vp9", startMs: 1_000 });
+		expect(analysis.video[0]?.black).toEqual([
+			{ startMs: 1_750, endMs: 2_500 },
+		]);
+	});
+
+	it("keeps the exact sample end when the regular MP4 edit extends slightly past it", async () => {
+		const file = await vp9Mp4("+faststart", {
+			clock: { fps: 24, frames: 37, blackAt: 24 },
+		});
+		const bytes = await readFile(file);
+		const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+		expect(edit.readUInt32BE(8)).toBe(1542);
+		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1542 }]);
+	});
+
+	it("withholds a fragmented MP4 terminal measurement when an edit sets a finite presentation end", async () => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
+			clock: { fps: 4, frames: 8, blackAt: 3, blackUntil: 6 },
+			videoDelaySeconds: 0,
+		});
+		const bytes = await readFile(file);
+		// The first white frame after the black is beyond the authored endpoint.
+		setSingleVideoEdit(bytes, 0, 1375);
+		const edited = join(root, "edited-presentation.mp4");
+		await writeFile(edited, bytes);
+		const structure = await inspectFileQcStructure(edited);
+		for (const signalScan of ["FULL", "TARGETED"] as const) {
+			const { analysis, exitCode } = await scanFileQcSignals({
+				inputPath: edited,
+				scratchDir: root,
+				structure,
+				rules: {
+					signalScan,
+					minimumBlackMs: 700,
+					loudnessTimeSeries: true,
+				},
+			});
+			expect(exitCode).toBe(0);
+			expect(
+				analysis,
+				JSON.stringify({
+					decode: analysis.decodeErrors.evidence,
+					process: analysis.processErrors.evidence,
+				}),
+			).toMatchObject({
+				completed: false,
+				video: [{ black: [] }],
+				decodeErrors: { count: 0 },
+			});
+			expect(analysis.processErrors.evidence).toContainEqual(
+				expect.objectContaining({
+					message: "File QC video presentation unverified: stream=0",
+				}),
+			);
+			expect(analysis.audio[0]?.observedEndMs).toBeGreaterThan(2000);
+			expect(analysis.audio[0]?.loudness).toEqual(
+				expect.objectContaining({ integratedCentiLufs: expect.any(Number) }),
+			);
+			expect(analysis.audio[0]?.loudnessSamples.length).toBeGreaterThan(0);
+		}
+	});
+
+	it.each([
+		"FULL",
+		"TARGETED",
+	] as const)("withholds only AAC affected by a finite fragmented MP4 presentation edit in %s", async (signalScan) => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe", {
+			audioInputs: [
+				lavfi(
+					"sine=frequency=440:sample_rate=48000:duration=2.5,volume='if(lt(t,1.2),0.05,1)':eval=frame",
+				),
+				[
+					"-itsoffset",
+					"0.5",
+					...lavfi("sine=frequency=880:sample_rate=44100:duration=2.5"),
+				],
+			],
+		});
+		const bytes = await readFile(file);
+		const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+		const audio = fixtureBox(bytes, ["moov", "trak"], 1);
+		const audioHeader = fixtureBox(audio, ["tkhd"]);
+		const priming = fixtureBox(audio, ["edts", "elst"]);
+		const delayed = fixtureBox(bytes, ["moov", "trak"], 2);
+		const delayEdit = fixtureBox(delayed, ["edts", "elst"]);
+		expect(movie[0]).toBe(0);
+		expect(movie.readUInt32BE(12)).toBe(1_000);
+		expect(fixtureBox(audio, ["mdia", "hdlr"]).toString("ascii", 8, 12)).toBe(
+			"soun",
+		);
+		expect(fixtureBox(audio, ["mdia", "mdhd"]).readUInt32BE(12)).toBe(48_000);
+		expect(fixtureBox(delayed, ["mdia", "mdhd"]).readUInt32BE(12)).toBe(44_100);
+		expect([
+			priming.readUInt32BE(0),
+			priming.readUInt32BE(4),
+			priming.readUInt32BE(8),
+			priming.readInt32BE(12),
+			priming.readUInt32BE(16),
+		]).toEqual([0, 1, 0, 1_024, 1 << 16]);
+		expect([
+			delayEdit.readUInt32BE(4),
+			delayEdit.readUInt32BE(8),
+			delayEdit.readInt32BE(12),
+			delayEdit.readUInt32BE(16),
+			delayEdit.readUInt32BE(20),
+			delayEdit.readInt32BE(24),
+			delayEdit.readUInt32BE(28),
+		]).toEqual([2, 476, -1, 1 << 16, 0, 0, 1 << 16]);
+
+		const rules = {
+			signalScan,
+			loudness: true,
+			loudnessTimeSeries: true,
+			minimumFreezeMs: 400,
+		};
+		const { analysis: original } = await inspect(file, rules);
+		if (signalScan === "FULL") {
+			expect(original.video[0]?.black.at(-1)).toEqual({
+				startMs: 750,
+				endMs: 1_500,
+			});
+			expect(original.video[0]?.freeze.at(-1)?.endMs).toBe(1_500);
+		}
+		const [primedTrack, delayedTrack] = original.audio;
+		expect(primedTrack?.loudness?.integratedCentiLufs).toBeGreaterThan(-3_500);
+		expect(delayedTrack?.loudness?.integratedCentiLufs).toEqual(
+			expect.any(Number),
+		);
+		expect(delayedTrack?.loudnessSamples.length).toBeGreaterThan(0);
+
+		// Preserve the priming edit, declare a 1 s presentation and leave the
+		// louder tail in valid fragments so the decoder can expose the mismatch.
+		expect(audioHeader[0]).toBe(0);
+		expect(audioHeader.readUInt32BE(20)).toBe(0);
+		priming.writeUInt32BE(1_000, 8);
+		audioHeader.writeUInt32BE(1_000, 20);
+		const edited = join(root, "edited-aac-presentation.mp4");
+		await writeFile(edited, bytes);
+		const structure = await inspectFileQcStructure(edited);
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: edited,
+			scratchDir: root,
+			structure,
+			rules,
+		});
+		expect(exitCode, signalScan).toBe(0);
+		expect(
+			{
+				completed: analysis.completed,
+				loudness: analysis.audio[0]?.loudness,
+			},
+			signalScan,
+		).toEqual({ completed: false, loudness: null });
+		expect(analysis.decodeErrors.count).toBe(0);
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "File QC audio presentation unverified: stream=1",
+			}),
+		);
+		expect(analysis.audio[0]).toMatchObject({
+			track: { stream: 1 },
+			silence: [],
+			channels: [],
+			overall: null,
+			loudnessSamples: [],
+			phaseSamples: [],
+		});
+		expect(analysis.audio[0]?.observedEndMs).toBeUndefined();
+		expect(analysis.audio[1]).toMatchObject({
+			track: { stream: 2 },
+			loudness: delayedTrack?.loudness,
+			loudnessSamples: delayedTrack?.loudnessSamples,
+			observedEndMs: delayedTrack?.observedEndMs,
+		});
+		if (signalScan === "FULL") {
+			expect(analysis.video[0]).toMatchObject({
+				black: original.video[0]?.black,
+				freeze: original.video[0]?.freeze,
+				openFreezeAtMs: null,
+			});
+		}
+	});
+
+	it("checks real container tracks, timecode and rational timing before the scan", async () => {
+		const file = media("master.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1.6"),
+			...lavfi("sine=frequency=440:sample_rate=48000:duration=1.6"),
+			"-map",
+			"0:v",
+			"-map",
+			"1:a",
+			"-c:v",
+			"mpeg4",
+			"-c:a",
+			"pcm_s16le",
+			"-timecode",
+			"01:00:00:00",
+		]);
+		const { structure, analysis } = await inspect(file);
+		expect(structure.tools.ffprobeVersion).toEqual(expect.any(String));
+		expect(structure.tools.mediaInfoVersion).toEqual(expect.any(String));
+		expect(structure.video[0]).toMatchObject({
+			index: 0,
+			width: 160,
+			height: 96,
+			frameRate: { num: 25, den: 1 },
+			standardFrameRate: true,
+			declaredFrameCount: 40,
+		});
+		expect(structure.audio[0]).toMatchObject({
+			index: 1,
+			channels: 1,
+			sampleRate: 48_000,
+			isDolbyE: false,
+		});
+		expect(structure.timecode.mediaInfoTracks).toContainEqual(
+			expect.objectContaining({ first: "01:00:00:00" }),
+		);
+		expect(
+			analysis.video[0]?.idet.some(
+				({ counts }) =>
+					counts.tff + counts.bff + counts.progressive + counts.undetermined >
+					0,
+			),
+		).toBe(true);
+		expect(JSON.stringify(structure)).not.toContain(root);
+	});
+
+	it("keeps the presentation end of MOV frames decoded out of order", async () => {
+		const file = media("presentation-order.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.56"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"libx264",
+			"-crf",
+			"14",
+			"-bf",
+			"3",
+			"-x264-params",
+			"b-adapt=0:scenecut=0",
+		]);
+		const ctts = fixtureBox(await readFile(file), [
+			"moov",
+			"trak",
+			"mdia",
+			"minf",
+			"stbl",
+			"ctts",
+		]);
+		const packets = execFileSync(
+			ffprobe,
+			[
+				"-v",
+				"error",
+				"-select_streams",
+				"v:0",
+				"-show_entries",
+				"packet=pts",
+				"-of",
+				"csv=p=0",
+				file,
+			],
+			{ encoding: "utf8", timeout: 15_000 },
+		)
+			.trim()
+			.split("\n")
+			.map(Number);
+		expect(ctts.readUInt32BE(4)).toBeGreaterThan(1);
+		expect(packets).toHaveLength(39);
+		expect(
+			packets.some((pts, index) => {
+				const previous = packets[index - 1];
+				return previous !== undefined && pts < previous;
+			}),
+		).toBe(true);
+		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1560 }]);
+	});
+
+	it.each([
+		1000, 25,
+	])("withholds a partial MOV edit end with a %i Hz video clock", async (timeScale) => {
+		const aligned = media("frame-aligned-edit.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.52"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-g",
+			"1",
+			"-movie_timescale",
+			"1000",
+			"-video_track_timescale",
+			String(timeScale),
+			"-use_editlist",
+			"1",
+		]);
+		const exact = await inspect(aligned, { minimumBlackMs: 500 });
+		expect(exact.analysis).toMatchObject({
+			completed: true,
+			video: [{ black: [{ startMs: 1_000, endMs: 1_520 }] }],
+		});
+
+		const bytes = await readFile(aligned);
+		// Author a shorter, unit-rate presentation without altering the samples.
+		const presentationEndMs = 1495;
+		setSingleVideoEdit(bytes, 1520, presentationEndMs);
+		const clipped = join(root, "partial-terminal-edit.mov");
+		await writeFile(clipped, bytes);
+
+		const probe = JSON.parse(
+			execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"stream=time_base,duration_ts:packet=pts,duration",
+					"-of",
+					"json",
+					clipped,
+				],
+				{ encoding: "utf8", timeout: 15_000 },
+			),
+		);
+		expect(probe.streams).toEqual([
+			{
+				time_base: `1/${timeScale}`,
+				duration_ts: Math.round((presentationEndMs * timeScale) / 1000),
+			},
+		]);
+		expect(probe.packets).toHaveLength(timeScale === 25 ? 37 : 38);
+		expect(probe.packets.at(-1)).toEqual(
+			timeScale === 25 ? { pts: 36, duration: 1 } : { pts: 1480, duration: 40 },
+		);
+		const structure = await inspectFileQcStructure(clipped, {
+			ffprobePath: ffprobe,
+			mediaInfoPath: mediaInfo,
+		});
+		const { analysis } = await scanFileQcSignals({
+			inputPath: clipped,
+			scratchDir: root,
+			structure,
+			ffmpegPath: ffmpeg,
+			rules: { minimumBlackMs: 500 },
+		});
+		expect(analysis).toMatchObject({
+			completed: false,
+			video: [{ black: [] }],
+			decodeErrors: { count: 0 },
+		});
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
+	});
+
+	it("uses bounded fragment defaults for the last MP4 frame", async () => {
+		const file = media("fragmented.mp4", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.64"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-g",
+			"25",
+			"-movflags",
+			"+empty_moov+default_base_moof+frag_keyframe+global_sidx",
+		]);
+		const bytes = await readFile(file);
+		const tfhd = fixtureBox(bytes, ["moof", "traf", "tfhd"]);
+		expect(tfhd.readUIntBE(1, 3) & 8).toBe(8);
+		expect(fixtureBox(bytes, ["sidx"]).length).toBeGreaterThanOrEqual(24);
+		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1640 }]);
+	});
+
+	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {
+		const file = media("bars-and-freeze.mkv", [
+			...lavfi("color=c=black:s=160x96:r=25:d=1"),
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("testsrc2=s=160x64:r=25:d=2,pad=160:96:0:16"),
+			...lavfi("color=c=white:s=160x96:r=25:d=2"),
+			"-filter_complex",
+			"[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"ffv1",
+		]);
+		const { analysis } = await inspect(file, { minimumFreezeMs: 700 });
+		const video = analysis.video[0];
+		expect(video?.black).toContainEqual({ startMs: 0, endMs: 1000 });
+		expect(video?.freeze.at(-1)).toMatchObject({ startMs: 4000, endMs: 6000 });
+		expect(video?.cropSamples).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ atMs: 1000, width: 160, height: 96 }),
+				expect.objectContaining({ atMs: 2000, width: 160, height: 64, y: 16 }),
+			]),
+		);
+		expect(video?.cropSamples.length).toBeLessThanOrEqual(6);
+	});
+
+	it("measures original PCM, silence and loudness independently on two audio tracks", async () => {
+		const file = media("two-track.mov", [
+			...lavfi(
+				"aevalsrc=if(gte(mod(t\\,0.02)\\,0.01)\\,0.999999\\,-1)|0:s=48000:d=4",
+			),
+			...lavfi("aevalsrc=if(lt(t\\,2)\\,0.03*sin(2*PI*440*t)\\,0):s=48000:d=4"),
+			"-map",
+			"0:a",
+			"-map",
+			"1:a",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const { structure, analysis } = await inspect(file, {
+			minimumSilenceMs: 800,
+			loudnessTimeSeries: true,
+		});
+		expect(
+			structure.audio.map(({ index, bitDepth }) => [index, bitDepth]),
+		).toEqual([
+			[0, 24],
+			[1, 24],
+		]);
+		const [strong, quiet] = analysis.audio;
+		expect(strong?.track.stream).toBe(0);
+		expect(strong?.channels[0]?.stats.peakCentiDb).toBeGreaterThanOrEqual(-5);
+		expect(strong?.channels[0]?.stats.bitDepth).toContain(24);
+		expect(strong?.channels[1]?.stats.rmsIsNegativeInfinity).toBe(true);
+		expect(strong?.silence).toEqual([]);
+		expect(quiet?.track.stream).toBe(1);
+		expect(quiet?.silence.at(-1)?.startMs).toBeCloseTo(2000, -1);
+		expect(quiet?.silence.at(-1)?.endMs).toBe(4000);
+		expect(quiet?.loudness?.integratedCentiLufs).toBeLessThan(-2400);
+		expect(strong?.loudness?.integratedCentiLufs).toBeGreaterThan(-1000);
+		expect(quiet?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([
+			900, 1900, 2900, 3900,
+		]);
+		expect(strong?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([
+			900, 1900, 2900, 3900,
+		]);
+		await rm(file);
+
+		const partialWindows = media("partial-loudness-windows.mov", [
+			...lavfi(
+				"aevalsrc='if(gt(t,1.020),0.98,0.01)*sin(2*PI*1000*t)':s=48000:d=1.055",
+			),
+			...lavfi("aevalsrc=0.8*sin(2*PI*1000*t):s=44100:d=0.050"),
+			"-map",
+			"0:a",
+			"-map",
+			"1:a",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const plain = await inspect(partialWindows);
+		const withSeries = await inspect(partialWindows, {
+			loudnessTimeSeries: true,
+		});
+		expect(withSeries.analysis.audio.map(({ loudness }) => loudness)).toEqual(
+			plain.analysis.audio.map(({ loudness }) => loudness),
+		);
+		const [tail, short] = withSeries.analysis.audio;
+		expect(tail?.loudness?.truePeakCentiDbTp).toBeGreaterThan(-100);
+		expect(tail?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([900, 1000]);
+		expect(short?.loudness?.truePeakCentiDbTp).toBeGreaterThan(-300);
+		expect(short?.loudnessSamples).toEqual([]);
+	});
+
+	it("applies black and freeze thresholds through the end of the last frame", async () => {
+		for (const [milliseconds, minimumMs, reported] of [
+			[480, 500, false],
+			[520, 500, true],
+			[1000, 1000, true],
+		] as const) {
+			const file = media("black-tail.mkv", [
+				...lavfi("testsrc2=s=160x96:r=25:d=1"),
+				...lavfi(`color=black:s=160x96:r=25:d=${milliseconds / 1000}`),
+				"-filter_complex",
+				"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+				"-map",
+				"[v]",
+				"-c:v",
+				"ffv1",
+			]);
+			const { analysis } = await inspect(file, {
+				minimumBlackMs: minimumMs,
+				minimumFreezeMs: minimumMs,
+			});
+			const measured = reported
+				? [{ startMs: 1000, endMs: 1000 + milliseconds }]
+				: [];
+			expect(analysis.video[0]?.black).toEqual(measured);
+			expect(analysis.video[0]?.freeze).toEqual(measured);
+			await rm(file);
+		}
+	});
+
+	it("uses one-tick final frames to resolve VFR tail thresholds", async () => {
+		for (const fixture of [
+			{
+				name: "tail.mkv",
+				codec: "ffv1",
+				timeBase: "1/1000",
+				timestampFilter: "",
+				outputArgs: [],
+				lastPts: 1_480,
+				startPts: 1_000,
+				streamDurationMs: null,
+				intervals: [],
+			},
+			{
+				name: "tail.mov",
+				codec: "mpeg4",
+				timeBase: "1/10000",
+				timestampFilter:
+					",settb=1/10000,setpts='if(eq(N,37),14999,if(gte(N,25),PTS+4,PTS))'",
+				outputArgs: ["-video_track_timescale", "10000"],
+				lastPts: 14_999,
+				startPts: 10_004,
+				streamDurationMs: 1_500,
+				intervals: [],
+			},
+			{
+				name: "positive-tail.mkv",
+				codec: "ffv1",
+				timeBase: "1/1000",
+				timestampFilter: ",settb=1/1000,setpts='if(eq(N,37),1500,PTS)'",
+				outputArgs: [],
+				lastPts: 1_500,
+				startPts: 1_000,
+				streamDurationMs: null,
+				intervals: [{ startMs: 1_000, endMs: 1_501 }],
+			},
+		]) {
+			const file = media(fixture.name, [
+				...lavfi("testsrc2=s=64x64:r=25:d=1"),
+				...lavfi("color=black:s=64x64:r=25:d=0.52"),
+				...lavfi("sine=frequency=440:duration=3"),
+				"-filter_complex",
+				`[0:v][1:v]concat=n=2:v=1:a=0${fixture.timestampFilter}[v]`,
+				"-map",
+				"[v]",
+				"-map",
+				"2:a",
+				"-fps_mode:v",
+				"passthrough",
+				"-enc_time_base:v",
+				fixture.timeBase,
+				"-c:v",
+				fixture.codec,
+				"-bsf:v",
+				"setts=duration='if(eq(N,37),1,DURATION)'",
+				...fixture.outputArgs,
+				"-c:a",
+				"pcm_s16le",
+			]);
+			// Confirm the actual packet durations independently of the filter's EOF.
+			const packets = execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"packet=pts,duration",
+					"-of",
+					"csv=p=0",
+					file,
+				],
+				{ encoding: "utf8", timeout: 15_000 },
+			)
+				.trim()
+				.split("\n");
+			expect(packets).toHaveLength(38);
+			expect(packets[25]?.split(",")[0]).toBe(String(fixture.startPts));
+			expect(packets.at(-1)).toBe(`${fixture.lastPts},1`);
+			const { analysis, structure } = await inspect(file, {
+				minimumBlackMs: 500,
+				minimumFreezeMs: 500,
+			});
+			expect(structure.video[0]?.durationMs).toBe(fixture.streamDurationMs);
+			expect(structure.container.durationMs).toBe(3_000);
+			expect(analysis.video[0]).toMatchObject({
+				black: fixture.intervals,
+				freeze: fixture.intervals,
+				openFreezeAtMs: null,
+			});
+			await rm(file);
+		}
+	});
+
+	it("distinguishes 499.6, 500 and 501 ms on a shifted 90 kHz clock", async () => {
+		const start = 90005;
+		for (const tail of [true, false]) {
+			for (const span of [44964, 45000, 45090]) {
+				const end = start + span;
+				const boundaryFrame = tail ? 37 : 38;
+				const boundaryPts = tail ? end - 1 : end;
+				const sources = tail
+					? "[0:v][1:v]concat=n=2"
+					: "[0:v][1:v][2:v]concat=n=3";
+				const file = media(`threshold-${boundaryFrame}-${span}.mov`, [
+					...lavfi("testsrc2=s=64x64:r=25:d=1"),
+					...lavfi("color=black:s=64x64:r=25:d=0.52"),
+					...(tail ? [] : lavfi("testsrc2=s=64x64:r=25:d=0.4")),
+					"-filter_complex",
+					`${sources}:v=1:a=0,settb=1/90000,setpts='if(eq(N,${boundaryFrame}),${boundaryPts},if(gte(N,25),PTS+5,PTS))'[v]`,
+					"-map",
+					"[v]",
+					"-fps_mode:v",
+					"passthrough",
+					"-enc_time_base:v",
+					"1/90000",
+					"-video_track_timescale",
+					"90000",
+					"-c:v",
+					"libx264",
+					"-preset",
+					"ultrafast",
+					"-qp",
+					"0",
+					"-bf",
+					"0",
+					...(tail
+						? ["-bsf:v", "setts=duration='if(eq(N,37),1,DURATION)'"]
+						: []),
+				]);
+				const packets = execFileSync(
+					ffprobe,
+					[
+						"-v",
+						"error",
+						"-select_streams",
+						"v:0",
+						"-show_entries",
+						"packet=pts,duration",
+						"-of",
+						"csv=p=0",
+						file,
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				)
+					.trim()
+					.split("\n");
+				expect(packets[25]?.split(",")[0]).toBe(String(start));
+				expect(packets[boundaryFrame]?.split(",")[0]).toBe(String(boundaryPts));
+				if (tail) expect(packets.at(-1)).toBe(`${boundaryPts},1`);
+
+				const { analysis } = await inspect(file, {
+					minimumBlackMs: 500,
+					minimumFreezeMs: 500,
+				});
+				const expected =
+					span < 45000 ? [] : [{ startMs: 1000, endMs: Math.round(end / 90) }];
+				expect(analysis.video[0]).toMatchObject({
+					black: expected,
+					freeze: expected,
+					openFreezeAtMs: null,
+				});
+				await rm(file);
+			}
+		}
+	}, 30_000);
+
+	it("uses the declared frame-wrapped MXF edit rate for the decoded video end", async () => {
+		const file = media("frame-wrapped.mxf", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1.6"),
+			"-an",
+			"-c:v",
+			"mpeg2video",
+			"-pix_fmt",
+			"yuv422p",
+			"-b:v",
+			"5M",
+		]);
+		const { analysis } = await inspect(file);
+		expect(analysis.video[0]).toMatchObject({ stream: 0, black: [] });
+	});
+
+	it.each([
+		["frame-wrapped OP1a", "mxf"],
+		["indexed clip-wrapped OP-Atom", "mxf_opatom"],
+	])("measures the last edit unit in a %s DNxHD MXF", async (_, format) => {
+		const file = media(`${format}.mxf`, [
+			...lavfi("color=c=black:s=1920x1080:r=25:d=0.64"),
+			"-an",
+			"-c:v",
+			"dnxhd",
+			"-pix_fmt",
+			"yuv422p",
+			"-b:v",
+			"120M",
+			"-f",
+			format,
+		]);
+		const { structure, analysis } = await inspect(file);
+		expect(structure.video[0]).toMatchObject({
+			codec: "dnxhd",
+			nominalFrameRate: { num: 25, den: 1 },
+		});
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 0, endMs: 640 }]);
+	});
+
+	it.each([
+		"fragment index",
+		"sample timing repair",
+	])("requires a source-supplied video packet duration with %s", async (source) => {
+		const fragmented = source === "fragment index";
+		const file = media("source-timing.mp4", [
+			...lavfi("testsrc2=s=64x64:r=25:d=1"),
+			...lavfi("color=black:s=64x64:r=25:d=0.52"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-enc_time_base:v",
+			"1/1000",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-bsf:v",
+			"setts=duration='if(eq(N,37),45,DURATION)'",
+			"-video_track_timescale",
+			"1000",
+			...(fragmented
+				? [
+						"-movflags",
+						"+empty_moov+global_sidx+frag_keyframe+default_base_moof",
+					]
+				: []),
+		]);
+		const { analysis } = await inspect(file);
+		expect(analysis.video[0]?.black).toEqual([
+			{ startMs: 1_000, endMs: 1_525 },
+		]);
+		const modified = await readFile(file);
+		if (fragmented) {
+			const trun = fixtureBox(modified, ["moof", "traf", "trun"]);
+			expect(trun.readUInt32BE(0)).toBe(0x305);
+			expect(trun.readUInt32BE(4)).toBe(38);
+			const lastDuration = 16 + (38 - 1) * 8;
+			expect(trun.readUInt32BE(lastDuration)).toBe(45);
+			// The segment index still carries the original segment extent.
+			trun.writeUInt32BE(0, lastDuration);
+		} else {
+			const stts = fixtureBox(modified, [
+				"moov",
+				"trak",
+				"mdia",
+				"minf",
+				"stbl",
+				"stts",
+			]);
+			expect(stts.readUInt32BE(4)).toBe(2);
+			expect(stts.readUInt32BE(stts.length - 4)).toBe(45);
+			stts.writeUInt32BE(0xffff_ffff, stts.length - 4);
+		}
+		const changed = join(root, "changed-timing.mp4");
+		await writeFile(changed, modified);
+		const result = await scanFileQcSignals({
+			inputPath: changed,
+			scratchDir: root,
+			structure: await inspectFileQcStructure(changed),
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.analysis).toMatchObject({
+			completed: false,
+			video: [{ black: [] }],
+		});
+		expect(result.analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
+	});
+
+	it("rejects a VFR end inferred from the nominal rate when the last packet has no duration", async () => {
+		const file = media("without-final-duration.mkv", [
+			...lavfi("testsrc2=s=64x64:r=25:d=6"),
+			...lavfi("color=black:s=64x64:r=25:d=0.52"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0,settb=1/1000,setpts='if(between(N,155,161),PTS+1,PTS)':strip_fps=1[v]",
+			"-map",
+			"[v]",
+			"-fps_mode:v",
+			"passthrough",
+			"-enc_time_base:v",
+			"1/1000",
+			"-c:v",
+			"ffv1",
+		]);
+		const lastPacket = (flags: string[]) =>
+			execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					...flags,
+					"-select_streams",
+					"v:0",
+					"-show_entries",
+					"packet=pts,duration",
+					"-of",
+					"csv=p=0",
+					file,
+				],
+				{ encoding: "utf8", timeout: 15_000 },
+			)
+				.trim()
+				.split("\n")
+				.at(-1);
+		expect(lastPacket([])).toBe("6480,40");
+		expect(lastPacket(["-fflags", "+nofillin"])).toBe("6480,N/A");
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: file,
+			scratchDir: root,
+			structure: await inspectFileQcStructure(file),
+			rules: { minimumBlackMs: 500, minimumFreezeMs: 500 },
+		});
+		expect(exitCode).toBe(0);
+		expect(analysis).toMatchObject({
+			completed: false,
+			video: [{ black: [], freeze: [] }],
+		});
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
+	});
+
+	it("keeps every loudness summary when sixteen audio tracks end together", async () => {
+		const tracks = Array.from({ length: 16 }, (_, index) => index);
+		const file = media("synchronous-audio.mov", [
+			...lavfi("aevalsrc=0.8*sin(2*PI*1000*t):s=48000:d=1.055"),
+			...tracks.flatMap((index) => [
+				"-map",
+				"0:a",
+				`-filter:a:${index}`,
+				`volume=${-30 + 2 * index}dB`,
+			]),
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const plain = await inspect(file);
+		const withSeries = await inspect(file, { loudnessTimeSeries: true });
+		const measurements = withSeries.analysis.audio.map(
+			({ track, loudness }) => {
+				expect(loudness?.truePeakCentiDbTp).toBeCloseTo(
+					-3_190 + 200 * track.stream,
+					-1,
+				);
+				return loudness;
+			},
+		);
+		expect(measurements).toHaveLength(tracks.length);
+		expect(measurements).toEqual(
+			plain.analysis.audio.map(({ loudness }) => loudness),
+		);
+		expect(
+			withSeries.analysis.audio.every(
+				({ loudnessSamples }) => loudnessSamples.length === 2,
+			),
+		).toBe(true);
+	});
+
+	it("bounds a delayed video freeze and a shorter audio track by their own EOF", async () => {
+		const file = media("different-ends.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=2"),
+			...lavfi("color=white:s=160x96:r=25:d=3"),
+			...lavfi("aevalsrc=if(lt(t\\,1)\\,0.3*sin(2*PI*440*t)\\,0):s=48000:d=7"),
+			...lavfi("sine=frequency=880:sample_rate=48000:duration=9"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0,setpts=PTS+1/TB[v]",
+			"-map",
+			"[v]",
+			"-map",
+			"2:a",
+			"-map",
+			"3:a",
+			"-fps_mode:v",
+			"passthrough",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-c:a",
+			"pcm_s16le",
+		]);
+		const { structure, analysis } = await inspect(file, {
+			minimumFreezeMs: 3000,
+			minimumSilenceMs: 500,
+		});
+		expect(structure.video[0]).toMatchObject({
+			startMs: 1000,
+			durationMs: 5000,
+		});
+		expect(analysis.video[0]?.freeze.at(-1)).toEqual({
+			startMs: 3000,
+			endMs: 6000,
+		});
+		expect(analysis.audio[0]?.silence.at(-1)).toEqual({
+			startMs: 1000,
+			endMs: 7000,
+		});
+		expect(analysis.durationMs).toBe(9000);
+	});
+
+	it("uses the end of the last variable-duration video frame for tail findings", async () => {
+		const file = media("variable-tail.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.52"),
+			...lavfi("sine=frequency=440:sample_rate=48000:duration=3"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-map",
+			"2:a",
+			"-fps_mode:v",
+			"passthrough",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-enc_time_base:v",
+			"1/1000",
+			"-bsf:v",
+			"setts=duration='if(eq(N,37),1,DURATION)'",
+			"-video_track_timescale",
+			"1000",
+			"-c:a",
+			"pcm_s16le",
+		]);
+		const { structure, analysis } = await inspect(file, {
+			minimumBlackMs: 500,
+			minimumFreezeMs: 500,
+		});
+		expect(structure.video[0]).toMatchObject({ startMs: 0, durationMs: 1481 });
+		expect(analysis.durationMs).toBe(3000);
+		expect(analysis.video[0]).toMatchObject({ black: [], freeze: [] });
+		const belowThreshold = await inspect(file, {
+			minimumBlackMs: 480,
+			minimumFreezeMs: 480,
+		});
+		const tail = [{ startMs: 1000, endMs: 1481 }];
+		expect(belowThreshold.analysis.video[0]).toMatchObject({
+			black: tail,
+			freeze: tail,
+		});
+	});
+
+	it("retains the low bits of 64-bit integer PCM on the native astats tap", async () => {
+		const file = join(root, "wide-pcm.wav");
+		const sampleRate = 48000;
+		const samples = sampleRate / 4;
+		const bytes = Buffer.alloc(44 + samples * 8);
+		bytes.write("RIFF", 0);
+		bytes.writeUInt32LE(bytes.length - 8, 4);
+		bytes.write("WAVEfmt ", 8);
+		bytes.writeUInt32LE(16, 16);
+		bytes.writeUInt16LE(1, 20);
+		bytes.writeUInt16LE(1, 22);
+		bytes.writeUInt32LE(sampleRate, 24);
+		bytes.writeUInt32LE(sampleRate * 8, 28);
+		bytes.writeUInt16LE(8, 32);
+		bytes.writeUInt16LE(64, 34);
+		bytes.write("data", 36);
+		bytes.writeUInt32LE(samples * 8, 40);
+		for (let index = 0; index < samples; index++) {
+			const amplitude = (1n << 60n) - 1n - BigInt(index % 7);
+			bytes.writeBigInt64LE(
+				index % 2 === 0 ? amplitude : -amplitude,
+				44 + index * 8,
+			);
+		}
+		await writeFile(file, bytes);
+		const { structure, analysis } = await inspect(file, { loudness: false });
+		expect(structure.audio[0]).toMatchObject({
+			codec: "pcm_s64le",
+			bitDepth: 64,
+		});
+		expect(analysis.audio[0]?.overall?.bitDepth?.at(-1)).toBe(64);
+		expect(analysis.audio[0]?.overall?.sampleCount).toBe(samples);
+	});
+
+	it("marks a real midstream format change incomplete even if FFmpeg exits successfully", async () => {
+		const first = media("first.ts", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			"-c:v",
+			"libx264",
+			"-f",
+			"mpegts",
+		]);
+		const second = media("second.ts", [
+			...lavfi("testsrc2=s=320x192:r=25:d=1"),
+			"-c:v",
+			"libx264",
+			"-f",
+			"mpegts",
+		]);
+		const transport = join(root, "format-change.ts");
+		await writeFile(
+			transport,
+			Buffer.concat(await Promise.all([readFile(first), readFile(second)])),
+		);
+		const file = media("format-change.mkv", ["-i", transport, "-c", "copy"]);
+		const structure = await inspectFileQcStructure(file);
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: file,
+			scratchDir: root,
+			structure,
+		});
+		expect(exitCode).toBe(0);
+		expect(analysis.completed).toBe(false);
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "FFmpeg reconfigured the File QC filter graph",
+			}),
+		);
+	});
+
+	it("measures two L/R tracks independently and withholds phase for FC+LFE", async () => {
+		const stereo = media("stereo-tracks.mov", [
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|-0.5*sin(2*PI*440*t):s=44100:d=3.2:c=stereo",
+			),
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=48000:d=3.2:c=stereo",
+			),
+			"-map",
+			"0:a",
+			"-map",
+			"1:a",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const { structure, analysis } = await inspect(stereo, {
+			stereoPhase: true,
+		});
+		expect(analysis.completed).toBe(true);
+		expect(structure.audio).toMatchObject([
+			{ channelLayout: "stereo", sampleRate: 44_100 },
+			{ channelLayout: "stereo", sampleRate: 48_000 },
+		]);
+		expect(analysis.audio).toMatchObject([
+			{ observedEndMs: 3_200, overall: { sampleCount: 141_120 } },
+			{ observedEndMs: 3_200, overall: { sampleCount: 153_600 } },
+		]);
+		for (const [ordinal, sign] of [-1, 1].entries()) {
+			const samples = analysis.audio[ordinal]?.phaseSamples;
+			expect(samples?.map(({ atMs }) => atMs)).toEqual([0, 1000, 2000, 3000]);
+			for (const { correlationMilli } of samples?.slice(1) ?? []) {
+				expect(correlationMilli * sign).toBeGreaterThanOrEqual(998);
+			}
+		}
+		await rm(stereo);
+
+		const short = media("terminal-phase-window.mov", [
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t):s=44100:d=2:c=stereo",
+			),
+			"-af",
+			"atrim=end_sample=44101",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const shortTrack = await inspect(short, { stereoPhase: true });
+		expect(shortTrack.analysis.completed).toBe(true);
+		expect(
+			shortTrack.analysis.audio[0]?.phaseSamples.map(({ atMs }) => atMs),
+		).toEqual([0, 1000]);
+
+		await rm(short);
+		const thirdFile = media("center-and-lfe.wav", [
+			...lavfi(
+				"aevalsrc=0.5*sin(2*PI*440*t)|0.5*sin(2*PI*80*t):s=44100:d=3.2:c=FC+LFE",
+			),
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const third = await inspect(thirdFile, { stereoPhase: true });
+		expect(third.structure.audio[0]).toMatchObject({
+			channels: 2,
+			channelLayout: "2 channels (FC+LFE)",
+		});
+		expect(third.analysis.audio[0]?.phaseSamples).toEqual([]);
+		expect(third.analysis.audio[0]?.overall?.sampleCount).toBe(141_120);
+	});
+});

@@ -240,7 +240,7 @@ jobs:
         run: node scripts/web-test-shards.mjs aggregate "$RUNNER_TEMP/web-test-receipts"
 
   native-media:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,7 +264,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-build
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
       - name: Get the worker image's FFmpeg and the VMAF models that it pins
         run: |
           sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"
@@ -272,6 +272,14 @@ jobs:
           printf 'VMAF_MODEL_DIR=%s\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"
       - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg
         run: node scripts/gated-tests.mjs --clip-recovery
+      - name: Install pinned MediaInfo for File QC fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2
+          mediainfo --Version
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION='"24.01"' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl
+          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version
+          printf 'MEDIAINFO_PATH=%s\n' "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" >> "$GITHUB_ENV"
       - name: Run every test that drives real FFmpeg
         run: pnpm test:native-media
 

@@ -70,9 +70,14 @@ appendix is written in the same way.
 
 ## What is built and where
 
-The build makes two programs, `ffmpeg` and `ffprobe`. They report the version
-`n8.1.3-34-ga35157abb9`: the release tag `n8.1.3`, the 34 commits after it, and
-the revision `a35157abb9`, which is on FFmpeg's `release/8.1` branch. The
+The build makes two programs, `ffmpeg` and `ffprobe`. They report
+`n8.1.3-34-ga35157abb9-fileqc13`. The upstream revision `a35157abb9` is 34 commits
+after `n8.1.3` on FFmpeg's `release/8.1` branch. The `fileqc13` suffix identifies
+the File QC patch for per-track audio evidence and exact video intervals. If
+a container edit leaves the presented frame range unverified, File QC
+reports a measurement error and withholds observations for that track. A
+sample with an exact source end remains measurable when an edit covers it
+even if the movie clock rounds the edit duration. The
 programs hold FFmpeg's own codecs, formats and filters, fourteen libraries that
 the same build compiles, and FFmpeg's code for NVIDIA decoding and encoding,
 which needs only headers at build time. Libraries that bitovp does not use are
@@ -181,7 +186,8 @@ section records how the hand-over works and what the runs of PR #112 showed.
 
 Each job restores the directory `$RUNNER_TEMP/ffmpeg-build` with `actions/cache`
 under the key `ffmpeg-<os>-<arch>-<hash>`. The hash is `hashFiles` of
-`Dockerfile`, `docker/vmaf-models.sha256` and `scripts/native-media-tools.sh`.
+`Dockerfile`, `docker/ffmpeg-file-qc.patch`, `docker/vmaf-models.sha256`
+and `scripts/native-media-tools.sh`.
 The step has no `restore-keys`, so a build of other sources is never taken. The
 job then runs the script with that directory:
 
@@ -191,7 +197,7 @@ sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TE
 
 With `--cache` the script computes a key of its own for the same inputs: the
 SHA-256 of the processor's name (`uname -m`) and of the `sha256sum` lines of the
-three files. What stands under that key in the cache directory decides between
+four files. What stands under that key in the cache directory decides between
 two paths.
 
 - **Nothing stands under the key.** The script builds as under "Running the
@@ -1486,11 +1492,10 @@ Stage `ffmpeg-build`. One step configures FFmpeg (CI #67, 9.7 s; arm64 #65,
 
 ### Configure
 
-`FFMPEG_VER` is what FFmpeg reports as its version. The step stops unless
-`FFMPEG_VER` ends with `-g` and the first ten characters of `FFMPEG_COMMIT`, and
-then writes `FFMPEG_VER` into the file `VERSION` of the source tree. Only what
-FFmpeg itself provides is built in, plus the libraries above. When configure
-fails, the step prints the last 60 lines of `ffbuild/config.log`.
+`FFMPEG_VER` records the upstream version. The step checks its commit suffix,
+verifies the File QC patch's SHA-256, applies it with zero fuzz and writes
+the version with its `-fileqc13` suffix to `VERSION`. When configure fails,
+the step prints the last 60 lines of `ffbuild/config.log`.
 
 ```dockerfile
 ARG FFMPEG_VER="n8.1.3-34-ga35157abb9"
@@ -1498,8 +1503,13 @@ ARG FFMPEG_COMMIT="a35157abb96167fd7308edc92b55408d5bb084b0"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
+ARG FFMPEG_FILE_QC_PATCH_SHA256="c9bcb1e67c65d3b0967b160a5535d473aa4e8b19c9d21bb5dfb464bc47a22c03"
+COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
+RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
 RUN --network=none cd ffmpeg \
-  && printf '%s\n' "$FFMPEG_VER" > VERSION \
+  && printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
+  && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
+  && printf '%s-fileqc13\n' "$FFMPEG_VER" > VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -4959,6 +4969,25 @@ for canvas in 640x360 480x270 426x240 384x216 320x180 256x144 192x108; do
 done
 ```
 
+
+### MediaInfo for File QC
+
+File QC probes the staged file with ffprobe before opening it in MediaInfo.
+The worker installs Debian MediaInfo 23.04 and uses a launcher with the pinned
+library. The launcher confines file reads to the staged input and denies
+network access. It requires Linux Landlock ABI 3 or later and reports a probe
+failure if confinement cannot be established.
+
+```dockerfile
+FROM ffmpeg-toolchain AS file-qc-mediainfo-build
+COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
+RUN --network=none cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie \
+  /tmp/file-qc-mediainfo.c -o /usr/local/bin/bitovp-file-qc-mediainfo -ldl
+```
+
+The required native test job builds the same launcher against Ubuntu's pinned
+MediaInfo 24.01 package. A deployment that sets `MEDIAINFO_PATH` must point it
+to the confined launcher.
 
 ## Isolated HDR QC runtime
 

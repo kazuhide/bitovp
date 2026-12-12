@@ -202,12 +202,18 @@ ADD --checksum=sha256:0dd30eb8eca5370dc2dad5f9958d9d7221fa4e8a1d407fd06fbc305c15
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
 	&& case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 
-# SDR and HDR compile independently from the same pristine source and common
+# SDR and HDR compile independently from the same pinned source and common
 # libraries. Building HDR alone never compiles and then discards SDR FFmpeg.
 FROM ffmpeg-source AS ffmpeg-build
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
+# Keep the terminal EBU R128 summary together when audio graphs finish in parallel.
+ARG FFMPEG_FILE_QC_PATCH_SHA256="c9bcb1e67c65d3b0967b160a5535d473aa4e8b19c9d21bb5dfb464bc47a22c03"
+COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
+RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
 RUN --network=none cd ffmpeg \
-	&& printf '%s\n' "$FFMPEG_VER" > VERSION \
+	&& printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
+	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
+	&& printf '%s-fileqc13\n' "$FFMPEG_VER" > VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -228,6 +234,11 @@ RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
 # The two programs and the licences of what they contain.
 FROM scratch AS ffmpeg
 COPY --from=ffmpeg-build /out/ /
+
+FROM ffmpeg-toolchain AS file-qc-mediainfo-build
+COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
+RUN --network=none cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie \
+	/tmp/file-qc-mediainfo.c -o /usr/local/bin/bitovp-file-qc-mediainfo -ldl
 
 # HDR QC has a separate library and program. The existing ffmpeg target above
 # keeps its original libvmaf and numerical behavior.
@@ -310,6 +321,7 @@ RUN chmod 0755 /usr/local/share/fonts /usr/local/share/fonts/bitovp /usr/local/s
 
 COPY --from=ffmpeg /bin/ffmpeg /bin/ffprobe /usr/local/bin/
 COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/
+COPY --from=file-qc-mediainfo-build /usr/local/bin/bitovp-file-qc-mediainfo /usr/local/bin/
 
 RUN apt-get update \
 	&& apt-get upgrade -y \
@@ -318,6 +330,10 @@ RUN apt-get update \
 		ca-certificates \
 		libstdc++6 \
 		fontconfig \
+		mediainfo=23.04-1 \
+		libmediainfo0v5=23.04+dfsg-1 \
+	&& /usr/bin/mediainfo --Version \
+	&& /usr/local/bin/bitovp-file-qc-mediainfo --Version \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' \

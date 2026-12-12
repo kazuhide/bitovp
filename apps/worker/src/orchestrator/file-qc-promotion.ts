@@ -144,7 +144,13 @@ async function deliverAuthorizedFile(
 			await rejectOccupiedFileQcDestination(prisma, lease(), intent);
 			return false;
 		}
-		if (prepared && !(await prepared.begin())) return false;
+		if (prepared) {
+			if (receipt) {
+				await rejectOccupiedFileQcDestination(prisma, lease(), intent);
+				return false;
+			}
+			if (!(await prepared.begin())) return false;
+		}
 		if (!receipt) {
 			const createFromSpool = async (file: StagedFile) => {
 				assertStagedFileMatches(file, intent);

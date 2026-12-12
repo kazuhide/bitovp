@@ -171,7 +171,10 @@ it("recovers an accepted create after a lost response using one write", async ()
 	expect(await readdir(f.options.scratchRoot)).toEqual([]);
 });
 
-it("blocks an occupied delivery key before recording any promotion", async () => {
+it.each([
+	"different object",
+	"matching receipt",
+] as const)("blocks an occupied delivery key with a %s before recording any promotion", async (occupancy) => {
 	const f = await fixture();
 	db.loadFileQcPromotion.mockResolvedValueOnce(null);
 	db.prepareFileQcPublication.mockResolvedValueOnce({
@@ -179,13 +182,17 @@ it("blocks an occupied delivery key before recording any promotion", async () =>
 		...proof,
 	});
 	db.beginFileQcPromotion.mockResolvedValueOnce(proof.intent);
-	f.readDelivery.mockRejectedValueOnce(
-		new ObjectVersionMismatchError(
-			destination.object.bucket,
-			destination.object.key,
-			{},
-		),
-	);
+	if (occupancy === "different object") {
+		f.readDelivery.mockRejectedValueOnce(
+			new ObjectVersionMismatchError(
+				destination.object.bucket,
+				destination.object.key,
+				{},
+			),
+		);
+	} else {
+		f.readDelivery.mockResolvedValueOnce(saved);
+	}
 	db.rejectOccupiedFileQcDestination.mockResolvedValueOnce(true);
 
 	await expect(deliverFileQcPromotion(f.options)).resolves.toBe(false);

@@ -284,11 +284,15 @@ it("keeps an approved fatal waiver blocking publication and the QC verdict", () 
 });
 
 it("keeps an accepted cancellation blocking File QC publication", () => {
+	const stagedTarget = {
+		...target,
+		key: "bitovp-file-qc-staging/checked.mp4",
+	};
 	const intent = {
 		encodingJobId: "encoding",
 		reportId: "report",
 		referenceReportId: "intake",
-		expected: target,
+		expected: stagedTarget,
 		byteCount: 128,
 		destination: {
 			orgId: target.orgId,
@@ -316,7 +320,7 @@ it("keeps an accepted cancellation blocking File QC publication", () => {
 			report: {
 				reportId: intent.reportId,
 				direction: "OUTPUT",
-				target,
+				target: stagedTarget,
 				findings: [],
 			},
 		},

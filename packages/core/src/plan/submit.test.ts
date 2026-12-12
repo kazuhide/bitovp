@@ -621,7 +621,7 @@ const qualifiedAdmission: FileQcPublicationAdmission = {
 		object: {
 			namespaceId: "s3:aws",
 			bucket: "private-staging",
-			key: "qc/encode.mp4",
+			key: "bitovp-file-qc-staging/encode.mp4",
 		},
 	},
 	stagingOwnerAccountId: "100000000001",

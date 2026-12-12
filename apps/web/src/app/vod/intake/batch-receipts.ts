@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { ApiError, apiFetch } from "@/lib/api";
-import { creationIntentDigest } from "@/lib/creation-submission";
 import {
+	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
 	creationErrorCode,
-	creationReceiptRequest,
 } from "@/lib/creation-submission-contract";
+import { creationIntentDigest } from "@/lib/creation-submission-digest";
 import {
 	WORK_ORDER_ENDPOINT,
 	WORK_ORDER_PREVIEW_CHANGED,
@@ -102,10 +102,15 @@ export async function openWorkOrderBatch(
 				beforeSend();
 				try {
 					const accepted = resultSchema.parse(
-						await apiFetch(
-							"/api/encoding-jobs",
-							creationReceiptRequest(key, requestSha256, headers),
-						),
+						await apiFetch("/api/encoding-jobs", {
+							method: "GET",
+							cache: "no-store",
+							headers: {
+								...headers,
+								"Idempotency-Key": key,
+								[CREATE_REQUEST_DIGEST_HEADER]: requestSha256,
+							},
+						}),
 					);
 					receipts.set(key, { status: "accepted", resourceId: accepted.id });
 				} catch (error) {

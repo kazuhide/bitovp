@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { creationErrorCode } from "@/lib/creation-submission-contract";
-import { useVerifiedCreationScope } from "@/lib/creation-submission-hook";
+import { useVerifiedCreationScope } from "@/lib/creation-submission-scope";
 import { useT } from "@/lib/i18n/context";
 import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
 import {
@@ -30,6 +30,8 @@ import { IntakeResults } from "./estimate-view";
 type ActiveReview = WorkOrderReviewedBatch & {
 	batch: Awaited<ReturnType<typeof openWorkOrderBatch>>;
 };
+
+const submissionScope = ["vod", "work-order"] as const;
 
 function formatError(error: unknown, copy: IntakeCopy) {
 	if (!(error instanceof ApiError)) return copy.error;
@@ -56,7 +58,7 @@ export function IntakeClient() {
 		queryKey: ["presets", "FULL_PLAN", "work-order-picker"],
 		queryFn: () => apiFetch<{ id: string; name: string }[]>("/api/presets"),
 	});
-	const { scopeKey, authorize } = useVerifiedCreationScope("vod", "work-order");
+	const { scopeKey, authorize } = useVerifiedCreationScope(...submissionScope);
 	const [format, setFormat] =
 		useState<WorkOrderPreviewRequest["format"]>("XML");
 	const [text, setText] = useState("");
@@ -174,8 +176,12 @@ export function IntakeClient() {
 			aisaSelection: selection,
 		};
 		try {
-			const authority = authorize();
-			const batch = await openWorkOrderBatch(input, authority);
+			const { identity, headers, beforeSend } = authorize();
+			const batch = await openWorkOrderBatch(input, {
+				scope: [...identity, ...submissionScope],
+				headers,
+				beforeSend,
+			});
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
@@ -190,7 +196,7 @@ export function IntakeClient() {
 				seed: batch.seed,
 				pricing: { ...pricing, contractUsdPerBillableMinute: enteredRate },
 			};
-			authority.beforeSend();
+			beforeSend();
 			const result = await apiFetch<WorkOrderPreview>(WORK_ORDER_ENDPOINT, {
 				method: "POST",
 				body: JSON.stringify(request),

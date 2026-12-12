@@ -122,4 +122,69 @@ theorem remote_cloud_prefers_same_region_over_wan_full (input : AcquisitionPolic
   · simp [chooseAcquisition, chooseWholeObject, automatic, full, remote, worker, accepted]
   · simp [chooseAcquisition, chooseWholeObject, automatic, full, remote, worker, inconclusive]
 
+structure RangeSourceIdentity where
+  size : Int
+  etag : Option String
+  versionId : Option String
+  deriving FromJson, ToJson
+
+/-- A strong HTTP entity tag encloses one opaque value. -/
+def strongRangeEntityTag (value : String) : Bool :=
+  match value.toList with
+  | '"' :: rest =>
+    match rest.reverse with
+    | '"' :: contents => contents.all fun c =>
+      let code := c.toNat
+      code == 0x21 || (0x23 ≤ code && code ≤ 0x7e) || (0x80 ≤ code && code ≤ 0xff)
+    | _ => false
+  | _ => false
+
+private def ecmaTrimSpace (c : Char) : Bool :=
+  let code := c.toNat
+  (0x09 ≤ code && code ≤ 0x0d) || (0x2000 ≤ code && code ≤ 0x200a) ||
+    ([0x20, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff] : List Nat).contains code
+
+/-- Lean strings contain Unicode scalars. Reject padding, C0, DEL and the S3 null sentinel. -/
+def exactRangeVersionId (value : String) : Bool :=
+  match value.toList with
+  | [] => false
+  | first :: rest =>
+    value != "null" && !ecmaTrimSpace first && !ecmaTrimSpace (rest.getLastD first) &&
+      (first :: rest).all fun c => 0x20 ≤ c.toNat && c.toNat != 0x7f
+
+def maximumSafeRangeSize : Int := 9_007_199_254_740_991
+
+def pinRangeSource (input : RangeSourceIdentity) : Option RangeSourceIdentity :=
+  let etag := input.etag.filter strongRangeEntityTag
+  let versionId := input.versionId.filter exactRangeVersionId
+  if 0 < input.size ∧ input.size ≤ maximumSafeRangeSize ∧ (etag.isSome || versionId.isSome) = true
+    then some ⟨input.size, etag, versionId⟩ else none
+
+/-- An admitted source preserves its size and at least one validated input selector. -/
+theorem pin_range_source_requires_evidence (input pinned : RangeSourceIdentity)
+    (accepted : pinRangeSource input = some pinned) :
+    pinned.size = input.size ∧ 0 < pinned.size ∧ pinned.size ≤ maximumSafeRangeSize ∧
+    pinned.etag = input.etag.filter strongRangeEntityTag ∧
+    pinned.versionId = input.versionId.filter exactRangeVersionId ∧
+    (pinned.etag.isSome = true ∨ pinned.versionId.isSome = true) := by
+  simp only [pinRangeSource] at accepted
+  split at accepted
+  · rename_i valid
+    cases accepted
+    exact ⟨rfl, valid.1, valid.2.1, rfl, rfl, by simpa only [Bool.or_eq_true] using valid.2.2⟩
+  · contradiction
+
+theorem unsafe_range_size_refuses_pin (input : RangeSourceIdentity)
+    (invalid : input.size ≤ 0 ∨ maximumSafeRangeSize < input.size) :
+    pinRangeSource input = none := by
+  rcases invalid with below | above
+  · simp [pinRangeSource, show ¬ 0 < input.size from by omega]
+  · simp [pinRangeSource, show ¬ input.size ≤ maximumSafeRangeSize from by omega]
+
+theorem missing_range_selector_refuses_pin (input : RangeSourceIdentity)
+    (noTag : input.etag.filter strongRangeEntityTag = none)
+    (noVersion : input.versionId.filter exactRangeVersionId = none) :
+    pinRangeSource input = none := by
+  simp [pinRangeSource, noTag, noVersion]
+
 end bitovp.FileQc

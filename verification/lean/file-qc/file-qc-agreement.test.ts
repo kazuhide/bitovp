@@ -12,6 +12,7 @@ import {
 	fileQcStoragePlacementSchema,
 	fileQcStructuralStateSchema,
 	mayAcceptFileQcAcquisitionEvidence,
+	pinFileQcRangeSource,
 } from "../../../packages/core/src/file-qc/acquisition-policy";
 import {
 	classifyFileQcIntervalFinding,
@@ -93,6 +94,7 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
 	acquisitionEvidence: FileQcAcquisitionEvidence;
 	sampledFieldOrder: SampledFieldOrderInput;
@@ -208,6 +210,19 @@ function evaluateInTypeScript(entry: Request): unknown {
 				classifyFileQcIntervalFinding(entry.input);
 			assert.equal(tailRegionUnavailable, false);
 			return result;
+		}
+		case "pinRangeSource": {
+			const { size, etag, versionId } = entry.input;
+			const pinned = pinFileQcRangeSource({
+				size,
+				etag: etag ?? undefined,
+				versionId: versionId ?? undefined,
+			});
+			return pinned && {
+				size: pinned.size,
+				etag: pinned.etag ?? null,
+				versionId: pinned.versionId ?? null,
+			};
 		}
 		case "chooseAcquisition":
 			return chooseFileQcAcquisition(entry.input);
@@ -618,6 +633,104 @@ test("Lean and TypeScript agree on the small-state remediation capacity boundary
 			evaluateInTypeScript(entry),
 			expected[index],
 			`request ${index}: ${JSON.stringify(entry)}`,
+		);
+	}
+});
+
+test("Lean and TypeScript pin only structural sources with a safe size and a concrete selector", () => {
+	const sizes = [
+		[-1, false],
+		[0, false],
+		[1, true],
+		[Number.MAX_SAFE_INTEGER - 1, true],
+		[Number.MAX_SAFE_INTEGER, true],
+	] as const;
+	const tags = [
+		[null, false],
+		["", false],
+		['""', true],
+		["*", false],
+		['"*"', true],
+		['W/"token"', false],
+		['"first", "second"', false],
+		['"token"\n', false],
+		['"token"\r\n', false],
+		['\n"token"', false],
+		['" "', false],
+		['"!"', true],
+		['"inside"quote"', false],
+		['"#"', true],
+		['"~"', true],
+		['"\x7f"', false],
+		['"\x80"', true],
+		['"\xff"', true],
+		['"\u0100"', false],
+		['"a\tb"', false],
+		["bare", false],
+	] as const;
+	const versions = [
+		[null, false],
+		["", false],
+		["null", false],
+		["NULL", true],
+		["version-1", true],
+		["version 1", true],
+		[" version-1", false],
+		["version-1\t", false],
+		["version\n1", false],
+		["version\u0000", false],
+		["version\u001f", false],
+		["\u007f", false],
+		["\u0080", true],
+		["\u0085", true],
+		["\u009f", true],
+		["\u00a0version", false],
+		["version\ufeff", false],
+		["version\u3000", false],
+		["version\u20281", true],
+		["version\u2028", false],
+		["\u180eversion", true],
+		["\ud7ff", true],
+		["\ue000", true],
+		["\u{1f6f0}", true],
+		["\u{10ffff}", true],
+	] as const;
+	const requests: Request[] = [];
+	const expected = [];
+	for (const [size, safe] of sizes)
+		for (const [etag, strong] of tags)
+			for (const [versionId, exact] of versions) {
+				requests.push(request("pinRangeSource", { size, etag, versionId }));
+				expected.push(
+					safe && (strong || exact)
+						? {
+								size,
+								etag: strong ? etag : null,
+								versionId: exact ? versionId : null,
+							}
+						: null,
+				);
+			}
+	assert.equal(requests.length, 2_625);
+	const lean = evaluateInLean(requests);
+	for (const [index, entry] of requests.entries()) {
+		assert.deepEqual(lean[index], expected[index], JSON.stringify(entry));
+		assert.deepEqual(evaluateInTypeScript(entry), expected[index], JSON.stringify(entry));
+	}
+});
+
+test("the range source adapter refuses JavaScript sizes outside the oracle's integer domain", () => {
+	const invalidSizes = [
+		0.25,
+		2.5,
+		Number.MAX_SAFE_INTEGER + 1,
+		Number.NaN,
+		Number.POSITIVE_INFINITY,
+	];
+	for (const size of invalidSizes) {
+		assert.equal(
+			pinFileQcRangeSource({ size, etag: '"recorded"', versionId: "version-1" }),
+			null,
 		);
 	}
 });

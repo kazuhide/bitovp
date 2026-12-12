@@ -142,4 +142,55 @@ theorem same_size_without_content_and_ownership_never_publishes
     mayCompleteFilePublication input = false := by
   rcases wrong with hash | owner <;> simp [mayCompleteFilePublication, *]
 
+structure FirstPublicationConflictInput where
+  firstCreateTokenSha256 : String
+  storedFirstCreateTokenSha256 : Option String
+  intentSha256 : String
+  storedIntentSha256 : String
+  observedVersionId : Option String
+  deriving FromJson, ToJson
+
+def trimConflictVersion (value : String) : String :=
+  String.ofList ((value.toList.dropWhile isFileQcWhitespace).reverse.dropWhile
+    isFileQcWhitespace).reverse
+
+def isNamedConflictVersion (value : String) : Bool :=
+  let named := trimConflictVersion value
+  decide (named ≠ "" ∧ named ≠ "null" ∧ value.utf8ByteSize ≤ 1024)
+
+/-- Decide using evidence from the live, locked promotion. The worker and storage
+adapter supply the typed first-create conflict and exact occupied destination. -/
+def mayRejectFirstPublicationConflict (input : FirstPublicationConflictInput) : Bool :=
+  decide (input.storedFirstCreateTokenSha256 = some input.firstCreateTokenSha256) &&
+    decide (input.storedIntentSha256 = input.intentSha256) &&
+    input.observedVersionId.any isNamedConflictVersion
+
+theorem missing_or_wrong_prepared_token_prevents_conflict_block
+    (input : FirstPublicationConflictInput)
+    (wrong : input.storedFirstCreateTokenSha256 ≠ some input.firstCreateTokenSha256) :
+    mayRejectFirstPublicationConflict input = false := by
+  simp [mayRejectFirstPublicationConflict, wrong]
+
+theorem changed_intent_prevents_conflict_block (input : FirstPublicationConflictInput)
+    (changed : input.storedIntentSha256 ≠ input.intentSha256) :
+    mayRejectFirstPublicationConflict input = false := by
+  simp [mayRejectFirstPublicationConflict, changed]
+
+theorem absent_version_prevents_conflict_block (input : FirstPublicationConflictInput)
+    (missing : input.observedVersionId = none) :
+    mayRejectFirstPublicationConflict input = false := by
+  simp [mayRejectFirstPublicationConflict, missing]
+
+theorem unversioned_or_overlong_evidence_prevents_conflict_block
+    (input : FirstPublicationConflictInput) (version : String)
+    (observed : input.observedVersionId = some version)
+    (invalid : trimConflictVersion version = "" ∨ trimConflictVersion version = "null" ∨
+      1024 < version.utf8ByteSize) :
+    mayRejectFirstPublicationConflict input = false := by
+  rcases invalid with blank | sentinel | overlong
+  · simp [mayRejectFirstPublicationConflict, observed, isNamedConflictVersion, blank]
+  · simp [mayRejectFirstPublicationConflict, observed, isNamedConflictVersion, sentinel]
+  · simp [mayRejectFirstPublicationConflict, observed, isNamedConflictVersion,
+      Nat.not_le_of_gt overlong]
+
 end bitovp.FileQc

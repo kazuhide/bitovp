@@ -16,9 +16,11 @@ import {
 	fileQcTargetIdentitySchema,
 	fileQcVideoTimelineSchema,
 	initStepLog,
+	isNamedFileQcConflictVersion,
 	matchesFileQcTargetIdentity,
 	mayBeginFileQcPromotion,
 	mayCompleteFileQcPublication,
+	mayRejectFirstFileQcPublicationConflict,
 	outputFilePath,
 	qcProfileRulesSchema,
 	type StoredDeliveryPreset,
@@ -1405,21 +1407,23 @@ export async function rejectFirstFileQcPublicationConflict(
 ): Promise<boolean> {
 	const organizationId = requireFileQcOrganization(prisma);
 	const { intent, firstCreateToken, observedVersionId } = input;
-	const namedVersion = observedVersionId.trim();
 	if (
 		!firstCreateTokenPattern.test(firstCreateToken) ||
-		!namedVersion ||
-		namedVersion === "null" ||
-		Buffer.byteLength(observedVersionId, "utf8") > 1024
+		!isNamedFileQcConflictVersion(observedVersionId)
 	)
 		return false;
 	const firstCreateTokenSha256 = verificationRequestSha256(firstCreateToken);
 	const result = await withLivePublicationAttempt(prisma, lease, async (tx) => {
 		const promotion = await lockOwnedFileQcPromotion(tx, organizationId, lease);
 		if (
-			promotion?.firstCreateTokenSha256 !== firstCreateTokenSha256 ||
-			verificationRequestSha256(promotion.intent) !==
-				verificationRequestSha256(intent)
+			!promotion ||
+			!mayRejectFirstFileQcPublicationConflict({
+				firstCreateTokenSha256,
+				storedFirstCreateTokenSha256: promotion.firstCreateTokenSha256,
+				intentSha256: verificationRequestSha256(intent),
+				storedIntentSha256: verificationRequestSha256(promotion.intent),
+				observedVersionId,
+			})
 		)
 			return null;
 		await recordFileQcPublicationBlock(

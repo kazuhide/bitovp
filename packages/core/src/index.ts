@@ -240,8 +240,10 @@ export {
 	fileQcDeliveredReceiptSchema,
 	fileQcPublicationAdmissionSchema,
 	fileQcPublicationIntentSchema,
+	isNamedFileQcConflictVersion,
 	mayBeginFileQcPromotion,
 	mayCompleteFileQcPublication,
+	mayRejectFirstFileQcPublicationConflict,
 } from "./file-qc/publication-fence";
 export { identifyFileQcRangeContainer } from "./file-qc/range-container";
 export type {

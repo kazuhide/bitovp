@@ -123,6 +123,7 @@ private def runRequest (json : Json) : Except String Json := do
     allowsPublication i.mode i.expected i.report i.override
   | "beginPromotion" => evaluate input mayBeginFilePromotion
   | "completePublication" => evaluate input mayCompleteFilePublication
+  | "firstPublicationConflict" => evaluate input mayRejectFirstPublicationConflict
   | "aggregateSignals" => evaluateSignals input
   | "fieldOrder" => evaluate input FieldOrderInput.evaluate
   | "loudness" => evaluate input LoudnessInput.evaluate

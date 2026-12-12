@@ -168,3 +168,37 @@ export function mayCompleteFileQcPublication(input: unknown): boolean {
 		receipt.byteCount === intent.byteCount
 	);
 }
+
+const MAX_CONFLICT_VERSION_BYTES = 1024;
+
+export function isNamedFileQcConflictVersion(value: string | null | undefined) {
+	if (typeof value !== "string" || value.length > MAX_CONFLICT_VERSION_BYTES)
+		return false;
+	const named = value.trim();
+	return (
+		named !== "" &&
+		named !== "null" &&
+		new TextEncoder().encode(value).length <= MAX_CONFLICT_VERSION_BYTES
+	);
+}
+
+/** Compare the prepared evidence after the database has locked the live promotion. */
+export function mayRejectFirstFileQcPublicationConflict({
+	firstCreateTokenSha256,
+	storedFirstCreateTokenSha256,
+	intentSha256,
+	storedIntentSha256,
+	observedVersionId,
+}: {
+	firstCreateTokenSha256: string;
+	storedFirstCreateTokenSha256: string | null | undefined;
+	intentSha256: string;
+	storedIntentSha256: string;
+	observedVersionId: string | null | undefined;
+}) {
+	return (
+		storedFirstCreateTokenSha256 === firstCreateTokenSha256 &&
+		storedIntentSha256 === intentSha256 &&
+		isNamedFileQcConflictVersion(observedVersionId)
+	);
+}

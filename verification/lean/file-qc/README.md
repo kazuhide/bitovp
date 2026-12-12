@@ -47,6 +47,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | `publish` | Gate mode, expected target, completed QC report and optional report-bound approval | Publication decision |
 | `beginPromotion` | Waiting state, transaction lease, competing cancel/reset, retained staged report and delivery intent | Permission to commit the promotion state |
 | `completePublication` | Promotion state, transaction lease and version-bound destination receipt | Permission to mark the verified destination published |
+| `firstPublicationConflict` | Prepared and stored token and intent digests plus the raw observed destination version | Whether the evidence permits blocking a live, locked promotion |
 | `aggregateSignals` | Media duration, stream inventory and normalized events | Per-stream summaries and decoder evidence |
 | `fieldOrder` | Declarations, idet counts and confidence threshold | Three-way mismatch evidence or `null` |
 | `loudness` | Audio track, measured summary and bounds | In-range, out-of-range, unmeasured or excluded Dolby E |

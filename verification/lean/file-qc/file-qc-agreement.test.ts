@@ -26,6 +26,7 @@ import {
 import {
 	mayBeginFileQcPromotion,
 	mayCompleteFileQcPublication,
+	mayRejectFirstFileQcPublicationConflict,
 } from "../../../packages/core/src/file-qc/publication-fence";
 import {
 	createFileQcReferenceEvaluator,
@@ -125,6 +126,9 @@ type InputByOperation = {
 		report: CompletedReport | null;
 		override: { reportId: string; approval: Approval } | null;
 	};
+	firstPublicationConflict: Parameters<
+		typeof mayRejectFirstFileQcPublicationConflict
+	>[0];
 	profile: { profile: StandardFileQcProfile; direction: FileQcDirection };
 	ignoreRegions: FileQcIntervalFindingInput & { durationMs: number };
 	referenceDiff: Omit<FileQcReferenceContext, "intake"> & {
@@ -210,6 +214,8 @@ function evaluateInTypeScript(entry: Request): unknown {
 			const completed = report && { ...report, status: "FINISHED" };
 			return allowsFileQcPublication(mode, expected, completed, override);
 		}
+		case "firstPublicationConflict":
+			return mayRejectFirstFileQcPublicationConflict(entry.input);
 		case "profile":
 			return standardFileQcStageChecks(
 				entry.input.profile,
@@ -1248,5 +1254,92 @@ test("The publication fence agrees on the lease, cancellation, report, and desti
 				: mayCompleteFileQcPublication(input),
 		),
 		outputs,
+	);
+});
+
+test("The first conditional create conflict requires the prepared token, intent and named version", () => {
+	const token = "a".repeat(64);
+	const intent = "b".repeat(64);
+	const anotherDigest = "c".repeat(64);
+	const whitespace =
+		" \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
+		"\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+	const versions: [version: string | null, named: boolean][] = [
+		[null, false],
+		["", false],
+		[whitespace, false],
+		["null", false],
+		[whitespace + "null" + whitespace, false],
+		["opaque-version", true],
+		[whitespace + "opaque-version" + whitespace, true],
+		["NULL", true],
+		["nu ll", true],
+		["\u0085", true],
+		["null\u0085", true],
+		["v".repeat(1023), true],
+		["v".repeat(1024), true],
+		["v".repeat(1025), false],
+		[" " + "v".repeat(1023), true],
+		[" " + "v".repeat(1024), false],
+		["界".repeat(341) + "v", true],
+		["界".repeat(341) + "vv", false],
+		["🧪".repeat(255) + "abc", true],
+		["🧪".repeat(256), true],
+		["🧪".repeat(256) + "v", false],
+		["v".repeat(1022) + "\u00a0", true],
+		["v".repeat(1023) + "\u00a0", false],
+	];
+	const checks = [];
+	for (const [storedFirstCreateTokenSha256, originalToken] of [
+		[token, true],
+		[anotherDigest, false],
+		[null, false],
+	] as const) {
+		for (const [storedIntentSha256, sameIntent] of [
+			[intent, true],
+			[anotherDigest, false],
+		] as const) {
+			for (const [observedVersionId, named] of versions) {
+				checks.push({
+					request: request("firstPublicationConflict", {
+						firstCreateTokenSha256: token,
+						storedFirstCreateTokenSha256,
+						intentSha256: intent,
+						storedIntentSha256,
+						observedVersionId,
+					}),
+					expected: originalToken && sameIntent && named,
+				});
+			}
+		}
+	}
+	assert.equal(checks.length, 138);
+	const lean = evaluateInLean(checks.map((entry) => entry.request));
+	for (const [index, entry] of checks.entries()) {
+		const diagnostic = JSON.stringify(entry.request.input);
+		assert.equal(lean[index], entry.expected, diagnostic);
+		assert.equal(evaluateInTypeScript(entry.request), entry.expected, diagnostic);
+	}
+
+	const retained = {
+		firstCreateTokenSha256: token,
+		storedFirstCreateTokenSha256: token,
+		intentSha256: intent,
+		storedIntentSha256: intent,
+		observedVersionId: "opaque-version",
+	};
+	assert.equal(
+		mayRejectFirstFileQcPublicationConflict({
+			...retained,
+			storedFirstCreateTokenSha256: undefined,
+		}),
+		false,
+	);
+	assert.equal(
+		mayRejectFirstFileQcPublicationConflict({
+			...retained,
+			observedVersionId: undefined,
+		}),
+		false,
 	);
 });

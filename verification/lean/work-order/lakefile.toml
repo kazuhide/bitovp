@@ -1,0 +1,13 @@
+name = "bitovp-work-order"
+version = "0.1.0"
+defaultTargets = ["bitovp-work-order-oracle"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "WorkOrder"
+
+[[lean_exe]]
+name = "bitovp-work-order-oracle"
+root = "Main"

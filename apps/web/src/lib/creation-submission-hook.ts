@@ -37,6 +37,7 @@ export function useCreationSubmission(
 	kind: WizardDraftKind,
 	context: string,
 	prepareSeed = false,
+	send?: (path: string, init: RequestInit) => Promise<unknown>,
 ) {
 	// The page gate can populate a fresh cache before this form mounts. Its
 	// observer still needs its own completed read before it can bind identity.
@@ -145,6 +146,7 @@ export function useCreationSubmission(
 			try {
 				return await createSubmissionClient([...current, kind, context], {
 					storage: sessionStorage,
+					send,
 					headers: { [CREATE_SESSION_HEADER]: JSON.stringify(current) },
 					beforeSend: () => {
 						if (

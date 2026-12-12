@@ -1,0 +1,51 @@
+name: Work order proofs
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/work-order-proofs.yml
+      - verification/lean/work-order/**
+      - packages/core/src/work-order/**
+      - packages/core/package.json
+      - pnpm-lock.yaml
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/work-order-proofs.yml
+      - verification/lean/work-order/**
+      - packages/core/src/work-order/**
+      - packages/core/package.json
+      - pnpm-lock.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  work-order-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install work order test dependencies
+        run: |
+          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-work-order.XXXXXX")"
+          export COREPACK_HOME
+          corepack enable
+          corepack install
+          pnpm --filter @bitovp/web... install --frozen-lockfile --ignore-scripts
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          lake-package-directory: verification/lean/work-order
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+          use-mathlib-cache: "false"
+      - name: Compare Lean and TypeScript work order decisions
+        run: pnpm --filter @bitovp/web exec tsx --test ../../verification/lean/work-order/work-order-agreement.test.ts

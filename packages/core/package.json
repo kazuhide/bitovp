@@ -10,6 +10,7 @@
 		"./aisa-live-client": "./src/aisa-live-client.ts",
 		"./presets": "./src/plan/sample-presets.ts",
 		"./wizard": "./src/wizard/index.ts",
+		"./work-order": "./src/work-order/index.ts",
 		"./vod-input-timeline": "./src/vod-input-timeline/index.ts",
 		"./encoding-experiments": "./src/encoding-experiments.ts",
 		"./encoding-experiments-files": "./src/encoding-experiments-files.ts",

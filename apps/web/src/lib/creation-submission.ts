@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { ApiError, apiFetch } from "./api";
+import { apiFetch } from "./api";
 import {
-	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
 	canonicalCreateRequestJson,
 	creationErrorCode,
+	creationReceiptRequest,
 } from "./creation-submission-contract";
 
 type SubmissionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -31,23 +31,12 @@ export class CreationSubmissionError extends Error {
 }
 
 const baseSchema = z.object({ id: z.uuid(), createdAt: z.number().finite() });
-const receiptSealSchema = z.strictObject({
-	batch: z.string().regex(/^[a-f0-9]{32}$/),
-	requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
-});
-export type CreationReceiptSeal = z.infer<typeof receiptSealSchema>;
-export type SealedCreationReceipt =
-	| { intentDigest: string; status: "accepted"; resourceId: string }
-	| { intentDigest: string; status: "pending"; requestSha256: string }
-	| { intentDigest: string; status: "gone" };
-
 const pendingSchema = baseSchema.extend({
 	digest: z.string().regex(/^[a-f0-9]{64}$/),
 	nonce: z.string().regex(/^[a-f0-9]{32}$/),
 	requestKey: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
 	format: z.literal("effective-template").optional(),
 	currentLiveWizard: z.literal(true).optional(),
-	seal: receiptSealSchema.optional(),
 });
 const stateSchema = z.object({
 	version: z.literal(1),
@@ -96,14 +85,11 @@ export function createSubmissionClient(
 		send = apiFetch,
 		beforeSend,
 		headers = {},
-		preparedSeed,
 	}: {
 		storage: SubmissionStorage;
 		send?: (path: string, init: RequestInit) => Promise<unknown>;
 		beforeSend?: () => void;
 		headers?: Record<string, string>;
-		/** Bind sequential submissions to the seed displayed by a batch preview. */
-		preparedSeed?: CreationSeed;
 	},
 ) {
 	const storageKey = `bitovp.creation-intent:${JSON.stringify(scope)}`;
@@ -127,30 +113,20 @@ export function createSubmissionClient(
 			throw new CreationSubmissionError("storage");
 		}
 	}
-	function lookupReceipt(receipt: PendingCreation, requestSha256: string) {
-		beforeSend?.();
-		return send(endpoint, {
-			method: "GET",
-			cache: "no-store",
-			headers: {
-				...headers,
-				"Idempotency-Key": receipt.requestKey,
-				[CREATE_REQUEST_DIGEST_HEADER]: requestSha256,
-			},
-		});
-	}
-
 	async function sendRequest(
 		receipt: PendingCreation,
 		body: unknown,
 		replayOnly = false,
 	) {
-		if (replayOnly)
-			return lookupReceipt(
-				receipt,
-				await sha256(canonicalCreateRequestJson(body)),
-			);
+		const digest = replayOnly
+			? await sha256(canonicalCreateRequestJson(body))
+			: undefined;
 		beforeSend?.();
+		if (digest)
+			return send(
+				endpoint,
+				creationReceiptRequest(receipt.requestKey, digest, headers),
+			);
 		return send(endpoint, {
 			method: "POST",
 			headers: { ...headers, "Idempotency-Key": receipt.requestKey },
@@ -176,51 +152,13 @@ export function createSubmissionClient(
 				nonce: state.formSeed.id.replaceAll("-", ""),
 			};
 		},
-		async recoverSealed(batch: string): Promise<SealedCreationReceipt[]> {
-			const recovered: SealedCreationReceipt[] = [];
-			for (const entry of read().pending) {
-				if (entry.seal?.batch !== batch) continue;
-				const { requestSha256 } = entry.seal;
-				const intentDigest = entry.digest;
-				try {
-					const response = z
-						.object({ id: z.uuid() })
-						.safeParse(await lookupReceipt(entry, requestSha256));
-					if (!response.success) throw new CreationSubmissionError("response");
-					recovered.push({
-						intentDigest,
-						status: "accepted",
-						resourceId: response.data.id,
-					});
-				} catch (error) {
-					const code = creationErrorCode(error);
-					if (code === CREATE_REQUEST_NOT_FOUND) {
-						recovered.push({ intentDigest, status: "pending", requestSha256 });
-						continue;
-					}
-					if (code === "CREATE_REQUEST_GONE") {
-						recovered.push({ intentDigest, status: "gone" });
-						continue;
-					}
-					throw error;
-				}
-			}
-			// Keep the seal available if the page reloads before an accepted
-			// receipt has been shown. Future lookups remain read-only.
-			return recovered;
-		},
-
 		submit<T>(
 			intent: unknown,
 			buildBody?: CreationBody,
 			compatibility?: CreationCompatibility,
-			receiptSeal?: CreationReceiptSeal,
 		): Promise<T> {
 			try {
 				const serialized = canonicalJson(intent);
-				const seal = receiptSeal
-					? receiptSealSchema.parse(receiptSeal)
-					: undefined;
 				const flightKey = `${storageKey}:${serialized}`;
 				let flights = inFlight.get(storage);
 				if (!flights) {
@@ -230,30 +168,8 @@ export function createSubmissionClient(
 				const active = flights.get(flightKey);
 				if (active) return active as Promise<T>;
 				const initial = read();
-				const preparedBase = preparedSeed
-					? baseSchema.parse({
-							id: preparedSeed.nonce.replace(
-								/^([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/u,
-								"$1-$2-$3-$4-$5",
-							),
-							createdAt: preparedSeed.createdAt,
-						})
-					: undefined;
-				if (
-					preparedBase &&
-					initial.base &&
-					(initial.base.id !== preparedBase.id ||
-						initial.base.createdAt !== preparedBase.createdAt)
-				) {
-					throw new CreationSubmissionError("storage");
-				}
 				if (!initial.base) {
-					// An acknowledged row clears the local receipt. The next row of
-					// the same preview still uses the reviewed output namespace.
-					initial.base = preparedBase ?? {
-						id: crypto.randomUUID(),
-						createdAt: Date.now(),
-					};
+					initial.base = { id: crypto.randomUUID(), createdAt: Date.now() };
 					write(initial);
 				}
 				const base = initial.base;
@@ -323,7 +239,6 @@ export function createSubmissionClient(
 							pending = {
 								...base,
 								digest,
-								...(seal ? { seal } : {}),
 								requestKey,
 								nonce,
 								...(compatibility?.currentLiveWizard
@@ -332,19 +247,6 @@ export function createSubmissionClient(
 							};
 							write({ ...current, pending: [...current.pending, pending] });
 						}
-					}
-					if (
-						seal &&
-						(pending.seal?.batch !== seal.batch ||
-							pending.seal.requestSha256 !== seal.requestSha256)
-					) {
-						throw new ApiError(
-							409,
-							"Earlier work order receipt is unresolved",
-							{
-								code: "WORK_ORDER_RECEIPT_PENDING",
-							},
-						);
 					}
 					if (!foundReplay) {
 						const payload = build

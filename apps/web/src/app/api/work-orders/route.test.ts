@@ -161,6 +161,35 @@ describe("work order route", () => {
 		});
 	});
 
+	it("reports template drift before the canonical handler can create a row", async () => {
+		const prior = await (await post()).json();
+		mocks.findTemplates.mockResolvedValue([
+			{ ...template, revision: template.revision + 1 },
+		]);
+		const stale = await post(
+			{
+				submit: { id: "wo-1", digest: prior.rows[0].launchDigest },
+			},
+			true,
+		);
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toMatchObject({
+			details: { code: "WORK_ORDER_PREVIEW_CHANGED" },
+		});
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+
+		const refreshed = await (await post()).json();
+		expect(refreshed.rows[0].launchDigest).not.toBe(prior.rows[0].launchDigest);
+		const accepted = await post(
+			{
+				submit: { id: "wo-1", digest: refreshed.rows[0].launchDigest },
+			},
+			true,
+		);
+		expect(accepted.status).toBe(201);
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
+	});
+
 	it("refuses a fallback newly added after preview and exposes public ACL refusal", async () => {
 		const { rows } = await (await post()).json();
 		mocks.getAccount.mockResolvedValue({

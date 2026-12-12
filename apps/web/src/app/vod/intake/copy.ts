@@ -61,6 +61,9 @@ const en = {
 	receiptPending:
 		"An earlier submission is still unresolved. Preview again to check its receipt.",
 	receiptGone: "The job from the earlier submission was removed.",
+	receiptQuarantined:
+		"This row’s receipt could not be verified. Preview again to check it.",
+	receiptStorage: "The saved work order batch could not be read.",
 	error: "The work order request failed.",
 	previewChanged: "The plan changed. Preview again before queuing.",
 	security: {
@@ -153,6 +156,9 @@ const ja: typeof en = {
 	receiptPending:
 		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",
 	receiptGone: "先に投入したジョブは削除されています。",
+	receiptQuarantined:
+		"この行の受領記録を確認できません。もう一度投入前確認を実行してください。",
+	receiptStorage: "保存した作業指示バッチを読み込めませんでした。",
 	error: "作業指示を処理できませんでした。",
 	previewChanged: "プランが変わりました。再度確認してから投入してください。",
 	security: {

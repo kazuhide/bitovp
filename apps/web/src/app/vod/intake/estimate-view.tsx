@@ -1,11 +1,11 @@
 import { BITMOVIN_METHODOLOGY, BITMOVIN_PAYG } from "@bitovp/core/work-order";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import type { SealedCreationReceipt } from "@/lib/creation-submission";
 import {
 	type WorkOrderPreview,
 	type WorkOrderPreviewRequest,
 	type WorkOrderPreviewRow,
+	type WorkOrderReceipt,
 	type WorkOrderReviewedBatch,
 	workOrderCanQueue,
 } from "./contract";
@@ -108,13 +108,15 @@ export function IntakeResults({
 	reviewed,
 	receipts,
 	working,
+	canSubmit,
 	queue,
 }: {
 	copy: IntakeCopy;
 	locale: string;
 	reviewed: WorkOrderReviewedBatch;
-	receipts: ReadonlyMap<string, SealedCreationReceipt>;
+	receipts: ReadonlyMap<string, WorkOrderReceipt>;
 	working?: string;
+	canSubmit: boolean;
 	queue: (row: WorkOrderPreviewRow) => Promise<void>;
 }) {
 	const { result, request, rowDigests } = reviewed;
@@ -147,9 +149,13 @@ export function IntakeResults({
 					const receiptNotice =
 						receipt?.status === "gone"
 							? copy.receiptGone
-							: receipt?.status === "pending" && !canQueue
-								? copy.receiptPending
-								: undefined;
+							: receipt?.status === "stale"
+								? copy.previewChanged
+								: receipt?.status === "quarantined"
+									? copy.receiptQuarantined
+									: receipt?.status === "pending" && !canQueue
+										? copy.receiptPending
+										: undefined;
 					return (
 						<li
 							key={row.id}
@@ -258,7 +264,7 @@ export function IntakeResults({
 								<Button
 									type="button"
 									variant="secondary"
-									disabled={!canQueue || working !== undefined}
+									disabled={!canSubmit || !canQueue || working !== undefined}
 									className="justify-self-start"
 									onClick={() => void queue(row)}
 								>

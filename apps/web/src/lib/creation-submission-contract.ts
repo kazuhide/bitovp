@@ -6,6 +6,22 @@ export const CREATE_SESSION_CHANGED = "CREATE_SESSION_CHANGED";
 export const CREATE_REQUEST_DIGEST_HEADER = "x-bitovp-create-request-digest";
 export const CREATE_REQUEST_NOT_FOUND = "CREATE_REQUEST_NOT_FOUND";
 
+export function creationReceiptRequest(
+	requestKey: string,
+	requestSha256: string,
+	headers: Record<string, string>,
+): RequestInit {
+	return {
+		method: "GET",
+		cache: "no-store",
+		headers: {
+			...headers,
+			"Idempotency-Key": requestKey,
+			[CREATE_REQUEST_DIGEST_HEADER]: requestSha256,
+		},
+	};
+}
+
 export function creationErrorCode(error: unknown) {
 	if (!(error instanceof ApiError)) return undefined;
 	const details = z.object({ code: z.string() }).safeParse(error.details);

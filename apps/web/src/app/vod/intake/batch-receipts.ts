@@ -1,0 +1,170 @@
+import { z } from "zod";
+import { ApiError, apiFetch } from "@/lib/api";
+import { creationIntentDigest } from "@/lib/creation-submission";
+import {
+	CREATE_REQUEST_NOT_FOUND,
+	creationErrorCode,
+	creationReceiptRequest,
+} from "@/lib/creation-submission-contract";
+import {
+	WORK_ORDER_ENDPOINT,
+	WORK_ORDER_PREVIEW_CHANGED,
+	WORK_ORDER_RECEIPT_PENDING,
+	WORK_ORDER_RECEIPT_STORAGE,
+	type WorkOrderPreviewRequest,
+	type WorkOrderReceipt,
+} from "./contract";
+
+const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const resultSchema = z.object({ id: z.uuid() });
+const batchSchema = z.strictObject({
+	seed: z.string().regex(/^[a-f0-9]{32}$/u),
+	rows: z.record(
+		digest,
+		z.strictObject({
+			requestSha256: digest,
+			repeated: z.literal(true).optional(),
+		}),
+	),
+});
+type StoredBatch = z.infer<typeof batchSchema>;
+type BatchStorage = Pick<Storage, "getItem" | "setItem">;
+
+function storageUnavailable() {
+	return new ApiError(409, "The work order batch receipt is unavailable", {
+		code: WORK_ORDER_RECEIPT_STORAGE,
+	});
+}
+
+export function workOrderRowKey(seed: string, id: string) {
+	return creationIntentDigest({ seed, id });
+}
+
+/** One verified tab and one immutable input can resume the same batch after
+ * a session refresh. Records contain only the seed, row keys and plan digests. */
+export async function openWorkOrderBatch(
+	input: Omit<WorkOrderPreviewRequest, "seed" | "pricing">,
+	{
+		scope,
+		headers,
+		beforeSend,
+	}: {
+		scope: string[];
+		headers: Record<string, string>;
+		beforeSend: () => void;
+	},
+	providedStorage?: BatchStorage,
+) {
+	const discriminator = await creationIntentDigest(input);
+	beforeSend();
+	let storage: BatchStorage;
+	try {
+		storage = providedStorage ?? sessionStorage;
+	} catch {
+		throw storageUnavailable();
+	}
+	const storageKey = `bitovp.work-order-batch:${JSON.stringify([...scope, discriminator])}`;
+
+	function read() {
+		try {
+			const saved = storage.getItem(storageKey);
+			return saved === null ? null : batchSchema.parse(JSON.parse(saved));
+		} catch {
+			throw storageUnavailable();
+		}
+	}
+
+	function write(batch: StoredBatch) {
+		try {
+			const bytes = JSON.stringify(batch);
+			storage.setItem(storageKey, bytes);
+			if (storage.getItem(storageKey) !== bytes) throw storageUnavailable();
+		} catch {
+			throw storageUnavailable();
+		}
+	}
+
+	const existing = read();
+	const seed = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
+	if (!existing) write({ seed, rows: {} });
+
+	function current() {
+		const batch = read();
+		if (!batch || batch.seed !== seed) throw storageUnavailable();
+		return batch;
+	}
+
+	return {
+		seed,
+		async recover(): Promise<Map<string, WorkOrderReceipt>> {
+			const receipts = new Map<string, WorkOrderReceipt>();
+			for (const [key, { requestSha256 }] of Object.entries(current().rows)) {
+				beforeSend();
+				try {
+					const accepted = resultSchema.parse(
+						await apiFetch(
+							"/api/encoding-jobs",
+							creationReceiptRequest(key, requestSha256, headers),
+						),
+					);
+					receipts.set(key, { status: "accepted", resourceId: accepted.id });
+				} catch (error) {
+					const code = creationErrorCode(error);
+					if (code === CREATE_REQUEST_NOT_FOUND)
+						receipts.set(key, { status: "pending", requestSha256 });
+					else if (code === "CREATE_REQUEST_GONE")
+						receipts.set(key, { status: "gone" });
+					else receipts.set(key, { status: "quarantined" });
+				}
+			}
+			beforeSend();
+			return receipts;
+		},
+		async submit(
+			request: WorkOrderPreviewRequest,
+			id: string,
+			requestSha256: string,
+		) {
+			if (request.seed !== seed) throw storageUnavailable();
+			const key = await workOrderRowKey(seed, id);
+			const launchDigest = digest.parse(requestSha256);
+			beforeSend();
+			const batch = current();
+			const prior = batch.rows[key];
+			if (prior && prior.requestSha256 !== launchDigest)
+				throw new ApiError(409, "An earlier work order receipt is unresolved", {
+					code: WORK_ORDER_RECEIPT_PENDING,
+				});
+			const row = {
+				requestSha256: launchDigest,
+				...(prior && { repeated: true as const }),
+			};
+			batch.rows[key] = row;
+			write(batch);
+			try {
+				return resultSchema.parse(
+					await apiFetch(WORK_ORDER_ENDPOINT, {
+						method: "POST",
+						headers: { ...headers, "Idempotency-Key": key },
+						body: JSON.stringify({
+							...request,
+							submit: { id, digest: launchDigest },
+						}),
+					}),
+				);
+			} catch (error) {
+				if (!prior && creationErrorCode(error) === WORK_ORDER_PREVIEW_CHANGED) {
+					const latest = current();
+					const pending = latest.rows[key];
+					// A sole attempt rejected before creation can be reviewed again.
+					// A repeat may still have an earlier in-flight acceptance.
+					if (pending?.requestSha256 === launchDigest && !pending.repeated) {
+						delete latest.rows[key];
+						write(latest);
+					}
+				}
+				throw error;
+			}
+		},
+	};
+}

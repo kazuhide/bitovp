@@ -4,9 +4,11 @@ import type {
 	WorkOrderMapping,
 	WorkOrderPricing,
 } from "@bitovp/core/work-order";
-import type { SealedCreationReceipt } from "@/lib/creation-submission";
 
 export const WORK_ORDER_ENDPOINT = "/api/work-orders";
+export const WORK_ORDER_PREVIEW_CHANGED = "WORK_ORDER_PREVIEW_CHANGED";
+export const WORK_ORDER_RECEIPT_PENDING = "WORK_ORDER_RECEIPT_PENDING";
+export const WORK_ORDER_RECEIPT_STORAGE = "WORK_ORDER_RECEIPT_STORAGE";
 
 export type WorkOrderPreviewRequest = {
 	format: WorkOrderFormat;
@@ -50,6 +52,11 @@ export type WorkOrderPreview = {
 	bundles: { orderIds: string[]; savedBaseMilliMinutes: number | null }[];
 };
 
+export type WorkOrderReceipt =
+	| { status: "accepted"; resourceId: string }
+	| { status: "pending"; requestSha256: string }
+	| { status: "gone" | "quarantined" | "stale" };
+
 export type WorkOrderReviewedBatch = {
 	request: WorkOrderPreviewRequest;
 	result: WorkOrderPreview;
@@ -58,7 +65,7 @@ export type WorkOrderReviewedBatch = {
 
 export function workOrderCanQueue(
 	launchDigest: string | undefined,
-	receipt: SealedCreationReceipt | undefined,
+	receipt: WorkOrderReceipt | undefined,
 ) {
 	return (
 		launchDigest !== undefined &&

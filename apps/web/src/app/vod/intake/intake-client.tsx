@@ -8,29 +8,28 @@ import { type FormEvent, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
-import {
-	creationIntentDigest,
-	type SealedCreationReceipt,
-} from "@/lib/creation-submission";
-import { useCreationSubmission } from "@/lib/creation-submission-hook";
+import { creationErrorCode } from "@/lib/creation-submission-contract";
+import { useVerifiedCreationScope } from "@/lib/creation-submission-hook";
 import { useT } from "@/lib/i18n/context";
+import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
 import {
 	WORK_ORDER_ENDPOINT,
+	WORK_ORDER_PREVIEW_CHANGED,
+	WORK_ORDER_RECEIPT_PENDING,
+	WORK_ORDER_RECEIPT_STORAGE,
 	type WorkOrderPreview,
 	type WorkOrderPreviewRequest,
 	type WorkOrderPreviewRow,
+	type WorkOrderReceipt,
 	type WorkOrderReviewedBatch,
 	workOrderCanQueue,
 } from "./contract";
 import { type IntakeCopy, intakeCopy } from "./copy";
 import { IntakeResults } from "./estimate-view";
 
-const sendWorkOrder = (path: string, init: RequestInit) =>
-	apiFetch(init.method === "GET" ? path : WORK_ORDER_ENDPOINT, init);
-
-function workOrderIntent(seed: string, id: string) {
-	return { id, seed };
-}
+type ActiveReview = WorkOrderReviewedBatch & {
+	batch: Awaited<ReturnType<typeof openWorkOrderBatch>>;
+};
 
 function formatError(error: unknown, copy: IntakeCopy) {
 	if (!(error instanceof ApiError)) return copy.error;
@@ -39,10 +38,9 @@ function formatError(error: unknown, copy: IntakeCopy) {
 		row?: number;
 		field?: string;
 	} | null;
-	if (details?.code === "WORK_ORDER_PREVIEW_CHANGED")
-		return copy.previewChanged;
-	if (details?.code === "WORK_ORDER_RECEIPT_PENDING")
-		return copy.receiptPending;
+	if (details?.code === WORK_ORDER_PREVIEW_CHANGED) return copy.previewChanged;
+	if (details?.code === WORK_ORDER_RECEIPT_PENDING) return copy.receiptPending;
+	if (details?.code === WORK_ORDER_RECEIPT_STORAGE) return copy.receiptStorage;
 	const cause =
 		details?.code && Object.hasOwn(copy.security, details.code)
 			? copy.security[details.code]
@@ -58,10 +56,7 @@ export function IntakeClient() {
 		queryKey: ["presets", "FULL_PLAN", "work-order-picker"],
 		queryFn: () => apiFetch<{ id: string; name: string }[]>("/api/presets"),
 	});
-	const creation = useCreationSubmission("vod", "work-order", true, {
-		send: sendWorkOrder,
-		retainBatchSeed: true,
-	});
+	const { scopeKey, authorize } = useVerifiedCreationScope("vod", "work-order");
 	const [format, setFormat] =
 		useState<WorkOrderPreviewRequest["format"]>("XML");
 	const [text, setText] = useState("");
@@ -75,27 +70,30 @@ export function IntakeClient() {
 		paygAisaAllowanceMinutes: 0,
 	});
 	const [rate, setRate] = useState("");
-	const [reviewed, setReviewed] = useState<WorkOrderReviewedBatch>();
+	const [reviewed, setReviewed] = useState<ActiveReview>();
 	const [working, setWorking] = useState<string>();
 	const [readingFile, setReadingFile] = useState(false);
 	const [receipts, setReceipts] = useState<
-		ReadonlyMap<string, SealedCreationReceipt>
+		ReadonlyMap<string, WorkOrderReceipt>
 	>(() => new Map());
 	const [recoveredJobs, setRecoveredJobs] = useState<string[]>([]);
 	const [error, setError] = useState<string>();
-	const currentReview = useRef<WorkOrderReviewedBatch | undefined>(undefined);
+	const currentReview = useRef<ActiveReview | undefined>(undefined);
 	const currentReceipts = useRef(receipts);
 	const revision = useRef(0);
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
 
-	function addReceipts(entries: SealedCreationReceipt[]) {
-		if (entries.length === 0) return;
+	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
+		currentReceipts.current = entries;
+		setReceipts(entries);
+	}
+
+	function showReceipt(rowKey: string, entry: WorkOrderReceipt) {
 		const next = new Map(currentReceipts.current);
-		for (const entry of entries) next.set(entry.intentDigest, entry);
-		currentReceipts.current = next;
-		setReceipts(next);
+		next.set(rowKey, entry);
+		showReceipts(next);
 	}
 
 	function cancelFileRead() {
@@ -145,7 +143,7 @@ export function IntakeClient() {
 		if (
 			inFlight.current ||
 			fileRead.current !== undefined ||
-			!creation.seed ||
+			!scopeKey ||
 			!text.trim()
 		)
 			return;
@@ -168,7 +166,7 @@ export function IntakeClient() {
 		setWorking("preview");
 		clearPreview();
 		const generation = revision.current;
-		const batch = {
+		const input = {
 			format,
 			document: text,
 			mapping: profile,
@@ -176,29 +174,23 @@ export function IntakeClient() {
 			aisaSelection: selection,
 		};
 		try {
-			// The same file and job settings keep the same namespace across
-			// retries. Editing a job setting or loading another file uses a
-			// different namespace. Pricing inputs never change the plan.
-			const seed = (
-				await creationIntentDigest({
-					batch,
-					formNonce: creation.seed.nonce,
-				})
-			).slice(0, 32);
+			const authority = authorize();
+			const batch = await openWorkOrderBatch(input, authority);
 			if (generation !== revision.current) return;
-			const recovered = await creation.recoverSealed(seed);
+			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
-			addReceipts(recovered);
+			showReceipts(recovered);
 			setRecoveredJobs(
-				recovered.flatMap((entry) =>
+				Array.from(recovered.values()).flatMap((entry) =>
 					entry.status === "accepted" ? [entry.resourceId] : [],
 				),
 			);
 			const request = {
-				...batch,
-				seed,
+				...input,
+				seed: batch.seed,
 				pricing: { ...pricing, contractUsdPerBillableMinute: enteredRate },
 			};
+			authority.beforeSend();
 			const result = await apiFetch<WorkOrderPreview>(WORK_ORDER_ENDPOINT, {
 				method: "POST",
 				body: JSON.stringify(request),
@@ -207,15 +199,12 @@ export function IntakeClient() {
 				await Promise.all(
 					result.rows.map(
 						async ({ id }) =>
-							[
-								id,
-								await creationIntentDigest(workOrderIntent(seed, id)),
-							] as const,
+							[id, await workOrderRowKey(batch.seed, id)] as const,
 					),
 				),
 			);
 			if (generation !== revision.current) return;
-			const next = { request, result, rowDigests };
+			const next = { batch, request, result, rowDigests };
 			currentReview.current = next;
 			setReviewed(next);
 		} catch (error) {
@@ -230,6 +219,7 @@ export function IntakeClient() {
 		const digest = row.launchDigest;
 		const intentDigest = reviewed?.rowDigests.get(row.id);
 		if (
+			!scopeKey ||
 			!reviewed ||
 			reviewed !== currentReview.current ||
 			!digest ||
@@ -239,22 +229,24 @@ export function IntakeClient() {
 			!workOrderCanQueue(digest, currentReceipts.current.get(intentDigest))
 		)
 			return;
-		const { request } = reviewed;
+		const { batch, request } = reviewed;
 		inFlight.current = true;
 		setWorking(row.id);
 		setError(undefined);
 		try {
-			const result = await creation.submit<{ id: string }>(
-				workOrderIntent(request.seed, row.id),
-				() => ({ ...request, submit: { id: row.id, digest } }),
-				undefined,
-				{ batch: request.seed, requestSha256: digest },
-			);
-			addReceipts([
-				{ intentDigest, status: "accepted", resourceId: result.id },
-			]);
+			const result = await batch.submit(request, row.id, digest);
+			showReceipt(intentDigest, { status: "accepted", resourceId: result.id });
 		} catch (error) {
-			if (error instanceof ApiError && error.status === 409) clearPreview();
+			const code = creationErrorCode(error);
+			if (code === WORK_ORDER_PREVIEW_CHANGED)
+				showReceipt(intentDigest, { status: "stale" });
+			else if (
+				code === "CREATE_REQUEST_CONFLICT" ||
+				code === WORK_ORDER_RECEIPT_PENDING
+			)
+				showReceipt(intentDigest, { status: "quarantined" });
+			else if (code === "CREATE_REQUEST_GONE")
+				showReceipt(intentDigest, { status: "gone" });
 			setError(formatError(error, copy));
 		} finally {
 			inFlight.current = false;
@@ -505,18 +497,18 @@ export function IntakeClient() {
 					</details>
 					<Button
 						type="submit"
-						disabled={readingFile || !creation.seed || !text.trim()}
+						disabled={readingFile || !scopeKey || !text.trim()}
 					>
 						{working === "preview" ? copy.previewing : copy.preview}
 					</Button>
 				</fieldset>
 			</form>
-			{(error || creation.seedError) && (
+			{error && (
 				<p
 					role="alert"
 					className="rounded-md border border-red-800 bg-red-950/50 px-3 py-2 text-sm text-red-200"
 				>
-					{error ?? creation.seedError?.message}
+					{error}
 				</p>
 			)}
 			{!reviewed && recoveredJobs.length > 0 && (
@@ -541,6 +533,7 @@ export function IntakeClient() {
 					reviewed={reviewed}
 					receipts={receipts}
 					working={working}
+					canSubmit={scopeKey !== null}
 					queue={queue}
 				/>
 			)}

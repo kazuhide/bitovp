@@ -2,6 +2,13 @@
 
 Open **VOD jobs → Import work orders** as an organization operator. Select a saved VOD template or include its UUID in each order. Upload a UTF-8 XML or JSON document with up to 40 orders and 256 KiB of data. Preview displays the effective region, priority, output prefix, operation count and blockers. **Queue encoding** submits an individual previewed order through the standard VOD job API.
 
+The browser keeps a receipt for each queued row in the current tab. Reopening the
+same document and job settings checks these receipts before showing the refreshed
+preview. Rows with a confirmed receipt link to their existing jobs. A row whose
+receipt cannot be verified stays blocked while the other rows remain available.
+A template change that rejects the first queue attempt before creation lets you
+preview and queue that row again.
+
 ## Standard document
 
 The built-in mapping accepts a JSON order, an array of orders, a JSON object with an orders array, an XML workOrder, or an XML workOrders element containing order elements. For example, with a default VOD template selected:

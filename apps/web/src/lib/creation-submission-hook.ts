@@ -8,7 +8,6 @@ import { SESSION_QUERY_KEY, useSession } from "./auth/use-session";
 import {
 	type CreationBody,
 	type CreationCompatibility,
-	type CreationReceiptSeal,
 	type CreationSeed,
 	CreationSubmissionError,
 	createSubmissionClient,
@@ -34,17 +33,11 @@ export type LiveWizardReceiptStatus =
 	| "pending"
 	| "unavailable";
 
-export function useCreationSubmission(
+/** Capture one mounted organization and principal. Every transport rechecks
+ * the live query before using that capture. */
+export function useVerifiedCreationScope(
 	kind: WizardDraftKind,
 	context: string,
-	prepareSeed = false,
-	{
-		send,
-		retainBatchSeed,
-	}: {
-		send?: (path: string, init: RequestInit) => Promise<unknown>;
-		retainBatchSeed?: boolean;
-	} = {},
 ) {
 	// The page gate can populate a fresh cache before this form mounts. Its
 	// observer still needs its own completed read before it can bind identity.
@@ -70,13 +63,62 @@ export function useCreationSubmission(
 		? JSON.stringify([...identity, kind, context])
 		: null;
 	currentScope.current = scopeKey;
+	function sessionStillVerified(verifiedOwner: string | null) {
+		// TanStack resumes mutations before paused queries and before React
+		// necessarily commits an observer update. Read the live query here.
+		const state = queryClient.getQueryState<SessionDto>(SESSION_QUERY_KEY);
+		return (
+			state?.status === "success" &&
+			state.fetchStatus === "idle" &&
+			!state.isInvalidated &&
+			JSON.stringify(draftIdentity(state.data)) === verifiedOwner
+		);
+	}
+	function authorize() {
+		const current = verified.current;
+		const unavailable = () =>
+			new ApiError(409, t("creationSubmission.sessionUnavailable"));
+		if (!current || JSON.stringify(current) !== owner) throw unavailable();
+		const scope = [...current, kind, context];
+		const expectedScope = JSON.stringify(scope);
+		const beforeSend = () => {
+			if (
+				currentScope.current !== expectedScope ||
+				!sessionStillVerified(owner)
+			)
+				throw unavailable();
+		};
+		beforeSend();
+		return {
+			scope,
+			headers: { [CREATE_SESSION_HEADER]: JSON.stringify(current) },
+			beforeSend,
+		};
+	}
+	return {
+		session,
+		scopeKey: identityKey === owner ? scopeKey : null,
+		authorize,
+	};
+}
+
+export function useCreationSubmission(
+	kind: WizardDraftKind,
+	context: string,
+	prepareSeed = false,
+) {
+	const { t } = useT();
+	const { session, scopeKey, authorize } = useVerifiedCreationScope(
+		kind,
+		context,
+	);
+
 	const [prepared, setPrepared] = useState<{
 		scopeKey: string;
 		seed?: CreationSeed;
 		error?: ApiError;
 	}>();
-	const seedScopeKey =
-		prepareSeed && identityKey === boundIdentity.current ? scopeKey : null;
+	const seedScopeKey = prepareSeed ? scopeKey : null;
 	useEffect(() => {
 		if (!seedScopeKey) return;
 		try {
@@ -95,25 +137,14 @@ export function useCreationSubmission(
 		prepared?.scopeKey === seedScopeKey ? (prepared.seed ?? null) : null;
 	const seedError =
 		prepared?.scopeKey === seedScopeKey ? (prepared.error ?? null) : null;
-	function sessionStillVerified(verifiedOwner: string | null) {
-		// TanStack resumes mutations before paused queries and before React
-		// necessarily commits an observer update. Read the live query here.
-		const state = queryClient.getQueryState<SessionDto>(SESSION_QUERY_KEY);
-		return (
-			state?.status === "success" &&
-			state.fetchStatus === "idle" &&
-			!state.isInvalidated &&
-			JSON.stringify(draftIdentity(state.data)) === verifiedOwner
-		);
-	}
 	function liveReceiptStatus(): LiveWizardReceiptStatus {
 		if (kind !== "live" || !context.startsWith("wizard:")) return "clear";
 		if (session.fetchStatus === "paused") return "unavailable";
 		if (session.status === "pending" || session.isFetching) return "checking";
-		if (!identity || identityKey !== owner || !sessionStillVerified(owner))
-			return "unavailable";
+		if (!scopeKey) return "unavailable";
 		try {
-			return createSubmissionClient([...identity, kind, context], {
+			const { scope } = authorize();
+			return createSubmissionClient(scope, {
 				storage: sessionStorage,
 			}).hasPendingLegacyLiveRequest()
 				? "pending"
@@ -122,70 +153,37 @@ export function useCreationSubmission(
 			return "unavailable";
 		}
 	}
-	function clientForVerifiedSession() {
-		// Recheck a captured operation when its transport actually resumes.
-		const current = verified.current;
-		const expectedScope = current
-			? JSON.stringify([...current, kind, context])
-			: null;
-		const unavailable = () =>
-			new ApiError(409, t("creationSubmission.sessionUnavailable"));
-		const verify = () => {
-			if (
-				!current ||
-				JSON.stringify(current) !== owner ||
-				expectedScope !== currentScope.current ||
-				!sessionStillVerified(owner)
-			)
-				throw unavailable();
-		};
-		verify();
-		if (!current) throw unavailable();
-		if (prepareSeed && !seed) throw seedError ?? unavailable();
-		return createSubmissionClient([...current, kind, context], {
-			storage: sessionStorage,
-			send,
-			preparedSeed: retainBatchSeed ? (seed ?? undefined) : undefined,
-			headers: { [CREATE_SESSION_HEADER]: JSON.stringify(current) },
-			beforeSend: verify,
-		});
-	}
-
-	async function verifiedOperation<T>(
-		operation: (
-			client: ReturnType<typeof createSubmissionClient>,
-		) => Promise<T>,
-	) {
-		try {
-			return await operation(clientForVerifiedSession());
-		} catch (error) {
-			if (creationErrorCode(error) === CREATE_SESSION_CHANGED)
-				throw new ApiError(409, t("creationSubmission.sessionUnavailable"));
-			if (error instanceof CreationSubmissionError)
-				throw new ApiError(409, t(submissionMessages[error.reason]));
-			if (error instanceof DOMException && error.name === "SecurityError")
-				throw new ApiError(409, t("creationSubmission.storageUnavailable"));
-			throw error;
-		}
-	}
-
 	return {
 		liveReceiptStatus: liveReceiptStatus(),
 		retryLiveReceipt: session.refetch,
 		seed,
 		seedError,
-		recoverSealed(batch: string) {
-			return verifiedOperation((client) => client.recoverSealed(batch));
-		},
-		submit<T>(
+		async submit<T>(
 			intent: unknown,
 			buildBody?: CreationBody,
 			compatibility?: CreationCompatibility,
-			receiptSeal?: CreationReceiptSeal,
 		): Promise<T> {
-			return verifiedOperation((client) =>
-				client.submit<T>(intent, buildBody, compatibility, receiptSeal),
-			);
+			const { scope, headers, beforeSend } = authorize();
+			if (prepareSeed && !seed)
+				throw (
+					seedError ??
+					new ApiError(409, t("creationSubmission.sessionUnavailable"))
+				);
+			try {
+				return await createSubmissionClient(scope, {
+					storage: sessionStorage,
+					headers,
+					beforeSend,
+				}).submit<T>(intent, buildBody, compatibility);
+			} catch (error) {
+				if (creationErrorCode(error) === CREATE_SESSION_CHANGED)
+					throw new ApiError(409, t("creationSubmission.sessionUnavailable"));
+				if (error instanceof CreationSubmissionError)
+					throw new ApiError(409, t(submissionMessages[error.reason]));
+				if (error instanceof DOMException && error.name === "SecurityError")
+					throw new ApiError(409, t("creationSubmission.storageUnavailable"));
+				throw error;
+			}
 		},
 	};
 }

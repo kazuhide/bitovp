@@ -579,7 +579,13 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		const eventToken = "/api/watch-rules/rule-id/event-token";
 		expect(evaluateRole("VIEWER", eventToken, "POST").allowed).toBe(false);
 		expect(evaluateRole("OPERATOR", eventToken, "POST").allowed).toBe(true);
-		expect(guarded.length).toBe(232);
-		expect(methods.length).toBe(328);
+		// Work order intake adds one guarded OPERATOR POST.
+		const workOrders = "/api/work-orders";
+		expect(evaluateRole("VIEWER", workOrders, "POST").allowed).toBe(false);
+		expect(evaluateRole("OPERATOR", workOrders, "POST").minRole).toBe(
+			"OPERATOR",
+		);
+		expect(guarded.length).toBe(233);
+		expect(methods.length).toBe(329);
 	});
 });

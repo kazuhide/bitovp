@@ -10,6 +10,7 @@ import {
 	POST as createJob,
 	GET as lookupJob,
 } from "@/app/api/encoding-jobs/route";
+import { WORK_ORDER_PREVIEW_CHANGED } from "@/app/vod/intake/contract";
 import { roleAtLeast } from "@/lib/auth/roles";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
@@ -144,7 +145,7 @@ export async function POST(req: Request) {
 					409,
 					"Refresh the work order preview before submitting",
 					{
-						code: "WORK_ORDER_PREVIEW_CHANGED",
+						code: WORK_ORDER_PREVIEW_CHANGED,
 						errors: prepared?.row.errors ?? [],
 					},
 				);

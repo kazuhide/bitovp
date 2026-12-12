@@ -91,6 +91,8 @@ model Credential {
   fileQcJobs FileQcJob[]
   remediationSources RemediationJob[] @relation("RemediationSourceCredential")
   remediationDestinations RemediationJob[] @relation("RemediationDestinationCredential")
+  stagedFileQcPublications EncodingJob[] @relation("FileQcPublicationStagingCredential")
+  deliveredFileQcPublications EncodingJob[] @relation("FileQcPublicationDestinationCredential")
 
   @@index([provider])
 
@@ -399,6 +401,11 @@ model EncodingJob {
   /// Separate from VMAF; null for existing encoding jobs.
   fileQcPublicationPhase FileQcPublicationPhase?
   fileQcPublicationContext Json?
+  /// Retained by PostgreSQL until this publication reaches a terminal phase.
+  activeFileQcStagingCredentialId String? @db.Uuid
+  fileQcStagingCredential Credential? @relation("FileQcPublicationStagingCredential", fields: [organizationId, activeFileQcStagingCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcStagingCredentialId_tenant_fkey")
+  activeFileQcDestinationCredentialId String? @db.Uuid
+  fileQcDestinationCredential Credential? @relation("FileQcPublicationDestinationCredential", fields: [organizationId, activeFileQcDestinationCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcDestinationCredentialId_tenant_fkey")
   fileQcPublicationReportId String? @db.Uuid
   fileQcPublicationReport FileQcJob? @relation("EncodingFileQcPublicationReport", fields: [fileQcPublicationReportId], references: [id], onDelete: SetNull)
   fileQcPromotionIntent Json?
@@ -449,6 +456,8 @@ model EncodingJob {
   @@index([bitmovinAccountId])
   @@index([presetId])
   @@index([organizationId, fileQcPublicationReportId], map: "EncodingJob_file_qc_publication_report_idx")
+  @@index([organizationId, activeFileQcStagingCredentialId], map: "EncodingJob_activeFileQcStagingCredentialId_idx")
+  @@index([organizationId, activeFileQcDestinationCredentialId], map: "EncodingJob_activeFileQcDestinationCredentialId_idx")
 
   @@unique([organizationId, id])
   @@index([organizationId])

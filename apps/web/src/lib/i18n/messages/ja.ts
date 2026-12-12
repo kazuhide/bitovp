@@ -2164,7 +2164,7 @@ export const ja = {
 		vodClipCredentialInUse:
 			"このストレージ認証情報はVODクリップに使用されているため削除できません。",
 		fileQcCredentialInUse:
-			"待機中または実行中のファイル QC や自動前処理で使用中です。",
+			"このストレージ認証情報は進行中のファイル QC、自動前処理、公開処理で使用されています。",
 		storageBrowseUnsupported:
 			"この認証情報では、ストレージの参照機能を使えません。バケット名とファイルのパスを手入力するか、参照できる認証情報を選択してください。",
 		resetCleanupUnconfirmed:

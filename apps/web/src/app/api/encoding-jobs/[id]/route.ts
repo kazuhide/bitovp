@@ -163,6 +163,8 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			fileQcPublicationPhase: phase,
 			fileQcPublicationReportId: retainedReportId,
 			fileQcPublicationContext: _publicationContext,
+			activeFileQcStagingCredentialId: _activeStagingCredential,
+			activeFileQcDestinationCredentialId: _activeDestinationCredential,
 			fileQcPromotionIntent: _promotionIntent,
 			fileQcPublicationReceipt: _publicationReceipt,
 			...detail

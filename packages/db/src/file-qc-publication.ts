@@ -608,12 +608,17 @@ export async function prepareFileQcPublicationAdmission(
 			input.credentialId,
 		]),
 	];
-	if (
-		(await tx.credential.count({
-			where: { organizationId, provider: "AWS_S3", id: { in: credentialIds } },
-		})) !== credentialIds.length
-	)
-		return null;
+	// Keep the qualified credentials live until the admission and its foreign
+	// keys commit. A concurrent removal that wins yields an unavailable target.
+	const credentials = await tx.$queryRaw<{ id: string }[]>`
+		SELECT id FROM "Credential"
+		WHERE "organizationId" = ${organizationId}::uuid
+		  AND id = ANY(${credentialIds}::uuid[])
+		  AND provider = 'AWS_S3'
+		ORDER BY id
+		FOR KEY SHARE
+	`;
+	if (credentials.length !== credentialIds.length) return null;
 	const reference = await lockReport(
 		tx,
 		organizationId,

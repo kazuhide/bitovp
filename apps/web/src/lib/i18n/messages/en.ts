@@ -2194,7 +2194,7 @@ export const en = {
 		vodClipCredentialInUse:
 			"This storage credential is used by VOD clipping and cannot be deleted.",
 		fileQcCredentialInUse:
-			"A pending or running File QC or remediation job uses this storage credential.",
+			"An active File QC, remediation or publication job uses this storage credential.",
 		storageBrowseUnsupported:
 			"This credential cannot browse storage from this screen. Enter the bucket and object path manually, or choose a browsable storage credential.",
 		resetCleanupUnconfirmed:

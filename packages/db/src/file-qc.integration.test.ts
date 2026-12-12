@@ -53,6 +53,7 @@ import {
 	findRecoverableFileQcPublications,
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
+	prepareFileQcPublicationAdmission,
 	readFileQcPromotionCandidate,
 	recordAbandonedFileQcStagingFailure,
 	rejectOccupiedFileQcDestination,
@@ -765,69 +766,67 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 		});
 
-		it("serializes File QC admission and credential deletion in both lock orders", async () => {
-			function barrier<T>() {
-				let resolve!: (value: T) => void;
-				const promise = new Promise<T>((done) => {
-					resolve = done;
-				});
-				return { promise, resolve };
-			}
-			async function backendPid(tx: AppTransactionClient) {
-				const [row] = await tx.$queryRaw<
-					{ pid: number }[]
-				>`SELECT pg_backend_pid() AS pid`;
-				if (!row) throw new Error("Missing transaction backend");
-				return row.pid;
-			}
-			async function overlap<T, U>(
-				first: (tx: AppTransactionClient) => Promise<T>,
-				second: (tx: AppTransactionClient) => Promise<U>,
-			) {
-				const written = barrier<number>();
-				const release = barrier<void>();
-				const waiting = barrier<number>();
-				const owner = a.$transaction(async (tx) => {
-					const pid = await backendPid(tx);
-					const result = await first(tx);
-					written.resolve(pid);
-					await release.promise;
-					return result;
-				});
-				const ownerPid = await Promise.race([
-					written.promise,
-					owner.then(() => {
-						throw new Error("Owner settled before its write barrier");
+		function barrier<T>() {
+			let resolve!: (value: T) => void;
+			const promise = new Promise<T>((done) => {
+				resolve = done;
+			});
+			return { promise, resolve };
+		}
+		async function backendPid(tx: AppTransactionClient) {
+			const [row] = await tx.$queryRaw<
+				{ pid: number }[]
+			>`SELECT pg_backend_pid() AS pid`;
+			if (!row) throw new Error("Missing transaction backend");
+			return row.pid;
+		}
+		async function overlap<T, U>(
+			first: (tx: AppTransactionClient) => Promise<T>,
+			second: (tx: AppTransactionClient) => Promise<U>,
+		) {
+			const written = barrier<number>();
+			const release = barrier<void>();
+			const waiting = barrier<number>();
+			const owner = a.$transaction(async (tx) => {
+				const pid = await backendPid(tx);
+				const result = await first(tx);
+				written.resolve(pid);
+				await release.promise;
+				return result;
+			});
+			const ownerPid = await Promise.race([
+				written.promise,
+				owner.then(() => {
+					throw new Error("Owner settled before its write barrier");
+				}),
+			]);
+			const contender = a.$transaction(async (tx) => {
+				waiting.resolve(await backendPid(tx));
+				return second(tx);
+			});
+			const outcomes = Promise.allSettled([owner, contender]);
+			try {
+				const pid = await Promise.race([
+					waiting.promise,
+					contender.then(() => {
+						throw new Error("Contender settled before its transaction started");
 					}),
 				]);
-				const contender = a.$transaction(async (tx) => {
-					waiting.resolve(await backendPid(tx));
-					return second(tx);
-				});
-				const outcomes = Promise.allSettled([owner, contender]);
-				try {
-					const pid = await Promise.race([
-						waiting.promise,
-						contender.then(() => {
-							throw new Error(
-								"Contender settled before its transaction started",
-							);
-						}),
-					]);
-					await expect
-						.poll(async () => {
-							const [row] = await admin.$queryRaw<{ blocked: boolean }[]>`
-								SELECT ${ownerPid}::integer = ANY(pg_blocking_pids(${pid}::integer)) AS blocked`;
-							return row?.blocked;
-						})
-						.toBe(true);
-				} finally {
-					release.resolve();
-					await outcomes;
-				}
-				return outcomes;
+				await expect
+					.poll(async () => {
+						const [row] = await admin.$queryRaw<{ blocked: boolean }[]>`
+							SELECT ${ownerPid}::integer = ANY(pg_blocking_pids(${pid}::integer)) AS blocked`;
+						return row?.blocked;
+					})
+					.toBe(true);
+			} finally {
+				release.resolve();
+				await outcomes;
 			}
+			return outcomes;
+		}
 
+		it("serializes File QC admission and credential deletion in both lock orders", async () => {
 			const inUse = await a.credential.create({ data: credentialData() });
 			const [admitted, refused] = await overlap(
 				(tx) => tx.fileQcJob.create({ data: jobData(inUse.id) }),
@@ -3401,8 +3400,81 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			).resolves.toMatchObject({
 				status: "CANCELED",
 				fileQcPublicationPhase: "CANCELED",
+				activeFileQcStagingCredentialId: null,
+				activeFileQcDestinationCredentialId: null,
 				attemptClaimedAt: null,
 			});
+		});
+
+		it("serializes publication credential deletion and admission within the owning tenant", async () => {
+			const f = await publicationFixture();
+			const stage = await a.credential.create({ data: credentialData() });
+			const destination = await a.credential.create({ data: credentialData() });
+			const publication = {
+				...f.admission,
+				staging: {
+					...f.admission.staging,
+					credentialId: stage.id,
+					object: { ...f.admission.staging.object, key: "other/staged.mp4" },
+				},
+				destination: {
+					...f.admission.destination,
+					credentialId: destination.id,
+					object: { ...f.admission.destination.object, key: "other/final.mp4" },
+				},
+			};
+			const createAdmitted = (
+				tx: AppTransactionClient,
+				context: FileQcPublicationAdmission,
+			) =>
+				tx.encodingJob.create({
+					data: {
+						name: "Publication credential fixture",
+						status: "QUEUED",
+						plan: {},
+						fileQcPublicationPhase: "ADMITTED",
+						fileQcPublicationContext: JSON.parse(JSON.stringify(context)),
+					},
+				});
+			await expect(
+				createAdmitted(a, {
+					...publication,
+					staging: { ...publication.staging, credentialId: credentialB },
+				}),
+			).rejects.toMatchObject({ code: "P2003" });
+			const [admitted, refused] = await overlap(
+				(tx) => createAdmitted(tx, publication),
+				(tx) => tx.credential.delete({ where: { id: destination.id } }),
+			);
+			expect(admitted.status).toBe("fulfilled");
+			expect(refused).toMatchObject({
+				status: "rejected",
+				reason: { code: "P2003" },
+			});
+			if (admitted.status !== "fulfilled") throw admitted.reason;
+			await expect(
+				a.encodingJob.update({
+					where: { id: admitted.value.id },
+					data: {
+						activeFileQcStagingCredentialId: null,
+						activeFileQcDestinationCredentialId: null,
+					},
+				}),
+			).resolves.toMatchObject({
+				activeFileQcStagingCredentialId: stage.id,
+				activeFileQcDestinationCredentialId: destination.id,
+			});
+			const unbound = await a.credential.create({ data: credentialData() });
+			const [removed, disqualified] = await overlap(
+				(tx) => tx.credential.delete({ where: { id: unbound.id } }),
+				(tx) =>
+					prepareFileQcPublicationAdmission(tx, orgA, f.plan, null, {
+						...f.admission,
+						staging: { ...f.admission.staging, credentialId: unbound.id },
+					}),
+			);
+			expect(removed.status).toBe("fulfilled");
+			expect(disqualified).toEqual({ status: "fulfilled", value: null });
 		});
 
 		it("binds live ownership, protected evidence, and the exact delivered version even when other bytes have the same size", async () => {
@@ -3470,6 +3542,16 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				fileQcPublicationPhase: "AWAITING_FILE_QC",
 				fileQcPromotionIntent: null,
 			});
+			const activeCredentials = [
+				f.admission.staging.credentialId,
+				f.admission.destination.credentialId,
+			];
+			for (const id of activeCredentials)
+				await expect(
+					a.credential.delete({ where: { id } }),
+				).rejects.toMatchObject({
+					code: "P2003",
+				});
 			const intent = await beginFileQcPromotion(a, f.lease, f.readback);
 			await expect(
 				recordAbandonedFileQcStagingFailure(
@@ -3479,6 +3561,12 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				),
 			).resolves.toBe(false);
 			expect(candidate?.intent).toEqual(intent);
+			for (const id of activeCredentials)
+				await expect(
+					a.credential.delete({ where: { id } }),
+				).rejects.toMatchObject({
+					code: "P2003",
+				});
 			expect(intent).toMatchObject({
 				encodingJobId: f.lease.id,
 				reportId: f.output.id,
@@ -3571,6 +3659,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
 			).toMatchObject({
 				fileQcPublicationPhase: "PUBLISHED",
+				activeFileQcStagingCredentialId: null,
+				activeFileQcDestinationCredentialId: null,
 				status: "FINISHED",
 				finishedAt: expect.any(Date),
 				attemptClaimedAt: null,
@@ -3588,6 +3678,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					data: { fileQcPublicationReceipt: {} },
 				}),
 			).rejects.toThrow();
+			for (const id of activeCredentials)
+				await expect(
+					a.credential.delete({ where: { id } }),
+				).resolves.toMatchObject({ id });
+			await expect(
+				a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).resolves.toMatchObject({
+				fileQcPublicationContext: {
+					staging: { credentialId: f.admission.staging.credentialId },
+					destination: { credentialId: f.admission.destination.credentialId },
+				},
+			});
 			await expect(
 				a.fileQcJob.delete({ where: { id: f.output.id } }),
 			).resolves.toMatchObject({ id: f.output.id });
@@ -3987,6 +4089,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(a.encodingJob.findUnique({ where })).resolves.toMatchObject({
 				status: "QC_FAILED",
 				fileQcPublicationPhase: "BLOCKED",
+				activeFileQcStagingCredentialId: null,
+				activeFileQcDestinationCredentialId: null,
 				fileQcPublicationReportId: f.output.id,
 				fileQcPromotionIntent: null,
 				attemptClaimedAt: null,

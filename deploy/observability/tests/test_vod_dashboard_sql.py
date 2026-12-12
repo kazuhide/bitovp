@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from test_dashboard_sql import END, START, query
@@ -14,7 +15,7 @@ DASHBOARD = Path(__file__).resolve().parents[1] / "vod-dashboards/bitovp-vod-ops
 ACCOUNT = "00000000-0000-4000-8000-00000000a001"
 OTHER_ACCOUNT = "00000000-0000-4000-8000-00000000b001"
 ORG = "00000000-0000-4000-8000-000000000001"
-BILLING_END = "'2025-01-07T12:00:00Z'::timestamptz"
+BILLING_END = "'2025-01-10T12:00:00Z'::timestamptz"
 
 
 def source_fixture(container, table, fields):
@@ -25,7 +26,9 @@ def source_fixture(container, table, fields):
       SELECT {fields} FROM public."{table}" WHERE "organizationId"='{ORG}'
     ) t
     """
-    return json.loads(admin_sql(container, command))
+    # Keep PostgreSQL's original JSON numbers. A Python float can turn a
+    # fractional priority into an integer or erase a small billing correction.
+    return admin_sql(container, command).strip()
 
 
 def admin_sql(container, command):
@@ -37,11 +40,13 @@ def admin_sql(container, command):
     return result.stdout
 
 
-def run_lean(checker, source):
-    result = subprocess.run(
-        [checker], input=json.dumps(source) + "\n", check=True, capture_output=True, text=True,
-    )
-    return json.loads(result.stdout)
+def run_lean(checker, source, raw_fixtures=None):
+    values = {key: json.dumps(value) for key, value in source.items()}
+    if raw_fixtures is not None:
+        values.update(raw_fixtures)
+    payload = "{" + ",".join(f"{json.dumps(key)}:{value}" for key, value in values.items()) + "}\n"
+    result = subprocess.run([checker], input=payload, check=True, capture_output=True, text=True)
+    return json.loads(result.stdout, parse_float=Decimal)
 
 
 def time_ms(bound):
@@ -58,9 +63,10 @@ def verify_lean(container, checker, read):
     usage = source_fixture(container, "UsageDailyStatistic", """
         "bitmovinAccountId" AS "accountId", date::text AS "usageDay", kind,
         (extract(epoch FROM date::timestamp) * 1000)::bigint AS "dayStartMs",
-        (extract(epoch FROM "fetchedAt") * 1000)::bigint AS "fetchedMs", breakdown -> 'buckets' AS buckets
+        (extract(epoch FROM "fetchedAt") * 1000)::bigint AS "fetchedMs", breakdown -> 'buckets' AS buckets,
+        breakdown -> 'encodingClasses' AS "encodingClasses"
     """)
-    billing_days = [f"2025-01-{day:02}" for day in range(1, 8)]
+    billing_days = [f"2025-01-{day:02}" for day in range(1, 11)]
     for start, end, target in [
         (START, END, "900"),
         (START, END, "3600"),
@@ -69,11 +75,10 @@ def verify_lean(container, checker, read):
     ]:
         source = {"schemaVersion": 1, "organizationActive": True,
                   "fromMs": time_ms(start), "toMs": time_ms(end),
-                  "targetSeconds": target, "jobs": jobs, "checks": checks,
-                  "account": ACCOUNT, "billingDays": billing_days, "usage": usage}
-        want = run_lean(checker, source)
+                  "targetSeconds": target, "account": ACCOUNT, "billingDays": billing_days}
+        want = run_lean(checker, source, {"jobs": jobs, "checks": checks, "usage": usage})
 
-        bills = read("Recorded encoding billable minutes", end=BILLING_END)
+        bills = read("Recorded encoding billable minutes", end=BILLING_END, exact=True)
         assert [r["Billable minutes"] for r in bills] == want["billableMinutes"]
 
         def scoped(panel):
@@ -117,8 +122,9 @@ def verify(container):
     assert OTHER_ACCOUNT not in {r["__value"] for r in accounts}
     sql = {p["title"]: p["targets"][0]["rawSql"] for p in dashboard["panels"]}
 
-    def read(title, start=START, end=END, account=ACCOUNT, target="900"):
-        return query(container, sql[title], {"account": account, "slaSeconds": target}, end=end, start=start)
+    def read(title, start=START, end=END, account=ACCOUNT, target="900", *, exact=False):
+        return query(container, sql[title], {"account": account, "slaSeconds": target}, end=end, start=start,
+                     parse_float=Decimal if exact else None)
 
     assert read("VOD jobs submitted") == [{"Jobs": 13}]
     assert read("VOD jobs finished") == [{"Jobs": 6}]
@@ -143,13 +149,14 @@ def verify(container):
             output["Pass with warnings"], output["Needs remediation"], output["Pass rate"]) == (5, 2, 3, 1, 1, 0.5)
 
     bills = read("Recorded encoding billable minutes", end=BILLING_END)
-    assert [r["Billable minutes"] for r in bills] == [14, 0, None, None, None, -2.5, None]
+    assert [r["Billable minutes"] for r in bills] == [14, 0, None, None, None, -2.5, None, 0, None, None]
     receipts = read("Billing evidence by UTC day", end=BILLING_END)
-    assert [r["Billable minutes"] for r in receipts] == [None, -2.5, None, None, None, 0, 14]
-    assert receipts[2]["Fetched (UTC)"] is None and receipts[3]["Fetched (UTC)"]
-    assert receipts[4]["UTC day"] == "2025-01-03" and receipts[4]["Fetched (UTC)"]
-    assert receipts[4]["Billable minutes"] is None  # The writer filled the missing buckets with zeros.
-    assert receipts[5]["Billable minutes"] == 0      # The reported signed buckets cancel exactly.
+    assert [r["Billable minutes"] for r in receipts] == [None, None, 0, None, -2.5, None, None, None, 0, 14]
+    by_day = {r["UTC day"]: r for r in receipts}
+    assert by_day["2025-01-05"]["Fetched (UTC)"] is None
+    assert all(by_day[date]["Fetched (UTC)"] for date in ("2025-01-03", "2025-01-04", "2025-01-08",
+                                                        "2025-01-09", "2025-01-10"))
+    print("Confirmed exact signed cancellation and withheld missing or inconsistent billing provenance.")
     assert read("Billing evidence by UTC day", account=OTHER_ACCOUNT, end=BILLING_END) == []
     assert read("Billing evidence by UTC day", account="", end=BILLING_END) == []
     empty = "'2025-01-02T00:00:00Z'::timestamptz"

@@ -5,7 +5,7 @@ BEGIN
   IF NOT (SELECT count(*)=16 AND count(*) FILTER (WHERE status='FINISHED')=11 FROM bitovp_monitor_vod.jobs)
      OR NOT (SELECT count(*)=8 FROM bitovp_monitor_vod.file_qc)
      OR NOT (SELECT count(*)=2 AND bool_and(account_label='Fixture') FROM bitovp_monitor_vod.accounts)
-     OR NOT (SELECT count(*)=6 AND count(encoding_minutes)=3 FROM bitovp_monitor_vod.usage_days) THEN
+     OR NOT (SELECT count(*)=9 AND count(encoding_minutes)=4 FROM bitovp_monitor_vod.usage_days) THEN
     RAISE EXCEPTION 'VOD view tenant binding or evidence domain changed';
   END IF;
   IF NOT EXISTS (SELECT FROM bitovp_monitor.runs WHERE channel_name='Broadcast summary')

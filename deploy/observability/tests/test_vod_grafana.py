@@ -14,7 +14,7 @@ FIXTURE_USER = os.environ["BITOVP_GRAFANA_LAYOUT_FIXTURE_USER"]
 FIXTURE_PASSWORD = os.environ["BITOVP_GRAFANA_LAYOUT_FIXTURE_PASSWORD"]
 AUTH = "Basic " + base64.b64encode(f"{FIXTURE_USER}:{FIXTURE_PASSWORD}".encode()).decode()
 START = "1735689600000"
-END = "1736251200000"
+END = "1736510400000"
 
 
 def api(path, body=None, auth=AUTH):
@@ -54,9 +54,9 @@ def probe():
     assert ACCOUNT in options["__value"] and len(options["__value"]) == 2
     outputs = {p["title"]: target(p["targets"][0]) for p in data["dashboard"]["panels"]}
     assert outputs["VOD jobs submitted"]["Jobs"] == [15]
-    assert outputs["VOD activity by UTC day"]["Submitted"] == [14, 0, 1, 0, 0, 0, 0]
-    assert outputs["Recorded encoding billable minutes"]["Billable minutes"] == [14, 0, None, None, None, -2.5, None]
-    assert outputs["Billing evidence by UTC day"]["Billable minutes"] == [None, -2.5, None, None, None, 0, 14]
+    assert outputs["VOD activity by UTC day"]["Submitted"] == [14, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+    assert outputs["Recorded encoding billable minutes"]["Billable minutes"] == [14, 0, None, None, None, -2.5, None, 0, None, None]
+    assert outputs["Billing evidence by UTC day"]["Billable minutes"] == [None, None, 0, None, -2.5, None, None, None, 0, 14]
     print(f"Grafana authenticated provisioning, Live dashboard and {len(outputs)} VOD query targets passed.")
 
 

@@ -10,7 +10,7 @@ WITH jobs(status, submitted, finished, priority, vmaf_pass) AS (VALUES
   ('FINISHED', '2025-01-01 00:05', '2025-01-01 00:20', '90.0', 'false'),
   ('FINISHED', '2025-01-01 00:15', '2025-01-01 00:20', '12', NULL),
   ('FINISHED', '2025-01-01 00:20', '2025-01-01 00:26', '"90"', '"true"'),
-  ('FINISHED', '2025-01-01 00:22', '2025-01-01 00:24', '90.5', NULL),
+  ('FINISHED', '2025-01-01 00:22', '2025-01-01 00:24', '90.000000000000001', NULL),
   ('FINISHED', '2025-01-01 00:22', '2025-01-01 00:30', '101', NULL),
   ('FINISHED', '2025-01-01 00:23', NULL, NULL, NULL),
   ('FINISHED', '2025-01-01 00:23', '2025-01-01 00:21', NULL, NULL),
@@ -77,3 +77,17 @@ INSERT INTO public."UsageDailyStatistic"(id,"organizationId","bitmovinAccountId"
 VALUES (gen_random_uuid(),'00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-00000000a001',
         '2025-01-03','VOD','2025-01-03 06:00',12000000,9000,0,
         '{"buckets":{"SD":0,"HD":0,"UHD":0,"AUDIO":0,"UNKNOWN":0},"encodingClasses":[],"transmuxingMinutes":0,"featureMinutes":0,"streams":[],"features":[],"egress":[]}');
+
+-- The same zero bucket totals can carry confirmed cancellation or inconsistent
+-- class evidence. Only the cancellation within each named bucket proves zero.
+WITH snapshots(day, classes) AS (VALUES
+  ('2025-01-08', '[{"codec":"H264","resolution":"HD","billableMinutes":2},{"codec":"H265","resolution":"HD","billableMinutes":-2}]'),
+  ('2025-01-09', '[{"codec":"H264","resolution":"HD","billableMinutes":2},{"codec":"H265","resolution":"SD","billableMinutes":-2}]'),
+  ('2025-01-10', '[{"codec":"H264","resolution":"HD","billableMinutes":2},{"codec":"H265","resolution":"HD","billableMinutes":-2},{"codec":"H264","resolution":"HD","billableMinutes":"-1"}]')
+)
+INSERT INTO public."UsageDailyStatistic"(id,"organizationId","bitmovinAccountId",date,kind,
+        "fetchedAt","billableMinutes",breakdown)
+SELECT gen_random_uuid(),'00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-00000000a001',
+       day::date,'VOD',day::date + interval '6 hours',0,
+       jsonb_build_object('buckets','{"SD":0,"HD":0,"UHD":0,"AUDIO":0,"UNKNOWN":0}'::jsonb, 'encodingClasses',classes::jsonb)
+FROM snapshots;

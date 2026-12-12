@@ -27,6 +27,7 @@ structure UsageDay where
   fetchedMs : Int
   kind : String
   buckets : Json
+  encodingClasses : Option Json
   deriving FromJson
 
 structure Request where
@@ -138,10 +139,27 @@ private def bucketMinutes (buckets : Json) (key : String) : Option JsonNumber :=
   let .num value ← (buckets.getObjVal? key).toOption | none
   if finiteMinutes value then some value else none
 
-def dailyEncodingMinutes (buckets : Json) : Option Json := do
-  let components ← ["SD", "HD", "UHD", "AUDIO", "UNKNOWN"].mapM (bucketMinutes buckets)
-  -- An all-zero vector can also be the writer's default for omitted billing fields.
-  if !components.any (·.mantissa != 0) then none else
+private def billingBuckets := ["SD", "HD", "UHD", "AUDIO", "UNKNOWN"]
+
+private def encodingClass (entry : Json) : Option (String × JsonNumber) := do
+  let _ ← ((entry.getObjVal? "codec").bind Json.getStr?).toOption
+  let resolution ← ((entry.getObjVal? "resolution").bind Json.getStr?).toOption
+  let amount ← bucketMinutes entry "billableMinutes"
+  if billingBuckets.contains resolution && amount.mantissa != 0 then some (resolution, amount) else none
+
+private def classesConfirmZero (value : Option Json) : Bool :=
+  (do
+    let .arr entries ← value | none
+    let observed : List (String × JsonNumber) ← entries.toList.mapM encodingClass
+    return !observed.isEmpty && billingBuckets.all fun bucket =>
+      let total := observed.foldl (fun (total : JsonNumber) (entry : String × JsonNumber) =>
+        if entry.1 == bucket then addMinutes total entry.2 else total) 0
+      total.mantissa == 0).getD false
+
+def dailyEncodingMinutes (buckets : Json) (classes : Option Json := none) : Option Json := do
+  let components ← billingBuckets.mapM (bucketMinutes buckets)
+  -- The writer may fill every bucket with zero when billing fields are absent.
+  if !components.any (·.mantissa != 0) && !classesConfirmZero classes then none else
     let total := components.foldl addMinutes 0
     -- Emit an unscaled zero so even a cancellation at high precision is valid JSON.
     if total.mantissa == 0 then some (.num 0)
@@ -152,7 +170,7 @@ theorem no_buckets_no_billing : dailyEncodingMinutes Json.null = none := rfl
 def billingObservation (account date : String) (usage : List UsageDay) : Option Json := do
   let row ← usage.find? fun row =>
     row.accountId == account && row.usageDay == date && row.kind == "VOD" && row.dayStartMs ≤ row.fetchedMs
-  dailyEncodingMinutes row.buckets
+  dailyEncodingMinutes row.buckets row.encodingClasses
 
 structure Projection where
   submitted : Nat

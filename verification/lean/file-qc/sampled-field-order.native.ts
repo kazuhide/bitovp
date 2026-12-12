@@ -27,7 +27,7 @@ const MIB = 1024 ** 2;
 const maxBytes = 32 * MIB;
 const maxRequestBytes = 4 * MIB;
 const maxRequests = 128;
-const toolVersion = "n8.1.3-34-ga35157abb9-fileqc10";
+const toolVersion = "n8.1.3-34-ga35157abb9-fileqc12";
 const exec = promisify(execFile);
 const resources = createLocalVmafResources();
 

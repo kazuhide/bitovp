@@ -13,11 +13,13 @@ import type { FileQcStagingDriver } from "./file-qc-stage-driver";
 export function createFileQcPublicationRecovery({
 	prisma,
 	queue,
+	isOrganizationActive,
 	fileQcStaging,
 	scratchRoot,
 }: {
 	prisma: AppPrismaClient;
 	queue: Pick<Queue, "addBulk">;
+	isOrganizationActive(organizationId: string): Promise<boolean>;
 	fileQcStaging?: FileQcStagingDriver;
 	scratchRoot?: string;
 }) {
@@ -27,9 +29,12 @@ export function createFileQcPublicationRecovery({
 			)
 		: null;
 
-	async function wake(signal: AbortSignal) {
+	async function wake(organizationId: string, signal: AbortSignal) {
+		const allowNewPromotion = await isOrganizationActive(organizationId);
+		signal.throwIfAborted();
 		const jobs = await findRecoverableFileQcPublications(prisma, {
-			recoverQueuedStaging: Boolean(fileQcStaging),
+			recoverStaging: Boolean(fileQcStaging),
+			allowNewPromotion,
 		});
 		signal.throwIfAborted();
 		if (jobs.length === 0) return;
@@ -46,19 +51,17 @@ export function createFileQcPublicationRecovery({
 		);
 	}
 
-	async function cleanup(signal: AbortSignal) {
-		if (!reclaimSpools) return;
+	return async (signal = new AbortController().signal) => {
+		signal.throwIfAborted();
 		const organizationId = tenantOrganizationId(prisma);
 		if (!organizationId)
 			throw new Error(
-				"File QC publication cleanup requires an organization scope",
+				"File QC publication recovery requires an organization scope",
 			);
-		await reclaimSpools(organizationId, signal);
-	}
-
-	return async (signal = new AbortController().signal) => {
-		signal.throwIfAborted();
-		const results = await Promise.allSettled([wake(signal), cleanup(signal)]);
+		const results = await Promise.allSettled([
+			wake(organizationId, signal),
+			reclaimSpools?.(organizationId, signal),
+		]);
 		const failure = results.find((result) => result.status === "rejected");
 		if (failure) throw failure.reason;
 	};

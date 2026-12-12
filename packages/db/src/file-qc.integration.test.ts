@@ -4099,6 +4099,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const where = { id: f.lease.id };
 			const scheduled = { ...where, organizationId: orgA };
 			const old = new Date(Date.now() - 60_000);
+			const resumeStaging = { recoverStaging: true };
+			const expiredWhileWaiting = new Date(
+				Date.now() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
+			);
 			const job = await a.encodingJob.findUniqueOrThrow({ where });
 			const completed = job.stepLog as Prisma.InputJsonArray;
 			const last = completed.at(-1) as Prisma.InputJsonObject;
@@ -4110,12 +4114,32 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				where,
 				data: {
 					stepLog: stillEncoding,
-					attemptClaimedAt: null,
+					attemptClaimedAt: f.lease.attemptClaimedAt,
 					updatedAt: old,
 				},
 			});
 			await expect(
+				findRecoverableFileQcPublications(a, resumeStaging),
+			).resolves.not.toContainEqual(scheduled);
+			await expect(
+				recordAbandonedFileQcStagingFailure(
+					a,
+					where.id,
+					"Synthetic lost queue delivery",
+				),
+			).resolves.toBe(false);
+			await a.encodingJob.update({
+				where,
+				data: { attemptClaimedAt: expiredWhileWaiting, updatedAt: old },
+			});
+			await expect(
 				findRecoverableFileQcPublications(a),
+			).resolves.not.toContainEqual(scheduled);
+			await expect(
+				findRecoverableFileQcPublications(a, resumeStaging),
+			).resolves.toContainEqual(scheduled);
+			await expect(
+				findRecoverableFileQcPublications(b, resumeStaging),
 			).resolves.not.toContainEqual(scheduled);
 			await a.encodingJob.update({
 				where,
@@ -4475,6 +4499,96 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				findRecoverableFileQcPublications(a),
 			).resolves.not.toContainEqual(scheduled);
 		});
+
+		it("discovers authorized promotion behind an inactive organization's full awaiting backlog", async () => {
+			const younger = await publicationFixture();
+			expect(
+				await pinFileQcPublicationReport(a, younger.lease, younger.staged),
+			).toBe(true);
+			await finishPublicationReport(younger.output, publicationDigest);
+			expect(
+				await beginFileQcPromotion(a, younger.lease, younger.readback),
+			).not.toBeNull();
+			await expect(
+				updateFileQcPublicationAttempt(a, younger.lease, "PARK"),
+			).resolves.toEqual({ phase: "PROMOTING", attemptClaimedAt: null });
+			await a.encodingJob.update({
+				where: { id: younger.lease.id },
+				data: { updatedAt: new Date(Date.now() - 60_000) },
+			});
+
+			const olderIds: string[] = [];
+			for (let i = 0; i < 20; i++) {
+				const older = await publicationFixture();
+				expect(
+					await pinFileQcPublicationReport(a, older.lease, older.staged),
+				).toBe(true);
+				await finishPublicationReport(older.output, publicationDigest);
+				await a.encodingJob.update({
+					where: { id: older.lease.id },
+					data: { attemptClaimedAt: null, updatedAt: new Date(i + 1) },
+				});
+				olderIds.push(older.lease.id);
+			}
+			const promote = { id: younger.lease.id, organizationId: orgA };
+			const activeBatch = await findRecoverableFileQcPublications(a);
+			expect(activeBatch.map(({ id }) => id)).toEqual(olderIds);
+			const canceledAwaiting = olderIds[0];
+			if (!canceledAwaiting) throw new Error("Missing awaiting fixture");
+			const inactive = await admin.organization.update({
+				where: { id: orgA },
+				data: { active: false },
+				select: { active: true },
+			});
+			try {
+				await a.encodingJob.update({
+					where: { id: canceledAwaiting },
+					data: { cancelRequested: true },
+				});
+				const mode = { allowNewPromotion: inactive.active };
+				const recovered = await findRecoverableFileQcPublications(a, mode);
+				expect(recovered).toContainEqual(promote);
+				expect(recovered).toContainEqual({
+					id: canceledAwaiting,
+					organizationId: orgA,
+				});
+				expect(
+					recovered.filter(({ id }) => olderIds.includes(id)),
+				).toHaveLength(1);
+				await expect(
+					findRecoverableFileQcPublications(b, mode),
+				).resolves.not.toContainEqual(promote);
+			} finally {
+				await admin.organization.update({
+					where: { id: orgA },
+					data: { active: true },
+				});
+				const promotion = await claimFileQcPublicationAttempt(
+					a,
+					younger.lease.id,
+				);
+				if (!promotion) throw new Error("Expected a recoverable promotion");
+				expect(
+					await completeFileQcPublication(
+						a,
+						{ id: younger.lease.id, attemptClaimedAt: promotion },
+						younger.delivery,
+					),
+				).toBe(true);
+				await a.encodingJob.updateMany({
+					where: { id: { in: olderIds } },
+					data: { cancelRequested: true },
+				});
+				for (const id of olderIds) {
+					const attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
+					if (!attemptClaimedAt)
+						throw new Error("Expected a cancellation claim");
+					await expect(
+						updateFileQcPublicationAttempt(a, { id, attemptClaimedAt }, "PARK"),
+					).resolves.toEqual({ phase: "CANCELED", attemptClaimedAt: null });
+				}
+			}
+		}, 20_000);
 
 		it("settles a terminal QC execution without asserting that bytes were measured", async () => {
 			for (const status of ["ERROR", "CANCELED"] as const) {
@@ -4904,7 +5018,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const [id] = ids;
 			if (!id) throw new Error("The staged encoding was not admitted");
 			const job = { id, organizationId: orgA };
-			const recovery = { recoverQueuedStaging: true };
+			const recovery = { recoverStaging: true };
 			const now = await a.$transaction(fileQcDatabaseTime);
 			const old = new Date(now.getTime() - 60_000);
 			const scheduled = expect.objectContaining({ id });
@@ -4926,13 +5040,37 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				findRecoverableFileQcPublications(b, recovery),
 			).resolves.not.toContainEqual(scheduled);
 
-			const attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
+			let attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
 			if (!attemptClaimedAt)
 				throw new Error("The queued encoding could not be claimed");
+			const running = await updateFileQcStagingAttempt(
+				a,
+				{ id, attemptClaimedAt },
+				{
+					data: { status: "RUNNING" },
+					guard: {},
+					release: false,
+				},
+			);
+			if (!running?.attemptClaimedAt)
+				throw new Error("The initial RUNNING write did not commit");
 			await a.encodingJob.update({ where: { id }, data: { updatedAt: old } });
 			await expect(
 				findRecoverableFileQcPublications(a, recovery),
 			).resolves.not.toContainEqual(scheduled);
+			const expired = new Date(
+				now.getTime() - ENCODING_ATTEMPT_LEASE_MS - 1_000,
+			);
+			await a.encodingJob.update({
+				where: { id },
+				data: { attemptClaimedAt: expired, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a, recovery),
+			).resolves.toContainEqual(job);
+			attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
+			if (!attemptClaimedAt)
+				throw new Error("Expected a pristine RUNNING recovery claim");
 			await a.encodingJob.update({
 				where: { id },
 				data: { cancelRequested: true, updatedAt: old },

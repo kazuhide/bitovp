@@ -92,8 +92,7 @@ const cancelingStagingWhere = {
 	cancelRequested: true,
 } satisfies Prisma.EncodingJobWhereInput;
 
-const queuedStagingWhere = {
-	status: "QUEUED",
+const pristineStagingWhere = {
 	fileQcPublicationPhase: "ADMITTED",
 	cancelRequested: false,
 	bitmovinEncodingId: null,
@@ -101,12 +100,56 @@ const queuedStagingWhere = {
 	qcOverriddenAt: null,
 } satisfies Prisma.EncodingJobWhereInput;
 
+const waitingForStagedEncodingWhere = {
+	fileQcPublicationPhase: "ADMITTED",
+	bitmovinEncodingId: { not: null },
+	qcOverriddenAt: null,
+	AND: [
+		{ stepLog: { path: ["-2", "kind"], equals: "START_ENCODING" } },
+		{ stepLog: { path: ["-2", "status"], equals: "DONE" } },
+		{ stepLog: { path: ["-1", "kind"], equals: "AWAIT_ENCODING" } },
+		{
+			OR: [
+				{ stepLog: { path: ["-1", "status"], equals: "PENDING" } },
+				{ stepLog: { path: ["-1", "status"], equals: "RUNNING" } },
+			],
+		},
+	],
+} satisfies Prisma.EncodingJobWhereInput;
+
+const awaitingPromotionWhere = {
+	fileQcPublicationPhase: "AWAITING_FILE_QC",
+	qcOverriddenAt: null,
+	OR: [
+		{ fileQcPublicationReportId: null },
+		{
+			fileQcPublicationReport: {
+				is: {
+					status: { in: terminalReportStatuses },
+					finishedAt: { not: null },
+				},
+			},
+		},
+	],
+} satisfies Prisma.EncodingJobWhereInput;
+
 /** This bounded read schedules work. The processor must still acquire the attempt. */
 export async function findRecoverableFileQcPublications(
 	prisma: AppPrismaClient,
-	{ recoverQueuedStaging = false } = {},
+	{ recoverStaging = false, allowNewPromotion = true } = {},
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
+	const resumeStaging: Prisma.EncodingJobWhereInput[] = recoverStaging
+		? [
+				// Before any operation was attempted, or after a durable START
+				// when the only unfinished operation is polling its exact ID.
+				{
+					...pristineStagingWhere,
+					stepLog: { path: ["0", "status"], equals: "PENDING" },
+				},
+				waitingForStagedEncodingWhere,
+			]
+		: [];
 	return prisma.$transaction(async (tx) => {
 		const now = await fileQcDatabaseTime(tx);
 		const jobs = await tx.encodingJob.findMany({
@@ -124,32 +167,21 @@ export async function findRecoverableFileQcPublications(
 					{
 						OR: [
 							{ status: "QUEUED", ...cancelingStagingWhere },
-							...(recoverQueuedStaging ? [queuedStagingWhere] : []),
+							...(recoverStaging
+								? [{ status: "QUEUED", ...pristineStagingWhere } as const]
+								: []),
 							{
 								status: "RUNNING",
 								OR: [
 									cancelingStagingWhere,
 									{ ...completedStagingWhere, qcOverriddenAt: null },
+									...resumeStaging,
 									{ fileQcPublicationPhase: "PROMOTING" },
 									{
 										fileQcPublicationPhase: "AWAITING_FILE_QC",
 										cancelRequested: true,
 									},
-									{
-										fileQcPublicationPhase: "AWAITING_FILE_QC",
-										qcOverriddenAt: null,
-										OR: [
-											{ fileQcPublicationReportId: null },
-											{
-												fileQcPublicationReport: {
-													is: {
-														status: { in: terminalReportStatuses },
-														finishedAt: { not: null },
-													},
-												},
-											},
-										],
-									},
+									...(allowNewPromotion ? [awaitingPromotionWhere] : []),
 								],
 							},
 						],

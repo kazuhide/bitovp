@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPrismaClient } from "@bitovp/db";
 import * as db from "@bitovp/db";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFileQcSpool } from "../file-qc/scratch";
 import { createFileQcPublicationRecovery } from "./file-qc-publication-recovery";
 
@@ -16,6 +16,10 @@ vi.mock("@bitovp/db", async (original) => ({
 const id = "00000000-0000-4000-8000-0000000000aa";
 const organizationId = "00000000-0000-4000-8000-0000000000bb";
 
+const activeOrganization = async () => true;
+beforeEach(() => {
+	vi.spyOn(db, "tenantOrganizationId").mockReturnValue(organizationId);
+});
 afterEach(() => vi.restoreAllMocks());
 
 it("queues recoverable jobs in their proven tenant using one stable BullMQ ID", async () => {
@@ -24,9 +28,16 @@ it("queues recoverable jobs in their proven tenant using one stable BullMQ ID", 
 		.spyOn(db, "findRecoverableFileQcPublications")
 		.mockResolvedValue([{ id, organizationId }]);
 	const addBulk = vi.fn(async () => []);
-	const wake = createFileQcPublicationRecovery({ prisma, queue: { addBulk } });
+	const wake = createFileQcPublicationRecovery({
+		prisma,
+		queue: { addBulk },
+		isOrganizationActive: activeOrganization,
+	});
 	await Promise.all([wake(), wake()]);
-	expect(find).toHaveBeenCalledWith(prisma, { recoverQueuedStaging: false });
+	expect(find).toHaveBeenCalledWith(prisma, {
+		recoverStaging: false,
+		allowNewPromotion: true,
+	});
 	expect(addBulk).toHaveBeenCalledTimes(2);
 	const job = {
 		name: "orchestrate",
@@ -47,8 +58,39 @@ it("does not wake the queue when the finder has no eligible jobs", async () => {
 	await createFileQcPublicationRecovery({
 		prisma: {} as AppPrismaClient,
 		queue: { addBulk },
+		isOrganizationActive: activeOrganization,
 	})();
 	expect(addBulk).not.toHaveBeenCalled();
+});
+
+it("refreshes tenant activity before each bounded recovery read", async () => {
+	const prisma = {} as AppPrismaClient;
+	const find = vi
+		.spyOn(db, "findRecoverableFileQcPublications")
+		.mockResolvedValue([]);
+	const isOrganizationActive = vi
+		.fn()
+		.mockResolvedValueOnce(true)
+		.mockResolvedValueOnce(false);
+	const wake = createFileQcPublicationRecovery({
+		prisma,
+		queue: { addBulk: vi.fn(async () => []) },
+		isOrganizationActive,
+	});
+	await wake();
+	await wake();
+	expect(isOrganizationActive.mock.calls).toEqual([
+		[organizationId],
+		[organizationId],
+	]);
+	expect(find).toHaveBeenNthCalledWith(1, prisma, {
+		recoverStaging: false,
+		allowNewPromotion: true,
+	});
+	expect(find).toHaveBeenNthCalledWith(2, prisma, {
+		recoverStaging: false,
+		allowNewPromotion: false,
+	});
 });
 
 it("opts into the original encoding queue ID only with a trusted staging driver", async () => {
@@ -61,10 +103,14 @@ it("opts into the original encoding queue ID only with a trusted staging driver"
 	const wake = createFileQcPublicationRecovery({
 		prisma,
 		queue: { addBulk },
+		isOrganizationActive: activeOrganization,
 		fileQcStaging: { qualify },
 	});
 	await wake();
-	expect(find).toHaveBeenCalledWith(prisma, { recoverQueuedStaging: true });
+	expect(find).toHaveBeenCalledWith(prisma, {
+		recoverStaging: true,
+		allowNewPromotion: true,
+	});
 	expect(addBulk).toHaveBeenCalledWith([
 		{
 			name: "orchestrate",
@@ -119,7 +165,6 @@ it("reclaims only confirmed terminal publication spools left by a prior process"
 		);
 		await symlink(foreignPath, link, "dir");
 
-		vi.spyOn(db, "tenantOrganizationId").mockReturnValue(organizationId);
 		vi.spyOn(db, "findRecoverableFileQcPublications").mockResolvedValue([]);
 		const findTerminal = vi
 			.mocked(db.findTerminalFileQcPublicationIds)
@@ -130,6 +175,7 @@ it("reclaims only confirmed terminal publication spools left by a prior process"
 		const wake = createFileQcPublicationRecovery({
 			prisma,
 			queue: { addBulk },
+			isOrganizationActive: activeOrganization,
 			scratchRoot: root,
 		});
 		await wake();

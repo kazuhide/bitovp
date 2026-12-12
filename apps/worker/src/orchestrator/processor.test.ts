@@ -5725,6 +5725,74 @@ describe("trusted staged File QC publication", () => {
 		expect(h.completion).not.toHaveBeenCalled();
 	});
 
+	it("resumes only the recorded encoding wait after a committed journal reply is lost", async () => {
+		const h = publicationSetup();
+		let databaseTime = h.databaseClock().getTime();
+		h.databaseClock.mockImplementation(() => new Date(++databaseTime));
+		const write = db.updateFileQcStagingAttempt;
+		let lostReply = false;
+		vi.spyOn(db, "updateFileQcStagingAttempt").mockImplementation(
+			async (prisma, lease, update) => {
+				const committed = await write(prisma, lease, update);
+				const wait = (update.data.stepLog as StepLogEntry[] | undefined)?.at(
+					-1,
+				);
+				if (
+					committed?.attemptClaimedAt &&
+					!lostReply &&
+					wait?.kind === "AWAIT_ENCODING" &&
+					wait.status === "RUNNING"
+				) {
+					lostReply = true;
+					throw new Error(
+						"Synthetic lost reply after committing the await journal",
+					);
+				}
+				return committed;
+			},
+		);
+		const pin = vi
+			.spyOn(db, "createAndPinFileQcPublicationReport")
+			.mockImplementation(async () => {
+				Object.assign(h.row, {
+					fileQcPublicationPhase: "AWAITING_FILE_QC",
+					fileQcPublicationReportId: publicationReportId,
+					attemptClaimedAt: null,
+				});
+				return {
+					job: { id: publicationReportId } as NonNullable<
+						Awaited<ReturnType<typeof db.createAndPinFileQcPublicationReport>>
+					>["job"],
+					replayed: false,
+				};
+			});
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_LOST",
+		});
+		expect(lostReply).toBe(true);
+		expect(h.row.stepLog).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "START_ENCODING", status: "DONE" }),
+				expect.objectContaining({ kind: "AWAIT_ENCODING", status: "RUNNING" }),
+			]),
+		);
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_HELD",
+		});
+		databaseTime += db.ENCODING_ATTEMPT_LEASE_MS + 1_000;
+		await expect(h.run({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "AWAITING_FILE_QC",
+		});
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
+			h.row.bitmovinEncodingId,
+		);
+		expect(pin).toHaveBeenCalledOnce();
+	});
+
 	it("pins a staged report even when the Worker clock is ahead of the database", async () => {
 		const h = publicationSetup();
 		const databaseNow = new Date("2026-06-11T00:00:00Z");

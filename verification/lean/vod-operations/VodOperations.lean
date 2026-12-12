@@ -2,7 +2,7 @@ import Lean
 
 open Lean
 
-namespace Bitovp.VodOperations
+namespace bitovp.VodOperations
 
 structure Job where
   status : String
@@ -218,4 +218,4 @@ theorem inactive_organization_has_no_projection (req : Request) (inactive : req.
     project req = none := by
   simp [project, inactive]
 
-end Bitovp.VodOperations
+end bitovp.VodOperations

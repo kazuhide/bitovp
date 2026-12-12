@@ -1,6 +1,6 @@
 import VodOperations
 
-open Lean Bitovp.VodOperations
+open Lean bitovp.VodOperations
 
 private def execute (source : String) : Except String (Option Projection) := do
   let request : Request ← fromJson? (← Json.parse source)

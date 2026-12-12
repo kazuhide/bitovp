@@ -22,6 +22,8 @@ export type FileQcGraphRules = {
 	loudness?: boolean;
 	loudnessTimeSeries?: boolean;
 	stereoPhase?: boolean;
+	/** Observe exact audio clocks for reviewed-reference comparisons. */
+	captureAudioClock?: boolean;
 	minimumBlackMs?: number;
 	minimumFreezeMs?: number;
 	minimumSilenceMs?: number;
@@ -79,10 +81,15 @@ function durationMs(value: number | undefined, fallback: number) {
 	return duration;
 }
 
-/** Consume the audio padding sample in an unmapped sink. */
-function audioEndOfTrackTap(instance: string, qcLog: string): string {
-	return [
-		"asettb=expr=1/sr",
+/** Measure the first decoded frame and padding sentinel on a single sample clock. */
+function audioClockTap(
+	instance: string,
+	ordinal: number,
+	qcLog: string,
+	captureAudioClock: boolean,
+): string {
+	const sampleClock = "asettb=expr=1/sr";
+	const terminal = [
 		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=no`,
 		"apad=pad_len=1",
 		`ametadata=mode=add:key=${FILE_QC_EOF_MARKER}:value=yes`,
@@ -90,6 +97,14 @@ function audioEndOfTrackTap(instance: string, qcLog: string): string {
 		`ametadata@${instance}=mode=print:key=${FILE_QC_EOF_MARKER}${qcLog}`,
 		"anullsink",
 	].join(",");
+	if (!captureAudioClock) return `${sampleClock},${terminal}`;
+	const first = `[aclockfirst${ordinal}]`;
+	const end = `[aclockend${ordinal}]`;
+	return [
+		`${sampleClock},asplit=2${first}${end}`,
+		`${first}aselect='not(n)',ashowinfo@${instance},anullsink`,
+		`${end}${terminal}`,
+	].join(";");
 }
 
 /** Analyze the selected input streams exactly once. */
@@ -111,6 +126,7 @@ export function buildFileQcFilterGraph(
 		);
 	}
 	const fullScan = signalScan === "FULL";
+	const captureAudioClock = fullScan && rules.captureAudioClock === true;
 	const loudness = rules.loudness ?? true;
 	const loudnessTimeSeries = rules.loudnessTimeSeries ?? false;
 	const stereoPhase = rules.stereoPhase ?? false;
@@ -243,7 +259,7 @@ export function buildFileQcFilterGraph(
 		const taps = 2 + Number(widePcm) + Number(measuresPhase);
 		const branches = [
 			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}`,
-			`${eof}${audioEndOfTrackTap(instance, qcMetadataLog)}`,
+			`${eof}${audioClockTap(instance, ordinal, qcMetadataLog, captureAudioClock)}`,
 		];
 		if (widePcm)
 			branches.push(`${statsTap}${astats},aresample=osf=dbl,anullsink`);

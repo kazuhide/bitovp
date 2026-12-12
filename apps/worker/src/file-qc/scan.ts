@@ -69,6 +69,9 @@ export async function scanFileQcSignals(options: {
 		});
 		const parser = createFileQcParser({
 			durationMs: structure.container.durationMs,
+			captureAudioClock:
+				options.rules?.captureAudioClock === true &&
+				options.rules?.signalScan !== "TARGETED",
 			minimumBlackMs: options.rules?.minimumBlackMs,
 			minimumFreezeMs: options.rules?.minimumFreezeMs,
 			requireExactVideoEnd:

@@ -99,9 +99,17 @@ export type FileQcParserEvent =
 	| { video: { stream: number; signal: VideoEvent } }
 	| { decodeError: { error: Diagnostic } };
 
+/** Exact filter sample clock. Both PTS values use ticks of 1 / sampleRate. */
+type AudioPresentationClock = {
+	firstPts: number;
+	endPts: number;
+	sampleRate: number;
+};
+
 type AudioAnalysis = {
 	track: AudioTrack;
 	observedEndMs?: number;
+	observedClock?: AudioPresentationClock;
 	silence: FileQcInterval[];
 	openSilenceAtMs: number | null;
 	channels: { channel: number; stats: AstatsDetails }[];
@@ -141,6 +149,7 @@ export type FileQcAnalysis = {
 
 export type FileQcParserOptions = {
 	durationMs: number | null;
+	captureAudioClock?: boolean;
 	minimumBlackMs?: number;
 	minimumFreezeMs?: number;
 	filterInstanceSuffix?: string;
@@ -174,7 +183,13 @@ type TrackTiming = {
 	declaredEndMs: number | null;
 	observedEndMs: number | null;
 	observedEndPts: bigint | null;
-	pendingEnd: { atMs: number; pts: bigint | null } | null;
+	exactEndPts?: bigint | null;
+	pendingEnd: {
+		atMs: number;
+		pts: bigint | null;
+		first: boolean;
+		pointer: string;
+	} | null;
 	fallbackToContainer: boolean;
 };
 type SampleBuckets<T> = Map<number, T[]>;
@@ -189,6 +204,7 @@ type AudioState = {
 	track: AudioTrack;
 	presentationUnavailable: boolean;
 	timing: TrackTiming;
+	clockStart?: Omit<AudioPresentationClock, "endPts"> | null;
 	silence: IntervalState;
 	channels: Map<number, AstatsDetails>;
 	overall: AstatsDetails | null;
@@ -255,7 +271,7 @@ const CONTEXT_LOG = new RegExp(
 	"u",
 );
 const NAMED_FILTER =
-	/^(idet|blackdetect|freezedetect|cropdetect|silencedetect|astats|ebur128|metadata|ametadata|tpad)@([avp][0-9]+)(?:_([0-9a-f]{32}))? @ (0x[0-9a-f]+)$/iu;
+	/^(idet|blackdetect|freezedetect|cropdetect|silencedetect|astats|ebur128|metadata|ametadata|ashowinfo|tpad)@([avp][0-9]+)(?:_([0-9a-f]{32}))? @ (0x[0-9a-f]+)$/iu;
 const REPEATED_FIELDS =
 	/^Repeated Fields:\s+Neither:\s*(\d+)\s+Top:\s*(\d+)\s+Bottom:\s*(\d+)$/u;
 const MULTI_FRAME_FIELDS =
@@ -274,6 +290,8 @@ const VIDEO_FRAME_END =
 const SILENCE_EDGE = /^silence_(start|end):\s*(\S+)/u;
 const TIME = /(?:^|\s)t:\s*(\S+)/u;
 const METADATA_FRAME = /^frame:\s*(\d+)\s+pts:\s*(\S+)\s+pts_time:\s*(\S+)$/u;
+const FIRST_AUDIO_FRAME =
+	/^n:0 pts:(-?\d{1,19}) pts_time:\S+ fmt:\S+ channels:[1-9]\d* chlayout:.+ rate:([1-9]\d{0,5}) nb_samples:[1-9]\d* checksum:[0-9A-F]{8}\b/u;
 const CROP_PTS = /(?:^|\s)pts:\s*(-?\d{1,19})(?:\s|$)/u;
 const LOUDNESS_WINDOW_COUNT = /^File QC windows: (\d+)$/u;
 const ASTATS_VALUE = /^([^:]+):\s*(\S+)$/u;
@@ -601,16 +619,31 @@ function trackTiming(
 function observeTrackEnd(
 	timing: TrackTiming,
 	message: string,
+	pointer: string,
 	useDeclaredUpperBound = false,
 ): void {
 	const heading = METADATA_FRAME.exec(message);
 	if (heading) {
+		if (timing.pendingEnd) timing.exactEndPts = null;
 		const atMs = timestamp(heading[3]);
 		timing.pendingEnd =
-			atMs === null ? null : { atMs, pts: parsePts(heading[2]) };
+			atMs === null
+				? null
+				: {
+						atMs,
+						pts: parsePts(heading[2]),
+						first: heading[1] === "0",
+						pointer,
+					};
 	}
-	if (message === `${FILE_QC_EOF_MARKER}=yes` && timing.pendingEnd) {
-		const { atMs, pts } = timing.pendingEnd;
+	if (message === `${FILE_QC_EOF_MARKER}=yes`) {
+		const end = timing.pendingEnd;
+		timing.exactEndPts =
+			timing.exactEndPts === undefined && end?.first && end.pointer === pointer
+				? end.pts
+				: null;
+		if (!end) return;
+		const { atMs, pts } = end;
 		timing.observedEndMs =
 			useDeclaredUpperBound && timing.declaredEndMs !== null
 				? Math.min(atMs, timing.declaredEndMs)
@@ -618,6 +651,30 @@ function observeTrackEnd(
 		timing.observedEndPts = pts;
 		timing.pendingEnd = null;
 	}
+}
+
+function observeAudioClockStart(track: AudioState, message: string): void {
+	if (!message.startsWith("n:")) return;
+	const match = FIRST_AUDIO_FRAME.exec(message);
+	const firstPts = Number(match?.[1]);
+	const sampleRate = Number(match?.[2]);
+	track.clockStart =
+		track.clockStart === undefined &&
+		Number.isSafeInteger(firstPts) &&
+		sampleRate >= 1 &&
+		sampleRate <= 768_000
+			? { firstPts, sampleRate }
+			: null;
+}
+
+function observedAudioClock(
+	track: AudioState,
+): AudioPresentationClock | undefined {
+	const { clockStart, timing } = track;
+	if (!clockStart || timing.exactEndPts == null || timing.pendingEnd) return;
+	const endPts = Number(timing.exactEndPts);
+	if (Number.isSafeInteger(endPts) && endPts > clockStart.firstPts)
+		return { ...clockStart, endPts };
 }
 
 /** The projection uses the options and scalar fields recognized by the Lean oracle. */
@@ -1482,12 +1539,14 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		const videoTrack = videoByTag.get(tag);
 		if (audioTrack && !audioTrack.presentationUnavailable) {
 			if (filter === "ametadata")
-				observeTrackEnd(audioTrack.timing, entry.message);
+				observeTrackEnd(audioTrack.timing, entry.message, pointer);
+			else if (filter === "ashowinfo" && options.captureAudioClock)
+				observeAudioClockStart(audioTrack, entry.message);
 			else parseAudio(audioTrack, filter, pointer, entry.message);
 		}
 		if (videoTrack && !videoTrack.presentationUnavailable) {
 			if (filter === "metadata" && !requireExactVideoEnd)
-				observeTrackEnd(videoTrack.timing, entry.message, true);
+				observeTrackEnd(videoTrack.timing, entry.message, pointer, true);
 			else parseVideo(videoTrack, filter, pointer, entry.message);
 		}
 	}
@@ -1712,6 +1771,10 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					}
 					const endMs = boundedTrackEnd(track.timing) ?? durationMs;
 					const endPts = track.timing.observedEndPts;
+					const clock =
+						completed && progress.ended && options.captureAudioClock
+							? observedAudioClock(track)
+							: undefined;
 					const phaseSamples = byTimestamp(
 						track.phaseSamples,
 						({ pts }) => endPts !== null && pts !== null && pts < endPts,
@@ -1723,6 +1786,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						...(track.timing.observedEndMs === null
 							? {}
 							: { observedEndMs: track.timing.observedEndMs }),
+						...(clock ? { observedClock: clock } : {}),
 						silence: track.silence.intervals,
 						openSilenceAtMs: track.silence.open,
 						channels: [...track.channels].map(([channel, stats]) => ({

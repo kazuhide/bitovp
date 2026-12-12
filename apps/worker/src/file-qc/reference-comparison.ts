@@ -16,6 +16,13 @@ import {
 
 const index = z.number().int().nonnegative();
 const interval = z.object({ startMs: index, endMs: index });
+const audioClock = z
+	.strictObject({
+		firstPts: z.int(),
+		endPts: z.int(),
+		sampleRate: z.int().min(1).max(768_000),
+	})
+	.refine(({ firstPts, endPts }) => firstPts < endPts);
 const scan = z
 	.object({
 		completed: z.literal(true),
@@ -33,7 +40,7 @@ const scan = z
 		audio: z.array(
 			z.object({
 				track: z.object({ stream: index, isDolbyE: z.boolean() }),
-				observedEndMs: index.optional(),
+				observedClock: z.unknown().optional(),
 				silence: z.array(interval),
 			}),
 		),
@@ -147,12 +154,17 @@ export function createObservedFileQcIntakeComparison(input: {
 			const matched = output.audio.find(
 				({ track: candidate }) => candidate.stream === track.track.stream,
 			);
+			const intakeClock = audioClock.safeParse(track.observedClock).data;
+			const outputClock = audioClock.safeParse(matched?.observedClock).data;
 			if (
 				!matched ||
 				track.track.isDolbyE ||
 				matched.track.isDolbyE ||
-				!track.observedEndMs ||
-				track.observedEndMs !== matched.observedEndMs
+				!intakeClock ||
+				!outputClock ||
+				intakeClock.sampleRate !== outputClock.sampleRate ||
+				intakeClock.firstPts !== outputClock.firstPts ||
+				intakeClock.endPts !== outputClock.endPts
 			)
 				return [];
 			return [

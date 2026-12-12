@@ -376,6 +376,13 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									rules: {
 										signalScan,
+										captureAudioClock:
+											job.direction === "INTAKE" ||
+											!!(
+												job.referenceSnapshot &&
+												policy.compareKnownIntakeFindings &&
+												!requiresRemediationVerification
+											),
 										loudness,
 										loudnessTimeSeries: loudness,
 										stereoPhase: signalScan === "FULL",

@@ -29,13 +29,15 @@ const runtime = {
 };
 const intakeBlack = { startMs: 0, endMs: 2_500 };
 const outputBlack = { startMs: 500, endMs: 2_000 };
-const silence = { startMs: 0, endMs: 3_000 };
+const silence = { startMs: 500, endMs: 3_000 };
+const audioClock = { firstPts: 24_000, endPts: 192_000, sampleRate: 48_000 };
 const scan: FileQcAnalysis = {
 	durationMs: 4_000,
 	audio: [
 		{
 			track: { stream: 1, isDolbyE: false },
 			observedEndMs: 4_000,
+			observedClock: audioClock,
 			silence: [silence],
 			openSilenceAtMs: null,
 			channels: [],
@@ -182,6 +184,28 @@ it("retains matched findings and their original severity in the measured output 
 	expect(report.verdict).toBe("FAIL");
 });
 
+it("keeps silence severity when the exact decoded audio clock is absent or differs", () => {
+	const track = scan.audio[0];
+	if (!track) throw new Error("Missing fixture audio stream");
+	for (const observedClock of [
+		undefined,
+		{ ...audioClock, firstPts: audioClock.firstPts + 1 },
+		{ ...audioClock, endPts: audioClock.endPts + 1 },
+		{ firstPts: 22_050, endPts: 176_400, sampleRate: 44_100 },
+	]) {
+		const compare = createObservedFileQcIntakeComparison({
+			...input,
+			outputAnalysis: { ...scan, audio: [{ ...track, observedClock }] },
+		});
+		expect(
+			compare?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, silence, "ERROR"),
+		).toBeNull();
+		expect(
+			compare?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, outputBlack, "ERROR"),
+		).toMatchObject({ status: "MATCHED" });
+	}
+});
+
 it.each([
 	["a manual association", { expected: null }],
 	[
@@ -255,6 +279,7 @@ it("does not clear fatal, unapproved, partially covered or unmeasured-track obse
 				{
 					...(scan.audio[0] as FileQcAnalysis["audio"][number]),
 					observedEndMs: undefined,
+					observedClock: undefined,
 				},
 			],
 		},

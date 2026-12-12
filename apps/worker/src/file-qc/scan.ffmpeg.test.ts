@@ -47,6 +47,29 @@ function fixtureBox(bytes: Buffer, path: string[]): Buffer {
 	return box;
 }
 
+function setSingleVideoEdit(
+	bytes: Buffer,
+	originalEndMs: number,
+	endMs: number,
+) {
+	const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
+	const movie = fixtureBox(bytes, ["moov", "mvhd"]);
+	const track = fixtureBox(bytes, ["moov", "trak", "tkhd"]);
+	expect(edit.readUInt32BE(0)).toBe(0);
+	expect(edit.readUInt32BE(4)).toBe(1);
+	expect(edit.readUInt32BE(8)).toBe(originalEndMs);
+	expect(edit.readInt32BE(12)).toBe(0);
+	expect(edit.readUInt32BE(16)).toBe(1 << 16);
+	expect(movie[0]).toBe(0);
+	expect(track[0]).toBe(0);
+	expect(movie.readUInt32BE(12)).toBe(1_000);
+	expect(movie.readUInt32BE(16)).toBe(originalEndMs);
+	expect(track.readUInt32BE(20)).toBe(originalEndMs);
+	edit.writeUInt32BE(endMs, 8);
+	movie.writeUInt32BE(endMs, 16);
+	track.writeUInt32BE(endMs, 20);
+}
+
 describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 	let root: string;
 	beforeEach(async () => {
@@ -101,15 +124,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		return { structure, analysis };
 	}
 
-	it.each([
-		{ name: "regular MP4", options: ["-movflags", "+faststart"] },
-		{
-			name: "fragmented MP4",
-			options: ["-movflags", "+delay_moov+frag_keyframe"],
-		},
-	])("keeps declared duration after the VP9 parser in $name", async ({
-		options,
-	}) => {
+	async function vp9Mp4(movFlags: string) {
 		const source = join(root, "generated.ivf");
 		// Six VP9 keyframes from 16×16 white and black lavfi
 		// colors at 4 fps. The fixture needs no VP9 encoder in the Worker image.
@@ -131,13 +146,57 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			source,
 			"-c:v",
 			"copy",
-			...options,
+			"-movflags",
+			movFlags,
 		]);
 		await rm(source);
+
+		return file;
+	}
+
+	it.each([
+		{ name: "regular MP4", movFlags: "+faststart" },
+		{ name: "fragmented MP4", movFlags: "+delay_moov+frag_keyframe" },
+	])("keeps declared duration after the VP9 parser in $name", async ({
+		movFlags,
+	}) => {
+		const file = await vp9Mp4(movFlags);
 		const { structure, analysis } = await inspect(file);
 		expect(structure.video[0]?.codec).toBe("vp9");
 		expect(analysis.video[0]?.black).toEqual([{ startMs: 750, endMs: 1500 }]);
 		expect(analysis.durationMs).toBe(1500);
+	});
+
+	it("withholds a fragmented MP4 terminal measurement when an edit sets a finite presentation end", async () => {
+		const file = await vp9Mp4("+delay_moov+frag_keyframe");
+		const bytes = await readFile(file);
+		setSingleVideoEdit(bytes, 0, 1375);
+		const edited = join(root, "edited-presentation.mp4");
+		await writeFile(edited, bytes);
+		const structure = await inspectFileQcStructure(edited);
+		const { analysis, exitCode } = await scanFileQcSignals({
+			inputPath: edited,
+			scratchDir: root,
+			structure,
+			rules: { minimumBlackMs: 700 },
+		});
+		expect(exitCode).toBe(0);
+		expect(
+			analysis,
+			JSON.stringify({
+				decode: analysis.decodeErrors.evidence,
+				process: analysis.processErrors.evidence,
+			}),
+		).toMatchObject({
+			completed: false,
+			video: [{ black: [] }],
+			decodeErrors: { count: 0 },
+		});
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
 	});
 
 	it("checks real container tracks, timecode and rational timing before the scan", async () => {
@@ -240,7 +299,9 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1560 }]);
 	});
 
-	it("withholds exact video duration when a MOV edit ends inside the last displayed frame", async () => {
+	it.each([
+		1000, 25,
+	])("withholds a partial MOV edit end with a %i Hz video clock", async (timeScale) => {
 		const aligned = media("frame-aligned-edit.mov", [
 			...lavfi("testsrc2=s=160x96:r=25:d=1"),
 			...lavfi("color=black:s=160x96:r=25:d=0.52"),
@@ -252,10 +313,12 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"libx264",
 			"-bf",
 			"0",
+			"-g",
+			"1",
 			"-movie_timescale",
 			"1000",
 			"-video_track_timescale",
-			"1000",
+			String(timeScale),
 			"-use_editlist",
 			"1",
 		]);
@@ -266,24 +329,9 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		});
 
 		const bytes = await readFile(aligned);
-		const edit = fixtureBox(bytes, ["moov", "trak", "edts", "elst"]);
-		const movie = fixtureBox(bytes, ["moov", "mvhd"]);
-		const track = fixtureBox(bytes, ["moov", "trak", "tkhd"]);
-		expect(edit.readUInt32BE(0)).toBe(0);
-		expect(edit.readUInt32BE(4)).toBe(1);
-		expect(edit.readUInt32BE(8)).toBe(1_520);
-		expect(edit.readInt32BE(12)).toBe(0);
-		expect(edit.readUInt32BE(16)).toBe(1 << 16);
-		expect(movie[0]).toBe(0);
-		expect(track[0]).toBe(0);
-		expect(movie.readUInt32BE(12)).toBe(1_000);
-		expect(movie.readUInt32BE(16)).toBe(1_520);
-		expect(track.readUInt32BE(20)).toBe(1_520);
 		// Author a shorter, unit-rate presentation without altering the samples.
-		const presentationEndMs = 1_495;
-		edit.writeUInt32BE(presentationEndMs, 8);
-		movie.writeUInt32BE(presentationEndMs, 16);
-		track.writeUInt32BE(presentationEndMs, 20);
+		const presentationEndMs = 1495;
+		setSingleVideoEdit(bytes, 1520, presentationEndMs);
 		const clipped = join(root, "partial-terminal-edit.mov");
 		await writeFile(clipped, bytes);
 
@@ -305,10 +353,15 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			),
 		);
 		expect(probe.streams).toEqual([
-			{ time_base: "1/1000", duration_ts: presentationEndMs },
+			{
+				time_base: `1/${timeScale}`,
+				duration_ts: Math.round((presentationEndMs * timeScale) / 1000),
+			},
 		]);
-		expect(probe.packets).toHaveLength(38);
-		expect(probe.packets.at(-1)).toEqual({ pts: 1_480, duration: 40 });
+		expect(probe.packets).toHaveLength(timeScale === 25 ? 37 : 38);
+		expect(probe.packets.at(-1)).toEqual(
+			timeScale === 25 ? { pts: 36, duration: 1 } : { pts: 1480, duration: 40 },
+		);
 		const structure = await inspectFileQcStructure(clipped, {
 			ffprobePath: ffprobe,
 			mediaInfoPath: mediaInfo,
@@ -323,7 +376,13 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(analysis).toMatchObject({
 			completed: false,
 			video: [{ black: [] }],
+			decodeErrors: { count: 0 },
 		});
+		expect(analysis.processErrors.evidence).toContainEqual(
+			expect.objectContaining({
+				message: "Decoded video frame end is unavailable",
+			}),
+		);
 	});
 
 	it("uses bounded fragment defaults for the last MP4 frame", async () => {
@@ -743,7 +802,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			scratchDir: root,
 			structure: await inspectFileQcStructure(changed),
 		});
-		expect(result.exitCode).not.toBe(0);
+		expect(result.exitCode).toBe(0);
 		expect(result.analysis).toMatchObject({
 			completed: false,
 			video: [{ black: [] }],
@@ -798,7 +857,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			structure: await inspectFileQcStructure(file),
 			rules: { minimumBlackMs: 500, minimumFreezeMs: 500 },
 		});
-		expect(exitCode).not.toBe(0);
+		expect(exitCode).toBe(0);
 		expect(analysis).toMatchObject({
 			completed: false,
 			video: [{ black: [], freeze: [] }],

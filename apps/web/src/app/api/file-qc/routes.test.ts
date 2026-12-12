@@ -536,6 +536,12 @@ it.each([
 		canPreview: true,
 	},
 	{
+		provider: "GENERIC_S3",
+		config: { host: "archived.example.invalid", port: 9000, ssl: true },
+		namespaceId: "https://archived.example.invalid:9000",
+		canPreview: false,
+	},
+	{
 		provider: "AZURE_BLOB",
 		config: { accountName: "fixture" },
 		namespaceId: "https://fixture.blob.core.windows.net",
@@ -553,6 +559,10 @@ it.each([
 	namespaceId,
 	canPreview,
 }) => {
+	vi.stubEnv(
+		"STORAGE_ENDPOINT_ALLOWED_HOSTS",
+		"objects.example.invalid,replacement.example.invalid",
+	);
 	const operator = context("OPERATOR");
 	const now = Date.now();
 	mocks.context.mockResolvedValue({

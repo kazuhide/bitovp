@@ -27,6 +27,13 @@ automatically and do not require those manual repairs.
    [post-deployment smoke](#post-deployment-smoke) against the running
    candidate before accepting new work.
 
+Plan a coordinated native schema and Web/Worker upgrade for the File QC
+Q1-1, Q1-3 and structural acquisition migrations. Pre-applying the database
+changes while the older release is running still leaves the native updater at
+`WAIT_DEPLOY`. Q4's single-column migration is eligible for automatic
+application once the running release and database match Q1-3. See the
+[File QC upgrade and rollback steps](./DATABASE-UPGRADES.md#upgrade-file-qc-on-native-linux).
+
 Web startup resolves the native Prisma query engine from the deployed
 `packages/db/generated/client` directory before launching Next.js. Run the
 database client build for the deployment host; a missing engine stops startup.

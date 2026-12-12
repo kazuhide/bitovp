@@ -1,5 +1,6 @@
 import "server-only";
 import {
+	assertStorageEndpointAllowed,
 	parseStorageEndpointAllowlist,
 	type SourceIdentity,
 } from "@bitovp/core";
@@ -174,16 +175,24 @@ export async function fileQcPlaybackCredentialMatches(
 ) {
 	const credential = await ctx.credentials.get(credentialId);
 	try {
-		return Boolean(
-			credential &&
-				matchesFileQcPlaybackStorage(
-					credential,
-					ctx.tenant?.organizationId,
-					storage,
-				),
-		);
+		if (
+			!credential ||
+			!matchesFileQcPlaybackStorage(
+				credential,
+				ctx.tenant?.organizationId,
+				storage,
+			)
+		)
+			return false;
+
+		if (credential.provider === "GENERIC_S3") {
+			const { host } = (credential.config ?? {}) as Record<string, unknown>;
+			if (typeof host !== "string") return false;
+			assertStorageEndpointAllowed(host, storageEndpointAllowlist(), () => {});
+		}
+		return true;
 	} catch {
-		// An unresolved credential can still have a historical File QC report.
+		// Historical File QC reports remain readable when playback is unavailable.
 		return false;
 	}
 }

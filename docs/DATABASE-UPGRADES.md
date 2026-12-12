@@ -124,6 +124,43 @@ worker, production credentials or an encoding submission.
 Run migrations with the private administrative environment; web and worker use
 restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgrades).
 
+## Upgrade File QC on native Linux
+
+Use a coordinated native schema and application upgrade for
+`20261212000000_file_qc` (Q1-1) and
+`20261212113000_file_qc_credential_retention` (Q1-3). These migrations add
+tables, tenant constraints and triggers, and Q1-3 backfills active credential
+references. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
+checks each migration added since the running Web and Worker release. Applying
+these migrations and leaving the older release running still causes the updater
+to return `WAIT_DEPLOY`, even with matching checksums in `_prisma_migrations`.
+
+Once the running Web and Worker include Q1-3 and PostgreSQL has that exact
+migration history, `20261212120000_remediation_recovery` (Q4) fits the native
+automatic migration contract. It adds one column with a default. Automatic
+application also requires `upgrade_db` and the normal cutover checks.
+
+### Add structural File QC acquisition
+
+`20261212121000_file_qc_acquisition` adds the inspection mode, acquisition
+receipts, and database constraints and triggers that protect them. Existing
+jobs use `FULL`. This migration also requires a coordinated explicit upgrade.
+Follow the [existing-database procedure](#before-upgrading-an-existing-database).
+Pause native update activation, drain File QC work, stop database writers,
+and verify the backup and restore before applying the reviewed migration with
+the administrative migration wrapper. Advance Web and all Workers, including
+the dedicated QC worker when configured, to the matching reviewed release.
+
+Before reopening admission and resuming updates from main, verify the running
+release and migration ledger, tenant isolation, existing FULL reports, and a
+structural inspection that records the pinned version and transfer receipt.
+For an application rollback, close structural inspection admission and let
+compatible workers finish or cancel outstanding inspections before restarting
+the previous release. Older workers can claim these jobs and attempt to seal
+them as full reports. Verify the previous release against the retained schema
+and reports. Keep a compatible release or use a verified pre-upgrade backup
+with matching binaries if that compatibility cannot be established.
+
 ## Prepare independent VOD timelines
 
 `20261115100000_vod_input_timeline_preparation` adds `TIMELINE_PREPARE` to

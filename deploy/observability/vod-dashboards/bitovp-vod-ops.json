@@ -1,0 +1,691 @@
+{
+  "id": null,
+  "uid": "bitovp-vod-ops",
+  "title": "bitovp VOD operations",
+  "tags": [
+    "bitovp",
+    "vod"
+  ],
+  "description": "Retained VOD job activity, turnaround, quality coverage and recorded Bitmovin usage.",
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "1m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "type": "custom",
+        "name": "slaSeconds",
+        "label": "Turnaround target",
+        "query": "15 min : 900,30 min : 1800,60 min : 3600,120 min : 7200,240 min : 14400",
+        "current": {
+          "text": "60 min",
+          "value": "3600"
+        },
+        "multi": false,
+        "includeAll": false,
+        "options": [
+          {
+            "text": "15 min",
+            "value": "900",
+            "selected": false
+          },
+          {
+            "text": "30 min",
+            "value": "1800",
+            "selected": false
+          },
+          {
+            "text": "60 min",
+            "value": "3600",
+            "selected": true
+          },
+          {
+            "text": "120 min",
+            "value": "7200",
+            "selected": false
+          },
+          {
+            "text": "240 min",
+            "value": "14400",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "type": "query",
+        "name": "account",
+        "label": "Billing account",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "bitovp-heartbeat"
+        },
+        "refresh": 1,
+        "query": "SELECT CASE WHEN count(*) OVER (PARTITION BY account_label) > 1\n            THEN concat(account_label, ' \u00b7 ', account_id) ELSE account_label END AS __text,\n            account_id::text AS __value FROM bitovp_monitor_vod.accounts ORDER BY 1, 2",
+        "current": {},
+        "options": [],
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "VOD jobs submitted",
+      "description": "Retained jobs created in the selected range, excluding drafts.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT CASE WHEN EXISTS (SELECT FROM bitovp_monitor.identity) THEN count(*) END AS \"Jobs\" FROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "VOD jobs finished",
+      "description": "Successful jobs with a stored finish time in the selected range.",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT CASE WHEN EXISTS (SELECT FROM bitovp_monitor.identity) THEN count(*) END AS \"Jobs\" FROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE finished_at_utc >= range_start AND finished_at_utc < range_end"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "VOD job success rate",
+      "description": "Current outcomes of retained jobs submitted in the selected range. The denominator is Finished, Error and QC failed.",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT (count(*) FILTER (WHERE status = 'FINISHED'))::double precision\n       / nullif(count(*) FILTER (WHERE status IN ('FINISHED', 'ERROR', 'QC_FAILED')), 0) AS \"Success rate\"\nFROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "VOD activity by UTC day",
+      "description": "Submission and successful completion counts use their respective timestamps.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 14,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds CROSS JOIN bitovp_monitor.identity\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE day < range_end AND range_start < range_end\n), activity AS (\n  SELECT date_trunc('day', submitted_at_utc) AS day, 'Submitted'::text AS metric\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  UNION ALL\n  SELECT date_trunc('day', finished_at_utc) AS day, 'Finished'\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE finished_at_utc >= range_start AND finished_at_utc < range_end\n), totals AS (\n  SELECT day, count(*) FILTER (WHERE metric = 'Submitted') AS submitted,\n         count(*) FILTER (WHERE metric = 'Finished') AS finished\n  FROM activity GROUP BY day\n)\nSELECT days.time, coalesce(totals.submitted, 0) AS \"Submitted\", coalesce(totals.finished, 0) AS \"Finished\"\nFROM days LEFT JOIN totals USING (day) ORDER BY days.time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "always",
+            "fillOpacity": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "VOD submission cohort",
+      "description": "Current statuses of retained jobs submitted in the selected range.",
+      "gridPos": {
+        "x": 14,
+        "y": 4,
+        "w": 10,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH states(status, label) AS (VALUES\n  ('QUEUED', 'Queued'), ('RUNNING', 'Running'), ('AWAITING_QC', 'Awaiting QC'),\n  ('FINISHED', 'Finished'), ('ERROR', 'Error'), ('QC_FAILED', 'QC failed'), ('CANCELED', 'Canceled')\n), bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), counts AS (\n  SELECT status, count(*) AS count FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  GROUP BY status\n)\nSELECT coalesce(states.label, 'Other') AS \"Status\", coalesce(sum(counts.count), 0)::bigint AS \"Jobs\"\nFROM states FULL JOIN counts USING (status)\nWHERE EXISTS (SELECT FROM bitovp_monitor.identity)\nGROUP BY coalesce(states.label, 'Other')\nORDER BY \"Jobs\" DESC, \"Status\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Turnaround by submitted priority",
+      "description": "Elapsed time from job creation to recorded success for jobs finished in range. Older finish times can be approximate.",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), target AS (\n  SELECT CASE ${slaSeconds:sqlstring}\n    WHEN '900' THEN 900 WHEN '1800' THEN 1800 WHEN '3600' THEN 3600\n    WHEN '7200' THEN 7200 WHEN '14400' THEN 14400 END AS seconds\n), completions AS (\n  SELECT submitted_priority, extract(epoch FROM finished_at_utc - submitted_at_utc) AS elapsed_seconds\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE finished_at_utc >= range_start AND finished_at_utc < range_end\n)\nSELECT coalesce(submitted_priority::text, 'Unspecified') AS \"Priority\",\n       count(*) AS \"Samples\",\n       percentile_cont(0.50) WITHIN GROUP (ORDER BY elapsed_seconds) AS \"P50\",\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY elapsed_seconds) AS \"P95\",\n       CASE WHEN target.seconds IS NOT NULL\n            THEN count(*) FILTER (WHERE elapsed_seconds <= target.seconds) END AS \"Within target\",\n       CASE WHEN target.seconds IS NOT NULL\n            THEN (count(*) FILTER (WHERE elapsed_seconds <= target.seconds))::double precision / nullif(count(*), 0)\n       END AS \"Within target %\"\nFROM completions CROSS JOIN target\nGROUP BY submitted_priority, target.seconds\nORDER BY submitted_priority DESC NULLS LAST"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P50"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P95"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Within target %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "QC verdict coverage",
+      "description": "VMAF uses the VOD submission cohort. File QC counts check requests by direction. Pass rate uses recorded verdicts and includes passes with warnings.",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 5
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), kinds(id, label) AS (\n  VALUES (1, 'VMAF gate'), (2, 'File QC intake'), (3, 'File QC output')\n), observations(kind, verdict) AS (\n  SELECT 1, CASE vmaf_pass WHEN true THEN 'PASS' WHEN false THEN 'FAIL' END\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  UNION ALL\n  SELECT CASE direction WHEN 'INTAKE' THEN 2 WHEN 'OUTPUT' THEN 3 END, verdict\n  FROM bitovp_monitor_vod.file_qc CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n)\nSELECT k.label AS \"Check\",\n       (count(*) FILTER (WHERE o.verdict IN ('PASS', 'PASS_WITH_WARNINGS')))::double precision\n         / nullif(count(o.verdict), 0) AS \"Pass rate\",\n       count(o.kind) AS \"Cohort\",\n       count(o.verdict) AS \"With verdict\",\n       count(o.kind) - count(o.verdict) AS \"Without verdict\",\n       count(*) FILTER (WHERE o.verdict = 'PASS') AS \"Pass\",\n       count(*) FILTER (WHERE o.verdict = 'PASS_WITH_WARNINGS') AS \"Pass with warnings\",\n       count(*) FILTER (WHERE o.verdict = 'NEEDS_REMEDIATION') AS \"Needs remediation\",\n       count(*) FILTER (WHERE o.verdict = 'FAIL') AS \"Fail\"\nFROM kinds k LEFT JOIN observations o ON o.kind = k.id\nWHERE EXISTS (SELECT FROM bitovp_monitor.identity)\nGROUP BY k.id, k.label\nORDER BY k.id"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pass rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 98
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Check"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cohort"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 76
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "With verdict"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Without verdict"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pass"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pass with warnings"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 146
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Needs remediation"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 146
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fail"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 63
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Recorded encoding billable minutes",
+      "description": "Bitmovin daily encoding buckets for the selected account. Partial ranges include their overlapping UTC days. Current usage can settle later.",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 14,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day::date AS usage_day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE day < range_end AND range_start < range_end\n), selected AS (\n  SELECT account_id FROM bitovp_monitor_vod.accounts WHERE account_id::text = ${account:sqlstring}\n), snapshots AS (\n  SELECT d.time, d.usage_day, u.encoding_minutes, u.fetched_at_utc\n  FROM selected s CROSS JOIN days d\n  LEFT JOIN bitovp_monitor_vod.usage_days u ON u.account_id = s.account_id AND u.usage_day = d.usage_day\n)\nSELECT time, encoding_minutes AS \"Billable minutes\" FROM snapshots ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown",
+          "unit": "none",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "always",
+            "fillOpacity": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Billing evidence by UTC day",
+      "description": "Missing snapshots and invalid encoding buckets leave the minutes unknown. Stored zeros remain visible.",
+      "gridPos": {
+        "x": 14,
+        "y": 25,
+        "w": 10,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bitovp-heartbeat"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bitovp-heartbeat"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day::date AS usage_day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE day < range_end AND range_start < range_end\n), selected AS (\n  SELECT account_id FROM bitovp_monitor_vod.accounts WHERE account_id::text = ${account:sqlstring}\n), snapshots AS (\n  SELECT d.time, d.usage_day, u.encoding_minutes, u.fetched_at_utc\n  FROM selected s CROSS JOIN days d\n  LEFT JOIN bitovp_monitor_vod.usage_days u ON u.account_id = s.account_id AND u.usage_day = d.usage_day\n)\nSELECT usage_day::text AS \"UTC day\", encoding_minutes AS \"Billable minutes\",\n       fetched_at_utc AT TIME ZONE 'UTC' AS \"Fetched (UTC)\"\nFROM snapshots ORDER BY usage_day DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Unknown"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fetched (UTC)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 172
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "UTC day"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 103
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Billable minutes"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 126
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

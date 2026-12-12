@@ -4,6 +4,7 @@ on:
     paths:
       - deploy/observability/**
       - packages/db/prisma/**
+      - verification/lean/vod-operations/**
       - .github/workflows/live-grafana.yml
   workflow_dispatch:
 
@@ -20,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Check scoped analytics and sparse playback samples
         run: python3 -B -m unittest discover -s deploy/observability/analytics
-      - name: Query live and archived observations with isolated PostgreSQL readers
+      - name: Query Live, VOD and archived observations with isolated PostgreSQL readers
         run: bash deploy/observability/sql/test.sh
       - name: Build monitoring images and verify Grafana password initialization
         working-directory: deploy/observability
@@ -30,3 +31,27 @@ jobs:
         env:
           GRAFANA_HEARTBEAT_DB_USER: bitovp_grafana
           GRAFANA_HEARTBEAT_DB_PASSWORD: fixture
+
+  vod-operations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          lake-package-directory: verification/lean/vod-operations
+          auto-config: 'false'
+          build: 'false'
+          test: 'false'
+          lint: 'false'
+          use-github-cache: 'false'
+          use-mathlib-cache: 'false'
+      - name: Build the VOD operations verifier
+        working-directory: verification/lean/vod-operations
+        run: lake build
+      - name: Compare PostgreSQL with Lean and query the provisioned Grafana dashboard
+        env:
+          BITOVP_VOD_OPERATIONS_CHECK: ${{ github.workspace }}/verification/lean/vod-operations/.lake/build/bin/bitovp-vod-operations-check
+        run: bash deploy/observability/tests/with-broadcast-summary.sh --vod python3 -B deploy/observability/tests/test_vod_grafana.py

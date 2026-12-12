@@ -195,6 +195,31 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1560 }]);
 	});
 
+	it("uses bounded fragment defaults for the last MP4 frame", async () => {
+		const file = media("fragmented.mp4", [
+			...lavfi("testsrc2=s=160x96:r=25:d=1"),
+			...lavfi("color=black:s=160x96:r=25:d=0.64"),
+			"-filter_complex",
+			"[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map",
+			"[v]",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-g",
+			"25",
+			"-movflags",
+			"+empty_moov+default_base_moof+frag_keyframe+global_sidx",
+		]);
+		const bytes = await readFile(file);
+		const tfhd = fixtureBox(bytes, ["moof", "traf", "tfhd"]);
+		expect(tfhd.readUIntBE(1, 3) & 8).toBe(8);
+		expect(fixtureBox(bytes, ["sidx"]).length).toBeGreaterThanOrEqual(24);
+		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
+		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1640 }]);
+	});
+
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {
 		const file = media("bars-and-freeze.mkv", [
 			...lavfi("color=c=black:s=160x96:r=25:d=1"),

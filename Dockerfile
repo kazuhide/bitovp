@@ -207,13 +207,13 @@ RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-compo
 FROM ffmpeg-source AS ffmpeg-build
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
 # Keep the terminal EBU R128 summary together when audio graphs finish in parallel.
-ARG FFMPEG_FILE_QC_PATCH_SHA256="ca82eb243ed113ca068ffd62b36a4ecddd7120545b1e0401f86cc83189801cc2"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="9ee884b7014d9753cc9bd81897e8d742d5d1e96c68ba28d2bcadbb01a0b3928e"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
 RUN --network=none cd ffmpeg \
 	&& printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
-	&& printf '%s-fileqc6\n' "$FFMPEG_VER" > VERSION \
+	&& printf '%s-fileqc7\n' "$FFMPEG_VER" > VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \

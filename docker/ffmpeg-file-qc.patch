@@ -774,7 +774,13 @@
  static av_cold void uninit(AVFilterContext *ctx)
 --- a/libavformat/isom.h
 +++ b/libavformat/isom.h
-@@ -183,11 +183,14 @@
+@@ -178,16 +178,20 @@
+     int ffindex;          ///< AVStream index
+     int next_chunk;
+     unsigned int chunk_count;
++    int sample_index_unreliable;
+     int64_t *chunk_offsets;
+     unsigned int tts_count;
      unsigned int tts_allocated_size;
      MOVTimeToSample *tts_data;
      unsigned int stts_count;
@@ -791,7 +797,128 @@
      unsigned int stsc_count;
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
-@@ -3582,15 +3582,26 @@
+@@ -2618,21 +2618,27 @@
+     st = c->fc->streams[c->fc->nb_streams-1];
+     sc = st->priv_data;
+
++    if (atom.size < 8)
++        return AVERROR_INVALIDDATA;
++
+     avio_r8(pb); /* version */
+     avio_rb24(pb); /* flags */
+
+     // Clamp allocation size for `chunk_offsets` -- don't throw an error for an
+     // invalid count since the EOF path doesn't throw either.
+     entries = avio_rb32(pb);
+-    entries =
+-        FFMIN(entries,
+-              FFMAX(0, (atom.size - 8) /
+-                           (atom.type == MKTAG('s', 't', 'c', 'o') ? 4 : 8)));
++    int64_t max_entries = (atom.size - 8) /
++                          (atom.type == MKTAG('s', 't', 'c', 'o') ? 4 : 8);
++    if (entries > max_entries) {
++        sc->sample_index_unreliable = 1;
++        entries = max_entries;
++    }
+
+     if (!entries)
+         return 0;
+
+     if (sc->chunk_offsets) {
++        sc->sample_index_unreliable = 1;
+         av_log(c->fc, AV_LOG_WARNING, "Ignoring duplicated STCO atom\n");
+         return 0;
+     }
+@@ -2651,6 +2657,7 @@
+         for (i = 0; i < entries && !pb->eof_reached; i++) {
+             sc->chunk_offsets[i] = avio_rb64(pb);
+             if (sc->chunk_offsets[i] < 0) {
++                sc->sample_index_unreliable = 1;
+                 av_log(c->fc, AV_LOG_WARNING, "Impossible chunk_offset\n");
+                 sc->chunk_offsets[i] = 0;
+             }
+@@ -3288,11 +3295,14 @@
+     st = c->fc->streams[c->fc->nb_streams-1];
+     sc = st->priv_data;
+
++    if (atom.size < 8)
++        return AVERROR_INVALIDDATA;
++
+     avio_r8(pb); /* version */
+     avio_rb24(pb); /* flags */
+
+     entries = avio_rb32(pb);
+-    if ((uint64_t)entries * 12 + 4 > atom.size)
++    if (entries > (atom.size - 8) / 12)
+         return AVERROR_INVALIDDATA;
+
+     av_log(c->fc, AV_LOG_TRACE, "track[%u].stsc.entries = %u\n", c->fc->nb_streams - 1, entries);
+@@ -3300,6 +3310,7 @@
+     if (!entries)
+         return 0;
+     if (sc->stsc_data) {
++        sc->sample_index_unreliable = 1;
+         av_log(c->fc, AV_LOG_WARNING, "Ignoring duplicated STSC atom\n");
+         return 0;
+     }
+@@ -3323,6 +3334,7 @@
+             sc->stsc_data[i].first < first_min ||
+             sc->stsc_data[i].count < 1 ||
+             sc->stsc_data[i].id < 1) {
++            sc->sample_index_unreliable = 1;
+             av_log(c->fc, AV_LOG_WARNING, "STSC entry %d is invalid (first=%d count=%d id=%d)\n", i, sc->stsc_data[i].first, sc->stsc_data[i].count, sc->stsc_data[i].id);
+             if (i+1 >= sc->stsc_count) {
+                 if (sc->stsc_data[i].count == 0 && i > 0) {
+@@ -3344,6 +3356,9 @@
+         }
+     }
+
++    if (sc->stsc_count && sc->stsc_data[0].first != 1)
++        sc->sample_index_unreliable = 1;
++
+     if (pb->eof_reached) {
+         av_log(c->fc, AV_LOG_WARNING, "reached eof, corrupted STSC atom\n");
+         return AVERROR_EOF;
+@@ -3487,6 +3502,11 @@
+         return 0;
+     st = c->fc->streams[c->fc->nb_streams-1];
+     sc = st->priv_data;
++
++    if (atom.size < 12)
++        return AVERROR_INVALIDDATA;
++    if (sc->sample_count)
++        sc->sample_index_unreliable = 1;
+
+     avio_r8(pb); /* version */
+     avio_rb24(pb); /* flags */
+@@ -3519,6 +3539,9 @@
+         return 0;
+     if (entries >= (INT_MAX - 4 - 8 * AV_INPUT_BUFFER_PADDING_SIZE) / field_size)
+         return AVERROR_INVALIDDATA;
++    num_bytes = (entries * field_size + 7) >> 3;
++    if (num_bytes > atom.size - 12)
++        return AVERROR_INVALIDDATA;
+     if (sc->sample_sizes)
+         av_log(c->fc, AV_LOG_WARNING, "Duplicated STSZ atom\n");
+     av_free(sc->sample_sizes);
+@@ -3527,8 +3550,6 @@
+     if (!sc->sample_sizes)
+         return AVERROR(ENOMEM);
+
+-    num_bytes = (entries*field_size+4)>>3;
+-
+     buf = av_malloc(num_bytes+AV_INPUT_BUFFER_PADDING_SIZE);
+     if (!buf) {
+         av_freep(&sc->sample_sizes);
+@@ -3537,6 +3558,7 @@
+
+     ret = ffio_read_size(pb, buf, num_bytes);
+     if (ret < 0) {
++        sc->sample_index_unreliable = 1;
+         av_freep(&sc->sample_sizes);
+         av_free(buf);
+         av_log(c->fc, AV_LOG_WARNING, "STSZ atom truncated\n");
+@@ -3582,15 +3604,26 @@
      st = c->fc->streams[c->fc->nb_streams-1];
      sc = st->priv_data;
 
@@ -819,7 +946,7 @@
      av_freep(&sc->stts_data);
      sc->stts_count = 0;
      if (entries >= INT_MAX / sizeof(*sc->stts_data))
-@@ -3628,6 +3639,7 @@
+@@ -3628,6 +3661,7 @@
              av_log(c->fc, AV_LOG_WARNING, "Too large sample offset %u in stts entry %u with count %u in st:%d. Clipping to 1.\n",
                     sample_duration, i, sample_count, st->index);
              sc->stts_data[i].duration = 1;
@@ -827,7 +954,7 @@
              corrected_dts = av_sat_add64(corrected_dts, (delta_magnitude < 0 ? (int64_t)delta_magnitude : 1) * sample_count);
          } else {
              corrected_dts += sample_duration * (uint64_t)sample_count;
-@@ -3640,6 +3652,7 @@
+@@ -3640,6 +3674,7 @@
              uint32_t correction = (sc->stts_data[i].duration > drift) ? drift : sc->stts_data[i].duration - 1;
              current_dts -= correction * (uint64_t)sample_count;
              sc->stts_data[i].duration -= correction;
@@ -835,7 +962,7 @@
          }
 
          duration+=(int64_t)sc->stts_data[i].duration*(uint64_t)sc->stts_data[i].count;
-@@ -3656,6 +3669,7 @@
+@@ -3656,6 +3691,7 @@
      }
 
      if (pb->eof_reached) {
@@ -843,7 +970,7 @@
          av_log(c->fc, AV_LOG_WARNING, "reached eof, corrupted STTS atom\n");
          return AVERROR_EOF;
      }
-@@ -3745,10 +3759,21 @@
+@@ -3745,10 +3781,21 @@
          return 0;
      st = c->fc->streams[c->fc->nb_streams-1];
      sc = st->priv_data;
@@ -867,7 +994,7 @@
 
      av_log(c->fc, AV_LOG_TRACE, "track[%u].ctts.entries = %u\n", c->fc->nb_streams - 1, entries);
 
-@@ -3772,6 +3797,7 @@
+@@ -3772,6 +3819,7 @@
          int duration = avio_rb32(pb);
 
          if (count <= 0) {
@@ -875,7 +1002,7 @@
              av_log(c->fc, AV_LOG_TRACE,
                     "ignoring CTTS entry with count=%d duration=%d\n",
                     count, duration);
-@@ -3802,6 +3828,7 @@
+@@ -3802,6 +3850,7 @@
      sc->ctts_count = ctts_count;
 
      if (pb->eof_reached) {
@@ -883,7 +1010,7 @@
          av_log(c->fc, AV_LOG_WARNING, "reached eof, corrupted CTTS atom\n");
          return AVERROR_EOF;
      }
-@@ -4682,11 +4709,22 @@
+@@ -4682,11 +4731,22 @@
          sc->tts_count = idx;
      } else
          sc->ctts_count = 0;
@@ -906,7 +1033,7 @@
          MOVTimeToSample *tts_data = av_fast_realloc(sc->tts_data, &sc->tts_allocated_size,
                                                      sc->sample_count * sizeof(*sc->tts_data));
          if (!tts_data)
-@@ -4703,6 +4741,11 @@
+@@ -4703,6 +4763,11 @@
                  sc->tts_data[idx].duration = sc->stts_data[i].duration;
                  sc->tts_data[idx++].count = 1;
              }
@@ -918,12 +1045,186 @@
 
          sc->tts_count = FFMAX(sc->tts_count, idx);
      } else
-@@ -11382,14 +11425,19 @@
+@@ -4830,6 +4895,7 @@
+             for (j = 0; j < sc->stsc_data[stsc_index].count; j++) {
+                 int keyframe = 0;
+                 if (current_sample >= sc->sample_count) {
++                    sc->sample_index_unreliable = 1;
+                     av_log(mov->fc, AV_LOG_ERROR, "wrong sample count\n");
+                     return;
+                 }
+@@ -4860,6 +4926,7 @@
+                     distance = 0;
+                 sample_size = sc->stsz_sample_size > 0 ? sc->stsz_sample_size : sc->sample_sizes[current_sample];
+                 if (current_offset > INT64_MAX - sample_size) {
++                    sc->sample_index_unreliable = 1;
+                     av_log(mov->fc, AV_LOG_ERROR, "Current offset %"PRId64" or sample size %u is too large\n",
+                            current_offset,
+                            sample_size);
+@@ -4870,6 +4937,7 @@
+                    sc->stsc_data[stsc_index].id - 1 == sc->pseudo_stream_id) {
+                     AVIndexEntry *e;
+                     if (sample_size > 0x3FFFFFFF) {
++                        sc->sample_index_unreliable = 1;
+                         av_log(mov->fc, AV_LOG_ERROR, "Sample size %u is too large\n", sample_size);
+                         return;
+                     }
+@@ -4889,8 +4957,10 @@
+                 current_offset += sample_size;
+                 stream_size += sample_size;
+
+-                if (current_dts > INT64_MAX - sc->tts_data[stts_index].duration)
++                if (current_dts > INT64_MAX - sc->tts_data[stts_index].duration) {
++                    sc->sample_index_unreliable = 1;
+                     return;
++                }
+                 current_dts += sc->tts_data[stts_index].duration;
+
+                 distance++;
+@@ -4902,6 +4972,10 @@
+                 }
+             }
+         }
++        // Edit-list processing can legitimately trim the presentation. The
++        // original sample table must account for every sample before that trim.
++        if (current_sample != sc->sample_count)
++            sc->sample_index_unreliable = 1;
+         if (st->duration > 0)
+             st->codecpar->bit_rate = stream_size*8*sc->time_scale/st->duration;
+     } else {
+@@ -5696,9 +5770,20 @@
+     int flags, track_id, i;
+     MOVFragmentStreamInfo * frag_stream_info;
+
++    if (atom.size < 8)
++        return AVERROR_INVALIDDATA;
+     avio_r8(pb); /* version */
+     flags = avio_rb24(pb);
+
++    // The flags select fields in this atom, including the default duration
++    // used by every subsequent trun that omits per-sample durations.
++    int header_size = 8 + !!(flags & MOV_TFHD_BASE_DATA_OFFSET) * 8
++                        + !!(flags & MOV_TFHD_STSD_ID) * 4
++                        + !!(flags & MOV_TFHD_DEFAULT_DURATION) * 4
++                        + !!(flags & MOV_TFHD_DEFAULT_SIZE) * 4
++                        + !!(flags & MOV_TFHD_DEFAULT_FLAGS) * 4;
++    if (atom.size < header_size)
++        return AVERROR_INVALIDDATA;
+     track_id = avio_rb32(pb);
+     if (!track_id)
+         return AVERROR_INVALIDDATA;
+@@ -5761,6 +5846,9 @@
+ {
+     MOVTrackExt *trex;
+     int err;
++
++    if (atom.size < 24)
++        return AVERROR_INVALIDDATA;
+
+     if ((uint64_t)c->trex_count+1 >= UINT_MAX / sizeof(*c->trex_data))
+         return AVERROR_INVALIDDATA;
+@@ -5806,7 +5894,11 @@
+     sc = st->priv_data;
+     if (sc->pseudo_stream_id + 1 != frag->stsd_id && sc->pseudo_stream_id != -1)
+         return 0;
++    if (atom.size < 8)
++        return AVERROR_INVALIDDATA;
+     version = avio_r8(pb);
++    if (version > 1 || atom.size < (version ? 12 : 8))
++        return AVERROR_INVALIDDATA;
+     avio_rb24(pb); /* flags */
+     if (version) {
+         base_media_decode_time = avio_rb64(pb);
+@@ -5879,8 +5971,15 @@
+     }
+     av_assert0(index_entry_pos <= sti->nb_index_entries);
+
++    if (atom.size < 8)
++        return AVERROR_INVALIDDATA;
+     avio_r8(pb); /* version */
+     flags = avio_rb24(pb);
++    int header_size = 8 + !!(flags & MOV_TRUN_DATA_OFFSET) * 4
++                        + !!(flags & MOV_TRUN_FIRST_SAMPLE_FLAGS) * 4;
++    if (atom.size < header_size)
++        return AVERROR_INVALIDDATA;
++
+     entries = avio_rb32(pb);
+     av_log(c->fc, AV_LOG_TRACE, "flags 0x%x entries %u\n", flags, entries);
+
+@@ -5901,8 +6000,7 @@
+     if (entry_size) {
+         int64_t size = sc->pb == pb ? sample_data_size : avio_size(pb);
+         int64_t pos  = avio_tell(pb);
+-        int64_t left = atom.size - 8 - !!(flags & MOV_TRUN_DATA_OFFSET)        * 4
+-                                     - !!(flags & MOV_TRUN_FIRST_SAMPLE_FLAGS) * 4;
++        int64_t left = atom.size - header_size;
+
+         if (pos >= 0 && size >= pos)
+             left = FFMIN(left, size - pos);
+@@ -6167,12 +6265,17 @@
+     MOVStreamContext *sc, *ref_sc = NULL;
+     AVRational timescale;
+
++    if (atom.size < 24)
++        return AVERROR_INVALIDDATA;
+     version = avio_r8(pb);
+     if (version > 1) {
+         avpriv_request_sample(c->fc, "sidx version %u", version);
+         return 0;
+     }
+
++    int header_size = version ? 32 : 24;
++    if (atom.size < header_size)
++        return AVERROR_INVALIDDATA;
+     avio_rb24(pb); // flags
+
+     track_id = avio_rb32(pb); // Reference ID
+@@ -6212,7 +6315,7 @@
+     avio_rb16(pb); // reserved
+
+     item_count = avio_rb16(pb);
+-    if (item_count == 0)
++    if (!item_count || item_count > (atom.size - header_size) / 12)
+         return AVERROR_INVALIDDATA;
+
+     for (i = 0; i < item_count; i++) {
+@@ -6377,13 +6480,18 @@
+         return 0;
+     sc = c->fc->streams[c->fc->nb_streams-1]->priv_data;
+
++    if (atom.size < 8)
++        return AVERROR_INVALIDDATA;
+     version = avio_r8(pb); /* version */
++    if (version > 1)
++        sc->sample_index_unreliable = 1;
+     avio_rb24(pb); /* flags */
+     edit_count = avio_rb32(pb); /* entries */
+     atom.size -= 8;
+
+     elst_entry_size = version == 1 ? 20 : 12;
+     if (atom.size != edit_count * elst_entry_size) {
++        sc->sample_index_unreliable = 1;
+         if (c->fc->strict_std_compliance >= FF_COMPLIANCE_STRICT) {
+             av_log(c->fc, AV_LOG_ERROR, "Invalid edit list entry_count: %d for elst atom of size: %"PRId64" bytes.\n",
+                    edit_count, atom.size + 8);
+@@ -6398,8 +6506,10 @@
+
+     if (!edit_count)
+         return 0;
+-    if (sc->elst_data)
++    if (sc->elst_data) {
++        sc->sample_index_unreliable = 1;
+         av_log(c->fc, AV_LOG_WARNING, "Duplicated ELST atom\n");
++    }
+     av_free(sc->elst_data);
+     sc->elst_count = 0;
+     sc->elst_data = av_malloc_array(edit_count, sizeof(*sc->elst_data));
+@@ -11382,14 +11492,19 @@
      }
      if (sc->stts_count && sc->tts_index < sc->tts_count)
          pkt->duration = sc->tts_data[sc->tts_index].duration;
 +    // A repaired decode time or composition offset cannot prove the frame end.
-+    if (sc->stts_repaired || sc->ctts_unreliable)
++    if (sc->stts_repaired || sc->ctts_unreliable || sc->sample_index_unreliable)
 +        pkt->flags |= AV_PKT_FLAG_INFERRED_DURATION;
      if (sc->ctts_count && sc->tts_index < sc->tts_count) {
          pkt->pts = av_sat_add64(pkt->dts, av_sat_add64(sc->dts_shift, sc->tts_data[sc->tts_index].offset));

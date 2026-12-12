@@ -657,6 +657,32 @@ const qualifiedAdmission: FileQcPublicationAdmission = {
 };
 
 describe("submitFileQcEncodingJob", () => {
+	it("acknowledges a durable admission with unconfirmed Redis delivery", async () => {
+		const unavailable = new Error("Redis delivery was unconfirmed");
+		const enqueue = vi.fn(async () => {
+			throw unavailable;
+		});
+		const t = makeDeps({ enqueue });
+		const createAdmittedJob = vi.fn(async (_data: EncodingJobCreateData) => ({
+			id: "admitted-job",
+		}));
+
+		await expect(
+			submitFileQcEncodingJob(singleFilePlan, qualifiedAdmission, {
+				...t.deps,
+				createAdmittedJob,
+			}),
+		).resolves.toMatchObject({
+			ok: true,
+			id: "admitted-job",
+			enqueueConfirmed: false,
+		});
+		expect(createAdmittedJob).toHaveBeenCalledOnce();
+		expect(createAdmittedJob.mock.calls[0]?.[0].status).toBe("QUEUED");
+		expect(enqueue).toHaveBeenCalledExactlyOnceWith("admitted-job");
+		expect(t.failed).toEqual([]);
+	});
+
 	it("uses ordinary defaults and validation, then queues only the committed staged plan", async () => {
 		const t = makeDeps({
 			loadAccountDefaults: async () => ({

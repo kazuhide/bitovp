@@ -145,8 +145,8 @@ export async function startWithRetry1004<T>(
 						throw new VodStartUnconfirmed();
 				}
 				if (beforeSend) {
-					await controlled(beforeSend);
 					await check();
+					await controlled(beforeSend);
 				}
 				attempted = true;
 				return send();

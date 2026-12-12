@@ -47,9 +47,9 @@ import {
  * account id it wrote one row this pipeline no longer writes; recorded
  * here rather than silently changed.
  *
- * Enqueue failure: the created row is marked ERROR (recoverable via
- * /retry) and the error RETHROWN — both existing callers surface it as a
- * 500 and the sweep will surface it as a failed sweep item.
+ * An ordinary enqueue failure marks the row ERROR and rethrows so /retry
+ * can recover it. File QC publication retains its queued admission and
+ * returns the job ID for durable queue recovery.
  */
 
 export type SubmitRefusal = {
@@ -76,6 +76,8 @@ export type SubmitSuccess = {
 	id: string;
 	plan: EncodingPlan;
 	issues: PlanIssue[];
+	/** Set on a committed File QC admission whose queue delivery is unconfirmed. */
+	enqueueConfirmed?: false;
 };
 
 export type SubmitOutcome = SubmitSuccess | SubmitRefusal;
@@ -176,7 +178,7 @@ export type SubmitEncodingJobDeps = {
 
 export type SubmitFileQcEncodingJobDeps = Omit<
 	SubmitEncodingJobDeps,
-	"createJob" | "skipDeliveryCommitment"
+	"createJob" | "markEnqueueFailed" | "skipDeliveryCommitment"
 > & {
 	/** Commit the queued job and its validated File QC context together. */
 	createAdmittedJob(
@@ -186,7 +188,11 @@ export type SubmitFileQcEncodingJobDeps = Omit<
 };
 
 type SubmissionPersistence =
-	| { kind: "ordinary"; create: SubmitEncodingJobDeps["createJob"] }
+	| {
+			kind: "ordinary";
+			create: SubmitEncodingJobDeps["createJob"];
+			markEnqueueFailed: SubmitEncodingJobDeps["markEnqueueFailed"];
+	  }
 	| {
 			kind: "fileQc";
 			admission: FileQcPublicationAdmission;
@@ -351,6 +357,7 @@ export function submitEncodingJob(
 	return submitEncodingJobWithPersistence(rawPlanInput, deps, {
 		kind: "ordinary",
 		create: (data) => deps.createJob(data),
+		markEnqueueFailed: (jobId) => deps.markEnqueueFailed(jobId),
 	});
 }
 
@@ -371,7 +378,7 @@ export async function submitFileQcEncodingJob(
 
 async function submitEncodingJobWithPersistence(
 	rawPlanInput: unknown,
-	deps: Omit<SubmitEncodingJobDeps, "createJob">,
+	deps: Omit<SubmitEncodingJobDeps, "createJob" | "markEnqueueFailed">,
 	persistence: SubmissionPersistence,
 ): Promise<SubmitOutcome> {
 	const parsed = encodingPlanSchema.safeParse(rawPlanInput);
@@ -563,13 +570,19 @@ async function submitEncodingJobWithPersistence(
 			? await persistence.create(data, persistence.admission)
 			: await persistence.create(data);
 	if (!row) return fileQcUnavailable;
+	const accepted: SubmitSuccess = {
+		ok: true,
+		id: row.id,
+		plan,
+		issues: submissionIssues,
+	};
 	try {
 		await deps.enqueue(row.id);
 	} catch (enqueueErr) {
-		// Redis down: mark ERROR so /retry can recover the row instead of
-		// stranding it in QUEUED forever.
-		await deps.markEnqueueFailed(row.id);
+		if (persistence.kind === "fileQc")
+			return { ...accepted, enqueueConfirmed: false };
+		await persistence.markEnqueueFailed(row.id);
 		throw enqueueErr;
 	}
-	return { ok: true, id: row.id, plan, issues: submissionIssues };
+	return accepted;
 }

@@ -3,12 +3,16 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 analytics_enabled=false
+vod_enabled=false
 if [[ ${1:-} == --analytics ]]; then
   analytics_enabled=true
   shift
+elif [[ ${1:-} == --vod ]]; then
+  vod_enabled=true
+  shift
 fi
 if [[ "$#" -eq 0 ]]; then
-  echo 'Pass an optional --analytics flag and a command that reads BITOVP_GRAFANA_LAYOUT_URL.' >&2
+  echo 'Pass an optional --analytics or --vod flag and a command that reads BITOVP_GRAFANA_LAYOUT_URL.' >&2
   exit 2
 fi
 
@@ -37,7 +41,9 @@ if [[ "$analytics_enabled" == true ]]; then
   docker build --quiet --tag "$fixture_image" "$root/deploy/observability" >/dev/null
   grafana_image=$fixture_image
 fi
-printf '%s\n' grafana-layout-fixture > "$state/grafana-password"
+grafana_fixture_user=admin
+grafana_fixture_password=grafana-layout-fixture
+printf '%s\n' "$grafana_fixture_password" > "$state/grafana-password"
 chmod 0444 "$state/grafana-password"
 
 python3 -B - "$root" "$state" "$analytics_enabled" <<'PY'
@@ -50,7 +56,8 @@ sys.path.insert(0, str(root / "deploy/main"))
 from grafana import DASHBOARD_SOURCE, render
 
 dashboard = render((root / DASHBOARD_SOURCE).read_text(), sys.argv[3] == "true")
-(state / "bitovp-live.json").write_text(json.dumps(dashboard))
+(state / "dashboards/vod").mkdir(parents=True)
+(state / "dashboards/bitovp-live.json").write_text(json.dumps(dashboard))
 PY
 network=$(docker network create "bitovp-grafana-layout-${state##*.}")
 postgres=$(docker create --network "$network" --network-alias fixture-db \
@@ -71,6 +78,20 @@ psql_admin -1 -v runtime_role=bitovp_runtime -f /sql/harden-large-objects.sql </
 psql_admin -v reader=bitovp_grafana -v org=00000000-0000-4000-8000-000000000001 -f /sql/add-reader.sql </dev/null >/dev/null
 psql_admin -f /sql/broadcast-summary-fixture.sql </dev/null
 
+dashboard_mounts=(-v "$state/dashboards:/var/lib/bitovp/dashboards:ro")
+anonymous=true
+if [[ "$vod_enabled" == true ]]; then
+  psql_admin -f /sql/install-vod.sql </dev/null
+  psql_admin -v reader=bitovp_grafana -v org=00000000-0000-4000-8000-000000000001 \
+    -f /sql/grant-vod-reader.sql </dev/null >/dev/null
+  psql_admin -f /sql/vod-fixture.sql </dev/null
+  python3 -B "$root/deploy/observability/tests/test_vod_dashboard_sql.py" "$postgres"
+  dashboard_mounts+=(-v "$root/deploy/observability/vod-dashboards:/var/lib/bitovp/dashboards/vod:ro")
+  anonymous=false
+  export BITOVP_GRAFANA_LAYOUT_FIXTURE_USER="$grafana_fixture_user"
+  export BITOVP_GRAFANA_LAYOUT_FIXTURE_PASSWORD="$grafana_fixture_password"
+fi
+
 if [[ "$analytics_enabled" == true ]]; then
   encoding_id=$(psql_admin -At <<'SQL'
 SELECT "bitmovinEncodingId" FROM public."LiveChannelRun"
@@ -88,7 +109,7 @@ SQL
 fi
 
 grafana=$(docker create --network "$network" --publish 127.0.0.1::3000 \
-  -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_USERS_ALLOW_SIGN_UP=false \
+  -e "GF_AUTH_ANONYMOUS_ENABLED=$anonymous" -e GF_USERS_ALLOW_SIGN_UP=false \
   -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false \
   -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_PLUGINS_PREINSTALL_DISABLED=true \
   -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana_password \
@@ -96,15 +117,15 @@ grafana=$(docker create --network "$network" --publish 127.0.0.1::3000 \
   -e GRAFANA_HEARTBEAT_DB_HOST=fixture-db:5432 -e GRAFANA_HEARTBEAT_DB_NAME=postgres \
   -e GRAFANA_HEARTBEAT_DB_USER=bitovp_grafana -e GRAFANA_HEARTBEAT_DB_PASSWORD=fixture \
   -e GRAFANA_HEARTBEAT_DB_SSLMODE=disable \
-  -v "$state/bitovp-live.json:/var/lib/bitovp/dashboards/bitovp-live.json:ro" \
+  "${dashboard_mounts[@]}" \
   -v "$root/deploy/observability/provisioning:/etc/grafana/provisioning:ro" \
   "$grafana_image")
 docker start "$grafana" >/dev/null
 address=$(docker port "$grafana" 3000/tcp)
 export BITOVP_GRAFANA_LAYOUT_URL="http://$address"
 export BITOVP_GRAFANA_LAYOUT_ANALYTICS=0
-if ! curl --silent --fail --retry 15 --retry-all-errors --retry-delay 1 --max-time 10 \
-    "$BITOVP_GRAFANA_LAYOUT_URL/api/dashboards/uid/bitovp-live" >/dev/null; then
+if ! curl --silent --fail --retry 45 --retry-all-errors --retry-delay 1 --max-time 10 \
+    --user "$grafana_fixture_user:$grafana_fixture_password" "$BITOVP_GRAFANA_LAYOUT_URL/api/dashboards/uid/bitovp-live" >/dev/null; then
   docker logs --tail 50 "$grafana" >&2
   echo "Grafana fixture did not serve the provisioned dashboard" >&2
   exit 1

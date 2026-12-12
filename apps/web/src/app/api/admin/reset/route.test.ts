@@ -373,14 +373,7 @@ function wirePointerCounts() {
 		};
 		current.count = vi.fn(
 			async (args?: { where?: Record<string, unknown> }) => {
-				if (
-					Array.isArray(args?.where?.OR) &&
-					args.where.OR.some(
-						({ fileQcPublicationPhase }) =>
-							fileQcPublicationPhase === "PROMOTING",
-					)
-				)
-					return 0;
+				if (args?.where?.fileQcPublicationPhase) return 0;
 				return args?.where?.bitmovinEncodingId ? total() : 1;
 			},
 		);
@@ -653,6 +646,32 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 			selectionBlocked: true,
 			fileQcWorkActive: true,
 		});
+		expect(deleted).toEqual([]);
+	});
+	it("blocks a VOD-only reset and its preview while File QC publication is active", async () => {
+		(
+			prisma.encodingJob as { count: ReturnType<typeof vi.fn> }
+		).count.mockImplementation(
+			async (args?: {
+				where?: { fileQcPublicationPhase?: { in?: string[] } };
+			}) =>
+				args?.where?.fileQcPublicationPhase?.in?.includes("PROMOTING") ? 1 : 0,
+		);
+		const preview = await GET(
+			new Request("http://test/api/admin/reset?categories=vodJobs", {
+				headers: { [ACTOR_HEADER]: "session" },
+			}),
+		);
+		expect(preview.status).toBe(200);
+		expect(await preview.json()).toMatchObject({
+			blocked: true,
+			selectionBlocked: true,
+			fileQcWorkActive: true,
+		});
+		const response = await POST(
+			postRequest({ confirm: "RESET", categories: ["vodJobs"] }),
+		);
+		await expectBoundedResetConflict(response, "RESET_LOCAL_WORK_ACTIVE");
 		expect(deleted).toEqual([]);
 	});
 	it("selecting every organization category keeps global data and encoding experiment records", async () => {

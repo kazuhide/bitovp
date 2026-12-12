@@ -489,6 +489,7 @@ describe("GET /api/encoding-jobs/[id] File QC publication", () => {
 				fileQcPublicationContext: { key: privateObject },
 				activeFileQcStagingCredentialId: "private-stage-credential",
 				activeFileQcDestinationCredentialId: "private-destination-credential",
+				activeFileQcIntakeReportId: "private-intake-report",
 				fileQcPromotionIntent: { key: privateObject },
 				fileQcPublicationReceipt: { key: privateObject },
 				stepLog: [step],
@@ -531,6 +532,7 @@ describe("GET /api/encoding-jobs/[id] File QC publication", () => {
 			"fileQcPublicationReportId",
 			"activeFileQcStagingCredentialId",
 			"activeFileQcDestinationCredentialId",
+			"activeFileQcIntakeReportId",
 		])
 			expect(body).not.toHaveProperty(field);
 		expect(JSON.stringify(body)).not.toContain(privateObject);

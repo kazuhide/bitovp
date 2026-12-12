@@ -230,9 +230,7 @@ export async function GET(req: Request) {
 						? resetFeederBlockers(ctx.prisma)
 						: { rows: [], total: 0 },
 					countResetCategories(ctx.prisma, selected),
-					selected.has("fileQcReports")
-						? hasActiveFileQcWork(ctx.prisma)
-						: false,
+					hasActiveFileQcWork(ctx.prisma, selected),
 				]);
 			const channels = [
 				...new Map(

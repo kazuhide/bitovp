@@ -120,7 +120,12 @@ const operativeSchedule: Prisma.LiveScheduleWhereInput = {
 	],
 };
 
-export async function hasActiveFileQcWork(prisma: ResetClient) {
+export async function hasActiveFileQcWork(
+	prisma: ResetClient,
+	selected: ReadonlySet<ResetCategory>,
+) {
+	const includesReports = selected.has("fileQcReports");
+	if (!includesReports && !selected.has("vodJobs")) return false;
 	const where = {
 		OR: [
 			{ status: { notIn: ["FINISHED", "ERROR", "CANCELED"] } },
@@ -128,8 +133,8 @@ export async function hasActiveFileQcWork(prisma: ResetClient) {
 		],
 	} satisfies Prisma.FileQcJobWhereInput & Prisma.RemediationJobWhereInput;
 	const [qcJobs, remediations, promotions] = await Promise.all([
-		prisma.fileQcJob.count({ where }),
-		prisma.remediationJob.count({ where }),
+		includesReports ? prisma.fileQcJob.count({ where }) : 0,
+		includesReports ? prisma.remediationJob.count({ where }) : 0,
 		prisma.encodingJob.count({
 			where: {
 				fileQcPublicationPhase: {
@@ -222,7 +227,7 @@ export async function deleteSelectedData(
 		try {
 			const outcome = await prisma.$transaction(
 				async (tx) => {
-					if (selected.has("fileQcReports") && (await hasActiveFileQcWork(tx)))
+					if (await hasActiveFileQcWork(tx, selected))
 						throw new SelectedResetFileQcActive();
 					if (selected.has("applicationSettings")) {
 						// The collector locks the flag before its Live channel. Take
@@ -247,7 +252,7 @@ export async function deleteSelectedData(
 					// resurrect erased library data from retained FINISHED history.
 					await tx.$queryRaw`SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE`;
 					// Publication pins the report and authorizes delivery under this parent lock.
-					if (selected.has("fileQcReports") && (await hasActiveFileQcWork(tx)))
+					if (await hasActiveFileQcWork(tx, selected))
 						throw new SelectedResetFileQcActive();
 					if (
 						selected.has("liveChannels") ||
@@ -381,9 +386,8 @@ export async function deleteSelectedData(
 			if (selected.has("vodJobs") && isForeignKeyViolation(error))
 				await assertNoJobEvidenceReferences(prisma);
 			if (
-				selected.has("fileQcReports") &&
 				isForeignKeyViolation(error) &&
-				(await hasActiveFileQcWork(prisma))
+				(await hasActiveFileQcWork(prisma, selected))
 			) {
 				throw new SelectedResetFileQcActive();
 			}

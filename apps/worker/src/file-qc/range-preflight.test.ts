@@ -35,6 +35,7 @@ it.each([
 	"abandoned seek",
 	"exact budget",
 	"insufficient budget",
+	"legacy launcher",
 ] as const)("uses version-bound S3 slices for both structure probes (%s)", async (scenario) => {
 	const budget =
 		scenario === "exact budget"
@@ -154,7 +155,13 @@ it.each([
 		await writeFile(
 			mediaInfo,
 			launcher +
-				`const assert = require("node:assert/strict");
+				`${scenario === "legacy launcher" ? "process.exit(1);" : ""}
+					if (process.argv.at(-1) === "1") {
+						process.stdout.write("R 0 1\\n");
+						process.stdin.resume();
+						return;
+					}
+					const assert = require("node:assert/strict");
 					const received = [];
 					const json = JSON.stringify({
 						creatingLibrary: { version: "23.04" },
@@ -206,6 +213,15 @@ it.each([
 				createBrowser,
 			},
 		);
+		if (scenario === "legacy launcher") {
+			await expect(result).rejects.toMatchObject({
+				code: "FILE_QC_RANGE_TOOL_UNAVAILABLE",
+			});
+			expect(executeProbe).not.toHaveBeenCalled();
+			expect(createBrowser).not.toHaveBeenCalled();
+			expect(requests).toEqual([]);
+			return;
+		}
 		if (scenario === "changed") {
 			await expect(result).rejects.toMatchObject({
 				code: "FILE_QC_OBJECT_VERSION_CHANGED",

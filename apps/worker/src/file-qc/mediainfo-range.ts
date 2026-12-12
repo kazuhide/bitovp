@@ -25,6 +25,33 @@ export type FileQcMediaInfoRangeReader = (
 	signal: AbortSignal,
 ) => Promise<Uint8Array>;
 
+/** Verify the deployed launcher can issue a bounded request before opening storage. */
+export async function hasFileQcMediaInfoRangeProtocol(
+	mediaInfoPath: string | undefined,
+	signal: AbortSignal,
+) {
+	const requestObserved = Symbol("MediaInfo requested the synthetic byte");
+	try {
+		await readFileQcMediaInfoRange({
+			size: 1,
+			mediaInfoPath,
+			signal,
+			timeoutMs: 5_000,
+			async readChunk() {
+				// The request geometry was verified, and no bytes need to reach
+				// the parser. The runner stops and joins this probe before returning.
+				throw requestObserved;
+			},
+		});
+		return false;
+	} catch (error) {
+		signal.throwIfAborted();
+		if (error instanceof MediaInfoRangeError && error.code === "TIMEOUT")
+			throw error;
+		return error === requestObserved;
+	}
+}
+
 class MediaInfoOutput {
 	private readonly chunks: AsyncIterator<Buffer>;
 	private buffered: Buffer = Buffer.alloc(0);

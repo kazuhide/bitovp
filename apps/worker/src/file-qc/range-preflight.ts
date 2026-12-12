@@ -6,7 +6,11 @@ import {
 import { MediaOperationError } from "../library-editing/process";
 import { createVodRangeBridge } from "../vod-input-preview/range-bridge";
 import { FileQcMediaError, type FileQcObjectSource } from "./media-job";
-import { readFileQcMediaInfoRange } from "./mediainfo-range";
+import {
+	hasFileQcMediaInfoRangeProtocol,
+	MediaInfoRangeError,
+	readFileQcMediaInfoRange,
+} from "./mediainfo-range";
 import {
 	inspectFileQcRangeStructure,
 	type NormalizedStructuralProbe,
@@ -88,6 +92,16 @@ export async function readFileQcRangePreflight(
 		60_000,
 	).unref();
 	try {
+		const rangeSupported = await hasFileQcMediaInfoRangeProtocol(
+			options.mediaInfoPath,
+			signal,
+		).catch((error: unknown) => {
+			if (error instanceof MediaInfoRangeError && error.code === "TIMEOUT")
+				throw new FileQcMediaError("FILE_QC_RANGE_TIMED_OUT", true);
+			throw error;
+		});
+		if (!rangeSupported)
+			throw new FileQcMediaError("FILE_QC_RANGE_TOOL_UNAVAILABLE");
 		const bridge = await createVodRangeBridge({
 			sources: [
 				{

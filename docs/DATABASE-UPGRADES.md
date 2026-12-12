@@ -150,14 +150,22 @@ Pause native update activation, drain File QC work, stop database writers,
 and verify the backup and restore before applying the reviewed migration with
 the administrative migration wrapper. Advance Web and all Workers, including
 the dedicated QC worker when configured, to the matching reviewed release.
-For an installation managed by the native main updater, prepare the reviewed
-release under the protected maintenance release directory. Update both
-`zz-bitovp-main.conf` systemd drop-ins to the new release's `WorkingDirectory`
-and packaged `ExecStart`, and point their `EnvironmentFile` at the corresponding
-root-owned `release-<commit>.env`. Its `BITOVP_COMMIT` and
-`PRISMA_QUERY_ENGINE_LIBRARY` must identify the same release and its packaged
-engine. Set the Web cache path for that release. Reload systemd before starting
-either unit, and keep the previous drop-ins and environment file for recovery.
+For an installation managed by the native main updater, use the candidate
+that its normal CI-qualified build and sealing step prepares at
+`/opt/bitovp/maintenance-releases/main-<full SHA>`. A schema deferral occurs
+after this build and leaves the prepared package available for the maintenance
+cutover. Verify the root-owned `SOURCE_REVISION` and `.bitovp-main-release`
+files both match the complete SHA in the directory name. Prepare the runtime
+as the updater does before activation. The release root's `.env` must be a
+symlink to the existing `/etc/bitovp/runtime.env`, and
+`apps/web/.next/cache` must be writable by the `bitovp` service user.
+Update both `zz-bitovp-main.conf` systemd drop-ins to the new release's
+`WorkingDirectory` and packaged `ExecStart`, and point their `EnvironmentFile`
+at the corresponding root-owned `release-<commit>.env` in the updater state
+directory. Its `BITOVP_COMMIT` and `PRISMA_QUERY_ENGINE_LIBRARY` must identify
+the same release and its packaged engine. Add the new cache directory to the
+Web unit's `ReadWritePaths`. Reload systemd before starting either unit, and
+keep the previous drop-ins and environment file for recovery.
 Check the effective startup configuration of both units and run the
 [native payload identity smoke](./OPERATIONS.md#post-deployment-smoke) before
 resuming the updater.

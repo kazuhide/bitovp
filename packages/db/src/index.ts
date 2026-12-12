@@ -99,6 +99,7 @@ export type {
 export {
 	admitFileQcPublication,
 	attemptLeaseAvailable,
+	authorizeFileQcStageStart,
 	beginFileQcPromotion,
 	claimFileQcPublicationAttempt,
 	completeFileQcPublication,

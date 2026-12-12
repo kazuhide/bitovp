@@ -75,7 +75,7 @@ export async function reconcileStartFailure(
 /** Internal control for one owned START; it never aborts an in-flight request. */
 export type StartRetryControl = {
 	check(attempted: boolean): Promise<void>;
-	beforeSend?(): Promise<void>;
+	beforeSend?(attempted: boolean): Promise<void>;
 	sleep(ms: number): Promise<void>;
 };
 
@@ -146,7 +146,7 @@ export async function startWithRetry1004<T>(
 				}
 				if (beforeSend) {
 					await check();
-					await controlled(beforeSend);
+					await controlled(() => beforeSend(attempted));
 				}
 				attempted = true;
 				return send();

@@ -1185,7 +1185,6 @@ const processorDeps: LiveChannelDeps = {
 const orchestrate = tenantService(() =>
 	createOrchestratorProcessor({
 		...processorDeps,
-		isOrganizationActive,
 		validateInputPreparation: async (plan) => {
 			if (plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH")) {
 				if (

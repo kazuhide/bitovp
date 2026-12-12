@@ -390,6 +390,28 @@ export async function claimFileQcPublicationAttempt(
 	});
 }
 
+/** Order an immediate provider START against cancellation and organization deactivation. */
+export async function authorizeFileQcStageStart(
+	prisma: AppPrismaClient,
+	lease: FileQcPublicationLease,
+): Promise<"AUTHORIZED" | "CANCELED" | "INACTIVE" | "LEASE_LOST"> {
+	const organizationId = requireFileQcOrganization(prisma);
+	return prisma.$transaction(async (tx) => {
+		const job = await lockEncodingJob(tx, organizationId, lease.id);
+		if (
+			job?.fileQcPublicationPhase !== "ADMITTED" ||
+			job.qcOverriddenAt ||
+			!holdsLiveAttempt(job, lease, await fileQcDatabaseTime(tx))
+		)
+			return "LEASE_LOST";
+		if (job.cancelRequested) return "CANCELED";
+		const active = await lockActivePublicationOrganization(tx);
+		if (!holdsLiveAttempt(job, lease, await fileQcDatabaseTime(tx)))
+			return "LEASE_LOST";
+		return active ? "AUTHORIZED" : "INACTIVE";
+	});
+}
+
 /** Update the staging journal or release it while the exact owner is live. */
 export async function updateFileQcStagingAttempt(
 	prisma: AppPrismaClient,

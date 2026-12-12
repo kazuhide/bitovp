@@ -44,6 +44,7 @@ import {
 } from "./file-qc-jobs";
 import {
 	admitFileQcPublication,
+	authorizeFileQcStageStart,
 	beginFileQcPromotion,
 	claimFileQcPublicationAttempt,
 	completeFileQcPublication,
@@ -4866,6 +4867,139 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(
 				await a.fileQcJob.count({ where: { encodingJobId: lease.id } }),
 			).toBe(0);
+		}, 15_000);
+
+		it("orders File QC staging START after cancellation and organization deactivation", async () => {
+			async function authorizeAfterLock(
+				lease: FileQcPublicationLease,
+				owner: AppPrismaClient,
+				lock: (tx: AppTransactionClient) => Promise<unknown>,
+				waitingQuery: string,
+			) {
+				const locked = barrier<number>();
+				const release = barrier<void>();
+				const change = owner.$transaction(
+					async (tx) => {
+						await lock(tx);
+						locked.resolve(await backendPid(tx));
+						await release.promise;
+					},
+					{ timeout: 10_000 },
+				);
+				let authorization: ReturnType<typeof authorizeFileQcStageStart>;
+				let settled: Promise<unknown> | undefined;
+				let ended = false;
+				let waited = false;
+				try {
+					const holder = await Promise.race([
+						locked.promise,
+						change.then(() => {
+							throw new Error("Expected a concurrent authorization lock");
+						}),
+					]);
+					authorization = authorizeFileQcStageStart(a, lease).finally(() => {
+						ended = true;
+					});
+					settled = Promise.allSettled([authorization]);
+					await expect
+						.poll(async () => {
+							const [state] = await admin.$queryRaw<{ waiting: boolean }[]>`
+							SELECT EXISTS (
+								SELECT 1 FROM pg_stat_activity
+								WHERE datname = current_database() AND query LIKE ${waitingQuery}
+									AND ${holder}::integer = ANY(pg_blocking_pids(pid))
+							) AS waiting`;
+							waited ||= state?.waiting === true;
+							return waited || ended;
+						})
+						.toBe(true);
+				} finally {
+					release.resolve();
+					await Promise.all([change, settled]);
+				}
+				return { decision: await authorization, waited };
+			}
+
+			const canceled = await publicationFixture();
+			const paused = await publicationFixture();
+			const canceledWhere = { id: canceled.lease.id };
+			const pausedWhere = { id: paused.lease.id };
+			await expect(authorizeFileQcStageStart(a, canceled.lease)).resolves.toBe(
+				"AUTHORIZED",
+			);
+			await expect(authorizeFileQcStageStart(b, canceled.lease)).resolves.toBe(
+				"LEASE_LOST",
+			);
+			await expect(
+				authorizeFileQcStageStart(a, {
+					...canceled.lease,
+					attemptClaimedAt: new Date(
+						canceled.lease.attemptClaimedAt.getTime() - 1,
+					),
+				}),
+			).resolves.toBe("LEASE_LOST");
+
+			await expect(
+				authorizeAfterLock(
+					canceled.lease,
+					a,
+					(tx) =>
+						tx.encodingJob.update({
+							where: canceledWhere,
+							data: { cancelRequested: true },
+						}),
+					'%"EncodingJob"%FOR UPDATE%',
+				),
+			).resolves.toEqual({ decision: "CANCELED", waited: true });
+			await expect(
+				a.encodingJob.findUniqueOrThrow({ where: canceledWhere }),
+			).resolves.toMatchObject({
+				fileQcPublicationPhase: "ADMITTED",
+				status: "RUNNING",
+				cancelRequested: true,
+				attemptClaimedAt: canceled.lease.attemptClaimedAt,
+			});
+
+			const activityQuery = "%bitovp_lock_file_qc_publication_active_org()%";
+			try {
+				await expect(
+					authorizeAfterLock(
+						paused.lease,
+						admin,
+						(tx) =>
+							tx.organization.update({
+								where: { id: orgA },
+								data: { active: false },
+							}),
+						activityQuery,
+					),
+				).resolves.toEqual({ decision: "INACTIVE", waited: true });
+				await expect(
+					a.encodingJob.findUniqueOrThrow({ where: pausedWhere }),
+				).resolves.toMatchObject({
+					fileQcPublicationPhase: "ADMITTED",
+					status: "RUNNING",
+					cancelRequested: false,
+					attemptClaimedAt: paused.lease.attemptClaimedAt,
+				});
+			} finally {
+				await admin.organization.update({
+					where: { id: orgA },
+					data: { active: true },
+				});
+			}
+			await expect(authorizeFileQcStageStart(a, paused.lease)).resolves.toBe(
+				"AUTHORIZED",
+			);
+			await expect(
+				runPastPublicationAttemptDeadline(
+					paused.lease.id,
+					(tx) =>
+						tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${orgA}::uuid FOR UPDATE`,
+					activityQuery,
+					(lease) => authorizeFileQcStageStart(a, lease),
+				),
+			).resolves.toBe("LEASE_LOST");
 		}, 15_000);
 
 		it("commits only a qualified staged submission and atomically reserves its distinct object keys", async () => {

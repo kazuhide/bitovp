@@ -29,6 +29,7 @@ import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline
 import {
 	type AppPrismaClient,
 	attemptLeaseAvailable,
+	authorizeFileQcStageStart,
 	autoTriggerKey,
 	claimFileQcPublicationAttempt,
 	createAndPinFileQcPublicationReport,
@@ -115,8 +116,6 @@ export type OrchestratorDeps = {
 	fileQcStaging?: FileQcStagingDriver;
 	/** Available only to a trusted File QC publication runner. */
 	fileQcDelivery?: FileQcDeliveryHandler;
-	/** Consult the live organization before a fresh staged provider START. */
-	isOrganizationActive?: (organizationId: string) => Promise<boolean>;
 	validateInputPreparation?: (
 		plan: import("@bitovp/core").EncodingPlan,
 	) => Promise<void>;
@@ -1143,11 +1142,24 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
 						...(stagedPublication && {
-							beforeSend: async () => {
-								if (!(await deps.isOrganizationActive?.(row.organizationId)))
-									throw new Error(
-										"Organization is inactive; starting File QC staging was suppressed.",
-									);
+							beforeSend: async (attempted) => {
+								if (!heldAt) throw new AttemptLeaseLostError(encodingJobId);
+								const authorization = await authorizeFileQcStageStart(
+									deps.prisma,
+									{ id: encodingJobId, attemptClaimedAt: heldAt },
+								);
+								switch (authorization) {
+									case "AUTHORIZED":
+										return;
+									case "CANCELED":
+										throw new CancelRequested(stampStep ?? "start", !attempted);
+									case "INACTIVE":
+										throw new Error(
+											"Organization is inactive; starting File QC staging was suppressed.",
+										);
+									case "LEASE_LOST":
+										throw new AttemptLeaseLostError(encodingJobId);
+								}
 							},
 						}),
 						sleep: deps.sleep,

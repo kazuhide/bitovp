@@ -36,6 +36,7 @@ import {
 	VerificationProviderIdDefinitelyNotPersistedError,
 	VerificationProviderOwnershipLostError,
 } from "./stamping-fetch";
+import { startWithRetry1004 } from "./start-1004-retry";
 
 const fixturePath = join(
 	__dirname,
@@ -5996,21 +5997,57 @@ describe("trusted staged File QC publication", () => {
 		expect(h.completion).not.toHaveBeenCalled();
 	});
 
+	it("does not send a staged START when cancellation wins the final authorization", async () => {
+		const h = publicationSetup();
+		const authorize = vi
+			.spyOn(db, "authorizeFileQcStageStart")
+			.mockImplementationOnce(async () => {
+				await Promise.resolve();
+				h.row.cancelRequested = true;
+				return "CANCELED";
+			});
+		const deps = {
+			...h.deps,
+			fileQcStaging: { qualify: h.qualify },
+			makeSdk: (options: Parameters<OrchestratorDeps["makeSdk"]>[0]) => ({
+				...h.sdk,
+				startEncoding: async (...args: Parameters<SdkOps["startEncoding"]>) =>
+					(
+						await startWithRetry1004(
+							() => h.sdk.startEncoding(...args),
+							() => h.sdk.getEncodingStatus(args[0]),
+							options.startControl,
+						)
+					).result,
+			}),
+		};
+
+		await expect(
+			createOrchestratorProcessor(deps)({ encodingJobId: JOB_ID }),
+		).resolves.toMatchObject({ status: "CANCELED" });
+		expect(authorize).toHaveBeenCalledExactlyOnceWith(h.prisma, {
+			id: JOB_ID,
+			attemptClaimedAt: expect.any(Date),
+		});
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+
 	it("does not dispatch staged START when the organization deactivates during provider qualification", async () => {
 		const h = publicationSetup();
 		let active = true;
 		h.io.assertStartBindings.mockImplementationOnce(async () => {
 			active = false;
 		});
-		const isOrganizationActive = vi.fn(async () => active);
+		const authorize = vi
+			.spyOn(db, "authorizeFileQcStageStart")
+			.mockImplementationOnce(async () => (active ? "AUTHORIZED" : "INACTIVE"));
 		const deps = {
 			...h.deps,
 			fileQcStaging: { qualify: h.qualify },
-			isOrganizationActive,
 			makeSdk: (options: Parameters<OrchestratorDeps["makeSdk"]>[0]) => ({
 				...h.sdk,
 				startEncoding: async (...args: Parameters<SdkOps["startEncoding"]>) => {
-					await options.startControl?.beforeSend?.();
+					await options.startControl?.beforeSend?.(false);
 					return h.sdk.startEncoding(...args);
 				},
 			}),
@@ -6018,9 +6055,10 @@ describe("trusted staged File QC publication", () => {
 		await expect(
 			createOrchestratorProcessor(deps)({ encodingJobId: JOB_ID }),
 		).rejects.toThrow("Organization is inactive");
-		expect(isOrganizationActive).toHaveBeenCalledExactlyOnceWith(
-			publicationOrganization,
-		);
+		expect(authorize).toHaveBeenCalledExactlyOnceWith(h.prisma, {
+			id: JOB_ID,
+			attemptClaimedAt: expect.any(Date),
+		});
 		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
 		expect(h.row).toMatchObject({
 			status: "ERROR",

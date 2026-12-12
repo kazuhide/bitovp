@@ -150,6 +150,17 @@ Pause native update activation, drain File QC work, stop database writers,
 and verify the backup and restore before applying the reviewed migration with
 the administrative migration wrapper. Advance Web and all Workers, including
 the dedicated QC worker when configured, to the matching reviewed release.
+For an installation managed by the native main updater, prepare the reviewed
+release under the protected maintenance release directory. Update both
+`zz-bitovp-main.conf` systemd drop-ins to the new release's `WorkingDirectory`
+and packaged `ExecStart`, and point their `EnvironmentFile` at the corresponding
+root-owned `release-<commit>.env`. Its `BITOVP_COMMIT` and
+`PRISMA_QUERY_ENGINE_LIBRARY` must identify the same release and its packaged
+engine. Set the Web cache path for that release. Reload systemd before starting
+either unit, and keep the previous drop-ins and environment file for recovery.
+Check the effective startup configuration of both units and run the
+[native payload identity smoke](./OPERATIONS.md#post-deployment-smoke) before
+resuming the updater.
 
 Before reopening admission and resuming updates from main, verify the running
 release and migration ledger, tenant isolation, existing FULL reports, and a

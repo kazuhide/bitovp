@@ -1,11 +1,11 @@
 import "server-only";
 import {
-	assertStorageEndpointAllowed,
 	parseStorageEndpointAllowlist,
 	type SourceIdentity,
 } from "@bitovp/core";
 import type { CredentialSummary } from "@bitovp/db";
 import {
+	assertGenericS3ObjectEndpointAllowed,
 	type BrowserCredential,
 	createBrowserForCredential,
 	describeStorageError,
@@ -18,6 +18,8 @@ import type { FileQcPlaybackStorage } from "@/app/qc/files/file-qc-shared";
 import { customerErrorDetails } from "@/lib/customer-error";
 import type { getServerContext } from "./context";
 import { jsonError } from "./http";
+
+export type FileQcPlaybackBinding = FileQcPlaybackStorage & { bucket: string };
 
 /** undefined = variable absent (unrestricted, warned); throws on set-but-empty. */
 function storageEndpointAllowlist(): readonly string[] | undefined {
@@ -87,7 +89,7 @@ async function resolveStorageBrowser(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
 	stopIf?: (config: Record<string, unknown>) => boolean,
-	options?: { readTimeoutMs: number; playbackStorage?: FileQcPlaybackStorage },
+	options?: { readTimeoutMs: number; playbackStorage?: FileQcPlaybackBinding },
 ) {
 	const credential = await ctx.credentials.get(credentialId);
 	if (!credential) {
@@ -98,11 +100,11 @@ async function resolveStorageBrowser(
 	const config = (credential.config ?? {}) as Record<string, unknown>;
 	if (
 		playbackStorage &&
-		!matchesFileQcPlaybackStorage(
+		!(await permitsFileQcPlayback(
 			credential,
 			ctx.tenant?.organizationId,
 			playbackStorage,
-		)
+		))
 	)
 		return "stopped" as const;
 	/**
@@ -153,43 +155,26 @@ async function resolveStorageBrowser(
 	return { browser, browserCredential };
 }
 
-function matchesFileQcPlaybackStorage(
+async function permitsFileQcPlayback(
 	credential: CredentialSummary,
 	organizationId: string | undefined,
-	storage: FileQcPlaybackStorage,
+	storage: FileQcPlaybackBinding,
 ) {
-	return (
-		credential.organizationId === organizationId &&
-		credential.provider === storage.provider &&
-		fileQcStorageNamespace({
-			provider: credential.provider,
-			config: (credential.config ?? {}) as Record<string, unknown>,
-		}) === storage.namespaceId
-	);
-}
-
-export async function fileQcPlaybackCredentialMatches(
-	ctx: Awaited<ReturnType<typeof getServerContext>>,
-	credentialId: string,
-	storage: FileQcPlaybackStorage,
-) {
-	const credential = await ctx.credentials.get(credentialId);
 	try {
+		const { provider } = credential;
+		const config = (credential.config ?? {}) as Record<string, unknown>;
 		if (
-			!credential ||
-			!matchesFileQcPlaybackStorage(
-				credential,
-				ctx.tenant?.organizationId,
-				storage,
-			)
+			credential.organizationId !== organizationId ||
+			provider !== storage.provider ||
+			fileQcStorageNamespace({ provider, config }) !== storage.namespaceId
 		)
 			return false;
-
-		if (credential.provider === "GENERIC_S3") {
-			const { host } = (credential.config ?? {}) as Record<string, unknown>;
-			if (typeof host !== "string") return false;
-			assertStorageEndpointAllowed(host, storageEndpointAllowlist(), () => {});
-		}
+		if (provider === "GENERIC_S3")
+			await assertGenericS3ObjectEndpointAllowed(
+				config,
+				storage.bucket,
+				storageEndpointAllowlist(),
+			);
 		return true;
 	} catch {
 		// Historical File QC reports remain readable when playback is unavailable.
@@ -197,10 +182,21 @@ export async function fileQcPlaybackCredentialMatches(
 	}
 }
 
+export async function fileQcPlaybackCredentialMatches(
+	ctx: Awaited<ReturnType<typeof getServerContext>>,
+	credentialId: string,
+	storage: FileQcPlaybackBinding,
+) {
+	const credential = await ctx.credentials.get(credentialId);
+	return credential
+		? permitsFileQcPlayback(credential, ctx.tenant?.organizationId, storage)
+		: false;
+}
+
 export async function fileQcBrowserForCredentialId(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
-	playbackStorage?: FileQcPlaybackStorage,
+	playbackStorage?: FileQcPlaybackBinding,
 ) {
 	const resolved = await resolveStorageBrowser(ctx, credentialId, undefined, {
 		readTimeoutMs: 15_000,

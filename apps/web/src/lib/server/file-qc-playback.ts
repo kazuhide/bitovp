@@ -92,7 +92,7 @@ function fileQcPlaybackSource(job: PlaybackSourceRow, organizationId: string) {
 		return {
 			video,
 			proof,
-			storage,
+			storage: { ...storage, bucket: job.bucket },
 			target: {
 				credentialId: job.credentialId,
 				bucket: job.bucket,

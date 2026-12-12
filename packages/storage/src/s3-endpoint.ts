@@ -1,6 +1,7 @@
-import type { S3Client } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import {
 	assertStorageEndpointAllowed,
+	bucketAddressing,
 	parseStorageEndpointAllowlist,
 } from "@bitovp/core";
 
@@ -20,6 +21,45 @@ export function genericS3HostnameCheck(
 	if (allowed.length === 0) return undefined;
 	return (hostname) =>
 		assertStorageEndpointAllowed(hostname, allowed, () => {});
+}
+
+/** Check the same bucket endpoint the S3 SDK will use without making a request. */
+export async function assertGenericS3ObjectEndpointAllowed(
+	config: Record<string, unknown>,
+	bucket: string,
+	endpointAllowlist?: readonly string[],
+): Promise<void> {
+	const addressing = bucketAddressing("GENERIC_S3", config);
+	if (!addressing || typeof config.host !== "string")
+		throw new Error("Invalid S3 endpoint");
+	const check = genericS3HostnameCheck(config.host, { endpointAllowlist });
+	if (!check) return;
+
+	const client = new S3Client({
+		endpoint: addressing.origin,
+		region: addressing.region,
+		forcePathStyle: addressing.pathStyle,
+	});
+	try {
+		const [useFips, useDualStack] = await Promise.all([
+			client.config.useFipsEndpoint(),
+			client.config.useDualstackEndpoint(),
+		]);
+		const endpoint = client.config.endpointProvider(
+			{
+				Bucket: bucket,
+				Endpoint: addressing.origin,
+				ForcePathStyle: addressing.pathStyle,
+				Region: addressing.region,
+				UseFIPS: useFips,
+				UseDualStack: useDualStack,
+			},
+			{},
+		);
+		check(endpoint.url.hostname);
+	} finally {
+		client.destroy();
+	}
 }
 
 export function addS3HostnameCheck(

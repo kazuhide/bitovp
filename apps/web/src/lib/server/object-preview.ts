@@ -6,10 +6,10 @@ import {
 	type ObjectStorageBrowser,
 	ObjectVersionMismatchError,
 } from "@bitovp/storage";
-import type { FileQcPlaybackStorage } from "@/app/qc/files/file-qc-shared";
 import type { getServerContext } from "./context";
 import {
 	browserForCredentialId,
+	type FileQcPlaybackBinding,
 	fileQcBrowserForCredentialId,
 } from "./storage";
 export type ObjectPreviewTarget = {
@@ -43,7 +43,7 @@ export async function serveObjectPreview(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	req: Request,
 	target: ObjectPreviewTarget,
-	playbackStorage?: FileQcPlaybackStorage,
+	playbackStorage?: FileQcPlaybackBinding,
 ): Promise<Response> {
 	const raw = req.headers.get("range");
 	let start = 0;

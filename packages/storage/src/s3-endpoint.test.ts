@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBrowserForCredential } from "./factory";
 import { probeReaperForCredential } from "./reaper";
+import { assertGenericS3ObjectEndpointAllowed } from "./s3-endpoint";
 
 const transport = vi.hoisted(() =>
 	vi.fn(async (_request: { hostname: string; path: string }) => {
@@ -42,6 +43,24 @@ beforeEach(() => {
 	transport.mockClear();
 });
 afterEach(() => vi.unstubAllEnvs());
+
+it("resolves playback eligibility without invoking the storage transport", async () => {
+	await expect(
+		assertGenericS3ObjectEndpointAllowed(credential.config, bucket, [baseHost]),
+	).rejects.toMatchObject(blockedBucket);
+	await expect(
+		assertGenericS3ObjectEndpointAllowed(credential.config, bucket, [
+			baseHost,
+			bucketHost,
+		]),
+	).resolves.toBeUndefined();
+	await expect(
+		assertGenericS3ObjectEndpointAllowed(credential.config, "dotted.bucket", [
+			baseHost,
+		]),
+	).resolves.toBeUndefined();
+	expect(transport).not.toHaveBeenCalled();
+});
 
 it("checks the SDK-resolved hostname with an exact base-only allowlist", async () => {
 	const browser = createBrowserForCredential(credential, {

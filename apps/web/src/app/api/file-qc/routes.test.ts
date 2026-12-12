@@ -537,6 +537,29 @@ it.each([
 	},
 	{
 		provider: "GENERIC_S3",
+		config: {
+			host: "objects.example.invalid",
+			port: 9000,
+			ssl: true,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		namespaceId: "https://objects.example.invalid:9000",
+		canPreview: false,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: {
+			host: "objects.example.invalid",
+			port: 9000,
+			ssl: true,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		namespaceId: "https://objects.example.invalid:9000",
+		bucketHostnameAllowed: true,
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
 		config: { host: "archived.example.invalid", port: 9000, ssl: true },
 		namespaceId: "https://archived.example.invalid:9000",
 		canPreview: false,
@@ -558,11 +581,12 @@ it.each([
 	config,
 	namespaceId,
 	canPreview,
+	bucketHostnameAllowed,
 }) => {
-	vi.stubEnv(
-		"STORAGE_ENDPOINT_ALLOWED_HOSTS",
-		"objects.example.invalid,replacement.example.invalid",
-	);
+	const hosts = ["objects.example.invalid", "replacement.example.invalid"];
+	if (bucketHostnameAllowed)
+		hosts.push(`${body.bucket}.objects.example.invalid`);
+	vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", hosts.join(","));
 	const operator = context("OPERATOR");
 	const now = Date.now();
 	mocks.context.mockResolvedValue({

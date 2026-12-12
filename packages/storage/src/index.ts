@@ -24,6 +24,7 @@ export {
 } from "./reaper";
 export type { S3BrowserOptions } from "./s3";
 export { createS3Browser } from "./s3";
+export { assertGenericS3ObjectEndpointAllowed } from "./s3-endpoint";
 export type {
 	SearchObjectsInput,
 	SearchObjectsResult,

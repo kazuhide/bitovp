@@ -241,6 +241,34 @@ const analysis = normalizeSceneAnalysis({
 		},
 	],
 });
+const subjectAnalysis = normalizeSceneAnalysis({
+	metadata: { version: "1.211.0" },
+	duration: 10,
+	scenes: [
+		{
+			id: JOB,
+			title: "Shot scene",
+			startInSeconds: 0,
+			endInSeconds: 10,
+			shots: [
+				{
+					startInSeconds: 2,
+					endInSeconds: 5,
+					mainSubjects: [
+						{
+							classification: "Observed person",
+							description: "At this shot",
+							appearanceTimeInSeconds: 1,
+							centerX: 20,
+							centerY: 30,
+							box2d: [200, 100, 700, 800],
+						},
+					],
+				},
+			],
+		},
+	],
+});
 
 describe("PlaybackSurface — scene overlay", () => {
 	it("emits the media clock to fresh callback props without reloading and clears it on failure", async () => {
@@ -339,39 +367,12 @@ describe("PlaybackSurface — scene overlay", () => {
 		fireEvent.loadedMetadata(video);
 		expect(dimensions).toHaveBeenCalledTimes(calls);
 	});
-	it("toggles current-shot subject observations independently from summaries", async () => {
-		const sceneAnalysis = normalizeSceneAnalysis({
-			metadata: { version: "1" },
-			duration: 10,
-			scenes: [
-				{
-					id: JOB,
-					title: "Shot scene",
-					startInSeconds: 0,
-					endInSeconds: 10,
-					shots: [
-						{
-							startInSeconds: 2,
-							endInSeconds: 5,
-							mainSubjects: [
-								{
-									classification: "Observed person",
-									description: "At this shot",
-									appearanceTimeInSeconds: 1,
-									centerX: 20,
-									centerY: 30,
-								},
-							],
-						},
-					],
-				},
-			],
-		});
+	it("uses shot-level centers on an adaptive source independently from scene summaries", async () => {
 		const view = renderL(
 			<PlaybackSurface
 				url={URL_HLS}
 				kind="HLS"
-				sceneAnalysis={sceneAnalysis}
+				sceneAnalysis={subjectAnalysis}
 			/>,
 		);
 		await waitFor(() => expect(attached).toHaveLength(2));
@@ -390,6 +391,12 @@ describe("PlaybackSurface — scene overlay", () => {
 			screen.getByRole("checkbox", { name: "Show subject observations" }),
 		);
 		expect(await screen.findByText("Observed person")).toBeInTheDocument();
+		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		fireEvent(video, new Event("resize"));
+		expect(screen.getByTitle("At this shot")).toHaveStyle({
+			left: "20%",
+			top: "30%",
+		});
 		fireEvent.click(
 			screen.getByRole("checkbox", { name: "Show scene overlay" }),
 		);
@@ -401,6 +408,41 @@ describe("PlaybackSurface — scene overlay", () => {
 		act(() => fatal?.());
 		expect(screen.queryByText("Observed person")).not.toBeInTheDocument();
 		expect(attached).toHaveLength(2);
+	});
+	it.each([
+		"url",
+		"kind",
+	] as const)("clears an enabled file rectangle when the preview %s changes at equal dimensions", (changed) => {
+		const file = "https://example.test/preview";
+		const preview = (url: string, kind: "MP4" | "WEBM") => (
+			<PlaybackSurface url={url} kind={kind} sceneAnalysis={subjectAnalysis} />
+		);
+		const view = renderL(preview(file, "MP4"));
+		const video = view.container.querySelector("video");
+		if (!video) throw new Error("Missing video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			clientWidth: { value: 400 },
+			clientHeight: { value: 225 },
+			videoWidth: { value: 1920 },
+			videoHeight: { value: 1080 },
+		});
+		const toggle = screen.getByRole("checkbox", {
+			name: "Show subject observations",
+		});
+		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		fireEvent.click(toggle);
+		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
+		view.rerender(
+			changed === "url"
+				? preview(`${file}?alternate=1`, "MP4")
+				: preview(file, "WEBM"),
+		);
+		expect(toggle).not.toBeChecked();
+		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		view.rerender(preview(file, "MP4"));
+		expect(toggle).not.toBeChecked();
 	});
 	it.each([
 		"rail",

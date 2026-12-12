@@ -4,7 +4,7 @@ import {
 	normalizeSceneAnalysis,
 } from "@bitovp/core";
 import type { QueryObserverOptions } from "@tanstack/react-query";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PlaybackSurfaceProps } from "@/app/vod/jobs/[id]/playback-surface";
 import { DocumentOrganizationContext } from "@/components/providers";
@@ -112,6 +112,106 @@ it("keeps one AISA review disclosure when decoded video dimensions change", () =
 	act(() => report({ width: 1920, height: 1080 }));
 	act(() => report({ width: 1280, height: 720 }));
 	expect(screen.getAllByText(title)).toHaveLength(1);
+});
+
+it.each([
+	"HLS",
+	"DASH",
+] as const)("offers framing only on a confirmed file preview and keeps %s sample jumps at equal dimensions", (kind) => {
+	const saved = playableSource.analyses[0];
+	const scene = sourceDocument.scenes[0];
+	if (!saved || !scene) throw new Error("Missing analysis fixture");
+	const document = normalizeSceneAnalysis({
+		metadata: { version: "1.211.0" },
+		duration: sourceDocument.duration,
+		scenes: [
+			{
+				...scene,
+				type: "MAIN_CONTENT",
+				shots: [
+					{
+						startInSeconds: 2,
+						endInSeconds: 5,
+						mainSubjects: [
+							{
+								classification: "Person",
+								description: "Person at the sample",
+								appearanceTimeInSeconds: 0.75,
+								centerX: 50,
+								centerY: 50,
+								box2d: [200, 450, 800, 550],
+							},
+						],
+					},
+				],
+			},
+		],
+	});
+	renderWithQuery(
+		<SourcePanel
+			source={{
+				...playableSource,
+				analyses: [{ ...saved, document }],
+				snapshot: {
+					...playableSource.snapshot,
+					playbackLinks: [
+						{
+							key: "adaptive",
+							kind,
+							label: kind,
+							url: "https://example.test/manifest",
+							path: "manifest",
+							via: "snapshot",
+						},
+						{
+							key: "mp4",
+							kind: "MP4",
+							label: "MP4",
+							url: "https://example.test/file.mp4",
+							path: "file.mp4",
+							via: "snapshot",
+						},
+					],
+				},
+			}}
+		/>,
+	);
+	const copy = aisaCopy.en;
+	const details = screen.getByText(copy.title).closest("details");
+	if (!details) throw new Error("Missing AISA disclosure");
+	details.open = true;
+	fireEvent(details, new Event("toggle"));
+	const currentPlayer = () =>
+		playback.mock.calls.at(-1)?.[0] as PlaybackSurfaceProps | undefined;
+	const reportDimensions = () => {
+		const report = currentPlayer()?.onVideoDimensions;
+		if (!report) throw new Error("Missing video dimension listener");
+		act(() => report({ width: 1920, height: 1080 }));
+	};
+	const candidates = () =>
+		within(screen.getByRole("region", { name: copy.frames }));
+	const ratio = () =>
+		candidates().queryByRole("combobox", { name: copy.ratio });
+	const preview = screen.getByRole("combobox", { name: en.library.playback });
+	reportDimensions();
+	expect(candidates().getByText(copy.filePreviewRequired)).toBeInTheDocument();
+	expect(candidates().queryByRole("checkbox")).not.toBeInTheDocument();
+	expect(ratio()).not.toBeInTheDocument();
+	fireEvent.click(candidates().getByRole("button", { name: "Seek to 2.75s" }));
+	expect(currentPlayer()?.seekRequest?.seconds).toBe(2.75);
+
+	fireEvent.change(preview, { target: { value: "mp4" } });
+	reportDimensions();
+	expect(ratio()).not.toBeInTheDocument();
+	fireEvent.click(
+		candidates().getByRole("checkbox", { name: copy.confirmGeometry }),
+	);
+	expect(ratio()).toBeInTheDocument();
+
+	fireEvent.change(preview, { target: { value: "adaptive" } });
+	reportDimensions();
+	expect(candidates().queryByRole("checkbox")).not.toBeInTheDocument();
+	expect(ratio()).not.toBeInTheDocument();
 });
 
 it("explains private outputs instead of losing the playback reason", () => {

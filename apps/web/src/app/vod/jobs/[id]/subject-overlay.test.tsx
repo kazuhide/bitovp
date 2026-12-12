@@ -141,11 +141,17 @@ it("renders the latest sampled rectangle group on the shot clock and inside the 
 			},
 		],
 	};
-	const view = renderLocalized(
-		<SubjectOverlay host={host} analysis={analysis} time={2.49} />,
+	const overlayAt = (time: number) => (
+		<SubjectOverlay
+			host={host}
+			analysis={analysis}
+			time={time}
+			showRectangles
+		/>
 	);
+	const view = renderLocalized(overlayAt(2.49));
 	expect(screen.queryByText("First sample")).not.toBeInTheDocument();
-	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={2.5} />);
+	view.rerender(overlayAt(2.5));
 	expect(screen.getByTitle("First sample")).toHaveStyle({
 		left: "10%",
 		top: "20%",
@@ -156,17 +162,17 @@ it("renders the latest sampled rectangle group on the shot clock and inside the 
 		left: "87.5px",
 		width: "225px",
 	});
-	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={3.74} />);
+	view.rerender(overlayAt(3.74));
 	expect(screen.getByTitle("First sample")).toBeInTheDocument();
 	expect(screen.queryByText("Second sample")).not.toBeInTheDocument();
-	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={3.75} />);
+	view.rerender(overlayAt(3.75));
 	expect(screen.queryByText("First sample")).not.toBeInTheDocument();
 	expect(screen.getByTitle("Second sample")).toBeInTheDocument();
 	expect(screen.getByTitle("Same timestamp")).toBeInTheDocument();
-	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={2.5} />);
+	view.rerender(overlayAt(2.5));
 	expect(screen.getByTitle("First sample")).toBeInTheDocument();
 	expect(screen.queryByText("Second sample")).not.toBeInTheDocument();
-	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={5} />);
+	view.rerender(overlayAt(5));
 	expect(screen.queryByText("Shot endpoint")).not.toBeInTheDocument();
 	expect(screen.queryByTestId("subject-frame")).not.toBeInTheDocument();
 });

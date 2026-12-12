@@ -135,6 +135,51 @@ function prepareAppearanceMatch() {
 }
 
 describe("selected story subjects grounded in AISA coordinates", () => {
+	it("requires a unique character description before associating its box", () => {
+		const f = prepareAppearanceMatch();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		const character = fixtureItem(characters[0]);
+		const subject = fixtureItem(fixtureItem(scene.shots[0]).mainSubjects[1]);
+		subject.description = character.description;
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			subjectIndexes: [1],
+		});
+		characters.push({
+			...character,
+			name: "Nina",
+			characterAppearance: undefined,
+		});
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "FIT",
+			reason: "SUBJECT_UNRESOLVED",
+		});
+	});
+
+	it("keeps the valid exact microsecond just before the shot endpoint", () => {
+		const f = fixture();
+		const scene = fixtureItem(f.analysis.scenes[0]);
+		const shot = fixtureItem(scene.shots[0]);
+		scene.startInSeconds = shot.startInSeconds = 0.2;
+		scene.endInSeconds = shot.endInSeconds = 2.000002;
+		f.analysis.duration = 3;
+		fixtureItem(shot.mainSubjects[0]).appearanceTimeInSeconds = 1.800001;
+		f.input = buildLocalStoryInput({
+			analysis: f.analysis,
+			timeMap: {
+				...f.input.timeMap,
+				sourceStartUs: 0,
+				sourceEndUs: 3_000_000,
+				editingEndFrame: 90,
+			},
+		});
+		expect(resolveLocalStorySubjects(f)[0]).toMatchObject({
+			decision: "CROP",
+			sourceAppearanceUs: 2_000_001,
+		});
+	});
+
 	it("uses unique distinctive provider wording for a named role and refuses shared wording", () => {
 		const fixture = prepareAppearanceMatch();
 		expect(resolveLocalStorySubjects(fixture)[0]).toMatchObject({

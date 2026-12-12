@@ -38,6 +38,7 @@ it("confirms framing per preview, even when two preview links have the same dime
 	const view = renderLocalized(
 		<AisaInsights
 			document={document}
+			filePreview
 			geometry={geometry}
 			previewKey="preview-a"
 		/>,
@@ -56,6 +57,7 @@ it("confirms framing per preview, even when two preview links have the same dime
 	view.rerender(
 		<AisaInsights
 			document={document}
+			filePreview
 			geometry={geometry}
 			previewKey="preview-b"
 		/>,

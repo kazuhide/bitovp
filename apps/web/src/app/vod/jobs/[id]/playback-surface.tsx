@@ -228,12 +228,12 @@ function PlaybackAttempt({
 	const [container, setContainer] = useState<HTMLDivElement | null>(null);
 	const [playbackError, setPlaybackError] = useState<string | null>(null);
 	const useBitmovin = player?.provider === "bitmovin";
-	const dimensionSource = useMemo(
+	const sourceIdentity = useMemo(
 		() => ({ url, kind, useBitmovin }),
 		[url, kind, useBitmovin],
 	);
 	const [dimensionSample, setDimensionSample] = useState<{
-		source: typeof dimensionSource;
+		source: typeof sourceIdentity;
 		value: VideoDimensions;
 	} | null>(null);
 	const reportDimensions = useCallback(
@@ -241,18 +241,18 @@ function PlaybackAttempt({
 			setDimensionSample((previous) => {
 				if (!value) return null;
 				if (
-					previous?.source === dimensionSource &&
+					previous?.source === sourceIdentity &&
 					previous.value.width === value.width &&
 					previous.value.height === value.height
 				)
 					return previous;
-				return { source: dimensionSource, value };
+				return { source: sourceIdentity, value };
 			});
 		},
-		[dimensionSource],
+		[sourceIdentity],
 	);
 	const activeDimensions =
-		!playbackError && dimensionSample?.source === dimensionSource
+		!playbackError && dimensionSample?.source === sourceIdentity
 			? dimensionSample.value
 			: null;
 	const latestDimensionsListener = useRef(onVideoDimensions);
@@ -269,7 +269,11 @@ function PlaybackAttempt({
 	}, [playbackError]);
 	const [mediaTime, setMediaTime] = useState<number | null>(null);
 	const [showScenes, setShowScenes] = useState(true);
-	const [showSubjects, setShowSubjects] = useState(false);
+	const [showSubjectsFor, setShowSubjectsFor] = useState<
+		typeof sourceIdentity | null
+	>(null);
+	const showSubjects = showSubjectsFor === sourceIdentity;
+	const allowSubjectRectangles = isLibraryFileKind(kind);
 	const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
 	const hasSubjects = useMemo(
 		() =>
@@ -1278,11 +1282,19 @@ function PlaybackAttempt({
 						<input
 							type="checkbox"
 							checked={showSubjects}
-							onChange={(event) => setShowSubjects(event.target.checked)}
+							onChange={(event) =>
+								setShowSubjectsFor(event.target.checked ? sourceIdentity : null)
+							}
 						/>
 						{t("library.subjectOverlay")}
 					</label>
-					{showSubjects && <p className="mt-1">{aisa.overlayHint}</p>}
+					{showSubjects && (
+						<p className="mt-1">
+							{allowSubjectRectangles
+								? aisa.overlayHint
+								: aisa.adaptiveOverlayHint}
+						</p>
+					)}
 				</div>
 			)}
 			<div className="relative" ref={setOverlayHost}>
@@ -1324,6 +1336,7 @@ function PlaybackAttempt({
 						host={overlayHost}
 						analysis={sceneAnalysis}
 						time={playbackError ? null : mediaTime}
+						showRectangles={allowSubjectRectangles}
 					/>
 				)}
 			</div>

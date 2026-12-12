@@ -13,6 +13,7 @@ import {
 	preparedFrameForSourceAppearance,
 	type SceneAnalysisDocument,
 } from "@bitovp/core";
+import { aisaBoxRect, aisaSubjectSampleTime } from "@bitovp/core/aisa-insights";
 import {
 	analysisBudget,
 	analysisScratch,
@@ -239,18 +240,22 @@ export function trackingShotFromAnalysis(input: {
 			],
 		};
 	}
-	const appearanceFrame = subject
-			? input.preparedPartition
-				? preparedFrameForSourceAppearance(
-						input.preparedPartition,
-						input.shot.startInSeconds + subject.appearanceTimeInSeconds,
-					)
-				: frameAtSeconds(
-						input.shot.startInSeconds + subject.appearanceTimeInSeconds,
-						input.sourceStartUs,
-						"CEIL",
-					)
-			: endFrame,
+	const sampleTime = subject
+		? aisaSubjectSampleTime(
+				input.shot.startInSeconds,
+				input.shot.endInSeconds,
+				subject.appearanceTimeInSeconds,
+			)
+		: null;
+	const appearanceFrame =
+			sampleTime === null
+				? endFrame
+				: input.preparedPartition
+					? preparedFrameForSourceAppearance(
+							input.preparedPartition,
+							sampleTime,
+						)
+					: frameAtSeconds(sampleTime, input.sourceStartUs, "CEIL"),
 		// A new-clock seed remains the original observation. Do not move it out of
 		// an uncertain band or into a later selected window just to start a track.
 		seedFrame =
@@ -278,12 +283,7 @@ export function trackingShotFromAnalysis(input: {
 						sourceTimeUs: frameTimeUs(seedFrame),
 						...(box
 							? {
-									box: {
-										x: box[1] / 1000,
-										y: box[0] / 1000,
-										w: (box[3] - box[1]) / 1000,
-										h: (box[2] - box[0]) / 1000,
-									},
+									box: aisaBoxRect(box),
 								}
 							: {
 									center: {

@@ -26,6 +26,7 @@ import { useT } from "@/lib/i18n/context";
 type InsightsProps = {
 	document: SceneAnalysisDocument;
 	geometry?: AisaPreviewGeometry;
+	filePreview?: boolean;
 	previewKey?: string;
 	reference?: { title: string; description: string };
 	onSeek?: (time: number) => void;
@@ -229,17 +230,20 @@ function CropDiagram({
 function FrameSuggestions({
 	analysis,
 	geometry,
+	filePreview,
 	onSeek,
 }: {
 	analysis: SceneAnalysisDocument;
 	geometry?: AisaPreviewGeometry;
+	filePreview: boolean;
 	onSeek?: InsightsProps["onSeek"];
 }) {
 	const copy = useAisaCopy();
 	const candidates = useMemo(() => suggestAisaFrames(analysis), [analysis]);
 	const [aspect, setAspect] = useState<AisaFramingAspect>("9:16");
 	const [confirmed, setConfirmed] = useState(false);
-	const cropGeometry = confirmed ? geometry : undefined;
+	const fileGeometry = filePreview ? geometry : undefined;
+	const cropGeometry = confirmed ? fileGeometry : undefined;
 	return (
 		<section className="space-y-2" aria-label={copy.frames}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
@@ -266,7 +270,7 @@ function FrameSuggestions({
 				<p className="text-sm text-zinc-400">{copy.noFrames}</p>
 			) : (
 				<>
-					{geometry && (
+					{fileGeometry && (
 						<label className="flex items-start gap-2 text-sm text-zinc-300">
 							<input
 								type="checkbox"
@@ -278,7 +282,11 @@ function FrameSuggestions({
 						</label>
 					)}
 					<p className="text-xs text-zinc-400">
-						{geometry ? copy.sampleHint : copy.geometryPending}
+						{fileGeometry
+							? copy.sampleHint
+							: filePreview
+								? copy.geometryPending
+								: copy.filePreviewRequired}
 					</p>
 					<ul className="grid gap-2">
 						{candidates.map((candidate) => (
@@ -512,6 +520,7 @@ function ContentReview({
 export function AisaInsights({
 	document,
 	geometry,
+	filePreview = false,
 	previewKey,
 	reference,
 	onSeek,
@@ -533,6 +542,7 @@ export function AisaInsights({
 						key={previewKey}
 						analysis={document}
 						geometry={geometry}
+						filePreview={filePreview}
 						onSeek={onSeek}
 					/>
 					<ContentReview

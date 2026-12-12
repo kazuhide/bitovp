@@ -1,6 +1,7 @@
 import {
 	aisaBoxRect,
 	aisaSubjectSampleTime,
+	aisaSubjectSampleTimeUs,
 } from "../content-library/aisa-observation";
 import { sceneAnalysisDocumentSchema } from "../content-library/analysis";
 import {
@@ -66,14 +67,14 @@ function appearancePhrases(character: Character): string[] {
 		.filter((value) => Array.from(value).length >= 18);
 }
 
-function qualifiedAppearancePhrases(characters: Character[], key: string) {
-	const matching = characters.filter(
-		(character) => name(character.name) === key,
-	);
-	const character = matching.length === 1 ? matching[0] : undefined;
+function qualifiedAppearancePhrases(
+	characters: Character[],
+	character: Character | undefined,
+) {
 	// Age information identifies the new metadata projection, never the
 	// subject. All other characters still count as competing visual evidence.
 	if (character?.characterAppearance?.approximateAge === undefined) return [];
+
 	const otherAppearances = characters
 		.filter((other) => other !== character)
 		.flatMap((other) => [...appearancePhrases(other), name(other.description)]);
@@ -112,11 +113,25 @@ export function resolveLocalStorySubjects(options: {
 		for (const label of labels) {
 			const key = name(label);
 			const characters = scene?.content?.characters ?? [];
-			const exactCharacterDescriptions = characters
-				.filter((character) => name(character.name) === key)
-				.map((character) => name(character.description))
-				.filter(Boolean);
-			const phrases = qualifiedAppearancePhrases(characters, key);
+			const named = characters.filter(
+				(character) => name(character.name) === key,
+			);
+			if (named.length > 1) {
+				reason = "SUBJECT_AMBIGUOUS";
+				break;
+			}
+			const character = named[0];
+			const authoredDescription = character ? name(character.description) : "";
+			const uniqueDescription =
+				authoredDescription &&
+				!characters.some(
+					(other) =>
+						other !== character &&
+						name(other.description) === authoredDescription,
+				)
+					? authoredDescription
+					: undefined;
+			const phrases = qualifiedAppearancePhrases(characters, character);
 			const matches = (actual?.mainSubjects ?? []).flatMap((subject, index) => {
 				if (actual && options.input.sceneScope) {
 					const sample = aisaSubjectSampleTime(
@@ -134,7 +149,7 @@ export function resolveLocalStorySubjects(options: {
 				const description = name(subject.description);
 				return name(subject.classification) === key ||
 					description === key ||
-					exactCharacterDescriptions.includes(description) ||
+					description === uniqueDescription ||
 					phrases.some((phrase) => description.includes(phrase))
 					? [index]
 					: [];
@@ -162,21 +177,16 @@ export function resolveLocalStorySubjects(options: {
 		const appearances = selected.map(
 			(subject) => subject.appearanceTimeInSeconds,
 		);
-		const sampleTime =
+		const candidateUs =
 			actual && appearances[0] !== undefined && new Set(appearances).size === 1
-				? aisaSubjectSampleTime(
+				? aisaSubjectSampleTimeUs(
 						actual.startInSeconds,
 						actual.endInSeconds,
 						appearances[0],
 					)
 				: null;
-		const candidateUs =
-			sampleTime === null ? null : Math.ceil(sampleTime * 1_000_000);
 		const sourceAppearanceUs =
-			actual &&
 			candidateUs !== null &&
-			Number.isSafeInteger(candidateUs) &&
-			candidateUs / 1_000_000 < actual.endInSeconds &&
 			(!options.input.sceneScope ||
 				candidateUs < options.input.sceneScope.endUs)
 				? candidateUs

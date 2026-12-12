@@ -80,7 +80,10 @@ export function SourcePanel({
 	const [selectedLink, setSelectedLink] = useState("");
 	const link =
 		playable.find((item) => item.key === selectedLink) ?? playable[0];
-	const previewKey = link ? JSON.stringify([link.key, link.url]) : null;
+	const previewKey = link
+		? JSON.stringify([link.key, link.kind, link.url])
+		: null;
+	const filePreview = isLibraryFileKind(link?.kind);
 	const [videoDimensions, setVideoDimensions] = useState<{
 		previewKey: string;
 		geometry: AisaPreviewGeometry;
@@ -94,7 +97,7 @@ export function SourcePanel({
 		[previewKey],
 	);
 	const previewGeometry =
-		videoDimensions?.previewKey === previewKey
+		filePreview && videoDimensions?.previewKey === previewKey
 			? videoDimensions?.geometry
 			: undefined;
 	const seek = useCallback(
@@ -201,6 +204,7 @@ export function SourcePanel({
 										setSelectedLink(e.target.value);
 										setSeekRequest(undefined);
 										setMediaTime(null);
+										setVideoDimensions(null);
 									}}
 								>
 									{playable.map((item) => (
@@ -324,6 +328,7 @@ export function SourcePanel({
 						<AisaInsights
 							key={`insights:${analysis.id}`}
 							document={analysis.document}
+							filePreview={filePreview}
 							geometry={previewGeometry}
 							previewKey={previewKey ?? undefined}
 							reference={catalogReference}

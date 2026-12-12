@@ -1,12 +1,7 @@
 import type { NormalizedCropRect } from "../content-editing/schema";
 import { decimalParameter } from "../plan/per-title-numeric";
 
-/** A provider observation has a shot-relative sample time on a half-open interval. */
-export function aisaSubjectSampleTime(
-	start: number,
-	end: number,
-	offset: number,
-): number | null {
+function exactAisaSample(start: number, end: number, offset: number) {
 	if (
 		!Number.isFinite(start) ||
 		!Number.isFinite(end) ||
@@ -16,19 +11,42 @@ export function aisaSubjectSampleTime(
 		start >= end
 	)
 		return null;
-	if (offset === 0) return start;
-	if (start === 0) return offset < end ? offset : null;
-	// Compare the serialized decimal timestamps exactly. Binary addition can
-	// move an endpoint to the previous representable number or vice versa.
-	const first = decimalParameter(start);
-	const relative = decimalParameter(offset);
+	// The provider clock is decimal. Binary addition can move an exact
+	// endpoint to the previous representable number or vice versa.
+	const first = start === 0 ? { n: 0n, d: 1n } : decimalParameter(start);
+	const relative = offset === 0 ? { n: 0n, d: 1n } : decimalParameter(offset);
 	const stop = decimalParameter(end);
 	const scale = first.d >= relative.d ? first.d : relative.d;
 	const sample =
 		first.n * (scale / first.d) + relative.n * (scale / relative.d);
-	if (sample * stop.d >= stop.n * scale) return null;
-	const time = Number(`${sample}e-${scale.toString().length - 1}`);
+	return sample * stop.d < stop.n * scale ? { sample, scale, stop } : null;
+}
+
+/** A provider observation has a shot-relative sample time on a half-open interval. */
+export function aisaSubjectSampleTime(
+	start: number,
+	end: number,
+	offset: number,
+): number | null {
+	const exact = exactAisaSample(start, end, offset);
+	if (!exact) return null;
+	const time = Number(`${exact.sample}e-${exact.scale.toString().length - 1}`);
 	return time < end ? time : null;
+}
+
+/** Ceil onto the storage clock while excluding the shot's exact endpoint. */
+export function aisaSubjectSampleTimeUs(
+	start: number,
+	end: number,
+	offset: number,
+): number | null {
+	const exact = exactAisaSample(start, end, offset);
+	if (!exact) return null;
+	const { sample, scale, stop } = exact;
+	const ticks = (sample * 1_000_000n + scale - 1n) / scale;
+	if (ticks * stop.d >= stop.n * 1_000_000n) return null;
+	const time = Number(ticks);
+	return Number.isSafeInteger(time) ? time : null;
 }
 
 /** Retain only the part known to be inside both a shot and the selected scene. */

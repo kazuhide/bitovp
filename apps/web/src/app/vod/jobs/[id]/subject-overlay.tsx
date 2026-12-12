@@ -62,10 +62,12 @@ export function SubjectOverlay({
 	host,
 	analysis,
 	time,
+	showRectangles = false,
 }: {
 	host: HTMLDivElement | null;
 	analysis: SceneAnalysisDocument;
 	time: number | null;
+	showRectangles?: boolean;
 }) {
 	const [frame, setFrame] = useState<ReturnType<typeof fittedVideoFrame>>(null);
 	useEffect(() => {
@@ -144,15 +146,16 @@ export function SubjectOverlay({
 		() =>
 			shot?.mainSubjects.map((subject) => ({
 				subject,
-				sampleTime: subject.box2d
-					? aisaSubjectSampleTime(
-							shot.startInSeconds,
-							shot.endInSeconds,
-							subject.appearanceTimeInSeconds,
-						)
-					: null,
+				sampleTime:
+					showRectangles && subject.box2d
+						? aisaSubjectSampleTime(
+								shot.startInSeconds,
+								shot.endInSeconds,
+								subject.appearanceTimeInSeconds,
+							)
+						: null,
 			})) ?? [],
-		[shot],
+		[shot, showRectangles],
 	);
 	if (!frame || time === null || !observations.length) return null;
 	let latestSampleTime = Number.NEGATIVE_INFINITY;
@@ -170,7 +173,7 @@ export function SubjectOverlay({
 			>
 				{observations.map(({ subject, sampleTime }, index) => {
 					const key = `${subject.appearanceTimeInSeconds}-${index}`;
-					if (subject.box2d) {
+					if (showRectangles && subject.box2d) {
 						if (sampleTime !== latestSampleTime) return null;
 						const rect = aisaBoxRect(subject.box2d);
 						return (

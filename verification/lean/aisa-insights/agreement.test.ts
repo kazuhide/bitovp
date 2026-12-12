@@ -8,6 +8,7 @@ import {
 	aisaRectContains,
 	aisaSceneShotWindow,
 	aisaSubjectSampleTime,
+	aisaSubjectSampleTimeUs,
 } from "../../../packages/core/src/content-library/aisa-observation";
 
 type Box = { top: number; left: number; bottom: number; right: number };
@@ -30,6 +31,7 @@ test("Lean and production AISA metadata rules agree at timeline and box boundari
 		{ ...base, shot: { start: 700_000, end: 800_000 }, offset: 100_000 },
 		{ ...base, shot: { start: 300_000, end: 900_000 }, offset: 600_000 },
 		{ ...base, shot: { start: 700_000, end: 800_000 }, offset: 99_999 },
+		{ ...base, shot: { start: 200_000, end: 2_000_002 }, offset: 1_800_001 },
 		{ ...base, offset: 0 },
 		{ ...base, offset: 1_750_000 },
 		{ ...base, offset: 1_749_999 },
@@ -46,6 +48,10 @@ test("Lean and production AISA metadata rules agree at timeline and box boundari
 	const oracle = JSON.parse(execFileSync(checker, [], { input: JSON.stringify(probes), encoding: "utf8" }));
 	const seconds = (ticks: number) => ticks / 1_000_000;
 	const ticks = (time: number) => Math.round(time * 1_000_000);
+	assert.deepStrictEqual(
+		oracle.map((result: { sampleTime: number | null }) => result.sampleTime),
+		probes.map(({ shot, offset }) => aisaSubjectSampleTimeUs(seconds(shot.start), seconds(shot.end), seconds(offset))),
+	);
 	assert.deepStrictEqual(oracle, probes.map(({ shot, scene, offset, outer, inner, assetDuration, scoreThousandths }) => {
 		const sample = aisaSubjectSampleTime(seconds(shot.start), seconds(shot.end), seconds(offset));
 		const range = aisaSceneShotWindow(seconds(scene.start), seconds(scene.end), seconds(shot.start), seconds(shot.end));

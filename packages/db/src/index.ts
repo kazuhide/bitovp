@@ -107,6 +107,7 @@ export {
 	FILE_QC_PUBLICATION_TRIGGER_PREFIX,
 	fileQcPublicationTriggerKey,
 	findRecoverableFileQcPublications,
+	findTerminalFileQcPublicationIds,
 	loadFileQcPromotion,
 	ownsFileQcPublicationDeliveryAttempt,
 	pinFileQcPublicationReport,

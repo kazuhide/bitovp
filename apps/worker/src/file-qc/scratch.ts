@@ -116,6 +116,55 @@ function parseSpoolName(name: string): SpoolLease | null {
 		: null;
 }
 
+const PUBLICATION_SPOOL_BATCH_SIZE = 32;
+
+/** Reclaim named publication spools only after their retained DB rows terminate. */
+export function createFileQcPublicationSpoolReclaimer(
+	root: string,
+	findTerminalJobs: (ids: string[]) => Promise<string[]>,
+) {
+	const positions = new Map<string, string>();
+	return async (organizationId: string, signal: AbortSignal) => {
+		signal.throwIfAborted();
+		const location = tenantSpoolRoot(root, organizationId, "publication");
+		if (!(await isPrivateFileQcDirectory(location))) return;
+
+		const after = positions.get(organizationId) ?? "";
+		const names = (await readdir(location))
+			.filter((name) => name > after && parseSpoolName(name))
+			.sort();
+		const batch = names.slice(0, PUBLICATION_SPOOL_BATCH_SIZE);
+		const last = batch.at(-1);
+		if (last && names.length > batch.length)
+			positions.set(organizationId, last);
+		else positions.delete(organizationId);
+
+		const owned: { id: string; path: string }[] = [];
+		for (const name of batch) {
+			signal.throwIfAborted();
+			const spool = parseSpoolName(name);
+			const path = join(location, name);
+			if (spool && (await isPrivateFileQcDirectory(path)))
+				owned.push({ id: spool.id, path });
+		}
+		if (owned.length === 0) return;
+
+		// Snapshot names before asking the DB. A newly allocated spool is not in this batch.
+		const terminal = new Set(
+			await findTerminalJobs([...new Set(owned.map(({ id }) => id))]),
+		);
+		signal.throwIfAborted();
+		if (!(await isPrivateFileQcDirectory(location))) return;
+		for (const { id, path } of owned) {
+			signal.throwIfAborted();
+			if (terminal.has(id) && (await isPrivateFileQcDirectory(path))) {
+				signal.throwIfAborted();
+				await rm(path, { recursive: true, force: true });
+			}
+		}
+	};
+}
+
 const MAX_PREVIOUS_JOB_SPOOLS = 32;
 
 /** Snapshot prior allocations before checking the attempt that can remove them. */

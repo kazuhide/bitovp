@@ -52,6 +52,7 @@ import {
 	type FileQcPublicationLease,
 	fileQcPublicationTriggerKey,
 	findRecoverableFileQcPublications,
+	findTerminalFileQcPublicationIds,
 	loadFileQcPromotion,
 	pinFileQcPublicationReport,
 	prepareFileQcPublication,
@@ -4674,6 +4675,67 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 				}),
 			).rejects.toThrow("EncodingJob_file_qc_publication_key_roles");
+
+			// No Redis delivery was created. The committed row remains the recovery source.
+			const [id] = ids;
+			if (!id) throw new Error("The staged encoding was not admitted");
+			const job = { id, organizationId: orgA };
+			const recovery = { recoverQueuedStaging: true };
+			const now = await a.$transaction(fileQcDatabaseTime);
+			const old = new Date(now.getTime() - 60_000);
+			const scheduled = expect.objectContaining({ id });
+			await a.encodingJob.update({ where: { id }, data: { updatedAt: now } });
+			await expect(
+				findRecoverableFileQcPublications(a, recovery),
+			).resolves.not.toContainEqual(scheduled);
+			await a.encodingJob.update({ where: { id }, data: { updatedAt: old } });
+			await expect(
+				findRecoverableFileQcPublications(a),
+			).resolves.not.toContainEqual(scheduled);
+			await expect(
+				findRecoverableFileQcPublications(a, recovery),
+			).resolves.toContainEqual({
+				...job,
+				initialDelivery: true,
+			});
+			await expect(
+				findRecoverableFileQcPublications(b, recovery),
+			).resolves.not.toContainEqual(scheduled);
+
+			const attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
+			if (!attemptClaimedAt)
+				throw new Error("The queued encoding could not be claimed");
+			await a.encodingJob.update({ where: { id }, data: { updatedAt: old } });
+			await expect(
+				findRecoverableFileQcPublications(a, recovery),
+			).resolves.not.toContainEqual(scheduled);
+			await a.encodingJob.update({
+				where: { id },
+				data: { cancelRequested: true, updatedAt: old },
+			});
+			await expect(
+				findRecoverableFileQcPublications(a, recovery),
+			).resolves.not.toContainEqual(scheduled);
+			await expect(findTerminalFileQcPublicationIds(a, [id])).resolves.toEqual(
+				[],
+			);
+			await expect(
+				updateFileQcStagingAttempt(
+					a,
+					{ id, attemptClaimedAt },
+					{
+						data: { status: "CANCELED", fileQcPublicationPhase: "CANCELED" },
+						guard: { cancelRequested: true },
+						release: true,
+					},
+				),
+			).resolves.toEqual({ attemptClaimedAt: null });
+			await expect(
+				findTerminalFileQcPublicationIds(a, [id, f.lease.id]),
+			).resolves.toEqual([id]);
+			await expect(findTerminalFileQcPublicationIds(b, [id])).resolves.toEqual(
+				[],
+			);
 		}, 15_000);
 
 		it("keeps leases paired and preserves review and series evidence boundaries", async () => {

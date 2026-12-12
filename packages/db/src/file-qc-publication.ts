@@ -85,28 +85,33 @@ const completedStagingWhere = {
 	],
 } satisfies Prisma.EncodingJobWhereInput;
 
+const cancelingStagingWhere = {
+	fileQcPublicationPhase: "ADMITTED",
+	cancelRequested: true,
+} satisfies Prisma.EncodingJobWhereInput;
+
+const queuedStagingWhere = {
+	status: "QUEUED",
+	fileQcPublicationPhase: "ADMITTED",
+	cancelRequested: false,
+	bitmovinEncodingId: null,
+	doneSteps: 0,
+	qcOverriddenAt: null,
+} satisfies Prisma.EncodingJobWhereInput;
+
 /** This bounded read schedules work. The processor must still acquire the attempt. */
 export async function findRecoverableFileQcPublications(
 	prisma: AppPrismaClient,
+	{ recoverQueuedStaging = false } = {},
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
 	return prisma.$transaction(async (tx) => {
 		const now = await fileQcDatabaseTime(tx);
-		return tx.encodingJob.findMany({
+		const jobs = await tx.encodingJob.findMany({
 			where: {
 				organizationId,
 				AND: [
 					publicationAttemptLeaseAvailable(now),
-					{
-						OR: [
-							{ status: "RUNNING" },
-							{
-								status: "QUEUED",
-								fileQcPublicationPhase: "ADMITTED",
-								cancelRequested: true,
-							},
-						],
-					},
 					{
 						OR: [
 							{ updatedAt: { lt: new Date(now.getTime() - 30_000) } },
@@ -116,28 +121,32 @@ export async function findRecoverableFileQcPublications(
 					},
 					{
 						OR: [
-							{ fileQcPublicationPhase: "ADMITTED", cancelRequested: true },
+							{ status: "QUEUED", ...cancelingStagingWhere },
+							...(recoverQueuedStaging ? [queuedStagingWhere] : []),
 							{
-								...completedStagingWhere,
-								qcOverriddenAt: null,
-							},
-							{ fileQcPublicationPhase: "PROMOTING" },
-							{
-								fileQcPublicationPhase: "AWAITING_FILE_QC",
-								cancelRequested: true,
-							},
-							{
-								fileQcPublicationPhase: "AWAITING_FILE_QC",
-								qcOverriddenAt: null,
+								status: "RUNNING",
 								OR: [
-									{ fileQcPublicationReportId: null },
+									cancelingStagingWhere,
+									{ ...completedStagingWhere, qcOverriddenAt: null },
+									{ fileQcPublicationPhase: "PROMOTING" },
 									{
-										fileQcPublicationReport: {
-											is: {
-												status: { in: terminalReportStatuses },
-												finishedAt: { not: null },
+										fileQcPublicationPhase: "AWAITING_FILE_QC",
+										cancelRequested: true,
+									},
+									{
+										fileQcPublicationPhase: "AWAITING_FILE_QC",
+										qcOverriddenAt: null,
+										OR: [
+											{ fileQcPublicationReportId: null },
+											{
+												fileQcPublicationReport: {
+													is: {
+														status: { in: terminalReportStatuses },
+														finishedAt: { not: null },
+													},
+												},
 											},
-										},
+										],
 									},
 								],
 							},
@@ -145,11 +154,48 @@ export async function findRecoverableFileQcPublications(
 					},
 				],
 			},
-			select: { id: true, organizationId: true },
+			select: {
+				id: true,
+				organizationId: true,
+				status: true,
+				cancelRequested: true,
+			},
 			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
 			take: 20,
 		});
+		return jobs.map(({ id, organizationId, status, cancelRequested }) => ({
+			id,
+			organizationId,
+			...(status === "QUEUED" && !cancelRequested
+				? { initialDelivery: true as const }
+				: {}),
+		}));
 	});
+}
+
+/** Positive authorization for reclaiming a known local publication spool. */
+export async function findTerminalFileQcPublicationIds(
+	prisma: AppPrismaClient,
+	ids: string[],
+) {
+	const organizationId = requireFileQcOrganization(prisma);
+	const terminal = await prisma.encodingJob.findMany({
+		where: {
+			organizationId,
+			id: { in: ids },
+			attemptClaimedAt: null,
+			OR: [
+				{ status: "FINISHED", fileQcPublicationPhase: "PUBLISHED" },
+				{ status: "CANCELED", fileQcPublicationPhase: "CANCELED" },
+				{
+					status: { in: ["QC_FAILED", "ERROR"] },
+					fileQcPublicationPhase: "BLOCKED",
+				},
+			],
+		},
+		select: { id: true },
+	});
+	return terminal.map(({ id }) => id);
 }
 
 export type FileQcPublicationLease = {

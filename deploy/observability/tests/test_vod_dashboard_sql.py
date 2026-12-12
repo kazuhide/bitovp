@@ -22,11 +22,11 @@ def source_fixture(container, table, fields):
     # Give the independent checker the stored typed facts before the view
     # applies its status, timing and JSON projections.
     command = f"""
-    SELECT json_agg(t) FROM (
+    SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM (
       SELECT {fields} FROM public."{table}" WHERE "organizationId"='{ORG}'
     ) t
     """
-    # Keep PostgreSQL's original JSON numbers. A Python float can turn a
+    # JSONB emits a compact line with exact PostgreSQL numbers. A float can turn a
     # fractional priority into an integer or erase a small billing correction.
     return admin_sql(container, command).strip()
 
@@ -45,7 +45,9 @@ def run_lean(checker, source, raw_fixtures=None):
     if raw_fixtures is not None:
         values.update(raw_fixtures)
     payload = "{" + ",".join(f"{json.dumps(key)}:{value}" for key, value in values.items()) + "}\n"
-    result = subprocess.run([checker], input=payload, check=True, capture_output=True, text=True)
+    result = subprocess.run([checker], input=payload, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError(f"Lean rejected the fixture ({result.returncode}): {result.stderr.strip()}")
     return json.loads(result.stdout, parse_float=Decimal)
 
 

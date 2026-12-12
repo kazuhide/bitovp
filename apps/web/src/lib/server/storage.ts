@@ -3,6 +3,7 @@ import {
 	parseStorageEndpointAllowlist,
 	type SourceIdentity,
 } from "@bitovp/core";
+import type { CredentialSummary } from "@bitovp/db";
 import {
 	type BrowserCredential,
 	createBrowserForCredential,
@@ -92,14 +93,15 @@ async function resolveStorageBrowser(
 		return null;
 	}
 	const { readTimeoutMs, playbackStorage } = options ?? {};
-	const { provider, organizationId } = credential;
+	const { provider } = credential;
 	const config = (credential.config ?? {}) as Record<string, unknown>;
 	if (
 		playbackStorage &&
-		(organizationId !== ctx.tenant?.organizationId ||
-			provider !== playbackStorage.provider ||
-			fileQcStorageNamespace({ provider, config }) !==
-				playbackStorage.namespaceId)
+		!matchesFileQcPlaybackStorage(
+			credential,
+			ctx.tenant?.organizationId,
+			playbackStorage,
+		)
 	)
 		return "stopped" as const;
 	/**
@@ -148,6 +150,42 @@ async function resolveStorageBrowser(
 		onWarning: warnUnrestrictedEndpointOnce,
 	});
 	return { browser, browserCredential };
+}
+
+function matchesFileQcPlaybackStorage(
+	credential: CredentialSummary,
+	organizationId: string | undefined,
+	storage: FileQcPlaybackStorage,
+) {
+	return (
+		credential.organizationId === organizationId &&
+		credential.provider === storage.provider &&
+		fileQcStorageNamespace({
+			provider: credential.provider,
+			config: (credential.config ?? {}) as Record<string, unknown>,
+		}) === storage.namespaceId
+	);
+}
+
+export async function fileQcPlaybackCredentialMatches(
+	ctx: Awaited<ReturnType<typeof getServerContext>>,
+	credentialId: string,
+	storage: FileQcPlaybackStorage,
+) {
+	const credential = await ctx.credentials.get(credentialId);
+	try {
+		return Boolean(
+			credential &&
+				matchesFileQcPlaybackStorage(
+					credential,
+					ctx.tenant?.organizationId,
+					storage,
+				),
+		);
+	} catch {
+		// An unresolved credential can still have a historical File QC report.
+		return false;
+	}
 }
 
 export async function fileQcBrowserForCredentialId(

@@ -86,13 +86,28 @@ const pending: FileQcDetail = {
 
 beforeEach(() => vi.resetAllMocks());
 
-it("shows the acquisition receipt with an unassessed verdict and JSON download", async () => {
+it.each([
+	{
+		identity: { versionId: "pinned-video", etag: '"fixture"' },
+		title: "Object version ID",
+		value: "pinned-video",
+	},
+	{
+		identity: { versionId: "null", etag: '"fixture"' },
+		title: "ETag",
+		value: '"fixture"',
+	},
+])("labels the structural acquisition version evidence as $title", async ({
+	identity,
+	title,
+	value,
+}) => {
 	const job: FileQcDetail = {
 		...pending,
 		status: "FINISHED",
 		mode: "FAST_STRUCTURAL",
 		progressPct: 100,
-		sourceIdentity: { size: 1024 ** 3, versionId: "pinned-video" },
+		sourceIdentity: { size: 1024 ** 3, ...identity },
 		acquisition: {
 			bytesTransferred: 2 * 1024 ** 2,
 			requests: { head: 0, range: 19 },
@@ -111,7 +126,12 @@ it("shows the acquisition receipt with an unassessed verdict and JSON download",
 	expect(screen.getByText("Structure only")).toBeInTheDocument();
 	expect(screen.getByText("2.0 MB")).toBeInTheDocument();
 	expect(screen.getByText("19")).toBeInTheDocument();
-	expect(screen.getByText("pinned-video")).toBeInTheDocument();
+	expect(
+		screen.getByText(title, { exact: true }).nextElementSibling,
+	).toHaveTextContent(value);
+	expect(
+		screen.queryByText("Object version digest", { exact: true }),
+	).not.toBeInTheDocument();
 	expect(
 		screen.queryByRole("heading", { name: "Findings" }),
 	).not.toBeInTheDocument();
@@ -122,9 +142,13 @@ it("shows the acquisition receipt with an unassessed verdict and JSON download",
 });
 
 it.each([
-	"s3:aws",
-	"https://objects.example.invalid:9000",
-])("requests the verified interval on demand and restores focus for %s", async (namespaceId) => {
+	{ namespaceId: "s3:aws", eligible: true },
+	{ namespaceId: "https://objects.example.invalid:9000", eligible: true },
+	{ namespaceId: "https://fixture.blob.core.windows.net", eligible: false },
+])("offers a verified interval only for eligible report storage ($namespaceId)", async ({
+	namespaceId,
+	eligible,
+}) => {
 	const visualFinding: FileQcFindingItem = {
 		...finding,
 		streamIndex: 0,
@@ -135,6 +159,7 @@ it.each([
 		...pending,
 		status: "FINISHED",
 		objectKey: "fixture.mp4",
+		...(eligible ? { canPreviewFindings: true } : {}),
 		sourceIdentity: { size: 32, versionId: "version-one" },
 		provenance: {
 			target: {
@@ -176,6 +201,17 @@ it.each([
 	renderWithQuery(
 		<FileQcDetailClient id={id} assetOrganizationId={org} canPreviewEvidence />,
 	);
+	await screen.findByRole("heading", { name: "Findings" });
+	expect(
+		screen.getByText("Object version digest", { exact: true }),
+	).toBeInTheDocument();
+	if (!eligible) {
+		expect(
+			screen.queryByRole("button", { name: "Preview finding interval" }),
+		).not.toBeInTheDocument();
+		expect(apiFetch).not.toHaveBeenCalledWith(descriptor, expect.anything());
+		return;
+	}
 	const button = await screen.findByRole("button", {
 		name: "Preview finding interval",
 	});

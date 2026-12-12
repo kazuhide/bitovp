@@ -3194,6 +3194,8 @@ export const ja = {
 		notice: "不備連絡の下書きをダウンロード",
 		actions: "推奨対処",
 		sourceVersion: "オブジェクト版のダイジェスト",
+		inspectionVersionId: "オブジェクトのバージョン ID",
+		inspectionEtag: "オブジェクトの ETag",
 		thumbnail: "証拠サムネイル",
 		playFinding: "指摘区間を再生",
 		playbackTitle: "ファイル QC の区間再生 · {label}",

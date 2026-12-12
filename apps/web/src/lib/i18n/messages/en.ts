@@ -3230,6 +3230,8 @@ export const en = {
 		notice: "Download notice draft",
 		actions: "Recommended actions",
 		sourceVersion: "Object version digest",
+		inspectionVersionId: "Object version ID",
+		inspectionEtag: "ETag",
 		thumbnail: "Evidence thumbnail",
 		playFinding: "Preview finding interval",
 		playbackTitle: "File QC interval preview · {label}",

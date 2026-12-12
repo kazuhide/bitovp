@@ -274,9 +274,15 @@ WHERE "organizationId" = ${sqlText(organizationId)} AND id = ${sqlText(id)} AND 
 	await expect(
 		page.getByText("QC verdict not assessed", { exact: true }).first(),
 	).toBeVisible();
+	const sourceVersion = page.locator("dl > div").filter({
+		has: page.getByText("Object version ID", { exact: true }),
+	});
 	await expect(
-		page.getByText(identity.versionId, { exact: true }),
+		sourceVersion.getByText(identity.versionId, { exact: true }),
 	).toBeVisible();
+	await expect(
+		page.getByText("Object version digest", { exact: true }),
+	).toHaveCount(0);
 	await expect(page.getByText("Bytes read", { exact: true })).toBeVisible();
 	await expect(page.getByText("Range requests", { exact: true })).toBeVisible();
 	await expect(

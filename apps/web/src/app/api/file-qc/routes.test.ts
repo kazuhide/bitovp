@@ -1,8 +1,11 @@
+import { verificationRequestSha256 } from "@bitovp/core";
+import { parseFileQcProfileSnapshot } from "@bitovp/db";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	context: vi.fn(),
 	disabled: vi.fn(),
+	getCredential: vi.fn(),
 	browser: vi.fn(),
 	head: vi.fn(),
 	dispose: vi.fn(),
@@ -184,6 +187,7 @@ let sequence = 0;
 function context(role: string, isImpersonating = false) {
 	return {
 		prisma: mocks.prisma,
+		credentials: { get: mocks.getCredential },
 		tenant: { actor, organizationId: org, role, isImpersonating },
 	};
 }
@@ -516,6 +520,109 @@ it("keeps provenance bound and out-of-range bytes exact while redacting private 
 	expect(wire).not.toMatch(
 		/private-lease|private-audit-actor|private-provider-key/u,
 	);
+});
+
+it.each([
+	{
+		provider: "AWS_S3",
+		config: { region: "us-east-1" },
+		namespaceId: "s3:aws",
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: { host: "objects.example.invalid", port: 9000, ssl: true },
+		namespaceId: "https://objects.example.invalid:9000",
+		canPreview: true,
+	},
+	{
+		provider: "AZURE_BLOB",
+		config: { accountName: "fixture" },
+		namespaceId: "https://fixture.blob.core.windows.net",
+		canPreview: false,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: { host: "replacement.example.invalid", ssl: true },
+		namespaceId: "https://objects.example.invalid",
+		canPreview: false,
+	},
+])("offers interval playback only for the matched pinned storage ($provider, $namespaceId)", async ({
+	provider,
+	config,
+	namespaceId,
+	canPreview,
+}) => {
+	const operator = context("OPERATOR");
+	const now = Date.now();
+	mocks.context.mockResolvedValue({
+		...operator,
+		tenant: {
+			...operator.tenant,
+			payload: {
+				mode: "users",
+				iat: now - 1000,
+				abs: now + 300_000,
+				exp: now + 300_000,
+				sessionGeneration: 1,
+			},
+		},
+	});
+	mocks.getCredential.mockResolvedValue({
+		provider,
+		organizationId: org,
+		config,
+	});
+	const profileSnapshot = {
+		formatVersion: 1,
+		rules: { formatVersion: 1, standardProfile: "STANDARD_FULL_GUARD" },
+	};
+	const key = "fixture.mp4";
+	const target = {
+		...provenance.target,
+		namespaceId,
+		key,
+		objectVersion: verificationRequestSha256(inspectionIdentity),
+		profileDigest: parseFileQcProfileSnapshot(profileSnapshot).profileDigest,
+	};
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		...fullJob,
+		mode: "FULL",
+		credentialId,
+		namespaceId,
+		objectKey: key,
+		sourceIdentity: inspectionIdentity,
+		targetBytes: BigInt(inspectionIdentity.size),
+		targetSha256: target.sha256,
+		profileSnapshot,
+		provenance: { ...provenance, target },
+		structuralProbe: {
+			container: { formats: ["mov", "mp4"], startMs: 0, durationMs: 12000 },
+			video: [
+				{
+					index: 0,
+					codec: "h264",
+					attachedPicture: false,
+					startMs: 0,
+					durationMs: 12000,
+				},
+			],
+		},
+	});
+	mocks.prisma.fileQcFinding.findMany.mockResolvedValue([
+		{ ...rows.finding, streamIndex: 0 },
+	]);
+	const response = await detail(req(`jobs/${id}`), jobParams());
+	expect(response.status).toBe(200);
+	const report = await response.json();
+	expect(report).toMatchObject({
+		status: "FINISHED",
+		provenance: { target: { objectVersion: target.objectVersion } },
+		findings: [{ streamIndex: 0 }],
+	});
+	expect(report.canPreviewFindings).toBe(canPreview ? true : undefined);
+	expect(mocks.getCredential).toHaveBeenCalledExactlyOnceWith(credentialId);
+	expect(mocks.browser).not.toHaveBeenCalled();
 });
 
 it("propagates scoped cancel and conditional audited review without caller-supplied attribution", async () => {

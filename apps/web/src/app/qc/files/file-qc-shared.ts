@@ -81,6 +81,7 @@ export type FileQcDetail = FileQcListItem & {
 	error: string | null;
 	targetBytes: string | null;
 	findings: FileQcFindingItem[];
+	canPreviewFindings?: true;
 	nextFindingCursor?: string;
 };
 

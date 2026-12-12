@@ -221,7 +221,7 @@ describe("catalogue parity", () => {
 		// Profile management adds compact editor and list labels.
 		// Remediation adds recipe, settings, and history labels.
 		// Structural inspection adds seven unique short Japanese labels.
-		pinWithDriftAid(short.size, 4158, "short");
+		pinWithDriftAid(short.size, 4160, "short");
 	});
 
 	/**

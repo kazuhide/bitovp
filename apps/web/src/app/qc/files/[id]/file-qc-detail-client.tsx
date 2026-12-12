@@ -26,7 +26,6 @@ import {
 	type FileQcDetail,
 	type FileQcFindingItem,
 	fileQcPlaybackRange,
-	fileQcPlaybackStorage,
 	fileQcPlaybackVideo,
 	isActiveFileQcStatus,
 } from "../file-qc-shared";
@@ -54,7 +53,6 @@ const verifiedProvenance = z.object({
 		sha256: z.string(),
 		objectVersion: z.string(),
 		profileDigest: z.string(),
-		namespaceId: z.string().optional(),
 	}),
 	runtime: z.object({
 		ffmpegVersion: z.string().nullish(),
@@ -393,13 +391,9 @@ export function FileQcDetailClient({
 	);
 	const provenance = verifiedProvenance.safeParse(job?.provenance);
 	const versionId = job?.sourceIdentity?.versionId;
+	const structureVersionId = versionId === "null" ? undefined : versionId;
 	const playbackVideo =
-		canPreviewEvidence &&
-		assetOrganizationId &&
-		finished &&
-		versionId &&
-		versionId !== "null" &&
-		fileQcPlaybackStorage(provenance.data?.target.namespaceId)
+		canPreviewEvidence && assetOrganizationId && job?.canPreviewFindings
 			? fileQcPlaybackVideo(job.objectKey, job.structuralProbe)
 			: null;
 	const constraints = constraintsSchema.safeParse(job?.signalSummary);
@@ -520,9 +514,15 @@ export function FileQcDetailClient({
 									{t("fileQc.notAssessed")}
 								</p>
 								<dl className="grid gap-2 sm:grid-cols-2">
-									<Fact title={t("fileQc.sourceVersion")}>
+									<Fact
+										title={t(
+											structureVersionId
+												? "fileQc.inspectionVersionId"
+												: "fileQc.inspectionEtag",
+										)}
+									>
 										<code>
-											{job.sourceIdentity?.versionId ??
+											{structureVersionId ??
 												job.sourceIdentity?.etag ??
 												t("fileQc.unresolved")}
 										</code>

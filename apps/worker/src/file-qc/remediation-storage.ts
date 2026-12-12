@@ -1,4 +1,4 @@
-import { Writable } from "node:stream";
+import { type Readable, Writable } from "node:stream";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import {
 	FileQcInvalidRequest,
@@ -21,6 +21,7 @@ import {
 	UnsupportedBrowseError,
 	VersionExpectationUnsupportedError,
 } from "@bitovp/storage";
+import { abortableVodOperation } from "../vod-input-preview/range-bridge";
 import { FileQcMediaError } from "./media-job";
 
 type ObjectLocation = { namespaceId: string; bucket: string; key: string };
@@ -95,6 +96,7 @@ async function readRemediationOutput(
 			endpointAllowlist: options.endpointAllowlist,
 			readTimeoutMs: 30_000,
 			requireNativeS3: true,
+			disableS3ExpressSessionAuth: true,
 		},
 	);
 	const address = { bucket: destination.bucket, key: destination.key };
@@ -136,7 +138,10 @@ async function readRemediationOutput(
 		signal.throwIfAborted();
 		let head: ObjectIdentity;
 		try {
-			head = await browser.headObject(address);
+			head = await abortableVodOperation(
+				browser.headObject({ ...address, signal }),
+				signal,
+			);
 		} catch (error) {
 			signal.throwIfAborted();
 			const { code, status } = describeStorageError(error);
@@ -164,11 +169,16 @@ async function readRemediationOutput(
 		}
 		const { size: verifiedSize, ...version } = identity;
 		signal.throwIfAborted();
-		const stream = await browser.getObject({
-			...address,
-			expect: version,
-			expectSize: verifiedSize,
-		});
+		const stream = await abortableVodOperation(
+			browser.getObject({
+				...address,
+				expect: version,
+				expectSize: verifiedSize,
+				signal,
+			}),
+			signal,
+			(late) => (late as Readable).destroy(),
+		);
 		const whole = await pipeWithDigest(
 			stream,
 			new Writable({
@@ -183,6 +193,7 @@ async function readRemediationOutput(
 			throw new FileQcMediaError("REMEDIATION_READBACK_CONTENT_CHANGED");
 		}
 		await options.verifyLease();
+		signal.throwIfAborted();
 		return identity;
 	} catch (error) {
 		signal.throwIfAborted();

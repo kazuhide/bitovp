@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { Readable } from "node:stream";
+import { once } from "node:events";
+import { PassThrough, Readable } from "node:stream";
 import {
 	type BrowserCredential,
 	ObjectCreateConflictError,
@@ -29,12 +30,16 @@ function fixture({ conflict = false, body = bytes } = {}) {
 		if (conflict) throw new ObjectCreateConflictError();
 		return identity;
 	});
-	const getObject = vi.fn(async () => Readable.from([body]));
-	const headObject = vi.fn(async () => ({
-		...identity,
-		lastModified: "2026-12-12T00:00:00.000Z",
-		contentType: "video/quicktime",
-	}));
+	const getObject = vi.fn<NonNullable<ObjectStorageBrowser["getObject"]>>(
+		async () => Readable.from([body]),
+	);
+	const headObject = vi.fn<NonNullable<ObjectStorageBrowser["headObject"]>>(
+		async () => ({
+			...identity,
+			lastModified: "2026-12-12T00:00:00.000Z",
+			contentType: "video/quicktime",
+		}),
+	);
 	const dispose = vi.fn();
 	const browser = {
 		headObject,
@@ -67,17 +72,30 @@ it.each([
 ])("pins the readback of a conditional put, including conflict %s", async (conflict) => {
 	const { browser, options } = fixture({ conflict });
 	await expect(saveRemediationOutput(options)).resolves.toEqual(identity);
+	expect(options.createBrowser).toHaveBeenCalledExactlyOnceWith(
+		options.credential,
+		expect.objectContaining({
+			requireNativeS3: true,
+			disableS3ExpressSessionAuth: true,
+		}),
+	);
 	expect(browser.putObjectIfAbsent).toHaveBeenCalledExactlyOnceWith(
 		expect.objectContaining({
 			bucket: destination.bucket,
 			key: destination.key,
 		}),
 	);
+	expect(browser.headObject).toHaveBeenCalledExactlyOnceWith({
+		bucket: destination.bucket,
+		key: destination.key,
+		signal: options.signal,
+	});
 	expect(browser.getObject).toHaveBeenCalledExactlyOnceWith({
 		bucket: destination.bucket,
 		key: destination.key,
 		expect: { etag: identity.etag, versionId: identity.versionId },
 		expectSize: identity.size,
+		signal: options.signal,
 	});
 	expect(options.verifyLease).toHaveBeenCalledTimes(2);
 	expect(browser.dispose).toHaveBeenCalledOnce();
@@ -118,6 +136,7 @@ it("proves an existing committed destination without uploading again", async () 
 		key: destination.key,
 		expect: { etag: identity.etag, versionId: identity.versionId },
 		expectSize: identity.size,
+		signal: options.signal,
 	});
 });
 
@@ -180,4 +199,83 @@ it("stops a canceled lease before attempting the upload", async () => {
 	});
 	expect(browser.putObjectIfAbsent).not.toHaveBeenCalled();
 	expect(browser.dispose).toHaveBeenCalledOnce();
+});
+
+it.each([
+	"headObject",
+	"getObject",
+] as const)("cancels recovery during pending %s even while the request is settling", async (method) => {
+	const { browser, controller, options } = fixture();
+	let markStarted!: (signal?: AbortSignal) => void;
+	let finishRead!: (error: Error) => void;
+	const started = new Promise<AbortSignal | undefined>((resolve) => {
+		markStarted = resolve;
+	});
+	const pending = new Promise<never>((_resolve, reject) => {
+		finishRead = reject;
+	});
+	browser[method].mockImplementationOnce(
+		({ signal }: { signal?: AbortSignal }) => {
+			markStarted(signal);
+			return pending;
+		},
+	);
+	const result = recoverRemediationOutput(options).catch(
+		(error: unknown) => error,
+	);
+	const canceled = new Error("Lease canceled");
+	try {
+		expect(await started).toBe(options.signal);
+		controller.abort(canceled);
+		expect(await result).toBe(canceled);
+		expect(browser.putObjectIfAbsent).not.toHaveBeenCalled();
+		expect(browser.dispose).toHaveBeenCalledOnce();
+	} finally {
+		finishRead(canceled);
+		await result;
+	}
+});
+
+it("destroys a GET body that arrives after recovery was canceled", async () => {
+	const { browser, controller, options } = fixture();
+	const body = new PassThrough();
+	let finishRead!: (stream: Readable) => void;
+	let markStarted!: () => void;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	const pending = new Promise<Readable>((resolve) => {
+		finishRead = resolve;
+	});
+	browser.getObject.mockImplementationOnce(() => {
+		markStarted();
+		return pending;
+	});
+	const result = recoverRemediationOutput(options).catch(
+		(error: unknown) => error,
+	);
+	const canceled = new Error("Lease canceled");
+	try {
+		await started;
+		controller.abort(canceled);
+		expect(await result).toBe(canceled);
+		const closed = once(body, "close");
+		finishRead(body);
+		await closed;
+		expect(browser.dispose).toHaveBeenCalledOnce();
+	} finally {
+		finishRead(body);
+		body.destroy();
+		await result;
+	}
+});
+
+it("observes cancellation during the final lease verification", async () => {
+	const { controller, options } = fixture();
+	const canceled = new Error("Lease canceled");
+	options.verifyLease.mockImplementationOnce(async () => {});
+	options.verifyLease.mockImplementationOnce(async () =>
+		controller.abort(canceled),
+	);
+	await expect(recoverRemediationOutput(options)).rejects.toBe(canceled);
 });

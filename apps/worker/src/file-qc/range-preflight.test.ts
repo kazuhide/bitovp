@@ -3,7 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileQcStorageNamespace } from "@bitovp/storage";
+import {
+	createBrowserForCredential,
+	fileQcStorageNamespace,
+} from "@bitovp/storage";
 import { expect, it, vi } from "vitest";
 import { readFileQcRangePreflight } from "./range-preflight";
 
@@ -17,11 +20,20 @@ vi.mock("node:child_process", async (original) => {
 });
 
 it.each([
-	false,
-	true,
-])("uses version-bound S3 slices for both structure probes (version change: %s)", async (changing) => {
+	"stable",
+	"changed",
+	"abandoned seek",
+] as const)("uses version-bound S3 slices for both structure probes (%s)", async (scenario) => {
 	const bytes = Buffer.from("0123456789abcdef");
 	const requests: { range?: string; match?: string; version?: string }[] = [];
+	let markStarted!: () => void;
+	let markClosed!: () => void;
+	const firstStarted = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	const firstClosed = new Promise<void>((resolve) => {
+		markClosed = resolve;
+	});
 	const server = createServer((request, response) => {
 		const range = request.headers.range;
 		const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -40,11 +52,19 @@ it.each([
 			response.writeHead(400).end();
 			return;
 		}
+		if (scenario === "abandoned seek" && requests.length === 1) {
+			response.once("close", markClosed);
+			markStarted();
+			return;
+		}
 		response
 			.writeHead(206, {
 				"Content-Range": `bytes ${slice.from}-${slice.to}/${bytes.length}`,
 				"Content-Length": String(slice.to - slice.from + 1),
-				ETag: changing && slice.from > 0 ? '"changed"' : '"fixture-etag"',
+				ETag:
+					scenario === "changed" && slice.from > 0
+						? '"changed"'
+						: '"fixture-etag"',
 				"x-amz-version-id": "fixture-version",
 			})
 			.end(bytes.subarray(slice.from, slice.to + 1));
@@ -65,6 +85,18 @@ it.each([
 			expect(args[args.indexOf("-enable_drefs") + 1]).toBe("0");
 			const input = args.at(-1);
 			if (!input) throw new Error("Missing range probe input");
+			if (scenario === "abandoned seek") {
+				const seek = new AbortController();
+				const abandoned = fetch(input, {
+					headers: { Range: "bytes=0-3" },
+					signal: seek.signal,
+				}).catch((error: unknown) => error);
+				await firstStarted;
+				seek.abort();
+				expect(await abandoned).toMatchObject({ name: "AbortError" });
+				// The SDK closes the upstream GET while the bridge remains live.
+				await firstClosed;
+			}
 			const response = await fetch(input, {
 				headers: { Range: "bytes=0-3" },
 			});
@@ -116,6 +148,7 @@ it.each([
 			},
 			secret: { accessKeyId: "fixture", secretAccessKey: "fixture" },
 		};
+		const createBrowser = vi.fn(createBrowserForCredential);
 		const result = readFileQcRangePreflight(
 			{
 				credential,
@@ -133,9 +166,10 @@ it.each([
 				ffprobePath: ffprobe,
 				mediaInfoPath: mediaInfo,
 				signal: new AbortController().signal,
+				createBrowser,
 			},
 		);
-		if (changing) {
+		if (scenario === "changed") {
 			await expect(result).rejects.toMatchObject({
 				code: "FILE_QC_OBJECT_VERSION_CHANGED",
 			});
@@ -143,7 +177,7 @@ it.each([
 			await expect(result).resolves.toMatchObject({
 				scope: "STRUCTURAL",
 				bytesTransferred: 8,
-				requests: 2,
+				requests: scenario === "abandoned seek" ? 3 : 2,
 				structure: {
 					tools: {
 						ffprobeVersion: "fixture-ffprobe",
@@ -153,8 +187,14 @@ it.each([
 				},
 			});
 		}
+		expect(createBrowser).toHaveBeenCalledExactlyOnceWith(
+			credential,
+			expect.objectContaining({ disableS3ExpressSessionAuth: true }),
+		);
+		const requestedRanges = ["bytes=0-3", "bytes=8-11"];
+		if (scenario === "abandoned seek") requestedRanges.unshift("bytes=0-3");
 		expect(requests).toEqual(
-			["bytes=0-3", "bytes=8-11"].map((range) => ({
+			requestedRanges.map((range) => ({
 				range,
 				match: '"fixture-etag"',
 				version: "fixture-version",

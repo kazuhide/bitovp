@@ -86,6 +86,7 @@ export async function readFileQcRangePreflight(
 			(options.createBrowser ?? createBrowserForCredential)(credential, {
 				endpointAllowlist: options.endpointAllowlist,
 				readTimeoutMs: 15_000,
+				disableS3ExpressSessionAuth: true,
 			}),
 		signal: options.signal,
 		maxBytes: 32 * 1024 ** 2,

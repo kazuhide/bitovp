@@ -1,6 +1,6 @@
 # VOD operations verifier
 
-Build with `lake build`. The executable reads one JSON request per invocation from standard input and emits one JSON projection. Requests carry a positive UTC time range in integer milliseconds, the selected target in seconds, organization visibility, and the fixture's stored VOD and File QC facts. Percentiles are exact hundredths of a millisecond. The projection includes success and QC coverage counts and returns a null target observation for an unsupported selection. Billable minutes sum the five stored encoding buckets in exact decimal arithmetic. Signed corrections contribute to the sum. Missing observations and withheld tenant projections stay null.
+Build with `lake build`. The executable reads one JSON request per invocation from standard input and emits one JSON projection. Requests carry a positive UTC time range in integer milliseconds, the selected target in seconds, organization visibility, and the fixture's stored VOD and File QC facts. Percentiles are exact hundredths of a millisecond. The projection includes success and QC coverage counts and returns a null target observation for an unsupported selection. Billable minutes sum the five stored encoding buckets in exact decimal arithmetic. Signed corrections contribute to the sum and can cancel exactly. An all-zero vector without proof that the provider supplied the billing fields stays unknown. Missing observations and withheld tenant projections stay null.
 
 From the repository root, run the checker against the dashboard queries and database fixtures.
 

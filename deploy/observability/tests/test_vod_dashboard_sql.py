@@ -146,7 +146,10 @@ def verify(container):
     assert [r["Billable minutes"] for r in bills] == [14, 0, None, None, None, -2.5, None]
     receipts = read("Billing evidence by UTC day", end=BILLING_END)
     assert [r["Billable minutes"] for r in receipts] == [None, -2.5, None, None, None, 0, 14]
-    assert receipts[3]["Fetched (UTC)"] and receipts[4]["Fetched (UTC)"] is None
+    assert receipts[2]["Fetched (UTC)"] is None and receipts[3]["Fetched (UTC)"]
+    assert receipts[4]["UTC day"] == "2025-01-03" and receipts[4]["Fetched (UTC)"]
+    assert receipts[4]["Billable minutes"] is None  # The writer filled the missing buckets with zeros.
+    assert receipts[5]["Billable minutes"] == 0      # The reported signed buckets cancel exactly.
     assert read("Billing evidence by UTC day", account=OTHER_ACCOUNT, end=BILLING_END) == []
     assert read("Billing evidence by UTC day", account="", end=BILLING_END) == []
     empty = "'2025-01-02T00:00:00Z'::timestamptz"

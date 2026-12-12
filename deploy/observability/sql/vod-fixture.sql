@@ -69,3 +69,11 @@ SELECT gen_random_uuid(),
        CASE WHEN org=1 THEN '00000000-0000-4000-8000-000000000001'::uuid ELSE '00000000-0000-4000-8000-000000000002'::uuid END,
        account_id::uuid,day::date,kind::public."UsageStatisticKind",fetched_at::timestamp,breakdown::jsonb,9999,9000
 FROM usage;
+
+-- A dated response with encoded bytes but omitted billableEncodingMinutes
+-- becomes this all-zero bucket vector in the current usage writer.
+INSERT INTO public."UsageDailyStatistic"(id,"organizationId","bitmovinAccountId",date,kind,
+        "fetchedAt","bytesEncoded","timeEncodedS","billableMinutes",breakdown)
+VALUES (gen_random_uuid(),'00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-00000000a001',
+        '2025-01-03','VOD','2025-01-03 06:00',12000000,9000,0,
+        '{"buckets":{"SD":0,"HD":0,"UHD":0,"AUDIO":0,"UNKNOWN":0},"encodingClasses":[],"transmuxingMinutes":0,"featureMinutes":0,"streams":[],"features":[],"egress":[]}');

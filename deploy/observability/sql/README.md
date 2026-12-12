@@ -55,15 +55,15 @@ After a logical restore to a different cluster, recreate reader bindings against
 
 ## Enable VOD views
 
-Apply the application's File QC migration before extending the direct reader. Run this step as the same trusted migration owner that installed `bitovp_monitor.identity`. The VOD schema uses that view for each source relation. Existing Live grants are independent.
+Apply the application's File QC migration before extending the direct reader. Install the VOD views as the trusted migration owner that installed `bitovp_monitor.identity`. The VOD schema uses that view for each source relation. Run the grant using a PostgreSQL administrator connection with permission to lock the role catalog and grant access to the views.
 
 ```sh
 psql -X 'service=bitovp_migration' -f install-vod.sql
-psql -X 'service=bitovp_migration' \
+psql -X 'service=bitovp_database_admin' \
   -v reader=bitovp_grafana -v org='<bitovp organization UUID>' -f grant-vod-reader.sql
 ```
 
-Run the grant as a PostgreSQL administrator with permission to lock the role catalog and grant access to the views. The grant matches the already-provisioned login and organization within one transaction. The granted views expose retained VOD status, timestamps and submitted priority, VMAF and File QC verdicts, and Bitmovin account display labels and usage buckets. Job titles, paths, provider credentials and full plans stay in the application database. A reader with VOD grants continues to use the same database and private connection controls.
+The grant matches the already-provisioned login and organization within one transaction. The granted views expose retained VOD status, timestamps and submitted priority, VMAF and File QC verdicts, and Bitmovin account display labels and usage buckets. Job titles, paths, provider credentials and full plans stay in the application database. A reader with VOD grants continues to use the same database and private connection controls.
 
 To retire VOD access for that reader, revoke its SELECT grants on `bitovp_monitor_vod.jobs`, `bitovp_monitor_vod.file_qc`, `bitovp_monitor_vod.accounts`, and `bitovp_monitor_vod.usage_days` and its USAGE grant on `bitovp_monitor_vod`. Retire the VOD dashboard as part of the same change.
 

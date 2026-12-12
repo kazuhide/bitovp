@@ -611,7 +611,7 @@
       "id": 9,
       "type": "table",
       "title": "Billing evidence by UTC day",
-      "description": "Missing snapshots and invalid encoding buckets leave the minutes unknown. Stored zeros remain visible.",
+      "description": "Missing snapshots, invalid buckets and ambiguous all-zero records stay unknown. Recorded amounts can net to zero.",
       "gridPos": {
         "x": 14,
         "y": 25,

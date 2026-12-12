@@ -140,10 +140,12 @@ private def bucketMinutes (buckets : Json) (key : String) : Option JsonNumber :=
 
 def dailyEncodingMinutes (buckets : Json) : Option Json := do
   let components ← ["SD", "HD", "UHD", "AUDIO", "UNKNOWN"].mapM (bucketMinutes buckets)
-  let total := components.foldl addMinutes 0
-  -- Emit an unscaled zero so even a cancellation at high precision is valid JSON.
-  if total.mantissa == 0 then some (.num 0)
-  else if finiteMinutes total then some (.num total) else none
+  -- An all-zero vector can also be the writer's default for omitted billing fields.
+  if !components.any (·.mantissa != 0) then none else
+    let total := components.foldl addMinutes 0
+    -- Emit an unscaled zero so even a cancellation at high precision is valid JSON.
+    if total.mantissa == 0 then some (.num 0)
+    else if finiteMinutes total then some (.num total) else none
 
 theorem no_buckets_no_billing : dailyEncodingMinutes Json.null = none := rfl
 

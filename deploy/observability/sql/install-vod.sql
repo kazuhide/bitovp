@@ -45,7 +45,8 @@ JOIN bitovp_monitor.identity m ON m.organization_id = a."organizationId";
 
 CREATE OR REPLACE VIEW bitovp_monitor_vod.usage_days WITH (security_barrier=true) AS
 SELECT u."bitmovinAccountId" AS account_id, u.date AS usage_day, u."fetchedAt" AS fetched_at_utc,
-       CASE WHEN b.valid_buckets = 5 AND abs(b.bucket_minutes) <= 1.7976931348623157e308
+       CASE WHEN b.valid_buckets = 5 AND b.has_recorded_minutes
+                 AND abs(b.bucket_minutes) <= 1.7976931348623157e308
             THEN b.bucket_minutes END AS encoding_minutes
 FROM public."UsageDailyStatistic" u
 JOIN public."BitmovinAccount" a
@@ -53,8 +54,10 @@ JOIN public."BitmovinAccount" a
 JOIN bitovp_monitor.identity m ON m.organization_id = u."organizationId"
 CROSS JOIN LATERAL (
   -- Keep finite signed provider corrections, as in bitovp's usage screen.
-  -- All five stored inputs must be usable before reporting their sum.
-  SELECT count(*) AS valid_buckets, sum(parsed.amount) AS bucket_minutes
+  -- The usage writer initializes every bucket to zero even when the
+  -- provider omits its billing fields. An all-zero vector has no proof of zero.
+  SELECT count(*) AS valid_buckets, sum(parsed.amount) AS bucket_minutes,
+         bool_or(parsed.amount <> 0) AS has_recorded_minutes
   FROM (VALUES ('SD'), ('HD'), ('UHD'), ('AUDIO'), ('UNKNOWN')) AS key(bucket)
   CROSS JOIN LATERAL (
     SELECT CASE WHEN jsonb_typeof(u.breakdown->'buckets'->key.bucket) = 'number'

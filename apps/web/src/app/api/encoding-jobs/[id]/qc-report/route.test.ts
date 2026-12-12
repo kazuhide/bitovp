@@ -11,9 +11,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const findUnique = vi.fn();
 const vmafFindFirst = vi.fn();
 const vmafFindMany = vi.fn();
+let tenantRole: "VIEWER" | "OPERATOR" = "OPERATOR";
+let isImpersonating = false;
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
+		tenant: { role: tenantRole, isImpersonating },
 		prisma: {
 			encodingJob: { findUnique },
 			vmafJob: { findFirst: vmafFindFirst, findMany: vmafFindMany },
@@ -135,12 +138,71 @@ function vmafRow(over: Record<string, unknown> = {}): Record<string, unknown> {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	tenantRole = "OPERATOR";
+	isImpersonating = false;
 	findUnique.mockResolvedValue(jobRow());
 	vmafFindFirst.mockResolvedValue(vmafRow());
 	vmafFindMany.mockResolvedValue([]);
 });
 
 describe("GET /api/encoding-jobs/[id]/qc-report", () => {
+	it.each([
+		"json",
+		"html",
+		"csv",
+	] as const)("protects private publication diagnostics in the %s download", async (format) => {
+		const plainError =
+			"Provider rejected staging object fixture-private-bucket/staging/output.mp4";
+		findUnique.mockResolvedValue(
+			jobRow({
+				status: "ERROR",
+				error: plainError,
+				fileQcPublicationPhase: "BLOCKED",
+			}),
+		);
+		for (const [role, impersonating, expected] of [
+			["VIEWER", false, null],
+			["OPERATOR", false, plainError],
+			["OPERATOR", true, null],
+		] as const) {
+			tenantRole = role;
+			isImpersonating = impersonating;
+			const response = await GET(...request(format));
+			expect(response.status).toBe(200);
+			if (format === "html") {
+				expect(response.headers.get("content-type")).toContain("text/html");
+			} else {
+				expect(response.headers.get("content-disposition")).toContain(
+					`qc-report-${JOB_ID}.${format}`,
+				);
+			}
+			const wire = await response.text();
+			if (format === "json") {
+				expect(JSON.parse(wire).job).toMatchObject({ error: expected });
+			} else if (format === "html" && expected !== null) {
+				expect(wire).toContain(expected);
+			}
+			if (expected === null || format === "csv")
+				expect(wire).not.toContain("fixture-private-bucket");
+		}
+	});
+
+	it("keeps ordinary encoding diagnostics in a Viewer export", async () => {
+		tenantRole = "VIEWER";
+		findUnique.mockResolvedValue(
+			jobRow({
+				status: "ERROR",
+				error: "Encoder could not start",
+				fileQcPublicationPhase: null,
+			}),
+		);
+		const response = await GET(...request("json"));
+		expect(response.status).toBe(200);
+		expect((await response.json()).job).toMatchObject({
+			error: "Encoder could not start",
+		});
+	});
+
 	it.each([
 		"json",
 		"csv",

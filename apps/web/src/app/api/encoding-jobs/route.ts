@@ -36,6 +36,7 @@ import {
 	recordCreateRequest,
 } from "@/lib/server/create-request";
 import { readFeatureFlags } from "@/lib/server/feature-flags";
+import { publicFileQcEncodingError } from "@/lib/server/file-qc";
 import {
 	jsonError,
 	readJson,
@@ -198,16 +199,22 @@ export async function GET(req: Request) {
 			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
 			take: limit + 1,
 			...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-			select: LIST_SELECT,
+			select: { ...LIST_SELECT, fileQcPublicationPhase: true },
 		});
-		const items = rows.slice(0, limit).map((row) => ({
-			...row,
-			error: publicStorageDiagnostic(row.error),
-			// Projection, not the whole verdict (review-202 N3).
-			qcVerdict: row.qcVerdict
-				? { pass: (row.qcVerdict as { pass?: unknown }).pass === true }
-				: null,
-		}));
+		const items = rows
+			.slice(0, limit)
+			.map(({ fileQcPublicationPhase, ...row }) => ({
+				...row,
+				error: publicFileQcEncodingError(
+					row.error,
+					fileQcPublicationPhase,
+					ctx.tenant,
+				),
+				// Projection, not the whole verdict (review-202 N3).
+				qcVerdict: row.qcVerdict
+					? { pass: (row.qcVerdict as { pass?: unknown }).pass === true }
+					: null,
+			}));
 		return NextResponse.json({
 			items,
 			nextCursor: rows.length > limit ? items[items.length - 1]?.id : undefined,

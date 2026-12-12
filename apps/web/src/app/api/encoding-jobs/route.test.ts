@@ -106,6 +106,8 @@ const prismaMock = {
 };
 
 let verifiedUserSession = false;
+let tenantRole: "VIEWER" | "OPERATOR" = "OPERATOR";
+let isImpersonating = false;
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		tenant: {
@@ -113,8 +115,8 @@ vi.mock("@/lib/server/context", () => ({
 			actor: "user:current",
 			actorUserId: "current",
 			effectiveUserId: "current",
-			role: "OPERATOR",
-			isImpersonating: false,
+			role: tenantRole,
+			isImpersonating,
 			payload: verifiedUserSession ? { mode: "users" } : undefined,
 		},
 		prisma: prismaMock,
@@ -168,6 +170,8 @@ function postRequest(body: unknown, actor?: string): Request {
 
 beforeEach(() => {
 	verifiedUserSession = false;
+	tenantRole = "OPERATOR";
+	isImpersonating = false;
 	qcVmafEnabled = true;
 	vi.clearAllMocks();
 	createRequests.clear();
@@ -661,6 +665,40 @@ describe("POST /api/encoding-jobs", () => {
 });
 
 describe("GET /api/encoding-jobs", () => {
+	it("withholds a protected publication error from Viewers and impersonated sessions", async () => {
+		const plainError =
+			"Provider rejected staging object fixture-private-bucket/staging/output.mp4";
+		findMany.mockResolvedValue([
+			{ id: "protected", error: plainError, fileQcPublicationPhase: "BLOCKED" },
+			{
+				id: "ordinary",
+				error: "Encoder could not start",
+				fileQcPublicationPhase: null,
+			},
+		]);
+		for (const [role, impersonating, expected] of [
+			["VIEWER", false, null],
+			["OPERATOR", false, plainError],
+			["OPERATOR", true, null],
+		] as const) {
+			tenantRole = role;
+			isImpersonating = impersonating;
+			const response = await GET(new Request("http://test/api/encoding-jobs"));
+			expect(response.status).toBe(200);
+			const { items } = await response.json();
+			expect(items).toMatchObject([
+				{ id: "protected", error: expected },
+				{ id: "ordinary", error: "Encoder could not start" },
+			]);
+			expect(items[0]).not.toHaveProperty("fileQcPublicationPhase");
+		}
+		expect(findMany).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				select: expect.objectContaining({ fileQcPublicationPhase: true }),
+			}),
+		);
+	});
+
 	it.each([
 		"https:/fixture:synthetic'quote@fixture.invalid/picture",
 		"//fixture:synthetic space@fixture.invalid/picture",

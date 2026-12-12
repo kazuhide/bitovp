@@ -1,8 +1,13 @@
 import "server-only";
 
-import { fileQcTargetIdentitySchema, redactSecrets } from "@bitovp/core";
+import {
+	fileQcTargetIdentitySchema,
+	publicStorageDiagnostic,
+	redactSecrets,
+} from "@bitovp/core";
 import {
 	FILE_QC_PUBLICATION_TRIGGER_PREFIX,
+	type FileQcPublicationPhase,
 	isFileQcInspectionToolVersion,
 	type Prisma,
 	parseFileQcFastStructuralAcquisition,
@@ -16,9 +21,28 @@ import type {
 	FileQcListItem,
 } from "@/app/qc/files/file-qc-shared";
 import { roleAtLeast } from "@/lib/auth/roles";
+import type { AuthenticatedContext } from "@/lib/auth/tenancy";
 import { getServerContext } from "./context";
 import { requireQcVmafEnabled } from "./feature-flags";
 import { jsonError } from "./http";
+
+function canReadFileQcPublicationStorage(tenant?: AuthenticatedContext) {
+	return (
+		tenant !== undefined &&
+		roleAtLeast(tenant.role, "OPERATOR") &&
+		!tenant.isImpersonating
+	);
+}
+
+export function publicFileQcEncodingError(
+	error: string | null,
+	phase: FileQcPublicationPhase | null,
+	tenant?: AuthenticatedContext,
+) {
+	return phase && !canReadFileQcPublicationStorage(tenant)
+		? null
+		: publicStorageDiagnostic(error);
+}
 
 export async function authorizeFileQcRequest(
 	req: Request,
@@ -41,8 +65,7 @@ export async function authorizeFileQcRequest(
 		ok: true,
 		ctx,
 		tenant,
-		canReadPublicationStorage:
-			roleAtLeast(tenant.role, "OPERATOR") && !tenant.isImpersonating,
+		canReadPublicationStorage: canReadFileQcPublicationStorage(tenant),
 	} as const;
 }
 
@@ -145,7 +168,7 @@ export function publicFileQcListItem(
 		objectKey: withheld ? null : row.objectKey,
 		progressPct: row.progressPct,
 		encodingJobId: row.encodingJobId,
-		referenceQcJobId: row.referenceQcJobId,
+		referenceQcJobId: withheld ? null : row.referenceQcJobId,
 		createdAt: row.createdAt.toISOString(),
 		finishedAt: row.finishedAt?.toISOString() ?? null,
 		cancelRequestedAt: row.cancelRequestedAt?.toISOString() ?? null,
@@ -161,7 +184,27 @@ export function publicFileQcListItem(
 	};
 }
 
-export function publicFileQcFinding(row: FindingRow): FileQcFindingItem {
+function withholdFileQcIntakeReference(measured: Prisma.JsonValue) {
+	if (!measured || typeof measured !== "object" || Array.isArray(measured))
+		return measured;
+	const comparison = measured.referenceComparison;
+	if (
+		!comparison ||
+		typeof comparison !== "object" ||
+		Array.isArray(comparison) ||
+		!("matchedIntakeReportId" in comparison)
+	)
+		return measured;
+	return {
+		...measured,
+		referenceComparison: { ...comparison, matchedIntakeReportId: null },
+	};
+}
+
+export function publicFileQcFinding(
+	row: FindingRow,
+	withholdIntakeReference = false,
+): FileQcFindingItem {
 	return {
 		id: row.id,
 		ruleId: row.ruleId,
@@ -177,7 +220,11 @@ export function publicFileQcFinding(row: FindingRow): FileQcFindingItem {
 		timecodeStart: row.timecodeStart,
 		timecodeEnd: row.timecodeEnd,
 		message: redactSecrets(row.message),
-		measured: redactSecrets(row.measured),
+		measured: redactSecrets(
+			withholdIntakeReference
+				? withholdFileQcIntakeReference(row.measured)
+				: row.measured,
+		),
 		expected: redactSecrets(row.expected),
 		hasEvidenceThumbnail: row.evidenceThumbnailKey !== null,
 		reviewStatus: row.reviewStatus,
@@ -271,6 +318,8 @@ export function publicFileQcDetail(
 					? row.error
 					: "FILE_QC_FAILED",
 		targetBytes: fast ? null : (row.targetBytes?.toString() ?? null),
-		findings: fast ? [] : findings.map(publicFileQcFinding),
+		findings: fast
+			? []
+			: findings.map((finding) => publicFileQcFinding(finding, withheld)),
 	};
 }

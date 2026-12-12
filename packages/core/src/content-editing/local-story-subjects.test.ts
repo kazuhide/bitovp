@@ -136,9 +136,16 @@ function prepareAppearanceMatch() {
 
 describe("selected story subjects grounded in AISA coordinates", () => {
 	it.each([
-		false,
-		true,
-	])("checks competing clothing before using a description (exact classification: %s)", (exactClassification) => {
+		{ clothing: "GREEN COAT。", exactClassification: false },
+		{
+			clothing: "Thick green coat with brass buttons",
+			exactClassification: false,
+		},
+		{ clothing: "GREEN COAT。", exactClassification: true },
+	])("checks competing clothing $clothing (exact classification: $exactClassification)", ({
+		clothing,
+		exactClassification,
+	}) => {
 		const f = prepareAppearanceMatch();
 		const scene = fixtureItem(f.analysis.scenes[0]);
 		const characters = fixtureItem(scene.content?.characters);
@@ -151,7 +158,7 @@ describe("selected story subjects grounded in AISA coordinates", () => {
 			characterAppearance: {
 				...fixtureItem(selected.characterAppearance),
 				approximateAge: undefined,
-				clothing: "GREEN COAT。",
+				clothing,
 			},
 		});
 		const shot = fixtureItem(scene.shots[0]);

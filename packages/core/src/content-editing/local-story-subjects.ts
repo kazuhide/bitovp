@@ -139,7 +139,8 @@ export function resolveLocalStorySubjects(options: {
 			const descriptionPhrase = visualPhrase(authoredDescription);
 			const competingPhrases = competingVisualPhrases(characters, character);
 			const uniqueDescription =
-				descriptionPhrase && !competingPhrases.includes(descriptionPhrase)
+				descriptionPhrase &&
+				!competingPhrases.some((other) => other.includes(descriptionPhrase))
 					? authoredDescription
 					: undefined;
 			const phrases = qualifiedAppearancePhrases(character, competingPhrases);

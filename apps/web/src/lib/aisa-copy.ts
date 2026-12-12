@@ -60,7 +60,7 @@ export const aisaCopy = {
 		adaptiveOverlayHint:
 			"Dots summarize the shot. Choose a matching MP4 or WebM preview for rectangles.",
 		confirmGeometry:
-			"Confirm this preview has the same orientation and framing as the AISA source",
+			"Confirm this preview matches the AISA source’s orientation, framing, and timeline",
 	},
 	ja: {
 		title: "AISA 編集・内容確認",
@@ -122,7 +122,7 @@ export const aisaCopy = {
 		adaptiveOverlayHint:
 			"点はショット内の観測位置です。矩形を見るには、同じ向き・画角の MP4 または WebM を選んでください。",
 		confirmGeometry:
-			"このプレビューが AISA の入力と同じ向き・画角であることを確認",
+			"このプレビューの向き・画角・時間軸が AISA の入力と一致することを確認",
 	},
 } as const;
 

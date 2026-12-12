@@ -1331,11 +1331,13 @@ function PlaybackAttempt({
 					)}
 					{showSubjects && (
 						<p className="mt-1">
-							{framingConfirmed
-								? aisa.overlayHint
-								: filePreview
-									? aisa.unconfirmedOverlayHint
-									: aisa.adaptiveOverlayHint}
+							{hasSubjectBoxes
+								? framingConfirmed
+									? aisa.overlayHint
+									: canConfirmFraming
+										? aisa.unconfirmedOverlayHint
+										: aisa.adaptiveOverlayHint
+								: t("library.subjectOverlayHint")}
 						</p>
 					)}
 				</div>

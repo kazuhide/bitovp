@@ -37,6 +37,7 @@ vi.mock("@aws-sdk/client-s3", () => ({
 	},
 	GetObjectCommand: class {
 		readonly kind = "GetObject";
+		middlewareStack = { addRelativeTo: vi.fn() };
 		constructor(readonly input: Record<string, unknown>) {}
 	},
 	HeadObjectCommand: class {

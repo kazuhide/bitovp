@@ -1,5 +1,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { GetObjectCommandOutput } from "@aws-sdk/client-s3";
 import {
 	GetBucketCorsCommand,
@@ -12,6 +14,7 @@ import {
 	type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
+import { TransferSizeLimitError } from "./digest";
 import { addS3HostnameCheck, type S3HostnameCheck } from "./s3-endpoint";
 import {
 	type BucketCorsRule,
@@ -105,6 +108,67 @@ function s3ObjectVersion(response: {
 		// S3 uses "null" where no immutable version selector is available.
 		...(VersionId && VersionId !== "null" ? { versionId: VersionId } : {}),
 	};
+}
+
+const MAX_S3_RANGE_ERROR_BYTES = 64 * 1024;
+
+function limitS3RangeErrorBody(
+	command: GetObjectCommand,
+	signal?: AbortSignal,
+) {
+	// The downstream handler returns the raw HTTP response. Smithy collects
+	// error bodies for XML decoding, whereas successful GETs stay streaming.
+	command.middlewareStack.addRelativeTo(
+		(next: ReturnType<typeof command.resolveMiddleware>) =>
+			async (args: Parameters<typeof next>[0]) => {
+				const result = await next(args);
+				const response = result.response as {
+					statusCode: number;
+					headers: Record<string, string>;
+					body?: unknown;
+				};
+				const { body } = response;
+				if (response.statusCode < 300 || body == null) return result;
+				if (!(body instanceof Readable))
+					throw new Error("S3 returned an unsupported error response body");
+				if (response.statusCode === 412) {
+					// Keep the status that proves If-Match failed, without needing XML.
+					body.destroy();
+					response.body = undefined;
+					return result;
+				}
+				if (
+					Number(response.headers["content-length"]) > MAX_S3_RANGE_ERROR_BYTES
+				) {
+					body.destroy();
+					throw new TransferSizeLimitError(MAX_S3_RANGE_ERROR_BYTES);
+				}
+				const chunks: Buffer[] = [];
+				let bytes = 0;
+				await pipeline(
+					body,
+					new Writable({
+						write(chunk: Buffer, _encoding, done) {
+							bytes += chunk.byteLength;
+							if (bytes > MAX_S3_RANGE_ERROR_BYTES)
+								return done(
+									new TransferSizeLimitError(MAX_S3_RANGE_ERROR_BYTES),
+								);
+							chunks.push(chunk);
+							done();
+						},
+					}),
+					{ signal },
+				);
+				response.body = Buffer.concat(chunks, bytes);
+				return result;
+			},
+		{
+			name: "limitS3RangeErrorBody",
+			relation: "after",
+			toMiddleware: "deserializerMiddleware",
+		},
+	);
 }
 
 export function createS3Browser(
@@ -383,6 +447,8 @@ export function createS3Browser(
 							}
 						: {}),
 				});
+				if (input.range && input.expectSize !== undefined)
+					limitS3RangeErrorBody(command, input.signal);
 				if (input.range && options.rangeChecksumsAreWholeObject) {
 					// GCS range checksums describe the complete object, so validating
 					// the returned slice against them always fails. The SDK enables

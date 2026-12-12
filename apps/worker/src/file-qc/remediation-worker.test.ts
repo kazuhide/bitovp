@@ -7,7 +7,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ResourceUnavailableError } from "../vmaf/resource-admission";
 import { VmafResourceLeaseError } from "../vmaf/resource-leases";
 import { FileQcMediaError } from "./media-job";
-import type { FileQcQualityWork } from "./quality-work";
+import {
+	FILE_QC_STRUCTURAL_PROBE_BYTES,
+	type FileQcQualityWork,
+} from "./quality-work";
 import { createRemediationWorker } from "./remediation-worker";
 
 const mocks = vi.hoisted(() => ({
@@ -321,7 +324,16 @@ it("reserves the target canvas under the shared lease and fences a lost reservat
 		.mockResolvedValueOnce()
 		.mockRejectedValueOnce(new VmafResourceLeaseError("LOST"));
 	await worker.tick();
-	const [estimate] = reserveQuality.mock.calls[0] ?? [];
+	expect(reserveQuality).toHaveBeenCalledTimes(2);
+	expect(reserveQuality).toHaveBeenNthCalledWith(
+		1,
+		FILE_QC_STRUCTURAL_PROBE_BYTES,
+	);
+	expect(mocks.inspectFileQcStructure).toHaveBeenCalledExactlyOnceWith(
+		"/fixture/master.mov",
+		expect.objectContaining({ signal: ownedSignal }),
+	);
+	const [estimate] = reserveQuality.mock.calls[1] ?? [];
 	expect(estimate).toBeGreaterThan(1024 ** 3);
 	expect(mocks.executeRemediation).toHaveBeenCalledExactlyOnceWith(
 		expect.objectContaining({ signal: ownedSignal, threads: 1 }),

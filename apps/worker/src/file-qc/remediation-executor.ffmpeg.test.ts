@@ -98,8 +98,6 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "-version") {
   process.stdout.write("ffmpeg version fixture-1.0\\n");
-} else if (args.includes("-show_format")) {
-  process.stdout.write(${JSON.stringify(JSON.stringify(renderedProbe))});
 } else if (args[0] === "--Output=JSON") {
   process.stdout.write(${JSON.stringify(JSON.stringify(fixtureMediaInfo))});
 } else {
@@ -125,7 +123,18 @@ if (args[0] === "-version") {
 }
 `;
 	await writeFile(binary, program, { mode: 0o700 });
-	return { ffmpegPath: binary, ffprobePath: binary, mediaInfoPath: binary };
+	const ffprobePath = join(root, "fixture-ffprobe");
+	// Run the probe fixture under the same Linux cap as the actual executable.
+	await writeFile(
+		ffprobePath,
+		`#!/bin/sh
+cat <<'FILE_QC_PROBE'
+${JSON.stringify(renderedProbe)}
+FILE_QC_PROBE
+`,
+		{ mode: 0o700 },
+	);
+	return { ffmpegPath: binary, ffprobePath, mediaInfoPath: binary };
 }
 
 describe("local remediation execution", () => {

@@ -462,10 +462,13 @@ describe("File QC structural subprocess boundary", () => {
 			ffprobePath,
 		});
 		expect(execute).toHaveBeenCalledTimes(1);
+		const linux = process.platform === "linux";
 		expect(execute).toHaveBeenNthCalledWith(
 			1,
-			ffprobePath,
+			linux ? "/usr/bin/prlimit" : ffprobePath,
 			expect.arrayContaining([
+				"-threads",
+				"1",
 				"-format_whitelist",
 				"-protocol_whitelist",
 				"file",
@@ -475,6 +478,13 @@ describe("File QC structural subprocess boundary", () => {
 			]),
 			expect.anything(),
 		);
+		if (linux) {
+			expect(execute.mock.calls[0]?.[1].slice(0, 3)).toEqual([
+				"--as=402653184",
+				"--",
+				ffprobePath,
+			]);
+		}
 		finish(probeJson);
 		await expect(pending).resolves.toMatchObject({
 			tools: { mediaInfoAvailable: true },

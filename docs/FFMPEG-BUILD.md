@@ -4989,6 +4989,14 @@ The required native test job builds the same launcher against Ubuntu's pinned
 MediaInfo 24.01 package. A deployment that sets `MEDIAINFO_PATH` must point it
 to the confined launcher.
 
+The launcher also accepts `--Output=JSON --Full --RangeBytes SIZE` over local
+stdin/stdout pipes. It sends `R OFFSET COUNT\n` and waits for `D COUNT\n`
+followed by exactly that many bytes. A successful run sends `J COUNT\n`
+followed by that many UTF-8 JSON bytes, then exits. Range mode opens no media
+file and uses the same confinement. It allows up to 512 reads of at most 64 KiB
+each, 32 MiB total input, and 4 MiB of JSON. The parent supplies only bytes
+from the same pinned source and checks the entire response and clean exit.
+
 ## Isolated HDR QC runtime
 
 Added on 2026-11-16 for the measurement protocol in [HDR-QC.md](HDR-QC.md).

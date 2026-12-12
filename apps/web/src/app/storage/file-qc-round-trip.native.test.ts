@@ -27,6 +27,7 @@ import { expect, it, vi } from "vitest";
 import { GET as listBuckets } from "@/app/api/credentials/[id]/storage/buckets/route";
 import { GET as listObjects } from "@/app/api/credentials/[id]/storage/objects/route";
 import { GET as listCredentials } from "@/app/api/credentials/route";
+import { GET as getIntervalPreview } from "@/app/api/file-qc/jobs/[id]/findings/[findingId]/preview/route";
 import { GET as getThumbnail } from "@/app/api/file-qc/jobs/[id]/findings/[findingId]/thumbnail/route";
 import { GET as exportReport } from "@/app/api/file-qc/jobs/[id]/report/route";
 import { GET as getFileQcJob } from "@/app/api/file-qc/jobs/[id]/route";
@@ -62,6 +63,7 @@ const run = process.env.BITOVP_FILE_QC_ROUND_TRIP_TEST === "1";
 const bucket = "tenant-fixture-alpha";
 const key = "clip.mp4";
 const etag = '"synthetic-qc-v1"';
+const versionId = "synthetic-qc-version-1";
 const accessKey = "installedalpha";
 type RunningFileQcWorker = { tick(): Promise<void>; stop(): void };
 
@@ -73,6 +75,7 @@ function serveFixtureObject(bytes: Buffer) {
 		method: string | undefined;
 		etag: string | undefined;
 		range: string | undefined;
+		versionId: string | null;
 	}> = [];
 	const server = createServer((request, response) => {
 		const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -100,11 +103,19 @@ function serveFixtureObject(bytes: Buffer) {
 				);
 			return;
 		}
+		const selectedVersion = url.searchParams.get("versionId");
 		contentRequests.push({
 			method: request.method,
 			etag: request.headers["if-match"],
 			range: request.headers.range,
+			versionId: selectedVersion,
 		});
+		if (request.method === "GET" && selectedVersion !== versionId) {
+			response.writeHead(412).end();
+			return;
+		}
+		request.url = url.pathname;
+		response.setHeader("x-amz-version-id", versionId);
 		object(request, response);
 	});
 	return { server, contentRequests };
@@ -179,6 +190,7 @@ it.runIf(run)(
 			});
 			const cipher = cipherFromEnv();
 			const credentials = createCredentialStore(prisma, cipher);
+			const now = Date.now();
 			holder.context = {
 				prisma,
 				cipher,
@@ -195,6 +207,12 @@ it.runIf(run)(
 					organizationName: "File QC fixture",
 					targetDisplayName: null,
 					actor: "file-qc-round-trip",
+					payload: {
+						mode: "password",
+						iat: now,
+						exp: now + 900_000,
+						abs: now + 900_000,
+					},
 				},
 			};
 			const credential = await credentials.create({
@@ -286,7 +304,7 @@ it.runIf(run)(
 				organizationId,
 				bucket,
 				objectKey: key,
-				sourceIdentity: { size: bytes.length, etag },
+				sourceIdentity: { size: bytes.length, etag, versionId },
 			});
 
 			let stagingLease:
@@ -309,9 +327,9 @@ it.runIf(run)(
 					): Promise<T>;
 				};
 			}>(resolve("../worker/src/vmaf/local-resources.ts"));
-			const admitScan = vi.fn(createLocalVmafResources().runCpuWork);
+			const admitQualityWork = vi.fn(createLocalVmafResources().runCpuWork);
 			const workerOptions = {
-				qualityWork: { run: admitScan },
+				qualityWork: { run: admitQualityWork },
 				prisma,
 				allowNewWork: async () => true,
 				scratchRoot: join(root, "scratch"),
@@ -341,11 +359,16 @@ it.runIf(run)(
 			}>(resolve("../worker/src/file-qc/worker.ts"));
 			worker = createFileQcWorker(workerOptions);
 			await worker.tick();
-			expect(admitScan).toHaveBeenCalledExactlyOnceWith(
-				expect.any(Number),
+			expect(admitQualityWork).toHaveBeenCalledTimes(2);
+			expect(admitQualityWork).toHaveBeenNthCalledWith(
+				1,
+				512 * 1024 ** 2,
 				expect.any(AbortSignal),
 				expect.any(Function),
 				{ waitForCapacity: false },
+			);
+			expect(admitQualityWork.mock.calls[1]?.[0]).toBeGreaterThan(
+				512 * 1024 ** 2,
 			);
 			expect(stagingLease).toMatchObject({
 				status: "STAGING",
@@ -365,20 +388,20 @@ it.runIf(run)(
 				verdict: "FAIL",
 			});
 			expect(contentRequests).toEqual([
-				{ method: "HEAD", etag: undefined, range: undefined },
-				{ method: "HEAD", etag: undefined, range: undefined },
-				{ method: "GET", etag, range: undefined },
+				{ method: "HEAD", etag: undefined, range: undefined, versionId: null },
+				{ method: "HEAD", etag: undefined, range: undefined, versionId: null },
+				{ method: "GET", etag, range: undefined, versionId },
 			]);
 
 			const detail = renderWithQuery(
 				createElement(FileQcDetailClient, {
 					id,
 					assetOrganizationId: organizationId,
+					canPreviewEvidence: true,
 				}),
 			);
-			expect(
-				await screen.findByText("Black video interval"),
-			).toBeInTheDocument();
+			const blackFinding = await screen.findByText("Black video interval");
+			expect(blackFinding).toBeInTheDocument();
 			expect(screen.getByText(sha256)).toBeInTheDocument();
 			const reportUrl = screen
 				.getByRole("link", { name: "Download JSON report" })
@@ -418,11 +441,56 @@ it.runIf(run)(
 				hasEvidenceThumbnail: true,
 			});
 			if (!finding) throw new Error("Missing black video finding");
+			const card = blackFinding.closest("li");
+			if (!card) throw new Error("Missing black video finding card");
+			expect(
+				within(card).getByRole("button", { name: "Preview finding interval" }),
+			).toBeInTheDocument();
+			const findingParams = {
+				params: Promise.resolve({ id, findingId: finding.id }),
+			};
+			const previewUrl = new URL(
+				`http://localhost/api/file-qc/jobs/${id}/findings/${finding.id}/preview?expectedOrganizationId=${organizationId}`,
+			);
+			const descriptor = await getIntervalPreview(
+				new Request(previewUrl),
+				findingParams,
+			);
+			expect(descriptor.status).toBe(200);
+			const { grant, range } = await descriptor.json();
+			expect(range).toEqual({ startSeconds: 0, endSeconds: 2 });
+			previewUrl.searchParams.set("grant", grant);
+			const playback = await getIntervalPreview(
+				new Request(previewUrl, { headers: { Range: "bytes=16-79" } }),
+				findingParams,
+			);
+			expect(playback.status).toBe(206);
+			expect(playback.headers.get("Content-Range")).toBe(
+				`bytes 16-79/${bytes.length}`,
+			);
+			expect(Buffer.from(await playback.arrayBuffer())).toEqual(
+				bytes.subarray(16, 80),
+			);
+			expect(contentRequests).toHaveLength(4);
+			expect(contentRequests.at(-1)).toEqual({
+				method: "GET",
+				etag,
+				range: "bytes=16-79",
+				versionId,
+			});
+			vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", "storage.example.invalid");
+			const blocked = await getIntervalPreview(
+				new Request(previewUrl, { headers: { Range: "bytes=16-79" } }),
+				findingParams,
+			);
+			expect(blocked.status).toBe(502);
+			expect(contentRequests).toHaveLength(4);
+			vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", "127.0.0.1");
 			const thumbnail = await getThumbnail(
 				new Request(
 					`http://localhost/api/file-qc/jobs/${id}/findings/${finding.id}/thumbnail?expectedOrganizationId=${organizationId}`,
 				),
-				{ params: Promise.resolve({ id, findingId: finding.id }) },
+				findingParams,
 			);
 			expect(thumbnail.status).toBe(200);
 			expect(thumbnail.headers.get("content-type")).toBe("image/jpeg");

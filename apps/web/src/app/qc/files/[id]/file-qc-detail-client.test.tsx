@@ -86,7 +86,45 @@ const pending: FileQcDetail = {
 
 beforeEach(() => vi.resetAllMocks());
 
-it("requests the verified interval on demand and restores focus when the viewer closes it", async () => {
+it("shows the acquisition receipt with an unassessed verdict and JSON download", async () => {
+	const job: FileQcDetail = {
+		...pending,
+		status: "FINISHED",
+		mode: "FAST_STRUCTURAL",
+		progressPct: 100,
+		sourceIdentity: { size: 1024 ** 3, versionId: "pinned-video" },
+		acquisition: {
+			bytesTransferred: 2 * 1024 ** 2,
+			requests: { head: 0, range: 19 },
+			tools: { ffprobeVersion: "fixture-ffprobe", mediaInfoVersion: "23.04" },
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? { ...OPERATOR_SESSION, organizationId: org }
+			: job,
+	);
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	expect(
+		await screen.findByText("QC verdict not assessed"),
+	).toBeInTheDocument();
+	expect(screen.getByText("Structure only")).toBeInTheDocument();
+	expect(screen.getByText("2.0 MB")).toBeInTheDocument();
+	expect(screen.getByText("19")).toBeInTheDocument();
+	expect(screen.getByText("pinned-video")).toBeInTheDocument();
+	expect(
+		screen.queryByRole("heading", { name: "Findings" }),
+	).not.toBeInTheDocument();
+	expect(screen.queryByRole("link", { name: /PDF/u })).not.toBeInTheDocument();
+	expect(
+		await screen.findByRole("link", { name: /JSON/u }),
+	).toBeInTheDocument();
+});
+
+it.each([
+	"s3:aws",
+	"https://objects.example.invalid:9000",
+])("requests the verified interval on demand and restores focus for %s", async (namespaceId) => {
 	const visualFinding: FileQcFindingItem = {
 		...finding,
 		streamIndex: 0,
@@ -100,7 +138,7 @@ it("requests the verified interval on demand and restores focus when the viewer 
 		sourceIdentity: { size: 32, versionId: "version-one" },
 		provenance: {
 			target: {
-				namespaceId: "s3:aws",
+				namespaceId,
 				sha256: "a".repeat(64),
 				objectVersion: "object-version",
 				profileDigest: "b".repeat(64),

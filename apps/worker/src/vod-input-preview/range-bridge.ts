@@ -15,6 +15,14 @@ export type PinnedVodInputSource = {
 	source: VodInputTimelineSource;
 	identity: ObjectIdentity;
 };
+type RangeBridgeSource = {
+	source: Pick<
+		VodInputTimelineSource,
+		"key" | "credentialId" | "bucket" | "objectKey"
+	>;
+	identity: ObjectIdentity;
+};
+
 export type VodInputBrowserFactory = (
 	credentialId: string,
 ) => Promise<ObjectStorageBrowser>;
@@ -62,13 +70,14 @@ export function assertVodSourceIdentity(identity: ObjectIdentity): void {
 /** The only HTTP inputs the fixed media program can reach: random paths on loopback.
  * Every GET remains a conditional, arrival-bounded storage read, including seeks. */
 export async function createVodRangeBridge(input: {
-	sources: readonly PinnedVodInputSource[];
+	sources: readonly RangeBridgeSource[];
 	browserFor: VodInputBrowserFactory;
 	signal?: AbortSignal;
 	maxBytes?: number;
 	maxRequestBytes?: number;
 	maxRequests?: number;
 	timeoutMs?: number;
+	verifyRangeResponse?: boolean;
 }) {
 	const maxBytes = input.maxBytes ?? 256 * 1024 ** 2;
 	const maxRequestBytes = input.maxRequestBytes ?? 8 * 1024 ** 2;
@@ -92,6 +101,7 @@ export async function createVodRangeBridge(input: {
 	const streams = new Set<Readable>();
 	const browsers = new Map<string, Promise<ObjectStorageBrowser>>();
 	let transferred = 0,
+		requestedBytes = 0,
 		requests = 0,
 		active = 0;
 	let failure: MediaOperationError | undefined;
@@ -144,7 +154,9 @@ export async function createVodRangeBridge(input: {
 				requestedEnd < start
 			)
 				return respond(res, 416);
-			if (++requests > maxRequests || active >= 2 || transferred >= maxBytes) {
+			const remaining =
+				maxBytes - (input.verifyRangeResponse ? requestedBytes : transferred);
+			if (++requests > maxRequests || active >= 2 || remaining <= 0) {
 				fail(new MediaOperationError("SOURCE_READ_LIMIT"));
 				return respond(res, 429);
 			}
@@ -152,8 +164,11 @@ export async function createVodRangeBridge(input: {
 				requestedEnd,
 				entry.identity.size - 1,
 				start + maxRequestBytes - 1,
-				start + maxBytes - transferred - 1,
+				start + remaining - 1,
 			);
+			// Charge the requested span before dispatch. During a seek the
+			// upstream may already have sent more than the bridge consumed.
+			if (input.verifyRangeResponse) requestedBytes += end - start + 1;
 			const cancel = new AbortController();
 			const signal = AbortSignal.any([
 				shutdown.signal,
@@ -181,6 +196,9 @@ export async function createVodRangeBridge(input: {
 						bucket: entry.source.bucket,
 						key: entry.source.objectKey,
 						expect: entry.identity,
+						...(input.verifyRangeResponse
+							? { expectSize: entry.identity.size }
+							: {}),
 						range: { start, end },
 					}) as Promise<Readable>,
 					signal,
@@ -285,6 +303,9 @@ export async function createVodRangeBridge(input: {
 		},
 		get bytesRead() {
 			return transferred;
+		},
+		get requestCount() {
+			return requests;
 		},
 		throwIfFailed() {
 			if (failure) throw failure;

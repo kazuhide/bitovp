@@ -12,6 +12,7 @@ import {
 	storageErrorText,
 	UnsupportedBrowseError,
 } from "@bitovp/storage";
+import type { FileQcPlaybackStorage } from "@/app/qc/files/file-qc-shared";
 import { customerErrorDetails } from "@/lib/customer-error";
 import type { getServerContext } from "./context";
 import { jsonError } from "./http";
@@ -84,12 +85,23 @@ async function resolveStorageBrowser(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
 	stopIf?: (config: Record<string, unknown>) => boolean,
-	options?: { readTimeoutMs: number },
+	options?: { readTimeoutMs: number; playbackStorage?: FileQcPlaybackStorage },
 ) {
 	const credential = await ctx.credentials.get(credentialId);
 	if (!credential) {
 		return null;
 	}
+	const { readTimeoutMs, playbackStorage } = options ?? {};
+	const { provider, organizationId } = credential;
+	const config = (credential.config ?? {}) as Record<string, unknown>;
+	if (
+		playbackStorage &&
+		(organizationId !== ctx.tenant?.organizationId ||
+			provider !== playbackStorage.provider ||
+			fileQcStorageNamespace({ provider, config }) !==
+				playbackStorage.namespaceId)
+	)
+		return "stopped" as const;
 	/**
 	 * A COPY, not the live object. `?? {}` allocates nothing when `config` is
 	 * non-null, so the un-spread version handed the hook the very same reference
@@ -101,10 +113,21 @@ async function resolveStorageBrowser(
 	 * the one hook is pure — but the docblock below says "inspect", and the signature
 	 * should not grant more than that (review finding).
 	 */
-	if (stopIf?.({ ...((credential.config ?? {}) as Record<string, unknown>) })) {
+	if (stopIf?.({ ...config })) {
 		return "stopped" as const;
 	}
-	const secretJson = await ctx.credentials.revealSecret(credentialId);
+	let secretJson: string;
+	if (playbackStorage) {
+		const revealed = await ctx.credentials.revealVersioned(credentialId);
+		if (
+			revealed.provider !== provider ||
+			revealed.updatedAt.getTime() !== credential.updatedAt.getTime()
+		)
+			return "stopped" as const;
+		secretJson = revealed.secret;
+	} else {
+		secretJson = await ctx.credentials.revealSecret(credentialId);
+	}
 	let secret: Record<string, string>;
 	try {
 		secret = JSON.parse(secretJson) as Record<string, string>;
@@ -114,12 +137,12 @@ async function resolveStorageBrowser(
 		throw new Error("Stored secret payload is corrupted");
 	}
 	const browserCredential: BrowserCredential = {
-		provider: credential.provider,
-		config: (credential.config ?? {}) as Record<string, unknown>,
+		provider,
+		config,
 		secret,
 	};
 	const browser = createBrowserForCredential(browserCredential, {
-		...options,
+		readTimeoutMs,
 		// Parse per call so an invalid allowlist surfaces as a request error.
 		endpointAllowlist: storageEndpointAllowlist(),
 		onWarning: warnUnrestrictedEndpointOnce,
@@ -130,14 +153,17 @@ async function resolveStorageBrowser(
 export async function fileQcBrowserForCredentialId(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
+	playbackStorage?: FileQcPlaybackStorage,
 ) {
 	const resolved = await resolveStorageBrowser(ctx, credentialId, undefined, {
 		readTimeoutMs: 15_000,
+		playbackStorage,
 	});
 	if (!resolved || resolved === "stopped") return null;
 	try {
 		return {
 			browser: resolved.browser,
+			provider: resolved.browserCredential.provider,
 			namespaceId: fileQcStorageNamespace(resolved.browserCredential),
 		};
 	} catch (error) {

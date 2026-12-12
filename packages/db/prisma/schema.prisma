@@ -1874,6 +1874,11 @@ enum FileQcDirection {
   OUTPUT
 }
 
+enum FileQcMode {
+  FULL
+  FAST_STRUCTURAL
+}
+
 enum FileQcStatus {
   PENDING
   STAGING
@@ -1956,6 +1961,7 @@ model FileQcJob {
 
   id                String          @id @default(uuid()) @db.Uuid
   direction         FileQcDirection
+  mode              FileQcMode      @default(FULL)
   status            FileQcStatus    @default(PENDING)
   verdict           FileQcVerdict?
   /// A null trigger key denotes a non-deduplicated manual execution.
@@ -1991,6 +1997,8 @@ model FileQcJob {
   profileSnapshot    Json
   /// Report-safe object identity and tool versions.
   provenance         Json?
+  /// Bounded-read receipt for a completed structural inspection.
+  acquisition        Json?
   structuralProbe    Json?
   signalSummary      Json?
   recommendedActions Json?

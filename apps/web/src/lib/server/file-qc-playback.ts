@@ -14,6 +14,7 @@ import {
 import { z } from "zod";
 import {
 	fileQcPlaybackRange,
+	fileQcPlaybackStorage,
 	fileQcPlaybackVideo,
 } from "@/app/qc/files/file-qc-shared";
 import type { AuthenticatedContext } from "@/lib/auth/tenancy";
@@ -76,7 +77,8 @@ export async function readFileQcPlayback(
 	const video = fileQcPlaybackVideo(job.objectKey, job.structuralProbe);
 	const range = video && fileQcPlaybackRange(video, finding);
 	const proof = proofSchema.safeParse(job.provenance).data?.target;
-	if (!range || !proof || !job.namespaceId.startsWith("s3:")) return null;
+	const storage = fileQcPlaybackStorage(job.namespaceId);
+	if (!range || !proof || !storage) return null;
 
 	try {
 		const identity = parseFileQcSourceIdentity(job.sourceIdentity);
@@ -84,6 +86,7 @@ export async function readFileQcPlayback(
 		if (
 			!identity.versionId ||
 			identity.versionId === "null" ||
+			identity.generation !== undefined ||
 			identity.size <= 0 ||
 			job.targetBytes !== BigInt(identity.size) ||
 			proof.orgId !== organizationId ||
@@ -98,6 +101,7 @@ export async function readFileQcPlayback(
 			return null;
 		return {
 			range,
+			storage,
 			receipt: verificationRequestSha256({
 				jobId,
 				findingId,
@@ -107,7 +111,6 @@ export async function readFileQcPlayback(
 			}),
 			target: {
 				credentialId: job.credentialId,
-				namespaceId: job.namespaceId,
 				bucket: job.bucket,
 				key: job.objectKey,
 				size: identity.size,

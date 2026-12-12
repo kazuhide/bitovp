@@ -8,6 +8,9 @@ import {
 	createFileQcJob,
 	FileQcInvalidRequest,
 	FileQcRequestConflict,
+	fileQcModes,
+	isFastStructuralFileQcKey,
+	isFastStructuralFileQcProvider,
 	type Prisma,
 	parseFileQcSourceIdentity,
 } from "@bitovp/db";
@@ -36,6 +39,7 @@ const listSchema = z.object({
 	limit: z.coerce.number().int().min(1).max(100).default(30),
 	cursor: z.uuid().optional(),
 	direction: fileQcDirectionSchema.optional(),
+	mode: z.enum(fileQcModes).optional(),
 	verdict: z
 		.enum(["PASS", "PASS_WITH_WARNINGS", "NEEDS_REMEDIATION", "FAIL"])
 		.optional(),
@@ -68,6 +72,7 @@ const startSchema = z
 					Buffer.byteLength(key, "utf8") <= 1024,
 			),
 		direction: fileQcDirectionSchema.default("INTAKE"),
+		mode: z.enum(fileQcModes).optional(),
 		standardProfile: standardFileQcProfileSchema.optional(),
 		qcProfileId: z.uuid().optional(),
 		presetId: z.uuid().optional(),
@@ -86,10 +91,27 @@ const startSchema = z
 		{
 			message: "References and delivery presets are available for output QC",
 		},
+	)
+	.refine(
+		({ mode, objectKey }) =>
+			mode !== "FAST_STRUCTURAL" || isFastStructuralFileQcKey(objectKey),
+		{
+			message: "Structural inspection supports MOV and MP4 files",
+			path: ["objectKey"],
+		},
+	)
+	.refine(
+		({ mode, presetId, standardProfile, qcProfileId, referenceQcJobId }) =>
+			mode !== "FAST_STRUCTURAL" ||
+			(!presetId && !standardProfile && !qcProfileId && !referenceQcJobId),
+		{
+			message:
+				"Structural inspection does not accept QC profiles, delivery presets or references",
+			path: ["mode"],
+		},
 	);
 
-// File QC stages the entire selected object. Bound the rate at which an operator
-// can create manual work independently of the worker's execution concurrency.
+// Bound manual job submissions independently of worker execution concurrency.
 const startLimiter = createFixedWindowLimiter({ limit: 12, windowMs: 60_000 });
 
 export async function GET(req: Request) {
@@ -151,6 +173,7 @@ export async function POST(req: Request) {
 			bucket,
 			objectKey,
 			direction,
+			mode,
 			standardProfile,
 			qcProfileId,
 			presetId,
@@ -204,10 +227,11 @@ export async function POST(req: Request) {
 		if (referenceQcJobId) {
 			const reference = await ctx.prisma.fileQcJob.findUnique({
 				where: { id: referenceQcJobId },
-				select: { status: true, direction: true, provenance: true },
+				select: { status: true, direction: true, mode: true, provenance: true },
 			});
 			if (!reference) return jsonError(404, "Reference QC not found");
 			if (
+				reference.mode === "FAST_STRUCTURAL" ||
 				reference.direction !== "INTAKE" ||
 				reference.status !== "FINISHED" ||
 				!reference.provenance
@@ -227,6 +251,14 @@ export async function POST(req: Request) {
 		const { browser, namespaceId } = target;
 		let head: Awaited<ReturnType<NonNullable<typeof browser.headObject>>>;
 		try {
+			if (
+				mode === "FAST_STRUCTURAL" &&
+				!isFastStructuralFileQcProvider(target.provider)
+			)
+				return jsonError(
+					422,
+					"Structural inspection requires an S3 credential",
+				);
 			if (!browser.headObject)
 				return jsonError(
 					422,
@@ -255,6 +287,7 @@ export async function POST(req: Request) {
 		}
 		const { job, replayed } = await createFileQcJob(ctx.prisma, {
 			direction,
+			...(mode === "FAST_STRUCTURAL" ? { mode } : {}),
 			credentialId,
 			namespaceId,
 			bucket,

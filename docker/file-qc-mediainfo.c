@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -13,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -28,6 +31,15 @@
 #define LANDLOCK_ACCESS_FS_TRUNCATE (1ULL << 14)
 #endif
 
+/* Keep these bounds in sync with the Worker-side protocol. */
+#define INPUT_CHUNK_BYTES (64U * 1024U)
+#define RANGE_MAX_REQUESTS 512U
+#define RANGE_MAX_BYTES (32U * 1024U * 1024U)
+#define RANGE_MAX_JSON (4U * 1024U * 1024U)
+#define RANGE_MAX_SIZE UINT64_C(9007199254740991)
+#define RANGE_DEADLINE_SECONDS 60U
+#define MEDIAINFO_ADDRESS_SPACE_BYTES (384U * 1024U * 1024U)
+
 #if defined(__x86_64__)
 #define PROBE_ARCH AUDIT_ARCH_X86_64
 #elif defined(__aarch64__)
@@ -40,6 +52,18 @@ static int failed(const char *message)
 {
     fprintf(stderr, "File QC MediaInfo: %s\n", message);
     return EXIT_FAILURE;
+}
+
+static int limit_address_space(void)
+{
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_AS, &limit) != 0)
+        return -1;
+    if (limit.rlim_cur > MEDIAINFO_ADDRESS_SPACE_BYTES)
+        limit.rlim_cur = MEDIAINFO_ADDRESS_SPACE_BYTES;
+    if (limit.rlim_max > MEDIAINFO_ADDRESS_SPACE_BYTES)
+        limit.rlim_max = MEDIAINFO_ADDRESS_SPACE_BYTES;
+    return setrlimit(RLIMIT_AS, &limit);
 }
 
 static int confine_files(void)
@@ -102,22 +126,97 @@ struct media_buffer_api {
     size_t (*finalize)(void *);
 };
 
+static int range_size(const char *text, uint64_t *size)
+{
+    if (*text < '1' || *text > '9')
+        return -1;
+    uint64_t value = 0;
+    for (; *text; ++text) {
+        if (*text < '0' || *text > '9')
+            return -1;
+        unsigned int digit = (unsigned int)(*text - '0');
+        if (value > (RANGE_MAX_SIZE - digit) / 10U)
+            return -1;
+        value = value * 10U + digit;
+    }
+    *size = value;
+    return 0;
+}
+
+static int is_local_stream(int fd)
+{
+    struct stat info;
+    if (fstat(fd, &info) != 0)
+        return 0;
+    if (S_ISFIFO(info.st_mode))
+        return 1;
+    /* Node uses a Unix stream socket pair for child stdio. */
+    struct sockaddr_storage address;
+    socklen_t length = sizeof(address);
+    int type = 0;
+    socklen_t type_length = sizeof(type);
+    return S_ISSOCK(info.st_mode) &&
+           getsockname(fd, (struct sockaddr *)&address, &length) == 0 &&
+           address.ss_family == AF_UNIX &&
+           getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_length) == 0 &&
+           type == SOCK_STREAM;
+}
+
+static ssize_t read_range(unsigned char *buffer, size_t amount, uint64_t offset)
+{
+    if (printf("R %" PRIu64 " %zu\n", offset, amount) < 0 || fflush(stdout) != 0)
+        return -1;
+    /* No reply can enlarge the buffer requested by the parser. */
+    char expected[32];
+    int length = snprintf(expected, sizeof(expected), "D %zu\n", amount);
+    if (length <= 0 || (size_t)length >= sizeof(expected))
+        return -1;
+    for (int i = 0; i < length; ++i) {
+        if (getchar() != (unsigned char)expected[i])
+            return -1;
+    }
+    return fread(buffer, 1, amount, stdin) == amount ? (ssize_t)amount : -1;
+}
+
+static int write_range_json(const char *json)
+{
+    size_t length = strnlen(json, RANGE_MAX_JSON + 1U);
+    return length <= RANGE_MAX_JSON &&
+           printf("J %zu\n", length) >= 0 &&
+           fwrite(json, 1, length, stdout) == length &&
+           fflush(stdout) == 0;
+}
+
 static int read_media(const struct media_buffer_api *api, void *handle, int input, uint64_t size)
 {
-    unsigned char buffer[64 * 1024];
+    unsigned char buffer[INPUT_CHUNK_BYTES];
+    const int range_mode = input < 0;
+    unsigned int requests = 0;
+    size_t transferred = 0;
+    int recognized = 0;
     uint64_t offset = 0;
     if (!api->init(handle, size, offset))
         return -1;
 
     while (offset < size) {
         size_t amount = size - offset < sizeof(buffer) ? (size_t)(size - offset) : sizeof(buffer);
-        ssize_t count = pread(input, buffer, amount, (off_t)offset);
-        if (count < 0 && errno == EINTR)
-            continue;
+        ssize_t count;
+        if (range_mode) {
+            if (++requests > RANGE_MAX_REQUESTS || amount > RANGE_MAX_BYTES - transferred)
+                return -1;
+            count = read_range(buffer, amount, offset);
+            transferred += amount;
+        } else {
+            count = pread(input, buffer, amount, (off_t)offset);
+            if (count < 0 && errno == EINTR)
+                continue;
+        }
         if (count <= 0)
             return -1;
 
         size_t status = api->consume(handle, buffer, (size_t)count);
+        if (status & 1U) /* Open_Buffer_Continue: container recognized. */
+            recognized = 1;
         if (status & (1U << 3)) /* Open_Buffer_Continue: analysis finalized. */
             break;
         uint64_t requested = api->seek(handle);
@@ -130,17 +229,27 @@ static int read_media(const struct media_buffer_api *api, void *handle, int inpu
         }
     }
 
-    return api->finalize(handle) ? 0 : -1;
+    return api->finalize(handle) && (!range_mode || recognized) ? 0 : -1;
 }
 
 int main(int argc, char **argv)
 {
     int version_only = argc == 2 && strcmp(argv[1], "--Version") == 0;
+    int range_mode = argc == 5 && strcmp(argv[3], "--RangeBytes") == 0;
+    uint64_t size = 0;
     if (!version_only &&
-        (argc != 4 || strcmp(argv[1], "--Output=JSON") != 0 ||
-         strcmp(argv[2], "--Full") != 0 || argv[3][0] != '/'))
-        return failed("expected --Version or --Output=JSON --Full with an absolute input path");
+        ((argc != 4 && !range_mode) || strcmp(argv[1], "--Output=JSON") != 0 ||
+         strcmp(argv[2], "--Full") != 0 || (!range_mode && argv[3][0] != '/')))
+        return failed("expected --Version or --Output=JSON --Full followed by an absolute path or --RangeBytes SIZE");
+    if (range_mode) {
+        if (range_size(argv[4], &size) != 0 ||
+            !is_local_stream(STDIN_FILENO) || !is_local_stream(STDOUT_FILENO))
+            return failed("range mode requires a positive safe size and local stdin/stdout pipes");
+        alarm(RANGE_DEADLINE_SECONDS);
+    }
 
+    if (limit_address_space() != 0)
+        return failed("could not limit the MediaInfo process address space");
     if (clearenv() != 0 || syscall(SYS_close_range, 3U, UINT_MAX, 0U) != 0)
         return failed("could not clear the process environment and inherited descriptors");
     /* Load the pinned runtime before removing filesystem access. */
@@ -167,13 +276,16 @@ int main(int argc, char **argv)
     if (version_only)
         return puts(version) == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
 
-    const char *path = argv[3];
-    int input = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-    struct stat info;
-    if (input < 0 || fstat(input, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0)
-        return failed("the input must be a nonempty regular staged file");
+    int input = -1;
+    if (!range_mode) {
+        input = open(argv[3], O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        struct stat info;
+        if (input < 0 || fstat(input, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0)
+            return failed("the input must be a nonempty regular staged file");
+        size = (uint64_t)info.st_size;
+    }
 
-    /* Only the pre-opened file can provide media bytes under this policy. */
+    /* Only the pre-opened file or inherited local input pipe can supply media. */
     if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) != 0 ||
         confine_files() != 0 || confine_network() != 0)
         return failed("could not enforce the single-file process policy");
@@ -188,11 +300,13 @@ int main(int argc, char **argv)
     option(handle, "File_TestContinuousFileNames", "0");
     option(handle, "File_TestDirectory", "0");
     option(handle, "File_CheckSideCarFiles", "0");
-    if (read_media(&api, handle, input, (uint64_t)info.st_size) != 0)
-        return failed("the staged file could not be parsed");
-    close(input);
+    if (read_media(&api, handle, input, size) != 0)
+        return failed(range_mode ? "the range input could not be parsed" : "the staged file could not be parsed");
+    if (!range_mode)
+        close(input);
     const char *json = inform(handle, 0);
-    if (!json || json[0] != '{' || puts(json) == EOF || fflush(stdout) != 0)
+    if (!json || json[0] != '{' ||
+        (range_mode ? !write_range_json(json) : puts(json) == EOF || fflush(stdout) != 0))
         return failed("MediaInfo did not return JSON");
     delete_handle(handle);
     dlclose(library);

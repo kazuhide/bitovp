@@ -8,18 +8,25 @@ export function FileQcState({
 	status,
 	verdict,
 	cancelRequestedAt,
-}: Pick<FileQcListItem, "status" | "verdict" | "cancelRequestedAt">) {
+	mode,
+}: Pick<FileQcListItem, "status" | "verdict" | "cancelRequestedAt" | "mode">) {
 	const { t } = useT();
 	return (
 		<div className="flex flex-wrap items-center gap-2">
 			<Badge tone={status === "ERROR" ? "error" : "neutral"}>
 				{t(`fileQc.status.${status}`)}
 			</Badge>
-			<Badge
-				tone={verdict === "PASS" ? "ok" : verdict === "FAIL" ? "error" : "warn"}
-			>
-				{verdict ? t(`fileQc.verdict.${verdict}`) : t("fileQc.unresolved")}
-			</Badge>
+			{mode === "FAST_STRUCTURAL" ? (
+				<Badge tone="neutral">{t("fileQc.structureOnly")}</Badge>
+			) : (
+				<Badge
+					tone={
+						verdict === "PASS" ? "ok" : verdict === "FAIL" ? "error" : "warn"
+					}
+				>
+					{verdict ? t(`fileQc.verdict.${verdict}`) : t("fileQc.unresolved")}
+				</Badge>
+			)}
 			{cancelRequestedAt &&
 			status !== "CANCELED" &&
 			status !== "ERROR" &&

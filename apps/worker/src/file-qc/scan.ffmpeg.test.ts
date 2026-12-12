@@ -1,11 +1,19 @@
-import { execFileSync } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import {
+	mkdtemp,
+	open,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FileQcGraphRules } from "./filter-graph";
+import { readFileQcMediaInfoRange } from "./mediainfo-range";
 import { scanFileQcSignals } from "./scan";
-import { inspectFileQcStructure } from "./structure";
+import { inspectFileQcStructure, normalizeFileQcStructure } from "./structure";
 import { captureFileQcThumbnails, fileQcEvidenceDirectory } from "./thumbnails";
 import { compareFileQcVideoTimelines } from "./timeline";
 
@@ -706,6 +714,118 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(fixtureBox(bytes, ["sidx"]).length).toBeGreaterThanOrEqual(24);
 		const { analysis } = await inspect(file, { minimumBlackMs: 500 });
 		expect(analysis.video[0]?.black).toEqual([{ startMs: 1000, endMs: 1640 }]);
+	});
+
+	it("returns the same raw and normalized MediaInfo over local and range input", async () => {
+		const file = media("range-master.mov", [
+			...lavfi("testsrc2=s=320x180:r=30000/1001:d=3.003"),
+			...lavfi("sine=frequency=440:sample_rate=48000:duration=3.003"),
+			"-map",
+			"0:v",
+			"-map",
+			"1:a",
+			"-c:v",
+			"prores_ks",
+			"-profile:v",
+			"2",
+			"-pix_fmt",
+			"yuv422p10le",
+			"-c:a",
+			"pcm_s24le",
+			"-ac",
+			"2",
+			"-timecode",
+			"01:00:00;00",
+		]);
+		const childOptions = {
+			encoding: "utf8" as const,
+			maxBuffer: 4 * 1024 ** 2,
+			timeout: 10_000,
+		};
+		const ff = JSON.parse(
+			execFileSync(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					"-of",
+					"json",
+					"-show_program_version",
+					"-show_format",
+					"-show_streams",
+					"-show_chapters",
+					file,
+				],
+				childOptions,
+			),
+		);
+		const local = JSON.parse(
+			execFileSync(mediaInfo, ["--Output=JSON", "--Full", file], childOptions),
+		);
+		const handle = await open(file, "r");
+		try {
+			const { size } = await handle.stat();
+			const offsets: number[] = [];
+			const range = await readFileQcMediaInfoRange({
+				size,
+				mediaInfoPath: mediaInfo,
+				async readChunk(offset, length, signal) {
+					signal.throwIfAborted();
+					offsets.push(offset);
+					const bytes = Buffer.alloc(length);
+					const { bytesRead } = await handle.read(bytes, 0, length, offset);
+					return bytes.subarray(0, bytesRead);
+				},
+			});
+			expect(range.requests).toBe(offsets.length);
+			expect(range.bytesRead).toBeLessThan(size);
+			expect(offsets).toContain(0);
+			expect(
+				offsets.some(
+					(offset, index) => index > 0 && offset < (offsets[index - 1] ?? 0),
+				),
+			).toBe(true);
+			expect(range.mediaInfo).toEqual(local);
+			const normalized = normalizeFileQcStructure(ff, range.mediaInfo);
+			expect(normalized).toEqual(normalizeFileQcStructure(ff, local));
+			expect(normalized.audio[0]).toMatchObject({
+				sampleRate: 48_000,
+				bitDepth: 24,
+				channels: 2,
+			});
+			expect(normalized.timecode.mediaInfoTracks).toContainEqual(
+				expect.objectContaining({ first: "01:00:00;00" }),
+			);
+		} finally {
+			await handle.close();
+		}
+	});
+
+	it("withholds JSON when the confined launcher receives a malformed range reply", async () => {
+		const child = spawn(
+			mediaInfo,
+			["--Output=JSON", "--Full", "--RangeBytes", "20"],
+			{
+				stdio: ["pipe", "pipe", "ignore"],
+				signal: AbortSignal.timeout(5_000),
+				killSignal: "SIGKILL",
+			},
+		);
+		child.on("error", () => {});
+		const closed = new Promise<number | null>((resolve) =>
+			child.once("close", resolve),
+		);
+		let output = "";
+		let replied = false;
+		child.stdout.on("data", (chunk: Buffer) => {
+			output += chunk.toString("utf8");
+			if (!replied && output.includes("\n")) {
+				replied = true;
+				child.stdin.end("D 21\n");
+			}
+		});
+		expect(await closed).toBe(1);
+		expect(output).toBe("R 0 20\n");
 	});
 
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {

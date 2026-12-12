@@ -508,6 +508,60 @@ describe("createS3Browser exact-version reads", () => {
 		expect(accepted.destroyed).toBe(false);
 	});
 
+	it("checks the exact offsets and object identity before accepting a range", async () => {
+		const browser = createS3Browser({ credentials, region: "us-east-1" });
+		const input = {
+			bucket: "b",
+			key: "k",
+			expect: { etag: '"etag-1"', versionId: "v-1" },
+			expectSize: 42,
+			range: { start: 5, end: 14 },
+		};
+		const metadata = {
+			ETag: '"etag-1"',
+			VersionId: "v-1",
+			ContentLength: 10,
+			ContentRange: "bytes 5-14/42",
+			$metadata: { httpStatusCode: 206 },
+		};
+		for (const correction of [
+			{ ContentRange: "bytes 6-15/42" },
+			{ ContentRange: "bytes 5-14/84" },
+			{ ETag: '"etag-2"' },
+			{ VersionId: "v-2" },
+			{ ContentLength: 42 },
+			{ $metadata: { httpStatusCode: 200 } },
+		]) {
+			const stream = readableBody();
+			send.mockResolvedValueOnce({ ...metadata, ...correction, Body: stream });
+			await expect(browser.getObject?.(input)).rejects.toBeInstanceOf(
+				ObjectVersionMismatchError,
+			);
+			expect(stream.destroyed).toBe(true);
+		}
+
+		const missing = readableBody();
+		send.mockResolvedValueOnce({
+			...metadata,
+			ContentRange: undefined,
+			Body: missing,
+		});
+		await expect(browser.getObject?.(input)).rejects.toBeInstanceOf(
+			VersionExpectationUnsupportedError,
+		);
+		expect(missing.destroyed).toBe(true);
+
+		const exact = readableBody();
+		send.mockResolvedValueOnce({ ...metadata, Body: exact });
+		await expect(browser.getObject?.(input)).resolves.toBe(exact);
+		expect(lastInput("GetObject")).toMatchObject({
+			IfMatch: '"etag-1"',
+			VersionId: "v-1",
+			Range: "bytes=5-14",
+		});
+		expect(exact.destroyed).toBe(false);
+	});
+
 	it("sends NEITHER when no expectation is given (browsing stays unconditional)", async () => {
 		send.mockResolvedValue({ Body: readableBody() });
 		const browser = createS3Browser({ credentials, region: "us-east-1" });

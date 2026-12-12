@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
+	mayAcceptFileQcAcquisitionEvidence,
 	standardFileQcStageChecks,
 	supportsFileQcRemediationOutputProfile,
 	verificationRequestSha256,
@@ -13,6 +14,7 @@ import {
 	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
 	type FileQcDiscoveryCursor,
 	failFileQcJob,
+	finalizeFastStructuralFileQcJob,
 	finalizeFileQcJob,
 	pageClaimableFileQcJobs,
 	parseFileQcProfileSnapshot,
@@ -29,9 +31,11 @@ import { createFileQcEvidenceReclaimer } from "./evidence-cleanup";
 import { FileQcMediaError, withSpooledFileQcObject } from "./media-job";
 import {
 	estimateFileQcScanBytes,
+	FILE_QC_STRUCTURAL_PROBE_BYTES,
 	type FileQcQualityWork,
 	fileQcAdmissionFailure,
 } from "./quality-work";
+import { readFileQcRangePreflight } from "./range-preflight";
 import { readRemediationVerification } from "./remediation-verification";
 import { scanFileQcSignals } from "./scan";
 import { readFileQcScratchBudget, reclaimFileQcSpools } from "./scratch";
@@ -132,15 +136,34 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 				discoveryCursors.delete(organizationId);
 				return;
 			}
-			const scratchBudget = await readFileQcScratchBudget(options.scratchRoot);
+			let scratchBudget:
+				| Awaited<ReturnType<typeof readFileQcScratchBudget>>
+				| null
+				| undefined;
 			let job: Awaited<ReturnType<typeof claimFileQcJob>> = null;
 			for (const candidate of candidates) {
 				if (signal.aborted) return;
-				job = await claimFileQcJob(prisma, {
-					id: candidate.id,
-					leaseMs: LEASE_MS,
-					scratchBudget,
-				});
+				const needsScratch = candidate.mode === "FULL";
+				if (needsScratch && scratchBudget === undefined) {
+					scratchBudget = await readFileQcScratchBudget(
+						options.scratchRoot,
+					).catch(() => {
+						console.warn(
+							"[file-qc] scratch capacity unavailable; full scans will retry",
+						);
+						return null;
+					});
+				}
+				if (signal.aborted) return;
+				if (!needsScratch || scratchBudget) {
+					job = await claimFileQcJob(prisma, {
+						id: candidate.id,
+						leaseMs: LEASE_MS,
+						scratchBudget: needsScratch
+							? (scratchBudget ?? undefined)
+							: undefined,
+					});
+				}
 				// A temporary refusal leaves the row claimable. Continue past this
 				// attempt next tick, then return to the head after the pass ends.
 				if (candidate.id === last.id && !hasMore)
@@ -192,6 +215,60 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 			try {
 				signal.throwIfAborted();
 				const sourceIdentity = parseFileQcSourceIdentity(job.sourceIdentity);
+				const credential = await options.resolveCredential(job.credentialId);
+				const source = {
+					credential,
+					namespaceId: job.namespaceId,
+					bucket: job.bucket,
+					key: job.objectKey,
+					identity: sourceIdentity,
+				};
+				if (job.mode === "FAST_STRUCTURAL") {
+					await advance("PROBING", 30);
+					const finished = await options.qualityWork.run(
+						FILE_QC_STRUCTURAL_PROBE_BYTES,
+						signal,
+						async (resourceSignal, assertOwned) => {
+							await assertOwned();
+							const receipt = await readFileQcRangePreflight(source, {
+								ffprobePath: options.ffprobePath,
+								mediaInfoPath: options.mediaInfoPath,
+								signal: resourceSignal,
+								endpointAllowlist: options.endpointAllowlist,
+							});
+							if (
+								!mayAcceptFileQcAcquisitionEvidence({
+									required: "STRUCTURAL",
+									receipt: {
+										scope: receipt.scope,
+										completed: true,
+										matchesSource: true,
+										mandatoryFactsMeasured:
+											receipt.structure.tools.mediaInfoAvailable,
+									},
+								})
+							) {
+								throw new FileQcMediaError(
+									"FILE_QC_RANGE_EVIDENCE_UNAVAILABLE",
+								);
+							}
+							resourceSignal.throwIfAborted();
+							await assertOwned();
+							return finalizeFastStructuralFileQcJob(prisma, lease, {
+								sourceIdentity,
+								structuralProbe: receipt.structure,
+								acquisition: {
+									bytesTransferred: receipt.bytesTransferred,
+									requests: { head: 0, range: receipt.requests },
+									tools: receipt.tools,
+								},
+							});
+						},
+					);
+					if (!finished) controller.abort();
+					signal.throwIfAborted();
+					return;
+				}
 				const snapshot = parseFileQcProfileSnapshot(job.profileSnapshot);
 				const requiresRemediationVerification =
 					job.triggerKey?.startsWith("remediation-validation:") === true;
@@ -228,7 +305,6 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 						throw new FileQcMediaError("REMEDIATION_VALIDATION_UNAVAILABLE");
 					}
 				}
-				const credential = await options.resolveCredential(job.credentialId);
 				const policy = standardFileQcStageChecks(
 					snapshot.rules.standardProfile,
 					job.direction,
@@ -240,13 +316,7 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 					requiresRemediationVerification || policy.loudness !== "OFF";
 				const requiresSignals = signalScan !== "STRUCTURE_ONLY";
 				const result = await withSpooledFileQcObject(
-					{
-						credential,
-						namespaceId: job.namespaceId,
-						bucket: job.bucket,
-						key: job.objectKey,
-						identity: sourceIdentity,
-					},
+					source,
 					{
 						scratchRoot: options.scratchRoot,
 						lease: { ...lease, organizationId },
@@ -260,11 +330,16 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 							);
 						}
 						await advance("PROBING", 30);
-						const structure = await inspectFileQcStructure(file.path, {
-							ffprobePath: options.ffprobePath,
-							mediaInfoPath: options.mediaInfoPath,
+						const structure = await options.qualityWork.run(
+							FILE_QC_STRUCTURAL_PROBE_BYTES,
 							signal,
-						});
+							(probeSignal) =>
+								inspectFileQcStructure(file.path, {
+									ffprobePath: options.ffprobePath,
+									mediaInfoPath: options.mediaInfoPath,
+									signal: probeSignal,
+								}),
+						);
 						const canScan =
 							structure.video.some((stream) => !stream.attachedPicture) ||
 							structure.audio.some((stream) => !stream.skipAudioAnalysis);

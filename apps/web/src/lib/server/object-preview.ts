@@ -6,6 +6,7 @@ import {
 	type ObjectStorageBrowser,
 	ObjectVersionMismatchError,
 } from "@bitovp/storage";
+import type { FileQcPlaybackStorage } from "@/app/qc/files/file-qc-shared";
 import type { getServerContext } from "./context";
 import {
 	browserForCredentialId,
@@ -18,7 +19,6 @@ export type ObjectPreviewTarget = {
 	size: number;
 	expect: ObjectIdentity;
 	contentType: string;
-	namespaceId?: string;
 };
 const MAX_READ = 4 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -43,6 +43,7 @@ export async function serveObjectPreview(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	req: Request,
 	target: ObjectPreviewTarget,
+	playbackStorage?: FileQcPlaybackStorage,
 ): Promise<Response> {
 	const raw = req.headers.get("range");
 	let start = 0;
@@ -93,13 +94,14 @@ export async function serveObjectPreview(
 	abort.signal.addEventListener("abort", () => rejectAbort?.(), { once: true });
 	const transfer = async () => {
 		try {
-			if (target.namespaceId !== undefined) {
+			if (playbackStorage) {
 				const resolved = await fileQcBrowserForCredentialId(
 					ctx,
 					target.credentialId,
+					playbackStorage,
 				);
 				browser = resolved?.browser ?? null;
-				if (resolved && resolved.namespaceId !== target.namespaceId)
+				if (!resolved)
 					throw new ObjectVersionMismatchError(
 						target.bucket,
 						target.key,
@@ -119,6 +121,7 @@ export async function serveObjectPreview(
 				bucket: target.bucket,
 				key: target.key,
 				expect: target.expect,
+				...(playbackStorage ? { expectSize: target.size } : {}),
 				range: { start, end },
 			})) as Readable;
 			if (abort.signal.aborted) throw new Error("Preview canceled");

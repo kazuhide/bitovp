@@ -18,7 +18,6 @@ import { createFileQcParser } from "./parser";
 import { createFileQcWorker } from "./worker";
 
 const mocks = vi.hoisted(() => ({
-	findClaimableFileQcJobs: vi.fn(),
 	pageClaimableFileQcJobs: vi.fn(),
 	claimFileQcJob: vi.fn(),
 	failFileQcJob: vi.fn(),
@@ -33,7 +32,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@bitovp/db", async (original) => ({
 	...(await original<typeof import("@bitovp/db")>()),
-	findClaimableFileQcJobs: mocks.findClaimableFileQcJobs,
 	pageClaimableFileQcJobs: mocks.pageClaimableFileQcJobs,
 	claimFileQcJob: mocks.claimFileQcJob,
 	failFileQcJob: mocks.failFileQcJob,
@@ -73,12 +71,14 @@ function file(
 	order: number,
 	size: number,
 	millis = 100,
+	mode: "FULL" | "FAST_STRUCTURAL" = "FULL",
 	standardProfile: StandardFileQcProfile = "STANDARD_FULL_GUARD",
 ) {
 	return {
 		organizationId,
 		id: `00000000-0000-4000-8000-${order.toString().padStart(12, "0")}`,
 		createdAt: new Date(millis),
+		mode,
 		size,
 		profileSnapshot: {
 			formatVersion: 1,
@@ -111,9 +111,6 @@ async function fixture(
 		availableBytes,
 		maximumBytes: 100n,
 	}));
-	mocks.findClaimableFileQcJobs.mockImplementation(async (_client, limit) =>
-		queue().slice(0, limit),
-	);
 	mocks.pageClaimableFileQcJobs.mockImplementation(
 		async (_client, limit, cursor) => {
 			const through = cursor?.through ?? now;
@@ -135,7 +132,12 @@ async function fixture(
 	mocks.claimFileQcJob.mockImplementation(
 		async (_client, { id, scratchBudget }) => {
 			const candidate = queue().find((job) => job.id === id);
-			if (!candidate || BigInt(candidate.size) > scratchBudget.availableBytes)
+			if (
+				!candidate ||
+				(candidate.mode === "FULL" &&
+					(!scratchBudget ||
+						BigInt(candidate.size) > scratchBudget.availableBytes))
+			)
 				return null;
 			claimed.push(id);
 			return {
@@ -351,7 +353,7 @@ it.each([
 	profile,
 	canRecommend,
 }) => {
-	const source = file(tenantA, 1, 25, 100, profile);
+	const source = file(tenantA, 1, 25, 100, "FULL", profile);
 	const f = await fixture([source], {
 		qualityWork: {
 			async run(_bytes, signal, work) {
@@ -432,4 +434,26 @@ it.each([
 		assertRemediationOutputProfileSupported(source.profileSnapshot);
 	if (canRecommend) expect(assertAdmission).not.toThrow();
 	else expect(assertAdmission).toThrow(FileQcInvalidRequest);
+});
+
+it("keeps a range-only inspection runnable even when the scratch volume is unavailable", async () => {
+	const older = Array.from({ length: 8 }, (_, i) => file(tenantA, i + 1, 80));
+	const fast = file(tenantA, 9, 1000, 100, "FAST_STRUCTURAL");
+	const f = await fixture([...older, fast]);
+	mocks.readFileQcScratchBudget.mockRejectedValue(new Error("scratch offline"));
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		await f.tick();
+		expect(mocks.claimFileQcJob).not.toHaveBeenCalled();
+		await f.tick();
+		expect(f.claimed).toEqual([fast.id]);
+		expect(mocks.readFileQcScratchBudget).toHaveBeenCalledOnce();
+		expect(mocks.claimFileQcJob).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ id: fast.id, scratchBudget: undefined }),
+		);
+		expect(warn).toHaveBeenCalledOnce();
+	} finally {
+		warn.mockRestore();
+	}
 });

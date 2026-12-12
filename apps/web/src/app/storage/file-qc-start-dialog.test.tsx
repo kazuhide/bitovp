@@ -94,3 +94,44 @@ it("withholds File QC submission and storage profile reads from viewers", async 
 	expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 	expect(apiFetch).not.toHaveBeenCalledWith("/api/file-qc/profiles");
 });
+
+it("submits a structure inspection without selecting an output preset or reference", async () => {
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "POST") return { id };
+		return { standards: ["STANDARD_FULL_GUARD"], items: [] };
+	});
+	const user = userEvent.setup();
+	renderWithQuery(
+		<FileQcStartDialog
+			target={target}
+			supportsFastStructural
+			onClose={() => {}}
+		/>,
+	);
+	const dialog = await screen.findByRole("dialog");
+	await user.selectOptions(
+		within(dialog).getByRole("combobox", { name: "Inspection scope" }),
+		"FAST_STRUCTURAL",
+	);
+	await user.selectOptions(
+		within(dialog).getByRole("combobox", { name: "Check direction" }),
+		"OUTPUT",
+	);
+	expect(
+		within(dialog).queryByRole("combobox", { name: "Delivery specification" }),
+	).not.toBeInTheDocument();
+	await user.click(
+		within(dialog).getByRole("button", { name: "Inspect structure" }),
+	);
+	await waitFor(() => expect(push).toHaveBeenCalledWith(`/qc/files/${id}`));
+	const post = apiFetch.mock.calls.find(
+		([url, init]) => url === "/api/file-qc/jobs" && init?.method === "POST",
+	);
+	expect(JSON.parse(post?.[1]?.body)).toEqual({
+		...target,
+		direction: "OUTPUT",
+		mode: "FAST_STRUCTURAL",
+		requestKey: expect.any(String),
+	});
+});

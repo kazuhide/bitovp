@@ -731,6 +731,10 @@ export function StorageClient() {
 			{qcEnabled ? (
 				<FileQcStartDialog
 					target={qcTarget}
+					supportsFastStructural={
+						credential?.provider === "AWS_S3" ||
+						credential?.provider === "GENERIC_S3"
+					}
 					onClose={() => setQcTarget(null)}
 					onCloseAutoFocus={(event) => {
 						if (!qcTrigger.current?.isConnected) return;

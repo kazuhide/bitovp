@@ -29,10 +29,12 @@ type SpecChoices = {
 
 export function FileQcStartDialog({
 	target,
+	supportsFastStructural = false,
 	onClose,
 	onCloseAutoFocus,
 }: {
 	target: FileQcStartTarget | null;
+	supportsFastStructural?: boolean;
 	onClose: () => void;
 	onCloseAutoFocus?: (event: Event) => void;
 }) {
@@ -49,19 +51,34 @@ export function FileQcStartDialog({
 			description={target ? `${target.bucket}/${target.objectKey}` : undefined}
 		>
 			{canStart && target ? (
-				<StartForm key={JSON.stringify(target)} target={target} />
+				<StartForm
+					key={JSON.stringify(target)}
+					target={target}
+					canInspectStructure={
+						supportsFastStructural && /\.(?:mp4|mov)$/iu.test(target.objectKey)
+					}
+				/>
 			) : null}
 		</Dialog>
 	);
 }
 
-function StartForm({ target }: { target: FileQcStartTarget }) {
+function StartForm({
+	target,
+	canInspectStructure,
+}: {
+	target: FileQcStartTarget;
+	canInspectStructure: boolean;
+}) {
 	const { t } = useT();
 	const fieldId = useId();
 	const [direction, setDirection] = useState<FileQcDirection>("INTAKE");
 	const [profileChoice, setProfileChoice] = useState("");
 	const [presetId, setPresetId] = useState("");
 	const [referenceQcJobId, setReferenceQcJobId] = useState("");
+	const [structureSelected, setStructureSelected] = useState(false);
+	const structureOnly = canInspectStructure && structureSelected;
+	const needsOutputChoices = !structureOnly && direction === "OUTPUT";
 	const attempt = useRef<{ serialized: string; key: string } | undefined>(
 		undefined,
 	);
@@ -70,19 +87,20 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 	const profiles = useQuery({
 		queryKey: ["file-qc-profiles"],
 		queryFn: () => apiFetch<FileQcProfileList>("/api/file-qc/profiles"),
+		enabled: !structureOnly,
 	});
 	const specs = useQuery({
 		queryKey: ["file-qc-specs"],
 		queryFn: () => apiFetch<SpecChoices>("/api/file-qc/specs"),
-		enabled: direction === "OUTPUT",
+		enabled: needsOutputChoices,
 	});
 	const references = useQuery({
 		queryKey: ["file-qc-reference-choices"],
 		queryFn: () =>
 			apiFetch<FileQcJobPage>(
-				"/api/file-qc/jobs?direction=INTAKE&status=FINISHED&limit=100",
+				"/api/file-qc/jobs?direction=INTAKE&status=FINISHED&limit=100&mode=FULL",
 			),
-		enabled: direction === "OUTPUT",
+		enabled: needsOutputChoices,
 	});
 	const requiredProfileId = specs.data?.items.find(
 		(item) => item.id === presetId,
@@ -93,11 +111,11 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 			? { standardProfile: profileChoice }
 			: {};
 	const pendingChoices =
-		profiles.isPending ||
-		(direction === "OUTPUT" && (specs.isPending || references.isPending));
+		(!structureOnly && profiles.isPending) ||
+		(needsOutputChoices && (specs.isPending || references.isPending));
 	const failedChoices =
-		profiles.isError ||
-		(direction === "OUTPUT" && (specs.isError || references.isError));
+		(!structureOnly && profiles.isError) ||
+		(needsOutputChoices && (specs.isError || references.isError));
 	const start = useMutation({
 		mutationFn: (body: string) =>
 			apiFetch<FileQcListItem>("/api/file-qc/jobs", { method: "POST", body }),
@@ -115,9 +133,10 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 				const request = {
 					...target,
 					direction,
-					...(requiredProfileId ? {} : selectedProfile),
-					...(direction === "OUTPUT" && presetId ? { presetId } : {}),
-					...(direction === "OUTPUT" && referenceQcJobId
+					...(structureOnly ? { mode: "FAST_STRUCTURAL" } : {}),
+					...(!structureOnly && !requiredProfileId ? selectedProfile : {}),
+					...(needsOutputChoices && presetId ? { presetId } : {}),
+					...(needsOutputChoices && referenceQcJobId
 						? { referenceQcJobId }
 						: {}),
 				};
@@ -129,6 +148,25 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 				);
 			}}
 		>
+			{canInspectStructure ? (
+				<Field
+					label={t("fileQc.inspectionScope")}
+					htmlFor={`${fieldId}-scope`}
+					hint={structureOnly ? t("fileQc.structureHint") : undefined}
+				>
+					<SelectNative
+						id={`${fieldId}-scope`}
+						value={structureOnly ? "FAST_STRUCTURAL" : "FULL"}
+						disabled={start.isPending}
+						onChange={(event) =>
+							setStructureSelected(event.target.value === "FAST_STRUCTURAL")
+						}
+					>
+						<option value="FULL">{t("fileQc.fullQc")}</option>
+						<option value="FAST_STRUCTURAL">{t("fileQc.structureOnly")}</option>
+					</SelectNative>
+				</Field>
+			) : null}
 			<Field
 				label={t("fileQc.directionLabel")}
 				htmlFor={`${fieldId}-direction`}
@@ -148,7 +186,7 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 					<option value="OUTPUT">{t("fileQc.direction.OUTPUT")}</option>
 				</SelectNative>
 			</Field>
-			{direction === "OUTPUT" ? (
+			{needsOutputChoices ? (
 				<>
 					<Field label={t("fileQc.preset")} htmlFor={`${fieldId}-preset`}>
 						<SelectNative
@@ -176,47 +214,53 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 							onChange={(event) => setReferenceQcJobId(event.target.value)}
 						>
 							<option value="">{t("common.none")}</option>
-							{references.data?.items.map((item) => (
-								<option key={item.id} value={item.id}>
-									{baseName(item.objectKey)} · {item.createdAt}
-								</option>
-							))}
+							{references.data?.items
+								.filter((item) => item.mode !== "FAST_STRUCTURAL")
+								.map((item) => (
+									<option key={item.id} value={item.id}>
+										{baseName(item.objectKey)} · {item.createdAt}
+									</option>
+								))}
 						</SelectNative>
 					</Field>
 				</>
 			) : null}
-			<Field label={t("fileQc.profile")} htmlFor={`${fieldId}-profile`}>
-				<SelectNative
-					id={`${fieldId}-profile`}
-					value={requiredProfileId ? "" : profileChoice}
-					disabled={
-						start.isPending || profiles.isPending || Boolean(requiredProfileId)
-					}
-					onChange={(event) => setProfileChoice(event.target.value)}
-				>
-					<option value="">
-						{requiredProfileId
-							? (profiles.data?.items.find(
-									(item) => item.id === requiredProfileId,
-								)?.name ?? t("fileQc.defaultProfile"))
-							: t("fileQc.standards.STANDARD_FULL_GUARD")}
-					</option>
-					{profiles.data?.standards
-						.filter((item) => item !== "STANDARD_FULL_GUARD")
-						.map((item) => (
-							<option key={item} value={item}>
-								{t(`fileQc.standards.${item}`)}
-							</option>
-						))}
-					{profiles.data?.items
-						.filter((item) => item.direction === direction)
-						.map((item) => (
-							<option key={item.id} value={`custom:${item.id}`}>
-								{item.name}
-							</option>
-						))}
-				</SelectNative>
-			</Field>
+			{!structureOnly ? (
+				<Field label={t("fileQc.profile")} htmlFor={`${fieldId}-profile`}>
+					<SelectNative
+						id={`${fieldId}-profile`}
+						value={requiredProfileId ? "" : profileChoice}
+						disabled={
+							start.isPending ||
+							profiles.isPending ||
+							Boolean(requiredProfileId)
+						}
+						onChange={(event) => setProfileChoice(event.target.value)}
+					>
+						<option value="">
+							{requiredProfileId
+								? (profiles.data?.items.find(
+										(item) => item.id === requiredProfileId,
+									)?.name ?? t("fileQc.defaultProfile"))
+								: t("fileQc.standards.STANDARD_FULL_GUARD")}
+						</option>
+						{profiles.data?.standards
+							.filter((item) => item !== "STANDARD_FULL_GUARD")
+							.map((item) => (
+								<option key={item} value={item}>
+									{t(`fileQc.standards.${item}`)}
+								</option>
+							))}
+						{profiles.data?.items
+							.filter((item) => item.direction === direction)
+							.map((item) => (
+								<option key={item.id} value={`custom:${item.id}`}>
+									{item.name}
+								</option>
+							))}
+					</SelectNative>
+				</Field>
+			) : null}
 			{failedChoices ? (
 				<p role="alert" className="text-red-300 text-sm">
 					{t("fileQc.loadFailed")}
@@ -242,7 +286,7 @@ function StartForm({ target }: { target: FileQcStartTarget }) {
 				>
 					{pendingChoices || start.isPending
 						? t("common.loading")
-						: t("fileQc.start")}
+						: t(structureOnly ? "fileQc.startStructure" : "fileQc.start")}
 				</Button>
 			</div>
 		</form>

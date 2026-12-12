@@ -2,14 +2,20 @@ import { randomUUID } from "node:crypto";
 import { redactSecrets, verificationRequestSha256 } from "@bitovp/core";
 import type {
 	FileQcJob,
+	FileQcMode,
 	FileQcStatus,
 	FileQcVerdict,
 	Prisma,
 } from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
+	type FileQcFastStructuralAcquisition,
+	parseFileQcFastStructuralAcquisition,
+} from "./file-qc-acquisition";
+import {
 	FileQcInvalidRequest,
 	type FileQcSourceIdentity,
+	isRecord,
 	parseFileQcSourceIdentity,
 	requireFileQcOrganization,
 } from "./file-qc-admission";
@@ -76,10 +82,16 @@ async function lockFileQcJob(
 			| "progressPct"
 			| "currentStage"
 			| "sourceIdentity"
+			| "mode"
+			| "credentialId"
+			| "namespaceId"
+			| "bucket"
+			| "objectKey"
 		>[]
 	>`
 		SELECT id, status, "leaseToken", "leaseUntil", "cancelRequestedAt", attempts,
-			"startedAt", "progressPct", "currentStage", "sourceIdentity"
+			"startedAt", "progressPct", "currentStage", "sourceIdentity",
+			mode, "credentialId", "namespaceId", bucket, "objectKey"
 		FROM "FileQcJob"
 		WHERE "organizationId" = ${organizationId}::uuid AND id = ${id}::uuid
 		FOR UPDATE
@@ -163,7 +175,7 @@ export async function findClaimableFileQcJobs(
 		return tx.fileQcJob.findMany({
 			where: claimableFileQcWhere(organizationId, now),
 			orderBy: claimableFileQcOrder,
-			select: { id: true, organizationId: true },
+			select: { id: true, organizationId: true, mode: true },
 			take: limit,
 		});
 	});
@@ -204,7 +216,7 @@ export async function pageClaimableFileQcJobs(
 					: {}),
 			},
 			orderBy: claimableFileQcOrder,
-			select: { id: true, organizationId: true, createdAt: true },
+			select: { id: true, organizationId: true, createdAt: true, mode: true },
 			take: limit + 1,
 		});
 		return {
@@ -243,7 +255,7 @@ export async function claimFileQcJob(
 			});
 			return null;
 		}
-		if (input.scratchBudget) {
+		if (input.scratchBudget && job.mode !== "FAST_STRUCTURAL") {
 			let sourceBytes = 0n;
 			try {
 				sourceBytes = BigInt(
@@ -269,11 +281,12 @@ export async function claimFileQcJob(
 		}
 		const leaseToken = randomUUID();
 		const leaseUntil = fileQcLeaseDeadline(now, input.leaseMs);
+		const stage = job.mode === "FAST_STRUCTURAL" ? "PROBING" : "STAGING";
 		const claimed = await tx.fileQcJob.update({
 			where,
 			data: {
-				status: "STAGING",
-				currentStage: "STAGING",
+				status: stage,
+				currentStage: stage,
 				progressPct: 0,
 				attempts: { increment: 1 },
 				startedAt: job.startedAt ?? now,
@@ -367,28 +380,71 @@ export type FinalizeFileQcJobInput = {
 
 class LeaseExpiredDuringFinalization extends Error {}
 
-/** Findings and time series only become visible with the terminal report. */
-export async function finalizeFileQcJob(
+async function finalizeFileQcLease(
 	prisma: AppPrismaClient,
 	lease: FileQcLease,
-	input: FinalizeFileQcJobInput,
+	mode: FileQcMode,
+	prepare: (
+		tx: AppTransactionClient,
+		job: LockedJob,
+		organizationId: string,
+	) => Promise<Prisma.FileQcJobUncheckedUpdateInput>,
 ): Promise<boolean> {
 	const organizationId = requireFileQcOrganization(prisma);
 	try {
 		return await prisma.$transaction(async (tx) => {
 			const job = await lockFileQcJob(tx, organizationId, lease.id);
-			if (!job) return false;
+			if (!job || job.mode !== mode) return false;
 			const now = await fileQcDatabaseTime(tx);
 			if (!ownsLiveLease(job, lease, now) || job.cancelRequestedAt)
 				return false;
-			const sourceIdentity = parseFileQcSourceIdentity(input.sourceIdentity);
-			if (
-				verificationRequestSha256(sourceIdentity) !==
-					verificationRequestSha256(job.sourceIdentity) ||
-				input.targetBytes !== BigInt(sourceIdentity.size)
-			) {
+			const result = await prepare(tx, job, organizationId);
+			const finishedAt = await fileQcDatabaseTime(tx);
+			if (job.leaseUntil <= finishedAt)
+				throw new LeaseExpiredDuringFinalization();
+			await tx.fileQcJob.update({
+				where: { id: lease.id, organizationId },
+				data: {
+					...result,
+					...clearedLease,
+					status: "FINISHED",
+					progressPct: 100,
+					error: null,
+					finishedAt,
+				},
+			});
+			return true;
+		});
+	} catch (error) {
+		if (error instanceof LeaseExpiredDuringFinalization) return false;
+		throw error;
+	}
+}
+
+function boundSourceIdentity(job: LockedJob, value: FileQcSourceIdentity) {
+	const identity = parseFileQcSourceIdentity(value);
+	if (
+		verificationRequestSha256(identity) !==
+		verificationRequestSha256(job.sourceIdentity)
+	)
+		throw new Error("File QC evidence does not match the pinned source");
+	return identity;
+}
+
+/** Findings and time series only become visible with the terminal full report. */
+export function finalizeFileQcJob(
+	prisma: AppPrismaClient,
+	lease: FileQcLease,
+	input: FinalizeFileQcJobInput,
+): Promise<boolean> {
+	return finalizeFileQcLease(
+		prisma,
+		lease,
+		"FULL",
+		async (tx, job, organizationId) => {
+			const sourceIdentity = boundSourceIdentity(job, input.sourceIdentity);
+			if (input.targetBytes !== BigInt(sourceIdentity.size))
 				throw new Error("File QC evidence does not match the pinned source");
-			}
 
 			const resultScope = { organizationId, qcJobId: lease.id };
 			await tx.fileQcFinding.deleteMany({ where: resultScope });
@@ -407,34 +463,79 @@ export async function finalizeFileQcJob(
 						...resultScope,
 					})),
 				});
-			const finishedAt = await fileQcDatabaseTime(tx);
-			if (job.leaseUntil <= finishedAt)
-				throw new LeaseExpiredDuringFinalization();
-			await tx.fileQcJob.update({
-				where: { id: lease.id, organizationId },
-				data: {
-					...clearedLease,
-					status: "FINISHED",
-					progressPct: 100,
-					verdict: input.verdict,
-					sourceIdentity,
-					targetSha256: input.targetSha256,
-					targetBytes: input.targetBytes,
-					provenance: input.provenance,
-					structuralProbe: input.structuralProbe,
-					signalSummary: input.signalSummary,
-					recommendedActions: input.recommendedActions,
-					findingCounts: input.findingCounts,
-					error: null,
-					finishedAt,
+			return {
+				verdict: input.verdict,
+				sourceIdentity,
+				targetSha256: input.targetSha256,
+				targetBytes: input.targetBytes,
+				provenance: input.provenance,
+				structuralProbe: input.structuralProbe,
+				signalSummary: input.signalSummary,
+				recommendedActions: input.recommendedActions,
+				findingCounts: input.findingCounts,
+			};
+		},
+	);
+}
+
+export type FinalizeFastStructuralFileQcJobInput = {
+	sourceIdentity: FileQcSourceIdentity;
+	structuralProbe: Prisma.InputJsonObject;
+	acquisition: FileQcFastStructuralAcquisition;
+};
+
+/** Seal the observed structure and read receipt without creating a QC verdict. */
+export function finalizeFastStructuralFileQcJob(
+	prisma: AppPrismaClient,
+	lease: FileQcLease,
+	input: FinalizeFastStructuralFileQcJobInput,
+): Promise<boolean> {
+	return finalizeFileQcLease(
+		prisma,
+		lease,
+		"FAST_STRUCTURAL",
+		async (_tx, job, orgId) => {
+			const identity = boundSourceIdentity(job, input.sourceIdentity);
+			const acquisition = parseFileQcFastStructuralAcquisition(
+				input.acquisition,
+			);
+			if (!isRecord(input.structuralProbe))
+				throw new FileQcInvalidRequest("Invalid structural inspection result");
+			const { tools, container, video, audio }: Record<string, unknown> =
+				input.structuralProbe;
+			if (
+				!acquisition ||
+				!isRecord(tools) ||
+				tools.ffprobeVersion !== acquisition.tools.ffprobeVersion ||
+				tools.mediaInfoVersion !== acquisition.tools.mediaInfoVersion ||
+				tools.mediaInfoAvailable !== true ||
+				!isRecord(container) ||
+				!Array.isArray(container.formats) ||
+				!container.formats.some(
+					(format) => format === "mov" || format === "mp4",
+				) ||
+				!Array.isArray(video) ||
+				!Array.isArray(audio)
+			)
+				throw new FileQcInvalidRequest("Invalid structural inspection result");
+			return {
+				acquisition,
+				structuralProbe: input.structuralProbe,
+				provenance: {
+					mode: "FAST_STRUCTURAL",
+					source: {
+						orgId,
+						credentialId: job.credentialId,
+						namespaceId: job.namespaceId,
+						bucket: job.bucket,
+						key: job.objectKey,
+						identity,
+					},
+					runtime: acquisition.tools,
 				},
-			});
-			return true;
-		});
-	} catch (error) {
-		if (error instanceof LeaseExpiredDuringFinalization) return false;
-		throw error;
-	}
+			};
+		},
+	);
 }
 
 /** A cancellation requested before this write wins over both retry and failure. */
@@ -457,6 +558,7 @@ export async function failFileQcJob(
 		const canceled = job.cancelRequestedAt !== null;
 		const waitingForCapacity =
 			!canceled &&
+			job.mode === "FULL" &&
 			job.attempts > 0 &&
 			((input.waitForScratch === true && job.status === "STAGING") ||
 				(input.waitForScanCapacity === true &&

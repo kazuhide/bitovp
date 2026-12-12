@@ -205,6 +205,7 @@ export {
 	feederSourceSchema,
 	feederSrtTargetSchema,
 } from "./feeder/schemas";
+export { mayAcceptFileQcAcquisitionEvidence } from "./file-qc/acquisition-policy";
 export type {
 	FileQcIgnoreSpec,
 	FileQcInterval,

@@ -53,6 +53,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 		if (!row) return jsonError(404, "File QC not found");
 		if (row.status !== "FINISHED")
 			return jsonError(409, "The File QC report is not ready");
+		if (row.mode === "FAST_STRUCTURAL" && format.data !== "json")
+			return jsonError(
+				409,
+				"Structural inspection reports are available as JSON",
+			);
 		if (row.findings.length > MAX_REPORT_FINDINGS)
 			return jsonError(409, "The File QC report exceeds the export limit");
 		const report = publicFileQcDetail(row, row.findings);

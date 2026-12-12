@@ -25,6 +25,7 @@ import { z } from "zod";
 import { FileQcMediaError, withSpooledFileQcObject } from "./media-job";
 import {
 	estimateFileQcRemediationBytes,
+	FILE_QC_STRUCTURAL_PROBE_BYTES,
 	type FileQcQualityWork,
 	fileQcAdmissionFailure,
 } from "./quality-work";
@@ -237,10 +238,15 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 						if (input.sha256 !== job.srcSha256) {
 							throw new FileQcMediaError("REMEDIATION_SOURCE_CONTENT_CHANGED");
 						}
-						const structure = await inspectFileQcStructure(input.path, {
-							...tools,
+						const structure = await options.qualityWork.run(
+							FILE_QC_STRUCTURAL_PROBE_BYTES,
 							signal,
-						});
+							(probeSignal) =>
+								inspectFileQcStructure(input.path, {
+									...tools,
+									signal: probeSignal,
+								}),
+						);
 						const estimate = estimateFileQcRemediationBytes(structure, recipes);
 						await options.qualityWork.run(
 							estimate,

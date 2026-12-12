@@ -4,8 +4,13 @@ import {
 	qcProfileRulesSchema,
 	verificationRequestSha256,
 } from "@bitovp/core";
-import type { FileQcDirection } from "../generated/client";
+import type { FileQcDirection, FileQcMode } from "../generated/client";
 import type { AppPrismaClient } from "./client";
+import {
+	fileQcModes,
+	isFastStructuralFileQcKey,
+	isFastStructuralFileQcProvider,
+} from "./file-qc-acquisition";
 import { tenantOrganizationId } from "./tenant-client";
 
 export class FileQcRequestConflict extends Error {
@@ -23,7 +28,7 @@ export function requireFileQcOrganization(prisma: object): string {
 	return organizationId;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -125,6 +130,7 @@ export type FileQcProfileSnapshot = ReturnType<
 
 export type CreateFileQcJobInput = {
 	direction: FileQcDirection;
+	mode?: FileQcMode;
 	credentialId: string;
 	namespaceId: string;
 	bucket: string;
@@ -159,6 +165,7 @@ export function prepareFileQcJobData(
 		namespaceId,
 		bucket,
 		objectKey,
+		mode = "FULL",
 		triggerKey = null,
 		encodingJobId = null,
 		presetId = null,
@@ -170,6 +177,7 @@ export function prepareFileQcJobData(
 	const direction = fileQcDirectionSchema.safeParse(input.direction);
 	if (
 		!direction.success ||
+		!fileQcModes.includes(mode) ||
 		![namespaceId, bucket, objectKey].every(isFileQcText) ||
 		(triggerKey !== null &&
 			(!isFileQcText(triggerKey) || triggerKey.length > 200)) ||
@@ -180,6 +188,21 @@ export function prepareFileQcJobData(
 	) {
 		throw new FileQcInvalidRequest("Invalid File QC job request");
 	}
+	const fast = mode === "FAST_STRUCTURAL";
+	if (
+		fast &&
+		(!isFastStructuralFileQcKey(objectKey) ||
+			[
+				encodingJobId,
+				presetId,
+				presetRevision,
+				qcProfileId,
+				qcProfileRevision,
+				referenceQcJobId,
+			].some((value) => value !== null))
+	)
+		throw new FileQcInvalidRequest("Invalid structural inspection request");
+
 	const evidence = {
 		direction: direction.data,
 		credentialId,
@@ -195,8 +218,16 @@ export function prepareFileQcJobData(
 		sourceIdentity: parseFileQcSourceIdentity(input.sourceIdentity),
 		profileSnapshot: parseFileQcProfileSnapshot(input.profileSnapshot),
 	};
-	const requestHash = verificationRequestSha256(evidence);
-	return { ...evidence, organizationId, triggerKey, requestHash };
+	if (
+		fast &&
+		(evidence.sourceIdentity.generation ||
+			evidence.profileSnapshot.artifactConstraints.length)
+	)
+		throw new FileQcInvalidRequest("Invalid structural inspection evidence");
+	const requestHash = verificationRequestSha256(
+		fast ? { ...evidence, mode } : evidence,
+	);
+	return { ...evidence, mode, organizationId, triggerKey, requestHash };
 }
 
 /** Posts an immutable request; manual requests without a trigger create separate reports. */
@@ -207,6 +238,9 @@ export async function createFileQcJob(
 	const organizationId = requireFileQcOrganization(prisma);
 	const data = prepareFileQcJobData(organizationId, input);
 	const {
+		mode,
+		credentialId,
+		referenceQcJobId,
 		triggerKey,
 		requestHash,
 		qcProfileId,
@@ -214,6 +248,7 @@ export async function createFileQcJob(
 		direction,
 		profileSnapshot,
 	} = data;
+	const fast = mode === "FAST_STRUCTURAL";
 
 	return prisma.$transaction(async (tx) => {
 		if (triggerKey !== null) {
@@ -221,10 +256,30 @@ export async function createFileQcJob(
 				where: { organizationId_triggerKey: { organizationId, triggerKey } },
 			});
 			if (prior) {
-				if (prior.requestHash !== requestHash)
+				if (prior.mode !== mode || prior.requestHash !== requestHash)
 					throw new FileQcRequestConflict("File QC trigger already used");
 				return { job: prior, replayed: true };
 			}
+		}
+		if (fast) {
+			const credential = await tx.credential.findUnique({
+				where: { id: credentialId, organizationId },
+				select: { provider: true },
+			});
+			if (!isFastStructuralFileQcProvider(credential?.provider))
+				throw new FileQcInvalidRequest(
+					"Structural inspection requires an S3 credential",
+				);
+		}
+		if (referenceQcJobId !== null) {
+			const reference = await tx.fileQcJob.findUnique({
+				where: { id: referenceQcJobId, organizationId },
+				select: { mode: true },
+			});
+			if (reference?.mode === "FAST_STRUCTURAL")
+				throw new FileQcInvalidRequest(
+					"A structural inspection cannot serve as a File QC reference",
+				);
 		}
 		if (qcProfileId !== null) {
 			const [profile] = await tx.$queryRaw<
@@ -261,7 +316,7 @@ export async function createFileQcJob(
 		const prior = await tx.fileQcJob.findUnique({
 			where: { organizationId_triggerKey: { organizationId, triggerKey } },
 		});
-		if (!prior || prior.requestHash !== requestHash)
+		if (!prior || prior.mode !== mode || prior.requestHash !== requestHash)
 			throw new FileQcRequestConflict("File QC trigger already used");
 		return { job: prior, replayed: true };
 	});

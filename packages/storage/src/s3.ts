@@ -347,6 +347,19 @@ export function createS3Browser(
 
 		async getObject(input: GetObjectInput): Promise<NodeJS.ReadableStream> {
 			input.signal?.throwIfAborted();
+			if (input.range && input.expectSize !== undefined) {
+				const { start, end = input.expectSize - 1 } = input.range;
+				if (
+					!Number.isSafeInteger(input.expectSize) ||
+					!Number.isSafeInteger(start) ||
+					!Number.isSafeInteger(end) ||
+					start < 0 ||
+					end < start ||
+					end >= input.expectSize
+				) {
+					throw new RangeError("Byte range is outside the expected object");
+				}
+			}
 			let res: GetObjectCommandOutput;
 			try {
 				const command = new GetObjectCommand({
@@ -412,14 +425,23 @@ export function createS3Browser(
 			const expected = input.expect;
 			if (input.expectSize !== undefined) {
 				const observed = s3ObjectVersion(res);
+				const range = input.range;
+				const end = range?.end ?? input.expectSize - 1;
+				const responseLength = range ? end - range.start + 1 : input.expectSize;
+				const expectedContentRange = range
+					? `bytes ${range.start}-${end}/${input.expectSize}`
+					: undefined;
 				const missingIdentity =
 					res.ContentLength === undefined ||
+					(range !== undefined && res.ContentRange === undefined) ||
 					(expected?.etag !== undefined && !observed.etag) ||
-					(expected?.versionId !== undefined && !observed.versionId);
+					(expected?.versionId !== undefined &&
+						!observed.versionId);
 				const mismatch =
-					res.ContentLength !== input.expectSize ||
-					res.ContentRange !== undefined ||
-					res.$metadata?.httpStatusCode === 206 ||
+					res.ContentLength !== responseLength ||
+					res.ContentRange !== expectedContentRange ||
+					(res.$metadata?.httpStatusCode !== undefined &&
+						res.$metadata.httpStatusCode !== (range ? 206 : 200)) ||
 					(expected?.etag !== undefined && observed.etag !== expected.etag) ||
 					(expected?.versionId !== undefined &&
 						observed.versionId !== expected.versionId);

@@ -2,7 +2,9 @@ import "server-only";
 
 import { fileQcTargetIdentitySchema, redactSecrets } from "@bitovp/core";
 import {
+	isFileQcInspectionToolVersion,
 	type Prisma,
+	parseFileQcFastStructuralAcquisition,
 	parseFileQcSourceIdentity,
 	type UserRole,
 } from "@bitovp/db";
@@ -47,6 +49,8 @@ export const fileQcMetadataText = z
 export const FILE_QC_LIST_SELECT = {
 	id: true,
 	direction: true,
+	mode: true,
+	acquisition: true,
 	status: true,
 	verdict: true,
 	bucket: true,
@@ -106,11 +110,12 @@ type FindingRow = Prisma.FileQcFindingGetPayload<{
 }>;
 
 export function publicFileQcListItem(row: ListRow): FileQcListItem {
+	const fast = row.mode === "FAST_STRUCTURAL";
 	return {
 		id: row.id,
 		direction: row.direction,
 		status: row.status,
-		verdict: row.verdict,
+		verdict: fast ? null : row.verdict,
 		bucket: row.bucket,
 		objectKey: row.objectKey,
 		progressPct: row.progressPct,
@@ -119,6 +124,15 @@ export function publicFileQcListItem(row: ListRow): FileQcListItem {
 		createdAt: row.createdAt.toISOString(),
 		finishedAt: row.finishedAt?.toISOString() ?? null,
 		cancelRequestedAt: row.cancelRequestedAt?.toISOString() ?? null,
+		...(fast
+			? {
+					mode: "FAST_STRUCTURAL" as const,
+					acquisition:
+						row.status === "FINISHED"
+							? parseFileQcFastStructuralAcquisition(row.acquisition)
+							: null,
+				}
+			: {}),
 	};
 }
 
@@ -156,11 +170,40 @@ const provenanceSchema = z.object({
 	}),
 });
 
+const inspectionProvenanceSchema = z.object({
+	mode: z.literal("FAST_STRUCTURAL"),
+	source: z.object({
+		orgId: z.uuid(),
+		credentialId: z.uuid(),
+		namespaceId: fileQcMetadataText,
+		bucket: fileQcMetadataText,
+		key: fileQcMetadataText,
+		identity: z.unknown().transform((value, context) => {
+			try {
+				return parseFileQcSourceIdentity(value);
+			} catch {
+				context.addIssue({
+					code: "custom",
+					message: "Invalid structural source identity",
+				});
+				return z.NEVER;
+			}
+		}),
+	}),
+	runtime: z.object({
+		ffprobeVersion: z.string().refine(isFileQcInspectionToolVersion),
+		mediaInfoVersion: z.string().refine(isFileQcInspectionToolVersion),
+	}),
+});
+
 export function publicFileQcDetail(
 	row: DetailRow,
 	findings: FindingRow[],
 ): FileQcDetail {
-	const provenance = provenanceSchema.safeParse(row.provenance);
+	const fast = row.mode === "FAST_STRUCTURAL";
+	const provenance = (
+		fast ? inspectionProvenanceSchema : provenanceSchema
+	).safeParse(row.provenance);
 	let sourceIdentity: FileQcDetail["sourceIdentity"] = null;
 	if (row.sourceIdentity) {
 		try {
@@ -171,20 +214,20 @@ export function publicFileQcDetail(
 	}
 	return {
 		...publicFileQcListItem(row),
-		profileSnapshot: redactSecrets(row.profileSnapshot),
+		profileSnapshot: fast ? null : redactSecrets(row.profileSnapshot),
 		provenance: provenance.success ? provenance.data : null,
 		sourceIdentity,
 		structuralProbe: redactSecrets(row.structuralProbe),
-		signalSummary: redactSecrets(row.signalSummary),
-		recommendedActions: redactSecrets(row.recommendedActions),
-		findingCounts: redactSecrets(row.findingCounts),
+		signalSummary: fast ? null : redactSecrets(row.signalSummary),
+		recommendedActions: fast ? null : redactSecrets(row.recommendedActions),
+		findingCounts: fast ? null : redactSecrets(row.findingCounts),
 		error:
 			row.error === null
 				? null
 				: /^FILE_QC_[A-Z_]+$/u.test(row.error)
 					? row.error
 					: "FILE_QC_FAILED",
-		targetBytes: row.targetBytes?.toString() ?? null,
-		findings: findings.map(publicFileQcFinding),
+		targetBytes: fast ? null : (row.targetBytes?.toString() ?? null),
+		findings: fast ? [] : findings.map(publicFileQcFinding),
 	};
 }

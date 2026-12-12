@@ -166,8 +166,8 @@ export type GetObjectInput = {
 	expect?: ObjectVersion;
 	/**
 	 * Expected length of the whole object. S3-compatible drivers verify the
-	 * GET response length and recorded selectors before handing out its
-	 * stream. Callers still check bytes actually transferred.
+	 * GET response length, requested range and recorded selectors before
+	 * handing out its stream. Callers still check bytes actually transferred.
 	 */
 	expectSize?: number;
 	/**

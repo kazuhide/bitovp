@@ -23,6 +23,7 @@ import {
 	claimFileQcJob,
 	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
 	failFileQcJob,
+	finalizeFastStructuralFileQcJob,
 	finalizeFileQcJob,
 	findClaimableFileQcJobs,
 	pageClaimableFileQcJobs,
@@ -125,6 +126,25 @@ function reportEvidence(
 		structuralProbe: {},
 	};
 }
+
+const inspectionTools = {
+	ffprobeVersion: "n8.1.3-fileqc4",
+	mediaInfoVersion: "23.04",
+};
+const structuralResult = {
+	sourceIdentity,
+	structuralProbe: {
+		tools: { ...inspectionTools, mediaInfoAvailable: true },
+		container: { formats: ["mov", "mp4"], durationMs: 5_000 },
+		video: [{ index: 0, codec: "h264" }],
+		audio: [],
+	},
+	acquisition: {
+		bytesTransferred: 36,
+		requests: { head: 0, range: 2 },
+		tools: inspectionTools,
+	},
+};
 
 function completedJobData(credentialId: string) {
 	return {
@@ -1288,6 +1308,258 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			]);
 		});
 
+		it("deduplicates within an acquisition mode without changing full request identity", async () => {
+			const data = runtimeJobData(credentialA);
+			const triggerKey = randomUUID();
+			const { job } = await createFileQcJob(a, { ...data, triggerKey });
+			expect(job.mode).toBe("FULL");
+			expect(job.requestHash).toBe(
+				verificationRequestSha256({
+					...data,
+					encodingJobId: null,
+					presetId: null,
+					presetRevision: null,
+					qcProfileId: null,
+					qcProfileRevision: null,
+					referenceQcJobId: null,
+					profileSnapshot: parseFileQcProfileSnapshot(data.profileSnapshot),
+				}),
+			);
+			await expect(
+				createFileQcJob(a, { ...data, mode: "FULL", triggerKey }),
+			).resolves.toMatchObject({ job: { id: job.id }, replayed: true });
+			await expect(
+				createFileQcJob(a, { ...data, mode: "FAST_STRUCTURAL", triggerKey }),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+
+			const fast = {
+				...data,
+				mode: "FAST_STRUCTURAL" as const,
+				triggerKey: randomUUID(),
+			};
+			const matches = await Promise.all([
+				createFileQcJob(a, fast),
+				createFileQcJob(a, fast),
+			]);
+			expect(matches[0]?.job.id).toBe(matches[1]?.job.id);
+			expect(matches.map(({ replayed }) => replayed).sort()).toEqual([
+				false,
+				true,
+			]);
+			expect(matches[0]?.job).toMatchObject({
+				mode: "FAST_STRUCTURAL",
+				acquisition: null,
+			});
+			await expect(
+				createFileQcJob(a, { ...fast, mode: "FULL" }),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+			await expect(
+				createFileQcJob(b, { ...fast, credentialId: credentialB }),
+			).resolves.toMatchObject({
+				job: { organizationId: orgB, mode: "FAST_STRUCTURAL" },
+				replayed: false,
+			});
+			await expect(
+				createFileQcJob(a, {
+					...fast,
+					triggerKey: null,
+					encodingJobId: randomUUID(),
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			await expect(
+				createFileQcJob(a, {
+					...fast,
+					triggerKey: null,
+					objectKey: "sample.mxf",
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			const unsupported = await a.credential.create({
+				data: { ...credentialData(), provider: "GCS_SERVICE_ACCOUNT" },
+			});
+			await expect(
+				createFileQcJob(a, {
+					...fast,
+					triggerKey: null,
+					credentialId: unsupported.id,
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+		});
+
+		it("seals a structural inspection under its live lease without full-report eligibility", async () => {
+			const data = runtimeJobData(credentialA);
+			const { job } = await createFileQcJob(a, {
+				...data,
+				mode: "FAST_STRUCTURAL",
+			});
+			const { job: full } = await createFileQcJob(a, data);
+			const noScratch = { availableBytes: 0n, maximumBytes: 0n };
+			const claimInput = {
+				id: job.id,
+				leaseMs: 30_000,
+				scratchBudget: noScratch,
+			};
+			await expect(
+				claimFileQcJob(a, { ...claimInput, id: full.id }),
+			).resolves.toBeNull();
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: full.id } }),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				error: "FILE_QC_SCRATCH_CAPACITY_EXCEEDED",
+			});
+			const { job: stillFull } = await createFileQcJob(a, data);
+			const fullLease = await claimFileQcJob(a, {
+				id: stillFull.id,
+				leaseMs: 30_000,
+			});
+			if (!fullLease) throw new Error("Expected the full File QC lease");
+			await expect(
+				finalizeFastStructuralFileQcJob(a, fullLease, structuralResult),
+			).resolves.toBe(false);
+			await failFileQcJob(a, fullLease, { error: "fixture" });
+			const firstLease = await claimFileQcJob(a, claimInput);
+			if (!firstLease) throw new Error("Expected a structural lease");
+			await a.fileQcJob.update({
+				where: { id: job.id },
+				data: { leaseUntil: new Date(0) },
+			});
+			const lease = await claimFileQcJob(a, claimInput);
+			if (!lease) throw new Error("Expected a structural takeover");
+			await expect(
+				finalizeFastStructuralFileQcJob(a, firstLease, structuralResult),
+			).resolves.toBe(false);
+			await expect(
+				finalizeFastStructuralFileQcJob(b, lease, structuralResult),
+			).resolves.toBe(false);
+			await expect(
+				finalizeFileQcJob(a, lease, {
+					verdict: "PASS",
+					targetSha256: digest,
+					targetBytes: BigInt(sourceIdentity.size),
+					sourceIdentity,
+					provenance: { ffmpegVersion: "fixture" },
+					structuralProbe: structuralResult.structuralProbe,
+				}),
+			).resolves.toBe(false);
+			await expect(
+				finalizeFastStructuralFileQcJob(a, lease, {
+					...structuralResult,
+					sourceIdentity: { ...sourceIdentity, versionId: "another-version" },
+				}),
+			).rejects.toThrow("File QC evidence does not match the pinned source");
+			await expect(
+				finalizeFastStructuralFileQcJob(a, lease, {
+					...structuralResult,
+					structuralProbe: {
+						...structuralResult.structuralProbe,
+						tools: { mediaInfoAvailable: false },
+					},
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			await expect(
+				finalizeFastStructuralFileQcJob(a, lease, structuralResult),
+			).resolves.toBe(true);
+			await expect(
+				finalizeFastStructuralFileQcJob(a, lease, structuralResult),
+			).resolves.toBe(false);
+
+			const saved = await a.fileQcJob.findUniqueOrThrow({
+				where: { id: job.id },
+				include: { findings: true, timeSeries: true },
+			});
+			expect(saved).toMatchObject({
+				mode: "FAST_STRUCTURAL",
+				status: "FINISHED",
+				progressPct: 100,
+				verdict: null,
+				targetSha256: null,
+				targetBytes: null,
+				structuralProbe: structuralResult.structuralProbe,
+				acquisition: structuralResult.acquisition,
+				leaseToken: null,
+				leaseUntil: null,
+				currentStage: null,
+				sourceIdentity,
+				findings: [],
+				timeSeries: [],
+			});
+			expect(saved.provenance).toEqual({
+				mode: "FAST_STRUCTURAL",
+				source: {
+					orgId: orgA,
+					credentialId: credentialA,
+					namespaceId: data.namespaceId,
+					bucket: data.bucket,
+					key: data.objectKey,
+					identity: sourceIdentity,
+				},
+				runtime: inspectionTools,
+			});
+			await expect(
+				createFileQcJob(a, {
+					...data,
+					direction: "OUTPUT",
+					referenceQcJobId: job.id,
+				}),
+			).rejects.toBeInstanceOf(FileQcInvalidRequest);
+			await expect(
+				a.fileQcJob.create({
+					data: {
+						...jobData(credentialA),
+						direction: "OUTPUT",
+						referenceQcJobId: job.id,
+					},
+				}),
+			).rejects.toThrow(
+				"A structural inspection cannot serve as a File QC reference",
+			);
+			await expect(
+				a.fileQcJob.update({ where: { id: job.id }, data: { mode: "FULL" } }),
+			).rejects.toThrow(
+				"File QC acquisition mode and completed structural evidence are immutable",
+			);
+			await expect(
+				a.fileQcJob.update({
+					where: { id: job.id },
+					data: { verdict: "PASS" },
+				}),
+			).rejects.toThrow("FileQcJob_acquisition_check");
+			await expect(
+				a.remediationJob.create({
+					data: {
+						...remediationData(job.id, credentialA),
+						srcKey: data.objectKey,
+					},
+				}),
+			).rejects.toMatchObject({ code: "P2003" });
+
+			const { job: pending } = await createFileQcJob(a, {
+				...data,
+				mode: "FAST_STRUCTURAL",
+			});
+			const canceled = await claimFileQcJob(a, {
+				...claimInput,
+				id: pending.id,
+			});
+			if (!canceled)
+				throw new Error("Expected the inspection cancellation lease");
+			await requestFileQcCancellation(a, pending.id);
+			await expect(
+				finalizeFastStructuralFileQcJob(a, canceled, structuralResult),
+			).resolves.toBe(false);
+			await expect(
+				failFileQcJob(a, canceled, { error: "fixture", retry: true }),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: pending.id } }),
+			).resolves.toMatchObject({
+				status: "CANCELED",
+				leaseToken: null,
+				leaseUntil: null,
+				acquisition: null,
+			});
+		});
+
 		it("fences discovery and ownership and settles cancellation and exhausted retries", async () => {
 			const {
 				job: { id },
@@ -1296,11 +1568,13 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(findClaimableFileQcJobs(a, 100)).resolves.toContainEqual({
 				id,
 				organizationId: orgA,
+				mode: "FULL",
 			});
 			await expect(findClaimableFileQcJobs(b, 100)).resolves.not.toContainEqual(
 				{
 					id,
 					organizationId: orgA,
+					mode: "FULL",
 				},
 			);
 			await expect(claimFileQcJob(b, request)).resolves.toBeNull();

@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { ObjectVersionMismatchError } from "@bitovp/storage";
 import { describe, expect, it, vi } from "vitest";
@@ -106,6 +106,91 @@ describe("private pinned storage Range bridge", () => {
 				expect.objectContaining({ code: "SOURCE_RANGE_INVALID" }),
 			);
 			expect(stream.destroyed).toBe(true);
+		} finally {
+			await bridge.close();
+		}
+	});
+	it("reserves remaining verified bytes across concurrent seeks", async () => {
+		let markStarted: () => void = () => {};
+		let releaseFirst: () => void = () => {};
+		const firstStarted = new Promise<void>((resolve) => {
+			markStarted = resolve;
+		});
+		const release = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		const get: NonNullable<ObjectStorageBrowser["getObject"]> = vi.fn(
+			async (input) => {
+				const range = input.range;
+				if (!range || range.end === undefined)
+					throw new Error("Fixture needs a bounded range");
+				if (range.start === 0) {
+					markStarted();
+					await release;
+				}
+				return Readable.from([
+					Buffer.from("0123456789").subarray(range.start, range.end + 1),
+				]);
+			},
+		);
+		const bridge = await createVodRangeBridge({
+			sources: [{ source, identity }],
+			browserFor: async () => fixture(get),
+			maxRequestBytes: 6,
+			maxBytes: 8,
+			verifyRangeResponse: true,
+		});
+		try {
+			const url = bridge.urlFor(source.key);
+			const first = fetch(url, { headers: { Range: "bytes=0-5" } });
+			await firstStarted;
+			const second = await fetch(url, { headers: { Range: "bytes=6-9" } });
+			expect(second.headers.get("content-range")).toBe("bytes 6-7/10");
+			expect(await second.text()).toBe("67");
+			releaseFirst();
+			expect(await (await first).text()).toBe("012345");
+			expect(get).toHaveBeenNthCalledWith(2, {
+				bucket: "media",
+				key: "private/source.mp4",
+				range: { start: 6, end: 7 },
+				expect: identity,
+				expectSize: 10,
+			});
+			expect(bridge.bytesRead).toBe(8);
+			expect(bridge.requestCount).toBe(2);
+			bridge.throwIfFailed();
+		} finally {
+			releaseFirst();
+			await bridge.close();
+		}
+	});
+	it("charges a verified seek even when the decoder closes its response early", async () => {
+		const first = new PassThrough();
+		first.write("0");
+		const closed = new Promise<void>((resolve) => first.once("close", resolve));
+		const get: NonNullable<ObjectStorageBrowser["getObject"]> = vi.fn(
+			async ({ range }) =>
+				range?.start === 0 ? first : Readable.from([Buffer.from("67")]),
+		);
+		const bridge = await createVodRangeBridge({
+			sources: [{ source, identity }],
+			browserFor: async () => fixture(get),
+			maxRequestBytes: 6,
+			maxBytes: 8,
+			verifyRangeResponse: true,
+		});
+		try {
+			const url = bridge.urlFor(source.key);
+			const response = await fetch(url, { headers: { Range: "bytes=0-5" } });
+			expect(response.status).toBe(206);
+			await response.body?.cancel();
+			await closed;
+			const second = await fetch(url, { headers: { Range: "bytes=6-9" } });
+			expect(second.headers.get("content-range")).toBe("bytes 6-7/10");
+			expect(await second.text()).toBe("67");
+			expect(bridge.bytesRead).toBe(3);
+			expect(bridge.requestCount).toBe(2);
+			bridge.throwIfFailed();
 		} finally {
 			await bridge.close();
 		}

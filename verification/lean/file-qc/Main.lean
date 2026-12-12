@@ -126,6 +126,7 @@ private def runRequest (json : Json) : Except String Json := do
   | "loudness" => evaluate input LoudnessInput.evaluate
   | "profile" => evaluate input fun (i : ProfileInput) => profileChecks i.profile i.direction
   | "referenceDiff" => evaluate input diffAgainstReference
+  | "referenceAudioClock" => evaluate input ReferenceAudioComparison.matches
   | "remediation" => evaluate input fun (i : RemediationInput) =>
     { nextAttempt := nextAttempt i.step
       outputPasses := i.output.any fun output => remediationOutputPasses i.step output i.postQc

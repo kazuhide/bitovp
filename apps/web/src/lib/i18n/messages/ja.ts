@@ -3167,6 +3167,12 @@ export const ja = {
 		profile: "QC プロファイル",
 		directionLabel: "検査対象",
 		reference: "参照する入力 QC レポート",
+		compareIntentional: "意図的と確認した入力区間と照合",
+		compareIntentionalHint:
+			"版を指定できる同一内容のコピーを選んでください。QC がバイト単位の一致を検証します。",
+		compareIntentionalUnavailable:
+			"選択した入力レポートは照合の要件を満たさなくなりました。",
+		chooseOutputCopy: "ストレージで出力コピーを選択",
 		preset: "納品仕様",
 		defaultProfile:
 			"納品仕様に紐づく QC プロファイル、または標準 QC プロファイル",
@@ -3186,6 +3192,10 @@ export const ja = {
 		expected: "期待値",
 		reviewStatus: "レビュー状態",
 		reviewReason: "レビュー理由",
+		confirmIntentional: "意図的な区間として確認",
+		intentional: "意図的な区間",
+		matchedIntake: "照合した入力レポートを開く",
+		originalSeverity: "元の重要度は「{severity}」",
 		filterSeverity: "重要度で絞り込み",
 		allSeverities: "すべての重要度",
 		noMatchingFindings: "読み込み済みの結果に一致する指摘事項がありません",

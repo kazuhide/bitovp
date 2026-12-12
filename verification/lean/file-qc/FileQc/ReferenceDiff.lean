@@ -49,6 +49,55 @@ structure ReferenceDecision where
   matchedIntakeReportId : Option String
   deriving FromJson, ToJson
 
+structure ObservedAudioClock where
+  firstPts : Int
+  endPts : Int
+  sampleRate : Int
+  deriving DecidableEq, FromJson, ToJson
+
+def ObservedAudioClock.valid (clock : ObservedAudioClock) : Prop :=
+  clock.firstPts < clock.endPts ∧ 1 ≤ clock.sampleRate ∧ clock.sampleRate ≤ 768000
+
+instance (clock : ObservedAudioClock) : Decidable clock.valid :=
+  inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+
+structure ReferenceAudioObservation where
+  stream : Int
+  isDolbyE : Bool
+  clock : Option ObservedAudioClock
+  deriving FromJson, ToJson
+
+structure ReferenceAudioComparison where
+  intake : ReferenceAudioObservation
+  output : ReferenceAudioObservation
+  deriving FromJson, ToJson
+
+/-- Each clock is measured from the respective decoded track at its native sample rate. -/
+def ReferenceAudioComparison.matches (input : ReferenceAudioComparison) : Bool :=
+  match input.intake.clock, input.output.clock with
+  | some intakeClock, some outputClock => decide (
+      0 ≤ input.intake.stream ∧ input.intake.stream = input.output.stream ∧
+      input.intake.isDolbyE = false ∧ input.output.isDolbyE = false ∧
+      intakeClock.valid ∧ intakeClock = outputClock)
+  | _, _ => false
+
+theorem matched_reference_audio_has_same_measured_clock (input : ReferenceAudioComparison)
+    (matched : input.matches = true) :
+    ∃ clock, input.intake.clock = some clock ∧ input.output.clock = some clock ∧
+      0 ≤ input.intake.stream ∧ input.intake.stream = input.output.stream ∧
+      input.intake.isDolbyE = false ∧ input.output.isDolbyE = false ∧ clock.valid := by
+  cases intakeEvidence : input.intake.clock with
+  | none => simp [ReferenceAudioComparison.matches, intakeEvidence] at matched
+  | some clock =>
+    cases outputEvidence : input.output.clock with
+    | none => simp [ReferenceAudioComparison.matches, intakeEvidence, outputEvidence] at matched
+    | some outputClock =>
+      simp only [ReferenceAudioComparison.matches, intakeEvidence, outputEvidence,
+        decide_eq_true_eq] at matched
+      rcases matched with ⟨streamValid, sameStream, intakeNonDolby, outputNonDolby, valid, sameClock⟩
+      exact ⟨clock, rfl, congrArg some sameClock.symm, streamValid, sameStream, intakeNonDolby,
+        outputNonDolby, valid⟩
+
 def canCompareContentRule (ruleId : String) : Bool :=
   ruleId == "VIDEO_BLACK_FRAME" || ruleId == "AUDIO_SILENCE"
 

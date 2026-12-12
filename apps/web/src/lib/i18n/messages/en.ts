@@ -3204,6 +3204,12 @@ export const en = {
 		profile: "QC profile",
 		directionLabel: "Check direction",
 		reference: "Reference intake report",
+		compareIntentional: "Compare approved intake intervals",
+		compareIntentionalHint:
+			"Use a versioned copy with identical bytes. QC verifies the match.",
+		compareIntentionalUnavailable:
+			"The selected intake report no longer qualifies.",
+		chooseOutputCopy: "Choose an output copy in Storage",
 		preset: "Delivery specification",
 		defaultProfile: "Use the preset’s QC profile or the standard QC profile",
 		verdictLabel: "Verdict",
@@ -3222,6 +3228,10 @@ export const en = {
 		expected: "Expected",
 		reviewStatus: "Review status",
 		reviewReason: "Review reason",
+		confirmIntentional: "Confirm as intentional",
+		intentional: "Intentional",
+		matchedIntake: "View matched intake report",
+		originalSeverity: "Original severity was {severity}",
 		filterSeverity: "Filter by severity",
 		allSeverities: "All severities",
 		noMatchingFindings: "No matching findings in the loaded results",

@@ -24,6 +24,7 @@ import {
 	parseFileQcSourceIdentity,
 	requireFileQcOrganization,
 } from "./file-qc-admission";
+import { fileQcDiscoveryClock } from "./file-qc-clock";
 
 const activeStatuses = [
 	"PENDING",
@@ -49,18 +50,6 @@ export async function fileQcDatabaseTime(prisma: AppTransactionClient) {
 	`;
 	if (!clock) throw new Error("File QC database clock unavailable");
 	return clock.now;
-}
-
-/** Match the stored creation precision while keeping the lease comparison clock. */
-export async function fileQcDiscoveryClock(prisma: AppTransactionClient) {
-	const [clock] = await prisma.$queryRaw<{ now: Date; createdThrough: Date }[]>`
-		WITH clock AS MATERIALIZED (
-			SELECT (clock_timestamp() AT TIME ZONE 'UTC') AS "now"
-		)
-		SELECT "now", "now"::timestamp(3) AS "createdThrough" FROM clock
-	`;
-	if (!clock) throw new Error("File QC database clock unavailable");
-	return clock;
 }
 
 export function fileQcLeaseDeadline(now: Date, leaseMs: number): Date {

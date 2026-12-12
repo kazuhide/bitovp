@@ -1,11 +1,12 @@
 "use client";
 
-import type { FileQcDirection } from "@bitovp/core";
+import { type FileQcDirection, qcProfileRulesSchema } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState } from "react";
 import type { FileQcJobPage } from "@/app/qc/files/file-qc-client";
 import type {
+	FileQcDetail,
 	FileQcListItem,
 	FileQcProfileList,
 } from "@/app/qc/files/file-qc-shared";
@@ -76,6 +77,7 @@ function StartForm({
 	const [profileChoice, setProfileChoice] = useState("");
 	const [presetId, setPresetId] = useState("");
 	const [referenceQcJobId, setReferenceQcJobId] = useState("");
+	const [compareIntentional, setCompareIntentional] = useState(false);
 	const [structureSelected, setStructureSelected] = useState(false);
 	const structureOnly = canInspectStructure && structureSelected;
 	const needsOutputChoices = !structureOnly && direction === "OUTPUT";
@@ -110,6 +112,33 @@ function StartForm({
 		: profileChoice
 			? { standardProfile: profileChoice }
 			: {};
+	const effectiveProfileId = requiredProfileId ?? selectedProfile.qcProfileId;
+	const effectiveStandard = effectiveProfileId
+		? qcProfileRulesSchema.safeParse(
+				profiles.data?.items.find(
+					(item) =>
+						item.id === effectiveProfileId && item.direction === "OUTPUT",
+				)?.rules,
+			).data?.standardProfile
+		: selectedProfile.standardProfile;
+	const checkReference =
+		needsOutputChoices &&
+		effectiveStandard === "STRICT_DUAL_FULL" &&
+		references.data?.items.some(
+			(item) => item.id === referenceQcJobId && item.mode !== "FAST_STRUCTURAL",
+		) === true;
+	const referenceDetail = useQuery({
+		queryKey: ["file-qc-intentional-reference", referenceQcJobId],
+		queryFn: () =>
+			apiFetch<FileQcDetail>(`/api/file-qc/jobs/${referenceQcJobId}`),
+		enabled: checkReference,
+	});
+	const canCompareIntentional =
+		checkReference &&
+		referenceDetail.isSuccess &&
+		!referenceDetail.isFetching &&
+		referenceDetail.data.intentionalIntake?.hasConfirmedFindings === true;
+	const comparisonUnavailable = compareIntentional && !canCompareIntentional;
 	const pendingChoices =
 		(!structureOnly && profiles.isPending) ||
 		(needsOutputChoices && (specs.isPending || references.isPending));
@@ -129,7 +158,13 @@ function StartForm({
 			className="mt-4 space-y-3"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (start.isPending || pendingChoices || failedChoices) return;
+				if (
+					start.isPending ||
+					pendingChoices ||
+					failedChoices ||
+					comparisonUnavailable
+				)
+					return;
 				const request = {
 					...target,
 					direction,
@@ -138,6 +173,9 @@ function StartForm({
 					...(needsOutputChoices && presetId ? { presetId } : {}),
 					...(needsOutputChoices && referenceQcJobId
 						? { referenceQcJobId }
+						: {}),
+					...(compareIntentional && canCompareIntentional
+						? { compareKnownIntakeFindings: true }
 						: {}),
 				};
 				const serialized = JSON.stringify(request);
@@ -158,9 +196,10 @@ function StartForm({
 						id={`${fieldId}-scope`}
 						value={structureOnly ? "FAST_STRUCTURAL" : "FULL"}
 						disabled={start.isPending}
-						onChange={(event) =>
-							setStructureSelected(event.target.value === "FAST_STRUCTURAL")
-						}
+						onChange={(event) => {
+							setStructureSelected(event.target.value === "FAST_STRUCTURAL");
+							setCompareIntentional(false);
+						}}
 					>
 						<option value="FULL">{t("fileQc.fullQc")}</option>
 						<option value="FAST_STRUCTURAL">{t("fileQc.structureOnly")}</option>
@@ -180,6 +219,7 @@ function StartForm({
 						setProfileChoice("");
 						setPresetId("");
 						setReferenceQcJobId("");
+						setCompareIntentional(false);
 					}}
 				>
 					<option value="INTAKE">{t("fileQc.direction.INTAKE")}</option>
@@ -196,6 +236,7 @@ function StartForm({
 							onChange={(event) => {
 								setPresetId(event.target.value);
 								setProfileChoice("");
+								setCompareIntentional(false);
 							}}
 						>
 							<option value="">{t("common.none")}</option>
@@ -211,7 +252,10 @@ function StartForm({
 							id={`${fieldId}-reference`}
 							value={referenceQcJobId}
 							disabled={start.isPending || references.isPending}
-							onChange={(event) => setReferenceQcJobId(event.target.value)}
+							onChange={(event) => {
+								setReferenceQcJobId(event.target.value);
+								setCompareIntentional(false);
+							}}
 						>
 							<option value="">{t("common.none")}</option>
 							{references.data?.items
@@ -235,7 +279,10 @@ function StartForm({
 							profiles.isPending ||
 							Boolean(requiredProfileId)
 						}
-						onChange={(event) => setProfileChoice(event.target.value)}
+						onChange={(event) => {
+							setProfileChoice(event.target.value);
+							setCompareIntentional(false);
+						}}
 					>
 						<option value="">
 							{requiredProfileId
@@ -261,6 +308,32 @@ function StartForm({
 					</SelectNative>
 				</Field>
 			) : null}
+			{canCompareIntentional || compareIntentional ? (
+				<div className="space-y-1">
+					<label className="flex w-fit items-center gap-2 text-sm text-zinc-200">
+						<input
+							type="checkbox"
+							className="size-4 accent-emerald-500"
+							aria-describedby={`${fieldId}-intentional-hint`}
+							checked={compareIntentional}
+							disabled={start.isPending}
+							onChange={(event) => setCompareIntentional(event.target.checked)}
+						/>
+						{t("fileQc.compareIntentional")}
+					</label>
+					<p
+						id={`${fieldId}-intentional-hint`}
+						className="text-xs text-zinc-400"
+					>
+						{t("fileQc.compareIntentionalHint")}
+					</p>
+				</div>
+			) : null}
+			{comparisonUnavailable && !referenceDetail.isFetching ? (
+				<p role="alert" className="text-red-300 text-sm">
+					{t("fileQc.compareIntentionalUnavailable")}
+				</p>
+			) : null}
 			{failedChoices ? (
 				<p role="alert" className="text-red-300 text-sm">
 					{t("fileQc.loadFailed")}
@@ -281,7 +354,8 @@ function StartForm({
 						start.isPending ||
 						start.isSuccess ||
 						pendingChoices ||
-						failedChoices
+						failedChoices ||
+						comparisonUnavailable
 					}
 				>
 					{pendingChoices || start.isPending

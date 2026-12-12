@@ -1,5 +1,10 @@
+import {
+	FILE_QC_INTAKE_REFERENCE_SELECT,
+	verifiedFileQcIntakeReference,
+} from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { roleAtLeast } from "@/lib/auth/roles";
 import {
 	authorizeFileQcRequest,
 	FILE_QC_DETAIL_SELECT,
@@ -35,7 +40,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 		if (!cursor.success) return validationError(cursor.error);
 		const row = await prisma.fileQcJob.findUnique({
 			where: { id },
-			select: { ...FILE_QC_DETAIL_SELECT, ...FILE_QC_PLAYBACK_SOURCE_SELECT },
+			select: {
+				...FILE_QC_DETAIL_SELECT,
+				...FILE_QC_PLAYBACK_SOURCE_SELECT,
+				...FILE_QC_INTAKE_REFERENCE_SELECT,
+			},
 		});
 		if (!row) return jsonError(404, "File QC not found");
 		if (
@@ -54,10 +63,29 @@ export async function GET(req: Request, { params }: RouteParams) {
 			...(cursor.data ? { cursor: { id: cursor.data }, skip: 1 } : {}),
 		});
 		const page = findings.slice(0, FINDINGS_PER_PAGE);
+		const reference =
+			roleAtLeast(auth.tenant.role, "OPERATOR") &&
+			!auth.tenant.isImpersonating &&
+			verifiedFileQcIntakeReference(row, auth.tenant.organizationId);
+		const intentionalIntake = reference
+			? {
+					hasConfirmedFindings: Boolean(
+						await prisma.fileQcFinding.findFirst({
+							where: {
+								qcJobId: id,
+								organizationId: auth.tenant.organizationId,
+								confirmedIntentional: true,
+							},
+							select: { id: true },
+						}),
+					),
+				}
+			: undefined;
 		const canPreviewFindings = await canPreviewFileQcFindings(auth.ctx, row);
 		return NextResponse.json(
 			{
 				...publicFileQcDetail(row, page),
+				intentionalIntake,
 				...(canPreviewFindings ? { canPreviewFindings: true } : {}),
 				nextFindingCursor:
 					findings.length > FINDINGS_PER_PAGE ? page.at(-1)?.id : undefined,

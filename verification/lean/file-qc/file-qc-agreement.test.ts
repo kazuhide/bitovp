@@ -26,8 +26,10 @@ import {
 import {
 	createFileQcReferenceEvaluator,
 	type FileQcOutputFinding,
+	type FileQcReferenceAudioObservation,
 	type FileQcReferenceContext,
 	type FileQcReferenceReport,
+	matchesFileQcReferenceAudioClock,
 } from "../../../packages/core/src/file-qc/reference-diff";
 import {
 	refundRemediationCapacityWait,
@@ -124,6 +126,10 @@ type InputByOperation = {
 	referenceDiff: Omit<FileQcReferenceContext, "intake"> & {
 		intake: Omit<FileQcReferenceReport, "status"> | null;
 		output: FileQcOutputFinding;
+	};
+	referenceAudioClock: {
+		intake: FileQcReferenceAudioObservation;
+		output: FileQcReferenceAudioObservation;
 	};
 	remediationCapacity: RemediationCapacityInput;
 };
@@ -242,6 +248,11 @@ function evaluateInTypeScript(entry: Request): unknown {
 				matchedIntakeReportId: result.matchedIntakeReportId,
 			};
 		}
+		case "referenceAudioClock":
+			return matchesFileQcReferenceAudioClock(
+				entry.input.intake,
+				entry.input.output,
+			);
 		case "remediationCapacity": {
 			const { current, maxAttempts } = entry.input;
 			return {
@@ -502,6 +513,53 @@ test("Lean and TypeScript satisfy the handwritten File QC fixtures", () => {
 			`TypeScript: ${fixture.name}`,
 		);
 	}
+});
+
+test("reference audio needs the same independently measured track, clock and sample rate", () => {
+	const base = { firstPts: -48, endPts: 96, sampleRate: 48_000 };
+	const clocks = [
+		null,
+		base,
+		{ ...base, firstPts: -47 },
+		{ ...base, endPts: 97 },
+		{ ...base, sampleRate: 44_100 },
+		{ ...base, endPts: base.firstPts },
+		{ ...base, sampleRate: 0 },
+		{ ...base, sampleRate: 768_001 },
+		{
+			firstPts: Number.MIN_SAFE_INTEGER,
+			endPts: Number.MAX_SAFE_INTEGER,
+			sampleRate: 768_000,
+		},
+	];
+	const cases = [[0, 0], [0, 1], [-1, -1], [1, 1]].flatMap(
+		([intakeStream, outputStream]) =>
+			[false, true].flatMap((intakeDolbyE) =>
+				[false, true].flatMap((outputDolbyE) =>
+					clocks.flatMap((intakeClock) =>
+						clocks.map((outputClock) =>
+							request("referenceAudioClock", {
+								intake: {
+									stream: intakeStream,
+									isDolbyE: intakeDolbyE,
+									clock: intakeClock,
+								},
+								output: {
+									stream: outputStream,
+									isDolbyE: outputDolbyE,
+									clock: outputClock,
+								},
+							}),
+						),
+					),
+				),
+			),
+	);
+	const evidence = evaluateInLean(cases);
+	assert.equal(cases.length, 1_296);
+	assert.equal(evidence.filter((matched) => matched === true).length, 10);
+	for (const [index, entry] of cases.entries())
+		assert.equal(evaluateInTypeScript(entry), evidence[index], JSON.stringify(entry));
 });
 
 test("Lean and TypeScript accept normalized scalar evidence independently of authoring", () => {

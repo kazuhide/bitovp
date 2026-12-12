@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
 	type FileQcInterval,
 	isPositiveFileQcInterval,
@@ -17,6 +18,91 @@ import {
 
 type Severity = FileQcFinding["severity"];
 type EligibleRule = "VIDEO_BLACK_FRAME" | "AUDIO_SILENCE";
+
+const observedAudioClockSchema = z
+	.strictObject({
+		firstPts: z.int(),
+		endPts: z.int(),
+		sampleRate: z.int().min(1).max(768_000),
+	})
+	.refine(({ firstPts, endPts }) => firstPts < endPts);
+
+export type FileQcReferenceAudioObservation = {
+	stream: number;
+	isDolbyE: boolean;
+	clock: unknown;
+};
+
+export function matchesFileQcReferenceAudioClock(
+	intake: FileQcReferenceAudioObservation,
+	output: FileQcReferenceAudioObservation,
+): boolean {
+	if (
+		!Number.isSafeInteger(intake.stream) ||
+		intake.stream < 0 ||
+		intake.stream !== output.stream ||
+		intake.isDolbyE !== false ||
+		output.isDolbyE !== false
+	)
+		return false;
+	const expected = observedAudioClockSchema.safeParse(intake.clock).data;
+	const measured = observedAudioClockSchema.safeParse(output.clock).data;
+	return (
+		expected !== undefined &&
+		measured !== undefined &&
+		expected.firstPts === measured.firstPts &&
+		expected.endPts === measured.endPts &&
+		expected.sampleRate === measured.sampleRate
+	);
+}
+
+export const fileQcReferenceSnapshotSchema = z.object({
+	formatVersion: z.literal(1),
+	reportId: z.uuid(),
+	target: fileQcTargetIdentitySchema,
+	byteCount: z.number().int().positive(),
+	measurementSha256: fileQcTargetIdentitySchema.shape.sha256,
+	findings: z
+		.array(
+			z.object({
+				findingId: z.uuid(),
+				ruleId: z.enum(["VIDEO_BLACK_FRAME", "AUDIO_SILENCE"]),
+				streamIndex: z.number().int().nonnegative(),
+				interval: z
+					.object({
+						startMs: z.number().int().nonnegative(),
+						endMs: z.number().int().nonnegative(),
+					})
+					.refine(isPositiveFileQcInterval),
+				reviewedAt: z.iso.datetime(),
+			}),
+		)
+		.max(4_000),
+});
+
+/** The report's retained video rule ID predates the reference comparison contract. */
+export function fileQcReferenceRule(
+	ruleId: string,
+	category: string,
+): EligibleRule | null {
+	if (ruleId === "VIDEO_BLACK" && category === "VIDEO_DEFECT")
+		return "VIDEO_BLACK_FRAME";
+	if (ruleId === "AUDIO_SILENCE" && category === "AUDIO_DEFECT")
+		return "AUDIO_SILENCE";
+	return null;
+}
+
+export function fileQcReviewedInterval(
+	startSec: number | null,
+	endSec: number | null,
+) {
+	if (startSec === null || endSec === null) return null;
+	const startMs = Math.round(startSec * 1_000);
+	const endMs = Math.round(endSec * 1_000);
+	if (startMs / 1_000 !== startSec || endMs / 1_000 !== endSec) return null;
+	const interval = { startMs, endMs };
+	return isPositiveFileQcInterval(interval) ? interval : null;
+}
 
 export type FileQcReferenceBinding = {
 	reportId: string;

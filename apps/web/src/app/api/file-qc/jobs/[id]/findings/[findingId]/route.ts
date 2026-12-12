@@ -19,6 +19,7 @@ const reviewSchema = z
 	.strictObject({
 		reviewStatus: z.enum(["OPEN", "CONFIRMED", "WAIVED", "FALSE_POSITIVE"]),
 		reviewNote: fileQcMetadataText.trim().min(1).max(1000).optional(),
+		confirmedIntentional: z.boolean().optional(),
 		expectedReviewedAt: z.iso.datetime().nullable(),
 	})
 	.refine(
@@ -27,6 +28,15 @@ const reviewSchema = z
 		{
 			path: ["reviewNote"],
 			message: "A waiver requires a reason",
+		},
+	)
+	.refine(
+		({ confirmedIntentional, reviewStatus, reviewNote }) =>
+			!confirmedIntentional ||
+			(reviewStatus === "CONFIRMED" && Boolean(reviewNote)),
+		{
+			path: ["confirmedIntentional"],
+			message: "An intentional finding requires confirmation and a reason",
 		},
 	);
 
@@ -39,11 +49,17 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 		if (!auth.ok) return auth.response;
 		const parsed = reviewSchema.safeParse(await readJson(req));
 		if (!parsed.success) return validationError(parsed.error);
-		const { reviewStatus, reviewNote, expectedReviewedAt } = parsed.data;
+		const {
+			reviewStatus,
+			reviewNote,
+			expectedReviewedAt,
+			confirmedIntentional,
+		} = parsed.data;
 		const { prisma } = auth.ctx;
 		const finding = await reviewFileQcFinding(prisma, id, findingId, {
 			actor: auth.tenant.actor,
 			reviewStatus,
+			...(confirmedIntentional === undefined ? {} : { confirmedIntentional }),
 			reason: reviewNote,
 			expectedReviewedAt:
 				expectedReviewedAt === null ? null : new Date(expectedReviewedAt),

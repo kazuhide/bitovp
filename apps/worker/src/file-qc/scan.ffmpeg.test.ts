@@ -1359,7 +1359,9 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		const file = media("different-ends.mov", [
 			...lavfi("testsrc2=s=160x96:r=25:d=2"),
 			...lavfi("color=white:s=160x96:r=25:d=3"),
-			...lavfi("aevalsrc=if(lt(t\\,1)\\,0.3*sin(2*PI*440*t)\\,0):s=48000:d=7"),
+			"-itsoffset",
+			"0.4",
+			...lavfi("aevalsrc=if(lt(t\\,1)\\,0.3*sin(2*PI*440*t)\\,0):s=44100:d=7"),
 			...lavfi("sine=frequency=880:sample_rate=48000:duration=9"),
 			"-filter_complex",
 			"[0:v][1:v]concat=n=2:v=1:a=0,setpts=PTS+1/TB[v]",
@@ -1379,6 +1381,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"pcm_s16le",
 		]);
 		const { structure, analysis } = await inspect(file, {
+			captureAudioClock: true,
 			minimumFreezeMs: 3000,
 			minimumSilenceMs: 500,
 		});
@@ -1391,9 +1394,13 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			endMs: 6000,
 		});
 		expect(analysis.audio[0]?.silence.at(-1)).toEqual({
-			startMs: 1000,
-			endMs: 7000,
+			startMs: 1400,
+			endMs: 7400,
 		});
+		expect(analysis.audio.map(({ observedClock }) => observedClock)).toEqual([
+			{ firstPts: 17_640, endPts: 326_340, sampleRate: 44_100 },
+			{ firstPts: 0, endPts: 432_000, sampleRate: 48_000 },
+		]);
 		expect(analysis.durationMs).toBe(9000);
 	});
 

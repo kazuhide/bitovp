@@ -135,3 +135,90 @@ it("submits a structure inspection without selecting an output preset or referen
 		requestKey: expect.any(String),
 	});
 });
+
+it("offers intentional interval comparison only for a qualified intake and the effective strict output profile", async () => {
+	const required = "30000000-0000-4000-8000-000000000003";
+	const preset = "30000000-0000-4000-8000-000000000004";
+	const ordinary = "30000000-0000-4000-8000-000000000005";
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url === "/api/file-qc/profiles")
+			return {
+				standards: ["STANDARD_FULL_GUARD", "STRICT_DUAL_FULL"],
+				items: [
+					{
+						id: required,
+						direction: "OUTPUT",
+						name: "Delivery strict",
+						rules: { formatVersion: 1, standardProfile: "STRICT_DUAL_FULL" },
+					},
+				],
+			};
+		if (url === "/api/file-qc/specs")
+			return {
+				items: [
+					{ id: preset, name: "Fixed strict delivery", qcProfileId: required },
+				],
+			};
+		if (url.startsWith("/api/file-qc/jobs?"))
+			return {
+				items: [
+					{ id, objectKey: "approved.mov", createdAt: "2026-12-12" },
+					{
+						id: ordinary,
+						objectKey: "unreviewed.mov",
+						createdAt: "2026-12-12",
+					},
+				],
+			};
+		if (url === `/api/file-qc/jobs/${id}`)
+			return { intentionalIntake: { hasConfirmedFindings: true } };
+		if (url === `/api/file-qc/jobs/${ordinary}`)
+			return { intentionalIntake: { hasConfirmedFindings: false } };
+		if (init?.method === "POST") return { id };
+		throw new Error(`Unexpected test request ${url}`);
+	});
+	const user = userEvent.setup();
+	renderWithQuery(<FileQcStartDialog target={target} onClose={() => {}} />);
+	const dialog = await screen.findByRole("dialog");
+	await user.selectOptions(
+		within(dialog).getByLabelText("Check direction"),
+		"OUTPUT",
+	);
+	const reference = within(dialog).getByLabelText("Reference intake report");
+	await within(dialog).findByRole("option", { name: /approved.mov/u });
+	await user.selectOptions(reference, id);
+	const option = { name: "Compare approved intake intervals" };
+	expect(
+		within(dialog).queryByRole("checkbox", option),
+	).not.toBeInTheDocument();
+	const profile = within(dialog).getByLabelText("QC profile");
+	await user.selectOptions(profile, "STRICT_DUAL_FULL");
+	await user.click(await within(dialog).findByRole("checkbox", option));
+	await user.selectOptions(reference, ordinary);
+	await waitFor(() =>
+		expect(apiFetch).toHaveBeenCalledWith(`/api/file-qc/jobs/${ordinary}`),
+	);
+	expect(
+		within(dialog).queryByRole("checkbox", option),
+	).not.toBeInTheDocument();
+	await user.selectOptions(reference, id);
+	expect(await within(dialog).findByRole("checkbox", option)).not.toBeChecked();
+	await user.selectOptions(
+		within(dialog).getByLabelText("Delivery specification"),
+		preset,
+	);
+	expect(profile).toBeDisabled();
+	await user.click(await within(dialog).findByRole("checkbox", option));
+	await user.click(within(dialog).getByRole("button", { name: "Run File QC" }));
+	await waitFor(() => expect(push).toHaveBeenCalledWith(`/qc/files/${id}`));
+	const post = apiFetch.mock.calls.find(([, init]) => init?.method === "POST");
+	expect(JSON.parse(post?.[1]?.body)).toEqual({
+		...target,
+		direction: "OUTPUT",
+		presetId: preset,
+		referenceQcJobId: id,
+		compareKnownIntakeFindings: true,
+		requestKey: expect.any(String),
+	});
+});

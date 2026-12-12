@@ -17,6 +17,7 @@ import {
 	FileQcRequestConflict,
 	type FileQcSourceIdentity,
 	parseFileQcProfileSnapshot,
+	prepareFileQcJobData,
 } from "./file-qc-admission";
 import {
 	authorizeFileQcSpoolReclaim,
@@ -2167,6 +2168,164 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			]);
 		});
 
+		it("retains only reviewed intentional findings and freezes their reference evidence", async () => {
+			const job = await a.fileQcJob.create({
+				data: {
+					...prepareFileQcJobData(orgA, runtimeJobData(credentialA)),
+					id: "a0000000-0000-4000-8000-000000000001",
+				},
+			});
+			const lease = await claimFileQcJob(a, { id: job.id, leaseMs: 30_000 });
+			if (!lease) throw new Error("Expected a File QC claim");
+			const { qcJobId: _findingJob, ...finding } = findingData(job.id);
+			const initialTrack = {
+				track: { stream: 0, isDolbyE: false },
+				silence: [{ startMs: 1_000, endMs: 5_000 }],
+			};
+			const signalSummary = { completed: true, audio: [initialTrack] };
+			const evidence = {
+				...reportEvidence(job, sourceIdentity, digest, "FAIL"),
+				signalSummary,
+			};
+			await expect(
+				finalizeFileQcJob(a, lease, {
+					...evidence,
+					findings: [{ ...finding, streamIndex: 0 }],
+				}),
+			).resolves.toBe(true);
+			const reportFinding = await a.fileQcFinding.findFirstOrThrow({
+				where: { qcJobId: job.id },
+			});
+			const actor = "user:fixture";
+			const ordinary = await reviewFileQcFinding(a, job.id, reportFinding.id, {
+				actor,
+				reviewStatus: "CONFIRMED",
+				reason: "Confirmed the observation",
+				expectedReviewedAt: null,
+			});
+			expect(ordinary).toMatchObject({ confirmedIntentional: false });
+			if (!ordinary) throw new Error("Expected the confirmation");
+			const request = {
+				...runtimeJobData(credentialA),
+				direction: "OUTPUT" as const,
+				referenceQcJobId: job.id,
+				profileSnapshot: {
+					formatVersion: 1,
+					rules: { ...runtimeProfile, standardProfile: "STRICT_DUAL_FULL" },
+				},
+			};
+			const { job: legacy } = await createFileQcJob(a, request);
+			expect(legacy.referenceSnapshot).toBeNull();
+			const { job: unapproved } = await createFileQcJob(a, {
+				...request,
+				compareKnownIntakeFindings: true,
+			});
+			expect(unapproved.referenceSnapshot).toMatchObject({ findings: [] });
+			const approved = await reviewFileQcFinding(a, job.id, reportFinding.id, {
+				actor,
+				reviewStatus: "CONFIRMED",
+				reason: "Intentional silence during the slate",
+				expectedReviewedAt: ordinary.reviewedAt,
+				confirmedIntentional: true,
+			});
+			expect(approved).toMatchObject({ confirmedIntentional: true });
+			if (!approved) throw new Error("Expected the intentional confirmation");
+			const boundRequest = {
+				...request,
+				referenceQcJobId: job.id.toUpperCase(),
+				compareKnownIntakeFindings: true,
+				triggerKey: randomUUID(),
+			};
+			const { job: bound } = await createFileQcJob(a, boundRequest);
+			const select = {
+				provenance: true,
+				structuralProbe: true,
+				signalSummary: true,
+			} as const;
+			const initialMeasurements = await a.fileQcJob.findUniqueOrThrow({
+				where: { id: job.id },
+				select,
+			});
+			const measurementSha256 = verificationRequestSha256(initialMeasurements);
+			expect(bound.referenceQcJobId).toBe(job.id);
+			expect(bound.referenceSnapshot).toMatchObject({
+				reportId: job.id,
+				target: evidence.provenance.target,
+				byteCount: 42,
+				measurementSha256,
+				findings: [
+					{
+						findingId: reportFinding.id,
+						streamIndex: 0,
+						ruleId: "AUDIO_SILENCE",
+						interval: { startMs: 1000, endMs: 5000 },
+					},
+				],
+			});
+			await expect(
+				a.fileQcJob.update({
+					where: { id: bound.id },
+					data: { referenceSnapshot: {} },
+				}),
+			).rejects.toThrow(/reference snapshot is immutable/u);
+			await expect(
+				createFileQcJob(b, {
+					...request,
+					credentialId: credentialB,
+					compareKnownIntakeFindings: true,
+				}),
+			).rejects.toBeInstanceOf(FileQcRequestConflict);
+
+			const updatedMeasurements = await a.fileQcJob.update({
+				where: { id: job.id },
+				data: {
+					signalSummary: {
+						...signalSummary,
+						audio: [
+							{
+								...initialTrack,
+								observedClock: {
+									firstPts: 0,
+									endPts: 240_000,
+									sampleRate: 48_000,
+								},
+							},
+						],
+					},
+				},
+				select,
+			});
+			const updatedSha256 = verificationRequestSha256(updatedMeasurements);
+			expect(updatedSha256).not.toBe(measurementSha256);
+			await expect(createFileQcJob(a, boundRequest)).resolves.toMatchObject({
+				replayed: true,
+				job: { id: bound.id, referenceSnapshot: { measurementSha256 } },
+			});
+			await expect(
+				createFileQcJob(a, { ...request, compareKnownIntakeFindings: true }),
+			).resolves.toMatchObject({
+				job: { referenceSnapshot: { measurementSha256: updatedSha256 } },
+			});
+
+			await expect(
+				reviewFileQcFinding(a, job.id, reportFinding.id, {
+					actor,
+					reviewStatus: "CONFIRMED",
+					expectedReviewedAt: approved.reviewedAt,
+					reason: "Intent could not be confirmed",
+					confirmedIntentional: false,
+				}),
+			).resolves.toMatchObject({ confirmedIntentional: false });
+			await expect(
+				createFileQcJob(a, { ...request, compareKnownIntakeFindings: true }),
+			).resolves.toMatchObject({
+				job: { referenceSnapshot: { findings: [] } },
+			});
+			await expect(
+				a.fileQcJob.findUniqueOrThrow({ where: { id: bound.id } }),
+			).resolves.toMatchObject({ referenceSnapshot: bound.referenceSnapshot });
+		});
+
 		it("admits a remediation once against exact tenant source evidence and a distinct destination", async () => {
 			const source = await finishedRemediationSource();
 			const input = remediationInput(source.id);
@@ -2347,6 +2506,107 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				outputQcJobId: validation.id,
 				error: "Remediation recovery attempt count is invalid",
 			});
+		});
+
+		it("uses the same rounded database time for QC admission and discovery", async () => {
+			const source = await finishedRemediationSource();
+			const createdAt = new Date("2001-02-03T04:05:06.001Z");
+			let databaseClock = "2001-02-03 04:05:06.000501+00";
+
+			// Override only this fixture's database clock. PostgreSQL still
+			// rounds the timestamp, and requests keep the ordinary runtime role and RLS.
+			await admin.$executeRaw`CREATE SCHEMA bitovp_test_discovery_clock`;
+			try {
+				await admin.$executeRaw`
+					CREATE FUNCTION bitovp_test_discovery_clock.clock_timestamp()
+					RETURNS timestamptz LANGUAGE SQL STABLE
+					AS $clock$ SELECT current_setting('bitovp.test_discovery_now')::timestamptz $clock$
+				`;
+				await admin.$executeRaw`GRANT USAGE ON SCHEMA bitovp_test_discovery_clock TO PUBLIC`;
+				const base = new Proxy(app, {
+					get(target, property, receiver) {
+						if (property !== "$transaction")
+							return Reflect.get(target, property, receiver);
+						return (run: (tx: AppTransactionClient) => Promise<unknown>) =>
+							target.$transaction(async (tx) => {
+								await tx.$queryRaw`SELECT
+									set_config('search_path', 'bitovp_test_discovery_clock, pg_catalog, public', true),
+									set_config('bitovp.test_discovery_now', ${databaseClock}, true)
+								`;
+								return run(tx);
+							});
+					},
+				});
+				const clocked = createTenantPrismaClient(base, orgA);
+				const correction = remediationInput(source.id, 2);
+				const triggered = {
+					...runtimeJobData(credentialA),
+					triggerKey: randomUUID(),
+				};
+				const remediation = await createRemediationJob(clocked, correction);
+				const manualQc = (
+					await createFileQcJob(clocked, runtimeJobData(credentialA))
+				).job;
+				const automaticQc = (await createFileQcJob(clocked, triggered)).job;
+
+				const remediationPage = await pageClaimableRemediationJobs(
+					clocked,
+					100,
+				);
+				expect(remediationPage.through).toEqual(createdAt);
+				expect(remediation.createdAt).toEqual(createdAt);
+				expect(remediationPage.candidates).toContainEqual({
+					id: remediation.id,
+					organizationId: orgA,
+					createdAt,
+				});
+
+				const lease = await claimRemediationJob(clocked, {
+					id: remediation.id,
+					leaseMs: 30_000,
+				});
+				if (!lease) throw new Error("Missing remediation lease");
+				await expect(
+					commitRemediationDestinationDigest(clocked, lease, {
+						sha256: "b".repeat(64),
+					}),
+				).resolves.toBe(true);
+				const validation = await attachRemediationValidation(clocked, lease, {
+					destinationIdentity: {
+						...sourceIdentity,
+						versionId: "remediation-validation",
+					},
+				});
+				if (!validation) throw new Error("Missing remediation validation");
+
+				const qcPage = await pageClaimableFileQcJobs(clocked, 100);
+				expect(qcPage.through).toEqual(createdAt);
+				for (const job of [manualQc, automaticQc, validation]) {
+					expect(job.createdAt).toEqual(createdAt);
+					expect(qcPage.candidates).toContainEqual({
+						id: job.id,
+						mode: job.mode,
+						organizationId: orgA,
+						createdAt,
+					});
+				}
+
+				databaseClock = "2001-02-03 04:05:07.000501+00";
+				await expect(
+					createRemediationJob(clocked, correction),
+				).resolves.toMatchObject({
+					id: remediation.id,
+					createdAt,
+				});
+				await expect(
+					createFileQcJob(clocked, triggered),
+				).resolves.toMatchObject({
+					replayed: true,
+					job: { id: automaticQc.id, createdAt },
+				});
+			} finally {
+				await admin.$executeRaw`DROP SCHEMA bitovp_test_discovery_clock CASCADE`;
+			}
 		});
 
 		it("bounds remediation leases and preserves the committed digest across retries", async () => {

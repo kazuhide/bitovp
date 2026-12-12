@@ -1,17 +1,22 @@
 import {
 	artifactConstraintSchema,
 	fileQcDirectionSchema,
+	fileQcReferenceRule,
+	fileQcReferenceSnapshotSchema,
+	fileQcReviewedInterval,
+	fileQcTargetIdentitySchema,
 	pinFileQcRangeSource,
 	qcProfileRulesSchema,
 	verificationRequestSha256,
 } from "@bitovp/core";
-import type { FileQcDirection, FileQcMode } from "../generated/client";
-import type { AppPrismaClient } from "./client";
+import type { FileQcDirection, FileQcMode, Prisma } from "../generated/client";
+import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
 	fileQcModes,
 	isFastStructuralFileQcKey,
 	isFastStructuralFileQcProvider,
 } from "./file-qc-acquisition";
+import { fileQcDiscoveryClock } from "./file-qc-clock";
 import { tenantOrganizationId } from "./tenant-client";
 
 export class FileQcRequestConflict extends Error {
@@ -51,6 +56,13 @@ export type FileQcSourceIdentity = {
 	versionId?: string;
 	generation?: string;
 };
+
+function fileQcHasImmutableVersion(identity: FileQcSourceIdentity) {
+	return Boolean(
+		identity.generation ||
+			(identity.versionId && identity.versionId !== "null"),
+	);
+}
 
 /** Version selectors are replayed verbatim by the storage adapter. */
 export function parseFileQcSourceIdentity(
@@ -153,6 +165,7 @@ export type CreateFileQcJobInput = {
 	qcProfileId?: string | null;
 	qcProfileRevision?: number | null;
 	referenceQcJobId?: string | null;
+	compareKnownIntakeFindings?: boolean;
 	sourceIdentity: FileQcSourceIdentity;
 	profileSnapshot: unknown;
 };
@@ -184,6 +197,7 @@ export function prepareFileQcJobData(
 		qcProfileId = null,
 		qcProfileRevision = null,
 		referenceQcJobId = null,
+		compareKnownIntakeFindings = false,
 	} = input;
 	const direction = fileQcDirectionSchema.safeParse(input.direction);
 	if (
@@ -231,12 +245,174 @@ export function prepareFileQcJobData(
 			: parseFileQcSourceIdentity(input.sourceIdentity),
 		profileSnapshot: parseFileQcProfileSnapshot(input.profileSnapshot),
 	};
+	if (
+		compareKnownIntakeFindings &&
+		(direction.data !== "OUTPUT" ||
+			fast ||
+			referenceQcJobId === null ||
+			evidence.profileSnapshot.rules.standardProfile !== "STRICT_DUAL_FULL" ||
+			!fileQcHasImmutableVersion(evidence.sourceIdentity))
+	)
+		throw new FileQcInvalidRequest(
+			"Intentional intake comparison requires a versioned strict output with a reference",
+		);
 	if (fast && evidence.profileSnapshot.artifactConstraints.length)
 		throw new FileQcInvalidRequest("Invalid structural inspection evidence");
 	const requestHash = verificationRequestSha256(
-		fast ? { ...evidence, mode } : evidence,
+		fast
+			? { ...evidence, mode }
+			: compareKnownIntakeFindings
+				? { ...evidence, compareKnownIntakeFindings }
+				: evidence,
 	);
 	return { ...evidence, mode, organizationId, triggerKey, requestHash };
+}
+
+export const FILE_QC_INTAKE_REFERENCE_SELECT = {
+	direction: true,
+	mode: true,
+	status: true,
+	credentialId: true,
+	namespaceId: true,
+	bucket: true,
+	objectKey: true,
+	sourceIdentity: true,
+	profileSnapshot: true,
+	provenance: true,
+	targetSha256: true,
+	targetBytes: true,
+} satisfies Prisma.FileQcJobSelect;
+
+/** The persisted measurements used to compare observations against a finished intake. */
+export function fileQcReferenceMeasurementSha256({
+	provenance,
+	structuralProbe,
+	signalSummary,
+}: {
+	provenance: unknown;
+	structuralProbe: unknown;
+	signalSummary: unknown;
+}) {
+	return verificationRequestSha256({
+		provenance,
+		structuralProbe,
+		signalSummary,
+	});
+}
+
+export function verifiedFileQcIntakeReference(
+	report: Prisma.FileQcJobGetPayload<{
+		select: typeof FILE_QC_INTAKE_REFERENCE_SELECT;
+	}>,
+	organizationId: string,
+) {
+	if (
+		report.status !== "FINISHED" ||
+		report.direction !== "INTAKE" ||
+		report.mode !== "FULL"
+	)
+		return null;
+	const target = fileQcTargetIdentitySchema.safeParse(
+		isRecord(report.provenance) ? report.provenance.target : null,
+	).data;
+	if (!target) return null;
+	let identity: FileQcSourceIdentity;
+	let profileDigest: string;
+	try {
+		identity = parseFileQcSourceIdentity(report.sourceIdentity);
+		profileDigest = parseFileQcProfileSnapshot(
+			report.profileSnapshot,
+		).profileDigest;
+	} catch {
+		return null;
+	}
+	if (
+		!fileQcHasImmutableVersion(identity) ||
+		report.targetBytes !== BigInt(identity.size) ||
+		identity.size <= 0 ||
+		target.orgId !== organizationId ||
+		target.credentialId !== report.credentialId ||
+		target.namespaceId !== report.namespaceId ||
+		target.bucket !== report.bucket ||
+		target.key !== report.objectKey ||
+		target.objectVersion !== verificationRequestSha256(identity) ||
+		target.sha256 !== report.targetSha256 ||
+		target.profileDigest !== profileDigest
+	)
+		return null;
+	return { target, byteCount: identity.size };
+}
+
+async function retainIntakeReference(
+	tx: AppTransactionClient,
+	organizationId: string,
+	reportId: string,
+) {
+	const report = await tx.fileQcJob.findUnique({
+		where: {
+			id: reportId,
+			organizationId,
+			status: "FINISHED",
+			direction: "INTAKE",
+			mode: "FULL",
+		},
+		select: {
+			...FILE_QC_INTAKE_REFERENCE_SELECT,
+			id: true,
+			structuralProbe: true,
+			signalSummary: true,
+			findings: {
+				where: { confirmedIntentional: true },
+				orderBy: { id: "asc" },
+				take: 4_001,
+				select: {
+					id: true,
+					ruleId: true,
+					category: true,
+					streamIndex: true,
+					startSec: true,
+					endSec: true,
+					reviewedAt: true,
+				},
+			},
+		},
+	});
+	const unavailable = () =>
+		new FileQcRequestConflict(
+			"The finished intake evidence cannot be retained",
+		);
+	const reference =
+		report && verifiedFileQcIntakeReference(report, organizationId);
+	if (!reference || !report) throw unavailable();
+	const findings = report.findings.flatMap((finding) => {
+		const ruleId = fileQcReferenceRule(finding.ruleId, finding.category);
+		const interval = fileQcReviewedInterval(finding.startSec, finding.endSec);
+		if (
+			!ruleId ||
+			!interval ||
+			finding.streamIndex === null ||
+			!finding.reviewedAt
+		)
+			return [];
+		return [
+			{
+				findingId: finding.id,
+				ruleId,
+				interval,
+				streamIndex: finding.streamIndex,
+				reviewedAt: finding.reviewedAt.toISOString(),
+			},
+		];
+	});
+	const snapshot = fileQcReferenceSnapshotSchema.safeParse({
+		formatVersion: 1,
+		reportId: report.id,
+		...reference,
+		measurementSha256: fileQcReferenceMeasurementSha256(report),
+		findings,
+	});
+	if (!snapshot.success) throw unavailable();
+	return snapshot.data;
 }
 
 /** Posts an immutable request; manual requests without a trigger create separate reports. */
@@ -313,11 +489,20 @@ export async function createFileQcJob(
 				);
 			}
 		}
+		const referenceSnapshot =
+			input.compareKnownIntakeFindings && referenceQcJobId
+				? await retainIntakeReference(tx, organizationId, referenceQcJobId)
+				: undefined;
+		const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
+		const admitted = { ...data, referenceSnapshot, createdAt };
 		if (triggerKey === null)
-			return { job: await tx.fileQcJob.create({ data }), replayed: false };
+			return {
+				job: await tx.fileQcJob.create({ data: admitted }),
+				replayed: false,
+			};
 
 		const [created] = await tx.fileQcJob.createManyAndReturn({
-			data,
+			data: admitted,
 			skipDuplicates: true,
 		});
 		if (created) return { job: created, replayed: false };

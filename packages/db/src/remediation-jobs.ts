@@ -22,10 +22,10 @@ import {
 	prepareFileQcJobData,
 	requireFileQcOrganization,
 } from "./file-qc-admission";
+import { fileQcDiscoveryClock } from "./file-qc-clock";
 import {
 	type FileQcDiscoveryCursor,
 	fileQcDatabaseTime,
-	fileQcDiscoveryClock,
 	fileQcLeaseDeadline,
 } from "./file-qc-jobs";
 
@@ -170,8 +170,9 @@ export async function createRemediationJob(
 			dstKey: destination.key,
 			maxAttempts,
 		};
+		const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
 		const [created] = await tx.remediationJob.createManyAndReturn({
-			data: request,
+			data: { ...request, createdAt },
 			skipDuplicates: true,
 		});
 		if (created) return created;
@@ -478,18 +479,22 @@ export async function attachRemediationValidation(
 				select: { profileSnapshot: true, referenceQcJobId: true },
 			});
 			assertRemediationOutputProfileSupported(source.profileSnapshot);
+			const { createdThrough: createdAt } = await fileQcDiscoveryClock(tx);
 			const output = await tx.fileQcJob.create({
-				data: prepareFileQcJobData(job.organizationId, {
-					direction: "OUTPUT",
-					credentialId: job.dstCredentialId,
-					namespaceId: job.dstNamespaceId,
-					bucket: job.dstBucket,
-					objectKey: job.dstKey,
-					triggerKey: `remediation-validation:${job.id}`,
-					sourceIdentity: input.destinationIdentity,
-					profileSnapshot: source.profileSnapshot,
-					referenceQcJobId: source.referenceQcJobId,
-				}),
+				data: {
+					...prepareFileQcJobData(job.organizationId, {
+						direction: "OUTPUT",
+						credentialId: job.dstCredentialId,
+						namespaceId: job.dstNamespaceId,
+						bucket: job.dstBucket,
+						objectKey: job.dstKey,
+						triggerKey: `remediation-validation:${job.id}`,
+						sourceIdentity: input.destinationIdentity,
+						profileSnapshot: source.profileSnapshot,
+						referenceQcJobId: source.referenceQcJobId,
+					}),
+					createdAt,
+				},
 			});
 			if (job.leaseUntil <= (await fileQcDatabaseTime(tx)))
 				throw new LeaseExpiredBeforeValidation();

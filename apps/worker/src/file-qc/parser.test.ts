@@ -55,6 +55,51 @@ const tracks = {
 };
 
 describe("streaming File QC observations", () => {
+	it("retains a complete audio clock only from unique first and EOF receipts for that track", () => {
+		const filterInstanceSuffix = "01".repeat(16);
+		const first = row(
+			`ashowinfo@a0_${filterInstanceSuffix}`,
+			"n:0 pts:17640 pts_time:0.4 fmt:s16 channels:1 chlayout:mono rate:44100 nb_samples:1024 checksum:00000000 plane_checksums: [ 00000000 ]",
+		);
+		const end = `ametadata@a0_${filterInstanceSuffix}`;
+		const header = row(end, "frame:0 pts:149940 pts_time:3.4");
+		const marker = row(end, "bitovp.qc.eof=yes");
+		const measured = { firstPts: 17_640, endPts: 149_940, sampleRate: 44_100 };
+		for (const [trace, completed, terminal, expected] of [
+			[first + header + marker, true, true, measured],
+			[header + marker, true, true, undefined],
+			[first + header, true, true, undefined],
+			[first + first + header + marker, true, true, undefined],
+			[first + header + marker + marker, true, true, undefined],
+			[
+				first + header + row(end, "bitovp.qc.eof=yes", "0x222"),
+				true,
+				true,
+				undefined,
+			],
+			[first + header + marker, false, true, undefined],
+			[first + header + marker, true, false, undefined],
+		] as const) {
+			const parser = createFileQcParser({
+				durationMs: 4_000,
+				captureAudioClock: true,
+				filterInstanceSuffix,
+				audioTracks: [
+					{ stream: 5, isDolbyE: false },
+					{ stream: 9, isDolbyE: false },
+				],
+				videoTracks: [],
+			});
+			parser.writeStderr(trace);
+			if (terminal) parser.writeProgress("out_time_us=4000000\nprogress=end\n");
+			const { audio } = parser.finish({ completed });
+			expect(audio.map(({ observedClock }) => observedClock)).toEqual([
+				expected,
+				undefined,
+			]);
+		}
+	});
+
 	it("accepts only matching named instances and keeps logical stream ordinals", () => {
 		const filterInstanceSuffix = "01".repeat(16);
 		const otherSuffix = "23".repeat(16);

@@ -89,14 +89,14 @@ function fileQcPlaybackSource(job: PlaybackSourceRow, organizationId: string) {
 			proof.profileDigest !== profileDigest
 		)
 			return null;
+		const object = { bucket: job.bucket, key: job.objectKey };
 		return {
 			video,
 			proof,
-			storage: { ...storage, bucket: job.bucket },
+			storage: { ...storage, ...object },
 			target: {
 				credentialId: job.credentialId,
-				bucket: job.bucket,
-				key: job.objectKey,
+				...object,
 				size: identity.size,
 				expect: identity,
 				contentType: "video/mp4",

@@ -1,4 +1,4 @@
-import { S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
 	assertStorageEndpointAllowed,
 	bucketAddressing,
@@ -26,7 +26,7 @@ export function genericS3HostnameCheck(
 /** Check the same bucket endpoint the S3 SDK will use without making a request. */
 export async function assertGenericS3ObjectEndpointAllowed(
 	config: Record<string, unknown>,
-	bucket: string,
+	target: { bucket: string; key: string },
 	endpointAllowlist?: readonly string[],
 ): Promise<void> {
 	const addressing = bucketAddressing("GENERIC_S3", config);
@@ -35,28 +35,32 @@ export async function assertGenericS3ObjectEndpointAllowed(
 	const check = genericS3HostnameCheck(config.host, { endpointAllowlist });
 	if (!check) return;
 
+	const checked = new Error("S3 object endpoint checked locally");
 	const client = new S3Client({
 		endpoint: addressing.origin,
 		region: addressing.region,
 		forcePathStyle: addressing.pathStyle,
+		// The real GET preprocessing can change the addressing style. Resolve
+		// it with the normal command but keep both identity and transport local.
+		defaultsMode: "standard",
+		credentials: { accessKeyId: "offline", secretAccessKey: "offline" },
+		disableS3ExpressSessionAuth: true,
+		maxAttempts: 1,
+		requestHandler: {
+			async handle({ hostname }: { hostname: string }) {
+				if (!hostname) throw new Error("S3 request has no resolved hostname");
+				check(hostname);
+				throw checked;
+			},
+		},
 	});
 	try {
-		const [useFips, useDualStack] = await Promise.all([
-			client.config.useFipsEndpoint(),
-			client.config.useDualstackEndpoint(),
-		]);
-		const endpoint = client.config.endpointProvider(
-			{
-				Bucket: bucket,
-				Endpoint: addressing.origin,
-				ForcePathStyle: addressing.pathStyle,
-				Region: addressing.region,
-				UseFIPS: useFips,
-				UseDualStack: useDualStack,
-			},
-			{},
+		await client.send(
+			new GetObjectCommand({ Bucket: target.bucket, Key: target.key }),
 		);
-		check(endpoint.url.hostname);
+		throw new Error("S3 request bypassed the endpoint check");
+	} catch (error) {
+		if (error !== checked) throw error;
 	} finally {
 		client.destroy();
 	}

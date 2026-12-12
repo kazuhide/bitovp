@@ -1,26 +1,42 @@
 import { fileURLToPath } from "node:url";
+import type { S3ClientConfig } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBrowserForCredential } from "./factory";
 import { probeReaperForCredential } from "./reaper";
 import { assertGenericS3ObjectEndpointAllowed } from "./s3-endpoint";
 
 const transport = vi.hoisted(() =>
-	vi.fn(async (_request: { hostname: string; path: string }) => {
-		throw new Error("storage transport reached");
-	}),
+	vi.fn(
+		async (_request: { hostname: string; path: string; method: string }) => {
+			throw new Error("storage transport reached");
+		},
+	),
 );
+const sdkConfig = vi.hoisted(() => vi.fn<(config: S3ClientConfig) => void>());
+const offlineRequest = vi.hoisted(() => vi.fn<(request: unknown) => void>());
 
 vi.mock("@aws-sdk/client-s3", async (importOriginal) => {
 	const sdk = await importOriginal<typeof import("@aws-sdk/client-s3")>();
 	return {
 		...sdk,
 		S3Client: class extends sdk.S3Client {
-			constructor(config: import("@aws-sdk/client-s3").S3ClientConfig) {
+			constructor(config: S3ClientConfig) {
+				sdkConfig(config);
+				const configured = config.requestHandler;
+				const offline = configured && "handle" in configured;
 				super({
 					...config,
 					maxAttempts: 1,
-					requestHandler: { handle: transport },
+					requestHandler: offline ? configured : { handle: transport },
 				});
+				if (offline)
+					this.middlewareStack.add(
+						(next) => async (args) => {
+							offlineRequest(args.request);
+							return next(args);
+						},
+						{ name: "recordOfflineRequest", step: "build" },
+					);
 			}
 		},
 	};
@@ -28,6 +44,7 @@ vi.mock("@aws-sdk/client-s3", async (importOriginal) => {
 
 const baseHost = "s3.origin.example.test";
 const bucket = "media-assets";
+const target = { bucket, key: "fixture.mp4" };
 const bucketHost = `${bucket}.${baseHost}`;
 const blockedBucket = {
 	name: "StorageEndpointBlockedError",
@@ -41,24 +58,83 @@ const credential = {
 
 beforeEach(() => {
 	transport.mockClear();
+	sdkConfig.mockClear();
+	offlineRequest.mockClear();
 });
 afterEach(() => vi.unstubAllEnvs());
 
 it("resolves playback eligibility without invoking the storage transport", async () => {
 	await expect(
-		assertGenericS3ObjectEndpointAllowed(credential.config, bucket, [baseHost]),
+		assertGenericS3ObjectEndpointAllowed(credential.config, target, [baseHost]),
 	).rejects.toMatchObject(blockedBucket);
 	await expect(
-		assertGenericS3ObjectEndpointAllowed(credential.config, bucket, [
+		assertGenericS3ObjectEndpointAllowed(credential.config, target, [
 			baseHost,
 			bucketHost,
 		]),
 	).resolves.toBeUndefined();
 	await expect(
-		assertGenericS3ObjectEndpointAllowed(credential.config, "dotted.bucket", [
-			baseHost,
-		]),
+		assertGenericS3ObjectEndpointAllowed(
+			credential.config,
+			{ ...target, bucket: "dotted.bucket" },
+			[baseHost],
+		),
 	).resolves.toBeUndefined();
+	expect(transport).not.toHaveBeenCalled();
+});
+
+it("matches the real SDK's HTTP path-style GET for a dotted bucket with an IPv4 suffix", async () => {
+	const dotted = "media.100.101.102.103";
+	const key = "proof/media + detail.mp4";
+	const config = { ...credential.config, ssl: false };
+	const browser = createBrowserForCredential(
+		{ ...credential, config },
+		{ endpointAllowlist: [baseHost] },
+	);
+	const expected = {
+		method: "GET",
+		hostname: baseHost,
+		path: `/${dotted}/proof/media%20%2B%20detail.mp4`,
+	};
+	try {
+		await expect(browser.getObject?.({ bucket: dotted, key })).rejects.toThrow(
+			"storage transport reached",
+		);
+		expect(transport).toHaveBeenCalledOnce();
+		expect(transport.mock.calls[0]?.[0]).toMatchObject(expected);
+		transport.mockClear();
+		await expect(
+			assertGenericS3ObjectEndpointAllowed(config, { bucket: dotted, key }, [
+				baseHost,
+			]),
+		).resolves.toBeUndefined();
+		expect(offlineRequest).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining(expected),
+		);
+		expect(transport).not.toHaveBeenCalled();
+	} finally {
+		await browser.dispose?.();
+	}
+});
+
+it("pins metadata-free SDK configuration for offline endpoint resolution under auto defaults", async () => {
+	vi.stubEnv("AWS_DEFAULTS_MODE", "auto");
+	await assertGenericS3ObjectEndpointAllowed(credential.config, target, [
+		baseHost,
+		bucketHost,
+	]);
+	expect(sdkConfig).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({
+			defaultsMode: "standard",
+			credentials: expect.objectContaining({
+				accessKeyId: "offline",
+				secretAccessKey: "offline",
+			}),
+			disableS3ExpressSessionAuth: true,
+			maxAttempts: 1,
+			requestHandler: { handle: expect.any(Function) },
+		}),
+	);
 	expect(transport).not.toHaveBeenCalled();
 });
 

@@ -51,6 +51,10 @@ const generic = {
 	namespaceId: "http://objects.example.invalid:9000",
 	config: { host: "objects.example.invalid", port: 9000, ssl: false },
 };
+const genericVirtualHosted = {
+	...generic,
+	config: { ...generic.config, accessStyle: "VIRTUAL_HOSTED" },
+};
 const credentialVersion = new Date(now - 1000);
 const evidence = {
 	startSec: 1,
@@ -93,15 +97,19 @@ const evidence = {
 	},
 };
 
-function selectStorage(storage: typeof aws | typeof generic) {
+function selectStorage(
+	storage: typeof aws | typeof generic,
+	bucket = evidence.qcJob.bucket,
+) {
 	const { provider, config, namespaceId } = storage;
 	mocks.findFinding.mockResolvedValue({
 		...evidence,
 		qcJob: {
 			...evidence.qcJob,
 			namespaceId,
+			bucket,
 			provenance: {
-				target: { ...evidence.qcJob.provenance.target, namespaceId },
+				target: { ...evidence.qcJob.provenance.target, namespaceId, bucket },
 			},
 		},
 	});
@@ -190,10 +198,14 @@ afterEach(() => {
 });
 
 it.each([
-	aws,
-	generic,
-])("serves only the recorded version with $provider", async (storage) => {
-	selectStorage(storage);
+	{ storage: aws, bucket: evidence.qcJob.bucket },
+	{ storage: generic, bucket: evidence.qcJob.bucket },
+	{ storage: genericVirtualHosted, bucket: "media.100.101.102.103" },
+])("serves only the recorded version with $storage.provider and bucket $bucket", async ({
+	storage,
+	bucket,
+}) => {
+	selectStorage(storage, bucket);
 	const descriptor = await route();
 	expect(descriptor.status).toBe(200);
 	expect(descriptor.headers.get("Cache-Control")).toBe("private, no-store");
@@ -216,7 +228,7 @@ it.each([
 		}),
 	);
 	expect(mocks.getObject).toHaveBeenCalledWith({
-		bucket: "fixture-media",
+		bucket,
 		key: "fixture.mp4",
 		expect: sourceIdentity,
 		expectSize: sourceIdentity.size,
@@ -228,6 +240,23 @@ it.each([
 	]);
 	expect(mocks.createBrowser).toHaveBeenCalledTimes(2);
 	expect(mocks.dispose).toHaveBeenCalledTimes(2);
+});
+
+it("reports a changed endpoint allowlist as unavailable before reopening storage", async () => {
+	selectStorage(generic);
+	const descriptor = await route();
+	expect(descriptor.status).toBe(200);
+	const { grant } = await descriptor.json();
+	mocks.revealVersioned.mockClear();
+	mocks.createBrowser.mockClear();
+	vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", "disabled.example.invalid");
+
+	const response = await route(grant);
+	expect(response.status).toBe(502);
+	expect(await response.json()).toEqual({ error: "Media preview unavailable" });
+	expect(mocks.revealVersioned).not.toHaveBeenCalled();
+	expect(mocks.createBrowser).not.toHaveBeenCalled();
+	expect(mocks.getObject).not.toHaveBeenCalled();
 });
 
 it.each([

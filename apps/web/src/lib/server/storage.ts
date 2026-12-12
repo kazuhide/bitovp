@@ -19,7 +19,10 @@ import { customerErrorDetails } from "@/lib/customer-error";
 import type { getServerContext } from "./context";
 import { jsonError } from "./http";
 
-export type FileQcPlaybackBinding = FileQcPlaybackStorage & { bucket: string };
+export type FileQcPlaybackBinding = FileQcPlaybackStorage & {
+	bucket: string;
+	key: string;
+};
 
 /** undefined = variable absent (unrestricted, warned); throws on set-but-empty. */
 function storageEndpointAllowlist(): readonly string[] | undefined {
@@ -160,26 +163,21 @@ async function permitsFileQcPlayback(
 	organizationId: string | undefined,
 	storage: FileQcPlaybackBinding,
 ) {
-	try {
-		const { provider } = credential;
-		const config = (credential.config ?? {}) as Record<string, unknown>;
-		if (
-			credential.organizationId !== organizationId ||
-			provider !== storage.provider ||
-			fileQcStorageNamespace({ provider, config }) !== storage.namespaceId
-		)
-			return false;
-		if (provider === "GENERIC_S3")
-			await assertGenericS3ObjectEndpointAllowed(
-				config,
-				storage.bucket,
-				storageEndpointAllowlist(),
-			);
-		return true;
-	} catch {
-		// Historical File QC reports remain readable when playback is unavailable.
+	const { provider } = credential;
+	const config = (credential.config ?? {}) as Record<string, unknown>;
+	if (
+		credential.organizationId !== organizationId ||
+		provider !== storage.provider ||
+		fileQcStorageNamespace({ provider, config }) !== storage.namespaceId
+	)
 		return false;
-	}
+	if (provider === "GENERIC_S3")
+		await assertGenericS3ObjectEndpointAllowed(
+			config,
+			storage,
+			storageEndpointAllowlist(),
+		);
+	return true;
 }
 
 export async function fileQcPlaybackCredentialMatches(
@@ -188,9 +186,17 @@ export async function fileQcPlaybackCredentialMatches(
 	storage: FileQcPlaybackBinding,
 ) {
 	const credential = await ctx.credentials.get(credentialId);
-	return credential
-		? permitsFileQcPlayback(credential, ctx.tenant?.organizationId, storage)
-		: false;
+	if (!credential) return false;
+	try {
+		return await permitsFileQcPlayback(
+			credential,
+			ctx.tenant?.organizationId,
+			storage,
+		);
+	} catch {
+		// Historical File QC reports remain readable when playback is unavailable.
+		return false;
+	}
 }
 
 export async function fileQcBrowserForCredentialId(

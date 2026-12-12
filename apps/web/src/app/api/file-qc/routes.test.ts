@@ -540,6 +540,18 @@ it.each([
 		config: {
 			host: "objects.example.invalid",
 			port: 9000,
+			ssl: false,
+			accessStyle: "VIRTUAL_HOSTED",
+		},
+		namespaceId: "http://objects.example.invalid:9000",
+		bucket: "media.100.101.102.103",
+		canPreview: true,
+	},
+	{
+		provider: "GENERIC_S3",
+		config: {
+			host: "objects.example.invalid",
+			port: 9000,
 			ssl: true,
 			accessStyle: "VIRTUAL_HOSTED",
 		},
@@ -581,11 +593,11 @@ it.each([
 	config,
 	namespaceId,
 	canPreview,
+	bucket = body.bucket,
 	bucketHostnameAllowed,
 }) => {
 	const hosts = ["objects.example.invalid", "replacement.example.invalid"];
-	if (bucketHostnameAllowed)
-		hosts.push(`${body.bucket}.objects.example.invalid`);
+	if (bucketHostnameAllowed) hosts.push(`${bucket}.objects.example.invalid`);
 	vi.stubEnv("STORAGE_ENDPOINT_ALLOWED_HOSTS", hosts.join(","));
 	const operator = context("OPERATOR");
 	const now = Date.now();
@@ -615,6 +627,7 @@ it.each([
 	const target = {
 		...provenance.target,
 		namespaceId,
+		bucket,
 		key,
 		objectVersion: verificationRequestSha256(inspectionIdentity),
 		profileDigest: parseFileQcProfileSnapshot(profileSnapshot).profileDigest,
@@ -624,6 +637,7 @@ it.each([
 		mode: "FULL",
 		credentialId,
 		namespaceId,
+		bucket,
 		objectKey: key,
 		sourceIdentity: inspectionIdentity,
 		targetBytes: BigInt(inspectionIdentity.size),

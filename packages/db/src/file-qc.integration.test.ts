@@ -4540,29 +4540,20 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				data: { active: false },
 				select: { active: true },
 			});
+			let recovered: Awaited<
+				ReturnType<typeof findRecoverableFileQcPublications>
+			>;
+			let foreign: typeof recovered;
 			try {
 				await a.encodingJob.update({
 					where: { id: canceledAwaiting },
 					data: { cancelRequested: true },
 				});
 				const mode = { allowNewPromotion: inactive.active };
-				const recovered = await findRecoverableFileQcPublications(a, mode);
-				expect(recovered).toContainEqual(promote);
-				expect(recovered).toContainEqual({
-					id: canceledAwaiting,
-					organizationId: orgA,
-				});
-				expect(
-					recovered.filter(({ id }) => olderIds.includes(id)),
-				).toHaveLength(1);
-				await expect(
+				[recovered, foreign] = await Promise.all([
+					findRecoverableFileQcPublications(a, mode),
 					findRecoverableFileQcPublications(b, mode),
-				).resolves.not.toContainEqual(promote);
-			} finally {
-				await admin.organization.update({
-					where: { id: orgA },
-					data: { active: true },
-				});
+				]);
 				const promotion = await claimFileQcPublicationAttempt(
 					a,
 					younger.lease.id,
@@ -4575,19 +4566,32 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						younger.delivery,
 					),
 				).toBe(true);
-				await a.encodingJob.updateMany({
-					where: { id: { in: olderIds } },
-					data: { cancelRequested: true },
+			} finally {
+				await admin.organization.update({
+					where: { id: orgA },
+					data: { active: true },
 				});
-				for (const id of olderIds) {
-					const attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
-					if (!attemptClaimedAt)
-						throw new Error("Expected a cancellation claim");
-					await expect(
-						updateFileQcPublicationAttempt(a, { id, attemptClaimedAt }, "PARK"),
-					).resolves.toEqual({ phase: "CANCELED", attemptClaimedAt: null });
-				}
 			}
+			await a.encodingJob.updateMany({
+				where: { id: { in: olderIds } },
+				data: { cancelRequested: true },
+			});
+			for (const id of olderIds) {
+				const attemptClaimedAt = await claimFileQcPublicationAttempt(a, id);
+				if (!attemptClaimedAt) throw new Error("Expected a cancellation claim");
+				await expect(
+					updateFileQcPublicationAttempt(a, { id, attemptClaimedAt }, "PARK"),
+				).resolves.toEqual({ phase: "CANCELED", attemptClaimedAt: null });
+			}
+			expect(recovered).toContainEqual(promote);
+			expect(recovered).toContainEqual({
+				id: canceledAwaiting,
+				organizationId: orgA,
+			});
+			expect(recovered.filter(({ id }) => olderIds.includes(id))).toHaveLength(
+				1,
+			);
+			expect(foreign).not.toContainEqual(promote);
 		}, 20_000);
 
 		it("settles a terminal QC execution without asserting that bytes were measured", async () => {

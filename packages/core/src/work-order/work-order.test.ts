@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { encodingPlanSchema } from "../plan/schema";
+import { compilePlan } from "../plan/compiler";
+import { type EncodingPlan, encodingPlanSchema } from "../plan/schema";
 import {
 	estimateWorkOrder,
 	estimateWorkOrderScenarios,
@@ -130,6 +131,124 @@ describe("work order document intake", () => {
 			}),
 		).toThrow("INVALID_FIELD");
 	});
+
+	it.each([
+		"9007199254740992",
+		"9007199254740993",
+		"9007199254740991.1",
+		"1e-400",
+		"1.5",
+	])("rejects numeric order ID %s with an unsafe or fractional value", (id) => {
+		expect(() =>
+			importWorkOrders({
+				format: "JSON",
+				document: `{"row":{"source":"incoming.mov","externalId":${id}}}`,
+				mapping: {
+					version: 1,
+					orders: "row",
+					fields: { id: "externalId", source: "source" },
+				},
+				defaultTemplateId: templateId,
+			}),
+		).toThrow(
+			expect.objectContaining({ code: "INVALID_FIELD", row: 1, field: "id" }),
+		);
+	});
+
+	it("keeps distinct exact ID strings and safe integers while retaining numeric estimates", () => {
+		const orders = importWorkOrders({
+			format: "JSON",
+			document: `[
+				{"id":"9007199254740992","source":"incoming.mov"},
+				{"id":"9007199254740993","source":"incoming.mov"},
+				{"id":9007199254740991,"source":"incoming.mov","durationSeconds":12.375},
+				{"id":120e-1,"source":"incoming.mov"}
+			]`,
+			defaultTemplateId: templateId,
+		});
+		expect(orders.map(({ id }) => id)).toEqual([
+			"9007199254740992",
+			"9007199254740993",
+			"9007199254740991",
+			"12",
+		]);
+		expect(orders[2]?.durationMs).toBe(12_375);
+	});
+});
+
+describe("work order template outputs and input supplements", () => {
+	it.each([
+		{ mirrorPath: "/shared/mirrors/", relativeDirectory: "shared/mirrors/qc/" },
+		{ mirrorPath: "", relativeDirectory: "qc/" },
+	])("scopes the template mirror folder $mirrorPath to each work order", ({
+		mirrorPath,
+		relativeDirectory,
+	}) => {
+		const preset = {
+			id: templateId,
+			revision: 1,
+			name: "Template",
+			body: { ...template, qc: { vmaf: true, mirrorPath } },
+		};
+		const actual = ["one", "two"].map((id) => {
+			const result = instantiateWorkOrder(order(id), preset, seed, "OFF");
+			if (!result.ok) throw new Error(result.reasons.join(", "));
+			return compilePlan(result.plan).find(
+				({ step }) => step === "qc-muxing:v1080",
+			)?.payload.outputPath;
+		});
+		expect(actual).toEqual([
+			`work-orders/${seed}/one/${relativeDirectory}`,
+			`work-orders/${seed}/two/${relativeDirectory}`,
+		]);
+		expect(preset.body.qc.mirrorPath).toBe(mirrorPath);
+	});
+
+	it("refuses to move a mirror directory with traversal beyond the work order", () => {
+		expect(
+			instantiateWorkOrder(
+				order(),
+				{
+					id: templateId,
+					revision: 1,
+					name: "Template",
+					body: { ...template, qc: { vmaf: true, mirrorPath: "../shared" } },
+				},
+				seed,
+				"OFF",
+			),
+		).toEqual({ ok: false, reasons: ["QC_MIRROR_PATH_UNSUPPORTED"] });
+	});
+
+	it("refuses SCC conversion rather than reading the template's saved subtitle source", () => {
+		const preset = {
+			id: templateId,
+			revision: 1,
+			name: "Template",
+			body: {
+				...template,
+				supplements: [
+					{
+						kind: "SCC_CONVERSION",
+						key: "convert-scc",
+						inputKey: "main",
+						inputPath: "saved/old-master.scc",
+						destination: { outputKey: "origin", path: "caption" },
+						filename: "caption.vtt",
+					},
+				],
+			},
+		};
+		const mappings: Record<string, string>[] = [
+			{},
+			{ "convert-scc": "incoming/fresh.scc" },
+		];
+		for (const sources of mappings) {
+			expect(
+				instantiateWorkOrder({ ...order(), sources }, preset, seed, "OFF"),
+			).toEqual({ ok: false, reasons: ["SUPPLEMENT_SOURCE_UNSUPPORTED"] });
+		}
+	});
 });
 
 describe("work order estimates and compatibility", () => {
@@ -217,7 +336,12 @@ describe("work order estimates and compatibility", () => {
 	});
 
 	it("finds only provably compatible distinct S3 outputs and never copies a template source path", () => {
-		function entry(id: string, bucket: string, source = "incoming/ep001.mov") {
+		function entry(
+			id: string,
+			bucket: string,
+			source = "incoming/ep001.mov",
+			kantar?: EncodingPlan["kantar"],
+		) {
 			const result = instantiateWorkOrder(
 				{ ...order(id), source },
 				{
@@ -226,6 +350,7 @@ describe("work order estimates and compatibility", () => {
 					name: "Template",
 					body: {
 						...withDimensions,
+						kantar,
 						outputs: withDimensions.outputs.map((output) => ({
 							...output,
 							bucket,
@@ -263,6 +388,26 @@ describe("work order estimates and compatibility", () => {
 		expect(
 			proposeWorkOrderBundles([a, entry("d", "sample-d", "different.mov")]),
 		).toEqual([]);
+		const kantar: EncodingPlan["kantar"] = {
+			credentialId: "00000000-0000-4000-8000-000000000102",
+			licenseId: 1,
+			channelName: "Example channel",
+			contentReference: "example",
+			serverUrl: "https://watermark.example.test",
+			reportDestination: {
+				outputKey: "origin",
+				path: "reports",
+				acl: "PRIVATE",
+			},
+		};
+		const reportA = entry("report-a", "sample-a", undefined, kantar);
+		const reportB = entry("report-b", "sample-b", undefined, kantar);
+		expect(
+			compilePlan(reportA.plan).some(
+				(operation) => operation.refs.reportOutputId === "output:origin",
+			),
+		).toBe(true);
+		expect(proposeWorkOrderBundles([reportA, reportB])).toEqual([]);
 		expect(
 			instantiateWorkOrder(
 				order(),

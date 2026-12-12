@@ -4,6 +4,10 @@ import { z } from "zod";
 export const MAX_WORK_ORDER_BYTES = 256 * 1024;
 export const MAX_WORK_ORDERS = 40;
 
+export function isWorkOrderOutputSegment(segment: string) {
+	return /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(segment);
+}
+
 const path = z
 	.string()
 	.max(250)
@@ -67,6 +71,30 @@ const defaultFields: z.infer<typeof fields> = {
 };
 
 type DocumentValue = unknown;
+const inexactJsonInteger = Symbol("inexact JSON integer");
+
+function exactJsonInteger(value: number, source = String(value)) {
+	if (!Number.isSafeInteger(value)) return false;
+	if (source === String(value)) return true;
+	// A rounded safe integer may still have had a nonzero fractional part.
+	const [significand = "", exponent = "0"] = source.split(/[eE]/u);
+	const fractionalDigits = significand.split(".")[1]?.length ?? 0;
+	const scale = fractionalDigits - Number(exponent);
+	return (
+		scale <= 0 || /^0*$/u.test(significand.replace(/[-.]/gu, "").slice(-scale))
+	);
+}
+
+function markInexactJsonIntegers(
+	_key: string,
+	value: DocumentValue,
+	context?: { source?: string },
+) {
+	return typeof value === "number" && !exactJsonInteger(value, context?.source)
+		? { [inexactJsonInteger]: value }
+		: value;
+}
+
 type XmlFrame = {
 	name: string;
 	attributes: Record<string, string>;
@@ -170,12 +198,20 @@ function stringValue(
 	if (selector === undefined) return undefined;
 	const values = select(raw, selector).filter((value) => value != null);
 	if (values.length === 0) return undefined;
-	const value = values[0];
+	if (values.length !== 1)
+		throw new WorkOrderImportError("NON_SCALAR_FIELD", row, field);
+	const selected = values[0];
+	const inexactNumber =
+		selected !== null &&
+		typeof selected === "object" &&
+		inexactJsonInteger in selected;
+	if (field === "id" && inexactNumber)
+		throw new WorkOrderImportError("INVALID_FIELD", row, field);
+	const value = inexactNumber ? selected[inexactJsonInteger] : selected;
 	if (
-		values.length !== 1 ||
-		(typeof value !== "string" &&
-			typeof value !== "number" &&
-			typeof value !== "boolean")
+		typeof value !== "string" &&
+		typeof value !== "number" &&
+		typeof value !== "boolean"
 	)
 		throw new WorkOrderImportError("NON_SCALAR_FIELD", row, field);
 	const text = String(value).trim();
@@ -238,12 +274,7 @@ function parseOrder(
 	if (!source && Object.keys(sources).length === 0)
 		throw new WorkOrderImportError("INVALID_FIELD", row, "source");
 	const outputPrefix = scalar("outputPrefix", 300);
-	if (
-		outputPrefix &&
-		!outputPrefix
-			.split("/")
-			.every((segment) => /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(segment))
-	)
+	if (outputPrefix && !outputPrefix.split("/").every(isWorkOrderOutputSegment))
 		throw new WorkOrderImportError("INVALID_FIELD", row, "outputPrefix");
 	const priorityText = scalar("priority", 40);
 	const priority =
@@ -308,7 +339,7 @@ export function importWorkOrders({
 		parsed = xmlDocument(document);
 	} else {
 		try {
-			parsed = JSON.parse(document);
+			parsed = JSON.parse(document, markInexactJsonIntegers);
 		} catch {
 			throw new WorkOrderImportError("INVALID_JSON");
 		}

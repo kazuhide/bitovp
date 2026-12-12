@@ -6,7 +6,7 @@ import {
 	templateSourceSites,
 } from "../plan/template-instantiate";
 import type { WorkOrderEstimate } from "./estimate";
-import type { WorkOrder } from "./import";
+import { isWorkOrderOutputSegment, type WorkOrder } from "./import";
 import { type AisaSelection, selectWorkOrderAisa } from "./policy";
 
 export type WorkOrderTemplate = {
@@ -26,6 +26,13 @@ export function instantiateWorkOrder(
 	if (template.id !== order.templateId || !parsed.success)
 		return { ok: false, reasons: ["TEMPLATE_INVALID"] } as const;
 	const plan = parsed.data;
+	// Template source sites cover streams. A path-bearing supplement would
+	// otherwise keep reading a sidecar from the previous master.
+	if (plan.supplements?.some((item) => "inputPath" in item))
+		return { ok: false, reasons: ["SUPPLEMENT_SOURCE_UNSUPPORTED"] } as const;
+	const mirrorSegments = plan.qc?.mirrorPath?.split("/").filter(Boolean);
+	if (mirrorSegments?.some((segment) => !isWorkOrderOutputSegment(segment)))
+		return { ok: false, reasons: ["QC_MIRROR_PATH_UNSUPPORTED"] } as const;
 	const sites = templateSourceSites(plan);
 	const explicit = new Map(Object.entries(order.sources));
 	const sameMaster =
@@ -75,9 +82,21 @@ export function instantiateWorkOrder(
 			ok: false,
 			reasons: result.issues.map((issue) => issue.code),
 		} as const;
+	const qc = result.plan.qc;
+	const instantiatedPlan =
+		qc && mirrorSegments
+			? {
+					...result.plan,
+					qc: {
+						...qc,
+						// The compiler appends its own qc/ directory.
+						mirrorPath: [result.outputPrefix, ...mirrorSegments].join("/"),
+					},
+				}
+			: result.plan;
 	return {
 		ok: true,
-		plan: result.plan,
+		plan: instantiatedPlan,
 		outputPrefix: result.outputPrefix,
 	} as const;
 }
@@ -126,6 +145,8 @@ function mirrorCandidate(item: WorkOrderBundleInput) {
 		plan.encodings?.length ||
 		plan.delivery ||
 		plan.qc ||
+		// Output mirrors do not copy the encoding-level watermarking report.
+		plan.kantar ||
 		plan.aiSceneAnalysis ||
 		plan.perTitle ||
 		plan.drm.length ||

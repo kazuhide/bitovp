@@ -1793,7 +1793,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(authorizeFileQcSpoolReclaim(b, live)).resolves.toBe(false);
 		});
 
-		it("requeues only live pre-scan capacity refusals without consuming attempts", async () => {
+		it("requeues live capacity refusals before probes or scans without consuming attempts", async () => {
 			const { job } = await createFileQcJob(a, runtimeJobData(credentialA));
 			const claim = async (id = job.id) => {
 				const lease = await claimFileQcJob(a, { id, leaseMs: 30_000 });
@@ -1888,6 +1888,45 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				attempts: 1,
 				leaseToken: null,
 				error: null,
+			});
+
+			const { job: fast } = await createFileQcJob(a, {
+				...runtimeJobData(credentialA),
+				mode: "FAST_STRUCTURAL",
+				triggerKey: randomUUID(),
+			});
+			const waiting = await claim(fast.id);
+			expect(waiting).toMatchObject({ status: "PROBING", attempts: 1 });
+			await expect(markWaitingForCapacity(waiting)).resolves.toBe(true);
+			await expect(
+				failFileQcJob(a, waiting, waitForScanCapacity),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: fast.id } }),
+			).resolves.toMatchObject({
+				status: "PENDING",
+				attempts: 0,
+				leaseToken: null,
+				currentStage: null,
+			});
+			const admitted = await claim(fast.id);
+			await expect(markWaitingForCapacity(admitted)).resolves.toBe(true);
+			await expect(
+				renewFileQcLease(a, admitted, {
+					leaseMs: 30_000,
+					status: "PROBING",
+					progressPct: 40,
+				}),
+			).resolves.toBe(true);
+			await expect(
+				failFileQcJob(a, admitted, waitForScanCapacity),
+			).resolves.toBe(true);
+			await expect(
+				a.fileQcJob.findUnique({ where: { id: fast.id } }),
+			).resolves.toMatchObject({
+				status: "PENDING",
+				attempts: 1,
+				leaseToken: null,
 			});
 		});
 

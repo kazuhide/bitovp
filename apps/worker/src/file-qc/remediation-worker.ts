@@ -241,11 +241,15 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 						const structure = await options.qualityWork.run(
 							FILE_QC_STRUCTURAL_PROBE_BYTES,
 							signal,
-							(probeSignal) =>
-								inspectFileQcStructure(input.path, {
+							async (probeSignal, assertOwned) => {
+								await verifyLease();
+								await assertOwned();
+								return inspectFileQcStructure(input.path, {
 									...tools,
 									signal: probeSignal,
-								}),
+								});
+							},
+							{ waitForCapacity: false },
 						);
 						const estimate = estimateFileQcRemediationBytes(structure, recipes);
 						await options.qualityWork.run(
@@ -342,6 +346,7 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 						? error
 						: fileQcAdmissionFailure(error);
 				const waitForCapacity =
+					!signal.aborted &&
 					!nativeWorkStarted &&
 					(mediaError?.code === "FILE_QC_SCRATCH_FULL" ||
 						mediaError?.code === "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE");

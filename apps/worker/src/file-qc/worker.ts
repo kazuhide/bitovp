@@ -212,6 +212,24 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 					signal.throwIfAborted();
 				}
 			};
+			const runStructuralProbe = async <T>(
+				work: (
+					probeSignal: AbortSignal,
+					assertOwned: () => Promise<void>,
+				) => Promise<T>,
+			) => {
+				await advance("PROBING", 30, FILE_QC_WAITING_FOR_SCAN_CAPACITY);
+				return options.qualityWork.run(
+					FILE_QC_STRUCTURAL_PROBE_BYTES,
+					signal,
+					async (probeSignal, assertOwned) => {
+						await advance("PROBING", 30);
+						await assertOwned();
+						return work(probeSignal, assertOwned);
+					},
+					{ waitForCapacity: false },
+				);
+			};
 			try {
 				signal.throwIfAborted();
 				const sourceIdentity = parseFileQcSourceIdentity(job.sourceIdentity);
@@ -224,12 +242,8 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 					identity: sourceIdentity,
 				};
 				if (job.mode === "FAST_STRUCTURAL") {
-					await advance("PROBING", 30);
-					const finished = await options.qualityWork.run(
-						FILE_QC_STRUCTURAL_PROBE_BYTES,
-						signal,
+					const finished = await runStructuralProbe(
 						async (resourceSignal, assertOwned) => {
-							await assertOwned();
 							const receipt = await readFileQcRangePreflight(source, {
 								ffprobePath: options.ffprobePath,
 								mediaInfoPath: options.mediaInfoPath,
@@ -329,16 +343,12 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 								"REMEDIATION_VALIDATION_CONTENT_CHANGED",
 							);
 						}
-						await advance("PROBING", 30);
-						const structure = await options.qualityWork.run(
-							FILE_QC_STRUCTURAL_PROBE_BYTES,
-							signal,
-							(probeSignal) =>
-								inspectFileQcStructure(file.path, {
-									ffprobePath: options.ffprobePath,
-									mediaInfoPath: options.mediaInfoPath,
-									signal: probeSignal,
-								}),
+						const structure = await runStructuralProbe((probeSignal) =>
+							inspectFileQcStructure(file.path, {
+								ffprobePath: options.ffprobePath,
+								mediaInfoPath: options.mediaInfoPath,
+								signal: probeSignal,
+							}),
 						);
 						const canScan =
 							structure.video.some((stream) => !stream.attachedPicture) ||

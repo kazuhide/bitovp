@@ -1,6 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { StandardFileQcProfile } from "@bitovp/core";
 import {
 	type AppPrismaClient,
@@ -11,20 +12,21 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { createTenantDispatcher } from "../tenant/dispatch";
 import { requireOrganizationId } from "../tenant/scope";
-import { createLocalVmafResources } from "../vmaf/local-resources";
-import { createSharedVmafExecution } from "../vmaf/shared-execution";
 import { FileQcMediaError } from "./media-job";
 import { createFileQcParser } from "./parser";
+import { sharedQualityFixture } from "./quality-work.test-support";
 import { createFileQcWorker } from "./worker";
 
 const mocks = vi.hoisted(() => ({
 	pageClaimableFileQcJobs: vi.fn(),
 	claimFileQcJob: vi.fn(),
 	failFileQcJob: vi.fn(),
+	finalizeFastStructuralFileQcJob: vi.fn(),
 	finalizeFileQcJob: vi.fn(),
 	renewFileQcLease: vi.fn(),
 	withSpooledFileQcObject: vi.fn(),
 	inspectFileQcStructure: vi.fn(),
+	readFileQcRangePreflight: vi.fn(),
 	scanFileQcSignals: vi.fn(),
 	evaluateFileQcSignals: vi.fn(),
 	tenantOrganizationId: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock("@bitovp/db", async (original) => ({
 	pageClaimableFileQcJobs: mocks.pageClaimableFileQcJobs,
 	claimFileQcJob: mocks.claimFileQcJob,
 	failFileQcJob: mocks.failFileQcJob,
+	finalizeFastStructuralFileQcJob: mocks.finalizeFastStructuralFileQcJob,
 	finalizeFileQcJob: mocks.finalizeFileQcJob,
 	renewFileQcLease: mocks.renewFileQcLease,
 	tenantOrganizationId: mocks.tenantOrganizationId,
@@ -45,6 +48,9 @@ vi.mock("./media-job", async (original) => ({
 }));
 vi.mock("./structure", () => ({
 	inspectFileQcStructure: mocks.inspectFileQcStructure,
+}));
+vi.mock("./range-preflight", () => ({
+	readFileQcRangePreflight: mocks.readFileQcRangePreflight,
 }));
 vi.mock("./scan", () => ({ scanFileQcSignals: mocks.scanFileQcSignals }));
 vi.mock("./evaluate-signals", () => ({
@@ -108,6 +114,7 @@ async function fixture(
 		);
 	mocks.tenantOrganizationId.mockImplementation(() => organizationId);
 	mocks.readFileQcScratchBudget.mockImplementation(async () => ({
+		root: scratchRoot,
 		availableBytes,
 		maximumBytes: 100n,
 	}));
@@ -145,6 +152,8 @@ async function fixture(
 				leaseToken,
 				direction: "INTAKE",
 				credentialId: candidate.id,
+				namespaceId: "s3:aws",
+				bucket: "fixture",
 				objectKey: candidate.id,
 				referenceQcJobId: null,
 				sourceIdentity: { size: candidate.size, versionId: "fixture" },
@@ -157,6 +166,7 @@ async function fixture(
 		return true;
 	});
 	mocks.renewFileQcLease.mockResolvedValue(true);
+	mocks.finalizeFastStructuralFileQcJob.mockResolvedValue(true);
 	mocks.finalizeFileQcJob.mockResolvedValue(true);
 	const ffmpegPath = join(scratchRoot, "fixture-ffmpeg");
 	if (scan) {
@@ -265,31 +275,9 @@ it("defers a 4K capacity refusal and reaches smaller jobs in both organization s
 		reserveBytes: 0,
 		budgetBytes: availableBytes,
 	});
-	const sleep = vi.fn(async () => {
-		throw new Error(
-			"File QC must return to discovery before waiting for capacity",
-		);
-	});
-	const shared = createSharedVmafExecution({
-		hostKey: async () => "a".repeat(64),
-		readResources,
-		sleep,
-		leases: {
-			async run(_request, signal, work) {
-				return work({
-					signal,
-					assertOwned: async () => signal.throwIfAborted(),
-					fitsHeadroom: async () => true,
-				});
-			},
-		},
-	});
-	const resources = createLocalVmafResources({
-		readResources,
-		execute: shared.run,
-	});
+	const { qualityWork, sleep } = sharedQualityFixture(readResources);
 	const f = await fixture([first, next, other], {
-		qualityWork: { run: resources.runCpuWork },
+		qualityWork,
 		resolveCredential: async () => ({
 			provider: "AWS_S3",
 			config: {},
@@ -344,6 +332,129 @@ it("defers a 4K capacity refusal and reaches smaller jobs in both organization s
 	).toEqual([other.id, next.id, first.id]);
 	expect(mocks.finalizeFileQcJob).toHaveBeenCalledTimes(3);
 	expect(sleep).not.toHaveBeenCalled();
+});
+
+it.each([
+	"FULL",
+	"FAST_STRUCTURAL",
+] as const)("defers %s structural probes and releases any spool before the next tenant", async (mode) => {
+	const first = file(tenantA, 1, 25, 100, mode);
+	const other = file(tenantB, 2, 25, 100, mode);
+	const bytes = Buffer.alloc(first.size);
+	const MiB = 1024 ** 2;
+	let capacityRestored = false;
+	const { qualityWork, sleep } = sharedQualityFixture(() => ({
+		cpuCapacity: 4,
+		memoryLimitBytes: 2048 * MiB,
+		reserveBytes: 0,
+		budgetBytes:
+			!capacityRestored && requireOrganizationId() === tenantA
+				? 256 * MiB
+				: 1024 * MiB,
+	}));
+	const f = await fixture([first, other], {
+		qualityWork,
+		resolveCredential: async () => ({
+			provider: "AWS_S3",
+			config: {},
+			secret: {},
+		}),
+	});
+	const probe = {
+		video: [],
+		audio: [],
+		tools: { mediaInfoAvailable: true },
+	};
+	mocks.inspectFileQcStructure.mockResolvedValue(probe);
+	mocks.readFileQcRangePreflight.mockResolvedValue({
+		scope: "STRUCTURAL",
+		structure: probe,
+		bytesTransferred: 3,
+		requests: 1,
+		tools: {},
+	});
+	const { withSpooledFileQcObject } =
+		await vi.importActual<typeof import("./media-job")>("./media-job");
+	const spools = new Map<string, string>();
+	mocks.withSpooledFileQcObject.mockImplementation((source, options, use) =>
+		withSpooledFileQcObject(
+			source,
+			{
+				...options,
+				createBrowser: () => ({
+					listBuckets: async () => [],
+					listObjects: async () => ({ objects: [], prefixes: [] }),
+					headObject: async () => ({
+						size: bytes.length,
+						versionId: "fixture",
+					}),
+					getObject: async () => Readable.from([bytes]),
+				}),
+			},
+			async (spool) => {
+				if (source.key === other.id) {
+					const blocked = spools.get(first.id);
+					if (!blocked)
+						throw new Error("Missing staged source for the blocked probe");
+					await expect(stat(blocked)).rejects.toMatchObject({ code: "ENOENT" });
+				}
+				expect(await readFile(spool.path)).toEqual(bytes);
+				spools.set(source.key, spool.directory);
+				return use(spool);
+			},
+		),
+	);
+	const sweep = createTenantDispatcher({
+		organization: { findMany: async () => [{ id: tenantA }, { id: tenantB }] },
+	});
+	const tick = () => sweep(() => f.tick(requireOrganizationId()));
+	const runProbe =
+		mode === "FULL"
+			? mocks.inspectFileQcStructure
+			: mocks.readFileQcRangePreflight;
+	const finalize =
+		mode === "FULL"
+			? mocks.finalizeFileQcJob
+			: mocks.finalizeFastStructuralFileQcJob;
+	await tick();
+	expect(sleep).not.toHaveBeenCalled();
+	expect(mocks.failFileQcJob).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(),
+		{ id: first.id, leaseToken },
+		{
+			error: "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE",
+			retry: true,
+			waitForScanCapacity: true,
+			waitForScratch: false,
+		},
+	);
+	expect(runProbe).toHaveBeenCalledOnce();
+	expect(finalize).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(),
+		{ id: other.id, leaseToken },
+		expect.anything(),
+	);
+	expect(spools.size).toBe(mode === "FULL" ? 2 : 0);
+	for (const spool of spools.values())
+		await expect(stat(spool)).rejects.toMatchObject({ code: "ENOENT" });
+
+	capacityRestored = true;
+	// Cancel or replacement of the DB lease after the reservation is granted.
+	mocks.renewFileQcLease.mockImplementation(
+		async (_client, owner, stage) =>
+			owner.id !== first.id ||
+			stage.currentStage === FILE_QC_WAITING_FOR_SCAN_CAPACITY,
+	);
+	await tick();
+	expect(runProbe).toHaveBeenCalledOnce();
+	expect(finalize).toHaveBeenCalledOnce();
+	expect(mocks.failFileQcJob).toHaveBeenLastCalledWith(
+		expect.anything(),
+		{ id: first.id, leaseToken },
+		expect.objectContaining({ retry: true, waitForScanCapacity: false }),
+	);
+	for (const spool of spools.values())
+		await expect(stat(spool)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it.each([

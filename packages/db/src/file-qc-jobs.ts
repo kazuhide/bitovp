@@ -561,9 +561,10 @@ export async function failFileQcJob(
 		const canceled = job.cancelRequestedAt !== null;
 		const waitingForCapacity =
 			!canceled &&
-			job.mode === "FULL" &&
 			job.attempts > 0 &&
-			((input.waitForScratch === true && job.status === "STAGING") ||
+			((job.mode === "FULL" &&
+				input.waitForScratch === true &&
+				job.status === "STAGING") ||
 				(input.waitForScanCapacity === true &&
 					job.status === "PROBING" &&
 					job.currentStage === FILE_QC_WAITING_FOR_SCAN_CAPACITY));

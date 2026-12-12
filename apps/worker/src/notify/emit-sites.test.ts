@@ -32,6 +32,17 @@ const EXPECTATIONS: Expectation[] = [
 		emitCount: 1,
 	},
 	{
+		// The delivery callback returns success after committing the version-bound
+		// publication receipt. PARK can commit a pending cancellation under the
+		// live lease. The processor emits their confirmed terminal events.
+		// The emit scanner also observes the awaited delivery callback itself.
+		file: "orchestrator/file-qc-delivery-attempt.ts",
+		writes:
+			/await deliver\(\{|await updateFileQcPublicationAttempt\(\s*prisma,\s*lease,\s*"PARK",?\s*\)/g,
+		writeCount: 2,
+		emitCount: 1,
+	},
+	{
 		// setup-catch ERROR, step-loop ERROR, CANCELED finalize, FINISHED —
 		// plus #86 PR2's two: the QC boundary's QC_FAILED (emits
 		// JOB_QC_FAILED) and the trigger-failure ERROR (emits JOB_ERROR; a
@@ -47,10 +58,14 @@ const EXPECTATIONS: Expectation[] = [
 		// C1: the post-park ERROR write also CASes on status).
 		// An unsafe saved S3 role output ACL adds an ERROR write and a JOB_ERROR
 		// emit before the processor can start or reuse that encoding.
+		// File QC adds two emit sites through delegated writes. The direct
+		// JOB_CANCELED follows a fenced staging cancellation or PARK returning
+		// CANCELED. Delivery emits after reading back this attempt's committed
+		// PUBLISHED receipt or after its PARK commits CANCELED.
 		writes:
 			/(data:\s*\{[^}]*status:\s*"(ERROR|FINISHED|CANCELED|QC_FAILED)"|persist(?:If)?\([^)]*\{[^}]*status:\s*"(ERROR|FINISHED|CANCELED|QC_FAILED)")/gs,
 		writeCount: 7,
-		emitCount: 7,
+		emitCount: 9,
 	},
 	{
 		// markError, stop-STOPPED, restart-RUNNING, setup-ERROR, step-loop

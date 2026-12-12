@@ -1,4 +1,4 @@
-# Optional live dashboard
+# Optional Grafana dashboards
 
 Use Grafana to compare an airing's encoder input, packaging, and viewer experience on one UTC timeline. bitovp works independently of Grafana. Completing this setup adds an **Open in Grafana** link on a live channel with a current or last run.
 
@@ -27,6 +27,19 @@ docker compose --env-file /private/monitor.env -p bitovp-monitor \
 For a remote deployment, omit `-f compose.cohost.yaml`. Both services use their own environment. Do not pass the bitovp application or migration environment files to this stack.
 
 4. Log in at the configured URL and open **bitovp → bitovp live operations**. To enable the per-run link from bitovp, set `GRAFANA_PUBLIC_URL` and `GRAFANA_BITOVP_ORG_ID` **in the bitovp web environment** and recreate its web service. Set the organization UUID to the same bitovp organization bound to the monitoring database reader. Only members viewing that organization receive the link. An unset organization or an invalid URL hides it. Setting a URL does not start containers or trigger a connectivity check. The link preserves the hostname, port and any subpath. For example, a setup under `https://monitor.example.org/ops/grafana/` requires the reverse proxy to forward that path to Grafana's loopback port with the prefix preserved. Provision TLS, DNS and Grafana access for the selected hostname independently of the bitovp webhook.
+
+## Enable VOD operations
+
+Install the [VOD views and reader grants](sql/README.md#enable-vod-views) after the bitovp database has applied the File QC migration. Keep the datasource on the direct bitovp database. Then add `-f compose.vod.yaml` to the bundled Compose command and open **bitovp → bitovp VOD operations**. The Live dashboard remains available through its existing link.
+
+In a self-managed Grafana, import or provision `vod-dashboards/bitovp-vod-ops.json` with the granted direct reader. For an archive-backed Live datasource, point the VOD dashboard's PostgreSQL bindings to a separate direct datasource for the same organization.
+
+- **VOD activity** uses retained submissions and recorded success timestamps in the selected UTC range. The submission cohort shows current statuses. The success-rate denominator consists of finished, error and QC-failed jobs.
+- **Turnaround** uses the submitted scheduler priority and elapsed time from job creation to recorded success. Compare P50, P95 and the measured sample count with the selected target. Historical finish timestamps include the application's older approximations.
+- **QC coverage** shows the VMAF gate and the two File QC directions. Only recorded verdicts contribute to the pass rate. A File QC pass with warnings counts as a pass and appears in its own column.
+- **Billing** shows the selected account's recorded Bitmovin encoding-only billable minutes for overlapping UTC calendar days. Current-day records can settle later. The fetched timestamp shows when bitovp saved the snapshot. A missing or invalid observation stays unknown. The usage writer stores an all-zero vector when billing fields are absent. For an all-zero snapshot, matching signed class entries must sum to zero within each represented resolution to establish a recorded zero. Contract rates and a comparable input-duration basis are absent from these daily statistics.
+
+To disable bundled VOD provisioning, omit `compose.vod.yaml` when recreating Grafana. The shared provider retains existing dashboard records by design. A Grafana administrator can manage the retained record. Remove the VOD grants separately when retiring VOD data access.
 
 ## Add playback data
 

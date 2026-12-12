@@ -196,7 +196,13 @@ export type LocalStoryInput = {
 	normalizationReceiptHash?: string;
 	sceneScope?: LocalStorySceneScope;
 	sceneFrameBounds?: LocalStorySceneFrameBounds;
-	scenes: { sceneId: string; text: string; fields: LocalStoryField[] }[];
+	aisaContextProjection?: "SCENE_RECAP_V1";
+	scenes: {
+		sceneId: string;
+		text: string;
+		fields: LocalStoryField[];
+		appearanceContext?: LocalStoryField[];
+	}[];
 	shots: LocalStoryShot[];
 	excludedWindows?: readonly { fromFrame: number; toFrame: number }[];
 	trailerSelection?: true;

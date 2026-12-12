@@ -417,6 +417,106 @@ describe("authoritative capture binding producer", () => {
 		});
 		expect(f.bindings).toHaveLength(0);
 	});
+	it.each([
+		{ assetMetadata: false, changed: false },
+		{ assetMetadata: true, changed: false },
+		{ assetMetadata: false, changed: true },
+		{ assetMetadata: true, changed: true },
+	])("requires the exact prior projection when adopting an earlier import (asset metadata: $assetMetadata, changed: $changed)", async ({
+		assetMetadata,
+		changed,
+	}) => {
+		const f = fixture();
+		const oldShot = {
+			startInSeconds: 0,
+			endInSeconds: 2,
+			shotAdvisories: { status: "ANALYZED" },
+		};
+		const oldScene = {
+			id: id(30),
+			startInSeconds: 0,
+			endInSeconds: 2,
+			shots: [oldShot],
+			content: {
+				characters: [{ name: "A", characterAppearance: { summary: "Coat" } }],
+			},
+		};
+		const sceneWithAge = {
+			...oldScene,
+			content: {
+				characters: [
+					{
+						name: "A",
+						characterAppearance: {
+							summary: "Coat",
+							approximateAge: "FORTIES",
+						},
+					},
+				],
+			},
+		};
+		const rawWithAssetMetadata = {
+			...f.raw,
+			inputLanguageCodes: ["ja"],
+			ratings: [{ region: "EU", rating: "A", system: "Example" }],
+			scenes: [sceneWithAge],
+		};
+		const newerRaw = {
+			...rawWithAssetMetadata,
+			scenes: [
+				{
+					...sceneWithAge,
+					shots: [
+						{
+							...oldShot,
+							shotAdvisories: { status: "ANALYZED", advisories: [] },
+						},
+					],
+				},
+			],
+		};
+		const capture = {
+			...f.capture,
+			response: { ...f.capture.response, raw: newerRaw },
+		};
+		const priorDocument = normalizeSceneAnalysis({
+			...(assetMetadata
+				? rawWithAssetMetadata
+				: { ...f.raw, scenes: [oldScene] }),
+			...(changed ? { title: "Altered" } : {}),
+		});
+		expect(
+			normalizeSceneAnalysis(newerRaw).scenes[0]?.shots[0]?.shotAdvisories,
+		).toMatchObject({ advisoriesObserved: true });
+		expect(priorDocument.scenes[0]?.shots[0]?.shotAdvisories).toEqual({
+			status: "ANALYZED",
+			advisories: [],
+		});
+		f.analyses.push({
+			id: id(10),
+			organizationId: id(1),
+			sourceId: id(2),
+			locale: "ja",
+			rawHash: sha(newerRaw),
+			raw: newerRaw,
+			document: priorDocument,
+		});
+		const before = structuredClone(f.analyses[0]);
+		if (changed) {
+			await expect(recordAuthoritativeAnalysisCapture(capture)).rejects.toThrow(
+				"ANALYSIS_CAPTURE_UNVERIFIED",
+			);
+			expect(f.receipts).toHaveLength(1);
+		} else {
+			expect(await recordAuthoritativeAnalysisCapture(capture)).toEqual({
+				analysisRevisionId: id(10),
+			});
+			expect(f.receipts.at(-1)?.proof).toMatchObject({
+				storedDocumentHash: hashEditingEvidence(priorDocument),
+			});
+		}
+		expect(f.analyses[0]).toEqual(before);
+	});
 	it("does not mint from an input receipt deleted before the lock was acquired", async () => {
 		const f = fixture();
 		await recordAuthoritativeAnalysisCapture(f.capture);

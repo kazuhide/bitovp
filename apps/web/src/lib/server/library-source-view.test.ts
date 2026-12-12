@@ -443,7 +443,11 @@ describe("Library source detail retained-raw projection", () => {
 			],
 		});
 		expect(view.analyses[0]?.document.omittedSubjectCount).toBe(1);
-		expect(view.analyses[0]?.document).toMatchObject({ credits: raw.credits });
+		expect(view.analyses[0]?.document).toMatchObject({
+			credits: raw.credits,
+			inputLanguageCodes: raw.inputLanguageCodes,
+			ratings: raw.ratings,
+		});
 		expect(JSON.stringify(view)).not.toMatch(/private-secret|"raw"/);
 		expect(view.analyses[0]?.providerAnalysis).toMatchObject({
 			source: "PROVIDER",

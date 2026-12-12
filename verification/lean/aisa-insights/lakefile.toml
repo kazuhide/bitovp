@@ -1,0 +1,10 @@
+name = "bitovp-aisa-insights"
+version = "0.1.0"
+defaultTargets = ["bitovp-aisa-check"]
+
+[[lean_lib]]
+name = "AisaInsights"
+
+[[lean_exe]]
+name = "bitovp-aisa-check"
+root = "Main"

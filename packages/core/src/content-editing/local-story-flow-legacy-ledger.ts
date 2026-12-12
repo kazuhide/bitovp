@@ -11,7 +11,11 @@ import type {
 	LocalStoryLedger,
 	LocalStoryModelIdentity,
 } from "./local-story-contracts";
-import { validateLocalStoryLedger } from "./local-story-input";
+import {
+	addLocalStoryChunkContext,
+	localStoryChunkBaseContext,
+	validateLocalStoryLedger,
+} from "./local-story-input";
 import { hashEditingEvidence } from "./verify-automatic-binding";
 
 const LOCAL_LEDGER_GENERIC_REPAIR_SUFFIX =
@@ -163,6 +167,7 @@ function structuredLedgerRepairPrompt(
 		scenes.size !== input.scenes.length
 	)
 		repairInputInvalid();
+	const first = originals.get(chunk.refs[0] ?? "")?.index;
 	let previous = -1;
 	const shots = chunk.shots.map((shot, index) => {
 		const original = originals.get(shot.ref);
@@ -171,6 +176,8 @@ function structuredLedgerRepairPrompt(
 			chunk.refs[index] !== shot.ref ||
 			!original ||
 			original.index <= previous ||
+			(input.aisaContextProjection &&
+				(first === undefined || original.index !== first + index)) ||
 			original.shot.sceneId !== shot.sceneId ||
 			!scenes.has(shot.sceneId) ||
 			!Array.isArray(original.shot.fields) ||
@@ -188,9 +195,13 @@ function structuredLedgerRepairPrompt(
 			repairInputInvalid();
 		return { ref: shot.ref, sceneId: shot.sceneId, fields };
 	});
-	const context = input.scenes
-		.filter((scene) => shots.some((shot) => shot.sceneId === scene.sceneId))
-		.map(({ sceneId, text }) => ({ sceneId, text }));
+	const earlierScenes = new Set(
+		input.aisaContextProjection
+			? input.shots.slice(0, first).map((shot) => shot.sceneId)
+			: [],
+	);
+	const context = localStoryChunkBaseContext(input, shots, earlierScenes);
+	addLocalStoryChunkContext(input, { ...chunk, context });
 	if (JSON.stringify(context) !== JSON.stringify(chunk.context))
 		repairInputInvalid();
 	const header =

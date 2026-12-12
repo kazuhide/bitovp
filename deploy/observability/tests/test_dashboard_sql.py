@@ -11,7 +11,7 @@ START = "'2025-01-01T00:00:00Z'::timestamptz"
 END = "'2025-01-01T00:30:00Z'::timestamptz"
 
 
-def query(container, sql, variables, end=END, start=START):
+def query(container, sql, variables, end=END, start=START, *, parse_float=None):
     # Reproduce Grafana's SQL string and time range interpolation.
     def quote(match):
         return "'" + variables[match[1]].replace("'", "''") + "'"
@@ -27,7 +27,7 @@ def query(container, sql, variables, end=END, start=START):
          "-U", "bitovp_grafana", "-d", "postgres", "-c", statement],
         text=True, check=True, capture_output=True,
     )
-    return json.loads(result.stdout)
+    return json.loads(result.stdout, parse_float=parse_float)
 
 
 def verify(container, reordered=False):

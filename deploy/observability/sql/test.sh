@@ -46,3 +46,38 @@ psql_admin -c 'DELETE FROM public."WebhookEvent" WHERE id IN (SELECT id FROM das
 bash "$sql_dir/../archive/test.sh" "$container"
 psql_admin -f /sql/broadcast-summary-fixture.sql
 python3 "$sql_dir/../tests/test_dashboard_sql.py" "$container" --summary
+
+# Exercise the opt-in VOD grant after a Live-only reader has already been installed.
+psql_admin -f /sql/install-vod.sql
+reader_psql() { docker exec "$container" psql -Xq -v ON_ERROR_STOP=1 -U bitovp_grafana -d postgres "$@"; }
+if reader_psql -c 'SELECT * FROM bitovp_monitor_vod.jobs' >/dev/null 2>&1; then
+  echo 'Expected an existing Live reader to require an explicit VOD grant' >&2
+  exit 1
+fi
+if psql_admin -v reader=bitovp_grafana -v org=00000000-0000-4000-8000-000000000002 \
+    -f /sql/grant-vod-reader.sql >/dev/null 2>&1; then
+  echo 'Expected a mismatched reader organization to be rejected' >&2
+  exit 1
+fi
+# Role DDL holds ROW EXCLUSIVE on pg_authid. A grant must fail closed
+# while a concurrent role transaction can change the name's meaning.
+psql_admin <<'SQL'
+BEGIN;
+LOCK TABLE pg_catalog.pg_authid IN ROW EXCLUSIVE MODE;
+\! psql -Xq -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U postgres -d postgres -v reader=bitovp_grafana -v org=00000000-0000-4000-8000-000000000001 -f /sql/grant-vod-reader.sql 2>&1 | grep -q 55P03
+\if :SHELL_ERROR
+SELECT 1 / 0;
+\endif
+ROLLBACK;
+SQL
+if reader_psql -c 'SELECT * FROM bitovp_monitor_vod.jobs' >/dev/null 2>&1; then
+  echo 'Expected a concurrent role transaction to leave VOD grants absent' >&2
+  exit 1
+fi
+echo 'Confirmed a concurrent role catalog writer blocks the VOD grant.'
+psql_admin -v reader=bitovp_grafana -v org=00000000-0000-4000-8000-000000000001 \
+  -f /sql/grant-vod-reader.sql
+psql_admin -f /sql/install-vod.sql
+psql_admin -f /sql/vod-fixture.sql
+reader_psql -f /sql/verify-vod.sql
+python3 -B "$sql_dir/../tests/test_vod_dashboard_sql.py" "$container"

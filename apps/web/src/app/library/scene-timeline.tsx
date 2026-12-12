@@ -1,7 +1,9 @@
 "use client";
 import type { SceneAnalysisDocument } from "@bitovp/core";
+import { aisaEditType } from "@bitovp/core/aisa-insights";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { InfoHint } from "@/components/ui/info-hint";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
 import { SceneNavigator } from "./scene-navigator";
 
@@ -13,6 +15,7 @@ const tensionStyles: Record<string, { height: number; color: string }> = {
 };
 const sceneTypes: Record<string, string> = {
 	OPENING_CREDITS: "bg-blue-950",
+	LOGO_IDENT: "bg-zinc-800",
 	END_CREDITS: "bg-purple-950",
 	BREAK_BUMPER: "bg-amber-950",
 	PREVIEW_THIS_TITLE: "bg-purple-950",
@@ -70,6 +73,7 @@ export function SceneTimeline({
 	onSeek: (seconds: number) => void;
 }) {
 	const { t } = useT();
+	const copy = useAisaCopy();
 	const [zoom, setZoom] = useState(1);
 	const current =
 		time === null
@@ -102,6 +106,7 @@ export function SceneTimeline({
 								{scenes.map((scene, index) => {
 									const score = scene.adOpportunityInformation?.score;
 									const ad = score !== undefined && score > 0.5;
+									const edit = aisaEditType(scene.type);
 									const tension = scene.content?.dynamics?.tension;
 									const style = tension ? tensionStyles[tension] : undefined;
 									const active = current?.id === scene.id;
@@ -122,6 +127,11 @@ export function SceneTimeline({
 												<span className="block font-mono text-zinc-400">
 													{String(offset + index + 1).padStart(2, "0")}
 												</span>
+												{edit && (
+													<span className="block truncate text-zinc-300">
+														{copy.marker[edit]}
+													</span>
+												)}
 												<span className="line-clamp-2 break-words">
 													{scene.title || scene.type}
 												</span>

@@ -1,11 +1,17 @@
 "use client";
 
 import type { ProviderAnalysisView, SceneAnalysisDocument } from "@bitovp/core";
+import {
+	aisaAdvisoryState,
+	aisaSubjectSampleTime,
+} from "@bitovp/core/aisa-insights";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
+import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
+import { AisaInsights } from "./aisa-insights";
 import { AnalysisData, AnalysisHighlights } from "./analysis-data";
 import { ContentCredits } from "./content-credits";
 
@@ -23,6 +29,7 @@ export function AnalysisView({
 	currentTime?: number | null;
 }) {
 	const { t } = useT();
+	const copy = useAisaCopy();
 	const [search, setSearch] = useState("");
 	const [offset, setOffset] = useState(0);
 	const scenes =
@@ -40,16 +47,19 @@ export function AnalysisView({
 						.toLocaleLowerCase()
 						.includes(search.toLocaleLowerCase()),
 				);
-	const time = (seconds: number) => (
-		<Button
-			variant="ghost"
-			disabled={!onSeek}
-			onClick={() => onSeek?.(seconds)}
-			aria-label={t("library.seek", { seconds })}
-		>
-			{seconds.toFixed(2)}s
-		</Button>
-	);
+	const time = (seconds: number | null) =>
+		seconds === null ? (
+			<span className="text-zinc-400">{t("library.unreported")}</span>
+		) : (
+			<Button
+				variant="ghost"
+				disabled={!onSeek}
+				onClick={() => onSeek?.(seconds)}
+				aria-label={t("library.seek", { seconds })}
+			>
+				{seconds.toFixed(2)}s
+			</Button>
+		);
 	return (
 		<div className="space-y-4">
 			{document.omittedSubjectCount ? (
@@ -80,6 +90,7 @@ export function AnalysisView({
 					</p>
 					<AnalysisHighlights providerAnalysis={providerAnalysis} />
 					<ContentCredits credits={document.credits} />
+					<AisaInsights document={document} onSeek={onSeek} />
 					<h3 className="font-semibold">
 						{t("library.scenes")} ({scenes.length})
 					</h3>
@@ -181,6 +192,12 @@ export function AnalysisView({
 											<li key={`${c.name}-${i}`}>
 												<strong>{c.name || "—"}</strong> {c.playedBy} ·{" "}
 												{c.description}
+												{c.characterAppearance?.approximateAge && (
+													<p className="text-zinc-400">
+														{t("library.analysisFields.approximateAge")} ·{" "}
+														{c.characterAppearance.approximateAge}
+													</p>
+												)}
 												{(c.appearance || c.characterAppearance?.summary) && (
 													<p className="text-zinc-400">
 														{c.appearance || c.characterAppearance?.summary}
@@ -272,11 +289,24 @@ export function AnalysisView({
 									<p>{shot.detailedDescription}</p>
 									<p>{shot.keywords.join(" · ")}</p>
 									<h5 className="mt-2 font-medium">{t("library.subjects")}</h5>
+									{shot.shotAdvisories && (
+										<p className="my-1 text-zinc-400">
+											{copy.advisory[aisaAdvisoryState(shot)]}
+											{shot.shotAdvisories.advisories.map(
+												({ category, confidence }) =>
+													` · ${category} (${confidence})`,
+											)}
+										</p>
+									)}
 									<ul>
 										{shot.mainSubjects.map((subject, i) => (
 											<li key={`${subject.appearanceTimeInSeconds}-${i}`}>
 												{time(
-													shot.startInSeconds + subject.appearanceTimeInSeconds,
+													aisaSubjectSampleTime(
+														shot.startInSeconds,
+														shot.endInSeconds,
+														subject.appearanceTimeInSeconds,
+													),
 												)}{" "}
 												{subject.classification} · {subject.description}
 											</li>

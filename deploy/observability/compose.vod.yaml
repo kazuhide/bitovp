@@ -1,0 +1,5 @@
+# Enable after provisioning VOD access on the direct bitovp database.
+services:
+  grafana:
+    volumes:
+      - ./vod-dashboards:/var/lib/bitovp/dashboards/vod:ro

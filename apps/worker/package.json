@@ -17,9 +17,9 @@
 		"native:preflight": "tsx scripts/native-editing-preflight.ts"
 	},
 	"dependencies": {
-		"@aws-sdk/client-batch": "^3.1161.0",
-		"@aws-sdk/client-s3": "^3.1161.0",
-		"@aws-sdk/lib-storage": "^3.1161.0",
+		"@aws-sdk/client-batch": "^3.1187.0",
+		"@aws-sdk/client-s3": "^3.1187.0",
+		"@aws-sdk/lib-storage": "^3.1187.0",
 		"@aws-sdk/s3-request-presigner": "^3.1161.0",
 		"@azure/identity": "^4.13.3",
 		"@azure/storage-blob": "^12.33.0",

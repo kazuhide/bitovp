@@ -3415,7 +3415,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				staging: {
 					...f.admission.staging,
 					credentialId: stage.id,
-					object: { ...f.admission.staging.object, key: "other/staged.mp4" },
+				object: {
+					...f.admission.staging.object,
+					key: `bitovp-file-qc-staging/${randomUUID()}/encoded.mp4`,
+				},
 				},
 				destination: {
 					...f.admission.destination,

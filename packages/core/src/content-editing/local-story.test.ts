@@ -159,6 +159,85 @@ describe("local story contracts and complete evidence input", () => {
 			),
 		).toBe(true);
 	});
+	it("retains a long UTF-8 synopsis and adds bounded AISA scene context to complete chunks", () => {
+		const f = fixture();
+		const scene = item(f.analysis.scenes[0]);
+		const description = "字幕とあらすじ".repeat(100);
+		const analysis = {
+			...f.analysis,
+			description,
+			inputLanguageCodes: ["ja"],
+			scenes: [
+				{
+					...scene,
+					verboseSummary: "The doorway is open",
+					content: {
+						...scene.content,
+						dynamics: { tension: "HIGH" },
+					},
+				},
+			],
+		};
+		const input = buildLocalStoryInput({ ...f, analysis });
+		const chunks = buildLocalStoryChunks(input);
+		expect(input.description).toBe(description);
+		expect(chunks[0]?.context[0]?.text).toContain("The doorway is open");
+		expect(chunks[0]?.context[0]?.text).toContain("tension HIGH");
+		expect(chunks.flatMap(({ refs }) => refs)).toEqual(
+			f.input.shots.map(({ ref }) => ref),
+		);
+	});
+
+	it("keeps the in-scene frames of a crossing shot and omits its outside sample and whole-shot description", () => {
+		const f = fixture();
+		const scene = item(f.analysis.scenes[0]);
+		const analysis = {
+			...f.analysis,
+			scenes: [{ ...scene, startInSeconds: 2, endInSeconds: 29 }],
+		};
+		const input = buildLocalStoryInput({
+			...f,
+			analysis,
+			storySceneId: scene.id,
+		});
+		expect(input.shots[0]).toMatchObject({
+			ref: "s0",
+			fromFrame: 60,
+			toFrame: 150,
+			fields: [],
+		});
+		expect(input.shots.at(-1)).toMatchObject({ fromFrame: 750, toFrame: 870 });
+	});
+
+	it("excludes reported and blocked VOD shots from current AISA trailer evidence", () => {
+		const f = fixture();
+		const scene = item(f.analysis.scenes[0]);
+		const analysis = {
+			...f.analysis,
+			inputLanguageCodes: ["en"],
+			scenes: [
+				{
+					...scene,
+					shots: scene.shots.map((shot, i) => ({
+						...shot,
+						...(i === 0 ? { shotAdvisories: { status: "BLOCKED" } } : {}),
+					})),
+				},
+			],
+		};
+		const input = buildLocalStoryInput({
+			...f,
+			analysis,
+			includeExcludedWindows: true,
+		});
+		expect(input.coverage[0]).toEqual({ ref: "s0", status: "EXCLUDED" });
+		expect(input.excludedWindows).toContainEqual({
+			fromFrame: 0,
+			toFrame: 150,
+		});
+		expect(input.shots[0]?.ref).toBe("s1");
+	});
+
 	it("rejects a single field that cannot fit rather than truncating its evidence", () => {
 		const f = fixture();
 		item(item(f.analysis.scenes[0]).shots[0]).detailedDescription = "x".repeat(

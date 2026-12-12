@@ -190,6 +190,7 @@ function ContentDetailView({
 							source={query.data.source}
 							initialLocale={query.data.locale}
 							initialScene={validSelection}
+							catalogReference={query.data}
 							player={player}
 						/>
 					</FinishedClips>

@@ -92,6 +92,7 @@ const character = z.object({
 		z.object({
 			summary: text(),
 			gender: text(512),
+			approximateAge: optional(z.string().max(128)),
 			hairColor: text(512),
 			hairStyle: text(512),
 			hairFullness: text(512),
@@ -183,6 +184,12 @@ export const sceneAnalysisDocumentSchema = z
 		keywords,
 		sensitiveTopics: keywords,
 		iabSensitiveTopicTaxonomies: keywords,
+		inputLanguageCodes: optional(list(z.string().min(1).max(128))),
+		ratings: optional(
+			list(
+				z.object({ region: text(128), system: text(512), rating: text(128) }),
+			),
+		),
 		credits: optional(
 			z.object({
 				persons: list(

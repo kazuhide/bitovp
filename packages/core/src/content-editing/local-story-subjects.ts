@@ -1,3 +1,7 @@
+import {
+	aisaBoxRect,
+	aisaSubjectSampleTime,
+} from "../content-library/aisa-observation";
 import { sceneAnalysisDocumentSchema } from "../content-library/analysis";
 import {
 	type FramingGeometry,
@@ -49,8 +53,36 @@ const name = (value: string) =>
 		.toLocaleLowerCase("en-US")
 		.replace(/\s+/gu, " ");
 
-/** No substring/fuzzy identity or ASR-name-to-face inference. IDs are shot-local,
- * metadata-grounded targets, not a claim of identity across camera cuts. */
+type StoryScene = ReturnType<
+	typeof sceneAnalysisDocumentSchema.parse
+>["scenes"][number];
+type Character = NonNullable<StoryScene["content"]>["characters"][number];
+
+function appearancePhrases(character: Character): string[] {
+	const observation = character.characterAppearance;
+	// An age band, gender or appearance class alone is too broad to
+	// associate with a named role. Require distinctive provider wording.
+	if (observation?.approximateAge === undefined) return [];
+	return [observation.clothing, observation.distinguishingFeatures]
+		.map((value) => name(value).replace(/[.!?;:,\u3001\u3002]+$/u, ""))
+		.filter((value) => Array.from(value).length >= 18);
+}
+
+function qualifiedAppearancePhrases(characters: Character[], key: string) {
+	const matching = characters.filter(
+		(character) => name(character.name) === key,
+	);
+	const character = matching.length === 1 ? matching[0] : undefined;
+	if (!character) return [];
+	const otherAppearances = characters
+		.filter((other) => other !== character)
+		.flatMap((other) => [...appearancePhrases(other), name(other.description)]);
+	return appearancePhrases(character).filter(
+		(phrase) => !otherAppearances.some((other) => other.includes(phrase)),
+	);
+}
+
+/** Resolve shot-local targets through explicit AISA wording and sampled geometry. */
 export function resolveLocalStorySubjects(options: {
 	analysis: unknown;
 	input: LocalStoryInput;
@@ -79,17 +111,34 @@ export function resolveLocalStorySubjects(options: {
 		if (!actual || !labels.length) reason = "SUBJECT_UNRESOLVED";
 		for (const label of labels) {
 			const key = name(label);
-			const exactCharacterDescriptions = (scene?.content?.characters ?? [])
+			const characters = scene?.content?.characters ?? [];
+			const exactCharacterDescriptions = characters
 				.filter((character) => name(character.name) === key)
 				.map((character) => name(character.description))
 				.filter(Boolean);
-			const matches = (actual?.mainSubjects ?? []).flatMap((subject, index) =>
-				name(subject.classification) === key ||
-				name(subject.description) === key ||
-				exactCharacterDescriptions.includes(name(subject.description))
+			const phrases = qualifiedAppearancePhrases(characters, key);
+			const matches = (actual?.mainSubjects ?? []).flatMap((subject, index) => {
+				if (actual && options.input.sceneScope) {
+					const sample = aisaSubjectSampleTime(
+						actual.startInSeconds,
+						actual.endInSeconds,
+						subject.appearanceTimeInSeconds,
+					);
+					if (
+						sample === null ||
+						sample < options.input.sceneScope.startUs / 1_000_000 ||
+						sample >= options.input.sceneScope.endUs / 1_000_000
+					)
+						return [];
+				}
+				const description = name(subject.description);
+				return name(subject.classification) === key ||
+					description === key ||
+					exactCharacterDescriptions.includes(description) ||
+					phrases.some((phrase) => description.includes(phrase))
 					? [index]
-					: [],
-			);
+					: [];
+			});
 			if (matches.length !== 1) {
 				reason = matches.length ? "SUBJECT_AMBIGUOUS" : "SUBJECT_UNRESOLVED";
 				break;
@@ -103,16 +152,7 @@ export function resolveLocalStorySubjects(options: {
 				actual?.mainSubjects[index] ? [actual.mainSubjects[index]] : [],
 			),
 			protectedBoxes = selected.flatMap((subject) =>
-				subject.box2d
-					? [
-							{
-								x: subject.box2d[1] / 1000,
-								y: subject.box2d[0] / 1000,
-								w: (subject.box2d[3] - subject.box2d[1]) / 1000,
-								h: (subject.box2d[2] - subject.box2d[0]) / 1000,
-							},
-						]
-					: [],
+				subject.box2d ? [aisaBoxRect(subject.box2d)] : [],
 			);
 		if (
 			reason === "STORY_SUBJECT_MATCHED" &&
@@ -122,7 +162,15 @@ export function resolveLocalStorySubjects(options: {
 		const appearances = selected.map(
 			(subject) => subject.appearanceTimeInSeconds,
 		);
-		if (reason === "STORY_SUBJECT_MATCHED" && new Set(appearances).size !== 1)
+		const sampleTime =
+			actual && appearances[0] !== undefined && new Set(appearances).size === 1
+				? aisaSubjectSampleTime(
+						actual.startInSeconds,
+						actual.endInSeconds,
+						appearances[0],
+					)
+				: null;
+		if (reason === "STORY_SUBJECT_MATCHED" && sampleTime === null)
 			reason = "SUBJECT_CLOCK_AMBIGUOUS";
 		let proposal: ShotFramingProposal | undefined;
 		if (reason === "STORY_SUBJECT_MATCHED" && protectedBoxes.length) {
@@ -151,13 +199,9 @@ export function resolveLocalStorySubjects(options: {
 				subjectIndexes: indexes,
 				analysisDocumentHash,
 				timeMapHash: options.input.timeMapHash,
-				...(actual && appearances.length && new Set(appearances).size === 1
-					? {
-							sourceAppearanceUs: Math.ceil(
-								(actual.startInSeconds + (appearances[0] ?? 0)) * 1_000_000,
-							),
-						}
-					: {}),
+				...(sampleTime === null
+					? {}
+					: { sourceAppearanceUs: Math.ceil(sampleTime * 1_000_000) }),
 				protectedBoxes,
 				decision:
 					reason === "STORY_SUBJECT_MATCHED"

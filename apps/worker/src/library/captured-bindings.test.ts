@@ -417,6 +417,80 @@ describe("authoritative capture binding producer", () => {
 		});
 		expect(f.bindings).toHaveLength(0);
 	});
+	it.each([
+		false,
+		true,
+	])("requires the complete prior projection when adopting an earlier import (changed: %s)", async (changed) => {
+		const f = fixture();
+		const oldRaw = {
+			...f.raw,
+			scenes: [
+				{
+					id: id(30),
+					startInSeconds: 0,
+					endInSeconds: 2,
+					content: {
+						characters: [
+							{ name: "A", characterAppearance: { summary: "Coat" } },
+						],
+					},
+				},
+			],
+		};
+		const newerRaw = {
+			...oldRaw,
+			inputLanguageCodes: ["ja"],
+			ratings: [{ region: "EU", rating: "A", system: "Example" }],
+			scenes: [
+				{
+					...oldRaw.scenes[0],
+					content: {
+						characters: [
+							{
+								name: "A",
+								characterAppearance: {
+									summary: "Coat",
+									approximateAge: "FORTIES",
+								},
+							},
+						],
+					},
+				},
+			],
+		};
+		const capture = {
+			...f.capture,
+			response: { ...f.capture.response, raw: newerRaw },
+		};
+		const priorDocument = normalizeSceneAnalysis({
+			...oldRaw,
+			...(changed ? { title: "Altered" } : {}),
+		});
+		f.analyses.push({
+			id: id(10),
+			organizationId: id(1),
+			sourceId: id(2),
+			locale: "ja",
+			rawHash: sha(newerRaw),
+			raw: newerRaw,
+			document: priorDocument,
+		});
+		const before = structuredClone(f.analyses[0]);
+		if (changed) {
+			await expect(recordAuthoritativeAnalysisCapture(capture)).rejects.toThrow(
+				"ANALYSIS_CAPTURE_UNVERIFIED",
+			);
+			expect(f.receipts).toHaveLength(1);
+		} else {
+			expect(await recordAuthoritativeAnalysisCapture(capture)).toEqual({
+				analysisRevisionId: id(10),
+			});
+			expect(f.receipts.at(-1)?.proof).toMatchObject({
+				storedDocumentHash: hashEditingEvidence(priorDocument),
+			});
+		}
+		expect(f.analyses[0]).toEqual(before);
+	});
 	it("does not mint from an input receipt deleted before the lock was acquired", async () => {
 		const f = fixture();
 		await recordAuthoritativeAnalysisCapture(f.capture);

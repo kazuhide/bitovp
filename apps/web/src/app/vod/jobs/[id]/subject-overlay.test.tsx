@@ -92,6 +92,85 @@ it("shows whole-shot observations at percent positions, clears shot gaps and rem
 	expect(screen.queryByText("Person")).not.toBeInTheDocument();
 });
 
+it("renders the latest sampled rectangle group on the shot clock and inside the fitted frame", () => {
+	const host = window.document.createElement("div");
+	const video = window.document.createElement("video");
+	host.append(video);
+	Object.defineProperties(video, {
+		clientWidth: { value: 400 },
+		clientHeight: { value: 225 },
+		videoWidth: { value: 100 },
+		videoHeight: { value: 100 },
+	});
+	const scene = document.scenes[0];
+	const shot = scene?.shots[0];
+	if (!scene || !shot) throw new Error("Missing shot fixture");
+	const bounds = [200, 100, 800, 700] as [number, number, number, number];
+	const observed = (name: string, appearanceTimeInSeconds: number) => ({
+		classification: name,
+		description: name,
+		appearanceTimeInSeconds,
+		// Deliberately disagree with the bounding box's origin.
+		centerX: 99,
+		centerY: 99,
+		box2d: bounds,
+	});
+	const analysis = {
+		...document,
+		scenes: [
+			{
+				...scene,
+				endInSeconds: 3,
+				shots: [
+					{
+						...shot,
+						mainSubjects: [
+							observed("First sample", 0.5),
+							observed("Second sample", 1.75),
+							observed("Same timestamp", 1.75),
+							observed("Shot endpoint", 3),
+						],
+					},
+				],
+			},
+			{
+				...scene,
+				id: "00000000-0000-4000-8000-000000000002",
+				startInSeconds: 3,
+				shots: [],
+			},
+		],
+	};
+	const view = renderLocalized(
+		<SubjectOverlay host={host} analysis={analysis} time={2.49} />,
+	);
+	expect(screen.queryByText("First sample")).not.toBeInTheDocument();
+	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={2.5} />);
+	expect(screen.getByTitle("First sample")).toHaveStyle({
+		left: "10%",
+		top: "20%",
+		width: "60%",
+		height: "60%",
+	});
+	expect(screen.getByTestId("subject-frame")).toHaveStyle({
+		left: "87.5px",
+		width: "225px",
+	});
+	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={3.74} />);
+	expect(screen.getByTitle("First sample")).toBeInTheDocument();
+	expect(screen.queryByText("Second sample")).not.toBeInTheDocument();
+	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={3.75} />);
+	expect(screen.queryByText("First sample")).not.toBeInTheDocument();
+	expect(screen.getByTitle("Second sample")).toBeInTheDocument();
+	expect(screen.getByTitle("Same timestamp")).toBeInTheDocument();
+	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={2.5} />);
+	expect(screen.getByTitle("First sample")).toBeInTheDocument();
+	expect(screen.queryByText("Second sample")).not.toBeInTheDocument();
+	view.rerender(<SubjectOverlay host={host} analysis={analysis} time={5} />);
+	expect(screen.queryByText("Shot endpoint")).not.toBeInTheDocument();
+	expect(screen.queryByTestId("subject-frame")).not.toBeInTheDocument();
+});
+
 it("discovers a Bitmovin-owned video inserted after the overlay mounts", async () => {
 	const host = window.document.createElement("div");
 	renderLocalized(<SubjectOverlay host={host} analysis={document} time={3} />);

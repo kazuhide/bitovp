@@ -96,7 +96,58 @@ function fixture(
 	};
 }
 
+function prepareAppearanceMatch() {
+	const f = fixture();
+	const scene = fixtureItem(f.analysis.scenes[0]);
+	const subject = fixtureItem(fixtureItem(scene.shots[0]).mainSubjects[1]);
+	const clothing = "red raincoat with reflective silver cuffs";
+	subject.description = `A person wearing a ${clothing}.`;
+	scene.content = {
+		objects: [],
+		characters: [
+			{
+				name: "Mira",
+				playedBy: "",
+				description: "Waits beside the ladder.",
+				appearance: undefined,
+				characterAppearance: {
+					summary: "",
+					gender: "",
+					approximateAge: "THIRTIES",
+					hairColor: "",
+					hairStyle: "",
+					hairFullness: "",
+					facialHair: "",
+					physicalBuild: "",
+					distinguishingFeatures: "",
+					clothing,
+				},
+			},
+		],
+	};
+	f.ledger.events[0] = {
+		...fixtureItem(f.ledger.events[0]),
+		subjects: ["Mira"],
+	};
+	return f;
+}
+
 describe("selected story subjects grounded in AISA coordinates", () => {
+	it("uses unique distinctive provider wording for a named role and refuses shared wording", () => {
+		const fixture = prepareAppearanceMatch();
+		expect(resolveLocalStorySubjects(fixture)[0]).toMatchObject({
+			decision: "CROP",
+			subjectIndexes: [1],
+			sourceAppearanceUs: 101_000_000,
+		});
+		const scene = fixtureItem(fixture.analysis.scenes[0]);
+		const characters = fixtureItem(scene.content?.characters);
+		characters.push({ ...fixtureItem(characters[0]), name: "Mina" });
+		expect(resolveLocalStorySubjects(fixture)[0]).toMatchObject({
+			decision: "FIT",
+			reason: "SUBJECT_UNRESOLVED",
+		});
+	});
 	it("selects a key object among several subjects and keeps original source clock and stable target identity", () => {
 		const f = fixture();
 		const [target] = resolveLocalStorySubjects(f);

@@ -1,5 +1,6 @@
 "use client";
 import {
+	type AisaPreviewGeometry,
 	isLibraryFileKind,
 	type LibrarySourceView,
 	type PlayerClientConfig,
@@ -15,6 +16,7 @@ import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useT } from "@/lib/i18n/context";
 import type { LibrarySceneSelection } from "@/lib/library-scenes";
+import { AisaInsights } from "./aisa-insights";
 import { AnalysisData, AnalysisHighlights } from "./analysis-data";
 import { AnalysisView } from "./analysis-view";
 import { ContentCredits } from "./content-credits";
@@ -24,12 +26,14 @@ export function SourcePanel({
 	player = { provider: "native" },
 	initialLocale,
 	initialScene,
+	catalogReference,
 	embeddedPlayback,
 }: {
 	source: LibrarySourceView;
 	player?: PlayerClientConfig;
 	initialLocale?: string;
 	initialScene?: LibrarySceneSelection;
+	catalogReference?: { title: string; description: string };
 	embeddedPlayback?: {
 		locale: string;
 		onLocaleChange: (locale: string) => void;
@@ -76,6 +80,23 @@ export function SourcePanel({
 	const [selectedLink, setSelectedLink] = useState("");
 	const link =
 		playable.find((item) => item.key === selectedLink) ?? playable[0];
+	const previewKey = link ? JSON.stringify([link.key, link.url]) : null;
+	const [videoDimensions, setVideoDimensions] = useState<{
+		previewKey: string;
+		geometry: AisaPreviewGeometry;
+	} | null>(null);
+	const updateVideoDimensions = useCallback(
+		(geometry: AisaPreviewGeometry | null) => {
+			setVideoDimensions(
+				previewKey && geometry ? { previewKey, geometry } : null,
+			);
+		},
+		[previewKey],
+	);
+	const previewGeometry =
+		videoDimensions?.previewKey === previewKey
+			? videoDimensions?.geometry
+			: undefined;
 	const seek = useCallback(
 		(seconds: number) => {
 			setMediaTime(seconds);
@@ -201,6 +222,9 @@ export function SourcePanel({
 									seekRequest={seekRequest}
 									sceneAnalysis={analysis?.document}
 									onTimeChange={setMediaTime}
+									onVideoDimensions={
+										analysis ? updateVideoDimensions : undefined
+									}
 								/>
 							</>
 						) : (
@@ -297,8 +321,15 @@ export function SourcePanel({
 						)}
 						<AnalysisHighlights providerAnalysis={analysis.providerAnalysis} />
 						<ContentCredits credits={analysis.document.credits} />
+						<AisaInsights
+							key={`insights:${analysis.id}`}
+							document={analysis.document}
+							geometry={previewGeometry}
+							reference={catalogReference}
+							onSeek={link ? seek : undefined}
+						/>
 						<AnalysisData
-							key={analysis.id}
+							key={`data:${analysis.id}`}
 							document={analysis.document}
 							providerAnalysis={analysis.providerAnalysis}
 						/>

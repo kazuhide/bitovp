@@ -1,3 +1,8 @@
+import {
+	aisaSceneShotWindow,
+	aisaSubjectSampleTime,
+} from "../content-library/aisa-observation";
+import { aisaAdvisoryState } from "../content-library/aisa-review";
 import { sceneAnalysisDocumentSchema } from "../content-library/analysis";
 import {
 	LOCAL_STORY_MAX_CHUNK_BYTES,
@@ -112,14 +117,7 @@ function findScopedScene(analysis: Analysis, sceneId: string) {
 	);
 	const scene = matches[0];
 	assert(
-		matches.length === 1 &&
-			scene &&
-			!EXCLUDED.has(scene.type.toUpperCase()) &&
-			scene.shots.every(
-				(shot) =>
-					shot.startInSeconds >= scene.startInSeconds &&
-					shot.endInSeconds <= scene.endInSeconds,
-			),
+		matches.length === 1 && scene && !EXCLUDED.has(scene.type.toUpperCase()),
 		"LOCAL_STORY_SCENE_SCOPE_INVALID",
 	);
 	return scene;
@@ -240,7 +238,40 @@ const field = (pointer: string, text: string): LocalStoryField => ({
 	text,
 });
 
-/** No sampling or string truncation. Oversized model chunks are rejected later. */
+function aisaContext(scene: Analysis["scenes"][number], i: number) {
+	const path = `/scenes/${i}`;
+	const dynamics = scene.content?.dynamics;
+	return [
+		field(`${path}/content/dynamics/tension`, dynamics?.tension ?? ""),
+		field(`${path}/content/dynamics/pacing`, dynamics?.pacing ?? ""),
+		...(scene.content?.settings ?? [])
+			.slice(0, 3)
+			.flatMap((setting, j) => [
+				field(
+					`${path}/content/settings/${j}/location/name`,
+					setting.location?.name ?? "",
+				),
+				field(`${path}/content/settings/${j}/timeOfDay`, setting.timeOfDay),
+				field(
+					`${path}/content/settings/${j}/atmosphere/mood`,
+					setting.atmosphere?.mood ?? "",
+				),
+			]),
+		...(scene.content?.characters ?? []).slice(0, 4).flatMap((character, j) => {
+			const appearance = character.characterAppearance;
+			const base = `${path}/content/characters/${j}/characterAppearance`;
+			return appearance
+				? [
+						field(`${base}/summary`, appearance.summary),
+						field(`${base}/clothing`, appearance.clothing),
+					]
+				: [];
+		}),
+		field(`${path}/verboseSummary`, scene.verboseSummary),
+	].filter((item) => item.text.trim() && bytes(item.text) <= 900);
+}
+
+/** Keep original shot evidence intact. Model chunks have their own byte budget. */
 export function buildLocalStoryInput(options: {
 	analysis: unknown;
 	timeMap: unknown;
@@ -282,10 +313,19 @@ export function buildLocalStoryInput(options: {
 	const scopedFrames = sceneScope
 		? resolveLocalStorySceneFrameBounds(sceneScope, map, p)
 		: undefined;
-	assert(
-		bytes({ title: analysis.title, description: analysis.description }) <= 500,
-		"LOCAL_STORY_BRIEF_LIMIT",
-	);
+	// The normalized title and description are size-checked by the schema.
+	// They are sealed in the input and do not count toward the model chunk.
+	// Only new normalized projections carry these fields, preserving the exact
+	// prompt bytes for previously archived projections.
+	const enrich =
+		analysis.ratings !== undefined ||
+		analysis.inputLanguageCodes !== undefined ||
+		analysis.scenes.some((scene) =>
+			scene.content?.characters.some(
+				(character) =>
+					character.characterAppearance?.approximateAge !== undefined,
+			),
+		);
 	const segments = (options.segments ?? []).map((s) => {
 		assert(
 			Number.isSafeInteger(s.startUs) &&
@@ -327,6 +367,7 @@ export function buildLocalStoryInput(options: {
 		timeMapHash: hashEditingEvidence(map),
 		...(p ? { normalizationReceiptHash: p.normalizationReceiptHash } : {}),
 		...(sceneScope ? { sceneScope, sceneFrameBounds: scopedFrames } : {}),
+		...(enrich ? { aisaContextProjection: "SCENE_RECAP_V1" as const } : {}),
 		scenes: [],
 		shots: [],
 		...(options.includeExcludedWindows ? { excludedWindows } : {}),
@@ -373,10 +414,12 @@ export function buildLocalStoryInput(options: {
 				),
 			]),
 		].filter((v) => v.text.trim());
+		const appearanceContext = enrich ? aisaContext(scene, sceneIndex) : [];
 		input.scenes.push({
 			sceneId: scene.id,
 			text: context.map((v) => v.text).join("\n"),
 			fields: context,
+			...(appearanceContext.length ? { appearanceContext } : {}),
 		});
 		intervals.forEach((interval, index) => {
 			const ref = `s${ordinal++}`;
@@ -384,9 +427,22 @@ export function buildLocalStoryInput(options: {
 				input.coverage.push({ ref, status: "EXCLUDED" });
 				return;
 			}
+			const shotIndex = scene.shots.length ? index : undefined;
+			const shot = shotIndex === undefined ? undefined : scene.shots[shotIndex];
 			const window = strictPrepared
 				? excludedSourceWindow(interval.startInSeconds, interval.endInSeconds)
 				: undefined;
+			if (enrich && options.includeExcludedWindows && shot) {
+				const advisory = aisaAdvisoryState(shot);
+				if (advisory === "REPORTED" || advisory === "BLOCKED") {
+					const forbidden =
+						window ??
+						excludedSourceWindow(shot.startInSeconds, shot.endInSeconds);
+					if (forbidden) excludedWindows.push(forbidden);
+					input.coverage.push({ ref, status: "EXCLUDED" });
+					return;
+				}
+			}
 			if (
 				interval.startInSeconds < map.sourceStartUs / 1_000_000 ||
 				interval.endInSeconds > map.sourceEndUs / 1_000_000
@@ -395,10 +451,9 @@ export function buildLocalStoryInput(options: {
 				input.coverage.push({ ref, status: "OUTSIDE_MEDIA" });
 				return;
 			}
-			const shotIndex = scene.shots.length ? index : undefined,
-				entry = p
-					? getPreparedShotPartitionEntry(p, { sceneId: scene.id, shotIndex })
-					: undefined;
+			const entry = p
+				? getPreparedShotPartitionEntry(p, { sceneId: scene.id, shotIndex })
+				: undefined;
 			const videoToFrame =
 				strictPrepared && entry
 					? Math.min(
@@ -448,20 +503,55 @@ export function buildLocalStoryInput(options: {
 					toFrame <= map.editingEndFrame - map.editingStartFrame,
 				"LOCAL_STORY_CLOCK_MISMATCH",
 			);
-			const shot = shotIndex === undefined ? undefined : scene.shots[shotIndex],
-				prefix = `/scenes/${sceneIndex}${shot ? `/shots/${shotIndex}` : ""}`;
+			const prefix = `/scenes/${sceneIndex}${shot ? `/shots/${shotIndex}` : ""}`;
+			const scopedWindow =
+				sceneScope && shot
+					? aisaSceneShotWindow(
+							scene.startInSeconds,
+							scene.endInSeconds,
+							shot.startInSeconds,
+							shot.endInSeconds,
+						)
+					: null;
+			const partial =
+				scopedWindow &&
+				shot &&
+				(scopedWindow.start !== shot.startInSeconds ||
+					scopedWindow.end !== shot.endInSeconds);
 			const fields: LocalStoryField[] = [
-				field(
-					`${prefix}/${shot ? "detailedDescription" : "summary"}`,
-					shot ? shot.detailedDescription : scene.summary,
-				),
-				...(shot?.mainSubjects ?? []).flatMap((subject, i) => [
-					field(
-						`${prefix}/mainSubjects/${i}/classification`,
-						subject.classification,
-					),
-					field(`${prefix}/mainSubjects/${i}/description`, subject.description),
-				]),
+				...(partial
+					? []
+					: [
+							field(
+								`${prefix}/${shot ? "detailedDescription" : "summary"}`,
+								shot ? shot.detailedDescription : scene.summary,
+							),
+						]),
+				...(shot?.mainSubjects ?? []).flatMap((subject, i) => {
+					if (partial && shot) {
+						const time = aisaSubjectSampleTime(
+							shot.startInSeconds,
+							shot.endInSeconds,
+							subject.appearanceTimeInSeconds,
+						);
+						if (
+							time === null ||
+							time < scopedWindow.start ||
+							time >= scopedWindow.end
+						)
+							return [];
+					}
+					return [
+						field(
+							`${prefix}/mainSubjects/${i}/classification`,
+							subject.classification,
+						),
+						field(
+							`${prefix}/mainSubjects/${i}/description`,
+							subject.description,
+						),
+					];
+				}),
 				...segments.flatMap((s, i): LocalStoryField[] =>
 					s.endUs > interval.startInSeconds * 1_000_000 &&
 					s.startUs < interval.endInSeconds * 1_000_000 &&
@@ -526,6 +616,7 @@ export function buildLocalStoryChunks(
 		"LOCAL_STORY_INPUT_LIMIT",
 	);
 	const chunks: LocalStoryChunk[] = [];
+	const scenesUsed = new Set<string>();
 	const pack = (
 		shots: LocalStoryInput["shots"],
 		index: number,
@@ -534,9 +625,40 @@ export function buildLocalStoryChunks(
 		refs: shots.map((v) => v.ref),
 		context: input.scenes
 			.filter((s) => shots.some((v) => v.sceneId === s.sceneId))
-			.map(({ sceneId, text }) => ({ sceneId, text })),
+			.map(({ sceneId, text, fields }) => ({
+				sceneId,
+				// Preserve the full context in the first chunk of each scene.
+				// Repeating only its summary leaves room for shot evidence later.
+				text:
+					input.aisaContextProjection && scenesUsed.has(sceneId)
+						? (fields.find(({ pointer }) => pointer.endsWith("/summary"))
+								?.text ?? "")
+						: text,
+			})),
 		shots: shots.map(({ ref, sceneId, text }) => ({ ref, sceneId, text })),
 	});
+	// Append whole optional fields within the same byte budget. Required shot
+	// fields remain intact and repeated context cannot crowd out later shots.
+	const pushChunk = (shots: LocalStoryInput["shots"]) => {
+		const chunk = pack(shots, chunks.length);
+		if (!input.aisaContextProjection) {
+			chunks.push(chunk);
+			return;
+		}
+		for (const context of chunk.context) {
+			const scene = input.scenes.find(
+				(item) => item.sceneId === context.sceneId,
+			);
+			for (const field of scene?.appearanceContext ?? []) {
+				const label = field.pointer.split("/").at(-1);
+				const previous = context.text;
+				context.text = `${previous}\n${label} ${field.text}`.trim();
+				if (bytes(chunk) > maxBytes) context.text = previous;
+			}
+			scenesUsed.add(context.sceneId);
+		}
+		chunks.push(chunk);
+	};
 	let current: LocalStoryInput["shots"] = [];
 	for (const shot of input.shots) {
 		if (
@@ -544,7 +666,7 @@ export function buildLocalStoryChunks(
 			(current.length >= maxShots ||
 				bytes(pack([...current, shot], chunks.length)) > maxBytes)
 		) {
-			chunks.push(pack(current, chunks.length));
+			pushChunk(current);
 			current = [];
 		}
 		assert(
@@ -553,7 +675,7 @@ export function buildLocalStoryChunks(
 		);
 		current.push(shot);
 	}
-	if (current.length) chunks.push(pack(current, chunks.length));
+	if (current.length) pushChunk(current);
 	assert(
 		chunks.length > 0 && chunks.length <= LOCAL_STORY_MAX_CHUNKS,
 		"LOCAL_STORY_INPUT_LIMIT",

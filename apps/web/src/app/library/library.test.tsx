@@ -6,6 +6,7 @@ import {
 import type { QueryObserverOptions } from "@tanstack/react-query";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { PlaybackSurfaceProps } from "@/app/vod/jobs/[id]/playback-surface";
 import { DocumentOrganizationContext } from "@/components/providers";
 import { en } from "@/lib/i18n/messages/en";
 import { renderLocalized, renderWithQuery } from "@/test/render";
@@ -97,6 +98,20 @@ const playableSource: LibrarySourceView = {
 		],
 	},
 };
+
+it("keeps one AISA review disclosure when decoded video dimensions change", () => {
+	renderWithQuery(<SourcePanel source={playableSource} />);
+	const title = en.library.aisaInsights.title;
+	expect(screen.getAllByText(title)).toHaveLength(1);
+	const props = playback.mock.calls.at(-1)?.[0] as
+		| PlaybackSurfaceProps
+		| undefined;
+	const report = props?.onVideoDimensions;
+	if (!report) throw new Error("Missing video dimension listener");
+	act(() => report({ width: 1920, height: 1080 }));
+	act(() => report({ width: 1280, height: 720 }));
+	expect(screen.getAllByText(title)).toHaveLength(1);
+});
 
 it("explains private outputs instead of losing the playback reason", () => {
 	const source: LibrarySourceView = {

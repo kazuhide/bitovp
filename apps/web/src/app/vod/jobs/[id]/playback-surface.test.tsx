@@ -202,6 +202,7 @@ beforeEach(() => {
 	shakaVariantTracks.push({ active: true, audioId: 1, videoId: 2 });
 	bitmovinLoadError = undefined;
 	bitmovinError = null;
+	bitmovinDecodedVideo = null;
 	// jsdom's canPlayType returns "" so the native-HLS branch is skipped and the
 	// hls.js path (the one every non-Safari browser takes) is exercised.
 });
@@ -262,6 +263,81 @@ describe("PlaybackSurface — scene overlay", () => {
 		expect(attached).toHaveLength(2);
 		act(() => fatal?.());
 		expect(second).toHaveBeenLastCalledWith(null);
+	});
+	it("reports fresh native decoder dimensions and clears them on source changes and failure", async () => {
+		const dimensions = vi.fn();
+		const view = renderL(
+			<PlaybackSurface
+				url={URL_HLS}
+				kind="HLS"
+				onVideoDimensions={dimensions}
+			/>,
+		);
+		await waitFor(() => expect(attached).toHaveLength(2));
+		const video = view.container.querySelector("video");
+		if (!video) throw new Error("Missing video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			videoWidth: { value: 1920, configurable: true },
+			videoHeight: { value: 1080, configurable: true },
+		});
+		fireEvent(video, new Event("resize"));
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenLastCalledWith({ width: 1920, height: 1080 });
+		Object.defineProperties(video, {
+			videoWidth: { value: 1280 },
+			videoHeight: { value: 720 },
+		});
+		fireEvent(video, new Event("resize"));
+		expect(dimensions).toHaveBeenLastCalledWith({ width: 1280, height: 720 });
+
+		view.rerender(
+			<PlaybackSurface
+				url={`${URL_HLS}?new=1`}
+				kind="HLS"
+				onVideoDimensions={dimensions}
+			/>,
+		);
+		await waitFor(() => expect(attached).toHaveLength(4));
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		fireEvent(video, new Event("resize"));
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		Object.defineProperties(video, {
+			videoWidth: { value: 720 },
+			videoHeight: { value: 1280 },
+		});
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenLastCalledWith({ width: 720, height: 1280 });
+		act(() => fatal?.());
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+	});
+	it("observes Bitmovin Player's own video and removes dimension listeners on unmount", async () => {
+		const dimensions = vi.fn();
+		const view = renderL(
+			<PlaybackSurface
+				url={URL_HLS}
+				kind="HLS"
+				player={{ provider: "bitmovin", playerLicenseKey: "test-key" }}
+				onVideoDimensions={dimensions}
+			/>,
+		);
+		await waitFor(() => expect(bitmovinDecodedVideo).not.toBeNull());
+		const video = bitmovinDecodedVideo;
+		if (!video) throw new Error("Missing Bitmovin video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			videoWidth: { value: 1080 },
+			videoHeight: { value: 1920 },
+		});
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenLastCalledWith({ width: 1080, height: 1920 });
+		fireEvent.emptied(video);
+		expect(dimensions).toHaveBeenLastCalledWith(null);
+		view.unmount();
+		const calls = dimensions.mock.calls.length;
+		fireEvent.loadedMetadata(video);
+		expect(dimensions).toHaveBeenCalledTimes(calls);
 	});
 	it("toggles current-shot subject observations independently from summaries", async () => {
 		const sceneAnalysis = normalizeSceneAnalysis({
@@ -1524,6 +1600,7 @@ let bitmovinError:
 	| ((event: { code?: number; name?: string; data?: unknown }) => void)
 	| null = null;
 let bitmovinTime: ((event: { time: number }) => void) | null = null;
+let bitmovinDecodedVideo: HTMLVideoElement | null = null;
 let uiBuilt = 0;
 let uiReleased = 0;
 let playerDestroyed = 0;
@@ -1545,6 +1622,7 @@ vi.mock("bitmovin-player-ui", () => ({
 vi.mock("bitmovin-player", () => {
 	class Player {
 		config: { key?: string; ui?: boolean };
+		decodedVideo = document.createElement("video");
 		constructor(_el: HTMLElement, config: { key?: string; ui?: boolean }) {
 			this.config = config;
 			bitmovinCalls.push({ key: config.key, ui: config.ui });
@@ -1561,6 +1639,10 @@ vi.mock("bitmovin-player", () => {
 		}
 		seek(seconds: number) {
 			return bitmovinSeek(seconds);
+		}
+		getVideoElement() {
+			bitmovinDecodedVideo = this.decodedVideo;
+			return this.decodedVideo;
 		}
 		async load(source: unknown) {
 			const last = bitmovinCalls[bitmovinCalls.length - 1];

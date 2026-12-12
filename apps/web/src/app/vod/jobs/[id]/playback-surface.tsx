@@ -58,6 +58,49 @@ function isBitmovinMediaAccessDenied(value: unknown): boolean {
 	);
 }
 
+type VideoDimensions = { width: number; height: number };
+
+function observeVideoDimensions(
+	video: HTMLVideoElement,
+	onChange: (value: VideoDimensions | null) => void,
+	metadataAvailable = false,
+) {
+	let hasMetadata = metadataAvailable;
+	const update = () => {
+		if (!hasMetadata) return;
+		const { videoWidth: width, videoHeight: height } = video;
+		onChange(
+			video.readyState >= 1 &&
+				Number.isSafeInteger(width) &&
+				Number.isSafeInteger(height) &&
+				width > 0 &&
+				height > 0
+				? { width, height }
+				: null,
+		);
+	};
+	const loaded = () => {
+		hasMetadata = true;
+		update();
+	};
+	const emptied = () => {
+		hasMetadata = false;
+		onChange(null);
+	};
+	video.addEventListener("loadedmetadata", loaded);
+	video.addEventListener("resize", update);
+	video.addEventListener("emptied", emptied);
+	update();
+	return {
+		update,
+		stop() {
+			video.removeEventListener("loadedmetadata", loaded);
+			video.removeEventListener("resize", update);
+			video.removeEventListener("emptied", emptied);
+		},
+	};
+}
+
 export type PlaybackSurfaceProps = {
 	url: string | null;
 	kind: "HLS" | "DASH" | LibraryFileKind | null;
@@ -106,6 +149,8 @@ export type PlaybackSurfaceProps = {
 	sceneAnalysis?: SceneAnalysisDocument;
 	/** Actual media clock; null while unavailable or playback has failed. */
 	onTimeChange?: (time: number | null) => void;
+	/** Active video's intrinsic display dimensions after metadata is available. */
+	onVideoDimensions?: (value: VideoDimensions | null) => void;
 	/** Optional shared controls; decoding and cleanup remain owned by this surface. */
 	onControl?: (control: PlaybackControl | null) => void;
 	controls?: boolean;
@@ -158,6 +203,7 @@ function PlaybackAttempt({
 	seekRequest,
 	sceneAnalysis,
 	onTimeChange,
+	onVideoDimensions,
 	onControl,
 	controls = true,
 	onRetry,
@@ -179,6 +225,40 @@ function PlaybackAttempt({
 	/** Bitmovin Player renders its OWN video element into this container. */
 	const [container, setContainer] = useState<HTMLDivElement | null>(null);
 	const [playbackError, setPlaybackError] = useState<string | null>(null);
+	const useBitmovin = player?.provider === "bitmovin";
+	const dimensionSource = useMemo(
+		() => ({ url, kind, useBitmovin }),
+		[url, kind, useBitmovin],
+	);
+	const [dimensionSample, setDimensionSample] = useState<{
+		source: typeof dimensionSource;
+		value: VideoDimensions;
+	} | null>(null);
+	const reportDimensions = useCallback(
+		(value: VideoDimensions | null) => {
+			setDimensionSample((previous) => {
+				if (!value) return null;
+				if (
+					previous?.source === dimensionSource &&
+					previous.value.width === value.width &&
+					previous.value.height === value.height
+				)
+					return previous;
+				return { source: dimensionSource, value };
+			});
+		},
+		[dimensionSource],
+	);
+	const activeDimensions =
+		!playbackError && dimensionSample?.source === dimensionSource
+			? dimensionSample.value
+			: null;
+	const latestDimensionsListener = useRef(onVideoDimensions);
+	useEffect(() => {
+		latestDimensionsListener.current = onVideoDimensions;
+		onVideoDimensions?.(activeDimensions);
+	}, [onVideoDimensions, activeDimensions]);
+	useEffect(() => () => latestDimensionsListener.current?.(null), []);
 	const controlPort = useRef<ReturnType<typeof videoPlaybackControl> | null>(
 		null,
 	);
@@ -349,7 +429,6 @@ function PlaybackAttempt({
 			});
 	}, [kind, url, t, scope, diagnoseId, manifestKey]);
 
-	const useBitmovin = player?.provider === "bitmovin";
 	const playerLicenseKey =
 		player?.provider === "bitmovin" ? player.playerLicenseKey : undefined;
 	const analyticsKey =
@@ -372,6 +451,7 @@ function PlaybackAttempt({
 		}
 		setPlaybackError(null);
 		setMediaTime(null);
+		reportDimensions(null);
 		clearDiagnosis();
 		setWaiting(null);
 		setRecovery(null);
@@ -495,9 +575,19 @@ function PlaybackAttempt({
 					setMediaTime(Number.isFinite(time) ? time : null);
 			};
 			if (loaded) instance.on(PlayerEvent.TimeChanged, onTimeChanged);
+			const decodedVideo = loaded ? instance.getVideoElement() : null;
+			const dimensionObserver = decodedVideo
+				? observeVideoDimensions(
+						decodedVideo,
+						(size) => {
+							if (!cancelled) reportDimensions(size);
+						},
+						true,
+					)
+				: null;
 			const port =
-				loaded && onControl
-					? videoPlaybackControl(instance.getVideoElement(), {
+				decodedVideo && onControl
+					? videoPlaybackControl(decodedVideo, {
 							play: async () => {
 								await instance.play();
 							},
@@ -534,6 +624,7 @@ function PlaybackAttempt({
 					port.release();
 					if (controlPort.current === port) controlPort.current = null;
 				}
+				dimensionObserver?.stop();
 				unbindSeek();
 				instance.off(PlayerEvent.TimeChanged, onTimeChanged);
 				instance.off(PlayerEvent.Error, onError as never);
@@ -565,6 +656,7 @@ function PlaybackAttempt({
 		analyticsJobId,
 		clearDiagnosis,
 		bindSeek,
+		reportDimensions,
 		onControl,
 		controls,
 	]);
@@ -575,6 +667,7 @@ function PlaybackAttempt({
 		}
 		setPlaybackError(null);
 		setMediaTime(null);
+		reportDimensions(null);
 		clearDiagnosis();
 		setWaiting(null);
 		setRecovery(null);
@@ -597,7 +690,13 @@ function PlaybackAttempt({
 				: seconds;
 			return true;
 		});
-		const onMetadata = () => applySeek.current?.();
+		const dimensionObserver = observeVideoDimensions(video, (size) => {
+			if (!cancelled && sourceAttached) reportDimensions(size);
+		});
+		const onMetadata = () => {
+			applySeek.current?.();
+			dimensionObserver.update();
+		};
 		video.addEventListener("loadedmetadata", onMetadata);
 
 		/**
@@ -1077,6 +1176,7 @@ function PlaybackAttempt({
 			}
 			unbindSeek();
 			video.removeEventListener("loadedmetadata", onMetadata);
+			dimensionObserver.stop();
 			cleanup();
 		};
 		// `t` is in the list because the effect's error path formats copy with it;
@@ -1091,6 +1191,7 @@ function PlaybackAttempt({
 		waitForFirstSegment,
 		useBitmovin,
 		bindSeek,
+		reportDimensions,
 		onControl,
 	]);
 

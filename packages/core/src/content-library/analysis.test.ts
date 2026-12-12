@@ -148,6 +148,76 @@ describe("subject box2d normalization", () => {
 });
 
 describe("normalizeSceneAnalysis", () => {
+	it("keeps language, rating and age evidence through a normalized storage round trip", () => {
+		const source = fixture();
+		const result = normalizeSceneAnalysis({
+			...source,
+			inputLanguageCodes: ["ja", null, "en"],
+			ratings: [
+				{ region: "UK", system: "Example television rating", rating: "12" },
+				{
+					region: "EU",
+					system: "Example rating",
+					rating: null,
+					extra: "private",
+				},
+				null,
+			],
+			scenes: [
+				{
+					...source.scenes[0],
+					content: {
+						characters: [
+							{
+								name: "Sam",
+								characterAppearance: { approximateAge: "TWENTIES" },
+							},
+							{ name: "Alex", characterAppearance: { approximateAge: null } },
+						],
+					},
+				},
+			],
+		});
+		expect(result.inputLanguageCodes).toEqual(["ja", "en"]);
+		expect(result.ratings).toEqual([
+			{ region: "UK", system: "Example television rating", rating: "12" },
+			{ region: "EU", system: "Example rating", rating: "" },
+		]);
+		expect(
+			result.scenes[0]?.content?.characters.map(
+				(character) => character.characterAppearance?.approximateAge,
+			),
+		).toEqual(["TWENTIES", undefined]);
+		expect(
+			sceneAnalysisDocumentSchema.parse(JSON.parse(JSON.stringify(result))),
+		).toEqual(result);
+	});
+	it("distinguishes missing asset assessments from explicitly empty fields", () => {
+		const older = normalizeSceneAnalysis(fixture());
+		expect(older.inputLanguageCodes).toBeUndefined();
+		expect(older.ratings).toBeUndefined();
+		expect(
+			older.scenes[0]?.content?.characters[0]?.characterAppearance
+				?.approximateAge,
+		).toBeUndefined();
+		const observed = normalizeSceneAnalysis({
+			...fixture(),
+			inputLanguageCodes: [],
+			ratings: [],
+		});
+		expect(observed.inputLanguageCodes).toEqual([]);
+		expect(observed.ratings).toEqual([]);
+	});
+	it.each([
+		{ inputLanguageCodes: [3] },
+		{ ratings: [{ rating: { nested: true } }] },
+		{ ratings: [{ system: "x".repeat(513) }] },
+		{ ratings: Array(201).fill(null) },
+	])("rejects malformed or oversized asset fields %#", (metadata) => {
+		expect(() =>
+			normalizeSceneAnalysis({ ...fixture(), ...metadata }),
+		).toThrow();
+	});
 	it("preserves bounded content credits independently of scene characters", () => {
 		const source = {
 			...fixture(),

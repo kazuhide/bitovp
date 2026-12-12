@@ -1,0 +1,13 @@
+name = "bitovp-vod-operations"
+version = "0.1.0"
+defaultTargets = ["bitovp-vod-operations-check"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "VodOperations"
+
+[[lean_exe]]
+name = "bitovp-vod-operations-check"
+root = "Main"

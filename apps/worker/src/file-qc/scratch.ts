@@ -1,4 +1,5 @@
 import { lstat, mkdir, readdir, rm, statfs } from "node:fs/promises";
+import { constants } from "node:os";
 import { join } from "node:path";
 import { requireAbsoluteFileQcPath } from "./filter-graph";
 
@@ -34,10 +35,14 @@ export async function isPrivateFileQcDirectory(path: string): Promise<boolean> {
 }
 
 export function isFileQcScratchCapacityError(error: unknown): boolean {
+	if (!(error instanceof Error)) return false;
+	const { code, errno } = error as NodeJS.ErrnoException;
+	const quotaErrno = constants.errno.EDQUOT;
+	// libuv can expose EDQUOT only as the platform's negative errno.
 	return (
-		error instanceof Error &&
-		"code" in error &&
-		(error.code === "ENOSPC" || error.code === "EDQUOT")
+		code === "ENOSPC" ||
+		code === "EDQUOT" ||
+		(quotaErrno !== undefined && errno === -quotaErrno)
 	);
 }
 

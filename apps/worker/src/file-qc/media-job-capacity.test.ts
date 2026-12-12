@@ -1,8 +1,9 @@
 import type { createWriteStream } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { getSystemErrorName } from "node:util";
 import { expect, it, vi } from "vitest";
 import { type FileQcObjectSource, withSpooledFileQcObject } from "./media-job";
 
@@ -79,9 +80,19 @@ const source: FileQcObjectSource = {
 	identity: { etag: '"fixture"', size: bytes.length },
 };
 
+const quotaErrno = constants.errno.EDQUOT;
+const nativeQuotaError = quotaErrno === undefined ? null : -quotaErrno;
+
 it.each([
 	{ operation: "mkdir", code: "ENOSPC", expected: "FILE_QC_SCRATCH_FULL" },
-	{ operation: "open", code: "EDQUOT", expected: "FILE_QC_SCRATCH_FULL" },
+	{
+		operation: "open",
+		code:
+			nativeQuotaError === null
+				? "EDQUOT"
+				: getSystemErrorName(nativeQuotaError),
+		expected: "FILE_QC_SCRATCH_FULL",
+	},
 	{ operation: "write", code: "ENOSPC", expected: "FILE_QC_SCRATCH_FULL" },
 	{ operation: "write", code: "EIO", expected: "FILE_QC_STORAGE_READ_FAILED" },
 	{
@@ -97,7 +108,12 @@ it.each([
 	const scratchRoot = await mkdtemp(join(tmpdir(), "file-qc-capacity-"));
 	const unrelated = "keep-me";
 	const tenantRoot = `.bitovp-file-qc-spools-${ownership.organizationId}`;
-	const error = Object.assign(new Error("Fixture I/O refusal"), { code });
+	const error = Object.assign(new Error("Fixture I/O refusal"), {
+		code,
+		...(operation === "open" && nativeQuotaError !== null
+			? { errno: nativeQuotaError }
+			: {}),
+	});
 	faults.directory = join(
 		scratchRoot,
 		tenantRoot,

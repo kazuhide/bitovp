@@ -524,6 +524,45 @@ describe("File QC structural subprocess boundary", () => {
 				{ Format: "iso6", CodecID: "iso6", CodecID_Compatible: "iso6/mp41" },
 			),
 		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
+		for (const [ffprobeBrands, mediaInfoBrands] of [
+			["iso6mp413gp6", "iso6/mp41/3gp6"],
+			["iso6mp413gp6", "iso6/mp41"],
+			["iso6mp41", "iso6/mp41/3g2b"],
+			["iso6mp41mjp2", "iso6/mp41/mjp2"],
+			["iso6mp41zzzz", "iso6/mp41/zzzz"],
+		] as const) {
+			await expect(
+				probe(
+					{ major_brand: "iso6", compatible_brands: ffprobeBrands },
+					{
+						Format: "iso6",
+						CodecID: "iso6",
+						CodecID_Compatible: mediaInfoBrands,
+					},
+				),
+			).rejects.toThrow("confirmed MOV or MP4");
+		}
+		await expect(
+			probe(
+				{ major_brand: "iso6", compatible_brands: "iso6cmfcav01mp41" },
+				{
+					Format: "iso6",
+					CodecID: "iso6",
+					CodecID_Compatible: "iso6/cmfc/av01/mp41",
+				},
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
+		await expect(
+			probe(
+				{ major_brand: "mp42", compatible_brands: "mp423gp6isom" },
+				{
+					Format: "MPEG-4",
+					Format_Profile: "Base Media / Version 2",
+					CodecID: "mp42",
+					CodecID_Compatible: "mp42/3gp6/isom",
+				},
+			),
+		).resolves.toMatchObject({ container: { rangeFamily: "MP4" } });
 		await expect(
 			probe(
 				{ major_brand: "isom", compatible_brands: "isommp41" },

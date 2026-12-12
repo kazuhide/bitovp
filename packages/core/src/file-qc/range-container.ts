@@ -22,6 +22,10 @@ const rangeContainerSchema = z.object({
 });
 
 const mp4Brands = ["mp41", "mp42", "avc1"];
+const genericMediaBrands = /^(?:iso[m2-9abc]|dash)$/u;
+// Compatible feature brands used by the pinned MP4 muxer. These do not
+// identify the container family by themselves.
+const mp4FeatureBrands = ["aid3", "av01", "cmfc", "dby1", "iamf"];
 const mp4Profiles = [
 	null,
 	"Base Media",
@@ -65,16 +69,23 @@ export function identifyFileQcRangeContainer(container: unknown) {
 		(mediaInfoFormat === brand && profile === null);
 	if (!recognizedProfile) return null;
 	if (!mp4Brands.includes(brand)) {
-		// Generic ISO base and DASH brands require an explicit compatible
-		// MP4 brand. A compatible brand cannot override another major family.
-		if (!/^(?:iso[m2-9abc]|dash)$/u.test(brand)) return null;
+		// A generic major brand provides no family preference. Require both
+		// an explicit MP4 compatibility claim and unambiguous brand evidence.
+		if (!genericMediaBrands.test(brand)) return null;
 		const ffprobeBrands: string[] =
 			ffprobeCompatibleBrands?.match(/.{4}/gu) ?? [];
+		const mediaInfoBrands = mediaInfoCompatibleBrands ?? [];
 		if (
+			[...ffprobeBrands, ...mediaInfoBrands].some(
+				(candidate) =>
+					!genericMediaBrands.test(candidate) &&
+					!mp4Brands.includes(candidate) &&
+					!mp4FeatureBrands.includes(candidate),
+			) ||
 			!mp4Brands.some(
 				(candidate) =>
 					ffprobeBrands.includes(candidate) &&
-					mediaInfoCompatibleBrands?.includes(candidate),
+					mediaInfoBrands.includes(candidate),
 			)
 		)
 			return null;

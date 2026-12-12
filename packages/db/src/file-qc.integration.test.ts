@@ -1475,6 +1475,19 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				{ ...container, rangeFamily: "MP4" },
 				{
 					...container,
+					mediaInfoFormat: "iso6",
+					rangeFamily: "MP4",
+					rangeEvidence: {
+						...container.rangeEvidence,
+						ffprobeMajorBrand: "iso6",
+						mediaInfoMajorBrand: "iso6",
+						ffprobeCompatibleBrands: "iso6mp413gp6",
+						mediaInfoCompatibleBrands: ["iso6", "mp41", "3gp6"],
+						mediaInfoProfile: null,
+					},
+				},
+				{
+					...container,
 					rangeFamily: "MP4",
 					rangeEvidence: {
 						...container.rangeEvidence,

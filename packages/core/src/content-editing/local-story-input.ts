@@ -432,7 +432,7 @@ export function buildLocalStoryInput(options: {
 			const window = strictPrepared
 				? excludedSourceWindow(interval.startInSeconds, interval.endInSeconds)
 				: undefined;
-			if (enrich && options.includeExcludedWindows && shot) {
+			if (options.includeExcludedWindows && shot) {
 				const advisory = aisaAdvisoryState(shot);
 				if (advisory === "REPORTED" || advisory === "BLOCKED") {
 					const forbidden =
@@ -599,6 +599,42 @@ export function buildLocalStoryInput(options: {
 	return input;
 }
 
+export function localStoryChunkBaseContext(
+	input: LocalStoryInput,
+	shots: readonly { sceneId: string }[],
+	scenesUsed: ReadonlySet<string>,
+): LocalStoryChunk["context"] {
+	return input.scenes
+		.filter((scene) => shots.some((shot) => shot.sceneId === scene.sceneId))
+		.map(({ sceneId, text, fields }) => ({
+			sceneId,
+			// Preserve the full context in the first chunk of each scene.
+			text:
+				input.aisaContextProjection && scenesUsed.has(sceneId)
+					? (fields.find(({ pointer }) => pointer.endsWith("/summary"))?.text ??
+						"")
+					: text,
+		}));
+}
+
+/** Apply the same bounded optional context in normal and structured repair prompts. */
+export function addLocalStoryChunkContext(
+	input: LocalStoryInput,
+	chunk: LocalStoryChunk,
+	maxBytes = LOCAL_STORY_MAX_CHUNK_BYTES,
+) {
+	if (!input.aisaContextProjection) return;
+	for (const context of chunk.context) {
+		const scene = input.scenes.find((item) => item.sceneId === context.sceneId);
+		for (const field of scene?.appearanceContext ?? []) {
+			const label = field.pointer.split("/").at(-1);
+			const previous = context.text;
+			context.text = `${previous}\n${label} ${field.text}`.trim();
+			if (bytes(chunk) > maxBytes) context.text = previous;
+		}
+	}
+}
+
 /** Bound the serialized chunk itself; caller additionally reserves prompt/template/schema/output. */
 export function buildLocalStoryChunks(
 	input: LocalStoryInput,
@@ -623,39 +659,14 @@ export function buildLocalStoryChunks(
 	): LocalStoryChunk => ({
 		id: `chunk${index}`,
 		refs: shots.map((v) => v.ref),
-		context: input.scenes
-			.filter((s) => shots.some((v) => v.sceneId === s.sceneId))
-			.map(({ sceneId, text, fields }) => ({
-				sceneId,
-				// Preserve the full context in the first chunk of each scene.
-				// Repeating only its summary leaves room for shot evidence later.
-				text:
-					input.aisaContextProjection && scenesUsed.has(sceneId)
-						? (fields.find(({ pointer }) => pointer.endsWith("/summary"))
-								?.text ?? "")
-						: text,
-			})),
+		context: localStoryChunkBaseContext(input, shots, scenesUsed),
 		shots: shots.map(({ ref, sceneId, text }) => ({ ref, sceneId, text })),
 	});
-	// Append whole optional fields within the same byte budget. Required shot
-	// fields remain intact and repeated context cannot crowd out later shots.
 	const pushChunk = (shots: LocalStoryInput["shots"]) => {
 		const chunk = pack(shots, chunks.length);
-		if (!input.aisaContextProjection) {
-			chunks.push(chunk);
-			return;
-		}
-		for (const context of chunk.context) {
-			const scene = input.scenes.find(
-				(item) => item.sceneId === context.sceneId,
-			);
-			for (const field of scene?.appearanceContext ?? []) {
-				const label = field.pointer.split("/").at(-1);
-				const previous = context.text;
-				context.text = `${previous}\n${label} ${field.text}`.trim();
-				if (bytes(chunk) > maxBytes) context.text = previous;
-			}
-			scenesUsed.add(context.sceneId);
+		if (input.aisaContextProjection) {
+			addLocalStoryChunkContext(input, chunk, maxBytes);
+			for (const context of chunk.context) scenesUsed.add(context.sceneId);
 		}
 		chunks.push(chunk);
 	};

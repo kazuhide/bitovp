@@ -47,11 +47,14 @@ export const aisaCopy = {
 		catalogReference: "Catalog",
 		catalogState: {
 			MATCH: "Matches",
+			AMBIGUOUS: "Conflicting AISA ratings",
 			DIFFERENT: "Differs",
 			UNAVAILABLE: "AISA unreported",
 		},
 		overlayHint:
-			"Rectangles show the most recent sample. Dots show shot-level observations.",
+			"Choose a preview with the same orientation and framing as the AISA source. Rectangles show the most recent sample.",
+		confirmGeometry:
+			"Confirm this preview has the same orientation and framing as the AISA source",
 	},
 	ja: {
 		title: "AISA 編集・内容確認",
@@ -99,11 +102,14 @@ export const aisaCopy = {
 		catalogReference: "ライブラリ",
 		catalogState: {
 			MATCH: "一致",
+			AMBIGUOUS: "AISA の結果が複数",
 			DIFFERENT: "差分あり",
 			UNAVAILABLE: "AISA 未報告",
 		},
 		overlayHint:
-			"矩形は直前に観測した位置、点はショット内で観測した中心を示します。",
+			"AISA の入力と同じ向き・画角のプレビューを選んでください。矩形は直前の観測位置です。",
+		confirmGeometry:
+			"このプレビューが AISA の入力と同じ向き・画角であることを確認",
 	},
 } as const;
 

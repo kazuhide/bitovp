@@ -26,6 +26,7 @@ import { useT } from "@/lib/i18n/context";
 type InsightsProps = {
 	document: SceneAnalysisDocument;
 	geometry?: AisaPreviewGeometry;
+	previewKey?: string;
 	reference?: { title: string; description: string };
 	onSeek?: (time: number) => void;
 };
@@ -185,6 +186,7 @@ function CropDiagram({
 		candidate,
 		geometry,
 		aspect,
+		true,
 	);
 	return (
 		<div className="flex flex-wrap items-start gap-3">
@@ -236,11 +238,13 @@ function FrameSuggestions({
 	const copy = useAisaCopy();
 	const candidates = useMemo(() => suggestAisaFrames(analysis), [analysis]);
 	const [aspect, setAspect] = useState<AisaFramingAspect>("9:16");
+	const [confirmed, setConfirmed] = useState(false);
+	const cropGeometry = confirmed ? geometry : undefined;
 	return (
 		<section className="space-y-2" aria-label={copy.frames}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<h4 className="font-medium">{copy.frames}</h4>
-				{geometry && candidates.length > 0 && (
+				{cropGeometry && candidates.length > 0 && (
 					<SelectNative
 						className="w-auto"
 						value={aspect}
@@ -262,6 +266,17 @@ function FrameSuggestions({
 				<p className="text-sm text-zinc-400">{copy.noFrames}</p>
 			) : (
 				<>
+					{geometry && (
+						<label className="flex items-start gap-2 text-sm text-zinc-300">
+							<input
+								type="checkbox"
+								checked={confirmed}
+								className="mt-1 accent-emerald-400"
+								onChange={(event) => setConfirmed(event.currentTarget.checked)}
+							/>
+							{copy.confirmGeometry}
+						</label>
+					)}
 					<p className="text-xs text-zinc-400">
 						{geometry ? copy.sampleHint : copy.geometryPending}
 					</p>
@@ -278,10 +293,10 @@ function FrameSuggestions({
 										{copy.advisory[candidate.advisory]}
 									</span>
 								</div>
-								{geometry && (
+								{cropGeometry && (
 									<CropDiagram
 										candidate={candidate}
-										geometry={geometry}
+										geometry={cropGeometry}
 										aspect={aspect}
 									/>
 								)}
@@ -497,6 +512,7 @@ function ContentReview({
 export function AisaInsights({
 	document,
 	geometry,
+	previewKey,
 	reference,
 	onSeek,
 }: InsightsProps) {
@@ -514,6 +530,7 @@ export function AisaInsights({
 				<div className="mt-3 grid gap-4 divide-y divide-zinc-800 [&>section+section]:pt-4">
 					<TimelineMarkers analysis={document} onSeek={onSeek} />
 					<FrameSuggestions
+						key={previewKey}
 						analysis={document}
 						geometry={geometry}
 						onSeek={onSeek}

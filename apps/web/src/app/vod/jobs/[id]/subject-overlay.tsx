@@ -2,7 +2,7 @@
 
 import type { SceneAnalysisDocument } from "@bitovp/core";
 import { aisaBoxRect, aisaSubjectSampleTime } from "@bitovp/core/aisa-insights";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 /** The rendered frame excludes letterboxing. Unknown geometry never guesses. */
 export function fittedVideoFrame(
@@ -139,19 +139,22 @@ export function SubjectOverlay({
 			video?.removeEventListener("resize", measure);
 		};
 	}, [host]);
-	if (!frame || time === null) return null;
-	const shot = findShot(analysis, time);
-	if (!shot?.mainSubjects.length) return null;
-	const observations = shot.mainSubjects.map((subject) => ({
-		subject,
-		sampleTime: subject.box2d
-			? aisaSubjectSampleTime(
-					shot.startInSeconds,
-					shot.endInSeconds,
-					subject.appearanceTimeInSeconds,
-				)
-			: null,
-	}));
+	const shot = time === null ? undefined : findShot(analysis, time);
+	const observations = useMemo(
+		() =>
+			shot?.mainSubjects.map((subject) => ({
+				subject,
+				sampleTime: subject.box2d
+					? aisaSubjectSampleTime(
+							shot.startInSeconds,
+							shot.endInSeconds,
+							subject.appearanceTimeInSeconds,
+						)
+					: null,
+			})) ?? [],
+		[shot],
+	);
+	if (!frame || time === null || !observations.length) return null;
 	let latestSampleTime = Number.NEGATIVE_INFINITY;
 	for (const { sampleTime } of observations) {
 		if (sampleTime !== null && sampleTime <= time) {

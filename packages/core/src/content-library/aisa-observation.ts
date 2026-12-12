@@ -1,4 +1,5 @@
 import type { NormalizedCropRect } from "../content-editing/schema";
+import { decimalParameter } from "../plan/per-title-numeric";
 
 /** A provider observation has a shot-relative sample time on a half-open interval. */
 export function aisaSubjectSampleTime(
@@ -6,15 +7,28 @@ export function aisaSubjectSampleTime(
 	end: number,
 	offset: number,
 ): number | null {
-	const time = start + offset;
-	return Number.isFinite(start) &&
-		Number.isFinite(end) &&
-		Number.isFinite(offset) &&
-		start >= 0 &&
-		offset >= 0 &&
-		time < end
-		? time
-		: null;
+	if (
+		!Number.isFinite(start) ||
+		!Number.isFinite(end) ||
+		!Number.isFinite(offset) ||
+		start < 0 ||
+		offset < 0 ||
+		start >= end
+	)
+		return null;
+	if (offset === 0) return start;
+	if (start === 0) return offset < end ? offset : null;
+	// Compare the serialized decimal timestamps exactly. Binary addition can
+	// move an endpoint to the previous representable number or vice versa.
+	const first = decimalParameter(start);
+	const relative = decimalParameter(offset);
+	const stop = decimalParameter(end);
+	const scale = first.d >= relative.d ? first.d : relative.d;
+	const sample =
+		first.n * (scale / first.d) + relative.n * (scale / relative.d);
+	if (sample * stop.d >= stop.n * scale) return null;
+	const time = Number(`${sample}e-${scale.toString().length - 1}`);
+	return time < end ? time : null;
 }
 
 /** Retain only the part known to be inside both a shot and the selected scene. */

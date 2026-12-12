@@ -109,6 +109,7 @@ export function suggestAisaFrameCrop(
 	candidate: AisaFrameCandidate,
 	geometry: AisaPreviewGeometry,
 	aspect: AisaFramingAspect,
+	coordinateSpaceVerified: boolean,
 ) {
 	const [targetWidth, targetHeight] = ASPECTS[aspect];
 	const result = suggestShotFraming({
@@ -116,7 +117,7 @@ export function suggestAisaFrameCrop(
 		sourceHeight: geometry.height,
 		targetWidth,
 		targetHeight,
-		coordinateSpaceVerified: true,
+		coordinateSpaceVerified,
 		mainSubjects: [{ box2d: candidate.box }],
 	});
 	const subjects = aisaBoxRect(candidate.box);

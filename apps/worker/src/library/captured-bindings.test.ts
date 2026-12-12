@@ -418,43 +418,60 @@ describe("authoritative capture binding producer", () => {
 		expect(f.bindings).toHaveLength(0);
 	});
 	it.each([
-		false,
-		true,
-	])("requires the complete prior projection when adopting an earlier import (changed: %s)", async (changed) => {
+		{ assetMetadata: false, changed: false },
+		{ assetMetadata: true, changed: false },
+		{ assetMetadata: false, changed: true },
+		{ assetMetadata: true, changed: true },
+	])("requires the exact prior projection when adopting an earlier import (asset metadata: $assetMetadata, changed: $changed)", async ({
+		assetMetadata,
+		changed,
+	}) => {
 		const f = fixture();
-		const oldRaw = {
-			...f.raw,
-			scenes: [
-				{
-					id: id(30),
-					startInSeconds: 0,
-					endInSeconds: 2,
-					content: {
-						characters: [
-							{ name: "A", characterAppearance: { summary: "Coat" } },
-						],
-					},
-				},
-			],
+		const oldShot = {
+			startInSeconds: 0,
+			endInSeconds: 2,
+			shotAdvisories: { status: "ANALYZED" },
 		};
-		const newerRaw = {
-			...oldRaw,
+		const oldScene = {
+			id: id(30),
+			startInSeconds: 0,
+			endInSeconds: 2,
+			shots: [oldShot],
+			content: {
+				characters: [{ name: "A", characterAppearance: { summary: "Coat" } }],
+			},
+		};
+		const sceneWithAge = {
+			...oldScene,
+			content: {
+				characters: [
+					{
+						name: "A",
+						characterAppearance: {
+							summary: "Coat",
+							approximateAge: "FORTIES",
+						},
+					},
+				],
+			},
+		};
+		const rawWithAssetMetadata = {
+			...f.raw,
 			inputLanguageCodes: ["ja"],
 			ratings: [{ region: "EU", rating: "A", system: "Example" }],
+			scenes: [sceneWithAge],
+		};
+		const newerRaw = {
+			...rawWithAssetMetadata,
 			scenes: [
 				{
-					...oldRaw.scenes[0],
-					content: {
-						characters: [
-							{
-								name: "A",
-								characterAppearance: {
-									summary: "Coat",
-									approximateAge: "FORTIES",
-								},
-							},
-						],
-					},
+					...sceneWithAge,
+					shots: [
+						{
+							...oldShot,
+							shotAdvisories: { status: "ANALYZED", advisories: [] },
+						},
+					],
 				},
 			],
 		};
@@ -463,8 +480,17 @@ describe("authoritative capture binding producer", () => {
 			response: { ...f.capture.response, raw: newerRaw },
 		};
 		const priorDocument = normalizeSceneAnalysis({
-			...oldRaw,
+			...(assetMetadata
+				? rawWithAssetMetadata
+				: { ...f.raw, scenes: [oldScene] }),
 			...(changed ? { title: "Altered" } : {}),
+		});
+		expect(
+			normalizeSceneAnalysis(newerRaw).scenes[0]?.shots[0]?.shotAdvisories,
+		).toMatchObject({ advisoriesObserved: true });
+		expect(priorDocument.scenes[0]?.shots[0]?.shotAdvisories).toEqual({
+			status: "ANALYZED",
+			advisories: [],
 		});
 		f.analyses.push({
 			id: id(10),

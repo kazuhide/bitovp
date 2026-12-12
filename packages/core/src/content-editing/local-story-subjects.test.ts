@@ -144,7 +144,15 @@ describe("selected story subjects grounded in AISA coordinates", () => {
 		});
 		const scene = fixtureItem(fixture.analysis.scenes[0]);
 		const characters = fixtureItem(scene.content?.characters);
-		characters.push({ ...fixtureItem(characters[0]), name: "Mina" });
+		const first = fixtureItem(characters[0]);
+		characters.push({
+			...first,
+			name: "Mina",
+			characterAppearance: {
+				...fixtureItem(first.characterAppearance),
+				approximateAge: undefined,
+			},
+		});
 		expect(resolveLocalStorySubjects(fixture)[0]).toMatchObject({
 			decision: "FIT",
 			reason: "SUBJECT_UNRESOLVED",

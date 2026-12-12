@@ -325,6 +325,7 @@ export function SourcePanel({
 							key={`insights:${analysis.id}`}
 							document={analysis.document}
 							geometry={previewGeometry}
+							previewKey={previewKey ?? undefined}
 							reference={catalogReference}
 							onSeek={link ? seek : undefined}
 						/>

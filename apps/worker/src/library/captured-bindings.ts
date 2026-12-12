@@ -37,6 +37,23 @@ function bindingFail(): never {
 	throw new Error("CAPTURED_BINDING_UNVERIFIED");
 }
 
+function preAdvisoryObservationProjection(
+	document: SceneAnalysisDocument,
+): SceneAnalysisDocument {
+	return {
+		...document,
+		scenes: document.scenes.map((scene) => ({
+			...scene,
+			shots: scene.shots.map((shot) => {
+				if (!shot.shotAdvisories?.advisoriesObserved) return shot;
+				const { advisoriesObserved: _observed, ...assessment } =
+					shot.shotAdvisories;
+				return { ...shot, shotAdvisories: assessment };
+			}),
+		})),
+	};
+}
+
 function preAssetMetadataProjection(document: SceneAnalysisDocument) {
 	const {
 		inputLanguageCodes: _languages,
@@ -230,12 +247,18 @@ export async function recordAuthoritativeAnalysisCapture(input: {
 		if (hashEditingEvidence(prior.raw) !== hashEditingEvidence(raw))
 			captureFail();
 		const priorDocumentHash = hashEditingEvidence(prior.document);
-		if (
-			priorDocumentHash !== hashEditingEvidence(document) &&
-			priorDocumentHash !==
-				hashEditingEvidence(preAssetMetadataProjection(document))
-		)
-			captureFail();
+		if (priorDocumentHash !== hashEditingEvidence(document)) {
+			const beforeAdvisoryObservation =
+				preAdvisoryObservationProjection(document);
+			if (
+				priorDocumentHash !== hashEditingEvidence(beforeAdvisoryObservation) &&
+				priorDocumentHash !==
+					hashEditingEvidence(
+						preAssetMetadataProjection(beforeAdvisoryObservation),
+					)
+			)
+				captureFail();
+		}
 	}
 	const analysis =
 		prior ??

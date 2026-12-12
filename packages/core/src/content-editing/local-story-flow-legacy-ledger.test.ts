@@ -17,6 +17,7 @@ import {
 	LOCAL_STORY_LEGACY_LEDGER_RECIPE_POLICY,
 	localStoryLegacyLedgerPrompt,
 } from "./local-story-flow-legacy-ledger";
+import { buildLocalStoryChunks } from "./local-story-input";
 import { cfrTimeMapSchema } from "./schema";
 import { hashEditingEvidence } from "./verify-automatic-binding";
 
@@ -849,4 +850,50 @@ describe("shared legacy ledger recipes", () => {
 			}),
 		).toBeUndefined();
 	});
+});
+
+it("admits the versioned AISA context in V4 repairs and rejects modified context", () => {
+	const { options } = fixture();
+	const scene = item(options.input.scenes[0]);
+	const story = item(options.input.shots[0]);
+	const summary = {
+		kind: "AISA" as const,
+		pointer: "/scenes/0/summary",
+		text: "Test recap",
+	};
+	scene.fields = [
+		summary,
+		{
+			kind: "AISA",
+			pointer: "/scenes/0/content/objects/0/category",
+			text: "Landline",
+		},
+	];
+	scene.text = scene.fields.map(({ text }) => text).join("\n");
+	scene.appearanceContext = [
+		{
+			kind: "AISA",
+			pointer: "/scenes/0/verboseSummary",
+			text: "Second line of context",
+		},
+	];
+	options.input.aisaContextProjection = "SCENE_RECAP_V1";
+	options.input.shots.push({ ...story, ref: "s1" });
+	const [first, later] = buildLocalStoryChunks(options.input, { maxShots: 1 });
+	const repair = (chunk: LocalStoryChunk) =>
+		localStoryLegacyLedgerPrompt({
+			kind: "STRUCTURED",
+			version: "V4",
+			family: "QUOTE",
+			input: options.input,
+			chunk,
+		});
+	expect(repair(item(first))).toContain("Landline");
+	expect(repair(item(later))).toContain("Second line of context");
+	expect(repair(item(later))).not.toContain("Landline");
+	const forged = {
+		...item(later),
+		context: [{ sceneId: scene.sceneId, text: "Forged" }],
+	};
+	expect(() => repair(forged)).toThrow("LOCAL_STORY_REPAIR_INPUT_INVALID");
 });

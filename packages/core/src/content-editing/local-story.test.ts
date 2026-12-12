@@ -209,18 +209,28 @@ describe("local story contracts and complete evidence input", () => {
 		expect(input.shots.at(-1)).toMatchObject({ fromFrame: 750, toFrame: 870 });
 	});
 
-	it("excludes reported and blocked VOD shots from current AISA trailer evidence", () => {
+	it("excludes reported and blocked VOD shots from trailer evidence even for older imports", () => {
 		const f = fixture();
 		const scene = item(f.analysis.scenes[0]);
 		const analysis = {
 			...f.analysis,
-			inputLanguageCodes: ["en"],
 			scenes: [
 				{
 					...scene,
 					shots: scene.shots.map((shot, i) => ({
 						...shot,
-						...(i === 0 ? { shotAdvisories: { status: "BLOCKED" } } : {}),
+						...(i === 0
+							? { shotAdvisories: { status: "BLOCKED" } }
+							: i === 1
+								? {
+										shotAdvisories: {
+											status: "ANALYZED",
+											advisories: [
+												{ category: "TOBACCO", confidence: "MEDIUM" },
+											],
+										},
+									}
+								: {}),
 					})),
 				},
 			],
@@ -235,7 +245,12 @@ describe("local story contracts and complete evidence input", () => {
 			fromFrame: 0,
 			toFrame: 150,
 		});
-		expect(input.shots[0]?.ref).toBe("s1");
+		expect(input.coverage[1]).toEqual({ ref: "s1", status: "EXCLUDED" });
+		expect(input.excludedWindows).toContainEqual({
+			fromFrame: 150,
+			toFrame: 300,
+		});
+		expect(input.shots[0]?.ref).toBe("s2");
 	});
 
 	it("rejects a single field that cannot fit rather than truncating its evidence", () => {

@@ -148,6 +148,71 @@ describe("subject box2d normalization", () => {
 });
 
 describe("normalizeSceneAnalysis", () => {
+	it("records advisory array evidence without treating omitted or null data as observed", () => {
+		const source = fixture();
+		const scene = source.scenes[0];
+		if (!scene) throw new Error("Missing scene fixture");
+		const observedAdvisory = {
+			category: "TOBACCO",
+			confidence: "UNKNOWN",
+			reason: "",
+		};
+		const rawAssessments = [
+			{ status: "ANALYZED", advisories: [], advisoriesObserved: false },
+			{ status: "ANALYZED", advisoriesObserved: true },
+			{ status: "ANALYZED", advisories: null, advisoriesObserved: true },
+			{ status: "ANALYZED", advisories: [null], advisoriesObserved: true },
+			{ status: "BLOCKED", advisories: [null, observedAdvisory] },
+		];
+		const result = normalizeSceneAnalysis({
+			...source,
+			scenes: [
+				{
+					...scene,
+					shots: rawAssessments.map((shotAdvisories, index) => ({
+						startInSeconds: 2 + index,
+						endInSeconds: 3 + index,
+						shotAdvisories,
+					})),
+				},
+			],
+		});
+		expect(
+			result.scenes[0]?.shots.map(({ shotAdvisories }) => shotAdvisories),
+		).toEqual([
+			{ status: "ANALYZED", advisories: [], advisoriesObserved: true },
+			{ status: "ANALYZED", advisories: [] },
+			{ status: "ANALYZED", advisories: [] },
+			{ status: "ANALYZED", advisories: [] },
+			{
+				status: "BLOCKED",
+				advisories: [observedAdvisory],
+				advisoriesObserved: true,
+			},
+		]);
+		expect(
+			sceneAnalysisDocumentSchema.parse(JSON.parse(JSON.stringify(result))),
+		).toEqual(result);
+	});
+
+	it("keeps unmarked stored advisory arrays readable without manufacturing provenance", () => {
+		const legacy = normalizeSceneAnalysis(fixture());
+		const scene = legacy.scenes[0];
+		const shot = scene?.shots[0];
+		if (!scene || !shot) throw new Error("Missing shot fixture");
+		const oldAssessment = { status: "ANALYZED", advisories: [] };
+		const oldDocument = {
+			...legacy,
+			scenes: [
+				{ ...scene, shots: [{ ...shot, shotAdvisories: oldAssessment }] },
+			],
+		};
+		expect(
+			sceneAnalysisDocumentSchema.parse(oldDocument).scenes[0]?.shots[0]
+				?.shotAdvisories,
+		).toEqual(oldAssessment);
+	});
+
 	it("keeps language, rating and age evidence through a normalized storage round trip", () => {
 		const source = fixture();
 		const result = normalizeSceneAnalysis({

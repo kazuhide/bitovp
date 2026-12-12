@@ -60,9 +60,7 @@ type Character = NonNullable<StoryScene["content"]>["characters"][number];
 
 function appearancePhrases(character: Character): string[] {
 	const observation = character.characterAppearance;
-	// An age band, gender or appearance class alone is too broad to
-	// associate with a named role. Require distinctive provider wording.
-	if (observation?.approximateAge === undefined) return [];
+	if (!observation) return [];
 	return [observation.clothing, observation.distinguishingFeatures]
 		.map((value) => name(value).replace(/[.!?;:,\u3001\u3002]+$/u, ""))
 		.filter((value) => Array.from(value).length >= 18);
@@ -73,7 +71,9 @@ function qualifiedAppearancePhrases(characters: Character[], key: string) {
 		(character) => name(character.name) === key,
 	);
 	const character = matching.length === 1 ? matching[0] : undefined;
-	if (!character) return [];
+	// Age information identifies the new metadata projection, never the
+	// subject. All other characters still count as competing visual evidence.
+	if (character?.characterAppearance?.approximateAge === undefined) return [];
 	const otherAppearances = characters
 		.filter((other) => other !== character)
 		.flatMap((other) => [...appearancePhrases(other), name(other.description)]);
@@ -170,7 +170,18 @@ export function resolveLocalStorySubjects(options: {
 						appearances[0],
 					)
 				: null;
-		if (reason === "STORY_SUBJECT_MATCHED" && sampleTime === null)
+		const candidateUs =
+			sampleTime === null ? null : Math.ceil(sampleTime * 1_000_000);
+		const sourceAppearanceUs =
+			actual &&
+			candidateUs !== null &&
+			Number.isSafeInteger(candidateUs) &&
+			candidateUs / 1_000_000 < actual.endInSeconds &&
+			(!options.input.sceneScope ||
+				candidateUs < options.input.sceneScope.endUs)
+				? candidateUs
+				: null;
+		if (reason === "STORY_SUBJECT_MATCHED" && sourceAppearanceUs === null)
 			reason = "SUBJECT_CLOCK_AMBIGUOUS";
 		let proposal: ShotFramingProposal | undefined;
 		if (reason === "STORY_SUBJECT_MATCHED" && protectedBoxes.length) {
@@ -199,9 +210,7 @@ export function resolveLocalStorySubjects(options: {
 				subjectIndexes: indexes,
 				analysisDocumentHash,
 				timeMapHash: options.input.timeMapHash,
-				...(sampleTime === null
-					? {}
-					: { sourceAppearanceUs: Math.ceil(sampleTime * 1_000_000) }),
+				...(sourceAppearanceUs === null ? {} : { sourceAppearanceUs }),
 				protectedBoxes,
 				decision:
 					reason === "STORY_SUBJECT_MATCHED"

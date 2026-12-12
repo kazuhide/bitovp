@@ -101,11 +101,20 @@ describe("AISA editorial projections", () => {
 			box: [200, 450, 800, 550],
 		});
 		if (!candidate) throw new Error("Missing test candidate");
+		expect(
+			suggestAisaFrameCrop(
+				candidate,
+				{ width: 1920, height: 1080 },
+				"9:16",
+				false,
+			).crop,
+		).toBeNull();
 		for (const aspect of ["16:9", "9:16", "1:1"] as const) {
 			const { crop, openRegion, subjects } = suggestAisaFrameCrop(
 				candidate,
 				{ width: 1920, height: 1080 },
 				aspect,
+				true,
 			);
 			expect(crop && aisaRectContains(crop, subjects)).toBe(true);
 			expect(openRegion && crop && aisaRectContains(crop, openRegion)).toBe(
@@ -117,6 +126,7 @@ describe("AISA editorial projections", () => {
 				{ ...candidate, box: [0, 0, 1000, 1000] },
 				{ width: 1920, height: 1080 },
 				"9:16",
+				true,
 			).crop,
 		).toBeNull();
 	});

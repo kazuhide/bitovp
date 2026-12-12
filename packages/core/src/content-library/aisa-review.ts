@@ -6,7 +6,10 @@ type Shot = SceneAnalysisDocument["scenes"][number]["shots"][number];
 export function aisaAdvisoryState(shot: Shot) {
 	switch (shot.shotAdvisories?.status) {
 		case "ANALYZED":
-			return shot.shotAdvisories.advisories.length ? "REPORTED" : "NO_FINDINGS";
+			if (shot.shotAdvisories.advisories.length) return "REPORTED";
+			return shot.shotAdvisories.advisoriesObserved
+				? "NO_FINDINGS"
+				: "UNAVAILABLE";
 		case "BLOCKED":
 			return "BLOCKED";
 		default:
@@ -256,11 +259,13 @@ export function compareAisaRatingPolicy(
 		];
 		const first = observed[0];
 		const status =
-			observed.length !== 1 || first === undefined
+			first === undefined
 				? "UNAVAILABLE"
-				: allowed.map(normalize).includes(first)
-					? "MATCH"
-					: "DIFFERENT";
+				: observed.length > 1
+					? "AMBIGUOUS"
+					: allowed.map(normalize).includes(first)
+						? "MATCH"
+						: "DIFFERENT";
 		return { region, system, allowed, observed, status } as const;
 	});
 }

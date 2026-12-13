@@ -21,6 +21,11 @@ ffmpeg -i source.mp4 -map 0:v:0 -an -vf scale=-2:720 -c:v libx264 \
 
 Use an AVC1 file with one SPS and one PPS, both with ID zero in the
 initialization record, and no in-band parameter changes or edit lists.
+Both formats require the same self-contained ISO6 or later initialization
+with empty sample tables, zero movie and track durations and a movie
+extends box after the track. These checks preserve the original bytes
+and enforce the [HLS fMP4 requirements](https://www.rfc-editor.org/rfc/rfc8216.html#section-3.3).
+Each authorization reads reports and findings in one PostgreSQL snapshot.
 Each fragment must open with an independently decodable IDR sample. The
 validator checks the track ID, data offset, sample sizes and timing against
 the index, and both the sample flags and the first AVC access unit. HLS

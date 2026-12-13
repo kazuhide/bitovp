@@ -26,8 +26,10 @@ function sample(
 	duration = 25,
 	edit = false,
 	parameterChange = false,
+	version = 0,
 ) {
 	const entry = Buffer.alloc(78);
+	entry.writeUInt16BE(1, 6);
 	entry.writeUInt16BE(320, 24);
 	entry.writeUInt16BE(180, 26);
 	const avc = box(
@@ -45,7 +47,18 @@ function sample(
 		"mdia",
 		box("hdlr", Buffer.alloc(8), Buffer.from("vide")),
 		box("mdhd", Buffer.alloc(12), word(25)),
-		box("minf", box("stbl", box("stsd", word(0), word(1), avc))),
+		box(
+			"minf",
+			box("dinf", box("dref", word(0), word(1), box("url ", word(1)))),
+			box(
+				"stbl",
+				box("stsd", word(0), word(1), avc),
+				box("stsz", Buffer.alloc(12)),
+				box("stts", Buffer.alloc(8)),
+				box("stsc", Buffer.alloc(8)),
+				box("stco", Buffer.alloc(8)),
+			),
+		),
 	);
 	function moof(offset: number) {
 		return box(
@@ -65,12 +78,25 @@ function sample(
 	]);
 	const fragment = Buffer.concat([moof(moof(0).length + 8), box("mdat", unit)]);
 	return Buffer.concat([
-		box("ftyp", Buffer.from("iso6")),
+		box("ftyp", Buffer.from("iso5"), word(0), Buffer.from("iso6")),
 		box(
 			"moov",
 			box(
+				"mvhd",
+				word(version << 24),
+				Buffer.alloc(8 + version * 8),
+				word(1000),
+				Buffer.alloc(84 + 4 * version),
+			),
+			box(
 				"trak",
-				box("tkhd", Buffer.alloc(12), word(1)),
+				box(
+					"tkhd",
+					word(version << 24),
+					Buffer.alloc(8 + version * 8),
+					word(1),
+					Buffer.alloc(68 + 4 * version),
+				),
 				media,
 				...(edit
 					? [
@@ -339,4 +365,36 @@ it.each([
 		})),
 	).rejects.toThrow("revoked");
 	expect(active).toBe(false);
+});
+
+it.each([
+	0, 1,
+])("requires empty self-contained initialization for version %i movie and track headers", async (version) => {
+	const path = join(directory, "video1.mp4");
+	const bytes = sample(1, 25, false, false, version);
+	await writeFile(path, bytes);
+	await expect(inspectPackageTrack(path)).resolves.toMatchObject({
+		duration: 25,
+	});
+	for (const [name, delta, value] of [
+		["mvhd", 20 + version * 8, 1],
+		["tkhd", 24 + version * 8, 1],
+		["mvhd", 20 + version * 12, 1],
+		["tkhd", 24 + version * 12, 1],
+		["mvhd", 4, 0x02000000],
+		["tkhd", 4, 0x02000000],
+		["mvex", 0, 0],
+		["stsz", 12, 1],
+		["stts", 8, 1],
+		["stco", 8, 1],
+		["url ", 4, 0],
+		["iso6", 0, 0],
+	] as const) {
+		const corrupt = Buffer.from(bytes);
+		const offset = corrupt.indexOf(name);
+		expect(offset).toBeGreaterThan(0);
+		corrupt.writeUInt32BE(value, offset + delta);
+		await writeFile(path, corrupt);
+		await expect(inspectPackageTrack(path), name).rejects.toThrow();
+	}
 });

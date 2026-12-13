@@ -19,7 +19,7 @@ function boxes(bytes: Buffer): Box[] {
 		const end = i + length;
 		if (length < 8 || end > bytes.length) return fail();
 		list.push({
-			name: bytes.toString("ascii", i + 4, i + 8),
+			name: bytes.toString("latin1", i + 4, i + 8),
 			start: i,
 			end,
 			data: bytes.subarray(i + 8, end),
@@ -35,11 +35,45 @@ function one(bytes: Buffer, name: string) {
 	return entries[0].data;
 }
 
+// The same initialization bytes serve HLS and DASH. Require an ISO6+ file
+// and an empty movie timeline before copying any header to the destination.
+function requireCompatibleBrand(data: Buffer) {
+	if (data.length < 12 || data.length % 4 !== 0) return fail();
+	for (let i = 0; i < data.length; i += 4) {
+		if (i !== 4 && /^iso[6-9]$/.test(data.toString("latin1", i, i + 4))) return;
+	}
+	return fail();
+}
+function requireEmptyDuration(header: Buffer, kind: "mvhd" | "tkhd") {
+	const version = header[0];
+	if (version !== 0 && version !== 1) return fail();
+	const length = kind === "tkhd" ? 84 : 100;
+	if (header.length !== length + 12 * version) return fail();
+	const offset = (kind === "tkhd" ? 20 : 16) + 8 * version;
+	if (
+		version === 1
+			? header.readBigUInt64BE(offset) !== 0n
+			: header.readUInt32BE(offset) !== 0
+	)
+		return fail();
+}
+
 function videoMetadata(moov: Buffer) {
+	const movie = boxes(moov);
+	if (
+		movie.findIndex((b) => b.name === "mvex") <=
+		movie.findIndex((b) => b.name === "trak")
+	)
+		return fail();
+	const mvhd = one(moov, "mvhd");
+	requireEmptyDuration(mvhd, "mvhd");
+	if (!mvhd.readUInt32BE(mvhd[0] === 1 ? 20 : 12)) return fail();
+
 	const trak = one(moov, "trak");
 	// Preserve a zero-origin decode and presentation clock on every player.
 	if (boxes(trak).some((entry) => entry.name === "edts")) return fail();
 	const tkhd = one(trak, "tkhd");
+	requireEmptyDuration(tkhd, "tkhd");
 	const trackId = tkhd.readUInt32BE(tkhd[0] === 1 ? 20 : 12);
 	const trex = one(one(moov, "mvex"), "trex");
 	if (
@@ -57,12 +91,44 @@ function videoMetadata(moov: Buffer) {
 		flags: trex.readUInt32BE(20),
 	};
 	const mdia = one(trak, "mdia");
-	if (one(mdia, "hdlr").toString("ascii", 8, 12) !== "vide") return fail();
+	if (one(mdia, "hdlr").toString("latin1", 8, 12) !== "vide") return fail();
 	const mdhd = one(mdia, "mdhd");
 	const timescale = mdhd.readUInt32BE(mdhd[0] === 1 ? 20 : 12);
-	const stsd = one(one(one(mdia, "minf"), "stbl"), "stsd");
+	if (mdhd[0] !== 0 && mdhd[0] !== 1) return fail();
+	const minf = one(mdia, "minf");
+	// This profile accepts only self-contained media with one data reference.
+	const dref = one(one(minf, "dinf"), "dref");
+	if (
+		dref.length !== 20 ||
+		dref.readUInt32BE(4) !== 1 ||
+		one(dref.subarray(8), "url ").readUInt32BE(0) !== 1
+	)
+		return fail();
+	const stbl = one(minf, "stbl");
+	const stsz = one(stbl, "stsz");
+	if (
+		stsz.length !== 12 ||
+		stsz.readUInt32BE(8) !== 0 ||
+		boxes(stbl).some((b) => b.name === "stz2")
+	)
+		return fail();
+	for (const name of ["stts", "stsc"]) {
+		const table = one(stbl, name);
+		if (table.length !== 8 || table.readUInt32BE(4) !== 0) return fail();
+	}
+	const offsets = boxes(stbl).filter(
+		(b) => b.name === "stco" || b.name === "co64",
+	);
+	if (
+		offsets.length !== 1 ||
+		offsets[0]?.data.length !== 8 ||
+		offsets[0].data.readUInt32BE(4) !== 0
+	)
+		return fail();
+	const stsd = one(stbl, "stsd");
 	if (stsd.readUInt32BE(4) !== 1) return fail();
 	const avc = one(stsd.subarray(8), "avc1");
+	if (avc.readUInt16BE(6) !== 1) return fail();
 	const width = avc.readUInt16BE(24);
 	const height = avc.readUInt16BE(26);
 	const config = one(avc.subarray(78), "avcC");
@@ -329,13 +395,14 @@ export async function inspectPackageTrack(path: string) {
 			const size = header.readUInt32BE(0);
 			if (
 				size < 8 ||
-				header.toString("ascii", 4, 8) !== name ||
+				header.toString("latin1", 4, 8) !== name ||
 				offset + size > MAX_BYTES
 			)
 				return fail();
 			offset += size;
 		}
 		const initialization = await readAt(file, 0, offset);
+		requireCompatibleBrand(one(initialization, "ftyp"));
 		const { defaults, ...metadata } = videoMetadata(
 			one(initialization, "moov"),
 		);

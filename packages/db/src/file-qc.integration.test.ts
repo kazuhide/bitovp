@@ -482,6 +482,40 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				assertFileQcPackageReady(a, source.id, renditions, "different-version"),
 			).rejects.toThrow();
+			// Establish the gate's snapshot with an ignored error still present.
+			// Simulate the finding deletion phase of a reset from another connection.
+			const finding = await a.fileQcFinding.create({
+				data: { ...findingData(first.reportId), ignoredByRegion: true },
+			});
+			let deleted = false;
+			const base = new Proxy(app, {
+				get(target, property, receiver) {
+					if (property !== "$transaction")
+						return Reflect.get(target, property, receiver);
+					return (
+						run: (tx: AppTransactionClient) => Promise<unknown>,
+						options: Parameters<AppPrismaClient["$transaction"]>[1],
+					) =>
+						target.$transaction(async (tx) => {
+							await tx.$queryRaw`SELECT txid_current_snapshot()::text`;
+							await a.fileQcFinding.delete({ where: { id: finding.id } });
+							deleted = true;
+							return run(tx);
+						}, options);
+				},
+			});
+			await expect(
+				assertFileQcPackageReady(
+					createTenantPrismaClient(base, orgA),
+					source.id,
+					renditions,
+					algorithm,
+				),
+			).rejects.toThrow("Incomplete or mismatched package QC evidence");
+			expect(deleted).toBe(true);
+			await expect(
+				assertFileQcPackageReady(a, source.id, renditions, algorithm),
+			).resolves.toBeUndefined();
 		});
 
 		async function publicationFixture(

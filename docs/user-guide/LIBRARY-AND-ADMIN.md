@@ -9,6 +9,16 @@ open available HLS/DASH/MP4 playback references. The playback filter indicates
 that references exist, not that the remote files are still available. A missing
 thumbnail does not mean the media cannot play.
 
+For Azure MP4 and WebM files, the library checks the saved storage account
+before playback or editing. Older entries can recover an account from the
+unchanged encoding plan when the output key, format, credential, container
+and path all match. An older plan without an account name remains usable
+only if a single credential addressed that container. If the job has been
+deleted, an Azure entry needs an account name in its own snapshot.
+When the account cannot be verified, the metadata remains available.
+Restore the original credential binding or register a new encoding with
+verified destinations.
+
 Use `/storage` to browse supported storage credentials, buckets/containers, and
 objects. A successful list does not establish write permission. Input and output
 paths have different purposes; inspect each before starting work.

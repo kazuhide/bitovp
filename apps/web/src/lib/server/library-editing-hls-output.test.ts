@@ -38,10 +38,14 @@ function fixture() {
 		plan,
 	};
 	const findUnique = vi.fn(async () => job);
-	const prisma = { encodingJob: { findUnique } } as unknown as AppPrismaClient;
+	const findCredentials = vi.fn();
+	const prisma = {
+		encodingJob: { findUnique },
+		credential: { findMany: findCredentials },
+	} as unknown as AppPrismaClient;
 	const run = () =>
 		libraryEditingHlsOutputs(prisma, source, snapshot, organizationId);
-	return { plan, source, snapshot, job, findUnique, run };
+	return { plan, source, snapshot, job, findUnique, findCredentials, run };
 }
 
 describe("private HLS output selection", () => {
@@ -90,9 +94,16 @@ describe("private HLS output selection", () => {
 			},
 		];
 		f.snapshot.planHash = hash(f.plan);
+		f.findCredentials.mockResolvedValue([
+			{ id: output.credentialId, config: { accountName: "original" } },
+		]);
 		await expect(f.run()).resolves.toMatchObject([
 			{ expectedAccountName: "original", bucket: "videos" },
 		]);
+		f.findCredentials.mockResolvedValueOnce([
+			{ id: output.credentialId, config: { accountName: "replacement" } },
+		]);
+		await expect(f.run()).resolves.toEqual([]);
 		f.plan.outputs[0] = output;
 		f.snapshot.planHash = hash(f.plan);
 		await expect(f.run()).resolves.toEqual([]);

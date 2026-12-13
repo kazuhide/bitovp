@@ -1,13 +1,25 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { encodingPlanSchema } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { expect, it, vi } from "vitest";
 
 vi.mock("./context", () => ({ getServerContext: vi.fn() }));
+const browser = vi.hoisted(() => vi.fn());
+vi.mock("./storage", () => ({ browserForCredentialId: browser }));
+vi.mock("./library-editing-feature", () => ({
+	isClipEditingAvailable: async () => false,
+}));
 
+import { GET as readFile } from "@/app/api/library/sources/[id]/media/route";
+import { getServerContext, type ServerContext } from "./context";
 import { listContents, sourceView } from "./library";
+import {
+	editingEligibility,
+	requestEditingMedia,
+} from "./library-editing-media";
 import {
 	enrichLibraryPlayback,
 	libraryFileOutputsForSource,
@@ -421,7 +433,7 @@ it("projects legacy MP4 catalog previews in one batch and strips internal projec
 it.each([
 	"MP4",
 	"WEBM",
-] as const)("retains exact stored %s locators after job deletion and projects private media without credentials", async (kind) => {
+] as const)("retains exact stored %s locators after deletion and checks only public credential metadata", async (kind) => {
 	const { db, prisma } = database();
 	const files = fileOutputs.map((file) => ({
 		...file,
@@ -455,7 +467,11 @@ it.each([
 	});
 	expect(links?.[0]).not.toHaveProperty("reason");
 	expect(db.encodingJob.findMany).not.toHaveBeenCalled();
-	expect(db.credential.findMany).not.toHaveBeenCalled();
+	expect(db.credential.findMany).toHaveBeenCalledTimes(2);
+	expect(db.credential.findMany).toHaveBeenCalledWith({
+		where: { id: { in: [files[0]?.credentialId] } },
+		select: { id: true, provider: true, config: true },
+	});
 });
 it("projects a legacy concat QC WebM without direct-ingest or normal-MP4 assumptions", async () => {
 	const qc = encodingPlanSchema.parse({
@@ -658,4 +674,231 @@ it("binds returned native URLs to each authenticated organization without rewrit
 		expect(url.searchParams.get("key")).toBe(fileOutputs[0]?.key);
 	}
 	expect(input).toEqual(original);
+});
+
+function capturedAzure(pinned: boolean, shared = true) {
+	const file = fileOutputs[0];
+	if (!file) throw new Error("Missing captured file fixture");
+	const organizationId = "00000000-0000-4000-8000-000000000001";
+	const output = {
+		key: "origin",
+		kind: "AZURE",
+		credentialId: file.credentialId,
+		container: file.bucket,
+	};
+	const saved = encodingPlanSchema.parse({
+		...plan,
+		outputs: [
+			{ ...output, ...(pinned && { expectedAccountName: "original" }) },
+			...(shared
+				? [
+						{
+							...output,
+							key: "other",
+							credentialId: sourceId,
+							...(pinned && { expectedAccountName: "second" }),
+						},
+					]
+				: []),
+		],
+	});
+	const input = {
+		...source,
+		planHash: createHash("sha256").update(JSON.stringify(saved)).digest("hex"),
+		fileOutputs: [{ ...file }],
+		playbackLinks: [
+			{
+				...stored,
+				key: file.key,
+				kind: file.kind,
+				path: file.path,
+				url: "https://old.example/video.mp4",
+			},
+		],
+	};
+	const credential = {
+		id: file.credentialId,
+		provider: "AZURE_BLOB",
+		config: { accountName: "original" },
+	};
+	const credentials = vi.fn(async () => [credential]);
+	const { db } = database([{ id: source.jobId, plan: saved }]);
+	const prisma = {
+		...db,
+		credential: { findMany: credentials },
+	} as unknown as AppPrismaClient;
+	return { input, organizationId, prisma, db, credentials, credential, file };
+}
+
+it.each([
+	"shared without a pin",
+	"account rotated",
+	"credential missing",
+	"hash changed",
+	"path changed",
+	"credential changed",
+	"container changed",
+	"conflicting pin",
+	"duplicate key",
+	"job deleted",
+	"current",
+] as const)("binds the media route and editor to a pre-upgrade snapshot (%s)", async (change) => {
+	const { input, prisma, organizationId, credentials, credential, file } =
+		capturedAzure(change !== "shared without a pin");
+	if (change === "account rotated") credential.config.accountName = "other";
+	if (change === "credential missing") credentials.mockResolvedValue([]);
+	if (change === "hash changed") input.planHash = "changed";
+	if (change === "path changed")
+		input.fileOutputs = [{ ...file, path: "different.mp4" }];
+	if (change === "credential changed") {
+		credential.id = sourceId;
+		input.fileOutputs = [{ ...file, credentialId: sourceId }];
+	}
+	if (change === "container changed")
+		input.fileOutputs = [{ ...file, bucket: "other-bucket" }];
+	if (change === "conflicting pin")
+		Object.assign(input.fileOutputs[0] ?? {}, { expectedAccountName: "other" });
+	if (change === "duplicate key") input.fileOutputs.push(file);
+	const row = {
+		id: sourceId,
+		jobId: change === "job deleted" ? null : input.jobId,
+		organizationId,
+		sourceKind: "VOD_JOB",
+		encodingId: null,
+		state: "READY",
+		locales: [],
+		snapshot: {
+			...input,
+			kind: "VOD_JOB",
+			schemaVersion: 1,
+			name: "Test",
+			identity: "UNVERIFIED",
+			inputs: [],
+			qcVerdict: null,
+			qcOverriddenAt: null,
+		},
+	};
+	const before = structuredClone(row);
+	const create = vi.fn(async ({ data }) => ({
+		...data,
+		id: sourceId,
+		state: "PENDING",
+		durationUs: null,
+	}));
+	const context = {
+		tenant: { organizationId },
+		prisma: {
+			...prisma,
+			librarySource: { findUnique: async () => row },
+			libraryMediaVersion: { findMany: async () => [], create },
+			sceneAnalysisRevision: { findMany: async () => [] },
+			contentRevision: { findMany: async () => [] },
+			watchRule: { findMany: async () => [] },
+		},
+	} as unknown as ServerContext;
+	vi.mocked(getServerContext).mockResolvedValue(context);
+	browser.mockReset().mockResolvedValue({
+		headObject: async () => ({ size: 3, etag: '"abc"' }),
+		getObject: async () => Readable.from([Buffer.from("abc")]),
+		putObject: vi.fn(),
+	});
+	const detail = await sourceView(context.prisma, sourceId, organizationId);
+	const eligibility = await editingEligibility(sourceId);
+	const response = await readFile(new Request(`http://test${mediaUrl}`), {
+		params: Promise.resolve({ id: sourceId }),
+	});
+	const prepare = () =>
+		requestEditingMedia(sourceId, {
+			fileKey: file.key,
+			output: { credentialId: organizationId, bucket: "edits", prefix: "safe" },
+		});
+	if (change === "current") {
+		expect(detail.snapshot.playbackLinks[0]?.url).toBe(mediaUrl);
+		expect(eligibility.files).toMatchObject([{ key: file.key }]);
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe("abc");
+		await prepare();
+		expect(
+			create.mock.calls[0]?.[0].data.storage.source.expectedAccountName,
+		).toBe("original");
+		const reads = browser.mock.calls.filter(
+			(args) => args[1] === file.credentialId,
+		);
+		expect(reads).toHaveLength(3);
+		expect(
+			reads.every((args) => args[3].expectedAccountName === "original"),
+		).toBe(true);
+	} else {
+		expect(detail.snapshot.playbackLinks[0]?.url).toBeNull();
+		expect(eligibility.files).toEqual([]);
+		expect(response.status).toBe(404);
+		await expect(prepare()).rejects.toMatchObject({ code: "NO_EDITABLE_MP4" });
+		expect(browser).not.toHaveBeenCalled();
+		expect(create).not.toHaveBeenCalled();
+	}
+	expect(JSON.stringify(detail)).not.toMatch(
+		/expectedAccountName|credentialId|sample-output-bucket/,
+	);
+	expect(row).toEqual(before);
+});
+
+it("separates Azure snapshots by hash and locator within one catalog batch", async () => {
+	const { input, db, credentials, credential, organizationId } =
+		capturedAzure(true);
+	const item = {
+		...input,
+		sourceJobId: input.jobId,
+		id: "valid",
+		title: "Test",
+		description: "",
+		tags: [],
+		locale: "und",
+		revision: 1,
+		archived: false,
+		updatedAt: "2026-12-13",
+		analysisSummary: null,
+	};
+	const rows = [
+		item,
+		{ ...item, id: "changed", planHash: "changed" },
+		{ ...item, id: "disconnected", sourceJobId: null },
+	];
+	const prisma = {
+		...db,
+		credential: { findMany: credentials },
+		$queryRaw: catalogQueries(rows),
+	} as unknown as AppPrismaClient;
+	const catalog = () =>
+		listContents(
+			prisma,
+			{ q: "", archived: "false", offset: 0, playback: "playback" },
+			organizationId,
+		);
+	const result = await catalog();
+	expect(result.counts).toEqual({ all: 3, playback: 1, metadata: 2 });
+	expect(result.items.map((entry) => entry.id)).toEqual(["valid"]);
+	expect(result.items[0]?.catalogPreview?.url).toBe(mediaUrl);
+	expect(db.encodingJob.findMany).toHaveBeenCalledOnce();
+	expect(credentials).toHaveBeenCalledOnce();
+	credential.config.accountName = "rotated";
+	expect((await catalog()).counts).toEqual({
+		all: 3,
+		playback: 0,
+		metadata: 3,
+	});
+});
+
+it("preserves an unambiguous legacy plan and independently pinned snapshots after deletion", async () => {
+	const { input, prisma, file, credential } = capturedAzure(false, false);
+	expect(await libraryFileOutputsForSource(prisma, input)).toEqual([file]);
+	const detached = {
+		...input,
+		jobId: null,
+		fileOutputs: [{ ...file, expectedAccountName: "original" }],
+	};
+	expect(await libraryFileOutputsForSource(prisma, detached)).toEqual(
+		detached.fileOutputs,
+	);
+	credential.config.accountName = "rotated";
+	expect(await libraryFileOutputsForSource(prisma, detached)).toEqual([]);
 });

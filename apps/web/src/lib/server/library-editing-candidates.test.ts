@@ -214,6 +214,11 @@ it("reuses a bound READY pair beyond both displayed histories and includes the c
 		tenant: { organizationId: f.organizationId },
 		prisma: {
 			librarySource: { findUnique: async () => source },
+			credential: {
+				findMany: async () => [
+					{ id: f.output.credentialId, provider: "AWS_S3", config: {} },
+				],
+			},
 			libraryMediaVersion: { findMany: mediaFindMany },
 			sceneAnalysisRevision: {
 				findMany: async (query: {
@@ -299,13 +304,16 @@ it("passes a single-attempt SDK deadline and disposes a completed HEAD", async (
 	const headObject = vi.fn(async () => ({ size: 100, etag: '"encoded"' }));
 	state.browser.mockResolvedValue({ headObject, dispose });
 	await expect(
-		readAutomaticEditingOutputIdentity(state.context, f.output),
+		readAutomaticEditingOutputIdentity(state.context, {
+			...f.output,
+			expectedAccountName: "original",
+		}),
 	).resolves.toMatchObject({ size: 100 });
 	expect(state.browser).toHaveBeenLastCalledWith(
 		state.context,
 		f.output.credentialId,
 		undefined,
-		{ readTimeoutMs: 5000 },
+		{ readTimeoutMs: 5000, expectedAccountName: "original" },
 	);
 	expect(headObject).toHaveBeenCalledWith({
 		bucket: f.output.bucket,

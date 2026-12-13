@@ -116,6 +116,11 @@ describe("derivative editing input", () => {
 			run: { id: runId, state: "SUCCEEDED", profile: { kind: "EXPORT" } },
 		};
 		const findSource = vi.fn().mockResolvedValue(row);
+		const findCredentials = vi
+			.fn()
+			.mockResolvedValue([
+				{ id: source.credentialId, provider: "AWS_S3", config: {} },
+			]);
 		const findArtifact = vi.fn().mockResolvedValue(artifact);
 		const create = vi.fn().mockImplementation(async ({ data }) => ({
 			...data,
@@ -142,16 +147,32 @@ describe("derivative editing input", () => {
 		contextState.current = {
 			tenant: { organizationId: org },
 			prisma: {
+				credential: { findMany: findCredentials },
 				librarySource: { findUnique: findSource },
 				renderArtifact: { findFirst: findArtifact },
 				libraryMediaVersion: { create },
 				watchRule: { findMany: watches },
 			},
 		} as unknown as ServerContext;
-		return { row, artifact, findArtifact, create, headObject, watches };
+		return {
+			row,
+			artifact,
+			findArtifact,
+			create,
+			headObject,
+			watches,
+			findCredentials,
+		};
 	}
 	it("binds preparation to the original Azure account even after the VOD job was removed", async () => {
-		const { row, create } = fixture();
+		const { row, create, findCredentials } = fixture();
+		findCredentials.mockResolvedValueOnce([
+			{
+				id: source.credentialId,
+				provider: "AZURE_BLOB",
+				config: { accountName: "original" },
+			},
+		]);
 		Object.assign(row, {
 			sourceKind: "VOD_JOB",
 			renderArtifactId: null,

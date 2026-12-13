@@ -252,7 +252,8 @@ export async function listContents(
 					hashes.add(source.planHash);
 				}
 				if (!eligiblePlans.size) {
-					// Captured coordinates need no retained-plan queries.
+					// Azure file captures are checked against their own retained plan
+					// inside the batch. Only missing-file projection needs a second scan.
 					await classify(batch, sources, () => false);
 				} else if (!requiresProjection) {
 					// A later trigger can change earlier peers with the same job/hash.

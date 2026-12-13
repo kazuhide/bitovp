@@ -6,7 +6,7 @@ import {
 	sharedAzureContainers,
 	vmafSourceFor,
 } from "@bitovp/core";
-import type { AppPrismaClient } from "@bitovp/db";
+import { type AppPrismaClient, watchAzureOutputAccounts } from "@bitovp/db";
 import type { AutomaticEditingOutput } from "./library-editing-context";
 
 export type EditingHlsOutput = AutomaticEditingOutput & {
@@ -16,7 +16,7 @@ export type EditingHlsOutput = AutomaticEditingOutput & {
 
 /** Derive private storage coordinates only from the identical finished encoding plan. */
 export async function libraryEditingHlsOutputs(
-	prisma: Pick<AppPrismaClient, "encodingJob">,
+	prisma: Pick<AppPrismaClient, "encodingJob" | "credential">,
 	source: {
 		organizationId: string;
 		sourceKind: string;
@@ -56,9 +56,20 @@ export async function libraryEditingHlsOutputs(
 		return [];
 	const parsed = encodingPlanSchema.safeParse(job.plan);
 	if (!parsed.success) return [];
+	if (
+		!parsed.data.manifests.some(
+			(manifest) => manifest.kind === "HLS" && !manifest.drmKind,
+		)
+	)
+		return [];
 	const plan = parsed.data,
 		links = manifestPlaybackLinks(plan, []);
 	const shared = sharedAzureContainers(plan);
+	const accounts = plan.outputs.some(
+		(output) => output.kind === "AZURE" && output.expectedAccountName,
+	)
+		? await watchAzureOutputAccounts(prisma, plan)
+		: undefined;
 	return plan.manifests.flatMap((manifest) => {
 		if (manifest.kind !== "HLS" || manifest.drmKind) return [];
 		const output = plan.outputs.find(
@@ -67,8 +78,9 @@ export async function libraryEditingHlsOutputs(
 		if (
 			!output ||
 			(output.kind === "AZURE" &&
-				!output.expectedAccountName &&
-				shared.has(output.container))
+				(output.expectedAccountName
+					? output.expectedAccountName !== accounts?.get(output.credentialId)
+					: shared.has(output.container)))
 		)
 			return [];
 		const locator = vmafSourceFor(output);

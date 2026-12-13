@@ -25,6 +25,7 @@ import { AssociationReview } from "./association-review";
 import {
 	GenerationSettings,
 	type GenerationSettingsValue,
+	storyCudaSettings,
 	withTrailerIntent,
 } from "./generation-settings";
 import { productionFailure, useProductionCopy } from "./production-copy";
@@ -48,6 +49,7 @@ type Props = {
 	trailer?: LocalStoryTrailerIntent;
 	hasAudio?: boolean;
 	localStoryAvailable?: boolean;
+	asrCudaConfigured?: boolean;
 	captionTranslationAvailable?: boolean;
 	initialSettings?: GenerationSettingsValue;
 	labels?: { title: string; help: string; submit: string };
@@ -78,6 +80,7 @@ function GenerationControlsView({
 	trailer,
 	hasAudio,
 	localStoryAvailable = false,
+	asrCudaConfigured = false,
 	captionTranslationAvailable = false,
 	initialSettings,
 	labels,
@@ -91,7 +94,7 @@ function GenerationControlsView({
 		router = useRouter();
 	const { t } = useT();
 	const canMutate = useMutationAccess("library.edits.edit");
-	const [settings, setSettings] = useState<GenerationSettingsValue>(
+	const [preferences, setSettings] = useState<GenerationSettingsValue>(
 		initialSettings ?? {
 			policy:
 				renderMode === "DRAFT"
@@ -117,6 +120,16 @@ function GenerationControlsView({
 						},
 					}
 				: {}),
+		},
+	);
+	const { settings, allowCuda, cudaUnavailable } = storyCudaSettings(
+		preferences,
+		{
+			renderMode,
+			localStoryAvailable,
+			asrCudaConfigured,
+			hasAudio,
+			trailer,
 		},
 	);
 	const tuple = `${mediaVersionId}:${analysisRevisionId}`;
@@ -161,10 +174,12 @@ function GenerationControlsView({
 		busy ||
 		!canMutate ||
 		(renderMode === "DRAFT" && !actorIdentity);
+	const mustClearCuda = cudaUnavailable && !uncertain;
 	const settingsForm = (
 		<GenerationSettings
 			allowPresentation={renderMode === "DRAFT"}
 			allowLocalStory={localStoryAvailable}
+			allowCuda={allowCuda}
 			allowJapaneseCaptions={captionTranslationAvailable}
 			trailerMode={Boolean(trailer)}
 			value={hasAudio === false ? { ...settings, captions: "OFF" } : settings}
@@ -180,6 +195,7 @@ function GenerationControlsView({
 	async function start() {
 		if (
 			blocked ||
+			mustClearCuda ||
 			submitting.current ||
 			verifiedTuple !== tuple ||
 			targetDurationFrames === null
@@ -322,6 +338,11 @@ function GenerationControlsView({
 			) : (
 				settingsForm
 			)}
+			{mustClearCuda && (
+				<p role="alert" className="text-amber-300 text-sm">
+					{c.asrCudaError}
+				</p>
+			)}
 			{hasAudio === false && (
 				<p className="text-sm text-zinc-400">{c.noAudio}</p>
 			)}
@@ -354,6 +375,7 @@ function GenerationControlsView({
 							className="w-full whitespace-normal"
 							disabled={
 								blocked ||
+								mustClearCuda ||
 								verifiedTuple !== tuple ||
 								targetDurationFrames === null
 							}

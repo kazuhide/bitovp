@@ -98,12 +98,22 @@ it.each([
 	[
 		"en",
 		"LOCAL_STORY_TRANSCRIPT_REQUIRED",
-		"Trailer planning requires a transcript for the full source. Check the transcription settings and try again.",
+		"This edit requires a transcript for the full source. Check the transcription settings and try again.",
 	],
 	[
 		"ja",
 		"LOCAL_STORY_TRANSCRIPT_REQUIRED",
-		"予告編の作成には、素材の全編の文字起こしが必要です。文字起こしの設定を確認してください。",
+		"この編集には、素材全編の文字起こしが必要です。文字起こしの設定を確認してください。",
+	],
+	[
+		"en",
+		"ASR_CUDA_NOT_VERIFIED",
+		"CUDA transcription is unavailable. Check the worker configuration or start a new project with CUDA off.",
+	],
+	[
+		"ja",
+		"ASR_CUDA_CONFIGURATION_CHANGED",
+		"CUDA で文字起こしできません。ワーカーの設定を確認するか、CUDA をオフにして新しいプロジェクトを作成してください。",
 	],
 ] as const)("shows the transcript guidance for %s %s", async (locale, error, message) => {
 	mocks.api.mockResolvedValue({ ...task("ERROR"), renderMode: "DRAFT", error });

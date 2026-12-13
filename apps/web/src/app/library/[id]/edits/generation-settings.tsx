@@ -22,6 +22,34 @@ export type GenerationSettingsValue = Omit<
 	| "renderMode"
 	| "draftPolicyVersion"
 >;
+/** A capability refresh must not silently downgrade a checked CUDA request. */
+export function storyCudaSettings(
+	value: GenerationSettingsValue,
+	options: {
+		renderMode?: "DRAFT" | "EXPORT";
+		localStoryAvailable?: boolean;
+		asrCudaConfigured?: boolean;
+		hasAudio?: boolean;
+		trailer?: LocalStoryTrailerIntent;
+	},
+) {
+	const eligible =
+		options.renderMode === "DRAFT" &&
+		options.hasAudio !== false &&
+		(value.policy === "LOCAL_STORY" || !!options.trailer) &&
+		!value.storySceneId &&
+		!value.storyWorkflowVersion;
+	const configured =
+		options.localStoryAvailable === true && options.asrCudaConfigured === true;
+	const selected = value.asrBackend === "cuda";
+	return {
+		settings:
+			eligible || !selected ? value : { ...value, asrBackend: undefined },
+		allowCuda: eligible && (configured || selected),
+		cudaUnavailable: eligible && selected && !configured,
+	};
+}
+
 export function withTrailerIntent(
 	settings: GenerationSettingsValue,
 	trailer?: LocalStoryTrailerIntent,
@@ -55,6 +83,7 @@ export function GenerationSettings({
 	hasAudio,
 	allowPresentation = false,
 	allowLocalStory = false,
+	allowCuda = false,
 	allowJapaneseCaptions = false,
 	trailerMode = false,
 }: {
@@ -64,6 +93,7 @@ export function GenerationSettings({
 	hasAudio?: boolean;
 	allowPresentation?: boolean;
 	allowLocalStory?: boolean;
+	allowCuda?: boolean;
 	allowJapaneseCaptions?: boolean;
 	trailerMode?: boolean;
 }) {
@@ -108,6 +138,8 @@ export function GenerationSettings({
 								onChange({
 									...value,
 									policy,
+									asrBackend:
+										policy === "LOCAL_STORY" ? value.asrBackend : undefined,
 									query:
 										policy === "AUTO" || policy === "LOCAL_STORY"
 											? undefined
@@ -459,6 +491,28 @@ export function GenerationSettings({
 					</div>
 				</div>
 			</div>
+			{allowCuda && (
+				<div className="flex items-center gap-1 text-sm">
+					<label className="flex items-center gap-3">
+						<input
+							type="checkbox"
+							className="accent-emerald-600"
+							checked={value.asrBackend === "cuda"}
+							disabled={disabled}
+							onChange={(event) =>
+								onChange({
+									...value,
+									asrBackend: event.target.checked ? "cuda" : undefined,
+								})
+							}
+						/>
+						{c.asrCuda}
+					</label>
+					<EditingHelp label={c.asrCuda}>
+						<p>{c.asrCudaHelp}</p>
+					</EditingHelp>
+				</div>
+			)}
 			<Field label={c.language} htmlFor={`${id}-language`}>
 				<SelectNative
 					id={`${id}-language`}

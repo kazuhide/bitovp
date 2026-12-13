@@ -22,7 +22,12 @@ import {
 	loadAutomaticEditingCandidates,
 	readAutomaticEditingOutputIdentity,
 } from "./library-editing-candidates";
-import { EditingRequestError, json, mediaView } from "./library-editing-common";
+import {
+	configuredAsrCudaDigest,
+	EditingRequestError,
+	json,
+	mediaView,
+} from "./library-editing-common";
 import { resolveAutomaticEditingContext } from "./library-editing-context";
 import { isClipEditingAvailable } from "./library-editing-feature";
 import { libraryEditingHlsOutputs } from "./library-editing-hls-output";
@@ -172,6 +177,8 @@ export async function editingEligibility(sourceId: string) {
 		sourceId,
 		storyAvailable: false,
 		localStoryAvailable,
+		asrCudaConfigured:
+			localStoryAvailable && configuredAsrCudaDigest() !== undefined,
 		captionTranslationAvailable: localStoryAvailable,
 		automatic,
 		files: [

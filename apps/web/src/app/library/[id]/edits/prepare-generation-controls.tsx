@@ -34,6 +34,7 @@ import { type EditingEligibility, MediaPreparation } from "./editing-forms";
 import {
 	GenerationSettings,
 	type GenerationSettingsValue,
+	storyCudaSettings,
 	withTrailerIntent,
 } from "./generation-settings";
 import { productionFailure, useProductionCopy } from "./production-copy";
@@ -160,7 +161,7 @@ export function PrepareGenerationControls({
 	const progressLabel =
 		renderMode === "DRAFT" ? c.projectProgress : c.progressTitle;
 	const startingLabel = renderMode === "DRAFT" ? c.projectProgress : c.starting;
-	const [settings, setSettings] = useState<GenerationSettingsValue>({
+	const [preferences, setSettings] = useState<GenerationSettingsValue>({
 		policy:
 			renderMode === "DRAFT"
 				? eligibility.localStoryAvailable
@@ -186,6 +187,16 @@ export function PrepareGenerationControls({
 				}
 			: {}),
 	});
+	const { settings, allowCuda, cudaUnavailable } = storyCudaSettings(
+		preferences,
+		{
+			renderMode,
+			localStoryAvailable: eligibility.localStoryAvailable,
+			asrCudaConfigured: eligibility.asrCudaConfigured,
+			hasAudio,
+			trailer,
+		},
+	);
 	const [view, setView] = useState<View>({ phase: "draft" }),
 		[reviewVerified, setReviewVerified] = useState(false),
 		[reviewVersion, setReviewVersion] = useState(0),
@@ -297,6 +308,7 @@ export function PrepareGenerationControls({
 	const blocked =
 		disabled || !canPrepare || !canEdit || actorIdentity === null || reserved;
 	const selectable =
+		!cudaUnavailable &&
 		eligibility.analyses.some((a) => a.id === analysisRevisionId) &&
 		targetDurationFrames !== null;
 	const requestSignal = (intent: Intent) =>
@@ -627,6 +639,11 @@ export function PrepareGenerationControls({
 				<p className="text-sm text-zinc-400">{c.readOnly}</p>
 			)}
 			{typeof children === "function" ? children(`${id}-create`) : children}
+			{cudaUnavailable && !reserved && (
+				<p role="alert" className="text-amber-300 text-sm">
+					{c.asrCudaError}
+				</p>
+			)}
 			{view.intent && (
 				<dl className="space-y-1 break-words text-sm text-zinc-300">
 					<div>
@@ -689,6 +706,7 @@ export function PrepareGenerationControls({
 									allowPresentation={renderMode === "DRAFT"}
 									trailerMode={Boolean(trailer)}
 									allowLocalStory={eligibility.localStoryAvailable === true}
+									allowCuda={allowCuda}
 									allowJapaneseCaptions={
 										eligibility.captionTranslationAvailable === true
 									}
@@ -737,6 +755,7 @@ export function PrepareGenerationControls({
 								allowPresentation={renderMode === "DRAFT"}
 								trailerMode={Boolean(trailer)}
 								allowLocalStory={eligibility.localStoryAvailable === true}
+								allowCuda={allowCuda}
 								allowJapaneseCaptions={
 									eligibility.captionTranslationAvailable === true
 								}
@@ -790,6 +809,7 @@ export function PrepareGenerationControls({
 						allowPresentation={renderMode === "DRAFT"}
 						trailerMode={Boolean(trailer)}
 						allowLocalStory={eligibility.localStoryAvailable === true}
+						allowCuda={allowCuda}
 						allowJapaneseCaptions={
 							eligibility.captionTranslationAvailable === true
 						}

@@ -34,7 +34,9 @@ CUDA tasks wait for a Worker configured with their pinned digest. The temporary 
 
 ## Generate a whole-source story
 
-Use the authenticated `POST /api/library/media-tasks` endpoint with the usual local-story permissions and model configuration. Supply a fresh request key and matching media, analysis and content UUIDs in place of the example values. The server supplies the executable digest. Clients cannot supply a binary path or proof.
+In Content Library, open **Caption, framing and scene settings** on a story-led project and select **Transcribe with CUDA**. The checkbox starts unchecked and appears when local editing is available, the web server has a valid executable digest and the source is eligible for whole-source transcription. The setting indicates configuration. A matching worker must still claim the task.
+
+For API clients, use the authenticated `POST /api/library/media-tasks` endpoint with the usual local-story permissions and model configuration. Supply a fresh request key and matching media, analysis and content UUIDs in place of the example values. The server supplies the executable digest. Clients cannot supply a binary path or proof.
 
 ```json
 {

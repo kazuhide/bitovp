@@ -170,9 +170,11 @@ beforeEach(() => {
 	);
 });
 it.each([
-	"READY",
-	"NEEDS_PREPARATION",
-] as const)("uses the configured local story default through the %s automatic entry", async (status) => {
+	["READY", false],
+	["READY", true],
+	["NEEDS_PREPARATION", false],
+	["NEEDS_PREPARATION", true],
+] as const)("uses local story through %s with CUDA selected %s", async (status, cuda) => {
 	const data = eligibility({
 		status,
 		preparation:
@@ -188,7 +190,14 @@ it.each([
 				: null,
 	});
 	data.localStoryAvailable = true;
+	data.asrCudaConfigured = true;
 	renderWithQuery(tree(data));
+	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	const checkbox = screen.getByRole("checkbox", {
+		name: "Transcribe with CUDA",
+	});
+	expect(checkbox).not.toBeChecked();
+	if (cuda) fireEvent.click(checkbox);
 	if (status === "READY")
 		fireEvent.click(
 			screen.getByRole("button", { name: "Association checked" }),
@@ -200,7 +209,10 @@ it.each([
 		),
 	);
 	const call = posts().find(([url]) => url === "/api/library/media-tasks");
-	expect(JSON.parse(String(call?.[1].body)).parameters).toMatchObject({
+	const { parameters } = JSON.parse(String(call?.[1].body));
+	if (cuda) expect(parameters.asrBackend).toBe("cuda");
+	else expect(parameters).not.toHaveProperty("asrBackend");
+	expect(parameters).toMatchObject({
 		policy: "LOCAL_STORY",
 		storyMode: "AUTO",
 		renderMode: "DRAFT",

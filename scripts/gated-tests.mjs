@@ -128,7 +128,7 @@ export const REDIS = {
 			"src/handlers.redis.integration.test.ts": 1,
 			"src/live-capacity.redis.integration.test.ts": 1,
 			"src/tenant/redis.integration.test.ts": 1,
-			"src/system-sweeps.redis.integration.test.ts": 1,
+			"src/system-sweeps.redis.integration.test.ts": 2,
 		},
 	},
 	web: {

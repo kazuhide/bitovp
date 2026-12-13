@@ -179,6 +179,21 @@ attempt after a one-second delay. It never replaces an unavailable shared
 budget with fresh process-local credit. Development without a configured
 Redis URL and isolated unit tests use local counters.
 
+### Periodic worker tasks
+
+Workers sharing a Redis database coordinate polling per organization for
+watch folders, library analysis, usage statistics, origin monitoring,
+inspection recovery, abandoned probes, cloud VMAF and history cleanup.
+A replica renews its claim every ten seconds while the pass runs. An idle
+claim suppresses redundant passes until the next interval. A lost worker's
+active claim expires after 30 seconds. A failed Redis admission skips that
+pass. The next scheduled pass retries it.
+
+Database claims and queue job IDs remain authoritative after failover.
+Host-local cleanup, hardware availability, urgent stop recovery and
+event-driven work keep their existing ownership rules. These settings do
+not make worker-local files available to another host.
+
 ### Redis queue memory
 
 The worker removes each finished periodic Live heartbeat and slate promotion

@@ -13,7 +13,7 @@ import {
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import type { FileQcAudioSeries } from "../file-qc-series";
 import {
 	type FileQcDetail,
@@ -53,7 +53,8 @@ export function ReviewStudio({
 	more,
 	renderDetail,
 }: Props) {
-	const { t, locale } = useT();
+	const { t } = useT();
+	const labelsByRule = useNamespace("fileQc").studio.rule;
 	const panel = useRef<HTMLDivElement>(null);
 	const [expanded, expand] = useState(false);
 	const [enabled, enable] = useState(false);
@@ -197,7 +198,7 @@ export function ReviewStudio({
 						}}
 						className="wrap-anywhere font-medium underline underline-offset-4"
 					>
-						{findingLabel(item, locale)} ·{" "}
+						{findingLabel(item, labelsByRule)} ·{" "}
 						{item.startSec === null
 							? t("fileQc.studio.global")
 							: clock(item.startSec * 1000)}

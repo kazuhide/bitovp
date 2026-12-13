@@ -10,7 +10,10 @@ import {
 	POST as createJob,
 	GET as lookupJob,
 } from "@/app/api/encoding-jobs/route";
-import { WORK_ORDER_PREVIEW_CHANGED } from "@/app/vod/intake/contract";
+import {
+	WORK_ORDER_PREVIEW_CHANGED,
+	WORK_ORDER_RECEIPT_PENDING,
+} from "@/app/vod/intake/contract";
 import { roleAtLeast } from "@/lib/auth/roles";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
@@ -21,18 +24,27 @@ import { getServerContext } from "@/lib/server/context";
 import { changedCreationSession } from "@/lib/server/create-request";
 import { jsonError, routeError, validationError } from "@/lib/server/http";
 import {
+	registerWorkOrderBatch,
+	sealWorkOrderRow,
+	workOrderRequestKey,
+	workOrderScope,
+} from "@/lib/server/work-order-batch";
+import {
 	allowedWorkOrderRegions,
 	prepareWorkOrders,
 	workOrderPreview,
 } from "@/lib/server/work-order-preflight";
 
-const body = z.strictObject({
+const inputSchema = z.strictObject({
 	format: z.enum(["JSON", "XML"]),
 	document: z.string().min(1).max(MAX_WORK_ORDER_BYTES),
 	mapping: workOrderMappingSchema.optional(),
 	defaultTemplateId: z.uuid().optional(),
 	seed: z.string().regex(/^[a-f0-9]{32}$/u),
 	aisaSelection: z.enum(["OFF", "FLAGGED", "ALL"]),
+});
+const previewSchema = inputSchema.extend({
+	managedBatch: z.literal(true).optional(),
 	pricing: z.strictObject({
 		contractUsdPerBillableMinute: z.number().nonnegative().max(100).optional(),
 		monthlyRepeats: z.number().int().min(1).max(1_000_000),
@@ -46,6 +58,8 @@ const body = z.strictObject({
 		})
 		.optional(),
 });
+
+const openSchema = inputSchema.extend({ operation: z.literal("OPEN_BATCH") });
 
 // JSON escape sequences can occupy six wire bytes per decoded character.
 const MAX_BODY_BYTES = 6 * MAX_WORK_ORDER_BYTES + 64 * 1024;
@@ -103,17 +117,68 @@ export async function POST(req: Request) {
 			!roleAtLeast(ctx.tenant.role, "OPERATOR")
 		)
 			return jsonError(403, "An organization operator is required");
-		const payload = body.safeParse(await boundedJson(req));
+		const requestBody = await boundedJson(req);
+		if (
+			requestBody &&
+			typeof requestBody === "object" &&
+			"operation" in requestBody
+		) {
+			const checked = openSchema.safeParse(requestBody);
+			if (!checked.success) return validationError(checked.error);
+			const changed = changedCreationSession(req, ctx.tenant);
+			if (changed) return changed;
+			if (!req.headers.has(CREATE_SESSION_HEADER))
+				return jsonError(400, "A creation session is required");
+			const input = checked.data;
+			const orders = importWorkOrders(input);
+			const batch = await registerWorkOrderBatch(
+				ctx.prisma,
+				workOrderScope(ctx.tenant, input),
+				input.seed,
+				orders,
+			);
+			return batch
+				? NextResponse.json(batch, {
+						headers: { "cache-control": "private, no-store" },
+					})
+				: jsonError(409, "Batch identity conflict", {
+						code: WORK_ORDER_RECEIPT_PENDING,
+					});
+		}
+		const payload = previewSchema.safeParse(requestBody);
 		if (!payload.success) return validationError(payload.error);
 		const input = payload.data;
 		const { submit } = input;
+		// A tab loaded before server batches existed still sends a creation
+		// session and a deterministic row key. Bind it to the same ledger.
+		const browserBatch = req.headers.has(CREATE_SESSION_HEADER);
 		if (submit) {
 			const changed = changedCreationSession(req, ctx.tenant);
 			if (changed) return changed;
 			const key = req.headers.get("Idempotency-Key");
 			if (!key || !/^[a-zA-Z0-9._:-]{1,200}$/u.test(key))
 				return jsonError(400, "A valid Idempotency-Key is required");
-			if (req.headers.has(CREATE_SESSION_HEADER)) {
+			if (
+				(input.managedBatch && !browserBatch) ||
+				(browserBatch && key !== workOrderRequestKey(input.seed, submit.id))
+			)
+				return jsonError(400, "Invalid batch row key");
+			if (browserBatch) {
+				if (!input.managedBatch) {
+					const orders = importWorkOrders(input);
+					if (!orders.some(({ id }) => id === submit.id))
+						return jsonError(400, "Unknown work order");
+					const registered = await registerWorkOrderBatch(
+						ctx.prisma,
+						workOrderScope(ctx.tenant, input),
+						input.seed,
+						orders,
+					);
+					if (registered?.seed !== input.seed)
+						return jsonError(409, "Refresh the registered work order batch", {
+							code: WORK_ORDER_RECEIPT_PENDING,
+						});
+				}
 				const existing = await lookupJob(
 					jobRequest(req, undefined, submit.digest),
 				);
@@ -149,7 +214,27 @@ export async function POST(req: Request) {
 						errors: prepared?.row.errors ?? [],
 					},
 				);
-			return createJob(jobRequest(req, prepared.launchBody));
+			if (
+				browserBatch &&
+				!(await sealWorkOrderRow(
+					ctx.prisma,
+					workOrderScope(ctx.tenant, input),
+					input.seed,
+					workOrderRequestKey(input.seed, submit.id),
+					submit.digest,
+				))
+			)
+				return jsonError(409, "Batch identity or launch digest changed", {
+					code: WORK_ORDER_RECEIPT_PENDING,
+				});
+			const response = await createJob(jobRequest(req, prepared.launchBody));
+			// Only the ordinary VOD route's fresh 201 follows a successful
+			// queue.add. A unique-key race can still return a 200 replay here.
+			if (!input.managedBatch || response.status !== 201) return response;
+			return NextResponse.json(
+				{ ...(await response.json()), enqueueConfirmed: true },
+				{ status: 201, headers: { "cache-control": "private, no-store" } },
+			);
 		}
 		return NextResponse.json(
 			workOrderPreview(result, input.pricing, regions.size > 0),

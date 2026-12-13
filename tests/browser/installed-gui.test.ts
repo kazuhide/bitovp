@@ -11,7 +11,7 @@ import {
 	test,
 } from "@playwright/test";
 import { CREATE_SESSION_HEADER } from "../../apps/web/src/lib/creation-submission-contract";
-import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 import type { NativeOperationReceipt } from "../../apps/web/src/lib/native-account-operations";
 import { liveChannelPlanSchema } from "../../packages/core/src/live/schema";
 import { encodingPlanSchema } from "../../packages/core/src/plan/schema";
@@ -1712,6 +1712,9 @@ test("remove and restore Library registration through the authenticated API", as
 test("decode and seek QC comparison previews and inspect violin distributions", async ({
 	browser,
 }, info) => {
+	// This one case covers 42 cold navigations across VMAF, CAMBI,
+	// combined scores, synchronized playback and HDR on a shared runner.
+	test.setTimeout(150_000);
 	await verifyQcComparisonBrowser(
 		browser,
 		fixture.baseURL,

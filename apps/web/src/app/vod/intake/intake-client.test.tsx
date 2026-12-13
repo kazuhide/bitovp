@@ -83,12 +83,23 @@ function network({ preview, queue, lookup, readSession }: TestNetwork = {}) {
 		if (url === "/api/presets") return [];
 		if (url === "/api/work-orders") {
 			const request = JSON.parse(String(init?.body));
-			if (request.submit) return queue?.(request, new Headers(init?.headers));
+			if (request.operation === "OPEN_BATCH")
+				return { seed: request.seed, rows: {} };
+			if (request.submit)
+				return {
+					status: "QUEUED",
+					enqueueConfirmed: true,
+					...(await queue?.(request, new Headers(init?.headers))),
+				};
 			return await (preview?.(request) ??
 				fixture(request.document === alpha ? "Alpha" : "Beta"));
 		}
 		if (url === "/api/encoding-jobs" && init?.method === "GET")
-			return lookup?.(new Headers(init.headers));
+			return {
+				status: "RUNNING",
+				replayed: true,
+				...(await lookup?.(new Headers(init.headers))),
+			};
 		throw new Error(`Unexpected test request ${url}`);
 	});
 }
@@ -501,4 +512,213 @@ describe("work order receipt recovery before a new template preview", () => {
 			forRow("Alpha").getByRole("button", { name: "Queue encoding" }),
 		).toBeEnabled();
 	});
+});
+
+it("queues eligible rows serially, stops at an uncertain response and preserves accepted links", async () => {
+	const sent: string[] = [];
+	network({
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "Blocked", "B", "C"].map((id) => ({
+					...commonRow,
+					id,
+					name: id,
+					...(id === "Blocked" && {
+						errors: ["PUBLIC_READ"],
+						launchDigest: undefined,
+					}),
+				})),
+			),
+		queue: (request) => {
+			sent.push(request.submit.id);
+			if (request.submit.id === "B") throw new Error("Response unavailable");
+			return { id: firstJob };
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const button = await screen.findByRole("button", {
+		name: "Queue all eligible orders (3)",
+	});
+	fireEvent.click(button);
+	fireEvent.click(button);
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		"B · The work order request failed.",
+	);
+	expect(sent).toEqual(["A", "B"]);
+	expect(
+		forRow("A").getByRole("link", { name: "Open queued job" }),
+	).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	expect(forRow("Blocked").getByRole("button")).toBeDisabled();
+	expect(forRow("C").getByRole("button")).toBeEnabled();
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 1 / 4");
+});
+
+it.each([
+	"unmount",
+	"pagehide",
+] as const)("leaves later rows unsubmitted after %s during a launch", async (mode) => {
+	let accept!: (value: { id: string }) => void;
+	const firstLaunch = new Promise<{ id: string }>((resolve) => {
+		accept = resolve;
+	});
+	const queue = vi.fn(() => firstLaunch);
+	network({
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+		queue,
+	});
+	const view = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Queue all eligible orders (2)",
+		}),
+	);
+	await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
+	if (mode === "unmount") view.unmount();
+	else {
+		fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+		fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+		expect(screen.queryByRole("heading", { name: "A" })).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Preview work orders" }),
+		).toBeEnabled();
+	}
+	await act(async () => {
+		accept({ id: firstJob });
+		await firstLaunch;
+	});
+	expect(queue).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+	"ERROR",
+	"CANCELED",
+	"QC_FAILED",
+	"DRAFT",
+])("stops a bulk retry on a replayed %s receipt and keeps the existing job link", async (status) => {
+	const queue = vi
+		.fn()
+		.mockRejectedValueOnce(new Error("queue.add failed"))
+		.mockResolvedValueOnce({ id: firstJob, status, replayed: true });
+	const preview = () =>
+		fixture(
+			"Batch",
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+		);
+	network({ preview, queue, lookup: () => ({ id: firstJob, status }) });
+	const view = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const all = await screen.findByRole("button", {
+		name: "Queue all eligible orders (2)",
+	});
+	fireEvent.click(all);
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		"The work order request failed.",
+	);
+	fireEvent.click(all);
+	const link = { name: `Review job (${status})` };
+	expect(await forRow("A").findByRole("link", link)).toHaveAttribute(
+		"href",
+		`/vod/jobs/${firstJob}`,
+	);
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		`Check the existing job before continuing. (${status})`,
+	);
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+	expect(queue).toHaveBeenCalledTimes(2);
+	expect(forRow("B").getByRole("button")).toBeEnabled();
+	view.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("link", link);
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+	expect(queue).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+	"replayed",
+	"legacy",
+] as const)("holds the batch while a %s QUEUED job could still fail enqueue", async (kind) => {
+	const queue = vi
+		.fn()
+		.mockRejectedValueOnce(new Error("lost response"))
+		.mockResolvedValueOnce({
+			id: firstJob,
+			status: "QUEUED",
+			...(kind === "replayed"
+				? { replayed: true }
+				: { enqueueConfirmed: undefined }),
+		})
+		.mockResolvedValueOnce({ id: secondJob, status: "QUEUED" });
+	const preview = () =>
+		fixture(
+			"Batch",
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+		);
+	let state = "QUEUED";
+	const lookup = vi.fn(() => ({ id: firstJob, status: state }));
+	network({ preview, queue, lookup });
+	const initial = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const all = await screen.findByRole("button", {
+		name: "Queue all eligible orders (2)",
+	});
+	fireEvent.click(all);
+	await screen.findByRole("alert");
+	fireEvent.click(all);
+	await waitFor(() => expect(queue).toHaveBeenCalledTimes(2));
+	const blocked = async () => {
+		const link = await screen.findByRole("link", {
+			name: "Review job (QUEUED)",
+		});
+		expect(link).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+		expect(
+			screen.getByRole("button", { name: /Queue all eligible orders/ }),
+		).toBeDisabled();
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(screen.getByText(/Queue delivery is unconfirmed/)).toBeVisible();
+	};
+	await blocked();
+	expect(queue.mock.calls[0]?.[1].get("Idempotency-Key")).toBe(
+		queue.mock.calls[1]?.[1].get("Idempotency-Key"),
+	);
+	initial.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await blocked();
+	expect(queue).toHaveBeenCalledTimes(2);
+	state = kind === "legacy" ? "ERROR" : "RUNNING";
+	await previewButton();
+	if (state === "ERROR") {
+		await screen.findByRole("link", { name: "Review job (ERROR)" });
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+		expect(queue).toHaveBeenCalledTimes(2);
+	} else {
+		const next = await screen.findByRole("button", {
+			name: "Queue all eligible orders (1)",
+		});
+		expect(next).toBeEnabled();
+		fireEvent.click(next);
+		await waitFor(() =>
+			expect(screen.getByRole("status")).toHaveTextContent("Queued 2 / 2"),
+		);
+		expect(queue.mock.calls.map(([request]) => request.submit.id)).toEqual([
+			"A",
+			"A",
+			"B",
+		]);
+	}
 });

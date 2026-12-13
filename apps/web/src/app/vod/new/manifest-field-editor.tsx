@@ -3,8 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
-import { type Translator, useT } from "@/lib/i18n/context";
-import { en } from "@/lib/i18n/messages/en";
+import { type Translator, useNamespace, useT } from "@/lib/i18n/context";
 import { cn } from "@/lib/utils";
 import type {
 	Bag,
@@ -470,14 +469,13 @@ function ManifestControl({
 }) {
 	const { t } = useT();
 	const label = fieldLabel(field, t);
+	const { choices } = useNamespace("manifestDetail");
 	const options = field.resource
 		? resources[field.resource]
 		: field.values?.map((value) => ({
 				value,
-				label: Object.hasOwn(en.manifestDetail.choices, value)
-					? t(
-							`manifestDetail.choices.${value as keyof typeof en.manifestDetail.choices}`,
-						)
+				label: Object.hasOwn(choices, value)
+					? t(`manifestDetail.choices.${value as keyof typeof choices}`)
 					: value,
 			}));
 	const shortText = ["language", "lang", "assocLanguage"].includes(field.name);

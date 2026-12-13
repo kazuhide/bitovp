@@ -5,6 +5,7 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 import { WebhooksClient } from "./webhooks-client";
 
 vi.mock("@/lib/api", () => ({
@@ -35,7 +36,7 @@ it.each([
 		});
 		clients.push(client);
 		return (
-			<LocaleProvider locale="en">
+			<LocaleProvider locale="en" messages={messagesFor("en")}>
 				<QueryClientProvider client={client}>
 					<WebhooksClient
 						ingress={{

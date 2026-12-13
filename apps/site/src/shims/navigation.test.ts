@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LOCALE_COOKIE } from "@/lib/i18n";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
+import { LOCALE_COOKIE } from "@/lib/i18n/runtime";
 import { demoLocaleHref } from "./navigation";
 import { SessionMenu } from "./session-menu";
 
@@ -32,6 +33,7 @@ describe("demo language navigation", () => {
 		const html = renderToStaticMarkup(
 			createElement(LocaleProvider, {
 				locale: "ja",
+				messages: messagesFor("ja"),
 				children: createElement(SessionMenu),
 			}),
 		);
@@ -53,6 +55,7 @@ describe("demo language navigation", () => {
 		const html = renderToStaticMarkup(
 			createElement(LocaleProvider, {
 				locale: "en",
+				messages: messagesFor("en"),
 				children: createElement(SessionMenu),
 			}),
 		);

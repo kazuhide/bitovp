@@ -8,6 +8,7 @@ import { ORGANIZATION_HEADER } from "@/lib/auth/tenancy";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LOCALE_COOKIE, resolveLocale } from "@/lib/i18n";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { domainMessages } from "@/lib/i18n/domains";
 import { rootMetadata } from "@/lib/i18n/metadata";
 import { readFeatureFlags } from "@/lib/server/feature-flags";
 import { resolveTheme, THEME_COOKIE } from "@/lib/theme";
@@ -77,7 +78,10 @@ export default async function RootLayout({
 	return (
 		<html lang={locale} data-theme={theme}>
 			<body className="min-h-screen bg-zinc-950 font-sans text-zinc-200 antialiased">
-				<LocaleProvider locale={locale}>
+				<LocaleProvider
+					locale={locale}
+					messages={domainMessages(locale, "shared")}
+				>
 					<FeatureFlagsProvider
 						flags={flags}
 						encodingExperiments={

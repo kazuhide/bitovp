@@ -52,11 +52,17 @@ const en = {
 	unknown: "Unknown",
 	bundle: "Compatible delivery bundles",
 	bundleNote:
-		"These S3 deliveries can share one encoding at the same relative paths. Queue encoding submits one order at a time.",
+		"These S3 deliveries can share one encoding at the same relative paths. Queueing keeps the orders separate.",
 	saved: "Billable encoding minutes saved",
 	queue: "Queue encoding",
+	queueReady: "Queue all eligible orders",
+	accepted: "Queued",
 	queuing: "Queuing…",
 	queued: "Open queued job",
+	inspectFailed: "Review job",
+	queueFailed: "Check the existing job before continuing.",
+	queueUnconfirmed:
+		"Queue delivery is unconfirmed. Check the job and preview again to continue.",
 	recovered: "Open recovered job",
 	receiptPending:
 		"An earlier submission is still unresolved. Preview again to check its receipt.",
@@ -147,11 +153,17 @@ const ja: typeof en = {
 	unknown: "不明",
 	bundle: "束ねられる納品",
 	bundleNote:
-		"同じ相対パスを使う S3 納品は 1 回のエンコードで配布できます。各案件の投入ボタンは個別に処理します。",
+		"同じ相対パスを使う S3 納品は 1 回のエンコードで配布できます。一括投入でもジョブは案件ごとに作成します。",
 	saved: "削減できる課金エンコード分数",
 	queue: "エンコードを投入",
+	queueReady: "投入可能な案件を一括投入",
+	accepted: "投入済み",
 	queuing: "投入中…",
 	queued: "投入済みジョブを開く",
+	inspectFailed: "ジョブを確認",
+	queueFailed: "既存ジョブの状態を確認してから続けてください。",
+	queueUnconfirmed:
+		"キューへの登録を確認できません。ジョブの状態を確認し、もう一度投入前確認を実行してください。",
 	recovered: "復元したジョブを開く",
 	receiptPending:
 		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",

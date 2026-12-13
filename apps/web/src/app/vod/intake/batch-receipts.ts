@@ -16,7 +16,43 @@ import {
 } from "./contract";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
-const resultSchema = z.object({ id: z.uuid() });
+// A job and its receipt commit before queue.add. Replayed QUEUED rows
+// have no delivery evidence until the worker advances their status.
+const resultSchema = z.object({
+	id: z.uuid(),
+	replayed: z.boolean().optional(),
+	enqueueConfirmed: z.boolean().optional(),
+	status: z.enum([
+		"QUEUED",
+		"RUNNING",
+		"AWAITING_QC",
+		"FINISHED",
+		"DRAFT",
+		"ERROR",
+		"QC_FAILED",
+		"CANCELED",
+	]),
+});
+function jobReceipt(value: unknown, source: "lookup" | "submit") {
+	const {
+		id: resourceId,
+		status: jobStatus,
+		replayed,
+		enqueueConfirmed,
+	} = resultSchema.parse(value);
+	switch (jobStatus) {
+		case "QUEUED":
+			if (source === "lookup" || replayed || !enqueueConfirmed)
+				return { status: "unconfirmed", resourceId, jobStatus } as const;
+			return { status: "accepted", resourceId } as const;
+		case "RUNNING":
+		case "AWAITING_QC":
+		case "FINISHED":
+			return { status: "accepted", resourceId } as const;
+		default:
+			return { status: "failed", resourceId, jobStatus } as const;
+	}
+}
 const batchSchema = z.strictObject({
 	seed: z.string().regex(/^[a-f0-9]{32}$/u),
 	rows: z.record(
@@ -40,8 +76,8 @@ export function workOrderRowKey(seed: string, id: string) {
 	return creationIntentDigest({ seed, id });
 }
 
-/** One verified tab and one immutable input can resume the same batch after
- * a session refresh. Records contain only the seed, row keys and plan digests. */
+/** The server owns the batch seed and submitted digests. Retain old tab
+ * receipts so an upgrade cannot forget a previous in-flight submission. */
 export async function openWorkOrderBatch(
 	input: Omit<WorkOrderPreviewRequest, "seed" | "pricing">,
 	{
@@ -85,8 +121,29 @@ export async function openWorkOrderBatch(
 	}
 
 	const existing = read();
-	const seed = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
-	if (!existing) write({ seed, rows: {} });
+	const proposal = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
+	if (!existing) write({ seed: proposal, rows: {} });
+	beforeSend();
+	const registered = batchSchema.parse(
+		await apiFetch(WORK_ORDER_ENDPOINT, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({
+				...input,
+				operation: "OPEN_BATCH",
+				seed: proposal,
+			}),
+		}),
+	);
+	beforeSend();
+	const currentTab = read();
+	if (!currentTab || currentTab.seed !== proposal) throw storageUnavailable();
+	const { seed } = registered;
+	if (seed !== proposal && Object.keys(currentTab.rows).length)
+		throw storageUnavailable();
+	// Preserve local seals on conflict. The normal digest-bound lookup will
+	// quarantine the row instead of silently adopting a different launch.
+	write({ seed, rows: { ...registered.rows, ...currentTab.rows } });
 
 	function current() {
 		const batch = read();
@@ -101,7 +158,7 @@ export async function openWorkOrderBatch(
 			for (const [key, { requestSha256 }] of Object.entries(current().rows)) {
 				beforeSend();
 				try {
-					const accepted = resultSchema.parse(
+					const receipt = jobReceipt(
 						await apiFetch("/api/encoding-jobs", {
 							method: "GET",
 							cache: "no-store",
@@ -111,8 +168,9 @@ export async function openWorkOrderBatch(
 								[CREATE_REQUEST_DIGEST_HEADER]: requestSha256,
 							},
 						}),
+						"lookup",
 					);
-					receipts.set(key, { status: "accepted", resourceId: accepted.id });
+					receipts.set(key, receipt);
 				} catch (error) {
 					const code = creationErrorCode(error);
 					if (code === CREATE_REQUEST_NOT_FOUND)
@@ -147,15 +205,17 @@ export async function openWorkOrderBatch(
 			batch.rows[key] = row;
 			write(batch);
 			try {
-				return resultSchema.parse(
+				return jobReceipt(
 					await apiFetch(WORK_ORDER_ENDPOINT, {
 						method: "POST",
 						headers: { ...headers, "Idempotency-Key": key },
 						body: JSON.stringify({
 							...request,
+							managedBatch: true,
 							submit: { id, digest: launchDigest },
 						}),
 					}),
+					"submit",
 				);
 			} catch (error) {
 				if (!prior && creationErrorCode(error) === WORK_ORDER_PREVIEW_CHANGED) {

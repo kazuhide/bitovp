@@ -10,7 +10,8 @@ import {
 	type TestInfo,
 } from "@playwright/test";
 import { integer, sample } from "fast-check";
-import { LOCALE_COOKIE, messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
+import { LOCALE_COOKIE } from "../../apps/web/src/lib/i18n/runtime";
 import { QUEUE_NAMES } from "../../packages/core/src/queues";
 import { FEATURE_FLAGS_KEY } from "../../packages/core/src/settings/feature-flags";
 import { verifyInstalledListReturn } from "./installed-list-return";

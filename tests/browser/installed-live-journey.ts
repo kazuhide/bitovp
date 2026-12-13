@@ -1,5 +1,5 @@
 import { type Browser, expect } from "@playwright/test";
-import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 import { liveChannelPlanSchema } from "../../packages/core/src/live/schema";
 import {
 	createInstalledJourneyAccount,

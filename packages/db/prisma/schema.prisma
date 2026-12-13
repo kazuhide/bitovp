@@ -239,6 +239,21 @@ enum FileQcPublicationPhase {
   CANCELED
 }
 
+/// Actor and input digest to stable launch namespace. Submitted row keys map
+/// to launch digests only. CreateRequest remains the acceptance authority.
+model WorkOrderBatch {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  scopeHash String @db.Char(64)
+  seed String @db.Char(32)
+  submitted Json @default("{}")
+  createdAt DateTime @default(now())
+
+  @@id([organizationId, scopeHash])
+  @@unique([organizationId, seed])
+}
+
 /// Durable acceptance receipt for a paid GUI create request. Kept after deletion
 /// and reset so a delayed retry cannot create another resource.
 model CreateRequest {
@@ -3512,6 +3527,7 @@ model Organization {
   liveStopNotificationRows LiveStopNotification[]
   bitmovinAccountRows BitmovinAccount[]
   storageLocationPresetRows StorageLocationPreset[]
+  workOrderBatches WorkOrderBatch[]
   createRequestRows CreateRequest[]
   nativeCodecConfigurationRows NativeCodecConfiguration[]
   nativeEncodingOperationRows NativeEncodingOperation[]

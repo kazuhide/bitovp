@@ -31,7 +31,7 @@ describe("reset selection", () => {
 		];
 		expect(new Set(classified).size).toBe(classified.length);
 		expect(classified.sort()).toEqual(models.sort());
-		expect(models).toHaveLength(78);
+		expect(models).toHaveLength(79);
 		expect(RESET_PROTECTED_EDITING_MODELS).toContain("libraryFlowEvidencePin");
 		expect(RESET_PROTECTED_EDITING_MODELS).toContain("vodClipOperation");
 		expect(RESET_GLOBAL_MODELS).toEqual([
@@ -64,6 +64,7 @@ describe("reset selection", () => {
 		]);
 	});
 	it.each([
+		"workOrderBatch",
 		"createRequest",
 		"liveStopNotification",
 		"encodingResourceRemoval",

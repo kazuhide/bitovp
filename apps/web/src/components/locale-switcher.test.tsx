@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 import { LocaleSwitcher } from "./locale-switcher";
 
 /**
@@ -33,7 +34,7 @@ afterEach(() => {
 
 function renderSwitcher(locale: "en" | "ja" = "en") {
 	return render(
-		<LocaleProvider locale={locale}>
+		<LocaleProvider locale={locale} messages={messagesFor(locale)}>
 			<LocaleSwitcher />
 		</LocaleProvider>,
 	);
@@ -42,7 +43,7 @@ function renderSwitcher(locale: "en" | "ja" = "en") {
 describe("LocaleSwitcher", () => {
 	it("offers a labelled settings selector that persists and reloads", async () => {
 		render(
-			<LocaleProvider locale="en">
+			<LocaleProvider locale="en" messages={messagesFor("en")}>
 				<LocaleSwitcher select />
 			</LocaleProvider>,
 		);

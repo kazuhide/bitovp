@@ -167,6 +167,7 @@ it.each([
 		plan,
 		status: "ERROR",
 		stepLog,
+		queueGeneration: 0,
 		watchedObjects: [],
 	});
 	updateMany.mockResolvedValue({ count: 1 });
@@ -182,7 +183,15 @@ it.each([
 	expect(response.status).toBe(200);
 	expect(updateMany.mock.calls[0]?.[0].data).not.toHaveProperty("plan");
 	expect(updateMany.mock.calls[0]?.[0].data.stepLog).toMatchObject(stepLog);
-	expect(enqueue).toHaveBeenCalledOnce();
+	expect(updateMany.mock.calls[0]?.[0]).toMatchObject({
+		where: { queueGeneration: 0 },
+		data: { queueGeneration: { increment: 2 } },
+	});
+	expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+		"orchestrate",
+		{ encodingJobId: id },
+		expect.objectContaining({ jobId: `${id}-retry-g2` }),
+	);
 });
 
 it.each([
@@ -208,6 +217,7 @@ it.each([
 		plan,
 		status: "ERROR",
 		stepLog,
+		queueGeneration: 1,
 		watchedObjects: [],
 	});
 	credentials.mockResolvedValue(azureCredentials("changed"));
@@ -227,6 +237,15 @@ it.each([
 	expect(enqueue).not.toHaveBeenCalled();
 	credentials.mockResolvedValue(azureCredentials("sdaccount"));
 	expect((await retry(request(), params)).status).toBe(200);
+	expect(updateMany.mock.calls[0]?.[0]).toMatchObject({
+		where: { queueGeneration: 1 },
+		data: { queueGeneration: { increment: 1 } },
+	});
+	expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+		"orchestrate",
+		{ encodingJobId: id },
+		expect.objectContaining({ jobId: `${id}-retry-g2` }),
+	);
 	expect((await rerun(request(), params)).status).toBe(201);
 	expect(await (await bulk(request({ ids: [id] }))).json()).toEqual({
 		created: [{ sourceId: id, newId: "new" }],

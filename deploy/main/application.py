@@ -635,6 +635,13 @@ def queue_file_predates_start(role, root):
     return startup_source_change(root / ".env", False) < started * 1000
 
 
+def file_queue(root, user):
+    url = runtime_setting({}, root, "REDIS_URL")
+    if not url or loaded_settings(root, user, ["REDIS_URL"])["REDIS_URL"] != url:
+        raise RollbackPending("Cannot verify the production queue from the runtime file")
+    return url
+
+
 def bound_queue(transaction, root, views, roles, user, fallback=None):
     # Live units take precedence even during immediate rollback. Never drain
     # the preflight endpoint on behalf of a candidate using a different one.
@@ -648,17 +655,18 @@ def bound_queue(transaction, root, views, roles, user, fallback=None):
                 raise RollbackPending(f"Cannot verify the production queue while {role} is transitioning")
             continue
         environment = process_environment(role, views[role], root, commit)
-        if expected is None:
-            # Old journals only bound values present in /proc at exec time.
-            if "REDIS_URL" not in environment or settings_digest(environment) != transaction["settings"].get(role):
-                raise RollbackPending("Cannot verify the production queue from the previous journal")
+        if expected is None and settings_digest(environment) != transaction["settings"].get(role):
+            raise RollbackPending("Cannot verify the production queue from the previous journal")
         if "REDIS_URL" in environment:
             urls.add(environment["REDIS_URL"])
         else:
             file_roles.append(role)
+    # Old settings hashes cover only inherited values. Require an inherited
+    # anchor before allowing a file-backed peer to agree with it.
+    if expected is None and not urls:
+        raise RollbackPending("Cannot verify the production queue from the previous journal")
     if file_roles:
-        urls.add(runtime_setting({}, root, "REDIS_URL"))
-        urls.add(loaded_settings(root, user, ["REDIS_URL"])["REDIS_URL"])
+        urls.add(file_queue(root, user))
         for role in file_roles:
             if not queue_file_predates_start(role, root):
                 raise RollbackPending(f"Cannot verify the production queue since {role} started")
@@ -668,7 +676,7 @@ def bound_queue(transaction, root, views, roles, user, fallback=None):
     if len(urls) == 1:
         url = urls.pop()
         if url and (expected is None or hashlib.sha256(url.encode()).hexdigest() == expected):
-            return url
+            return url, file_roles
     raise RollbackPending("Cannot verify the production queue for cutover")
 
 
@@ -930,6 +938,32 @@ class Application:
         if view["ActiveState"] != "active":
             systemctl("start", unit_name(role))
 
+    def start_for_cutover(self, role, root, transaction):
+        if unit_view(role)["ActiveState"] == "active":
+            return
+        file_roles = transaction.get("redisFileRoles")
+        if role == "web":
+            # A successful check before stopping the old Worker cannot authorize
+            # reopening admission on a different Worker or queue.
+            worker = unit_view("worker")
+            commit = source_revision(root)
+            wait_for(lambda: worker_queue_connections(root, commit, worker),
+                     "Native Worker queue connections did not start")
+            url, _ = bound_queue(transaction, root, {"worker": worker}, ("worker",), self.user)
+            # An older journal may only identify the surviving Worker. Equal
+            # settings hashes prove the same source for both units. Otherwise
+            # qualify the file a stopped Web could load before starting it.
+            uses_file = ("web" in file_roles if file_roles is not None else
+                         transaction["settings"]["web"] != transaction["settings"]["worker"])
+            if uses_file and file_queue(root, self.user) != url:
+                raise RollbackPending("Cannot verify the production queue before starting Web")
+            if unit_view("worker") != worker:
+                raise RollbackPending("Native worker changed before opening Web admission")
+        elif file_roles and role in file_roles:
+            if hashlib.sha256(file_queue(root, self.user).encode()).hexdigest() != transaction["redisDigest"]:
+                raise RollbackPending("Cannot verify the production queue before starting Worker")
+        self.start(role)
+
     def save(self, transaction):
         atomic_json(self.journal, transaction)
 
@@ -969,12 +1003,12 @@ class Application:
               watch_admission.hold(self.db.command("psql", "bitovp")) as verify):
             for role in roles:
                 workload.check(root, applied, self.config, self.db.sql, redis_url, paired_release=paired_release)
-                former = unit_view(role)
-                if former != views[role]:
-                    raise DeploymentDeferred(f"Native {role} changed after queue verification")
                 verify()
                 if role == "web":
                     verify_web()
+                former = unit_view(role)
+                if former != views[role]:
+                    raise DeploymentDeferred(f"Native {role} changed after queue verification")
                 stop_failure = self.stop(role, former, stop_timeouts[role], verify,
                                          renew_web if role == "web" else None)
                 if unverified and role == roles[-1]:
@@ -1012,13 +1046,20 @@ class Application:
                     candidate_units.append(role)
         roles = tuple(candidate_units)
         if roles:
-            redis_url = bound_queue(transaction, candidate, views, roles, self.user, redis_url)
+            redis_url, files = bound_queue(transaction, candidate, views, roles, self.user, redis_url)
+            if transaction.get("redisDigest") is None:
+                # Keep the verified inherited binding through a crash between
+                # stopping that unit and restarting its file-backed peer.
+                transaction["redisDigest"] = hashlib.sha256(redis_url.encode()).hexdigest()
+                if roles == ROLES and all(view["ActiveState"] == "active" for view in views.values()):
+                    transaction["redisFileRoles"] = files
+                self.save(transaction)
             try:
                 self.stop_admission(candidate, applied, redis_url, paired_release=root,
                                     views=views, roles=roles, unverified=True)
             except DeploymentDeferred as error:
                 if "web" in roles and unit_view("worker")["ActiveState"] == "active":
-                    self.start("web")
+                    self.start_for_cutover("web", candidate, transaction)
                 # The updater reports a deferral as a cutover that has not begun.
                 # This one leaves a candidate that did not pass verification.
                 raise RollbackPending(f"Unverified candidate {candidate.name} is still installed: {error}") from error
@@ -1027,7 +1068,7 @@ class Application:
                                 transaction["original"][role])
         systemctl("daemon-reload")
         for role in reversed(ROLES):
-            self.start(role)
+            self.start_for_cutover(role, root, transaction)
         wait_for(lambda: self.verify_cutover(transaction, root), "Original native release failed to recover")
         baseline = transaction.get("beforeRelease") or self.release_state(root, source_revision(root))
         self.publish_release_state(baseline)
@@ -1123,6 +1164,7 @@ class Application:
             "beforeRelease": before_release, "candidateRelease": candidate_release,
             "settings": {role: settings_digest(environment[role]) for role in ROLES},
             "redisDigest": hashlib.sha256(redis_url.encode()).hexdigest(),
+            "redisFileRoles": [role for role in ROLES if "REDIS_URL" not in environment[role]],
             "original": {role: self.original_overlay(role) for role in ROLES},
             "desired": {role: self.desired_overlay(role, root, env) for role in ROLES},
         }
@@ -1149,12 +1191,9 @@ class Application:
                 self.choose_overlay(role, {transaction["original"][role]}, transaction["desired"][role])
             systemctl("daemon-reload")
             for role in reversed(ROLES):
-                self.start(role)
+                self.start_for_cutover(role, root, transaction)
                 wait_for(lambda: self.process_proof(role, root, commit, transaction["settings"][role], payload),
                          f"Native {role} payload did not start")
-                if role == "worker":
-                    wait_for(lambda: worker_queue_connections(root, commit, unit_view(role)),
-                             "Native Worker queue connections did not start")
             wait_for(lambda: self.verify_cutover(transaction, root, payload), "Candidate native release failed health verification")
             transaction["verified"] = True
             self.save(transaction)

@@ -698,8 +698,10 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
                                        ("start", "worker"), ("start", "web")])
         self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
-        self.assertEqual(self.loader_calls, [(self.before, self.app.user, ("REDIS_URL", "DATABASE_URL")),
-                                             (self.target, self.app.user, ("REDIS_URL",))])
+        # Read the candidate file before Worker start, verify the running
+        # Worker and intended Web settings, then recheck the live pair.
+        self.assertEqual(self.loader_calls, [(self.before, self.app.user, ("REDIS_URL", "DATABASE_URL"))]
+                         + [(self.target, self.app.user, ("REDIS_URL",))] * 4)
         self.assertFalse(self.app.journal.exists())
 
     def test_runtime_file_that_the_service_loader_reads_differently_is_refused_before_anything_stops(self):
@@ -834,6 +836,7 @@ class ActivationTest(unittest.TestCase):
         self.defer_rollback_between_the_stops("active")
         journal = json.loads(self.app.journal.read_text())
         del journal["redisDigest"]
+        journal.pop("redisFileRoles", None)
         self.app.save(journal)
         self.guard.reset_mock(side_effect=True)
         self.stop("web")
@@ -873,11 +876,60 @@ class ActivationTest(unittest.TestCase):
         for role in roles:
             del self.environment[role]["REDIS_URL"]
 
+    def make_legacy_rollback(self, file_role):
+        self.use_file_queue(file_role)
+        self.defer_rollback_between_the_stops("active")
+        journal = json.loads(self.app.journal.read_text())
+        del journal["redisDigest"]
+        journal.pop("redisFileRoles", None)
+        self.app.save(journal)
+        self.guard.reset_mock(side_effect=True)
+
+    def test_old_journal_can_recover_a_file_backed_web_with_a_bound_worker(self):
+        self.make_legacy_rollback("web")
+        self.stop("web")
+        self.app.recover()
+        self.assertFalse(self.app.journal.exists())
+        self.assertEqual(self.events[-2:], [("start", "worker"), ("start", "web")])
+
+    def test_old_journal_can_bind_the_worker_file_to_an_inherited_web_queue(self):
+        self.make_legacy_rollback("worker")
+        self.app.recover()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_legacy_binding_survives_an_interruption_after_the_inherited_unit_stops(self):
+        self.make_legacy_rollback("worker")
+        self.guard.side_effect = [None, None, OSError("interrupted")]
+        with self.assertRaisesRegex(OSError, "interrupted"):
+            self.app.recover()
+        self.assertEqual(self.get_view("web")["ActiveState"], "inactive")
+        self.assertNotIn(self.environment["web"]["REDIS_URL"], self.app.journal.read_text())
+        self.guard.reset_mock(side_effect=True)
+        self.app.recover()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_old_journal_requires_agreement_before_stopping_mixed_units(self):
+        self.make_legacy_rollback("web")
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+
+    def test_old_journal_cannot_start_a_web_with_a_changed_file_queue(self):
+        self.make_legacy_rollback("web")
+        self.stop("web")
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.assertEqual(self.get_view("web")["ActiveState"], "inactive")
+        self.assertTrue(self.app.journal.exists())
+
     def test_old_journal_cannot_bind_a_file_only_worker_during_recovery(self):
         self.use_file_queue("worker", "web")
         self.defer_rollback_between_the_stops("active")
         journal = json.loads(self.app.journal.read_text())
         del journal["redisDigest"]
+        journal.pop("redisFileRoles", None)
         self.app.save(journal)
         self.guard.reset_mock(side_effect=True)
         self.stop("web")
@@ -1002,6 +1054,74 @@ class ActivationTest(unittest.TestCase):
         self.guard.assert_not_called()
         self.assertTrue(self.app.journal.exists())
         self.assertFalse((self.app.state / "app-release.json").exists())
+        for role in application.ROLES:
+            self.assertEqual(self.get_view(role)["ActiveState"], "inactive")
+
+    def test_rollback_does_not_reopen_web_if_its_file_changed_during_deferred_stop(self):
+        self.use_file_queue("web")
+
+        def defer(*args, **kwargs):
+            if self.views["web"]["ActiveState"] != "active":
+                self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+                raise DeploymentDeferred("work appeared")
+
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.guard.side_effect = defer
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaises(application.RollbackPending):
+            self.activate()
+        self.assertEqual(self.get_view("web")["ActiveState"], "inactive")
+        self.assertTrue(self.app.journal.exists())
+
+    def test_restore_checks_worker_binding_before_starting_web(self):
+        self.defer_rollback_between_the_stops("active")
+        self.guard.reset_mock(side_effect=True)
+        for role in application.ROLES:
+            self.stop(role)
+
+        def start(role):
+            self.start(role)
+            if role == "worker":
+                self.environment["worker"] = self.environment[role] | {"REDIS_URL": "redis://127.0.0.1:6379/5"}
+
+        self.app.start = start
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.assertEqual(self.get_view("web")["ActiveState"], "inactive")
+        self.assertTrue(self.app.journal.exists())
+
+    def test_candidate_web_must_still_match_its_planned_file_before_admission(self):
+        self.use_file_queue("web")
+
+        def changed(*args):
+            self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+            return True
+
+        application.worker_queue_connections.side_effect = changed
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.activate()
+        self.assertNotIn(("start", "web"), self.events)
+        self.assertTrue(self.app.journal.exists())
+
+    def test_worker_replaced_during_final_watch_check_is_not_stopped(self):
+        def replace_worker():
+            if self.get_view("web")["ActiveState"] != "active" and self.verify_watch_fence.call_count == 3:
+                self.views["worker"]["MainPID"] = "2000"
+
+        self.verify_watch_fence.side_effect = replace_worker
+        with self.assertRaisesRegex(DeploymentDeferred, "changed"):
+            self.activate()
+        self.assertNotIn(("stop", "worker"), self.events)
+
+    def test_web_replaced_during_final_web_check_is_not_stopped(self):
+        self.verify_web_fence.side_effect = lambda: self.views["web"].update(MainPID="2000")
+        with self.assertRaisesRegex(DeploymentDeferred, "changed"):
+            self.activate()
+        self.assertEqual(self.events, [])
 
     def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
         def verify(root, settings=None, payload=None):

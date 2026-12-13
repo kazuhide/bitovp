@@ -25,6 +25,7 @@
  * see.
  */
 
+import { sharedAzureContainers } from "../credentials/azure-account";
 import { firstPerTitleDirectoryVariable } from "../live/filename-language";
 import {
 	defaultSmoothManifestSelection,
@@ -46,6 +47,7 @@ import {
 	isFileOnlyMuxingKind,
 	muxingStreamKeys,
 } from "../plan/muxing-streams";
+import { qcMirrorOutputCollisions } from "../plan/output-file-collisions";
 import { outputFilePath } from "../plan/output-files";
 import {
 	isPerTitleRendition,
@@ -512,6 +514,8 @@ export type ExpectedQc = {
 
 export type ExpectedArtefacts = {
 	planName: string;
+	/** A retained plan can predate storage identity and QC collision checks. */
+	storageConflict?: string;
 	/** Output keys the plan writes to, so the engine knows which buckets to open. */
 	outputKeys: string[];
 	/** Delivery mirror outputs applied to every material muxing output. */
@@ -1807,8 +1811,24 @@ export function compileExpectedArtefacts(
 		);
 	}
 
+	// Check the original plan while credentials and aliases are still present.
+	// A strict object prefix cannot distinguish two accounts or two writers.
+	const shared = sharedAzureContainers(plan);
+	const unbound = plan.outputs.some(
+		(output) =>
+			outputKeys.has(output.key) &&
+			output.kind === "AZURE" &&
+			!output.expectedAccountName &&
+			shared.has(output.container),
+	);
+	const storageConflict = unbound
+		? "Cannot verify the original account for a shared Azure container"
+		: qc && qcMirrorOutputCollisions(plan).length > 0
+			? "Ambiguous QC mirror output in stored plan"
+			: undefined;
 	return {
 		planName: plan.name,
+		...(storageConflict ? { storageConflict } : {}),
 		outputKeys: [...outputKeys].sort(),
 		...(deliveryMirrorOutputKeys.length > 0
 			? { deliveryMirrorOutputKeys }

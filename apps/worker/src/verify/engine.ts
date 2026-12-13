@@ -5720,6 +5720,14 @@ export async function verifyArtefacts(
 	deps: EngineDeps,
 ): Promise<VerificationReport> {
 	const report = new ReportBuilder();
+	if (expected.storageConflict) {
+		report.fail(
+			"hygiene:storage-conflict",
+			"hygiene",
+			expected.storageConflict,
+		);
+		return report.build(expected.planName);
+	}
 	const usesActualPerTitlePopulation = deps.perTitlePopulations !== undefined;
 	await verifyPerTitleDeliveryPopulation(report, deps, expected);
 

@@ -26,6 +26,7 @@ import {
 	compileExpectedArtefacts,
 	createPerTitleQcKeyMatcher,
 	encodingPlanSchema,
+	matchesExpectedAzureAccount,
 	outputStorageKeys,
 	perTitleActualPopulations,
 	perTitleActualVideoFamilies,
@@ -586,7 +587,7 @@ export async function readAutoVmaf(
 export function addQcMeasurementChecks(
 	report: VerificationReport,
 	found: {
-		expected: Pick<ExpectedArtefacts, "qc" | "muxings">;
+		expected: Pick<ExpectedArtefacts, "qc" | "muxings" | "storageConflict">;
 		/** `plan.qc.gate`, when the plan carries one. */
 		gate: unknown;
 		job: { status: string; qcOverriddenAt: Date | null };
@@ -598,6 +599,15 @@ export function addQcMeasurementChecks(
 ): void {
 	const qc = found.expected.qc;
 	if (!qc) {
+		return;
+	}
+	if (found.expected.storageConflict) {
+		appendCheck(report, {
+			id: "qc:results",
+			area: "qc",
+			verdict: "FAIL",
+			detail: found.expected.storageConflict,
+		});
 		return;
 	}
 	const { vmaf } = found;
@@ -1119,11 +1129,7 @@ async function browserFor(
 	const credentials = createCredentialStore(prisma, cipherFromEnv());
 	const row = await credentials.get(credentialId);
 	const config = (row?.config ?? {}) as Record<string, unknown>;
-	if (
-		expectedAccountName !== undefined &&
-		(row?.provider !== "AZURE_BLOB" ||
-			config.accountName !== expectedAccountName)
-	) {
+	if (!matchesExpectedAzureAccount(expectedAccountName, row)) {
 		throw new VerificationAccountChanged(
 			"Azure verification account no longer matches the saved plan",
 		);
@@ -1163,6 +1169,9 @@ export async function verifyJob(
 	}
 	const plan: EncodingPlan = encodingPlanSchema.parse(job.plan);
 	const expected = compileExpectedArtefacts(plan);
+	// Reject retained ambiguous destinations before credentials are resolved,
+	// including the verifier's optional reference download.
+	if (expected.storageConflict) throw new Error(expected.storageConflict);
 	const roleMirrors = new Set(
 		expected.deliveryMirrorOutputKeys?.filter((key) =>
 			plan.outputs.some(

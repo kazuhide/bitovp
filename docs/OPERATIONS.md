@@ -234,6 +234,14 @@ next one six hours later. Partial results trigger a five-minute retry delay.
 An exception releases the claim immediately so a later check can retry.
 Each origin playlist request has five seconds to receive the entire body.
 
+A Watch Folder polling page has a 15-second deadline including connection
+setup. The storage client also receives a five-second request timeout.
+When the deadline expires, the worker discards late results, disposes of
+the client where supported and applies backoff to that rule. The S3 and
+Azure clients also receive a cancellation signal. Probe stop recovery runs
+independently for each organization so a blocked channel cannot delay
+another organization's recovery.
+
 A replica renews its claim every ten seconds while the pass runs. An idle
 claim suppresses redundant passes until the next interval. A lost worker's
 active claim expires after 30 seconds. A failed Redis admission skips that

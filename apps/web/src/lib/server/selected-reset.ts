@@ -179,7 +179,10 @@ export async function selectedVmafBlocker(
 			AND report.status IN ('PENDING','RUNNING')
 		UNION ALL
 		SELECT 'VMAF_REPORT_REQUIRED' FROM "EncodingJob" job
-		WHERE (${jobs}::boolean AND job.status='AWAITING_QC') OR (
+		WHERE (${jobs}::boolean AND (
+			job.status='AWAITING_QC' OR
+			(job.status IN ('QUEUED', 'RUNNING') AND job."watchContinuationId" IS NOT NULL)
+		)) OR (
 			job.status::text = ANY(${keepReport}::text[]) AND EXISTS (
 				SELECT 1 FROM "VmafJob" report
 				WHERE report."organizationId"=job."organizationId" AND report."encodingJobId"=job.id
@@ -190,7 +193,7 @@ export async function selectedVmafBlocker(
 		SELECT 'WATCH_S3_HANDOFF_PENDING' FROM "EncodingJob" job
 		WHERE ${jobs}::boolean AND job.status IN ('QUEUED', 'RUNNING') AND (
 			job."createdBy" IN ('worker:watch-sweep','worker:watch') OR
-			job."watchHandoff" IS NOT NULL OR job."watchContinuationId" IS NOT NULL OR
+			job."watchHandoff" IS NOT NULL OR
 			EXISTS (SELECT 1 FROM "WatchedObject" upload
 				WHERE upload."organizationId"=job."organizationId" AND upload."encodingJobId"=job.id)
 		)

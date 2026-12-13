@@ -454,9 +454,22 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await conflict(await dropReport(), required);
 				await conflict(await clear("vmafMeasurements"), required);
 			}
+			// The same continuation field protects ordinary VOD. Its operator
+			// needs the QC decision to reconcile the current delivery.
 			await prisma.encodingJob.update({
 				where: { id: job.id },
-				data: { status: "FINISHED" },
+				data: {
+					status: "RUNNING",
+					createdBy: null,
+					queueGeneration: 2,
+					watchContinuationId: reportId,
+				},
+			});
+			await conflict(await clear("vodJobs"), required);
+			await conflict(await clear("vodJobs", "vmafMeasurements"), required);
+			await prisma.encodingJob.update({
+				where: { id: job.id },
+				data: { status: "FINISHED", watchContinuationId: null },
 			});
 			for (const status of ["PENDING", "RUNNING"] as const) {
 				await prisma.vmafJob.update({

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runInOrganization } from "../tenant/scope";
 import { createSweepCoordinator } from "../tenant/sweep-coordinator";
 import {
+	completeUsageWindow,
 	createUsageStatisticsProvider,
 	localCalendarDay,
 	runScheduledUsageSweep,
@@ -33,7 +34,11 @@ function fakePrisma(
 	cursors: Row[] = [],
 ) {
 	const rows: Row[] = [...stored];
-	const cursorRows: Row[] = [...cursors];
+	let nextId = 0;
+	const cursorRows: Row[] = cursors.map((cursor) => ({
+		id: String(++nextId),
+		...cursor,
+	}));
 	const upserts: Row[] = [];
 	const cursorOf = (accountId: string, kind: string) =>
 		cursorRows.find(
@@ -84,7 +89,7 @@ function fakePrisma(
 					const k = args.where.bitmovinAccountId_kind;
 					const c = cursorOf(k.bitmovinAccountId, k.kind);
 					return c
-						? { sweptThrough: c.sweptThrough, sweptAt: c.sweptAt }
+						? { id: c.id, sweptThrough: c.sweptThrough, sweptAt: c.sweptAt }
 						: null;
 				},
 				upsert: async (args: {
@@ -96,9 +101,10 @@ function fakePrisma(
 				}) => {
 					const k = args.where.bitmovinAccountId_kind;
 					const c = cursorOf(k.bitmovinAccountId, k.kind);
-					if (c) Object.assign(c, args.update);
-					else cursorRows.push({ ...args.create });
-					return c ?? args.create;
+					if (c) return Object.assign(c, args.update);
+					const cursor = { id: String(++nextId), ...args.create };
+					cursorRows.push(cursor);
+					return cursor;
 				},
 			},
 			usageDailyStatistic: {
@@ -295,6 +301,112 @@ it("keeps a partially stored historical chunk eligible on the five-minute retry"
 		"VOD/2026-07-25",
 		"VOD/2026-08-19",
 	]);
+});
+
+it.each([
+	["incremental", "2026-09-02"],
+	["second window", "2026-07-04"],
+	["first window", "2026-06-09"],
+	["replacement", "2026-09-02"],
+] as const)("requires continuous coverage when usage is reset during the %s read", async (mode, delayedStart) => {
+	const pair = { bitmovinAccountId: "acct", kind: "VOD" };
+	const warm = mode === "incremental" || mode === "replacement";
+	const db = fakePrisma(
+		["acct"],
+		[{ ...pair, date: day("2026-06-09"), fetchedAt: day("2026-09-05") }],
+		warm
+			? [
+					{
+						...pair,
+						sweptAt: day("2026-09-05"),
+						sweptThrough: day("2026-09-05"),
+					},
+				]
+			: [],
+	);
+	const calls: string[] = [];
+	let suspend!: () => void;
+	let resume!: () => void;
+	const outstanding = new Promise<void>((resolve) => {
+		suspend = resolve;
+	});
+	const release = new Promise<void>((resolve) => {
+		resume = resolve;
+	});
+	let reset = false;
+	const tick = () =>
+		runScheduledUsageSweep({
+			prisma: db.prisma,
+			log: () => {},
+			providerFor: async () => ({
+				listDaily: async (kind, from, to) => {
+					calls.push(`${kind}/${from}`);
+					if (!reset && kind === "VOD" && from === delayedStart) {
+						suspend();
+						await release;
+					}
+					if (
+						mode === "first window" &&
+						kind === "VOD" &&
+						from === "2026-07-04"
+					)
+						throw new Error("Stopped after the first stored window");
+					return completeUsageWindow(
+						[{ date: from, bytesEncoded: 1 }],
+						from,
+						to,
+					);
+				},
+			}),
+		});
+	const delayed = tick();
+	await outstanding;
+	reset = true;
+	db.rows.length = 0;
+	db.cursorRows.length = 0;
+	if (mode === "replacement") {
+		// The replacement can carry an older observation timestamp. Its
+		// identity, not ordering by time, distinguishes the new history.
+		const fetchedAt = new Date(NOW.getTime() - 1000);
+		db.cursorRows.push({
+			...pair,
+			id: "replacement",
+			sweptAt: fetchedAt,
+			sweptThrough: day("2026-07-03"),
+		});
+		for (const { date } of completeUsageWindow([], "2026-06-09", "2026-07-03"))
+			db.rows.push({
+				...pair,
+				date: day(String(date)),
+				fetchedAt,
+				bytesEncoded: 42,
+			});
+	}
+	resume();
+	expect(await delayed).toEqual({ retryAfterMs: 300_000 });
+	const vod = () => db.rows.filter((r) => r.kind === "VOD");
+	const cursor = () => db.cursorRows.find((r) => r.kind === "VOD");
+	const partial = mode === "first window" || mode === "replacement";
+	expect(vod()).toHaveLength(partial ? 25 : 0);
+	if (partial) expect(cursor()?.sweptThrough).toEqual(day("2026-07-03"));
+	else expect(cursor()).toBeUndefined();
+	if (mode === "replacement") {
+		expect(cursor()?.id).toBe("replacement");
+		expect(vod().every((row) => row.bytesEncoded === 42)).toBe(true);
+	}
+	calls.length = 0;
+	db.dbNow.mockReturnValue(new Date(NOW.getTime() + 300_000));
+	await tick();
+	expect(calls[0]).toBe(partial ? "VOD/2026-06-30" : "VOD/2026-06-09");
+	expect(calls.every((call) => call.startsWith("VOD/"))).toBe(true);
+	expect(cursor()?.sweptThrough).toEqual(day("2026-09-06"));
+	expect(
+		vod()
+			.map((row) => keyOf(row.date))
+			.sort(),
+	).toEqual(
+		completeUsageWindow([], "2026-06-09", "2026-09-06").map(({ date }) => date),
+	);
 });
 
 it("orders each window against manual imports before and during its provider request", async () => {

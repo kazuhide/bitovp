@@ -239,6 +239,7 @@ async function collectUsageStatistics(
 	const now = await readTime(deps);
 	const log = deps.log ?? ((line) => console.log(line));
 	const today = utcDayKey(now);
+	const retentionEdge = usageSweepFrom(today, null);
 	const honorCooldown = schedule && !deps.rereadRetentionWindow;
 	const stats: UsageSweepStats = {
 		accounts: 0,
@@ -258,8 +259,9 @@ async function collectUsageStatistics(
 					where: {
 						bitmovinAccountId_kind: { bitmovinAccountId: account.id, kind },
 					},
-					select: { sweptThrough: true, sweptAt: true },
+					select: { id: true, sweptThrough: true, sweptAt: true },
 				});
+				let cursorId = cursor?.id;
 				const due = cursor && completedRefreshDue(cursor);
 				if (honorCooldown && due !== null && due > now.getTime()) {
 					schedule.nextDueAt = Math.min(schedule.nextDueAt, due);
@@ -317,17 +319,22 @@ async function collectUsageStatistics(
 									kind,
 								},
 							},
-							select: { sweptThrough: true, sweptAt: true },
+							select: { id: true, sweptThrough: true, sweptAt: true },
 						});
+						// Reset takes the account lock and deletes both snapshots and
+						// cursors. Only the first full-window read can start new history.
+						if (!latest && (cursorId !== undefined || start !== retentionEdge))
+							throw new Error("Usage statistics reset during refresh");
 						if (latest) {
 							const latestDue = completedRefreshDue(latest);
 							if (
+								latest.id !== cursorId ||
 								latest.sweptAt > fetchedAt ||
 								(honorCooldown &&
 									latestDue !== null &&
 									latestDue > now.getTime())
 							)
-								return { written: 0, final: latest };
+								return { written: 0, cursorId: latest.id, final: latest };
 						}
 						const written = await storeUsageDays(
 							tx,
@@ -336,9 +343,16 @@ async function collectUsageStatistics(
 							days,
 							fetchedAt,
 						);
-						await advanceUsageSweepCursor(tx, account.id, kind, end, fetchedAt);
+						const id = await advanceUsageSweepCursor(
+							tx,
+							account.id,
+							kind,
+							end,
+							fetchedAt,
+						);
 						return {
 							written,
+							cursorId: id,
 							final:
 								end === today
 									? { sweptThrough: utcDayStart(end), sweptAt: fetchedAt }
@@ -346,7 +360,11 @@ async function collectUsageStatistics(
 						};
 					});
 					stats.rowsUpserted += outcome.written;
-					if (!outcome.final) continue;
+					if (!outcome.final) {
+						// The first chunk of a cold start just established this cursor.
+						cursorId = outcome.cursorId;
+						continue;
+					}
 					if (schedule) {
 						// A newer automatic import may have stopped after its first
 						// chunk. Do not treat supersession as proof of full coverage.

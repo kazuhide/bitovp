@@ -4,6 +4,7 @@ import {
 	filenameLanguagesOverlap,
 	hasOutputVariable,
 	hasPerTitleDirectoryVariable,
+	type OutputFilenamePattern,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
 	qcOutputFilenameLanguage,
@@ -83,11 +84,10 @@ type OutputWriter = {
 	segmentedRaw?: true;
 	keyFile?: ProvisionedKeyFile;
 };
-type OutputFilename = ReturnType<typeof outputFilenamePattern>;
 type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
-	filename: OutputFilename;
+	filename: OutputFilenamePattern;
 	checkedWholeFile: boolean;
 	fixedFiles?: ReadonlyMap<string, FilenameLanguage | undefined>;
 	segmented: boolean;
@@ -347,7 +347,7 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 									declaredDirectory,
 									name,
 									tokens,
-									dynamicDirectory,
+									dynamicDirectory ? writer.renditionKey : undefined,
 								),
 							}
 						: media;
@@ -390,12 +390,12 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 								)
 							)
 								continue;
-							// Different Per-Title templates allocate their own results.
-							// A fixed Azure writer can still overwrite a generated object.
+							// Keep the existing non-Blob policy. Azure writers can target
+							// the same key even when both expand independent directories.
 							if (
+								!blob &&
 								!sameRendition &&
-								(dynamicDirectory || other.dynamicDirectory) &&
-								(!blob || (dynamicDirectory && other.dynamicDirectory))
+								(dynamicDirectory || other.dynamicDirectory)
 							)
 								continue;
 						}
@@ -456,7 +456,7 @@ function azureAdditionalOutputCollisions(
 ) {
 	const writers = new Map<
 		string,
-		{ path: string; filename: OutputFilename }[]
+		{ path: string; filename: OutputFilenamePattern }[]
 	>();
 	for (const storage of azure)
 		writers.set(
@@ -479,7 +479,7 @@ function azureAdditionalOutputCollisions(
 				folder,
 				name,
 				tokens,
-				Boolean(rendition && isPerTitleRendition(rendition)),
+				rendition && isPerTitleRendition(rendition) ? rendition.key : undefined,
 			);
 			const targets = outputStorageKeys(
 				copied ? plan : { outputs: plan.outputs },

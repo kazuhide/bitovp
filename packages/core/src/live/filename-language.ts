@@ -535,7 +535,10 @@ export function outputFilenamePattern(
 	};
 }
 
-type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern>;
+export type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern> & {
+	/** Set only for a result directory owned by a known Per-Title template. */
+	perTitleTemplate?: string;
+};
 
 function matchOnlyUnknownToken(
 	tokens: readonly string[],
@@ -618,9 +621,20 @@ export function outputFilenamePatternsOverlap(
 			directoryPairs.set(index, [a, b]);
 	}
 	if (directoryPairs.size === 0) return true;
-	const sameResult =
-		knownSameResult ||
-		[...directoryPairs.values()].some(([a, b]) => identifiesSameResult(a, b));
+	const alignedResultId = [...directoryPairs.values()].some(([a, b]) =>
+		identifiesSameResult(a, b),
+	);
+	// C4 uses the generated result UUID as a directory discriminator. Distinct
+	// templates cannot own the same result. Require alignment: a UUID token
+	// can otherwise coincide with a literal UUID in the other writer's key.
+	if (
+		alignedResultId &&
+		left.perTitleTemplate !== undefined &&
+		right.perTitleTemplate !== undefined &&
+		left.perTitleTemplate !== right.perTitleTemplate
+	)
+		return false;
+	const sameResult = knownSameResult || alignedResultId;
 	const matchedTokens = new Set<string>();
 	// Matching layouts can make up to three numeric fields known, including
 	// when matching one field makes an adjacent run unambiguous.

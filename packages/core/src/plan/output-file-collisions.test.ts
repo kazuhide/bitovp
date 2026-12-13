@@ -196,6 +196,181 @@ describe("Azure delivery object ownership", () => {
 		).toEqual([error]);
 	});
 
+	const crossed = ["video/{bitrate}/200000", "video/100000/{bitrate}"] as const;
+	const title = {
+		renditions: ["v1080", "v540"].map((key, i) => ({
+			key,
+			ingestKey: "video",
+			codec: "H264",
+			mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+			height: i ? 540 : 1080,
+			bitrate: null,
+		})),
+		perTitle: { h264Configuration: { minBitrate: 100000, maxBitrate: 400000 } },
+	};
+	const perTitleFiles = (a: string, b: string) =>
+		paired(
+			{
+				kind: "MP4",
+				filename: "main.mp4",
+				destination: { ...destination, path: a },
+			},
+			{ kind: "MP4", filename: "main.mp4", destination: { ...copy, path: b } },
+			title,
+		);
+	const leftId = "80000000-0000-4000-a000-000000000001";
+	const rightId = "80000000-0000-4000-a000-000000000002";
+
+	it.each([
+		[...crossed, true],
+		["{bitrate}/{bitrate}/200000", "100000/100000/{bitrate}", true],
+		["{bitrate}/{bitrate}/200000", "100000/300000/{bitrate}", false],
+		["{bitrate}/{height}/200000", "100000/1080/{bitrate}", true],
+		["{bitrate}/{height}/200000", "100000/540/{bitrate}", false],
+		["v/{bitrate}", "v/{bitrate}", true],
+		["v/{height}p_{bitrate}", "v/{height}p_{bitrate}", false],
+		["v/{uuid}_{uuid}", "v/{uuid}_{uuid}", false],
+		[`v/{uuid}-{uuid}/${rightId}`, `v/${leftId}-${leftId}/{uuid}`, true],
+		[`v/{uuid}-{uuid}/${rightId}`, `v/${leftId}-${rightId}/{uuid}`, false],
+		["v/{bitrate}/separate", "v/100000/{bitrate}", false],
+		["v/{bitrate}//200000", "v/100000/{bitrate}", false],
+	] as const)("compares independent Per-Title folders %s and %s in both orders", (a, b, conflicts) => {
+		const fixture = perTitleFiles(a, b);
+		for (const muxings of [fixture.muxings, [...fixture.muxings].reverse()]) {
+			const source = { ...fixture, muxings };
+			const expected = conflicts ? [error] : [];
+			expect(
+				validatePlan(source).filter((issue) => issue.level === "error"),
+			).toEqual(expected);
+			expect(outputFileCollisions(source, "warning")).toEqual(expected);
+		}
+	});
+
+	it("keeps copies of one flexible result in the same UUID namespace", () => {
+		const source = perTitleFiles("video/{uuid}", "video/{uuid}");
+		const flexible = encodingPlanSchema.parse({
+			...source,
+			renditions: source.renditions.map((r) => ({
+				...r,
+				mode: "PER_TITLE_TEMPLATE",
+				height: null,
+			})),
+		});
+		expect(outputFileCollisions(flexible)).toEqual([]);
+		expect(
+			outputFileCollisions({
+				...flexible,
+				muxings: flexible.muxings.map((m) => ({ ...m, streamKey: "v1080" })),
+			}),
+		).toEqual([error]);
+	});
+
+	it.each([
+		["parts/1/seg_1.m4s", true],
+		["parts/1/seg_2.m4s", false],
+	] as const)("binds repeated segment indices across intersecting folders for %s", (filename, conflict) => {
+		const source = paired(
+			{
+				kind: "FMP4",
+				destination: { ...destination, path: crossed[0] },
+				segmentNaming: "parts/%number%/seg_%number%.m4s",
+			},
+			{ kind: "MP4", filename, destination: { ...copy, path: crossed[1] } },
+			title,
+		);
+		expect(outputFileCollisions(source)).toEqual(conflict ? [error] : []);
+	});
+
+	it("checks independent Per-Title results again on a common delivery mirror", () => {
+		const source = encodingPlanSchema.parse({
+			...perTitleFiles(...crossed),
+			outputs: [
+				first,
+				{ ...alias, expectedAccountName: "otheracct" },
+				{ ...first, key: "backup", container: "archive" },
+			],
+		});
+		expect(outputFileCollisions(source)).toEqual([]);
+		expect(
+			outputFileCollisions({
+				...source,
+				deliveryMirrors: [{ outputKey: "backup" }],
+			}),
+		).toEqual([error]);
+	});
+
+	it.each([
+		"init-a0Z.mp4",
+		"alt-2.m4s",
+	])("checks Per-Title DRM naming templates against a second rendition's %s", (filename) => {
+		const source = paired(
+			{
+				kind: "FMP4",
+				destination: undefined,
+				initSegmentNameTemplate: "init-{rand_chars:3}.mp4",
+				segmentNamingTemplate: "alt-%number%.m4s",
+			},
+			{ kind: "MP4", filename, destination: { ...copy, path: crossed[1] } },
+			{
+				...title,
+				drm: [
+					{
+						key: "encrypted",
+						kind: "FAIRPLAY",
+						muxingKey: "hd",
+						credentialId: IN,
+						iv: "0".repeat(32),
+						uri: "skd://key",
+						destination: { ...destination, path: crossed[0] },
+					},
+				],
+			},
+		);
+		expect(outputFileCollisions(source)).toEqual([error]);
+	});
+
+	it("reserves the same result directories for BIF supplements and HLS variants", () => {
+		const fixture = (a: string, b: string) =>
+			plan(
+				[
+					{
+						kind: "MP4",
+						key: "hd",
+						streamKey: "v1080",
+						filename: "video_150000.m3u8",
+						destination: { ...destination, path: a },
+					},
+				],
+				{
+					...title,
+					outputs,
+					supplements: [
+						{
+							key: "index",
+							kind: "BIF",
+							renditionKey: "v540",
+							width: 160,
+							distance: 3,
+							filename: "video_150000.m3u8",
+							destination: { ...copy, path: b },
+						},
+					],
+					manifests: [
+						{
+							key: "hls",
+							kind: "HLS",
+							destination: { ...copy, path: "video/100000/200000" },
+						},
+					],
+				},
+			);
+		expect(collisions(fixture(...crossed))).toEqual([
+			"manifests[0]",
+			"supplements[0].destination",
+		]);
+		expect(collisions(fixture("video/{uuid}", "video/{uuid}"))).toEqual([]);
+	});
+
 	it("compares a DRM-only FMP4 destination with a clear writer", () => {
 		const source = paired(
 			{ kind: "FMP4", destination: undefined },

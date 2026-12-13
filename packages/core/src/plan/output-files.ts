@@ -1,6 +1,7 @@
 import {
 	type FilenameTokens,
 	filenamePartsLanguage,
+	type OutputFilenamePattern,
 } from "../live/filename-language";
 import {
 	referencedObjectKey,
@@ -204,15 +205,15 @@ export function azureBlobPattern(
 	folder: string,
 	filename: string,
 	tokens: FilenameTokens,
-	perTitleDirectoryTokens: boolean,
-) {
+	perTitleTemplate?: string,
+): OutputFilenamePattern {
 	const parts = outputParts(
 		folder.replace(/^\//u, ""),
 		filename,
 		tokens,
-		perTitleDirectoryTokens,
+		perTitleTemplate !== undefined,
 	);
-	return { parts, language: filenamePartsLanguage(parts) };
+	return { parts, language: filenamePartsLanguage(parts), perTitleTemplate };
 }
 
 /** A writer's naming policy expands anywhere in the filename, including subfolders. */

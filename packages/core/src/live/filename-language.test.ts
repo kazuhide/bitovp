@@ -313,6 +313,14 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 					expect(outputFilenamePatternsOverlap(a, b, false)).toBe(true);
 					if (leftResult === rightResult)
 						expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
+					else
+						expect(
+							outputFilenamePatternsOverlap(
+								{ ...a, perTitleTemplate: "first" },
+								{ ...b, perTitleTemplate: "second" },
+								false,
+							),
+						).toBe(true);
 				}
 			}
 		}

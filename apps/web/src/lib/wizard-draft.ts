@@ -139,6 +139,13 @@ const location = fields(
 	"",
 	"publicRead explicitPrivateAcl scte35Passthrough",
 );
+const vodLocation = location.extend({
+	expectedAccountName: z
+		.string()
+		.regex(/^[a-z0-9]{3,24}$/)
+		.optional()
+		.catch(undefined),
+});
 const cmaf = fields("initSegmentNameTemplate", "framesPerCmafChunk");
 const advancedColorFields =
 	"chromaLocation colorRange inputColorSpace inputColorRange inputColorPrimaries inputColorTransfer";
@@ -989,6 +996,7 @@ const vod = fields(
 	"audioGuard encoderPsnr",
 	{
 		...common,
+		output: group(vodLocation),
 		drm: rows(
 			vodDrm.transform((row) => {
 				// License URLs stay outside drafts. Keep the dependent header only with PSSH.
@@ -1105,7 +1113,7 @@ const vod = fields(
 				return unsignedBucketKey ? file : { ...file, path: "" };
 			}),
 		),
-		additionalOutputs: rows(location),
+		additionalOutputs: rows(vodLocation),
 		sources: group(
 			fields("", "", "", {
 				tracks: rows(
@@ -2443,15 +2451,36 @@ export function restoreVodWizardDraft(
 			};
 		} else value = { ...value, inputFiles };
 	}
-	return value === null
-		? restoreMetadata(base, draft.value)
-		: mergeWizardDraft(
-				base,
-				value,
-				"vod",
-				draft.vodInputOrder,
-				draft.legacyAdvancedOptions,
-			);
+	if (value === null) return restoreMetadata(base, draft.value);
+	const restored = mergeWizardDraft(
+		base,
+		value,
+		"vod",
+		draft.vodInputOrder,
+		draft.legacyAdvancedOptions,
+	);
+	// Older drafts omitted storage account pins. Keep the loaded preset's
+	// constraint by credential, even after mirror removal or reordering.
+	const pins = new Map<string, string>();
+	for (const output of [base.output, ...base.additionalOutputs])
+		if (
+			output.kind === "AZURE" &&
+			output.credentialId &&
+			output.expectedAccountName
+		)
+			pins.set(output.credentialId, output.expectedAccountName);
+	if (!pins.size) return restored;
+	function retainPin<T extends WizardState["additionalOutputs"][number]>(
+		output: T,
+	): T {
+		const pin = output.kind === "AZURE" && pins.get(output.credentialId);
+		return pin ? { ...output, expectedAccountName: pin } : output;
+	}
+	return {
+		...restored,
+		output: retainPin(restored.output),
+		additionalOutputs: restored.additionalOutputs.map(retainPin),
+	};
 }
 const envelope = z
 	.object({

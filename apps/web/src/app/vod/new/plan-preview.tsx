@@ -12,7 +12,7 @@ import {
 	validatePlan,
 } from "@bitovp/core";
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
-import { type Ref, useMemo, useState } from "react";
+import { type Ref, useEffect, useMemo, useState } from "react";
 import {
 	WizardPlanIssues,
 	WizardPlanPreview,
@@ -116,6 +116,41 @@ function rawMuxingTarget(
 				: undefined,
 		field: path.slice(2),
 	};
+}
+
+/** A background credential refresh must not retarget an already reviewed
+ * destination. Forget its binding once the user selects a different output. */
+export function useAzurePreview(
+	candidate: PlanEvaluation,
+	accounts: ReadonlyMap<string, string>,
+): PlanEvaluation {
+	const [reviewed, setReviewed] = useState(() => new Map<string, string>());
+	const next = new Map<string, string>();
+	let rotated = false;
+	if (candidate.ok) {
+		for (const output of candidate.plan.outputs) {
+			if (output.kind !== "AZURE" || !output.expectedAccountName) continue;
+			const { credentialId, expectedAccountName } = output;
+			if (
+				accounts.get(credentialId) !== expectedAccountName ||
+				(reviewed.has(credentialId) &&
+					reviewed.get(credentialId) !== expectedAccountName)
+			)
+				rotated = true;
+			next.set(credentialId, expectedAccountName);
+		}
+	}
+	useEffect(() => {
+		if (!candidate.ok || rotated) return;
+		if (
+			reviewed.size !== next.size ||
+			[...next.keys()].some((id) => !reviewed.has(id))
+		)
+			setReviewed(next);
+	}, [candidate.ok, rotated, reviewed, next]);
+	return rotated
+		? { ok: false, zodMessage: azureOutputAccountError }
+		: candidate;
 }
 
 /** Client-side evaluation — the same core code the server runs. */

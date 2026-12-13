@@ -14,12 +14,12 @@ import type { PlanEvaluation } from "./plan-preview";
  * Expert-mode plan import — the API-parity pressure valve: any EncodingPlan
  * JSON (e.g. a golden fixture, an exported preset, a hand-written plan)
  * becomes submittable without a form path for every field. The submission
- * payload is the IMPORTED object verbatim (the server re-parses); form
- * state is never round-tripped through it.
+ * payload keeps the authored JSON, including omitted defaults. The wizard
+ * adds a missing Bitmovin account and reviewed Azure storage account pins.
  */
 
 export type ImportedPlan = {
-	/** Exactly what was pasted (post-JSON.parse) — the submission payload. */
+	/** Authored JSON before binding the submission accounts. */
 	raw: Record<string, unknown>;
 	evaluation: PlanEvaluation;
 };
@@ -94,8 +94,7 @@ export function parseImportedPlan(
 }
 
 /**
- * The SINGLE documented exception to verbatim submission: the target
- * Bitmovin account is an app-level concern (a vault id), not sample data —
+ * The target Bitmovin account is an app-level concern (a vault id) —
  * golden plans carry none and the server 400s without one. A plan-supplied
  * accountId wins over the wizard selection. Parameter is structurally just
  * `{ raw }` so the live wizard's imports share this logic.

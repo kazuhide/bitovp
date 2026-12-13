@@ -1328,6 +1328,8 @@ export type WizardState = {
 	audioInputFile?: string;
 	output: {
 		credentialId: string;
+		/** Azure storage account bound when reviewing an output. */
+		expectedAccountName?: string;
 		kind:
 			| "S3"
 			| "S3_ROLE_BASED"
@@ -1356,6 +1358,7 @@ export type WizardState = {
 	 */
 	additionalOutputs: {
 		region?: string;
+		expectedAccountName?: string;
 		credentialId: string;
 		kind:
 			| "S3"
@@ -1434,6 +1437,10 @@ export function applyMirrorCredentialSelection(
 		...current,
 		credentialId,
 		...(kind !== null ? { kind } : {}),
+		expectedAccountName:
+			kind === "AZURE" && credentialId === current.credentialId
+				? current.expectedAccountName
+				: undefined,
 	};
 	return next;
 }
@@ -2072,13 +2079,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	// all use `bucket` + credential; GCS also accepts an optional region.
 	const outputDeclFor = (
 		key: string,
-		out: {
-			credentialId: string;
-			kind: WizardState["output"]["kind"];
-			region?: string;
-			bucket: string;
-			name: string;
-		},
+		out: WizardState["additionalOutputs"][number],
 	): EncodingPlanInput["outputs"][number] => {
 		if (out.kind === "SFTP") {
 			return {
@@ -2105,6 +2106,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				kind: "AZURE" as const,
 				credentialId: out.credentialId,
 				container: out.bucket,
+				...(out.expectedAccountName
+					? { expectedAccountName: out.expectedAccountName }
+					: {}),
 				name: out.name,
 			};
 		}

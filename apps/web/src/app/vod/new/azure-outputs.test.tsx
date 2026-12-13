@@ -1,12 +1,30 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { encodingPlanSchema } from "@bitovp/core";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { renderWithQuery } from "@/test/render";
+import { createSubmissionClient } from "@/lib/creation-submission";
 import {
+	CREATE_REQUEST_DIGEST_HEADER,
+	canonicalCreateRequestJson,
+} from "@/lib/creation-submission-contract";
+import { sha256 } from "@/lib/creation-submission-digest";
+import { bindAzureOutputAccounts } from "@/lib/vod-azure-outputs";
+import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
+import {
+	accountId,
 	azureCredentials,
 	azurePlan,
+	hdCredential,
 	presetId,
+	sdCredential,
 	updatedAt,
 } from "@/test/vod-azure-outputs";
+import {
+	applyMirrorCredentialSelection,
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	tryImportPresetIntoWizard,
+} from "./build-plan";
+import { withOutputCredential } from "./stream-model";
 import { VodWizard } from "./wizard";
 
 const apiFetch = vi.fn();
@@ -20,6 +38,8 @@ vi.mock("next/navigation", () => ({
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	sessionStorage.clear();
+	localStorage.clear();
 });
 
 it.each([
@@ -86,4 +106,279 @@ it.each([
 		plan: { outputs: plan.outputs },
 		expectedUpdatedAt: updatedAt,
 	});
+});
+
+function mirrorPlan() {
+	return buildPlan({
+		...DEFAULT_WIZARD_STATE,
+		name: "editor",
+		accountId,
+		inputFiles: [
+			{
+				key: "main",
+				inputKey: "main",
+				kind: "S3",
+				credentialId: "55555555-5555-4555-8555-555555555555",
+				bucket: "sources",
+				path: "input.mp4",
+				name: "S3 Input",
+			},
+		],
+		output: {
+			kind: "AZURE",
+			credentialId: hdCredential,
+			bucket: "media",
+			basePath: "delivery/editor",
+			name: "Primary",
+			publicRead: false,
+		},
+		additionalOutputs: [
+			{
+				kind: "AZURE",
+				credentialId: sdCredential,
+				bucket: "media",
+				name: "Secondary",
+			},
+		],
+	});
+}
+
+function wizardApi(body: unknown, sdAccount = "sdaccount") {
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url === "/api/credentials") return azureCredentials(sdAccount);
+		if (
+			url === "/api/encoding-jobs" ||
+			init?.method === "PATCH" ||
+			init?.method === "POST"
+		)
+			return { id: presetId };
+		if (url === `/api/presets/${presetId}`)
+			return { name: "Azure", body, updatedAt };
+		return [];
+	});
+}
+
+async function review() {
+	const nav = await screen.findByRole("navigation", { name: /wizard steps/i });
+	fireEvent.click(within(nav).getByRole("button", { name: /review/i }));
+}
+
+it.each([
+	["form", "Start"],
+	["form", "Update"],
+	["JSON", "Start"],
+	["JSON", "Update"],
+] as const)("submits exactly the previewed Azure accounts for %s %s even if the browser cache is stale", async (mode, action) => {
+	const form = mode === "form";
+	const edit = action === "Update";
+	// Omitting a default in expert mode must survive submission.
+	const source = form ? mirrorPlan() : azurePlan("delivery");
+	if (!form && source.outputs[0])
+		Reflect.deleteProperty(source.outputs[0], "name");
+	wizardApi(source);
+	renderWithQuery(
+		edit ? (
+			<VodWizard editPresetId={presetId} />
+		) : (
+			<VodWizard userPresetId={presetId} />
+		),
+	);
+	if (form) await review();
+	const button = await screen.findByRole("button", {
+		name: edit ? /Update template/i : /Start encoding/i,
+	});
+	await waitFor(() => expect(button).toBeEnabled());
+	fireEvent.click(button);
+	const sent = () =>
+		apiFetch.mock.calls.find(([url, init]) =>
+			edit
+				? init?.method === "PATCH"
+				: url === "/api/encoding-jobs" && init?.method === "POST",
+		);
+	await waitFor(() => expect(sent()).toBeDefined());
+	const payload = JSON.parse(sent()?.[1].body);
+	const outputs = source.outputs.map((output, i) => ({
+		...output,
+		expectedAccountName: i === 0 ? "hdaccount" : "sdaccount",
+	}));
+	expect(payload).toEqual({
+		plan: { ...source, outputs },
+		...(edit && { expectedUpdatedAt: updatedAt }),
+	});
+	// A third distinct storage account would still pass the collision check.
+	// Its different binding must reject this exact wire request.
+	const rotated = new Map([
+		[hdCredential, "hdaccount"],
+		[sdCredential, "thirdaccount"],
+	]);
+	expect(
+		bindAzureOutputAccounts(encodingPlanSchema.parse(payload.plan), rotated),
+	).toBeNull();
+});
+
+it("refuses to retarget a reviewed imported plan on a credential cache refresh", async () => {
+	wizardApi(azurePlan("delivery"));
+	const { client } = renderWithQuery(<VodWizard editPresetId={presetId} />);
+	const update = await screen.findByRole("button", {
+		name: /Update template/i,
+	});
+	await waitFor(() => expect(update).toBeEnabled());
+	client.setQueryData(["credentials"], azureCredentials("thirdaccount"));
+	await waitFor(() => expect(update).toBeDisabled());
+	fireEvent.click(update);
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(
+		false,
+	);
+});
+
+it("saves and reopens pinned Azure primary and mirror outputs for form editing, including after rotation", async () => {
+	wizardApi(mirrorPlan());
+	const first = renderWithQuery(<VodWizard userPresetId={presetId} />);
+	await review();
+	fireEvent.click(
+		screen.getByText("Validate, save & compare", { selector: "summary" }),
+	);
+	fireEvent.change(
+		await screen.findByRole("textbox", { name: /Preset name/i }),
+		{ target: { value: "Azure" } },
+	);
+	const save = screen.getByRole("button", { name: "Save as preset" });
+	await waitFor(() => expect(save).toBeEnabled());
+	fireEvent.click(save);
+	const post = () =>
+		apiFetch.mock.calls.find(
+			([url, init]) => url === "/api/presets" && init?.method === "POST",
+		);
+	await waitFor(() => expect(post()).toBeDefined());
+	const saved = JSON.parse(post()?.[1].body).plan;
+	expect(saved.outputs).toMatchObject([
+		{ expectedAccountName: "hdaccount" },
+		{ expectedAccountName: "sdaccount" },
+	]);
+	first.unmount();
+	wizardApi(saved);
+	const edit = renderWithQuery(<VodWizard editPresetId={presetId} />);
+	const name = await screen.findByRole("textbox", { name: /Job name/i });
+	fireEvent.change(name, { target: { value: "edited" } });
+	await review();
+	const update = screen.getByRole("button", { name: /Update template/i });
+	await waitFor(() => expect(update).toBeEnabled());
+	fireEvent.click(update);
+	const patch = () =>
+		apiFetch.mock.calls.find(([, init]) => init?.method === "PATCH");
+	await waitFor(() => expect(patch()).toBeDefined());
+	expect(JSON.parse(patch()?.[1].body).plan).toMatchObject({
+		name: "edited",
+		outputs: saved.outputs,
+		deliveryMirrors: saved.deliveryMirrors,
+	});
+	edit.unmount();
+	wizardApi(saved, "thirdaccount");
+	renderWithQuery(<VodWizard editPresetId={presetId} />);
+	await review();
+	expect(
+		screen.getByRole("button", { name: /Update template/i }),
+	).toBeDisabled();
+});
+
+it("checks the original receipt for a pre-upgrade unpinned Start without another paid POST", async () => {
+	const plan = azurePlan("delivery");
+	const request = { plan };
+	let key: string | null = null;
+	const client = createSubmissionClient(
+		["org", "user", "vod", `wizard:user:${presetId}:${updatedAt}`],
+		{
+			storage: sessionStorage,
+			send: async (_, init) => {
+				key = new Headers(init.headers).get("Idempotency-Key");
+				throw new Error("response lost");
+			},
+		},
+	);
+	await expect(client.submit(request)).rejects.toThrow("response lost");
+	wizardApi(plan);
+	renderWithQuery(<VodWizard userPresetId={presetId} />);
+	const start = await screen.findByRole("button", { name: /Start encoding/i });
+	await waitFor(() => expect(start).toBeEnabled());
+	fireEvent.click(start);
+	const jobs = () =>
+		apiFetch.mock.calls.filter(([url]) => url === "/api/encoding-jobs");
+	await waitFor(() => expect(jobs()).toHaveLength(1));
+	expect(jobs()[0]?.[1]).toMatchObject({
+		method: "GET",
+		headers: {
+			"Idempotency-Key": key,
+			[CREATE_REQUEST_DIGEST_HEADER]: await sha256(
+				canonicalCreateRequestJson(request),
+			),
+		},
+	});
+});
+
+it("retains the old verbatim Start identity for an unchanged pinned plan that now opens in the form", async () => {
+	const plan = encodingPlanSchema.parse(mirrorPlan());
+	for (const [i, output] of plan.outputs.entries())
+		if (output.kind === "AZURE")
+			output.expectedAccountName = i ? "sdaccount" : "hdaccount";
+	const source = JSON.parse(JSON.stringify(plan));
+	delete source.inputs[0].name;
+	wizardApi(source);
+	renderWithQuery(<VodWizard userPresetId={presetId} />);
+	await review();
+	const start = await screen.findByRole("button", { name: /Start encoding/i });
+	await waitFor(() => expect(start).toBeEnabled());
+	fireEvent.click(start);
+	const jobs = () =>
+		apiFetch.mock.calls.filter(([url]) => url === "/api/encoding-jobs");
+	await waitFor(() => expect(jobs()).toHaveLength(1));
+	expect(JSON.parse(jobs()[0]?.[1].body)).toEqual({ plan: source });
+});
+
+it("keeps each account pin until the selected credential changes", () => {
+	const plan = encodingPlanSchema.parse(mirrorPlan());
+	for (const [i, output] of plan.outputs.entries())
+		if (output.kind === "AZURE")
+			output.expectedAccountName = i ? "sdaccount" : "hdaccount";
+	const mapped = tryImportPresetIntoWizard(plan);
+	if (!mapped.ok) throw new Error(mapped.reasonKey);
+	const { output, additionalOutputs } = mapped.state;
+	expect(
+		withOutputCredential(output, "AZURE", hdCredential).expectedAccountName,
+	).toBe("hdaccount");
+	expect(
+		withOutputCredential(output, "AZURE", sdCredential).expectedAccountName,
+	).toBeUndefined();
+	expect(
+		applyMirrorCredentialSelection(
+			additionalOutputs,
+			0,
+			sdCredential,
+			"AZURE",
+		)?.[0]?.expectedAccountName,
+	).toBe("sdaccount");
+	expect(
+		applyMirrorCredentialSelection(
+			additionalOutputs,
+			0,
+			hdCredential,
+			"AZURE",
+		)?.[0]?.expectedAccountName,
+	).toBeUndefined();
+});
+
+it("leaves legacy unpinned independent containers unchanged", async () => {
+	const source = azurePlan("delivery");
+	const mirror = source.outputs[1];
+	if (mirror?.kind !== "AZURE") throw new Error("Expected Azure");
+	mirror.container = "other";
+	wizardApi(source);
+	renderWithQuery(<VodWizard userPresetId={presetId} />);
+	const start = await screen.findByRole("button", { name: /Start encoding/i });
+	await waitFor(() => expect(start).toBeEnabled());
+	fireEvent.click(start);
+	const jobs = () =>
+		apiFetch.mock.calls.filter(([url]) => url === "/api/encoding-jobs");
+	await waitFor(() => expect(jobs()).toHaveLength(1));
+	expect(JSON.parse(jobs()[0]?.[1].body)).toEqual({ plan: source });
 });

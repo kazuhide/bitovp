@@ -7,6 +7,7 @@ import {
 	SESSION_COOKIE,
 	signSession,
 } from "@/lib/auth/session";
+import { allowSafariComparisonFrame } from "../../../tests/browser/safari-qc-policy";
 
 /**
  * WP-G G-1: the persisted public-ingress hostname joins the allowlist, read
@@ -865,6 +866,33 @@ describe("console document policy", () => {
 			expect(policy).toContain("connect-src 'self';");
 			expect(policy).not.toContain("media-src");
 		}
+	});
+
+	it.each([
+		"vmaf",
+		"cambi",
+	])("limits the same-origin frame exception to the copied Safari %s fixture", async (fixture) => {
+		vi.stubEnv("AUTH_MODE", "none");
+		const response = await proxy(
+			request(
+				{ host: "localhost:3100" },
+				`http://localhost:3100/qc/compare?fixture=${fixture}`,
+				"GET",
+			),
+		);
+		const policy = response.headers.get("content-security-policy");
+		if (!policy) throw new Error("Comparison policy unavailable");
+		expect(policy).toContain("frame-ancestors 'none'");
+		const headers = {
+			"content-security-policy": policy,
+			"x-frame-options": "DENY",
+		};
+		allowSafariComparisonFrame(headers);
+		expect(headers["x-frame-options"]).toBe("SAMEORIGIN");
+		expect(headers["content-security-policy"]).toBe(
+			policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+		);
+		expect(response.headers.get("content-security-policy")).toBe(policy);
 	});
 
 	it("preserves API-owned policies", async () => {

@@ -96,3 +96,15 @@ defines the required CI, defect-detection controls and speed measurements.
 ## License
 
 [MIT](./LICENSE).
+
+### Compose health and shutdown
+
+Use `docker compose ps` to check Web and Worker. Web checks the SDK and database at
+`/api/health`. The worker checks its consumers and database on the container's
+loopback interface. A draining worker stops answering. Compose gives it 120 seconds
+to stop before forced termination. Avoid overriding this with a shorter stop timeout.
+Long jobs can still exceed the grace period.
+
+The worker alone mounts the project-scoped `file-qc-scratch` volume. It holds
+temporary media, can survive a restart and shares the Docker host's capacity by
+default. Monitor free space and protect the volume like the input material.

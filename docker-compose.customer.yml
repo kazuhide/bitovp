@@ -71,6 +71,16 @@ services:
     logging: *logging
 
   worker:
+    init: true
+    working_dir: /app/apps/worker
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3101/health',{redirect:'error',signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     image: ${CUSTOMER_WORKER_IMAGE:?required}
     mem_limit: 4g
     memswap_limit: 4g
@@ -80,13 +90,15 @@ services:
         format: raw
     environment:
       <<: *app-environment
+      BITOVP_WORKER_HEALTH: "true"
+      FILE_QC_WORKDIR: /file-qc-scratch
       FFMPEG_PATH: /usr/local/bin/ffmpeg
       FFPROBE_PATH: /usr/local/bin/ffprobe
       VERIFY_RUN_ROOT: /verify-runs
       VOD_INPUT_PREVIEW_DIR: /vod-input-previews
       VMAF_CONCURRENCY: "${VMAF_CONCURRENCY:-}"
       VMAF_THREADS: "${VMAF_THREADS:-}"
-    volumes: [reports:/verify-runs, input-previews:/vod-input-previews]
+    volumes: [reports:/verify-runs, input-previews:/vod-input-previews, file-qc-scratch:/file-qc-scratch]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -96,6 +108,12 @@ services:
     logging: *logging
 
   web:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health',{redirect:'error',signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     image: ${CUSTOMER_WEB_IMAGE:?required}
     mem_limit: 1g
     memswap_limit: 1g
@@ -120,6 +138,7 @@ services:
     logging: *logging
 
 volumes:
+  file-qc-scratch:
   pgdata:
   redisdata:
   reports:

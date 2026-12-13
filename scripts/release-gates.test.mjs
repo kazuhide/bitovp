@@ -308,3 +308,31 @@ test("nightly preflight initializes diagnostics before refusal and pins build re
 	assert(source.includes("export GIT_COMMIT"));
 	assert(source.includes("git status --porcelain"));
 });
+
+test("both Compose deployments drain Node directly and isolate File QC staging", async () => {
+	const { parse } = await import("yaml");
+	for (const file of ["docker-compose.yml", "docker-compose.customer.yml"]) {
+		const config = parse(
+			readFileSync(new URL(`../${file}`, import.meta.url), "utf8"),
+			{ merge: true },
+		);
+		const { worker, web } = config.services;
+		assert.equal(worker.init, true);
+		assert.deepEqual(worker.command, [
+			"node",
+			"--import",
+			"tsx",
+			"src/index.ts",
+		]);
+		assert.equal(worker.working_dir, "/app/apps/worker");
+		assert.match(worker.stop_grace_period, /^\d+s$/);
+		assert.ok(Number.parseInt(worker.stop_grace_period, 10) >= 75);
+		assert.equal(worker.environment.BITOVP_WORKER_HEALTH, "true");
+		assert.match(worker.healthcheck.test.at(-1), /127\.0\.0\.1:3101\/health/);
+		assert.match(web.healthcheck.test.at(-1), /127\.0\.0\.1:3100\/api\/health/);
+		assert.ok(Object.hasOwn(config.volumes, "file-qc-scratch"));
+		assert.equal(worker.environment.FILE_QC_WORKDIR, "/file-qc-scratch");
+		assert.ok(worker.volumes.includes("file-qc-scratch:/file-qc-scratch"));
+		assert.ok(!web.volumes.some((v) => v.includes("file-qc-scratch")));
+	}
+});

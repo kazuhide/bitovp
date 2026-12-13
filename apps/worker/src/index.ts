@@ -76,6 +76,7 @@ import {
 import { createFeederOrphanReconciler } from "./feeder/reconcile-orphans";
 import { startOwnedFileQcSweep } from "./file-qc/sweep";
 import { createHandlers, HEARTBEAT_SWEEP_JOB } from "./handlers";
+import { workerHealthServer } from "./health";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "./heartbeat-cadence";
 import { createIngressMonitor } from "./ingress/monitor";
 import {
@@ -2444,6 +2445,7 @@ void orchestratorProducerQueue.client
 		/* The PostgreSQL listener also starts recovery on connection. */
 	});
 
+let qcConsumer: ReturnType<typeof startQueueWorker> | undefined;
 const standardVmaf =
 	env.VMAF_QUEUE_OWNER === "worker"
 		? startStandardVmafConsumer(
@@ -2476,6 +2478,7 @@ const standardVmaf =
 						allowNewWork: isOrganizationActive,
 						qualityWork: vmafRuntime.qualityWork,
 					});
+					qcConsumer = worker;
 					return {
 						close: () =>
 							closeVmafBullWorker(worker, handle.drain, {
@@ -2535,6 +2538,15 @@ function drainTenantLoop(loop: { stop(): void; drain(): Promise<void> }) {
 	).then(() => undefined);
 }
 
+const health =
+	process.env.BITOVP_WORKER_HEALTH === "true"
+		? workerHealthServer({
+				stopping: () => stopping,
+				consumers: () => (standardVmaf ? [...workers, qcConsumer] : workers),
+				database: () => basePrisma.$queryRaw`SELECT 1`,
+			}).listen(3101, "127.0.0.1")
+		: undefined;
+
 let qcShutdownUnconfirmed = false;
 const shutdown = createShutdown({
 	// Signal every running feeder supervisor FIRST: their ffmpeg children
@@ -2542,6 +2554,7 @@ const shutdown = createShutdown({
 	// resolve to STOPPED and worker.close waits for them.
 	stopFeeders: () => {
 		stopping = true;
+		health?.close();
 		standardVmaf?.stop();
 		vodInputPreviewShutdown.abort();
 		editingShutdownController.abort();

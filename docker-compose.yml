@@ -56,6 +56,16 @@ services:
     restart: "no"
 
   worker:
+    init: true
+    working_dir: /app/apps/worker
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3101/health',{redirect:'error',signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     mem_limit: ${WORKER_MEMORY_LIMIT:-4g}
     memswap_limit: ${WORKER_MEMORY_LIMIT:-4g}
     logging:
@@ -83,6 +93,8 @@ services:
       DATABASE_URL: "${COMPOSE_DATABASE_URL:-postgresql://bitovp_runtime@postgres:5432/bitovp}"
       REDIS_URL: "redis://redis:6379"
       NODE_ENV: "production"
+      BITOVP_WORKER_HEALTH: "true"
+      FILE_QC_WORKDIR: /file-qc-scratch
       FFMPEG_PATH: "ffmpeg"
       FFPROBE_PATH: "ffprobe"
       VMAF_CONCURRENCY: "${VMAF_CONCURRENCY:-}"
@@ -90,11 +102,18 @@ services:
       VOD_INPUT_PREVIEW_DIR: /vod-input-previews
       DEPLOYMENT_PROFILE: "${DEPLOYMENT_PROFILE:-UNRESTRICTED}"
     volumes:
+      - file-qc-scratch:/file-qc-scratch
       - ./verify-runs:/verify-runs
       - input-previews:/vod-input-previews
     restart: unless-stopped
 
   web:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health',{redirect:'error',signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     mem_limit: ${WEB_MEMORY_LIMIT:-1g}
     memswap_limit: ${WEB_MEMORY_LIMIT:-1g}
     logging:
@@ -172,6 +191,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  file-qc-scratch:
   pgdata:
   redisdata:
   input-previews:

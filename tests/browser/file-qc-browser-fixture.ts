@@ -180,6 +180,17 @@ async function verifyVideoComparison(
 	await expect(sideBySide).toHaveAttribute("aria-pressed", "true");
 	await panel.getByRole("slider", { name: "Comparison position" }).fill("1550");
 	await expectComparisonFrame(panel, 46, 1550);
+	const playhead = page.getByRole("slider", { name: "Timeline position" });
+	await expect(playhead).toHaveValue("1550");
+	await page.getByRole("button", { name: "Show visual evidence" }).click();
+	await page
+		.getByRole("region", { name: "Visual evidence" })
+		.getByRole("button", { name: /^Compare COLOR_PRIMARIES / })
+		.click();
+	await expectComparisonFrame(panel, 46, 1550);
+	await expect(playhead).toHaveValue("1550");
+	await expect(sideBySide).toHaveAttribute("aria-pressed", "true");
+	await page.getByRole("button", { name: "Hide visual evidence" }).click();
 	await panel.getByRole("button", { name: "Play", exact: true }).click();
 	await expect
 		.poll(() =>
@@ -219,6 +230,47 @@ async function verifyAdmReferences(page: Page) {
 	await waveforms.getByRole("button", { name: "Show PCM waveforms" }).click();
 	await expect(waveforms.getByText("Digital silence")).toHaveCount(2);
 	await expect(waveforms.getByText("32 sample frames")).toBeVisible();
+	await expect(waveforms.getByRole("radio")).toHaveCount(2);
+	await expect(waveforms.getByText("All samples are zero")).toBeVisible();
+	await expect(
+		waveforms.getByRole("button", { name: /Highest peak/ }),
+	).toHaveCount(0);
+	// Opposite signs, identical magnitudes. The first peak in CH 02 is negative.
+	const dataBytes = 1400 * 6;
+	const transient = admFixture({ container: "BW64", dataBytes });
+	const start = transient.length - dataBytes;
+	transient.set([0, 0, 192], start + 6 * 700 + 3);
+	transient.set([0, 0, 64], start + 6 * 1100 + 3);
+	await input.setInputFiles({
+		name: "levels.bw64",
+		mimeType: "audio/wav",
+		buffer: Buffer.from(transient),
+	});
+	await waveforms.getByRole("button", { name: "Show PCM waveforms" }).click();
+	await waveforms.getByRole("button", { name: /Highest peak.*CH 02/ }).click();
+	const second = waveforms.getByRole("radio", { name: /CH 02.*-6.0 dBFS/ });
+	await expect(second).toBeChecked();
+	await expect(waveforms.getByText("PCM −4194304")).toBeVisible();
+	await expect(waveforms.getByText("First peak at sample 700")).toBeVisible();
+	// With two frames per column, peak 700 occupies column 350 of 700, descending from the center
+	// to 75% of the plot. A marker painted over it would hide the impulse.
+	const plot = waveforms.locator('li[aria-current="true"] svg');
+	await plot.scrollIntoViewIfNeeded();
+	expect(
+		await plot.evaluate((svg) => {
+			const bounds = svg.getBoundingClientRect();
+			return document.elementFromPoint(
+				bounds.left + (bounds.width * 350.5) / 700,
+				bounds.top + bounds.height * 0.7,
+			)?.tagName;
+		}),
+	).toBe("path");
+	await second.press("ArrowLeft");
+	await expect(
+		waveforms.getByRole("radio", { name: /CH 01.*Digital silence/ }),
+	).toBeChecked();
+	await expect(waveforms.getByText("All samples are zero")).toBeVisible();
+	await expect(waveforms.getByText(/First peak at sample/)).toHaveCount(0);
 	const artifact = await download(
 		page,
 		inspector.getByRole("button", { name: "Download inspection JSON" }),
@@ -234,6 +286,7 @@ async function verifyAdmReferences(page: Page) {
 	});
 	expect(report.bytesRead).toBeLessThan(stereo.length);
 	expect(report).not.toHaveProperty("pcm");
+	expect(report).not.toHaveProperty("peaks");
 	expect(report).not.toHaveProperty("file");
 	await input.setInputFiles({
 		name: "conflicting.wav",
@@ -904,6 +957,46 @@ COMMIT;`);
 				.update(await bytes.body())
 				.digest("hex"),
 		).toBe(result.thumbnailSha256);
+
+		const evidence = page.getByRole("region", {
+			name: "Visual evidence",
+			exact: true,
+		});
+		const images = evidence.locator("img");
+		const show = evidence.getByRole("button", {
+			name: "Show visual evidence",
+			exact: true,
+		});
+		await expect(show).toHaveAttribute("aria-expanded", "false");
+		await expect(images).toHaveCount(0);
+		// The single finding covers [500, 1200) ms.
+		await expect(
+			evidence.getByText("00:00:00.700", { exact: true }),
+		).toBeVisible();
+		await show.click();
+		const hide = evidence.getByRole("button", {
+			name: "Hide visual evidence",
+			exact: true,
+		});
+		await expect(hide).toHaveAttribute("aria-expanded", "true");
+		await expect(images).toHaveCount(1);
+		const tile = evidence.locator("button[aria-pressed]");
+		await expect(tile).toHaveAttribute("aria-pressed", "true");
+		await expect(tile).toContainText("00:00:00.500");
+		const tileImage = tile.locator("img");
+		await expect(tileImage).toHaveAttribute("src", source);
+		await expect(tileImage).toBeVisible();
+		await expect(thumbnail).toHaveCount(1);
+		await slider.press("Home");
+		await expect(slider).toHaveValue("0");
+		await tile.click();
+		await expect(tile).toHaveAttribute("aria-pressed", "true");
+		await expect(slider).toHaveValue(String(PREVIEW.startSeconds * 1000));
+		await expect(tileImage).toHaveJSProperty("naturalWidth", 160);
+		await hide.click();
+		await expect(show).toHaveAttribute("aria-expanded", "false");
+		await expect(images).toHaveCount(0);
+
 		const preview = page.getByRole("button", {
 			name: "Preview finding interval",
 		});

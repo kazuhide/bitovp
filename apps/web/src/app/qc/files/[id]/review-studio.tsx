@@ -27,6 +27,7 @@ import {
 	playbackCursor,
 	reviewMetadata,
 } from "./review-clock";
+import { ReviewEvidence, timedEvidence } from "./review-evidence";
 import { findingLabel } from "./review-label";
 import { ReviewNavigator } from "./review-navigator";
 import { reviewAudioKey } from "./review-reference";
@@ -65,6 +66,8 @@ export function ReviewStudio({
 		document.addEventListener("fullscreenchange", changed);
 		return () => document.removeEventListener("fullscreenchange", changed);
 	}, []);
+	const monitor = useRef<HTMLDivElement>(null);
+	const [showEvidence, setShowEvidence] = useState(false);
 	const [onlyOpen, setOpen] = useState(false);
 	const [severity, filter] = useState("");
 	const [selectedId, setSelectedId] = useState<string>();
@@ -88,6 +91,14 @@ export function ReviewStudio({
 		[findings, severity, onlyOpen],
 	);
 	const selected = items.find((item) => item.id === selectedId) ?? items[0];
+	const evidence = useMemo(
+		() =>
+			job.status === "FINISHED" && organizationId
+				? timedEvidence(items)
+				: undefined,
+		[job.status, organizationId, items],
+	);
+	const stripOpen = showEvidence && !!evidence?.rows.length;
 	const tracks =
 		job.status === "FINISHED" && job.objectKey && organizationId
 			? meta.tracks
@@ -205,7 +216,10 @@ export function ReviewStudio({
 					{t("fileQc.reviewFailed")}
 				</div>
 			))}
-			<div className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0">
+			<div
+				ref={monitor}
+				className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0"
+			>
 				<ReviewScreen
 					key={JSON.stringify([organizationId, job.id, selected?.id, inputId])}
 					inputId={inputId}
@@ -235,7 +249,7 @@ export function ReviewStudio({
 				/>
 				<ReviewNavigator
 					jobId={job.id}
-					organizationId={organizationId}
+					organizationId={stripOpen ? undefined : organizationId}
 					items={items}
 					selected={selected}
 					select={select}
@@ -282,6 +296,33 @@ export function ReviewStudio({
 					}}
 				/>
 			</div>
+			{organizationId && evidence && evidence.rows.length > 0 ? (
+				<ReviewEvidence
+					evidence={evidence}
+					duration={duration}
+					jobId={job.id}
+					organizationId={organizationId}
+					open={stripOpen}
+					toggle={() => setShowEvidence((v) => !v)}
+					selected={selected}
+					select={select}
+					compareVideo={inputId ? video : null}
+					onCompare={(item) => {
+						if (!inputId || !video || !fileQcPlaybackRange(video, item)) return;
+						monitor.current?.scrollIntoView?.({ block: "start" });
+						// An already mounted pair keeps playing at its current time. Do
+						// not reset the shared cursor or audio selection underneath it.
+						if (compare && selected === item) return;
+						select(item);
+						setPreview({
+							jobId: job.id,
+							organizationId,
+							findingId: item.id,
+							compareId: inputId,
+						});
+					}}
+				/>
+			) : null}
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
 					reference={

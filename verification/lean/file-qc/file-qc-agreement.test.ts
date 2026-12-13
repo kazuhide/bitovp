@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { evidenceDurationMs } from "../../../apps/web/src/app/qc/files/[id]/review-coverage";
 import {
 	type FrameGrid,
 	stepReviewFrame,
@@ -11,6 +12,7 @@ import {
 	type AdmCoverage,
 	checkAdmCoverage,
 } from "../../../apps/web/src/app/qc/files/adm/coverage";
+import { includePeak } from "../../../apps/web/src/app/qc/files/adm/pcm-peak";
 import {
 	includeSample,
 	reviewDelta,
@@ -113,6 +115,7 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	evidenceDurationMs: { startMs: number; endMs: number }[];
 	reviewFrameStep: {
 		grid: FrameGrid;
 		startUs: number;
@@ -125,6 +128,7 @@ type InputByOperation = {
 		output: Parameters<typeof reviewDelta>[1];
 	};
 	pcmExtrema: number[];
+	pcmPeak: number[];
 	admCoverage: AdmCoverage;
 	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
@@ -218,6 +222,11 @@ function decodeCheck({
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "evidenceDurationMs":
+			return evidenceDurationMs(entry.input.map(({ startMs, endMs }) => ({
+				from: startMs,
+				to: endMs,
+			})));
 		case "reviewFrameStep": {
 			const { grid, startUs, endUs, currentUs, direction } = entry.input;
 			const step = stepReviewFrame(
@@ -230,6 +239,13 @@ function evaluateInTypeScript(entry: Request): unknown {
 		}
 		case "reviewDelta":
 			return reviewDelta(entry.input.input, entry.input.output);
+		case "pcmPeak": {
+			let peak: ReturnType<typeof includePeak> | undefined;
+			for (const [offset, sample] of entry.input.entries()) {
+				peak = includePeak(peak, sample, offset);
+			}
+			return peak ?? null;
+		}
 		case "pcmExtrema": {
 			let bin: ReturnType<typeof includeSample> | undefined;
 			for (const sample of entry.input) bin = includeSample(bin, sample);
@@ -346,6 +362,51 @@ function evaluateInLean(
 	return result;
 }
 
+test("evidence duration matches the distinct covered milliseconds", () => {
+	type Intervals = InputByOperation["evidenceDurationMs"];
+	const cases: Request[] = [];
+	const expected: (number | null)[] = [];
+	function add(intervals: Intervals, duration: number | null) {
+		cases.push(request("evidenceDurationMs", intervals));
+		expected.push(duration);
+	}
+
+	// All ordered lists up to four intervals with endpoints in [0, 5].
+	function enumerate(intervals: Intervals, earliest: number) {
+		const points = new Set<number>();
+		for (const { startMs, endMs } of intervals) {
+			for (let ms = startMs; ms < endMs; ms++) points.add(ms);
+		}
+		add(intervals, points.size);
+		if (intervals.length === 4) return;
+		for (let startMs = earliest; startMs < 5; startMs++) {
+			for (let endMs = startMs + 1; endMs <= 5; endMs++) {
+				enumerate([...intervals, { startMs, endMs }], startMs);
+			}
+		}
+	}
+	enumerate([], 0);
+	assert.equal(cases.length, 8_157);
+
+	const max = Number.MAX_SAFE_INTEGER;
+	add([{ startMs: 0, endMs: max - 1 }, { startMs: 1, endMs: max }], max);
+	add([{ startMs: 0, endMs: max - 2 }, { startMs: max - 1, endMs: max }], max - 1);
+	add([{ startMs: -1, endMs: 1 }], null);
+	add([{ startMs: 1, endMs: 1 }], null);
+	add([{ startMs: 1, endMs: 0 }], null);
+	add([{ startMs: 2, endMs: 3 }, { startMs: 0, endMs: 1 }], null);
+	add([
+		{ startMs: 0, endMs: max },
+		{ startMs: 10, endMs: 11 },
+		{ startMs: 9, endMs: 12 },
+	], null);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.equal(answers[i], expected[i], JSON.stringify(entry));
+		assert.equal(evaluateInTypeScript(entry), expected[i], JSON.stringify(entry));
+	}
+});
+
 test("frame steps agree on rational boundaries and clipped first and last frames", () => {
 	const cases: Request[] = [];
 	const grids = [
@@ -429,6 +490,38 @@ test("the review adapter refuses times and values outside the integer wire domai
 		assert.equal(reviewDelta(valid, invalidValue), null);
 	}
 	assert.equal(reviewDelta(valid, { atMs: 0, value: -0 }), 0);
+});
+
+test("PCM peak sign and first offset agree across ties and signed full scales", () => {
+	const values = [
+		-2147483648, -2147483647, -8388608, -8388607, -32768, -32767,
+		-1, 0, 1, 32767, 8388607, 2147483647,
+	];
+	const cases = [request("pcmPeak", [])];
+	function extend(samples: number[]) {
+		if (samples.length === 4) return;
+		for (const sample of values) {
+			const window = [...samples, sample];
+			cases.push(request("pcmPeak", window));
+			extend(window);
+		}
+	}
+	extend([]);
+	// Exercise the full reader window, with a tie at the final two offsets.
+	for (const depth of [16, 24, 32]) {
+		const max = 2 ** (depth - 1) - 1;
+		cases.push(request("pcmPeak", [...Array(95_998).fill(0), -max, max]));
+	}
+	assert.equal(cases.length, 22_624);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		const samples = entry.input;
+		const magnitude = samples.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+		const offset = samples.findIndex((x) => Math.abs(x) === magnitude);
+		const expected = offset < 0 ? null : { sample: samples[offset], offset };
+		assert.deepEqual(answers[i], expected, `Lean PCM peak case ${i}`);
+		assert.deepEqual(evaluateInTypeScript(entry), expected, `TypeScript PCM peak case ${i}`);
+	}
 });
 
 test("PCM display bins preserve signed extrema without inserting zero", () => {

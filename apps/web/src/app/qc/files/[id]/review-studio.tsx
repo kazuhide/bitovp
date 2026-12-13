@@ -1,0 +1,236 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { Maximize, Minimize } from "lucide-react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
+import { Button } from "@/components/ui/button";
+import { apiFetch } from "@/lib/api";
+import { useT } from "@/lib/i18n/context";
+import type { FileQcAudioSeries } from "../file-qc-series";
+import {
+	type FileQcDetail,
+	type FileQcFindingItem,
+	fileQcPlaybackRange,
+	fileQcPlaybackVideo,
+} from "../file-qc-shared";
+import { intervalOf, reviewMetadata } from "./review-clock";
+import { ReviewNavigator } from "./review-navigator";
+import { ReviewScreen } from "./review-screen";
+import { ReviewTimeline } from "./review-timeline";
+
+type Props = {
+	job: FileQcDetail;
+	findings: FileQcFindingItem[];
+	more?: ReactNode;
+	organizationId?: string;
+	canPreview: boolean;
+	renderDetail: (item: FileQcFindingItem) => ReactNode;
+};
+export function ReviewStudio({
+	job,
+	findings,
+	organizationId,
+	canPreview,
+	more,
+	renderDetail,
+}: Props) {
+	const { t } = useT();
+	const panel = useRef<HTMLDivElement>(null);
+	const [expanded, expand] = useState(false);
+	const [enabled, enable] = useState(false);
+	useEffect(() => {
+		enable(
+			Boolean(document.fullscreenEnabled && panel.current?.requestFullscreen),
+		);
+		const changed = () => expand(document.fullscreenElement === panel.current);
+		document.addEventListener("fullscreenchange", changed);
+		return () => document.removeEventListener("fullscreenchange", changed);
+	}, []);
+	const [onlyOpen, setOpen] = useState(false);
+	const [severity, filter] = useState("");
+	const [selectedId, setSelectedId] = useState<string>();
+	const [preview, setPreview] = useState<string>();
+	const [ordinal, choose] = useState<number>();
+	const [clockAt, setPosition] = useState<{ finding?: string; ms: number }>();
+	const transport = useRef<IntervalTransport>(null);
+	const meta = useMemo(() => reviewMetadata(job), [job]);
+	const items = useMemo(
+		() =>
+			findings.filter(
+				(item) =>
+					(!severity || item.severity === severity) &&
+					(!onlyOpen || item.reviewStatus === "OPEN"),
+			),
+		[findings, severity, onlyOpen],
+	);
+	const selected = items.find((item) => item.id === selectedId) ?? items[0];
+	const tracks =
+		job.status === "FINISHED" && job.objectKey && organizationId
+			? meta.tracks
+			: [];
+	const targetAudio =
+		selected?.category.startsWith("AUDIO") && selected.streamIndex != null;
+	const track =
+		tracks.find((row) => row.ordinal === ordinal) ??
+		tracks.find((row) => row.stream === selected?.streamIndex) ??
+		(targetAudio ? undefined : tracks[0]);
+	const series = useQuery({
+		queryKey: ["file-qc-audio", organizationId, job.id, track?.ordinal],
+		enabled: Boolean(track),
+		retry: false,
+		staleTime: Infinity,
+		gcTime: 0,
+		queryFn: async ({ signal }) => {
+			if (!track) throw new Error("No recorded stream");
+			const data = await apiFetch<FileQcAudioSeries>(
+				`/api/file-qc/jobs/${job.id}?series=audio&track=${track.ordinal}`,
+				{ signal },
+			);
+			if (
+				data.track !== track.ordinal ||
+				data.streamIndex !== track.stream ||
+				!Array.isArray(data.loudness) ||
+				!Array.isArray(data.phase)
+			)
+				throw new Error("Audio measurement mismatch");
+			return data;
+		},
+	});
+	const video =
+		canPreview && organizationId && job.canPreviewFindings && job.objectKey
+			? fileQcPlaybackVideo(job.objectKey, job.structuralProbe)
+			: null;
+	const canPlay = Boolean(
+		selected && video && fileQcPlaybackRange(video, selected),
+	);
+	const play = canPlay && preview !== undefined && preview === selected?.id;
+	const select = useCallback((item: FileQcFindingItem) => {
+		setPreview(undefined);
+		setSelectedId(item.id);
+		setPosition(undefined);
+		if (item.category.startsWith("AUDIO")) choose(undefined);
+	}, []);
+	const duration = meta.durationMs;
+	const cursor =
+		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
+		(duration ? intervalOf(selected, duration)?.from : undefined) ??
+		0;
+	function seek(ms: number) {
+		if (play && !transport.current?.seek(ms / 1000)) setPreview(undefined);
+		setPosition({ finding: selected?.id, ms });
+	}
+	const onPosition = useCallback(
+		(s: number) =>
+			setPosition({ finding: selected?.id, ms: Math.round(s * 1000) }),
+		[selected?.id],
+	);
+	return (
+		<div
+			ref={panel}
+			className="overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950 fullscreen:overflow-y-auto fullscreen:rounded-none"
+		>
+			<div className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0">
+				<ReviewScreen
+					key={selected?.id ?? "summary"}
+					id={job.id}
+					finding={selected}
+					organizationId={organizationId}
+					metadata={meta}
+					track={track}
+					canPlay={canPlay}
+					playing={play}
+					setPlaying={(state) => {
+						setPreview(state ? selected?.id : undefined);
+						if (state) setPosition(undefined);
+					}}
+					transport={transport}
+					onPosition={onPosition}
+				/>
+				<ReviewNavigator
+					jobId={job.id}
+					organizationId={organizationId}
+					items={items}
+					selected={selected}
+					select={select}
+					severity={severity}
+					expand={
+						enabled ? (
+							<Button
+								aria-label={t(
+									expanded ? "fileQc.studio.exit" : "fileQc.studio.fullScreen",
+								)}
+								variant="ghost"
+								size="icon"
+								onClick={() => {
+									const action = expanded
+										? document.exitFullscreen()
+										: panel.current?.requestFullscreen();
+									void action?.catch(() => enable(false));
+								}}
+							>
+								{expanded ? (
+									<Minimize aria-hidden size={16} />
+								) : (
+									<Maximize aria-hidden size={16} />
+								)}
+							</Button>
+						) : null
+					}
+					onlyOpen={onlyOpen}
+					toggleOpen={() => {
+						setOpen((v) => !v);
+						setSelectedId(undefined);
+						setPosition(undefined);
+						setPreview(undefined);
+						choose(undefined);
+					}}
+					hasFindings={findings.length > 0}
+					more={more}
+					filter={(value) => {
+						setSelectedId(undefined);
+						setPosition(undefined);
+						setPreview(undefined);
+						choose(undefined);
+						filter(value);
+					}}
+				/>
+			</div>
+			{duration ? (
+				<ReviewTimeline
+					durationMs={duration}
+					items={items}
+					selected={selected}
+					select={select}
+					cursor={cursor}
+					seek={seek}
+					tracks={tracks}
+					track={track}
+					choose={choose}
+					data={track ? series.data : undefined}
+					failed={!!track && series.isError}
+					loading={!!track && series.isPending}
+				/>
+			) : (
+				<p className="border-zinc-800 border-t p-3 text-xs text-zinc-400">
+					{t("fileQc.studio.notTimed")}
+				</p>
+			)}
+			{selected ? (
+				<section
+					className="border-zinc-700 border-t bg-zinc-900"
+					aria-label={t("fileQc.studio.selected")}
+				>
+					{renderDetail(selected)}
+				</section>
+			) : null}
+		</div>
+	);
+}

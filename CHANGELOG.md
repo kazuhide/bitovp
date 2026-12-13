@@ -8,6 +8,9 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Review File QC findings with evidence, interval playback, measured audio tracks and a shared timeline. Filter open findings, zoom to an interval and move between findings without losing draft review notes.
+- Check ADM BWF channel assignments against track references in the browser and export a JSON report. The inspection reads metadata locally and skips the audio payload.
+
 - Start VOD jobs from AWS S3 upload events in watch folder rules. Use the [Lambda forwarding example](./docs/user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda) to connect a bucket prefix.
 
 ### Changed

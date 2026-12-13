@@ -474,3 +474,101 @@ it("shows the retained original severity and links the matched intake report", a
 	expect(screen.getByText("Original severity was Error")).toBeInTheDocument();
 	expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
 });
+
+it("keeps review drafts across selection, but never across a server revision", async () => {
+	const user = userEvent.setup();
+	const second = {
+		...finding,
+		id: "20000000-0000-4000-8000-000000000004",
+		ruleId: "VIDEO_FREEZE",
+		category: "VIDEO_DEFECT",
+		startSec: 12,
+		endSec: 16,
+		streamIndex: 0,
+		reviewStatus: "CONFIRMED",
+	} as const;
+	let first = finding;
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? OPERATOR_SESSION
+			: {
+					...pending,
+					status: "FINISHED",
+					findings: [first, second],
+					signalSummary: { durationMs: 21000 },
+				},
+	);
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	const reason = await screen.findByLabelText("Review reason");
+	await user.type(reason, "check this take");
+	await user.click(screen.getByRole("button", { name: "Next finding" }));
+	expect(screen.getByLabelText("Review reason")).toHaveValue("");
+	expect(screen.getByRole("slider")).toHaveValue("12000");
+	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
+	expect(screen.getByRole("slider")).toHaveAttribute("max", "18000");
+	await user.click(screen.getByRole("button", { name: "Open only" }));
+	expect(screen.getByLabelText("Review reason")).toHaveValue("check this take");
+	expect(screen.getByRole("button", { name: "Next finding" })).toBeDisabled();
+	first = {
+		...first,
+		reviewedAt: "2026-01-01T00:00:00.000Z",
+		reviewNote: "updated by reviewer",
+	};
+	await user.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() =>
+		expect(screen.getByLabelText("Review reason")).toHaveValue(
+			"updated by reviewer",
+		),
+	);
+});
+
+it("does not silently substitute another track for missing audio and clears stale measurements", async () => {
+	const user = userEvent.setup();
+	const job = {
+		...pending,
+		status: "FINISHED",
+		findings: [finding],
+		signalSummary: {
+			durationMs: 10000,
+			audio: [2, 3].map((stream) => ({
+				track: { stream, isDolbyE: false },
+				loudnessSampleCount: 1,
+				phaseSampleCount: 0,
+			})),
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url.includes("?series="))
+			return {
+				track: 0,
+				streamIndex: 2,
+				durationMs: 10000,
+				partial: true,
+				loudness: [
+					{
+						atMs: 2700,
+						momentaryCentiLufs: -2560,
+						shortTermCentiLufs: null,
+						integratedCentiLufs: null,
+					},
+				],
+				phase: [],
+			};
+		return job;
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	const select = await screen.findByRole("combobox", { name: "Audio stream" });
+	expect(select).toHaveValue("");
+	expect(apiFetch.mock.calls.some(([url]) => url.includes("?series="))).toBe(
+		false,
+	);
+	await user.selectOptions(select, "0");
+	expect(await screen.findByText("-25.6 LUFS")).toBeInTheDocument();
+	expect(screen.getByText("Partial measurements")).toBeInTheDocument();
+	await user.selectOptions(select, "1");
+	expect(
+		await screen.findByText("Audio measurements unavailable"),
+	).toBeInTheDocument();
+	expect(screen.queryByText("-25.6 LUFS")).not.toBeInTheDocument();
+});

@@ -1,0 +1,189 @@
+"use client";
+
+import { AudioLines, Film, ImageOff, Play } from "lucide-react";
+import { type Ref, useRef, useState } from "react";
+import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
+import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n/context";
+import { bindPassiveRequestUrl } from "@/lib/passive-request";
+import type { FileQcFindingItem } from "../file-qc-shared";
+import { FileQcFindingPlayback } from "./file-qc-finding-playback";
+import { clock, type ReviewTrack, type reviewMetadata } from "./review-clock";
+import { findingLabel } from "./review-label";
+
+function MonitorSlate({
+	finding,
+	metadata,
+	track,
+}: {
+	finding?: FileQcFindingItem;
+	metadata: ReturnType<typeof reviewMetadata>;
+	track?: ReviewTrack;
+}) {
+	const { t, locale } = useT();
+	const { video, fps } = metadata;
+	const loudness = track?.loudness;
+	const labels = [
+		video?.codec?.toUpperCase(),
+		video?.width && video.height ? `${video.width} × ${video.height}` : null,
+		fps ? `${Number(fps.toFixed(3))} fps` : null,
+	].filter(Boolean);
+	const Icon = finding?.category.startsWith("AUDIO")
+		? AudioLines
+		: video
+			? Film
+			: ImageOff;
+	return (
+		<div className="flex min-h-52 flex-col sm:min-h-72 lg:min-h-80 items-center justify-center gap-3 p-4 text-center">
+			<Icon size={28} className="text-zinc-400" aria-hidden />
+			<p className="wrap-anywhere font-medium text-base text-zinc-100">
+				{finding
+					? findingLabel(finding.ruleId, locale)
+					: t("fileQc.studio.summary")}
+			</p>
+			{labels.length ? (
+				<div className="flex flex-wrap justify-center gap-x-3 gap-y-1 font-mono text-xs text-zinc-300">
+					{labels.map((name) => (
+						<span key={name}>{name}</span>
+					))}
+				</div>
+			) : null}
+			{loudness &&
+			(loudness.integratedCentiLufs !== null ||
+				loudness.truePeakCentiDbTp !== null) ? (
+				<dl className="flex flex-wrap justify-center gap-6 border-zinc-700 border-t pt-3">
+					{track ? (
+						<div>
+							<dt className="text-xs text-zinc-400">
+								{t("fileQc.studio.audio")}
+							</dt>
+							<dd className="mt-1 font-medium text-lg text-zinc-50 tabular-nums">
+								{track.stream}
+							</dd>
+						</div>
+					) : null}
+					{[
+						[
+							t("fileQc.studio.integrated"),
+							loudness.integratedCentiLufs,
+							"LUFS",
+						],
+						[t("fileQc.studio.truePeak"), loudness.truePeakCentiDbTp, "dBTP"],
+					].map(([name, value, unit]) => (
+						<div key={name}>
+							<dt className="text-xs text-zinc-400">{name}</dt>
+							<dd className="mt-1 font-medium text-lg text-zinc-50 tabular-nums">
+								{typeof value === "number"
+									? `${(value / 100).toFixed(1)} ${unit}`
+									: "—"}
+							</dd>
+						</div>
+					))}
+				</dl>
+			) : null}
+			{finding ? (
+				<span className="text-xs text-zinc-400">
+					{t("fileQc.studio.noImage")}
+				</span>
+			) : null}
+		</div>
+	);
+}
+
+export function ReviewScreen({
+	id,
+	finding,
+	organizationId,
+	canPlay,
+	playing,
+	setPlaying,
+	transport,
+	onPosition,
+	metadata,
+	track,
+}: {
+	id: string;
+	finding?: FileQcFindingItem;
+	organizationId?: string;
+	canPlay: boolean;
+	playing: boolean;
+	setPlaying: (state: boolean) => void;
+	transport: Ref<IntervalTransport>;
+	onPosition: (s: number) => void;
+	metadata: ReturnType<typeof reviewMetadata>;
+	track?: ReviewTrack;
+}) {
+	const { t } = useT();
+	const previewButton = useRef<HTMLButtonElement>(null);
+	const [broken, setBroken] = useState(false);
+	const thumbnail =
+		finding?.hasEvidenceThumbnail && organizationId
+			? bindPassiveRequestUrl(
+					`/api/file-qc/jobs/${id}/findings/${finding.id}/thumbnail`,
+					organizationId,
+				)
+			: null;
+	const preview = canPlay && organizationId && finding;
+	return (
+		<div className="flex min-w-0 flex-col bg-zinc-950">
+			<div className="flex min-h-52 flex-1 items-center justify-center overflow-hidden">
+				{playing && preview ? (
+					<div className="w-full px-2">
+						<FileQcFindingPlayback
+							jobId={id}
+							findingId={finding.id}
+							organizationId={organizationId}
+							label={finding.ruleId}
+							frameInterval={metadata.interval}
+							transport={transport}
+							onPosition={onPosition}
+							onClose={() => {
+								setPlaying(false);
+								previewButton.current?.focus();
+							}}
+						/>
+					</div>
+				) : thumbnail && !broken ? (
+					// biome-ignore lint/performance/noImgElement: private evidence must bypass the shared optimizer.
+					<img
+						src={thumbnail}
+						alt={t("fileQc.thumbnail")}
+						className="aspect-video max-h-96 w-full bg-black object-contain"
+						onError={() => setBroken(true)}
+					/>
+				) : (
+					<MonitorSlate finding={finding} metadata={metadata} track={track} />
+				)}
+			</div>
+			<div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-zinc-800 border-t bg-zinc-900 px-3 py-2">
+				<span className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+					{finding?.streamIndex != null ? (
+						<span className="text-zinc-400">
+							{t("fileQc.studio.trackNumber", { stream: finding.streamIndex })}
+						</span>
+					) : null}
+					<span className="font-mono tabular-nums">
+						{finding?.startSec != null
+							? clock(finding.startSec * 1000)
+							: t("fileQc.studio.global")}
+						{finding?.endSec != null
+							? ` – ${clock(finding.endSec * 1000)}`
+							: null}
+					</span>
+				</span>
+				{preview ? (
+					<Button
+						ref={previewButton}
+						type="button"
+						size="sm"
+						aria-expanded={playing}
+						onClick={() => setPlaying(!playing)}
+					>
+						<Play size={14} aria-hidden />
+						{t("fileQc.playFinding")}
+					</Button>
+				) : null}
+			</div>
+		</div>
+	);
+}

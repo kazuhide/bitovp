@@ -9,12 +9,14 @@ import {
 	authorizeFileQcRequest,
 	FILE_QC_DETAIL_SELECT,
 	FILE_QC_FINDING_SELECT,
+	publicationStorageWithheld,
 	publicFileQcDetail,
 } from "@/lib/server/file-qc";
 import {
 	canPreviewFileQcFindings,
 	FILE_QC_PLAYBACK_SOURCE_SELECT,
 } from "@/lib/server/file-qc-playback";
+import { readFileQcAudioSeries } from "@/lib/server/file-qc-series";
 import {
 	invalidIdResponse,
 	jsonError,
@@ -34,10 +36,49 @@ export async function GET(req: Request, { params }: RouteParams) {
 		const auth = await authorizeFileQcRequest(req);
 		if (!auth.ok) return auth.response;
 		const { prisma } = auth.ctx;
+		const query = new URL(req.url).searchParams;
 		const cursor = cursorSchema.safeParse(
-			new URL(req.url).searchParams.get("findingCursor") ?? undefined,
+			query.get("findingCursor") ?? undefined,
 		);
 		if (!cursor.success) return validationError(cursor.error);
+		if (query.has("series") || query.has("track")) {
+			const track = query.get("track") ?? "0";
+			if (
+				query.get("series") !== "audio" ||
+				query.getAll("series").length !== 1 ||
+				query.getAll("track").length > 1 ||
+				!/^(0|[1-9]\d{0,2})$/u.test(track) ||
+				Number(track) >= 128 ||
+				cursor.data
+			)
+				return jsonError(400, "Invalid audio series selection");
+			const { organizationId } = auth.tenant;
+			const job = await prisma.fileQcJob.findUnique({
+				where: { id, organizationId },
+				select: {
+					id: true,
+					mode: true,
+					status: true,
+					triggerKey: true,
+					signalSummary: true,
+				},
+			});
+			const audio =
+				job?.mode === "FULL" &&
+				job.status === "FINISHED" &&
+				!publicationStorageWithheld(job, auth.canReadPublicationStorage)
+					? await readFileQcAudioSeries(
+							prisma,
+							organizationId,
+							job,
+							Number(track),
+						)
+					: null;
+			if (!audio) return jsonError(404, "File QC audio series not found");
+			return NextResponse.json(audio, {
+				headers: { "Cache-Control": "no-store" },
+			});
+		}
 		const row = await prisma.fileQcJob.findUnique({
 			where: { id },
 			select: {

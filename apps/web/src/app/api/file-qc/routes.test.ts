@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { verificationRequestSha256 } from "@bitovp/core";
 import {
 	fileQcPublicationTriggerKey,
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	updateProfile: vi.fn(),
 	readThumbnail: vi.fn(),
 	prisma: {
+		$queryRaw: vi.fn(),
 		preset: { findFirst: vi.fn() },
 		qcProfile: { findUnique: vi.fn(), findMany: vi.fn() },
 		fileQcJob: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -589,6 +591,220 @@ it("keeps list cursors tenant-scoped and honors the feature flag", async () => {
 			take: 4,
 		}),
 	);
+});
+
+const loudnessPoint = {
+	atMs: 999,
+	momentaryCentiLufs: -2450,
+	shortTermCentiLufs: null,
+	integratedCentiLufs: -2350,
+};
+const phasePoint = { atMs: 110, correlationMilli: 0 };
+const seriesJob = {
+	...fullJob,
+	mode: "FULL",
+	signalSummary: {
+		completed: true,
+		durationMs: 9000,
+		truncated: { samples: 0 },
+		audio: [
+			{
+				track: { stream: 1, isDolbyE: true },
+				loudnessSampleCount: 0,
+				phaseSampleCount: 0,
+			},
+			{
+				track: { stream: 7, isDolbyE: false },
+				loudnessSampleCount: 1,
+				phaseSampleCount: 1,
+			},
+		],
+	},
+};
+const phaseRow = {
+	metric: "STEREO_PHASE",
+	intervalMs: 1000,
+	samplesGzip: null,
+	samplesJson: [{ ...phasePoint, extra: "not public" }],
+};
+const loudnessRow = {
+	metric: "LOUDNESS",
+	intervalMs: 1000,
+	samplesGzip: gzipSync(JSON.stringify([loudnessPoint])),
+	samplesJson: null,
+};
+const readSeries = (query = "series=audio&track=1") =>
+	detail(req(`jobs/${id}?${query}`), jobParams());
+
+it("reads one audio ordinal under the tenant and retains independent clocks, null and zero", async () => {
+	mocks.context.mockResolvedValue(context("VIEWER"));
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(seriesJob);
+	mocks.prisma.$queryRaw.mockResolvedValue([phaseRow, loudnessRow]);
+	const response = await readSeries();
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(await response.json()).toEqual({
+		track: 1,
+		streamIndex: 7,
+		durationMs: 9000,
+		partial: false,
+		loudness: [loudnessPoint],
+		phase: [phasePoint],
+	});
+	expect(mocks.prisma.$queryRaw.mock.calls[0]).toEqual(
+		expect.arrayContaining([org, id, "a1"]),
+	);
+	expect(mocks.prisma.fileQcJob.findUnique).toHaveBeenCalledWith({
+		where: { id, organizationId: org },
+		select: {
+			id: true,
+			mode: true,
+			status: true,
+			triggerKey: true,
+			signalSummary: true,
+		},
+	});
+	expect(mocks.prisma.fileQcFinding.findMany).not.toHaveBeenCalled();
+	expect(mocks.getCredential).not.toHaveBeenCalled();
+});
+
+it("does not fetch series with normal details, invalid parameters, or unavailable reports", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(seriesJob);
+	expect((await detail(req(`jobs/${id}`), jobParams())).status).toBe(200);
+	for (const query of [
+		"track=1",
+		"series=audio&track=1&track=0",
+		"series=audio&series=other",
+		"series=audio&track=-1",
+		"series=audio&track=128",
+		"series=audio&track=1.0",
+		"series=audio&track=01",
+		"series=audio&track=",
+		"series=video",
+		`series=audio&findingCursor=${findingId}`,
+	])
+		expect((await readSeries(query)).status).toBe(400);
+	expect((await readSeries("series=audio")).status).toBe(404);
+	expect((await readSeries("series=audio&track=2")).status).toBe(404);
+	for (const job of [
+		null,
+		{ ...seriesJob, status: "ANALYZING" },
+		{ ...seriesJob, mode: "FAST_STRUCTURAL" },
+	]) {
+		mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce(job);
+		expect((await readSeries()).status).toBe(404);
+	}
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		...seriesJob,
+		triggerKey: publicationJob.triggerKey,
+	});
+	for (const auth of [context("VIEWER"), context("ADMIN", true)]) {
+		mocks.context.mockResolvedValue(auth);
+		expect((await readSeries()).status).toBe(404);
+	}
+	mocks.disabled.mockResolvedValueOnce(new Response(null, { status: 404 }));
+	expect((await readSeries()).status).toBe(404);
+	expect(mocks.prisma.$queryRaw).not.toHaveBeenCalled();
+});
+
+it("withholds damaged or oversized observations without discarding another metric", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(seriesJob);
+	for (const row of [
+		{
+			...loudnessRow,
+			samplesGzip: gzipSync(
+				" ".repeat(3 * 1024 * 1024) + JSON.stringify([loudnessPoint]),
+			),
+		},
+		{ ...loudnessRow, samplesGzip: Buffer.from("not gzip") },
+		{ ...loudnessRow, samplesGzip: gzipSync("[") },
+		{ ...loudnessRow, intervalMs: 30 },
+		{
+			...loudnessRow,
+			samplesGzip: null,
+			samplesJson: [{ ...loudnessPoint, atMs: -1 }],
+		},
+		{
+			...loudnessRow,
+			samplesGzip: null,
+			samplesJson: [{ ...loudnessPoint, momentaryCentiLufs: "-24" }],
+		},
+		{
+			...loudnessRow,
+			samplesGzip: null,
+			samplesJson: [loudnessPoint, loudnessPoint],
+		},
+	]) {
+		mocks.prisma.$queryRaw.mockResolvedValueOnce([row, phaseRow]);
+		expect(await (await readSeries()).json()).toMatchObject({
+			partial: true,
+			loudness: [],
+			phase: [phasePoint],
+		});
+	}
+	mocks.prisma.$queryRaw.mockResolvedValueOnce([]);
+	expect(await (await readSeries()).json()).toMatchObject({
+		partial: true,
+		loudness: [],
+		phase: [],
+	});
+});
+
+it("flags incomplete scans, omitted observations and invalid phase evidence", async () => {
+	mocks.prisma.$queryRaw.mockResolvedValue([loudnessRow, phaseRow]);
+	for (const metadata of [
+		{ completed: false },
+		{ truncated: { samples: 2 } },
+	]) {
+		mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({
+			...seriesJob,
+			signalSummary: { ...seriesJob.signalSummary, ...metadata },
+		});
+		expect(await (await readSeries()).json()).toMatchObject({
+			partial: true,
+			loudness: [loudnessPoint],
+			phase: [phasePoint],
+		});
+	}
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(seriesJob);
+	mocks.prisma.$queryRaw.mockResolvedValueOnce([
+		loudnessRow,
+		{ ...phaseRow, samplesJson: [{ ...phasePoint, correlationMilli: 1001 }] },
+	]);
+	expect(await (await readSeries()).json()).toMatchObject({
+		partial: true,
+		loudness: [loudnessPoint],
+		phase: [],
+	});
+});
+
+it("preserves gaps without inventing observations and rejects repeated time buckets", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		...seriesJob,
+		signalSummary: {
+			...seriesJob.signalSummary,
+			audio: [
+				{
+					track: { stream: 5, isDolbyE: false },
+					loudnessSampleCount: 0,
+					phaseSampleCount: 2,
+				},
+			],
+		},
+	});
+	for (const atMs of [2110, 900, 100]) {
+		const samplesJson = [phasePoint, { ...phasePoint, atMs }];
+		mocks.prisma.$queryRaw.mockResolvedValueOnce([
+			{ ...phaseRow, samplesJson },
+		]);
+		expect(await (await readSeries("series=audio")).json()).toMatchObject({
+			track: 0,
+			streamIndex: 5,
+			partial: true,
+			loudness: [],
+			phase: atMs === 2110 ? samplesJson : [],
+		});
+	}
 });
 
 it("keeps provenance bound and out-of-range bytes exact while redacting private report fields", async () => {

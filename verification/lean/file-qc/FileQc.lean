@@ -1,4 +1,5 @@
 import FileQc.AcquisitionPolicy
+import FileQc.AdmCoverage
 import FileQc.ArtifactConstraints
 import FileQc.IgnoreRegions
 import FileQc.Profiles

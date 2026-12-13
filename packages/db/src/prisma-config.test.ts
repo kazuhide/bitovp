@@ -143,6 +143,32 @@ it("compares expanded URLs without disclosing a referenced value", () => {
 	expect(output).not.toContain("placeholder");
 }, 25_000);
 
+it("compares each URL using the values declared in its own file", () => {
+	const { status, output } = validate(
+		`ROOT=${first}\nDATABASE_URL=\${ROOT}`,
+		`ROOT=${second}\nDATABASE_URL=\${ROOT}`,
+	);
+	expect(status).toBe(1);
+	expect(output).toContain("Conflicting DATABASE_URL");
+	expect(output).not.toContain("placeholder");
+}, 25_000);
+
+it("keeps a schema-local target when the outer file only defines a helper", () => {
+	const { status, output } = validate(
+		"ROOT=invalid:outer",
+		`ROOT=${second}\nDATABASE_URL=\${ROOT}`,
+	);
+	expect(status, output).toBe(0);
+}, 25_000);
+
+it("allows more than one reference to the same inherited helper", () => {
+	const { status, output } = validate(
+		`SCHEMA=public\nBASE=${first}\nDATABASE_URL=${first}?schema=public&application_name=public`,
+		`DATABASE_URL=\${BASE}?schema=\${SCHEMA}&application_name=\${SCHEMA}`,
+	);
+	expect(status, output).toBe(0);
+}, 25_000);
+
 it("stops cyclic local URL definitions without printing their contents", () => {
 	const { status, output } = validate(
 		`DATABASE_URL=\${BASE}\nBASE=\${DATABASE_URL}/private-label`,

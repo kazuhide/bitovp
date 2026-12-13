@@ -17,18 +17,21 @@ for (const path of ["./.env", "./prisma/.env"]) {
 	function expand(key: string): string {
 		const prior = resolved.get(key);
 		if (prior !== undefined) return prior;
+		// As in the CLI, inherit an explicit process value first. The file
+		// declaring a URL supplies its own helpers. Use an earlier file only
+		// for absent helpers, keeping already-expanded literals unchanged.
+		if (!Object.hasOwn(process.env, key) && !Object.hasOwn(parsed, key))
+			return defaults.get(key) ?? "";
 		if (resolving.has(key))
 			throw new Error("Circular Prisma environment reference");
 		resolving.add(key);
 		const raw = Object.hasOwn(process.env, key)
 			? process.env[key]
-			: Object.hasOwn(parsed, key)
-				? parsed[key]
-				: undefined;
+			: parsed[key];
 		const result = (raw ?? "").replace(
 			/(\\)?\$\{([a-zA-Z0-9_]+)\}/g,
 			(match: string, escaped: string | undefined, name: string) =>
-				escaped ? match.slice(1) : (defaults.get(name) ?? expand(name)),
+				escaped ? match.slice(1) : expand(name),
 		);
 		resolving.delete(key);
 		resolved.set(key, result);

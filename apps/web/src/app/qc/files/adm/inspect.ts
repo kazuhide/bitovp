@@ -6,6 +6,7 @@ import {
 	parseFormat,
 	Unavailable,
 } from "./metadata";
+import type { PcmSource } from "./pcm";
 
 export type AdmIssue =
 	| Unavailable["issue"]
@@ -43,6 +44,15 @@ export async function inspectAdm(
 	file: Blob,
 	signal?: AbortSignal,
 ): Promise<AdmReport> {
+	return (await inspectAdmSource(file, signal)).report;
+}
+
+/** Keep the file handle and its validated offsets separate from the report.
+ * Only a subsequent explicit waveform request reads any PCM bytes. */
+export async function inspectAdmSource(
+	file: Blob,
+	signal?: AbortSignal,
+): Promise<{ report: AdmReport; pcm?: PcmSource }> {
 	const report: AdmReport = {
 		container: null,
 		channels: null,
@@ -142,13 +152,21 @@ export async function inspectAdm(
 			axml: xml,
 		});
 		return {
-			...report,
-			...result,
-			status: result.issues.length ? "mismatch" : "matched",
+			report: {
+				...report,
+				...result,
+				status: result.issues.length ? "mismatch" : "matched",
+			},
+			pcm: {
+				...pcm,
+				file,
+				dataStart: data.start,
+				frames: data.size / (pcm.channels * (pcm.bitDepth / 8)),
+			},
 		};
 	} catch (error) {
 		signal?.throwIfAborted();
 		report.issues.push(error instanceof Unavailable ? error.issue : "read");
-		return report;
+		return { report };
 	}
 }

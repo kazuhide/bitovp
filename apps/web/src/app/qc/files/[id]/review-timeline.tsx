@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ScanSearch } from "lucide-react";
+import { Activity, GitCompareArrows, ScanSearch } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,12 @@ import {
 	type ReviewTrack,
 	timeWindow,
 } from "./review-clock";
+import { ReviewCompareTools } from "./review-compare-tools";
+import type { Metric } from "./review-comparison";
 import { findingLabel } from "./review-label";
+import { ReviewOverlay } from "./review-overlay";
+import { type Reference, useReviewReference } from "./review-reference";
+import { Scrubber } from "./review-scrubber";
 
 const markerColor = {
 	INFO: "bg-zinc-400",
@@ -81,6 +86,7 @@ const Markers = memo(function Markers({
 });
 
 type Props = {
+	reference?: Reference;
 	durationMs: number;
 	items: FileQcFindingItem[];
 	selected?: FileQcFindingItem;
@@ -96,6 +102,7 @@ type Props = {
 };
 
 export function ReviewTimeline({
+	reference,
 	durationMs,
 	items,
 	selected,
@@ -111,6 +118,15 @@ export function ReviewTimeline({
 }: Props) {
 	const { t } = useT();
 	const [zoom, setZoom] = useState(false);
+	const compare = useReviewReference(reference);
+	const [metric, setMetric] = useState<Metric>("momentary");
+	const metrics: Metric[] = [];
+	if (data?.loudness.length || compare.audio?.loudness.length)
+		metrics.push("momentary", "shortTerm");
+	if (data?.phase.length || compare.audio?.phase.length) metrics.push("phase");
+	const displayed = metrics.includes(metric)
+		? metric
+		: (metrics[0] ?? "momentary");
 	const interval = useMemo(
 		() => intervalOf(selected, durationMs),
 		[selected, durationMs],
@@ -120,18 +136,23 @@ export function ReviewTimeline({
 		[interval, durationMs, zoom],
 	);
 	const span = domain.to - domain.from;
-	function scrub(node: HTMLElement, clientX: number) {
-		const bounds = node.getBoundingClientRect();
-		if (bounds.width > 0)
-			seek(
-				Math.round(
-					domain.from +
-						span *
-							Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width)),
-				),
-			);
-	}
 	const ms = Math.max(domain.from, Math.min(cursor, domain.to));
+	const chart = data ? (
+		compare.audio ? (
+			<ReviewOverlay
+				input={compare.audio}
+				output={data}
+				metric={displayed}
+				domain={domain}
+				cursor={ms}
+				seek={seek}
+			/>
+		) : (
+			<Scrubber domain={domain} seek={seek}>
+				<ReviewChart data={data} domain={domain} cursor={ms} />
+			</Scrubber>
+		)
+	) : null;
 	const ticks = Array.from(
 		{ length: 5 },
 		(_, i) => domain.from + (span * i) / 4,
@@ -171,6 +192,18 @@ export function ReviewTimeline({
 							))}
 						</SelectNative>
 					) : null}
+					{reference ? (
+						<Button
+							size="sm"
+							variant="secondary"
+							aria-pressed={compare.active}
+							onClick={compare.toggle}
+							className="aria-pressed:border-sky-400/60 aria-pressed:bg-sky-950 aria-pressed:text-sky-200"
+						>
+							<GitCompareArrows size={14} aria-hidden />
+							{t("fileQc.compare.toggle")}
+						</Button>
+					) : null}
 					{canZoom ? (
 						<Button
 							variant="secondary"
@@ -196,6 +229,14 @@ export function ReviewTimeline({
 					) : null}
 				</div>
 			</header>
+			{compare.active ? (
+				<ReviewCompareTools
+					compare={compare}
+					metrics={metrics}
+					displayed={displayed}
+					setMetric={setMetric}
+				/>
+			) : null}
 			<div className="relative">
 				{span > 0 ? (
 					<>
@@ -239,28 +280,7 @@ export function ReviewTimeline({
 						{t("fileQc.studio.failed")}
 					</p>
 				) : null}
-				{data && span === 0 ? (
-					<ReviewChart data={data} domain={domain} cursor={0} />
-				) : data ? (
-					<div
-						className="relative mt-2 cursor-crosshair touch-pan-y"
-						role="presentation"
-						onPointerDown={(event) => {
-							if (!event.isPrimary || event.button !== 0) return;
-							event.currentTarget.setPointerCapture(event.pointerId);
-							scrub(event.currentTarget, event.clientX);
-						}}
-						onPointerMove={(event) => {
-							if (
-								event.isPrimary &&
-								event.currentTarget.hasPointerCapture(event.pointerId)
-							)
-								scrub(event.currentTarget, event.clientX);
-						}}
-					>
-						<ReviewChart data={data} domain={domain} cursor={ms} />
-					</div>
-				) : null}
+				{chart ? <div className="mt-2">{chart}</div> : null}
 				{span > 0 ? (
 					<div
 						className="pointer-events-none absolute inset-x-0 top-9 bottom-0"

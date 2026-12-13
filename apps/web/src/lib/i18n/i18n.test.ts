@@ -166,7 +166,8 @@ describe("catalogue parity", () => {
 		// Structural inspection adds one long guidance value.
 		// Intake comparison adds two long guidance values.
 		// Measured File QC review and local ADM inspection catalogue.
-		pinWithDriftAid(long.length, 1807, "long");
+		// Measured after adding linked audio comparisons and bounded PCM inspection.
+		pinWithDriftAid(long.length, 1810, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -226,7 +227,8 @@ describe("catalogue parity", () => {
 		// Intake comparison adds six unique short Japanese labels.
 		// File QC publication adds seven brief VOD detail labels.
 		// File QC review controls and ADM reference labels.
-		pinWithDriftAid(short.size, 4255, "short");
+		// Measured after adding input stream and waveform controls.
+		pinWithDriftAid(short.size, 4280, "short");
 	});
 
 	/**

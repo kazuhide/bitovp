@@ -8,6 +8,10 @@ import {
 	checkAdmCoverage,
 } from "../../../apps/web/src/app/qc/files/adm/coverage";
 import {
+	includeSample,
+	reviewDelta,
+} from "../../../apps/web/src/app/qc/files/review-delta";
+import {
 	chooseFileQcAcquisition,
 	type FileQcAcquisitionEvidence,
 	type FileQcAcquisitionPolicy,
@@ -105,6 +109,11 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	reviewDelta: {
+		input: Parameters<typeof reviewDelta>[0];
+		output: Parameters<typeof reviewDelta>[1];
+	};
+	pcmExtrema: number[];
 	admCoverage: AdmCoverage;
 	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
@@ -198,6 +207,13 @@ function decodeCheck({
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "reviewDelta":
+			return reviewDelta(entry.input.input, entry.input.output);
+		case "pcmExtrema": {
+			let bin: ReturnType<typeof includeSample> | undefined;
+			for (const sample of entry.input) bin = includeSample(bin, sample);
+			return bin ?? null;
+		}
 		case "admCoverage":
 			return checkAdmCoverage(entry.input).issues.length === 0;
 		case "artifactConstraint":
@@ -308,6 +324,73 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+test("audio deltas require equal timestamps and preserve output minus input", () => {
+	const limit = Number.MAX_SAFE_INTEGER;
+	const readings: Parameters<typeof reviewDelta>[0][] = [null];
+	for (const atMs of [-1, 0, 1, 999, 1000, limit]) {
+		for (const value of [null, -limit, -2400, 0, 500, limit]) {
+			readings.push({ atMs, value });
+		}
+	}
+	const cases = readings.flatMap((input) =>
+		readings.map((output) => request("reviewDelta", { input, output })),
+	);
+	assert.equal(cases.length, 1_369);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		const { input, output } = entry.input;
+		let expected: number | null = null;
+		if (
+			input?.value != null &&
+			output?.value != null &&
+			input.atMs === output.atMs &&
+			input.atMs >= 0
+		) {
+			const delta = BigInt(output.value) - BigInt(input.value);
+			if (delta >= -BigInt(limit) && delta <= BigInt(limit)) {
+				expected = Number(delta);
+			}
+		}
+		assert.equal(answers[i], expected, JSON.stringify(entry));
+		assert.equal(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
+	}
+});
+
+test("the review adapter refuses times and values outside the integer wire domain", () => {
+	const valid = { atMs: 0, value: 0 };
+	for (const n of [NaN, Infinity, -Infinity, 0.5, 2 ** 53, -(2 ** 53)]) {
+		const invalidTime = { atMs: n, value: 0 };
+		const invalidValue = { atMs: 0, value: n };
+		assert.equal(reviewDelta(invalidTime, invalidTime), null);
+		assert.equal(reviewDelta(invalidValue, valid), null);
+		assert.equal(reviewDelta(valid, invalidValue), null);
+	}
+	assert.equal(reviewDelta(valid, { atMs: 0, value: -0 }), 0);
+});
+
+test("PCM display bins preserve signed extrema without inserting zero", () => {
+	const samples = [-2147483648, -8388608, -32768, -1, 0, 1, 32767, 8388607, 2147483647];
+	const cases = [request("pcmExtrema", [])];
+	for (const a of samples) {
+		cases.push(request("pcmExtrema", [a]));
+		for (const b of samples) {
+			cases.push(request("pcmExtrema", [a, b]));
+			for (const c of samples) {
+				cases.push(request("pcmExtrema", [a, b, c]));
+			}
+		}
+	}
+	assert.equal(cases.length, 820);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		const expected = entry.input.length
+			? { min: Math.min(...entry.input), max: Math.max(...entry.input) }
+			: null;
+		assert.deepEqual(answers[i], expected, JSON.stringify(entry));
+		assert.deepEqual(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
+	}
+});
 
 test("ADM physical coverage and track UID bindings agree with the oracle", () => {
 	const cases: Request[] = [];

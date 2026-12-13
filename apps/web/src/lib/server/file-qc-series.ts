@@ -3,7 +3,11 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { AppPrismaClient, FileQcJob } from "@bitovp/db";
 import { z } from "zod";
-import type { FileQcAudioSeries } from "@/app/qc/files/file-qc-series";
+import type {
+	FileQcAudioReference,
+	FileQcAudioSeries,
+} from "@/app/qc/files/file-qc-series";
+import { publicationStorageWithheld } from "./file-qc";
 
 const decompress = promisify(gunzip);
 // The worker retains one observation per occupied second, up to 14,400
@@ -23,7 +27,7 @@ const summarySchema = z.object({
 const audioSchema = z.object({
 	track: z.object({
 		stream: z.int().nonnegative(),
-		isDolbyE: z.literal(false),
+		isDolbyE: z.boolean(),
 	}),
 	loudnessSampleCount: sampleCount,
 	phaseSampleCount: sampleCount,
@@ -103,6 +107,7 @@ export async function readFileQcAudioSeries(
 	if (
 		!summary ||
 		!audio ||
+		audio.track.isDolbyE ||
 		!(audio.loudnessSampleCount || audio.phaseSampleCount)
 	)
 		return null;
@@ -141,4 +146,92 @@ export async function readFileQcAudioSeries(
 		loudness,
 		phase,
 	};
+}
+
+const reportFields = {
+	organizationId: true,
+	direction: true,
+	mode: true,
+	status: true,
+	triggerKey: true,
+} as const;
+
+/** Resolve the intake through the output's composite tenant foreign key.
+ * A stream number is local to its file. Never infer a mapping between files. */
+export async function readFileQcAudioReference(
+	prisma: Pick<AppPrismaClient, "fileQcJob" | "$queryRaw">,
+	organizationId: string,
+	id: string,
+	canReadPublicationStorage: boolean,
+	track?: number,
+): Promise<FileQcAudioReference | null> {
+	const output = await prisma.fileQcJob.findUnique({
+		where: { id, organizationId },
+		select: {
+			...reportFields,
+			referenceQcJobId: true,
+			referenceQcJob: {
+				select: { ...reportFields, id: true, signalSummary: true },
+			},
+		},
+	});
+	const intake = output?.referenceQcJob;
+	if (
+		!output ||
+		!intake ||
+		output.direction !== "OUTPUT" ||
+		intake.direction !== "INTAKE" ||
+		output.referenceQcJobId !== intake.id ||
+		[output, intake].some(
+			(report) =>
+				report.organizationId !== organizationId ||
+				report.mode !== "FULL" ||
+				report.status !== "FINISHED" ||
+				publicationStorageWithheld(report, canReadPublicationStorage),
+		)
+	)
+		return null;
+
+	const summary = summarySchema.safeParse(intake.signalSummary).data;
+	if (!summary) return null;
+	const streams = new Set<number>();
+	const tracks: FileQcAudioReference["tracks"] = [];
+	for (const [ordinal, value] of summary.audio.entries()) {
+		const entry = audioSchema.safeParse(value).data;
+		if (!entry || streams.has(entry.track.stream)) return null;
+		streams.add(entry.track.stream);
+		if (
+			entry.track.isDolbyE ||
+			!(entry.loudnessSampleCount || entry.phaseSampleCount)
+		)
+			continue;
+		tracks.push({ ordinal, stream: entry.track.stream });
+	}
+	if (!tracks.length) return null;
+	const inventory = { referenceQcJobId: intake.id, tracks };
+	if (track === undefined && tracks.length > 1)
+		return { ...inventory, audio: null };
+	const selected =
+		track === undefined ? tracks[0] : tracks.find((t) => t.ordinal === track);
+	if (!selected) return null;
+	const audio = await readFileQcAudioSeries(
+		prisma,
+		organizationId,
+		intake,
+		selected.ordinal,
+	);
+	if (
+		!audio ||
+		!(
+			audio.phase.length ||
+			audio.loudness.some(
+				(sample) =>
+					sample.momentaryCentiLufs !== null ||
+					sample.shortTermCentiLufs !== null ||
+					sample.integratedCentiLufs !== null,
+			)
+		)
+	)
+		return null;
+	return { ...inventory, audio };
 }

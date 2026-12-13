@@ -93,6 +93,11 @@ async function verifyAdmReferences(page: Page) {
 	await expect(
 		inspector.getByText("Track references match", { exact: true }),
 	).toBeVisible();
+	const waveforms = inspector.getByRole("region", { name: "PCM waveforms" });
+	await expect(waveforms.getByRole("listitem")).toHaveCount(0);
+	await waveforms.getByRole("button", { name: "Show PCM waveforms" }).click();
+	await expect(waveforms.getByText("Digital silence")).toHaveCount(2);
+	await expect(waveforms.getByText("32 sample frames")).toBeVisible();
 	const artifact = await download(
 		page,
 		inspector.getByRole("button", { name: "Download inspection JSON" }),
@@ -107,6 +112,8 @@ async function verifyAdmReferences(page: Page) {
 		tracks: [{ uid: "ATU_00000001" }, { uid: "ATU_00000002" }],
 	});
 	expect(report.bytesRead).toBeLessThan(stereo.length);
+	expect(report).not.toHaveProperty("pcm");
+	expect(report).not.toHaveProperty("file");
 	await input.setInputFiles({
 		name: "conflicting.wav",
 		mimeType: "audio/wav",
@@ -119,6 +126,9 @@ async function verifyAdmReferences(page: Page) {
 	await expect(
 		inspector.getByText("Inconsistent track references", { exact: true }),
 	).toBeVisible();
+	await expect(
+		waveforms.getByRole("button", { name: "Show PCM waveforms" }),
+	).toHaveAttribute("aria-expanded", "false");
 	await inspector.getByRole("checkbox", { name: "Unverified only" }).check();
 	await expect(
 		inspector.getByRole("cell", { name: "ATU_00000001" }),
@@ -399,6 +409,8 @@ export async function verifyFileQcBrowser(
 	const otherOrgId = randomUUID();
 	const reportPath = `/api/file-qc/jobs/${id}`;
 	const seriesPath = `${reportPath}?series=audio&track=0`;
+	const intakeId = randomUUID();
+	const referencePath = `${reportPath}?series=reference`;
 	const findingPath = `${reportPath}/findings/${findingId}`;
 	const previewPath = `${findingPath}/preview`;
 	const orgParam = "expectedOrganizationId";
@@ -586,6 +598,10 @@ export async function verifyFileQcBrowser(
 				{ ...artifactConstraints[0], outcome: "unmeasuredFail" },
 			],
 		};
+		const inputLoudness = loudness.map((row, i) => ({
+			...row,
+			momentaryCentiLufs: row.momentaryCentiLufs - (i === 1 ? 300 : 50),
+		}));
 		seedAttempted = true;
 		sql(`BEGIN;
 INSERT INTO "Organization" (id, name, slug)
@@ -602,11 +618,19 @@ ON CONFLICT ("organizationId", key) DO UPDATE SET
 INSERT INTO "QcProfile" ("organizationId", id, slug, name, direction, rules, "updatedAt")
 VALUES (${sqlText(orgId)}, '${profileId}', 'synthetic-${profileId}', ${sqlText(PROFILE)}, 'OUTPUT', ${sqlJson(rules)}, now());
 INSERT INTO "FileQcJob" ("organizationId", id, direction, status, verdict, "requestHash",
-  "credentialId", "namespaceId", bucket, "objectKey", "sourceIdentity", "targetSha256", "targetBytes",
+  "credentialId", "namespaceId", bucket, "objectKey", "profileSnapshot", "signalSummary", "progressPct", "finishedAt", "updatedAt")
+VALUES (${sqlText(orgId)}, '${intakeId}', 'INTAKE', 'FINISHED', 'PASS', '${verificationRequestSha256({ intakeId })}',
+  ${sqlText(credentialId)}, 's3:aws', ${sqlText(target.bucket)}, 'qc-reference-input.mp4',
+  ${sqlJson({ ...snapshot, profileDigest })}, ${sqlJson(summary)}, 100, now(), now());
+INSERT INTO "FileQcTimeSeries" ("organizationId", id, "qcJobId", "streamTag", metric, "intervalMs", "samplesJson")
+VALUES (${sqlText(orgId)}, '${randomUUID()}', '${intakeId}', 'a0', 'LOUDNESS', 1000, ${sqlJson(inputLoudness)}),
+       (${sqlText(orgId)}, '${randomUUID()}', '${intakeId}', 'a0', 'STEREO_PHASE', 1000, ${sqlJson(phase)});
+INSERT INTO "FileQcJob" ("organizationId", id, direction, status, verdict, "requestHash",
+  "referenceQcJobId", "credentialId", "namespaceId", bucket, "objectKey", "sourceIdentity", "targetSha256", "targetBytes",
   "qcProfileId", "qcProfileRevision", "profileSnapshot", provenance, "structuralProbe", "signalSummary",
   "findingCounts", "progressPct", "finishedAt", "updatedAt")
 VALUES (${sqlText(orgId)}, '${id}', 'OUTPUT', 'FINISHED', 'FAIL', '${verificationRequestSha256({ target, snapshot })}',
-  ${sqlText(credentialId)}, 's3:aws', ${sqlText(target.bucket)}, ${sqlText(NAME)}, ${sqlJson(identity)},
+  '${intakeId}', ${sqlText(credentialId)}, 's3:aws', ${sqlText(target.bucket)}, ${sqlText(NAME)}, ${sqlJson(identity)},
   '${result.sha256}', ${result.bytes}, '${profileId}', 1, ${sqlJson({ ...snapshot, profileDigest })}, ${sqlJson(provenance)},
   ${sqlJson(structuralProbe)}, ${sqlJson(summary)}, '{"ERROR":1}', 100, now(), now());
 INSERT INTO "FileQcTimeSeries" ("organizationId", id, "qcJobId", "streamTag", metric, "intervalMs", "samplesJson", "samplesGzip")
@@ -630,6 +654,7 @@ COMMIT;`);
 		});
 		try {
 			expect((await unsigned.request.get(seriesPath)).status()).toBe(401);
+			expect((await unsigned.request.get(referencePath)).status()).toBe(401);
 			expect(
 				(
 					await unsigned.request.get(`${reportPath}/report?format=json`)
@@ -695,6 +720,18 @@ COMMIT;`);
 			timeline.getByText("-22.9 LUFS", { exact: true }),
 		).toBeVisible();
 		await expect(timeline.getByText("0.56", { exact: true })).toBeVisible();
+		const compare = timeline.getByRole("button", {
+			name: "Compare with input",
+		});
+		await compare.click();
+		await timeline
+			.getByRole("button", { name: /Jump to largest change/ })
+			.click();
+		await expect(slider).toHaveValue("1950");
+		await expect(timeline.getByText("+3.00 LU", { exact: true })).toBeVisible();
+		await timeline.getByRole("button", { name: "Stereo phase" }).click();
+		await expect(timeline.getByText("0.000", { exact: true })).toBeVisible();
+		await compare.click();
 		const thumbnail = page.getByRole("img", { name: "Evidence thumbnail" });
 		await expect(thumbnail).toBeVisible();
 		await expect
@@ -989,6 +1026,13 @@ COMMIT;`);
 				},
 			});
 			expect(series.status()).toBe(status);
+			const inputSeries = await context.request.get(referencePath, {
+				headers: {
+					"sec-fetch-site": "same-origin",
+					"x-bitovp-expected-org": expectedOrg,
+				},
+			});
+			expect(inputSeries.status()).toBe(status);
 		}
 		const originalReport = `${reportPath}/report?format=json&${orgParam}=${orgId}`;
 		for (const link of [
@@ -1006,7 +1050,7 @@ COMMIT;`);
 		info.annotations.push({
 			type: "evidence-scope",
 			description:
-				"Installed File QC keyboard review of synthetic audio measurements, local ADM BWF reference checks, version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
+				"Installed File QC keyboard review of synthetic audio measurements, linked input deltas, local PCM windows and ADM BWF reference checks, version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
 		});
 	} finally {
 		try {
@@ -1034,7 +1078,7 @@ COMMIT;`);
 					sql(`BEGIN;
 DELETE FROM "AuditLog" WHERE ${owned} AND path IN (${sqlText(findingPath)}, ${sqlText(remediationPath)});
 DELETE FROM "RemediationJob" WHERE ${owned} AND "sourceQcJobId" = '${id}';
-DELETE FROM "FileQcJob" WHERE ${owned} AND (id IN ('${id}', '${verificationId}')${structuralTrigger});
+DELETE FROM "FileQcJob" WHERE ${owned} AND (id IN ('${id}', '${verificationId}', '${intakeId}')${structuralTrigger});
 DELETE FROM "QcProfile" WHERE ${owned} AND id = '${profileId}';
 DELETE FROM "AccessEvent" WHERE "organizationId" = '${otherOrgId}';
 DELETE FROM "AppSetting" WHERE "organizationId" = '${otherOrgId}';

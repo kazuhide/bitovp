@@ -40,6 +40,8 @@ positive denominator. Intervals use integer milliseconds and denote
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
+| `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
+| `pcmExtrema` | Array of signed integer PCM samples in one physical channel and display column | Observed `min` and `max`, or `null` for an empty column |
 | `sampledFieldOrder` | Requested interval, positive rational video time base, bounded candidate frames with optional integer PTS and decoder flags | `SAMPLED` point observations with optional field order, or `null` for invalid window, time base or candidate count |
 | `artifactConstraint` | `ArtifactCheck` with a normalized scalar and optional regex evidence | `pass`, `unmeasuredFail`, `skippedOptional` or a tagged failure |
 | `artifactFinding` | Artifact constraint outcome and configured severity | Effective finding severity or `null` for a passing or skipped check |
@@ -142,6 +144,19 @@ UIDs in both lists, the absence of orphan XML UIDs and the agreement of
 each assignment with its XML record. Multiple UIDs can share a track.
 The adapter tests separately exercise byte bounds, XML parsing and
 normalization.
+
+## Audio review
+
+The browser compares observations on the same report clock. A shared display
+bucket alone cannot establish matching sample times. The oracle proves that a
+difference requires two measured values, preserves its sign and fits the JSON
+safe integer range. The caller chooses the tracks and metric. Display deltas
+have no effect on findings or publication.
+
+A separate, user-initiated local waveform read covers at most 2 MiB of PCM.
+The signed extrema proof applies after decoding and channel selection. Both
+endpoints occur in the column and bound every sample in it. The TypeScript
+tests exercise the byte reader and display binning separately.
 
 ## Integration evidence
 

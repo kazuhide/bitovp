@@ -71,10 +71,16 @@ appendix is written in the same way.
 ## What is built and where
 
 The build makes two programs, `ffmpeg` and `ffprobe`. They report
-`n8.1.3-34-ga35157abb9-fileqc13`. The upstream revision `a35157abb9` is 34 commits
-after `n8.1.3` on FFmpeg's `release/8.1` branch. The `fileqc13` suffix identifies
-the File QC patch for per-track audio evidence and exact video intervals. If
-a container edit leaves the presented frame range unverified, File QC
+`n8.1.3-34-ga35157abb9-fileqc14`. The upstream revision `a35157abb9` is 34 commits
+after `n8.1.3` on FFmpeg's `release/8.1` branch. The `fileqc14` suffix identifies
+the File QC patch for per-track audio evidence and exact video intervals.
+During a transition to digital silence, subtracting the previous samples
+can leave a small negative running sum. In File QC mode, the EBU R128
+filter recomputes a finite negative window power from the stored squared
+samples before converting to LUFS. Non-finite measurements still prevent
+a successful scan.
+
+If a container edit leaves the presented frame range unverified, File QC
 reports a measurement error and withholds observations for that track. A
 sample with an exact source end remains measurable when an edit covers it
 even if the movie clock rounds the edit duration. The
@@ -1494,7 +1500,7 @@ Stage `ffmpeg-build`. One step configures FFmpeg (CI #67, 9.7 s; arm64 #65,
 
 `FFMPEG_VER` records the upstream version. The step checks its commit suffix,
 verifies the File QC patch's SHA-256, applies it with zero fuzz and writes
-the version with its `-fileqc13` suffix to `VERSION`. When configure fails,
+the version with its `-fileqc14` suffix to `VERSION`. When configure fails,
 the step prints the last 60 lines of `ffbuild/config.log`.
 
 ```dockerfile
@@ -1503,13 +1509,13 @@ ARG FFMPEG_COMMIT="a35157abb96167fd7308edc92b55408d5bb084b0"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
-ARG FFMPEG_FILE_QC_PATCH_SHA256="c9bcb1e67c65d3b0967b160a5535d473aa4e8b19c9d21bb5dfb464bc47a22c03"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
 RUN --network=none cd ffmpeg \
   && printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
-  && printf '%s-fileqc13\n' "$FFMPEG_VER" > VERSION \
+  && printf '%s-fileqc14\n' "$FFMPEG_VER" > VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \

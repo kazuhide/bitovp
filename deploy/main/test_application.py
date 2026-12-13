@@ -958,6 +958,49 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, events)
         self.assertTrue(self.app.journal.exists())
 
+    def reboot_during_legacy_overlay_change(self):
+        self.make_legacy_rollback("web")
+        self.overlays["worker"] = None
+        self.systemctl("daemon-reload")
+        self.events.clear()
+        self.loader_calls.clear()
+
+    def test_legacy_recovery_qualifies_each_live_unit_against_its_installed_release(self):
+        self.reboot_during_legacy_overlay_change()
+
+        def environment(role, view, root, commit):
+            self.assertEqual(view["WorkingDirectory"], str(root / "apps" / role))
+            self.assertEqual(commit, self.commit if root == self.target else application.LEGACY_RELEASE)
+            return dict(self.environment[role])
+
+        with patch.object(application, "process_environment", side_effect=environment) as observed:
+            self.app.recover()
+        self.assertEqual([(call.args[0], call.args[2]) for call in observed.call_args_list[:2]],
+                         [("web", self.target), ("worker", self.before)])
+        self.assertEqual(self.loader_calls[0][0], self.target)
+        self.assertEqual(self.events, [("stop", "web"), ("start", "web")])
+        self.assertTrue(self.guard.called)
+        for call in self.guard.call_args_list:
+            self.assertEqual((call.args[0], call.kwargs["paired_release"]), (self.target, self.before))
+        self.assertFalse(self.app.journal.exists())
+
+    def test_mixed_legacy_recovery_rejects_an_unrecorded_release(self):
+        self.reboot_during_legacy_overlay_change()
+        self.views["worker"] = self.view("worker", self.before.parent / "unrecorded", True)
+        with self.assertRaisesRegex(RuntimeError, "outside the updater"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, [])
+
+    def test_mixed_legacy_recovery_refuses_disagreement_before_any_candidate_stop(self):
+        self.reboot_during_legacy_overlay_change()
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/1"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.app.journal.exists())
+
     def test_old_journal_can_recover_a_file_backed_web_with_a_bound_worker(self):
         self.make_legacy_rollback("web")
         self.stop("web")
@@ -1370,6 +1413,45 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertTrue(list(self.app.state.glob("database-*.json")))
         self.monitor.assert_not_called()
+
+    def test_same_commit_needs_matching_and_fresh_web_and_worker_queues(self):
+        self.overlays = dict.fromkeys(application.ROLES, self.commit)
+        self.systemctl("daemon-reload")
+        self.use_file_queue("web")
+        for url, changed in (("redis://127.0.0.1:6379/1", 4000), (self.environment["worker"]["REDIS_URL"], 6000)):
+            with self.subTest(changed=changed):
+                self.runtime["REDIS_URL"] = [url]
+                self.file_change.return_value = changed
+                with self.assertRaisesRegex(RuntimeError, "production queue"):
+                    self.activate()
+                self.monitor.assert_not_called()
+                self.assertFalse((self.app.state / "app-release.json").exists())
+                self.assertEqual(self.events, [])
+
+    def test_same_commit_rejects_a_replacement_during_queue_verification(self):
+        self.overlays = dict.fromkeys(application.ROLES, self.commit)
+        self.systemctl("daemon-reload")
+        self.use_file_queue("web")
+
+        def replaced(*args):
+            self.views["web"]["MainPID"] = "2000"
+            return self.load(*args)
+
+        with patch.object(application, "loaded_settings", side_effect=replaced):
+            with self.assertRaisesRegex(RuntimeError, "processes changed"):
+                self.activate()
+        self.monitor.assert_not_called()
+        self.assertFalse((self.app.state / "app-release.json").exists())
+
+    def test_same_commit_accepts_consistent_file_queues_without_a_cutover_journal(self):
+        self.overlays = dict.fromkeys(application.ROLES, self.commit)
+        self.systemctl("daemon-reload")
+        self.use_file_queue("web", "worker")
+        self.activate()
+        self.app.verify.assert_called_once()
+        self.assertEqual(self.loader_calls, [(self.target, self.app.user, ("REDIS_URL",))])
+        self.monitor.assert_called_once_with()
+        self.assertEqual(self.events, [])
 
     def test_monitor_failure_preserves_verified_application_and_retries_without_stopping(self):
         committed = self.release_record(self.target, self.commit, {

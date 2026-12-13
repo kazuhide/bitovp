@@ -1,0 +1,10 @@
+name = "bitovp-native-queues"
+version = "0.1.0"
+defaultTargets = ["native-queues"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_exe]]
+name = "native-queues"
+root = "Main"

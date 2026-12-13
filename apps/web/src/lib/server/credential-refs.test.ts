@@ -10,7 +10,7 @@ import { credentialRefsForPlan } from "./credential-refs";
  * suite: widen the Prisma `select` AND return the row directly.
  *
  * WHAT THE DANGER ACTUALLY IS (an earlier version of this comment named the wrong
- * column — review finding). `config` is NOT secret-bearing: `schema.prisma` keeps
+ * column — review finding). `config` is NOT secret-bearing: the Prisma schema keeps
  * them apart, `config` being "Non-secret configuration: region, endpoint host,
  * default bucket" while the AES-256-GCM blob lives in its own `encryptedSecret`
  * column. `playback-links.ts:65` deliberately selects `config`, which it could not

@@ -144,7 +144,7 @@ fi
 # The Prisma client is generated in-tree (packages/db/generated/client), so the
 # worktree needs its own, built from ITS schema. Direct binary, not
 # `pnpm --filter … exec` — that path re-checks the store and bails.
-(cd "$WT/packages/db" && ./node_modules/.bin/prisma generate >/dev/null)
+(cd "$WT/packages/db" && ./node_modules/.bin/prisma generate --schema ./prisma >/dev/null)
 
 trap - ERR
 

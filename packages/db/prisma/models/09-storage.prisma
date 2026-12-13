@@ -1,0 +1,95 @@
+/// Storage object INSPECTION (P5): an ffprobe read of one object in the
+/// customer's bucket, run by the worker (which owns the ffprobe binary) rather
+/// than the web app. Bounded by design — the processor reads a capped HEAD and,
+/// for a non-faststart MP4, a capped TAIL, never the whole object.
+enum StorageInspectionStatus {
+  PENDING
+  RUNNING
+  FINISHED
+  ERROR
+}
+
+/// CPU-only input inspection/preview/image preparation intent, independent of Library editing.
+/// IMAGE_PREPARE publishes an input object; task expiry does not delete that remote object.
+model VodInputPreviewTask {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id String @id @default(uuid()) @db.Uuid
+  kind String
+  status String @default("PENDING")
+  stage String @default("QUEUED")
+  requestHash String @db.Char(64)
+  request Json
+  result Json?
+  error Json?
+  probeId String? @db.Uuid
+  probe VodInputPreviewTask? @relation("VodInputPreviewProbe", fields: [organizationId, probeId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "VodInputPreviewTask_probeId_tenant_fkey")
+  previews VodInputPreviewTask[] @relation("VodInputPreviewProbe")
+  /// Private shared-volume path; never part of the public task DTO.
+  artifactPath String?
+  artifactToken String? @db.Uuid
+  artifactSize BigInt?
+  artifactSha256 String? @db.Char(64)
+  leaseToken String? @db.Uuid
+  leaseUntil DateTime?
+  cancelRequestedAt DateTime?
+  attempts Int @default(0)
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  startedAt DateTime?
+  finishedAt DateTime?
+  expiresAt DateTime
+  @@unique([organizationId, id])
+  @@index([organizationId, kind, requestHash])
+  @@index([status, createdAt])
+  @@index([expiresAt])
+  @@index([organizationId, probeId])
+}
+
+model StorageInspection {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id           String                  @id @default(uuid()) @db.Uuid
+  credentialId String                  @db.Uuid
+  /// Cascade, matching StorageLocationPreset (the only other Credential
+  /// dependent): an inspection row is DERIVED from this credential's
+  /// authorization to read that bucket, and it holds customer data — bucket
+  /// name, object key, media metadata. Deleting the credential revokes the
+  /// authorization, so the records it produced must not outlive it. SetNull is
+  /// not an option either way: `credentialId` is non-null and the GET filters
+  /// on it, so a nulled row would be unreachable garbage.
+  credential   Credential              @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+  bucket       String
+  objectKey    String
+  status       StorageInspectionStatus @default(PENDING)
+  /// Raw ffprobe JSON (-show_format -show_streams). Media metadata only — no
+  /// credential material — but still written through redactSecrets.
+  probe        Json?
+  /// How many bytes the probe actually read (head + optional tail).
+  bytesRead    Int?
+  /// The object's size from the LISTING that offered Inspect (ledger #26).
+  /// Optional: entry points that don't know it (job-detail input cards) omit
+  /// it and the probe falls back to the next-slice retry. BigInt — mezzanines
+  /// exceed Int32. Advisory only: the worker still bounds on arrival and
+  /// requires Content-Range, so a stale/wrong size cannot unbound the read.
+  objectSize   BigInt?
+  verifyAudioCopy Boolean @default(false)
+  /// Immutable version used for the audio-track inspection.
+  sourceIdentity Json?
+  error        String?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+
+  /// Serves the ONLY query this table has: the latest inspection of one
+  /// object — findFirst on (credentialId, bucket, objectKey) ordered by
+  /// createdAt desc. The trailing sorted column makes it a covering lookup
+  /// instead of a filter-then-sort.
+  @@index([credentialId, bucket, objectKey, createdAt(sort: Desc)])
+  /// Kept for the retention prune (ledger #27), which scans by age alone.
+  @@index([createdAt(sort: Desc)])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

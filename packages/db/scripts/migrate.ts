@@ -9,6 +9,7 @@ import {
 	prepareRuntimeRole,
 	privateEnv,
 } from "../src/runtime-role-setup";
+import { prismaDirectory } from "./prisma-schema";
 
 async function main() {
 	const args = process.argv.slice(2);
@@ -48,14 +49,7 @@ async function main() {
 		const code = await new Promise<number>((resolve, reject) => {
 			const child = spawn(
 				process.execPath,
-				[
-					prisma,
-					"migrate",
-					mode,
-					"--schema",
-					fileURLToPath(new URL("../prisma/schema.prisma", import.meta.url)),
-					...forwarded,
-				],
+				[prisma, "migrate", mode, "--schema", prismaDirectory, ...forwarded],
 				{
 					env: { ...process.env, DATABASE_URL: url.toString() },
 					stdio: ["inherit", "pipe", "pipe"],

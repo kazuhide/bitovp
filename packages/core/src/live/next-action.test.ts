@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readPrismaSchema } from "../../../db/scripts/prisma-schema";
 import {
 	LIVE_CHANNEL_STATUS_VALUES,
 	type LiveNextActionInput,
@@ -260,14 +261,11 @@ describe("liveNextAction — the page's first layer (ledger #103)", () => {
 		// values are spelled out. A fork in either direction is a real defect:
 		// the DB would accept a status this function cannot rank, or the web
 		// list would offer one the DB rejects.
-		const prisma = readFileSync(
-			join(REPO_ROOT, "packages/db/prisma/schema.prisma"),
-			"utf8",
-		);
+		const prisma = readPrismaSchema();
 		const block = /enum LiveChannelStatus \{([^}]*)\}/.exec(prisma)?.[1];
 		expect(
 			block,
-			"LiveChannelStatus enum not found in schema.prisma",
+			"LiveChannelStatus enum not found in Prisma schema",
 		).toBeTruthy();
 		const fromPrisma = (block as string)
 			.split("\n")

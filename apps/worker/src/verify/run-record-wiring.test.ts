@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPrismaClient } from "@bitovp/db";
 import { afterEach, describe, expect, it } from "vitest";
+import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
 import { runVerification } from "./runner";
 
 /**
@@ -149,7 +150,7 @@ describe("the reservation's uniqueness lives in the schema, not only in the hand
 	const dbDir = new URL("../../../../packages/db/prisma/", import.meta.url);
 
 	it("declares runId unique in the datamodel", async () => {
-		const schema = await readFile(new URL("schema.prisma", dbDir), "utf8");
+		const schema = readPrismaSchema();
 		const model = schema.slice(schema.indexOf("model VerificationRun {"));
 		expect(model.slice(0, model.indexOf("\n}"))).toMatch(
 			/runId\s+String\s+@unique/,

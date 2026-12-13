@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { EncodingPlan, VmafCloudProfile } from "@bitovp/core";
 import { VMAF_SCORING_VERSION } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { TENANT_ORGANIZATION } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
+import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
 import { createVmafTrigger, type VmafQueueLike } from "./trigger";
 
 const ENCODING_JOB_ID = "00000000-0000-4000-8000-0000000000e1";
@@ -531,16 +530,13 @@ describe("the column default must be a PRE-current generation", () => {
 	 * "trustworthy", which is the direction that hurts.
 	 */
 	it("reads the Prisma default and asserts it is below the current generation", () => {
-		const schema = readFileSync(
-			join(__dirname, "../../../../packages/db/prisma/schema.prisma"),
-			"utf8",
-		);
+		const schema = readPrismaSchema();
 		const declared = /scoringVersion\s+Int\s+@default\((\d+)\)/.exec(schema);
 		// A schema that no longer declares the column at all must fail here rather
 		// than skip: the invariant would be unenforced and silently so.
 		expect(
 			declared,
-			"schema.prisma must declare scoringVersion's default",
+			"The Prisma schema must declare scoringVersion's default",
 		).not.toBeNull();
 		const columnDefault = Number(declared?.[1]);
 		expect(columnDefault).toBeLessThan(VMAF_SCORING_VERSION);

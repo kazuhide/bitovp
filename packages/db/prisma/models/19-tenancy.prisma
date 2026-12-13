@@ -1,0 +1,117 @@
+model Organization {
+  encodingResourceRemovalRows EncodingResourceRemoval[]
+  id String @id @default(uuid()) @db.Uuid
+  name String
+  slug String @unique
+  active Boolean @default(true)
+  allowedIpCidrs String[] @default([])
+  createdAt DateTime @default(now())
+  memberships Membership[]
+  appSettingRows AppSetting[]
+  credentialRows Credential[]
+  resetCleanupTaskRows ResetCleanupTask[]
+  liveStopNotificationRows LiveStopNotification[]
+  bitmovinAccountRows BitmovinAccount[]
+  storageLocationPresetRows StorageLocationPreset[]
+  createRequestRows CreateRequest[]
+  nativeCodecConfigurationRows NativeCodecConfiguration[]
+  nativeEncodingOperationRows NativeEncodingOperation[]
+  encodingJobRows EncodingJob[]
+  librarySourceRows LibrarySource[]
+  sceneAnalysisRevisionRows SceneAnalysisRevision[]
+  contentRows Content[]
+  contentRevisionRows ContentRevision[]
+  vodClipOperationRows VodClipOperation[]
+  libraryMediaVersionRows LibraryMediaVersion[]
+  libraryAnalysisBindingRows LibraryAnalysisBinding[]
+  editProjectRows EditProject[]
+  editRevisionRows EditRevision[]
+  renderRunRows RenderRun[]
+  renderArtifactRows RenderArtifact[]
+  contentDerivationRows ContentDerivation[]
+  manifestJobRows ManifestJob[]
+  liveChannelRows LiveChannel[]
+  liveChannelRunRows LiveChannelRun[]
+  alertRuleRows AlertRule[]
+  alertEventRows AlertEvent[]
+  liveHeartbeatRows LiveHeartbeat[]
+  feederSessionRows FeederSession[]
+  feederPushAttemptRows FeederPushAttempt[]
+  vmafJobRows VmafJob[]
+  vmafResultRows VmafResult[]
+  storageInspectionRows StorageInspection[]
+  qcProfileRows QcProfile[]
+  fileQcJobRows FileQcJob[]
+  fileQcFindingRows FileQcFinding[]
+  fileQcTimeSeriesRows FileQcTimeSeries[]
+  remediationJobRows RemediationJob[]
+  vodInputPreviewTaskRows VodInputPreviewTask[]
+  presetRows Preset[]
+  webhookEventRows WebhookEvent[]
+  webhookRegistrationRows WebhookRegistration[]
+  auditLogRows AuditLog[]
+  notificationChannelRows NotificationChannel[]
+  notificationRuleRows NotificationRule[]
+  apiTokenRows ApiToken[]
+  encodingExperimentCampaignRows EncodingExperimentCampaign[]
+  encodingExperimentTrialRows EncodingExperimentTrial[]
+  encodingExperimentBatchRows EncodingExperimentBatch[]
+  startupSampleRows StartupSample[]
+  liveScheduleRows LiveSchedule[]
+  slateNormalizationRows SlateNormalization[]
+  liveEffectClaimRows LiveEffectClaim[]
+  watchRuleRows WatchRule[]
+  watchedObjectRows WatchedObject[]
+  verificationRunRows VerificationRun[]
+  verificationResourceIntentRows VerificationResourceIntent[]
+  verificationResourceIntentEventRows VerificationResourceIntentEvent[]
+  verificationLiveEvidenceRows VerificationLiveEvidence[]
+  usageDailyStatisticRows UsageDailyStatistic[]
+  usageSweepCursorRows UsageSweepCursor[]
+  vmafComputeTaskRows VmafComputeTask[]
+  vmafComputeCredentialRows VmafComputeCredential[]
+  vmafExecutionProfileRows VmafExecutionProfile[]
+  accessEventRows AccessEvent[]
+  operationAttemptRows OperationAttempt[]
+  libraryEvidenceReceiptRows LibraryEvidenceReceipt[]
+  libraryMediaTaskRows LibraryMediaTask[]
+  libraryFlowEvidencePinRows LibraryFlowEvidencePin[]
+  libraryImageAssetRows LibraryImageAsset[]
+  editProjectResourceRows EditProjectResource[]
+}
+
+model Membership {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  role UserRole @default(OPERATOR)
+  active Boolean @default(true)
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+}
+
+model PlatformSetting {
+  key String @id
+  value Json
+  updatedAt DateTime @updatedAt
+}
+
+model AccessEvent {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  userId String? @db.Uuid
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  actor String
+  userDisplayName String
+  method String
+  path String
+  clientIp String?
+  statusCode Int
+  createdAt DateTime @default(now())
+  @@unique([organizationId,id])
+  @@index([organizationId,createdAt])
+  @@index([organizationId])
+}

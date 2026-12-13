@@ -1,0 +1,268 @@
+// ---------------------------------------------------------------------------
+// Presets, webhooks, audit
+// ---------------------------------------------------------------------------
+
+enum PresetKind {
+  FULL_PLAN
+  /// Live channel template (ledger #109): body = LiveChannelPlan JSON
+  /// (liveChannelPlanSchema), not an EncodingPlan. Written by PR4's
+  /// save-from-detail; the /api/presets family stays FULL_PLAN-scoped.
+  LIVE_PLAN
+  LADDER
+  CODEC_CONFIG
+  FILTER_CHAIN
+  DRM_SET
+  MANIFEST_LAYOUT
+}
+
+model Preset {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id             String     @id @default(uuid()) @db.Uuid
+  kind           PresetKind
+  name           String
+  description    String?
+  /// Gallery grouping (ledger #82): "MEZZANINE" | "BROADCAST_TS" |
+  /// "AUDIO_MASTER" for imported delivery presets; null for plain plan
+  /// presets. A string, not an enum — org-authored spec files own the
+  /// vocabulary and an unknown category must import, not 400.
+  category       String?
+  /// Delivery-spec metadata (ledger #82): {constraints, suggestedGate?,
+  /// sources?} for imported delivery presets — DELIBERATELY separate from
+  /// `body`, which stays a bare EncodingPlan for every existing consumer
+  /// (the wizard's ?userPreset= load parses body as the plan; a combined
+  /// shape would have broken it silently).
+  spec           Json?
+  body           Json
+  /// Bumped on every body CHANGE (metadata/launchDefaults edits do not bump;
+  /// a PATCH carrying a structurally identical body does not either).
+  /// Provenance display only — no revision history (ledger #109 §7).
+  revision       Int        @default(1)
+  /// Launch-form defaults (ledger #109): { outputPrefixTemplate?, nameTemplate? }.
+  /// Separate from `spec` (delivery metadata) and from `body` (the plan) for
+  /// the same reason spec is — every existing consumer parses body as a bare
+  /// plan and must keep doing so.
+  launchDefaults Json?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  watchRules   WatchRule[]
+  /// Provenance back-relations (ledger #109): jobs/channels COPIED this
+  /// preset's body at launch — nothing reads through these at runtime.
+  encodingJobs EncodingJob[]
+  liveChannels LiveChannel[]
+  fileQcJobs FileQcJob[]
+
+  @@unique([organizationId, kind, name])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// CONTRACT: rows with signatureValid=false are diagnostics-only and MUST
+/// NOT drive state — the receiver is a public endpoint and anyone can
+/// produce unverified rows. Consumers go through
+/// findProcessableWebhookEvents (packages/db), which filters to verified.
+model WebhookEvent {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id              String    @id @default(uuid()) @db.Uuid
+  source          String    @default("bitmovin")
+  eventType       String?
+  /// Provider-side event/notification id — dedupes webhook redeliveries.
+  /// Only VERIFIED deliveries may claim a slot (set null on unverified
+  /// rows), so spam can never mask a future genuine delivery.
+  externalEventId String?   @unique
+  /// Verified receiver identity for deferred heartbeat binding; never body-supplied.
+  receiverTokenHash String?
+  raw             Json
+  signatureValid  Boolean
+  receivedAt      DateTime  @default(now())
+  processedAt     DateTime?
+  /// WP-G G-2: which job / run the `j`-scope token that received this
+  /// delivery was registered for — resolved from the WebhookRegistration
+  /// row, never from the body. Plain ids, no foreign key: a delivery is a
+  /// record of what arrived and must outlive the job's deletion.
+  encodingJobId    String? @db.Uuid
+  liveChannelRunId String? @db.Uuid
+
+  @@index([receivedAt(sort: Desc)])
+  @@index([eventType])
+  @@index([processedAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// WP-G G-2 — one row per (encoding, kind) the app registered with Bitmovin
+/// through `createByEncodingId`, plus the rows that COULD NOT be registered
+/// (SKIPPED: no public ingress; FAILED: provider error, retried with
+/// backoff). The worker's registrar reconciles this table against the jobs
+/// and runs every 10 s: registers when an encoding id exists and the job is
+/// live, deletes at the provider when the job is terminal or gone, and
+/// re-registers when the persisted ingress moved. `url` carries the receiver
+/// token in plain sight (it is what Bitmovin stores); `tokenHash` is the
+/// receiver's lookup key; the HMAC key is never stored — it is derived.
+enum WebhookRegistrationStatus {
+  ACTIVE
+  SKIPPED
+  FAILED
+  DELETED
+}
+
+model WebhookRegistration {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String                    @id @default(uuid()) @db.Uuid
+  /// `j` = encoding events; `hb` = account or per-encoding heartbeat.
+  scope             String                    @default("j")
+  encodingJobId     String?                   @db.Uuid
+  encodingJob       EncodingJob?              @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
+  liveChannelRunId  String?                   @db.Uuid
+  liveChannelRun    LiveChannelRun?           @relation(fields: [liveChannelRunId], references: [id], onDelete: SetNull)
+  /// Denormalized so the provider-side delete still works after the job or
+  /// run row is gone (SetNull above) — the registration must be removable
+  /// by what THIS row knows.
+  bitmovinAccountId String                    @db.Uuid
+  encodingId        String
+  /// finished | error | transferError | liveManifestReady, or liveEncodingHeartbeat for an `hb` row
+  kind              String
+  status            WebhookRegistrationStatus @default(SKIPPED)
+  providerWebhookId String?
+  /// Frozen heartbeat capability/correlation intent; null is legacy.
+  configuration     Json?
+  url               String?
+  tokenHash         String?
+  /// Fingerprint of the master secret the key was derived from; a rotated
+  /// master makes every older row visibly stale and re-registered.
+  keyId             String?
+  /// Why the row is SKIPPED / FAILED (ingressUnavailable, provider:<msg>).
+  note              String?
+  attempts          Int                       @default(0)
+  /// Backoff only: the next time the reconciler may touch this row.
+  nextAttemptAt     DateTime?
+  /// A worker's in-flight claim on the provider call (CAS window). Kept apart
+  /// from `nextAttemptAt` so clearing a backoff (Settings → re-register) can
+  /// never release another worker's claim and orphan a hook at Bitmovin.
+  claimedUntil      DateTime?
+  registeredAt      DateTime?
+  deletedAt         DateTime?
+  lastDeliveryAt    DateTime?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+
+  @@unique([encodingId, kind])
+  @@index([tokenHash])
+  @@index([status])
+  @@index([encodingJobId])
+  @@index([liveChannelRunId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+model AuditLog {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String           @id @default(uuid()) @db.Uuid
+  /// Who acted: `token:<id>` for API tokens (ledger #81); `user:<id>` once
+  /// multi-user (#32) lands — the column is the SHARED migration both
+  /// designs name, landed once here.
+  actor             String?
+  at                DateTime         @default(now())
+  bitmovinAccountId String?          @db.Uuid
+  bitmovinAccount   BitmovinAccount? @relation(fields: [bitmovinAccountId], references: [id], onDelete: SetNull)
+  method            String
+  path              String
+  statusCode        Int?
+  durationMs        Int?
+  /// Redacted via @bitovp/core redactSecrets before persisting.
+  request           Json?
+  response          Json?
+  error             String?
+
+  @@index([at(sort: Desc)])
+  @@index([bitmovinAccountId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Outbound notification channel.
+/// The webhook URL is a SECRET and a credential-egress destination — it lives
+/// in the Credential vault (provider NOTIFICATION_WEBHOOK), never here.
+model NotificationChannel {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id           String             @id @default(uuid()) @db.Uuid
+  name         String
+  /// SLACK_WEBHOOK | GENERIC_WEBHOOK (rendering differs; PR1 delivers generic,
+  /// PR2 adds Slack blocks — the kind exists so rows need no migration then).
+  kind         String
+  credentialId String             @db.Uuid
+  credential   Credential         @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  enabled      Boolean            @default(true)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  rules        NotificationRule[]
+
+  @@index([credentialId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Event kinds → channel mapping. `events` holds ProductEventKind strings
+/// (validated against the core union at the route); `filter` is
+/// notificationRuleFilterSchema JSON ({} = match all of `events`).
+model NotificationRule {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id        String              @id @default(uuid()) @db.Uuid
+  channelId String              @db.Uuid
+  channel   NotificationChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  events    String[]
+  filter    Json                @default("{}")
+  enabled   Boolean             @default(true)
+  createdAt DateTime            @default(now())
+
+  @@index([channelId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Bearer machine credentials (ledger #81, docs/API-USAGE.md). The secret
+/// is `bo_` + 43 base64url chars (32 random bytes), stored ONLY as a SHA-256
+/// hex — not scrypt: the secret is 256-bit random, so a KDF adds per-request
+/// latency without security. Soft revoke keeps rows for audit trails.
+model ApiToken {
+  userId String? @db.Uuid
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id         String    @id @default(uuid()) @db.Uuid
+  name       String
+  /// First 8 chars after "bo_" — display/lookup key. NOT secret.
+  prefix     String    @unique
+  tokenHash  String
+  role       String    @default("OPERATOR")
+  scope      String?
+  /// user:<id> once multi-user lands; null until then.
+  createdBy  String?
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+  /// Best-effort observability; throttled in-process (≤1 write/min/token).
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

@@ -1,0 +1,45 @@
+enum ManifestType {
+  HLS
+  DASH
+}
+
+enum ManifestMode {
+  DEFAULT
+  CUSTOM
+}
+
+/// C1: Per-Title + CUSTOM manifests must use POST_ENCODING.
+enum ManifestGeneration {
+  JUST_IN_TIME
+  POST_ENCODING
+}
+
+enum ManifestJobStatus {
+  PENDING
+  RUNNING
+  FINISHED
+  ERROR
+}
+
+model ManifestJob {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                 String             @id @default(uuid()) @db.Uuid
+  encodingJobId      String             @db.Uuid
+  encodingJob        EncodingJob        @relation(fields: [encodingJobId], references: [id], onDelete: Cascade)
+  type               ManifestType
+  mode               ManifestMode
+  generation         ManifestGeneration
+  status             ManifestJobStatus  @default(PENDING)
+  bitmovinManifestId String?
+  snapshot           Json?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([encodingJobId])
+  @@index([bitmovinManifestId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

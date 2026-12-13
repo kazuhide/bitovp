@@ -1,0 +1,186 @@
+// ---------------------------------------------------------------------------
+// Credentials & accounts
+// ---------------------------------------------------------------------------
+
+/// Storage provider of a credential. Akamai (Linode) Object Storage and OCI
+/// Object Storage are S3-compatible and become Bitmovin GenericS3 resources
+/// with V4 signing (constraint C10); they get distinct values so the UI can
+/// prefill host patterns.
+enum CredentialProvider {
+  AWS_S3
+  AWS_S3_ROLE_BASED
+  AKAMAI_OBJECT_STORAGE
+  OCI_OBJECT_STORAGE
+  GENERIC_S3
+  GCS_HMAC
+  GCS_SERVICE_ACCOUNT
+  AZURE_BLOB
+  SFTP
+  AKAMAI_NETSTORAGE
+  AKAMAI_MSL
+  LIVE_MEDIA_INGEST
+  MOQ
+  DRM_CENC
+  DRM_PLAYREADY_KEY_SEED
+  DRM_SPEKE
+  NEXGUARD
+  SRT_PASSPHRASE
+  ZIXI
+  POIS_ENDPOINT
+  KANTAR
+  NOTIFICATION_WEBHOOK
+}
+
+/// App-wide operator settings, one row per key (ledger #131).
+/// Key/value rather than a column per knob: P11 and the cost/index work have
+/// more knobs coming, and a column each means a migration each. The VALUE is
+/// zod-validated in packages/core — an unparseable row degrades to DEFAULTS
+/// rather than crashing a render. Defaults live in core, not here, so an
+/// ABSENT row and a fresh install behave identically (no seed step).
+model AppSetting {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  key       String
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  @@id([organizationId, key])
+  @@index([organizationId])
+}
+
+model Credential {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id              String             @id @default(uuid()) @db.Uuid
+  label           String
+  provider        CredentialProvider
+  /// Non-secret configuration: region, endpoint host, default bucket, etc.
+  config          Json               @default("{}")
+  /// Serialized EncryptedSecret (AES-256-GCM, AAD "credential:<id>").
+  encryptedSecret String
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  locationPresets      StorageLocationPreset[]
+  inspections          StorageInspection[]
+  notificationChannels NotificationChannel[]
+
+  watchRules WatchRule[]
+  libraryMediaVersions LibraryMediaVersion[] @relation("EditingSourceCredential")
+  outputLibraryMediaVersions LibraryMediaVersion[] @relation("EditingOutputCredential")
+  renderOutputRuns RenderRun[] @relation("RenderOutputCredential")
+  vodClipOperations VodClipOperation[]
+  fileQcJobs FileQcJob[]
+  remediationSources RemediationJob[] @relation("RemediationSourceCredential")
+  remediationDestinations RemediationJob[] @relation("RemediationDestinationCredential")
+  stagedFileQcPublications EncodingJob[] @relation("FileQcPublicationStagingCredential")
+  deliveredFileQcPublications EncodingJob[] @relation("FileQcPublicationDestinationCredential")
+
+  @@index([provider])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Internal work ownership, not customer history. No foreign keys: survives reset.
+model ResetCleanupTask {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id               String   @id @default(uuid()) @db.Uuid
+  encryptedPayload String
+  entityKeys       String[]
+  revision         Int      @default(0)
+  nextAttemptAt    DateTime @default(now())
+  settledAt        DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([entityKeys], type: Gin)
+  @@index([settledAt, nextAttemptAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// A terminal product event and its bounded delivery history survive deletion of the broadcast.
+model LiveStopNotification {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// Broadcast events use the run ID. Schedule events use their own ID and retain the original schedule.
+  id             String @id @db.Uuid
+  channelId      String @db.Uuid
+  channelName    String
+  scheduleId     String? @unique @db.Uuid
+  kind           String
+  occurredAt     DateTime
+  failures       Int @default(0)
+  nextAttemptAt  DateTime? @default(now())
+  leaseToken     String? @db.Uuid
+  finishedAt     DateTime?
+  failureReason  String?
+  skipped        Boolean @default(false)
+
+  @@index([organizationId, nextAttemptAt, id])
+  @@index([organizationId, finishedAt, id])
+}
+
+model BitmovinAccount {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id              String   @id @default(uuid()) @db.Uuid
+  label           String
+  /// Serialized EncryptedSecret (AES-256-GCM, AAD "bitmovin-account:<id>").
+  encryptedApiKey String
+  /// Optional X-Tenant-Org-Id sent with every API call.
+  tenantOrgId     String?
+  /// Prior provider scopes used to protect encoders during deferred reset. Empty string means unknown.
+  resetPriorTenantScopes String[] @default([])
+  /// Local revision of the upstream Bitmovin organization used for resource operations.
+  resourceScopeVersion String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  resourceScopeSince DateTime? @default(now())
+  /// Defaults applied to new plans: encoderVersion, cloudRegion,
+  /// fallbackRegions, schedulingPriority, prewarmedPoolIds.
+  defaults        Json     @default("{}")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  encodingJobs     EncodingJob[]
+  liveChannels     LiveChannel[]
+  auditLogs        AuditLog[]
+  verificationRuns VerificationRun[]
+  usageDailyStatistics UsageDailyStatistic[]
+  usageSweepCursors    UsageSweepCursor[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+enum StorageRole {
+  INPUT
+  OUTPUT
+}
+
+model StorageLocationPreset {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id           String      @id @default(uuid()) @db.Uuid
+  credentialId String      @db.Uuid
+  credential   Credential  @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+  label        String
+  bucket       String
+  prefix       String      @default("")
+  role         StorageRole
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([credentialId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

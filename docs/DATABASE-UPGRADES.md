@@ -8,6 +8,21 @@ legacy table/column that has not been created yet, there are no existing rows
 for that check. If a later migration already removed a column, that check is no
 longer applicable.
 
+## Prisma schema and migration layout
+
+The repository uses Prisma 6 [multi-file schemas](https://www.prisma.io/docs/orm/v6/prisma-schema/overview/location).
+`packages/db/prisma/schema.prisma` contains the datasource and generator.
+Domain declarations live in `packages/db/prisma/models/`. Keep the migration
+history in `packages/db/prisma/migrations/`, including all existing SQL files
+and their checksums. Moving declarations into these files requires no SQL.
+
+Run `pnpm --filter @bitovp/db build` after editing a model. The package
+config selects the whole directory. When overriding the schema explicitly,
+pass the absolute path to `packages/db/prisma` to load every domain. The
+migration wrapper and upgrade rehearsal already select that directory for
+both current and single-file baseline checkouts. Schema guards inspect the
+source files directly, then check the generated client for SQL drift.
+
 ## Inspect saved templates before replacing writers
 
 Using the candidate checkout and its installed dependencies, run this read-only

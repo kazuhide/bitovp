@@ -8,7 +8,7 @@ import type { AppPrismaClient } from "@bitovp/db";
  * The defect this replaces: both fleet reads asked Prisma for
  * `runs: { orderBy: { seq: "desc" }, take: 1, select: {…} }` and described it
  * as "one query, not a fetch per row". The round trip really is one. The
- * VOLUME is not: `packages/db/prisma/schema.prisma` does not enable
+ * VOLUME is not: `packages/db/prisma` does not enable
  * `previewFeatures = ["relationJoins"]`, and Prisma's default relation
  * strategy does not push a nested to-many `take` into SQL (prisma/prisma#16168
  * — maintainer-confirmed: fetch all of modelB, then pick the first N per

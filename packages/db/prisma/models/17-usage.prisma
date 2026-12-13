@@ -1,0 +1,62 @@
+/// Row #314: which statistics family a usage day belongs to (Bitmovin reports
+/// VOD and live encoding statistics through separate daily endpoints).
+enum UsageStatisticKind {
+  VOD
+  LIVE
+}
+
+/// Row #314: one day of Bitmovin encoding statistics for one account and one
+/// kind, as the provider reported it. Bitmovin deletes encoding statistics 90
+/// days after the encoding completes, so the dashboard reads THIS table; the
+/// worker's usage sweep refreshes it every few hours and re-reads the trailing
+/// days (daily aggregates settle late). `breakdown` keeps the provider's
+/// per-day detail (billable minutes per mode/codec/bucket, per-stream codec ×
+/// resolution, features, egress by category/region) — a snapshot, because the
+/// provider record expires (BITMOVIN-API-COVERAGE invariant 6).
+model UsageDailyStatistic {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String             @id @default(uuid()) @db.Uuid
+  bitmovinAccountId String             @db.Uuid
+  bitmovinAccount   BitmovinAccount    @relation(fields: [bitmovinAccountId], references: [id], onDelete: Cascade)
+  /// The provider's calendar day (UTC).
+  date              DateTime           @db.Date
+  kind              UsageStatisticKind
+  bytesEncoded      Float              @default(0)
+  timeEncodedS      Float              @default(0)
+  bytesEgress       Float              @default(0)
+  /// Encoding (SD/HD/UHD/audio/unknown buckets) + transmuxing + feature minutes.
+  billableMinutes   Float              @default(0)
+  breakdown         Json               @default("{}")
+  fetchedAt         DateTime
+
+  @@unique([bitmovinAccountId, date, kind])
+  @@index([date])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Row #314 (rev426 R1): the usage sweep's watermark per account × kind,
+/// advanced only after a chunk of that kind was stored — so a failed live
+/// read can never hide behind a stored VOD day. No row means "backfill the
+/// retention window"; the dashboard derives its freshness note from these
+/// rows (the provider omits quiet days, so row presence proves nothing).
+model UsageSweepCursor {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String             @id @default(uuid()) @db.Uuid
+  bitmovinAccountId String             @db.Uuid
+  bitmovinAccount   BitmovinAccount    @relation(fields: [bitmovinAccountId], references: [id], onDelete: Cascade)
+  kind              UsageStatisticKind
+  /// The last provider day (UTC) this kind was read through, inclusive.
+  sweptThrough      DateTime           @db.Date
+  sweptAt           DateTime
+
+  @@unique([bitmovinAccountId, kind])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

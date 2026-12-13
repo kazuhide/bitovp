@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import {
 	AesGcmCipher,
 	deriveWebhookKey,
@@ -15,6 +14,7 @@ import {
 	webhookKeyId,
 } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
+import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
 import {
 	createWebhookRegistrar,
 	REGISTRABLE_JOB_STATUSES,
@@ -877,10 +877,7 @@ describe("webhook registrar — rev412: the wirings the first round left unobser
 	it("REGISTRABLE ∪ TERMINAL ∪ {DRAFT} is exactly the EncodingJobStatus enum of the schema — a new status cannot be silently neither (rev412 optional)", () => {
 		// @bitovp/db exports the generated client as types only, so the
 		// population is read from the schema the enum is generated from.
-		const schema = readFileSync(
-			new URL("../../../../packages/db/prisma/schema.prisma", import.meta.url),
-			"utf8",
-		);
+		const schema = readPrismaSchema();
 		const block = /enum EncodingJobStatus \{([^}]*)\}/.exec(schema)?.[1] ?? "";
 		const enumMembers = block
 			.split("\n")

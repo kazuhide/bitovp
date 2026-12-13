@@ -1,0 +1,69 @@
+/// Durable paid-resource ownership. Intentionally no cascading FK: reset deletes
+/// VmafJob immediately while this receipt survives until cloud cleanup confirms.
+model VmafComputeTask {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id            String   @id @default(uuid()) @db.Uuid
+  vmafJobId     String   @db.Uuid
+  targetKey     String
+  profileId     String
+  profile       Json
+  providerId    String?
+  state         String   @default("PREPARING")
+  reservedUsd   Float
+  stagingKeys   Json     @default("[]")
+  receipt       Json?
+  expiresAt     DateTime
+  queueExpiresAt DateTime
+  heartbeatAt   DateTime @default(now())
+  createdAt     DateTime @default(now())
+  cleanedAt     DateTime?
+  error         String?
+
+  attempt       Int      @default(0)
+  progress      Json?
+
+  @@unique([vmafJobId, targetKey, attempt])
+  @@index([cleanedAt, expiresAt])
+  @@index([profileId, cleanedAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Immutable secret versions. Disable only prevents new profile submissions;
+/// historical snapshots retain decryption access for cloud teardown.
+model VmafComputeCredential {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String @id @default(uuid()) @db.Uuid
+  label String
+  provider String
+  encryptedSecret String
+  disabledAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Non-secret named profile. Each submitted task snapshots config and version.
+model VmafExecutionProfile {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String
+  label String
+  config Json
+  version Int @default(1)
+  enabled Boolean @default(true)
+  /// Reset tombstones hide customer config while preventing environment fallback resurrection.
+  resetAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([organizationId, id])
+  @@index([organizationId])
+}

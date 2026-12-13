@@ -1,0 +1,265 @@
+// ---------------------------------------------------------------------------
+// VOD jobs
+// ---------------------------------------------------------------------------
+
+/// Orchestration status of an EncodingJob (our state machine, not Bitmovin's;
+/// the raw Bitmovin status lives in snapshots/stepLog).
+///
+/// AWAITING_QC / QC_FAILED (ledger #86 PR2): a BLOCK_MANIFESTS gate parks the
+/// job at AWAITING_QC once encoding finishes (deferred manifest steps stay
+/// PENDING); the vmaf-runner's continuation re-enqueues it, and the verdict
+/// decides FINISHED (gate passed, manifests generated) or QC_FAILED. QC_FAILED
+/// is deliberately NOT ERROR — a correct measurement of a bad encode is not a
+/// malfunction (the #42 lesson), and the retry route must keep refusing it
+/// (override-and-deliver is its own audited action, PR4).
+/// Declaration order = PHYSICAL order (review-201 N1): ALTER TYPE ADD VALUE
+/// appends, so the two #86 values sit at the END here even though they read
+/// better beside RUNNING — every prior enum addition kept this property and
+/// the first divergence is not worth a special case.
+enum EncodingJobStatus {
+  DRAFT
+  QUEUED
+  RUNNING
+  FINISHED
+  ERROR
+  CANCELED
+  AWAITING_QC
+  QC_FAILED
+}
+
+enum FileQcPublicationPhase {
+  ADMITTED
+  AWAITING_FILE_QC
+  PROMOTING
+  PUBLISHED
+  BLOCKED
+  CANCELED
+}
+
+/// Durable acceptance receipt for a paid GUI create request. Kept after deletion
+/// and reset so a delayed retry cannot create another resource.
+model CreateRequest {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  kind String
+  requestKey String @db.VarChar(200)
+  requestSha256 String @db.Char(64)
+  /// Deliberately not a foreign key: the receipt outlives its resource.
+  resourceId String @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@id([organizationId, kind, requestKey])
+  @@index([organizationId])
+}
+
+/// Local ownership and dispatch journal for standalone provider configurations.
+/// Retained across provider or account removal so old create keys cannot resend.
+model NativeCodecConfiguration {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String @db.Uuid
+  bitmovinAccountId String @db.Uuid
+  scopeVersion String @db.Uuid
+  providerScopeIdentity String @db.Char(64)
+  codec String
+  name String
+  ownerToken String @db.Uuid
+  requestSha256 String @db.Char(64)
+  pendingCreateRequest Json?
+  providerId String? @db.Uuid
+  state String
+  deleteToken String? @db.Uuid
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([organizationId, id])
+  @@unique([organizationId, bitmovinAccountId, scopeVersion, providerId], map: "NativeCodecConfiguration_provider_key")
+  @@index([organizationId, bitmovinAccountId, createdAt], map: "NativeCodecConfiguration_recent")
+}
+
+/// Provider settings dispatch receipts. Retained across application resets.
+model NativeEncodingOperation {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String @db.Uuid
+  bitmovinAccountId String @db.Uuid
+  scopeVersion String @db.Uuid
+  action String
+  targetId String? @db.Uuid
+  fingerprint String @db.Char(64)
+  state String
+  providerId String? @db.Uuid
+  /// Validated 201 acknowledgement for an association awaiting provider readback.
+  cmafProtectionCandidate Json?
+  /// A CMAF write may have reached Bitmovin once an exact claim receives authorization.
+  cmafDispatchAuthorizedAt DateTime? @db.Timestamptz(3)
+  passed Boolean?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@id([organizationId, id])
+  @@index([organizationId, bitmovinAccountId, scopeVersion, createdAt], map: "NativeEncodingOperation_recent")
+}
+
+/// A collection delete in flight blocks DNS writes for this provider encoding.
+model DnsMappingWriteFence {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  encodingId String @id @db.Uuid
+  token String @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  reservationExpiresAt DateTime? @db.Timestamptz(3)
+  authorizedAt DateTime? @default(now()) @db.Timestamptz(3)
+}
+
+model EncodingJob {
+  pendingResourceRemovals EncodingResourceRemoval[]
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                 String            @id @default(uuid()) @db.Uuid
+  name               String
+  labels             String[]          @default([])
+  status             EncodingJobStatus @default(DRAFT)
+  /// Explicit library reset keeps job history without automatic re-registration.
+  /// Cleared only by a successful explicit capture under the job row lock.
+  libraryCaptureSuppressed Boolean @default(false)
+  /// Denormalized list-view columns: plan/stepLog are NEVER selected in list
+  /// queries (schema contract below), so the run region (plan.bitmovin.
+  /// cloudRegion) and step progress (count of DONE stepLog entries) are
+  /// projected into columns at creation and bumped by the orchestrator after
+  /// each step. region is null and totalSteps 0 for jobs created before this
+  /// migration → the UI must treat totalSteps=0 as "progress unknown".
+  region             String?
+  doneSteps          Int               @default(0)
+  totalSteps         Int               @default(0)
+  /// EncodingPlan JSON (zod-validated in packages/core before persisting).
+  plan               Json
+  /// Delivery commitment warnings recorded with the accepted submission.
+  deliveryWarnings   Json?
+  /// Ordered step log: [{ step, requestedAt, request, response, resourceId }].
+  /// CONTRACT: payloads MUST pass through redactSecrets before persisting
+  /// (secrets are reconstructable from Credential rows at execution time).
+  /// Single writer: only the orchestrator worker appends, one job = one
+  /// BullMQ job; list endpoints must project columns (never select plan/
+  /// stepLog/snapshots in list queries).
+  stepLog            Json              @default("[]")
+  bitmovinEncodingId String?           @unique
+  /// Row #313: exact encoding id confirmed terminal or CREATED (never started),
+  /// or verified absent by reset-only account/provenance checks and locked CAS.
+  /// Exempts only the current bitmovinEncodingId; every (re)start clears it.
+  /// Unknown/ambiguous reads remain blocking. Absence never changes lifecycle.
+  encoderStoppedConfirmedFor String?
+  /// Irreversible orphan STOP intent, not proof the provider stopped. Retry
+  /// must not reuse this job's resources once set; re-run-as-new starts clear.
+  /// Never expired with the attempt lease or cleared by reconciliation.
+  remoteStopRequestedAt DateTime?
+  bitmovinAccountId  String?           @db.Uuid
+  bitmovinAccount    BitmovinAccount?  @relation(fields: [bitmovinAccountId], references: [id], onDelete: SetNull)
+  /// Cooperative-cancel flag (ledger #10). The cancel route SETS it (atomic
+  /// claim on QUEUED|RUNNING); the orchestrator worker — the SINGLE writer of
+  /// `status` — re-reads it at safe points (loop top + before each step + each
+  /// AWAIT_ENCODING poll) and honors it by transitioning the job to CANCELED
+  /// (NEVER ERROR). Re-read from the DB each loop, so crash-resume re-honors it
+  /// idempotently. The route never touches `status`; the worker owns the
+  /// terminal transition, which is why a genuinely-FINISHED job is never reverted.
+  /// Lease held by the worker attempt currently running this job.
+  /// The VOD twin of `LiveChannel.provisionClaimedAt`.
+  ///
+  /// The status alone could not be the lock: a worker whose BullMQ lock lapsed
+  /// mid-provider-call kept running while the redelivered job started on a
+  /// second worker, and every step-log write was an unconditional update — so
+  /// two attempts created at the provider and the last DB writer won. CONTRACT:
+  /// the orchestrator claims this atomically (null or stale → now) before its
+  /// first write, RENEWS it on every poll tick, FENCES every persist on the
+  /// value it last wrote, and RELEASES it (null) on any write that leaves the
+  /// attempt — terminal, parked at AWAITING_QC, or canceled — so a retry or a
+  /// QC continuation can claim at once. A timestamp rather than an owner token
+  /// so a dead worker's claim simply expires.
+  attemptClaimedAt   DateTime?
+  cancelRequested    Boolean           @default(false)
+  /// Full request/response snapshots for the bm-xray-style detail view (C7).
+  /// CONTRACT: MUST pass through redactSecrets before persisting.
+  snapshots          Json?
+  /// QC gate verdict (ledger #86 PR2), denormalized from VmafJob.gateVerdict
+  /// for the jobs list. CONTRACT: written by the vmaf-runner in the SAME
+  /// transaction as gateVerdict — its one writer, and NOT a status write (the
+  /// orchestrator stays the single writer of `status`/`stepLog`). Shape:
+  /// QcVerdict from packages/core (pass + ruleResults). Null = no gate, or
+  /// the measurement never completed.
+  qcVerdict          Json?
+  /// Override-and-deliver (ledger #86 PR4): when set, the QC boundary runs
+  /// the deferred manifest group DESPITE a failing verdict. Written once by
+  /// the override route's atomic QC_FAILED→QUEUED claim (audited there);
+  /// the evidence report states it — a forced delivery is never silent.
+  qcOverriddenAt     DateTime?
+  /// Separate from VMAF; null for existing encoding jobs.
+  fileQcPublicationPhase FileQcPublicationPhase?
+  fileQcPublicationContext Json?
+  /// Retained by PostgreSQL until this publication reaches a terminal phase.
+  activeFileQcStagingCredentialId String? @db.Uuid
+  fileQcStagingCredential Credential? @relation("FileQcPublicationStagingCredential", fields: [organizationId, activeFileQcStagingCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcStagingCredentialId_tenant_fkey")
+  activeFileQcDestinationCredentialId String? @db.Uuid
+  fileQcDestinationCredential Credential? @relation("FileQcPublicationDestinationCredential", fields: [organizationId, activeFileQcDestinationCredentialId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcDestinationCredentialId_tenant_fkey")
+  activeFileQcIntakeReportId String? @db.Uuid
+  fileQcIntakeReport FileQcJob? @relation("EncodingFileQcPublicationIntake", fields: [organizationId, activeFileQcIntakeReportId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "EncodingJob_activeFileQcIntakeReportId_tenant_fkey")
+  fileQcPublicationReportId String? @db.Uuid
+  fileQcPublicationReport FileQcJob? @relation("EncodingFileQcPublicationReport", fields: [fileQcPublicationReportId], references: [id], onDelete: SetNull)
+  fileQcPromotionIntent Json?
+  fileQcPublicationReceipt Json?
+  error              String?
+  /// The moment the orchestrator's SINGLE terminal transition wrote FINISHED
+  /// (review-259 116-A1). `updatedAt` is NOT that moment: it is @updatedAt,
+  /// bumped by any later write — a MARK_ONLY VMAF verdict landing after the
+  /// run, a snapshot backfill (see step-log.ts's raw-SQL dodge of this exact
+  /// column) — so durations derived from it inflate. Rows FINISHED before the
+  /// migration carry updatedAt as a stated approximation (backfill).
+  finishedAt         DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  /// Ledger #32 §5: the actor that created this job. Values track AUTH_MODE:
+  /// `user:<id>` / `token:<id>` in users mode, the literal `session` in the
+  /// DEFAULT shared-password mode, `none` under AUTH_MODE=none, and
+  /// `worker:<name>` for the unattended watch sweep. Additive, nullable; old
+  /// rows stay null. Same encoding as AuditLog.actor.
+  createdBy          String?
+
+  /// The plan is copied at launch. Deleting its template clears the relation
+  /// while preserving presetRevision for the original template attribution.
+  presetId       String? @db.Uuid
+  preset         Preset? @relation(fields: [presetId], references: [id], onDelete: SetNull)
+  presetRevision Int?
+
+  /// The verification harness's idempotency
+  /// key, stamped at create when the submit carried one. Unique, nullable:
+  /// ordinary jobs never carry it. `POST /api/encoding-jobs` returns THIS row
+  /// for a repeat of the same key with the same `verificationRequestSha256`
+  /// and 409s a repeat with a different one — so a harness whose create
+  /// response was lost can find the job it paid for instead of creating a twin.
+  verificationKey           String? @unique
+  verificationRequestSha256 String?
+
+  manifests ManifestJob[]
+  vmafJobs  VmafJob[]
+  fileQcJobs FileQcJob[]
+  librarySources LibrarySource[]
+
+  watchedObjects WatchedObject[]
+  webhookRegistrations WebhookRegistration[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@index([finishedAt(sort: Desc)])
+  @@index([bitmovinAccountId])
+  @@index([presetId])
+  @@index([organizationId, fileQcPublicationReportId], map: "EncodingJob_file_qc_publication_report_idx")
+  @@index([organizationId, activeFileQcStagingCredentialId], map: "EncodingJob_activeFileQcStagingCredentialId_idx")
+  @@index([organizationId, activeFileQcDestinationCredentialId], map: "EncodingJob_activeFileQcDestinationCredentialId_idx")
+  @@index([organizationId, activeFileQcIntakeReportId], map: "EncodingJob_activeFileQcIntakeReportId_idx")
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+  evidenceReceipts LibraryEvidenceReceipt[]
+}

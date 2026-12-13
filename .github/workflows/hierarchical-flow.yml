@@ -16,7 +16,8 @@ on:
       - apps/worker/vitest.hierarchical-flow.config.ts
       - packages/core/vitest.hierarchical-flow.config.ts
       - packages/db/vitest.hierarchical-flow.config.ts
-      - packages/db/prisma/schema.prisma
+      - packages/db/prisma/**/*.prisma
+      - packages/db/prisma.config.ts
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/hierarchical-flow.yml
@@ -34,7 +35,8 @@ on:
       - apps/worker/vitest.hierarchical-flow.config.ts
       - packages/core/vitest.hierarchical-flow.config.ts
       - packages/db/vitest.hierarchical-flow.config.ts
-      - packages/db/prisma/schema.prisma
+      - packages/db/prisma/**/*.prisma
+      - packages/db/prisma.config.ts
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/hierarchical-flow.yml

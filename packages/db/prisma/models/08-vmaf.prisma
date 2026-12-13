@@ -1,0 +1,121 @@
+// ---------------------------------------------------------------------------
+// QC / VMAF
+// ---------------------------------------------------------------------------
+
+enum VmafMode {
+  VOD
+  LIVE
+}
+
+enum VmafStatus {
+  PENDING
+  RUNNING
+  FINISHED
+  ERROR
+}
+
+model VmafJob {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id             String       @id @default(uuid()) @db.Uuid
+  encodingJobId  String?      @db.Uuid
+  encodingJob    EncodingJob? @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
+  mode           VmafMode
+  /// Idempotency key for AUTOMATIC triggers (ledger #14 TOCTOU hardening):
+  /// the VOD auto-trigger writes `vod-auto:<encodingJobId>` so the DB —
+  /// not a check-then-act read — enforces at-most-one auto job per encoding
+  /// across workers. Manual captures / future "re-run VMAF" rows stay null
+  /// (Postgres unique ignores nulls), so re-runs are never blocked.
+  triggerKey     String?      @unique
+  /// The libvmaf model these numbers came from — ALWAYS written explicitly by
+  /// both writers (the VOD auto-trigger and the live capture route), which is
+  /// why this column has no default. It carried `@default("vmaf_v0.6.1")` and
+  /// a doc comment naming `vmaf_phone` (never a bundled model) — a SIXTH,
+  /// disagreeing spelling of "the default" that survived the move to core's
+  /// DEFAULT_VMAF_MODEL because nothing takes it (review-234 (a)). A row must
+  /// say which model produced its score; silently inheriting one is how a
+  /// report gets compared against a different viewing condition.
+  /// Banding-only VOD rows use the reserved internal detector id "CAMBI" with
+  /// params.kind="BANDING"; public views expose detector CAMBI and model null.
+  model          String
+  /// Which SCORING GENERATION produced this row's numbers.
+  ///
+  /// 1 — before 2026-08-11. libvmaf pairs frames through ffmpeg's framesync,
+  ///     i.e. by PTS, and neither input was re-timed; a mezzanine with a
+  ///     non-zero first timestamp therefore had its frame N scored against the
+  ///     encode's frame N±1. Measured understatement on one real encode: mean
+  ///     23.08 where the corrected pipeline reports 84.21.
+  /// 2 — both pads carry `setpts=N/FRAME_RATE/TB`.
+  ///
+  /// Persisted because generation-1 numbers are NOT comparable with
+  /// generation-2 ones, and a chart that mixes them silently is worse than one
+  /// that refuses to. The column defaults to 1 so every pre-existing row is
+  /// labelled correctly by the migration alone; the worker writes the current
+  /// generation explicitly.
+  /// 11 identifies no-reference banding-only jobs; combined jobs retain their
+  /// VMAF generation and store the banding metric version in its own metadata.
+  scoringVersion Int          @default(1)
+  params         Json         @default("{}")
+  /// QC gate verdict (ledger #86 PR2): evaluateQcGate over this run's pooled
+  /// results, written atomically WITH the FINISHED status when the encoding
+  /// plan carries qc.gate (null otherwise). The orchestrator continuation
+  /// reads it to decide FINISHED vs QC_FAILED for BLOCK_MANIFESTS plans.
+  gateVerdict    Json?
+  status         VmafStatus   @default(PENDING)
+  error          String?
+  /// Progress + execution observability (set after the work list is built):
+  /// totalUnits = targets × resolved per-title rungs; doneUnits bumped
+  /// (atomic increment) after each scoring. Best-effort — a failed progress
+  /// write never fails the run. totalUnits=0 ⇒ pre-migration / not-yet-set
+  /// (the UI must treat it as "progress unknown").
+  totalUnits     Int          @default(0)
+  doneUnits      Int          @default(0)
+  /// Worker CPU core count + libvmaf n_threads per run + concurrent scorings
+  /// at run time (null for jobs created before this migration).
+  cores          Int?
+  threads        Int?
+  concurrency    Int?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  results VmafResult[]
+
+  @@index([encodingJobId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+model VmafResult {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id           String   @id @default(uuid()) @db.Uuid
+  vmafJobId    String   @db.Uuid
+  vmafJob      VmafJob  @relation(fields: [vmafJobId], references: [id], onDelete: Cascade)
+  /// Which rendition this result covers ({ streamId, label, bitrate, … }).
+  renditionRef Json
+  /// VMAF pooled metrics and/or nested banding summary/assessment. Banding-only
+  /// results carry no synthetic VMAF fields.
+  pooled       Json
+  /// Legacy VMAF arrays or versioned QC_FRAMES envelopes with separate VMAF and
+  /// banding arrays; gzipped over ~50k frames (ARCHITECTURE §6).
+  frames       Json?
+  framesGzip   Bytes?
+  /// The bytes this row scored.
+  /// `{ reference, distorted }`, each `{ bucket, key, identity?, pinned,
+  /// sha256, bytes }` — the provider's version identity read BEFORE the
+  /// download and demanded DURING it (`getObject({ expect })`), plus a
+  /// streaming SHA-256 of what actually arrived. A same-size overwrite between
+  /// encode and scoring used to produce a plausible PASS over the wrong bytes;
+  /// with this a report can say exactly which object it compared. Null on rows
+  /// scored before the column existed.
+  provenance   Json?
+  createdAt    DateTime @default(now())
+
+  @@index([vmafJobId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

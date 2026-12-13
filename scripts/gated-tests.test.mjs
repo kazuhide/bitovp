@@ -2720,10 +2720,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		.match(/ && apt-get install -y --no-install-recommends ([^&]+) &&/)?.[1]
 		?.split(" ");
 	assert.deepEqual(
-		packages?.filter(
-			(name) => name.startsWith("mediainfo") || name.startsWith("libmediainfo"),
-		),
-		["mediainfo=23.04-1", "libmediainfo0v5=23.04+dfsg-1"],
+		packages?.filter((name) => /^['"]?(?:lib)?mediainfo/.test(name)),
+		["'mediainfo=23.04-*'", "'libmediainfo0v5=23.04+dfsg-*'"],
 	);
 	for (const check of [
 		" && /usr/bin/mediainfo --Version &&",
@@ -4831,14 +4829,14 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 		"native-media",
 		[
 			"runs-on: ubuntu-24.04",
-			"run: pnpm install --frozen-lockfile",
+			"uses: ./.github/actions/setup-workspace",
 			"run: pnpm test:gated-runner",
 			'sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"',
 			`printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"`,
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
 			"run: node scripts/gated-tests.mjs --clip-recovery",
 			"sudo apt-get update",
-			"sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2",
+			"sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'",
 			"mediainfo --Version",
 			'cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl',
 			'"$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version',
@@ -4850,7 +4848,7 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 	gatedJob(
 		"redis-integration",
 		[
-			"run: pnpm install --frozen-lockfile",
+			"uses: ./.github/actions/setup-workspace",
 			"run: pnpm test:gated-runner",
 			"run: pnpm --filter @bitovp/db build",
 			'sh scripts/redis-server-tools.sh "$RUNNER_TEMP/redis"',
@@ -4894,18 +4892,7 @@ const WEB_SHARD_JOBS = [
 	"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
 	"        with:",
 	"          persist-credentials: false",
-	"      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0",
-	"        with:",
-	'          node-version: "24"',
-	"          check-latest: true",
-	"      - name: Install the pinned package manager",
-	"        run: |",
-	'          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"',
-	"          export COREPACK_HOME",
-	'          printf \'COREPACK_HOME=%s\\n\' "$COREPACK_HOME" >> "$GITHUB_ENV"',
-	"          corepack enable",
-	"          corepack install",
-	"      - run: pnpm install --frozen-lockfile",
+	"      - uses: ./.github/actions/setup-workspace",
 	"      - run: pnpm --filter @bitovp/db build",
 	"      - run: touch .env.migrate",
 	"      - name: Run one quarter of the complete Web test inventory",
@@ -4932,10 +4919,9 @@ const WEB_SHARD_JOBS = [
 	"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
 	"        with:",
 	"          persist-credentials: false",
-	"      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0",
+	"      - uses: ./.github/actions/setup-workspace",
 	"        with:",
-	'          node-version: "24"',
-	"          check-latest: true",
+	"          install: node-only",
 	"      - name: Require every shard job to succeed",
 	"        run: node scripts/web-test-shards.mjs require-success",
 	"      - name: Download this run and attempt's Web receipts separately",
@@ -5572,7 +5558,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				"      - name: Install pinned MediaInfo for File QC fixtures\n" +
 				"        run: |\n" +
 				"          sudo apt-get update\n" +
-				"          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2\n" +
+				"          sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'\n" +
 				"          mediainfo --Version\n" +
 				'          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl\n' +
 				'          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version\n' +
@@ -5717,7 +5703,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	);
 	assert.match(
 		prepared,
-		/^ {4}steps:\n {6}- uses: actions\/checkout@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}node-version: "24"\n {10}check-latest: true\n {6}- name: Install the pinned package manager\n {8}run: \|\n(?: {10}.+\n){5} {6}- run: pnpm install --frozen-lockfile\n$/,
+		/^ {4}steps:\n {6}- uses: actions\/checkout@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n {6}- uses: \.\/\.github\/actions\/setup-workspace\n$/,
 	);
 	assert(prepared.startsWith(`    steps:\n${CHECKOUT}`));
 	assert(media.endsWith(CLEANUP));
@@ -5772,6 +5758,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"native-queue-proofs.yml",
 		"native-vmaf.yml",
 		"pages.yml",
+		"prebuilt-images.yml",
 		"security-audit.yml",
 		"upgrade-rehearsal.yml",
 		"wizard-fuzz.yml",

@@ -71,7 +71,7 @@ Each read covers at most one second, 96,000 sample frames and 2 MiB.
 - Select a meter or use the arrow keys to inspect a channel. Meters show up
   to 16 channels and waveforms show eight at a time. Changing channels reuses
   the same audio bytes. The channel arrows move to the next group of eight.
-- The white marker identifies the waveform column containing the first peak.
+- The vertical marker identifies the waveform column containing the first peak.
   The readout gives its signed PCM value and the exact sample index, counting
   from zero at the start of the file. Silent channels have no peak marker.
   Meter bars span −60 to 0 dBFS. Use the numeric value for quieter signals.

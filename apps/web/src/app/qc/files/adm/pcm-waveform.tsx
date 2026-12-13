@@ -54,6 +54,14 @@ function Wave({
 						style={{ left: `${left}%` }}
 					/>
 				))}
+				{/* Paint the peak guide first so a single-sample spike stays visible. */}
+				{marker !== undefined ? (
+					<span
+						aria-hidden
+						className="absolute inset-y-0 w-px -translate-x-1/2 bg-zinc-50 shadow-[0_0_0_1px_var(--color-zinc-950)] before:absolute before:top-0 before:left-1/2 before:size-1.5 before:-translate-x-1/2 before:rotate-45 before:bg-zinc-50"
+						style={{ left: `${marker}%` }}
+					/>
+				) : null}
 				<svg
 					className="absolute inset-0 size-full stroke-emerald-300 group-even:stroke-sky-300"
 					aria-hidden="true"
@@ -68,13 +76,6 @@ function Wave({
 						fill="none"
 					/>
 				</svg>
-				{marker !== undefined ? (
-					<span
-						aria-hidden
-						className="absolute inset-y-0 w-px -translate-x-1/2 bg-white shadow-[0_0_0_1px_#09090b] before:absolute before:top-0 before:left-1/2 before:size-1.5 before:-translate-x-1/2 before:rotate-45 before:bg-white"
-						style={{ left: `${marker}%` }}
-					/>
-				) : null}
 				{row.peak === 0 ? (
 					<span className="absolute inset-0 grid place-items-center text-center text-zinc-300">
 						<span className="bg-zinc-950 px-1">{t("fileQc.pcm.quiet")}</span>

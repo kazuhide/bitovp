@@ -225,10 +225,11 @@ async function verifyAdmReferences(page: Page) {
 		waveforms.getByRole("button", { name: /Highest peak/ }),
 	).toHaveCount(0);
 	// Opposite signs, identical magnitudes. The first peak in CH 02 is negative.
-	const transient = admFixture({ container: "BW64" });
-	const start = transient.length - 192;
-	transient.set([0, 0, 192], start + 6 * 3 + 3);
-	transient.set([0, 0, 64], start + 6 * 19 + 3);
+	const dataBytes = 1400 * 6;
+	const transient = admFixture({ container: "BW64", dataBytes });
+	const start = transient.length - dataBytes;
+	transient.set([0, 0, 192], start + 6 * 700 + 3);
+	transient.set([0, 0, 64], start + 6 * 1100 + 3);
 	await input.setInputFiles({
 		name: "levels.bw64",
 		mimeType: "audio/wav",
@@ -239,7 +240,20 @@ async function verifyAdmReferences(page: Page) {
 	const second = waveforms.getByRole("radio", { name: /CH 02.*-6.0 dBFS/ });
 	await expect(second).toBeChecked();
 	await expect(waveforms.getByText("PCM −4194304")).toBeVisible();
-	await expect(waveforms.getByText("First peak at sample 3")).toBeVisible();
+	await expect(waveforms.getByText("First peak at sample 700")).toBeVisible();
+	// With two frames per column, peak 700 occupies column 350 of 700, descending from the center
+	// to 75% of the plot. A marker painted over it would hide the impulse.
+	const plot = waveforms.locator('li[aria-current="true"] svg');
+	await plot.scrollIntoViewIfNeeded();
+	expect(
+		await plot.evaluate((svg) => {
+			const bounds = svg.getBoundingClientRect();
+			return document.elementFromPoint(
+				bounds.left + (bounds.width * 350.5) / 700,
+				bounds.top + bounds.height * 0.7,
+			)?.tagName;
+		}),
+	).toBe("path");
 	await second.press("ArrowLeft");
 	await expect(
 		waveforms.getByRole("radio", { name: /CH 01.*Digital silence/ }),

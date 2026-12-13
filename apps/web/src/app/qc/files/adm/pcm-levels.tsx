@@ -84,7 +84,7 @@ function Meters({ interval, scale, selected, select }: LevelProps) {
 						<span
 							aria-hidden
 							className={cn(
-								"flex items-center gap-1.5 rounded-sm border border-transparent bg-zinc-900 p-1 font-mono text-zinc-300 hover:bg-zinc-800 peer-checked:border-emerald-300 peer-checked:bg-emerald-950 peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-white peer-focus-visible:outline-offset-1",
+								"flex items-center gap-1.5 rounded-sm border border-transparent bg-zinc-900 p-1 font-mono text-zinc-300 hover:bg-zinc-800 peer-checked:border-emerald-300 peer-checked:bg-emerald-950 peer-checked:text-zinc-50 peer-focus:outline-2 peer-focus:outline-zinc-50 peer-focus:outline-offset-1",
 								compact ? "h-9 px-2" : "flex-col-reverse py-1.5",
 							)}
 						>

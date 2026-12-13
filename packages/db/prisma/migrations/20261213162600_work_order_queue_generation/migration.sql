@@ -41,6 +41,11 @@ ALTER TABLE "EncodingJob" ALTER COLUMN "queueGeneration" SET DEFAULT 0;
 -- records have no pending Web delivery. Never infer one on upgrade.
 ALTER TABLE "EncodingJob"
   ADD COLUMN "watchHandoff" TEXT,
+  ADD COLUMN "watchContinuationId" UUID,
+  ADD CONSTRAINT "EncodingJob_watchContinuationId_check" CHECK (
+    "watchContinuationId" IS NULL OR
+    ("queueGeneration" > 0 AND "watchHandoff" IS NULL)
+  ),
   ADD CONSTRAINT "EncodingJob_watchHandoff_check" CHECK (
     "watchHandoff" IS NULL OR
     ("queueGeneration" > 0 AND "watchHandoff" IN ('RETRY', 'QC_OVERRIDE'))

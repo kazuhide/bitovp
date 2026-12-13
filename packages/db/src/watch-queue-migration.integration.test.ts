@@ -59,13 +59,13 @@ it.runIf(Boolean(adminUrl))(
 			expect(
 				(
 					await db.query(
-						`SELECT "queueGeneration", "watchHandoff" FROM "EncodingJob" ORDER BY id`,
+						`SELECT "queueGeneration", "watchHandoff", "watchContinuationId" FROM "EncodingJob" ORDER BY id`,
 					)
 				).rows,
 			).toEqual([
-				{ queueGeneration: 1, watchHandoff: null },
-				{ queueGeneration: 1, watchHandoff: null },
-				{ queueGeneration: 0, watchHandoff: null },
+				{ queueGeneration: 1, watchHandoff: null, watchContinuationId: null },
+				{ queueGeneration: 1, watchHandoff: null, watchContinuationId: null },
+				{ queueGeneration: 0, watchHandoff: null, watchContinuationId: null },
 			]);
 			await expect(
 				db.query(`UPDATE "EncodingJob" SET "watchHandoff"='RETRY' WHERE id=3`),
@@ -75,13 +75,28 @@ it.runIf(Boolean(adminUrl))(
 					`UPDATE "EncodingJob" SET "watchHandoff"='MISSING' WHERE id=2`,
 				),
 			).rejects.toMatchObject({ code: "23514" });
+			const measurement = "554de525-013f-4890-92c1-ad3059cbb3cd";
+			const takeContinuation = `UPDATE "EncodingJob" SET "watchContinuationId"=$1 WHERE id=3`;
+			// Generation zero is the initial delivery, before automatic QC.
+			await expect(
+				db.query(takeContinuation, [measurement]),
+			).rejects.toMatchObject({ code: "23514" });
 			for (const kind of ["RETRY", "QC_OVERRIDE"]) {
 				const changed = await db.query(
 					`UPDATE "EncodingJob" SET "watchHandoff"=$1, "queueGeneration"="queueGeneration"+1 WHERE id=3 RETURNING "watchHandoff"`,
 					[kind],
 				);
 				expect(changed.rows).toEqual([{ watchHandoff: kind }]);
+				// An unclaimed manual handoff cannot simultaneously own QC work.
+				await expect(
+					db.query(takeContinuation, [measurement]),
+				).rejects.toMatchObject({ code: "23514" });
 			}
+			const taken = await db.query(
+				`UPDATE "EncodingJob" SET "watchHandoff"=NULL, "watchContinuationId"=$1 WHERE id=3 RETURNING "watchContinuationId"`,
+				[measurement],
+			);
+			expect(taken.rows).toEqual([{ watchContinuationId: measurement }]);
 		} finally {
 			await db.end();
 		}

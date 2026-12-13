@@ -294,6 +294,13 @@ encoding before repeating the action. An uncertain queue read cannot
 authorize a new submission. Never clear the marker or change a generation
 by hand.
 
+A Watch Folder job that waits for automatic QC advances its generation
+again. When the worker resumes deferred delivery, `watchContinuationId`
+identifies the measurement that authorized it. If the worker dies, check
+the existing job and the associated measurement before attempting recovery.
+An expired lease alone cannot prove that delivery stopped. Reconcile
+published manifests and provider status before retrying a failed delivery.
+
 A Watch Folder polling page has a 15-second deadline including connection
 setup. The storage client also receives a five-second request timeout.
 When the deadline expires, the worker discards late results, disposes of

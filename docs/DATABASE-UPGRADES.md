@@ -134,10 +134,11 @@ restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgr
 `20261213152000_work_order_batches` creates a tenant-scoped receipt table,
 a row security policy and an ownership trigger.
 `20261213162600_work_order_queue_generation` adds
-`EncodingJob.queueGeneration` and the nullable `EncodingJob.watchHandoff`. New jobs start at zero. Existing jobs start
-at one and require an observed worker status before a batch can continue. Retry and QC
-override increment that value when they requeue an existing job. This
-prevents a stale tab from using an earlier delivery acknowledgement while
+`EncodingJob.queueGeneration` plus two nullable fields, `watchHandoff` and
+`watchContinuationId`. New jobs start at zero. Existing jobs start at one
+and require an observed worker status before a batch can continue. Retry and QC
+override increment that value when they requeue an existing job. Watch Folder
+jobs also advance when waiting for automatic QC. These checks prevent a stale tab from using an earlier delivery acknowledgement while
 the new attempt waits for a worker. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
 returns `WAIT_DEPLOY` for this change from an older release, even when the SQL
 was already applied. Plan a coordinated cutover.
@@ -181,8 +182,10 @@ was already applied. Plan a coordinated cutover.
    the private administrator configuration.
 3. Verify both migration checksums, the `WorkOrderBatch` ownership trigger and
    forced row security. Verify that `EncodingJob.queueGeneration` is a
-   non-null integer with default zero. Check that `watchHandoff` is null for
-   existing rows and the `EncodingJob_watchHandoff_check` constraint is present.
+   non-null integer with default zero. Verify that `watchHandoff` and
+   `watchContinuationId` are null for existing jobs and that the
+   `EncodingJob_watchHandoff_check` and `EncodingJob_watchContinuationId_check`
+   constraints are present.
    Replace Web and Worker together with the matching
    release. Check runtime readiness before reopening admission and resuming
    native activation. Keep the old Web instances out of service.

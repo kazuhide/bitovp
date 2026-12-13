@@ -523,6 +523,7 @@ async function main() {
 				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' - ARRAY[
 					'queueGeneration',
 					'watchHandoff',
+					'watchContinuationId',
 					'fileQcPublicationPhase',
 					'fileQcPublicationContext',
 					'fileQcPublicationReportId',
@@ -556,7 +557,8 @@ async function main() {
 			{ preserved: boolean; newJob: boolean }[]
 		>`
 			SELECT NOT EXISTS(SELECT 1 FROM "EncodingJob"
-				WHERE "queueGeneration" IS DISTINCT FROM 1 OR "watchHandoff" IS NOT NULL) AS preserved,
+				WHERE "queueGeneration" IS DISTINCT FROM 1 OR "watchHandoff" IS NOT NULL
+					OR "watchContinuationId" IS NOT NULL) AS preserved,
 				EXISTS(SELECT 1 FROM information_schema.columns
 					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
 					AND column_name = 'queueGeneration' AND is_nullable = 'NO'
@@ -564,7 +566,11 @@ async function main() {
 				AND EXISTS(SELECT 1 FROM information_schema.columns
 					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
 					AND column_name = 'watchHandoff' AND is_nullable = 'YES'
-					AND column_default IS NULL) AS "newJob"`;
+					AND column_default IS NULL)
+				AND EXISTS(SELECT 1 FROM information_schema.columns
+					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
+					AND column_name = 'watchContinuationId' AND data_type = 'uuid'
+					AND is_nullable = 'YES' AND column_default IS NULL) AS "newJob"`;
 		assert.deepEqual(queueDefaults, [{ preserved: true, newJob: true }]);
 		stage = "checking historical File QC publication defaults";
 		const malformedPublicationDefaults = await current.$queryRaw<

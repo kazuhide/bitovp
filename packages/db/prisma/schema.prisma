@@ -343,12 +343,16 @@ model EncodingJob {
   labels             String[]          @default([])
   status             EncodingJobStatus @default(DRAFT)
   /// Increment atomically when retry or QC override requeues an existing job.
+  /// A Watch Folder job also advances when parked for automatic QC.
   /// Only new jobs at generation zero can use the initial Work Order receipt.
   /// Pre-upgrade jobs start at one and require a worker status instead.
   queueGeneration    Int               @default(0)
   /// Unclaimed Watch Folder retry or override. Cleared by the first worker
   /// claim or a conditional rollback for this same delivery generation.
   watchHandoff       String?
+  /// Automatic VMAF measurement currently resuming deferred Watch Folder
+  /// delivery. Retained through worker death so recovery can check ownership.
+  watchContinuationId String?          @db.Uuid
   /// Explicit library reset keeps job history without automatic re-registration.
   /// Cleared only by a successful explicit capture under the job row lock.
   libraryCaptureSuppressed Boolean @default(false)

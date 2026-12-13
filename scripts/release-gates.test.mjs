@@ -91,6 +91,8 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 		assert.equal(git("worktree", "list", "--porcelain"), before);
 		for (const command of [
 			"echo keep > evidence.log",
+			"echo keep > packages/db/generated/review.log",
+			"echo keep > apps/web/node_modules/review.log",
 			"mkdir -p apps/web/.next/types && echo keep >apps/web/.next/types/evidence.log",
 			"echo keep > local.txt",
 			"echo keep >> .gitignore",
@@ -102,7 +104,7 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 		}
 		assert.equal(
 			git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length,
-			6,
+			8,
 		);
 	} finally {
 		rmSync(temp, { recursive: true, force: true });

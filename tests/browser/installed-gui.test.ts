@@ -1712,6 +1712,9 @@ test("remove and restore Library registration through the authenticated API", as
 test("decode and seek QC comparison previews and inspect violin distributions", async ({
 	browser,
 }, info) => {
+	// This one case covers 42 cold navigations across VMAF, CAMBI,
+	// combined scores, synchronized playback and HDR on a shared runner.
+	test.setTimeout(120_000);
 	await verifyQcComparisonBrowser(
 		browser,
 		fixture.baseURL,

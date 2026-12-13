@@ -1,6 +1,6 @@
 import { webcrypto } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
 
 vi.mock("@/lib/api", async (original) => ({
@@ -167,6 +167,52 @@ it("never replaces a locally observed job with a conflicting server seal", async
 		resourceId,
 	});
 	expect(apiFetch).toHaveBeenCalledOnce();
+});
+
+it.each([
+	[409, "CREATE_REQUEST_CONFLICT"],
+	[503, "WORK_ORDER_RECEIPT_PENDING"],
+	[503, "WORK_ORDER_PREVIEW_CHANGED"],
+] as const)("keeps a sole attempt sealed after %s %s", async (status, code) => {
+	const seed = "c".repeat(32);
+	const key = await workOrderRowKey(seed, "A");
+	const requestSha256 = "a".repeat(64);
+	let bytes: string | null = null;
+	const rejection = new ApiError(status, "Request failed", { code });
+	vi.mocked(apiFetch)
+		.mockResolvedValueOnce({ seed, rows: {} })
+		.mockRejectedValueOnce(rejection)
+		.mockRejectedValueOnce(
+			new ApiError(404, "Missing", { code: "CREATE_REQUEST_NOT_FOUND" }),
+		);
+	const batch = await openWorkOrderBatch(input, authority, {
+		getItem: () => bytes,
+		setItem: (_, value) => {
+			bytes = value;
+		},
+	});
+	const request = {
+		...input,
+		seed,
+		pricing: {
+			aisaBilling: "CONTRACT" as const,
+			monthlyRepeats: 1,
+			paygAisaAllowanceMinutes: 0,
+		},
+	};
+	await expect(batch.submit(request, "A", requestSha256)).rejects.toBe(
+		rejection,
+	);
+	expect((await batch.recover()).get(key)).toEqual({
+		status: "pending",
+		requestSha256,
+	});
+	await expect(
+		batch.submit(request, "A", "b".repeat(64)),
+	).rejects.toMatchObject({
+		details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+	});
+	expect(apiFetch).toHaveBeenCalledTimes(3);
 });
 
 it("forwards only fresh confirmed enqueues from this open batch", async () => {

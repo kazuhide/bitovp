@@ -66,7 +66,12 @@ const en = {
 	recovered: "Open recovered job",
 	receiptPending:
 		"An earlier submission is still unresolved. Preview again to check its receipt.",
-	receiptGone: "The job from the earlier submission was removed.",
+	receiptFailed:
+		"Batch paused. Check the job and preview again once processing resumes.",
+	receiptCanceled:
+		"This job was canceled. To avoid duplicate charges, prepare a separate document with only unsent orders.",
+	receiptGone:
+		"The earlier job was removed. To avoid duplicate charges, prepare a separate document with only unsent orders.",
 	receiptQuarantined:
 		"This row’s receipt could not be verified. Preview again to check it.",
 	receiptStorage: "The saved work order batch could not be read.",
@@ -166,7 +171,12 @@ const ja: typeof en = {
 	recovered: "復元したジョブを開く",
 	receiptPending:
 		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",
-	receiptGone: "先に投入したジョブは削除されています。",
+	receiptFailed:
+		"一括投入を停止しました。ジョブの状態を確認し、処理の再開後にもう一度投入前確認を実行してください。",
+	receiptCanceled:
+		"このジョブはキャンセルされています。二重課金を避けるため、未投入の案件だけを別の作業指示にまとめてください。",
+	receiptGone:
+		"先に投入したジョブは削除されています。二重課金を避けるため、未投入の案件だけを別の作業指示にまとめてください。",
 	receiptQuarantined:
 		"この行の受領記録を確認できません。もう一度投入前確認を実行してください。",
 	receiptStorage: "保存した作業指示バッチを読み込めませんでした。",

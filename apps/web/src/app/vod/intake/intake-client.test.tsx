@@ -14,6 +14,7 @@ import {
 	CREATE_SESSION_HEADER,
 } from "@/lib/creation-submission-contract";
 import { renderWithQuery } from "@/test/render";
+import { workOrderRowKey } from "./batch-receipts";
 import type { WorkOrderPreview, WorkOrderPreviewRequest } from "./contract";
 import { intakeCopy } from "./copy";
 import { IntakeClient } from "./intake-client";
@@ -474,16 +475,103 @@ describe("work order receipt recovery before a new template preview", () => {
 		expect(attempts[1]).toEqual({ ...attempts[0], digest: newDigest });
 	});
 
-	it("leaves an unresolved earlier request sealed when the new preview uses different bytes", async () => {
+	it("releases B after the server refuses admission because another tab submitted A", async () => {
+		const seed = "c".repeat(32);
+		const keyA = await workOrderRowKey(seed, "A");
+		const keyB = await workOrderRowKey(seed, "B");
+		let otherTabStatus: "QUEUED" | "RUNNING" | undefined;
+		const lookupKeys: (string | null)[] = [];
+		const requests: { id: string; digest: string; key: string | null }[] = [];
+		network({
+			openBatch: () => ({
+				seed,
+				rows: otherTabStatus
+					? { [keyA]: { requestSha256: oldDigest, resourceId: firstJob } }
+					: {},
+			}),
+			preview: () =>
+				fixture("Batch", [
+					{ ...commonRow, id: "A", name: "A" },
+					{
+						...commonRow,
+						id: "B",
+						name: "B",
+						launchDigest: otherTabStatus ? newDigest : oldDigest,
+					},
+				]),
+			queue: (request, headers) => {
+				requests.push({
+					...request.submit,
+					key: headers.get("Idempotency-Key"),
+				});
+				if (!otherTabStatus) {
+					otherTabStatus = "QUEUED";
+					throw new ApiError(409, "Refresh the batch", {
+						code: "WORK_ORDER_RECEIPT_PENDING",
+					});
+				}
+				return { id: secondJob };
+			},
+			lookup: (headers) => {
+				const key = headers.get("Idempotency-Key");
+				lookupKeys.push(key);
+				if (key !== keyA)
+					throw new ApiError(404, "Missing receipt", {
+						code: "CREATE_REQUEST_NOT_FOUND",
+					});
+				return { id: firstJob, status: otherTabStatus };
+			},
+		});
+		form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "B" });
+		fireEvent.click(forRow("B").getByRole("button"));
+		expect(await screen.findByRole("alert")).toHaveTextContent("Preview again");
+		expect(
+			screen.getByRole("button", { name: "Queue all eligible orders (0)" }),
+		).toBeDisabled();
+		expect(forRow("A").getByRole("button")).toBeDisabled();
+
+		await previewButton();
+		expect(
+			await screen.findByRole("link", { name: "Review job (QUEUED)" }),
+		).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(lookupKeys).toEqual([keyA]);
+
+		otherTabStatus = "RUNNING";
+		await previewButton();
+		expect(
+			await screen.findByRole("link", { name: "Open queued job" }),
+		).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		expect(lookupKeys).toEqual([keyA, keyA]);
+		expect(requests).toHaveLength(1);
+		const next = forRow("B").getByRole("button");
+		expect(next).toBeEnabled();
+		fireEvent.click(next);
+		expect(await forRow("B").findByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${secondJob}`,
+		);
+		expect(requests).toEqual([
+			{ id: "B", digest: oldDigest, key: keyB },
+			{ id: "B", digest: newDigest, key: keyB },
+		]);
+	});
+
+	it.each([
+		["WORK_ORDER_PREVIEW_CHANGED", "The plan changed."],
+		[
+			"WORK_ORDER_RECEIPT_PENDING",
+			"An earlier submission is still unresolved.",
+		],
+	] as const)("preserves the earlier unresolved request after a retry returns 409 %s", async (code, message) => {
 		let currentDigest = oldDigest;
 		const queue = vi
 			.fn()
 			.mockRejectedValueOnce(new Error("The response was lost."))
-			.mockRejectedValueOnce(
-				new ApiError(409, "Plan changed before submission", {
-					code: "WORK_ORDER_PREVIEW_CHANGED",
-				}),
-			);
+			.mockRejectedValueOnce(new ApiError(409, "Submission refused", { code }));
 		network({
 			preview: () =>
 				fixture("Alpha", [
@@ -508,7 +596,7 @@ describe("work order receipt recovery before a new template preview", () => {
 			forRow("Alpha").getByRole("button", { name: "Queue encoding" }),
 		);
 		await waitFor(() =>
-			expect(screen.getByRole("alert")).toHaveTextContent("The plan changed."),
+			expect(screen.getByRole("alert")).toHaveTextContent(message),
 		);
 		currentDigest = newDigest;
 
@@ -657,14 +745,85 @@ it.each([
 	);
 	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
 	expect(queue).toHaveBeenCalledTimes(2);
-	expect(forRow("B").getByRole("button")).toBeEnabled();
+	const assertBlocked = () => {
+		const sibling = forRow("B").getByRole("button");
+		const bulk = screen.getByRole("button", {
+			name: "Queue all eligible orders (0)",
+		});
+		expect(sibling).toBeDisabled();
+		expect(bulk).toBeDisabled();
+		fireEvent.click(sibling);
+		fireEvent.click(bulk);
+		expect(queue).toHaveBeenCalledTimes(2);
+	};
+	assertBlocked();
 	view.unmount();
 	form();
 	fireEvent.change(documentField(), { target: { value: alpha } });
 	await previewButton();
-	await screen.findByRole("link", link);
+	expect(await screen.findByRole("link", link)).toHaveAttribute(
+		"href",
+		`/vod/jobs/${firstJob}`,
+	);
 	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
-	expect(queue).toHaveBeenCalledTimes(2);
+	expect(
+		forRow("A").getByText(
+			status === "CANCELED" ? /only unsent orders/ : /preview again/i,
+		),
+	).toBeVisible();
+	assertBlocked();
+});
+
+it("keeps A’s link and blocks C when B was deleted, including after recovery", async () => {
+	const removed = new ApiError(410, "Removed", { code: "CREATE_REQUEST_GONE" });
+	const sent: string[] = [];
+	let keyB: string | null = null;
+	network({
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B", "C"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+		queue: (request, headers) => {
+			sent.push(request.submit.id);
+			if (request.submit.id === "B") {
+				keyB = headers.get("Idempotency-Key");
+				throw removed;
+			}
+			return { id: firstJob };
+		},
+		lookup: (headers) => {
+			if (headers.get("Idempotency-Key") === keyB) throw removed;
+			return { id: firstJob };
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Queue all eligible orders (3)",
+		}),
+	);
+	await screen.findByRole("alert");
+	const assertBlocked = () => {
+		expect(forRow("A").getByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${firstJob}`,
+		);
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(forRow("C").getByRole("button")).toBeDisabled();
+		expect(forRow("B").getByText(/removed.*only unsent orders/)).toBeVisible();
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 1 / 3");
+		expect(
+			screen.getByRole("button", { name: "Queue all eligible orders (0)" }),
+		).toBeDisabled();
+		expect(sent).toEqual(["A", "B"]);
+	};
+	assertBlocked();
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	assertBlocked();
 });
 
 it.each([

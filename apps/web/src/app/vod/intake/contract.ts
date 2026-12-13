@@ -70,16 +70,17 @@ export type WorkOrderReviewedBatch = {
 	rowDigests: ReadonlyMap<string, string>;
 };
 
-/** A sealed retry can only resolve its own row. Inconclusive lookups
- * block every dispatch until the next successful recovery. */
+/** Like server admission, only an accepted job can clear a sibling.
+ * A missing receipt permits a retry of that same row and digest only. */
 export function workOrderQueueMode(
 	receipts: ReadonlyMap<string, WorkOrderReceipt>,
 ) {
 	let pending = false;
 	for (const receipt of receipts.values()) {
-		if (receipt.status === "unconfirmed" || receipt.status === "quarantined")
-			return "blocked";
-		if (receipt.status === "pending") pending = true;
+		// A stale preview was rejected before admission and has no job.
+		if (receipt.status === "accepted" || receipt.status === "stale") continue;
+		if (receipt.status !== "pending") return "blocked";
+		pending = true;
 	}
 	return pending ? "retry" : "open";
 }

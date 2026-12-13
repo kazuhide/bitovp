@@ -311,11 +311,13 @@ export async function openWorkOrderBatch(
 					confirmedEnqueues.add(receipt.resourceId);
 				return receipt;
 			} catch (error) {
+				const code = creationErrorCode(error);
 				if (
 					!prior &&
 					error instanceof ApiError &&
 					error.status === 409 &&
-					creationErrorCode(error) === WORK_ORDER_PREVIEW_CHANGED
+					(code === WORK_ORDER_PREVIEW_CHANGED ||
+						code === WORK_ORDER_RECEIPT_PENDING)
 				) {
 					const latest = current();
 					const pending = latest.rows[key];

@@ -59,6 +59,8 @@ const en = {
 	accepted: "Queued",
 	queuing: "Queuing…",
 	queued: "Open queued job",
+	inspectFailed: "Review job",
+	queueFailed: "Check the existing job before continuing.",
 	recovered: "Open recovered job",
 	receiptPending:
 		"An earlier submission is still unresolved. Preview again to check its receipt.",
@@ -156,6 +158,8 @@ const ja: typeof en = {
 	accepted: "投入済み",
 	queuing: "投入中…",
 	queued: "投入済みジョブを開く",
+	inspectFailed: "ジョブを確認",
+	queueFailed: "既存ジョブの状態を確認してから続けてください。",
 	recovered: "復元したジョブを開く",
 	receiptPending:
 		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",

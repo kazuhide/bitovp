@@ -16,7 +16,33 @@ import {
 } from "./contract";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
-const resultSchema = z.object({ id: z.uuid() });
+// HTTP 200 also replays a durable job left in ERROR after queue.add
+// failed. Its receipt remains spent, but a bulk launch must stop here.
+const resultSchema = z.object({
+	id: z.uuid(),
+	status: z.enum([
+		"QUEUED",
+		"RUNNING",
+		"AWAITING_QC",
+		"FINISHED",
+		"DRAFT",
+		"ERROR",
+		"QC_FAILED",
+		"CANCELED",
+	]),
+});
+function jobReceipt(value: unknown) {
+	const { id: resourceId, status: jobStatus } = resultSchema.parse(value);
+	switch (jobStatus) {
+		case "QUEUED":
+		case "RUNNING":
+		case "AWAITING_QC":
+		case "FINISHED":
+			return { status: "accepted", resourceId } as const;
+		default:
+			return { status: "failed", resourceId, jobStatus } as const;
+	}
+}
 const batchSchema = z.strictObject({
 	seed: z.string().regex(/^[a-f0-9]{32}$/u),
 	rows: z.record(
@@ -122,7 +148,7 @@ export async function openWorkOrderBatch(
 			for (const [key, { requestSha256 }] of Object.entries(current().rows)) {
 				beforeSend();
 				try {
-					const accepted = resultSchema.parse(
+					const receipt = jobReceipt(
 						await apiFetch("/api/encoding-jobs", {
 							method: "GET",
 							cache: "no-store",
@@ -133,7 +159,7 @@ export async function openWorkOrderBatch(
 							},
 						}),
 					);
-					receipts.set(key, { status: "accepted", resourceId: accepted.id });
+					receipts.set(key, receipt);
 				} catch (error) {
 					const code = creationErrorCode(error);
 					if (code === CREATE_REQUEST_NOT_FOUND)
@@ -168,7 +194,7 @@ export async function openWorkOrderBatch(
 			batch.rows[key] = row;
 			write(batch);
 			try {
-				return resultSchema.parse(
+				return jobReceipt(
 					await apiFetch(WORK_ORDER_ENDPOINT, {
 						method: "POST",
 						headers: { ...headers, "Idempotency-Key": key },

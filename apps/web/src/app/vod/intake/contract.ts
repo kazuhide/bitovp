@@ -54,6 +54,11 @@ export type WorkOrderPreview = {
 
 export type WorkOrderReceipt =
 	| { status: "accepted"; resourceId: string }
+	| {
+			status: "failed";
+			resourceId: string;
+			jobStatus: "DRAFT" | "ERROR" | "QC_FAILED" | "CANCELED";
+	  }
 	| { status: "pending"; requestSha256: string }
 	| { status: "gone" | "quarantined" | "stale" };
 

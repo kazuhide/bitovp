@@ -91,7 +91,11 @@ const input = {
 		paygAisaAllowanceMinutes: 0,
 	},
 };
-function post(extra = {}, withReceipt = false, key = "fixture-intake") {
+function post(
+	extra = {},
+	withReceipt = false,
+	key = workOrderRequestKey(input.seed, "wo-1"),
+) {
 	return POST(
 		new Request("http://local.test/api/work-orders", {
 			method: "POST",
@@ -118,6 +122,12 @@ describe("work order route", () => {
 		vi.clearAllMocks();
 		vi.stubEnv("BITOVP_WORK_ORDER_ALLOWED_REGIONS", "AWS_AP_NORTHEAST_1");
 		mocks.getServerContext.mockResolvedValue(context);
+		context.prisma.workOrderBatch.findFirst.mockResolvedValue({
+			seed: input.seed,
+			submitted: {},
+		});
+		context.prisma.createRequest.findMany.mockResolvedValue([]);
+		context.prisma.$executeRaw.mockResolvedValue(1);
 		mocks.findTemplates.mockResolvedValue([template]);
 		mocks.getAccount.mockResolvedValue({ defaults: {} });
 		mocks.jobLookup.mockImplementation(async () =>
@@ -200,7 +210,7 @@ describe("work order route", () => {
 			managedBatch: true,
 			submit: { id: "wo-1", digest: preview.rows[0].launchDigest },
 		};
-		expect((await post(submission, true)).status).toBe(400);
+		expect((await post(submission, true, "wrong-key")).status).toBe(400);
 		expect(mocks.jobLookup).not.toHaveBeenCalled();
 		context.prisma.$executeRaw
 			.mockResolvedValueOnce(0)
@@ -213,6 +223,36 @@ describe("work order route", () => {
 		expect(mocks.jobCreate).not.toHaveBeenCalled();
 		expect((await post(submission, true, key)).status).toBe(201);
 		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
+	});
+
+	it("binds a legacy tab before the first launch and refuses another seed for the same operator and input", async () => {
+		const { rows } = await (await post()).json();
+		const submit = { id: "wo-1", digest: rows[0].launchDigest };
+		const { workOrderBatch, $executeRaw } = context.prisma;
+		expect((await post({ submit }, true, "legacy-custom-key")).status).toBe(
+			400,
+		);
+		expect(workOrderBatch.createMany).not.toHaveBeenCalled();
+		expect((await post({ submit }, true)).status).toBe(201);
+		expect(workOrderBatch.createMany).toHaveBeenCalledBefore($executeRaw);
+		expect($executeRaw).toHaveBeenCalledBefore(mocks.jobCreate);
+		const seed = "e".repeat(32);
+		const reopened = await post(
+			{ operation: "OPEN_BATCH", pricing: undefined, seed },
+			true,
+		);
+		expect(await reopened.json()).toMatchObject({ seed: input.seed });
+		const conflict = await post(
+			{ submit, seed },
+			true,
+			workOrderRequestKey(seed, submit.id),
+		);
+		expect(conflict.status).toBe(409);
+		expect(await conflict.json()).toMatchObject({
+			details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+		});
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
+		expect($executeRaw).toHaveBeenCalledTimes(1);
 	});
 
 	it("previews without writes and submits the identical validated plan through the normal VOD handler", async () => {
@@ -240,7 +280,9 @@ describe("work order route", () => {
 		expect(submit.status).toBe(201);
 		const forwarded: Request = mocks.jobCreate.mock.calls[0]?.[0];
 		expect(new URL(forwarded.url).pathname).toBe("/api/encoding-jobs");
-		expect(forwarded.headers.get("Idempotency-Key")).toBe("fixture-intake");
+		expect(forwarded.headers.get("Idempotency-Key")).toBe(
+			workOrderRequestKey(input.seed, "wo-1"),
+		);
 		expect(await forwarded.json()).toMatchObject({
 			presetId: templateId,
 			presetRevision: 3,

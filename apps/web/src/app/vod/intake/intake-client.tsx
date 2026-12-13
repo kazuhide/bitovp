@@ -87,15 +87,29 @@ export function IntakeClient() {
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
 
-	useEffect(
-		() => () => {
-			// A queued request may complete, but leaving this page cancels later rows.
+	useEffect(() => {
+		function invalidate() {
 			currentReview.current = undefined;
 			fileRead.current = undefined;
 			revision.current++;
-		},
-		[],
-	);
+		}
+		function leavePage() {
+			// BFCache can suspend a page without unmounting React. A request
+			// already sent may finish, but its response cannot authorize another.
+			invalidate();
+			inFlight.current = false;
+			setWorking(undefined);
+			setReadingFile(false);
+			setReviewed(undefined);
+			setRecoveredJobs([]);
+			setError(undefined);
+		}
+		window.addEventListener("pagehide", leavePage);
+		return () => {
+			window.removeEventListener("pagehide", leavePage);
+			invalidate();
+		};
+	}, []);
 
 	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		currentReceipts.current = entries;
@@ -201,7 +215,9 @@ export function IntakeClient() {
 			showReceipts(recovered);
 			setRecoveredJobs(
 				Array.from(recovered.values()).flatMap((entry) =>
-					entry.status === "accepted" ? [entry.resourceId] : [],
+					entry.status === "accepted" || entry.status === "failed"
+						? [entry.resourceId]
+						: [],
 				),
 			);
 			const request = {
@@ -229,8 +245,10 @@ export function IntakeClient() {
 		} catch (error) {
 			if (generation === revision.current) setError(formatError(error, copy));
 		} finally {
-			inFlight.current = false;
-			setWorking(undefined);
+			if (generation === revision.current) {
+				inFlight.current = false;
+				setWorking(undefined);
+			}
 		}
 	}
 
@@ -244,6 +262,7 @@ export function IntakeClient() {
 		)
 			return;
 		const { batch, request } = reviewed;
+		const generation = revision.current;
 		inFlight.current = true;
 		setError(undefined);
 		try {
@@ -262,9 +281,15 @@ export function IntakeClient() {
 					return;
 				setWorking(row.id);
 				try {
-					const result = await batch.submit(request, row.id, digest);
-					showReceipt(key, { status: "accepted", resourceId: result.id });
+					const receipt = await batch.submit(request, row.id, digest);
+					if (generation !== revision.current) return;
+					showReceipt(key, receipt);
+					if (receipt.status === "failed") {
+						setError(`${row.id} · ${copy.queueFailed} (${receipt.jobStatus})`);
+						return;
+					}
 				} catch (error) {
+					if (generation !== revision.current) return;
 					const code = creationErrorCode(error);
 					if (code === WORK_ORDER_PREVIEW_CHANGED)
 						showReceipt(key, { status: "stale" });
@@ -285,8 +310,10 @@ export function IntakeClient() {
 				}
 			}
 		} finally {
-			inFlight.current = false;
-			setWorking(undefined);
+			if (generation === revision.current) {
+				inFlight.current = false;
+				setWorking(undefined);
+			}
 		}
 	}
 

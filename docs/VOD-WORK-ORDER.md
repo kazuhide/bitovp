@@ -4,7 +4,7 @@ Open **VOD jobs → Import work orders** as an organization operator. Select a s
 
 ## Queue and resume a batch
 
-**Queue all eligible orders** submits reviewed rows in document order, one at a time. Each accepted row can incur encoding charges. Rows with validation errors and confirmed jobs are skipped. Submission stops on the first error or uncertain response. Accepted jobs keep their links. Leaving the page stops further launches, and the current request may still complete.
+**Queue all eligible orders** submits reviewed rows in document order, one at a time. Each accepted row can incur encoding charges. Rows with validation errors and confirmed jobs are skipped. Submission stops on the first error or uncertain response. Accepted jobs keep their links. A replayed job in `ERROR`, `QC_FAILED`, `CANCELED` or `DRAFT` stops dispatch. Its link opens the existing job for review and it stays outside the queued count. Leaving the page stops further launches, and the current request may still complete. Preview again after navigating back.
 
 To resume, preview the same document with the original organization, operator, format, mapping, default template and AISA selection. The server recovers the batch across tabs and browsers. Each row is checked against the original launch digest and the normal VOD receipt before templates are refreshed. A missing receipt can be retried only with the same launch digest. Changed or unverified receipts stay blocked. A template change rejected before the first launch can be reviewed again.
 

@@ -85,7 +85,7 @@ it("reopens server receipts in a new tab and verifies the original launch digest
 	const storage = new Map<string, string>();
 	vi.mocked(apiFetch)
 		.mockResolvedValueOnce({ seed, rows: { [key]: { requestSha256 } } })
-		.mockResolvedValueOnce({ id });
+		.mockResolvedValueOnce({ id, status: "FINISHED" });
 	const batch = await openWorkOrderBatch(input, authority, {
 		getItem: (key) => storage.get(key) ?? null,
 		setItem: (key, value) => {

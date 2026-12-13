@@ -124,6 +124,32 @@ worker, production credentials or an encoding submission.
 Run migrations with the private administrative environment; web and worker use
 restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgrades).
 
+## Upgrade Work Order batches on native Linux
+
+`20261213152000_work_order_batches` creates a tenant-scoped receipt table,
+a row security policy and an ownership trigger. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
+returns `WAIT_DEPLOY` for this change from an older release, even when the SQL
+was already applied. Plan a coordinated cutover.
+
+1. Pause native activation, close admission and drain pending work. Reconcile
+   earlier Work Order submissions with their VOD job IDs while the original
+   tabs and files are available. The old database has no document-to-seed map.
+2. Follow the [existing database procedure](#before-upgrading-an-existing-database).
+   Stop every writer, take a restorable backup and apply the migration with
+   the private administrator configuration.
+3. Verify the migration checksum, `WorkOrderBatch` ownership trigger and
+   forced row security. Replace Web and Worker together with the matching
+   release. Check runtime readiness before reopening admission and resuming
+   native activation. Keep the old Web instances out of service.
+4. Reload the original tabs and preview their unchanged documents first to
+   register the prior seeds. Investigate missing receipts and conflicts before
+   queueing. With no original seed, reconcile earlier jobs manually before
+   another submission to avoid duplicate charges.
+
+If rollback is necessary, keep admission closed while restoring the matching
+database and binaries. Reconcile any jobs accepted after the backup before
+resuming submissions.
+
 ## Upgrade File QC on native Linux
 
 Use a coordinated native schema and application upgrade for

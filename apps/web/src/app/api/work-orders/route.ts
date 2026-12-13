@@ -149,6 +149,9 @@ export async function POST(req: Request) {
 		if (!payload.success) return validationError(payload.error);
 		const input = payload.data;
 		const { submit } = input;
+		// A tab loaded before server batches existed still sends a creation
+		// session and a deterministic row key. Bind it to the same ledger.
+		const browserBatch = req.headers.has(CREATE_SESSION_HEADER);
 		if (submit) {
 			const changed = changedCreationSession(req, ctx.tenant);
 			if (changed) return changed;
@@ -156,12 +159,26 @@ export async function POST(req: Request) {
 			if (!key || !/^[a-zA-Z0-9._:-]{1,200}$/u.test(key))
 				return jsonError(400, "A valid Idempotency-Key is required");
 			if (
-				input.managedBatch &&
-				(!req.headers.has(CREATE_SESSION_HEADER) ||
-					key !== workOrderRequestKey(input.seed, submit.id))
+				(input.managedBatch && !browserBatch) ||
+				(browserBatch && key !== workOrderRequestKey(input.seed, submit.id))
 			)
 				return jsonError(400, "Invalid batch row key");
-			if (req.headers.has(CREATE_SESSION_HEADER)) {
+			if (browserBatch) {
+				if (!input.managedBatch) {
+					const orders = importWorkOrders(input);
+					if (!orders.some(({ id }) => id === submit.id))
+						return jsonError(400, "Unknown work order");
+					const registered = await registerWorkOrderBatch(
+						ctx.prisma,
+						workOrderScope(ctx.tenant, input),
+						input.seed,
+						orders,
+					);
+					if (registered?.seed !== input.seed)
+						return jsonError(409, "Refresh the registered work order batch", {
+							code: WORK_ORDER_RECEIPT_PENDING,
+						});
+				}
 				const existing = await lookupJob(
 					jobRequest(req, undefined, submit.digest),
 				);
@@ -198,7 +215,7 @@ export async function POST(req: Request) {
 					},
 				);
 			if (
-				input.managedBatch &&
+				browserBatch &&
 				!(await sealWorkOrderRow(
 					ctx.prisma,
 					workOrderScope(ctx.tenant, input),

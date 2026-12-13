@@ -572,15 +572,13 @@ def runtime_definitions(root, name):
         os.close(fd)
     require(len(content) <= RUNTIME_LIMIT, "Unexpected native runtime environment file")
     try:
-        # The host workload guard reads this file as text during a rollback.
         text = content.decode()
     except ValueError:
         raise RuntimeError("Unexpected native runtime environment file") from None
     values = []
     for line in text.splitlines():
         key, separator, value = line.partition("=")
-        # The host workload guard reads the same file during a rollback and
-        # knows only this form, so an "export" line is not taken here either.
+        # Only accept the plain assignments verified against Node's loader.
         if separator and key.strip() == name:
             values.append(value.strip())
     return values
@@ -627,6 +625,30 @@ def loaded_settings(root, user, names):
 def settings_digest(environment):
     payload = {name: value for name, value in environment.items() if name not in ENV_METADATA}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def recovery_queue(transaction, candidate, commit, views, roles):
+    # A recovered journal has no plaintext Redis credentials. Reconstruct the
+    # endpoint from the surviving units, with the same precedence as activation.
+    expected = transaction.get("redisDigest")
+    urls = set()
+    for role in roles:
+        if views[role]["ActiveState"] != "active":
+            continue
+        environment = process_environment(role, views[role], candidate, commit)
+        if expected is None:  # Older journals only bound the unit environment.
+            require(settings_digest(environment) == transaction["settings"][role],
+                    f"Native {role} environment changed during recovery")
+        urls.add(runtime_setting(environment, candidate, "REDIS_URL"))
+    if not urls and expected is not None:
+        # Both units can be between restarts. A file value is usable only
+        # when it matches the effective queue verified before cutover.
+        urls.add(runtime_setting({}, candidate, "REDIS_URL"))
+    if len(urls) == 1:
+        url = urls.pop()
+        if url and (expected is None or hashlib.sha256(url.encode()).hexdigest() == expected):
+            return url
+    raise RollbackPending("Cannot verify the production queue for rollback")
 
 
 def require_inactive(role, former):
@@ -903,7 +925,7 @@ class Application:
         if not os.path.lexists(history) or json.loads(read_root_file(history)) != record:
             atomic_json(history, record)
 
-    def stop_admission(self, root, applied, redis_url=None, *, paired_release, roles=ROLES, unverified=False):
+    def stop_admission(self, root, applied, redis_url, *, paired_release, roles=ROLES, unverified=False):
         workload.check(root, applied, self.config, self.db.sql, redis_url, paired_release=paired_release)
         stop_timeouts = {role: unit_stop_timeout(role) for role in roles}
         web_fence = nullcontext((None, None))
@@ -935,11 +957,11 @@ class Application:
             self.db.quiet()
             workload.check(root, applied, self.config, self.db.sql, redis_url, paired_release=paired_release)
 
-    def restore(self, transaction):
+    def restore(self, transaction, redis_url=None):
         root = Path(transaction["before"])
         candidate = Path(transaction["candidate"])
         source_revision(root)
-        source_revision(candidate)
+        candidate_commit = source_revision(candidate)
         if transaction.get("restore"):
             self.db.drop_restore(*transaction["restore"])
         applied = self.db.ledger()
@@ -957,8 +979,10 @@ class Application:
                     candidate_units.append(role)
         roles = tuple(candidate_units)
         if roles:
+            if redis_url is None:
+                redis_url = recovery_queue(transaction, candidate, candidate_commit, views, roles)
             try:
-                self.stop_admission(candidate, applied, paired_release=root, roles=roles, unverified=True)
+                self.stop_admission(candidate, applied, redis_url, paired_release=root, roles=roles, unverified=True)
             except DeploymentDeferred as error:
                 if "web" in roles and unit_view("worker")["ActiveState"] == "active":
                     self.start("web")
@@ -1037,6 +1061,10 @@ class Application:
         if before_release["predecessor"] is None:
             previous_payload = None if before_commit == LEGACY_RELEASE else self.payload(baseline)
             require(self.verify(baseline, payload=previous_payload), "Native predecessor is not verified")
+        else:
+            # History identifies the release, not the current Worker invocation.
+            require(worker_queue_connections(baseline, before_commit, views["worker"]),
+                    "Native Worker queues are not connected to Redis")
         candidate_release = {
             "schema": 1, "current": {"path": str(root), "commit": commit},
             "predecessor": before_release["current"],
@@ -1058,6 +1086,7 @@ class Application:
             "candidate": str(root), "before": str(baseline), "beforeLedger": before, "targetLedger": target,
             "beforeRelease": before_release, "candidateRelease": candidate_release,
             "settings": {role: settings_digest(environment[role]) for role in ROLES},
+            "redisDigest": hashlib.sha256(redis_url.encode()).hexdigest(),
             "original": {role: self.original_overlay(role) for role in ROLES},
             "desired": {role: self.desired_overlay(role, root, env) for role in ROLES},
         }
@@ -1094,7 +1123,7 @@ class Application:
             transaction["verified"] = True
             self.save(transaction)
         except BaseException:
-            self.restore(transaction)
+            self.restore(transaction, redis_url)
             raise
         self.publish_release_state(candidate_release)
         self.clear()

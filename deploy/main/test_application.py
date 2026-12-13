@@ -609,6 +609,38 @@ class ActivationTest(unittest.TestCase):
     def read_app_release(self):
         return json.loads((self.app.state / "app-release.json").read_text())
 
+    def record_prior_cutover(self):
+        previous = self.release_record(self.before, application.LEGACY_RELEASE, {
+            "path": str(self.before.parent / "v1.4.0-101e5f62b8bd"), "commit": "a" * 40,
+        })
+        application.atomic_json(self.app.state / "app-release.json", previous)
+        return previous
+
+    def test_prior_cutover_does_not_waive_running_worker_readiness(self):
+        previous = self.record_prior_cutover()
+        worker = self.get_view("worker")
+        application.worker_queue_connections.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "Worker queues are not connected"):
+            self.activate()
+        application.worker_queue_connections.assert_called_once_with(self.before, application.LEGACY_RELEASE, worker)
+        self.assertEqual(self.events, [])
+        self.guard.assert_not_called()
+        self.assertFalse(self.app.journal.exists())
+        self.assertEqual(self.read_app_release(), previous)
+
+    def test_only_live_workers_are_checked_across_a_repeat_cutover(self):
+        self.record_prior_cutover()
+
+        def connected(root, commit, view):
+            self.assertEqual(view["ActiveState"], "active")
+            self.assertEqual(view["WorkingDirectory"], str(root / "apps/worker"))
+            return True
+
+        application.worker_queue_connections.side_effect = connected
+        self.activate()
+        self.assertEqual([call.args[0] for call in application.worker_queue_connections.call_args_list],
+                         [self.before, self.target])
+
     def test_web_closes_admission_before_worker_stop_and_no_backup_without_migrations(self):
         self.activate()
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
@@ -777,6 +809,58 @@ class ActivationTest(unittest.TestCase):
         self.web_retire.assert_called_once_with(web)
         self.assertEqual(self.guard.call_args.args[0], self.target)
         self.assertEqual(self.guard.call_args.kwargs["paired_release"], self.before)
+        # Both services inherit Redis from systemd, with no file value.
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {self.environment["worker"]["REDIS_URL"]})
+
+    def test_rollback_and_recovery_keep_the_unit_queue_when_the_file_points_elsewhere(self):
+        queue = "redis://:secret@127.0.0.1:6379/4"
+        self.environment = {role: env | {"REDIS_URL": queue} for role, env in self.environment.items()}
+        self.runtime = {"REDIS_URL": ["redis://127.0.0.1:6379/1"]}
+        self.defer_rollback_between_the_stops("active")
+        self.assertNotIn(queue, self.app.journal.read_text())
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
+        self.guard.reset_mock(side_effect=True)
+        self.app.recover()
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
+        self.assertFalse(self.app.journal.exists())
+
+    def test_old_journal_uses_the_surviving_workers_bound_unit_queue(self):
+        self.runtime = {"REDIS_URL": ["redis://127.0.0.1:6379/1"]}
+        self.defer_rollback_between_the_stops("active")
+        journal = json.loads(self.app.journal.read_text())
+        del journal["redisDigest"]
+        self.app.save(journal)
+        self.guard.reset_mock(side_effect=True)
+        self.stop("web")
+        self.app.recover()
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {self.environment["worker"]["REDIS_URL"]})
+        self.assertFalse(self.app.journal.exists())
+
+    def test_recovery_between_restarts_requires_the_original_queue(self):
+        self.runtime = {"REDIS_URL": ["redis://127.0.0.1:6379/1"]}
+        self.defer_rollback_between_the_stops("activating")
+        self.guard.reset_mock(side_effect=True)
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        queue = self.environment["worker"]["REDIS_URL"]
+        self.runtime["REDIS_URL"] = [queue]
+        self.app.recover()
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
+        self.assertFalse(self.app.journal.exists())
+
+    def test_interrupted_rollback_refuses_a_changed_queue_before_stopping(self):
+        self.environment = dict.fromkeys(application.ROLES, {"DATABASE_URL": "postgres://127.0.0.1/bitovp"})
+        self.runtime = {"REDIS_URL": ["redis://127.0.0.1:6379/4"]}
+        self.defer_rollback_between_the_stops("active")
+        events = list(self.events)
+        self.guard.reset_mock(side_effect=True)
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, events)
+        self.assertTrue(self.app.journal.exists())
 
     def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
         def verify(root, settings=None, payload=None):
@@ -996,10 +1080,7 @@ class ActivationTest(unittest.TestCase):
         }))
 
     def test_rollback_restores_previous_pair_after_interrupted_journal_clear(self):
-        previous = self.release_record(self.before, application.LEGACY_RELEASE, {
-            "path": str(self.before.parent / "v1.4.0-101e5f62b8bd"), "commit": "a" * 40,
-        })
-        application.atomic_json(self.app.state / "app-release.json", previous)
+        previous = self.record_prior_cutover()
         with patch.object(self.app, "clear", side_effect=OSError("interrupted journal clear")):
             with self.assertRaisesRegex(OSError, "interrupted journal clear"):
                 self.activate()

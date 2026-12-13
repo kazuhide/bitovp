@@ -2778,6 +2778,8 @@ export const en = {
 		noTerminalInSelection:
 			"Selection contains no terminal jobs — cancel them first",
 		rerunFailed: "Re-run failed",
+		rerunUnconfirmed:
+			"The new job was created, but queue delivery is unconfirmed. Check the job before starting another run.",
 		cancelFailed: "Cancel failed",
 		bulkDeleteFailed: "Bulk delete failed",
 		deleteFailed: "Delete failed",

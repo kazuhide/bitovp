@@ -48,6 +48,18 @@ export type BulkSkip = {
 	protectedCount?: number;
 };
 
+/** A committed ID belongs in created even when Redis lost the acknowledgement. */
+export type ReRunReceipt = {
+	sourceId: string;
+	newId: string;
+	enqueueConfirmed?: false;
+};
+
+export type BulkReRunResult = {
+	created: ReRunReceipt[];
+	failed: { sourceId: string; error: string }[];
+};
+
 /** POST /api/encoding-jobs/bulk-cancel */
 export type BulkCancelResult = {
 	/** Ids whose `cancelRequested` flag this request claimed (false → true). */

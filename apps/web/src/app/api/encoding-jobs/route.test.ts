@@ -1405,6 +1405,55 @@ describe("ordinary GUI create retries", () => {
 		);
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
+	it.each([
+		true,
+		false,
+	])("returns only the committed job ID on queue reply loss (keyed: %s)", async (keyed) => {
+		const id = "00000000-0000-4000-8000-0000000000aa";
+		const body = { plan: planWithAccount() };
+		queueAdd.mockRejectedValueOnce(new Error("private-queue"));
+		updateMany.mockResolvedValueOnce({ count: 0 });
+		const response = await POST(keyed ? keyedRequest(body) : postRequest(body));
+		expect(response.status).toBe(202);
+		expect(await response.json()).toEqual({ id, enqueueConfirmed: false });
+		// A worker could have finished and the user could have removed the row already.
+		expect(findUniqueOrThrow).not.toHaveBeenCalled();
+		if (keyed) {
+			findUnique.mockResolvedValueOnce({
+				id,
+				status: "RUNNING",
+				name: "existing",
+			});
+			const replay = await POST(keyedRequest(body));
+			expect(replay.status).toBe(200);
+			expect(await replay.json()).toMatchObject({
+				id,
+				status: "RUNNING",
+				replayed: true,
+			});
+		}
+		expect(create).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+	it("leaves an unacknowledged Work Order on the receipt lookup path", async () => {
+		const body = { plan: planWithAccount() };
+		const request = keyedRequest(body);
+		request.headers.set("x-bitovp-create-session", '["org","current"]');
+		queueAdd.mockRejectedValueOnce(new Error("lost receipt"));
+		updateMany.mockResolvedValueOnce({ count: 0 });
+		const response = await POST.fromWorkOrder(request, {
+			organizationId: "org",
+			actor: "user:current",
+			requestKey: "gui-request-1",
+			requestSha256: createHash("sha256")
+				.update(canonicalCreateRequestJson(body))
+				.digest("hex"),
+			seal: async () => true,
+		});
+		expect(response.status).toBe(500);
+		expect(createRequestCreate).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
 	it("returns the accepted ERROR resource after an enqueue failure without enqueueing again", async () => {
 		queueAdd.mockRejectedValueOnce(new Error("queue unavailable"));
 		const body = { plan: planWithAccount() };

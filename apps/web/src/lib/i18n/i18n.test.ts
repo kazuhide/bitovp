@@ -169,7 +169,8 @@ describe("catalogue parity", () => {
 		// Measured after adding linked audio comparisons and bounded PCM inspection.
 		// Measured after adding video comparison guidance.
 		// MoQ continuity help and endpoint draft comparison (runtime measured).
-		pinWithDriftAid(long.length, 1816, "long");
+		// The retained re-run receipt adds one queue reconciliation message.
+		pinWithDriftAid(long.length, 1817, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

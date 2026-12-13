@@ -2738,6 +2738,8 @@ export const ja = {
 		noTerminalInSelection:
 			"選択に終了済みのジョブがありません。先にキャンセルしてください",
 		rerunFailed: "再実行に失敗しました",
+		rerunUnconfirmed:
+			"新しいジョブは作成済みです。キューへの登録を確認できなかったため、再実行する前にジョブの状態を確認してください。",
 		cancelFailed: "キャンセルに失敗しました",
 		bulkDeleteFailed: "一括削除に失敗しました",
 		deleteFailed: "削除に失敗しました",

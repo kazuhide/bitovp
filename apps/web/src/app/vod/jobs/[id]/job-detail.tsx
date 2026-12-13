@@ -259,13 +259,17 @@ export function JobDetail({
 	// operator stays on the source for comparison.
 	const reRun = useMutation({
 		mutationFn: (decodingErrorMode?: "DUPLICATE_FRAMES") =>
-			apiFetch<{ id: string }>(`/api/encoding-jobs/${id}/re-run-as-new`, {
-				method: "POST",
-				...(decodingErrorMode && {
-					body: JSON.stringify({ decodingErrorMode }),
-				}),
-			}),
+			apiFetch<{ id: string; enqueueConfirmed?: false }>(
+				`/api/encoding-jobs/${id}/re-run-as-new`,
+				{
+					method: "POST",
+					...(decodingErrorMode && {
+						body: JSON.stringify({ decodingErrorMode }),
+					}),
+				},
+			),
 	});
+	const unconfirmedRerun = reRun.data?.enqueueConfirmed === false;
 
 	// Cancel : sets the cooperative-cancel flag; the worker stops the
 	// Bitmovin encoding and flips the job to CANCELED. Distinct from Retry
@@ -498,7 +502,7 @@ export function JobDetail({
 							<Button
 								variant="secondary"
 								size="sm"
-								disabled={reRun.isPending}
+								disabled={reRun.isPending || unconfirmedRerun}
 								onClick={() => reRun.mutate(undefined)}
 							>
 								{reRun.isPending
@@ -510,7 +514,7 @@ export function JobDetail({
 							<Button
 								variant="secondary"
 								size="sm"
-								disabled={reRun.isPending}
+								disabled={reRun.isPending || unconfirmedRerun}
 								onClick={() => reRun.mutate("DUPLICATE_FRAMES")}
 							>
 								{t("jobDetail.rerunWithFrameRecovery")}
@@ -594,15 +598,17 @@ export function JobDetail({
 				</p>
 			) : null}
 
-			{/* Re-run-as-new outcome. A failure (incl. the enqueue-failure 500 the
-			    route surfaces) makes clear the SOURCE job is unchanged — only the
-			    new run failed to start. */}
 			{reRun.isSuccess ? (
-				<p role="status" className="mt-2 text-emerald-400 text-sm">
-					{t("uiX.newJobQueued")}{" "}
+				<p
+					role="status"
+					className={`mt-2 text-sm [overflow-wrap:anywhere] ${unconfirmedRerun ? "text-amber-400" : "text-emerald-400"}`}
+				>
+					{unconfirmedRerun
+						? t("jobs.rerunUnconfirmed")
+						: t("uiX.newJobQueued")}{" "}
 					<Link
 						href={`/vod/jobs/${reRun.data.id}`}
-						className="font-medium underline hover:text-emerald-300"
+						className="font-medium underline"
 					>
 						{t("uiX.openJobId", { id: reRun.data.id })}
 					</Link>

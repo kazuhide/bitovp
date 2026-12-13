@@ -812,6 +812,54 @@ describe("JobDetail — re-run as new", () => {
 		);
 	});
 
+	it.each([
+		[
+			"en",
+			"The new job was created, but queue delivery is unconfirmed. Check the job before starting another run.",
+		],
+		[
+			"ja",
+			"新しいジョブは作成済みです。キューへの登録を確認できなかったため、再実行する前にジョブの状態を確認してください。",
+		],
+	] as const)("shows an unconfirmed handoff with the actual ID and prevents another paid re-run (%s)", async (locale, warning) => {
+		const copy = messagesFor(locale);
+		const newId = "00000000-0000-4000-8000-0000000000ff";
+		const plan = JSON.parse(
+			readFileSync(
+				join(
+					__dirname,
+					"../../../../../../../packages/core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json",
+				),
+				"utf8",
+			),
+		);
+		const reRun = vi.fn(async () => ({
+			id: newId,
+			sourceId: JOB_ID,
+			enqueueConfirmed: false,
+		}));
+		mockApi({ row: { status: "ERROR", plan }, reRun });
+		wrap(<JobDetail id={JOB_ID} />, locale);
+		const user = userEvent.setup();
+		const button = await screen.findByRole("button", {
+			name: copy.jobDetail.rerunAsNew,
+		});
+		await user.click(button);
+		expect(await screen.findByText(warning)).toBeVisible();
+		expect(screen.queryByText(copy.uiX.newJobQueued)).toBeNull();
+		expect(
+			screen.getByRole("link", { name: new RegExp(newId) }),
+		).toHaveAttribute("href", `/vod/jobs/${newId}`);
+		const recover = screen.getByRole("button", {
+			name: copy.jobDetail.rerunWithFrameRecovery,
+		});
+		expect(button).toBeDisabled();
+		expect(recover).toBeDisabled();
+		await user.click(button);
+		await user.click(recover);
+		expect(reRun).toHaveBeenCalledOnce();
+	});
+
 	it("renders the 500 enqueue-failure inline and states the source is unchanged", async () => {
 		mockApi({
 			reRun: async () => {

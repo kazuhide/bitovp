@@ -1,6 +1,6 @@
 import { masterKeyFromEnv } from "@bitovp/core";
 import { NextResponse } from "next/server";
-import { bulkIdsSchema, dedupeIds } from "@/lib/bulk-ops";
+import { type BulkReRunResult, bulkIdsSchema, dedupeIds } from "@/lib/bulk-ops";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
 import { readJson, routeError, validationError } from "@/lib/server/http";
@@ -66,8 +66,8 @@ export async function POST(req: Request) {
 			actor: actorFrom(req),
 		};
 
-		const created: { sourceId: string; newId: string }[] = [];
-		const failed: { sourceId: string; error: string }[] = [];
+		const created: BulkReRunResult["created"] = [];
+		const failed: BulkReRunResult["failed"] = [];
 		for (const id of ids) {
 			try {
 				const source = await ctx.prisma.encodingJob.findUnique({

@@ -75,7 +75,7 @@ import {
 	verificationKeyPairComplete,
 	verificationReplay,
 } from "@/lib/server/verification-key";
-import { unclaimedVodAttempt } from "@/lib/server/vod-enqueue";
+import { markInitialVodEnqueueFailed } from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
 import type { WorkOrderAdmission } from "@/lib/server/work-order-batch";
@@ -610,12 +610,10 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 				);
 			},
 			markEnqueueFailed: async (jobId) => {
-				// Recovery may have canceled the durable row while queue.add was in
-				// flight. Only the original QUEUED state may become ERROR.
-				await ctx.prisma.encodingJob.updateMany({
-					where: unclaimedVodAttempt(jobId, 0),
-					data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-				});
+				const result = await markInitialVodEnqueueFailed(ctx.prisma, jobId);
+				// The verification and Work Order ledgers already reconcile
+				// ambiguous submissions by key. Preserve their failure signal.
+				return admission || verificationKey !== undefined ? undefined : result;
 			},
 		});
 		if (!outcome.ok) {
@@ -639,6 +637,13 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 				outcome.issues ? { issues: outcome.issues } : undefined,
 			);
 		}
+		// A retained ID is evidence of creation only. A fresh lookup could
+		// race a deletion and replace this receipt with a misleading 404.
+		if (outcome.enqueueConfirmed === false)
+			return NextResponse.json(
+				{ id: outcome.id, enqueueConfirmed: false },
+				{ status: 202 },
+			);
 		// Re-read through the list projection so the response shape is
 		// byte-identical to what this route always returned.
 		const row = await ctx.prisma.encodingJob.findUniqueOrThrow({

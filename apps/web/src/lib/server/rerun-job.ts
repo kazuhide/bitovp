@@ -8,6 +8,7 @@ import {
 	validatePlan,
 } from "@bitovp/core";
 import { listVmafCloudProfiles, type Prisma } from "@bitovp/db";
+import type { ReRunReceipt } from "@/lib/bulk-ops";
 import type { ServerContext } from "@/lib/server/context";
 import {
 	recordUnrestrictedEgress,
@@ -17,7 +18,7 @@ import {
 import type { getOrchestratorQueue } from "@/lib/server/queue";
 import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 import { readFeatureFlags } from "./feature-flags";
-import { unclaimedVodAttempt } from "./vod-enqueue";
+import { markInitialVodEnqueueFailed } from "./vod-enqueue";
 import { validateVodInputPreparation } from "./vod-input-preparation";
 
 /**
@@ -56,11 +57,8 @@ export class ReRunPlanError extends Error {
  * the second near-copy the extraction folded). The source job is NEVER
  * mutated — each call mints a distinct id.
  *
- * Kept behavior: plan problems throw ReRunPlanError with the messages the
- * re-run route has always mapped; enqueue failures mark the new row ERROR
- * then rethrow. ONE recorded change: the egress POLICY row is now filed
- * AFTER the account-id check (the route's order — pipeline comment), so a
- * validated source plan with no account id no longer writes one.
+ * A failed enqueue is retryable only if the new attempt could be reverted.
+ * Otherwise keep its ID so clients can reconcile it without creating a copy.
  *
  * Caller is responsible for any MASTER_KEY fail-fast (masterKeyFromEnv)
  * before invoking, same as the POST route.
@@ -69,7 +67,7 @@ export async function reRunJob(
 	deps: ReRunDeps,
 	sourceJob: { id: string; organizationId: string; plan: unknown },
 	decodingErrorMode?: EncodingPlan["bitmovin"]["decodingErrorMode"],
-): Promise<{ sourceId: string; newId: string }> {
+): Promise<ReRunReceipt> {
 	// Pre-parse for the re-run-specific error MESSAGES (the pipeline's own
 	// refusals are phrased for the create route).
 	const parsedPlan = encodingPlanSchema.safeParse(sourceJob.plan);
@@ -182,12 +180,8 @@ export async function reRunJob(
 				{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
 			);
 		},
-		markEnqueueFailed: async (jobId) => {
-			await deps.prisma.encodingJob.updateMany({
-				where: unclaimedVodAttempt(jobId, 0),
-				data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-			});
-		},
+		markEnqueueFailed: (jobId) =>
+			markInitialVodEnqueueFailed(deps.prisma, jobId),
 	});
 	if (!outcome.ok) {
 		// PARSE/VALIDATION were pre-checked above; these are the two the
@@ -200,5 +194,11 @@ export async function reRunJob(
 					: outcome.message,
 		);
 	}
-	return { sourceId: sourceJob.id, newId: outcome.id };
+	return {
+		sourceId: sourceJob.id,
+		newId: outcome.id,
+		...(outcome.enqueueConfirmed === false && {
+			enqueueConfirmed: false as const,
+		}),
+	};
 }

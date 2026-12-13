@@ -325,6 +325,65 @@ describe("JobsClient", () => {
 		expect(screen.queryByText("1 selected")).not.toBeInTheDocument();
 	});
 
+	it.each([
+		[
+			"en",
+			"The new job was created, but queue delivery is unconfirmed. Check the job before starting another run.",
+			/Re-run selected/,
+		],
+		[
+			"ja",
+			"新しいジョブは作成済みです。キューへの登録を確認できなかったため、再実行する前にジョブの状態を確認してください。",
+			/再実行/,
+		],
+	] as const)("keeps unconfirmed re-run links while retrying only failed sources (%s)", async (locale, warning, rerun) => {
+		const a = job({
+			id: "00000000-0000-4000-8000-00000000000a",
+			name: "Promo A",
+		});
+		const b = job({
+			id: "00000000-0000-4000-8000-00000000000b",
+			name: "Promo B",
+		});
+		const newId = "00000000-0000-4000-8000-0000000000ff";
+		mockList([a, b]);
+		const original = apiFetch.getMockImplementation();
+		if (!original) throw new Error("Missing API mock");
+		const submitted: string[][] = [];
+		apiFetch.mockImplementation(async (input, init) => {
+			if (!input.endsWith("/bulk-re-run")) return original(input, init);
+			submitted.push(JSON.parse(init.body).ids);
+			return submitted.length === 1
+				? {
+						created: [{ sourceId: a.id, newId, enqueueConfirmed: false }],
+						failed: [{ sourceId: b.id, error: "Account unavailable" }],
+					}
+				: { created: [{ sourceId: b.id, newId: "new-b" }], failed: [] };
+		});
+		wrap(<JobsClient />, locale);
+		const user = userEvent.setup();
+		const first = await screen.findByRole("checkbox", { name: /Promo A/ });
+		const second = screen.getByRole("checkbox", { name: /Promo B/ });
+		await user.click(first);
+		await user.click(second);
+		await user.click(screen.getByRole("button", { name: rerun }));
+		expect(await screen.findByText(warning)).toBeVisible();
+		expect(
+			screen.getByRole("link", { name: new RegExp(newId) }),
+		).toHaveAttribute("href", `/vod/jobs/${newId}`);
+		expect(first).not.toBeChecked();
+		expect(second).toBeChecked();
+		expect(screen.queryByText("1 re-run, 1 skipped")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: rerun }));
+		await waitFor(() => expect(second).not.toBeChecked());
+		expect(screen.getByRole("link", { name: new RegExp(newId) })).toBeVisible();
+		await user.click(first);
+		const blocked = screen.getByRole("button", { name: rerun });
+		expect(blocked).toBeDisabled();
+		await user.click(blocked);
+		expect(submitted).toEqual([[a.id, b.id], [b.id]]);
+	});
+
 	it("retains only failed re-runs and shows the source and reason for recovery", async () => {
 		const a = job({ id: "00000000-0000-4000-8000-00000000000a", name: "A" });
 		const b = job({ id: "00000000-0000-4000-8000-00000000000b", name: "B" });

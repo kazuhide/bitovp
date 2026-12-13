@@ -24,8 +24,10 @@ import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import {
 	type BulkCancelResult,
 	type BulkDeleteResult,
+	type BulkReRunResult,
 	bulkSummary,
 	MAX_BULK_IDS,
+	type ReRunReceipt,
 } from "@/lib/bulk-ops";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { formatDateTime, formatDuration } from "@/lib/format";
@@ -86,11 +88,6 @@ function regionDisplay(raw: string): string {
 }
 
 type Page = { items: JobListItem[]; nextCursor?: string };
-
-type BulkReRunResult = {
-	created: { sourceId: string; newId: string }[];
-	failed: { sourceId: string; error: string }[];
-};
 
 /* Selectable columns are persisted per browser. Name and actions stay visible. */
 const TOGGLEABLE_COLUMNS = [
@@ -241,6 +238,8 @@ export function JobsClient() {
 			pageCount,
 		);
 
+	// A later retry of unrelated failures must not replace a retained receipt.
+	const [unconfirmed, setUnconfirmed] = useState<ReRunReceipt[]>([]);
 	const reRun = useMutation({
 		mutationFn: (ids: string[]) =>
 			apiFetch<BulkReRunResult>("/api/encoding-jobs/bulk-re-run", {
@@ -248,6 +247,11 @@ export function JobsClient() {
 				body: JSON.stringify({ ids }),
 			}),
 		onSuccess: (result) => {
+			const retained = result.created.filter(
+				(item) => item.enqueueConfirmed === false,
+			);
+			if (retained.length)
+				setUnconfirmed((previous) => [...previous, ...retained]);
 			const failed = new Set(result.failed.map((item) => item.sourceId));
 			setSelected(
 				(previous) => new Set([...previous].filter((id) => failed.has(id))),
@@ -255,6 +259,12 @@ export function JobsClient() {
 			jobs.refetch();
 		},
 	});
+	const confirmedCount =
+		reRun.data?.created.filter((item) => item.enqueueConfirmed !== false)
+			.length ?? 0;
+	const selectionNeedsReview = unconfirmed.some(
+		({ sourceId, newId }) => selected.has(sourceId) || selected.has(newId),
+	);
 
 	// Per-row delete (terminal-only — the button is disabled for active jobs,
 	// mirroring the route's 409 guard). LOCAL records only; refetch on success.
@@ -532,12 +542,16 @@ export function JobsClient() {
 							<Button
 								size="sm"
 								disabled={
-									reRun.isPending || visibleSelected.length > MAX_BULK_IDS
+									reRun.isPending ||
+									selectionNeedsReview ||
+									visibleSelected.length > MAX_BULK_IDS
 								}
 								title={
-									visibleSelected.length > MAX_BULK_IDS
-										? t("uiX.upToNJobsPerBulk", { max: MAX_BULK_IDS })
-										: undefined
+									selectionNeedsReview
+										? t("jobs.rerunUnconfirmed")
+										: visibleSelected.length > MAX_BULK_IDS
+											? t("uiX.upToNJobsPerBulk", { max: MAX_BULK_IDS })
+											: undefined
 								}
 								onClick={() => reRun.mutate(visibleSelected)}
 							>
@@ -599,6 +613,28 @@ export function JobsClient() {
 			</RoleAccess>
 
 			{/* Outcomes remain visible after the successful rows leave the selection. */}
+			{unconfirmed.length > 0 ? (
+				<div
+					role="status"
+					className="mt-3 space-y-2 text-amber-400 text-sm [overflow-wrap:anywhere]"
+				>
+					{unconfirmed.map(({ sourceId, newId }) => (
+						<p key={newId}>
+							<strong>
+								{items.find((job) => job.id === sourceId)?.name ?? sourceId}
+							</strong>{" "}
+							{t("jobs.rerunUnconfirmed")}{" "}
+							<Link
+								href={`/vod/jobs/${newId}`}
+								onNavigate={() => rememberOpenedJob(sourceId)}
+								className="font-medium underline"
+							>
+								{t("uiX.openJobId", { id: newId })}
+							</Link>
+						</p>
+					))}
+				</div>
+			) : null}
 			{reRun.data ||
 			bulkCancel.data ||
 			bulkDelete.data ||
@@ -606,13 +642,10 @@ export function JobsClient() {
 			bulkCancel.isError ||
 			bulkDelete.isError ? (
 				<div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-					{reRun.data ? (
+					{reRun.data &&
+					(confirmedCount > 0 || reRun.data.failed.length > 0) ? (
 						<span className="text-zinc-400">
-							{bulkSummary(
-								reRun.data.created.length,
-								reRun.data.failed.length,
-								"re-run",
-							)}
+							{bulkSummary(confirmedCount, reRun.data.failed.length, "re-run")}
 						</span>
 					) : null}
 					{bulkCancel.data ? (

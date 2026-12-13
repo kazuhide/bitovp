@@ -8811,7 +8811,8 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
-		deleteConfirm: "監視フォルダー「{name}」を削除しますか？",
+		deleteConfirm:
+			"監視フォルダー「{name}」と検知履歴を削除しますか？ 関連ジョブの再試行、QC 失敗後の配信承認、元の映像を使う VMAF 計測に必要な記録が失われます。",
 
 		title: "監視フォルダ",
 		explainer:

@@ -224,8 +224,14 @@ const KEEPS = [
 	"usageSweepCursor",
 ];
 
+let activeMeasurementBlocker: string | null = null;
 const prisma: Record<string, unknown> = {
 	$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
+		if (
+			activeMeasurementBlocker &&
+			query.join("").includes('FROM "VmafJob" report')
+		)
+			return [{ code: activeMeasurementBlocker }];
 		if (!query.join("").includes("bitovp_reset_saved_accounts")) return [];
 		if (cmafAccountBlocked) {
 			cmafAccountBlocked = false;
@@ -480,7 +486,10 @@ async function expectBoundedResetConflict(
 		| "RESET_LOCAL_WORK_ACTIVE"
 		| "RESET_PROVIDER_RESOURCES_UNCONFIRMED"
 		| "RESET_VOD_CLIPPING_RETAINED"
-		| "RESET_STATE_CHANGED",
+		| "RESET_STATE_CHANGED"
+		| "VMAF_REPORT_REQUIRED"
+		| "VMAF_MEASUREMENT_ACTIVE"
+		| "WATCH_S3_HANDOFF_PENDING",
 ) {
 	expect(res.status).toBe(409);
 	const body = await res.json();
@@ -492,6 +501,7 @@ async function expectBoundedResetConflict(
 }
 
 beforeEach(() => {
+	activeMeasurementBlocker = null;
 	deleted.length = 0;
 	updated.length = 0;
 	auditCreate.mockClear();
@@ -617,6 +627,46 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 			requiresSetup: false,
 			providerResources: { pointers: [], total: 0, truncated: false },
 		});
+	});
+	it.each([
+		["vmafMeasurements", "VMAF_MEASUREMENT_ACTIVE"],
+		["vmafMeasurements", "VMAF_REPORT_REQUIRED"],
+		["vodJobs", "WATCH_S3_HANDOFF_PENDING"],
+	] as const)("reports a selected %s conflict (%s) in preview and reset", async (category, code) => {
+		activeMeasurementBlocker = code;
+		const preview = await GET(
+			new Request(`http://test/api/admin/reset?categories=${category}`, {
+				headers: { [ACTOR_HEADER]: "session" },
+			}),
+		);
+		expect(preview.status).toBe(200);
+		expect(await preview.json()).toMatchObject({
+			blocked: true,
+			selectionBlocked: true,
+			selectionBlocker: code,
+		});
+		const response = await POST(
+			postRequest({ confirm: "RESET", categories: [category] }),
+		);
+		await expectBoundedResetConflict(response, code);
+		expect(deleted).toEqual([]);
+	});
+	it("blocks a history-only preview without exposing linked Watch jobs", async () => {
+		(
+			prisma.watchedObject as { findMany: ReturnType<typeof vi.fn> }
+		).findMany.mockResolvedValueOnce([{ id: "private-receipt" }]);
+		const response = await GET(
+			new Request("http://test/api/admin/reset?categories=watchFolderHistory", {
+				headers: { [ACTOR_HEADER]: "session" },
+			}),
+		);
+		const preview = await response.json();
+		expect(preview).toMatchObject({
+			blocked: true,
+			selectionBlocked: true,
+			selectionBlocker: "WATCH_S3_HANDOFF_PENDING",
+		});
+		expect(JSON.stringify(preview)).not.toContain("private-receipt");
 	});
 	it("returns a bounded conflict when a selected File QC report still has active work", async () => {
 		(

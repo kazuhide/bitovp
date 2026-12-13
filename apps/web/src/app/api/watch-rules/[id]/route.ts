@@ -213,7 +213,11 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 	}
 }
 
-/** Deletes the rule and its history once queued S3 jobs can proceed independently. */
+/**
+ * The deferred receipt constraint also checks the cascading deletes. Let it
+ * make the decision at commit so an encoding or measurement starting during
+ * DELETE cannot lose its source history. routeError maps conflicts to 409.
+ */
 export async function DELETE(_req: Request, { params }: RouteParams) {
 	const { id } = await params;
 	const invalid = invalidIdResponse(id);

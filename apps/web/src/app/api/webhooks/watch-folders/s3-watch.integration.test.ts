@@ -16,7 +16,10 @@ import {
 	it,
 	vi,
 } from "vitest";
-import { POST as reset } from "@/app/api/admin/reset/route";
+import {
+	GET as previewReset,
+	POST as reset,
+} from "@/app/api/admin/reset/route";
 import { POST as overrideQc } from "@/app/api/encoding-jobs/[id]/qc-override/route";
 import { POST as retry } from "@/app/api/encoding-jobs/[id]/retry/route";
 import { POST as retryMeasurement } from "@/app/api/vmaf-jobs/[id]/retry/route";
@@ -132,6 +135,52 @@ describe.runIf(appUrl && adminUrl)(
 			return remove(new Request("http://test/rule", { method: "DELETE" }), {
 				params: Promise.resolve({ id }),
 			});
+		}
+
+		async function expectHistoryProtected(jobId: string) {
+			const code = "WATCH_S3_HANDOFF_PENDING";
+			const receipt = await prisma.watchedObject.findFirstOrThrow({
+				where: { watchRuleId: id, encodingJobId: jobId },
+				select: { id: true, state: true },
+			});
+			const result = await removeRule();
+			expect(result.status).toBe(409);
+			expect(await result.json()).toMatchObject({ details: { code } });
+			const prior = scope.role;
+			scope.role = "ADMIN";
+			try {
+				const headers = { "x-bitovp-actor": "session" };
+				const preview = await previewReset(
+					new Request("http://test/reset?categories=watchFolderHistory", {
+						headers,
+					}),
+				);
+				expect(preview.status).toBe(200);
+				expect(await preview.json()).toMatchObject({
+					selectionBlocked: true,
+					selectionBlocker: code,
+				});
+				const historyReset = await reset(
+					new Request("http://test/reset", {
+						method: "POST",
+						headers,
+						body: JSON.stringify({
+							confirm: "RESET",
+							categories: ["watchFolderHistory"],
+						}),
+					}),
+				);
+				expect(historyReset.status).toBe(409);
+				expect(await historyReset.json()).toMatchObject({ details: { code } });
+			} finally {
+				scope.role = prior;
+			}
+			expect(
+				await prisma.watchedObject.findUnique({ where: { id: receipt.id } }),
+			).toMatchObject({ ...receipt, encodingJobId: jobId });
+			expect(
+				await prisma.watchRule.findUnique({ where: { id } }),
+			).toMatchObject({ eventEnabled: true });
 		}
 
 		function retryJob(jobId: string) {
@@ -551,6 +600,20 @@ describe.runIf(appUrl && adminUrl)(
 			vi.unstubAllEnvs();
 			try {
 				if (!admin) return;
+				// Resolve synthetic work before removing the automatic verdicts
+				// and linked receipts from this isolated tenant.
+				await prisma?.vmafJob.updateMany({
+					where: { status: { in: ["PENDING", "RUNNING"] } },
+					data: { status: "ERROR" },
+				});
+				await prisma?.encodingJob.updateMany({
+					data: {
+						status: "FINISHED",
+						attemptClaimedAt: null,
+						watchHandoff: null,
+						watchContinuationId: null,
+					},
+				});
 				await prisma?.vmafJob.deleteMany();
 				await prisma?.appSetting.deleteMany();
 				await prisma?.encodingJob.deleteMany();
@@ -743,13 +806,30 @@ describe.runIf(appUrl && adminUrl)(
 				expect(scope.measure).not.toHaveBeenCalled();
 			}
 			scope.head.mockResolvedValueOnce(current);
-			expect((await measure()).status).toBe(201);
+			const started = await measure();
+			expect(started.status).toBe(201);
+			const activeId = (await started.json()).id;
 			expect(scope.measure).toHaveBeenCalledOnce();
 			expect(
 				await prisma.encodingJob.findUnique({ where: { id: job.id } }),
 			).toMatchObject({ status: "AWAITING_QC", queueGeneration: 1 });
 			await prisma.encodingJob.update({
 				where: { id: job.id },
+				data: { status: "FINISHED" },
+			});
+			// An otherwise finished encoding can still have a pending or
+			// running full-reference report. It needs the original upload.
+			expect(
+				await prisma.vmafJob.findUnique({ where: { id: activeId } }),
+			).toMatchObject({ status: "PENDING" });
+			await expectHistoryProtected(job.id);
+			await prisma.vmafJob.update({
+				where: { id: activeId },
+				data: { status: "RUNNING" },
+			});
+			await expectHistoryProtected(job.id);
+			await prisma.vmafJob.update({
+				where: { id: activeId },
 				data: { status: "FINISHED" },
 			});
 			if (azure) {
@@ -764,6 +844,7 @@ describe.runIf(appUrl && adminUrl)(
 				data: { eventEnabled: false },
 			});
 			expect((await send(event)).status).toBe(409);
+			expect((await removeRule()).status).toBe(200);
 		});
 
 		it("persists one upload under concurrent duplicate delivery and filters by storage scope", async () => {
@@ -987,27 +1068,7 @@ describe.runIf(appUrl && adminUrl)(
 			const queued = await submitWithoutRedis(receipt.id);
 			expect((await retryJob(failed.id)).status).toBe(409);
 			expect(scope.enqueue).toHaveBeenCalledTimes(1);
-			const deletedRule = await removeRule();
-			expect(deletedRule.status).toBe(409);
-			expect(await deletedRule.json()).toMatchObject({
-				details: { code: "WATCH_S3_HANDOFF_PENDING" },
-			});
-
-			scope.role = "ADMIN";
-			const historyReset = await reset(
-				new Request("http://test/reset", {
-					method: "POST",
-					headers: { "x-bitovp-actor": "session" },
-					body: JSON.stringify({
-						confirm: "RESET",
-						categories: ["watchFolderHistory"],
-					}),
-				}),
-			);
-			expect(historyReset.status).toBe(409);
-			expect(await historyReset.json()).toMatchObject({
-				details: { code: "WATCH_S3_HANDOFF_PENDING" },
-			});
+			await expectHistoryProtected(queued.id);
 			expect(
 				await prisma.watchRule.findUnique({ where: { id } }),
 			).toMatchObject({
@@ -1043,14 +1104,21 @@ describe.runIf(appUrl && adminUrl)(
 			const started = retried.ok
 				? failed
 				: await submitWithoutRedis((await armed.json()).id);
+			for (const status of ["RUNNING", "AWAITING_QC"] as const) {
+				await prisma.encodingJob.update({
+					where: { id: started.id },
+					data: { status, watchHandoff: null },
+				});
+				await expectHistoryProtected(started.id);
+			}
 			await prisma.encodingJob.update({
 				where: { id: started.id },
-				data: { status: "RUNNING", watchHandoff: null },
+				data: { status: "FINISHED" },
 			});
 			expect((await removeRule()).status).toBe(200);
 			expect(
 				await prisma.encodingJob.findUnique({ where: { id: started.id } }),
-			).toMatchObject({ status: "RUNNING" });
+			).toMatchObject({ status: "FINISHED" });
 			await checkPollRetryOrder();
 			await checkWatchQcAndDeletion();
 		});

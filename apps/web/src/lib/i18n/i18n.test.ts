@@ -171,7 +171,8 @@ describe("catalogue parity", () => {
 		// MoQ continuity help and endpoint draft comparison (runtime measured).
 		// The retained re-run receipt adds one queue reconciliation message.
 		// Measured after adding explanations for protected VMAF and QC data.
-		pinWithDriftAid(long.length, 1820, "long");
+		// Watch rule deletion now warns about loss of retry and QC evidence.
+		pinWithDriftAid(long.length, 1821, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -236,7 +237,8 @@ describe("catalogue parity", () => {
 		// Includes MoQ evidence, Work Order intake and File QC physical peaks,
 		// visual evidence, interval coverage and unavailable images.
 		// One compact reason for retaining the current QC report.
-		pinWithDriftAid(short.size, 4320, "short");
+		// The Watch deletion warning moved from the short to the long list.
+		pinWithDriftAid(short.size, 4319, "short");
 	});
 
 	/**

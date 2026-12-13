@@ -281,6 +281,26 @@ describe("WatchFoldersClient", () => {
 		);
 	});
 
+	it.each([
+		["en", "Delete", /history.*retries.*VMAF/],
+		["ja", "削除", /検知履歴.*再試行.*VMAF/],
+	] as const)("warns about losing retry and QC evidence before deleting a Watch rule (%s)", async (locale, button, warning) => {
+		const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+		try {
+			mockApi();
+			renderWithQuery(<WatchFoldersClient />, locale);
+			await screen.findByText(RULE.name);
+			await userEvent.click(screen.getByRole("button", { name: button }));
+			expect(confirm).toHaveBeenCalledWith(expect.stringMatching(warning));
+			expect(
+				apiFetch.mock.calls.some(
+					([, init]) => (init as RequestInit | undefined)?.method === "DELETE",
+				),
+			).toBe(false);
+		} finally {
+			confirm.mockRestore();
+		}
+	});
 	it("creating without a location is refused client-side, translated", async () => {
 		mockApi({ rules: [] });
 		renderWithQuery(<WatchFoldersClient />, "ja");

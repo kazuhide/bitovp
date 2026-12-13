@@ -208,6 +208,18 @@ describe("PATCH /api/watch-rules/[id]", () => {
 });
 
 describe("DELETE /api/watch-rules/[id]", () => {
+	it("returns actionable guidance when a running job or its measurement still owns a receipt", async () => {
+		ruleDeleteMany.mockRejectedValueOnce({
+			code: "P2003",
+			meta: { constraint: "WatchedObject_pendingS3Handoff_fkey" },
+		});
+		const response = await DELETE(new Request("http://test"), params);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: expect.stringContaining("QC measurements to finish"),
+			details: { code: "WATCH_S3_HANDOFF_PENDING" },
+		});
+	});
 	it("deletes and reports; 404 when already gone", async () => {
 		const res = await DELETE(new Request("http://test"), params);
 		expect(await res.json()).toEqual({ id: RULE_ID, deleted: true });

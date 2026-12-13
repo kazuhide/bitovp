@@ -1328,6 +1328,8 @@ The default periodic check interval is 120 seconds. An object becomes a processi
 
 Open a rule to review detection status, linked jobs, and errors. Monitoring does not move input files or write processed markers. Disabling a rule stops new detection and submission; stopping jobs already created requires a separate job stop action.
 
+Wait until all linked jobs have left `QUEUED`, `RUNNING` and `AWAITING_QC` and their VOD measurements have finished before deleting the rule or resetting detection history. This includes measurements started on finished jobs. Keep the rule, history and original upload if you plan to retry, override a failed QC decision or measure the reference again.
+
 "Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Resetting detection history disables the affected rules. Re-enabling a polling rule can detect existing input again. For an event rule, issue a new token after the reset and update the forwarding function. Updates to the saved plan apply to future jobs.
 
 ## 15. Shared settings and infrastructure

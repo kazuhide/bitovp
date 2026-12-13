@@ -323,6 +323,12 @@ distinguished by polling. A replacement seen at the same time or later
 blocks recovery of the older upload, even while the replacement is still
 waiting for stability checks.
 
+Disable the rule to stop new submissions. You can delete the rule or clear
+its history once linked jobs have left `QUEUED`, `RUNNING` and `AWAITING_QC`
+and all their VOD measurements have finished. This includes a new measurement
+on a finished encoding. Retain the rule and history if you intend to retry a
+failed job, approve delivery after failed QC or measure the original input again.
+
 Keep the original file and its Watch Folder history available through any
 full-reference VMAF measurement, including retries and new VMAF Lab reports.
 bitovp checks the current object before accepting the measurement, even
@@ -332,9 +338,10 @@ start. **Deliver anyway** and Banding-only measurements use the existing
 outputs and do not need to read the input.
 
 If the console closes during a retry or a QC override, check the existing
-job first. After an interrupted queue handoff the worker can return an
-unclaimed attempt to its previous failure state. Retry or approve the
-override again only after confirming that state.
+job first. If a worker stopped before starting the job, recovery waits for
+its lease to expire and checks whether the delivery is missing or has ended.
+The job can return to `ERROR` or `QC_FAILED` for review. Use **Retry** or
+authorize delivery again only after confirming that state.
 
 Re-arming the upload requests another encode and can incur a second charge.
 Only the latest job for that upload can resume. This also applies to overriding
@@ -517,10 +524,13 @@ An organization administrator selects categories and dependencies in
 selected application data. Global users, memberships, organizations, and setup
 identity remain. Cloud output files and `.env` are not deleted.
 
-Active work is stopped and cleanup is retried through retained private receipts;
-the selected rows can disappear before remote cleanup finishes. Keep the worker
-and required credentials available and investigate cleanup failures. Clearing
-watch history disables affected watch rules to avoid accidental resubmission.
+Resolve any blockers shown in the preview before resetting data. An active
+Watch Folder job, its pending QC decision or a VOD measurement can still need
+the original upload record. Keep automatic QC reports needed for delivery or
+retry. For other jobs that allow cleanup during reset, selected rows can
+disappear before remote cleanup finishes. Keep the worker and required
+credentials available and investigate cleanup failures. Clearing watch
+history disables affected watch rules to avoid accidental resubmission.
 Deleting library entries does not automatically recreate them from retained jobs.
 
 Storage connections used as either the input or output of an editing material

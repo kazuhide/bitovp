@@ -8861,7 +8861,8 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
-		deleteConfirm: "Delete watch folder “{name}”?",
+		deleteConfirm:
+			"Delete watch folder “{name}” and its history? Linked jobs will lose the upload record needed for retries, QC overrides and full-reference VMAF.",
 
 		title: "Watch folders",
 		explainer:

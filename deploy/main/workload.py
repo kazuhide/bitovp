@@ -17,7 +17,6 @@ class DeploymentDeferred(RuntimeError):
 
 
 NODE = "/opt/bitovp/node/bin/node"
-RUNTIME_CONFIG = "/etc/bitovp/runtime.env"
 LEGACY_QUEUES = {
     "usageStatistics": "usage-statistics", "orchestrator": "encoding-orchestrator",
     "liveChannel": "live-channel-lifecycle", "vmafRunner": "vmaf-runner",
@@ -271,9 +270,10 @@ def queue_scanner(directory, guard, names):
     return module, frozenset(CURRENT_QUEUES.values())
 
 
-def check(release, expected, config, read_sql, redis_url=None, *, paired_release):
+def check(release, expected, config, read_sql, redis_url, *, paired_release):
     """Raise on active work, ownership changes, incomplete evidence or read errors."""
     try:
+        require(redis_url, "QUEUE_ENDPOINT_REQUIRED")
         names = queue_vocabulary(release) | queue_vocabulary(paired_release)
         guard_file = protected_file(config["workload_guard"])
         for name in ("worker-drain.sql", "queue-drain.mjs", "historical-stop-pins.json", "terminal-stop-pins.json"):
@@ -293,7 +293,7 @@ def check(release, expected, config, read_sql, redis_url=None, *, paired_release
             cwd=release / "apps/worker", user=user.pw_uid, group=user.pw_gid, extra_groups=[],
             env={
                 "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                "REDIS_URL": redis_url or guard["dotenv"](RUNTIME_CONFIG, "REDIS_URL"),
+                "REDIS_URL": redis_url,
             },
         )
         result_data = json.loads(result.stdout)

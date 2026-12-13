@@ -7,6 +7,7 @@ import {
 	type BrowserCredential,
 	createBrowserForCredential,
 } from "@bitovp/storage";
+import { z } from "zod";
 import type { ResolvedCredential } from "../orchestrator/executor";
 
 /**
@@ -29,14 +30,15 @@ import type { ResolvedCredential } from "../orchestrator/executor";
  * that the regex would happily score too. Bitmovin exposes no resolved per-rung
  * path for a per-title muxing (the muxing list/get returns the TEMPLATE; the
  * muxing "information" endpoint returns codec/track metadata, no path), so there
- * is no definitive resolved-paths source to scope by id. We instead scope by
- * TIME: `resolveDistortedKeys` takes a `modifiedSince` lower bound (this
+ * is no definitive resolved-paths source to scope by id in a legacy listing.
+ * This also applies to a fixed-resolution or literal mirror. We scope by time:
+ * `resolveDistortedKeys` takes a `modifiedSince` lower bound (this
  * encoding's createdAt) and drops any matched object written BEFORE it — a prior
  * run's mirrors were written earlier, and a re-run-as-new gets a later createdAt,
  * so the old job's files fall outside the window. Honest about its limits: it is
- * a time window, not an identity match (documented at the call site), and objects
- * whose `lastModified` is unknown are KEPT rather than silently dropped (fail
- * toward scoring a legitimate rung over discarding it).
+ * a time window, not an identity match (documented at the call site). Unresolved
+ * templates historically kept matches without timestamps. For a literal key,
+ * require positive evidence of a write inside the window.
  */
 
 /** A resolved distorted object: its real key + a per-title rung discriminator. */
@@ -143,17 +145,11 @@ export const defaultKeyLister: KeyLister = async (args) => {
 };
 
 /**
- * Resolve a distorted path template to the actual object key(s). A non-templated
- * path returns itself (one key, no variant). A templated path lists the bucket
- * and returns every matching key (one per per-title rung); throws if none match
- * (the encoding never wrote the mirror).
- *
- * `modifiedSince` (this encoding's createdAt, ISO-8601) scopes a templated match
- * to THIS run: an object whose `lastModified` is strictly EARLIER is a prior
- * run's leftover under the same output base and is dropped (the over-counting
- * fix). Objects with an unknown `lastModified` are KEPT (can't prove staleness
- * → don't silently drop a legitimate rung). Omitting the bound preserves the old
- * unscoped behavior (every match, e.g. tests that inject a fake lister).
+ * A literal STANDARD output is read directly. A Per-Title mirror can also
+ * become literal when its dimensions are fixed or the operator specified a
+ * literal override. Its rendition may have been omitted, so require a listing
+ * of that exact key and a valid timestamp at or after this run's lower bound.
+ * Unresolved legacy templates keep their existing missing-timestamp policy.
  */
 export async function resolveDistortedKeys(
 	lister: KeyLister,
@@ -161,31 +157,36 @@ export async function resolveDistortedKeys(
 	bucket: string,
 	template: string,
 	modifiedSince?: string,
+	population?: "PER_TITLE",
 ): Promise<ResolvedDistorted[]> {
 	const matcher = buildKeyMatcher(template);
-	if (!matcher) {
-		return [{ key: template }];
-	}
-	const objects = await lister({ credential, bucket, prefix: matcher.prefix });
-	const inScope = (o: ListedObject): boolean => {
-		// No lower bound, or no write time to compare → keep (fail toward scoring).
-		if (modifiedSince === undefined || o.lastModified === undefined) {
-			return true;
-		}
-		// ISO-8601 timestamps compare correctly as strings; a numeric Date compare
-		// is robust to differing precision/offset, so use that.
-		return (
-			new Date(o.lastModified).getTime() >= new Date(modifiedSince).getTime()
+	if (!matcher && population !== "PER_TITLE") return [{ key: template }];
+	const timestamp = z.iso.datetime({ offset: true });
+	const floor =
+		modifiedSince === undefined ? undefined : Date.parse(modifiedSince);
+	if (
+		!matcher &&
+		(!timestamp.safeParse(modifiedSince).success || !Number.isFinite(floor))
+	)
+		throw new Error(
+			"Per-Title QC mirror lookup requires a valid encoding time",
 		);
+	const prefix = matcher?.prefix ?? template;
+	const objects = await lister({ credential, bucket, prefix });
+	const inScope = (o: ListedObject): boolean => {
+		if (floor === undefined) return true;
+		if (o.lastModified === undefined) return matcher !== null;
+		if (!matcher && !timestamp.safeParse(o.lastModified).success) return false;
+		return Date.parse(o.lastModified) >= floor;
 	};
 	const matched = objects
-		.filter((o) => matcher.matches(o.key))
+		.filter((o) => (matcher ? matcher.matches(o.key) : o.key === template))
 		.filter(inScope)
 		.sort((a, b) => a.key.localeCompare(b.key))
-		.map((o) => ({ key: o.key, variant: matcher.variant(o.key) }));
+		.map((o) => ({ key: o.key, variant: matcher?.variant(o.key) }));
 	if (matched.length === 0) {
 		throw new Error(
-			`per-title qc mirror: no object under "${matcher.prefix}" matched the template "${template}"${
+			`per-title qc mirror: no object under "${prefix}" matched the template "${template}"${
 				modifiedSince ? ` and was written at/after ${modifiedSince}` : ""
 			} — the encoding did not write the mirror (or wrote it elsewhere)`,
 		);

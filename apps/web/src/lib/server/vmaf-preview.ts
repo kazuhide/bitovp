@@ -11,6 +11,7 @@ import {
 	isPerTitleRendition,
 	matchesHlsQcInitKey,
 	perTitleVariantFromPath,
+	qcMirrorOutputCollisions,
 	retainedHlsQcKey,
 	vmafSourceFor,
 } from "@bitovp/core";
@@ -174,6 +175,7 @@ function resolvePreview(
 	);
 	if (perTitle) {
 		if (
+			qcMirrorOutputCollisions(plan.data).length > 0 ||
 			createPerTitleQcKeyMatcher(target.distorted.matchPath ?? template)(
 				actual.key,
 			) !== "MATCH"

@@ -2,11 +2,13 @@ import { posix } from "node:path";
 import { expect, it } from "vitest";
 import {
 	createFilenameMatcher,
+	createPerTitleKeyMatcher,
 	filenameLanguagesOverlap,
 	literalFilenameLanguage,
 	outputFilenameLanguage,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
+	qcOutputFilenameLanguage,
 } from "./filename-language";
 
 it.each([
@@ -178,6 +180,50 @@ it.each([
 	);
 	expect(outputFilenamePatternsOverlap(video, other, false)).toBe(overlaps);
 	expect(outputFilenamePatternsOverlap(other, video, false)).toBe(overlaps);
+});
+
+it("admits the same opaque identifiers and decimal fields in QC lookup and overlap checks", () => {
+	const literal = { policyTokens: false, randomTokens: false };
+	const templates = [
+		"{uuid}",
+		"v{uuid}",
+		"{bitrate}",
+		"{height}/{bitrate}",
+		"{height}p_{bitrate}_{uuid}",
+		"{uuid}/{uuid}",
+		"movie{cut}/{uuid}",
+	];
+	const actual = [
+		"200000",
+		"id",
+		"v200000",
+		"360/200000",
+		"360p_200000_short",
+		"x-1/y-2",
+		"movie{cut}/id",
+		"a/b/c",
+		"80000000-0000-4000-a000-000000000006",
+	];
+	for (const template of templates) {
+		const directory = `media/${template}/qc`;
+		const matches = createPerTitleKeyMatcher(`${directory}/vpt.mp4`);
+		const writer = qcOutputFilenameLanguage(directory, "vpt.mp4", {
+			...literal,
+			perTitleDirectoryTokens: true,
+		});
+		for (const result of actual) {
+			const key = `media/${result}/qc/vpt.mp4`;
+			const object = literalFilenameLanguage(key);
+			expect(
+				filenameLanguagesOverlap(writer, object),
+				`${template} / ${result}`,
+			).toBe(matches(key) === "MATCH");
+			expect(
+				filenameLanguagesOverlap(object, writer),
+				`${result} / ${template}`,
+			).toBe(matches(key) === "MATCH");
+		}
+	}
 });
 
 it("never proves disjoint keys for concrete shared result and segment assignments", () => {

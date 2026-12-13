@@ -55,6 +55,14 @@ import { createSharedVmafExecution } from "./shared-execution";
  * fake prisma holds the rows in memory. Mirrors the feeder test style.
  */
 
+// The fixture injects download and listing implementations. A missing
+// injection must fail locally even if a new path starts opening storage.
+vi.mock("@bitovp/storage", () => ({
+	createBrowserForCredential() {
+		throw new Error("Unexpected storage browser in isolated processor test");
+	},
+}));
+
 const VMAF_JOB_ID = "00000000-0000-4000-8000-0000000000a1";
 const ENCODING_JOB_ID = "00000000-0000-4000-8000-0000000000e1";
 const INPUT_CRED = "00000000-0000-4000-8000-000000000001";
@@ -223,6 +231,10 @@ function logPathFromArgv(argv: string[]): string | undefined {
 }
 
 type Row = Record<string, unknown>;
+
+const literalMirrorListing: VmafProcessorDeps["listKeys"] = async () => [
+	{ key: "out/video/pt/qc/vpt.mp4", lastModified: "2026-06-20T12:00:05.000Z" },
+];
 
 function setup(
 	opts: {
@@ -587,7 +599,13 @@ function setup(
 		...(opts.cores !== undefined ? { cores: opts.cores } : {}),
 		...(opts.threads !== undefined ? { threads: opts.threads } : {}),
 		...(opts.subsample !== undefined ? { subsample: opts.subsample } : {}),
-		...(opts.listKeys ? { listKeys: opts.listKeys } : {}),
+		listKeys:
+			opts.listKeys ??
+			(async () => {
+				throw new Error(
+					"Unexpected QC mirror listing in isolated processor test",
+				);
+			}),
 		...(opts.resolveModelPath
 			? { resolveModelPath: opts.resolveModelPath }
 			: {}),
@@ -1547,7 +1565,7 @@ describe("createVmafProcessor", () => {
 				destination: { outputKey: "origin", path: "out/video/pt" },
 			},
 		];
-		const t = setup({ plan });
+		const t = setup({ plan, listKeys: literalMirrorListing });
 		const res = await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		expect(res).toMatchObject({ status: "FINISHED", results: 1 });
 		const ref = t.results[0]?.renditionRef as Row;
@@ -2195,6 +2213,133 @@ describe("createVmafProcessor", () => {
 			plan.qc = { vmaf: true, mirrorPath };
 			return plan;
 		}
+		it("fails locally if an exact Per-Title listing has no injected fixture", async () => {
+			const t = setup({
+				plan: fixedPlan(
+					"analysis/{height}",
+					"media/{bitrate}/qc",
+					"delivery.mp4",
+				),
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(
+				"Unexpected QC mirror listing in isolated processor test",
+			);
+			expect(t.downloaded).toEqual([]);
+			expect(t.results).toEqual([]);
+		});
+		it.each([
+			["analysis/{height}", "analysis/360", "360"],
+			["copies", "copies", "copies"],
+			["job/{width}/{height}p", "job/640/360p", "640/360p"],
+		])("requires a fresh exact mirror for %s when no ladder was captured", async (mirrorPath, folder, variant) => {
+			const plan = fixedPlan(mirrorPath, "media/{bitrate}/qc", "delivery.mp4");
+			plan.renditions = (plan.renditions as Row[]).map((r) => ({
+				...r,
+				width: 640,
+			}));
+			const key = `${folder}/qc/vpt.mp4`;
+			const createdAt = new Date("2026-06-20T12:00:00.000Z");
+			const listing = (lastModified?: string) => {
+				const listKeys = vi.fn(async () => [
+					{ key: `${key}.bak`, lastModified: createdAt.toISOString() },
+					{ key, lastModified },
+				]);
+				return {
+					...setup({ plan, encodingJob: { createdAt }, listKeys }),
+					listKeys,
+				};
+			};
+			for (const time of [
+				undefined,
+				"not a timestamp",
+				"2026-06-31T12:00:01Z",
+				"2026-06-20T11:59:59.999Z",
+			]) {
+				const missing = listing(time);
+				await expect(
+					missing.processor.process({ vmafJobId: VMAF_JOB_ID }),
+				).rejects.toThrow(/no object under/i);
+				expect(missing.listKeys).toHaveBeenCalledWith(
+					expect.objectContaining({ prefix: key }),
+				);
+				expect(missing.downloaded).toEqual([]);
+				expect(missing.results).toEqual([]);
+			}
+			const t = listing(createdAt.toISOString());
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(t.listKeys).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ prefix: key }),
+			);
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual([key]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: variant },
+			});
+		});
+		it.each([
+			["{bitrate}/100000", "200000/{bitrate}", "200000/100000"],
+			["200000/{bitrate}", "{bitrate}/100000", "200000/100000"],
+			["{bitrate}", "{uuid}", "200000"],
+			["{uuid}", "{bitrate}", "200000"],
+		])("refuses a historical delivery %s that could satisfy the %s mirror lookup", async (delivery, mirror, candidate) => {
+			for (const fixed of [true, false]) {
+				const plan = fixedPlan(
+					`media/${mirror}`,
+					`media/${delivery}/qc`,
+					"vpt.mp4",
+				);
+				if (!fixed) plan.renditions = perTitlePlan().renditions;
+				const path = `media/${candidate}/qc/`;
+				const listKeys = vi.fn(async () => [{ key: `${path}vpt.mp4` }]);
+				const captured = runCaptured(plan, {
+					...rung("s1", "", false),
+					muxings: [
+						{
+							muxingId: "delivery",
+							muxingType: "MP4",
+							filename: "vpt.mp4",
+							outputs: [{ outputId: PROVIDER_OUTPUT_ID, outputPath: path }],
+							drm: [],
+						},
+					],
+				});
+				for (const t of [captured, setup({ plan, listKeys })]) {
+					await expect(
+						t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+					).rejects.toThrow(/ambiguous QC mirror output in stored plan/i);
+					expect(t.downloaded).toEqual([]);
+					expect(t.results).toEqual([]);
+				}
+				expect(listKeys).not.toHaveBeenCalled();
+			}
+		});
+		it("preserves a short result identifier in a disjoint legacy mirror prefix", async () => {
+			const plan = fixedPlan(
+				"media/copy-{uuid}",
+				"media/delivery-{bitrate}/qc",
+				"vpt.mp4",
+			);
+			const key = "media/copy-short/qc/vpt.mp4";
+			const listKeys = vi.fn(async () => [
+				{ key: "media/delivery-200000/qc/vpt.mp4" },
+				{ key },
+			]);
+			const t = setup({ plan, listKeys });
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual([key]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: "copy-short" },
+			});
+		});
 		it("scores the fixed literal mirror even if the delivery MP4 under qc/ is listed first", async () => {
 			const plan = fixedPlan("copies", "media/{bitrate}/qc", "delivery.mp4");
 			const t = runCaptured(plan, written("s1", "copies"));
@@ -4258,9 +4403,9 @@ it("never publishes a VOD result after execution authority is lost", async () =>
 	const observer = resources.begin(new AbortController().signal);
 	expect(observer.report().queued).toBe(0);
 	expect(observer.report().active).toBe(0);
-	expect((await import("node:fs/promises")).readdir(workDir)).resolves.toEqual(
-		[],
-	);
+	await expect(
+		(await import("node:fs/promises")).readdir(workDir),
+	).resolves.toEqual([]);
 });
 
 it("passes the selected native device and pipeline depth through the real processor boundary", async () => {
@@ -4441,6 +4586,7 @@ it.each([
 	};
 	const t = setup({
 		plan: runnerBoundaryPlan(),
+		listKeys: literalMirrorListing,
 		localRunner,
 		...(withResources
 			? {
@@ -4482,6 +4628,7 @@ it("keeps every cloud preparation probe on the raw runner without accessing the 
 	};
 	const t = setup({
 		plan: runnerBoundaryPlan(),
+		listKeys: literalMirrorListing,
 		localRunner,
 		cloudScore,
 		scoringBackend: "vulkan",

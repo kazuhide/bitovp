@@ -6,6 +6,7 @@ import {
 	hasPerTitleDirectoryVariable,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
+	qcOutputFilenameLanguage,
 } from "../live/filename-language";
 import { enumerateQcMirrors } from "../vmaf/targets";
 import { supplementFilename } from "./encoding-supplements";
@@ -440,9 +441,11 @@ export function qcMirrorOutputCollisions(
 		plan.deliveryMirrors?.some((m) => m.outputKey === output.key),
 	);
 
-	// Separate variables in a directory from filename policies. A closed
-	// fixed template has one result, so its known dimensions constrain both
-	// writers and its remaining result fields must agree in both paths.
+	// Bind only geometry the QC reader knows. Even for one fixed result,
+	// comparing both writers with the same bitrate or UUID is insufficient:
+	// a delivery key could look like a mirror at a different bitrate or UUID.
+	// The reader must identify each candidate independently, including when
+	// the actual mirror was never emitted.
 	function claim(
 		directory: string,
 		filename: string,
@@ -463,9 +466,7 @@ export function qcMirrorOutputCollisions(
 				perTitleDirectoryTokens ||
 				((tokens.policyTokens || tokens.randomTokens) &&
 					hasOutputVariable(filename)),
-			renditionKey,
-			fixed: geometry !== undefined,
-			pattern: outputFilenamePattern(folder, filename, {
+			language: qcOutputFilenameLanguage(folder, filename, {
 				...tokens,
 				perTitleDirectoryTokens,
 			}),
@@ -492,11 +493,9 @@ export function qcMirrorOutputCollisions(
 			if (!mirror.dynamic && !file.dynamic) {
 				if (file.path !== mirror.path) return false;
 			} else if (
-				!outputFilenamePatternsOverlap(
-					mirror.pattern,
-					file.pattern,
-					mirror.fixed && mirror.renditionKey === file.renditionKey,
-				)
+				!filenameLanguagesOverlap(mirror.language, file.language, {
+					bindRepeatedNumber: true,
+				})
 			)
 				return false;
 			// The QC file always fans out. An AI description writes only to

@@ -219,6 +219,49 @@ describe("perTitleActualPopulations", () => {
 		});
 	});
 
+	it.each([
+		["{bitrate}/100000", "200000/{bitrate}", "200000/100000"],
+		["200000/{bitrate}", "{bitrate}/100000", "200000/100000"],
+		["{bitrate}", "{uuid}", "200000"],
+		["{uuid}", "{bitrate}", "200000"],
+	])("cannot verify a legacy delivery %s through an overlapping QC template %s", (delivery, mirror, resolved) => {
+		const source = encodingPlanSchema.parse({
+			...plan,
+			renditions: [
+				{
+					...plan.renditions[0],
+					mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+					height: 360,
+				},
+			],
+			perTitle: {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			},
+			muxings: [
+				{
+					...plan.muxings[0],
+					filename: "vpt.mp4",
+					destination: { outputKey: "origin", path: `media/${delivery}/qc` },
+				},
+			],
+			qc: { vmaf: true, mirrorPath: `media/${mirror}` },
+		});
+		const lone = qc("delivery", "vpt.mp4", "", [
+			output("provider-origin", `media/${resolved}/qc/`),
+		]);
+		const capture = snapshot([result("s1", "vpt", [lone])]);
+		expect(
+			perTitleActualPopulations(
+				{ origin: "step", snapshot: capture },
+				source,
+				providers,
+			),
+		).toMatchObject({
+			status: "incomplete",
+			reason: expect.stringMatching(/ambiguous QC mirror/i),
+		});
+	});
+
 	it("keeps a delivery MP4 on another provider output when it shares the exact QC key", () => {
 		const source = encodingPlanSchema.parse({
 			...plan,

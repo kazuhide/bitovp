@@ -2445,9 +2445,9 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			// at the same output base, leaves stale mirrors there). Pass this
 			// encoding's createdAt as the `modifiedSince` lower bound so a prior
 			// run's older mirrors are dropped (a re-run-as-new gets a later
-			// createdAt). STANDARD renditions never over-counted: their qc path is
-			// LITERAL, so resolveDistortedKeys returns that one key with no listing
-			// and the bound is irrelevant — passed only for templated paths.
+			// createdAt). This also applies to literal Per-Title paths: a fixed
+			// template can be omitted even though we know its exact object key.
+			// Only STANDARD renditions skip listing entirely.
 			// createdAt is stamped at plan-build, BEFORE the encode runs — a
 			// deliberately loose floor (always earlier than the mirror writes) so
 			// THIS run's rungs are never wrongly dropped; don't tighten it to a
@@ -2625,6 +2625,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 							out.bucket,
 							target.distorted.matchPath ?? target.distorted.path,
 							mirrorScopeFloor,
+							"PER_TITLE",
 						)
 					: [{ key: target.distorted.path }];
 				for (const d of distorted) {

@@ -182,7 +182,9 @@ describe("compiler-generated QC mirrors", () => {
 		["media/360p/{bitrate}/qc", "media/{height}p/{bitrate}", true],
 		["media/720p/{bitrate}/qc", "media/{height}p/{bitrate}", false],
 		["media/{height}p/{bitrate}/qc", "media/720p/{bitrate}", false],
-		["media/{bitrate}/100000/qc", "media/200000/{bitrate}", false],
+		// An observer does not know the generated bitrate. The keys need to
+		// be distinguishable even if only the delivery file was captured.
+		["media/{bitrate}/100000/qc", "media/200000/{bitrate}", true],
 		["media/{bitrate}/100000/qc", "media/100000/{bitrate}", true],
 		["media/{width}/{uuid}/qc", "media/640/{uuid}", true],
 		["media/{width}/{uuid}/qc", "media/1280/{uuid}", false],
@@ -221,6 +223,58 @@ describe("compiler-generated QC mirrors", () => {
 		expect(errors.map((issue) => issue.code)).toEqual(
 			conflicts ? ["PLAN_QC_MIRROR_OUTPUT_COLLISION"] : [],
 		);
+	});
+
+	it.each([
+		["{bitrate}/100000", "200000/{bitrate}", true],
+		["{bitrate}", "{uuid}", true],
+		["{uuid}/{bitrate}/100000", "{uuid}/200000/{bitrate}", true],
+		[
+			"{height}p_{bitrate}_{uuid}/{bitrate}/100000",
+			"{height}p_{bitrate}_{uuid}/200000/{bitrate}",
+			true,
+		],
+		["v{bitrate}", "v{uuid}", true],
+		["{uuid}", "mixed_{height}_{bitrate}", true],
+		["{bitrate}", "audio-{uuid}", false],
+		["bit-{bitrate}", "id-{uuid}", false],
+		["{uuid}", "nested/{bitrate}", false],
+		["{bitrate}/100000", "200000/extra/{bitrate}", false],
+	] as const)("compares independently observable QC keys %s and %s in both directions", (left, right, conflicts) => {
+		for (const [delivery, mirror] of [
+			[left, right],
+			[right, left],
+		] as const) {
+			for (const fixed of [true, false]) {
+				const source = plan(
+					[mp4("video", "vpt", `media/${delivery}/qc`, "vpt.mp4")],
+					{
+						renditions: [
+							{
+								key: "vpt",
+								codec: "H264",
+								ingestKey: "video",
+								height: fixed ? 360 : null,
+								bitrate: null,
+								mode: fixed
+									? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION"
+									: "PER_TITLE_TEMPLATE",
+							},
+						],
+						perTitle: {
+							h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+						},
+						qc: { vmaf: true, mirrorPath: `media/${mirror}` },
+					},
+				);
+				const issues = validatePlan(source).filter(
+					(issue) => issue.code === "PLAN_QC_MIRROR_OUTPUT_COLLISION",
+				);
+				expect(issues, `delivery=${delivery}, fixed=${fixed}`).toHaveLength(
+					conflicts ? 1 : 0,
+				);
+			}
+		}
 	});
 
 	it.each([

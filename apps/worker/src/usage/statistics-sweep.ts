@@ -198,6 +198,14 @@ function isRateLimit(err: unknown): boolean {
 const readTime = (deps: UsageSweepDeps) =>
 	deps.now?.() ?? usageReadTime(deps.prisma);
 
+// Historical chunks advance the cursor too. Only a chunk covering its own
+// UTC observation day earns the per-account, per-kind cooldown.
+function completedRefreshDue(cursor: { sweptThrough: Date; sweptAt: Date }) {
+	return utcDayKey(cursor.sweptThrough) >= utcDayKey(cursor.sweptAt)
+		? cursor.sweptAt.getTime() + USAGE_SWEEP_INTERVAL_MS
+		: null;
+}
+
 /** Redis gates admission for the organization. A successful pair's durable
  * cursor still owns its six-hour cadence during partial retries and failover. */
 export async function runScheduledUsageSweep(deps: UsageSweepDeps) {
@@ -213,12 +221,9 @@ export async function runScheduledUsageSweep(deps: UsageSweepDeps) {
 	if (partial) return { retryAfterMs: USAGE_PARTIAL_RETRY_MS };
 	if (Number.isFinite(schedule.nextDueAt)) {
 		// A later recovery must not postpone a healthy pair's original due time.
-		return {
-			retryAfterMs: Math.max(
-				0,
-				schedule.nextDueAt - (await readTime(deps)).getTime(),
-			),
-		};
+		const remaining = schedule.nextDueAt - (await readTime(deps)).getTime();
+		if (remaining < USAGE_SWEEP_INTERVAL_MS)
+			return { retryAfterMs: Math.max(0, remaining) };
 	}
 	return true;
 }
@@ -234,6 +239,7 @@ async function collectUsageStatistics(
 	const now = await readTime(deps);
 	const log = deps.log ?? ((line) => console.log(line));
 	const today = utcDayKey(now);
+	const honorCooldown = schedule && !deps.rereadRetentionWindow;
 	const stats: UsageSweepStats = {
 		accounts: 0,
 		rowsUpserted: 0,
@@ -254,19 +260,10 @@ async function collectUsageStatistics(
 					},
 					select: { sweptThrough: true, sweptAt: true },
 				});
-				// Mid-backfill chunks also advance the cursor. Only a chunk that
-				// reached its own UTC observation day completed the refresh.
-				if (
-					schedule &&
-					!deps.rereadRetentionWindow &&
-					cursor &&
-					utcDayKey(cursor.sweptThrough) >= utcDayKey(cursor.sweptAt)
-				) {
-					const due = cursor.sweptAt.getTime() + USAGE_SWEEP_INTERVAL_MS;
-					if (due > now.getTime()) {
-						schedule.nextDueAt = Math.min(schedule.nextDueAt, due);
-						continue;
-					}
+				const due = cursor && completedRefreshDue(cursor);
+				if (honorCooldown && due !== null && due > now.getTime()) {
+					schedule.nextDueAt = Math.min(schedule.nextDueAt, due);
+					continue;
 				}
 				if (!provider) {
 					try {
@@ -292,6 +289,9 @@ async function collectUsageStatistics(
 				) {
 					const endCandidate = addUtcDays(start, USAGE_SWEEP_CHUNK_DAYS - 1);
 					const end = endCandidate < today ? endCandidate : today;
+					// A manual import can update these dates without touching the
+					// cursor while we are reading a different account or window.
+					const fetchedAt = await readTime(deps);
 					const raws = await provider.listDaily(kind, start, end);
 					const days = raws
 						.map((raw) => summarizeProviderDay(kind, raw))
@@ -303,7 +303,7 @@ async function collectUsageStatistics(
 						.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 					if (schedule && days.length !== raws.length)
 						throw new Error("Invalid statistics date");
-					const count = await deps.prisma.$transaction(async (tx) => {
+					const outcome = await deps.prisma.$transaction(async (tx) => {
 						// Backfills lock this same row. Never hold a transaction over the
 						// network, and recheck freshness once other writers have committed.
 						const [owner] = await tx.$queryRaw<{ id: string }[]>`
@@ -312,23 +312,50 @@ async function collectUsageStatistics(
 						if (!owner) throw new Error("Usage account no longer exists");
 						const latest = await tx.usageSweepCursor.findUnique({
 							where: {
-								bitmovinAccountId_kind: { bitmovinAccountId: account.id, kind },
+								bitmovinAccountId_kind: {
+									bitmovinAccountId: account.id,
+									kind,
+								},
 							},
-							select: { sweptAt: true },
+							select: { sweptThrough: true, sweptAt: true },
 						});
-						if (latest && latest.sweptAt > now) return null;
+						if (latest) {
+							const latestDue = completedRefreshDue(latest);
+							if (
+								latest.sweptAt > fetchedAt ||
+								(honorCooldown &&
+									latestDue !== null &&
+									latestDue > now.getTime())
+							)
+								return { written: 0, final: latest };
+						}
 						const written = await storeUsageDays(
 							tx,
 							account.id,
 							kind,
 							days,
-							now,
+							fetchedAt,
 						);
-						await advanceUsageSweepCursor(tx, account.id, kind, end, now);
-						return written;
+						await advanceUsageSweepCursor(tx, account.id, kind, end, fetchedAt);
+						return {
+							written,
+							final:
+								end === today
+									? { sweptThrough: utcDayStart(end), sweptAt: fetchedAt }
+									: null,
+						};
 					});
-					if (count === null) break;
-					stats.rowsUpserted += count;
+					stats.rowsUpserted += outcome.written;
+					if (!outcome.final) continue;
+					if (schedule) {
+						// A newer automatic import may have stopped after its first
+						// chunk. Do not treat supersession as proof of full coverage.
+						const next = completedRefreshDue(outcome.final);
+						if (next === null)
+							throw new Error("Usage refresh coverage incomplete");
+						schedule.nextDueAt = Math.min(schedule.nextDueAt, next);
+					}
+					break;
 				}
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);

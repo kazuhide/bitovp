@@ -156,7 +156,7 @@ describe("catalogue parity", () => {
 		// Live output status and Push event cleanup change the measured long values.
 		// Redundant RTMP includes point names in selection and clipboard buttons.
 		// Push and Pull share shorter source descriptions (runtime measured).
-		// S3 watch folders add Lambda setup, token instructions, and queued-job deletion guidance.
+		// Watch folders add event setup, token instructions and deletion guidance for active jobs and QC.
 		// The VOD wizard shows the active delivery spec when viewing another spec.
 		// The selected reset preview explains active File QC work.
 		// Standalone File QC adds operator state and report guidance.

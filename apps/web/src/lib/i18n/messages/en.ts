@@ -2217,7 +2217,7 @@ export const en = {
 		resetLocalWorkActive:
 			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
 		watchS3HandoffPending:
-			"Wait for the queued watch-folder job to start before deleting its rule or history.",
+			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",
 		resetActiveWork:
 			"Encoding or live processing is still active. Stop the active work, wait for it to finish stopping, and try the data reset again.",
 		resetVodClippingRetained:

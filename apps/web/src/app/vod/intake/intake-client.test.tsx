@@ -1278,3 +1278,253 @@ it.each([
 	).not.toBeInTheDocument();
 	expect(queue).toHaveBeenCalledOnce();
 });
+
+async function queueAlpha() {
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "Alpha" });
+	fireEvent.click(forRow("Alpha").getByRole("button"));
+	await forRow("Alpha").findByRole("link");
+}
+
+it.each([
+	"en",
+	"ja",
+] as const)("keeps only the verified batch’s links in %s if reading session storage fails", async (locale) => {
+	const copy = intakeCopy(locale);
+	const queue = vi.fn(() => ({ id: firstJob }));
+	const openBatch = vi.fn((seed: string) => ({ seed, rows: {} }));
+	const preview = vi.fn(() =>
+		fixture(
+			"Batch",
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+		),
+	);
+	network({ queue, preview, openBatch });
+	const { client } = renderWithQuery(<IntakeClient copy={copy} />, locale);
+	const document = screen.getByLabelText(copy.sourceDocument);
+	const submit = screen.getByRole("button", { name: copy.preview });
+	fireEvent.change(document, { target: { value: alpha } });
+	await waitFor(() => expect(submit).toBeEnabled());
+	fireEvent.click(submit);
+	await screen.findByRole("heading", { name: "A" });
+	const stale = [
+		forRow("B").getByRole("button", { name: copy.queue }),
+		screen.getByRole("button", {
+			name: (name) => name.startsWith(copy.queueReady),
+		}),
+	];
+	fireEvent.click(forRow("A").getByRole("button", { name: copy.queue }));
+	const href = `/vod/jobs/${firstJob}`;
+	expect(
+		await forRow("A").findByRole("link", { name: copy.queued }),
+	).toHaveAttribute("href", href);
+
+	const read = Storage.prototype.getItem;
+	const storage = vi
+		.spyOn(Storage.prototype, "getItem")
+		.mockImplementation(function (this: Storage, key) {
+			if (this === sessionStorage)
+				throw new DOMException("Read blocked", "SecurityError");
+			return read.call(this, key);
+		});
+	const recovered = () => screen.queryByRole("link", { name: copy.recovered });
+	async function blockedPreview() {
+		await waitFor(() => expect(submit).toBeEnabled());
+		fireEvent.click(submit);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			copy.receiptStorage,
+		);
+		expect(screen.queryByRole("button", { name: copy.queue })).toBeNull();
+		expect(
+			screen.queryByRole("button", {
+				name: (name) => name.startsWith(copy.queueReady),
+			}),
+		).toBeNull();
+		for (const button of stale) fireEvent.click(button);
+	}
+	try {
+		await blockedPreview();
+		expect(recovered()).toHaveAttribute("href", href);
+		fireEvent.change(document, { target: { value: `${alpha} ` } });
+		expect(recovered()).toBeNull();
+		await blockedPreview();
+		expect(recovered()).toBeNull();
+		fireEvent.change(document, { target: { value: alpha } });
+		const selection = screen.getByLabelText(copy.selection);
+		fireEvent.change(selection, { target: { value: "ALL" } });
+		await blockedPreview();
+		expect(recovered()).toBeNull();
+		fireEvent.change(selection, { target: { value: "FLAGGED" } });
+		fireEvent.change(screen.getByLabelText(copy.contractRate), {
+			target: { value: "1.5" },
+		});
+		await blockedPreview();
+		expect(recovered()).toHaveAttribute("href", href);
+		client.setQueryData(SESSION_QUERY_KEY, {
+			mode: "users",
+			configured: true,
+			authenticated: true,
+			organizationId: "another",
+			effectiveUserId: "another",
+			role: "ADMIN",
+		});
+		await waitFor(() => expect(submit).toBeDisabled());
+		expect(recovered()).toBeNull();
+		expect(queue).toHaveBeenCalledOnce();
+		expect(openBatch).toHaveBeenCalledOnce();
+		expect(preview).toHaveBeenCalledOnce();
+	} finally {
+		storage.mockRestore();
+	}
+});
+
+it.each([
+	"tab changed",
+	"server changed",
+	"page hidden",
+	"access denied",
+] as const)("does not restore an obsolete receipt after the %s during recovery", async (cause) => {
+	let reopening = false;
+	const queue = vi.fn(() => ({ id: firstJob }));
+	network({
+		queue,
+		openBatch(seed) {
+			if (!reopening) return { seed, rows: {} };
+			const replacement =
+				seed === "a".repeat(32) ? "b".repeat(32) : "a".repeat(32);
+			if (cause === "access denied") throw new ApiError(403, "Denied");
+			if (cause === "server changed") return { seed: replacement, rows: {} };
+			if (cause === "tab changed") {
+				const key = sessionStorage.key(0);
+				if (!key) throw new Error("Missing batch fixture");
+				sessionStorage.setItem(
+					key,
+					JSON.stringify({ seed: replacement, rows: {} }),
+				);
+			}
+			return { seed, rows: {} };
+		},
+	});
+	await queueAlpha();
+	reopening = true;
+	const recovered = () =>
+		screen.queryByRole("link", { name: "Open recovered job" });
+	if (cause !== "page hidden") {
+		await previewButton();
+		await screen.findByRole("alert");
+		expect(recovered()).toBeNull();
+	}
+	let hide = cause === "page hidden";
+	const storage = vi
+		.spyOn(Storage.prototype, "getItem")
+		.mockImplementation(() => {
+			if (hide) {
+				hide = false;
+				window.dispatchEvent(new Event("pagehide"));
+			}
+			throw new DOMException("Read blocked", "SecurityError");
+		});
+	try {
+		if (hide) {
+			await previewButton();
+			await waitFor(() => expect(hide).toBe(false));
+			expect(recovered()).toBeNull();
+			expect(screen.queryByRole("alert")).toBeNull();
+		}
+		await previewButton();
+		await screen.findByRole("alert");
+		expect(recovered()).toBeNull();
+		expect(queue).toHaveBeenCalledOnce();
+	} finally {
+		storage.mockRestore();
+	}
+});
+
+it.each([
+	"write",
+	"open",
+	"readback",
+] as const)("keeps the mounted receipt after clearing the tab when %s fails until a replacement is registered", async (failure) => {
+	let clearing = false;
+	let replacement = false;
+	let seed = "";
+	const queue = vi.fn(() => ({ id: firstJob }));
+	network({
+		queue,
+		openBatch(proposal) {
+			if (!clearing) seed = proposal;
+			if (replacement) return { seed: proposal, rows: {} };
+			if (clearing && failure === "open") throw new ApiError(503, "Offline");
+			return { seed, rows: {} };
+		},
+	});
+	await queueAlpha();
+	clearing = true;
+	sessionStorage.clear();
+	const read = Storage.prototype.getItem;
+	const write = Storage.prototype.setItem;
+	let reads = 0;
+	const readsSpy = vi
+		.spyOn(Storage.prototype, "getItem")
+		.mockImplementation(function (this: Storage, key) {
+			if (failure === "readback" && this === sessionStorage && ++reads === 3)
+				throw new DOMException("Read blocked", "SecurityError");
+			return read.call(this, key);
+		});
+	const writesSpy = vi
+		.spyOn(Storage.prototype, "setItem")
+		.mockImplementation(function (this: Storage, key, value) {
+			if (failure === "write" && this === sessionStorage)
+				throw new DOMException("Write blocked", "QuotaExceededError");
+			return write.call(this, key, value);
+		});
+	try {
+		for (let i = 0; i < (failure === "open" ? 2 : 1); i++) {
+			await previewButton();
+			await screen.findByRole("alert");
+			expect(
+				screen.getByRole("link", { name: "Open recovered job" }),
+			).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+			expect(screen.queryByRole("button", { name: /Queue/ })).toBeNull();
+		}
+	} finally {
+		readsSpy.mockRestore();
+		writesSpy.mockRestore();
+	}
+	replacement = true;
+	await previewButton();
+	await screen.findByRole("heading", { name: "Alpha" });
+	expect(forRow("Alpha").queryByRole("link")).toBeNull();
+	expect(queue).toHaveBeenCalledOnce();
+});
+
+it("ignores a successful lookup of the old document after navigation and preview of a replacement", async () => {
+	let complete!: (job: { id: string }) => void;
+	const pending = new Promise<{ id: string }>((resolve) => {
+		complete = resolve;
+	});
+	const lookup = vi.fn(() => pending);
+	const queue = vi.fn(() => ({ id: firstJob }));
+	network({ queue, lookup });
+	await queueAlpha();
+	await previewButton();
+	await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+	expect(
+		screen.getByRole("link", { name: "Open recovered job" }),
+	).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+	fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+	fireEvent.change(documentField(), { target: { value: beta } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "Beta" });
+	await act(async () => {
+		complete({ id: firstJob });
+		await pending;
+	});
+	expect(forRow("Beta").getByRole("button")).toBeEnabled();
+	expect(screen.queryByRole("heading", { name: "Alpha" })).toBeNull();
+	expect(screen.queryByRole("link", { name: "Open recovered job" })).toBeNull();
+	expect(queue).toHaveBeenCalledOnce();
+});

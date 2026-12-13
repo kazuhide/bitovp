@@ -11,7 +11,11 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { creationErrorCode } from "@/lib/creation-submission-contract";
 import { useVerifiedCreationScope } from "@/lib/creation-submission-scope";
 import { useT } from "@/lib/i18n/context";
-import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
+import {
+	openWorkOrderBatch,
+	type WorkOrderBatchBinding,
+	workOrderRowKey,
+} from "./batch-receipts";
 import {
 	WORK_ORDER_ENDPOINT,
 	WORK_ORDER_PREVIEW_CHANGED,
@@ -89,7 +93,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	const [error, setError] = useState<string>();
 	const currentReview = useRef<ActiveReview | undefined>(undefined);
 	const currentReceipts = useRef(receipts);
-	const receiptBatch = useRef<string | undefined>(undefined);
+	const receiptBatch = useRef<WorkOrderBatchBinding | undefined>(undefined);
 	const revision = useRef(0);
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
@@ -123,6 +127,15 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		currentReceipts.current = entries;
 		setReceipts(entries);
+	}
+
+	function retainedReceipts(binding: WorkOrderBatchBinding) {
+		const saved = receiptBatch.current;
+		if (saved?.storageKey !== binding.storageKey) return;
+		if (saved.seed === binding.seed) return currentReceipts.current;
+		// A replacement seed supersedes this document's inspection snapshot,
+		// even if opening that batch later fails.
+		receiptBatch.current = undefined;
 	}
 
 	function showReceipt(rowKey: string, entry: WorkOrderReceipt) {
@@ -213,16 +226,15 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			const batch = await openWorkOrderBatch(input, {
 				scope: [...identity, ...submissionScope],
 				headers,
-				onKnownJobs(batchKey, jobs) {
+				inspectBatch: receiptBatch.current,
+				onKnownJobs(binding, jobs) {
 					const links = new Map(jobs);
 					// The latest acknowledgement may have failed to fit in
 					// storage. Only reuse it for this principal, input and seed.
-					if (receiptBatch.current === batchKey) {
-						for (const [key, entry] of currentReceipts.current) {
-							if ("resourceId" in entry && entry.resourceId)
-								links.set(key, entry.resourceId);
-							else if (entry.status === "gone") links.delete(key);
-						}
+					for (const [key, entry] of retainedReceipts(binding) ?? []) {
+						if ("resourceId" in entry && entry.resourceId)
+							links.set(key, entry.resourceId);
+						else if (entry.status === "gone") links.delete(key);
 					}
 					setRecoveredJobs([...new Set(links.values())]);
 				},
@@ -234,25 +246,23 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
-			if (receiptBatch.current === batch.batchKey) {
-				// Never let a transient lookup of an unpersisted acknowledgement
-				// turn a known job back into a retryable row.
-				for (const [key, entry] of currentReceipts.current) {
-					if (!("resourceId" in entry) || !entry.resourceId) continue;
-					const next = recovered.get(key);
-					if (next?.status === "gone") continue;
-					if (
-						!next ||
-						!("resourceId" in next) ||
-						next.resourceId !== entry.resourceId
-					)
-						recovered.set(key, {
-							status: "quarantined",
-							resourceId: entry.resourceId,
-						});
-				}
+			// Never let a transient lookup of an unpersisted acknowledgement
+			// turn a known job back into a retryable row.
+			for (const [key, entry] of retainedReceipts(batch.binding) ?? []) {
+				if (!("resourceId" in entry) || !entry.resourceId) continue;
+				const next = recovered.get(key);
+				if (next?.status === "gone") continue;
+				if (
+					!next ||
+					!("resourceId" in next) ||
+					next.resourceId !== entry.resourceId
+				)
+					recovered.set(key, {
+						status: "quarantined",
+						resourceId: entry.resourceId,
+					});
 			}
-			receiptBatch.current = batch.batchKey;
+			receiptBatch.current = batch.binding;
 			showReceipts(recovered);
 			setRecoveredJobs(
 				Array.from(recovered.values()).flatMap((entry) =>
@@ -278,6 +288,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 				),
 			);
 			if (generation !== revision.current) return;
+			beforeSend();
 			const next = { batch, request, result, rowDigests };
 			currentReview.current = next;
 			setReviewed(next);
@@ -286,8 +297,10 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			if (
 				error instanceof ApiError &&
 				(error.status === 401 || error.status === 403)
-			)
+			) {
+				receiptBatch.current = undefined;
 				setRecoveredJobs([]);
+			}
 			setError(formatError(error, copy));
 		} finally {
 			if (generation === revision.current) {

@@ -66,6 +66,10 @@ const batchSchema = z.strictObject({
 });
 type StoredBatch = z.infer<typeof batchSchema>;
 type BatchStorage = Pick<Storage, "getItem" | "setItem">;
+export type WorkOrderBatchBinding = Readonly<{
+	storageKey: string;
+	seed: string;
+}>;
 
 function storageUnavailable() {
 	return new ApiError(409, "The work order batch receipt is unavailable", {
@@ -85,24 +89,34 @@ export async function openWorkOrderBatch(
 		scope,
 		headers,
 		beforeSend,
+		inspectBatch,
 		onKnownJobs,
 	}: {
 		scope: string[];
 		headers: Record<string, string>;
 		beforeSend: () => void;
-		onKnownJobs?: (batchKey: string, jobs: ReadonlyMap<string, string>) => void;
+		inspectBatch?: WorkOrderBatchBinding;
+		onKnownJobs?: (
+			binding: WorkOrderBatchBinding,
+			jobs: ReadonlyMap<string, string>,
+		) => void;
 	},
 	providedStorage?: BatchStorage,
 ) {
 	const discriminator = await creationIntentDigest(input);
 	beforeSend();
+	const storageKey = `bitovp.work-order-batch:${JSON.stringify([...scope, discriminator])}`;
+	// Inspection is safe for this exact principal and document even if the
+	// tab was cleared or storage is blocked. Never use the remembered seed
+	// to open a batch or authorize dispatch.
+	if (inspectBatch?.storageKey === storageKey)
+		onKnownJobs?.(inspectBatch, new Map());
 	let storage: BatchStorage;
 	try {
 		storage = providedStorage ?? sessionStorage;
 	} catch {
 		throw storageUnavailable();
 	}
-	const storageKey = `bitovp.work-order-batch:${JSON.stringify([...scope, discriminator])}`;
 
 	function read() {
 		try {
@@ -126,19 +140,18 @@ export async function openWorkOrderBatch(
 	// Links are display evidence only. Publish the scoped, validated tab
 	// snapshot before OPEN_BATCH and the merged snapshot before a quota
 	// failure can interrupt persistence. Neither grants dispatch authority.
-	function batchKey(seed: string) {
-		return JSON.stringify([storageKey, seed]);
-	}
-
 	function showKnownJobs(batch: StoredBatch) {
 		const jobs = new Map<string, string>();
 		for (const [key, row] of Object.entries(batch.rows))
 			if (row.resourceId) jobs.set(key, row.resourceId);
-		onKnownJobs?.(batchKey(batch.seed), jobs);
+		onKnownJobs?.({ storageKey, seed: batch.seed }, jobs);
 	}
 
 	const existing = read();
-	if (existing) showKnownJobs(existing);
+	// An empty tab entry may only be a proposal left by a failed OPEN_BATCH.
+	// It cannot supersede a previously confirmed seed until registration.
+	const hasSeals = existing && Object.keys(existing.rows).length > 0;
+	if (hasSeals) showKnownJobs(existing);
 	const proposal = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
 	if (!existing) write({ seed: proposal, rows: {} });
 	beforeSend();
@@ -154,9 +167,14 @@ export async function openWorkOrderBatch(
 		}),
 	);
 	beforeSend();
-	const currentTab = read();
-	if (!currentTab || currentTab.seed !== proposal) throw storageUnavailable();
 	const { seed } = registered;
+	if (!hasSeals || seed !== proposal) showKnownJobs(registered);
+	const currentTab = read();
+	if (!currentTab || currentTab.seed !== proposal) {
+		if (currentTab)
+			onKnownJobs?.({ storageKey, seed: currentTab.seed }, new Map());
+		throw storageUnavailable();
+	}
 	if (seed !== proposal && Object.keys(currentTab.rows).length)
 		throw storageUnavailable();
 	// Never replace a local in-flight seal with another launch. A job link
@@ -220,7 +238,7 @@ export async function openWorkOrderBatch(
 	const confirmedEnqueues = new Set<string>();
 	return {
 		seed,
-		batchKey: batchKey(seed),
+		binding: { storageKey, seed },
 		async recover(): Promise<Map<string, WorkOrderReceipt>> {
 			const receipts = new Map<string, WorkOrderReceipt>();
 			for (const [key, { requestSha256, resourceId }] of Object.entries(

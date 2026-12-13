@@ -74,7 +74,8 @@ const en = {
 		"The earlier job was removed. To avoid duplicate charges, prepare a separate document with only unsent orders.",
 	receiptQuarantined:
 		"This row’s receipt could not be verified. Preview again to check it.",
-	receiptStorage: "The saved work order batch could not be read.",
+	receiptStorage:
+		"Could not read or update the saved work order batch. Restore browser storage and preview again.",
 	error: "The work order request failed.",
 	previewChanged: "The plan changed. Preview again before queuing.",
 	security: {
@@ -181,7 +182,8 @@ const ja: typeof en = {
 		"先に投入したジョブは削除されています。二重課金を避けるため、未投入の案件だけを別の作業指示にまとめてください。",
 	receiptQuarantined:
 		"この行の受領記録を確認できません。もう一度投入前確認を実行してください。",
-	receiptStorage: "保存した作業指示バッチを読み込めませんでした。",
+	receiptStorage:
+		"受付記録を読み書きできません。ブラウザーの保存設定や空き容量を確認し、もう一度投入前確認を実行してください。",
 	error: "作業指示を処理できませんでした。",
 	previewChanged: "プランが変わりました。再度確認してから投入してください。",
 	security: {

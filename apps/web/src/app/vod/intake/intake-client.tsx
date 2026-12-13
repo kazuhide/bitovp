@@ -338,8 +338,11 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 						});
 					} else if (
 						code === "CREATE_REQUEST_CONFLICT" ||
-						code === WORK_ORDER_RECEIPT_PENDING
+						code === WORK_ORDER_RECEIPT_PENDING ||
+						code === WORK_ORDER_RECEIPT_STORAGE
 					)
+						// A storage failure cannot establish whether the launch
+						// reached the server. A fresh preview must reconcile it.
 						showReceipt(key, { status: "quarantined" });
 					else if (
 						code === "CREATE_REQUEST_GONE" &&

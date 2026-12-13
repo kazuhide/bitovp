@@ -1760,3 +1760,73 @@ describe("work order evidence in the mounted page", () => {
 		expect(forRow("B").getByRole("button")).toBeEnabled();
 	});
 });
+
+it.each([
+	["en", "read"],
+	["ja", "read"],
+	["en", "write"],
+	["ja", "write"],
+] as const)("requires a fresh preview in %s after tab %s fails before queue dispatch", async (locale, failure) => {
+	const copy = intakeCopy(locale);
+	const queue = vi.fn(() => ({ id: firstJob }));
+	const preview = vi.fn(() =>
+		fixture(
+			"Batch",
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+		),
+	);
+	network({ preview, queue });
+	const { client } = renderWithQuery(<IntakeClient copy={copy} />, locale);
+	fireEvent.change(screen.getByLabelText(copy.sourceDocument), {
+		target: { value: alpha },
+	});
+	const submit = screen.getByRole("button", { name: copy.preview });
+	await waitFor(() => expect(submit).toBeEnabled());
+	fireEvent.click(submit);
+	await screen.findByRole("heading", { name: "A" });
+	const row = (id: string) =>
+		forRow(id).getByRole("button", { name: copy.queue });
+	const bulk = () =>
+		screen.getByRole("button", {
+			name: (name) => name.startsWith(copy.queueReady),
+		});
+	const buttons = [row("A"), row("B"), bulk()];
+	const get = Storage.prototype.getItem;
+	const set = Storage.prototype.setItem;
+	const read = vi
+		.spyOn(Storage.prototype, "getItem")
+		.mockImplementation(function (this: Storage, key) {
+			if (this === sessionStorage && failure === "read")
+				throw new DOMException("Blocked", "SecurityError");
+			return get.call(this, key);
+		});
+	const write = vi
+		.spyOn(Storage.prototype, "setItem")
+		.mockImplementation(function (this: Storage, key, value) {
+			if (this === sessionStorage && failure === "write")
+				throw new DOMException("Full", "QuotaExceededError");
+			set.call(this, key, value);
+		});
+	try {
+		fireEvent.click(failure === "write" ? bulk() : row("A"));
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			copy.receiptStorage,
+		);
+	} finally {
+		read.mockRestore();
+		write.mockRestore();
+	}
+	for (const button of buttons) {
+		expect(button).toBeDisabled();
+		fireEvent.click(button);
+	}
+	expect(queue).not.toHaveBeenCalled();
+	fireEvent.click(submit);
+	await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+	await screen.findByRole("heading", { name: "A" });
+	expect(bulk()).toBeEnabled();
+	fireEvent.click(row("A"));
+	await forRow("A").findByRole("link", { name: copy.queued });
+	expect(queue).toHaveBeenCalledTimes(1);
+	client.clear();
+});

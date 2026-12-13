@@ -16,6 +16,8 @@ To resume, preview the same document with the original organization, operator, f
 
 Preview registers a batch identity. The database stores a hash of the inputs, a random batch seed, submitted row keys and digests, and the job IDs confirmed after enqueue. Original files and pricing estimates stay out of this record. The tab keeps a local copy of the row digests and observed job IDs to protect in-flight requests across upgrades. Changing pricing alone preserves the batch. Editing any document text, including whitespace, can create a new batch and allow new charges. Keep the original file for recovery. For a deliberate repeat, use a new document containing only the intended orders with new IDs.
 
+If the browser cannot read or save receipts, keep the page open. It can retain attempted rows and known job links for the same operator and document, including a job recovered from another tab. These links are for inspection only. Restore browser storage and preview again before sending more orders. After both the page and its tab data are lost, only the server record remains. Reconcile any unanswered request against the job list before resubmitting.
+
 ## Standard document
 
 The built-in mapping accepts a JSON order, an array of orders, a JSON object with an orders array, an XML workOrder, or an XML workOrders element containing order elements. For example, with a default VOD template selected:

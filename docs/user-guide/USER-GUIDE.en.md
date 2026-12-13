@@ -1311,6 +1311,8 @@ In the VOD run dialog, check the input, output prefix, and job name for this run
 
 **If the batch stops**, preview the original document with the same organization, operator, format, mapping, template and AISA selection. Open existing jobs and check their status. After a retry or QC override, wait for a worker to start the new attempt even if the job ID is unchanged. Changing whitespace alone can create a separate batch. To continue after a cancellation or deletion, reconcile all accepted jobs and prepare a new document containing only the outstanding orders.
 
+If the browser cannot save receipts, keep the page open and use the visible links to check existing jobs. Preview again after storage recovers. If both the page and the tab data are lost, only server records can be recovered. Check unanswered orders against the jobs list before sending them again.
+
 ### Creating a watch folder
 
 A watch folder creates VOD jobs automatically for input objects in a selected location. It checks for new files periodically by default. Upload events can also start jobs through AWS Lambda, GCS Pub/Sub or Azure Event Grid. VIEWER can browse rules. Creating, enabling, disabling, deleting, and re-encoding require OPERATOR or higher. Keep the worker running and give its storage connection access to the input.

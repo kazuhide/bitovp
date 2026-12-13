@@ -1113,8 +1113,12 @@ describe("POLL queue acknowledgements", () => {
 							...receipt,
 							watchRule: rule,
 							encodingJob: {
+								status: "QUEUED",
 								queueGeneration: 0,
 								watchHandoff: null,
+								cancelRequested: false,
+								attemptClaimedAt: null,
+								qcOverriddenAt: null,
 								updatedAt: receipt.updatedAt,
 							},
 						},

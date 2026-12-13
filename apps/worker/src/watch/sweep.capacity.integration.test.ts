@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SubmitOutcome } from "@bitovp/core";
+import { type SubmitOutcome, watchDeliveryId } from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	type AppTransactionClient,
@@ -13,6 +13,7 @@ import {
 	listenForDatabaseNotifications,
 	parseInboundWebhookNotification,
 } from "@bitovp/db/notifications";
+import type { Queue } from "bullmq";
 import {
 	afterAll,
 	beforeAll,
@@ -23,6 +24,10 @@ import {
 	vi,
 } from "vitest";
 import { createInboundWakePump } from "../notify/inbound-wake";
+import type { SdkOps } from "../orchestrator/sdk-ops";
+import { tenantQueue } from "../tenant/queue";
+import { runInOrganization } from "../tenant/scope";
+import { watchQueueState } from "./queue-state";
 import {
 	claimStableWatchObjects,
 	createWatchEncodingJob,
@@ -160,7 +165,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			await first.encodingJob.updateMany({
 				where: {
 					name: { in: ["Synthetic event job", "Synthetic watch job"] },
-					status: "QUEUED",
+					status: { in: ["QUEUED", "RUNNING"] },
 				},
 				data: { status: "FINISHED" },
 			});
@@ -175,6 +180,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						await tx.watchRule.deleteMany({ where });
 						await tx.encodingJob.deleteMany({ where });
 					});
+					await admin.bitmovinAccount.deleteMany({ where });
 					await admin.preset.deleteMany({ where });
 					await admin.credential.deleteMany({ where });
 					await admin.organization.deleteMany({
@@ -1016,6 +1022,258 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			expect(emitEvent).toHaveBeenCalledTimes(4);
 			expect(enqueueEventJob).not.toHaveBeenCalled();
 			expect(forbidden).not.toHaveBeenCalled();
+		});
+
+		it("reconciles lost RUNNING Watch deliveries under their expired lease and stops only an owned remote encoding", async () => {
+			const { rule } = await fixture(1, []);
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { enabled: false },
+			});
+			const { id: accountId } = await first.bitmovinAccount.create({
+				data: {
+					label: "Synthetic orphan fixture",
+					encryptedApiKey: "not-decrypted",
+				},
+			});
+			const expired = new Date(now.getTime() - ENCODING_ATTEMPT_LEASE_MS - 1);
+			const create = async (generation: number, kind = "ordinary") => {
+				const resourceId = randomUUID();
+				const job = await first.encodingJob.create({
+					data: {
+						name: "Synthetic watch job",
+						status: "RUNNING",
+						createdBy:
+							kind === "unrelated" ? "user:fixture" : "worker:watch-sweep",
+						queueGeneration: generation,
+						watchContinuationId: kind === "continuation" ? randomUUID() : null,
+						attemptClaimedAt: kind === "live" ? now : expired,
+						updatedAt: expired,
+						remoteStopRequestedAt: kind === "stop" ? now : null,
+						cancelRequested: kind === "cancel" || kind === "role-cancel",
+						qcOverriddenAt: kind === "override" ? expired : null,
+						plan: {
+							outputs: [
+								{ kind: kind === "role-cancel" ? "S3_ROLE_BASED" : "S3" },
+							],
+						},
+						bitmovinAccountId: accountId,
+						bitmovinEncodingId: resourceId,
+						encoderStoppedConfirmedFor:
+							kind === "confirmed" ? resourceId : null,
+						stepLog:
+							kind === "pre-start"
+								? []
+								: [
+										{
+											step: "encoding",
+											kind: "CREATE_ENCODING",
+											payload: {},
+											refs: {},
+											status: "DONE",
+											resourceId,
+											...(kind === "manifest" && { roleDeliveryBlocked: true }),
+										},
+									],
+					},
+				});
+				if (kind !== "unrelated")
+					await first.watchedObject.create({
+						data: {
+							watchRuleId: rule.id,
+							objectKey: `${job.id}.mp4`,
+							...pollObservation,
+							encodingJobId: job.id,
+							updatedAt: expired,
+							state: generation ? "ERROR" : "SUBMITTED",
+						},
+					});
+				return {
+					id: job.id,
+					resourceId,
+					generation,
+					key: watchDeliveryId(job.id, generation),
+				};
+			};
+			const interrupted = await create(0, "pre-start");
+			const canceled = await create(0, "cancel");
+			const manual = await create(4, "override");
+			const confirmed = await create(1, "confirmed");
+			const retryWins = await create(3);
+			const active = await create(0);
+			const uncertain = await create(1);
+			const wrongAttempt = await create(2);
+			const foreign = await create(1);
+			const renewed = await create(4);
+			const lost = await create(0);
+			const signedStop = await create(0);
+			const untouched = [
+				await create(0, "live"),
+				await create(3, "continuation"),
+				await create(2, "manifest"),
+				await create(0, "role-cancel"),
+				await create(1, "stop"),
+				await create(0, "unrelated"),
+			];
+			const attempts = [
+				interrupted,
+				canceled,
+				manual,
+				confirmed,
+				retryWins,
+				active,
+				uncertain,
+				wrongAttempt,
+				foreign,
+				renewed,
+				lost,
+				signedStop,
+			];
+			const getJob = vi.fn(async (key: string) => {
+				const row = attempts.find((x) => x.key === key);
+				if (!row) throw new Error("Unknown delivery");
+				// Renew or transfer ownership after the sweep's first read.
+				if (row === renewed || row === lost || row === signedStop)
+					await first.encodingJob.update({
+						where: { id: row.id },
+						data: {
+							updatedAt: expired,
+							...(row === renewed
+								? { attemptClaimedAt: new Date(expired.getTime() - 1) }
+								: row === lost
+									? { queueGeneration: 1 }
+									: { remoteStopRequestedAt: now }),
+						},
+					});
+				if (row === interrupted || row === manual) return undefined;
+				return {
+					id: key,
+					name: "orchestrate",
+					data: {
+						organizationId:
+							row === foreign ? organizations[1] : organizations[0],
+						payload: {
+							encodingJobId: row.id,
+							queueGeneration:
+								row === wrongAttempt ? row.generation - 1 : row.generation,
+						},
+					},
+					getState: async () =>
+						row === active
+							? "active"
+							: row === uncertain
+								? "unknown"
+								: row === confirmed
+									? "completed"
+									: "failed",
+				};
+			});
+			const queue = tenantQueue({ getJob } as unknown as Queue);
+			const getEncodingStatus = vi.fn(async (id: string) => {
+				// The queue loss was real, but a new authorization won the race
+				// between reading ERROR and writing the irreversible stop intent.
+				if (id === retryWins.resourceId)
+					await first.encodingJob.update({
+						where: { id: retryWins.id },
+						data: {
+							queueGeneration: 4,
+							status: "QUEUED",
+							watchHandoff: "RETRY",
+						},
+					});
+				return { status: "RUNNING" };
+			});
+			const stopEncoding = vi.fn(async (_id: string) => {});
+			const makeSdk = vi.fn(
+				() => ({ getEncodingStatus, stopEncoding }) as unknown as SdkOps,
+			);
+			const forbidden = vi.fn(async (): Promise<never> => {
+				throw new Error("Unexpected job, upload or queue operation");
+			});
+			const emitEvent = vi.fn(async () => {});
+			const run = (
+				prisma: AppPrismaClient,
+				organizationId = organizations[0] as string,
+			) =>
+				runInOrganization(organizationId, () =>
+					createWatchSweep({
+						prisma,
+						emitEvent,
+						now: () => now,
+						uuid: randomUUID,
+						submitPlan: forbidden,
+						listPage: forbidden,
+						headObject: forbidden,
+						enqueueEventJob: forbidden,
+						watchQueueState: (id, generation) =>
+							watchQueueState(queue, id, generation),
+						stopRemoteDeps: () => ({
+							prisma,
+							makeSdk,
+							revealBitmovinAccount: async () => ({
+								apiKey: "synthetic",
+								tenantOrgId: null,
+							}),
+						}),
+					})(),
+				);
+			await run(otherTenant, organizations[1]);
+			expect(getJob).not.toHaveBeenCalled();
+			await Promise.all([run(first), run(second)]);
+			await run(first);
+			const read = (id: string) =>
+				first.encodingJob.findUniqueOrThrow({ where: { id } });
+			for (const item of [interrupted, canceled, manual, confirmed]) {
+				expect(await read(item.id)).toMatchObject({
+					status: "ERROR",
+					queueGeneration: item.generation,
+					attemptClaimedAt: null,
+					cancelRequested: item === canceled,
+					qcOverriddenAt: item === manual ? expired : null,
+					remoteStopRequestedAt:
+						item === canceled || item === manual ? expect.any(Date) : null,
+				});
+				expect(
+					await first.watchedObject.findFirst({
+						where: { encodingJobId: item.id },
+					}),
+				).toMatchObject({
+					state: "ERROR",
+					error: expect.stringContaining("interrupted"),
+				});
+			}
+			expect(await read(retryWins.id)).toMatchObject({
+				status: "QUEUED",
+				queueGeneration: 4,
+				remoteStopRequestedAt: null,
+			});
+			for (const item of [
+				...untouched,
+				active,
+				uncertain,
+				wrongAttempt,
+				foreign,
+				renewed,
+				lost,
+				signedStop,
+			])
+				expect((await read(item.id)).status).toBe("RUNNING");
+			for (const item of untouched)
+				expect(getJob).not.toHaveBeenCalledWith(item.key);
+			for (const item of attempts)
+				expect(getJob).toHaveBeenCalledWith(item.key);
+			expect(emitEvent).toHaveBeenCalledTimes(5);
+			expect(forbidden).not.toHaveBeenCalled();
+			expect(makeSdk).toHaveBeenCalledWith(
+				expect.objectContaining({
+					orphanStopOnly: true,
+					bitmovinAccountId: accountId,
+				}),
+			);
+			expect(getEncodingStatus).toHaveBeenCalledTimes(3);
+			expect(stopEncoding).toHaveBeenCalledTimes(2);
+			expect(stopEncoding).toHaveBeenCalledWith(canceled.resourceId);
+			expect(stopEncoding).toHaveBeenCalledWith(manual.resourceId);
 		});
 
 		const queueEventJob =

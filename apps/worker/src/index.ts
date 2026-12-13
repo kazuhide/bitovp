@@ -629,6 +629,7 @@ const watchSweep = tenantService(() =>
 			),
 		headObject: headWatchObject,
 		enqueueEventJob: enqueueWatchEncoding,
+		stopRemoteDeps: () => processorDeps,
 		watchQueueState: (jobId, generation) =>
 			watchQueueState(orchestratorProducerQueue, jobId, generation),
 		submitPlan: async (plan, provenance, objectId, mode) =>

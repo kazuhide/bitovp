@@ -13,11 +13,16 @@ import {
 } from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
+	type StopRemoteDeps,
+	stopRemoteEncodingsFor,
+} from "../orchestrator/stop-remote-encodings";
+import {
 	type HeadWatchObject,
 	type WatchSource,
 	WatchStorageConfigurationError,
 } from "./event-identity";
 import {
+	handoffSnapshot,
 	interruptedWatchHandoff,
 	recoverInterruptedHandoff,
 } from "./manual-handoff";
@@ -79,6 +84,8 @@ export type WatchSweepDeps = {
 	enqueueEventJob?(jobId: string): Promise<void>;
 	/** Inspect the original tenant-scoped BullMQ job before redelivery. */
 	watchQueueState?(jobId: string, generation: number): Promise<WatchQueueState>;
+	/** Only the orchestrator's tenant-scoped runtime can reconcile a lost RUNNING attempt. */
+	stopRemoteDeps?(): StopRemoteDeps;
 	/** The create callback commits the job and its object link together,
 	 * before attempting any queue handoff. */
 	submitPlan(
@@ -804,7 +811,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		const deadline = performance.now() + HANDOFF_RETRY_MS;
 		const pending = await deps.prisma.watchedObject.findMany({
 			where: {
-				OR: [eligible, interruptedWatchHandoff(now)],
+				OR: [eligible, interruptedWatchHandoff(now, !!deps.stopRemoteDeps)],
 				updatedAt: { lte: cutoff },
 			},
 			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
@@ -815,15 +822,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				watchRuleId: true,
 				watchRule: { select: { triggerMode: true } },
 				state: true,
-				encodingJob: {
-					select: {
-						watchHandoff: true,
-						attemptClaimedAt: true,
-						qcOverriddenAt: true,
-						queueGeneration: true,
-						updatedAt: true,
-					},
-				},
+				encodingJob: { select: handoffSnapshot },
 				objectKey: true,
 				encodingJobId: true,
 			},
@@ -852,7 +851,9 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				// Advance even ordinary backlog so an old queue entry cannot
 				// starve later jobs. Recheck the same generation before any write.
 				const initial =
-					encodingJob.queueGeneration === 0 && !encodingJob.attemptClaimedAt;
+					encodingJob.status === "QUEUED" &&
+					encodingJob.queueGeneration === 0 &&
+					!encodingJob.attemptClaimedAt;
 				const { count } = await deps.prisma.watchedObject.updateMany({
 					where: {
 						id,
@@ -861,8 +862,9 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 						encodingJobId,
 						encodingJob: {
 							is: {
-								status: "QUEUED",
 								watchContinuationId: null,
+								remoteStopRequestedAt: null,
+								fileQcPublicationPhase: null,
 								...encodingJob,
 							},
 						},
@@ -880,6 +882,25 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					);
 					if (failure) {
 						errors++;
+						if (encodingJob.status === "RUNNING" && deps.stopRemoteDeps) {
+							// Only the owner of the committed ERROR may reconcile remote
+							// resources. A concurrent retry competes with STOP on that row.
+							try {
+								await stopRemoteEncodingsFor(
+									deps.stopRemoteDeps(),
+									encodingJobId,
+									{
+										unattendedOnly: true,
+										queueGeneration: encodingJob.queueGeneration,
+									},
+								);
+							} catch {
+								// The periodic orphan cleanup can revisit ERROR attempts.
+								console.error(
+									"[watch] Could not check the interrupted encoding. Remote cleanup is pending.",
+								);
+							}
+						}
 						await notifyWatchError(watchRuleId, objectKey, failure);
 					}
 					continue;

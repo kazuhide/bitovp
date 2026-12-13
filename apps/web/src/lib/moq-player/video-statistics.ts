@@ -155,9 +155,10 @@ export function createVideoStatistics(
 				? counters.total - counters.dropped
 				: null;
 		const count = explicit ?? rendered;
+		const basis = explicit === null ? "rendered" : "presented";
 		const time = finite(mediaTime ?? video.currentTime);
 		if (count === null || time === null) {
-			continuity.interrupt();
+			continuity.discard(basis, count);
 			return false;
 		}
 		const at = finite(now());
@@ -167,14 +168,8 @@ export function createVideoStatistics(
 			video.videoWidth > 0 &&
 			video.videoHeight > 0
 		) {
-			continuity.frame(
-				explicit === null ? "rendered" : "presented",
-				count,
-				at,
-				Date.now(),
-				time,
-			);
-		} else continuity.interrupt();
+			continuity.frame(basis, count, at, Date.now(), time);
+		} else continuity.discard(basis, count);
 		const advanced =
 			count > previousFrames &&
 			(explicit !== null || firstFrame === null || time > previousTime);

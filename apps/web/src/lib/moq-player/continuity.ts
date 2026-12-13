@@ -29,6 +29,14 @@ export function createMoqContinuity() {
 		first = null;
 	}
 
+	// A skipped callback may still expose a newer video counter. Do not
+	// count it again when audio advances on return to the foreground.
+	function discard(source: Basis, count: number | null) {
+		if (count !== null && Number.isSafeInteger(count) && count > 0)
+			observedCounts[source] = count;
+		interrupt();
+	}
+
 	function age(at: number, wall: number) {
 		if (
 			!Number.isFinite(at) ||
@@ -107,5 +115,5 @@ export function createMoqContinuity() {
 			interruptions,
 		};
 	}
-	return { frame, interrupt, snapshot };
+	return { frame, discard, interrupt, snapshot };
 }

@@ -241,3 +241,29 @@ describe("measured MoQ video statistics", () => {
 		);
 	});
 });
+
+it.each([
+	"timeupdate",
+	"presented",
+])("consumes hidden %s counters without crediting audio-only time on resume", (mode) => {
+	const f = fixture();
+	const stats = createVideoStatistics(0, () => undefined, f.now);
+	stats.setVideo(f.video);
+	const frame = (ms: number, count: number, visible = true) => {
+		f.advance(ms, count);
+		stats.frame(mode === "presented" ? count : undefined, undefined, visible);
+	};
+	frame(100, 10);
+	frame(100, 11, false);
+	frame(100, 11);
+	frame(2000, 12);
+	expect(stats.continuity()).toMatchObject({
+		currentMs: null,
+		longestMs: null,
+	});
+	frame(100, 13);
+	expect(stats.continuity()).toMatchObject({
+		currentMs: 100,
+		longestMs: 100,
+	});
+});

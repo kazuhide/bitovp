@@ -358,6 +358,13 @@ source or an unresolved Azure output now prevents submission. An explicit
 QC mirror folder moves under the rendered output prefix for new jobs.
 Introduce GCS and Azure subscriptions only after the cutover.
 
+Check polling rules that were already paused during a history reset on an
+older installation. Such a reset could leave no record that confirmation
+was needed. An empty history cannot tell you whether the files were already
+processed. Compare the matching objects with prior jobs before resuming,
+even if the console does not prompt. Keep the rule paused if that history
+is uncertain. Future resets require confirmation for paused rules too.
+
 For rollback, keep delivery paused and use compatible workers to settle any
 pending cloud receipts. Older versions cannot read the new modes or account
 bindings. Reconcile post-backup uploads and billable jobs before restoring

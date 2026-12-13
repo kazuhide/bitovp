@@ -35,6 +35,16 @@ theorem readyRequiresEverySource (source journal : List Binding) (redis : List S
   have r := ok.2.1 b.2 (List.mem_map.mpr ⟨b, h, rfl⟩)
   exact ⟨List.contains_iff_mem.mp j, List.contains_iff_mem.mp r⟩
 
+theorem readyRejectsUnknown (source journal : List Binding) (redis : List String)
+    (h : classify source = .unknown) : ready source journal redis = false := by
+  simp [ready, h]
+
+theorem readyHasNoExtraRedisQueues (source journal : List Binding) (redis : List String)
+    (ok : ready source journal redis = true) (q : String) (h : q ∈ redis) :
+    q ∈ source.map Prod.snd := by
+  simp only [ready, sameSet, Bool.and_eq_true, List.all_eq_true] at ok
+  exact List.contains_iff_mem.mp (ok.2.2 q h)
+
 /-- The protected scanner must cover both releases, even when restoring the old one.
     If the inbox scanner exists, its evidence remains required on old → old. -/
 def scan (a b : Release) (inboxInstalled : Bool) : Option Release :=

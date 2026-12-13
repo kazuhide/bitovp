@@ -6,6 +6,13 @@ on:
       - packages/core/src/queues.ts
       - verification/lean/native-queues/**
       - .github/workflows/native-queue-proofs.yml
+  push:
+    branches: [main]
+    paths:
+      - deploy/main/**
+      - packages/core/src/queues.ts
+      - verification/lean/native-queues/**
+      - .github/workflows/native-queue-proofs.yml
   workflow_dispatch:
 
 permissions:

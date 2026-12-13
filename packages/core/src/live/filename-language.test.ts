@@ -384,3 +384,90 @@ it("withholds evidence and retains collision protection on ambiguous paths that 
 		true,
 	);
 });
+
+const thumbnail = {
+	policyTokens: true,
+	randomTokens: false,
+	thumbnailPosition: true,
+};
+
+it.each([
+	["%number%", "3", true],
+	["%number%", "3_0", true],
+	["%number%", "25_5", true],
+	["%number%", "0_005", true],
+	["%number%", "_5", false],
+	["%number%", "5_", false],
+	["%number%", "3__0", false],
+	["%number%", "3_0_0", false],
+	["%number%", "25.5", false],
+	["%number%", "-25_5", false],
+	["%number%", "1_0\n", false],
+	["%number%_%number%", "3_0_3_0", true],
+	["%number%_%number%", "3_0_3_1", false],
+	["%number%_%number%", "3__3_", false],
+	["%number%/%number%", "25_5/25_5", true],
+	["%number%/%number%", "25_5/25_50", false],
+	["%number%%number%", "3_03_0", true],
+	["%number%%number%", "3_03_1", false],
+	["%provider%/%number%/%number%", "x/25_5/25_5", true],
+	["%provider%/%number%/%number%", "x/25_5/25_6", false],
+] as const)("binds thumbnail positions in %s to %s for evidence and literal overlap", (pattern, filename, accepted) => {
+	expect(createFilenameMatcher(pattern, thumbnail)(filename)).toBe(
+		accepted ? "MATCH" : "NO_MATCH",
+	);
+	const literal = literalFilenameLanguage(`snap/${filename}`);
+	const options = { bindRepeatedNumber: true };
+	for (const language of [
+		outputFilenameLanguage("snap", pattern, thumbnail),
+		qcOutputFilenameLanguage("snap", pattern, thumbnail),
+	]) {
+		expect(filenameLanguagesOverlap(language, literal, options)).toBe(accepted);
+		expect(filenameLanguagesOverlap(literal, language, options)).toBe(accepted);
+	}
+});
+
+it("keeps segment, sprite, and literal directory grammar independent of thumbnail positions", () => {
+	const ordinary = { policyTokens: true, randomTokens: false };
+	const literal = { ...thumbnail, policyTokens: false };
+	expect(
+		createFilenameMatcher("still_%number%.jpg", ordinary)("still_3_0.jpg"),
+	).toBe("NO_MATCH");
+	expect(createFilenameMatcher("%number%", literal)("3_0")).toBe("NO_MATCH");
+	expect(createFilenameMatcher("%number%", literal)("%number%")).toBe("MATCH");
+	const image = outputFilenamePattern(
+		"snap/%number%",
+		"still_%number%.jpg",
+		thumbnail,
+	);
+	const variable = outputFilenamePattern(
+		"snap/%number%",
+		"still_3_%number%.jpg",
+		ordinary,
+	);
+	expect(outputFilenamePatternsOverlap(image, variable, false)).toBe(true);
+	expect(outputFilenamePatternsOverlap(variable, image, false)).toBe(true);
+	expect(
+		outputFilenamePatternsOverlap(
+			image,
+			outputFilenamePattern("snap/3_0", "still_3_0.jpg", literal),
+			false,
+		),
+	).toBe(false);
+});
+
+it("withholds evidence and keeps overlap protection when a thumbnail exceeds the state or membership budget", () => {
+	const pattern = "%number%".repeat(700);
+	const key = "3_0".repeat(700);
+	expect(createFilenameMatcher(pattern, thumbnail)(key)).toBe("UNVERIFIED");
+	expect(
+		filenameLanguagesOverlap(
+			outputFilenameLanguage("snap", pattern, thumbnail),
+			literalFilenameLanguage("snap/3_0"),
+		),
+	).toBe(true);
+	const repeated = `${"%provider%".repeat(110)}_%number%/%number%`;
+	expect(
+		createFilenameMatcher(repeated, thumbnail)(`${"a".repeat(740)}_3_0/3_0`),
+	).toBe("UNVERIFIED");
+});

@@ -1,7 +1,12 @@
 type FilenameState = {
 	transitions: { to: number; characters: string | null }[];
 };
-type RepeatedNumber = { positions: (string | null)[]; count: number };
+type RepeatedNumber = {
+	positions: (string | null)[];
+	count: number;
+	thumbnailPosition: boolean;
+	independent?: ReadonlySet<number>;
+};
 export type FilenameLanguage = {
 	states: FilenameState[];
 	end: number;
@@ -27,7 +32,12 @@ const leadingRandomFilenameVariable = new RegExp(
 	`^${randomFilenameVariable.source}`,
 );
 
-export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };
+export type FilenameTokens = {
+	policyTokens: boolean;
+	randomTokens: boolean;
+	/** Thumbnail %number% denotes a position in seconds, e.g. 25_5. */
+	thumbnailPosition?: boolean;
+};
 type OutputFilenameTokens = FilenameTokens & {
 	perTitleDirectoryTokens?: boolean;
 };
@@ -40,7 +50,9 @@ function filenameLanguage(
 ): FilenameLanguage | undefined {
 	const states: FilenameState[] = [{ transitions: [] }];
 	let current = 0;
-	let fixedPositions: (string | null)[] | undefined = [];
+	const positions: (string | null)[] = [];
+	let independent: Set<number> | undefined;
+	let positionsOnly = true;
 	let numberCount = 0;
 	const append = (
 		characters: string | null,
@@ -51,8 +63,11 @@ function filenameLanguage(
 		states.push({ transitions: [] });
 		states[current]?.transitions.push({ to: next, characters });
 		if (repeat) states[next]?.transitions.push({ to: next, characters });
-		if (repeat === "independent") fixedPositions = undefined;
-		else fixedPositions?.push(repeat === "segment" ? null : characters);
+		if (repeat === "independent") {
+			independent ??= new Set();
+			independent.add(positions.length);
+		}
+		positions.push(repeat === "segment" ? null : characters);
 		if (repeat === "segment") numberCount++;
 		current = next;
 		return true;
@@ -61,6 +76,7 @@ function filenameLanguage(
 		value: pattern,
 		policyTokens,
 		randomTokens,
+		thumbnailPosition,
 		perTitleDirectoryTokens,
 	} of parts) {
 		for (let at = 0; at < pattern.length; ) {
@@ -70,6 +86,8 @@ function filenameLanguage(
 			if (numeric) {
 				// Unknown provider tokens may expand to any non-directory filename text.
 				const segmentNumber = numeric[1] === "number";
+				const start = current;
+				if (segmentNumber && !thumbnailPosition) positionsOnly = false;
 				if (
 					!append(
 						segmentNumber ? DIGITS : null,
@@ -77,6 +95,23 @@ function filenameLanguage(
 					)
 				)
 					return undefined;
+				if (segmentNumber && thumbnailPosition) {
+					// The direct digits loop admits integers. An alternative path
+					// reads the whole seconds, '_', then enters the same terminal
+					// loop on its first fractional digit. No empty or second fraction.
+					if (states.length + 2 > 2048) return undefined;
+					const whole = states.length;
+					states[start]?.transitions.push({ to: whole, characters: DIGITS });
+					states.push(
+						{
+							transitions: [
+								{ to: whole, characters: DIGITS },
+								{ to: whole + 1, characters: "_" },
+							],
+						},
+						{ transitions: [{ to: current, characters: DIGITS }] },
+					);
+				}
 				at += numeric[0].length;
 				continue;
 			}
@@ -119,41 +154,97 @@ function filenameLanguage(
 		}
 	}
 	const language = { states, end: current };
-	if (!fixedPositions) return language;
-	if (numberCount >= 2) {
+	if (numberCount >= 2 && (!independent || positionsOnly)) {
 		return {
 			...language,
-			repeatedNumber: { positions: fixedPositions, count: numberCount },
+			repeatedNumber: {
+				positions,
+				count: numberCount,
+				thumbnailPosition: positionsOnly,
+				independent,
+			},
 		};
 	}
-	return fixedPositions.every((position) => position?.length === 1)
-		? { ...language, literal: fixedPositions.join("") }
+	return !independent && positions.every((position) => position?.length === 1)
+		? { ...language, literal: positions.join("") }
 		: language;
+}
+
+const positionNumber = /^[0-9]+(?:_[0-9]+)?$/;
+
+/** Other variable-length tokens can hide both the start and the width of
+ * a repeated position. Bound each split and each comparison, without
+ * recursion or regex backtracking across the provider's filename. */
+function matchVariablePosition(
+	positions: readonly (string | null)[],
+	independent: ReadonlySet<number>,
+	name: string,
+): FilenameMembership {
+	let budget = 50_000;
+	const pending: [number, number, string?][] = [[0, 0]];
+	for (let i = 0; i < pending.length; i++) {
+		if (--budget < 0) return "UNVERIFIED";
+		const state = pending[i];
+		if (!state) continue;
+		const [index, offset, bound] = state;
+		const part = positions[index];
+		if (part === undefined) {
+			if (offset === name.length) return "MATCH";
+			continue;
+		}
+		if (offset >= name.length) continue;
+		if (independent.has(index) || part !== null) {
+			const c = name.charAt(offset);
+			if (part === null ? c === "/" : !part.includes(c)) continue;
+			pending.push([index + 1, offset + 1, bound]);
+			if (independent.has(index)) pending.push([index, offset + 1, bound]);
+		} else if (bound !== undefined) {
+			budget -= bound.length;
+			if (budget < 0) return "UNVERIFIED";
+			if (name.startsWith(bound, offset))
+				pending.push([index + 1, offset + bound.length, bound]);
+		} else {
+			for (let end = offset + 1; end <= name.length; end++) {
+				if (!"0123456789_".includes(name.charAt(end - 1))) break;
+				budget -= end - offset;
+				if (budget < 0) return "UNVERIFIED";
+				const value = name.slice(offset, end);
+				if (positionNumber.test(value)) pending.push([index + 1, end, value]);
+			}
+		}
+	}
+	return "NO_MATCH";
 }
 
 /** The length of the filename fixes the width of every repeated segment index.
  * Literal and random characters each occupy one position. */
-function matchesRepeatedNumber(
+function matchRepeatedNumber(
 	pattern: RepeatedNumber,
 	filename: string,
-): boolean {
-	const { positions, count } = pattern;
+): FilenameMembership {
+	const { positions, count, independent, thumbnailPosition } = pattern;
+	if (independent)
+		return matchVariablePosition(positions, independent, filename);
+	if (filename.length > 50_000) return "UNVERIFIED";
 	const width = (filename.length - (positions.length - count)) / count;
-	if (width < 1 || !Number.isInteger(width)) return false;
+	if (width < 1 || !Number.isInteger(width)) return "NO_MATCH";
 	let index: string | undefined;
 	let offset = 0;
 	for (const position of positions) {
 		if (position !== null) {
-			if (!position.includes(filename.charAt(offset))) return false;
+			if (!position.includes(filename.charAt(offset))) return "NO_MATCH";
 			offset++;
 			continue;
 		}
 		const value = filename.slice(offset, offset + width);
-		if (index === undefined ? /\D/.test(value) : value !== index) return false;
-		index = value;
+		if (index === undefined) {
+			if (thumbnailPosition ? !positionNumber.test(value) : /\D/.test(value))
+				return "NO_MATCH";
+			index = value;
+		} else if (value !== index) return "NO_MATCH";
 		offset += width;
 	}
-	return true;
+	return "MATCH";
 }
 
 /** Initialization segments may vary once per encoder start. */
@@ -297,9 +388,7 @@ function matchFilename(
 ): FilenameMembership {
 	if (!language) return "UNVERIFIED";
 	if (language.repeatedNumber && !prefix)
-		return matchesRepeatedNumber(language.repeatedNumber, filename)
-			? "MATCH"
-			: "NO_MATCH";
+		return matchRepeatedNumber(language.repeatedNumber, filename);
 	let active = new Set([0]);
 	let steps = 0;
 	for (let at = 0; at < filename.length; at++) {
@@ -419,9 +508,13 @@ export function filenameLanguagesOverlap(
 		return matchFilename(right, left.literal) !== "NO_MATCH";
 	if (options?.bindRepeatedNumber) {
 		if (left.repeatedNumber && right.literal !== undefined)
-			return matchesRepeatedNumber(left.repeatedNumber, right.literal);
+			return (
+				matchRepeatedNumber(left.repeatedNumber, right.literal) !== "NO_MATCH"
+			);
 		if (right.repeatedNumber && left.literal !== undefined)
-			return matchesRepeatedNumber(right.repeatedNumber, left.literal);
+			return (
+				matchRepeatedNumber(right.repeatedNumber, left.literal) !== "NO_MATCH"
+			);
 	}
 	// An intersection between variable patterns is a conservative approximation.
 	const pending: [number, number][] = [[0, 0]];

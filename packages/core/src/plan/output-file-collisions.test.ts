@@ -578,6 +578,52 @@ describe("Azure delivery object ownership", () => {
 		expect(collisions(source("captions.vtt"))).toEqual([]);
 	});
 
+	it.each([
+		["still_3_0.jpg", true],
+		["still_25_5.jpg", true],
+		["still_3.jpg", true],
+		["still_3_%number%.jpg", true],
+		["still_3_.jpg", false],
+		["still_3__0.jpg", false],
+		["still_3_0_1.jpg", false],
+	] as const)("compares thumbnail positions with a sprite writing %s over the same Azure account", (filename, expected) => {
+		const source = plan([mp4("main", "v1080", "media", "main.mp4")], {
+			outputs,
+			thumbnails: [
+				{
+					key: "still",
+					streamKey: "v1080",
+					width: 100,
+					positions: [3, 25.5],
+					pattern: "still_%number%.jpg",
+					destination,
+				},
+			],
+			sprites: [
+				{
+					key: "tile",
+					streamKey: "v540",
+					width: 100,
+					distance: 3,
+					imagesPerFile: 1,
+					filename,
+					destination: copy,
+				},
+			],
+		});
+		expect(collisions(source)).toEqual(expected ? ["sprites[0].filename"] : []);
+		expect(
+			collisions({
+				...source,
+				outputs: source.outputs.map((output) =>
+					output.key === "copy"
+						? { ...output, expectedAccountName: "otheracct" }
+						: output,
+				),
+			}),
+		).toEqual([]);
+	});
+
 	it("reserves runtime HLS Per-Title variants and preserves independent output directories", () => {
 		const template = paired(
 			{ kind: "FMP4", destination: { ...destination, path: "video/{uuid}" } },
@@ -922,6 +968,31 @@ describe("compiler-generated QC mirrors", () => {
 			"aiSceneAnalysis.assetDescription.filename",
 		]);
 	});
+	it("protects a QC mirror from a thumbnail with a fractional position in a nested target", () => {
+		const source = plan([primary], {
+			qc: { vmaf: true, mirrorPath: "analysis/still_25_5" },
+			thumbnails: [
+				{
+					key: "still",
+					streamKey: "v1080",
+					width: 100,
+					positions: [25.5],
+					pattern: "still_%number%/qc/v1080.mp4",
+					destination: { outputKey: "origin", path: "analysis" },
+				},
+			],
+		});
+		expect(collisions(source)).toEqual(["thumbnails[0].pattern"]);
+		expect(
+			collisions(
+				encodingPlanSchema.parse({
+					...source,
+					qc: { vmaf: true, mirrorPath: "analysis/still_25__5" },
+				}),
+			),
+		).toEqual([]);
+	});
+
 	it("reserves supplemental, image and AI outputs but keeps separate names available", () => {
 		const destination = { outputKey: "origin", path: "analysis/qc" };
 		const source = plan([primary], {

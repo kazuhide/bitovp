@@ -747,7 +747,7 @@ function visitAdditionalOutputs(
 		check(
 			thumbnail.destination,
 			thumbnail.pattern,
-			{ ...literal, policyTokens: true },
+			{ ...literal, policyTokens: true, thumbnailPosition: true },
 			`thumbnails[${index}].pattern`,
 			thumbnail.streamKey,
 		);

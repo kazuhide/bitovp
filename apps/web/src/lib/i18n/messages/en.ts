@@ -3220,6 +3220,32 @@ export const en = {
 			quiet: "Digital silence",
 			sampleSpan: "First sample {start} · last sample {end}",
 		},
+		videoCompare: {
+			repeat: "Loop comparison window",
+			open: "Compare video",
+			title: "Video comparison",
+			close: "Close comparison",
+			wipe: "Wipe",
+			split: "Side by side",
+			divider: "Wipe position",
+			input: "Input video",
+			output: "Output video",
+			inputShort: "Input",
+			outputShort: "Output",
+			seek: "Comparison position",
+			jump: "Finding start",
+			previous: "Previous frame",
+			next: "Next frame",
+			frame: "Target #{frame}",
+			delta: "Latest presented frame times (input minus output)",
+			approx:
+				"Compared by elapsed time. Frame steps use measured cadence and are approximate.",
+			noGrid:
+				"Compared by elapsed time. Frame stepping requires a shared measured cadence.",
+			unavailable:
+				"Couldn’t load both verified videos. Try the output preview.",
+			retry: "Reload",
+		},
 		studio: {
 			rule: {
 				VIDEO_FREEZE: "Frozen picture",

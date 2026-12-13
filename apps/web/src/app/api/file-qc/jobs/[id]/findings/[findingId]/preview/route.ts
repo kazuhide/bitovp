@@ -4,16 +4,25 @@ import {
 } from "@/lib/passive-request";
 import { authorizeFileQcRequest } from "@/lib/server/file-qc";
 import {
+	canOpenFileQcPlayback,
 	fileQcPlaybackViewer,
 	issueFileQcPlaybackGrant,
+	readFileQcComparison,
 	readFileQcPlayback,
 	verifyFileQcPlaybackGrant,
 } from "@/lib/server/file-qc-playback";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { serveObjectPreview } from "@/lib/server/object-preview";
-import { fileQcBrowserForCredentialId } from "@/lib/server/storage";
+import { fileQcPlaybackCredentialMatches } from "@/lib/server/storage";
 
 export const runtime = "nodejs";
+
+const previewKeys = new Set([
+	EXPECTED_ORGANIZATION_QUERY,
+	"grant",
+	"compare",
+	"side",
+]);
 
 export async function GET(
 	req: Request,
@@ -25,16 +34,25 @@ export async function GET(
 		return response;
 	};
 	const { id, findingId } = await params;
-	const invalid = invalidIdResponse(id) ?? invalidIdResponse(findingId);
-	if (invalid) return finish(invalid);
 	const url = new URL(req.url);
+	const query = url.searchParams;
+	const compare = query.get("compare")?.toLowerCase() ?? null;
+	const side = query.get("side");
+	const grant = query.get("grant");
+	const invalid =
+		invalidIdResponse(id) ??
+		invalidIdResponse(findingId) ??
+		(compare === null ? null : invalidIdResponse(compare));
+	if (invalid) return finish(invalid);
 	const binding = passiveOrganizationBinding(url, req.method);
 	if (
 		binding.kind !== "bound" ||
-		[...url.searchParams.keys()].some(
-			(key) => key !== EXPECTED_ORGANIZATION_QUERY && key !== "grant",
+		[...query.keys()].some(
+			(key) => !previewKeys.has(key) || query.getAll(key).length !== 1,
 		) ||
-		url.searchParams.getAll("grant").length > 1
+		(side !== null &&
+			(compare === null || (side !== "input" && side !== "output"))) ||
+		(compare !== null && (side === null) !== (grant === null))
 	)
 		return finish(jsonError(400, "Invalid preview request"));
 
@@ -46,29 +64,83 @@ export async function GET(
 			return finish(
 				jsonError(403, "Preview requires the active organization session"),
 			);
-		const preview = await readFileQcPlayback(
-			auth.ctx.prisma,
-			viewer.organizationId,
-			id,
-			findingId,
-		);
-		if (!preview) return finish(jsonError(404, "File QC preview unavailable"));
-		const grant = url.searchParams.get("grant");
-		if (grant === null && req.method === "GET") {
-			const issued = issueFileQcPlaybackGrant(viewer, preview.receipt);
-			if (!issued) return finish(jsonError(403, "Preview session expired"));
-			const resolved = await fileQcBrowserForCredentialId(
-				auth.ctx,
-				preview.target.credentialId,
-				preview.storage,
+		const pair =
+			compare === null
+				? null
+				: await readFileQcComparison(
+						auth.ctx.prisma,
+						viewer.organizationId,
+						id,
+						findingId,
+						compare,
+						auth.canReadPublicationStorage,
+					);
+		if (compare !== null && !pair)
+			return finish(jsonError(404, "File QC preview unavailable"));
+		if (pair && side === null) {
+			if (req.method !== "GET")
+				return finish(jsonError(403, "Preview link is invalid or expired"));
+			const now = Date.now();
+			const inputGrant = issueFileQcPlaybackGrant(
+				viewer,
+				pair.input.receipt,
+				now,
 			);
-			if (!resolved)
+			const outputGrant = issueFileQcPlaybackGrant(
+				viewer,
+				pair.output.receipt,
+				now,
+			);
+			if (!inputGrant || !outputGrant)
+				return finish(jsonError(403, "Preview session expired"));
+			if (
+				!(await canOpenFileQcPlayback(auth.ctx, pair.input)) ||
+				!(await canOpenFileQcPlayback(auth.ctx, pair.output))
+			)
 				return finish(jsonError(404, "File QC preview unavailable"));
-			resolved.browser.dispose?.();
-			return finish(Response.json({ grant: issued, range: preview.range }));
+			return finish(
+				Response.json({
+					inputGrant,
+					outputGrant,
+					range: pair.range,
+					frameGrid: pair.frameGrid,
+				}),
+			);
 		}
+		const single = pair
+			? null
+			: await readFileQcPlayback(
+					auth.ctx.prisma,
+					viewer.organizationId,
+					id,
+					findingId,
+				);
+		if (single && grant === null && req.method === "GET") {
+			const issued = issueFileQcPlaybackGrant(viewer, single.receipt);
+			if (!issued) return finish(jsonError(403, "Preview session expired"));
+			if (!(await canOpenFileQcPlayback(auth.ctx, single)))
+				return finish(jsonError(404, "File QC preview unavailable"));
+			return finish(Response.json({ grant: issued, range: single.range }));
+		}
+		const preview = pair && side ? pair[side] : single;
+		if (!preview) return finish(jsonError(404, "File QC preview unavailable"));
 		if (!grant || !verifyFileQcPlaybackGrant(grant, viewer, preview.receipt))
 			return finish(jsonError(403, "Preview link is invalid or expired"));
+		if (pair) {
+			// The byte server can return the object size on an unsatisfied
+			// range before opening storage. Check both scopes ahead of it.
+			const allowed = await Promise.all(
+				[pair.input, pair.output].map(({ target, storage }) =>
+					fileQcPlaybackCredentialMatches(
+						auth.ctx,
+						target.credentialId,
+						storage,
+					),
+				),
+			);
+			if (!allowed.every(Boolean))
+				return finish(jsonError(404, "File QC preview unavailable"));
+		}
 		return finish(
 			await serveObjectPreview(auth.ctx, req, preview.target, preview.storage),
 		);

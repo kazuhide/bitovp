@@ -18,6 +18,31 @@ provide Live Units or a sum across overlapping labels.
 For failures, use the job/channel lists and system queue status rather than
 assuming the usage dashboard is an incident monitor.
 
+## Compare video in File QC
+
+Open a finished output in **File QC** (`/qc/files`) and select a timed video
+finding. Choose **Compare video** to load the linked input (A) and the
+output (B). **Preview finding interval** still plays the output alone.
+
+- Drag the **Wipe** divider or focus it and press the arrow keys. Choose
+  **Side by side** to keep both pictures visible.
+- Playback starts paused at **Finding start**. The amber part of the scrubber
+  marks the finding. Up to two seconds on either side show how it begins
+  and ends. **Loop comparison window** repeats the whole window.
+- The output drives elapsed time from the first picture in each file.
+  A − B compares the latest presented frame timestamps in milliseconds.
+  A dash means a timestamp is missing. A zero difference says nothing about
+  picture content. Check for edits or extra slates before judging a match.
+- **Previous frame** and **Next frame** use a shared constant frame period
+  measured during both scans. The target number starts at 1. Browser seeks
+  are approximate. Without a common measured period, use the time slider.
+
+Comparison requires an operator session and two accessible, versioned
+S3-compatible objects with completed full scans. Each MP4 must have one
+H.264 video starting at zero and cover the finding. Open the comparison
+again to renew expired access. Reviewing the videos leaves the verdict
+and publication status unchanged.
+
 ## Review audio in File QC
 
 In **File QC** (`/qc/files`), open a finished output with a linked intake.

@@ -12,6 +12,13 @@ export const installedFileQcObject = {
 	hostname: "synthetic-installed-media.media-fixture.internal",
 };
 
+export const installedFileQcInput = {
+	...installedFileQcObject,
+	key: "qc-reference-input.mp4",
+	versionId: "installed-file-qc-input-v1",
+	etag: '"synthetic-installed-qc-input"',
+};
+
 /** The internal-only object fixture has two fixed MP4s and no writes. */
 export function installedObjectHandler(objects) {
 	return (request, response) => {
@@ -26,24 +33,33 @@ export function installedObjectHandler(objects) {
 			/^\/(tenant-fixture-(?:alpha|beta))\/(?:clip\.mp4|qc-fixture\/qc\/v720\.mp4)$/.exec(
 				requestPath,
 			);
-		const fileQc = fileQcUrl?.pathname === `/${installedFileQcObject.key}`;
+		const fileQc = [installedFileQcObject, installedFileQcInput].find(
+			(source) => fileQcUrl?.pathname === `/${source.key}`,
+		);
 		const list =
 			request.method === "GET" &&
 			fileQcUrl?.pathname === "/" &&
 			fileQcUrl.searchParams.get("list-type") === "2";
+		// Keep the storage admission fixture unchanged. The linked intake is
+		// available only through the versioned preview read.
+		const source = list ? installedFileQcObject : fileQc;
 		const object = objects.get(
-			fileQc || list ? "tenant-fixture-alpha" : legacy?.[1],
+			source === installedFileQcInput
+				? "tenant-fixture-beta"
+				: source
+					? "tenant-fixture-alpha"
+					: legacy?.[1],
 		);
 		if (!object || !["GET", "HEAD"].includes(request.method)) {
 			response.writeHead(404).end();
 			return;
 		}
 		const { bytes } = object;
-		const key = fileQc || list ? installedFileQcObject.accessKeyId : object.key;
-		const etag = fileQc || list ? installedFileQcObject.etag : object.etag;
+		const key = source?.accessKeyId ?? object.key;
+		const etag = source?.etag ?? object.etag;
 		const version = fileQcUrl?.searchParams.getAll("versionId") ?? [];
 		const admissionHead =
-			fileQc &&
+			fileQc === installedFileQcObject &&
 			request.method === "HEAD" &&
 			version.length === 0 &&
 			request.headers["if-match"] === undefined &&
@@ -56,7 +72,7 @@ export function installedObjectHandler(objects) {
 				!admissionHead &&
 				(request.headers["if-match"] !== etag ||
 					version.length !== 1 ||
-					version[0] !== installedFileQcObject.versionId))
+					version[0] !== fileQc.versionId))
 		) {
 			response.writeHead(412).end();
 			return;
@@ -95,7 +111,7 @@ export function installedObjectHandler(objects) {
 				"content-type": "video/mp4",
 				"content-length": slice.length,
 				etag,
-				...(fileQc && { "x-amz-version-id": installedFileQcObject.versionId }),
+				...(fileQc && { "x-amz-version-id": fileQc.versionId }),
 				...(bounds && {
 					"content-range": `bytes ${start}-${end}/${bytes.length}`,
 				}),

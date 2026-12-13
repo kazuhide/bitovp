@@ -161,6 +161,21 @@ export function fileQcPlaybackRange(
 	return { startSeconds: startSec, endSeconds: endSec };
 }
 
+/** Shift normalized times in integer ticks. Adding two seconds in binary
+ * can otherwise expose a whole extra frame at an exclusive boundary. */
+export function fileQcComparisonBoundary(seconds: number, offset: -2 | 2) {
+	const us = Math.round(seconds * 1e6);
+	const shifted = us + offset * 1e6;
+	return Math.max(
+		0,
+		Number.isSafeInteger(us) &&
+			Number.isSafeInteger(shifted) &&
+			us / 1e6 === seconds
+			? shifted / 1e6
+			: seconds + offset,
+	);
+}
+
 export function isActiveFileQcStatus(status: FileQcStatus) {
 	return status !== "FINISHED" && status !== "ERROR" && status !== "CANCELED";
 }

@@ -10,6 +10,8 @@ export const installedFileQcObject: Readonly<{
 	hostname: string;
 }>;
 
+export const installedFileQcInput: typeof installedFileQcObject;
+
 export function installedObjectHandler(
 	objects: ReadonlyMap<string, { key: string; bytes: Buffer; etag: string }>,
 ): RequestListener;

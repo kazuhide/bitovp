@@ -152,7 +152,7 @@ export function ReviewNavigator({
 			<ul
 				aria-label={t("fileQc.studio.findings")}
 				ref={list}
-				className="max-h-72 min-h-24 flex-1 divide-y divide-zinc-800 overflow-auto lg:max-h-96 lg:basis-0"
+				className="max-h-72 min-h-24 flex-1 divide-y divide-zinc-800 overflow-auto lg:max-h-none lg:basis-0"
 			>
 				{items.map((item, i) => {
 					const Icon = item.category.startsWith("AUDIO")

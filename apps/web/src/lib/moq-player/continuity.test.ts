@@ -45,6 +45,35 @@ describe("live MoQ frame continuity", () => {
 		frame(3_605_040);
 		expect(evidence.snapshot(3_605_040, 3_705_040).currentMs).toBe(40);
 	});
+	it.each([
+		"frame",
+		"snapshot",
+		"interruption",
+	] as const)("does not seed a new window with a frozen video after a %s gap", (trigger) => {
+		const evidence = createMoqContinuity();
+		evidence.frame("rendered", 1, 0, 0, 0);
+		evidence.frame("rendered", 2, 100, 100, 0.1);
+		if (trigger === "snapshot") evidence.snapshot(3100, 3100);
+		if (trigger === "interruption") evidence.interrupt();
+		evidence.frame("rendered", 2, 3100, 3100, 3.1);
+		evidence.frame("rendered", 2, 4000, 4000, 4);
+		evidence.frame("rendered", 3, 5900, 5900, 5.9);
+		expect(evidence.snapshot(5900, 5900)).toEqual({
+			basis: null,
+			currentMs: null,
+			longestMs: 100,
+			interruptions: 1,
+		});
+		evidence.frame("rendered", 4, 5950, 5950, 5.95);
+		expect(evidence.snapshot(5950, 5950).currentMs).toBe(50);
+	});
+	it("requires a new media timestamp to resume after a gap", () => {
+		const evidence = createMoqContinuity();
+		evidence.frame("presented", 1, 0, 0, 0);
+		evidence.frame("presented", 2, 3000, 3000, 0);
+		evidence.frame("presented", 3, 5500, 5500, 5.5);
+		expect(evidence.snapshot(5500, 5500).currentMs).toBeNull();
+	});
 	it("requires both rendered counter and media time to advance", () => {
 		const observation = createMoqContinuity();
 		observation.frame("rendered", 1, 0, 0, 0);

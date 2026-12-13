@@ -14,7 +14,7 @@ export type MoqContinuity = {
 /** Count only the observed span from the first through the latest advancing
  * image. Both clocks must keep moving normally across device sleep. */
 export function createMoqContinuity() {
-	let first = 0;
+	let first: number | null = null;
 	let last = 0;
 	let lastWall = 0;
 	let basis: Basis | null = null;
@@ -24,8 +24,9 @@ export function createMoqContinuity() {
 	let interruptions = 0;
 
 	function interrupt() {
-		if (basis && last > first) interruptions++;
-		basis = null;
+		if (first !== null && last > first) interruptions++;
+		// Keep the last sample so a repeated timeupdate cannot start a new span.
+		first = null;
 	}
 
 	function age(at: number, wall: number) {
@@ -71,16 +72,16 @@ export function createMoqContinuity() {
 				age(at, wall) >= MOQ_FRAME_GAP_MS)
 		)
 			interrupt();
-		if (!basis) {
-			first = at;
-			basis = source;
-		} else {
-			// A running media clock, a decoded counter or an unchanged surface alone
-			// cannot extend the window. Canvas counts already require distinct pixels.
-			if (count === lastCount || mediaTime === lastMediaTime || at === last)
-				return;
-			longestMs = Math.max(longestMs ?? 0, at - first);
-		}
+		// Both video signals must change, including after a gap or interruption.
+		// Canvas counts already require distinct pixels.
+		if (
+			basis === source &&
+			(count === lastCount || mediaTime === lastMediaTime || at === last)
+		)
+			return;
+		if (first === null) first = at;
+		else longestMs = Math.max(longestMs ?? 0, at - first);
+		basis = source;
 		last = at;
 		lastWall = wall;
 		lastCount = count;
@@ -90,11 +91,13 @@ export function createMoqContinuity() {
 	function snapshot(at: number, wall: number): MoqContinuity {
 		const elapsed = age(at, wall);
 		if (elapsed >= MOQ_FRAME_GAP_MS) interrupt();
-		const fresh =
-			basis !== null && last > first && elapsed < MOQ_FRAME_FRESH_MS;
+		const currentMs =
+			first !== null && last > first && elapsed < MOQ_FRAME_FRESH_MS
+				? last - first
+				: null;
 		return {
-			basis: fresh ? basis : null,
-			currentMs: fresh ? last - first : null,
+			basis: currentMs === null ? null : basis,
+			currentMs,
 			longestMs,
 			interruptions,
 		};

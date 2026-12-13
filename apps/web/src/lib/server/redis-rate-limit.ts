@@ -35,6 +35,16 @@ end
 return 1
 `;
 
+// A positive heartbeat registration selects the larger rate budget only.
+// The receiver still resolves the registration and signature on every delivery.
+const HEARTBEAT = `
+if tonumber(ARGV[1]) > 0 then
+  redis.call('SET',KEYS[1],'1','PX',ARGV[1])
+  return 1
+end
+return redis.call('EXISTS',KEYS[1])
+`;
+
 const DEADLINE_MS = 1000;
 function redisKey(kind: string, scope: string, key: string) {
 	const digest = createHash("sha256").update(key).digest("hex");
@@ -114,6 +124,8 @@ export function createRedisRateStore(url: () => string | undefined) {
 				rate,
 				consume ? 1 : 0,
 			),
+		heartbeat: (key: string, ttlMs = 0) =>
+			evaluate(HEARTBEAT, redisKey("registration", "hb", key), ttlMs),
 		close() {
 			connection?.client.disconnect();
 			connection = undefined;

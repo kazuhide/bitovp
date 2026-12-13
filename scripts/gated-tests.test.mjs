@@ -90,7 +90,7 @@ test("the required Redis run registers clip availability and VOD Worker crash re
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
 			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
-			"src/lib/server/rate-limit.redis.integration.test.ts": 3,
+			"src/lib/server/rate-limit.redis.integration.test.ts": 4,
 		},
 	});
 	assert.equal(REDIS.servers.CLIP_AVAILABILITY_TEST_REDIS_URL, 16382);
@@ -222,7 +222,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 30);
 	assert.equal(total([REDIS.queues]), 5);
-	assert.equal(total([REDIS.web]), 13);
+	assert.equal(total([REDIS.web]), 14);
 });
 
 test("a plain run may skip the tests that another job runs", () => {
@@ -236,7 +236,7 @@ test("a plain run may skip the tests that another job runs", () => {
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. S3 watch-folder
 		// events add four PostgreSQL cases. File QC adds three round trips.
-		["@bitovp/web", 433],
+		["@bitovp/web", 434],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -1124,7 +1124,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 		"Redis server 8.10.3",
 		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
 		"@bitovp/worker: 5 queue tests passed against Redis and PostgreSQL, 0 skipped",
-		"@bitovp/web: 13 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
+		"@bitovp/web: 14 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
 	]);
 	const child = {
 		PATH: "/tools/bin",

@@ -4,6 +4,7 @@ import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	createFixedWindowLimiter,
+	createHeartbeatLookup,
 	createTokenBucketLimiter,
 } from "./rate-limit";
 import { createRedisRateStore } from "./redis-rate-limit";
@@ -50,6 +51,32 @@ describe.runIf(Boolean(redisUrl))("Shared Web rate budgets", () => {
 		await inspector.pexpire(stored, 1);
 		await delay(20);
 		expect(await first.check(key)).toBe(true);
+	});
+	it("keeps three waves of 100 registered heartbeats out of the general budget across alternating replicas", async () => {
+		const org = randomUUID();
+		const client = randomUUID();
+		const tokens = Array.from({ length: 100 }, () => randomUUID());
+		const first = createHeartbeatLookup(a);
+		const second = createHeartbeatLookup(b);
+		const registered = vi.fn(async () => true);
+		for (const receive of [first, second, first]) {
+			const admissions = await Promise.all(
+				tokens.map((hash) => receive(client, org, hash, registered)),
+			);
+			expect(admissions.every((value) => value === true)).toBe(true);
+		}
+		expect(registered).toHaveBeenCalledTimes(100);
+		const hash = tokens[0];
+		if (!hash) throw new Error("Missing fixture");
+		const missing = vi.fn(async () => false);
+		expect(await second(client, randomUUID(), hash, missing)).toBe(false);
+		expect(missing).toHaveBeenCalledOnce();
+		const entries = await inspector.keys("bitovp:rate:v1:registration:hb:*");
+		const key = entries[0];
+		if (!key) throw new Error("Missing registration admission");
+		expect(key).not.toContain(org);
+		expect(key).not.toContain(hash);
+		expect(await inspector.pttl(key)).toBeGreaterThan(40_000);
 	});
 	it("uses the server clock for refill, keeps peek read-only, and charges each failure once", async () => {
 		const scope = randomUUID();

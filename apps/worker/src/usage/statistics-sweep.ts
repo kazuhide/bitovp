@@ -40,6 +40,16 @@ export const USAGE_SWEEP_CHUNK_DAYS = 25;
 export const USAGE_SWEEP_INTERVAL_MS = 6 * 60 * 60_000;
 export const USAGE_SWEEP_FIRST_DELAY_MS = 30_000;
 
+/** Start the six-hour cadence with the first delayed pass. Counting from
+ * boot would put the next tick inside the first pass's Redis cooldown. */
+export function scheduleUsageSweep(tick: () => void) {
+	const initial = setTimeout(() => {
+		tick();
+		setInterval(tick, USAGE_SWEEP_INTERVAL_MS).unref();
+	}, USAGE_SWEEP_FIRST_DELAY_MS);
+	initial.unref();
+}
+
 /** A successful aggregate window proves omitted quiet days, never malformed rows. */
 export function completeUsageWindow(
 	rows: ProviderDailyStatistics[],

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { summarizeRunHeartbeats } from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	createPrismaClient,
@@ -145,12 +146,16 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				endedAt: stale,
 				outputPrefix: "",
 			};
+			const summary = summarizeRunHeartbeats(
+				[{ at: stale, raw: {}, deltas: {} }],
+				{ computedAt: new Date().toISOString() },
+			);
 			const done = await a.liveChannelRun.create({
 				data: {
 					...ended,
 					seq: 1,
 					heartbeatSummaryAt: stale,
-					heartbeatSummary: { sampleCount: 2 },
+					heartbeatSummary: summary,
 				},
 			});
 			const pending = await a.liveChannelRun.create({
@@ -172,6 +177,46 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					{ ...beat, liveChannelRunId: done.id, at: new Date() },
 					{ ...beat, liveChannelRunId: pending.id },
 					{ ...beat, liveChannelId: active.id, liveChannelRunId: running.id },
+				],
+			});
+			// Retrying an ERROR run without terminal evidence clears its summary
+			// and may fail before a replacement heartbeat is available.
+			const failed = await a.liveChannel.create({
+				data: { name: "Retryable", status: "ERROR", plan: {} },
+			});
+			const retryable = await a.liveChannelRun.create({
+				data: {
+					...ended,
+					liveChannelId: failed.id,
+					status: "ERROR",
+					seq: 1,
+					heartbeatSummary: summary,
+					heartbeatSummaryAt: stale,
+				},
+			});
+			const malformed = await a.liveChannelRun.create({
+				data: {
+					...ended,
+					seq: 3,
+					heartbeatSummary: { ...summary, packets: null },
+					heartbeatSummaryAt: stale,
+				},
+			});
+			const empty = await a.liveChannelRun.create({
+				data: {
+					...ended,
+					seq: 4,
+					heartbeatSummary: summarizeRunHeartbeats([], {
+						computedAt: new Date().toISOString(),
+					}),
+					heartbeatSummaryAt: stale,
+				},
+			});
+			await a.liveHeartbeat.createMany({
+				data: [
+					{ ...beat, liveChannelId: failed.id, liveChannelRunId: retryable.id },
+					{ ...beat, liveChannelRunId: malformed.id },
+					{ ...beat, liveChannelRunId: empty.id },
 				],
 			});
 			const sample = {
@@ -198,7 +243,12 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(await a.alertEvent.count()).toBe(2);
 			expect(await a.alertEvent.count({ where: { resolvedAt: null } })).toBe(1);
 			expect(await a.startupSample.count()).toBe(3);
-			expect(await a.liveHeartbeat.count()).toBe(3);
+			expect(await a.liveHeartbeat.count()).toBe(6);
+			for (const run of [retryable, malformed, empty]) {
+				expect(
+					await a.liveHeartbeat.count({ where: { liveChannelRunId: run.id } }),
+				).toBe(1);
+			}
 			expect(
 				await a.liveHeartbeat.count({
 					where: { liveChannelRunId: pending.id },
@@ -213,7 +263,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				where: { id: pending.id },
 				data: {
 					heartbeatSummaryAt: new Date(),
-					heartbeatSummary: { sampleCount: 1 },
+					heartbeatSummary: summary,
 				},
 			});
 			expect(await pruneTenantHistory(a, policy)).toMatchObject({
@@ -226,6 +276,24 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				startup: 0,
 				heartbeat: 0,
 			});
+			await a.liveChannelRun.update({
+				where: { id: retryable.id },
+				data: { providerTerminalAt: stale },
+			});
+			await a.$transaction(async (tx) => {
+				await tx.$queryRaw`SELECT id FROM "LiveChannelRun" WHERE id=${retryable.id}::uuid FOR UPDATE`;
+				expect(await pruneTenantHistory(a, policy)).toMatchObject({
+					heartbeat: 0,
+				});
+			});
+			expect(await pruneTenantHistory(a, policy)).toMatchObject({
+				heartbeat: 1,
+			});
+			expect(
+				await a.liveHeartbeat.count({
+					where: { liveChannelRunId: retryable.id },
+				}),
+			).toBe(0);
 		});
 	},
 );

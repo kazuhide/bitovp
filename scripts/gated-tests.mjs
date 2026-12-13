@@ -137,7 +137,7 @@ export const REDIS = {
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
 			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
-			"src/lib/server/rate-limit.redis.integration.test.ts": 3,
+			"src/lib/server/rate-limit.redis.integration.test.ts": 4,
 		},
 	},
 	servers: {

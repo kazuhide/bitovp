@@ -4,8 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	createUsageStatisticsProvider,
 	localCalendarDay,
+	scheduleUsageSweep,
 	sweepUsageStatistics,
 	USAGE_SWEEP_CHUNK_DAYS,
+	USAGE_SWEEP_FIRST_DELAY_MS,
+	USAGE_SWEEP_INTERVAL_MS,
 	type UsageStatisticsProvider,
 	usageSweepFrom,
 } from "./statistics-sweep";
@@ -108,6 +111,27 @@ function fakePrisma(
 const NOW = new Date("2026-09-06T12:00:00Z");
 const day = (key: string) => new Date(`${key}T00:00:00.000Z`);
 const keyOf = (d: unknown) => (d as Date).toISOString().slice(0, 10);
+
+it("schedules the second refresh a full coordination interval after the first pass", () => {
+	vi.useFakeTimers();
+	try {
+		const tick = vi.fn();
+		scheduleUsageSweep(tick);
+		vi.advanceTimersByTime(USAGE_SWEEP_FIRST_DELAY_MS - 1);
+		expect(tick).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(tick).toHaveBeenCalledTimes(1);
+		for (let calls = 2; calls <= 3; calls++) {
+			vi.advanceTimersByTime(USAGE_SWEEP_INTERVAL_MS - 1);
+			expect(tick).toHaveBeenCalledTimes(calls - 1);
+			vi.advanceTimersByTime(1);
+			expect(tick).toHaveBeenCalledTimes(calls);
+		}
+	} finally {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	}
+});
 
 describe("usageSweepFrom", () => {
 	it("backfills the retention window without a cursor and re-reads the trailing days behind one, never before the edge", () => {

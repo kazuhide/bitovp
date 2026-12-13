@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runInOrganization } from "./scope";
 import { createSweepCoordinator } from "./sweep-coordinator";
@@ -50,4 +52,16 @@ it("renews only the current owner and drops same-process overlaps until it settl
 	expect(redis.eval).toHaveBeenCalledTimes(3);
 	await vi.advanceTimersByTimeAsync(30_000);
 	expect(redis.eval).toHaveBeenCalledTimes(3);
+});
+
+it("keeps host-specific VMAF permissions and probe STOP recovery independent of Redis admission", () => {
+	const entry = readFileSync(join(__dirname, "../index.ts"), "utf8");
+	expect(entry).toMatch(
+		/const cloudReconcile = \(\) =>\s*vmafRuntime\s*\.reconcileCloud\(\)/,
+	);
+	expect(entry).toContain("setTenantInterval(cloudReconcile, 30_000)");
+	expect(entry).toMatch(
+		/setTenantInterval\(\s*\(\) =>\s*sweepAbandonedProbes\(new Date\(\)\)/,
+	);
+	expect(entry).not.toMatch(/coordinate\(\s*"(cloud-vmaf|abandoned-probes)"/);
 });

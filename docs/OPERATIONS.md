@@ -172,6 +172,10 @@ its own expiring budget, shared across replicas and restarts. Keys contain
 digests of client identifiers. Redis provides the clock for token refills.
 Sign-in and setup debit their failure budgets only after a failed check.
 The CPU concurrency limit and the additional account backoff remain local.
+Replicas also share confirmed per-encoding heartbeat registrations for one
+minute when selecting the webhook rate budget. The receiver resolves the
+current registration and verifies the signature on every delivery before
+recording it.
 
 A depleted budget returns HTTP 429. A failed Redis check returns HTTP 503.
 The Web process stops waiting after one second and allows another connection
@@ -183,16 +187,19 @@ Redis URL and isolated unit tests use local counters.
 
 Workers sharing a Redis database coordinate polling per organization for
 watch folders, library analysis, usage statistics, origin monitoring,
-inspection recovery, abandoned probes, cloud VMAF and history cleanup.
+inspection recovery and history cleanup. The first usage refresh runs after
+30 seconds. Later refreshes follow six hours apart.
 A replica renews its claim every ten seconds while the pass runs. An idle
 claim suppresses redundant passes until the next interval. A lost worker's
 active claim expires after 30 seconds. A failed Redis admission skips that
 pass. The next scheduled pass retries it.
 
 Database claims and queue job IDs remain authoritative after failover.
-Host-local cleanup, hardware availability, urgent stop recovery and
-event-driven work keep their existing ownership rules. These settings do
-not make worker-local files available to another host.
+Cloud VMAF recovery runs on each host because cloud permissions can differ.
+A worker can still reconcile cloud resources and recover abandoned probes
+during a Redis outage. Host-local cleanup, hardware availability, urgent stop
+recovery and event-driven work keep their existing ownership rules. Each
+host remains responsible for its local files.
 
 ### Redis queue memory
 
@@ -469,6 +476,25 @@ reconciliation deadline while all terminal hooks are registered.
 
 ## History retention
 
+### Upgrade tenant history indexes on native Linux
+
+`20261213141000_tenant_history_indexes` creates four indexes. When the
+running release predates this migration, the native updater returns
+`WAIT_DEPLOY` even if the SQL is already applied. Follow the
+[coordinated native schema and application cutover](./DATABASE-UPGRADES.md#add-structural-file-qc-acquisition)
+using one reviewed release. Pause native activation, close admission, drain
+work and stop writers. Verify a database backup and test restore. Budget
+disk space and time for index creation on the history tables.
+
+Use the administrative migration wrapper and verify the migration ledger.
+Advance Web and all Workers together. Confirm their release identity,
+health and queue connections before resuming updates and admission. Leave
+optional deletion disabled until the retention schedule is approved.
+For rollback, stop writers and reconcile any new work and pruned data
+before restoring the matching previous release and database backup.
+
+### Configure optional history deletion
+
 Before enabling automatic deletion, agree on retention periods, archive any
 required records and check backups. Set the same values on all worker replicas.
 A blank value or `0` disables the corresponding policy. Each option applies
@@ -491,8 +517,11 @@ It cannot restore deleted rows or remove copies from backups.
 
 Heartbeat history is retained for seven days per channel. Monitoring prunes
 active channels. The worker also checks stopped and failed channels every
-minute, preserving run-linked samples until an ended run has a summary.
-Avoid manually deleting live history while alerts depend on it.
+minute. It retains run-linked samples until a readable summary covers their
+timestamps. An `ERROR` run also needs a provider terminal timestamp because a
+retry can clear its summary. Legacy samples without a run are eligible on
+stopped channels only. Avoid manually deleting live history while alerts
+depend on it.
 
 During channel changes, background heartbeat and terminal updates may wait for
 the next monitoring sweep so cancellation can finish promptly. A skipped

@@ -231,8 +231,8 @@ import {
 import { createUsageBackfillProcessor } from "./usage/statistics-backfill";
 import {
 	createUsageStatisticsProvider,
+	scheduleUsageSweep,
 	sweepUsageStatistics,
-	USAGE_SWEEP_FIRST_DELAY_MS,
 	USAGE_SWEEP_INTERVAL_MS,
 } from "./usage/statistics-sweep";
 import {
@@ -292,9 +292,6 @@ function runTenantTick(run: () => unknown): void {
 }
 function setTenantInterval(run: () => unknown, ms: number) {
 	return setInterval(() => runTenantTick(run), ms);
-}
-function setTenantTimeout(run: () => unknown, ms: number) {
-	return setTimeout(() => runTenantTick(run), ms);
 }
 const cipher = cipherFromEnv();
 const credentials = createCredentialStore(prisma, cipher);
@@ -1148,8 +1145,7 @@ const runUsageSweep = coordinate("usage", USAGE_SWEEP_INTERVAL_MS, async () => {
 		})
 		.catch((err) => console.error("[usage-sweep] tick failed:", err));
 });
-setTenantTimeout(runUsageSweep, USAGE_SWEEP_FIRST_DELAY_MS).unref();
-setTenantInterval(runUsageSweep, USAGE_SWEEP_INTERVAL_MS).unref();
+scheduleUsageSweep(() => runTenantTick(runUsageSweep));
 runTenantTick(() => registrarLoop.run());
 setTenantInterval(
 	() => registrarLoop.run(),
@@ -1643,13 +1639,14 @@ const vmafRuntime = await createVmafWorkerServices({
 	vmafWorkDir,
 	feederSpoolDir,
 });
-const cloudReconcile = coordinate("cloud-vmaf", 30_000, () =>
+// VMAF cleanup uses host-specific cloud permissions. Every worker must be
+// able to recover billable resources independently, including during Redis outages.
+const cloudReconcile = () =>
 	vmafRuntime
 		.reconcileCloud()
 		.catch(() =>
 			console.error("[vmaf:cloud] resource reconciliation needs attention"),
-		),
-);
+		);
 setTenantInterval(cloudReconcile, 30_000).unref();
 void runTenantTick(() => cloudReconcile());
 
@@ -1925,15 +1922,15 @@ setTenantInterval(
 
 // #160 PR4 §4: the out-of-process probe teardown — a dead runner's RUNNING
 // probe is stopped by the next minute's pass, independent of any batch job.
+// STOP recovery must still run when Redis cannot grant sweep leases.
 setTenantInterval(
-	coordinate("abandoned-probes", 60_000, () => {
-		return sweepAbandonedProbes(new Date()).catch((err) =>
+	() =>
+		sweepAbandonedProbes(new Date()).catch((err) =>
 			console.error(
 				"probe reconcile failed:",
 				err instanceof Error ? err.message : err,
 			),
-		);
-	}),
+		),
 	60_000,
 ).unref();
 

@@ -54,7 +54,11 @@ import {
 } from "../reset/lost-encodings";
 import { qcVmafEnabled } from "../settings/feature-flags";
 import { unresolvableModelMessage } from "../vmaf/model-error";
-import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
+import {
+	needsAzureSetupCheck,
+	preflightAzureEncoderCredentials,
+	vodAzureAccountCheck,
+} from "./azure-encoder-admission";
 import {
 	CancelRequested,
 	type ExecutorContext,
@@ -863,6 +867,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let plan: ReturnType<typeof encodingPlanSchema.parse>;
 		let entries: ReturnType<typeof stepLogSchema.parse>;
 		let resolveCredential = deps.resolveCredential;
+		let checkAzure: ReturnType<typeof vodAzureAccountCheck>;
+		let azureProvisioningChecked = false;
 		let stagedPublication:
 			| { io: QualifiedFileQcStaging; ownerAccountId: string }
 			| undefined;
@@ -1016,11 +1022,21 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					}
 				} else if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
-				if (!cleanupOnly && !stagedPublication)
-					resolveCredential = await preflightAzureEncoderCredentials(
+				if (!cleanupOnly && !stagedPublication) {
+					checkAzure = vodAzureAccountCheck(
+						plan,
 						entries,
 						deps.resolveCredential,
 					);
+					if (checkAzure && needsAzureSetupCheck(entries)) {
+						resolveCredential = await checkAzure();
+						azureProvisioningChecked = true;
+					}
+					resolveCredential = await preflightAzureEncoderCredentials(
+						entries,
+						resolveCredential,
+					);
+				}
 				// Cleanup uses saved provider resources. Source receipts and scoring
 				// capability can change without invalidating their recorded owner.
 				if (
@@ -1156,6 +1172,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
+						...(checkAzure && {
+							// The executor checks the first send. An SDK retry may follow
+							// a long backoff and its own CREATED status reconciliation.
+							beforeSend: async (attempted: boolean) => {
+								if (attempted) await beforeAzureDispatch(true);
+							},
+						}),
 						...(stagedPublication && {
 							beforeSend: async (attempted) => {
 								if (!heldAt) throw new AttemptLeaseLostError(encodingJobId);
@@ -1381,6 +1404,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			}
 			return fresh.cancelRequested === true;
 		};
+		const beforeAzureDispatch = async (attempted: boolean) => {
+			await checkAzure?.();
+			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
+			if (await checkCancel())
+				throw new CancelRequested(stampStep ?? "start", !attempted);
+		};
 		const roleManifests = recordedRoleManifests(entries, outputKinds);
 		const recordedAccountMatches = (entry: StepLogEntry) =>
 			entry.resourceAccount
@@ -1582,6 +1611,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				plan.renditions.map(({ key, codec }) => [`stream:${key}`, codec]),
 			),
 			resolveCredential,
+			beforeVodStart: checkAzure ? () => beforeAzureDispatch(false) : undefined,
 			captureIngestInput: captureIngestInput
 				? (input: { operation: CompiledOperation; encodingId: string }) =>
 						captureIngestInput({
@@ -1929,6 +1959,21 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				const inspectStartOnResume =
 					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
 				try {
+					// A poll can span a credential change. Recheck at the next
+					// provisioning boundary, before reusing an Azure output to
+					// create a post-encoding manifest or a deferred delivery.
+					if (checkAzure) {
+						if (entry.kind.startsWith("AWAIT_"))
+							azureProvisioningChecked = false;
+						else if (
+							!azureProvisioningChecked &&
+							entry.kind.startsWith("CREATE_")
+						) {
+							await checkAzure();
+							if (await checkCancel()) return await finalizeCancel();
+							azureProvisioningChecked = true;
+						}
+					}
 					if (stagedPublication && entry.kind === "START_ENCODING") {
 						const providerEncodingId = soleStep && ids.get(soleStep);
 						if (!providerEncodingId)

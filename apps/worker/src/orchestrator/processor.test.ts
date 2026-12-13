@@ -5347,6 +5347,204 @@ it.each([
 	}
 });
 
+describe("VOD Azure account pins", () => {
+	const credential = (accountName: string): ResolvedCredential => ({
+		provider: "AZURE_BLOB",
+		config: { accountName },
+		secret: { accountKey: "fixture" },
+	});
+	function pinned(
+		side: "inputs" | "outputs" = "outputs",
+		resume = true,
+		postEncoding = false,
+	) {
+		const plan = encodingPlanSchema.parse({
+			...basePlan,
+			bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+			...(postEncoding
+				? { generation: { ...basePlan.generation, timing: "POST_ENCODING" } }
+				: {}),
+			[side]: basePlan[side].map((io) => ({
+				key: io.key,
+				kind: "AZURE",
+				credentialId: azureCredentialId,
+				container: "media",
+				expectedAccountName: "original",
+			})),
+		});
+		const stepLog = initStepLog(compilePlan(plan));
+		const start = stepLog.find((entry) => entry.kind === "START_ENCODING");
+		if (!start) throw new Error("Missing START fixture");
+		if (resume)
+			for (const entry of stepLog) {
+				if (entry === start) break;
+				Object.assign(entry, {
+					status: "DONE",
+					resourceId:
+						entry.kind === "CREATE_ENCODING" ? "bm-encoding" : entry.step,
+				});
+			}
+		const h = setup({
+			plan,
+			stepLog,
+			...(resume ? { bitmovinEncodingId: "bm-encoding" } : {}),
+		});
+		const resolve = vi
+			.mocked(h.deps.resolveCredential)
+			.mockResolvedValue(credential("rotated"));
+		return {
+			...h,
+			start,
+			resolve,
+			run: () => h.processor({ encodingJobId: JOB_ID }),
+		};
+	}
+	it.each([
+		"inputs",
+		"outputs",
+	] as const)("checks a single pinned Azure %s account before provisioning and on DONE replay", async (side) => {
+		for (const resume of [false, true]) {
+			const h = pinned(side, resume);
+			await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+			expect(h.row.status).toBe("ERROR");
+			expect(h.resolve).toHaveBeenCalledExactlyOnceWith(azureCredentialId);
+			expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+			expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		}
+	});
+	it.each([
+		"RUNNING",
+		"PENDING",
+	] as const)("reconciles a %s START before deciding if saved Azure outputs need revalidation", async (status) => {
+		for (const remote of ["CREATED", "RUNNING", "QUEUED", "FINISHED"]) {
+			const h = pinned();
+			Object.assign(h.start, { status, startedAt: "2026-06-10T00:00:00.000Z" });
+			vi.mocked(h.sdk.getEncodingStatus).mockResolvedValueOnce({
+				status: remote,
+			});
+			if (remote === "CREATED") {
+				await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+				expect(h.resolve).toHaveBeenCalledExactlyOnceWith(azureCredentialId);
+			} else {
+				await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+				expect(h.resolve).not.toHaveBeenCalled();
+			}
+			expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		}
+	});
+	it("keeps monitoring a committed START when a pinned account is unavailable", async () => {
+		const h = pinned();
+		h.start.status = "DONE";
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.resolve).not.toHaveBeenCalled();
+	});
+	it("honors cancellation without opening the rotated pinned credential", async () => {
+		const h = pinned();
+		h.row.cancelRequested = true;
+		await expect(h.run()).resolves.toMatchObject({ status: "CANCELED" });
+		expect(h.resolve).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("completes an active encoding poll before refusing a new manifest START on the rotated account", async () => {
+		const h = pinned("outputs", true, true);
+		h.start.status = "DONE";
+		await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createHlsManifest).not.toHaveBeenCalled();
+		expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+	});
+	it("refuses an unreadable saved credential without persisting resolver diagnostics", async () => {
+		const h = pinned();
+		h.resolve.mockRejectedValue(new Error("synthetic private detail"));
+		await expect(h.run()).rejects.toThrow(
+			/Azure storage account could not be verified/,
+		);
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(JSON.stringify([h.row, h.emitted])).not.toContain(
+			"synthetic private detail",
+		);
+	});
+	it("rechecks the pin after the resource was admitted and before starting", async () => {
+		const h = pinned();
+		h.resolve.mockResolvedValueOnce(credential("original"));
+		await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+		expect(h.resolve).toHaveBeenCalledTimes(2);
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("uses the admitted account for a new output and checks it again before START", async () => {
+		const h = pinned("outputs", false);
+		h.resolve.mockImplementation(async (id) =>
+			id === azureCredentialId
+				? credential("original")
+				: { provider: "AWS_S3", config: {}, secret: {} },
+		);
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.createAzureOutput).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ accountName: "original", container: "media" }),
+		);
+		expect(
+			h.resolve.mock.calls.filter(([id]) => id === azureCredentialId),
+		).toHaveLength(2);
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("keeps a completed legacy Azure output without a saved pin", async () => {
+		const h = pinned();
+		const plan = encodingPlanSchema.parse(h.row.plan);
+		for (const output of plan.outputs)
+			if (output.kind === "AZURE") delete output.expectedAccountName;
+		h.row.plan = plan;
+		for (const step of h.row.stepLog as StepLogEntry[])
+			if (step.kind === "CREATE_OUTPUT_AZURE")
+				delete step.payload.expectedAccountName;
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.resolve).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("allows the same pinned account on recovery without recreating the output", async () => {
+		const h = pinned();
+		h.resolve.mockResolvedValue(credential("original"));
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.createAzureOutput).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("blocks a new start after a provider retry or a JIT downgrade observes rotation", async () => {
+		for (const retry of ["SDK", "JIT"]) {
+			const h = pinned();
+			const send = vi.fn(async () => {
+				h.resolve.mockResolvedValue(credential("rotated"));
+				throw new BitmovinCallError("POST", "/encoding/encodings/x/start", {
+					httpStatusCode: 500,
+					errorCode: 1004,
+				});
+			});
+			h.resolve.mockResolvedValue(credential("original"));
+			vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({
+				status: "CREATED",
+			});
+			h.deps.makeSdk = ({ startControl }) => ({
+				...h.sdk,
+				startEncoding: async () => {
+					if (retry === "JIT") return send();
+					await startWithRetry1004(
+						send,
+						() => h.sdk.getEncodingStatus("bm-encoding"),
+						startControl,
+						{ requireCreatedBeforeRetry: true },
+					);
+				},
+			});
+			await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+			expect(send).toHaveBeenCalledOnce();
+			expect(h.sdk.getEncodingStatus).toHaveBeenCalled();
+		}
+	});
+});
+
 it("refuses a retained BLOCK_PUBLISH plan before any provider setup", async () => {
 	const plan = encodingPlanSchema.parse({
 		...basePlan,

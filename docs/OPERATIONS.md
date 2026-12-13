@@ -194,6 +194,10 @@ orders, paid sessions or test uploads to a production bucket.
    alone cannot establish delivery to Redis. Keep the original document and
    mapping. Check pending Watch Folder events against their object versions,
    account bindings and destinations before resuming notifications.
+   For Per-Title QC, verify the output ID, stream, muxing and measured object
+   when a delivery and a QC copy use the same path in different buckets.
+   A legacy short variant name is usable only when exactly one result matches
+   and its recorded origin agrees. Review ambiguous results before release.
 5. For an inspected [video package](./FILE-QC-ABR.md#check-and-publish),
    use `--check` on the original private inputs. This checks the package and
    its database evidence. It does not establish destination access or delivery.
@@ -241,6 +245,12 @@ after five minutes for outstanding pairs. Each statistics request has a
 20-second deadline including retries and body reads, with an 8 MiB limit
 on the decoded response.
 An exception releases the claim immediately so a later check can retry.
+After a usage reset, check the full 90-day window. A request started on the
+old cursor cannot advance its replacement. A worker rebuilding history
+starts at the oldest retained day, saves each completed window and resumes
+partial coverage on retry. A recent timestamp alone cannot show that the
+account has all 90 days.
+
 Each origin playlist request has five seconds to receive the entire body.
 
 A Watch Folder polling page has a 15-second deadline including connection

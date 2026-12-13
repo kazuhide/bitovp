@@ -18,6 +18,7 @@ import {
 	fileQcVideoTimelineSchema,
 	initStepLog,
 	isNamedFileQcConflictVersion,
+	isPublicationStagingKey,
 	matchesFileQcTargetIdentity,
 	mayBeginFileQcPromotion,
 	mayCompleteFileQcPublication,
@@ -1762,6 +1763,7 @@ export async function assertFileQcPackageReady(
 		for (const row of reports) {
 			const source = parseFileQcSourceIdentity(row.sourceIdentity);
 			if (
+				isPublicationStagingKey(row.objectKey.replace(/^\/+/, "")) ||
 				(!source.generation &&
 					(!source.versionId || source.versionId === "null")) ||
 				row.cancelRequestedAt ||

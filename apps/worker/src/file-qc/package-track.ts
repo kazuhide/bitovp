@@ -37,6 +37,23 @@ function one(bytes: Buffer, name: string) {
 
 function videoMetadata(moov: Buffer) {
 	const trak = one(moov, "trak");
+	const tkhd = one(trak, "tkhd");
+	const trackId = tkhd.readUInt32BE(tkhd[0] === 1 ? 20 : 12);
+	const trex = one(one(moov, "mvex"), "trex");
+	if (
+		!trackId ||
+		trex.length !== 24 ||
+		trex.readUInt32BE(0) !== 0 ||
+		trex.readUInt32BE(4) !== trackId ||
+		trex.readUInt32BE(8) !== 1
+	)
+		return fail();
+	const defaults = {
+		trackId,
+		duration: trex.readUInt32BE(12),
+		size: trex.readUInt32BE(16),
+		flags: trex.readUInt32BE(20),
+	};
 	const mdia = one(trak, "mdia");
 	if (one(mdia, "hdlr").toString("ascii", 8, 12) !== "vide") return fail();
 	const mdhd = one(mdia, "mdhd");
@@ -47,9 +64,17 @@ function videoMetadata(moov: Buffer) {
 	const width = avc.readUInt16BE(24);
 	const height = avc.readUInt16BE(26);
 	const config = one(avc.subarray(78), "avcC");
-	if (!width || !height || !timescale || config[0] !== 1 || config.length < 7)
+	if (
+		!width ||
+		!height ||
+		!timescale ||
+		config[0] !== 1 ||
+		config.length < 7 ||
+		(config.readUInt8(4) & 3) !== 3
+	)
 		return fail();
 	return {
+		defaults,
 		width,
 		height,
 		timescale,
@@ -99,24 +124,110 @@ function segmentIndex(index: Buffer, timescale: number) {
 	});
 }
 
-function validatePart(bytes: Buffer, start: number) {
+type Defaults = {
+	trackId: number;
+	duration: number;
+	size: number;
+	flags: number;
+};
+
+function fragmentDefaults(tfhd: Buffer, defaults: Defaults) {
+	const flags = tfhd.readUInt32BE(0);
+	// Only relative addressing with an explicit default-base-is-moof.
+	if ((flags & ~0x3a) !== 0x20000 || tfhd.readUInt32BE(4) !== defaults.trackId)
+		return fail();
+	let offset = 8;
+	function field(mask: number, fallback: number) {
+		if (!(flags & mask)) return fallback;
+		const value = tfhd.readUInt32BE(offset);
+		offset += 4;
+		return value;
+	}
+	if (field(2, 1) !== 1) return fail();
+	const duration = field(8, defaults.duration);
+	const size = field(16, defaults.size);
+	const sampleFlags = field(32, defaults.flags);
+	if (offset !== tfhd.length) return fail();
+	return { duration, size, flags: sampleFlags };
+}
+
+// Do not trust the index SAP bit alone. Only AVC access units beginning with
+// an IDR slice after optional non-VCL NALs qualify for independent playback.
+function requireIdr(sample: Buffer) {
+	let idr = false;
+	for (let offset = 0; offset < sample.length; ) {
+		const length = sample.readUInt32BE(offset);
+		offset += 4;
+		if (length < 1 || offset + length > sample.length) return fail();
+		const header = sample.readUInt8(offset);
+		const type = header & 31;
+		if (header & 128) return fail();
+		if (type === 5 && header & 96 && length > 1) idr = true;
+		else if (![6, 7, 8, 9, 12].includes(type)) return fail();
+		offset += length;
+	}
+	if (!idr) return fail();
+}
+
+function validatePart(
+	bytes: Buffer,
+	start: number,
+	duration: number,
+	defaults: Defaults,
+) {
 	const list = boxes(bytes);
-	if (
-		list.length !== 2 ||
-		list[0]?.name !== "moof" ||
-		list[1]?.name !== "mdat" ||
-		!list[1].data.length
-	)
+	if (list.length !== 2 || list[0]?.name !== "moof" || list[1]?.name !== "mdat")
 		return fail();
 	const traf = one(list[0].data, "traf");
-	const tfhd = one(traf, "tfhd");
-	// Relocatable fragment, no absolute base-data-offset.
-	if ((tfhd.readUInt32BE(0) & 0x20001) !== 0x20000) return fail();
+	const data = list[1].data;
+	const base = fragmentDefaults(one(traf, "tfhd"), defaults);
 	const tfdt = one(traf, "tfdt");
 	if (tfdt[0] !== 0 && tfdt[0] !== 1) return fail();
 	const time =
 		tfdt[0] === 1 ? tfdt.readBigUInt64BE(4) : BigInt(tfdt.readUInt32BE(4));
-	if (time !== BigInt(start) || !one(traf, "trun").readUInt32BE(4))
+	if (time !== BigInt(start)) return fail();
+
+	const run = one(traf, "trun");
+	const flags = run.readUInt32BE(0);
+	const count = run.readUInt32BE(4);
+	if (
+		(flags & ~0x01000f04) !== 1 ||
+		(flags & 4 && flags & 0x400) ||
+		run.readInt32BE(8) !== list[1].start + 8 ||
+		!count ||
+		count > data.length / 5 ||
+		count > duration
+	)
+		return fail();
+	let pos = 12;
+	function field(mask: number, fallback: number) {
+		if (!(flags & mask)) return fallback;
+		const value = run.readUInt32BE(pos);
+		pos += 4;
+		return value;
+	}
+	const firstFlags = field(4, base.flags);
+	let offset = 0;
+	let ticks = 0;
+	for (let i = 0; i < count; i++) {
+		const delta = field(0x100, base.duration);
+		const size = field(0x200, base.size);
+		const sampleFlags = field(0x400, i === 0 ? firstFlags : base.flags);
+		if (
+			field(0x800, 0) !== 0 ||
+			!delta ||
+			size < 5 ||
+			offset + size > data.length
+		)
+			return fail();
+		if (i === 0) {
+			if ((sampleFlags & 0x03010000) !== 0x02000000) return fail();
+			requireIdr(data.subarray(0, size));
+		}
+		offset += size;
+		ticks += delta;
+	}
+	if (pos !== run.length || offset !== data.length || ticks !== duration)
 		return fail();
 }
 
@@ -152,17 +263,18 @@ export async function inspectPackageTrack(path: string) {
 			offset += size;
 		}
 		const initialization = await readAt(file, 0, offset);
-		const metadata = videoMetadata(one(initialization, "moov"));
+		const { defaults, ...metadata } = videoMetadata(
+			one(initialization, "moov"),
+		);
+		const sidx = one(initialization, "sidx");
+		if (sidx.readUInt32BE(4) !== defaults.trackId) return fail();
 		const parts: PackagePart[] = [];
 		const hash = createHash("sha256").update(initialization);
 		let duration = 0,
 			bandwidth = 0;
-		for (const item of segmentIndex(
-			one(initialization, "sidx"),
-			metadata.timescale,
-		)) {
+		for (const item of segmentIndex(sidx, metadata.timescale)) {
 			const bytes = await readAt(file, offset, item.size);
-			validatePart(bytes, duration);
+			validatePart(bytes, duration, item.duration, defaults);
 			hash.update(bytes);
 			parts.push({ ...item, offset, sha256: digest(bytes) });
 			duration += item.duration;

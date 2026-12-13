@@ -3,7 +3,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { packageRequestSchema, publishPackage } from "./package-publication";
+import {
+	hlsPeakBandwidth,
+	packageRequestSchema,
+	publishPackage,
+} from "./package-publication";
 import { inspectPackageTrack } from "./package-track";
 
 function word(n: number) {
@@ -32,21 +36,39 @@ function sample(payload: number, duration = 25) {
 		box("mdhd", Buffer.alloc(12), word(25)),
 		box("minf", box("stbl", box("stsd", word(0), word(1), avc))),
 	);
-	const fragment = Buffer.concat([
-		box(
+	function moof(offset: number) {
+		return box(
 			"moof",
 			box(
 				"traf",
-				box("tfhd", word(0x20000)),
+				box("tfhd", word(0x20000), word(1)),
 				box("tfdt", word(0), word(0)),
-				box("trun", word(0), word(25)),
+				box("trun", word(5), word(1), word(offset), word(0x02000000)),
 			),
-		),
-		box("mdat", Buffer.from([payload])),
+		);
+	}
+	const fragment = Buffer.concat([
+		moof(moof(0).length + 8),
+		box("mdat", word(2), Buffer.from([0x65, payload])),
 	]);
 	return Buffer.concat([
 		box("ftyp", Buffer.from("iso6")),
-		box("moov", box("trak", media)),
+		box(
+			"moov",
+			box("trak", box("tkhd", Buffer.alloc(12), word(1)), media),
+			box(
+				"mvex",
+				box(
+					"trex",
+					word(0),
+					word(1),
+					word(1),
+					word(duration),
+					word(6),
+					word(0),
+				),
+			),
+		),
 		box(
 			"sidx",
 			word(0),
@@ -209,4 +231,41 @@ it("rejects a path outside the request directory and unrecognized properties", (
 		packageRequestSchema.safeParse({ ...request, manifest: "unmeasured.mpd" })
 			.success,
 	).toBe(false);
+});
+
+it("derives peak HLS bitrate from contiguous target-duration windows", () => {
+	expect(
+		hlsPeakBandwidth(
+			[
+				{ duration: 2000, size: 500000 },
+				{ duration: 40, size: 50000 },
+			],
+			1000,
+		),
+	).toBe(2156863);
+	expect(() =>
+		hlsPeakBandwidth([{ duration: 100, size: 20000 }], 1000),
+	).toThrow();
+});
+it("requires an independent IDR sample and matching sizes, offsets, timing and track IDs even for SAP segments", async () => {
+	const path = join(directory, "video1.mp4");
+	for (const [name, delta, value] of [
+		["trun", 16, 0x02010000],
+		["trun", 16, 0x01000000],
+		["trun", 12, 1],
+		["trun", 8, 0xffffffff],
+		["trex", 20, 5],
+		["trex", 16, 1],
+		["tfhd", 8, 2],
+		["mdat", 4, 3],
+	] as const) {
+		const bytes = sample(1);
+		bytes.writeUInt32BE(value, bytes.indexOf(name) + delta);
+		await writeFile(path, bytes);
+		await expect(inspectPackageTrack(path)).rejects.toThrow();
+	}
+	const bytes = sample(1);
+	bytes[bytes.length - 2] = 0x41;
+	await writeFile(path, bytes);
+	await expect(inspectPackageTrack(path)).rejects.toThrow();
 });

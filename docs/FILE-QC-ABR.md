@@ -19,6 +19,14 @@ ffmpeg -i source.mp4 -map 0:v:0 -an -vf scale=-2:720 -c:v libx264 \
   -bf 0 -g 50 -sc_threshold 0 -movflags +dash+global_sidx+skip_trailer hd.mp4
 ```
 
+Each fragment must open with an independently decodable IDR sample. The
+validator checks the track ID, data offset, sample sizes and timing against
+the index, and both the sample flags and the first AVC access unit. HLS
+peak bandwidth uses contiguous windows of half to one and a half target
+durations. A ladder with no qualifying window is rejected before upload.
+Neither intake nor output reports may point into the reserved
+`bitovp-file-qc-staging/` prefix.
+
 Use the same private, versioned input objects for full File QC. First complete
 an INTAKE report on the source. Submit one FULL OUTPUT check per exact local
 rendition via the File QC jobs API. Set each referenceQcJobId to that INTAKE

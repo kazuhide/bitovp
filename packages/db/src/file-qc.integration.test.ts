@@ -405,33 +405,54 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		}
 
 		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
-			const { job: source } = await createFileQcJob(a, {
-				...runtimeJobData(credentialA),
-				sourceIdentity: publicationSourceVersion,
-			});
-			await finishPublicationReport(source, digest);
-			const renditions = [];
-			for (const [n, identity] of [
-				publicationStagedVersion,
-				{ generation: "123456789012345678", size: 160 },
-			].entries()) {
-				const { job } = await createFileQcJob(a, {
+			async function evidence(staged?: "source" | "output") {
+				const { job: source } = await createFileQcJob(a, {
 					...runtimeJobData(credentialA),
-					direction: "OUTPUT",
-					referenceQcJobId: source.id,
-					objectKey: `output-${n}.mp4`,
-					sourceIdentity: identity,
+					...(staged === "source"
+						? { objectKey: "bitovp-file-qc-staging/reserved-input.mp4" }
+						: {}),
+					sourceIdentity: publicationSourceVersion,
 				});
-				const sha256 = String(n + 1).repeat(64);
-				const { profileDigest } = await finishPublicationReport(job, sha256);
-				renditions.push({
-					reportId: job.id,
-					sha256,
-					profileDigest,
-					bytes: identity.size,
-					timescale: 25,
-					duration: 20,
-				});
+				await finishPublicationReport(source, digest);
+				const renditions = [];
+				for (const [n, identity] of [
+					publicationStagedVersion,
+					{ generation: "123456789012345678", size: 160 },
+				].entries()) {
+					const { job } = await createFileQcJob(a, {
+						...runtimeJobData(credentialA),
+						direction: "OUTPUT",
+						referenceQcJobId: source.id,
+						objectKey:
+							staged === "output" && n === 0
+								? "bitovp-file-qc-staging/reserved-output.mp4"
+								: `output-${n}.mp4`,
+						sourceIdentity: identity,
+					});
+					const sha256 = String(n + 1).repeat(64);
+					const { profileDigest } = await finishPublicationReport(job, sha256);
+					renditions.push({
+						reportId: job.id,
+						sha256,
+						profileDigest,
+						bytes: identity.size,
+						timescale: 25,
+						duration: 20,
+					});
+				}
+				return { source, renditions };
+			}
+			const { source, renditions } = await evidence();
+			for (const staged of ["source", "output"] as const) {
+				const reserved = await evidence(staged);
+				await expect(
+					assertFileQcPackageReady(
+						a,
+						reserved.source.id,
+						reserved.renditions,
+						"file-qc-v1",
+					),
+				).rejects.toThrow();
 			}
 			const algorithm = "file-qc-v1";
 			await expect(

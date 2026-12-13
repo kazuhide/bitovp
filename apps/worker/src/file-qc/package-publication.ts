@@ -29,12 +29,45 @@ export const packageRequestSchema = z.strictObject({
 type Request = z.infer<typeof packageRequestSchema>;
 type Gate = (renditions: readonly FileQcPackageRendition[]) => Promise<void>;
 
+type Segment = { duration: number; size: number };
+function targetDuration(parts: readonly Segment[], timescale: number) {
+	return Math.ceil(Math.max(...parts.map((p) => p.duration)) / timescale);
+}
+
+// RFC 8216 section 4.1. A short final fragment cannot by itself define the peak.
+export function hlsPeakBandwidth(parts: readonly Segment[], timescale: number) {
+	const target = targetDuration(parts, timescale) * timescale;
+	let peak = 0;
+	let windows = 0;
+	for (let i = 0; i < parts.length; i++) {
+		let ticks = 0,
+			bytes = 0;
+		for (let k = i; k < parts.length; k++) {
+			const next = parts[k];
+			if (!next || (ticks + next.duration) * 2 > 3 * target) break;
+			// Reject pathological runs of tiny fragments rather than doing unbounded work.
+			if (++windows > 1_000_000)
+				throw new Error("Excessive HLS segment density");
+			bytes += next.size;
+			ticks += next.duration;
+			if (ticks * 2 >= target) {
+				const bits = BigInt(bytes) * 8n * BigInt(timescale);
+				peak = Math.max(
+					peak,
+					Number((bits + BigInt(ticks) - 1n) / BigInt(ticks)),
+				);
+			}
+		}
+	}
+	if (!peak || !Number.isSafeInteger(peak))
+		throw new Error("No usable HLS bitrate window");
+	return peak;
+}
 function hlsMedia(track: PackageTrack, name: string) {
-	const duration = Math.max(...track.parts.map((p) => p.duration));
 	return [
 		"#EXTM3U",
 		"#EXT-X-VERSION:7",
-		`#EXT-X-TARGETDURATION:${Math.ceil(duration / track.timescale)}`,
+		`#EXT-X-TARGETDURATION:${targetDuration(track.parts, track.timescale)}`,
 		"#EXT-X-PLAYLIST-TYPE:VOD",
 		`#EXT-X-MAP:URI="${name}-init.mp4"`,
 		...track.parts.flatMap(({ duration }, index) => [
@@ -50,8 +83,8 @@ function master(tracks: PackageTrack[]) {
 	return [
 		"#EXTM3U",
 		"#EXT-X-VERSION:7",
-		...tracks.flatMap(({ bandwidth, width, height, codec }, i) => [
-			`#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${width}x${height},CODECS="${codec}"`,
+		...tracks.flatMap(({ parts, timescale, width, height, codec }, i) => [
+			`#EXT-X-STREAM-INF:BANDWIDTH=${hlsPeakBandwidth(parts, timescale)},RESOLUTION=${width}x${height},CODECS="${codec}"`,
 			`v${i}.m3u8`,
 		]),
 		"",
@@ -107,6 +140,10 @@ export async function publishPackage(
 	}
 	const first = tracks[0];
 	if (!first || tracks.length < 2) throw new Error("Expected an ABR ladder");
+	const hls = request.format === "HLS";
+	const manifest = Buffer.from(
+		hls ? master(tracks) : dashManifest(tracks, first),
+	);
 	await authorize(receipts);
 	if (!openStore)
 		return { state: "VALIDATED" as const, renditions: tracks.length };
@@ -140,11 +177,10 @@ export async function publishPackage(
 		}
 		await authorize(receipts);
 	}
-	const hls = request.format === "HLS";
 	const key = prefix + (hls ? "master.m3u8" : "manifest.mpd");
 	await store.create(
 		key,
-		Buffer.from(hls ? master(tracks) : dashManifest(tracks, first)),
+		manifest,
 		hls ? "application/vnd.apple.mpegurl" : "application/dash+xml",
 	);
 	return { state: "PUBLISHED" as const, key, renditions: receipts };

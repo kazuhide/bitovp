@@ -99,13 +99,12 @@ remain explicitly `pending`:
 - `.github/workflows/installed-gui.yml`
 - `.github/workflows/offline-media.yml`
 - `.github/workflows/upgrade-rehearsal.yml`
-- `.github/workflows/hierarchical-flow.yml`
 - `.github/workflows/pages.yml`
 - `.github/workflows/bombadil.yml`
 - `.github/workflows/encoding-resource-proofs.yml`
 - `.github/workflows/wizard-fuzz.yml`
 
-Path-filtered workflows, including hierarchical flow, may require explicit
+Path-filtered workflows may require explicit
 scheduling. Their absence is not a successful run. Completion requires the
 applicable exact-source delivery evidence and final reviews under the
 [completion contract](completion-contract.md).

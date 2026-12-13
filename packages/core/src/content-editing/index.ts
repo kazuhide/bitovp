@@ -44,8 +44,6 @@ export * from "./local-story-choice-readiness";
 export * from "./local-story-choice-stages";
 export * from "./local-story-coherence";
 export * from "./local-story-contracts";
-// The hierarchical flow modules (closure, context, context-tree, route, scope)
-// are fenced: see hierarchical-flow-fence.json at the repository root.
 export * from "./local-story-flow-contracts";
 export * from "./local-story-flow-manifest";
 export * from "./local-story-flow-readiness";

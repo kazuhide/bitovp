@@ -1,6 +1,6 @@
 {
 	"$schema": "https://turbo.build/schema.json",
-	"globalDependencies": ["tsconfig.base.json", "hierarchical-flow-fence.json"],
+	"globalDependencies": ["tsconfig.base.json"],
 	"tasks": {
 		"build": {
 			"dependsOn": ["^build"],
@@ -21,7 +21,6 @@
 				"../../scripts/**",
 				"../../native/vmaf-gpu/src/**",
 				"../../README.md",
-				"../../.github/workflows/hierarchical-flow.yml",
 				"../../package.json",
 				"../../apps/*/package.json",
 				"../../packages/*/package.json",

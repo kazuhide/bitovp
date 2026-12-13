@@ -93,11 +93,13 @@ export {
 	requestFileQcCancellation,
 } from "./file-qc-jobs";
 export type {
+	FileQcPackageRendition,
 	FileQcPublicationLease,
 	VerifiedFileQcDelivery,
 } from "./file-qc-publication";
 export {
 	admitFileQcPublication,
+	assertFileQcPackageReady,
 	attemptLeaseAvailable,
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,

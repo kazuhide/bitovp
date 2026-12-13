@@ -45,6 +45,7 @@ import {
 } from "./file-qc-jobs";
 import {
 	admitFileQcPublication,
+	assertFileQcPackageReady,
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,
 	claimFileQcPublicationAttempt,
@@ -402,6 +403,65 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			).toBe(true);
 			return target;
 		}
+
+		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
+			const { job: source } = await createFileQcJob(a, {
+				...runtimeJobData(credentialA),
+				sourceIdentity: publicationSourceVersion,
+			});
+			await finishPublicationReport(source, digest);
+			const renditions = [];
+			for (const [n, identity] of [
+				publicationStagedVersion,
+				{ generation: "123456789012345678", size: 160 },
+			].entries()) {
+				const { job } = await createFileQcJob(a, {
+					...runtimeJobData(credentialA),
+					direction: "OUTPUT",
+					referenceQcJobId: source.id,
+					objectKey: `output-${n}.mp4`,
+					sourceIdentity: identity,
+				});
+				const sha256 = String(n + 1).repeat(64);
+				const { profileDigest } = await finishPublicationReport(job, sha256);
+				renditions.push({
+					reportId: job.id,
+					sha256,
+					profileDigest,
+					bytes: identity.size,
+					timescale: 25,
+					duration: 20,
+				});
+			}
+			const algorithm = "file-qc-v1";
+			await expect(
+				assertFileQcPackageReady(a, source.id, renditions, algorithm),
+			).resolves.toBeUndefined();
+			await expect(
+				assertFileQcPackageReady(b, source.id, renditions, algorithm),
+			).rejects.toThrow();
+			const [first, second] = renditions;
+			if (!first || !second) throw new Error("Missing renditions");
+			for (const patch of [
+				{ reportId: source.id },
+				{ duration: 21 },
+				{ sha256: digest },
+				{ bytes: 0 },
+				{ profileDigest: digest },
+			]) {
+				await expect(
+					assertFileQcPackageReady(
+						a,
+						source.id,
+						[first, { ...second, ...patch }],
+						algorithm,
+					),
+				).rejects.toThrow();
+			}
+			await expect(
+				assertFileQcPackageReady(a, source.id, renditions, "different-version"),
+			).rejects.toThrow();
+		});
 
 		async function publicationFixture(
 			beforeOutput?: (referenceReportId: string) => Promise<void>,

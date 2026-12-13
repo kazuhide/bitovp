@@ -169,12 +169,7 @@ beforeEach(() => {
 		response(url, init),
 	);
 });
-it.each([
-	["READY", false],
-	["READY", true],
-	["NEEDS_PREPARATION", false],
-	["NEEDS_PREPARATION", true],
-] as const)("uses local story through %s with CUDA selected %s", async (status, cuda) => {
+function storyEligibility(status: "READY" | "NEEDS_PREPARATION") {
 	const data = eligibility({
 		status,
 		preparation:
@@ -191,6 +186,57 @@ it.each([
 	});
 	data.localStoryAvailable = true;
 	data.asrCudaConfigured = true;
+	return data;
+}
+it.each([
+	"READY",
+	"NEEDS_PREPARATION",
+] as const)("releases a rejected CUDA request and permits a new CPU draft through %s", async (status) => {
+	const submitted: {
+		requestKey: string;
+		parameters: { asrBackend?: string };
+	}[] = [];
+	mocks.api.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/library/media-tasks" && init?.method === "POST") {
+			submitted.push(JSON.parse(String(init.body)));
+			if (submitted.length === 1)
+				throw new ApiError(503, "ASR_CUDA_NOT_CONFIGURED");
+		}
+		return response(url, init);
+	});
+	renderWithQuery(tree(storyEligibility(status)));
+	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	const choose = () =>
+		screen.getByRole("checkbox", { name: "Transcribe with CUDA" });
+	const create = () =>
+		fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+	fireEvent.click(choose());
+	if (status === "READY")
+		fireEvent.click(
+			screen.getByRole("button", { name: "Association checked" }),
+		);
+	create();
+	await screen.findByText(/CUDA transcription is unavailable/);
+	expect(submitted).toHaveLength(1);
+	expect(submitted[0]?.parameters.asrBackend).toBe("cuda");
+	expect(choose()).toBeEnabled();
+	expect(choose()).toBeChecked();
+	fireEvent.click(choose());
+	create();
+	await waitFor(() =>
+		expect(mocks.push).toHaveBeenCalledWith(`/library/generations/${taskId}`),
+	);
+	expect(submitted).toHaveLength(2);
+	expect(submitted[1]?.parameters).not.toHaveProperty("asrBackend");
+	expect(submitted[1]?.requestKey).not.toBe(submitted[0]?.requestKey);
+});
+it.each([
+	["READY", false],
+	["READY", true],
+	["NEEDS_PREPARATION", false],
+	["NEEDS_PREPARATION", true],
+] as const)("uses local story through %s with CUDA selected %s", async (status, cuda) => {
+	const data = storyEligibility(status);
 	renderWithQuery(tree(data));
 	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
 	const checkbox = screen.getByRole("checkbox", {

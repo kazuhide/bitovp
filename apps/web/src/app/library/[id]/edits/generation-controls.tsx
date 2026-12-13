@@ -20,6 +20,7 @@ import { useT } from "@/lib/i18n/context";
 import {
 	editingErrorMessage,
 	editingFailureCode,
+	isCudaCreationRejected,
 } from "../../edits/editing-errors";
 import { AssociationReview } from "./association-review";
 import {
@@ -283,7 +284,9 @@ function GenerationControlsView({
 			}
 		} catch (failure) {
 			const unknown =
-				posted && (!(failure instanceof ApiError) || failure.status >= 500);
+				posted &&
+				!isCudaCreationRejected(failure) &&
+				(!(failure instanceof ApiError) || failure.status >= 500);
 			if (!unknown) request.current = null;
 			else if (request.current) request.current.uncertain = true;
 			if (isCurrent()) {

@@ -34,7 +34,7 @@ CUDA tasks wait for a Worker configured with their pinned digest. The temporary 
 
 ## Generate a whole-source story
 
-In Content Library, open **Caption, framing and scene settings** on a story-led project and select **Transcribe with CUDA**. The checkbox starts unchecked and appears when local editing is available, the web server has a valid executable digest and the source is eligible for whole-source transcription. The setting indicates configuration. A matching worker must still claim the task.
+In Content Library, open **Caption, framing and scene settings** on a story-led project and select **Transcribe with CUDA**. The checkbox starts unchecked and appears when local editing is available, the web server has a valid executable digest and the source is eligible for whole-source transcription. The setting indicates configuration. A matching worker must still claim the task. For audio-bearing CUDA drafts, the generation preflight checks the pinned CUDA executable on a private copy. A separate CPU executable is optional on a dedicated CUDA worker. The general CPU diagnostics still check the CPU executable.
 
 For API clients, use the authenticated `POST /api/library/media-tasks` endpoint with the usual local-story permissions and model configuration. Supply a fresh request key and matching media, analysis and content UUIDs in place of the example values. The server supplies the executable digest. Clients cannot supply a binary path or proof.
 
@@ -55,11 +55,11 @@ For API clients, use the authenticated `POST /api/library/media-tasks` endpoint 
 }
 ```
 
-Leave out `storySceneId`, `storyWorkflowVersion` and `transcriptionTaskId`. The story engine transcribes the source itself and reuses those segments for generated captions. If the source has audio and recognition fails, the draft fails. A source with no audio retains its existing no-audio result.
+Leave out `storySceneId`, `storyWorkflowVersion` and `transcriptionTaskId`. The story engine transcribes the source itself and reuses those segments for generated captions. If the source has audio and recognition fails, the draft fails. If preparation reveals a video-only source, the worker keeps the no-audio result without requiring an installed ASR model or invoking Whisper.
 
 The worker binds each window and any shorter retries to one executable digest, model, quality policy and source clock. Only complete coverage is saved. The sealed `local-story-transcript-v4` value records the executable digest and observed CUDA device per window. Silent windows record a null device. Replay rejects inconsistent devices, missing evidence and speech attributed to a skipped decoder. A matching complete transcript can serve a new draft. Historical CPU archives retain the v3 format, cache keys and validation.
 
-If Web lacks the executable digest, creation fails with `ASR_CUDA_NOT_CONFIGURED`. After changing the executable or ASR model digest, create a new request. Retrying the old task with a different digest returns `ASR_CUDA_CONFIGURATION_CHANGED`. To return to CPU, omit `asrBackend` on a new request. Keep a matching CUDA worker until pending CUDA tasks finish or cancel them.
+If Web lacks the executable digest, creation fails with `ASR_CUDA_NOT_CONFIGURED`. Both creation forms release the rejected request, so you can clear the checkbox and submit again. A lost response keeps the original settings and request key until the outcome is known. After changing the executable or ASR model digest, create a new request. Retrying the old task with a different digest returns `ASR_CUDA_CONFIGURATION_CHANGED`. To return to CPU, omit `asrBackend` on a new request. Keep a matching CUDA worker until pending CUDA tasks finish or cancel them.
 
 ## Compare the same interval without a database
 

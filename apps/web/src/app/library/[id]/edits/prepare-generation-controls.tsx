@@ -24,7 +24,10 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useSession } from "@/lib/auth/use-session";
 import { useT } from "@/lib/i18n/context";
-import { editingErrorMessage } from "../../edits/editing-errors";
+import {
+	editingErrorMessage,
+	isCudaCreationRejected,
+} from "../../edits/editing-errors";
 import {
 	LibraryProgressDeadlineError,
 	waitForLibraryProgress,
@@ -392,7 +395,8 @@ export function PrepareGenerationControls({
 			}
 		} catch (failure) {
 			if (!isCurrentReceipt(submission)) return;
-			if (unknownOutcome(failure))
+			if (isCudaCreationRejected(failure)) stop(c.asrCudaError);
+			else if (unknownOutcome(failure))
 				setView({
 					phase: "generationUnknown",
 					intent,

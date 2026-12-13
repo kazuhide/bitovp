@@ -18,6 +18,16 @@ export function editingFailureCode(failure: unknown): string {
 			: "";
 }
 
+/** The server checks request-key replay before rejecting an unconfigured
+ * CUDA request in the creation transaction. Other 5xx outcomes are uncertain. */
+export function isCudaCreationRejected(failure: unknown) {
+	return (
+		failure instanceof ApiError &&
+		failure.status === 503 &&
+		editingFailureCode(failure) === "ASR_CUDA_NOT_CONFIGURED"
+	);
+}
+
 export function editingErrorMessage(failure: unknown, t: Translator): string {
 	if (failure instanceof ApiError && failure.status === 401)
 		return t("editing.errors.signIn");

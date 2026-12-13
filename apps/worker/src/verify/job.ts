@@ -25,6 +25,7 @@ import type {
 import {
 	cipherFromEnv,
 	compileExpectedArtefacts,
+	createPerTitleQcKeyMatcher,
 	encodingPlanSchema,
 	outputStorageKeys,
 	perTitleActualPopulations,
@@ -106,7 +107,12 @@ type ForeignKeyExpectation = Pick<
 		outputKey?: string;
 		progressiveTsAes?: ExpectedArtefacts["drm"][number]["progressiveTsAes"];
 	}[];
-	qc?: { mirrors: { dir: { pattern: string }; outputKey?: string }[] };
+	qc?: {
+		mirrors: {
+			dir: { pattern: string; templated?: boolean };
+			outputKey?: string;
+		}[];
+	};
 };
 
 function childDirectory(directory: string, filename: string): string {
@@ -199,11 +205,24 @@ function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
 				row(manifest.outputKey, childDirectory(manifest.dir.pattern, file)),
 			),
 		]),
-		...[
-			...(expected.qc?.mirrors ?? []),
-			...expected.thumbnails,
-			...expected.sprites,
-		].map(({ outputKey, dir }) => row(outputKey, dir.pattern)),
+		...(expected.qc?.mirrors ?? []).map(({ outputKey, dir }) => {
+			const match = dir.templated
+				? createPerTitleQcKeyMatcher(dir.pattern)
+				: undefined;
+			return {
+				outputKey,
+				matches: (key: string) => {
+					const directory = key.slice(0, key.lastIndexOf("/") + 1);
+					return (
+						directory !== key &&
+						(match ? match(directory) === "MATCH" : directory === dir.pattern)
+					);
+				},
+			};
+		}),
+		...[...expected.thumbnails, ...expected.sprites].map(({ outputKey, dir }) =>
+			row(outputKey, dir.pattern),
+		),
 	];
 }
 

@@ -228,6 +228,11 @@ export function hasOutputVariable(text: string): boolean {
 	);
 }
 
+/** Keep all literal path bytes before the first encoder variable. */
+export function firstPerTitleDirectoryVariable(path: string): number {
+	return path.search(perTitleDirectoryVariable);
+}
+
 export function hasPerTitleDirectoryVariable(path: string): boolean {
 	return perTitleDirectoryVariable.test(path);
 }

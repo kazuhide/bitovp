@@ -25,6 +25,7 @@
  * see.
  */
 
+import { firstPerTitleDirectoryVariable } from "../live/filename-language";
 import {
 	defaultSmoothManifestSelection,
 	manualSmoothManifestSelection,
@@ -470,6 +471,10 @@ export type ExpectedSprites = {
 
 /** QC expectations — the shape a VMAF report must have to be believable. */
 export type ExpectedQc = {
+	/** The compiler deliberately omitted delivery and emitted only QC mirrors. */
+	only?: true;
+	/** Fixed templates still require a RESULT when delivery muxings are absent. */
+	requiredPerTitleRenditionKeys?: string[];
 	vmaf: boolean;
 	psnr: boolean;
 	banding?: boolean;
@@ -571,6 +576,19 @@ export function pathPattern(raw: string): PathPattern {
 		pattern: raw,
 		prefix: raw.slice(0, hit.index),
 		templated: true,
+	};
+}
+
+/** VOD QC directories only expand encoder variables for Per-Title
+ * renditions. Watch Folder paths can contain literal braces and percent signs,
+ * even a literal "{height}" in a STANDARD job. */
+function vodDirectory(path: string, perTitle = false): PathPattern {
+	const pattern = withTrailingSlash(path);
+	const variable = perTitle ? firstPerTitleDirectoryVariable(pattern) : -1;
+	return {
+		pattern,
+		prefix: variable < 0 ? pattern : pattern.slice(0, variable),
+		templated: variable >= 0,
 	};
 }
 
@@ -758,7 +776,11 @@ export function compileExpectedArtefacts(
 			// SIBLING directories too (out/thumbs vs out/thumbsXL) — false PASS
 			// on the existence/count assertions, false FAIL on foreign-objects
 			// .
-			dir: pathPattern(withTrailingSlash(dest?.path ?? "")),
+			// Standalone progressive files can also carry a provider UUID.
+			dir: vodDirectory(
+				dest?.path ?? "",
+				perTitle || isFileOnlyMuxingKind(muxing.kind),
+			),
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
 			...(viaDrm && viaDrm.length > 0 ? { viaDrmKeys: viaDrm } : {}),
@@ -932,7 +954,7 @@ export function compileExpectedArtefacts(
 			// normalises for the same reason. Every VOD fixture happens to end in
 			// `/`, so this is a no-op for the corpus and a trap removed for the
 			// first plan that does not.
-			const dir = pathPattern(withTrailingSlash(manifest.destination.path));
+			const dir = vodDirectory(manifest.destination.path);
 			// The plan SAYS which, so read it rather than re-deriving it. The first
 			// version computed `anyPerTitle || multiEncoding` and ignored the required
 			// `generation.timing` — so `dash-hls-sftp-output-post-encoding` came out
@@ -1469,8 +1491,9 @@ export function compileExpectedArtefacts(
 									{
 										spriteKey: sprite.key,
 										outputKey: sprite.destination.outputKey,
-										dir: pathPattern(
-											withTrailingSlash(sprite.destination.path),
+										dir: vodDirectory(
+											sprite.destination.path,
+											isPerTitle(renditionByKey.get(sprite.streamKey)),
 										),
 										filename: sprite.filename,
 									},
@@ -1525,6 +1548,9 @@ export function compileExpectedArtefacts(
 
 	// ---- DRM ----------------------------------------------------------------
 	const drm: ExpectedDrm[] = plan.drm.flatMap((row): ExpectedDrm[] => {
+		const writer = muxingsByKey.get(row.muxingKey);
+		const perTitle =
+			writer !== undefined && isPerTitle(renditionByKey.get(writer.streamKey));
 		if (row.destination) outputKeys.add(row.destination.outputKey);
 		if (row.kind === "SPEKE")
 			return [
@@ -1537,7 +1563,7 @@ export function compileExpectedArtefacts(
 						id.replace(/-/g, "").toLowerCase(),
 					),
 					outputKey: row.destination.outputKey,
-					dir: pathPattern(withTrailingSlash(row.destination.path)),
+					dir: vodDirectory(row.destination.path, perTitle),
 				},
 			];
 		if (row.kind !== "CENC" && row.kind !== "FAIRPLAY") {
@@ -1562,7 +1588,7 @@ export function compileExpectedArtefacts(
 							}
 						: {}),
 					outputKey: row.destination.outputKey,
-					dir: pathPattern(withTrailingSlash(row.destination.path)),
+					dir: vodDirectory(row.destination.path, perTitle),
 				},
 			];
 		}
@@ -1604,7 +1630,7 @@ export function compileExpectedArtefacts(
 				...(row.destination
 					? {
 							outputKey: row.destination.outputKey,
-							dir: pathPattern(withTrailingSlash(row.destination.path)),
+							dir: vodDirectory(row.destination.path, perTitle),
 						}
 					: {}),
 			},
@@ -1618,7 +1644,10 @@ export function compileExpectedArtefacts(
 			thumbnailKey: t.key,
 			streamKey: t.streamKey,
 			outputKey: t.destination.outputKey,
-			dir: pathPattern(withTrailingSlash(t.destination.path)),
+			dir: vodDirectory(
+				t.destination.path,
+				isPerTitle(renditionByKey.get(t.streamKey)),
+			),
 			pattern: t.pattern,
 			height: t.height,
 			count: t.positions?.length,
@@ -1631,7 +1660,10 @@ export function compileExpectedArtefacts(
 			spriteKey: s.key,
 			streamKey: s.streamKey,
 			outputKey: s.destination.outputKey,
-			dir: pathPattern(withTrailingSlash(s.destination.path)),
+			dir: vodDirectory(
+				s.destination.path,
+				isPerTitle(renditionByKey.get(s.streamKey)),
+			),
 			...(s.spriteName ? { spriteName: s.spriteName } : {}),
 			...(s.vttName ? { vttName: s.vttName } : {}),
 			...(s.width !== undefined ? { tileWidth: s.width } : {}),
@@ -1670,7 +1702,10 @@ export function compileExpectedArtefacts(
 		return {
 			renditionKey: target.renditionKey,
 			outputKey: target.distorted.outputKey,
-			dir: pathPattern(pattern.slice(0, slash + 1)),
+			dir: vodDirectory(
+				pattern.slice(0, slash + 1),
+				isPerTitle(renditionByKey.get(target.renditionKey)),
+			),
 			filename: pattern.slice(slash + 1),
 		};
 	});
@@ -1687,6 +1722,18 @@ export function compileExpectedArtefacts(
 	const qc: ExpectedQc | undefined =
 		qcPlan && (qcPlan.vmaf || qcPlan.psnr || qcPlan.banding)
 			? {
+					...(qcPlan.only
+						? {
+								only: true as const,
+								...(anyPerTitle
+									? {
+											requiredPerTitleRenditionKeys: videoRenditions
+												.filter((r) => perTitleModeOf(r) === "FIXED")
+												.map((r) => r.key),
+										}
+									: {}),
+							}
+						: {}),
 					vmaf: qcPlan.vmaf === true,
 					psnr: qcPlan.psnr === true,
 					...(qcPlan.banding ? { banding: true } : {}),

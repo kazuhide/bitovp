@@ -49,7 +49,11 @@ import type {
 	PerTitleActualQcUnit,
 	PerTitleActualVideoFamilies,
 } from "@bitovp/core";
-import { bindHlsAesChildWriters, createFilenameMatcher } from "@bitovp/core";
+import {
+	bindHlsAesChildWriters,
+	createFilenameMatcher,
+	createPerTitleQcKeyMatcher,
+} from "@bitovp/core";
 import { expandRandomFilenameTokens } from "../bitmovin/filename-template";
 import {
 	bindHlsVideoReferences,
@@ -647,7 +651,9 @@ async function verifyMuxing(
 					const pattern = wholeFile ? patternToRegExp(file) : undefined;
 					return {
 						outputKey: dir.outputKey,
-						matches: (key: string) => pattern?.test(key) ?? key === file,
+						matches: (key: string) =>
+							key.startsWith(dir.prefix) &&
+							(pattern?.test(key) ?? key === file),
 					};
 				})
 			: [];
@@ -5256,6 +5262,20 @@ async function verifyPerTitleDeliveryPopulation(
 	if (population === undefined) {
 		return;
 	}
+	// Only QC evidence is expected for an explicitly measurement-only plan.
+	// Never infer this from missing provider legs or an empty RESULT set.
+	if (expected.qc?.only && expected.muxings.length === 0) {
+		if (
+			population.status === "complete" &&
+			population.deliveryMuxings.length > 0
+		)
+			report.fail(
+				"pertitle:delivery:unexpected",
+				"muxing",
+				"QC-only results include unexpected delivery muxings",
+			);
+		return;
+	}
 	const binding = bindPerTitleDelivery(
 		expected,
 		population,
@@ -5447,7 +5467,7 @@ async function verifyPerTitleQcPopulation(
 ): Promise<void> {
 	const population = deps.perTitlePopulations;
 	const qc = expected.qc;
-	if (population === undefined || qc === undefined) {
+	if (qc === undefined) {
 		return;
 	}
 	const perTitleKeys = new Set(
@@ -5459,11 +5479,11 @@ async function verifyPerTitleQcPopulation(
 	if (![...perTitleKeys].some((key) => qc.mirrorRenditionKeys.includes(key))) {
 		return;
 	}
-	if (population.status !== "complete") {
+	if (population?.status !== "complete") {
 		report.skip(
 			"qc:pertitle:population",
 			"qc",
-			`UNVERIFIED per-title QC population: ${population.reason}`,
+			`UNVERIFIED per-title QC population: ${population?.reason ?? "no provider RESULT evidence"}`,
 		);
 		return;
 	}
@@ -5505,6 +5525,12 @@ async function verifyPerTitleQcPopulation(
 			result.templateRendition !== undefined &&
 			perTitleKeys.has(result.templateRendition),
 	);
+	for (const required of qc.requiredPerTitleRenditionKeys ?? []) {
+		if (!eligibleResults.some((row) => row.templateRendition === required))
+			populationIssues.push(
+				`fixed template ${required} has no attributed provider RESULT`,
+			);
+	}
 	const qcByStream = new Map<string, PerTitleActualQcUnit[]>();
 	for (const unit of population.qc) {
 		qcByStream.set(unit.streamId, [
@@ -5565,67 +5591,63 @@ async function verifyPerTitleQcPopulation(
 			);
 			continue;
 		}
-		const allowedOutputKeys = [
-			mirror.outputKey,
-			...(expected.deliveryMirrorOutputKeys ?? []),
-		];
-		const allowed = new Map(
-			allowedOutputKeys.flatMap((outputKey) => {
-				const providerId = deps.providerOutputIds?.[outputKey];
-				return providerId ? [[providerId, outputKey] as const] : [];
-			}),
-		);
-		if (allowed.size === 0) {
+		// The scorer reads the primary mirror on this exact provider output.
+		// A copy cannot stand in for missing primary evidence.
+		const outputKey = mirror.outputKey;
+		const primaryId = deps.providerOutputIds?.[outputKey];
+		if (
+			!primaryId ||
+			Object.values(deps.providerOutputIds ?? {}).filter(
+				(id) => id === primaryId,
+			).length !== 1
+		) {
 			report.skip(
 				`qc:pertitle:unit:${template}:${result.streamId}`,
 				"qc",
-				`UNVERIFIED: no provider output id is recorded for QC outputs ${allowedOutputKeys.join(", ")}`,
+				`UNVERIFIED: no unique provider output id is recorded for QC output ${outputKey}`,
 			);
 			continue;
 		}
-		const candidates = unit.mirrors.filter((candidate) =>
-			allowed.has(candidate.outputId),
+		const candidates = unit.mirrors.filter(
+			(candidate) => candidate.outputId === primaryId,
 		);
-		const primaryId = deps.providerOutputIds?.[mirror.outputKey];
-		const selected =
-			candidates.find((candidate) => candidate.outputId === primaryId) ??
-			candidates[0];
+		const [selected] = candidates;
 		if (!selected) {
 			report.fail(
 				`qc:pertitle:unit:${template}:${result.streamId}`,
 				"qc",
-				`RESULT ${result.streamId} has no decodable QC mirror on provider output(s) ${[...allowed.keys()].join(", ")}`,
+				`RESULT ${result.streamId} has no decodable QC mirror on provider output ${primaryId}`,
 			);
 			continue;
 		}
 		const id = `qc:pertitle:unit:${template}:${result.streamId}:${unit.variant}`;
-		const outputKey = allowed.get(selected.outputId) as string;
+		const key = selected.resolvedPath + mirror.filename;
 		const metadataOk =
+			selected.streamId === result.streamId &&
+			selected.templateRendition === template &&
 			selected.filename === mirror.filename &&
-			patternToRegExp(mirror.dir.pattern).test(selected.resolvedPath);
+			createPerTitleQcKeyMatcher(mirror.dir.pattern + mirror.filename)(key) ===
+				"MATCH";
 		report.assert(
 			id,
 			"qc",
 			metadataOk,
 			`QC score unit ${unitKey}: ${selected.outputId}:${selected.resolvedPath}${selected.filename ?? "(filename absent)"}; expected ${mirror.dir.pattern}${mirror.filename}`,
 		);
-		const duplicateCandidates = unit.mirrors.filter(
-			(candidate) =>
-				candidate.outputId === selected.outputId &&
-				candidate.resolvedPath === selected.resolvedPath &&
-				candidate.filename === selected.filename,
-		);
-		const candidateUnique = duplicateCandidates.length === 1;
+		const candidateUnique = candidates.length === 1;
 		if (!candidateUnique) {
 			report.fail(
 				`${id}:duplicate`,
 				"qc",
-				`the selected QC mirror candidate appears ${duplicateCandidates.length} times`,
+				`the primary output contains ${candidates.length} candidate QC mirrors`,
 			);
 		}
+		if (!metadataOk || !candidateUnique) continue;
 		const listed = await deps.listAll(outputKey, selected.resolvedPath);
-		const key = `${selected.resolvedPath}${selected.filename ?? mirror.filename}`;
-		const hit = listed.find((object) => object.key === key);
+		const hit = listed.find(
+			(object) =>
+				object.key === key && !deps.foreignKeyFilter?.(key, object, outputKey),
+		);
 		if (
 			!report.assert(
 				`${id}:present`,
@@ -5806,14 +5828,16 @@ export async function verifyArtefacts(
 				.map((muxing) => muxing.renditionKey),
 	);
 	for (const mirror of expected.qc?.mirrors ?? []) {
-		if (
-			usesActualPerTitlePopulation &&
-			perTitleRenditionKeys.has(mirror.renditionKey)
-		) {
-			continue;
-		}
-		const listed = await deps.listAll(mirror.outputKey, mirror.dir.prefix);
-		const hit = listed.find((o) => o.key.endsWith(mirror.filename));
+		if (perTitleRenditionKeys.has(mirror.renditionKey)) continue;
+		// STANDARD mirror directories are literal even when a watched basename
+		// contains braces. Recursive listings may include a same-named delivery.
+		const key = mirror.dir.pattern + mirror.filename;
+		const listed = await deps.listAll(mirror.outputKey, mirror.dir.pattern);
+		const hit = listed.find(
+			(object) =>
+				object.key === key &&
+				!deps.foreignKeyFilter?.(key, object, mirror.outputKey),
+		);
 		const present = report.assert(
 			`qc:mirror:${mirror.renditionKey}`,
 			"muxing",

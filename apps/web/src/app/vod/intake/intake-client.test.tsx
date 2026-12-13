@@ -88,6 +88,7 @@ function network({ preview, queue, lookup, readSession }: TestNetwork = {}) {
 			if (request.submit)
 				return {
 					status: "QUEUED",
+					enqueueConfirmed: true,
 					...(await queue?.(request, new Headers(init?.headers))),
 				};
 			return await (preview?.(request) ??
@@ -95,7 +96,8 @@ function network({ preview, queue, lookup, readSession }: TestNetwork = {}) {
 		}
 		if (url === "/api/encoding-jobs" && init?.method === "GET")
 			return {
-				status: "QUEUED",
+				status: "RUNNING",
+				replayed: true,
 				...(await lookup?.(new Headers(init.headers))),
 			};
 		throw new Error(`Unexpected test request ${url}`);
@@ -641,4 +643,82 @@ it.each([
 	await screen.findByRole("link", link);
 	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
 	expect(queue).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+	"replayed",
+	"legacy",
+] as const)("holds the batch while a %s QUEUED job could still fail enqueue", async (kind) => {
+	const queue = vi
+		.fn()
+		.mockRejectedValueOnce(new Error("lost response"))
+		.mockResolvedValueOnce({
+			id: firstJob,
+			status: "QUEUED",
+			...(kind === "replayed"
+				? { replayed: true }
+				: { enqueueConfirmed: undefined }),
+		})
+		.mockResolvedValueOnce({ id: secondJob, status: "QUEUED" });
+	const preview = () =>
+		fixture(
+			"Batch",
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+		);
+	let state = "QUEUED";
+	const lookup = vi.fn(() => ({ id: firstJob, status: state }));
+	network({ preview, queue, lookup });
+	const initial = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const all = await screen.findByRole("button", {
+		name: "Queue all eligible orders (2)",
+	});
+	fireEvent.click(all);
+	await screen.findByRole("alert");
+	fireEvent.click(all);
+	await waitFor(() => expect(queue).toHaveBeenCalledTimes(2));
+	const blocked = async () => {
+		const link = await screen.findByRole("link", {
+			name: "Review job (QUEUED)",
+		});
+		expect(link).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+		expect(
+			screen.getByRole("button", { name: /Queue all eligible orders/ }),
+		).toBeDisabled();
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(screen.getByText(/Queue delivery is unconfirmed/)).toBeVisible();
+	};
+	await blocked();
+	expect(queue.mock.calls[0]?.[1].get("Idempotency-Key")).toBe(
+		queue.mock.calls[1]?.[1].get("Idempotency-Key"),
+	);
+	initial.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await blocked();
+	expect(queue).toHaveBeenCalledTimes(2);
+	state = kind === "legacy" ? "ERROR" : "RUNNING";
+	await previewButton();
+	if (state === "ERROR") {
+		await screen.findByRole("link", { name: "Review job (ERROR)" });
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+		expect(queue).toHaveBeenCalledTimes(2);
+	} else {
+		const next = await screen.findByRole("button", {
+			name: "Queue all eligible orders (1)",
+		});
+		expect(next).toBeEnabled();
+		fireEvent.click(next);
+		await waitFor(() =>
+			expect(screen.getByRole("status")).toHaveTextContent("Queued 2 / 2"),
+		);
+		expect(queue.mock.calls.map(([request]) => request.submit.id)).toEqual([
+			"A",
+			"A",
+			"B",
+		]);
+	}
 });

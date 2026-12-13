@@ -173,21 +173,21 @@ export function IntakeResults({
 					const intentDigest = rowDigests.get(row.id);
 					const receipt = intentDigest ? receipts.get(intentDigest) : undefined;
 					const jobId =
-						receipt?.status === "accepted" || receipt?.status === "failed"
-							? receipt.resourceId
-							: undefined;
+						receipt && "resourceId" in receipt ? receipt.resourceId : undefined;
 					const canQueue =
 						!row.errors.length && workOrderCanQueue(row.launchDigest, receipt);
 					const receiptNotice =
-						receipt?.status === "gone"
-							? copy.receiptGone
-							: receipt?.status === "stale"
-								? copy.previewChanged
-								: receipt?.status === "quarantined"
-									? copy.receiptQuarantined
-									: receipt?.status === "pending" && !canQueue
-										? copy.receiptPending
-										: undefined;
+						receipt?.status === "unconfirmed"
+							? copy.queueUnconfirmed
+							: receipt?.status === "gone"
+								? copy.receiptGone
+								: receipt?.status === "stale"
+									? copy.previewChanged
+									: receipt?.status === "quarantined"
+										? copy.receiptQuarantined
+										: receipt?.status === "pending" && !canQueue
+											? copy.receiptPending
+											: undefined;
 					return (
 						<li
 							key={row.id}
@@ -288,9 +288,9 @@ export function IntakeResults({
 							{jobId ? (
 								<Link
 									href={`/vod/jobs/${jobId}`}
-									className={`justify-self-start text-sm underline underline-offset-4 lg:col-start-3 ${receipt?.status === "failed" ? "text-amber-300" : "text-emerald-300"}`}
+									className={`justify-self-start text-sm underline underline-offset-4 lg:col-start-3 ${receipt?.status === "accepted" ? "text-emerald-300" : "text-amber-300"}`}
 								>
-									{receipt?.status === "failed"
+									{receipt && "jobStatus" in receipt
 										? `${copy.inspectFailed} (${receipt.jobStatus})`
 										: copy.queued}
 								</Link>

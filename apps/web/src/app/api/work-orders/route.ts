@@ -227,7 +227,14 @@ export async function POST(req: Request) {
 				return jsonError(409, "Batch identity or launch digest changed", {
 					code: WORK_ORDER_RECEIPT_PENDING,
 				});
-			return createJob(jobRequest(req, prepared.launchBody));
+			const response = await createJob(jobRequest(req, prepared.launchBody));
+			// Only the ordinary VOD route's fresh 201 follows a successful
+			// queue.add. A unique-key race can still return a 200 replay here.
+			if (!input.managedBatch || response.status !== 201) return response;
+			return NextResponse.json(
+				{ ...(await response.json()), enqueueConfirmed: true },
+				{ status: 201, headers: { "cache-control": "private, no-store" } },
+			);
 		}
 		return NextResponse.json(
 			workOrderPreview(result, input.pricing, regions.size > 0),

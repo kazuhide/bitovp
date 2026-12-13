@@ -215,9 +215,7 @@ export function IntakeClient() {
 			showReceipts(recovered);
 			setRecoveredJobs(
 				Array.from(recovered.values()).flatMap((entry) =>
-					entry.status === "accepted" || entry.status === "failed"
-						? [entry.resourceId]
-						: [],
+					"resourceId" in entry ? [entry.resourceId] : [],
 				),
 			);
 			const request = {
@@ -252,11 +250,18 @@ export function IntakeClient() {
 		}
 	}
 
+	function awaitingEnqueue(entries: ReadonlyMap<string, WorkOrderReceipt>) {
+		return Array.from(entries.values()).some(
+			(entry) => entry.status === "unconfirmed",
+		);
+	}
+
 	async function queue(rows: WorkOrderPreviewRow[]) {
 		if (
 			!scopeKey ||
 			!reviewed ||
 			reviewed !== currentReview.current ||
+			awaitingEnqueue(currentReceipts.current) ||
 			inFlight.current ||
 			fileRead.current !== undefined
 		)
@@ -284,6 +289,7 @@ export function IntakeClient() {
 					const receipt = await batch.submit(request, row.id, digest);
 					if (generation !== revision.current) return;
 					showReceipt(key, receipt);
+					if (receipt.status === "unconfirmed") return;
 					if (receipt.status === "failed") {
 						setError(`${row.id} · ${copy.queueFailed} (${receipt.jobStatus})`);
 						return;
@@ -596,7 +602,7 @@ export function IntakeClient() {
 					reviewed={reviewed}
 					receipts={receipts}
 					working={working}
-					canSubmit={scopeKey !== null}
+					canSubmit={scopeKey !== null && !awaitingEnqueue(receipts)}
 					queue={queue}
 				/>
 			)}

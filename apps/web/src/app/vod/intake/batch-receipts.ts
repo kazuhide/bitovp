@@ -16,10 +16,12 @@ import {
 } from "./contract";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
-// HTTP 200 also replays a durable job left in ERROR after queue.add
-// failed. Its receipt remains spent, but a bulk launch must stop here.
+// A job and its receipt commit before queue.add. Replayed QUEUED rows
+// have no delivery evidence until the worker advances their status.
 const resultSchema = z.object({
 	id: z.uuid(),
+	replayed: z.boolean().optional(),
+	enqueueConfirmed: z.boolean().optional(),
 	status: z.enum([
 		"QUEUED",
 		"RUNNING",
@@ -31,10 +33,18 @@ const resultSchema = z.object({
 		"CANCELED",
 	]),
 });
-function jobReceipt(value: unknown) {
-	const { id: resourceId, status: jobStatus } = resultSchema.parse(value);
+function jobReceipt(value: unknown, source: "lookup" | "submit") {
+	const {
+		id: resourceId,
+		status: jobStatus,
+		replayed,
+		enqueueConfirmed,
+	} = resultSchema.parse(value);
 	switch (jobStatus) {
 		case "QUEUED":
+			if (source === "lookup" || replayed || !enqueueConfirmed)
+				return { status: "unconfirmed", resourceId, jobStatus } as const;
+			return { status: "accepted", resourceId } as const;
 		case "RUNNING":
 		case "AWAITING_QC":
 		case "FINISHED":
@@ -158,6 +168,7 @@ export async function openWorkOrderBatch(
 								[CREATE_REQUEST_DIGEST_HEADER]: requestSha256,
 							},
 						}),
+						"lookup",
 					);
 					receipts.set(key, receipt);
 				} catch (error) {
@@ -204,6 +215,7 @@ export async function openWorkOrderBatch(
 							submit: { id, digest: launchDigest },
 						}),
 					}),
+					"submit",
 				);
 			} catch (error) {
 				if (!prior && creationErrorCode(error) === WORK_ORDER_PREVIEW_CHANGED) {

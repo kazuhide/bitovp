@@ -61,6 +61,8 @@ const en = {
 	queued: "Open queued job",
 	inspectFailed: "Review job",
 	queueFailed: "Check the existing job before continuing.",
+	queueUnconfirmed:
+		"Queue delivery is unconfirmed. Check the job and preview again to continue.",
 	recovered: "Open recovered job",
 	receiptPending:
 		"An earlier submission is still unresolved. Preview again to check its receipt.",
@@ -160,6 +162,8 @@ const ja: typeof en = {
 	queued: "投入済みジョブを開く",
 	inspectFailed: "ジョブを確認",
 	queueFailed: "既存ジョブの状態を確認してから続けてください。",
+	queueUnconfirmed:
+		"キューへの登録を確認できません。ジョブの状態を確認し、もう一度投入前確認を実行してください。",
 	recovered: "復元したジョブを開く",
 	receiptPending:
 		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",

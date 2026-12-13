@@ -54,6 +54,7 @@ export type WorkOrderPreview = {
 
 export type WorkOrderReceipt =
 	| { status: "accepted"; resourceId: string }
+	| { status: "unconfirmed"; resourceId: string; jobStatus: "QUEUED" }
 	| {
 			status: "failed";
 			resourceId: string;

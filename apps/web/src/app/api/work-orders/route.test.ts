@@ -225,6 +225,33 @@ describe("work order route", () => {
 		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
 	});
 
+	it("confirms only the fresh managed launch after the VOD route completes enqueue", async () => {
+		const { rows } = await (await post()).json();
+		const submission = {
+			managedBatch: true,
+			submit: { id: "wo-1", digest: rows[0].launchDigest },
+		};
+		const queued = { id: jobId, status: "QUEUED" };
+		mocks.jobCreate.mockResolvedValueOnce(
+			Response.json(queued, { status: 201 }),
+		);
+		const created = await post(submission, true);
+		expect(created.status).toBe(201);
+		expect(await created.json()).toEqual({ ...queued, enqueueConfirmed: true });
+		// The row can become visible between lookup and the actual create.
+		mocks.jobCreate.mockResolvedValueOnce(
+			Response.json({ ...queued, replayed: true }),
+		);
+		const raced = await post(submission, true);
+		expect(raced.status).toBe(200);
+		expect(await raced.json()).toEqual({ ...queued, replayed: true });
+		mocks.jobLookup.mockResolvedValueOnce(
+			Response.json({ ...queued, replayed: true }),
+		);
+		const recovered = await post(submission, true);
+		expect(await recovered.json()).toEqual({ ...queued, replayed: true });
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(2);
+	});
 	it("binds a legacy tab before the first launch and refuses another seed for the same operator and input", async () => {
 		const { rows } = await (await post()).json();
 		const submit = { id: "wo-1", digest: rows[0].launchDigest };

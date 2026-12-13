@@ -1330,7 +1330,9 @@ Open a rule to review detection status, linked jobs, and errors. Monitoring does
 
 Wait until all linked jobs have left `QUEUED`, `RUNNING` and `AWAITING_QC` and their VOD measurements have finished before deleting the rule or resetting detection history. This includes measurements started on finished jobs. Keep the rule, history and original upload if you plan to retry, override a failed QC decision or measure the reference again.
 
-"Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Resetting detection history disables the affected rules. Re-enabling a polling rule can detect existing input again. For an event rule, issue a new token after the reset and update the forwarding function. Updates to the saved plan apply to future jobs.
+"Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Updates to the saved plan apply to future jobs.
+
+**Before clearing history**, check processed files and pending notifications, including those for paused rules. A reset disables the rules and requires confirmation when you resume them. Polling can process the same files again and incur charges. To avoid repeat encodings, keep polling off until only new inputs match the rule. For events, enable the rule, issue a new token and update the forwarding function. Check earlier notifications against existing jobs before replaying them.
 
 ## 15. Shared settings and infrastructure
 

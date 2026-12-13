@@ -43,13 +43,21 @@ tests):
 - **Bitmovin's inbound path is not yours.** `/api/webhooks/bitmovin/<scope>/<token>`
   verifies HMAC over the raw body; unknown token404, bad signature401, no persistence.
   Bearer auth cannot replace this. The old scope-less receiver is gone.
-- **AWS S3 watch folder deliveries** use the separate rule-scoped token issued in
-  Settings → Watch folders. See the [Lambda example and receiver contract](./user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda).
   Registration is automatic per encoding. `GET /api/webhook-registrations` is VIEWER;
   OPERATOR `POST /api/webhook-registrations/reconcile` retries waiting registrations.
   `/api/webhook-registration` lists/deletes account-level hooks, not manual creation.
   Unknown notes show `details withheld`; registrar audit bodies/errors are summarized
   while preserving HTTP status/error presence. Other actors are unchanged.
+- **Watch folder deliveries** use a separate token per rule. See the
+  [S3 Lambda example](./user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda)
+  and [GCS and Azure forwarder instructions](./user-guide/LIBRARY-AND-ADMIN.md#gcs-pubsub-and-azure-event-grid).
+- **After a detection history reset**, `PATCH /api/watch-rules/{id}` with
+  `{"enabled":true}` returns 409 even for a previously paused rule. Reload the
+  rule and review the input prefix or pending events against existing jobs.
+  Previously processed inputs can start billable encodings again. Only after
+  explicit approval, send `{"enabled":true,"acknowledgeRedetection":true}`.
+  Never add that acknowledgement to an automatic retry. For event rules,
+  issue a fresh token and update the forwarder before resuming deliveries.
 - A database outage during verification is a
   `503 {"error":"Token verification is unavailable (database)"}` — your
   credential is fine; retry.

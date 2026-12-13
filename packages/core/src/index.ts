@@ -79,6 +79,10 @@ export {
 	resolveAwsS3CloudRegion,
 } from "./credentials/addressing";
 export {
+	matchesExpectedAzureAccount,
+	sharedAzureContainers,
+} from "./credentials/azure-account";
+export {
 	PROVIDERS_FOR_IO_KIND,
 	providersForIoKind,
 } from "./credentials/io-kind-providers";
@@ -1167,10 +1171,7 @@ export {
 	RESOURCE_GROUP_LABEL,
 	RESOURCE_GROUP_ORDER,
 } from "./plan/resource-tree";
-export {
-	retainedVodOutputConflict,
-	sharedAzureContainers,
-} from "./plan/retained-vod-outputs";
+export { retainedVodOutputConflict } from "./plan/retained-vod-outputs";
 export {
 	applyRoleOutputAcl,
 	hasRecordedRoleOutputAcl,

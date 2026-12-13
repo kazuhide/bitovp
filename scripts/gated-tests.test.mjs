@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes the two PostgreSQL cases for scheduled polling handoff recovery.
-const EXPECTED_PLAIN_WORKER_SKIPS = 387;
+const EXPECTED_PLAIN_WORKER_SKIPS = 389;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(

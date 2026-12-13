@@ -5347,6 +5347,113 @@ it.each([
 	}
 });
 
+describe("retained VOD destinations", () => {
+	function legacy(side: "azure" | "qc") {
+		const plan = encodingPlanSchema.parse({
+			...basePlan,
+			bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+			ingest: basePlan.ingest.filter((input) => input.key === "video"),
+			renditions: basePlan.renditions.filter((r) => r.codec === "H264"),
+			...(side === "azure"
+				? {
+						outputs: ["hd", "sd"].map((key, i) => ({
+							kind: "AZURE",
+							container: "media",
+							key,
+							credentialId: i
+								? "00000000-0000-4000-8000-0000000000b2"
+								: "00000000-0000-4000-8000-0000000000b1",
+						})),
+						muxings: ["hd", "sd"].map((outputKey, i) => ({
+							kind: "MP4",
+							key: outputKey,
+							streamKey: i ? "v360" : "v540",
+							filename: "master.mp4",
+							destination: { outputKey, path: "video" },
+						})),
+					}
+				: {
+						muxings: [
+							{
+								key: "v540",
+								kind: "MP4",
+								streamKey: "v540",
+								filename: "v540.mp4",
+								destination: { outputKey: "origin", path: "media/qc" },
+							},
+						],
+						qc: { vmaf: true, mirrorPath: "media" },
+					}),
+			manifests: [],
+		});
+		const steps = initStepLog(compilePlan(plan));
+		const start = steps.find((step) => step.kind === "START_ENCODING");
+		if (!start) throw new Error("Missing START");
+		const h = setup({
+			plan,
+			stepLog: steps,
+			bitmovinEncodingId: "bm-encoding",
+		});
+		return {
+			...h,
+			steps,
+			start,
+			run: () => h.processor({ encodingJobId: JOB_ID }),
+		};
+	}
+	function completeBefore(steps: StepLogEntry[], stop: StepLogEntry) {
+		for (const entry of steps) {
+			if (entry === stop) return;
+			Object.assign(entry, {
+				status: "DONE",
+				resourceId:
+					entry.kind === "CREATE_ENCODING" ? "bm-encoding" : entry.step,
+			});
+		}
+	}
+	it("never mixes a retained unbound Azure output with a newly resolved account", async () => {
+		const h = legacy("azure");
+		const second = h.steps.find((step) => step.step === "output:sd");
+		if (!second) throw new Error("Missing second output");
+		completeBefore(h.steps, second);
+		expect(h.steps.find((step) => step.step === "output:hd")?.status).toBe(
+			"DONE",
+		);
+		await expect(h.run()).rejects.toThrow(/Azure/i);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.deps.resolveCredential).not.toHaveBeenCalled();
+		expect(h.sdk.createAzureOutput).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("holds an old S3 job with a delivery file at its QC mirror before paid start", async () => {
+		const h = legacy("qc");
+		completeBefore(h.steps, h.start);
+		await expect(h.run()).rejects.toThrow(/QC|mirror/i);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it.each([
+		"CREATED",
+		"FINISHED",
+	])("reconciles a prior Azure start (%s) without admitting a new write", async (remote) => {
+		const h = legacy("azure");
+		completeBefore(h.steps, h.start);
+		Object.assign(h.start, {
+			status: "RUNNING",
+			startedAt: "2026-06-10T00:00:00.000Z",
+		});
+		vi.mocked(h.sdk.getEncodingStatus).mockResolvedValueOnce({
+			status: remote,
+		});
+		if (remote === "CREATED") await expect(h.run()).rejects.toThrow(/Azure/i);
+		else await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+});
+
 describe("VOD Azure account pins", () => {
 	const credential = (accountName: string): ResolvedCredential => ({
 		provider: "AZURE_BLOB",

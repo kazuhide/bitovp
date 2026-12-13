@@ -54,11 +54,7 @@ import {
 } from "../reset/lost-encodings";
 import { qcVmafEnabled } from "../settings/feature-flags";
 import { unresolvableModelMessage } from "../vmaf/model-error";
-import {
-	needsAzureSetupCheck,
-	preflightAzureEncoderCredentials,
-	vodAzureAccountCheck,
-} from "./azure-encoder-admission";
+import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
 import {
 	CancelRequested,
 	type ExecutorContext,
@@ -105,6 +101,10 @@ import {
 	verificationCreateIdentity,
 } from "./stamping-fetch";
 import type { StartRetryControl } from "./start-1004-retry";
+import {
+	needsVodOutputSetupCheck,
+	vodOutputCheck,
+} from "./vod-output-admission";
 import { createVodStatusWait } from "./vod-status-wait";
 
 /**
@@ -867,8 +867,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let plan: ReturnType<typeof encodingPlanSchema.parse>;
 		let entries: ReturnType<typeof stepLogSchema.parse>;
 		let resolveCredential = deps.resolveCredential;
-		let checkAzure: ReturnType<typeof vodAzureAccountCheck>;
-		let azureProvisioningChecked = false;
+		let checkOutputs: ReturnType<typeof vodOutputCheck>;
+		let outputProvisioningChecked = false;
 		let stagedPublication:
 			| { io: QualifiedFileQcStaging; ownerAccountId: string }
 			| undefined;
@@ -1023,14 +1023,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				} else if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
 				if (!cleanupOnly && !stagedPublication) {
-					checkAzure = vodAzureAccountCheck(
-						plan,
-						entries,
-						deps.resolveCredential,
-					);
-					if (checkAzure && needsAzureSetupCheck(entries)) {
-						resolveCredential = await checkAzure();
-						azureProvisioningChecked = true;
+					checkOutputs = vodOutputCheck(plan, entries, deps.resolveCredential);
+					if (checkOutputs && needsVodOutputSetupCheck(entries)) {
+						resolveCredential = await checkOutputs();
+						outputProvisioningChecked = true;
 					}
 					resolveCredential = await preflightAzureEncoderCredentials(
 						entries,
@@ -1172,11 +1168,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
-						...(checkAzure && {
+						...(checkOutputs && {
 							// The executor checks the first send. An SDK retry may follow
 							// a long backoff and its own CREATED status reconciliation.
 							beforeSend: async (attempted: boolean) => {
-								if (attempted) await beforeAzureDispatch(true);
+								if (attempted) await beforeOutputDispatch(true);
 							},
 						}),
 						...(stagedPublication && {
@@ -1404,8 +1400,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			}
 			return fresh.cancelRequested === true;
 		};
-		const beforeAzureDispatch = async (attempted: boolean) => {
-			await checkAzure?.();
+		const beforeOutputDispatch = async (attempted: boolean) => {
+			await checkOutputs?.();
 			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
 			if (await checkCancel())
 				throw new CancelRequested(stampStep ?? "start", !attempted);
@@ -1611,7 +1607,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				plan.renditions.map(({ key, codec }) => [`stream:${key}`, codec]),
 			),
 			resolveCredential,
-			beforeVodStart: checkAzure ? () => beforeAzureDispatch(false) : undefined,
+			beforeVodStart: checkOutputs
+				? () => beforeOutputDispatch(false)
+				: undefined,
 			captureIngestInput: captureIngestInput
 				? (input: { operation: CompiledOperation; encodingId: string }) =>
 						captureIngestInput({
@@ -1960,18 +1958,18 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
 				try {
 					// A poll can span a credential change. Recheck at the next
-					// provisioning boundary, before reusing an Azure output to
+					// provisioning boundary, before reusing an output to
 					// create a post-encoding manifest or a deferred delivery.
-					if (checkAzure) {
+					if (checkOutputs) {
 						if (entry.kind.startsWith("AWAIT_"))
-							azureProvisioningChecked = false;
+							outputProvisioningChecked = false;
 						else if (
-							!azureProvisioningChecked &&
+							!outputProvisioningChecked &&
 							entry.kind.startsWith("CREATE_")
 						) {
-							await checkAzure();
+							await checkOutputs();
 							if (await checkCancel()) return await finalizeCancel();
-							azureProvisioningChecked = true;
+							outputProvisioningChecked = true;
 						}
 					}
 					if (stagedPublication && entry.kind === "START_ENCODING") {

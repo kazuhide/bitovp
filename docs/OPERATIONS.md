@@ -194,6 +194,13 @@ orders, paid sessions or test uploads to a production bucket.
    alone cannot establish delivery to Redis. Keep the original document and
    mapping. Check pending Watch Folder events against their object versions,
    account bindings and destinations before resuming notifications.
+   Before retrying an old job, reconcile any running encoding, then check
+   the original delivery and QC destinations. A shared Azure container
+   across credentials requires the original account in both the plan and
+   each saved output step. If the account cannot be proven, avoid reusing
+   those resources. Review the current accounts and use **Re-run as new**
+   with unused paths. For a QC mirror collision, separate the destinations
+   in the plan before submitting a new job. Re-running can incur charges.
    For Per-Title QC, verify the output ID, stream, muxing and measured object
    when a delivery and a QC copy use the same path in different buckets.
    A legacy short variant name is usable only when exactly one result matches

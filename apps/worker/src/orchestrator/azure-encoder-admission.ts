@@ -109,24 +109,6 @@ export function vodAzureAccountCheck(
 	};
 }
 
-/** A START retained after a crash can be an already-running encode. Defer
- * those checks to the executor, which first reconciles the provider status. */
-export function needsAzureSetupCheck(
-	entries: readonly StepLogEntry[],
-): boolean {
-	const next = entries.find((entry) => entry.status !== "DONE");
-	if (
-		!next ||
-		next.kind.startsWith("AWAIT_") ||
-		next.kind === "CAPTURE_PER_TITLE_RESULTS"
-	)
-		return false;
-	return (
-		!next.kind.startsWith("START_") ||
-		(next.status === "PENDING" && next.startedAt === undefined)
-	);
-}
-
 /** Apply the provider's version requirement to the Azure resources an encoding uses. */
 export async function preflightAzureEncoderCredentials(
 	entries: readonly StepLogEntry[],

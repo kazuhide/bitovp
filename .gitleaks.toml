@@ -200,6 +200,7 @@ regexes = ['''^\s*const SECRET = "0123456789abcdef0123456789abcdef0123456789abcd
 description = "Non-secret pinned keyCatalogHash regression fixture; preserve exact historical value."
 condition = "AND"
 regexTarget = "line"
+# Historical source: 0bbd3332e0a60a2860c445407cbb6039650b6525
 paths = ['''^apps/worker/src/library\-editing/local\-story\-flow\-runtime\-store\.test\.ts$''']
 regexes = ['''^\s*keyCatalogHash:\s*"b089c78ef25806651eced18f73d45a1156c45379d79b3f278397e2356a6ed903",\s*$''']
 
@@ -207,6 +208,7 @@ regexes = ['''^\s*keyCatalogHash:\s*"b089c78ef25806651eced18f73d45a1156c45379d79
 description = "Non-secret pinned nativeKeyHash regression fixture; preserve exact historical value."
 condition = "AND"
 regexTarget = "line"
+# Historical source: 0bbd3332e0a60a2860c445407cbb6039650b6525
 paths = ['''^apps/worker/src/library\-editing/local\-story\-flow\-runtime\-store\.test\.ts$''']
 regexes = ['''^\s*nativeKeyHash:\s*"5993e991d70b6ef83cd129de1854c96e56c19dea400d52903fbee01ff6c5a7b9",\s*$''']
 
@@ -270,5 +272,6 @@ regexes = ['''^\s*keyHash:\s*"7f63b976c1cdfdf59c857aa847dd57c562a38c71d218ad557e
 description = "Non-secret pinned requestKey regression fixture; preserve exact historical value."
 condition = "AND"
 regexTarget = "line"
+# Historical source: 0bbd3332e0a60a2860c445407cbb6039650b6525
 paths = ['''^packages/core/src/content\-editing/local\-story\-flow\-native\.test\.ts$''']
 regexes = ['''^\s*requestKey:\s*"8f9613d3-2dff-5fb3-a384-d3f08853431b",\s*$''']

@@ -5761,6 +5761,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		)
 		.sort();
 	assert.deepEqual(others, [
+		"aisa-insights.yml",
 		"bombadil.yml",
 		"encoding-experiments.yml",
 		"encoding-resource-proofs.yml",

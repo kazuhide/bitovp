@@ -36,6 +36,10 @@ CUDA tasks wait for a Worker configured with their pinned digest. The temporary 
 
 In Content Library, open **Caption, framing and scene settings** on a story-led project and select **Transcribe with CUDA**. The checkbox starts unchecked and appears when local editing is available, the web server has a valid executable digest and the source is eligible for whole-source transcription. The setting indicates configuration. A matching worker must still claim the task. For audio-bearing CUDA drafts, the generation preflight checks the pinned CUDA executable on a private copy. A separate CPU executable is optional on a dedicated CUDA worker. The general CPU diagnostics still check the CPU executable.
 
+Keep a CPU-capable worker on any queue that accepts default transcription or audio-bearing drafts. A worker with a configured CUDA runtime checks for an executable at `WHISPER_CLI_PATH` (default `whisper-cli` on its search path) before taking CPU speech work. With no such command, it leaves queued requests and expired leases for a CPU worker. It can still handle cancellations, drafts without speech processing and confirmed video-only drafts. Executable discovery determines routing. Each generation still runs the required native checks.
+
+If the server rejects CUDA creation with `ASR_CUDA_NOT_CONFIGURED` after preparing the source, the form keeps the prepared media and CUDA selection. Restore the configuration or explicitly uncheck CUDA before retrying. The form rechecks the association and submits a new generation request against the same media. When the outcome is unknown, retrying reuses the original request key and settings.
+
 For API clients, use the authenticated `POST /api/library/media-tasks` endpoint with the usual local-story permissions and model configuration. Supply a fresh request key and matching media, analysis and content UUIDs in place of the example values. The server supplies the executable digest. Clients cannot supply a binary path or proof.
 
 ```json

@@ -13,6 +13,10 @@ import {
 	type VerifiedMediaTask,
 	verifyMediaTaskEvidence,
 } from "./media-task-execution";
+import {
+	cpuWhisperExecutableAvailable,
+	nativeGenerationComponents,
+} from "./native-preflight";
 import { MediaOperationError } from "./process";
 import { readCudaTranscriptionRuntime } from "./transcription";
 
@@ -62,10 +66,25 @@ type Claimed = {
 };
 type Candidate = Pick<LibraryMediaTask, "id" | "organizationId" | "cacheKey">;
 
+function videoOnly(probe: unknown) {
+	if (
+		!probe ||
+		typeof probe !== "object" ||
+		!("streams" in probe) ||
+		!Array.isArray(probe.streams)
+	)
+		return false;
+	return (
+		probe.streams.some((stream) => stream?.codec_type === "video") &&
+		!probe.streams.some((stream) => stream?.codec_type === "audio")
+	);
+}
+
 async function claim(
 	deps: Dependencies,
 	candidate: Candidate,
 	now: () => Date,
+	acceptsCpuAsr: boolean,
 ): Promise<Claimed | null> {
 	return deps.prisma.$transaction(
 		async (tx) => {
@@ -120,6 +139,32 @@ async function claim(
 				});
 				return null;
 			}
+			// Recheck the stored intent under the cache lock, before admission can
+			// defer or reject work belonging to a different decoder.
+			const cudaDigest = stored.success
+				? stored.data.identity.asrCudaBinarySha256
+				: undefined;
+			if (
+				cudaDigest !== undefined &&
+				readCudaTranscriptionRuntime()?.binarySha256 !== cudaDigest
+			)
+				return null;
+			const cpuUnavailable = !acceptsCpuAsr && cudaDigest === undefined;
+			if (cpuUnavailable && task.kind === "TRANSCRIBE") return null;
+			const media = await tx.libraryMediaVersion.findUnique({
+				where: { id: task.mediaVersionId },
+			});
+			if (
+				cpuUnavailable &&
+				generation &&
+				nativeGenerationComponents(generation, true).includes("ASR_RUNTIME") &&
+				!(
+					media?.state === "READY" &&
+					media.organizationId === task.organizationId &&
+					videoOnly(media.probe)
+				)
+			)
+				return null;
 			const admission = await deps.canClaim?.(
 				task.organizationId,
 				stored.success ? stored.data.identity : undefined,
@@ -152,13 +197,6 @@ async function claim(
 				});
 				return null;
 			}
-			if (
-				stored.success &&
-				stored.data.identity.asrCudaBinarySha256 !== undefined &&
-				readCudaTranscriptionRuntime()?.binarySha256 !==
-					stored.data.identity.asrCudaBinarySha256
-			)
-				return null;
 			const unsupportedSpeech = stored.success
 				? speechSelectionIntentFailureCode(stored.data)
 				: undefined;
@@ -166,9 +204,6 @@ async function claim(
 				await rejectIntent(unsupportedSpeech);
 				return null;
 			}
-			const media = await tx.libraryMediaVersion.findUnique({
-				where: { id: task.mediaVersionId },
-			});
 			if (
 				media &&
 				media.organizationId === task.organizationId &&
@@ -517,7 +552,10 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 			if (deps.signal?.aborted || activeLocalTasks >= concurrency) return;
 			const due = now();
 			const cudaDigest = readCudaTranscriptionRuntime()?.binarySha256 ?? null;
-			// A missing backend is the legacy CPU intent. Cancellation bypasses admission deferral.
+			// An unset backend always means CPU. Skip incompatible work before
+			// LIMIT so it cannot starve the matching queue. Cancellation is universal.
+			const acceptsCpuAsr =
+				cudaDigest === null || (await cpuWhisperExecutableAvailable());
 			const candidates = await deps.prisma.$queryRaw<Candidate[]>`
 				SELECT "id", "organizationId", "cacheKey"
 				FROM "LibraryMediaTask"
@@ -526,8 +564,21 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 					AND (
 						"cancelRequestedAt" IS NOT NULL
 						OR "kind" NOT IN ('TRANSCRIBE', 'GENERATE')
-						OR "parameters" #>> '{input,parameters,asrBackend}' IS DISTINCT FROM 'cuda'
-						OR "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
+						OR CASE WHEN "parameters" #>> '{input,parameters,asrBackend}' = 'cuda'
+							THEN "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
+							ELSE ${acceptsCpuAsr}::boolean OR ("kind" = 'GENERATE' AND (
+								("parameters" #>> '{input,parameters,policy}' IS DISTINCT FROM 'LOCAL_STORY'
+									AND COALESCE("parameters" #>> '{input,parameters,captions}', 'OFF') = 'OFF')
+								OR EXISTS (
+									SELECT 1 FROM "LibraryMediaVersion" AS m
+									WHERE m."id" = "LibraryMediaTask"."mediaVersionId"
+										AND m."organizationId" = "LibraryMediaTask"."organizationId"
+										AND m."state" = 'READY'
+										AND m."probe"->'streams' @> '[{"codec_type":"video"}]'::jsonb
+										AND NOT (m."probe"->'streams' @> '[{"codec_type":"audio"}]'::jsonb)
+								)
+							))
+						END
 					)
 				ORDER BY "availableAt", "createdAt", "id"
 				LIMIT 20`;
@@ -536,7 +587,7 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 				if (deps.signal?.aborted || activeLocalTasks >= concurrency) break;
 				activeLocalTasks++;
 				try {
-					const owned = await claim(deps, candidate, now);
+					const owned = await claim(deps, candidate, now, acceptsCpuAsr);
 					if (!owned) {
 						activeLocalTasks--;
 						continue;

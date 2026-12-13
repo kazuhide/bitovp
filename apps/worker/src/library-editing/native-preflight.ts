@@ -103,6 +103,17 @@ async function resolveExecutable(binary: string) {
 	throw new MediaOperationError(accessDenied ? "ACCESS_DENIED" : "MISSING");
 }
 
+/** Queue routing checks for an installed CPU command. The task preflight
+ * still verifies its adapter, model and runtime before processing media. */
+export async function cpuWhisperExecutableAvailable() {
+	try {
+		await resolveExecutable(process.env.WHISPER_CLI_PATH ?? "whisper-cli");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Detect the fixed quality adapter in the executable selected for the command probes. */
 async function requireQualityAdapter(
 	binary: string,

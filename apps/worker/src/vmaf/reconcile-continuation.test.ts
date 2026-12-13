@@ -126,6 +126,7 @@ function harness(rows = [report()]) {
 			),
 		},
 		encodingJob: {
+			findMany: vi.fn(async () => []),
 			findFirst: vi.fn(async ({ where }: { where: ParentWhere }) => {
 				beforeParentRead?.();
 				const parent = parents.find(

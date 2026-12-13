@@ -2,6 +2,7 @@ import { orchestratorJobSchema, redactSecrets } from "@bitovp/core";
 import { recordAbandonedFileQcStagingFailure } from "@bitovp/db";
 import type { Job } from "bullmq";
 import { deliveryFields, resolveDelivery } from "./delivery";
+import { failStaleWatchContinuation } from "./failed-continuation";
 import { roleManifestStopPendingWhere } from "./manifest-stop-recovery";
 import { claimableWhere } from "./processor";
 import {
@@ -25,7 +26,19 @@ export async function failOrchestratorDelivery(
 	});
 	if (!row) return;
 	const delivery = resolveDelivery(row, payload, job.id);
-	if (!delivery || delivery.recovery) return;
+	if (!delivery || delivery.recovery === "MANIFEST_STOP") return;
+	if (delivery.recovery === "POST_QC") {
+		// Parked jobs are still owned by the wake sweep. A RUNNING
+		// continuation has a durable measurement and a separate lease.
+		if (row.status === "RUNNING") {
+			await failStaleWatchContinuation(
+				prisma,
+				{ id: encodingJobId, ...row },
+				new Date(),
+			);
+		}
+		return;
+	}
 	const fallbackError = redactSecrets(failureMessage);
 	const { count } = await prisma.encodingJob.updateMany({
 		where: {

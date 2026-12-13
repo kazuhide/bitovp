@@ -55,7 +55,8 @@ import {
 import { qcVmafEnabled } from "../settings/feature-flags";
 import { unresolvableModelMessage } from "../vmaf/model-error";
 import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
-import { deliveryRelations, resolveDelivery } from "./delivery";
+import { resolveDelivery } from "./delivery";
+import { deliveryRelations } from "./delivery-identity";
 import {
 	CancelRequested,
 	type ExecutorContext,
@@ -396,7 +397,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			return staleDelivery;
 		const generation = delivery.generation;
 		const generationFence =
-			generation === undefined ? {} : { queueGeneration: generation };
+			generation === undefined
+				? {}
+				: {
+						queueGeneration: generation,
+						watchContinuationId: delivery.measurement ?? null,
+					};
+		const releaseContinuation = delivery.measurement
+			? { watchContinuationId: null }
+			: {};
 		const checkWatchSource =
 			generation === undefined
 				? undefined
@@ -462,7 +471,17 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					...delivery.where,
 					fileQcPublicationPhase: null,
 				},
-				data: { attemptClaimedAt: now, ...delivery.consume },
+				// Take the Watch continuation, its lease and its measurement in
+				// the same write. A crash cannot leave a RUNNING parent without
+				// the durable identity required to recover this exact attempt.
+				data: {
+					attemptClaimedAt: now,
+					...delivery.consume,
+					...(delivery.measurement && {
+						status: "RUNNING" as const,
+						watchContinuationId: delivery.measurement,
+					}),
+				},
 			});
 			heldAt = claimed.count ? now : null;
 		}
@@ -523,7 +542,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const row = claimedRow;
 		const publicationPhase = row.fileQcPublicationPhase ?? null;
 		if (
-			(generation !== undefined && row.queueGeneration !== generation) ||
+			(generation !== undefined &&
+				(row.queueGeneration !== generation ||
+					(row.watchContinuationId ?? null) !==
+						(delivery.measurement ?? null))) ||
 			((publicationPhase || generation !== undefined) &&
 				row.attemptClaimedAt?.getTime() !== heldAt.getTime())
 		)
@@ -638,6 +660,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					},
 					data: {
 						...data,
+						...(leaving && releaseContinuation),
 						// Derive the completion stamp in the same write as FINISHED.
 						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
 						attemptClaimedAt: leaving ? null : next,
@@ -651,6 +674,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							select: {
 								status: true,
 								queueGeneration: true,
+								watchContinuationId: true,
 								attemptClaimedAt: true,
 								plan: true,
 								totalSteps: true,
@@ -663,7 +687,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						});
 					if (
 						current?.status !== "RUNNING" ||
-						(generation !== undefined && current.queueGeneration !== generation)
+						(generation !== undefined &&
+							(current.queueGeneration !== generation ||
+								(current.watchContinuationId ?? null) !==
+									(delivery.measurement ?? null)))
 					)
 						throw new AttemptLeaseLostError(id);
 					const leaseTime = current.attemptClaimedAt?.getTime();
@@ -721,7 +748,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					...generationFence,
 					attemptClaimedAt: heldAt,
 				},
-				data: { status: "RUNNING", error, attemptClaimedAt: null },
+				data: {
+					status: "RUNNING",
+					error,
+					attemptClaimedAt: null,
+					...releaseContinuation,
+				},
 			});
 			if (count > 0) heldAt = null;
 			return {
@@ -894,7 +926,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		};
 
 		if (row.status === "AWAITING_QC" && !publicationPhase) {
-			// Continuation entry . The claim SERIALIZES
+			// Ordinary VOD continuation entry. Watch continuations already
+			// changed status in the lease claim above. The claim SERIALIZES
 			// deliveries that arrive while the row is parked: whichever loses
 			// this CAS returns without touching the step log. It is a claim,
 			// not a lease (review-201 I1) — a delivery that arrives AFTER the
@@ -1424,6 +1457,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 										status: "ERROR",
 										error: message,
 										attemptClaimedAt: null,
+										...releaseContinuation,
 									},
 								})
 							).count > 0;
@@ -1823,6 +1857,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				// fail-closed a job that already passed.
 				where: {
 					encodingJobId,
+					...(delivery.measurement && {
+						id: delivery.measurement,
+						mode: "VOD" as const,
+					}),
 					triggerKey: autoTriggerKey(encodingJobId),
 				},
 				orderBy: { createdAt: "desc" },
@@ -1945,7 +1983,17 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						// Persist BEFORE firing the trigger — a fast measurement's
 						// continuation must find AWAITING_QC or its claim no-ops and
 						// nothing ever re-delivers the verdict.
-						await persist(encodingJobId, entries, { status: "AWAITING_QC" });
+						// Parking transfers ownership to a new Watch generation. A
+						// belated failure of the original encode must never be able
+						// to fail a later RUNNING continuation on the same row.
+						const parked =
+							generation === undefined
+								? {}
+								: { queueGeneration: generation + 1 };
+						await persist(encodingJobId, entries, {
+							status: "AWAITING_QC",
+							...parked,
+						});
 						if (deps.onVodFinished) {
 							try {
 								await deps.onVodFinished({ encodingJobId, plan });
@@ -1974,7 +2022,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 										status: "ERROR",
 										error: redactSecrets(`QC trigger failed: ${message}`),
 									},
-									{ status: "AWAITING_QC" },
+									{
+										status: "AWAITING_QC",
+										...parked,
+										...(generation !== undefined && {
+											watchContinuationId: null,
+										}),
+									},
 								);
 								if (!landed) {
 									// Someone else owns the row now: no ERROR event about a job

@@ -1,18 +1,17 @@
 import { type OrchestratorJob, watchDeliveryId } from "@bitovp/core";
 import { autoTriggerKey, type Prisma } from "@bitovp/db";
+import {
+	deliveryIdentity,
+	manifestStopJobId,
+	qcContinuationJobId,
+	watchGeneration,
+} from "./delivery-identity";
 import { roleManifestStopPendingWhere } from "./manifest-stop-recovery";
 
-export const deliveryRelations = {
-	watchedObjects: { select: { id: true }, take: 1 },
-} satisfies Prisma.EncodingJobInclude;
-
 export const deliveryFields = {
-	...deliveryRelations,
-	createdBy: true,
+	...deliveryIdentity,
 	status: true,
 	attemptClaimedAt: true,
-	queueGeneration: true,
-	watchHandoff: true,
 	qcOverriddenAt: true,
 } satisfies Prisma.EncodingJobSelect;
 
@@ -21,11 +20,25 @@ type DeliveryRow = Prisma.EncodingJobGetPayload<{
 }>;
 type Delivery = {
 	generation?: number;
-	recovery?: boolean;
+	recovery?: "MANIFEST_STOP" | "POST_QC";
+	measurement?: string;
 	rollbackOverride?: boolean;
 	where: Prisma.EncodingJobWhereInput;
-	consume: { watchHandoff?: null };
+	consume: { watchHandoff?: null; watchContinuationId?: null };
 };
+
+export function terminalAutomaticReport(id: string, measurement: string) {
+	return {
+		vmafJobs: {
+			some: {
+				id: measurement,
+				mode: "VOD",
+				triggerKey: autoTriggerKey(id),
+				status: { in: ["FINISHED", "ERROR"] },
+			},
+		},
+	} satisfies Prisma.EncodingJobWhereInput;
+}
 
 /** Only a Watch producer emits a generation. Never infer it from the job's
  * current value. The returned predicate must accompany the actual lease or
@@ -36,19 +49,48 @@ export function resolveDelivery(
 	queueId: string | undefined,
 ): Delivery | null {
 	const { encodingJobId: id, queueGeneration: generation } = payload;
-	const watch =
-		row.createdBy === "worker:watch-sweep" ||
-		row.createdBy === "worker:watch" ||
-		!!row.watchedObjects?.length ||
-		row.watchHandoff != null;
-	if (!watch)
-		return generation === undefined && !queueId?.startsWith(`${id}-watch-`)
-			? { where: {}, consume: {} }
-			: null;
-	if (generation !== undefined) {
+	const current = watchGeneration(row);
+	if (current === undefined) {
+		if (generation !== undefined || queueId?.startsWith(`${id}-watch-`))
+			return null;
+		// An ordinary manifest-stop wake retains its original, unversioned
+		// ID, but can only act on a persisted stop. A late failure after a
+		// successful cleanup cannot fall through to fail a new encoding.
+		if (queueId === manifestStopJobId(id)) {
+			if (row.status !== "QUEUED" && row.status !== "RUNNING") return null;
+			return {
+				recovery: "MANIFEST_STOP",
+				where: { status: row.status, AND: [roleManifestStopPendingWhere] },
+				consume: {},
+			};
+		}
+		return { where: {}, consume: {} };
+	}
+	if (generation !== current || !queueId) return null;
+	const where = {
+		queueGeneration: generation,
+		watchHandoff: row.watchHandoff,
+		watchContinuationId: row.watchContinuationId,
+	};
+	if (queueId === manifestStopJobId(id, generation)) {
+		// A durable stop can take over an interrupted continuation or a
+		// canceled queued retry. Its own sweep retains responsibility for STOP.
+		if (row.status !== "QUEUED" && row.status !== "RUNNING") return null;
+		return {
+			generation,
+			recovery: "MANIFEST_STOP",
+			where: {
+				...where,
+				status: row.status,
+				AND: [roleManifestStopPendingWhere],
+			},
+			consume: { watchHandoff: null, watchContinuationId: null },
+		};
+	}
+	if (queueId === watchDeliveryId(id, generation)) {
 		if (
-			generation !== row.queueGeneration ||
-			queueId !== watchDeliveryId(id, generation)
+			row.watchContinuationId != null ||
+			(row.status !== "QUEUED" && row.status !== "RUNNING")
 		)
 			return null;
 		// A stalled delivery can return after the first claim consumed the
@@ -66,52 +108,42 @@ export function resolveDelivery(
 			generation,
 			rollbackOverride: row.watchHandoff === "QC_OVERRIDE",
 			where: {
-				queueGeneration: generation,
-				watchHandoff: row.watchHandoff,
+				...where,
 				...(pending && { status: "QUEUED", attemptClaimedAt: null }),
 			},
 			consume: { watchHandoff: null },
 		};
 	}
-	// Recovery producers carry no generation. They can act only on the
-	// current durable intent, never as an initial delivery or a retry. No
-	// generic failure callback can claim the generation from a recovery ID.
-	if (!queueId || row.watchHandoff != null) return null;
-	const where = { queueGeneration: row.queueGeneration, watchHandoff: null };
-	if (queueId === `${id}-manifest-stop`) {
-		return {
-			generation: row.queueGeneration,
-			recovery: true,
-			where: { ...where, AND: [roleManifestStopPendingWhere] },
-			consume: {},
-		};
-	}
-	const prefix = `${id}-resume-post-qc-`;
+
+	const prefix = qcContinuationJobId(id, "", generation);
 	if (
+		generation === 0 ||
 		!queueId.startsWith(prefix) ||
-		row.qcOverriddenAt ||
-		(row.status !== "AWAITING_QC" &&
-			!(row.status === "RUNNING" && row.attemptClaimedAt))
+		row.watchHandoff != null ||
+		row.qcOverriddenAt
 	)
 		return null;
 	const measurement = queueId.slice(prefix.length);
-	if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(measurement))
+	if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(measurement))
+		return null;
+	if (
+		!(row.status === "AWAITING_QC" && row.watchContinuationId === null) &&
+		!(
+			row.status === "RUNNING" &&
+			row.watchContinuationId === measurement &&
+			row.attemptClaimedAt
+		)
+	)
 		return null;
 	return {
-		generation: row.queueGeneration,
-		recovery: true,
+		generation,
+		recovery: "POST_QC",
+		measurement,
 		where: {
 			...where,
 			status: row.status,
 			qcOverriddenAt: null,
-			vmafJobs: {
-				some: {
-					id: measurement,
-					mode: "VOD",
-					triggerKey: autoTriggerKey(id),
-					status: { in: ["FINISHED", "ERROR"] },
-				},
-			},
+			...terminalAutomaticReport(id, measurement),
 		},
 		consume: {},
 	};

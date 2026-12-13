@@ -3,8 +3,16 @@ import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import { autoTriggerKey } from "@bitovp/db";
 import type { Queue } from "bullmq";
 import { createSweepLoop } from "../lifecycle";
+import { terminalAutomaticReport } from "../orchestrator/delivery";
+import {
+	deliveryIdentity,
+	deliveryPayload,
+	qcContinuationJobId,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
+import type { RecoveryLookup } from "../tenant/queue";
 import { tenantService } from "../tenant/scope";
-import { qcContinuationJobId } from "./processor";
+import { createWatchContinuationRecovery } from "./reconcile-watch-continuations";
 
 const VMAF_QUEUE_NAME = QUEUE_NAMES.vmafRunner;
 
@@ -63,7 +71,7 @@ export const STRANDED_VMAF_ERROR =
  */
 const DEAD_STATES = new Set(["completed", "failed", "unknown"]);
 
-type OrchestratorQueueLike = Pick<Queue, "add" | "getJob">;
+type OrchestratorQueueLike = Pick<Queue, "add" | "getJob"> & RecoveryLookup;
 const CONTINUATION_SCAN_LIMIT = 500;
 
 /** A producer cannot use its configured Redis absence as proof that an
@@ -116,6 +124,9 @@ export function createStrandedVmafReconciler(deps: {
 	// while their continuation waits, so a fixed first page would starve the
 	// tail. Advance even when Redis is unavailable and revisit on the next lap.
 	let continuationCursor: string | undefined;
+	const recoverWatch = deps.orchestratorQueue
+		? createWatchContinuationRecovery(deps.prisma, deps.orchestratorQueue)
+		: undefined;
 	let inFlight: Promise<number> | undefined;
 
 	/**
@@ -166,29 +177,47 @@ export function createStrandedVmafReconciler(deps: {
 			return;
 		}
 		try {
-			const jobId = qcContinuationJobId(encodingJobId, vmafJobId);
-			const existing = await deps.orchestratorQueue.getJob(jobId);
-			const state = existing ? await existing.getState() : undefined;
+			const parkedWhere = {
+				id: encodingJobId,
+				status: "AWAITING_QC",
+				...terminalAutomaticReport(encodingJobId, vmafJobId),
+			} satisfies Prisma.EncodingJobWhereInput;
 			const parked = await deps.prisma.encodingJob.findFirst({
-				where: {
-					id: encodingJobId,
-					status: "AWAITING_QC",
-					vmafJobs: {
-						some: {
-							id: vmafJobId,
-							mode: "VOD",
-							triggerKey: autoTriggerKey(encodingJobId),
-							status: { in: ["FINISHED", "ERROR"] },
-						},
-					},
-				},
-				select: { id: true },
+				where: parkedWhere,
+				select: deliveryIdentity,
 			});
-			if (!parked) {
+			if (!parked) return;
+			const generation = watchGeneration(parked);
+			const jobId = qcContinuationJobId(encodingJobId, vmafJobId, generation);
+			const existing =
+				generation === undefined
+					? await deps.orchestratorQueue.getJob(jobId)
+					: await deps.orchestratorQueue.getJobForRecovery(jobId);
+			const state = existing ? await existing.getState() : undefined;
+			// Ownership, report or generation may change during Redis I/O.
+			if (
+				!(await deps.prisma.encodingJob.findFirst({
+					where: {
+						...parkedWhere,
+						...(generation !== undefined && {
+							queueGeneration: generation,
+							watchContinuationId: null,
+							watchHandoff: null,
+							qcOverriddenAt: null,
+						}),
+					},
+					select: { id: true },
+				}))
+			)
 				return;
-			}
 			if (existing) {
-				if (existing.data?.encodingJobId !== encodingJobId) {
+				if (
+					existing.data?.encodingJobId !== encodingJobId ||
+					(generation !== undefined &&
+						(existing.id !== jobId ||
+							existing.name !== "orchestrate" ||
+							existing.data.queueGeneration !== generation))
+				) {
 					console.error(
 						`[vmaf] continuation ${jobId} belongs to a different encoding`,
 					);
@@ -204,7 +233,7 @@ export function createStrandedVmafReconciler(deps: {
 			}
 			await deps.orchestratorQueue.add(
 				"orchestrate",
-				{ encodingJobId },
+				deliveryPayload(encodingJobId, generation),
 				{
 					jobId,
 					removeOnComplete: 1000,
@@ -287,6 +316,7 @@ export function createStrandedVmafReconciler(deps: {
 			await wakeParkedJob(row.id, row.encodingJobId, row.triggerKey);
 		}
 		await recoverContinuations(newlyRetired);
+		await recoverWatch?.(new Date());
 		return retired;
 	}
 

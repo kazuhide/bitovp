@@ -58,6 +58,7 @@ function harness(
 			),
 		},
 		encodingJob: {
+			findMany: vi.fn(async () => []),
 			findFirst: vi.fn(async (args: { where: { id: string } }) =>
 				args.where.id === options.parkedJobId ? { id: args.where.id } : null,
 			),
@@ -296,5 +297,90 @@ describe("the wake's scope matches the boundary's (review-3 S1)", () => {
 		);
 		await createStrandedVmafReconciler({ prisma, queue, orchestratorQueue })();
 		expect(added).toHaveLength(0);
+	});
+});
+
+describe("recovering an AWAITING_QC Watch job", () => {
+	it.each([
+		"missing",
+		"stale-payload",
+		"current",
+		"superseded",
+	])("preserves exact generation and report on %s recovery", async (state) => {
+		const { prisma, queue, orchestratorQueue, added } = harness(
+			[
+				{
+					id: "report",
+					encodingJobId: "parent",
+					triggerKey: "vod-auto:parent",
+				},
+			],
+			{},
+			{ parkedJobId: "parent" },
+		);
+		const parked = {
+			id: "parent",
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 4,
+		};
+		vi.mocked(prisma.encodingJob.findFirst).mockResolvedValueOnce(
+			parked as never,
+		);
+		if (state === "superseded")
+			vi.mocked(prisma.encodingJob.findFirst).mockResolvedValueOnce(null);
+		const id = "parent-watch-4-resume-post-qc-report";
+		const retry = vi.fn();
+		const getJobForRecovery = vi.fn(async () =>
+			state === "missing"
+				? undefined
+				: {
+						id,
+						name: "orchestrate",
+						data: {
+							encodingJobId: "parent",
+							queueGeneration: state === "stale-payload" ? 3 : 4,
+						},
+						getState: async () => "failed",
+						retry,
+					},
+		);
+		await createStrandedVmafReconciler({
+			prisma,
+			queue,
+			orchestratorQueue: Object.assign(orchestratorQueue, {
+				getJobForRecovery,
+			}),
+		})();
+		expect(getJobForRecovery).toHaveBeenCalledExactlyOnceWith(id);
+		expect(prisma.encodingJob.findFirst).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({
+				where: expect.objectContaining({
+					id: "parent",
+					status: "AWAITING_QC",
+					queueGeneration: 4,
+					watchContinuationId: null,
+					watchHandoff: null,
+					vmafJobs: {
+						some: {
+							id: "report",
+							triggerKey: "vod-auto:parent",
+							status: { in: ["FINISHED", "ERROR"] },
+							mode: "VOD",
+						},
+					},
+				}),
+			}),
+		);
+		expect(retry).toHaveBeenCalledTimes(state === "current" ? 1 : 0);
+		if (state === "missing") {
+			expect(added).toEqual([
+				{
+					name: "orchestrate",
+					data: { encodingJobId: "parent", queueGeneration: 4 },
+					opts: expect.objectContaining({ jobId: id }),
+				},
+			]);
+		} else expect(added).toEqual([]);
 	});
 });

@@ -16,6 +16,7 @@ import type { AppPrismaClient } from "@bitovp/db";
 import * as db from "@bitovp/db";
 import { ObjectCreateSizeLimitError } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { qcContinuationJobId } from "./delivery-identity";
 import type { ResolvedCredential } from "./executor";
 import { fakeSdk as baseFakeSdk } from "./fake-sdk";
 import type {
@@ -81,6 +82,11 @@ function whereMatches(
 			if (!(actual instanceof Date) || actual.getTime() !== cond.getTime()) {
 				return false;
 			}
+			continue;
+		}
+		if (field === "vmafJobs" && Array.isArray(actual)) {
+			const { some } = cond as { some: WhereClause };
+			if (!actual.some((job) => whereMatches(job, some))) return false;
 			continue;
 		}
 		if (typeof cond === "object") {
@@ -4603,6 +4609,98 @@ describe("orchestrator processor — QC gate boundary", () => {
 		return { processor, row, updates, emitted, sdk, stepLog };
 	}
 
+	it.each([
+		false,
+		true,
+	])("fences trigger failure after the Watch park (superseded=%s)", async (superseded) => {
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: async () => {
+				expect(row).toMatchObject({
+					status: "AWAITING_QC",
+					queueGeneration: 1,
+					attemptClaimedAt: null,
+				});
+				if (superseded) row.queueGeneration = 2;
+				throw new Error("Trigger could not queue a report");
+			},
+		});
+		Object.assign(row, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 0,
+			watchHandoff: null,
+			watchContinuationId: null,
+		});
+		const run = processor(
+			{ encodingJobId: JOB_ID, queueGeneration: 0 },
+			JOB_ID,
+		);
+		if (superseded) {
+			await expect(run).resolves.toMatchObject({ status: "LEASE_LOST" });
+			expect(row).toMatchObject({
+				status: "AWAITING_QC",
+				queueGeneration: 2,
+				attemptClaimedAt: null,
+			});
+		} else {
+			await expect(run).rejects.toThrow("Trigger could not queue a report");
+			expect(row).toMatchObject({
+				status: "ERROR",
+				queueGeneration: 1,
+				attemptClaimedAt: null,
+				watchContinuationId: null,
+			});
+		}
+	});
+	it.each([
+		false,
+		true,
+	])("persists and releases the exact Watch measurement on a continuation (stale redelivery=%s)", async (redelivery) => {
+		const measurement = "00000000-0000-4000-8000-0000000000ee";
+		const { processor, row, updates, sdk } = gateSetup({
+			preGateDone: true,
+			rowStatus: redelivery ? "RUNNING" : "AWAITING_QC",
+			vmafRow: {
+				status: "ERROR",
+				gateVerdict: null,
+				error: "measurement interrupted",
+			},
+		});
+		Object.assign(row, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 2,
+			watchHandoff: null,
+			watchContinuationId: redelivery ? measurement : null,
+			attemptClaimedAt: redelivery ? new Date(0) : null,
+			vmafJobs: [
+				{
+					id: measurement,
+					mode: "VOD",
+					triggerKey: db.autoTriggerKey(JOB_ID),
+					status: "ERROR",
+				},
+			],
+		});
+		await expect(
+			processor(
+				{ encodingJobId: JOB_ID, queueGeneration: 2 },
+				qcContinuationJobId(JOB_ID, measurement, 2),
+			),
+		).resolves.toMatchObject({ status: "QC_FAILED" });
+		expect(updates[0]).toMatchObject({
+			attemptClaimedAt: expect.any(Date),
+			status: "RUNNING",
+			watchContinuationId: measurement,
+		});
+		expect(row).toMatchObject({
+			status: "QC_FAILED",
+			queueGeneration: 2,
+			attemptClaimedAt: null,
+			watchContinuationId: null,
+		});
+		expect(sdk.createEncoding).not.toHaveBeenCalled();
+		expect(sdk.startEncoding).not.toHaveBeenCalled();
+	});
 	it("compiles the manifest group deferred and parks the job AWAITING_QC", async () => {
 		// The trigger reads the SHARED row at call time: a fast measurement's
 		// continuation can only find the park if it was persisted FIRST, so

@@ -3,6 +3,8 @@ import { type AppPrismaClient, autoTriggerKey } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { admitInactiveOrganization } from "../tenant/admission";
 import { resolveDelivery } from "./delivery";
+import { manifestStopJobId, qcContinuationJobId } from "./delivery-identity";
+import { INTERRUPTED_WATCH_CONTINUATION } from "./failed-continuation";
 import { failOrchestratorDelivery } from "./failed-delivery";
 import { roleManifestStopPendingWhere } from "./manifest-stop-recovery";
 
@@ -13,6 +15,7 @@ const watch = {
 	status: "QUEUED" as const,
 	queueGeneration: 1,
 	watchHandoff: "RETRY",
+	watchContinuationId: null,
 	qcOverriddenAt: null,
 	attemptClaimedAt: null,
 	watchedObjects: [],
@@ -179,44 +182,134 @@ describe("Watch Folder continuation ownership", () => {
 		status: "AWAITING_QC" as const,
 		watchHandoff: null,
 	};
-	it("binds an unversioned QC continuation to this job's exact terminal automatic assessment", () => {
-		const delivery = resolveDelivery(
-			parked,
-			wake,
-			`${id}-resume-post-qc-${report}`,
-		);
+	const resume = (generation = 1, measurement = report) => ({
+		id: qcContinuationJobId(id, measurement, generation),
+		data: { encodingJobId: id, queueGeneration: generation },
+	});
+	const running = {
+		...parked,
+		status: "RUNNING" as const,
+		watchContinuationId: report,
+		attemptClaimedAt: new Date(0),
+	};
+	const terminal = {
+		some: {
+			id: report,
+			mode: "VOD",
+			triggerKey: autoTriggerKey(id),
+			status: { in: ["FINISHED", "ERROR"] },
+		},
+	};
+	it("only claims the exact automatic report under the generation that parked it", () => {
+		const current = resume();
+		const delivery = resolveDelivery(parked, current.data, current.id);
 		expect(delivery?.where).toEqual({
 			queueGeneration: 1,
 			watchHandoff: null,
+			watchContinuationId: null,
 			status: "AWAITING_QC",
 			qcOverriddenAt: null,
-			vmafJobs: {
-				some: {
-					id: report,
-					mode: "VOD",
-					triggerKey: autoTriggerKey(id),
-					status: { in: ["FINISHED", "ERROR"] },
-				},
+			vmafJobs: terminal,
+		});
+		expect(resolveDelivery(watch, current.data, current.id)).toBeNull();
+		expect(resolveDelivery(parked, job(1).data, job(1).id)).toBeNull();
+		expect(
+			resolveDelivery(parked, current.data, qcContinuationJobId(id, "", 1)),
+		).toBeNull();
+		expect(
+			resolveDelivery(running, current.data, current.id)?.where,
+		).toMatchObject({
+			status: "RUNNING",
+			watchContinuationId: report,
+			vmafJobs: terminal,
+		});
+	});
+	it("releases an exhausted RUNNING continuation under the exact lease, report, generation and stop guard", async () => {
+		const { deps, updateMany } = fixture(running);
+		await failOrchestratorDelivery(deps, resume(), "internal failure");
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+			where: {
+				id,
+				queueGeneration: 1,
+				status: "RUNNING",
+				watchHandoff: null,
+				watchContinuationId: report,
+				vmafJobs: terminal,
+				qcOverriddenAt: null,
+				fileQcPublicationPhase: null,
+				attemptClaimedAt: running.attemptClaimedAt,
+				OR: [
+					{ attemptClaimedAt: null },
+					{ attemptClaimedAt: { lt: expect.any(Date) } },
+				],
+				NOT: roleManifestStopPendingWhere,
+			},
+			data: {
+				status: "ERROR",
+				error: INTERRUPTED_WATCH_CONTINUATION,
+				attemptClaimedAt: null,
+				watchContinuationId: null,
 			},
 		});
-		expect(
-			resolveDelivery(watch, wake, `${id}-resume-post-qc-${report}`),
-		).toBeNull();
-		expect(resolveDelivery(parked, wake, `${id}-resume-post-qc-`)).toBeNull();
+		expect(deps.makeSdk).not.toHaveBeenCalled();
 	});
-	it("only permits manifest recovery against the saved stop, never a generic failure", async () => {
-		const queueId = `${id}-manifest-stop`;
-		const row = { ...parked, status: "RUNNING" as const };
-		expect(resolveDelivery(row, wake, queueId)?.where).toEqual({
+	it.each([
+		{ id: qcContinuationJobId(id, report), data: wake },
+		{ id: resume().id, data: wake },
+		{ id: resume(2).id, data: resume().data },
+		resume(2),
+		resume(1, id),
+		job(0),
+		job(1),
+	])("cannot claim or fail an unrelated RUNNING continuation using $id", async (entry) => {
+		expect(resolveDelivery(running, entry.data, entry.id)).toBeNull();
+		const { deps, updateMany } = fixture(running);
+		await failOrchestratorDelivery(deps, entry, "delayed failure");
+		expect(updateMany).not.toHaveBeenCalled();
+	});
+	it.each([
+		parked,
+		{ ...running, watchContinuationId: null },
+		{ ...running, qcOverriddenAt: new Date() },
+	])("preserves a parked, unassociated or overridden job on POST_QC failure", async (row) => {
+		const { deps, updateMany } = fixture(row);
+		await failOrchestratorDelivery(deps, resume(), "stalled");
+		expect(updateMany).not.toHaveBeenCalled();
+	});
+	it("only permits manifest recovery against the saved stop and explicit generation, never a generic failure", async () => {
+		const queueId = manifestStopJobId(id, 1);
+		const payload = job(1).data;
+		expect(resolveDelivery(running, payload, queueId)?.where).toEqual({
 			queueGeneration: 1,
+			status: "RUNNING",
 			watchHandoff: null,
+			watchContinuationId: report,
 			AND: [roleManifestStopPendingWhere],
 		});
-		const { deps, updateMany } = fixture(row);
+		expect(resolveDelivery(running, wake, manifestStopJobId(id))).toBeNull();
+		expect(
+			resolveDelivery(running, payload, manifestStopJobId(id, 2)),
+		).toBeNull();
+		const { deps, updateMany } = fixture(running);
+		await failOrchestratorDelivery(
+			deps,
+			{ id: queueId, data: payload },
+			"stalled stop",
+		);
+		expect(updateMany).not.toHaveBeenCalled();
+	});
+	it("keeps ordinary bare manifest stops scoped to durable STOP recovery", async () => {
+		const ordinary = { ...watch, createdBy: null, watchHandoff: null };
+		const queueId = manifestStopJobId(id);
+		expect(resolveDelivery(ordinary, wake, queueId)).toMatchObject({
+			recovery: "MANIFEST_STOP",
+			where: { status: "QUEUED", AND: [roleManifestStopPendingWhere] },
+		});
+		const { deps, updateMany } = fixture(ordinary);
 		await failOrchestratorDelivery(
 			deps,
 			{ id: queueId, data: wake },
-			"stalled stop",
+			"late stop callback",
 		);
 		expect(updateMany).not.toHaveBeenCalled();
 	});

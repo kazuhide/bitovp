@@ -428,10 +428,7 @@ describe("the VOD spend site, pinned by shape and order (EV-01)", () => {
 	});
 
 	it("the live spend site hands the runner intent hooks keyed by (run, scenario, LIVE_CHANNEL)", () => {
-		const live = RUNNER_SRC.slice(
-			RUNNER_SRC.indexOf("async function runLive("),
-			RUNNER_SRC.indexOf("export function vodVerdictForCounts("),
-		);
+		const live = liveRunnerSource();
 		expect(live).toContain('"LIVE_CHANNEL",');
 		expect(live).toContain("intent: {");
 		expect(live).toContain("intents.prepare({");
@@ -439,10 +436,7 @@ describe("the VOD spend site, pinned by shape and order (EV-01)", () => {
 	});
 
 	it("the public MSL edge reader never auto-follows redirects", () => {
-		const live = RUNNER_SRC.slice(
-			RUNNER_SRC.indexOf("async function runLive("),
-			RUNNER_SRC.indexOf("export function vodVerdictForCounts("),
-		);
+		const live = liveRunnerSource();
 		// The reader is the pure factory in edge-reader.ts (rev411 M-A), whose
 		// behaviour edge-reader.test.ts exercises; this arm keeps the wiring and
 		// the redirect policy readable from the source.
@@ -456,3 +450,11 @@ describe("the VOD spend site, pinned by shape and order (EV-01)", () => {
 		expect(reader).toContain("finalUrl: res.url");
 	});
 });
+
+function liveRunnerSource() {
+	const start = RUNNER_SRC.indexOf("async function runLive(");
+	const end = RUNNER_SRC.indexOf("export function encodingIsGone(", start);
+	expect(start).toBeGreaterThanOrEqual(0);
+	expect(end).toBeGreaterThan(start);
+	return RUNNER_SRC.slice(start, end);
+}

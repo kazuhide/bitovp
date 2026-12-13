@@ -1,0 +1,9 @@
+name: Use signed Ubuntu package sources
+description: Scope apt on a disposable Ubuntu 24.04 runner to the required archive
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        python3 -B scripts/prepare-browser-ci-apt.test.py
+        python3 -B scripts/prepare-browser-ci-apt.py

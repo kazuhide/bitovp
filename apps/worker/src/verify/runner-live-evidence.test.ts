@@ -295,11 +295,11 @@ describe("the evidence wiring, pinned by shape", () => {
 	});
 
 	it("runLive hands the credential-bound MSL target to the live loop and records evidence before the verdict", () => {
-		const fn = runner.slice(runner.indexOf("async function runLive("));
-		const scope = fn.slice(
-			0,
-			fn.indexOf("export function vodVerdictForCounts("),
-		);
+		const start = runner.indexOf("async function runLive(");
+		const end = runner.indexOf("export function encodingIsGone(", start);
+		expect(start).toBeGreaterThanOrEqual(0);
+		expect(end).toBeGreaterThan(start);
+		const scope = runner.slice(start, end);
 		expect(scope).toContain(
 			"rewrite: paidLiveRewrite(config, scenario.name, rewrite)",
 		);

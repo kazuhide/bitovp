@@ -28,7 +28,7 @@ const AUDITS = [
 ];
 const POSTGRES_POLICY = /^scripts\/postgres-integration(?:\.test)?\.mjs$/;
 const CENSUS_POLICY =
-	/^(?:scripts\/(?:gated-tests(?:\.test)?|media-smoke-reporter|change-verification(?:-census|\.test)?)\.mjs|\.github\/workflows\/ci\.yml|hierarchical-flow-fence\.json)$/;
+	/^(?:scripts\/(?:gated-tests(?:\.test)?|media-smoke-reporter|change-verification(?:-census|\.test)?)\.mjs|\.github\/workflows\/ci\.yml)$/;
 const WORKSPACE_TEST =
 	/^(?:apps\/(?:web|worker)|packages\/(?:db|core))\/(?:src\/.+(?:\.integration(?:\.test)?|[-.]ffmpeg\.test)\.ts|scripts\/[^/]+\.test\.mjs|vitest(?:\.[^.]+)?\.config\.ts)$/;
 
@@ -102,9 +102,7 @@ export function planIntegrationCensus(root, paths) {
 		return null;
 	const changed = new Set(paths);
 	const rootPath = realpathSync(root);
-	const allPostgres =
-		paths.some((path) => POSTGRES_POLICY.test(path)) ||
-		changed.has("hierarchical-flow-fence.json");
+	const allPostgres = paths.some((path) => POSTGRES_POLICY.test(path));
 	const unregistered = [];
 	const unrecognizedPostgres = [];
 	const postgres = GROUPS.flatMap((group) => {

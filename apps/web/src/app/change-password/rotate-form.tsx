@@ -23,6 +23,7 @@ export function RotateForm() {
 			confirmPassword: "",
 		},
 	});
+	const ready = form.formState.isReady;
 	const submit = useMutation({
 		mutationFn: (values: FormValues) =>
 			apiFetch<{ ok: true }>("/api/account/password", {
@@ -57,6 +58,8 @@ export function RotateForm() {
 			</div>
 			<p className="mt-3 text-sm text-zinc-400">{t("rotate.subtitle")}</p>
 			<form
+				method="post"
+				aria-busy={!ready}
 				className="mt-5 space-y-4"
 				onSubmit={form.handleSubmit((values) => submit.mutate(values))}
 				noValidate
@@ -67,6 +70,7 @@ export function RotateForm() {
 					error={error ?? form.formState.errors.currentPassword?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="rotate-current"
 						type="password"
 						autoComplete="current-password"
@@ -81,6 +85,7 @@ export function RotateForm() {
 					error={form.formState.errors.newPassword?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="rotate-new"
 						type="password"
 						autoComplete="new-password"
@@ -96,6 +101,7 @@ export function RotateForm() {
 					error={form.formState.errors.confirmPassword?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="rotate-confirm"
 						type="password"
 						autoComplete="new-password"
@@ -105,7 +111,11 @@ export function RotateForm() {
 						})}
 					/>
 				</Field>
-				<Button type="submit" className="w-full" disabled={submit.isPending}>
+				<Button
+					type="submit"
+					className="w-full"
+					disabled={!ready || submit.isPending}
+				>
 					{submit.isPending ? t("rotate.submitting") : t("rotate.submit")}
 				</Button>
 			</form>

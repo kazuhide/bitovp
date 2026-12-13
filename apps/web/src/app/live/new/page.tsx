@@ -29,10 +29,19 @@ export default async function NewLiveChannelPage({
 	}
 	return (
 		<LiveWizard
-			key={JSON.stringify([from, selectedPreset, mode])}
+			key={JSON.stringify([
+				from,
+				selectedPreset,
+				mode,
+				ctx.tenant?.organizationId,
+				ctx.tenant?.effectiveUserId,
+			])}
 			initialPreset={selectedPreset}
 			duplicateFrom={Array.isArray(from) ? "" : from}
 			aisaPreviewEnabled={preview}
+			aisaFeatureOrganizationId={
+				preview ? ctx.tenant?.organizationId : undefined
+			}
 			aisaFeatureUserId={
 				preview ? (ctx.tenant?.effectiveUserId ?? undefined) : undefined
 			}

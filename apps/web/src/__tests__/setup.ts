@@ -2,6 +2,9 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
+// Synthetic owner fixtures opt into organization policy individually.
+delete process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS;
+
 // `findBy*` / `waitFor` default to a 1 s budget. That budget measures the
 // machine, not the component: under three concurrent gate runs (2026-08-29,
 // merging #347) `findByText("studio-a")` in live-settings-views timed out on

@@ -142,8 +142,6 @@ export {
 	touchApiTokenForAuthentication,
 } from "./identity-client";
 export { readIngressSnapshot, writeIngressSnapshot } from "./ingress-setting";
-// The hierarchical flow evidence reader is fenced: its exports are in
-// ./library-flow (see hierarchical-flow-fence.json at the repository root).
 export type { CapturedOriginalInput } from "./library-input-capture";
 export {
 	listCapturedOriginalInputs,

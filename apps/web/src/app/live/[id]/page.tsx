@@ -84,6 +84,9 @@ export default async function LiveChannelDetailPage({
 			player={player}
 			initialAisaRun={initialAisaRun}
 			initialHeartbeatCorrelation={initialHeartbeatCorrelation}
+			aisaFeatureOrganizationId={
+				aisaAllowed ? ctx.tenant?.organizationId : undefined
+			}
 			aisaFeatureUserId={
 				aisaAllowed ? (ctx.tenant?.effectiveUserId ?? undefined) : undefined
 			}

@@ -61,6 +61,7 @@
 			"scripts/feature-verification*.mjs",
 			"scripts/change-verification*.mjs",
 			"scripts/workflow-lint*.mjs",
+			"scripts/verified-images*.mjs",
 			"scripts/semantic-controls*.mjs",
 			"scripts/qc-cancel-control*.mjs",
 			"scripts/postgres-integration*.mjs",

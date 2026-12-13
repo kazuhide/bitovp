@@ -598,6 +598,7 @@ export async function verifyHdrQcBrowser(
 		locale: "en-US",
 		serviceWorkers: "block",
 	});
+	context.setDefaultTimeout(15_000);
 	const submitted: unknown[] = [];
 	const unexpected: string[] = [];
 	await context.route("**/*", async (route) => {

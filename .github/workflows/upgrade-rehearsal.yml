@@ -22,18 +22,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          check-latest: true
-      - name: Install the pinned package manager
-        run: |
-          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
-          export COREPACK_HOME
-          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
-          corepack enable
-          corepack install
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-workspace
       - run: pnpm --filter @bitovp/db build
       - run: pnpm test:postgres-runner
       - name: Upgrade seeded v1.2.1 data and restore the original database
@@ -57,22 +46,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          check-latest: true
-      - name: Install the pinned package manager
-        run: |
-          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
-          export COREPACK_HOME
-          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
-          corepack enable
-          corepack install
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-workspace
       - run: pnpm --filter @bitovp/db build
-      - name: Prepare Ubuntu mirrors for browser dependencies
+      - uses: ./.github/actions/setup-ubuntu-apt
         timeout-minutes: 5
-        run: python3 -B scripts/prepare-browser-ci-apt.py
       - run: pnpm exec playwright install --with-deps chromium
       - name: Restore v1.3.6 VOD drafts and read the retained job after upgrade
         run: node scripts/upgrade-rehearsal-vod-drafts.mjs --output-directory "$RUNNER_TEMP/bitovp-vod-drafts-upgrade"

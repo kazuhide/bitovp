@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 type Consumer = {
 	isRunning(): boolean;
 	isPaused(): boolean;
+	waitUntilReady(): Promise<{ status: string }>;
 	toKey(type: string): string;
 	client: Promise<{
 		status: string;
@@ -28,13 +29,18 @@ export function workerHealthServer(options: {
 		const ready = await Promise.allSettled([
 			...workers.map(async (worker) => {
 				if (!worker) return false;
+				// BullMQ uses a separate blocking socket to receive jobs.
+				const blocking = await worker.waitUntilReady();
 				const client = await worker.client;
 				if (client.status !== "ready") return false;
 				// A missing version is valid for an idle queue. The round trip
 				// proves responsiveness even while a socket still says "ready".
 				await client.hget(worker.toKey("meta"), "version");
 				return (
-					client.status === "ready" && worker.isRunning() && !worker.isPaused()
+					blocking.status === "ready" &&
+					client.status === "ready" &&
+					worker.isRunning() &&
+					!worker.isPaused()
 				);
 			}),
 			Promise.resolve()

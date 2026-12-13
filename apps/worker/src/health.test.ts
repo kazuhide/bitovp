@@ -9,7 +9,9 @@ it("reports the real queue and database lifecycle without exposing diagnostics",
 	let running = true;
 	const redis = { status: "ready", hget: vi.fn(async () => null) };
 	const ownsQc = vi.fn(async () => true);
+	const blocking = { status: "connecting" };
 	const consumer = {
+		waitUntilReady: async () => blocking,
 		toKey: (type: string) => `bull:test:${type}`,
 		client: Promise.resolve(redis),
 		isRunning: () => running,
@@ -32,6 +34,12 @@ it("reports the real queue and database lifecycle without exposing diagnostics",
 		expect((await fetch(url)).status).toBe(404);
 		expect(await status()).toBe(503);
 		qc = consumer;
+		expect(await status()).toBe(503);
+		blocking.status = "ready";
+		expect(await status()).toBe(200);
+		blocking.status = "reconnecting";
+		expect(await status()).toBe(503);
+		blocking.status = "ready";
 		expect(await status()).toBe(200);
 		expect(redis.hget).toHaveBeenCalledWith("bull:test:meta", "version");
 		redis.hget.mockRejectedValueOnce(new Error("unavailable"));

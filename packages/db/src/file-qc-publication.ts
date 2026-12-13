@@ -1729,98 +1729,103 @@ export async function assertFileQcPackageReady(
 	};
 	if (ids.length < 3 || ids.length > 13 || new Set(ids).size !== ids.length)
 		return reject();
-	return prisma.$transaction(async (tx) => {
-		if (!(await lockActivePublicationOrganization(tx))) return reject();
-		const reports = await tx.fileQcJob.findMany({
-			where: {
-				organizationId,
-				id: { in: ids },
-				mode: "FULL",
-				status: "FINISHED",
-			},
-			include: {
-				findings: {
-					select: {
-						id: true,
-						ruleId: true,
-						severity: true,
-						ignoredByRegion: true,
+	return prisma.$transaction(
+		async (tx) => {
+			if (!(await lockActivePublicationOrganization(tx))) return reject();
+			const reports = await tx.fileQcJob.findMany({
+				where: {
+					organizationId,
+					id: { in: ids },
+					mode: "FULL",
+					status: "FINISHED",
+				},
+				include: {
+					findings: {
+						select: {
+							id: true,
+							ruleId: true,
+							severity: true,
+							ignoredByRegion: true,
+						},
 					},
 				},
-			},
-		});
-		if (reports.length !== ids.length) return reject();
-		const byId = new Map(reports.map((row) => [row.id, row]));
-		const reference = byId.get(referenceId);
-		if (reference?.direction !== "INTAKE") return reject();
-		const timeline = (row: FileQcJob) =>
-			fileQcVideoTimelineSchema.safeParse(
-				jsonRecord(row.structuralProbe)?.observedVideoTimeline,
-			).data;
-		const expected = timeline(reference);
-		if (!expected) return reject();
+			});
+			if (reports.length !== ids.length) return reject();
+			const byId = new Map(reports.map((row) => [row.id, row]));
+			const reference = byId.get(referenceId);
+			if (reference?.direction !== "INTAKE") return reject();
+			const timeline = (row: FileQcJob) =>
+				fileQcVideoTimelineSchema.safeParse(
+					jsonRecord(row.structuralProbe)?.observedVideoTimeline,
+				).data;
+			const expected = timeline(reference);
+			if (!expected) return reject();
 
-		for (const row of reports) {
-			const source = parseFileQcSourceIdentity(row.sourceIdentity);
-			if (
-				isPublicationStagingKey(row.objectKey.replace(/^\/+/, "")) ||
-				(!source.generation &&
-					(!source.versionId || source.versionId === "null")) ||
-				row.cancelRequestedAt ||
-				row.encodingJobId ||
-				row.triggerKey?.startsWith(FILE_QC_PUBLICATION_TRIGGER_PREFIX) ||
-				!completeMeasurement(row) ||
-				(row.verdict !== "PASS" && row.verdict !== "PASS_WITH_WARNINGS") ||
-				row.findings.some(
-					(f) => f.severity === "FATAL" || f.severity === "ERROR",
+			for (const row of reports) {
+				const source = parseFileQcSourceIdentity(row.sourceIdentity);
+				if (
+					isPublicationStagingKey(row.objectKey.replace(/^\/+/, "")) ||
+					(!source.generation &&
+						(!source.versionId || source.versionId === "null")) ||
+					row.cancelRequestedAt ||
+					row.encodingJobId ||
+					row.triggerKey?.startsWith(FILE_QC_PUBLICATION_TRIGGER_PREFIX) ||
+					!completeMeasurement(row) ||
+					(row.verdict !== "PASS" && row.verdict !== "PASS_WITH_WARNINGS") ||
+					row.findings.some(
+						(f) => f.severity === "FATAL" || f.severity === "ERROR",
+					)
 				)
-			)
-				return reject();
-			const target = recordedTarget(row, source);
-			const profile = parseFileQcProfileSnapshot(row.profileSnapshot);
-			if (
-				!target ||
-				target.algorithmVersion !== algorithmVersion ||
-				!measuredConstraints(
-					jsonRecord(row.signalSummary) ?? {},
-					profile.artifactConstraints,
+					return reject();
+				const target = recordedTarget(row, source);
+				const profile = parseFileQcProfileSnapshot(row.profileSnapshot);
+				if (
+					!target ||
+					target.algorithmVersion !== algorithmVersion ||
+					!measuredConstraints(
+						jsonRecord(row.signalSummary) ?? {},
+						profile.artifactConstraints,
+					)
 				)
-			)
-				return reject();
-			if (row.id === referenceId) continue;
-			const item = renditions.find((r) => r.reportId === row.id);
-			const output = timeline(row);
-			if (
-				!item ||
-				row.direction !== "OUTPUT" ||
-				row.referenceQcJobId !== referenceId ||
-				item.sha256 !== target.sha256 ||
-				item.profileDigest !== target.profileDigest ||
-				item.bytes !== source.size ||
-				!output?.cadenceTicks ||
-				output.firstPts !== 0 ||
-				BigInt(item.duration) * BigInt(output.timeBase.den) !==
-					BigInt(item.timescale) *
-						BigInt(output.frameCount) *
-						BigInt(output.cadenceTicks) *
-						BigInt(output.timeBase.num) ||
-				compareFileQcVideoTimelines({
-					expected,
-					output,
-					outputToExpectedOffsetSeconds: { num: 0, den: 1 },
-				}).status !== "MATCH" ||
-				!allowsFileQcPublication("BLOCK_PUBLISH", target, {
-					reportId: row.id,
-					status: row.status,
-					direction: row.direction,
-					target,
-					findings: row.findings.map((finding) => ({
-						...finding,
-						review: "OPEN",
-					})),
-				})
-			)
-				return reject();
-		}
-	});
+					return reject();
+				if (row.id === referenceId) continue;
+				const item = renditions.find((r) => r.reportId === row.id);
+				const output = timeline(row);
+				if (
+					!item ||
+					row.direction !== "OUTPUT" ||
+					row.referenceQcJobId !== referenceId ||
+					item.sha256 !== target.sha256 ||
+					item.profileDigest !== target.profileDigest ||
+					item.bytes !== source.size ||
+					!output?.cadenceTicks ||
+					output.firstPts !== 0 ||
+					BigInt(item.duration) * BigInt(output.timeBase.den) !==
+						BigInt(item.timescale) *
+							BigInt(output.frameCount) *
+							BigInt(output.cadenceTicks) *
+							BigInt(output.timeBase.num) ||
+					compareFileQcVideoTimelines({
+						expected,
+						output,
+						outputToExpectedOffsetSeconds: { num: 0, den: 1 },
+					}).status !== "MATCH" ||
+					!allowsFileQcPublication("BLOCK_PUBLISH", target, {
+						reportId: row.id,
+						status: row.status,
+						direction: row.direction,
+						target,
+						findings: row.findings.map((finding) => ({
+							...finding,
+							review: "OPEN",
+						})),
+					})
+				)
+					return reject();
+			}
+			// Prisma may fetch reports and their findings in separate statements.
+			// A concurrent reset must never erase errors from an older PASS snapshot.
+		},
+		{ isolationLevel: "RepeatableRead" },
+	);
 }

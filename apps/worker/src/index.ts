@@ -745,59 +745,6 @@ const registrarLoop = tenantService(() =>
 const captureLibrarySources = tenantService(() =>
 	createLibraryCaptureSweep({ prisma }),
 );
-const importLibraryAnalysis = tenantService(() =>
-	createAnalysisSweep({
-		prisma,
-		captureBindings: true,
-		readOutput: createStoredAnalysisReader(async (credentialId) => {
-			const credential = await credentials.get(credentialId);
-			if (!credential) throw new Error("Storage credential no longer exists");
-			return createBrowserForCredential(
-				{
-					provider: credential.provider as BrowserCredential["provider"],
-					config: (credential.config ?? {}) as Record<string, unknown>,
-					secret: JSON.parse(await credentials.revealSecret(credentialId)),
-				},
-				{
-					readTimeoutMs: 25_000,
-					endpointAllowlist:
-						process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
-							? undefined
-							: parseStorageEndpointAllowlist(
-									process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
-								),
-				},
-			);
-		}),
-		providerFor: createAnalysisProvider({
-			revealBitmovinAccount: async (accountId) => {
-				const account = await bitmovinAccounts.get(accountId);
-				if (!account) throw new Error("Bitmovin account no longer exists");
-				return {
-					apiKey: await bitmovinAccounts.revealApiKey(accountId),
-					tenantOrgId: account.tenantOrgId,
-				};
-			},
-		}),
-	}),
-);
-const analysisSweepLoop = tenantService(() =>
-	createSweepLoop(
-		coordinate("library-analysis", ANALYSIS_SWEEP_INTERVAL_MS, async () => {
-			await captureLibrarySources();
-			await importLibraryAnalysis();
-			return true;
-		}),
-		() => console.error("[library-analysis] sweep failed; next tick retries"),
-	),
-);
-runTenantTick(() => analysisSweepLoop.run());
-setTenantInterval(
-	() => analysisSweepLoop.run(),
-	ANALYSIS_SWEEP_INTERVAL_MS,
-).unref();
-
-const editingShutdownController = new AbortController();
 const editingBrowserFor = async (
 	credentialId: string,
 	expectedAccountName?: string,
@@ -831,6 +778,40 @@ const editingBrowserFor = async (
 		},
 	);
 };
+const importLibraryAnalysis = tenantService(() =>
+	createAnalysisSweep({
+		prisma,
+		captureBindings: true,
+		readOutput: createStoredAnalysisReader(editingBrowserFor),
+		providerFor: createAnalysisProvider({
+			revealBitmovinAccount: async (accountId) => {
+				const account = await bitmovinAccounts.get(accountId);
+				if (!account) throw new Error("Bitmovin account no longer exists");
+				return {
+					apiKey: await bitmovinAccounts.revealApiKey(accountId),
+					tenantOrgId: account.tenantOrgId,
+				};
+			},
+		}),
+	}),
+);
+const analysisSweepLoop = tenantService(() =>
+	createSweepLoop(
+		coordinate("library-analysis", ANALYSIS_SWEEP_INTERVAL_MS, async () => {
+			await captureLibrarySources();
+			await importLibraryAnalysis();
+			return true;
+		}),
+		() => console.error("[library-analysis] sweep failed; next tick retries"),
+	),
+);
+runTenantTick(() => analysisSweepLoop.run());
+setTenantInterval(
+	() => analysisSweepLoop.run(),
+	ANALYSIS_SWEEP_INTERVAL_MS,
+).unref();
+
+const editingShutdownController = new AbortController();
 if (vodClipEnabled(process.env)) {
 	const vodClipping = tenantService(() =>
 		createSweepLoop(
@@ -980,27 +961,7 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 				canClaim: gpuGate.canClaim,
 				prisma,
 				signal: editingShutdownController.signal,
-				browserFor: async (credentialId) => {
-					const credential = await credentials.get(credentialId);
-					if (!credential)
-						throw new Error("Editing storage credential unavailable");
-					return createBrowserForCredential(
-						{
-							provider: credential.provider as BrowserCredential["provider"],
-							config: (credential.config ?? {}) as Record<string, unknown>,
-							secret: JSON.parse(await credentials.revealSecret(credentialId)),
-						},
-						{
-							readTimeoutMs: 25_000,
-							endpointAllowlist:
-								process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
-									? undefined
-									: parseStorageEndpointAllowlist(
-											process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
-										),
-						},
-					);
-				},
+				browserFor: editingBrowserFor,
 			}),
 		);
 		const sweepLoop = tenantService(() =>

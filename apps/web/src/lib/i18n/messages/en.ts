@@ -2216,6 +2216,10 @@ export const en = {
 			"Some cloud encoding resources may still be active. Check the listed encoding IDs in Bitmovin, stop any active resources, and try the data reset again.",
 		resetLocalWorkActive:
 			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
+		vmafMeasurementActive:
+			"Wait for the VMAF measurement to finish before deleting it or its encoding job.",
+		vmafReportRequired:
+			"Keep this automatic QC report for delivery or retry. Check the encoding job before deleting the report.",
 		watchS3HandoffPending:
 			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",
 		resetActiveWork:
@@ -2755,6 +2759,8 @@ export const en = {
 			"{count} stored plan(s) no longer parse and are excluded from the format mix — counted, not silently dropped.",
 	},
 	jobs: {
+		awaitingQcDeletionBlocked:
+			"Wait for the QC decision before deleting this job.",
 		columns: "Columns",
 		title: "VOD Jobs",
 		importWorkOrders: "Import work orders",
@@ -3564,6 +3570,8 @@ export const en = {
 		},
 	},
 	qc: {
+		requiredForDelivery:
+			"The encoding job needs this report for delivery or retry.",
 		metricView: "Quality metric",
 		referencePreparationSummary:
 			"Coded-raster comparison · display scaling ignored",

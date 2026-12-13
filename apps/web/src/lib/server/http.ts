@@ -70,24 +70,34 @@ export function isPendingResourceRemovalConflict(err: unknown) {
 	);
 }
 
+/** Bulk and single deletion expose the same conflict even if a
+ * concurrent writer made it visible only at commit. */
+export function vmafRetentionConflict(
+	err: unknown,
+): "VMAF_MEASUREMENT_ACTIVE" | "VMAF_REPORT_REQUIRED" | undefined {
+	switch (foreignKeyConstraint(err)) {
+		case "VmafJob_activeMeasurement_fkey":
+			return "VMAF_MEASUREMENT_ACTIVE";
+		case "VmafJob_requiredReport_fkey":
+			return "VMAF_REPORT_REQUIRED";
+		default:
+			return undefined;
+	}
+}
+
 /** Maps store/crypto/config failures to safe HTTP responses. */
 export function routeError(err: unknown) {
-	const constraint = foreignKeyConstraint(err);
-	if (constraint === "VmafJob_activeMeasurement_fkey") {
+	const code = vmafRetentionConflict(err);
+	if (code) {
 		return jsonError(
 			409,
-			"Wait for the VMAF measurement to finish before deleting it or its encoding job.",
-			{ code: "VMAF_MEASUREMENT_ACTIVE" },
+			code === "VMAF_MEASUREMENT_ACTIVE"
+				? "Wait for the VMAF measurement to finish before deleting it or its encoding job."
+				: "The encoding job still needs this automatic QC report. Check the job before deleting the report.",
+			{ code },
 		);
 	}
-	if (constraint === "VmafJob_requiredReport_fkey") {
-		return jsonError(
-			409,
-			"The encoding job still needs this automatic QC report. Check the job before deleting the report.",
-			{ code: "VMAF_REPORT_REQUIRED" },
-		);
-	}
-	if (constraint === "WatchedObject_pendingS3Handoff_fkey") {
+	if (foreignKeyConstraint(err) === "WatchedObject_pendingS3Handoff_fkey") {
 		return jsonError(
 			409,
 			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",

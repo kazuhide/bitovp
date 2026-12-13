@@ -2186,6 +2186,10 @@ export const ja = {
 			"クラウドのエンコーディングリソースが動作中の可能性があります。表示されたエンコーディング ID を Bitmovin で確認し、動作中のリソースを停止してからデータのリセットを再実行してください。",
 		resetLocalWorkActive:
 			"ファイル QC、VMAF 測定、疑似ライブ配信のいずれかが実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+		vmafMeasurementActive:
+			"VMAF の測定が完了してから、レポートやエンコードジョブを削除してください。",
+		vmafReportRequired:
+			"この自動 QC レポートは配信や再試行の判定に必要です。削除する前にジョブの状態を確認してください。",
 		watchS3HandoffPending:
 			"監視フォルダーのジョブと関連する QC 計測がすべて終わってから、ルールや履歴を削除してください。",
 		resetActiveWork:
@@ -2715,6 +2719,8 @@ export const ja = {
 			"保存済みプランのうち {count} 件を読み取れなかったため、フォーマット構成の集計から除外しました。",
 	},
 	jobs: {
+		awaitingQcDeletionBlocked:
+			"QC 判定が完了するまで、このジョブは削除できません。",
 		columns: "表示列",
 		title: "VOD ジョブ",
 		importWorkOrders: "作業指示を取り込む",
@@ -3527,6 +3533,7 @@ export const ja = {
 		},
 	},
 	qc: {
+		requiredForDelivery: "このレポートは配信や再試行の判定に必要です。",
 		metricView: "画質指標",
 		referencePreparationSummary: "符号化ラスタで比較・表示用の拡縮を無視",
 		referencePreparationDescription:

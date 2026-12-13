@@ -27,7 +27,7 @@ services:
 
   redis:
     networks: [default]
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
     command: [redis-server, --appendonly, "yes"]
     volumes: [redisdata:/data]
     mem_limit: 128m
@@ -43,7 +43,7 @@ services:
   storage:
     networks: [default]
     # Official multiarch release; digest was checked against Docker Hub.
-    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     command: [mini, -dir=/data, -ip=storage, -ip.bind=0.0.0.0, -webdav=false, -admin.ui=false, -s3.port.iceberg=0, -s3.port.lance=0, -volume.max=64, -master.volumeSizeLimitMB=128]
     env_file:
       - path: ${EDITING_PREVIEW_DIRECTORY:?required}/storage.env

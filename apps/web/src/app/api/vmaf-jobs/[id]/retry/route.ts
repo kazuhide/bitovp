@@ -1,6 +1,7 @@
 import {
 	BANDING_JOB_SCORING_VERSION,
 	encodingPlanSchema,
+	qcMirrorOutputCollisions,
 	stepLogSchema,
 	VMAF_SCORING_VERSION,
 	vmafExecutionSchema,
@@ -102,6 +103,10 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				const plan = encodingPlanSchema.safeParse(job.plan);
 				if (!plan.success)
 					throw new RetryConflict("The stored plan no longer parses");
+				if (qcMirrorOutputCollisions(plan.data).length > 0)
+					throw new RetryConflict(
+						"Ambiguous QC mirror output in stored plan. Re-encode with separate mirror paths before measuring.",
+					);
 				const blocked = job.status === "QC_FAILED";
 				if (job.status !== "FINISHED" && !blocked)
 					throw new RetryConflict(

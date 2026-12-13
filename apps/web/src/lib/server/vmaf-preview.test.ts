@@ -67,6 +67,32 @@ function fixture() {
 const ctx = {} as Parameters<typeof serveVmafPreview>[0];
 beforeEach(() => vi.clearAllMocks());
 
+it("withholds a pinned fixed-ladder preview if another delivery wrote the mirror path", () => {
+	const f = fixture();
+	const plan = f.encodingJob.plan;
+	const key = f.result.provenance.distorted.key;
+	const split = key.lastIndexOf("/");
+	const delivery = {
+		key: "other-file",
+		kind: "MP4",
+		streamKey: "v540",
+		filename: key.slice(split + 1),
+		destination: { outputKey: "origin", path: key.slice(0, split) },
+	};
+	f.encodingJob.plan = encodingPlanSchema.parse({
+		...plan,
+		muxings: [...plan.muxings, delivery],
+	});
+	expect(resolveVmafPreview(f, f.result)).toEqual({
+		unavailableReason: "UNSUPPORTED_SOURCE",
+	});
+	expect(
+		resolveBandingPreview(
+			{ ...f, params: { kind: "BANDING", source: "QC_MIRROR" } },
+			f.result,
+		),
+	).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+});
 describe("retained HDR HLS preview binding", () => {
 	function hlsFixture(initSegmentNameTemplate?: string) {
 		const f = fixture();

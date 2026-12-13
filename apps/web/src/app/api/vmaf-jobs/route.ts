@@ -325,10 +325,9 @@ export async function POST(req: Request) {
 			(plan.data.qc?.vmaf || plan.data.qc?.psnr || plan.data.qc?.banding
 				? "QC_MIRROR"
 				: "OUTPUT_MP4");
-		if (
-			source === "QC_MIRROR" &&
-			qcMirrorOutputCollisions(plan.data).length > 0
-		) {
+		// Either writer may have won. Selecting a delivery source does not
+		// establish the identity of the bytes at a shared key.
+		if (qcMirrorOutputCollisions(plan.data).length > 0) {
 			return jsonError(
 				409,
 				"Ambiguous QC mirror output in stored plan. Re-encode with separate mirror paths before measuring.",

@@ -1266,6 +1266,36 @@ describe("createVmafProcessor", () => {
 		).toHaveLength(2);
 	});
 
+	it.each([
+		false,
+		true,
+	])("blocks pre-existing OUTPUT_MP4 jobs on a mirror/delivery collision before any downloads (banding only %s)", async (banding) => {
+		const plan = qcPlan();
+		const muxings = plan.muxings as Row[];
+		muxings[1] = {
+			...muxings[1],
+			filename: "v360.mp4",
+			destination: { outputKey: "origin", path: "out/video/360p/qc" },
+		};
+		const t = setup({
+			plan,
+			bandingScores: [2, 7],
+			job: {
+				triggerKey: `${labManualTriggerPrefix(ENCODING_JOB_ID)}1`,
+				...(banding ? { model: "CAMBI", scoringVersion: 11 } : {}),
+				params: {
+					source: "OUTPUT_MP4",
+					...(banding ? { kind: "BANDING", banding: true } : {}),
+				},
+			},
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/ambiguous QC mirror output in stored plan/i);
+		expect(t.downloaded).toEqual([]);
+		expect(t.results).toEqual([]);
+		expect(t.queueAdds).toEqual([]);
+	});
 	it("scores existing full MP4s through Lab with PSNR and leaves encoding QC untouched", async () => {
 		const plan = qcPlan();
 		delete plan.qc;

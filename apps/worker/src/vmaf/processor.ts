@@ -1864,11 +1864,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			}
 			const plan = encodingPlanSchema.parse(row.encodingJob.plan);
 			// Jobs and retries queued before mirror collision checks must also pass them.
-			if (
-				paramsAcc.source !== "OUTPUT_MP4" &&
-				paramsAcc.source !== "OUTPUT_HLS" &&
-				qcMirrorOutputCollisions(plan).length > 0
-			)
+			if (qcMirrorOutputCollisions(plan).length > 0)
 				throw new Error("Ambiguous QC mirror output in stored plan");
 			const bandingOnly = paramsAcc.kind === "BANDING";
 			// A measurement owns its requested metrics. Parent-plan defaults must

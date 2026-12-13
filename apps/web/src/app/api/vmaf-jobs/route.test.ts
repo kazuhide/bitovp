@@ -843,6 +843,40 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		});
 	});
 
+	it.each([
+		{},
+		{ kind: "BANDING" },
+		{ banding: true },
+	])("rejects explicit MP4 measurements of a delivery overwritten by another rendition's mirror %o", async (metrics) => {
+		const plan = {
+			...qcPlan,
+			renditions: [
+				...qcPlan.renditions,
+				{ ...qcPlan.renditions[0], key: "other", height: 720, bitrate: 900000 },
+			],
+			muxings: [
+				{ ...qcPlan.muxings[0], kind: "MP4", filename: "delivery.mp4" },
+				{
+					key: "other",
+					kind: "MP4",
+					streamKey: "other",
+					filename: "v.mp4",
+					destination: { outputKey: "out", path: "x/video/qc" },
+				},
+			],
+		};
+		jobFindUnique.mockResolvedValueOnce({ id: JOB, status: "FINISHED", plan });
+		const response = await post({
+			encodingJobId: JOB,
+			source: "OUTPUT_MP4",
+			execution: { backend: "LOCAL", localMode: "CPU" },
+			...metrics,
+		});
+		expect(response.status).toBe(409);
+		expect(await response.text()).toMatch(/ambiguous QC mirror/i);
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
 	it("creates target-only CAMBI measurement without a reference or model", async () => {
 		const plan = {
 			...qcPlan,

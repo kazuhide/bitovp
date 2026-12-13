@@ -114,7 +114,12 @@ function resolvePreview(
 			perTitleVariant: z.string().optional(),
 		})
 		.safeParse(result.renditionRef);
-	if (!plan.success || !ref.success) return unavailable("UNSUPPORTED_SOURCE");
+	if (
+		!plan.success ||
+		!ref.success ||
+		qcMirrorOutputCollisions(plan.data).length > 0
+	)
+		return unavailable("UNSUPPORTED_SOURCE");
 	const persistedSource = z
 		.object({
 			source: z.enum(["QC_MIRROR", "OUTPUT_MP4", "OUTPUT_HLS"]).optional(),
@@ -196,7 +201,6 @@ function resolvePreview(
 	);
 	if (perTitle) {
 		if (
-			qcMirrorOutputCollisions(plan.data).length > 0 ||
 			createPerTitleQcKeyMatcher(target.distorted.matchPath ?? template)(
 				actual.key,
 			) !== "MATCH"

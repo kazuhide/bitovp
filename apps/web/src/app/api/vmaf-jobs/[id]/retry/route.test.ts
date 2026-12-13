@@ -388,6 +388,27 @@ describe("local VMAF-only retry", () => {
 		expect((await post()).status).toBe(409);
 		expect(add).not.toHaveBeenCalled();
 	});
+	it("keeps the previous report when a retained plan uses ambiguous mirror keys", async () => {
+		const previous = row();
+		findUnique.mockResolvedValue(
+			row({
+				triggerKey: `lab-manual:${JOB}:model:1`,
+				params: { source: "OUTPUT_MP4" },
+				encodingJob: {
+					...previous.encodingJob,
+					plan: {
+						...plan,
+						qc: { ...plan.qc, mirrorPath: "same-for-every-result" },
+					},
+				},
+			}),
+		);
+		const response = await post();
+		expect(response.status).toBe(409);
+		expect(await response.text()).toMatch(/ambiguous QC mirror/i);
+		expect(create).not.toHaveBeenCalled();
+		expect(add).not.toHaveBeenCalled();
+	});
 	it("retains output-source and PSNR choice for a manual measurement", async () => {
 		findUnique.mockResolvedValue(
 			row({

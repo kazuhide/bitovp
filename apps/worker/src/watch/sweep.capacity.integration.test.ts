@@ -7,6 +7,7 @@ import {
 	type AppTransactionClient,
 	createPrismaClient,
 	createTenantPrismaClient,
+	ENCODING_ATTEMPT_LEASE_MS,
 } from "@bitovp/db";
 import {
 	listenForDatabaseNotifications,
@@ -462,9 +463,18 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				second.watchRule.delete({ where: { id: pending.rule.id } }),
 			).rejects.toMatchObject({ code: "P2003" });
 			const settled = await reserve();
+			for (const status of ["RUNNING", "AWAITING_QC"] as const) {
+				await first.encodingJob.update({
+					where: { id: settled.job.id },
+					data: { status },
+				});
+				await expect(
+					second.watchRule.delete({ where: { id: settled.rule.id } }),
+				).rejects.toMatchObject({ code: "P2003" });
+			}
 			await first.encodingJob.update({
 				where: { id: settled.job.id },
-				data: { status: "RUNNING" },
+				data: { status: "FINISHED" },
 			});
 			await expect(
 				second.watchRule.delete({ where: { id: settled.rule.id } }),
@@ -815,6 +825,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			await Promise.all([run(first), run(second)]);
 			expect(watchQueueState).not.toHaveBeenCalledWith(recent.jobId, 2);
 			expect(watchQueueState).not.toHaveBeenCalledWith(ordinary.jobId, 2);
+			expect(watchQueueState).toHaveBeenCalledWith(missing.jobId, 2);
+			expect(watchQueueState).toHaveBeenCalledWith(terminal.jobId, 2);
 			const job = (id: string) =>
 				first.encodingJob.findUniqueOrThrow({ where: { id } });
 			for (const item of [missing, terminal, rejected, interrupted]) {
@@ -850,6 +862,160 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			expect(emitEvent).toHaveBeenCalledTimes(4);
 			expect(headObject).not.toHaveBeenCalled();
 			expect(enqueueEventJob).not.toHaveBeenCalled();
+		});
+
+		it("releases abandoned QUEUED claims only for the exact expired owner and a lost or terminal delivery", async () => {
+			const { rule } = await fixture(1, []);
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { enabled: false },
+			});
+			const boundary = new Date(now.getTime() - ENCODING_ATTEMPT_LEASE_MS);
+			const expired = new Date(boundary.getTime() - 1);
+			const create = async (
+				generation: number,
+				options: {
+					lease?: Date;
+					override?: boolean;
+					running?: boolean;
+					stopping?: boolean;
+					continuation?: boolean;
+				} = {},
+			) => {
+				const job = await first.encodingJob.create({
+					data: {
+						name: "Synthetic watch job",
+						plan: {},
+						stepLog: options.stopping ? [{ roleDeliveryBlocked: true }] : [],
+						status: options.running ? "RUNNING" : "QUEUED",
+						queueGeneration: generation,
+						watchHandoff: null,
+						watchContinuationId: options.continuation ? randomUUID() : null,
+						attemptClaimedAt: options.lease ?? expired,
+						qcOverriddenAt: options.override ? expired : null,
+						updatedAt: expired,
+					},
+				});
+				const receipt = await first.watchedObject.create({
+					data: {
+						watchRuleId: rule.id,
+						objectKey: `${job.id}.mp4`,
+						...pollObservation,
+						encodingJobId: job.id,
+						updatedAt: expired,
+						state: generation > 0 && !options.override ? "ERROR" : "SUBMITTED",
+					},
+				});
+				return { id: job.id, receipt: receipt.id };
+			};
+			const initial = await create(0);
+			const failed = await create(0);
+			const retry = await create(3);
+			const override = await create(4, { override: true });
+			const busy = await create(2);
+			const unknown = await create(0);
+			const renewed = await create(2);
+			const retryRace = await create(2);
+			const receiptRace = await create(0);
+			const stampRace = await create(2, { override: true });
+			const protectedClaims = [
+				await create(0, { lease: boundary }),
+				await create(2, { lease: now }),
+				await create(2, { running: true }),
+				await create(2, { stopping: true }),
+				await create(2, { continuation: true }),
+			];
+			const watchQueueState = vi.fn(async (id: string, generation: number) => {
+				if (id === busy.id) return "ACTIVE" as const;
+				if (id === unknown.id) throw new Error("Queue state unknown");
+				if (id === renewed.id)
+					await first.encodingJob.update({
+						where: { id },
+						data: {
+							attemptClaimedAt: new Date(expired.getTime() - 1),
+							updatedAt: expired,
+						},
+					});
+				if (id === retryRace.id)
+					await first.encodingJob.update({
+						where: { id },
+						data: { queueGeneration: generation + 1, updatedAt: expired },
+					});
+				if (id === stampRace.id)
+					await first.encodingJob.update({
+						where: { id },
+						data: { qcOverriddenAt: null, updatedAt: expired },
+					});
+				if (id === receiptRace.id)
+					await first.watchedObject.update({
+						where: { id: receiptRace.receipt },
+						data: { updatedAt: new Date(now.getTime() + 1) },
+					});
+				return id === override.id || id === failed.id
+					? ("TERMINAL" as const)
+					: ("MISSING" as const);
+			});
+			const emitEvent = vi.fn(async () => {});
+			const enqueueEventJob = vi.fn(async () => {});
+			const forbidden = vi.fn(async (): Promise<never> => {
+				throw new Error("Unexpected input or job creation");
+			});
+			const run = (prisma: AppPrismaClient) =>
+				createWatchSweep({
+					prisma,
+					watchQueueState,
+					enqueueEventJob,
+					emitEvent,
+					headObject: forbidden,
+					now: () => now,
+					uuid: randomUUID,
+					submitPlan: forbidden,
+					listPage: forbidden,
+				})();
+			await run(otherTenant);
+			expect(watchQueueState).not.toHaveBeenCalled();
+			await Promise.all([run(first), run(second)]);
+			await run(first);
+			const job = (id: string) =>
+				first.encodingJob.findUniqueOrThrow({ where: { id } });
+			for (const item of [initial, failed, retry, override]) {
+				expect(await job(item.id)).toMatchObject({
+					status: item === override ? "QC_FAILED" : "ERROR",
+					attemptClaimedAt: null,
+					watchHandoff: null,
+					qcOverriddenAt: null,
+					queueGeneration: item === override ? 4 : item === retry ? 3 : 0,
+				});
+				expect(
+					await first.watchedObject.findUnique({ where: { id: item.receipt } }),
+				).toMatchObject({
+					state: "ERROR",
+					encodingJobId: item.id,
+					error: expect.stringContaining("interrupted"),
+				});
+			}
+			for (const item of protectedClaims)
+				expect(watchQueueState).not.toHaveBeenCalledWith(
+					item.id,
+					expect.anything(),
+				);
+			for (const item of [
+				busy,
+				unknown,
+				renewed,
+				retryRace,
+				receiptRace,
+				stampRace,
+			]) {
+				const row = await job(item.id);
+				expect(row.status).toBe("QUEUED");
+				expect(row.attemptClaimedAt).not.toBeNull();
+			}
+			expect(watchQueueState).toHaveBeenCalledWith(initial.id, 0);
+			expect(watchQueueState).toHaveBeenCalledWith(override.id, 4);
+			expect(emitEvent).toHaveBeenCalledTimes(4);
+			expect(enqueueEventJob).not.toHaveBeenCalled();
+			expect(forbidden).not.toHaveBeenCalled();
 		});
 
 		const queueEventJob =

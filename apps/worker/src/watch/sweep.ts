@@ -17,7 +17,10 @@ import {
 	type WatchSource,
 	WatchStorageConfigurationError,
 } from "./event-identity";
-import { manualWatchHandoff, recoverManualHandoff } from "./manual-handoff";
+import {
+	interruptedWatchHandoff,
+	recoverInterruptedHandoff,
+} from "./manual-handoff";
 import type { WatchQueueState } from "./queue-state";
 import {
 	verifyEventCandidate,
@@ -801,7 +804,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		const deadline = performance.now() + HANDOFF_RETRY_MS;
 		const pending = await deps.prisma.watchedObject.findMany({
 			where: {
-				OR: [eligible, manualWatchHandoff],
+				OR: [eligible, interruptedWatchHandoff(now)],
 				updatedAt: { lte: cutoff },
 			},
 			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
@@ -815,6 +818,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				encodingJob: {
 					select: {
 						watchHandoff: true,
+						attemptClaimedAt: true,
+						qcOverriddenAt: true,
 						queueGeneration: true,
 						updatedAt: true,
 					},
@@ -846,7 +851,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			try {
 				// Advance even ordinary backlog so an old queue entry cannot
 				// starve later jobs. Recheck the same generation before any write.
-				const initial = encodingJob.queueGeneration === 0;
+				const initial =
+					encodingJob.queueGeneration === 0 && !encodingJob.attemptClaimedAt;
 				const { count } = await deps.prisma.watchedObject.updateMany({
 					where: {
 						id,
@@ -856,7 +862,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 						encodingJob: {
 							is: {
 								status: "QUEUED",
-								attemptClaimedAt: null,
+								watchContinuationId: null,
 								...encodingJob,
 							},
 						},
@@ -865,7 +871,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				});
 				if (count !== 1) continue;
 				if (!initial) {
-					const failure = await recoverManualHandoff(
+					const failure = await recoverInterruptedHandoff(
 						deps.prisma,
 						{ id, state, watchRuleId, encodingJobId, updatedAt: now },
 						encodingJob,

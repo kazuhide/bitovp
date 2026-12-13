@@ -36,11 +36,11 @@ export type CudaTranscriptionRuntime = {
 	binaryPath: string;
 	binarySha256: string;
 };
-export function readCudaTranscriptionRuntime():
-	| CudaTranscriptionRuntime
-	| undefined {
-	const binaryPath = process.env.WHISPER_CUDA_CLI_PATH;
-	const binarySha256 = process.env.WHISPER_CUDA_CLI_SHA256;
+export function readCudaTranscriptionRuntime(
+	env: Record<string, string | undefined> = process.env,
+): CudaTranscriptionRuntime | undefined {
+	const binaryPath = env.WHISPER_CUDA_CLI_PATH;
+	const binarySha256 = env.WHISPER_CUDA_CLI_SHA256;
 	if (
 		binaryPath &&
 		isAbsolute(binaryPath) &&

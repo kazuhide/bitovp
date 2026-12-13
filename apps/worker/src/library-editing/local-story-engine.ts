@@ -83,6 +83,7 @@ import {
 import { prepareLocalStoryTranscript } from "./local-story-transcript";
 import type { VerifiedMediaTask } from "./media-task-execution";
 import { MediaOperationError } from "./process";
+import { readCudaTranscriptionRuntime } from "./transcription";
 
 type LegacyStoryStage = "LOCAL_LEDGER_V1" | "LOCAL_BLUEPRINT_V1";
 class NativeBlueprintSchemaError extends LocalStoryError {
@@ -310,6 +311,18 @@ export function createLocalStoryEngine(options: {
 				parameters.renderMode !== "DRAFT")
 		)
 			throw new MediaOperationError("LOCAL_STORY_SCENE_SCOPE_INVALID");
+		const cuda =
+			parameters.asrBackend === "cuda"
+				? readCudaTranscriptionRuntime(options.env)
+				: undefined;
+		const pinnedCuda = verified.envelope.identity.asrCudaBinarySha256;
+		if (
+			(parameters.asrBackend === "cuda" && !cuda) ||
+			cuda?.binarySha256 !== pinnedCuda
+		)
+			throw new MediaOperationError("ASR_CUDA_NOT_CONFIGURED");
+		if (cuda && context.hasAudio && !options.model)
+			throw new MediaOperationError("ASR_MODEL_NOT_CONFIGURED");
 		const sceneScope =
 			parameters.storySceneId === undefined
 				? undefined
@@ -333,6 +346,7 @@ export function createLocalStoryEngine(options: {
 			timeMap: verified.map,
 			...(sceneScope ? { sceneScope } : {}),
 			model: options.model,
+			...(cuda ? { cuda } : {}),
 			language: parameters.language,
 			signal,
 			hasAudio: context.hasAudio,
@@ -354,7 +368,8 @@ export function createLocalStoryEngine(options: {
 		if (
 			(requireReadyTranscript ||
 				parameters.trailer !== undefined ||
-				sceneScope !== undefined) &&
+				sceneScope !== undefined ||
+				cuda !== undefined) &&
 			context.hasAudio &&
 			transcript.status !== "READY"
 		)

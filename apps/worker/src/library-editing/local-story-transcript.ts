@@ -21,6 +21,7 @@ import { analysisBudget, MAX_ANALYSIS_DURATION_US } from "./analysis-io";
 import type { LocalStoryArtifactStore } from "./local-story-artifacts";
 import { MediaOperationError } from "./process";
 import {
+	type CudaTranscriptionRuntime,
 	transcribeLocalAudio,
 	transcriptionCacheKey,
 	WHISPER_CPP_VERSION,
@@ -109,6 +110,7 @@ export async function prepareLocalStoryTranscript(input: {
 	timeMap: unknown;
 	sceneScope?: LocalStorySceneScope;
 	model?: { path: string; sha256: string };
+	cuda?: CudaTranscriptionRuntime;
 	language: "ja" | "en" | "auto";
 	signal: AbortSignal;
 	onProgress?(progress: {
@@ -121,11 +123,17 @@ export async function prepareLocalStoryTranscript(input: {
 	includeCaptionLanguage?: boolean;
 }): Promise<PreparedLocalStoryTranscript> {
 	check(input.signal);
+	// A video-only source has no decoder run or cache entry to bind. Keep the
+	// existing NO_AUDIO recipe even if CUDA was chosen before preparation.
+	const cuda =
+		input.hasAudio && input.cuda ? Object.freeze({ ...input.cuda }) : undefined;
+	const backend = cuda ? { cudaBinarySha256: cuda.binarySha256 } : {};
 	const recipe = legacyTranscript(() =>
 		createLocalStoryLegacyTranscriptRecipe({
 			mediaSha256: input.mediaSha256,
 			timeMap: input.timeMap,
 			configuredModel: input.model ? { sha256: input.model.sha256 } : null,
+			...backend,
 			language: input.language,
 			...(input.sceneScope ? { sceneScope: input.sceneScope } : {}),
 		}),
@@ -158,8 +166,12 @@ export async function prepareLocalStoryTranscript(input: {
 			kind: "LOCAL_STORY_TRANSCRIPT_V1",
 			key,
 			parse,
-			recoverLegacyTranscriptValue: (value) =>
-				legacyTranscript(() => recipe.recoverLegacyDerivedMean(value)),
+			...(cuda
+				? {}
+				: {
+						recoverLegacyTranscriptValue: (value: unknown) =>
+							legacyTranscript(() => recipe.recoverLegacyDerivedMean(value)),
+					}),
 			build: async () => {
 				const segments: CompositionSourceSegment[] = [],
 					rawSegments: RawTranscriptSegment[] = [],
@@ -184,6 +196,7 @@ export async function prepareLocalStoryTranscript(input: {
 							sourcePath: input.sourcePath,
 							mediaSha256: input.mediaSha256,
 							model,
+							...(cuda ? { cuda } : {}),
 							language: input.language,
 							sourceStartUs,
 							durationUs: length,
@@ -199,6 +212,8 @@ export async function prepareLocalStoryTranscript(input: {
 								"MODEL_CHANGED",
 								"SOURCE_CHANGED",
 								"ASR_MODEL_CHANGED",
+								"ASR_CUDA_BINARY_CHANGED",
+								"ASR_CUDA_NOT_VERIFIED",
 								"CANCELED",
 								"LEASE_LOST",
 							].includes(error.code)
@@ -233,6 +248,8 @@ export async function prepareLocalStoryTranscript(input: {
 						throw new TranscriptUnavailable("ASR_UNAVAILABLE");
 					}
 					check(input.signal);
+					if (result.cudaExecution?.binarySha256 !== cuda?.binarySha256)
+						throw new MediaOperationError("ASR_CUDA_NOT_VERIFIED");
 					if (result.modelSha256 !== model.sha256)
 						throw new MediaOperationError("ASR_MODEL_CHANGED");
 					if (result.mediaSha256 !== input.mediaSha256)
@@ -247,6 +264,7 @@ export async function prepareLocalStoryTranscript(input: {
 							transcriptionCacheKey({
 								mediaSha256: input.mediaSha256,
 								modelSha256: model.sha256,
+								...backend,
 								language: input.language,
 								durationUs: length,
 								sourceStartUs,
@@ -309,6 +327,9 @@ export async function prepareLocalStoryTranscript(input: {
 						fromUs: offset,
 						toUs: offset + length,
 						language: result.language,
+						...(result.cudaExecution
+							? { cudaExecution: result.cudaExecution }
+							: {}),
 					});
 				};
 				for (
@@ -331,7 +352,8 @@ export async function prepareLocalStoryTranscript(input: {
 				budget.check();
 				try {
 					return parse({
-						version: "local-story-transcript-v3",
+						version: key.version,
+						...backend,
 						qualityPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
 						rawSegments,
 						speechIntervals,

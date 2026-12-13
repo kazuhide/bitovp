@@ -169,10 +169,7 @@ beforeEach(() => {
 		response(url, init),
 	);
 });
-it.each([
-	"READY",
-	"NEEDS_PREPARATION",
-] as const)("uses the configured local story default through the %s automatic entry", async (status) => {
+function storyEligibility(status: "READY" | "NEEDS_PREPARATION") {
 	const data = eligibility({
 		status,
 		preparation:
@@ -188,7 +185,96 @@ it.each([
 				: null,
 	});
 	data.localStoryAvailable = true;
+	data.asrCudaConfigured = true;
+	return data;
+}
+it.each([
+	["READY", false],
+	["NEEDS_PREPARATION", false],
+	["NEEDS_PREPARATION", true],
+] as const)("permits a fresh-key CUDA opt-out on the same %s media after rejection (refresh %s)", async (status, refresh) => {
+	let reject!: () => void;
+	const responsePending = new Promise<void>((resolve) => {
+		reject = resolve;
+	});
+	const submitted: {
+		requestKey: string;
+		mediaVersionId: string;
+		parameters: { asrBackend?: string };
+	}[] = [];
+	mocks.api.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/library/media-tasks" && init?.method === "POST") {
+			submitted.push(JSON.parse(String(init.body)));
+			if (submitted.length === 1) {
+				await responsePending;
+				throw new ApiError(503, "ASR_CUDA_NOT_CONFIGURED");
+			}
+		}
+		return response(url, init);
+	});
+	const view = renderWithQuery(tree(storyEligibility(status)));
+	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	const choose = () =>
+		screen.getByRole("checkbox", { name: "Transcribe with CUDA" });
+	const create = () =>
+		fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+	fireEvent.click(choose());
+	if (status === "READY")
+		fireEvent.click(
+			screen.getByRole("button", { name: "Association checked" }),
+		);
+	create();
+	await waitFor(() => expect(submitted).toHaveLength(1));
+	if (refresh) {
+		const next = storyEligibility("READY");
+		if (!next.automatic) throw new Error("Missing ready source");
+		next.automatic.mediaVersionId = editingIds.media;
+		next.asrCudaConfigured = false;
+		view.rerender(tree(next));
+	}
+	await act(async () => reject());
+	await screen.findByText(/CUDA transcription is unavailable/);
+	expect(submitted).toHaveLength(1);
+	expect(submitted[0]?.parameters.asrBackend).toBe("cuda");
+	expect(choose()).toBeEnabled();
+	expect(choose()).toBeChecked();
+	fireEvent.click(choose());
+	create();
+	await waitFor(() =>
+		expect(mocks.push).toHaveBeenCalledWith(`/library/generations/${taskId}`),
+	);
+	expect(submitted).toHaveLength(2);
+	expect(submitted[1]?.parameters).not.toHaveProperty("asrBackend");
+	expect(submitted[1]?.requestKey).not.toBe(submitted[0]?.requestKey);
+	expect(submitted.map((row) => row.mediaVersionId)).toEqual([
+		mediaId,
+		mediaId,
+	]);
+	if (status === "NEEDS_PREPARATION") {
+		expect(
+			posts().filter(([url]) => url.endsWith("/media-versions")),
+		).toHaveLength(1);
+		expect(
+			mocks.api.mock.calls.filter(([url]) =>
+				url.startsWith("/api/library/analysis-associations?"),
+			),
+		).toHaveLength(2);
+	}
+});
+it.each([
+	["READY", false],
+	["READY", true],
+	["NEEDS_PREPARATION", false],
+	["NEEDS_PREPARATION", true],
+] as const)("uses local story through %s with CUDA selected %s", async (status, cuda) => {
+	const data = storyEligibility(status);
 	renderWithQuery(tree(data));
+	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	const checkbox = screen.getByRole("checkbox", {
+		name: "Transcribe with CUDA",
+	});
+	expect(checkbox).not.toBeChecked();
+	if (cuda) fireEvent.click(checkbox);
 	if (status === "READY")
 		fireEvent.click(
 			screen.getByRole("button", { name: "Association checked" }),
@@ -200,7 +286,10 @@ it.each([
 		),
 	);
 	const call = posts().find(([url]) => url === "/api/library/media-tasks");
-	expect(JSON.parse(String(call?.[1].body)).parameters).toMatchObject({
+	const { parameters } = JSON.parse(String(call?.[1].body));
+	if (cuda) expect(parameters.asrBackend).toBe("cuda");
+	else expect(parameters).not.toHaveProperty("asrBackend");
+	expect(parameters).toMatchObject({
 		policy: "LOCAL_STORY",
 		storyMode: "AUTO",
 		renderMode: "DRAFT",

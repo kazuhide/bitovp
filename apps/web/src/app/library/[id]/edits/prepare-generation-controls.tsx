@@ -24,7 +24,10 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { useSession } from "@/lib/auth/use-session";
 import { useT } from "@/lib/i18n/context";
-import { editingErrorMessage } from "../../edits/editing-errors";
+import {
+	editingErrorMessage,
+	isCudaCreationRejected,
+} from "../../edits/editing-errors";
 import {
 	LibraryProgressDeadlineError,
 	waitForLibraryProgress,
@@ -34,6 +37,7 @@ import { type EditingEligibility, MediaPreparation } from "./editing-forms";
 import {
 	GenerationSettings,
 	type GenerationSettingsValue,
+	storyCudaSettings,
 	withTrailerIntent,
 } from "./generation-settings";
 import { productionFailure, useProductionCopy } from "./production-copy";
@@ -98,6 +102,7 @@ type Phase =
 	| "review"
 	| "generating"
 	| "generationUnknown"
+	| "generationRejected"
 	| "preparationUnknown"
 	| "stopped"
 	| "done";
@@ -160,7 +165,7 @@ export function PrepareGenerationControls({
 	const progressLabel =
 		renderMode === "DRAFT" ? c.projectProgress : c.progressTitle;
 	const startingLabel = renderMode === "DRAFT" ? c.projectProgress : c.starting;
-	const [settings, setSettings] = useState<GenerationSettingsValue>({
+	const [preferences, setSettings] = useState<GenerationSettingsValue>({
 		policy:
 			renderMode === "DRAFT"
 				? eligibility.localStoryAvailable
@@ -186,6 +191,16 @@ export function PrepareGenerationControls({
 				}
 			: {}),
 	});
+	const { settings, allowCuda, cudaUnavailable } = storyCudaSettings(
+		preferences,
+		{
+			renderMode,
+			localStoryAvailable: eligibility.localStoryAvailable,
+			asrCudaConfigured: eligibility.asrCudaConfigured,
+			hasAudio,
+			trailer,
+		},
+	);
 	const [view, setView] = useState<View>({ phase: "draft" }),
 		[reviewVerified, setReviewVerified] = useState(false),
 		[reviewVersion, setReviewVersion] = useState(0),
@@ -293,10 +308,13 @@ export function PrepareGenerationControls({
 		},
 		[reviewEpoch],
 	);
-	const reserved = !["draft", "stopped"].includes(view.phase);
+	const reserved = !["draft", "stopped", "generationRejected"].includes(
+		view.phase,
+	);
 	const blocked =
 		disabled || !canPrepare || !canEdit || actorIdentity === null || reserved;
 	const selectable =
+		!cudaUnavailable &&
 		eligibility.analyses.some((a) => a.id === analysisRevisionId) &&
 		targetDurationFrames !== null;
 	const requestSignal = (intent: Intent) =>
@@ -380,7 +398,17 @@ export function PrepareGenerationControls({
 			}
 		} catch (failure) {
 			if (!isCurrentReceipt(submission)) return;
-			if (unknownOutcome(failure))
+			if (isCudaCreationRejected(failure)) {
+				if (submission.navigationCancelled) {
+					stop(c.asrCudaError);
+					return;
+				}
+				// Only the generation request was rejected. Keep the prepared source
+				// reserved across eligibility polls while the operator edits settings.
+				generationReceipt.current = null;
+				setReviewVerified(false);
+				setView({ phase: "generationRejected", intent, error: c.asrCudaError });
+			} else if (unknownOutcome(failure))
 				setView({
 					phase: "generationUnknown",
 					intent,
@@ -459,8 +487,11 @@ export function PrepareGenerationControls({
 		});
 	}
 	async function start(fileKey: string, output: Intent["output"]) {
+		const retry = view.phase === "generationRejected" ? view.intent : undefined;
 		if (
-			active.current ||
+			(retry
+				? !isActive(retry) || !retry.mediaVersionId || retry.fileKey !== fileKey
+				: active.current) ||
 			blocked ||
 			!selectable ||
 			targetDurationFrames === null
@@ -493,12 +524,21 @@ export function PrepareGenerationControls({
 			requestKey: crypto.randomUUID(),
 			controller: new AbortController(),
 		};
+		if (retry) {
+			retry.controller.abort();
+			intent.mediaVersionId = retry.mediaVersionId;
+		}
 		active.current = intent;
 		setAcknowledgedTask(null);
-		setView({ phase: "preparing", intent });
+		setView({ phase: retry ? "checking" : "preparing", intent });
 		onBusyChange(true);
 		try {
 			requireActive(intent);
+			if (retry) {
+				// Revalidate the association before submitting a fresh generation key.
+				await inspect(intent);
+				return;
+			}
 			let response: unknown;
 			try {
 				response = await apiFetch<unknown>(
@@ -627,6 +667,11 @@ export function PrepareGenerationControls({
 				<p className="text-sm text-zinc-400">{c.readOnly}</p>
 			)}
 			{typeof children === "function" ? children(`${id}-create`) : children}
+			{cudaUnavailable && !reserved && (
+				<p role="alert" className="text-amber-300 text-sm">
+					{c.asrCudaError}
+				</p>
+			)}
 			{view.intent && (
 				<dl className="space-y-1 break-words text-sm text-zinc-300">
 					<div>
@@ -669,11 +714,13 @@ export function PrepareGenerationControls({
 					{phaseLabel}
 				</p>
 			)}
-			{view.error && (
-				<p role="alert" className="break-words text-amber-300 text-sm">
-					{view.error}
-				</p>
-			)}
+			{view.error &&
+				(view.phase !== "generationRejected" ||
+					(settings.asrBackend === "cuda" && !cudaUnavailable)) && (
+					<p role="alert" className="break-words text-amber-300 text-sm">
+						{view.error}
+					</p>
+				)}
 			{view.phase === "generationUnknown" && view.error !== mayContinue && (
 				<p className="text-amber-300 text-sm">{mayContinue}</p>
 			)}
@@ -689,6 +736,7 @@ export function PrepareGenerationControls({
 									allowPresentation={renderMode === "DRAFT"}
 									trailerMode={Boolean(trailer)}
 									allowLocalStory={eligibility.localStoryAvailable === true}
+									allowCuda={allowCuda}
 									allowJapaneseCaptions={
 										eligibility.captionTranslationAvailable === true
 									}
@@ -737,6 +785,7 @@ export function PrepareGenerationControls({
 								allowPresentation={renderMode === "DRAFT"}
 								trailerMode={Boolean(trailer)}
 								allowLocalStory={eligibility.localStoryAvailable === true}
+								allowCuda={allowCuda}
 								allowJapaneseCaptions={
 									eligibility.captionTranslationAvailable === true
 								}
@@ -790,6 +839,7 @@ export function PrepareGenerationControls({
 						allowPresentation={renderMode === "DRAFT"}
 						trailerMode={Boolean(trailer)}
 						allowLocalStory={eligibility.localStoryAvailable === true}
+						allowCuda={allowCuda}
 						allowJapaneseCaptions={
 							eligibility.captionTranslationAvailable === true
 						}
@@ -797,7 +847,9 @@ export function PrepareGenerationControls({
 					/>
 				</MediaPreparation>
 			)}
-			{["preparationUnknown", "stopped"].includes(view.phase) && (
+			{["preparationUnknown", "stopped", "generationRejected"].includes(
+				view.phase,
+			) && (
 				<Button variant="secondary" onClick={returnToSources}>
 					{c.selectPreparedExplicitly}
 				</Button>

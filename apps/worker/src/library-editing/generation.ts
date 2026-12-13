@@ -116,6 +116,7 @@ type Dependencies = {
 		parameters: GenerationTaskParameters,
 		signal: AbortSignal,
 		hasAudio: boolean,
+		asrCudaBinarySha256?: string,
 	) => Promise<void>;
 	now?: () => Date;
 };
@@ -458,7 +459,12 @@ export function createLibraryGenerationHandler(deps: Dependencies) {
 				"codec_type" in stream &&
 				stream.codec_type === "audio",
 		);
-		await deps.preflight?.(parameters, context.signal, hasAudio);
+		await deps.preflight?.(
+			parameters,
+			context.signal,
+			hasAudio,
+			verified.envelope.identity.asrCudaBinarySha256,
+		);
 		checkSignal(context.signal);
 		const warnings = new Set<string>(),
 			metrics: Record<string, number> = {};

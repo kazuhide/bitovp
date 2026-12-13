@@ -1343,6 +1343,19 @@ export const ja = {
 		failed: "RTMP 更新を登録できませんでした",
 	},
 	moqPlayback: {
+		continuousVideo: "映像の連続観測",
+		continuousCanvas: "Canvas の連続変化",
+		awaitingProgress: "映像の更新を待機中",
+		targetReached: "観測目標に到達",
+		continuityHelp:
+			"この画面で映像フレームの進行または Canvas の画像変化を観測します。直近 1 秒に更新がなければ未計測となります。{gap} 秒以上の途切れ、一時停止、画面の非表示で連続時間をリセットします。",
+		longestSpan: "今回の最長連続時間",
+		interruptions: "連続観測の中断回数",
+		encoderAlpn: "エンコーダーの交渉済み ALPN",
+		relayObjects: "リレーの転送オブジェクト数",
+		endpointDraft: "リレー URL のドラフト",
+		draftMismatch:
+			"設定したドラフトと Cloudflare の再生用 URL が一致しません。",
 		clientPlaybackTime: "クライアント再生時刻",
 		archivedClientPlaybackTime: "再生時刻（推定）",
 		archiveClockBasis:

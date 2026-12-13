@@ -50,7 +50,10 @@ import { MoqEncoderHistory } from "./moq-encoder-history";
 import { type MoqArchiveSave, MoqHistoryPanel } from "./moq-history-panel";
 import { MoqPlaybackControls } from "./moq-playback-controls";
 import { MoqPlaybackStages } from "./moq-playback-stages";
-import { MoqPlayerStatistics } from "./moq-player-statistics";
+import {
+	MoqContinuityIndicator,
+	MoqPlayerStatistics,
+} from "./moq-player-statistics";
 import { MoqViewerMetrics } from "./moq-viewer-metrics";
 import {
 	moqObservationHistoryKey,
@@ -532,7 +535,9 @@ function MoqPlaybackAttempt({
 										: "text-xs text-zinc-400"
 								}
 							>
-								{t(`moqPlayback.${phase}`)}
+								{phase === "frames" && statistics.continuity?.currentMs === null
+									? t("moqPlayback.awaitingProgress")
+									: t(`moqPlayback.${phase}`)}
 							</span>
 							{statistics.resolution ? (
 								<span
@@ -541,6 +546,9 @@ function MoqPlaybackAttempt({
 								>
 									{statistics.resolution}
 								</span>
+							) : null}
+							{active && busy && statistics.continuity ? (
+								<MoqContinuityIndicator value={statistics.continuity} />
 							) : null}
 							{cleanupPending && !busy ? (
 								<span className="text-xs text-zinc-400">

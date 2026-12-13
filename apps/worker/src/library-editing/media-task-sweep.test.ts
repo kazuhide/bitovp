@@ -124,6 +124,7 @@ function setup(
 						contentId: randomUUID(),
 						targetDurationFrames: 30,
 						policy: mode,
+						...(asrCudaBinarySha256 ? { asrBackend: "cuda" } : {}),
 						renderMode: "DRAFT",
 						captions: "OFF",
 						tracking: false,
@@ -139,7 +140,12 @@ function setup(
 		analysisRawHash: mode === "TRANSCRIBE" ? null : analysis.rawHash,
 		timeMapHash: hashEditingEvidence(media.timeMap),
 		bindingHash: mode === "TRANSCRIBE" ? null : hashEditingEvidence(binding),
-		...(asrCudaBinarySha256 ? { asrCudaBinarySha256 } : {}),
+		...(asrCudaBinarySha256
+			? {
+					asrCudaBinarySha256,
+					transcriptionPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
+				}
+			: {}),
 		...(mode === "TRANSCRIBE" ? {} : { bindingSnapshot: binding }),
 		...(mode === "LOCAL_STORY"
 			? {
@@ -450,6 +456,79 @@ describe("durable production worker fences", () => {
 			leaseToken: null,
 		});
 		expect(execute).not.toHaveBeenCalled();
+	});
+	it.each([
+		"TRANSCRIBE",
+		"LOCAL_STORY",
+	] as const)("leaves %s CPU work untouched by CUDA-only workers even on a stale selection", async (mode) => {
+		const canClaim = vi.fn(async () => true);
+		const f = setup(mode, { canClaim });
+		Object.assign(f.media, { probe: { streams: [{ codec_type: "audio" }] } });
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "d".repeat(64));
+		vi.stubEnv("WHISPER_CLI_PATH", "/dev/null/no-cpu-runtime");
+		await f.sweep();
+		expect(f.row).toMatchObject({
+			state: "PENDING",
+			attempts: 0,
+			leaseToken: null,
+		});
+		expect(canClaim).not.toHaveBeenCalled();
+		expect(execute).not.toHaveBeenCalled();
+		const expired = {
+			state: "RUNNING",
+			attempts: 1,
+			leaseToken: randomUUID(),
+			leaseUntil: new Date(0),
+		};
+		Object.assign(f.row, expired);
+		await f.sweep();
+		expect(f.row).toMatchObject(expired);
+		expect(f.delegate.updateMany).not.toHaveBeenCalled();
+		// The CPU worker can reclaim the same intent without any CUDA evidence.
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", undefined);
+		vi.stubEnv("WHISPER_CLI_PATH", process.execPath);
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 2 });
+		expect(execute).toHaveBeenCalledOnce();
+		expect(
+			execute.mock.calls[0]?.[0].verified.envelope.identity,
+		).not.toHaveProperty("asrCudaBinarySha256");
+	});
+	it("keeps cancellation, metadata-only generation and verified video-only stories available on a CUDA-only host", async () => {
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "d".repeat(64));
+		vi.stubEnv("WHISPER_CLI_PATH", "/dev/null/no-cpu-runtime");
+		const canceled = setup();
+		Object.assign(canceled.row, { cancelRequestedAt: new Date(0) });
+		await canceled.sweep();
+		expect(canceled.row).toMatchObject({ state: "CANCELED", attempts: 0 });
+		const metadata = setup("DURATION");
+		await metadata.sweep();
+		expect(metadata.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+		const video = setup("LOCAL_STORY");
+		Object.assign(video.media, {
+			probe: { streams: [{ codec_type: "video" }] },
+		});
+		await video.sweep();
+		expect(video.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+	});
+	it("leaves CUDA GENERATE pending until a worker has the pinned decoder", async () => {
+		const digest = "d".repeat(64);
+		const f = setup("LOCAL_STORY", {}, digest);
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "e".repeat(64));
+		await f.sweep();
+		expect(f.row).toMatchObject({
+			state: "PENDING",
+			attempts: 0,
+			leaseToken: null,
+		});
+		expect(execute).not.toHaveBeenCalled();
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		await f.sweep();
+		expect(execute).toHaveBeenCalledOnce();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
 	});
 	it("passes the task organization to admission and never executes under another tenant's witness", async () => {
 		let authorizedOrganizationId: string = randomUUID();

@@ -248,6 +248,56 @@ describe("media task intent and lifecycle boundary", () => {
 			taskId: first.taskId,
 		});
 	});
+	it("requires the configured CUDA executable for whole-source stories and prevents retry drift", async () => {
+		for (const [key, value] of Object.entries({
+			ENABLED: "1",
+			PROFILE: "nvidia",
+			GATEWAY_URL: "https://fixture.invalid:11437",
+			CA_FILE: "/fixture/ca.pem",
+			GATEWAY_TOKEN: "x".repeat(48),
+			CONFIG_ID: randomUUID(),
+		}))
+			vi.stubEnv(`BITOVP_LOCAL_SEMANTIC_${key}`, value);
+		vi.stubEnv("BITOVP_LOCAL_STORY_CHOICE_ENABLED", undefined);
+		media.state = "PENDING";
+		const value = {
+			...input(),
+			kind: "GENERATE",
+			analysisRevisionId: randomUUID(),
+			parameters: {
+				policy: "LOCAL_STORY",
+				renderMode: "DRAFT",
+				contentId: randomUUID(),
+				targetDurationFrames: 30,
+				asrBackend: "cuda",
+			},
+		};
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", undefined);
+		await expect(createMediaTask(value, null)).rejects.toMatchObject({
+			code: "ASR_CUDA_NOT_CONFIGURED",
+		});
+		const digest = "3".repeat(64);
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		const first = await createMediaTask(value, null);
+		expect(rows[0]?.parameters).toMatchObject({
+			identity: {
+				asrCudaBinarySha256: digest,
+				transcriptionPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
+			},
+		});
+		await cancelMediaTask(first.taskId);
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "4".repeat(64));
+		const requestKey = randomUUID();
+		await expect(
+			retryMediaTask(first.taskId, { requestKey }, null),
+		).rejects.toMatchObject({ code: "ASR_CUDA_CONFIGURATION_CHANGED" });
+		expect(rows).toHaveLength(1);
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		await retryMediaTask(first.taskId, { requestKey }, null);
+		expect(rows[1]?.parameters).toMatchObject({
+			identity: { asrCudaBinarySha256: digest },
+		});
+	});
 	it("pins VAD/admission quality policy independently of ASR model bytes", async () => {
 		await createMediaTask(input(), null);
 		expect(

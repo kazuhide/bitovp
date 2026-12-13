@@ -1,3 +1,8 @@
+import {
+	createMoqContinuity,
+	MOQ_FRAME_FRESH_MS,
+	type MoqContinuity,
+} from "./continuity";
 import type { MoqSource } from "./types";
 
 export type MoqVideoQuality = {
@@ -6,6 +11,8 @@ export type MoqVideoQuality = {
 	height: number | null;
 };
 export type MoqVideoStatistics = {
+	/** Local only. The history writer selects the individual stored metrics. */
+	continuity?: MoqContinuity;
 	renderingSource: "video" | "canvas" | null;
 	fps: number | null;
 	resolution: string | null;
@@ -94,6 +101,7 @@ export function createVideoStatistics(
 	source: () => SourceMetrics | undefined,
 	now: () => number = () => performance.now(),
 ) {
+	const continuity = createMoqContinuity();
 	let video: HTMLVideoElement | null = null;
 	let renderingSource: "video" | "canvas" = "video";
 	let visualUpdates = 0;
@@ -108,6 +116,7 @@ export function createVideoStatistics(
 		rendering: "video" | "canvas" = "video",
 	) {
 		if (value === video && renderingSource === rendering) return;
+		continuity.interrupt();
 		video = value;
 		renderingSource = rendering;
 		visualUpdates = 0;
@@ -117,7 +126,12 @@ export function createVideoStatistics(
 		previousTime = 0;
 		baseline = null;
 	}
-	function frame(presentedFrames?: number, mediaTime?: number): boolean {
+	function frame(
+		presentedFrames?: number,
+		mediaTime?: number,
+		observable = true,
+	): boolean {
+		if (!observable) continuity.interrupt();
 		if (!video) return false;
 		// Canvas callers have already verified a distinct readable image. Mirror
 		// decoder/presentation counters are never the original source's counters.
@@ -126,6 +140,7 @@ export function createVideoStatistics(
 			if (at === null || video.videoWidth <= 0 || video.videoHeight <= 0)
 				return false;
 			visualUpdates++;
+			if (observable) continuity.frame("canvas", visualUpdates, at, Date.now());
 			lastFrame = at;
 			if (firstFrame !== null) return false;
 			firstFrame = at;
@@ -141,7 +156,25 @@ export function createVideoStatistics(
 				: null;
 		const count = explicit ?? rendered;
 		const time = finite(mediaTime ?? video.currentTime);
-		if (count === null || time === null) return false;
+		if (count === null || time === null) {
+			continuity.interrupt();
+			return false;
+		}
+		const at = finite(now());
+		if (
+			at !== null &&
+			observable &&
+			video.videoWidth > 0 &&
+			video.videoHeight > 0
+		) {
+			continuity.frame(
+				explicit === null ? "rendered" : "presented",
+				count,
+				at,
+				Date.now(),
+				time,
+			);
+		} else continuity.interrupt();
 		const advanced =
 			count > previousFrames &&
 			(explicit !== null || firstFrame === null || time > previousTime);
@@ -150,7 +183,6 @@ export function createVideoStatistics(
 		previousTime = time;
 		if (!advanced || video.videoWidth <= 0 || video.videoHeight <= 0)
 			return false;
-		const at = finite(now());
 		if (at === null) return false;
 		lastFrame = at;
 		if (firstFrame !== null) return false;
@@ -172,7 +204,7 @@ export function createVideoStatistics(
 			at !== null &&
 			lastFrame !== null &&
 			at >= lastFrame &&
-			at - lastFrame < 1000;
+			at - lastFrame < MOQ_FRAME_FRESH_MS;
 		const counter = canvas ? visualUpdates : (presented ?? rendered);
 		const kind = canvas
 			? "canvas-images"
@@ -247,5 +279,12 @@ export function createVideoStatistics(
 			availableQualities,
 		};
 	}
-	return { setVideo, frame, snapshot, lastFrameAt: () => lastFrame };
+	return {
+		setVideo,
+		frame,
+		snapshot,
+		interruptContinuity: continuity.interrupt,
+		continuity: () => continuity.snapshot(now(), Date.now()),
+		lastFrameAt: () => lastFrame,
+	};
 }

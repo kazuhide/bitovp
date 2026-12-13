@@ -195,6 +195,7 @@ export function ReproposalDialog({
 							}
 							renderMode="DRAFT"
 							localStoryAvailable={eligible?.localStoryAvailable === true}
+							asrCudaConfigured={eligible?.asrCudaConfigured}
 							hasAudio={
 								snapshot.project.compositionSources?.find(
 									(source) => source.mediaVersionId === media.id,

@@ -157,6 +157,132 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+const cuda = {
+	binaryPath: "/models/whisper-cuda",
+	binarySha256: "c".repeat(64),
+};
+function cudaResult(input: TranscriptionInput) {
+	if (!input.cuda) throw new Error("CUDA not requested");
+	return {
+		...asrResult(input),
+		cacheKey: transcriptionCacheKey({
+			...input,
+			modelSha256: input.model.sha256,
+			cudaBinarySha256: input.cuda.binarySha256,
+		}),
+		cudaExecution: { binarySha256: input.cuda.binarySha256, device: "CUDA0" },
+	};
+}
+it("separates historical CPU and CUDA recipes and retains the pinned backend on every retry", async () => {
+	const f = fixture();
+	const cpu = await prepareLocalStoryTranscript(f.input);
+	const runtime = { ...cuda };
+	mocks.asr
+		.mockClear()
+		.mockImplementationOnce(async () => {
+			runtime.binarySha256 = "d".repeat(64);
+			throw new MediaOperationError("TRANSCRIPT_INVALID");
+		})
+		.mockImplementation(async (input: TranscriptionInput) => cudaResult(input));
+	const first = await prepareLocalStoryTranscript({
+		...f.input,
+		cuda: runtime,
+	});
+	expect(first).toMatchObject({ status: "READY", cached: false });
+	expect(first.fingerprint).not.toBe(cpu.fingerprint);
+	expect(mocks.asr).toHaveBeenCalledTimes(11);
+	for (const [args] of mocks.asr.mock.calls) expect(args.cuda).toEqual(cuda);
+	const stored = f.values.get(hashEditingEvidence(f.keys[1]));
+	expect(f.keys[0]).toMatchObject({ version: "local-story-transcript-v3" });
+	expect(f.keys[1]).toMatchObject({
+		version: "local-story-transcript-v4",
+		cudaBinarySha256: cuda.binarySha256,
+	});
+	expect(stored).toMatchObject({
+		version: "local-story-transcript-v4",
+		cudaBinarySha256: cuda.binarySha256,
+		mediaWindows: Array.from({ length: 10 }, () => ({
+			cudaExecution: { binarySha256: cuda.binarySha256, device: "CUDA0" },
+		})),
+	});
+	expect(JSON.stringify(stored)).not.toContain(cuda.binaryPath);
+	mocks.asr.mockClear();
+	expect(await prepareLocalStoryTranscript({ ...f.input, cuda })).toEqual({
+		...first,
+		cached: true,
+	});
+	expect(await prepareLocalStoryTranscript(f.input)).toEqual({
+		...cpu,
+		cached: true,
+	});
+	expect(mocks.asr).not.toHaveBeenCalled();
+	const next = await prepareLocalStoryTranscript({ ...f.input, cuda: runtime });
+	expect(next).toMatchObject({ status: "READY", cached: false });
+	expect(next.fingerprint).not.toBe(first.fingerprint);
+	expect(f.values.size).toBe(3);
+});
+
+it("keeps a null CUDA device for silent PCM and rejects missing or inconsistent per-window evidence on replay", async () => {
+	const f = fixture();
+	mocks.asr.mockImplementation(async (input: TranscriptionInput) => {
+		const result = cudaResult(input);
+		return input.sourceStartUs
+			? result
+			: {
+					...result,
+					segments: [],
+					rawSegments: [],
+					speechIntervals: [],
+					warnings: ["NO_SPEECH"],
+					cudaExecution: { ...result.cudaExecution, device: null },
+				};
+	});
+	const first = await prepareLocalStoryTranscript({ ...f.input, cuda });
+	expect(first.status).toBe("READY");
+	expect(await prepareLocalStoryTranscript({ ...f.input, cuda })).toEqual({
+		...first,
+		cached: true,
+	});
+	const key = hashEditingEvidence(f.keys[0]);
+	const stored = f.values.get(key) as {
+		mediaWindows: Array<Record<string, unknown>>;
+	};
+	expect(stored.mediaWindows[0]).toMatchObject({
+		cudaExecution: { device: null },
+	});
+	for (const execution of [
+		undefined,
+		{ binarySha256: cuda.binarySha256, device: null },
+		{ binarySha256: cuda.binarySha256, device: "CPU" },
+		{ binarySha256: cuda.binarySha256, device: "CUDA2" },
+		{ binarySha256: "d".repeat(64), device: "CUDA0" },
+	]) {
+		const invalid = structuredClone(stored);
+		invalid.mediaWindows[1] = {
+			...invalid.mediaWindows[1],
+			cudaExecution: execution,
+		};
+		f.values.set(key, invalid);
+		await expect(
+			prepareLocalStoryTranscript({ ...f.input, cuda }),
+		).rejects.toMatchObject({ code: "LOCAL_STORY_ARTIFACT_UNVERIFIED" });
+	}
+	expect(mocks.asr).toHaveBeenCalledTimes(5);
+});
+it("never accepts a CPU response or binary change on a CUDA request", async () => {
+	const f = fixture();
+	await expect(
+		prepareLocalStoryTranscript({ ...f.input, cuda }),
+	).rejects.toMatchObject({ code: "ASR_CUDA_NOT_VERIFIED" });
+	mocks.asr.mockRejectedValueOnce(
+		new MediaOperationError("ASR_CUDA_BINARY_CHANGED"),
+	);
+	await expect(
+		prepareLocalStoryTranscript({ ...f.input, cuda }),
+	).rejects.toMatchObject({ code: "ASR_CUDA_BINARY_CHANGED" });
+	expect(f.values.size).toBe(0);
+});
+
 async function legacyRoundedCache(
 	language: "en" | "auto" = "en",
 	clock?: { sourceOriginUs: number; durationUs: number },
@@ -930,6 +1056,24 @@ it("reuses complete source transcripts, and isolates model, clock and language c
 	});
 	expect(mocks.asr).toHaveBeenCalledTimes(20);
 	expect(f.values.size).toBe(4);
+});
+it("skips the ASR recipe backend and cache when a CUDA source has no audio and no model", async () => {
+	const f = fixture();
+	const result = await prepareLocalStoryTranscript({
+		...f.input,
+		cuda,
+		hasAudio: false,
+		model: undefined,
+	});
+	expect(result).toMatchObject({
+		status: "NO_AUDIO",
+		warnings: ["SOURCE_HAS_NO_AUDIO"],
+		segments: [],
+		modelSha256: null,
+		cached: false,
+	});
+	expect(mocks.asr).not.toHaveBeenCalled();
+	expect(f.values.size).toBe(0);
 });
 it.each([
 	"missing-model",

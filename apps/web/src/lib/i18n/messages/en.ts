@@ -1367,6 +1367,19 @@ export const en = {
 		failed: "Could not queue the RTMP update",
 	},
 	moqPlayback: {
+		continuousVideo: "Continuous video",
+		continuousCanvas: "Continuous Canvas changes",
+		awaitingProgress: "Waiting for frame progress",
+		targetReached: "Observation target reached",
+		continuityHelp:
+			"This tab measures advancing video frames or distinct Canvas images. The reading expires after one second without progress. Gaps of {gap} seconds or more, pauses and hidden tabs reset the timer.",
+		longestSpan: "Longest continuous span this attempt",
+		interruptions: "Observation interruptions",
+		encoderAlpn: "Negotiated encoder ALPN",
+		relayObjects: "Objects forwarded by relay",
+		endpointDraft: "Relay endpoint draft",
+		draftMismatch:
+			"The configured draft differs from the Cloudflare playback endpoint.",
 		clientPlaybackTime: "Client playback time",
 		archivedClientPlaybackTime: "Client playback time (original, estimated)",
 		archiveClockBasis:

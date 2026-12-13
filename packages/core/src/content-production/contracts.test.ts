@@ -269,6 +269,53 @@ const localIdentity = {
 const flowPin = () =>
 	localStoryFlowTaskIdentityForConfiguration(flowConfig, flowParts);
 
+it("binds a whole-source local-story CUDA intent to model, policy and executable", () => {
+	const { storyWorkflowVersion: _workflow, ...parameters } = flowParameters;
+	const cpu = mediaTaskCreateSchema.parse(flowInput(parameters));
+	const cuda = mediaTaskCreateSchema.parse(
+		flowInput({ ...parameters, asrBackend: "cuda" }),
+	);
+	const identity = {
+		...localIdentity,
+		asrCudaBinarySha256: "d".repeat(64),
+		transcriptionPolicyFingerprint: "f".repeat(64),
+	};
+	const envelope = { schemaVersion: 1, input: cuda, identity };
+	expect(mediaTaskEnvelopeSchema.parse(envelope)).toEqual(envelope);
+	expect(mediaTaskCacheKey(cpu, localIdentity)).not.toBe(
+		mediaTaskCacheKey(cuda, identity),
+	);
+	expect(mediaTaskIntentHash(cpu)).not.toBe(mediaTaskIntentHash(cuda));
+	expect(
+		mediaTaskEnvelopeSchema.safeParse({ ...envelope, input: cpu }).success,
+	).toBe(false);
+	for (const change of [
+		{ asrCudaBinarySha256: undefined },
+		{ modelSha256: null },
+		{ transcriptionPolicyFingerprint: undefined },
+	]) {
+		expect(
+			mediaTaskEnvelopeSchema.safeParse({
+				...envelope,
+				identity: { ...identity, ...change },
+			}).success,
+		).toBe(false);
+	}
+	for (const change of [
+		{ storySceneId: id },
+		{ storyWorkflowVersion: flowParameters.storyWorkflowVersion },
+		{ policy: "AUTO", storyMode: undefined },
+		{ transcriptionTaskId: id },
+		{ asrBackend: "cpu" },
+	]) {
+		expect(
+			mediaTaskCreateSchema.safeParse(
+				flowInput({ ...parameters, asrBackend: "cuda", ...change }),
+			).success,
+		).toBe(false);
+	}
+});
+
 describe("explicit hierarchical FLOW task contracts", () => {
 	it("retains an explicit version only for LOCAL_STORY FLOW DRAFT without upgrading old input", () => {
 		const parsed = mediaTaskCreateSchema.parse(flowInput());

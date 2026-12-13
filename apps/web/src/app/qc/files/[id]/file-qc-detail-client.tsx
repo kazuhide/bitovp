@@ -428,6 +428,14 @@ export function FileQcDetailClient({
 	});
 	const job = detail.data?.pages[0];
 	const findings = detail.data?.pages.flatMap((page) => page.findings) ?? [];
+	// Appending a page clears a refetch error but leaves earlier pages
+	// stale. Recover those pages with Refresh before appending or exporting.
+	const updating = savingReview || detail.fetchStatus !== "idle";
+	const summaryPending = detail.isRefetchError
+		? "refresh"
+		: updating || detail.isError
+			? "pending"
+			: undefined;
 	const active = job && isActiveFileQcStatus(job.status);
 	const finished = job?.status === "FINISHED";
 	const audio = audioInventory.safeParse(job?.structuralProbe);
@@ -576,9 +584,7 @@ export function FileQcDetailClient({
 							key={JSON.stringify([id, assetOrganizationId])}
 							job={job}
 							findings={findings}
-							summaryPending={
-								savingReview || detail.isFetching || detail.isError
-							}
+							summaryPending={summaryPending}
 							organizationId={assetOrganizationId}
 							canPreview={finished && canPreviewEvidence}
 							failedSaves={findings.filter(
@@ -589,7 +595,7 @@ export function FileQcDetailClient({
 									<Button
 										variant="secondary"
 										size="sm"
-										disabled={detail.isFetching}
+										disabled={updating || detail.isRefetchError}
 										onClick={() =>
 											detail.fetchNextPage({ cancelRefetch: false })
 										}

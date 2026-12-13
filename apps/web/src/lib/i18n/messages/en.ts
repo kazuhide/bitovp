@@ -3233,6 +3233,9 @@ export const en = {
 			quiet: "No subtitle at this time",
 			lane: "Subtitle timing and flagged cues",
 			count: "{count} cues",
+			full: "Full text",
+			refresh:
+				"Refresh the report to recover saved reviews before downloading.",
 			only: "Flagged cues ({count})",
 			unknown:
 				"Duration unknown. End times could not be checked against the media.",

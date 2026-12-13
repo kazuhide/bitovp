@@ -44,7 +44,7 @@ type Props = {
 	job: FileQcDetail;
 	findings: FileQcFindingItem[];
 	more?: ReactNode;
-	summaryPending?: boolean;
+	summaryPending?: "refresh" | "pending";
 	organizationId?: string;
 	canPreview: boolean;
 	failedSaves: FileQcFindingItem[];
@@ -95,13 +95,11 @@ export function ReviewStudio({
 			? JSON.stringify([organizationId, job.id])
 			: null;
 	const subtitles = useSubtitleTrack(scope, meta.durationMs);
-	const summaryBlocked = more
-		? t("fileQc.captions.incomplete")
-		: summaryPending || failedSaves.length
-			? t("fileQc.captions.pending")
-			: subtitles.failure
-				? t("fileQc.captions.retry")
-				: null;
+	let summaryBlocked: string | null = null;
+	if (summaryPending) summaryBlocked = t(`fileQc.captions.${summaryPending}`);
+	else if (failedSaves.length) summaryBlocked = t("fileQc.captions.pending");
+	else if (more) summaryBlocked = t("fileQc.captions.incomplete");
+	else if (subtitles.failure) summaryBlocked = t("fileQc.captions.retry");
 	const items = useMemo(
 		() =>
 			findings.filter(
@@ -192,10 +190,13 @@ export function ReviewStudio({
 			data?.phase.at(-1)?.atMs ?? 0,
 		);
 	}, [meta.durationMs, findings, series.data]);
-	const cursor =
+	const requested =
 		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
 		(duration ? intervalOf(selected, duration)?.from : undefined) ??
 		0;
+	// With no known media duration the next audio stream may end earlier.
+	// Use the same available position for subtitles, plots and the slider.
+	const cursor = Math.min(duration, Math.max(0, requested));
 	function seek(ms: number) {
 		if (play && !transport.current?.seek(ms / 1000)) setPreview(undefined);
 		setPosition({ finding: selected?.id, ms });
@@ -268,7 +269,7 @@ export function ReviewStudio({
 					transport={transport}
 					onPosition={onPosition}
 					subtitle={
-						subtitles.track ? (
+						subtitles.track && duration > 0 ? (
 							<SubtitleReadout
 								track={subtitles.track}
 								cursor={cursor}

@@ -872,6 +872,143 @@ it("keeps an unknown media duration separate from the last finding and clears lo
 	).toBeNull();
 });
 
+it("keeps subtitles aligned when the new track shortens an unknown timeline", async () => {
+	const user = userEvent.setup();
+	const report = {
+		structuralProbe: null,
+		signalSummary: {
+			audio: [1, 2].map((stream) => ({
+				track: { stream, isDolbyE: false },
+				loudnessSampleCount: 1,
+				phaseSampleCount: 0,
+			})),
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		const track = url.endsWith("track=1") ? 1 : 0;
+		return {
+			track,
+			streamIndex: track + 1,
+			partial: true,
+			durationMs: null,
+			loudness: [
+				{
+					atMs: track === 0 ? 9500 : 2500,
+					momentaryCentiLufs: -2560,
+					shortTermCentiLufs: null,
+					integratedCentiLufs: null,
+				},
+			],
+			phase: [],
+		};
+	});
+	renderWithQuery(evidenceReport([], report, org));
+	const slider = await screen.findByRole("slider", {
+		name: "Timeline position",
+	});
+	await user.upload(captionFile(), new File([exampleCaptions], "local.vtt"));
+	const captions = within(
+		screen.getByRole("region", { name: "External subtitles" }),
+	);
+	await user.click(
+		await captions.findByRole("button", { name: /Long caption/ }),
+	);
+	expect(slider).toHaveValue("9000");
+	expect(captions.getByRole("button", { current: "time" })).toHaveTextContent(
+		"Long caption",
+	);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Audio stream" }),
+		"1",
+	);
+	await waitFor(() =>
+		expect(
+			screen.getByRole("slider", { name: "Timeline position" }),
+		).toHaveValue("2500"),
+	);
+	expect(captions.getByRole("button", { current: "time" })).toHaveTextContent(
+		"Other speaker",
+	);
+	expect(screen.getAllByText("Other speaker")).toHaveLength(2);
+	expect(screen.getAllByText("Long caption")).toHaveLength(1);
+	expect(screen.getByText(/Duration unknown/)).toBeVisible();
+});
+
+it("requires a successful refresh after a save before appending more pages and sharing review counts", async () => {
+	const user = userEvent.setup();
+	const report = {
+		...pending,
+		status: "FINISHED",
+		findings: [finding],
+		nextFindingCursor: "last",
+	};
+	const updated = {
+		...finding,
+		reviewStatus: "CONFIRMED",
+		reviewedAt: "2026-12-13T06:00:00Z",
+	};
+	let saved = false,
+		unavailable = true,
+		loads = 0;
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH") {
+			saved = true;
+			return updated;
+		}
+		if (url.includes("findingCursor")) {
+			loads++;
+			return { ...report, findings: [], nextFindingCursor: null };
+		}
+		if (!saved) return report;
+		if (unavailable) throw new Error("Refresh failed");
+		return { ...report, findings: [updated] };
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	const more = await screen.findByRole("button", { name: "Load more" });
+	const summary = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	await user.selectOptions(
+		await screen.findByLabelText("Review status"),
+		"CONFIRMED",
+	);
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await screen.findByRole("alert");
+	await user.click(more);
+	expect(loads).toBe(0);
+	expect(more).toBeDisabled();
+	expect(summary).toBeDisabled();
+	unavailable = false;
+	await user.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(more).toBeEnabled());
+	expect(screen.getByLabelText("Review status")).toHaveValue("CONFIRMED");
+	await user.click(more);
+	await waitFor(() => expect(summary).toBeEnabled());
+	expect(loads).toBe(1);
+});
+
+it("can expand long subtitle text even when the cue cannot be selected", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([], {}, org));
+	await user.upload(
+		captionFile(),
+		new File(
+			["WEBVTT\n\n00:11.000 --> 00:14.000\nLine A\nLine B\nLine C\nLine D"],
+			"caption.vtt",
+		),
+	);
+	const text = await screen.findByText("Line A Line B Line C Line D");
+	const expand = screen.getByRole("button", { name: "Full text" });
+	expect(text).toHaveClass("line-clamp-3");
+	await user.click(expand);
+	expect(expand).toHaveAttribute("aria-pressed", "true");
+	expect(text).not.toHaveClass("line-clamp-3");
+	await user.click(expand);
+	expect(text).toHaveClass("line-clamp-3");
+});
+
 it("does not restore an obsolete FileReader after replacement or removal", async () => {
 	const user = userEvent.setup();
 	const requests: FileReader[] = [];

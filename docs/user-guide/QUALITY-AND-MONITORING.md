@@ -74,12 +74,14 @@ Touching endpoints count as adjacent. An unknown duration leaves the end
 check unresolved. These are timing checks only. Overlapping dialogue can be
 intentional. The stored verdict and publication gate stay unchanged.
 
-Select a cue to move the timeline and audio plots. A playing preview closes
+Choose **Full text** to reveal all lines of long cues, including cues outside
+the timeline. Select a cue to move the timeline and audio plots. A playing preview closes
 if the time is outside its permitted interval. A still image continues to
 represent the selected finding. Choose **Follow playhead** to resume automatic
 paging after browsing the cue list.
 
-Load any remaining findings and finish saving reviews. Choose **Download
+Load any remaining findings and finish saving reviews. If the refresh after
+a save fails, choose **Refresh** before loading more. Choose **Download
 review summary (HTML)** to save a printable file in the current language.
 It includes all saved findings regardless of the visible filters, with local
 subtitle flags in a separate section when loaded. Check the QC job ID and

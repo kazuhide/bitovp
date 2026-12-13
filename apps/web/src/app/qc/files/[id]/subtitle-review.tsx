@@ -1,6 +1,13 @@
 "use client";
 
-import { Captions, ChevronLeft, ChevronRight, FileUp, X } from "lucide-react";
+import {
+	Captions,
+	ChevronLeft,
+	ChevronRight,
+	FileUp,
+	WrapText,
+	X,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
@@ -23,6 +30,7 @@ function CueList({
 }) {
 	const { t } = useT();
 	const [issues, filter] = useState(false);
+	const [expanded, expand] = useState(false);
 	const [offset, page] = useState<number | null>(null);
 	const rows = issues ? track.flagged : track.cues;
 	const active = rows.findIndex((cue) => subtitleActive(cue, cursor));
@@ -52,6 +60,16 @@ function CueList({
 					<span aria-hidden className="h-1 w-2 bg-amber-300" />
 					{t("fileQc.captions.only", { count: track.flagged.length })}
 				</button>
+				<Button
+					variant="secondary"
+					size="sm"
+					aria-pressed={expanded}
+					className="aria-pressed:border-sky-300 aria-pressed:text-sky-300"
+					onClick={() => expand(!expanded)}
+				>
+					<WrapText aria-hidden size={14} />
+					{t("fileQc.captions.full")}
+				</Button>
 				{track.durationMs === null ? (
 					<span className="text-amber-300">{t("fileQc.captions.unknown")}</span>
 				) : null}
@@ -93,9 +111,10 @@ function CueList({
 			) : null}
 			<ol className="@container mt-2 divide-y divide-zinc-800">
 				{rows.slice(start, end).map((cue) => {
-					const current = subtitleActive(cue, cursor);
+					const current = timelineMs > 0 && subtitleActive(cue, cursor);
 					const available =
-						cue.from < timelineMs &&
+						timelineMs > 0 &&
+						cue.from <= timelineMs &&
 						(track.durationMs === null || cue.from < track.durationMs);
 					return (
 						<li key={cue.number}>
@@ -122,8 +141,7 @@ function CueList({
 								</span>
 								<bdi
 									dir="auto"
-									title={cue.text}
-									className="wrap-anywhere col-span-2 @2xl:col-span-1 line-clamp-3 whitespace-pre-line text-sm"
+									className={`wrap-anywhere col-span-2 @2xl:col-span-1 whitespace-pre-wrap text-sm ${expanded ? "" : "line-clamp-3"}`}
 								>
 									{cue.text}
 								</bdi>

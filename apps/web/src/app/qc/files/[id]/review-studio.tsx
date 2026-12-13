@@ -21,6 +21,7 @@ import {
 	fileQcPlaybackRange,
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
+import { AudioSync } from "./audio-sync";
 import {
 	clock,
 	intervalOf,
@@ -100,6 +101,10 @@ export function ReviewStudio({
 	else if (failedSaves.length) summaryBlocked = t("fileQc.captions.pending");
 	else if (more) summaryBlocked = t("fileQc.captions.incomplete");
 	else if (subtitles.failure) summaryBlocked = t("fileQc.captions.retry");
+	else if (subtitles.reading.pending)
+		summaryBlocked = t("fileQc.reading.waiting");
+	else if (subtitles.reading.unavailable)
+		summaryBlocked = t("fileQc.reading.unavailable");
 	const items = useMemo(
 		() =>
 			findings.filter(
@@ -356,6 +361,20 @@ export function ReviewStudio({
 					}}
 				/>
 			) : null}
+			{scope ? (
+				<AudioSync
+					job={job}
+					track={track}
+					subtitles={subtitles.track}
+					cursor={cursor}
+					timelineMs={duration}
+					seek={(at) => {
+						if (at < view.domain.from || at >= view.domain.to)
+							view.setZoom(false);
+						seek(at);
+					}}
+				/>
+			) : null}
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
 					view={view}
@@ -414,9 +433,11 @@ export function ReviewStudio({
 					>
 						{summaryBlocked ??
 							t(
-								subtitles.track
-									? "fileQc.captions.include"
-									: "fileQc.captions.saved",
+								subtitles.track?.reading
+									? "fileQc.reading.include"
+									: subtitles.track
+										? "fileQc.captions.include"
+										: "fileQc.captions.saved",
 							)}
 					</span>
 					<Button

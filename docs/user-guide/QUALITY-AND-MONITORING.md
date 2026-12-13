@@ -60,6 +60,18 @@ H.264 video starting at zero and cover the finding. Open the comparison
 again to renew expired access. Reviewing the videos leaves the verdict
 and publication status unchanged.
 
+Pause the comparison and expand **Video scopes**. Choose **Input** or
+**Output** to inspect the luma waveform by horizontal position and the RGB
+histogram. The A/B heat map always compares both images. Brighter colors
+indicate a larger absolute change in the most changed channel. Mean and
+peak differences use all RGB channels. Resume playback or seek to clear
+the previous plots.
+
+The plots sample the browser previews at a common size up to 256 × 144.
+They use 8-bit display RGB and approximate Rec. 709 luma weights. Use
+these plots to locate changes for inspection. Exact frame alignment,
+source HDR levels and delivery compliance remain unverified.
+
 ## Check subtitle timing and share a summary
 
 In a completed full File QC report with a visible source, select **Load
@@ -71,8 +83,15 @@ plain text. The file stays in this browser tab. Remove it or reload to clear it.
 Blue marks show cues on the review timeline. Choose **Flagged cues** to see
 both sides of overlaps and cues ending past the recorded media duration.
 Touching endpoints count as adjacent. An unknown duration leaves the end
-check unresolved. These are timing checks only. Overlapping dialogue can be
-intentional. The stored verdict and publication gate stay unchanged.
+check unresolved. Overlapping dialogue can be intentional.
+
+Turn on **Readability** to check minimum display time, characters per
+second, characters per line and lines per cue. Adjust the example limits
+to match the delivery. The checks count graphemes, including punctuation
+and literal tags, excluding whitespace. A cue with several timing or
+reading flags appears once with all its reasons. The limits and flags
+stay in the current tab and are included in the printable summary when
+enabled. The stored verdict and publication gate stay unchanged.
 
 Choose **Full text** to reveal all lines of long cues, including cues outside
 the timeline. Select a cue to move the timeline and audio plots. A playing preview closes
@@ -104,6 +123,18 @@ measurement timestamps. **Zoom to interval** limits the largest-change search
 to the visible time range. A missing reading stays blank. If the input is
 unavailable, you can continue reviewing the output. This view reads saved
 measurements and leaves findings, approvals and publication decisions intact.
+
+Expand **Audio sync** to compare the selected audio stream's start and
+end timestamps with the video. Negative values mean audio starts or
+ends earlier. Values are rounded to milliseconds. A zero offset does
+not establish lip sync. Missing or ambiguous timestamps leave the
+corresponding comparison unavailable.
+
+Load subtitles to see where cues overlap detected silence on the
+selected stream. Choose a cue in **Audio sync** to jump to its first
+overlap. The duration adds all overlapping time for that cue, counting
+each millisecond once. Silence measurements do not identify speech.
+Incomplete measurements leave this check unavailable.
 
 For local audio, open **ADM BWF inspection**. Choosing a file checks metadata.
 Select **Show PCM waveforms** to read a single interval of 16-, 24- or 32-bit

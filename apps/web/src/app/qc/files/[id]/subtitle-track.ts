@@ -4,7 +4,9 @@ import {
 	SUBTITLE_MAX_BYTES,
 	type SubtitleCue,
 } from "./subtitle-parser";
+import type { CueReading, ReadingSummary } from "./subtitle-reading";
 import { subtitleTiming } from "./subtitle-timing";
+import { useSubtitleReading } from "./use-subtitle-reading";
 
 type Parsed = Extract<ReturnType<typeof parseSubtitles>, { cues: unknown }>;
 type Failure = Extract<ReturnType<typeof parseSubtitles>, { error: unknown }>;
@@ -19,10 +21,12 @@ type ReadState =
 export type CheckedCue = SubtitleCue & {
 	overlap: boolean;
 	overrun: boolean | null;
+	reading?: CueReading;
 };
 export type SubtitleTrack = Omit<Loaded, "cues"> & {
 	cues: CheckedCue[];
 	flagged: CheckedCue[];
+	reading?: ReadingSummary;
 	durationMs: number | null;
 };
 
@@ -113,10 +117,11 @@ export function useSubtitleTrack(
 			flagged: cues.filter((cue) => cue.overrun || cue.overlap),
 		};
 	}, [state, durationMs]);
+	const reading = useSubtitleReading(track);
 	const loading = state === "loading";
 	return {
 		load,
-		track,
+		...reading,
 		loading,
 		failure:
 			state && !loading && !track

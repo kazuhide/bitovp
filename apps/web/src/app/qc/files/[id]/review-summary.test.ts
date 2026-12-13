@@ -2,6 +2,11 @@ import { expect, it, vi } from "vitest";
 import { messagesFor } from "@/lib/i18n";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import { downloadReviewSummary, reviewSummary } from "./review-summary";
+import {
+	applyReading,
+	measureReading,
+	readingExample,
+} from "./subtitle-reading";
 import type { SubtitleTrack } from "./subtitle-track";
 
 const privateData = 'PRIVATE-SENTINEL</td><img src="https://invalid.example/">';
@@ -181,6 +186,33 @@ it("separates Japanese local timing checks, omits unflagged cues and never expos
 	expect(text).not.toContain("00:00:00.500");
 	expect(text).not.toContain(m.captions.unknown);
 	expect(doc.querySelectorAll("tbody tr")).toHaveLength(3);
+});
+
+it("exports applied reading limits and combined reasons exactly once, without subtitle text", () => {
+	const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+	const result = applyReading(
+		track,
+		cues.map((cue) => measureReading(cue, segmenter)),
+		readingExample,
+	);
+	if (!result) throw new Error("No measurements");
+	for (const lang of ["en", "ja"] as const) {
+		const doc = read(reviewSummary(lang, job, [], result));
+		const m = messagesFor(lang).fileQc.reading;
+		expect(doc.body.textContent).toContain(m.summary);
+		expect(doc.body.textContent).toContain(m.basis);
+		expect(doc.querySelectorAll("tbody tr")).toHaveLength(3);
+		const row = doc.querySelector("tbody tr")?.textContent;
+		expect(row).toContain(m.short);
+		expect(row).toContain("500 ms");
+		expect(row).toContain(m.fast);
+		expect(row).toContain(m.wide);
+		expect(
+			[...doc.querySelectorAll("dl:last-of-type dd")]
+				.map((el) => el.textContent)
+				.slice(-4),
+		).toEqual(["1000", "12", "20", "2"]);
+	}
 });
 
 it("leaves missing metadata unknown and does not check overruns without a duration", () => {

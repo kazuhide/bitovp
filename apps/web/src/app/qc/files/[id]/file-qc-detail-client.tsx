@@ -537,7 +537,7 @@ export function FileQcDetailClient({
 									// Keep successful series cached. A transient failure should
 									// be recoverable without dropping unsaved review notes.
 									void queryClient.refetchQueries({
-										queryKey: reviewAudioKey(assetOrganizationId, id),
+										queryKey: reviewAudioKey(assetOrganizationId, job.id),
 										type: "active",
 										predicate: (query) => query.state.status === "error",
 									});

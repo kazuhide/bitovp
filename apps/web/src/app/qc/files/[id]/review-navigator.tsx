@@ -73,6 +73,11 @@ export function ReviewNavigator({
 		const row = list.current?.children[index];
 		if (row instanceof HTMLLIElement) return revealSelected(row);
 	}, [index, selected]);
+	// A filter always selects the first result, even if the previous
+	// selection was already first and only the scroll offset changed.
+	function resetScroll() {
+		if (list.current) list.current.scrollTop = 0;
+	}
 	function navigate(next: number, focus = false) {
 		const item = items[next];
 		if (!item) return;
@@ -119,7 +124,10 @@ export function ReviewNavigator({
 						value={severity}
 						className="h-8 w-auto min-w-0 flex-1 py-0 text-xs"
 						aria-label={t("fileQc.filterSeverity")}
-						onChange={(e) => filter(e.target.value)}
+						onChange={(e) => {
+							resetScroll();
+							filter(e.target.value);
+						}}
 					>
 						<option value="">{t("fileQc.allSeverities")}</option>
 						{(["FATAL", "ERROR", "WARN", "INFO"] as const).map((value) => (
@@ -131,7 +139,10 @@ export function ReviewNavigator({
 					<button
 						type="button"
 						aria-pressed={onlyOpen}
-						onClick={toggleOpen}
+						onClick={() => {
+							resetScroll();
+							toggleOpen();
+						}}
 						className="h-8 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-300 aria-pressed:border-emerald-500 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200"
 					>
 						{t("fileQc.studio.openOnly")}

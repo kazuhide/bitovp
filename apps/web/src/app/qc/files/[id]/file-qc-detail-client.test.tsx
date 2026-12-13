@@ -847,11 +847,16 @@ it("reveals a selected row when a filter moves it to the top of the same list", 
 	);
 	expect(list.firstElementChild).toBe(selected);
 	expect(list.scrollTop).toBe(0);
+	// Filtering again with the same first row also restores its visibility.
+	list.scrollTop = 60;
+	await user.click(screen.getByRole("button", { name: "Open only" }));
+	expect(list.scrollTop).toBe(0);
 });
 
 it("retries only the failed audio request on refresh and preserves the draft", async () => {
 	const user = userEvent.setup();
 	let attempts = 0;
+	const canonicalId = "a0000000-0000-4000-8000-000000000002";
 	apiFetch.mockImplementation(async (url: string) => {
 		if (url === "/api/auth/session") return OPERATOR_SESSION;
 		if (url.includes("?series=")) {
@@ -867,6 +872,7 @@ it("retries only the failed audio request on refresh and preserves the draft", a
 		}
 		return {
 			...pending,
+			id: canonicalId,
 			status: "FINISHED",
 			findings: [finding],
 			signalSummary: {
@@ -881,7 +887,12 @@ it("retries only the failed audio request on refresh and preserves the draft", a
 			},
 		};
 	});
-	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	renderWithQuery(
+		<FileQcDetailClient
+			id={canonicalId.toUpperCase()}
+			assetOrganizationId={org}
+		/>,
+	);
 	await screen.findByText("Audio measurements unavailable");
 	await user.type(
 		await screen.findByLabelText("Review reason"),

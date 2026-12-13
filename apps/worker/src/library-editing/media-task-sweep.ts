@@ -154,8 +154,7 @@ async function claim(
 			}
 			if (
 				stored.success &&
-				stored.data.input.kind === "TRANSCRIBE" &&
-				stored.data.input.parameters.asrBackend === "cuda" &&
+				stored.data.identity.asrCudaBinarySha256 !== undefined &&
 				readCudaTranscriptionRuntime()?.binarySha256 !==
 					stored.data.identity.asrCudaBinarySha256
 			)
@@ -526,7 +525,7 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 					AND ("state" = 'PENDING' OR ("state" = 'RUNNING' AND "leaseUntil" <= ${due}))
 					AND (
 						"cancelRequestedAt" IS NOT NULL
-						OR "kind" <> 'TRANSCRIBE'
+						OR "kind" NOT IN ('TRANSCRIBE', 'GENERATE')
 						OR "parameters" #>> '{input,parameters,asrBackend}' IS DISTINCT FROM 'cuda'
 						OR "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
 					)

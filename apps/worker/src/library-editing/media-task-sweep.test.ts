@@ -124,6 +124,7 @@ function setup(
 						contentId: randomUUID(),
 						targetDurationFrames: 30,
 						policy: mode,
+						...(asrCudaBinarySha256 ? { asrBackend: "cuda" } : {}),
 						renderMode: "DRAFT",
 						captions: "OFF",
 						tracking: false,
@@ -139,7 +140,12 @@ function setup(
 		analysisRawHash: mode === "TRANSCRIBE" ? null : analysis.rawHash,
 		timeMapHash: hashEditingEvidence(media.timeMap),
 		bindingHash: mode === "TRANSCRIBE" ? null : hashEditingEvidence(binding),
-		...(asrCudaBinarySha256 ? { asrCudaBinarySha256 } : {}),
+		...(asrCudaBinarySha256
+			? {
+					asrCudaBinarySha256,
+					transcriptionPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
+				}
+			: {}),
 		...(mode === "TRANSCRIBE" ? {} : { bindingSnapshot: binding }),
 		...(mode === "LOCAL_STORY"
 			? {
@@ -450,6 +456,23 @@ describe("durable production worker fences", () => {
 			leaseToken: null,
 		});
 		expect(execute).not.toHaveBeenCalled();
+	});
+	it("leaves CUDA GENERATE pending until a worker has the pinned decoder", async () => {
+		const digest = "d".repeat(64);
+		const f = setup("LOCAL_STORY", {}, digest);
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "e".repeat(64));
+		await f.sweep();
+		expect(f.row).toMatchObject({
+			state: "PENDING",
+			attempts: 0,
+			leaseToken: null,
+		});
+		expect(execute).not.toHaveBeenCalled();
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		await f.sweep();
+		expect(execute).toHaveBeenCalledOnce();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
 	});
 	it("passes the task organization to admission and never executes under another tenant's witness", async () => {
 		let authorizedOrganizationId: string = randomUUID();

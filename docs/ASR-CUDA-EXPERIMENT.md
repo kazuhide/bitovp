@@ -1,6 +1,6 @@
-# CUDA transcription experiment
+# Opt-in CUDA transcription
 
-Use the standalone `TRANSCRIBE` task to compare CPU and CUDA on the same prepared audio interval. A request can opt in with `parameters.asrBackend: "cuda"`. Omitting it uses the existing CPU path.
+Content Library supports CUDA on standalone `TRANSCRIBE` tasks and whole-source `LOCAL_STORY` drafts. Requests opt in with `parameters.asrBackend: "cuda"`. Omitting it keeps CPU execution, including when the worker has a CUDA executable.
 
 ## Prepare the executable
 
@@ -26,11 +26,38 @@ rtk proxy cmake --build "$bitovp_asr_source/build" --target whisper-cli -j2
 rtk proxy sha256sum "$bitovp_asr_source/build/bin/whisper-cli"
 ```
 
-Set `WHISPER_CUDA_CLI_SHA256` to the executable's digest on Web and Worker, and set `WHISPER_CUDA_CLI_PATH` to its absolute path on Worker. Install the verified executable at a location writable only by the operator. Submit a fresh request key for each measurement. CUDA trials always run fresh across request keys and are excluded from generation dependencies while quality is evaluated.
+Set `WHISPER_CUDA_CLI_SHA256` to the executable's digest on Web and Worker, and set `WHISPER_CUDA_CLI_PATH` to its absolute path on Worker. Install the verified executable at a location writable only by the operator. Submit a fresh request key for each measurement. Standalone CUDA trials run fresh across request keys. They remain ineligible as external generation dependencies.
 
 The request is tied to the configured executable digest. The worker checks a private executable copy and runs both the version check and recognition from those bytes. Use a build that resolves its CUDA libraries when the executable is copied to a temporary directory. The worker retains the same ASR and VAD model verification and quality admission and requires CUDA initialization during the native ASR call. The result records the binary digest and device. The device is `null` for silent PCM that skips the decoder.
 
 CUDA tasks wait for a Worker configured with their pinned digest. The temporary directory used by the worker and the benchmark must allow execution. If the default location is mounted with `noexec`, set `TMPDIR` for each process to a private directory on a filesystem that permits execution.
+
+## Generate a whole-source story
+
+Use the authenticated `POST /api/library/media-tasks` endpoint with the usual local-story permissions and model configuration. Supply a fresh request key and matching media, analysis and content UUIDs in place of the example values. The server supplies the executable digest. Clients cannot supply a binary path or proof.
+
+```json
+{
+  "kind": "GENERATE",
+  "requestKey": "10000000-0000-4000-8000-000000000001",
+  "mediaVersionId": "20000000-0000-4000-8000-000000000002",
+  "analysisRevisionId": "30000000-0000-4000-8000-000000000003",
+  "parameters": {
+    "contentId": "40000000-0000-4000-8000-000000000004",
+    "policy": "LOCAL_STORY",
+    "renderMode": "DRAFT",
+    "targetDurationFrames": 900,
+    "language": "ja",
+    "asrBackend": "cuda"
+  }
+}
+```
+
+Leave out `storySceneId`, `storyWorkflowVersion` and `transcriptionTaskId`. The story engine transcribes the source itself and reuses those segments for generated captions. If the source has audio and recognition fails, the draft fails. A source with no audio retains its existing no-audio result.
+
+The worker binds each window and any shorter retries to one executable digest, model, quality policy and source clock. Only complete coverage is saved. The sealed `local-story-transcript-v4` value records the executable digest and observed CUDA device per window. Silent windows record a null device. Replay rejects inconsistent devices, missing evidence and speech attributed to a skipped decoder. A matching complete transcript can serve a new draft. Historical CPU archives retain the v3 format, cache keys and validation.
+
+If Web lacks the executable digest, creation fails with `ASR_CUDA_NOT_CONFIGURED`. After changing the executable or ASR model digest, create a new request. Retrying the old task with a different digest returns `ASR_CUDA_CONFIGURATION_CHANGED`. To return to CPU, omit `asrBackend` on a new request. Keep a matching CUDA worker until pending CUDA tasks finish or cancel them.
 
 ## Compare the same interval without a database
 
@@ -45,5 +72,3 @@ rtk proxy pnpm --filter @bitovp/worker exec tsx scripts/benchmark-cuda-asr.ts \
 ```
 
 The samples include local source and model verification, PCM extraction, native execution and transcript validation. Both backends must produce detected speech intervals and at least one admitted speech segment overlapping an interval before the harness reports a comparison. For the full standalone task time, measure between task creation and saved success as well. The adapter does not include queueing, storage download or database publication. The harness prints hashes and timings. Use `--private-results /new/file.json` to save the actual transcripts locally for comparison against the same reference text and annotated speech boundaries.
-
-The whole-source story path still uses CPU. Extending the experiment there requires binding the CUDA executable and observed backend to the entire transcript recipe, preserving compatibility with existing sealed archives and verifying that resumed windows use the same backend identity.

@@ -77,9 +77,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			ready = true,
 			{
 				asrCudaBinarySha256,
+				modelSha256 = DEFAULT_ASR_MODEL_SHA256,
 				createdAt,
 			}: {
 				asrCudaBinarySha256?: string;
+				modelSha256?: string;
 				createdAt?: Date;
 			} = {},
 		) {
@@ -138,7 +140,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const identity = {
 				organizationId,
 				mediaSha256: ready ? media.sha256 : null,
-				modelSha256: DEFAULT_ASR_MODEL_SHA256,
+				modelSha256,
 				analysisDocumentHash: null,
 				analysisRawHash: null,
 				timeMapHash: ready ? hashEditingEvidence(map) : null,
@@ -158,8 +160,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const task = await a.libraryMediaTask.create({ data });
 			return { media, map, task, data };
 		}
-		const sweep = (now = () => new Date()) =>
+		const sweep = (now = () => new Date(), sha256 = DEFAULT_ASR_MODEL_SHA256) =>
 			createLibraryMediaTaskSweep({
+				model: { path: "/models/fixture", sha256 },
 				canClaim: async () => true,
 				prisma: a,
 				browserFor: vi.fn(),
@@ -335,6 +338,14 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				asrCudaBinarySha256: otherDigest,
 			});
 			await backlog(unsupported);
+			// Same executable, different pinned weights. More than one page of
+			// these must not hide work for this worker's actual ASR model.
+			const otherModel = "f".repeat(64);
+			const incompatible = await fixture(true, {
+				asrCudaBinarySha256: digest,
+				modelSha256: otherModel,
+			});
+			await backlog(incompatible);
 			const canceled = await fixture(true, {
 				asrCudaBinarySha256: otherDigest,
 				createdAt: new Date(0),
@@ -426,6 +437,32 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}),
 			).toBe(21);
 
+			expect(
+				await a.libraryMediaTask.count({
+					where: {
+						cacheKey: incompatible.task.cacheKey,
+						state: "PENDING",
+						attempts: 0,
+					},
+				}),
+			).toBe(22);
+			const otherLease = { ...lease, leaseToken: randomUUID() };
+			await a.libraryMediaTask.update({
+				where: { id: incompatible.task.id },
+				data: otherLease,
+			});
+			await sweep()();
+			expect(
+				await a.libraryMediaTask.findUnique({
+					where: { id: incompatible.task.id },
+				}),
+			).toMatchObject(otherLease);
+			await sweep(undefined, otherModel)();
+			expect(
+				await a.libraryMediaTask.findUnique({
+					where: { id: incompatible.task.id },
+				}),
+			).toMatchObject({ state: "SUCCEEDED", attempts: 2, leaseToken: null });
 			vi.stubEnv("WHISPER_CUDA_CLI_PATH", undefined);
 			vi.stubEnv("WHISPER_CLI_PATH", process.execPath);
 			await sweep()();

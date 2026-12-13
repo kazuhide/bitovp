@@ -4,7 +4,7 @@ import {
 	mediaTaskEnvelopeSchema,
 	mediaTaskResultCacheable,
 } from "@bitovp/core";
-import type { LibraryMediaTask, Prisma } from "@bitovp/db";
+import { dbSql, type LibraryMediaTask, type Prisma } from "@bitovp/db";
 import {
 	executeMediaTask,
 	type MediaTaskExecutionDependencies,
@@ -65,6 +65,17 @@ type Claimed = {
 	priorSemanticCleanupUnconfirmed: boolean;
 };
 type Candidate = Pick<LibraryMediaTask, "id" | "organizationId" | "cacheKey">;
+
+// Missing probe data cannot exempt speech jobs from decoder or model checks.
+// Keep this candidate predicate aligned with the locked check below.
+const videoOnlyGeneration = dbSql`("kind" = 'GENERATE' AND EXISTS (
+	SELECT 1 FROM "LibraryMediaVersion" AS m
+	WHERE m."id" = "LibraryMediaTask"."mediaVersionId"
+		AND m."organizationId" = "LibraryMediaTask"."organizationId"
+		AND m."state" = 'READY'
+		AND m."probe"->'streams' @> '[{"codec_type":"video"}]'::jsonb
+		AND NOT (m."probe"->'streams' @> '[{"codec_type":"audio"}]'::jsonb)
+))`;
 
 function videoOnly(probe: unknown) {
 	if (
@@ -141,12 +152,12 @@ async function claim(
 			}
 			// Recheck the stored intent under the cache lock, before admission can
 			// defer or reject work belonging to a different decoder.
-			const cudaDigest = stored.success
-				? stored.data.identity.asrCudaBinarySha256
-				: undefined;
+			const identity = stored.success ? stored.data.identity : undefined;
+			const cudaDigest = identity?.asrCudaBinarySha256;
 			if (
 				cudaDigest !== undefined &&
-				readCudaTranscriptionRuntime()?.binarySha256 !== cudaDigest
+				(readCudaTranscriptionRuntime()?.binarySha256 !== cudaDigest ||
+					(deps.model && deps.model.sha256 !== identity?.modelSha256))
 			)
 				return null;
 			const cpuUnavailable = !acceptsCpuAsr && cudaDigest === undefined;
@@ -154,11 +165,15 @@ async function claim(
 			const media = await tx.libraryMediaVersion.findUnique({
 				where: { id: task.mediaVersionId },
 			});
+			const requiresVideoOnly =
+				(cudaDigest !== undefined && !deps.model) ||
+				(cpuUnavailable &&
+					generation &&
+					nativeGenerationComponents(generation, true).includes("ASR_RUNTIME"));
 			if (
-				cpuUnavailable &&
-				generation &&
-				nativeGenerationComponents(generation, true).includes("ASR_RUNTIME") &&
+				requiresVideoOnly &&
 				!(
+					generation &&
 					media?.state === "READY" &&
 					media.organizationId === task.organizationId &&
 					videoOnly(media.probe)
@@ -556,6 +571,11 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 			// LIMIT so it cannot starve the matching queue. Cancellation is universal.
 			const acceptsCpuAsr =
 				cudaDigest === null || (await cpuWhisperExecutableAvailable());
+			// The generation handler and this sweep share the configured model.
+			// An executable digest alone cannot identify its ASR weights.
+			const cudaModelMatches = deps.model
+				? dbSql`"parameters" #>> '{identity,modelSha256}' = ${deps.model.sha256}::text`
+				: videoOnlyGeneration;
 			const candidates = await deps.prisma.$queryRaw<Candidate[]>`
 				SELECT "id", "organizationId", "cacheKey"
 				FROM "LibraryMediaTask"
@@ -566,17 +586,11 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 						OR "kind" NOT IN ('TRANSCRIBE', 'GENERATE')
 						OR CASE WHEN "parameters" #>> '{input,parameters,asrBackend}' = 'cuda'
 							THEN "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
+								AND ${cudaModelMatches}
 							ELSE ${acceptsCpuAsr}::boolean OR ("kind" = 'GENERATE' AND (
 								("parameters" #>> '{input,parameters,policy}' IS DISTINCT FROM 'LOCAL_STORY'
 									AND COALESCE("parameters" #>> '{input,parameters,captions}', 'OFF') = 'OFF')
-								OR EXISTS (
-									SELECT 1 FROM "LibraryMediaVersion" AS m
-									WHERE m."id" = "LibraryMediaTask"."mediaVersionId"
-										AND m."organizationId" = "LibraryMediaTask"."organizationId"
-										AND m."state" = 'READY'
-										AND m."probe"->'streams' @> '[{"codec_type":"video"}]'::jsonb
-										AND NOT (m."probe"->'streams' @> '[{"codec_type":"audio"}]'::jsonb)
-								)
+								OR ${videoOnlyGeneration}
 							))
 						END
 					)

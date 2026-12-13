@@ -30,7 +30,7 @@ Set `WHISPER_CUDA_CLI_SHA256` to the executable's digest on Web and Worker, and 
 
 The request is tied to the configured executable digest. The worker checks a private executable copy and runs both the version check and recognition from those bytes. Use a build that resolves its CUDA libraries when the executable is copied to a temporary directory. The worker retains the same ASR and VAD model verification and quality admission and requires CUDA initialization during the native ASR call. The result records the binary digest and device. The device is `null` for silent PCM that skips the decoder.
 
-CUDA tasks wait for a Worker configured with their pinned digest. The temporary directory used by the worker and the benchmark must allow execution. If the default location is mounted with `noexec`, set `TMPDIR` for each process to a private directory on a filesystem that permits execution.
+CUDA speech tasks wait for a worker whose executable and Whisper model digests both match the request. This also applies when reclaiming expired leases. A worker with the matching CUDA executable and no ASR model can still process a confirmed video-only story. Any worker can handle cancellation. The temporary directory used by the worker and the benchmark must allow execution. If the default location is mounted with `noexec`, set `TMPDIR` for each process to a private directory on a filesystem that permits execution.
 
 ## Generate a whole-source story
 
@@ -63,7 +63,7 @@ Leave out `storySceneId`, `storyWorkflowVersion` and `transcriptionTaskId`. The 
 
 The worker binds each window and any shorter retries to one executable digest, model, quality policy and source clock. Only complete coverage is saved. The sealed `local-story-transcript-v4` value records the executable digest and observed CUDA device per window. Silent windows record a null device. Replay rejects inconsistent devices, missing evidence and speech attributed to a skipped decoder. A matching complete transcript can serve a new draft. Historical CPU archives retain the v3 format, cache keys and validation.
 
-If Web lacks the executable digest, creation fails with `ASR_CUDA_NOT_CONFIGURED`. Both creation forms release the rejected request, so you can clear the checkbox and submit again. A lost response keeps the original settings and request key until the outcome is known. After changing the executable or ASR model digest, create a new request. Retrying the old task with a different digest returns `ASR_CUDA_CONFIGURATION_CHANGED`. To return to CPU, omit `asrBackend` on a new request. Keep a matching CUDA worker until pending CUDA tasks finish or cancel them.
+If the first submission returns `ASR_CUDA_NOT_CONFIGURED`, both forms release the rejected request so you can clear the checkbox and submit again. If the response is lost, keep checking the same request until a receipt arrives. A configuration error from another web replica during recovery leaves the original request key and settings in place. After changing the executable or ASR model digest, create a new request. Retrying the old task with a different digest returns `ASR_CUDA_CONFIGURATION_CHANGED`. To return to CPU, omit `asrBackend` on a new request. Keep a matching CUDA worker until pending CUDA tasks finish or cancel them.
 
 ## Compare the same interval without a database
 

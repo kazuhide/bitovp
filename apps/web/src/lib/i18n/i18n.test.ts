@@ -225,7 +225,8 @@ describe("catalogue parity", () => {
 		// Structural inspection adds seven unique short Japanese labels.
 		// Intake comparison adds six unique short Japanese labels.
 		// File QC publication adds seven brief VOD detail labels.
-		pinWithDriftAid(short.size, 4254, "short");
+		// File QC review controls and ADM reference labels.
+		pinWithDriftAid(short.size, 4255, "short");
 	});
 
 	/**

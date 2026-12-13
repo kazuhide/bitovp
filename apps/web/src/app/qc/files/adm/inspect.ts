@@ -83,7 +83,7 @@ export async function inspectAdm(
 		)
 			throw new Unavailable("truncated");
 		let cursor = 12;
-		let data64: number | undefined;
+		let ds64: DataView | undefined;
 		const chunks = new Map<string, Chunk>();
 		let count = 0;
 		while (cursor < file.size) {
@@ -94,9 +94,9 @@ export async function inspectAdm(
 				throw new Unavailable("container");
 			let size = chunk.getUint32(4, true);
 			if (size === sentinel) {
-				if (key !== "data" || data64 === undefined)
+				if (key !== "data" || ds64 === undefined)
 					throw new Unavailable("container");
-				size = data64;
+				size = safeSize(ds64, 8);
 			}
 			const start = cursor + 8;
 			if (size + (size % 2) > file.size - start)
@@ -109,7 +109,7 @@ export async function inspectAdm(
 				if (ds.getUint32(24, true) !== 0) throw new Unavailable("container");
 				if (declaredSize === sentinel && safeSize(ds, 0) !== file.size - 8)
 					throw new Unavailable("truncated");
-				data64 = safeSize(ds, 8);
+				ds64 = ds;
 			} else if (key === "bxml" || key === "sxml") {
 				throw new Unavailable("container");
 			} else if (["fmt ", "data", "chna", "axml"].includes(key)) {
@@ -117,7 +117,7 @@ export async function inspectAdm(
 				chunks.set(key, { start, size });
 			}
 		}
-		if (extended && data64 === undefined) throw new Unavailable("container");
+		if (extended && ds64 === undefined) throw new Unavailable("container");
 		const fmt = chunks.get("fmt ");
 		if (!fmt || fmt.size > 40) throw new Unavailable("format");
 		const pcm = parseFormat(await read(fmt));

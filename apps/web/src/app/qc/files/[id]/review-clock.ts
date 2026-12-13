@@ -185,3 +185,12 @@ export function plot(
 	flush();
 	return path;
 }
+
+// The preview end is exclusive. A stopped frame cannot select the following
+// measurement bucket, even when the browser seeks to a sub-millisecond offset.
+export function playbackCursor(seconds: number, endSec?: number | null) {
+	const ms = Math.floor(seconds * 1000 + 1e-7);
+	return endSec == null
+		? ms
+		: Math.max(0, Math.min(ms, Math.ceil(endSec * 1000 - 1e-7) - 1));
+}

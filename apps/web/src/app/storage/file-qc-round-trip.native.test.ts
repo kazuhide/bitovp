@@ -448,10 +448,22 @@ it.runIf(run)(
 				hasEvidenceThumbnail: true,
 			});
 			if (!finding) throw new Error("Missing black video finding");
-			const card = blackFinding.closest("li");
-			if (!card) throw new Error("Missing black video finding card");
+			const studio = screen.getByRole("region", { name: "File QC report" });
+			const selected = within(studio).getByRole("region", {
+				name: "Selected finding",
+			});
+			expect(selected).toContainElement(blackFinding);
+			expect(within(selected).getByText("VIDEO_BLACK")).toBeInTheDocument();
 			expect(
-				within(card).getByRole("button", { name: "Preview finding interval" }),
+				within(studio).getByRole("img", { name: "Evidence thumbnail" }),
+			).toHaveAttribute(
+				"src",
+				`/api/file-qc/jobs/${id}/findings/${finding.id}/thumbnail?expectedOrganizationId=${organizationId}`,
+			);
+			expect(
+				within(studio).getByRole("button", {
+					name: "Preview finding interval",
+				}),
 			).toBeInTheDocument();
 			const findingParams = {
 				params: Promise.resolve({ id, findingId: finding.id }),

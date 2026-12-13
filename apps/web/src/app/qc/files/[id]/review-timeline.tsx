@@ -52,7 +52,7 @@ const Markers = memo(function Markers({
 				const left = position(Math.max(domain.from, interval.from), domain);
 				const right = position(Math.min(domain.to, interval.to), domain);
 				const title = t("fileQc.studio.marker", {
-					name: findingLabel(item.ruleId, locale),
+					name: findingLabel(item, locale),
 					time: clock(interval.from),
 				});
 				const current = selected?.id === item.id;

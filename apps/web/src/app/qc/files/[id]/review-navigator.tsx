@@ -192,7 +192,7 @@ export function ReviewNavigator({
 										</Badge>
 									</span>
 									<span className="wrap-anywhere mt-0.5 block font-medium text-sm text-zinc-100">
-										{findingLabel(item.ruleId, locale)}
+										{findingLabel(item, locale)}
 									</span>
 									{item.reviewStatus !== "OPEN" ? (
 										<span className="text-xs text-zinc-400">

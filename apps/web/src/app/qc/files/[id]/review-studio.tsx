@@ -21,7 +21,13 @@ import {
 	fileQcPlaybackRange,
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
-import { intervalOf, reviewMetadata } from "./review-clock";
+import {
+	clock,
+	intervalOf,
+	playbackCursor,
+	reviewMetadata,
+} from "./review-clock";
+import { findingLabel } from "./review-label";
 import { ReviewNavigator } from "./review-navigator";
 import { ReviewScreen } from "./review-screen";
 import { ReviewTimeline } from "./review-timeline";
@@ -32,6 +38,7 @@ type Props = {
 	more?: ReactNode;
 	organizationId?: string;
 	canPreview: boolean;
+	failedSaves: FileQcFindingItem[];
 	renderDetail: (item: FileQcFindingItem) => ReactNode;
 };
 export function ReviewStudio({
@@ -39,10 +46,11 @@ export function ReviewStudio({
 	findings,
 	organizationId,
 	canPreview,
+	failedSaves,
 	more,
 	renderDetail,
 }: Props) {
-	const { t } = useT();
+	const { t, locale } = useT();
 	const panel = useRef<HTMLDivElement>(null);
 	const [expanded, expand] = useState(false);
 	const [enabled, enable] = useState(false);
@@ -58,7 +66,7 @@ export function ReviewStudio({
 	const [severity, filter] = useState("");
 	const [selectedId, setSelectedId] = useState<string>();
 	const [preview, setPreview] = useState<string>();
-	const [ordinal, choose] = useState<number>();
+	const [override, choose] = useState<{ id?: string; ordinal: number }>();
 	const [clockAt, setPosition] = useState<{ finding?: string; ms: number }>();
 	const transport = useRef<IntervalTransport>(null);
 	const meta = useMemo(() => reviewMetadata(job), [job]);
@@ -79,7 +87,9 @@ export function ReviewStudio({
 	const targetAudio =
 		selected?.category.startsWith("AUDIO") && selected.streamIndex != null;
 	const track =
-		tracks.find((row) => row.ordinal === ordinal) ??
+		(override && override.id === selected?.id
+			? tracks.find((row) => row.ordinal === override.ordinal)
+			: undefined) ??
 		tracks.find((row) => row.stream === selected?.streamIndex) ??
 		(targetAudio ? undefined : tracks[0]);
 	const series = useQuery({
@@ -116,9 +126,21 @@ export function ReviewStudio({
 		setPreview(undefined);
 		setSelectedId(item.id);
 		setPosition(undefined);
-		if (item.category.startsWith("AUDIO")) choose(undefined);
+		choose(undefined);
 	}, []);
-	const duration = meta.durationMs;
+	// A tag may end before the last measured media event. Extending this
+	// display domain does not extend the version-bound playback window.
+	const duration = useMemo(() => {
+		let end = meta.durationMs ?? 0;
+		for (const item of findings)
+			end = Math.max(end, intervalOf(item, Number.MAX_SAFE_INTEGER)?.to ?? 0);
+		const data = series.data;
+		return Math.max(
+			end,
+			data?.loudness.at(-1)?.atMs ?? 0,
+			data?.phase.at(-1)?.atMs ?? 0,
+		);
+	}, [meta.durationMs, findings, series.data]);
 	const cursor =
 		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
 		(duration ? intervalOf(selected, duration)?.from : undefined) ??
@@ -129,14 +151,41 @@ export function ReviewStudio({
 	}
 	const onPosition = useCallback(
 		(s: number) =>
-			setPosition({ finding: selected?.id, ms: Math.round(s * 1000) }),
-		[selected?.id],
+			setPosition({
+				finding: selected?.id,
+				ms: playbackCursor(s, selected?.endSec),
+			}),
+		[selected?.id, selected?.endSec],
 	);
 	return (
-		<div
+		<section
+			aria-label={t("fileQc.detail")}
 			ref={panel}
 			className="overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950 fullscreen:overflow-y-auto fullscreen:rounded-none"
 		>
+			{failedSaves.map((item) => (
+				<div
+					role="alert"
+					key={item.id}
+					className="flex flex-wrap items-center gap-3 border-red-400/40 border-b bg-red-950/50 px-3 py-2 text-red-200 text-sm"
+				>
+					<button
+						type="button"
+						onClick={() => {
+							filter("");
+							setOpen(false);
+							select(item);
+						}}
+						className="wrap-anywhere font-medium underline underline-offset-4"
+					>
+						{findingLabel(item, locale)} ·{" "}
+						{item.startSec === null
+							? t("fileQc.studio.global")
+							: clock(item.startSec * 1000)}
+					</button>
+					{t("fileQc.reviewFailed")}
+				</div>
+			))}
 			<div className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0">
 				<ReviewScreen
 					key={selected?.id ?? "summary"}
@@ -213,7 +262,7 @@ export function ReviewStudio({
 					seek={seek}
 					tracks={tracks}
 					track={track}
-					choose={choose}
+					choose={(ordinal) => choose({ id: selected?.id, ordinal })}
 					data={track ? series.data : undefined}
 					failed={!!track && series.isError}
 					loading={!!track && series.isPending}
@@ -231,6 +280,6 @@ export function ReviewStudio({
 					{renderDetail(selected)}
 				</section>
 			) : null}
-		</div>
+		</section>
 	);
 }

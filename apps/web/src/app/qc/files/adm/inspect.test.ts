@@ -211,3 +211,18 @@ describe("local ADM assignment inspection", () => {
 		});
 	});
 });
+
+it("uses the 64-bit data size only when selected by the sentinel", async () => {
+	const bytes = admFixture({ container: "BW64" });
+	const view = new DataView(bytes.buffer);
+	view.setBigUint64(28, 2n ** 62n, true);
+	expect(await inspectAdm(file(bytes))).toMatchObject({
+		status: "unavailable",
+		issues: ["limit"],
+	});
+	view.setUint32(bytes.length - 192 - 4, 192, true);
+	expect(await inspectAdm(file(bytes))).toMatchObject({
+		status: "matched",
+		dataBytes: 192,
+	});
+});

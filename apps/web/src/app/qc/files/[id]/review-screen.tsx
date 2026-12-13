@@ -37,9 +37,7 @@ function MonitorSlate({
 		<div className="flex min-h-52 flex-col sm:min-h-72 lg:min-h-80 items-center justify-center gap-3 p-4 text-center">
 			<Icon size={28} className="text-zinc-400" aria-hidden />
 			<p className="wrap-anywhere font-medium text-base text-zinc-100">
-				{finding
-					? findingLabel(finding.ruleId, locale)
-					: t("fileQc.studio.summary")}
+				{finding ? findingLabel(finding, locale) : t("fileQc.studio.summary")}
 			</p>
 			{labels.length ? (
 				<div className="flex flex-wrap justify-center gap-x-3 gap-y-1 font-mono text-xs text-zinc-300">

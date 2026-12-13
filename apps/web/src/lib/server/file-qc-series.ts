@@ -16,6 +16,8 @@ const summarySchema = z.object({
 	audio: z.array(z.unknown()).max(128),
 	durationMs: z.int().nonnegative().nullable(),
 	completed: z.boolean(),
+	progress: z.object({ ended: z.boolean() }).optional(),
+	processErrors: z.object({ count: z.int().nonnegative() }).optional(),
 	truncated: z.record(z.string(), z.int().nonnegative()),
 });
 const audioSchema = z.object({
@@ -129,6 +131,8 @@ export async function readFileQcAudioSeries(
 		durationMs: summary.durationMs,
 		partial:
 			!summary.completed ||
+			!summary.progress?.ended ||
+			summary.processErrors?.count !== 0 ||
 			Object.values(summary.truncated).some((total) => total > 0) ||
 			missingBuckets(loudness) ||
 			missingBuckets(phase) ||

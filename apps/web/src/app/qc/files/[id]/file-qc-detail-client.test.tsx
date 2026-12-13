@@ -572,3 +572,155 @@ it("does not silently substitute another track for missing audio and clears stal
 	).toBeInTheDocument();
 	expect(screen.queryByText("-25.6 LUFS")).not.toBeInTheDocument();
 });
+
+it("releases a manual audio selection on automatic advance to an unmeasured stream", async () => {
+	const user = userEvent.setup();
+	let reviewed = false;
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH") {
+			reviewed = true;
+			return {};
+		}
+		if (url.includes("?series="))
+			return {
+				track: 0,
+				streamIndex: 2,
+				durationMs: 10000,
+				partial: false,
+				loudness: [
+					{
+						atMs: 2700,
+						momentaryCentiLufs: -2560,
+						shortTermCentiLufs: null,
+						integratedCentiLufs: null,
+					},
+				],
+				phase: [],
+			};
+		const first = {
+			...finding,
+			id: "20000000-0000-4000-8000-000000000005",
+			ruleId: "VIDEO_FREEZE",
+			category: "VIDEO_DEFECT",
+			streamIndex: 0,
+			reviewStatus: reviewed ? "CONFIRMED" : "OPEN",
+			reviewedAt: reviewed ? "2026-12-01T00:00:00Z" : null,
+		};
+		return {
+			...pending,
+			status: "FINISHED",
+			findings: [first, finding],
+			signalSummary: {
+				durationMs: 10000,
+				audio: [2, 3].map((stream) => ({
+					track: { stream, isDolbyE: false },
+					loudnessSampleCount: 1,
+					phaseSampleCount: 0,
+				})),
+			},
+		};
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	await user.click(await screen.findByRole("button", { name: "Open only" }));
+	const select = screen.getByRole("combobox", { name: "Audio stream" });
+	await user.selectOptions(select, "1");
+	await user.selectOptions(select, "0");
+	await screen.findByText("-25.6 LUFS");
+	await user.selectOptions(screen.getByLabelText("Review status"), "CONFIRMED");
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(select).toHaveValue(""));
+	expect(screen.queryByText("-25.6 LUFS")).not.toBeInTheDocument();
+});
+
+it("retains a failed save and draft after another finding is selected, then clears the alert on retry", async () => {
+	const user = userEvent.setup();
+	let fail!: (error: Error) => void;
+	let attempts = 0;
+	const first = { ...finding, ruleId: "AUDIO_SILENCE" };
+	const second = {
+		...finding,
+		id: "20000000-0000-4000-8000-000000000004",
+		ruleId: "VIDEO_FREEZE",
+	};
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH" && ++attempts === 1)
+			return new Promise((_resolve, reject) => {
+				fail = reject;
+			});
+		return { ...pending, status: "FINISHED", findings: [first, second] };
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	await user.type(
+		await screen.findByLabelText("Review reason"),
+		"Listen again",
+	);
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await user.click(screen.getByRole("button", { name: "Next finding" }));
+	fail(new Error("unsaved"));
+	expect(await screen.findByRole("alert")).toHaveTextContent("Audio silence");
+	await user.click(screen.getByRole("button", { name: "Previous finding" }));
+	expect(screen.getByLabelText("Review reason")).toHaveValue("Listen again");
+	expect(screen.getByRole("alert")).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() =>
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+	);
+	expect(attempts).toBe(2);
+});
+
+it("shows findings beyond a short container clock without expanding preview rights or renaming delivery rules", async () => {
+	const item = {
+		...finding,
+		category: "VIDEO_DEFECT",
+		ruleId: "VIDEO_BLACK",
+		streamIndex: 0,
+		startSec: 9,
+		endSec: 10,
+	};
+	const custom = {
+		...item,
+		id: "20000000-0000-4000-8000-000000000004",
+		category: "ARTIFACT_SPEC",
+		startSec: null,
+		endSec: null,
+	};
+	const job = {
+		...pending,
+		objectKey: "short.mp4",
+		status: "FINISHED",
+		canPreviewFindings: true,
+		findings: [item, custom],
+		structuralProbe: {
+			container: { durationMs: 8000, startMs: 0, formats: ["mp4"] },
+			video: [
+				{
+					durationMs: 8000,
+					index: 0,
+					startMs: 0,
+					codec: "h264",
+					attachedPicture: false,
+				},
+			],
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session" ? OPERATOR_SESSION : job,
+	);
+	renderWithQuery(
+		<FileQcDetailClient id={id} assetOrganizationId={org} canPreviewEvidence />,
+	);
+	const slider = await screen.findByRole("slider");
+	expect(slider).toHaveAttribute("max", "10000");
+	expect(slider).toHaveValue("9000");
+	expect(
+		screen.queryByRole("button", { name: "Preview finding interval" }),
+	).not.toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: /File level.*VIDEO_BLACK/ }),
+	).toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: /Black frames at 00:00:09/ }),
+	).toBeInTheDocument();
+});

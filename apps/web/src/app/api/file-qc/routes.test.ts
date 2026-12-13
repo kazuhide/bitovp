@@ -605,6 +605,8 @@ const seriesJob = {
 	mode: "FULL",
 	signalSummary: {
 		completed: true,
+		progress: { ended: true },
+		processErrors: { count: 0 },
 		durationMs: 9000,
 		truncated: { samples: 0 },
 		audio: [
@@ -754,6 +756,10 @@ it("flags incomplete scans, omitted observations and invalid phase evidence", as
 	mocks.prisma.$queryRaw.mockResolvedValue([loudnessRow, phaseRow]);
 	for (const metadata of [
 		{ completed: false },
+		{ progress: { ended: false } },
+		{ progress: undefined },
+		{ processErrors: { count: 1 } },
+		{ processErrors: undefined },
 		{ truncated: { samples: 2 } },
 	]) {
 		mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({

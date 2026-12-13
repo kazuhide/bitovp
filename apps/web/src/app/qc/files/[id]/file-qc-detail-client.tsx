@@ -114,6 +114,7 @@ function JsonDetails({ title, value }: { title: string; value: unknown }) {
 }
 
 type Draft = {
+	failed?: boolean;
 	reviewStatus: FileQcFindingItem["reviewStatus"];
 	note: string;
 	intentional: boolean;
@@ -165,6 +166,7 @@ function FindingReview({
 					}),
 				},
 			),
+		onError: () => updateDraft({ ...values, failed: true }),
 		onSuccess: () => {
 			updateDraft(undefined);
 			return Promise.all([
@@ -255,11 +257,6 @@ function FindingReview({
 					</Button>
 				</FieldRowAction>
 			</FieldRow>
-			{review.isError ? (
-				<p role="alert" className="basis-full text-red-300 text-xs">
-					{t("fileQc.reviewFailed")}
-				</p>
-			) : null}
 		</form>
 	) : null;
 }
@@ -399,7 +396,9 @@ export function FileQcDetailClient({
 	const canStart = useMutationAccess("qc.files.start");
 	// Moving through the navigator unmounts the editor. Keep unsaved text only
 	// for this organization, job and exact review revision, never in storage.
-	const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
+	const [drafts, setDrafts] = useState<Map<string, Draft>>(() => {
+		return new Map();
+	});
 	function draftKey(item: FileQcFindingItem) {
 		return JSON.stringify([assetOrganizationId, id, item.id, item.reviewedAt]);
 	}
@@ -568,6 +567,9 @@ export function FileQcDetailClient({
 							findings={findings}
 							organizationId={assetOrganizationId}
 							canPreview={finished && canPreviewEvidence}
+							failedSaves={findings.filter(
+								(item) => drafts.get(draftKey(item))?.failed,
+							)}
 							more={
 								detail.hasNextPage ? (
 									<Button

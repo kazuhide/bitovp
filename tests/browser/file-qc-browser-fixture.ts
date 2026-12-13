@@ -570,6 +570,8 @@ export async function verifyFileQcBrowser(
 		];
 		const summary = {
 			completed: true,
+			progress: { ended: true },
+			processErrors: { count: 0 },
 			durationMs: 3000,
 			truncated: { samples: 0 },
 			audio: [

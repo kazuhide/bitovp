@@ -3,6 +3,7 @@ import {
 	clock,
 	intervalOf,
 	observedAt,
+	playbackCursor,
 	plot,
 	reviewMetadata,
 	timeWindow,
@@ -80,4 +81,12 @@ it("keeps audio ordinals across excluded tracks and only steps known CFR", () =>
 	expect(metadata("VFR").interval).toBeUndefined();
 	expect(metadata("CFR").tracks).toEqual([{ ordinal: 1, stream: 4 }]);
 	expect(metadata("CFR").durationMs).toBe(10000);
+});
+
+it("keeps the stopped frame in the last eligible bucket", () => {
+	expect(playbackCursor(2, 2)).toBe(1999);
+	expect(playbackCursor(1.999999, 2)).toBe(1999);
+	expect(playbackCursor(1.001, 2)).toBe(1001);
+	expect(playbackCursor(2.003, 2.003)).toBe(2002);
+	expect(playbackCursor(2.0045, 2.0045)).toBe(2004);
 });

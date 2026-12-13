@@ -309,6 +309,10 @@ export function ReviewStudio({
 					compareVideo={inputId ? video : null}
 					onCompare={(item) => {
 						if (!inputId || !video || !fileQcPlaybackRange(video, item)) return;
+						monitor.current?.scrollIntoView?.({ block: "start" });
+						// An already mounted pair keeps playing at its current time. Do
+						// not reset the shared cursor or audio selection underneath it.
+						if (compare && selected === item) return;
 						select(item);
 						setPreview({
 							jobId: job.id,
@@ -316,7 +320,6 @@ export function ReviewStudio({
 							findingId: item.id,
 							compareId: inputId,
 						});
-						monitor.current?.scrollIntoView?.({ block: "start" });
 					}}
 				/>
 			) : null}

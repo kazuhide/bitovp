@@ -180,6 +180,17 @@ async function verifyVideoComparison(
 	await expect(sideBySide).toHaveAttribute("aria-pressed", "true");
 	await panel.getByRole("slider", { name: "Comparison position" }).fill("1550");
 	await expectComparisonFrame(panel, 46, 1550);
+	const playhead = page.getByRole("slider", { name: "Timeline position" });
+	await expect(playhead).toHaveValue("1550");
+	await page.getByRole("button", { name: "Show visual evidence" }).click();
+	await page
+		.getByRole("region", { name: "Visual evidence" })
+		.getByRole("button", { name: /^Compare COLOR_PRIMARIES / })
+		.click();
+	await expectComparisonFrame(panel, 46, 1550);
+	await expect(playhead).toHaveValue("1550");
+	await expect(sideBySide).toHaveAttribute("aria-pressed", "true");
+	await page.getByRole("button", { name: "Hide visual evidence" }).click();
 	await panel.getByRole("button", { name: "Play", exact: true }).click();
 	await expect
 		.poll(() =>

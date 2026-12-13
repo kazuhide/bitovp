@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 import { type installedPostgres, sqlText } from "./installed-postgres";
 
 const ja = messagesFor("ja");

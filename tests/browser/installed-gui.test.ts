@@ -11,7 +11,7 @@ import {
 	test,
 } from "@playwright/test";
 import { CREATE_SESSION_HEADER } from "../../apps/web/src/lib/creation-submission-contract";
-import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 import type { NativeOperationReceipt } from "../../apps/web/src/lib/native-account-operations";
 import { liveChannelPlanSchema } from "../../packages/core/src/live/schema";
 import { encodingPlanSchema } from "../../packages/core/src/plan/schema";

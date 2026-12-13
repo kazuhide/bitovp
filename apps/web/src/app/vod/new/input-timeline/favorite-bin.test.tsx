@@ -9,6 +9,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DocumentOrganizationContext } from "@/components/providers";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 import { SourceBin } from "./source-bin";
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -64,7 +65,7 @@ const source = {
 function view(extra: Partial<Parameters<typeof SourceBin>[0]> = {}) {
 	return (
 		<DocumentOrganizationContext.Provider value={id}>
-			<LocaleProvider locale="ja">
+			<LocaleProvider locale="ja" messages={messagesFor("ja")}>
 				<SourceBin
 					sources={[source]}
 					facts={[fact]}

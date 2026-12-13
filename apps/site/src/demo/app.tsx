@@ -14,6 +14,7 @@ import { Providers } from "@/components/providers";
 import { ThemeProvider } from "@/components/theme-provider";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LocaleProvider, persistLocale, useT } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 import { resolveTheme, THEME_COOKIE } from "@/lib/theme";
 import { resolveVodFlow, VOD_FLOW_COOKIE } from "@/lib/vod-flow";
 import {
@@ -318,7 +319,7 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 		return () => document.removeEventListener("click", download);
 	}, [locale]);
 	return (
-		<LocaleProvider locale={locale}>
+		<LocaleProvider locale={locale} messages={messagesFor(locale)}>
 			<FeatureFlagsProvider flags={{ ...DEFAULT_FEATURE_FLAGS, qcVmaf: true }}>
 				<ThemeProvider initialTheme={theme}>
 					<Providers>

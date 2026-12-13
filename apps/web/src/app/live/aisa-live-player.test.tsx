@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { renderLocalized } from "@/test/render";
 import { momentPlaybackIdentity } from "./aisa-recording-scope";
@@ -162,7 +163,7 @@ describe("moment recording preview", () => {
 		};
 		const rendered = render(
 			<StrictMode>
-				<LocaleProvider locale="en">
+				<LocaleProvider locale="en" messages={messagesFor("en")}>
 					<AisaMomentPreview {...props} playRequest={playRequest} />
 				</LocaleProvider>
 			</StrictMode>,
@@ -209,7 +210,7 @@ describe("moment recording preview", () => {
 		});
 		rendered.rerender(
 			<StrictMode>
-				<LocaleProvider locale="en">
+				<LocaleProvider locale="en" messages={messagesFor("en")}>
 					<AisaMomentPreview
 						{...props}
 						moment={{ ...props.moment }}

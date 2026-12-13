@@ -8,7 +8,7 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
-import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 import { expectUsableAction, withLargeText } from "./layout-geometry";
 import { verifyOutputComparisonBrowser } from "./output-comparison-fixture";
 import {

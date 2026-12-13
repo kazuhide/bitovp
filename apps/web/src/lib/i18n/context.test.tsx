@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { messagesFor } from "@/lib/i18n/messages";
 import { LOCALE_COOKIE } from ".";
 import { LocaleProvider, persistLocale, useT } from "./context";
 
@@ -112,7 +113,7 @@ describe("useT", () => {
 
 	it("translates inside a provider", () => {
 		render(
-			<LocaleProvider locale="ja">
+			<LocaleProvider locale="ja" messages={messagesFor("ja")}>
 				<Probe />
 			</LocaleProvider>,
 		);

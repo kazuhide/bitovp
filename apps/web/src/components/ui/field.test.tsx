@@ -6,6 +6,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ResourceIdPicker } from "@/components/resource-id-picker";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 import { renderWithQuery } from "@/test/render";
 import { Field } from "./field";
 import { mergeDescription } from "./field-description";
@@ -245,7 +246,7 @@ describe("Field descriptions", () => {
 
 	it("keeps unique description IDs and associations stable through SSR hydration", async () => {
 		const tree = (
-			<LocaleProvider locale="en">
+			<LocaleProvider locale="en" messages={messagesFor("en")}>
 				<Field label="One" htmlFor="one" hint="First">
 					<Input id="one" />
 				</Field>

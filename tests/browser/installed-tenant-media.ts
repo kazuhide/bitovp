@@ -6,7 +6,8 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
-import { LOCALE_COOKIE, messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
+import { LOCALE_COOKIE } from "../../apps/web/src/lib/i18n/runtime";
 import {
 	cfrTimeMapSchema,
 	editingDocumentSchema,

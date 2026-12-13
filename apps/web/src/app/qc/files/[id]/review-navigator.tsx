@@ -11,7 +11,7 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import type { FileQcFindingItem } from "../file-qc-shared";
 import { clock } from "./review-clock";
@@ -64,7 +64,8 @@ export function ReviewNavigator({
 	onlyOpen: boolean;
 	toggleOpen: () => void;
 }) {
-	const { t, locale } = useT();
+	const { t } = useT();
+	const labelsByRule = useNamespace("fileQc").studio.rule;
 	const list = useRef<HTMLUListElement>(null);
 	const index = selected ? items.indexOf(selected) : -1;
 	// Filtering can move the same row without resizing either element.
@@ -219,7 +220,7 @@ export function ReviewNavigator({
 										</Badge>
 									</span>
 									<span className="wrap-anywhere mt-0.5 block font-medium text-sm text-zinc-100">
-										{findingLabel(item, locale)}
+										{findingLabel(item, labelsByRule)}
 									</span>
 									{item.reviewStatus !== "OPEN" ? (
 										<span className="text-xs text-zinc-400">

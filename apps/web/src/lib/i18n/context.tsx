@@ -1,23 +1,32 @@
 "use client";
 
-import { createContext, type ReactNode, useContext, useMemo } from "react";
+import {
+	createContext,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useMemo,
+} from "react";
 import {
 	DEFAULT_LOCALE,
 	LOCALE_COOKIE,
 	type Locale,
 	type MessageKey,
-	messagesFor,
+	type Messages,
 	translate,
-} from ".";
+} from "./runtime";
 
 export type Translator = (
 	key: MessageKey,
 	values?: Record<string, string | number>,
 ) => string;
 
-const LocaleContext = createContext<{ locale: Locale; t: Translator } | null>(
-	null,
-);
+type LocaleValue = {
+	locale: Locale;
+	t: Translator;
+	messages: Partial<Messages>;
+};
+const LocaleContext = createContext<LocaleValue | null>(null);
 
 /**
  * The locale arrives as a prop from the root layout, which read the cookie on
@@ -47,18 +56,29 @@ const LocaleContext = createContext<{ locale: Locale; t: Translator } | null>(
  */
 export function LocaleProvider({
 	locale,
+	messages,
 	children,
 }: {
 	locale: Locale;
+	messages: Partial<Messages>;
 	children: ReactNode;
 }) {
-	const value = useMemo(() => {
-		const messages = messagesFor(locale);
+	const parent = useContext(LocaleContext);
+	// App Router keeps the shell mounted between domains. A different tab
+	// may have changed the language cookie since the document was rendered.
+	const changed = parent !== null && parent.locale !== locale;
+	useEffect(() => {
+		if (changed) window.location.reload();
+	}, [changed]);
+	const value = useMemo<LocaleValue>(() => {
+		const combined = parent ? { ...parent.messages, ...messages } : messages;
 		return {
 			locale,
-			t: ((key, values) => translate(messages, key, values)) as Translator,
+			messages: combined,
+			t: (key, values) => translate(combined, key, values),
 		};
-	}, [locale]);
+	}, [locale, messages, parent]);
+	if (changed) return null;
 	return (
 		<LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>
 	);
@@ -70,12 +90,23 @@ export function LocaleProvider({
  * un-localized — the same failure mode the catalogue's `satisfies` check exists
  * to prevent, reintroduced at the component layer.
  */
-export function useT(): { locale: Locale; t: Translator } {
+function useLocaleContext(): LocaleValue {
 	const ctx = useContext(LocaleContext);
 	if (!ctx) {
 		throw new Error("useT must be used inside <LocaleProvider>");
 	}
 	return ctx;
+}
+
+export function useT(): { locale: Locale; t: Translator } {
+	return useLocaleContext();
+}
+
+/** For lookups where an application identifier may be a custom value. */
+export function useNamespace<K extends keyof Messages>(key: K): Messages[K] {
+	const namespace = useLocaleContext().messages[key];
+	if (!namespace) throw new Error(`[i18n] key "${key}" is not loaded`);
+	return namespace;
 }
 
 /**

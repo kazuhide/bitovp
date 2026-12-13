@@ -35,7 +35,7 @@ export type FileQcPublicationIntent = z.infer<
 	typeof fileQcPublicationIntentSchema
 >;
 
-function isPublicationStagingKey(key: string) {
+export function isPublicationStagingKey(key: string) {
 	return key.startsWith("bitovp-file-qc-staging/");
 }
 

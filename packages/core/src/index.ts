@@ -241,6 +241,7 @@ export {
 	fileQcPublicationAdmissionSchema,
 	fileQcPublicationIntentSchema,
 	isNamedFileQcConflictVersion,
+	isPublicationStagingKey,
 	mayBeginFileQcPromotion,
 	mayCompleteFileQcPublication,
 	mayRejectFirstFileQcPublicationConflict,

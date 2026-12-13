@@ -267,6 +267,10 @@ allowing reviewer writes from the older release.
 
 ### Enable File QC publication
 
+For already inspected video ladders, see the separate
+[operator HLS and DASH publication procedure](FILE-QC-ABR.md).
+It uses the same database evidence and requires the active organization guard.
+
 Apply `20261212132000_file_qc_publication`,
 `20261212133000_file_qc_publication_targets`,
 `20261212134000_file_qc_publication_key_roles`, and

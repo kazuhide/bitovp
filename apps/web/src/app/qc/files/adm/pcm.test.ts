@@ -1,8 +1,14 @@
-import { Blob as NodeBlob } from "node:buffer";
+import { Buffer, Blob as NodeBlob } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
+import * as waveform from "../review-delta";
 import { admFixture } from "./fixture";
 import { inspectAdm, inspectAdmSource } from "./inspect";
-import { type PcmSource, pcmWindowFrames, readPcmWindow } from "./pcm";
+import {
+	type PcmSource,
+	pcmWindowFrames,
+	readPcmInterval,
+	readPcmWindow,
+} from "./pcm";
 
 const blob = (bytes: Uint8Array) => new NodeBlob([bytes]) as Blob;
 const stereo = (bytes: Uint8Array, bitDepth: number): PcmSource => ({
@@ -201,5 +207,186 @@ describe("local PCM windows", () => {
 		const read = readPcmWindow(source, 0, 1, pending.signal);
 		pending.abort();
 		await expect(read).rejects.toMatchObject({ name: "AbortError" });
+	});
+});
+
+describe("local PCM intervals", () => {
+	it.each([
+		16, 24, 32,
+	])("keeps signed %i-bit peaks and their first offsets across channel pages in one read", async (bitDepth) => {
+		const dataStart = 17;
+		const channels = 10;
+		const width = bitDepth / 8;
+		const stride = channels * width;
+		const bytes = Buffer.alloc(dataStart + 5 * stride);
+		const min = -(2 ** (bitDepth - 1));
+		const max = -min - 1;
+		const set = (frame: number, channel: number, sample: number) =>
+			bytes.writeIntLE(
+				sample,
+				dataStart + frame * stride + (channel - 1) * width,
+				width,
+			);
+		// Frames 0 and 4 fall outside this three-frame interval.
+		set(0, 10, min);
+		set(4, 10, max);
+		set(1, 1, -17);
+		set(2, 1, 17);
+		set(2, 2, max);
+		set(3, 2, -max);
+		set(3, 8, -1);
+		set(2, 9, min);
+		set(3, 9, max);
+		const file = blob(bytes);
+		const slice = vi.spyOn(file, "slice");
+		const source = {
+			file,
+			dataStart,
+			frames: 5,
+			channels,
+			sampleRate: 3,
+			bitDepth,
+		};
+		const interval = await readPcmInterval(source, 1);
+		const quiet = { sample: 0, offset: 0 };
+		expect(interval).toMatchObject({
+			startFrame: 1,
+			frameCount: 3,
+			bytesRead: 3 * stride,
+			peaks: [
+				{ sample: -17, offset: 0 },
+				{ sample: max, offset: 1 },
+				quiet,
+				quiet,
+				quiet,
+				quiet,
+				quiet,
+				{ sample: -1, offset: 2 },
+				{ sample: min, offset: 1 },
+				quiet,
+			],
+		});
+		const first = interval.rows(1);
+		expect(first.map((row) => row.channel)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+		expect(first[0]?.peak).toBe(17);
+		expect(interval.rows(9)).toEqual([
+			{
+				channel: 9,
+				peak: -min,
+				bins: [
+					{ min: 0, max: 0 },
+					{ min, max: min },
+					{ min: max, max },
+				],
+			},
+			{ channel: 10, peak: 0, bins: Array(3).fill({ min: 0, max: 0 }) },
+		]);
+		expect(interval.rows(1)).toEqual(first);
+		expect(slice.mock.calls).toEqual([
+			[dataStart + stride, dataStart + 4 * stride],
+		]);
+	});
+
+	it("defers waveform bins even at the maximum 16-bit channel count", async () => {
+		const channels = 32767;
+		const bytes = Buffer.alloc(2 * channels);
+		bytes.writeInt16LE(-1, bytes.length - 2);
+		const file = blob(bytes);
+		const block = file.slice();
+		const read = vi.spyOn(block, "arrayBuffer");
+		const slice = vi.spyOn(file, "slice").mockReturnValue(block);
+		const source = {
+			file,
+			dataStart: 0,
+			frames: 1,
+			channels,
+			sampleRate: 48000,
+			bitDepth: 16,
+		};
+		const bin = vi.spyOn(waveform, "includeSample");
+		try {
+			const interval = await readPcmInterval(source, 0);
+			expect(interval.peaks).toHaveLength(channels);
+			expect(interval.peaks.at(-1)).toEqual({ sample: -1, offset: 0 });
+			expect(bin).not.toHaveBeenCalled();
+			expect(interval.rows(channels)).toEqual([
+				{ channel: channels, peak: 1, bins: [{ min: -1, max: -1 }] },
+			]);
+			expect(bin).toHaveBeenCalledTimes(1);
+			expect(interval.rows(1)).toHaveLength(8);
+			expect(bin).toHaveBeenCalledTimes(9);
+			expect(slice.mock.calls).toEqual([[0, bytes.length]]);
+			expect(read).toHaveBeenCalledTimes(1);
+		} finally {
+			bin.mockRestore();
+		}
+	});
+
+	it("bounds a full interval at 2 MiB, then isolates the short final read and its offsets", async () => {
+		const channels = 16;
+		const stride = channels * 2;
+		const count = (2 * 1024 ** 2) / stride;
+		const bytes = Buffer.alloc((count + 1) * stride);
+		bytes.writeInt16LE(-32768, count * stride - 2);
+		bytes.writeInt16LE(32767, bytes.length - 2);
+		const file = blob(bytes);
+		const slice = vi.spyOn(file, "slice");
+		const source = {
+			file,
+			dataStart: 0,
+			frames: count + 1,
+			channels,
+			sampleRate: 192000,
+			bitDepth: 16,
+		};
+		const interval = await readPcmInterval(source, 0);
+		const tail = await readPcmInterval(source, count);
+		expect(interval.frameCount).toBe(count);
+		expect(interval.bytesRead).toBe(2 * 1024 ** 2);
+		expect(interval.peaks.at(-1)).toEqual({
+			sample: -32768,
+			offset: count - 1,
+		});
+		expect(tail.frameCount).toBe(1);
+		expect(tail.bytesRead).toBe(stride);
+		expect(tail.peaks.at(-1)).toEqual({ sample: 32767, offset: 0 });
+		expect(tail.rows(16)[0]?.peak).toBe(32767);
+		expect(interval.rows(16)[0]?.bins.at(-1)).toEqual({ min: -32768, max: 0 });
+		expect(slice.mock.calls).toEqual([
+			[0, count * stride],
+			[count * stride, bytes.length],
+		]);
+	});
+
+	it("rejects invalid ranges, incomplete reads and cancellation, and validates pages in memory", async () => {
+		const source = stereo(new Uint8Array(6), 24);
+		const slice = vi.spyOn(source.file, "slice");
+		for (const start of [-1, 0.5, 1, Number.NaN])
+			await expect(readPcmInterval(source, start)).rejects.toThrow(
+				"Invalid PCM window",
+			);
+		await expect(readPcmInterval({ ...source, frames: 2 }, 0)).rejects.toThrow(
+			"Invalid PCM source",
+		);
+		const canceled = new AbortController();
+		canceled.abort();
+		await expect(
+			readPcmInterval(source, 0, canceled.signal),
+		).rejects.toMatchObject({ name: "AbortError" });
+		expect(slice).not.toHaveBeenCalled();
+		slice.mockReturnValueOnce(blob(new Uint8Array(5)));
+		await expect(readPcmInterval(source, 0)).rejects.toThrow(
+			"Incomplete PCM window",
+		);
+		const pending = new AbortController();
+		const read = readPcmInterval(source, 0, pending.signal);
+		pending.abort();
+		await expect(read).rejects.toMatchObject({ name: "AbortError" });
+		const interval = await readPcmInterval(source, 0);
+		slice.mockClear();
+		for (const first of [0, 1.5, 3, Number.NaN])
+			expect(() => interval.rows(first)).toThrow("Invalid PCM window");
+		expect(interval.rows(2)).toHaveLength(1);
+		expect(slice).not.toHaveBeenCalled();
 	});
 });

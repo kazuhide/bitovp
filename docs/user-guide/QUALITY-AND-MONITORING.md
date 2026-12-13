@@ -18,6 +18,23 @@ provide Live Units or a sum across overlapping labels.
 For failures, use the job/channel lists and system queue status rather than
 assuming the usage dashboard is an incident monitor.
 
+## Browse visual evidence in File QC
+
+Open a finished report in **File QC** (`/qc/files`) and choose **Show visual
+evidence** below the monitor. Up to six saved images appear in time order.
+Select an image to move the timeline and finding details to its start.
+Use the left and right arrows on an image to step across pages. The page
+buttons select the first image in the adjacent group. **A/B** opens the
+linked video comparison where available. Browsing images alone loads no
+video.
+
+The count and duration cover **loaded findings with an image and a timed
+interval** matching the current filters. A shared millisecond counts once,
+even when the findings appear on different pages. An unavailable image
+keeps its timing and shows an error. Use **Open only** to exclude reviewed
+findings. Ignored regions and review decisions still follow the report
+rules. This display does not recalculate the verdict.
+
 ## Compare video in File QC
 
 Open a finished output in **File QC** (`/qc/files`) and select a timed video
@@ -62,11 +79,23 @@ measurements and leaves findings, approvals and publication decisions intact.
 For local audio, open **ADM BWF inspection**. Choosing a file checks metadata.
 Select **Show PCM waveforms** to read a single interval of 16-, 24- or 32-bit
 integer PCM. Use the arrow buttons or slider to inspect another interval.
-Each read covers at most one second, 96,000 sample frames and 2 MiB. Groups
-show up to eight physical channels. The dBFS value is the largest absolute
-sample in that interval. Digital silence means every sample in that channel
-and interval is zero. The browser keeps the audio on the device and excludes
-waveforms from the metadata JSON.
+Each read covers at most one second, 96,000 sample frames and 2 MiB.
+
+- **Highest peak** selects the physical channel with the largest absolute
+  sample in the interval. Ties go to the lowest channel number. **Silent
+  channels** cycles through channels whose samples are all zero in this
+  interval. Both controls consider channels outside the current view.
+- Select a meter or use the arrow keys to inspect a channel. Meters show up
+  to 16 channels and waveforms show eight at a time. Changing channels reuses
+  the same audio bytes. The channel arrows move to the next group of eight.
+- The vertical marker identifies the waveform column containing the first peak.
+  The readout gives its signed PCM value and the exact sample index, counting
+  from zero at the start of the file. Silent channels have no peak marker.
+  Meter bars span −60 to 0 dBFS. Use the numeric value for quieter signals.
+
+These are sample peaks for the current interval. A reading near 0 dBFS alone
+does not establish clipping. The browser keeps audio on the device. The
+metadata JSON excludes peak readings and waveforms.
 
 ## Measure quality
 

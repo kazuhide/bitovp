@@ -10,6 +10,8 @@ const payload = {
 };
 function fixture() {
 	const upsert = vi.fn().mockResolvedValue({});
+	const findMany = vi.fn().mockResolvedValue([]);
+	const dbNow = new Date("2026-09-06T12:00:00Z");
 	const cursor = vi.fn().mockResolvedValue({});
 	const updateCursor = vi.fn().mockResolvedValue({ count: 1 });
 	const listDaily = vi.fn().mockResolvedValue([]);
@@ -23,11 +25,12 @@ function fixture() {
 	const transaction = vi.fn(async (fn) =>
 		fn({
 			$queryRaw: queryRaw,
-			usageDailyStatistic: { upsert },
+			usageDailyStatistic: { upsert, findMany },
 			usageSweepCursor: { upsert: cursor, updateMany: updateCursor },
 		}),
 	);
 	const prisma = {
+		$queryRaw: vi.fn(async () => [{ now: dbNow }]),
 		$transaction: transaction,
 		bitmovinAccount: {
 			findUnique: vi.fn().mockResolvedValue({ id: payload.accountId }),
@@ -44,6 +47,8 @@ function fixture() {
 	};
 	return {
 		upsert,
+		findMany,
+		dbNow,
 		cursor,
 		listDaily,
 		providerFor,
@@ -70,6 +75,34 @@ describe("statistics history import", () => {
 		expect(f.job.progress).toMatchObject({
 			completedChunks: 4,
 			totalChunks: 4,
+			rowsUpserted: 52,
+		});
+	});
+
+	it("keeps newer daily totals even when an earlier backfill responds last", async () => {
+		const f = fixture();
+		f.findMany.mockResolvedValueOnce([{ date: new Date("2024-01-02") }]);
+		await createUsageBackfillProcessor(f)(f.job);
+		expect(f.findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					bitmovinAccountId: payload.accountId,
+					kind: "VOD",
+					fetchedAt: { gte: f.dbNow },
+				}),
+			}),
+		);
+		expect(f.upsert).toHaveBeenCalledTimes(51);
+		expect(f.upsert).not.toHaveBeenCalledWith(
+			expect.objectContaining({
+				create: expect.objectContaining({
+					kind: "VOD",
+					date: new Date("2024-01-02"),
+				}),
+			}),
+		);
+		expect(f.job.progress).toMatchObject({
+			completedChunks: 4,
 			rowsUpserted: 52,
 		});
 	});

@@ -10,6 +10,7 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient, AppTransactionClient } from "@bitovp/db";
 import { advanceUsageSweepCursor } from "./cursor";
+import { storeUsageDays, usageReadTime } from "./statistics-store";
 import {
 	completeUsageWindow,
 	USAGE_SWEEP_CHUNK_DAYS,
@@ -91,38 +92,22 @@ export function createUsageBackfillProcessor(deps: {
 				) {
 					const endCandidate = addUtcDays(start, USAGE_SWEEP_CHUNK_DAYS - 1);
 					const end = endCandidate < data.to ? endCandidate : data.to;
+					const fetchedAt = await usageReadTime(deps.prisma);
 					const rows = completeUsageWindow(
 						await provider.listDaily(kind, start, end),
 						start,
 						end,
 					);
-					const fetchedAt = new Date();
 					await deps.prisma.$transaction(async (tx) => {
 						// Reset removes this row before deleting statistics. Holding its
 						// lock through the writes closes the check/delete/write race.
 						await assertOwner(tx);
-						for (const raw of rows) {
+						const days = rows.map((raw) => {
 							const day = summarizeProviderDay(kind, raw);
 							if (!day) throw new Error("Invalid statistics date");
-							const snapshot = {
-								bytesEncoded: day.bytesEncoded,
-								timeEncodedS: day.timeEncodedS,
-								bytesEgress: day.bytesEgress,
-								billableMinutes: day.billableMinutes,
-								breakdown: day.breakdown,
-								fetchedAt,
-							};
-							const key = {
-								bitmovinAccountId: data.accountId,
-								date: utcDayStart(day.date),
-								kind,
-							};
-							await tx.usageDailyStatistic.upsert({
-								where: { bitmovinAccountId_date_kind: key },
-								create: { ...key, ...snapshot },
-								update: snapshot,
-							});
-						}
+							return day;
+						});
+						await storeUsageDays(tx, data.accountId, kind, days, fetchedAt);
 						if (data.automatic)
 							await advanceUsageSweepCursor(
 								tx,
@@ -134,6 +119,8 @@ export function createUsageBackfillProcessor(deps: {
 					});
 					progress.through[kind] = end;
 					progress.completedChunks += 1;
+					// The checkpoint counts covered dates, including dates for which a
+					// newer snapshot was already committed during the provider read.
 					progress.rowsUpserted += rows.length;
 					await job.updateProgress(progress);
 				}

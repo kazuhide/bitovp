@@ -39,11 +39,21 @@ function fakePrisma(
 		cursorRows.find(
 			(c) => c.bitmovinAccountId === accountId && c.kind === kind,
 		);
-	return {
+	const dbNow = vi.fn(() => NOW);
+	const fixture = {
 		rows,
 		cursorRows,
 		upserts,
+		dbNow,
 		prisma: {
+			$queryRaw: async (sql: TemplateStringsArray, id?: string) =>
+				sql.join("").includes("clock_timestamp()")
+					? [{ now: dbNow() }]
+					: id && accounts.includes(id)
+						? [{ id }]
+						: [],
+			$transaction: async (fn: (tx: AppPrismaClient) => Promise<unknown>) =>
+				fn(fixture.prisma),
 			bitmovinAccount: { findMany: async () => accounts.map((id) => ({ id })) },
 			usageSweepCursor: {
 				updateMany: async (args: {
@@ -73,7 +83,9 @@ function fakePrisma(
 				}) => {
 					const k = args.where.bitmovinAccountId_kind;
 					const c = cursorOf(k.bitmovinAccountId, k.kind);
-					return c ? { sweptThrough: c.sweptThrough } : null;
+					return c
+						? { sweptThrough: c.sweptThrough, sweptAt: c.sweptAt }
+						: null;
 				},
 				upsert: async (args: {
 					where: {
@@ -90,6 +102,25 @@ function fakePrisma(
 				},
 			},
 			usageDailyStatistic: {
+				findMany: async ({
+					where,
+				}: {
+					where: {
+						bitmovinAccountId: string;
+						kind: string;
+						date: { in: Date[] };
+						fetchedAt: { gte: Date };
+					};
+				}) =>
+					rows.filter(
+						(r) =>
+							r.bitmovinAccountId === where.bitmovinAccountId &&
+							r.kind === where.kind &&
+							where.date.in.some(
+								(d) => d.getTime() === (r.date as Date).getTime(),
+							) &&
+							(r.fetchedAt as Date) >= where.fetchedAt.gte,
+					),
 				upsert: async (args: {
 					where: { bitmovinAccountId_date_kind: Row };
 					create: Row;
@@ -110,6 +141,7 @@ function fakePrisma(
 			},
 		} as unknown as AppPrismaClient,
 	};
+	return fixture;
 }
 const NOW = new Date("2026-09-06T12:00:00Z");
 const day = (key: string) => new Date(`${key}T00:00:00.000Z`);
@@ -190,6 +222,125 @@ it("propagates enumeration failures and requests a bounded retry for partial pro
 			now: () => NOW,
 		}),
 	).resolves.toBe(true);
+});
+
+it("retries only failed account/kind pairs across midnight and keeps the earliest six-hour refresh after recovery", async () => {
+	const db = fakePrisma(["healthy", "partial"]);
+	const first = new Date("2026-09-06T23:58:00Z").getTime();
+	let elapsed = 0;
+	const calls = new Set<string>();
+	const providers: string[] = [];
+	let fail = true;
+	const tick = () =>
+		runScheduledUsageSweep({
+			prisma: db.prisma,
+			log: () => {},
+			now: () => new Date(first + elapsed),
+			providerFor: async (id) => {
+				providers.push(id);
+				return {
+					listDaily: async (kind, from) => {
+						calls.add(`${id}/${kind}`);
+						if (fail && id === "partial" && kind === "LIVE")
+							throw new Error("offline");
+						return [{ date: from }];
+					},
+				};
+			},
+		});
+	expect(await tick()).toEqual({ retryAfterMs: 300_000 });
+	const saved = db.upserts.length;
+	providers.length = 0;
+	calls.clear();
+	elapsed = 300_000;
+	expect(await tick()).toEqual({ retryAfterMs: 300_000 });
+	expect(providers).toEqual(["partial"]);
+	expect([...calls]).toEqual(["partial/LIVE"]);
+	expect(db.upserts).toHaveLength(saved);
+	fail = false;
+	elapsed = 600_000;
+	expect(await tick()).toEqual({
+		retryAfterMs: USAGE_SWEEP_INTERVAL_MS - elapsed,
+	});
+	expect([...calls]).toEqual(["partial/LIVE"]);
+	calls.clear();
+	elapsed = USAGE_SWEEP_INTERVAL_MS;
+	expect(await tick()).toEqual({ retryAfterMs: 600_000 });
+	expect([...calls]).toEqual(["healthy/VOD", "healthy/LIVE", "partial/VOD"]);
+});
+
+it("keeps a partially stored historical chunk eligible on the five-minute retry", async () => {
+	const db = fakePrisma(["acct"]);
+	const calls: string[] = [];
+	const tick = () =>
+		runScheduledUsageSweep({
+			prisma: db.prisma,
+			log: () => {},
+			providerFor: async () => ({
+				listDaily: async (kind, from) => {
+					calls.push(`${kind}/${from}`);
+					if (calls.length === 2) throw new Error("interrupted");
+					return [];
+				},
+			}),
+		});
+	expect(await tick()).toEqual({ retryAfterMs: 300_000 });
+	const initial = calls.length;
+	db.dbNow.mockReturnValue(new Date(NOW.getTime() + 300_000));
+	expect(await tick()).toEqual({
+		retryAfterMs: USAGE_SWEEP_INTERVAL_MS - 300_000,
+	});
+	expect(calls.slice(initial)).toEqual([
+		"VOD/2026-06-30",
+		"VOD/2026-07-25",
+		"VOD/2026-08-19",
+	]);
+});
+
+it.each([
+	0, 60_000,
+])("keeps the committed answer when another replica returns after %d ms", async (elapsed) => {
+	const db = fakePrisma(["acct"]);
+	const later = new Date(NOW.getTime() + elapsed);
+	let signalRead!: () => void;
+	let resume!: () => void;
+	const reading = new Promise<void>((resolve) => {
+		signalRead = resolve;
+	});
+	const released = new Promise<void>((resolve) => {
+		resume = resolve;
+	});
+	const tick = (stale: boolean) =>
+		runScheduledUsageSweep({
+			prisma: db.prisma,
+			log: () => {},
+			providerFor: async () => ({
+				listDaily: async (kind, from) => {
+					if (stale && kind === "VOD") {
+						signalRead();
+						await released;
+					}
+					return [{ date: from, bytesEncoded: stale ? 1 : 42 }];
+				},
+			}),
+		});
+	const old = tick(true);
+	await reading;
+	db.dbNow.mockReturnValue(later);
+	await tick(false);
+	const writes = db.upserts.length;
+	resume();
+	await old;
+	expect(writes).toBeGreaterThan(0);
+	expect(db.upserts).toHaveLength(writes);
+	expect(
+		db.rows.every((r) => r.bytesEncoded === 42 && r.fetchedAt === later),
+	).toBe(true);
+	expect(
+		db.cursorRows.every(
+			(r) => (r.sweptAt as Date).getTime() === later.getTime(),
+		),
+	).toBe(true);
 });
 
 describe("usageSweepFrom", () => {
@@ -617,6 +768,28 @@ describe("createUsageStatisticsProvider", () => {
 	const deps = {
 		revealBitmovinAccount: async () => ({ apiKey: "k", tenantOrgId: null }),
 	};
+	it("preserves a streaming 429 through the real SDK and stops the tenant pass", async () => {
+		const cancel = vi.fn();
+		const send = vi.fn(
+			async () => new Response(new ReadableStream({ cancel }), { status: 429 }),
+		);
+		vi.stubGlobal("fetch", send);
+		try {
+			const db = fakePrisma(["acct", "later"]);
+			const result = await runScheduledUsageSweep({
+				prisma: db.prisma,
+				providerFor: createUsageStatisticsProvider(deps),
+				log: () => {},
+			});
+			expect(result).toEqual({ retryAfterMs: 300_000 });
+			expect(send).toHaveBeenCalledOnce();
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(db.cursorRows).toHaveLength(0);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("stores separate provider HD units alongside live daily data, and uses UTC query dates", async () => {
 		const { api } = fakeApi(() => ({
 			items: [{ date: "2026-09-07", timeEncoded: 123000 }],

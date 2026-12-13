@@ -638,6 +638,183 @@ const loudnessRow = {
 const readSeries = (query = "series=audio&track=1") =>
 	detail(req(`jobs/${id}?${query}`), jobParams());
 
+const intake = { ...seriesJob, id: referenceQcJobId, organizationId: org };
+const output = {
+	id,
+	organizationId: org,
+	direction: "OUTPUT",
+	mode: "FULL",
+	status: "FINISHED",
+	referenceQcJobId,
+	referenceQcJob: intake,
+};
+
+it("reads the sole measured intake ordinal through its tenant-bound output, without source access", async () => {
+	mocks.context.mockResolvedValue(context("VIEWER"));
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(output);
+	mocks.prisma.$queryRaw.mockResolvedValue([loudnessRow, phaseRow]);
+	const response = await readSeries("series=reference");
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+	expect(await response.json()).toEqual({
+		referenceQcJobId,
+		tracks: [{ ordinal: 1, stream: 7 }],
+		audio: {
+			track: 1,
+			streamIndex: 7,
+			durationMs: 9000,
+			partial: false,
+			loudness: [loudnessPoint],
+			phase: [phasePoint],
+		},
+	});
+	expect(mocks.prisma.fileQcJob.findUnique).toHaveBeenCalledExactlyOnceWith({
+		where: { id, organizationId: org },
+		select: expect.objectContaining({
+			referenceQcJob: {
+				select: expect.objectContaining({ signalSummary: true }),
+			},
+		}),
+	});
+	expect(mocks.prisma.$queryRaw.mock.calls[0]).toEqual(
+		expect.arrayContaining([org, referenceQcJobId, "a1"]),
+	);
+	expect(mocks.prisma.fileQcFinding.findMany).not.toHaveBeenCalled();
+	expect(mocks.getCredential).not.toHaveBeenCalled();
+	expect(mocks.browser).not.toHaveBeenCalled();
+});
+
+it("requires a choice among measured intake tracks and preserves partial evidence from that ordinal", async () => {
+	const summary = intake.signalSummary;
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		...output,
+		referenceQcJob: {
+			...intake,
+			signalSummary: {
+				...summary,
+				audio: [
+					...summary.audio,
+					{ ...summary.audio[1], track: { stream: 9, isDolbyE: false } },
+				],
+			},
+		},
+	});
+	const tracks = [
+		{ ordinal: 1, stream: 7 },
+		{ ordinal: 2, stream: 9 },
+	];
+	expect(await (await readSeries("series=reference")).json()).toEqual({
+		referenceQcJobId,
+		tracks,
+		audio: null,
+	});
+	for (const track of [0, 9])
+		expect((await readSeries(`series=reference&track=${track}`)).status).toBe(
+			404,
+		);
+	expect(mocks.prisma.$queryRaw).not.toHaveBeenCalled();
+	mocks.prisma.$queryRaw.mockResolvedValue([phaseRow]);
+	expect(await (await readSeries("series=reference&track=2")).json()).toEqual({
+		referenceQcJobId,
+		tracks,
+		audio: {
+			track: 2,
+			streamIndex: 9,
+			durationMs: 9000,
+			partial: true,
+			loudness: [],
+			phase: [phasePoint],
+		},
+	});
+	expect(mocks.prisma.$queryRaw.mock.calls[0]).toEqual(
+		expect.arrayContaining([org, referenceQcJobId, "a2"]),
+	);
+});
+
+it("accepts only an authorized reference selection without client-supplied job IDs", async () => {
+	for (const suffix of [
+		"&series=audio",
+		"&track=0&track=1",
+		"&track=01",
+		"&track=-1",
+		"&track=128",
+		"&track=",
+		`&findingCursor=${findingId}`,
+		`&referenceQcJobId=${id}`,
+	]) {
+		expect((await readSeries(`series=reference${suffix}`)).status).toBe(400);
+	}
+	mocks.context.mockResolvedValueOnce({ ...context("VIEWER"), tenant: null });
+	expect((await readSeries("series=reference")).status).toBe(403);
+	mocks.disabled.mockResolvedValueOnce(new Response(null, { status: 404 }));
+	expect((await readSeries("series=reference")).status).toBe(404);
+	expect(mocks.prisma.fileQcJob.findUnique).not.toHaveBeenCalled();
+});
+
+it("requires an intact same-tenant full output-to-intake link and visibility of both reports", async () => {
+	for (const job of [
+		null,
+		{ ...output, referenceQcJobId: null },
+		{ ...output, referenceQcJob: null },
+		{ ...output, referenceQcJobId: ordinaryIntakeReportId },
+		{ ...output, direction: "INTAKE" },
+		{ ...output, referenceQcJob: { ...intake, direction: "OUTPUT" } },
+		...[
+			{ status: "ANALYZING" },
+			{ mode: "FAST_STRUCTURAL" },
+			{ organizationId: credentialId },
+			{ triggerKey: publicationJob.triggerKey },
+		].flatMap((change) => [
+			{ ...output, ...change },
+			{ ...output, referenceQcJob: { ...intake, ...change } },
+		]),
+	]) {
+		for (const auth of [context("VIEWER"), context("ADMIN", true)]) {
+			mocks.context.mockResolvedValueOnce(auth);
+			mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce(job);
+			expect((await readSeries("series=reference")).status).toBe(404);
+		}
+	}
+	expect(mocks.prisma.$queryRaw).not.toHaveBeenCalled();
+});
+
+it("rejects an ambiguous intake inventory and missing measurements", async () => {
+	const summary = intake.signalSummary;
+	const [excluded, measured] = summary.audio;
+	for (const audio of [
+		[],
+		[excluded],
+		[measured, measured],
+		[measured, null],
+		[{ ...measured, loudnessSampleCount: 0, phaseSampleCount: 0 }],
+	]) {
+		mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({
+			...output,
+			referenceQcJob: { ...intake, signalSummary: { ...summary, audio } },
+		});
+		expect((await readSeries("series=reference")).status).toBe(404);
+	}
+	expect(mocks.prisma.$queryRaw).not.toHaveBeenCalled();
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(output);
+	mocks.prisma.$queryRaw.mockResolvedValueOnce([]);
+	expect((await readSeries("series=reference")).status).toBe(404);
+	mocks.prisma.$queryRaw.mockResolvedValueOnce([
+		{
+			...loudnessRow,
+			samplesGzip: null,
+			samplesJson: [
+				{
+					atMs: 999,
+					momentaryCentiLufs: null,
+					shortTermCentiLufs: null,
+					integratedCentiLufs: null,
+				},
+			],
+		},
+	]);
+	expect((await readSeries("series=reference")).status).toBe(404);
+});
+
 it("reads one audio ordinal under the tenant and retains independent clocks, null and zero", async () => {
 	mocks.context.mockResolvedValue(context("VIEWER"));
 	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(seriesJob);

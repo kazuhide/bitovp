@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import type { AdmReport } from "./adm/inspect";
+import type { PcmSource } from "./adm/pcm";
+import { PcmWaveform } from "./adm/pcm-waveform";
 
 function exportReport(report: AdmReport) {
 	const link = document.createElement("a");
@@ -129,7 +131,7 @@ function ChannelMap({ report }: { report: AdmReport }) {
 	);
 }
 
-function AdmResults({ report }: { report: AdmReport }) {
+function AdmResults({ report, pcm }: { report: AdmReport; pcm?: PcmSource }) {
 	const { t } = useT();
 	return (
 		<div className="space-y-3">
@@ -186,6 +188,7 @@ function AdmResults({ report }: { report: AdmReport }) {
 					))}
 				</ul>
 			) : null}
+			{pcm ? <PcmWaveform source={pcm} /> : null}
 			{report.tracks.length ? <ChannelMap report={report} /> : null}
 			<p className="text-xs text-zinc-400">{t("fileQc.adm.scope")}</p>
 		</div>
@@ -200,6 +203,7 @@ export function AdmReview() {
 	const [selection, setSelection] = useState<{
 		file: File;
 		report?: AdmReport;
+		pcm?: PcmSource;
 	} | null>(null);
 	const [error, setError] = useState<"single" | "read" | null>(null);
 	useEffect(() => () => active.current?.abort(), []);
@@ -217,10 +221,10 @@ export function AdmReview() {
 		active.current = controller;
 		setSelection({ file });
 		try {
-			const { inspectAdm } = await import("./adm/inspect");
+			const { inspectAdmSource } = await import("./adm/inspect");
 			if (controller.signal.aborted) return;
-			const report = await inspectAdm(file, controller.signal);
-			if (!controller.signal.aborted) setSelection({ file, report });
+			const { report, pcm } = await inspectAdmSource(file, controller.signal);
+			if (!controller.signal.aborted) setSelection({ file, report, pcm });
 		} catch {
 			if (!controller.signal.aborted) {
 				setError("read");
@@ -305,7 +309,7 @@ export function AdmReview() {
 			) : null}
 			{selection ? (
 				selection.report ? (
-					<AdmResults report={selection.report} />
+					<AdmResults report={selection.report} pcm={selection.pcm} />
 				) : (
 					<p role="status" className="text-sm text-zinc-300">
 						{t("fileQc.adm.inspecting")}

@@ -16,7 +16,10 @@ import {
 	canPreviewFileQcFindings,
 	FILE_QC_PLAYBACK_SOURCE_SELECT,
 } from "@/lib/server/file-qc-playback";
-import { readFileQcAudioSeries } from "@/lib/server/file-qc-series";
+import {
+	readFileQcAudioReference,
+	readFileQcAudioSeries,
+} from "@/lib/server/file-qc-series";
 import {
 	invalidIdResponse,
 	jsonError,
@@ -43,8 +46,13 @@ export async function GET(req: Request, { params }: RouteParams) {
 		if (!cursor.success) return validationError(cursor.error);
 		if (query.has("series") || query.has("track")) {
 			const track = query.get("track") ?? "0";
+			const reference = query.get("series") === "reference";
 			if (
-				query.get("series") !== "audio" ||
+				(!reference && query.get("series") !== "audio") ||
+				(reference &&
+					[...query.keys()].some(
+						(key) => key !== "series" && key !== "track",
+					)) ||
 				query.getAll("series").length !== 1 ||
 				query.getAll("track").length > 1 ||
 				!/^(0|[1-9]\d{0,2})$/u.test(track) ||
@@ -53,6 +61,19 @@ export async function GET(req: Request, { params }: RouteParams) {
 			)
 				return jsonError(400, "Invalid audio series selection");
 			const { organizationId } = auth.tenant;
+			if (reference) {
+				const result = await readFileQcAudioReference(
+					prisma,
+					organizationId,
+					id,
+					auth.canReadPublicationStorage,
+					query.has("track") ? Number(track) : undefined,
+				);
+				if (!result) return jsonError(404, "File QC audio reference not found");
+				return NextResponse.json(result, {
+					headers: { "Cache-Control": "no-store" },
+				});
+			}
 			const job = await prisma.fileQcJob.findUnique({
 				where: { id, organizationId },
 				select: {

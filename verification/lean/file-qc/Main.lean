@@ -113,6 +113,8 @@ private def runRequest (json : Json) : Except String Json := do
   | "chooseAcquisition" => evaluate input chooseAcquisition
   | "acquisitionEvidence" => evaluate input mayAcceptAcquisitionEvidence
   | "admCoverage" => evaluate input AdmCoverage.check
+  | "reviewDelta" => evaluate input ReviewDeltaInput.evaluate
+  | "pcmExtrema" => evaluate input pcmExtrema
   | "sampledFieldOrder" => evaluate input SampledFieldOrderInput.evaluate
   | "artifactConstraint" => evaluate input evaluateArtifactCheck
   | "artifactFinding" => evaluate input fun (i : ArtifactFindingInput) =>

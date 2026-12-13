@@ -802,6 +802,14 @@ evidence, gaps between samples or unavailable expected data. Each metric contain
 observations. Requests for an unavailable track or a restricted staging report
 return 404. Omit `findingCursor` when requesting audio.
 
+Use `GET /api/file-qc/jobs/<output-id>?series=reference` to compare a finished
+full output with its linked intake. The response includes `referenceQcJobId`,
+the measured intake `tracks` with their `ordinal` and `stream`, and `audio` in
+the format above. For multiple tracks, `audio` is null until you add
+`&track=<intake-ordinal>`. A single measured track is selected automatically.
+Only the linked, finished full intake in the same organization is eligible.
+An inaccessible report or unavailable measurement returns 404.
+
 An OPERATOR can submit `{\"credentialId\":\"<id>\",\"bucket\":\"input\",\"objectKey\":\"master.mov\"}`
 to `POST /api/file-qc/jobs`. The default direction is `INTAKE`.
 For `OUTPUT`, supply `referenceQcJobId` to compare with an intake report and

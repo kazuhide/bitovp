@@ -13,3 +13,10 @@ export type FileQcAudioSeries = {
 	}[];
 	phase: { atMs: number; correlationMilli: number }[];
 };
+
+/** The output report pins the intake. Multiple measured tracks require an explicit selection. */
+export type FileQcAudioReference = {
+	referenceQcJobId: string;
+	tracks: { ordinal: number; stream: number }[];
+	audio: FileQcAudioSeries | null;
+};

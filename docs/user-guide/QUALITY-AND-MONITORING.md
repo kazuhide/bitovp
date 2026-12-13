@@ -18,6 +18,31 @@ provide Live Units or a sum across overlapping labels.
 For failures, use the job/channel lists and system queue status rather than
 assuming the usage dashboard is an incident monitor.
 
+## Review audio in File QC
+
+In **File QC** (`/qc/files`), open a finished output with a linked intake.
+Select an output stream with measurements and choose **Compare with input**.
+When the input has several measured streams, choose the one to compare.
+The blue dashed trace represents input and the solid green trace represents
+output. Select momentary or short-term loudness, or stereo phase.
+
+Both traces start at their respective file origins. The clock follows the
+output. Check the two sample times before interpreting a change, especially
+after trimming or adding a slate. File QC shows a difference only for matching
+measurement timestamps. **Zoom to interval** limits the largest-change search
+to the visible time range. A missing reading stays blank. If the input is
+unavailable, you can continue reviewing the output. This view reads saved
+measurements and leaves findings, approvals and publication decisions intact.
+
+For local audio, open **ADM BWF inspection**. Choosing a file checks metadata.
+Select **Show PCM waveforms** to read a single interval of 16-, 24- or 32-bit
+integer PCM. Use the arrow buttons or slider to inspect another interval.
+Each read covers at most one second, 96,000 sample frames and 2 MiB. Groups
+show up to eight physical channels. The dBFS value is the largest absolute
+sample in that interval. Digital silence means every sample in that channel
+and interval is zero. The browser keeps the audio on the device and excludes
+waveforms from the metadata JSON.
+
 ## Measure quality
 
 For opt-in local GPU work, see [experimental GPU quality measurement](./GPU-QUALITY.md).

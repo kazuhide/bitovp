@@ -29,13 +29,11 @@ import {
 } from "./review-clock";
 import { findingLabel } from "./review-label";
 import { ReviewNavigator } from "./review-navigator";
+import { reviewAudioKey } from "./review-reference";
 import { ReviewScreen } from "./review-screen";
 import { ReviewTimeline } from "./review-timeline";
 
-export const reviewAudioKey = (
-	organizationId: string | undefined,
-	jobId: string,
-) => ["file-qc-audio", organizationId, jobId] as const;
+export { reviewAudioKey };
 
 type Props = {
 	job: FileQcDetail;
@@ -259,6 +257,21 @@ export function ReviewStudio({
 			</div>
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
+					reference={
+						job.direction === "OUTPUT" &&
+						job.referenceQcJobId &&
+						organizationId &&
+						track &&
+						series.data &&
+						!series.isError
+							? {
+									outputId: job.id,
+									inputId: job.referenceQcJobId,
+									organizationId,
+									outputTrack: track.ordinal,
+								}
+							: undefined
+					}
 					durationMs={duration}
 					items={items}
 					selected={selected}

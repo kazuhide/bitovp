@@ -15,6 +15,7 @@ import {
 } from "@/lib/creation-submission-contract";
 import { renderWithQuery } from "@/test/render";
 import type { WorkOrderPreview, WorkOrderPreviewRequest } from "./contract";
+import { intakeCopy } from "./copy";
 import { IntakeClient } from "./intake-client";
 
 const apiFetch = vi.fn();
@@ -115,7 +116,7 @@ function network({
 }
 
 function form() {
-	return renderWithQuery(<IntakeClient />);
+	return renderWithQuery(<IntakeClient copy={intakeCopy("en")} />);
 }
 
 function documentField() {

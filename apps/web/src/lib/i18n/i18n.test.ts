@@ -230,7 +230,8 @@ describe("catalogue parity", () => {
 		// File QC review controls and ADM reference labels.
 		// Measured after adding input stream and waveform controls.
 		// Measured after adding video comparison controls.
-		pinWithDriftAid(short.size, 4293, "short");
+		// The VOD jobs list and work order intake share a localized title.
+		pinWithDriftAid(short.size, 4294, "short");
 	});
 
 	/**

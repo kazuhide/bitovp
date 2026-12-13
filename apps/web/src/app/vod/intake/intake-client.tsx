@@ -25,7 +25,7 @@ import {
 	workOrderCanQueue,
 	workOrderQueueMode,
 } from "./contract";
-import { type IntakeCopy, intakeCopy } from "./copy";
+import type { IntakeCopy } from "./copy";
 import { IntakeResults } from "./estimate-view";
 
 type ActiveReview = WorkOrderReviewedBatch & {
@@ -52,9 +52,8 @@ function formatError(error: unknown, copy: IntakeCopy) {
 	return subject ? `${cause} (${subject})` : cause;
 }
 
-export function IntakeClient() {
-	const { locale } = useT();
-	const copy = intakeCopy(locale);
+export function IntakeClient({ copy }: { copy: IntakeCopy }) {
+	const { locale, t } = useT();
 	const templates = useQuery({
 		queryKey: ["presets", "FULL_PLAN", "work-order-picker"],
 		queryFn: () => apiFetch<{ id: string; name: string }[]>("/api/presets"),
@@ -389,7 +388,9 @@ export function IntakeClient() {
 				>
 					{copy.back}
 				</Link>
-				<h1 className="font-semibold text-2xl text-zinc-50">{copy.title}</h1>
+				<h1 className="font-semibold text-2xl text-zinc-50">
+					{t("jobs.importWorkOrders")}
+				</h1>
 			</header>
 			<form onSubmit={preview}>
 				<fieldset disabled={disabled} className="space-y-5">

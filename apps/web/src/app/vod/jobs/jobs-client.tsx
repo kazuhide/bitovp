@@ -44,7 +44,6 @@ import {
 	readOperationListReturn,
 	recordOperationListOpen,
 } from "@/lib/operation-list-return";
-import { intakeCopy } from "../intake/copy";
 
 // The status contract lives in a UI-free module (`lib/job-status`) because the
 // server routes gate on the SAME `isActiveJobStatus`; re-exported here so every
@@ -153,7 +152,7 @@ function readStoredColumns(): Set<ColumnKey> {
 
 export function JobsClient() {
 	const qcVmafEnabled = useQcVmafEnabled();
-	const { t, locale } = useT();
+	const { t } = useT();
 	const organizationId = useDocumentOrganization();
 	const canOperate = useMutationAccess("vod.jobs.list");
 	const queryClient = useQueryClient();
@@ -405,7 +404,7 @@ export function JobsClient() {
 							href="/vod/intake"
 							className="inline-flex h-9 items-center rounded-md border border-zinc-700 px-4 font-medium text-sm text-zinc-100 hover:bg-zinc-800"
 						>
-							{intakeCopy(locale).title}
+							{t("jobs.importWorkOrders")}
 						</Link>
 						<Link
 							href="/vod/new"

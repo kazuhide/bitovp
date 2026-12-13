@@ -2704,6 +2704,7 @@ export const ja = {
 	jobs: {
 		columns: "表示列",
 		title: "VOD ジョブ",
+		importWorkOrders: "作業指示を取り込む",
 		newJob: "VOD ジョブを作成",
 		// QC gate column + filter .
 		qc: "QC",

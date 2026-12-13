@@ -86,6 +86,13 @@ export type LiveChannelDeps = {
 	prepareSlate?: SlatePreparer;
 };
 
+export class ChannelStateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ChannelStateError";
+	}
+}
+
 export type LiveChannelRow = NonNullable<
 	Awaited<ReturnType<AppPrismaClient["liveChannel"]["findUnique"]>>
 >;

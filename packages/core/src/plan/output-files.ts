@@ -39,6 +39,29 @@ function storageIdentity(output: PlanOutput): string {
 	]);
 }
 
+/** Use physical names where two different credentials may reach one object.
+ * A watch rule has resolved accounts before they are pinned on the plan. */
+export function outputsMayShareStorage(
+	left: PlanOutput,
+	right: PlanOutput,
+	azureAccounts?: ReadonlyMap<string, string>,
+): boolean {
+	if (left.kind === "AZURE" && right.kind === "AZURE") {
+		const a = left.expectedAccountName ?? azureAccounts?.get(left.credentialId);
+		const b =
+			right.expectedAccountName ?? azureAccounts?.get(right.credentialId);
+		return left.container === right.container && (!a || !b || a === b);
+	}
+	// A generic endpoint can alias a native bucket. Its host is held in the vault.
+	if (
+		(left.kind === "GENERIC_S3" || right.kind === "GENERIC_S3") &&
+		"bucket" in left &&
+		"bucket" in right
+	)
+		return left.bucket === right.bucket;
+	return storageIdentity(left) === storageIdentity(right);
+}
+
 export function outputFilePath(base: string, filename: string): string {
 	const parts: string[] = [];
 	for (const part of `${base}/${filename}`.split("/")) {

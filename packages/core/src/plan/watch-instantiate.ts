@@ -2,6 +2,7 @@ import { providersForIoKind } from "../credentials/io-kind-providers";
 import type { CredentialProviderId } from "../credentials/schemas";
 import { CREDENTIAL_PROVIDER_BROWSABLE } from "../credentials/schemas";
 import { collectDestinationPaths } from "./destinations";
+import { qcMirrorOutputCollisions } from "./output-file-collisions";
 import {
 	type EncodingPlan,
 	encodingPlanSchema,
@@ -171,11 +172,24 @@ export function watchSelfIntersectionIssues(
 		return [];
 	}
 	if (!safeWatchPath(rule.outputPrefixTemplate)) return [outputPathIssue()];
-	return watchOutputIntersectionIssues(
+	const issues = watchOutputIntersectionIssues(
 		parsed.data,
 		rule,
 		literalHead(rule.outputPrefixTemplate),
 	);
+	return issues.length
+		? issues
+		: watchQcOutputIssues(parsed.data, rule.azureOutputAccounts);
+}
+
+function watchQcOutputIssues(
+	plan: EncodingPlan,
+	azureAccounts?: ReadonlyMap<string, string>,
+): WatchTemplateIssue[] {
+	return qcMirrorOutputCollisions(plan, azureAccounts).map(({ message }) => ({
+		code: "OUTPUT_PATH",
+		message,
+	}));
 }
 
 // GCS has two authentication methods, as does S3. A generic S3 endpoint can
@@ -207,6 +221,18 @@ function watchOutputIntersectionIssues(
 	const source = namespace(plan.inputs[0]?.kind ?? "");
 	const issues: WatchTemplateIssue[] = [];
 	const accounts: WatchTemplateIssue[] = [];
+	const input = plan.inputs[0];
+	if (
+		input?.kind === "AZURE" &&
+		input.expectedAccountName &&
+		input.expectedAccountName !== rule.azureAccountName
+	) {
+		accounts.push({
+			code: "CREDENTIAL_PROVIDER",
+			message:
+				"The watched Azure input must match the storage account pinned by its preset.",
+		});
+	}
 	for (const output of plan.outputs) {
 		// Bind every Azure destination, including fan-out mirrors. Cross-cloud
 		// and disjoint-prefix jobs still need the account held through dispatch.
@@ -624,5 +650,7 @@ export function instantiateWatchPlan(
 			],
 		};
 	}
+	const collisions = watchQcOutputIssues(parsed.data);
+	if (collisions.length) return { ok: false, issues: collisions };
 	return { ok: true, plan: parsed.data, outputPrefix };
 }

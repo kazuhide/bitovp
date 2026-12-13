@@ -78,6 +78,138 @@ function plan(
 const collisions = (source: Parameters<typeof outputFileCollisions>[0]) =>
 	outputFileCollisions(source).map((issue) => issue.path);
 
+describe("compiler-generated QC mirrors", () => {
+	const file = mp4("full", "v1080", "media/qc", "v1080.mp4");
+	const collision = expect.objectContaining({
+		code: "PLAN_QC_MIRROR_OUTPUT_COLLISION",
+		level: "error",
+		message: expect.stringContaining("media/qc/v1080.mp4"),
+	});
+
+	it.each([
+		{ vmaf: true },
+		{ vmaf: false, psnr: true },
+		{ vmaf: false, banding: true },
+	])("rejects an implicit mirror that would overwrite its own delivery for %o", (metrics) => {
+		const source = plan([file], { qc: { ...metrics, mirrorPath: "media" } });
+		expect(validatePlan(source)).toContainEqual(collision);
+		expect(outputFileCollisions(source, "warning")).toContainEqual(collision);
+	});
+
+	it("only reserves the files that will be written", () => {
+		for (const qc of [
+			{ vmaf: true, only: true, mirrorPath: "media" },
+			{ vmaf: false, mirrorPath: "media" },
+			{ vmaf: true, mirrorPath: "other" },
+			{ vmaf: true },
+		])
+			expect(collisions(plan([file], { qc }))).toEqual([]);
+	});
+
+	const primary = mp4("full", "v1080", "media", "full.mp4");
+	const alias = {
+		...mp4("proxy", "v540", "media/qc", "v1080.mp4"),
+		destination: { outputKey: "alias", path: "/media//qc/" },
+	};
+	const origin = {
+		key: "origin",
+		kind: "S3",
+		credentialId: OUT,
+		bucket: "media",
+	};
+	const second = { ...origin, key: "alias", credentialId: OTHER };
+	const qc = { vmaf: true };
+	it("reserves the default mirror directory through storage aliases and delivery fan-out", () => {
+		for (const outputs of [
+			[origin, second],
+			[origin, { ...second, kind: "S3_ROLE_BASED" }],
+			[origin, { ...second, kind: "GENERIC_S3" }],
+			[
+				{ ...origin, kind: "GCS" },
+				{ ...second, kind: "GCS_SERVICE_ACCOUNT" },
+			],
+		])
+			expect(
+				outputFileCollisions(plan([primary, alias], { outputs, qc })),
+			).toContainEqual(collision);
+		for (const other of [
+			{ ...second, bucket: "elsewhere" },
+			{ ...second, kind: "GCS" },
+		]) {
+			const outputs = [origin, other];
+			expect(collisions(plan([primary, alias], { outputs, qc }))).toEqual([]);
+			expect(
+				outputFileCollisions(
+					plan([primary, alias], {
+						outputs: [
+							...outputs,
+							{ ...origin, key: "backup", bucket: "backup" },
+						],
+						deliveryMirrors: [{ outputKey: "backup" }],
+						qc,
+					}),
+				),
+			).toContainEqual(collision);
+		}
+	});
+
+	it("distinguishes Azure accounts by their pins even when credentials differ", () => {
+		const first = {
+			key: "origin",
+			kind: "AZURE",
+			credentialId: OUT,
+			container: "media",
+			expectedAccountName: "firstacct",
+		};
+		const second = { ...first, key: "alias", credentialId: OTHER };
+		expect(
+			outputFileCollisions(
+				plan([primary, alias], { outputs: [first, second], qc }),
+			),
+		).toContainEqual(collision);
+		expect(
+			collisions(
+				plan([primary, alias], {
+					outputs: [first, { ...second, expectedAccountName: "secondacct" }],
+					qc,
+				}),
+			),
+		).toEqual([]);
+	});
+
+	it("checks provider-generated segment names and encrypted outputs", () => {
+		const segment = {
+			key: "segments",
+			kind: "FMP4",
+			streamKey: "v540",
+			segmentNaming: "v%number%.mp4",
+			destination: { outputKey: "origin", path: "media/qc" },
+		};
+		expect(
+			outputFileCollisions(plan([primary, segment], { qc })),
+		).toContainEqual(collision);
+		const drm = [
+			{
+				key: "encrypted",
+				kind: "FAIRPLAY",
+				muxingKey: "proxy",
+				credentialId: OTHER,
+				iv: "0".repeat(32),
+				uri: "skd://key",
+				destination: { outputKey: "origin", path: "media/qc" },
+			},
+		];
+		expect(
+			outputFileCollisions(
+				plan([primary, mp4("proxy", "v540", "other", "v1080.mp4")], {
+					qc,
+					drm,
+				}),
+			),
+		).toContainEqual(collision);
+	});
+});
+
 describe("Segmented RAW output ownership", () => {
 	it.each([
 		"an extra muxing on one AAC rendition",
@@ -702,7 +834,11 @@ describe("files that only look alike", () => {
 			mp4("full", "v1080", "exports", "clip.mp4"),
 			mp4("proxy", "v540", "exports", "clip.mp4"),
 		]);
-		expect(collisions({ ...twice, qc: { only: true } })).toEqual([]);
+		expect(
+			collisions(
+				encodingPlanSchema.parse({ ...twice, qc: { vmaf: true, only: true } }),
+			),
+		).toEqual([]);
 	});
 });
 

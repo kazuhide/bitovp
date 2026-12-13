@@ -485,6 +485,25 @@ async function probeDistortedMetrics(
 	}
 }
 
+// QC reopens the vault after encoding. Bind the credentials we will actually
+// use for both listing and downloading to the account used for submission.
+async function resolveQcStorage(
+	deps: VmafProcessorDeps,
+	io: EncodingPlan["inputs"][number] | EncodingPlan["outputs"][number],
+	source: { credentialId: string; bucket: string },
+) {
+	const credential = await deps.resolveCredential(source.credentialId);
+	if (
+		io.kind === "AZURE" &&
+		io.expectedAccountName !== undefined &&
+		(credential.provider !== "AZURE_BLOB" ||
+			credential.config.accountName !== io.expectedAccountName)
+	) {
+		throw new Error("Azure storage account changed after submission");
+	}
+	return { credential, bucket: source.bucket };
+}
+
 /**
  * Resolves an input/output key to a download-ready (credential, bucket).
  *
@@ -516,10 +535,7 @@ async function resolveInputSource(
 			`VMAF reference download cannot use input "${inputKey}": ${source.reason}`,
 		);
 	}
-	return {
-		credential: await deps.resolveCredential(source.credentialId),
-		bucket: source.bucket,
-	};
+	return resolveQcStorage(deps, input, source);
 }
 
 async function resolveOutputSource(
@@ -537,10 +553,7 @@ async function resolveOutputSource(
 			`VMAF distorted download cannot use output "${outputKey}": ${source.reason}`,
 		);
 	}
-	return {
-		credential: await deps.resolveCredential(source.credentialId),
-		bucket: source.bucket,
-	};
+	return resolveQcStorage(deps, output, source);
 }
 
 export function createVmafProcessor(deps: VmafProcessorDeps) {

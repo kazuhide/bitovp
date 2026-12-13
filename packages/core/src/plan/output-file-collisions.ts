@@ -5,6 +5,7 @@ import {
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
 } from "../live/filename-language";
+import { enumerateQcMirrors } from "../vmaf/targets";
 import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
 	muxingSegmentNaming,
@@ -12,6 +13,8 @@ import {
 	outputFilePath,
 	outputStorageFilenameLanguages,
 	outputStorageKeys,
+	outputsMayShareStorage,
+	staticManifestOutputFiles,
 } from "./output-files";
 import {
 	closedFixedPerTitleResult,
@@ -30,13 +33,6 @@ import {
 	streamConditionsAreExclusive,
 } from "./stream-conditions";
 import type { PlanIssue } from "./validate";
-
-type Plan = Pick<EncodingPlan, "muxings" | "outputs" | "renditions"> &
-	Partial<
-		Pick<EncodingPlan, "drm" | "deliveryMirrors" | "perTitle" | "internal">
-	> & {
-		qc?: { only?: boolean };
-	};
 
 /**
  * The name of the one file a muxing writes, for the kinds that write one.
@@ -209,7 +205,7 @@ function fixedFilesOverlap(
 /** Compare actual file languages on each physical storage, including mirrors.
  * A DRM writer inherits its muxing's naming policies even if the muxing has
  * no clear destination. An AES key file reserves its referenced object. */
-function segmentedOutputCollisions(plan: Plan): PlanIssue[] {
+function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 	const drms = plan.drm ?? [];
 	const hasSegmentedRaw = plan.muxings.some(
 		({ kind }) => kind === "SEGMENTED_RAW",
@@ -402,6 +398,86 @@ function segmentedOutputCollisions(plan: Plan): PlanIssue[] {
 	return issues;
 }
 
+/** The compiler writes a video-only QC file in addition to the declared
+ * delivery. Even a conditional muxing must not overwrite that measurement.
+ * Watch rules run this before admission and again on the final rebased plan. */
+export function qcMirrorOutputCollisions(
+	plan: EncodingPlan,
+	azureAccounts?: ReadonlyMap<string, string>,
+): PlanIssue[] {
+	if (plan.qc?.only) return [];
+	const literal = { policyTokens: false, randomTokens: false };
+	const outputs = new Map(plan.outputs.map((output) => [output.key, output]));
+	const mirrors = enumerateQcMirrors(plan).map(({ destination, path }) => ({
+		output: outputs.get(destination.outputKey),
+		path: outputFilePath("", path),
+		pattern: outputFilenamePattern("", path, literal),
+	}));
+	if (!mirrors.length) return [];
+
+	const issues: PlanIssue[] = [];
+	function check(
+		destination: { outputKey: string; path: string },
+		name: string,
+		tokens: FilenameTokens,
+		path: string,
+	) {
+		const output = outputs.get(destination.outputKey);
+		if (!output) return;
+		const artifact = outputFilePath(destination.path, name);
+		const pattern =
+			(tokens.policyTokens || tokens.randomTokens) && resolvedLater(name)
+				? outputFilenamePattern(destination.path, name, tokens)
+				: undefined;
+		const conflict = mirrors.find(
+			(mirror) =>
+				mirror.output &&
+				(mirror.path === artifact ||
+					(pattern &&
+						outputFilenamePatternsOverlap(mirror.pattern, pattern, false))) &&
+				// Every writer also sends its file to every delivery mirror.
+				(plan.deliveryMirrors?.length ||
+					outputsMayShareStorage(mirror.output, output, azureAccounts)),
+		);
+		if (conflict)
+			issues.push({
+				code: "PLAN_QC_MIRROR_OUTPUT_COLLISION",
+				level: "error",
+				path,
+				message: `Delivery can overwrite the QC mirror "${conflict.path}". Choose a separate QC folder or delivery filename.`,
+			});
+	}
+
+	for (const [index, muxing] of plan.muxings.entries()) {
+		const names = writtenNames(muxing, muxingSegmentNaming(muxing));
+		for (const file of names) {
+			if (muxing.destination)
+				check(
+					muxing.destination,
+					file.name,
+					file,
+					`muxings[${index}].destination`,
+				);
+			for (const [i, drm] of plan.drm.entries()) {
+				if (drm.muxingKey === muxing.key)
+					check(drm.destination, file.name, file, `drm[${i}].destination`);
+			}
+		}
+	}
+	for (const [index, drm] of plan.drm.entries()) {
+		if (drm.kind === "AES")
+			check(
+				drm.destination,
+				drm.keyFileUri,
+				literal,
+				`drm[${index}].keyFileUri`,
+			);
+	}
+	for (const file of staticManifestOutputFiles(plan))
+		check(file.destination, file.filename, literal, file.path);
+	return issues;
+}
+
 /**
  * Two outputs that each write one file must not write the same file.
  *
@@ -435,7 +511,7 @@ function segmentedOutputCollisions(plan: Plan): PlanIssue[] {
  * that was accepted before this rule existed (`demoteFileOutputRails`).
  */
 export function outputFileCollisions(
-	plan: Plan,
+	plan: EncodingPlan,
 	level: "error" | "warning" = "error",
 ): PlanIssue[] {
 	// A measurement-only job writes none of its muxings.
@@ -501,5 +577,9 @@ export function outputFileCollisions(
 				{ key: muxing.key, spellings },
 			]);
 	}
-	return [...issues, ...segmentedOutputCollisions(plan)];
+	return [
+		...issues,
+		...segmentedOutputCollisions(plan),
+		...qcMirrorOutputCollisions(plan),
+	];
 }

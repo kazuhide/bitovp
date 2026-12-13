@@ -3210,6 +3210,73 @@ describe("VMAF download resolution routes every streamable kind", () => {
 		return plan;
 	}
 
+	function setupAzure(changedId?: string, providerChanged = false) {
+		const t = setup({
+			plan: {
+				...qcPlan(),
+				inputs: [
+					{
+						key: "main",
+						kind: "AZURE",
+						credentialId: INPUT_CRED,
+						container: "source",
+						expectedAccountName: "sourceacct",
+					},
+				],
+				outputs: [
+					{
+						key: "origin",
+						kind: "AZURE",
+						credentialId: OUTPUT_CRED,
+						container: "mirror",
+						expectedAccountName: "deliveryacct",
+					},
+				],
+			},
+		});
+		t.resolveCredential.mockImplementation(async (id) => ({
+			provider: id === changedId && providerChanged ? "AWS_S3" : "AZURE_BLOB",
+			config: {
+				accountName:
+					id === changedId && !providerChanged
+						? "movedacct"
+						: id === INPUT_CRED
+							? "sourceacct"
+							: "deliveryacct",
+			},
+			secret: {},
+		}));
+		return t;
+	}
+
+	it.each([
+		["reference account", INPUT_CRED, false],
+		["mirror account", OUTPUT_CRED, false],
+		["reference provider", INPUT_CRED, true],
+		["mirror provider", OUTPUT_CRED, true],
+	] as const)("rejects a changed Azure %s before reading the object", async (_, id, providerChanged) => {
+		const t = setupAzure(id, providerChanged);
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/Azure storage account changed/);
+		expect(t.downloaded.map(({ bucket }) => bucket)).not.toContain(
+			id === INPUT_CRED ? "source" : "mirror",
+		);
+		expect(t.results).toHaveLength(0);
+	});
+
+	it("scores the pinned Azure reference and mirror on distinct accounts", async () => {
+		const t = setupAzure();
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).resolves.toMatchObject({ status: "FINISHED", results: 2 });
+		expect(t.downloaded.map(({ bucket }) => bucket).sort()).toEqual([
+			"mirror",
+			"mirror",
+			"source",
+		]);
+	});
+
 	// Akamai Object Storage is GENERIC_S3 with V4 signing (C10) — the shape the
 	// audit ran, and the one that billed an encode before failing here.
 	it.each([

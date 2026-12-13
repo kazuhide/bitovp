@@ -279,6 +279,131 @@ describe("watchSelfIntersectionIssues", () => {
 		azureAccountName: "sourceacct",
 	};
 
+	it("does not substitute a watch account for a different pinned Azure input", () => {
+		const presetBody = {
+			...azureTemplate,
+			inputs: [
+				{ ...azureTemplate.inputs[0], expectedAccountName: "lockedacct" },
+			],
+		};
+		const rule = {
+			...azureRule,
+			azureOutputAccounts: new Map([[ACCOUNT_ID, "deliveryacct"]]),
+		};
+		expect(watchSelfIntersectionIssues(presetBody, rule)).toMatchObject([
+			{ code: "CREDENTIAL_PROVIDER" },
+		]);
+		expect(
+			instantiateWatchPlan({
+				presetBody,
+				rule,
+				objectKey: "input.mp4",
+				now: NOW,
+				uuid: UUID,
+			}),
+		).toMatchObject({
+			ok: false,
+			issues: [{ code: "CREDENTIAL_PROVIDER" }],
+		});
+	});
+
+	it("refuses a rebased audio/video delivery colliding with its video-only QC file", () => {
+		const av = {
+			key: "av",
+			kind: "MP4",
+			streamKey: "v360",
+			additionalStreamKeys: ["a128"],
+			destination: { outputKey: "origin", path: "media/qc" },
+			filename: "v360.mp4",
+		};
+		const presetBody = {
+			...TEMPLATE,
+			muxings: [av],
+			manifests: [],
+			qc: { vmaf: true, mirrorPath: "media" },
+		};
+		const request = {
+			presetBody,
+			rule: RULE,
+			objectKey: "drops/source.mp4",
+			now: NOW,
+			uuid: UUID,
+		};
+		const issue = {
+			code: "OUTPUT_PATH",
+			message: expect.stringContaining("media/qc/v360.mp4"),
+		};
+		expect(watchSelfIntersectionIssues(presetBody, RULE)).toMatchObject([
+			issue,
+		]);
+		expect(instantiateWatchPlan(request)).toMatchObject({
+			ok: false,
+			issues: [issue],
+		});
+		expect(
+			instantiateWatchPlan({
+				...request,
+				presetBody: {
+					...presetBody,
+					muxings: [{ ...av, filename: "delivery.mp4" }],
+				},
+			}),
+		).toMatchObject({ ok: true });
+		expect(av.filename).toBe("v360.mp4");
+		expect(presetBody.qc.mirrorPath).toBe("media");
+	});
+
+	it("compares separately saved Azure outputs by the account bound to each rule", () => {
+		const otherId = "00000000-0000-4000-8000-0000000000ef";
+		const presetBody = {
+			...azureTemplate,
+			outputs: [
+				...azureTemplate.outputs,
+				{ ...azureTemplate.outputs[0], key: "alias", credentialId: otherId },
+			],
+			muxings: [
+				{
+					key: "hd",
+					kind: "MP4",
+					streamKey: "v540",
+					filename: "hd.mp4",
+					destination: { outputKey: "origin", path: "media" },
+				},
+				{
+					key: "sd",
+					kind: "MP4",
+					streamKey: "v360",
+					filename: "v540.mp4",
+					destination: { outputKey: "alias", path: "media/qc" },
+				},
+			],
+			manifests: [],
+			qc: { vmaf: true },
+		};
+		for (const account of ["deliveryacct", "otheracct"]) {
+			const rule = {
+				...azureRule,
+				azureOutputAccounts: new Map([
+					[ACCOUNT_ID, "deliveryacct"],
+					[otherId, account],
+				]),
+			};
+			const ok = account === "otheracct";
+			expect(watchSelfIntersectionIssues(presetBody, rule)).toMatchObject(
+				ok ? [] : [{ code: "OUTPUT_PATH" }],
+			);
+			expect(
+				instantiateWatchPlan({
+					presetBody,
+					rule,
+					objectKey: "in/test.mp4",
+					now: NOW,
+					uuid: UUID,
+				}),
+			).toMatchObject({ ok });
+		}
+	});
+
 	it("matches the raw Azure listing prefix for both rule creation and rendered output", () => {
 		for (const azureOutputAccounts of [
 			new Map<string, string>(),

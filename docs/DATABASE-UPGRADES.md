@@ -302,7 +302,9 @@ reconciling any publication or encoding created after the backup.
 ## Upgrade cloud Watch Folder events on native Linux
 
 `20261213143000_cloud_watch_events` adds trigger modes, an Azure account
-binding and revised activation rules. The [native updater](../deploy/main/README.md#cutover-and-database-recovery)
+binding and revised activation rules. Queued polling jobs also retain their
+upload receipts during handoff. Deleting only their history or rule returns
+HTTP 409 until the job leaves the queue. The [native updater](../deploy/main/README.md#cutover-and-database-recovery)
 returns `WAIT_DEPLOY` from a release without this migration, even after
 manual SQL application. Use the [coordinated native cutover](#add-structural-file-qc-acquisition)
 with the matching, reviewed Web and Worker builds.

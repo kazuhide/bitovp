@@ -342,6 +342,22 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			// Another creator cannot overwrite it, even after a long outage.
 			const pending = await reserve();
 			const where = { id: pending.job.id };
+			// A history reset or a rule cascade cannot orphan an accepted job
+			// while recovery still depends on the poll receipt.
+			await expect(
+				second.watchedObject.delete({ where: { id: pending.claim.id } }),
+			).rejects.toMatchObject({ code: "P2003" });
+			await expect(
+				second.watchRule.delete({ where: { id: pending.rule.id } }),
+			).rejects.toMatchObject({ code: "P2003" });
+			const settled = await reserve();
+			await first.encodingJob.update({
+				where: { id: settled.job.id },
+				data: { status: "RUNNING" },
+			});
+			await expect(
+				second.watchRule.delete({ where: { id: settled.rule.id } }),
+			).resolves.toMatchObject({ id: settled.rule.id });
 			const before = await second.encodingJob.count();
 			await expect(queuedJob(pending.claim.id)).rejects.toThrow(
 				"no longer active",

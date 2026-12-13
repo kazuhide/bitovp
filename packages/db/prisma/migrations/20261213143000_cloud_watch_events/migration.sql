@@ -15,3 +15,11 @@ CREATE TRIGGER bitovp_watch_rule_enabled AFTER UPDATE ON "WatchRule"
     NEW."triggerMode" <> 'POLL' AND NEW."eventEnabled"
     AND (NOT OLD."eventEnabled" OR NEW."maxConcurrentJobs" > OLD."maxConcurrentJobs")
   ) EXECUTE FUNCTION bitovp_watch_rule_updated();
+
+-- A polling admission now commits its link before contacting Redis too.
+-- Preserve the existing HTTP 409 contract for a queued handoff. Deferring
+-- the check still permits a reset that also removes the job at commit.
+CREATE CONSTRAINT TRIGGER "WatchedObject_pendingPollHandoff_fkey"
+  AFTER DELETE ON "WatchedObject" DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (OLD."s3Event" IS NULL AND OLD."encodingJobId" IS NOT NULL)
+  EXECUTE FUNCTION bitovp_watch_require_queued_receipt();

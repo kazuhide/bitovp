@@ -35,7 +35,7 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 		);
 		writeFileSync(
 			join(root, ".gitignore"),
-			"node_modules/\npackages/db/generated/\n*.log\n",
+			"node_modules/\npackages/db/generated/\napps/web/.next/\n*.log\n",
 		);
 		writeFileSync(join(root, "pnpm-lock.yaml"), "test");
 		for (const dir of ["packages/core", "packages/db", "apps/web"]) {
@@ -84,11 +84,14 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 		const failed = run("exit 23");
 		assert.equal(failed.status, 23, failed.stderr);
 		assert.equal(git("worktree", "list", "--porcelain"), before);
-		const ok = run("true");
+		const ok = run(
+			"mkdir -p apps/web/.next/types && touch apps/web/.next/types/{routes.d.ts,validator.ts}",
+		);
 		assert.equal(ok.status, 0, ok.stderr);
 		assert.equal(git("worktree", "list", "--porcelain"), before);
 		for (const command of [
 			"echo keep > evidence.log",
+			"mkdir -p apps/web/.next/types && echo keep >apps/web/.next/types/evidence.log",
 			"echo keep > local.txt",
 			"echo keep >> .gitignore",
 			"git switch -c review-edits",
@@ -99,7 +102,7 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 		}
 		assert.equal(
 			git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length,
-			5,
+			6,
 		);
 	} finally {
 		rmSync(temp, { recursive: true, force: true });

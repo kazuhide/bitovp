@@ -29,11 +29,11 @@ export function aisaLiveAccessAllowed(tenant: unknown): boolean {
 	// A typo must not partially enable a list or fall back to the old user.
 	const configured = process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS?.trim();
 	if (configured) {
-		const ids = configured.split(",").map((id) => id.trim());
+		const ids = configured.split(",").map((id) => id.trim().toLowerCase());
 		return (
 			ids.every((id) => uuid.safeParse(id).success) &&
 			typeof principal.organizationId === "string" &&
-			ids.includes(principal.organizationId)
+			ids.includes(principal.organizationId.toLowerCase())
 		);
 	}
 	return process.env.BITOVP_AISA_LIVE_PREVIEW_USER_ID?.trim() === user.data;

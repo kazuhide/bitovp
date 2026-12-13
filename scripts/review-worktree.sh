@@ -75,8 +75,10 @@ if [ "${1:-}" = "--run" ]; then
 		if [ -e "$review_tree/.git" ]; then
 			if [ "$(git -C "$review_tree" rev-parse HEAD)" != "$review_head" ] ||
 				git -C "$review_tree" symbolic-ref -q HEAD >/dev/null ||
+				! git -C "$review_tree" ls-files --others --ignored --exclude-standard -- apps/web/.next |
+					awk '!/^apps\/web\/\.next\/types\/((cache-life|root-params|routes)\.d\.ts|validator\.ts)$/ { unexpected=1 } END { exit unexpected }' ||
 				! git -C "$review_tree" ls-files --others --ignored --exclude-standard --directory |
-					awk '!/^((apps|packages)\/[[:alnum:]_-]+\/)?(node_modules|\.turbo)\/$|^packages\/db\/generated\/$|^(apps|packages)\/[[:alnum:]_-]+\/tsconfig\.tsbuildinfo$/ { unexpected=1 } END { exit unexpected }' ||
+					awk '!/^((apps|packages)\/[[:alnum:]_-]+\/)?(node_modules|\.turbo)\/$|^apps\/web\/\.next\/$|^packages\/db\/generated\/$|^(apps|packages)\/[[:alnum:]_-]+\/tsconfig\.tsbuildinfo$/ { unexpected=1 } END { exit unexpected }' ||
 				! git -C "$review_root" worktree remove "$review_tree"; then
 				echo "Review tree preserved for inspection: $review_tree" >&2
 				if [ "$result" -eq 0 ]; then result=1; fi

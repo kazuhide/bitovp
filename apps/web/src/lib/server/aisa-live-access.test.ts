@@ -13,6 +13,7 @@ const owner = {
 };
 
 beforeEach(() => {
+	vi.stubEnv("BITOVP_AISA_LIVE_ORGANIZATION_IDS", undefined);
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW", "true");
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW_USER_ID", ownerId);
 });
@@ -74,6 +75,15 @@ describe("organization-scoped AISA Live", () => {
 		effectiveUserId: otherId,
 		actor: `user:${otherId}`,
 	};
+	it("normalizes UUID case in the active tenant and allowlist", () => {
+		const id = "abccfeab-3333-4333-8333-333333333333";
+		vi.stubEnv("BITOVP_AISA_LIVE_ORGANIZATION_IDS", id.toUpperCase());
+		expect(aisaLiveAccessAllowed({ ...admin, organizationId: id })).toBe(true);
+		vi.stubEnv("BITOVP_AISA_LIVE_ORGANIZATION_IDS", id);
+		expect(
+			aisaLiveAccessAllowed({ ...admin, organizationId: id.toUpperCase() }),
+		).toBe(true);
+	});
 	it("uses the current organization and its own authenticated administrator role", () => {
 		vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW_USER_ID", undefined);
 		vi.stubEnv(

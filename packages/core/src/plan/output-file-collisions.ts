@@ -505,6 +505,23 @@ function azureAdditionalOutputCollisions(
 	return issues;
 }
 
+/** QC-only jobs still use the original muxing destinations to derive their
+ * mirrors. Ignore delivery steps that the compiler drops, but keep AI output
+ * and supplements. A retained step log may contain either even though fresh
+ * admission now rejects them. Never modify the stored plan. */
+function emittedDelivery(plan: EncodingPlan): EncodingPlan {
+	return plan.qc?.only
+		? {
+				...plan,
+				muxings: [],
+				drm: [],
+				manifests: [],
+				thumbnails: [],
+				sprites: [],
+			}
+		: plan;
+}
+
 /** The compiler writes a video-only QC file in addition to the declared
  * delivery. Even a conditional muxing must not overwrite that measurement.
  * Watch rules run this before admission and again on the final rebased plan. */
@@ -537,7 +554,7 @@ export function qcMirrorOutputCollisions(
 				"Per-Title QC mirrors need a {uuid} or {bitrate} directory variable to keep generated renditions separate.",
 		});
 	}
-	if (plan.qc?.only) return issues;
+	const delivery = emittedDelivery(plan);
 	const literal = { policyTokens: false, randomTokens: false };
 	const outputs = new Map(plan.outputs.map((output) => [output.key, output]));
 	const renditions = new Map(plan.renditions.map((r) => [r.key, r]));
@@ -621,7 +638,7 @@ export function qcMirrorOutputCollisions(
 			});
 	}
 
-	for (const [index, muxing] of plan.muxings.entries()) {
+	for (const [index, muxing] of delivery.muxings.entries()) {
 		const names = writtenNames(muxing, muxingSegmentNaming(muxing));
 		for (const file of names) {
 			if (muxing.destination)
@@ -633,7 +650,7 @@ export function qcMirrorOutputCollisions(
 					muxing.streamKey,
 				);
 		}
-		for (const [i, drm] of plan.drm.entries()) {
+		for (const [i, drm] of delivery.drm.entries()) {
 			if (drm.muxingKey !== muxing.key) continue;
 			for (const file of names)
 				check(
@@ -653,7 +670,7 @@ export function qcMirrorOutputCollisions(
 				);
 		}
 	}
-	visitAdditionalOutputs(plan, check);
+	visitAdditionalOutputs(delivery, check);
 	return issues;
 }
 
@@ -789,17 +806,18 @@ function visitAdditionalOutputs(
 function azureMirrorAliases(plan: EncodingPlan): PlanIssue[] {
 	if (!plan.deliveryMirrors?.length) return [];
 	const active = new Set(
-		(plan.qc?.only
-			? enumerateQcMirrors(plan)
-			: [
-					...plan.muxings,
-					...plan.drm,
-					...plan.manifests,
-					...plan.thumbnails,
-					...plan.sprites,
-					...(plan.supplements ?? []).filter((site) => "destination" in site),
-				]
-		).flatMap(({ destination }) =>
+		[
+			...(plan.qc?.only
+				? enumerateQcMirrors(plan)
+				: [
+						...plan.muxings,
+						...plan.drm,
+						...plan.manifests,
+						...plan.thumbnails,
+						...plan.sprites,
+					]),
+			...(plan.supplements ?? []).filter((site) => "destination" in site),
+		].flatMap(({ destination }) =>
 			destination ? [destination.outputKey] : [],
 		),
 	);
@@ -867,9 +885,13 @@ export function outputFileCollisions(
 	plan: EncodingPlan,
 	level: "error" | "warning" = "error",
 ): PlanIssue[] {
-	// A measurement-only job writes only generated QC mirrors.
 	const issues = azureMirrorAliases(plan);
-	if (plan.qc?.only) return [...issues, ...qcMirrorOutputCollisions(plan)];
+	if (plan.qc?.only)
+		return [
+			...issues,
+			...segmentedOutputCollisions(emittedDelivery(plan)),
+			...qcMirrorOutputCollisions(plan),
+		];
 	const conditional = new Set(
 		plan.renditions
 			.filter((rendition) => rendition.conditions !== undefined)

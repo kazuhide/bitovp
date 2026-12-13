@@ -4,8 +4,14 @@ import {
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
 } from "../wizard/build-plan";
-import { outputFileCollisions } from "./output-file-collisions";
+import { compilePlan } from "./compiler";
+import {
+	outputFileCollisions,
+	qcMirrorOutputCollisions,
+} from "./output-file-collisions";
+import { retainedVodOutputConflict } from "./retained-vod-outputs";
 import { type EncodingPlan, encodingPlanSchema } from "./schema";
+import { initStepLog } from "./steplog";
 import { validatePlan } from "./validate";
 
 /**
@@ -732,6 +738,131 @@ describe("compiler-generated QC mirrors", () => {
 	};
 	const second = { ...origin, key: "alias", credentialId: OTHER };
 	const qc = { vmaf: true };
+	it.each([
+		"description",
+		"supplement",
+	] as const)("protects the QC file against a retained QC-only %s write", (kind) => {
+		const destination = { outputKey: "origin", path: "analysis/qc" };
+		const target = { filename: "v1080.mp4", destination };
+		const source = plan([primary], {
+			qc: { only: true, vmaf: true, mirrorPath: "analysis" },
+			...(kind === "description"
+				? { aiSceneAnalysis: { assetDescription: target } }
+				: {
+						supplements: [
+							{
+								key: "scrub",
+								kind: "BIF",
+								renditionKey: "v1080",
+								width: 240,
+								distance: 3,
+								...target,
+							},
+						],
+					}),
+		});
+		// Admission rejects these combinations. Historical jobs re-use
+		// their compiled steps and check collisions without full validation.
+		expect(validatePlan(source)).toContainEqual(
+			expect.objectContaining({
+				code:
+					kind === "description"
+						? "PLAN_QC_ONLY_FORBIDDEN_RESOURCE"
+						: "PLAN_SUPPLEMENT_QC_ONLY",
+			}),
+		);
+		const compiled = compilePlan(source);
+		expect(
+			compiled.find((op) => op.step === "qc-muxing:v1080")?.payload,
+		).toMatchObject({ filename: target.filename, outputPath: "analysis/qc/" });
+		if (kind === "description") {
+			expect(
+				compiled.find((op) => op.kind === "START_ENCODING")?.payload,
+			).toMatchObject({
+				aiSceneAnalysis: {
+					features: { assetDescription: { filename: target.filename } },
+				},
+			});
+		} else {
+			expect(
+				compiled.find((op) => op.step === "supplement:scrub")?.payload,
+			).toMatchObject({ supplement: { filename: target.filename } });
+		}
+		const issue = expect.objectContaining({
+			level: "error",
+			code: "PLAN_QC_MIRROR_OUTPUT_COLLISION",
+			path:
+				kind === "description"
+					? "aiSceneAnalysis.assetDescription.filename"
+					: "supplements[0].destination",
+		});
+		expect(qcMirrorOutputCollisions(source)).toContainEqual(issue);
+		expect(retainedVodOutputConflict(source, initStepLog(compiled))).toEqual(
+			issue,
+		);
+		expect(
+			collisions(
+				encodingPlanSchema.parse({
+					...source,
+					qc: { ...source.qc, mirrorPath: "separate" },
+				}),
+			),
+		).toEqual([]);
+	});
+
+	it("checks QC-only descriptions on copies and leaves dropped delivery outputs unclaimed", () => {
+		const destination = { outputKey: "alias", path: "media/qc" };
+		const source = plan([file], {
+			qc: { only: true, vmaf: true, mirrorPath: "media" },
+			outputs: [origin, { ...second, bucket: "different" }],
+			aiSceneAnalysis: {
+				assetDescription: { filename: "v1080.mp4", destination },
+			},
+		});
+		expect(collisions(source)).toEqual([]);
+		expect(
+			collisions({ ...source, deliveryMirrors: [{ outputKey: "alias" }] }),
+		).toEqual(["aiSceneAnalysis.assetDescription.filename"]);
+	});
+	it("reserves a retained QC-only supplement on Azure for copies and other ancillary writes", () => {
+		const extra = {
+			key: "extra",
+			kind: "AZURE",
+			credentialId: OTHER,
+			container: "clips",
+			expectedAccountName: "firstacct",
+		};
+		const target = {
+			filename: "sample.bif",
+			destination: { outputKey: "extra", path: "tracks" },
+		};
+		const source = plan([primary], {
+			qc: { only: true, vmaf: true, mirrorPath: "analysis" },
+			outputs: [origin, extra, { ...extra, key: "backup", credentialId: OUT }],
+			supplements: [
+				{
+					key: "scrub",
+					kind: "BIF",
+					renditionKey: "v1080",
+					width: 240,
+					distance: 3,
+					...target,
+				},
+			],
+		});
+		expect(collisions(source)).toEqual([]);
+		expect(
+			collisions({ ...source, deliveryMirrors: [{ outputKey: "backup" }] }),
+		).toContain("deliveryMirrors[0].outputKey");
+		expect(
+			collisions(
+				encodingPlanSchema.parse({
+					...source,
+					aiSceneAnalysis: { assetDescription: target },
+				}),
+			),
+		).toHaveLength(1);
+	});
 	it("reserves the default mirror directory through storage aliases and delivery fan-out", () => {
 		for (const outputs of [
 			[origin, second],

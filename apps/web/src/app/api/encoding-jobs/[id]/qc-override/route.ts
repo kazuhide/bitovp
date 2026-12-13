@@ -1,5 +1,4 @@
 import { masterKeyFromEnv } from "@bitovp/core";
-import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { writeAuditLog } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
@@ -9,6 +8,11 @@ import {
 	unclaimedVodAttempt,
 	unconfirmedVodEnqueue,
 } from "@/lib/server/vod-enqueue";
+import {
+	claimVodRecovery,
+	watchJobFields,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -42,7 +46,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const ctx = await getServerContext();
 		const row = await ctx.prisma.encodingJob.findUnique({
 			where: { id },
-			select: { id: true, status: true, stepLog: true, queueGeneration: true },
+			select: { ...watchJobFields, stepLog: true },
 		});
 		if (!row) {
 			return jsonError(404, "Not found");
@@ -62,17 +66,18 @@ export async function POST(req: Request, { params }: RouteParams) {
 			return jsonError(409, "This job has no blocked manifest steps");
 		}
 		const overriddenAt = new Date();
-		const { count } = await ctx.prisma.encodingJob.updateMany({
-			where: { id, status: "QC_FAILED", queueGeneration: row.queueGeneration },
-			data: {
-				status: "QUEUED",
-				// The original Work Order acknowledgement cannot vouch for this enqueue.
-				queueGeneration: { increment: 1 },
-				error: null,
-				qcOverriddenAt: overriddenAt,
-			} satisfies Prisma.EncodingJobUpdateManyMutationInput,
+		const claimed = await claimVodRecovery(ctx.prisma, row, "QC_FAILED", {
+			status: "QUEUED",
+			// The original Work Order acknowledgement cannot vouch for this enqueue.
+			queueGeneration: { increment: 1 },
+			error: null,
+			qcOverriddenAt: overriddenAt,
 		});
-		if (count === 0) {
+		if ("conflict" in claimed)
+			return jsonError(409, watchRetryMessages[claimed.conflict], {
+				code: claimed.conflict,
+			});
+		if (claimed.count === 0) {
 			return jsonError(409, "Job is no longer in QC_FAILED state");
 		}
 		// The forced delivery is an audited decision: who forced what, when.

@@ -22,10 +22,20 @@ import {
 	vmafAccountConflict,
 	vmafAccountsMatch,
 } from "@/lib/server/vmaf-azure";
+import {
+	isWatchJob,
+	sameWatchAttempt,
+	watchJobFields,
+	watchRetryConflict,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 class RetryConflict extends Error {
-	constructor(readonly publicMessage: string) {
+	constructor(
+		readonly publicMessage: string,
+		readonly code?: keyof typeof watchRetryMessages,
+	) {
 		super(publicMessage);
 	}
 }
@@ -43,22 +53,45 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		const { prisma } = await getServerContext();
 		const pointer = await prisma.vmafJob.findUnique({
 			where: { id },
-			select: { encodingJobId: true },
+			select: { encodingJobId: true, encodingJob: { select: watchJobFields } },
 		});
 		if (!pointer) return jsonError(404, "Not found");
-		if (!pointer.encodingJobId)
+		if (!pointer.encodingJobId || !pointer.encodingJob)
 			return jsonError(409, "The encoding job is no longer available");
 		const encodingJobId = pointer.encodingJobId;
+		const expected = pointer.encodingJob;
+		const watchResume = expected.status === "QC_FAILED" && isWatchJob(expected);
 		const queue = getVmafQueue();
 		const created = await prisma.$transaction(
 			async (tx) => {
+				// WatchRule precedes EncodingJob for every reactivation. The
+				// following reads must see admissions committed while we waited.
+				if (watchResume) {
+					const denied = await watchRetryConflict(tx, expected);
+					if (denied)
+						throw new RetryConflict(watchRetryMessages[denied], denied);
+				}
 				await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${encodingJobId}::uuid FOR UPDATE`;
 				const row = await tx.vmafJob.findUnique({
 					where: { id },
-					include: { encodingJob: true },
+					include: {
+						encodingJob: {
+							include: { watchedObjects: watchJobFields.watchedObjects },
+						},
+					},
 				});
 				if (!row || row.encodingJobId !== encodingJobId || !row.encodingJob)
 					throw new RetryConflict("The encoding job is no longer available");
+				if (
+					(expected.status === "QC_FAILED" ||
+						row.encodingJob.status === "QC_FAILED") &&
+					!sameWatchAttempt(expected, row.encodingJob)
+				) {
+					throw new RetryConflict(
+						watchRetryMessages.WATCH_UPLOAD_CHANGED,
+						"WATCH_UPLOAD_CHANGED",
+					);
+				}
 				if (row.mode !== "VOD" || row.status !== "ERROR")
 					throw new RetryConflict(
 						"Only failed VOD measurements can be retried",
@@ -196,7 +229,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					});
 				return { ...next, blocked };
 			},
-			{ isolationLevel: "Serializable" },
+			{ isolationLevel: watchResume ? "ReadCommitted" : "Serializable" },
 		);
 		try {
 			await queue.add(
@@ -229,7 +262,11 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		);
 	} catch (error) {
 		if (error instanceof RetryConflict)
-			return jsonError(409, error.publicMessage);
+			return jsonError(
+				409,
+				error.publicMessage,
+				error.code ? { code: error.code } : undefined,
+			);
 		if (
 			error &&
 			typeof error === "object" &&

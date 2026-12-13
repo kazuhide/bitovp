@@ -65,6 +65,8 @@ beforeEach(() => {
 		id: JOB_ID,
 		status: "QC_FAILED",
 		queueGeneration: 2,
+		watchedObjects: [],
+		createdBy: null,
 		stepLog: BLOCKED_LOG,
 	});
 	updateMany.mockResolvedValue({ count: 1 });
@@ -124,7 +126,13 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		const body = (await res.json()) as { status: string; overriddenAt: string };
 		expect(body.status).toBe("QUEUED");
 		expect(updateMany).toHaveBeenCalledWith({
-			where: { id: JOB_ID, status: "QC_FAILED", queueGeneration: 2 },
+			where: {
+				id: JOB_ID,
+				status: "QC_FAILED",
+				queueGeneration: 2,
+				createdBy: null,
+				watchedObjects: { none: {} },
+			},
 			data: expect.objectContaining({
 				status: "QUEUED",
 				queueGeneration: { increment: 1 },
@@ -146,6 +154,25 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		const opts = queueAdd.mock.calls[0]?.[2] as { jobId: string };
 		expect(opts.jobId).toMatch(new RegExp(`^${JOB_ID}-qc-override-\\d+$`));
 		expect(opts.jobId).not.toContain(":");
+	});
+
+	it("refuses to publish an orphaned watch job without consuming the override", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: JOB_ID,
+			status: "QC_FAILED",
+			queueGeneration: 0,
+			createdBy: "worker:watch-sweep",
+			watchedObjects: [],
+			stepLog: BLOCKED_LOG,
+		});
+		const res = await POST(...request());
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "WATCH_RECEIPT_MISSING" },
+		});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(auditCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
 	it("409s when a concurrent override wins the claim", async () => {

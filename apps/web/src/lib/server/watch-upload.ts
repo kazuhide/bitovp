@@ -1,4 +1,9 @@
-import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
+import type {
+	AppPrismaClient,
+	AppTransactionClient,
+	Prisma,
+	WatchedObject,
+} from "@bitovp/db";
 
 type Upload = Pick<WatchedObject, "watchRuleId" | "objectKey" | "contentId">;
 
@@ -8,13 +13,99 @@ const uploadId = (contentId: string) =>
 	contentId.split("#rearm-", 1)[0] ?? contentId;
 
 // A manually retried job can still have an ERROR receipt.
+const activeReservations = [
+	{ state: "SUBMITTED", encodingJobId: null },
+	{
+		encodingJob: {
+			is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+		},
+	},
+] satisfies Prisma.WatchedObjectWhereInput[];
+
 export const pendingWatchWork = {
-	OR: [
-		{ state: { in: ["SEEN", "STABLE"] } },
-		{ state: "SUBMITTED", encodingJobId: null },
-		{ encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } } },
-	],
+	OR: [{ state: { in: ["SEEN", "STABLE"] } }, ...activeReservations],
 } satisfies Prisma.WatchedObjectWhereInput;
+
+export const watchRetryMessages = {
+	WATCH_RECEIPT_MISSING:
+		"This watch-folder job has lost its upload history. Check for a replacement job and verify the source and outputs before creating a new job.",
+	WATCH_UPLOAD_CHANGED:
+		"This watch-folder upload was re-armed or its receipt changed. Check its latest job before retrying.",
+	WATCH_RULE_DISABLED: "Enable this watch-folder rule before retrying its job.",
+	WATCH_RULE_CAPACITY:
+		"This watch folder has reached its concurrency limit. Wait for a slot before retrying.",
+	WATCH_OBJECT_BUSY:
+		"This watch folder is already processing the same object key. Wait for that job to finish before retrying.",
+};
+
+export const watchJobFields = {
+	id: true,
+	organizationId: true,
+	status: true,
+	createdBy: true,
+	queueGeneration: true,
+	watchedObjects: { select: { id: true, watchRuleId: true }, take: 2 },
+} satisfies Prisma.EncodingJobSelect;
+
+type WatchJob = Prisma.EncodingJobGetPayload<{ select: typeof watchJobFields }>;
+type WatchConflict = keyof typeof watchRetryMessages;
+
+/** Deleting the rule or resetting watch history removes the receipt, but
+ * the worker's creation marker remains on the original encoding job. */
+export function isWatchJob(job: WatchJob) {
+	return (
+		job.watchedObjects.length > 0 ||
+		job.createdBy === "worker:watch-sweep" ||
+		job.createdBy === "worker:watch"
+	);
+}
+
+/** Recheck the VMAF retry's pointer after taking the job lock. */
+export function sameWatchAttempt(before: WatchJob, current: WatchJob) {
+	return (
+		before.id === current.id &&
+		before.organizationId === current.organizationId &&
+		before.createdBy === current.createdBy &&
+		before.status === current.status &&
+		before.queueGeneration === current.queueGeneration &&
+		before.watchedObjects.length === current.watchedObjects.length &&
+		before.watchedObjects.length <= 1 &&
+		before.watchedObjects[0]?.id === current.watchedObjects[0]?.id &&
+		before.watchedObjects[0]?.watchRuleId ===
+			current.watchedObjects[0]?.watchRuleId
+	);
+}
+
+/** Retry and override share the same generation, upload and capacity checks.
+ * Queue I/O and auditing follow the committed claim. */
+export async function claimVodRecovery(
+	prisma: AppPrismaClient,
+	job: WatchJob,
+	status: "ERROR" | "QC_FAILED",
+	data: Prisma.EncodingJobUpdateManyMutationInput,
+): Promise<{ count: number } | { conflict: WatchConflict }> {
+	const [link] = job.watchedObjects;
+	const where: Prisma.EncodingJobWhereInput = {
+		id: job.id,
+		status,
+		queueGeneration: job.queueGeneration,
+		createdBy: job.createdBy,
+		...(status === "ERROR" ? { remoteStopRequestedAt: null } : {}),
+		watchedObjects: link ? { some: link, every: link } : { none: {} },
+	};
+	if (!link) {
+		if (isWatchJob(job)) return { conflict: "WATCH_RECEIPT_MISSING" };
+		return prisma.encodingJob.updateMany({ where, data });
+	}
+	return prisma.$transaction(
+		async (tx) => {
+			const conflict = await watchRetryConflict(tx, job);
+			if (conflict) return { conflict };
+			return tx.encodingJob.updateMany({ where, data });
+		},
+		{ isolationLevel: "ReadCommitted" },
+	);
+}
 
 function rearmScope(source: Upload) {
 	return {
@@ -34,17 +125,23 @@ export function latestWatchRearm(tx: AppTransactionClient, source: Upload) {
 }
 
 /** The caller claims the retry inside the same transaction, before enqueue. */
-export async function watchRetryAllowed(
+export async function watchRetryConflict(
 	tx: AppTransactionClient,
-	link: Pick<WatchedObject, "watchRuleId" | "id">,
-	organizationId: string,
-	encodingJobId: string,
-) {
-	const [rule] = await tx.$queryRaw<{ id: string }[]>`
-		SELECT id FROM "WatchRule"
+	job: WatchJob,
+): Promise<WatchConflict | null> {
+	const { id: encodingJobId, organizationId, watchedObjects } = job;
+	const [link] = watchedObjects;
+	if (!link) return "WATCH_RECEIPT_MISSING";
+	if (watchedObjects.length !== 1) return "WATCH_UPLOAD_CHANGED";
+	const [rule] = await tx.$queryRaw<
+		{ enabled: boolean; maxConcurrentJobs: number }[]
+	>`
+		SELECT CASE WHEN "triggerMode" = 'POLL' THEN enabled ELSE "eventEnabled" END AS enabled,
+			"maxConcurrentJobs" FROM "WatchRule"
 		WHERE id = ${link.watchRuleId}::uuid AND "organizationId" = ${organizationId}::uuid
 		FOR UPDATE`;
-	if (!rule) return false;
+	if (!rule) return "WATCH_UPLOAD_CHANGED";
+	if (!rule.enabled) return "WATCH_RULE_DISABLED";
 	// Use a fresh READ COMMITTED snapshot after a concurrent re-arm, reset or
 	// rule deletion. Losing the original link cannot authorize this retry.
 	const source = await tx.watchedObject.findFirst({
@@ -53,6 +150,7 @@ export async function watchRetryAllowed(
 			watchRuleId: link.watchRuleId,
 			organizationId,
 			encodingJobId,
+			state: { in: ["SUBMITTED", "ERROR"] },
 		},
 		select: {
 			watchRuleId: true,
@@ -61,7 +159,30 @@ export async function watchRetryAllowed(
 			createdAt: true,
 		},
 	});
-	if (!source) return false;
+	if (!source || !(await isCurrentWatchUpload(tx, source, link.id)))
+		return "WATCH_UPLOAD_CHANGED";
+	// Match the worker's admission checks. Even an unlinked SUBMITTED row
+	// holds a slot, and a newer POLL upload can still occupy the same key.
+	const active = await tx.watchedObject.findMany({
+		where: {
+			watchRuleId: link.watchRuleId,
+			state: { in: ["SUBMITTED", "ERROR"] },
+			OR: activeReservations,
+		},
+		select: { objectKey: true },
+		take: rule.maxConcurrentJobs,
+	});
+	if (active.length >= rule.maxConcurrentJobs) return "WATCH_RULE_CAPACITY";
+	if (active.some(({ objectKey }) => objectKey === source.objectKey))
+		return "WATCH_OBJECT_BUSY";
+	return null;
+}
+
+async function isCurrentWatchUpload(
+	tx: AppTransactionClient,
+	source: Upload & Pick<WatchedObject, "createdAt">,
+	receiptId: string,
+) {
 	const latest = await latestWatchRearm(tx, source);
 	const root = uploadId(source.contentId);
 	if (source.contentId === root) return !latest;
@@ -72,7 +193,7 @@ export async function watchRetryAllowed(
 		where: {
 			...rearmScope(source),
 			createdAt: source.createdAt,
-			id: { not: link.id },
+			id: { not: receiptId },
 		},
 		select: { contentId: true },
 	});
@@ -86,12 +207,12 @@ export async function watchRetryAllowed(
 			return false;
 	}
 	// An older retry may already be running from before this guard was
-	// installed. A different poll upload at the same key is independent.
+	// installed. Distinct uploads are checked separately against capacity.
 	const sibling = await tx.watchedObject.findFirst({
 		where: {
 			watchRuleId: source.watchRuleId,
 			objectKey: source.objectKey,
-			id: { not: link.id },
+			id: { not: receiptId },
 			OR: [
 				{ contentId: root },
 				{ contentId: { startsWith: `${root}#rearm-` } },

@@ -16,10 +16,11 @@ const update = vi.fn();
 const queueAdd = vi.fn();
 const lockRule = vi.fn();
 const findReceipt = vi.fn();
+const findReceipts = vi.fn();
 const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
 	run({
 		$queryRaw: lockRule,
-		watchedObject: { findFirst: findReceipt, findMany: async () => [] },
+		watchedObject: { findFirst: findReceipt, findMany: findReceipts },
 		encodingJob: { updateMany },
 	}),
 );
@@ -180,10 +181,32 @@ afterEach(() => {
 
 describe("POST /api/encoding-jobs/[id]/retry", () => {
 	it.each([
+		"worker:watch-sweep",
+		"worker:watch",
+	])("refuses an unlinked %s job after history deletion", async (createdBy) => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			stepLog: [],
+			createdBy,
+			queueGeneration: 0,
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			details: { code: "WATCH_RECEIPT_MISSING" },
+		});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
 		"deleted rule",
 		"lost link",
 		"completed re-arm",
 		"active sibling",
+		"disabled rule",
+		"full rule",
+		"same key",
 		"latest failure",
 	] as const)("checks the current watch upload under its tenant rule lock before claiming a retry (%s)", async (scenario) => {
 		const organizationId = "00000000-0000-4000-8000-0000000000bb";
@@ -198,7 +221,15 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			stepLog: [],
 		});
 		lockRule.mockResolvedValueOnce(
-			scenario === "deleted rule" ? [] : [{ id: watchRuleId }],
+			scenario === "deleted rule"
+				? []
+				: [
+						{
+							id: watchRuleId,
+							enabled: scenario !== "disabled rule",
+							maxConcurrentJobs: scenario === "full rule" ? 1 : 2,
+						},
+					],
 		);
 		const source = {
 			watchRuleId,
@@ -206,6 +237,16 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			contentId: "200:99#rearm-1#rearm-2",
 			createdAt: new Date(2),
 		};
+		findReceipts.mockImplementation(async ({ select }) =>
+			select.objectKey
+				? [
+						{
+							objectKey:
+								scenario === "same key" ? source.objectKey : "in/other.mp4",
+						},
+					]
+				: [],
+		);
 		findReceipt
 			.mockReset()
 			.mockResolvedValueOnce(scenario === "lost link" ? null : source)
@@ -226,23 +267,45 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
 			isolationLevel: "ReadCommitted",
 		});
-		if (scenario !== "deleted rule") {
+		if (scenario !== "deleted rule" && scenario !== "disabled rule") {
 			expect(findReceipt.mock.calls[0]?.[0].where).toEqual({
 				...link,
 				organizationId,
 				encodingJobId: ID,
+				state: { in: ["SUBMITTED", "ERROR"] },
 			});
 		}
 		if (scenario !== "latest failure") {
 			expect(response.status).toBe(409);
+			const conflicts: Record<string, string> = {
+				"disabled rule": "WATCH_RULE_DISABLED",
+				"full rule": "WATCH_RULE_CAPACITY",
+				"same key": "WATCH_OBJECT_BUSY",
+			};
 			expect(await response.json()).toMatchObject({
-				details: { code: "WATCH_UPLOAD_CHANGED" },
+				details: { code: conflicts[scenario] ?? "WATCH_UPLOAD_CHANGED" },
 			});
 			expect(updateMany).not.toHaveBeenCalled();
 			expect(queueAdd).not.toHaveBeenCalled();
 			return;
 		}
 		expect(response.status).toBe(200);
+		expect(findReceipts).toHaveBeenCalledWith({
+			where: {
+				watchRuleId,
+				state: { in: ["SUBMITTED", "ERROR"] },
+				OR: [
+					{ state: "SUBMITTED", encodingJobId: null },
+					{
+						encodingJob: {
+							is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+						},
+					},
+				],
+			},
+			select: { objectKey: true },
+			take: 2,
+		});
 		expect(findReceipt.mock.calls[1]?.[0].where).toEqual({
 			watchRuleId,
 			objectKey: source.objectKey,
@@ -492,6 +555,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 	it("resets failed steps, claims atomically, and re-enqueues", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,
+			createdBy: "session",
 			status: "ERROR",
 			queueGeneration: 2,
 			stepLog: [
@@ -522,6 +586,8 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		};
 		expect(args.where).toEqual({
 			id: ID,
+			createdBy: "session",
+			watchedObjects: { none: {} },
 			status: "ERROR",
 			remoteStopRequestedAt: null,
 			queueGeneration: 2,

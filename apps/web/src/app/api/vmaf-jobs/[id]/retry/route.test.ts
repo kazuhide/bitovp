@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { compilePlan, encodingPlanSchema, initStepLog } from "@bitovp/core";
 import { autoTriggerKey } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { blockedVmafFixture } from "@/test/blocked-vmaf";
 
 const ID = "00000000-0000-4000-8000-000000000011";
 const JOB = "00000000-0000-4000-8000-000000000022";
@@ -18,10 +17,13 @@ const getJob = vi.fn();
 const disabled = vi.fn();
 const queryRaw = vi.fn();
 const credentialFindMany = vi.fn();
+const findReceipt = vi.fn();
+const findReservations = vi.fn();
 const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
 	fn({
 		$queryRaw: queryRaw,
 		credential: { findMany: credentialFindMany },
+		watchedObject: { findFirst: findReceipt, findMany: findReservations },
 		vmafJob: { findUnique, updateMany: claim, create, count },
 		encodingJob: { update: encodingUpdate, updateMany: encodingUpdateMany },
 	}),
@@ -43,30 +45,7 @@ vi.mock("@/lib/server/queue", () => ({
 
 import { POST } from "./route";
 
-const plan = encodingPlanSchema.parse({
-	...JSON.parse(
-		readFileSync(
-			resolve(
-				process.cwd(),
-				"../../packages/core/src/plan/__fixtures__/ai-scene-analysis-pertitle.plan.json",
-			),
-			"utf8",
-		),
-	),
-	generation: { timing: "POST_ENCODING" },
-	qc: {
-		vmaf: true,
-		model: "vmaf_v0.6.1",
-		gate: {
-			onFail: "BLOCK_MANIFESTS",
-			rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
-		},
-	},
-});
-const steps = initStepLog(compilePlan(plan)).map((step) => ({
-	...step,
-	status: step.phase === "post-qc" ? "PENDING" : "DONE",
-}));
+const { plan, steps } = blockedVmafFixture();
 function row(overrides = {}) {
 	return {
 		id: ID,
@@ -77,6 +56,11 @@ function row(overrides = {}) {
 		model: "vmaf_v0.6.1",
 		triggerKey: autoTriggerKey(JOB),
 		encodingJob: {
+			id: JOB,
+			organizationId: "00000000-0000-4000-8000-000000000033",
+			createdBy: null,
+			watchedObjects: [],
+			queueGeneration: 0,
 			status: "FINISHED",
 			plan,
 			stepLog: steps,
@@ -92,7 +76,10 @@ const post = () =>
 beforeEach(() => {
 	vi.resetAllMocks();
 	disabled.mockResolvedValue(null);
-	pointer.mockResolvedValue({ encodingJobId: JOB });
+	pointer.mockResolvedValue({
+		encodingJobId: JOB,
+		encodingJob: row().encodingJob,
+	});
 	findUnique.mockResolvedValue(row());
 	claim.mockResolvedValue({ count: 1 });
 	count.mockResolvedValue(0);
@@ -101,11 +88,84 @@ beforeEach(() => {
 });
 describe("local VMAF-only retry", () => {
 	it.each([
+		"admitted",
+		"busy",
+		"lost link",
+		"new link",
+		"new attempt",
+	] as const)("guards watch gate reactivation before transferring the automatic trigger (%s)", async (scenario) => {
+		const job = {
+			...row().encodingJob,
+			status: "QC_FAILED",
+			createdBy: "worker:watch-sweep",
+			watchedObjects: [{ id: "receipt", watchRuleId: "rule" }],
+		};
+		const initial =
+			scenario === "new link"
+				? { ...job, createdBy: "session", watchedObjects: [] }
+				: job;
+		pointer.mockResolvedValue({ encodingJobId: JOB, encodingJob: initial });
+		findUnique.mockResolvedValue(
+			row({
+				encodingJob: {
+					...job,
+					...(scenario === "lost link" ? { watchedObjects: [] } : {}),
+					...(scenario === "new attempt" ? { queueGeneration: 1 } : {}),
+				},
+			}),
+		);
+		queryRaw.mockResolvedValue([{ enabled: true, maxConcurrentJobs: 1 }]);
+		findReceipt
+			.mockResolvedValueOnce({
+				watchRuleId: "rule",
+				objectKey: "in/one.mp4",
+				contentId: "1:1",
+			})
+			.mockResolvedValue(null);
+		findReservations.mockResolvedValue(
+			scenario === "busy" ? [{ objectKey: "in/two.mp4" }] : [],
+		);
+		const response = await post();
+		if (scenario !== "admitted") {
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				details: {
+					code:
+						scenario === "busy"
+							? "WATCH_RULE_CAPACITY"
+							: "WATCH_UPLOAD_CHANGED",
+				},
+			});
+			expect(claim).not.toHaveBeenCalled();
+			expect(encodingUpdate).not.toHaveBeenCalled();
+			expect(create).not.toHaveBeenCalled();
+			expect(add).not.toHaveBeenCalled();
+			return;
+		}
+		expect(response.status).toBe(201);
+		expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		const locks = queryRaw.mock.calls.map(([sql]) => sql.join(""));
+		expect(locks[0]).toMatch(/"WatchRule"[\s\S]+FOR UPDATE/);
+		expect(locks[1]).toMatch(/"EncodingJob".*FOR UPDATE/);
+		expect(encodingUpdate).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ status: "AWAITING_QC" }),
+			}),
+		);
+	});
+
+	it.each([
 		"alpha",
 		"bravo",
 		null,
 	])("checks the Azure account before moving gate ownership (current=%s)", async (current) => {
 		const stored = row();
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: { ...stored.encodingJob, status: "QC_FAILED" },
+		});
 		const azure = encodingPlanSchema.parse({
 			...plan,
 			outputs: plan.outputs.map(({ key }) => ({
@@ -328,6 +388,10 @@ describe("local VMAF-only retry", () => {
 	it("reopens a measurement-error gate only after every encoding step is done", async () => {
 		const failed = row();
 		failed.encodingJob.status = "QC_FAILED";
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: failed.encodingJob,
+		});
 		findUnique.mockResolvedValue(failed);
 		expect((await post()).status).toBe(201);
 		expect(encodingUpdate).toHaveBeenCalledWith(
@@ -339,6 +403,10 @@ describe("local VMAF-only retry", () => {
 	it("rejects unfinished pre-QC work instead of restarting encoding", async () => {
 		const failed = row();
 		failed.encodingJob.status = "QC_FAILED";
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: failed.encodingJob,
+		});
 		failed.encodingJob.stepLog = steps.map((step, i) =>
 			i === 0 ? { ...step, status: "PENDING" } : step,
 		);
@@ -426,6 +494,10 @@ describe("local VMAF-only retry", () => {
 	it("does not rewind a replacement already claimed when enqueue acknowledgement fails", async () => {
 		const failed = row();
 		failed.encodingJob.status = "QC_FAILED";
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: failed.encodingJob,
+		});
 		findUnique.mockResolvedValue(failed);
 		claim
 			.mockResolvedValueOnce({ count: 1 })
@@ -442,6 +514,10 @@ describe("local VMAF-only retry", () => {
 	it("makes an enqueue failure actionable again without overriding a worker claim", async () => {
 		const failed = row();
 		failed.encodingJob.status = "QC_FAILED";
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: failed.encodingJob,
+		});
 		findUnique.mockResolvedValue(failed);
 		add.mockRejectedValueOnce(new Error("redis unavailable"));
 		expect((await post()).status).toBe(500);

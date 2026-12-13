@@ -7,7 +7,7 @@ import {
 	stepLogSchema,
 	validatePlan,
 } from "@bitovp/core";
-import type { AppTransactionClient, Prisma } from "@bitovp/db";
+import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
@@ -21,7 +21,11 @@ import {
 	unconfirmedVodEnqueue,
 } from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
-import { watchRetryAllowed } from "@/lib/server/watch-upload";
+import {
+	claimVodRecovery,
+	watchJobFields,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -75,9 +79,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		const ctx = await getServerContext();
 		const row = await ctx.prisma.encodingJob.findUnique({
 			where: { id },
-			include: {
-				watchedObjects: { select: { id: true, watchRuleId: true }, take: 2 },
-			},
+			include: { watchedObjects: watchJobFields.watchedObjects },
 		});
 		if (!row) {
 			return jsonError(404, "Not found");
@@ -169,48 +171,19 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		);
 		// Claim the same attempt we inspected. Another retry could have already
 		// reached ERROR again with newly created resources in its step log.
-		const [link] = row.watchedObjects;
-		const claim = (db: Pick<AppTransactionClient, "encodingJob">) =>
-			db.encodingJob.updateMany({
-				where: {
-					id,
-					status: "ERROR",
-					remoteStopRequestedAt: null,
-					queueGeneration: row.queueGeneration,
-					...(link ? { watchedObjects: { some: { id: link.id } } } : {}),
-				},
-				data: {
-					status: "QUEUED",
-					// The original Work Order acknowledgement cannot vouch for this enqueue.
-					queueGeneration: { increment: 1 },
-					error: null,
-					// rev431: a retry may RESUME the same encoding , so a
-					// stop/CREATED confirmation for that pointer is stale from here.
-					encoderStoppedConfirmedFor: null,
-					stepLog: entries as unknown as Prisma.InputJsonValue,
-				},
+		const claimed = await claimVodRecovery(ctx.prisma, row, "ERROR", {
+			status: "QUEUED",
+			// The original Work Order acknowledgement cannot vouch for this enqueue.
+			queueGeneration: { increment: 1 },
+			error: null,
+			// A retry may resume the same encoding. Discard stale STOP evidence.
+			encoderStoppedConfirmedFor: null,
+			stepLog: entries as unknown as Prisma.InputJsonValue,
+		});
+		if ("conflict" in claimed)
+			return jsonError(409, watchRetryMessages[claimed.conflict], {
+				code: claimed.conflict,
 			});
-		const claimed = link
-			? await ctx.prisma.$transaction(
-					async (tx) => {
-						// A watch submission owns one upload. An ambiguous or
-						// superseded receipt cannot authorize another billable attempt.
-						if (
-							row.watchedObjects.length !== 1 ||
-							!(await watchRetryAllowed(tx, link, row.organizationId, id))
-						)
-							return null;
-						return claim(tx);
-					},
-					{ isolationLevel: "ReadCommitted" },
-				)
-			: await claim(ctx.prisma);
-		if (!claimed)
-			return jsonError(
-				409,
-				"This watch-folder upload was re-armed or its receipt changed. Check its latest job before retrying.",
-				{ code: "WATCH_UPLOAD_CHANGED" },
-			);
 		if (claimed.count === 0) {
 			return jsonError(
 				409,

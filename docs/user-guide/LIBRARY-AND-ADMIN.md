@@ -312,9 +312,16 @@ The worker reads the source and records the upload and its job in the
 database before sending the job to the queue. If the queue reply is lost,
 open the linked job first. A queued or running job may already be processing
 the upload. If the job reports an enqueue failure, check its status and use
-the existing job’s retry action. Re-arming the upload requests another encode
-and can incur a second charge. Once you re-arm an upload, only its latest
-job can be retried.
+the existing job’s retry action. A manual retry requires an enabled rule
+and a free slot under its concurrency limit. A job awaiting QC still holds
+its slot and object key until the gate releases it.
+
+Re-arming the upload requests another encode and can incur a second charge.
+Only the latest job for that upload can resume. This also applies to overriding
+a failed QC gate or retrying its automatic VMAF measurement. Wait until any
+other upload at the same key has finished. If the rule or its history was
+deleted, check for a replacement job and verify the input and output paths
+before creating a new job. The original watch job can no longer resume.
 
 ### S3 events with AWS Lambda
 

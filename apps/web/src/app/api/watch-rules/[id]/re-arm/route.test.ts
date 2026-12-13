@@ -135,7 +135,11 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		expect(where.OR).toEqual([
 			{ state: { in: ["SEEN", "STABLE"] } },
 			{ state: "SUBMITTED", encodingJobId: null },
-			{ encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } } },
+			{
+				encodingJob: {
+					is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+				},
+			},
 		]);
 	});
 

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { FEATURE_FLAGS_KEY } from "@bitovp/core";
 import {
 	type AppPrismaClient,
+	autoTriggerKey,
 	createPrismaClient,
 	createTenantPrismaClient,
 } from "@bitovp/db";
@@ -15,13 +17,16 @@ import {
 	vi,
 } from "vitest";
 import { POST as reset } from "@/app/api/admin/reset/route";
+import { POST as overrideQc } from "@/app/api/encoding-jobs/[id]/qc-override/route";
 import { POST as retry } from "@/app/api/encoding-jobs/[id]/retry/route";
+import { POST as retryMeasurement } from "@/app/api/vmaf-jobs/[id]/retry/route";
 import { POST as issue } from "@/app/api/watch-rules/[id]/event-token/route";
 import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
 import {
 	DELETE as remove,
 	GET as ruleDetails,
 } from "@/app/api/watch-rules/[id]/route";
+import { blockedVmafFixture } from "@/test/blocked-vmaf";
 import { POST as receive } from "./[organizationId]/[id]/route";
 
 const scope = vi.hoisted(() => ({
@@ -29,11 +34,13 @@ const scope = vi.hoisted(() => ({
 	prisma: undefined as AppPrismaClient | undefined,
 	role: "OPERATOR",
 	enqueue: vi.fn(),
+	measure: vi.fn(),
 }));
 
 vi.mock("@/lib/server/queue", async (original) => ({
 	...(await original<typeof import("@/lib/server/queue")>()),
 	getOrchestratorQueue: () => ({ add: scope.enqueue }),
+	getVmafQueue: () => ({ getJob: async () => null, add: scope.measure }),
 }));
 
 vi.mock("@bitovp/db", async (original) => {
@@ -122,6 +129,17 @@ describe.runIf(appUrl && adminUrl)(
 			});
 		}
 
+		async function expectBlockedRetry(jobId: string, code: string) {
+			const before = scope.enqueue.mock.calls.length;
+			const response = await retryJob(jobId);
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({ details: { code } });
+			expect(scope.enqueue).toHaveBeenCalledTimes(before);
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: jobId } }),
+			).toMatchObject({ status: "ERROR", queueGeneration: 0 });
+		}
+
 		async function checkPollRetryOrder() {
 			const poll = await prisma.watchRule.create({
 				data: {
@@ -130,19 +148,25 @@ describe.runIf(appUrl && adminUrl)(
 					presetId,
 					bucket: "source-bucket",
 					outputPrefixTemplate: "out/{uuid}",
+					maxConcurrentJobs: 1,
 				},
 			});
 			// Legacy re-arms created in the same millisecond, including a
 			// nested attempt and another upload with a similar size:mtime.
 			const createdAt = new Date();
-			async function failed(contentId: string) {
+			async function failed(contentId: string, objectKey = "in/sample.mp4") {
 				const job = await prisma.encodingJob.create({
-					data: { name: contentId, plan: {}, status: "ERROR" },
+					data: {
+						name: contentId,
+						plan: {},
+						status: "ERROR",
+						createdBy: "worker:watch-sweep",
+					},
 				});
 				await prisma.watchedObject.create({
 					data: {
 						watchRuleId: poll.id,
-						objectKey: "in/sample.mp4",
+						objectKey,
 						contentId,
 						createdAt,
 						encodingJobId: job.id,
@@ -163,13 +187,67 @@ describe.runIf(appUrl && adminUrl)(
 			expect((await retryJob(older)).status).toBe(409);
 			const ambiguous = await failed("10:1#rearm-12#rearm-14");
 			expect((await retryJob(ambiguous)).status).toBe(409);
+			// Another worker has reserved the sole slot. It stays occupied
+			// across linking and the transition to a running, leased job.
+			const reserved = await prisma.watchedObject.create({
+				data: {
+					watchRuleId: poll.id,
+					objectKey: "in/other.mp4",
+					contentId: "20:20",
+					state: "SUBMITTED",
+				},
+			});
+			await expectBlockedRetry(distinct, "WATCH_RULE_CAPACITY");
+			const running = await submitWithoutRedis(reserved.id);
+			await prisma.encodingJob.update({
+				where: { id: running.id },
+				data: { status: "RUNNING", attemptClaimedAt: new Date() },
+			});
+			await expectBlockedRetry(distinct, "WATCH_RULE_CAPACITY");
+			await prisma.encodingJob.update({
+				where: { id: running.id },
+				data: { status: "AWAITING_QC", attemptClaimedAt: null },
+			});
+			await expectBlockedRetry(distinct, "WATCH_RULE_CAPACITY");
+			await prisma.watchRule.update({
+				where: { id: poll.id },
+				data: { enabled: false, maxConcurrentJobs: 3 },
+			});
+			await expectBlockedRetry(distinct, "WATCH_RULE_DISABLED");
+			await prisma.watchRule.update({
+				where: { id: poll.id },
+				data: { enabled: true },
+			});
 			expect((await retryJob(distinct)).status).toBe(200);
+			// An ERROR receipt with a retried QUEUED job and a SUBMITTED
+			// receipt awaiting QC both exclude newer uploads by key.
+			await expectBlockedRetry(await failed("10:11"), "WATCH_OBJECT_BUSY");
+			await expectBlockedRetry(
+				await failed("20:21", "in/other.mp4"),
+				"WATCH_OBJECT_BUSY",
+			);
+			const third = await failed("30:1", "in/third.mp4");
+			const fourth = await failed("40:1", "in/fourth.mp4");
+			const before = scope.enqueue.mock.calls.length;
+			const attempts = await Promise.all([retryJob(third), retryJob(fourth)]);
+			expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
+			expect(scope.enqueue).toHaveBeenCalledTimes(before + 1);
+			expect(
+				await attempts.find(({ status }) => status === 409)?.json(),
+			).toMatchObject({
+				details: { code: "WATCH_RULE_CAPACITY" },
+			});
 		}
 
 		function submitWithoutRedis(objectId: string) {
 			return prisma.$transaction(async (tx) => {
 				const job = await tx.encodingJob.create({
-					data: { name: "S3 watch handoff", plan: {}, status: "QUEUED" },
+					data: {
+						name: "Watch handoff",
+						plan: {},
+						status: "QUEUED",
+						createdBy: "worker:watch-sweep",
+					},
 				});
 				await tx.watchedObject.update({
 					where: { id: objectId },
@@ -177,6 +255,116 @@ describe.runIf(appUrl && adminUrl)(
 				});
 				return job;
 			});
+		}
+
+		async function checkWatchQcAndDeletion() {
+			const rule = await prisma.watchRule.create({
+				data: {
+					name: randomUUID(),
+					credentialId,
+					presetId,
+					bucket: "source-bucket",
+					outputPrefixTemplate: "out/{uuid}",
+				},
+			});
+			const { plan, steps } = blockedVmafFixture();
+			async function original(status: "QC_FAILED" | "ERROR") {
+				const job = await prisma.encodingJob.create({
+					data: {
+						name: status,
+						plan,
+						stepLog: JSON.parse(JSON.stringify(steps)),
+						status,
+						createdBy: "worker:watch-sweep",
+					},
+				});
+				const receipt = await prisma.watchedObject.create({
+					data: {
+						watchRuleId: rule.id,
+						objectKey: `in/${status}.mp4`,
+						contentId: "100:1",
+						state: status === "QC_FAILED" ? "SUBMITTED" : "ERROR",
+						encodingJobId: job.id,
+					},
+				});
+				const arm = () =>
+					reArm(
+						new Request("http://test/re-arm", {
+							method: "POST",
+							body: JSON.stringify({ objectId: receipt.id }),
+						}),
+						{ params: Promise.resolve({ id: rule.id }) },
+					);
+				return { job, arm };
+			}
+			await prisma.appSetting.create({
+				data: { key: FEATURE_FLAGS_KEY, value: { qcVmaf: true } },
+			});
+			const qc = await original("QC_FAILED");
+			const override = () =>
+				overrideQc(new Request("http://test/qc-override", { method: "POST" }), {
+					params: Promise.resolve({ id: qc.job.id }),
+				});
+			const measure = (id: string) =>
+				retryMeasurement(
+					new Request("http://test/measure", { method: "POST" }),
+					{ params: Promise.resolve({ id }) },
+				);
+			const report = await prisma.vmafJob.create({
+				data: {
+					encodingJobId: qc.job.id,
+					mode: "VOD",
+					model: "vmaf_v0.6.1",
+					status: "ERROR",
+					triggerKey: autoTriggerKey(qc.job.id),
+				},
+			});
+			const resumed = await measure(report.id);
+			expect(resumed.status).toBe(201);
+			expect(scope.measure).toHaveBeenCalledOnce();
+			expect((await qc.arm()).status).toBe(409);
+			const replacement = (await resumed.json()).id;
+			await prisma.vmafJob.update({
+				where: { id: replacement },
+				data: { status: "ERROR" },
+			});
+			await prisma.encodingJob.update({
+				where: { id: qc.job.id },
+				data: { status: "QC_FAILED" },
+			});
+			expect((await qc.arm()).status).toBe(201);
+			const failed = await original("ERROR");
+			const armed = await failed.arm();
+			expect(armed.status).toBe(201);
+			const successor = await submitWithoutRedis((await armed.json()).id);
+			await prisma.encodingJob.update({
+				where: { id: successor.id },
+				data: { status: "FINISHED" },
+			});
+			const before = scope.enqueue.mock.calls.length;
+			async function checkBlocked(code: string) {
+				await expectBlockedRetry(failed.job.id, code);
+				for (const response of [await override(), await measure(replacement)]) {
+					expect(response.status).toBe(409);
+					expect(await response.json()).toMatchObject({ details: { code } });
+				}
+				expect(scope.enqueue).toHaveBeenCalledTimes(before);
+				expect(scope.measure).toHaveBeenCalledOnce();
+				expect(
+					await prisma.encodingJob.findUnique({ where: { id: qc.job.id } }),
+				).toMatchObject({
+					status: "QC_FAILED",
+					qcOverriddenAt: null,
+					queueGeneration: 0,
+				});
+			}
+			await checkBlocked("WATCH_UPLOAD_CHANGED");
+			const deleted = await remove(
+				new Request("http://test/rule", { method: "DELETE" }),
+				{ params: Promise.resolve({ id: rule.id }) },
+			);
+			expect(deleted.status).toBe(200);
+			await checkBlocked("WATCH_RECEIPT_MISSING");
 		}
 
 		beforeAll(async () => {
@@ -241,6 +429,8 @@ describe.runIf(appUrl && adminUrl)(
 			vi.unstubAllEnvs();
 			try {
 				if (!admin) return;
+				await prisma?.vmafJob.deleteMany();
+				await prisma?.appSetting.deleteMany();
 				await prisma?.encodingJob.deleteMany();
 				await prisma?.watchRule.deleteMany();
 				await prisma?.preset.deleteMany();
@@ -514,12 +704,26 @@ describe.runIf(appUrl && adminUrl)(
 					{ params: Promise.resolve({ id }) },
 				);
 			// An ERROR receipt can still refer to an active manual retry.
+			await prisma.watchRule.update({
+				where: { id },
+				data: { eventEnabled: false },
+			});
+			await expectBlockedRetry(failed.id, "WATCH_RULE_DISABLED");
+			await prisma.watchRule.update({
+				where: { id },
+				data: { eventEnabled: true },
+			});
 			expect((await retryJob(failed.id)).status).toBe(200);
 			expect(scope.enqueue).toHaveBeenCalledTimes(1);
 			expect((await request()).status).toBe(409);
 			await prisma.encodingJob.update({
 				where: { id: failed.id },
 				data: { status: "RUNNING" },
+			});
+			expect((await request()).status).toBe(409);
+			await prisma.encodingJob.update({
+				where: { id: failed.id },
+				data: { status: "AWAITING_QC" },
 			});
 			expect((await request()).status).toBe(409);
 			await failJob();
@@ -620,6 +824,7 @@ describe.runIf(appUrl && adminUrl)(
 				await prisma.encodingJob.findUnique({ where: { id: started.id } }),
 			).toMatchObject({ status: "RUNNING" });
 			await checkPollRetryOrder();
+			await checkWatchQcAndDeletion();
 		});
 	},
 );

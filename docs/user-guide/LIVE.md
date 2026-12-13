@@ -137,6 +137,22 @@ An ordinary clock overlay can be read by eye. It does not populate this metric.
 Configured Cloudflare Relay ID, expiry, and permissions come from the
 subscriber token's claims. See [measurement sources](../verification/moq-observation-ui.md).
 
+**Continuous video** measures the elapsed span between advancing video
+frames. For a Canvas renderer, **Continuous Canvas changes** counts distinct
+visible images. Keep the tab visible. A check without fresh progress in the
+last second shows **Unmeasured**. Three seconds without progress, pausing,
+seeking, switching renderers or hiding the tab resets the span. The target is
+30 uninterrupted minutes in this browser. **Playback details** shows the
+longest observed span and interruption count for this attempt. Record the
+readings before stopping. The check runs locally beyond the ten-minute
+saved observation window.
+
+**Configuration** shows the configured output draft and, for known
+Cloudflare endpoints, the draft in the playback URL. Check any mismatch
+before interpreting a trial. The encoder's negotiated ALPN and relay object
+counts remain unmeasured. Video progress alone cannot establish the
+negotiated protocol or audio continuity.
+
 Both pages retain observations after the run ends. A playback session saves
 Player latency, FPS, buffer source and frame counters on a UTC timeline, with
 missing measurements left as gaps. The received preview is recorded for up to

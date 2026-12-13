@@ -387,3 +387,83 @@ it.each([
 		expect(exitCodeFor(report)).toEqual({ code: 1 });
 	}
 });
+
+describe("verify job on an account-bound Azure VOD", () => {
+	it.each([
+		{ target: "input", change: "account" },
+		{ target: "input", change: "provider" },
+		{ target: "output", change: "account" },
+		{ target: "output", change: "provider" },
+		{ target: "input", change: "missing" },
+		{ target: "output", change: "missing" },
+		{ target: "neither", change: "unchanged" },
+	])("binds $target to the saved account before opening the browser ($change)", async ({
+		target,
+		change,
+	}) => {
+		const plan = JSON.parse(
+			readFileSync(
+				join(
+					import.meta.dirname,
+					"../../../../packages/core/src/plan/__fixtures__/mp4-muxed-av-progressive.plan.json",
+				),
+				"utf8",
+			),
+		);
+		const id = "88888888-8888-4888-8888-888888888888";
+		const input = "00000000-0000-4000-8000-000000000003";
+		const output = "00000000-0000-4000-8000-000000000004";
+		const storage = {
+			kind: "AZURE",
+			container: "media",
+			expectedAccountName: "original",
+		};
+		plan.inputs = [{ ...storage, key: "main", credentialId: input }];
+		plan.outputs = [{ ...storage, key: "origin", credentialId: output }];
+		ports.jobs.mockResolvedValue([
+			{ id, name: plan.name, status: "FINISHED", plan, createdAt: new Date() },
+		]);
+		const mismatch =
+			target === "input" ? input : target === "output" ? output : undefined;
+		ports.credential.mockImplementation(async (key: string) =>
+			key === mismatch && change === "missing"
+				? null
+				: {
+						id: key,
+						provider:
+							key === mismatch && change === "provider"
+								? "AWS_S3"
+								: "AZURE_BLOB",
+						config: {
+							accountName:
+								key === mismatch && change === "account" ? "other" : "original",
+						},
+					},
+		);
+		ports.reveal.mockResolvedValue("{}");
+		const read = vi.fn(async () => Readable.from(["fixture"]));
+		ports.browser.mockReturnValue({ getObject: read });
+		const inspect = vi
+			.spyOn(engine, "verifyArtefacts")
+			.mockImplementation(async (expected) =>
+				new engine.ReportBuilder().build(expected.planName),
+			);
+		const result = verifyJob({
+			prisma: createPrismaClient(),
+			ffprobePath: "ffprobe",
+			jobIdPrefix: id,
+		});
+		if (mismatch) {
+			await expect(result).rejects.toThrow("Azure verification account");
+			expect(ports.reveal).not.toHaveBeenCalledWith(mismatch);
+			expect(ports.browser).toHaveBeenCalledTimes(target === "input" ? 1 : 0);
+			expect(read).not.toHaveBeenCalled();
+			expect(inspect).not.toHaveBeenCalled();
+		} else {
+			await expect(result).resolves.toMatchObject({ jobId: id });
+			expect(ports.browser).toHaveBeenCalledTimes(2);
+			expect(read).toHaveBeenCalledTimes(1);
+			expect(inspect).toHaveBeenCalledTimes(1);
+		}
+	});
+});

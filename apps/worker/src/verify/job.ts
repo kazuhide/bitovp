@@ -71,7 +71,12 @@ import {
  * fixtures; naming the reason turns those into an honest SKIP instead.
  */
 type Browsable =
-	| { ok: true; bucket: string; credentialId: string }
+	| {
+			ok: true;
+			bucket: string;
+			credentialId: string;
+			expectedAccountName?: string;
+	  }
 	| { ok: false; reason: string };
 
 type ObservedRungDirectory = {
@@ -1091,6 +1096,9 @@ export function browsable(
 			ok: true,
 			bucket: entry.container,
 			credentialId: entry.credentialId,
+			...(entry.kind === "AZURE" && entry.expectedAccountName !== undefined
+				? { expectedAccountName: entry.expectedAccountName }
+				: {}),
 		};
 	}
 	return {
@@ -1132,17 +1140,30 @@ export type VerifyJobResult = {
 	};
 };
 
-/** Open a storage connection when its saved credential still exists. */
+class VerificationAccountChanged extends Error {}
+
+/** A watched plan binds a container to its original Azure account. Resolve
+ * this binding before opening a reader, including for reference evidence. */
 async function browserFor(
 	prisma: AppPrismaClient,
-	credentialId: string,
+	{ credentialId, expectedAccountName }: Extract<Browsable, { ok: true }>,
 ): Promise<ObjectStorageBrowser | undefined> {
 	const credentials = createCredentialStore(prisma, cipherFromEnv());
 	const row = await credentials.get(credentialId);
+	const config = (row?.config ?? {}) as Record<string, unknown>;
+	if (
+		expectedAccountName !== undefined &&
+		(row?.provider !== "AZURE_BLOB" ||
+			config.accountName !== expectedAccountName)
+	) {
+		throw new VerificationAccountChanged(
+			"Azure verification account no longer matches the saved plan",
+		);
+	}
 	if (!row) return undefined;
 	return createBrowserForCredential({
 		provider: row.provider,
-		config: (row.config ?? {}) as Record<string, unknown>,
+		config,
 		secret: JSON.parse(await credentials.revealSecret(credentialId)) as Record<
 			string,
 			string
@@ -1249,7 +1270,7 @@ export async function verifyJob(
 				unbrowsable.set(outputKey, where.reason);
 				continue;
 			}
-			const browser = await browserFor(options.prisma, where.credentialId);
+			const browser = await browserFor(options.prisma, where);
 			if (!browser) {
 				if (!expected.deliveryMirrorOutputKeys?.includes(outputKey)) {
 					throw new Error(`credential ${where.credentialId} no longer exists`);
@@ -1276,7 +1297,7 @@ export async function verifyJob(
 		);
 		if (ingest && where.ok) {
 			try {
-				const browser = await browserFor(options.prisma, where.credentialId);
+				const browser = await browserFor(options.prisma, where);
 				if (!browser) {
 					throw new Error(`credential ${where.credentialId} no longer exists`);
 				}
@@ -1311,6 +1332,7 @@ export async function verifyJob(
 					);
 				}
 			} catch (err) {
+				if (err instanceof VerificationAccountChanged) throw err;
 				// A missing source is worth reporting, not worth aborting: every artefact
 				// check that does not need a duration still runs.
 				log(

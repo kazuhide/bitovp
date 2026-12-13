@@ -404,6 +404,188 @@ describe("watchSelfIntersectionIssues", () => {
 		}
 	});
 
+	it("checks Azure delivery aliases at save and dispatch after resolving unpinned accounts", () => {
+		const otherId = "00000000-0000-4000-8000-0000000000ef";
+		const presetBody = {
+			...azureTemplate,
+			outputs: [
+				...azureTemplate.outputs,
+				{ ...azureTemplate.outputs[0], key: "copy", credentialId: otherId },
+			],
+			muxings: ["origin", "copy"].map((outputKey, i) => ({
+				key: outputKey,
+				kind: "MP4",
+				streamKey: i ? "v360" : "v540",
+				filename: "delivery.mp4",
+				destination: { outputKey, path: "media" },
+			})),
+			manifests: [],
+		};
+		for (const account of ["deliveryacct", "otheracct"]) {
+			const rule = {
+				...azureRule,
+				azureOutputAccounts: new Map([
+					[ACCOUNT_ID, "deliveryacct"],
+					[otherId, account],
+				]),
+			};
+			const ok = account === "otheracct";
+			expect(watchSelfIntersectionIssues(presetBody, rule)).toMatchObject(
+				ok ? [] : [{ code: "OUTPUT_PATH" }],
+			);
+			expect(
+				instantiateWatchPlan({
+					presetBody,
+					rule,
+					objectKey: "in/test.mp4",
+					now: NOW,
+					uuid: UUID,
+				}),
+			).toMatchObject({ ok });
+		}
+	});
+
+	it("keeps literal braces from the uploaded name and refuses encoder variables in a Per-Title prefix", () => {
+		const rule = { ...RULE, outputPrefixTemplate: "out/{basename}-{uuid}" };
+		const source = encodingPlanSchema.parse(TEMPLATE);
+		const standard = { ...source, qc: { vmaf: true, mirrorPath: "analysis" } };
+		const perTitle = {
+			...standard,
+			renditions: source.renditions.map((r) =>
+				r.key === "v360"
+					? {
+							...r,
+							mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+							height: 360,
+							bitrate: null,
+						}
+					: r,
+			),
+			muxings: [
+				{
+					key: "video-mux",
+					kind: "FMP4",
+					streamKey: "v360",
+					destination: {
+						outputKey: "origin",
+						path: "media/{height}/{bitrate}",
+					},
+				},
+			],
+			manifests: [],
+			perTitle: {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			},
+			qc: { vmaf: true, mirrorPath: "analysis/{height}/{bitrate}" },
+		};
+		const fromKey = (presetBody: unknown, basename: string) =>
+			instantiateWatchPlan({
+				presetBody,
+				rule,
+				objectKey: `drops/${basename}.mp4`,
+				now: NOW,
+				uuid: UUID,
+			});
+		for (const variable of ["{height}", "{width}", "{bitrate}", "{uuid}"]) {
+			expect(fromKey(standard, `movie${variable}`)).toMatchObject({
+				ok: true,
+				outputPrefix: `out/movie${variable}-${UUID}`,
+			});
+			expect(fromKey(perTitle, `movie${variable}`)).toMatchObject({
+				ok: false,
+				issues: [{ code: "OUTPUT_PATH" }],
+			});
+		}
+		expect(
+			watchSelfIntersectionIssues(perTitle, {
+				...rule,
+				outputPrefixTemplate: "out/{height}-{uuid}",
+			}),
+		).toMatchObject([{ code: "OUTPUT_PATH" }]);
+		expect(watchSelfIntersectionIssues(perTitle, rule)).toEqual([]);
+		expect(fromKey(perTitle, "movie{cut}")).toMatchObject({
+			ok: true,
+			plan: {
+				qc: {
+					mirrorPath: `out/movie{cut}-${UUID}/analysis/{height}/{bitrate}`,
+				},
+			},
+		});
+	});
+
+	it("rejects a generated Per-Title, AI or BIF overwrite before a watched encode can dispatch", () => {
+		const destination = { outputKey: "origin", path: "analysis/qc" };
+		const source = encodingPlanSchema.parse(TEMPLATE);
+		const plan = { ...source, qc: { vmaf: true, mirrorPath: "analysis" } };
+		const perTitle = {
+			renditions: source.renditions.map((r) =>
+				r.key === "v360"
+					? {
+							...r,
+							mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+							height: 360,
+							bitrate: null,
+						}
+					: r,
+			),
+			muxings: [
+				{
+					key: "video-mux",
+					kind: "FMP4",
+					streamKey: "v360",
+					initSegmentName: "v360.mp4",
+					destination: {
+						outputKey: "origin",
+						path: "media/{height}p/{bitrate}/qc",
+					},
+				},
+			],
+			manifests: [],
+			perTitle: {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			},
+			qc: { vmaf: true, mirrorPath: "media/360p/{bitrate}" },
+		};
+		for (const extra of [
+			{
+				aiSceneAnalysis: {
+					assetDescription: { filename: "v360.mp4", destination },
+				},
+			},
+			{
+				supplements: [
+					{
+						key: "scrub",
+						kind: "BIF",
+						renditionKey: "v360",
+						width: 240,
+						distance: 3,
+						filename: "v360.mp4",
+						destination,
+					},
+				],
+			},
+			perTitle,
+		]) {
+			const presetBody = { ...plan, ...extra };
+			const issues = [
+				{ code: "OUTPUT_PATH", message: expect.stringContaining("v360.mp4") },
+			];
+			expect(watchSelfIntersectionIssues(presetBody, RULE)).toMatchObject(
+				issues,
+			);
+			expect(
+				instantiateWatchPlan({
+					presetBody,
+					rule: RULE,
+					objectKey: "drops/source.mp4",
+					now: NOW,
+					uuid: UUID,
+				}),
+			).toMatchObject({ ok: false, issues });
+		}
+	});
+
 	it("matches the raw Azure listing prefix for both rule creation and rendered output", () => {
 		for (const azureOutputAccounts of [
 			new Map<string, string>(),

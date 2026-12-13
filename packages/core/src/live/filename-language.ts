@@ -35,6 +35,7 @@ type FilenamePart = { value: string } & OutputFilenameTokens;
 /** A bounded automaton with explicit token provenance for every path component. */
 function filenameLanguage(
 	parts: readonly FilenamePart[],
+	opaqueResultIds = false,
 ): FilenameLanguage | undefined {
 	const states: FilenameState[] = [{ transitions: [] }];
 	let current = 0;
@@ -82,7 +83,10 @@ function filenameLanguage(
 				? leadingPerTitleDirectoryVariable.exec(pattern.slice(at))
 				: null;
 			if (directoryToken) {
-				if (directoryToken[0] === "{uuid}") {
+				if (directoryToken[0] === "{uuid}" && opaqueResultIds) {
+					// Legacy QC listings also carry short provider result identifiers.
+					if (!append(null, "independent")) return undefined;
+				} else if (directoryToken[0] === "{uuid}") {
 					// Per-Title UUIDs use the canonical hyphenated hexadecimal layout.
 					for (const character of UUID_LAYOUT)
 						if (!append(character === "x" ? HEX_DIGITS : character))
@@ -213,6 +217,29 @@ export function createFilenameMatcher(
 ): (filename: string) => FilenameMembership {
 	const language = filenameLanguage([{ value: pattern, ...options }]);
 	return (filename) => matchFilename(language, filename);
+}
+
+export function hasPerTitleDirectoryVariable(path: string): boolean {
+	return perTitleDirectoryVariable.test(path);
+}
+
+/** Match a legacy QC object key without interpreting literal parts of a
+ * directory as wildcards. Use the same bounded matcher as output admission. */
+export function createPerTitleKeyMatcher(
+	template: string,
+): (key: string) => FilenameMembership {
+	const language = filenameLanguage(
+		[
+			{
+				value: template,
+				policyTokens: false,
+				randomTokens: false,
+				perTitleDirectoryTokens: true,
+			},
+		],
+		true,
+	);
+	return (key) => matchFilename(language, key);
 }
 
 /** A literal raw prefix is possible only if an expansion accepts its bytes. */

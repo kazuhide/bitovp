@@ -1,3 +1,4 @@
+import { hasPerTitleDirectoryVariable } from "../live/filename-language";
 import type { PerTitleResultsSnapshot } from "../plan/per-title-results";
 import { QC_MIRROR_MUXING_TYPES, qcMirrorFilename } from "../plan/qc-mirror";
 
@@ -71,7 +72,7 @@ export function perTitleVariantFromPath(
 		.filter((p) => p.length > 0);
 	if (templatePath !== undefined) {
 		const templateParts = templatePath.split("/").filter((p) => p.length > 0);
-		const at = templateParts.findIndex((p) => p.includes("{"));
+		const at = templateParts.findIndex(hasPerTitleDirectoryVariable);
 		if (at >= 0 && at < parts.length) {
 			return parts[at];
 		}

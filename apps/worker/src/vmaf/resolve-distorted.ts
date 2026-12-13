@@ -1,4 +1,8 @@
 import {
+	createPerTitleKeyMatcher,
+	hasPerTitleDirectoryVariable,
+} from "@bitovp/core";
+import {
 	type BrowserCredential,
 	createBrowserForCredential,
 } from "@bitovp/storage";
@@ -16,10 +20,10 @@ import type { ResolvedCredential } from "../orchestrator/executor";
  * `{…}` segments while Bitmovin wrote the file at the RESOLVED path — and
  * per-title writes one mirror per rung. The runner can't predict those values,
  * so it lists the bucket under the placeholder-free prefix and matches the real
- * key(s) by turning each placeholder SEGMENT into `[^/]+`.
+ * key(s) by expanding only the encoder's directory variables.
  *
- * SCOPE GUARANTEE (over-counting fix, per-title only): the placeholder regex
- * (`[^/]+`) matches EVERY run's rungs ever written under that prefix — a re-run,
+ * SCOPE GUARANTEE (over-counting fix, per-title only): the template can match
+ * multiple runs' rungs written under that prefix — a re-run,
  * or a different job pointed at the same output base, leaves stale mirrors there
  * that the regex would happily score too. Bitmovin exposes no resolved per-rung
  * path for a per-title muxing (the muxing list/get returns the TEMPLATE; the
@@ -46,37 +50,28 @@ type KeyMatcher = {
 	variant: (key: string) => string | undefined;
 };
 
-const RE_SPECIAL = /[.*+?^${}()|[\]\\]/g;
-const escapeRe = (s: string): string => s.replace(RE_SPECIAL, "\\$&");
-
-/**
- * Build a matcher for a (possibly templated) output key. Returns null when the
- * key has no `{placeholder}` — the caller then downloads it verbatim. A segment
- * is treated as a placeholder if it contains `{`; the WHOLE segment becomes
- * `[^/]+` (so `{height}_{bitrate}_{uuid}` matches one resolved path segment),
- * keeping every literal segment exact.
- */
+/** The directory before the first actual encoder variable is literal, even
+ * when an uploaded filename contains braces or regular expression syntax. */
 export function buildKeyMatcher(template: string): KeyMatcher | null {
-	if (!template.includes("{")) {
-		return null;
-	}
 	const segments = template.split("/");
-	const firstPlaceholder = segments.findIndex((s) => s.includes("{"));
+	const placeholderIdx = segments.flatMap((segment, index) =>
+		hasPerTitleDirectoryVariable(segment) ? [index] : [],
+	);
+	const firstPlaceholder = placeholderIdx[0];
+	if (firstPlaceholder === undefined) return null;
 	const prefix =
 		firstPlaceholder > 0
 			? `${segments.slice(0, firstPlaceholder).join("/")}/`
 			: "";
-	const pattern = new RegExp(
-		`^${segments
-			.map((s) => (s.includes("{") ? "[^/]+" : escapeRe(s)))
-			.join("/")}$`,
-	);
-	const placeholderIdx = segments
-		.map((s, i) => (s.includes("{") ? i : -1))
-		.filter((i) => i >= 0);
+	const match = createPerTitleKeyMatcher(template);
 	return {
 		prefix,
-		matches: (key) => pattern.test(key),
+		matches: (key) => {
+			const result = match(key);
+			if (result === "UNVERIFIED")
+				throw new Error("Could not verify Per-Title QC object path");
+			return result === "MATCH";
+		},
 		variant: (key) => {
 			const parts = key.split("/");
 			const resolved = placeholderIdx

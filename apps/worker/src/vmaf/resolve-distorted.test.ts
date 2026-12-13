@@ -47,8 +47,31 @@ describe("buildKeyMatcher", () => {
 		).toBe("720_1500000_def-456");
 	});
 
+	it("matches only known variables and retains literal components and suffixes", () => {
+		expect(buildKeyMatcher("out/movie{cut}-A/qc/v.mp4")).toBeNull();
+		const m = buildKeyMatcher(
+			"out/movie{cut}-A/ladder-{height}p_{bitrate}_{uuid}/qc/v.mp4",
+		);
+		expect(m?.prefix).toBe("out/movie{cut}-A/");
+		expect(m?.matches("out/movie{cut}-A/ladder-360p_120000_x/qc/v.mp4")).toBe(
+			true,
+		);
+		expect(m?.matches("out/movie{cut}-B/ladder-360p_120000_x/qc/v.mp4")).toBe(
+			false,
+		);
+		expect(m?.matches("out/movie{cut}-A/other-360p_120000_x/qc/v.mp4")).toBe(
+			false,
+		);
+		expect(m?.matches("out/movie{cut}-A/ladder-abc_120000_x/qc/v.mp4")).toBe(
+			false,
+		);
+		expect(m?.variant("out/movie{cut}-A/ladder-360p_120000_x/qc/v.mp4")).toBe(
+			"ladder-360p_120000_x",
+		);
+	});
+
 	it("treats regex-special literals in the path as literal", () => {
-		const m = buildKeyMatcher("a.b/{x}/c.mp4");
+		const m = buildKeyMatcher("a.b/{uuid}/c.mp4");
 		expect(m?.matches("a.b/v/c.mp4")).toBe(true);
 		expect(m?.matches("aXb/v/c.mp4")).toBe(false); // the '.' is literal, not any-char
 	});

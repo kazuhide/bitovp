@@ -84,6 +84,31 @@ const SNAPSHOT: PerTitleResultsSnapshot = {
 };
 
 describe("perTitleRungsFromSnapshot", () => {
+	it("labels the actual result component after literal braces in a watch folder", () => {
+		const rungs = perTitleRungsFromSnapshot(
+			{
+				...SNAPSHOT,
+				streams: [
+					stream("s-360", "vpt", [
+						{
+							muxingType: "MP4",
+							outputPath: "out/movie{cut}-A/360p_500000_xyz/qc/",
+						},
+					]),
+				],
+			},
+			{
+				renditionKey: "vpt",
+				codec: "H264",
+				providerOutputId: PROVIDER_OUTPUT_ID,
+				distorted: {
+					path: "out/movie{cut}-A/{height}p_{bitrate}_{uuid}/qc/vpt.mp4",
+				},
+			},
+		);
+		expect(rungs).toMatchObject([{ variant: "360p_500000_xyz" }]);
+	});
+
 	it("yields one exact mirror key per captured rung of the rendition, and names the rung that has none", () => {
 		expect(
 			perTitleRungsFromSnapshot(SNAPSHOT, {

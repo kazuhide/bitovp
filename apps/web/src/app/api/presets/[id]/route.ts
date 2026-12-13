@@ -21,8 +21,12 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { serverPlanValidationOptions } from "@/lib/server/plan-validation";
+import {
+	resolveAzureDeliveryPlan,
+	serverPlanValidationOptions,
+} from "@/lib/server/plan-validation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -150,6 +154,16 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 		)
 			return jsonError(404, "Not found");
 		if (parsed.data.plan !== undefined) {
+			let azureOutputAccounts: ReadonlyMap<string, string> | undefined;
+			if (!isLive) {
+				const resolved = await resolveAzureDeliveryPlan(
+					ctx.prisma,
+					parsed.data.plan as Parameters<typeof validatePlan>[0],
+				);
+				if (!resolved.plan) return jsonError(400, azureOutputAccountError);
+				parsed.data.plan = resolved.plan;
+				azureOutputAccounts = resolved.accounts;
+			}
 			const gate = isLive
 				? validateLiveChannel(
 						parsed.data.plan as Parameters<typeof validateLiveChannel>[0],
@@ -187,9 +201,11 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 					credential: { select: { provider: true } },
 				},
 			});
-			const azureOutputAccounts = watchers.length
-				? await watchAzureOutputAccounts(ctx.prisma, parsed.data.plan)
-				: undefined;
+			if (watchers.length && !azureOutputAccounts)
+				azureOutputAccounts = await watchAzureOutputAccounts(
+					ctx.prisma,
+					parsed.data.plan,
+				);
 			for (const rule of watchers) {
 				const issues = watchSelfIntersectionIssues(parsed.data.plan, {
 					...rule,

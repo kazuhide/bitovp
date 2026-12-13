@@ -20,6 +20,11 @@ const findReceipt = vi.fn();
 const findReceipts = vi.fn();
 const inspectReceipt = vi.fn();
 const headObject = vi.fn();
+const outputConflict = vi.hoisted(() => vi.fn());
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchOutputConflict: outputConflict,
+}));
 vi.mock("@/lib/server/storage", () => ({
 	browserForCredentialId: async () => ({ headObject }),
 }));
@@ -177,6 +182,7 @@ const failedStart = [
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	outputConflict.mockResolvedValue(false);
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 	updateMany.mockResolvedValue({ count: 1 });
 	queueAdd.mockResolvedValue({});
@@ -222,6 +228,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		"full rule",
 		"same key",
 		"measuring same key",
+		"different key sharing the output prefix",
 		"replaced upload",
 		"latest failure",
 		"queue unavailable",
@@ -284,6 +291,8 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			.mockResolvedValueOnce(
 				scenario === "measuring same key" ? { id: "measuring" } : null,
 			);
+		if (scenario === "different key sharing the output prefix")
+			outputConflict.mockResolvedValueOnce(true);
 		if (scenario === "queue unavailable")
 			queueAdd.mockRejectedValueOnce(new Error("queue unavailable"));
 		const response = await POST(req(), params);
@@ -307,6 +316,13 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		}
 		if (scenario !== "latest failure" && scenario !== "queue unavailable") {
 			expect(response.status).toBe(409);
+			if (scenario === "different key sharing the output prefix") {
+				expect(outputConflict).toHaveBeenCalledWith(
+					expect.objectContaining({ $queryRaw: lockRule }),
+					link.id,
+				);
+				expect(lockRule).toHaveBeenCalledBefore(outputConflict);
+			}
 			if (scenario === "measuring same key")
 				expect(findReceipt).toHaveBeenLastCalledWith({
 					where: {
@@ -351,6 +367,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		} else {
 			expect(response.status).toBe(200);
 		}
+		expect(outputConflict).toHaveBeenCalledBefore(updateMany);
 		expect(findReceipts).toHaveBeenCalledWith({
 			where: {
 				watchRuleId,

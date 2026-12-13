@@ -9,6 +9,7 @@ import {
 	type WatchedObject,
 	watchMeasurementOutput,
 	watchMeasurementReservation,
+	watchOutputConflict,
 } from "@bitovp/db";
 import type { getServerContext } from "./context";
 import { unclaimedVodAttempt } from "./vod-enqueue";
@@ -48,7 +49,7 @@ export const watchRetryMessages = {
 	WATCH_RECEIPT_MISSING:
 		"This watch-folder job has lost its upload history. Check for a replacement job and verify the source and outputs before creating a new job.",
 	WATCH_UPLOAD_CHANGED:
-		"This watch-folder upload was re-armed or its receipt changed. Check its latest job before retrying.",
+		"The upload history changed or another upload under this rule shares the output folder. Check the latest job before retrying. Include {uuid} in the output prefix to keep new uploads separate.",
 	WATCH_RULE_DISABLED: "Enable this watch-folder rule before retrying its job.",
 	WATCH_RULE_CAPACITY:
 		"This watch folder has reached its concurrency limit. Wait for a slot before retrying.",
@@ -287,6 +288,9 @@ export async function watchRetryConflict(
 	if (maxConcurrentJobs === null) return watchSourceConflict(tx, source, proof);
 	if (!(await isCurrentWatchUpload(tx, source, link.id)))
 		return "WATCH_UPLOAD_CHANGED";
+	// Distinct input keys can share a rendered output, including QC mirrors.
+	// Check ownership under the same rule lock that protects the retry claim.
+	if (await watchOutputConflict(tx, link.id)) return "WATCH_UPLOAD_CHANGED";
 	// Match the worker's admission checks. Even an unlinked SUBMITTED row
 	// holds a slot, and a newer POLL upload can still occupy the same key.
 	const active = await tx.watchedObject.findMany({

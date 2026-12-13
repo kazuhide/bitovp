@@ -13,6 +13,12 @@ const updateMany = vi.fn();
 const update = vi.fn();
 const auditCreate = vi.fn(async () => ({}));
 const queueAdd = vi.fn();
+const lockRule = vi.fn(async () => [{ enabled: true, maxConcurrentJobs: 2 }]);
+const outputConflict = vi.hoisted(() => vi.fn());
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchOutputConflict: outputConflict,
+}));
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
@@ -21,7 +27,7 @@ vi.mock("@/lib/server/context", () => ({
 			auditLog: { create: auditCreate },
 			$transaction: (fn: (tx: unknown) => Promise<unknown>) =>
 				fn({
-					$queryRaw: async () => [{ enabled: true, maxConcurrentJobs: 2 }],
+					$queryRaw: lockRule,
 					watchedObject: {
 						findFirst: async ({
 							where,
@@ -80,6 +86,7 @@ const BLOCKED_LOG = [
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	outputConflict.mockResolvedValue(false);
 	// review-203 N3: the route fail-fasts on the master key like /retry.
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 	findUnique.mockResolvedValue({
@@ -144,6 +151,7 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		const [req, params] = request();
 		const res = await POST(req, params);
 		expect(res.status).toBe(200);
+		expect(outputConflict).not.toHaveBeenCalled();
 		const body = (await res.json()) as { status: string; overriddenAt: string };
 		expect(body.status).toBe("QUEUED");
 		expect(updateMany).toHaveBeenCalledWith({
@@ -200,17 +208,38 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
-	it("marks only the claimed watch generation and rolls back its override on a failed handoff", async () => {
-		findUnique.mockResolvedValueOnce({
-			id: JOB_ID,
-			status: "QC_FAILED",
-			queueGeneration: 3,
-			watchHandoff: null,
-			createdBy: "worker:watch-sweep",
-			organizationId: "org",
-			watchedObjects: [{ id: "obj", watchRuleId: "r" }],
-			stepLog: BLOCKED_LOG,
+	const watchJob = {
+		id: JOB_ID,
+		status: "QC_FAILED",
+		queueGeneration: 3,
+		watchHandoff: null,
+		createdBy: "worker:watch-sweep",
+		organizationId: "org",
+		watchedObjects: [{ id: "obj", watchRuleId: "r" }],
+		stepLog: BLOCKED_LOG,
+	};
+
+	it("does not publish a blocked manifest when another Watch upload owns its outputs", async () => {
+		findUnique.mockResolvedValueOnce(watchJob);
+		outputConflict.mockResolvedValueOnce(true);
+		const res = await POST(...request());
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			error: expect.stringContaining("{uuid}"),
+			details: { code: "WATCH_UPLOAD_CHANGED" },
 		});
+		expect(lockRule).toHaveBeenCalledBefore(outputConflict);
+		expect(outputConflict).toHaveBeenCalledWith(
+			expect.objectContaining({ $queryRaw: lockRule }),
+			"obj",
+		);
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(auditCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
+	it("marks only the claimed watch generation and rolls back its override on a failed handoff", async () => {
+		findUnique.mockResolvedValueOnce(watchJob);
 		queueAdd.mockRejectedValueOnce(new Error("redis unavailable"));
 		expect((await POST(...request())).status).toBe(500);
 		expect(updateMany.mock.calls[0]?.[0]).toMatchObject({

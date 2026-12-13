@@ -23,9 +23,11 @@ const findReservations = vi.fn();
 const inspectReceipt = vi.fn();
 const headObject = vi.fn();
 const measurementOutput = vi.hoisted(() => vi.fn());
+const outputConflict = vi.hoisted(() => vi.fn());
 vi.mock("@bitovp/db", async (original) => ({
 	...(await original<typeof import("@bitovp/db")>()),
 	watchMeasurementOutput: measurementOutput,
+	watchOutputConflict: outputConflict,
 }));
 vi.mock("@/lib/server/storage", () => ({
 	browserForCredentialId: async () => ({ headObject }),
@@ -150,6 +152,7 @@ const post = () =>
 	});
 beforeEach(() => {
 	vi.resetAllMocks();
+	outputConflict.mockResolvedValue(false);
 	disabled.mockResolvedValue(null);
 	pointer.mockResolvedValue({
 		encodingJobId: JOB,
@@ -166,6 +169,8 @@ describe("local VMAF-only retry", () => {
 	it.each([
 		"admitted",
 		"busy",
+		"output prefix taken",
+		"output prefix taken for banding",
 		"lost link",
 		"new link",
 		"new attempt",
@@ -184,13 +189,16 @@ describe("local VMAF-only retry", () => {
 			scenario === "new link"
 				? { ...job, createdBy: "session", watchedObjects: [] }
 				: job;
+		const banding = scenario === "output prefix taken for banding";
 		pointer.mockResolvedValue({
 			encodingJobId: JOB,
 			encodingJob: initial,
-			params: scenario === "changed purpose" ? { kind: "BANDING" } : {},
+			params:
+				scenario === "changed purpose" || banding ? { kind: "BANDING" } : {},
 		});
 		findUnique.mockResolvedValue(
 			row({
+				params: banding ? { kind: "BANDING" } : {},
 				encodingJob: {
 					...job,
 					...(scenario === "lost link" ? { watchedObjects: [] } : {}),
@@ -216,7 +224,22 @@ describe("local VMAF-only retry", () => {
 		findReservations.mockResolvedValue(
 			scenario === "busy" ? [{ objectKey: "in/two.mp4" }] : [],
 		);
+		const outputTaken = scenario.startsWith("output prefix taken");
+		outputConflict.mockResolvedValueOnce(outputTaken);
 		const response = await post();
+		if (outputTaken) {
+			expect(headObject).toHaveBeenCalledTimes(banding ? 0 : 1);
+			expect(queryRaw).toHaveBeenCalledOnce();
+			expect(queryRaw.mock.calls[0]?.[0].join("")).toMatch(
+				/"WatchRule"[\s\S]+FOR UPDATE/,
+			);
+			expect(queryRaw).toHaveBeenCalledBefore(outputConflict);
+			expect(outputConflict).toHaveBeenCalledWith(
+				expect.objectContaining({ $queryRaw: queryRaw }),
+				"receipt",
+			);
+			expect(encodingUpdateMany).not.toHaveBeenCalled();
+		}
 		if (scenario === "queue failed") {
 			expect(response.status).toBe(500);
 			expect(encodingUpdateMany.mock.calls[1]?.[0]).toMatchObject({
@@ -346,6 +369,7 @@ describe("local VMAF-only retry", () => {
 		);
 		findReceipt.mockResolvedValue(watchSourceFixture());
 		const res = await post();
+		expect(outputConflict).not.toHaveBeenCalled();
 		const accepted =
 			scenario === "current" || scenario.startsWith("output only");
 		expect(res.status).toBe(accepted ? 201 : 409);

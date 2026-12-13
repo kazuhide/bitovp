@@ -19,16 +19,32 @@ for your host architecture, either Linux amd64 or arm64. Set `WEB_DIGEST` and
 `WORKER_DIGEST` to their full `sha256:…` values.
 
 Run these commands after completing the installation guide's database setup.
-Keep the override for subsequent Compose commands.
+Preserve the installation's ordered Compose file list, including any
+[site overrides](OPERATIONS.md#public-ingress) that allow the management
+hostname. Explicit file arguments replace Compose's automatic selection.
+The example includes the standard optional `docker-compose.override.yml`.
+For a different layout, replace the file selection in the subshell with
+your normal ordered list. Append the verified images last for every command.
 
 ```sh
 set -eu
 mkdir -p output
 node scripts/verified-images.mjs "$WEB_DIGEST" "$WORKER_DIGEST" >output/verified-images.yml.tmp
 mv output/verified-images.yml.tmp output/verified-images.yml
-docker compose -f docker-compose.yml -f output/verified-images.yml config --quiet
-docker compose -f docker-compose.yml -f output/verified-images.yml up -d --no-build
+(
+  set -- -f docker-compose.yml
+  if [ -f docker-compose.override.yml ]; then
+    set -- "$@" -f docker-compose.override.yml
+  fi
+  set -- "$@" -f output/verified-images.yml
+  docker compose "$@" config --quiet
+  docker compose "$@" up -d --no-build
+)
 ```
+
+After startup, sign in at the configured management hostname and check a
+read-only console page. The health endpoint alone cannot confirm hostname
+access.
 
 The helper verifies both [signed build attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
 using [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify).

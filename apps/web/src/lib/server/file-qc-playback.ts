@@ -15,6 +15,7 @@ import {
 } from "@bitovp/db";
 import { z } from "zod";
 import {
+	fileQcComparisonBoundary,
 	fileQcPlaybackRange,
 	fileQcPlaybackStorage,
 	fileQcPlaybackVideo,
@@ -292,7 +293,7 @@ export async function readFileQcComparison(
 	const interval = fileQcPlaybackRange(output.video, finding);
 	if (!interval || interval.endSeconds > input.video.durationSec) return null;
 	const rangeEnd = Math.min(
-		interval.endSeconds + 2,
+		fileQcComparisonBoundary(interval.endSeconds, 2),
 		input.video.durationSec,
 		output.video.durationSec,
 	);
@@ -304,7 +305,7 @@ export async function readFileQcComparison(
 	);
 	const frameGrid = measured?.grid ?? null;
 	const range = {
-		startSeconds: Math.max(0, interval.startSeconds - 2),
+		startSeconds: fileQcComparisonBoundary(interval.startSeconds, -2),
 		endSeconds: measured?.endSeconds ?? rangeEnd,
 	};
 	const receipt = verificationRequestSha256({

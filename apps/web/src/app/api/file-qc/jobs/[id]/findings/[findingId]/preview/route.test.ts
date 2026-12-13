@@ -565,6 +565,7 @@ it("issues separate grants for the linked full intake and output, with local str
 it("requires the whole visual interval and clips two seconds of context to either duration", async () => {
 	for (const [startSec, endSec, expected] of [
 		[2.25, 3.25, { startSeconds: 0.25, endSeconds: 5.25 }],
+		[2.003, 2.56, { startSeconds: 0.003, endSeconds: 4.56 }],
 		[3, 5.5, { startSeconds: 1, endSeconds: 5.5 }],
 	] as const) {
 		mocks.findFinding.mockResolvedValueOnce({ ...linked, startSec, endSec });

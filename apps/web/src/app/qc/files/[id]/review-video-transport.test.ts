@@ -44,7 +44,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.useRealTimers();
 });
-function setup(ready = true) {
+function setup(ready = true, endSeconds = 6) {
 	const a = new Video(),
 		b = new Video();
 	const states: VideoPosition[] = [];
@@ -52,7 +52,7 @@ function setup(ready = true) {
 		a as unknown as HTMLVideoElement,
 		b as unknown as HTMLVideoElement,
 		{ input: "/input", output: "/output" },
-		{ startSeconds: 1, endSeconds: 6 },
+		{ startSeconds: 1, endSeconds },
 		2,
 		(s) => states.push(s),
 	);
@@ -177,4 +177,104 @@ it("cancels an old start on seek and releases both sources before late play reso
 	expect(a.paused && b.paused).toBe(true);
 	expect([a.src, b.src]).toEqual(["", ""]);
 	expect(a.frames.size + b.frames.size).toBe(0);
+});
+it.each([
+	"input",
+	"output",
+])("holds both clocks at the requested position if %s startup lags", async (side) => {
+	const { a, b, controller, current } = setup();
+	const slow = side === "input" ? a : b;
+	const fast = side === "input" ? b : a;
+	const pending = Promise.withResolvers<void>();
+	slow.play.mockImplementationOnce(async () => {
+		await pending.promise;
+		slow.paused = false;
+	});
+	controller.toggle();
+	slow.readyState = 1;
+	fast.currentTime += 0.1;
+	await vi.advanceTimersByTimeAsync(18);
+	expect(a.paused && b.paused).toBe(true);
+	expect([a.currentTime, b.currentTime]).toEqual([2.25, 2.125]);
+	expect(current()?.status).toBe("seeking");
+	pending.resolve();
+	await vi.advanceTimersByTimeAsync(1);
+	expect(slow.paused).toBe(true);
+	slow.readyState = 4;
+	slow.dispatchEvent(new Event("canplay"));
+	await vi.advanceTimersByTimeAsync(1);
+	expect(current()).toMatchObject({ status: "playing", seconds: 2 });
+	controller.dispose();
+});
+
+it("checks the end on timeupdate before the second play promise or animation tick", async () => {
+	const { a, b, controller, current } = setup();
+	const pending = Promise.withResolvers<void>();
+	a.play.mockImplementationOnce(() => pending.promise);
+	expect(controller.seek(5.99)).toBe(true);
+	controller.toggle();
+	a.readyState = 1;
+	b.currentTime = 6.125;
+	b.dispatchEvent(new Event("timeupdate"));
+	expect(b.paused).toBe(true);
+	expect(current()?.seconds).toBe(5.99);
+	expect(b.currentTime).toBeCloseTo(6.115, 6);
+	controller.dispose();
+	pending.resolve();
+});
+
+it("seeks both videos back inside the exclusive end even within the one-microsecond tolerance", async () => {
+	const { a, b, controller, current } = setup(false, 10);
+	a.show(0);
+	b.show(0);
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	a.currentTime = b.currentTime = 10;
+	b.dispatchEvent(new Event("timeupdate"));
+	expect(current()?.status).toBe("ended");
+	expect(a.currentTime).toBeLessThan(10);
+	expect(b.currentTime).toEqual(current()?.seconds);
+	controller.dispose();
+});
+
+it.each([
+	true,
+	false,
+])("keeps the output as master when the input alone reaches EOF (loop %s)", async (looping) => {
+	const { a, b, controller, current } = setup();
+	controller.setLoop(looping);
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	a.currentTime = 6.25;
+	a.ended = true;
+	a.paused = true;
+	b.currentTime = 6.075;
+	a.dispatchEvent(new Event("ended"));
+	expect(b.currentTime).toBe(6.075);
+	expect(current()?.seconds).toBeCloseTo(5.95);
+	a.ended = false;
+	await vi.advanceTimersByTimeAsync(1);
+	expect(current()?.status).toBe("playing");
+	b.currentTime = 6.125;
+	b.dispatchEvent(new Event("timeupdate"));
+	await vi.advanceTimersByTimeAsync(1);
+	expect(current()?.status).toBe(looping ? "playing" : "ended");
+	controller.dispose();
+});
+
+it("resets the retry budget after sustained paired playback, even with short animation ticks", async () => {
+	const { a, b, controller, current } = setup();
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	for (let i = 0; i < 5; i++) {
+		a.currentTime += 0.2;
+		await vi.advanceTimersByTimeAsync(17);
+		for (let f = 0; f < 8; f++) {
+			b.currentTime += 0.02;
+			a.currentTime += 0.02;
+			await vi.advanceTimersByTimeAsync(17);
+		}
+		expect(current()?.status).toBe("playing");
+	}
+	controller.dispose();
 });

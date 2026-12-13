@@ -11,6 +11,7 @@ export type VideoPosition = {
 
 const deadlineMs = 10_000;
 const precision = 0.000001;
+const maxSkew = 0.06;
 
 function channel(video: HTMLVideoElement, url: string) {
 	return {
@@ -49,9 +50,19 @@ export function connectReviewVideos(
 	let animation = 0;
 	let epoch = 0;
 	let starting = false;
+	let restarts = 0;
+	let recoveryPosition = 0;
 	let looping = false;
 	const live = () => !disposed && status !== "error";
 	const inside = (t: number) => t >= from && t < to;
+	const outside = (side: typeof a) => {
+		const relative = side.elapsed();
+		return (
+			!Number.isFinite(relative) ||
+			relative < from - precision ||
+			relative >= to
+		);
+	};
 	const bound = (t: number) => Math.max(from, Math.min(last, t));
 	function emit() {
 		if (disposed) return;
@@ -82,15 +93,15 @@ export function connectReviewVideos(
 			!live() ||
 			status !== "seeking" ||
 			starting ||
-			pair.some(({ video }) => video.seeking || video.readyState < 2)
+			pair.some(
+				({ video }) => video.seeking || video.readyState < (running ? 3 : 2),
+			)
 		)
 			return;
 		// Some engines clamp a seek when the MP4 duration has not settled.
 		if (
 			pair.some(
-				(side) =>
-					!Number.isFinite(side.elapsed()) ||
-					Math.abs(side.elapsed() - target) > 0.002,
+				(side) => outside(side) || Math.abs(side.elapsed() - target) > 0.002,
 			)
 		)
 			return fail();
@@ -102,14 +113,17 @@ export function connectReviewVideos(
 		}
 		starting = true;
 		const token = epoch;
+		animation = requestAnimationFrame(watchStart);
 		Promise.all(
 			pair.map(async ({ video }) => {
 				await video.play();
-				if (!live() || (epoch !== token && !running)) video.pause();
+				if (!live() || (epoch !== token && !starting && status !== "playing"))
+					video.pause();
 			}),
 		).then(
 			() => {
-				if (!live() || token !== epoch) return;
+				if (!live() || token !== epoch || !checkStart()) return;
+				cancelAnimationFrame(animation);
 				window.clearTimeout(timer);
 				starting = false;
 				status = "playing";
@@ -120,8 +134,36 @@ export function connectReviewVideos(
 			},
 		);
 	}
-	function position(seconds: number, resume = false, ended = false) {
+	// One play() may resolve long before the other. Watch the actual clocks
+	// while both promises are pending, including in throttled background tabs.
+	// Retry at the user's original position so the lagging side misses nothing.
+	function checkStart() {
+		if (!live() || !starting) return false;
+		if (
+			!pair.some((side) => outside(side) || side.video.ended) &&
+			Math.abs(a.elapsed() - b.elapsed()) <= maxSkew
+		)
+			return true;
+		if (b.elapsed() >= to && a.elapsed() >= to) finish();
+		else resync(target);
+		return false;
+	}
+	function watchStart() {
+		if (checkStart()) animation = requestAnimationFrame(watchStart);
+	}
+	function resync(seconds: number) {
+		recoveryPosition = seconds;
+		if (++restarts > 3) fail();
+		else position(seconds, true, false, true);
+	}
+	function position(
+		seconds: number,
+		resume = false,
+		ended = false,
+		restart = false,
+	) {
 		if (!live() || status === "loading" || !inside(seconds)) return false;
+		if (!restart) restarts = 0;
 		status = "seeking";
 		running = resume;
 		seekEnd = ended;
@@ -131,6 +173,7 @@ export function connectReviewVideos(
 		try {
 			for (const side of pair) {
 				if (
+					inside(side.elapsed()) &&
 					Math.abs(side.elapsed() - target) <= precision &&
 					!side.video.seeking
 				)
@@ -151,13 +194,16 @@ export function connectReviewVideos(
 		else position(last, false, true);
 	}
 	function checkEnd() {
-		if (status !== "playing" || !live()) return;
-		if (b.elapsed() >= to - precision) finish();
-		else if (pair.some((side) => side.video.ended)) {
-			if (pair.some((side) => side.video.ended && side.elapsed() < to - 0.002))
-				fail();
-			else finish();
+		if (starting) {
+			checkStart();
+			return;
 		}
+		if (status !== "playing" || !live()) return;
+		if (pair.some((side) => side.video.ended && side.elapsed() < to - 0.002))
+			return fail();
+		if (b.elapsed() >= to - precision || b.video.ended) finish();
+		// The earlier input EOF must not discard the final output frames.
+		else if (a.elapsed() >= to || a.video.ended) resync(bound(b.elapsed()));
 	}
 	function tick() {
 		checkEnd();
@@ -169,11 +215,12 @@ export function connectReviewVideos(
 			pair.some(
 				({ video }) => video.readyState < 2 || video.seeking || video.paused,
 			) ||
-			Math.abs(a.elapsed() - seconds) > 0.06
+			Math.abs(a.elapsed() - seconds) > maxSkew
 		) {
-			position(target, true);
+			resync(target);
 			return;
 		}
+		if (seconds > recoveryPosition + maxSkew) restarts = 0;
 		emit();
 		animation = requestAnimationFrame(tick);
 	}

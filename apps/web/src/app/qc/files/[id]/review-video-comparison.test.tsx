@@ -55,6 +55,8 @@ it("requests separate bound sources after retry and keeps time controls without 
 	expect(connect).not.toHaveBeenCalled();
 	await user.click(screen.getByRole("button", { name: "Reload" }));
 	await screen.findByText(/shared measured cadence/);
+	for (const name of ["Input video", "Output video"])
+		expect(screen.getByLabelText(name)).toHaveAttribute("preload", "auto");
 	expect(
 		screen.queryByRole("button", { name: "Next frame" }),
 	).not.toBeInTheDocument();
@@ -97,4 +99,17 @@ it("aborts the pending pair on close and never loads late results", async () => 
 	pending.resolve(descriptor);
 	await pending.promise;
 	expect(connect).not.toHaveBeenCalled();
+});
+
+it("keeps millisecond scrubber bounds exclusive across fractional-second rounding", async () => {
+	const range = { startSeconds: 2.003 - 2, endSeconds: 4.001 };
+	apiFetch.mockResolvedValueOnce({ ...descriptor, range });
+	const seek = vi.fn(() => true);
+	connect.mockReturnValue({ setLoop: vi.fn(), dispose: vi.fn(), seek });
+	renderWithQuery(<ReviewVideoComparison {...props} start={2.003} end={3} />);
+	const slider = await screen.findByRole("slider", {
+		name: "Comparison position",
+	});
+	expect(slider).toHaveAttribute("min", "3");
+	expect(slider).toHaveAttribute("max", "4000");
 });

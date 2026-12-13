@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
+import { fileQcComparisonBoundary } from "../file-qc-shared";
 import { clock, playbackCursor } from "./review-clock";
 import { reviewFrameIndex, stepReviewFrame } from "./review-frames";
 import {
@@ -106,8 +107,8 @@ export function ReviewVideoComparison({
 				data.range.startSeconds > start ||
 				data.range.endSeconds < end ||
 				!(start < end) ||
-				data.range.startSeconds < start - 2 ||
-				data.range.endSeconds > end + 2 ||
+				data.range.startSeconds < fileQcComparisonBoundary(start, -2) ||
+				data.range.endSeconds > fileQcComparisonBoundary(end, 2) ||
 				data.inputGrant === data.outputGrant
 			)
 				throw new Error("Invalid comparison window");
@@ -319,7 +320,7 @@ function PairedVideo({
 								muted
 								playsInline
 								disablePictureInPicture
-								preload="metadata"
+								preload="auto"
 								className="aspect-video w-full bg-black object-contain"
 								aria-label={t(
 									isInput
@@ -398,13 +399,20 @@ function PairedVideo({
 					</div>
 					<input
 						type="range"
-						min={Math.ceil(range.startSeconds * 1000)}
-						max={Math.ceil(range.endSeconds * 1000) - 1}
+						min={Math.ceil(range.startSeconds * 1000 - 1e-7)}
+						max={playbackCursor(range.endSeconds, range.endSeconds)}
 						aria-label={t("fileQc.videoCompare.seek")}
 						aria-valuetext={clock(position)}
 						value={position}
 						disabled={status === "loading"}
-						onChange={(event) => seek(event.currentTarget.valueAsNumber / 1000)}
+						onChange={(event) =>
+							seek(
+								Math.max(
+									range.startSeconds,
+									event.currentTarget.valueAsNumber / 1000,
+								),
+							)
+						}
 						className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-transparent accent-white focus-visible:outline-2 focus-visible:outline-emerald-400"
 					/>
 				</div>

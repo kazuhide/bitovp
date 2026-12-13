@@ -1,9 +1,23 @@
 import { expect, it } from "vitest";
+import { fileQcComparisonBoundary } from "../file-qc-shared";
 import { reviewFrameIndex, stepReviewFrame } from "./review-frames";
 
 const grid = { num: 1, den: 25, count: 5 };
 const range = { startSeconds: 0.02, endSeconds: 0.13 };
 const ntsc = { num: 1001, den: 30_000, count: 100 };
+
+it("does not expose the first excluded frame when extending a 2.56 s finding", () => {
+	const window = {
+		startSeconds: 0,
+		endSeconds: fileQcComparisonBoundary(2.56, 2),
+	};
+	const cfr = { ...grid, count: 200 };
+	expect(stepReviewFrame(cfr, window, 4.5, 1)).toEqual({
+		index: 113,
+		seconds: 4.54,
+	});
+	expect(stepReviewFrame(cfr, window, 4.54, 1)).toBeNull();
+});
 
 it("steps from the containing frame to the center of the visible part of its neighbor", () => {
 	expect(stepReviewFrame(grid, range, 0.04, -1)).toEqual({

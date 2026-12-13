@@ -1,6 +1,7 @@
 import {
-	createPerTitleKeyMatcher,
+	createPerTitleQcKeyMatcher,
 	hasPerTitleDirectoryVariable,
+	perTitleVariantFromPath,
 } from "@bitovp/core";
 import {
 	type BrowserCredential,
@@ -63,7 +64,7 @@ export function buildKeyMatcher(template: string): KeyMatcher | null {
 		firstPlaceholder > 0
 			? `${segments.slice(0, firstPlaceholder).join("/")}/`
 			: "";
-	const match = createPerTitleKeyMatcher(template);
+	const match = createPerTitleQcKeyMatcher(template);
 	return {
 		prefix,
 		matches: (key) => {
@@ -72,13 +73,7 @@ export function buildKeyMatcher(template: string): KeyMatcher | null {
 				throw new Error("Could not verify Per-Title QC object path");
 			return result === "MATCH";
 		},
-		variant: (key) => {
-			const parts = key.split("/");
-			const resolved = placeholderIdx
-				.map((i) => parts[i])
-				.filter((p): p is string => p !== undefined);
-			return resolved.length > 0 ? resolved.join("/") : undefined;
-		},
+		variant: (key) => perTitleVariantFromPath(key, template),
 	};
 }
 

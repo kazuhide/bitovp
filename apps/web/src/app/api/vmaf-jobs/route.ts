@@ -12,6 +12,7 @@ import {
 	HDR_VMAF_SCORING_VERSION,
 	hdrModelFrameRateMatches,
 	isHdrVmafModel,
+	qcMirrorOutputCollisions,
 	sameQcTargetPopulation,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	VMAF_SCORING_VERSION,
@@ -320,6 +321,15 @@ export async function POST(req: Request) {
 			(plan.data.qc?.vmaf || plan.data.qc?.psnr || plan.data.qc?.banding
 				? "QC_MIRROR"
 				: "OUTPUT_MP4");
+		if (
+			source === "QC_MIRROR" &&
+			qcMirrorOutputCollisions(plan.data).length > 0
+		) {
+			return jsonError(
+				409,
+				"Ambiguous QC mirror output in stored plan. Re-encode with separate mirror paths before measuring.",
+			);
+		}
 		const comparisonTargets = bandingOnly
 			? []
 			: source === "OUTPUT_HLS"

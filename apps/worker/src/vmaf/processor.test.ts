@@ -2051,6 +2051,9 @@ describe("createVmafProcessor", () => {
 			).toMatchObject({ status: "FINISHED", results: 2 });
 			expect(listKeys).not.toHaveBeenCalled();
 			expect(cloudScore).toHaveBeenCalledTimes(2);
+			expect(
+				cloudScore.mock.calls.map(([request]) => request.targetKey).sort(),
+			).toEqual(["vpt/360p_500000_capA", "vpt/540p_900000_capB"]);
 			for (const [, , options] of vi.mocked(t.runner.run).mock.calls)
 				expect(options ?? {}).not.toHaveProperty("abortKillAfterMs");
 			for (const [request] of cloudScore.mock.calls)
@@ -2126,6 +2129,136 @@ describe("createVmafProcessor", () => {
 			expect(variants).toEqual(["360p_500000_capA", "540p_900000_capB"]);
 		});
 
+		const written = (id: string, path: string) => ({
+			...rung(id, "", false),
+			muxings: [
+				{
+					muxingId: `${id}-delivery`,
+					muxingType: "MP4",
+					filename: "delivery.mp4",
+					outputs: [
+						{ outputId: PROVIDER_OUTPUT_ID, outputPath: "media/150000/qc/" },
+					],
+					drm: [],
+				},
+				{
+					muxingId: `${id}-mirror`,
+					muxingType: "MP4",
+					filename: "vpt.mp4",
+					outputs: [
+						{ outputId: PROVIDER_OUTPUT_ID, outputPath: `${path}/qc/` },
+					],
+					drm: [],
+				},
+			],
+		});
+		const runCaptured = (
+			plan: Record<string, unknown>,
+			...rungs: ReturnType<typeof rung>[]
+		) =>
+			setup({
+				plan,
+				concurrency: 2,
+				encodingJob: {
+					stepLog: [outputStep()],
+					snapshots: { perTitleResults: snapshot(rungs) },
+				},
+			});
+		it("scores the fixed literal mirror even if the delivery MP4 under qc/ is listed first", async () => {
+			const plan = perTitlePlan();
+			plan.renditions = [
+				{
+					key: "vpt",
+					ingestKey: "video",
+					codec: "H264",
+					mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+					height: 360,
+					bitrate: null,
+				},
+			];
+			plan.perTitle = {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			};
+			plan.muxings = [
+				{
+					key: "mpt",
+					kind: "MP4",
+					streamKey: "vpt",
+					filename: "delivery.mp4",
+					destination: { outputKey: "origin", path: "media/{bitrate}/qc" },
+				},
+			];
+			plan.qc = { vmaf: true, mirrorPath: "copies" };
+			const t = runCaptured(plan, written("s1", "copies"));
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual(["copies/qc/vpt.mp4"]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: "copies" },
+				provenance: { providerResult: { muxingId: "s1-mirror" } },
+			});
+		});
+		it.each([
+			["analysis/{height}/{bitrate}", "360/150000", "360/240000"],
+			["analysis/{uuid}/{uuid}", "a_b/c", "a/b_c"],
+		])("keeps distinct %s variants and concurrent scratch files", async (mirrorPath, first, second) => {
+			const plan = perTitlePlan();
+			plan.qc = { vmaf: true, mirrorPath };
+			const t = runCaptured(
+				plan,
+				written("s1", `analysis/${first}`),
+				written("s2", `analysis/${second}`),
+			);
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 2 });
+			expect(
+				t.results.map((r) => (r.renditionRef as Row).perTitleVariant).sort(),
+			).toEqual([first, second].sort());
+			const destinations = t.downloaded
+				.filter((d) => d.key.includes("/qc/"))
+				.map((d) => d.destPath);
+			expect(new Set(destinations).size).toBe(2);
+		});
+		it.each([
+			["copies", "copies"],
+			["analysis/{height}/{bitrate}", "analysis/360/150000"],
+		])("refuses a historical %s plan or duplicate captured mirror before downloads", async (mirrorPath, path) => {
+			const plan = perTitlePlan();
+			plan.qc = { vmaf: true, mirrorPath };
+			const t = runCaptured(plan, written("s1", path), written("s2", path));
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/ambiguous.*QC mirror/i);
+			expect(t.downloaded).toEqual([]);
+			expect(t.results).toEqual([]);
+		});
+
+		it("rejects a duplicate RESULT id even when it has two distinct object paths", async () => {
+			const t = runCaptured(
+				perTitlePlan(),
+				rung("same", "360p_500000_a", true),
+				rung("same", "360p_550000_b", true),
+			);
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/duplicate RESULT/i);
+			expect(t.downloaded).toEqual([]);
+		});
+		it("does not score a duplicate key returned by a paginated legacy listing", async () => {
+			const item = { key: "out/pt/360p_500000_a/qc/vpt.mp4" };
+			const t = setup({
+				plan: perTitlePlan(),
+				listKeys: vi.fn(async () => [item, item]),
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/ambiguous.*QC mirror/i);
+			expect(t.downloaded).toEqual([]);
+		});
 		it("binds a reversed delivery-mirror snapshot leg to the exact target output used for download and provenance", async () => {
 			const plan = perTitlePlan();
 			plan.outputs = [

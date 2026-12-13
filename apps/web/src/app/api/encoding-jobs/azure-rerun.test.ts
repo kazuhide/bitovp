@@ -7,6 +7,7 @@ import {
 	azurePlan,
 	hdCredential,
 	sdCredential,
+	singleAzurePlan,
 } from "@/test/vod-azure-outputs";
 import { POST as rerun } from "./[id]/re-run-as-new/route";
 import { POST as retry } from "./[id]/retry/route";
@@ -36,15 +37,18 @@ vi.mock("@/lib/server/context", () => ({
 const id = "00000000-0000-4000-8000-0000000000aa";
 const second = "00000000-0000-4000-8000-0000000000bb";
 const params = { params: Promise.resolve({ id }) };
+let clientId = 0;
 function request(body?: unknown) {
 	return new Request("http://local.test", {
 		method: "POST",
+		headers: { "x-forwarded-for": `10.0.0.${++clientId}` },
 		body: JSON.stringify(body),
 	});
 }
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.stubEnv("TRUSTED_PROXY_HOPS", "1");
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 1).toString("base64"));
 	vi.stubEnv("DEPLOYMENT_PROFILE", "UNRESTRICTED");
 	create.mockResolvedValue({ id: "new" });
@@ -179,4 +183,107 @@ it.each([
 	expect(updateMany.mock.calls[0]?.[0].data).not.toHaveProperty("plan");
 	expect(updateMany.mock.calls[0]?.[0].data.stepLog).toMatchObject(stepLog);
 	expect(enqueue).toHaveBeenCalledOnce();
+});
+
+it.each([
+	"input",
+	"output",
+] as const)("checks the single pinned Azure %s before retry, rerun or bulk admission", async (side) => {
+	const plan = singleAzurePlan(side);
+	const stepLog = [
+		{
+			step: side === "output" ? "output:sd" : "input:main",
+			kind: side === "output" ? "CREATE_OUTPUT_AZURE" : "CREATE_INPUT_AZURE",
+			status: "DONE",
+			payload: {
+				credentialId: sdCredential,
+				container: "media",
+				expectedAccountName: "sdaccount",
+			},
+			refs: {},
+		},
+	];
+	source.mockResolvedValue({ id, plan, status: "ERROR", stepLog });
+	credentials.mockResolvedValue(azureCredentials("changed"));
+	updateMany.mockResolvedValue({ count: 1 });
+	const resume = await retry(request(), params);
+	expect(resume.status).toBe(409);
+	expect(await resume.json()).toMatchObject({
+		details: { code: "AZURE_OUTPUT_ACCOUNT_CHANGED" },
+	});
+	expect((await rerun(request(), params)).status).toBe(400);
+	expect(await (await bulk(request({ ids: [id] }))).json()).toEqual({
+		created: [],
+		failed: [{ sourceId: id, error: azureOutputAccountError }],
+	});
+	expect(updateMany).not.toHaveBeenCalled();
+	expect(create).not.toHaveBeenCalled();
+	expect(enqueue).not.toHaveBeenCalled();
+	credentials.mockResolvedValue(azureCredentials("sdaccount"));
+	expect((await retry(request(), params)).status).toBe(200);
+	expect((await rerun(request(), params)).status).toBe(201);
+	expect(await (await bulk(request({ ids: [id] }))).json()).toEqual({
+		created: [{ sourceId: id, newId: "new" }],
+		failed: [],
+	});
+	const section = side === "output" ? "outputs" : "inputs";
+	expect(create.mock.calls[0]?.[0].data.plan[section]).toEqual(plan[section]);
+});
+
+it.each([
+	"same account",
+	"common Azure mirror",
+	"alias of primary",
+] as const)("refuses confirmed delivery conflicts (%s) for a legacy rerun, bulk rerun and retry", async (mode) => {
+	const plan = azurePlan("delivery");
+	if (mode !== "same account") {
+		const mirror = {
+			key: "third",
+			kind: "AZURE" as const,
+			credentialId: sdCredential,
+			name: "third",
+			container: mode === "common Azure mirror" ? "elsewhere" : "media",
+		};
+		plan.outputs.push(mirror);
+		plan.deliveryMirrors = [{ outputKey: "third" }];
+	}
+	if (mode === "alias of primary")
+		plan.muxings = plan.muxings.map((m) =>
+			m.key === "sd" ? { ...m, filename: "another.mp4" } : m,
+		);
+	if (mode === "same account")
+		credentials.mockResolvedValue(azureCredentials("hdaccount"));
+	source.mockResolvedValue({ id, plan, status: "ERROR", stepLog: [] });
+	updateMany.mockResolvedValue({ count: 1 });
+	const result = await rerun(request(), params);
+	expect(result.status).toBe(400);
+	expect((await result.json()).details.issues).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_OUTPUT_FILE_COLLISION",
+			level: "error",
+		}),
+	);
+	expect(await (await bulk(request({ ids: [id] }))).json()).toEqual({
+		created: [],
+		failed: [{ sourceId: id, error: "Source job plan failed validation" }],
+	});
+	expect((await retry(request(), params)).status).toBe(409);
+	expect(updateMany).not.toHaveBeenCalled();
+	expect(create).not.toHaveBeenCalled();
+	expect(enqueue).not.toHaveBeenCalled();
+});
+
+it("accepts identical delivery paths on distinct accounts in both rerun APIs", async () => {
+	const plan = azurePlan("delivery");
+	source.mockResolvedValue({ id, plan, status: "FINISHED" });
+	expect((await rerun(request(), params)).status).toBe(201);
+	expectPinnedJob();
+	create.mockClear();
+	enqueue.mockClear();
+	expect(await (await bulk(request({ ids: [id] }))).json()).toEqual({
+		created: [{ sourceId: id, newId: "new" }],
+		failed: [],
+	});
+	expectPinnedJob();
+	expect(plan).toEqual(azurePlan("delivery"));
 });

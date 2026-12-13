@@ -80,7 +80,7 @@ import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
 import type { WorkOrderAdmission } from "@/lib/server/work-order-batch";
 import {
 	azureOutputAccountError,
-	sharedAzureContainers,
+	needsAzureAccountCheck,
 } from "@/lib/vod-azure-outputs";
 
 /**
@@ -479,7 +479,7 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 		// Bind after idempotent replay. The request digest continues to describe
 		// the authored bytes, while the worker receives the checked accounts.
 		let plan = body.data.plan;
-		if (sharedAzureContainers(plan).size) {
+		if (needsAzureAccountCheck(plan)) {
 			const parsed = encodingPlanSchema.safeParse(plan);
 			if (!parsed.success) return validationError(parsed.error);
 			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, parsed.data);

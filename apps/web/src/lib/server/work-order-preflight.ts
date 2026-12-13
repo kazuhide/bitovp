@@ -33,7 +33,7 @@ import type {
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
 import {
 	bindAzureOutputAccounts,
-	sharedAzureContainers,
+	needsAzureAccountCheck,
 } from "@/lib/vod-azure-outputs";
 import type { ServerContext } from "./context";
 import { readFeatureFlags } from "./feature-flags";
@@ -141,7 +141,7 @@ export async function prepareWorkOrders(
 			return { order, row };
 		}
 		let resolved = built.plan;
-		if (sharedAzureContainers(resolved).size) {
+		if (needsAzureAccountCheck(resolved)) {
 			let names = azureByTemplate.get(template.id);
 			if (!names) {
 				names = await watchAzureOutputAccounts(ctx.prisma, resolved);

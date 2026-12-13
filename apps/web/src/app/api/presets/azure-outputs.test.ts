@@ -6,6 +6,7 @@ import {
 	hdCredential,
 	presetId,
 	sdCredential,
+	singleAzurePlan,
 	updatedAt,
 } from "@/test/vod-azure-outputs";
 import { POST as submit } from "../encoding-jobs/route";
@@ -153,12 +154,11 @@ it.each([
 	expect(enqueue).not.toHaveBeenCalled();
 });
 
-it("leaves independent Azure containers and explicit pins unchanged without looking up another account", async () => {
+it("leaves unpinned independent Azure containers portable without an account lookup", async () => {
 	const plan = azurePlan("delivery");
 	const target = plan.outputs[1];
 	if (target?.kind !== "AZURE") throw new Error("Missing fixture output");
 	target.container = "separate";
-	target.expectedAccountName = "independent";
 	expect((await POST(request({ name: "independent", plan }))).status).toBe(201);
 	expect(createPreset.mock.calls[0]?.[0].data.body.outputs).toEqual(
 		plan.outputs,
@@ -178,5 +178,31 @@ it("leaves independent Azure containers and explicit pins unchanged without look
 	expect(credentialLookup).toHaveBeenCalledOnce();
 	expect(credentialLookup).toHaveBeenCalledWith({
 		select: { id: true, provider: true },
+	});
+});
+
+it.each([
+	"input",
+	"output",
+] as const)("validates a single Azure %s pin on all create and update paths", async (side) => {
+	const plan = singleAzurePlan(side);
+	credentialLookup.mockResolvedValue(azureCredentials("thirdaccount"));
+	const save = () => POST(request({ name: "single", plan }));
+	const patch = () =>
+		PATCH(request({ plan, expectedUpdatedAt: updatedAt }, "PATCH"), params);
+	const issue = () => submit(request({ plan }));
+	for (const action of [save, patch, issue])
+		expect((await action()).status).toBe(400);
+	expect(createPreset).not.toHaveBeenCalled();
+	expect(edit).not.toHaveBeenCalled();
+	expect(launch).not.toHaveBeenCalled();
+	expect(enqueue).not.toHaveBeenCalled();
+	credentialLookup.mockResolvedValue(azureCredentials("sdaccount"));
+	expect((await save()).status).toBe(201);
+	expect((await patch()).status).toBe(200);
+	expect((await issue()).status).toBe(201);
+	expect(launch.mock.calls[0]?.[0].data.plan).toMatchObject({
+		inputs: plan.inputs,
+		outputs: plan.outputs,
 	});
 });

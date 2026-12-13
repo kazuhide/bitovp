@@ -1229,11 +1229,11 @@ it("keeps an unpersisted acknowledgement through a failed open and a missing rec
 it.each([
 	[
 		"en",
-		/Select a credential for the intended output account, save the template and preview again/,
+		/Select a credential for the intended storage account, save the template and preview again/,
 	],
 	[
 		"ja",
-		/出力先のアカウントに合う認証情報を選び、テンプレートを保存してから再度投入前確認/,
+		/対象のストレージ アカウントに合う認証情報を選び、テンプレートを保存してから再度投入前確認/,
 	],
 ] as const)("explains a stale Azure binding in %s during dispatch and the next preview", async (locale, remedy) => {
 	const copy = intakeCopy(locale);

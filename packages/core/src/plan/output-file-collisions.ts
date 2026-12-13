@@ -15,12 +15,13 @@ import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
 	hlsPlaylistStorageResolver,
 	muxingSegmentNaming,
-	outputFileKeys,
 	outputFilePath,
+	outputFileTargets,
 	outputStorageFilenameLanguages,
 	outputStorageKeys,
 	outputsMayShareStorage,
 	staticManifestOutputFiles,
+	storageIdentity,
 } from "./output-files";
 import {
 	closedFixedPerTitleResult,
@@ -624,6 +625,51 @@ export function qcMirrorOutputCollisions(
 	return issues;
 }
 
+/** A primary and a fan-out destination, or two fan-out destinations,
+ * can name the same container under different Azure credential IDs.
+ * Check before deduplicating physical file keys for the writer comparison. */
+function azureMirrorAliases(plan: EncodingPlan): PlanIssue[] {
+	if (!plan.deliveryMirrors?.length) return [];
+	const active = new Set(
+		(plan.qc?.only
+			? enumerateQcMirrors(plan)
+			: [
+					...plan.muxings,
+					...plan.drm,
+					...plan.manifests,
+					...plan.thumbnails,
+					...plan.sprites,
+					...(plan.supplements ?? []).filter((site) => "destination" in site),
+				]
+		).flatMap(({ destination }) =>
+			destination ? [destination.outputKey] : [],
+		),
+	);
+	if (!active.size) return [];
+	const azure = plan.outputs.filter((output) => output.kind === "AZURE");
+	const seen = new Map<string, string>();
+	for (const output of azure)
+		if (active.has(output.key))
+			seen.set(storageIdentity(output, azure), output.key);
+	const issues: PlanIssue[] = [];
+	for (const [index, { outputKey }] of plan.deliveryMirrors.entries()) {
+		const target = azure.find((output) => output.key === outputKey);
+		if (!target) continue;
+		const key = storageIdentity(target, azure);
+		const prior = seen.get(key);
+		if (prior !== undefined && prior !== outputKey) {
+			issues.push({
+				code: "PLAN_OUTPUT_FILE_COLLISION",
+				level: "error",
+				path: `deliveryMirrors[${index}].outputKey`,
+				message: `Azure mirror "${outputKey}" shares a container with "${prior}". Choose a separate storage account or container for each copy.`,
+			});
+		}
+		seen.set(key, outputKey);
+	}
+	return issues;
+}
+
 /**
  * Two outputs that each write one file must not write the same file.
  *
@@ -655,20 +701,22 @@ export function qcMirrorOutputCollisions(
  *
  * `level` is the level of a certain collision: an error, except on a re-run of a job
  * that was accepted before this rule existed (`demoteFileOutputRails`).
+ * Azure accounts can converge after credential edits. A confirmed Azure
+ * overwrite is always an error, even when retrying an older job.
  */
 export function outputFileCollisions(
 	plan: EncodingPlan,
 	level: "error" | "warning" = "error",
 ): PlanIssue[] {
 	// A measurement-only job writes only generated QC mirrors.
-	if (plan.qc?.only) return qcMirrorOutputCollisions(plan);
+	const issues = azureMirrorAliases(plan);
+	if (plan.qc?.only) return [...issues, ...qcMirrorOutputCollisions(plan)];
 	const conditional = new Set(
 		plan.renditions
 			.filter((rendition) => rendition.conditions !== undefined)
 			.map((rendition) => rendition.key),
 	);
 	const writers = new Map<string, { key: string; spellings: Set<string> }[]>();
-	const issues: PlanIssue[] = [];
 	for (const [index, muxing] of plan.muxings.entries()) {
 		const filename = fileNameOf(muxing);
 		if (filename === undefined || hasOutputVariable(filename)) continue;
@@ -680,24 +728,29 @@ export function outputFileCollisions(
 				.filter((drm) => drm.muxingKey === muxing.key)
 				.map((drm) => drm.destination),
 		].filter((destination) => !hasOutputVariable(destination.path));
+		let azureConflict = false;
 		const own = new Map<string, Set<string>>();
 		const same: Found = { others: new Set() };
 		const near: Found = { others: new Set() };
 		for (const destination of destinations) {
 			const spelling = spelled(destination.path, filename);
 			const path = outputFilePath(destination.path, filename);
-			const files = outputFileKeys(plan, { destination, filename });
-			for (const file of files) {
+			const files = outputFileTargets(plan, { destination, filename });
+			for (const [file, kind] of files) {
 				for (const other of writers.get(file) ?? []) {
 					const found = other.spellings.has(spelling) ? same : near;
+					if (found === same && kind === "AZURE") azureConflict = true;
 					found.others.add(other.key);
 					found.shared ??= path;
 				}
 				const earlier = own.get(file);
-				if (earlier !== undefined)
-					(earlier.has(spelling) ? same : near).twice ??= path;
+				if (earlier !== undefined) {
+					const found = earlier.has(spelling) ? same : near;
+					if (found === same && kind === "AZURE") azureConflict = true;
+					found.twice ??= path;
+				}
 			}
-			for (const file of files)
+			for (const file of files.keys())
 				own.set(file, (own.get(file) ?? new Set<string>()).add(spelling));
 		}
 		const certain = same.shared !== undefined || same.twice !== undefined;
@@ -710,7 +763,7 @@ export function outputFileCollisions(
 					: `writes "${twice}" from two of its outputs`;
 			issues.push({
 				code: "PLAN_OUTPUT_FILE_COLLISION",
-				level: certain ? level : "warning",
+				level: azureConflict ? "error" : certain ? level : "warning",
 				path: `muxings[${index}].filename`,
 				message: certain
 					? `muxing "${muxing.key}" ${what} — one would replace the other. Give each file its own name or folder.`

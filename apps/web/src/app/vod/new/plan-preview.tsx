@@ -130,9 +130,9 @@ export function useAzurePreview(
 	const next = new Map<string, string>();
 	let rotated = false;
 	if (candidate.ok) {
-		for (const output of candidate.plan.outputs) {
-			if (output.kind !== "AZURE" || !output.expectedAccountName) continue;
-			const { credentialId, expectedAccountName } = output;
+		for (const io of [...candidate.plan.inputs, ...candidate.plan.outputs]) {
+			if (io.kind !== "AZURE" || !io.expectedAccountName) continue;
+			const { credentialId, expectedAccountName } = io;
 			if (
 				accounts.get(credentialId) !== expectedAccountName ||
 				(reviewed.has(credentialId) &&

@@ -21,7 +21,7 @@ export type OutputFile = { destination: Destination; filename: string };
 type PlannedOutputFile = OutputFile & { owner: string; path: string };
 
 /** Output keys and names are aliases, not separate storage namespaces. */
-function storageIdentity(
+export function storageIdentity(
 	output: PlanOutput,
 	outputs?: readonly PlanOutput[],
 ): string {
@@ -250,17 +250,22 @@ export function hlsPlaylistStorageResolver(
 	};
 }
 
-function addresses(
+/** Keep the provider with the physical file. One muxing can write both
+ * Azure and unrelated destinations through the same delivery mirror list. */
+export function outputFileTargets(
 	plan: OutputPlan,
 	file: OutputFile,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ) {
-	return [
-		...outputStorageKeys(plan, file.destination.outputKey, resolvedStorageKeys),
-	].map((storage) => ({
-		storage,
-		path: outputFilePath(file.destination.path, file.filename),
-	}));
+	const path = outputFilePath(file.destination.path, file.filename);
+	const targets = new Map<string, PlanOutput["kind"]>();
+	for (const output of outputStorageTargets(plan, file.destination.outputKey)) {
+		const storage =
+			resolvedStorageKeys?.get(output.key) ??
+			storageIdentity(output, plan.outputs);
+		targets.set(JSON.stringify({ storage, path }), output.kind);
+	}
+	return targets;
 }
 
 /** One writer may reach a physical file through several output aliases. */
@@ -269,11 +274,7 @@ export function outputFileKeys(
 	file: OutputFile,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ): Set<string> {
-	return new Set(
-		addresses(plan, file, resolvedStorageKeys).map((address) =>
-			JSON.stringify(address),
-		),
-	);
+	return new Set(outputFileTargets(plan, file, resolvedStorageKeys).keys());
 }
 
 /** Select the naming policy sent for a muxing that writes segments. */

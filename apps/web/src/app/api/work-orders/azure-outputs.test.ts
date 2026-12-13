@@ -8,6 +8,7 @@ import {
 	azureCredentials,
 	azurePlan,
 	presetId,
+	singleAzurePlan,
 } from "@/test/vod-azure-outputs";
 import { POST } from "./route";
 
@@ -280,6 +281,33 @@ it("requires the exact authorized session, row key and body digest in the intern
 		(await createJob.fromWorkOrder(request(true, false), admission)).status,
 	).toBe(409);
 	expect(seal).not.toHaveBeenCalled();
+	expect(transaction).not.toHaveBeenCalled();
+	expect(enqueue).not.toHaveBeenCalled();
+});
+
+it.each([
+	"input",
+	"output",
+] as const)("checks a single Azure %s pin on preview and final admission before sealing", async (side) => {
+	templates.mockResolvedValue([
+		{ ...preset(null), body: singleAzurePlan(side) },
+	]);
+	const digest = await validDigest();
+	credentials
+		.mockResolvedValueOnce(azureCredentials("sdaccount"))
+		.mockResolvedValue(azureCredentials("changed"));
+	const response = await post(digest);
+	expect(response.status).toBe(409);
+	expect(await response.json()).toMatchObject({
+		details: {
+			code: "WORK_ORDER_PREVIEW_CHANGED",
+			errors: ["AZURE_OUTPUT_ACCOUNT_CHANGED"],
+		},
+	});
+	const preview = await post();
+	expect((await preview.json()).rows[0].errors).toContain(
+		"AZURE_OUTPUT_ACCOUNT_CHANGED",
+	);
 	expect(transaction).not.toHaveBeenCalled();
 	expect(enqueue).not.toHaveBeenCalled();
 });

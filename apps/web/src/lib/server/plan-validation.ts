@@ -7,7 +7,7 @@ import {
 import { watchAzureOutputAccounts } from "@bitovp/db";
 import {
 	bindAzureOutputAccounts,
-	sharedAzureContainers,
+	needsAzureAccountCheck,
 } from "../vod-azure-outputs";
 
 /** Resolve before the first validation gate and keep those exact account
@@ -16,7 +16,7 @@ export async function resolveAzureDeliveryPlan(
 	prisma: Parameters<typeof watchAzureOutputAccounts>[0],
 	plan: EncodingPlan,
 ) {
-	if (!sharedAzureContainers(plan).size) return { plan, accounts: undefined };
+	if (!needsAzureAccountCheck(plan)) return { plan, accounts: undefined };
 	const accounts = await watchAzureOutputAccounts(prisma, plan);
 	return { plan: bindAzureOutputAccounts(plan, accounts), accounts };
 }

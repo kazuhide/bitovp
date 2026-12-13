@@ -16,6 +16,7 @@ import {
 	hdCredential,
 	presetId,
 	sdCredential,
+	singleAzurePlan,
 	updatedAt,
 } from "@/test/vod-azure-outputs";
 import {
@@ -417,4 +418,56 @@ it("leaves legacy unpinned independent containers unchanged", async () => {
 		apiFetch.mock.calls.filter(([url]) => url === "/api/encoding-jobs");
 	await waitFor(() => expect(jobs()).toHaveLength(1));
 	expect(JSON.parse(jobs()[0]?.[1].body)).toEqual({ plan: source });
+});
+
+it.each([
+	"input",
+	"output",
+	"collision",
+] as const)("lets a copied job recover from an Azure %s conflict only after an explicit credential correction", async (scenario) => {
+	const source =
+		scenario === "collision"
+			? azurePlan("delivery")
+			: singleAzurePlan(scenario);
+	const replacement = "77777777-7777-4777-8777-777777777777";
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url === `/api/encoding-jobs/${presetId}`) return { plan: source };
+		if (url === "/api/credentials")
+			return [
+				...azureCredentials("hdaccount"),
+				{
+					id: replacement,
+					label: "Corrected",
+					provider: "AZURE_BLOB",
+					config: { accountName: "sdaccount" },
+				},
+			];
+		if (init?.method === "POST") return { id: presetId };
+		return [];
+	});
+	renderWithQuery(<CopyVodJob source={presetId} />);
+	const picker = await screen.findByLabelText(
+		`Replacement credential for ${sdCredential}`,
+	);
+	await within(picker).findByRole("option", { name: /Corrected/ });
+	const start = screen.getByRole("button", { name: /Start encoding/i });
+	expect(start).toBeDisabled();
+	const post = () =>
+		apiFetch.mock.calls.find(
+			([url, init]) => url === "/api/encoding-jobs" && init?.method === "POST",
+		);
+	fireEvent.click(start);
+	expect(post()).toBeUndefined();
+	fireEvent.change(picker, { target: { value: replacement } });
+	await waitFor(() => expect(start).toBeEnabled());
+	fireEvent.click(start);
+	await waitFor(() => expect(post()).toBeDefined());
+	const { plan } = JSON.parse(post()?.[1].body);
+	expect(scenario === "input" ? plan.inputs : plan.outputs).toContainEqual(
+		expect.objectContaining({
+			credentialId: replacement,
+			expectedAccountName: "sdaccount",
+		}),
+	);
 });

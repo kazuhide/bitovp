@@ -2,6 +2,7 @@ import {
 	encodingPlanSchema,
 	FILE_QC_UNAVAILABLE_MESSAGE,
 	masterKeyFromEnv,
+	outputFileCollisions,
 	planRequestsFileQc,
 	stepLogSchema,
 	validatePlan,
@@ -59,19 +60,29 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
 				code: "FILE_QC_UNAVAILABLE",
 			});
-		// A retry keeps completed output resources. Verify saved shared-container
-		// pins before reusing them, without assigning new accounts to old steps.
-		if (
-			plan.success &&
-			plan.data.outputs.some(
-				(output) => output.kind === "AZURE" && output.expectedAccountName,
-			)
-		) {
+		// A retry keeps completed resources. Check the current accounts before
+		// reuse, without relabelling old steps or changing a saved plan.
+		if (plan.success) {
 			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
 			if (!resolved.plan)
 				return jsonError(409, azureOutputAccountError, {
 					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
 				});
+			if (resolved.plan.outputs.some((output) => output.kind === "AZURE")) {
+				// Keep legacy non-Azure whole-file warnings. Azure delivery and
+				// generated QC files must not overwrite one another on a resume.
+				const conflict = outputFileCollisions(resolved.plan, "warning").find(
+					(issue) =>
+						issue.level === "error" &&
+						(issue.code === "PLAN_OUTPUT_FILE_COLLISION" ||
+							issue.code === "PLAN_QC_MIRROR_OUTPUT_COLLISION" ||
+							issue.code === "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION" ||
+							issue.code === "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION" ||
+							issue.code === "PLAN_AES_KEY_FILE_COLLISION"),
+				);
+				if (conflict)
+					return jsonError(409, conflict.message, { code: conflict.code });
+			}
 		}
 		if (plan.success && plan.data.inputTimelinePreparation) {
 			try {

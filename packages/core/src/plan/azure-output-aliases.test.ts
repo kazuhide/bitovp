@@ -59,3 +59,63 @@ describe("physical Azure delivery aliases", () => {
 		);
 	});
 });
+
+describe("re-running older plans without aliasing Azure writers", () => {
+	function errors(plan: ReturnType<typeof layout>) {
+		return validatePlan(plan, { demoteFileOutputRails: true }).filter(
+			(issue) =>
+				issue.level === "error" && issue.code === "PLAN_OUTPUT_FILE_COLLISION",
+		);
+	}
+
+	it("keeps a confirmed account alias as an error and distinct destinations independent", () => {
+		expect(errors(layout(other))).toHaveLength(1);
+		expect(
+			errors(layout({ ...other, expectedAccountName: "different" })),
+		).toEqual([]);
+		const plan = layout(other);
+		const dest = plan.muxings[1]?.destination;
+		if (!dest) throw new Error("Expected a delivery path");
+		dest.path = "./delivery";
+		expect(errors(plan)).toEqual([]);
+		expect(validatePlan(plan, { demoteFileOutputRails: true })).toContainEqual(
+			expect.objectContaining({
+				code: "PLAN_OUTPUT_FILE_COLLISION",
+				level: "warning",
+			}),
+		);
+	});
+
+	it("checks the actual shared mirror and leaves non-Azure historical policy alone", () => {
+		const plan = layout({ ...other, expectedAccountName: "separate" });
+		plan.deliveryMirrors = [{ outputKey: "copy" }];
+		plan.outputs.push({ ...first, key: "copy", container: "backup" });
+		expect(errors(plan)).toHaveLength(1);
+		plan.outputs.pop();
+		plan.outputs.push({
+			kind: "S3",
+			key: "copy",
+			credentialId,
+			name: "S3",
+			bucket: "archive",
+		});
+		expect(errors(plan)).toEqual([]);
+	});
+
+	it("rejects aliases of a primary and of another mirror even for a single writer", () => {
+		const plan = layout(other);
+		plan.muxings = plan.muxings.slice(0, 1);
+		plan.deliveryMirrors = [{ outputKey: "other" }];
+		expect(errors(plan)).toHaveLength(1);
+		plan.outputs = [first, { ...other, expectedAccountName: "separate" }];
+		expect(errors(plan)).toEqual([]);
+		plan.outputs.push({
+			...first,
+			key: "third",
+			expectedAccountName: "separate",
+			credentialId: "33333333-3333-4333-8333-333333333333",
+		});
+		plan.deliveryMirrors.push({ outputKey: "third" });
+		expect(errors(plan)).toHaveLength(1);
+	});
+});

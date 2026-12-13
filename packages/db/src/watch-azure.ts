@@ -8,7 +8,8 @@ export function azureWatchAccountName(config: unknown): string | null {
 		: null;
 }
 
-/** Resolve every Azure output in this tenant, independent of the watched input. */
+/** Resolve all Azure destinations plus any input with a saved account pin.
+ * The watch rule validates its substituted source against its own account. */
 export async function watchAzureOutputAccounts(
 	prisma: Pick<AppPrismaClient, "credential">,
 	body: unknown,
@@ -16,12 +17,15 @@ export async function watchAzureOutputAccounts(
 	const accounts = new Map<string, string>();
 	const plan = encodingPlanSchema.safeParse(body);
 	if (!plan.success) return accounts;
-	const ids = plan.data.outputs.flatMap((output) =>
-		output.kind === "AZURE" ? [output.credentialId] : [],
-	);
-	if (ids.length === 0) return accounts;
+	const ids = new Set<string>();
+	for (const output of plan.data.outputs)
+		if (output.kind === "AZURE") ids.add(output.credentialId);
+	for (const input of plan.data.inputs)
+		if (input.kind === "AZURE" && input.expectedAccountName)
+			ids.add(input.credentialId);
+	if (!ids.size) return accounts;
 	const credentials = await prisma.credential.findMany({
-		where: { id: { in: ids }, provider: "AZURE_BLOB" },
+		where: { id: { in: [...ids] }, provider: "AZURE_BLOB" },
 		select: { id: true, config: true },
 	});
 	for (const { id, config } of credentials) {

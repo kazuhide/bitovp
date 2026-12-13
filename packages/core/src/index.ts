@@ -1036,7 +1036,10 @@ export {
 	objectInputReceipts,
 	vodObjectPathFields,
 } from "./plan/object-input-path";
-export { qcMirrorOutputCollisions } from "./plan/output-file-collisions";
+export {
+	outputFileCollisions,
+	qcMirrorOutputCollisions,
+} from "./plan/output-file-collisions";
 export {
 	outputFileKeys,
 	outputFilePath,

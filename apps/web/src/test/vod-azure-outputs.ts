@@ -74,3 +74,31 @@ export function azurePlan(mode: "qc" | "delivery") {
 		...(mode === "qc" && { qc: { vmaf: true } }),
 	});
 }
+
+/** A watch submission can have just one Azure output or a pinned Azure input
+ * and no Azure output at all. Both must keep their original account. */
+export function singleAzurePlan(side: "input" | "output" = "output") {
+	const plan = azurePlan("delivery");
+	const target = {
+		kind: "AZURE" as const,
+		credentialId: sdCredential,
+		expectedAccountName: "sdaccount",
+		container: "media",
+	};
+	return encodingPlanSchema.parse({
+		...plan,
+		inputs: side === "input" ? [{ key: "main", ...target }] : plan.inputs,
+		outputs: [
+			side === "output"
+				? { key: "sd", ...target }
+				: {
+						key: "sd",
+						kind: "S3",
+						credentialId: hdCredential,
+						bucket: "media",
+					},
+		],
+		renditions: plan.renditions.filter((r) => r.key === "v360"),
+		muxings: plan.muxings.filter((m) => m.key === "sd"),
+	});
+}

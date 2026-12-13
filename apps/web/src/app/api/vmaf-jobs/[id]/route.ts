@@ -7,6 +7,7 @@ import {
 	referencePreparationOf,
 	vmafExecutionSchema,
 } from "@bitovp/core";
+import { watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import type {
 	BandingResultDetail,
@@ -34,6 +35,7 @@ import {
 	bandingPreviewDescriptor,
 	previewDescriptor,
 } from "@/lib/server/vmaf-preview";
+import { needsAzureAccountCheck } from "@/lib/vod-azure-outputs";
 
 /**
  * `params.subsample`, when a worker recorded it; null otherwise.
@@ -145,6 +147,18 @@ export async function GET(req: Request, { params }: RouteParams) {
 		const bandingEnabled = hasBanding(job.params);
 		const results: VmafResultDetail[] = [];
 		const bandingResults: BandingResultDetail[] = [];
+		// Resolve public metadata once for all results. A missing credential
+		// removes its media links without hiding the historical measurements.
+		const previewJob =
+			job.results.length && needsAzureAccountCheck(job.encodingJob?.plan)
+				? {
+						...job,
+						currentAzureAccounts: await watchAzureOutputAccounts(
+							ctx.prisma,
+							job.encodingJob?.plan,
+						).catch(() => new Map<string, string>()),
+					}
+				: job;
 		for (const r of job.results) {
 			req.signal.throwIfAborted();
 			const stored = await ctx.prisma.vmafResult.findFirst({
@@ -185,7 +199,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 						bandingAssessment: bandingAssessmentOf(r.pooled),
 						bandingPreview: bandingPreviewDescriptor(
 							id,
-							job,
+							previewJob,
 							r,
 							requestOrganizationId(ctx),
 						),
@@ -228,7 +242,12 @@ export async function GET(req: Request, { params }: RouteParams) {
 				frames: series.frames,
 				frameCount: series.frameCount,
 				distribution: series.distribution,
-				preview: previewDescriptor(id, job, r, requestOrganizationId(ctx)),
+				preview: previewDescriptor(
+					id,
+					previewJob,
+					r,
+					requestOrganizationId(ctx),
+				),
 				...(localExecution ? { localExecution } : {}),
 				...(referencePreparation ? { referencePreparation } : {}),
 				...(hdrMeasurement ? { hdrMeasurement } : {}),

@@ -12,8 +12,10 @@ const vmafCount = vi.fn();
 const queueAdd = vi.fn();
 const activeCount = vi.fn(async () => 0);
 const lockedJobFind = vi.fn(async () => ({ status: "FINISHED" }));
+const credentialFindMany = vi.fn();
 const tx = {
 	$queryRaw: vi.fn(async () => []),
+	credential: { findMany: credentialFindMany },
 	encodingJob: { findUnique: lockedJobFind },
 	vmafJob: {
 		create: vmafCreate,
@@ -496,6 +498,74 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 			jobFindUnique.mockReset();
 			vmafCount.mockReset();
 			vmafCreate.mockReset();
+		});
+		it.each([
+			{ changed: "neither", status: 201 },
+			{ changed: "reference", status: 409 },
+			{ changed: "output", status: 409 },
+			{ changed: "unknown shared output", status: 409 },
+		])("checks the original Azure accounts before measuring (changed=$changed)", async ({
+			changed,
+			status,
+		}) => {
+			const input = {
+				key: "in",
+				kind: "AZURE",
+				credentialId: "00000000-0000-4000-8000-000000000001",
+				container: "input",
+				expectedAccountName: "reference",
+			};
+			const output = {
+				key: "out",
+				kind: "AZURE",
+				credentialId: "00000000-0000-4000-8000-000000000002",
+				container: "videos",
+			};
+			const outputs =
+				changed === "unknown shared output"
+					? [output, { ...output, key: "other", credentialId: JOB }]
+					: [{ ...output, expectedAccountName: "alpha" }];
+			jobFindUnique.mockResolvedValue({
+				id: JOB,
+				status: "FINISHED",
+				plan: { ...qcPlan, inputs: [input], outputs },
+			});
+			credentialFindMany.mockResolvedValue([
+				{
+					id: input.credentialId,
+					config: {
+						accountName: changed === "reference" ? "rotated" : "reference",
+					},
+				},
+				{
+					id: output.credentialId,
+					config: { accountName: changed === "output" ? "rotated" : "alpha" },
+				},
+				{ id: JOB, config: { accountName: "bravo" } },
+			]);
+			const response = await post({ encodingJobId: JOB });
+			expect(response.status).toBe(status);
+			if (status === 201) {
+				expect(credentialFindMany).toHaveBeenCalledWith(
+					expect.objectContaining({
+						where: {
+							provider: "AZURE_BLOB",
+							id: {
+								in: expect.arrayContaining([
+									input.credentialId,
+									output.credentialId,
+								]),
+							},
+						},
+						select: { id: true, config: true },
+					}),
+				);
+				expect(queueAdd).toHaveBeenCalledOnce();
+			} else {
+				expect((await response.json()).error).toMatch(/original account/);
+				expect(vmafCreate).not.toHaveBeenCalled();
+				expect(queueAdd).not.toHaveBeenCalled();
+			}
 		});
 		function bandingParent(shape: string) {
 			return {

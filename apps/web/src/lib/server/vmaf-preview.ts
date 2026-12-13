@@ -2,6 +2,7 @@ import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import "server-only";
 import {
 	createPerTitleQcKeyMatcher,
+	type EncodingPlan,
 	encodingPlanSchema,
 	enumerateBandingTargets,
 	enumerateExistingHlsQcTargets,
@@ -13,17 +14,21 @@ import {
 	perTitleVariantFromPath,
 	qcMirrorOutputCollisions,
 	retainedHlsQcKey,
+	sharedAzureContainers,
 	vmafSourceFor,
 } from "@bitovp/core";
 import { z } from "zod";
 import type { VmafResultDetail } from "@/app/qc/vmaf-shared";
 import { hasBanding } from "@/lib/qc-kind";
+import type { ObjectPreviewTarget as Target } from "./object-preview";
 
 type PreviewJob = {
 	id?: string;
 	mode: string;
 	params: unknown;
 	encodingJob?: { plan: unknown } | null;
+	/** Report-time availability only. Each GET rechecks the actual credential. */
+	currentAzureAccounts?: ReadonlyMap<string, string>;
 };
 type PreviewResult = { id: string; renditionRef: unknown; provenance: unknown };
 type Unavailable = Extract<
@@ -56,17 +61,34 @@ const recorded = z.object({
 		})
 		.refine((v) => v.bytes === v.identity.size),
 });
-type Target = {
-	credentialId: string;
-	bucket: string;
-	key: string;
-	size: number;
-	expect: z.infer<typeof recorded>["distorted"]["identity"];
-	contentType: string;
-};
 const unavailable = (
 	unavailableReason: Unavailable["unavailableReason"],
 ): Unavailable => ({ unavailableReason });
+
+function previewOutput(
+	job: PreviewJob,
+	plan: EncodingPlan,
+	key: string | undefined,
+) {
+	const matches = plan.outputs.filter((output) => output.key === key);
+	const output = matches[0];
+	if (matches.length !== 1 || !output) return;
+	if (output.kind === "AZURE") {
+		if (
+			!output.expectedAccountName &&
+			sharedAzureContainers(plan).has(output.container)
+		)
+			return;
+		if (
+			output.expectedAccountName &&
+			job.currentAzureAccounts &&
+			job.currentAzureAccounts.get(output.credentialId) !==
+				output.expectedAccountName
+		)
+			return;
+	}
+	return output;
+}
 
 /** Bind a recorded measurement to the compiler-selected output, never any other output. */
 function resolvePreview(
@@ -103,9 +125,7 @@ function resolvePreview(
 	if (persistedSource.data?.source === "OUTPUT_HLS") {
 		const evidence = hlsQcEvidenceOf(result.provenance);
 		const [target] = enumerateExistingHlsQcTargets(plan.data);
-		const output = plan.data.outputs.find(
-			(item) => item.key === target?.distorted.outputKey,
-		);
+		const output = previewOutput(job, plan.data, target?.distorted.outputKey);
 		if (
 			!evidence ||
 			!target ||
@@ -143,6 +163,9 @@ function resolvePreview(
 		if (actual.key !== expectedKey) return unavailable("UNSUPPORTED_SOURCE");
 		return {
 			credentialId: source.credentialId,
+			...(output.kind === "AZURE" && {
+				expectedAccountName: output.expectedAccountName,
+			}),
 			bucket: source.bucket,
 			key: expectedKey,
 			size: actual.bytes,
@@ -160,9 +183,7 @@ function resolvePreview(
 				)
 			: enumerateExistingQcMirrorTargets(plan.data);
 	const target = targets.find((t) => t.renditionKey === ref.data.renditionKey);
-	const output = plan.data.outputs.find(
-		(o) => o.key === target?.distorted.outputKey,
-	);
+	const output = previewOutput(job, plan.data, target?.distorted.outputKey);
 	if (!target || !output) return unavailable("UNSUPPORTED_SOURCE");
 	const source = vmafSourceFor(output);
 	const actual = provenance.data.distorted;
@@ -201,6 +222,9 @@ function resolvePreview(
 	if (!contentType) return unavailable("UNSUPPORTED_SOURCE");
 	return {
 		credentialId: source.credentialId,
+		...(output.kind === "AZURE" && {
+			expectedAccountName: output.expectedAccountName,
+		}),
 		bucket: source.bucket,
 		key: actual.key,
 		size: actual.bytes,

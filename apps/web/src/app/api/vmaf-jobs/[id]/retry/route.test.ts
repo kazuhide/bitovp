@@ -17,9 +17,11 @@ const add = vi.fn();
 const getJob = vi.fn();
 const disabled = vi.fn();
 const queryRaw = vi.fn();
+const credentialFindMany = vi.fn();
 const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
 	fn({
 		$queryRaw: queryRaw,
+		credential: { findMany: credentialFindMany },
 		vmafJob: { findUnique, updateMany: claim, create, count },
 		encodingJob: { update: encodingUpdate, updateMany: encodingUpdateMany },
 	}),
@@ -98,6 +100,52 @@ beforeEach(() => {
 	getJob.mockResolvedValue(null);
 });
 describe("local VMAF-only retry", () => {
+	it.each([
+		"alpha",
+		"bravo",
+		null,
+	])("checks the Azure account before moving gate ownership (current=%s)", async (current) => {
+		const stored = row();
+		const azure = encodingPlanSchema.parse({
+			...plan,
+			outputs: plan.outputs.map(({ key }) => ({
+				key,
+				kind: "AZURE",
+				container: "videos",
+				credentialId: JOB,
+				expectedAccountName: "alpha",
+			})),
+		});
+		const stepLog = initStepLog(compilePlan(azure)).map((step) => ({
+			...step,
+			status: step.phase === "post-qc" ? "PENDING" : "DONE",
+		}));
+		findUnique.mockResolvedValue({
+			...stored,
+			encodingJob: {
+				...stored.encodingJob,
+				plan: azure,
+				status: "QC_FAILED",
+				stepLog,
+			},
+		});
+		credentialFindMany.mockResolvedValue(
+			current ? [{ id: JOB, config: { accountName: current } }] : [],
+		);
+		const response = await post();
+		expect(credentialFindMany).toHaveBeenCalledOnce();
+		if (current === "alpha") {
+			expect(response.status).toBe(201);
+			expect(claim).toHaveBeenCalledOnce();
+			expect(add).toHaveBeenCalledOnce();
+		} else {
+			expect(response.status).toBe(409);
+			expect(claim).not.toHaveBeenCalled();
+			expect(encodingUpdate).not.toHaveBeenCalled();
+			expect(create).not.toHaveBeenCalled();
+			expect(add).not.toHaveBeenCalled();
+		}
+	});
 	it("preserves explicit reference preparation while regenerating proof and native selection", async () => {
 		findUnique.mockResolvedValue(
 			row({

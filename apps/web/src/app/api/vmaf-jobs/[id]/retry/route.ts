@@ -17,6 +17,10 @@ import { getServerContext } from "@/lib/server/context";
 import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { getVmafQueue } from "@/lib/server/queue";
+import {
+	vmafAccountConflict,
+	vmafAccountsMatch,
+} from "@/lib/server/vmaf-azure";
 
 type RouteParams = { params: Promise<{ id: string }> };
 class RetryConflict extends Error {
@@ -125,6 +129,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					throw new RetryConflict(
 						"The encoding steps are not complete; VMAF-only retry cannot resume them",
 					);
+				if (!(await vmafAccountsMatch(tx, plan.data)))
+					throw new RetryConflict(vmafAccountConflict);
 				if (
 					await tx.vmafJob.count({
 						where: { encodingJobId, status: { in: ["PENDING", "RUNNING"] } },

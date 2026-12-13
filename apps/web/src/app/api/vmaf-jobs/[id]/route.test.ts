@@ -14,6 +14,7 @@ import { hdrMeasurementFixture } from "@/test/hdr-measurement";
 import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation";
 
 const findUnique = vi.fn();
+const credentialFindMany = vi.fn();
 const resultFindFirst = vi.fn(async (args) => {
 	const job = await findUnique.mock.results.at(-1)?.value;
 	return (
@@ -45,6 +46,7 @@ vi.mock("@/lib/server/context", () => ({
 				findUnique: async () => ({ value: { qcVmaf: qcVmafEnabled } }),
 			},
 			vmafJob: { findUnique, deleteMany: jobDeleteMany },
+			credential: { findMany: credentialFindMany },
 			vmafResult: { findFirst: resultFindFirst },
 			vmafComputeTask: { findMany: computeFindMany },
 			auditLog: { create: auditCreate },
@@ -467,7 +469,19 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		);
 	});
 
-	it("projects the measured-media descriptor without exposing the plan or provenance", async () => {
+	it.each([
+		"S3",
+		"alpha",
+		"bravo",
+		"unavailable",
+	])("projects the measured-media descriptor without exposing the plan or provenance (current=%s)", async (current) => {
+		const credentialId = "00000000-0000-4000-8000-0000000000b2";
+		if (current === "unavailable")
+			credentialFindMany.mockRejectedValueOnce(new Error("lookup unavailable"));
+		else
+			credentialFindMany.mockResolvedValue([
+				{ id: credentialId, config: { accountName: current } },
+			]);
 		const plan = encodingPlanSchema.parse({
 			...JSON.parse(
 				readFileSync(
@@ -478,6 +492,17 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 					"utf8",
 				),
 			),
+			...(current !== "S3" && {
+				outputs: [
+					{
+						key: "origin",
+						kind: "AZURE",
+						credentialId,
+						container: "sample-output-bucket",
+						expectedAccountName: "alpha",
+					},
+				],
+			}),
 			qc: { vmaf: true },
 		});
 		const target = enumerateQcTargets(plan)[0];
@@ -512,11 +537,16 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		const res = await GET(req(), params(JOB_ID));
 		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.results[0].preview).toEqual({
-			url: `/api/vmaf-jobs/${JOB_ID}/preview?resultId=${resultId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
-		});
+		expect(body.results[0].preview).toEqual(
+			current === "S3" || current === "alpha"
+				? {
+						url: `/api/vmaf-jobs/${JOB_ID}/preview?resultId=${resultId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
+					}
+				: { unavailableReason: "UNSUPPORTED_SOURCE" },
+		);
+		expect(credentialFindMany).toHaveBeenCalledTimes(current === "S3" ? 0 : 1);
 		expect(JSON.stringify(body)).not.toMatch(
-			/private-identity|sample-output-bucket|credentialId|provenance/,
+			/private-identity|sample-output-bucket|credentialId|provenance|alpha|bravo|lookup unavailable/,
 		);
 		expect(findUnique.mock.calls[0]?.[0]).toMatchObject({
 			select: {

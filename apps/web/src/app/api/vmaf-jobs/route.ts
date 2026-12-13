@@ -40,6 +40,10 @@ import { getServerContext } from "@/lib/server/context";
 import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
 import { jsonError, routeError, validationError } from "@/lib/server/http";
 import { getVmafQueue } from "@/lib/server/queue";
+import {
+	vmafAccountConflict,
+	vmafAccountsMatch,
+} from "@/lib/server/vmaf-azure";
 
 import {
 	publicVmafTaskSelect,
@@ -441,6 +445,17 @@ export async function POST(req: Request) {
 					});
 					if (current?.status !== "FINISHED")
 						throw new Error("VMAF_ENCODING_CHANGED");
+					if (
+						!(await vmafAccountsMatch(tx, plan.data, {
+							outputs: new Set(
+								selectedTargets.map((target) => target.distorted.outputKey),
+							),
+							inputs: new Set(
+								comparisonTargets.map((target) => target.reference.inputKey),
+							),
+						}))
+					)
+						throw new Error("VMAF_AZURE_ACCOUNT_CHANGED");
 					const priorLabRuns = await tx.vmafJob.count({
 						where: {
 							triggerKey: { startsWith: labManualTriggerPrefix(encodingJobId) },
@@ -496,6 +511,8 @@ export async function POST(req: Request) {
 				{ isolationLevel: "Serializable" },
 			);
 		} catch (err) {
+			if (err instanceof Error && err.message === "VMAF_AZURE_ACCOUNT_CHANGED")
+				return jsonError(409, vmafAccountConflict);
 			if (
 				err instanceof Error &&
 				["VMAF_ALREADY_ACTIVE", "VMAF_ENCODING_CHANGED"].includes(err.message)

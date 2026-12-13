@@ -37,6 +37,8 @@ function one(bytes: Buffer, name: string) {
 
 function videoMetadata(moov: Buffer) {
 	const trak = one(moov, "trak");
+	// Preserve a zero-origin decode and presentation clock on every player.
+	if (boxes(trak).some((entry) => entry.name === "edts")) return fail();
 	const tkhd = one(trak, "tkhd");
 	const trackId = tkhd.readUInt32BE(tkhd[0] === 1 ? 20 : 12);
 	const trex = one(one(moov, "mvex"), "trex");
@@ -64,6 +66,7 @@ function videoMetadata(moov: Buffer) {
 	const width = avc.readUInt16BE(24);
 	const height = avc.readUInt16BE(26);
 	const config = one(avc.subarray(78), "avcC");
+	requireParameterSets(config);
 	if (
 		!width ||
 		!height ||
@@ -151,22 +154,94 @@ function fragmentDefaults(tfhd: Buffer, defaults: Defaults) {
 	return { duration, size, flags: sampleFlags };
 }
 
-// Do not trust the index SAP bit alone. Only AVC access units beginning with
-// an IDR slice after optional non-VCL NALs qualify for independent playback.
-function requireIdr(sample: Buffer) {
-	let idr = false;
+// Only a single out-of-band SPS/PPS pair with ids 0 is supported. An avc1
+// segment must decode from the initialization bytes after an arbitrary seek.
+function requireParameterSets(config: Buffer) {
+	if (config.readUInt8(4) !== 0xff || config.readUInt8(5) !== 0xe1)
+		return fail();
+	const size = config.readUInt16BE(6);
+	const p = 8 + size;
+	if (
+		size < 5 ||
+		config.readUInt8(8) !== 0x67 ||
+		!config.subarray(9, 12).equals(config.subarray(1, 4)) ||
+		// ue(v) == 0 is a single set bit.
+		!(config.readUInt8(12) & 0x80) ||
+		config.readUInt8(p) !== 1
+	)
+		return fail();
+	const ppsSize = config.readUInt16BE(p + 1);
+	const end = p + 3 + ppsSize;
+	if (
+		ppsSize < 2 ||
+		end > config.length ||
+		config.readUInt8(p + 3) !== 0x68 ||
+		(config.readUInt8(p + 4) & 0xc0) !== 0xc0
+	)
+		return fail();
+	// Allow only the high-profile extension with no additional parameter sets.
+	if (
+		end !== config.length &&
+		(end + 4 !== config.length || config.readUInt8(end + 3) !== 0)
+	)
+		return fail();
+}
+
+function sliceHeader(data: Buffer, start: number, end: number) {
+	let byte = 0,
+		bits = 0,
+		zeros = 0;
+	function bit() {
+		if (!bits) {
+			if (start >= end) return fail();
+			byte = data.readUInt8(start++);
+			if (zeros === 2 && byte === 3) {
+				if (start >= end) return fail();
+				byte = data.readUInt8(start++);
+				if (byte > 3) return fail();
+				zeros = 0;
+			}
+			zeros = byte === 0 ? zeros + 1 : 0;
+			bits = 8;
+		}
+		return (byte >> --bits) & 1;
+	}
+	function unsignedGolomb() {
+		let prefix = 0;
+		while (!bit()) if (++prefix > 24) return fail();
+		let n = 1;
+		for (let i = 0; i < prefix; i++) n = n * 2 + bit();
+		return n - 1;
+	}
+	const firstMb = unsignedGolomb();
+	const sliceType = unsignedGolomb();
+	if (sliceType > 9 || unsignedGolomb() !== 0) return fail();
+	return { firstMb, sliceType };
+}
+
+function checkAccessUnit(sample: Buffer, first: boolean) {
+	let hasSlice = false;
 	for (let offset = 0; offset < sample.length; ) {
 		const length = sample.readUInt32BE(offset);
 		offset += 4;
-		if (length < 1 || offset + length > sample.length) return fail();
+		const end = offset + length;
+		if (length < 1 || end > sample.length) return fail();
 		const header = sample.readUInt8(offset);
 		const type = header & 31;
 		if (header & 128) return fail();
-		if (type === 5 && header & 96 && length > 1) idr = true;
-		else if (![6, 7, 8, 9, 12].includes(type)) return fail();
-		offset += length;
+		if (type === 1 || type === 5) {
+			if (first && type !== 5) return fail();
+			const { firstMb, sliceType } = sliceHeader(sample, offset + 1, end);
+			if (!hasSlice && firstMb !== 0) return fail();
+			if (type === 5 && (!(header & 96) || sliceType % 5 !== 2)) return fail();
+			hasSlice = true;
+		} else if (type !== 6 && type !== 9 && type !== 12) {
+			// Reject in-band SPS/PPS updates everywhere, including non-IDR frames.
+			return fail();
+		}
+		offset = end;
 	}
-	if (!idr) return fail();
+	if (!hasSlice) return fail();
 }
 
 function validatePart(
@@ -220,10 +295,8 @@ function validatePart(
 			offset + size > data.length
 		)
 			return fail();
-		if (i === 0) {
-			if ((sampleFlags & 0x03010000) !== 0x02000000) return fail();
-			requireIdr(data.subarray(0, size));
-		}
+		if (i === 0 && (sampleFlags & 0x03010000) !== 0x02000000) return fail();
+		checkAccessUnit(data.subarray(offset, offset + size), i === 0);
 		offset += size;
 		ticks += delta;
 	}

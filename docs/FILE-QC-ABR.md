@@ -19,6 +19,8 @@ ffmpeg -i source.mp4 -map 0:v:0 -an -vf scale=-2:720 -c:v libx264 \
   -bf 0 -g 50 -sc_threshold 0 -movflags +dash+global_sidx+skip_trailer hd.mp4
 ```
 
+Use an AVC1 file with one SPS and one PPS, both with ID zero in the
+initialization record, and no in-band parameter changes or edit lists.
 Each fragment must open with an independently decodable IDR sample. The
 validator checks the track ID, data offset, sample sizes and timing against
 the index, and both the sample flags and the first AVC access unit. HLS
@@ -94,7 +96,10 @@ pnpm --filter @bitovp/worker exec tsx scripts/publish-qc-package.ts --publish /p
 Each attempt uses a fresh bitovp-packages UUID. The publisher checks the full
 source SHA-256 and byte count against each report, then rechecks each slice
 while uploading. It rereads the reports and active organization before the
-playlists and root manifest. No database transaction spans a storage request.
+playlists and root manifest. A final check after the root readback withholds
+the receipt if evidence was revoked during that write. Such an object can
+remain in the private prefix. Keep it out of distribution and follow the
+cleanup procedure below. No database transaction spans a storage request.
 Record the returned key and receipts. Expose the root to the origin only after
 a PUBLISHED result and an independent playback check.
 

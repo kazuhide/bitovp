@@ -21,14 +21,25 @@ function box(type: string, ...values: Buffer[]) {
 }
 
 // Structural test vector. The real codec smoke uses the ffmpeg command in the runbook.
-function sample(payload: number, duration = 25) {
+function sample(
+	payload: number,
+	duration = 25,
+	edit = false,
+	parameterChange = false,
+) {
 	const entry = Buffer.alloc(78);
 	entry.writeUInt16BE(320, 24);
 	entry.writeUInt16BE(180, 26);
 	const avc = box(
 		"avc1",
 		entry,
-		box("avcC", Buffer.from([1, 100, 0, 12, 255, 1, 0])),
+		box(
+			"avcC",
+			Buffer.from(
+				"0164000cffe100186764000cacb202833f3e0220000003002000000641e2854901000668ebc3cb22c0fdf8f800",
+				"hex",
+			),
+		),
 	);
 	const media = box(
 		"mdia",
@@ -47,15 +58,39 @@ function sample(payload: number, duration = 25) {
 			),
 		);
 	}
-	const fragment = Buffer.concat([
-		moof(moof(0).length + 8),
-		box("mdat", word(2), Buffer.from([0x65, payload])),
+	const unit = Buffer.concat([
+		...(parameterChange ? [word(2), Buffer.from([0x68, 0xc0])] : []),
+		word(3),
+		Buffer.from([0x65, 0xb8, payload]),
 	]);
+	const fragment = Buffer.concat([moof(moof(0).length + 8), box("mdat", unit)]);
 	return Buffer.concat([
 		box("ftyp", Buffer.from("iso6")),
 		box(
 			"moov",
-			box("trak", box("tkhd", Buffer.alloc(12), word(1)), media),
+			box(
+				"trak",
+				box("tkhd", Buffer.alloc(12), word(1)),
+				media,
+				...(edit
+					? [
+							box(
+								"edts",
+								box(
+									"elst",
+									word(0),
+									word(2),
+									word(1000),
+									word(0xffffffff),
+									word(65536),
+									word(0),
+									word(0),
+									word(65536),
+								),
+							),
+						]
+					: []),
+			),
 			box(
 				"mvex",
 				box(
@@ -64,7 +99,7 @@ function sample(payload: number, duration = 25) {
 					word(1),
 					word(1),
 					word(duration),
-					word(6),
+					word(unit.length),
 					word(0),
 				),
 			),
@@ -257,7 +292,7 @@ it("requires an independent IDR sample and matching sizes, offsets, timing and t
 		["trex", 20, 5],
 		["trex", 16, 1],
 		["tfhd", 8, 2],
-		["mdat", 4, 3],
+		["mdat", 4, 4],
 	] as const) {
 		const bytes = sample(1);
 		bytes.writeUInt32BE(value, bytes.indexOf(name) + delta);
@@ -265,7 +300,43 @@ it("requires an independent IDR sample and matching sizes, offsets, timing and t
 		await expect(inspectPackageTrack(path)).rejects.toThrow();
 	}
 	const bytes = sample(1);
-	bytes[bytes.length - 2] = 0x41;
+	bytes[bytes.length - 3] = 0x41;
 	await writeFile(path, bytes);
 	await expect(inspectPackageTrack(path)).rejects.toThrow();
+});
+
+it("rejects a shifted edit list, a changed in-band parameter set and IDRs that require previous fragments", async () => {
+	const path = join(directory, "video1.mp4");
+	const missing = sample(1);
+	// first_mb_in_slice=0, slice_type=2, pic_parameter_set_id=1
+	missing[missing.length - 2] = 0xb4;
+	const mismatched = sample(1);
+	mismatched[mismatched.indexOf("avcC") + 4 + 8 + 24 + 3 + 1] = 0xa0;
+	for (const data of [
+		sample(1, 25, true),
+		sample(1, 25, false, true),
+		missing,
+		mismatched,
+	]) {
+		await writeFile(path, data);
+		await expect(inspectPackageTrack(path)).rejects.toThrow();
+	}
+});
+it.each([
+	"HLS",
+	"DASH",
+] as const)("withholds the %s receipt after revocation during root readback", async (format) => {
+	let active = true;
+	const authorize = async () => {
+		if (!active) throw new Error("revoked");
+	};
+	await expect(
+		publishPackage(config(), { ...request, format }, authorize, async () => ({
+			create: async (key) => {
+				if (key.endsWith("master.m3u8") || key.endsWith("manifest.mpd"))
+					active = false;
+			},
+		})),
+	).rejects.toThrow("revoked");
+	expect(active).toBe(false);
 });

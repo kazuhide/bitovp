@@ -183,5 +183,8 @@ export async function publishPackage(
 		manifest,
 		hls ? "application/vnd.apple.mpegurl" : "application/dash+xml",
 	);
+	// Never release a key if the organization or inspected reports changed
+	// during the final remote write and byte-for-byte readback.
+	await authorize(receipts);
 	return { state: "PUBLISHED" as const, key, renditions: receipts };
 }

@@ -386,3 +386,47 @@ it("honors exact seek requests even when the browser reports a coarser media clo
 	for (const v of [a, b]) expect(seeks.get(v)).toBe(0.003);
 	c.dispose();
 });
+
+it("does not wait for duration growth when a rounded seek has already landed on the requested picture", async () => {
+	const { a, b, controller, current } = setup(false, 2.236);
+	a.duration = 2.234;
+	let time = 0;
+	Object.defineProperty(a, "currentTime", {
+		get: () => time,
+		set: (value) => {
+			time = Math.min(value, a.duration);
+		},
+	});
+	a.show(0);
+	b.show(0);
+	expect(controller.seek(2.235)).toBe(true);
+	expect([a.currentTime, b.currentTime]).toEqual([2.234, 2.235]);
+	await vi.advanceTimersByTimeAsync(10_001);
+	expect(current()).toMatchObject({ status: "paused", seconds: 2.235 });
+	controller.dispose();
+});
+
+it("pauses inside the shorter source when the output clock has reached a rounded window tail", async () => {
+	const { a, b, controller, current } = setup(false, 3.337);
+	a.duration = 3.336667;
+	let time = 0;
+	Object.defineProperty(a, "currentTime", {
+		get: () => time,
+		set: (value) => {
+			time = Math.min(value, a.duration);
+		},
+	});
+	a.show(0);
+	b.show(0);
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	a.currentTime = 3.32;
+	b.currentTime = 3.3368;
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(10_001);
+	expect(current()?.status).toBe("paused");
+	expect(a.currentTime).toBe(b.currentTime);
+	expect(a.currentTime).toBeLessThan(a.duration);
+	expect(a.currentTime).toBeGreaterThan(3.336);
+	controller.dispose();
+});

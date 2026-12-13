@@ -11,7 +11,8 @@ export type VideoPosition = {
 
 const deadlineMs = 10_000;
 const precision = 0.000001;
-const clockTolerance = 0.002;
+// Allow a 2 ms clock quantum, with a nanosecond for binary subtraction.
+const clockTolerance = 0.002 + 1e-9;
 const maxSkew = 0.06;
 
 function channel(video: HTMLVideoElement, url: string) {
@@ -44,7 +45,6 @@ export function connectReviewVideos(
 	const { startSeconds: from, endSeconds: to } = range;
 	const lastBefore = (end: number) =>
 		Math.max(from, end - Math.min(precision, (end - from) / 2));
-	const last = lastBefore(to);
 	let disposed = false;
 	let status: VideoPosition["status"] = "loading";
 	let target = initial;
@@ -67,7 +67,7 @@ export function connectReviewVideos(
 			relative >= to
 		);
 	};
-	const bound = (t: number) => Math.max(from, Math.min(last, t));
+	const bound = (t: number) => Math.max(from, Math.min(lastPosition(), t));
 	function emit() {
 		if (disposed) return;
 		const deltaMs =
@@ -100,9 +100,11 @@ export function connectReviewVideos(
 			if (side.video.seeking) return;
 			if (side.provisional) {
 				const requested = (side.origin ?? 0) + target;
-				if (requested > side.video.duration) return;
-				side.provisional = false;
-				if (side.elapsed() < target - precision) {
+				// A coarse clock can round duration and currentTime down together.
+				// Only wait for more metadata if the seek actually fell short.
+				if (side.elapsed() < target - clockTolerance) {
+					if (requested > side.video.duration) return;
+					side.provisional = false;
 					side.pts = undefined;
 					try {
 						side.video.currentTime = requested;
@@ -187,11 +189,11 @@ export function connectReviewVideos(
 		running = resume;
 		seekEnd = ended;
 		stop();
-		target = seconds;
+		target = resume ? bound(seconds) : seconds;
 		timer = window.setTimeout(fail, deadlineMs);
 		try {
 			for (const side of pair) {
-				side.provisional = (side.origin ?? 0) + seconds > side.video.duration;
+				side.provisional = (side.origin ?? 0) + target > side.video.duration;
 				if (
 					!side.video.ended &&
 					inside(side.elapsed()) &&
@@ -200,7 +202,7 @@ export function connectReviewVideos(
 				)
 					continue;
 				side.pts = undefined;
-				side.video.currentTime = (side.origin ?? 0) + seconds;
+				side.video.currentTime = (side.origin ?? 0) + target;
 			}
 		} catch {
 			fail();
@@ -218,19 +220,21 @@ export function connectReviewVideos(
 			(pair.some((s) => s.video.ended) && side.elapsed() >= to - clockTolerance)
 		);
 	}
+	// Pausing and resynchronizing use the same physical limit as stopping.
+	function lastPosition() {
+		let end = to;
+		for (const side of pair) {
+			const limit = side.video.ended
+				? side.elapsed()
+				: side.video.duration - (side.origin ?? 0);
+			if (limit >= to - clockTolerance && limit > from)
+				end = Math.min(end, limit);
+		}
+		return lastBefore(end);
+	}
 	function finish() {
 		if (looping) position(from, true);
-		else {
-			let end = to;
-			for (const side of pair) {
-				const limit = side.video.ended
-					? side.elapsed()
-					: side.video.duration - (side.origin ?? 0);
-				if (limit >= to - clockTolerance && limit > from)
-					end = Math.min(end, limit);
-			}
-			position(lastBefore(end), false, true);
-		}
+		else position(lastPosition(), false, true);
 	}
 	// HAVE_CURRENT_DATA can display a paused picture but cannot advance.
 	// A waiting event can precede the next animation tick or arrive while

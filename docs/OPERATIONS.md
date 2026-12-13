@@ -284,6 +284,13 @@ needed to authorize a retry. Keep the rule and receipt until the job has
 settled, even if the rule is disabled. If a handoff is uncertain, reconcile
 the queue and the recorded job before authorizing a new encoding.
 
+Leave the rule and upload history in place while any VOD measurement is
+pending or running, even when the encoding has finished. Deleting an
+active measurement or its parent returns HTTP 409. Keep the current
+automatic report while its job is waiting for QC, delivering or eligible
+for retry. If the delivery was interrupted, check the report and the
+output before deciding whether to retry.
+
 A manual Watch Folder retry or forced QC delivery increments the job's
 `queueGeneration`. While Web is handing it to Redis, `watchHandoff`
 records the requested action. The worker clears this marker when it takes

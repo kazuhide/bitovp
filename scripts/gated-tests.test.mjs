@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes the two PostgreSQL cases for scheduled polling handoff recovery.
-const EXPECTED_PLAIN_WORKER_SKIPS = 389;
+const EXPECTED_PLAIN_WORKER_SKIPS = 390;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -229,15 +229,15 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 131],
+		["@bitovp/db", 133],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
-		// events add six PostgreSQL cases. File QC adds three round trips.
-		["@bitovp/web", 437],
+		// events add six PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips.
+		["@bitovp/web", 438],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],

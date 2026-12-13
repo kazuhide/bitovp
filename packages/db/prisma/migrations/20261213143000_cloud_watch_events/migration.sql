@@ -45,3 +45,71 @@ CREATE TRIGGER bitovp_watch_encoding_capacity AFTER UPDATE ON "EncodingJob"
     OLD.status IN ('QUEUED', 'RUNNING', 'AWAITING_QC')
     AND NEW.status NOT IN ('QUEUED', 'RUNNING', 'AWAITING_QC')
   ) EXECUTE FUNCTION bitovp_watch_encoding_released();
+
+-- The receipt is still the source of truth during the worker's pre-START
+-- check and full-reference QC. Both the original S3 constraint trigger
+-- and its polling counterpart run this function at commit. Keep the old
+-- constraint name so older consoles still recognize the conflict.
+CREATE OR REPLACE FUNCTION bitovp_watch_require_queued_receipt() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public."EncodingJob" AS job
+    WHERE job.id = OLD."encodingJobId"
+      AND job."organizationId" = OLD."organizationId"
+      AND (
+        job.status IN ('QUEUED', 'RUNNING', 'AWAITING_QC')
+        OR EXISTS (
+          SELECT 1 FROM public."VmafJob" AS report
+          WHERE report."organizationId" = job."organizationId"
+            AND report."encodingJobId" = job.id
+            AND report.mode = 'VOD' AND report.status IN ('PENDING', 'RUNNING')
+        )
+      )
+    FOR UPDATE OF job
+  ) THEN
+    RAISE foreign_key_violation USING
+      CONSTRAINT = 'WatchedObject_pendingS3Handoff_fkey',
+      MESSAGE = 'Deleting this receipt violates foreign key constraint "WatchedObject_pendingS3Handoff_fkey" for active Watch Folder work';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+-- An active measurement needs its parent even when the parent has
+-- finished. A terminal automatic report may still be the only evidence
+-- authorizing a continuation. Preserve the latter until commit so an
+-- explicit reset may retire an idle parent together with its verdict.
+CREATE FUNCTION bitovp_require_vod_measurement() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW."encodingJobId" IS NOT DISTINCT FROM OLD."encodingJobId" THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  IF OLD.status IN ('PENDING', 'RUNNING') THEN
+    RAISE foreign_key_violation USING
+      CONSTRAINT = 'VmafJob_activeMeasurement_fkey',
+      MESSAGE = 'Removing the active VOD measurement violates foreign key constraint "VmafJob_activeMeasurement_fkey"';
+  END IF;
+  IF OLD."triggerKey" = 'vod-auto:' || OLD."encodingJobId"::text AND EXISTS (
+    SELECT 1 FROM public."EncodingJob" AS job
+    WHERE job.id = OLD."encodingJobId"
+      AND job."organizationId" = OLD."organizationId"
+      AND job.status IN ('QUEUED', 'RUNNING', 'AWAITING_QC', 'QC_FAILED', 'ERROR')
+    FOR UPDATE OF job
+  ) THEN
+    RAISE foreign_key_violation USING
+      CONSTRAINT = 'VmafJob_requiredReport_fkey',
+      MESSAGE = 'Removing the current VOD verdict violates foreign key constraint "VmafJob_requiredReport_fkey"';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER "VmafJob_retainMeasurement"
+  AFTER DELETE OR UPDATE OF "encodingJobId" ON "VmafJob"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (OLD.mode = 'VOD' AND OLD."encodingJobId" IS NOT NULL)
+  EXECUTE FUNCTION bitovp_require_vod_measurement();

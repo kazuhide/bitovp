@@ -711,8 +711,12 @@ Check migration status and the schema diff. Verify the `POLL` mode on existing
 rules and the notification triggers against the SQL migration. On an isolated
 database, check that a committed S3 receipt wakes the worker and a duplicate
 delivery preserves the same tracked object. The receipt also survives rule or
-history deletion attempts while its encoding job is queued. A reset that
-deletes both the receipt and its job in the same transaction can proceed.
+history deletion attempts while its encoding job is queued, running or
+waiting for QC, and while a linked VOD measurement is pending or running.
+Verify that these attempts return HTTP 409. A VOD measurement in progress
+must remain linked to its parent. An automatic report that a surviving job
+can still need for QC or retry remains protected. A reset can remove a
+terminal report and its idle parent together in one transaction.
 Start compatible Web and Worker processes before sending AWS notifications to
 the updated installation.
 

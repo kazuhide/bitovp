@@ -72,10 +72,25 @@ export function isPendingResourceRemovalConflict(err: unknown) {
 
 /** Maps store/crypto/config failures to safe HTTP responses. */
 export function routeError(err: unknown) {
-	if (foreignKeyConstraint(err) === "WatchedObject_pendingS3Handoff_fkey") {
+	const constraint = foreignKeyConstraint(err);
+	if (constraint === "VmafJob_activeMeasurement_fkey") {
 		return jsonError(
 			409,
-			"Wait for the queued watch-folder job to start before deleting its rule or history.",
+			"Wait for the VMAF measurement to finish before deleting it or its encoding job.",
+			{ code: "VMAF_MEASUREMENT_ACTIVE" },
+		);
+	}
+	if (constraint === "VmafJob_requiredReport_fkey") {
+		return jsonError(
+			409,
+			"The encoding job still needs this automatic QC report. Check the job before deleting the report.",
+			{ code: "VMAF_REPORT_REQUIRED" },
+		);
+	}
+	if (constraint === "WatchedObject_pendingS3Handoff_fkey") {
+		return jsonError(
+			409,
+			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",
 			{ code: "WATCH_S3_HANDOFF_PENDING" },
 		);
 	}

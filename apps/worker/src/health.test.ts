@@ -7,8 +7,10 @@ it("reports the real queue and database lifecycle without exposing diagnostics",
 	let stopping = false;
 	let paused = false;
 	let running = true;
-	const redis = { status: "ready" };
+	const redis = { status: "ready", hget: vi.fn(async () => null) };
+	const ownsQc = vi.fn(async () => true);
 	const consumer = {
+		toKey: (type: string) => `bull:test:${type}`,
 		client: Promise.resolve(redis),
 		isRunning: () => running,
 		isPaused: () => paused,
@@ -19,6 +21,8 @@ it("reports the real queue and database lifecycle without exposing diagnostics",
 		stopping: () => stopping,
 		consumers: () => [consumer, qc],
 		database,
+		ownsQc,
+		timeoutMs: 100,
 	});
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
@@ -28,6 +32,24 @@ it("reports the real queue and database lifecycle without exposing diagnostics",
 		expect((await fetch(url)).status).toBe(404);
 		expect(await status()).toBe(503);
 		qc = consumer;
+		expect(await status()).toBe(200);
+		expect(redis.hget).toHaveBeenCalledWith("bull:test:meta", "version");
+		redis.hget.mockRejectedValueOnce(new Error("unavailable"));
+		expect(await status()).toBe(503);
+		ownsQc.mockResolvedValueOnce(false);
+		expect(await status()).toBe(503);
+		let resolveLate!: (n: number) => void;
+		database.mockReturnValueOnce(
+			new Promise<number>((resolve) => {
+				resolveLate = resolve;
+			}),
+		);
+		expect(await status()).toBe(503);
+		redis.status = "reconnecting";
+		expect(await status()).toBe(503);
+		resolveLate(1);
+		expect(await status()).toBe(503);
+		redis.status = "ready";
 		expect(await status()).toBe(200);
 		paused = true;
 		expect(await status()).toBe(503);

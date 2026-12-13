@@ -2544,6 +2544,7 @@ const health =
 				stopping: () => stopping,
 				consumers: () => (standardVmaf ? [...workers, qcConsumer] : workers),
 				database: () => basePrisma.$queryRaw`SELECT 1`,
+				ownsQc: standardVmaf ? () => vmafOwnership.owns("worker") : undefined,
 			}).listen(3101, "127.0.0.1")
 		: undefined;
 

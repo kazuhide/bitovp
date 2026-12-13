@@ -2,6 +2,7 @@ import FileQc.AcquisitionPolicy
 import FileQc.AdmCoverage
 import FileQc.ArtifactConstraints
 import FileQc.IgnoreRegions
+import FileQc.PcmPeak
 import FileQc.Profiles
 import FileQc.ProvenanceAndRemediation
 import FileQc.PublicationFence

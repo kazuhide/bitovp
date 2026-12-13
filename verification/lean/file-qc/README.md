@@ -43,6 +43,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
 | `reviewFrameStep` | `grid` with `num`, `den` and `count`, half-open `[startUs, endUs)`, `currentUs` and `direction` (−1 or 1) | Adjacent zero-based `index` and seek target `timeUs`, or `null` |
 | `pcmExtrema` | Array of signed integer PCM samples in one physical channel and display column | Observed `min` and `max`, or `null` for an empty column |
+| `pcmPeak` | Ordered signed integer PCM samples in one channel of the selected window | First signed `sample` with maximal magnitude and its zero-based `offset`, or `null` for an empty window |
 | `sampledFieldOrder` | Requested interval, positive rational video time base, bounded candidate frames with optional integer PTS and decoder flags | `SAMPLED` point observations with optional field order, or `null` for invalid window, time base or candidate count |
 | `artifactConstraint` | `ArtifactCheck` with a normalized scalar and optional regex evidence | `pass`, `unmeasuredFail`, `skippedOptional` or a tagged failure |
 | `artifactFinding` | Artifact constraint outcome and configured severity | Effective finding severity or `null` for a passing or skipped check |
@@ -158,6 +159,16 @@ A separate, user-initiated local waveform read covers at most 2 MiB of PCM.
 The signed extrema proof applies after decoding and channel selection. Both
 endpoints occur in the column and bound every sample in it. The TypeScript
 tests exercise the byte reader and display binning separately.
+
+The sample peak covers every decoded sample of a single channel in the
+selected window. Its offset counts sample frames from the window start.
+Lean proves that the signed value occurs at that offset, bounds every
+sample in magnitude and wins every tie with a later sample. A nonempty
+window has a zero peak exactly when all its samples are zero. An empty
+window has no peak. The agreement suite compares the browser's forward
+scan with the Lean right fold and an independent maximum and first-index
+lookup. The proof starts after decoding and window selection. It covers
+sample peaks only, without estimating intersample peaks or loudness.
 
 ## Video review
 

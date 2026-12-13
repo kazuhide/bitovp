@@ -3164,6 +3164,13 @@ export const ja = {
 			scope: "各ファイルの先頭を基準に表示",
 		},
 		pcm: {
+			levels: "チャンネル別ピーク",
+			loudest: "最大ピーク",
+			silentCount: "無音 {count} / {total} ch",
+			firstPeak: "最初のピーク位置　サンプル {index}",
+			zero: "全サンプルが 0",
+			meterRange: "メーター範囲 −60～0 dBFS",
+			channelPeak: "CH {number}、{value}",
 			show: "PCM 波形を表示",
 			hide: "波形を閉じる",
 			title: "PCM 波形",

@@ -219,6 +219,33 @@ async function verifyAdmReferences(page: Page) {
 	await waveforms.getByRole("button", { name: "Show PCM waveforms" }).click();
 	await expect(waveforms.getByText("Digital silence")).toHaveCount(2);
 	await expect(waveforms.getByText("32 sample frames")).toBeVisible();
+	await expect(waveforms.getByRole("radio")).toHaveCount(2);
+	await expect(waveforms.getByText("All samples are zero")).toBeVisible();
+	await expect(
+		waveforms.getByRole("button", { name: /Highest peak/ }),
+	).toHaveCount(0);
+	// Opposite signs, identical magnitudes. The first peak in CH 02 is negative.
+	const transient = admFixture({ container: "BW64" });
+	const start = transient.length - 192;
+	transient.set([0, 0, 192], start + 6 * 3 + 3);
+	transient.set([0, 0, 64], start + 6 * 19 + 3);
+	await input.setInputFiles({
+		name: "levels.bw64",
+		mimeType: "audio/wav",
+		buffer: Buffer.from(transient),
+	});
+	await waveforms.getByRole("button", { name: "Show PCM waveforms" }).click();
+	await waveforms.getByRole("button", { name: /Highest peak.*CH 02/ }).click();
+	const second = waveforms.getByRole("radio", { name: /CH 02.*-6.0 dBFS/ });
+	await expect(second).toBeChecked();
+	await expect(waveforms.getByText("PCM −4194304")).toBeVisible();
+	await expect(waveforms.getByText("First peak at sample 3")).toBeVisible();
+	await second.press("ArrowLeft");
+	await expect(
+		waveforms.getByRole("radio", { name: /CH 01.*Digital silence/ }),
+	).toBeChecked();
+	await expect(waveforms.getByText("All samples are zero")).toBeVisible();
+	await expect(waveforms.getByText(/First peak at sample/)).toHaveCount(0);
 	const artifact = await download(
 		page,
 		inspector.getByRole("button", { name: "Download inspection JSON" }),
@@ -234,6 +261,7 @@ async function verifyAdmReferences(page: Page) {
 	});
 	expect(report.bytesRead).toBeLessThan(stereo.length);
 	expect(report).not.toHaveProperty("pcm");
+	expect(report).not.toHaveProperty("peaks");
 	expect(report).not.toHaveProperty("file");
 	await input.setInputFiles({
 		name: "conflicting.wav",

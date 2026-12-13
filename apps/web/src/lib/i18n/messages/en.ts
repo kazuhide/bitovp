@@ -3202,6 +3202,13 @@ export const en = {
 			scope: "Times relative to each file’s start",
 		},
 		pcm: {
+			levels: "Channel peaks",
+			loudest: "Highest peak",
+			silentCount: "Silent channels {count} / {total}",
+			firstPeak: "First peak at sample {index}",
+			zero: "All samples are zero",
+			meterRange: "Levels from −60 to 0 dBFS",
+			channelPeak: "CH {number}, {value}",
 			show: "Show PCM waveforms",
 			hide: "Hide waveforms",
 			title: "PCM waveforms",

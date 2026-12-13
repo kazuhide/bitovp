@@ -1,28 +1,33 @@
 "use client";
 
 import { AudioLines, ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatBytes } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { clock } from "../[id]/review-clock";
 import {
+	type PcmInterval,
 	type PcmSource,
 	type PcmWindow,
 	pcmWindowFrames,
-	readPcmWindow,
+	readPcmInterval,
 } from "./pcm";
+import { PcmLevels, peakText } from "./pcm-levels";
 
 function Wave({
 	row,
 	scale,
+	selected,
+	marker,
 }: {
 	row: PcmWindow["rows"][number];
 	scale: number;
+	selected: boolean;
+	marker?: number;
 }) {
 	const { t } = useT();
-	const peak =
-		row.peak === 0 ? "−∞" : (20 * Math.log10(row.peak / scale)).toFixed(1);
+	const peak = peakText(row.peak, scale);
 	// Independent vertical strokes preserve DC offsets and single-sample spikes.
 	const path = row.bins
 		.map(
@@ -31,8 +36,11 @@ function Wave({
 		)
 		.join("");
 	return (
-		<li className="group grid grid-cols-[3rem_minmax(0,1fr)_5rem] items-center gap-1 border-zinc-800 border-b py-1 text-xs tabular-nums sm:grid-cols-[4rem_minmax(0,1fr)_7rem] sm:gap-3">
-			<span className="font-medium text-emerald-200 group-even:text-sky-200">
+		<li
+			aria-current={selected ? "true" : undefined}
+			className="group grid grid-cols-[3rem_minmax(0,1fr)_5rem] items-center gap-1 border-zinc-800 border-b py-1 text-xs tabular-nums aria-current:bg-zinc-900 sm:grid-cols-[4rem_minmax(0,1fr)_7rem] sm:gap-3"
+		>
+			<span className="font-medium text-emerald-200 group-even:text-sky-200 group-aria-current:underline group-aria-current:underline-offset-4">
 				<span className="sr-only">{t("fileQc.adm.channel")} </span>CH{" "}
 				{String(row.channel).padStart(2, "0")}
 			</span>
@@ -60,6 +68,13 @@ function Wave({
 						fill="none"
 					/>
 				</svg>
+				{marker !== undefined ? (
+					<span
+						aria-hidden
+						className="absolute inset-y-0 w-px -translate-x-1/2 bg-white shadow-[0_0_0_1px_#09090b] before:absolute before:top-0 before:left-1/2 before:size-1.5 before:-translate-x-1/2 before:rotate-45 before:bg-white"
+						style={{ left: `${marker}%` }}
+					/>
+				) : null}
 				{row.peak === 0 ? (
 					<span className="absolute inset-0 grid place-items-center text-center text-zinc-300">
 						<span className="bg-zinc-950 px-1">{t("fileQc.pcm.quiet")}</span>
@@ -74,24 +89,67 @@ function Wave({
 	);
 }
 
+function Waveforms({
+	interval,
+	scale,
+	first,
+	selected,
+}: {
+	interval: PcmInterval;
+	scale: number;
+	first: number;
+	selected: number;
+}) {
+	const rows = useMemo(() => interval.rows(first), [interval, first]);
+	const peak = interval.peaks[selected - 1];
+	return (
+		<ul>
+			{rows.map((row) => {
+				// Bins partition the frames unevenly. Mark the center of the actual peak column.
+				const bins = row.bins.length;
+				const active = row.channel === selected;
+				const marker =
+					active && peak?.sample
+						? ((Math.floor((peak.offset * bins) / interval.frameCount) + 0.5) *
+								100) /
+							bins
+						: undefined;
+				return (
+					<Wave
+						key={row.channel}
+						row={row}
+						scale={scale}
+						selected={active}
+						marker={marker}
+					/>
+				);
+			})}
+		</ul>
+	);
+}
+
 function WindowRows({
 	source,
 	startFrame,
 	channel,
+	selected,
+	select,
 }: {
 	source: PcmSource;
 	startFrame: number;
 	channel: number;
+	selected: number;
+	select: (value: number) => void;
 }) {
 	const { t } = useT();
-	const [window, setWindow] = useState<PcmWindow | null>();
+	const [window, setWindow] = useState<PcmInterval | null>();
 	const [attempt, retry] = useState(0);
 	useEffect(() => {
 		const active = new AbortController();
 		// Coalesce slider movement before touching local audio bytes.
 		const timer = setTimeout(
 			() => {
-				void readPcmWindow(source, startFrame, channel, active.signal).then(
+				void readPcmInterval(source, startFrame, active.signal).then(
 					(data) => {
 						if (!active.signal.aborted) setWindow(data);
 					},
@@ -106,7 +164,7 @@ function WindowRows({
 			clearTimeout(timer);
 			active.abort();
 		};
-	}, [source, startFrame, channel, attempt]);
+	}, [source, startFrame, attempt]);
 	if (!window)
 		return window === null ? (
 			<div
@@ -132,15 +190,18 @@ function WindowRows({
 		);
 	return (
 		<>
-			<ul>
-				{window.rows.map((row) => (
-					<Wave
-						key={row.channel}
-						row={row}
-						scale={2 ** (source.bitDepth - 1)}
-					/>
-				))}
-			</ul>
+			<PcmLevels
+				interval={window}
+				selected={selected}
+				select={select}
+				scale={2 ** (source.bitDepth - 1)}
+			/>
+			<Waveforms
+				interval={window}
+				first={channel}
+				selected={selected}
+				scale={2 ** (source.bitDepth - 1)}
+			/>
 			<div className="flex flex-wrap justify-between gap-x-3 gap-y-1 pt-2 text-xs text-zinc-400 tabular-nums">
 				<span>{t("fileQc.pcm.frames", { count: window.frameCount })}</span>
 				<span>
@@ -160,7 +221,8 @@ function WindowRows({
 function PcmIntervals({ source }: { source: PcmSource }) {
 	const { t } = useT();
 	const [index, select] = useState(0);
-	const [channel, setChannel] = useState(1);
+	const [selected, setChannel] = useState(1);
+	const channel = 1 + 8 * Math.floor((selected - 1) / 8);
 	const frames = pcmWindowFrames(source);
 	const last = Math.ceil(source.frames / frames) - 1;
 	const start = index * frames;
@@ -234,7 +296,9 @@ function PcmIntervals({ source }: { source: PcmSource }) {
 				/>
 			) : null}
 			<WindowRows
-				key={`${index}-${channel}`}
+				key={index}
+				selected={selected}
+				select={setChannel}
 				source={source}
 				startFrame={start}
 				channel={channel}
@@ -245,7 +309,9 @@ function PcmIntervals({ source }: { source: PcmSource }) {
 
 export function PcmWaveform({ source }: { source: PcmSource }) {
 	const { t } = useT();
-	const [open, toggle] = useState(false);
+	const [opened, toggle] = useState<PcmSource | null>(null);
+	const open = opened === source;
+	if (opened && !open) toggle(null);
 	const id = useId();
 	return (
 		<section
@@ -258,7 +324,7 @@ export function PcmWaveform({ source }: { source: PcmSource }) {
 					variant="secondary"
 					aria-controls={id}
 					aria-expanded={open}
-					onClick={() => toggle((v) => !v)}
+					onClick={() => toggle(open ? null : source)}
 				>
 					<AudioLines size={15} className="text-emerald-300" aria-hidden />
 					{t(open ? "fileQc.pcm.hide" : "fileQc.pcm.show")}

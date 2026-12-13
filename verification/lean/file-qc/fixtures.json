@@ -53,5 +53,29 @@
       "startUs": 0, "endUs": 40000, "currentUs": 1, "direction": 1
     },
     "expected": null
+  },
+  {
+    "name": "Empty channel interval has no sample peak",
+    "operation": "pcmPeak",
+    "input": [],
+    "expected": null
+  },
+  {
+    "name": "Silence retains the first observed zero",
+    "operation": "pcmPeak",
+    "input": [0, 0, 0],
+    "expected": {"sample": 0, "offset": 0}
+  },
+  {
+    "name": "Opposite signs of equal magnitude keep the earlier negative sample",
+    "operation": "pcmPeak",
+    "input": [0, -8388607, 8388607],
+    "expected": {"sample": -8388607, "offset": 1}
+  },
+  {
+    "name": "The signed 32-bit minimum exceeds the largest positive magnitude",
+    "operation": "pcmPeak",
+    "input": [2147483647, 0, -2147483648],
+    "expected": {"sample": -2147483648, "offset": 2}
   }
 ]

@@ -11,6 +11,7 @@ import {
 	type AdmCoverage,
 	checkAdmCoverage,
 } from "../../../apps/web/src/app/qc/files/adm/coverage";
+import { includePeak } from "../../../apps/web/src/app/qc/files/adm/pcm-peak";
 import {
 	includeSample,
 	reviewDelta,
@@ -125,6 +126,7 @@ type InputByOperation = {
 		output: Parameters<typeof reviewDelta>[1];
 	};
 	pcmExtrema: number[];
+	pcmPeak: number[];
 	admCoverage: AdmCoverage;
 	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
@@ -230,6 +232,13 @@ function evaluateInTypeScript(entry: Request): unknown {
 		}
 		case "reviewDelta":
 			return reviewDelta(entry.input.input, entry.input.output);
+		case "pcmPeak": {
+			let peak: ReturnType<typeof includePeak> | undefined;
+			for (const [offset, sample] of entry.input.entries()) {
+				peak = includePeak(peak, sample, offset);
+			}
+			return peak ?? null;
+		}
 		case "pcmExtrema": {
 			let bin: ReturnType<typeof includeSample> | undefined;
 			for (const sample of entry.input) bin = includeSample(bin, sample);
@@ -429,6 +438,38 @@ test("the review adapter refuses times and values outside the integer wire domai
 		assert.equal(reviewDelta(valid, invalidValue), null);
 	}
 	assert.equal(reviewDelta(valid, { atMs: 0, value: -0 }), 0);
+});
+
+test("PCM peak sign and first offset agree across ties and signed full scales", () => {
+	const values = [
+		-2147483648, -2147483647, -8388608, -8388607, -32768, -32767,
+		-1, 0, 1, 32767, 8388607, 2147483647,
+	];
+	const cases = [request("pcmPeak", [])];
+	function extend(samples: number[]) {
+		if (samples.length === 4) return;
+		for (const sample of values) {
+			const window = [...samples, sample];
+			cases.push(request("pcmPeak", window));
+			extend(window);
+		}
+	}
+	extend([]);
+	// Exercise the full reader window, with a tie at the final two offsets.
+	for (const depth of [16, 24, 32]) {
+		const max = 2 ** (depth - 1) - 1;
+		cases.push(request("pcmPeak", [...Array(95_998).fill(0), -max, max]));
+	}
+	assert.equal(cases.length, 22_624);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		const samples = entry.input;
+		const magnitude = samples.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+		const offset = samples.findIndex((x) => Math.abs(x) === magnitude);
+		const expected = offset < 0 ? null : { sample: samples[offset], offset };
+		assert.deepEqual(answers[i], expected, `Lean PCM peak case ${i}`);
+		assert.deepEqual(evaluateInTypeScript(entry), expected, `TypeScript PCM peak case ${i}`);
+	}
 });
 
 test("PCM display bins preserve signed extrema without inserting zero", () => {

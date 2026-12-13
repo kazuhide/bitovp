@@ -83,7 +83,7 @@ describe("server locale payloads", () => {
 // under its directory. Computed keys still need component tests.
 const root = join(import.meta.dirname, "../..");
 const sources = new Set(
-	readdirSync(root, { recursive: true }).filter(
+	readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
 		(file) => /\.tsx?$/.test(file) && !file.includes(".test."),
 	),
 );

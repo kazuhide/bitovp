@@ -20,13 +20,16 @@ export function startOwnedFileQcSweep({
 		env: Env;
 		owns: () => Promise<boolean>;
 	}) {
+	const bin = env.FILE_QC_BIN_DIR;
 	const localQcOptions = {
 		...deps,
 		allowNewWork: async () => (await owns()) && (await allowNewWork()),
 		scratchRoot: env.FILE_QC_WORKDIR ?? join(tmpdir(), "bitovp-file-qc"),
-		ffmpegPath: env.FFMPEG_PATH,
-		ffprobePath: env.FFPROBE_PATH,
-		mediaInfoPath: env.MEDIAINFO_PATH,
+		ffmpegPath: bin ? join(bin, "ffmpeg") : env.FFMPEG_PATH,
+		ffprobePath: bin ? join(bin, "ffprobe") : env.FFPROBE_PATH,
+		mediaInfoPath: bin
+			? join(bin, "bitovp-file-qc-mediainfo")
+			: env.MEDIAINFO_PATH,
 		endpointAllowlist:
 			process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
 				? undefined

@@ -372,14 +372,24 @@ The Docker worker contains ffmpeg/ffprobe. A host worker needs `ffmpeg -version`
 and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
-It reports a `-fileqc13` suffix for the audio and video evidence patch. Set
-`MEDIAINFO_PATH` to the compiled `docker/file-qc-mediainfo.c` launcher with
-its pinned MediaInfo library. The launcher requires Landlock ABI 3 or later.
+It reports a `-fileqc13` suffix for the audio and video evidence patch.
+Compile `docker/file-qc-mediainfo.c` with its pinned MediaInfo library.
+The launcher requires Landlock ABI 3 or later.
+
+To retain existing GPU tools, set `FILE_QC_BIN_DIR` on each worker that can
+own File QC. Use an absolute directory such as `/opt/file-qc/bin` containing
+`ffmpeg`, `ffprobe` and the compiled `bitovp-file-qc-mediainfo` launcher.
+Both scans and remediation use these paths. Missing tools have no fallback
+to shared binaries. With this variable unset, the worker continues to use
+`FFMPEG_PATH`, `FFPROBE_PATH` and `MEDIAINFO_PATH` respectively.
+MediaInfo runs with an empty environment for absolute paths. Legacy command
+names receive only the executable search path. Restart the worker after
+changing tool paths.
+
 For structure-only QC, compile the launcher from the same release as the Worker.
 This mode probes the launcher's range protocol before sending storage requests.
 `FILE_QC_RANGE_TOOL_UNAVAILABLE` means the configured launcher did not supply
-range evidence. Use the current release's launcher. Restart the Worker if you
-change `MEDIAINFO_PATH`.
+range evidence. Use the current release's launcher.
 
 For byte-preserving deliveries, the finding review API accepts
 `confirmedIntentional: true` with `reviewStatus: "CONFIRMED"` and a reason for

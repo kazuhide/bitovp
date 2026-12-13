@@ -1249,32 +1249,32 @@ export async function verifyJob(
 	// Reject retained ambiguous destinations before credentials are resolved,
 	// including the verifier's optional reference download.
 	if (expected.storageConflict) throw new Error(expected.storageConflict);
-	// A linked terminal job may have released this key to another encoding,
-	// even if its input has not changed. This read-only verifier has no queued
-	// measurement to reserve it. Check on both sides of I/O and discard all
-	// observations if ownership changed. Never hold the rule over the network.
+	// A queued or canceled attempt might not have written anything. A running
+	// job could finish and release this prefix to its replacement during a probe.
+	// Require a finished Watch job from the first read and check ownership on
+	// both sides of storage I/O, never holding a rule lock over the network.
 	const ownsOutput = async () => {
-		if (
-			!watch?.receipts?.length ||
-			!["FINISHED", "ERROR", "CANCELED", "QC_FAILED"].includes(job.status)
-		)
-			return true;
-		const receipt = watch.receipts[0];
-		if (job.watchSourceDetached || watch.receipts.length !== 1 || !receipt)
+		if (!watch) return true;
+		if (job.status !== "FINISHED") return false;
+		const receipt = watch.receipts?.[0];
+		if (receipt && (job.watchSourceDetached || watch.receipts.length !== 1))
 			return false;
 		return options.prisma.$transaction(
 			async (tx) => {
-				if ((await watchMeasurementOutput(tx, job.id)) !== "current")
+				if (receipt && (await watchMeasurementOutput(tx, job.id)) !== "current")
 					return false;
-				// A retry or QC override may also have reused the same job ID.
+				// Detached jobs can only check outputs. A newly linked receipt
+				// cannot stand in for the missing original.
 				return Boolean(
 					await tx.encodingJob.findFirst({
 						where: {
 							id: job.id,
 							status: job.status,
 							queueGeneration: watch.generation,
-							watchSourceDetached: false,
-							watchedObjects: { some: { id: receipt.id } },
+							watchSourceDetached: job.watchSourceDetached,
+							watchedObjects: receipt
+								? { some: { id: receipt.id } }
+								: { none: {} },
 						},
 						select: { id: true },
 					}),
@@ -1288,7 +1288,9 @@ export async function verifyJob(
 		builder.skip(
 			"hygiene:watch-output",
 			"hygiene",
-			"The original Watch Folder output could not be confirmed. Check the latest encoding for this file.",
+			job.status === "FINISHED"
+				? "The original Watch Folder output could not be confirmed. Check the latest encoding for this file."
+				: `Watch Folder job status is ${job.status}. Verify the latest FINISHED encoding for this file.`,
 		);
 		return {
 			jobId: job.id,

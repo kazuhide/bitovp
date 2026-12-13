@@ -230,21 +230,62 @@ it.each([
 	}
 });
 
+// This fixed ladder has no QC row. The storage fixture has matching segments
+// from a previous or replacement encoding even when this attempt wrote none.
 it.each([
-	"ERROR",
-	"CANCELED",
-	"QC_FAILED",
-])("discards Watch observations if a %s job changes attempt during verification", async (status) => {
-	const t = fixture({ status });
+	{ status: "RUNNING" },
+	{ status: "CANCELED" },
+	{ status: "QUEUED" },
+	{ status: "ERROR" },
+	{ status: "DRAFT" },
+	{ status: "AWAITING_QC" },
+	{ status: "QC_FAILED" },
+	{ status: "CANCELED", watchSourceDetached: true, watchedObjects: [] },
+	{ status: "RUNNING", createdBy: "worker:watch", watchedObjects: [] },
+])("does not probe a $status Watch attempt at a reused output prefix (%#)", async (fields) => {
+	const t = fixture({ ...fields, queueGeneration: 0 });
+	// A running job could finish and be re-armed inside the probe. A canceled
+	// job may be the newest receipt without ever leaving the queue.
+	if (fields.status === "RUNNING")
+		ports.output.mockImplementationOnce(async () => {
+			ports.ownership.mockResolvedValue("superseded");
+			return { height: 360, videoCodec: "h264", bitrateBps: 300000 };
+		});
+	const result = await t.run();
+	expect(result.reference).toBeUndefined();
+	expect(result.report.checks).toEqual([
+		expect.objectContaining({
+			id: "hygiene:watch-output",
+			verdict: "SKIP",
+			detail: expect.stringContaining(fields.status),
+		}),
+	]);
+	expect(exitCodeFor(result.report)).toMatchObject({
+		code: 1,
+		invalid: expect.any(String),
+	});
+	expect(ports.credentials).not.toHaveBeenCalled();
+	expect(ports.browser).not.toHaveBeenCalled();
+	expect(ports.output).not.toHaveBeenCalled();
+	expect(ports.reference).not.toHaveBeenCalled();
+});
+
+it.each([
+	false,
+	true,
+])("discards observations if a FINISHED Watch job no longer matches the selected attempt (detached=%s)", async (detached) => {
+	const t = fixture(
+		detached ? { watchSourceDetached: true, watchedObjects: [] } : {},
+	);
 	t.findFirst.mockResolvedValueOnce({ id: jobId }).mockResolvedValueOnce(null);
 	const result = await t.run();
 	expect(t.findFirst).toHaveBeenLastCalledWith({
 		where: {
 			id: jobId,
-			status,
+			status: "FINISHED",
 			queueGeneration: 1,
-			watchSourceDetached: false,
-			watchedObjects: { some: { id: receipt.id } },
+			watchSourceDetached: detached,
+			watchedObjects: detached ? { none: {} } : { some: { id: receipt.id } },
 		},
 		select: { id: true },
 	});

@@ -185,13 +185,16 @@ npm install --prefix /path/to/aisa-preview --ignore-scripts \
   @bitmovin-internal/api-sdk@1.289.0-develop.4d2bbf1d
 ```
 
-bitovp の server 環境（または repo root のローカル `.env`）で指定する:
+組織単位で利用する場合は、bitovp のサーバー環境（ローカルではリポジトリ直下の `.env`）に次の設定を入れる。
 
 ```dotenv
 BITOVP_AISA_LIVE_PREVIEW=true
-BITOVP_AISA_LIVE_PREVIEW_USER_ID=<本人のusersアカウントUUID>
+BITOVP_AISA_LIVE_ORGANIZATION_IDS=<許可する組織のUUID>
+BITOVP_AISA_LIVE_PREVIEW_USER_ID=
 BITOVP_AISA_LIVE_SDK_PATH=/path/to/aisa-preview/node_modules/@bitmovin-internal/api-sdk
 ```
+
+組織単位に移行する際は、古いユーザー指定を空にしておく。組織指定を空に戻した場合に、意図せず旧設定でアクセスが再開するのを防げる。機能を停止するときは `BITOVP_AISA_LIVE_PREVIEW=false` にする。設定変更後は新規ジョブを作成せず、許可した組織の管理者、同じ組織の閲覧者、対象外の組織へ切り替えた管理者の順に作成画面を開き、最初の管理者だけに項目が表示されることを確認する。既存の解析結果がある場合は、組織変更後に以前の結果や映像が残らないことも確認する。
 
 既存の Bitmovin account を設定して `pnpm dev` で起動後、`/live/new` の通常設定から AISA を有効にする。SDK のパスは browser からは指定できない。container で使う場合は、その container から読み込める場所へ SDK と依存を配置する。通常の install/build には private SDK は不要。
 

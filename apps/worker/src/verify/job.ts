@@ -44,6 +44,10 @@ import {
 } from "@bitovp/db";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
+import {
+	readStorageSecretForSnapshot,
+	StorageCredentialChangedError,
+} from "../tenant/storage-credential";
 import { providerOutputIdsFromStepLog } from "../vmaf/provider-outputs";
 import { makeEngineDeps, probeFile } from "./adapters";
 import {
@@ -1137,10 +1141,7 @@ async function browserFor(
 	return createBrowserForCredential({
 		provider: row.provider,
 		config,
-		secret: JSON.parse(await credentials.revealSecret(credentialId)) as Record<
-			string,
-			string
-		>,
+		secret: await readStorageSecretForSnapshot(credentials, credentialId, row),
 	});
 }
 
@@ -1312,7 +1313,11 @@ export async function verifyJob(
 					);
 				}
 			} catch (err) {
-				if (err instanceof VerificationAccountChanged) throw err;
+				if (
+					err instanceof VerificationAccountChanged ||
+					err instanceof StorageCredentialChangedError
+				)
+					throw err;
 				// A missing source is worth reporting, not worth aborting: every artefact
 				// check that does not need a duration still runs.
 				log(

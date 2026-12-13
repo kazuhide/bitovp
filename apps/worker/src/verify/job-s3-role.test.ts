@@ -28,7 +28,7 @@ vi.mock("@bitovp/db", () => ({
 	createCredentialStore: () => ({
 		list: ports.credentials,
 		get: ports.credential,
-		revealSecret: ports.reveal,
+		revealVersioned: ports.reveal,
 	}),
 }));
 vi.mock("@bitovp/storage", () => ({
@@ -38,6 +38,8 @@ vi.mock("./adapters", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./adapters")>()),
 	probeFile: async () => ({ durationSec: 9, fps: 30, nbFrames: 270 }),
 }));
+
+const updatedAt = new Date("2026-06-01T12:00:00Z");
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -89,6 +91,7 @@ describe("verify job on a saved S3 role-based VOD", () => {
 		const observer = {
 			id: "00000000-0000-4000-8000-000000000003",
 			label: "verify-reader",
+			updatedAt,
 			provider: "AWS_S3",
 			config: { region: "ap-northeast-1" },
 		};
@@ -125,7 +128,12 @@ describe("verify job on a saved S3 role-based VOD", () => {
 			id === observer.id ? observer : null,
 		);
 		const secret = { accessKeyId: "test", secretAccessKey: "test" };
-		ports.reveal.mockResolvedValue(JSON.stringify(secret));
+		ports.reveal.mockResolvedValue({
+			id: observer.id,
+			provider: observer.provider,
+			updatedAt,
+			secret: JSON.stringify(secret),
+		});
 		const manifestKey = "output/fixed-bitrate-hls-on-aws-role/stream.m3u8";
 		const listObjects = vi.fn(async () => ({
 			objects: [{ key: manifestKey, size: 60 }],
@@ -283,14 +291,21 @@ it.each([
 		candidate === readerId && copy !== "deleted-primary-credential"
 			? {
 					id: readerId,
+					updatedAt,
 					provider: "AWS_S3",
 					config: { region: "ap-northeast-1" },
 				}
 			: null,
 	);
-	ports.reveal.mockResolvedValue(
-		JSON.stringify({ accessKeyId: "fixture", secretAccessKey: "fixture" }),
-	);
+	ports.reveal.mockResolvedValue({
+		id: readerId,
+		provider: "AWS_S3",
+		updatedAt,
+		secret: JSON.stringify({
+			accessKeyId: "fixture",
+			secretAccessKey: "fixture",
+		}),
+	});
 	const healthyCopy = copy === "present" || copy === "sftp" || deletedMirror;
 	const segmentKey = "job/encrypted/seg_0.ts";
 	const objects = new Map([
@@ -396,6 +411,10 @@ describe("verify job on an account-bound Azure VOD", () => {
 		{ target: "output", change: "provider" },
 		{ target: "input", change: "missing" },
 		{ target: "output", change: "missing" },
+		{ target: "input", change: "rotated-provider" },
+		{ target: "input", change: "rotated-version" },
+		{ target: "output", change: "rotated-provider" },
+		{ target: "output", change: "rotated-version" },
 		{ target: "neither", change: "unchanged" },
 	])("binds $target to the saved account before opening the browser ($change)", async ({
 		target,
@@ -430,6 +449,7 @@ describe("verify job on an account-bound Azure VOD", () => {
 				? null
 				: {
 						id: key,
+						updatedAt,
 						provider:
 							key === mismatch && change === "provider"
 								? "AWS_S3"
@@ -440,7 +460,18 @@ describe("verify job on an account-bound Azure VOD", () => {
 						},
 					},
 		);
-		ports.reveal.mockResolvedValue("{}");
+		ports.reveal.mockImplementation(async (key: string) => ({
+			id: key,
+			provider:
+				key === mismatch && change === "rotated-provider"
+					? "AWS_S3"
+					: "AZURE_BLOB",
+			updatedAt:
+				key === mismatch && change === "rotated-version"
+					? new Date(updatedAt.getTime() + 1)
+					: updatedAt,
+			secret: "{}",
+		}));
 		const read = vi.fn(async () => Readable.from(["fixture"]));
 		ports.browser.mockReturnValue({ getObject: read });
 		const inspect = vi
@@ -454,8 +485,15 @@ describe("verify job on an account-bound Azure VOD", () => {
 			jobIdPrefix: id,
 		});
 		if (mismatch) {
-			await expect(result).rejects.toThrow("Azure verification account");
-			expect(ports.reveal).not.toHaveBeenCalledWith(mismatch);
+			if (change.startsWith("rotated-")) {
+				await expect(result).rejects.toThrow(
+					"Storage credential changed during lookup",
+				);
+				expect(ports.reveal).toHaveBeenCalledWith(mismatch);
+			} else {
+				await expect(result).rejects.toThrow("Azure verification account");
+				expect(ports.reveal).not.toHaveBeenCalledWith(mismatch);
+			}
 			expect(ports.browser).toHaveBeenCalledTimes(target === "input" ? 1 : 0);
 			expect(read).not.toHaveBeenCalled();
 			expect(inspect).not.toHaveBeenCalled();

@@ -42,7 +42,11 @@ the correct deployed library. Remove or update any older release-specific
 override when changing the release path. This uses Prisma 6's
 [documented engine override](https://docs.prisma.io/docs/orm/v6/reference/environment-variables-reference#prisma_query_engine_library).
 
-`/api/health` requires both SDK resolution and an actual identity database read.
+`/api/health` checks SDK resolution, the identity database and the shared
+Web rate limiter. It runs the sign-in debit script on two reserved one-second
+Redis keys. These keys never consume a user's sign-in budget. A failed
+check returns HTTP 503 with `rateLimit: "unavailable"`. Check Redis reachability
+and the Web process's command and key permissions before reopening admission.
 A database or native-engine failure returns HTTP 503 with
 `database: "unavailable"`; it does not return database connection details.
 Also verify that an unauthenticated request to `/library` redirects to `/login`
@@ -229,8 +233,12 @@ Workers sharing a Redis database coordinate polling per organization for
 watch folders, library analysis, usage statistics, origin monitoring,
 inspection recovery and history cleanup. Workers check every minute whether
 the hourly operation attempt cleanup is due. Usage checks begin 30 seconds
-after startup and repeat every minute. A successful refresh schedules the
-next one six hours later. Partial results trigger a five-minute retry delay.
+after startup and repeat every minute. Each account's VOD and Live statistics
+refresh independently. Completed pairs wait six hours from the start of the
+pass even across UTC midnight. Partial results and HTTP 429 trigger retries
+after five minutes for outstanding pairs. Each statistics request has a
+20-second deadline including retries and body reads, with an 8 MiB limit
+on the decoded response.
 An exception releases the claim immediately so a later check can retry.
 Each origin playlist request has five seconds to receive the entire body.
 
@@ -531,7 +539,9 @@ reconciliation deadline while all terminal hooks are registered.
 
 ### Upgrade tenant history indexes on native Linux
 
-`20261213141000_tenant_history_indexes` creates four indexes. When the
+`20261213141000_tenant_history_indexes` creates four indexes. The partial
+audit index covers only eligible reads. Its SQL predicate must match the
+worker query so retained writes cannot delay every cleanup pass. When the
 running release predates this migration, the native updater returns
 `WAIT_DEPLOY` even if the SQL is already applied. Follow the
 [coordinated native schema and application cutover](./DATABASE-UPGRADES.md#add-structural-file-qc-acquisition)

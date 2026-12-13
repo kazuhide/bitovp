@@ -23,6 +23,36 @@ describe("GET /api/health — ledger #78 deployment gate", () => {
 		vi.doUnmock("@/lib/server/sdk-probe");
 	});
 
+	it("gates production on both shared login budgets and recovers without disclosing Redis errors", async () => {
+		vi.stubEnv("NODE_ENV", "production");
+		const { redisRateStore } = await import("@/lib/server/redis-rate-limit");
+		const ready = vi
+			.spyOn(redisRateStore, "loginReady")
+			.mockResolvedValueOnce(false)
+			.mockRejectedValueOnce(new Error("private connection details"))
+			.mockResolvedValueOnce(true);
+		try {
+			const { GET } = await import("./route");
+			for (let i = 0; i < 2; i++) {
+				const response = await GET();
+				expect(response.status).toBe(503);
+				expect(response.headers.get("cache-control")).toBe("no-store");
+				const body = await response.json();
+				expect(body).toMatchObject({
+					status: "degraded",
+					rateLimit: "unavailable",
+				});
+				expect(JSON.stringify(body)).not.toContain(
+					"private connection details",
+				);
+			}
+			const recovered = await GET();
+			expect(recovered.status).toBe(200);
+			expect(await recovered.json()).not.toHaveProperty("rateLimit");
+		} finally {
+			ready.mockRestore();
+		}
+	});
 	it("the real probe resolves the installed SDK (no mock)", async () => {
 		const { probeSdkExternal, resetSdkProbeForTests } = await import(
 			"@/lib/server/sdk-probe"

@@ -12,6 +12,16 @@ function sharedStore() {
 	return redisRateStore;
 }
 
+export async function loginRateLimitReady() {
+	const store = sharedStore();
+	if (!store) return true;
+	try {
+		return await store.loginReady();
+	} catch {
+		return false;
+	}
+}
+
 // Each route has a stable budget name shared by all Web replicas. null means
 // the shared store could not decide. Never grant fresh local credit on failure.
 export function createFixedWindowLimiter(

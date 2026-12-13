@@ -129,6 +129,51 @@ describe.runIf(Boolean(redisUrl))("Shared Web rate budgets", () => {
 			expect((await third.refusal("test"))?.status).toBe(503);
 			await delay(1050);
 			expect((await third.refusal("test"))?.status).toBe(429);
+			// Queue access and a successful connection alone do not imply
+			// that the Web service can account for login failures.
+			const name = randomUUID();
+			const password = randomUUID();
+			const restricted = createRedisRateStore(
+				() => `redis://${name}:${password}@127.0.0.1:16386`,
+			);
+			try {
+				await inspector.acl(
+					"SETUSER",
+					name,
+					"on",
+					`>${password}`,
+					"+@connection",
+					"+info",
+					"+eval",
+					"+time",
+					"+hmget",
+					"+hset",
+					"+pexpire",
+					"~bull:*",
+					"~bitovp:rate:v1:bucket:auth-login-failureBudget:*",
+				);
+				expect(await restricted.loginReady()).toBe(false);
+				await inspector.acl(
+					"SETUSER",
+					name,
+					"~bitovp:rate:v1:bucket:auth-login-perKeyFailures:*",
+				);
+				await delay(1050);
+				expect(await restricted.loginReady()).toBe(true);
+				for (const scope of [
+					"auth-login-failureBudget",
+					"auth-login-perKeyFailures",
+				]) {
+					const probe = `bitovp:rate:v1:bucket:${scope}:ready`;
+					expect(
+						await inspector.keys(`bitovp:rate:v1:bucket:${scope}:*`),
+					).toEqual([probe]);
+					expect(await inspector.pttl(probe)).toBeGreaterThan(0);
+				}
+			} finally {
+				restricted.close();
+				await inspector.acl("DELUSER", name);
+			}
 		} finally {
 			unavailable.close();
 			warn.mockRestore();

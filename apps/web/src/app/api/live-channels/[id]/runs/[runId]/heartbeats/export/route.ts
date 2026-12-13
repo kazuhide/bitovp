@@ -2,6 +2,8 @@ import { parseRunHeartbeatSummary } from "@bitovp/core";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 
+import { afterHeartbeat, type HeartbeatPosition } from "../pagination";
+
 type RouteParams = { params: Promise<{ id: string; runId: string }> };
 
 /** Rows read per database round-trip while streaming. */
@@ -11,7 +13,7 @@ export const HEARTBEAT_EXPORT_BATCH = 500;
  * The run's heartbeat log as ONE JSON document, streamed: a header with the
  * channel/run identity and the run's summary, then every persisted poll
  * `{ id, at, raw, deltas }` oldest first, read in `HEARTBEAT_EXPORT_BATCH`
- * batches by row id so a 7-day run (~20k rows, ~23 MB) never sits in memory
+ * batches by poll time and row id so a 7-day run (~20k rows, ~23 MB) never sits in memory
  * whole. Served as a file download; ADMIN floor (`ROUTE_RULES`) — a bulk
  * pull of the provider's telemetry is an admin act, and the route is listed
  * in `docs/API-USAGE.md` for that reason.
@@ -67,7 +69,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 					// `{"channelId":…,"run":{…},"rows":[` — the head minus its
 					// closing brace, then the rows, then `]}`.
 					controller.enqueue(encoder.encode(`${head.slice(0, -1)},"rows":[`));
-					let cursor: string | undefined;
+					let cursor: HeartbeatPosition | undefined;
 					let first = true;
 					for (;;) {
 						const rows = await prisma.liveHeartbeat.findMany({
@@ -75,10 +77,10 @@ export async function GET(_req: Request, { params }: RouteParams) {
 								liveChannelId: id,
 								liveChannelRunId: runId,
 								source: "POLL",
+								...afterHeartbeat(cursor),
 							},
 							orderBy: [{ at: "asc" }, { id: "asc" }],
 							take: HEARTBEAT_EXPORT_BATCH,
-							...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
 							select: { id: true, at: true, raw: true, deltas: true },
 						});
 						for (const row of rows) {
@@ -91,10 +93,9 @@ export async function GET(_req: Request, { params }: RouteParams) {
 							controller.enqueue(encoder.encode(first ? line : `,${line}`));
 							first = false;
 						}
-						if (rows.length < HEARTBEAT_EXPORT_BATCH) {
-							break;
-						}
-						cursor = rows[rows.length - 1]?.id;
+						const last = rows.at(-1);
+						if (!last || rows.length < HEARTBEAT_EXPORT_BATCH) break;
+						cursor = { at: last.at, id: last.id };
 					}
 					controller.enqueue(encoder.encode("]}"));
 					controller.close();

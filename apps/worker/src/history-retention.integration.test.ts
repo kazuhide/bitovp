@@ -49,6 +49,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			if (!admin) return;
 			const where = { organizationId: { in: [...ids] } };
 			try {
+				await admin.appSetting.deleteMany({ where });
 				await admin.alertEvent.deleteMany({ where });
 				await admin.alertRule.deleteMany({ where });
 				await admin.liveChannel.deleteMany({ where });
@@ -294,6 +295,76 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					where: { liveChannelRunId: retryable.id },
 				}),
 			).toBe(0);
+
+			// A capped summary can omit the oldest samples of a long run.
+			// Another run has a malformed summary that passes the SQL checks.
+			const channel = await b.liveChannel.create({
+				data: { name: "Long run", status: "STOPPED", plan: {} },
+			});
+			const covered = await b.liveChannelRun.create({
+				data: {
+					...ended,
+					liveChannelId: channel.id,
+					seq: 1,
+					heartbeatSummary: summary,
+					heartbeatSummaryAt: stale,
+				},
+			});
+			const damaged = await b.liveChannelRun.create({
+				data: {
+					...ended,
+					liveChannelId: channel.id,
+					seq: 2,
+					heartbeatSummary: {
+						...summary,
+						firstAt: new Date(stale.getTime() - 1).toISOString(),
+						packets: null,
+					},
+					heartbeatSummaryAt: stale,
+				},
+			});
+			const oldBeat = {
+				...beat,
+				liveChannelId: channel.id,
+				liveChannelRunId: covered.id,
+			};
+			const before = new Date(stale.getTime() - 1000);
+			// The second boundary falls inside a timestamp tie. IDs must
+			// advance even when no record in the batch can be deleted.
+			await b.liveHeartbeat.createMany({
+				data: [
+					...Array.from({ length: 501 }, () => ({ ...oldBeat, at: before })),
+					...Array.from({ length: 501 }, () => ({
+						...oldBeat,
+						liveChannelRunId: damaged.id,
+						at: new Date(stale.getTime() - 1),
+					})),
+					oldBeat,
+				],
+			});
+			expect(await pruneTenantHistory(b, {})).toEqual({ heartbeat: 0 });
+			await a.liveHeartbeat.create({
+				data: { ...beat, at: new Date(before.getTime() - 1) },
+			});
+			expect(await pruneTenantHistory(a, {})).toEqual({ heartbeat: 1 });
+			const nextWorker = createTenantPrismaClient(app, ids[1]);
+			expect(await pruneTenantHistory(nextWorker, {})).toEqual({
+				heartbeat: 0,
+			});
+			expect(await pruneTenantHistory(nextWorker, {})).toEqual({
+				heartbeat: 1,
+			});
+			expect(await b.liveHeartbeat.count()).toBe(1002);
+			expect(await b.liveHeartbeat.count({ where: { at: stale } })).toBe(0);
+			// Once the pass wraps, an older eligible row is visited again.
+			await b.liveHeartbeat.create({
+				data: {
+					...oldBeat,
+					liveChannelRunId: null,
+					at: new Date(before.getTime() - 1),
+				},
+			});
+			expect(await pruneTenantHistory(b, {})).toEqual({ heartbeat: 1 });
 		});
 	},
 );

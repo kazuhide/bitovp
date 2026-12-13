@@ -4,10 +4,17 @@ import {
 	RUN_HEARTBEAT_SUMMARY_VERSION,
 } from "@bitovp/core";
 import { type AppPrismaClient, dbSql, tenantOrganizationId } from "@bitovp/db";
+import { z } from "zod";
 import { HEARTBEAT_RETENTION_MS } from "./heartbeat-cadence";
 
 const BATCH = 500;
 const DAY_MS = 86_400_000;
+const HEARTBEAT_CURSOR = "history.heartbeat.scan.v1";
+const position = z.strictObject({
+	at: z.iso.datetime(),
+	id: z.uuid(),
+	through: z.iso.datetime(),
+});
 
 type Policy = Pick<
 	Env,
@@ -64,13 +71,60 @@ function policies(env: Policy) {
 async function pruneStoppedHeartbeats(prisma: AppPrismaClient, org: string) {
 	return prisma.$transaction(
 		async (tx) => {
+			// Redis leases can expire. Only one transaction advances this
+			// organization's scan at a time, together with any deletions.
+			const [lock] = await tx.$queryRaw<{ held: boolean }[]>`
+				SELECT pg_try_advisory_xact_lock(
+					hashtextextended(${`bitovp:history:heartbeat:${org}`}::text, 0)
+				) AS held`;
+			if (!lock?.held) return 0;
+
+			const saved = await tx.appSetting.findUnique({
+				where: { key: HEARTBEAT_CURSOR },
+				select: { value: true },
+			});
+			const parsed = position.safeParse(saved?.value);
+			const cursor = parsed.success ? parsed.data : undefined;
+			const cutoff = dbSql`(statement_timestamp() AT TIME ZONE 'UTC')
+			        - ${HEARTBEAT_RETENTION_MS / DAY_MS}::integer * INTERVAL '1 day'`;
+			// Freeze each pass's horizon so new arrivals cannot prevent a wrap.
+			// Advance over every examined row, even if locked, outside the
+			// summary's coverage window, or backed by an unreadable summary.
+			const after = cursor
+				? dbSql`AND (h."at",h.id) > (${cursor.at}::timestamp,${cursor.id}::uuid)
+				AND h."at" <= ${cursor.through}::timestamp`
+				: dbSql``;
+			const page = await tx.$queryRaw<
+				{ id: string; at: Date; through: Date }[]
+			>`
+				SELECT h.id, h."at", ${cutoff} AS through FROM "LiveHeartbeat" h
+				WHERE h."organizationId" = ${org}::uuid AND h."at" < ${cutoff} ${after}
+				ORDER BY h."at", h.id LIMIT ${BATCH}`;
+			const last = page.at(-1);
+			if (last && page.length === BATCH) {
+				const value = {
+					at: last.at.toISOString(),
+					id: last.id,
+					through: cursor?.through ?? last.through.toISOString(),
+				};
+				await tx.appSetting.upsert({
+					where: { key: HEARTBEAT_CURSOR },
+					create: { key: HEARTBEAT_CURSOR, value },
+					update: { value },
+				});
+			} else if (saved) {
+				await tx.appSetting.deleteMany({
+					where: { organizationId: org, key: HEARTBEAT_CURSOR },
+				});
+			}
+			if (!page.length) return 0;
 			const candidates = await tx.$queryRaw<
 				{ id: string; liveChannelRunId: string | null; at: Date }[]
 			>`
 			SELECT h.id, h."liveChannelRunId", h."at" FROM "LiveHeartbeat" h
 			WHERE h."organizationId" = ${org}::uuid
-			  AND h."at" < (statement_timestamp() AT TIME ZONE 'UTC')
-			        - ${HEARTBEAT_RETENTION_MS / DAY_MS}::integer * INTERVAL '1 day'
+			  AND h.id = ANY(${page.map((row) => row.id)}::uuid[])
+			  AND h."at" < ${cutoff}
 			  AND EXISTS (SELECT 1 FROM "LiveChannel" c
 			    WHERE c.id = h."liveChannelId" AND c."organizationId" = h."organizationId"
 			      AND (c.status = 'STOPPED' OR (c.status = 'ERROR' AND h."liveChannelRunId" IS NOT NULL))
@@ -86,7 +140,7 @@ async function pruneStoppedHeartbeats(prisma: AppPrismaClient, org: string) {
 			      AND r."heartbeatSummary"->>'firstAt' IS NOT NULL
 			      AND r."heartbeatSummary"->>'lastAt' IS NOT NULL
 			    FOR SHARE OF r SKIP LOCKED))
-			ORDER BY h."at", h.id LIMIT ${BATCH} FOR UPDATE OF h SKIP LOCKED
+			FOR UPDATE OF h SKIP LOCKED
 		`;
 			if (!candidates.length) return 0;
 			const ids = [

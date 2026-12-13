@@ -520,8 +520,11 @@ active channels. The worker also checks stopped and failed channels every
 minute. It retains run-linked samples until a readable summary covers their
 timestamps. An `ERROR` run also needs a provider terminal timestamp because a
 retry can clear its summary. Legacy samples without a run are eligible on
-stopped channels only. Avoid manually deleting live history while alerts
-depend on it.
+stopped channels only. The worker examines up to 500 stale samples per
+organization per minute and saves its position across restarts. Each pass
+uses a fixed cutoff. At the end it returns to the oldest samples so it can
+recheck locked rows and new summaries. Avoid manually deleting live history
+while alerts depend on it.
 
 During channel changes, background heartbeat and terminal updates may wait for
 the next monitoring sweep so cancellation can finish promptly. A skipped

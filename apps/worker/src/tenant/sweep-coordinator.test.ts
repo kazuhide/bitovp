@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { runInOrganization } from "./scope";
+import { createTenantDispatcher } from "./dispatch";
+import { requireOrganizationId, runInOrganization } from "./scope";
 import { createSweepCoordinator } from "./sweep-coordinator";
 
 afterEach(() => {
@@ -52,6 +53,52 @@ it("renews only the current owner and drops same-process overlaps until it settl
 	expect(redis.eval).toHaveBeenCalledTimes(3);
 	await vi.advanceTimersByTimeAsync(30_000);
 	expect(redis.eval).toHaveBeenCalledTimes(3);
+});
+
+it("admits later tenants on the next six-hour tick when earlier work gets faster", async () => {
+	vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
+	const orgs = [randomUUID(), randomUUID()];
+	const dispatch = createTenantDispatcher({
+		organization: { findMany: async () => orgs.map((id) => ({ id })) },
+	});
+	const expires = new Map<string, number>();
+	const redis = {
+		set: async (key: string) => {
+			if ((expires.get(key) ?? 0) > performance.now()) return null;
+			expires.set(key, Infinity);
+			return "OK";
+		},
+		eval: async (
+			script: string,
+			_n: number,
+			key: string,
+			_owner: string,
+			ms: number,
+		) => {
+			if (script.includes("'idle'")) expires.set(key, performance.now() + ms);
+			return 1;
+		},
+	};
+	const calls: string[] = [];
+	const interval = 6 * 60 * 60_000;
+	const tick = createSweepCoordinator(redis, () => false)(
+		"usage",
+		interval,
+		async () => {
+			const org = requireOrganizationId();
+			calls.push(org);
+			if (org === orgs[0])
+				await vi.advanceTimersByTimeAsync(calls.length === 1 ? 30_000 : 2_000);
+		},
+	);
+	await dispatch(tick);
+	// A staggered replica must still see both cooldowns before expiry.
+	await vi.advanceTimersByTimeAsync(interval - 30_000 - 2_000);
+	await dispatch(tick);
+	expect(calls).toEqual(orgs);
+	await vi.advanceTimersByTimeAsync(2_000);
+	await dispatch(tick);
+	expect(calls).toEqual([...orgs, ...orgs]);
 });
 
 it("keeps host-specific VMAF permissions and probe STOP recovery independent of Redis admission", () => {

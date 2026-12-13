@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
+import { currentDispatchStart } from "./dispatch";
 import { requireOrganizationId } from "./scope";
 
 // A liveness optimization only. Database claims, job IDs and effect fences
@@ -48,7 +49,7 @@ export function createSweepCoordinator(
 			if (stopping() || running.has(key)) return;
 			running.add(key);
 			const owner = randomUUID();
-			const started = performance.now();
+			const started = currentDispatchStart() ?? performance.now();
 			try {
 				if ((await redis.set(key, owner, "PX", LEASE_MS, "NX")) !== "OK")
 					return;
@@ -75,8 +76,9 @@ export function createSweepCoordinator(
 					completed = true;
 				} finally {
 					clearInterval(renewal);
-					// Hold the remainder of this interval so staggered replicas cannot
-					// multiply the poll rate. Leave modest timer jitter at the next tick.
+					// Hold through the scheduled dispatch interval, including time on
+					// prior tenants. A faster next pass must still admit later tenants.
+					// Leave modest timer jitter at the next tick.
 					const remaining = completed
 						? Math.max(
 								0,

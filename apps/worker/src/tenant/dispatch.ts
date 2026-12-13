@@ -1,4 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { currentOrganizationId, runInOrganization } from "./scope";
+
+// Every tenant in a sequential dispatch shares the same tick, even when
+// time spent on earlier organizations changes between passes.
+const dispatchStart = new AsyncLocalStorage<number>();
+export function currentDispatchStart() {
+	return dispatchStart.getStore();
+}
 
 export type OrganizationReader = {
 	organization: {
@@ -20,6 +28,7 @@ export function createTenantDispatcher(identity: OrganizationReader) {
 			await run();
 			return;
 		}
+		const started = performance.now();
 		let after: string | undefined;
 		const errors: unknown[] = [];
 		for (;;) {
@@ -31,7 +40,9 @@ export function createTenantDispatcher(identity: OrganizationReader) {
 			});
 			for (const row of rows) {
 				try {
-					await runInOrganization(row.id, run);
+					await runInOrganization(row.id, () =>
+						dispatchStart.run(started, run),
+					);
 				} catch (error) {
 					errors.push(error);
 				}

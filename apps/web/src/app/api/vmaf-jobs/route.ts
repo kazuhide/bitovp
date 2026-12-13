@@ -4,22 +4,15 @@ import {
 	BANDING_JOB_SCORING_VERSION,
 	bandingPooledSchema,
 	encodingPlanSchema,
-	enumerateBandingTargets,
-	enumerateExistingHlsQcTargets,
-	enumerateExistingMp4Targets,
-	enumerateExistingQcMirrorTargets,
 	enumerateFrameIndexQcTargets,
 	HDR_VMAF_SCORING_VERSION,
-	hdrModelFrameRateMatches,
 	isHdrVmafModel,
 	qcMirrorOutputCollisions,
-	sameQcTargetPopulation,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	VMAF_SCORING_VERSION,
 	type VmafCloudProfile,
 	vmafExecutionSchema,
 	vmafModelNameSchema,
-	vmafSourceFor,
 } from "@bitovp/core";
 import type { Prisma } from "@bitovp/db";
 import {
@@ -44,6 +37,10 @@ import {
 	vmafAccountConflict,
 	vmafAccountsMatch,
 } from "@/lib/server/vmaf-azure";
+import {
+	labMeasurementTargets,
+	validHdrLabIntent,
+} from "@/lib/server/vmaf-lab-targets";
 import { requiredForQc } from "@/lib/server/vmaf-retention";
 
 import {
@@ -250,19 +247,7 @@ export async function POST(req: Request) {
 			);
 		const execution = parsed.data.execution ?? { backend: "LOCAL" as const };
 		const hdr = isHdrVmafModel(parsed.data.model ?? "");
-		if (
-			(hdr ||
-				parsed.data.source === "OUTPUT_HLS" ||
-				parsed.data.hdrReferenceColor !== undefined) &&
-			(!hdr ||
-				parsed.data.source !== "OUTPUT_HLS" ||
-				parsed.data.execution?.backend !== "LOCAL" ||
-				parsed.data.execution.localMode !== "CPU" ||
-				bandingOnly ||
-				parsed.data.psnr === true ||
-				parsed.data.measurementMethod !== undefined ||
-				parsed.data.referencePreparation !== undefined)
-		)
+		if (!validHdrLabIntent(hdr, execution, parsed.data))
 			return jsonError(
 				400,
 				"HDR QC requires an explicit HDR model, OUTPUT_HLS and local CPU execution; SDR methods, PSNR and Banding-only are not supported in this protocol",
@@ -346,70 +331,13 @@ export async function POST(req: Request) {
 				"Ambiguous QC mirror output in stored plan. Re-encode with separate mirror paths before measuring.",
 			);
 		}
-		const comparisonTargets = bandingOnly
-			? []
-			: source === "OUTPUT_HLS"
-				? enumerateExistingHlsQcTargets(plan.data)
-				: source === "OUTPUT_MP4"
-					? enumerateExistingMp4Targets(plan.data)
-					: enumerateExistingQcMirrorTargets(plan.data);
-		const bandingTargets = banding
-			? source === "OUTPUT_HLS"
-				? comparisonTargets
-				: enumerateBandingTargets(
-						plan.data,
-						source === "OUTPUT_MP4" ? "EXISTING_MP4" : source,
-					)
-			: [];
-		const selectedTargets = bandingOnly ? bandingTargets : comparisonTargets;
-		if (selectedTargets.length === 0) {
-			return jsonError(
-				409,
-				bandingOnly
-					? "This job has no usable clear QC mirror or fixed-ladder MP4 target for Banding measurement"
-					: "This job has no usable QC mirror or complete clear fixed-ladder MP4 outputs with a direct full-length source",
-			);
-		}
-		if (
-			source === "OUTPUT_HLS" &&
-			selectedTargets.some((target) => {
-				const output = plan.data.outputs.find(
-					(item) => item.key === target.distorted.outputKey,
-				);
-				return output?.kind !== "S3" && output?.kind !== "GENERIC_S3";
-			})
-		)
-			return jsonError(
-				409,
-				"Retained HLS QC currently requires S3-compatible output storage with upload support",
-			);
-		if (
-			selectedTargets.some((target) => {
-				const output = plan.data.outputs.find(
-					(item) => item.key === target.distorted.outputKey,
-				);
-				return !output || !vmafSourceFor(output).streamable;
-			}) ||
-			comparisonTargets.some((target) => {
-				const input = plan.data.inputs.find(
-					(item) => item.key === target.reference.inputKey,
-				);
-				return !input || !vmafSourceFor(input).streamable;
-			})
-		)
-			return jsonError(
-				409,
-				"This measurement requires readable encoded outputs and, for VMAF, readable comparison references",
-			);
-		if (
-			banding &&
-			!bandingOnly &&
-			!sameQcTargetPopulation(comparisonTargets, bandingTargets)
-		)
-			return jsonError(
-				409,
-				"Combined measurement requires the same complete output population for VMAF and Banding; comparison references are missing for one or more targets",
-			);
+		const targets = labMeasurementTargets(plan.data, {
+			source,
+			banding,
+			bandingOnly,
+			hdrModel: hdr ? parsed.data.model : undefined,
+		});
+		if ("error" in targets) return jsonError(targets.status, targets.error);
 		if (
 			parsed.data.measurementMethod &&
 			source === "QC_MIRROR" &&
@@ -426,21 +354,6 @@ export async function POST(req: Request) {
 			return jsonError(
 				400,
 				"An HDR model must be explicitly selected with OUTPUT_HLS and local CPU execution",
-			);
-		if (
-			hdr &&
-			selectedTargets.some((target) => {
-				const rendition = plan.data.renditions.find(
-					(item) => item.key === target.renditionKey,
-				);
-				const rate =
-					rendition && "rate" in rendition ? rendition.rate : undefined;
-				return rate != null && !hdrModelFrameRateMatches(model, rate);
-			})
-		)
-			return jsonError(
-				400,
-				"The HDR model does not match the selected rendition frame rate",
 			);
 		const proof = await watchMeasurementProof(ctx, job, bandingOnly);
 		let created: { id: string };
@@ -467,16 +380,7 @@ export async function POST(req: Request) {
 						!sameWatchAttempt(job, current)
 					)
 						return { denied: "WATCH_UPLOAD_CHANGED" as const };
-					if (
-						!(await vmafAccountsMatch(tx, plan.data, {
-							outputs: new Set(
-								selectedTargets.map((target) => target.distorted.outputKey),
-							),
-							inputs: new Set(
-								comparisonTargets.map((target) => target.reference.inputKey),
-							),
-						}))
-					)
+					if (!(await vmafAccountsMatch(tx, plan.data, targets.accounts)))
 						throw new Error("VMAF_AZURE_ACCOUNT_CHANGED");
 					const priorLabRuns = await tx.vmafJob.count({
 						where: {

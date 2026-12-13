@@ -1,6 +1,6 @@
 import "server-only";
 import { type EncodingPlan, sharedAzureContainers } from "@bitovp/core";
-import { watchAzureOutputAccounts } from "@bitovp/db";
+import { type AppTransactionClient, azureWatchAccountName } from "@bitovp/db";
 import { needsAzureAccountCheck } from "@/lib/vod-azure-outputs";
 
 export const vmafAccountConflict =
@@ -10,7 +10,7 @@ export const vmafAccountConflict =
  * reads its selected sources. A retry can also release deferred manifests,
  * so recheck the entire plan before transferring the automatic gate. */
 export async function vmafAccountsMatch(
-	prisma: Parameters<typeof watchAzureOutputAccounts>[0],
+	prisma: Pick<AppTransactionClient, "credential">,
 	plan: EncodingPlan,
 	selected?: { outputs: ReadonlySet<string>; inputs: ReadonlySet<string> },
 ): Promise<boolean> {
@@ -31,11 +31,21 @@ export async function vmafAccountsMatch(
 	const inputs = plan.inputs.filter(
 		(input) => !selected || selected.inputs.has(input.key),
 	);
-	const accounts = await watchAzureOutputAccounts(prisma, plan);
-	return [...inputs, ...outputs].every(
-		(io) =>
-			io.kind !== "AZURE" ||
-			io.expectedAccountName === undefined ||
-			accounts.get(io.credentialId) === io.expectedAccountName,
+	const pins = [...inputs, ...outputs].flatMap((io) =>
+		io.kind === "AZURE" && io.expectedAccountName !== undefined
+			? [{ id: io.credentialId, expected: io.expectedAccountName }]
+			: [],
 	);
+	if (!pins.length) return true;
+	const credentials = await prisma.credential.findMany({
+		where: {
+			id: { in: [...new Set(pins.map(({ id }) => id))] },
+			provider: "AZURE_BLOB",
+		},
+		select: { id: true, config: true },
+	});
+	const accounts = new Map(
+		credentials.map(({ id, config }) => [id, azureWatchAccountName(config)]),
+	);
+	return pins.every(({ id, expected }) => accounts.get(id) === expected);
 }

@@ -53,6 +53,69 @@ vi.mock("@/lib/server/queue", () => ({
 import { POST } from "./route";
 
 const { plan, steps } = blockedVmafFixture();
+const azureInput = {
+	key: "main",
+	kind: "AZURE",
+	container: "original",
+	credentialId: ID,
+	expectedAccountName: "alpha",
+};
+const azureOutput = {
+	key: "origin",
+	kind: "AZURE",
+	container: "delivery",
+	credentialId: JOB,
+	expectedAccountName: "bravo",
+};
+function labPlan(source: "OUTPUT_MP4" | "QC_MIRROR" | "OUTPUT_HLS") {
+	const dest = { outputKey: "origin", path: "run/video/" };
+	return encodingPlanSchema.parse({
+		planVersion: 1,
+		name: "Retained outputs",
+		bitmovin: {},
+		generation: { timing: "POST_ENCODING" },
+		inputs: [azureInput],
+		outputs: plan.outputs,
+		ingest: [plan.ingest[0]],
+		renditions: [
+			{
+				key: "v",
+				codec: "H264",
+				ingestKey: "video",
+				height: 1080,
+				bitrate: 3500000,
+				rate: 24,
+			},
+		],
+		muxings: [
+			{
+				key: "v",
+				streamKey: "v",
+				destination: dest,
+				...(source === "OUTPUT_MP4"
+					? { kind: "MP4", filename: "clip.mp4" }
+					: {
+							kind: "FMP4",
+							segmentLength: 2,
+							initSegmentName: "init.mp4",
+							segmentNaming: "seg_%number%.m4s",
+						}),
+			},
+		],
+		manifests:
+			source === "OUTPUT_HLS"
+				? [
+						{
+							key: "hls",
+							kind: "HLS",
+							destination: { ...dest, path: "run/" },
+							manifestName: "stream.m3u8",
+						},
+					]
+				: [],
+		qc: source === "QC_MIRROR" ? { vmaf: true } : undefined,
+	});
+}
 function row(overrides = {}) {
 	return {
 		id: ID,
@@ -219,6 +282,7 @@ describe("local VMAF-only retry", () => {
 		"changed",
 		"current",
 		"output only",
+		"output only Lab",
 	])("validates the reference for a completed Watch job before retry (%s)", async (scenario) => {
 		const job = {
 			...row().encodingJob,
@@ -228,7 +292,10 @@ describe("local VMAF-only retry", () => {
 		};
 		const failed = row({
 			encodingJob: job,
-			params: scenario === "output only" ? { kind: "BANDING" } : {},
+			...(scenario === "output only Lab"
+				? { triggerKey: `lab-manual:${JOB}:CAMBI:1`, model: "CAMBI" }
+				: {}),
+			params: scenario.startsWith("output only") ? { kind: "BANDING" } : {},
 		});
 		pointer.mockResolvedValue(failed);
 		findUnique.mockResolvedValue(failed);
@@ -241,7 +308,8 @@ describe("local VMAF-only retry", () => {
 		);
 		findReceipt.mockResolvedValue(watchSourceFixture());
 		const res = await post();
-		const accepted = scenario === "current" || scenario === "output only";
+		const accepted =
+			scenario === "current" || scenario.startsWith("output only");
 		expect(res.status).toBe(accepted ? 201 : 409);
 		expect(add).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		expect(create).toHaveBeenCalledTimes(accepted ? 1 : 0);
@@ -305,6 +373,127 @@ describe("local VMAF-only retry", () => {
 			expect(create).not.toHaveBeenCalled();
 			expect(add).not.toHaveBeenCalled();
 		}
+	});
+	it.each([
+		"QC_MIRROR",
+		"OUTPUT_MP4",
+	] as const)("uses only the selected %s outputs for Banding Lab retries", async (source) => {
+		const original = labPlan(source);
+		const manual = {
+			triggerKey: `lab-manual:${JOB}:CAMBI:1`,
+			model: "CAMBI",
+			params: { kind: "BANDING", banding: true, source },
+		};
+		const encodingJob = { ...row().encodingJob, plan: original };
+		credentialFindMany.mockResolvedValue([
+			{ id: ID, config: { accountName: "rotated" } },
+			{ id: JOB, config: { accountName: "rotated" } },
+		]);
+		const failed = row({ ...manual, encodingJob });
+		pointer.mockResolvedValue(failed);
+		findUnique.mockResolvedValue(failed);
+		expect((await post()).status).toBe(201);
+		expect(create.mock.calls[0]?.[0].data.params).toMatchObject(manual.params);
+		expect(credentialFindMany).not.toHaveBeenCalled();
+		for (const outputs of [
+			[azureOutput],
+			[
+				{ ...azureOutput, expectedAccountName: undefined },
+				{ ...azureOutput, key: "other", credentialId: ID },
+			],
+		]) {
+			findUnique.mockResolvedValue(
+				row({
+					...manual,
+					encodingJob: { ...encodingJob, plan: { ...original, outputs } },
+				}),
+			);
+			expect((await post()).status).toBe(409);
+		}
+		expect(credentialFindMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: { provider: "AZURE_BLOB", id: { in: [JOB] } },
+			}),
+		);
+		expect(claim).toHaveBeenCalledOnce();
+		expect(add).toHaveBeenCalledOnce();
+	});
+	it.each([
+		"QC_MIRROR",
+		"OUTPUT_MP4",
+		"OUTPUT_HLS",
+	] as const)("requires the actual Azure reference and retains the %s source on combined Lab retries", async (source) => {
+		const original = labPlan(source);
+		const hdr = source === "OUTPUT_HLS";
+		const model = hdr ? "hdr_vmaf_v1.1.8_3d0h_2160" : "vmaf_v0.6.1";
+		const params = {
+			execution: { backend: "LOCAL", localMode: "CPU" },
+			source,
+			banding: true,
+			...(hdr ? { hdrReferenceColor: "P3_D65_PQ_RGB_FULL", psnr: false } : {}),
+		};
+		const failed = row({
+			triggerKey: `lab-manual:${JOB}:${model}:1`,
+			model,
+			params,
+			encodingJob: {
+				...row().encodingJob,
+				plan: {
+					...original,
+					outputs: [...original.outputs, { ...azureOutput, key: "unused" }],
+				},
+			},
+		});
+		pointer.mockResolvedValue(failed);
+		findUnique.mockResolvedValue(failed);
+		credentialFindMany.mockResolvedValue([
+			{ id: ID, config: { accountName: "rotated" } },
+		]);
+		expect((await post()).status).toBe(409);
+		expect(claim).not.toHaveBeenCalled();
+		credentialFindMany.mockResolvedValue([
+			{ id: ID, config: { accountName: "alpha" } },
+		]);
+		expect((await post()).status).toBe(201);
+		expect(credentialFindMany).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				where: { provider: "AZURE_BLOB", id: { in: [ID] } },
+			}),
+		);
+		expect(create.mock.calls[0]?.[0].data).toMatchObject({
+			model,
+			params,
+			...(hdr ? { scoringVersion: 14 } : {}),
+		});
+		expect(add).toHaveBeenCalledOnce();
+	});
+	it.each([
+		{ source: "UNKNOWN" },
+		{ source: "QC_MIRROR" },
+		{ hdrReferenceColor: "INVALID" },
+		{ execution: { backend: "LOCAL", localMode: "AUTO" } },
+		{ psnr: true },
+		{ kind: "BANDING" },
+	])("refuses malformed HDR retry intent before claiming the old report %j", async (patch) => {
+		const model = "hdr_vmaf_v1.1.8_3d0h_2160";
+		const failed = row({
+			triggerKey: `lab-manual:${JOB}:${model}:1`,
+			model,
+			encodingJob: { ...row().encodingJob, plan: labPlan("OUTPUT_HLS") },
+			params: {
+				source: "OUTPUT_HLS",
+				execution: { backend: "LOCAL", localMode: "CPU" },
+				...patch,
+			},
+		});
+		pointer.mockResolvedValue(failed);
+		findUnique.mockResolvedValue(failed);
+		credentialFindMany.mockResolvedValue([
+			{ id: ID, config: { accountName: "alpha" } },
+		]);
+		expect((await post()).status).toBe(409);
+		expect(claim).not.toHaveBeenCalled();
+		expect(add).not.toHaveBeenCalled();
 	});
 	it("preserves explicit reference preparation while regenerating proof and native selection", async () => {
 		findUnique.mockResolvedValue(
@@ -582,6 +771,10 @@ describe("local VMAF-only retry", () => {
 			row({
 				triggerKey: `lab-manual:${JOB}:model:1`,
 				params: { source: "OUTPUT_MP4", psnr: true },
+				encodingJob: {
+					...row().encodingJob,
+					plan: { ...labPlan("OUTPUT_MP4"), inputs: plan.inputs },
+				},
 			}),
 		);
 		expect((await post()).status).toBe(201);

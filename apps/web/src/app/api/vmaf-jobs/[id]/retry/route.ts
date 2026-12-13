@@ -1,6 +1,8 @@
 import {
 	BANDING_JOB_SCORING_VERSION,
 	encodingPlanSchema,
+	HDR_VMAF_SCORING_VERSION,
+	isHdrVmafModel,
 	qcMirrorOutputCollisions,
 	stepLogSchema,
 	VMAF_SCORING_VERSION,
@@ -22,6 +24,10 @@ import {
 	vmafAccountConflict,
 	vmafAccountsMatch,
 } from "@/lib/server/vmaf-azure";
+import {
+	labMeasurementTargets,
+	validHdrLabIntent,
+} from "@/lib/server/vmaf-lab-targets";
 import {
 	isWatchJob,
 	sameWatchAttempt,
@@ -178,7 +184,37 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					throw new RetryConflict(
 						"The encoding steps are not complete; VMAF-only retry cannot resume them",
 					);
-				if (!(await vmafAccountsMatch(tx, plan.data)))
+				const hdr = isHdrVmafModel(row.model);
+				const source = stored.source;
+				if (
+					source !== undefined &&
+					source !== "OUTPUT_MP4" &&
+					source !== "OUTPUT_HLS" &&
+					source !== "QC_MIRROR"
+				)
+					throw new RetryConflict(
+						"The stored measurement source is no longer supported",
+					);
+				if (
+					(hdr && automatic) ||
+					!validHdrLabIntent(hdr, execution.data, stored)
+				)
+					throw new RetryConflict(
+						"The stored HDR measurement requires a manual HLS source and local CPU execution",
+					);
+				// Lab retries read the original target set. Automatic retries can
+				// also publish deferred manifests, so keep their full plan check.
+				const targets = automatic
+					? undefined
+					: labMeasurementTargets(plan.data, {
+							source: source ?? "QC_MIRROR",
+							bandingOnly,
+							banding: bandingOnly || stored.banding === true,
+							hdrModel: hdr ? row.model : undefined,
+						});
+				if (targets && "error" in targets)
+					throw new RetryConflict(targets.error);
+				if (!(await vmafAccountsMatch(tx, plan.data, targets?.accounts)))
 					throw new RetryConflict(vmafAccountConflict);
 				if (
 					await tx.vmafJob.count({
@@ -207,9 +243,11 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						encodingJobId,
 						mode: "VOD",
 						model: row.model,
-						scoringVersion: bandingOnly
-							? BANDING_JOB_SCORING_VERSION
-							: VMAF_SCORING_VERSION,
+						scoringVersion: hdr
+							? HDR_VMAF_SCORING_VERSION
+							: bandingOnly
+								? BANDING_JOB_SCORING_VERSION
+								: VMAF_SCORING_VERSION,
 						status: "PENDING",
 						triggerKey: automatic
 							? autoTriggerKey(encodingJobId)
@@ -223,9 +261,9 @@ export async function POST(_req: Request, { params }: RouteParams) {
 							execution: execution.data,
 							...(referencePreparation ? { referencePreparation } : {}),
 							retryOf: id,
-							...(stored.source === "OUTPUT_MP4" ||
-							stored.source === "QC_MIRROR"
-								? { source: stored.source }
+							...(source ? { source } : {}),
+							...(hdr && stored.hdrReferenceColor === "P3_D65_PQ_RGB_FULL"
+								? { hdrReferenceColor: stored.hdrReferenceColor }
 								: {}),
 							...(!bandingOnly && typeof stored.psnr === "boolean"
 								? { psnr: stored.psnr }

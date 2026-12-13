@@ -172,10 +172,13 @@ its own expiring budget, shared across replicas and restarts. Keys contain
 digests of client identifiers. Redis provides the clock for token refills.
 Sign-in and setup debit their failure budgets only after a failed check.
 The CPU concurrency limit and the additional account backoff remain local.
-Replicas also share confirmed per-encoding heartbeat registrations for one
-minute when selecting the webhook rate budget. The receiver resolves the
-current registration and verifies the signature on every delivery before
-recording it.
+The receiver limits each client to 1,320 heartbeat lookup attempts per
+minute before resolving the organization. Registered heartbeats use their
+own budget of 1,200 per minute. Other notifications and unknown probes
+share a separate budget of 120 per minute so a burst of valid heartbeats
+leaves room for completion events. Replicas share confirmed registration
+hints for one minute. The receiver still checks the current registration
+and signature before recording each delivery.
 
 A depleted budget returns HTTP 429. A failed Redis check returns HTTP 503.
 The Web process stops waiting after one second and allows another connection
@@ -187,8 +190,13 @@ Redis URL and isolated unit tests use local counters.
 
 Workers sharing a Redis database coordinate polling per organization for
 watch folders, library analysis, usage statistics, origin monitoring,
-inspection recovery and history cleanup. The first usage refresh runs after
-30 seconds. Later refreshes follow six hours apart.
+inspection recovery and history cleanup. Workers check every minute whether
+the hourly operation attempt cleanup is due. Usage checks begin 30 seconds
+after startup and repeat every minute. A successful refresh schedules the
+next one six hours later. Partial results trigger a five-minute retry delay.
+An exception releases the claim immediately so a later check can retry.
+Each origin playlist request has five seconds to receive the entire body.
+
 A replica renews its claim every ten seconds while the pass runs. An idle
 claim suppresses redundant passes until the next interval. A lost worker's
 active claim expires after 30 seconds. A failed Redis admission skips that

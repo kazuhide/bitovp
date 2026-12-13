@@ -28,6 +28,8 @@ import { cachedVmafInput } from "./input-cache";
 export type VmafDownloadArgs = {
 	signal?: AbortSignal;
 	credential: ResolvedCredential;
+	/** A checked Watch receipt requires exactly this provider version. */
+	watchIdentity?: ObjectIdentity;
 	bucket: string;
 	key: string;
 	/** Absolute destination path (the runner picks it under the work dir). */
@@ -116,8 +118,8 @@ async function downloadObject(
 		}
 		// The version identity FIRST, then a read that demands it: the two
 		// calls are what turn "whatever is at the key now" into "this object".
-		let identity: ObjectIdentity | undefined;
-		if (browser.headObject) {
+		let identity = args.watchIdentity;
+		if (!identity && browser.headObject) {
 			try {
 				identity = await browser.headObject({
 					bucket: args.bucket,
@@ -127,8 +129,11 @@ async function downloadObject(
 				throw locate(args, err);
 			}
 		}
-		const cached = await cachedVmafInput(args, identity);
-		if (cached) return cached;
+		// The opt-in local cache deliberately returns unpinned provenance.
+		if (!args.watchIdentity) {
+			const cached = await cachedVmafInput(args, identity);
+			if (cached) return cached;
+		}
 		let pinned = identity !== undefined;
 		let stream: NodeJS.ReadableStream;
 		try {
@@ -138,7 +143,10 @@ async function downloadObject(
 				...(identity ? { expect: identity } : {}),
 			});
 		} catch (err) {
-			if (err instanceof VersionExpectationUnsupportedError) {
+			if (
+				!args.watchIdentity &&
+				err instanceof VersionExpectationUnsupportedError
+			) {
 				// The driver cannot express the expectation (GCS with an etag-only
 				// identity, for one): read unconditionally and SAY the version was
 				// not pinned. A mismatch is a different error and is not swallowed.

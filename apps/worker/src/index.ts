@@ -58,6 +58,7 @@ import {
 import type { BrowserCredential } from "@bitovp/storage";
 import {
 	createBrowserForCredential,
+	readWatchObject,
 	verifyInputTimelinePreparation,
 } from "@bitovp/storage";
 import { type Job, Queue, Worker } from "bullmq";
@@ -573,6 +574,7 @@ const headWatchObject: HeadWatchObject = async ({
 	bucket,
 	key,
 	source,
+	poll,
 	signal,
 }) => {
 	const browser = await watchBrowser(credentialId, source);
@@ -587,7 +589,13 @@ const headWatchObject: HeadWatchObject = async ({
 		signal?.addEventListener("abort", dispose, { once: true });
 		if (!browser.headObject)
 			throw new WatchStorageConfigurationError("Storage HEAD unavailable");
-		return await browser.headObject({ bucket, key, signal });
+		return await readWatchObject(browser, {
+			bucket,
+			key,
+			signal,
+			provider: source.provider,
+			poll,
+		});
 	} finally {
 		signal?.removeEventListener("abort", dispose);
 		dispose();

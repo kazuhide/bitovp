@@ -1,14 +1,22 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { AppPrismaClient } from "@bitovp/db";
-import type { ObjectIdentity } from "@bitovp/storage";
+import {
+	createBrowserForCredential,
+	type ObjectIdentity,
+} from "@bitovp/storage";
 import { expect, it, vi } from "vitest";
+import { defaultVmafDownload } from "./download";
 import { bindWatchReference } from "./watch-reference";
 
 // A test must always use a synthetic HEAD or fail before opening a browser.
 vi.mock("@bitovp/storage", async (original) => ({
 	...(await original<typeof import("@bitovp/storage")>()),
-	createBrowserForCredential: () => {
+	createBrowserForCredential: vi.fn(() => {
 		throw new Error("Unexpected Watch storage browser in test");
-	},
+	}),
 }));
 
 const providers = [
@@ -182,4 +190,87 @@ it("refuses an event generation the storage driver cannot select exactly", async
 		current: { generation, size: 42 },
 	});
 	await expect(bind()).rejects.toThrow(/Cannot verify/);
+});
+
+it("pins the exact HEAD for GET and independently rechecks the original POLL milliseconds after download", async () => {
+	const key = "in/clip.mp4";
+	const lastModified = "2026-08-13T12:00:00.327Z";
+	const mtimeMs = Date.parse(lastModified);
+	const credential = { provider: "GENERIC_S3", config: {}, secret: {} };
+	const source = { bucket: "assets", key, credentialId: "cred", credential };
+	const row = {
+		id: "receipt",
+		state: "SUBMITTED",
+		objectKey: key,
+		watchRuleId: "rule",
+		mtimeMs,
+		size: 42n,
+		s3Event: null,
+		contentId: `42:${mtimeMs}`,
+		createdAt: new Date(mtimeMs),
+		watchRule: {
+			id: "rule",
+			triggerMode: "POLL",
+			credential,
+			credentialId: "cred",
+			bucket: "assets",
+			prefix: "in/",
+			extensions: ["mp4"],
+			azureAccountName: null,
+		},
+	};
+	const prisma = {
+		watchedObject: { findMany: async () => [row], findFirst: async () => null },
+	} as unknown as AppPrismaClient;
+	const current = {
+		size: 42,
+		etag: '"stable"',
+		versionId: "v1",
+		lastModified: "2026-08-13T12:00:00.000Z",
+	};
+	const item = { key, size: 42, lastModified };
+	const browser = {
+		listBuckets: vi.fn(),
+		headObject: vi.fn(async () => current),
+		listObjects: vi.fn(async () => ({ objects: [item], prefixes: [] })),
+		getObject: vi.fn(async () => Readable.from([Buffer.alloc(42)])),
+		dispose: vi.fn(),
+	};
+	const open = vi.mocked(createBrowserForCredential);
+	for (let i = 0; i < 4; i++) open.mockReturnValueOnce(browser);
+	const dir = await mkdtemp(join(tmpdir(), "watch-list-pin-"));
+	try {
+		const proof = await bindWatchReference(
+			prisma,
+			{ encodingJobId: "job", generation: 1, receipts: [{ id: row.id }] },
+			source,
+			new AbortController().signal,
+		);
+		expect(proof.identity).toEqual(current);
+		const download = await defaultVmafDownload({
+			...source,
+			destPath: join(dir, "in.mp4"),
+			watchIdentity: proof.identity,
+		});
+		expect(browser.getObject).toHaveBeenCalledExactlyOnceWith({
+			bucket: "assets",
+			key,
+			expect: current,
+		});
+		expect(download).toMatchObject({
+			identity: current,
+			bytes: 42,
+			pinned: true,
+		});
+		await proof.verify(download);
+		expect(browser.listObjects).toHaveBeenCalledTimes(2);
+		browser.listObjects.mockResolvedValueOnce({
+			objects: [{ ...item, lastModified: new Date(mtimeMs + 1).toISOString() }],
+			prefixes: [],
+		});
+		await expect(proof.revalidate()).rejects.toThrow(/replaced/);
+		expect(browser.dispose).toHaveBeenCalledTimes(4);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });

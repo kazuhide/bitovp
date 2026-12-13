@@ -1,4 +1,5 @@
 import type { AppPrismaClient } from "@bitovp/db";
+import { readWatchObject } from "@bitovp/storage";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HeadWatchObject } from "./event-identity";
 import { verifyLinkedWatchSource } from "./source-identity";
@@ -77,6 +78,7 @@ it.each([
 		credentialId: "cred",
 		key: "in/a.mp4",
 		source,
+		poll: { size: receipt.size, mtimeMs: receipt.mtimeMs },
 		signal: expect.any(AbortSignal),
 	});
 	expect(findMany).toHaveBeenCalledWith(
@@ -188,4 +190,61 @@ it("retains the original event identity even for interrupted and manual deliveri
 	expect(
 		await verify(async () => ({ size: 100, etag: "first", versionId: "v2" })),
 	).toContain("changed");
+});
+
+it("checks the re-arm's root observation against the current LIST entry even within the same second", async () => {
+	const mtimeMs = receipt.mtimeMs + 327;
+	const root = { ...receipt, mtimeMs, contentId: `100:${mtimeMs}` };
+	const row = { ...root, id: "rearm", contentId: `${root.contentId}#rearm-19` };
+	const f = fixture([row]);
+	f.findUnique.mockResolvedValue(root);
+	const entry = {
+		key: receipt.objectKey,
+		size: 100,
+		lastModified: new Date(mtimeMs).toISOString(),
+	};
+	const browser = {
+		headObject: vi.fn(async (_request: { signal?: AbortSignal }) => original),
+		listObjects: vi.fn(async (_request: { signal?: AbortSignal }) => ({
+			objects: [entry],
+			prefixes: [],
+		})),
+	};
+	const read: HeadWatchObject = ({ source, ...location }) =>
+		readWatchObject(browser, { ...location, provider: source.provider });
+	expect(await f.verify(read)).toBeNull();
+	expect(f.findUnique).toHaveBeenCalledWith(
+		expect.objectContaining({
+			where: {
+				watchRuleId_objectKey_contentId: {
+					watchRuleId: root.watchRuleId,
+					objectKey: root.objectKey,
+					contentId: root.contentId,
+				},
+			},
+		}),
+	);
+	expect(browser.listObjects).toHaveBeenCalledWith(
+		expect.objectContaining({
+			signal: browser.headObject.mock.calls[0]?.[0]?.signal,
+			prefix: receipt.objectKey,
+		}),
+	);
+	browser.listObjects.mockResolvedValueOnce({
+		objects: [{ ...entry, lastModified: new Date(mtimeMs + 1).toISOString() }],
+		prefixes: [],
+	});
+	expect(await f.verify(read)).toContain("replaced");
+	browser.listObjects.mockRejectedValueOnce({ statusCode: 503 });
+	await expect(f.verify(read)).rejects.toMatchObject({ statusCode: 503 });
+	browser.listObjects.mockResolvedValueOnce({ objects: [], prefixes: [] });
+	expect(await f.verify(read)).toContain("cannot be verified");
+	vi.useFakeTimers();
+	browser.listObjects.mockReturnValueOnce(new Promise(() => {}));
+	const pending = expect(f.verify(read)).rejects.toThrow("timed out");
+	await vi.advanceTimersByTimeAsync(15_000);
+	await pending;
+	expect(browser.listObjects.mock.calls.at(-1)?.[0]?.signal?.aborted).toBe(
+		true,
+	);
 });

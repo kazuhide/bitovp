@@ -8,10 +8,14 @@ export type StorageObject = {
 	key: string;
 	size: number;
 	lastModified?: string;
+	/** Only returned for opt-in S3 metadata comparisons. */
+	etag?: string;
 };
 
 export type ListObjectsInput = {
 	bucket: string;
+	/** Include the S3 ETag to check agreement with a preceding HEAD. */
+	includeEtag?: boolean;
 	prefix?: string;
 	cursor?: string;
 	/** Capped at 100 per page (constraint C6 mindset: always paginate). */

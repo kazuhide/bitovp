@@ -7,6 +7,7 @@ import {
 	watchObjectExtension,
 } from "@bitovp/core";
 import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
+import { compareWatchPoll, readWatchObject } from "@bitovp/storage";
 import type { getServerContext } from "./context";
 import { browserForCredentialId } from "./storage";
 
@@ -123,32 +124,30 @@ export async function inspectWatchSource(
 			return "WATCH_SOURCE_UNVERIFIED";
 		}
 		dispose = () => browser.dispose?.();
-		const current = await browser.headObject({
+		const poll =
+			!event && source.mtimeMs !== null
+				? { size, mtimeMs: source.mtimeMs }
+				: undefined;
+		const current = await readWatchObject(browser, {
 			bucket,
 			key: source.objectKey,
+			provider: credential.provider,
+			poll,
 			signal: controller.signal,
 		});
 		const verified =
 			mode === "ENCODE" || canPinWatchReference(credential.provider, current)
 				? source
 				: "WATCH_SOURCE_UNVERIFIED";
-		if (event) {
-			const result = compareWatchEvent(event, size, current);
-			if (result === "unverified") return "WATCH_SOURCE_UNVERIFIED";
-			return result === "match" ? verified : "WATCH_SOURCE_CHANGED";
-		}
-		const modified = Date.parse(current.lastModified ?? "");
-		if (
-			!Number.isSafeInteger(current.size) ||
-			!Number.isSafeInteger(modified) ||
-			modified <= 0
-		)
-			return "WATCH_SOURCE_UNVERIFIED";
-		return BigInt(current.size) === source.size && modified === source.mtimeMs
-			? verified
-			: "WATCH_SOURCE_CHANGED";
+		const result = event
+			? compareWatchEvent(event, size, current)
+			: poll
+				? compareWatchPoll(poll, source.objectKey, current)
+				: "unverified";
+		if (result === "unverified") return "WATCH_SOURCE_UNVERIFIED";
+		return result === "match" ? verified : "WATCH_SOURCE_CHANGED";
 	};
-	// Some providers cannot abort every request. Bound acquisition and HEAD
+	// Some providers cannot abort every request. Bound acquisition, HEAD and LIST
 	// together and dispose even a driver which opens after the deadline.
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {

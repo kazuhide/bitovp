@@ -69,3 +69,9 @@ export {
 	UnsupportedBrowseError,
 	VersionExpectationUnsupportedError,
 } from "./types";
+export {
+	compareWatchPoll,
+	readWatchObject,
+	type WatchObjectIdentity,
+	type WatchPollIdentity,
+} from "./watch-poll";

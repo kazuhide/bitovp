@@ -797,6 +797,7 @@ export function createS3Browser(
 						key: obj.Key ?? "",
 						size: obj.Size ?? 0,
 						lastModified: obj.LastModified?.toISOString(),
+						...(input.includeEtag && obj.ETag ? { etag: obj.ETag } : {}),
 					})),
 				nextCursor: res.IsTruncated ? res.NextContinuationToken : undefined,
 			};

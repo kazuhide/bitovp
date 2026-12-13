@@ -3,6 +3,8 @@ import {
 	describeStorageError,
 	type ObjectIdentity,
 	UnsupportedBrowseError,
+	type WatchObjectIdentity,
+	type WatchPollIdentity,
 } from "@bitovp/storage";
 
 export type WatchSource =
@@ -21,8 +23,9 @@ export type HeadWatchObject = (location: {
 	bucket: string;
 	key: string;
 	source: WatchSource;
+	poll?: WatchPollIdentity;
 	signal?: AbortSignal;
-}) => Promise<ObjectIdentity>;
+}) => Promise<WatchObjectIdentity>;
 
 export class WatchStorageConfigurationError extends Error {}
 

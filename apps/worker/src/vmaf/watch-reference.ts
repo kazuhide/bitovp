@@ -7,6 +7,9 @@ import {
 	type BrowserCredential,
 	createBrowserForCredential,
 	type ObjectIdentity,
+	readWatchObject,
+	type WatchObjectIdentity,
+	type WatchPollIdentity,
 } from "@bitovp/storage";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { WatchStorageConfigurationError } from "../watch/event-identity";
@@ -35,7 +38,8 @@ const CHANGED = "The Watch Folder reference changed during VMAF measurement.";
 async function headReference(
 	{ credential, bucket, key }: Source,
 	signal: AbortSignal,
-): Promise<ObjectIdentity> {
+	poll?: WatchPollIdentity,
+): Promise<WatchObjectIdentity> {
 	signal.throwIfAborted();
 	const browser = createBrowserForCredential(credential as BrowserCredential, {
 		readTimeoutMs: 5_000,
@@ -45,7 +49,13 @@ async function headReference(
 	try {
 		if (!browser.headObject)
 			throw new WatchStorageConfigurationError(UNVERIFIED);
-		return await browser.headObject({ bucket, key, signal });
+		return await readWatchObject(browser, {
+			bucket,
+			key,
+			signal,
+			provider: credential.provider,
+			poll,
+		});
 	} finally {
 		signal.removeEventListener("abort", dispose);
 		if (!signal.aborted) dispose();
@@ -83,7 +93,7 @@ export async function bindWatchReference(
 			prisma,
 			id,
 			generation,
-			async ({ credentialId, bucket, key, source, signal: deadline }) => {
+			async ({ credentialId, bucket, key, source, poll, signal: deadline }) => {
 				if (
 					credentialId !== input.credentialId ||
 					bucket !== input.bucket ||
@@ -93,11 +103,13 @@ export async function bindWatchReference(
 						!matchesExpectedAzureAccount(source.accountName, input.credential))
 				)
 					throw new WatchStorageConfigurationError(UNVERIFIED);
-				identity = await head(
-					input,
-					deadline ? AbortSignal.any([signal, deadline]) : signal,
-				);
-				return identity;
+				const bounded = deadline ? AbortSignal.any([signal, deadline]) : signal;
+				const current = poll
+					? await head(input, bounded, poll)
+					: await head(input, bounded);
+				const { pollListing: _listing, ...pinned } = current;
+				identity = pinned;
+				return current;
 			},
 			receiptId,
 		).catch(() => UNVERIFIED);

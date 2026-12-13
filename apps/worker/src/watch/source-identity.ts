@@ -1,5 +1,6 @@
 import { isManagedEditingObjectKey, watchObjectExtension } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import { compareWatchPoll, type WatchPollIdentity } from "@bitovp/storage";
 import {
 	type HeadWatchObject,
 	verifyWatchObject,
@@ -35,6 +36,7 @@ async function boundedHead(
 	key: string,
 	source: WatchSource,
 	head?: HeadWatchObject,
+	poll?: WatchPollIdentity,
 ) {
 	if (
 		!head ||
@@ -60,6 +62,7 @@ async function boundedHead(
 				bucket: rule.bucket,
 				key,
 				source,
+				...(poll && { poll }),
 				signal: controller.signal,
 			}),
 		]);
@@ -113,7 +116,7 @@ function pollSource(rule: Rule): WatchSource | null {
 }
 
 // Both recovery and the consumer resolve the actual committed receipt. Never
-// mint an encoding plan or list a prefix to infer the identity of an upload.
+// mint an encoding plan or accept prefix siblings as evidence of an upload.
 export async function verifyLinkedWatchSource(
 	prisma: AppPrismaClient,
 	encodingJobId: string,
@@ -202,21 +205,15 @@ export async function verifyLinkedWatchSource(
 			select: { id: true },
 		});
 	if (await replacement()) return CHANGED;
+	const poll = { size, mtimeMs };
 	let current: Awaited<ReturnType<HeadWatchObject>>;
 	try {
-		current = await boundedHead(rule, objectKey, source, head);
+		current = await boundedHead(rule, objectKey, source, head, poll);
 	} catch (error) {
 		return watchReadFailure(error).reason;
 	}
-	if (!Number.isSafeInteger(current.size) || !current.lastModified)
-		return MISSING;
-	const lastModified = Date.parse(current.lastModified);
-	if (!Number.isSafeInteger(lastModified) || lastModified <= 0) return MISSING;
-	if (
-		BigInt(current.size) !== size ||
-		lastModified !== mtimeMs ||
-		(await replacement())
-	)
-		return CHANGED;
+	const result = compareWatchPoll(poll, objectKey, current);
+	if (result === "unverified") return MISSING;
+	if (result === "changed" || (await replacement())) return CHANGED;
 	return null;
 }

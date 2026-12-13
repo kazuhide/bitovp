@@ -219,3 +219,86 @@ it("aborts and disposes a stalled metadata request even when the driver ignores 
 	expect(f.headObject.mock.calls[0]?.[0].signal.aborted).toBe(true);
 	expect(f.dispose).toHaveBeenCalledOnce();
 });
+
+function compatibleFixture() {
+	const f = setup();
+	const lastModified = "2026-08-13T12:00:00.327Z";
+	const mtimeMs = Date.parse(lastModified);
+	const credential = {
+		provider: "GENERIC_S3" as const,
+		updatedAt: new Date(10),
+	};
+	const source = {
+		...f.source,
+		mtimeMs,
+		contentId: `100:${mtimeMs}`,
+		watchRule: { ...f.source.watchRule, credential, azureAccountName: null },
+	};
+	f.findFirst.mockResolvedValue(source);
+	f.get.mockResolvedValue({ ...credential, organizationId: "org", config: {} });
+	f.revealVersioned.mockResolvedValue({ ...credential, secret: "{}" });
+	const current = {
+		size: 100,
+		lastModified: "2026-08-13T12:00:00Z",
+		etag: '"v1"',
+	};
+	f.headObject.mockResolvedValue(current);
+	const exact = { key: source.objectKey, size: 100, lastModified };
+	const listObjects = vi
+		.fn()
+		.mockResolvedValue({ objects: [exact], prefixes: [] });
+	open.mockReturnValue({
+		headObject: f.headObject,
+		listObjects,
+		dispose: f.dispose,
+	});
+	return { ...f, source, current, exact, listObjects };
+}
+
+it.each([
+	"REARM",
+	"ENCODE",
+	"MEASURE",
+	"RETRY_QC",
+] as const)("confirms the original POLL listing before %s without accepting same-second replacement", async (mode) => {
+	const f = compatibleFixture();
+	const verify = () =>
+		mode === "REARM"
+			? inspectWatchSource(f.ctx, f.source)
+			: inspectWatchSource(f.ctx, f.source, "job", mode);
+	const proof = await verify();
+	expect(proof).toEqual(f.source);
+	expect(await watchSourceConflict(f.tx, f.source, proof)).toBeNull();
+	expect(f.listObjects).toHaveBeenCalledWith(
+		expect.objectContaining({
+			bucket: f.source.watchRule.bucket,
+			prefix: f.source.objectKey,
+			signal: f.headObject.mock.calls[0]?.[0].signal,
+		}),
+	);
+	f.listObjects.mockResolvedValueOnce({
+		objects: [{ ...f.exact, lastModified: "2026-08-13T12:00:00.328Z" }],
+		prefixes: [],
+	});
+	expect(await verify()).toBe("WATCH_SOURCE_CHANGED");
+	f.listObjects.mockResolvedValueOnce({
+		objects: [{ ...f.exact, key: `${f.source.objectKey}.other` }],
+		prefixes: [],
+	});
+	expect(await verify()).toBe("WATCH_SOURCE_UNVERIFIED");
+	if (mode === "MEASURE" || mode === "RETRY_QC") {
+		f.headObject.mockResolvedValueOnce({ ...f.current, etag: undefined });
+		expect(await verify()).toBe("WATCH_SOURCE_UNVERIFIED");
+	}
+});
+
+it("bounds a stalled exact-key listing in the same deadline as HEAD", async () => {
+	vi.useFakeTimers();
+	const f = compatibleFixture();
+	f.listObjects.mockReturnValue(new Promise(() => {}));
+	const pending = f.inspect();
+	await vi.advanceTimersByTimeAsync(3000);
+	expect(await pending).toBe("WATCH_SOURCE_UNVERIFIED");
+	expect(f.listObjects.mock.calls[0]?.[0].signal.aborted).toBe(true);
+	expect(f.dispose).toHaveBeenCalledOnce();
+});

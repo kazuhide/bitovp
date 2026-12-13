@@ -367,6 +367,76 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				data: { status: "QUEUED", queueGeneration: 1 },
 			});
 			expect(await claimStableWatchObjects(second, rule.id)).toEqual([]);
+
+			// A retained terminal entry must release exactly the unclaimed
+			// generation. Simulate a retry and a lease taken during Redis reads.
+			const failed = await reserve();
+			const leased = await reserve();
+			const retried = await reserve();
+			await first.watchRule.updateMany({ data: { enabled: false } });
+			await first.watchedObject.updateMany({
+				where: {
+					id: { in: [failed.claim.id, leased.claim.id, retried.claim.id] },
+				},
+				data: { updatedAt: new Date(now.getTime() - 60_000) },
+			});
+			const enqueueEventJob = vi.fn(async () => {});
+			const emitEvent = vi.fn(async () => {});
+			const reconcile = (prisma: AppPrismaClient) =>
+				createWatchSweep({
+					prisma,
+					enqueueEventJob,
+					emitEvent,
+					submitPlan: async () => {
+						throw new Error("Unexpected new submission");
+					},
+					listPage: async () => {
+						throw new Error("Unexpected scan");
+					},
+					watchQueueState: async (id) => {
+						if (id === leased.job.id)
+							await first.encodingJob.update({
+								where: { id },
+								data: { attemptClaimedAt: now },
+							});
+						if (id === retried.job.id)
+							await first.encodingJob.update({
+								where: { id },
+								data: { queueGeneration: 1 },
+							});
+						return "TERMINAL";
+					},
+					now: () => now,
+					uuid: randomUUID,
+				});
+			await reconcile(otherTenant)();
+			expect(emitEvent).not.toHaveBeenCalled();
+			await Promise.all([reconcile(first)(), reconcile(second)()]);
+			expect(enqueueEventJob).not.toHaveBeenCalled();
+			expect(emitEvent).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					kind: "WATCH_ERROR",
+					watchFolderId: failed.rule.id,
+					error: expect.stringContaining("Retry"),
+				}),
+			);
+			for (const item of [failed, leased, retried]) {
+				expect(
+					await first.encodingJob.findUnique({ where: { id: item.job.id } }),
+				).toMatchObject({
+					status: item === failed ? "ERROR" : "QUEUED",
+					queueGeneration: item === retried ? 1 : 0,
+					attemptClaimedAt: item === leased ? now : null,
+				});
+				expect(
+					await first.watchedObject.findUnique({
+						where: { id: item.claim.id },
+					}),
+				).toMatchObject({
+					state: item === failed ? "ERROR" : "SUBMITTED",
+					encodingJobId: item.job.id,
+				});
+			}
 		});
 		it("recovers a POLL commit on a surviving scheduler through lost replies, concurrent workers and a manual retry", async () => {
 			// A lost COMMIT reply leaves one linked, unclaimed generation zero.
@@ -416,7 +486,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				now: () => clock,
 				uuid: randomUUID,
 				emitEvent,
-				hasPollQueueJob: async () => {
+				watchQueueState: async () => {
 					if (enqueueEventJob.mock.calls.length === 2) {
 						// A manual retry takes ownership during the queue read.
 						await first.encodingJob.update({
@@ -424,7 +494,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 							data: { queueGeneration: 1 },
 						});
 					}
-					return false;
+					return "MISSING";
 				},
 			});
 			// No wake hint, listener reconnect, or restart. Only scheduled
@@ -505,7 +575,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				})),
 			});
 			const present = new Set<string>(ids.slice(0, 64));
-			const hasPollQueueJob = vi.fn(async (id: string) => {
+			const watchQueueState = vi.fn(async (id: string) => {
 				if (id === claimed)
 					await first.encodingJob.update({
 						where: { id },
@@ -515,7 +585,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					present.add(id);
 					throw new Error("Uncertain Redis read");
 				}
-				return present.has(id);
+				return present.has(id) ? ("ACTIVE" as const) : ("MISSING" as const);
 			});
 			const enqueueEventJob = vi.fn(async (id: string) => {
 				present.add(id);
@@ -524,7 +594,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			let clock = now;
 			const run = createWatchSweep({
 				prisma: second,
-				hasPollQueueJob,
+				watchQueueState,
 				enqueueEventJob,
 				emitEvent,
 				listPage: async () => {
@@ -537,7 +607,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				uuid: randomUUID,
 			});
 			expect(await run()).toMatchObject({ rulesSwept: 0, errors: 0 });
-			expect(hasPollQueueJob).toHaveBeenCalledTimes(64);
+			expect(watchQueueState).toHaveBeenCalledTimes(64);
 			expect(enqueueEventJob).not.toHaveBeenCalled();
 			expect(emitEvent).not.toHaveBeenCalled();
 			for (let round = 1; round <= 4; round++) {
@@ -686,6 +756,15 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			).rejects.toThrow("WatchRule_trigger_arming_check");
 			const firstSubmitted = barrier();
 			const secondSubmitted = barrier();
+			const fences = new Map<string, ReturnType<typeof barrier>>();
+			const hints: string[] = [];
+			const drainPriorHints = async () => {
+				const id = randomUUID();
+				const seen = barrier();
+				fences.set(id, seen);
+				await first.$executeRaw`SELECT bitovp_notify_watch_rule(${rule.organizationId}::uuid,${id}::uuid)`;
+				await bounded(seen.ready, "Watch notification fence was lost");
+			};
 			const ready = barrier();
 			const listPage = vi.fn(async () => ({ objects: [] }));
 			const headObject = vi.fn(async ({ key }: { key: string }) => ({
@@ -727,7 +806,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				unavailable: failed,
 				message(payload) {
 					const hint = parseInboundWebhookNotification(payload);
-					if (hint?.organizationId === rule.organizationId) wake.message(hint);
+					if (hint?.organizationId !== rule.organizationId) return;
+					if (fences.has(hint.eventId)) {
+						fences.get(hint.eventId)?.release();
+						return;
+					}
+					hints.push(hint.eventId);
+					wake.message(hint);
 				},
 			});
 			try {
@@ -757,12 +842,28 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				if (!a.encodingJobId) throw new Error("Watch job was not linked");
 				await first.encodingJob.update({
 					where: { id: a.encodingJobId },
+					data: { status: "RUNNING" },
+				});
+				await drainPriorHints();
+				hints.length = 0;
+				await first.encodingJob.update({
+					where: { id: a.encodingJobId },
+					data: { status: "AWAITING_QC" },
+				});
+				await drainPriorHints();
+				expect(hints).toEqual([]);
+				await controller.processEventRule(rule.id);
+				expect(submitPlan).toHaveBeenCalledTimes(1);
+				expect(headObject).toHaveBeenCalledTimes(1);
+				await first.encodingJob.update({
+					where: { id: a.encodingJobId },
 					data: { status: "FINISHED" },
 				});
 				await bounded(
 					secondSubmitted.ready,
 					"Completion did not release the pending S3 upload",
 				);
+				expect(hints).toContain(rule.id);
 				expect(submitPlan).toHaveBeenCalledTimes(2);
 				expect(listPage).not.toHaveBeenCalled();
 				expect(failed).not.toHaveBeenCalled();
@@ -974,7 +1075,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			const submitPlan = vi.fn(async () => {
 				throw new Error("Unexpected submit");
 			});
-			await createWatchSweep({
+			let state: "MISSING" | "ACTIVE" | "TERMINAL" = "MISSING";
+			const resumed = createWatchSweep({
 				prisma: second,
 				listPage: async () => {
 					throw new Error("Unexpected list");
@@ -982,9 +1084,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				enqueueEventJob,
 				submitPlan,
 				emitEvent,
+				watchQueueState: async () => state,
 				now: () => now,
 				uuid: randomUUID,
-			}).recoverEventRules();
+			});
+			await resumed.recoverEventRules();
 			expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(
 				retained.encodingJobId,
 			);
@@ -995,6 +1099,38 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				jobId: retained.encodingJobId,
 				objectPath: object.objectKey,
 			});
+			state = "ACTIVE";
+			await resumed.recoverEventRules();
+			expect(emitEvent).toHaveBeenCalledTimes(2);
+			expect(enqueueEventJob).toHaveBeenCalledTimes(1);
+			// A failed consumer may never write the DB or wake this event
+			// rule again. The scheduler alone must see the retained terminal job.
+			state = "TERMINAL";
+			await first.watchedObject.update({
+				where: { id: object.id },
+				data: { updatedAt: new Date(now.getTime() - 60_000) },
+			});
+			await resumed();
+			await resumed.recoverEventRules();
+			expect(emitEvent).toHaveBeenCalledTimes(3);
+			expect(emitEvent).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					kind: "WATCH_ERROR",
+					watchFolderId: rule.id,
+					error: expect.stringContaining("Retry"),
+				}),
+			);
+			expect(
+				await first.watchedObject.findUnique({
+					where: { id: object.id },
+					include: { encodingJob: true },
+				}),
+			).toMatchObject({
+				state: "ERROR",
+				encodingJobId: retained.encodingJobId,
+				encodingJob: { status: "ERROR" },
+			});
+			expect(enqueueEventJob).toHaveBeenCalledTimes(1);
 			expect(submitPlan).not.toHaveBeenCalled();
 		});
 

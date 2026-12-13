@@ -264,6 +264,7 @@ import {
 	WatchStorageConfigurationError,
 } from "./watch/event-identity";
 import { listWatchPage } from "./watch/list-page";
+import { watchQueueState } from "./watch/queue-state";
 import {
 	createWatchEncodingJob,
 	createWatchSweep,
@@ -602,8 +603,8 @@ const watchSweep = tenantService(() =>
 			}
 		},
 		enqueueEventJob: enqueueWatchEncoding,
-		hasPollQueueJob: async (jobId) =>
-			Boolean(await orchestratorProducerQueue.getJob(jobId)),
+		watchQueueState: (jobId) =>
+			watchQueueState(orchestratorProducerQueue, jobId),
 		submitPlan: async (plan, provenance, objectId, mode) =>
 			submitEncodingJob(plan, {
 				loadDeliveryPreset: (presetId) =>

@@ -271,43 +271,17 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 						return { count };
 					},
 				),
-				findFirst: vi.fn(
-					async (args: {
-						where: {
-							watchRuleId: string;
-							objectKey: string;
-							state: { in: string[] };
-							OR: (
-								| { state: string; encodingJobId: null }
-								| { encodingJob: { is: { status: { in: string[] } } } }
-							)[];
-						};
-					}) => {
-						const hit = store.objects.find((row) => {
-							if (
-								row.watchRuleId !== args.where.watchRuleId ||
-								row.objectKey !== args.where.objectKey ||
-								!args.where.state.in.includes(row.state)
-							) {
-								return false;
-							}
-							return args.where.OR.some((branch) =>
-								"encodingJobId" in branch
-									? row.encodingJobId === null && branch.state === row.state
-									: row.encodingJobId !== null &&
-										branch.encodingJob.is.status.in.includes(
-											jobStatuses.get(row.encodingJobId) ?? "",
-										),
-							);
-						});
-						return hit ? { id: hit.id } : null;
-					},
-				),
+				findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
 				findMany: vi.fn(
 					async (args: {
 						where: {
 							watchRuleId?: string;
-							state: string;
+							state: string | { in: string[] };
+							OR?: (
+								| { state: string; encodingJobId: null }
+								| { encodingJob: { is: { status: { in: string[] } } } }
+							)[];
+							objectKey?: { notIn: string[] };
 							encodingJobId?: string | null;
 							updatedAt?: { lt: Date };
 						};
@@ -318,7 +292,20 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 								(row) =>
 									(args.where.watchRuleId === undefined ||
 										row.watchRuleId === args.where.watchRuleId) &&
-									row.state === args.where.state &&
+									(typeof args.where.state === "string"
+										? row.state === args.where.state
+										: args.where.state.in.includes(row.state)) &&
+									!args.where.objectKey?.notIn.includes(row.objectKey) &&
+									(!args.where.OR ||
+										args.where.OR.some((branch) =>
+											"encodingJobId" in branch
+												? row.encodingJobId === null &&
+													branch.state === row.state
+												: row.encodingJobId !== null &&
+													branch.encodingJob.is.status.in.includes(
+														jobStatuses.get(row.encodingJobId) ?? "",
+													),
+										)) &&
 									(!("encodingJobId" in args.where) ||
 										row.encodingJobId === args.where.encodingJobId) &&
 									(args.where.updatedAt === undefined ||
@@ -328,32 +315,6 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 							.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
 							.slice(0, args.take ?? 100)
 							.map((row) => ({ ...row })),
-				),
-				count: vi.fn(
-					async (args: {
-						where: {
-							watchRuleId: string;
-							state: { in: string[] };
-							OR?: (
-								| { state: string; encodingJobId: null }
-								| { encodingJob: unknown }
-							)[];
-						};
-					}) =>
-						store.objects.filter(
-							(row) =>
-								row.watchRuleId === args.where.watchRuleId &&
-								args.where.state.in.includes(row.state) &&
-								((row.encodingJobId === null &&
-									args.where.OR?.some(
-										(branch) =>
-											"encodingJobId" in branch && branch.state === row.state,
-									)) ||
-									(row.encodingJobId !== null &&
-										["QUEUED", "RUNNING"].includes(
-											jobStatuses.get(row.encodingJobId) ?? "",
-										))),
-						).length,
 				),
 			},
 		},
@@ -1134,12 +1095,14 @@ describe("POLL queue acknowledgements", () => {
 		const store = makeStore([rule], [receipt]);
 		store.prisma.watchedObject.findFirst.mockResolvedValue({ id: receipt.id });
 		store.prisma.watchedObject.findMany.mockImplementation(async ({ where }) =>
-			"encodingJob" in where ? [receipt] : [],
+			"encodingJob" in where ? [{ ...receipt, watchRule: rule }] : [],
 		);
 		const enqueueEventJob = vi.fn(async (_id: string) => {});
 		const emitEvent = vi.fn(async () => {});
-		const hasPollQueueJob = vi.fn(
-			async () => enqueueEventJob.mock.calls.length > 0,
+		const watchQueueState = vi.fn(async () =>
+			enqueueEventJob.mock.calls.length > 0
+				? ("ACTIVE" as const)
+				: ("MISSING" as const),
 		);
 		const listPage = vi.fn(async () => {
 			throw new Error("Unexpected storage listing");
@@ -1150,7 +1113,7 @@ describe("POLL queue acknowledgements", () => {
 		const dispatch = createWatchSweep({
 			prisma: store.prisma as unknown as AppPrismaClient,
 			enqueueEventJob,
-			hasPollQueueJob,
+			watchQueueState,
 			emitEvent,
 			submitPlan,
 			listPage,
@@ -1163,7 +1126,7 @@ describe("POLL queue acknowledgements", () => {
 			errors: 0,
 		});
 		await dispatch();
-		expect(hasPollQueueJob).toHaveBeenCalledTimes(2);
+		expect(watchQueueState).toHaveBeenCalledTimes(2);
 		expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(id);
 		expect(emitEvent).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ kind: "WATCH_SUBMITTED", jobId: id }),
@@ -1320,6 +1283,32 @@ describe("POLL queue acknowledgements", () => {
 });
 
 describe("rule capacity reservations", () => {
+	it.each([
+		"SUBMITTED",
+		"ERROR",
+	] as const)("reserves linked %s work through deferred QC without blocking unrelated keys behind it", async (state) => {
+		const active = stableRow({ id: "active", state, encodingJobId: "held" });
+		const waiting = stableRow({ id: "same", createdAt: new Date(2) });
+		const available = stableRow({
+			id: "free",
+			objectKey: "in/unrelated.mp4",
+			createdAt: new Date(3),
+		});
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [active, waiting, available]);
+		const claim = () =>
+			claimStableWatchObjects(
+				store.prisma as unknown as AppPrismaClient,
+				rule.id,
+			);
+		store.jobStatuses.set("held", "AWAITING_QC");
+		expect(await claim()).toEqual([]);
+		rule.maxConcurrentJobs = 2;
+		expect(await claim()).toMatchObject([{ id: available.id }]);
+		expect(waiting.state).toBe("STABLE");
+		store.jobStatuses.set("held", "QC_FAILED");
+		expect(await claim()).toMatchObject([{ id: waiting.id }]);
+	});
 	it("leaves unstarted objects stable if processing the previous reservation aborts", async () => {
 		const store = makeStore(
 			[makeRule({ maxConcurrentJobs: 2 })],

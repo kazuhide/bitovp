@@ -1348,6 +1348,7 @@ export type {
 export {
 	instantiateWatchPlan,
 	renderWatchOutputPrefix,
+	watchEventTriggerFor,
 	watchObjectExtension,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,

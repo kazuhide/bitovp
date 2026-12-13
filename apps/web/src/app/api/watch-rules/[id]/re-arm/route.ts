@@ -55,7 +55,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 				// request checks for pending work after the prior writer commits.
 				const [rule] = await tx.$queryRaw<
 					{ enabled: boolean; extensions: string[] }[]
-				>`SELECT CASE WHEN "triggerMode" = 'AWS_S3_EVENT' THEN "eventEnabled"
+				>`SELECT CASE WHEN "triggerMode" <> 'POLL' THEN "eventEnabled"
 					ELSE enabled END AS enabled, extensions
 					FROM "WatchRule" WHERE id = ${id}::uuid FOR UPDATE`;
 				if (!rule) {

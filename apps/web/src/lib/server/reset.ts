@@ -257,10 +257,10 @@ export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
 		s3EventTokenHash: null,
 		disarmedByResetAt: new Date(),
 	};
-	// A paused S3 rule loses its delivery history as well. Require the same
+	// A paused event rule loses its delivery history as well. Require the same
 	// acknowledgement and new token before it can receive uploads again.
 	await tx.watchRule.updateMany({
-		where: { triggerMode: "AWS_S3_EVENT", eventEnabled: false },
+		where: { triggerMode: { not: "POLL" }, eventEnabled: false },
 		data: disarm,
 	});
 	const disarmed = await tx.watchRule.findMany({

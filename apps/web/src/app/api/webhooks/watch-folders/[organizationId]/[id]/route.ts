@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
+import { watchEventTriggerFor } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getS3WatchDeliveryContext } from "@/lib/server/context";
+import { getWatchDeliveryContext } from "@/lib/server/context";
 import { jsonError, routeError } from "@/lib/server/http";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
 import { MAX_S3_WATCH_BODY_BYTES } from "@/lib/server/request-body-limits";
-import { isWatchedS3Object, parseS3WatchEvents } from "@/lib/watch/s3-events";
+import { isWatchedObject, parseWatchEvents } from "@/lib/watch/cloud-events";
 
 const paramsSchema = z.object({ organizationId: z.uuid(), id: z.uuid() });
 const limiter = createFixedWindowLimiter({ limit: 600, windowMs: 60_000 });
@@ -28,14 +29,14 @@ export async function POST(
 	const { organizationId, id } = parsed.data;
 	const hash = createHash("sha256").update(token).digest("hex");
 	try {
-		const context = await getS3WatchDeliveryContext(organizationId, id, hash);
+		const context = await getWatchDeliveryContext(organizationId, id, hash);
 		if (!context) return jsonError(404, "Not found");
 		if (!context.enabled) return jsonError(409, "The watch folder is paused");
 
 		const body = await readBoundedJson(req, MAX_S3_WATCH_BODY_BYTES);
 		if (body.tooLarge) return jsonError(413, "Payload too large");
-		const events = parseS3WatchEvents(body.value);
-		if (!events) return jsonError(400, "Invalid S3 event");
+		const events = parseWatchEvents(context.triggerMode, body.value);
+		if (!events) return jsonError(400, "Invalid storage event");
 		if (events.length === 0) return accepted(0);
 
 		return await context.prisma.$transaction(async (tx) => {
@@ -47,22 +48,42 @@ export async function POST(
 					bucket: string;
 					prefix: string;
 					extensions: string[];
+					provider: string;
+					accountName: string | null;
 				}[]
-			>`SELECT "eventEnabled", bucket, prefix, extensions FROM "WatchRule"
-				WHERE id = ${id}::uuid AND "organizationId" = ${context.organizationId}::uuid
-				AND "triggerMode" = 'AWS_S3_EVENT' AND "s3EventTokenHash" = ${hash}
-				FOR UPDATE`;
+			>`SELECT rule."eventEnabled", rule.bucket, rule.prefix, rule.extensions,
+					cred.provider, cred.config->>'accountName' AS "accountName"
+				FROM "WatchRule" AS rule JOIN "Credential" AS cred ON cred.id = rule."credentialId"
+					AND cred."organizationId" = rule."organizationId"
+				WHERE rule.id = ${id}::uuid AND rule."organizationId" = ${context.organizationId}::uuid
+					AND rule."triggerMode" = ${context.triggerMode}::"WatchTriggerMode"
+					AND rule."s3EventTokenHash" = ${hash}
+				FOR UPDATE OF rule`;
+
 			if (!rule) return jsonError(404, "Not found");
 			if (!rule.eventEnabled)
 				return jsonError(409, "The watch folder is paused");
+			if (watchEventTriggerFor(rule.provider) !== context.triggerMode)
+				return jsonError(
+					409,
+					"The watch folder credential no longer matches its event source",
+				);
 			const data = events
-				.filter((event) => isWatchedS3Object(event, rule))
+				.filter(
+					({ s3Event }) =>
+						!("accountName" in s3Event) ||
+						s3Event.accountName === rule.accountName,
+				)
+				.filter((event) => isWatchedObject(event, rule))
 				.map((event) => ({
 					watchRuleId: id,
 					objectKey: event.objectKey,
 					// Event sources use a distinct key for each upload.
 					// Overwrites cannot create a second automatic encoding for a key.
-					contentId: "s3-upload",
+					contentId:
+						context.triggerMode === "AWS_S3_EVENT"
+							? "s3-upload"
+							: "cloud-upload",
 					size: BigInt(event.size),
 					s3Event: event.s3Event,
 					state: "STABLE" as const,

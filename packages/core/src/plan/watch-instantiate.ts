@@ -132,9 +132,9 @@ function watchOutputIntersectionIssues(
 		 * as INTENDED, reasoning "a different account"; there is no different
 		 * account, only a different key to the same door.
 		 *
-		 * Azure `container` names are per-ACCOUNT, so there the credential is
-		 * genuinely part of the identity and both must match. Kinds with neither
-		 * (SFTP, Akamai NetStorage — the credential IS the location) match on
+		 * Two Azure credentials can address the same account. Without an
+		 * account binding for the output, treat matching containers as a
+		 * possible loop. Kinds with neither field match on
 		 * credential alone.
 		 */
 		if (bucket !== undefined) {
@@ -142,10 +142,7 @@ function watchOutputIntersectionIssues(
 				continue;
 			}
 		} else if (container !== undefined) {
-			if (
-				container !== rule.bucket ||
-				output.credentialId !== rule.credentialId
-			) {
+			if (container !== rule.bucket) {
 				continue;
 			}
 		} else if (output.credentialId !== rule.credentialId) {
@@ -159,17 +156,29 @@ function watchOutputIntersectionIssues(
 	return issues;
 }
 
+/** Each event mode must support a strong object identity check via HEAD. */
+export function watchEventTriggerFor(provider?: string) {
+	switch (provider) {
+		case "AWS_S3":
+			return "AWS_S3_EVENT";
+		case "GCS_SERVICE_ACCOUNT":
+			return "GCS_PUBSUB";
+		case "AZURE_BLOB":
+			return "AZURE_EVENT_GRID";
+		default:
+			return null;
+	}
+}
+
+function watchInputLocation(kind: string, bucket: string) {
+	return kind === "AZURE" ? { container: bucket } : { bucket };
+}
+
 /**
  * Can substitution actually TARGET this input kind?
  *
- * `instantiateWatchPlan` rebases the sole input by spreading `bucket` and
- * `credentialId` onto it. Three of the seven input kinds cannot receive that:
- * HTTPS has no credential and a `host`, AZURE keys its location as `container`,
- * and AKAMAI_NETSTORAGE has no bucket at all (the upload account IS the
- * container). The schema is `strictObject`, so those three produce an
- * unparseable plan — but only when an object arrives, AFTER the sweep has
- * claimed it, which is why the operator saw an ERROR with no reason at
- * folder-configuration time (audit AA972-WATCH-001).
+ * Each input must accept the same location fields used when rendering a plan.
+ * Azure uses a container. HTTPS and Akamai have no bucket or container field.
  *
  * DERIVED from the schema rather than listed: a new input kind classifies
  * itself, and one whose shape changes reclassifies itself. A hand-written
@@ -180,7 +189,7 @@ export function isWatchSubstitutableInputKind(kind: string): boolean {
 		key: "probe",
 		kind,
 		credentialId: "00000000-0000-4000-8000-000000000000",
-		bucket: "probe-bucket",
+		...watchInputLocation(kind, "probe-bucket"),
 		name: "probe",
 	}).success;
 }
@@ -259,17 +268,12 @@ export function watchTemplateIssues(
 	if (soleInput) {
 		const allowed = providersForIoKind(soleInput.kind);
 		if (!isWatchSubstitutableInputKind(soleInput.kind)) {
-			// The list is DERIVED, not written out. This function's own doc
-			// argues a hand-written allowlist is a second place to forget, and
-			// the first cut then hardcoded one in its error message. Also: "no
-			// bucket to replace" was wrong for AZURE, which has a location —
-			// keyed `container`, which is not the field substitution writes.
 			const usable = planInputSchema.options
 				.map((o) => o.shape.kind.value)
 				.filter(isWatchSubstitutableInputKind);
 			issues.push({
 				code: "INPUT_KIND",
-				message: `Watch templates cannot use an input of kind ${soleInput.kind} — substitution rewrites the input's \`bucket\` and \`credentialId\` per object, and this kind has no \`bucket\` field to rewrite. Use ${usable.join(", ")}`,
+				message: `Watch templates cannot use an input of kind ${soleInput.kind} — this kind has no replaceable bucket or container. Use ${usable.join(", ")}`,
 			});
 		} else if (
 			allowed &&
@@ -430,7 +434,7 @@ export function instantiateWatchPlan(
 		inputs: [
 			{
 				...soleInput,
-				bucket: input.rule.bucket,
+				...watchInputLocation(soleInput.kind, input.rule.bucket),
 				credentialId: input.rule.credentialId,
 			},
 		],

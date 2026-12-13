@@ -222,7 +222,7 @@ Delivery presets describe output requirements, not provider credentials. See
 | `/settings/infrastructure` | Cloud Connect, static IPs, regions, and prewarmed pools |
 | `/settings/live` | Live defaults, heartbeat interval, alerts, and related resources |
 | `/settings/vmaf` | Quality-worker profiles and cloud credentials |
-| `/settings/watch-folders` | Automatically submit files under an input prefix using periodic checks or AWS S3 events |
+| `/settings/watch-folders` | Automatically submit files under an input prefix using periodic checks or S3, GCS and Azure Blob events |
 | `/settings/encoding-native` | Browse inputs, outputs, templates, watch folders, codecs, and filters in a saved Bitmovin Encoding account (ADMIN) |
 | `/settings/webhooks` | Public receiver, automatic registrations, and receipt status |
 | `/settings/notifications` | Outbound notifications, event filters, and delivery history |
@@ -347,6 +347,76 @@ watch-folder detection history also revokes the token. Update the Lambda
 environment before resuming deliveries. Keep failed payloads from before a
 history reset separate, since replay can start a new encoding after its
 deduplication record has been removed.
+
+### GCS Pub/Sub and Azure Event Grid
+
+Create an event rule with a matching storage credential and a single-input
+`FULL_PLAN` preset. Open **Events & objects** and generate a token. Copy
+[the shared forwarder](../../tools/s3-watch-folder/index.mjs) into a private
+Node.js function package as `forward.mjs`. Set `BITOVP_WEBHOOK_URL` to the
+public HTTPS origin plus the displayed webhook path. Store `BITOVP_WATCH_TOKEN`
+as a function secret. Configure both Cloudflare Access variables described
+above when required. Only the selected cloud event service should invoke
+the function. The source string check supplements the provider's authorization.
+
+#### Google Cloud Storage
+
+Select **GCS events (Pub/Sub)** with a service-account credential and a
+`GCS_SERVICE_ACCOUNT` input. Grant read access for inspecting the object.
+HMAC connections use scheduled scans because they lack the native generation
+check. Create a dedicated topic with publish access restricted to the Cloud
+Storage service agent. Enable [Cloud Storage notifications](https://docs.cloud.google.com/storage/docs/pubsub-notifications)
+for `OBJECT_FINALIZE` with `JSON_API_V1` payloads under the watched prefix.
+
+Set `BITOVP_WATCH_SOURCE` to the exact CloudEvent source
+`//pubsub.googleapis.com/projects/PROJECT_ID/topics/TOPIC_ID`. Register a
+[Pub/Sub CloudEvent function](https://docs.cloud.google.com/functions/docs/samples/functions-cloudevent-pubsub)
+with `@google-cloud/functions-framework`, using this ES module entry point.
+Select `watchUpload` and the topic as the trigger. Enable retry on failures.
+
+```js
+import functions from "@google-cloud/functions-framework";
+import { gcsPubsub } from "./forward.mjs";
+functions.cloudEvent("watchUpload", gcsPubsub);
+```
+
+#### Azure Blob Storage
+
+Select **Azure Blob events (Event Grid)** with the storage account credential
+and an `AZURE` input. Grant read access to the source container. Subscribe
+to [BlobCreated](https://learn.microsoft.com/en-us/azure/event-grid/event-schema-blob-storage)
+in the **Event Grid schema** using the Azure Function endpoint type.
+Filter the subject by `/blobServices/default/containers/CONTAINER/blobs/PREFIX`.
+The adapter accepts completed block blobs created with `PutBlob` or
+`PutBlockList` on `blob.core.windows.net`. Use scans for other upload methods.
+
+Set `BITOVP_WATCH_SOURCE` to the exact event topic, including path casing,
+`/subscriptions/SUBSCRIPTION_ID/resourceGroups/GROUP/providers/Microsoft.Storage/storageAccounts/ACCOUNT`.
+Use an [Event Grid trigger](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-event-grid-trigger)
+in a Node.js v4 function app with this ES module entry point.
+
+```js
+import { app } from "@azure/functions";
+import { azureEventGrid } from "./forward.mjs";
+app.eventGrid("watchUpload", { handler: azureEventGrid });
+```
+
+#### Delivery and recovery
+
+The receiver accepts one cloud event per request up to 256 KiB. Its HTTP
+202 receipt confirms storage or filtering, including duplicate suppression.
+The worker verifies size and GCS generation or Azure ETag before submission.
+The encoder later reads the key. Keep each upload under a unique key and
+unchanged until encoding finishes. A changed object is skipped. Use a new
+key for its replacement. Keep outputs outside the watched location and
+disable overlapping polling rules before enabling notifications.
+
+Configure provider failure handling and retain failed messages for replay.
+Pausing a rule returns HTTP 409 on new notifications. Resume the rule and
+replay undelivered events through the same private trigger. A reset revokes
+the token and removes upload history. Replaying earlier notifications after
+a reset may start additional billable jobs. Check the first real upload in
+an isolated test account before connecting production input.
 
 ## Webhooks and coverage
 

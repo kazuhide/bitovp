@@ -10,9 +10,9 @@ import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
 	type HeadWatchObject,
-	verifyS3WatchObject,
+	verifyWatchObject,
 	WatchStorageConfigurationError,
-} from "./s3-event";
+} from "./event-identity";
 
 /**
  * Watch-folder sweep . LISTS the customer's own
@@ -119,7 +119,7 @@ const LINKED_QUEUED_WATCH_OBJECT = {
 
 class DeferredWatchEventAdmission extends Error {
 	constructor() {
-		super("S3 watch-folder claim is no longer active");
+		super("The watch-folder claim is no longer active");
 	}
 }
 
@@ -142,7 +142,7 @@ export async function createWatchEncodingJob(
 				AND object."organizationId" = rule."organizationId"
 			WHERE object.id = ${eventObjectId}::uuid AND object.state = 'STABLE'
 				AND object."encodingJobId" IS NULL
-				AND rule."triggerMode" = 'AWS_S3_EVENT' AND rule."eventEnabled"
+				AND rule."triggerMode" <> 'POLL' AND rule."eventEnabled"
 			FOR UPDATE OF rule`;
 		if (!rule) throw new DeferredWatchEventAdmission();
 		const active = activeReservations(rule.id);
@@ -314,7 +314,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		return { seen, nextCursor: cursor ?? null };
 	}
 
-	async function nextS3EventObject(rule: WatchRuleWithTemplate) {
+	async function nextEventObject(rule: WatchRuleWithTemplate) {
 		const active = await deps.prisma.watchedObject.findMany({
 			where: activeReservations(rule.id),
 			select: { objectKey: true },
@@ -348,13 +348,14 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		) {
 			return {
 				state: "SKIPPED" as const,
-				reason: "S3 object is outside this watch rule.",
+				reason: "The object is outside this watch rule.",
 			};
 		}
-		return await verifyS3WatchObject(candidate, async () => {
+		return await verifyWatchObject(rule, candidate, async (source) => {
 			if (!deps.headObject)
-				throw new WatchStorageConfigurationError("S3 HEAD unavailable");
+				throw new WatchStorageConfigurationError("Storage HEAD unavailable");
 			return await deps.headObject({
+				source,
 				credentialId: rule.credentialId,
 				bucket: rule.bucket,
 				key: candidate.objectKey,
@@ -371,7 +372,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		const { count } = await deps.prisma.watchedObject.updateMany({
 			where: {
 				id: object.id,
-				state: rule.triggerMode === "AWS_S3_EVENT" ? "STABLE" : "SUBMITTED",
+				state: rule.triggerMode !== "POLL" ? "STABLE" : "SUBMITTED",
 				encodingJobId: null,
 			},
 			data: { state: failure.state, error },
@@ -413,12 +414,12 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 	): Promise<{ submitted: number; errors: number }> {
 		let submitted = 0;
 		let errors = 0;
-		const eventMode = rule.triggerMode === "AWS_S3_EVENT";
+		const eventMode = rule.triggerMode !== "POLL";
 		const templateIssues = eventMode
 			? watchSelfIntersectionIssues(rule.preset.body, rule)
 			: [];
 		for (let attempt = 0; attempt < rule.maxConcurrentJobs; attempt++) {
-			const candidate = eventMode ? await nextS3EventObject(rule) : null;
+			const candidate = eventMode ? await nextEventObject(rule) : null;
 			const object = eventMode
 				? candidate
 				: (await claimStableWatchObjects(deps.prisma, rule.id))[0];
@@ -520,7 +521,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 
 	async function processEventRule(ruleId: string) {
 		const rule = await deps.prisma.watchRule.findFirst({
-			where: { id: ruleId, triggerMode: "AWS_S3_EVENT" },
+			where: { id: ruleId, triggerMode: { not: "POLL" } },
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
@@ -542,7 +543,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 	async function recoverEventRules() {
 		const rules = await deps.prisma.watchRule.findMany({
 			where: {
-				triggerMode: "AWS_S3_EVENT",
+				triggerMode: { not: "POLL" },
 				OR: [
 					{ eventEnabled: true, objects: { some: { state: "STABLE" } } },
 					{ objects: { some: LINKED_QUEUED_WATCH_OBJECT } },

@@ -9,7 +9,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { s3WatchWebhookPath } from "@/lib/watch/s3-events";
+import { watchWebhookPath } from "@/lib/watch/cloud-events";
 import {
 	watchOutputPrefixTemplateSchema,
 	watchRuleResponse,
@@ -51,9 +51,9 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		const { s3EventTokenHash, ...publicRule } = rule;
 		return NextResponse.json({
 			...watchRuleResponse(publicRule),
-			...(rule.triggerMode === "AWS_S3_EVENT"
+			...(rule.triggerMode !== "POLL"
 				? {
-						webhookPath: s3WatchWebhookPath(rule.organizationId, rule.id),
+						webhookPath: watchWebhookPath(rule.organizationId, rule.id),
 						eventTokenConfigured: !!s3EventTokenHash,
 					}
 				: {}),
@@ -151,7 +151,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			if (!rule) {
 				return jsonError(404, "Not found");
 			}
-			if (rule.triggerMode === "AWS_S3_EVENT") {
+			if (rule.triggerMode !== "POLL") {
 				delete data.enabled;
 				data.eventEnabled = patch.enabled;
 			}
@@ -162,7 +162,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 					// it billable, and the caller must say they know.
 					return jsonError(
 						409,
-						rule.triggerMode === "AWS_S3_EVENT"
+						rule.triggerMode !== "POLL"
 							? "The data reset deleted this rule’s event history and revoked its token. Issue a new token after enabling. Replayed uploads can start new encodings. Repeat with acknowledgeRedetection: true to enable."
 							: "This rule was disarmed by the data reset, which deleted its watched-object memory. Enabling it re-detects every object under the prefix as NEW and submits an encoding for each — that is billable. Repeat with acknowledgeRedetection: true if that is what you want.",
 					);

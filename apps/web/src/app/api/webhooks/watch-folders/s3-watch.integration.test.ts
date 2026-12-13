@@ -196,6 +196,115 @@ describe.runIf(appUrl && adminUrl)(
 			}
 		});
 
+		it.each([
+			"GCS_PUBSUB",
+			"AZURE_EVENT_GRID",
+		] as const)("binds %s to the selected source and accepts an upload only once", async (triggerMode) => {
+			const azure = triggerMode === "AZURE_EVENT_GRID";
+			const credential = await prisma.credential.create({
+				data: {
+					provider: azure ? "AZURE_BLOB" : "GCS_SERVICE_ACCOUNT",
+					config: azure ? { accountName: "sample" } : {},
+					label: randomUUID(),
+					encryptedSecret: "fixture",
+				},
+			});
+			await prisma.watchRule.update({
+				where: { id },
+				data: {
+					credentialId: credential.id,
+					triggerMode,
+					s3EventTokenHash: null,
+				},
+			});
+			({ token } = await (await issueRequest()).json());
+			const name = "in/映像+%20.mp4";
+			const bucket = "source-bucket";
+			const generation = "123456789012345678";
+			const metadata = {
+				kind: "storage#object",
+				name,
+				bucket,
+				generation,
+				size: "2048",
+			};
+			const gcs = {
+				type: "google.cloud.pubsub.topic.v1.messagePublished",
+				source: "//pubsub.googleapis.com/projects/fixture/topics/events",
+				data: {
+					message: {
+						attributes: {
+							eventType: "OBJECT_FINALIZE",
+							payloadFormat: "JSON_API_V1",
+							bucketId: bucket,
+							objectId: name,
+							objectGeneration: generation,
+						},
+						data: Buffer.from(JSON.stringify(metadata)).toString("base64"),
+					},
+				},
+			};
+			function blob(account: string) {
+				const encoded = name.split("/").map(encodeURIComponent).join("/");
+				return {
+					topic:
+						"/subscriptions/79c83f63-660f-4f68-bb3d-3953c993bdbf/resourceGroups/sample/providers/Microsoft.Storage/storageAccounts/" +
+						account,
+					eventType: "Microsoft.Storage.BlobCreated",
+					subject: `/blobServices/default/containers/${bucket}/blobs/${encoded}`,
+					data: {
+						api: "PutBlockList",
+						blobType: "BlockBlob",
+						contentLength: 2048,
+						eTag: "0x123",
+						url:
+							"https://" +
+							account +
+							".blob.core.windows.net/" +
+							bucket +
+							"/" +
+							encoded,
+					},
+				};
+			}
+			const event = azure ? blob("sample") : gcs;
+			expect((await send({ Records: [mainRecord] })).status).toBe(400);
+			expect((await send(event, otherOrgId)).status).toBe(404);
+			if (azure) {
+				expect(await (await send(blob("otheraccount"))).json()).toEqual({
+					accepted: 0,
+				});
+				expect(
+					(await send({ ...blob("otheraccount"), data: blob("sample").data }))
+						.status,
+				).toBe(400);
+			} else {
+				const mismatched = structuredClone(gcs);
+				mismatched.data.message.attributes.objectGeneration = "123";
+				expect((await send(mismatched)).status).toBe(400);
+			}
+			expect(await (await send(event)).json()).toEqual({ accepted: 1 });
+			expect(await (await send(event)).json()).toEqual({ accepted: 0 });
+			const row = await prisma.watchedObject.findFirstOrThrow({
+				where: { watchRuleId: id },
+			});
+			expect(row).toMatchObject({
+				objectKey: name,
+				state: "STABLE",
+				size: 2048n,
+			});
+			expect(row.s3Event).toEqual(
+				azure
+					? { provider: "AZURE_BLOB", accountName: "sample", etag: "0x123" }
+					: { provider: "GCS_SERVICE_ACCOUNT", generation },
+			);
+			await prisma.watchRule.update({
+				where: { id },
+				data: { eventEnabled: false },
+			});
+			expect((await send(event)).status).toBe(409);
+		});
+
 		it("persists one upload under concurrent duplicate delivery and filters by storage scope", async () => {
 			const record = (key: string, bucket = "source-bucket") => ({
 				...mainRecord,

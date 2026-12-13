@@ -186,12 +186,21 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 		async function fixture(
 			cap = 1,
 			keys = ["a.mp4", "b.mp4"],
-			triggerMode: "POLL" | "AWS_S3_EVENT" = "POLL",
+			triggerMode:
+				| "POLL"
+				| "AWS_S3_EVENT"
+				| "GCS_PUBSUB"
+				| "AZURE_EVENT_GRID" = "POLL",
 		) {
 			const credential = await first.credential.create({
 				data: {
 					label: randomUUID(),
-					provider: "AWS_S3",
+					provider:
+						triggerMode === "GCS_PUBSUB"
+							? "GCS_SERVICE_ACCOUNT"
+							: triggerMode === "AZURE_EVENT_GRID"
+								? "AZURE_BLOB"
+								: "AWS_S3",
 					encryptedSecret: "synthetic-not-decrypted",
 				},
 			});
@@ -205,6 +214,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				),
 			);
 			body.bitmovin.accountId = randomUUID();
+			if (triggerMode === "AZURE_EVENT_GRID") {
+				body.inputs[0].kind = "AZURE";
+				body.inputs[0].container = "template";
+				delete body.inputs[0].bucket;
+			}
+			if (triggerMode === "GCS_PUBSUB")
+				body.inputs[0].kind = "GCS_SERVICE_ACCOUNT";
 			const preset = await first.preset.create({
 				data: { name: randomUUID(), kind: "FULL_PLAN", body },
 			});
@@ -218,7 +234,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					maxConcurrentJobs: cap,
 					triggerMode,
 					enabled: triggerMode === "POLL",
-					eventEnabled: triggerMode === "AWS_S3_EVENT",
+					eventEnabled: triggerMode !== "POLL",
 				},
 			});
 			const objects = [];
@@ -293,6 +309,69 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				uuid: randomUUID,
 			});
 		}
+
+		it.each([
+			"GCS_PUBSUB",
+			"AZURE_EVENT_GRID",
+		] as const)("recovers %s and submits only the current object, without a scan", async (triggerMode) => {
+			const { rule } = await fixture(2, [], triggerMode);
+			const azure = triggerMode === "AZURE_EVENT_GRID";
+			const source = azure
+				? { provider: "AZURE_BLOB", accountName: "sample" }
+				: { provider: "GCS_SERVICE_ACCOUNT" };
+			const s3Event = azure
+				? { provider: "AZURE_BLOB", accountName: "sample", etag: "0x123" }
+				: { provider: "GCS_SERVICE_ACCOUNT", generation: "123" };
+			for (const [index, objectKey] of ["changed.mp4", "fresh.mp4"].entries()) {
+				await first.watchedObject.create({
+					data: {
+						watchRuleId: rule.id,
+						objectKey,
+						state: "STABLE",
+						size: 200n,
+						contentId: "cloud-upload",
+						s3Event,
+						createdAt: new Date(now.getTime() + index),
+					},
+				});
+			}
+			const submitPlan = vi.fn(queueEventJob(first));
+			const listPage = vi.fn(async () => ({ objects: [] }));
+			const controller = createWatchSweep({
+				prisma: first,
+				listPage,
+				submitPlan,
+				headObject: async ({ key, source: actual }) => {
+					expect(actual).toEqual(source);
+					const version = key === "fresh.mp4" ? "123" : "456";
+					return azure
+						? { size: 200, etag: `"0x${version}"`, versionId: "optional" }
+						: { size: 200, generation: version };
+				},
+				now: () => now,
+				uuid: randomUUID,
+			});
+			await controller.recoverEventRules();
+			expect(submitPlan).toHaveBeenCalledTimes(1);
+			expect(submitPlan.mock.calls[0]?.[0]).toMatchObject({
+				inputs: [
+					azure
+						? { kind: "AZURE", container: rule.bucket }
+						: { kind: "GCS_SERVICE_ACCOUNT", bucket: rule.bucket },
+				],
+				ingest: expect.arrayContaining([
+					expect.objectContaining({ inputPath: "fresh.mp4" }),
+				]),
+			});
+			expect(
+				await first.watchedObject.findMany({
+					where: { watchRuleId: rule.id },
+					orderBy: { objectKey: "asc" },
+					select: { state: true },
+				}),
+			).toEqual([{ state: "SKIPPED" }, { state: "SUBMITTED" }]);
+			expect(listPage).not.toHaveBeenCalled();
+		});
 
 		it("wakes from a committed S3 receipt and job completion without listing storage", async () => {
 			const { rule } = await fixture(1, [], "AWS_S3_EVENT");
@@ -589,7 +668,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			});
 			await expect(
 				createWatchEncodingJob(second, data, object.id),
-			).rejects.toThrow("S3 watch-folder claim is no longer active");
+			).rejects.toThrow("The watch-folder claim is no longer active");
 			expect(
 				await first.encodingJob.count({ where: { name: data.name } }),
 			).toBe(1);

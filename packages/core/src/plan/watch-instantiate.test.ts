@@ -253,6 +253,28 @@ describe("watchSelfIntersectionIssues", () => {
 		expect(issues[0]).toMatchObject({ code: "SELF_INTERSECTION" });
 	});
 
+	it("refuses an overlapping Azure container even through a second credential", () => {
+		const preset = {
+			...TEMPLATE,
+			outputs: [
+				{
+					key: "origin",
+					kind: "AZURE",
+					name: "Output",
+					credentialId: ACCOUNT_ID,
+					container: RULE.bucket,
+				},
+			],
+		};
+		expect(
+			watchSelfIntersectionIssues(preset, {
+				...RULE,
+				outputPrefixTemplate: "drops/{uuid}",
+			}),
+		).toMatchObject([{ code: "SELF_INTERSECTION" }]);
+		expect(watchSelfIntersectionIssues(preset, RULE)).toEqual([]);
+	});
+
 	it("refuses when the WATCHED prefix sits under the output head — the token tail can render into it", () => {
 		// rule prefix `out/x/`, template `out/{basename}/` → `out/x/…` is a
 		// reachable rendering, so this direction is an overlap too.
@@ -480,7 +502,9 @@ describe("watch template compatibility", () => {
 			const soleInput = (template.inputs as Record<string, unknown>[])[0];
 			const substituted = {
 				...soleInput,
-				bucket: RULE.bucket,
+				...(kind === "AZURE"
+					? { container: RULE.bucket }
+					: { bucket: RULE.bucket }),
 				credentialId: RULE.credentialId,
 			};
 			if (planInputSchema.safeParse(substituted).success) {
@@ -490,6 +514,7 @@ describe("watch template compatibility", () => {
 		expect(byProbe).toEqual([
 			"S3",
 			"S3_ROLE_BASED",
+			"AZURE",
 			"GENERIC_S3",
 			"GCS",
 			"GCS_SERVICE_ACCOUNT",
@@ -511,11 +536,17 @@ describe("watch template compatibility", () => {
 					uuid: UUID,
 				}).ok,
 		);
-		expect(ok).toEqual(["S3", "GENERIC_S3", "GCS", "GCS_SERVICE_ACCOUNT"]);
+		expect(ok).toEqual([
+			"S3",
+			"AZURE",
+			"GENERIC_S3",
+			"GCS",
+			"GCS_SERVICE_ACCOUNT",
+		]);
 	});
 
-	it("refuses the three kinds substitution cannot target, at SAVE time", () => {
-		for (const kind of ["HTTPS", "AKAMAI_NETSTORAGE", "AZURE"]) {
+	it("refuses the two kinds substitution cannot target, at SAVE time", () => {
+		for (const kind of ["HTTPS", "AKAMAI_NETSTORAGE"]) {
 			const issues = watchTemplateIssues(templateWithInput(kind));
 			expect(issues.map((i) => i.code)).toContain("INPUT_KIND");
 		}
@@ -544,7 +575,13 @@ describe("watch template compatibility", () => {
 	it("accepts each substitutable kind with each provider that CAN back it", () => {
 		// The accept side, over the whole cross product — a guard that refused
 		// everything would pass the two arms above.
-		for (const kind of ["S3", "GENERIC_S3", "GCS", "GCS_SERVICE_ACCOUNT"]) {
+		for (const kind of [
+			"S3",
+			"AZURE",
+			"GENERIC_S3",
+			"GCS",
+			"GCS_SERVICE_ACCOUNT",
+		]) {
 			for (const provider of providersForIoKind(kind) ?? []) {
 				expect(
 					watchTemplateIssues(templateWithInput(kind), {

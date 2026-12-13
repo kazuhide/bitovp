@@ -106,6 +106,43 @@ describe("POST /api/watch-rules", () => {
 		expect(ruleCreate).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([
+		["AZURE_BLOB", "AZURE_EVENT_GRID", "AZURE"],
+		["GCS_SERVICE_ACCOUNT", "GCS_PUBSUB", "GCS_SERVICE_ACCOUNT"],
+	] as const)("binds %s to its event mode and a compatible input", async (provider, triggerMode, kind) => {
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [
+					{
+						key: "main",
+						kind,
+						credentialId: CRED_ID,
+						name: "upload",
+						...(kind === "AZURE"
+							? { container: "source" }
+							: { bucket: "source" }),
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({ id: CRED_ID, provider });
+		expect((await POST(post(body({ triggerMode })))).status).toBe(201);
+		expect(
+			(await POST(post(body({ triggerMode: "AWS_S3_EVENT" })))).status,
+		).toBe(422);
+		expect(ruleCreate).toHaveBeenCalledTimes(1);
+		expect(ruleCreate).toHaveBeenCalledWith({
+			data: expect.objectContaining({
+				enabled: false,
+				eventEnabled: true,
+				triggerMode,
+			}),
+			omit: { s3EventTokenHash: true },
+		});
+	});
+
 	it("refuses a watch preset with fixed HDR10+ video and JSON before saving the rule", async () => {
 		presetFindUnique.mockResolvedValue({
 			kind: "FULL_PLAN",
@@ -154,10 +191,9 @@ describe("POST /api/watch-rules", () => {
 						key:
 							(VALID_PLAN as { inputs: { key: string }[] }).inputs[0]?.key ??
 							"in",
-						kind: "AZURE",
-						credentialId: CRED_ID,
-						container: "c",
-						name: "azure in",
+						kind: "HTTPS",
+						host: "example.com",
+						name: "external in",
 					},
 				],
 			},

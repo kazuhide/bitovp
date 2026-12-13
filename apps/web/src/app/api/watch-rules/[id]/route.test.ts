@@ -33,6 +33,7 @@ const params = { params: Promise.resolve({ id: RULE_ID }) };
 const RULE = {
 	id: RULE_ID,
 	name: "drop",
+	triggerMode: "POLL",
 	enabled: true,
 	credential: { label: "prod-s3" },
 	preset: { name: "mezz-1080p" },

@@ -1,4 +1,8 @@
-import { watchSelfIntersectionIssues, watchTemplateIssues } from "@bitovp/core";
+import {
+	watchEventTriggerFor,
+	watchSelfIntersectionIssues,
+	watchTemplateIssues,
+} from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import {
@@ -79,11 +83,11 @@ export async function POST(req: Request) {
 			return jsonError(422, "Credential does not exist");
 		}
 		const data = parsed.data;
-		if (data.triggerMode === "AWS_S3_EVENT") {
-			if (credential.provider !== "AWS_S3") {
+		if (data.triggerMode !== "POLL") {
+			if (watchEventTriggerFor(credential.provider) !== data.triggerMode) {
 				return jsonError(
 					422,
-					"S3 events require an AWS S3 key-based credential",
+					"Choose a storage credential that supports this event trigger",
 				);
 			}
 			if (data.prefix && !data.prefix.endsWith("/")) data.prefix += "/";
@@ -92,7 +96,7 @@ export async function POST(req: Request) {
 				data.prefix.endsWith("//") ||
 				Buffer.byteLength(data.prefix) > 1024
 			) {
-				return jsonError(422, "Choose a valid S3 folder prefix");
+				return jsonError(422, "Choose a valid folder prefix");
 			}
 		}
 		const templateIssues = [
@@ -111,7 +115,7 @@ export async function POST(req: Request) {
 		}
 		const rule = await ctx.prisma.watchRule.create({
 			data:
-				data.triggerMode === "AWS_S3_EVENT"
+				data.triggerMode !== "POLL"
 					? { ...data, enabled: false, eventEnabled: data.enabled }
 					: data,
 			omit: { s3EventTokenHash: true },

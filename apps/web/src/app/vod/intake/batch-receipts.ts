@@ -85,10 +85,12 @@ export async function openWorkOrderBatch(
 		scope,
 		headers,
 		beforeSend,
+		onKnownJobs,
 	}: {
 		scope: string[];
 		headers: Record<string, string>;
 		beforeSend: () => void;
+		onKnownJobs?: (batchKey: string, jobs: ReadonlyMap<string, string>) => void;
 	},
 	providedStorage?: BatchStorage,
 ) {
@@ -121,7 +123,22 @@ export async function openWorkOrderBatch(
 		}
 	}
 
+	// Links are display evidence only. Publish the scoped, validated tab
+	// snapshot before OPEN_BATCH and the merged snapshot before a quota
+	// failure can interrupt persistence. Neither grants dispatch authority.
+	function batchKey(seed: string) {
+		return JSON.stringify([storageKey, seed]);
+	}
+
+	function showKnownJobs(batch: StoredBatch) {
+		const jobs = new Map<string, string>();
+		for (const [key, row] of Object.entries(batch.rows))
+			if (row.resourceId) jobs.set(key, row.resourceId);
+		onKnownJobs?.(batchKey(batch.seed), jobs);
+	}
+
 	const existing = read();
+	if (existing) showKnownJobs(existing);
 	const proposal = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
 	if (!existing) write({ seed: proposal, rows: {} });
 	beforeSend();
@@ -158,6 +175,7 @@ export async function openWorkOrderBatch(
 			conflicts.add(key);
 		else if (remote.resourceId) local.resourceId = remote.resourceId;
 	}
+	showKnownJobs({ seed, rows });
 	write({ seed, rows });
 
 	function current() {
@@ -197,8 +215,12 @@ export async function openWorkOrderBatch(
 		}
 	}
 
+	// A fresh 201 covers only the remaining submissions in this open
+	// batch. A recovered link never proves that queue.add succeeded.
+	const confirmedEnqueues = new Set<string>();
 	return {
 		seed,
+		batchKey: batchKey(seed),
 		async recover(): Promise<Map<string, WorkOrderReceipt>> {
 			const receipts = new Map<string, WorkOrderReceipt>();
 			for (const [key, { requestSha256, resourceId }] of Object.entries(
@@ -265,19 +287,29 @@ export async function openWorkOrderBatch(
 			batch.rows[key] = row;
 			write(batch);
 			try {
-				const receipt = jobReceipt(
-					await apiFetch(WORK_ORDER_ENDPOINT, {
+				const job = await apiFetch<z.infer<typeof resultSchema>>(
+					WORK_ORDER_ENDPOINT,
+					{
 						method: "POST",
 						headers: { ...headers, "Idempotency-Key": key },
 						body: JSON.stringify({
 							...request,
 							managedBatch: true,
+							confirmedEnqueues: confirmedEnqueues.size
+								? [...confirmedEnqueues]
+								: undefined,
 							submit: { id, digest: launchDigest },
 						}),
-					}),
-					"submit",
+					},
 				);
-				return remember(key, launchDigest, receipt);
+				const receipt = remember(key, launchDigest, jobReceipt(job, "submit"));
+				if (
+					receipt.status === "accepted" &&
+					job.enqueueConfirmed === true &&
+					!job.replayed
+				)
+					confirmedEnqueues.add(receipt.resourceId);
+				return receipt;
 			} catch (error) {
 				if (
 					!prior &&

@@ -2757,6 +2757,7 @@ export const en = {
 	jobs: {
 		columns: "Columns",
 		title: "VOD Jobs",
+		importWorkOrders: "Import work orders",
 		newJob: "New VOD Job",
 		// QC gate column + filter .
 		qc: "QC",

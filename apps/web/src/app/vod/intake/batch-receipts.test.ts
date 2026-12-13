@@ -168,3 +168,80 @@ it("never replaces a locally observed job with a conflicting server seal", async
 	});
 	expect(apiFetch).toHaveBeenCalledOnce();
 });
+
+it("forwards only fresh confirmed enqueues from this open batch", async () => {
+	const seed = "1".repeat(32);
+	const ids = Array.from(
+		{ length: 8 },
+		(_, index) => `eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee${index}`,
+	);
+	const seal = "a".repeat(64);
+	const bodies: Record<string, unknown>[] = [];
+	const outcomes = [
+		{ id: ids[1], status: "QUEUED", enqueueConfirmed: true },
+		{ id: ids[2], status: "QUEUED", enqueueConfirmed: true, replayed: true },
+		{ id: ids[3], status: "QUEUED" },
+		{ id: ids[4], status: "RUNNING", replayed: true },
+		{ id: ids[5], status: "QUEUED", enqueueConfirmed: true },
+		{ id: ids[6], status: "QUEUED", enqueueConfirmed: true },
+		{ id: ids[7], status: "QUEUED", enqueueConfirmed: true },
+	];
+	const key = await workOrderRowKey(seed, "prior");
+	vi.mocked(apiFetch).mockImplementation(async (url, init) => {
+		if (url === "/api/encoding-jobs")
+			return { id: ids[0], status: "RUNNING", enqueueConfirmed: true };
+		const body = JSON.parse(String(init?.body));
+		if (body.operation === "OPEN_BATCH")
+			return {
+				seed,
+				rows: { [key]: { requestSha256: seal, resourceId: ids[0] } },
+			};
+		bodies.push(body);
+		if (body.submit.id === "lost") throw new Error("Lost reply");
+		return outcomes.shift();
+	});
+	let bytes: string | null = null;
+	const storage = {
+		getItem: () => bytes,
+		setItem: (_: string, value: string) => {
+			if (value.includes(String(ids[5])))
+				throw new DOMException("Full", "QuotaExceededError");
+			bytes = value;
+		},
+	};
+	const batch = await openWorkOrderBatch(input, authority, storage);
+	await batch.recover();
+	const request = {
+		...input,
+		seed,
+		pricing: {
+			aisaBilling: "CONTRACT" as const,
+			monthlyRepeats: 1,
+			paygAisaAllowanceMinutes: 0,
+		},
+	};
+	await expect(batch.submit(request, "lost", seal)).rejects.toThrow(
+		"Lost reply",
+	);
+	for (const id of [
+		"confirmed",
+		"replay",
+		"unknown",
+		"running",
+		"quota",
+		"another",
+	])
+		await batch.submit(request, id, seal);
+	expect(bodies).toHaveLength(7);
+	for (const body of bodies.slice(0, 2))
+		expect(body).not.toHaveProperty("confirmedEnqueues");
+	for (const body of bodies.slice(2))
+		expect(body.confirmedEnqueues).toEqual([ids[1]]);
+	const reopened = await openWorkOrderBatch(input, authority, storage);
+	await reopened.recover();
+	await expect(reopened.submit(request, "reopened", seal)).resolves.toEqual({
+		status: "accepted",
+		resourceId: ids[7],
+	});
+	expect(bodies.at(-1)).not.toHaveProperty("confirmedEnqueues");
+});

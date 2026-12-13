@@ -175,7 +175,9 @@ export function IntakeResults({
 					const intentDigest = rowDigests.get(row.id);
 					const receipt = intentDigest ? receipts.get(intentDigest) : undefined;
 					const jobId =
-						receipt && "resourceId" in receipt ? receipt.resourceId : undefined;
+						canSubmit && receipt && "resourceId" in receipt
+							? receipt.resourceId
+							: undefined;
 					const canQueue =
 						!row.errors.length &&
 						workOrderCanQueue(row.launchDigest, receipt, queueMode);

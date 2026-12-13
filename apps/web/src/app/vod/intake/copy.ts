@@ -1,7 +1,7 @@
+import "server-only";
 import type { Locale } from "@/lib/i18n";
 
 const en = {
-	title: "Import work orders",
 	back: "VOD jobs",
 	file: "Choose or drop an XML or JSON file",
 	fileLimit: "Use a UTF-8 file up to 256 KiB.",
@@ -101,7 +101,6 @@ const en = {
 };
 
 const ja: typeof en = {
-	title: "作業指示を取り込む",
 	back: "VOD ジョブ",
 	file: "XML または JSON ファイルを選択・ドロップ",
 	fileLimit: "UTF-8、最大 256 KiB",

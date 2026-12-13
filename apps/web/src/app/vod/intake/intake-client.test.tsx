@@ -15,6 +15,7 @@ import {
 } from "@/lib/creation-submission-contract";
 import { renderWithQuery } from "@/test/render";
 import type { WorkOrderPreview, WorkOrderPreviewRequest } from "./contract";
+import { intakeCopy } from "./copy";
 import { IntakeClient } from "./intake-client";
 
 const apiFetch = vi.fn();
@@ -115,7 +116,7 @@ function network({
 }
 
 function form() {
-	return renderWithQuery(<IntakeClient />);
+	return renderWithQuery(<IntakeClient copy={intakeCopy("en")} />);
 }
 
 function documentField() {
@@ -874,4 +875,194 @@ it("limits an unacknowledged batch to the original pending row until the same-ke
 		queue.mock.calls[0]?.[1].get("Idempotency-Key"),
 	);
 	expect(forRow("B").getByRole("button")).toBeEnabled();
+});
+
+it.each([
+	"open",
+	"quota",
+	"quota after remount",
+	"open after remount",
+] as const)("keeps a scoped job link without dispatch authority during %s failure", async (failure) => {
+	let failing = false;
+	let persisted: { seed: string; key: string } | undefined;
+	const quota = failure.startsWith("quota");
+	const queue = vi.fn((request: SubmitRequest, headers: Headers) => {
+		persisted = {
+			seed: request.seed,
+			key: String(headers.get("Idempotency-Key")),
+		};
+		failing = true;
+		return { id: firstJob };
+	});
+	const preview = vi.fn(() =>
+		fixture(
+			"Batch",
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+		),
+	);
+	network({
+		openBatch(proposal) {
+			if (failing && !quota) throw new ApiError(503, "Batch unavailable");
+			if (persisted && proposal === persisted.seed)
+				return {
+					seed: persisted.seed,
+					rows: {
+						[persisted.key]: { requestSha256: oldDigest, resourceId: firstJob },
+					},
+				};
+			return { seed: proposal, rows: {} };
+		},
+		queue,
+		preview,
+		lookup: () => ({ id: firstJob }),
+	});
+	const write = Storage.prototype.setItem;
+	const storage = vi
+		.spyOn(Storage.prototype, "setItem")
+		.mockImplementation(function (this: Storage, key, value) {
+			if (quota && failing && this === sessionStorage)
+				throw new DOMException("Full", "QuotaExceededError");
+			write.call(this, key, value);
+		});
+	try {
+		let view = form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		const stale = [
+			forRow("B").getByRole("button"),
+			screen.getByRole("button", { name: /Queue all eligible orders/ }),
+		];
+		fireEvent.click(forRow("A").getByRole("button"));
+		expect(await forRow("A").findByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${firstJob}`,
+		);
+		if (failure.endsWith("remount")) {
+			view.unmount();
+			view = form();
+			fireEvent.change(documentField(), { target: { value: alpha } });
+		}
+		for (let attempt = 0; attempt < 2; attempt++) {
+			await previewButton();
+			expect(await screen.findByRole("alert")).toHaveTextContent(
+				quota ? "saved work order batch" : "Batch unavailable",
+			);
+			expect(
+				screen.getByRole("link", { name: "Open recovered job" }),
+			).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+			expect(screen.queryByRole("button", { name: /Queue/ })).toBeNull();
+			for (const button of stale) fireEvent.click(button);
+			expect(queue).toHaveBeenCalledOnce();
+			expect(preview).toHaveBeenCalledOnce();
+		}
+		fireEvent.change(documentField(), { target: { value: beta } });
+		expect(
+			screen.queryByRole("link", { name: "Open recovered job" }),
+		).toBeNull();
+		await previewButton();
+		await screen.findByRole("alert");
+		expect(
+			screen.queryByRole("link", { name: "Open recovered job" }),
+		).toBeNull();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("alert");
+		expect(
+			screen.getByRole("link", { name: "Open recovered job" }),
+		).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		view.client.setQueryData(SESSION_QUERY_KEY, {
+			mode: "users",
+			configured: true,
+			authenticated: true,
+			organizationId: "another",
+			effectiveUserId: "another",
+			role: "ADMIN",
+		});
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: "Preview work orders" }),
+			).toBeDisabled(),
+		);
+		expect(
+			screen.queryByRole("link", { name: "Open recovered job" }),
+		).toBeNull();
+		expect(queue).toHaveBeenCalledOnce();
+	} finally {
+		storage.mockRestore();
+	}
+});
+
+it("keeps an unpersisted acknowledgement through a failed open and a missing receipt, then resumes only after proof", async () => {
+	let phase: "initial" | "offline" | "missing" | "confirmed" = "initial";
+	const queue = vi.fn(() => ({ id: firstJob }));
+	network({
+		openBatch(proposal) {
+			if (phase === "offline") throw new ApiError(503, "Offline");
+			return { seed: proposal, rows: {} };
+		},
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+		queue,
+		lookup() {
+			if (phase === "missing")
+				throw new ApiError(404, "Missing", {
+					code: "CREATE_REQUEST_NOT_FOUND",
+				});
+			return { id: firstJob };
+		},
+	});
+	const write = Storage.prototype.setItem;
+	const storage = vi
+		.spyOn(Storage.prototype, "setItem")
+		.mockImplementation(function (this: Storage, key, value) {
+			if (value.includes(firstJob))
+				throw new DOMException("Full", "QuotaExceededError");
+			write.call(this, key, value);
+		});
+	const view = form();
+	try {
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		fireEvent.click(
+			await screen.findByRole("button", { name: /Queue all eligible orders/ }),
+		);
+		await screen.findByRole("link", { name: "Review job" });
+	} finally {
+		storage.mockRestore();
+	}
+	phase = "offline";
+	await previewButton();
+	await screen.findByRole("alert");
+	expect(
+		screen.getByRole("link", { name: "Open recovered job" }),
+	).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	phase = "missing";
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	expect(forRow("A").getByRole("link")).toHaveAttribute(
+		"href",
+		`/vod/jobs/${firstJob}`,
+	);
+	expect(forRow("B").getByRole("button")).toBeDisabled();
+	expect(
+		screen.getByRole("button", { name: /Queue all eligible orders/ }),
+	).toBeDisabled();
+	phase = "confirmed";
+	await previewButton();
+	await screen.findByRole("link", { name: "Open queued job" });
+	expect(forRow("B").getByRole("button")).toBeEnabled();
+	expect(queue).toHaveBeenCalledOnce();
+	view.client.setQueryData(SESSION_QUERY_KEY, {
+		mode: "password",
+		configured: true,
+		authenticated: false,
+	});
+	await waitFor(() =>
+		expect(screen.queryByRole("link", { name: "Open queued job" })).toBeNull(),
+	);
+	expect(screen.queryByRole("heading", { name: "A" })).toBeNull();
 });

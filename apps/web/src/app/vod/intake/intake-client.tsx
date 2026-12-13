@@ -25,7 +25,7 @@ import {
 	workOrderCanQueue,
 	workOrderQueueMode,
 } from "./contract";
-import { type IntakeCopy, intakeCopy } from "./copy";
+import type { IntakeCopy } from "./copy";
 import { IntakeResults } from "./estimate-view";
 
 type ActiveReview = WorkOrderReviewedBatch & {
@@ -52,14 +52,15 @@ function formatError(error: unknown, copy: IntakeCopy) {
 	return subject ? `${cause} (${subject})` : cause;
 }
 
-export function IntakeClient() {
-	const { locale } = useT();
-	const copy = intakeCopy(locale);
+export function IntakeClient({ copy }: { copy: IntakeCopy }) {
+	const { locale, t } = useT();
 	const templates = useQuery({
 		queryKey: ["presets", "FULL_PLAN", "work-order-picker"],
 		queryFn: () => apiFetch<{ id: string; name: string }[]>("/api/presets"),
 	});
-	const { scopeKey, authorize } = useVerifiedCreationScope(...submissionScope);
+	const { scopeKey, authorize, session } = useVerifiedCreationScope(
+		...submissionScope,
+	);
 	const [format, setFormat] =
 		useState<WorkOrderPreviewRequest["format"]>("XML");
 	const [text, setText] = useState("");
@@ -83,6 +84,7 @@ export function IntakeClient() {
 	const [error, setError] = useState<string>();
 	const currentReview = useRef<ActiveReview | undefined>(undefined);
 	const currentReceipts = useRef(receipts);
+	const receiptBatch = useRef<string | undefined>(undefined);
 	const revision = useRef(0);
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
@@ -91,6 +93,7 @@ export function IntakeClient() {
 	useEffect(() => {
 		function invalidate() {
 			currentReview.current = undefined;
+			receiptBatch.current = undefined;
 			fileRead.current = undefined;
 			revision.current++;
 		}
@@ -205,6 +208,19 @@ export function IntakeClient() {
 			const batch = await openWorkOrderBatch(input, {
 				scope: [...identity, ...submissionScope],
 				headers,
+				onKnownJobs(batchKey, jobs) {
+					const links = new Map(jobs);
+					// The latest acknowledgement may have failed to fit in
+					// storage. Only reuse it for this principal, input and seed.
+					if (receiptBatch.current === batchKey) {
+						for (const [key, entry] of currentReceipts.current) {
+							if ("resourceId" in entry && entry.resourceId)
+								links.set(key, entry.resourceId);
+							else if (entry.status === "gone") links.delete(key);
+						}
+					}
+					setRecoveredJobs([...new Set(links.values())]);
+				},
 				beforeSend() {
 					if (generation !== revision.current) throw new Error("Review closed");
 					beforeSend();
@@ -213,6 +229,25 @@ export function IntakeClient() {
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
+			if (receiptBatch.current === batch.batchKey) {
+				// Never let a transient lookup of an unpersisted acknowledgement
+				// turn a known job back into a retryable row.
+				for (const [key, entry] of currentReceipts.current) {
+					if (!("resourceId" in entry) || !entry.resourceId) continue;
+					const next = recovered.get(key);
+					if (next?.status === "gone") continue;
+					if (
+						!next ||
+						!("resourceId" in next) ||
+						next.resourceId !== entry.resourceId
+					)
+						recovered.set(key, {
+							status: "quarantined",
+							resourceId: entry.resourceId,
+						});
+				}
+			}
+			receiptBatch.current = batch.batchKey;
 			showReceipts(recovered);
 			setRecoveredJobs(
 				Array.from(recovered.values()).flatMap((entry) =>
@@ -242,7 +277,13 @@ export function IntakeClient() {
 			currentReview.current = next;
 			setReviewed(next);
 		} catch (error) {
-			if (generation === revision.current) setError(formatError(error, copy));
+			if (generation !== revision.current) return;
+			if (
+				error instanceof ApiError &&
+				(error.status === 401 || error.status === 403)
+			)
+				setRecoveredJobs([]);
+			setError(formatError(error, copy));
 		} finally {
 			if (generation === revision.current) {
 				inFlight.current = false;
@@ -347,7 +388,9 @@ export function IntakeClient() {
 				>
 					{copy.back}
 				</Link>
-				<h1 className="font-semibold text-2xl text-zinc-50">{copy.title}</h1>
+				<h1 className="font-semibold text-2xl text-zinc-50">
+					{t("jobs.importWorkOrders")}
+				</h1>
 			</header>
 			<form onSubmit={preview}>
 				<fieldset disabled={disabled} className="space-y-5">
@@ -595,7 +638,7 @@ export function IntakeClient() {
 					{error}
 				</p>
 			)}
-			{!reviewed && recoveredJobs.length > 0 && (
+			{scopeKey && !reviewed && recoveredJobs.length > 0 && (
 				<ul className="space-y-1 text-sm" aria-label={copy.recovered}>
 					{recoveredJobs.map((id) => (
 						<li key={id}>
@@ -610,7 +653,7 @@ export function IntakeClient() {
 				</ul>
 			)}
 
-			{reviewed && (
+			{reviewed && (scopeKey || session.isFetching) && (
 				<IntakeResults
 					copy={copy}
 					locale={locale}

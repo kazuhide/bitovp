@@ -231,8 +231,8 @@ describe("catalogue parity", () => {
 		// File QC review controls and ADM reference labels.
 		// Measured after adding input stream and waveform controls.
 		// Measured after adding video comparison controls.
-		// MoQ video continuity and protocol evidence labels (runtime measured).
-		pinWithDriftAid(short.size, 4303, "short");
+		// Includes the MoQ evidence labels and the Work Order intake title.
+		pinWithDriftAid(short.size, 4304, "short");
 	});
 
 	/**

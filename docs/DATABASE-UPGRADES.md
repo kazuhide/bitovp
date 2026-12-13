@@ -23,6 +23,12 @@ migration wrapper and upgrade rehearsal already select that directory for
 both current and single-file baseline checkouts. Schema guards inspect the
 source files directly, then check the generated client for SQL drift.
 
+An explicit `DATABASE_URL` takes precedence, including the value supplied
+by the migration wrapper. For direct Prisma commands without an explicit URL,
+keep a single database target across `packages/db/.env` and
+`packages/db/prisma/.env`. Conflicting values stop the command before
+Prisma can use either database.
+
 ## Inspect saved templates before replacing writers
 
 Using the candidate checkout and its installed dependencies, run this read-only

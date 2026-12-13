@@ -151,6 +151,45 @@ any active deployment finish.
 sudo systemctl disable --now bitovp-main-deploy-trigger.socket bitovp-main-deploy.path bitovp-main-deploy-resume.service
 ```
 
+## Prepare the webhook inbox scanner
+
+The native updater checks the queue declarations of both releases. Each
+standard Worker must register the exact set declared in its own release,
+including the VOD input preview queue and, in current releases, the verified
+webhook inbox. Both the current invocation's journal and live Redis consumers
+must agree. A dedicated QC worker needs separate qualification.
+
+Before either release uses the inbox, provision a second protected scanner
+beside the original `queue-drain.mjs` in the configured workload guard
+directory. Keep the original scanner unchanged for prior releases. In a
+private offline staging directory containing a copy of that scanner, apply
+the reviewed [one-line change](./queue-drain-inbox.patch) and check both
+digests. Set `source` to the absolute path of the reviewed checkout.
+
+```sh
+set -eu
+test ! -e queue-drain-inbox.mjs
+printf '%s  %s\n' d283acd83c5ed6ece477b1600fa58512b47d6bfa5d4568bc5987379ad50758c0 queue-drain.mjs | sha256sum -c -
+patch --batch -F 0 -o queue-drain-inbox.mjs queue-drain.mjs "$source/deploy/main/queue-drain-inbox.patch"
+printf '%s  %s\n' 7b79e22bb62b3c5189427ace694ca3beb6f5ab6081d042206c65610ba0641b46 queue-drain-inbox.mjs | sha256sum -c -
+```
+
+Pause activation, wait for any update to finish and have the operator
+administrator install the verified `queue-drain-inbox.mjs` as a root-owned
+regular file with mode 0644 in that directory. Install the matching updater.
+Qualify both release checks and the recovery path before resuming activation.
+A missing required scanner produces `QUEUE_INBOX_SCANNER_REQUIRED`. A changed
+or unprotected scanner defers deployment. Keep both files through rollback.
+The inbox can retain Redis metadata after the new consumer stops. Once
+provisioned, the extended scanner checks all eleven namespaces on every drain,
+including rollback and subsequent legacy maintenance. Pending inbox jobs,
+unknown namespaces and active work still block cutover.
+
+File QC and remediation use database leases. The updater also waits for
+these jobs and any File QC publication to settle when the corresponding
+migrations are recorded. The initial [File QC upgrade](../../docs/DATABASE-UPGRADES.md#upgrade-file-qc-on-native-linux)
+requires coordinated maintenance.
+
 ## Cutover and database recovery
 
 The updater checks workload before replacing the processes and again after

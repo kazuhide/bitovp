@@ -83,9 +83,10 @@ def redis_queue_names(clients, addresses, queues, database):
         fields = dict(field.split("=", 1) for field in line.split() if "=" in field)
         # BullMQ names each Worker's dedicated blocking client by queue.
         label = fields.get("name", "").partition(":w:")[0]
-        if (label in labels and fields.get("db") == database
-                and fields.get("cmd") == "bzpopmin"
+        if (label.startswith("bull:") and fields.get("cmd") == "bzpopmin"
                 and local_socket_key(fields.get("addr", "")) in addresses):
+            if label not in labels or fields.get("db") != database:
+                return set()
             ready.add(labels[label])
     return ready
 

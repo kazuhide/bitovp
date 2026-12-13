@@ -641,7 +641,7 @@ def require_inactive(role, former):
         require("populated 0" in events.read_text().splitlines(), f"Native {role} cgroup remains populated")
 
 
-def worker_ready(view):
+def worker_ready(view, queues):
     invocation = view["InvocationID"]
     require(re.fullmatch(r"[a-f0-9]{32}", invocation), "Missing worker invocation identity")
     output = checked(
@@ -649,16 +649,17 @@ def worker_ready(view):
          f"_SYSTEMD_INVOCATION_ID={invocation}"],
         label="Worker queue readiness", timeout=12,
     )
-    ready = set(re.findall(rb'^\[worker:[A-Za-z0-9]+\] listening on "([a-z-]+)"', output, re.M))
-    return ready == {name.encode() for name in workload.QUEUE_NAMES}
+    ready = set(re.findall(rb'^\[worker:([^\]]+)\] listening on "([^"]+)"', output, re.M))
+    return ready == {(key.encode(), name.encode()) for key, name in queues.items()}
 
 
 def worker_queue_connections(root, commit, view):
-    if not worker_ready(view):
+    queues = workload.queue_vocabulary(root)
+    if not worker_ready(view, queues):
         return False
     redis_url = runtime_setting(process_environment("worker", view, root, commit), root, "REDIS_URL")
     pids = probes.worker_unit_pids(int(view["MainPID"]), view["ControlGroup"])
-    return probes.live_worker_redis(pids, redis_url, workload.QUEUE_NAMES)
+    return probes.live_worker_redis(pids, redis_url, frozenset(queues.values()))
 
 
 def wait_for(check, reason, seconds=45):
@@ -902,8 +903,8 @@ class Application:
         if not os.path.lexists(history) or json.loads(read_root_file(history)) != record:
             atomic_json(history, record)
 
-    def stop_admission(self, root, applied, redis_url=None, *, roles=ROLES, unverified=False):
-        workload.check(root, applied, self.config, self.db.sql, redis_url)
+    def stop_admission(self, root, applied, redis_url=None, *, paired_release, roles=ROLES, unverified=False):
+        workload.check(root, applied, self.config, self.db.sql, redis_url, paired_release=paired_release)
         stop_timeouts = {role: unit_stop_timeout(role) for role in roles}
         web_fence = nullcontext((None, None))
         if "web" in roles:
@@ -914,7 +915,7 @@ class Application:
         with (web_fence as (verify_web, renew_web),
               watch_admission.hold(self.db.command("psql", "bitovp")) as verify):
             for role in roles:
-                workload.check(root, applied, self.config, self.db.sql, redis_url)
+                workload.check(root, applied, self.config, self.db.sql, redis_url, paired_release=paired_release)
                 former = unit_view(role)
                 verify()
                 if role == "web":
@@ -932,7 +933,7 @@ class Application:
                 verify()
         if roles == ROLES:
             self.db.quiet()
-            workload.check(root, applied, self.config, self.db.sql, redis_url)
+            workload.check(root, applied, self.config, self.db.sql, redis_url, paired_release=paired_release)
 
     def restore(self, transaction):
         root = Path(transaction["before"])
@@ -957,7 +958,7 @@ class Application:
         roles = tuple(candidate_units)
         if roles:
             try:
-                self.stop_admission(candidate, applied, roles=roles, unverified=True)
+                self.stop_admission(candidate, applied, paired_release=root, roles=roles, unverified=True)
             except DeploymentDeferred as error:
                 if "web" in roles and unit_view("worker")["ActiveState"] == "active":
                     self.start("web")
@@ -1041,7 +1042,7 @@ class Application:
             "predecessor": before_release["current"],
         }
         require(all(unit_view(role) == views[role] for role in ROLES), "Native service changed before activation")
-        workload.check(baseline, applied, self.config, self.db.sql, redis_url)
+        workload.check(baseline, applied, self.config, self.db.sql, redis_url, paired_release=root)
         prepare_runtime(root, self.user)
         engine = candidate_engine(root)
         env = self.state / f"release-{commit}.env"
@@ -1062,7 +1063,7 @@ class Application:
         }
         self.save(transaction)
         try:
-            self.stop_admission(baseline, applied, redis_url)
+            self.stop_admission(baseline, applied, redis_url, paired_release=root)
             if pending:
                 suffix = secrets.token_hex(8)
                 backup = self.state / f"database-{commit}-{suffix}.dump"
@@ -1078,7 +1079,7 @@ class Application:
                 self.db.quiet()
                 self.db.migrate(applied, target, pending)
             require(self.db.ledger() == target, "Migrated database ledger differs from target")
-            workload.check(baseline, target, self.config, self.db.sql, redis_url)
+            workload.check(baseline, target, self.config, self.db.sql, redis_url, paired_release=root)
             for role in ROLES:
                 self.choose_overlay(role, {transaction["original"][role]}, transaction["desired"][role])
             systemctl("daemon-reload")

@@ -85,6 +85,7 @@ const QUEUES = [
 	"vmafRunner",
 	"feederManager",
 	"storageInspect",
+	"vodInputPreview",
 	"notify",
 	"verifiedWebhook",
 	"startupProbe",

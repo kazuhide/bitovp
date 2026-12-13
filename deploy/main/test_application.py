@@ -288,14 +288,29 @@ class WorkerQueueTest(unittest.TestCase):
         root = Path("/opt/bitovp/maintenance-releases/main-" + "c" * 40)
         view = {"MainPID": "1000", "ControlGroup": "/system.slice/bitovp-worker.service"}
         queue = "redis://:secret@127.0.0.1:6379"
-        with patch.object(application, "worker_ready", return_value=True), \
+        queues = application.workload.CURRENT_QUEUES
+        with patch.object(application.workload, "queue_vocabulary", return_value=queues), \
+                patch.object(application, "worker_ready", return_value=True) as ready, \
                 patch.object(application, "process_environment", return_value={"NODE_ENV": "production"}), \
                 patch.object(application, "runtime_definitions", return_value=[queue]) as definitions, \
                 patch.object(application.probes, "worker_unit_pids", return_value={1000}), \
                 patch.object(application.probes, "live_worker_redis", return_value=True) as live:
             self.assertTrue(application.worker_queue_connections(root, "c" * 40, view))
         definitions.assert_called_once_with(root, "REDIS_URL")
-        live.assert_called_once_with({1000}, queue, application.workload.QUEUE_NAMES)
+        ready.assert_called_once_with(view, queues)
+        live.assert_called_once_with({1000}, queue, frozenset(queues.values()))
+
+    def test_invocation_requires_exact_release_bindings(self):
+        legacy = application.workload.LEGACY_QUEUES
+        current = application.workload.CURRENT_QUEUES
+        for expected in (legacy, current):
+            for observed in (legacy, current, current | {"another": "another-queue-2"},
+                             current | {"verifiedWebhook": "usage-statistics", "usageStatistics": "verified-webhook-inbox"}):
+                lines = [f'[worker:{key}] listening on "{name}" (concurrency 1)' for key, name in observed.items()]
+                with self.subTest(expected=len(expected), observed=observed), \
+                        patch.object(application, "checked", return_value="\n".join(lines).encode()):
+                    self.assertEqual(application.worker_ready({"InvocationID": "a" * 32}, expected),
+                                     expected == observed)
 
 
 class NativeStopTimeoutTest(unittest.TestCase):
@@ -599,6 +614,8 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
                                        ("start", "worker"), ("start", "web")])
         self.assertEqual(self.guard.call_count, 6)
+        for call in self.guard.call_args_list:
+            self.assertEqual((call.args[0], call.kwargs["paired_release"]), (self.before, self.target))
         self.assertEqual(self.verify_watch_fence.call_count, 4)
         self.verify_web_fence.assert_called_once_with()
         self.app.db.backup.assert_not_called()
@@ -758,6 +775,8 @@ class ActivationTest(unittest.TestCase):
         web = "/system.slice/bitovp-web.service"
         self.web_fence.assert_called_once_with(web)
         self.web_retire.assert_called_once_with(web)
+        self.assertEqual(self.guard.call_args.args[0], self.target)
+        self.assertEqual(self.guard.call_args.kwargs["paired_release"], self.before)
 
     def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
         def verify(root, settings=None, payload=None):
@@ -802,7 +821,7 @@ class ActivationTest(unittest.TestCase):
         self.assertFalse(self.app.journal.exists())
 
     def test_rollback_starts_the_previous_release_whatever_is_reported_after_the_candidate_stopped(self):
-        def lost_or_busy(*_args):
+        def lost_or_busy(*_args, **_kwargs):
             if self.views["worker"]["ActiveState"] != "active":
                 raise DeploymentDeferred("reported after the candidate stopped")
 

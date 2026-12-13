@@ -1,6 +1,11 @@
+import hashlib
 import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
+import workload
 from workload import DeploymentDeferred, qualified_database
 
 
@@ -34,8 +39,8 @@ class WorkloadTest(unittest.TestCase):
         self.direct = {"LiveChannel": [], "LiveChannelRun": []}
         self.history = []
 
-    def check(self, extensions=None):
-        output = "\n".join(map(json.dumps, (self.rows, self.later, {"VodClipOperation": 0}, 0, self.direct)))
+    def check(self, extensions=None, extra=()):
+        output = "\n".join(map(json.dumps, (self.rows, self.later, {"VodClipOperation": 0}, 0, self.direct, *extra)))
         qualified_database(output, self.ledger, self.guard, extensions)
 
     def test_historical_witnesses_are_revalidated_with_dynamic_ledger(self):
@@ -84,3 +89,77 @@ class WorkloadTest(unittest.TestCase):
         self.guard["qualify_historical"] = reject
         with self.assertRaisesRegex(DeploymentDeferred, "HISTORICAL_IDENTITY_OR_FENCE_DRIFT"):
             self.check()
+
+    def test_qc_uses_the_applied_schema_and_requires_idle_evidence(self):
+        self.assertEqual(workload.file_qc_query(self.ledger), "")
+        self.ledger[workload.FILE_QC] = "b" * 64
+        self.rows.update(migrationCount=len(self.ledger), migrationChecksums=self.ledger.copy())
+        query = workload.file_qc_query(self.ledger)
+        for table in ('"FileQcJob"', '"RemediationJob"'):
+            self.assertIn(table, query)
+        self.assertNotIn('"fileQcPublicationPhase"', query)
+        self.assertIn('"fileQcPublicationPhase"', workload.file_qc_query(self.ledger | {workload.PUBLICATION: "c" * 64}))
+        self.check(extra=(False,))
+        for missing_or_busy in ((), (0,), (None,), (True,), (False, False)):
+            with self.subTest(value=missing_or_busy), self.assertRaisesRegex(
+                DeploymentDeferred, "FILE_QC_WORKLOAD|DATABASE_WORKLOAD_INCOMPLETE",
+            ):
+                self.check(extra=missing_or_busy)
+
+
+class QueueVocabularyTest(unittest.TestCase):
+    def test_checked_in_release_and_predecessor_are_recognized_exactly(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertEqual(workload.queue_vocabulary(root), workload.CURRENT_QUEUES)
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory)
+            path = release / "packages/core/src/queues.ts"
+            path.parent.mkdir(parents=True)
+            declaration = (root / "packages/core/src/queues.ts").read_text()
+            inbox = 'verifiedWebhook: "verified-webhook-inbox",'
+            path.write_text(declaration.replace(inbox, ""))
+            self.assertEqual(workload.queue_vocabulary(release), workload.LEGACY_QUEUES)
+            for invalid in (inbox + "\n" + inbox, inbox + '\nadded: "queue-v2",', "more: 'extra',",
+                            "other: \"verified-webhook-inbox\",", "...otherQueues,"):
+                path.write_text(declaration.replace(inbox, invalid))
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(DeploymentDeferred, "QUEUE_VOCABULARY"):
+                    workload.queue_vocabulary(release)
+
+    def test_scanner_must_be_provisioned_and_pinned_before_either_release_needs_it(self):
+        legacy, current = workload.LEGACY_QUEUES, workload.CURRENT_QUEUES
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scanner = root / "queue-drain-inbox.mjs"
+            data = {"queue-drain.mjs": b"legacy", scanner.name: b"inbox"}
+            guard = {"pinned": lambda name, digest: data[name]}
+            with patch.object(workload, "LEGACY_SCANNER", hashlib.sha256(b"legacy").hexdigest()), \
+                    patch.object(workload, "INBOX_SCANNER", hashlib.sha256(b"inbox").hexdigest()), \
+                    patch.object(workload, "protected_file") as protected:
+                self.assertEqual(workload.queue_scanner(root, guard, legacy), (b"legacy", set(legacy.values())))
+                with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_INBOX_SCANNER_REQUIRED"):
+                    workload.queue_scanner(root, guard, current)
+                scanner.touch()
+                for bindings in (legacy, current):
+                    self.assertEqual(workload.queue_scanner(root, guard, bindings), (b"inbox", set(current.values())))
+                    protected.assert_called_with(scanner)
+                data[scanner.name] += b"!"
+                with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_SCANNER_REVISION"):
+                    workload.queue_scanner(root, guard, current)
+
+    def test_both_directions_scan_the_union_and_refuse_incomplete_results(self):
+        legacy, current = workload.LEGACY_QUEUES, workload.CURRENT_QUEUES
+        root = Path("/fixture")
+        for before, target in ((legacy, current), (current, legacy)):
+            with self.subTest(before=len(before)), \
+                    patch.object(workload, "queue_vocabulary", side_effect=[before.copy(), target.copy()]), \
+                    patch.object(workload, "protected_file", side_effect=lambda path: path), \
+                    patch.object(workload.runpy, "run_path", return_value={"pinned": Mock(return_value=b"sql")}), \
+                    patch.object(workload, "database_query"), patch.object(workload, "qualified_database"), \
+                    patch.object(workload.pwd, "getpwnam", return_value=Mock(pw_uid=123, pw_gid=456)), \
+                    patch.object(workload, "queue_scanner", return_value=(b"packet", set(current.values()))) as scan, \
+                    patch.object(workload.subprocess, "run", return_value=Mock(
+                        returncode=0, stdout=json.dumps({"queues": list(legacy.values())}))), \
+                    self.assertRaisesRegex(DeploymentDeferred, "QUEUE_WORKLOAD_UNKNOWN"):
+                workload.check(root, {}, {"workload_guard": root / "guard.py"}, Mock(),
+                               "redis://127.0.0.1", paired_release=Path("/candidate"))
+            self.assertEqual(scan.call_args.args[-1], current)

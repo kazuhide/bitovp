@@ -225,6 +225,7 @@ function PairedVideo({
 		status: "loading",
 		seconds: start,
 		deltaMs: null,
+		origins: null,
 	});
 	const { status, seconds, deltaMs } = state;
 	const { range, frameGrid } = data;

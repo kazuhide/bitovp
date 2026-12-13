@@ -9,7 +9,12 @@ const sources = {
 	input: "/preview?grant=hidden-a",
 	output: "/preview?grant=hidden-b",
 };
-const position: VideoPosition = { status: "paused", seconds: 3, deltaMs: null };
+const position: VideoPosition = {
+	status: "paused",
+	seconds: 3,
+	deltaMs: null,
+	origins: { input: 0, output: 0 },
+};
 function video(url: string) {
 	const element = document.createElement("video");
 	const href = new URL(url, document.baseURI).href;
@@ -117,6 +122,32 @@ it.each([
 	fireEvent(input, new Event(event));
 	expect(screen.queryAllByRole("img")).toHaveLength(0);
 	expect(screen.getByRole("status")).toHaveTextContent("Could not sample");
+});
+
+it("matches elapsed time across different first presentations and clears on relative drift", () => {
+	const { change, input, output, context } = setup();
+	const aligned = {
+		...position,
+		seconds: 1,
+		deltaMs: 0,
+		origins: { input: 0.25, output: 0.125 },
+	};
+	input.currentTime = 1.25;
+	output.currentTime = 1.125;
+	change({ position: aligned });
+	toggle();
+	expect(screen.getAllByRole("img")).toHaveLength(3);
+	output.currentTime += 0.003;
+	fireEvent.timeUpdate(output);
+	expect(screen.queryAllByRole("img")).toHaveLength(0);
+
+	// Identical raw clocks can represent different elapsed positions.
+	input.currentTime = output.currentTime = 1;
+	change({ position: { ...aligned } });
+	expect(screen.queryAllByRole("img")).toHaveLength(0);
+	change({ position: { ...aligned, origins: null } });
+	expect(screen.queryAllByRole("img")).toHaveLength(0);
+	expect(context.drawImage).toHaveBeenCalledTimes(2);
 });
 
 it("refuses mismatched presented times, clocks, stale grants and an unreadable source", () => {

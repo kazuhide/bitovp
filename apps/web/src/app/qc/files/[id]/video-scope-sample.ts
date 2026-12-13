@@ -8,8 +8,8 @@ import {
 export type ScopeSources = { input: string; output: string };
 export type ScopeSample = ScopeAnalysis | "mismatch" | null;
 
-// Use the transport's 2 ms readback tolerance for zero-start previews.
-// Equal currentTime values are only an approximation of frame alignment.
+// Match the transport's 2 ms readback tolerance after removing each
+// presentation origin. Equal elapsed clocks only approximate frame alignment.
 const tolerance = 0.002 + 1e-9;
 function matches(video: HTMLVideoElement, url: string) {
 	const expected = new URL(url, document.baseURI).href;
@@ -43,13 +43,16 @@ export function observeScopes(
 	position: VideoPosition,
 	report: (value: ScopeSample) => void,
 ) {
-	const { seconds, deltaMs, status } = position;
+	const { seconds, deltaMs, origins, status } = position;
 	function aligned() {
+		if (!origins) return false;
+		const left = a.currentTime - origins.input;
+		const right = b.currentTime - origins.output;
 		return (
 			(deltaMs === null || deltaMs === 0) &&
-			Math.abs(a.currentTime - b.currentTime) <= tolerance &&
-			Math.abs(a.currentTime - seconds) <= tolerance &&
-			Math.abs(b.currentTime - seconds) <= tolerance
+			Math.abs(left - right) <= tolerance &&
+			Math.abs(left - seconds) <= tolerance &&
+			Math.abs(right - seconds) <= tolerance
 		);
 	}
 	const invalidate = () => report(null);

@@ -432,6 +432,17 @@ describe("createAzureBrowser", () => {
 		expect(result.nextCursor).toBeUndefined();
 	});
 
+	it("passes cancellation to the flat listing used by watch folders", async () => {
+		listBlobsFlat.mockReturnValueOnce(pager([{ segment: { blobItems: [] } }]));
+		const { signal } = new AbortController();
+		await createAzureBrowser(options).listObjects({
+			bucket: "media",
+			recursive: true,
+			signal,
+		});
+		expect(listBlobsFlat.mock.calls[0]?.[0]?.abortSignal).toBe(signal);
+	});
+
 	it("passes a cursor through as the continuation token", async () => {
 		listBlobsByHierarchy.mockReturnValueOnce(
 			pager([{ segment: { blobItems: [] }, continuationToken: "t3" }]),

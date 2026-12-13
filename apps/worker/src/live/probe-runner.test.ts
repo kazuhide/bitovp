@@ -12,7 +12,14 @@ vi.mock("@bitovp/storage", async (orig) => ({
 	}),
 }));
 
+import { createTenantDispatcher } from "../tenant/dispatch";
 import {
+	requireOrganizationId,
+	runInOrganization,
+	tenantService,
+} from "../tenant/scope";
+import {
+	createAbandonedProbeLoop,
 	createAbandonedProbeSweep,
 	createProbeBatchProcessor,
 	deterministicProbeId,
@@ -522,6 +529,60 @@ describe("probe batch runner", () => {
 });
 
 describe("abandoned probe recovery", () => {
+	it("schedules other tenants' STOPs while a probe lock waits, without overlapping the blocked tenant", async () => {
+		const first = "00000000-0000-4000-8000-000000000001";
+		const second = "00000000-0000-4000-8000-000000000002";
+		const dispatch = createTenantDispatcher({
+			organization: { findMany: async () => [{ id: first }, { id: second }] },
+		});
+		const world = (id: string) =>
+			makeWorld({
+				channels: [
+					{
+						id,
+						name: id,
+						status: "RUNNING",
+						purpose: "PROBE",
+						bitmovinEncodingId: `encoder-${id}`,
+						runningSinceMs: 0,
+						createdAtMs: 0,
+						updatedAtMs: 0,
+					},
+				],
+			});
+		const blocked = world("blocked");
+		const ready = world("ready");
+		let release!: (error: Error) => void;
+		blocked.prisma.$queryRaw.mockReturnValueOnce(
+			new Promise<never[]>((_, reject) => {
+				release = reject;
+			}),
+		);
+		const failures: string[] = [];
+		const loop = tenantService(() => {
+			const tenant = requireOrganizationId() === first ? blocked : ready;
+			return createAbandonedProbeLoop(
+				tenant.prisma as unknown as AppPrismaClient,
+				() => failures.push(requireOrganizationId()),
+			);
+		});
+		await dispatch(() => loop.run());
+		await runInOrganization(second, () => loop.drain());
+		expect(ready.schedules).toMatchObject([{ liveChannelId: "ready" }]);
+		expect(blocked.schedules).toEqual([]);
+		await dispatch(() => loop.run());
+		await runInOrganization(second, () => loop.drain());
+		expect(blocked.prisma.$queryRaw).toHaveBeenCalledTimes(1);
+		expect(ready.prisma.$queryRaw).toHaveBeenCalledTimes(2);
+		release(new Error("channel lock timeout"));
+		await runInOrganization(first, () => loop.drain());
+		expect(failures).toEqual([first]);
+		await dispatch(() => loop.run());
+		await dispatch(() => loop.drain());
+		expect(blocked.schedules).toMatchObject([{ liveChannelId: "blocked" }]);
+		expect(ready.schedules).toHaveLength(1);
+	});
+
 	it("reaches a later probe beyond a page of pending stops", async () => {
 		const channels = Array.from({ length: 21 }, (_, n) => ({
 			id: `probe-${String(n).padStart(2, "0")}`,

@@ -142,7 +142,7 @@ import {
 	ORIGIN_SWEEP_INTERVAL_MS,
 } from "./live/origin-observer";
 import {
-	createAbandonedProbeSweep,
+	createAbandonedProbeLoop,
 	createProbeBatchProcessor,
 } from "./live/probe-runner";
 import {
@@ -258,6 +258,7 @@ import {
 	type WatchSource,
 	WatchStorageConfigurationError,
 } from "./watch/event-identity";
+import { listWatchPage } from "./watch/list-page";
 import { createWatchEncodingJob, createWatchSweep } from "./watch/sweep";
 import { createRegistrarProvider } from "./webhooks/provider";
 import { createWebhookRegistrar } from "./webhooks/registrar";
@@ -555,7 +556,9 @@ async function watchBrowser(credentialId: string, source?: WatchSource) {
 							process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
 						),
 			onWarning: (message) => console.warn(`[watch] ${message}`),
-			...(source ? { readTimeoutMs: 5_000 } : {}),
+			// Bound transport requests and authentication in addition to the
+			// whole-page deadline used by polling.
+			readTimeoutMs: 5_000,
 		},
 	);
 }
@@ -570,20 +573,12 @@ async function enqueueWatchEncoding(jobId: string) {
 const watchSweep = tenantService(() =>
 	createWatchSweep({
 		prisma,
-		listPage: async (rule, cursor) => {
-			const browser = await watchBrowser(rule.credentialId, rule.source);
-			try {
-				const page = await browser.listObjects({
-					bucket: rule.bucket,
-					prefix: rule.prefix,
-					cursor,
-					recursive: true,
-				});
-				return { objects: page.objects, nextCursor: page.nextCursor };
-			} finally {
-				browser.dispose?.();
-			}
-		},
+		listPage: (rule, cursor) =>
+			listWatchPage(
+				() => watchBrowser(rule.credentialId, rule.source),
+				rule,
+				cursor,
+			),
 		headObject: async ({ credentialId, bucket, key, source }) => {
 			const browser = await watchBrowser(credentialId, source);
 			try {
@@ -1793,8 +1788,10 @@ const enqueueLiveJob = async (
 		removeOnFail: 1000,
 	});
 };
-const sweepAbandonedProbes = tenantService(() =>
-	createAbandonedProbeSweep(prisma),
+const abandonedProbeLoop = tenantService(() =>
+	createAbandonedProbeLoop(prisma, () =>
+		console.error("[probe] STOP recovery failed. The next tick will retry."),
+	),
 );
 const processProbeBatch = tenantService(() =>
 	createProbeBatchProcessor({
@@ -1918,16 +1915,7 @@ setTenantInterval(
 // #160 PR4 §4: the out-of-process probe teardown — a dead runner's RUNNING
 // probe is stopped by the next minute's pass, independent of any batch job.
 // STOP recovery must still run when Redis cannot grant sweep leases.
-setTenantInterval(
-	() =>
-		sweepAbandonedProbes(new Date()).catch((err) =>
-			console.error(
-				"probe reconcile failed:",
-				err instanceof Error ? err.message : err,
-			),
-		),
-	60_000,
-).unref();
+setTenantInterval(() => abandonedProbeLoop.run(), 60_000).unref();
 
 async function enqueueScheduledLiveJob(job: LiveChannelJob, dedupeId: string) {
 	await liveChannelQueue.add("live-channel", job, {
@@ -2573,6 +2561,11 @@ const shutdown = createShutdown({
 			name: "live STOP reconciliation",
 			run: () => drainTenantLoop(uncertainStopLoop),
 			recovery: "durable STOP claims are inspected after restart",
+		},
+		{
+			name: "abandoned probe STOP recovery",
+			run: () => drainTenantLoop(abandonedProbeLoop),
+			recovery: "abandoned probes are checked again after restart",
 		},
 		{
 			name: "live STOP notification",

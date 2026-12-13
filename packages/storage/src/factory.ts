@@ -61,7 +61,7 @@ function s3Options(
 }
 
 export type BrowserFactoryOptions = {
-	/** Readiness-only SDK request timeout + no automatic retry; not a hard I/O deadline. */
+	/** Bound each SDK request and disable retries. Callers own the overall deadline. */
 	readTimeoutMs?: number;
 	/** For cancellable S3 reads, avoid the SDK's separate unabortable CreateSession. */
 	disableS3ExpressSessionAuth?: true;

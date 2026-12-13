@@ -223,6 +223,10 @@ import {
 	tenantService,
 } from "./tenant/scope";
 import {
+	readStorageSecretForSnapshot,
+	StorageCredentialChangedError,
+} from "./tenant/storage-credential";
+import {
 	createSweepConnection,
 	createSweepCoordinator,
 } from "./tenant/sweep-coordinator";
@@ -527,14 +531,17 @@ async function watchBrowser(credentialId: string, source?: WatchSource) {
 	}
 	let secret: Record<string, string>;
 	try {
-		secret = JSON.parse(await credentials.revealSecret(credentialId)) as Record<
-			string,
-			string
-		>;
+		secret = await readStorageSecretForSnapshot(
+			credentials,
+			credentialId,
+			credential,
+		);
 	} catch (error) {
 		if (
 			source &&
-			(error instanceof SyntaxError || error instanceof SecretDecryptError)
+			(error instanceof SyntaxError ||
+				error instanceof SecretDecryptError ||
+				error instanceof StorageCredentialChangedError)
 		)
 			throw new WatchStorageConfigurationError(
 				"Watch storage secret could not be read",
@@ -755,17 +762,15 @@ const editingBrowserFor = async (
 		!matchesExpectedAzureAccount(expectedAccountName, credential)
 	)
 		throw new Error("Editing storage credential unavailable");
-	const snapshot = await credentials.revealVersioned(credentialId);
-	if (
-		snapshot.provider !== credential.provider ||
-		snapshot.updatedAt.getTime() !== credential.updatedAt.getTime()
-	)
-		throw new Error("Editing storage credential changed");
 	return createBrowserForCredential(
 		{
 			provider: credential.provider as BrowserCredential["provider"],
 			config: (credential.config ?? {}) as Record<string, unknown>,
-			secret: JSON.parse(snapshot.secret),
+			secret: await readStorageSecretForSnapshot(
+				credentials,
+				credentialId,
+				credential,
+			),
 		},
 		{
 			readTimeoutMs: 25_000,

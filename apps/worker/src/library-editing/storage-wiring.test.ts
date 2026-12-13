@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
-import { matchesExpectedAzureAccount } from "@bitovp/core";
+import { matchesExpectedAzureAccount, SecretDecryptError } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
+import {
+	readStorageSecretForSnapshot,
+	StorageCredentialChangedError,
+} from "../tenant/storage-credential";
 import { bootstrapDeclarations } from "../testing/bootstrap-declarations";
+import { WatchStorageConfigurationError } from "../watch/event-identity";
 
 const { load } = bootstrapDeclarations(
 	readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
@@ -22,23 +27,40 @@ function setup(accountName: string, changed = false, provider = "AZURE_BLOB") {
 		secret: "{}",
 	}));
 	const open = vi.fn(() => ({}));
-	const service = load(["editingBrowserFor", "processLibraryEditing"], {
-		process: { env: {} },
-		credentials: { get, revealVersioned, revealSecret },
-		prisma: {},
-		gpuGate: {},
-		editingShutdownController: new AbortController(),
-		matchesExpectedAzureAccount,
-		tenantService: (factory: () => unknown) => factory(),
-		createLibraryEditingSweep: (deps: { browserFor: unknown }) =>
-			deps.browserFor,
-		createBrowserForCredential: open,
-	});
+	const service = load(
+		["editingBrowserFor", "processLibraryEditing", "watchBrowser"],
+		{
+			process: { env: {} },
+			credentials: { get, revealVersioned, revealSecret },
+			prisma: {},
+			gpuGate: {},
+			editingShutdownController: new AbortController(),
+			matchesExpectedAzureAccount,
+			readStorageSecretForSnapshot,
+			StorageCredentialChangedError,
+			SecretDecryptError,
+			WatchStorageConfigurationError,
+			tenantService: (factory: () => unknown) => factory(),
+			createLibraryEditingSweep: (deps: { browserFor: unknown }) =>
+				deps.browserFor,
+			createBrowserForCredential: open,
+		},
+	);
 	const browserFor = service.processLibraryEditing as (
 		id: string,
 		expectedAccountName?: string,
 	) => Promise<unknown>;
-	return { get, open, revealSecret, revealVersioned, browserFor };
+	return {
+		get,
+		open,
+		revealSecret,
+		revealVersioned,
+		browserFor,
+		watchBrowser: service.watchBrowser as (
+			id: string,
+			source: unknown,
+		) => Promise<unknown>,
+	};
 }
 
 it.each([
@@ -72,4 +94,16 @@ it("opens the checked account and passes the worker read deadline", async () => 
 		}),
 		expect.objectContaining({ readTimeoutMs: 25000 }),
 	);
+});
+
+it("does not create a Watch Folder reader if the confirmed Azure revision changed", async () => {
+	const test = setup("original", true);
+	await expect(
+		test.watchBrowser("source", {
+			provider: "AZURE_BLOB",
+			accountName: "original",
+		}),
+	).rejects.toBeInstanceOf(WatchStorageConfigurationError);
+	expect(test.open).not.toHaveBeenCalled();
+	expect(test.revealSecret).not.toHaveBeenCalled();
 });

@@ -1299,6 +1299,14 @@ Administrators can open **Manage codec configurations** to create supported conf
 
 In the VOD run dialog, check the input, output prefix, and job name for this run. For Live, check the channel name and scheduling conditions. Make sure the expanded output destination does not overlap another run. The final creation action creates a new job or channel and can start billable work in an external service. Treat it separately from loading or saving a plan. A saved plan referenced by a watch folder cannot be deleted until that reference is removed.
 
+### Importing a batch of work orders
+
+1. On **VOD jobs**, choose **Import work orders** and select a UTF-8 XML or JSON document. The limit is 40 orders and 256 KiB per file. Select a saved VOD template if any order lacks a template ID.
+2. Choose **Preview work orders** and check the source, destination, region, priority and AISA selection. Preview starts no encodings. An incomplete cost estimate leaves part of the cost unknown.
+3. Choose **Queue encoding** for a single order or **Queue all eligible orders** to proceed in document order. Each accepted order can incur charges. Dispatch pauses when delivery is uncertain. Closing the tab stops subsequent launches, but a request already in flight can still succeed.
+
+**If the batch stops**, preview the original document with the same organization, operator, format, mapping, template and AISA selection. Open existing jobs and check their status. After a retry or QC override, wait for a worker to start the new attempt even if the job ID is unchanged. Changing whitespace alone can create a separate batch. To continue after a cancellation or deletion, reconcile all accepted jobs and prepare a new document containing only the outstanding orders.
+
 ### Creating a watch folder
 
 A watch folder creates VOD jobs automatically for input objects in a selected location. It checks for new files periodically by default. Upload events can also start jobs through AWS Lambda, GCS Pub/Sub or Azure Event Grid. VIEWER can browse rules. Creating, enabling, disabling, deleting, and re-encoding require OPERATOR or higher. Keep the worker running and give its storage connection access to the input.

@@ -132,7 +132,11 @@ restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgr
 ## Upgrade Work Order batches on native Linux
 
 `20261213152000_work_order_batches` creates a tenant-scoped receipt table,
-a row security policy and an ownership trigger. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
+a row security policy and an ownership trigger. It also adds
+`EncodingJob.queueGeneration` with an initial value of zero. Retry and QC
+override increment that value when they requeue an existing job. This
+prevents a stale tab from using an earlier delivery acknowledgement while
+the new attempt waits for a worker. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
 returns `WAIT_DEPLOY` for this change from an older release, even when the SQL
 was already applied. Plan a coordinated cutover.
 
@@ -143,7 +147,8 @@ was already applied. Plan a coordinated cutover.
    Stop every writer, take a restorable backup and apply the migration with
    the private administrator configuration.
 3. Verify the migration checksum, `WorkOrderBatch` ownership trigger and
-   forced row security. Replace Web and Worker together with the matching
+   forced row security. Verify that `EncodingJob.queueGeneration` is a
+   non-null integer with default zero. Replace Web and Worker together with the matching
    release. Check runtime readiness before reopening admission and resuming
    native activation. Keep the old Web instances out of service.
 4. Reload the original tabs and preview their unchanged documents first to

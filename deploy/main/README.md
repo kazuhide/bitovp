@@ -118,8 +118,8 @@ leaves existing listeners enabled and makes no changes to external routes.
    application paths behind their existing access controls.
 4. In the repository webhook settings, enable TLS verification, choose
    `application/json`, and subscribe only to workflow runs. A correctly
-   signed ping gets 204. Successful completions of the five supported main
-   push workflows can return 202. A previous attempt, an unrelated event
+   signed ping gets 204. Completions of the five supported main push
+   workflows can return 202 even if a non-required step failed. A previous attempt, an unrelated event
    or a stale delivery gets 204. Signature checks cover the original bytes
    using [GitHub's signature format](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).
    Prevent clock drift. The freshness window is ten minutes, allowing up to

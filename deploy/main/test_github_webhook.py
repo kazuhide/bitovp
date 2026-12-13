@@ -56,6 +56,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.request(), 202)
         self.assertTrue(self.pending.is_file())
 
+    def test_completed_pages_failure_wakes_host_to_check_required_site_job(self):
+        # The optional publishing step can fail after the required site-check.
+        self.run.update(name="Pages", conclusion="failure")
+        self.assertEqual(self.request(), 202)
+        self.assertTrue(self.pending.is_file())
+
     def test_concurrent_redelivery_queues_once(self):
         with ThreadPoolExecutor(max_workers=4) as workers:
             results = list(workers.map(lambda _: self.request(), range(6)))
@@ -65,7 +71,7 @@ class WorkflowTest(unittest.TestCase):
     def test_signed_ping_and_irrelevant_deliveries_do_not_queue(self):
         self.assertEqual(self.request({"repository": self.repo}, kind="ping"), 204)
         for field, value in (
-            ("status", "requested"), ("conclusion", "failure"), ("name", "other"),
+            ("status", "requested"), ("name", "other"),
             ("head_branch", "topic"), ("event", "pull_request"), ("head_sha", "a"),
             ("head_repository", {**self.repo, "id": 1}), ("run_attempt", 0), ("id", True),
             ("head_repository", None), ("head_repository", {**self.repo, "full_name": "owner/fork"}),

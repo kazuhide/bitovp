@@ -63,8 +63,10 @@ def matches(repository):
 
 def completion(event, now):
     run = event.get("workflow_run")
+    # A workflow can fail after its required jobs passed. Only the host
+    # can decide whether all required checks for current main are green.
     if (not matches(event.get("repository")) or not isinstance(run, dict)
-            or not matches(run.get("head_repository")) or run.get("conclusion") != "success"
+            or not matches(run.get("head_repository"))
             or not isinstance(run.get("name"), str)
             or not candidate("workflow_run", event, "refs/heads/main", None)):
         return None

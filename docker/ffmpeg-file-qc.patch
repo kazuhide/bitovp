@@ -25,10 +25,26 @@
      { "metadata", "inject metadata in the filtergraph", OFFSET(metadata), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, A|V|F },
      { "peak", "set peak mode", OFFSET(peak_mode), AV_OPT_TYPE_FLAGS, {.i64 = PEAK_MODE_NONE}, 0, INT_MAX, A|F, .unit = "mode" },
          { "none",   "disable any peak mode",   0, AV_OPT_TYPE_CONST, {.i64 = PEAK_MODE_NONE},          INT_MIN, INT_MAX, A|F, .unit = "mode" },
-@@ -674,6 +678,18 @@
+@@ -674,6 +678,34 @@
      return maxpeak;
  }
 
++/* A sliding sum can become slightly negative once the last loud sample
++ * leaves a silent window. Rebuild it from the squared samples already
++ * stored in the window. Keep non-finite observations visible to QC. */
++static double qc_rebuild_power(const EBUR128Context *ctx, struct integrator *window)
++{
++    double power = 1e-12; /* same initial value as COMPUTE_LOUDNESS */
++    for (int ch = 0; ch < ctx->nb_channels; ch++) {
++        double sum = 0.0;
++        for (int i = 0; i < window->cache_size; i++)
++            sum += window->cache[i * ctx->nb_channels + ch];
++        window->sum[ch] = sum;
++        power += ctx->ch_weighting[ch] * sum;
++    }
++    return power;
++}
++
 +static void log_loudness(AVFilterContext *ctx, int level, const char *message)
 +{
 +    const EBUR128Context *ebur128 = ctx->priv;
@@ -44,7 +60,7 @@
  static int filter_frame(AVFilterLink *inlink, AVFrame *insamples)
  {
      int ret;
-@@ -747,6 +763,8 @@
+@@ -747,12 +779,16 @@
                               ctx->outputs[ebur128->do_video]->time_base);
 
              ebur128->sample_count = 0;
@@ -53,7 +69,15 @@
 
  #define COMPUTE_LOUDNESS(m, time) do {                                              \
      if (ebur128->i##time.filled) {                                                  \
-@@ -943,31 +961,35 @@
+         /* weighting sum of the last <time> ms */                                   \
+         for (int ch = 0; ch < nb_channels; ch++)                                    \
+             power_##time += ebur128->ch_weighting[ch] * ebur128->i##time.sum[ch];   \
++        if (ebur128->framelog_qc && power_##time < 0 && isfinite(power_##time))     \
++            power_##time = qc_rebuild_power(ebur128, &ebur128->i##time);            \
+         power_##time /= I##time##_BINS(inlink->sample_rate);                        \
+     }                                                                               \
+     loudness_##time = LOUDNESS(power_##time);                                       \
+@@ -943,31 +979,35 @@
              }
 
              if (ebur128->loglevel != AV_LOG_QUIET) {
@@ -112,7 +136,7 @@
              }
          }
      }
-@@ -1059,31 +1081,38 @@
+@@ -1059,31 +1099,38 @@
      }
 
      if (ebur128->nb_channels > 0) {

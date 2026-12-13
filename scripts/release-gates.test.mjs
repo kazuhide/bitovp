@@ -19,6 +19,93 @@ import {
 	runGates,
 } from "./release-gates.mjs";
 
+test("review command reclaims only unchanged disposable worktrees, retaining failures and local evidence", () => {
+	const temp = mkdtempSync(join(tmpdir(), "review-command-"));
+	const root = join(temp, "repo");
+	mkdirSync(root);
+	const git = (...args) =>
+		execFileSync("git", args, { cwd: root, encoding: "utf8" });
+	try {
+		git("init", "-q");
+		mkdirSync(join(root, "scripts"));
+		const script = "scripts/review-worktree.sh";
+		writeFileSync(
+			join(root, script),
+			readFileSync(new URL("./review-worktree.sh", import.meta.url)),
+		);
+		writeFileSync(
+			join(root, ".gitignore"),
+			"node_modules/\npackages/db/generated/\n*.log\n",
+		);
+		writeFileSync(join(root, "pnpm-lock.yaml"), "test");
+		for (const dir of ["packages/core", "packages/db", "apps/web"]) {
+			mkdirSync(join(root, dir), { recursive: true });
+			writeFileSync(join(root, dir, "package.json"), "{}");
+		}
+		git("add", ".");
+		git(
+			"-c",
+			"user.name=Fixture",
+			"-c",
+			"user.email=fixture@example.test",
+			"commit",
+			"-qm",
+			"seed",
+		);
+		for (const dir of [
+			"node_modules/.pnpm",
+			"packages/db/node_modules/.bin",
+			"apps/web/node_modules/.bin",
+			"apps/web/node_modules/@bitovp",
+		])
+			mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "node_modules/.pnpm/lock.yaml"), "test");
+		writeFileSync(
+			join(root, "packages/db/node_modules/.bin/prisma"),
+			"#!/bin/sh\nmkdir -p generated/client\n",
+			{ mode: 0o755 },
+		);
+		writeFileSync(
+			join(root, "apps/web/node_modules/.bin/vitest"),
+			"#!/bin/sh\nexit 0\n",
+			{ mode: 0o755 },
+		);
+		symlinkSync(
+			"../../../../packages/core",
+			join(root, "apps/web/node_modules/@bitovp/core"),
+		);
+		const run = (command) =>
+			spawnSync(
+				"bash",
+				[script, "--run", "HEAD", "--", "bash", "-c", command],
+				{ cwd: root, encoding: "utf8", env: { ...process.env, TMPDIR: temp } },
+			);
+		const before = git("worktree", "list", "--porcelain");
+		const failed = run("exit 23");
+		assert.equal(failed.status, 23, failed.stderr);
+		assert.equal(git("worktree", "list", "--porcelain"), before);
+		const ok = run("true");
+		assert.equal(ok.status, 0, ok.stderr);
+		assert.equal(git("worktree", "list", "--porcelain"), before);
+		for (const command of [
+			"echo keep > evidence.log",
+			"echo keep > local.txt",
+			"echo keep >> .gitignore",
+			"git switch -c review-edits",
+		]) {
+			const result = run(command);
+			assert.equal(result.status, 1, result.stderr);
+			assert.match(result.stderr, /preserved for inspection/);
+		}
+		assert.equal(
+			git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length,
+			5,
+		);
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+});
+
 test("review Biome guard rejects zero processed files even with exit zero and preserves failures", () => {
 	const root = mkdtempSync(join(tmpdir(), "review-biome-test-"));
 	const wrapper = new URL("./review-worktree.sh", import.meta.url).pathname;

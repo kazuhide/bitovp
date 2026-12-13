@@ -27,14 +27,15 @@
 # on that isolated standalone exact-tree run; reviewers should say so rather
 # than report a red from this linked worktree.
 #
-# Usage: scripts/review-worktree.sh <ref> [dir]
+# Usage: scripts/review-worktree.sh --run <ref> -- <foreground-command> [args...]
+#        scripts/review-worktree.sh <ref> [dir]
 #        scripts/review-worktree.sh --check [Biome paths/options]
 #   ref  branch/commit the agent should review
 #   dir  worktree location (default: ${TMPDIR:-/tmp}/bitovp-review-<shortsha>)
 #
 # Cleanup (after the agent is DONE — never while it runs; a pruned worktree
 # under a live agent once put its `git checkout` in the main tree):
-#   git worktree remove --force <dir>
+#   git worktree remove <dir>
 set -euo pipefail
 
 if [ "${1:-}" = "--check" ]; then
@@ -49,11 +50,45 @@ if [ "${1:-}" = "--check" ]; then
 	fi
 	printf '%s\n' "$output"
 	[ "$status" -eq 0 ] || exit "$status"
-	if ! printf '%s\n' "$output" | grep -Eq '^Checked [1-9][0-9]* files? in '; then
+	if ! grep -Eq '^Checked [1-9][0-9]* files? in ' <<<"$output"; then
 		echo "FAIL: Biome did not confirm a positive processed file population" >&2
 		exit 1
 	fi
 	exit 0
+fi
+
+if [ "${1:-}" = "--run" ]; then
+	if [ "$#" -lt 4 ] || [ "$3" != "--" ]; then
+		echo "usage: scripts/review-worktree.sh --run <ref> -- <command> [args...]" >&2
+		exit 2
+	fi
+	review_root="$(git rev-parse --show-toplevel)"
+	review_head="$(git rev-parse --verify --end-of-options "$2^{commit}")"
+	shift 3
+	review_dir="$(mktemp -d "${TMPDIR:-/tmp}/bitovp-review.XXXXXXXX")"
+	review_tree="$review_dir/source"
+	# shellcheck disable=SC2329 # EXIT trap invokes this after the foreground command.
+	cleanup_review() {
+		local result=$?
+		# A reviewer can commit, switch branches or leave local evidence.
+		# Only reclaim our original detached tree, without --force.
+		if [ -e "$review_tree/.git" ]; then
+			if [ "$(git -C "$review_tree" rev-parse HEAD)" != "$review_head" ] ||
+				git -C "$review_tree" symbolic-ref -q HEAD >/dev/null ||
+				! git -C "$review_tree" ls-files --others --ignored --exclude-standard --directory |
+					awk '!/^((apps|packages)\/[[:alnum:]_-]+\/)?(node_modules|\.turbo)\/$|^packages\/db\/generated\/$|^(apps|packages)\/[[:alnum:]_-]+\/tsconfig\.tsbuildinfo$/ { unexpected=1 } END { exit unexpected }' ||
+				! git -C "$review_root" worktree remove "$review_tree"; then
+				echo "Review tree preserved for inspection: $review_tree" >&2
+				if [ "$result" -eq 0 ]; then result=1; fi
+			fi
+		fi
+		rmdir "$review_dir" 2>/dev/null || true
+		exit "$result"
+	}
+	trap 'cleanup_review' EXIT
+	bash "$review_root/scripts/review-worktree.sh" "$review_head" "$review_tree"
+	(cd "$review_tree" && "$@")
+	exit $?
 fi
 
 REF="${1:?usage: scripts/review-worktree.sh <ref> [dir]}"
@@ -63,11 +98,9 @@ TMPBASE="${TMPDIR:-/tmp}"
 WT="${2:-${TMPBASE%/}/bitovp-review-$SHA}"
 
 if [ -e "$WT" ]; then
-	echo "refusing: $WT already exists (git worktree remove --force '$WT' first)" >&2
+	echo "refusing: $WT already exists (git worktree remove '$WT' first)" >&2
 	exit 1
 fi
-# A registered-but-deleted worktree also blocks creation and -e cannot see it.
-git -C "$ROOT" worktree prune
 
 # Linking is also unsafe when the owner checkout has not been reinstalled after
 # its own lockfile changed. pnpm records the dependency graph used for
@@ -86,7 +119,7 @@ git -C "$ROOT" worktree add --detach "$WT" "$REF"
 # every future run at the refusal above (stack review, I7).
 cleanup_on_fail() {
 	echo "setup failed — removing the half-built worktree" >&2
-	git -C "$ROOT" worktree remove --force "$WT" 2>/dev/null || true
+	git -C "$ROOT" worktree remove "$WT" 2>/dev/null || true
 }
 trap cleanup_on_fail ERR
 
@@ -176,7 +209,7 @@ done
 }
 if [ "$fail" -ne 0 ]; then
 	echo "worktree is NOT safe to review in; removing it" >&2
-	git -C "$ROOT" worktree remove --force "$WT"
+	git -C "$ROOT" worktree remove "$WT"
 	exit 1
 fi
 
@@ -194,5 +227,5 @@ Reviewer contract:
   - count populations: 'Test Files N passed (N)' — compare N against main's;
     a silently smaller N means part of the suite never ran (this has happened:
     22 files / 217 tests were once absent and everything looked green)
-  - when DONE (not before): git worktree remove --force '$WT'
+  - when DONE (not before): git worktree remove '$WT'
 EOF

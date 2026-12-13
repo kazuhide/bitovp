@@ -30,6 +30,13 @@ def is_deployment_peer(peer):
 def receive(source, response, inbox=INBOX, *, authorize):
     if source.readline(len(REQUEST)) != REQUEST or not authorize():
         return
+    enqueue(inbox)
+    response.write(ACKNOWLEDGMENT)
+    response.flush()
+
+
+def enqueue(inbox):
+    """Coalesce authorized wake-ups into a single durable marker."""
     directory = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
@@ -46,8 +53,6 @@ def receive(source, response, inbox=INBOX, *, authorize):
         os.fsync(directory)
     finally:
         os.close(directory)
-    response.write(ACKNOWLEDGMENT)
-    response.flush()
 
 
 if __name__ == "__main__":

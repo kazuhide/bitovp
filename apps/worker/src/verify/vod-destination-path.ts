@@ -52,12 +52,18 @@ export function muxingDestinationPath(path: string, muxing?: ExpectedMuxing) {
 	);
 }
 
-/** Image numbering is a filename policy. It never applies to a watch prefix. */
-export function imagePathMatcher(dir: PathPattern, filename: string) {
+/** Thumbnail positions can contain a fractional second (for example 25_5).
+ * Sprite indices are integers. Both policies apply only to the filename. */
+export function imagePathMatcher(
+	dir: PathPattern,
+	filename: string,
+	kind: "thumbnail" | "sprite",
+) {
 	const { directoryOf } = vodDestinationPath(dir.pattern, dir.templated);
 	const matches = createFilenameMatcher(filename, {
 		policyTokens: true,
 		randomTokens: false,
+		thumbnailPosition: kind === "thumbnail",
 	});
 	return (key: string) => {
 		const folder = directoryOf(key);

@@ -4831,7 +4831,7 @@ async function verifyDashFileReferences(
 	}
 	for (const [index, sprite] of (manifest.dashSprites ?? []).entries()) {
 		const sid = `${id}:sprite:${index}`;
-		const matches = imagePathMatcher(sprite.dir, sprite.filename);
+		const matches = imagePathMatcher(sprite.dir, sprite.filename, "sprite");
 		const references = (row: ParsedDash["representations"][number]) =>
 			row.imageUris?.length ? row.imageUris : row.baseUrl ? [row.baseUrl] : [];
 		const match = available.findIndex(
@@ -5729,7 +5729,7 @@ export async function verifyArtefacts(
 
 	for (const thumb of expected.thumbnails) {
 		const listed = await deps.listAll(thumb.outputKey, thumb.dir.prefix);
-		const matches = imagePathMatcher(thumb.dir, thumb.pattern);
+		const matches = imagePathMatcher(thumb.dir, thumb.pattern, "thumbnail");
 		const hits = listed.filter(
 			(object) =>
 				(object.size === undefined || object.size > 0) &&
@@ -5765,7 +5765,7 @@ export async function verifyArtefacts(
 			sprite.dir.templated,
 		);
 		const matches = sprite.spriteName
-			? imagePathMatcher(sprite.dir, sprite.spriteName)
+			? imagePathMatcher(sprite.dir, sprite.spriteName, "sprite")
 			: undefined;
 		const images = listed.filter(({ key }) => {
 			if (matches) return matches(key);

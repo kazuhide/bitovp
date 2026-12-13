@@ -265,6 +265,64 @@ it("keeps a bare random-looking thumbnail token literal", async () => {
 	}
 });
 
+it("recognizes position-based thumbnail names without widening sprite or directory matching", async () => {
+	const raw = fixture("plan", "fixed-bitrate-hls-on-aws");
+	raw.muxings = raw.muxings.slice(0, 1);
+	raw.manifests = [];
+	raw.thumbnails = [
+		{
+			key: "still",
+			streamKey: raw.renditions[0].key,
+			height: 180,
+			pattern: "still_%number%.jpg",
+			positions: [3, 5, 25.5],
+			unit: "SECONDS",
+			destination: { outputKey: raw.outputs[0].key, path: "out/thumbs/" },
+		},
+	];
+	const expected = compileExpectedArtefacts(encodingPlanSchema.parse(raw));
+	const thumb = expected.thumbnails[0];
+	if (!thumb) throw new Error("Expected the thumbnail fixture");
+	const sprites = [
+		{
+			spriteKey: "sprite",
+			streamKey: thumb.streamKey,
+			outputKey: thumb.outputKey,
+			dir: thumb.dir,
+			spriteName: "still_%number%.jpg",
+		},
+	];
+	const keys = ["3_0", "5_0", "25_5"].map(
+		(value) => `out/thumbs/still_${value}.jpg`,
+	);
+	const verified = await verifyArtefacts(
+		{ ...expected, sprites },
+		depsFor(keys),
+	);
+	expect(verified.checks).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: "thumbnails:still", verdict: "PASS" }),
+			expect.objectContaining({ id: "sprites:sprite:images", verdict: "FAIL" }),
+		]),
+	);
+	for (const extra of ["25_", "_5", "25_5_0", "25.5", "25/5"]) {
+		const mixed = await verifyArtefacts(
+			expected,
+			depsFor([...keys.slice(0, 2), `out/thumbs/still_${extra}.jpg`]),
+		);
+		expect(mixed.checks.find((c) => c.id === "thumbnails:still")?.verdict).toBe(
+			"FAIL",
+		);
+	}
+	const stale = await verifyArtefacts(expected, {
+		...depsFor(keys),
+		foreignKeyFilter: (key) => key === keys[0],
+	});
+	expect(stale.checks.find((c) => c.id === "thumbnails:still")?.verdict).toBe(
+		"FAIL",
+	);
+});
+
 it("checks interval thumbnails without assuming a fixed image count", async () => {
 	const raw = fixture("plan", "fixed-bitrate-hls-on-aws");
 	raw.muxings = raw.muxings.slice(0, 1);
@@ -292,6 +350,7 @@ it("checks interval thumbnails without assuming a fixed image count", async () =
 			"PASS",
 		],
 		[["out/thumbs/other.jpg"], "FAIL"],
+		[["out/thumbs/thumbnail-4_5.jpg"], "PASS"],
 		[["out/thumbs/old-run/thumbnail-001.jpg"], "FAIL"],
 	] as const) {
 		const report = await verifyArtefacts(expected, depsFor([...keys]));

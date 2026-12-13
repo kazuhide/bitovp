@@ -276,6 +276,14 @@ Without a cursor it rebuilds the full window.
 
 Each origin playlist request has five seconds to receive the entire body.
 
+For Watch Folders, `QUEUED`, `RUNNING` and `AWAITING_QC` all occupy a
+slot. A job waiting for QC still owns its deferred manifest delivery.
+Check the linked job before retrying or re-arming. A re-arm replaces the
+previous attempt for that upload. Deleting history can remove the evidence
+needed to authorize a retry. Keep the rule and receipt until the job has
+settled, even if the rule is disabled. If a handoff is uncertain, reconcile
+the queue and the recorded job before authorizing a new encoding.
+
 A Watch Folder polling page has a 15-second deadline including connection
 setup. The storage client also receives a five-second request timeout.
 When the deadline expires, the worker discards late results, disposes of

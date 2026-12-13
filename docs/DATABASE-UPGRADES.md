@@ -145,6 +145,29 @@ was already applied. Plan a coordinated cutover.
 1. Pause native activation, close admission and drain pending work. Reconcile
    earlier Work Order submissions with their VOD job IDs while the original
    tabs and files are available. The old database has no document-to-seed map.
+   While the original worker is available, check for pending Watch Folder
+   handoffs with the private migration administrator. The query must see
+   all organizations. PostgreSQL will reject a partially filtered view.
+
+   ```sql
+   BEGIN READ ONLY;
+   SET LOCAL row_security = off;
+   SELECT count(*) AS queued_watch_jobs
+     FROM "WatchedObject" AS receipt
+     JOIN "EncodingJob" AS job ON job.id = receipt."encodingJobId"
+       AND job."organizationId" = receipt."organizationId"
+    WHERE job.status = 'QUEUED';
+   COMMIT;
+   ```
+
+   Proceed when the count is zero. An earlier S3 receipt may have committed
+   before Redis received the job. Let the original worker reconcile the
+   handoff and check the linked job before requesting any further encoding.
+   The generation migration repeats this check under a lock and aborts
+   if a linked job remains queued. If that happens, keep admission closed
+   and restore the pre-upgrade database and matching services for recovery.
+   Keep the receipts intact. Resetting a generation or re-arming an upload
+   can cause duplicate billing.
 2. Follow the [existing database procedure](#before-upgrading-an-existing-database).
    Stop every writer, take a restorable backup and apply the migration with
    the private administrator configuration.
@@ -304,7 +327,8 @@ reconciling any publication or encoding created after the backup.
 `20261213143000_cloud_watch_events` adds trigger modes, an Azure account
 binding and revised activation rules. Queued polling jobs also retain their
 upload receipts during handoff. Deleting only their history or rule returns
-HTTP 409 until the job leaves the queue. The [native updater](../deploy/main/README.md#cutover-and-database-recovery)
+HTTP 409 until the job leaves the queue. A job awaiting QC still owns
+its slot until it finishes or fails delivery. The [native updater](../deploy/main/README.md#cutover-and-database-recovery)
 returns `WAIT_DEPLOY` from a release without this migration, even after
 manual SQL application. Use the [coordinated native cutover](#add-structural-file-qc-acquisition)
 with the matching, reviewed Web and Worker builds.

@@ -407,6 +407,88 @@ describe("VOD render collection lease", () => {
 		expect(f.row.renders).toEqual([]);
 	});
 
+	it("retains every positive clip page before the next page fails, even after an empty observation", async () => {
+		const f = fixture(() => {});
+		const empty = { items: [], totalCount: 0 };
+		f.provider.clips.mockResolvedValueOnce(empty);
+		await f.sweep();
+		f.advance(4 * 60_000);
+		const items = Array.from({ length: 100 }, (_, index) => ({
+			clipId: `page-${index}`,
+			initialRenderId: `initial-${index}`,
+		}));
+		const expected = {
+			since: f.now(),
+			clipIds: items.map((clip) => clip.clipId),
+		};
+		let beforeFailure: typeof f.row.deliveryWait = null;
+		f.provider.clips
+			.mockResolvedValueOnce({ items, totalCount: 101 })
+			.mockImplementationOnce(async () => {
+				beforeFailure = structuredClone(f.row.deliveryWait);
+				throw new Error("lost second page");
+			})
+			.mockResolvedValue(empty);
+		f.provider.renders.mockRejectedValue(new Error("not ready"));
+		await f.sweep();
+		expect(beforeFailure).toEqual(expected);
+		expect(f.row).toMatchObject({ state: "RUNNING", deliveryWait: expected });
+		f.advance(5 * 60_000);
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "RUNNING", deliveryWait: expected });
+		f.advance(25 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
+	});
+
+	it("keeps media from short listings without using them to prove complete delivery", async () => {
+		const f = fixture(() => {});
+		const clip = { clipId: "clip-0", initialRenderId: "render-clip-0" };
+		f.provider.clips.mockResolvedValue({ items: [clip], totalCount: 2 });
+		await f.sweep();
+		expect(f.row).toMatchObject({
+			state: "RUNNING",
+			deliveryWait: { clipIds: ["clip-0"] },
+			renders: [{ clipId: "clip-0" }],
+		});
+		f.advance(30 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
+		expect(f.row.renders).toMatchObject([{ clipId: "clip-0" }]);
+	});
+
+	it("retains verified media from a partial render page and waits for a complete read", async () => {
+		const f = fixture(() => {});
+		const render = f.provider.renders.getMockImplementation();
+		if (!render) throw new Error("missing render fixture");
+		f.provider.renders.mockImplementationOnce(async (parent, job, clip) => ({
+			...(await render(parent, job, clip)),
+			totalCount: 2,
+		}));
+		await f.sweep();
+		const ready = f.clipIds.map((clipId) => ({ clipId }));
+		expect(f.row).toMatchObject({ state: "RUNNING", renders: ready });
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "FINISHED", renders: ready });
+	});
+
+	it("keeps later verified clips through the deadline when the first render list always fails", async () => {
+		const f = fixture(() => {});
+		const render = f.provider.renders.getMockImplementation();
+		if (!render) throw new Error("missing render fixture");
+		f.provider.renders.mockImplementation(async (parent, job, clip) => {
+			if (clip === "clip-0") throw new Error("first clip unavailable");
+			return render(parent, job, clip);
+		});
+		const ready = f.clipIds.slice(1).map((clipId) => ({ clipId }));
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "RUNNING", renders: ready });
+		expect(f.headObject).toHaveBeenCalledTimes(4);
+		f.advance(30 * 60_000);
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "FAILED", renders: ready });
+	});
+
 	it("preserves verified renders when a later read fails and the listing then becomes unavailable", async () => {
 		const f = fixture(() => {});
 		const render = f.provider.renders.getMockImplementation();
@@ -416,12 +498,15 @@ describe("VOD render collection lease", () => {
 			.mockRejectedValueOnce(new Error("second clip unavailable"));
 		await f.sweep();
 		expect(f.row.state).toBe("RUNNING");
-		expect(f.row.renders).toMatchObject([{ clipId: "clip-0" }]);
+		const verified = f.clipIds
+			.filter((id) => id !== "clip-1")
+			.map((clipId) => ({ clipId }));
+		expect(f.row.renders).toMatchObject(verified);
 		f.provider.clips.mockRejectedValue(new Error("clip listing unavailable"));
 		f.advance(30 * 60_000);
 		await f.sweep();
 		expect(f.row.state).toBe("FAILED");
-		expect(f.row.renders).toMatchObject([{ clipId: "clip-0" }]);
+		expect(f.row.renders).toMatchObject(verified);
 	});
 
 	it("abandons the observation and render reads if the lease expires during listing", async () => {

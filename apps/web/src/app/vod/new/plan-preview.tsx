@@ -124,7 +124,9 @@ export function useAzurePreview(
 	candidate: PlanEvaluation,
 	accounts: ReadonlyMap<string, string>,
 ): PlanEvaluation {
-	const [reviewed, setReviewed] = useState(() => new Map<string, string>());
+	const [reviewed, setReviewed] = useState<ReadonlyMap<string, string>>(
+		() => new Map(),
+	);
 	const next = new Map<string, string>();
 	let rotated = false;
 	if (candidate.ok) {

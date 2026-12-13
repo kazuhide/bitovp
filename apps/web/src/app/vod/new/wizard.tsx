@@ -1047,21 +1047,22 @@ export function VodWizard({
 					? { standaloneVodAnalysis: analysisRequest.data }
 					: {}),
 			};
-			if (plan === authored)
-				return () => creation.submit<{ id: string }>(request);
 			// Keep one intent across credential refreshes. Pending starts from
 			// before account binding can only be looked up, never re-posted.
-			return () =>
-				creation.submit<{ id: string }>(
-					{ ...request, bindAzureOutputs: true },
-					() => ({ ...request, plan }),
-					{
-						legacy: {
-							intent: request,
-							request: () => ({ body: request, replayOnly: true }),
-						},
-					},
-				);
+			const args: Parameters<typeof creation.submit> =
+				plan === authored
+					? [request]
+					: [
+							{ ...request, bindAzureOutputs: true },
+							() => ({ ...request, plan }),
+							{
+								legacy: {
+									intent: request,
+									request: () => ({ body: request, replayOnly: true }),
+								},
+							},
+						];
+			return () => creation.submit<{ id: string }>(...args);
 		},
 		() =>
 			!imported && !jsonLoadedForEditing ? draft.afterSubmission() : undefined,

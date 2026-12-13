@@ -39,6 +39,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | Operation | Input contract | Result |
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
+| `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `sampledFieldOrder` | Requested interval, positive rational video time base, bounded candidate frames with optional integer PTS and decoder flags | `SAMPLED` point observations with optional field order, or `null` for invalid window, time base or candidate count |
 | `artifactConstraint` | `ArtifactCheck` with a normalized scalar and optional regex evidence | `pass`, `unmeasuredFail`, `skippedOptional` or a tagged failure |
 | `artifactFinding` | Artifact constraint outcome and configured severity | Effective finding severity or `null` for a passing or skipped check |
@@ -122,6 +123,25 @@ eligible when the process succeeds, ends progress, has no decode or unscoped
 error, and the audio track has verified decoder EOF and measurement receipts.
 The proof uses normalized stream indices and evidence. Native tests exercise
 diagnostic attribution and the decoder and filter receipts.
+
+## ADM assignment evidence
+
+The browser adapter reads RIFF, RF64 and BW64 metadata with a 2 MiB total
+budget, 256 chunks and at most 1,024 populated assignments. It skips the
+PCM data payload. The check covers explicit assignment references in
+uncompressed UTF-8 XML and PCM at 16, 24 or 32 bits. Unsupported layouts
+and incomplete metadata remain unavailable. This check does not establish
+ADM schema conformance, renderability or signal quality.
+
+The oracle receives normalized references following
+[ITU-R BS.2088-2 §8](https://www.itu.int/rec/R-REC-BS.2088-2-202511-I/en),
+[ITU-R BS.2076-3 §6](https://www.itu.int/rec/R-REC-BS.2076-3-202502-I/en)
+and [EBU audioTrackUID](https://adm.ebu.io/guidelines/reference/adm_elements/audio_track_uid.html).
+Its proofs cover complete one-based physical channel allocation, distinct
+UIDs in both lists, the absence of orphan XML UIDs and the agreement of
+each assignment with its XML record. Multiple UIDs can share a track.
+The adapter tests separately exercise byte bounds, XML parsing and
+normalization.
 
 ## Integration evidence
 

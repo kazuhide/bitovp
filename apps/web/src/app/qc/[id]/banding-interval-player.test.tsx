@@ -1,7 +1,11 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
-import { BandingIntervalPlayer } from "./banding-interval-player";
+import {
+	BandingIntervalPlayer,
+	type IntervalTransport,
+} from "./banding-interval-player";
 
 const range = { startSeconds: 1.125, endSeconds: 1.375 };
 let callbacks: VideoFrameRequestCallback[];
@@ -335,4 +339,38 @@ describe("CAMBI interval playback", () => {
 		);
 		expect(play).not.toHaveBeenCalled();
 	});
+});
+
+it("synchronizes the optional QC transport to the presentation origin inside the authorized interval only", async () => {
+	const transport = createRef<IntervalTransport>();
+	const onPosition = vi.fn();
+	const view = renderWithQuery(
+		<BandingIntervalPlayer
+			url="/measured.mp4"
+			label="clip"
+			range={range}
+			onClose={() => {}}
+			frameInterval={1 / 25}
+			transport={transport}
+			onPosition={onPosition}
+		/>,
+	);
+	expect(transport.current?.seek(1.2)).toBe(false);
+	firstFrame();
+	const video = screen.getByLabelText("clip") as HTMLVideoElement;
+	await act(async () => fireEvent.canPlay(video));
+	act(() => {
+		expect(transport.current?.seek(1.2)).toBe(true);
+	});
+	expect(video.currentTime).toBeCloseTo(1.7);
+	fireEvent.timeUpdate(video);
+	expect(onPosition).toHaveBeenCalledWith(1.2);
+	for (const time of [1.124, 1.375, Number.NaN])
+		expect(transport.current?.seek(time)).toBe(false);
+	fireEvent.click(
+		screen.getByRole("button", { name: "Forward one frame interval" }),
+	);
+	expect(video.currentTime).toBeCloseTo(1.74);
+	view.unmount();
+	expect(transport.current).toBeNull();
 });

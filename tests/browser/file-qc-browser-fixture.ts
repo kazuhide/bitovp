@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import {
 	type Browser,
 	type BrowserContext,
@@ -9,6 +10,7 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
+import { admFixture } from "../../apps/web/src/app/qc/files/adm/fixture";
 import { FEATURE_FLAGS_KEY } from "../../packages/core/src/settings/feature-flags";
 import { verificationRequestSha256 } from "../../packages/core/src/verify/resource-intent";
 import { installedFileQcObject } from "../../scripts/installed-gui-media.mjs";
@@ -75,6 +77,57 @@ async function download(page: Page, link: Locator, extension: string) {
 	} finally {
 		await file.delete();
 	}
+}
+
+async function verifyAdmReferences(page: Page) {
+	const name = "ADM BWF inspection";
+	await page.getByRole("button", { name, exact: true }).click();
+	const inspector = page.getByRole("region", { name, exact: true });
+	const input = inspector.locator('input[type="file"]');
+	const stereo = admFixture({ container: "BW64" });
+	await input.setInputFiles({
+		name: "stereo.bw64",
+		mimeType: "audio/wav",
+		buffer: Buffer.from(stereo),
+	});
+	await expect(
+		inspector.getByText("Track references match", { exact: true }),
+	).toBeVisible();
+	const artifact = await download(
+		page,
+		inspector.getByRole("button", { name: "Download inspection JSON" }),
+		".json",
+	);
+	const report = JSON.parse(artifact.toString());
+	expect(report).toMatchObject({
+		scope: "ADM_TRACK_REFERENCES",
+		status: "matched",
+		container: "BW64",
+		channels: 2,
+		tracks: [{ uid: "ATU_00000001" }, { uid: "ATU_00000002" }],
+	});
+	expect(report.bytesRead).toBeLessThan(stereo.length);
+	await input.setInputFiles({
+		name: "conflicting.wav",
+		mimeType: "audio/wav",
+		buffer: Buffer.from(
+			admFixture({
+				xml: (xml) => xml.replace("AT_00010002_01", "AT_00010003_01"),
+			}),
+		),
+	});
+	await expect(
+		inspector.getByText("Inconsistent track references", { exact: true }),
+	).toBeVisible();
+	await inspector.getByRole("checkbox", { name: "Unverified only" }).check();
+	await expect(
+		inspector.getByRole("cell", { name: "ATU_00000001" }),
+	).toHaveCount(0);
+	await expect(
+		inspector.getByRole("cell", { name: "ATU_00000002" }),
+	).toBeVisible();
+	await inspector.getByRole("button", { name: "Clear file" }).click();
+	await expect(inspector.getByRole("table")).toHaveCount(0);
 }
 
 async function verifyRemediationViewer(
@@ -345,6 +398,7 @@ export async function verifyFileQcBrowser(
 	const lease = randomUUID();
 	const otherOrgId = randomUUID();
 	const reportPath = `/api/file-qc/jobs/${id}`;
+	const seriesPath = `${reportPath}?series=audio&track=0`;
 	const findingPath = `${reportPath}/findings/${findingId}`;
 	const previewPath = `${findingPath}/preview`;
 	const orgParam = "expectedOrganizationId";
@@ -459,6 +513,7 @@ export async function verifyFileQcBrowser(
 		};
 		const structuralProbe = {
 			container: { formats: ["mp4"], startMs: 0, durationMs: 3000 },
+			audio: [{ index: 1, codec: "aac", channels: 2, sampleRate: 48000 }],
 			video: [
 				{
 					index: 0,
@@ -488,7 +543,45 @@ export async function verifyFileQcBrowser(
 				mediaInfoVersion: null,
 			},
 		};
+		const loudness = [
+			{
+				atMs: 950,
+				momentaryCentiLufs: -2410,
+				shortTermCentiLufs: null,
+				integratedCentiLufs: -2350,
+			},
+			{
+				atMs: 1950,
+				momentaryCentiLufs: -2270,
+				shortTermCentiLufs: null,
+				integratedCentiLufs: -2320,
+			},
+			{
+				atMs: 2950,
+				momentaryCentiLufs: -2290,
+				shortTermCentiLufs: -2310,
+				integratedCentiLufs: -2310,
+			},
+		];
+		const phase = [
+			{ atMs: 0, correlationMilli: 910 },
+			{ atMs: 1000, correlationMilli: -730 },
+			{ atMs: 2000, correlationMilli: 560 },
+		];
 		const summary = {
+			completed: true,
+			progress: { ended: true },
+			processErrors: { count: 0 },
+			durationMs: 3000,
+			truncated: { samples: 0 },
+			audio: [
+				{
+					track: { stream: 1, isDolbyE: false },
+					loudnessSampleCount: loudness.length,
+					phaseSampleCount: phase.length,
+					loudness: { integratedCentiLufs: -2310, truePeakCentiDbTp: -190 },
+				},
+			],
 			artifactConstraintResults: [
 				{ ...artifactConstraints[0], outcome: "unmeasuredFail" },
 			],
@@ -516,6 +609,9 @@ VALUES (${sqlText(orgId)}, '${id}', 'OUTPUT', 'FINISHED', 'FAIL', '${verificatio
   ${sqlText(credentialId)}, 's3:aws', ${sqlText(target.bucket)}, ${sqlText(NAME)}, ${sqlJson(identity)},
   '${result.sha256}', ${result.bytes}, '${profileId}', 1, ${sqlJson({ ...snapshot, profileDigest })}, ${sqlJson(provenance)},
   ${sqlJson(structuralProbe)}, ${sqlJson(summary)}, '{"ERROR":1}', 100, now(), now());
+INSERT INTO "FileQcTimeSeries" ("organizationId", id, "qcJobId", "streamTag", metric, "intervalMs", "samplesJson", "samplesGzip")
+VALUES (${sqlText(orgId)}, '${randomUUID()}', '${id}', 'a0', 'LOUDNESS', 1000, NULL, decode('${gzipSync(JSON.stringify(loudness)).toString("hex")}', 'hex')),
+       (${sqlText(orgId)}, '${randomUUID()}', '${id}', 'a0', 'STEREO_PHASE', 1000, ${sqlJson(phase)}, NULL);
 INSERT INTO "FileQcFinding" ("organizationId", id, "qcJobId", "ruleId", category, severity, "streamIndex", "startSec",
   "endSec", "timecodeStart", measured, expected, message, "evidenceThumbnailKey")
 VALUES (${sqlText(orgId)}, '${findingId}', '${id}', 'COLOR_PRIMARIES', 'ARTIFACT_SPEC', 'ERROR', 0,
@@ -533,6 +629,7 @@ COMMIT;`);
 			serviceWorkers: "block",
 		});
 		try {
+			expect((await unsigned.request.get(seriesPath)).status()).toBe(401);
 			expect(
 				(
 					await unsigned.request.get(`${reportPath}/report?format=json`)
@@ -550,10 +647,30 @@ COMMIT;`);
 		await expect(
 			page.getByRole("heading", { name: "File QC", exact: true }),
 		).toBeVisible();
+		await verifyAdmReferences(page);
 		await page.getByRole("link", { name: "QC profiles", exact: true }).click();
 		await expect(page.getByText(PROFILE, { exact: true })).toBeVisible();
 		await page.getByRole("link", { name: "File QC", exact: true }).click();
-		await page.getByRole("link", { name: NAME, exact: true }).click();
+		const [measurements] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.pathname === reportPath &&
+					url.searchParams.get("series") === "audio" &&
+					response.request().method() === "GET"
+				);
+			}),
+			page.getByRole("link", { name: NAME, exact: true }).click(),
+		]);
+		expect(measurements.status()).toBe(200);
+		expect(await measurements.json()).toEqual({
+			track: 0,
+			streamIndex: 1,
+			durationMs: 3000,
+			partial: false,
+			loudness,
+			phase,
+		});
 		await expect(page).toHaveURL(`${baseURL}/qc/files/${id}`);
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await expect(
@@ -563,6 +680,21 @@ COMMIT;`);
 			page.getByText("Required measurement missing", { exact: true }),
 		).toBeVisible();
 		await expect(page.getByText(result.sha256, { exact: true })).toBeVisible();
+		const timeline = page.getByRole("region", { name: "Review timeline" });
+		const slider = timeline.getByRole("slider", { name: "Timeline position" });
+		await slider.press("Home");
+		await expect(slider).toHaveValue("0");
+		await expect(
+			timeline.getByText("-24.1 LUFS", { exact: true }),
+		).toBeVisible();
+		await expect(timeline.getByText("0.91", { exact: true })).toBeVisible();
+		await slider.press("End");
+		await slider.press("ArrowLeft");
+		await expect(slider).toHaveValue("2999");
+		await expect(
+			timeline.getByText("-22.9 LUFS", { exact: true }),
+		).toBeVisible();
+		await expect(timeline.getByText("0.56", { exact: true })).toBeVisible();
 		const thumbnail = page.getByRole("img", { name: "Evidence thumbnail" });
 		await expect(thumbnail).toBeVisible();
 		await expect
@@ -846,6 +978,18 @@ COMMIT;`);
 			actorUserId: actorId,
 			organizationId: otherOrgId,
 		});
+		for (const [expectedOrg, status] of [
+			[orgId, 409],
+			[otherOrgId, 404],
+		] as const) {
+			const series = await context.request.get(seriesPath, {
+				headers: {
+					"sec-fetch-site": "same-origin",
+					"x-bitovp-expected-org": expectedOrg,
+				},
+			});
+			expect(series.status()).toBe(status);
+		}
 		const originalReport = `${reportPath}/report?format=json&${orgParam}=${orgId}`;
 		for (const link of [
 			savedPreview,
@@ -862,7 +1006,7 @@ COMMIT;`);
 		info.annotations.push({
 			type: "evidence-scope",
 			description:
-				"Installed File QC version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
+				"Installed File QC keyboard review of synthetic audio measurements, local ADM BWF reference checks, version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
 		});
 	} finally {
 		try {

@@ -1,8 +1,12 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import type { Ref } from "react";
 import { z } from "zod";
-import { BandingIntervalPlayer } from "@/app/qc/[id]/banding-interval-player";
+import {
+	BandingIntervalPlayer,
+	type IntervalTransport,
+} from "@/app/qc/[id]/banding-interval-player";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
@@ -21,12 +25,18 @@ export function FileQcFindingPlayback({
 	organizationId,
 	label,
 	onClose,
+	onPosition,
+	transport,
+	frameInterval,
 }: {
 	jobId: string;
 	findingId: string;
 	organizationId: string;
 	label: string;
 	onClose: () => void;
+	onPosition?: (seconds: number) => void;
+	transport?: Ref<IntervalTransport>;
+	frameInterval?: number;
 }) {
 	const { t } = useT();
 	const path = `/api/file-qc/jobs/${jobId}/findings/${findingId}/preview`;
@@ -62,6 +72,9 @@ export function FileQcFindingPlayback({
 			ariaLabel={t("fileQc.playbackTitle", { label })}
 			range={preview.data.range}
 			onClose={onClose}
+			transport={transport}
+			onPosition={onPosition}
+			frameInterval={frameInterval}
 		/>
 	);
 }

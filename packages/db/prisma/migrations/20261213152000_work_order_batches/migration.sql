@@ -1,7 +1,3 @@
--- Generation zero is the only enqueue a Work Order launch can acknowledge.
--- Retry and QC override advance this in the same write that reopens the job.
-ALTER TABLE "EncodingJob" ADD COLUMN "queueGeneration" INTEGER NOT NULL DEFAULT 0;
-
 -- Preserve the idempotency namespace through reset and resource deletion,
 -- alongside the existing CreateRequest acceptance records.
 CREATE TABLE "WorkOrderBatch" (

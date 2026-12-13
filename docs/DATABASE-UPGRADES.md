@@ -132,8 +132,10 @@ restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgr
 ## Upgrade Work Order batches on native Linux
 
 `20261213152000_work_order_batches` creates a tenant-scoped receipt table,
-a row security policy and an ownership trigger. It also adds
-`EncodingJob.queueGeneration` with an initial value of zero. Retry and QC
+a row security policy and an ownership trigger.
+`20261213162600_work_order_queue_generation` adds
+`EncodingJob.queueGeneration`. New jobs start at zero. Existing jobs start
+at one and require an observed worker status before a batch can continue. Retry and QC
 override increment that value when they requeue an existing job. This
 prevents a stale tab from using an earlier delivery acknowledgement while
 the new attempt waits for a worker. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
@@ -146,7 +148,7 @@ was already applied. Plan a coordinated cutover.
 2. Follow the [existing database procedure](#before-upgrading-an-existing-database).
    Stop every writer, take a restorable backup and apply the migration with
    the private administrator configuration.
-3. Verify the migration checksum, `WorkOrderBatch` ownership trigger and
+3. Verify both migration checksums, the `WorkOrderBatch` ownership trigger and
    forced row security. Verify that `EncodingJob.queueGeneration` is a
    non-null integer with default zero. Replace Web and Worker together with the matching
    release. Check runtime readiness before reopening admission and resuming

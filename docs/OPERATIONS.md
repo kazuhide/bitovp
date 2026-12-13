@@ -539,8 +539,9 @@ reconciliation deadline while all terminal hooks are registered.
 
 ### Upgrade tenant history indexes on native Linux
 
-`20261213141000_tenant_history_indexes` creates four indexes. The partial
-audit index covers only eligible reads. Its SQL predicate must match the
+`20261213141000_tenant_history_indexes` creates four indexes.
+`20261213162500_audit_read_retention` replaces the full audit index with
+a partial index covering only eligible reads. Its SQL predicate must match the
 worker query so retained writes cannot delay every cleanup pass. When the
 running release predates this migration, the native updater returns
 `WAIT_DEPLOY` even if the SQL is already applied. Follow the

@@ -404,7 +404,13 @@ describe("watchSelfIntersectionIssues", () => {
 		}
 	});
 
-	it("checks Azure delivery aliases at save and dispatch after resolving unpinned accounts", () => {
+	it.each([
+		["media", "delivery.mp4", "test"],
+		["video/movie{cut}", "master.mp4", "test"],
+		["video", "master{cut}.mp4", "test"],
+		["video", "master.mp4", "clip{cut}"],
+		["video", "master.mp4", "clip{height}"],
+	])("checks Azure delivery aliases at save and dispatch for %s/%s with source %s", (path, filename, basename) => {
 		const otherId = "00000000-0000-4000-8000-0000000000ef";
 		const presetBody = {
 			...azureTemplate,
@@ -416,14 +422,15 @@ describe("watchSelfIntersectionIssues", () => {
 				key: outputKey,
 				kind: "MP4",
 				streamKey: i ? "v360" : "v540",
-				filename: "delivery.mp4",
-				destination: { outputKey, path: "media" },
+				filename,
+				destination: { outputKey, path },
 			})),
 			manifests: [],
 		};
 		for (const account of ["deliveryacct", "otheracct"]) {
 			const rule = {
 				...azureRule,
+				outputPrefixTemplate: "out/{basename}-{uuid}",
 				azureOutputAccounts: new Map([
 					[ACCOUNT_ID, "deliveryacct"],
 					[otherId, account],
@@ -437,7 +444,7 @@ describe("watchSelfIntersectionIssues", () => {
 				instantiateWatchPlan({
 					presetBody,
 					rule,
-					objectKey: "in/test.mp4",
+					objectKey: `in/${basename}.mp4`,
 					now: NOW,
 					uuid: UUID,
 				}),

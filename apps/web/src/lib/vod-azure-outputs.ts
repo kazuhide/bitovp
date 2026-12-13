@@ -49,3 +49,38 @@ export function bindAzureOutputAccounts(
 	}
 	return { ...plan, outputs };
 }
+
+/** Copy only the reviewed account pins onto the authored document. Submitting
+ * the parsed plan instead would inject defaults into imported JSON and change
+ * the identity of otherwise unchanged requests. */
+export function withReviewedAzureOutputs(
+	authored: Record<string, unknown>,
+	preview: EncodingPlan,
+) {
+	const shared = sharedAzureContainers(preview);
+	if (!shared.size) return authored;
+	if (
+		!Array.isArray(authored.outputs) ||
+		authored.outputs.length !== preview.outputs.length
+	)
+		throw new Error(azureOutputAccountError);
+	let changed = false;
+	const outputs = authored.outputs.map((raw, index) => {
+		const output = preview.outputs[index];
+		if (output?.kind !== "AZURE" || !shared.has(output.container)) return raw;
+		if (
+			!output.expectedAccountName ||
+			raw?.kind !== "AZURE" ||
+			raw.key !== output.key ||
+			raw.container !== output.container ||
+			raw.credentialId !== output.credentialId ||
+			(raw.expectedAccountName !== undefined &&
+				raw.expectedAccountName !== output.expectedAccountName)
+		)
+			throw new Error(azureOutputAccountError);
+		if (raw.expectedAccountName === output.expectedAccountName) return raw;
+		changed = true;
+		return { ...raw, expectedAccountName: output.expectedAccountName };
+	});
+	return changed ? { ...authored, outputs } : authored;
+}

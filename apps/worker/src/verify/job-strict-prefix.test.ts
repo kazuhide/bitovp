@@ -215,6 +215,52 @@ describe("everything the plan writes stays, by place", () => {
 });
 
 describe("the declared directory set covers every family the expectation carries", () => {
+	it.each([
+		true,
+		false,
+	])("recognizes nested Azure output aliases when only one use has a pin (primary pinned = %s)", (primaryPinned) => {
+		const outputs = ["hd", "sd", "other"].map((key, i) => ({
+			key,
+			name: key,
+			kind: "AZURE" as const,
+			credentialId:
+				i === 2
+					? "00000000-0000-4000-8000-000000000002"
+					: "00000000-0000-4000-8000-000000000001",
+			container: "media",
+			expectedAccountName:
+				i === 2
+					? "otheracct"
+					: (i === 0) === primaryPinned
+						? "originacct"
+						: undefined,
+		}));
+		const dir = (prefix: string) => ({
+			prefix,
+			pattern: prefix,
+			templated: false,
+		});
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [
+					{ outputKey: "hd", dir: dir("delivery/"), filename: "a.mp4" },
+					{ outputKey: "sd", dir: dir("delivery/sd/"), filename: "b.mp4" },
+				] as never,
+				thumbnails: [],
+				manifests: [],
+				sprites: [],
+			},
+			JOB_AT,
+			[],
+			outputs,
+		);
+		const fresh = { lastModified: DURING };
+		expect(filter("delivery/sd/b.mp4", fresh, "hd")).toBe(false);
+		expect(filter("delivery/a.mp4", fresh, "sd")).toBe(false);
+		expect(filter("delivery/sd/b.mp4", fresh, "other")).toBe(true);
+		expect(filter("delivery/unrelated/b.mp4", fresh, "hd")).toBe(true);
+	});
+
 	it("scopes thumbnail paths to their physical output and delivery copies", () => {
 		const outputs = ["origin", "origin-alias", "other", "copy"].map((key) => ({
 			key,
@@ -775,7 +821,7 @@ describe("the wiring, pinned by shape", () => {
 			/perTitleRungDirsOf\(\s*perTitleEvidence\.view,\s*perTitleEvidence\.providerOutputIds/,
 		);
 		expect(body).toContain("perTitleActualVideoFamilies(perTitleView)");
-		expect(body).toContain("perTitleActualPopulations(perTitleView)");
+		expect(body).toContain("perTitleActualPopulations(perTitleView, plan)");
 		expect(body).toContain("deps.perTitleActual = perTitleActual");
 		expect(body).toContain("deps.perTitlePopulations = perTitlePopulations");
 		expect(body).toContain(

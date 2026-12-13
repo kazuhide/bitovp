@@ -219,6 +219,15 @@ export function createFilenameMatcher(
 	return (filename) => matchFilename(language, filename);
 }
 
+/** Punctuation on its own never makes an object name dynamic. */
+export function hasOutputVariable(text: string): boolean {
+	return (
+		perTitleDirectoryVariable.test(text) ||
+		filenamePolicyVariable.test(text) ||
+		randomFilenameVariable.test(text)
+	);
+}
+
 export function hasPerTitleDirectoryVariable(path: string): boolean {
 	return perTitleDirectoryVariable.test(path);
 }

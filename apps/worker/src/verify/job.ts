@@ -275,12 +275,14 @@ export function makeForeignKeyFilter(
 	entry?: { lastModified?: string },
 	outputKey?: string,
 ) => boolean {
+	// Resolve each physical destination against all account pins, including
+	// a sibling output that uses the same Azure credential and container.
+	// Delivery copies are accounted for separately below.
+	const storagePlan = { outputs: [...planOutputs], deliveryMirrors: [] };
 	const outputIdentities = new Map(
 		planOutputs.map((output) => [
 			output.key,
-			outputStorageKeys({ outputs: [output], deliveryMirrors: [] }, output.key)
-				.values()
-				.next().value,
+			outputStorageKeys(storagePlan, output.key).values().next().value,
 		]),
 	);
 	const identity = (outputKey: string) =>
@@ -1238,7 +1240,7 @@ export async function verifyJob(
 			: undefined;
 	const perTitlePopulations =
 		perTitleView !== undefined
-			? perTitleActualPopulations(perTitleView)
+			? perTitleActualPopulations(perTitleView, plan)
 			: undefined;
 	const scratch = await mkdtemp(join(tmpdir(), "verify-job-"));
 

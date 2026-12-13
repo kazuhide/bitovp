@@ -62,6 +62,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 			where: { id, status: "QC_FAILED" },
 			data: {
 				status: "QUEUED",
+				// The original Work Order acknowledgement cannot vouch for this enqueue.
+				queueGeneration: { increment: 1 },
 				error: null,
 				qcOverriddenAt: overriddenAt,
 			} satisfies Prisma.EncodingJobUpdateManyMutationInput,

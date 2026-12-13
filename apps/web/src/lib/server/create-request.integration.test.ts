@@ -163,6 +163,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(await admit(next, first, [randomUUID()])).toBe(false);
 			expect(await admit(next, first, [resourceId])).toBe(true);
 			expect(await admit(legacyKey, first, [resourceId])).toBe(false);
+			// A second tab starts a retry using the same resource ID. Until
+			// the worker acknowledges that attempt, the first tab must pause.
+			await tenant.encodingJob.update({
+				where: { id: resourceId },
+				data: { status: "ERROR" },
+			});
+			await tenant.encodingJob.update({
+				where: { id: resourceId },
+				data: { status: "QUEUED", queueGeneration: { increment: 1 } },
+			});
+			expect(await admit(next, first, [resourceId])).toBe(false);
+			expect(await confirm(resourceId)).toBe(false);
 			for (const status of [
 				"ERROR",
 				"DRAFT",

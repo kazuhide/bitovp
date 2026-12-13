@@ -129,9 +129,9 @@ export async function sealWorkOrderRow(
 				const byKey = new Map(receipts.map((r) => [r.requestKey, r]));
 				const jobs = await tx.encodingJob.findMany({
 					where: { id: { in: receipts.map((r) => r.resourceId) } },
-					select: { id: true, status: true },
+					select: { id: true, status: true, queueGeneration: true },
 				});
-				const statuses = new Map(jobs.map((j) => [j.id, j.status]));
+				const byId = new Map(jobs.map((j) => [j.id, j]));
 				for (const id of others) {
 					const seal = seals[id],
 						receipt = byKey.get(id);
@@ -141,7 +141,8 @@ export async function sealWorkOrderRow(
 						(seal && receipt.requestSha256 !== seal.requestSha256)
 					)
 						return false;
-					switch (statuses.get(receipt.resourceId)) {
+					const job = byId.get(receipt.resourceId);
+					switch (job?.status) {
 						case "RUNNING":
 						case "AWAITING_QC":
 						case "FINISHED":
@@ -150,6 +151,7 @@ export async function sealWorkOrderRow(
 							// The creation receipt alone predates queue.add. Both the server
 							// and the current page must have observed the fresh delivery.
 							if (
+								job.queueGeneration !== 0 ||
 								seal?.enqueuedJobId !== receipt.resourceId ||
 								!confirmedEnqueues.includes(receipt.resourceId)
 							)
@@ -189,6 +191,8 @@ export async function confirmWorkOrderEnqueue(
    AND batch."submitted" ->> ${key}::text = ${requestSha256}
    AND EXISTS (
     SELECT 1 FROM "CreateRequest" AS receipt
+    JOIN "EncodingJob" AS job ON job.id = receipt."resourceId"
+      AND job."organizationId" = receipt."organizationId" AND job."queueGeneration" = 0
     WHERE receipt."organizationId" = batch."organizationId"
       AND receipt.kind = 'VOD_JOB' AND receipt."requestKey" = ${key}
       AND receipt."requestSha256" = ${requestSha256} AND receipt."resourceId" = ${resourceId}::uuid

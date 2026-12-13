@@ -297,6 +297,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			expect.objectContaining({
 				data: expect.objectContaining({
 					status: "QUEUED",
+					queueGeneration: { increment: 1 },
 					stepLog: [
 						expect.objectContaining({
 							step: "start",

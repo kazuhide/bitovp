@@ -126,6 +126,7 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 			where: { id: JOB_ID, status: "QC_FAILED" },
 			data: expect.objectContaining({
 				status: "QUEUED",
+				queueGeneration: { increment: 1 },
 				error: null,
 				qcOverriddenAt: expect.any(Date),
 			}),

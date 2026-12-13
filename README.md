@@ -108,3 +108,7 @@ Long jobs can still exceed the grace period.
 The worker alone mounts the project-scoped `file-qc-scratch` volume. It holds
 temporary media, can survive a restart and shares the Docker host's capacity by
 default. Monitor free space and protect the volume like the input material.
+
+The worker image sets `FILE_QC_WORKDIR=/file-qc-scratch` as a default. A worker
+env file can still select another directory. Keep its existing writable mount
+and capacity when upgrading. Drain pending work before migrating scratch storage.

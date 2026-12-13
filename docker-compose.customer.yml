@@ -91,7 +91,6 @@ services:
     environment:
       <<: *app-environment
       BITOVP_WORKER_HEALTH: "true"
-      FILE_QC_WORKDIR: /file-qc-scratch
       FFMPEG_PATH: /usr/local/bin/ffmpeg
       FFPROBE_PATH: /usr/local/bin/ffprobe
       VERIFY_RUN_ROOT: /verify-runs

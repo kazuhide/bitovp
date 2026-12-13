@@ -311,6 +311,11 @@ test("nightly preflight initializes diagnostics before refusal and pins build re
 
 test("both Compose deployments drain Node directly and isolate File QC staging", async () => {
 	const { parse } = await import("yaml");
+	const dockerfile = readFileSync(
+		new URL("../Dockerfile", import.meta.url),
+		"utf8",
+	);
+	assert.match(dockerfile, /^ENV FILE_QC_WORKDIR=\/file-qc-scratch$/m);
 	for (const file of ["docker-compose.yml", "docker-compose.customer.yml"]) {
 		const config = parse(
 			readFileSync(new URL(`../${file}`, import.meta.url), "utf8"),
@@ -331,7 +336,7 @@ test("both Compose deployments drain Node directly and isolate File QC staging",
 		assert.match(worker.healthcheck.test.at(-1), /127\.0\.0\.1:3101\/health/);
 		assert.match(web.healthcheck.test.at(-1), /127\.0\.0\.1:3100\/api\/health/);
 		assert.ok(Object.hasOwn(config.volumes, "file-qc-scratch"));
-		assert.equal(worker.environment.FILE_QC_WORKDIR, "/file-qc-scratch");
+		assert.ok(!Object.hasOwn(worker.environment, "FILE_QC_WORKDIR"));
 		assert.ok(worker.volumes.includes("file-qc-scratch:/file-qc-scratch"));
 		assert.ok(!web.volumes.some((v) => v.includes("file-qc-scratch")));
 	}

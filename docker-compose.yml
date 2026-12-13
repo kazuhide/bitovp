@@ -94,7 +94,6 @@ services:
       REDIS_URL: "redis://redis:6379"
       NODE_ENV: "production"
       BITOVP_WORKER_HEALTH: "true"
-      FILE_QC_WORKDIR: /file-qc-scratch
       FFMPEG_PATH: "ffmpeg"
       FFPROBE_PATH: "ffprobe"
       VMAF_CONCURRENCY: "${VMAF_CONCURRENCY:-}"

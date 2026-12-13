@@ -10,7 +10,10 @@ import {
 	matchesExpectedAzureAccount,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
-import { bindPassiveRequestUrl } from "@/lib/passive-request";
+import {
+	bindPassiveRequestUrl,
+	isPublicLibraryPlaybackUrl,
+} from "@/lib/passive-request";
 
 type PlaybackLinks = LibrarySourceView["snapshot"]["playbackLinks"];
 type FileSource = {
@@ -26,7 +29,10 @@ type PlaybackSource = FileSource & {
 export const needsLibraryPlaybackProjection = (source: PlaybackSource) =>
 	source.fileOutputs === undefined &&
 	!source.playbackLinks.some(
-		(link) => isLibraryFileKind(link.kind) && link.url,
+		(link) =>
+			isLibraryFileKind(link.kind) &&
+			link.url &&
+			isPublicLibraryPlaybackUrl(link.url),
 	);
 
 /** Older captures omitted this newly supported file kind, sometimes retaining an empty list. */
@@ -125,7 +131,6 @@ async function resolveFileSources<T extends FileSource>(
 	prisma: Pick<AppPrismaClient, "encodingJob" | "credential">,
 	sources: readonly T[],
 	projectionEligible: (source: T) => boolean,
-	mode: "catalog" | "read",
 ) {
 	const plans = await matchingLibraryPlans(
 		prisma,
@@ -199,19 +204,25 @@ async function resolveFileSources<T extends FileSource>(
 			captured ??
 			(source.fileOutputs === undefined || recovered ? planned : []);
 		const files: FileOutput[] = [];
+		const publicFallback = new Set<string>();
 		const counts = new Map<string, number>();
 		for (const { key } of candidates)
 			counts.set(key, (counts.get(key) ?? 0) + 1);
 		for (const file of candidates) {
 			if (counts.get(file.key) !== 1) continue;
 			const credential = byId.get(file.credentialId);
-			// A catalog lists historical references even if storage is offline.
-			// Media reads and editing admission require an actual credential.
-			if (
-				!credential &&
-				(mode === "read" || recovered || (source.jobId && !samePlan))
-			)
+			// The catalog and the media route require the same live tenant
+			// credential. A separately captured public URL may still be usable,
+			// provided a changed plan or Azure binding has not ruled it out.
+			if (!credential) {
+				if (
+					(!source.jobId || samePlan) &&
+					!azure(file) &&
+					!azureIds.has(file.credentialId)
+				)
+					publicFallback.add(file.key);
 				continue;
+			}
 			if (!azure(file) && !azureIds.has(file.credentialId)) {
 				files.push(file);
 				continue;
@@ -225,7 +236,7 @@ async function resolveFileSources<T extends FileSource>(
 			);
 			if (verified) files.push(verified);
 		}
-		return { source, files, projected };
+		return { source, files, projected, publicFallback };
 	});
 	return { resolved, credentials };
 }
@@ -238,7 +249,6 @@ export async function libraryFileOutputsForSource(
 		prisma,
 		[source],
 		(item) => item.fileOutputs === undefined,
-		"read",
 	);
 	return resolved[0]?.files ?? [];
 }
@@ -255,9 +265,8 @@ export async function enrichLibraryPlayback(
 		prisma,
 		sources,
 		projectionEligible,
-		"catalog",
 	);
-	return resolved.map(({ source, files, projected }) => {
+	return resolved.map(({ source, files, projected, publicFallback }) => {
 		const keys = new Set(source.playbackLinks.map((link) => link.key));
 		const links = [
 			...source.playbackLinks,
@@ -278,10 +287,20 @@ export async function enrichLibraryPlayback(
 			if (
 				!files.some((file) => file.key === link.key && file.kind === link.kind)
 			) {
-				// A failed account check must also suppress any stored URL fallback.
-				return source.fileOutputs?.some((file) => file.key === link.key)
-					? { ...link, url: null, reason: { code: "NO_CREDENTIAL" } }
-					: link;
+				const captured = source.fileOutputs?.find(
+					(file) => file.key === link.key,
+				);
+				if (!link.url && !captured) return link;
+				if (
+					link.url &&
+					!link.reason &&
+					link.via !== "library" &&
+					isPublicLibraryPlaybackUrl(link.url) &&
+					(!captured ||
+						(captured.kind === link.kind && publicFallback.has(link.key)))
+				)
+					return link;
+				return { ...link, url: null, reason: { code: "NO_CREDENTIAL" } };
 			}
 			const { reason: _unneeded, ...available } = link;
 			return {

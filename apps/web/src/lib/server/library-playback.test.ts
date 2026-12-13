@@ -472,6 +472,30 @@ it.each([
 		where: { id: { in: [files[0]?.credentialId] } },
 		select: { id: true, provider: true, config: true },
 	});
+	db.credential.findMany.mockResolvedValue([]);
+	expect(await libraryFileOutputsForSource(prisma, input)).toEqual([]);
+	const publicUrl = `https://media.example.org/video.${kind.toLowerCase()}`;
+	const [privateOnly, publicOnly] = await enrichLibraryPlayback(
+		prisma,
+		[
+			input,
+			{
+				...input,
+				playbackLinks: input.playbackLinks.map((link) => ({
+					...link,
+					url: publicUrl,
+					reason: undefined,
+				})),
+			},
+		],
+		"00000000-0000-4000-8000-000000000001",
+	);
+	expect(privateOnly?.[0]).toMatchObject({
+		kind,
+		url: null,
+		reason: { code: "NO_CREDENTIAL" },
+	});
+	expect(publicOnly?.[0]?.url).toBe(publicUrl);
 });
 it("projects a legacy concat QC WebM without direct-ingest or normal-MP4 assumptions", async () => {
 	const qc = encodingPlanSchema.parse({
@@ -642,6 +666,19 @@ it("does not expose private file coordinates in source detail after job deletion
 	expect(JSON.stringify(view)).not.toContain("sample-output-bucket");
 	expect(JSON.stringify(view)).not.toContain(fileOutputs[0]?.credentialId);
 	expect(db.encodingJob.findMany).not.toHaveBeenCalled();
+	db.credential.findMany.mockResolvedValue([]);
+	const unavailable = await sourceView(
+		prisma,
+		sourceId,
+		"00000000-0000-4000-8000-000000000001",
+	);
+	expect(unavailable.snapshot.playbackLinks[0]).toMatchObject({
+		kind: "MP4",
+		url: null,
+		reason: { code: "NO_CREDENTIAL" },
+	});
+	expect(JSON.stringify(unavailable)).not.toContain("/api/library/sources/");
+	expect(snapshot.playbackLinks[0]?.reason?.code).toBe("NOT_PUBLIC");
 });
 
 it("binds returned native URLs to each authenticated organization without rewriting stored metadata", async () => {

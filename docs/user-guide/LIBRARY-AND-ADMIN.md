@@ -9,6 +9,12 @@ open available HLS/DASH/MP4 playback references. The playback filter indicates
 that references exist, not that the remote files are still available. A missing
 thumbnail does not mean the media cannot play.
 
+Private MP4 and WebM playback requires the source credential to remain
+available in the same organization. If the credential is deleted, the library
+keeps the metadata and removes the internal playback link. An independent
+public link can still play. A record with no remaining playback links appears
+under the metadata filter.
+
 For Azure MP4 and WebM files, the library checks the saved storage account
 before playback or editing. Older entries can recover an account from the
 unchanged encoding plan when the output key, format, credential, container

@@ -5,6 +5,7 @@ import {
 	STANDALONE_VOD_ANALYSIS_REQUEST_KEY,
 	type StepLogEntry,
 	type VodClipAnalysis,
+	VodClipProviderError,
 } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import { createVodClippingSweep, type VodClipProvider } from "./vod-clipping";
@@ -562,4 +563,56 @@ it.each([
 		expect.objectContaining({ prompt: clip.prompt }),
 	);
 	expect(clip.state).toBe("RUNNING");
+});
+
+it.each([
+	404, 405, 422,
+])("ends a rejected start (%i) and releases the dependent clip without retry", async (status) => {
+	const f = fixture({ renderSource: true });
+	const clip = {
+		...f.row,
+		id: id(24),
+		analysisTaskId: f.row.id,
+		kind: "CLIP",
+		state: "WAITING_FOR_ANALYSIS",
+		prompt: "Highlights",
+		subtitles: false,
+	};
+	f.rows.push(clip);
+	const analysis: VodClipAnalysis = {
+		...providerAnalysis,
+		status: "CREATED",
+		renderSource: {
+			outputId: resolved.destination.id,
+			outputPath: `/${path}/source/`,
+		},
+	};
+	f.provider.createAnalysis.mockResolvedValueOnce(analysis);
+	f.provider.analysis.mockResolvedValueOnce(analysis);
+	f.provider.startAnalysis.mockRejectedValueOnce(
+		new VodClipProviderError(status),
+	);
+	await f.run();
+	await f.run();
+	await f.run();
+	await f.run();
+	expect(f.provider.startAnalysis).toHaveBeenCalledOnce();
+	expect(f.row.state).toBe("FAILED");
+	expect(clip.state).toBe("FAILED");
+	expect(f.provider.createClipJob).not.toHaveBeenCalled();
+	expect(f.job.status).toBe("RUNNING");
+});
+
+it("a missing read is retryable and a lost start response cannot be repeated", async () => {
+	const f = fixture();
+	await f.run();
+	await f.run();
+	f.provider.analysis.mockRejectedValueOnce(new VodClipProviderError(404));
+	await f.run();
+	expect(f.row.state).toBe("START_PENDING");
+	f.provider.startAnalysis.mockRejectedValueOnce(new VodClipProviderError(503));
+	await f.run();
+	await f.run();
+	expect(f.provider.startAnalysis).toHaveBeenCalledOnce();
+	expect(f.row.state).toBe("STARTING");
 });

@@ -555,6 +555,23 @@ async function assertNewWorkAllowed(deps: Dependencies) {
 	assertBinding(!deps.allowNewWork || (await deps.allowNewWork()));
 }
 
+// Only classify a response from the write itself. A missing input or a
+// failed readback is not proof of a rejected write. Lost responses retain
+// the durable STARTING/CREATING claimant and must never cause a redispatch.
+async function dispatchVodWrite<T>(dispatch: () => Promise<T>, save: Save) {
+	try {
+		return await dispatch();
+	} catch (error) {
+		if (
+			!(error instanceof VodClipProviderError) ||
+			!(error.status === 404 || error.status === 405 || error.status === 422)
+		)
+			throw error;
+		await save({ state: "FAILED" });
+		return null;
+	}
+}
+
 async function advanceAnalysis(
 	deps: Dependencies,
 	api: VodClipProvider,
@@ -571,29 +588,22 @@ async function advanceAnalysis(
 		const analysis = await attemptVodClipCreate(
 			(patch) => save(patch, direct ? binding : undefined),
 			() =>
-				dispatch
-					.createAnalysis(
-						vodClipAnalysisPayload({
-							name: analysisName(task.id),
-							inputId: binding.source.id,
-							inputPath: analysisInputPath(binding),
-							output,
-							...(direct && {
-								filename: STANDALONE_VOD_ANALYSIS_FILENAME,
-								renderSource: binding.renderSource,
+				dispatchVodWrite(
+					() =>
+						dispatch.createAnalysis(
+							vodClipAnalysisPayload({
+								name: analysisName(task.id),
+								inputId: binding.source.id,
+								inputPath: analysisInputPath(binding),
+								output,
+								...(direct && {
+									filename: STANDALONE_VOD_ANALYSIS_FILENAME,
+									renderSource: binding.renderSource,
+								}),
 							}),
-						}),
-					)
-					.catch(async (error: unknown) => {
-						if (
-							!(error instanceof VodClipProviderError) ||
-							error.status !== 422
-						)
-							throw error;
-						// This validation response confirms the create had no effect.
-						await save({ state: "FAILED" });
-						return null;
-					}),
+						),
+					save,
+				),
 		);
 		if (!analysis || !matchingAnalysis(analysis, task.id, binding, true))
 			return;
@@ -627,7 +637,20 @@ async function advanceAnalysis(
 		// outputs, or recovery with exact destination readback. A GET can
 		// omit unresolved outputs, but any reported destination must match.
 		await save({ state: "STARTING" }, direct ? binding : undefined);
-		const started = await dispatch.startAnalysis(task.providerId);
+		const providerId = task.providerId;
+		const started = await dispatchVodWrite(
+			() => dispatch.startAnalysis(providerId),
+			save,
+		);
+		if (!started) return;
+		if (started.status === "ERROR" || started.status === "CANCELED") {
+			if (
+				started.encodingId === task.providerEncodingId &&
+				started.origin === "STANDALONE"
+			)
+				await save({ state: "FAILED" });
+			return;
+		}
 		if (
 			started.encodingId === task.providerEncodingId &&
 			started.origin === "STANDALONE" &&
@@ -709,7 +732,9 @@ async function collectRenders(
 	const results = new Map(recorded.map((render) => [render.renderId, render]));
 	await checkpoint();
 	const browser = await deps.browserFor(binding.destination.credentialId);
-	let allInitial = true;
+	// FINISHED can precede visibility of the clip listing. An empty page
+	// cannot witness delivery, even when all zero listed clips passed.
+	let allInitial = clips.length > 0;
 	try {
 		assertBinding(browser.headObject);
 		for (const clip of clips) {
@@ -829,9 +854,13 @@ async function advanceClip(
 		await assertNewWorkAllowed(deps);
 		const job = await attemptVodClipCreate(
 			(patch) => save(patch, fromEncoding),
-			() => api.createClipJob(parentId, { prompt, subtitles, output }),
+			() =>
+				dispatchVodWrite(
+					() => api.createClipJob(parentId, { prompt, subtitles, output }),
+					save,
+				),
 		);
-		await save({ state: "RUNNING", providerId: job.clippingJobId });
+		if (job) await save({ state: "RUNNING", providerId: job.clippingJobId });
 		return;
 	}
 	if (

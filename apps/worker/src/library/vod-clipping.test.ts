@@ -310,6 +310,17 @@ describe("VOD render collection lease", () => {
 		return { row, provider, headObject, dispose, sweep, foreignLease };
 	}
 
+	it("waits for at least one verified initial render even when the provider reports FINISHED", async () => {
+		const f = fixture(() => {});
+		f.provider.clips.mockResolvedValueOnce({ items: [], totalCount: 0 });
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		expect(f.row.renders).toEqual([]);
+		await f.sweep();
+		expect(f.row.state).toBe("FINISHED");
+		expect(f.row.renders).toHaveLength(5);
+	});
+
 	it("retains ownership and delivers renders when bounded reads take longer than one lease", async () => {
 		const f = fixture(({ expired, steal }) => {
 			if (expired) steal();

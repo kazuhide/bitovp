@@ -164,6 +164,43 @@ packages, and the packaged Prisma runtime and engine. System libraries and
 external media tools use their separate installation checks. A failed smoke
 keeps admission closed until the mismatch is resolved or rollback completes.
 
+### Shared Web rate limits
+
+All production Web replicas must use the same `REDIS_URL` and trusted proxy
+depth. Reserve that Redis database for one installation. Each operation has
+its own expiring budget, shared across replicas and restarts. Keys contain
+digests of client identifiers. Redis provides the clock for token refills.
+Sign-in and setup debit their failure budgets only after a failed check.
+The CPU concurrency limit and the additional account backoff remain local.
+Replicas also share confirmed per-encoding heartbeat registrations for one
+minute when selecting the webhook rate budget. The receiver resolves the
+current registration and verifies the signature on every delivery before
+recording it.
+
+A depleted budget returns HTTP 429. A failed Redis check returns HTTP 503.
+The Web process stops waiting after one second and allows another connection
+attempt after a one-second delay. It never replaces an unavailable shared
+budget with fresh process-local credit. Development without a configured
+Redis URL and isolated unit tests use local counters.
+
+### Periodic worker tasks
+
+Workers sharing a Redis database coordinate polling per organization for
+watch folders, library analysis, usage statistics, origin monitoring,
+inspection recovery and history cleanup. The first usage refresh runs after
+30 seconds. Later refreshes follow six hours apart.
+A replica renews its claim every ten seconds while the pass runs. An idle
+claim suppresses redundant passes until the next interval. A lost worker's
+active claim expires after 30 seconds. A failed Redis admission skips that
+pass. The next scheduled pass retries it.
+
+Database claims and queue job IDs remain authoritative after failover.
+Cloud VMAF recovery runs on each host because cloud permissions can differ.
+A worker can still reconcile cloud resources and recover abandoned probes
+during a Redis outage. Host-local cleanup, hardware availability, urgent stop
+recovery and event-driven work keep their existing ownership rules. Each
+host remains responsible for its local files.
+
 ### Redis queue memory
 
 The worker removes each finished periodic Live heartbeat and slate promotion
@@ -437,13 +474,57 @@ receipts after a restart or reconnect. It reads the authoritative VOD state
 after a valid terminal notification. Active encodings also have a 60-second
 reconciliation deadline while all terminal hooks are registered.
 
+## History retention
+
+### Upgrade tenant history indexes on native Linux
+
+`20261213141000_tenant_history_indexes` creates four indexes. When the
+running release predates this migration, the native updater returns
+`WAIT_DEPLOY` even if the SQL is already applied. Follow the
+[coordinated native schema and application cutover](./DATABASE-UPGRADES.md#add-structural-file-qc-acquisition)
+using one reviewed release. Pause native activation, close admission, drain
+work and stop writers. Verify a database backup and test restore. Budget
+disk space and time for index creation on the history tables.
+
+Use the administrative migration wrapper and verify the migration ledger.
+Advance Web and all Workers together. Confirm their release identity,
+health and queue connections before resuming updates and admission. Leave
+optional deletion disabled until the retention schedule is approved.
+For rollback, stop writers and reconcile any new work and pruned data
+before restoring the matching previous release and database backup.
+
+### Configure optional history deletion
+
+Before enabling automatic deletion, agree on retention periods, archive any
+required records and check backups. Set the same values on all worker replicas.
+A blank value or `0` disables the corresponding policy. Each option applies
+to every organization, including inactive ones. The values below are examples.
+
+| Worker variable | Days | Eligible history |
+| --- | ---: | --- |
+| `ACCESS_EVENT_RETENTION_DAYS` | 30 | Access records, including IP addresses, actors and display names |
+| `AUDIT_READ_RETENTION_DAYS` | 180 | GET and HEAD audit traffic. Writes, policy markers, playback provenance and publication receipts remain available |
+| `ALERT_EVENT_RETENTION_DAYS` | 90 | Resolved alerts, measured from resolution |
+| `STARTUP_SAMPLE_RETENTION_DAYS` | 365 | Startup samples with no outstanding cleanup error or active run. The minimum preserves the 365-day profile window |
+
+The worker checks once a minute. Each pass deletes up to 500 rows per table
+and organization, oldest first. The database clock defines the cutoff. Rows
+at the cutoff and rows locked by another writer wait for a later pass. Large
+backlogs take multiple passes. Disabling a policy stops future deletion.
+It cannot restore deleted rows or remove copies from backups.
+
 ## Heartbeat history
 
-Heartbeat history is retained for seven days per channel. Pruning runs during
-monitoring; an inactive channel can retain older rows until it runs again or is
-deleted. Ended runs retain a summary. When a measurement is pruned, the summary
-preserves the available evidence. Avoid manually deleting live history while
-alerts depend on it.
+Heartbeat history is retained for seven days per channel. Monitoring prunes
+active channels. The worker also checks stopped and failed channels every
+minute. It retains run-linked samples until a readable summary covers their
+timestamps. An `ERROR` run also needs a provider terminal timestamp because a
+retry can clear its summary. Legacy samples without a run are eligible on
+stopped channels only. The worker examines up to 500 stale samples per
+organization per minute and saves its position across restarts. Each pass
+uses a fixed cutoff. At the end it returns to the oldest samples so it can
+recheck locked rows and new summaries. Avoid manually deleting live history
+while alerts depend on it.
 
 During channel changes, background heartbeat and terminal updates may wait for
 the next monitoring sweep so cancellation can finish promptly. A skipped

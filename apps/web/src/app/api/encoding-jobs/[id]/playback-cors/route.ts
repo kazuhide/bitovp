@@ -22,7 +22,11 @@ type RouteParams = { params: Promise<{ id: string }> };
  * requests and a realistic burst is single digits. Per-INSTALL until
  * TRUSTED_PROXY_HOPS is set (row 33), so all operators share the 30.
  */
-const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "encoding-jobs-playback-cors",
+	limit: 30,
+	windowMs: 60_000,
+});
 
 /**
  * Whether a manifest's bucket is configured for in-browser playback
@@ -35,9 +39,8 @@ const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
  * only matter when someone tries to play something, so the player asks then.
  */
 export async function GET(req: Request, { params }: RouteParams) {
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const { id } = await params;
 	const invalid = invalidIdResponse(id);
 	if (invalid) {

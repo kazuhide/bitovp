@@ -7,6 +7,11 @@ import {
 	scheduleSystemSweep,
 	systemSweeps,
 } from "./system-sweeps";
+import { runInOrganization } from "./tenant/scope";
+import {
+	createSweepConnection,
+	createSweepCoordinator,
+} from "./tenant/sweep-coordinator";
 
 it.skipIf(!process.env.SWEEP_HISTORY_TEST_REDIS_URL)(
 	"bounds old and new system sweep history without consuming tenant jobs or the next tick",
@@ -155,4 +160,66 @@ it.skipIf(!process.env.SWEEP_HISTORY_TEST_REDIS_URL)(
 		}
 	},
 	20_000,
+);
+
+it.skipIf(!process.env.SWEEP_HISTORY_TEST_REDIS_URL)(
+	"coordinates staggered pollers per tenant and never releases another replica's lease",
+	async () => {
+		const url = process.env.SWEEP_HISTORY_TEST_REDIS_URL;
+		if (url !== "redis://127.0.0.1:16384")
+			throw new Error("Use the dedicated sweep fixture");
+		const a = createSweepConnection(url),
+			b = createSweepConnection(url);
+		const ready = (client: Redis) =>
+			new Promise<void>((resolve, reject) => {
+				if (client.status === "ready") return resolve();
+				client.once("ready", resolve);
+				client.once("error", reject);
+			});
+		const organizationId = randomUUID(),
+			other = randomUUID();
+		const id = randomUUID(),
+			key = `bitovp:sweep:v1:${organizationId}:${id}`;
+		const otherKey = `bitovp:sweep:v1:${other}:${id}`;
+		try {
+			await Promise.all([ready(a), ready(b)]);
+			const first = createSweepCoordinator(a, () => false);
+			const second = createSweepCoordinator(b, () => false);
+			let count = 0;
+			const work = async () => {
+				count++;
+			};
+			const contender = second(id, 60_000, work);
+			const holder = first(id, 60_000, async () => {
+				await runInOrganization(organizationId, contender);
+				expect(count).toBe(0);
+				await runInOrganization(other, contender);
+				expect(count).toBe(1);
+				await b.set(key, "new-owner", "PX", 60_000);
+			});
+			await runInOrganization(organizationId, holder);
+			expect(await a.get(key)).toBe("new-owner");
+			await runInOrganization(other, contender);
+			expect(count).toBe(1);
+			expect(await a.pttl(otherKey)).toBeGreaterThan(0);
+			await a.del(key);
+			await expect(
+				runInOrganization(
+					organizationId,
+					first(id, 60_000, async () => {
+						throw new Error("retry");
+					}),
+				),
+			).rejects.toThrow(/retry/);
+			await runInOrganization(organizationId, contender);
+			expect(count).toBe(2);
+		} finally {
+			try {
+				if (a.status === "ready") await a.del(key, otherKey);
+			} finally {
+				a.disconnect();
+				b.disconnect();
+			}
+		}
+	},
 );

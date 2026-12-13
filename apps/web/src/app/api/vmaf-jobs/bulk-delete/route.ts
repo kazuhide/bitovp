@@ -8,12 +8,7 @@ import {
 import { getServerContext } from "@/lib/server/context";
 import { deleteVmafJobLocally } from "@/lib/server/delete-jobs";
 import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
-import {
-	jsonError,
-	readJson,
-	routeError,
-	validationError,
-} from "@/lib/server/http";
+import { readJson, routeError, validationError } from "@/lib/server/http";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 
 const VIA = "/api/vmaf-jobs/bulk-delete";
@@ -23,7 +18,11 @@ const VIA = "/api/vmaf-jobs/bulk-delete";
  * id, frame results cascading by FK), so the same 30/min bound. Per-process,
  * per-client-IP.
  */
-const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "vmaf-jobs-bulk-delete",
+	limit: 30,
+	windowMs: 60_000,
+});
 
 /**
  * Bulk delete of terminal VMAF reports — N × the single-report DELETE, running
@@ -42,9 +41,8 @@ export async function POST(req: Request) {
 	if (disabled) {
 		return disabled;
 	}
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const body = bulkIdsSchema.safeParse(await readJson(req));
 	if (!body.success) {
 		return validationError(body.error);

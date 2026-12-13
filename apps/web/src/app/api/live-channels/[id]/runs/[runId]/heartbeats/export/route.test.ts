@@ -26,7 +26,7 @@ const ctx = () => ({
 const OTHER_RUN_ID = "00000000-0000-4000-8000-0000000000c3";
 const FOREIGN_ROW_ID = "00000000-0000-4000-8000-ffffffffffff";
 
-function storeRows(count: number) {
+function storeRows(count: number, pruneAnchor = false) {
 	const rows = Array.from({ length: count }, (_, i) => ({
 		id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
 		at: new Date(T0 + i * 30_000),
@@ -77,7 +77,15 @@ function storeRows(count: number) {
 				const index = list.findIndex((row) => row.id === args.cursor?.id);
 				list = index >= 0 ? list.slice(index + (args.skip ?? 0)) : [];
 			}
-			return list.slice(0, args.take);
+			const page = list.slice(0, args.take);
+			const last = page.at(-1);
+			if (pruneAnchor && last && page.length === args.take) {
+				store.splice(
+					store.findIndex((row) => row.id === last.id),
+					1,
+				);
+			}
+			return page;
 		},
 	);
 	return rows;
@@ -138,18 +146,39 @@ describe("GET …/runs/[runId]/heartbeats/export — the whole run as one JSON f
 		});
 		expect(body.rows[total - 1]?.id).toBe(rows[total - 1]?.id);
 		// Three round-trips: two full batches and the short tail, each keyed
-		// by the previous batch's last id.
+		// by the previous batch's last poll time and id.
+		const anchor = rows[HEARTBEAT_EXPORT_BATCH - 1];
 		expect(heartbeatFindMany).toHaveBeenCalledTimes(3);
 		expect(heartbeatFindMany).toHaveBeenNthCalledWith(
 			2,
 			expect.objectContaining({
-				cursor: { id: rows[HEARTBEAT_EXPORT_BATCH - 1]?.id },
-				skip: 1,
+				where: {
+					liveChannelId: CHANNEL_ID,
+					liveChannelRunId: RUN_ID,
+					source: "POLL",
+					OR: [
+						{ at: { gt: anchor?.at } },
+						{ at: anchor?.at, id: { gt: anchor?.id } },
+					],
+				},
+
 				take: HEARTBEAT_EXPORT_BATCH,
 			}),
 		);
 		// Nothing un-redacted was invented on the way out.
 		expect(text).not.toMatch(/streamKey":"(?!\[REDACTED\])/);
+	});
+
+	it("retains every subsequent poll when pruning removes each batch boundary", async () => {
+		const rows = storeRows(HEARTBEAT_EXPORT_BATCH * 2 + 3, true);
+		const anchor = rows[HEARTBEAT_EXPORT_BATCH - 1];
+		const tie = rows[HEARTBEAT_EXPORT_BATCH];
+		if (!anchor || !tie) throw new Error("Missing fixture rows");
+		tie.at = anchor.at;
+		const res = await GET(new Request("http://test"), ctx());
+		const body = (await res.json()) as { rows: { id: string }[] };
+		expect(body.rows.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+		expect(heartbeatFindMany).toHaveBeenCalledTimes(3);
 	});
 
 	it("a run with no rows is a valid empty document", async () => {

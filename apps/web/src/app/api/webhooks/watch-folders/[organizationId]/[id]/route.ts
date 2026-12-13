@@ -10,7 +10,11 @@ import { MAX_S3_WATCH_BODY_BYTES } from "@/lib/server/request-body-limits";
 import { isWatchedObject, parseWatchEvents } from "@/lib/watch/cloud-events";
 
 const paramsSchema = z.object({ organizationId: z.uuid(), id: z.uuid() });
-const limiter = createFixedWindowLimiter({ limit: 600, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "webhooks-watch-folders",
+	limit: 600,
+	windowMs: 60_000,
+});
 const bearerPattern = /^Bearer ([A-Za-z0-9_-]{43})$/i;
 
 function accepted(count: number) {
@@ -21,8 +25,8 @@ export async function POST(
 	req: Request,
 	{ params }: { params: Promise<{ organizationId: string; id: string }> },
 ) {
-	if (!limiter.check(clientKey(req)))
-		return jsonError(429, "Too many requests");
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const parsed = paramsSchema.safeParse(await params);
 	const token = bearerPattern.exec(req.headers.get("authorization") ?? "")?.[1];
 	if (!parsed.success || !token) return jsonError(404, "Not found");

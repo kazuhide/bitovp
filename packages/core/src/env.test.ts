@@ -172,3 +172,36 @@ describe("loadEnv", () => {
 		expect(env.NODE_ENV).toBe("production");
 	});
 });
+
+describe("worker history retention", () => {
+	it("requires explicit decimal days and preserves the full startup profile window", () => {
+		expect(loadEnv({}).ACCESS_EVENT_RETENTION_DAYS).toBeUndefined();
+		expect(
+			loadEnv({ ACCESS_EVENT_RETENTION_DAYS: "" }).ACCESS_EVENT_RETENTION_DAYS,
+		).toBeUndefined();
+		expect(
+			loadEnv({
+				ACCESS_EVENT_RETENTION_DAYS: "30",
+				AUDIT_READ_RETENTION_DAYS: "0",
+				ALERT_EVENT_RETENTION_DAYS: "90",
+				STARTUP_SAMPLE_RETENTION_DAYS: "365",
+			}),
+		).toMatchObject({
+			ACCESS_EVENT_RETENTION_DAYS: 30,
+			AUDIT_READ_RETENTION_DAYS: 0,
+			ALERT_EVENT_RETENTION_DAYS: 90,
+			STARTUP_SAMPLE_RETENTION_DAYS: 365,
+		});
+		for (const value of ["-1", "1.2", "1e1", " 10", "0x10", "20days", "100000"])
+			expect(() => loadEnv({ ACCESS_EVENT_RETENTION_DAYS: value })).toThrow(
+				/ACCESS_EVENT_RETENTION_DAYS/,
+			);
+		expect(() => loadEnv({ STARTUP_SAMPLE_RETENTION_DAYS: "364" })).toThrow(
+			/STARTUP_SAMPLE_RETENTION_DAYS/,
+		);
+		expect(
+			loadEnv({ STARTUP_SAMPLE_RETENTION_DAYS: "0" })
+				.STARTUP_SAMPLE_RETENTION_DAYS,
+		).toBe(0);
+	});
+});

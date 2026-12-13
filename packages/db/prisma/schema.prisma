@@ -1375,6 +1375,7 @@ model AlertEvent {
   @@index([liveChannelId, openedAt(sort: Desc)])
 
   @@unique([organizationId, id])
+  @@index([organizationId, resolvedAt, id])
   @@index([organizationId])
 }
 
@@ -1413,6 +1414,7 @@ model LiveHeartbeat {
   @@index([liveChannelRunId, at])
 
   @@unique([organizationId, id])
+  @@index([organizationId, at, id])
   @@index([organizationId])
 }
 
@@ -2376,6 +2378,7 @@ model AuditLog {
   @@index([bitmovinAccountId])
 
   @@unique([organizationId, id])
+  @@index([organizationId, at, id])
   @@index([organizationId])
 }
 
@@ -2666,6 +2669,7 @@ model StartupSample {
   @@index([cloudRegion, source, observedAt(sort: Desc)])
 
   @@unique([organizationId, id])
+  @@index([organizationId, observedAt, id])
   @@index([organizationId])
 }
 

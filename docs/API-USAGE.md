@@ -70,6 +70,12 @@ tests):
   nor arrays are universal.
 - **On the ten that do paginate by cursor, a missing `nextCursor` is the ONLY end-of-list
   signal; a short page does NOT mean the end** (C6). Loop until it is absent.
+  For the heartbeat log, pass `nextCursor` unchanged as a URL-encoded `cursor`
+  with the same time window. The cursor records the poll time and ID so a
+  retention pass can remove the previous row without interrupting pagination.
+  For a legacy UUID whose row is no longer available, HTTP 409 means restart
+  at the first page. Both the log and export read the rows still retained
+  when each page is fetched.
 - **400 is a SHAPE failure; 422 is a SEMANTIC one.** This is the intended
   distinction for new routes: malformed bodies carry zod issues; valid but
   impossible requests carry a reason and sometimes `issues`.

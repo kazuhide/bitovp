@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	clientKey,
 	createFixedWindowLimiter,
 	createTokenBucketLimiter,
-	resetTrustedHopsWarning,
-} from "./rate-limit";
+} from "./local-rate-limit";
+import { clientKey, resetTrustedHopsWarning } from "./rate-limit";
 
 describe("createFixedWindowLimiter", () => {
 	it("allows up to the limit per window, then rejects", () => {

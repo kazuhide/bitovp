@@ -3,12 +3,7 @@ import { NextResponse } from "next/server";
 import { bulkIdsSchema, dedupeIds } from "@/lib/bulk-ops";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
-import {
-	jsonError,
-	readJson,
-	routeError,
-	validationError,
-} from "@/lib/server/http";
+import { readJson, routeError, validationError } from "@/lib/server/http";
 import { getOrchestratorQueue } from "@/lib/server/queue";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { ReRunPlanError, reRunJob } from "@/lib/server/rerun-job";
@@ -38,7 +33,11 @@ import { ReRunPlanError, reRunJob } from "@/lib/server/rerun-job";
  * minute. Recorded in STATUS #33 as a decision to make, with the two options
  * (raise it, or set TRUSTED_PROXY_HOPS and keep per-client accounting).
  */
-const limiter = createFixedWindowLimiter({ limit: 5, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "encoding-jobs-bulk-re-run",
+	limit: 5,
+	windowMs: 60_000,
+});
 
 /**
  * Re-runs N jobs as new QUEUED jobs (shared reRunJob helper). Partial-failure
@@ -47,9 +46,8 @@ const limiter = createFixedWindowLimiter({ limit: 5, windowMs: 60_000 });
  * a doubled selection re-runs each source once.
  */
 export async function POST(req: Request) {
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const body = bulkIdsSchema.safeParse(await readJson(req));
 	if (!body.success) {
 		return validationError(body.error);

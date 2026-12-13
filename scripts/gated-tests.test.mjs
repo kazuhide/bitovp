@@ -58,7 +58,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 379;
+const EXPECTED_PLAIN_WORKER_SKIPS = 382;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -90,6 +90,7 @@ test("the required Redis run registers clip availability and VOD Worker crash re
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
 			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
+			"src/lib/server/rate-limit.redis.integration.test.ts": 4,
 		},
 	});
 	assert.equal(REDIS.servers.CLIP_AVAILABILITY_TEST_REDIS_URL, 16382);
@@ -220,8 +221,8 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 3);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 30);
-	assert.equal(total([REDIS.queues]), 4);
-	assert.equal(total([REDIS.web]), 10);
+	assert.equal(total([REDIS.queues]), 5);
+	assert.equal(total([REDIS.web]), 14);
 });
 
 test("a plain run may skip the tests that another job runs", () => {
@@ -235,7 +236,7 @@ test("a plain run may skip the tests that another job runs", () => {
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
 		// events add six PostgreSQL cases. File QC adds three round trips.
-		["@bitovp/web", 433],
+		["@bitovp/web", 437],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -1122,8 +1123,8 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 	assert.deepEqual(passed.notes, [
 		"Redis server 8.10.3",
 		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
-		"@bitovp/worker: 4 queue tests passed against Redis and PostgreSQL, 0 skipped",
-		"@bitovp/web: 10 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
+		"@bitovp/worker: 5 queue tests passed against Redis and PostgreSQL, 0 skipped",
+		"@bitovp/web: 14 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
 	]);
 	const child = {
 		PATH: "/tools/bin",
@@ -1170,6 +1171,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 				"run",
 				"src/lib/server/local-semantic-readiness.redis.integration.test.ts",
 				"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts",
+				"src/lib/server/rate-limit.redis.integration.test.ts",
 				"--maxWorkers=2",
 				"--reporter=json",
 			],
@@ -1200,6 +1202,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 			CLIP_AVAILABILITY_TEST_REDIS_URL: "redis://127.0.0.1:16382",
 			SWEEP_HISTORY_TEST_REDIS_URL: "redis://127.0.0.1:16384",
 			VOD_START_RECOVERY_TEST_REDIS_URL: "redis://127.0.0.1:16385",
+			RATE_LIMIT_TEST_REDIS_URL: "redis://127.0.0.1:16386",
 		},
 	});
 	assert.deepEqual(passed.calls[3].options, {
@@ -1223,7 +1226,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 			mode,
 			stopped,
 		})),
-		[16379, 16380, 16381, 16382, 16384, 16385].map((port) => ({
+		[16379, 16380, 16381, 16382, 16384, 16385, 16386].map((port) => ({
 			program: "redis-server",
 			port,
 			directory: join(seen.directory, `redis-${port}`),
@@ -1388,7 +1391,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 		"Step: running the queue tests that need Redis",
 		"Reason: Redis tests must all run and pass",
 		"  - skipped tests: 1, required 0",
-		"  - tests passed: 3, required 4",
+		"  - tests passed: 4, required 5",
 		"  - src/tenant/redis.integration.test.ts: 0 of 1 tests passed, 1 required",
 		'  - "skipped": apps/worker/src/tenant/redis.integration.test.ts > test 1',
 	]);
@@ -1398,7 +1401,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		skippedQueue.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true, true],
+		Object.keys(REDIS.servers).map(() => true),
 	);
 	// No report at all, with and without a failed command.
 	const silent = await redisRun({
@@ -1410,7 +1413,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		silent.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true, true],
+		Object.keys(REDIS.servers).map(() => true),
 	);
 	const failed = await redisRun({
 		vitest: (group) => {
@@ -1427,7 +1430,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		failed.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true, true],
+		Object.keys(REDIS.servers).map(() => true),
 	);
 
 	// A server that does not start: the ones before it are stopped, no test runs.

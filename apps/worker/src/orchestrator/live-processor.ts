@@ -126,6 +126,8 @@ import {
 	parseMediaAttributes,
 } from "../feeder/command";
 import {
+	HEARTBEAT_PRUNE_BATCH,
+	HEARTBEAT_RETENTION_MS,
 	HEARTBEAT_SWEEP_CONCURRENCY,
 	HEARTBEAT_SWEEP_INTERVAL_MS,
 	HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS,
@@ -331,25 +333,10 @@ export type LiveChannelDeps = {
 	prepareSlate?: SlatePreparer;
 };
 
-/**
- * Default heartbeat-history retention: 7 days. At the 30s sweep cadence that
- * is ~20k rows per channel per week at ~1.1 KB of raw JSON each (measured:
- * 191 rows / 1,145 B average on 2026-09-02) — about 23 MB per always-on
- * channel, bounded. The 6h window this replaced could not answer the
- * question a run page exists for: what the encoder reported during
- * yesterday's broadcast. A run older than the window keeps its
- * `heartbeatSummary` (createRunHeartbeatSummarizer) instead of its rows.
- */
-export const HEARTBEAT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * Rows deleted per prune call. The prune runs once per polled channel per
- * sweep and deletes THAT channel's rows past the cutoff through the
- * (liveChannelId, at) index — capped so a channel returning after a long
- * absence (its backlog is a whole window of rows) drains over a few sweeps
- * instead of one long DELETE holding the tick.
- */
-export const HEARTBEAT_PRUNE_BATCH = 500;
+export {
+	HEARTBEAT_PRUNE_BATCH,
+	HEARTBEAT_RETENTION_MS,
+} from "../heartbeat-cadence";
 
 export type LiveChannelResult = {
 	acknowledged: true;

@@ -1,121 +1,98 @@
-/**
- * Per-process fixed-window limiter for public ingress routes. Honest
- * caveats: state is per Node process (not shared across replicas) and
- * resets on restart — adequate as a DoS speed bump for the single-instance
- * P0 deployment; replace with Redis when the app scales out.
- *
- * What it is NOT: an authorization control, and not a per-account quota. It
- * bounds the RATE of a primitive; `MAX_BULK_IDS` bounds one request's size.
- * The two are independent — 50 ids per request says nothing about how many
- * requests per minute a `curl` loop can send.
- */
 import { ACTOR_HEADER } from "@/lib/auth/api-token-gate";
-export function createFixedWindowLimiter(options: {
-	limit: number;
-	windowMs: number;
-}) {
-	const windows = new Map<string, { count: number; resetAt: number }>();
+import { jsonError } from "./http";
+import * as local from "./local-rate-limit";
+import { type RateStore, redisRateStore } from "./redis-rate-limit";
 
-	function sweep(now: number) {
-		if (windows.size < 10_000) {
-			return;
-		}
-		for (const [key, value] of windows) {
-			if (now >= value.resetAt) {
-				windows.delete(key);
-			}
-		}
-	}
+function sharedStore() {
+	if (
+		process.env.NODE_ENV === "test" ||
+		(process.env.NODE_ENV !== "production" && !process.env.REDIS_URL)
+	)
+		return undefined;
+	return redisRateStore;
+}
 
+// Each route has a stable budget name shared by all Web replicas. null means
+// the shared store could not decide. Never grant fresh local credit on failure.
+export function createFixedWindowLimiter(
+	options: {
+		scope: string;
+		limit: number;
+		windowMs: number;
+	},
+	store: RateStore | undefined = sharedStore(),
+) {
+	const check = store
+		? (key: string) =>
+				store.window(options.scope, key, options.limit, options.windowMs)
+		: local.createFixedWindowLimiter(options).check;
 	return {
-		/** Returns false when the key exceeded the window's budget. */
-		check(key: string, now: number = Date.now()): boolean {
-			sweep(now);
-			const window = windows.get(key);
-			if (!window || now >= window.resetAt) {
-				windows.set(key, { count: 1, resetAt: now + options.windowMs });
-				return true;
-			}
-			window.count++;
-			return window.count <= options.limit;
+		check,
+		async refusal(key: string, message = "Too many requests") {
+			const allowed = await check(key);
+			if (allowed === null)
+				return jsonError(503, "Rate limit service unavailable");
+			return allowed ? null : jsonError(429, message);
 		},
 	};
 }
 
-/**
- * Token bucket for login attempts: `capacity` tries available immediately,
- * refilled continuously at `refillPerMinute`, so a burst is absorbed and a
- * sustained guessing loop is throttled to the refill rate.
- *
- * Same honest caveats as the limiter above: state is per Node process and
- * resets on restart, and the key is a client IP the app cannot verify unless a
- * trusted reverse proxy sets X-Forwarded-For. It is a brute-force speed bump,
- * not an account lockout.
- */
-export function createTokenBucketLimiter(options: {
-	capacity: number;
-	refillPerMinute: number;
-}) {
-	const buckets = new Map<string, { tokens: number; updatedAt: number }>();
-	const refillPerMs = options.refillPerMinute / 60_000;
-	const fullAfterMs = options.capacity / refillPerMs;
+/** Share positive registrations for a full lookup window. With a shorter
+ * cache, a 20s cadence can spend multiple lookups on the same token in one
+ * minute and force genuine deliveries into the terminal notification budget.
+ * Only the organization and a digest enter the cache. The cache never grants
+ * webhook authorization. */
+export function createHeartbeatLookup(
+	store: RateStore | undefined = sharedStore(),
+) {
+	const windowMs = 60_000;
+	const limiter = createFixedWindowLimiter(
+		{ scope: "webhooks-bitmovin-heartbeatLookupLimiter", limit: 120, windowMs },
+		store,
+	);
+	const localKnown = new Map<string, number>();
+	return async (
+		client: string,
+		organizationId: string,
+		tokenHash: string,
+		registered: () => Promise<boolean>,
+	) => {
+		const key = `${organizationId}:${tokenHash}`;
+		const known = store
+			? await store.heartbeat(key)
+			: (localKnown.get(key) ?? 0) > Date.now();
+		if (known !== false) return known;
+		const allowed = await limiter.check(client);
+		if (!allowed) return allowed;
+		if (!(await registered())) return false;
+		if (store) return store.heartbeat(key, windowMs);
+		if (localKnown.size >= 128)
+			localKnown.delete(localKnown.keys().next().value ?? "");
+		localKnown.set(key, Date.now() + windowMs);
+		return true;
+	};
+}
 
-	function sweep(now: number) {
-		if (buckets.size < 10_000) {
-			return;
-		}
-		for (const [key, bucket] of buckets) {
-			if (now - bucket.updatedAt >= fullAfterMs) {
-				buckets.delete(key);
-			}
-		}
-	}
-
+export function createTokenBucketLimiter(
+	options: {
+		scope: string;
+		capacity: number;
+		refillPerMinute: number;
+	},
+	store: RateStore | undefined = sharedStore(),
+) {
+	if (!store) return local.createTokenBucketLimiter(options);
+	const evaluate = (key: string, consume: boolean) =>
+		store.bucket(
+			options.scope,
+			key,
+			options.capacity,
+			options.refillPerMinute,
+			consume,
+		);
 	return {
-		/**
-		 * Is a token available, WITHOUT consuming one?
-		 *
-		 * Needed because a budget charged only after the work it accounts for
-		 * cannot limit that work — it only relabels the response. `take` after
-		 * verification turns 401 into 429 while every guess still runs; `peek`
-		 * before it is what actually stops one (review catch: 188 guesses/sec
-		 * measured through a budget nominally set to 40/min).
-		 *
-		 * Deliberately does not refill-on-read beyond what `take` would compute, so
-		 * peek and take agree about the same instant.
-		 */
-		peek(key: string, now: number = Date.now()): boolean {
-			const bucket = buckets.get(key);
-			if (!bucket) {
-				return options.capacity >= 1;
-			}
-			const refilled = Math.min(
-				options.capacity,
-				bucket.tokens + Math.max(0, now - bucket.updatedAt) * refillPerMs,
-			);
-			return refilled >= 1;
-		},
-
-		/** Consumes one token; false when the bucket is empty. */
-		take(key: string, now: number = Date.now()): boolean {
-			sweep(now);
-			const bucket = buckets.get(key);
-			if (!bucket) {
-				buckets.set(key, { tokens: options.capacity - 1, updatedAt: now });
-				return true;
-			}
-			const refilled = Math.min(
-				options.capacity,
-				bucket.tokens + Math.max(0, now - bucket.updatedAt) * refillPerMs,
-			);
-			bucket.updatedAt = now;
-			if (refilled < 1) {
-				bucket.tokens = refilled;
-				return false;
-			}
-			bucket.tokens = refilled - 1;
-			return true;
-		},
+		peek: (key: string) => evaluate(key, false),
+		take: (key: string) => evaluate(key, true),
 	};
 }
 

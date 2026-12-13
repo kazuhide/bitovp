@@ -78,6 +78,7 @@ import { startOwnedFileQcSweep } from "./file-qc/sweep";
 import { createHandlers, HEARTBEAT_SWEEP_JOB } from "./handlers";
 import { workerHealthServer } from "./health";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "./heartbeat-cadence";
+import { pruneTenantHistory } from "./history-retention";
 import { createIngressMonitor } from "./ingress/monitor";
 import {
 	createBoundedObjectProbe,
@@ -219,6 +220,10 @@ import {
 	runInOrganization,
 	tenantService,
 } from "./tenant/scope";
+import {
+	createSweepConnection,
+	createSweepCoordinator,
+} from "./tenant/sweep-coordinator";
 import { tenantVodEncodingWake, tenantWakeSleep } from "./tenant/wake";
 import {
 	createWorkerStorageCredentialResolver,
@@ -227,8 +232,8 @@ import {
 import { createUsageBackfillProcessor } from "./usage/statistics-backfill";
 import {
 	createUsageStatisticsProvider,
+	scheduleUsageSweep,
 	sweepUsageStatistics,
-	USAGE_SWEEP_FIRST_DELAY_MS,
 	USAGE_SWEEP_INTERVAL_MS,
 } from "./usage/statistics-sweep";
 import {
@@ -281,6 +286,8 @@ const {
 } = createWorkerTenantContext(env.DATABASE_URL);
 
 let stopping = false;
+const sweepConnection = createSweepConnection(env.REDIS_URL);
+const coordinate = createSweepCoordinator(sweepConnection, () => stopping);
 function runTenantTick(run: () => unknown): void {
 	if (stopping) return;
 	void forEachOrganization(() => (stopping ? undefined : run())).catch(() =>
@@ -289,9 +296,6 @@ function runTenantTick(run: () => unknown): void {
 }
 function setTenantInterval(run: () => unknown, ms: number) {
 	return setInterval(() => runTenantTick(run), ms);
-}
-function setTenantTimeout(run: () => unknown, ms: number) {
-	return setTimeout(() => runTenantTick(run), ms);
 }
 const cipher = cipherFromEnv();
 const credentials = createCredentialStore(prisma, cipher);
@@ -311,9 +315,15 @@ const resetCleanupLoop = tenantService(() =>
 runTenantTick(() => resetCleanupLoop.run());
 setTenantInterval(() => resetCleanupLoop.run(), 30_000).unref();
 
-const pruneAttempts = () => pruneOperationAttempts(prisma);
+const pruneAttempts = coordinate("operation-attempts", 60 * 60 * 1000, () =>
+	pruneOperationAttempts(prisma),
+);
 runTenantTick(pruneAttempts);
 setTenantInterval(pruneAttempts, 60 * 60 * 1000).unref();
+setTenantInterval(
+	coordinate("history", 60_000, () => pruneTenantHistory(prisma, env)),
+	60_000,
+).unref();
 
 // Producer side of the feeder queue: the live channel worker enqueues
 // feeder stops when a channel stops (P3-PR3 lifecycle coupling). The
@@ -658,15 +668,18 @@ const watchWake = createInboundWakePump({
 		),
 });
 const WATCH_SWEEP_INTERVAL_MS = 30_000;
-setTenantInterval(async () => {
-	if (!(await isOrganizationActive())) return;
-	return watchSweep().catch((err) =>
-		console.error(
-			"[watch] sweep tick failed (next tick retries):",
-			err instanceof Error ? err.message : err,
-		),
-	);
-}, WATCH_SWEEP_INTERVAL_MS).unref();
+setTenantInterval(
+	coordinate("watch-poll", WATCH_SWEEP_INTERVAL_MS, async () => {
+		if (!(await isOrganizationActive())) return;
+		return watchSweep().catch((err) =>
+			console.error(
+				"[watch] sweep tick failed (next tick retries):",
+				err instanceof Error ? err.message : err,
+			),
+		);
+	}),
+	WATCH_SWEEP_INTERVAL_MS,
+).unref();
 
 // Public ingress monitor (WP-G G-1): resolves this install's public base URL
 // in the configured INGRESS_MODE, persists it under AppSetting[ingress.current]
@@ -769,10 +782,10 @@ const importLibraryAnalysis = tenantService(() =>
 );
 const analysisSweepLoop = tenantService(() =>
 	createSweepLoop(
-		async () => {
+		coordinate("library-analysis", ANALYSIS_SWEEP_INTERVAL_MS, async () => {
 			await captureLibrarySources();
 			await importLibraryAnalysis();
-		},
+		}),
 		() => console.error("[library-analysis] sweep failed; next tick retries"),
 	),
 );
@@ -1135,7 +1148,7 @@ const usageProviderFor = tenantService(() =>
 		},
 	}),
 );
-const runUsageSweep = async () => {
+const runUsageSweep = coordinate("usage", USAGE_SWEEP_INTERVAL_MS, async () => {
 	if (!(await isOrganizationActive())) return;
 	return sweepUsageStatistics({ prisma, providerFor: usageProviderFor })
 		.then((stats) => {
@@ -1146,9 +1159,8 @@ const runUsageSweep = async () => {
 			}
 		})
 		.catch((err) => console.error("[usage-sweep] tick failed:", err));
-};
-setTenantTimeout(runUsageSweep, USAGE_SWEEP_FIRST_DELAY_MS).unref();
-setTenantInterval(runUsageSweep, USAGE_SWEEP_INTERVAL_MS).unref();
+});
+scheduleUsageSweep(() => runTenantTick(runUsageSweep));
 runTenantTick(() => registrarLoop.run());
 setTenantInterval(
 	() => registrarLoop.run(),
@@ -1413,8 +1425,8 @@ const reconcileStrandedInspections = tenantService(() =>
 		queue: storageInspectQueue,
 	}),
 );
-const strandedInspectionSweep = () => {
-	reconcileStrandedInspections()
+const strandedInspectionSweep = coordinate("inspection", 60_000, () => {
+	return reconcileStrandedInspections()
 		.then((retired) => {
 			if (retired > 0) {
 				console.warn(
@@ -1428,7 +1440,7 @@ const strandedInspectionSweep = () => {
 				err instanceof Error ? err.message : err,
 			),
 		);
-};
+});
 setTenantInterval(strandedInspectionSweep, 60_000).unref();
 runTenantTick(() => strandedInspectionSweep());
 // Review-336 I1: a channel whose provisioning lease went stale with no
@@ -1642,6 +1654,8 @@ const vmafRuntime = await createVmafWorkerServices({
 	vmafWorkDir,
 	feederSpoolDir,
 });
+// VMAF cleanup uses host-specific cloud permissions. Every worker must be
+// able to recover billable resources independently, including during Redis outages.
 const cloudReconcile = () =>
 	vmafRuntime
 		.reconcileCloud()
@@ -1907,40 +1921,33 @@ const originObserver = tenantService(() =>
 		emitEvent,
 	}),
 );
-// review-161-162 M5: an in-flight latch (the scheduler sweep's idiom) — a
-// tick is up to 10 pages × 50 channels × N playlists of SEQUENTIAL network
-// reads , so
-// un-latched 10s ticks would overlap and stack without bound, each
-// re-reading cursors the previous tick had not yet written.
-const originSweepInFlight = new Set<string>();
-setTenantInterval(() => {
-	const organizationId = requireOrganizationId();
-	if (originSweepInFlight.has(organizationId)) {
-		return;
-	}
-	originSweepInFlight.add(organizationId);
-	return originObserver()
-		.catch((err) =>
+// A single origin pass can outlast the interval by several network reads.
+// Keep both the process-local latch and renewable per-tenant coordination.
+setTenantInterval(
+	coordinate("origin", 10_000, () =>
+		originObserver().catch((err) =>
 			console.error(
 				"origin observer failed:",
 				err instanceof Error ? err.message : err,
 			),
-		)
-		.finally(() => {
-			originSweepInFlight.delete(organizationId);
-		});
-}, 10_000).unref();
+		),
+	),
+	10_000,
+).unref();
 
 // #160 PR4 §4: the out-of-process probe teardown — a dead runner's RUNNING
 // probe is stopped by the next minute's pass, independent of any batch job.
-setTenantInterval(() => {
-	sweepAbandonedProbes(new Date()).catch((err) =>
-		console.error(
-			"probe reconcile failed:",
-			err instanceof Error ? err.message : err,
+// STOP recovery must still run when Redis cannot grant sweep leases.
+setTenantInterval(
+	() =>
+		sweepAbandonedProbes(new Date()).catch((err) =>
+			console.error(
+				"probe reconcile failed:",
+				err instanceof Error ? err.message : err,
+			),
 		),
-	);
-}, 60_000).unref();
+	60_000,
+).unref();
 
 async function enqueueScheduledLiveJob(job: LiveChannelJob, dedupeId: string) {
 	await liveChannelQueue.add("live-channel", job, {
@@ -2745,6 +2752,7 @@ const shutdown = createShutdown({
 			]);
 			await notifyQueue.close();
 		} finally {
+			sweepConnection.disconnect();
 			vmafOwnerRedis.disconnect();
 			await basePrisma.$disconnect();
 		}

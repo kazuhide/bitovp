@@ -125,7 +125,11 @@ const startSchema = z
 	);
 
 // Bound manual job submissions independently of worker execution concurrency.
-const startLimiter = createFixedWindowLimiter({ limit: 12, windowMs: 60_000 });
+const startLimiter = createFixedWindowLimiter({
+	scope: "file-qc-jobs-startLimiter",
+	limit: 12,
+	windowMs: 60_000,
+});
 
 export async function GET(req: Request) {
 	try {
@@ -180,8 +184,11 @@ export async function POST(req: Request) {
 		const { ctx, tenant } = auth;
 		const parsed = startSchema.safeParse(await readJson(req));
 		if (!parsed.success) return validationError(parsed.error);
-		if (!startLimiter.check(`${tenant.organizationId}:${tenant.actor}`))
-			return jsonError(429, "Too many File QC requests");
+		const refusal = await startLimiter.refusal(
+			`${tenant.organizationId}:${tenant.actor}`,
+			"Too many File QC requests",
+		);
+		if (refusal) return refusal;
 
 		const {
 			credentialId,

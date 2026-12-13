@@ -746,6 +746,46 @@ describe("Watch Folder reference binding", () => {
 	}
 
 	it.each([
+		{ watchQueueGeneration: 1, watchParentStatus: "AWAITING_QC" },
+		{ watchQueueGeneration: 2, watchParentStatus: "FINISHED" },
+		{ watchQueueGeneration: 2 },
+	])("does not score stale or incomplete Watch measurement ownership %j", async (owner) => {
+		const t = watchRun(2, true);
+		t.job.params = { ...(t.job.params as Row), ...owner };
+		await t.run();
+		expect(t.vmafJob.updateMany).not.toHaveBeenCalled();
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+	});
+	it("claims a stamped Watch measurement under its active parent generation and report key", async () => {
+		const t = watchRun(2, false);
+		t.job.params = {
+			...(t.job.params as Row),
+			watchQueueGeneration: 2,
+			watchParentStatus: "AWAITING_QC",
+		};
+		await t.run();
+		expect(t.vmafJob.updateMany).toHaveBeenCalledWith({
+			where: expect.objectContaining({
+				id: VMAF_JOB_ID,
+				encodingJobId: ENCODING_JOB_ID,
+				mode: "VOD",
+				status: "PENDING",
+				triggerKey: `vod-auto:${ENCODING_JOB_ID}`,
+				encodingJob: {
+					is: expect.objectContaining({
+						status: "AWAITING_QC",
+						queueGeneration: 2,
+						attemptClaimedAt: null,
+						watchHandoff: null,
+						watchContinuationId: null,
+					}),
+				},
+			}),
+			data: { status: "RUNNING", error: null },
+		});
+	});
+	it.each([
 		0, 2,
 	])("rejects a replacement before transfer on Watch generation %i", async (generation) => {
 		const t = watchRun(generation, generation > 0);

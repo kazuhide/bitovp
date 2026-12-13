@@ -85,8 +85,10 @@ function whereMatches(
 			continue;
 		}
 		if (field === "vmafJobs" && Array.isArray(actual)) {
-			const { some } = cond as { some: WhereClause };
-			if (!actual.some((job) => whereMatches(job, some))) return false;
+			const { some, none } = cond as { some?: WhereClause; none?: WhereClause };
+			if (some && !actual.some((job) => whereMatches(job, some))) return false;
+			if (none && actual.some((job) => whereMatches(job, none))) return false;
+			if (!some && !none) throw new Error("Unknown VmafJob relation filter");
 			continue;
 		}
 		if (typeof cond === "object") {
@@ -4512,6 +4514,7 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const row: Record<string, unknown> = {
 			id: JOB_ID,
 			name: "gated-job",
+			vmafJobs: [],
 			labels: ["qc"],
 			status: opts.rowStatus ?? "QUEUED",
 			plan: parsed,
@@ -4522,6 +4525,9 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const updates: Record<string, unknown>[] = [];
 		const emitted: Record<string, unknown>[] = [];
 		const prisma = {
+			$transaction: async (run: (tx: AppPrismaClient) => Promise<unknown>) =>
+				run(prisma),
+			$queryRaw: vi.fn(async () => [{ id: JOB_ID }]),
 			encodingJob: {
 				findUnique: vi.fn(async () => row),
 				update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -4651,6 +4657,44 @@ describe("orchestrator processor — QC gate boundary", () => {
 				watchContinuationId: null,
 			});
 		}
+	});
+	it("keeps the measured gate parked after a committed trigger loses its acknowledgement", async () => {
+		const trigger = vi.fn(async () => {
+			row.vmafJobs = [
+				{
+					triggerKey: db.autoTriggerKey(JOB_ID),
+					mode: "VOD",
+					status: "PENDING",
+				},
+			];
+			throw new Error("commit receipt unavailable");
+		});
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: trigger,
+		});
+		Object.assign(row, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 0,
+			watchHandoff: null,
+			watchContinuationId: null,
+		});
+		await expect(
+			processor({ encodingJobId: JOB_ID, queueGeneration: 0 }, JOB_ID),
+		).resolves.toMatchObject({ status: "LEASE_LOST" });
+		expect(trigger).toHaveBeenCalledWith(
+			expect.objectContaining({
+				watchOwner: {
+					watchParentStatus: "AWAITING_QC",
+					watchQueueGeneration: 1,
+				},
+			}),
+		);
+		expect(row).toMatchObject({
+			status: "AWAITING_QC",
+			queueGeneration: 1,
+			attemptClaimedAt: null,
+		});
 	});
 	it.each([
 		false,

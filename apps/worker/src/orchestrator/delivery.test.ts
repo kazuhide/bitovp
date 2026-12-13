@@ -135,6 +135,51 @@ describe("Watch Folder failed delivery", () => {
 		});
 		expect(deps.makeSdk).not.toHaveBeenCalled();
 	});
+	it("requires another explicit decision for a claimed override that never reached RUNNING", async () => {
+		const claimed = {
+			...watch,
+			watchHandoff: null,
+			attemptClaimedAt: new Date(2),
+			qcOverriddenAt: new Date(1),
+		};
+		const { deps, updateMany } = fixture(claimed);
+		await failOrchestratorDelivery(deps, job(1), "stalled");
+		expect(updateMany).toHaveBeenCalledWith({
+			where: expect.objectContaining({
+				status: "QUEUED",
+				queueGeneration: 1,
+				watchHandoff: null,
+				attemptClaimedAt: claimed.attemptClaimedAt,
+				qcOverriddenAt: claimed.qcOverriddenAt,
+				OR: [
+					{ attemptClaimedAt: null },
+					{ attemptClaimedAt: { lt: expect.any(Date) } },
+				],
+			}),
+			data: expect.objectContaining({
+				status: "QC_FAILED",
+				attemptClaimedAt: null,
+				qcOverriddenAt: null,
+				watchHandoff: null,
+			}),
+		});
+		expect(deps.makeSdk).not.toHaveBeenCalled();
+	});
+	it("keeps the explicit RETRY rollback when a previous override stamp is present", async () => {
+		const { deps, updateMany } = fixture({
+			...watch,
+			qcOverriddenAt: new Date(1),
+		});
+		await failOrchestratorDelivery(deps, job(1), "failed retry");
+		expect(updateMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ status: "ERROR" }),
+			}),
+		);
+		expect(updateMany.mock.calls[0]?.[0].data).not.toHaveProperty(
+			"qcOverriddenAt",
+		);
+	});
 	it("preserves the lease exclusion after a running consumer cleared the handoff", async () => {
 		const { deps, updateMany } = fixture({
 			...watch,

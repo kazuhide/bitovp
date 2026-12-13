@@ -513,6 +513,128 @@ describe("createVmafTrigger", () => {
 	});
 });
 
+describe("Watch Folder measurement creation", () => {
+	const watchOwner = {
+		watchParentStatus: "AWAITING_QC",
+		watchQueueGeneration: 4,
+	} as const;
+	const input = {
+		encodingJobId: ENCODING_JOB_ID,
+		watchOwner,
+		plan: plan({ vmaf: true, model: "vmaf_v0.6.1" }),
+	};
+	function watchSetup(eligible = true) {
+		const t = setup();
+		const lock = vi.fn(async () => [{ id: ENCODING_JOB_ID }]);
+		const parent = vi.fn(async () =>
+			eligible ? { id: ENCODING_JOB_ID } : null,
+		);
+		const transaction = vi.fn(
+			async (run: (tx: AppPrismaClient) => Promise<unknown>) => run(t.prisma),
+		);
+		Object.assign(t.prisma, {
+			$queryRaw: lock,
+			$transaction: transaction,
+			encodingJob: { findFirst: parent },
+		});
+		return { ...t, lock, parent, transaction };
+	}
+
+	it("creates only for the locked owner and persists the generation scoring must claim", async () => {
+		const t = watchSetup();
+		await t.trigger(input);
+		expect(t.transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		expect(t.lock).toHaveBeenCalledBefore(t.parent);
+		expect(t.parent).toHaveBeenCalledBefore(vi.mocked(t.prisma.vmafJob.create));
+		expect(t.parent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					id: ENCODING_JOB_ID,
+					status: "AWAITING_QC",
+					queueGeneration: 4,
+					attemptClaimedAt: null,
+					watchContinuationId: null,
+					watchHandoff: null,
+					qcOverriddenAt: null,
+					vmafJobs: {
+						none: {
+							OR: [
+								{ triggerKey: `vod-auto:${ENCODING_JOB_ID}` },
+								{ status: { in: ["PENDING", "RUNNING"] } },
+							],
+						},
+					},
+				}),
+			}),
+		);
+		expect(t.created[0]).toMatchObject({ params: watchOwner });
+		expect(t.added).toHaveLength(1);
+	});
+	it("does not create after a delayed trigger loses the generation or parked state", async () => {
+		const t = watchSetup(false);
+		await t.trigger(input);
+		expect(t.lock).toHaveBeenCalledOnce();
+		expect(t.created).toEqual([]);
+		expect(t.added).toEqual([]);
+	});
+	it("does not re-submit a pending Watch measurement, including cloud work", async () => {
+		const t = setup({ existing: { id: "committed", status: "PENDING" } });
+		await t.trigger({
+			...input,
+			plan: plan({
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				execution: CLOUD_EXECUTION,
+			}),
+		});
+		expect(t.created).toEqual([]);
+		expect(t.added).toEqual([]);
+	});
+	it("leaves an ambiguous enqueue for report reconciliation", async () => {
+		const t = watchSetup();
+		vi.mocked(t.queue.add).mockRejectedValueOnce(new Error("lost add receipt"));
+		await expect(t.trigger(input)).resolves.toBeUndefined();
+		expect(t.created[0]).toMatchObject({
+			status: "PENDING",
+			params: watchOwner,
+		});
+		expect(t.queue.add).toHaveBeenCalledOnce();
+	});
+	it("records a terminal report for unavailable cloud configuration without a second dispatch", async () => {
+		const t = watchSetup();
+		await t.trigger({
+			...input,
+			plan: plan({
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				execution: CLOUD_EXECUTION,
+			}),
+		});
+		expect(t.created[0]).toMatchObject({ status: "ERROR", params: watchOwner });
+		expect(t.created[0]).not.toHaveProperty("finishedAt");
+		expect(t.queue.add).not.toHaveBeenCalled();
+	});
+	it("never starts a second measurement in the FINISHED tail of a Watch gate", async () => {
+		const t = watchSetup();
+		await t.trigger({
+			...input,
+			watchOwner: { ...watchOwner, watchParentStatus: "FINISHED" },
+			plan: plan({
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				gate: {
+					onFail: "BLOCK_MANIFESTS",
+					rules: [{ scope: "OVERALL", metric: "VMAF_MEAN", gte: 80 }],
+				},
+			}),
+		});
+		expect(t.created).toEqual([]);
+		expect(t.added).toEqual([]);
+	});
+});
+
 describe("the column default must be a PRE-current generation", () => {
 	/**
 	 * The design invariant behind the two opposite defaults, pinned properly.

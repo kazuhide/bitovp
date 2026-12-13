@@ -54,6 +54,10 @@ import {
 } from "../reset/lost-encodings";
 import { qcVmafEnabled } from "../settings/feature-flags";
 import { unresolvableModelMessage } from "../vmaf/model-error";
+import {
+	type WatchMeasurementOwner,
+	withLockedWatchParent,
+} from "../vmaf/watch-measurement";
 import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
 import { resolveDelivery } from "./delivery";
 import { deliveryRelations } from "./delivery-identity";
@@ -188,6 +192,7 @@ export type OrchestratorDeps = {
 	 */
 	onVodFinished?(args: {
 		encodingJobId: string;
+		watchOwner?: WatchMeasurementOwner;
 		plan: ReturnType<typeof encodingPlanSchema.parse>;
 	}): Promise<void>;
 	/**
@@ -650,77 +655,84 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// previous lease, even when both times came from the same clock tick.
 			if (pending && !leaving && originalLease && next <= originalLease)
 				next.setTime(originalLease.getTime() + 1);
-			const { count } = await deps.prisma.encodingJob
-				.updateMany({
-					where: {
-						id,
-						...generationFence,
-						attemptClaimedAt: originalLease,
-						...guard,
-					},
-					data: {
-						...data,
-						...(leaving && releaseContinuation),
-						// Derive the completion stamp in the same write as FINISHED.
-						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
-						attemptClaimedAt: leaving ? null : next,
-					},
-				})
-				.catch(async (error: unknown) => {
-					if (!pending || leaving) throw error;
-					const current = await deps.prisma.encodingJob
-						.findUnique({
-							where: { id },
-							select: {
-								status: true,
-								queueGeneration: true,
-								watchContinuationId: true,
-								attemptClaimedAt: true,
-								plan: true,
-								totalSteps: true,
-								stepLog: true,
-								doneSteps: true,
-							},
-						})
-						.catch(() => {
-							throw new JitCommitReadbackUnavailable();
-						});
-					if (
-						current?.status !== "RUNNING" ||
-						(generation !== undefined &&
-							(current.queueGeneration !== generation ||
-								(current.watchContinuationId ?? null) !==
-									(delivery.measurement ?? null)))
-					)
-						throw new AttemptLeaseLostError(id);
-					const leaseTime = current.attemptClaimedAt?.getTime();
-					if (leaseTime === next.getTime()) {
-						// The rewritten START log includes this write's opaque receipt.
-						// Require the full plan/progress and matching lease before resuming.
-						const snapshot = {
-							plan: current.plan,
-							totalSteps: current.totalSteps,
-							stepLog: current.stepLog,
-							doneSteps: current.doneSteps,
-						};
-						const expected = {
-							...pending.fields,
-							stepLog: stepEntries,
-							doneSteps,
-						};
-						if (
-							verificationRequestSha256(snapshot) ===
-							verificationRequestSha256(expected)
+			const update = {
+				where: {
+					id,
+					...generationFence,
+					attemptClaimedAt: originalLease,
+					...guard,
+				},
+				data: {
+					...data,
+					...(leaving && releaseContinuation),
+					// Derive the completion stamp in the same write as FINISHED.
+					...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
+					attemptClaimedAt: leaving ? null : next,
+				},
+			} satisfies Prisma.EncodingJobUpdateManyArgs;
+			// A lost trigger reply can leave COMMIT in flight. Wait for that
+			// insert before using the absence of a report to fail a Watch gate.
+			const write =
+				generation !== undefined && guard.status === "AWAITING_QC"
+					? withLockedWatchParent(deps.prisma, id, (tx) =>
+							tx.encodingJob.updateMany(update),
 						)
-							return { count: 1 };
+					: deps.prisma.encodingJob.updateMany(update);
+			const { count } = await write.catch(async (error: unknown) => {
+				if (!pending || leaving) throw error;
+				const current = await deps.prisma.encodingJob
+					.findUnique({
+						where: { id },
+						select: {
+							status: true,
+							queueGeneration: true,
+							watchContinuationId: true,
+							attemptClaimedAt: true,
+							plan: true,
+							totalSteps: true,
+							stepLog: true,
+							doneSteps: true,
+						},
+					})
+					.catch(() => {
 						throw new JitCommitReadbackUnavailable();
-					}
-					// The previous lease can still be visible while COMMIT finishes
-					// after a lost reply. Keep delivery scheduled in that case.
-					if (originalLease && leaseTime === originalLease.getTime())
-						throw new JitCommitReadbackUnavailable();
+					});
+				if (
+					current?.status !== "RUNNING" ||
+					(generation !== undefined &&
+						(current.queueGeneration !== generation ||
+							(current.watchContinuationId ?? null) !==
+								(delivery.measurement ?? null)))
+				)
 					throw new AttemptLeaseLostError(id);
-				});
+				const leaseTime = current.attemptClaimedAt?.getTime();
+				if (leaseTime === next.getTime()) {
+					// The rewritten START log includes this write's opaque receipt.
+					// Require the full plan/progress and matching lease before resuming.
+					const snapshot = {
+						plan: current.plan,
+						totalSteps: current.totalSteps,
+						stepLog: current.stepLog,
+						doneSteps: current.doneSteps,
+					};
+					const expected = {
+						...pending.fields,
+						stepLog: stepEntries,
+						doneSteps,
+					};
+					if (
+						verificationRequestSha256(snapshot) ===
+						verificationRequestSha256(expected)
+					)
+						return { count: 1 };
+					throw new JitCommitReadbackUnavailable();
+				}
+				// The previous lease can still be visible while COMMIT finishes
+				// after a lost reply. Keep delivery scheduled in that case.
+				if (originalLease && leaseTime === originalLease.getTime())
+					throw new JitCommitReadbackUnavailable();
+				throw new AttemptLeaseLostError(id);
+			});
 			if (count === 0) {
 				return false;
 			}
@@ -1996,7 +2008,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						});
 						if (deps.onVodFinished) {
 							try {
-								await deps.onVodFinished({ encodingJobId, plan });
+								await deps.onVodFinished({
+									encodingJobId,
+									plan,
+									...(generation !== undefined && {
+										watchOwner: {
+											watchQueueGeneration: generation + 1,
+											watchParentStatus: "AWAITING_QC" as const,
+										},
+									}),
+								});
 							} catch (hookErr) {
 								// Unlike the FINISHED tail (best-effort), a trigger
 								// failure HERE would park the job forever — no VmafJob
@@ -2027,6 +2048,14 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 										...parked,
 										...(generation !== undefined && {
 											watchContinuationId: null,
+											// A lost create acknowledgement must not release a
+											// parent with a committed or already running report.
+											vmafJobs: {
+												none: {
+													mode: "VOD" as const,
+													triggerKey: autoTriggerKey(encodingJobId),
+												},
+											},
 										}),
 									},
 								);
@@ -2496,7 +2525,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// swallowed so it can never revert a green encoding to ERROR.
 			if (deps.onVodFinished) {
 				try {
-					await deps.onVodFinished({ encodingJobId, plan });
+					await deps.onVodFinished({
+						encodingJobId,
+						plan,
+						...(generation !== undefined && {
+							watchOwner: {
+								watchQueueGeneration: generation,
+								watchParentStatus: "FINISHED" as const,
+							},
+						}),
+					});
 				} catch (hookErr) {
 					console.error(
 						`[orchestrator] onVodFinished hook failed for ${encodingJobId}:`,

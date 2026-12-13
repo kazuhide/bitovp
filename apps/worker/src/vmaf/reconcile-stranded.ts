@@ -13,6 +13,7 @@ import {
 import type { RecoveryLookup } from "../tenant/queue";
 import { tenantService } from "../tenant/scope";
 import { createWatchContinuationRecovery } from "./reconcile-watch-continuations";
+import { createWatchMeasurementRecovery } from "./reconcile-watch-measurements";
 
 const VMAF_QUEUE_NAME = QUEUE_NAMES.vmafRunner;
 
@@ -107,7 +108,7 @@ export function startOwnedVmafReconciliation(
 
 export function createStrandedVmafReconciler(deps: {
 	prisma: AppPrismaClient;
-	queue: Pick<Queue, "getJob" | "name">;
+	queue: Pick<Queue, "getJob" | "name"> & RecoveryLookup;
 	/** Wired in every real deployment; see `wakeParkedJob`. */
 	orchestratorQueue?: OrchestratorQueueLike;
 }) {
@@ -124,6 +125,10 @@ export function createStrandedVmafReconciler(deps: {
 	// while their continuation waits, so a fixed first page would starve the
 	// tail. Advance even when Redis is unavailable and revisit on the next lap.
 	let continuationCursor: string | undefined;
+	const recoverMeasurements = createWatchMeasurementRecovery(
+		deps.prisma,
+		deps.queue,
+	);
 	const recoverWatch = deps.orchestratorQueue
 		? createWatchContinuationRecovery(deps.prisma, deps.orchestratorQueue)
 		: undefined;
@@ -315,6 +320,7 @@ export function createStrandedVmafReconciler(deps: {
 			newlyRetired.add(row.id);
 			await wakeParkedJob(row.id, row.encodingJobId, row.triggerKey);
 		}
+		await recoverMeasurements(new Date());
 		await recoverContinuations(newlyRetired);
 		await recoverWatch?.(new Date());
 		return retired;

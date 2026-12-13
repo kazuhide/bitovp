@@ -141,6 +141,7 @@ import {
 	type ResourceVideo,
 	resourceVideoFromProbe,
 } from "./resource-plan";
+import { watchMeasurementClaim } from "./watch-measurement";
 import { bindWatchReference, type WatchReference } from "./watch-reference";
 
 /**
@@ -1806,10 +1807,19 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		};
 		// Atomic claim PENDING → RUNNING — the transition is the lock (a stale
 		// duplicate matches zero rows and skips instead of re-running ffmpeg).
-		const { count } = await deps.prisma.vmafJob.updateMany({
-			where: { id: vmafJobId, status: "PENDING" },
-			data: { status: "RUNNING", error: null },
-		});
+		const watchClaim = watchMeasurementClaim(
+			row,
+			paramsAcc,
+			row.encodingJob ? watchGeneration(row.encodingJob) : undefined,
+			row.encodingJob?.status,
+		);
+		const { count } =
+			watchClaim === null
+				? { count: 0 }
+				: await deps.prisma.vmafJob.updateMany({
+						where: { id: vmafJobId, status: "PENDING", ...watchClaim },
+						data: { status: "RUNNING", error: null },
+					});
 		if (count === 0) {
 			// Claim-failed self-heal : a process death between
 			// markTerminal's verdict transaction and the continuation enqueue

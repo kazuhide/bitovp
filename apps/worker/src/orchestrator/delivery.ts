@@ -104,11 +104,25 @@ export function resolveDelivery(
 				: row.watchHandoff != null
 		)
 			return null;
+		// A consumer may die after clearing its handoff but before RUNNING.
+		// A queued retry of a prior override and an interrupted override then
+		// share the same evidence. Require a fresh, audited decision on failure.
+		const claimedOverride =
+			generation > 0 &&
+			row.status === "QUEUED" &&
+			row.watchHandoff === null &&
+			row.attemptClaimedAt != null &&
+			row.qcOverriddenAt != null;
 		return {
 			generation,
-			rollbackOverride: row.watchHandoff === "QC_OVERRIDE",
+			rollbackOverride: row.watchHandoff === "QC_OVERRIDE" || claimedOverride,
 			where: {
 				...where,
+				...(claimedOverride && {
+					status: "QUEUED",
+					attemptClaimedAt: row.attemptClaimedAt,
+					qcOverriddenAt: row.qcOverriddenAt,
+				}),
 				...(pending && { status: "QUEUED", attemptClaimedAt: null }),
 			},
 			consume: { watchHandoff: null },

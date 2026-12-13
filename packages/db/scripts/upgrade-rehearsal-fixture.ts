@@ -523,6 +523,7 @@ async function main() {
 				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' - ARRAY[
 					'queueGeneration',
 					'watchHandoff',
+					'watchSourceDetached',
 					'watchContinuationId',
 					'fileQcPublicationPhase',
 					'fileQcPublicationContext',
@@ -558,6 +559,7 @@ async function main() {
 		>`
 			SELECT NOT EXISTS(SELECT 1 FROM "EncodingJob"
 				WHERE "queueGeneration" IS DISTINCT FROM 1 OR "watchHandoff" IS NOT NULL
+					OR "watchSourceDetached" IS DISTINCT FROM false
 					OR "watchContinuationId" IS NOT NULL) AS preserved,
 				EXISTS(SELECT 1 FROM information_schema.columns
 					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
@@ -567,6 +569,10 @@ async function main() {
 					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
 					AND column_name = 'watchHandoff' AND is_nullable = 'YES'
 					AND column_default IS NULL)
+				AND EXISTS(SELECT 1 FROM information_schema.columns
+					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
+					AND column_name = 'watchSourceDetached' AND is_nullable = 'NO'
+					AND data_type = 'boolean' AND column_default = 'false')
 				AND EXISTS(SELECT 1 FROM information_schema.columns
 					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
 					AND column_name = 'watchContinuationId' AND data_type = 'uuid'
@@ -709,6 +715,27 @@ async function main() {
 				expiresAt: new Date(Date.now() + 60_000),
 			},
 		});
+		stage =
+			"detaching the original Watch receipt under the upgraded runtime role";
+		// The old client created this job without an actor. Removing its only
+		// receipt on the synthetic candidate must leave durable provenance.
+		assert.deepEqual(
+			await tenant.watchedObject.deleteMany({
+				where: { id: watchedObject.id },
+			}),
+			{ count: 1 },
+		);
+		assert.deepEqual(
+			await tenant.encodingJob.findUniqueOrThrow({
+				where: { id: jobId },
+				select: {
+					createdBy: true,
+					watchSourceDetached: true,
+					queueGeneration: true,
+				},
+			}),
+			{ createdBy: null, watchSourceDetached: true, queueGeneration: 1 },
+		);
 		stage = "restoring the pre-upgrade dump into an isolated rollback database";
 		await admin.$executeRawUnsafe(`CREATE DATABASE "${restored}"`);
 		docker([
@@ -784,6 +811,14 @@ async function main() {
 			await rollback.watchRule.count({ where: { organizationId } }),
 			2,
 		);
+		assert.equal(
+			(
+				await rollback.watchedObject.findUniqueOrThrow({
+					where: { id: watchedObject.id },
+				})
+			).encodingJobId,
+			jobId,
+		);
 		stage = "reading the restored export and organization policy";
 		await assertArtifact(rollback);
 		assert.equal(
@@ -839,6 +874,7 @@ async function main() {
 				"legacy-data-preserved",
 				"legacy-file-qc-publication-columns-null",
 				"legacy-watch-folders-remain-polling",
+				"legacy-watch-receipt-detachment-and-restore",
 				"same-key-decryption",
 				"editing-history-preserved",
 				"upgraded-export-provenance-and-rls",

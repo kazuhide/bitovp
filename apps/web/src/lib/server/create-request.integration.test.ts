@@ -11,6 +11,7 @@ import {
 	recordCreateRequest,
 } from "./create-request";
 import {
+	confirmWorkOrderEnqueue,
 	registerWorkOrderBatch,
 	sealWorkOrderRow,
 	workOrderRequestKey,
@@ -109,52 +110,107 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const legacyKey = workOrderRequestKey(seed, "legacy");
 			const first = "a".repeat(64);
 			const second = "b".repeat(64);
-			const attempts = await Promise.all([
-				sealWorkOrderRow(tenant, scope, seed, key, first),
-				sealWorkOrderRow(tenant, scope, seed, key, second),
-				sealWorkOrderRow(tenant, scope, seed, secondKey, first),
+			const admit = (rowKey: string, hash: string, confirmed: string[] = []) =>
+				sealWorkOrderRow(tenant, scope, seed, rowKey, hash, orders, confirmed);
+			// Two tabs have both previewed the same rows. Only one may
+			// dispatch a new key until its receipt and delivery are known.
+			const [one, two] = await Promise.all([
+				admit(key, first),
+				admit(secondKey, first),
 			]);
-			expect(attempts.slice(0, 2).filter(Boolean)).toHaveLength(1);
-			expect(attempts[2]).toBe(true);
-			const winner = attempts[0] ? first : second;
-			expect(await sealWorkOrderRow(tenant, scope, seed, key, winner)).toBe(
-				true,
-			);
+			expect([one, two].filter(Boolean)).toHaveLength(1);
+			const active = one ? key : secondKey;
+			const next = one ? secondKey : key;
+			expect(await admit(active, second)).toBe(false);
+			expect(await admit(active, first)).toBe(true);
+			expect(await admit(next, first)).toBe(false);
 			expect(
-				await sealWorkOrderRow(tenant, scope, "d".repeat(32), key, winner),
+				await sealWorkOrderRow(
+					tenant,
+					scope,
+					"d".repeat(32),
+					key,
+					first,
+					orders,
+				),
 			).toBe(false);
 			expect(
 				await registerWorkOrderBatch(tenant, "f".repeat(64), seed, orders),
 			).toBeNull();
 			const resourceId = randomUUID();
+			await tenant.encodingJob.create({
+				data: {
+					id: resourceId,
+					name: "Queue handoff",
+					status: "QUEUED",
+					plan: {},
+				},
+			});
+			const confirm = (jobId: string) =>
+				confirmWorkOrderEnqueue(tenant, scope, seed, active, first, jobId);
+			expect(await confirm(resourceId)).toBe(false);
 			await recordCreateRequest(
 				tenant,
 				"VOD_JOB",
-				{ requestKey: legacyKey, requestSha256: second },
+				{ requestKey: active, requestSha256: first },
 				resourceId,
 			);
+			// No proof exists between receipt commit and queue.add.
+			expect(await admit(next, first, [resourceId])).toBe(false);
+			expect(await confirm(randomUUID())).toBe(false);
+			expect(await confirm(resourceId)).toBe(true);
+			expect(await admit(next, first)).toBe(false);
+			expect(await admit(next, first, [randomUUID()])).toBe(false);
+			expect(await admit(next, first, [resourceId])).toBe(true);
+			expect(await admit(legacyKey, first, [resourceId])).toBe(false);
+			for (const status of [
+				"ERROR",
+				"DRAFT",
+				"QC_FAILED",
+				"CANCELED",
+				"RUNNING",
+				"AWAITING_QC",
+				"FINISHED",
+			] as const) {
+				await tenant.encodingJob.update({
+					where: { id: resourceId },
+					data: { status },
+				});
+				expect(await admit(next, first)).toBe(
+					["RUNNING", "AWAITING_QC", "FINISHED"].includes(status),
+				);
+			}
 			// A conflicting digest must never expose the unrelated job as this row.
 			await recordCreateRequest(
 				tenant,
 				"VOD_JOB",
-				{ requestKey: secondKey, requestSha256: second },
+				{ requestKey: next, requestSha256: second },
 				randomUUID(),
+			);
+			const priorJob = randomUUID();
+			await recordCreateRequest(
+				tenant,
+				"VOD_JOB",
+				{ requestKey: legacyKey, requestSha256: second },
+				priorJob,
 			);
 			expect(await open("e".repeat(32))).toEqual({
 				seed,
 				rows: {
-					[key]: { requestSha256: winner },
-					[secondKey]: { requestSha256: first },
-					[legacyKey]: { requestSha256: second, resourceId },
+					[active]: { requestSha256: first, resourceId },
+					[next]: { requestSha256: first },
+					[legacyKey]: { requestSha256: second, resourceId: priorJob },
 				},
 			});
+			expect(await admit(legacyKey, second)).toBe(false);
+			expect(await admit(next, first)).toBe(false);
 			const other = createTenantPrismaClient(app, randomUUID());
 			expect(
 				await other.workOrderBatch.findFirst({ where: { scopeHash: scope } }),
 			).toBeNull();
-			expect(await sealWorkOrderRow(other, scope, seed, key, winner)).toBe(
-				false,
-			);
+			expect(
+				await sealWorkOrderRow(other, scope, seed, key, first, orders),
+			).toBe(false);
 		});
 
 		it("does not classify an unrelated resource constraint as a receipt collision", async () => {

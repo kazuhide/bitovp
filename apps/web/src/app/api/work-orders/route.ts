@@ -24,6 +24,7 @@ import { getServerContext } from "@/lib/server/context";
 import { changedCreationSession } from "@/lib/server/create-request";
 import { jsonError, routeError, validationError } from "@/lib/server/http";
 import {
+	confirmWorkOrderEnqueue,
 	registerWorkOrderBatch,
 	sealWorkOrderRow,
 	workOrderRequestKey,
@@ -45,6 +46,7 @@ const inputSchema = z.strictObject({
 });
 const previewSchema = inputSchema.extend({
 	managedBatch: z.literal(true).optional(),
+	confirmedEnqueues: z.array(z.uuid()).max(40).optional(),
 	pricing: z.strictObject({
 		contractUsdPerBillableMinute: z.number().nonnegative().max(100).optional(),
 		monthlyRepeats: z.number().int().min(1).max(1_000_000),
@@ -222,17 +224,32 @@ export async function POST(req: Request) {
 					input.seed,
 					workOrderRequestKey(input.seed, submit.id),
 					submit.digest,
+					orders,
+					input.managedBatch ? input.confirmedEnqueues : undefined,
 				))
 			)
-				return jsonError(409, "Batch identity or launch digest changed", {
-					code: WORK_ORDER_RECEIPT_PENDING,
-				});
+				return jsonError(
+					409,
+					"Refresh the batch and reconcile outstanding work orders",
+					{
+						code: WORK_ORDER_RECEIPT_PENDING,
+					},
+				);
 			const response = await createJob(jobRequest(req, prepared.launchBody));
 			// Only the ordinary VOD route's fresh 201 follows a successful
 			// queue.add. A unique-key race can still return a 200 replay here.
 			if (!input.managedBatch || response.status !== 201) return response;
+			const job = await response.json();
+			const enqueueConfirmed = await confirmWorkOrderEnqueue(
+				ctx.prisma,
+				workOrderScope(ctx.tenant, input),
+				input.seed,
+				workOrderRequestKey(input.seed, submit.id),
+				submit.digest,
+				job.id,
+			).catch(() => false);
 			return NextResponse.json(
-				{ ...(await response.json()), enqueueConfirmed: true },
+				{ ...job, enqueueConfirmed },
 				{ status: 201, headers: { "cache-control": "private, no-store" } },
 			);
 		}

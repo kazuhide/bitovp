@@ -74,7 +74,10 @@ const context = {
 		preset: { findMany: mocks.findTemplates },
 		workOrderBatch: { createMany: vi.fn(), findFirst: vi.fn() },
 		createRequest: { findMany: vi.fn() },
+		encodingJob: { findMany: vi.fn() },
 		$executeRaw: vi.fn(),
+		$transaction: vi.fn(),
+		$queryRaw: vi.fn(),
 	},
 	bitmovinAccounts: { get: mocks.getAccount },
 };
@@ -127,7 +130,12 @@ describe("work order route", () => {
 			submitted: {},
 		});
 		context.prisma.createRequest.findMany.mockResolvedValue([]);
+		context.prisma.encodingJob.findMany.mockResolvedValue([]);
 		context.prisma.$executeRaw.mockResolvedValue(1);
+		context.prisma.$transaction.mockImplementation((run) =>
+			run(context.prisma),
+		);
+		context.prisma.$queryRaw.mockResolvedValue([{ submitted: {} }]);
 		mocks.findTemplates.mockResolvedValue([template]);
 		mocks.getAccount.mockResolvedValue({ defaults: {} });
 		mocks.jobLookup.mockImplementation(async () =>
@@ -203,6 +211,40 @@ describe("work order route", () => {
 		expect(workOrderScope(context.tenant, changedProposal)).toBe(scope);
 	});
 
+	it("holds a stale preview until another tab's pending launch has reliable delivery evidence", async () => {
+		const order = input.document
+			.replace("<workOrder>", "<order>")
+			.replace("</workOrder>", "</order>");
+		const document = `<workOrders>${order}${order.replace("wo-1", "wo-2")}</workOrders>`;
+		const { rows } = await (await post({ document })).json();
+		const priorKey = workOrderRequestKey(input.seed, "wo-2");
+		const requestSha256 = rows[1].launchDigest;
+		const launch = {
+			document,
+			managedBatch: true,
+			submit: { id: "wo-1", digest: rows[0].launchDigest },
+		};
+		const acknowledged = { ...launch, confirmedEnqueues: [jobId] };
+		const db = context.prisma;
+		db.$queryRaw.mockResolvedValue([
+			{ submitted: { [priorKey]: requestSha256 } },
+		]);
+		expect((await post(launch, true)).status).toBe(409);
+		db.createRequest.findMany.mockResolvedValue([
+			{ requestKey: priorKey, requestSha256, resourceId: jobId },
+		]);
+		db.encodingJob.findMany.mockResolvedValue([
+			{ id: jobId, status: "QUEUED" },
+		]);
+		expect((await post(acknowledged, true)).status).toBe(409);
+		db.$queryRaw.mockResolvedValue([
+			{ submitted: { [priorKey]: { requestSha256, enqueuedJobId: jobId } } },
+		]);
+		expect((await post(launch, true)).status).toBe(409);
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+		expect((await post(acknowledged, true)).status).toBe(201);
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
+	});
 	it("requires the expected key and a matching persisted row digest before launching", async () => {
 		const preview = await (await post()).json();
 		const key = workOrderRequestKey(input.seed, "wo-1");
@@ -238,6 +280,8 @@ describe("work order route", () => {
 		const created = await post(submission, true);
 		expect(created.status).toBe(201);
 		expect(await created.json()).toEqual({ ...queued, enqueueConfirmed: true });
+		expect(context.prisma.$executeRaw).toHaveBeenCalledTimes(2);
+		expect(context.prisma.$executeRaw.mock.calls[1]).toContain(queued.id);
 		// The row can become visible between lookup and the actual create.
 		mocks.jobCreate.mockResolvedValueOnce(
 			Response.json({ ...queued, replayed: true }),
@@ -251,6 +295,30 @@ describe("work order route", () => {
 		const recovered = await post(submission, true);
 		expect(await recovered.json()).toEqual({ ...queued, replayed: true });
 		expect(mocks.jobCreate).toHaveBeenCalledTimes(2);
+		expect(context.prisma.$executeRaw).toHaveBeenCalledTimes(3);
+	});
+	it("keeps the job link without confirming the next paid launch if enqueue evidence could not be retained", async () => {
+		const { rows } = await (await post()).json();
+		const queued = { id: jobId, status: "QUEUED" };
+		context.prisma.$executeRaw
+			.mockResolvedValueOnce(1)
+			.mockRejectedValueOnce(new Error("unavailable"));
+		mocks.jobCreate.mockResolvedValueOnce(
+			Response.json(queued, { status: 201 }),
+		);
+		const response = await post(
+			{
+				managedBatch: true,
+				submit: { id: "wo-1", digest: rows[0].launchDigest },
+			},
+			true,
+		);
+		expect(response.status).toBe(201);
+		expect(await response.json()).toEqual({
+			...queued,
+			enqueueConfirmed: false,
+		});
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
 	});
 	it("binds a legacy tab before the first launch and refuses another seed for the same operator and input", async () => {
 		const { rows } = await (await post()).json();

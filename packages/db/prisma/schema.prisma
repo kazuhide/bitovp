@@ -239,8 +239,9 @@ enum FileQcPublicationPhase {
   CANCELED
 }
 
-/// Actor and input digest to stable launch namespace. Submitted row keys map
-/// to launch digests only. CreateRequest remains the acceptance authority.
+/// Actor and input digest to stable launch namespace. Each submitted row
+/// records its digest and, after confirmed enqueue, the job ID. CreateRequest
+/// remains the acceptance authority.
 model WorkOrderBatch {
   organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)

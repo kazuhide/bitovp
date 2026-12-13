@@ -7,13 +7,22 @@ import {
 import { z } from "zod";
 
 export type WatchSource =
-	| { provider: "AWS_S3" | "GCS_SERVICE_ACCOUNT" }
+	| {
+			provider:
+				| "AWS_S3"
+				| "GCS_SERVICE_ACCOUNT"
+				| "GCS_HMAC"
+				| "AKAMAI_OBJECT_STORAGE"
+				| "OCI_OBJECT_STORAGE"
+				| "GENERIC_S3";
+	  }
 	| { provider: "AZURE_BLOB"; accountName: string };
 export type HeadWatchObject = (location: {
 	credentialId: string;
 	bucket: string;
 	key: string;
 	source: WatchSource;
+	signal?: AbortSignal;
 }) => Promise<ObjectIdentity>;
 
 export class WatchStorageConfigurationError extends Error {}
@@ -41,6 +50,31 @@ const identity = z.union([
 		sequencer: z.string().optional(),
 	}),
 ]);
+
+export function watchReadFailure(error: unknown): VerificationFailure {
+	const { status } = describeStorageError(error);
+	if (status === 404)
+		return {
+			state: "SKIPPED",
+			reason: "The uploaded object no longer exists.",
+		};
+	if (
+		error instanceof WatchStorageConfigurationError ||
+		error instanceof UnsupportedBrowseError ||
+		(status !== undefined &&
+			status >= 400 &&
+			status < 500 &&
+			![408, 425, 429].includes(status))
+	) {
+		return {
+			state: "ERROR",
+			reason:
+				"The object could not be verified. Check the storage credential and re-encode.",
+		};
+	}
+	// The receipt is unchanged on transient errors.
+	throw error;
+}
 
 export async function verifyWatchObject(
 	rule: { triggerMode: string; credential: { provider: string } },
@@ -70,28 +104,7 @@ export async function verifyWatchObject(
 				: { provider: event.provider },
 		);
 	} catch (error) {
-		const { status } = describeStorageError(error);
-		if (status === 404)
-			return {
-				state: "SKIPPED",
-				reason: "The uploaded object no longer exists.",
-			};
-		if (
-			error instanceof WatchStorageConfigurationError ||
-			error instanceof UnsupportedBrowseError ||
-			(status !== undefined &&
-				status >= 400 &&
-				status < 500 &&
-				![408, 425, 429].includes(status))
-		) {
-			return {
-				state: "ERROR",
-				reason:
-					"The object could not be verified. Check the storage credential and re-encode.",
-			};
-		}
-		// Leave the receipt STABLE. The notification pump will retry dispatch.
-		throw error;
+		return watchReadFailure(error);
 	}
 	const actual =
 		event.provider === "GCS_SERVICE_ACCOUNT"

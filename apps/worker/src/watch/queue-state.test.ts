@@ -16,13 +16,17 @@ function fixture(state: string, overrides: Record<string, unknown> = {}) {
 		getState,
 		...overrides,
 	};
-	const queue = tenantQueue({
-		getJob: async () => (state === "absent" ? undefined : record),
-	} as unknown as Queue);
+	const getJob = vi.fn(async (_id: string) =>
+		state === "absent" ? undefined : record,
+	);
+	const queue = tenantQueue({ getJob } as unknown as Queue);
 	return {
 		getState,
-		read: (tenant = organizationId) =>
-			runInOrganization(tenant, () => watchQueueState(queue, jobId)),
+		getJob,
+		read: (tenant = organizationId, generation = 0) =>
+			runInOrganization(tenant, () =>
+				watchQueueState(queue, jobId, generation),
+			),
 	};
 }
 
@@ -37,6 +41,31 @@ it.each([
 	["prioritized", "ACTIVE"],
 ])("treats the original %s watch job as %s", async (state, expected) => {
 	expect(await fixture(state).read()).toBe(expected);
+});
+
+it("requires both stable retry ID and matching payload generation", async () => {
+	const id = `${jobId}-watch-4`;
+	const { read, getJob } = fixture("active", {
+		id,
+		data: {
+			organizationId,
+			payload: { encodingJobId: jobId, queueGeneration: 4 },
+		},
+	});
+	expect(await read(organizationId, 4)).toBe("ACTIVE");
+	expect(getJob).toHaveBeenCalledExactlyOnceWith(id);
+	await expect(
+		fixture("failed", { id }).read(organizationId, 4),
+	).rejects.toThrow("does not match");
+	await expect(read(organizationId, 3)).rejects.toThrow("does not match");
+	await expect(
+		fixture("failed", {
+			data: {
+				organizationId,
+				payload: { encodingJobId: jobId, queueGeneration: 1 },
+			},
+		}).read(),
+	).rejects.toThrow("does not match");
 });
 
 it("defers recovery after a missing state or a Redis read failure", async () => {

@@ -1,3 +1,4 @@
+import { watchDeliveryId } from "@bitovp/core";
 import type { RecoveryLookup } from "../tenant/queue";
 
 export type WatchQueueState = "MISSING" | "ACTIVE" | "TERMINAL";
@@ -7,13 +8,17 @@ export type WatchQueueState = "MISSING" | "ACTIVE" | "TERMINAL";
 export async function watchQueueState(
 	queue: RecoveryLookup,
 	id: string,
+	queueGeneration = 0,
 ): Promise<WatchQueueState> {
-	const job = await queue.getJobForRecovery(id);
+	const deliveryId = watchDeliveryId(id, queueGeneration);
+	const job = await queue.getJobForRecovery(deliveryId);
 	if (!job) return "MISSING";
 	if (
-		job.id !== id ||
+		job.id !== deliveryId ||
 		job.name !== "orchestrate" ||
-		job.data?.encodingJobId !== id
+		job.data?.encodingJobId !== id ||
+		(job.data.queueGeneration !== queueGeneration &&
+			!(queueGeneration === 0 && job.data.queueGeneration === undefined))
 	)
 		throw new Error("Watch queue record does not match the linked encoding");
 	switch (await job.getState()) {

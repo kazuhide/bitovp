@@ -14,11 +14,15 @@ import {
 import type { EmitProductEvent } from "../notify/emitter";
 import {
 	type HeadWatchObject,
-	verifyWatchObject,
 	type WatchSource,
 	WatchStorageConfigurationError,
 } from "./event-identity";
+import { manualWatchHandoff, recoverManualHandoff } from "./manual-handoff";
 import type { WatchQueueState } from "./queue-state";
+import {
+	verifyEventCandidate,
+	verifyLinkedWatchSource,
+} from "./source-identity";
 
 /**
  * Watch-folder sweeps list the customer's bucket read-only. The worker
@@ -71,7 +75,7 @@ export type WatchSweepDeps = {
 	/** Idempotent handoff for a linked initial QUEUED job. */
 	enqueueEventJob?(jobId: string): Promise<void>;
 	/** Inspect the original tenant-scoped BullMQ job before redelivery. */
-	watchQueueState?(jobId: string): Promise<WatchQueueState>;
+	watchQueueState?(jobId: string, generation: number): Promise<WatchQueueState>;
 	/** The create callback commits the job and its object link together,
 	 * before attempting any queue handoff. */
 	submitPlan(
@@ -139,7 +143,12 @@ const WATCH_OBJECT_ORDER = [
 const LINKED_QUEUED_WATCH_OBJECT = {
 	state: "SUBMITTED",
 	encodingJob: {
-		is: { status: "QUEUED", queueGeneration: 0, attemptClaimedAt: null },
+		is: {
+			status: "QUEUED",
+			queueGeneration: 0,
+			attemptClaimedAt: null,
+			watchHandoff: null,
+		},
 	},
 } satisfies Prisma.WatchedObjectWhereInput;
 
@@ -177,19 +186,21 @@ async function failUnclaimedHandoff(
 	prisma: AppPrismaClient,
 	id: string,
 	objectId: string,
-	reason: "POLL_ENQUEUE" | "TERMINAL",
+	reason: "POLL_ENQUEUE" | "TERMINAL" | "SOURCE",
+	error = reason === "POLL_ENQUEUE"
+		? POLL_HANDOFF_ERROR
+		: TERMINAL_HANDOFF_ERROR,
 ) {
-	const error =
-		reason === "POLL_ENQUEUE" ? POLL_HANDOFF_ERROR : TERMINAL_HANDOFF_ERROR;
 	return prisma.$transaction(async (tx) => {
 		const { count } = await tx.encodingJob.updateMany({
 			where: {
 				id,
 				status: "QUEUED",
 				queueGeneration: 0,
+				watchHandoff: null,
 				attemptClaimedAt: null,
 			},
-			data: { status: "ERROR", error },
+			data: { status: "ERROR", error, watchHandoff: null },
 		});
 		if (!count) {
 			const existing = await tx.encodingJob.findUnique({
@@ -450,44 +461,6 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		});
 	}
 
-	async function verifyEventCandidate(
-		rule: WatchRuleWithTemplate,
-		candidate: {
-			objectKey: string;
-			size: bigint | null;
-			s3Event: Prisma.JsonValue;
-		},
-	) {
-		const extension = watchObjectExtension(candidate.objectKey);
-		if (
-			!candidate.objectKey.startsWith(rule.prefix) ||
-			candidate.objectKey.endsWith("/") ||
-			(rule.extensions.length > 0 && !rule.extensions.includes(extension))
-		) {
-			return {
-				state: "SKIPPED" as const,
-				reason: "The object is outside this watch rule.",
-			};
-		}
-		return await verifyWatchObject(rule, candidate, async (source) => {
-			if (
-				source.provider === "AZURE_BLOB" &&
-				source.accountName !== rule.azureAccountName
-			)
-				throw new WatchStorageConfigurationError(
-					"Azure watch event no longer matches the configured account",
-				);
-			if (!deps.headObject)
-				throw new WatchStorageConfigurationError("Storage HEAD unavailable");
-			return await deps.headObject({
-				source,
-				credentialId: rule.credentialId,
-				bucket: rule.bucket,
-				key: candidate.objectKey,
-			});
-		});
-	}
-
 	async function finishUnsubmittedObject(
 		rule: WatchRuleWithTemplate,
 		object: { id: string; objectKey: string },
@@ -535,29 +508,44 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		});
 	}
 
-	async function needsHandoff(
+	async function prepareHandoff(
 		ruleId: string,
 		objectId: string,
 		objectKey: string,
 		jobId: string,
-	) {
-		const state = await deps.watchQueueState?.(jobId);
-		if (state === "ACTIVE") return false;
-		if (state === "TERMINAL") {
-			// A retained failed/completed delivery will swallow add(jobId).
-			// Surface a retryable error only if this exact unclaimed initial
-			// attempt still owns the receipt after both queue reads.
+		verifySource = true,
+	): Promise<"READY" | "OWNED" | "FAILED"> {
+		const state = await deps.watchQueueState?.(jobId, 0);
+		if (state === "ACTIVE") return "OWNED";
+		const terminal = state === "TERMINAL";
+		// Never dispatch an unversioned path using a stale receipt. A
+		// transient read throws and leaves the linked QUEUED attempt intact.
+		const failure = terminal
+			? TERMINAL_HANDOFF_ERROR
+			: verifySource
+				? await verifyLinkedWatchSource(
+						deps.prisma,
+						jobId,
+						0,
+						deps.headObject,
+						objectId,
+					)
+				: null;
+		if (failure) {
 			const result = await failUnclaimedHandoff(
 				deps.prisma,
 				jobId,
 				objectId,
-				"TERMINAL",
+				terminal ? "TERMINAL" : "SOURCE",
+				failure,
 			);
-			if (result === "failed")
-				await notifyWatchError(ruleId, objectKey, TERMINAL_HANDOFF_ERROR);
-			return false;
+			if (result === "failed") {
+				await notifyWatchError(ruleId, objectKey, failure);
+				return "FAILED";
+			}
+			return "OWNED";
 		}
-		return true;
+		return "READY";
 	}
 
 	async function handoffLinkedJob(
@@ -650,7 +638,11 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			if (candidate) {
 				// HEAD does not reserve capacity. Leave transient failures in the
 				// durable STABLE inbox so the wake pump can retry them.
-				const verification = await verifyEventCandidate(rule, candidate);
+				const verification = await verifyEventCandidate(
+					rule,
+					candidate,
+					deps.headObject,
+				);
 				if (verification) {
 					errors += await finishUnsubmittedObject(rule, object, verification);
 					continue;
@@ -683,12 +675,46 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					});
 					continue;
 				}
+				if (deps.enqueueEventJob) {
+					const handoff = await prepareHandoff(
+						rule.id,
+						object.id,
+						object.objectKey,
+						outcome.id,
+						!eventMode,
+					);
+					if (handoff === "FAILED") {
+						errors++;
+						continue;
+					}
+					if (handoff === "OWNED") continue;
+				}
 				if (eventMode) {
-					if (
-						await needsHandoff(rule.id, object.id, object.objectKey, outcome.id)
-					)
-						await handoffLinkedJob(rule.id, object.objectKey, outcome.id);
+					await handoffLinkedJob(rule.id, object.objectKey, outcome.id);
 				} else {
+					if (deps.enqueueEventJob) {
+						const current = await deps.prisma.watchedObject.findFirst({
+							where: {
+								id: object.id,
+								encodingJobId: outcome.id,
+								...LINKED_QUEUED_WATCH_OBJECT,
+							},
+							select: { id: true },
+						});
+						if (!current) continue;
+						try {
+							await deps.enqueueEventJob(outcome.id);
+						} catch (error) {
+							if (
+								(await markWatchEnqueueFailed(
+									deps.prisma,
+									outcome.id,
+									object.id,
+								)) !== "retained"
+							)
+								throw error;
+						}
+					}
 					await notifyPollSubmission(rule.id, object.objectKey, outcome.id);
 				}
 				submitted += 1;
@@ -733,7 +759,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			for (const { id, encodingJobId, objectKey } of pendingJobs) {
 				if (
 					encodingJobId &&
-					(await needsHandoff(ruleId, id, objectKey, encodingJobId))
+					(await prepareHandoff(ruleId, id, objectKey, encodingJobId)) ===
+						"READY"
 				)
 					await handoffLinkedJob(ruleId, objectKey, encodingJobId);
 			}
@@ -766,14 +793,16 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 
 	// A producer can die after committing the link. Even event jobs can
 	// fail in Redis before the consumer reaches the database, with no new
-	// notification. Reconcile both modes independently of storage and arming.
+	// notification. Reconcile both modes even when new uploads are disabled.
 	async function recoverWatchHandoffs(now: Date) {
 		if (!deps.enqueueEventJob || !deps.watchQueueState) return 0;
 		const eligible = LINKED_QUEUED_WATCH_OBJECT;
+		const cutoff = new Date(now.getTime() - HANDOFF_RETRY_MS);
+		const deadline = performance.now() + HANDOFF_RETRY_MS;
 		const pending = await deps.prisma.watchedObject.findMany({
 			where: {
-				...eligible,
-				updatedAt: { lte: new Date(now.getTime() - HANDOFF_RETRY_MS) },
+				OR: [eligible, manualWatchHandoff],
+				updatedAt: { lte: cutoff },
 			},
 			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
 			take: HANDOFF_BATCH,
@@ -782,6 +811,14 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				updatedAt: true,
 				watchRuleId: true,
 				watchRule: { select: { triggerMode: true } },
+				state: true,
+				encodingJob: {
+					select: {
+						watchHandoff: true,
+						queueGeneration: true,
+						updatedAt: true,
+					},
+				},
 				objectKey: true,
 				encodingJobId: true,
 			},
@@ -792,24 +829,65 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			updatedAt,
 			watchRuleId,
 			watchRule,
+			state,
+			encodingJob,
 			objectKey,
 			encodingJobId,
 		} of pending) {
-			if (!encodingJobId) continue;
+			// A slow storage provider cannot consume an entire backlog's
+			// worth of HEAD timeouts in one tenant tick. Claimed rows rotate.
+			if (performance.now() >= deadline) break;
+			if (
+				!encodingJobId ||
+				!encodingJob ||
+				(state !== "ERROR" && state !== "SUBMITTED")
+			)
+				continue;
 			try {
-				// Only one worker can advance this receipt per interval. A
-				// crash before handoff leaves the next sweep able to retry.
+				// Advance even ordinary backlog so an old queue entry cannot
+				// starve later jobs. Recheck the same generation before any write.
+				const initial = encodingJob.queueGeneration === 0;
 				const { count } = await deps.prisma.watchedObject.updateMany({
-					where: { ...eligible, id, updatedAt, encodingJobId },
+					where: {
+						id,
+						updatedAt,
+						state,
+						encodingJobId,
+						encodingJob: {
+							is: {
+								status: "QUEUED",
+								attemptClaimedAt: null,
+								...encodingJob,
+							},
+						},
+					},
 					data: { updatedAt: now },
 				});
-				// Advance even ordinary queue backlog to the back of this
-				// bounded scan. Never re-add or re-notify a present queue job.
-				if (
-					count !== 1 ||
-					!(await needsHandoff(watchRuleId, id, objectKey, encodingJobId))
-				)
+				if (count !== 1) continue;
+				if (!initial) {
+					const failure = await recoverManualHandoff(
+						deps.prisma,
+						{ id, state, watchRuleId, encodingJobId, updatedAt: now },
+						encodingJob,
+						cutoff,
+						deps.watchQueueState,
+					);
+					if (failure) {
+						errors++;
+						await notifyWatchError(watchRuleId, objectKey, failure);
+					}
 					continue;
+				}
+				const ready = await prepareHandoff(
+					watchRuleId,
+					id,
+					objectKey,
+					encodingJobId,
+				);
+				if (ready !== "READY") {
+					if (ready === "FAILED") errors++;
+					continue;
+				}
 				// The consumer or a manual retry may have acted during the
 				// Redis read. Only this same still-unclaimed attempt can replay.
 				const pendingAttempt = await deps.prisma.watchedObject.findFirst({

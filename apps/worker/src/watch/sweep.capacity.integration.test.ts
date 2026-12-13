@@ -268,6 +268,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 							watchRuleId: rule.id,
 							objectKey,
 							contentId: randomUUID(),
+							...(triggerMode === "POLL" ? pollObservation : {}),
 							state: "STABLE",
 							stableCount: 2,
 							...(triggerMode === "AWS_S3_EVENT" ? s3Upload(index) : {}),
@@ -279,6 +280,15 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			return { rule, objects };
 		}
 
+		const pollObservation = {
+			size: 200n,
+			mtimeMs: now.getTime(),
+			contentId: `200:${now.getTime()}`,
+		};
+		const headPoll = async () => ({
+			size: 200,
+			lastModified: now.toISOString(),
+		});
 		const eventEtag = "0123456789abcdef0123456789abcdef-2";
 
 		function s3Upload(index: number) {
@@ -486,6 +496,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				now: () => clock,
 				uuid: randomUUID,
 				emitEvent,
+				headObject: headPoll,
 				watchQueueState: async () => {
 					if (enqueueEventJob.mock.calls.length === 2) {
 						// A manual retry takes ownership during the queue read.
@@ -568,7 +579,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				data: ids.map((encodingJobId, i) => ({
 					watchRuleId: rule.id,
 					objectKey: `${encodingJobId}.mp4`,
-					contentId: randomUUID(),
+					...pollObservation,
 					encodingJobId,
 					state: "SUBMITTED" as const,
 					updatedAt: new Date(now.getTime() - 60_000 + i),
@@ -595,6 +606,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			const run = createWatchSweep({
 				prisma: second,
 				watchQueueState,
+				headObject: headPoll,
 				enqueueEventJob,
 				emitEvent,
 				listPage: async () => {
@@ -627,6 +639,217 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					where: { watchRuleId: rule.id, state: "SUBMITTED" },
 				}),
 			).toBe(68);
+		});
+
+		it("rejects changed uploads before initial and recovered POLL delivery, retaining transient HEAD failures", async () => {
+			const { objects } = await fixture(1, ["initial.mp4"]);
+			const enqueueEventJob = vi.fn(async () => {});
+			const emitEvent = vi.fn(async () => {});
+			let clock = now;
+			const headObject = vi.fn(headPoll);
+			headObject.mockResolvedValueOnce({
+				size: 200,
+				lastModified: new Date(now.getTime() + 1).toISOString(),
+			});
+			const dispatch = createWatchSweep({
+				prisma: first,
+				enqueueEventJob,
+				headObject,
+				emitEvent,
+				watchQueueState: async () => "MISSING",
+				listPage: async () => ({ objects: [] }),
+				submitPlan: (_plan, _provenance, objectId) => queuedJob(objectId),
+				now: () => clock,
+				uuid: randomUUID,
+			});
+			const linked = (id: string) =>
+				first.watchedObject.findUniqueOrThrow({
+					where: { id },
+					include: { encodingJob: true },
+				});
+			expect(await dispatch()).toMatchObject({ errors: 1, submitted: 0 });
+			const initial = objects[0];
+			if (!initial) throw new Error("Missing initial POLL fixture");
+			expect(await linked(initial.id)).toMatchObject({
+				state: "ERROR",
+				encodingJob: { status: "ERROR" },
+			});
+			const lost = await reserve();
+			await first.watchRule.updateMany({ data: { enabled: false } });
+			clock = new Date(now.getTime() + 120_000);
+			headObject.mockRejectedValueOnce({ statusCode: 503 });
+			expect(await dispatch()).toMatchObject({ errors: 1, submitted: 0 });
+			expect(await linked(lost.claim.id)).toMatchObject({
+				state: "SUBMITTED",
+				encodingJob: { id: lost.job.id, status: "QUEUED" },
+			});
+			clock = new Date(clock.getTime() + 60_000);
+			headObject.mockResolvedValueOnce({
+				size: 201,
+				lastModified: now.toISOString(),
+			});
+			expect(await dispatch()).toMatchObject({ errors: 1, submitted: 0 });
+			expect(await linked(lost.claim.id)).toMatchObject({
+				state: "ERROR",
+				encodingJob: { id: lost.job.id, status: "ERROR" },
+			});
+			const stale = await reserve();
+			await first.watchRule.updateMany({ data: { enabled: false } });
+			await second.watchedObject.create({
+				data: {
+					watchRuleId: stale.rule.id,
+					objectKey: stale.claim.objectKey,
+					state: "SEEN",
+					contentId: `201:${clock.getTime()}`,
+					size: 201n,
+					mtimeMs: clock.getTime(),
+					createdAt: clock,
+				},
+			});
+			expect(await dispatch()).toMatchObject({ errors: 1, submitted: 0 });
+			expect(await linked(stale.claim.id)).toMatchObject({
+				state: "ERROR",
+				encodingJob: { id: stale.job.id, status: "ERROR" },
+			});
+			expect(headObject).toHaveBeenCalledTimes(3);
+			expect(emitEvent).toHaveBeenCalledTimes(3);
+			expect(enqueueEventJob).not.toHaveBeenCalled();
+		});
+
+		it("reconciles only interrupted Watch retries or overrides under the exact generation, marker, lease and grace period", async () => {
+			const { rule } = await fixture(1, []);
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { enabled: false },
+			});
+			const earlier = new Date(now.getTime() - 90_000);
+			const create = async (
+				marker: "RETRY" | "QC_OVERRIDE" | null,
+				updatedAt = earlier,
+			) => {
+				const row = await first.encodingJob.create({
+					data: {
+						name: "Synthetic watch job",
+						plan: {},
+						stepLog: {},
+						status: "QUEUED",
+						queueGeneration: 2,
+						watchHandoff: marker,
+						updatedAt,
+						qcOverriddenAt: marker === "QC_OVERRIDE" ? earlier : null,
+					},
+				});
+				const receipt = await first.watchedObject.create({
+					data: {
+						watchRuleId: rule.id,
+						objectKey: `${row.id}.mp4`,
+						...pollObservation,
+						encodingJobId: row.id,
+						updatedAt: earlier,
+						state: marker === "RETRY" ? "ERROR" : "SUBMITTED",
+					},
+				});
+				return { jobId: row.id, receiptId: receipt.id };
+			};
+			const missing = await create("RETRY");
+			const rejected = await create("QC_OVERRIDE");
+			const terminal = await create("RETRY");
+			const interrupted = await create("QC_OVERRIDE");
+			const active = await create("RETRY");
+			const recent = await create("RETRY", now);
+			const leased = await create("RETRY");
+			const retried = await create("RETRY");
+			const changed = await create("RETRY");
+			const refreshed = await create("RETRY");
+			const ordinary = await create(null);
+			const unknown = await create("RETRY");
+			const watchQueueState = vi.fn(async (id: string, generation: number) => {
+				if (generation !== 2) throw new Error("Unexpected generation");
+				if (id === active.jobId) return "ACTIVE" as const;
+				if (id === unknown.jobId) throw new Error("Redis unavailable");
+				if (id === leased.jobId)
+					await first.encodingJob.update({
+						where: { id },
+						data: { attemptClaimedAt: now, updatedAt: earlier },
+					});
+				if (id === retried.jobId)
+					await first.encodingJob.update({
+						where: { id },
+						data: { queueGeneration: 3, updatedAt: earlier },
+					});
+				if (id === changed.jobId)
+					await first.encodingJob.update({
+						where: { id },
+						data: { watchHandoff: null, updatedAt: earlier },
+					});
+				if (id === refreshed.jobId)
+					await first.encodingJob.update({
+						where: { id },
+						data: { updatedAt: now },
+					});
+				return id === terminal.jobId || id === rejected.jobId
+					? ("TERMINAL" as const)
+					: ("MISSING" as const);
+			});
+			const enqueueEventJob = vi.fn(async () => {});
+			const emitEvent = vi.fn(async () => {});
+			const headObject = vi.fn(headPoll);
+			const run = (prisma: AppPrismaClient) =>
+				createWatchSweep({
+					prisma,
+					watchQueueState,
+					enqueueEventJob,
+					emitEvent,
+					headObject,
+					now: () => now,
+					uuid: randomUUID,
+					submitPlan: async () => {
+						throw new Error("Unexpected resubmission");
+					},
+					listPage: async () => {
+						throw new Error("Unexpected listing");
+					},
+				})();
+			await run(otherTenant);
+			expect(watchQueueState).not.toHaveBeenCalled();
+			await Promise.all([run(first), run(second)]);
+			expect(watchQueueState).not.toHaveBeenCalledWith(recent.jobId, 2);
+			expect(watchQueueState).not.toHaveBeenCalledWith(ordinary.jobId, 2);
+			const job = (id: string) =>
+				first.encodingJob.findUniqueOrThrow({ where: { id } });
+			for (const item of [missing, terminal, rejected, interrupted]) {
+				expect(await job(item.jobId)).toMatchObject({
+					status: item === missing || item === terminal ? "ERROR" : "QC_FAILED",
+					queueGeneration: 2,
+					watchHandoff: null,
+					qcOverriddenAt: null,
+				});
+				expect(
+					await first.watchedObject.findUnique({
+						where: { id: item.receiptId },
+					}),
+				).toMatchObject({
+					state: "ERROR",
+					encodingJobId: item.jobId,
+					error: expect.stringContaining("interrupted"),
+				});
+			}
+			for (const item of [
+				active,
+				recent,
+				leased,
+				retried,
+				changed,
+				ordinary,
+				unknown,
+				refreshed,
+			]) {
+				expect((await job(item.jobId)).status).toBe("QUEUED");
+			}
+			await run(first);
+			expect(emitEvent).toHaveBeenCalledTimes(4);
+			expect(headObject).not.toHaveBeenCalled();
+			expect(enqueueEventJob).not.toHaveBeenCalled();
 		});
 
 		const queueEventJob =
@@ -1085,6 +1308,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				submitPlan,
 				emitEvent,
 				watchQueueState: async () => state,
+				headObject: async () => ({
+					size: 200,
+					etag: eventEtag,
+					versionId: "version-0",
+				}),
 				now: () => now,
 				uuid: randomUUID,
 			});

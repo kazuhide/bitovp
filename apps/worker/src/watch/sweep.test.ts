@@ -271,7 +271,11 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 						return { count };
 					},
 				),
-				findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+				findFirst: vi.fn(
+					async (_args: {
+						where: Record<string, unknown>;
+					}): Promise<{ id: string } | null> => null,
+				),
 				findMany: vi.fn(
 					async (args: {
 						where: {
@@ -1091,11 +1095,31 @@ describe("POLL queue acknowledgements", () => {
 	it("a scheduled survivor recovers the exact abandoned POLL job without scanning or rebuilding a disabled rule", async () => {
 		const id = "12345678-1234-4234-8234-123456789abc";
 		const rule = makeRule({ enabled: false });
-		const receipt = stableRow({ state: "SUBMITTED", encodingJobId: id });
+		const mtimeMs = Date.parse("2026-08-13T11:00:00Z");
+		const receipt = stableRow({
+			state: "SUBMITTED",
+			encodingJobId: id,
+			mtimeMs,
+			contentId: `100:${mtimeMs}`,
+		});
 		const store = makeStore([rule], [receipt]);
-		store.prisma.watchedObject.findFirst.mockResolvedValue({ id: receipt.id });
+		store.prisma.watchedObject.findFirst.mockImplementation(
+			async ({ where }) => ("NOT" in where ? null : { id: receipt.id }),
+		);
 		store.prisma.watchedObject.findMany.mockImplementation(async ({ where }) =>
-			"encodingJob" in where ? [{ ...receipt, watchRule: rule }] : [],
+			"OR" in where || "encodingJob" in where
+				? [
+						{
+							...receipt,
+							watchRule: rule,
+							encodingJob: {
+								queueGeneration: 0,
+								watchHandoff: null,
+								updatedAt: receipt.updatedAt,
+							},
+						},
+					]
+				: [],
 		);
 		const enqueueEventJob = vi.fn(async (_id: string) => {});
 		const emitEvent = vi.fn(async () => {});
@@ -1114,6 +1138,10 @@ describe("POLL queue acknowledgements", () => {
 			prisma: store.prisma as unknown as AppPrismaClient,
 			enqueueEventJob,
 			watchQueueState,
+			headObject: async () => ({
+				size: 100,
+				lastModified: new Date(mtimeMs).toISOString(),
+			}),
 			emitEvent,
 			submitPlan,
 			listPage,

@@ -1,0 +1,222 @@
+import { isManagedEditingObjectKey, watchObjectExtension } from "@bitovp/core";
+import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type HeadWatchObject,
+	verifyWatchObject,
+	type WatchSource,
+	WatchStorageConfigurationError,
+	watchReadFailure,
+} from "./event-identity";
+
+const WATCH_HEAD_TIMEOUT_MS = 15_000;
+const MISSING = "The original Watch Folder upload cannot be verified.";
+const CHANGED =
+	"The watched upload has been replaced. Check the newer upload before submitting another job.";
+
+type Rule = {
+	id: string;
+	triggerMode: string;
+	credential: { provider: string };
+	credentialId: string;
+	bucket: string;
+	azureAccountName: string | null;
+	prefix: string;
+	extensions: string[];
+};
+
+type Observation = {
+	objectKey: string;
+	size: bigint | null;
+	s3Event: Prisma.JsonValue;
+};
+
+async function boundedHead(
+	rule: Rule,
+	key: string,
+	source: WatchSource,
+	head?: HeadWatchObject,
+) {
+	if (
+		!head ||
+		(source.provider === "AZURE_BLOB" &&
+			source.accountName !== rule.azureAccountName)
+	)
+		throw new WatchStorageConfigurationError("Watch source is unavailable");
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Error("Watch source verification timed out");
+	const deadline = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			controller.abort(timeout);
+			reject(timeout);
+		}, WATCH_HEAD_TIMEOUT_MS);
+		timer.unref();
+	});
+	try {
+		return await Promise.race([
+			deadline,
+			head({
+				credentialId: rule.credentialId,
+				bucket: rule.bucket,
+				key,
+				source,
+				signal: controller.signal,
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function inRule(rule: Rule, key: string) {
+	return (
+		key.startsWith(rule.prefix) &&
+		!key.endsWith("/") &&
+		!isManagedEditingObjectKey(key) &&
+		(!rule.extensions.length ||
+			rule.extensions.includes(watchObjectExtension(key)))
+	);
+}
+
+export async function verifyEventCandidate(
+	rule: Rule,
+	candidate: Observation,
+	head?: HeadWatchObject,
+) {
+	if (!inRule(rule, candidate.objectKey))
+		return {
+			state: "SKIPPED" as const,
+			reason: "The object is outside this watch rule.",
+		};
+	return verifyWatchObject(rule, candidate, (source) =>
+		boundedHead(rule, candidate.objectKey, source, head),
+	);
+}
+
+function pollSource(rule: Rule): WatchSource | null {
+	const provider = rule.credential.provider;
+	switch (provider) {
+		case "AWS_S3":
+		case "AKAMAI_OBJECT_STORAGE":
+		case "GENERIC_S3":
+		case "OCI_OBJECT_STORAGE":
+		case "GCS_HMAC":
+		case "GCS_SERVICE_ACCOUNT":
+			return { provider };
+		case "AZURE_BLOB":
+			return rule.azureAccountName
+				? { provider, accountName: rule.azureAccountName }
+				: null;
+		default:
+			return null;
+	}
+}
+
+// Both recovery and the consumer resolve the actual committed receipt. Never
+// mint an encoding plan or list a prefix to infer the identity of an upload.
+export async function verifyLinkedWatchSource(
+	prisma: AppPrismaClient,
+	encodingJobId: string,
+	queueGeneration: number,
+	head: HeadWatchObject | undefined,
+	expectedReceiptId?: string,
+): Promise<string | null> {
+	const records = await prisma.watchedObject.findMany({
+		where: { encodingJobId, encodingJob: { is: { queueGeneration } } },
+		take: 2,
+		select: {
+			id: true,
+			state: true,
+			watchRuleId: true,
+			objectKey: true,
+			size: true,
+			mtimeMs: true,
+			createdAt: true,
+			contentId: true,
+			s3Event: true,
+			watchRule: {
+				select: {
+					id: true,
+					triggerMode: true,
+					credentialId: true,
+					credential: { select: { provider: true } },
+					bucket: true,
+					prefix: true,
+					extensions: true,
+					azureAccountName: true,
+				},
+			},
+		},
+	});
+	const [row] = records;
+	if (
+		records.length !== 1 ||
+		!row ||
+		!["SUBMITTED", "ERROR"].includes(row.state) ||
+		(expectedReceiptId && row.id !== expectedReceiptId)
+	)
+		return MISSING;
+	const { watchRule: rule, objectKey, size, mtimeMs, watchRuleId } = row;
+	if (rule.triggerMode !== "POLL") {
+		const failure = await verifyEventCandidate(rule, row, head);
+		return failure?.reason ?? null;
+	}
+	const source = pollSource(rule);
+	if (
+		!source ||
+		!inRule(rule, objectKey) ||
+		size === null ||
+		size <= 0n ||
+		!Number.isSafeInteger(mtimeMs) ||
+		!mtimeMs ||
+		mtimeMs < 0
+	)
+		return MISSING;
+	const contentId = `${size}:${mtimeMs}`;
+	if (row.contentId.split("#rearm-", 1)[0] !== contentId) return MISSING;
+	const root =
+		row.contentId === contentId
+			? row
+			: await prisma.watchedObject.findUnique({
+					where: {
+						watchRuleId_objectKey_contentId: {
+							watchRuleId,
+							objectKey,
+							contentId,
+						},
+					},
+					select: { id: true, createdAt: true, size: true, mtimeMs: true },
+				});
+	if (!root || root.size !== size || root.mtimeMs !== mtimeMs) return MISSING;
+	// Explicit re-arms are dated by their first observation. A newer upload
+	// can still be SEEN, even if storage currently serves an older version.
+	const replacement = () =>
+		prisma.watchedObject.findFirst({
+			where: {
+				watchRuleId,
+				objectKey,
+				id: { not: root.id },
+				createdAt: { gte: root.createdAt },
+				NOT: { contentId: { contains: "#rearm-" } },
+			},
+			select: { id: true },
+		});
+	if (await replacement()) return CHANGED;
+	let current: Awaited<ReturnType<HeadWatchObject>>;
+	try {
+		current = await boundedHead(rule, objectKey, source, head);
+	} catch (error) {
+		return watchReadFailure(error).reason;
+	}
+	if (!Number.isSafeInteger(current.size) || !current.lastModified)
+		return MISSING;
+	const lastModified = Date.parse(current.lastModified);
+	if (!Number.isSafeInteger(lastModified) || lastModified <= 0) return MISSING;
+	if (
+		BigInt(current.size) !== size ||
+		lastModified !== mtimeMs ||
+		(await replacement())
+	)
+		return CHANGED;
+	return null;
+}

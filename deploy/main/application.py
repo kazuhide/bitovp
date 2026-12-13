@@ -642,12 +642,31 @@ def file_queue(root, user):
     return url
 
 
-def bound_queue(transaction, root, views, roles, user, fallback=None):
+def legacy_file_source(role, environment, url, web_port, recorded):
+    # Reconstruct only the supported per-role differences. A candidate
+    # qualifies solely by matching the stopped unit's full settings hash.
+    shared = {key: value for key, value in environment.items() if key != "REDIS_URL"}
+    variants = [shared]
+    if role == "web":
+        variants.append(shared | {"PORT": str(web_port)})
+    elif shared.get("PORT") == str(web_port):
+        variants.append({key: value for key, value in shared.items() if key != "PORT"})
+    for variant in variants:
+        if settings_digest(variant) == recorded:
+            return True
+        if settings_digest(variant | {"REDIS_URL": url}) == recorded:
+            return False
+    raise RollbackPending(f"Cannot verify the production queue for stopped {role} from the previous journal")
+
+
+def bound_queue(transaction, root, views, roles, user, fallback=None, *, web_port=3100):
     # Live units take precedence even during immediate rollback. Never drain
     # the preflight endpoint on behalf of a candidate using a different one.
     expected = transaction.get("redisDigest")
+    legacy = expected is None or transaction.get("redisFileRoles") is None
     commit = source_revision(root)
     urls = set()
+    environments = {}
     file_roles = []
     for role in roles:
         if views[role]["ActiveState"] != "active":
@@ -655,16 +674,13 @@ def bound_queue(transaction, root, views, roles, user, fallback=None):
                 raise RollbackPending(f"Cannot verify the production queue while {role} is transitioning")
             continue
         environment = process_environment(role, views[role], root, commit)
-        if expected is None and settings_digest(environment) != transaction["settings"].get(role):
+        if legacy and settings_digest(environment) != transaction["settings"].get(role):
             raise RollbackPending("Cannot verify the production queue from the previous journal")
+        environments[role] = environment
         if "REDIS_URL" in environment:
             urls.add(environment["REDIS_URL"])
         else:
             file_roles.append(role)
-    # Old settings hashes cover only inherited values. Require an inherited
-    # anchor before allowing a file-backed peer to agree with it.
-    if expected is None and not urls:
-        raise RollbackPending("Cannot verify the production queue from the previous journal")
     if file_roles:
         urls.add(file_queue(root, user))
         for role in file_roles:
@@ -673,11 +689,22 @@ def bound_queue(transaction, root, views, roles, user, fallback=None):
     if not urls and expected is not None:
         # Between restarts only the original, digest-bound endpoint is valid.
         urls.add(fallback if fallback is not None else runtime_setting({}, root, "REDIS_URL"))
-    if len(urls) == 1:
-        url = urls.pop()
-        if url and (expected is None or hashlib.sha256(url.encode()).hexdigest() == expected):
-            return url, file_roles
-    raise RollbackPending("Cannot verify the production queue for cutover")
+    if len(urls) != 1:
+        raise RollbackPending("Cannot verify the production queue for cutover")
+    url = urls.pop()
+    if not url or (expected is not None and hashlib.sha256(url.encode()).hexdigest() != expected):
+        raise RollbackPending("Cannot verify the production queue for cutover")
+    if legacy and len(environments) == 1:
+        peer, = set(ROLES) - environments.keys()
+        survivor, = environments.values()
+        if legacy_file_source(peer, survivor, url, web_port, transaction["settings"].get(peer)):
+            if file_queue(root, user) != url:
+                raise RollbackPending(f"Cannot verify the production queue for stopped {peer}")
+            file_roles.append(peer)
+    # A file value alone cannot prove the pre-cutover queue.
+    if expected is None and len(file_roles) == len(ROLES):
+        raise RollbackPending("Cannot verify the production queue from the previous journal")
+    return url, file_roles
 
 
 def require_inactive(role, former):
@@ -941,7 +968,7 @@ class Application:
     def start_for_cutover(self, role, root, transaction):
         if unit_view(role)["ActiveState"] == "active":
             return
-        file_roles = transaction.get("redisFileRoles")
+        file_roles = transaction["redisFileRoles"]
         if role == "web":
             # A successful check before stopping the old Worker cannot authorize
             # reopening admission on a different Worker or queue.
@@ -950,16 +977,11 @@ class Application:
             wait_for(lambda: worker_queue_connections(root, commit, worker),
                      "Native Worker queue connections did not start")
             url, _ = bound_queue(transaction, root, {"worker": worker}, ("worker",), self.user)
-            # An older journal may only identify the surviving Worker. Equal
-            # settings hashes prove the same source for both units. Otherwise
-            # qualify the file a stopped Web could load before starting it.
-            uses_file = ("web" in file_roles if file_roles is not None else
-                         transaction["settings"]["web"] != transaction["settings"]["worker"])
-            if uses_file and file_queue(root, self.user) != url:
+            if role in file_roles and file_queue(root, self.user) != url:
                 raise RollbackPending("Cannot verify the production queue before starting Web")
             if unit_view("worker") != worker:
                 raise RollbackPending("Native worker changed before opening Web admission")
-        elif file_roles and role in file_roles:
+        elif role in file_roles:
             if hashlib.sha256(file_queue(root, self.user).encode()).hexdigest() != transaction["redisDigest"]:
                 raise RollbackPending("Cannot verify the production queue before starting Worker")
         self.start(role)
@@ -1045,15 +1067,19 @@ class Application:
                 else:
                     candidate_units.append(role)
         roles = tuple(candidate_units)
+        if transaction.get("redisDigest") is None or transaction.get("redisFileRoles") is None:
+            live = {unit_root(role, view) for role, view in views.items() if view["ActiveState"] == "active"}
+            if len(live) != 1:
+                raise RollbackPending("Cannot verify the production queue without a single live release")
+            redis_url, files = bound_queue(transaction, live.pop(), views, ROLES, self.user,
+                                           web_port=self.config.get("web_port", 3100))
+            # Persist both sources before stopping the last witness. A retry
+            # must recheck all file-backed starts, including Worker-first.
+            transaction["redisDigest"] = hashlib.sha256(redis_url.encode()).hexdigest()
+            transaction["redisFileRoles"] = files
+            self.save(transaction)
         if roles:
-            redis_url, files = bound_queue(transaction, candidate, views, roles, self.user, redis_url)
-            if transaction.get("redisDigest") is None:
-                # Keep the verified inherited binding through a crash between
-                # stopping that unit and restarting its file-backed peer.
-                transaction["redisDigest"] = hashlib.sha256(redis_url.encode()).hexdigest()
-                if roles == ROLES and all(view["ActiveState"] == "active" for view in views.values()):
-                    transaction["redisFileRoles"] = files
-                self.save(transaction)
+            redis_url, _ = bound_queue(transaction, candidate, views, roles, self.user, redis_url)
             try:
                 self.stop_admission(candidate, applied, redis_url, paired_release=root,
                                     views=views, roles=roles, unverified=True)

@@ -225,6 +225,21 @@ defers the stop, the run fails with `RollbackPending`. When that happens after
 the candidate Web has stopped, the Web is started again only while its Worker
 is active.
 
+Current cutover journals record the Redis endpoint digest and which services
+load it from the runtime file. An older journal needs a running unit whose
+settings match the recorded hash. The updater can identify a stopped peer
+when its full settings hash matches the same environment with or without
+the Redis setting and the configured Web `PORT`. Without an endpoint digest,
+at least one unit must have inherited Redis from systemd.
+
+If that evidence is missing, recovery remains pending. Pause activation,
+retain the journal and keep any surviving unit running. In a maintenance
+window compare both unit configurations, the runtime file and the approved
+pre-cutover configuration. Restore the original queue settings before
+retrying recovery. If neither unit can supply evidence, use the manual
+recovery procedure for the recorded release and database ledger. Keep Web
+admission closed until the Worker is connected to the verified queue.
+
 Verified app cutover and Grafana promotion are independently recoverable. A Grafana error restores its previous dashboard and leaves the
 verified app running. The dashboard promotion is retried on the next eligible
 attempt.

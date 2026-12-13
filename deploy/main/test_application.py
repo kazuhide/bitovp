@@ -879,11 +879,84 @@ class ActivationTest(unittest.TestCase):
     def make_legacy_rollback(self, file_role):
         self.use_file_queue(file_role)
         self.defer_rollback_between_the_stops("active")
+        self.make_journal_legacy()
+
+    def make_journal_legacy(self):
         journal = json.loads(self.app.journal.read_text())
         del journal["redisDigest"]
         journal.pop("redisFileRoles", None)
         self.app.save(journal)
         self.guard.reset_mock(side_effect=True)
+
+    def test_old_journal_never_starts_stopped_worker_on_changed_file_even_on_retry(self):
+        self.make_legacy_rollback("worker")
+        self.stop("worker")
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        events = list(self.events)
+        for _ in range(2):
+            with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+                self.app.recover()
+            self.assertEqual(self.events, events)
+            self.assertTrue(self.app.journal.exists())
+        self.runtime["REDIS_URL"] = [self.environment["web"]["REDIS_URL"]]
+        self.app.recover()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_old_worker_file_source_survives_losing_the_last_unit_before_retry(self):
+        self.make_legacy_rollback("worker")
+        self.stop("worker")
+        with patch.object(self.app, "choose_overlay", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.app.recover()
+        self.assertEqual(json.loads(self.app.journal.read_text())["redisFileRoles"], ["worker"])
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        events = list(self.events)
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.assertEqual(self.events, events)
+
+    def test_old_journal_proves_inherited_web_port_without_using_an_unrelated_file(self):
+        self.environment["web"] = self.environment["web"] | {"PORT": "3100"}
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        self.defer_rollback_between_the_stops("active")
+        self.make_journal_legacy()
+        self.stop("web")
+        self.app.recover()
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {self.environment["worker"]["REDIS_URL"]})
+        self.assertFalse(self.app.journal.exists())
+
+    def test_old_journal_proves_stopped_inherited_web_from_live_worker_file(self):
+        self.make_legacy_rollback("worker")
+        self.stop("web")
+        self.app.recover()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_old_journal_proves_stopped_worker_from_web_on_the_configured_port(self):
+        self.app.config["web_port"] = 4100
+        self.environment["web"] = self.environment["web"] | {"PORT": "4100"}
+        self.make_legacy_rollback("web")
+        self.stop("worker")
+        self.app.recover()
+        self.assertFalse(self.app.journal.exists())
+
+    def test_old_journal_cannot_infer_an_unrelated_stopped_unit_environment(self):
+        self.environment["web"] = self.environment["web"] | {"UNRELATED": "unknown"}
+        self.make_legacy_rollback("web")
+        self.stop("web")
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertTrue(self.app.journal.exists())
+
+    def test_old_journal_with_neither_unit_running_requires_manual_recovery(self):
+        self.make_legacy_rollback("worker")
+        for role in application.ROLES:
+            self.stop(role)
+        events = list(self.events)
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.assertEqual(self.events, events)
+        self.assertTrue(self.app.journal.exists())
 
     def test_old_journal_can_recover_a_file_backed_web_with_a_bound_worker(self):
         self.make_legacy_rollback("web")
@@ -1359,6 +1432,8 @@ class ActivationTest(unittest.TestCase):
         self.app.save({
             "candidate": str(self.target), "before": str(self.before), "beforeLedger": old, "targetLedger": old,
             "settings": {role: application.settings_digest(env) for role, env in self.environment.items()},
+            "redisDigest": hashlib.sha256(self.environment["worker"]["REDIS_URL"].encode()).hexdigest(),
+            "redisFileRoles": [],
             "original": dict.fromkeys(application.ROLES),
             "desired": dict.fromkeys(application.ROLES, self.commit),
         })

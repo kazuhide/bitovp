@@ -344,6 +344,21 @@ describe("submitEncodingJob", () => {
 		expect(failed).toEqual(["job-1"]);
 	});
 
+	it("retains the observed job ID without claiming queue acknowledgement when the consumer won the race", async () => {
+		const { deps, created } = makeDeps({
+			enqueue: async () => {
+				throw new Error("ack lost");
+			},
+			markEnqueueFailed: async () => "retained" as const,
+		});
+		await expect(submitEncodingJob(PLAN, deps)).resolves.toMatchObject({
+			ok: true,
+			id: "job-1",
+			enqueueConfirmed: false,
+		});
+		expect(created).toHaveLength(1);
+	});
+
 	it("injects account defaults into the PERSISTED plan (replay carries them)", async () => {
 		const { deps, created } = makeDeps({
 			loadAccountDefaults: async () => ({

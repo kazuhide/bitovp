@@ -76,7 +76,7 @@ export type SubmitSuccess = {
 	id: string;
 	plan: EncodingPlan;
 	issues: PlanIssue[];
-	/** Set on a committed File QC admission whose queue delivery is unconfirmed. */
+	/** A durable job exists, but its producer did not receive a queue acknowledgement. */
 	enqueueConfirmed?: false;
 };
 
@@ -172,8 +172,11 @@ export type SubmitEncodingJobDeps = {
 	 */
 	provenance?: { presetId: string; presetRevision: number };
 	enqueue(jobId: string): Promise<void>;
-	/** Marks the created row ERROR after an enqueue failure (then rethrow). */
-	markEnqueueFailed(jobId: string): Promise<void>;
+	/** Mark a failed handoff, then rethrow. A caller tracking the created job
+	 * can retain its ID when the consumer or a later attempt already owns it. */
+	markEnqueueFailed(
+		jobId: string,
+	): Promise<void> | Promise<"retained" | undefined>;
 };
 
 export type SubmitFileQcEncodingJobDeps = Omit<
@@ -579,9 +582,11 @@ async function submitEncodingJobWithPersistence(
 	try {
 		await deps.enqueue(row.id);
 	} catch (enqueueErr) {
-		if (persistence.kind === "fileQc")
+		if (
+			persistence.kind === "fileQc" ||
+			(await persistence.markEnqueueFailed(row.id)) === "retained"
+		)
 			return { ...accepted, enqueueConfirmed: false };
-		await persistence.markEnqueueFailed(row.id);
 		throw enqueueErr;
 	}
 	return accepted;

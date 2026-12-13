@@ -26,6 +26,7 @@ import {
 	claimStableWatchObjects,
 	createWatchEncodingJob,
 	createWatchSweep,
+	markWatchEnqueueFailed,
 	type WatchSweepDeps,
 } from "./sweep";
 
@@ -296,6 +297,37 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			});
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
 		}
+
+		it("preserves a claimed, completed, canceled or retried poll job after losing the Redis acknowledgement", async () => {
+			for (const progress of [
+				{ attemptClaimedAt: now },
+				{ status: "RUNNING" as const },
+				{ status: "FINISHED" as const },
+				{ status: "CANCELED" as const },
+				{ queueGeneration: 1 },
+			]) {
+				const job = await queuedJob();
+				if (!job.ok) throw new Error("missing poll job");
+				const where = { id: job.id };
+				const before = await second.encodingJob.update({
+					where,
+					data: progress,
+				});
+				expect(await markWatchEnqueueFailed(first, job.id)).toBe("retained");
+				expect(await first.encodingJob.findUnique({ where })).toEqual(before);
+			}
+			const job = await queuedJob();
+			if (!job.ok) throw new Error("missing poll job");
+			expect(await markWatchEnqueueFailed(first, job.id)).toBeUndefined();
+			expect(
+				await first.encodingJob.findUnique({ where: { id: job.id } }),
+			).toMatchObject({
+				status: "ERROR",
+				attemptClaimedAt: null,
+				queueGeneration: 0,
+			});
+			expect(await markWatchEnqueueFailed(first, randomUUID())).toBeUndefined();
+		});
 
 		const queueEventJob =
 			(prisma: AppPrismaClient): WatchSweepDeps["submitPlan"] =>

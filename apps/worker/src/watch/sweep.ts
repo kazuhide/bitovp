@@ -133,6 +133,27 @@ class DeferredWatchEventAdmission extends Error {
 	}
 }
 
+/** Only polling submits directly. An event already has a durable link and
+ * uses its separate recovery handoff. A failed acknowledgement must never
+ * overwrite the consumer's lease or detach an active job from its object. */
+export async function markWatchEnqueueFailed(
+	prisma: AppPrismaClient,
+	id: string,
+): Promise<"retained" | undefined> {
+	const { count } = await prisma.encodingJob.updateMany({
+		where: { id, status: "QUEUED", queueGeneration: 0, attemptClaimedAt: null },
+		data: { status: "ERROR", error: "Enqueue failed — retry the job" },
+	});
+	if (
+		!count &&
+		(await prisma.encodingJob.findUnique({
+			where: { id },
+			select: { id: true },
+		}))
+	)
+		return "retained";
+}
+
 export async function createWatchEncodingJob(
 	prisma: AppPrismaClient,
 	data: Prisma.EncodingJobUncheckedCreateInput,

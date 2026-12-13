@@ -259,7 +259,11 @@ import {
 	WatchStorageConfigurationError,
 } from "./watch/event-identity";
 import { listWatchPage } from "./watch/list-page";
-import { createWatchEncodingJob, createWatchSweep } from "./watch/sweep";
+import {
+	createWatchEncodingJob,
+	createWatchSweep,
+	markWatchEnqueueFailed,
+} from "./watch/sweep";
 import { createRegistrarProvider } from "./webhooks/provider";
 import { createWebhookRegistrar } from "./webhooks/registrar";
 
@@ -641,12 +645,7 @@ const watchSweep = tenantService(() =>
 					// the initial path and recovery, after the database commit.
 					if (!eventObjectId) await enqueueWatchEncoding(jobId);
 				},
-				markEnqueueFailed: async (jobId) => {
-					await prisma.encodingJob.update({
-						where: { id: jobId },
-						data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-					});
-				},
+				markEnqueueFailed: (jobId) => markWatchEnqueueFailed(prisma, jobId),
 			}),
 		emitEvent,
 		now: () => new Date(),

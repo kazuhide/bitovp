@@ -9,6 +9,7 @@ export const deliveryIdentity = {
 	...deliveryRelations,
 	createdBy: true,
 	queueGeneration: true,
+	watchSourceDetached: true,
 	watchHandoff: true,
 	watchContinuationId: true,
 } satisfies Prisma.EncodingJobSelect;
@@ -18,9 +19,11 @@ type Identity = Prisma.EncodingJobGetPayload<{
 }>;
 
 // Despite its historical name, watchContinuationId also identifies ordinary
-// VOD continuations. Only provenance or a manual Watch handoff implies Watch.
+// VOD continuations. A detached receipt still proves Watch provenance even
+// when the original job predates the worker's creator stamp.
 export function watchGeneration(row: Identity): number | undefined {
-	return row.createdBy === "worker:watch-sweep" ||
+	return row.watchSourceDetached ||
+		row.createdBy === "worker:watch-sweep" ||
 		row.createdBy === "worker:watch" ||
 		row.watchedObjects?.length ||
 		row.watchHandoff != null

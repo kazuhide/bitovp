@@ -20,6 +20,7 @@ const watch = {
 	fileQcPublicationPhase: null,
 	qcOverriddenAt: null,
 	attemptClaimedAt: null,
+	watchSourceDetached: false,
 	watchedObjects: [],
 };
 const job = (generation: number) => ({
@@ -255,6 +256,7 @@ describe("Watch Folder continuation ownership", () => {
 		const delivery = resolveDelivery(parked, current.data, current.id);
 		expect(delivery?.where).toEqual({
 			queueGeneration: 1,
+			watchSourceDetached: false,
 			watchHandoff: null,
 			watchContinuationId: null,
 			status: "AWAITING_QC",
@@ -336,6 +338,7 @@ describe("Watch Folder continuation ownership", () => {
 		expect(resolveDelivery(running, payload, queueId)?.where).toEqual({
 			queueGeneration: 1,
 			status: "RUNNING",
+			watchSourceDetached: false,
 			watchHandoff: null,
 			watchContinuationId: report,
 			AND: [roleManifestStopPendingWhere],
@@ -370,6 +373,8 @@ describe("Watch Folder continuation ownership", () => {
 	it.each([
 		{ createdBy: "worker:watch" },
 		{ createdBy: null, watchedObjects: [{ id: report }] },
+		{ createdBy: null, watchSourceDetached: true },
+		{ createdBy: "user:archive", watchSourceDetached: true },
 	])("requires a generation for all Watch creators and linked receipts", (fields) => {
 		expect(
 			resolveDelivery({ ...watch, ...fields, watchHandoff: null }, wake, id),

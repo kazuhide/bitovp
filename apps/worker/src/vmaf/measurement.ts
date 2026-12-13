@@ -13,7 +13,11 @@ export type MeasurementOwner = {
 
 const watchCreators = ["worker:watch-sweep", "worker:watch"];
 const watchEncoding = {
-	OR: [{ createdBy: { in: watchCreators } }, { watchedObjects: { some: {} } }],
+	OR: [
+		{ createdBy: { in: watchCreators } },
+		{ watchedObjects: { some: {} } },
+		{ watchSourceDetached: true },
+	],
 } satisfies Prisma.EncodingJobWhereInput;
 
 // createdBy is nullable on ordinary VOD, so NOT IN by itself would
@@ -21,6 +25,7 @@ const watchEncoding = {
 const ordinaryEncoding = {
 	OR: [{ createdBy: null }, { createdBy: { notIn: watchCreators } }],
 	watchedObjects: { none: {} },
+	watchSourceDetached: false,
 } satisfies Prisma.EncodingJobWhereInput;
 const measurementParent = {
 	watchHandoff: null,
@@ -46,10 +51,12 @@ function needsWatchReceipt(
 	);
 }
 
-function ownsMeasurement(owner: MeasurementOwner) {
+function ownsMeasurement(owner: MeasurementOwner, requireReceipt: boolean) {
 	return {
 		...measurementParent,
 		...(owner.watch ? watchEncoding : ordinaryEncoding),
+		// A new link cannot replace the receipt that attested to the upload.
+		...(requireReceipt && { watchSourceDetached: false }),
 		status: owner.status,
 		queueGeneration: owner.queueGeneration,
 		...(owner.status === "AWAITING_QC" && { qcOverriddenAt: null }),
@@ -85,7 +92,7 @@ export async function createMeasurement(
 		const parent = await tx.encodingJob.findFirst({
 			where: {
 				id,
-				...ownsMeasurement(owner),
+				...ownsMeasurement(owner, requireReceipt),
 				vmafJobs: {
 					none:
 						owner.status === "AWAITING_QC"
@@ -106,8 +113,7 @@ export async function createMeasurement(
 			},
 		});
 		if (!parent) return null;
-		// createdBy identifies a former Watch job even after rule deletion.
-		// The creator marker alone cannot attest to the original upload.
+		// A Watch marker alone cannot attest to the original upload.
 		if (requireReceipt) {
 			const receipts = parent.watchedObjects;
 			if (
@@ -127,7 +133,10 @@ export async function createMeasurement(
 export function watchMeasurementClaim(
 	row: {
 		encodingJobId: string | null;
-		encodingJob?: { watchedObjects: { id: string }[] } | null;
+		encodingJob?: {
+			watchedObjects: { id: string }[];
+			watchSourceDetached: boolean;
+		} | null;
 		triggerKey: string | null;
 		mode: string;
 	},
@@ -138,7 +147,13 @@ export function watchMeasurementClaim(
 	const { watchQueueGeneration, watchParentStatus } = params;
 	const stamped =
 		watchQueueGeneration !== undefined || watchParentStatus !== undefined;
-	if (generation === undefined && !stamped) return {};
+	if (generation === undefined && !stamped) {
+		// Recheck provenance in the same statement that claims a VOD report.
+		// A receipt can disappear between reading the row and its relations.
+		return row.mode === "VOD" && row.encodingJobId && row.encodingJob
+			? { encodingJob: { is: ordinaryEncoding } }
+			: {};
+	}
 	if (
 		row.mode !== "VOD" ||
 		!row.encodingJobId ||
@@ -154,18 +169,27 @@ export function watchMeasurementClaim(
 	const receipt = row.encodingJob?.watchedObjects;
 	const receiptId = receipt?.[0]?.id;
 	const requireReceipt = needsWatchReceipt(parentStatus, params);
-	if (requireReceipt && (!receiptId || receipt?.length !== 1)) return null;
+	if (
+		requireReceipt &&
+		(row.encodingJob?.watchSourceDetached ||
+			!receiptId ||
+			receipt?.length !== 1)
+	)
+		return null;
 	return {
 		mode: "VOD",
 		encodingJobId: row.encodingJobId,
 		triggerKey: row.triggerKey,
 		encodingJob: {
 			is: {
-				...ownsMeasurement({
-					watch: true,
-					queueGeneration: generation,
-					status: parentStatus,
-				}),
+				...ownsMeasurement(
+					{
+						watch: true,
+						queueGeneration: generation,
+						status: parentStatus,
+					},
+					requireReceipt,
+				),
 				...(requireReceipt &&
 					receiptId && {
 						watchedObjects: {

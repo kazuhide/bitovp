@@ -85,7 +85,7 @@ it.each([
 		expect.objectContaining({
 			where: {
 				encodingJobId: "job",
-				encodingJob: { is: { queueGeneration: 3 } },
+				encodingJob: { is: { queueGeneration: 3, watchSourceDetached: false } },
 			},
 			take: 2,
 		}),

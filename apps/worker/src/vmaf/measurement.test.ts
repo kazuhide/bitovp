@@ -12,10 +12,15 @@ const reference = {
 
 function fixture(states: string[]) {
 	const lock = vi.fn(async () => [{ id: "job" }]);
-	const parent = vi.fn(async () => ({
-		id: "job",
-		watchedObjects: states.map((state) => ({ state })),
-	}));
+	const parent = vi.fn(
+		async (): Promise<{
+			id: string;
+			watchedObjects: { state: string }[];
+		} | null> => ({
+			id: "job",
+			watchedObjects: states.map((state) => ({ state })),
+		}),
+	);
 	const create = vi.fn(async () => ({ id: "report" }));
 	const db = {
 		$transaction: (run: (tx: unknown) => unknown) =>
@@ -58,7 +63,13 @@ describe("Watch measurement receipt ownership", () => {
 			createMeasurement(f.db, "job", owner, reference),
 		).resolves.toEqual({ id: "report" });
 		const claim = watchMeasurementClaim(
-			{ ...reference, encodingJob: { watchedObjects: [{ id: "receipt" }] } },
+			{
+				...reference,
+				encodingJob: {
+					watchSourceDetached: false,
+					watchedObjects: [{ id: "receipt" }],
+				},
+			},
 			{ watchQueueGeneration: 0, watchParentStatus: "FINISHED" },
 			0,
 			"FINISHED",
@@ -67,6 +78,7 @@ describe("Watch measurement receipt ownership", () => {
 			encodingJob: {
 				is: {
 					queueGeneration: 0,
+					watchSourceDetached: false,
 					watchedObjects: {
 						some: { id: "receipt", state: { in: ["SUBMITTED", "ERROR"] } },
 						every: { id: "receipt" },
@@ -76,9 +88,39 @@ describe("Watch measurement receipt ownership", () => {
 		});
 	});
 
+	it("does not let a replacement link authorize a detached reference, even after the creator is lost", async () => {
+		const row = {
+			...reference,
+			encodingJob: {
+				watchSourceDetached: true,
+				watchedObjects: [{ id: "replacement" }],
+			},
+		};
+		for (const params of [
+			{},
+			{ banding: true },
+			{ watchQueueGeneration: 0, watchParentStatus: "FINISHED" },
+		]) {
+			expect(watchMeasurementClaim(row, params, 0, "FINISHED")).toBeNull();
+		}
+		const f = fixture(["SUBMITTED"]);
+		f.parent.mockResolvedValueOnce(null);
+		expect(await createMeasurement(f.db, "job", owner, reference)).toBeNull();
+		expect(f.parent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					watchSourceDetached: false,
+				}),
+			}),
+		);
+		expect(f.create).not.toHaveBeenCalled();
+	});
 	it("refuses a delayed claim without one receipt, including unstamped full-reference and combined jobs", () => {
 		for (const watchedObjects of [[], [{ id: "a" }, { id: "b" }]]) {
-			const row = { ...reference, encodingJob: { watchedObjects } };
+			const row = {
+				...reference,
+				encodingJob: { watchSourceDetached: false, watchedObjects },
+			};
 			expect(watchMeasurementClaim(row, {}, 0, "FINISHED")).toBeNull();
 			expect(
 				watchMeasurementClaim(
@@ -113,7 +155,18 @@ describe("Watch measurement receipt ownership", () => {
 				banding,
 			),
 		).resolves.toBeNull();
-		const row = { ...banding, encodingJob: { watchedObjects: [] } };
+		expect(f.parent).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({
+				where: expect.objectContaining({
+					OR: expect.arrayContaining([{ watchSourceDetached: true }]),
+				}),
+			}),
+		);
+		const row = {
+			...banding,
+			encodingJob: { watchSourceDetached: true, watchedObjects: [] },
+		};
 		expect(
 			watchMeasurementClaim(row, banding.params, 0, "FINISHED"),
 		).not.toBeNull();

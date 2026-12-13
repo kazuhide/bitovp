@@ -418,6 +418,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			generation === undefined
 				? undefined
 				: async () => {
+						if (initial.watchSourceDetached)
+							throw new Error(
+								"The original Watch Folder upload receipt was removed.",
+							);
 						if (!deps.validateWatchSourceForDelivery)
 							throw new Error("Watch Folder source verification unavailable.");
 						await deps.validateWatchSourceForDelivery(

@@ -314,6 +314,48 @@ describe("Watch Folder delivery ownership", () => {
 		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		null,
+		"user:archive",
+	])("does not accept an ordinary retry after a Watch receipt is removed (creator=%s)", async (createdBy) => {
+		const h = setup({
+			createdBy,
+			watchSourceDetached: true,
+			watchedObjects: [],
+			queueGeneration: 2,
+			watchHandoff: null,
+		});
+		await expect(
+			h.processor(
+				{ encodingJobId: JOB_ID },
+				ordinaryRecoveryId(JOB_ID, 2, "RETRY"),
+			),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(h.updateMany).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+	it("does not use a later receipt to authorize a Watch retry after detachment", async () => {
+		const h = setup({
+			...watch,
+			createdBy: null,
+			watchSourceDetached: true,
+			watchedObjects: [{ id: "replacement" }],
+		});
+		const verify = vi.fn(async () => {});
+		h.deps.validateWatchSourceForDelivery = verify;
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			/original Watch Folder upload receipt was removed/,
+		);
+		expect(verify).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			attemptClaimedAt: null,
+			watchSourceDetached: true,
+		});
+	});
 	it("checks generation in the claim even if another retry commits after the first read", async () => {
 		const h = setup(watch);
 		const write = h.updateMany.getMockImplementation();

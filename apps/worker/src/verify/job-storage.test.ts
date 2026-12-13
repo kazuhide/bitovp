@@ -236,6 +236,15 @@ describe("persisted file-only Watch provenance", () => {
 		},
 		{
 			createdBy: null,
+			watchedObjects: [],
+			watchSourceDetached: true,
+			queueGeneration: 1,
+			labels: [],
+			watchContinuationId: null,
+			literal: true,
+		},
+		{
+			createdBy: null,
 			watchedObjects: [{ id: "retained" }],
 			queueGeneration: 1,
 			labels: [],
@@ -305,6 +314,7 @@ describe("persisted file-only Watch provenance", () => {
 			expect.objectContaining({
 				select: expect.objectContaining({
 					createdBy: true,
+					watchSourceDetached: true,
 					queueGeneration: true,
 					watchedObjects: expect.objectContaining({ select: { id: true } }),
 				}),

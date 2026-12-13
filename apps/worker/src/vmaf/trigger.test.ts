@@ -682,6 +682,7 @@ describe("Watch Folder measurement creation", () => {
 					queueGeneration: 0,
 					status: "AWAITING_QC",
 					attemptClaimedAt: null,
+					watchSourceDetached: false,
 					watchedObjects: { none: {} },
 				}),
 			}),

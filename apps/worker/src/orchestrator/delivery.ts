@@ -87,6 +87,7 @@ function continuationDelivery(
 		measurement,
 		where: {
 			queueGeneration: row.queueGeneration,
+			watchSourceDetached: row.watchSourceDetached,
 			watchHandoff: null,
 			watchContinuationId: row.watchContinuationId,
 			status: row.status,
@@ -108,6 +109,7 @@ function ordinaryDelivery(
 	const { queueGeneration } = row;
 	const where = {
 		queueGeneration,
+		watchSourceDetached: row.watchSourceDetached,
 		watchContinuationId: row.watchContinuationId,
 	};
 	if (queueId === manifestStopJobId(id)) {
@@ -175,6 +177,7 @@ export function resolveDelivery(
 	if (generation !== current || !queueId) return null;
 	const where = {
 		queueGeneration: generation,
+		watchSourceDetached: row.watchSourceDetached,
 		watchHandoff: row.watchHandoff,
 		watchContinuationId: row.watchContinuationId,
 	};

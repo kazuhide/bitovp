@@ -782,6 +782,30 @@ describe("Watch Folder reference binding", () => {
 		expect(t.download).not.toHaveBeenCalled();
 		expect(t.cloudScore).not.toHaveBeenCalled();
 	});
+	it.each([
+		{ createdBy: null, watchedObjects: [] },
+		{ createdBy: "user:archive", watchedObjects: [{ id: "replacement" }] },
+	])("rejects unstamped legacy measurements after receipt loss (creator=$createdBy)", async (identity) => {
+		const t = watchRun(1, true);
+		Object.assign(t.encodingJobRow ?? {}, identity, {
+			status: "FINISHED",
+			watchSourceDetached: true,
+		});
+		await t.run();
+		expect(t.vmafJob.findUnique).toHaveBeenCalledWith(
+			expect.objectContaining({
+				include: expect.objectContaining({
+					encodingJob: expect.objectContaining({
+						select: expect.objectContaining({ watchSourceDetached: true }),
+					}),
+				}),
+			}),
+		);
+		expect(t.vmafJob.updateMany).not.toHaveBeenCalled();
+		expect(t.findMany).not.toHaveBeenCalled();
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+	});
 	it("claims a stamped Watch measurement under its active parent generation and report key", async () => {
 		const t = watchRun(2, false);
 		t.job.params = {
@@ -823,7 +847,9 @@ describe("Watch Folder reference binding", () => {
 			expect.objectContaining({
 				where: {
 					encodingJobId: ENCODING_JOB_ID,
-					encodingJob: { is: { queueGeneration: generation } },
+					encodingJob: {
+						is: { queueGeneration: generation, watchSourceDetached: false },
+					},
 				},
 			}),
 		);
@@ -1577,7 +1603,16 @@ describe("createVmafProcessor", () => {
 		expect(t.job.error).toBeNull();
 		// PENDING→RUNNING claim happened.
 		expect(t.vmafJob.updateMany).toHaveBeenCalledWith({
-			where: { id: VMAF_JOB_ID, status: "PENDING" },
+			where: {
+				id: VMAF_JOB_ID,
+				status: "PENDING",
+				encodingJob: {
+					is: expect.objectContaining({
+						watchSourceDetached: false,
+						watchedObjects: { none: {} },
+					}),
+				},
+			},
 			data: { status: "RUNNING", error: null },
 		});
 		// One VmafResult per VIDEO rendition (audio gets no mirror).
@@ -6454,7 +6489,10 @@ describe("banding measurement integration", () => {
 		expect(t.encodingJobWrites).toHaveLength(0);
 	});
 
-	it("measures an existing manual MP4 without any enabled source QC or reference", async () => {
+	it.each([
+		false,
+		true,
+	])("measures an existing manual MP4 without any enabled source QC or reference (detached=%s)", async (detached) => {
 		const plan = qcPlan();
 		delete plan.qc;
 		const t = setup({
@@ -6464,11 +6502,37 @@ describe("banding measurement integration", () => {
 				model: "CAMBI",
 				scoringVersion: 11,
 				triggerKey: `${labManualTriggerPrefix(ENCODING_JOB_ID)}1`,
-				params: { kind: "BANDING", banding: true, source: "OUTPUT_MP4" },
+				params: {
+					kind: "BANDING",
+					banding: true,
+					source: "OUTPUT_MP4",
+					...(detached && {
+						watchQueueGeneration: 1,
+						watchParentStatus: "FINISHED",
+					}),
+				},
 			},
+		});
+		Object.assign(t.encodingJobRow ?? {}, {
+			createdBy: null,
+			watchSourceDetached: detached,
+			watchedObjects: [],
 		});
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		expect(t.results).toHaveLength(2);
+		if (detached)
+			expect(t.vmafJob.updateMany).toHaveBeenCalledWith({
+				where: expect.objectContaining({
+					status: "PENDING",
+					encodingJob: {
+						is: expect.objectContaining({
+							status: "FINISHED",
+							OR: expect.arrayContaining([{ watchSourceDetached: true }]),
+						}),
+					},
+				}),
+				data: { status: "RUNNING", error: null },
+			});
 		expect(
 			t.downloaded.every(
 				(item) => item.bucket === "out-bucket" && !item.key.includes("/qc/"),

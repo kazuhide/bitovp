@@ -125,7 +125,10 @@ export async function verifyLinkedWatchSource(
 	expectedReceiptId?: string,
 ): Promise<string | null> {
 	const records = await prisma.watchedObject.findMany({
-		where: { encodingJobId, encodingJob: { is: { queueGeneration } } },
+		where: {
+			encodingJobId,
+			encodingJob: { is: { queueGeneration, watchSourceDetached: false } },
+		},
 		take: 2,
 		select: {
 			id: true,

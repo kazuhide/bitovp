@@ -669,6 +669,7 @@ it("queues eligible rows serially, stops at an uncertain response and preserves 
 it.each([
 	"blocked storage",
 	"remount with blocked storage",
+	"return after refusal with blocked storage",
 	"restored tab",
 	"remount",
 	"new review",
@@ -709,7 +710,9 @@ it.each([
 	});
 	fireEvent.click(stale);
 	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
-	if (mode.startsWith("remount") || mode === "new review") {
+	if (mode === "return after refusal with blocked storage") {
+		view.unmount();
+	} else if (mode.startsWith("remount") || mode === "new review") {
 		view.unmount();
 		form();
 		fireEvent.change(documentField(), { target: { value: alpha } });
@@ -742,6 +745,10 @@ it.each([
 		});
 	} finally {
 		storage.mockRestore();
+	}
+	if (mode === "return after refusal with blocked storage") {
+		form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
 	}
 	fireEvent.click(stale);
 	expect(queue).toHaveBeenCalledOnce();

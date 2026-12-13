@@ -97,6 +97,30 @@ function emptyEvidence(seed: string): BatchEvidence {
 // log of responses and no authority to update the UI or start work.
 const mountedForms = new Set<WorkOrderMemory>();
 
+// An SPA can have no intake form mounted when the server refuses an
+// attempt and the old tab bytes cannot be rewritten. Retain only opaque
+// SHA-256 fingerprints of those exact refusals within this document.
+// Eviction falls back to ordinary receipt verification.
+const REFUSAL_LIMIT = 128;
+const documentRefusals = new WeakMap<Document, Set<string>>();
+function refusalHints() {
+	if (typeof document === "undefined") return new Set<string>();
+	let hints = documentRefusals.get(document);
+	if (!hints) {
+		hints = new Set();
+		documentRefusals.set(document, hints);
+	}
+	return hints;
+}
+
+function noteRefusal(hints: Set<string>, fingerprint: string) {
+	hints.add(fingerprint);
+	if (hints.size > REFUSAL_LIMIT) {
+		const oldest = hints.values().next().value;
+		if (oldest) hints.delete(oldest);
+	}
+}
+
 export function observeWorkOrderSettlements(memory: WorkOrderMemory) {
 	mountedForms.add(memory);
 	return () => {
@@ -143,7 +167,29 @@ export async function openWorkOrderBatch(
 	beforeSend();
 	const storageKey = `bitovp.work-order-batch:${JSON.stringify([...scope, discriminator])}`;
 	let remembered = memory?.get(storageKey);
-	const conflicts = new Set<string>();
+	const conflicts = new Map<string, "digest" | "job">();
+	const refusals = refusalHints();
+	const fingerprints = new Map<string, string>();
+
+	// Hash outside the synchronous storage read/compare/write path. A fresh
+	// read after hashing can only match the exact same seed and local seal.
+	function checkRefusals(batch: StoredBatch | null) {
+		if (!batch || !refusals.size) return;
+		const candidates: Promise<void>[] = [];
+		for (const [key, row] of Object.entries(batch.rows)) {
+			const attempt = soleAttempt(key, row);
+			if (!attempt) continue;
+			const identity = JSON.stringify([batch.seed, attempt]);
+			if (fingerprints.has(identity)) continue;
+			candidates.push(
+				creationIntentDigest([storageKey, identity]).then((value) => {
+					fingerprints.set(identity, value);
+				}),
+			);
+			if (candidates.length === REFUSAL_LIMIT) break;
+		}
+		if (candidates.length) return Promise.all(candidates);
+	}
 
 	function inspect(batch: BatchEvidence) {
 		if (batch.needsRegistration) return;
@@ -155,7 +201,7 @@ export async function openWorkOrderBatch(
 
 	// Preserve the original row digest and any observed job ID. A second
 	// source may complete an observation, but never overwrite a conflict.
-	function retain(batch: StoredBatch) {
+	function retain(batch: StoredBatch, source: "tab" | "server" = "tab") {
 		beforeSend();
 		if (remembered?.seed !== batch.seed) {
 			conflicts.clear();
@@ -163,27 +209,42 @@ export async function openWorkOrderBatch(
 		}
 		for (const [key, incoming] of Object.entries(batch.rows)) {
 			const local = remembered.rows[key];
-			// A separate issuance or a server record is independent evidence,
-			// even when both requests carry the same digest. No older reply
-			// may retire their combined seal as a sole local attempt.
 			if (
-				local &&
-				(local.localAttemptId !== incoming.localAttemptId ||
-					local.requestSha256 !== incoming.requestSha256)
+				local?.resourceId &&
+				incoming.resourceId &&
+				local.resourceId !== incoming.resourceId
+			) {
+				// Two observed jobs for one key cannot be reconciled locally.
+				conflicts.set(key, "job");
+				continue;
+			}
+			// The server binds the request key to a concrete job and digest.
+			// A pending tab request cannot displace it, even if a revised plan
+			// won admission elsewhere. Status must still be verified below.
+			if (source === "server" && incoming.resourceId) {
+				if (conflicts.get(key) !== "job") conflicts.delete(key);
+				remembered.rows[key] = { ...incoming };
+				continue;
+			}
+			if (!local) {
+				remembered.rows[key] = { ...incoming };
+				continue;
+			}
+			if (source === "tab" && local.resourceId) continue;
+			// A separate issuance or server seal is independent evidence.
+			// No older reply may retire their combined seal as a sole attempt.
+			if (
+				local.localAttemptId !== incoming.localAttemptId ||
+				local.requestSha256 !== incoming.requestSha256
 			)
 				delete local.localAttemptId;
-			if (!local) remembered.rows[key] = { ...incoming };
-			else if (
-				local.requestSha256 !== incoming.requestSha256 ||
-				(local.resourceId &&
-					incoming.resourceId &&
-					local.resourceId !== incoming.resourceId)
-			) {
-				conflicts.add(key);
-			} else {
-				if (incoming.resourceId) local.resourceId = incoming.resourceId;
-				if (incoming.repeated) local.repeated = true;
+			if (local.requestSha256 !== incoming.requestSha256) {
+				if (!conflicts.has(key)) conflicts.set(key, "digest");
+				if (incoming.resourceId) remembered.rows[key] = { ...incoming };
+				continue;
 			}
+			if (incoming.resourceId) local.resourceId = incoming.resourceId;
+			if (incoming.repeated) local.repeated = true;
 		}
 		if (remembered.retired.size || Object.keys(remembered.rows).length)
 			memory?.set(storageKey, remembered);
@@ -212,11 +273,17 @@ export async function openWorkOrderBatch(
 	}
 
 	function excludeRetired(batch: StoredBatch) {
-		if (remembered?.seed === batch.seed && remembered.retired.size) {
-			for (const [key, row] of Object.entries(batch.rows)) {
-				const attempt = soleAttempt(key, row);
-				if (attempt && remembered.retired.has(attempt)) delete batch.rows[key];
-			}
+		for (const [key, row] of Object.entries(batch.rows)) {
+			const attempt = soleAttempt(key, row);
+			if (!attempt) continue;
+			const fingerprint = fingerprints.get(
+				JSON.stringify([batch.seed, attempt]),
+			);
+			if (
+				(remembered?.seed === batch.seed && remembered.retired.has(attempt)) ||
+				(fingerprint && refusals.has(fingerprint))
+			)
+				delete batch.rows[key];
 		}
 		return batch;
 	}
@@ -236,7 +303,13 @@ export async function openWorkOrderBatch(
 		}
 	}
 
-	const existing = read();
+	let existing = read();
+	const checking = checkRefusals(existing);
+	if (checking) {
+		await checking;
+		beforeSend();
+		existing = read();
+	}
 	// An empty tab entry may only be a proposal left by a failed OPEN_BATCH.
 	// It cannot supersede a previously confirmed seed until registration.
 	if (existing && Object.keys(existing.rows).length) {
@@ -266,8 +339,14 @@ export async function openWorkOrderBatch(
 	// A verified server snapshot can be the only copy of another tab's
 	// launch if reading or writing storage fails at the next instruction.
 	if (remembered) remembered.needsRegistration = false;
-	const evidence = retain(registered);
-	const currentTab = read();
+	const evidence = retain(registered, "server");
+	let currentTab = read();
+	const rechecking = checkRefusals(currentTab);
+	if (rechecking) {
+		await rechecking;
+		beforeSend();
+		currentTab = read();
+	}
 	if (!currentTab || currentTab.seed !== proposal) {
 		if (currentTab) {
 			evidence.needsRegistration = true;
@@ -469,6 +548,15 @@ export async function openWorkOrderBatch(
 			if (request.seed !== seed) throw storageUnavailable();
 			const key = await workOrderRowKey(seed, id);
 			const launchDigest = digest.parse(requestSha256);
+			const localAttemptId = crypto.randomUUID();
+			const attempt = soleAttempt(key, {
+				requestSha256: launchDigest,
+				localAttemptId,
+			});
+			const fingerprint = await creationIntentDigest([
+				storageKey,
+				JSON.stringify([seed, attempt]),
+			]);
 			beforeSend();
 			const batch = current();
 			const prior = batch.rows[key];
@@ -487,7 +575,7 @@ export async function openWorkOrderBatch(
 				});
 			const row = {
 				requestSha256: launchDigest,
-				localAttemptId: crypto.randomUUID(),
+				localAttemptId,
 				...(prior && { repeated: true as const }),
 			};
 			batch.rows[key] = row;
@@ -529,6 +617,7 @@ export async function openWorkOrderBatch(
 					(code === WORK_ORDER_PREVIEW_CHANGED ||
 						code === WORK_ORDER_RECEIPT_PENDING)
 				) {
+					noteRefusal(refusals, fingerprint);
 					settleRejection(key, row);
 				}
 				beforeSend();

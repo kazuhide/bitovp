@@ -1,6 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, apiFetch } from "@/lib/api";
+import { CREATE_REQUEST_DIGEST_HEADER } from "@/lib/creation-submission-contract";
 import {
 	openWorkOrderBatch,
 	type WorkOrderMemory,
@@ -652,4 +653,142 @@ it.each([
 		status: "pending",
 		requestSha256: digest,
 	});
+});
+
+it.each([
+	"RUNNING",
+	"QUEUED",
+	"ERROR",
+	"missing",
+	"wrong ID",
+	"earlier rejection",
+	"stale tab restored",
+] as const)("follows the revised server job across a delayed rejection and further previews (%s)", async (mode) => {
+	const { open, settle, key, tab, missing, id } = await delayedReply();
+	const oldTab = tab.bytes;
+	const revised = "f".repeat(64);
+	const server = { [key]: { requestSha256: revised, resourceId: id } };
+	if (mode === "earlier rejection") await settle();
+	const first = await open(server);
+	if (mode !== "earlier rejection") await settle();
+	for (let index = 0; index < 2; index++) {
+		if (index === 1 && mode === "stale tab restored") tab.bytes = oldTab;
+		const active = index === 0 ? first : await open(server);
+		const lookup = vi.fn(async (_url: unknown, _init?: RequestInit) => {
+			if (mode === "missing") throw missing;
+			return {
+				id: mode === "wrong ID" ? "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2" : id,
+				status: mode === "QUEUED" || mode === "ERROR" ? mode : "RUNNING",
+			};
+		});
+		vi.mocked(apiFetch).mockImplementationOnce(lookup);
+		const observed = (await active.recover()).get(key);
+		expect(observed).toMatchObject({
+			resourceId: id,
+			status:
+				mode === "missing" || mode === "wrong ID"
+					? "quarantined"
+					: mode === "QUEUED"
+						? "unconfirmed"
+						: mode === "ERROR"
+							? "failed"
+							: "accepted",
+		});
+		expect(lookup).toHaveBeenCalledOnce();
+		const headers = new Headers(lookup.mock.calls[0]?.[1]?.headers);
+		expect(headers.get("Idempotency-Key")).toBe(key);
+		expect(headers.get(CREATE_REQUEST_DIGEST_HEADER)).toBe(revised);
+		expect(JSON.parse(String(tab.bytes)).rows[key]).toEqual(server[key]);
+	}
+});
+
+it("discards only the exact refused tab attempt after the form was disposed", async () => {
+	const { tab, settle, key, missing } = await delayedReply();
+	const original = JSON.parse(String(tab.bytes));
+	tab.failure = "blocked";
+	await settle();
+	tab.failure = "none";
+	for (const change of [
+		"organization",
+		"operator",
+		"document",
+		"seed",
+		"row",
+		"digest",
+		"attempt",
+		"repeated",
+		"exact",
+	]) {
+		const batch = structuredClone(original);
+		const lookupKey = change === "row" ? "a".repeat(64) : key;
+		const row = batch.rows[key];
+		if (change === "seed") batch.seed = "c".repeat(32);
+		if (change === "digest") row.requestSha256 = "f".repeat(64);
+		if (change === "attempt") row.localAttemptId = crypto.randomUUID();
+		if (change === "repeated") row.repeated = true;
+		tab.bytes = JSON.stringify({
+			seed: batch.seed,
+			rows: { [lookupKey]: row },
+		});
+		vi.mocked(apiFetch).mockResolvedValueOnce({ seed: batch.seed, rows: {} });
+		const review = await openWorkOrderBatch(
+			change === "document" ? { ...input, document: "<other />" } : input,
+			{
+				...authority,
+				scope: [
+					change === "organization" ? "other" : "organization",
+					change === "operator" ? "other" : "principal",
+				],
+			},
+			tab,
+		);
+		if (change === "exact") {
+			expect(await review.recover()).toEqual(new Map());
+		} else {
+			vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+			expect((await review.recover()).get(lookupKey), change).toEqual({
+				status: "pending",
+				requestSha256: row.requestSha256,
+			});
+		}
+	}
+});
+
+it.each([
+	"same",
+	"revised",
+	"repeated",
+] as const)("checks a replayed job with the %s digest even if the original tab snapshot returns", async (mode) => {
+	const { batch, request, digest, open, key, tab } = await rejectionFixture();
+	const resourceId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3";
+	const requestSha256 = mode === "same" ? digest : "f".repeat(64);
+	for (let i = 0; i < (mode === "repeated" ? 2 : 1); i++) {
+		vi.mocked(apiFetch).mockRejectedValueOnce(new Error("Lost"));
+		await expect(batch.submit(request, "A", digest)).rejects.toThrow("Lost");
+	}
+	const stale = tab.bytes;
+	for (const status of ["QUEUED", "RUNNING"]) {
+		tab.bytes = stale;
+		const reopened = await open(
+			status === "QUEUED" ? { [key]: { requestSha256, resourceId } } : {},
+		);
+		vi.mocked(apiFetch).mockResolvedValueOnce({
+			id: resourceId,
+			status,
+			replayed: true,
+		});
+		expect((await reopened.recover()).get(key)).toMatchObject({
+			resourceId,
+			status: status === "QUEUED" ? "unconfirmed" : "accepted",
+		});
+		expect(
+			new Headers(vi.mocked(apiFetch).mock.calls.at(-1)?.[1]?.headers).get(
+				CREATE_REQUEST_DIGEST_HEADER,
+			),
+		).toBe(requestSha256);
+		expect(JSON.parse(String(tab.bytes)).rows[key]).toEqual({
+			requestSha256,
+			resourceId,
+		});
+	}
 });

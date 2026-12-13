@@ -53,24 +53,37 @@ function jobReceipt(value: unknown, source: "lookup" | "submit") {
 			return { status: "failed", resourceId, jobStatus } as const;
 	}
 }
+const sealSchema = z.strictObject({
+	requestSha256: digest,
+	resourceId: z.uuid().optional(),
+	repeated: z.literal(true).optional(),
+});
 const batchSchema = z.strictObject({
 	seed: z.string().regex(/^[a-f0-9]{32}$/u),
+	rows: z.record(digest, sealSchema),
+});
+// Only local storage carries attempt IDs. An authoritative server row and a
+// legacy seal must never be mistaken for a rejected local write.
+const tabSchema = batchSchema.extend({
 	rows: z.record(
 		digest,
-		z.strictObject({
-			requestSha256: digest,
-			resourceId: z.uuid().optional(),
-			repeated: z.literal(true).optional(),
-		}),
+		sealSchema.extend({ localAttemptId: z.uuid().optional() }),
 	),
 });
-type StoredBatch = z.infer<typeof batchSchema>;
+type StoredBatch = z.infer<typeof tabSchema>;
+type Seal = StoredBatch["rows"][string];
+
+function soleAttempt(key: string, row: Seal) {
+	if (row.localAttemptId && !row.resourceId && !row.repeated)
+		return JSON.stringify([key, row.requestSha256, row.localAttemptId]);
+}
 type BatchStorage = Pick<Storage, "getItem" | "setItem">;
 /** A seal records an attempt, never permission to proceed. Mounted pages
  * retain the same evidence as the tab, including attempts without a job ID.
  * No raw documents, delivery acknowledgements or launch permissions. */
 type BatchEvidence = StoredBatch & {
 	gone: Set<string>;
+	retired: Set<string>;
 	needsRegistration?: boolean;
 };
 export type WorkOrderMemory = Map<string, BatchEvidence>;
@@ -130,7 +143,12 @@ export async function openWorkOrderBatch(
 		beforeSend();
 		if (remembered?.seed !== batch.seed) {
 			conflicts.clear();
-			remembered = { seed: batch.seed, rows: {}, gone: new Set() };
+			remembered = {
+				seed: batch.seed,
+				rows: {},
+				gone: new Set(),
+				retired: new Set(),
+			};
 		}
 		for (const [key, incoming] of Object.entries(batch.rows)) {
 			const local = remembered.rows[key];
@@ -147,7 +165,7 @@ export async function openWorkOrderBatch(
 				if (incoming.repeated) local.repeated = true;
 			}
 		}
-		if (Object.keys(remembered.rows).length)
+		if (remembered.retired.size || Object.keys(remembered.rows).length)
 			memory?.set(storageKey, remembered);
 		else memory?.delete(storageKey);
 		inspect(remembered);
@@ -167,7 +185,16 @@ export async function openWorkOrderBatch(
 	function read() {
 		try {
 			const saved = storage.getItem(storageKey);
-			return saved === null ? null : batchSchema.parse(JSON.parse(saved));
+			if (saved === null) return null;
+			const batch = tabSchema.parse(JSON.parse(saved));
+			if (remembered?.seed === batch.seed && remembered.retired.size) {
+				for (const [key, row] of Object.entries(batch.rows)) {
+					const attempt = soleAttempt(key, row);
+					if (attempt && remembered.retired.has(attempt))
+						delete batch.rows[key];
+				}
+			}
+			return batch;
 		} catch {
 			throw storageUnavailable();
 		}
@@ -231,6 +258,23 @@ export async function openWorkOrderBatch(
 		const batch = read();
 		if (!batch || batch.seed !== seed) throw storageUnavailable();
 		return batch;
+	}
+
+	// Retire only this exact, never-admitted attempt. Remember the decision
+	// before any fallible cleanup, since stale tab bytes can reappear later.
+	function retire(key: string, row: Seal) {
+		const attempt = soleAttempt(key, row);
+		const known = evidence.rows[key];
+		if (
+			!attempt ||
+			(known && soleAttempt(key, known) !== attempt) ||
+			(memory?.has(storageKey) && memory.get(storageKey) !== evidence)
+		)
+			return false;
+		evidence.retired.add(attempt);
+		delete evidence.rows[key];
+		memory?.set(storageKey, evidence);
+		return true;
 	}
 
 	function quarantine(resourceId?: string) {
@@ -356,10 +400,18 @@ export async function openWorkOrderBatch(
 				});
 			const row = {
 				requestSha256: launchDigest,
+				localAttemptId: crypto.randomUUID(),
 				...(prior && { repeated: true as const }),
 			};
 			batch.rows[key] = row;
-			write(batch);
+			try {
+				write(batch);
+			} catch (error) {
+				// A readback can fail after setItem succeeded. No request
+				// has been dispatched, so this is not an unknown launch.
+				if (!prior) retire(key, row);
+				throw error;
+			}
 			// From this point the request may reach the server, even if the
 			// browser loses the entire tab record while awaiting its reply.
 			evidence.rows[key] = row;
@@ -405,20 +457,14 @@ export async function openWorkOrderBatch(
 					(code === WORK_ORDER_PREVIEW_CHANGED ||
 						code === WORK_ORDER_RECEIPT_PENDING)
 				) {
+					if (!retire(key, row)) throw storageUnavailable();
 					const latest = current();
-					const pending = latest.rows[key];
-					// A sole attempt rejected before creation can be reviewed again.
-					// A repeat may still have an earlier in-flight acceptance.
-					if (
-						pending?.requestSha256 === launchDigest &&
-						!pending.repeated &&
-						!pending.resourceId
-					) {
-						delete latest.rows[key];
-						write(latest);
-						delete evidence.rows[key];
-						if (!Object.keys(evidence.rows).length) memory?.delete(storageKey);
-					}
+					// Preserve siblings even if rewriting the tab now fails.
+					// A replacement attempt or acknowledgement for this key
+					// requires a fresh reconciliation, not a deletion.
+					retain(latest);
+					if (latest.rows[key]) throw storageUnavailable();
+					write(latest);
 				}
 				throw error;
 			}

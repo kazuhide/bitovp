@@ -372,3 +372,199 @@ it("keeps a server-only seal scoped to its organization, operator and document d
 	expect(onKnownJobs).toHaveBeenCalledExactlyOnceWith([first]);
 	expect(apiFetch).toHaveBeenCalledTimes(2);
 });
+
+async function rejectionFixture() {
+	vi.mocked(apiFetch).mockReset();
+	const seed = "e".repeat(32);
+	const key = await workOrderRowKey(seed, "A");
+	const digest = "b".repeat(64);
+	const session = { ...authority, memory: new Map() as WorkOrderMemory };
+	const request = {
+		...input,
+		seed,
+		pricing: {
+			aisaBilling: "CONTRACT" as const,
+			monthlyRepeats: 1,
+			paygAisaAllowanceMinutes: 0,
+		},
+	};
+	const tab = {
+		bytes: null as null | string,
+		failure: "none" as "none" | "blocked" | "veto" | "quota" | "readback",
+		getItem() {
+			if (tab.failure === "blocked")
+				throw new DOMException("Read blocked", "SecurityError");
+			return tab.bytes;
+		},
+		setItem(_key: string, value: string) {
+			if (tab.failure === "quota")
+				throw new DOMException("Full", "QuotaExceededError");
+			if (tab.failure === "veto") return;
+			tab.bytes = value;
+			if (tab.failure === "readback") tab.failure = "blocked";
+		},
+	};
+	const open = async (rows = {}) => {
+		vi.mocked(apiFetch).mockResolvedValueOnce({ seed, rows });
+		return openWorkOrderBatch(input, session, tab);
+	};
+	const batch = await open();
+	const rejection = new ApiError(409, "Rejected", {
+		code: "WORK_ORDER_PREVIEW_CHANGED",
+	});
+	const missing = new ApiError(404, "Missing", {
+		code: "CREATE_REQUEST_NOT_FOUND",
+	});
+	return { batch, open, tab, request, key, digest, rejection, missing };
+}
+
+const storageFailure = { details: { code: "WORK_ORDER_RECEIPT_STORAGE" } };
+it.each([
+	"erased",
+	"blocked",
+	"veto",
+	"quota",
+	"readback",
+] as const)("retires exactly the server-rejected first attempt even if cleanup is %s", async (failure) => {
+	const { batch, open, tab, request, digest, key, rejection } =
+		await rejectionFixture();
+	let stale: string | null = null;
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		stale = tab.bytes;
+		if (failure === "erased") tab.bytes = null;
+		else tab.failure = failure;
+		throw rejection;
+	});
+	await expect(batch.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	tab.failure = "none";
+	for (const saved of [tab.bytes, stale]) {
+		tab.bytes = saved;
+		const opened = await open();
+		expect(await opened.recover()).toEqual(new Map());
+		expect(JSON.parse(String(tab.bytes)).rows).toEqual({});
+	}
+	const refreshed = await open();
+	vi.mocked(apiFetch).mockResolvedValueOnce({
+		id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1",
+		status: "RUNNING",
+	});
+	const changed = "c".repeat(64);
+	await expect(refreshed.submit(request, "A", changed)).resolves.toMatchObject({
+		status: "accepted",
+	});
+	expect(JSON.parse(String(tab.bytes)).rows[key]).toMatchObject({
+		requestSha256: changed,
+	});
+});
+
+it("excludes an unsent first seal after its verification read failed", async () => {
+	const { batch, open, tab, request, digest } = await rejectionFixture();
+	tab.failure = "readback";
+	await expect(batch.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	expect(apiFetch).toHaveBeenCalledOnce();
+	tab.failure = "none";
+	expect(await (await open()).recover()).toEqual(new Map());
+});
+
+it.each([
+	"WORK_ORDER_PREVIEW_CHANGED",
+	"WORK_ORDER_RECEIPT_PENDING",
+])("retains the earlier unknown result when a repeat gets 409 %s after storage loss", async (code) => {
+	const { batch, open, tab, request, key, digest, missing } =
+		await rejectionFixture();
+	vi.mocked(apiFetch).mockRejectedValueOnce(new Error("Lost response"));
+	await expect(batch.submit(request, "A", digest)).rejects.toThrow(
+		"Lost response",
+	);
+	const rejected = new ApiError(409, "Rejected", { code });
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		tab.bytes = null;
+		throw rejected;
+	});
+	await expect(batch.submit(request, "A", digest)).rejects.toBe(rejected);
+	const reopened = await open();
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	expect((await reopened.recover()).get(key)).toEqual({
+		status: "pending",
+		requestSha256: digest,
+	});
+	await expect(
+		reopened.submit(request, "A", "f".repeat(64)),
+	).rejects.toMatchObject({ details: { code: "WORK_ORDER_RECEIPT_PENDING" } });
+});
+
+it.each([
+	"different attempt",
+	"legacy",
+	"repeat",
+	"changed digest",
+	"acknowledged",
+	"server",
+] as const)("preserves independent evidence (%s) when the first attempt is rejected", async (replacement) => {
+	const { batch, open, tab, request, key, digest, missing, rejection } =
+		await rejectionFixture();
+	const id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+	const latestDigest =
+		replacement === "changed digest" ? "f".repeat(64) : digest;
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		const snapshot = JSON.parse(String(tab.bytes));
+		const row = snapshot.rows[key];
+		if (replacement === "different attempt")
+			row.localAttemptId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+		if (replacement === "legacy") delete row.localAttemptId;
+		if (replacement === "repeat") row.repeated = true;
+		if (replacement === "acknowledged") row.resourceId = id;
+		if (replacement === "server") tab.failure = "blocked";
+		row.requestSha256 = latestDigest;
+		tab.bytes = JSON.stringify(snapshot);
+		throw rejection;
+	});
+	await expect(batch.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	tab.failure = "none";
+	const reopened = await open(
+		replacement === "server" ? { [key]: { requestSha256: digest } } : {},
+	);
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	expect((await reopened.recover()).get(key)).toEqual(
+		replacement === "acknowledged"
+			? { status: "quarantined", resourceId: id }
+			: { status: "pending", requestSha256: latestDigest },
+	);
+});
+
+it("retires a sole admission refusal without losing the sibling observed before a cleanup quota failure", async () => {
+	const { batch, open, tab, request, digest } = await rejectionFixture();
+	const sibling = await workOrderRowKey(request.seed, "B");
+	const resourceId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+	vi.mocked(apiFetch).mockImplementationOnce(async (_url, init) => {
+		expect(JSON.parse(String(init?.body))).not.toHaveProperty("localAttemptId");
+		const snapshot = JSON.parse(String(tab.bytes));
+		snapshot.rows[sibling] = { requestSha256: digest, resourceId };
+		tab.bytes = JSON.stringify(snapshot);
+		tab.failure = "quota";
+		throw new ApiError(409, "Another job is pending", {
+			code: "WORK_ORDER_RECEIPT_PENDING",
+		});
+	});
+	await expect(batch.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	tab.failure = "none";
+	tab.bytes = null;
+	const reopened = await open();
+	vi.mocked(apiFetch).mockResolvedValueOnce({
+		id: resourceId,
+		status: "QUEUED",
+	});
+	expect(await reopened.recover()).toEqual(
+		new Map([
+			[sibling, { status: "unconfirmed", resourceId, jobStatus: "QUEUED" }],
+		]),
+	);
+});

@@ -9,7 +9,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/vmaf/resource-plan.test.ts": 12,
 				"src/vmaf/banding-resources.test.ts": 3,
-				"src/vmaf/processor.test.ts": 256,
+				"src/vmaf/processor.test.ts": 274,
 			},
 		},
 		{
@@ -96,7 +96,7 @@ export const FEATURES = Object.freeze(
 				"src/app/vod/new/plan-import.test.ts": 77,
 				"src/app/vod/new/vod-plan.property.test.ts": 10,
 				"src/lib/wizard-draft-vod.fuzz.test.ts": 4,
-				"src/lib/wizard-draft.test.ts": 141,
+				"src/lib/wizard-draft.test.ts": 142,
 				"src/lib/wizard-draft-hook.test.tsx": 28,
 			},
 		},

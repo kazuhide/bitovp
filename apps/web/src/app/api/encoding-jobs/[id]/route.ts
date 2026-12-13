@@ -160,6 +160,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			return jsonError(404, "Not found");
 		}
 		const {
+			watchSourceDetached: _watchSourceDetached,
 			fileQcPublicationPhase: phase,
 			fileQcPublicationReportId: retainedReportId,
 			fileQcPublicationContext: _publicationContext,

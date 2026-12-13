@@ -152,6 +152,7 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 				status: "QC_FAILED",
 				queueGeneration: 2,
 				createdBy: null,
+				watchSourceDetached: false,
 				watchedObjects: { none: {} },
 			},
 			data: expect.objectContaining({
@@ -177,12 +178,15 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		expect(opts.jobId).not.toContain(":");
 	});
 
-	it("refuses to publish an orphaned watch job without consuming the override", async () => {
+	it.each([
+		{ createdBy: "worker:watch-sweep", watchSourceDetached: false },
+		{ createdBy: null, watchSourceDetached: true },
+	])("refuses to publish an orphaned Watch job ($createdBy) without consuming the override", async (job) => {
 		findUnique.mockResolvedValueOnce({
 			id: JOB_ID,
 			status: "QC_FAILED",
 			queueGeneration: 0,
-			createdBy: "worker:watch-sweep",
+			...job,
 			watchedObjects: [],
 			stepLog: BLOCKED_LOG,
 		});

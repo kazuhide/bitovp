@@ -279,6 +279,33 @@ describe("local VMAF-only retry", () => {
 	});
 
 	it.each([
+		{},
+		{ kind: "BANDING" },
+	])("detached Watch QC gate requires an original receipt even for %j", async (params) => {
+		const failed = row({
+			encodingJob: {
+				...row().encodingJob,
+				status: "QC_FAILED",
+				watchSourceDetached: true,
+				createdBy: null,
+				watchedObjects: [{ id: "later", watchRuleId: "rule" }],
+			},
+			params,
+		});
+		pointer.mockResolvedValue(failed);
+		findUnique.mockResolvedValue(failed);
+		const res = await post();
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "WATCH_RECEIPT_MISSING" },
+		});
+		expect(inspectReceipt).not.toHaveBeenCalled();
+		expect(encodingUpdateMany).not.toHaveBeenCalled();
+		expect(create).not.toHaveBeenCalled();
+		expect(add).not.toHaveBeenCalled();
+	});
+
+	it.each([
 		"missing",
 		"changed",
 		"current",
@@ -695,6 +722,7 @@ describe("local VMAF-only retry", () => {
 				id: JOB,
 				status: "QC_FAILED",
 				queueGeneration,
+				watchSourceDetached: false,
 				watchHandoff: null,
 				attemptClaimedAt: null,
 			},

@@ -51,6 +51,7 @@ export const watchJobFields = {
 	organizationId: true,
 	status: true,
 	createdBy: true,
+	watchSourceDetached: true,
 	queueGeneration: true,
 	watchHandoff: true,
 	watchContinuationId: true,
@@ -60,10 +61,11 @@ export const watchJobFields = {
 type WatchJob = Prisma.EncodingJobGetPayload<{ select: typeof watchJobFields }>;
 type WatchConflict = keyof typeof watchRetryMessages;
 
-/** Deleting the rule or resetting watch history removes the receipt, but
- * the worker's creation marker remains on the original encoding job. */
+/** Legacy jobs may have no Watch creator. The database records loss of
+ * their receipt without replacing the original actor. */
 export function isWatchJob(job: WatchJob) {
 	return (
+		job.watchSourceDetached ||
 		job.watchedObjects.length > 0 ||
 		job.createdBy === "worker:watch-sweep" ||
 		job.createdBy === "worker:watch"
@@ -87,6 +89,7 @@ export function sameWatchAttempt(before: WatchJob, current: WatchJob) {
 		before.id === current.id &&
 		before.organizationId === current.organizationId &&
 		before.createdBy === current.createdBy &&
+		before.watchSourceDetached === current.watchSourceDetached &&
 		before.status === current.status &&
 		before.queueGeneration === current.queueGeneration &&
 		before.watchHandoff === current.watchHandoff &&
@@ -113,7 +116,7 @@ export async function watchMeasurementProof(
 		return null;
 	if (outputOnly) return job.status === "QC_FAILED" ? "OUTPUT_ONLY" : null;
 	const [link] = job.watchedObjects;
-	if (!link || job.watchedObjects.length !== 1)
+	if (job.watchSourceDetached || !link || job.watchedObjects.length !== 1)
 		return "WATCH_SOURCE_UNVERIFIED";
 	return inspectWatchSource(
 		ctx,
@@ -142,6 +145,8 @@ export async function claimVodRecovery(
 	| { conflict: WatchConflict }
 > {
 	const { prisma } = ctx;
+	// A later upload link cannot prove the identity of the original source.
+	if (job.watchSourceDetached) return { conflict: "WATCH_RECEIPT_MISSING" };
 	const data = {
 		...changes,
 		queueGeneration: { increment: recoveryIncrement(job) },
@@ -153,6 +158,7 @@ export async function claimVodRecovery(
 		status,
 		queueGeneration: job.queueGeneration,
 		createdBy: job.createdBy,
+		watchSourceDetached: false,
 		...(status === "ERROR" ? { remoteStopRequestedAt: null } : {}),
 		watchedObjects: link ? { some: link, every: link } : { none: {} },
 	};
@@ -227,7 +233,7 @@ export async function watchRetryConflict(
 ): Promise<WatchConflict | null> {
 	const { id: encodingJobId, organizationId, watchedObjects } = job;
 	const [link] = watchedObjects;
-	if (!link) return "WATCH_RECEIPT_MISSING";
+	if (job.watchSourceDetached || !link) return "WATCH_RECEIPT_MISSING";
 	if (watchedObjects.length !== 1 || job.watchHandoff != null)
 		return "WATCH_UPLOAD_CHANGED";
 	const [rule] = await tx.$queryRaw<

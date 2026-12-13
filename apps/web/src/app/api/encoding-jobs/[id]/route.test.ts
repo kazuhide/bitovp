@@ -599,6 +599,20 @@ describe("GET /api/encoding-jobs/[id] File QC publication", () => {
 });
 
 describe("GET /api/encoding-jobs/[id]", () => {
+	it("keeps the original actor without exposing the internal Watch recovery guard", async () => {
+		findUnique.mockResolvedValueOnce(
+			timesRow({ watchSourceDetached: true, createdBy: "legacy-operator" }),
+		);
+		const res = await GET(
+			new Request(`http://test/api/encoding-jobs/${JOB_ID}`),
+			ctx(JOB_ID),
+		);
+		expect(res.status).toBe(200);
+		const detail = await res.json();
+		expect(detail.createdBy).toBe("legacy-operator");
+		expect(detail).not.toHaveProperty("watchSourceDetached");
+	});
+
 	it("400s a non-uuid id before touching the DB", async () => {
 		const res = await GET(
 			new Request("http://test/api/encoding-jobs/nope"),

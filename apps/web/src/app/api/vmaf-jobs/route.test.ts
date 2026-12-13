@@ -1394,6 +1394,8 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		"current",
 		"new link",
 		"lost link",
+		"detached",
+		"detached under lock",
 		"output only",
 	])("checks Watch input before measuring a retained job (%s)", async (scenario) => {
 		const job = {
@@ -1401,7 +1403,8 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 			status: "FINISHED",
 			plan: qcPlan,
 			queueGeneration: 0,
-			createdBy: "worker:watch-sweep",
+			createdBy: scenario.startsWith("detached") ? null : "worker:watch-sweep",
+			watchSourceDetached: scenario === "detached",
 			watchedObjects:
 				scenario === "missing" ? [] : [{ id: "receipt", watchRuleId: "rule" }],
 		};
@@ -1411,7 +1414,11 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 				: job,
 		);
 		lockedJobFind.mockResolvedValue(
-			scenario === "lost link" ? { ...job, watchedObjects: [] } : job,
+			scenario === "lost link"
+				? { ...job, watchedObjects: [] }
+				: scenario === "detached under lock"
+					? { ...job, watchSourceDetached: true }
+					: job,
 		);
 		tx.$queryRaw.mockResolvedValue([{ enabled: false, maxConcurrentJobs: 1 }]);
 		findReceipt.mockResolvedValue(watchSourceFixture());
@@ -1436,7 +1443,11 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 			});
 		expect(queueAdd).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		expect(headObject).toHaveBeenCalledTimes(
-			["current", "lost link", "changed"].includes(scenario) ? 1 : 0,
+			["current", "lost link", "changed", "detached under lock"].includes(
+				scenario,
+			)
+				? 1
+				: 0,
 		);
 	});
 

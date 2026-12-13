@@ -188,14 +188,20 @@ afterEach(() => {
 
 describe("POST /api/encoding-jobs/[id]/retry", () => {
 	it.each([
-		"worker:watch-sweep",
-		"worker:watch",
-	])("refuses an unlinked %s job after history deletion", async (createdBy) => {
+		{ createdBy: "worker:watch-sweep", watchSourceDetached: false },
+		{ createdBy: "worker:watch", watchSourceDetached: false },
+		{ createdBy: null, watchSourceDetached: true },
+		{
+			createdBy: "legacy-operator",
+			watchSourceDetached: true,
+			watchedObjects: [{ id: "replaced", watchRuleId: "rule" }],
+		},
+	])("refuses a Watch job after losing its original receipt ($createdBy)", async (job) => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,
 			status: "ERROR",
 			stepLog: [],
-			createdBy,
+			...job,
 			queueGeneration: 0,
 		});
 		const response = await POST(req(), params);
@@ -205,6 +211,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		});
 		expect(updateMany).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
+		expect(inspectReceipt).not.toHaveBeenCalled();
 	});
 	it.each([
 		"deleted rule",
@@ -349,6 +356,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			id: ID,
 			queueGeneration: 2,
 			watchHandoff: null,
+			watchSourceDetached: false,
 			attemptClaimedAt: null,
 			watchedObjects: { some: { id: link.id } },
 		});
@@ -660,6 +668,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(args.where).toEqual({
 			id: ID,
 			createdBy: "session",
+			watchSourceDetached: false,
 			watchedObjects: { none: {} },
 			status: "ERROR",
 			remoteStopRequestedAt: null,

@@ -23,6 +23,7 @@ import {
 import { POST as overrideQc } from "@/app/api/encoding-jobs/[id]/qc-override/route";
 import { POST as retry } from "@/app/api/encoding-jobs/[id]/retry/route";
 import { POST as retryMeasurement } from "@/app/api/vmaf-jobs/[id]/retry/route";
+import { POST as startMeasurement } from "@/app/api/vmaf-jobs/route";
 import { POST as issue } from "@/app/api/watch-rules/[id]/event-token/route";
 import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
 import {
@@ -388,13 +389,15 @@ describe.runIf(appUrl && adminUrl)(
 			});
 			const { plan, steps } = blockedVmafFixture();
 			async function original(status: "QC_FAILED" | "ERROR") {
+				// Legacy Watch jobs can be attributed to an operator or have
+				// no creator. Only the receipt establishes their provenance.
 				const job = await prisma.encodingJob.create({
 					data: {
 						name: status,
 						plan,
 						stepLog: JSON.parse(JSON.stringify(steps)),
 						status,
-						createdBy: "worker:watch-sweep",
+						createdBy: status === "ERROR" ? null : "legacy-operator",
 					},
 				});
 				const receipt = await prisma.watchedObject.create({
@@ -532,6 +535,15 @@ describe.runIf(appUrl && adminUrl)(
 			);
 			expect(deleted.status).toBe(200);
 			await checkBlocked("WATCH_RECEIPT_MISSING");
+			for (const { job } of [failed, qc]) {
+				expect(
+					await prisma.encodingJob.findUnique({ where: { id: job.id } }),
+				).toMatchObject({
+					organizationId: orgId,
+					createdBy: job.createdBy,
+					watchSourceDetached: true,
+				});
+			}
 		}
 
 		beforeAll(async () => {
@@ -648,15 +660,19 @@ describe.runIf(appUrl && adminUrl)(
 			scope.prisma = tenant;
 			scope.role = "ADMIN";
 			try {
+				await tenant.appSetting.create({
+					data: { key: FEATURE_FLAGS_KEY, value: { qcVmaf: true } },
+				});
 				const preset = await tenant.preset.create({
 					data: { kind: "FULL_PLAN", name: "paused", body: {} },
 				});
 				const job = await tenant.encodingJob.create({
 					data: {
 						name: "Already encoded",
-						plan: {},
+						plan: blockedVmafFixture().plan,
 						status: "FINISHED",
-						createdBy: "worker:watch-sweep",
+						queueGeneration: 7,
+						createdBy: null,
 					},
 				});
 				const rules = [];
@@ -729,6 +745,73 @@ describe.runIf(appUrl && adminUrl)(
 				});
 				expect(await tenant.watchedObject.count()).toBe(0);
 				expect(await tenant.encodingJob.count()).toBe(1);
+				expect(
+					await tenant.encodingJob.findUnique({ where: { id: job.id } }),
+				).toMatchObject({
+					organizationId: otherOrgId,
+					createdBy: null,
+					status: "FINISHED",
+					queueGeneration: 7,
+					watchSourceDetached: true,
+				});
+				// A detached reference may not be silently replaced on either
+				// Lab submission or retry. Standalone CAMBI reads only outputs.
+				const measure = (kind?: "BANDING") =>
+					startMeasurement(
+						new Request("http://test/measure", {
+							method: "POST",
+							body: JSON.stringify({ encodingJobId: job.id, kind }),
+						}),
+					);
+				const retryReport = (id: string) =>
+					retryMeasurement(
+						new Request("http://test/retry-measurement", { method: "POST" }),
+						{
+							params: Promise.resolve({ id }),
+						},
+					);
+				const prior = await tenant.vmafJob.create({
+					data: {
+						mode: "VOD",
+						model: "vmaf_v0.6.1",
+						encodingJobId: job.id,
+						status: "ERROR",
+						triggerKey: autoTriggerKey(job.id),
+					},
+				});
+				for (const response of [await measure(), await retryReport(prior.id)]) {
+					expect(response.status).toBe(409);
+					expect(await response.json()).toMatchObject({
+						details: { code: "WATCH_RECEIPT_MISSING" },
+					});
+				}
+				expect(scope.measure).not.toHaveBeenCalled();
+				expect(
+					await tenant.vmafJob.findUnique({ where: { id: prior.id } }),
+				).toMatchObject({
+					triggerKey: autoTriggerKey(job.id),
+					status: "ERROR",
+				});
+				const banding = await measure("BANDING");
+				expect(banding.status).toBe(201);
+				const reportId = (await banding.json()).id;
+				await tenant.vmafJob.update({
+					where: { id: reportId },
+					data: { status: "ERROR" },
+				});
+				expect((await retryReport(reportId)).status).toBe(201);
+				expect(scope.measure).toHaveBeenCalledTimes(2);
+				expect(scope.head).not.toHaveBeenCalled();
+				const reports = await tenant.vmafJob.findMany({
+					where: { encodingJobId: job.id, model: "CAMBI" },
+				});
+				expect(reports).toHaveLength(2);
+				for (const report of reports)
+					expect(report.params).toMatchObject({
+						kind: "BANDING",
+						watchParentStatus: "FINISHED",
+						watchQueueGeneration: 7,
+					});
 				for (const rule of rules) {
 					const where = { id: rule.id };
 					const poll = rule.triggerMode === "POLL";
@@ -764,6 +847,12 @@ describe.runIf(appUrl && adminUrl)(
 			} finally {
 				scope.prisma = prisma;
 				scope.role = "OPERATOR";
+				await tenant.vmafJob.updateMany({
+					where: { status: "PENDING" },
+					data: { status: "ERROR" },
+				});
+				await tenant.vmafJob.deleteMany();
+				await tenant.appSetting.deleteMany();
 				await tenant.watchRule.deleteMany();
 				await tenant.encodingJob.deleteMany();
 				await tenant.credential.deleteMany();

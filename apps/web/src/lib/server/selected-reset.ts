@@ -193,6 +193,7 @@ export async function selectedVmafBlocker(
 		SELECT 'WATCH_S3_HANDOFF_PENDING' FROM "EncodingJob" job
 		WHERE ${jobs}::boolean AND job.status IN ('QUEUED', 'RUNNING') AND (
 			job."createdBy" IN ('worker:watch-sweep','worker:watch') OR
+			job."watchSourceDetached" OR
 			job."watchHandoff" IS NOT NULL OR
 			EXISTS (SELECT 1 FROM "WatchedObject" upload
 				WHERE upload."organizationId"=job."organizationId" AND upload."encodingJobId"=job.id)

@@ -297,6 +297,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						id: encodingJobId,
 						status: "QC_FAILED",
 						queueGeneration: job.queueGeneration,
+						watchSourceDetached: false,
 						watchHandoff: null,
 						attemptClaimedAt: null,
 					},

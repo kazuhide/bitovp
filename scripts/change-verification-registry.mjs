@@ -22,6 +22,7 @@ export const WORKFLOWS = Object.freeze([
 	".github/workflows/offline-media.yml",
 	".github/workflows/upgrade-rehearsal.yml",
 	".github/workflows/pages.yml",
+	".github/workflows/aisa-insights.yml",
 	".github/workflows/bombadil.yml",
 	".github/workflows/encoding-resource-proofs.yml",
 	".github/workflows/wizard-fuzz.yml",

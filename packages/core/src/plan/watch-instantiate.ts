@@ -1,7 +1,10 @@
 import { providersForIoKind } from "../credentials/io-kind-providers";
 import type { CredentialProviderId } from "../credentials/schemas";
 import { CREDENTIAL_PROVIDER_BROWSABLE } from "../credentials/schemas";
-import { hasPerTitleDirectoryVariable } from "../live/filename-language";
+import {
+	hasOutputVariable,
+	hasPerTitleDirectoryVariable,
+} from "../live/filename-language";
 import { collectDestinationPaths } from "./destinations";
 import { outputFileCollisions } from "./output-file-collisions";
 import { planHasPerTitle } from "./per-title-results";
@@ -618,6 +621,16 @@ export function instantiateWatchPlan(
 		asDir(outputPrefix),
 	);
 	if (outputIssues.length > 0) return { ok: false, issues: outputIssues };
+	// A literal source name such as "clip{height}" can resemble a
+	// provider template. Check the original destinations too, so the
+	// rendered prefix cannot hide two writes to the same object.
+	if (hasOutputVariable(outputPrefix)) {
+		const collisions = watchOutputIssues({
+			...template,
+			outputs: boundWatchOutputs(template, input.rule),
+		});
+		if (collisions.length) return { ok: false, issues: collisions };
+	}
 	const file = input.objectKey.split("/").pop() ?? input.objectKey;
 	const rebased = rebaseDestinations(
 		template,

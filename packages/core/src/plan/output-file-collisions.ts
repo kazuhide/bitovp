@@ -2,6 +2,7 @@ import {
 	type FilenameLanguage,
 	type FilenameTokens,
 	filenameLanguagesOverlap,
+	hasOutputVariable,
 	hasPerTitleDirectoryVariable,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
@@ -47,9 +48,6 @@ function fileNameOf(muxing: PlanMuxing): string | undefined {
 		return muxing.progressive ? (muxing.filename ?? "output.webm") : undefined;
 	return "filename" in muxing ? muxing.filename : undefined;
 }
-
-/** `{uuid}`, `{bitrate}` and `%number%` become a value per output at the provider. */
-const resolvedLater = (text: string) => /[%{}]/.test(text);
 
 /**
  * A destination's file as the plan spells it. The one slash that closes a folder is
@@ -280,7 +278,7 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 			const { outputKey, path } = writer.destination;
 			const targets = outputStorageKeys(plan, outputKey);
 			const dynamicDirectory =
-				perTitleStreams.has(muxing.streamKey) && resolvedLater(path);
+				perTitleStreams.has(muxing.streamKey) && hasOutputVariable(path);
 			const declaredDirectory = resolveFixedPerTitleDirectory(path, geometry);
 			const files: ({
 				name: string;
@@ -464,7 +462,7 @@ export function qcMirrorOutputCollisions(
 			dynamic:
 				perTitleDirectoryTokens ||
 				((tokens.policyTokens || tokens.randomTokens) &&
-					resolvedLater(filename)),
+					hasOutputVariable(filename)),
 			renditionKey,
 			fixed: geometry !== undefined,
 			pattern: outputFilenamePattern(folder, filename, {
@@ -674,7 +672,7 @@ export function outputFileCollisions(
 	const issues: PlanIssue[] = [];
 	for (const [index, muxing] of plan.muxings.entries()) {
 		const filename = fileNameOf(muxing);
-		if (filename === undefined || resolvedLater(filename)) continue;
+		if (filename === undefined || hasOutputVariable(filename)) continue;
 		if (muxingStreamKeys(muxing).some((key) => conditional.has(key))) continue;
 		// An encrypted muxing writes through its DRM configurations as well, or instead.
 		const destinations = [
@@ -682,7 +680,7 @@ export function outputFileCollisions(
 			...(plan.drm ?? [])
 				.filter((drm) => drm.muxingKey === muxing.key)
 				.map((drm) => drm.destination),
-		].filter((destination) => !resolvedLater(destination.path));
+		].filter((destination) => !hasOutputVariable(destination.path));
 		const own = new Map<string, Set<string>>();
 		const same: Found = { others: new Set() };
 		const near: Found = { others: new Set() };

@@ -18,7 +18,10 @@ from the same successful
 for your host architecture, either Linux amd64 or arm64. Set `WEB_DIGEST` and
 `WORKER_DIGEST` to their full `sha256:…` values.
 
-Run these commands after completing the installation guide's database setup.
+For a customer installation, follow [Customer context](#customer-context)
+below and skip the standard commands in this section.
+
+For a standard installation, run these commands after database setup.
 Preserve the installation's ordered Compose file list, including any
 [site overrides](OPERATIONS.md#public-ingress) that allow the management
 hostname. Explicit file arguments replace Compose's automatic selection.
@@ -61,9 +64,35 @@ web, worker and migrations. Repeat verification after switching Docker contexts.
 A verification failure produces no override. Treat any partial publication as
 unavailable.
 
-For a customer deployment, put the verified `web` and `worker` image references in
-`CUSTOMER_WEB_IMAGE` and `CUSTOMER_WORKER_IMAGE` in the private configuration.
-Continue using `scripts/customer-compose.sh` without an override.
+## Customer context
+
+The customer wrapper clears the inherited environment. Use the same login,
+`HOME`, `PATH` and persisted Docker context for verification and deployment.
+The wrapper ignores shell overrides such as `DOCKER_CONTEXT`, `DOCKER_HOST`
+and `DOCKER_CONFIG`. Keep Docker routing variables out of customer settings.
+Select the intended context using the normal Docker configuration under
+`HOME`. Check its daemon identity against the site inventory before any
+migration. Use this isolated environment for both checks and verification.
+
+```sh
+set -eu
+customer_host() { env -i PATH="$PATH" HOME="$HOME" "$@"; }
+customer_host docker context show
+customer_host docker info --format '{{.ID}} {{.Name}} {{.Architecture}}'
+```
+
+If the target matches, verify the images in the same shell. The CLI tools
+must be signed in under this home directory.
+
+```sh
+customer_host node scripts/verified-images.mjs "$WEB_DIGEST" "$WORKER_DIGEST"
+```
+
+Copy the verified `web` and `worker` references into `CUSTOMER_WEB_IMAGE` and
+`CUSTOMER_WORKER_IMAGE` in the private configuration. Repeat the identity
+checks immediately before running `scripts/customer-compose.sh` without an
+override. Stop on any change of login, context, daemon or architecture and
+repeat verification for the intended site.
 
 ## Publish after release approval
 

@@ -32,6 +32,11 @@ import { ReviewNavigator } from "./review-navigator";
 import { ReviewScreen } from "./review-screen";
 import { ReviewTimeline } from "./review-timeline";
 
+export const reviewAudioKey = (
+	organizationId: string | undefined,
+	jobId: string,
+) => ["file-qc-audio", organizationId, jobId] as const;
+
 type Props = {
 	job: FileQcDetail;
 	findings: FileQcFindingItem[];
@@ -93,7 +98,7 @@ export function ReviewStudio({
 		tracks.find((row) => row.stream === selected?.streamIndex) ??
 		(targetAudio ? undefined : tracks[0]);
 	const series = useQuery({
-		queryKey: ["file-qc-audio", organizationId, job.id, track?.ordinal],
+		queryKey: [...reviewAudioKey(organizationId, job.id), track?.ordinal],
 		enabled: Boolean(track),
 		retry: false,
 		staleTime: Infinity,

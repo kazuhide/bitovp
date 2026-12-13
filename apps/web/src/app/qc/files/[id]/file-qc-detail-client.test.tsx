@@ -816,3 +816,83 @@ it("does not let pagination cancel a saved finding refresh", async () => {
 	await user.click(next);
 	await waitFor(() => expect(pages).toBe(1));
 });
+
+it("reveals a selected row when a filter moves it to the top of the same list", async () => {
+	const user = userEvent.setup();
+	const warning = {
+		...finding,
+		id: "20000000-0000-4000-8000-000000000004",
+		severity: "WARN",
+		ruleId: "VIDEO_FREEZE",
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? OPERATOR_SESSION
+			: { ...pending, status: "FINISHED", findings: [finding, warning] },
+	);
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	const list = await screen.findByRole("list", { name: "Finding navigator" });
+	await user.click(screen.getByRole("button", { name: "Next finding" }));
+	const selected = list.lastElementChild;
+	if (!selected) throw new Error("Missing warning");
+	// Keep the same selected element and viewport size. Simulate a browser
+	// that retains the old pixel offset when earlier rows disappear.
+	list.scrollTop = 60;
+	list.getBoundingClientRect = () => new DOMRect(0, 0, 300, 60);
+	selected.getBoundingClientRect = () =>
+		new DOMRect(0, (list.children.length - 1) * 60 - list.scrollTop, 300, 60);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Filter by severity" }),
+		"WARN",
+	);
+	expect(list.firstElementChild).toBe(selected);
+	expect(list.scrollTop).toBe(0);
+});
+
+it("retries only the failed audio request on refresh and preserves the draft", async () => {
+	const user = userEvent.setup();
+	let attempts = 0;
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url.includes("?series=")) {
+			if (++attempts === 1) throw new Error("Temporary failure");
+			return {
+				track: 0,
+				streamIndex: 1,
+				durationMs: 10000,
+				partial: false,
+				loudness: [],
+				phase: [{ atMs: 2000, correlationMilli: 380 }],
+			};
+		}
+		return {
+			...pending,
+			status: "FINISHED",
+			findings: [finding],
+			signalSummary: {
+				durationMs: 10000,
+				audio: [
+					{
+						track: { stream: 1, isDolbyE: false },
+						loudnessSampleCount: 0,
+						phaseSampleCount: 1,
+					},
+				],
+			},
+		};
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	await screen.findByText("Audio measurements unavailable");
+	await user.type(
+		await screen.findByLabelText("Review reason"),
+		"Inspect again",
+	);
+	const refresh = screen.getByRole("button", { name: "Refresh" });
+	await user.click(refresh);
+	await screen.findByText("0.38", {}, { timeout: 1500 });
+	expect(screen.getByLabelText("Review reason")).toHaveValue("Inspect again");
+	await waitFor(() => expect(refresh).toBeEnabled());
+	await user.click(refresh);
+	await waitFor(() => expect(refresh).toBeEnabled());
+	expect(attempts).toBe(2);
+});

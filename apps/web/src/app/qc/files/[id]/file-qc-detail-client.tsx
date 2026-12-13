@@ -32,7 +32,7 @@ import {
 	isActiveFileQcStatus,
 } from "../file-qc-shared";
 import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
-import { ReviewStudio } from "./review-studio";
+import { ReviewStudio, reviewAudioKey } from "./review-studio";
 
 const detailKey = (id: string) => ["file-qc-detail", id] as const;
 const audioInventory = z.object({
@@ -532,7 +532,16 @@ export function FileQcDetailClient({
 								variant="ghost"
 								size="sm"
 								disabled={detail.isFetching}
-								onClick={() => detail.refetch()}
+								onClick={() => {
+									void detail.refetch();
+									// Keep successful series cached. A transient failure should
+									// be recoverable without dropping unsaved review notes.
+									void queryClient.refetchQueries({
+										queryKey: reviewAudioKey(assetOrganizationId, id),
+										type: "active",
+										predicate: (query) => query.state.status === "error",
+									});
+								}}
 							>
 								<RefreshCw aria-hidden size={14} />
 								{t("fileQc.refresh")}

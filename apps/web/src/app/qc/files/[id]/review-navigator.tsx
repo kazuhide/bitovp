@@ -7,7 +7,7 @@ import {
 	FileSearch,
 	Film,
 } from "lucide-react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
@@ -17,9 +17,9 @@ import type { FileQcFindingItem } from "../file-qc-shared";
 import { clock } from "./review-clock";
 import { findingLabel } from "./review-label";
 
-function revealSelected(row: HTMLLIElement | null) {
-	const node = row?.parentElement;
-	if (!node || !row) return;
+function revealSelected(row: HTMLLIElement) {
+	const node = row.parentElement;
+	if (!node) return;
 	const reveal = () => {
 		const edge = node.getBoundingClientRect();
 		const bounds = row.getBoundingClientRect();
@@ -67,6 +67,12 @@ export function ReviewNavigator({
 	const { t, locale } = useT();
 	const list = useRef<HTMLUListElement>(null);
 	const index = selected ? items.indexOf(selected) : -1;
+	// Filtering can move the same row without resizing either element.
+	useLayoutEffect(() => {
+		if (!selected) return;
+		const row = list.current?.children[index];
+		if (row instanceof HTMLLIElement) return revealSelected(row);
+	}, [index, selected]);
 	function navigate(next: number, focus = false) {
 		const item = items[next];
 		if (!item) return;
@@ -144,10 +150,7 @@ export function ReviewNavigator({
 							? Film
 							: FileSearch;
 					return (
-						<li
-							key={item.id}
-							ref={item === selected ? revealSelected : undefined}
-						>
+						<li key={item.id}>
 							<button
 								type="button"
 								aria-pressed={item === selected}

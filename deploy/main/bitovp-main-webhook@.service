@@ -1,0 +1,20 @@
+[Unit]
+Description=Verify a GitHub workflow completion for bitovp
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/bitovp-main-deploy/github_webhook.py
+User=bitovp-main-signal
+LoadCredential=webhook:/etc/bitovp-main-deploy/github-webhook
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=9s
+UMask=0077
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/bitovp-main-deploy-inbox

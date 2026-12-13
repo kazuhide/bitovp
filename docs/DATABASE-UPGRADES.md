@@ -83,6 +83,11 @@ final clean candidate. The rehearsal creates no release or tag.
 
 ## Verify VOD drafts across the v1.3.6 Web upgrade
 
+Install `redis-server` on PATH or set `VMAF_RESOURCE_LEASE_TEST_REDIS_SERVER`
+to a local executable. The runner starts its own loopback instance and checks
+Web readiness with the same login budgets as a normal deployment. CI extracts
+the server from the pinned Redis image.
+
 ```sh
 pnpm --filter @bitovp/db build
 pnpm exec playwright install chromium

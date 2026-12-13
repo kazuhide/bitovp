@@ -74,6 +74,10 @@ jobs:
         timeout-minutes: 5
         run: python3 -B scripts/prepare-browser-ci-apt.py
       - run: pnpm exec playwright install --with-deps chromium
+      - name: Use the production Redis version for Web readiness
+        run: |
+          sh scripts/redis-server-tools.sh "$RUNNER_TEMP/redis"
+          printf '%s\n' "$RUNNER_TEMP/redis/bin" >> "$GITHUB_PATH"
       - name: Restore v1.3.6 VOD drafts and read the retained job after upgrade
         run: node scripts/upgrade-rehearsal-vod-drafts.mjs --output-directory "$RUNNER_TEMP/bitovp-vod-drafts-upgrade"
       - name: Retain the build identities and browser evidence in the job summary

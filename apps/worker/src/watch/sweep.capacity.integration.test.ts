@@ -8,6 +8,7 @@ import {
 	createPrismaClient,
 	createTenantPrismaClient,
 	ENCODING_ATTEMPT_LEASE_MS,
+	watchMeasurementOutput,
 } from "@bitovp/db";
 import {
 	listenForDatabaseNotifications,
@@ -315,7 +316,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				status: "QUEUED" as const,
 			};
 			const job = objectId
-				? await createWatchEncodingJob(first, data, objectId, "POLL")
+				? await createWatchEncodingJob(
+						first,
+						data,
+						objectId,
+						"POLL",
+						`out/${objectId}`,
+					)
 				: await first.encodingJob.create({ data });
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
 		}
@@ -328,6 +335,109 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			if (!job.ok) throw new Error("missing poll job");
 			return { rule, claim, job };
 		}
+		it.each([
+			"POLL",
+			"AWS_S3_EVENT",
+		] as const)("serializes rendered outputs of distinct keys under one %s rule", async (trigger) => {
+			const { rule, objects } = await fixture(
+				2,
+				["in/a/film.mp4", "in/b/film.mp4"],
+				trigger,
+			);
+			const [a, b] = objects;
+			if (!a || !b) throw Error("missing collision fixtures");
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { outputPrefixTemplate: "out/{basename}" },
+			});
+			const mode = trigger === "POLL" ? "POLL" : "EVENT";
+			if (mode === "POLL") {
+				expect(await claimStableWatchObjects(first, rule.id)).toMatchObject([
+					{ id: a.id },
+				]);
+				expect(await claimStableWatchObjects(second, rule.id)).toMatchObject([
+					{ id: b.id },
+				]);
+			}
+			const admit = (client: AppPrismaClient, objectId: string, root: string) =>
+				createWatchEncodingJob(
+					client,
+					{ name: "Output collision", status: "QUEUED", plan: {}, stepLog: {} },
+					objectId,
+					mode,
+					root,
+				);
+			const attempts = await Promise.allSettled([
+				admit(first, a.id, "out/film"),
+				admit(second, b.id, "out/film"),
+			]);
+			expect(
+				attempts.filter(({ status }) => status === "fulfilled"),
+			).toHaveLength(1);
+			const [owner, other] =
+				attempts[0]?.status === "fulfilled" ? [a, b] : [b, a];
+			const receipt = await first.watchedObject.findUniqueOrThrow({
+				where: { id: owner.id },
+			});
+			expect(receipt.watchOutputPrefix).toBe("out/film");
+			const id = receipt.encodingJobId;
+			if (!id) throw Error("owner not linked");
+			const job = await first.encodingJob.update({
+				where: { id },
+				data: { status: "FINISHED" },
+			});
+			const report = await createMeasurement(
+				first,
+				id,
+				{
+					watch: true,
+					status: "FINISHED",
+					queueGeneration: job.queueGeneration,
+				},
+				{ encodingJobId: id, mode: "VOD", status: "PENDING", model: "local" },
+			);
+			if (!report) throw Error("missing pending measurement");
+			try {
+				for (const prefix of ["out/film", "out/film/video", "out"])
+					await expect(admit(second, other.id, prefix)).rejects.toThrow(
+						/output directory/,
+					);
+				expect(
+					await first.watchedObject.findUniqueOrThrow({
+						where: { id: other.id },
+					}),
+				).toMatchObject({ encodingJobId: null, watchOutputPrefix: null });
+				await first.watchRule.update({
+					where: { id: rule.id },
+					data: { outputPrefixTemplate: "out/{basename}-{uuid}" },
+				});
+				const newer = await admit(second, other.id, "out/film-2");
+				await first.encodingJob.update({
+					where: { id: newer.id },
+					data: { status: "FINISHED" },
+				});
+				const ownership = () =>
+					first.$transaction((tx) => watchMeasurementOutput(tx, id));
+				expect(await ownership()).toBe("current");
+				// Reproduce an overlap written before directory tracking existed.
+				await first.watchedObject.update({
+					where: { id: other.id },
+					data: { watchOutputPrefix: null },
+				});
+				expect(await ownership()).toBe("superseded");
+				await first.watchedObject.update({
+					where: { id: other.id },
+					data: { watchOutputPrefix: "out/film/child" },
+				});
+				expect(await ownership()).toBe("superseded");
+			} finally {
+				await first.vmafJob.update({
+					where: { id: report.id },
+					data: { status: "ERROR" },
+				});
+				await first.vmafJob.delete({ where: { id: report.id } });
+			}
+		});
 		it("protects a measuring job's key in POLL and event admission while unrelated keys can still encode", async () => {
 			for (const mode of ["POLL", "AWS_S3_EVENT"] as const) {
 				const { rule, objects } = await fixture(1, ["a.mp4", "b.mp4"], mode);
@@ -405,6 +515,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 							},
 							objectId,
 							"EVENT",
+							`out/${objectId}`,
 						);
 					for (const status of ["PENDING", "RUNNING"] as const) {
 						await first.vmafJob.update({
@@ -1431,7 +1542,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 
 		const queueEventJob =
 			(prisma: AppPrismaClient): WatchSweepDeps["submitPlan"] =>
-			async (_plan, _provenance, objectId) => {
+			async (_plan, _provenance, objectId, _mode, output) => {
 				if (!objectId)
 					throw new Error("An event dispatch must identify its claim");
 				const job = await createWatchEncodingJob(
@@ -1444,9 +1555,55 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					},
 					objectId,
 					"EVENT",
+					output,
 				);
 				return { ok: true, id: job.id, plan: {} as never, issues: [] };
 			};
+
+		it("reports an output collision without enqueuing it or hiding the next unrelated event", async () => {
+			const keys = ["in/a/film.mp4", "in/b/film.mov", "in/c/other.mp4"];
+			const { rule } = await fixture(3, keys, "AWS_S3_EVENT");
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { outputPrefixTemplate: "out/{basename}" },
+			});
+			const enqueueEventJob = vi.fn(async () => {});
+			const controller = createWatchSweep({
+				prisma: first,
+				listPage: async () => {
+					throw Error("no list");
+				},
+				submitPlan: queueEventJob(first),
+				enqueueEventJob,
+				headObject: async ({ key }) => ({
+					size: 200,
+					etag: eventEtag,
+					versionId: `version-${keys.indexOf(key)}`,
+				}),
+				now: () => now,
+				uuid: randomUUID,
+			});
+			expect(await controller.processEventRule(rule.id)).toMatchObject({
+				submitted: 2,
+				errors: 1,
+			});
+			expect(enqueueEventJob).toHaveBeenCalledTimes(2);
+			expect(
+				await first.watchedObject.findMany({
+					where: { watchRuleId: rule.id },
+					orderBy: { objectKey: "asc" },
+				}),
+			).toMatchObject([
+				{ state: "SUBMITTED", watchOutputPrefix: "out/film" },
+				{
+					state: "ERROR",
+					encodingJobId: null,
+					watchOutputPrefix: null,
+					error: expect.stringContaining("output directory"),
+				},
+				{ state: "SUBMITTED", watchOutputPrefix: "out/other" },
+			]);
+		});
 
 		function sweep(
 			prisma: AppPrismaClient,
@@ -1801,6 +1958,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				},
 				linked.id,
 				"EVENT",
+				`out/${linked.id}`,
 			);
 			const enqueueEventJob = vi.fn(async () => {});
 			const dispatch = createWatchSweep({
@@ -1979,7 +2137,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					}
 					if (interruptBeforeLink)
 						throw new Error("Synthetic interruption before admission");
-					const job = await createWatchEncodingJob(first, data, id, "EVENT");
+					const job = await createWatchEncodingJob(
+						first,
+						data,
+						id,
+						"EVENT",
+						`out/${id}`,
+					);
 					return { ok: true, id: job.id, plan: {} as never, issues: [] };
 				},
 				enqueueEventJob: async () => {
@@ -2023,7 +2187,13 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				encodingJobId: expect.any(String),
 			});
 			await expect(
-				createWatchEncodingJob(second, data, object.id, "EVENT"),
+				createWatchEncodingJob(
+					second,
+					data,
+					object.id,
+					"EVENT",
+					`out/${object.id}`,
+				),
 			).rejects.toThrow("The watch-folder claim is no longer active");
 			expect(
 				await first.encodingJob.count({ where: { name: data.name } }),
@@ -2243,6 +2413,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						},
 						claim.id,
 						"POLL",
+						`out/${claim.id}`,
 					),
 				),
 			);

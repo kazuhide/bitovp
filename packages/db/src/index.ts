@@ -306,6 +306,7 @@ export { azureWatchAccountName, watchAzureOutputAccounts } from "./watch-azure";
 export {
 	watchMeasurementOutput,
 	watchMeasurementReservation,
+	watchOutputConflict,
 } from "./watch-measurement-output";
 export {
 	findProcessableWebhookEvents,

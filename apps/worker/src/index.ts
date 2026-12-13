@@ -640,7 +640,7 @@ const watchSweep = tenantService(() =>
 		stopRemoteDeps: () => processorDeps,
 		watchQueueState: (jobId, generation) =>
 			watchQueueState(orchestratorProducerQueue, jobId, generation),
-		submitPlan: async (plan, provenance, objectId, mode) =>
+		submitPlan: async (plan, provenance, objectId, mode, watchOutputPrefix) =>
 			submitEncodingJob(plan, {
 				loadDeliveryPreset: (presetId) =>
 					findOrganizationDeliveryPreset(
@@ -686,6 +686,7 @@ const watchSweep = tenantService(() =>
 						},
 						objectId,
 						mode,
+						watchOutputPrefix,
 					),
 				// The sweep verifies and hands off the committed receipt. A
 				// transient HEAD failure leaves it queued for recovery.

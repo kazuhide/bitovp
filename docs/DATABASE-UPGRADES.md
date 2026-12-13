@@ -358,6 +358,12 @@ source or an unresolved Azure output now prevents submission. An explicit
 QC mirror folder moves under the rendered output prefix for new jobs.
 Introduce GCS and Azure subscriptions only after the cutover.
 
+New receipts preserve the rendered output directory in `watchOutputPrefix`.
+The migration leaves earlier directories unknown. Check old jobs with
+matching filename stems and separate output roots across rules before
+reopening. A terminal measurement now wakes the associated event rule,
+including when the worker rejected a superseded measurement during recovery.
+
 Keep each upload receipt for as long as the original job might need a retry,
 a QC override or a full-reference measurement. When a receipt is removed,
 the database now marks the surviving job with `watchSourceDetached`, even

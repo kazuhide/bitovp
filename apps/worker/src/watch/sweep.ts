@@ -12,6 +12,7 @@ import {
 	type Prisma,
 	watchAzureOutputAccounts,
 	watchMeasurementReservation,
+	watchOutputConflict,
 } from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
@@ -95,6 +96,7 @@ export type WatchSweepDeps = {
 		provenance: { presetId: string; presetRevision: number },
 		objectId: string,
 		mode: "POLL" | "EVENT",
+		watchOutputPrefix: string,
 	): Promise<SubmitOutcome>;
 	emitEvent?: EmitProductEvent;
 	now(): Date;
@@ -181,6 +183,14 @@ const LINKED_QUEUED_WATCH_OBJECT = {
 	},
 } satisfies Prisma.WatchedObjectWhereInput;
 
+class WatchOutputCollision extends Error {
+	constructor() {
+		super(
+			"Another file in this watch folder owns an overlapping output directory. Use separate directories with {uuid} and re-arm the upload. For older jobs use distinct filenames.",
+		);
+	}
+}
+
 class DeferredWatchAdmission extends Error {
 	constructor() {
 		super("The watch-folder claim is no longer active");
@@ -260,10 +270,24 @@ export async function createWatchEncodingJob(
 	data: Prisma.EncodingJobUncheckedCreateInput,
 	objectId: string,
 	mode: "POLL" | "EVENT",
+	watchOutputPrefix: string,
 ) {
 	const args = { data, select: { id: true } } as const;
 	return prisma.$transaction(async (tx) => {
 		if (mode === "POLL") {
+			// A polling reservation precedes plan instantiation. Serialize the
+			// rendered path with event jobs, retries and measurements at link
+			// time, after rendering and before creating or enqueuing a job.
+			const [rule] = await tx.$queryRaw<{ id: string }[]>`
+				SELECT rule.id FROM "WatchRule" AS rule
+				JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
+					AND object."organizationId" = rule."organizationId"
+				WHERE object.id = ${objectId}::uuid AND object.state = 'SUBMITTED'
+					AND object."encodingJobId" IS NULL AND rule."triggerMode" = 'POLL'
+				FOR UPDATE OF rule`;
+			if (!rule) throw new DeferredWatchAdmission();
+			if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
+				throw new WatchOutputCollision();
 			// The claim already consumes capacity. If the reaper won or this
 			// reservation was consumed, roll back creation before reaching Redis.
 			const job = await tx.encodingJob.create(args);
@@ -274,7 +298,7 @@ export async function createWatchEncodingJob(
 					encodingJobId: null,
 					watchRule: { is: { triggerMode: "POLL" } },
 				},
-				data: { encodingJobId: job.id },
+				data: { encodingJobId: job.id, watchOutputPrefix },
 			});
 			if (count !== 1) throw new DeferredWatchAdmission();
 			return job;
@@ -312,6 +336,8 @@ export async function createWatchEncodingJob(
 		) {
 			throw new DeferredWatchAdmission();
 		}
+		if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
+			throw new WatchOutputCollision();
 		const job = await tx.encodingJob.create(args);
 		const { count } = await tx.watchedObject.updateMany({
 			where: {
@@ -319,7 +345,7 @@ export async function createWatchEncodingJob(
 				state: "STABLE",
 				encodingJobId: null,
 			},
-			data: { state: "SUBMITTED", encodingJobId: job.id },
+			data: { state: "SUBMITTED", encodingJobId: job.id, watchOutputPrefix },
 		});
 		if (count !== 1) throw new DeferredWatchAdmission();
 		return job;
@@ -749,6 +775,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					provenance,
 					object.id,
 					eventMode ? "EVENT" : "POLL",
+					instantiated.outputPrefix,
 				);
 				if (!outcome.ok) {
 					// Keep actionable validation diagnostics within the notification
@@ -811,6 +838,13 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				submitted += 1;
 			} catch (err) {
 				if (err instanceof DeferredWatchAdmission) break;
+				if (err instanceof WatchOutputCollision) {
+					errors += await finishUnsubmittedObject(rule, object, {
+						state: "ERROR",
+						reason: err.message,
+					});
+					continue;
+				}
 				// Event errors leave either a STABLE receipt or a linked QUEUED
 				// job. Retry from that committed state without changing it here.
 				if (eventMode) throw err;

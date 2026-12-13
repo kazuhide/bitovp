@@ -3027,6 +3027,8 @@ model WatchedObject {
   s3Event       Json?
   encodingJobId String?            @db.Uuid
   encodingJob   EncodingJob?       @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
+  /// Exact directory rendered for this admission. A mutable rule cannot reconstruct it later.
+  watchOutputPrefix String?
   error         String?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt

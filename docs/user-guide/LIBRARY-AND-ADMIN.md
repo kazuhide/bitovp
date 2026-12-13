@@ -296,6 +296,19 @@ prefix. For example, `out/{uuid}` and a QC mirror folder of `measurements`
 produce `out/<uuid>/measurements/qc/`. Avoid dot segments and encoded path
 separators in output folders and filenames.
 
+Within a rule, two different source keys cannot reserve the same output
+directory or nested directories. For example, with `out/{basename}` the
+first of `a/film.mp4` and `b/film.mov` reserves `out/film`. The second is
+marked ERROR before it can enqueue a job. Check the first receipt, change
+the template to a separate directory such as `exports/{uuid}`, then re-arm
+the rejected upload. Existing receipts keep their original directories.
+Use separate roots across rules, manual jobs and external writers.
+
+Older receipts have no saved directory. The worker treats matching filename
+stems as ambiguous even across extensions. Use distinct filenames for new
+uploads in this case. Before retrying, inspect historical output paths,
+especially if a rule has changed or its history was cleared.
+
 An Azure rule keeps the storage account name selected at creation. Credential
 rotation can replace the key for that account. To watch a different account,
 disable the previous rule and review which uploads a new rule would detect.

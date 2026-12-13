@@ -13,6 +13,45 @@ export const watchMeasurementReservation = {
 	},
 } satisfies Prisma.WatchedObjectWhereInput;
 
+/**
+ * Call under the rule lock in READ COMMITTED. Different source keys may
+ * render the same output (including the optional QC mirror). Reserve the
+ * whole directory, not just a filename in the current version of the preset.
+ * Same-key retries/re-arms have their own generation and upload checks.
+ *
+ * For a legacy receipt there is no immutable rendered prefix. Treat equal
+ * filename stems as ambiguous, even across extensions and input directories.
+ * The last suffix is removed only after a non-empty stem, as in
+ * renderWatchOutputPrefix. A stored root is never inferred from today's rule.
+ */
+export async function watchOutputConflict(
+	tx: AppTransactionClient,
+	receiptId: string,
+	proposed?: string,
+) {
+	const [result] = await tx.$queryRaw<{ conflict: boolean }[]>`
+		SELECT EXISTS (
+			SELECT 1 FROM "WatchedObject" AS peer
+			WHERE peer."watchRuleId" = src."watchRuleId"
+				AND peer."organizationId" = src."organizationId"
+				AND peer."objectKey" <> src."objectKey"
+				AND (peer."encodingJobId" IS NOT NULL OR peer."watchOutputPrefix" IS NOT NULL)
+				AND CASE WHEN src.prefix IS NULL OR peer."watchOutputPrefix" IS NULL THEN
+					regexp_replace(substring(src."objectKey" FROM '[^/]*$'), '(?<=.)[.][^.]*$', '') =
+					regexp_replace(substring(peer."objectKey" FROM '[^/]*$'), '(?<=.)[.][^.]*$', '')
+				ELSE
+					starts_with(src.prefix || '/', peer."watchOutputPrefix" || '/')
+					OR starts_with(peer."watchOutputPrefix" || '/', src.prefix || '/')
+				END
+		) AS conflict
+		FROM (
+			SELECT "watchRuleId", "organizationId", "objectKey",
+				COALESCE(${proposed ?? null}::text, "watchOutputPrefix") AS prefix
+			FROM "WatchedObject" WHERE id = ${receiptId}::uuid
+		) AS src`;
+	return result?.conflict !== false;
+}
+
 function root(contentId: string) {
 	return contentId.split("#rearm-", 1)[0] ?? contentId;
 }
@@ -76,6 +115,7 @@ export async function watchMeasurementOutput(
 		(source.state !== "SUBMITTED" && source.state !== "ERROR")
 	)
 		return "superseded";
+	if (await watchOutputConflict(tx, source.id)) return "superseded";
 	const other = {
 		watchRuleId: source.watchRuleId,
 		objectKey: source.objectKey,

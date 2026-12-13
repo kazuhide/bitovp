@@ -1,6 +1,10 @@
 ALTER TYPE "WatchTriggerMode" ADD VALUE 'GCS_PUBSUB';
 ALTER TYPE "WatchTriggerMode" ADD VALUE 'AZURE_EVENT_GRID';
 
+-- Bind this job to the rendered directory, including its actual date and UUID.
+-- The templates of pre-upgrade encodings may have changed. Leave those unknown.
+ALTER TABLE "WatchedObject" ADD COLUMN "watchOutputPrefix" TEXT;
+
 -- Keep creator attribution intact even on older jobs with no Watch marker.
 -- There is no evidence from which to reconstruct previously deleted links.
 ALTER TABLE "EncodingJob" ADD COLUMN "watchSourceDetached" BOOLEAN NOT NULL DEFAULT false;
@@ -179,3 +183,28 @@ CREATE CONSTRAINT TRIGGER "VmafJob_retainMeasurement"
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (OLD.mode = 'VOD' AND OLD."encodingJobId" IS NOT NULL)
   EXECUTE FUNCTION bitovp_require_vod_measurement();
+
+-- A finished encoding's QC outputs stay reserved while a VOD measurement
+-- waits or runs. Wake event consumers when that reservation is released,
+-- including a superseded PENDING report retired without ever scoring.
+-- Do not first check for STABLE rows or other reports: a concurrent commit
+-- may still see this reservation, and the worker rechecks admission on wake.
+CREATE FUNCTION bitovp_watch_measurement_released() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+  PERFORM bitovp_notify_watch_rule(rule."organizationId", rule.id)
+    FROM public."WatchedObject" AS receipt
+    JOIN public."WatchRule" AS rule ON rule.id = receipt."watchRuleId"
+      AND rule."organizationId" = receipt."organizationId"
+    WHERE receipt."organizationId" = OLD."organizationId"
+      AND receipt."encodingJobId" = OLD."encodingJobId"
+      AND rule."triggerMode" <> 'POLL';
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER bitovp_watch_measurement_capacity AFTER UPDATE OF status ON "VmafJob"
+  FOR EACH ROW WHEN (
+    OLD.mode = 'VOD' AND OLD."encodingJobId" IS NOT NULL
+    AND OLD.status IN ('PENDING', 'RUNNING') AND NEW.status IN ('FINISHED', 'ERROR')
+  ) EXECUTE FUNCTION bitovp_watch_measurement_released();

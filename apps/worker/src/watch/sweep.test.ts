@@ -129,15 +129,21 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 		measurements,
 		prisma: {
 			$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ruleId: string) =>
-				rules
-					.filter(
-						(rule) =>
-							rule.id === ruleId && rule.triggerMode === "POLL" && rule.enabled,
-					)
-					.map((rule) => ({
-						id: rule.id,
-						maxConcurrentJobs: rule.maxConcurrentJobs,
-					})),
+				_sql.join("").includes("AS conflict")
+					? [{ conflict: false }]
+					: _sql.join("").includes("FOR UPDATE OF rule")
+						? [{ id: rules[0]?.id }]
+						: rules
+								.filter(
+									(rule) =>
+										rule.id === ruleId &&
+										rule.triggerMode === "POLL" &&
+										rule.enabled,
+								)
+								.map((rule) => ({
+									id: rule.id,
+									maxConcurrentJobs: rule.maxConcurrentJobs,
+								})),
 			),
 			$transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {
 				const previous = transactionTail;
@@ -512,6 +518,7 @@ it("checks the Azure poller's source account while listing and keeps that bindin
 		expect.anything(),
 		store.objects[0]?.id,
 		"POLL",
+		"out/input",
 	);
 });
 
@@ -635,6 +642,7 @@ describe("state machine", () => {
 			},
 			store.objects[0]?.id,
 			"POLL",
+			"out/a",
 		);
 		expect(emitEvent).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -1207,7 +1215,7 @@ describe("POLL queue acknowledgements", () => {
 			listPage: async () => ({ objects: [] }),
 			now: () => new Date("2026-08-13T12:00:00Z"),
 			uuid: () => "test",
-			submitPlan: async (_plan, _provenance, objectId, mode) => {
+			submitPlan: async (_plan, _provenance, objectId, mode, output) => {
 				const job = await createWatchEncodingJob(
 					prisma,
 					{
@@ -1218,6 +1226,7 @@ describe("POLL queue acknowledgements", () => {
 					},
 					objectId,
 					mode,
+					output,
 				);
 				await markWatchEnqueueFailed(prisma, job.id, objectId);
 				throw new Error("Redis reply lost");
@@ -1280,7 +1289,7 @@ describe("POLL queue acknowledgements", () => {
 			listPage: async () => ({ objects: [] }),
 			now: () => new Date("2026-08-13T12:00:00Z"),
 			uuid: () => "test",
-			submitPlan: async (_plan, _provenance, objectId, mode) => {
+			submitPlan: async (_plan, _provenance, objectId, mode, output) => {
 				const job = await createWatchEncodingJob(
 					prisma,
 					{
@@ -1291,6 +1300,7 @@ describe("POLL queue acknowledgements", () => {
 					},
 					objectId,
 					mode,
+					output,
 				);
 				if (stage === "commit") throw timeout;
 				atHandoff(first.encodingJobId);

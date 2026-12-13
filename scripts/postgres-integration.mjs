@@ -34,7 +34,7 @@ export const GROUPS = [
 		directory: "packages/db",
 		files: {
 			"src/runtime-role.integration.test.ts": 1,
-			"src/notifications.integration.test.ts": 2,
+			"src/notifications.integration.test.ts": 3,
 			"src/tenant-db.integration.test.ts": 10,
 			"src/file-qc.integration.test.ts": 37,
 			"src/tenant-legacy-migration.integration.test.ts": 1,
@@ -85,7 +85,7 @@ export const GROUPS = [
 			"src/alerts/engine-locking.integration.test.ts": 3,
 			"src/live/poll-transition-locking.integration.test.ts": 11,
 			"src/live/owned-transition-locking.integration.test.ts": 251,
-			"src/watch/sweep.capacity.integration.test.ts": 30,
+			"src/watch/sweep.capacity.integration.test.ts": 33,
 			"src/library-editing/derivatives.integration.test.ts": 8,
 			"src/library-editing/media-task-sweep.integration.test.ts": 5,
 			"src/library-editing/generation.integration.test.ts": 9,

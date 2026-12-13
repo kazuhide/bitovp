@@ -258,6 +258,16 @@ starts at the oldest retained day, saves each completed window and resumes
 partial coverage on retry. A recent timestamp alone cannot show that the
 account has all 90 days.
 
+Use a separate saved connection for a different upstream organization if its
+usage must be reported separately. Changing the upstream account on an
+existing connection keeps the historical daily totals already recorded there.
+The worker rejects responses still in flight for the previous account and
+stops its pending imports. Start a new import for older dates if required.
+On the next scheduled refresh, a cursor from before the change no longer
+enforces a six-hour wait. With a cursor the worker reads from three days
+before its last recorded day through today, within the 90-day window.
+Without a cursor it rebuilds the full window.
+
 Each origin playlist request has five seconds to receive the entire body.
 
 A Watch Folder polling page has a 15-second deadline including connection

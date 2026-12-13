@@ -903,7 +903,7 @@ it("keeps subtitles aligned when the new track shortens an unknown timeline", as
 			phase: [],
 		};
 	});
-	renderWithQuery(evidenceReport([], report, org));
+	const view = renderWithQuery(evidenceReport([], report, org));
 	const slider = await screen.findByRole("slider", {
 		name: "Timeline position",
 	});
@@ -933,6 +933,23 @@ it("keeps subtitles aligned when the new track shortens an unknown timeline", as
 	expect(screen.getAllByText("Other speaker")).toHaveLength(2);
 	expect(screen.getAllByText("Long caption")).toHaveLength(1);
 	expect(screen.getByText(/Duration unknown/)).toBeVisible();
+
+	// The 3–5 s finding extends the shorter series. Its zoomed view ends at
+	// 7 s once the longer series is restored. All clocks must use that edge.
+	view.rerender(evidenceReport([imageFinding(3)], report, org));
+	const audio = screen.getByRole("combobox", { name: "Audio stream" });
+	const timeline = screen.getByRole("slider", { name: "Timeline position" });
+	await user.selectOptions(audio, "0");
+	await user.click(captions.getByRole("button", { name: /Long caption/ }));
+	expect(timeline).toHaveValue("9000");
+	await user.selectOptions(audio, "1");
+	expect(timeline).toHaveValue("5000");
+	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
+	await user.selectOptions(audio, "0");
+	expect(timeline).toHaveValue("7000");
+	expect(captions.queryByRole("button", { current: "time" })).toBeNull();
+	expect(screen.getAllByText("Long caption")).toHaveLength(1);
+	expect(screen.getAllByText("00:00:07.000").length).toBeGreaterThanOrEqual(2);
 });
 
 it("requires a successful refresh after a save before appending more pages and sharing review counts", async () => {

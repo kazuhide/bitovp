@@ -33,7 +33,7 @@ import { ReviewNavigator } from "./review-navigator";
 import { reviewAudioKey } from "./review-reference";
 import { ReviewScreen } from "./review-screen";
 import { downloadReviewSummary } from "./review-summary";
-import { ReviewTimeline } from "./review-timeline";
+import { ReviewTimeline, useReviewWindow } from "./review-timeline";
 import { SubtitleReadout } from "./subtitle-lane";
 import { SubtitleReview } from "./subtitle-review";
 import { useSubtitleTrack } from "./subtitle-track";
@@ -190,13 +190,15 @@ export function ReviewStudio({
 			data?.phase.at(-1)?.atMs ?? 0,
 		);
 	}, [meta.durationMs, findings, series.data]);
+	const view = useReviewWindow(selected, duration);
 	const requested =
 		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
-		(duration ? intervalOf(selected, duration)?.from : undefined) ??
+		view.interval?.from ??
 		0;
-	// With no known media duration the next audio stream may end earlier.
-	// Use the same available position for subtitles, plots and the slider.
-	const cursor = Math.min(duration, Math.max(0, requested));
+	const cursor = Math.max(
+		view.domain.from,
+		Math.min(requested, view.domain.to),
+	);
 	function seek(ms: number) {
 		if (play && !transport.current?.seek(ms / 1000)) setPreview(undefined);
 		setPosition({ finding: selected?.id, ms });
@@ -356,6 +358,7 @@ export function ReviewStudio({
 			) : null}
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
+					view={view}
 					subtitles={scope ? subtitles : undefined}
 					reference={
 						job.direction === "OUTPUT" &&

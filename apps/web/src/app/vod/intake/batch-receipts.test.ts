@@ -373,7 +373,7 @@ it("keeps a server-only seal scoped to its organization, operator and document d
 	expect(apiFetch).toHaveBeenCalledTimes(2);
 });
 
-async function rejectionFixture() {
+async function rejectionFixture(firstCheck = authority.beforeSend) {
 	vi.mocked(apiFetch).mockReset();
 	const seed = "e".repeat(32);
 	const key = await workOrderRowKey(seed, "A");
@@ -404,11 +404,11 @@ async function rejectionFixture() {
 			if (tab.failure === "readback") tab.failure = "blocked";
 		},
 	};
-	const open = async (rows = {}) => {
+	const open = async (rows = {}, beforeSend = authority.beforeSend) => {
 		vi.mocked(apiFetch).mockResolvedValueOnce({ seed, rows });
-		return openWorkOrderBatch(input, session, tab);
+		return openWorkOrderBatch(input, { ...session, beforeSend }, tab);
 	};
-	const batch = await open();
+	const batch = await open({}, firstCheck);
 	const rejection = new ApiError(409, "Rejected", {
 		code: "WORK_ORDER_PREVIEW_CHANGED",
 	});
@@ -567,4 +567,89 @@ it("retires a sole admission refusal without losing the sibling observed before 
 			[sibling, { status: "unconfirmed", resourceId, jobStatus: "QUEUED" }],
 		]),
 	);
+});
+
+async function delayedReply() {
+	let active = true;
+	const context = await rejectionFixture(() => {
+		if (!active) throw new Error("Review closed");
+	});
+	const id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+	let finish!: (accepted: boolean) => void;
+	const pending = new Promise<{
+		id: string;
+		status: string;
+		enqueueConfirmed: boolean;
+	}>((resolve, reject) => {
+		finish = (accepted) =>
+			accepted
+				? resolve({ id, status: "QUEUED", enqueueConfirmed: true })
+				: reject(context.rejection);
+	});
+	vi.mocked(apiFetch).mockImplementationOnce(() => pending);
+	const first = context.batch
+		.submit(context.request, "A", context.digest)
+		.catch((error) => error);
+	await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+	active = false;
+	return {
+		...context,
+		id,
+		settle: async (accepted = false) => {
+			finish(accepted);
+			expect(await first).toBeInstanceOf(Error);
+		},
+	};
+}
+
+it.each([
+	"rejected",
+	"accepted",
+] as const)("settles an expired %s launch while the new review awaits its lookup", async (outcome) => {
+	const { open, key, missing, id, settle } = await delayedReply();
+	const reopened = await open();
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		await settle(outcome === "accepted");
+		throw missing;
+	});
+	expect(await reopened.recover()).toEqual(
+		outcome === "rejected"
+			? new Map()
+			: new Map([[key, { status: "quarantined", resourceId: id }]]),
+	);
+});
+
+it.each([
+	"server",
+	"tab",
+	"retry",
+] as const)("keeps a newer %s seal with the same digest when the old review receives a late 409", async (source) => {
+	const { open, key, tab, digest, request, missing, settle } =
+		await delayedReply();
+	if (source === "tab") {
+		const snapshot = JSON.parse(String(tab.bytes));
+		snapshot.rows[key].localAttemptId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+		tab.bytes = JSON.stringify(snapshot);
+	}
+	const reopened = await open(
+		source === "server" ? { [key]: { requestSha256: digest } } : {},
+	);
+	if (source === "retry") {
+		vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+		expect((await reopened.recover()).get(key)?.status).toBe("pending");
+		vi.mocked(apiFetch).mockRejectedValueOnce(new Error("Lost retry"));
+		await expect(reopened.submit(request, "A", digest)).rejects.toThrow(
+			"Lost retry",
+		);
+	}
+	const snapshot = tab.bytes;
+	await settle();
+	expect(tab.bytes).toBe(snapshot);
+	tab.bytes = null;
+	const latest = await open();
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	expect((await latest.recover()).get(key)).toEqual({
+		status: "pending",
+		requestSha256: digest,
+	});
 });

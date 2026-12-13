@@ -88,6 +88,22 @@ type BatchEvidence = StoredBatch & {
 };
 export type WorkOrderMemory = Map<string, BatchEvidence>;
 
+function emptyEvidence(seed: string): BatchEvidence {
+	return { seed, rows: {}, gone: new Set(), retired: new Set() };
+}
+
+// An SPA navigation can mount a new form and import the same tab attempt
+// before its original request settles. Keep only live subscribers, with no
+// log of responses and no authority to update the UI or start work.
+const mountedForms = new Set<WorkOrderMemory>();
+
+export function observeWorkOrderSettlements(memory: WorkOrderMemory) {
+	mountedForms.add(memory);
+	return () => {
+		mountedForms.delete(memory);
+	};
+}
+
 /** Hide links until a fresh registration re-verifies their batch. Do not
  * drop an outstanding attempt when navigating via the back-forward cache. */
 export function suspendWorkOrderMemory(memory: WorkOrderMemory) {
@@ -143,15 +159,19 @@ export async function openWorkOrderBatch(
 		beforeSend();
 		if (remembered?.seed !== batch.seed) {
 			conflicts.clear();
-			remembered = {
-				seed: batch.seed,
-				rows: {},
-				gone: new Set(),
-				retired: new Set(),
-			};
+			remembered = emptyEvidence(batch.seed);
 		}
 		for (const [key, incoming] of Object.entries(batch.rows)) {
 			const local = remembered.rows[key];
+			// A separate issuance or a server record is independent evidence,
+			// even when both requests carry the same digest. No older reply
+			// may retire their combined seal as a sole local attempt.
+			if (
+				local &&
+				(local.localAttemptId !== incoming.localAttemptId ||
+					local.requestSha256 !== incoming.requestSha256)
+			)
+				delete local.localAttemptId;
 			if (!local) remembered.rows[key] = { ...incoming };
 			else if (
 				local.requestSha256 !== incoming.requestSha256 ||
@@ -182,22 +202,28 @@ export async function openWorkOrderBatch(
 		throw storageUnavailable();
 	}
 
-	function read() {
+	function readTab() {
 		try {
 			const saved = storage.getItem(storageKey);
-			if (saved === null) return null;
-			const batch = tabSchema.parse(JSON.parse(saved));
-			if (remembered?.seed === batch.seed && remembered.retired.size) {
-				for (const [key, row] of Object.entries(batch.rows)) {
-					const attempt = soleAttempt(key, row);
-					if (attempt && remembered.retired.has(attempt))
-						delete batch.rows[key];
-				}
-			}
-			return batch;
+			return saved === null ? null : tabSchema.parse(JSON.parse(saved));
 		} catch {
 			throw storageUnavailable();
 		}
+	}
+
+	function excludeRetired(batch: StoredBatch) {
+		if (remembered?.seed === batch.seed && remembered.retired.size) {
+			for (const [key, row] of Object.entries(batch.rows)) {
+				const attempt = soleAttempt(key, row);
+				if (attempt && remembered.retired.has(attempt)) delete batch.rows[key];
+			}
+		}
+		return batch;
+	}
+
+	function read() {
+		const batch = readTab();
+		return batch && excludeRetired(batch);
 	}
 
 	function write(batch: StoredBatch) {
@@ -260,6 +286,22 @@ export async function openWorkOrderBatch(
 		return batch;
 	}
 
+	function mountedCopies(retiring = false) {
+		const copies = new Set([evidence]);
+		for (const form of mountedForms) {
+			let batch = form.get(storageKey);
+			if (!batch && retiring) {
+				// A remounted form may still be unable to read the tab. Keep
+				// just the exact rejection marker until it can verify its seed.
+				batch = emptyEvidence(seed);
+				batch.needsRegistration = true;
+				form.set(storageKey, batch);
+			}
+			if (batch?.seed === seed) copies.add(batch);
+		}
+		return copies;
+	}
+
 	// Retire only this exact, never-admitted attempt. Remember the decision
 	// before any fallible cleanup, since stale tab bytes can reappear later.
 	function retire(key: string, row: Seal) {
@@ -271,10 +313,39 @@ export async function openWorkOrderBatch(
 			(memory?.has(storageKey) && memory.get(storageKey) !== evidence)
 		)
 			return false;
-		evidence.retired.add(attempt);
-		delete evidence.rows[key];
-		memory?.set(storageKey, evidence);
+		for (const copy of mountedCopies(Boolean(known))) {
+			const local = copy.rows[key];
+			if (local && soleAttempt(key, local) !== attempt) continue;
+			copy.retired.add(attempt);
+			delete copy.rows[key];
+		}
+		// Only a pre-send write failure has no mounted seal yet. A response
+		// arriving after unmount must not reattach the disposed cache.
+		if (!known) memory?.set(storageKey, evidence);
 		return true;
+	}
+
+	function settleRejection(key: string, row: Seal) {
+		// An expired preview cannot publish UI state or dispatch more work.
+		// Its refusal still settles this one issued request. Match the raw
+		// tab record so no new attempt, sibling or replacement seed is edited.
+		if (!retire(key, row)) throw storageUnavailable();
+		const latest = readTab();
+		if (!latest || latest.seed !== seed) throw storageUnavailable();
+		const pending = latest.rows[key];
+		let failed = false;
+		if (pending && soleAttempt(key, pending) === soleAttempt(key, row)) {
+			delete latest.rows[key];
+			try {
+				write(latest);
+			} catch {
+				failed = true;
+			}
+		}
+		// retain checks the original generation and principal before
+		// exposing siblings, including those observed before a quota error.
+		retain(excludeRetired(latest));
+		if (failed || latest.rows[key]) throw storageUnavailable();
 	}
 
 	function quarantine(resourceId?: string) {
@@ -321,6 +392,7 @@ export async function openWorkOrderBatch(
 	// A fresh 201 covers only the remaining submissions in this open
 	// batch. A recovered link never proves that queue.add succeeded.
 	const confirmedEnqueues = new Set<string>();
+	const reviewedPending = new Set<string>();
 	return {
 		seed,
 		async recover(): Promise<Map<string, WorkOrderReceipt>> {
@@ -353,6 +425,9 @@ export async function openWorkOrderBatch(
 						"lookup",
 					);
 					beforeSend();
+					// A positive lookup is independent of an older rejection
+					// that may have settled during this request.
+					evidence.rows[key] ??= { requestSha256 };
 					receipts.set(key, remember(key, requestSha256, receipt));
 				} catch (error) {
 					beforeSend();
@@ -373,6 +448,17 @@ export async function openWorkOrderBatch(
 				}
 			}
 			beforeSend();
+			// A launch from a previous form can settle while any of the
+			// lookups is outstanding. A late 404 cannot undo that evidence.
+			reviewedPending.clear();
+			for (const [key, receipt] of receipts) {
+				if (receipt.status !== "pending") continue;
+				const latest = evidence.rows[key];
+				if (!latest) receipts.delete(key);
+				else if (latest.resourceId)
+					receipts.set(key, quarantine(latest.resourceId));
+				else reviewedPending.add(key);
+			}
 			return receipts;
 		},
 		async submit(
@@ -387,6 +473,7 @@ export async function openWorkOrderBatch(
 			const batch = current();
 			const prior = batch.rows[key];
 			const known = evidence.rows[key];
+			if (reviewedPending.has(key) && !known) throw storageUnavailable();
 			if (known?.resourceId || prior?.resourceId)
 				return quarantine(known?.resourceId ?? prior?.resourceId);
 			if (
@@ -414,10 +501,11 @@ export async function openWorkOrderBatch(
 			}
 			// From this point the request may reach the server, even if the
 			// browser loses the entire tab record while awaiting its reply.
-			evidence.rows[key] = row;
+			evidence.rows[key] = { ...row };
 			memory?.set(storageKey, evidence);
+			let job: z.infer<typeof resultSchema>;
 			try {
-				const job = await apiFetch<z.infer<typeof resultSchema>>(
+				job = await apiFetch<z.infer<typeof resultSchema>>(
 					WORK_ORDER_ENDPOINT,
 					{
 						method: "POST",
@@ -432,24 +520,8 @@ export async function openWorkOrderBatch(
 						}),
 					},
 				);
-				beforeSend();
-				const receipt = remember(key, launchDigest, jobReceipt(job, "submit"));
-				if (
-					receipt.status === "accepted" &&
-					job.enqueueConfirmed === true &&
-					!job.replayed
-				)
-					confirmedEnqueues.add(receipt.resourceId);
-				return receipt;
 			} catch (error) {
-				beforeSend();
 				const code = creationErrorCode(error);
-				if (
-					error instanceof ApiError &&
-					error.status === 410 &&
-					code === "CREATE_REQUEST_GONE"
-				)
-					evidence.gone.add(key);
 				if (
 					!prior &&
 					error instanceof ApiError &&
@@ -457,17 +529,38 @@ export async function openWorkOrderBatch(
 					(code === WORK_ORDER_PREVIEW_CHANGED ||
 						code === WORK_ORDER_RECEIPT_PENDING)
 				) {
-					if (!retire(key, row)) throw storageUnavailable();
-					const latest = current();
-					// Preserve siblings even if rewriting the tab now fails.
-					// A replacement attempt or acknowledgement for this key
-					// requires a fresh reconciliation, not a deletion.
-					retain(latest);
-					if (latest.rows[key]) throw storageUnavailable();
-					write(latest);
+					settleRejection(key, row);
 				}
+				beforeSend();
+				if (
+					error instanceof ApiError &&
+					error.status === 410 &&
+					code === "CREATE_REQUEST_GONE"
+				)
+					evidence.gone.add(key);
 				throw error;
 			}
+			const observed = jobReceipt(job, "submit");
+			// A delayed job ID is evidence against a second attempt, never
+			// delivery authority for the new review.
+			for (const copy of mountedCopies()) {
+				const issued = copy.rows[key];
+				if (
+					issued?.localAttemptId === row.localAttemptId &&
+					issued.requestSha256 === launchDigest &&
+					!issued.resourceId
+				)
+					issued.resourceId = observed.resourceId;
+			}
+			beforeSend();
+			const receipt = remember(key, launchDigest, observed);
+			if (
+				receipt.status === "accepted" &&
+				job.enqueueConfirmed === true &&
+				!job.replayed
+			)
+				confirmedEnqueues.add(receipt.resourceId);
+			return receipt;
 		},
 	};
 }

@@ -12,6 +12,7 @@ import { creationErrorCode } from "@/lib/creation-submission-contract";
 import { useVerifiedCreationScope } from "@/lib/creation-submission-scope";
 import { useT } from "@/lib/i18n/context";
 import {
+	observeWorkOrderSettlements,
 	openWorkOrderBatch,
 	suspendWorkOrderMemory,
 	type WorkOrderMemory,
@@ -102,6 +103,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 
 	useEffect(() => {
 		const batches = memory.current;
+		const unsubscribe = observeWorkOrderSettlements(batches);
 		function invalidate() {
 			currentReview.current = undefined;
 			fileRead.current = undefined;
@@ -123,6 +125,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		return () => {
 			window.removeEventListener("pagehide", leavePage);
 			invalidate();
+			unsubscribe();
 			batches.clear();
 		};
 	}, []);

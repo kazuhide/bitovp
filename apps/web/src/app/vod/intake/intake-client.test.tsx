@@ -667,6 +667,105 @@ it("queues eligible rows serially, stops at an uncertain response and preserves 
 });
 
 it.each([
+	"blocked storage",
+	"remount with blocked storage",
+	"restored tab",
+	"remount",
+	"new review",
+] as const)("releases the first digest after a delayed 409 across navigation (%s)", async (mode) => {
+	const seed = "e".repeat(32);
+	let reject!: (error: Error) => void;
+	const pending = new Promise<never>((_, refuse) => {
+		reject = refuse;
+	});
+	let current = oldDigest;
+	const queue = vi
+		.fn<NonNullable<TestNetwork["queue"]>>()
+		.mockImplementationOnce(() => pending)
+		.mockResolvedValueOnce({ id: firstJob });
+	const lookup = vi.fn(() => {
+		throw new ApiError(404, "Missing", { code: "CREATE_REQUEST_NOT_FOUND" });
+	});
+	network({
+		openBatch: () => ({ seed, rows: {} }),
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B"].map((id) => ({
+					...commonRow,
+					id,
+					name: id,
+					launchDigest: current,
+				})),
+			),
+		queue,
+		lookup,
+	});
+	const view = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const stale = await screen.findByRole("button", {
+		name: "Queue all eligible orders (2)",
+	});
+	fireEvent.click(stale);
+	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+	if (mode.startsWith("remount") || mode === "new review") {
+		view.unmount();
+		form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		if (mode === "new review") {
+			await previewButton();
+			await screen.findByRole("heading", { name: "A" });
+			expect(forRow("B").getByRole("button")).toBeDisabled();
+			expect(lookup).toHaveBeenCalledOnce();
+			lookup.mockClear();
+		}
+	} else {
+		fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+		fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+	}
+	const read = Storage.prototype.getItem;
+	const storage = vi
+		.spyOn(Storage.prototype, "getItem")
+		.mockImplementation(function (this: Storage, key) {
+			if (this === sessionStorage && mode.endsWith("blocked storage"))
+				throw new DOMException("Blocked", "SecurityError");
+			return read.call(this, key);
+		});
+	try {
+		current = newDigest;
+		await act(async () => {
+			reject(
+				new ApiError(409, "Changed", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
+			);
+			await pending.catch(() => {});
+		});
+	} finally {
+		storage.mockRestore();
+	}
+	fireEvent.click(stale);
+	expect(queue).toHaveBeenCalledOnce();
+	expect(screen.queryByRole("alert")).toBeNull();
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	expect(forRow("A").getByRole("button")).toBeEnabled();
+	expect(forRow("B").getByRole("button")).toBeEnabled();
+	expect(
+		screen.getByRole("button", { name: "Queue all eligible orders (2)" }),
+	).toBeEnabled();
+	expect(lookup).not.toHaveBeenCalled();
+	fireEvent.click(forRow("A").getByRole("button"));
+	await forRow("A").findByRole("link");
+	expect(queue.mock.calls.map(([r]) => r.submit)).toEqual([
+		{ id: "A", digest: oldDigest },
+		{ id: "A", digest: newDigest },
+	]);
+	expect(queue.mock.calls[0]?.[1].get("Idempotency-Key")).toBe(
+		queue.mock.calls[1]?.[1].get("Idempotency-Key"),
+	);
+});
+
+it.each([
 	"unmount",
 	"pagehide",
 ] as const)("leaves later rows unsubmitted after %s during a launch", async (mode) => {

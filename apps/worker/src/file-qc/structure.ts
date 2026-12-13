@@ -623,12 +623,18 @@ async function executeStructureProbe(
 ) {
 	try {
 		signal?.throwIfAborted();
+		// Legacy launcher names need the worker's search path. Absolute paths
+		// (including FILE_QC_BIN_DIR) need no environment at all.
+		const launcherEnv =
+			!binary.includes("/") && process.env.PATH !== undefined
+				? { PATH: process.env.PATH }
+				: {};
 		const execution = exec(binary, argv, {
 			timeout: 60_000,
 			killSignal: "SIGKILL",
 			maxBuffer: 4 * 1024 * 1024,
 			encoding: "utf8",
-			env: tool === "MediaInfo" ? {} : undefined,
+			env: tool === "MediaInfo" ? launcherEnv : undefined,
 		});
 		const { child } = execution;
 		const closed = new Promise<void>((resolve) => {

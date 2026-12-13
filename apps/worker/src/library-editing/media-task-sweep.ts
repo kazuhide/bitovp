@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	DEFAULT_ASR_MODEL_SHA256,
 	type MediaTaskIdentity,
 	mediaTaskEnvelopeSchema,
 	mediaTaskResultCacheable,
@@ -91,6 +92,17 @@ function videoOnly(probe: unknown) {
 	);
 }
 
+// Standalone transcription can also load a model from the environment.
+// Generation uses only its injected model. Preserve CPU handling of a missing model.
+function cpuTranscriptionModel(deps: Dependencies) {
+	return (
+		deps.model?.sha256 ??
+		(process.env.WHISPER_MODEL_PATH
+			? (process.env.WHISPER_MODEL_SHA256 ?? DEFAULT_ASR_MODEL_SHA256)
+			: undefined)
+	);
+}
+
 async function claim(
 	deps: Dependencies,
 	candidate: Candidate,
@@ -151,23 +163,35 @@ async function claim(
 				return null;
 			}
 			// Recheck the stored intent under the cache lock, before admission can
-			// defer or reject work belonging to a different decoder.
+			// defer or reject work belonging to a different decoder or model.
 			const identity = stored.success ? stored.data.identity : undefined;
 			const cudaDigest = identity?.asrCudaBinarySha256;
 			if (
 				cudaDigest !== undefined &&
-				(readCudaTranscriptionRuntime()?.binarySha256 !== cudaDigest ||
-					(deps.model && deps.model.sha256 !== identity?.modelSha256))
+				readCudaTranscriptionRuntime()?.binarySha256 !== cudaDigest
 			)
 				return null;
+			const workerModel =
+				task.kind === "TRANSCRIBE" && cudaDigest === undefined
+					? cpuTranscriptionModel(deps)
+					: deps.model?.sha256;
+			const modelMismatch =
+				identity !== undefined &&
+				workerModel !== undefined &&
+				workerModel !== identity.modelSha256;
 			const cpuUnavailable = !acceptsCpuAsr && cudaDigest === undefined;
-			if (cpuUnavailable && task.kind === "TRANSCRIBE") return null;
+			// Local stories check configured weights even for a silent video.
+			if (
+				(task.kind === "TRANSCRIBE" && (cpuUnavailable || modelMismatch)) ||
+				(generation?.policy === "LOCAL_STORY" && modelMismatch)
+			)
+				return null;
 			const media = await tx.libraryMediaVersion.findUnique({
 				where: { id: task.mediaVersionId },
 			});
 			const requiresVideoOnly =
 				(cudaDigest !== undefined && !deps.model) ||
-				(cpuUnavailable &&
+				((cpuUnavailable || modelMismatch) &&
 					generation &&
 					nativeGenerationComponents(generation, true).includes("ASR_RUNTIME"));
 			if (
@@ -573,9 +597,17 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 				cudaDigest === null || (await cpuWhisperExecutableAvailable());
 			// The generation handler and this sweep share the configured model.
 			// An executable digest alone cannot identify its ASR weights.
-			const cudaModelMatches = deps.model
+			const modelMatches = deps.model
 				? dbSql`"parameters" #>> '{identity,modelSha256}' = ${deps.model.sha256}::text`
-				: videoOnlyGeneration;
+				: undefined;
+			const cudaModelMatches = modelMatches ?? videoOnlyGeneration;
+			const cpuModel = cpuTranscriptionModel(deps);
+			const cpuModelMatches =
+				modelMatches ??
+				(cpuModel !== undefined
+					? dbSql`("kind" <> 'TRANSCRIBE' OR "parameters" #>> '{identity,modelSha256}' = ${cpuModel}::text)`
+					: dbSql`TRUE`);
+			const nonStory = dbSql`"parameters" #>> '{input,parameters,policy}' IS DISTINCT FROM 'LOCAL_STORY'`;
 			const candidates = await deps.prisma.$queryRaw<Candidate[]>`
 				SELECT "id", "organizationId", "cacheKey"
 				FROM "LibraryMediaTask"
@@ -587,11 +619,10 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 						OR CASE WHEN "parameters" #>> '{input,parameters,asrBackend}' = 'cuda'
 							THEN "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
 								AND ${cudaModelMatches}
-							ELSE ${acceptsCpuAsr}::boolean OR ("kind" = 'GENERATE' AND (
-								("parameters" #>> '{input,parameters,policy}' IS DISTINCT FROM 'LOCAL_STORY'
+							ELSE (${acceptsCpuAsr}::boolean AND ${cpuModelMatches})
+								OR ("kind" = 'GENERATE' AND ${nonStory}
 									AND COALESCE("parameters" #>> '{input,parameters,captions}', 'OFF') = 'OFF')
-								OR ${videoOnlyGeneration}
-							))
+								OR (${videoOnlyGeneration} AND (${nonStory} OR ${cpuModelMatches}))
 						END
 					)
 				ORDER BY "availableAt", "createdAt", "id"

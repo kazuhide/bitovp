@@ -1,7 +1,11 @@
 import type { SubmitOutcome } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { projectSelected } from "@bitovp/db";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ListObjectsInput, ListObjectsResult } from "@bitovp/storage";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runInOrganization } from "../tenant/scope";
+import { createSweepCoordinator } from "../tenant/sweep-coordinator";
+import { listWatchPage, WATCH_PAGE_TIMEOUT_MS } from "./list-page";
 import {
 	claimStableWatchObjects,
 	createWatchSweep,
@@ -588,6 +592,162 @@ describe("state machine", () => {
 			pages: [{ objects: [MP4("in/a.mp4")] }],
 		});
 		await expect(sweep()).resolves.toMatchObject({ errors: 0 });
+	});
+});
+
+describe("coordinated watch polling deadlines", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	function polling(
+		rules: RuleRow[],
+		list: (input: ListObjectsInput) => Promise<ListObjectsResult>,
+	) {
+		const store = makeStore(rules);
+		const listObjects = vi.fn(list);
+		const dispose = vi.fn();
+		const submitPlan = vi.fn();
+		const sweep = createWatchSweep({
+			prisma: store.prisma as unknown as AppPrismaClient,
+			listPage: (rule, cursor) =>
+				listWatchPage(async () => ({ listObjects, dispose }), rule, cursor),
+			submitPlan,
+			now: () => new Date(),
+			uuid: () => "u-fixed",
+		});
+		const redis = {
+			set: vi.fn(async () => "OK"),
+			eval: vi.fn(async (..._args: unknown[]) => 1),
+		};
+		const run = createSweepCoordinator(redis, () => false)(
+			"watch-poll",
+			30_000,
+			async () => (await sweep()).errors === 0,
+		);
+		return {
+			tick: () => runInOrganization(RULE_ID, run),
+			store,
+			listObjects,
+			dispose,
+			submitPlan,
+			redis,
+		};
+	}
+
+	it("aborts a stalled page, releases the lease and backs off only its rule even when the driver ignores cancellation", async () => {
+		const slow = makeRule({ scanCursor: "saved" });
+		const healthy = makeRule({
+			id: "55555555-5555-4555-8555-555555555555",
+			bucket: "healthy",
+		});
+		let late!: (result: ListObjectsResult) => void;
+		const stalled = new Promise<ListObjectsResult>((resolve) => {
+			late = resolve;
+		});
+		const t = polling([slow, healthy], async ({ bucket }) =>
+			bucket === "hot" ? stalled : { prefixes: [], objects: [] },
+		);
+		const tick = t.tick();
+		await vi.advanceTimersByTimeAsync(WATCH_PAGE_TIMEOUT_MS - 1);
+		expect(t.redis.eval).toHaveBeenCalledTimes(1);
+		expect(t.dispose).not.toHaveBeenCalled();
+		const page = t.listObjects.mock.calls[0]?.[0];
+		expect(page).toMatchObject({
+			bucket: "hot",
+			prefix: "in/",
+			cursor: "saved",
+			recursive: true,
+		});
+		expect(page?.signal?.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await tick;
+		expect(page?.signal?.aborted).toBe(true);
+		expect(t.dispose).toHaveBeenCalledTimes(2);
+		expect(t.listObjects.mock.calls[1]?.[0].bucket).toBe("healthy");
+		expect(t.redis.eval.mock.calls.at(-1)?.at(-1)).toBe(0);
+		expect(slow).toMatchObject({
+			errorStreak: 1,
+			lastError: "Watch folder listing timed out",
+			scanCursor: "saved",
+		});
+		expect(healthy).toMatchObject({ errorStreak: 0, lastError: null });
+		late({
+			prefixes: [],
+			objects: [MP4("in/late.mp4")],
+			nextCursor: "ignored",
+		});
+		await vi.advanceTimersByTimeAsync(150_000);
+		expect(t.redis.eval).toHaveBeenCalledTimes(2);
+		expect(t.store.objects).toEqual([]);
+		expect(t.submitPlan).not.toHaveBeenCalled();
+		await t.tick();
+		expect(t.listObjects.mock.calls.map(([input]) => input.bucket)).toEqual([
+			"hot",
+			"healthy",
+			"healthy",
+		]);
+		expect(slow.scanCursor).toBe("saved");
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("renews the lease during a longer working scan and starts a fresh deadline on each page", async () => {
+		let pages = 0;
+		const t = polling([makeRule()], async () => {
+			await new Promise<void>((resolve) => setTimeout(resolve, 9_000));
+			return {
+				prefixes: [],
+				objects: [],
+				nextCursor: ++pages < 4 ? String(pages) : undefined,
+			};
+		});
+		const tick = t.tick();
+		await vi.advanceTimersByTimeAsync(36_000);
+		await tick;
+		expect(t.listObjects.mock.calls.map(([input]) => input.cursor)).toEqual([
+			undefined,
+			"1",
+			"2",
+			"3",
+		]);
+		expect(t.dispose).toHaveBeenCalledTimes(4);
+		expect(t.redis.eval.mock.calls.map((call) => call.at(-1))).toEqual([
+			30_000, 30_000, 30_000, 0,
+		]);
+		expect(t.store.rules[0]).toMatchObject({
+			errorStreak: 0,
+			lastError: null,
+			scanCursor: null,
+		});
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("disposes a late browser without starting the read and clears timers on provider failures", async () => {
+		const browser = { listObjects: vi.fn(), dispose: vi.fn() };
+		const open = async () => {
+			await new Promise<void>((resolve) =>
+				setTimeout(resolve, WATCH_PAGE_TIMEOUT_MS + 1),
+			);
+			return browser;
+		};
+		const check = expect(
+			listWatchPage(open, makeRule(), undefined),
+		).rejects.toThrow("Watch folder listing timed out");
+		await vi.advanceTimersByTimeAsync(WATCH_PAGE_TIMEOUT_MS + 1);
+		await check;
+		expect(browser.listObjects).not.toHaveBeenCalled();
+		expect(browser.dispose).toHaveBeenCalledTimes(1);
+		browser.listObjects.mockRejectedValueOnce(
+			new Error("provider unavailable"),
+		);
+		await expect(
+			listWatchPage(async () => browser, makeRule(), undefined),
+		).rejects.toThrow("provider unavailable");
+		expect(browser.dispose).toHaveBeenCalledTimes(2);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 

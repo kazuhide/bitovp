@@ -24,6 +24,8 @@ export type ListObjectsInput = {
 	 * prefix. When true, `prefixes` is empty.
 	 */
 	recursive?: boolean;
+	/** Optional request cancellation for S3 and Azure. GCS getFiles has no signal. */
+	signal?: AbortSignal;
 };
 
 export type ListObjectsResult = {

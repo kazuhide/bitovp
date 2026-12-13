@@ -153,14 +153,28 @@ it("reserves a full cooldown for explicit success, releasing failures and respec
 	expect(work).toHaveBeenCalledOnce();
 });
 
+it("uses the bounded listing for POLL rules as well as SDK transport timeouts", () => {
+	const entry = readFileSync(join(__dirname, "../index.ts"), "utf8");
+	const watch = entry.slice(
+		entry.indexOf("async function watchBrowser("),
+		entry.indexOf("const watchWake ="),
+	);
+	expect(watch).toMatch(/\n\s*readTimeoutMs: 5_000,/);
+	expect(watch).toMatch(/listPage: \(rule, cursor\) =>\s*listWatchPage\(/);
+});
+
 it("keeps host-specific VMAF permissions and probe STOP recovery independent of Redis admission", () => {
 	const entry = readFileSync(join(__dirname, "../index.ts"), "utf8");
 	expect(entry).toMatch(
 		/const cloudReconcile = \(\) =>\s*vmafRuntime\s*\.reconcileCloud\(\)/,
 	);
 	expect(entry).toContain("setTenantInterval(cloudReconcile, 30_000)");
+	expect(entry).toContain(
+		"setTenantInterval(() => abandonedProbeLoop.run(), 60_000)",
+	);
+	expect(entry).toContain("drainTenantLoop(abandonedProbeLoop)");
 	expect(entry).toMatch(
-		/setTenantInterval\(\s*\(\) =>\s*sweepAbandonedProbes\(new Date\(\)\)/,
+		/const abandonedProbeLoop = tenantService\(\(\) =>\s*createAbandonedProbeLoop\(prisma,/,
 	);
 	expect(entry).not.toMatch(/coordinate\(\s*"(cloud-vmaf|abandoned-probes)"/);
 });

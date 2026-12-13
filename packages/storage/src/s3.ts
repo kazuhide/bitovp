@@ -85,7 +85,7 @@ export type S3BrowserOptions = {
 	/** Path-style is required by OCI compat and safest for custom endpoints. */
 	forcePathStyle?: boolean;
 	hostnameCheck?: S3HostnameCheck | undefined;
-	/** Opt-in readiness reads: one attempt with SDK request timeouts. */
+	/** Opt-in bounded reads use one attempt with SDK request timeouts. */
 	readTimeoutMs?: number;
 	/** Use standard SigV4 for S3 Express directory buckets. */
 	disableS3ExpressSessionAuth?: true;
@@ -769,6 +769,7 @@ export function createS3Browser(
 		},
 
 		async listObjects(input: ListObjectsInput): Promise<ListObjectsResult> {
+			input.signal?.throwIfAborted();
 			const res = await client.send(
 				new ListObjectsV2Command({
 					Bucket: input.bucket,
@@ -779,6 +780,7 @@ export function createS3Browser(
 					MaxKeys: clampLimit(input.limit),
 					ContinuationToken: input.cursor,
 				}),
+				input.signal ? { abortSignal: input.signal } : undefined,
 			);
 			return {
 				prefixes: (res.CommonPrefixes ?? [])

@@ -171,8 +171,6 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		// reached ERROR again with newly created resources in its step log.
 		const claimed = await claimVodRecovery(ctx, row, "ERROR", {
 			status: "QUEUED",
-			// The original Work Order acknowledgement cannot vouch for this enqueue.
-			queueGeneration: { increment: 1 },
 			error: null,
 			// A retry may resume the same encoding. Discard stale STOP evidence.
 			encoderStoppedConfirmedFor: null,

@@ -173,7 +173,7 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		// Enqueued with a unique-per-attempt id (the /retry swallow lesson) —
 		// and a DASH-joined one (BullMQ rejects ':').
 		const opts = queueAdd.mock.calls[0]?.[2] as { jobId: string };
-		expect(opts.jobId).toMatch(new RegExp(`^${JOB_ID}-qc-override-\\d+$`));
+		expect(opts.jobId).toBe(`${JOB_ID}-qc-override-g3`);
 		expect(opts.jobId).not.toContain(":");
 	});
 
@@ -240,6 +240,32 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		});
 	});
 
+	it("reserves generation one for migrated jobs even when an override fails to enqueue", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: JOB_ID,
+			status: "QC_FAILED",
+			queueGeneration: 0,
+			watchedObjects: [],
+			createdBy: null,
+			stepLog: BLOCKED_LOG,
+		});
+		queueAdd.mockRejectedValueOnce(new Error("queue unavailable"));
+		const [req, params] = request();
+		expect((await POST(req, params)).status).toBe(500);
+		expect(updateMany.mock.calls[0]?.[0]).toMatchObject({
+			where: { queueGeneration: 0 },
+			data: { queueGeneration: { increment: 2 } },
+		});
+		expect(queueAdd).toHaveBeenCalledWith(
+			"orchestrate",
+			{ encodingJobId: JOB_ID },
+			expect.objectContaining({ jobId: `${JOB_ID}-qc-override-g2` }),
+		);
+		expect(updateMany.mock.calls[1]?.[0]).toMatchObject({
+			where: { queueGeneration: 2, attemptClaimedAt: null },
+			data: { status: "QC_FAILED", qcOverriddenAt: null },
+		});
+	});
 	it("409s when a concurrent override wins the claim", async () => {
 		updateMany.mockResolvedValue({ count: 0 });
 		const [req, params] = request();

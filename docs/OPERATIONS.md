@@ -291,6 +291,13 @@ automatic report while its job is waiting for QC, delivering or eligible
 for retry. If the delivery was interrupted, check the report and the
 output before deciding whether to retry.
 
+Ordinary VOD retries and QC overrides carry the attempt number in the
+queue ID. Generation zero is the original submission. Generation one is
+reserved for records created before this upgrade. New retries and overrides
+start at two, so a late callback from the initial submission cannot claim
+the retry. Match the queue ID with the current database record when
+investigating a failure. A generation is not a count of paid encodes.
+
 A manual Watch Folder retry or forced QC delivery increments the job's
 `queueGeneration`. While Web is handing it to Redis, `watchHandoff`
 records the requested action. The worker clears this marker when it takes

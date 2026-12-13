@@ -4514,8 +4514,17 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				recordAbandonedFileQcStagingFailure(b, abandonedWhere.id, failure),
 			).resolves.toBe(false);
+			// A callback that read the initial enqueue may enter the fallback
+			// transaction after ownership has moved to the next attempt.
+			await a.encodingJob.update({
+				where: abandonedWhere,
+				data: { queueGeneration: 2 },
+			});
 			await expect(
-				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure, 0),
+			).resolves.toBe(false);
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure, 2),
 			).resolves.toBe(true);
 			await expect(
 				a.encodingJob.findUnique({ where: abandonedWhere }),

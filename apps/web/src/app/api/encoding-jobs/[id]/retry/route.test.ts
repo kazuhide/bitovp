@@ -38,7 +38,7 @@ vi.mock("@/lib/server/context", () => ({
 			encodingJob: {
 				findUnique: async (args: unknown) => {
 					const row = await findUnique(args);
-					return row && { watchedObjects: [], ...row };
+					return row && { watchedObjects: [], queueGeneration: 0, ...row };
 				},
 				updateMany,
 				update,
@@ -558,7 +558,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			expect.objectContaining({
 				data: expect.objectContaining({
 					status: "QUEUED",
-					queueGeneration: { increment: 1 },
+					queueGeneration: { increment: 2 },
 					stepLog: [
 						expect.objectContaining({
 							step: "start",
@@ -572,6 +572,33 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		[0, 2],
+		[1, 2],
+		[2, 3],
+	])("binds an ordinary retry from generation %i to generation %i", async (queueGeneration, next) => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration,
+			stepLog: failedStart,
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(200);
+		expect(updateMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({ queueGeneration }),
+				data: expect.objectContaining({
+					queueGeneration: { increment: next - queueGeneration },
+				}),
+			}),
+		);
+		expect(queueAdd).toHaveBeenCalledWith(
+			"orchestrate",
+			{ encodingJobId: ID },
+			expect.objectContaining({ jobId: `${ID}-retry-g${next}` }),
+		);
+	});
 	it("refuses irreversible remote STOP intent even if the job remains ERROR", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,

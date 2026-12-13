@@ -66,8 +66,6 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const overriddenAt = new Date();
 		const claimed = await claimVodRecovery(ctx, row, "QC_FAILED", {
 			status: "QUEUED",
-			// The original Work Order acknowledgement cannot vouch for this enqueue.
-			queueGeneration: { increment: 1 },
 			error: null,
 			qcOverriddenAt: overriddenAt,
 		});

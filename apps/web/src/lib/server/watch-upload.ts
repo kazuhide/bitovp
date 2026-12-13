@@ -1,4 +1,4 @@
-import { watchDeliveryId } from "@bitovp/core";
+import { ordinaryRecoveryId, watchDeliveryId } from "@bitovp/core";
 import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
 import type { getServerContext } from "./context";
 import { unclaimedVodAttempt } from "./vod-enqueue";
@@ -119,18 +119,29 @@ export async function watchMeasurementProof(
 	);
 }
 
+// A Work Order acknowledgement is only for generation zero. Ordinary VOD
+// generation one is reserved for pre-upgrade deliveries with legacy IDs.
+// A new retry of generation zero must never accept that legacy callback.
+function recoveryIncrement(job: WatchJob) {
+	return job.queueGeneration === 0 && !isWatchJob(job) ? 2 : 1;
+}
+
 /** Retry and override share the same generation, upload and capacity checks.
  * Queue I/O and auditing follow the committed claim. */
 export async function claimVodRecovery(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	job: WatchJob,
 	status: "ERROR" | "QC_FAILED",
-	data: Prisma.EncodingJobUpdateManyMutationInput,
+	changes: Omit<Prisma.EncodingJobUpdateManyMutationInput, "queueGeneration">,
 ): Promise<
 	| { count: number; handoff?: "RETRY" | "QC_OVERRIDE" }
 	| { conflict: WatchConflict }
 > {
 	const { prisma } = ctx;
+	const data = {
+		...changes,
+		queueGeneration: { increment: recoveryIncrement(job) },
+	};
 	const [link] = job.watchedObjects;
 	const where: Prisma.EncodingJobWhereInput = {
 		id: job.id,
@@ -168,7 +179,7 @@ export function recoveryDelivery(
 	job: WatchJob,
 	handoff?: "RETRY" | "QC_OVERRIDE",
 ) {
-	const generation = job.queueGeneration + 1;
+	const generation = job.queueGeneration + recoveryIncrement(job);
 	const attempt = unclaimedVodAttempt(job.id, generation);
 	return {
 		data: handoff
@@ -176,7 +187,11 @@ export function recoveryDelivery(
 			: { encodingJobId: job.id },
 		jobId: handoff
 			? watchDeliveryId(job.id, generation)
-			: `${job.id}-${job.status === "ERROR" ? "retry" : "qc-override"}-${Date.now()}`,
+			: ordinaryRecoveryId(
+					job.id,
+					generation,
+					job.status === "ERROR" ? "RETRY" : "QC_OVERRIDE",
+				),
 		rollbackWhere: handoff ? { ...attempt, watchHandoff: handoff } : attempt,
 		rollbackData: handoff ? { watchHandoff: null } : {},
 	};

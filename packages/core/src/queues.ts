@@ -83,6 +83,20 @@ export function watchDeliveryId(id: string, generation: number): string {
 	deliveryGeneration.parse(generation);
 	return generation === 0 ? id : `${id}-watch-${generation}`;
 }
+
+/** Ordinary retries retain their original payload. The BullMQ ID binds a
+ * delivery (including its late failure callback) to the committed attempt.
+ * Generation 0 is the initial enqueue and 1 belongs to migrated records. */
+const ordinaryRecoveryGeneration = deliveryGeneration.min(2);
+export function ordinaryRecoveryId(
+	id: string,
+	generation: number,
+	kind: "RETRY" | "QC_OVERRIDE",
+): string {
+	ordinaryRecoveryGeneration.parse(generation);
+	return `${id}-${kind === "RETRY" ? "retry" : "qc-override"}-g${generation}`;
+}
+
 export type OrchestratorJob = z.infer<typeof orchestratorJobSchema>;
 
 /**

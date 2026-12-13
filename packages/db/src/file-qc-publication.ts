@@ -559,11 +559,20 @@ export async function recordAbandonedFileQcStagingFailure(
 	prisma: AppPrismaClient,
 	id: string,
 	error: string,
+	expectedGeneration = 0,
 ) {
 	const organizationId = requireFileQcOrganization(prisma);
 	return prisma.$transaction(async (tx) => {
 		const job = await lockEncodingJob(tx, organizationId, id);
-		if (!job || !canRunStaging(job) || job.cancelRequested) return false;
+		// Resolve the delivery again under the row lock. A newer retry can
+		// take ownership while the failed callback waits to enter this transaction.
+		if (
+			!job ||
+			job.queueGeneration !== expectedGeneration ||
+			!canRunStaging(job) ||
+			job.cancelRequested
+		)
+			return false;
 		const completed = await tx.encodingJob.findFirst({
 			where: { id, organizationId, ...completedStagingWhere },
 			select: { id: true },

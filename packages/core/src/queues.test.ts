@@ -11,6 +11,7 @@ import {
 	liveResetTimeshiftParamsSchema,
 	liveScte35ParamsSchema,
 	orchestratorJobSchema,
+	ordinaryRecoveryId,
 	QUEUE_NAMES,
 	vmafJobSchema,
 	watchDeliveryId,
@@ -50,6 +51,23 @@ describe("job payload schemas", () => {
 		}
 	});
 
+	it("distinguishes ordinary recoveries from initial, upgraded and Watch deliveries", () => {
+		expect(ordinaryRecoveryId(uuid, 2, "RETRY")).toBe(`${uuid}-retry-g2`);
+		expect(ordinaryRecoveryId(uuid, 3, "QC_OVERRIDE")).toBe(
+			`${uuid}-qc-override-g3`,
+		);
+		expect(
+			new Set([
+				uuid,
+				watchDeliveryId(uuid, 2),
+				ordinaryRecoveryId(uuid, 2, "RETRY"),
+				ordinaryRecoveryId(uuid, 3, "RETRY"),
+				ordinaryRecoveryId(uuid, 2, "QC_OVERRIDE"),
+			]).size,
+		).toBe(5);
+		for (const invalid of [0, 1, 2.5, 2147483648])
+			expect(() => ordinaryRecoveryId(uuid, invalid, "RETRY")).toThrow();
+	});
 	it("rejects non-uuid ids", () => {
 		expect(() =>
 			orchestratorJobSchema.parse({ encodingJobId: "42" }),

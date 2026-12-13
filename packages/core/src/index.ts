@@ -1443,6 +1443,7 @@ export {
 	liveToVodParamsSchema,
 	notifyJobSchema,
 	orchestratorJobSchema,
+	ordinaryRecoveryId,
 	probeBatchJobSchema,
 	QUEUE_NAMES,
 	SLATE_NORMALIZE_PROMOTE_JOB,

@@ -18,7 +18,7 @@ export function createMoqContinuity() {
 	let last = 0;
 	let lastWall = 0;
 	let basis: Basis | null = null;
-	let lastCount = 0;
+	const observedCounts: Partial<Record<Basis, number>> = {};
 	let lastMediaTime = 0;
 	let longestMs: number | null = null;
 	let interruptions = 0;
@@ -49,9 +49,15 @@ export function createMoqContinuity() {
 		wall: number,
 		mediaTime?: number,
 	) {
+		if (!Number.isSafeInteger(count) || count <= 0) {
+			interrupt();
+			return;
+		}
+		// Consume each observed counter change even when the sample cannot
+		// extend continuity. A later clock update alone is not a fresh frame.
+		const previousCount = observedCounts[source];
+		observedCounts[source] = count;
 		if (
-			!Number.isSafeInteger(count) ||
-			count <= 0 ||
 			(source !== "canvas" &&
 				(mediaTime === undefined ||
 					!Number.isFinite(mediaTime) ||
@@ -67,7 +73,7 @@ export function createMoqContinuity() {
 		if (
 			basis &&
 			(basis !== source ||
-				count < lastCount ||
+				(previousCount !== undefined && count < previousCount) ||
 				(mediaTime !== undefined && mediaTime < lastMediaTime) ||
 				age(at, wall) >= MOQ_FRAME_GAP_MS)
 		)
@@ -75,8 +81,8 @@ export function createMoqContinuity() {
 		// Both video signals must change, including after a gap or interruption.
 		// Canvas counts already require distinct pixels.
 		if (
-			basis === source &&
-			(count === lastCount || mediaTime === lastMediaTime || at === last)
+			count === previousCount ||
+			(basis === source && (mediaTime === lastMediaTime || at === last))
 		)
 			return;
 		if (first === null) first = at;
@@ -84,7 +90,6 @@ export function createMoqContinuity() {
 		basis = source;
 		last = at;
 		lastWall = wall;
-		lastCount = count;
 		lastMediaTime = mediaTime ?? 0;
 	}
 

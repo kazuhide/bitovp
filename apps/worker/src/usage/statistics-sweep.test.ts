@@ -297,6 +297,149 @@ it("keeps a partially stored historical chunk eligible on the five-minute retry"
 	]);
 });
 
+it("orders each window against manual imports before and during its provider request", async () => {
+	const db = fakePrisma(["acct"]);
+	const time = (seconds: number) => new Date(NOW.getTime() + seconds * 1000);
+	const manual = (date: string, fetchedAt: Date) => {
+		db.rows.push({
+			bitmovinAccountId: "acct",
+			kind: "VOD",
+			date: day(date),
+			fetchedAt,
+			bytesEncoded: 7,
+		});
+	};
+	const result = await runScheduledUsageSweep({
+		prisma: db.prisma,
+		log: () => {},
+		providerFor: async () => ({
+			listDaily: async (kind, from) => {
+				if (kind === "VOD" && from === "2026-06-09") {
+					manual("2026-07-04", time(1));
+					db.dbNow.mockReturnValue(time(2));
+				}
+				if (kind === "VOD" && from === "2026-07-04") {
+					manual("2026-07-05", time(3));
+					db.dbNow.mockReturnValue(time(4));
+					return [
+						{ date: from, bytesEncoded: 42 },
+						{ date: "2026-07-05", bytesEncoded: 42 },
+					];
+				}
+				if (kind === "VOD" && from === "2026-08-23")
+					db.dbNow.mockReturnValue(time(6));
+				return [];
+			},
+		}),
+	});
+	expect(db.rows).toMatchObject([
+		{ bytesEncoded: 42, fetchedAt: time(2) },
+		{ bytesEncoded: 7, fetchedAt: time(3) },
+	]);
+	expect(db.cursorRows).toMatchObject([
+		{ kind: "VOD", sweptAt: time(4), sweptThrough: day("2026-09-06") },
+		{ kind: "LIVE", sweptAt: time(6), sweptThrough: day("2026-09-06") },
+	]);
+	expect(result).toEqual({ retryAfterMs: USAGE_SWEEP_INTERVAL_MS - 2000 });
+});
+
+it.each([
+	["2026-07-03", 300_000],
+	["2026-09-06", USAGE_SWEEP_INTERVAL_MS - 60_000],
+] as const)("uses the winning refresh coverage through %s to schedule the next pass", async (through, retryAfterMs) => {
+	const db = fakePrisma(["acct"]);
+	const winner = new Date(NOW.getTime() + 1000);
+	const calls: string[] = [];
+	const tick = () =>
+		runScheduledUsageSweep({
+			prisma: db.prisma,
+			log: () => {},
+			providerFor: async () => ({
+				listDaily: async (kind, from) => {
+					calls.push(`${kind}/${from}`);
+					if (calls.length === 1) {
+						// Automatic import can finish one chunk, then fail independently.
+						db.cursorRows.push({
+							bitmovinAccountId: "acct",
+							kind,
+							sweptAt: winner,
+							sweptThrough: day(through),
+						});
+						db.dbNow.mockReturnValue(new Date(winner.getTime() + 60_000));
+					}
+					return [{ date: from, bytesEncoded: 1 }];
+				},
+			}),
+		});
+	expect(await tick()).toEqual({ retryAfterMs });
+	expect(db.upserts.every((row) => row.kind === "LIVE")).toBe(true);
+	expect(db.cursorRows[0]).toMatchObject({
+		kind: "VOD",
+		sweptAt: winner,
+		sweptThrough: day(through),
+	});
+	const previous = calls.length;
+	db.dbNow.mockReturnValue(new Date(winner.getTime() + 360_000));
+	await tick();
+	expect(calls.slice(previous)).toEqual(
+		through === "2026-09-06"
+			? []
+			: ["VOD/2026-06-30", "VOD/2026-07-25", "VOD/2026-08-19"],
+	);
+});
+
+it("retries only the kind that started reading the previous day after UTC midnight", async () => {
+	const db = fakePrisma(["acct"]);
+	db.dbNow.mockReturnValue(new Date("2026-09-06T23:59:59Z"));
+	const calls: string[] = [];
+	const tick = () =>
+		runScheduledUsageSweep({
+			prisma: db.prisma,
+			log: () => {},
+			providerFor: async () => ({
+				listDaily: async (kind, _, to) => {
+					calls.push(kind);
+					if (kind === "VOD" && to === "2026-09-06")
+						db.dbNow.mockReturnValue(new Date("2026-09-07T00:00:01Z"));
+					return [];
+				},
+			}),
+		});
+	expect(await tick()).toEqual({ retryAfterMs: 300_000 });
+	calls.length = 0;
+	db.dbNow.mockReturnValue(new Date("2026-09-07T00:05:01Z"));
+	expect(await tick()).toEqual({
+		retryAfterMs: USAGE_SWEEP_INTERVAL_MS - 302_000,
+	});
+	expect(calls).toEqual(["LIVE"]);
+	expect(db.cursorRows).toMatchObject([
+		{ kind: "VOD", sweptThrough: day("2026-09-06") },
+		{ kind: "LIVE", sweptThrough: day("2026-09-07") },
+	]);
+});
+
+it("respects a complete refresh committed while the provider was being prepared", async () => {
+	const db = fakePrisma(["acct"]);
+	const winner = new Date(NOW.getTime() + 1000);
+	const result = await runScheduledUsageSweep({
+		prisma: db.prisma,
+		log: () => {},
+		providerFor: async () => {
+			db.cursorRows.push({
+				bitmovinAccountId: "acct",
+				kind: "VOD",
+				sweptAt: winner,
+				sweptThrough: day("2026-09-06"),
+			});
+			db.dbNow.mockReturnValue(new Date(winner.getTime() + 60_000));
+			return { listDaily: async (_, from) => [{ date: from }] };
+		},
+	});
+	expect(db.cursorRows[0]?.sweptAt).toEqual(winner);
+	expect(db.upserts.every((row) => row.kind === "LIVE")).toBe(true);
+	expect(result).toEqual({ retryAfterMs: USAGE_SWEEP_INTERVAL_MS - 60_000 });
+});
+
 it.each([
 	0, 60_000,
 ])("keeps the committed answer when another replica returns after %d ms", async (elapsed) => {

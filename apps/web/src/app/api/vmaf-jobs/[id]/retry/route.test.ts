@@ -119,6 +119,7 @@ describe("local VMAF-only retry", () => {
 			.mockResolvedValueOnce({
 				watchRuleId: "rule",
 				objectKey: "in/one.mp4",
+				watchRule: { triggerMode: "AWS_S3_EVENT" },
 				contentId: "1:1",
 			})
 			.mockResolvedValue(null);

@@ -14,6 +14,7 @@ const objectCreate = vi.fn();
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			watchedObject: { findFirst: async () => null },
 			$transaction: (run: (tx: unknown) => Promise<Response>) =>
 				run({
 					$queryRaw: lockRule,
@@ -29,6 +30,7 @@ const RULE_ID = "00000000-0000-4000-8000-0000000000d1";
 const OBJECT_ID = "00000000-0000-4000-8000-0000000000d2";
 
 const SOURCE = {
+	watchRule: { triggerMode: "AWS_S3_EVENT" },
 	id: OBJECT_ID,
 	watchRuleId: RULE_ID,
 	objectKey: "in/show.mp4",

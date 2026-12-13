@@ -28,6 +28,7 @@ const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			watchedObject: { findFirst: async () => null },
 			encodingJob: {
 				findUnique: async (args: unknown) => {
 					const row = await findUnique(args);
@@ -208,6 +209,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		"full rule",
 		"same key",
 		"latest failure",
+		"queue unavailable",
 	] as const)("checks the current watch upload under its tenant rule lock before claiming a retry (%s)", async (scenario) => {
 		const organizationId = "00000000-0000-4000-8000-0000000000bb";
 		const watchRuleId = "00000000-0000-4000-8000-0000000000cc";
@@ -233,6 +235,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		);
 		const source = {
 			watchRuleId,
+			watchRule: { triggerMode: "AWS_S3_EVENT" },
 			objectKey: "in/one.mp4",
 			contentId: "200:99#rearm-1#rearm-2",
 			createdAt: new Date(2),
@@ -256,6 +259,8 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			.mockResolvedValueOnce(
 				scenario === "active sibling" ? { id: "older" } : null,
 			);
+		if (scenario === "queue unavailable")
+			queueAdd.mockRejectedValueOnce(new Error("queue unavailable"));
 		const response = await POST(req(), params);
 		const [sql, rule, tenant] = lockRule.mock.calls[0] as [
 			TemplateStringsArray,
@@ -275,7 +280,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 				state: { in: ["SUBMITTED", "ERROR"] },
 			});
 		}
-		if (scenario !== "latest failure") {
+		if (scenario !== "latest failure" && scenario !== "queue unavailable") {
 			expect(response.status).toBe(409);
 			const conflicts: Record<string, string> = {
 				"disabled rule": "WATCH_RULE_DISABLED",
@@ -289,7 +294,21 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			expect(queueAdd).not.toHaveBeenCalled();
 			return;
 		}
-		expect(response.status).toBe(200);
+		if (scenario === "queue unavailable") {
+			expect(response.status).toBe(500);
+			expect(updateMany.mock.calls[1]?.[0]).toMatchObject({
+				where: {
+					id: ID,
+					status: "QUEUED",
+					queueGeneration: 3,
+					watchHandoff: "RETRY",
+					attemptClaimedAt: null,
+				},
+				data: { watchHandoff: null, status: "ERROR" },
+			});
+		} else {
+			expect(response.status).toBe(200);
+		}
 		expect(findReceipts).toHaveBeenCalledWith({
 			where: {
 				watchRuleId,
@@ -314,8 +333,19 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(updateMany.mock.calls[0]?.[0].where).toMatchObject({
 			id: ID,
 			queueGeneration: 2,
+			watchHandoff: null,
+			attemptClaimedAt: null,
 			watchedObjects: { some: { id: link.id } },
 		});
+		expect(updateMany.mock.calls[0]?.[0].data).toMatchObject({
+			watchHandoff: "RETRY",
+			queueGeneration: { increment: 1 },
+		});
+		expect(queueAdd).toHaveBeenCalledWith(
+			"orchestrate",
+			{ encodingJobId: ID, queueGeneration: 3 },
+			expect.objectContaining({ jobId: `${ID}-watch-3` }),
+		);
 		expect(queueAdd).toHaveBeenCalledTimes(1);
 	});
 

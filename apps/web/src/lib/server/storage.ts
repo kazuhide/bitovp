@@ -27,6 +27,7 @@ export type FileQcPlaybackBinding = FileQcPlaybackStorage & {
 
 type StorageReadOptions = {
 	readTimeoutMs?: number;
+	expectedCredential?: Pick<CredentialSummary, "provider" | "updatedAt">;
 	/** Recorded Azure account, independent of the current credential config. */
 	expectedAccountName?: string;
 };
@@ -106,8 +107,21 @@ async function resolveStorageBrowser(
 	if (!credential) {
 		return null;
 	}
-	const { readTimeoutMs, playbackStorage, expectedAccountName } = options ?? {};
+	const {
+		readTimeoutMs,
+		playbackStorage,
+		expectedAccountName,
+		expectedCredential,
+	} = options ?? {};
 	const { provider } = credential;
+	if (
+		expectedCredential &&
+		(!ctx.tenant ||
+			credential.organizationId !== ctx.tenant.organizationId ||
+			provider !== expectedCredential.provider ||
+			credential.updatedAt.getTime() !== expectedCredential.updatedAt.getTime())
+	)
+		return null;
 	const config = (credential.config ?? {}) as Record<string, unknown>;
 	// Blob versions and ETags identify data only within the original account.
 	// Reject a changed binding before a CDN decision or secret decryption.
@@ -142,7 +156,11 @@ async function resolveStorageBrowser(
 		return "stopped" as const;
 	}
 	let secretJson: string;
-	if (playbackStorage || expectedAccountName !== undefined) {
+	if (
+		playbackStorage ||
+		expectedAccountName !== undefined ||
+		expectedCredential
+	) {
 		const revealed = await ctx.credentials.revealVersioned(credentialId);
 		if (
 			revealed.provider !== provider ||

@@ -16,13 +16,11 @@ import {
 	serverPlanValidationOptions,
 } from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
-import {
-	unclaimedVodAttempt,
-	unconfirmedVodEnqueue,
-} from "@/lib/server/vod-enqueue";
+import { unconfirmedVodEnqueue } from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import {
 	claimVodRecovery,
+	recoveryDelivery,
 	watchJobFields,
 	watchRetryMessages,
 } from "@/lib/server/watch-upload";
@@ -171,7 +169,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		);
 		// Claim the same attempt we inspected. Another retry could have already
 		// reached ERROR again with newly created resources in its step log.
-		const claimed = await claimVodRecovery(ctx.prisma, row, "ERROR", {
+		const claimed = await claimVodRecovery(ctx, row, "ERROR", {
 			status: "QUEUED",
 			// The original Work Order acknowledgement cannot vouch for this enqueue.
 			queueGeneration: { increment: 1 },
@@ -190,22 +188,27 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				"Job changed or remote STOP was requested; refresh and use re-run-as-new if STOP was requested",
 			);
 		}
+		const delivery = recoveryDelivery(row, claimed.handoff);
 		try {
 			await getOrchestratorQueue().add(
 				"orchestrate",
-				{ encodingJobId: id },
+				delivery.data,
 				// Unique per attempt: a completed BullMQ job with the same id
 				// would otherwise swallow the re-enqueue.
 				{
-					jobId: `${id}-retry-${Date.now()}`,
+					jobId: delivery.jobId,
 					removeOnComplete: 1000,
 					removeOnFail: 1000,
 				},
 			);
 		} catch (enqueueErr) {
 			const reverted = await ctx.prisma.encodingJob.updateMany({
-				where: unclaimedVodAttempt(id, row.queueGeneration + 1),
-				data: { status: "ERROR", error: "Enqueue failed — retry again" },
+				where: delivery.rollbackWhere,
+				data: {
+					...delivery.rollbackData,
+					status: "ERROR",
+					error: "Enqueue failed — retry again",
+				},
 			});
 			if (reverted.count === 0) return unconfirmedVodEnqueue();
 			throw enqueueErr;

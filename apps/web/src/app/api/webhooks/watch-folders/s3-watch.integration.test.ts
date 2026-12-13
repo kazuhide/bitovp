@@ -35,6 +35,12 @@ const scope = vi.hoisted(() => ({
 	role: "OPERATOR",
 	enqueue: vi.fn(),
 	measure: vi.fn(),
+	head: vi.fn(),
+}));
+
+vi.mock("@/lib/server/storage", async (original) => ({
+	...(await original<typeof import("@/lib/server/storage")>()),
+	browserForCredentialId: async () => ({ headObject: scope.head }),
 }));
 
 vi.mock("@/lib/server/queue", async (original) => ({
@@ -95,6 +101,11 @@ describe.runIf(appUrl && adminUrl)(
 		let presetId: string;
 		let id: string;
 		let token: string;
+		const objects = new Map<string, { size: number; lastModified: string }>();
+
+		function remember(key: string, size: number, mtime: number) {
+			objects.set(key, { size, lastModified: new Date(mtime).toISOString() });
+		}
 
 		function issueRequest(rotate = false) {
 			return issue(
@@ -155,6 +166,10 @@ describe.runIf(appUrl && adminUrl)(
 			// nested attempt and another upload with a similar size:mtime.
 			const createdAt = new Date();
 			async function failed(contentId: string, objectKey = "in/sample.mp4") {
+				const [size = 0, mtimeMs = 0] = (contentId.split("#", 1)[0] ?? "")
+					.split(":")
+					.map(Number);
+				remember(objectKey, size, mtimeMs);
 				const job = await prisma.encodingJob.create({
 					data: {
 						name: contentId,
@@ -168,25 +183,79 @@ describe.runIf(appUrl && adminUrl)(
 						watchRuleId: poll.id,
 						objectKey,
 						contentId,
-						createdAt,
+						size: BigInt(size),
+						mtimeMs,
+						createdAt: new Date(createdAt.getTime() + mtimeMs),
 						encodingJobId: job.id,
 						state: "ERROR",
 					},
 				});
 				return job.id;
 			}
+			await failed("10:1");
 			const older = await failed("10:1#rearm-13");
 			const latest = await failed("10:1#rearm-11#rearm-14");
-			const distinct = await failed("10:10");
 			expect((await retryJob(older)).status).toBe(409);
 			expect((await retryJob(latest)).status).toBe(200);
 			await prisma.encodingJob.update({
 				where: { id: latest },
-				data: { status: "FINISHED" },
+				data: { status: "FINISHED", watchHandoff: null },
 			});
 			expect((await retryJob(older)).status).toBe(409);
 			const ambiguous = await failed("10:1#rearm-12#rearm-14");
 			expect((await retryJob(ambiguous)).status).toBe(409);
+			const distinct = await failed("10:10");
+			const stale = await failed("55:12", "in/changed.mp4");
+			const root = await prisma.watchedObject.findFirstOrThrow({
+				where: { encodingJobId: stale },
+			});
+			const rearmStale = () =>
+				reArm(
+					new Request("http://test/re-arm", {
+						method: "POST",
+						body: JSON.stringify({ objectId: root.id }),
+					}),
+					{ params: Promise.resolve({ id: poll.id }) },
+				);
+			// Replacement at storage before the next sweep.
+			scope.head.mockResolvedValueOnce({
+				size: 55,
+				lastModified: new Date(13).toISOString(),
+			});
+			await expectBlockedRetry(stale, "WATCH_SOURCE_CHANGED");
+			scope.head.mockResolvedValueOnce({
+				size: 56,
+				lastModified: new Date(12).toISOString(),
+			});
+			expect((await rearmStale()).status).toBe(409);
+			// Even if storage looks like the old version again, the database
+			// saw a different upload in the same millisecond or later.
+			const changed = await prisma.watchedObject.create({
+				data: {
+					watchRuleId: poll.id,
+					objectKey: root.objectKey,
+					contentId: "56:12",
+					size: 56n,
+					mtimeMs: 12,
+					createdAt: root.createdAt,
+					state: "SEEN",
+				},
+			});
+			await expectBlockedRetry(stale, "WATCH_SOURCE_CHANGED");
+			for (const state of ["STABLE", "SKIPPED", "ERROR"] as const) {
+				await prisma.watchedObject.update({
+					where: { id: changed.id },
+					data: { state, createdAt: new Date(root.createdAt.getTime() + 1) },
+				});
+				await expectBlockedRetry(stale, "WATCH_SOURCE_CHANGED");
+				expect((await rearmStale()).status).toBe(409);
+			}
+			const finished = await submitWithoutRedis(changed.id);
+			await prisma.encodingJob.update({
+				where: { id: finished.id },
+				data: { status: "FINISHED" },
+			});
+			await expectBlockedRetry(stale, "WATCH_SOURCE_CHANGED");
 			// Another worker has reserved the sole slot. It stays occupied
 			// across linking and the transition to a running, leased job.
 			const reserved = await prisma.watchedObject.create({
@@ -283,10 +352,13 @@ describe.runIf(appUrl && adminUrl)(
 						watchRuleId: rule.id,
 						objectKey: `in/${status}.mp4`,
 						contentId: "100:1",
+						size: 100n,
+						mtimeMs: 1,
 						state: status === "QC_FAILED" ? "SUBMITTED" : "ERROR",
 						encodingJobId: job.id,
 					},
 				});
+				remember(receipt.objectKey, 100, 1);
 				const arm = () =>
 					reArm(
 						new Request("http://test/re-arm", {
@@ -319,9 +391,29 @@ describe.runIf(appUrl && adminUrl)(
 					triggerKey: autoTriggerKey(qc.job.id),
 				},
 			});
+			const beforeHeads = scope.head.mock.calls.length;
+			const superseding = await prisma.watchedObject.create({
+				data: {
+					watchRuleId: rule.id,
+					objectKey: "in/QC_FAILED.mp4",
+					contentId: "110:2",
+					size: 110n,
+					mtimeMs: 2,
+					state: "ERROR",
+					createdAt: new Date(Date.now() + 1000),
+				},
+			});
+			for (const response of [await override(), await measure(report.id)]) {
+				expect(response.status).toBe(409);
+				expect(await response.json()).toMatchObject({
+					details: { code: "WATCH_SOURCE_CHANGED" },
+				});
+			}
+			await prisma.watchedObject.delete({ where: { id: superseding.id } });
 			const resumed = await measure(report.id);
 			expect(resumed.status).toBe(201);
 			expect(scope.measure).toHaveBeenCalledOnce();
+			expect(scope.head).toHaveBeenCalledTimes(beforeHeads);
 			expect((await qc.arm()).status).toBe(409);
 			const replacement = (await resumed.json()).id;
 			await prisma.vmafJob.update({
@@ -679,6 +771,11 @@ describe.runIf(appUrl && adminUrl)(
 
 		it("serializes re-arm and linked retry for event and poll uploads and preserves S3 identity", async () => {
 			vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
+			scope.head.mockImplementation(async ({ key }: { key: string }) => {
+				const object = objects.get(key);
+				if (!object) throw new Error("Unknown fixture key");
+				return object;
+			});
 			expect((await send({ Records: [mainRecord] })).status).toBe(202);
 			const source = await prisma.watchedObject.findFirstOrThrow({
 				where: { watchRuleId: id },
@@ -715,10 +812,22 @@ describe.runIf(appUrl && adminUrl)(
 			});
 			expect((await retryJob(failed.id)).status).toBe(200);
 			expect(scope.enqueue).toHaveBeenCalledTimes(1);
+			expect(scope.enqueue).toHaveBeenCalledWith(
+				"orchestrate",
+				{ encodingJobId: failed.id, queueGeneration: 1 },
+				expect.objectContaining({ jobId: `${failed.id}-watch-1` }),
+			);
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: failed.id } }),
+			).toMatchObject({
+				status: "QUEUED",
+				queueGeneration: 1,
+				watchHandoff: "RETRY",
+			});
 			expect((await request()).status).toBe(409);
 			await prisma.encodingJob.update({
 				where: { id: failed.id },
-				data: { status: "RUNNING" },
+				data: { status: "RUNNING", watchHandoff: null },
 			});
 			expect((await request()).status).toBe(409);
 			await prisma.encodingJob.update({
@@ -817,7 +926,7 @@ describe.runIf(appUrl && adminUrl)(
 				: await submitWithoutRedis((await armed.json()).id);
 			await prisma.encodingJob.update({
 				where: { id: started.id },
-				data: { status: "RUNNING" },
+				data: { status: "RUNNING", watchHandoff: null },
 			});
 			expect((await removeRule()).status).toBe(200);
 			expect(

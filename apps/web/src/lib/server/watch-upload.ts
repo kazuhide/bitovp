@@ -1,16 +1,16 @@
-import type {
-	AppPrismaClient,
-	AppTransactionClient,
-	Prisma,
-	WatchedObject,
-} from "@bitovp/db";
+import { watchDeliveryId } from "@bitovp/core";
+import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
+import type { getServerContext } from "./context";
+import { unclaimedVodAttempt } from "./vod-enqueue";
+import {
+	inspectPollSource,
+	type PollCheck,
+	pollSourceConflict,
+	uploadId,
+	watchReceiptFields,
+} from "./watch-poll-source";
 
 type Upload = Pick<WatchedObject, "watchRuleId" | "objectKey" | "contentId">;
-
-// The receiver and poller generate the base content ID. Explicit re-arms
-// append a suffix, including when the selected receipt is itself a re-arm.
-const uploadId = (contentId: string) =>
-	contentId.split("#rearm-", 1)[0] ?? contentId;
 
 // A manually retried job can still have an ERROR receipt.
 const activeReservations = [
@@ -27,6 +27,10 @@ export const pendingWatchWork = {
 } satisfies Prisma.WatchedObjectWhereInput;
 
 export const watchRetryMessages = {
+	WATCH_SOURCE_CHANGED:
+		"The watched file was replaced or its upload history is ambiguous. Wait for the latest upload to pass the rule's stability checks.",
+	WATCH_SOURCE_UNVERIFIED:
+		"The current watched file could not be verified. Check the storage account, object size and modification time before retrying.",
 	WATCH_RECEIPT_MISSING:
 		"This watch-folder job has lost its upload history. Check for a replacement job and verify the source and outputs before creating a new job.",
 	WATCH_UPLOAD_CHANGED:
@@ -44,6 +48,7 @@ export const watchJobFields = {
 	status: true,
 	createdBy: true,
 	queueGeneration: true,
+	watchHandoff: true,
 	watchedObjects: { select: { id: true, watchRuleId: true }, take: 2 },
 } satisfies Prisma.EncodingJobSelect;
 
@@ -68,6 +73,7 @@ export function sameWatchAttempt(before: WatchJob, current: WatchJob) {
 		before.createdBy === current.createdBy &&
 		before.status === current.status &&
 		before.queueGeneration === current.queueGeneration &&
+		before.watchHandoff === current.watchHandoff &&
 		before.watchedObjects.length === current.watchedObjects.length &&
 		before.watchedObjects.length <= 1 &&
 		before.watchedObjects[0]?.id === current.watchedObjects[0]?.id &&
@@ -79,11 +85,15 @@ export function sameWatchAttempt(before: WatchJob, current: WatchJob) {
 /** Retry and override share the same generation, upload and capacity checks.
  * Queue I/O and auditing follow the committed claim. */
 export async function claimVodRecovery(
-	prisma: AppPrismaClient,
+	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	job: WatchJob,
 	status: "ERROR" | "QC_FAILED",
 	data: Prisma.EncodingJobUpdateManyMutationInput,
-): Promise<{ count: number } | { conflict: WatchConflict }> {
+): Promise<
+	| { count: number; handoff?: "RETRY" | "QC_OVERRIDE" }
+	| { conflict: WatchConflict }
+> {
+	const { prisma } = ctx;
 	const [link] = job.watchedObjects;
 	const where: Prisma.EncodingJobWhereInput = {
 		id: job.id,
@@ -97,14 +107,40 @@ export async function claimVodRecovery(
 		if (isWatchJob(job)) return { conflict: "WATCH_RECEIPT_MISSING" };
 		return prisma.encodingJob.updateMany({ where, data });
 	}
+	const handoff = status === "ERROR" ? "RETRY" : "QC_OVERRIDE";
+	const proof =
+		status === "ERROR" ? await inspectPollSource(ctx, link, job.id) : undefined;
 	return prisma.$transaction(
 		async (tx) => {
-			const conflict = await watchRetryConflict(tx, job);
+			const conflict = await watchRetryConflict(tx, job, proof);
 			if (conflict) return { conflict };
-			return tx.encodingJob.updateMany({ where, data });
+			const { count } = await tx.encodingJob.updateMany({
+				where: { ...where, watchHandoff: null, attemptClaimedAt: null },
+				data: { ...data, watchHandoff: handoff },
+			});
+			return { count, handoff };
 		},
 		{ isolationLevel: "ReadCommitted" },
 	);
+}
+
+/** Only the unclaimed generation whose handoff failed can be rolled back. */
+export function recoveryDelivery(
+	job: WatchJob,
+	handoff?: "RETRY" | "QC_OVERRIDE",
+) {
+	const generation = job.queueGeneration + 1;
+	const attempt = unclaimedVodAttempt(job.id, generation);
+	return {
+		data: handoff
+			? { encodingJobId: job.id, queueGeneration: generation }
+			: { encodingJobId: job.id },
+		jobId: handoff
+			? watchDeliveryId(job.id, generation)
+			: `${job.id}-${job.status === "ERROR" ? "retry" : "qc-override"}-${Date.now()}`,
+		rollbackWhere: handoff ? { ...attempt, watchHandoff: handoff } : attempt,
+		rollbackData: handoff ? { watchHandoff: null } : {},
+	};
 }
 
 function rearmScope(source: Upload) {
@@ -128,11 +164,13 @@ export function latestWatchRearm(tx: AppTransactionClient, source: Upload) {
 export async function watchRetryConflict(
 	tx: AppTransactionClient,
 	job: WatchJob,
+	proof?: PollCheck,
 ): Promise<WatchConflict | null> {
 	const { id: encodingJobId, organizationId, watchedObjects } = job;
 	const [link] = watchedObjects;
 	if (!link) return "WATCH_RECEIPT_MISSING";
-	if (watchedObjects.length !== 1) return "WATCH_UPLOAD_CHANGED";
+	if (watchedObjects.length !== 1 || job.watchHandoff != null)
+		return "WATCH_UPLOAD_CHANGED";
 	const [rule] = await tx.$queryRaw<
 		{ enabled: boolean; maxConcurrentJobs: number }[]
 	>`
@@ -152,12 +190,7 @@ export async function watchRetryConflict(
 			encodingJobId,
 			state: { in: ["SUBMITTED", "ERROR"] },
 		},
-		select: {
-			watchRuleId: true,
-			objectKey: true,
-			contentId: true,
-			createdAt: true,
-		},
+		select: watchReceiptFields,
 	});
 	if (!source || !(await isCurrentWatchUpload(tx, source, link.id)))
 		return "WATCH_UPLOAD_CHANGED";
@@ -175,7 +208,11 @@ export async function watchRetryConflict(
 	if (active.length >= rule.maxConcurrentJobs) return "WATCH_RULE_CAPACITY";
 	if (active.some(({ objectKey }) => objectKey === source.objectKey))
 		return "WATCH_OBJECT_BUSY";
-	return null;
+	return pollSourceConflict(
+		tx,
+		source,
+		job.status === "ERROR" ? (proof ?? "WATCH_SOURCE_UNVERIFIED") : undefined,
+	);
 }
 
 async function isCurrentWatchUpload(

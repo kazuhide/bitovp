@@ -4,12 +4,10 @@ import { writeAuditLog } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { getOrchestratorQueue } from "@/lib/server/queue";
-import {
-	unclaimedVodAttempt,
-	unconfirmedVodEnqueue,
-} from "@/lib/server/vod-enqueue";
+import { unconfirmedVodEnqueue } from "@/lib/server/vod-enqueue";
 import {
 	claimVodRecovery,
+	recoveryDelivery,
 	watchJobFields,
 	watchRetryMessages,
 } from "@/lib/server/watch-upload";
@@ -66,7 +64,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 			return jsonError(409, "This job has no blocked manifest steps");
 		}
 		const overriddenAt = new Date();
-		const claimed = await claimVodRecovery(ctx.prisma, row, "QC_FAILED", {
+		const claimed = await claimVodRecovery(ctx, row, "QC_FAILED", {
 			status: "QUEUED",
 			// The original Work Order acknowledgement cannot vouch for this enqueue.
 			queueGeneration: { increment: 1 },
@@ -94,22 +92,24 @@ export async function POST(req: Request, { params }: RouteParams) {
 			},
 			req,
 		);
+		const delivery = recoveryDelivery(row, claimed.handoff);
 		try {
 			await getOrchestratorQueue().add(
 				"orchestrate",
-				{ encodingJobId: id },
+				delivery.data,
 				// Unique per attempt — the /retry lesson: a completed BullMQ job
 				// under the plain row id silently swallows the re-enqueue.
 				{
-					jobId: `${id}-qc-override-${Date.now()}`,
+					jobId: delivery.jobId,
 					removeOnComplete: 1000,
 					removeOnFail: 1000,
 				},
 			);
 		} catch (enqueueErr) {
 			const reverted = await ctx.prisma.encodingJob.updateMany({
-				where: unclaimedVodAttempt(id, row.queueGeneration + 1),
+				where: delivery.rollbackWhere,
 				data: {
+					...delivery.rollbackData,
 					status: "QC_FAILED",
 					error: "Enqueue failed — deliver anyway again",
 					qcOverriddenAt: null,

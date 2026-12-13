@@ -9,7 +9,16 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { latestWatchRearm, pendingWatchWork } from "@/lib/server/watch-upload";
+import {
+	inspectPollSource,
+	pollSourceConflict,
+	watchReceiptFields,
+} from "@/lib/server/watch-poll-source";
+import {
+	latestWatchRearm,
+	pendingWatchWork,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -50,6 +59,10 @@ export async function POST(req: Request, { params }: RouteParams) {
 	}
 	try {
 		const ctx = await getServerContext();
+		const proof = await inspectPollSource(ctx, {
+			id: parsed.data.objectId,
+			watchRuleId: id,
+		});
 		return await ctx.prisma.$transaction(
 			async (tx) => {
 				// The receiver and worker acquire this rule lock as well. Each
@@ -70,6 +83,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 				}
 				const source = await tx.watchedObject.findFirst({
 					where: { id: parsed.data.objectId, watchRuleId: id },
+					include: { watchRule: watchReceiptFields.watchRule },
 				});
 				if (!source) {
 					return jsonError(404, "Not found");
@@ -98,6 +112,11 @@ export async function POST(req: Request, { params }: RouteParams) {
 						`This object already has a ${pending.state} row pending or in flight — re-arming again would bill twice for one file`,
 					);
 				}
+				const conflict = await pollSourceConflict(tx, source, proof);
+				if (conflict)
+					return jsonError(409, watchRetryMessages[conflict], {
+						code: conflict,
+					});
 				// Transaction start time can precede the previous lock holder.
 				// Give each successful re-arm of this upload a strict order.
 				const previous = await latestWatchRearm(tx, source);

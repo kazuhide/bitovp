@@ -19,6 +19,27 @@ vi.mock("@/lib/server/context", () => ({
 		prisma: {
 			encodingJob: { findUnique, updateMany, update },
 			auditLog: { create: auditCreate },
+			$transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+				fn({
+					$queryRaw: async () => [{ enabled: true, maxConcurrentJobs: 2 }],
+					watchedObject: {
+						findFirst: async ({
+							where,
+						}: {
+							where: { encodingJobId?: string };
+						}) =>
+							where.encodingJobId
+								? {
+										watchRuleId: "r",
+										objectKey: "upload.mp4",
+										contentId: "s3-upload",
+										watchRule: { triggerMode: "AWS_S3_EVENT" },
+									}
+								: null,
+						findMany: async () => [],
+					},
+					encodingJob: { updateMany },
+				}),
 		},
 	}),
 }));
@@ -173,6 +194,49 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		expect(updateMany).not.toHaveBeenCalled();
 		expect(auditCreate).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
+	it("marks only the claimed watch generation and rolls back its override on a failed handoff", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: JOB_ID,
+			status: "QC_FAILED",
+			queueGeneration: 3,
+			watchHandoff: null,
+			createdBy: "worker:watch-sweep",
+			organizationId: "org",
+			watchedObjects: [{ id: "obj", watchRuleId: "r" }],
+			stepLog: BLOCKED_LOG,
+		});
+		queueAdd.mockRejectedValueOnce(new Error("redis unavailable"));
+		expect((await POST(...request())).status).toBe(500);
+		expect(updateMany.mock.calls[0]?.[0]).toMatchObject({
+			where: {
+				status: "QC_FAILED",
+				queueGeneration: 3,
+				attemptClaimedAt: null,
+				watchHandoff: null,
+			},
+			data: {
+				watchHandoff: "QC_OVERRIDE",
+				queueGeneration: { increment: 1 },
+				qcOverriddenAt: expect.any(Date),
+			},
+		});
+		expect(queueAdd).toHaveBeenCalledWith(
+			"orchestrate",
+			{ encodingJobId: JOB_ID, queueGeneration: 4 },
+			expect.objectContaining({ jobId: `${JOB_ID}-watch-4` }),
+		);
+		expect(updateMany.mock.calls[1]?.[0]).toMatchObject({
+			where: {
+				id: JOB_ID,
+				status: "QUEUED",
+				queueGeneration: 4,
+				attemptClaimedAt: null,
+				watchHandoff: "QC_OVERRIDE",
+			},
+			data: { watchHandoff: null, status: "QC_FAILED", qcOverriddenAt: null },
+		});
 	});
 
 	it("409s when a concurrent override wins the claim", async () => {

@@ -316,6 +316,18 @@ the existing job’s retry action. A manual retry requires an enabled rule
 and a free slot under its concurrency limit. A job awaiting QC still holds
 its slot and object key until the gate releases it.
 
+For polling rules, retries that can read the input and explicit re-arms
+verify the current object size and modification time. Use a new key for
+each upload. An overwrite with the same size and timestamp cannot be
+distinguished by polling. A replacement seen at the same time or later
+blocks recovery of the older upload, even while the replacement is still
+waiting for stability checks.
+
+If the console closes during a retry or a QC override, check the existing
+job first. After an interrupted queue handoff the worker can return an
+unclaimed attempt to its previous failure state. Retry or approve the
+override again only after confirming that state.
+
 Re-arming the upload requests another encode and can incur a second charge.
 Only the latest job for that upload can resume. This also applies to overriding
 a failed QC gate or retrying its automatic VMAF measurement. Wait until any

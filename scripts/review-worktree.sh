@@ -98,10 +98,12 @@ if [ "${1:-}" = "--run" ]; then
 			' "$review_tree"
 	}
 	# Worktree removal can overlook edits hidden by --assume-unchanged
-	# (lowercase tags) or --skip-worktree (S). Accept normal entries only.
+	# (lowercase tags) or --skip-worktree (S). Request untracked files (?)
+	# explicitly, even when status.showUntrackedFiles=no. Only H is safe.
 	# shellcheck disable=SC2329 # Called by the EXIT trap.
 	review_index_clean() {
-		git -C "$review_tree" ls-files -v -z |
+		git -C "$review_tree" -c core.fsmonitor=false -c core.untrackedCache=false \
+			ls-files -v --cached --others --exclude-standard -z |
 			node -e '
 				const entries = require("node:fs").readFileSync(0, "utf8").split("\0");
 				if (entries.some((entry) => entry && !entry.startsWith("H "))) process.exit(1);
@@ -121,7 +123,7 @@ if [ "${1:-}" = "--run" ]; then
 				! review_index_clean ||
 				! review_after="$(review_snapshot)" ||
 				[ "$review_after" != "$review_baseline" ] ||
-				! git -C "$review_root" worktree remove "$review_tree"; then
+				! git -C "$review_root" -c status.showUntrackedFiles=all worktree remove "$review_tree"; then
 				echo "Review tree preserved for inspection: $review_tree" >&2
 				if [ "$result" -eq 0 ]; then result=1; fi
 			fi

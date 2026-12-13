@@ -128,6 +128,19 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 			assert.ok(match, result.stderr);
 			return match[1];
 		};
+		// This is a repository setting, not an injected environment value.
+		// "git worktree remove" can honor it even for ordinary untracked files.
+		git("config", "--local", "status.showUntrackedFiles", "no");
+		const clean = run("true");
+		assert.equal(clean.status, 0, clean.stderr);
+		for (const name of ["local.txt", "nested/review notes.txt"]) {
+			const kept = retainedTree(
+				run('mkdir -p nested && printf keep > "$EVIDENCE"', { EVIDENCE: name }),
+			);
+			assert.equal(git("-C", kept, "status", "--porcelain"), "");
+			assert.equal(readFileSync(join(kept, name), "utf8"), "keep");
+		}
+
 		const ownerDir = join(root, ".git");
 		const ownerIndex = join(ownerDir, "index");
 		writeFileSync(join(root, tracked), "owner");

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 /**
  *  (review-87b I-5): the route that SPENDS MONEY had zero tests
@@ -10,11 +11,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const lockRule = vi.fn();
 const objectFindFirst = vi.fn();
 const objectCreate = vi.fn();
+const inspectReceipt = vi.fn();
+const headObject = vi.fn();
+vi.mock("@/lib/server/storage", () => ({
+	browserForCredentialId: async () => ({ headObject }),
+}));
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
-			watchedObject: { findFirst: async () => null },
+			watchedObject: { findFirst: inspectReceipt },
 			$transaction: (run: (tx: unknown) => Promise<Response>) =>
 				run({
 					$queryRaw: lockRule,
@@ -30,16 +36,15 @@ const RULE_ID = "00000000-0000-4000-8000-0000000000d1";
 const OBJECT_ID = "00000000-0000-4000-8000-0000000000d2";
 
 const SOURCE = {
-	watchRule: { triggerMode: "AWS_S3_EVENT" },
+	...watchSourceFixture(),
 	id: OBJECT_ID,
 	watchRuleId: RULE_ID,
 	objectKey: "in/show.mp4",
-	contentId: "1000:1723600000000",
+	contentId: "s3-upload",
 	state: "SUBMITTED",
 	size: 1000n,
 	mtimeMs: 1_723_600_000_000,
 	stableCount: 2,
-	s3Event: null,
 };
 
 const post = (objectId: string = OBJECT_ID) =>
@@ -53,6 +58,8 @@ const post = (objectId: string = OBJECT_ID) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	inspectReceipt.mockResolvedValue(SOURCE);
+	headObject.mockResolvedValue(watchHeadFixture());
 	lockRule.mockResolvedValue([{ enabled: true, extensions: ["mp4"] }]);
 	// First findFirst call resolves the source row; the second is the
 	// pending-dedup probe. mockResolvedValueOnce chains model that order.
@@ -80,7 +87,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		>;
 		expect(data.state).toBe("STABLE");
 		expect(data.objectKey).toBe("in/show.mp4");
-		expect(String(data.contentId)).toMatch(/^1000:1723600000000#rearm-\d+$/);
+		expect(String(data.contentId)).toMatch(/^s3-upload#rearm-\d+$/);
 		expect(body).toEqual({
 			id: "00000000-0000-4000-8000-0000000000d9",
 			objectKey: "in/show.mp4",
@@ -109,6 +116,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 	});
 
 	it("an EMPTY allowlist admits every extension — parity with the sweep", async () => {
+		inspectReceipt.mockResolvedValue({ ...SOURCE, objectKey: "in/any.bin" });
 		lockRule.mockResolvedValue([{ enabled: true, extensions: [] }]);
 		objectFindFirst.mockReset();
 		objectFindFirst
@@ -147,6 +155,10 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 
 	it("orders nested re-arms after the latest sibling even if the clock repeats", async () => {
 		const prior = new Date(Date.now() + 60_000);
+		inspectReceipt.mockResolvedValue({
+			...SOURCE,
+			contentId: `${SOURCE.contentId}#rearm-11#rearm-12`,
+		});
 		objectFindFirst
 			.mockReset()
 			.mockResolvedValueOnce({
@@ -164,6 +176,16 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		expect(objectCreate.mock.calls[0]?.[0].data.createdAt).toEqual(
 			new Date(prior.getTime() + 1),
 		);
+	});
+
+	it("rejects a replaced event key before scheduling another encode", async () => {
+		headObject.mockResolvedValue({ ...watchHeadFixture(), etag: "changed" });
+		const res = await post();
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "WATCH_SOURCE_CHANGED" },
+		});
+		expect(objectCreate).not.toHaveBeenCalled();
 	});
 
 	it("409 when the bump suffix matches a historical attempt", async () => {

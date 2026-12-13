@@ -8,7 +8,12 @@ type WatchObject = Omit<S3WatchObject, "s3Event"> & {
 	s3Event:
 		| S3WatchObject["s3Event"]
 		| { provider: "GCS_SERVICE_ACCOUNT"; generation: string }
-		| { provider: "AZURE_BLOB"; accountName: string; etag: string };
+		| {
+				provider: "AZURE_BLOB";
+				accountName: string;
+				etag: string;
+				versionId?: string;
+		  };
 };
 
 const objectName = z
@@ -93,6 +98,7 @@ const azureEnvelope = z.object({
 		blobType: z.literal("BlockBlob"),
 		contentLength: z.int().nonnegative(),
 		eTag: z.string().regex(/^(?:0x[\da-f]+|"0x[\da-f]+")$/i),
+		versionId: z.string().min(1).max(1024).nullish(),
 		url: z.string(),
 	}),
 });
@@ -134,6 +140,7 @@ function azureObject(body: unknown): WatchObject | null {
 			provider: "AZURE_BLOB",
 			accountName,
 			etag: data.eTag.replace(/^"(.*)"$/, "$1"),
+			...(data.versionId ? { versionId: data.versionId } : {}),
 		},
 	};
 }

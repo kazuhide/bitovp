@@ -34,6 +34,7 @@ function record(index) {
 
 test("forwards encoded keys and splits AWS deliveries by record count", async () => {
 	const records = Array.from({ length: 51 }, (_, index) => record(index));
+	records[0].s3.object.versionId = "a.1+V4/reserved-chars";
 	const posted = [];
 	const handler = createHandler({
 		env,
@@ -196,7 +197,7 @@ test("Pub/Sub forwards only the configured topic's finalized object identity", a
 		kind: "storage#object",
 		name: "in/映像 +%20.mp4",
 		bucket: "fixture",
-		generation: "123",
+		generation: "123456789012345678",
 		size: "1234",
 	};
 	const attributes = {
@@ -291,4 +292,17 @@ test("Event Grid forwards committed block blobs from the configured storage acco
 		/HTTP 409/,
 	);
 	assert.equal(sent, 1);
+	await assert.rejects(
+		handler({
+			...event,
+			data: { ...data, versionId: { diagnostics: "private" } },
+		}),
+		/Invalid Blob version ID/,
+	);
+	data.versionId = "2026-12-13T09:14:08.0000000Z";
+	await assert.rejects(
+		handler({ ...event, data: { ...data, diagnostics: "private" } }),
+		/HTTP 409/,
+	);
+	assert.equal(sent, 2);
 });

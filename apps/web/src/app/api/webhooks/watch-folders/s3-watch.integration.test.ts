@@ -369,9 +369,6 @@ describe.runIf(appUrl && adminUrl)(
 					);
 				return { job, arm };
 			}
-			await prisma.appSetting.create({
-				data: { key: FEATURE_FLAGS_KEY, value: { qcVmaf: true } },
-			});
 			const qc = await original("QC_FAILED");
 			const override = () =>
 				overrideQc(new Request("http://test/qc-override", { method: "POST" }), {
@@ -392,6 +389,25 @@ describe.runIf(appUrl && adminUrl)(
 				},
 			});
 			const beforeHeads = scope.head.mock.calls.length;
+			scope.head.mockResolvedValueOnce({
+				size: 100,
+				lastModified: new Date(9).toISOString(),
+			});
+			const stale = await measure(report.id);
+			expect(stale.status).toBe(409);
+			expect(await stale.json()).toMatchObject({
+				details: { code: "WATCH_SOURCE_CHANGED" },
+			});
+			expect(scope.measure).not.toHaveBeenCalled();
+			expect(
+				await prisma.vmafJob.findUnique({ where: { id: report.id } }),
+			).toMatchObject({
+				triggerKey: autoTriggerKey(qc.job.id),
+				status: "ERROR",
+			});
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: qc.job.id } }),
+			).toMatchObject({ status: "QC_FAILED", queueGeneration: 0 });
 			const superseding = await prisma.watchedObject.create({
 				data: {
 					watchRuleId: rule.id,
@@ -403,7 +419,9 @@ describe.runIf(appUrl && adminUrl)(
 					createdAt: new Date(Date.now() + 1000),
 				},
 			});
-			for (const response of [await override(), await measure(report.id)]) {
+			const refusedOverride = await override();
+			expect(scope.head).toHaveBeenCalledTimes(beforeHeads + 1);
+			for (const response of [refusedOverride, await measure(report.id)]) {
 				expect(response.status).toBe(409);
 				expect(await response.json()).toMatchObject({
 					details: { code: "WATCH_SOURCE_CHANGED" },
@@ -413,7 +431,14 @@ describe.runIf(appUrl && adminUrl)(
 			const resumed = await measure(report.id);
 			expect(resumed.status).toBe(201);
 			expect(scope.measure).toHaveBeenCalledOnce();
-			expect(scope.head).toHaveBeenCalledTimes(beforeHeads);
+			expect(scope.head).toHaveBeenCalledTimes(beforeHeads + 3);
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: qc.job.id } }),
+			).toMatchObject({
+				status: "AWAITING_QC",
+				queueGeneration: 1,
+				watchContinuationId: null,
+			});
 			expect((await qc.arm()).status).toBe(409);
 			const replacement = (await resumed.json()).id;
 			await prisma.vmafJob.update({
@@ -447,7 +472,7 @@ describe.runIf(appUrl && adminUrl)(
 				).toMatchObject({
 					status: "QC_FAILED",
 					qcOverriddenAt: null,
-					queueGeneration: 0,
+					queueGeneration: 1,
 				});
 			}
 			await checkBlocked("WATCH_UPLOAD_CHANGED");
@@ -483,6 +508,9 @@ describe.runIf(appUrl && adminUrl)(
 					slug: org,
 				})),
 			});
+			await prisma.appSetting.create({
+				data: { key: FEATURE_FLAGS_KEY, value: { qcVmaf: true } },
+			});
 			({ id: credentialId } = await prisma.credential.create({
 				data: {
 					provider: "AWS_S3",
@@ -497,6 +525,8 @@ describe.runIf(appUrl && adminUrl)(
 
 		beforeEach(async () => {
 			scope.role = "OPERATOR";
+			scope.head.mockReset();
+			scope.measure.mockReset();
 			({ id } = await prisma.watchRule.create({
 				data: {
 					name: randomUUID(),
@@ -561,7 +591,7 @@ describe.runIf(appUrl && adminUrl)(
 			({ token } = await (await issueRequest()).json());
 			const name = "in/映像+%20.mp4";
 			const bucket = "source-bucket";
-			const generation = "123456789012345678";
+			const generation = "1724800000000000";
 			const metadata = {
 				kind: "storage#object",
 				name,
@@ -598,6 +628,7 @@ describe.runIf(appUrl && adminUrl)(
 						blobType: "BlockBlob",
 						contentLength: 2048,
 						eTag: "0x123",
+						versionId: "2026-12-13T09:14:08.0000000Z",
 						url:
 							"https://" +
 							account +
@@ -636,9 +667,91 @@ describe.runIf(appUrl && adminUrl)(
 			});
 			expect(row.s3Event).toEqual(
 				azure
-					? { provider: "AZURE_BLOB", accountName: "sample", etag: "0x123" }
+					? {
+							provider: "AZURE_BLOB",
+							accountName: "sample",
+							etag: "0x123",
+							versionId: blob("sample").data.versionId,
+						}
 					: { provider: "GCS_SERVICE_ACCOUNT", generation },
 			);
+			// Keep the exact string for a generation beyond safe JS integers.
+			// Only full-reference downloads require the SDK to pin it numerically.
+			if (!azure) {
+				const next = structuredClone(gcs);
+				const name = "in/large-generation.mp4";
+				const generation = "123456789012345678";
+				next.data.message.attributes.objectId = name;
+				next.data.message.attributes.objectGeneration = generation;
+				next.data.message.data = Buffer.from(
+					JSON.stringify({ ...metadata, name, generation }),
+				).toString("base64");
+				expect(await (await send(next)).json()).toEqual({ accepted: 1 });
+				expect(
+					(
+						await prisma.watchedObject.findFirstOrThrow({
+							where: { watchRuleId: id, objectKey: name },
+						})
+					).s3Event,
+				).toEqual({ provider: "GCS_SERVICE_ACCOUNT", generation });
+			}
+			const { plan, steps } = blockedVmafFixture();
+			const job = await prisma.encodingJob.create({
+				data: {
+					name: triggerMode,
+					status: "QC_FAILED",
+					createdBy: "worker:watch-sweep",
+					plan,
+					stepLog: JSON.parse(JSON.stringify(steps)),
+				},
+			});
+			await prisma.watchedObject.update({
+				where: { id: row.id },
+				data: { state: "SUBMITTED", encodingJobId: job.id },
+			});
+			const report = await prisma.vmafJob.create({
+				data: {
+					encodingJobId: job.id,
+					mode: "VOD",
+					model: "vmaf_v0.6.1",
+					status: "ERROR",
+					triggerKey: autoTriggerKey(job.id),
+				},
+			});
+			const measure = () =>
+				retryMeasurement(
+					new Request("http://test/measure", { method: "POST" }),
+					{ params: Promise.resolve({ id: report.id }) },
+				);
+			const current = azure
+				? {
+						size: 2048,
+						etag: '"0x123"',
+						versionId: blob("sample").data.versionId,
+					}
+				: { size: 2048, generation };
+			const changes = azure
+				? [{ versionId: "another" }, { etag: "0xdead" }]
+				: [{ generation: "1724800000000001" }];
+			for (const alteration of changes) {
+				scope.head.mockResolvedValueOnce({ ...current, ...alteration });
+				const changed = await measure();
+				expect(changed.status).toBe(409);
+				expect(await changed.json()).toMatchObject({
+					details: { code: "WATCH_SOURCE_CHANGED" },
+				});
+				expect(scope.measure).not.toHaveBeenCalled();
+			}
+			scope.head.mockResolvedValueOnce(current);
+			expect((await measure()).status).toBe(201);
+			expect(scope.measure).toHaveBeenCalledOnce();
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: job.id } }),
+			).toMatchObject({ status: "AWAITING_QC", queueGeneration: 1 });
+			await prisma.encodingJob.update({
+				where: { id: job.id },
+				data: { status: "FINISHED" },
+			});
 			if (azure) {
 				await prisma.credential.update({
 					where: { id: credential.id },
@@ -772,9 +885,15 @@ describe.runIf(appUrl && adminUrl)(
 		it("serializes re-arm and linked retry for event and poll uploads and preserves S3 identity", async () => {
 			vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 			scope.head.mockImplementation(async ({ key }: { key: string }) => {
+				if (key === source.objectKey)
+					return {
+						size: 2048,
+						etag: '"abcdef-2"',
+						versionId: "sample-version",
+					};
 				const object = objects.get(key);
 				if (!object) throw new Error("Unknown fixture key");
-				return object;
+				return { ...object, etag: '"current"' };
 			});
 			expect((await send({ Records: [mainRecord] })).status).toBe(202);
 			const source = await prisma.watchedObject.findFirstOrThrow({

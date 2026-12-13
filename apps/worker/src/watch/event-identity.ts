@@ -1,10 +1,9 @@
-import { watchEventTriggerFor } from "@bitovp/core";
+import { compareWatchEvent, watchEventIdentity } from "@bitovp/core";
 import {
 	describeStorageError,
 	type ObjectIdentity,
 	UnsupportedBrowseError,
 } from "@bitovp/storage";
-import { z } from "zod";
 
 export type WatchSource =
 	| {
@@ -31,25 +30,6 @@ type VerificationFailure = {
 	state: "SKIPPED" | "ERROR";
 	reason: string;
 };
-
-// Preserve already committed AWS receipts, which predate the provider tag.
-const identity = z.union([
-	z.strictObject({
-		provider: z.literal("GCS_SERVICE_ACCOUNT"),
-		generation: z.string().regex(/^[1-9]\d{0,19}$/),
-	}),
-	z.strictObject({
-		provider: z.literal("AZURE_BLOB"),
-		accountName: z.string().regex(/^[a-z0-9]{3,24}$/),
-		etag: z.string().regex(/^0x[\da-f]+$/i),
-	}),
-	z.strictObject({
-		provider: z.literal("AWS_S3").default("AWS_S3"),
-		etag: z.string().min(1),
-		versionId: z.string().min(1).optional(),
-		sequencer: z.string().optional(),
-	}),
-]);
 
 export function watchReadFailure(error: unknown): VerificationFailure {
 	const { status } = describeStorageError(error);
@@ -82,20 +62,13 @@ export async function verifyWatchObject(
 	head: (source: WatchSource) => Promise<ObjectIdentity>,
 ): Promise<VerificationFailure | null> {
 	const { size } = observation;
-	const parsed = identity.safeParse(observation.s3Event);
-	if (
-		size === null ||
-		size <= 0n ||
-		!parsed.success ||
-		parsed.data.provider !== rule.credential.provider ||
-		watchEventTriggerFor(parsed.data.provider) !== rule.triggerMode
-	) {
+	const event = watchEventIdentity(rule, observation);
+	if (!event || size === null) {
 		return {
 			state: "ERROR",
 			reason: "Upload identity is missing or does not match this rule.",
 		};
 	}
-	const event = parsed.data;
 	let current: ObjectIdentity;
 	try {
 		current = await head(
@@ -106,23 +79,14 @@ export async function verifyWatchObject(
 	} catch (error) {
 		return watchReadFailure(error);
 	}
-	const actual =
-		event.provider === "GCS_SERVICE_ACCOUNT"
-			? current.generation
-			: current.etag?.replace(/^"(.*)"$/, "$1");
-	if (!actual || !Number.isSafeInteger(current.size)) {
+	const result = compareWatchEvent(event, size, current);
+	if (result === "unverified") {
 		return {
 			state: "ERROR",
 			reason: "Storage did not return an object identity.",
 		};
 	}
-	const expected =
-		event.provider === "GCS_SERVICE_ACCOUNT" ? event.generation : event.etag;
-	if (
-		actual !== expected ||
-		BigInt(current.size) !== size ||
-		(event.provider === "AWS_S3" && current.versionId !== event.versionId)
-	) {
+	if (result === "changed") {
 		return {
 			state: "SKIPPED",
 			reason: "The object has changed since this upload event.",

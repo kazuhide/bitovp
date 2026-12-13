@@ -323,6 +323,14 @@ distinguished by polling. A replacement seen at the same time or later
 blocks recovery of the older upload, even while the replacement is still
 waiting for stability checks.
 
+Keep the original file and its Watch Folder history available through any
+full-reference VMAF measurement, including retries and new VMAF Lab reports.
+bitovp checks the current object before accepting the measurement, even
+between polling passes. If the original upload cannot be verified or the
+storage driver cannot pin the reference for download, the report cannot
+start. **Deliver anyway** and Banding-only measurements use the existing
+outputs and do not need to read the input.
+
 If the console closes during a retry or a QC override, check the existing
 job first. After an interrupted queue handoff the worker can return an
 unclaimed attempt to its previous failure state. Retry or approve the
@@ -340,8 +348,8 @@ before creating a new job. The original watch job can no longer resume.
 An AWS S3 rule can receive completed object uploads through Lambda. The worker
 submits the saved VOD plan within the rule's concurrency limit. [Bitmovin's S3 and Lambda ingest example](https://bitmovin.com/blog/aws-lambda-bitmovin-video-encoder/) · [Amazon S3 event types](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
 
-Give each upload a new key and keep the input available at that key through the
-end of the encoding. Before submission, bitovp uses `HeadObject` to compare the
+Give each upload a new key and keep the input available at that key through
+encoding and reference measurements. Before submission, bitovp uses `HeadObject` to compare the
 current object's ETag, size and version ID with the upload notice. Bitmovin
 receives the key as `inputPath` and reads the object at that key when it fetches
 the input. An optional bucket policy can require `If-None-Match: *` on object
@@ -464,9 +472,11 @@ app.eventGrid("watchUpload", { handler: azureEventGrid });
 
 The receiver accepts one cloud event per request up to 256 KiB. Its HTTP
 202 receipt confirms storage or filtering, including duplicate suppression.
-The worker verifies size and GCS generation or Azure ETag before submission.
+Before submission, retry or re-encoding, bitovp checks the size and the GCS
+generation or Azure account and ETag. If the Azure event includes a Blob
+version ID, the current Blob must also match that version.
 The encoder later reads the key. Keep each upload under a unique key and
-unchanged until encoding finishes. A changed object is skipped. Use a new
+unchanged through encoding and reference measurements. A changed object is skipped. Use a new
 key for its replacement. Keep outputs outside the watched location and
 disable overlapping polling rules before enabling notifications.
 

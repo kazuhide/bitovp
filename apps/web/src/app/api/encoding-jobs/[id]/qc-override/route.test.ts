@@ -218,6 +218,7 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 			},
 			data: {
 				watchHandoff: "QC_OVERRIDE",
+				watchContinuationId: null,
 				queueGeneration: { increment: 1 },
 				qcOverriddenAt: expect.any(Date),
 			},

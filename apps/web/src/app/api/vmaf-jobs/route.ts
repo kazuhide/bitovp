@@ -49,6 +49,14 @@ import {
 	publicVmafTaskSelect,
 	publicVmafTasks,
 } from "@/lib/server/vmaf-task-progress";
+import {
+	isWatchJob,
+	sameWatchAttempt,
+	watchJobFields,
+	watchMeasurementProof,
+	watchRetryConflict,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 const querySchema = z.object({
 	limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -305,7 +313,7 @@ export async function POST(req: Request) {
 		}
 		const job = await ctx.prisma.encodingJob.findUnique({
 			where: { id: encodingJobId },
-			select: { id: true, status: true, plan: true },
+			select: { ...watchJobFields, plan: true },
 		});
 		if (!job) {
 			return jsonError(404, "Not found");
@@ -429,10 +437,15 @@ export async function POST(req: Request) {
 				400,
 				"The HDR model does not match the selected rendition frame rate",
 			);
+		const proof = await watchMeasurementProof(ctx, job, bandingOnly);
 		let created: { id: string };
 		try {
-			created = await ctx.prisma.$transaction(
+			const result = await ctx.prisma.$transaction(
 				async (tx) => {
+					if (proof !== null) {
+						const denied = await watchRetryConflict(tx, job, proof);
+						if (denied) return { denied };
+					}
 					await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${encodingJobId}::uuid FOR UPDATE`;
 					const active = await tx.vmafJob.count({
 						where: { encodingJobId, status: { in: ["PENDING", "RUNNING"] } },
@@ -440,10 +453,15 @@ export async function POST(req: Request) {
 					if (active) throw new Error("VMAF_ALREADY_ACTIVE");
 					const current = await tx.encodingJob.findUnique({
 						where: { id: encodingJobId },
-						select: { status: true },
+						select: watchJobFields,
 					});
 					if (current?.status !== "FINISHED")
 						throw new Error("VMAF_ENCODING_CHANGED");
+					if (
+						(isWatchJob(job) || isWatchJob(current)) &&
+						!sameWatchAttempt(job, current)
+					)
+						return { denied: "WATCH_UPLOAD_CHANGED" as const };
 					if (
 						!(await vmafAccountsMatch(tx, plan.data, {
 							outputs: new Set(
@@ -507,8 +525,13 @@ export async function POST(req: Request) {
 						select: { id: true },
 					});
 				},
-				{ isolationLevel: "Serializable" },
+				{ isolationLevel: proof !== null ? "ReadCommitted" : "Serializable" },
 			);
+			if ("denied" in result)
+				return jsonError(409, watchRetryMessages[result.denied], {
+					code: result.denied,
+				});
+			created = result;
 		} catch (err) {
 			if (err instanceof Error && err.message === "VMAF_AZURE_ACCOUNT_CHANGED")
 				return jsonError(409, vmafAccountConflict);

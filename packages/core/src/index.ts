@@ -1356,6 +1356,11 @@ export {
 	UNVERIFIED_MUXING_CODECS,
 	validatePlan,
 } from "./plan/validate";
+export {
+	canPinWatchReference,
+	compareWatchEvent,
+	watchEventIdentity,
+} from "./plan/watch-event-identity";
 export type {
 	InstantiateWatchPlanInput,
 	InstantiateWatchPlanResult,

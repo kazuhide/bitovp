@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { inspectPollSource, pollSourceConflict } from "./watch-poll-source";
+import { inspectWatchSource, watchSourceConflict } from "./watch-source";
 
 const { open } = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@bitovp/storage", async (original) => ({
@@ -19,6 +19,7 @@ function setup() {
 		contentId: "100:11",
 		size: 100n,
 		mtimeMs: 11,
+		s3Event: null,
 		createdAt: new Date(20),
 		watchRule: {
 			triggerMode: "POLL" as const,
@@ -43,7 +44,7 @@ function setup() {
 		tenant: { organizationId: "org" },
 		prisma: { watchedObject: { findFirst } },
 		credentials: { get, revealVersioned },
-	} as unknown as Parameters<typeof inspectPollSource>[0];
+	} as unknown as Parameters<typeof inspectWatchSource>[0];
 	const headObject = vi
 		.fn()
 		.mockResolvedValue({ size: 100, lastModified: new Date(11).toISOString() });
@@ -52,18 +53,19 @@ function setup() {
 	const replacement = vi.fn().mockResolvedValue(null);
 	const tx = {
 		watchedObject: { findFirst: replacement },
-	} as unknown as Parameters<typeof pollSourceConflict>[0];
+	} as unknown as Parameters<typeof watchSourceConflict>[0];
 	return {
 		ctx,
 		tx,
 		source,
+		findFirst,
 		headObject,
 		dispose,
 		get,
 		revealVersioned,
 		credential,
 		replacement,
-		inspect: () => inspectPollSource(ctx, link, "job"),
+		inspect: () => inspectWatchSource(ctx, link, "job"),
 	};
 }
 afterEach(() => {
@@ -81,14 +83,14 @@ it("bounds HEAD on the exact Azure account and invalidates a changed snapshot af
 		signal: expect.any(AbortSignal),
 	});
 	expect(f.dispose).toHaveBeenCalledOnce();
-	expect(await pollSourceConflict(f.tx, f.source, proof)).toBeNull();
+	expect(await watchSourceConflict(f.tx, f.source, proof)).toBeNull();
 	const changed = structuredClone(f.source);
 	changed.watchRule.credential.updatedAt = new Date(15);
-	expect(await pollSourceConflict(f.tx, changed, proof)).toBe(
+	expect(await watchSourceConflict(f.tx, changed, proof)).toBe(
 		"WATCH_SOURCE_CHANGED",
 	);
 	f.replacement.mockResolvedValue({ id: "newer" });
-	expect(await pollSourceConflict(f.tx, f.source, proof)).toBe(
+	expect(await watchSourceConflict(f.tx, f.source, proof)).toBe(
 		"WATCH_SOURCE_CHANGED",
 	);
 });
@@ -118,6 +120,81 @@ it.each([
 	expect(await f.inspect()).toBe("WATCH_SOURCE_UNVERIFIED");
 	expect(open).not.toHaveBeenCalled();
 	if (kind !== "secret") expect(f.revealVersioned).not.toHaveBeenCalled();
+});
+
+it("checks the Azure event account and Blob version before accepting the original reference", async () => {
+	const f = setup();
+	const source = {
+		...f.source,
+		watchRule: {
+			...f.source.watchRule,
+			triggerMode: "AZURE_EVENT_GRID" as const,
+		},
+		s3Event: {
+			provider: "AZURE_BLOB",
+			accountName: "original",
+			etag: "0xabc",
+			versionId: "v1",
+		},
+	};
+	f.findFirst.mockResolvedValue(source);
+	f.headObject.mockResolvedValue({
+		size: 100,
+		etag: '"0xabc"',
+		versionId: "v1",
+	});
+	const proof = await inspectWatchSource(f.ctx, source, "job", "RETRY_QC");
+	expect(proof).toEqual(source);
+	expect(await watchSourceConflict(f.tx, source, proof)).toBeNull();
+	const changed = {
+		...source,
+		s3Event: { ...source.s3Event, versionId: "v2" },
+	};
+	expect(await watchSourceConflict(f.tx, changed, proof)).toBe(
+		"WATCH_SOURCE_CHANGED",
+	);
+	f.findFirst.mockResolvedValue({
+		...source,
+		s3Event: { ...source.s3Event, accountName: "rotated" },
+	});
+	expect(await f.inspect()).toBe("WATCH_SOURCE_CHANGED");
+	expect(f.headObject).toHaveBeenCalledOnce();
+	f.findFirst.mockResolvedValue({
+		...source,
+		s3Event: { ...source.s3Event, versionId: undefined },
+	});
+	expect(await f.inspect()).toMatchObject({ id: source.id });
+});
+
+it("rejects VMAF-only reads when the driver cannot pin a matching original object", async () => {
+	const f = setup();
+	expect(await f.inspect()).toEqual(f.source);
+	expect(await inspectWatchSource(f.ctx, f.source, "job", "RETRY_QC")).toBe(
+		"WATCH_SOURCE_UNVERIFIED",
+	);
+	const credential = {
+		provider: "GCS_SERVICE_ACCOUNT",
+		updatedAt: new Date(10),
+	};
+	const generation = "123456789012345678";
+	const source = {
+		...f.source,
+		watchRule: {
+			...f.source.watchRule,
+			triggerMode: "GCS_PUBSUB",
+			azureAccountName: null,
+			credential,
+		},
+		s3Event: { provider: credential.provider, generation },
+	};
+	f.findFirst.mockResolvedValue(source);
+	f.get.mockResolvedValue({ ...credential, organizationId: "org", config: {} });
+	f.revealVersioned.mockResolvedValue({ ...credential, secret: "{}" });
+	f.headObject.mockResolvedValue({ size: 100, generation });
+	expect(await f.inspect()).toEqual(source);
+	expect(await inspectWatchSource(f.ctx, source, "job", "MEASURE")).toBe(
+		"WATCH_SOURCE_UNVERIFIED",
+	);
 });
 it.each([
 	[100, 12, "WATCH_SOURCE_CHANGED"],

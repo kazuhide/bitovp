@@ -3,12 +3,12 @@ import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
 import type { getServerContext } from "./context";
 import { unclaimedVodAttempt } from "./vod-enqueue";
 import {
-	inspectPollSource,
-	type PollCheck,
-	pollSourceConflict,
+	inspectWatchSource,
 	uploadId,
+	type WatchSourceProof,
 	watchReceiptFields,
-} from "./watch-poll-source";
+	watchSourceConflict,
+} from "./watch-source";
 
 type Upload = Pick<WatchedObject, "watchRuleId" | "objectKey" | "contentId">;
 
@@ -28,9 +28,9 @@ export const pendingWatchWork = {
 
 export const watchRetryMessages = {
 	WATCH_SOURCE_CHANGED:
-		"The watched file was replaced or its upload history is ambiguous. Wait for the latest upload to pass the rule's stability checks.",
+		"The watched file was replaced or its upload history is ambiguous. Check the latest upload and use a new key for each file.",
 	WATCH_SOURCE_UNVERIFIED:
-		"The current watched file could not be verified. Check the storage account, object size and modification time before retrying.",
+		"The current watched file could not be verified. Check storage access and confirm the original upload is still available before retrying.",
 	WATCH_RECEIPT_MISSING:
 		"This watch-folder job has lost its upload history. Check for a replacement job and verify the source and outputs before creating a new job.",
 	WATCH_UPLOAD_CHANGED:
@@ -49,6 +49,7 @@ export const watchJobFields = {
 	createdBy: true,
 	queueGeneration: true,
 	watchHandoff: true,
+	watchContinuationId: true,
 	watchedObjects: { select: { id: true, watchRuleId: true }, take: 2 },
 } satisfies Prisma.EncodingJobSelect;
 
@@ -74,11 +75,36 @@ export function sameWatchAttempt(before: WatchJob, current: WatchJob) {
 		before.status === current.status &&
 		before.queueGeneration === current.queueGeneration &&
 		before.watchHandoff === current.watchHandoff &&
+		before.watchContinuationId === current.watchContinuationId &&
 		before.watchedObjects.length === current.watchedObjects.length &&
 		before.watchedObjects.length <= 1 &&
 		before.watchedObjects[0]?.id === current.watchedObjects[0]?.id &&
 		before.watchedObjects[0]?.watchRuleId ===
 			current.watchedObjects[0]?.watchRuleId
+	);
+}
+
+/** A fresh measurement on a finished job does not reserve an encoding
+ * slot. Full-reference measurements still read the watched input. */
+export async function watchMeasurementProof(
+	ctx: Awaited<ReturnType<typeof getServerContext>>,
+	job: WatchJob,
+	outputOnly: boolean,
+): Promise<WatchSourceProof | "OUTPUT_ONLY" | null> {
+	if (
+		(job.status !== "QC_FAILED" && job.status !== "FINISHED") ||
+		!isWatchJob(job)
+	)
+		return null;
+	if (outputOnly) return job.status === "QC_FAILED" ? "OUTPUT_ONLY" : null;
+	const [link] = job.watchedObjects;
+	if (!link || job.watchedObjects.length !== 1)
+		return "WATCH_SOURCE_UNVERIFIED";
+	return inspectWatchSource(
+		ctx,
+		link,
+		job.id,
+		job.status === "FINISHED" ? "MEASURE" : "RETRY_QC",
 	);
 }
 
@@ -109,14 +135,16 @@ export async function claimVodRecovery(
 	}
 	const handoff = status === "ERROR" ? "RETRY" : "QC_OVERRIDE";
 	const proof =
-		status === "ERROR" ? await inspectPollSource(ctx, link, job.id) : undefined;
+		status === "ERROR"
+			? await inspectWatchSource(ctx, link, job.id)
+			: "OUTPUT_ONLY";
 	return prisma.$transaction(
 		async (tx) => {
 			const conflict = await watchRetryConflict(tx, job, proof);
 			if (conflict) return { conflict };
 			const { count } = await tx.encodingJob.updateMany({
 				where: { ...where, watchHandoff: null, attemptClaimedAt: null },
-				data: { ...data, watchHandoff: handoff },
+				data: { ...data, watchHandoff: handoff, watchContinuationId: null },
 			});
 			return { count, handoff };
 		},
@@ -164,7 +192,7 @@ export function latestWatchRearm(tx: AppTransactionClient, source: Upload) {
 export async function watchRetryConflict(
 	tx: AppTransactionClient,
 	job: WatchJob,
-	proof?: PollCheck,
+	proof: WatchSourceProof | "OUTPUT_ONLY",
 ): Promise<WatchConflict | null> {
 	const { id: encodingJobId, organizationId, watchedObjects } = job;
 	const [link] = watchedObjects;
@@ -179,7 +207,8 @@ export async function watchRetryConflict(
 		WHERE id = ${link.watchRuleId}::uuid AND "organizationId" = ${organizationId}::uuid
 		FOR UPDATE`;
 	if (!rule) return "WATCH_UPLOAD_CHANGED";
-	if (!rule.enabled) return "WATCH_RULE_DISABLED";
+	const measurement = job.status === "FINISHED";
+	if (!measurement && !rule.enabled) return "WATCH_RULE_DISABLED";
 	// Use a fresh READ COMMITTED snapshot after a concurrent re-arm, reset or
 	// rule deletion. Losing the original link cannot authorize this retry.
 	const source = await tx.watchedObject.findFirst({
@@ -192,7 +221,9 @@ export async function watchRetryConflict(
 		},
 		select: watchReceiptFields,
 	});
-	if (!source || !(await isCurrentWatchUpload(tx, source, link.id)))
+	if (!source) return "WATCH_UPLOAD_CHANGED";
+	if (measurement) return watchSourceConflict(tx, source, proof);
+	if (!(await isCurrentWatchUpload(tx, source, link.id)))
 		return "WATCH_UPLOAD_CHANGED";
 	// Match the worker's admission checks. Even an unlinked SUBMITTED row
 	// holds a slot, and a newer POLL upload can still occupy the same key.
@@ -208,11 +239,7 @@ export async function watchRetryConflict(
 	if (active.length >= rule.maxConcurrentJobs) return "WATCH_RULE_CAPACITY";
 	if (active.some(({ objectKey }) => objectKey === source.objectKey))
 		return "WATCH_OBJECT_BUSY";
-	return pollSourceConflict(
-		tx,
-		source,
-		job.status === "ERROR" ? (proof ?? "WATCH_SOURCE_UNVERIFIED") : undefined,
-	);
+	return watchSourceConflict(tx, source, proof);
 }
 
 async function isCurrentWatchUpload(

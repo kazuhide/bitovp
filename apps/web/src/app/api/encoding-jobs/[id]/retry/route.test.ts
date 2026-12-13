@@ -8,6 +8,7 @@ import {
 import type { VodInputTimelinePlacedClip } from "@bitovp/core/vod-input-timeline";
 import { buildPlan, DEFAULT_WIZARD_STATE } from "@bitovp/core/wizard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const findUnique = vi.fn();
 const findPreset = vi.fn();
@@ -17,6 +18,11 @@ const queueAdd = vi.fn();
 const lockRule = vi.fn();
 const findReceipt = vi.fn();
 const findReceipts = vi.fn();
+const inspectReceipt = vi.fn();
+const headObject = vi.fn();
+vi.mock("@/lib/server/storage", () => ({
+	browserForCredentialId: async () => ({ headObject }),
+}));
 const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
 	run({
 		$queryRaw: lockRule,
@@ -28,7 +34,7 @@ const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
-			watchedObject: { findFirst: async () => null },
+			watchedObject: { findFirst: inspectReceipt },
 			encodingJob: {
 				findUnique: async (args: unknown) => {
 					const row = await findUnique(args);
@@ -208,6 +214,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		"disabled rule",
 		"full rule",
 		"same key",
+		"replaced upload",
 		"latest failure",
 		"queue unavailable",
 	] as const)("checks the current watch upload under its tenant rule lock before claiming a retry (%s)", async (scenario) => {
@@ -234,12 +241,19 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 					],
 		);
 		const source = {
+			...watchSourceFixture(),
+			id: link.id,
 			watchRuleId,
-			watchRule: { triggerMode: "AWS_S3_EVENT" },
 			objectKey: "in/one.mp4",
-			contentId: "200:99#rearm-1#rearm-2",
+			contentId: "s3-upload#rearm-1#rearm-2",
 			createdAt: new Date(2),
 		};
+		inspectReceipt.mockResolvedValue(source);
+		headObject.mockResolvedValue(
+			scenario === "replaced upload"
+				? { ...watchHeadFixture(), versionId: "later" }
+				: watchHeadFixture(),
+		);
 		findReceipts.mockImplementation(async ({ select }) =>
 			select.objectKey
 				? [
@@ -286,6 +300,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 				"disabled rule": "WATCH_RULE_DISABLED",
 				"full rule": "WATCH_RULE_CAPACITY",
 				"same key": "WATCH_OBJECT_BUSY",
+				"replaced upload": "WATCH_SOURCE_CHANGED",
 			};
 			expect(await response.json()).toMatchObject({
 				details: { code: conflicts[scenario] ?? "WATCH_UPLOAD_CHANGED" },
@@ -328,7 +343,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(findReceipt.mock.calls[1]?.[0].where).toEqual({
 			watchRuleId,
 			objectKey: source.objectKey,
-			contentId: { startsWith: "200:99#rearm-" },
+			contentId: { startsWith: "s3-upload#rearm-" },
 		});
 		expect(updateMany.mock.calls[0]?.[0].where).toMatchObject({
 			id: ID,
@@ -339,6 +354,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		});
 		expect(updateMany.mock.calls[0]?.[0].data).toMatchObject({
 			watchHandoff: "RETRY",
+			watchContinuationId: null,
 			queueGeneration: { increment: 1 },
 		});
 		expect(queueAdd).toHaveBeenCalledWith(

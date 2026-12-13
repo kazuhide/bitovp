@@ -10,10 +10,10 @@ import {
 	validationError,
 } from "@/lib/server/http";
 import {
-	inspectPollSource,
-	pollSourceConflict,
+	inspectWatchSource,
 	watchReceiptFields,
-} from "@/lib/server/watch-poll-source";
+	watchSourceConflict,
+} from "@/lib/server/watch-source";
 import {
 	latestWatchRearm,
 	pendingWatchWork,
@@ -59,7 +59,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 	}
 	try {
 		const ctx = await getServerContext();
-		const proof = await inspectPollSource(ctx, {
+		const proof = await inspectWatchSource(ctx, {
 			id: parsed.data.objectId,
 			watchRuleId: id,
 		});
@@ -112,7 +112,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 						`This object already has a ${pending.state} row pending or in flight — re-arming again would bill twice for one file`,
 					);
 				}
-				const conflict = await pollSourceConflict(tx, source, proof);
+				const conflict = await watchSourceConflict(tx, source, proof);
 				if (conflict)
 					return jsonError(409, watchRetryMessages[conflict], {
 						code: conflict,

@@ -202,16 +202,29 @@ function eventGridUpload(event) {
 	const { topic, subject, eventType } = event;
 	if (!eventType) throw new Error("Expected an Event Grid event");
 	if (eventType !== "Microsoft.Storage.BlobCreated") return null;
-	const { api, blobType, contentLength, eTag, url } = event.data ?? {};
+	const { api, blobType, contentLength, eTag, url, versionId } =
+		event.data ?? {};
 	if (!api || !blobType || typeof url !== "string" || /[?#]/.test(url))
 		throw new Error("Expected a Blob Storage event");
+	if (
+		versionId != null &&
+		(typeof versionId !== "string" || !versionId || versionId.length > 1024)
+	)
+		throw new Error("Invalid Blob version ID");
 	if (blobType !== "BlockBlob" || !["PutBlob", "PutBlockList"].includes(api))
 		return null;
 	return {
 		topic,
 		subject,
 		eventType,
-		data: { api, blobType, contentLength, eTag, url },
+		data: {
+			api,
+			blobType,
+			contentLength,
+			eTag,
+			url,
+			...(versionId ? { versionId } : {}),
+		},
 	};
 }
 

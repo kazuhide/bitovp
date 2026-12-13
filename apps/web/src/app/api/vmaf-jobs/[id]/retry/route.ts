@@ -26,6 +26,7 @@ import {
 	isWatchJob,
 	sameWatchAttempt,
 	watchJobFields,
+	watchMeasurementProof,
 	watchRetryConflict,
 	watchRetryMessages,
 } from "@/lib/server/watch-upload";
@@ -50,24 +51,30 @@ export async function POST(_req: Request, { params }: RouteParams) {
 	const invalid = invalidIdResponse(id);
 	if (invalid) return invalid;
 	try {
-		const { prisma } = await getServerContext();
+		const ctx = await getServerContext();
+		const { prisma } = ctx;
 		const pointer = await prisma.vmafJob.findUnique({
 			where: { id },
-			select: { encodingJobId: true, encodingJob: { select: watchJobFields } },
+			select: {
+				encodingJobId: true,
+				params: true,
+				encodingJob: { select: watchJobFields },
+			},
 		});
 		if (!pointer) return jsonError(404, "Not found");
 		if (!pointer.encodingJobId || !pointer.encodingJob)
 			return jsonError(409, "The encoding job is no longer available");
 		const encodingJobId = pointer.encodingJobId;
 		const expected = pointer.encodingJob;
-		const watchResume = expected.status === "QC_FAILED" && isWatchJob(expected);
+		const outputOnly = isBandingOnly(pointer.params);
+		const proof = await watchMeasurementProof(ctx, expected, outputOnly);
 		const queue = getVmafQueue();
 		const created = await prisma.$transaction(
 			async (tx) => {
 				// WatchRule precedes EncodingJob for every reactivation. The
 				// following reads must see admissions committed while we waited.
-				if (watchResume) {
-					const denied = await watchRetryConflict(tx, expected);
+				if (proof !== null) {
+					const denied = await watchRetryConflict(tx, expected, proof);
 					if (denied)
 						throw new RetryConflict(watchRetryMessages[denied], denied);
 				}
@@ -83,9 +90,12 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				if (!row || row.encodingJobId !== encodingJobId || !row.encodingJob)
 					throw new RetryConflict("The encoding job is no longer available");
 				if (
-					(expected.status === "QC_FAILED" ||
-						row.encodingJob.status === "QC_FAILED") &&
-					!sameWatchAttempt(expected, row.encodingJob)
+					((expected.status === "QC_FAILED" ||
+						row.encodingJob.status === "QC_FAILED" ||
+						isWatchJob(expected) ||
+						isWatchJob(row.encodingJob)) &&
+						!sameWatchAttempt(expected, row.encodingJob)) ||
+					(isWatchJob(expected) && outputOnly !== isBandingOnly(row.params))
 				) {
 					throw new RetryConflict(
 						watchRetryMessages.WATCH_UPLOAD_CHANGED,
@@ -222,14 +232,47 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					},
 					select: { id: true },
 				});
-				if (blocked)
+				const watchResume = blocked && isWatchJob(job);
+				const releaseGate = {
+					status: "AWAITING_QC" as const,
+					error: null,
+					qcVerdict: DB_NULL,
+				};
+				if (watchResume) {
+					// An old post-QC delivery can still arrive after a retry.
+					// Advance its generation as we transfer gate ownership.
+					const admitted = await tx.encodingJob.updateMany({
+						where: {
+							id: encodingJobId,
+							status: "QC_FAILED",
+							queueGeneration: job.queueGeneration,
+							watchHandoff: null,
+							attemptClaimedAt: null,
+						},
+						data: {
+							...releaseGate,
+							queueGeneration: { increment: 1 },
+							watchContinuationId: null,
+						},
+					});
+					if (admitted.count !== 1)
+						throw new RetryConflict(
+							watchRetryMessages.WATCH_UPLOAD_CHANGED,
+							"WATCH_UPLOAD_CHANGED",
+						);
+				} else if (blocked) {
 					await tx.encodingJob.update({
 						where: { id: encodingJobId },
-						data: { status: "AWAITING_QC", error: null, qcVerdict: DB_NULL },
+						data: releaseGate,
 					});
-				return { ...next, blocked };
+				}
+				return {
+					...next,
+					blocked,
+					watchGeneration: watchResume ? job.queueGeneration + 1 : null,
+				};
 			},
-			{ isolationLevel: watchResume ? "ReadCommitted" : "Serializable" },
+			{ isolationLevel: proof !== null ? "ReadCommitted" : "Serializable" },
 		);
 		try {
 			await queue.add(
@@ -250,7 +293,18 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				});
 				if (created.blocked && failed.count)
 					await tx.encodingJob.updateMany({
-						where: { id: encodingJobId, status: "AWAITING_QC" },
+						where: {
+							id: encodingJobId,
+							status: "AWAITING_QC",
+							...(created.watchGeneration !== null
+								? {
+										queueGeneration: created.watchGeneration,
+										watchHandoff: null,
+										watchContinuationId: null,
+										attemptClaimedAt: null,
+									}
+								: {}),
+						},
 						data: { status: "QC_FAILED", error: "VMAF enqueue failed" },
 					});
 			});

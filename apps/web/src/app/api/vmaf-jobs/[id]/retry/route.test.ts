@@ -2,6 +2,7 @@ import { compilePlan, encodingPlanSchema, initStepLog } from "@bitovp/core";
 import { autoTriggerKey } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { blockedVmafFixture } from "@/test/blocked-vmaf";
+import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const ID = "00000000-0000-4000-8000-000000000011";
 const JOB = "00000000-0000-4000-8000-000000000022";
@@ -19,6 +20,11 @@ const queryRaw = vi.fn();
 const credentialFindMany = vi.fn();
 const findReceipt = vi.fn();
 const findReservations = vi.fn();
+const inspectReceipt = vi.fn();
+const headObject = vi.fn();
+vi.mock("@/lib/server/storage", () => ({
+	browserForCredentialId: async () => ({ headObject }),
+}));
 const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
 	fn({
 		$queryRaw: queryRaw,
@@ -31,6 +37,7 @@ const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			watchedObject: { findFirst: inspectReceipt },
 			vmafJob: { findUnique: pointer },
 			$transaction: transaction,
 		},
@@ -93,6 +100,10 @@ describe("local VMAF-only retry", () => {
 		"lost link",
 		"new link",
 		"new attempt",
+		"changed version",
+		"changed purpose",
+		"queue failed",
+		"generation lost",
 	] as const)("guards watch gate reactivation before transferring the automatic trigger (%s)", async (scenario) => {
 		const job = {
 			...row().encodingJob,
@@ -104,7 +115,11 @@ describe("local VMAF-only retry", () => {
 			scenario === "new link"
 				? { ...job, createdBy: "session", watchedObjects: [] }
 				: job;
-		pointer.mockResolvedValue({ encodingJobId: JOB, encodingJob: initial });
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: initial,
+			params: scenario === "changed purpose" ? { kind: "BANDING" } : {},
+		});
 		findUnique.mockResolvedValue(
 			row({
 				encodingJob: {
@@ -115,18 +130,44 @@ describe("local VMAF-only retry", () => {
 			}),
 		);
 		queryRaw.mockResolvedValue([{ enabled: true, maxConcurrentJobs: 1 }]);
+		inspectReceipt.mockResolvedValue(watchSourceFixture());
+		headObject.mockResolvedValue(
+			scenario === "changed version"
+				? { ...watchHeadFixture(), versionId: "later" }
+				: watchHeadFixture(),
+		);
 		findReceipt
-			.mockResolvedValueOnce({
-				watchRuleId: "rule",
-				objectKey: "in/one.mp4",
-				watchRule: { triggerMode: "AWS_S3_EVENT" },
-				contentId: "1:1",
-			})
+			.mockResolvedValueOnce(watchSourceFixture())
 			.mockResolvedValue(null);
+		encodingUpdateMany.mockResolvedValue({
+			count: scenario === "generation lost" ? 0 : 1,
+		});
+		if (scenario === "queue failed")
+			add.mockRejectedValueOnce(new Error("queue failed"));
 		findReservations.mockResolvedValue(
 			scenario === "busy" ? [{ objectKey: "in/two.mp4" }] : [],
 		);
 		const response = await post();
+		if (scenario === "queue failed") {
+			expect(response.status).toBe(500);
+			expect(encodingUpdateMany.mock.calls[1]?.[0]).toMatchObject({
+				where: {
+					id: JOB,
+					status: "AWAITING_QC",
+					queueGeneration: 1,
+					watchHandoff: null,
+					watchContinuationId: null,
+					attemptClaimedAt: null,
+				},
+				data: { status: "QC_FAILED" },
+			});
+			return;
+		}
+		if (scenario === "generation lost") {
+			expect(response.status).toBe(409);
+			expect(add).not.toHaveBeenCalled();
+			return;
+		}
 		if (scenario !== "admitted") {
 			expect(response.status).toBe(409);
 			expect(await response.json()).toMatchObject({
@@ -134,7 +175,9 @@ describe("local VMAF-only retry", () => {
 					code:
 						scenario === "busy"
 							? "WATCH_RULE_CAPACITY"
-							: "WATCH_UPLOAD_CHANGED",
+							: scenario === "changed version"
+								? "WATCH_SOURCE_CHANGED"
+								: "WATCH_UPLOAD_CHANGED",
 				},
 			});
 			expect(claim).not.toHaveBeenCalled();
@@ -150,11 +193,58 @@ describe("local VMAF-only retry", () => {
 		const locks = queryRaw.mock.calls.map(([sql]) => sql.join(""));
 		expect(locks[0]).toMatch(/"WatchRule"[\s\S]+FOR UPDATE/);
 		expect(locks[1]).toMatch(/"EncodingJob".*FOR UPDATE/);
-		expect(encodingUpdate).toHaveBeenCalledWith(
+		expect(encodingUpdateMany).toHaveBeenCalledWith(
 			expect.objectContaining({
-				data: expect.objectContaining({ status: "AWAITING_QC" }),
+				where: expect.objectContaining({
+					status: "QC_FAILED",
+					queueGeneration: 0,
+					watchHandoff: null,
+					attemptClaimedAt: null,
+				}),
+				data: expect.objectContaining({
+					status: "AWAITING_QC",
+					queueGeneration: { increment: 1 },
+					watchContinuationId: null,
+				}),
 			}),
 		);
+	});
+
+	it.each([
+		"missing",
+		"changed",
+		"current",
+		"output only",
+	])("validates the reference for a completed Watch job before retry (%s)", async (scenario) => {
+		const job = {
+			...row().encodingJob,
+			createdBy: "worker:watch-sweep",
+			watchedObjects:
+				scenario === "missing" ? [] : [{ id: "receipt", watchRuleId: "rule" }],
+		};
+		const failed = row({
+			encodingJob: job,
+			params: scenario === "output only" ? { kind: "BANDING" } : {},
+		});
+		pointer.mockResolvedValue(failed);
+		findUnique.mockResolvedValue(failed);
+		queryRaw.mockResolvedValue([{ enabled: false, maxConcurrentJobs: 1 }]);
+		inspectReceipt.mockResolvedValue(watchSourceFixture());
+		headObject.mockResolvedValue(
+			scenario === "changed"
+				? { ...watchHeadFixture(), etag: "later" }
+				: watchHeadFixture(),
+		);
+		findReceipt.mockResolvedValue(watchSourceFixture());
+		const res = await post();
+		const accepted = scenario === "current" || scenario === "output only";
+		expect(res.status).toBe(accepted ? 201 : 409);
+		expect(add).toHaveBeenCalledTimes(accepted ? 1 : 0);
+		expect(create).toHaveBeenCalledTimes(accepted ? 1 : 0);
+		expect(headObject).toHaveBeenCalledTimes(
+			scenario === "changed" || scenario === "current" ? 1 : 0,
+		);
+		expect(encodingUpdateMany).not.toHaveBeenCalled();
 	});
 
 	it.each([

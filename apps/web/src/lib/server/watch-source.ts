@@ -1,4 +1,11 @@
-import { isManagedEditingObjectKey, watchObjectExtension } from "@bitovp/core";
+import { isDeepStrictEqual } from "node:util";
+import {
+	canPinWatchReference,
+	compareWatchEvent,
+	isManagedEditingObjectKey,
+	watchEventIdentity,
+	watchObjectExtension,
+} from "@bitovp/core";
 import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
 import type { getServerContext } from "./context";
 import { browserForCredentialId } from "./storage";
@@ -16,6 +23,7 @@ export const watchReceiptFields = {
 	createdAt: true,
 	size: true,
 	mtimeMs: true,
+	s3Event: true,
 	watchRule: {
 		select: {
 			triggerMode: true,
@@ -31,21 +39,24 @@ export const watchReceiptFields = {
 type Receipt = Prisma.WatchedObjectGetPayload<{
 	select: typeof watchReceiptFields;
 }>;
-type PollConflict = "WATCH_SOURCE_UNVERIFIED" | "WATCH_SOURCE_CHANGED";
-export type PollCheck = Receipt | PollConflict;
+type SourceConflict = "WATCH_SOURCE_UNVERIFIED" | "WATCH_SOURCE_CHANGED";
+export type WatchSourceProof = Receipt | SourceConflict;
 
 const READ_TIMEOUT_MS = 3000;
 
-function hasPollIdentity(source: Receipt) {
+function inRule(source: Receipt) {
 	const { prefix, extensions } = source.watchRule;
 	return (
 		source.objectKey.startsWith(prefix) &&
 		!source.objectKey.endsWith("/") &&
 		!isManagedEditingObjectKey(source.objectKey) &&
 		(!extensions.length ||
-			extensions.includes(watchObjectExtension(source.objectKey))) &&
-		source.size !== null &&
-		source.size > 0n &&
+			extensions.includes(watchObjectExtension(source.objectKey)))
+	);
+}
+
+function hasPollIdentity(source: Receipt) {
+	return (
 		source.mtimeMs !== null &&
 		Number.isSafeInteger(source.mtimeMs) &&
 		source.mtimeMs > 0 &&
@@ -55,28 +66,53 @@ function hasPollIdentity(source: Receipt) {
 
 /** Only operations which may read the input need HEAD. Keep storage I/O
  * outside the rule lock. The locked transaction rechecks the snapshot. */
-export async function inspectPollSource(
+export async function inspectWatchSource(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	link: Pick<WatchedObject, "id" | "watchRuleId">,
 	encodingJobId?: string,
-): Promise<PollCheck> {
+	mode: "ENCODE" | "RETRY_QC" | "MEASURE" = "ENCODE",
+): Promise<WatchSourceProof> {
 	const source = await ctx.prisma.watchedObject.findFirst({
 		where: {
 			id: link.id,
 			watchRuleId: link.watchRuleId,
 			...(encodingJobId ? { encodingJobId } : {}),
-			watchRule: { is: { triggerMode: "POLL", enabled: true } },
+			...(mode !== "MEASURE"
+				? {
+						watchRule: {
+							is: {
+								OR: [
+									{ triggerMode: "POLL", enabled: true },
+									{ triggerMode: { not: "POLL" }, eventEnabled: true },
+								],
+							},
+						},
+					}
+				: {}),
 		},
 		select: watchReceiptFields,
 	});
-	if (!source || !hasPollIdentity(source)) return "WATCH_SOURCE_UNVERIFIED";
-	const { credentialId, bucket, credential, azureAccountName } =
+	if (!source || !inRule(source) || source.size === null || source.size <= 0n)
+		return "WATCH_SOURCE_UNVERIFIED";
+	const { size } = source;
+	const { credentialId, bucket, credential, azureAccountName, triggerMode } =
 		source.watchRule;
 	if (credential.provider === "AZURE_BLOB" && !azureAccountName)
 		return "WATCH_SOURCE_UNVERIFIED";
+	const event =
+		triggerMode === "POLL"
+			? null
+			: watchEventIdentity(source.watchRule, source);
+	if (triggerMode === "POLL" ? !hasPollIdentity(source) : !event)
+		return "WATCH_SOURCE_UNVERIFIED";
+	if (
+		event?.provider === "AZURE_BLOB" &&
+		event.accountName !== azureAccountName
+	)
+		return "WATCH_SOURCE_CHANGED";
 	const controller = new AbortController();
 	let dispose: (() => void) | undefined;
-	const read = async (): Promise<PollCheck> => {
+	const read = async (): Promise<WatchSourceProof> => {
 		const browser = await browserForCredentialId(ctx, credentialId, undefined, {
 			readTimeoutMs: READ_TIMEOUT_MS,
 			expectedCredential: credential,
@@ -92,6 +128,15 @@ export async function inspectPollSource(
 			key: source.objectKey,
 			signal: controller.signal,
 		});
+		const verified =
+			mode === "ENCODE" || canPinWatchReference(credential.provider, current)
+				? source
+				: "WATCH_SOURCE_UNVERIFIED";
+		if (event) {
+			const result = compareWatchEvent(event, size, current);
+			if (result === "unverified") return "WATCH_SOURCE_UNVERIFIED";
+			return result === "match" ? verified : "WATCH_SOURCE_CHANGED";
+		}
 		const modified = Date.parse(current.lastModified ?? "");
 		if (
 			!Number.isSafeInteger(current.size) ||
@@ -100,14 +145,14 @@ export async function inspectPollSource(
 		)
 			return "WATCH_SOURCE_UNVERIFIED";
 		return BigInt(current.size) === source.size && modified === source.mtimeMs
-			? source
+			? verified
 			: "WATCH_SOURCE_CHANGED";
 	};
 	// Some providers cannot abort every request. Bound acquisition and HEAD
 	// together and dispose even a driver which opens after the deadline.
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const timeout = new Promise<PollConflict>((resolve) => {
+		const timeout = new Promise<SourceConflict>((resolve) => {
 			timer = setTimeout(
 				() => resolve("WATCH_SOURCE_UNVERIFIED"),
 				READ_TIMEOUT_MS,
@@ -125,14 +170,7 @@ export async function inspectPollSource(
 
 /** Compare the original poll sightings, not when someone re-armed them.
  * A different upload seen in the same millisecond is ambiguous. */
-export async function pollSourceConflict(
-	tx: AppTransactionClient,
-	source: Receipt,
-	proof?: PollCheck,
-): Promise<PollConflict | null> {
-	const rule = source.watchRule;
-	if (rule.triggerMode !== "POLL")
-		return typeof proof === "object" ? "WATCH_SOURCE_CHANGED" : null;
+async function pollHistoryChanged(tx: AppTransactionClient, source: Receipt) {
 	const root = uploadId(source.contentId);
 	const key = { watchRuleId: source.watchRuleId, objectKey: source.objectKey };
 	const first =
@@ -143,7 +181,7 @@ export async function pollSourceConflict(
 					select: { id: true, createdAt: true, size: true, mtimeMs: true },
 				});
 	if (!first || first.size !== source.size || first.mtimeMs !== source.mtimeMs)
-		return "WATCH_SOURCE_CHANGED";
+		return true;
 	const replacement = await tx.watchedObject.findFirst({
 		where: {
 			...key,
@@ -153,20 +191,33 @@ export async function pollSourceConflict(
 		},
 		select: { id: true },
 	});
-	if (replacement) return "WATCH_SOURCE_CHANGED";
-	// QC reactivation only consumes retained outputs.
-	if (proof === undefined) return null;
+	return !!replacement;
+}
+
+export async function watchSourceConflict(
+	tx: AppTransactionClient,
+	source: Receipt,
+	proof: WatchSourceProof | "OUTPUT_ONLY",
+): Promise<SourceConflict | null> {
+	const rule = source.watchRule;
+	if (rule.triggerMode === "POLL" && (await pollHistoryChanged(tx, source)))
+		return "WATCH_SOURCE_CHANGED";
+	// Manifest override and CAMBI-only measurements never read the input.
+	if (proof === "OUTPUT_ONLY") return null;
 	if (typeof proof === "string") return proof;
 	const checked = proof.watchRule;
 	if (
-		!hasPollIdentity(source) ||
+		!inRule(source) ||
 		proof.id !== source.id ||
 		proof.watchRuleId !== source.watchRuleId ||
 		proof.objectKey !== source.objectKey ||
 		proof.contentId !== source.contentId ||
+		proof.createdAt.getTime() !== source.createdAt.getTime() ||
+		!isDeepStrictEqual(proof.s3Event, source.s3Event) ||
 		proof.size !== source.size ||
 		proof.mtimeMs !== source.mtimeMs ||
 		checked.bucket !== rule.bucket ||
+		checked.triggerMode !== rule.triggerMode ||
 		checked.credentialId !== rule.credentialId ||
 		checked.azureAccountName !== rule.azureAccountName ||
 		checked.credential.provider !== rule.credential.provider ||

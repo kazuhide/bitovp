@@ -23,6 +23,7 @@ import {
 	type WorkOrderReceipt,
 	type WorkOrderReviewedBatch,
 	workOrderCanQueue,
+	workOrderQueueMode,
 } from "./contract";
 import { type IntakeCopy, intakeCopy } from "./copy";
 import { IntakeResults } from "./estimate-view";
@@ -215,7 +216,7 @@ export function IntakeClient() {
 			showReceipts(recovered);
 			setRecoveredJobs(
 				Array.from(recovered.values()).flatMap((entry) =>
-					"resourceId" in entry ? [entry.resourceId] : [],
+					"resourceId" in entry && entry.resourceId ? [entry.resourceId] : [],
 				),
 			);
 			const request = {
@@ -250,18 +251,11 @@ export function IntakeClient() {
 		}
 	}
 
-	function awaitingEnqueue(entries: ReadonlyMap<string, WorkOrderReceipt>) {
-		return Array.from(entries.values()).some(
-			(entry) => entry.status === "unconfirmed",
-		);
-	}
-
 	async function queue(rows: WorkOrderPreviewRow[]) {
 		if (
 			!scopeKey ||
 			!reviewed ||
 			reviewed !== currentReview.current ||
-			awaitingEnqueue(currentReceipts.current) ||
 			inFlight.current ||
 			fileRead.current !== undefined
 		)
@@ -281,7 +275,11 @@ export function IntakeClient() {
 					!key ||
 					row.errors.length ||
 					currentReview.current !== reviewed ||
-					!workOrderCanQueue(digest, currentReceipts.current.get(key))
+					!workOrderCanQueue(
+						digest,
+						currentReceipts.current.get(key),
+						workOrderQueueMode(currentReceipts.current),
+					)
 				)
 					return;
 				setWorking(row.id);
@@ -289,7 +287,11 @@ export function IntakeClient() {
 					const receipt = await batch.submit(request, row.id, digest);
 					if (generation !== revision.current) return;
 					showReceipt(key, receipt);
-					if (receipt.status === "unconfirmed") return;
+					if (
+						receipt.status === "unconfirmed" ||
+						receipt.status === "quarantined"
+					)
+						return;
 					if (receipt.status === "failed") {
 						setError(`${row.id} · ${copy.queueFailed} (${receipt.jobStatus})`);
 						return;
@@ -297,14 +299,27 @@ export function IntakeClient() {
 				} catch (error) {
 					if (generation !== revision.current) return;
 					const code = creationErrorCode(error);
-					if (code === WORK_ORDER_PREVIEW_CHANGED)
-						showReceipt(key, { status: "stale" });
-					else if (
+					if (
+						code === WORK_ORDER_PREVIEW_CHANGED &&
+						error instanceof ApiError &&
+						error.status === 409
+					) {
+						// A rejected retry does not settle the original attempt.
+						showReceipt(key, {
+							status: currentReceipts.current.has(key)
+								? "quarantined"
+								: "stale",
+						});
+					} else if (
 						code === "CREATE_REQUEST_CONFLICT" ||
 						code === WORK_ORDER_RECEIPT_PENDING
 					)
 						showReceipt(key, { status: "quarantined" });
-					else if (code === "CREATE_REQUEST_GONE")
+					else if (
+						code === "CREATE_REQUEST_GONE" &&
+						error instanceof ApiError &&
+						error.status === 410
+					)
 						showReceipt(key, { status: "gone" });
 					else showReceipt(key, { status: "pending", requestSha256: digest });
 					setError(
@@ -602,7 +617,7 @@ export function IntakeClient() {
 					reviewed={reviewed}
 					receipts={receipts}
 					working={working}
-					canSubmit={scopeKey !== null && !awaitingEnqueue(receipts)}
+					canSubmit={scopeKey !== null}
 					queue={queue}
 				/>
 			)}

@@ -8,6 +8,7 @@ import {
 	type WorkOrderReceipt,
 	type WorkOrderReviewedBatch,
 	workOrderCanQueue,
+	workOrderQueueMode,
 } from "./contract";
 import type { IntakeCopy } from "./copy";
 
@@ -120,12 +121,13 @@ export function IntakeResults({
 	queue: (rows: WorkOrderPreviewRow[]) => Promise<void>;
 }) {
 	const { result, request, rowDigests } = reviewed;
+	const queueMode = workOrderQueueMode(receipts);
 	const ready = result.rows.filter((row) => {
 		const key = rowDigests.get(row.id);
 		return (
 			key &&
 			!row.errors.length &&
-			workOrderCanQueue(row.launchDigest, receipts.get(key))
+			workOrderCanQueue(row.launchDigest, receipts.get(key), queueMode)
 		);
 	});
 	const { numeric, currency } = valueFormat(locale, copy);
@@ -175,7 +177,8 @@ export function IntakeResults({
 					const jobId =
 						receipt && "resourceId" in receipt ? receipt.resourceId : undefined;
 					const canQueue =
-						!row.errors.length && workOrderCanQueue(row.launchDigest, receipt);
+						!row.errors.length &&
+						workOrderCanQueue(row.launchDigest, receipt, queueMode);
 					const receiptNotice =
 						receipt?.status === "unconfirmed"
 							? copy.queueUnconfirmed
@@ -185,7 +188,7 @@ export function IntakeResults({
 									? copy.previewChanged
 									: receipt?.status === "quarantined"
 										? copy.receiptQuarantined
-										: receipt?.status === "pending" && !canQueue
+										: receipt?.status === "pending"
 											? copy.receiptPending
 											: undefined;
 					return (
@@ -292,7 +295,9 @@ export function IntakeResults({
 								>
 									{receipt && "jobStatus" in receipt
 										? `${copy.inspectFailed} (${receipt.jobStatus})`
-										: copy.queued}
+										: receipt?.status === "quarantined"
+											? copy.inspectFailed
+											: copy.queued}
 								</Link>
 							) : (
 								<Button

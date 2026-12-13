@@ -65,14 +65,19 @@ export async function registerWorkOrderBatch(
 	// Also recover paid requests accepted before server batches were introduced.
 	const accepted = await prisma.createRequest.findMany({
 		where: { kind: "VOD_JOB", requestKey: { in: keys } },
-		select: { requestKey: true, requestSha256: true },
+		select: { requestKey: true, requestSha256: true, resourceId: true },
 	});
-	for (const { requestKey, requestSha256 } of accepted)
-		seals[requestKey] ??= requestSha256;
-	const rows: Record<string, { requestSha256: string }> = {};
+	const rows: Record<string, { requestSha256: string; resourceId?: string }> =
+		{};
 	for (const key of keys) {
 		const requestSha256 = seals[key];
 		if (requestSha256) rows[key] = { requestSha256 };
+	}
+	// The resource link survives a failed status lookup, but never establishes
+	// delivery or crosses a different launch digest.
+	for (const { requestKey, requestSha256, resourceId } of accepted) {
+		if (!seals[requestKey] || seals[requestKey] === requestSha256)
+			rows[requestKey] = { requestSha256, resourceId };
 	}
 	return { seed, rows };
 }

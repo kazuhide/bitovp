@@ -126,10 +126,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(
 				await registerWorkOrderBatch(tenant, "f".repeat(64), seed, orders),
 			).toBeNull();
+			const resourceId = randomUUID();
 			await recordCreateRequest(
 				tenant,
 				"VOD_JOB",
 				{ requestKey: legacyKey, requestSha256: second },
+				resourceId,
+			);
+			// A conflicting digest must never expose the unrelated job as this row.
+			await recordCreateRequest(
+				tenant,
+				"VOD_JOB",
+				{ requestKey: secondKey, requestSha256: second },
 				randomUUID(),
 			);
 			expect(await open("e".repeat(32))).toEqual({
@@ -137,7 +145,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				rows: {
 					[key]: { requestSha256: winner },
 					[secondKey]: { requestSha256: first },
-					[legacyKey]: { requestSha256: second },
+					[legacyKey]: { requestSha256: second, resourceId },
 				},
 			});
 			const other = createTenantPrismaClient(app, randomUUID());

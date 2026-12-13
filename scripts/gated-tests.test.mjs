@@ -58,7 +58,8 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 385;
+// Includes the two PostgreSQL cases for scheduled polling handoff recovery.
+const EXPECTED_PLAIN_WORKER_SKIPS = 387;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(

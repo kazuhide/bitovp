@@ -211,6 +211,7 @@ describe("VOD render collection lease", () => {
 			subtitles: false,
 			binding,
 			renders: [],
+			deliveryWait: null as { since: number | null; clipIds: string[] } | null,
 			leaseToken: null as string | null,
 			leaseUntil: null as Date | null,
 		};
@@ -219,10 +220,11 @@ describe("VOD render collection lease", () => {
 			clipId: `clip-${i}`,
 			initialRenderId: `render-clip-${i}`,
 		}));
+		let status = "FINISHED";
 		const provider = {
 			clipJob: vi.fn(async () => ({
 				clippingJobId: row.providerId,
-				status: "FINISHED",
+				status,
 				mode: "PROMPTED_CLIPS",
 				outputs: [{ outputId: binding.destination.id, outputPath }],
 			})),
@@ -296,7 +298,7 @@ describe("VOD render collection lease", () => {
 				updateMany,
 			},
 		};
-		const sweep = createVodClippingSweep({
+		const deps: Dependencies = {
 			organizationId: row.organizationId,
 			captureGatewayOrigin: binding.source.gatewayOrigin,
 			now: () => new Date(clock),
@@ -306,13 +308,19 @@ describe("VOD render collection lease", () => {
 				({ headObject, dispose }) as unknown as Awaited<
 					ReturnType<Dependencies["browserFor"]>
 				>,
-		});
+		};
 		return {
 			row,
 			provider,
 			headObject,
 			dispose,
-			sweep,
+			// Each poll starts from the persisted row, as after a worker restart.
+			sweep: () => createVodClippingSweep(deps)(),
+			setStatus: (value: string) => {
+				status = value;
+			},
+			clipIds: clips.map((clip) => clip.clipId),
+			now: () => clock,
 			foreignLease,
 			advance: (ms: number) => {
 				clock += ms;
@@ -360,6 +368,121 @@ describe("VOD render collection lease", () => {
 		await f.sweep();
 		expect(f.row.state).toBe("FAILED");
 		expect(f.row.renders).toEqual([]);
+	});
+
+	it("persists a complete listing before a failed render read can lose the observed clips", async () => {
+		const f = fixture(() => {});
+		f.provider.clips.mockResolvedValueOnce({ items: [], totalCount: 0 });
+		await f.sweep();
+		f.advance(5 * 60_000);
+		const expected = { since: f.now(), clipIds: f.clipIds };
+		let duringRead: typeof f.row.deliveryWait = null;
+		f.provider.renders.mockImplementationOnce(async () => {
+			duringRead = structuredClone(f.row.deliveryWait);
+			throw new Error("render listing unavailable");
+		});
+		await f.sweep();
+		expect(duringRead).toEqual(expected);
+		f.provider.clips.mockResolvedValue({ items: [], totalCount: 0 });
+		f.advance(5 * 60_000);
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "RUNNING", deliveryWait: expected });
+		f.advance(25 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
+	});
+
+	it("enforces the delivery deadline through repeated failed render reads", async () => {
+		const f = fixture(() => {});
+		f.provider.renders.mockRejectedValue(
+			new Error("render listing unavailable"),
+		);
+		await f.sweep();
+		f.advance(30 * 60_000 - 1);
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		f.advance(1);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
+		expect(f.row.renders).toEqual([]);
+	});
+
+	it("preserves verified renders when a later read fails and the listing then becomes unavailable", async () => {
+		const f = fixture(() => {});
+		const render = f.provider.renders.getMockImplementation();
+		if (!render) throw new Error("missing render fixture");
+		f.provider.renders
+			.mockImplementationOnce(render)
+			.mockRejectedValueOnce(new Error("second clip unavailable"));
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		expect(f.row.renders).toMatchObject([{ clipId: "clip-0" }]);
+		f.provider.clips.mockRejectedValue(new Error("clip listing unavailable"));
+		f.advance(30 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
+		expect(f.row.renders).toMatchObject([{ clipId: "clip-0" }]);
+	});
+
+	it("abandons the observation and render reads if the lease expires during listing", async () => {
+		const f = fixture(() => {});
+		f.provider.clips.mockImplementationOnce(async () => {
+			f.advance(121_000);
+			return {
+				items: [{ clipId: "clip-0", initialRenderId: "render-clip-0" }],
+				totalCount: 1,
+			};
+		});
+		await f.sweep();
+		expect(f.row.deliveryWait).toBeNull();
+		expect(f.provider.renders).not.toHaveBeenCalled();
+		expect(f.row.state).toBe("RUNNING");
+	});
+
+	it.each([
+		"QUEUED",
+		"RUNNING",
+	])("restarts the empty grace period after %s at the next complete terminal listing", async (status) => {
+		const f = fixture(() => {});
+		f.provider.clips.mockResolvedValue({ items: [], totalCount: 0 });
+		await f.sweep();
+		f.setStatus(status);
+		await f.sweep();
+		f.advance(6 * 60_000);
+		f.setStatus("FINISHED");
+		f.provider.clips.mockResolvedValueOnce({ items: [], totalCount: 1 });
+		await f.sweep();
+		f.advance(6 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		f.advance(5 * 60_000 - 1);
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		f.advance(1);
+		await f.sweep();
+		expect(f.row.state).toBe("FINISHED");
+	});
+
+	it("retains observed clips and excludes nonterminal time from their delivery deadline", async () => {
+		const f = fixture(() => {});
+		f.provider.renders.mockResolvedValue({ items: [], totalCount: 0 });
+		await f.sweep();
+		f.setStatus("RUNNING");
+		await f.sweep();
+		f.advance(31 * 60_000);
+		f.setStatus("FINISHED");
+		f.provider.clips.mockResolvedValue({ items: [], totalCount: 0 });
+		await f.sweep();
+		expect(f.row).toMatchObject({
+			state: "RUNNING",
+			deliveryWait: { since: f.now(), clipIds: f.clipIds },
+		});
+		f.advance(30 * 60_000 - 1);
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		f.advance(1);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
 	});
 
 	it("retains ownership and delivers renders when bounded reads take longer than one lease", async () => {

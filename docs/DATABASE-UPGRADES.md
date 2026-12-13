@@ -641,7 +641,9 @@ Apply `20261213135000_clip_delivery_wait` before starting the new Web and Worker
 This nullable observation starts at the first complete terminal listing. It does
 not backdate old jobs to their creation time. A confirmed empty listing after
 five minutes with no previously seen clip settles as “No matching clips”.
-For observed clips, missing delivery evidence after 30 minutes of terminal
-observations fails the operation and preserves any verified renders. An
-unsuccessful listing cannot prove absence. Keep the column during rollback.
+The worker records observed IDs before it requests renders. Missing delivery
+evidence after 30 minutes fails the operation and preserves verified renders,
+even when render reads keep failing. If the job returns to QUEUED or RUNNING,
+the worker retains the IDs and restarts the timer at the next complete terminal
+listing. An unsuccessful listing cannot prove absence. Keep the column during rollback.
 This change leaves the provider release switch paused.

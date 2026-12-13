@@ -16,6 +16,7 @@ import {
 	stepLogSchema,
 	type VodClipAnalysis,
 	type VodClipBinding,
+	type VodClipDelivery,
 	VodClipProviderError,
 	vodClipAnalysisPayload,
 	vodClipBindingSchema,
@@ -48,7 +49,8 @@ const POLL_MS = 10_000;
 const EMPTY_LIST_GRACE_MS = 5 * 60_000;
 const DELIVERY_GRACE_MS = 30 * 60_000;
 const deliveryWaitSchema = z.strictObject({
-	since: z.int().nonnegative(),
+	// Null pauses the deadline when a terminal job resumes processing.
+	since: z.int().nonnegative().nullable(),
 	clipIds: z.array(z.string().min(1)).max(500),
 });
 const UNCERTAIN_AFTER_MS = 5 * 60_000;
@@ -711,16 +713,19 @@ async function advanceAnalysis(
 async function readPages<T>(
 	checkpoint: Checkpoint,
 	read: (offset: number) => Promise<{ items: T[]; totalCount: number }>,
-): Promise<T[]> {
+): Promise<T[] | null> {
 	const items: T[] = [];
 	for (let offset = 0; offset < 500; offset += 100) {
 		await checkpoint();
-		const page = await read(offset);
+		// Failed or partial reads cannot prove absence. Keep lease failures
+		// separate so a stale worker stops immediately.
+		const page = await read(offset).catch(() => null);
+		if (!page) return null;
 		items.push(...page.items);
 		if (offset + page.items.length >= page.totalCount) return items;
 		if (page.items.length !== 100) break;
 	}
-	throw new Error("Incomplete VOD clip listing");
+	return null;
 }
 
 async function collectRenders(
@@ -728,27 +733,29 @@ async function collectRenders(
 	api: VodClipProvider,
 	parentId: string,
 	jobId: string,
-	task: Pick<Task, "id" | "renders">,
+	clips: Awaited<ReturnType<VodClipProvider["clips"]>>["items"],
+	recorded: VodClipDelivery[],
+	output: ReturnType<typeof clipOutput>,
 	binding: VodClipBinding,
 	checkpoint: Checkpoint,
 ) {
-	const clips = await readPages(checkpoint, (offset) =>
-		api.clips(parentId, jobId, offset),
-	);
-	const output = clipOutput(task.id, binding);
-	const recorded = z.array(vodClipDeliverySchema).parse(task.renders);
+	if (!clips.length) return { allInitial: false, results: recorded };
 	const results = new Map(recorded.map((render) => [render.renderId, render]));
-	await checkpoint();
-	const browser = await deps.browserFor(binding.destination.credentialId);
-	// FINISHED can precede visibility of the clip listing. An empty page
-	// cannot witness delivery, even when all zero listed clips passed.
-	let allInitial = clips.length > 0;
+	const browser = await deps
+		.browserFor(binding.destination.credentialId)
+		.catch(() => null);
+	if (!browser) return { allInitial: false, results: recorded };
+	let allInitial = true;
 	try {
 		assertBinding(browser.headObject);
 		for (const clip of clips) {
 			const renders = await readPages(checkpoint, (offset) =>
 				api.renders(parentId, jobId, clip.clipId, offset),
 			);
+			if (!renders) {
+				allInitial = false;
+				break;
+			}
 			let foundInitial = false;
 			for (const render of renders) {
 				if (!render.mediaReady) continue;
@@ -800,11 +807,7 @@ async function collectRenders(
 			}
 			allInitial &&= foundInitial;
 		}
-		return {
-			allInitial,
-			clipIds: clips.map(({ clipId }) => clipId),
-			results: [...results.values()],
-		};
+		return { allInitial, results: [...results.values()] };
 	} finally {
 		browser.dispose?.();
 	}
@@ -896,48 +899,65 @@ async function advanceClip(
 			? undefined
 			: deliveryWaitSchema.parse(task.deliveryWait);
 	if (job.status === "QUEUED" || job.status === "RUNNING") {
-		if (wait)
-			await save({
-				deliveryWait: { ...wait, since: deps.now?.().getTime() ?? Date.now() },
-			});
+		if (wait?.since != null)
+			await save({ deliveryWait: { ...wait, since: null } });
 		return;
 	}
-	const { results, allInitial, clipIds } = await collectRenders(
+
+	const nowMs = () => deps.now?.().getTime() ?? Date.now();
+	const clips = await readPages(checkpoint, (offset) =>
+		api.clips(parentId, job.clippingJobId, offset),
+	);
+	const at = nowMs();
+	if (!clips) {
+		if (
+			job.status !== "FINISHED" ||
+			(wait?.since != null &&
+				wait.clipIds.length > 0 &&
+				at - wait.since >= DELIVERY_GRACE_MS)
+		)
+			await save({ state: "FAILED" });
+		return;
+	}
+
+	const recorded = z.array(vodClipDeliverySchema).parse(task.renders);
+	const listed = new Set(clips.map(({ clipId }) => clipId));
+	const observed = new Set([
+		...(wait?.clipIds ?? []),
+		...listed,
+		...recorded.map((r) => r.clipId),
+	]);
+	if (observed.size > 500) {
+		await save({ state: "FAILED" });
+		return;
+	}
+	const firstWithClips = observed.size > 0 && !wait?.clipIds.length;
+	const since =
+		wait?.since == null || firstWithClips || wait.since > at ? at : wait.since;
+	// Persist the complete listing under the lease before any render read.
+	// A later failure or missing clip must never turn into an empty success.
+	await save({ deliveryWait: { since, clipIds: [...observed] } });
+	const { results, allInitial } = await collectRenders(
 		deps,
 		api,
 		parentId,
 		job.clippingJobId,
-		task,
+		clips,
+		recorded,
+		output,
 		binding,
 		checkpoint,
 	);
-	const at = deps.now?.().getTime() ?? Date.now();
-	const previouslySeen = wait?.clipIds ?? [];
-	const observed = new Set([
-		...previouslySeen,
-		...clipIds,
-		...results.map((r) => r.clipId),
-	]);
-	const listed = new Set(clipIds);
-	// Never erase evidence if a later page temporarily omits a clip. Do not
-	// interpret a failed read or an incomplete page as a zero-result response.
 	const complete =
-		allInitial &&
-		listed.size === clipIds.length &&
-		[...observed].every((id) => listed.has(id));
-	const firstWithClips = observed.size > 0 && !previouslySeen.length;
-	const since = !wait || firstWithClips || wait.since > at ? at : wait.since;
-	const elapsed = at - since;
+		allInitial && listed.size === clips.length && listed.size === observed.size;
+	const elapsed = nowMs() - since;
 	let state: "FINISHED" | "RUNNING" | "FAILED" = "RUNNING";
-	if (job.status !== "FINISHED" || observed.size > 500) state = "FAILED";
+	if (job.status !== "FINISHED") state = "FAILED";
 	else if (complete || (observed.size === 0 && elapsed >= EMPTY_LIST_GRACE_MS))
 		state = "FINISHED";
 	else if (elapsed >= DELIVERY_GRACE_MS) state = "FAILED";
 	await save({
 		state,
-		...(state === "RUNNING"
-			? { deliveryWait: { since, clipIds: [...observed] } }
-			: {}),
 		renders: JSON.parse(JSON.stringify(results)) as Prisma.InputJsonValue,
 	});
 }

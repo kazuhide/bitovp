@@ -64,13 +64,17 @@ export type WatchSweepDeps = {
 		cursor: string | undefined,
 	): Promise<{ objects: WatchListedObject[]; nextCursor?: string }>;
 	headObject?: HeadWatchObject;
-	/** Idempotent handoff for a linked QUEUED event job. */
+	/** Idempotent handoff for a linked initial QUEUED job. */
 	enqueueEventJob?(jobId: string): Promise<void>;
-	/** Core's submitEncodingJob wrapped with worker deps (queue + egress). */
+	/** Wake durable handoff recovery without waiting for the next reconnect. */
+	requestPollRecovery?(ruleId: string): void;
+	/** The create callback commits the job and its object link together,
+	 * before attempting any queue handoff. */
 	submitPlan(
 		plan: unknown,
-		provenance?: { presetId: string; presetRevision: number },
-		eventObjectId?: string,
+		provenance: { presetId: string; presetRevision: number },
+		objectId: string,
+		mode: "POLL" | "EVENT",
 	): Promise<SubmitOutcome>;
 	emitEvent?: EmitProductEvent;
 	now(): Date;
@@ -124,18 +128,20 @@ const WATCH_OBJECT_ORDER = [
 
 const LINKED_QUEUED_WATCH_OBJECT = {
 	state: "SUBMITTED",
-	encodingJob: { is: { status: "QUEUED" } },
+	encodingJob: {
+		is: { status: "QUEUED", queueGeneration: 0, attemptClaimedAt: null },
+	},
 } satisfies Prisma.WatchedObjectWhereInput;
 
-class DeferredWatchEventAdmission extends Error {
+class DeferredWatchAdmission extends Error {
 	constructor() {
 		super("The watch-folder claim is no longer active");
 	}
 }
 
 /** Only polling submits directly. An event already has a durable link and
- * uses its separate recovery handoff. A failed acknowledgement must never
- * overwrite the consumer's lease or detach an active job from its object. */
+ * uses its separate recovery handoff. The link is already committed for
+ * both modes. Neither a failed rollback nor a failed lookup can detach it. */
 export async function markWatchEnqueueFailed(
 	prisma: AppPrismaClient,
 	id: string,
@@ -157,11 +163,27 @@ export async function markWatchEnqueueFailed(
 export async function createWatchEncodingJob(
 	prisma: AppPrismaClient,
 	data: Prisma.EncodingJobUncheckedCreateInput,
-	eventObjectId?: string,
+	objectId: string,
+	mode: "POLL" | "EVENT",
 ) {
 	const args = { data, select: { id: true } } as const;
-	if (!eventObjectId) return prisma.encodingJob.create(args);
 	return prisma.$transaction(async (tx) => {
+		if (mode === "POLL") {
+			// The claim already consumes capacity. If the reaper won or this
+			// reservation was consumed, roll back creation before reaching Redis.
+			const job = await tx.encodingJob.create(args);
+			const { count } = await tx.watchedObject.updateMany({
+				where: {
+					id: objectId,
+					state: "SUBMITTED",
+					encodingJobId: null,
+					watchRule: { is: { triggerMode: "POLL" } },
+				},
+				data: { encodingJobId: job.id },
+			});
+			if (count !== 1) throw new DeferredWatchAdmission();
+			return job;
+		}
 		// Reserve capacity, create and link atomically. A process death
 		// before commit leaves the verified receipt STABLE for recovery.
 		const [rule] = await tx.$queryRaw<
@@ -171,11 +193,11 @@ export async function createWatchEncodingJob(
 			FROM "WatchRule" AS rule
 			JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
 				AND object."organizationId" = rule."organizationId"
-			WHERE object.id = ${eventObjectId}::uuid AND object.state = 'STABLE'
+			WHERE object.id = ${objectId}::uuid AND object.state = 'STABLE'
 				AND object."encodingJobId" IS NULL
 				AND rule."triggerMode" <> 'POLL' AND rule."eventEnabled"
 			FOR UPDATE OF rule`;
-		if (!rule) throw new DeferredWatchEventAdmission();
+		if (!rule) throw new DeferredWatchAdmission();
 		const active = activeReservations(rule.id);
 		const inFlight = await tx.watchedObject.findMany({
 			where: active,
@@ -185,18 +207,18 @@ export async function createWatchEncodingJob(
 			inFlight.length >= rule.maxConcurrentJobs ||
 			inFlight.some(({ objectKey }) => objectKey === rule.objectKey)
 		) {
-			throw new DeferredWatchEventAdmission();
+			throw new DeferredWatchAdmission();
 		}
 		const job = await tx.encodingJob.create(args);
 		const { count } = await tx.watchedObject.updateMany({
 			where: {
-				id: eventObjectId,
+				id: objectId,
 				state: "STABLE",
 				encodingJobId: null,
 			},
 			data: { state: "SUBMITTED", encodingJobId: job.id },
 		});
-		if (count !== 1) throw new DeferredWatchEventAdmission();
+		if (count !== 1) throw new DeferredWatchAdmission();
 		return job;
 	});
 }
@@ -432,7 +454,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		return 1;
 	}
 
-	async function handoffEventJob(
+	async function handoffLinkedJob(
 		ruleId: string,
 		objectKey: string,
 		jobId: string,
@@ -450,7 +472,21 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			undefined,
 			{ requireEnqueue: true },
 		);
-		await deps.enqueueEventJob?.(jobId);
+		// The consumer, a cancellation or /retry may have advanced the
+		// attempt while the notification was in flight. Never recover a
+		// later generation using the original BullMQ ID.
+		if (
+			deps.enqueueEventJob &&
+			(await deps.prisma.watchedObject.findFirst({
+				where: {
+					watchRuleId: ruleId,
+					encodingJobId: jobId,
+					...LINKED_QUEUED_WATCH_OBJECT,
+				},
+				select: { id: true },
+			}))
+		)
+			await deps.enqueueEventJob(jobId);
 	}
 
 	async function submitStable(
@@ -519,9 +555,12 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					presetId: rule.presetId,
 					presetRevision: rule.preset.revision,
 				};
-				const outcome = eventMode
-					? await deps.submitPlan(instantiated.plan, provenance, object.id)
-					: await deps.submitPlan(instantiated.plan, provenance);
+				const outcome = await deps.submitPlan(
+					instantiated.plan,
+					provenance,
+					object.id,
+					eventMode ? "EVENT" : "POLL",
+				);
 				if (!outcome.ok) {
 					// Keep actionable validation diagnostics within the notification
 					// payload budget shared by watch errors.
@@ -539,12 +578,10 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					continue;
 				}
 				if (eventMode) {
-					await handoffEventJob(rule.id, object.objectKey, outcome.id);
+					await handoffLinkedJob(rule.id, object.objectKey, outcome.id);
 				} else {
-					await deps.prisma.watchedObject.updateMany({
-						where: { id: object.id },
-						data: { encodingJobId: outcome.id },
-					});
+					if (outcome.enqueueConfirmed === false)
+						deps.requestPollRecovery?.(rule.id);
 					await deps.emitEvent?.({
 						kind: "WATCH_SUBMITTED",
 						watchFolderId: rule.id,
@@ -555,15 +592,25 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				}
 				submitted += 1;
 			} catch (err) {
-				if (err instanceof DeferredWatchEventAdmission) break;
+				if (err instanceof DeferredWatchAdmission) break;
 				// Event errors leave either a STABLE receipt or a linked QUEUED
 				// job. Retry from that committed state without changing it here.
 				if (eventMode) throw err;
-				const recorded = await finishUnsubmittedObject(rule, object, {
-					state: "ERROR",
-					reason: err instanceof Error ? err.message : String(err),
-				});
-				if (recorded === 0) throw err;
+				// A POLL failure is safe to release only before commit. This
+				// conditional write cannot release a linked job, even when the
+				// database lost its COMMIT or rollback acknowledgement.
+				let recorded = 0;
+				try {
+					recorded = await finishUnsubmittedObject(rule, object, {
+						state: "ERROR",
+						reason: err instanceof Error ? err.message : String(err),
+					});
+				} finally {
+					// A poll receipt sends no database notification. Wake the
+					// durable handoff pump even if the conditional write failed.
+					if (!recorded) deps.requestPollRecovery?.(rule.id);
+				}
+				if (!recorded) throw err;
 				errors += recorded;
 			}
 		}
@@ -572,7 +619,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 
 	async function processEventRule(ruleId: string) {
 		const rule = await deps.prisma.watchRule.findFirst({
-			where: { id: ruleId, triggerMode: { not: "POLL" } },
+			where: { id: ruleId },
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
@@ -585,18 +632,24 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			// Redis is a no-op. QUEUED rows are retained before the first add.
 			for (const { encodingJobId, objectKey } of pendingJobs) {
 				if (encodingJobId)
-					await handoffEventJob(ruleId, objectKey, encodingJobId);
+					await handoffLinkedJob(ruleId, objectKey, encodingJobId);
 			}
 		}
-		if (rule.eventEnabled) return submitStable(rule);
+		if (rule.triggerMode !== "POLL" && rule.eventEnabled)
+			return submitStable(rule);
 	}
 
 	async function recoverEventRules() {
 		const rules = await deps.prisma.watchRule.findMany({
 			where: {
-				triggerMode: { not: "POLL" },
 				OR: [
-					{ eventEnabled: true, objects: { some: { state: "STABLE" } } },
+					{
+						triggerMode: { not: "POLL" },
+						eventEnabled: true,
+						objects: { some: { state: "STABLE" } },
+					},
+					// POLL can also lose a COMMIT or Redis reply. Redeliver
+					// its original accepted job without listing or submitting.
 					{ objects: { some: LINKED_QUEUED_WATCH_OBJECT } },
 				],
 			},

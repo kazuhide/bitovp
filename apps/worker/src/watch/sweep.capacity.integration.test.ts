@@ -157,7 +157,10 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			// Earlier fixtures have no real consumer. Finish their linked
 			// synthetic jobs so later recovery cases see only their own work.
 			await first.encodingJob.updateMany({
-				where: { name: "Synthetic event job", status: "QUEUED" },
+				where: {
+					name: { in: ["Synthetic event job", "Synthetic watch job"] },
+					status: "QUEUED",
+				},
 				data: { status: "FINISHED" },
 			});
 		});
@@ -286,19 +289,28 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			};
 		}
 
-		async function queuedJob(): Promise<SubmitOutcome> {
-			const job = await first.encodingJob.create({
-				data: {
-					name: "Synthetic watch job",
-					plan: {},
-					stepLog: {},
-					status: "QUEUED",
-				},
-			});
+		async function queuedJob(objectId?: string): Promise<SubmitOutcome> {
+			const data = {
+				name: "Synthetic watch job",
+				plan: {},
+				stepLog: {},
+				status: "QUEUED" as const,
+			};
+			const job = objectId
+				? await createWatchEncodingJob(first, data, objectId, "POLL")
+				: await first.encodingJob.create({ data });
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
 		}
 
 		it("preserves a claimed, completed, canceled or retried poll job after losing the Redis acknowledgement", async () => {
+			async function reserve() {
+				const { rule } = await fixture();
+				const [claim] = await claimStableWatchObjects(first, rule.id);
+				if (!claim) throw new Error("missing poll reservation");
+				const job = await queuedJob(claim.id);
+				if (!job.ok) throw new Error("missing poll job");
+				return { rule, claim, job };
+			}
 			for (const progress of [
 				{ attemptClaimedAt: now },
 				{ status: "RUNNING" as const },
@@ -306,8 +318,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				{ status: "CANCELED" as const },
 				{ queueGeneration: 1 },
 			]) {
-				const job = await queuedJob();
-				if (!job.ok) throw new Error("missing poll job");
+				const { job } = await reserve();
 				const where = { id: job.id };
 				const before = await second.encodingJob.update({
 					where,
@@ -316,8 +327,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				expect(await markWatchEnqueueFailed(first, job.id)).toBe("retained");
 				expect(await first.encodingJob.findUnique({ where })).toEqual(before);
 			}
-			const job = await queuedJob();
-			if (!job.ok) throw new Error("missing poll job");
+			const { job } = await reserve();
 			expect(await markWatchEnqueueFailed(first, job.id)).toBeUndefined();
 			expect(
 				await first.encodingJob.findUnique({ where: { id: job.id } }),
@@ -327,6 +337,77 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				queueGeneration: 0,
 			});
 			expect(await markWatchEnqueueFailed(first, randomUUID())).toBeUndefined();
+
+			// A lost COMMIT reply leaves one linked, unclaimed generation zero.
+			// Another creator cannot overwrite it, even after a long outage.
+			const pending = await reserve();
+			const where = { id: pending.job.id };
+			const before = await second.encodingJob.count();
+			await expect(queuedJob(pending.claim.id)).rejects.toThrow(
+				"no longer active",
+			);
+			expect(await second.encodingJob.count()).toBe(before);
+			await first.watchedObject.update({
+				where: { id: pending.claim.id },
+				data: { updatedAt: new Date(now.getTime() - 16 * 60_000) },
+			});
+			await first.watchRule.updateMany({ data: { enabled: false } });
+			const enqueueEventJob = vi.fn(async (_jobId: string) => {});
+			const submitPlan = vi.fn(async () => {
+				throw new Error("Unexpected new submission");
+			});
+			const listPage = vi.fn(async () => {
+				throw new Error("Unexpected scan");
+			});
+			const controller = createWatchSweep({
+				prisma: second,
+				enqueueEventJob,
+				submitPlan,
+				listPage,
+				now: () => now,
+				uuid: randomUUID,
+				emitEvent: async () => {
+					if (enqueueEventJob.mock.calls.length === 2) {
+						// A manual retry takes ownership during notification delivery.
+						await first.encodingJob.update({
+							where,
+							data: { queueGeneration: 1 },
+						});
+					}
+				},
+			});
+			await controller();
+			expect(
+				await second.watchedObject.findUnique({
+					where: { id: pending.claim.id },
+				}),
+			).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: pending.job.id,
+			});
+			enqueueEventJob.mockRejectedValueOnce(new Error("Lost queue reply"));
+			await expect(controller.recoverEventRules()).rejects.toThrow(
+				"recovery failed",
+			);
+			await controller.recoverEventRules();
+			expect(enqueueEventJob.mock.calls).toEqual([
+				[pending.job.id],
+				[pending.job.id],
+			]);
+			// Neither the failed acknowledgement nor the reaper freed capacity.
+			await first.watchRule.update({
+				where: { id: pending.rule.id },
+				data: { enabled: true },
+			});
+			expect(await claimStableWatchObjects(first, pending.rule.id)).toEqual([]);
+			await controller.recoverEventRules();
+			expect(await first.encodingJob.findUnique({ where })).toMatchObject({
+				queueGeneration: 1,
+			});
+			expect(enqueueEventJob).toHaveBeenCalledTimes(2);
+			expect(submitPlan).not.toHaveBeenCalled();
+			expect(listPage).not.toHaveBeenCalled();
+			expect(await second.encodingJob.count()).toBe(before);
 		});
 
 		const queueEventJob =
@@ -343,6 +424,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						status: "QUEUED",
 					},
 					objectId,
+					"EVENT",
 				);
 				return { ok: true, id: job.id, plan: {} as never, issues: [] };
 			};
@@ -355,7 +437,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			return createWatchSweep({
 				prisma,
 				listPage: list,
-				submitPlan: submit,
+				submitPlan: (_plan, _provenance, objectId) => submit(objectId),
 				now: () => now,
 				uuid: randomUUID,
 			});
@@ -687,7 +769,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					}
 					if (interruptBeforeLink)
 						throw new Error("Synthetic interruption before admission");
-					const job = await createWatchEncodingJob(first, data, id);
+					const job = await createWatchEncodingJob(first, data, id, "EVENT");
 					return { ok: true, id: job.id, plan: {} as never, issues: [] };
 				},
 				enqueueEventJob: async () => {
@@ -731,7 +813,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				encodingJobId: expect.any(String),
 			});
 			await expect(
-				createWatchEncodingJob(second, data, object.id),
+				createWatchEncodingJob(second, data, object.id, "EVENT"),
 			).rejects.toThrow("The watch-folder claim is no longer active");
 			expect(
 				await first.encodingJob.count({ where: { name: data.name } }),
@@ -824,10 +906,10 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			const f = await fixture();
 			const entered = barrier();
 			const held = barrier();
-			const submit = vi.fn(async () => {
+			const submit = vi.fn(async (objectId?: string) => {
 				entered.release();
 				await held.ready;
-				return queuedJob();
+				return queuedJob(objectId);
 			});
 			const running = sweep(first, submit)();
 			try {
@@ -896,6 +978,35 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				claims = await Promise.all([a, b ?? Promise.resolve([])]);
 			}
 			expect(claims.flat()).toHaveLength(1);
+			const [claim] = claims.flat();
+			if (!claim) throw new Error("Missing shared claim");
+			const before = await first.encodingJob.count();
+			const submissions = await Promise.allSettled(
+				[first, second].map((prisma) =>
+					createWatchEncodingJob(
+						prisma,
+						{
+							name: "Synthetic watch job",
+							plan: {},
+							stepLog: {},
+							status: "QUEUED",
+						},
+						claim.id,
+						"POLL",
+					),
+				),
+			);
+			const accepted = submissions.filter(
+				(entry) => entry.status === "fulfilled",
+			);
+			expect(accepted).toHaveLength(1);
+			expect(await second.encodingJob.count()).toBe(before + 1);
+			expect(
+				await first.watchedObject.findUnique({ where: { id: claim.id } }),
+			).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: accepted[0]?.value.id,
+			});
 			expect(
 				await first.watchedObject.count({
 					where: { watchRuleId: f.rule.id, state: "SUBMITTED" },

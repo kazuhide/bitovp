@@ -602,7 +602,13 @@ const watchSweep = tenantService(() =>
 			}
 		},
 		enqueueEventJob: enqueueWatchEncoding,
-		submitPlan: async (plan, provenance, eventObjectId) =>
+		requestPollRecovery: (ruleId): void => {
+			watchWake.message({
+				organizationId: requireOrganizationId(),
+				eventId: ruleId,
+			});
+		},
+		submitPlan: async (plan, provenance, objectId, mode) =>
 			submitEncodingJob(plan, {
 				loadDeliveryPreset: (presetId) =>
 					findOrganizationDeliveryPreset(
@@ -646,12 +652,13 @@ const watchSweep = tenantService(() =>
 							plan: data.plan as unknown as Prisma.InputJsonValue,
 							stepLog: data.stepLog as unknown as Prisma.InputJsonValue,
 						},
-						eventObjectId,
+						objectId,
+						mode,
 					),
 				enqueue: async (jobId) => {
 					// Event jobs use the same notification and queue handoff in
 					// the initial path and recovery, after the database commit.
-					if (!eventObjectId) await enqueueWatchEncoding(jobId);
+					if (mode === "POLL") await enqueueWatchEncoding(jobId);
 				},
 				markEnqueueFailed: (jobId) => markWatchEnqueueFailed(prisma, jobId),
 			}),

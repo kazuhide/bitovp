@@ -8,8 +8,11 @@ import { createSweepCoordinator } from "../tenant/sweep-coordinator";
 import { listWatchPage, WATCH_PAGE_TIMEOUT_MS } from "./list-page";
 import {
 	claimStableWatchObjects,
+	createWatchEncodingJob,
 	createWatchSweep,
+	markWatchEnqueueFailed,
 	type WatchListedObject,
+	type WatchSweepDeps,
 } from "./sweep";
 
 /**
@@ -367,13 +370,26 @@ function makeSweep(
 		call += 1;
 		return page as { objects: WatchListedObject[]; nextCursor?: string };
 	});
-	const submitPlan = vi.fn(
+	const submit =
 		over.submit ??
-			(async (): Promise<SubmitOutcome> => {
-				const id = `44444444-4444-4444-8444-44444444444${call}`;
-				store.jobStatuses.set(id, "QUEUED");
-				return { ok: true, id, plan: {} as never, issues: [] };
-			}),
+		(async (): Promise<SubmitOutcome> => {
+			const id = `44444444-4444-4444-8444-44444444444${call}`;
+			store.jobStatuses.set(id, "QUEUED");
+			return { ok: true, id, plan: {} as never, issues: [] };
+		});
+	const submitPlan = vi.fn<WatchSweepDeps["submitPlan"]>(
+		async (plan, _provenance, objectId) => {
+			const outcome = await submit(plan);
+			if (outcome.ok) {
+				// A successful submission now carries its durable POLL link.
+				const { count } = await store.prisma.watchedObject.updateMany({
+					where: { id: objectId, state: "SUBMITTED", encodingJobId: null },
+					data: { encodingJobId: outcome.id },
+				});
+				if (count !== 1) throw new Error("Missed synthetic POLL reservation");
+			}
+			return outcome;
+		},
 	);
 	const emitEvent = vi.fn(async () => {});
 	const sweep = createWatchSweep({
@@ -507,6 +523,8 @@ it("checks the Azure poller's source account while listing and keeps that bindin
 			],
 		}),
 		expect.anything(),
+		store.objects[0]?.id,
+		"POLL",
 	);
 });
 
@@ -622,10 +640,15 @@ describe("state machine", () => {
 		expect(submitPlan).toHaveBeenCalledTimes(1);
 		// : a watch rule is template+trigger — the submission
 		// carries the rule's preset as provenance, revision as loaded.
-		expect(submitPlan).toHaveBeenCalledWith(expect.anything(), {
-			presetId: "22222222-3333-4444-8555-666666666666",
-			presetRevision: 4,
-		});
+		expect(submitPlan).toHaveBeenCalledWith(
+			expect.anything(),
+			{
+				presetId: "22222222-3333-4444-8555-666666666666",
+				presetRevision: 4,
+			},
+			store.objects[0]?.id,
+			"POLL",
+		);
 		expect(emitEvent).toHaveBeenCalledWith(
 			expect.objectContaining({
 				kind: "WATCH_SUBMITTED",
@@ -1096,6 +1119,100 @@ function stableRow(over: Partial<ObjectRow> = {}): ObjectRow {
 		...over,
 	};
 }
+
+describe("POLL queue acknowledgements", () => {
+	it.each([
+		"rollback",
+		"lookup",
+		"release",
+		"retained",
+		"accepted",
+		"commit",
+	] as const)("keeps one durable link through %s, including after the reaper window", async (stage) => {
+		const first = stableRow({ id: "first" });
+		const second = stableRow({
+			id: "next",
+			objectKey: "in/b.mp4",
+			createdAt: new Date(2),
+		});
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [first, second]);
+		const id = "12345678-1234-4234-8234-123456789abc";
+		const timeout = new Error("database reply timed out");
+		const create = vi.fn(async () => {
+			store.jobStatuses.set(id, "QUEUED");
+			return { id };
+		});
+		const updateMany = vi.fn(async () => {
+			if (stage === "rollback") throw timeout;
+			return { count: 0 };
+		});
+		const findUnique = vi.fn(async () => {
+			if (stage === "retained") return { id };
+			if (stage === "release")
+				store.prisma.watchedObject.updateMany.mockRejectedValueOnce(timeout);
+			throw timeout;
+		});
+		const prisma = Object.assign(store.prisma, {
+			encodingJob: { create, updateMany, findUnique },
+		}) as unknown as AppPrismaClient;
+		const atHandoff = vi.fn();
+		const requestPollRecovery = vi.fn();
+		const dispatch = createWatchSweep({
+			prisma,
+			requestPollRecovery,
+			listPage: async () => ({ objects: [] }),
+			now: () => new Date("2026-08-13T12:00:00Z"),
+			uuid: () => "test",
+			submitPlan: async (_plan, _provenance, objectId, mode) => {
+				const job = await createWatchEncodingJob(
+					prisma,
+					{
+						name: "synthetic",
+						plan: {},
+						stepLog: {},
+						status: "QUEUED",
+					},
+					objectId,
+					mode,
+				);
+				if (stage === "commit") throw timeout;
+				atHandoff(first.encodingJobId);
+				store.jobStatuses.set(job.id, "RUNNING");
+				const accepted = {
+					ok: true as const,
+					id: job.id,
+					plan: {} as never,
+					issues: [],
+				};
+				if (stage === "accepted") return accepted;
+				if ((await markWatchEnqueueFailed(prisma, job.id)) === "retained")
+					return { ...accepted, enqueueConfirmed: false };
+				throw new Error("Redis reply lost");
+			},
+		});
+		const stats = await dispatch();
+		expect(stats.errors).toBe(
+			stage === "accepted" || stage === "retained" ? 0 : 1,
+		);
+		expect(create).toHaveBeenCalledOnce();
+		if (stage === "accepted")
+			expect(requestPollRecovery).not.toHaveBeenCalled();
+		else expect(requestPollRecovery).toHaveBeenCalledExactlyOnceWith(rule.id);
+		if (stage === "lookup") expect(findUnique).toHaveBeenCalledOnce();
+		if (stage === "rollback") expect(updateMany).toHaveBeenCalledOnce();
+		expect(first).toMatchObject({ state: "SUBMITTED", encodingJobId: id });
+		if (stage !== "commit")
+			expect(atHandoff).toHaveBeenCalledExactlyOnceWith(id);
+		first.updatedAt = new Date("2026-08-13T11:00:00Z");
+		rule.lastSweepAt = null;
+		const next = makeSweep(store);
+		await next.sweep();
+		expect(first).toMatchObject({ state: "SUBMITTED", encodingJobId: id });
+		expect(second.state).toBe("STABLE");
+		expect(next.submitPlan).not.toHaveBeenCalled();
+	});
+});
 
 describe("rule capacity reservations", () => {
 	it("leaves unstarted objects stable if processing the previous reservation aborts", async () => {

@@ -21,21 +21,41 @@ export type OutputFile = { destination: Destination; filename: string };
 type PlannedOutputFile = OutputFile & { owner: string; path: string };
 
 /** Output keys and names are aliases, not separate storage namespaces. */
-function storageIdentity(output: PlanOutput): string {
+function storageIdentity(
+	output: PlanOutput,
+	outputs?: readonly PlanOutput[],
+): string {
 	// These services have globally unique bucket names, independent of login.
 	if (output.kind === "S3" || output.kind === "S3_ROLE_BASED")
 		return JSON.stringify(["S3", output.bucket]);
 	if (output.kind === "GCS" || output.kind === "GCS_SERVICE_ACCOUNT")
 		return JSON.stringify(["GCS", output.bucket]);
+	if (output.kind === "AZURE") {
+		// The account owns the container. Two credentials for that account
+		// address the same objects, and a partial pin still binds every use
+		// of the same credential in a legacy plan.
+		const pinned = outputs?.find(
+			(candidate) =>
+				candidate.kind === "AZURE" &&
+				candidate.credentialId === output.credentialId &&
+				candidate.container === output.container &&
+				candidate.expectedAccountName,
+		);
+		const account =
+			pinned?.kind === "AZURE"
+				? pinned.expectedAccountName
+				: output.expectedAccountName;
+		return JSON.stringify([
+			"AZURE",
+			account ?? output.credentialId,
+			output.container,
+		]);
+	}
 	// Other account or host identities resolve from their vault reference.
 	return JSON.stringify([
 		output.kind,
 		output.credentialId,
-		"bucket" in output
-			? output.bucket
-			: "container" in output
-				? output.container
-				: "",
+		"bucket" in output ? output.bucket : "",
 	]);
 }
 
@@ -50,7 +70,10 @@ export function outputsMayShareStorage(
 		const a = left.expectedAccountName ?? azureAccounts?.get(left.credentialId);
 		const b =
 			right.expectedAccountName ?? azureAccounts?.get(right.credentialId);
-		return left.container === right.container && (!a || !b || a === b);
+		return (
+			left.container === right.container &&
+			(left.credentialId === right.credentialId || !a || !b || a === b)
+		);
 	}
 	// A generic endpoint can alias a native bucket. Its host is held in the vault.
 	if (
@@ -88,7 +111,8 @@ export function outputStorageKeys(
 	return new Set(
 		outputStorageTargets(plan, outputKey).map(
 			(output) =>
-				resolvedStorageKeys?.get(output.key) ?? storageIdentity(output),
+				resolvedStorageKeys?.get(output.key) ??
+				storageIdentity(output, plan.outputs),
 		),
 	);
 }
@@ -130,7 +154,7 @@ type OutputObjectTarget = { storage: string; policy: StoragePathPolicy };
 function outputObjectTargets(plan: OutputPlan, outputKey: string) {
 	return outputStorageTargets(plan, outputKey).flatMap<OutputObjectTarget>(
 		(output) => {
-			const storage = storageIdentity(output);
+			const storage = storageIdentity(output, plan.outputs);
 			if (output.kind !== "AKAMAI_NETSTORAGE")
 				return [
 					{ storage, policy: output.kind === "SFTP" ? "SFTP" : "LITERAL" },

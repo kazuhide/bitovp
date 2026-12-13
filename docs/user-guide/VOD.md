@@ -74,6 +74,15 @@ Importing or copying settings does not create a job. Settings that the form
 cannot represent remain available through the JSON editor instead of being
 silently discarded. Resolve validation errors before submission.
 
+When several Azure credentials use the same container name, bitovp checks
+their storage accounts before saving a template or starting an encoding.
+Distinct accounts can reuse the same object paths. Credentials for one
+account share its files, so choose separate paths for each rendition and
+its QC copies. Saved templates and queued jobs retain the verified account
+names in `expectedAccountName`. After changing a credential to a different
+account, review the affected destinations and update their pins in the
+plan JSON before saving again.
+
 In **Sources → Edit on timeline**, arrange or replace clips on V1 and A1. The
 CPU preview supports independent video and audio edits. For pairs that differ
 in source, trims, positions or padding, use **Prepare encoding input** to create

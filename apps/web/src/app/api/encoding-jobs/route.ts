@@ -1,4 +1,5 @@
 import {
+	encodingPlanSchema,
 	masterKeyFromEnv,
 	publicStorageDiagnostic,
 	standaloneVodAnalysisSchema,
@@ -45,6 +46,7 @@ import {
 } from "@/lib/server/http";
 import {
 	recordUnrestrictedEgress,
+	resolveAzureDeliveryPlan,
 	submitterValidationOptions,
 } from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
@@ -67,6 +69,10 @@ import {
 } from "@/lib/server/verification-key";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
+import {
+	azureOutputAccountError,
+	sharedAzureContainers,
+} from "@/lib/vod-azure-outputs";
 
 /**
  * `presetId`+`presetRevision`: template provenance from the
@@ -430,7 +436,17 @@ export async function POST(req: Request) {
 				return jsonError(400, "Unknown template");
 			}
 		}
-		const outcome = await submitEncodingJob(body.data.plan, {
+		// Bind after idempotent replay. The request digest continues to describe
+		// the authored bytes, while the worker receives the checked accounts.
+		let plan = body.data.plan;
+		if (sharedAzureContainers(plan).size) {
+			const parsed = encodingPlanSchema.safeParse(plan);
+			if (!parsed.success) return validationError(parsed.error);
+			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, parsed.data);
+			if (!resolved.plan) return jsonError(400, azureOutputAccountError);
+			plan = resolved.plan;
+		}
+		const outcome = await submitEncodingJob(plan, {
 			validateInputPreparation: validateVodInputPreparation,
 			loadDeliveryPreset: (presetId) =>
 				findOrganizationDeliveryPreset(

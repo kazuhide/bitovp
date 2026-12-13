@@ -21,8 +21,16 @@ import { codecControlIssueMessage } from "@/lib/i18n/codec-control";
 import type { Translator } from "@/lib/i18n/context";
 import { useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
+import {
+	azureOutputAccountError,
+	bindAzureOutputAccounts,
+} from "@/lib/vod-azure-outputs";
 import type { WizardState } from "./build-plan";
 import { buildPlan, WizardCodecError } from "./build-plan";
+
+type PreviewOptions = PlanValidationOptions & {
+	azureOutputAccounts?: ReadonlyMap<string, string>;
+};
 
 export type PlanEvaluation =
 	| {
@@ -114,7 +122,7 @@ function rawMuxingTarget(
 export function evaluateWizardState(
 	state: WizardState,
 	translate?: Translator,
-	options: PlanValidationOptions = {},
+	options: PreviewOptions = {},
 ): PlanEvaluation {
 	try {
 		return evaluatePlanDocument(buildPlan(state), translate, options);
@@ -147,7 +155,7 @@ export function evaluateWizardState(
 export function evaluatePlanDocument(
 	raw: unknown,
 	translate?: Translator,
-	options: PlanValidationOptions = {},
+	options: PreviewOptions = {},
 ): PlanEvaluation {
 	const parsed = encodingPlanSchema.safeParse(raw);
 	if (!parsed.success) {
@@ -168,11 +176,13 @@ export function evaluatePlanDocument(
 				: "",
 		};
 	}
-	const issues = validatePlan(parsed.data, options);
-	const ops = issues.some((i) => i.level === "error")
-		? []
-		: compilePlan(parsed.data);
-	return { ok: true, plan: parsed.data, issues, opCount: ops.length, ops };
+	const plan = options.azureOutputAccounts
+		? bindAzureOutputAccounts(parsed.data, options.azureOutputAccounts)
+		: parsed.data;
+	if (!plan) return { ok: false, zodMessage: azureOutputAccountError };
+	const issues = validatePlan(plan, options);
+	const ops = issues.some((i) => i.level === "error") ? [] : compilePlan(plan);
+	return { ok: true, plan, issues, opCount: ops.length, ops };
 }
 
 /** Plan-internal codes translated for ladder editors. */

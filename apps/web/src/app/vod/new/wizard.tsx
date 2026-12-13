@@ -579,6 +579,13 @@ export function VodWizard({
 		queryFn: () => apiFetch<CredentialSummaryWire[]>("/api/credentials"),
 	});
 	const validationOptions = {
+		azureOutputAccounts: new Map(
+			(credentials.data ?? []).flatMap(({ provider, id, config }) =>
+				provider === "AZURE_BLOB" && typeof config?.accountName === "string"
+					? [[id, config.accountName] as const]
+					: [],
+			),
+		),
 		credentialProviders: new Map(
 			(credentials.data ?? []).map((c) => [c.id, c.provider]),
 		),

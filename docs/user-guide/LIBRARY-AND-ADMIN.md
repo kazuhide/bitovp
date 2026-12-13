@@ -308,10 +308,12 @@ with the default settings and treats matching key, size, and modification time
 in two observations as stable. Each pass lists at most 500 objects and continues
 later. Backlogs and failures can delay submission beyond the interval.
 
-The worker only reads the source storage. The application stores processed
-state in its database. Re-arm or re-encode an object explicitly when needed.
-If submission became uncertain after a worker interruption, check existing jobs
-before requesting another encoding.
+The worker reads the source and records the upload and its job in the
+database before sending the job to the queue. If the queue reply is lost,
+open the linked job first. A queued or running job may already be processing
+the upload. If the job reports an enqueue failure, check its status and use
+the existing job’s retry action. Re-arming the upload requests another encode
+and can incur a second charge.
 
 ### S3 events with AWS Lambda
 

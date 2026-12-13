@@ -205,6 +205,12 @@ orders, paid sessions or test uploads to a production bucket.
    when a delivery and a QC copy use the same path in different buckets.
    A legacy short variant name is usable only when exactly one result matches
    and its recorded origin agrees. Review ambiguous results before release.
+   When a QC copy and a delivery share an object key, either writer may
+   have replaced the other. Selecting the delivered MP4 for a new VMAF or
+   CAMBI measurement cannot establish which rendition survived. Keep the
+   original report and choose separate destinations before encoding again.
+   Include translated analysis files when allocating paths. For example,
+   Japanese analysis for `asset.json` also writes `asset_ja.json`.
 5. For an inspected [video package](./FILE-QC-ABR.md#check-and-publish),
    use `--check` on the original private inputs. This checks the package and
    its database evidence. It does not establish destination access or delivery.

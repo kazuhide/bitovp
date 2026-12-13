@@ -812,6 +812,39 @@ describe("pathPattern", () => {
 
 describe("storage path provenance", () => {
 	it.each([
+		"watch:archive",
+		"project:show",
+		undefined,
+	])("reads standalone UUIDs from trusted job provenance, independently of label %s", (label) => {
+		const raw = JSON.parse(
+			readFileSync(join(FIXTURES, "vmaf-only-h264.plan.json"), "utf8"),
+		);
+		const path = "out/files-{uuid}/";
+		const plan = encodingPlanSchema.parse({
+			...raw,
+			qc: undefined,
+			bitmovin: { ...raw.bitmovin, labels: label ? [label] : [] },
+			muxings: [
+				{
+					key: "film",
+					kind: "PROGRESSIVE_MOV",
+					streamKey: "v540",
+					filename: "movie.mov",
+					destination: { outputKey: "origin", path },
+				},
+			],
+		});
+		const standalone = { pattern: path, prefix: "out/files-", templated: true };
+		expect(compileExpectedArtefacts(plan).muxings[0]?.dir).toEqual(standalone);
+		expect(
+			compileExpectedArtefacts(plan, { watchFolder: false }).muxings[0]?.dir,
+		).toEqual(standalone);
+		expect(
+			compileExpectedArtefacts(plan, { watchFolder: true }).muxings[0]?.dir,
+		).toEqual({ pattern: path, prefix: path, templated: false });
+	});
+
+	it.each([
 		"{cut}",
 		"{height}",
 		"{uuid}",

@@ -199,3 +199,116 @@ describe("retained VOD verification storage identity", () => {
 		expect(deps.probe).toHaveBeenCalledOnce();
 	});
 });
+
+describe("persisted file-only Watch provenance", () => {
+	it.each([
+		{
+			createdBy: "user:archive",
+			watchedObjects: [],
+			queueGeneration: 0,
+			labels: ["watch:archive"],
+			watchContinuationId: null,
+			literal: false,
+		},
+		{
+			createdBy: null,
+			watchedObjects: [],
+			queueGeneration: 2,
+			labels: ["watch:archive"],
+			watchContinuationId: secondary,
+			literal: false,
+		},
+		{
+			createdBy: "worker:watch-sweep",
+			watchedObjects: [],
+			queueGeneration: 0,
+			labels: [],
+			watchContinuationId: null,
+			literal: true,
+		},
+		{
+			createdBy: "worker:watch",
+			watchedObjects: [],
+			queueGeneration: 1,
+			labels: [],
+			watchContinuationId: null,
+			literal: true,
+		},
+		{
+			createdBy: null,
+			watchedObjects: [{ id: "retained" }],
+			queueGeneration: 1,
+			labels: [],
+			watchContinuationId: null,
+			literal: true,
+		},
+	])("selects the Azure listing prefix from retained delivery evidence ($createdBy, generation $queueGeneration, literal $literal)", async ({
+		labels,
+		literal,
+		...identity
+	}) => {
+		const path = "out/files-{uuid}/";
+		const plan = encodingPlanSchema.parse({
+			...base,
+			bitmovin: { ...base.bitmovin, labels },
+			outputs: [azure("origin", origin, "original")],
+			muxings: [
+				{
+					key: "film",
+					kind: "PROGRESSIVE_MOV",
+					streamKey: "v540",
+					filename: "movie.mov",
+					destination: { outputKey: "origin", path },
+				},
+			],
+			qc: undefined,
+		});
+		const findMany = vi.fn(async () => [
+			{
+				id,
+				...identity,
+				watchHandoff: null,
+				name: plan.name,
+				status: "FINISHED",
+				plan,
+				createdAt: new Date(),
+			},
+		]);
+		const prisma = { encodingJob: { findMany } } as unknown as AppPrismaClient;
+		const credential = {
+			provider: "AZURE_BLOB",
+			updatedAt: new Date(),
+			config: { accountName: "original" },
+		};
+		ports.credentials.mockReturnValue({
+			get: async (key: string) => (key === origin ? credential : undefined),
+			revealVersioned: async () => ({ ...credential, secret: "{}" }),
+		});
+		const listObjects = vi.fn(async () => ({ objects: [], prefixes: [] }));
+		ports.browser.mockReturnValue({ listObjects });
+		for (const excludeOlderThanJob of [false, true]) {
+			listObjects.mockClear();
+			await verifyJob({
+				prisma,
+				jobIdPrefix: id,
+				ffprobePath: "unused",
+				excludeOlderThanJob,
+			});
+			expect(listObjects).toHaveBeenCalledWith(
+				expect.objectContaining({
+					bucket: "media",
+					prefix: literal ? path : "out/files-",
+				}),
+			);
+		}
+		expect(findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				select: expect.objectContaining({
+					createdBy: true,
+					queueGeneration: true,
+					watchedObjects: expect.objectContaining({ select: { id: true } }),
+				}),
+			}),
+		);
+	});
+});

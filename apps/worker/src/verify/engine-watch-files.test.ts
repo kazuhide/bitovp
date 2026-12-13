@@ -2,6 +2,7 @@ import {
 	compileExpectedArtefacts,
 	compilePlan,
 	type EncodingPlan,
+	encodingPlanSchema,
 	FILE_ONLY_MUXING_KINDS,
 	instantiateWatchPlan,
 	validatePlan,
@@ -52,8 +53,9 @@ async function verify(
 	plan: EncodingPlan,
 	keys: string[],
 	broadListing = false,
+	watchFolder = true,
 ) {
-	const expected = compileExpectedArtefacts(plan);
+	const expected = compileExpectedArtefacts(plan, { watchFolder });
 	const listAll = vi.fn(async (_output: string, prefix: string) =>
 		keys
 			.filter((key) => broadListing || key.startsWith(prefix))
@@ -83,6 +85,36 @@ async function verify(
 		verdict: (id: string) => report.checks.find((c) => c.id === id)?.verdict,
 	};
 }
+
+it("keeps a user-supplied watch:archive label independent of file-only provider UUIDs", async () => {
+	const path = "out/files-{uuid}/";
+	const plan = encodingPlanSchema.parse({
+		...base,
+		qc: undefined,
+		bitmovin: { ...base.bitmovin, labels: ["watch:archive"] },
+		muxings: [{ ...file, destination: { ...destination, path } }],
+	});
+	const resolved = "out/files-0f8fad5b/movie.mov";
+	const literal = `${path}movie.mov`;
+	const resolvedOnly = await verify(plan, [resolved], false, false);
+	expect(resolvedOnly.verdict("muxing:film:file")).toBe("PASS");
+	const ordinary = await verify(plan, [resolved, literal], true, false);
+	expect(ordinary.verdict("muxing:film:file")).toBe("PASS");
+	expect(ordinary.probe.mock.calls).toEqual([[resolved]]);
+	expect(ordinary.listAll).toHaveBeenCalledWith("origin", "out/files-");
+	const filter = makeForeignKeyFilter(ordinary.expected, now);
+	expect(filter(resolved, {}, "origin")).toBe(false);
+	expect(filter(literal, {}, "origin")).toBe(true);
+	const watched = await verify(
+		{ ...plan, bitmovin: { ...plan.bitmovin, labels: [] } },
+		[resolved, literal],
+		true,
+	);
+	expect(watched.probe.mock.calls).toEqual([[literal]]);
+	const watchFilter = makeForeignKeyFilter(watched.expected, now);
+	expect(watchFilter(resolved, {}, "origin")).toBe(true);
+	expect(watchFilter(literal, {}, "origin")).toBe(false);
+});
 
 it.each([
 	"{height}",

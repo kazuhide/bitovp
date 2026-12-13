@@ -724,8 +724,12 @@ function destinationOf(
 		: undefined;
 }
 
+/** An authored plan defaults to standalone delivery. For a persisted job
+ * pass the worker's delivery provenance. Statistics labels are user-defined
+ * and survive copying a plan into a separate, ordinary encoding. */
 export function compileExpectedArtefacts(
 	plan: EncodingPlan,
+	{ watchFolder = false }: { watchFolder?: boolean } = {},
 ): ExpectedArtefacts {
 	const notes: string[] = [];
 	const outputKeys = new Set<string>();
@@ -748,11 +752,6 @@ export function compileExpectedArtefacts(
 	 * run actually produces, and the engine checks those.
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
-	// instantiateWatchPlan stamps this label and resolves the rule's UUID
-	// before saving. Remaining braces in a STANDARD watch path are literal.
-	const watched = plan.bitmovin.labels?.some((label) =>
-		label.startsWith("watch:"),
-	);
 	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
 	const aesRoutes = hlsAesDeliveryWriters(plan);
 	const aesByMuxing = new Map(aesRoutes.map((drm) => [drm.muxingKey, drm.key]));
@@ -793,11 +792,12 @@ export function compileExpectedArtefacts(
 			// SIBLING directories too (out/thumbs vs out/thumbsXL) — false PASS
 			// on the existence/count assertions, false FAIL on foreign-objects
 			// .
-			// Preserve the standalone, non-watch provider UUID convention.
+			// Watch resolves the rule's UUID before saving the job. In a
+			// STANDARD Watch path any remaining braces belong to the basename.
 			dir: vodDirectory(
 				dest?.path ?? "",
 				perTitle,
-				!watched && isFileOnlyMuxingKind(muxing.kind),
+				!watchFolder && isFileOnlyMuxingKind(muxing.kind),
 			),
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),

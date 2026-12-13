@@ -45,6 +45,10 @@ import {
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
 import {
+	deliveryIdentity,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
+import {
 	readStorageSecretForSnapshot,
 	StorageCredentialChangedError,
 } from "../tenant/storage-credential";
@@ -1151,6 +1155,7 @@ export async function verifyJob(
 	const log = options.log ?? (() => {});
 	const rows = await options.prisma.encodingJob.findMany({
 		select: {
+			...deliveryIdentity,
 			id: true,
 			name: true,
 			status: true,
@@ -1168,7 +1173,9 @@ export async function verifyJob(
 		);
 	}
 	const plan: EncodingPlan = encodingPlanSchema.parse(job.plan);
-	const expected = compileExpectedArtefacts(plan);
+	const expected = compileExpectedArtefacts(plan, {
+		watchFolder: watchGeneration(job) !== undefined,
+	});
 	// Reject retained ambiguous destinations before credentials are resolved,
 	// including the verifier's optional reference download.
 	if (expected.storageConflict) throw new Error(expected.storageConflict);

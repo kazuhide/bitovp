@@ -596,6 +596,42 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		});
 		return f;
 	}
+	it.each([
+		["{bitrate}/100000", "200000/{bitrate}", "200000/100000", "100000"],
+		["200000/{bitrate}", "{bitrate}/100000", "200000/100000", "200000"],
+		["{bitrate}", "{uuid}", "200000", "200000"],
+		["{uuid}", "{bitrate}", "200000", "200000"],
+	])("refuses a historically pinned delivery at %s that could be read through the QC template %s", (delivery, mirror, dir, perTitleVariant) => {
+		const f = perTitlePreviewFixture(true);
+		f.encodingJob.plan = encodingPlanSchema.parse({
+			...f.encodingJob.plan,
+			qc: { vmaf: true, mirrorPath: `media/${mirror}` },
+			muxings: [
+				{
+					key: "delivery",
+					kind: "MP4",
+					streamKey: "v360",
+					filename: "v360.mp4",
+					destination: { outputKey: "origin", path: `media/${delivery}/qc` },
+				},
+			],
+		});
+		const job = { ...f, params: { ...f.params, banding: true } };
+		const result = {
+			...f.result,
+			renditionRef: { renditionKey: "v360", perTitleVariant },
+			provenance: {
+				distorted: {
+					...f.result.provenance.distorted,
+					key: `media/${dir}/qc/v360.mp4`,
+				},
+			},
+		};
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview])
+			expect(resolve(job, result)).toEqual({
+				unavailableReason: "UNSUPPORTED_SOURCE",
+			});
+	});
 	it("does not open a same-name delivery file at a different height for a fixed Per-Title result", () => {
 		const f = perTitlePreviewFixture(true);
 		if (!f.encodingJob.plan.qc) throw Error("missing QC settings");

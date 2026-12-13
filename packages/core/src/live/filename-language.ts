@@ -232,22 +232,24 @@ export function hasPerTitleDirectoryVariable(path: string): boolean {
 	return perTitleDirectoryVariable.test(path);
 }
 
-/** Match a legacy QC object key without interpreting literal parts of a
- * directory as wildcards. Use the same bounded matcher as output admission. */
+/** The QC reader also accepts legacy result identifiers. Any writer that can
+ * produce an object matching that wider grammar can be mistaken for a mirror. */
+function qcObjectLanguage(parts: readonly FilenamePart[]) {
+	return filenameLanguage(parts, true);
+}
+
+/** Match only the encoder variables in a QC key. */
 export function createPerTitleKeyMatcher(
 	template: string,
 ): (key: string) => FilenameMembership {
-	const language = filenameLanguage(
-		[
-			{
-				value: template,
-				policyTokens: false,
-				randomTokens: false,
-				perTitleDirectoryTokens: true,
-			},
-		],
-		true,
-	);
+	const language = qcObjectLanguage([
+		{
+			value: template,
+			policyTokens: false,
+			randomTokens: false,
+			perTitleDirectoryTokens: true,
+		},
+	]);
 	return (key) => matchFilename(language, key);
 }
 
@@ -350,13 +352,27 @@ function outputFilenameParts(
 }
 
 /** Join physical path components without discarding literal separators. */
+function joinFilenameParts(parts: readonly FilenamePart[]) {
+	return parts.flatMap((part, i) =>
+		i
+			? [{ value: "/", policyTokens: false, randomTokens: false }, part]
+			: [part],
+	);
+}
+
 export function filenamePartsLanguage(parts: readonly FilenamePart[]) {
-	return filenameLanguage(
-		parts.flatMap((part, i) =>
-			i
-				? [{ value: "/", policyTokens: false, randomTokens: false }, part]
-				: [part],
-		),
+	return filenameLanguage(joinFilenameParts(parts));
+}
+
+/** Compare a planned writer against what a QC lookup can actually select.
+ * Other delivery and live paths keep their own canonical UUID grammar. */
+export function qcOutputFilenameLanguage(
+	directory: string,
+	filename: string,
+	options: OutputFilenameTokens,
+): FilenameLanguage | undefined {
+	return qcObjectLanguage(
+		joinFilenameParts(outputFilenameParts(directory, filename, options)),
 	);
 }
 

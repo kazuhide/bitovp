@@ -17,6 +17,7 @@
  * them into an explicit SKIP, never an empty-set FAIL and never a PASS.
  */
 
+import { qcMirrorOutputCollisions } from "../plan/output-file-collisions";
 import {
 	isPerTitleRendition,
 	PER_TITLE_ATTRIBUTION_VERSION,
@@ -222,6 +223,13 @@ export function perTitleActualPopulations(
 		}
 	>();
 	if (plan) {
+		// A legacy plan can have a delivery key inside the QC lookup language.
+		// A lone captured delivery leg must never stand in for an absent mirror.
+		if (qcMirrorOutputCollisions(plan).length > 0)
+			return {
+				status: "incomplete",
+				reason: "ambiguous QC mirror output in stored plan",
+			};
 		const ids = new Map(Object.entries(providerOutputIds ?? {}));
 		const owners = new Map<string, string | null>();
 		for (const [key, id] of ids) owners.set(id, owners.has(id) ? null : key);

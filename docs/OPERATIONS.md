@@ -308,6 +308,20 @@ the existing job and the associated measurement before attempting recovery.
 An expired lease alone cannot prove that delivery stopped. Reconcile
 published manifests and provider status before retrying a failed delivery.
 
+If an encoding waits for automatic QC for more than five minutes without
+a report, recovery can move it to `ERROR` once its processing lease is free.
+Check the QC feature setting and the encoding history before using Retry.
+A pending VOD measurement whose queue entry is missing or terminal can
+also move to `ERROR` after the same grace period. Check the measurement
+and the resulting QC decision before retrying or overriding the gate.
+
+For a Watch Folder encoding interrupted in `RUNNING`, recovery checks both
+the expired lease and the original queue delivery. A missing or terminal
+delivery can leave the job in `ERROR` even if the provider is still running.
+Check the remote encoding and output paths first. Stop any remaining
+provider work and confirm it has stopped before retrying. Recovery does
+not submit a replacement encoding.
+
 A Watch Folder polling page has a 15-second deadline including connection
 setup. The storage client also receives a five-second request timeout.
 When the deadline expires, the worker discards late results, disposes of

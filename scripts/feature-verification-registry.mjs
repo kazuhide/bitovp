@@ -9,7 +9,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/vmaf/resource-plan.test.ts": 12,
 				"src/vmaf/banding-resources.test.ts": 3,
-				"src/vmaf/processor.test.ts": 316,
+				"src/vmaf/processor.test.ts": 318,
 			},
 		},
 		{

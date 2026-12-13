@@ -1,0 +1,8 @@
+--- queue-drain.mjs
++++ queue-drain-inbox.mjs
+@@ -10,4 +10,5 @@
+   'vmaf-runner', 'feeder-manager', 'storage-inspect', 'notify-dispatch',
+   'startup-probe', 'slate-normalize', 'vod-input-preview',
++  'verified-webhook-inbox',
+ ];
+ const LISTS = ['active', 'wait', 'paused'];

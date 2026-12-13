@@ -46,6 +46,12 @@ class ProbesTest(unittest.TestCase):
             client_list = run.call_args_list[1]
             self.assertNotIn("probe-pass", client_list.args[0])
             self.assertEqual(client_list.kwargs["env"]["REDISCLI_AUTH"], "probe-pass")
+        for extra in ("name=bull:dW5rbm93bg== db=0", "name=bull:dm1hZi1ydW5uZXI= db=1"):
+            clients = input_clients + [f"addr=127.0.0.1:33344 {extra} flags=b cmd=bzpopmin"]
+            with self.subTest(extra=extra), patch.object(
+                probes.subprocess, "run", side_effect=[first, CompletedProcess([], 0, "\n".join(clients))],
+            ):
+                self.assertFalse(probes.live_worker_redis({111, 312}, url, queues))
         without_slate = [first, CompletedProcess([], 0, "\n".join(input_clients[:1] + input_clients[2:]))]
         with patch.object(probes.subprocess, "run", side_effect=without_slate):
             self.assertFalse(probes.live_worker_redis({111, 312}, url, queues))

@@ -1,10 +1,12 @@
 import type { z } from "zod";
+import { sharedAzureContainers } from "../credentials/azure-account";
 import { joinFilePath } from "../plan/compiler";
 import { qcMirrorMuxingKind } from "../plan/qc-mirror";
 import type { EncodingPlan } from "../plan/schema";
 import {
 	manifestPlaybackLinks,
 	planOutputBucket,
+	playbackCredential,
 } from "../playback/manifest-links";
 import {
 	type PublicUrlCredential,
@@ -23,6 +25,7 @@ export function libraryPlaybackLinks(
 	plan: EncodingPlan,
 	credentials: readonly ({ id: string } & PublicUrlCredential)[],
 ): z.infer<typeof libraryPlaybackLinkSchema>[] {
+	const shared = sharedAzureContainers(plan);
 	const links: z.infer<typeof libraryPlaybackLinkSchema>[] = plan.qc?.only
 		? []
 		: manifestPlaybackLinks(plan, credentials);
@@ -35,10 +38,7 @@ export function libraryPlaybackLinks(
 		destination,
 	} of progressiveOutputs(plan)) {
 		const derived = publicObjectUrl({
-			credential:
-				output && "credentialId" in output
-					? credentials.find((item) => item.id === output.credentialId)
-					: undefined,
+			credential: playbackCredential(output, credentials, shared),
 			bucket: output ? planOutputBucket(output) : null,
 			key: path,
 			acl: destination.acl,
@@ -58,15 +58,25 @@ export function libraryPlaybackLinks(
 export function libraryFileOutputs(
 	plan: EncodingPlan,
 ): z.infer<typeof libraryFileOutputSchema>[] {
+	const shared = sharedAzureContainers(plan);
 	const files: z.infer<typeof libraryFileOutputSchema>[] = [];
 	for (const { key, kind, path, output } of progressiveOutputs(plan)) {
 		if (!output) continue;
+		if (
+			output.kind === "AZURE" &&
+			!output.expectedAccountName &&
+			shared.has(output.container)
+		)
+			continue;
 		const source = vmafSourceFor(output);
 		if (!source.streamable) continue;
 		files.push({
 			key,
 			kind,
 			credentialId: source.credentialId,
+			...(output.kind === "AZURE" && output.expectedAccountName
+				? { expectedAccountName: output.expectedAccountName }
+				: {}),
 			bucket: source.bucket,
 			path,
 		});

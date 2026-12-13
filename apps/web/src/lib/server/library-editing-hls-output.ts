@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
 	encodingPlanSchema,
 	manifestPlaybackLinks,
+	sharedAzureContainers,
 	vmafSourceFor,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
@@ -57,12 +58,19 @@ export async function libraryEditingHlsOutputs(
 	if (!parsed.success) return [];
 	const plan = parsed.data,
 		links = manifestPlaybackLinks(plan, []);
+	const shared = sharedAzureContainers(plan);
 	return plan.manifests.flatMap((manifest) => {
 		if (manifest.kind !== "HLS" || manifest.drmKind) return [];
 		const output = plan.outputs.find(
 			(candidate) => candidate.key === manifest.destination.outputKey,
 		);
-		if (!output) return [];
+		if (
+			!output ||
+			(output.kind === "AZURE" &&
+				!output.expectedAccountName &&
+				shared.has(output.container))
+		)
+			return [];
 		const locator = vmafSourceFor(output);
 		if (!locator.streamable) return [];
 		const link = links.find(
@@ -93,6 +101,9 @@ export async function libraryEditingHlsOutputs(
 				key,
 				kind: "HLS" as const,
 				credentialId: locator.credentialId,
+				...(output.kind === "AZURE" && output.expectedAccountName
+					? { expectedAccountName: output.expectedAccountName }
+					: {}),
 				bucket: locator.bucket,
 				path: link.path,
 				hlsRootPrefix: root,

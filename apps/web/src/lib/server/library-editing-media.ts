@@ -38,13 +38,18 @@ import { browserForCredentialId } from "./storage";
 
 export async function captureEditingIdentity(
 	ctx: ServerContext,
-	source: { credentialId: string; bucket: string; path: string },
+	source: {
+		credentialId: string;
+		bucket: string;
+		path: string;
+		expectedAccountName?: string;
+	},
 ): Promise<ObjectIdentity> {
 	const browser = await browserForCredentialId(
 		ctx,
 		source.credentialId,
 		undefined,
-		{ readTimeoutMs: 15_000 },
+		{ readTimeoutMs: 15_000, expectedAccountName: source.expectedAccountName },
 	);
 	if (!browser?.headObject) {
 		browser?.dispose?.();
@@ -287,6 +292,9 @@ export async function requestEditingMedia(sourceId: string, value: unknown) {
 		const identity = await captureEditingIdentity(ctx, source);
 		pinnedSource = {
 			credentialId: source.credentialId,
+			...("expectedAccountName" in source && source.expectedAccountName
+				? { expectedAccountName: source.expectedAccountName }
+				: {}),
 			bucket: source.bucket,
 			key: source.path,
 			size: identity.size,

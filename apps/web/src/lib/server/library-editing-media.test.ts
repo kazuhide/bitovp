@@ -150,6 +150,45 @@ describe("derivative editing input", () => {
 		} as unknown as ServerContext;
 		return { row, artifact, findArtifact, create, headObject, watches };
 	}
+	it("binds preparation to the original Azure account even after the VOD job was removed", async () => {
+		const { row, create } = fixture();
+		Object.assign(row, {
+			sourceKind: "VOD_JOB",
+			renderArtifactId: null,
+			snapshot: {
+				schemaVersion: 1,
+				kind: "VOD_JOB",
+				name: "Movie",
+				identity: "UNVERIFIED",
+				planHash: "a".repeat(64),
+				inputs: [],
+				playbackLinks: [],
+				fileOutputs: [
+					{ ...file, key: "mp4:main", expectedAccountName: "original" },
+				],
+				qcVerdict: null,
+				qcOverriddenAt: null,
+			},
+		});
+		browserFor.mockImplementation(async () => ({
+			headObject: async () => ({ size: 100, etag: "same" }),
+			putObject: vi.fn(),
+			getObject: vi.fn(),
+			dispose: vi.fn(),
+		}));
+		await requestEditingMedia(org, { ...value, fileKey: "mp4:main" });
+		expect(browserFor).toHaveBeenCalledWith(
+			expect.anything(),
+			file.credentialId,
+			undefined,
+			expect.objectContaining({ expectedAccountName: "original" }),
+		);
+		expect(create.mock.calls[0]?.[0].data.storage.source).toMatchObject({
+			expectedAccountName: "original",
+			key: file.path,
+			expect: { etag: "same" },
+		});
+	});
 	it.each([
 		"safe/",
 		"safe/bitovp-editing/",

@@ -55,7 +55,10 @@ const activeRenderStates = ["PREPARING", "RENDERING", "VALIDATING"];
 
 type Dependencies = {
 	prisma: AppPrismaClient;
-	browserFor(credentialId: string): Promise<ObjectStorageBrowser>;
+	browserFor(
+		credentialId: string,
+		expectedAccountName?: string,
+	): Promise<ObjectStorageBrowser>;
 	now?: () => Date;
 	signal?: AbortSignal;
 	ffmpegPath?: string;
@@ -184,11 +187,13 @@ async function taskResources(deps: Dependencies, signal?: AbortSignal) {
 	if (signal?.aborted) stop();
 	return {
 		directory,
-		async browser(id: string) {
+		async browser(id: string, expectedAccountName?: string) {
 			signal?.throwIfAborted();
 			let result = browsers.get(id);
 			if (!result) {
-				result = await deps.browserFor(id);
+				result = expectedAccountName
+					? await deps.browserFor(id, expectedAccountName)
+					: await deps.browserFor(id);
 				if (signal?.aborted) {
 					dispose(result);
 					signal.throwIfAborted();
@@ -265,7 +270,10 @@ async function prepareMedia(
 		if (!storage.source.size || !storage.source.expect)
 			throw new MediaOperationError("SOURCE_UNVERIFIED");
 		const sourceBrowser = await awaitOperation(
-			resources.browser(storage.source.credentialId),
+			resources.browser(
+				storage.source.credentialId,
+				storage.source.expectedAccountName,
+			),
 		);
 		const sourcePath = join(resources.directory, "source.mp4");
 		await guard.checkpoint();

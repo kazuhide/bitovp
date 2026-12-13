@@ -171,15 +171,37 @@ function setup() {
 		expect(receipts).toHaveLength(1);
 		return { created: 1, preserved: 0 };
 	});
+	const browserFor = vi.fn(async (_id: string, _account?: string) => browser);
 	const tick = createLibraryEditingSweep({
 		canClaim: async () => true,
 		prisma: db as unknown as AppPrismaClient,
-		browserFor: async () => browser,
+		browserFor,
 		now: () => now,
 	});
-	return { media, receipts, db, tx, browser, tick, original, prepared };
+	return {
+		media,
+		receipts,
+		db,
+		tx,
+		browser,
+		browserFor,
+		tick,
+		original,
+		prepared,
+	};
 }
 describe("normalized preparation sweep wiring", () => {
+	it("passes a saved Azure source account to the storage factory before reading any media", async () => {
+		const f = setup();
+		const storage = f.media.storage as {
+			source: { expectedAccountName?: string };
+		};
+		storage.source.expectedAccountName = "original";
+		await f.tick();
+		expect(f.browserFor).toHaveBeenNthCalledWith(1, id(4), "original");
+		expect(f.media.state).toBe("READY");
+	});
+
 	it("uploads normalized bytes and binds original/prepared hashes after atomic READY", async () => {
 		const f = setup();
 		await f.tick();

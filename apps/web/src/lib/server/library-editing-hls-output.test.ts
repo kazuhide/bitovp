@@ -69,6 +69,34 @@ describe("private HLS output selection", () => {
 		});
 		await expect(f.run()).resolves.toEqual([]);
 	});
+	it("carries the Azure account into private HLS preparation and refuses ambiguous legacy outputs", async () => {
+		const f = fixture();
+		const key = f.plan.manifests[0]?.destination.outputKey;
+		if (!key) throw new Error("HLS fixture required");
+		const output = {
+			key,
+			name: "Output",
+			kind: "AZURE" as const,
+			credentialId: randomUUID(),
+			container: "videos",
+		};
+		f.plan.outputs = [
+			{ ...output, expectedAccountName: "original" },
+			{
+				...output,
+				key: "second",
+				credentialId: randomUUID(),
+				expectedAccountName: "other",
+			},
+		];
+		f.snapshot.planHash = hash(f.plan);
+		await expect(f.run()).resolves.toMatchObject([
+			{ expectedAccountName: "original", bucket: "videos" },
+		]);
+		f.plan.outputs[0] = output;
+		f.snapshot.planHash = hash(f.plan);
+		await expect(f.run()).resolves.toEqual([]);
+	});
 	it("does not reinterpret a changed plan under the stored snapshot", async () => {
 		const f = fixture();
 		f.plan.name = "Changed";

@@ -19,6 +19,7 @@ import {
 	localSemanticInventoryKey,
 	localSemanticInventoryView,
 	localSemanticTargetsEqual,
+	matchesExpectedAzureAccount,
 	PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC,
 	PUBLISH_LOCAL_STORY_CHOICE_DIAGNOSTIC,
 	parseIngressConfig,
@@ -797,14 +798,27 @@ setTenantInterval(
 ).unref();
 
 const editingShutdownController = new AbortController();
-const editingBrowserFor = async (credentialId: string) => {
+const editingBrowserFor = async (
+	credentialId: string,
+	expectedAccountName?: string,
+) => {
 	const credential = await credentials.get(credentialId);
-	if (!credential) throw new Error("Editing storage credential unavailable");
+	if (
+		!credential ||
+		!matchesExpectedAzureAccount(expectedAccountName, credential)
+	)
+		throw new Error("Editing storage credential unavailable");
+	const snapshot = await credentials.revealVersioned(credentialId);
+	if (
+		snapshot.provider !== credential.provider ||
+		snapshot.updatedAt.getTime() !== credential.updatedAt.getTime()
+	)
+		throw new Error("Editing storage credential changed");
 	return createBrowserForCredential(
 		{
 			provider: credential.provider as BrowserCredential["provider"],
 			config: (credential.config ?? {}) as Record<string, unknown>,
-			secret: JSON.parse(await credentials.revealSecret(credentialId)),
+			secret: JSON.parse(snapshot.secret),
 		},
 		{
 			readTimeoutMs: 25_000,

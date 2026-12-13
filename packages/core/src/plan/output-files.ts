@@ -176,7 +176,18 @@ function outputObjectTargets(plan: OutputPlan, outputKey: string) {
 	);
 }
 
-function literalOutputPath(folder: string, filename: string): string {
+// Azure accepts a leading root separator on output directories. Keep all
+// other empty components. Use the same spelling for fixed keys and templates.
+function azureBlobDirectory(folder: string) {
+	return folder.replace(/^\//u, "");
+}
+
+export function literalOutputPath(
+	directory: string,
+	filename: string,
+	azure = false,
+): string {
+	const folder = azure ? azureBlobDirectory(directory) : directory;
 	const separator = folder && !folder.endsWith("/") ? "/" : "";
 	return `${folder}${separator}${filename}`;
 }
@@ -208,7 +219,7 @@ export function azureBlobPattern(
 	perTitleTemplate?: string,
 ): OutputFilenamePattern {
 	const parts = outputParts(
-		folder.replace(/^\//u, ""),
+		azureBlobDirectory(folder),
 		filename,
 		tokens,
 		perTitleTemplate !== undefined,

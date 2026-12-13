@@ -107,6 +107,64 @@ describe("Azure delivery object ownership", () => {
 		level: "error",
 	});
 
+	it.each([
+		["", "media/main.mp4", "media", "main.mp4"],
+		["/", "media/main.mp4", "media/", "main.mp4"],
+		["/media", "main.mp4", "media", "main.mp4"],
+		["", "main.mp4", "/", "main.mp4"],
+		["media", "/main.mp4", "media//", "main.mp4"],
+	])("reserves the same Azure blob across directory and filename splits %j %j %j %j", (aPath, aFile, bPath, bFile) => {
+		const left = {
+			kind: "MP4",
+			filename: aFile,
+			destination: { ...destination, path: aPath },
+		};
+		const right = {
+			kind: "MP4",
+			filename: bFile,
+			destination: { ...copy, path: bPath },
+		};
+		for (const source of [paired(left, right), paired(right, left)]) {
+			for (const level of ["error", "warning"] as const)
+				expect(outputFileCollisions(source, level)).toEqual([error]);
+		}
+		expect(
+			collisions(
+				paired(left, right, {
+					outputs: [first, { ...alias, expectedAccountName: "otheracct" }],
+				}),
+			),
+		).toEqual([]);
+	});
+	it("retains literal empty blob components and uses the mirror's own path rules", () => {
+		const root = {
+			kind: "MP4",
+			filename: "media/main.mp4",
+			destination: { ...destination, path: "" },
+		};
+		const nested = {
+			kind: "MP4",
+			filename: "main.mp4",
+			destination: { ...copy, path: "media//" },
+		};
+		expect(outputFileCollisions(paired(root, nested))).toEqual([
+			expect.objectContaining({ level: "warning" }),
+		]);
+		const backup = { ...first, key: "backup", container: "backup" };
+		const fanout = paired(
+			root,
+			{ ...nested, destination: { ...copy, path: "/media/" } },
+			{
+				outputs: [
+					{ kind: "S3", key: "origin", credentialId: IN, bucket: "b" },
+					alias,
+					backup,
+				],
+				deliveryMirrors: [{ outputKey: "backup" }],
+			},
+		);
+		expect(outputFileCollisions(fanout, "warning")).toEqual([error]);
+	});
 	const formats = {
 		FMP4: {},
 		CMAF: {},

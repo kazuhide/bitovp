@@ -21,6 +21,7 @@ import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
 	azureBlobPattern,
 	hlsPlaylistStorageResolver,
+	literalOutputPath,
 	muxingSegmentNaming,
 	outputFilePath,
 	outputFileTargets,
@@ -57,13 +58,6 @@ function fileNameOf(muxing: PlanMuxing): string | undefined {
 		return muxing.progressive ? (muxing.filename ?? "output.webm") : undefined;
 	return "filename" in muxing ? muxing.filename : undefined;
 }
-
-/**
- * A destination's file as the plan spells it. The one slash that closes a folder is
- * not part of it; a second one is, and so is a path that is nothing but a slash.
- */
-const spelled = (path: string, filename: string) =>
-	`${path === "/" ? path : path.replace(/\/$/, "")}/${filename}`;
 
 /** The outputs one muxing shares a file with, at one level of certainty. */
 type Found = { others: Set<string>; shared?: string; twice?: string };
@@ -898,10 +892,15 @@ export function outputFileCollisions(
 		const same: Found = { others: new Set() };
 		const near: Found = { others: new Set() };
 		for (const destination of destinations) {
-			const spelling = spelled(destination.path, filename);
 			const path = outputFilePath(destination.path, filename);
 			const files = outputFileTargets(plan, { destination, filename });
 			for (const [file, kind] of files) {
+				// A delivery mirror can use a different path convention from its primary.
+				const spelling = literalOutputPath(
+					destination.path,
+					filename,
+					kind === "AZURE",
+				);
 				for (const other of writers.get(file) ?? []) {
 					const found = other.spellings.has(spelling) ? same : near;
 					if (found === same && kind === "AZURE") azureConflict = true;
@@ -914,9 +913,8 @@ export function outputFileCollisions(
 					if (found === same && kind === "AZURE") azureConflict = true;
 					found.twice ??= path;
 				}
+				own.set(file, (earlier ?? new Set<string>()).add(spelling));
 			}
-			for (const file of files.keys())
-				own.set(file, (own.get(file) ?? new Set<string>()).add(spelling));
 		}
 		const certain = same.shared !== undefined || same.twice !== undefined;
 		const { others, shared, twice } = certain ? same : near;

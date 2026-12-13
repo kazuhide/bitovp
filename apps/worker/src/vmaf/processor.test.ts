@@ -3749,6 +3749,81 @@ describe("VMAF download resolution routes every streamable kind", () => {
 		expect(t.results).toHaveLength(0);
 	});
 
+	function historicalAzureOutput(options: {
+		pinned: boolean;
+		shared: boolean;
+		job?: Row;
+	}) {
+		const plan = qcPlan();
+		const output = {
+			key: "origin",
+			kind: "AZURE",
+			credentialId: OUTPUT_CRED,
+			container: "shared",
+			...(options.pinned ? { expectedAccountName: "deliveryacct" } : {}),
+		};
+		plan.outputs = [
+			output,
+			...(options.shared
+				? [
+						{
+							...output,
+							key: "other",
+							credentialId: MIRROR_OUTPUT_CRED,
+							expectedAccountName: "otheracct",
+						},
+					]
+				: []),
+		];
+		const t = setup({ plan, job: options.job });
+		t.resolveCredential.mockImplementation(async (id) => ({
+			provider: id === INPUT_CRED ? "AWS_S3" : "AZURE_BLOB",
+			config: {
+				accountName: id === OUTPUT_CRED ? "deliveryacct" : "otheracct",
+			},
+			secret: {},
+		}));
+		return t;
+	}
+	it.each([
+		"queued",
+		"retry",
+		"output",
+	] as const)("rejects a legacy unpinned shared Azure destination before reading objects (%s)", async (kind) => {
+		const previous = "00000000-0000-4000-8000-000000000014";
+		const job =
+			kind === "queued"
+				? {}
+				: {
+						triggerKey: `${labManualTriggerPrefix(ENCODING_JOB_ID)}vmaf_v0.6.1:retry-${previous}`,
+						params: {
+							retryOf: previous,
+							...(kind === "output" ? { source: "OUTPUT_MP4" } : {}),
+						},
+					};
+		const t = historicalAzureOutput({ pinned: false, shared: true, job });
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/shared Azure container/i);
+		expect(t.job.status).toBe("ERROR");
+		expect(t.downloaded).toHaveLength(0);
+		expect(t.resolveCredential).not.toHaveBeenCalledWith(OUTPUT_CRED);
+		expect(t.results).toHaveLength(0);
+	});
+	it.each([
+		{ pinned: true, shared: true },
+		{ pinned: false, shared: false },
+	])("allows proven shared and historical single Azure destinations (pinned=$pinned, shared=$shared)", async (options) => {
+		const t = historicalAzureOutput(options);
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).resolves.toMatchObject({ status: "FINISHED", results: 2 });
+		expect(t.downloaded.map(({ bucket }) => bucket).sort()).toEqual([
+			"shared",
+			"shared",
+			"src-bucket",
+		]);
+	});
 	it("scores the pinned Azure reference and mirror on distinct accounts", async () => {
 		const t = setupAzure();
 		await expect(

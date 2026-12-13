@@ -26,6 +26,7 @@ import {
 	hdrInputFromProbe,
 	isHdrVmafModel,
 	isPerTitleRendition,
+	matchesExpectedAzureAccount,
 	PER_TITLE_ATTRIBUTION_VERSION,
 	PER_TITLE_SCHEMA_VERSION,
 	type PerTitleProviderResult,
@@ -41,6 +42,7 @@ import {
 	redactSecrets,
 	sameQcTargetPopulation,
 	sampleAspectRatioFromProbe,
+	sharedAzureContainers,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	type VmafCloudProfile,
 	type VmafCommandOptions,
@@ -466,9 +468,7 @@ async function resolveQcStorage(
 	const credential = await deps.resolveCredential(source.credentialId);
 	if (
 		io.kind === "AZURE" &&
-		io.expectedAccountName !== undefined &&
-		(credential.provider !== "AZURE_BLOB" ||
-			credential.config.accountName !== io.expectedAccountName)
+		!matchesExpectedAzureAccount(io.expectedAccountName, credential)
 	) {
 		throw new Error("Azure storage account changed after submission");
 	}
@@ -518,6 +518,16 @@ async function resolveOutputSource(
 	if (!output) {
 		throw new Error(`plan output "${outputKey}" not found`);
 	}
+	// Queued jobs and retries can predate account pins. A container shared
+	// across credentials does not identify the original account on its own.
+	if (
+		output.kind === "AZURE" &&
+		!output.expectedAccountName &&
+		sharedAzureContainers(plan).has(output.container)
+	)
+		throw new Error(
+			"Cannot verify the original account for a shared Azure container",
+		);
 	const source = vmafSourceFor(output);
 	if (!source.streamable) {
 		throw new Error(

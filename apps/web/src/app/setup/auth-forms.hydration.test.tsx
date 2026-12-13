@@ -13,7 +13,10 @@ import { LoginForm } from "../login/login-form";
 import { SetupForm } from "./setup-form";
 
 const apiFetch = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/api", () => ({ apiFetch, ApiError: class extends Error {} }));
+vi.mock("@/lib/api", async (original) => ({
+	...(await original<typeof import("@/lib/api")>()),
+	apiFetch,
+}));
 vi.mock("next/navigation", () => ({
 	useSearchParams: () => new URLSearchParams(),
 }));

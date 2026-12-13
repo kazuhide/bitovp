@@ -460,7 +460,7 @@ export type ExpectedSprites = {
 	streamKey: string;
 	outputKey: string;
 	dir: PathPattern;
-	/** Sprite image name as the plan gives it (may contain `%number%`); absent ⇒ the API default. */
+	/** Tiled image filename, distinct from the provider's optional resource name. */
 	spriteName?: string;
 	/** The VTT index beside the images. */
 	vttName?: string;
@@ -583,12 +583,20 @@ export function pathPattern(raw: string): PathPattern {
 	};
 }
 
-/** VOD QC directories only expand encoder variables for Per-Title
+/** VOD directories only expand encoder variables for Per-Title
  * renditions. Watch Folder paths can contain literal braces and percent signs,
  * even a literal "{height}" in a STANDARD job. */
-function vodDirectory(path: string, perTitle = false): PathPattern {
+function vodDirectory(
+	path: string,
+	perTitle = false,
+	standaloneUuid = false,
+): PathPattern {
 	const pattern = withTrailingSlash(path);
-	const variable = perTitle ? firstPerTitleDirectoryVariable(pattern) : -1;
+	const variable = perTitle
+		? firstPerTitleDirectoryVariable(pattern)
+		: standaloneUuid
+			? pattern.indexOf("{uuid}")
+			: -1;
 	return {
 		pattern,
 		prefix: variable < 0 ? pattern : pattern.slice(0, variable),
@@ -740,6 +748,11 @@ export function compileExpectedArtefacts(
 	 * run actually produces, and the engine checks those.
 	 */
 	const deliveryMuxings = plan.qc?.only ? [] : plan.muxings;
+	// instantiateWatchPlan stamps this label and resolves the rule's UUID
+	// before saving. Remaining braces in a STANDARD watch path are literal.
+	const watched = plan.bitmovin.labels?.some((label) =>
+		label.startsWith("watch:"),
+	);
 	const renditionsByKey = new Map(plan.renditions.map((r) => [r.key, r]));
 	const aesRoutes = hlsAesDeliveryWriters(plan);
 	const aesByMuxing = new Map(aesRoutes.map((drm) => [drm.muxingKey, drm.key]));
@@ -780,10 +793,11 @@ export function compileExpectedArtefacts(
 			// SIBLING directories too (out/thumbs vs out/thumbsXL) — false PASS
 			// on the existence/count assertions, false FAIL on foreign-objects
 			// .
-			// Standalone progressive files can also carry a provider UUID.
+			// Preserve the standalone, non-watch provider UUID convention.
 			dir: vodDirectory(
 				dest?.path ?? "",
-				perTitle || isFileOnlyMuxingKind(muxing.kind),
+				perTitle,
+				!watched && isFileOnlyMuxingKind(muxing.kind),
 			),
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
@@ -1668,7 +1682,7 @@ export function compileExpectedArtefacts(
 				s.destination.path,
 				isPerTitle(renditionByKey.get(s.streamKey)),
 			),
-			...(s.spriteName ? { spriteName: s.spriteName } : {}),
+			spriteName: s.filename,
 			...(s.vttName ? { vttName: s.vttName } : {}),
 			...(s.width !== undefined ? { tileWidth: s.width } : {}),
 			...(s.height !== undefined ? { tileHeight: s.height } : {}),

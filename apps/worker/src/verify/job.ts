@@ -70,6 +70,7 @@ import {
 } from "./s3-verification-storage";
 import {
 	initPathMatcher,
+	muxingDestinationPath,
 	segmentPathMatcher,
 	vodDestinationPath,
 } from "./vod-destination-path";
@@ -129,10 +130,7 @@ function muxingDestinationMemberMatcher(
 	pattern: string,
 	muxing: MuxingExpectation | undefined,
 ): (key: string) => boolean {
-	const { directoryOf } = vodDestinationPath(
-		pattern,
-		muxing?.perTitle === true,
-	);
+	const { directoryOf } = muxingDestinationPath(pattern, muxing);
 	const matchesInit = muxing && initPathMatcher(muxing);
 	const matchesSegment = muxing && segmentPathMatcher(muxing);
 	return (key) => {
@@ -197,10 +195,23 @@ function muxingLocationMatchers(expected: ForeignKeyExpectation) {
  * place the run writes even though the file inside it may be named at run time.
  */
 function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
-	const row = (outputKey: string | undefined, path: string) => {
-		const pattern = !path || path.endsWith("/") ? path : `${path}/`;
-		const directory = directoryMemberMatcher(pattern);
-		return { outputKey, matches: (key: string) => directory.test(key) };
+	const row = (
+		outputKey: string | undefined,
+		path: string,
+		perTitle = false,
+	) => {
+		const { directoryOf } = vodDestinationPath(path, perTitle);
+		return {
+			outputKey,
+			matches: (key: string) => {
+				const directory = directoryOf(key);
+				return (
+					directory !== undefined &&
+					directory.length < key.length &&
+					!key.slice(directory.length).includes("/")
+				);
+			},
+		};
 	};
 	return [
 		...expected.manifests.flatMap((manifest) => [
@@ -225,21 +236,9 @@ function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
 			};
 		}),
 		...[...expected.thumbnails, ...expected.sprites].map(({ outputKey, dir }) =>
-			row(outputKey, dir.pattern),
+			row(outputKey, dir.pattern, dir.templated),
 		),
 	];
-}
-
-/** A directory pattern → a regex matching every KEY that sits DIRECTLY in it. */
-function directoryMemberMatcher(pattern: string): RegExp {
-	// `{uuid}`/`{bitrate}`/`%number%` are runtime expansions, not literals — the same
-	// two substitutions the engine's own `patternToRegExp` makes. Two spellings of one
-	// rule disagreeing is how the original `--strict-prefix` bug happened.
-	const dir = pattern
-		.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-		.replace(/%[a-zA-Z]+%/g, "[^/]+")
-		.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
-	return new RegExp(`^${dir}[^/]+$`);
 }
 
 /**

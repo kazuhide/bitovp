@@ -1,11 +1,17 @@
-import { createFilenameMatcher, type ExpectedMuxing } from "@bitovp/core";
+import {
+	createFilenameMatcher,
+	type ExpectedMuxing,
+	isFileOnlyMuxingKind,
+	type PathPattern,
+} from "@bitovp/core";
 
 export const PER_TITLE_PATH_VARIABLE = /\{(uuid|bitrate|height|width)\}/;
 
 /** Match an object's directory using the provenance of the VOD output path. */
-export function vodDestinationPath(path: string, perTitle: boolean) {
+export function vodDestinationPath(path: string, mode: boolean | "uuid") {
 	const pattern = path === "" || path.endsWith("/") ? path : `${path}/`;
-	const firstVariable = perTitle ? PER_TITLE_PATH_VARIABLE.exec(pattern) : null;
+	const variable = mode === "uuid" ? /\{(uuid)\}/ : PER_TITLE_PATH_VARIABLE;
+	const firstVariable = mode ? variable.exec(pattern) : null;
 	if (!firstVariable) {
 		return {
 			prefix: pattern,
@@ -15,7 +21,7 @@ export function vodDestinationPath(path: string, perTitle: boolean) {
 	}
 	const boundVariables = new Set<string>();
 	const source = pattern
-		.split(PER_TITLE_PATH_VARIABLE)
+		.split(variable)
 		.map((part, index) => {
 			if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 			if (boundVariables.has(part)) return `\\k<${part}>`;
@@ -36,6 +42,34 @@ export function vodDestinationPath(path: string, perTitle: boolean) {
 				.some((value) => PER_TITLE_PATH_VARIABLE.test(value));
 			return includeUnexpanded || !wroteTemplate ? match[0] : undefined;
 		},
+	};
+}
+
+/** Only a standalone output explicitly marked as templated can expand a
+ * UUID outside Per-Title. A captured RESULT directory is already resolved. */
+export function muxingDestinationPath(path: string, muxing?: ExpectedMuxing) {
+	const standalone =
+		muxing?.dir.templated &&
+		muxing.dir.pattern === path &&
+		isFileOnlyMuxingKind(muxing.container);
+	return vodDestinationPath(
+		path,
+		muxing?.perTitle || (standalone ? "uuid" : false),
+	);
+}
+
+/** Image numbering is a filename policy. It never applies to a watch prefix. */
+export function imagePathMatcher(dir: PathPattern, filename: string) {
+	const { directoryOf } = vodDestinationPath(dir.pattern, dir.templated);
+	const matches = createFilenameMatcher(filename, {
+		policyTokens: true,
+		randomTokens: false,
+	});
+	return (key: string) => {
+		const folder = directoryOf(key);
+		return (
+			folder !== undefined && matches(key.slice(folder.length)) === "MATCH"
+		);
 	};
 }
 

@@ -192,6 +192,62 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					["RUNNING", "AWAITING_QC", "FINISHED"].includes(status),
 				);
 			}
+			// The initial HTTP 201 may arrive *after* another tab has already
+			// retried the job. The seal still has its unconfirmed string form.
+			const lateScope = "9".repeat(64);
+			const lateSeed = "8".repeat(32);
+			const lateKey = workOrderRequestKey(lateSeed, "first");
+			const lateId = randomUUID();
+			await registerWorkOrderBatch(tenant, lateScope, lateSeed, orders);
+			expect(
+				await sealWorkOrderRow(
+					tenant,
+					lateScope,
+					lateSeed,
+					lateKey,
+					first,
+					orders,
+				),
+			).toBe(true);
+			await tenant.encodingJob.create({
+				data: {
+					id: lateId,
+					name: "Retry before acknowledgement",
+					plan: {},
+					status: "ERROR",
+				},
+			});
+			await recordCreateRequest(
+				tenant,
+				"VOD_JOB",
+				{ requestKey: lateKey, requestSha256: first },
+				lateId,
+			);
+			await tenant.encodingJob.update({
+				where: { id: lateId },
+				data: { status: "QUEUED", queueGeneration: { increment: 1 } },
+			});
+			expect(
+				await confirmWorkOrderEnqueue(
+					tenant,
+					lateScope,
+					lateSeed,
+					lateKey,
+					first,
+					lateId,
+				),
+			).toBe(false);
+			expect(
+				await sealWorkOrderRow(
+					tenant,
+					lateScope,
+					lateSeed,
+					workOrderRequestKey(lateSeed, "second"),
+					second,
+					orders,
+					[lateId],
+				),
+			).toBe(false);
 			// A conflicting digest must never expose the unrelated job as this row.
 			await recordCreateRequest(
 				tenant,

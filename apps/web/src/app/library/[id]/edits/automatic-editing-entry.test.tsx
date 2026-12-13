@@ -189,6 +189,66 @@ function storyEligibility(status: "READY" | "NEEDS_PREPARATION") {
 	return data;
 }
 it.each([
+	"READY",
+	"NEEDS_PREPARATION",
+] as const)("keeps the exact %s CUDA request after an inconclusive recovery on another replica", async (status) => {
+	const bodies: string[] = [];
+	mocks.api.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/library/media-tasks" && init?.method === "POST") {
+			bodies.push(String(init.body));
+			if (bodies.length === 1) throw new TypeError("Response lost");
+			if (bodies.length === 2)
+				throw new ApiError(503, "ASR_CUDA_NOT_CONFIGURED");
+			if (bodies.length === 3)
+				throw new ApiError(409, "ASR_CUDA_CONFIGURATION_CHANGED");
+		}
+		return response(url, init);
+	});
+	const view = renderWithQuery(tree(storyEligibility(status)));
+	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	const choose = () =>
+		screen.getByRole("checkbox", { name: "Transcribe with CUDA" });
+	fireEvent.click(choose());
+	if (status === "READY")
+		fireEvent.click(
+			screen.getByRole("button", { name: "Association checked" }),
+		);
+	fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+	await screen.findByText(/result is unknown/);
+	const next = storyEligibility("READY");
+	next.asrCudaConfigured = false;
+	view.rerender(tree(next));
+	const retry = () =>
+		fireEvent.click(
+			screen.getByRole("button", {
+				name:
+					status === "READY"
+						? "Create project"
+						: "Check the same project request",
+			}),
+		);
+	for (const count of [2, 3]) {
+		retry();
+		await waitFor(() => expect(bodies).toHaveLength(count));
+		await screen.findByText(/result is unknown/);
+		expect(choose()).toBeDisabled();
+		expect(choose()).toBeChecked();
+		expect(screen.getByLabelText("Desired length (seconds)")).toBeDisabled();
+		expect(screen.queryByText(/start a new project with CUDA off/)).toBeNull();
+		expect(mocks.push).not.toHaveBeenCalled();
+	}
+	retry();
+	await waitFor(() =>
+		expect(mocks.push).toHaveBeenCalledWith(`/library/generations/${taskId}`),
+	);
+	expect(bodies).toHaveLength(4);
+	expect(new Set(bodies).size).toBe(1);
+	expect(JSON.parse(bodies[0] ?? "{}").parameters.asrBackend).toBe("cuda");
+	expect(
+		posts().filter(([url]) => url.endsWith("/media-versions")),
+	).toHaveLength(status === "READY" ? 0 : 1);
+});
+it.each([
 	["READY", false],
 	["NEEDS_PREPARATION", false],
 	["NEEDS_PREPARATION", true],

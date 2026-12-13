@@ -1528,3 +1528,235 @@ it("ignores a successful lookup of the old document after navigation and preview
 	expect(screen.queryByRole("link", { name: "Open recovered job" })).toBeNull();
 	expect(queue).toHaveBeenCalledOnce();
 });
+
+describe("work order evidence in the mounted page", () => {
+	const seed = "d".repeat(32);
+	const twoRows = (launchDigest = oldDigest) =>
+		fixture(
+			"Batch",
+			["B", "A"].map((id) => ({ ...commonRow, id, name: id, launchDigest })),
+		);
+	const missing = () =>
+		new ApiError(404, "Missing receipt", { code: "CREATE_REQUEST_NOT_FOUND" });
+	const bulk = () =>
+		screen.getByRole("button", { name: /Queue all eligible orders/ });
+
+	it.each([
+		"retry",
+		"digest changed",
+		"status unavailable",
+		"conflict",
+	] as const)("keeps the original attempt sealed after tab loss (%s)", async (mode) => {
+		const key = await workOrderRowKey(seed, "A");
+		let lost = false;
+		let recovered = false;
+		const openBatch = vi.fn(() => ({
+			seed,
+			rows:
+				lost && !recovered && mode === "conflict"
+					? { [key]: { requestSha256: newDigest } }
+					: {},
+		}));
+		const queue = vi.fn((_request: SubmitRequest, _headers: Headers) => {
+			if (!lost) {
+				lost = true;
+				throw new Error("Lost response");
+			}
+			return { id: firstJob };
+		});
+		const lookup = vi.fn((_headers: Headers) => {
+			if (mode === "status unavailable" && !recovered)
+				throw new ApiError(503, "Unavailable");
+			throw missing();
+		});
+		network({
+			openBatch,
+			queue,
+			lookup,
+			preview: () =>
+				twoRows(
+					lost && !recovered && mode === "digest changed"
+						? newDigest
+						: oldDigest,
+				),
+		});
+		form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		const stale = [forRow("B").getByRole("button"), bulk()];
+		fireEvent.click(forRow("A").getByRole("button"));
+		await screen.findByRole("alert");
+		sessionStorage.clear();
+		await previewButton();
+		await screen.findByRole("heading", { name: "B" });
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		for (const button of stale) fireEvent.click(button);
+		if (mode !== "retry") {
+			expect(forRow("A").getByRole("button")).toBeDisabled();
+			expect(bulk()).toBeDisabled();
+			fireEvent.click(bulk());
+			expect(queue).toHaveBeenCalledOnce();
+			recovered = true;
+			sessionStorage.clear();
+			await previewButton();
+			await screen.findByRole("heading", { name: "A" });
+		}
+		expect(lookup).toHaveBeenCalled();
+		for (const [headers] of lookup.mock.calls) {
+			expect(headers.get("Idempotency-Key")).toBe(key);
+			expect(headers.get(CREATE_REQUEST_DIGEST_HEADER)).toBe(oldDigest);
+		}
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(bulk()).toHaveAccessibleName("Queue all eligible orders (1)");
+		fireEvent.click(bulk());
+		await forRow("A").findByRole("link");
+		expect(
+			queue.mock.calls.map(([request, headers]) => [
+				request.submit,
+				headers.get("Idempotency-Key"),
+			]),
+		).toEqual([
+			[{ id: "A", digest: oldDigest }, key],
+			[{ id: "A", digest: oldDigest }, key],
+		]);
+		expect(forRow("B").getByRole("button")).toBeEnabled();
+	});
+
+	it("does not discard the pending digest on a tab race or a rejected retry", async () => {
+		const queue = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("Lost reply"))
+			.mockRejectedValueOnce(
+				new ApiError(409, "Changed", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
+			);
+		let replaced = false;
+		let digest = oldDigest;
+		network({
+			openBatch() {
+				if (replaced) {
+					const key = sessionStorage.key(0);
+					if (!key) throw new Error("Missing stored batch");
+					sessionStorage.setItem(
+						key,
+						JSON.stringify({ seed: "b".repeat(32), rows: {} }),
+					);
+				}
+				return { seed, rows: {} };
+			},
+			preview: () => twoRows(digest),
+			lookup: () => {
+				throw missing();
+			},
+			queue,
+		});
+		form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		fireEvent.click(forRow("A").getByRole("button"));
+		await screen.findByRole("alert");
+		replaced = true;
+		await previewButton();
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			intakeCopy("en").receiptStorage,
+		);
+		replaced = false;
+		sessionStorage.clear();
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		fireEvent.click(forRow("A").getByRole("button"));
+		await screen.findByRole("alert");
+		sessionStorage.clear();
+		digest = newDigest;
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		expect(forRow("A").getByRole("button")).toBeDisabled();
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(bulk()).toBeDisabled();
+		expect(queue.mock.calls.map(([request]) => request.submit.id)).toEqual([
+			"A",
+			"A",
+		]);
+	});
+
+	it.each([
+		"en",
+		"ja",
+	] as const)("retains a server-only job in %s across a failed first save, offline open and missing lookup", async (locale) => {
+		const key = await workOrderRowKey(seed, "A");
+		const copy = intakeCopy(locale);
+		let phase: "quota" | "offline" | "missing" | "verified" = "quota";
+		const queue = vi.fn(() => ({ id: secondJob }));
+		network({
+			openBatch: () => {
+				if (phase === "offline") throw new ApiError(503, "Offline");
+				return {
+					seed,
+					rows:
+						phase === "quota"
+							? { [key]: { requestSha256: oldDigest, resourceId: firstJob } }
+							: {},
+				};
+			},
+			lookup: () => {
+				if (phase !== "verified") throw missing();
+				return { id: firstJob };
+			},
+			preview: () => twoRows(),
+			queue,
+		});
+		renderWithQuery(<IntakeClient copy={copy} />, locale);
+		const source = screen.getByLabelText(copy.sourceDocument);
+		fireEvent.change(source, { target: { value: alpha } });
+		const button = screen.getByRole("button", { name: copy.preview });
+		const preview = async () => {
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+		};
+		const recovered = () =>
+			screen.queryByRole("link", { name: copy.recovered });
+		const write = Storage.prototype.setItem;
+		const storage = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key, value) {
+				if (this === sessionStorage && value.includes(firstJob))
+					throw new DOMException("Quota", "QuotaExceededError");
+				write.call(this, key, value);
+			});
+		try {
+			await preview();
+			expect(await screen.findByRole("alert")).toHaveTextContent(
+				copy.receiptStorage,
+			);
+			expect(recovered()).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		} finally {
+			storage.mockRestore();
+		}
+		phase = "offline";
+		await preview();
+		await screen.findByRole("alert");
+		expect(recovered()).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		expect(screen.queryByRole("button", { name: copy.queue })).toBeNull();
+		fireEvent.change(source, { target: { value: beta } });
+		await preview();
+		await screen.findByRole("alert");
+		expect(recovered()).toBeNull();
+		fireEvent.change(source, { target: { value: alpha } });
+		sessionStorage.clear();
+		phase = "missing";
+		await preview();
+		await screen.findByRole("heading", { name: "A" });
+		expect(forRow("A").getByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${firstJob}`,
+		);
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		expect(queue).not.toHaveBeenCalled();
+		phase = "verified";
+		await preview();
+		await screen.findByRole("link", { name: copy.queued });
+		expect(forRow("B").getByRole("button")).toBeEnabled();
+	});
+});

@@ -13,7 +13,8 @@ import { useVerifiedCreationScope } from "@/lib/creation-submission-scope";
 import { useT } from "@/lib/i18n/context";
 import {
 	openWorkOrderBatch,
-	type WorkOrderBatchBinding,
+	suspendWorkOrderMemory,
+	type WorkOrderMemory,
 	workOrderRowKey,
 } from "./batch-receipts";
 import {
@@ -93,16 +94,16 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	const [error, setError] = useState<string>();
 	const currentReview = useRef<ActiveReview | undefined>(undefined);
 	const currentReceipts = useRef(receipts);
-	const receiptBatch = useRef<WorkOrderBatchBinding | undefined>(undefined);
+	const memory = useRef<WorkOrderMemory>(new Map());
 	const revision = useRef(0);
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
 
 	useEffect(() => {
+		const batches = memory.current;
 		function invalidate() {
 			currentReview.current = undefined;
-			receiptBatch.current = undefined;
 			fileRead.current = undefined;
 			revision.current++;
 		}
@@ -110,6 +111,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			// BFCache can suspend a page without unmounting React. A request
 			// already sent may finish, but its response cannot authorize another.
 			invalidate();
+			suspendWorkOrderMemory(batches);
 			inFlight.current = false;
 			setWorking(undefined);
 			setReadingFile(false);
@@ -121,21 +123,13 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		return () => {
 			window.removeEventListener("pagehide", leavePage);
 			invalidate();
+			batches.clear();
 		};
 	}, []);
 
 	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		currentReceipts.current = entries;
 		setReceipts(entries);
-	}
-
-	function retainedReceipts(binding: WorkOrderBatchBinding) {
-		const saved = receiptBatch.current;
-		if (saved?.storageKey !== binding.storageKey) return;
-		if (saved.seed === binding.seed) return currentReceipts.current;
-		// A replacement seed supersedes this document's inspection snapshot,
-		// even if opening that batch later fails.
-		receiptBatch.current = undefined;
 	}
 
 	function showReceipt(rowKey: string, entry: WorkOrderReceipt) {
@@ -226,18 +220,8 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			const batch = await openWorkOrderBatch(input, {
 				scope: [...identity, ...submissionScope],
 				headers,
-				inspectBatch: receiptBatch.current,
-				onKnownJobs(binding, jobs) {
-					const links = new Map(jobs);
-					// The latest acknowledgement may have failed to fit in
-					// storage. Only reuse it for this principal, input and seed.
-					for (const [key, entry] of retainedReceipts(binding) ?? []) {
-						if ("resourceId" in entry && entry.resourceId)
-							links.set(key, entry.resourceId);
-						else if (entry.status === "gone") links.delete(key);
-					}
-					setRecoveredJobs([...new Set(links.values())]);
-				},
+				memory: memory.current,
+				onKnownJobs: setRecoveredJobs,
 				beforeSend() {
 					if (generation !== revision.current) throw new Error("Review closed");
 					beforeSend();
@@ -246,23 +230,6 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
-			// Never let a transient lookup of an unpersisted acknowledgement
-			// turn a known job back into a retryable row.
-			for (const [key, entry] of retainedReceipts(batch.binding) ?? []) {
-				if (!("resourceId" in entry) || !entry.resourceId) continue;
-				const next = recovered.get(key);
-				if (next?.status === "gone") continue;
-				if (
-					!next ||
-					!("resourceId" in next) ||
-					next.resourceId !== entry.resourceId
-				)
-					recovered.set(key, {
-						status: "quarantined",
-						resourceId: entry.resourceId,
-					});
-			}
-			receiptBatch.current = batch.binding;
 			showReceipts(recovered);
 			setRecoveredJobs(
 				Array.from(recovered.values()).flatMap((entry) =>
@@ -298,7 +265,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 				error instanceof ApiError &&
 				(error.status === 401 || error.status === 403)
 			) {
-				receiptBatch.current = undefined;
+				suspendWorkOrderMemory(memory.current);
 				setRecoveredJobs([]);
 			}
 			setError(formatError(error, copy));

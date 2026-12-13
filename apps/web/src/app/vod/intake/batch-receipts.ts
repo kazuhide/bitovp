@@ -66,10 +66,20 @@ const batchSchema = z.strictObject({
 });
 type StoredBatch = z.infer<typeof batchSchema>;
 type BatchStorage = Pick<Storage, "getItem" | "setItem">;
-export type WorkOrderBatchBinding = Readonly<{
-	storageKey: string;
-	seed: string;
-}>;
+/** A seal records an attempt, never permission to proceed. Mounted pages
+ * retain the same evidence as the tab, including attempts without a job ID.
+ * No raw documents, delivery acknowledgements or launch permissions. */
+type BatchEvidence = StoredBatch & {
+	gone: Set<string>;
+	needsRegistration?: boolean;
+};
+export type WorkOrderMemory = Map<string, BatchEvidence>;
+
+/** Hide links until a fresh registration re-verifies their batch. Do not
+ * drop an outstanding attempt when navigating via the back-forward cache. */
+export function suspendWorkOrderMemory(memory: WorkOrderMemory) {
+	for (const batch of memory.values()) batch.needsRegistration = true;
+}
 
 function storageUnavailable() {
 	return new ApiError(409, "The work order batch receipt is unavailable", {
@@ -89,28 +99,64 @@ export async function openWorkOrderBatch(
 		scope,
 		headers,
 		beforeSend,
-		inspectBatch,
+		memory,
 		onKnownJobs,
 	}: {
 		scope: string[];
 		headers: Record<string, string>;
 		beforeSend: () => void;
-		inspectBatch?: WorkOrderBatchBinding;
-		onKnownJobs?: (
-			binding: WorkOrderBatchBinding,
-			jobs: ReadonlyMap<string, string>,
-		) => void;
+		memory?: WorkOrderMemory;
+		onKnownJobs?: (jobs: string[]) => void;
 	},
 	providedStorage?: BatchStorage,
 ) {
 	const discriminator = await creationIntentDigest(input);
 	beforeSend();
 	const storageKey = `bitovp.work-order-batch:${JSON.stringify([...scope, discriminator])}`;
-	// Inspection is safe for this exact principal and document even if the
-	// tab was cleared or storage is blocked. Never use the remembered seed
-	// to open a batch or authorize dispatch.
-	if (inspectBatch?.storageKey === storageKey)
-		onKnownJobs?.(inspectBatch, new Map());
+	let remembered = memory?.get(storageKey);
+	const conflicts = new Set<string>();
+
+	function inspect(batch: BatchEvidence) {
+		if (batch.needsRegistration) return;
+		const ids = new Set<string>();
+		for (const [key, row] of Object.entries(batch.rows))
+			if (row.resourceId && !batch.gone.has(key)) ids.add(row.resourceId);
+		onKnownJobs?.([...ids]);
+	}
+
+	// Preserve the original row digest and any observed job ID. A second
+	// source may complete an observation, but never overwrite a conflict.
+	function retain(batch: StoredBatch) {
+		beforeSend();
+		if (remembered?.seed !== batch.seed) {
+			conflicts.clear();
+			remembered = { seed: batch.seed, rows: {}, gone: new Set() };
+		}
+		for (const [key, incoming] of Object.entries(batch.rows)) {
+			const local = remembered.rows[key];
+			if (!local) remembered.rows[key] = { ...incoming };
+			else if (
+				local.requestSha256 !== incoming.requestSha256 ||
+				(local.resourceId &&
+					incoming.resourceId &&
+					local.resourceId !== incoming.resourceId)
+			) {
+				conflicts.add(key);
+			} else {
+				if (incoming.resourceId) local.resourceId = incoming.resourceId;
+				if (incoming.repeated) local.repeated = true;
+			}
+		}
+		if (Object.keys(remembered.rows).length)
+			memory?.set(storageKey, remembered);
+		else memory?.delete(storageKey);
+		inspect(remembered);
+		return remembered;
+	}
+
+	// Expose only inspection links before the tab and server are available.
+	// A fresh open must register a seed and re-check all matching seals.
+	if (remembered) inspect(remembered);
 	let storage: BatchStorage;
 	try {
 		storage = providedStorage ?? sessionStorage;
@@ -137,21 +183,17 @@ export async function openWorkOrderBatch(
 		}
 	}
 
-	// Links are display evidence only. Publish the scoped, validated tab
-	// snapshot before OPEN_BATCH and the merged snapshot before a quota
-	// failure can interrupt persistence. Neither grants dispatch authority.
-	function showKnownJobs(batch: StoredBatch) {
-		const jobs = new Map<string, string>();
-		for (const [key, row] of Object.entries(batch.rows))
-			if (row.resourceId) jobs.set(key, row.resourceId);
-		onKnownJobs?.({ storageKey, seed: batch.seed }, jobs);
-	}
-
 	const existing = read();
 	// An empty tab entry may only be a proposal left by a failed OPEN_BATCH.
 	// It cannot supersede a previously confirmed seed until registration.
-	const hasSeals = existing && Object.keys(existing.rows).length > 0;
-	if (hasSeals) showKnownJobs(existing);
+	if (existing && Object.keys(existing.rows).length) {
+		if (!remembered || remembered.seed === existing.seed) retain(existing);
+		else {
+			// Only the server can supersede a previously observed batch.
+			remembered.needsRegistration = true;
+			onKnownJobs?.([]);
+		}
+	}
 	const proposal = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
 	if (!existing) write({ seed: proposal, rows: {} });
 	beforeSend();
@@ -168,33 +210,22 @@ export async function openWorkOrderBatch(
 	);
 	beforeSend();
 	const { seed } = registered;
-	if (!hasSeals || seed !== proposal) showKnownJobs(registered);
+	// A verified server snapshot can be the only copy of another tab's
+	// launch if reading or writing storage fails at the next instruction.
+	if (remembered) remembered.needsRegistration = false;
+	const evidence = retain(registered);
 	const currentTab = read();
 	if (!currentTab || currentTab.seed !== proposal) {
-		if (currentTab)
-			onKnownJobs?.({ storageKey, seed: currentTab.seed }, new Map());
+		if (currentTab) {
+			evidence.needsRegistration = true;
+			onKnownJobs?.([]);
+		}
 		throw storageUnavailable();
 	}
 	if (seed !== proposal && Object.keys(currentTab.rows).length)
 		throw storageUnavailable();
-	// Never replace a local in-flight seal with another launch. A job link
-	// from the server is useful for recovery, but is not proof of delivery.
-	const conflicts = new Set<string>();
-	const rows = currentTab.rows;
-	for (const [key, remote] of Object.entries(registered.rows)) {
-		const local = rows[key];
-		if (!local) rows[key] = remote;
-		else if (
-			local.requestSha256 !== remote.requestSha256 ||
-			(local.resourceId &&
-				remote.resourceId &&
-				local.resourceId !== remote.resourceId)
-		)
-			conflicts.add(key);
-		else if (remote.resourceId) local.resourceId = remote.resourceId;
-	}
-	showKnownJobs({ seed, rows });
-	write({ seed, rows });
+	if (seed === proposal) retain(currentTab);
+	write({ seed, rows: evidence.rows });
 
 	function current() {
 		const batch = read();
@@ -214,6 +245,16 @@ export async function openWorkOrderBatch(
 		requestSha256: string,
 		receipt: ReturnType<typeof jobReceipt>,
 	) {
+		// Bind an acknowledgement to the exact issued digest before a quota
+		// failure can lose it. A conflicting ID never replaces a known job.
+		const known = evidence.rows[key];
+		if (
+			!known ||
+			known.requestSha256 !== requestSha256 ||
+			(known.resourceId && known.resourceId !== receipt.resourceId)
+		)
+			return quarantine(known?.resourceId);
+		known.resourceId = receipt.resourceId;
 		try {
 			const batch = current();
 			const row = batch.rows[key];
@@ -238,13 +279,18 @@ export async function openWorkOrderBatch(
 	const confirmedEnqueues = new Set<string>();
 	return {
 		seed,
-		binding: { storageKey, seed },
 		async recover(): Promise<Map<string, WorkOrderReceipt>> {
+			beforeSend();
+			retain(current());
 			const receipts = new Map<string, WorkOrderReceipt>();
 			for (const [key, { requestSha256, resourceId }] of Object.entries(
-				current().rows,
+				evidence.rows,
 			)) {
 				beforeSend();
+				if (evidence.gone.has(key)) {
+					receipts.set(key, { status: "gone" });
+					continue;
+				}
 				if (conflicts.has(key)) {
 					receipts.set(key, quarantine(resourceId));
 					continue;
@@ -262,8 +308,10 @@ export async function openWorkOrderBatch(
 						}),
 						"lookup",
 					);
+					beforeSend();
 					receipts.set(key, remember(key, requestSha256, receipt));
 				} catch (error) {
+					beforeSend();
 					const code = creationErrorCode(error);
 					// Even a missing record contradicts an already observed job.
 					// Never downgrade that evidence to permission to retry.
@@ -274,9 +322,10 @@ export async function openWorkOrderBatch(
 						code === CREATE_REQUEST_NOT_FOUND
 					)
 						receipts.set(key, { status: "pending", requestSha256 });
-					else if (status === 410 && code === "CREATE_REQUEST_GONE")
+					else if (status === 410 && code === "CREATE_REQUEST_GONE") {
+						evidence.gone.add(key);
 						receipts.set(key, { status: "gone" });
-					else receipts.set(key, quarantine(resourceId));
+					} else receipts.set(key, quarantine(resourceId));
 				}
 			}
 			beforeSend();
@@ -293,8 +342,15 @@ export async function openWorkOrderBatch(
 			beforeSend();
 			const batch = current();
 			const prior = batch.rows[key];
-			if (prior?.resourceId) return quarantine(prior.resourceId);
-			if (conflicts.has(key) || (prior && prior.requestSha256 !== launchDigest))
+			const known = evidence.rows[key];
+			if (known?.resourceId || prior?.resourceId)
+				return quarantine(known?.resourceId ?? prior?.resourceId);
+			if (
+				conflicts.has(key) ||
+				evidence.gone.has(key) ||
+				known?.requestSha256 !== prior?.requestSha256 ||
+				(prior && prior.requestSha256 !== launchDigest)
+			)
 				throw new ApiError(409, "An earlier work order receipt is unresolved", {
 					code: WORK_ORDER_RECEIPT_PENDING,
 				});
@@ -304,6 +360,10 @@ export async function openWorkOrderBatch(
 			};
 			batch.rows[key] = row;
 			write(batch);
+			// From this point the request may reach the server, even if the
+			// browser loses the entire tab record while awaiting its reply.
+			evidence.rows[key] = row;
+			memory?.set(storageKey, evidence);
 			try {
 				const job = await apiFetch<z.infer<typeof resultSchema>>(
 					WORK_ORDER_ENDPOINT,
@@ -320,6 +380,7 @@ export async function openWorkOrderBatch(
 						}),
 					},
 				);
+				beforeSend();
 				const receipt = remember(key, launchDigest, jobReceipt(job, "submit"));
 				if (
 					receipt.status === "accepted" &&
@@ -329,7 +390,14 @@ export async function openWorkOrderBatch(
 					confirmedEnqueues.add(receipt.resourceId);
 				return receipt;
 			} catch (error) {
+				beforeSend();
 				const code = creationErrorCode(error);
+				if (
+					error instanceof ApiError &&
+					error.status === 410 &&
+					code === "CREATE_REQUEST_GONE"
+				)
+					evidence.gone.add(key);
 				if (
 					!prior &&
 					error instanceof ApiError &&
@@ -348,6 +416,8 @@ export async function openWorkOrderBatch(
 					) {
 						delete latest.rows[key];
 						write(latest);
+						delete evidence.rows[key];
+						if (!Object.keys(evidence.rows).length) memory?.delete(storageKey);
 					}
 				}
 				throw error;

@@ -1,7 +1,11 @@
 import { webcrypto } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, apiFetch } from "@/lib/api";
-import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
+import {
+	openWorkOrderBatch,
+	type WorkOrderMemory,
+	workOrderRowKey,
+} from "./batch-receipts";
 
 vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
@@ -290,4 +294,81 @@ it("forwards only fresh confirmed enqueues from this open batch", async () => {
 		resourceId: ids[7],
 	});
 	expect(bodies.at(-1)).not.toHaveProperty("confirmedEnqueues");
+});
+
+it("keeps a server-only seal scoped to its organization, operator and document despite a late registration", async () => {
+	const first = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+	const other = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+	const seed = "a".repeat(32);
+	const key = await workOrderRowKey(seed, "row");
+	const memory: WorkOrderMemory = new Map();
+	const onKnownJobs = vi.fn();
+	const session = { ...authority, memory, onKnownJobs };
+	let bytes: string | null = null;
+	let unavailable = false;
+	const storage = {
+		getItem: () => {
+			if (unavailable) throw new Error("Offline");
+			return bytes;
+		},
+		setItem: (_: string, value: string) => {
+			if (value.includes(first)) throw new Error("Full");
+			bytes = value;
+		},
+	};
+	const row = (resourceId: string) => ({
+		requestSha256: "f".repeat(64),
+		resourceId,
+	});
+	vi.mocked(apiFetch).mockResolvedValueOnce({
+		seed,
+		rows: { [key]: row(first) },
+	});
+	await expect(
+		openWorkOrderBatch(input, session, storage),
+	).rejects.toMatchObject({ details: { code: "WORK_ORDER_RECEIPT_STORAGE" } });
+	expect(onKnownJobs).toHaveBeenLastCalledWith([first]);
+
+	let active = true;
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		active = false;
+		return { seed: "b".repeat(32), rows: { [key]: row(other) } };
+	});
+	await expect(
+		openWorkOrderBatch(
+			input,
+			{
+				...session,
+				beforeSend() {
+					if (!active) throw new Error("The page or account changed");
+				},
+			},
+			storage,
+		),
+	).rejects.toThrow("The page or account changed");
+	expect(onKnownJobs).not.toHaveBeenCalledWith([other]);
+
+	unavailable = true;
+	for (const [scope, document] of [
+		[["different", "principal"], input.document],
+		[["organization", "different"], input.document],
+		[authority.scope, `${input.document} `],
+	] as [string[], string][]) {
+		onKnownJobs.mockClear();
+		await expect(
+			openWorkOrderBatch(
+				{ ...input, document },
+				{ ...session, scope },
+				storage,
+			),
+		).rejects.toMatchObject({
+			details: { code: "WORK_ORDER_RECEIPT_STORAGE" },
+		});
+		expect(onKnownJobs).not.toHaveBeenCalled();
+	}
+	await expect(
+		openWorkOrderBatch(input, session, storage),
+	).rejects.toMatchObject({ details: { code: "WORK_ORDER_RECEIPT_STORAGE" } });
+	expect(onKnownJobs).toHaveBeenCalledExactlyOnceWith([first]);
+	expect(apiFetch).toHaveBeenCalledTimes(2);
 });

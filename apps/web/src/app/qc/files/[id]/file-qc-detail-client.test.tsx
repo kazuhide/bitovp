@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
@@ -34,6 +34,7 @@ vi.mock("@/app/qc/[id]/banding-interval-player", () => ({
 }));
 
 import { FileQcDetailClient } from "./file-qc-detail-client";
+import { ReviewStudio } from "./review-studio";
 
 const id = "20000000-0000-4000-8000-000000000002";
 const org = "20000000-0000-4000-8000-000000000001";
@@ -723,6 +724,162 @@ it("shows findings beyond a short container clock without expanding preview righ
 	expect(
 		screen.getByRole("button", { name: /Black frames at 00:00:09/ }),
 	).toBeInTheDocument();
+});
+
+const inputId = "30000000-0000-4000-8000-000000000002";
+function imageFinding(second: number): FileQcFindingItem {
+	return {
+		...finding,
+		streamIndex: 0,
+		category: "VIDEO_DEFECT",
+		ruleId: "VIDEO_BLACK",
+		id: `40000000-0000-4000-8000-${String(second).padStart(12, "0")}`,
+		startSec: second,
+		endSec: second + 2,
+		durationSec: 2,
+	};
+}
+
+function evidenceReport(
+	findings: FileQcFindingItem[],
+	change?: Partial<FileQcDetail>,
+	organizationId?: string,
+	canPreview = true,
+) {
+	const job: FileQcDetail = {
+		...pending,
+		direction: "OUTPUT",
+		referenceQcJobId: inputId,
+		objectKey: "fixture.mp4",
+		status: "FINISHED",
+		canPreviewFindings: true,
+		structuralProbe: {
+			container: { formats: ["mp4"], startMs: 0, durationMs: 10000 },
+			video: [
+				{
+					index: 0,
+					durationMs: 10000,
+					startMs: 0,
+					attachedPicture: false,
+					codec: "h264",
+				},
+			],
+		},
+		findings,
+		...change,
+	};
+	return (
+		<ReviewStudio
+			key={JSON.stringify([id, organizationId])}
+			job={job}
+			findings={findings}
+			organizationId={organizationId}
+			canPreview={canPreview}
+			failedSaves={[]}
+			renderDetail={(item) => item.id}
+		/>
+	);
+}
+
+it("pages timed images in order, counts overlap across pages once and synchronizes the review", async () => {
+	const user = userEvent.setup();
+	const rows = [
+		{ ...imageFinding(12), startSec: null, endSec: null },
+		{ ...imageFinding(11), hasEvidenceThumbnail: false },
+		{ ...imageFinding(10), endSec: 10 },
+		{
+			...imageFinding(7),
+			severity: "WARN",
+			ignoredByRegion: true,
+			reviewStatus: "WAIVED",
+		},
+		...[5, 3, 6, 1, 2, 4].map(imageFinding),
+	] satisfies FileQcFindingItem[];
+	renderWithQuery(evidenceReport(rows, {}, org));
+	const strip = screen.getByRole("region", { name: "Visual evidence" });
+	const images = () => strip.querySelectorAll("img");
+	const list = screen.getByRole("list", { name: "Finding navigator" });
+	const button = (name: string | RegExp) =>
+		within(strip).getByRole("button", { name });
+	expect(images()).toHaveLength(0);
+	expect(list.querySelectorAll("img").length).toBeGreaterThan(0);
+	expect(strip).toHaveTextContent("Loaded matches with images · 7");
+	expect(strip).toHaveTextContent("00:00:08.000");
+	await user.click(button("Show visual evidence"));
+	expect(images()).toHaveLength(6);
+	expect(list.querySelectorAll("img")).toHaveLength(0);
+	expect(within(strip).queryByRole("button", { pressed: true })).toBeNull();
+	expect(images()[0]).toHaveAttribute(
+		"src",
+		`/api/file-qc/jobs/${id}/findings/${imageFinding(1).id}/thumbnail?expectedOrganizationId=${org}`,
+	);
+	fireEvent.error(images()[0] as HTMLImageElement);
+	expect(images()).toHaveLength(5);
+	expect(strip).toHaveTextContent("Image unavailable");
+	await user.click(button(/^00:00:06/));
+	await user.keyboard("{ArrowRight}");
+	expect(button(/^00:00:07/)).toHaveFocus();
+	expect(images()).toHaveLength(1);
+	expect(strip).toHaveTextContent("7–7 / 7");
+	expect(screen.getByRole("slider")).toHaveValue("7000");
+	expect(
+		screen.getByRole("region", { name: "Selected finding" }),
+	).toHaveTextContent(imageFinding(7).id);
+	await user.keyboard("{ArrowLeft}");
+	expect(button(/^00:00:06/)).toHaveFocus();
+	await user.click(button("Next images"));
+	await user.click(button("Previous images"));
+	expect(button(/^00:00:01/)).toHaveFocus();
+	await user.click(screen.getByRole("button", { name: "Open only" }));
+	expect(strip).toHaveTextContent("00:00:07.000");
+	expect(
+		within(strip).queryByRole("button", { name: "Next images" }),
+	).toBeNull();
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Filter by severity" }),
+		"WARN",
+	);
+	expect(strip).not.toBeInTheDocument();
+	expect(apiFetch).not.toHaveBeenCalled();
+});
+
+it("issues a comparison only for an explicit, eligible image action and retires it on selection", async () => {
+	const user = userEvent.setup();
+	const rows = [imageFinding(1), imageFinding(2), imageFinding(9)];
+	const view = renderWithQuery(evidenceReport(rows, {}, org));
+	apiFetch.mockImplementation(() => new Promise(() => {}));
+	await user.click(
+		screen.getByRole("button", { name: "Show visual evidence" }),
+	);
+	const strip = within(screen.getByRole("region", { name: "Visual evidence" }));
+	const compare = () => strip.queryAllByRole("button", { name: /^Compare / });
+	expect(compare()).toHaveLength(2);
+	expect(apiFetch).not.toHaveBeenCalled();
+	await user.click(
+		strip.getByRole("button", {
+			name: "Compare Black frames at 00:00:02.000 with input",
+		}),
+	);
+	expect(apiFetch).toHaveBeenCalledTimes(1);
+	const [path, request] = apiFetch.mock.calls[0] ?? [];
+	expect(path).toBe(
+		`/api/file-qc/jobs/${id}/findings/${imageFinding(2).id}/preview?compare=${inputId}&expectedOrganizationId=${org}`,
+	);
+	expect(request.signal.aborted).toBe(false);
+	await user.click(strip.getByRole("button", { name: /^00:00:01/ }));
+	expect(request.signal.aborted).toBe(true);
+	view.rerender(evidenceReport(rows, {}, org, false));
+	expect(compare()).toHaveLength(0);
+	view.rerender(evidenceReport(rows, { referenceQcJobId: null }, org));
+	expect(compare()).toHaveLength(0);
+	view.rerender(evidenceReport(rows, { canPreviewFindings: undefined }, org));
+	expect(compare()).toHaveLength(0);
+	view.rerender(evidenceReport(rows, { status: "ANALYZING" }, org));
+	expect(screen.queryByRole("region", { name: "Visual evidence" })).toBeNull();
+	view.rerender(evidenceReport(rows));
+	expect(screen.queryByRole("region", { name: "Visual evidence" })).toBeNull();
+	expect(screen.queryByRole("img")).toBeNull();
+	expect(apiFetch).toHaveBeenCalledTimes(1);
 });
 
 it("shows a lone phase reading at the origin without inventing a duration", async () => {

@@ -230,7 +230,9 @@ describe("catalogue parity", () => {
 		// File QC review controls and ADM reference labels.
 		// Measured after adding input stream and waveform controls.
 		// Measured after adding video comparison controls.
-		pinWithDriftAid(short.size, 4293, "short");
+		// Measured after adding physical channel peak controls.
+		// Visual evidence controls, interval coverage and unavailable images.
+		pinWithDriftAid(short.size, 4308, "short");
 	});
 
 	/**

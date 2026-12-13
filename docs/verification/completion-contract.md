@@ -203,9 +203,8 @@ wrapper's process group. These differ from the deliberate controls above and the
 historical product regressions documented in
 [quality effectiveness](./quality-effectiveness.md).
 
-Dependency findings remain visible. The supported glob grammar and rejected
-custom Next image patterns are explicit compatibility restrictions, not an
-upstream security fix; see [the dependency contract](./picomatch-mitigation.md).
+Dependency findings remain visible. The [dependency contract](./picomatch-mitigation.md)
+documents the supported workspace glob grammar and Next image pattern subset.
 
 Completion requires the integrated candidate's test/build output, two independent
 reviews of the final source identity, all required CI, and equality between the

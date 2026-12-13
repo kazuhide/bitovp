@@ -1,13 +1,13 @@
 # Picomatch supported syntax and mitigation
 
-The dependency gate detected
+The dependency gate originally detected
 [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf)
-in picomatch 4.0.7. At adoption, the advisory lists no patched release. The
-registry package remains version 4.0.7, so native software-composition analysis
-continues to report the finding. It is not reported as an audit-clean dependency.
-The restriction below is the supported dependency contract until a verified
-replacement meets the removal conditions. Harness completion does not depend on
-an unpublished upstream repair, and does not imply full picomatch compatibility.
+in picomatch 4.0.7. GitHub withdrew the advisory on 2026-11-18. Its entry
+lists no patched versions. On 2026-12-13, the [npm registry](https://registry.npmjs.org/picomatch/latest)
+still selected 4.0.7 with the integrity recorded in
+`scripts/picomatch-security-contract.mjs`. The workspace retains its bounded
+glob grammar as a compatibility policy. A clean registry audit alone cannot
+establish that a candidate release preserves matching behavior.
 
 ## Supported syntax and boundary
 
@@ -101,20 +101,27 @@ was byte-identical when checked on 2026-11-18: 23,909 bytes, SHA-256
 `607dc79784c1161c33076903769dba23e63d9d9ccfe3c4695a32ebe3a5ab892d`.
 This identity check is not a claim that the vendored implementation is fixed.
 
-bitovp currently uses the default image pattern configuration. Before exporting
-the application configuration, `apps/web/next.config.ts` calls
-`assertSupportedImagePatterns`. Omitted or empty `images.remotePatterns` and
-`images.localPatterns` are supported; an empty local list denies local images.
-Non-empty lists, including URL-form remote patterns, throw `TypeError` with code
-`ERR_UNSUPPORTED_NEXT_IMAGE_PATTERNS`. `unoptimized: true` does not bypass this
-policy. This deliberately rejects ordinary custom patterns as well as repeated
-extglobs, without trying to classify or rewrite their syntax.
+The installed Next 16.4.5 compiled copy had the same length and SHA-256 on
+2026-12-13. Next's local and remote matchers compile the pathname, and the
+remote matcher also compiles the hostname. Both compare search strings
+literally when supplied.
 
-The helper tests use supplied configuration objects and do not import the
-application configuration or load its `.env` file. This boundary covers custom
-image patterns only. Next's build tracing, middleware and other compiled callers
-remain separate scopes; the pnpm audit contract does not certify them. Adding
-custom image patterns requires a matcher review and a corresponding policy change.
+bitovp keeps the default image configuration. Before exporting it,
+`apps/web/next.config.ts` calls `assertSupportedImagePatterns`. The following
+subset is available when an operator adds a pattern.
+
+- Local and remote pathnames can name a literal path such as `/logos/icon.png`
+  or a named directory with a final `/**` such as `/assets/**`. Paths are
+  absolute and at most 512 ASCII characters. Segments use letters, digits,
+  hyphens, underscores and non-leading dots.
+- Remote entries must be objects with `protocol: "https"`, a literal lowercase
+  DNS host, an empty port and an empty search string. URL objects, arbitrary
+  match syntax and implicit path wildcards are unsupported.
+- Omitted and empty lists keep Next's normal behavior. Unsupported entries
+  raise `ERR_UNSUPPORTED_NEXT_IMAGE_PATTERNS` even in unoptimized mode.
+
+The configuration tests run accepted examples against Next's actual image
+matchers. Build tracing and other vendored callers remain separate scopes.
 
 ## Removal conditions
 

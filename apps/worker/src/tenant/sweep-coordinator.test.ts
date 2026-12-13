@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 it("skips work when Redis is unavailable or shutdown happens during admission", async () => {
-	const work = vi.fn(async () => {});
+	const work = vi.fn(async () => true);
 	let stopped = false;
 	const redis = {
 		set: vi
@@ -40,7 +40,7 @@ it("renews only the current owner and drops same-process overlaps until it settl
 	const redis = { set: vi.fn(async () => "OK"), eval: vi.fn(async () => 1) };
 	const coordinate = createSweepCoordinator(redis, () => false);
 	const org = randomUUID();
-	const second = vi.fn(async () => {});
+	const second = vi.fn(async () => true);
 	await runInOrganization(
 		org,
 		coordinate("fixture", 10_000, async () => {
@@ -48,6 +48,7 @@ it("renews only the current owner and drops same-process overlaps until it settl
 			await runInOrganization(org, coordinate("fixture", 10_000, second));
 			expect(redis.set).toHaveBeenCalledTimes(1);
 			expect(second).not.toHaveBeenCalled();
+			return true;
 		}),
 	);
 	expect(redis.eval).toHaveBeenCalledTimes(3);
@@ -89,6 +90,7 @@ it("admits later tenants on the next six-hour tick when earlier work gets faster
 			calls.push(org);
 			if (org === orgs[0])
 				await vi.advanceTimersByTimeAsync(calls.length === 1 ? 30_000 : 2_000);
+			return true;
 		},
 	);
 	await dispatch(tick);
@@ -99,6 +101,56 @@ it("admits later tenants on the next six-hour tick when earlier work gets faster
 	await vi.advanceTimersByTimeAsync(2_000);
 	await dispatch(tick);
 	expect(calls).toEqual([...orgs, ...orgs]);
+});
+
+it("reserves a full cooldown for explicit success, releasing failures and respecting short retries", async () => {
+	vi.useFakeTimers();
+	const expires = new Map<string, number>();
+	const redis = {
+		set: async (key: string) => {
+			if ((expires.get(key) ?? 0) > performance.now()) return null;
+			expires.set(key, Infinity);
+			return "OK";
+		},
+		eval: async (
+			script: string,
+			_count: number,
+			key: string,
+			_owner: string,
+			ms: number,
+		) => {
+			if (script.includes("'idle'")) expires.set(key, performance.now() + ms);
+			return 1;
+		},
+	};
+	const org = randomUUID();
+	const first = createSweepCoordinator(redis, () => false);
+	const second = createSweepCoordinator(redis, () => false);
+	const interval = 6 * 60 * 60_000;
+	const work = vi.fn(async () => true);
+	const run = second("usage", interval, work);
+	await expect(
+		runInOrganization(
+			org,
+			first("usage", interval, async () => {
+				throw new Error("account query failed");
+			}),
+		),
+	).rejects.toThrow("account query failed");
+	const skipped = vi.fn(async () => false);
+	await runInOrganization(org, first("usage", interval, skipped));
+	expect(skipped).toHaveBeenCalledOnce();
+	const partial = vi.fn(async () => ({ retryAfterMs: 300_000 }));
+	await runInOrganization(org, first("usage", interval, partial));
+	expect(partial).toHaveBeenCalledOnce();
+	await runInOrganization(org, run);
+	expect(work).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(300_000);
+	await runInOrganization(org, run);
+	expect(work).toHaveBeenCalledOnce();
+	await vi.advanceTimersByTimeAsync(interval - 2_000);
+	await runInOrganization(org, run);
+	expect(work).toHaveBeenCalledOnce();
 });
 
 it("keeps host-specific VMAF permissions and probe STOP recovery independent of Redis admission", () => {

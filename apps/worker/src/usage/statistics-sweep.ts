@@ -40,12 +40,15 @@ export const USAGE_SWEEP_CHUNK_DAYS = 25;
 export const USAGE_SWEEP_INTERVAL_MS = 6 * 60 * 60_000;
 export const USAGE_SWEEP_FIRST_DELAY_MS = 30_000;
 
-/** Start the six-hour cadence with the first delayed pass. Counting from
- * boot would put the next tick inside the first pass's Redis cooldown. */
+const USAGE_ADMISSION_INTERVAL_MS = 60_000;
+const USAGE_PARTIAL_RETRY_MS = 5 * 60_000;
+
+/** Redis holds the six-hour cadence across restarts. Recheck admission each
+ * minute so a worker booting inside the cooldown does not miss the next pass. */
 export function scheduleUsageSweep(tick: () => void) {
 	const initial = setTimeout(() => {
 		tick();
-		setInterval(tick, USAGE_SWEEP_INTERVAL_MS).unref();
+		setInterval(tick, USAGE_ADMISSION_INTERVAL_MS).unref();
 	}, USAGE_SWEEP_FIRST_DELAY_MS);
 	initial.unref();
 }
@@ -189,6 +192,20 @@ export function usageSweepFrom(
 
 function isRateLimit(err: unknown): boolean {
 	return (err as { httpStatusCode?: number }).httpStatusCode === 429;
+}
+
+/** Enumeration failures propagate to release the lease immediately. Individual
+ * account failures and 429s retain the stored cursors and back off together. */
+export async function runScheduledUsageSweep(deps: UsageSweepDeps) {
+	const stats = await sweepUsageStatistics(deps);
+	const partial = stats.errors.length > 0 || stats.skippedNoDate > 0;
+	if (stats.rowsUpserted > 0 || partial) {
+		const log = deps.log ?? ((line: string) => console.log(line));
+		log(
+			`[usage-sweep] accounts=${stats.accounts} rows=${stats.rowsUpserted} skipped=${stats.skippedNoDate} errors=${stats.errors.length}`,
+		);
+	}
+	return partial ? { retryAfterMs: USAGE_PARTIAL_RETRY_MS } : true;
 }
 
 export async function sweepUsageStatistics(

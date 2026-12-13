@@ -188,6 +188,7 @@ it.skipIf(!process.env.SWEEP_HISTORY_TEST_REDIS_URL)(
 			let count = 0;
 			const work = async () => {
 				count++;
+				return true;
 			};
 			const contender = second(id, 60_000, work);
 			const holder = first(id, 60_000, async () => {
@@ -196,6 +197,7 @@ it.skipIf(!process.env.SWEEP_HISTORY_TEST_REDIS_URL)(
 				await runInOrganization(other, contender);
 				expect(count).toBe(1);
 				await b.set(key, "new-owner", "PX", 60_000);
+				return true;
 			});
 			await runInOrganization(organizationId, holder);
 			expect(await a.get(key)).toBe("new-owner");
@@ -211,6 +213,18 @@ it.skipIf(!process.env.SWEEP_HISTORY_TEST_REDIS_URL)(
 					}),
 				),
 			).rejects.toThrow(/retry/);
+			await runInOrganization(
+				organizationId,
+				first(id, 60_000, async () => false),
+			);
+			expect(await a.exists(key)).toBe(0);
+			await runInOrganization(
+				organizationId,
+				first(id, 60_000, async () => ({ retryAfterMs: 5_000 })),
+			);
+			expect(await a.pttl(key)).toBeGreaterThan(0);
+			expect(await a.pttl(key)).toBeLessThanOrEqual(5_000);
+			await a.del(key);
 			await runInOrganization(organizationId, contender);
 			expect(count).toBe(2);
 		} finally {

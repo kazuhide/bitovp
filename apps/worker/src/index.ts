@@ -48,7 +48,6 @@ import {
 	createCredentialStore,
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
-	recordAbandonedFileQcStagingFailure,
 	recordUnrestrictedEgress,
 	resolveInspectedAudioSource,
 } from "@bitovp/db";
@@ -171,6 +170,7 @@ import { createNotifyProcessor } from "./notify/processor";
 import { withPendingReceiptRetry } from "./notify/receipt-retry";
 import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "./notify/wake-bus";
 import { pruneOperationAttempts } from "./operation-analytics/retention";
+import { failOrchestratorDelivery } from "./orchestrator/failed-delivery";
 import {
 	createLiveChannelProcessor,
 	createLiveHeartbeatSweep,
@@ -178,18 +178,9 @@ import {
 	type LiveChannelDeps,
 } from "./orchestrator/live-processor";
 import { makeWorkerSdk } from "./orchestrator/make-sdk";
-import {
-	createManifestStopRecovery,
-	roleManifestStopPendingWhere,
-} from "./orchestrator/manifest-stop-recovery";
-import {
-	claimableWhere,
-	createOrchestratorProcessor,
-} from "./orchestrator/processor";
-import {
-	createUnstoppedEncodingReconciler,
-	stopRemoteEncodingsFor,
-} from "./orchestrator/stop-remote-encodings";
+import { createManifestStopRecovery } from "./orchestrator/manifest-stop-recovery";
+import { createOrchestratorProcessor } from "./orchestrator/processor";
+import { createUnstoppedEncodingReconciler } from "./orchestrator/stop-remote-encodings";
 import { createResetCleanupSweep } from "./reset/cleanup";
 import { resetCleanupProvider } from "./reset/provider";
 import {
@@ -260,11 +251,13 @@ import { createVodInputPreviewSweep } from "./vod-input-preview/cleanup";
 import { createVodInputPreviewProcessor } from "./vod-input-preview/processor";
 import { createVodInputPreviewReservation } from "./vod-input-preview/resources";
 import {
+	type HeadWatchObject,
 	type WatchSource,
 	WatchStorageConfigurationError,
 } from "./watch/event-identity";
 import { listWatchPage } from "./watch/list-page";
 import { watchQueueState } from "./watch/queue-state";
+import { verifyLinkedWatchSource } from "./watch/source-identity";
 import {
 	createWatchEncodingJob,
 	createWatchSweep,
@@ -575,10 +568,52 @@ async function watchBrowser(credentialId: string, source?: WatchSource) {
 		},
 	);
 }
+const headWatchObject: HeadWatchObject = async ({
+	credentialId,
+	bucket,
+	key,
+	source,
+	signal,
+}) => {
+	const browser = await watchBrowser(credentialId, source);
+	let disposed = false;
+	const dispose = () => {
+		if (disposed) return;
+		disposed = true;
+		browser.dispose?.();
+	};
+	try {
+		signal?.throwIfAborted();
+		signal?.addEventListener("abort", dispose, { once: true });
+		if (!browser.headObject)
+			throw new WatchStorageConfigurationError("Storage HEAD unavailable");
+		return await browser.headObject({ bucket, key, signal });
+	} finally {
+		signal?.removeEventListener("abort", dispose);
+		dispose();
+	}
+};
+
+async function validateWatchSourceForDelivery(
+	encodingJobId: string,
+	queueGeneration: number,
+) {
+	const failure = await verifyLinkedWatchSource(
+		prisma,
+		encodingJobId,
+		queueGeneration,
+		headWatchObject,
+	).catch(
+		() =>
+			"The Watch Folder source could not be verified. Check storage availability before retrying.",
+	);
+	if (failure) throw new Error(failure);
+}
+
 async function enqueueWatchEncoding(jobId: string) {
 	await orchestratorProducerQueue.add(
 		"orchestrate",
-		{ encodingJobId: jobId },
+		{ encodingJobId: jobId, queueGeneration: 0 },
 		{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
 	);
 }
@@ -592,19 +627,10 @@ const watchSweep = tenantService(() =>
 				rule,
 				cursor,
 			),
-		headObject: async ({ credentialId, bucket, key, source }) => {
-			const browser = await watchBrowser(credentialId, source);
-			try {
-				if (!browser.headObject)
-					throw new WatchStorageConfigurationError("Storage HEAD unavailable");
-				return await browser.headObject({ bucket, key });
-			} finally {
-				browser.dispose?.();
-			}
-		},
+		headObject: headWatchObject,
 		enqueueEventJob: enqueueWatchEncoding,
-		watchQueueState: (jobId) =>
-			watchQueueState(orchestratorProducerQueue, jobId),
+		watchQueueState: (jobId, generation) =>
+			watchQueueState(orchestratorProducerQueue, jobId, generation),
 		submitPlan: async (plan, provenance, objectId, mode) =>
 			submitEncodingJob(plan, {
 				loadDeliveryPreset: (presetId) =>
@@ -652,11 +678,9 @@ const watchSweep = tenantService(() =>
 						objectId,
 						mode,
 					),
-				enqueue: async (jobId) => {
-					// Event jobs use the same notification and queue handoff in
-					// the initial path and recovery, after the database commit.
-					if (mode === "POLL") await enqueueWatchEncoding(jobId);
-				},
+				// The sweep verifies and hands off the committed receipt. A
+				// transient HEAD failure leaves it queued for recovery.
+				enqueue: async () => {},
 				markEnqueueFailed: (jobId) =>
 					markWatchEnqueueFailed(prisma, jobId, objectId),
 			}),
@@ -1179,6 +1203,7 @@ const processorDeps: LiveChannelDeps = {
 const orchestrate = tenantService(() =>
 	createOrchestratorProcessor({
 		...processorDeps,
+		validateWatchSourceForDelivery,
 		validateInputPreparation: async (plan) => {
 			if (plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH")) {
 				if (
@@ -2100,78 +2125,16 @@ function startQueueWorker(
 				// A job can die outside the processor (stalled twice, lock lost).
 				// Without this, the row wedges in QUEUED/RUNNING and /retry 409s.
 				if (key === "orchestrator") {
-					const encodingJobId = (job?.data as { encodingJobId?: string })
-						?.encodingJobId;
-					if (encodingJobId) {
-						const fallbackError = redactSecrets(failureMessage);
-						await prisma.encodingJob
-							.updateMany({
-								// Only a row nobody holds — or one whose holder stopped
-								// renewing a lease window ago. BullMQ raises `failed` for a
-								// delivery that stalled twice regardless of whether a
-								// REDELIVERY has since claimed the row and is running
-								// correctly ; on status alone this
-								// handler ERRORed that winner and stopped its encoding
-								// (review-322 C2). Same derivation as the processor's claim.
-								where: {
-									...claimableWhere(
-										encodingJobId,
-										["QUEUED", "RUNNING"],
-										new Date(),
-									),
-									// The tenant recovery sweep requeues durable manifest stops
-									// even if this BullMQ delivery could not move to delayed.
-									NOT: roleManifestStopPendingWhere,
-									fileQcPublicationPhase: null,
-								},
-								// Redacted like every other persisted error string —
-								// this is the one path outside the processors.
-								// The lease is RELEASED here too (CRITICAL-1): this handler
-								// fires when a job died outside the processor, and a retry
-								// must be able to claim at once rather than wait out a
-								// window nobody is renewing.
-								data: {
-									status: "ERROR",
-									error: fallbackError,
-									attemptClaimedAt: null,
-								},
-							})
-							.then(async ({ count }) => {
-								// marking the row
-								// ERROR stops it wedging, but the ENCODING this job may have
-								// started at Bitmovin keeps billing — and the cancel API
-								// claims `status in (QUEUED, RUNNING)`, so the write above is
-								// what makes every later cancel 409. Nothing else in the
-								// product could stop it. Guarded on count so only the handler
-								// that actually performed the transition acts.
-								if (
-									count === 0 &&
-									!(await recordAbandonedFileQcStagingFailure(
-										prisma,
-										encodingJobId,
-										fallbackError,
-									))
-								) {
-									return;
-								}
-								// unattendedOnly: stopping an ATTENDED job's encoding would
-								// destroy the documented Retry resume —  measured
-								// a stalled job going FINISHED 34/34 in seventy seconds,
-								// untouched, and a stopped encoding makes that throw on
-								// CANCELED instead. Unattended jobs (watch sweep, scheduler)
-								// have nobody to press Retry, so they stop at once; attended
-								// ones are bounded by the boot sweep's grace window.
-								return stopRemoteEncodingsFor(processorDeps, encodingJobId, {
-									unattendedOnly: true,
-								}).then(() => undefined);
-							})
-							.catch((updateErr) =>
-								console.error(
-									"[worker:orchestrator] failed to mark job ERROR or stop its encodings:",
-									updateErr,
-								),
-							);
-					}
+					await failOrchestratorDelivery(
+						processorDeps,
+						job,
+						failureMessage,
+					).catch((updateErr) =>
+						console.error(
+							"[worker:orchestrator] failed to mark job ERROR or stop its encodings:",
+							updateErr,
+						),
+					);
 				}
 				// Same wedge prevention for live channels stuck mid-transition.
 				// Scoped twice: heartbeat sweeps never flip status, and neither do

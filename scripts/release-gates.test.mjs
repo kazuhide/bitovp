@@ -82,11 +82,15 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 			"../../../../packages/core",
 			join(root, "apps/web/node_modules/@bitovp/core"),
 		);
-		const run = (command) =>
+		const run = (command, gitEnv = {}) =>
 			spawnSync(
 				"bash",
 				[script, "--run", "HEAD", "--", "bash", "-c", command],
-				{ cwd: root, encoding: "utf8", env: { ...fixtureEnv, TMPDIR: temp } },
+				{
+					cwd: root,
+					encoding: "utf8",
+					env: { ...fixtureEnv, TMPDIR: temp, ...gitEnv },
+				},
 			);
 		const before = git("worktree", "list", "--porcelain");
 		const failed = run("exit 23");
@@ -114,6 +118,49 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 			git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length,
 			8,
 		);
+
+		const tracked = "packages/core/package.json";
+		const retainedTree = (result) => {
+			assert.equal(result.status, 1, result.stderr);
+			const match = result.stderr.match(
+				/Review tree preserved for inspection: (.+)/,
+			);
+			assert.ok(match, result.stderr);
+			return match[1];
+		};
+		const ownerDir = join(root, ".git");
+		const ownerIndex = join(ownerDir, "index");
+		writeFileSync(join(root, tracked), "owner");
+		git("add", "--", tracked);
+		const beforeIndex = readFileSync(ownerIndex);
+		// Reproduce absolute overrides inside this isolated repository only.
+		for (const gitEnv of [
+			{ GIT_INDEX_FILE: ownerIndex },
+			{
+				GIT_DIR: ownerDir,
+				GIT_COMMON_DIR: ownerDir,
+				GIT_WORK_TREE: root,
+				GIT_INDEX_FILE: ownerIndex,
+			},
+		]) {
+			const result = run(
+				`printf reviewed > ${tracked} && git add -- ${tracked}`,
+				gitEnv,
+			);
+			assert.deepEqual(readFileSync(ownerIndex), beforeIndex);
+			assert.equal(git("show", `:${tracked}`), "owner");
+			const retained = retainedTree(result);
+			assert.equal(git("-C", retained, "show", `:${tracked}`), "reviewed");
+		}
+		for (const flag of ["assume-unchanged", "skip-worktree"]) {
+			const retained = retainedTree(
+				run(
+					`git update-index --${flag} -- ${tracked} && printf keep > ${tracked}`,
+				),
+			);
+			assert.equal(readFileSync(join(retained, tracked), "utf8"), "keep");
+			assert.equal(readFileSync(join(root, tracked), "utf8"), "owner");
+		}
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}

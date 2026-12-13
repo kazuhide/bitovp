@@ -57,6 +57,13 @@ if [ "${1:-}" = "--check" ]; then
 	exit 0
 fi
 
+# A hook or wrapper can export an absolute index or worktree path. Discover
+# the owner from the current directory and let every child use its own index.
+git_local_env="$(git rev-parse --local-env-vars)"
+while IFS= read -r variable; do
+	unset "$variable"
+done <<<"$git_local_env"
+
 if [ "${1:-}" = "--run" ]; then
 	if [ "$#" -lt 4 ] || [ "$3" != "--" ]; then
 		echo "usage: scripts/review-worktree.sh --run <ref> -- <command> [args...]" >&2
@@ -90,6 +97,17 @@ if [ "${1:-}" = "--run" ]; then
 				console.log(hash.digest("hex"));
 			' "$review_tree"
 	}
+	# Worktree removal can overlook edits hidden by --assume-unchanged
+	# (lowercase tags) or --skip-worktree (S). Accept normal entries only.
+	# shellcheck disable=SC2329 # Called by the EXIT trap.
+	review_index_clean() {
+		git -C "$review_tree" ls-files -v -z |
+			node -e '
+				const entries = require("node:fs").readFileSync(0, "utf8").split("\0");
+				if (entries.some((entry) => entry && !entry.startsWith("H "))) process.exit(1);
+			' &&
+			git -C "$review_tree" -c core.fsmonitor=false diff --quiet --no-ext-diff HEAD --
+	}
 	review_baseline=""
 	# shellcheck disable=SC2329 # EXIT trap invokes this after the foreground command.
 	cleanup_review() {
@@ -100,6 +118,7 @@ if [ "${1:-}" = "--run" ]; then
 			if [ "$(git -C "$review_tree" rev-parse HEAD)" != "$review_head" ] ||
 				git -C "$review_tree" symbolic-ref -q HEAD >/dev/null ||
 				[ -z "$review_baseline" ] ||
+				! review_index_clean ||
 				! review_after="$(review_snapshot)" ||
 				[ "$review_after" != "$review_baseline" ] ||
 				! git -C "$review_root" worktree remove "$review_tree"; then

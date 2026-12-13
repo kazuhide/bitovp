@@ -60,8 +60,10 @@ Availability also depends on your Bitmovin account and encoder version.
 ## Releases
 
 Download a source archive from the [published releases](https://github.com/kazuhide/bitovp/releases) and
-follow the installation guide; the application is built locally. Release
-assets include source archives and SHA-256 checksums.
+follow the installation guide. Release assets include source archives and SHA-256
+checksums. The default installation builds locally. Where available,
+[verified prebuilt images](./docs/PREBUILT-IMAGES.md) skip the local web and
+worker builds.
 See the [changelog](./CHANGELOG.md) for released and unreleased changes.
 
 ## Installation requirements

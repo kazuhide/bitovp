@@ -91,6 +91,7 @@ jobs:
         run: python3 -B -m unittest discover -s tools/clip-quality -p 'test_*.py' -v
       - run: pnpm test:api-coverage
       - run: pnpm test:release-gates
+      - run: node --test scripts/verified-images.test.mjs
       - run: pnpm test:editing-preview
       - run: node --test scripts/dev-main.test.mjs
       - name: Test the native production updater

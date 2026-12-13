@@ -1,0 +1,109 @@
+name: Signed release images
+
+# Dispatch only against a published release tag. Never create tags or releases.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: prebuilt-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'kazuhide/bitovp' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require this exact published release on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$(jq -er .version package.json)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" |
+            jq -e --arg tag "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" '
+              .tag_name == $tag and .target_commitish == $sha and
+              .draft == false and .prerelease == false and .published_at != null'
+
+  publish:
+    needs: release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [web, worker]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - role: web
+            dockerfile: Dockerfile.web
+          - role: worker
+            dockerfile: Dockerfile
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: ghcr.io/kazuhide/bitovp-${{ matrix.role }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the tagged source on native hardware
+        shell: bash
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build --platform "linux/$ARCH" --file "$DOCKERFILE" \
+            --build-arg "GIT_COMMIT=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$IMAGE:$GITHUB_REF_NAME-$ARCH" .
+          docker run --rm --network none "$IMAGE:$GITHUB_REF_NAME-$ARCH" \
+            node -e 'if (process.getuid() !== 1000 || process.env.BITOVP_COMMIT !== process.argv[1]) process.exit(1)' "$GITHUB_SHA"
+      - name: Push the image and record its manifest digest
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref="$IMAGE:$GITHUB_REF_NAME-$ARCH"
+          docker push "$ref"
+          digest=$(docker image inspect "$ref" |
+            jq -er --arg image "$IMAGE@" '[.[0].RepoDigests[] | select(startswith($image)) | ltrimstr($image)] | select(length == 1) | .[0]')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign and publish the image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Record the signed digest
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: printf '%s %s@%s\n' "$ARCH" "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - name: End registry access
+        if: always()
+        run: docker logout ghcr.io

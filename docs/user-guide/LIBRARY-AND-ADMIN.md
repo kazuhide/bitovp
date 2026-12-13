@@ -386,7 +386,7 @@ Select **Azure Blob events (Event Grid)** with the storage account credential
 and an `AZURE` input. Grant read access to the source container. Subscribe
 to [BlobCreated](https://learn.microsoft.com/en-us/azure/event-grid/event-schema-blob-storage)
 in the **Event Grid schema** using the Azure Function endpoint type.
-Filter the subject by `/blobServices/default/containers/CONTAINER/blobs/PREFIX`.
+Set the Event Grid filter `subjectBeginsWith=/blobServices/default/containers/CONTAINER/blobs/PREFIX`.
 The adapter accepts completed block blobs created with `PutBlob` or
 `PutBlockList` on `blob.core.windows.net`. Use scans for other upload methods.
 

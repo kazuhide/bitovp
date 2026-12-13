@@ -293,9 +293,20 @@ Individual and bulk reruns check saved Azure accounts. For older jobs with
 several credentials for the same container name, bitovp checks the current
 accounts and records them on the new job. A confirmed Azure overwrite
 blocks the affected job, including writes through a delivery mirror.
-Other valid jobs in a bulk rerun can proceed. Retrying a failed job checks
-saved accounts before reusing resources. The worker checks them again
-before starting an encoding.
+Other valid jobs in a bulk rerun can proceed.
+
+Retrying the same job reuses its saved execution steps. When several Azure
+credentials use the same container name, each output must have a matching
+account recorded in both the plan and its saved steps. For older jobs
+without these records, review the current accounts and use **Re-run as new
+job (retry)**. This also applies if all output steps are still pending. Current
+credentials cannot identify the account used by a previously created
+resource.
+
+The worker checks saved accounts again before starting an encoding.
+A conflict between a delivery file and a generated QC file blocks a retry
+on any storage provider. Copy the settings, separate the conflicting paths,
+and start a new job.
 
 While the Bitmovin encoding is queued, open **Change encoding priority** on the
 job detail to set a priority from 0 through 100.

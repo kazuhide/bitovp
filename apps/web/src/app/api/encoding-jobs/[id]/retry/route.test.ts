@@ -1,6 +1,8 @@
 import {
+	compilePlan,
 	type EncodingPlan,
 	encodingPlanSchema,
+	initStepLog,
 	validatePlan,
 } from "@bitovp/core";
 import type { VodInputTimelinePlacedClip } from "@bitovp/core/vod-input-timeline";
@@ -160,6 +162,61 @@ afterEach(() => {
 });
 
 describe("POST /api/encoding-jobs/[id]/retry", () => {
+	it.each([
+		"S3",
+		"GCS",
+		"malformed plan",
+		"missing plan",
+	] as const)("stops a delivery overwriting a retained QC mirror before retry (%s)", async (mode) => {
+		const plan = nativeQcPlan();
+		delete plan.internal;
+		if (mode === "GCS")
+			plan.outputs = [
+				{
+					key: "origin",
+					kind: "GCS",
+					name: "GCS",
+					bucket: "media",
+					credentialId: ID,
+				},
+			];
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				{
+					key: "file",
+					kind: "MP4",
+					streamKey: "v1080",
+					filename: "v1080.mp4",
+					destination: { outputKey: "origin", path: "media/qc" },
+				},
+			],
+			qc: { ...plan.qc, mirrorPath: "media" },
+		});
+		const stepLog = initStepLog(compilePlan(parsed));
+		expect(stepLog.some(({ step }) => step === "qc-muxing:v1080")).toBe(true);
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			plan:
+				mode === "missing plan"
+					? null
+					: mode === "malformed plan"
+						? { ...parsed, generation: null }
+						: parsed,
+			stepLog,
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(409);
+		if (mode === "S3" || mode === "GCS")
+			expect(await response.json()).toMatchObject({
+				details: { code: "PLAN_QC_MIRROR_OUTPUT_COLLISION" },
+			});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("does not reset steps or enqueue a prepared-input retry without current owned evidence", async () => {
 		const plan = nativeQcPlan();
 		plan.inputTimelinePreparation = { taskId: ID, requestHash: "a".repeat(64) };
@@ -341,6 +398,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,
 			status: "ERROR",
+			queueGeneration: 2,
 			stepLog: [
 				{
 					step: "input:main",
@@ -371,6 +429,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			id: ID,
 			status: "ERROR",
 			remoteStopRequestedAt: null,
+			queueGeneration: 2,
 		});
 		// rev431: a retry may resume the same encoding, so any stop/CREATED
 		// confirmation for its pointer is cleared with the QUEUED flip
@@ -427,9 +486,16 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
-	it("409s when another retry claimed the row first", async () => {
-		findUnique.mockResolvedValueOnce({ id: ID, status: "ERROR", stepLog: [] });
-		updateMany.mockResolvedValueOnce({ count: 0 });
+	it("409s when another retry reached ERROR again after the saved log was checked", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration: 2,
+			stepLog: [],
+		});
+		updateMany.mockImplementationOnce(async ({ where }) => ({
+			count: where.queueGeneration === 2 ? 0 : 1,
+		}));
 		expect((await POST(req(), params)).status).toBe(409);
 		expect(queueAdd).not.toHaveBeenCalled();
 	});

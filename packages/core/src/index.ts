@@ -1168,6 +1168,10 @@ export {
 	RESOURCE_GROUP_ORDER,
 } from "./plan/resource-tree";
 export {
+	retainedVodOutputConflict,
+	sharedAzureContainers,
+} from "./plan/retained-vod-outputs";
+export {
 	applyRoleOutputAcl,
 	hasRecordedRoleOutputAcl,
 	outputKindHasAcl,

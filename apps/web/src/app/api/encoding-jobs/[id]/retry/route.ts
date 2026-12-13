@@ -2,8 +2,8 @@ import {
 	encodingPlanSchema,
 	FILE_QC_UNAVAILABLE_MESSAGE,
 	masterKeyFromEnv,
-	outputFileCollisions,
 	planRequestsFileQc,
+	retainedVodOutputConflict,
 	stepLogSchema,
 	validatePlan,
 } from "@bitovp/core";
@@ -20,6 +20,38 @@ import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation"
 import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 type RouteParams = { params: Promise<{ id: string }> };
+
+// Preserve the legacy recovery path for unrelated jobs. An unreadable
+// plan cannot establish storage or QC ownership even if startup failed
+// before the worker recorded its first successful step.
+function needsOutputHistory(
+	raw: unknown,
+	entries: readonly { kind: string; step: string }[],
+) {
+	const document = raw as {
+		qc?: unknown;
+		inputs?: unknown;
+		outputs?: unknown;
+	} | null;
+	return (
+		document?.qc !== undefined ||
+		[document?.inputs, document?.outputs].some(
+			(rows) =>
+				rows !== undefined &&
+				(!Array.isArray(rows) ||
+					rows.some(
+						(io) =>
+							io?.kind === "AZURE" || io?.expectedAccountName !== undefined,
+					)),
+		) ||
+		entries.some(
+			({ kind, step }) =>
+				kind === "CREATE_INPUT_AZURE" ||
+				kind === "CREATE_OUTPUT_AZURE" ||
+				step.startsWith("qc-muxing:"),
+		)
+	);
+}
 
 /**
  * Re-enqueues an ERROR job. FAILED steps reset to PENDING; DONE steps keep
@@ -60,29 +92,30 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
 				code: "FILE_QC_UNAVAILABLE",
 			});
-		// A retry keeps completed resources. Check the current accounts before
-		// reuse, without relabelling old steps or changing a saved plan.
+		const saved = stepLogSchema.safeParse(row.stepLog);
+		if (
+			!saved.success ||
+			(!plan.success && needsOutputHistory(row.plan, saved.data))
+		) {
+			return jsonError(
+				409,
+				"The saved output settings cannot be verified. Review the plan and use re-run-as-new.",
+				{
+					code: "RETRY_OUTPUT_HISTORY_INVALID",
+				},
+			);
+		}
 		if (plan.success) {
+			// Inspect the actual saved state first. Current credentials cannot
+			// identify an Azure resource already created by an older attempt.
+			const conflict = retainedVodOutputConflict(plan.data, saved.data);
+			if (conflict)
+				return jsonError(409, conflict.message, { code: conflict.code });
 			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
 			if (!resolved.plan)
 				return jsonError(409, azureOutputAccountError, {
 					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
 				});
-			if (resolved.plan.outputs.some((output) => output.kind === "AZURE")) {
-				// Keep legacy non-Azure whole-file warnings. Azure delivery and
-				// generated QC files must not overwrite one another on a resume.
-				const conflict = outputFileCollisions(resolved.plan, "warning").find(
-					(issue) =>
-						issue.level === "error" &&
-						(issue.code === "PLAN_OUTPUT_FILE_COLLISION" ||
-							issue.code === "PLAN_QC_MIRROR_OUTPUT_COLLISION" ||
-							issue.code === "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION" ||
-							issue.code === "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION" ||
-							issue.code === "PLAN_AES_KEY_FILE_COLLISION"),
-				);
-				if (conflict)
-					return jsonError(409, conflict.message, { code: conflict.code });
-			}
 		}
 		if (plan.success && plan.data.inputTimelinePreparation) {
 			try {
@@ -119,17 +152,20 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					{ code: unqualified.code },
 				);
 		}
-		const entries = stepLogSchema
-			.parse(row.stepLog)
-			.map((entry) =>
-				entry.status === "FAILED" || entry.status === "RUNNING"
-					? { ...entry, status: "PENDING" as const, error: undefined }
-					: entry,
-			);
-		// Atomic claim: only one concurrent retry can flip ERROR → QUEUED
-		// (single-writer contract; the worker assumes one active job per row).
+		const entries = saved.data.map((entry) =>
+			entry.status === "FAILED" || entry.status === "RUNNING"
+				? { ...entry, status: "PENDING" as const, error: undefined }
+				: entry,
+		);
+		// Claim the same attempt we inspected. Another retry could have already
+		// reached ERROR again with newly created resources in its step log.
 		const { count } = await ctx.prisma.encodingJob.updateMany({
-			where: { id, status: "ERROR", remoteStopRequestedAt: null },
+			where: {
+				id,
+				status: "ERROR",
+				remoteStopRequestedAt: null,
+				queueGeneration: row.queueGeneration,
+			},
 			data: {
 				status: "QUEUED",
 				// The original Work Order acknowledgement cannot vouch for this enqueue.

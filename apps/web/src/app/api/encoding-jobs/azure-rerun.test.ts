@@ -1,4 +1,4 @@
-import { stepLogSchema } from "@bitovp/core";
+import { compilePlan, initStepLog, stepLogSchema } from "@bitovp/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 import {
@@ -148,26 +148,20 @@ it("isolates a stale account from a valid legacy source in a bulk re-run", async
 });
 
 it.each([
-	"legacy",
 	"unchanged",
 	"rotated",
 ])("checks existing Azure pins before resuming a failed job (%s)", async (mode) => {
-	const plan = mode === "legacy" ? azurePlan("qc") : pinnedPlan("sdaccount");
+	const plan = pinnedPlan("sdaccount");
+	const hd = plan.outputs[0];
+	if (hd?.kind !== "AZURE") throw new Error("Expected Azure");
+	hd.expectedAccountName = "hdaccount";
 	if (mode === "rotated")
 		credentials.mockResolvedValue(azureCredentials("newaccount"));
-	const stepLog = [
-		{
-			step: "output:sd",
-			kind: "CREATE_OUTPUT_AZURE",
-			status: "DONE",
-			payload: {
-				credentialId: sdCredential,
-				container: "media",
-				...(mode !== "legacy" && { expectedAccountName: "sdaccount" }),
-			},
-			refs: {},
-		},
-	];
+	const stepLog = initStepLog(compilePlan(plan));
+	const output = stepLog.find((entry) => entry.step === "output:sd");
+	if (!output) throw new Error("Expected a retained output");
+	output.status = "DONE";
+	output.resourceId = "created";
 	source.mockResolvedValueOnce({ id, plan, status: "ERROR", stepLog });
 	updateMany.mockResolvedValue({ count: 1 });
 	const response = await retry(request(), params);
@@ -286,4 +280,51 @@ it("accepts identical delivery paths on distinct accounts in both rerun APIs", a
 	});
 	expectPinnedJob();
 	expect(plan).toEqual(azurePlan("delivery"));
+});
+
+it.each([
+	"completed",
+	"pending",
+	"plan only",
+	"drift",
+	"malformed plan",
+	"malformed log",
+] as const)("rejects unproven shared Azure storage before claiming an ERROR row (%s)", async (state) => {
+	const plan = azurePlan("delivery");
+	const stepLog = initStepLog(compilePlan(plan));
+	const hd = stepLog.find((entry) => entry.step === "output:hd");
+	if (!hd) throw new Error("Missing output");
+	if (state !== "pending") {
+		hd.status = "DONE";
+		hd.resourceId = "previously-created-on-alpha";
+	}
+	if (state === "plan only" || state === "drift") {
+		for (const output of plan.outputs) {
+			if (output.kind !== "AZURE") throw new Error("Expected Azure");
+			output.expectedAccountName = output.key === "hd" ? "gamma" : "alpha";
+		}
+	}
+	if (state === "drift") hd.payload.expectedAccountName = "alpha";
+	const saved = {
+		id,
+		status: "ERROR",
+		plan: state === "malformed plan" ? { ...plan, bitmovin: null } : plan,
+		stepLog: state === "malformed log" ? [{ ...hd, payload: null }] : stepLog,
+	};
+	credentials.mockResolvedValue(
+		azureCredentials("alpha").map((row, index) =>
+			index ? row : { ...row, config: { accountName: "gamma" } },
+		),
+	);
+	updateMany.mockResolvedValue({ count: 1 });
+	const before = structuredClone(saved);
+	source.mockResolvedValueOnce(saved);
+	const response = await retry(request(), params);
+	expect(response.status).toBe(409);
+	expect((await response.json()).error).toContain("re-run-as-new");
+	expect(credentials).not.toHaveBeenCalled();
+	expect(updateMany).not.toHaveBeenCalled();
+	expect(update).not.toHaveBeenCalled();
+	expect(enqueue).not.toHaveBeenCalled();
+	expect(saved).toEqual(before);
 });

@@ -173,3 +173,26 @@ test("the composite installs the pinned workspace, preserves script restrictions
 		assert.equal(run.stdout, prefix + (command ? `${command}\n` : ""));
 	}
 });
+
+test("jobs using apt or Playwright dependencies prepare the hosted Ubuntu archive before installing", () => {
+	const action = "./.github/actions/setup-ubuntu-apt";
+	const jobs = [];
+	for (const file of workflowFiles(join(import.meta.dirname, ".."))) {
+		const workflow = parse(readFileSync(file, "utf8"));
+		for (const [name, job] of Object.entries(workflow.jobs)) {
+			const steps = job.steps ?? [];
+			const install = steps.findIndex(({ run }) =>
+				/\bapt-get\b|--with-deps\b|\bplaywright install-deps\b/.test(run ?? ""),
+			);
+			if (install === -1) continue;
+			jobs.push(name);
+			const prepare = steps.findIndex(({ uses }) => uses === action);
+			assert.equal(job["runs-on"], "ubuntu-24.04", name);
+			assert(prepare >= 0 && prepare < install, name);
+			assert.equal(steps[prepare].if, undefined);
+			assert.equal(steps[prepare]["continue-on-error"], undefined);
+		}
+	}
+	assert(jobs.includes("grafana"));
+	assert(jobs.includes("native-media"));
+});

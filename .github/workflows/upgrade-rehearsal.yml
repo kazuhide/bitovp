@@ -48,9 +48,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-workspace
       - run: pnpm --filter @bitovp/db build
-      - name: Prepare Ubuntu mirrors for browser dependencies
+      - uses: ./.github/actions/setup-ubuntu-apt
         timeout-minutes: 5
-        run: python3 -B scripts/prepare-browser-ci-apt.py
       - run: pnpm exec playwright install --with-deps chromium
       - name: Restore v1.3.6 VOD drafts and read the retained job after upgrade
         run: node scripts/upgrade-rehearsal-vod-drafts.mjs --output-directory "$RUNNER_TEMP/bitovp-vod-drafts-upgrade"

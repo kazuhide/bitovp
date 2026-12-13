@@ -11,13 +11,15 @@ permissions:
 
 jobs:
   rendition-copy-properties:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The negative control loads the real immutable pre-fix component.
           fetch-depth: 0
+      - uses: ./.github/actions/setup-ubuntu-apt
+        timeout-minutes: 5
       - uses: ./.github/actions/setup-workspace
       - run: node --test scripts/bombadil-*.test.mjs
       - name: Install the Chromium version pinned by Playwright

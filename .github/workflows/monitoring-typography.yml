@@ -3,6 +3,8 @@ name: Monitoring typography
 on:
   pull_request:
     paths:
+      - .github/actions/setup-ubuntu-apt/**
+      - scripts/prepare-browser-ci-apt*.py
       - .github/actions/setup-workspace/**
       - .github/workflows/monitoring-typography.yml
       - apps/web/src/app/live/**
@@ -22,7 +24,7 @@ permissions:
 
 jobs:
   live-detail:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     services:
       postgres:
@@ -38,6 +40,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-apt
+        timeout-minutes: 5
       - uses: ./.github/actions/setup-workspace
       - run: pnpm exec playwright install --with-deps chromium
       - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
@@ -59,12 +63,14 @@ jobs:
           BITOVP_PILOT_DATABASE_URL="$DATABASE_URL" node tests/browser/run-live-monitoring-typography.mjs
 
   grafana:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-apt
+        timeout-minutes: 5
       - uses: ./.github/actions/setup-workspace
         with:
           install: ignore-scripts

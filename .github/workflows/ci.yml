@@ -201,6 +201,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-apt
+        timeout-minutes: 5
       - uses: ./.github/actions/setup-workspace
       - run: pnpm test:gated-runner
       - run: pnpm --filter @bitovp/db build

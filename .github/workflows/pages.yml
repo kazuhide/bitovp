@@ -24,11 +24,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Prepare Ubuntu mirrors for browser dependencies
+      - uses: ./.github/actions/setup-ubuntu-apt
         timeout-minutes: 5
-        run: |
-          python3 -B scripts/prepare-browser-ci-apt.test.py
-          python3 -B scripts/prepare-browser-ci-apt.py
       - uses: ./.github/actions/setup-workspace
       - run: node --test scripts/check-site.test.mjs scripts/vod-draft-browser-pbt.test.mjs
       - run: pnpm --filter @bitovp/db build

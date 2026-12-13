@@ -2476,7 +2476,8 @@ describe("createVmafProcessor", () => {
 
 		it.each([
 			["analysis/{height}/{bitrate}", "360/150000", "360/240000"],
-			["analysis/{uuid}/{uuid}", "a_b/c", "a/b_c"],
+			// Both become a_b_a_b if the scratch path substitutes punctuation.
+			["analysis/{uuid}/{uuid}", "a_b/a_b", "a+b/a+b"],
 		])("keeps distinct %s variants and concurrent scratch files", async (mirrorPath, first, second) => {
 			const plan = perTitlePlan();
 			plan.qc = { vmaf: true, mirrorPath };
@@ -2495,6 +2496,20 @@ describe("createVmafProcessor", () => {
 				.filter((d) => d.key.includes("/qc/"))
 				.map((d) => d.destPath);
 			expect(new Set(destinations).size).toBe(2);
+		});
+		it("refuses inconsistent repeated fields in captured results before downloading either file", async () => {
+			const plan = perTitlePlan();
+			plan.qc = { vmaf: true, mirrorPath: "analysis/{uuid}/{uuid}" };
+			const t = runCaptured(
+				plan,
+				written("s1", "analysis/a_b/c"),
+				written("s2", "analysis/a/b_c"),
+			);
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/scored 0 of 2.*none is a QC mirror/i);
+			expect(t.downloaded).toEqual([]);
+			expect(t.results).toEqual([]);
 		});
 		it.each([
 			["copies", "copies"],

@@ -103,6 +103,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			where: { id, status: "ERROR", remoteStopRequestedAt: null },
 			data: {
 				status: "QUEUED",
+				// The original Work Order acknowledgement cannot vouch for this enqueue.
+				queueGeneration: { increment: 1 },
 				error: null,
 				// rev431: a retry may RESUME the same encoding , so a
 				// stop/CREATED confirmation for that pointer is stale from here.

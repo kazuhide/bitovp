@@ -342,6 +342,9 @@ model EncodingJob {
   name               String
   labels             String[]          @default([])
   status             EncodingJobStatus @default(DRAFT)
+  /// Increment atomically when retry or QC override requeues an existing job.
+  /// Only generation zero can use the initial Work Order enqueue receipt.
+  queueGeneration    Int               @default(0)
   /// Explicit library reset keeps job history without automatic re-registration.
   /// Cleared only by a successful explicit capture under the job row lock.
   libraryCaptureSuppressed Boolean @default(false)

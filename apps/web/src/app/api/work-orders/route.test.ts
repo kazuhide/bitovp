@@ -234,13 +234,19 @@ describe("work order route", () => {
 			{ requestKey: priorKey, requestSha256, resourceId: jobId },
 		]);
 		db.encodingJob.findMany.mockResolvedValue([
-			{ id: jobId, status: "QUEUED" },
+			{ id: jobId, status: "QUEUED", queueGeneration: 0 },
 		]);
 		expect((await post(acknowledged, true)).status).toBe(409);
 		db.$queryRaw.mockResolvedValue([
 			{ submitted: { [priorKey]: { requestSha256, enqueuedJobId: jobId } } },
 		]);
 		expect((await post(launch, true)).status).toBe(409);
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+		// The same ID belongs to a different enqueue after retry or QC override.
+		db.encodingJob.findMany.mockResolvedValueOnce([
+			{ id: jobId, status: "QUEUED", queueGeneration: 1 },
+		]);
+		expect((await post(acknowledged, true)).status).toBe(409);
 		expect(mocks.jobCreate).not.toHaveBeenCalled();
 		expect((await post(acknowledged, true)).status).toBe(201);
 		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);

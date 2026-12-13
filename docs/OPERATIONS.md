@@ -343,6 +343,13 @@ to the next pass. A failed wake can therefore coincide with a successful
 submission for another key. Check the individual receipts before retrying.
 A linked job keeps its existing slot while its source remains unavailable.
 
+For S3-compatible polling, retain both listing and object metadata
+permissions. When HEAD returns a whole second, verification uses a fresh
+listing for the exact key to compare its original size and millisecond
+timestamp. A missing or ambiguous match cannot authorize delivery. Preserve
+an immutable key per upload. Even exact size and timestamp matches cannot
+identify every overwrite or prevent a change after verification.
+
 A Watch Folder polling page has a 15-second deadline including connection
 setup. The storage client also receives a five-second request timeout.
 When the deadline expires, the worker discards late results, disposes of

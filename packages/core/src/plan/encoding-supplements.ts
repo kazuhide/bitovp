@@ -19,7 +19,9 @@ function segmentedSidecar(item: EncodingSupplement): boolean {
 	return item.kind === "WEBVTT_SIDECAR" && item.segmentation !== undefined;
 }
 
-function supplementFilename(item: EncodingSupplement): string | undefined {
+export function supplementFilename(
+	item: EncodingSupplement,
+): string | undefined {
 	if (!("destination" in item) || segmentedSidecar(item)) return undefined;
 	return "filename" in item ? item.filename : item.inputPath.split("/").at(-1);
 }

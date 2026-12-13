@@ -1,8 +1,10 @@
 import { providersForIoKind } from "../credentials/io-kind-providers";
 import type { CredentialProviderId } from "../credentials/schemas";
 import { CREDENTIAL_PROVIDER_BROWSABLE } from "../credentials/schemas";
+import { hasPerTitleDirectoryVariable } from "../live/filename-language";
 import { collectDestinationPaths } from "./destinations";
-import { qcMirrorOutputCollisions } from "./output-file-collisions";
+import { outputFileCollisions } from "./output-file-collisions";
+import { planHasPerTitle } from "./per-title-results";
 import {
 	type EncodingPlan,
 	encodingPlanSchema,
@@ -172,24 +174,55 @@ export function watchSelfIntersectionIssues(
 		return [];
 	}
 	if (!safeWatchPath(rule.outputPrefixTemplate)) return [outputPathIssue()];
+	if (
+		hasInjectedDirectoryToken(
+			parsed.data,
+			rule.outputPrefixTemplate.replace(TEMPLATE_TOKEN, "-"),
+		)
+	)
+		return [watchTokenIssue()];
 	const issues = watchOutputIntersectionIssues(
 		parsed.data,
 		rule,
 		literalHead(rule.outputPrefixTemplate),
 	);
-	return issues.length
-		? issues
-		: watchQcOutputIssues(parsed.data, rule.azureOutputAccounts);
+	if (issues.length) return issues;
+	return watchOutputIssues({
+		...parsed.data,
+		outputs: boundWatchOutputs(parsed.data, rule),
+	});
 }
 
-function watchQcOutputIssues(
-	plan: EncodingPlan,
-	azureAccounts?: ReadonlyMap<string, string>,
-): WatchTemplateIssue[] {
-	return qcMirrorOutputCollisions(plan, azureAccounts).map(({ message }) => ({
+// This runs only after validating the supplied pins. New credentials can
+// resolve to the same account even when the preset's output keys differ.
+function boundWatchOutputs(plan: EncodingPlan, rule: WatchedStorage) {
+	return plan.outputs.map((output) => {
+		if (output.kind !== "AZURE" || output.expectedAccountName) return output;
+		const expectedAccountName = rule.azureOutputAccounts?.get(
+			output.credentialId,
+		);
+		return expectedAccountName ? { ...output, expectedAccountName } : output;
+	});
+}
+
+function watchOutputIssues(plan: EncodingPlan): WatchTemplateIssue[] {
+	return outputFileCollisions(plan)
+		.filter((issue) => issue.level === "error")
+		.map(({ message }) => ({ code: "OUTPUT_PATH", message }));
+}
+
+// The watch prefix is always literal. A recognized variable here could let
+// the provider expand part of an uploaded object's name into another job.
+function hasInjectedDirectoryToken(plan: EncodingPlan, prefix: string) {
+	return hasPerTitleDirectoryVariable(prefix) && planHasPerTitle(plan);
+}
+
+function watchTokenIssue(): WatchTemplateIssue {
+	return {
 		code: "OUTPUT_PATH",
-		message,
-	}));
+		message:
+			"A watched Per-Title output prefix cannot include an encoder variable. Use a generated job ID in the prefix.",
+	};
 }
 
 // GCS has two authentication methods, as does S3. A generic S3 endpoint can
@@ -577,6 +610,8 @@ export function instantiateWatchPlan(
 	);
 	if (!outputPrefix || !safeWatchPath(outputPrefix))
 		return { ok: false, issues: [outputPathIssue()] };
+	if (hasInjectedDirectoryToken(template, outputPrefix))
+		return { ok: false, issues: [watchTokenIssue()] };
 	const outputIssues = watchOutputIntersectionIssues(
 		template,
 		input.rule,
@@ -618,13 +653,7 @@ export function instantiateWatchPlan(
 					: {}),
 			},
 		],
-		outputs: rebased.outputs.map((output) => {
-			if (output.kind !== "AZURE") return output;
-			const expectedAccountName = input.rule.azureOutputAccounts?.get(
-				output.credentialId,
-			);
-			return expectedAccountName ? { ...output, expectedAccountName } : output;
-		}),
+		outputs: boundWatchOutputs(rebased, input.rule),
 		captionStreams: template.captionStreams.map((caption) => ({
 			...caption,
 			inputPath: input.objectKey,
@@ -650,7 +679,7 @@ export function instantiateWatchPlan(
 			],
 		};
 	}
-	const collisions = watchQcOutputIssues(parsed.data);
+	const collisions = watchOutputIssues(parsed.data);
 	if (collisions.length) return { ok: false, issues: collisions };
 	return { ok: true, plan: parsed.data, outputPrefix };
 }

@@ -2,12 +2,16 @@ import {
 	type FilenameLanguage,
 	type FilenameTokens,
 	filenameLanguagesOverlap,
+	hasPerTitleDirectoryVariable,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
 } from "../live/filename-language";
 import { enumerateQcMirrors } from "../vmaf/targets";
+import { supplementFilename } from "./encoding-supplements";
+import { hlsStaticChildUris } from "./hls-media-defaults";
 import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
+	hlsPlaylistStorageResolver,
 	muxingSegmentNaming,
 	outputFileKeys,
 	outputFilePath,
@@ -405,46 +409,114 @@ export function qcMirrorOutputCollisions(
 	plan: EncodingPlan,
 	azureAccounts?: ReadonlyMap<string, string>,
 ): PlanIssue[] {
-	if (plan.qc?.only) return [];
+	const generated = enumerateQcMirrors(plan);
+	if (!generated.length) return [];
+
+	// A mirror override replaces the template directory checked by C4.
+	// A flexible template can produce several results for the same filename.
+	const issues: PlanIssue[] = [];
+	const override = plan.qc?.mirrorPath;
+	if (
+		override !== undefined &&
+		!override.includes("{uuid}") &&
+		!override.includes("{bitrate}") &&
+		generated.some(
+			({ rendition }) =>
+				isPerTitleRendition(rendition) &&
+				!closedFixedPerTitleResult(plan, rendition),
+		)
+	) {
+		issues.push({
+			code: "C4",
+			level: "error",
+			path: "qc.mirrorPath",
+			message:
+				"Per-Title QC mirrors need a {uuid} or {bitrate} directory variable to keep generated renditions separate.",
+		});
+	}
+	if (plan.qc?.only) return issues;
 	const literal = { policyTokens: false, randomTokens: false };
 	const outputs = new Map(plan.outputs.map((output) => [output.key, output]));
-	const mirrors = enumerateQcMirrors(plan).map(({ destination, path }) => ({
-		output: outputs.get(destination.outputKey),
-		path: outputFilePath("", path),
-		pattern: outputFilenamePattern("", path, literal),
-	}));
-	if (!mirrors.length) return [];
+	const renditions = new Map(plan.renditions.map((r) => [r.key, r]));
+	const fanout = plan.outputs.filter((output) =>
+		plan.deliveryMirrors?.some((m) => m.outputKey === output.key),
+	);
 
-	const issues: PlanIssue[] = [];
+	// Separate variables in a directory from filename policies. A closed
+	// fixed template has one result, so its known dimensions constrain both
+	// writers and its remaining result fields must agree in both paths.
+	function claim(
+		directory: string,
+		filename: string,
+		tokens: FilenameTokens,
+		renditionKey?: string,
+	) {
+		const rendition = renditionKey ? renditions.get(renditionKey) : undefined;
+		const geometry = closedFixedPerTitleResult(plan, rendition);
+		const folder = resolveFixedPerTitleDirectory(directory, geometry);
+		const perTitleDirectoryTokens = Boolean(
+			rendition &&
+				isPerTitleRendition(rendition) &&
+				hasPerTitleDirectoryVariable(folder),
+		);
+		return {
+			path: outputFilePath(folder, filename),
+			dynamic:
+				perTitleDirectoryTokens ||
+				((tokens.policyTokens || tokens.randomTokens) &&
+					resolvedLater(filename)),
+			renditionKey,
+			fixed: geometry !== undefined,
+			pattern: outputFilenamePattern(folder, filename, {
+				...tokens,
+				perTitleDirectoryTokens,
+			}),
+		};
+	}
+	const mirrors = generated.map(({ destination, path, rendition }) => ({
+		output: outputs.get(destination.outputKey),
+		...claim(path, "", literal, rendition.key),
+	}));
+
 	function check(
 		destination: { outputKey: string; path: string },
 		name: string,
 		tokens: FilenameTokens,
 		path: string,
+		renditionKey?: string,
+		copied = true,
 	) {
 		const output = outputs.get(destination.outputKey);
 		if (!output) return;
-		const artifact = outputFilePath(destination.path, name);
-		const pattern =
-			(tokens.policyTokens || tokens.randomTokens) && resolvedLater(name)
-				? outputFilenamePattern(destination.path, name, tokens)
-				: undefined;
-		const conflict = mirrors.find(
-			(mirror) =>
-				mirror.output &&
-				(mirror.path === artifact ||
-					(pattern &&
-						outputFilenamePatternsOverlap(mirror.pattern, pattern, false))) &&
-				// Every writer also sends its file to every delivery mirror.
-				(plan.deliveryMirrors?.length ||
-					outputsMayShareStorage(mirror.output, output, azureAccounts)),
-		);
+		const file = claim(destination.path, name, tokens, renditionKey);
+		const conflict = mirrors.find((mirror) => {
+			if (!mirror.output) return false;
+			if (!mirror.dynamic && !file.dynamic) {
+				if (file.path !== mirror.path) return false;
+			} else if (
+				!outputFilenamePatternsOverlap(
+					mirror.pattern,
+					file.pattern,
+					mirror.fixed && mirror.renditionKey === file.renditionKey,
+				)
+			)
+				return false;
+			// The QC file always fans out. An AI description writes only to
+			// its own destination and can still collide with one of those copies.
+			return (
+				outputsMayShareStorage(mirror.output, output, azureAccounts) ||
+				fanout.some(
+					(copy) =>
+						copied || outputsMayShareStorage(copy, output, azureAccounts),
+				)
+			);
+		});
 		if (conflict)
 			issues.push({
 				code: "PLAN_QC_MIRROR_OUTPUT_COLLISION",
 				level: "error",
 				path,
-				message: `Delivery can overwrite the QC mirror "${conflict.path}". Choose a separate QC folder or delivery filename.`,
+				message: `Output can overwrite the QC mirror "${conflict.path}". Choose a separate QC folder or output filename.`,
 			});
 	}
 
@@ -457,24 +529,101 @@ export function qcMirrorOutputCollisions(
 					file.name,
 					file,
 					`muxings[${index}].destination`,
+					muxing.streamKey,
 				);
-			for (const [i, drm] of plan.drm.entries()) {
-				if (drm.muxingKey === muxing.key)
-					check(drm.destination, file.name, file, `drm[${i}].destination`);
-			}
 		}
-	}
-	for (const [index, drm] of plan.drm.entries()) {
-		if (drm.kind === "AES")
-			check(
-				drm.destination,
-				drm.keyFileUri,
-				literal,
-				`drm[${index}].keyFileUri`,
-			);
+		for (const [i, drm] of plan.drm.entries()) {
+			if (drm.muxingKey !== muxing.key) continue;
+			for (const file of names)
+				check(
+					drm.destination,
+					file.name,
+					file,
+					`drm[${i}].destination`,
+					muxing.streamKey,
+				);
+			if (drm.kind === "AES")
+				check(
+					drm.destination,
+					drm.keyFileUri,
+					literal,
+					`drm[${i}].keyFileUri`,
+					muxing.streamKey,
+				);
+		}
 	}
 	for (const file of staticManifestOutputFiles(plan))
 		check(file.destination, file.filename, literal, file.path);
+	for (const [index, manifest] of plan.manifests.entries()) {
+		if (manifest.kind !== "HLS" || manifest.generationMode === "DEFAULT")
+			continue;
+		let resolve: ReturnType<typeof hlsPlaylistStorageResolver>;
+		try {
+			resolve = hlsPlaylistStorageResolver(
+				plan,
+				manifest.destination,
+				manifest.manifestName,
+			);
+		} catch {
+			continue; // Invalid master paths are handled by manifest validation.
+		}
+		for (const uri of hlsStaticChildUris(plan, manifest)) {
+			for (const key of new Set(resolve(uri).values()))
+				check(
+					{ ...manifest.destination, path: "" },
+					key,
+					literal,
+					`manifests[${index}]`,
+				);
+		}
+	}
+	for (const [index, supplement] of (plan.supplements ?? []).entries()) {
+		if (!("destination" in supplement)) continue;
+		const filename = supplementFilename(supplement);
+		if (filename)
+			check(
+				supplement.destination,
+				filename,
+				literal,
+				`supplements[${index}].destination`,
+				"renditionKey" in supplement ? supplement.renditionKey : undefined,
+			);
+	}
+	for (const [index, thumbnail] of plan.thumbnails.entries())
+		check(
+			thumbnail.destination,
+			thumbnail.pattern,
+			{ ...literal, policyTokens: true },
+			`thumbnails[${index}].pattern`,
+			thumbnail.streamKey,
+		);
+	for (const [index, sprite] of plan.sprites.entries()) {
+		check(
+			sprite.destination,
+			sprite.filename,
+			{ ...literal, policyTokens: true },
+			`sprites[${index}].filename`,
+			sprite.streamKey,
+		);
+		if (sprite.vttName)
+			check(
+				sprite.destination,
+				sprite.vttName,
+				literal,
+				`sprites[${index}].vttName`,
+				sprite.streamKey,
+			);
+	}
+	const description = plan.aiSceneAnalysis?.assetDescription;
+	if (description)
+		check(
+			description.destination,
+			description.filename,
+			literal,
+			"aiSceneAnalysis.assetDescription.filename",
+			undefined,
+			false,
+		);
 	return issues;
 }
 
@@ -514,8 +663,8 @@ export function outputFileCollisions(
 	plan: EncodingPlan,
 	level: "error" | "warning" = "error",
 ): PlanIssue[] {
-	// A measurement-only job writes none of its muxings.
-	if (plan.qc?.only) return [];
+	// A measurement-only job writes only generated QC mirrors.
+	if (plan.qc?.only) return qcMirrorOutputCollisions(plan);
 	const conditional = new Set(
 		plan.renditions
 			.filter((rendition) => rendition.conditions !== undefined)

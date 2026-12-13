@@ -177,6 +177,206 @@ describe("compiler-generated QC mirrors", () => {
 		).toEqual([]);
 	});
 
+	it.each([
+		["media/{height}p/{bitrate}/qc", "media/360p/{bitrate}", true],
+		["media/360p/{bitrate}/qc", "media/{height}p/{bitrate}", true],
+		["media/720p/{bitrate}/qc", "media/{height}p/{bitrate}", false],
+		["media/{height}p/{bitrate}/qc", "media/720p/{bitrate}", false],
+		["media/{bitrate}/100000/qc", "media/200000/{bitrate}", false],
+		["media/{bitrate}/100000/qc", "media/100000/{bitrate}", true],
+		["media/{width}/{uuid}/qc", "media/640/{uuid}", true],
+		["media/{width}/{uuid}/qc", "media/1280/{uuid}", false],
+	] as const)("compares expanded fixed Per-Title writers %s and %s", (path, mirrorPath, conflicts) => {
+		const source = plan(
+			[
+				{
+					key: "video-mux",
+					kind: "FMP4",
+					streamKey: "v360",
+					initSegmentName: "v360.mp4",
+					destination: { outputKey: "origin", path },
+				},
+			],
+			{
+				renditions: [
+					{
+						key: "v360",
+						ingestKey: "video",
+						codec: "H264",
+						mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+						height: 360,
+						width: 640,
+						bitrate: null,
+					},
+				],
+				perTitle: {
+					h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+				},
+				qc: { vmaf: true, mirrorPath },
+			},
+		);
+		const errors = validatePlan(source).filter(
+			(issue) => issue.level === "error",
+		);
+		expect(errors.map((issue) => issue.code)).toEqual(
+			conflicts ? ["PLAN_QC_MIRROR_OUTPUT_COLLISION"] : [],
+		);
+	});
+
+	it.each([
+		true,
+		false,
+	])("keeps multiple Per-Title results separate when qc.only is %s", (only) => {
+		const input = (mirrorPath: string, fixed = false) =>
+			plan([mp4("full", "v1080", "media/{bitrate}", "delivery.mp4")], {
+				renditions: [
+					{
+						key: "v1080",
+						ingestKey: "video",
+						codec: "H264",
+						mode: fixed
+							? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION"
+							: "PER_TITLE_TEMPLATE",
+						height: fixed ? 1080 : null,
+						bitrate: null,
+					},
+				],
+				perTitle: {
+					h264Configuration: { minBitrate: 100_000, maxBitrate: 200_000 },
+				},
+				qc: { vmaf: true, only, mirrorPath },
+			});
+		expect(collisions(input("copies"))).toEqual(["qc.mirrorPath"]);
+		expect(collisions(input("copies", true))).toEqual([]);
+		for (const name of ["{bitrate}", "{uuid}"])
+			expect(collisions(input(name))).toEqual([]);
+	});
+
+	it("checks flexible results against concrete supplemental names without treating a standard brace as a variable", () => {
+		const source = plan([primary], {
+			qc: { vmaf: true, mirrorPath: "analysis/{height}/{bitrate}" },
+			aiSceneAnalysis: {
+				assetDescription: {
+					filename: "v1080.mp4",
+					destination: { outputKey: "origin", path: "analysis/720/100000/qc" },
+				},
+			},
+		});
+		expect(outputFileCollisions(source)).toEqual([]);
+		const dynamic = encodingPlanSchema.parse({
+			...source,
+			renditions: source.renditions.map((r) =>
+				r.key === "v1080"
+					? { ...r, mode: "PER_TITLE_TEMPLATE", height: null, bitrate: null }
+					: r,
+			),
+			perTitle: {
+				h264Configuration: {
+					minBitrate: 100000,
+					maxBitrate: 200000,
+					autoRepresentations: {},
+				},
+			},
+		});
+		expect(collisions(dynamic)).toEqual([
+			"aiSceneAnalysis.assetDescription.filename",
+		]);
+	});
+
+	it("reserves supplemental, image and AI outputs but keeps separate names available", () => {
+		const destination = { outputKey: "origin", path: "analysis/qc" };
+		const source = plan([primary], {
+			qc: { vmaf: true, mirrorPath: "analysis" },
+			supplements: [
+				{
+					key: "scrub",
+					kind: "BIF",
+					renditionKey: "v1080",
+					width: 240,
+					distance: 3,
+					filename: "v1080.mp4",
+					destination,
+				},
+				{
+					key: "captions",
+					kind: "SCC_CONVERSION",
+					inputKey: "main",
+					inputPath: "cc.scc",
+					filename: "v1080.mp4",
+					destination,
+				},
+			],
+			aiSceneAnalysis: {
+				assetDescription: { filename: "v1080.mp4", destination },
+			},
+			thumbnails: [
+				{
+					key: "preview",
+					streamKey: "v1080",
+					width: 120,
+					interval: 5,
+					pattern: "v%number%.mp4",
+					destination,
+				},
+			],
+			sprites: [
+				{
+					key: "sprite",
+					streamKey: "v1080",
+					width: 120,
+					distance: 5,
+					imagesPerFile: 8,
+					filename: "v1080.mp4",
+					vttName: "v1080.mp4",
+					destination,
+				},
+			],
+		});
+		expect(collisions(source)).toEqual([
+			"supplements[0].destination",
+			"supplements[1].destination",
+			"thumbnails[0].pattern",
+			"sprites[0].filename",
+			"sprites[0].vttName",
+			"aiSceneAnalysis.assetDescription.filename",
+		]);
+		expect(
+			collisions(
+				encodingPlanSchema.parse({
+					...source,
+					qc: { vmaf: true, mirrorPath: "other" },
+				}),
+			),
+		).toEqual([]);
+	});
+
+	it("reserves the AI object's own storage and QC copies without inventing AI copies", () => {
+		const outputs = [
+			origin,
+			second,
+			{ ...origin, key: "isolated", bucket: "other" },
+			{ ...origin, key: "backup", bucket: "backup" },
+		];
+		for (const outputKey of ["origin", "alias", "backup", "isolated"]) {
+			const source = plan([primary], {
+				outputs,
+				qc,
+				deliveryMirrors: [{ outputKey: "backup" }],
+				aiSceneAnalysis: {
+					assetDescription: {
+						filename: "v1080.mp4",
+						destination: { outputKey, path: "media/qc" },
+					},
+				},
+			});
+			expect(collisions(source)).toEqual(
+				outputKey === "isolated"
+					? []
+					: ["aiSceneAnalysis.assetDescription.filename"],
+			);
+		}
+	});
+
 	it("checks provider-generated segment names and encrypted outputs", () => {
 		const segment = {
 			key: "segments",

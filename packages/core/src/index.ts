@@ -441,7 +441,9 @@ export {
 } from "./live/feeder-target";
 export {
 	createFilenameMatcher,
+	createPerTitleKeyMatcher,
 	type FilenameMembership,
+	hasPerTitleDirectoryVariable,
 	isValidInitSegmentNameTemplate,
 } from "./live/filename-language";
 export type {

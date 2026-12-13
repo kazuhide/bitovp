@@ -1827,6 +1827,32 @@ describe("createVmafProcessor", () => {
 	});
 
 	describe("per-title scoping to THIS run (over-counting fix)", () => {
+		it.each([
+			"movie{cut}",
+			"movie{height}",
+			"movie{uuid}",
+			"movie{",
+		])("reads the exact standard QC mirror for a literal %s watch prefix", async (basename) => {
+			const plan = qcPlan();
+			const prefix = `out/${basename}-A`;
+			plan.qc = { vmaf: true, mirrorPath: prefix };
+			const listKeys = vi.fn(async () => [
+				{ key: "out/other-B/qc/v360.mp4" },
+				{ key: "out/other-B/qc/v540.mp4" },
+			]);
+			const t = setup({ plan, listKeys });
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).resolves.toMatchObject({ status: "FINISHED", results: 2 });
+			expect(listKeys).not.toHaveBeenCalled();
+			expect(
+				t.downloaded
+					.filter((d) => d.bucket === "out-bucket")
+					.map((d) => d.key)
+					.sort(),
+			).toEqual([`${prefix}/qc/v360.mp4`, `${prefix}/qc/v540.mp4`]);
+		});
+
 		it("scopes PER-TITLE rungs to this run via lastModified ≥ encode start (excludes a stale mirror)", async () => {
 			// A per-title plan: ONE templated qc muxing → many resolved rungs in
 			// storage. The encoding's createdAt bounds the lister: a prior run's

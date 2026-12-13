@@ -24,6 +24,7 @@ import {
 	hasOnlyXdcamVideo,
 	hdrInputFromProbe,
 	isHdrVmafModel,
+	isPerTitleRendition,
 	PER_TITLE_ATTRIBUTION_VERSION,
 	PER_TITLE_SCHEMA_VERSION,
 	type PerTitleProviderResult,
@@ -2487,9 +2488,16 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			 * encodings that never captured (and says so in `params.perTitle`).
 			 */
 			const snapshot = capturedPerTitleSnapshot(row.encodingJob);
+			// A watch folder can include a literal brace in a filename or rule.
+			// Only a provider template generates a population to resolve.
+			const perTitleKeys = new Set(
+				plan.renditions
+					.filter(isPerTitleRendition)
+					.map((rendition) => rendition.key),
+			);
 			if (
 				measurementMethod &&
-				targets.some((target) => target.distorted.path.includes("{")) &&
+				targets.some((target) => perTitleKeys.has(target.renditionKey)) &&
 				!snapshot
 			)
 				throw new Error(
@@ -2522,7 +2530,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			const coveredStreamIds = new Set<string>();
 			let population: "snapshot" | "listing" | "none" = "none";
 			for (const target of targets) {
-				const isPerTitle = target.distorted.path.includes("{");
+				const isPerTitle = perTitleKeys.has(target.renditionKey);
 				const providerOutputId =
 					isPerTitle && snapshot
 						? providerOutputIdFromStepLog(
@@ -2616,13 +2624,15 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				// real key(s) by listing, scoped to this run's time window, then
 				// score each rung as its own result. A non-templated (standard) path
 				// resolves to itself: one key, no listing, no variant.
-				const distorted = await resolveDistortedKeys(
-					listKeys,
-					out.credential,
-					out.bucket,
-					target.distorted.path,
-					isPerTitle ? mirrorScopeFloor : undefined,
-				);
+				const distorted = isPerTitle
+					? await resolveDistortedKeys(
+							listKeys,
+							out.credential,
+							out.bucket,
+							target.distorted.path,
+							mirrorScopeFloor,
+						)
+					: [{ key: target.distorted.path }];
 				for (const d of distorted) {
 					work.push({ target, out, key: d.key, variant: d.variant });
 				}

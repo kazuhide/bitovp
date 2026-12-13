@@ -47,7 +47,7 @@ function report(id = "qc-0000", status = "FINISHED"): Report {
 function harness(rows = [report()]) {
 	const parents: Parent[] = rows.flatMap((row) =>
 		row.encodingJobId
-			? [{ id: row.encodingJobId, status: "AWAITING_QC", queueGeneration: 0 }]
+			? [{ id: row.encodingJobId, status: "AWAITING_QC", queueGeneration: 1 }]
 			: [],
 	);
 	const jobs = new Map<string, ReturnType<typeof continuation>>();
@@ -172,7 +172,10 @@ function harness(rows = [report()]) {
 						(row) => row.encodingJobId === data.encodingJobId,
 					);
 					if (!row) throw new Error("Unknown encoding");
-					jobs.set(opts.jobId, continuation(row, "waiting"));
+					jobs.set(opts.jobId, {
+						...continuation(row, "waiting"),
+						id: opts.jobId,
+					});
 					added.push(opts.jobId);
 				}
 			},
@@ -223,6 +226,23 @@ describe("periodic recovery of a committed QC continuation", () => {
 		expect(t.parents[0]?.status).toBe("AWAITING_QC");
 	});
 
+	it("uses the parked ordinary generation even when a legacy queue entry for that report is still present", async () => {
+		const t = harness();
+		const earlier = t.seed("failed");
+		(t.parents[0] as Parent).queueGeneration = 3;
+		await t.reconcile();
+		const jobId = "encoding-qc-0000-vod-g3-resume-post-qc-qc-0000";
+		expect(t.added).toEqual([jobId]);
+		expect(t.orchestratorQueue.add).toHaveBeenCalledExactlyOnceWith(
+			"orchestrate",
+			{ encodingJobId: "encoding-qc-0000" },
+			expect.objectContaining({ jobId }),
+		);
+		expect(earlier.retry).not.toHaveBeenCalled();
+		expect(
+			t.orchestratorQueue.getJobForRecovery,
+		).toHaveBeenCalledExactlyOnceWith(jobId);
+	});
 	it("retries repeated enqueue failures on later ticks", async () => {
 		const t = harness();
 		t.orchestratorQueue.add.mockRejectedValueOnce(

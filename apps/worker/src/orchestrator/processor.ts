@@ -16,6 +16,7 @@ import {
 	planRequestsFileQc,
 	publicStorageDiagnostic,
 	type QcVerdict,
+	recoveryGenerationIncrement,
 	redactSecrets,
 	redactStepRequest,
 	type StepLogEntry,
@@ -402,13 +403,14 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			return staleDelivery;
 		const generation = delivery.generation;
 		const observedGeneration = initial.queueGeneration;
-		const generationFence =
-			generation === undefined
-				? {}
-				: {
-						queueGeneration: generation,
-						watchContinuationId: delivery.measurement ?? null,
-					};
+		const boundAttempt =
+			generation !== undefined || delivery.measurement !== undefined;
+		const generationFence = !boundAttempt
+			? {}
+			: {
+					queueGeneration: observedGeneration,
+					watchContinuationId: delivery.measurement ?? null,
+				};
 		const releaseContinuation = delivery.measurement
 			? { watchContinuationId: null }
 			: {};
@@ -477,7 +479,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					...delivery.where,
 					fileQcPublicationPhase: null,
 				},
-				// Take the Watch continuation, its lease and its measurement in
+				// Take the continuation, its lease and its measurement in
 				// the same write. A crash cannot leave a RUNNING parent without
 				// the durable identity required to recover this exact attempt.
 				data: {
@@ -548,9 +550,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const publicationPhase = row.fileQcPublicationPhase ?? null;
 		if (
 			row.queueGeneration !== observedGeneration ||
-			(generation !== undefined &&
+			(boundAttempt &&
 				(row.watchContinuationId ?? null) !== (delivery.measurement ?? null)) ||
-			((publicationPhase || generation !== undefined) &&
+			((publicationPhase || boundAttempt) &&
 				row.attemptClaimedAt?.getTime() !== heldAt.getTime())
 		)
 			return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
@@ -698,8 +700,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					});
 				if (
 					current?.status !== "RUNNING" ||
-					(generation !== undefined &&
-						(current.queueGeneration !== generation ||
+					(boundAttempt &&
+						(current.queueGeneration !== observedGeneration ||
 							(current.watchContinuationId ?? null) !==
 								(delivery.measurement ?? null)))
 				)
@@ -937,8 +939,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		};
 
 		if (row.status === "AWAITING_QC" && !publicationPhase) {
-			// Ordinary VOD continuation entry. Watch continuations already
-			// changed status in the lease claim above. The claim SERIALIZES
+			// Direct, unversioned generation-zero calls only. Queue wakes
+			// already changed status in the lease claim above. The claim SERIALIZES
 			// deliveries that arrive while the row is parked: whichever loses
 			// this CAS returns without touching the step log. It is a claim,
 			// not a lease (review-201 I1) — a delivery that arrives AFTER the
@@ -1994,16 +1996,18 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						// Persist BEFORE firing the trigger — a fast measurement's
 						// continuation must find AWAITING_QC or its claim no-ops and
 						// nothing ever re-delivers the verdict.
-						// Parking transfers ownership to a new Watch generation. A
+						// Parking transfers ownership to a new generation. A
 						// belated failure of the original encode must never be able
 						// to fail a later RUNNING continuation on the same row.
 						const parkedGeneration =
-							generation === undefined ? row.queueGeneration : generation + 1;
+							observedGeneration +
+							recoveryGenerationIncrement(
+								observedGeneration,
+								generation !== undefined,
+							);
 						await persist(encodingJobId, entries, {
 							status: "AWAITING_QC",
-							...(generation !== undefined && {
-								queueGeneration: parkedGeneration,
-							}),
+							queueGeneration: parkedGeneration,
 						});
 						if (deps.onVodFinished) {
 							try {

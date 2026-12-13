@@ -5,6 +5,7 @@ import type { Queue } from "bullmq";
 import { createSweepLoop } from "../lifecycle";
 import { terminalAutomaticReport } from "../orchestrator/delivery";
 import {
+	continuationOwner,
 	deliveryIdentity,
 	deliveryPayload,
 	qcContinuationJobId,
@@ -13,7 +14,7 @@ import {
 import type { RecoveryLookup } from "../tenant/queue";
 import { tenantService } from "../tenant/scope";
 import { createMeasurementRecovery } from "./reconcile-measurements";
-import { createWatchContinuationRecovery } from "./reconcile-watch-continuations";
+import { createRunningContinuationRecovery } from "./reconcile-running-continuations";
 
 const VMAF_QUEUE_NAME = QUEUE_NAMES.vmafRunner;
 
@@ -129,8 +130,8 @@ export function createStrandedVmafReconciler(deps: {
 		deps.prisma,
 		deps.queue,
 	);
-	const recoverWatch = deps.orchestratorQueue
-		? createWatchContinuationRecovery(deps.prisma, deps.orchestratorQueue)
+	const recoverRunning = deps.orchestratorQueue
+		? createRunningContinuationRecovery(deps.prisma, deps.orchestratorQueue)
 		: undefined;
 	let inFlight: Promise<number> | undefined;
 
@@ -193,7 +194,11 @@ export function createStrandedVmafReconciler(deps: {
 			});
 			if (!parked) return;
 			const generation = watchGeneration(parked);
-			const jobId = qcContinuationJobId(encodingJobId, vmafJobId, generation);
+			const jobId = qcContinuationJobId(
+				encodingJobId,
+				vmafJobId,
+				continuationOwner(parked),
+			);
 			// A hidden job is not proof of absence for ordinary VOD either.
 			const existing = await deps.orchestratorQueue.getJobForRecovery(jobId);
 			const state = existing ? await existing.getState() : undefined;
@@ -319,7 +324,7 @@ export function createStrandedVmafReconciler(deps: {
 		}
 		await recoverMeasurements(new Date());
 		await recoverContinuations(newlyRetired);
-		await recoverWatch?.(new Date());
+		await recoverRunning?.(new Date());
 		return retired;
 	}
 

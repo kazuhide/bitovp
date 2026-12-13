@@ -4747,9 +4747,13 @@ describe("orchestrator processor — QC gate boundary", () => {
 		});
 	});
 	it.each([
-		false,
-		true,
-	])("persists and releases the exact Watch measurement on a continuation (stale redelivery=%s)", async (redelivery) => {
+		[true, 2, false, false],
+		[true, 2, true, false],
+		[false, 1, false, false],
+		[false, 1, true, true],
+		[false, 2, false, false],
+		[false, 3, true, false],
+	] as const)("persists and releases the exact measurement on a continuation (watch=%s, generation=%i, stale redelivery=%s, migrated=%s)", async (watch, queueGeneration, redelivery, migrated) => {
 		const measurement = "00000000-0000-4000-8000-0000000000ee";
 		const { processor, row, updates, sdk } = gateSetup({
 			preGateDone: true,
@@ -4761,10 +4765,10 @@ describe("orchestrator processor — QC gate boundary", () => {
 			},
 		});
 		Object.assign(row, {
-			createdBy: "worker:watch-sweep",
-			queueGeneration: 2,
+			createdBy: watch ? "worker:watch-sweep" : null,
+			queueGeneration,
 			watchHandoff: null,
-			watchContinuationId: redelivery ? measurement : null,
+			watchContinuationId: redelivery && !migrated ? measurement : null,
 			attemptClaimedAt: redelivery ? new Date(0) : null,
 			vmafJobs: [
 				{
@@ -4777,8 +4781,8 @@ describe("orchestrator processor — QC gate boundary", () => {
 		});
 		await expect(
 			processor(
-				{ encodingJobId: JOB_ID, queueGeneration: 2 },
-				qcContinuationJobId(JOB_ID, measurement, 2),
+				{ encodingJobId: JOB_ID, ...(watch && { queueGeneration }) },
+				qcContinuationJobId(JOB_ID, measurement, { queueGeneration, watch }),
 			),
 		).resolves.toMatchObject({ status: "QC_FAILED" });
 		expect(updates[0]).toMatchObject({
@@ -4788,12 +4792,45 @@ describe("orchestrator processor — QC gate boundary", () => {
 		});
 		expect(row).toMatchObject({
 			status: "QC_FAILED",
-			queueGeneration: 2,
+			queueGeneration,
 			attemptClaimedAt: null,
 			watchContinuationId: null,
 		});
 		expect(sdk.createEncoding).not.toHaveBeenCalled();
 		expect(sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0, JOB_ID, 2],
+		[1, `${JOB_ID}-retry-1721111111111`, 2],
+		[2, ordinaryRecoveryId(JOB_ID, 2, "RETRY"), 3],
+	] as const)("advances ordinary generation %i on park without entering the Watch flow", async (queueGeneration, queueId, parked) => {
+		const hook = vi.fn(async () => {});
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: hook,
+		});
+		Object.assign(row, {
+			queueGeneration,
+			watchHandoff: null,
+			watchContinuationId: null,
+		});
+		await expect(
+			processor({ encodingJobId: JOB_ID }, queueId),
+		).resolves.toMatchObject({ status: "AWAITING_QC" });
+		expect(row).toMatchObject({
+			status: "AWAITING_QC",
+			queueGeneration: parked,
+			attemptClaimedAt: null,
+		});
+		expect(hook).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				owner: { queueGeneration: parked, status: "AWAITING_QC", watch: false },
+			}),
+		);
+		await expect(
+			processor({ encodingJobId: JOB_ID }, queueId),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(hook).toHaveBeenCalledOnce();
 	});
 	it("compiles the manifest group deferred and parks the job AWAITING_QC", async () => {
 		// The trigger reads the SHARED row at call time: a fast measurement's
@@ -4840,7 +4877,7 @@ describe("orchestrator processor — QC gate boundary", () => {
 		);
 		expect(trigger).toHaveBeenCalledWith(
 			expect.objectContaining({
-				owner: { queueGeneration: 0, status: "AWAITING_QC", watch: false },
+				owner: { queueGeneration: 2, status: "AWAITING_QC", watch: false },
 			}),
 		);
 		expect(statusAtTriggerTime).toEqual(["AWAITING_QC"]);
@@ -4854,7 +4891,7 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const { processor, row } = gateSetup({
 			preGateDone: true,
 			onVodFinished: async () => {
-				if (reason === "superseded") row.queueGeneration = 1;
+				if (reason === "superseded") row.queueGeneration = 3;
 				else
 					row.vmafJobs = [
 						{

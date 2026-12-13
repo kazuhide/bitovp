@@ -1,6 +1,11 @@
 import { type AppPrismaClient, ENCODING_ATTEMPT_LEASE_MS } from "@bitovp/db";
-import { qcContinuationJobId } from "../orchestrator/delivery-identity";
-import { failStaleWatchContinuation } from "../orchestrator/failed-continuation";
+import {
+	continuationOwner,
+	deliveryIdentity,
+	qcContinuationJobId,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
+import { failStaleContinuation } from "../orchestrator/failed-continuation";
 import { roleManifestStopPendingWhere } from "../orchestrator/manifest-stop-recovery";
 import type { RecoveryLookup } from "../tenant/queue";
 
@@ -9,7 +14,7 @@ const PAGE_SIZE = 100;
 /** A failed event may arrive before the lease expires or be lost altogether.
  * A parked parent is safe to wake. Once its continuation took RUNNING we
  * must prove the exact queue attempt has ended and leave recovery to Retry. */
-export function createWatchContinuationRecovery(
+export function createRunningContinuationRecovery(
 	prisma: AppPrismaClient,
 	queue: RecoveryLookup,
 ) {
@@ -32,8 +37,7 @@ export function createWatchContinuationRecovery(
 			},
 			select: {
 				id: true,
-				queueGeneration: true,
-				watchContinuationId: true,
+				...deliveryIdentity,
 				attemptClaimedAt: true,
 				updatedAt: true,
 			},
@@ -46,7 +50,7 @@ export function createWatchContinuationRecovery(
 			const jobId = qcContinuationJobId(
 				row.id,
 				row.watchContinuationId,
-				row.queueGeneration,
+				continuationOwner(row),
 			);
 			try {
 				// Never treat a different tenant's hidden job as an empty slot.
@@ -56,16 +60,16 @@ export function createWatchContinuationRecovery(
 						job.id !== jobId ||
 						job.name !== "orchestrate" ||
 						job.data?.encodingJobId !== row.id ||
-						job.data.queueGeneration !== row.queueGeneration
+						job.data.queueGeneration !== watchGeneration(row)
 					)
 						continue;
 					const state = await job.getState();
 					if (state !== "completed" && state !== "failed") continue;
 				}
-				await failStaleWatchContinuation(prisma, row, now);
+				await failStaleContinuation(prisma, row, now);
 			} catch {
 				console.warn(
-					"[vmaf] Watch continuation recovery unavailable; next sweep will retry",
+					"[vmaf] Continuation recovery unavailable; next sweep will retry",
 				);
 			}
 		}

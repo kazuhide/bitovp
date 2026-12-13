@@ -58,11 +58,17 @@ import { createSharedVmafExecution } from "./shared-execution";
 
 // The fixture injects download and listing implementations. A missing
 // injection must fail locally even if a new path starts opening storage.
-vi.mock("@bitovp/storage", () => ({
-	createBrowserForCredential: vi.fn(() => {
-		throw new Error("Unexpected storage browser in isolated processor test");
-	}),
-}));
+vi.mock("@bitovp/storage", async (original) => {
+	const { readWatchObject, compareWatchPoll } =
+		await original<typeof import("@bitovp/storage")>();
+	return {
+		readWatchObject,
+		compareWatchPoll,
+		createBrowserForCredential: vi.fn(() => {
+			throw new Error("Unexpected storage browser in isolated processor test");
+		}),
+	};
+});
 
 const VMAF_JOB_ID = "00000000-0000-4000-8000-0000000000a1";
 const ENCODING_JOB_ID = "00000000-0000-4000-8000-0000000000e1";
@@ -308,6 +314,7 @@ function setup(
 			? null
 			: {
 					plan,
+					queueGeneration: 1,
 					// A blocking-gate fixture represents the orchestrator park unless
 					// the test explicitly models a plan without deferred work.
 					status:
@@ -678,10 +685,20 @@ describe("Watch Folder reference binding", () => {
 			},
 		);
 		const headObject = vi.fn(async () => original);
+		const listObjects = vi.fn(async () => ({
+			prefixes: [],
+			objects: [
+				{
+					key: "src/master.mkv",
+					size: original.size,
+					lastModified: original.lastModified,
+				},
+			],
+		}));
 		const dispose = vi.fn();
 		vi.mocked(createBrowserForCredential).mockImplementation(
 			() =>
-				({ headObject, dispose }) as unknown as ReturnType<
+				({ headObject, listObjects, dispose }) as unknown as ReturnType<
 					typeof createBrowserForCredential
 				>,
 		);
@@ -3881,13 +3898,31 @@ describe("QC gate verdict", () => {
 		});
 		expect(t.downloaded).toEqual([]);
 	});
-	it("does not replay a Watch continuation that already took RUNNING", async () => {
+	it.each([
+		"PENDING",
+		"FINISHED",
+		"ERROR",
+	])("uses an attempt-specific queue ID for an ordinary %s report and the original payload", async (status) => {
+		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80), job: { status } });
+		Object.assign(t.encodingJobRow ?? {}, { queueGeneration: 3 });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.queueAdds).toHaveLength(1);
+		expect(t.queueAdds[0]?.data).toEqual({ encodingJobId: ENCODING_JOB_ID });
+		expect(t.queueAdds[0]?.opts).toMatchObject({
+			jobId: `${ENCODING_JOB_ID}-vod-g3-resume-post-qc-${VMAF_JOB_ID}`,
+		});
+	});
+	it.each([
+		"worker:watch",
+		null,
+	])("does not replay a continuation that already took RUNNING (creator=%s)", async (createdBy) => {
 		const t = setup({
 			plan: gatePlan("BLOCK_MANIFESTS", 80),
 			job: { status: "FINISHED" },
 		});
 		Object.assign(t.encodingJobRow ?? {}, {
-			createdBy: "worker:watch",
+			createdBy,
 			queueGeneration: 2,
 			watchContinuationId: VMAF_JOB_ID,
 			status: "RUNNING",

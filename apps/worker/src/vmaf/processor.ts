@@ -73,6 +73,8 @@ import {
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
+	type ContinuationOwner,
+	continuationOwner,
 	deliveryIdentity,
 	deliveryPayload,
 	deliveryRelations,
@@ -308,9 +310,8 @@ export type VmafResult = {
  * encoding's exact AUTO measurement with a valid gate plan. Other measurements
  * retain scoring and terminal reporting without changing delivery decisions.
  */
-type GateOwner = {
+type GateOwner = ContinuationOwner & {
 	encodingJobId: string;
-	queueGeneration?: number;
 	parked: boolean;
 };
 type GateContext = GateOwner & {
@@ -563,18 +564,14 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 	 * remains parked, including deliveries that already acknowledged success.
 	 */
 	async function enqueueContinuation(
-		{ encodingJobId, queueGeneration, parked }: GateOwner,
+		{ encodingJobId, parked, ...owner }: GateOwner,
 		vmafJobId: string,
 		repairOnly = false,
 	): Promise<void> {
-		// Once a Watch continuation has claimed RUNNING, an interrupted
+		// Once a continuation has claimed RUNNING, an interrupted
 		// manifest write needs operator review rather than a new queue job.
-		if (queueGeneration !== undefined && !parked) return;
-		const jobId = qcContinuationJobId(
-			encodingJobId,
-			vmafJobId,
-			queueGeneration,
-		);
+		if (!parked) return;
+		const jobId = qcContinuationJobId(encodingJobId, vmafJobId, owner);
 		if (!deps.orchestratorQueue) {
 			console.error(
 				`[vmaf] gate verdict for encoding ${encodingJobId} has no orchestrator queue wired — the job stays parked until a manual resume`,
@@ -590,7 +587,10 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				return;
 			await deps.orchestratorQueue.add(
 				"orchestrate",
-				deliveryPayload(encodingJobId, queueGeneration),
+				deliveryPayload(
+					encodingJobId,
+					owner.watch ? owner.queueGeneration : undefined,
+				),
 				{
 					jobId,
 					removeOnComplete: 1000,
@@ -1764,7 +1764,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			}
 			return {
 				encodingJobId: row.encodingJobId,
-				queueGeneration: watchGeneration(row.encodingJob),
+				...continuationOwner(row.encodingJob),
 				parked: row.encodingJob.status === "AWAITING_QC",
 				// With no manifests to defer the encoding finishes before
 				// scoring. Its BLOCK_MANIFESTS rule is MARK_ONLY (C29).
@@ -3135,7 +3135,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			await enqueueContinuation(
 				{
 					encodingJobId: row.encodingJobId,
-					queueGeneration: watchGeneration(row.encodingJob),
+					...continuationOwner(row.encodingJob),
 					parked: row.encodingJob.status === "AWAITING_QC",
 				},
 				vmafJobId,

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { admitInactiveOrganization } from "../tenant/admission";
 import { resolveDelivery } from "./delivery";
 import { manifestStopJobId, qcContinuationJobId } from "./delivery-identity";
-import { INTERRUPTED_WATCH_CONTINUATION } from "./failed-continuation";
+import { INTERRUPTED_CONTINUATION } from "./failed-continuation";
 import { failOrchestratorDelivery } from "./failed-delivery";
 import { roleManifestStopPendingWhere } from "./manifest-stop-recovery";
 
@@ -230,7 +230,10 @@ describe("Watch Folder continuation ownership", () => {
 		watchHandoff: null,
 	};
 	const resume = (generation = 1, measurement = report) => ({
-		id: qcContinuationJobId(id, measurement, generation),
+		id: qcContinuationJobId(id, measurement, {
+			queueGeneration: generation,
+			watch: true,
+		}),
 		data: { encodingJobId: id, queueGeneration: generation },
 	});
 	const running = {
@@ -261,7 +264,11 @@ describe("Watch Folder continuation ownership", () => {
 		expect(resolveDelivery(watch, current.data, current.id)).toBeNull();
 		expect(resolveDelivery(parked, job(1).data, job(1).id)).toBeNull();
 		expect(
-			resolveDelivery(parked, current.data, qcContinuationJobId(id, "", 1)),
+			resolveDelivery(
+				parked,
+				current.data,
+				qcContinuationJobId(id, "", { queueGeneration: 1, watch: true }),
+			),
 		).toBeNull();
 		expect(
 			resolveDelivery(running, current.data, current.id)?.where,
@@ -293,7 +300,7 @@ describe("Watch Folder continuation ownership", () => {
 			},
 			data: {
 				status: "ERROR",
-				error: INTERRUPTED_WATCH_CONTINUATION,
+				error: INTERRUPTED_CONTINUATION,
 				attemptClaimedAt: null,
 				watchContinuationId: null,
 			},
@@ -493,16 +500,25 @@ describe("ordinary VOD delivery ownership", () => {
 			staging.mockRestore();
 		}
 	});
-	it("keeps an unversioned continuation bound to its terminal automatic measurement", async () => {
-		const queueId = qcContinuationJobId(id, report);
+	it.each([
+		1, 2, 3,
+	])("binds an ordinary gate wake to generation %i and its terminal report", async (queueGeneration) => {
+		const queueId =
+			queueGeneration === 1
+				? `${id}-resume-post-qc-${report}`
+				: `${id}-vod-g${queueGeneration}-resume-post-qc-${report}`;
 		const parked = {
 			...ordinary,
 			status: "AWAITING_QC" as const,
-			queueGeneration: 3,
+			queueGeneration,
 		};
-		expect(resolveDelivery(parked, payload, queueId)?.where).toMatchObject({
+		const delivery = resolveDelivery(parked, payload, queueId);
+		expect(delivery?.generation).toBeUndefined();
+		expect(delivery?.measurement).toBe(report);
+		expect(delivery?.where).toMatchObject({
 			status: "AWAITING_QC",
-			queueGeneration: 3,
+			queueGeneration,
+			watchContinuationId: null,
 			qcOverriddenAt: null,
 			vmafJobs: {
 				some: {
@@ -513,35 +529,116 @@ describe("ordinary VOD delivery ownership", () => {
 				},
 			},
 		});
-		for (const status of ["AWAITING_QC", "RUNNING"] as const) {
-			const { deps, updateMany } = fixture({ ...parked, status });
-			await failOrchestratorDelivery(deps, entry(queueId), "old continuation");
-			expect(updateMany).not.toHaveBeenCalled();
-		}
-		const { deps, updateMany } = fixture({
-			...ordinary,
-			status: "RUNNING",
-			queueGeneration: 0,
-		});
+		const { deps: parkedDeps, updateMany: parkedUpdate } = fixture(parked);
 		await failOrchestratorDelivery(
-			deps,
+			parkedDeps,
 			entry(queueId),
-			"interrupted continuation",
+			"interrupted before claim",
 		);
+		expect(parkedUpdate).not.toHaveBeenCalled();
+		const running = {
+			...parked,
+			status: "RUNNING" as const,
+			watchContinuationId: report,
+			attemptClaimedAt: new Date(0),
+		};
+		const { deps, updateMany } = fixture(running);
+		for (const stale of [
+			id,
+			legacyRetry,
+			retry(Math.max(2, queueGeneration)),
+			`${id}-vod-g${queueGeneration + 1}-resume-post-qc-${report}`,
+			queueId.replace(report, id),
+			...(queueGeneration >= 2 ? [qcContinuationJobId(id, report)] : []),
+		]) {
+			expect(resolveDelivery(running, payload, stale)).toBeNull();
+			await failOrchestratorDelivery(deps, entry(stale), "stale");
+		}
+		expect(updateMany).not.toHaveBeenCalled();
+		await failOrchestratorDelivery(deps, entry(queueId), "exhausted retries");
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+			where: expect.objectContaining({
+				queueGeneration,
+				status: "RUNNING",
+				watchContinuationId: report,
+				attemptClaimedAt: running.attemptClaimedAt,
+				OR: [
+					{ attemptClaimedAt: null },
+					{ attemptClaimedAt: { lt: expect.any(Date) } },
+				],
+				NOT: roleManifestStopPendingWhere,
+				vmafJobs: delivery?.where.vmafJobs,
+			}),
+			data: {
+				status: "ERROR",
+				watchContinuationId: null,
+				attemptClaimedAt: null,
+				error: INTERRUPTED_CONTINUATION,
+			},
+		});
+		expect(deps.makeSdk).not.toHaveBeenCalled();
+		expect(
+			resolveDelivery(running, payload, manifestStopJobId(id)),
+		).toMatchObject({
+			recovery: "MANIFEST_STOP",
+			where: {
+				queueGeneration,
+				watchContinuationId: report,
+				AND: [roleManifestStopPendingWhere],
+			},
+			consume: { watchContinuationId: null },
+		});
+	});
+	it.each([
+		1, 2, 3,
+	])("does not infer that an unmarked generation %i RUNNING job was an interrupted wake", async (queueGeneration) => {
+		const unmarked = {
+			...ordinary,
+			queueGeneration,
+			status: "RUNNING" as const,
+			attemptClaimedAt: new Date(0),
+		};
+		const { deps, updateMany } = fixture(unmarked);
+		const queueId = qcContinuationJobId(id, report, {
+			watch: false,
+			queueGeneration,
+		});
+		await failOrchestratorDelivery(deps, entry(queueId), "delayed");
+		expect(updateMany).not.toHaveBeenCalled();
+		// Only an actual migrated wake may still take over a legacy lease.
+		expect(resolveDelivery(unmarked, payload, queueId)?.measurement).toBe(
+			queueGeneration === 1 ? report : undefined,
+		);
+	});
+	it("pins the continuation's original generation if a new retry reuses its measurement during the callback", async () => {
+		const running = {
+			...ordinary,
+			queueGeneration: 3,
+			status: "RUNNING" as const,
+			attemptClaimedAt: new Date(0),
+			watchContinuationId: report,
+		};
+		const { deps, updateMany } = fixture(running);
+		updateMany.mockImplementationOnce(async ({ where }) => {
+			running.queueGeneration = 4;
+			return {
+				count: where.queueGeneration === running.queueGeneration ? 1 : 0,
+			};
+		});
+		const stale = entry(
+			qcContinuationJobId(id, report, { watch: false, queueGeneration: 3 }),
+		);
+		await failOrchestratorDelivery(deps, stale, "late");
+		await failOrchestratorDelivery(deps, stale, "late");
 		expect(updateMany).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
 				where: expect.objectContaining({
-					queueGeneration: 0,
-					status: "RUNNING",
-					vmafJobs: {
-						some: expect.objectContaining({
-							id: report,
-							triggerKey: autoTriggerKey(id),
-						}),
-					},
+					queueGeneration: 3,
+					watchContinuationId: report,
 				}),
 			}),
 		);
+		expect(deps.makeSdk).not.toHaveBeenCalled();
 	});
 	it("a stale ordinary queue ID cannot cause inactive admission to fail a new retry", async () => {
 		const { deps, updateMany } = fixture({ ...ordinary, queueGeneration: 3 });

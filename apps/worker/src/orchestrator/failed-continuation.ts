@@ -2,12 +2,12 @@ import { type AppPrismaClient, attemptLeaseAvailable } from "@bitovp/db";
 import { terminalAutomaticReport } from "./delivery";
 import { roleManifestStopPendingWhere } from "./manifest-stop-recovery";
 
-export const INTERRUPTED_WATCH_CONTINUATION =
-	"Watch Folder delivery stopped after QC. Inspect manifest output and job history before using Retry.";
+export const INTERRUPTED_CONTINUATION =
+	"Delivery stopped after QC. Inspect manifest output and job history before using Retry.";
 
-/** A Watch continuation may have already dispatched manifest writes. Return
+/** A continuation may have already dispatched manifest writes. Return
  * an exhausted, abandoned attempt to the operator, without replaying it. */
-export async function failStaleWatchContinuation(
+export async function failStaleContinuation(
 	prisma: AppPrismaClient,
 	attempt: {
 		id: string;
@@ -47,7 +47,7 @@ export async function failStaleWatchContinuation(
 			status: "ERROR",
 			attemptClaimedAt: null,
 			watchContinuationId: null,
-			error: INTERRUPTED_WATCH_CONTINUATION,
+			error: INTERRUPTED_CONTINUATION,
 		},
 	});
 }

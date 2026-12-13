@@ -17,12 +17,13 @@ type Identity = Prisma.EncodingJobGetPayload<{
 	select: typeof deliveryIdentity;
 }>;
 
+// Despite its historical name, watchContinuationId also identifies ordinary
+// VOD continuations. Only provenance or a manual Watch handoff implies Watch.
 export function watchGeneration(row: Identity): number | undefined {
 	return row.createdBy === "worker:watch-sweep" ||
 		row.createdBy === "worker:watch" ||
 		row.watchedObjects?.length ||
-		row.watchHandoff != null ||
-		row.watchContinuationId != null
+		row.watchHandoff != null
 		? row.queueGeneration
 		: undefined;
 }
@@ -43,12 +44,29 @@ function recoveryId(id: string, generation?: number) {
 	return generation === undefined ? id : `${id}-watch-${generation}`;
 }
 
+export type ContinuationOwner = { queueGeneration: number; watch: boolean };
+
+export function continuationOwner(row: Identity): ContinuationOwner {
+	return {
+		queueGeneration: row.queueGeneration,
+		watch: watchGeneration(row) !== undefined,
+	};
+}
+
 export function qcContinuationJobId(
 	encodingJobId: string,
 	vmafJobId: string,
-	generation?: number,
+	owner?: ContinuationOwner,
 ) {
-	return `${recoveryId(encodingJobId, generation)}-resume-post-qc-${vmafJobId}`;
+	// Ordinary VOD payloads stay unversioned. Include the attempt in the
+	// queue ID even if a subsequent retry reuses the same terminal report.
+	// Migrated ordinary generation 1 still has its original BullMQ key.
+	const key = owner?.watch
+		? recoveryId(encodingJobId, owner.queueGeneration)
+		: owner && owner.queueGeneration >= 2
+			? `${encodingJobId}-vod-g${owner.queueGeneration}`
+			: encodingJobId;
+	return `${key}-resume-post-qc-${vmafJobId}`;
 }
 
 export function manifestStopJobId(encodingJobId: string, generation?: number) {

@@ -2,7 +2,7 @@ import { orchestratorJobSchema, redactSecrets } from "@bitovp/core";
 import { recordAbandonedFileQcStagingFailure } from "@bitovp/db";
 import type { Job } from "bullmq";
 import { deliveryFields, resolveDelivery } from "./delivery";
-import { failStaleWatchContinuation } from "./failed-continuation";
+import { failStaleContinuation } from "./failed-continuation";
 import { roleManifestStopPendingWhere } from "./manifest-stop-recovery";
 import { claimableWhere } from "./processor";
 import {
@@ -32,7 +32,7 @@ export async function failOrchestratorDelivery(
 		// Parked jobs are still owned by the wake sweep. A RUNNING
 		// continuation has a durable measurement and a separate lease.
 		if (row.status === "RUNNING") {
-			await failStaleWatchContinuation(
+			await failStaleContinuation(
 				prisma,
 				{ id: encodingJobId, ...row },
 				new Date(),
@@ -40,14 +40,6 @@ export async function failOrchestratorDelivery(
 		}
 		return;
 	}
-	// An ordinary post-QC wake carries its report ID but no attempt
-	// marker. A later manual Retry can still refer to that same report.
-	// Without proof that this wake owns the retry, do not fail it.
-	if (
-		delivery.recovery === "VOD_POST_QC" &&
-		(row.status !== "RUNNING" || row.queueGeneration >= 2)
-	)
-		return;
 	const fallbackError = redactSecrets(failureMessage);
 	const { count } = await prisma.encodingJob.updateMany({
 		where: {

@@ -5,10 +5,10 @@ import {
 } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { qcContinuationJobId } from "../orchestrator/delivery-identity";
-import { INTERRUPTED_WATCH_CONTINUATION } from "../orchestrator/failed-continuation";
+import { INTERRUPTED_CONTINUATION } from "../orchestrator/failed-continuation";
 import { roleManifestStopPendingWhere } from "../orchestrator/manifest-stop-recovery";
 import type { RecoveryLookup } from "../tenant/queue";
-import { createWatchContinuationRecovery } from "./reconcile-watch-continuations";
+import { createRunningContinuationRecovery } from "./reconcile-running-continuations";
 
 const now = new Date("2026-12-15T20:00:00Z");
 const id = "00000000-0000-4000-8000-0000000000aa";
@@ -21,7 +21,10 @@ const row = {
 	attemptClaimedAt: new Date(10),
 	updatedAt: new Date(20),
 };
-const queueId = qcContinuationJobId(id, report, generation);
+const queueId = qcContinuationJobId(id, report, {
+	queueGeneration: generation,
+	watch: true,
+});
 
 function setup(state: string) {
 	const job = {
@@ -30,12 +33,14 @@ function setup(state: string) {
 		data: { encodingJobId: id, queueGeneration: generation },
 		getState: vi.fn(async () => state),
 	};
-	const findMany = vi.fn(async () => [row]);
+	const findMany = vi.fn(async () => [
+		{ ...row, createdBy: "worker:watch-sweep" as string | null },
+	]);
 	const updateMany = vi.fn(async () => ({ count: 1 }));
 	const getJobForRecovery = vi.fn(async () =>
 		state === "missing" ? undefined : job,
 	);
-	const recover = createWatchContinuationRecovery(
+	const recover = createRunningContinuationRecovery(
 		{ encodingJob: { findMany, updateMany } } as unknown as AppPrismaClient,
 		{ getJobForRecovery } as unknown as RecoveryLookup,
 	);
@@ -85,7 +90,7 @@ describe("stale RUNNING Watch continuation recovery", () => {
 				status: "ERROR",
 				attemptClaimedAt: null,
 				watchContinuationId: null,
-				error: INTERRUPTED_WATCH_CONTINUATION,
+				error: INTERRUPTED_CONTINUATION,
 			},
 		});
 	});
@@ -119,7 +124,11 @@ describe("stale RUNNING Watch continuation recovery", () => {
 		const t = setup("failed");
 		if (key === "name") t.job.name = "vmaf";
 		if (key === "encoding") t.job.data.encodingJobId = report;
-		if (key === "id") t.job.id = qcContinuationJobId(id, report, 1);
+		if (key === "id")
+			t.job.id = qcContinuationJobId(id, report, {
+				queueGeneration: 1,
+				watch: true,
+			});
 		if (key === "generation") t.job.data.queueGeneration = 1;
 		await t.recover(now);
 		expect(t.job.getState).not.toHaveBeenCalled();
@@ -128,7 +137,11 @@ describe("stale RUNNING Watch continuation recovery", () => {
 	it("reaches later jobs even if all earlier entries remain live", async () => {
 		const t = setup("active");
 		t.findMany.mockResolvedValueOnce(
-			Array.from({ length: 100 }, (_, i) => ({ ...row, id: `entry-${i}` })),
+			Array.from({ length: 100 }, (_, i) => ({
+				...row,
+				createdBy: "worker:watch-sweep",
+				id: `entry-${i}`,
+			})),
 		);
 		await t.recover(now);
 		await t.recover(now);
@@ -145,5 +158,58 @@ describe("stale RUNNING Watch continuation recovery", () => {
 				where: expect.not.objectContaining({ id: expect.anything() }),
 			}),
 		);
+	});
+});
+
+describe("stale RUNNING ordinary continuation recovery", () => {
+	it.each([
+		[1, "missing", true],
+		[2, "failed", true],
+		[3, "completed", true],
+		[3, "missing", true],
+		[3, "active", false],
+		[3, "unknown", false],
+		[3, "delayed", false],
+		[3, "unavailable", false],
+		[3, "watch-payload", false],
+		[3, "old-generation", false],
+	] as const)("checks generation %i against its exact queue entry (%s)", async (queueGeneration, state, stale) => {
+		const t = setup(
+			state === "watch-payload" || state === "old-generation"
+				? "failed"
+				: state,
+		);
+		t.findMany.mockResolvedValueOnce([
+			{ ...row, queueGeneration, createdBy: null },
+		]);
+		const expected =
+			queueGeneration === 1
+				? `${id}-resume-post-qc-${report}`
+				: `${id}-vod-g${queueGeneration}-resume-post-qc-${report}`;
+		t.job.id =
+			state === "old-generation" ? qcContinuationJobId(id, report) : expected;
+		if (state !== "watch-payload")
+			Reflect.deleteProperty(t.job.data, "queueGeneration");
+		if (state === "unavailable")
+			t.getJobForRecovery.mockRejectedValueOnce(new Error("Redis unavailable"));
+		await t.recover(now);
+		expect(t.getJobForRecovery).toHaveBeenCalledExactlyOnceWith(expected);
+		if (stale) {
+			expect(t.updateMany).toHaveBeenCalledExactlyOnceWith({
+				where: expect.objectContaining({
+					...row,
+					queueGeneration,
+					status: "RUNNING",
+				}),
+				data: {
+					status: "ERROR",
+					watchContinuationId: null,
+					attemptClaimedAt: null,
+					error: INTERRUPTED_CONTINUATION,
+				},
+			});
+		} else {
+			expect(t.updateMany).not.toHaveBeenCalled();
+		}
 	});
 });

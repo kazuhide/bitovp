@@ -5,6 +5,7 @@ import {
 } from "@bitovp/core";
 import { autoTriggerKey, type Prisma } from "@bitovp/db";
 import {
+	continuationOwner,
 	deliveryIdentity,
 	manifestStopJobId,
 	qcContinuationJobId,
@@ -25,7 +26,7 @@ type DeliveryRow = Prisma.EncodingJobGetPayload<{
 }>;
 type Delivery = {
 	generation?: number;
-	recovery?: "MANIFEST_STOP" | "POST_QC" | "VOD_POST_QC";
+	recovery?: "MANIFEST_STOP" | "POST_QC";
 	measurement?: string;
 	rollbackOverride?: boolean;
 	where: Prisma.EncodingJobWhereInput;
@@ -47,6 +48,55 @@ export function terminalAutomaticReport(id: string, measurement: string) {
 
 const measurementId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
+function continuationDelivery(
+	row: DeliveryRow,
+	id: string,
+	queueId: string,
+): Delivery | null {
+	const owner = continuationOwner(row);
+	const prefix = qcContinuationJobId(id, "", owner);
+	if (
+		owner.queueGeneration <= 0 ||
+		!queueId.startsWith(prefix) ||
+		row.watchHandoff != null ||
+		row.qcOverriddenAt ||
+		row.fileQcPublicationPhase
+	)
+		return null;
+	const measurement = queueId.slice(prefix.length);
+	if (!measurementId.test(measurement)) return null;
+	// A pre-upgrade RUNNING delivery may lack the marker. Only the actual
+	// legacy wake for its current terminal report can install it on claim.
+	// Never infer an owner from the absence of a queue job.
+	const legacyWake =
+		!owner.watch &&
+		owner.queueGeneration === 1 &&
+		row.watchContinuationId === null;
+	if (
+		!(row.status === "AWAITING_QC" && row.watchContinuationId === null) &&
+		!(
+			row.status === "RUNNING" &&
+			(row.watchContinuationId === measurement || legacyWake) &&
+			row.attemptClaimedAt
+		)
+	)
+		return null;
+	return {
+		...(owner.watch && { generation: owner.queueGeneration }),
+		recovery: "POST_QC",
+		measurement,
+		where: {
+			queueGeneration: row.queueGeneration,
+			watchHandoff: null,
+			watchContinuationId: row.watchContinuationId,
+			status: row.status,
+			qcOverriddenAt: null,
+			...terminalAutomaticReport(id, measurement),
+		},
+		consume: {},
+	};
+}
+
 // Ordinary producers retain their unversioned payload. A generation CAS
 // protects the gap between read and write, but the ID must also prove the
 // delivery was current before that read. Only migrated rows use generation 1.
@@ -56,7 +106,10 @@ function ordinaryDelivery(
 	queueId: string | undefined,
 ): Delivery | null {
 	const { queueGeneration } = row;
-	const where = { queueGeneration };
+	const where = {
+		queueGeneration,
+		watchContinuationId: row.watchContinuationId,
+	};
 	if (queueId === manifestStopJobId(id)) {
 		if (row.status !== "QUEUED" && row.status !== "RUNNING") return null;
 		return {
@@ -66,30 +119,16 @@ function ordinaryDelivery(
 				status: row.status,
 				AND: [roleManifestStopPendingWhere],
 			},
-			consume: {},
+			consume: { watchContinuationId: null },
 		};
 	}
-	const prefix = qcContinuationJobId(id, "");
-	if (queueId?.startsWith(prefix)) {
-		const measurement = queueId.slice(prefix.length);
-		if (
-			!measurementId.test(measurement) ||
-			row.qcOverriddenAt ||
-			row.fileQcPublicationPhase ||
-			(row.status !== "AWAITING_QC" && row.status !== "RUNNING")
-		)
-			return null;
-		return {
-			recovery: "VOD_POST_QC",
-			where: {
-				...where,
-				status: row.status,
-				qcOverriddenAt: null,
-				...terminalAutomaticReport(id, measurement),
-			},
-			consume: {},
-		};
-	}
+	if (queueId?.startsWith(qcContinuationJobId(id, "", continuationOwner(row))))
+		return continuationDelivery(row, id, queueId);
+	if (
+		row.watchContinuationId != null ||
+		(queueId !== undefined && row.status === "AWAITING_QC")
+	)
+		return null;
 	if (queueId === `${id}-file-qc-delivery`) {
 		return row.fileQcPublicationPhase && queueGeneration <= 1
 			? { where, consume: {} }
@@ -196,35 +235,5 @@ export function resolveDelivery(
 		};
 	}
 
-	const prefix = qcContinuationJobId(id, "", generation);
-	if (
-		generation === 0 ||
-		!queueId.startsWith(prefix) ||
-		row.watchHandoff != null ||
-		row.qcOverriddenAt
-	)
-		return null;
-	const measurement = queueId.slice(prefix.length);
-	if (!measurementId.test(measurement)) return null;
-	if (
-		!(row.status === "AWAITING_QC" && row.watchContinuationId === null) &&
-		!(
-			row.status === "RUNNING" &&
-			row.watchContinuationId === measurement &&
-			row.attemptClaimedAt
-		)
-	)
-		return null;
-	return {
-		generation,
-		recovery: "POST_QC",
-		measurement,
-		where: {
-			...where,
-			status: row.status,
-			qcOverriddenAt: null,
-			...terminalAutomaticReport(id, measurement),
-		},
-		consume: {},
-	};
+	return continuationDelivery(row, id, queueId);
 }

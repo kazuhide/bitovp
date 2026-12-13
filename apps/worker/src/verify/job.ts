@@ -42,7 +42,7 @@ import {
 	createCredentialStore,
 	createPrismaClient,
 } from "@bitovp/db";
-import type { ObjectStorageBrowser } from "@bitovp/storage";
+import type { BrowserCredential, ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
 import {
 	deliveryIdentity,
@@ -1129,10 +1129,10 @@ class VerificationAccountChanged extends Error {}
 
 /** A watched plan binds a container to its original Azure account. Resolve
  * this binding before opening a reader, including for reference evidence. */
-async function browserFor(
+async function credentialFor(
 	prisma: AppPrismaClient,
 	{ credentialId, expectedAccountName }: Extract<Browsable, { ok: true }>,
-): Promise<ObjectStorageBrowser | undefined> {
+): Promise<BrowserCredential | undefined> {
 	const credentials = createCredentialStore(prisma, cipherFromEnv());
 	const row = await credentials.get(credentialId);
 	const config = (row?.config ?? {}) as Record<string, unknown>;
@@ -1142,30 +1142,93 @@ async function browserFor(
 		);
 	}
 	if (!row) return undefined;
-	return createBrowserForCredential({
+	return {
 		provider: row.provider,
 		config,
 		secret: await readStorageSecretForSnapshot(credentials, credentialId, row),
-	});
+	};
+}
+
+type WatchLink = {
+	encodingJobId: string;
+	generation: number;
+	receipts: { id: string }[];
+};
+
+async function downloadReference(
+	prisma: AppPrismaClient,
+	where: Extract<Browsable, { ok: true }>,
+	key: string,
+	destPath: string,
+	watch: WatchLink | undefined,
+) {
+	const credential = await credentialFor(prisma, where);
+	if (!credential)
+		throw new Error(`credential ${where.credentialId} no longer exists`);
+	const { bucket, credentialId } = where;
+	if (watch) {
+		// The VMAF reader binds the saved receipt, location and credential
+		// snapshot, requires a conditional GET and rechecks after transfer.
+		// It never falls back to reading the latest version of the key.
+		const { bindWatchReference } = await import("../vmaf/watch-reference");
+		const { defaultVmafDownload } = await import("../vmaf/download");
+		const signal = new AbortController().signal;
+		const bound = await bindWatchReference(
+			prisma,
+			watch,
+			{ credential, credentialId, bucket, key },
+			signal,
+		);
+		const transfer = await defaultVmafDownload({
+			credential,
+			bucket,
+			key,
+			destPath,
+			watchIdentity: bound.identity,
+			signal,
+		});
+		await bound.verify(transfer);
+		return true;
+	}
+	const browser = createBrowserForCredential(credential);
+	try {
+		if (!browser.getObject) return false;
+		const { createWriteStream } = await import("node:fs");
+		const { pipeline } = await import("node:stream/promises");
+		await pipeline(
+			await browser.getObject({ bucket, key }),
+			createWriteStream(destPath),
+		);
+		return true;
+	} finally {
+		browser.dispose?.();
+	}
 }
 
 export async function verifyJob(
 	options: VerifyJobOptions,
 ): Promise<VerifyJobResult> {
 	const log = options.log ?? (() => {});
-	const rows = await options.prisma.encodingJob.findMany({
-		select: {
-			...deliveryIdentity,
-			id: true,
-			name: true,
-			status: true,
-			plan: true,
-			createdAt: true,
-			qcOverriddenAt: true,
-		},
-		orderBy: { createdAt: "desc" },
-		take: 200,
-	});
+	// Prisma may load relations in a second statement. A concurrent rule
+	// deletion must never pair an old detached flag with an empty receipt
+	// list and make a legacy Watch upload look like ordinary VOD.
+	const rows = await options.prisma.$transaction(
+		(tx) =>
+			tx.encodingJob.findMany({
+				select: {
+					...deliveryIdentity,
+					id: true,
+					name: true,
+					status: true,
+					plan: true,
+					createdAt: true,
+					qcOverriddenAt: true,
+				},
+				orderBy: { createdAt: "desc" },
+				take: 200,
+			}),
+		{ isolationLevel: "RepeatableRead" },
+	);
 	const job = rows.find((r) => r.id.startsWith(options.jobIdPrefix));
 	if (!job) {
 		throw new Error(
@@ -1173,8 +1236,13 @@ export async function verifyJob(
 		);
 	}
 	const plan: EncodingPlan = encodingPlanSchema.parse(job.plan);
+	const generation = watchGeneration(job);
+	const watch =
+		generation === undefined
+			? undefined
+			: { encodingJobId: job.id, generation, receipts: job.watchedObjects };
 	const expected = compileExpectedArtefacts(plan, {
-		watchFolder: watchGeneration(job) !== undefined,
+		watchFolder: watch !== undefined,
 	});
 	// Reject retained ambiguous destinations before credentials are resolved,
 	// including the verifier's optional reference download.
@@ -1258,8 +1326,8 @@ export async function verifyJob(
 				unbrowsable.set(outputKey, where.reason);
 				continue;
 			}
-			const browser = await browserFor(options.prisma, where);
-			if (!browser) {
+			const credential = await credentialFor(options.prisma, where);
+			if (!credential) {
 				if (!expected.deliveryMirrorOutputKeys?.includes(outputKey)) {
 					throw new Error(`credential ${where.credentialId} no longer exists`);
 				}
@@ -1271,35 +1339,42 @@ export async function verifyJob(
 			}
 			outputs.set(outputKey, {
 				bucket: where.bucket,
-				browser,
+				browser: createBrowserForCredential(credential),
 			});
 		}
 
 		// ---- reference facts, so segment counts and fps mean something ----------
 		let reference: VerifyJobResult["reference"];
 		const ingest = plan.ingest?.[0];
-		const where = browsable(
-			plan.inputs.find((i) => i.key === ingest?.inputKey),
-			"the reference input",
-			s3RoleBinding,
-		);
-		if (ingest && where.ok) {
+		const input = plan.inputs.find((i) => i.key === ingest?.inputKey);
+		const where = browsable(input, "the reference input", s3RoleBinding);
+		// One receipt can attest to a single input object. An observer for
+		// a different credential cannot stand in for the Watch credential.
+		const eligible =
+			!watch ||
+			(!job.watchSourceDetached &&
+				watch.receipts?.length === 1 &&
+				input &&
+				"credentialId" in input &&
+				where.ok &&
+				input.credentialId === where.credentialId &&
+				plan.ingest.every(
+					(item) =>
+						item.inputKey === ingest?.inputKey &&
+						item.inputPath === ingest.inputPath,
+				));
+		if (ingest && where.ok && eligible) {
 			try {
-				const browser = await browserFor(options.prisma, where);
-				if (!browser) {
-					throw new Error(`credential ${where.credentialId} no longer exists`);
-				}
-				if (browser.getObject) {
-					const { createWriteStream } = await import("node:fs");
-					const { pipeline } = await import("node:stream/promises");
-					const refPath = join(scratch, "reference");
-					await pipeline(
-						await browser.getObject({
-							bucket: where.bucket,
-							key: ingest.inputPath,
-						}),
-						createWriteStream(refPath),
-					);
+				const refPath = join(scratch, "reference");
+				if (
+					await downloadReference(
+						options.prisma,
+						where,
+						ingest.inputPath,
+						refPath,
+						watch,
+					)
+				) {
 					const probed = await probeFile(options.ffprobePath, refPath);
 					reference = {
 						...(probed.durationSec !== undefined
@@ -1320,16 +1395,18 @@ export async function verifyJob(
 					);
 				}
 			} catch (err) {
-				if (
-					err instanceof VerificationAccountChanged ||
-					err instanceof StorageCredentialChangedError
-				)
-					throw err;
-				// A missing source is worth reporting, not worth aborting: every artefact
-				// check that does not need a duration still runs.
-				log(
-					`reference unavailable (${err instanceof Error ? err.message : String(err)}) — duration-derived checks will SKIP`,
-				);
+				if (!watch) {
+					if (
+						err instanceof VerificationAccountChanged ||
+						err instanceof StorageCredentialChangedError
+					)
+						throw err;
+					// A missing source is worth reporting, not worth aborting: every artefact
+					// check that does not need a duration still runs.
+					log(
+						`reference unavailable (${err instanceof Error ? err.message : String(err)}) — duration-derived checks will SKIP`,
+					);
+				}
 			}
 		}
 
@@ -1381,6 +1458,17 @@ export async function verifyJob(
 		}
 
 		const report = await verifyArtefacts(expected, deps);
+		if (watch && !reference) {
+			const detail =
+				"The original Watch Folder input could not be verified. Source duration, frame rate and frame count are unavailable.";
+			log(detail);
+			appendCheck(report, {
+				id: "hygiene:watch-reference",
+				area: "hygiene",
+				verdict: "SKIP",
+				detail,
+			});
+		}
 		for (const outputKey of unboundMirrors) {
 			const kind = roleMirrors.has(outputKey)
 				? "s3-role-mirror"

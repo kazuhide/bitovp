@@ -899,6 +899,9 @@ describe("the capture is read only when something will consume it", () => {
 	): Promise<string[]> {
 		const calls: string[] = [];
 		const prisma = {
+			$transaction(run: (tx: unknown) => unknown) {
+				return run(this);
+			},
 			encodingJob: {
 				findMany: async () => {
 					calls.push("findMany");

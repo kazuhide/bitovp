@@ -69,6 +69,9 @@ beforeEach(() => {
 });
 async function expectBlocked(plan: EncodingPlan, reason: RegExp) {
 	const prisma = {
+		$transaction(run: (tx: unknown) => unknown) {
+			return run(this);
+		},
 		encodingJob: {
 			findMany: async () => [
 				{
@@ -283,7 +286,12 @@ describe("persisted file-only Watch provenance", () => {
 				createdAt: new Date(),
 			},
 		]);
-		const prisma = { encodingJob: { findMany } } as unknown as AppPrismaClient;
+		const prisma = {
+			$transaction(run: (tx: unknown) => unknown) {
+				return run(this);
+			},
+			encodingJob: { findMany },
+		} as unknown as AppPrismaClient;
 		const credential = {
 			provider: "AZURE_BLOB",
 			updatedAt: new Date(),

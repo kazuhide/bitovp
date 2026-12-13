@@ -22,6 +22,9 @@ vi.mock("@bitovp/core", async (importOriginal) => ({
 }));
 vi.mock("@bitovp/db", () => ({
 	createPrismaClient: () => ({
+		$transaction(run: (tx: unknown) => unknown) {
+			return run(this);
+		},
 		encodingJob: { findMany: ports.jobs },
 		$disconnect: ports.disconnect,
 	}),

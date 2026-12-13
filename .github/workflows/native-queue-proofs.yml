@@ -1,0 +1,39 @@
+name: Native queue verification
+on:
+  pull_request:
+    paths:
+      - deploy/main/**
+      - packages/core/src/queues.ts
+      - verification/lean/native-queues/**
+      - .github/workflows/native-queue-proofs.yml
+  push:
+    branches: [main]
+    paths:
+      - deploy/main/**
+      - packages/core/src/queues.ts
+      - verification/lean/native-queues/**
+      - .github/workflows/native-queue-proofs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  queue-verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          lake-package-directory: verification/lean/native-queues
+          auto-config: 'false'
+          build: 'true'
+          test: 'false'
+          lint: 'false'
+          use-github-cache: 'false'
+          use-mathlib-cache: 'false'
+      - name: Compare queue selection and readiness with Lean
+        run: python3 -B verification/lean/native-queues/test_agreement.py

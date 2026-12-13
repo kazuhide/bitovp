@@ -59,6 +59,12 @@ const envSchema = z.object({
 		.string()
 		.min(1)
 		.default("/usr/local/bin/bitovp-file-qc-mediainfo"),
+	/** Keep the patched Linux tools together without replacing shared GPU tools. */
+	FILE_QC_BIN_DIR: z
+		.string()
+		.startsWith("/")
+		.refine((dir) => !dir.includes("\0") && !dir.split("/").includes(".."))
+		.optional(),
 	/** Override with an absolute path on the local QC scratch volume. */
 	FILE_QC_WORKDIR: z.string().min(1).optional(),
 	/** Feeder source spool directory (default: <os tmpdir>/bitovp-feeder). */

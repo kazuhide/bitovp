@@ -1,6 +1,10 @@
 ALTER TYPE "WatchTriggerMode" ADD VALUE 'GCS_PUBSUB';
 ALTER TYPE "WatchTriggerMode" ADD VALUE 'AZURE_EVENT_GRID';
 
+-- Keep creator attribution intact even on older jobs with no Watch marker.
+-- There is no evidence from which to reconstruct previously deleted links.
+ALTER TABLE "EncodingJob" ADD COLUMN "watchSourceDetached" BOOLEAN NOT NULL DEFAULT false;
+
 -- Keep old pollers disarmed on every event rule, including during rollout.
 ALTER TABLE "WatchRule" ADD COLUMN "azureAccountName" TEXT,
   DROP CONSTRAINT "WatchRule_trigger_arming_check",
@@ -23,6 +27,15 @@ CREATE CONSTRAINT TRIGGER "WatchedObject_pendingPollHandoff_fkey"
   AFTER DELETE ON "WatchedObject" DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (OLD."s3Event" IS NULL AND OLD."encodingJobId" IS NOT NULL)
   EXECUTE FUNCTION bitovp_watch_require_queued_receipt();
+
+-- Updating the link can remove exactly the same evidence as a DELETE.
+-- The initial admission from NULL to an encoding is not a detachment.
+CREATE CONSTRAINT TRIGGER "WatchedObject_detachHandoff_fkey"
+  AFTER UPDATE ON "WatchedObject" DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (
+    OLD."encodingJobId" IS NOT NULL
+    AND NEW."encodingJobId" IS DISTINCT FROM OLD."encodingJobId"
+  ) EXECUTE FUNCTION bitovp_watch_require_queued_receipt();
 
 -- A gated encoding can still publish its deferred manifests. Keep its slot
 -- until QC and delivery finish. A manual retry can re-activate a linked
@@ -58,9 +71,10 @@ BEGIN
   -- Always take ownership first, even for a FINISHED encoding with no
   -- visible report yet. A separate statement gets a fresh READ COMMITTED
   -- snapshot after waiting for a concurrent start. Both writers also
-  -- advance the parent row version (without changing any fields), so a
-  -- reset or a Lab transaction with a fixed snapshot must retry a conflict.
-  UPDATE public."EncodingJob" AS job SET "createdBy" = job."createdBy"
+  -- advance the parent row version so a fixed snapshot must retry a conflict.
+  -- Commit the loss of evidence with the deletion, including for a legacy
+  -- job whose only Watch marker was this receipt. Never overwrite its actor.
+  UPDATE public."EncodingJob" AS job SET "watchSourceDetached" = true
     WHERE job.id = OLD."encodingJobId" AND job."organizationId" = OLD."organizationId"
     RETURNING job.status INTO parent_status;
   IF NOT FOUND THEN
@@ -87,18 +101,20 @@ CREATE FUNCTION bitovp_watch_measurement_start() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 DECLARE
   parent_status public."EncodingJobStatus";
+  source_detached boolean;
 BEGIN
   UPDATE public."EncodingJob" AS job SET "createdBy" = job."createdBy"
     WHERE job.id = NEW."encodingJobId" AND job."organizationId" = NEW."organizationId"
       AND (
         job."createdBy" IN ('worker:watch-sweep', 'worker:watch')
+        OR job."watchSourceDetached"
         OR NEW.params ? 'watchQueueGeneration'
         OR EXISTS (
           SELECT 1 FROM public."WatchedObject" AS receipt
           WHERE receipt."organizationId" = job."organizationId" AND receipt."encodingJobId" = job.id
         )
       )
-    RETURNING job.status INTO parent_status;
+    RETURNING job.status, job."watchSourceDetached" INTO parent_status, source_detached;
   IF NOT FOUND THEN
     RETURN NEW;
   END IF;
@@ -107,7 +123,7 @@ BEGIN
   IF parent_status = 'FINISHED' AND NEW.params->>'kind' = 'BANDING' THEN
     RETURN NEW;
   END IF;
-  IF NOT (
+  IF source_detached OR NOT (
     SELECT count(*) = 1 AND bool_and(receipt.state IN ('SUBMITTED', 'ERROR'))
     FROM public."WatchedObject" AS receipt
     WHERE receipt."organizationId" = NEW."organizationId" AND receipt."encodingJobId" = NEW."encodingJobId"

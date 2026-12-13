@@ -350,6 +350,9 @@ model EncodingJob {
   /// Unclaimed Watch Folder retry or override. Cleared by the first worker
   /// claim or a conditional rollback for this same delivery generation.
   watchHandoff       String?
+  /// Set when a Watch Folder receipt is deleted or detached. The original
+  /// creator is preserved. A later link cannot prove the original upload.
+  watchSourceDetached Boolean          @default(false)
   /// Automatic VMAF measurement resuming deferred VOD delivery, including
   /// ordinary jobs. Retained through worker death to verify ownership.
   watchContinuationId String?          @db.Uuid

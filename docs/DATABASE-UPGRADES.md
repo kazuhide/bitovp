@@ -358,6 +358,14 @@ source or an unresolved Azure output now prevents submission. An explicit
 QC mirror folder moves under the rendered output prefix for new jobs.
 Introduce GCS and Azure subscriptions only after the cutover.
 
+Keep each upload receipt for as long as the original job might need a retry,
+a QC override or a full-reference measurement. When a receipt is removed,
+the database now marks the surviving job with `watchSourceDetached`, even
+if the old record had no creator. Linking another receipt cannot restore
+that evidence. A completed job can still use output-only banding analysis.
+If both the receipt and the creator marker were already missing before
+upgrade, reconcile the job with external upload records before any retry.
+
 Check polling rules that were already paused during a history reset on an
 older installation. Such a reset could leave no record that confirmation
 was needed. An empty history cannot tell you whether the files were already

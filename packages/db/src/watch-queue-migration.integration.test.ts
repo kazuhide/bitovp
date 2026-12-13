@@ -471,3 +471,70 @@ it.runIf(Boolean(adminUrl && appUrl))(
 		}
 	},
 );
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"keeps the Watch provenance of a legacy job after its rule or receipt is deleted",
+	async () => {
+		for (const event of [false, true]) {
+			await withMeasurement(async (db, id) => {
+				const createdBy = event ? "original-operator" : null;
+				await db.encodingJob.update({
+					where: { id },
+					data: { createdBy, status: "FINISHED" },
+				});
+				const remove = () =>
+					event ? db.watchRule.deleteMany() : db.watchedObject.deleteMany();
+				await expect(remove()).rejects.toMatchObject({ code: "P2003" });
+				const owner = () =>
+					db.encodingJob.findUniqueOrThrow({
+						where: { id },
+						select: { createdBy: true, watchSourceDetached: true },
+					});
+				expect(await owner()).toEqual({
+					createdBy,
+					watchSourceDetached: false,
+				});
+				await db.vmafJob.updateMany({ data: { status: "ERROR" } });
+				await db.vmafJob.deleteMany();
+				expect(await remove()).toEqual({ count: 1 });
+				expect(await owner()).toEqual({ createdBy, watchSourceDetached: true });
+				const data = { mode: "VOD" as const, encodingJobId: id, model: "lab" };
+				await expect(db.vmafJob.create({ data })).rejects.toMatchObject({
+					code: "P2003",
+				});
+				await expect(
+					db.vmafJob.create({
+						data: { ...data, model: "CAMBI", params: { kind: "BANDING" } },
+					}),
+				).resolves.toMatchObject({ status: "PENDING" });
+			}, event);
+		}
+	},
+);
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"cannot reattach a replacement receipt to restore reference evidence",
+	async () => {
+		await withMeasurement(async (db, id) => {
+			const change = (encodingJobId: string | null) =>
+				db.watchedObject.updateMany({ data: { encodingJobId } });
+			await expect(change(null)).rejects.toMatchObject({ code: "P2003" });
+			await db.encodingJob.update({
+				where: { id },
+				data: { status: "FINISHED", createdBy: null },
+			});
+			await db.vmafJob.updateMany({ data: { status: "ERROR" } });
+			await db.vmafJob.deleteMany();
+			expect(await change(null)).toEqual({ count: 1 });
+			expect(await change(id)).toEqual({ count: 1 });
+			expect(
+				await db.encodingJob.findUniqueOrThrow({ where: { id } }),
+			).toMatchObject({ watchSourceDetached: true, createdBy: null });
+			await expect(
+				db.vmafJob.create({
+					data: { mode: "VOD", encodingJobId: id, model: "lab" },
+				}),
+			).rejects.toMatchObject({ code: "P2003" });
+		});
+	},
+);

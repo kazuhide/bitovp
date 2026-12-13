@@ -8,11 +8,13 @@ import {
 } from "@bitovp/core";
 import {
 	useInfiniteQuery,
+	useIsMutating,
 	useMutation,
 	useQueryClient,
 } from "@tanstack/react-query";
+import { FileJson, FileText, Mail, RefreshCw } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { z } from "zod";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -27,12 +29,10 @@ import { FileQcState } from "../file-qc-badges";
 import {
 	type FileQcDetail,
 	type FileQcFindingItem,
-	fileQcPlaybackRange,
-	fileQcPlaybackVideo,
 	isActiveFileQcStatus,
 } from "../file-qc-shared";
-import { FileQcFindingPlayback } from "./file-qc-finding-playback";
 import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
+import { ReviewStudio, reviewAudioKey } from "./review-studio";
 
 const detailKey = (id: string) => ["file-qc-detail", id] as const;
 const audioInventory = z.object({
@@ -48,7 +48,6 @@ const reviewStatuses = [
 	"WAIVED",
 	"FALSE_POSITIVE",
 ] as const;
-const severities = ["FATAL", "ERROR", "WARN", "INFO"] as const;
 const matchedIntake = z.object({
 	referenceComparison: z.object({
 		status: z.literal("MATCHED"),
@@ -114,11 +113,24 @@ function JsonDetails({ title, value }: { title: string; value: unknown }) {
 	);
 }
 
+type Draft = {
+	failed?: boolean;
+	reviewStatus: FileQcFindingItem["reviewStatus"];
+	note: string;
+	intentional: boolean;
+};
+type DraftProps = {
+	draft?: Draft;
+	updateDraft: (value: Draft | undefined) => void;
+};
+
 function FindingReview({
+	draft,
+	updateDraft,
 	id,
 	finding,
 	canConfirmIntent,
-}: {
+}: DraftProps & {
 	id: string;
 	finding: FileQcFindingItem;
 	canConfirmIntent: boolean;
@@ -127,14 +139,18 @@ function FindingReview({
 	const canReview = useMutationAccess("qc.files.review");
 	const queryClient = useQueryClient();
 	const controlId = useId();
-	const [reviewStatus, setReviewStatus] = useState(finding.reviewStatus);
-	const [note, setNote] = useState(finding.reviewNote ?? "");
-	const [intentional, setIntentional] = useState(
-		finding.confirmedIntentional === true,
-	);
+	const values = draft ?? {
+		reviewStatus: finding.reviewStatus,
+		note: finding.reviewNote ?? "",
+		intentional: finding.confirmedIntentional === true,
+	};
+	const { reviewStatus, note, intentional } = values;
+	const mutationKey = ["file-qc-review", id, finding.id, finding.reviewedAt];
+	const saving = useIsMutating({ mutationKey }) > 0;
 	const confirmedIntentional =
 		canConfirmIntent && reviewStatus === "CONFIRMED" && intentional;
 	const review = useMutation({
+		mutationKey,
 		mutationFn: () =>
 			apiFetch<FileQcFindingItem>(
 				`/api/file-qc/jobs/${id}/findings/${finding.id}`,
@@ -150,13 +166,16 @@ function FindingReview({
 					}),
 				},
 			),
-		onSuccess: () =>
-			Promise.all([
+		onError: () => updateDraft({ ...values, failed: true }),
+		onSuccess: () => {
+			updateDraft(undefined);
+			return Promise.all([
 				queryClient.invalidateQueries({ queryKey: detailKey(id) }),
 				queryClient.invalidateQueries({
 					queryKey: ["file-qc-intentional-reference", id],
 				}),
-			]),
+			]);
+		},
 	});
 	const needsReason = reviewStatus === "WAIVED" || confirmedIntentional;
 	const changed =
@@ -169,12 +188,7 @@ function FindingReview({
 			className="space-y-2"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (
-					canReview &&
-					changed &&
-					!review.isPending &&
-					(!needsReason || note.trim())
-				)
+				if (canReview && changed && !saving && (!needsReason || note.trim()))
 					review.mutate();
 			}}
 		>
@@ -184,12 +198,14 @@ function FindingReview({
 						id={`${controlId}-status`}
 						value={reviewStatus}
 						onChange={(event) => {
-							setReviewStatus(
-								event.target.value as FileQcFindingItem["reviewStatus"],
-							);
-							if (event.target.value !== "CONFIRMED") setIntentional(false);
+							updateDraft({
+								...values,
+								reviewStatus: event.target
+									.value as FileQcFindingItem["reviewStatus"],
+								intentional: event.target.value === "CONFIRMED" && intentional,
+							});
 						}}
-						disabled={review.isPending}
+						disabled={saving}
 					>
 						{reviewStatuses
 							.filter(
@@ -211,8 +227,10 @@ function FindingReview({
 							type="checkbox"
 							className="size-4 accent-emerald-500"
 							checked={intentional}
-							disabled={review.isPending}
-							onChange={(event) => setIntentional(event.target.checked)}
+							disabled={saving}
+							onChange={(event) =>
+								updateDraft({ ...values, intentional: event.target.checked })
+							}
 						/>
 						{t("fileQc.confirmIntentional")}
 					</label>
@@ -221,65 +239,48 @@ function FindingReview({
 					<Input
 						id={`${controlId}-reason`}
 						value={note}
-						onChange={(event) => setNote(event.target.value)}
+						onChange={(event) =>
+							updateDraft({ ...values, note: event.target.value })
+						}
 						maxLength={1000}
 						required={needsReason}
-						disabled={review.isPending}
+						disabled={saving}
 					/>
 				</Field>
 				<FieldRowAction>
 					<Button
 						type="submit"
 						size="sm"
-						disabled={
-							!changed || review.isPending || (needsReason && !note.trim())
-						}
+						disabled={!changed || saving || (needsReason && !note.trim())}
 					>
 						{t("common.save")}
 					</Button>
 				</FieldRowAction>
 			</FieldRow>
-			{review.isError ? (
-				<p role="alert" className="basis-full text-red-300 text-xs">
-					{t("fileQc.reviewFailed")}
-				</p>
-			) : null}
 		</form>
 	) : null;
 }
 
 function FindingCard({
+	draft,
+	updateDraft,
 	id,
 	finding,
 	finished,
 	intakeReference,
 	referenceQcJobId,
-	assetOrganizationId,
-	previewOpen,
-	setPreview,
-}: {
+}: DraftProps & {
 	id: string;
 	finding: FileQcFindingItem;
 	finished: boolean;
 	intakeReference?: boolean;
 	referenceQcJobId: string | null;
-	assetOrganizationId?: string;
-	previewOpen: boolean;
-	setPreview?: (findingId: string | null) => void;
 }) {
 	const { t } = useT();
-	const previewButton = useRef<HTMLButtonElement>(null);
 	const match = matchedIntake.safeParse(finding.measured).data
 		?.referenceComparison;
-	const thumbnail =
-		finding.hasEvidenceThumbnail && assetOrganizationId
-			? bindPassiveRequestUrl(
-					`/api/file-qc/jobs/${id}/findings/${finding.id}/thumbnail`,
-					assetOrganizationId,
-				)
-			: null;
 	return (
-		<li className="space-y-2 px-3 py-3">
+		<article className="space-y-2 px-3 py-3">
 			<div className="flex flex-wrap items-center gap-2">
 				<strong className="wrap-anywhere font-medium text-sm text-zinc-100">
 					{finding.ruleId}
@@ -348,42 +349,6 @@ function FindingCard({
 					</Fact>
 				) : null}
 			</dl>
-			{thumbnail ? (
-				// Evidence is served by the tenant-pinned route and bypasses the shared image cache.
-				// biome-ignore lint/performance/noImgElement: do not cache private evidence through the image optimizer.
-				<img
-					src={thumbnail}
-					alt={t("fileQc.thumbnail")}
-					loading="lazy"
-					className="w-full max-w-xs rounded object-contain"
-				/>
-			) : null}
-			{assetOrganizationId && setPreview ? (
-				<>
-					<Button
-						ref={previewButton}
-						type="button"
-						size="sm"
-						variant="secondary"
-						aria-expanded={previewOpen}
-						onClick={() => setPreview(previewOpen ? null : finding.id)}
-					>
-						{t("fileQc.playFinding")}
-					</Button>
-					{previewOpen ? (
-						<FileQcFindingPlayback
-							jobId={id}
-							findingId={finding.id}
-							organizationId={assetOrganizationId}
-							label={finding.ruleId}
-							onClose={() => {
-								setPreview(null);
-								previewButton.current?.focus();
-							}}
-						/>
-					) : null}
-				</>
-			) : null}
 			{finding.reviewNote ? (
 				<p className="wrap-anywhere text-xs text-zinc-400">
 					{finding.reviewNote}
@@ -397,6 +362,8 @@ function FindingCard({
 			</div>
 			{finished ? (
 				<FindingReview
+					draft={draft}
+					updateDraft={updateDraft}
 					key={finding.reviewedAt ?? "open"}
 					id={id}
 					finding={finding}
@@ -410,7 +377,7 @@ function FindingCard({
 					)}
 				/>
 			) : null}
-		</li>
+		</article>
 	);
 }
 
@@ -427,8 +394,14 @@ export function FileQcDetailClient({
 	const queryClient = useQueryClient();
 	const canCancel = useMutationAccess("qc.files.cancel");
 	const canStart = useMutationAccess("qc.files.start");
-	const [severity, setSeverity] = useState<string>("");
-	const [previewFindingId, setPreviewFindingId] = useState<string | null>(null);
+	// Moving through the navigator unmounts the editor. Keep unsaved text only
+	// for this organization, job and exact review revision, never in storage.
+	const [drafts, setDrafts] = useState<Map<string, Draft>>(() => {
+		return new Map();
+	});
+	function draftKey(item: FileQcFindingItem) {
+		return JSON.stringify([assetOrganizationId, id, item.id, item.reviewedAt]);
+	}
 	const detail = useInfiniteQuery({
 		queryKey: detailKey(id),
 		queryFn: ({ pageParam }) =>
@@ -453,9 +426,6 @@ export function FileQcDetailClient({
 	});
 	const job = detail.data?.pages[0];
 	const findings = detail.data?.pages.flatMap((page) => page.findings) ?? [];
-	const visibleFindings = severity
-		? findings.filter((finding) => finding.severity === severity)
-		: findings;
 	const active = job && isActiveFileQcStatus(job.status);
 	const finished = job?.status === "FINISHED";
 	const audio = audioInventory.safeParse(job?.structuralProbe);
@@ -465,21 +435,15 @@ export function FileQcDetailClient({
 	const provenance = verifiedProvenance.safeParse(job?.provenance);
 	const versionId = job?.sourceIdentity?.versionId;
 	const structureVersionId = versionId === "null" ? undefined : versionId;
-	const playbackVideo =
-		canPreviewEvidence &&
-		assetOrganizationId &&
-		job?.canPreviewFindings &&
-		job.objectKey
-			? fileQcPlaybackVideo(job.objectKey, job.structuralProbe)
-			: null;
 	const constraints = constraintsSchema.safeParse(job?.signalSummary);
 	const structureOnly = job?.mode === "FAST_STRUCTURAL";
 	const downloads = [
-		{ format: "json", label: t("fileQc.json") },
-		{ format: "pdf", label: t("fileQc.pdf") },
+		{ format: "json", Icon: FileJson, label: t("fileQc.json") },
+		{ format: "pdf", Icon: FileText, label: t("fileQc.pdf") },
 		{
 			format: locale === "ja" ? "notice-ja" : "notice-en",
 			label: t("fileQc.notice"),
+			Icon: Mail,
 		},
 	];
 	return (
@@ -507,15 +471,40 @@ export function FileQcDetailClient({
 							<h1 className="wrap-anywhere mb-2 font-semibold text-xl text-zinc-50">
 								{job.objectKey ?? t("fileQc.detail")}
 							</h1>
-							<p className="wrap-anywhere mb-2 text-sm text-zinc-400">
-								{job.bucket ? <>{job.bucket} · </> : null}
-								{t(`fileQc.direction.${job.direction}`)}
-							</p>
-							<div aria-live="polite">
-								<FileQcState {...job} />
+							<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+								<p className="wrap-anywhere text-sm text-zinc-400">
+									{job.bucket ? <>{job.bucket} · </> : null}
+									{t(`fileQc.direction.${job.direction}`)}
+								</p>
+								<div aria-live="polite">
+									<FileQcState {...job} />
+								</div>
 							</div>
 						</div>
 						<div className="flex flex-wrap gap-2">
+							{finished && assetOrganizationId ? (
+								<div className="flex flex-wrap gap-2">
+									{downloads
+										.filter(({ format }) => !structureOnly || format === "json")
+										.map(({ format, label, Icon }) => (
+											<a
+												key={format}
+												download
+												className={buttonVariants({
+													variant: "secondary",
+													size: "sm",
+												})}
+												href={bindPassiveRequestUrl(
+													`/api/file-qc/jobs/${id}/report?format=${format}`,
+													assetOrganizationId,
+												)}
+											>
+												<Icon size={14} aria-hidden />
+												{label}
+											</a>
+										))}
+								</div>
+							) : null}
 							{canStart && job.intentionalIntake?.hasConfirmedFindings ? (
 								<Link
 									href="/storage"
@@ -543,8 +532,18 @@ export function FileQcDetailClient({
 								variant="ghost"
 								size="sm"
 								disabled={detail.isFetching}
-								onClick={() => detail.refetch()}
+								onClick={() => {
+									void detail.refetch();
+									// Keep successful series cached. A transient failure should
+									// be recoverable without dropping unsaved review notes.
+									void queryClient.refetchQueries({
+										queryKey: reviewAudioKey(assetOrganizationId, job.id),
+										type: "active",
+										predicate: (query) => query.state.status === "error",
+									});
+								}}
 							>
+								<RefreshCw aria-hidden size={14} />
 								{t("fileQc.refresh")}
 							</Button>
 						</div>
@@ -570,27 +569,50 @@ export function FileQcDetailClient({
 							{job.progressPct}%
 						</progress>
 					) : null}
-					{finished && assetOrganizationId ? (
-						<div className="flex flex-wrap gap-2">
-							{downloads
-								.filter(({ format }) => !structureOnly || format === "json")
-								.map(({ format, label }) => (
-									<a
-										key={format}
-										download
-										className={buttonVariants({
-											variant: "secondary",
-											size: "sm",
-										})}
-										href={bindPassiveRequestUrl(
-											`/api/file-qc/jobs/${id}/report?format=${format}`,
-											assetOrganizationId,
-										)}
+					{!structureOnly && (finished || findings.length > 0) ? (
+						<ReviewStudio
+							key={JSON.stringify([id, assetOrganizationId])}
+							job={job}
+							findings={findings}
+							organizationId={assetOrganizationId}
+							canPreview={finished && canPreviewEvidence}
+							failedSaves={findings.filter(
+								(item) => drafts.get(draftKey(item))?.failed,
+							)}
+							more={
+								detail.hasNextPage ? (
+									<Button
+										variant="secondary"
+										size="sm"
+										disabled={detail.isFetching}
+										onClick={() =>
+											detail.fetchNextPage({ cancelRefetch: false })
+										}
 									>
-										{label}
-									</a>
-								))}
-						</div>
+										{t("fileQc.more")}
+									</Button>
+								) : null
+							}
+							renderDetail={(finding) => (
+								<FindingCard
+									draft={drafts.get(draftKey(finding))}
+									updateDraft={(value) =>
+										setDrafts((previous) => {
+											const next = new Map(previous);
+											if (value) next.set(draftKey(finding), value);
+											else next.delete(draftKey(finding));
+											return next;
+										})
+									}
+									key={finding.id}
+									id={id}
+									finding={finding}
+									finished={finished}
+									intakeReference={job.intentionalIntake !== undefined}
+									referenceQcJobId={job.referenceQcJobId}
+								/>
+							)}
+						/>
 					) : null}
 					<section className="space-y-2 rounded-md border border-zinc-800 p-3">
 						<h2 className="font-medium text-sm text-zinc-100">
@@ -725,76 +747,6 @@ export function FileQcDetailClient({
 								audio.success ? audio.data.audio.map(({ index }) => index) : []
 							}
 						/>
-					) : null}
-					{!structureOnly ? (
-						<section className="space-y-2">
-							<FieldRow className="justify-between">
-								<h2 className="font-medium text-sm text-zinc-100">
-									{t("fileQc.findings")}
-								</h2>
-								{findings.length > 0 ? (
-									<Field
-										label={t("fileQc.filterSeverity")}
-										htmlFor="file-qc-severity"
-									>
-										<SelectNative
-											id="file-qc-severity"
-											value={severity}
-											onChange={(event) => setSeverity(event.target.value)}
-										>
-											<option value="">{t("fileQc.allSeverities")}</option>
-											{severities.map((value) => (
-												<option key={value} value={value}>
-													{t(`fileQc.severity.${value}`)}
-												</option>
-											))}
-										</SelectNative>
-									</Field>
-								) : null}
-							</FieldRow>
-							{visibleFindings.length > 0 ? (
-								<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-									{visibleFindings.map((finding) => (
-										<FindingCard
-											key={finding.id}
-											id={id}
-											finding={finding}
-											finished={finished}
-											intakeReference={job.intentionalIntake !== undefined}
-											referenceQcJobId={job.referenceQcJobId}
-											assetOrganizationId={assetOrganizationId}
-											previewOpen={previewFindingId === finding.id}
-											setPreview={
-												playbackVideo &&
-												fileQcPlaybackRange(playbackVideo, finding)
-													? setPreviewFindingId
-													: undefined
-											}
-										/>
-									))}
-								</ul>
-							) : (
-								<p className="text-sm text-zinc-400">
-									{t(
-										!finished
-											? "fileQc.unresolved"
-											: findings.length
-												? "fileQc.noMatchingFindings"
-												: "fileQc.noFindings",
-									)}
-								</p>
-							)}
-							{detail.hasNextPage ? (
-								<Button
-									variant="secondary"
-									size="sm"
-									disabled={detail.isFetchingNextPage}
-									onClick={() => detail.fetchNextPage()}
-								>
-									{t("fileQc.more")}
-								</Button>
-							) : null}
-						</section>
 					) : null}
 				</>
 			) : null}

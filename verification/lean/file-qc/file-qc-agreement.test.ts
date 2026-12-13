@@ -4,6 +4,10 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	type AdmCoverage,
+	checkAdmCoverage,
+} from "../../../apps/web/src/app/qc/files/adm/coverage";
+import {
 	chooseFileQcAcquisition,
 	type FileQcAcquisitionEvidence,
 	type FileQcAcquisitionPolicy,
@@ -101,6 +105,7 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	admCoverage: AdmCoverage;
 	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
 	acquisitionEvidence: FileQcAcquisitionEvidence;
@@ -193,6 +198,8 @@ function decodeCheck({
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "admCoverage":
+			return checkAdmCoverage(entry.input).issues.length === 0;
 		case "artifactConstraint":
 			return evaluateArtifactCheck(decodeCheck(entry.input));
 		case "artifactFinding":
@@ -301,6 +308,38 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+test("ADM physical coverage and track UID bindings agree with the oracle", () => {
+	const cases: Request[] = [];
+	const left = { uid: "ATU_00000001", trackRef: "AT_00010001_01", packRef: "AP_00010002" };
+	const right = { ...left, uid: "ATU_00000002", trackRef: "AC_00010002" };
+	const a = { ...left, pcmMatches: true };
+	const b = { ...right, pcmMatches: true };
+	for (const channels of [0, 1, 2, 3]) {
+		for (const declaredTracks of [0, 1, 2, 3]) {
+			for (const index of [0, 1, 2, 3]) {
+				for (const row of [left, right]) {
+					for (const axml of [
+						[], [a], [a, a], [a, b], [b, a], [a, b, b],
+						[a, { ...b, packRef: "" }], [a, { ...b, trackRef: left.trackRef }],
+						[a, { ...b, pcmMatches: false }],
+					]) {
+						cases.push(request("admCoverage", {
+							channels, declaredTracks, chna: [{...left, index: 1}, {...row, index}], axml,
+						}));
+					}
+				}
+			}
+		}
+	}
+	assert.equal(cases.length, 1152);
+	const answers = evaluateInLean(cases);
+	// One channel with two UIDs or stereo, in either XML order.
+	assert.equal(answers.filter(Boolean).length, 4);
+	for (const [i, entry] of cases.entries()) {
+		assert.equal(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
+	}
+});
 
 function handWrittenFixtures(): Fixture[] {
 	return JSON.parse(

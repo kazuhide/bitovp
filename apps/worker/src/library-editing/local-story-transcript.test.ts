@@ -1057,6 +1057,24 @@ it("reuses complete source transcripts, and isolates model, clock and language c
 	expect(mocks.asr).toHaveBeenCalledTimes(20);
 	expect(f.values.size).toBe(4);
 });
+it("skips the ASR recipe backend and cache when a CUDA source has no audio and no model", async () => {
+	const f = fixture();
+	const result = await prepareLocalStoryTranscript({
+		...f.input,
+		cuda,
+		hasAudio: false,
+		model: undefined,
+	});
+	expect(result).toMatchObject({
+		status: "NO_AUDIO",
+		warnings: ["SOURCE_HAS_NO_AUDIO"],
+		segments: [],
+		modelSha256: null,
+		cached: false,
+	});
+	expect(mocks.asr).not.toHaveBeenCalled();
+	expect(f.values.size).toBe(0);
+});
 it.each([
 	"missing-model",
 	"no-audio",

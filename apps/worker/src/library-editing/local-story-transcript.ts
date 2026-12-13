@@ -123,7 +123,10 @@ export async function prepareLocalStoryTranscript(input: {
 	includeCaptionLanguage?: boolean;
 }): Promise<PreparedLocalStoryTranscript> {
 	check(input.signal);
-	const cuda = input.cuda ? Object.freeze({ ...input.cuda }) : undefined;
+	// A video-only source has no decoder run or cache entry to bind. Keep the
+	// existing NO_AUDIO recipe even if CUDA was chosen before preparation.
+	const cuda =
+		input.hasAudio && input.cuda ? Object.freeze({ ...input.cuda }) : undefined;
 	const backend = cuda ? { cudaBinarySha256: cuda.binarySha256 } : {};
 	const recipe = legacyTranscript(() =>
 		createLocalStoryLegacyTranscriptRecipe({

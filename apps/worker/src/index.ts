@@ -99,11 +99,9 @@ import { createLibraryGenerationHandler } from "./library-editing/generation";
 import { createLocalStoryEngine } from "./library-editing/local-story-engine";
 import { createLibraryMediaTaskSweep } from "./library-editing/media-task-sweep";
 import {
-	assertNativeGenerationReady,
-	nativeGenerationComponents,
+	preflightNativeGeneration,
 	probeNativeEditingRuntime,
 } from "./library-editing/native-preflight";
-import { MediaOperationError } from "./library-editing/process";
 import {
 	LOCAL_SEMANTIC_INVENTORY_WRITE_TIMEOUT_MS,
 	PUBLISH_LOCAL_SEMANTIC_INVENTORY,
@@ -911,15 +909,7 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 					localStoryEngine: storyEngine(),
 					localStoryEngineForTarget: storyEngine,
 					captionAligner: alignSelectedCaptionSegments,
-					preflight: async (parameters, signal, hasAudio) => {
-						const components = nativeGenerationComponents(parameters, hasAudio);
-						const result = await probeNativeEditingRuntime({
-							components,
-							signal,
-						});
-						if (signal.aborted) throw new MediaOperationError("CANCELED");
-						assertNativeGenerationReady(result, components);
-					},
+					preflight: preflightNativeGeneration,
 					captionTranslator: createConfiguredLocalCaptionTranslator({
 						prisma,
 						config: editingSemanticConfiguration,

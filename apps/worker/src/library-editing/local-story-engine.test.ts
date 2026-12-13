@@ -749,6 +749,29 @@ describe("local story engine with real evidence contracts and a fake local model
 		);
 	});
 
+	it("requires a CUDA model only for a source with audio", async () => {
+		const cudaDigest = "d".repeat(64);
+		const f = fixture({ cudaDigest, pinnedAsrModelSha256: "b".repeat(64) });
+		const context = {
+			...f.context,
+			parameters: { ...f.context.parameters, asrBackend: "cuda" as const },
+		};
+		context.verified.envelope.identity.asrCudaBinarySha256 = cudaDigest;
+		await expect(f.engine.plan(context)).rejects.toMatchObject({
+			code: "ASR_MODEL_NOT_CONFIGURED",
+		});
+		expect(mocks.prepareTranscript).not.toHaveBeenCalled();
+		mocks.prepareTranscript.mockResolvedValueOnce({
+			...f.transcript,
+			status: "NO_AUDIO",
+			segments: [],
+			warnings: ["SOURCE_HAS_NO_AUDIO"],
+			modelSha256: null,
+		});
+		const story = await f.engine.plan({ ...context, hasAudio: false });
+		expect(story.segments).toEqual([]);
+		expect(story.warnings).toContain("SOURCE_HAS_NO_AUDIO");
+	});
 	it("checks the executable again at story preparation and forbids a CUDA-to-metadata fallback", async () => {
 		const cudaDigest = "d".repeat(64);
 		const modelSha256 = "b".repeat(64);

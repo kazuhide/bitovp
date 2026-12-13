@@ -493,6 +493,25 @@ describe("local story project generation", () => {
 		expectNoPublication(f);
 	});
 
+	it("binds the native audio probe to the verified task's CUDA binary", async () => {
+		const preflight = vi.fn(async () => {});
+		const f = fixture({ preflight });
+		const digest = "d".repeat(64);
+		f.task.parameters.input.parameters.asrBackend = "cuda";
+		Object.assign(f.task.parameters.identity, {
+			asrCudaBinarySha256: digest,
+			modelSha256: "b".repeat(64),
+			transcriptionPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
+		});
+		f.refresh();
+		await f.run();
+		expect(preflight).toHaveBeenCalledExactlyOnceWith(
+			f.context.parameters,
+			f.context.signal,
+			true,
+			digest,
+		);
+	});
 	it.each([
 		"OFF",
 		"AUTO",
@@ -529,6 +548,7 @@ describe("local story project generation", () => {
 			f.context.parameters,
 			f.context.signal,
 			false,
+			undefined,
 		);
 		expect(f.plan).toHaveBeenCalledWith(
 			expect.objectContaining({ hasAudio: false }),

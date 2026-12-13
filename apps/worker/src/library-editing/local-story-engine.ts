@@ -321,7 +321,7 @@ export function createLocalStoryEngine(options: {
 			cuda?.binarySha256 !== pinnedCuda
 		)
 			throw new MediaOperationError("ASR_CUDA_NOT_CONFIGURED");
-		if (cuda && !options.model)
+		if (cuda && context.hasAudio && !options.model)
 			throw new MediaOperationError("ASR_MODEL_NOT_CONFIGURED");
 		const sceneScope =
 			parameters.storySceneId === undefined

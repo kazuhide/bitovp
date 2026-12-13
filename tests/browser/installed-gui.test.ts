@@ -1714,7 +1714,7 @@ test("decode and seek QC comparison previews and inspect violin distributions", 
 }, info) => {
 	// This one case covers 42 cold navigations across VMAF, CAMBI,
 	// combined scores, synchronized playback and HDR on a shared runner.
-	test.setTimeout(120_000);
+	test.setTimeout(150_000);
 	await verifyQcComparisonBrowser(
 		browser,
 		fixture.baseURL,

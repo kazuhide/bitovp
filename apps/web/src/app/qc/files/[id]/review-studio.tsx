@@ -252,7 +252,7 @@ export function ReviewStudio({
 					}}
 				/>
 			</div>
-			{duration ? (
+			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
 					durationMs={duration}
 					items={items}

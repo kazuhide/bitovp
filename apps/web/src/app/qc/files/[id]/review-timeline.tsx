@@ -186,43 +186,49 @@ export function ReviewTimeline({
 							{t(zoom ? "fileQc.studio.zoomOut" : "fileQc.studio.focus")}
 						</Button>
 					) : null}
-					<output
-						className="min-w-28 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-center font-mono text-emerald-300 text-sm tabular-nums"
-						aria-live="off"
-					>
-						{clock(ms)}
-					</output>
+					{span > 0 ? (
+						<output
+							className="min-w-28 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-center font-mono text-emerald-300 text-sm tabular-nums"
+							aria-live="off"
+						>
+							{clock(ms)}
+						</output>
+					) : null}
 				</div>
 			</header>
 			<div className="relative">
-				<div className="flex justify-between text-xs text-zinc-400 tabular-nums">
-					{ticks.map((tick, index) => (
-						<span
-							key={clock(tick, span < 4000)}
-							className={index % 2 ? "hidden sm:inline" : ""}
-						>
-							{clock(tick, span < 4000)}
-						</span>
-					))}
-				</div>
-				<input
-					type="range"
-					min={domain.from}
-					max={domain.to}
-					step="1"
-					value={ms}
-					aria-label={t("fileQc.studio.playhead")}
-					aria-valuetext={clock(ms)}
-					onChange={(event) => seek(event.target.valueAsNumber)}
-					className="relative -left-2 block h-5 w-[calc(100%+1rem)] cursor-pointer appearance-none bg-transparent accent-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400 [&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded [&::-moz-range-track]:bg-zinc-700 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded [&::-webkit-slider-runnable-track]:bg-zinc-700 [&::-webkit-slider-thumb]:-mt-1.5"
-				/>
-				<Markers
-					items={items}
-					selected={selected}
-					durationMs={durationMs}
-					domain={domain}
-					select={select}
-				/>
+				{span > 0 ? (
+					<>
+						<div className="flex justify-between text-xs text-zinc-400 tabular-nums">
+							{ticks.map((tick, index) => (
+								<span
+									key={tick}
+									className={index % 2 ? "hidden sm:inline" : ""}
+								>
+									{clock(tick, span < 4000)}
+								</span>
+							))}
+						</div>
+						<input
+							type="range"
+							min={domain.from}
+							max={domain.to}
+							step="1"
+							value={ms}
+							aria-label={t("fileQc.studio.playhead")}
+							aria-valuetext={clock(ms)}
+							onChange={(event) => seek(event.target.valueAsNumber)}
+							className="relative -left-2 block h-5 w-[calc(100%+1rem)] cursor-pointer appearance-none bg-transparent accent-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400 [&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded [&::-moz-range-track]:bg-zinc-700 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded [&::-webkit-slider-runnable-track]:bg-zinc-700 [&::-webkit-slider-thumb]:-mt-1.5"
+						/>
+						<Markers
+							items={items}
+							selected={selected}
+							durationMs={durationMs}
+							domain={domain}
+							select={select}
+						/>
+					</>
+				) : null}
 				{loading ? (
 					<p role="status" className="pt-3 text-xs text-zinc-400">
 						{t("common.loading")}
@@ -233,7 +239,9 @@ export function ReviewTimeline({
 						{t("fileQc.studio.failed")}
 					</p>
 				) : null}
-				{data ? (
+				{data && span === 0 ? (
+					<ReviewChart data={data} domain={domain} cursor={0} />
+				) : data ? (
 					<div
 						className="relative mt-2 cursor-crosshair touch-pan-y"
 						role="presentation"
@@ -253,24 +261,26 @@ export function ReviewTimeline({
 						<ReviewChart data={data} domain={domain} cursor={ms} />
 					</div>
 				) : null}
-				<div
-					className="pointer-events-none absolute inset-x-0 top-9 bottom-0"
-					aria-hidden="true"
-				>
-					{interval ? (
+				{span > 0 ? (
+					<div
+						className="pointer-events-none absolute inset-x-0 top-9 bottom-0"
+						aria-hidden="true"
+					>
+						{interval ? (
+							<span
+								className="absolute inset-y-0 border-emerald-300/40 border-x bg-emerald-400/5"
+								style={{
+									left: `${position(interval.from, domain)}%`,
+									width: `${(100 * (interval.to - interval.from)) / span}%`,
+								}}
+							/>
+						) : null}
 						<span
-							className="absolute inset-y-0 border-emerald-300/40 border-x bg-emerald-400/5"
-							style={{
-								left: `${position(interval.from, domain)}%`,
-								width: `${(100 * (interval.to - interval.from)) / span}%`,
-							}}
+							className="absolute inset-y-0 z-10 w-px bg-emerald-300/75"
+							style={{ left: `${position(ms, domain)}%` }}
 						/>
-					) : null}
-					<span
-						className="absolute inset-y-0 z-10 w-px bg-emerald-300/75"
-						style={{ left: `${position(ms, domain)}%` }}
-					/>
-				</div>
+					</div>
+				) : null}
 			</div>
 		</section>
 	);

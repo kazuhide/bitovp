@@ -724,3 +724,95 @@ it("shows findings beyond a short container clock without expanding preview righ
 		screen.getByRole("button", { name: /Black frames at 00:00:09/ }),
 	).toBeInTheDocument();
 });
+
+it("shows a lone phase reading at the origin without inventing a duration", async () => {
+	const user = userEvent.setup();
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url.includes("?series=")) {
+			const track = url.endsWith("track=1") ? 1 : 0;
+			return {
+				track,
+				streamIndex: track + 1,
+				durationMs: 0,
+				partial: false,
+				loudness: [],
+				phase: [{ atMs: 0, correlationMilli: track === 0 ? -320 : 750 }],
+			};
+		}
+		return {
+			...pending,
+			status: "FINISHED",
+			findings: [],
+			signalSummary: {
+				durationMs: 0,
+				audio: [1, 2].map((stream) => ({
+					track: { stream, isDolbyE: false },
+					loudnessSampleCount: 0,
+					phaseSampleCount: 1,
+				})),
+			},
+		};
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	await screen.findByText("-0.32");
+	expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+	expect(screen.queryByText("No measured timeline")).not.toBeInTheDocument();
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Audio stream" }),
+		"1",
+	);
+	await screen.findByText("0.75");
+	expect(screen.queryByText("-0.32")).not.toBeInTheDocument();
+	expect(document.querySelector('path[d*="NaN"]')).toBeNull();
+});
+
+it("does not let pagination cancel a saved finding refresh", async () => {
+	const user = userEvent.setup();
+	const updated = {
+		...finding,
+		reviewStatus: "CONFIRMED" as const,
+		reviewedAt: "2026-12-13T06:00:00Z",
+	};
+	const report = {
+		...pending,
+		status: "FINISHED" as const,
+		findings: [finding],
+		nextFindingCursor: "second",
+	};
+	let saved = false,
+		pages = 0;
+	let resume!: () => void;
+	const refresh = new Promise<void>((resolve) => {
+		resume = resolve;
+	});
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH") {
+			saved = true;
+			return updated;
+		}
+		if (url.includes("findingCursor")) {
+			pages++;
+			return { ...report, findings: [], nextFindingCursor: null };
+		}
+		if (!saved) return report;
+		await refresh;
+		return { ...report, findings: [updated] };
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	const next = await screen.findByRole("button", { name: "Load more" });
+	await user.selectOptions(
+		await screen.findByLabelText("Review status"),
+		"CONFIRMED",
+	);
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(next).toBeDisabled());
+	await user.click(next);
+	expect(pages).toBe(0);
+	resume();
+	await waitFor(() => expect(next).toBeEnabled());
+	expect(screen.getByLabelText("Review status")).toHaveValue("CONFIRMED");
+	await user.click(next);
+	await waitFor(() => expect(pages).toBe(1));
+});

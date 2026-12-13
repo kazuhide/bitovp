@@ -575,8 +575,10 @@ export function FileQcDetailClient({
 									<Button
 										variant="secondary"
 										size="sm"
-										disabled={detail.isFetchingNextPage}
-										onClick={() => detail.fetchNextPage()}
+										disabled={detail.isFetching}
+										onClick={() =>
+											detail.fetchNextPage({ cancelRefetch: false })
+										}
 									>
 										{t("fileQc.more")}
 									</Button>

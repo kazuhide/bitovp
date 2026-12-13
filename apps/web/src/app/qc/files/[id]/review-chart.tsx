@@ -61,7 +61,10 @@ export function ReviewChart({
 	cursor: number;
 }) {
 	const { t } = useT();
-	const { m, s, p, low, high } = useMemo(() => {
+	const traces = useMemo(() => {
+		// A timestamp at the origin can be the only measured point. Show its
+		// value and timestamp without assigning a duration or a scale to it.
+		if (domain.to <= domain.from) return null;
 		const m = data.loudness.map((row) => ({
 			atMs: row.atMs,
 			value: row.momentaryCentiLufs,
@@ -124,16 +127,18 @@ export function ReviewChart({
 								: t("fileQc.studio.unmeasured")}
 						</span>
 					</div>
-					<div className="relative mt-2 h-20 bg-zinc-950">
-						<div className="absolute inset-x-0 top-1/2 border-zinc-700 border-t border-dashed" />
-						<Trace path={m} secondary={s} />
-						<span className="absolute top-0 right-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
-							{high / 100}
-						</span>
-						<span className="absolute right-0 bottom-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
-							{low / 100}
-						</span>
-					</div>
+					{traces ? (
+						<div className="relative mt-2 h-20 bg-zinc-950">
+							<div className="absolute inset-x-0 top-1/2 border-zinc-700 border-t border-dashed" />
+							<Trace path={traces.m} secondary={traces.s} />
+							<span className="absolute top-0 right-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
+								{traces.high / 100}
+							</span>
+							<span className="absolute right-0 bottom-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
+								{traces.low / 100}
+							</span>
+						</div>
+					) : null}
 				</div>
 			) : null}
 			{data.phase.length > 0 ? (
@@ -149,16 +154,18 @@ export function ReviewChart({
 								: t("fileQc.studio.unmeasured")}
 						</span>
 					</div>
-					<div className="relative mt-2 h-12 bg-zinc-950">
-						<div className="absolute inset-x-0 bottom-0 h-1/2 border-red-400/40 border-t bg-red-950/20" />
-						<Trace path={p} />
-						<span className="absolute top-0 right-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
-							+1
-						</span>
-						<span className="absolute right-0 bottom-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
-							−1
-						</span>
-					</div>
+					{traces ? (
+						<div className="relative mt-2 h-12 bg-zinc-950">
+							<div className="absolute inset-x-0 bottom-0 h-1/2 border-red-400/40 border-t bg-red-950/20" />
+							<Trace path={traces.p} />
+							<span className="absolute top-0 right-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
+								+1
+							</span>
+							<span className="absolute right-0 bottom-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
+								−1
+							</span>
+						</div>
+					) : null}
 				</div>
 			) : null}
 		</>

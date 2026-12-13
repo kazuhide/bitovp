@@ -7,7 +7,7 @@ import {
 	FileSearch,
 	Film,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
@@ -16,6 +16,26 @@ import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import type { FileQcFindingItem } from "../file-qc-shared";
 import { clock } from "./review-clock";
 import { findingLabel } from "./review-label";
+
+function revealSelected(row: HTMLLIElement | null) {
+	const node = row?.parentElement;
+	if (!node || !row) return;
+	const reveal = () => {
+		const edge = node.getBoundingClientRect();
+		const bounds = row.getBoundingClientRect();
+		if (bounds.top < edge.top) node.scrollTop += bounds.top - edge.top;
+		else if (bounds.bottom > edge.bottom)
+			node.scrollTop += bounds.bottom - edge.bottom;
+	};
+	reveal();
+	// The preview and navigator share a grid row. Closing a video or
+	// changing language can shrink the list after selection.
+	if (typeof ResizeObserver === "undefined") return;
+	const observer = new ResizeObserver(reveal);
+	observer.observe(node);
+	observer.observe(row);
+	return () => observer.disconnect();
+}
 
 export function ReviewNavigator({
 	items,
@@ -47,16 +67,6 @@ export function ReviewNavigator({
 	const { t, locale } = useT();
 	const list = useRef<HTMLUListElement>(null);
 	const index = selected ? items.indexOf(selected) : -1;
-	useEffect(() => {
-		const node = list.current;
-		const row = node?.children[index];
-		if (!node || !row) return;
-		const edge = node.getBoundingClientRect();
-		const bounds = row.getBoundingClientRect();
-		if (bounds.top < edge.top) node.scrollTop += bounds.top - edge.top;
-		else if (bounds.bottom > edge.bottom)
-			node.scrollTop += bounds.bottom - edge.bottom;
-	}, [index]);
 	function navigate(next: number, focus = false) {
 		const item = items[next];
 		if (!item) return;
@@ -134,7 +144,10 @@ export function ReviewNavigator({
 							? Film
 							: FileSearch;
 					return (
-						<li key={item.id}>
+						<li
+							key={item.id}
+							ref={item === selected ? revealSelected : undefined}
+						>
 							<button
 								type="button"
 								aria-pressed={item === selected}

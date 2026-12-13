@@ -893,14 +893,25 @@ describe("the wiring, pinned by shape", () => {
 	});
 
 	it("the DB owns the sealed report before recoverable exports, a resume joins durable DB/file evidence first, and the default run id is not the wall-clock second (re-audit BLOCKER-3)", () => {
-		const reportExports = runner.slice(
-			runner.indexOf("const sealedRunReportFiles"),
-			runner.indexOf("export async function publishSealedRunReport("),
+		const report = readFileSync(
+			new URL("./run-report.ts", import.meta.url),
+			"utf8",
 		);
-		const publisher = runner.slice(
-			runner.indexOf("export async function publishSealedRunReport("),
-			runner.indexOf("export type RunReport ="),
+		const storage = readFileSync(
+			new URL("./runner-storage.ts", import.meta.url),
+			"utf8",
 		);
+		const stage = report.indexOf("const sealedRunReportFiles");
+		const publish = report.indexOf(
+			"export async function publishSealedRunReport(",
+		);
+		const format = report.indexOf("export function formatRunReport(");
+		expect(stage).toBeGreaterThanOrEqual(0);
+		expect(publish).toBeGreaterThan(stage);
+		expect(format).toBeGreaterThan(publish);
+		const reportExports = report.slice(stage, publish);
+		const publisher = report.slice(publish, format);
+		expect(runner).toContain("await publishSealedRunReport({");
 		expect(reportExports).toContain("report.seal.pending.");
 		expect(reportExports).toContain('randomBytes(12).toString("hex")');
 		expect(reportExports).toContain(
@@ -935,13 +946,15 @@ describe("the wiring, pinned by shape", () => {
 			/toISOString\(\)\.replace\(\/\[:\.\]\/g, "-"\)\.slice\(0, 19\)/,
 		);
 		// The image's commit is read before git (BLOCKER-3: no `.git` in the container).
-		expect(runner).toContain("process.env.BITOVP_COMMIT");
+		expect(runner).toContain("await collectRunFingerprint(config.prisma)");
+		expect(storage).toContain("process.env.BITOVP_COMMIT");
 		// The source identity rides on every outcome — over EVERY ingest, not
 		// just the first (review of this PR).
 		expect(runner).toMatch(
 			/sourceIdentity: await planSourceIdentity\(\s*plan,\s*sourceIdentityFor,\s*s3RoleBinding,?\s*\)/,
 		);
 		expect(runner).not.toContain("const ingest = plan.ingest[0];");
+		expect(storage).not.toContain("const ingest = plan.ingest[0];");
 		const roleSourceRefusal = resume.indexOf(
 			"S3 role source identity is needed to authorize a verification attempt",
 		);

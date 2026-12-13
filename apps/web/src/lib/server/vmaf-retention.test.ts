@@ -37,3 +37,20 @@ it("does not classify unrelated database failures as active QC work", () => {
 		}),
 	).toBeUndefined();
 });
+
+it("reports a conflicting Watch receipt at measurement start without exposing database details", async () => {
+	const constraint = "VmafJob_watchReceipt_fkey";
+	for (const meta of [
+		{ constraint },
+		{ field_name: `${constraint} (index)` },
+	]) {
+		const error = { code: "P2003", meta, message: "private database detail" };
+		expect(vmafRetentionConflict(error)).toBeUndefined();
+		const response = routeError(error);
+		expect(response.status).toBe(409);
+		const body = await response.json();
+		expect(body.details.code).toBe("WATCH_UPLOAD_CHANGED");
+		expect(body.error).toMatch(/source/);
+		expect(body.error).not.toMatch(/private|_fkey/);
+	}
+});

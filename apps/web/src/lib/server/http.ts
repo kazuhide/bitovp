@@ -97,7 +97,15 @@ export function routeError(err: unknown) {
 			{ code },
 		);
 	}
-	if (foreignKeyConstraint(err) === "WatchedObject_pendingS3Handoff_fkey") {
+	const constraint = foreignKeyConstraint(err);
+	if (constraint === "VmafJob_watchReceipt_fkey") {
+		return jsonError(
+			409,
+			"The Watch Folder upload history changed. Check the source and its latest job before starting a measurement.",
+			{ code: "WATCH_UPLOAD_CHANGED" },
+		);
+	}
+	if (constraint === "WatchedObject_pendingS3Handoff_fkey") {
 		return jsonError(
 			409,
 			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",

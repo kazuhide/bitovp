@@ -145,6 +145,10 @@ function activeReservations(ruleId: string): Prisma.WatchedObjectWhereInput {
 	};
 }
 
+// Let another key use the slot even at capacity one. Stop after two
+// failed checks so a provider outage cannot stall the whole event inbox.
+const MAX_DEFERRED_EVENT_KEYS = 2;
+
 const WATCH_OBJECT_ORDER = [
 	{ createdAt: "asc" },
 	{ id: "asc" },
@@ -453,7 +457,10 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		return { seen, nextCursor: cursor ?? null };
 	}
 
-	async function nextEventObject(rule: WatchRuleWithTemplate) {
+	async function nextEventObject(
+		rule: WatchRuleWithTemplate,
+		deferredKeys: string[],
+	) {
 		const active = await deps.prisma.watchedObject.findMany({
 			where: activeReservations(rule.id),
 			select: { objectKey: true },
@@ -464,10 +471,20 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				watchRuleId: rule.id,
 				state: "STABLE",
 				// A blocked upload of one key must not hide other eligible keys.
-				objectKey: { notIn: active.map(({ objectKey }) => objectKey) },
+				encodingJobId: null,
+				objectKey: {
+					notIn: [...active.map(({ objectKey }) => objectKey), ...deferredKeys],
+				},
 			},
-			orderBy: WATCH_OBJECT_ORDER,
-			select: { id: true, objectKey: true, size: true, s3Event: true },
+			// Revisit older untouched receipts first, across workers and restarts.
+			orderBy: [{ updatedAt: "asc" }, ...WATCH_OBJECT_ORDER],
+			select: {
+				id: true,
+				objectKey: true,
+				size: true,
+				s3Event: true,
+				updatedAt: true,
+			},
 		});
 	}
 
@@ -607,8 +624,16 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			...rule,
 			azureOutputAccounts,
 		});
-		for (let attempt = 0; attempt < rule.maxConcurrentJobs; attempt++) {
-			const candidate = eventMode ? await nextEventObject(rule) : null;
+		const deferredKeys: string[] = [];
+		let firstFailure: unknown;
+		for (
+			let attempt = 0;
+			attempt < rule.maxConcurrentJobs + deferredKeys.length;
+			attempt++
+		) {
+			const candidate = eventMode
+				? await nextEventObject(rule, deferredKeys)
+				: null;
 			const object = eventMode
 				? candidate
 				: (await claimStableWatchObjects(deps.prisma, rule.id))[0];
@@ -648,11 +673,39 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			if (candidate) {
 				// HEAD does not reserve capacity. Leave transient failures in the
 				// durable STABLE inbox so the wake pump can retry them.
-				const verification = await verifyEventCandidate(
-					rule,
-					candidate,
-					deps.headObject,
-				);
+				let verification: Awaited<ReturnType<typeof verifyEventCandidate>>;
+				try {
+					verification = await verifyEventCandidate(
+						rule,
+						candidate,
+						deps.headObject,
+					);
+				} catch (error) {
+					// Verification has not reserved a slot. Rotate only the
+					// exact unclaimed receipt we read. Another worker may have
+					// admitted it while the provider request was outstanding.
+					await deps.prisma.watchedObject.updateMany({
+						where: {
+							id: candidate.id,
+							watchRuleId: rule.id,
+							state: "STABLE",
+							encodingJobId: null,
+							updatedAt: candidate.updatedAt,
+						},
+						data: {
+							updatedAt: new Date(
+								Math.max(
+									candidate.updatedAt.getTime() + 1,
+									deps.now().getTime(),
+								),
+							),
+						},
+					});
+					if (!deferredKeys.length) firstFailure = error;
+					deferredKeys.push(candidate.objectKey);
+					if (deferredKeys.length >= MAX_DEFERRED_EVENT_KEYS) break;
+					continue;
+				}
 				if (verification) {
 					errors += await finishUnsubmittedObject(rule, object, verification);
 					continue;
@@ -752,6 +805,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				errors += recorded;
 			}
 		}
+		// Keep the wake pump's failure signal even if a different key succeeded.
+		if (deferredKeys.length) throw firstFailure;
 		return { submitted, errors };
 	}
 
@@ -761,21 +816,32 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
+		const interrupted: unknown[] = [];
 		if (deps.enqueueEventJob) {
 			const pendingJobs = await deps.prisma.watchedObject.findMany({
 				where: { watchRuleId: ruleId, ...LINKED_QUEUED_WATCH_OBJECT },
 				select: { id: true, encodingJobId: true, objectKey: true },
 			});
 			for (const { id, encodingJobId, objectKey } of pendingJobs) {
-				if (
-					encodingJobId &&
-					(await prepareHandoff(ruleId, id, objectKey, encodingJobId)) ===
+				if (!encodingJobId) continue;
+				try {
+					if (
+						(await prepareHandoff(ruleId, id, objectKey, encodingJobId)) !==
 						"READY"
-				)
-					await handoffLinkedJob(ruleId, objectKey, encodingJobId);
+					)
+						continue;
+				} catch (error) {
+					// The linked job keeps its reservation. Its source check
+					// must not strand unrelated keys in other available slots.
+					interrupted.push(error);
+					continue;
+				}
+				await handoffLinkedJob(ruleId, objectKey, encodingJobId);
 			}
 		}
-		if (rule.eventEnabled) return submitStable(rule);
+		const result = rule.eventEnabled ? await submitStable(rule) : undefined;
+		if (interrupted.length) throw interrupted[0];
+		return result;
 	}
 
 	async function recoverEventRules() {

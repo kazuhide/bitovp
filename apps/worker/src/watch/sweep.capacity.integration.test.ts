@@ -1520,6 +1520,166 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			}
 		});
 
+		it.each([
+			"GCS_PUBSUB",
+			"AZURE_EVENT_GRID",
+		] as const)("admits a healthy %s key at capacity one while an older HEAD times out", async (mode) => {
+			const { rule } = await fixture(1, [], mode);
+			const azure = mode === "AZURE_EVENT_GRID";
+			const s3Event = azure
+				? { provider: "AZURE_BLOB", accountName: "sample", etag: "0x123" }
+				: { provider: "GCS_SERVICE_ACCOUNT", generation: "123" };
+			const keys = ["slow.mp4", "ready.mp4"];
+			await first.watchedObject.createMany({
+				data: keys.map((objectKey, index) => ({
+					watchRuleId: rule.id,
+					objectKey,
+					state: "STABLE" as const,
+					size: 200n,
+					contentId: "upload",
+					s3Event,
+					createdAt: new Date(now.getTime() + index),
+					updatedAt: now,
+				})),
+			});
+			const submitPlan = vi.fn(queueEventJob(first));
+			const listPage = vi.fn(async () => ({ objects: [] }));
+			let unavailable = true;
+			const seen: string[] = [];
+			const dispatch = createWatchSweep({
+				prisma: first,
+				submitPlan,
+				listPage,
+				headObject: async ({ key }) => {
+					seen.push(key);
+					if (key === "slow.mp4" && unavailable)
+						throw new Error("HEAD timed out");
+					return azure
+						? { size: 200, etag: '"0x123"' }
+						: { size: 200, generation: "123" };
+				},
+				now: () => now,
+				uuid: randomUUID,
+			});
+			await expect(dispatch.processEventRule(rule.id)).rejects.toThrow(
+				"HEAD timed out",
+			);
+			expect(seen).toEqual(keys);
+			const receipts = () =>
+				first.watchedObject.findMany({
+					where: { watchRuleId: rule.id },
+					orderBy: { createdAt: "asc" },
+				});
+			const [slow, ready] = await receipts();
+			expect(slow).toMatchObject({
+				state: "STABLE",
+				encodingJobId: null,
+				s3Event,
+				error: null,
+			});
+			expect(ready).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: expect.any(String),
+			});
+			await dispatch.processEventRule(rule.id);
+			expect(seen).toEqual(keys);
+			if (!ready?.encodingJobId) throw new Error("Missing admitted job");
+			await first.encodingJob.update({
+				where: { id: ready.encodingJobId },
+				data: { status: "FINISHED" },
+			});
+			unavailable = false;
+			await dispatch.recoverEventRules();
+			expect((await receipts())[0]).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: expect.any(String),
+			});
+			expect(submitPlan).toHaveBeenCalledTimes(2);
+			expect(listPage).not.toHaveBeenCalled();
+		});
+
+		it("rotates a bounded page of unreachable event keys across workers", async () => {
+			const keys = ["first.mp4", "second.mp4", "ready.mp4"];
+			const { rule } = await fixture(1, keys, "AWS_S3_EVENT");
+			const seen: string[] = [];
+			const dispatch = (prisma: AppPrismaClient) =>
+				createWatchSweep({
+					prisma,
+					submitPlan: queueEventJob(prisma),
+					listPage: async () => ({ objects: [] }),
+					headObject: async ({ key }) => {
+						seen.push(key);
+						if (key !== "ready.mp4") throw new Error("HEAD unavailable");
+						return { size: 200, etag: eventEtag, versionId: "version-2" };
+					},
+					now: () => now,
+					uuid: randomUUID,
+				});
+			await expect(dispatch(first).processEventRule(rule.id)).rejects.toThrow(
+				"HEAD unavailable",
+			);
+			expect(seen).toEqual(keys.slice(0, 2));
+			await expect(
+				dispatch(second).processEventRule(rule.id),
+			).resolves.toMatchObject({ submitted: 1 });
+			expect(seen).toEqual(keys);
+			expect(
+				await first.watchedObject.count({
+					where: { watchRuleId: rule.id, state: "STABLE", encodingJobId: null },
+				}),
+			).toBe(2);
+		});
+
+		it("keeps an interrupted linked event intact while filling another free slot", async () => {
+			const { rule, objects } = await fixture(
+				2,
+				["linked.mp4", "ready.mp4"],
+				"AWS_S3_EVENT",
+			);
+			const [linked, ready] = objects;
+			if (!linked || !ready) throw new Error("Missing test inputs");
+			const job = await createWatchEncodingJob(
+				first,
+				{
+					name: "Synthetic event job",
+					status: "QUEUED",
+					plan: {},
+					stepLog: {},
+				},
+				linked.id,
+				"EVENT",
+			);
+			const enqueueEventJob = vi.fn(async () => {});
+			const dispatch = createWatchSweep({
+				prisma: first,
+				submitPlan: queueEventJob(first),
+				enqueueEventJob,
+				listPage: async () => ({ objects: [] }),
+				headObject: async ({ key }) => {
+					if (key === "linked.mp4") throw new Error("HEAD unavailable");
+					return { size: 200, etag: eventEtag, versionId: "version-1" };
+				},
+				now: () => now,
+				uuid: randomUUID,
+			});
+			await expect(dispatch.processEventRule(rule.id)).rejects.toThrow(
+				"HEAD unavailable",
+			);
+			expect(
+				await first.watchedObject.findUnique({ where: { id: linked.id } }),
+			).toMatchObject({ state: "SUBMITTED", encodingJobId: job.id });
+			const current = await first.watchedObject.findUniqueOrThrow({
+				where: { id: ready.id },
+			});
+			expect(current).toMatchObject({
+				state: "SUBMITTED",
+				encodingJobId: expect.any(String),
+			});
+			expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(
+				current.encodingJobId,
+			);
+		});
+
 		it("recovers a transient S3 failure without claiming a stale or deleted version", async () => {
 			const { objects, rule } = await fixture(
 				3,

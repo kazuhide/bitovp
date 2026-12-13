@@ -329,6 +329,13 @@ Check the remote encoding and output paths first. Stop any remaining
 provider work and confirm it has stopped before retrying. Recovery does
 not submit a replacement encoding.
 
+If a storage check times out before event admission, the upload stays
+`STABLE` and moves behind other waiting keys. After two transient
+verification failures in one pass the worker leaves the remaining checks
+to the next pass. A failed wake can therefore coincide with a successful
+submission for another key. Check the individual receipts before retrying.
+A linked job keeps its existing slot while its source remains unavailable.
+
 A Watch Folder polling page has a 15-second deadline including connection
 setup. The storage client also receives a five-second request timeout.
 When the deadline expires, the worker discards late results, disposes of

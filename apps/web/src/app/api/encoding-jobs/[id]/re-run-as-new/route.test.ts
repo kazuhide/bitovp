@@ -12,6 +12,7 @@ const profileFindMany = vi.fn(async () => []);
 const findUnique = vi.fn();
 const create = vi.fn();
 const update = vi.fn();
+const updateMany = vi.fn();
 const getAccount = vi.fn();
 const queueAdd = vi.fn();
 const credentialFindMany = vi.fn(
@@ -23,7 +24,7 @@ vi.mock("@/lib/server/context", () => ({
 		prisma: {
 			appSetting: { findUnique: async () => ({ value: { qcVmaf: true } }) },
 			vmafExecutionProfile: { findMany: profileFindMany },
-			encodingJob: { findUnique, create, update },
+			encodingJob: { findUnique, create, update, updateMany },
 			credential: { findMany: credentialFindMany },
 		},
 		bitmovinAccounts: { get: getAccount },
@@ -321,9 +322,15 @@ describe("POST /api/encoding-jobs/[id]/re-run-as-new", () => {
 		const res = await POST(req(), params);
 		expect(res.status).toBe(500);
 		// The NEW row is recovered to ERROR, not the source.
-		expect(update).toHaveBeenCalledWith(
+		expect(update).not.toHaveBeenCalled();
+		expect(updateMany).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { id: NEW_ID },
+				where: {
+					id: NEW_ID,
+					status: "QUEUED",
+					queueGeneration: 0,
+					attemptClaimedAt: null,
+				},
 				data: expect.objectContaining({ status: "ERROR" }),
 			}),
 		);

@@ -17,6 +17,7 @@ import {
 import type { getOrchestratorQueue } from "@/lib/server/queue";
 import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 import { readFeatureFlags } from "./feature-flags";
+import { unclaimedVodAttempt } from "./vod-enqueue";
 import { validateVodInputPreparation } from "./vod-input-preparation";
 
 /**
@@ -182,8 +183,8 @@ export async function reRunJob(
 			);
 		},
 		markEnqueueFailed: async (jobId) => {
-			await deps.prisma.encodingJob.update({
-				where: { id: jobId },
+			await deps.prisma.encodingJob.updateMany({
+				where: unclaimedVodAttempt(jobId, 0),
 				data: { status: "ERROR", error: "Enqueue failed — retry the job" },
 			});
 		},

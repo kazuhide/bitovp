@@ -24,6 +24,7 @@ const credentials = vi.fn();
 const templates = vi.fn();
 const accepted = vi.fn();
 const enqueue = vi.fn();
+const compensate = vi.fn();
 const confirm = vi.fn();
 const transaction = vi.fn();
 const tx = {
@@ -41,6 +42,7 @@ const prisma = {
 	appSetting: { findUnique: async () => ({ value: { qcVmaf: true } }) },
 	createRequest: { findFirst: accepted },
 	encodingJob: {
+		updateMany: compensate,
 		findUnique: async () => ({ id: jobId, status: "RUNNING" }),
 		findUniqueOrThrow: async () => ({ id: jobId, status: "QUEUED" }),
 	},
@@ -310,4 +312,31 @@ it.each([
 	);
 	expect(transaction).not.toHaveBeenCalled();
 	expect(enqueue).not.toHaveBeenCalled();
+});
+
+it("does not acknowledge a lost queue response even when the worker has claimed the Work Order job", async () => {
+	const digest = await validDigest();
+	enqueue.mockRejectedValueOnce(new Error("response lost after acceptance"));
+	compensate.mockResolvedValue({ count: 0 });
+	const first = await post(digest);
+	expect(first.status).toBe(500);
+	expect(compensate).toHaveBeenCalledWith({
+		where: {
+			id: jobId,
+			status: "QUEUED",
+			queueGeneration: 0,
+			attemptClaimedAt: null,
+		},
+		data: expect.objectContaining({ status: "ERROR" }),
+	});
+	expect(confirm).not.toHaveBeenCalled();
+	accepted.mockResolvedValue({ requestSha256: digest, resourceId: jobId });
+	const replay = await post(digest);
+	expect(replay.status).toBe(200);
+	const body = await replay.json();
+	expect(body).toMatchObject({ id: jobId, replayed: true });
+	expect(body.enqueueConfirmed).not.toBe(true);
+	expect(enqueue).toHaveBeenCalledOnce();
+	expect(tx.encodingJob.create).toHaveBeenCalledOnce();
+	expect(confirm).not.toHaveBeenCalled();
 });

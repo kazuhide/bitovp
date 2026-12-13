@@ -1057,6 +1057,8 @@ describe("POST /api/encoding-jobs — the verification key (EV-01)", () => {
 			where: {
 				id: "00000000-0000-4000-8000-0000000000aa",
 				status: "QUEUED",
+				queueGeneration: 0,
+				attemptClaimedAt: null,
 			},
 			data: { status: "ERROR", error: "Enqueue failed — retry the job" },
 		});

@@ -16,6 +16,10 @@ import {
 	serverPlanValidationOptions,
 } from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
+import {
+	unclaimedVodAttempt,
+	unconfirmedVodEnqueue,
+} from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
@@ -196,11 +200,11 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				},
 			);
 		} catch (enqueueErr) {
-			// Leave the row recoverable instead of stranding it in QUEUED.
-			await ctx.prisma.encodingJob.update({
-				where: { id },
+			const reverted = await ctx.prisma.encodingJob.updateMany({
+				where: unclaimedVodAttempt(id, row.queueGeneration + 1),
 				data: { status: "ERROR", error: "Enqueue failed — retry again" },
 			});
+			if (reverted.count === 0) return unconfirmedVodEnqueue();
 			throw enqueueErr;
 		}
 		return NextResponse.json({ id, status: "QUEUED" });

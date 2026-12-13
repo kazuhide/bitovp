@@ -500,15 +500,56 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
-	it("marks the row ERROR again when enqueue fails", async () => {
-		findUnique.mockResolvedValueOnce({ id: ID, status: "ERROR", stepLog: [] });
+	it("returns a failed enqueue to ERROR only for this still-unclaimed retry", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration: 7,
+			stepLog: [],
+		});
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
 		const res = await POST(req(), params);
 		expect(res.status).toBe(500);
-		expect(update).toHaveBeenCalledWith(
-			expect.objectContaining({
-				data: expect.objectContaining({ status: "ERROR" }),
-			}),
-		);
+		expect(updateMany).toHaveBeenNthCalledWith(2, {
+			where: {
+				id: ID,
+				status: "QUEUED",
+				queueGeneration: 8,
+				attemptClaimedAt: null,
+			},
+			data: expect.objectContaining({ status: "ERROR" }),
+		});
+		expect(update).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ status: "RUNNING", queueGeneration: 8, attemptClaimedAt: new Date() },
+		{ status: "FINISHED", queueGeneration: 8, attemptClaimedAt: null },
+		{ status: "QUEUED", queueGeneration: 9, attemptClaimedAt: null },
+		{ status: "QUEUED", queueGeneration: 8, attemptClaimedAt: new Date() },
+	])("does not overwrite $status generation $queueGeneration if the queue acknowledgement is lost", async (current) => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration: 7,
+			stepLog: [],
+		});
+		queueAdd.mockRejectedValueOnce(new Error("lost acknowledgement"));
+		updateMany
+			.mockResolvedValueOnce({ count: 1 })
+			.mockImplementationOnce(({ where }) => ({
+				count: Object.entries(where).every(
+					([key, value]) => Reflect.get({ id: ID, ...current }, key) === value,
+				)
+					? 1
+					: 0,
+			}));
+		const res = await POST(req(), params);
+		expect(res.status).toBe(500);
+		expect(await res.json()).toMatchObject({
+			details: { code: "QUEUE_ACK_UNCONFIRMED" },
+		});
+		expect(updateMany).toHaveBeenCalledTimes(2);
+		expect(update).not.toHaveBeenCalled();
 	});
 });

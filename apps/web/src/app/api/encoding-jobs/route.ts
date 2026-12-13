@@ -75,6 +75,7 @@ import {
 	verificationKeyPairComplete,
 	verificationReplay,
 } from "@/lib/server/verification-key";
+import { unclaimedVodAttempt } from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
 import type { WorkOrderAdmission } from "@/lib/server/work-order-batch";
@@ -612,7 +613,7 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 				// Recovery may have canceled the durable row while queue.add was in
 				// flight. Only the original QUEUED state may become ERROR.
 				await ctx.prisma.encodingJob.updateMany({
-					where: { id: jobId, status: "QUEUED" },
+					where: unclaimedVodAttempt(jobId, 0),
 					data: { status: "ERROR", error: "Enqueue failed — retry the job" },
 				});
 			},

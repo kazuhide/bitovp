@@ -64,6 +64,7 @@ beforeEach(() => {
 	findUnique.mockResolvedValue({
 		id: JOB_ID,
 		status: "QC_FAILED",
+		queueGeneration: 2,
 		stepLog: BLOCKED_LOG,
 	});
 	updateMany.mockResolvedValue({ count: 1 });
@@ -123,7 +124,7 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		const body = (await res.json()) as { status: string; overriddenAt: string };
 		expect(body.status).toBe("QUEUED");
 		expect(updateMany).toHaveBeenCalledWith({
-			where: { id: JOB_ID, status: "QC_FAILED" },
+			where: { id: JOB_ID, status: "QC_FAILED", queueGeneration: 2 },
 			data: expect.objectContaining({
 				status: "QUEUED",
 				queueGeneration: { increment: 1 },
@@ -159,11 +160,56 @@ describe("POST /api/encoding-jobs/[id]/qc-override", () => {
 		const [req, params] = request();
 		const res = await POST(req, params);
 		expect(res.status).toBe(500);
-		expect(update).toHaveBeenCalledWith({
-			where: { id: JOB_ID },
+		expect(update).not.toHaveBeenCalled();
+		expect(updateMany).toHaveBeenNthCalledWith(2, {
+			where: {
+				id: JOB_ID,
+				status: "QUEUED",
+				queueGeneration: 3,
+				attemptClaimedAt: null,
+			},
 			data: expect.objectContaining({
 				status: "QC_FAILED",
 				qcOverriddenAt: null,
+			}),
+		});
+		expect(auditCreate).toHaveBeenNthCalledWith(2, {
+			data: expect.objectContaining({
+				statusCode: 500,
+				actor: ACTOR,
+				response: expect.objectContaining({ id: JOB_ID, reverted: true }),
+			}),
+		});
+	});
+
+	it("preserves an override taken by the worker and records the lost acknowledgement accurately", async () => {
+		queueAdd.mockRejectedValueOnce(new Error("acknowledgement lost"));
+		updateMany
+			.mockResolvedValueOnce({ count: 1 })
+			.mockResolvedValueOnce({ count: 0 });
+		const [req, params] = request();
+		const res = await POST(req, params);
+		expect(res.status).toBe(500);
+		expect(await res.json()).toMatchObject({
+			details: { code: "QUEUE_ACK_UNCONFIRMED" },
+		});
+		expect(update).not.toHaveBeenCalled();
+		expect(updateMany).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({
+				where: {
+					id: JOB_ID,
+					status: "QUEUED",
+					queueGeneration: 3,
+					attemptClaimedAt: null,
+				},
+			}),
+		);
+		expect(auditCreate).toHaveBeenNthCalledWith(2, {
+			data: expect.objectContaining({
+				actor: ACTOR,
+				statusCode: 500,
+				response: expect.objectContaining({ id: JOB_ID, reverted: false }),
 			}),
 		});
 	});

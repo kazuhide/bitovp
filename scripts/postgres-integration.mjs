@@ -433,7 +433,12 @@ export async function runIntegrationTests(
 						"vitest",
 						"run",
 						...Object.keys(group.files),
-						"--maxWorkers=2",
+						// Web reset tests run SERIALIZABLE scans across shared tables.
+						// Another file writing a different tenant can still abort a
+						// reset at commit. Keep concurrency within each race test.
+						group.workspace === "@bitovp/web"
+							? "--maxWorkers=1"
+							: "--maxWorkers=2",
 						// The console reporter includes errors from nested suite hooks.
 						"--reporter=default",
 						"--reporter=json",

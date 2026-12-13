@@ -383,7 +383,14 @@ test("runs each selected package and validates its actual report before continui
 				assert.equal(options.env.TEMP, temporary);
 				assert.equal(command, "pnpm");
 				assert.equal(args[1], group.workspace);
-				assert(args.includes("--maxWorkers=2"));
+				assert.deepEqual(
+					args.filter((arg) => arg.startsWith("--maxWorkers=")),
+					[
+						group.workspace === "@bitovp/web"
+							? "--maxWorkers=1"
+							: "--maxWorkers=2",
+					],
+				);
 				for (const file of Object.keys(group.files))
 					assert(args.includes(file));
 				assert.equal(

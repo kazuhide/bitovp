@@ -3201,6 +3201,18 @@ export const en = {
 			retry: "Retry",
 			scope: "Times relative to each file’s start",
 		},
+		evidence: {
+			title: "Visual evidence",
+			show: "Show visual evidence",
+			hide: "Hide visual evidence",
+			matches: "Loaded matches with images · {count}",
+			duration: "Duration excluding overlaps",
+			previous: "Previous images",
+			next: "Next images",
+			failed: "Image unavailable",
+			seconds: "{value} s",
+			compare: "Compare {name} at {time} with input",
+		},
 		pcm: {
 			levels: "Channel peaks",
 			loudest: "Highest peak",

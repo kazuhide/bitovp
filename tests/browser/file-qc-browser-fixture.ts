@@ -946,6 +946,46 @@ COMMIT;`);
 				.update(await bytes.body())
 				.digest("hex"),
 		).toBe(result.thumbnailSha256);
+
+		const evidence = page.getByRole("region", {
+			name: "Visual evidence",
+			exact: true,
+		});
+		const images = evidence.locator("img");
+		const show = evidence.getByRole("button", {
+			name: "Show visual evidence",
+			exact: true,
+		});
+		await expect(show).toHaveAttribute("aria-expanded", "false");
+		await expect(images).toHaveCount(0);
+		// The single finding covers [500, 1200) ms.
+		await expect(
+			evidence.getByText("00:00:00.700", { exact: true }),
+		).toBeVisible();
+		await show.click();
+		const hide = evidence.getByRole("button", {
+			name: "Hide visual evidence",
+			exact: true,
+		});
+		await expect(hide).toHaveAttribute("aria-expanded", "true");
+		await expect(images).toHaveCount(1);
+		const tile = evidence.locator("button[aria-pressed]");
+		await expect(tile).toHaveAttribute("aria-pressed", "true");
+		await expect(tile).toContainText("00:00:00.500");
+		const tileImage = tile.locator("img");
+		await expect(tileImage).toHaveAttribute("src", source);
+		await expect(tileImage).toBeVisible();
+		await expect(thumbnail).toHaveCount(1);
+		await slider.press("Home");
+		await expect(slider).toHaveValue("0");
+		await tile.click();
+		await expect(tile).toHaveAttribute("aria-pressed", "true");
+		await expect(slider).toHaveValue(String(PREVIEW.startSeconds * 1000));
+		await expect(tileImage).toHaveJSProperty("naturalWidth", 160);
+		await hide.click();
+		await expect(show).toHaveAttribute("aria-expanded", "false");
+		await expect(images).toHaveCount(0);
+
 		const preview = page.getByRole("button", {
 			name: "Preview finding interval",
 		});

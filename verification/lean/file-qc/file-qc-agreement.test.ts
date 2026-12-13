@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { evidenceDurationMs } from "../../../apps/web/src/app/qc/files/[id]/review-coverage";
 import {
 	type FrameGrid,
 	stepReviewFrame,
@@ -114,6 +115,7 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	evidenceDurationMs: { startMs: number; endMs: number }[];
 	reviewFrameStep: {
 		grid: FrameGrid;
 		startUs: number;
@@ -220,6 +222,11 @@ function decodeCheck({
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "evidenceDurationMs":
+			return evidenceDurationMs(entry.input.map(({ startMs, endMs }) => ({
+				from: startMs,
+				to: endMs,
+			})));
 		case "reviewFrameStep": {
 			const { grid, startUs, endUs, currentUs, direction } = entry.input;
 			const step = stepReviewFrame(
@@ -354,6 +361,51 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+test("evidence duration matches the distinct covered milliseconds", () => {
+	type Intervals = InputByOperation["evidenceDurationMs"];
+	const cases: Request[] = [];
+	const expected: (number | null)[] = [];
+	function add(intervals: Intervals, duration: number | null) {
+		cases.push(request("evidenceDurationMs", intervals));
+		expected.push(duration);
+	}
+
+	// All ordered lists up to four intervals with endpoints in [0, 5].
+	function enumerate(intervals: Intervals, earliest: number) {
+		const points = new Set<number>();
+		for (const { startMs, endMs } of intervals) {
+			for (let ms = startMs; ms < endMs; ms++) points.add(ms);
+		}
+		add(intervals, points.size);
+		if (intervals.length === 4) return;
+		for (let startMs = earliest; startMs < 5; startMs++) {
+			for (let endMs = startMs + 1; endMs <= 5; endMs++) {
+				enumerate([...intervals, { startMs, endMs }], startMs);
+			}
+		}
+	}
+	enumerate([], 0);
+	assert.equal(cases.length, 8_157);
+
+	const max = Number.MAX_SAFE_INTEGER;
+	add([{ startMs: 0, endMs: max - 1 }, { startMs: 1, endMs: max }], max);
+	add([{ startMs: 0, endMs: max - 2 }, { startMs: max - 1, endMs: max }], max - 1);
+	add([{ startMs: -1, endMs: 1 }], null);
+	add([{ startMs: 1, endMs: 1 }], null);
+	add([{ startMs: 1, endMs: 0 }], null);
+	add([{ startMs: 2, endMs: 3 }, { startMs: 0, endMs: 1 }], null);
+	add([
+		{ startMs: 0, endMs: max },
+		{ startMs: 10, endMs: 11 },
+		{ startMs: 9, endMs: 12 },
+	], null);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.equal(answers[i], expected[i], JSON.stringify(entry));
+		assert.equal(evaluateInTypeScript(entry), expected[i], JSON.stringify(entry));
+	}
+});
 
 test("frame steps agree on rational boundaries and clipped first and last frames", () => {
 	const cases: Request[] = [];

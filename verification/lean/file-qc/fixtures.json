@@ -77,5 +77,28 @@
     "operation": "pcmPeak",
     "input": [2147483647, 0, -2147483648],
     "expected": {"sample": -2147483648, "offset": 2}
+  },
+  {
+    "name": "Empty evidence has zero covered milliseconds",
+    "operation": "evidenceDurationMs",
+    "input": [],
+    "expected": 0
+  },
+  {
+    "name": "A nested range does not move the covered end backwards",
+    "operation": "evidenceDurationMs",
+    "input": [
+      {"startMs": 5, "endMs": 15},
+      {"startMs": 6, "endMs": 8},
+      {"startMs": 12, "endMs": 20},
+      {"startMs": 21, "endMs": 22}
+    ],
+    "expected": 16
+  },
+  {
+    "name": "Unsorted evidence invalidates the entire duration",
+    "operation": "evidenceDurationMs",
+    "input": [{"startMs": 2, "endMs": 4}, {"startMs": 1, "endMs": 5}],
+    "expected": null
   }
 ]

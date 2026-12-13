@@ -8,6 +8,7 @@ import FileQc.ProvenanceAndRemediation
 import FileQc.PublicationFence
 import FileQc.ReferenceDiff
 import FileQc.ReviewAudio
+import FileQc.ReviewCoverage
 import FileQc.ReviewFrames
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation

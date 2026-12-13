@@ -41,6 +41,7 @@ positive denominator. Intervals use integer milliseconds and denote
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
+| `evidenceDurationMs` | Ordered array of half-open `[startMs, endMs)` intervals | Milliseconds in the union, zero for no intervals, or `null` for invalid bounds or ordering |
 | `reviewFrameStep` | `grid` with `num`, `den` and `count`, half-open `[startUs, endUs)`, `currentUs` and `direction` (−1 or 1) | Adjacent zero-based `index` and seek target `timeUs`, or `null` |
 | `pcmExtrema` | Array of signed integer PCM samples in one physical channel and display column | Observed `min` and `max`, or `null` for an empty column |
 | `pcmPeak` | Ordered signed integer PCM samples in one channel of the selected window | First signed `sample` with maximal magnitude and its zero-based `offset`, or `null` for an empty window |
@@ -169,6 +170,21 @@ window has no peak. The agreement suite compares the browser's forward
 scan with the Lean right fold and an independent maximum and first-index
 lookup. The proof starts after decoding and window selection. It covers
 sample peaks only, without estimating intersample peaks or loudness.
+
+## Timed evidence coverage
+
+Intervals must have nonnegative, nondecreasing starts and strictly larger
+ends. The scan tracks the greatest end encountered. Each new interval adds
+only its portion beyond that end. Repeated or nested intervals add nothing,
+and gaps contribute no time. The result measures the supplied evidence
+intervals only.
+
+Lean proves that the duration equals the length of a list containing each
+covered millisecond exactly once and no other points. The list exists only
+in the proof. Both executables scan the intervals without expanding them
+into individual milliseconds. The running total fits the safe integer range.
+The agreement test independently enumerates covered points on a small
+timeline and checks large endpoints separately.
 
 ## Video review
 

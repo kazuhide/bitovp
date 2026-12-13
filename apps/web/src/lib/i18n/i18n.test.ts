@@ -231,7 +231,8 @@ describe("catalogue parity", () => {
 		// Measured after adding input stream and waveform controls.
 		// Measured after adding video comparison controls.
 		// Measured after adding physical channel peak controls.
-		pinWithDriftAid(short.size, 4299, "short");
+		// Visual evidence controls, interval coverage and unavailable images.
+		pinWithDriftAid(short.size, 4308, "short");
 	});
 
 	/**

@@ -18,6 +18,23 @@ provide Live Units or a sum across overlapping labels.
 For failures, use the job/channel lists and system queue status rather than
 assuming the usage dashboard is an incident monitor.
 
+## Browse visual evidence in File QC
+
+Open a finished report in **File QC** (`/qc/files`) and choose **Show visual
+evidence** below the monitor. Up to six saved images appear in time order.
+Select an image to move the timeline and finding details to its start.
+Use the left and right arrows on an image to step across pages. The page
+buttons select the first image in the adjacent group. **A/B** opens the
+linked video comparison where available. Browsing images alone loads no
+video.
+
+The count and duration cover **loaded findings with an image and a timed
+interval** matching the current filters. A shared millisecond counts once,
+even when the findings appear on different pages. An unavailable image
+keeps its timing and shows an error. Use **Open only** to exclude reviewed
+findings. Ignored regions and review decisions still follow the report
+rules. This display does not recalculate the verdict.
+
 ## Compare video in File QC
 
 Open a finished output in **File QC** (`/qc/files`) and select a timed video

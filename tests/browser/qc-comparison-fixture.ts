@@ -9,6 +9,7 @@ import {
 	type TestInfo,
 } from "@playwright/test";
 import { messagesFor } from "../../apps/web/src/lib/i18n";
+import type { QC_BROWSER_STAGES } from "./diagnostics";
 import { expectUsableAction, withLargeText } from "./layout-geometry";
 import { verifyOutputComparisonBrowser } from "./output-comparison-fixture";
 import {
@@ -892,6 +893,10 @@ export async function verifyQcComparisonBrowser(
 	storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
 	info: TestInfo,
 ) {
+	const stage = (description: (typeof QC_BROWSER_STAGES)[number]) => {
+		info.annotations.push({ type: "smoke-stage", description });
+	};
+	stage("qc-setup");
 	const bytes = readFileSync(
 		new URL("./fixtures/qc-comparison-synthetic.mp4", import.meta.url),
 	);
@@ -943,6 +948,8 @@ export async function verifyQcComparisonBrowser(
 		locale: "en-US",
 		serviceWorkers: "block",
 	});
+	// Bound individual operations independently of the aggregate case.
+	context.setDefaultTimeout(15_000);
 	const unexpected: string[] = [];
 	const receivedMedia = new Set<string>();
 	const cancellationRequests: string[] = [];
@@ -1041,6 +1048,7 @@ export async function verifyQcComparisonBrowser(
 			description:
 				"Synthetic report scores, cancellation responses and generated local media; no provider encoding, VMAF measurement or worker-exit evidence",
 		});
+		stage("qc-cancellation");
 		for (const [index, report] of cancellationReports.entries()) {
 			await page.goto(`/qc/${report.id}`);
 			await page
@@ -1066,6 +1074,7 @@ export async function verifyQcComparisonBrowser(
 				page.getByText(report.status, { exact: true }),
 			).toBeVisible();
 		}
+		stage("qc-vmaf");
 		const comparePath = `/qc/compare?jobs=${JOBS.join(",")}`;
 		await page.goto(comparePath);
 		const figure = page.getByRole("figure", {
@@ -1218,6 +1227,7 @@ export async function verifyQcComparisonBrowser(
 			.click();
 		await expect(page.locator("video")).toHaveCount(0);
 		expect(receivedMedia.size).toBeGreaterThanOrEqual(3);
+		stage("qc-vmaf-layouts");
 		await context.addCookies([
 			{ name: "ovp-locale", value: "ja", url: baseURL },
 		]);
@@ -1257,9 +1267,13 @@ export async function verifyQcComparisonBrowser(
 					await verifyScaledQcControls(page, "ja");
 			}
 		}
+		stage("qc-cambi");
 		await verifyCambiComparisonBrowser(page, context, info);
+		stage("qc-combined");
 		await verifyCombinedQcBrowser(page, context, info, combinedReports);
+		stage("qc-output-comparison");
 		await verifyOutputComparisonBrowser(page, context, info, baseURL);
+		stage("qc-hdr");
 		await verifyHdrQcBrowser(
 			browser,
 			baseURL,
@@ -1268,6 +1282,7 @@ export async function verifyQcComparisonBrowser(
 			syntheticReports(),
 		);
 		expect(unexpected).toEqual([]);
+		stage("qc-restore");
 	} finally {
 		try {
 			if (priorQcVmaf !== undefined) {

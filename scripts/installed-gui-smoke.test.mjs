@@ -2243,6 +2243,27 @@ test("detail layout failures identify the helper and sanitized source line", () 
 	);
 	assert(!summary.includes("private"));
 });
+test("QC timeouts retain the last fixed stage even if cleanup supplies the stack", () => {
+	const changed = report();
+	const title =
+		"decode and seek QC comparison previews and inspect violin distributions";
+	const spec = changed.suites[0].specs.find((entry) => entry.title === title);
+	const browserTest = spec.tests[0];
+	browserTest.results[0].status = "timedOut";
+	browserTest.results[0].error = {
+		location: { file: "/private/qc-comparison-fixture.ts", line: 1274 },
+	};
+	browserTest.annotations = [
+		{ type: "smoke-stage", description: "qc-cambi" },
+		{ type: "smoke-stage", description: "qc-output-comparison" },
+		{ type: "smoke-stage", description: "qc-hdr private URL and token" },
+	];
+	assert(
+		failureSummary(JSON.stringify(changed)).includes(
+			`Browser case: ${title}; status=timedOut; qc-lines=1274; stage=qc-output-comparison`,
+		),
+	);
+});
 test("QC helper failures expose known bounded lines alongside the browser entry without private data", () => {
 	const changed = report();
 	const result = changed.suites[0].specs.at(-1).tests[0].results[0];

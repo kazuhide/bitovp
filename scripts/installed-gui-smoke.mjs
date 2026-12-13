@@ -26,7 +26,10 @@ import {
 import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 
-import { selectGuiStates } from "../tests/browser/diagnostics.ts";
+import {
+	QC_BROWSER_STAGES,
+	selectGuiStates,
+} from "../tests/browser/diagnostics.ts";
 import {
 	cleanupInstalledDrivers,
 	installedDiagnosticCategories,
@@ -447,6 +450,7 @@ export function failureSummary(raw, expectedCases = CASES) {
 								"plan-validated",
 								"post-fulfilled",
 								"navigation-complete",
+								...QC_BROWSER_STAGES,
 							].includes(annotation.description)
 						)
 							stages.set(spec.title, annotation.description);

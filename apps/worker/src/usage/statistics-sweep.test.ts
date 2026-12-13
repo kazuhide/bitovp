@@ -27,6 +27,7 @@ import {
  * failure only skips that account × kind. The provider seam hands the SDK
  * local-calendar dates (R3) and refuses a truncated page (O1).
  */
+const resourceScopeVersion = "33333333-3333-4333-8333-333333333333";
 type Row = Record<string, unknown>;
 function fakePrisma(
 	accounts: string[],
@@ -45,21 +46,40 @@ function fakePrisma(
 			(c) => c.bitmovinAccountId === accountId && c.kind === kind,
 		);
 	const dbNow = vi.fn(() => NOW);
+	const owners = new Map(
+		accounts.map((id) => [
+			id,
+			{ id, resourceScopeVersion, resourceScopeSince: new Date("2022-05-01") },
+		]),
+	);
 	const fixture = {
+		owners,
+		afterCommit: vi.fn(),
 		rows,
 		cursorRows,
 		upserts,
 		dbNow,
 		prisma: {
 			$queryRaw: async (sql: TemplateStringsArray, id?: string) =>
-				sql.join("").includes("clock_timestamp()")
-					? [{ now: dbNow() }]
-					: id && accounts.includes(id)
-						? [{ id }]
-						: [],
-			$transaction: async (fn: (tx: AppPrismaClient) => Promise<unknown>) =>
-				fn(fixture.prisma),
-			bitmovinAccount: { findMany: async () => accounts.map((id) => ({ id })) },
+				id && !owners.has(id)
+					? []
+					: [
+							{
+								...(id && owners.get(id)),
+								...(sql.join("").includes("clock_timestamp()")
+									? { now: dbNow() }
+									: {}),
+							},
+						],
+			$transaction: async (fn: (tx: AppPrismaClient) => Promise<unknown>) => {
+				const outcome = await fn(fixture.prisma);
+				fixture.afterCommit();
+				return outcome;
+			},
+			bitmovinAccount: {
+				findMany: async () =>
+					[...owners.values()].map((account) => ({ ...account })),
+			},
 			usageSweepCursor: {
 				updateMany: async (args: {
 					where: {
@@ -1021,7 +1041,11 @@ describe("createUsageStatisticsProvider", () => {
 		return { api, calls };
 	}
 	const deps = {
-		revealBitmovinAccount: async () => ({ apiKey: "k", tenantOrgId: null }),
+		revealBitmovinAccount: async () => ({
+			apiKey: "k",
+			tenantOrgId: null,
+			resourceScopeVersion,
+		}),
 	};
 	it("preserves a streaming 429 through the real SDK and stops the tenant pass", async () => {
 		const cancel = vi.fn();
@@ -1059,7 +1083,7 @@ describe("createUsageStatisticsProvider", () => {
 		const provider = await createUsageStatisticsProvider({
 			...deps,
 			makeApi: () => api,
-		})("acct");
+		})("acct", resourceScopeVersion);
 		expect(
 			await provider.listDaily("LIVE", "2026-09-07", "2026-09-07"),
 		).toEqual([{ date: "2026-09-07", timeEncoded: 123000, liveHdUnits: 56 }]);
@@ -1097,7 +1121,7 @@ describe("createUsageStatisticsProvider", () => {
 		const provider = await createUsageStatisticsProvider({
 			...deps,
 			makeApi: () => api,
-		})("acct");
+		})("acct", resourceScopeVersion);
 		await provider.listDaily("LIVE", "2026-08-23", "2026-09-06");
 		expect(calls).toHaveLength(1);
 		const { kind, from, to } = calls[0] as {
@@ -1124,7 +1148,7 @@ describe("createUsageStatisticsProvider", () => {
 		const provider = await createUsageStatisticsProvider({
 			...deps,
 			makeApi: () => api,
-		})("acct");
+		})("acct", resourceScopeVersion);
 		await expect(
 			provider.listDaily("VOD", "2026-08-13", "2026-09-06"),
 		).rejects.toThrow(/holds 26 records but answered 1/);
@@ -1135,7 +1159,7 @@ describe("createUsageStatisticsProvider", () => {
 		const fine = await createUsageStatisticsProvider({
 			...deps,
 			makeApi: () => ok.api,
-		})("acct");
+		})("acct", resourceScopeVersion);
 		await expect(
 			fine.listDaily("VOD", "2026-08-13", "2026-09-06"),
 		).resolves.toHaveLength(25);
@@ -1174,5 +1198,121 @@ it.each([
 	expect(db.cursorRows.find((row) => row.kind === "VOD")).toMatchObject({
 		sweptThrough: day(through),
 		sweptAt: newer,
+	});
+});
+
+describe("statistics account rotation", () => {
+	const replacement = "44444444-4444-4444-8444-444444444444";
+	const account = "acct";
+	const cursors = () =>
+		["VOD", "LIVE"].map((kind) => ({
+			bitmovinAccountId: account,
+			kind,
+			sweptThrough: day("2026-09-06"),
+			sweptAt: new Date(NOW.getTime() - 60_000),
+		}));
+	it("refuses a different account scope at the atomic credential read before constructing an SDK", async () => {
+		const db = fakePrisma([account]);
+		const makeApi = vi.fn();
+		const providerFor = createUsageStatisticsProvider({
+			revealBitmovinAccount: async () => ({
+				apiKey: "fixture",
+				tenantOrgId: "tenant",
+				resourceScopeVersion: replacement,
+			}),
+			makeApi,
+		});
+		await expect(
+			runScheduledUsageSweep({ prisma: db.prisma, providerFor, log: () => {} }),
+		).resolves.toEqual({ retryAfterMs: 300_000 });
+		expect(makeApi).not.toHaveBeenCalled();
+		expect(db.upserts).toEqual([]);
+		expect(db.cursorRows).toEqual([]);
+	});
+
+	it.each([
+		"first read",
+		"next window",
+		"next kind",
+	] as const)("stops before the %s if the cached provider loses scope", async (when) => {
+		const db = fakePrisma([account], [], when === "next kind" ? cursors() : []);
+		const owner = db.owners.get(account);
+		if (!owner) throw new Error("fixture missing");
+		const listDaily = vi.fn(async (_kind: string, from: string, to: string) =>
+			completeUsageWindow([], from, to),
+		);
+		const rotate = () => {
+			owner.resourceScopeVersion = replacement;
+		};
+		db.afterCommit.mockImplementation(rotate);
+		const providerFor = vi.fn(async () => {
+			if (when === "first read") rotate();
+			return { listDaily };
+		});
+		const result = await sweepUsageStatistics({
+			prisma: db.prisma,
+			providerFor,
+			log: () => {},
+		});
+		expect(providerFor).toHaveBeenCalledExactlyOnceWith(
+			account,
+			resourceScopeVersion,
+		);
+		expect(result.errors).toHaveLength(1);
+		expect(listDaily).toHaveBeenCalledTimes(when === "first read" ? 0 : 1);
+		expect(db.upserts).toHaveLength(
+			when === "first read" ? 0 : when === "next window" ? 25 : 4,
+		);
+		expect(db.cursorRows.find((row) => row.kind === "LIVE")?.sweptAt).toEqual(
+			when === "next kind" ? cursors()[1]?.sweptAt : undefined,
+		);
+	});
+
+	it("preserves prior values and progress on stale replies, then refreshes trailing days without the previous tenant cooldown", async () => {
+		const oldRows = ["2024-01-01", "2026-09-05"].map((key) => ({
+			bitmovinAccountId: account,
+			kind: "VOD",
+			date: day(key),
+			fetchedAt: day(key),
+			bytesEncoded: 42,
+		}));
+		const db = fakePrisma([account], oldRows, cursors());
+		const before = structuredClone(db.cursorRows);
+		const owner = db.owners.get(account);
+		if (!owner) throw new Error("fixture missing");
+		const listDaily = vi.fn(async (_kind: string, from: string, to: string) =>
+			completeUsageWindow([{ date: from, bytesEncoded: 123 }], from, to),
+		);
+		listDaily.mockImplementationOnce(async (_kind, from, to) => {
+			owner.resourceScopeVersion = replacement;
+			owner.resourceScopeSince = new Date(NOW.getTime() - 1);
+			return completeUsageWindow([], from, to);
+		});
+		const providerFor = vi.fn(async () => ({ listDaily }));
+		const deps = { prisma: db.prisma, providerFor, log: () => {} };
+		await expect(sweepUsageStatistics(deps)).resolves.toMatchObject({
+			rowsUpserted: 0,
+			errors: [expect.stringContaining("scope changed")],
+		});
+		expect(db.upserts).toHaveLength(0);
+		expect(db.cursorRows).toEqual(before);
+		expect(listDaily).toHaveBeenCalledOnce();
+		listDaily.mockClear();
+		await expect(runScheduledUsageSweep(deps)).resolves.toBe(true);
+		expect(providerFor.mock.calls).toEqual([
+			[account, resourceScopeVersion],
+			[account, replacement],
+		]);
+		expect(listDaily.mock.calls).toEqual([
+			["VOD", "2026-09-03", "2026-09-06"],
+			["LIVE", "2026-09-03", "2026-09-06"],
+		]);
+		expect(
+			db.rows.find((row) => keyOf(row.date) === "2024-01-01")?.bytesEncoded,
+		).toBe(42);
+		expect(
+			db.rows.find((row) => keyOf(row.date) === "2026-09-05")?.bytesEncoded,
+		).toBe(0);
+		expect(db.cursorRows.map((row) => row.sweptAt)).toEqual([NOW, NOW]);
 	});
 });

@@ -15,6 +15,51 @@ export async function usageReadTime(prisma: AppPrismaClient) {
 	return row.now;
 }
 
+export class UsageScopeChanged extends Error {
+	constructor() {
+		super("Usage account scope changed or no longer exists");
+	}
+}
+
+export function assertUsageScope(actual: string | undefined, expected: string) {
+	if (!actual || actual !== expected) throw new UsageScopeChanged();
+}
+
+/** Validate cached provider ownership before each new window. Read the clock
+ * in the same statement, without holding a database lock over an SDK call. */
+export async function usageWindowReadTime(
+	prisma: AppPrismaClient,
+	accountId: string,
+	resourceScopeVersion: string,
+	now?: () => Date,
+) {
+	const [row] = await prisma.$queryRaw<
+		{ now: Date; resourceScopeVersion: string }[]
+	>`
+		SELECT clock_timestamp() AS "now", "resourceScopeVersion"
+		FROM "BitmovinAccount" WHERE id = ${accountId}::uuid
+	`;
+	if (!row) throw new UsageScopeChanged();
+	assertUsageScope(row.resourceScopeVersion, resourceScopeVersion);
+	return now?.() ?? row.now;
+}
+
+/** Serialize with reset, rotation and all writers, then compare the current
+ * revision against the one that supplied the SDK key and tenant together. */
+export async function lockUsageScope(
+	tx: AppTransactionClient,
+	accountId: string,
+) {
+	const [owner] = await tx.$queryRaw<
+		{ resourceScopeVersion: string; resourceScopeSince: Date | null }[]
+	>`
+		SELECT "resourceScopeVersion", "resourceScopeSince"
+		FROM "BitmovinAccount" WHERE id = ${accountId}::uuid FOR UPDATE
+	`;
+	if (!owner?.resourceScopeVersion) throw new UsageScopeChanged();
+	return owner;
+}
+
 /** All usage writers hold the same account row lock in their transaction.
  * A manual backfill can overlap the routine sweep without updating a cursor,
  * so compare each day's observation time as well. Ties keep committed data. */

@@ -2,6 +2,7 @@ import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { createUsageBackfillProcessor } from "./statistics-backfill";
 
+const resourceScopeVersion = "33333333-3333-4333-8333-333333333333";
 const payload = {
 	accountId: "11111111-1111-4111-8111-111111111111",
 	from: "2024-01-01",
@@ -17,10 +18,13 @@ function fixture() {
 	const listDaily = vi.fn().mockResolvedValue([]);
 	const providerFor = vi.fn().mockResolvedValue({ listDaily });
 	const marker = { value: payload.generation };
+	const account = {
+		id: payload.accountId,
+		resourceScopeVersion,
+		resourceScopeSince: new Date("2024-02-01"),
+	};
 	const queryRaw = vi.fn(async (sql: TemplateStringsArray) =>
-		sql.join("").includes("BitmovinAccount")
-			? [{ id: payload.accountId }]
-			: [marker],
+		sql.join("").includes("BitmovinAccount") ? [{ ...account }] : [marker],
 	);
 	const transaction = vi.fn(async (fn) =>
 		fn({
@@ -30,7 +34,7 @@ function fixture() {
 		}),
 	);
 	const prisma = {
-		$queryRaw: vi.fn(async () => [{ now: dbNow }]),
+		$queryRaw: vi.fn(async () => [{ now: dbNow, ...account }]),
 		$transaction: transaction,
 		bitmovinAccount: {
 			findUnique: vi.fn().mockResolvedValue({ id: payload.accountId }),
@@ -39,6 +43,7 @@ function fixture() {
 		usageSweepCursor: { upsert: cursor },
 	} as unknown as AppPrismaClient;
 	const job = {
+		timestamp: dbNow.getTime(),
 		data: payload as unknown,
 		progress: 0 as unknown,
 		updateProgress: vi.fn(async (progress: unknown) => {
@@ -54,6 +59,7 @@ function fixture() {
 		providerFor,
 		prisma,
 		job,
+		account,
 		marker,
 		updateCursor,
 	};
@@ -63,7 +69,10 @@ describe("statistics history import", () => {
 	it("imports old account-wide windows including quiet days without moving the routine cursor", async () => {
 		const f = fixture();
 		await createUsageBackfillProcessor(f)(f.job);
-		expect(f.providerFor).toHaveBeenCalledExactlyOnceWith(payload.accountId);
+		expect(f.providerFor).toHaveBeenCalledExactlyOnceWith(
+			payload.accountId,
+			resourceScopeVersion,
+		);
 		expect(f.listDaily.mock.calls).toEqual([
 			["VOD", "2024-01-01", "2024-01-25"],
 			["VOD", "2024-01-26", "2024-01-26"],
@@ -228,4 +237,45 @@ it("does not advance an automatic cursor when its chunk fails to store or loses 
 		await expect(createUsageBackfillProcessor(f)(f.job)).rejects.toThrow();
 		expect(f.cursor).not.toHaveBeenCalled();
 	}
+});
+
+describe("backfill scope and retry", () => {
+	const rotated = "44444444-4444-4444-8444-444444444444";
+	it("rejects jobs whose pin or legacy enqueue time predates the current scope", async () => {
+		for (const hasPin of [true, false]) {
+			const f = fixture();
+			if (hasPin) f.job.data = { ...payload, resourceScopeVersion: rotated };
+			else f.job.timestamp = f.account.resourceScopeSince.getTime() - 1;
+			await expect(createUsageBackfillProcessor(f)(f.job)).rejects.toThrow(
+				"Statistics import failed",
+			);
+			expect(f.providerFor).not.toHaveBeenCalled();
+			expect(f.job.updateProgress).not.toHaveBeenCalled();
+		}
+	});
+	it.each([
+		"manual",
+		"automatic",
+	] as const)("pins legacy %s progress, checks cached credentials before the next window and refuses a retry after rotation", async (mode) => {
+		const f = fixture();
+		if (mode === "automatic") f.job.data = { ...payload, automatic: true };
+		const run = createUsageBackfillProcessor(f);
+		f.job.updateProgress.mockImplementation(async (progress) => {
+			f.job.progress = structuredClone(progress);
+			if (f.job.updateProgress.mock.calls.length === 2)
+				f.account.resourceScopeVersion = rotated;
+		});
+		await expect(run(f.job)).rejects.toThrow("Statistics import failed");
+		await expect(run(f.job)).rejects.toThrow("Statistics import failed");
+		expect(f.listDaily).toHaveBeenCalledOnce();
+		expect(f.providerFor).toHaveBeenCalledOnce();
+		expect(f.upsert).toHaveBeenCalledTimes(25);
+		expect(f.cursor).toHaveBeenCalledTimes(mode === "automatic" ? 1 : 0);
+		expect(f.job.progress).toMatchObject({
+			resourceScopeVersion,
+			completedChunks: 1,
+			rowsUpserted: 25,
+			through: { VOD: "2024-01-25" },
+		});
+	});
 });

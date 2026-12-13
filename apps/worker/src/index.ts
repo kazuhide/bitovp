@@ -1130,14 +1130,11 @@ setTenantInterval(() => ingressLoop.run(), INGRESS_RESOLVE_INTERVAL_MS).unref();
 const usageProviderFor = tenantService(() =>
 	createUsageStatisticsProvider({
 		revealBitmovinAccount: async (accountId) => {
-			const account = await bitmovinAccounts.get(accountId);
+			const account = await bitmovinAccounts.revealForEncoding(accountId);
 			if (!account) {
 				throw new Error("Bitmovin account no longer exists");
 			}
-			return {
-				apiKey: await bitmovinAccounts.revealApiKey(accountId),
-				tenantOrgId: account.tenantOrgId,
-			};
+			return account;
 		},
 	}),
 );

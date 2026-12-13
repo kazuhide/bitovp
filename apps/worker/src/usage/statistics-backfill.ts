@@ -10,14 +10,20 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient, AppTransactionClient } from "@bitovp/db";
 import { advanceUsageSweepCursor } from "./cursor";
-import { storeUsageDays, usageReadTime } from "./statistics-store";
+import {
+	assertUsageScope,
+	lockUsageScope,
+	storeUsageDays,
+	usageWindowReadTime,
+} from "./statistics-store";
 import {
 	completeUsageWindow,
 	USAGE_SWEEP_CHUNK_DAYS,
-	type UsageStatisticsProvider,
+	type UsageSweepDeps,
 } from "./statistics-sweep";
 
 type BackfillJob = {
+	timestamp?: number;
 	data: unknown;
 	progress: unknown;
 	updateProgress(progress: UsageBackfillProgress): Promise<unknown>;
@@ -26,7 +32,7 @@ type BackfillJob = {
 /** Provider reads and idempotent snapshots only. No application-job filter. */
 export function createUsageBackfillProcessor(deps: {
 	prisma: AppPrismaClient;
-	providerFor(accountId: string): Promise<UsageStatisticsProvider>;
+	providerFor: UsageSweepDeps["providerFor"];
 }) {
 	return async (job: BackfillJob) => {
 		const data = usageBackfillJobSchema.parse(job.data);
@@ -68,21 +74,41 @@ export function createUsageBackfillProcessor(deps: {
 		) {
 			throw new Error("Invalid statistics import checkpoint");
 		}
-		await job.updateProgress(progress);
 		const assertOwner = async (tx: AppTransactionClient) => {
 			// Wait for the POST transaction to commit its marker before reading it.
-			const accounts = await tx.$queryRaw<{ id: string }[]>`
-				SELECT id FROM "BitmovinAccount" WHERE id = ${data.accountId}::uuid FOR UPDATE
-			`;
+			const owner = await lockUsageScope(tx, data.accountId);
+			if (data.resourceScopeVersion)
+				assertUsageScope(owner.resourceScopeVersion, data.resourceScopeVersion);
+			if (progress.resourceScopeVersion)
+				assertUsageScope(
+					owner.resourceScopeVersion,
+					progress.resourceScopeVersion,
+				);
+			// Legacy jobs have neither pin. Never bind an old checkpoint to an
+			// account scope that appeared after BullMQ enqueued the job.
+			if (
+				!data.resourceScopeVersion &&
+				!progress.resourceScopeVersion &&
+				owner.resourceScopeSince &&
+				(!Number.isFinite(job.timestamp) ||
+					(job.timestamp ?? 0) <= owner.resourceScopeSince.getTime())
+			)
+				throw new Error("Statistics import predates the account scope");
 			const markers = await tx.$queryRaw<{ value: unknown }[]>`
 				SELECT value FROM "AppSetting" WHERE key = ${`${USAGE_BACKFILL_SETTING_PREFIX}${data.accountId}`} FOR UPDATE
 			`;
-			if (!accounts.length || markers[0]?.value !== data.generation)
+			if (markers[0]?.value !== data.generation)
 				throw new Error("Statistics import canceled by reset");
+			return owner.resourceScopeVersion;
 		};
 		try {
-			await deps.prisma.$transaction(assertOwner);
-			const provider = await deps.providerFor(data.accountId);
+			const resourceScopeVersion = await deps.prisma.$transaction(assertOwner);
+			progress.resourceScopeVersion = resourceScopeVersion;
+			await job.updateProgress(progress);
+			const provider = await deps.providerFor(
+				data.accountId,
+				resourceScopeVersion,
+			);
 			for (const kind of USAGE_STATISTIC_KINDS) {
 				const through = progress.through[kind];
 				for (
@@ -92,7 +118,11 @@ export function createUsageBackfillProcessor(deps: {
 				) {
 					const endCandidate = addUtcDays(start, USAGE_SWEEP_CHUNK_DAYS - 1);
 					const end = endCandidate < data.to ? endCandidate : data.to;
-					const fetchedAt = await usageReadTime(deps.prisma);
+					const fetchedAt = await usageWindowReadTime(
+						deps.prisma,
+						data.accountId,
+						resourceScopeVersion,
+					);
 					const rows = completeUsageWindow(
 						await provider.listDaily(kind, start, end),
 						start,

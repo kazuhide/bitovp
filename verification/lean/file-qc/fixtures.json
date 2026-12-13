@@ -35,5 +35,23 @@
     "operation": "deliverySpec",
     "input": {"formatVersion": 1, "planCompliant": false, "artifactChecks": []},
     "expected": false
+  },
+  {
+    "name": "Step back into a clipped fractional-rate first frame",
+    "operation": "reviewFrameStep",
+    "input": {
+      "grid": {"num": 1001, "den": 30000, "count": 3},
+      "startUs": 20001, "endUs": 80000, "currentUs": 33367, "direction": -1
+    },
+    "expected": {"index": 0, "timeUs": 26684}
+  },
+  {
+    "name": "An exclusive end at the next frame denies a step",
+    "operation": "reviewFrameStep",
+    "input": {
+      "grid": {"num": 1, "den": 25, "count": 10},
+      "startUs": 0, "endUs": 40000, "currentUs": 1, "direction": 1
+    },
+    "expected": null
   }
 ]

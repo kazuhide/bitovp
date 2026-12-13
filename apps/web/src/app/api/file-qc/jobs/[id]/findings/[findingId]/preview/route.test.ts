@@ -141,19 +141,27 @@ let tenant: {
 		sessionGeneration: number;
 	};
 };
-const route = (grant?: string, requestOrg = org) => {
+function request(query: string, method = "GET", range = "bytes=2-7") {
 	const url = new URL(
 		`https://example.invalid/api/file-qc/jobs/${jobId}/findings/${findingId}/preview`,
 	);
-	url.searchParams.set("expectedOrganizationId", requestOrg);
-	if (grant !== undefined) url.searchParams.set("grant", grant);
+	url.search = query;
 	return GET(
-		new Request(url, { headers: grant ? { Range: "bytes=2-7" } : {} }),
+		new Request(url, {
+			method,
+			headers: url.searchParams.has("grant") ? { Range: range } : {},
+		}),
 		{
 			params: Promise.resolve({ id: jobId, findingId }),
 		},
 	);
-};
+}
+
+function route(grant?: string, requestOrg = org) {
+	const query = new URLSearchParams({ expectedOrganizationId: requestOrg });
+	if (grant !== undefined) query.set("grant", grant);
+	return request(query.toString());
+}
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -421,5 +429,378 @@ it("refuses a generic credential that changed between configuration and secret r
 		secret: "fixture",
 	});
 	expect((await route(grant)).status).toBe(409);
+	expect(mocks.getObject).not.toHaveBeenCalled();
+});
+
+const intakeId = "10000000-0000-4000-8000-000000000005";
+const intakeCredential = "10000000-0000-4000-8000-000000000006";
+const comparisonQuery = `expectedOrganizationId=${org}&compare=${intakeId}`;
+const compare = (suffix = "", method = "GET") =>
+	request(comparisonQuery + suffix, method);
+const intakeIdentity = {
+	...sourceIdentity,
+	size: 40,
+	versionId: "input-version",
+};
+const [video] = evidence.qcJob.structuralProbe.video;
+const timeline = {
+	clock: "FILTER_PRESENTATION",
+	streamIndex: 0,
+	timeBase: { num: 1, den: 15360 },
+	cadenceTicks: 512,
+	firstPts: 0,
+	lastPts: 179 * 512,
+	frameCount: 180,
+};
+const output = {
+	...evidence.qcJob,
+	id: jobId,
+	organizationId: org,
+	status: "FINISHED",
+	mode: "FULL",
+	direction: "OUTPUT",
+	triggerKey: null,
+	referenceQcJobId: intakeId,
+	structuralProbe: {
+		...evidence.qcJob.structuralProbe,
+		observedVideoTimeline: timeline,
+	},
+};
+const intake = {
+	...output,
+	id: intakeId,
+	direction: "INTAKE",
+	credentialId: intakeCredential,
+	objectKey: "input.mp4",
+	sourceIdentity: intakeIdentity,
+	targetBytes: 40n,
+	targetSha256: "b".repeat(64),
+	provenance: {
+		target: {
+			...output.provenance.target,
+			credentialId: intakeCredential,
+			key: "input.mp4",
+			sha256: "b".repeat(64),
+			objectVersion: verificationRequestSha256(intakeIdentity),
+		},
+	},
+	structuralProbe: {
+		...output.structuralProbe,
+		video: [{ ...video, index: 2, durationMs: 5500 }],
+		observedVideoTimeline: {
+			...timeline,
+			streamIndex: 2,
+			timeBase: { num: 1, den: 30 },
+			cadenceTicks: 1,
+			lastPts: 164,
+			frameCount: 165,
+		},
+	},
+};
+const linked = { ...evidence, qcJob: { ...output, referenceQcJob: intake } };
+
+function withInput(changes: object) {
+	return {
+		...linked,
+		qcJob: { ...output, referenceQcJob: { ...intake, ...changes } },
+	};
+}
+
+it("issues separate grants for the linked full intake and output, with local streams and equal rational periods", async () => {
+	mocks.findFinding.mockResolvedValue(linked);
+	const response = await compare();
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+	expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+	const descriptor = await response.json();
+	expect(descriptor).toEqual({
+		inputGrant: expect.any(String),
+		outputGrant: expect.any(String),
+		range: { startSeconds: 0, endSeconds: 5.5 },
+		frameGrid: { num: 1, den: 30, count: 165 },
+	});
+	const { inputGrant, outputGrant } = descriptor;
+	expect(inputGrant).not.toBe(outputGrant);
+	expect(mocks.findFinding).toHaveBeenCalledWith(
+		expect.objectContaining({
+			where: expect.objectContaining({
+				organizationId: org,
+				id: findingId,
+				qcJobId: jobId,
+				qcJob: expect.objectContaining({
+					organizationId: org,
+					referenceQcJobId: intakeId,
+				}),
+			}),
+		}),
+	);
+	expect(mocks.getObject).not.toHaveBeenCalled();
+	for (const [side, grant, key, identity, method] of [
+		["input", inputGrant, "input.mp4", intakeIdentity, "GET"],
+		["output", outputGrant, "fixture.mp4", sourceIdentity, "HEAD"],
+	] as const) {
+		mocks.getCredential.mockClear();
+		const media = await compare(`&side=${side}&grant=${grant}`, method);
+		expect(media.status).toBe(206);
+		expect(media.headers.get("Content-Range")).toBe(
+			`bytes 2-7/${identity.size}`,
+		);
+		if (method === "GET") expect(await media.text()).toBe("pinned");
+		expect(mocks.getObject).toHaveBeenLastCalledWith({
+			bucket: output.bucket,
+			key,
+			expect: identity,
+			expectSize: identity.size,
+			range: { start: 2, end: 7 },
+		});
+		expect(mocks.getCredential).toHaveBeenCalledWith(intakeCredential);
+		expect(mocks.getCredential).toHaveBeenCalledWith(credentialId);
+	}
+	expect(mocks.findFinding).toHaveBeenCalledTimes(3);
+	expect(mocks.dispose.mock.calls.length).toEqual(
+		mocks.createBrowser.mock.calls.length,
+	);
+});
+
+it("requires the whole visual interval and clips two seconds of context to either duration", async () => {
+	for (const [startSec, endSec, expected] of [
+		[2.25, 3.25, { startSeconds: 0.25, endSeconds: 5.25 }],
+		[3, 5.5, { startSeconds: 1, endSeconds: 5.5 }],
+	] as const) {
+		mocks.findFinding.mockResolvedValueOnce({ ...linked, startSec, endSec });
+		expect((await (await compare()).json()).range).toEqual(expected);
+	}
+	mocks.findFinding.mockResolvedValueOnce({
+		...linked,
+		qcJob: {
+			...linked.qcJob,
+			structuralProbe: {
+				...output.structuralProbe,
+				container: { ...output.structuralProbe.container, durationMs: 4500 },
+			},
+		},
+	});
+	expect((await (await compare()).json()).range.endSeconds).toBe(4.5);
+	for (const changes of [
+		{ startSec: null },
+		{ endSec: null },
+		{ startSec: -1 },
+		{ startSec: 4 },
+		{ endSec: 5.501 },
+		{ streamIndex: 2 },
+		{ endSec: Number.NaN },
+	]) {
+		mocks.findFinding.mockResolvedValueOnce({ ...linked, ...changes });
+		expect((await compare()).status).toBe(404);
+	}
+});
+
+it("keeps time playback when the observed frame evidence cannot support the whole range", async () => {
+	const probe = intake.structuralProbe;
+	const observed = probe.observedVideoTimeline;
+	for (const changes of [
+		{ observedVideoTimeline: null },
+		{ video: [{ ...video, index: 2, frameRateMode: "VFR" }] },
+		{ video: [{ ...video, index: 2, frameRateMode: "vfr" }] },
+		...[
+			{ streamIndex: 0 },
+			{ cadenceTicks: null },
+			{ firstPts: 1, lastPts: 165 },
+			{ clock: "OTHER" },
+			{ lastPts: 123 },
+			{ timeBase: { num: 1, den: 25 } },
+			{ frameCount: 164, lastPts: 163 },
+			{ cadenceTicks: 0.5 },
+		].map((change) => ({ observedVideoTimeline: { ...observed, ...change } })),
+	]) {
+		mocks.findFinding.mockResolvedValueOnce(
+			withInput({ structuralProbe: { ...probe, ...changes } }),
+		);
+		const response = await compare();
+		expect(response.status).toBe(200);
+		expect((await response.json()).frameGrid).toBeNull();
+	}
+});
+
+it("preserves fractional cadence through nearest-millisecond end rounding and withholds rates outside 1–240 fps", async () => {
+	for (const [num, den, count, endMs, endSec, expected] of [
+		[1001, 30000, 100, 3337, 3, true],
+		[1001, 30000, 100, 3337, 3.337, false],
+		[1, 240, 720, 3000, 3, true],
+		[1, 241, 723, 3000, 3, false],
+		[1, 1, 3, 3000, 3, true],
+		[2, 1, 2, 4000, 4, false],
+	] as const) {
+		const probe = {
+			...output.structuralProbe,
+			video: [{ ...video, durationMs: endMs }],
+			observedVideoTimeline: {
+				...timeline,
+				timeBase: { num, den },
+				cadenceTicks: 1,
+				lastPts: count - 1,
+				frameCount: count,
+			},
+		};
+		mocks.findFinding.mockResolvedValueOnce({
+			...linked,
+			endSec,
+			qcJob: {
+				...output,
+				structuralProbe: probe,
+				referenceQcJob: { ...intake, structuralProbe: probe },
+			},
+		});
+		const descriptor = await (await compare()).json();
+		expect(descriptor.frameGrid).toEqual(expected ? { num, den, count } : null);
+		expect(descriptor.range.endSeconds).toBe(
+			expected ? (count * num) / den : endMs / 1000,
+		);
+	}
+});
+
+it("rejects ambiguous or unsupported comparison queries before looking up a finding", async () => {
+	for (const query of [
+		`compare=${intakeId}`,
+		`expectedOrganizationId=${org}&side=input&grant=x`,
+		`expectedOrganizationId=${org}&compare=bad`,
+		...[
+			`&expectedOrganizationId=${org}`,
+			`&compare=${intakeId}`,
+			"&extra=x",
+			"&side=input",
+			"&grant=x",
+			"&side=other&grant=x",
+			"&side=input&side=output&grant=x",
+			"&side=input&grant=x&grant=y",
+		].map((suffix) => comparisonQuery + suffix),
+	])
+		expect((await request(query)).status).toBe(400);
+	expect(mocks.findFinding).not.toHaveBeenCalled();
+});
+
+it("requires an active operator and an intact same-tenant link with two versioned zero-origin MP4s", async () => {
+	mocks.findFinding.mockResolvedValue(linked);
+	tenant.isImpersonating = true;
+	expect((await compare()).status).toBe(403);
+	tenant.isImpersonating = false;
+	tenant.role = "VIEWER";
+	expect((await compare()).status).toBe(403);
+	tenant.role = "OPERATOR";
+	expect(
+		(await request(comparisonQuery.replace(org, credentialId))).status,
+	).toBe(403);
+	expect(mocks.findFinding).not.toHaveBeenCalled();
+	for (const row of [
+		null,
+		{ ...linked, qcJob: { ...output, referenceQcJob: null } },
+		{ ...linked, qcJob: { ...linked.qcJob, referenceQcJobId: credentialId } },
+		{ ...linked, qcJob: { ...linked.qcJob, direction: "INTAKE" } },
+		withInput({ direction: "OUTPUT" }),
+		withInput({ id: credentialId }),
+		...[
+			{ status: "RUNNING" },
+			{ mode: "FAST_STRUCTURAL" },
+			{ organizationId: credentialId },
+			{ sourceIdentity: { ...sourceIdentity, versionId: "null" } },
+			{ targetBytes: 1n },
+			{
+				structuralProbe: {
+					...output.structuralProbe,
+					video: [{ ...video, startMs: 5 }],
+				},
+			},
+			{
+				structuralProbe: {
+					...output.structuralProbe,
+					video: [{ ...video, codec: "hevc" }],
+				},
+			},
+			{ structuralProbe: { ...output.structuralProbe, video: [video, video] } },
+		].flatMap((changes) => [
+			withInput(changes),
+			{ ...linked, qcJob: { ...linked.qcJob, ...changes } },
+		]),
+	]) {
+		mocks.findFinding.mockResolvedValueOnce(row);
+		expect((await compare()).status).toBe(404);
+	}
+	expect(
+		(await request(comparisonQuery.replace(intakeId, credentialId))).status,
+	).toBe(404);
+	expect(mocks.getCredential).not.toHaveBeenCalled();
+});
+
+it("binds each grant to its side, both reports, the exact finding, grid and viewer", async () => {
+	mocks.findFinding.mockResolvedValue(linked);
+	const { inputGrant, outputGrant } = await (await compare()).json();
+	const { grant } = await (await route()).json();
+	const media = `&side=output&grant=${outputGrant}`;
+	mocks.getCredential.mockClear();
+	expect((await compare(`&side=input&grant=${outputGrant}`)).status).toBe(403);
+	expect((await compare(`&side=output&grant=${inputGrant}`)).status).toBe(403);
+	expect((await compare(`&side=output&grant=${grant}`)).status).toBe(403);
+	expect((await route(outputGrant)).status).toBe(403);
+	expect((await compare("", "HEAD")).status).toBe(403);
+	const replacement = { ...intakeIdentity, versionId: "replacement" };
+	for (const changed of [
+		{ ...linked, startSec: 0.5 },
+		withInput({
+			structuralProbe: {
+				...intake.structuralProbe,
+				observedVideoTimeline: null,
+			},
+		}),
+		withInput({
+			sourceIdentity: replacement,
+			provenance: {
+				target: {
+					...intake.provenance.target,
+					objectVersion: verificationRequestSha256(replacement),
+				},
+			},
+		}),
+	]) {
+		mocks.findFinding.mockResolvedValueOnce(changed);
+		expect((await compare(media)).status).toBe(403);
+	}
+	tenant.actor = "user:second";
+	expect((await compare(media)).status).toBe(403);
+	tenant.actor = "user:first";
+	vi.setSystemTime(now + 300_000);
+	expect((await compare(media)).status).toBe(403);
+	expect(mocks.getCredential).not.toHaveBeenCalled();
+	expect(mocks.getObject).not.toHaveBeenCalled();
+});
+
+it("revalidates both credential scopes before any GET or HEAD range response", async () => {
+	mocks.findFinding.mockResolvedValue(linked);
+	const { inputGrant, outputGrant } = await (await compare()).json();
+	for (const [revoked, side, grant, selected, selectedGrant] of [
+		[intakeCredential, "output", outputGrant, "input", inputGrant],
+		[credentialId, "input", inputGrant, "output", outputGrant],
+	] as const) {
+		mocks.getCredential.mockImplementation(async (id) => ({
+			organizationId: id === revoked ? credentialId : org,
+			provider: aws.provider,
+			config: aws.config,
+			updatedAt: credentialVersion,
+		}));
+		expect((await compare()).status).toBe(404);
+		for (const method of ["GET", "HEAD"]) {
+			const unsatisfied = await request(
+				`${comparisonQuery}&side=${selected}&grant=${selectedGrant}`,
+				method,
+				"bytes=100-",
+			);
+			expect(unsatisfied.status).toBe(404);
+			expect(unsatisfied.headers.get("Content-Range")).toBeNull();
+			const response = await compare(`&side=${side}&grant=${grant}`, method);
+			expect(response.status).toBe(404);
+			expect(await response.json()).toEqual({
+				error: "File QC preview unavailable",
+			});
+		}
+	}
 	expect(mocks.getObject).not.toHaveBeenCalled();
 });

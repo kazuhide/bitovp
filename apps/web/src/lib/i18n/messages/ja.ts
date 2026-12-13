@@ -3182,6 +3182,31 @@ export const ja = {
 			quiet: "デジタル無音",
 			sampleSpan: "先頭サンプル {start} · 最終サンプル {end}",
 		},
+		videoCompare: {
+			repeat: "比較区間を繰り返す",
+			open: "映像を比較",
+			title: "映像比較",
+			close: "比較を閉じる",
+			wipe: "ワイプ",
+			split: "左右に並べる",
+			divider: "ワイプの位置",
+			input: "入力映像",
+			output: "出力映像",
+			inputShort: "入力",
+			outputShort: "出力",
+			seek: "比較の再生位置",
+			jump: "指摘の先頭",
+			previous: "前のフレーム",
+			next: "次のフレーム",
+			frame: "移動先 #{frame}",
+			delta: "直近の表示フレームの時刻差（入力 − 出力）",
+			approx: "経過時間で比較します。コマ送りは実測周期に基づく目安です。",
+			noGrid:
+				"経過時間で比較します。共通のフレーム周期を確認できないため、コマ送りは使えません。",
+			unavailable:
+				"両方の検査済み映像を読み込めません。出力のみの再生をお試しください。",
+			retry: "再読み込み",
+		},
 		studio: {
 			rule: {
 				VIDEO_FREEZE: "映像の静止",

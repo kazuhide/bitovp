@@ -4,6 +4,10 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	type FrameGrid,
+	stepReviewFrame,
+} from "../../../apps/web/src/app/qc/files/[id]/review-frames";
+import {
 	type AdmCoverage,
 	checkAdmCoverage,
 } from "../../../apps/web/src/app/qc/files/adm/coverage";
@@ -109,6 +113,13 @@ type CompletedReport = {
 };
 
 type InputByOperation = {
+	reviewFrameStep: {
+		grid: FrameGrid;
+		startUs: number;
+		endUs: number;
+		currentUs: number;
+		direction: -1 | 1;
+	};
 	reviewDelta: {
 		input: Parameters<typeof reviewDelta>[0];
 		output: Parameters<typeof reviewDelta>[1];
@@ -207,6 +218,16 @@ function decodeCheck({
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "reviewFrameStep": {
+			const { grid, startUs, endUs, currentUs, direction } = entry.input;
+			const step = stepReviewFrame(
+				grid,
+				{ startSeconds: startUs / 1e6, endSeconds: endUs / 1e6 },
+				currentUs / 1e6,
+				direction,
+			);
+			return step && { index: step.index, timeUs: Math.round(step.seconds * 1e6) };
+		}
 		case "reviewDelta":
 			return reviewDelta(entry.input.input, entry.input.output);
 		case "pcmExtrema": {
@@ -324,6 +345,47 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+test("frame steps agree on rational boundaries and clipped first and last frames", () => {
+	const cases: Request[] = [];
+	const grids = [
+		{ num: 1, den: 1, count: 3 },
+		{ num: 1, den: 25, count: 4 },
+		{ num: 1, den: 240, count: 1_000 },
+		{ num: 1001, den: 30_000, count: 100 },
+		{ num: 1001, den: 60_000, count: 1_000_000 },
+		{ num: 300_000_000_000_000, den: 7_500_000_000_000_000, count: Number.MAX_SAFE_INTEGER },
+		{ num: 0, den: 25, count: 2 },
+		{ num: 1, den: 0, count: 2 },
+		{ num: 1, den: 25, count: 0 },
+		{ num: 2, den: 1, count: 2 },
+		{ num: 1, den: 241, count: 2 },
+	];
+	for (const grid of grids) {
+		for (const [startUs, endUs] of [
+			[0, 3_337_000], [0, 0], [1_000, 999], [33_366, 33_368],
+			[33_367, 66_734], [39_999, 40_001], [50_000, 100_100],
+			[1_000_999, 1_001_001], [14_414_300_000, 14_414_500_000],
+		] as const) {
+			for (const currentUs of [
+				0, 4_166, 4_167, 33_366, 33_367, 39_999, 40_000, 66_733,
+				66_734, 99_999, 100_100, 1_001_000, 3_336_666, 3_336_667,
+				14_414_400_000, startUs, endUs,
+			]) {
+				for (const direction of [-1, 1] as const) {
+					cases.push(request("reviewFrameStep", {
+						grid, startUs, endUs, currentUs, direction,
+					}));
+				}
+			}
+		}
+	}
+	assert.equal(cases.length, 3_366);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.deepEqual(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
+	}
+});
 
 test("audio deltas require equal timestamps and preserve output minus input", () => {
 	const limit = Number.MAX_SAFE_INTEGER;

@@ -34,13 +34,14 @@ stderr and a nonzero exit code. Objects use exact field names and include
 integers according to their Lean types. JSON string escapes must encode Unicode
 scalar values. Fractions use `{num, den}` with a
 positive denominator. Intervals use integer milliseconds and denote
-`[startMs, endMs)`.
+`[startMs, endMs)` except for `reviewFrameStep`, which uses microseconds.
 
 | Operation | Input contract | Result |
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
+| `reviewFrameStep` | `grid` with `num`, `den` and `count`, half-open `[startUs, endUs)`, `currentUs` and `direction` (−1 or 1) | Adjacent zero-based `index` and seek target `timeUs`, or `null` |
 | `pcmExtrema` | Array of signed integer PCM samples in one physical channel and display column | Observed `min` and `max`, or `null` for an empty column |
 | `sampledFieldOrder` | Requested interval, positive rational video time base, bounded candidate frames with optional integer PTS and decoder flags | `SAMPLED` point observations with optional field order, or `null` for invalid window, time base or candidate count |
 | `artifactConstraint` | `ArtifactCheck` with a normalized scalar and optional regex evidence | `pass`, `unmeasuredFail`, `skippedOptional` or a tagged failure |
@@ -157,6 +158,26 @@ A separate, user-initiated local waveform read covers at most 2 MiB of PCM.
 The signed extrema proof applies after decoding and channel selection. Both
 endpoints occur in the column and bound every sample in it. The TypeScript
 tests exercise the byte reader and display binning separately.
+
+## Video review
+
+The grid describes an observed, zero-origin CFR stream. Each frame lasts
+`num / den` seconds and the supported rate is 1–240 fps. Both the current
+frame and its neighbor must fall below the observed `count`. Each frame
+boundary rounds up to the first integer microsecond on or after the exact
+boundary. This preserves fractional rates across long timelines.
+
+The browser adapter rounds both preview boundaries up and the playhead down.
+If the playhead crosses a fractional frame boundary within that microsecond,
+the adapter uses the first tick of the new frame. At a fractional preview
+start, the first visible tick must still belong to the current frame. The
+seek target is the midpoint of the overlap between the adjacent frame and
+the preview, rounded down. An empty overlap denies the step.
+
+The Lean proofs establish adjacency, observed-count bounds, membership in
+the half-open preview and the identity of the frame containing the target.
+They apply to normalized integer timestamps. Browser seeking and actual
+frame presentation require separate playback checks.
 
 ## Integration evidence
 

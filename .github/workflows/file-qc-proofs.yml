@@ -14,6 +14,7 @@ on:
       - apps/web/package.json
       - apps/web/src/app/qc/files/adm/**
       - apps/web/src/app/qc/files/review-delta.ts
+      - apps/web/src/app/qc/files/*/review-frames.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
   push:
@@ -30,6 +31,7 @@ on:
       - apps/web/package.json
       - apps/web/src/app/qc/files/adm/**
       - apps/web/src/app/qc/files/review-delta.ts
+      - apps/web/src/app/qc/files/*/review-frames.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
 

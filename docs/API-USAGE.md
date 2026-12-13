@@ -820,9 +820,27 @@ Use `GET /api/file-qc/jobs/<id>/report` for a finished job with
 `format=json`, `pdf`, `notice-ja`, or `notice-en`. An OPERATOR can cancel a job
 through `POST /api/file-qc/jobs/<id>/cancel` and review findings with
 `PATCH /api/file-qc/jobs/<id>/findings/<findingId>`. A waiver requires a reason.
-An OPERATOR signed in to the browser can preview a visual finding for a
-versioned H.264 MP4 in AWS S3 with a zero-origin timeline. The browser uses
-a short-lived grant tied to the finding, session and recorded object version.
+An OPERATOR signed in to the browser can request
+`GET /api/file-qc/jobs/<id>/findings/<findingId>/preview?expectedOrganizationId=<org-id>`
+for a visual finding. The response includes a short-lived `grant` and the finding
+`range` in seconds. Append `&grant=<grant>` to read the recorded object version.
+Playback requires a versioned MP4 on AWS S3 or compatible generic S3 storage,
+with a single H.264 video stream and zero container and stream start times.
+
+For a finished full output, append `&compare=<referenceQcJobId>` to the initial
+request to include its linked, finished full intake in the same organization.
+Both files must support playback and cover the entire output finding. The
+response includes `inputGrant`, `outputGrant`, `range` and `frameGrid`. The range
+adds up to two seconds on each side within both durations. Keep both query
+parameters and append `&side=input&grant=<inputGrant>` or
+`&side=output&grant=<outputGrant>` for media GET or HEAD requests. Each grant
+binds the session, finding, both reports and object versions, and the chosen side.
+
+When both measured timelines start at zero and share a constant cadence
+covering the range, `frameGrid` gives the frame period in seconds as `num / den`
+and the smaller observed frame count as `count`. Supported rates are 1–240 fps.
+Otherwise `frameGrid` is null and review uses elapsed time. Matching timestamps
+do not establish content alignment after edits.
 
 `GET /api/file-qc/profiles` lists built-in profiles and organization profiles.
 An ADMIN can add an organization profile with `POST` and edit it with

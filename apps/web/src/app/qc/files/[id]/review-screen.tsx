@@ -1,6 +1,12 @@
 "use client";
 
-import { AudioLines, Film, ImageOff, Play } from "lucide-react";
+import {
+	AudioLines,
+	Film,
+	ImageOff,
+	Play,
+	SplitSquareHorizontal,
+} from "lucide-react";
 import { type Ref, useRef, useState } from "react";
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
@@ -10,6 +16,7 @@ import type { FileQcFindingItem } from "../file-qc-shared";
 import { FileQcFindingPlayback } from "./file-qc-finding-playback";
 import { clock, type ReviewTrack, type reviewMetadata } from "./review-clock";
 import { findingLabel } from "./review-label";
+import { ReviewVideoComparison } from "./review-video-comparison";
 
 function MonitorSlate({
 	finding,
@@ -90,6 +97,8 @@ function MonitorSlate({
 
 export function ReviewScreen({
 	id,
+	inputId,
+	comparing,
 	finding,
 	organizationId,
 	canPlay,
@@ -101,17 +110,20 @@ export function ReviewScreen({
 	track,
 }: {
 	id: string;
+	inputId?: string;
+	comparing: boolean;
 	finding?: FileQcFindingItem;
 	organizationId?: string;
 	canPlay: boolean;
 	playing: boolean;
-	setPlaying: (state: boolean) => void;
+	setPlaying: (state: "single" | "compare" | undefined) => void;
 	transport: Ref<IntervalTransport>;
 	onPosition: (s: number) => void;
 	metadata: ReturnType<typeof reviewMetadata>;
 	track?: ReviewTrack;
 }) {
 	const { t } = useT();
+	const compareButton = useRef<HTMLButtonElement>(null);
 	const previewButton = useRef<HTMLButtonElement>(null);
 	const [broken, setBroken] = useState(false);
 	const thumbnail =
@@ -125,7 +137,26 @@ export function ReviewScreen({
 	return (
 		<div className="flex min-w-0 flex-col bg-zinc-950">
 			<div className="flex min-h-52 flex-1 items-center justify-center overflow-hidden">
-				{playing && preview ? (
+				{comparing &&
+				inputId &&
+				preview &&
+				finding.startSec !== null &&
+				finding.endSec !== null ? (
+					<ReviewVideoComparison
+						organizationId={organizationId}
+						jobId={id}
+						inputId={inputId}
+						findingId={finding.id}
+						start={finding.startSec}
+						end={finding.endSec}
+						onPosition={onPosition}
+						transport={transport}
+						onClose={() => {
+							setPlaying(undefined);
+							compareButton.current?.focus();
+						}}
+					/>
+				) : playing && preview ? (
 					<div className="w-full px-2">
 						<FileQcFindingPlayback
 							jobId={id}
@@ -136,7 +167,7 @@ export function ReviewScreen({
 							transport={transport}
 							onPosition={onPosition}
 							onClose={() => {
-								setPlaying(false);
+								setPlaying(undefined);
 								previewButton.current?.focus();
 							}}
 						/>
@@ -170,16 +201,32 @@ export function ReviewScreen({
 					</span>
 				</span>
 				{preview ? (
-					<Button
-						ref={previewButton}
-						type="button"
-						size="sm"
-						aria-expanded={playing}
-						onClick={() => setPlaying(!playing)}
-					>
-						<Play size={14} aria-hidden />
-						{t("fileQc.playFinding")}
-					</Button>
+					<div className="flex flex-wrap gap-2">
+						{inputId ? (
+							<Button
+								ref={compareButton}
+								size="sm"
+								variant="secondary"
+								aria-expanded={comparing}
+								onClick={() => setPlaying(comparing ? undefined : "compare")}
+							>
+								<SplitSquareHorizontal size={14} aria-hidden />
+								{t("fileQc.videoCompare.open")}
+							</Button>
+						) : null}
+						<Button
+							ref={previewButton}
+							type="button"
+							size="sm"
+							aria-expanded={playing && !comparing}
+							onClick={() =>
+								setPlaying(playing && !comparing ? undefined : "single")
+							}
+						>
+							<Play size={14} aria-hidden />
+							{t("fileQc.playFinding")}
+						</Button>
+					</div>
 				) : null}
 			</div>
 		</div>

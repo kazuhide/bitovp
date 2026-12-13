@@ -3,6 +3,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
 	fileQcTargetIdentitySchema,
+	fileQcVideoTimelineSchema,
 	masterKeyFromEnv,
 	verificationRequestSha256,
 } from "@bitovp/core";
@@ -21,7 +22,11 @@ import {
 import { roleAtLeast } from "@/lib/auth/roles";
 import type { AuthenticatedContext } from "@/lib/auth/tenancy";
 import type { ServerContext } from "./context";
-import { fileQcPlaybackCredentialMatches } from "./storage";
+import { publicationStorageWithheld } from "./file-qc";
+import {
+	fileQcBrowserForCredentialId,
+	fileQcPlaybackCredentialMatches,
+} from "./storage";
 
 const GRANT_TTL_MS = 5 * 60_000;
 const proofSchema = z.object({ target: fileQcTargetIdentitySchema });
@@ -164,6 +169,176 @@ export async function readFileQcPlayback(
 		}),
 		target,
 	};
+}
+
+const comparisonReport = {
+	...FILE_QC_PLAYBACK_SOURCE_SELECT,
+	id: true,
+	organizationId: true,
+	direction: true,
+	mode: true,
+	status: true,
+	triggerKey: true,
+} satisfies Prisma.FileQcJobSelect;
+
+const timelineProbe = z.object({
+	observedVideoTimeline: fileQcVideoTimelineSchema,
+	video: z.array(z.object({ frameRateMode: z.string().nullish() })),
+});
+
+function measuredPeriod(probe: unknown, streamIndex: number) {
+	const data = timelineProbe.safeParse(probe).data;
+	const timeline = data?.observedVideoTimeline;
+	if (
+		!timeline ||
+		data?.video[0]?.frameRateMode?.toUpperCase() === "VFR" ||
+		timeline.streamIndex !== streamIndex ||
+		timeline.firstPts !== 0 ||
+		timeline.cadenceTicks === null
+	)
+		return null;
+
+	// Reduce before converting to numbers. The product can exceed the safe
+	// integer limit, but both terms are bounded by the denominator at >=1 fps.
+	const num = BigInt(timeline.timeBase.num) * BigInt(timeline.cadenceTicks);
+	const den = BigInt(timeline.timeBase.den);
+	if (num > den || num * 240n < den) return null;
+	let a = num;
+	let b = den;
+	while (b !== 0n) [a, b] = [b, a % b];
+	return {
+		num: Number(num / a),
+		den: Number(den / a),
+		count: timeline.frameCount,
+	};
+}
+
+function sharedFrameGrid(
+	input: ReturnType<typeof measuredPeriod>,
+	output: ReturnType<typeof measuredPeriod>,
+	findingEnd: number,
+	rangeEnd: number,
+) {
+	if (!input || !output || input.num !== output.num || input.den !== output.den)
+		return null;
+	const { num, den } = input;
+	const count = Math.min(input.count, output.count);
+	const observedEnd = Number(BigInt(count) * BigInt(num)) / den;
+	// The probe rounds durations to milliseconds. Only the trailing context
+	// can absorb that rounding. Never shorten the finding or invent frames.
+	if (observedEnd < findingEnd || observedEnd + 0.0005 < rangeEnd) return null;
+	return {
+		grid: { num, den, count },
+		endSeconds: Math.min(rangeEnd, observedEnd),
+	};
+}
+
+/** The comparison ID asserts the retained link. Only the output finding's
+ * tenant-scoped relation can supply the input, which need not have findings. */
+export async function readFileQcComparison(
+	prisma: ServerContext["prisma"],
+	organizationId: string,
+	jobId: string,
+	findingId: string,
+	referenceQcJobId: string,
+	canReadPublicationStorage: boolean,
+) {
+	const finding = await prisma.fileQcFinding.findFirst({
+		where: {
+			id: findingId,
+			organizationId,
+			qcJobId: jobId,
+			qcJob: {
+				organizationId,
+				direction: "OUTPUT",
+				mode: "FULL",
+				status: "FINISHED",
+				referenceQcJobId,
+			},
+		},
+		select: {
+			...selection,
+			qcJob: {
+				select: {
+					...comparisonReport,
+					referenceQcJobId: true,
+					referenceQcJob: { select: comparisonReport },
+				},
+			},
+		},
+	});
+	if (!finding) return null;
+	const outputReport = finding.qcJob;
+	const intake = outputReport.referenceQcJob;
+	if (
+		!intake ||
+		outputReport.id !== jobId.toLowerCase() ||
+		outputReport.direction !== "OUTPUT" ||
+		intake.direction !== "INTAKE" ||
+		outputReport.referenceQcJobId !== intake.id ||
+		intake.id !== referenceQcJobId ||
+		[intake, outputReport].some(
+			(report) =>
+				report.organizationId !== organizationId ||
+				report.mode !== "FULL" ||
+				report.status !== "FINISHED" ||
+				publicationStorageWithheld(report, canReadPublicationStorage),
+		)
+	)
+		return null;
+	const input = fileQcPlaybackSource(intake, organizationId);
+	const output = fileQcPlaybackSource(outputReport, organizationId);
+	if (!input || !output) return null;
+	const interval = fileQcPlaybackRange(output.video, finding);
+	if (!interval || interval.endSeconds > input.video.durationSec) return null;
+	const rangeEnd = Math.min(
+		interval.endSeconds + 2,
+		input.video.durationSec,
+		output.video.durationSec,
+	);
+	const measured = sharedFrameGrid(
+		measuredPeriod(intake.structuralProbe, input.video.index),
+		measuredPeriod(outputReport.structuralProbe, output.video.index),
+		interval.endSeconds,
+		rangeEnd,
+	);
+	const frameGrid = measured?.grid ?? null;
+	const range = {
+		startSeconds: Math.max(0, interval.startSeconds - 2),
+		endSeconds: measured?.endSeconds ?? rangeEnd,
+	};
+	const receipt = verificationRequestSha256({
+		jobId,
+		referenceQcJobId,
+		findingId,
+		interval,
+		range,
+		frameGrid,
+		input,
+		output,
+	});
+	return {
+		range,
+		frameGrid,
+		input: { ...input, receipt: `${receipt}:input` },
+		output: { ...output, receipt: `${receipt}:output` },
+	};
+}
+
+type PlaybackSource = NonNullable<ReturnType<typeof fileQcPlaybackSource>>;
+
+export async function canOpenFileQcPlayback(
+	ctx: ServerContext,
+	{ target, storage }: Pick<PlaybackSource, "target" | "storage">,
+) {
+	const resolved = await fileQcBrowserForCredentialId(
+		ctx,
+		target.credentialId,
+		storage,
+	);
+	if (!resolved) return false;
+	resolved.browser.dispose?.();
+	return true;
 }
 
 type Viewer = NonNullable<ReturnType<typeof fileQcPlaybackViewer>>;

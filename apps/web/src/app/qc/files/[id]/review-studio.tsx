@@ -68,7 +68,12 @@ export function ReviewStudio({
 	const [onlyOpen, setOpen] = useState(false);
 	const [severity, filter] = useState("");
 	const [selectedId, setSelectedId] = useState<string>();
-	const [preview, setPreview] = useState<string>();
+	const [preview, setPreview] = useState<{
+		jobId: string;
+		organizationId?: string;
+		findingId: string;
+		compareId?: string;
+	}>();
 	const [override, choose] = useState<{ id?: string; ordinal: number }>();
 	const [clockAt, setPosition] = useState<{ finding?: string; ms: number }>();
 	const transport = useRef<IntervalTransport>(null);
@@ -124,7 +129,18 @@ export function ReviewStudio({
 	const canPlay = Boolean(
 		selected && video && fileQcPlaybackRange(video, selected),
 	);
-	const play = canPlay && preview !== undefined && preview === selected?.id;
+	const inputId =
+		job.direction === "OUTPUT"
+			? (job.referenceQcJobId ?? undefined)
+			: undefined;
+	const play =
+		canPlay &&
+		preview !== undefined &&
+		preview.findingId === selected?.id &&
+		preview.jobId === job.id &&
+		preview.organizationId === organizationId &&
+		(!preview.compareId || preview.compareId === inputId);
+	const compare = play && !!preview?.compareId;
 	const select = useCallback((item: FileQcFindingItem) => {
 		setPreview(undefined);
 		setSelectedId(item.id);
@@ -156,9 +172,9 @@ export function ReviewStudio({
 		(s: number) =>
 			setPosition({
 				finding: selected?.id,
-				ms: playbackCursor(s, selected?.endSec),
+				ms: playbackCursor(s, compare ? undefined : selected?.endSec),
 			}),
-		[selected?.id, selected?.endSec],
+		[selected?.id, selected?.endSec, compare],
 	);
 	return (
 		<section
@@ -191,7 +207,9 @@ export function ReviewStudio({
 			))}
 			<div className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0">
 				<ReviewScreen
-					key={selected?.id ?? "summary"}
+					key={JSON.stringify([organizationId, job.id, selected?.id, inputId])}
+					inputId={inputId}
+					comparing={compare}
 					id={job.id}
 					finding={selected}
 					organizationId={organizationId}
@@ -200,7 +218,16 @@ export function ReviewStudio({
 					canPlay={canPlay}
 					playing={play}
 					setPlaying={(state) => {
-						setPreview(state ? selected?.id : undefined);
+						setPreview(
+							state && selected
+								? {
+										jobId: job.id,
+										organizationId,
+										findingId: selected.id,
+										compareId: state === "compare" ? inputId : undefined,
+									}
+								: undefined,
+						);
 						if (state) setPosition(undefined);
 					}}
 					transport={transport}

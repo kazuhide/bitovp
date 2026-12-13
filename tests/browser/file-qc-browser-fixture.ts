@@ -13,7 +13,10 @@ import {
 import { admFixture } from "../../apps/web/src/app/qc/files/adm/fixture";
 import { FEATURE_FLAGS_KEY } from "../../packages/core/src/settings/feature-flags";
 import { verificationRequestSha256 } from "../../packages/core/src/verify/resource-intent";
-import { installedFileQcObject } from "../../scripts/installed-gui-media.mjs";
+import {
+	installedFileQcInput,
+	installedFileQcObject,
+} from "../../scripts/installed-gui-media.mjs";
 import {
 	type InstalledDatabase,
 	installedFixtureExec,
@@ -49,12 +52,14 @@ if (mode === "cleanup") {
   assert.equal(mode, "create");
   const input = "/fixture-media/alpha.mp4";
   const original = fs.readFileSync(input);
+  const intake = fs.readFileSync("/fixture-media/beta.mp4");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   execFileSync("/usr/bin/ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-n",
     "-filter_threads", "1", "-i", input, "-frames:v", "1", "-vf", "scale=160:-2", "-c:v", "mjpeg", "-threads", "1",
     "-update", "1", jpeg], { timeout: 10_000 });
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
   console.log(JSON.stringify({ sha256: sha256(original), bytes: original.length,
+    intakeSha256: sha256(intake), intakeBytes: intake.length,
     thumbnailSha256: sha256(fs.readFileSync(jpeg)) }));
 }
 `;
@@ -77,6 +82,122 @@ async function download(page: Page, link: Locator, extension: string) {
 	} finally {
 		await file.delete();
 	}
+}
+
+async function expectComparisonFrame(
+	panel: Locator,
+	frame: number,
+	timeMs: number,
+) {
+	// Read the numbered blocks in the paused picture. The lower marker is
+	// unique to beta, so a repeated or reversed source cannot pass on time alone.
+	const check = (label: string, beta: boolean) =>
+		expect
+			.poll(() =>
+				panel
+					.getByLabel(label, { exact: true })
+					.evaluate((video: HTMLVideoElement) => {
+						if (!video.paused || video.seeking || video.readyState < 2)
+							return null;
+						const context = document.createElement("canvas").getContext("2d", {
+							willReadFrequently: true,
+						});
+						if (!context) throw new Error("Missing canvas for frame markers");
+						context.drawImage(video, 0, 0);
+						const red = (x: number, y: number) =>
+							context.getImageData(x, y, 1, 1).data[0] ?? 0;
+						let decoded = 0;
+						for (let bit = 0; bit < 7; bit++) {
+							const sample = red(13 + 22 * bit, 23);
+							if (sample > 190) decoded |= 1 << bit;
+							else if (sample >= 64) return null;
+						}
+						return {
+							frame: decoded,
+							timeMs: Math.round(video.currentTime * 1000),
+							beta: red(13, 62) > 190,
+						};
+					}),
+			)
+			.toEqual({ frame, timeMs, beta });
+	await Promise.all([check("Input video", true), check("Output video", false)]);
+}
+
+async function verifyVideoComparison(
+	page: Page,
+	previewPath: string,
+	orgId: string,
+	intakeId: string,
+) {
+	const open = page.getByRole("button", { name: "Compare video", exact: true });
+	const panel = page.getByRole("region", { name: "Video comparison" });
+	const next = panel.getByRole("button", { name: "Next frame" });
+	const responseFor = (side: "input" | "output" | null) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				url.pathname === previewPath &&
+				url.searchParams.get("expectedOrganizationId") === orgId &&
+				url.searchParams.get("compare") === intakeId &&
+				url.searchParams.get("side") === side &&
+				url.searchParams.has("grant") === (side !== null) &&
+				response.request().method() === "GET"
+			);
+		});
+	const [descriptor, input, output] = await Promise.all([
+		responseFor(null),
+		responseFor("input"),
+		responseFor("output"),
+		open.click(),
+		expect(next).toBeEnabled(),
+	]);
+	expect(descriptor.status()).toBe(200);
+	const { inputGrant, outputGrant, range, frameGrid } = await descriptor.json();
+	expect(range).toEqual({ startSeconds: 0, endSeconds: 3 });
+	expect(frameGrid).toEqual({ num: 1, den: 30, count: 90 });
+	expect(inputGrant === outputGrant).toBe(false);
+	for (const [transfer, grant] of [
+		[input, inputGrant],
+		[output, outputGrant],
+	] as const) {
+		expect(transfer.status()).toBe(206);
+		expect(transfer.headers()["content-type"]).toBe("video/mp4");
+		expect(transfer.headers()["cache-control"]).toBe("private, no-store");
+		expect(new URL(transfer.url()).searchParams.get("grant") === grant).toBe(
+			true,
+		);
+	}
+	const videos = panel.locator("video");
+	await expect(videos).toHaveCount(2);
+	await expectComparisonFrame(panel, 15, PREVIEW.startSeconds * 1000);
+	await next.click();
+	await expectComparisonFrame(panel, 16, 550);
+	const wipe = panel.getByRole("slider", { name: "Wipe position" });
+	await wipe.press("End");
+	await expect(wipe).toHaveValue("100");
+	const sideBySide = panel.getByRole("button", { name: "Side by side" });
+	await sideBySide.click();
+	await expect(sideBySide).toHaveAttribute("aria-pressed", "true");
+	await panel.getByRole("slider", { name: "Comparison position" }).fill("1550");
+	await expectComparisonFrame(panel, 46, 1550);
+	await panel.getByRole("button", { name: "Play", exact: true }).click();
+	await expect
+		.poll(() =>
+			videos.evaluateAll(
+				(elements) =>
+					elements.filter(
+						(video) =>
+							video instanceof HTMLVideoElement && video.currentTime > 1.7,
+					).length,
+			),
+		)
+		.toBe(2);
+	await panel.getByRole("button", { name: "Finding start" }).click();
+	await expectComparisonFrame(panel, 15, PREVIEW.startSeconds * 1000);
+	await panel.getByRole("button", { name: "Close comparison" }).click();
+	await expect(panel).toHaveCount(0);
+	await expect(open).toBeFocused();
+	return [new URL(input.url()), new URL(output.url())];
 }
 
 async function verifyAdmReferences(page: Page) {
@@ -431,6 +552,7 @@ export async function verifyFileQcBrowser(
 	let priorFeature: { value: unknown; updatedAt: string } | null = null;
 	let reviews = 0;
 	let starts = 0;
+	let videoComparisonRequests = 0;
 	let structuralRequestKey: string | undefined;
 	const flagsKey = sqlText(FEATURE_FLAGS_KEY);
 	try {
@@ -440,6 +562,11 @@ export async function verifyFileQcBrowser(
 		await context.route("**/*", async (route) => {
 			const request = route.request();
 			const url = new URL(request.url());
+			if (
+				url.pathname === previewPath &&
+				(url.searchParams.has("compare") || url.searchParams.has("side"))
+			)
+				videoComparisonRequests++;
 			if (url.origin === baseURL && ["GET", "HEAD"].includes(request.method()))
 				return route.continue();
 			if (
@@ -497,8 +624,10 @@ export async function verifyFileQcBrowser(
 			media(["node", "-e", mediaScript, "create", orgId, id, lease, findingId]),
 		);
 		assert.match(result.sha256, /^[a-f0-9]{64}$/u);
+		assert.match(result.intakeSha256, /^[a-f0-9]{64}$/u);
 		assert.match(result.thumbnailSha256, /^[a-f0-9]{64}$/u);
 		assert(Number.isSafeInteger(result.bytes) && result.bytes > 0);
+		assert(Number.isSafeInteger(result.intakeBytes) && result.intakeBytes > 0);
 
 		const rules = {
 			formatVersion: 1,
@@ -523,8 +652,23 @@ export async function verifyFileQcBrowser(
 			etag: installedFileQcObject.etag,
 			versionId: installedFileQcObject.versionId,
 		};
+		const intakeIdentity = {
+			size: result.intakeBytes,
+			etag: installedFileQcInput.etag,
+			versionId: installedFileQcInput.versionId,
+		};
 		const structuralProbe = {
 			container: { formats: ["mp4"], startMs: 0, durationMs: 3000 },
+			// Both frame-marker clips carry 90 frames at 30 fps in this MP4 time base.
+			observedVideoTimeline: {
+				clock: "FILTER_PRESENTATION",
+				streamIndex: 0,
+				timeBase: { num: 1, den: 15360 },
+				frameCount: 90,
+				firstPts: 0,
+				lastPts: 45568,
+				cadenceTicks: 512,
+			},
 			audio: [{ index: 1, codec: "aac", channels: 2, sampleRate: 48000 }],
 			video: [
 				{
@@ -554,6 +698,12 @@ export async function verifyFileQcBrowser(
 				ffprobeVersion: null,
 				mediaInfoVersion: null,
 			},
+		};
+		const intakeTarget = {
+			...target,
+			key: installedFileQcInput.key,
+			objectVersion: verificationRequestSha256(intakeIdentity),
+			sha256: result.intakeSha256,
 		};
 		const loudness = [
 			{
@@ -618,10 +768,12 @@ ON CONFLICT ("organizationId", key) DO UPDATE SET
 INSERT INTO "QcProfile" ("organizationId", id, slug, name, direction, rules, "updatedAt")
 VALUES (${sqlText(orgId)}, '${profileId}', 'synthetic-${profileId}', ${sqlText(PROFILE)}, 'OUTPUT', ${sqlJson(rules)}, now());
 INSERT INTO "FileQcJob" ("organizationId", id, direction, status, verdict, "requestHash",
-  "credentialId", "namespaceId", bucket, "objectKey", "profileSnapshot", "signalSummary", "progressPct", "finishedAt", "updatedAt")
-VALUES (${sqlText(orgId)}, '${intakeId}', 'INTAKE', 'FINISHED', 'PASS', '${verificationRequestSha256({ intakeId })}',
-  ${sqlText(credentialId)}, 's3:aws', ${sqlText(target.bucket)}, 'qc-reference-input.mp4',
-  ${sqlJson({ ...snapshot, profileDigest })}, ${sqlJson(summary)}, 100, now(), now());
+  "credentialId", "namespaceId", bucket, "objectKey", "sourceIdentity", "targetSha256", "targetBytes",
+  "profileSnapshot", provenance, "structuralProbe", "signalSummary", "progressPct", "finishedAt", "updatedAt")
+VALUES (${sqlText(orgId)}, '${intakeId}', 'INTAKE', 'FINISHED', 'PASS', '${verificationRequestSha256({ target: intakeTarget, snapshot })}',
+  ${sqlText(credentialId)}, 's3:aws', ${sqlText(intakeTarget.bucket)}, ${sqlText(intakeTarget.key)}, ${sqlJson(intakeIdentity)},
+  '${result.intakeSha256}', ${result.intakeBytes}, ${sqlJson({ ...snapshot, profileDigest })}, ${sqlJson({ ...provenance, target: intakeTarget })},
+  ${sqlJson(structuralProbe)}, ${sqlJson(summary)}, 100, now(), now());
 INSERT INTO "FileQcTimeSeries" ("organizationId", id, "qcJobId", "streamTag", metric, "intervalMs", "samplesJson")
 VALUES (${sqlText(orgId)}, '${randomUUID()}', '${intakeId}', 'a0', 'LOUDNESS', 1000, ${sqlJson(inputLoudness)}),
        (${sqlText(orgId)}, '${randomUUID()}', '${intakeId}', 'a0', 'STEREO_PHASE', 1000, ${sqlJson(phase)});
@@ -798,6 +950,13 @@ COMMIT;`);
 			.getByRole("button", { name: "Close interval preview" })
 			.click();
 		await expect(preview).toBeFocused();
+		expect(videoComparisonRequests).toBe(0);
+		const comparisonLinks = await verifyVideoComparison(
+			page,
+			previewPath,
+			orgId,
+			intakeId,
+		);
 		const json = await download(
 			page,
 			page.getByRole("link", { name: "Download JSON report" }),
@@ -1037,6 +1196,7 @@ COMMIT;`);
 		const originalReport = `${reportPath}/report?format=json&${orgParam}=${orgId}`;
 		for (const link of [
 			savedPreview,
+			...comparisonLinks,
 			new URL(originalReport, baseURL),
 			new URL(source, baseURL),
 		]) {
@@ -1050,7 +1210,7 @@ COMMIT;`);
 		info.annotations.push({
 			type: "evidence-scope",
 			description:
-				"Installed File QC keyboard review of synthetic audio measurements, linked input deltas, local PCM windows and ADM BWF reference checks, version-bound playback, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
+				"Installed File QC keyboard review of synthetic audio measurements, linked input deltas, local PCM windows and ADM BWF reference checks, version-bound playback, decoded input/output frame markers, exports, audited waiver, remediation admission, verification link, viewer access and organization isolation. Storage admits an opt-in structure inspection and displays its synthetic receipt with the Worker stopped.",
 		});
 	} finally {
 		try {

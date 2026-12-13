@@ -71,7 +71,7 @@ export const NATIVE_MEDIA = [
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
 			"src/file-qc/remediation-executor.ffmpeg.test.ts": 15,
 			"src/file-qc/remediation-recipes.ffmpeg.test.ts": 4,
-			"src/file-qc/scan.ffmpeg.test.ts": 32,
+			"src/file-qc/scan.ffmpeg.test.ts": 33,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
 			"src/vmaf/live-two-loop-ffmpeg.test.ts": 3,

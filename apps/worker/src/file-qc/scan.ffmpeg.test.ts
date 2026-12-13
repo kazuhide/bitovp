@@ -887,6 +887,29 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		).toEqual([255, 216]);
 	});
 
+	it("retains all loudness windows when a strong tone falls to digital silence", async () => {
+		// Subtracting the last high-energy sample can leave a finite negative
+		// rolling sum even though every cached sample power is nonnegative.
+		const file = media("tone-and-silence.mov", [
+			...lavfi("aevalsrc='if(lt(t,2),0.92*sin(2*PI*500*t),0)':s=48000:d=6"),
+			"-c:a",
+			"pcm_s16le",
+		]);
+		const plain = await inspect(file);
+		const { analysis } = await inspect(file, { loudnessTimeSeries: true });
+		const track = analysis.audio[0];
+		expect(track?.silence.at(-1)?.startMs).toBeCloseTo(2000, -1);
+		expect(track?.silence.at(-1)?.endMs).toBe(6000);
+		expect(track?.loudness).toEqual(plain.analysis.audio[0]?.loudness);
+		expect(track?.loudness?.integratedCentiLufs).toBeGreaterThan(-1000);
+		expect(track?.loudnessSamples.map(({ atMs }) => atMs)).toEqual([
+			900, 1900, 2900, 3900, 4900, 5900,
+		]);
+		const last = track?.loudnessSamples.at(-1);
+		expect(last?.momentaryCentiLufs).toBeLessThan(-7000);
+		expect(last?.shortTermCentiLufs).toBeLessThan(-7000);
+	});
+
 	it("measures original PCM, silence and loudness independently on two audio tracks", async () => {
 		const file = media("two-track.mov", [
 			...lavfi(

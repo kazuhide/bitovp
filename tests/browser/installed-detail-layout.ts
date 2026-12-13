@@ -671,6 +671,17 @@ ${restore}
 COMMIT;`;
 		const page = await context.newPage();
 		page.on("pageerror", () => unexpected.push("Browser page error"));
+		// A feature probe may catch EvalError before the pageerror listener sees it.
+		await page.addInitScript(() => {
+			document.addEventListener("securitypolicyviolation", (event) => {
+				if (
+					event.effectiveDirective === "script-src" &&
+					event.blockedURI === "eval"
+				) {
+					throw new Error("Client code tried to compile a script under CSP");
+				}
+			});
+		});
 		const cases = [
 			{
 				name: "Live",

@@ -1,6 +1,7 @@
 import type { Locale, Messages } from "@/lib/i18n";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import { clock, reviewMetadata } from "./review-clock";
+import { checks, readingIssue, readingLimits } from "./subtitle-reading";
 import type { SubtitleTrack } from "./subtitle-track";
 
 const style = `
@@ -148,19 +149,44 @@ function savedFindings(m: Copy, findings: readonly FileQcFindingItem[]) {
 function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 	const h = m.handoff;
 	const canCheck = known && track.durationMs !== null;
+	const reading = track.reading;
+	const policy = reading?.policy;
+	const limits = reading
+		? `<p>${escapeHtml(m.reading.scope)} ${escapeHtml(m.reading.basis)}</p>${fields(
+				checks.map((key) => {
+					const { field } = readingLimits[key];
+					return [m.reading[field], reading.policy[field]];
+				}),
+			)}`
+		: "";
 	const rows = track.cues
-		.filter((cue) => cue.overlap || (canCheck && cue.overrun))
-		.map((cue) => [
-			`#${cue.number}`,
-			clock(cue.from),
-			clock(cue.to),
-			[
-				cue.overlap && m.captions.overlap,
-				canCheck && cue.overrun && m.captions.overrun,
-			]
-				.filter(Boolean)
-				.join(" · "),
-		]);
+		.filter(
+			(cue) =>
+				cue.overlap ||
+				(canCheck && cue.overrun) ||
+				(policy && cue.reading?.issues.length),
+		)
+		.map((cue) => {
+			const measured = cue.reading;
+			const extra =
+				policy && measured
+					? measured.issues.map((issue) =>
+							readingIssue(m.reading, measured, issue, policy),
+						)
+					: [];
+			return [
+				`#${cue.number}`,
+				clock(cue.from),
+				clock(cue.to),
+				[
+					cue.overlap && m.captions.overlap,
+					canCheck && cue.overrun && m.captions.overrun,
+					...extra,
+				]
+					.filter(Boolean)
+					.join(" · "),
+			];
+		});
 	const format =
 		track.format === "WebVTT" || track.format === "SRT"
 			? track.format
@@ -169,7 +195,7 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 		track.digest && /^[a-f0-9]{64}$/iu.test(track.digest)
 			? `<p>SHA-256 · <code>${escapeHtml(track.digest)}</code></p>`
 			: "";
-	return `<section><h2>${escapeHtml(h.local)}</h2>
+	return `<section><h2>${escapeHtml(reading ? m.reading.summary : h.local)}</h2>
 	<p>${escapeHtml(h.scope)}</p>
 	${canCheck ? "" : `<p>${escapeHtml(m.captions.unknown)}</p>`}
 	${fields([
@@ -178,7 +204,8 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 		[h.flagged, rows.length],
 	])}
 	${digest}
-	${rows.length ? table([h.cue, m.from, m.to, h.issue], rows) : `<p>${escapeHtml(m.captions.empty)}</p>`}
+	${limits}
+	${rows.length ? table([h.cue, m.from, m.to, reading ? `${m.reading.title} / ${h.issue}` : h.issue], rows) : `<p>${escapeHtml(reading ? m.reading.none : m.captions.empty)}</p>`}
 	</section>`;
 }
 

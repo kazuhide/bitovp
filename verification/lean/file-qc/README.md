@@ -41,6 +41,9 @@ positive denominator. Intervals use integer milliseconds and denote
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
+| `readingFlags` | Cue `metrics` and integer `policy` limits | Independent `short`, `fast`, `wide` and `tall` flags, or `null` for invalid inputs |
+| `avDelta` | Audio and video clocks with signed `startMs` and nullable `durationMs` | Signed audio minus video `startMs` and nullable `endMs`, or `null` for invalid starts |
+| `previewLuma` | Integer 8-bit preview channels `r`, `g`, `b` | Rounded weighted code in [0, 255], or `null` for invalid channels |
 | `evidenceDurationMs` | Ordered array of half-open `[startMs, endMs)` intervals | Milliseconds in the union, zero for no intervals, or `null` for invalid bounds or ordering |
 | `subtitleTiming` | Ordered `cues` with `startMs` and `endMs`, plus nullable `durationMs` | Per-cue `overlap` and nullable `overrun`, or `null` for invalid cues or duration |
 | `subtitleActive` | One `cue` and an integer clock position `ms` | Whether the cue covers the position |
@@ -205,6 +208,26 @@ of cue positions and independent sets of active milliseconds.
 These results cover the timing of normalized cues. File parsing and display
 are separate checks. The TypeScript tests also cover fractional playback
 positions between the integer timestamps accepted by the oracle.
+
+## Review measurements
+
+Reading checks use the supplied character and line counts. A cue has a
+positive duration, 0–4096 characters, a longest line no longer than that
+count and 1–4096 lines. The policy accepts 1–10000 ms, 1–100 characters
+per second, 1–120 characters per line and 1–10 lines. Equality passes all
+limits. The speed check compares integer products before display rounding.
+
+Stream offsets describe track timestamps. Positive values put audio later.
+Starts must be within ±10¹² ms. A missing duration or one outside 1–10¹² ms
+leaves the end offset unknown while preserving valid starts. The proofs
+cover signed clock arithmetic. Detecting lip sync from media content is
+outside their scope.
+
+Preview luma uses `(2126r + 7152g + 722b) / 10000` rounded to the nearest
+integer with ties rounded up. Lean proves the byte range, rounding bound
+and exact preservation of neutral gray. This calculation describes the
+rendered preview only. Source levels and transfer functions are unknown
+from those RGB values alone.
 
 ## Video review
 

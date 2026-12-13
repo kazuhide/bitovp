@@ -9,6 +9,11 @@ import {
 	stepReviewFrame,
 } from "../../../apps/web/src/app/qc/files/[id]/review-frames";
 import {
+	avDelta,
+	previewLuma,
+	readingFlags,
+} from "../../../apps/web/src/app/qc/files/[id]/review-measures";
+import {
 	subtitleActive,
 	subtitleTiming,
 } from "../../../apps/web/src/app/qc/files/[id]/subtitle-timing";
@@ -121,6 +126,12 @@ type CompletedReport = {
 type WireInterval = { startMs: number; endMs: number };
 
 type InputByOperation = {
+	readingFlags: {
+		metrics: Parameters<typeof readingFlags>[0];
+		policy: Parameters<typeof readingFlags>[1];
+	};
+	avDelta: { video: Parameters<typeof avDelta>[0]; audio: Parameters<typeof avDelta>[1] };
+	previewLuma: { r: number; g: number; b: number };
 	evidenceDurationMs: WireInterval[];
 	subtitleTiming: { cues: WireInterval[]; durationMs: number | null };
 	subtitleActive: { cue: WireInterval; ms: number };
@@ -234,6 +245,12 @@ function interval({ startMs, endMs }: WireInterval) {
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "readingFlags":
+			return readingFlags(entry.input.metrics, entry.input.policy);
+		case "avDelta":
+			return avDelta(entry.input.video, entry.input.audio);
+		case "previewLuma":
+			return previewLuma(entry.input.r, entry.input.g, entry.input.b);
 		case "evidenceDurationMs":
 			return evidenceDurationMs(entry.input.map(interval));
 		case "subtitleTiming":
@@ -374,6 +391,73 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+function checkMeasures(cases: Request[]) {
+	const answers = evaluateInLean(cases);
+	for (const [index, entry] of cases.entries()) {
+		assert.deepEqual(evaluateInTypeScript(entry), answers[index], JSON.stringify(entry));
+	}
+}
+
+test("reading limits agree at equality, on either side and for large durations", () => {
+	const cases: Request[] = [];
+	const standard = { minMs: 1000, maxCps: 20, maxLine: 10, maxLines: 2 };
+	for (const policy of [
+		{ minMs: 1, maxCps: 1, maxLine: 1, maxLines: 1 },
+		standard,
+		{ minMs: 10_000, maxCps: 100, maxLine: 120, maxLines: 10 },
+	]) {
+		const { minMs, maxCps, maxLine, maxLines } = policy;
+		for (const durationMs of [minMs - 1, minMs, minMs + 1, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]) {
+			for (const characters of [0, maxCps - 1, maxCps, maxCps + 1, 4096, 4097]) {
+				for (const longestLine of [maxLine - 1, maxLine, maxLine + 1, characters]) {
+					for (const lines of [1, maxLines, maxLines + 1, 4096]) {
+						const metrics = { durationMs, characters, longestLine, lines };
+						cases.push(request("readingFlags", { metrics, policy }));
+					}
+				}
+			}
+		}
+	}
+	const metrics = { durationMs: 1000, characters: 20, longestLine: 10, lines: 2 };
+	for (const [field, max] of Object.entries({
+		minMs: 10_000, maxCps: 100, maxLine: 120, maxLines: 10,
+	})) {
+		for (const bad of [0, max + 1]) {
+			cases.push(request("readingFlags", { metrics, policy: { ...standard, [field]: bad } }));
+		}
+	}
+	for (const bad of [{ characters: -1 }, { longestLine: -1 }, { lines: 0 }, { lines: 4097 }]) {
+		cases.push(request("readingFlags", { metrics: { ...metrics, ...bad }, policy: standard }));
+	}
+	assert.equal(cases.length, 2_028);
+	checkMeasures(cases);
+});
+
+test("signed stream offsets agree at both bounds with either duration missing", () => {
+	const max = 1_000_000_000_000;
+	const clocks = [-max - 1, -max, -1, 0, 1, max, max + 1].flatMap((startMs) =>
+		[null, -1, 0, 1, max, max + 1].map((durationMs) => ({ startMs, durationMs })),
+	);
+	const cases = clocks.flatMap((video) =>
+		clocks.map((audio) => request("avDelta", { video, audio })),
+	);
+	assert.equal(cases.length, 1_764);
+	checkMeasures(cases);
+});
+
+test("preview luma agrees on gray codes, half steps and out-of-range channels", () => {
+	const values = [-1, 0, 1, 7, 15, 16, 17, 127, 128, 129, 234, 235, 236, 254, 255, 256];
+	const cases = values.flatMap((r) => values.flatMap((g) =>
+		values.map((b) => request("previewLuma", { r, g, b })),
+	));
+	for (let x = 0; x < 256; x++) cases.push(request("previewLuma", { r: x, g: x, b: x }));
+	for (const [g, b] of [[5, 179], [14, 76], [24, 157]] as const) {
+		cases.push(request("previewLuma", { r: 0, g, b }));
+	}
+	assert.equal(cases.length, 4_355);
+	checkMeasures(cases);
+});
 
 // Enumerate all start-ordered lists of up to four positive intervals.
 function* orderedIntervals(

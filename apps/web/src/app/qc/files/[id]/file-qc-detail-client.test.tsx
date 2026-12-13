@@ -1026,6 +1026,66 @@ it("can expand long subtitle text even when the cue cannot be selected", async (
 	expect(text).toHaveClass("line-clamp-3");
 });
 
+it("applies local reading limits without changing timing flags or keeping them after replacement", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([], {}, org));
+	const tab = within(
+		screen.getByRole("region", { name: "External subtitles" }),
+	);
+	const data =
+		"WEBVTT\n\n00:00.000 --> 00:00.500\n👩🏽‍💻 abc\n\n00:00.500 --> 00:01.500\nABCDEFGHIJKLM";
+	await user.upload(captionFile(), new File([data], "cues.vtt"));
+	const toggle = await tab.findByRole("button", { name: "Readability" });
+	const flagged = (count: number) =>
+		tab.getByRole("button", { name: `Flagged cues (${count})` });
+	expect(flagged(0)).toBeVisible();
+	await user.click(toggle);
+	const cps = await tab.findByRole("combobox", { name: "Max characters/s" });
+	expect(cps).toHaveValue("12");
+	expect(flagged(2)).toBeVisible();
+	expect(tab.getByText("Too short · 500 ms")).toBeVisible();
+	expect(tab.getByText("Fast reading · 13.0 char/s")).toBeVisible();
+	await user.click(flagged(2));
+	await user.selectOptions(cps, "15");
+	expect(flagged(1)).toHaveAttribute("aria-pressed", "true");
+	expect(tab.queryByText("ABCDEFGHIJKLM")).toBeNull();
+	await user.selectOptions(tab.getByLabelText("Minimum duration (ms)"), "500");
+	expect(flagged(0)).toBeVisible();
+	expect(tab.getByText("No flags in the checks performed")).toBeVisible();
+	await user.upload(captionFile(), new File([exampleCaptions], "new.vtt"));
+	const reset = await tab.findByRole("button", { name: "Readability" });
+	expect(reset).toHaveAttribute("aria-pressed", "false");
+	expect(flagged(4)).toBeVisible();
+	expect(tab.queryByRole("combobox", { name: "Max characters/s" })).toBeNull();
+});
+
+it("marks unavailable segmentation explicitly and holds the export until timing-only review is chosen", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([], {}, org));
+	await user.upload(captionFile(), new File([exampleCaptions], "test.vtt"));
+	const toggle = await screen.findByRole("button", { name: "Readability" });
+	const summary = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	const old = Intl.Segmenter;
+	try {
+		vi.stubGlobal(
+			"Intl",
+			Object.assign(Object.create(Intl), { Segmenter: undefined }),
+		);
+		await user.click(toggle);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Reading checks unavailable",
+		);
+		expect(summary).toBeDisabled();
+		await user.click(toggle);
+		expect(summary).toBeEnabled();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+	expect(Intl.Segmenter).toBe(old);
+});
+
 it("does not restore an obsolete FileReader after replacement or removal", async () => {
 	const user = userEvent.setup();
 	const requests: FileReader[] = [];

@@ -71,7 +71,12 @@ it("waits for both first presentations and keeps unavailable frame timestamps di
 	expect(a.currentTime).toBe(0);
 	b.show(0.125);
 	expect([a.currentTime, b.currentTime]).toEqual([2.25, 2.125]);
-	expect(current()).toEqual({ status: "paused", seconds: 2, deltaMs: null });
+	expect(current()).toEqual({
+		status: "paused",
+		seconds: 2,
+		deltaMs: null,
+		origins: { input: 0.25, output: 0.125 },
+	});
 	a.show(2.25, 2);
 	expect(current()?.deltaMs).toBeNull();
 	b.show(2.15, 2);

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+	BookOpenCheck,
 	Captions,
 	ChevronLeft,
 	ChevronRight,
@@ -10,25 +11,30 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
+import { ReadingControls } from "./reading-controls";
 import { clock } from "./review-clock";
+import { readingExample, readingIssue, readingValue } from "./subtitle-reading";
 import { subtitleActive } from "./subtitle-timing";
 import type { SubtitleFile, SubtitleTrack } from "./subtitle-track";
 
 const pageSize = 5;
 
 function CueList({
+	reading,
 	track,
 	cursor,
 	seek,
 	timelineMs,
 }: {
 	track: SubtitleTrack;
+	reading: SubtitleFile["reading"];
 	cursor: number;
 	seek: (ms: number) => void;
 	timelineMs: number;
 }) {
 	const { t } = useT();
+	const copy = useNamespace("fileQc").reading;
 	const [issues, filter] = useState(false);
 	const [expanded, expand] = useState(false);
 	const [offset, page] = useState<number | null>(null);
@@ -70,6 +76,19 @@ function CueList({
 					<WrapText aria-hidden size={14} />
 					{t("fileQc.captions.full")}
 				</Button>
+				<Button
+					size="sm"
+					variant="secondary"
+					aria-pressed={!!reading.policy}
+					className="aria-pressed:border-sky-300 aria-pressed:text-sky-300"
+					onClick={() => {
+						page(null);
+						reading.choose(reading.policy ? null : readingExample);
+					}}
+				>
+					<BookOpenCheck aria-hidden size={14} />
+					{t("fileQc.reading.title")}
+				</Button>
 				{track.durationMs === null ? (
 					<span className="text-amber-300">{t("fileQc.captions.unknown")}</span>
 				) : null}
@@ -104,13 +123,16 @@ function CueList({
 					</div>
 				) : null}
 			</div>
-			{rows.length === 0 ? (
+			<ReadingControls track={track} reading={reading} />
+			{rows.length === 0 && !reading.pending && !reading.unavailable ? (
 				<p className="mt-2 text-sm text-zinc-300">
-					{t("fileQc.captions.empty")}
+					{t(track.reading ? "fileQc.reading.none" : "fileQc.captions.empty")}
 				</p>
 			) : null}
 			<ol className="@container mt-2 divide-y divide-zinc-800">
 				{rows.slice(start, end).map((cue) => {
+					const { reading: measured } = cue;
+					const policy = track.reading?.policy;
 					const current = timelineMs > 0 && subtitleActive(cue, cursor);
 					const available =
 						timelineMs > 0 &&
@@ -145,7 +167,21 @@ function CueList({
 								>
 									{cue.text}
 								</bdi>
-								<span className="col-span-2 @2xl:col-span-1 flex flex-wrap gap-x-2 text-amber-300 text-xs empty:hidden">
+								<span className="col-span-2 @2xl:col-span-1 flex @2xl:max-w-60 flex-wrap @2xl:justify-end gap-x-2 gap-y-1 text-amber-300 text-xs tabular-nums empty:hidden">
+									{measured && policy ? (
+										<>
+											{!measured.flags.fast ? (
+												<span className="text-zinc-300">
+													{readingValue(measured, "fast", policy)} {copy.rate}
+												</span>
+											) : null}
+											{measured.issues.map((key) => (
+												<span key={key}>
+													{readingIssue(copy, measured, key, policy)}
+												</span>
+											))}
+										</>
+									) : null}
 									{cue.overlap ? (
 										<span>{t("fileQc.captions.overlap")}</span>
 									) : null}
@@ -253,6 +289,7 @@ export function SubtitleReview({
 			) : null}
 			{track ? (
 				<CueList
+					reading={file.reading}
 					track={track}
 					cursor={cursor}
 					seek={seek}

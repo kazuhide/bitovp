@@ -10,6 +10,7 @@ import FileQc.ReferenceDiff
 import FileQc.ReviewAudio
 import FileQc.ReviewCoverage
 import FileQc.ReviewFrames
+import FileQc.ReviewMeasures
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
 import FileQc.StagingWake

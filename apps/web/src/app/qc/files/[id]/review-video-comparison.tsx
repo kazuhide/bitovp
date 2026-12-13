@@ -31,6 +31,7 @@ import {
 	connectReviewVideos,
 	type VideoPosition,
 } from "./review-video-transport";
+import { VideoScopes } from "./video-scopes";
 
 const grant = z.string().min(1).max(100);
 const positive = z.int().positive();
@@ -224,6 +225,7 @@ function PairedVideo({
 		status: "loading",
 		seconds: start,
 		deltaMs: null,
+		origins: null,
 	});
 	const { status, seconds, deltaMs } = state;
 	const { range, frameGrid } = data;
@@ -467,6 +469,12 @@ function PairedVideo({
 					)}
 				</p>
 			</div>
+			<VideoScopes
+				input={input}
+				output={output}
+				sources={data}
+				position={state}
+			/>
 		</>
 	);
 }

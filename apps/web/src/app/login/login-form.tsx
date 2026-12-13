@@ -28,6 +28,7 @@ export function LoginForm() {
 	const form = useForm<FormValues>({
 		defaultValues: { email: "", password: "" },
 	});
+	const ready = form.formState.isReady;
 	const signIn = useMutation({
 		mutationFn: (values: FormValues) =>
 			apiFetch<{ ok: true; mustChangePassword?: boolean }>("/api/auth/login", {
@@ -51,7 +52,33 @@ export function LoginForm() {
 		},
 	});
 
-	if (session.data && !session.data.configured) {
+	// The first session read selects which credentials are required. Do
+	// not accept a shared password before we know the sign-in mode.
+	if (!session.data) {
+		return (
+			<Panel title={t("login.title")}>
+				{session.isError ? (
+					<>
+						<p role="alert" className="text-amber-300 text-sm">
+							{t("common.requestFailed")}
+						</p>
+						<Button
+							className="mt-5 w-full"
+							onClick={() => void session.refetch()}
+						>
+							{t("common.retry")}
+						</Button>
+					</>
+				) : (
+					<p role="status" className="text-sm text-zinc-400">
+						{t("common.loading")}
+					</p>
+				)}
+			</Panel>
+		);
+	}
+
+	if (!session.data.configured) {
 		return (
 			<Panel title={t("login.notConfiguredTitle")}>
 				<p className="text-sm text-zinc-400">{t("login.notConfiguredBody")}</p>
@@ -64,7 +91,7 @@ export function LoginForm() {
 		);
 	}
 
-	if (session.data?.mode === "none") {
+	if (session.data.mode === "none") {
 		return (
 			<Panel title={t("login.disabledTitle")}>
 				<p className="text-sm text-zinc-400">{t("login.disabledBody")}</p>
@@ -88,6 +115,8 @@ export function LoginForm() {
 				{t(usersMode ? "login.usersSubtitle" : "login.subtitle")}
 			</p>
 			<form
+				method="post"
+				aria-busy={!ready}
 				className="mt-5 space-y-4"
 				onSubmit={form.handleSubmit((values) => signIn.mutate(values))}
 				noValidate
@@ -99,6 +128,7 @@ export function LoginForm() {
 						error={form.formState.errors.email?.message}
 					>
 						<Input
+							disabled={!ready}
 							id="email"
 							type="email"
 							autoComplete="username"
@@ -116,6 +146,7 @@ export function LoginForm() {
 					error={error ?? form.formState.errors.password?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="password"
 						type="password"
 						autoComplete="current-password"
@@ -125,7 +156,11 @@ export function LoginForm() {
 						})}
 					/>
 				</Field>
-				<Button type="submit" className="w-full" disabled={signIn.isPending}>
+				<Button
+					type="submit"
+					className="w-full"
+					disabled={!ready || signIn.isPending}
+				>
 					{signIn.isPending ? t("login.submitting") : t("login.submit")}
 				</Button>
 			</form>

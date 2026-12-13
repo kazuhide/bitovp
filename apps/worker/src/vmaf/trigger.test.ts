@@ -520,7 +520,7 @@ describe("Watch Folder measurement creation", () => {
 	} as const;
 	const input = {
 		encodingJobId: ENCODING_JOB_ID,
-		watchOwner,
+		owner: { queueGeneration: 4, status: "AWAITING_QC" as const, watch: true },
 		plan: plan({ vmaf: true, model: "vmaf_v0.6.1" }),
 	};
 	function watchSetup(eligible = true) {
@@ -616,12 +616,16 @@ describe("Watch Folder measurement creation", () => {
 		expect(t.created[0]).not.toHaveProperty("finishedAt");
 		expect(t.queue.add).not.toHaveBeenCalled();
 	});
-	it("never starts a second measurement in the FINISHED tail of a Watch gate", async () => {
+	it.each([
+		true,
+		false,
+	])("starts the only measurement for a FINISHED Watch gate without deferred manifests (qc.only=%s)", async (only) => {
 		const t = watchSetup();
 		await t.trigger({
 			...input,
-			watchOwner: { ...watchOwner, watchParentStatus: "FINISHED" },
+			owner: { ...input.owner, status: "FINISHED" },
 			plan: plan({
+				only,
 				vmaf: true,
 				model: "vmaf_v0.6.1",
 				gate: {
@@ -630,8 +634,58 @@ describe("Watch Folder measurement creation", () => {
 				},
 			}),
 		});
-		expect(t.created).toEqual([]);
-		expect(t.added).toEqual([]);
+		expect(t.created).toHaveLength(1);
+		expect(t.created[0]).toMatchObject({
+			params: { watchParentStatus: "FINISHED", watchQueueGeneration: 4 },
+		});
+		expect(t.added).toHaveLength(1);
+	});
+	it.each([
+		true,
+		false,
+	])("throws if a parked gate cannot start (watch=%s)", async (watch) => {
+		const args = {
+			...input,
+			owner: {
+				queueGeneration: watch ? 4 : 0,
+				status: "AWAITING_QC" as const,
+				watch,
+			},
+		};
+		const disabled = setup({ qcVmafEnabled: false });
+		await expect(disabled.trigger(args)).rejects.toThrow("disabled");
+		expect(disabled.created).toEqual([]);
+		const unreadable = setup();
+		vi.mocked(unreadable.prisma.appSetting.findUnique).mockRejectedValueOnce(
+			new Error("DB-private"),
+		);
+		await expect(unreadable.trigger(args)).rejects.toThrow("could not be read");
+		expect(unreadable.created).toEqual([]);
+		const inactive = setup();
+		await expect(
+			createVmafTrigger({ ...inactive, allowNewWork: async () => false })(args),
+		).rejects.toThrow("organization");
+		expect(inactive.created).toEqual([]);
+	});
+	it("checks the ordinary parked owner at generation zero without requiring a Watch payload", async () => {
+		const t = watchSetup();
+		await t.trigger({
+			...input,
+			owner: { queueGeneration: 0, status: "AWAITING_QC", watch: false },
+		});
+		expect(t.lock).toHaveBeenCalledBefore(t.parent);
+		expect(t.parent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					queueGeneration: 0,
+					status: "AWAITING_QC",
+					attemptClaimedAt: null,
+					watchedObjects: { none: {} },
+				}),
+			}),
+		);
+		expect(t.created[0]).not.toHaveProperty("params.watchQueueGeneration");
+		expect(t.added).toHaveLength(1);
 	});
 });
 

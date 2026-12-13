@@ -5,39 +5,44 @@ import {
 	type Prisma,
 } from "@bitovp/db";
 
-export type WatchMeasurementOwner = {
-	watchQueueGeneration: number;
-	watchParentStatus: "AWAITING_QC" | "FINISHED";
+export type MeasurementOwner = {
+	queueGeneration: number;
+	status: "AWAITING_QC" | "FINISHED";
+	watch: boolean;
 };
 
-export const watchEncoding = {
-	OR: [
-		{ createdBy: { in: ["worker:watch-sweep", "worker:watch"] } },
-		{ watchedObjects: { some: {} } },
-	],
+const watchCreators = ["worker:watch-sweep", "worker:watch"];
+const watchEncoding = {
+	OR: [{ createdBy: { in: watchCreators } }, { watchedObjects: { some: {} } }],
 } satisfies Prisma.EncodingJobWhereInput;
 
-export const watchMeasurementParent = {
-	...watchEncoding,
+// createdBy is nullable on ordinary VOD, so NOT IN by itself would
+// silently reject encodings without an actor.
+const ordinaryEncoding = {
+	OR: [{ createdBy: null }, { createdBy: { notIn: watchCreators } }],
+	watchedObjects: { none: {} },
+} satisfies Prisma.EncodingJobWhereInput;
+const measurementParent = {
 	watchHandoff: null,
 	watchContinuationId: null,
 	attemptClaimedAt: null,
 	fileQcPublicationPhase: null,
 } satisfies Prisma.EncodingJobWhereInput;
 
-function ownsMeasurement(owner: WatchMeasurementOwner) {
+function ownsMeasurement(owner: MeasurementOwner) {
 	return {
-		...watchMeasurementParent,
-		status: owner.watchParentStatus,
-		queueGeneration: owner.watchQueueGeneration,
-		...(owner.watchParentStatus === "AWAITING_QC" && { qcOverriddenAt: null }),
+		...measurementParent,
+		...(owner.watch ? watchEncoding : ordinaryEncoding),
+		status: owner.status,
+		queueGeneration: owner.queueGeneration,
+		...(owner.status === "AWAITING_QC" && { qcOverriddenAt: null }),
 	} satisfies Prisma.EncodingJobWhereInput;
 }
 
 // Creation and missing-report recovery lock the same parent. Under READ
 // COMMITTED the next statement also sees reports committed while we waited.
 // No Redis, storage or provider work is performed under this lock.
-export async function withLockedWatchParent<T>(
+export async function withLockedMeasurementParent<T>(
 	prisma: AppPrismaClient,
 	id: string,
 	write: (tx: AppTransactionClient) => Promise<T>,
@@ -51,20 +56,20 @@ export async function withLockedWatchParent<T>(
 	);
 }
 
-export async function createWatchMeasurement(
+export async function createMeasurement(
 	prisma: AppPrismaClient,
 	id: string,
-	owner: WatchMeasurementOwner,
+	owner: MeasurementOwner,
 	data: Prisma.VmafJobUncheckedCreateInput,
 ) {
-	return withLockedWatchParent(prisma, id, async (tx) => {
+	return withLockedMeasurementParent(prisma, id, async (tx) => {
 		const parent = await tx.encodingJob.findFirst({
 			where: {
 				id,
 				...ownsMeasurement(owner),
 				vmafJobs: {
 					none:
-						owner.watchParentStatus === "AWAITING_QC"
+						owner.status === "AWAITING_QC"
 							? {
 									OR: [
 										{ triggerKey: autoTriggerKey(id) },
@@ -116,8 +121,9 @@ export function watchMeasurementClaim(
 		triggerKey: row.triggerKey,
 		encodingJob: {
 			is: ownsMeasurement({
-				watchQueueGeneration: generation,
-				watchParentStatus: parentStatus,
+				watch: true,
+				queueGeneration: generation,
+				status: parentStatus,
 			}),
 		},
 	};

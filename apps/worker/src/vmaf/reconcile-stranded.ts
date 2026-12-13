@@ -12,8 +12,8 @@ import {
 } from "../orchestrator/delivery-identity";
 import type { RecoveryLookup } from "../tenant/queue";
 import { tenantService } from "../tenant/scope";
+import { createMeasurementRecovery } from "./reconcile-measurements";
 import { createWatchContinuationRecovery } from "./reconcile-watch-continuations";
-import { createWatchMeasurementRecovery } from "./reconcile-watch-measurements";
 
 const VMAF_QUEUE_NAME = QUEUE_NAMES.vmafRunner;
 
@@ -72,7 +72,7 @@ export const STRANDED_VMAF_ERROR =
  */
 const DEAD_STATES = new Set(["completed", "failed", "unknown"]);
 
-type OrchestratorQueueLike = Pick<Queue, "add" | "getJob"> & RecoveryLookup;
+type OrchestratorQueueLike = Pick<Queue, "add"> & RecoveryLookup;
 const CONTINUATION_SCAN_LIMIT = 500;
 
 /** A producer cannot use its configured Redis absence as proof that an
@@ -125,7 +125,7 @@ export function createStrandedVmafReconciler(deps: {
 	// while their continuation waits, so a fixed first page would starve the
 	// tail. Advance even when Redis is unavailable and revisit on the next lap.
 	let continuationCursor: string | undefined;
-	const recoverMeasurements = createWatchMeasurementRecovery(
+	const recoverMeasurements = createMeasurementRecovery(
 		deps.prisma,
 		deps.queue,
 	);
@@ -194,22 +194,20 @@ export function createStrandedVmafReconciler(deps: {
 			if (!parked) return;
 			const generation = watchGeneration(parked);
 			const jobId = qcContinuationJobId(encodingJobId, vmafJobId, generation);
-			const existing =
-				generation === undefined
-					? await deps.orchestratorQueue.getJob(jobId)
-					: await deps.orchestratorQueue.getJobForRecovery(jobId);
+			// A hidden job is not proof of absence for ordinary VOD either.
+			const existing = await deps.orchestratorQueue.getJobForRecovery(jobId);
 			const state = existing ? await existing.getState() : undefined;
 			// Ownership, report or generation may change during Redis I/O.
 			if (
 				!(await deps.prisma.encodingJob.findFirst({
 					where: {
 						...parkedWhere,
-						...(generation !== undefined && {
-							queueGeneration: generation,
-							watchContinuationId: null,
-							watchHandoff: null,
-							qcOverriddenAt: null,
-						}),
+						// Ordinary continuation payloads remain unversioned. Pin
+						// the DB generation read before consulting Redis on both paths.
+						queueGeneration: parked.queueGeneration,
+						watchContinuationId: null,
+						watchHandoff: null,
+						qcOverriddenAt: null,
 					},
 					select: { id: true },
 				}))
@@ -217,11 +215,10 @@ export function createStrandedVmafReconciler(deps: {
 				return;
 			if (existing) {
 				if (
+					existing.id !== jobId ||
+					existing.name !== "orchestrate" ||
 					existing.data?.encodingJobId !== encodingJobId ||
-					(generation !== undefined &&
-						(existing.id !== jobId ||
-							existing.name !== "orchestrate" ||
-							existing.data.queueGeneration !== generation))
+					existing.data.queueGeneration !== generation
 				) {
 					console.error(
 						`[vmaf] continuation ${jobId} belongs to a different encoding`,

@@ -276,6 +276,7 @@ function setup(
 		 * bound), and the captured per-title ladder  as either the
 		 * manual `snapshots.perTitleResults` or a CAPTURE step's response. */
 		encodingJob?: {
+			status?: "AWAITING_QC" | "FINISHED";
 			createdAt?: Date;
 			snapshots?: Record<string, unknown> | null;
 			stepLog?: unknown[];
@@ -307,7 +308,14 @@ function setup(
 			? null
 			: {
 					plan,
-					status: "FINISHED",
+					// A blocking-gate fixture represents the orchestrator park unless
+					// the test explicitly models a plan without deferred work.
+					status:
+						opts.encodingJob?.status ??
+						((plan.qc as { gate?: { onFail: string } } | undefined)?.gate
+							?.onFail === "BLOCK_MANIFESTS"
+							? "AWAITING_QC"
+							: "FINISHED"),
 					createdAt:
 						opts.encodingJob?.createdAt ?? new Date("2026-06-18T00:00:00.000Z"),
 					snapshots: opts.encodingJob?.snapshots ?? null,
@@ -3728,6 +3736,21 @@ describe("QC gate verdict", () => {
 		expect(t.queueAdds).toHaveLength(0);
 	});
 
+	it.each([
+		false,
+		true,
+	])("reports the failing gate without a wake when there are no deferred manifests (qc.only=%s)", async (only) => {
+		const plan = gatePlan("BLOCK_MANIFESTS", 99.5);
+		plan.generation = { timing: "POST_ENCODING" };
+		plan.manifests = [];
+		plan.qc = { ...(plan.qc as object), only };
+		const t = setup({ plan, encodingJob: { status: "FINISHED" } });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.job.gateVerdict).toMatchObject({ pass: false });
+		expect(t.encodingJobWrites).toHaveLength(1);
+		expect(t.queueAdds).toEqual([]);
+		expect(t.emitted.map((e) => e.kind)).toContain("JOB_QC_FAILED");
+	});
 	it("BLOCK pass: the continuation is enqueued (dash id) and the runner emits NO gate event", async () => {
 		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80) });
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });

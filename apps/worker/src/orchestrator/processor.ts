@@ -53,11 +53,11 @@ import {
 	type ResetOwnerState,
 } from "../reset/lost-encodings";
 import { qcVmafEnabled } from "../settings/feature-flags";
-import { unresolvableModelMessage } from "../vmaf/model-error";
 import {
-	type WatchMeasurementOwner,
-	withLockedWatchParent,
-} from "../vmaf/watch-measurement";
+	type MeasurementOwner,
+	withLockedMeasurementParent,
+} from "../vmaf/measurement";
+import { unresolvableModelMessage } from "../vmaf/model-error";
 import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
 import { resolveDelivery } from "./delivery";
 import { deliveryRelations } from "./delivery-identity";
@@ -192,7 +192,7 @@ export type OrchestratorDeps = {
 	 */
 	onVodFinished?(args: {
 		encodingJobId: string;
-		watchOwner?: WatchMeasurementOwner;
+		owner?: MeasurementOwner;
 		plan: ReturnType<typeof encodingPlanSchema.parse>;
 	}): Promise<void>;
 	/**
@@ -671,10 +671,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				},
 			} satisfies Prisma.EncodingJobUpdateManyArgs;
 			// A lost trigger reply can leave COMMIT in flight. Wait for that
-			// insert before using the absence of a report to fail a Watch gate.
+			// insert before using the absence of a report to fail the parked gate.
 			const write =
-				generation !== undefined && guard.status === "AWAITING_QC"
-					? withLockedWatchParent(deps.prisma, id, (tx) =>
+				guard.status === "AWAITING_QC"
+					? withLockedMeasurementParent(deps.prisma, id, (tx) =>
 							tx.encodingJob.updateMany(update),
 						)
 					: deps.prisma.encodingJob.updateMany(update);
@@ -1998,25 +1998,24 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						// Parking transfers ownership to a new Watch generation. A
 						// belated failure of the original encode must never be able
 						// to fail a later RUNNING continuation on the same row.
-						const parked =
-							generation === undefined
-								? {}
-								: { queueGeneration: generation + 1 };
+						const parkedGeneration =
+							generation === undefined ? row.queueGeneration : generation + 1;
 						await persist(encodingJobId, entries, {
 							status: "AWAITING_QC",
-							...parked,
+							...(generation !== undefined && {
+								queueGeneration: parkedGeneration,
+							}),
 						});
 						if (deps.onVodFinished) {
 							try {
 								await deps.onVodFinished({
 									encodingJobId,
 									plan,
-									...(generation !== undefined && {
-										watchOwner: {
-											watchQueueGeneration: generation + 1,
-											watchParentStatus: "AWAITING_QC" as const,
-										},
-									}),
+									owner: {
+										queueGeneration: parkedGeneration,
+										status: "AWAITING_QC",
+										watch: generation !== undefined,
+									},
 								});
 							} catch (hookErr) {
 								// Unlike the FINISHED tail (best-effort), a trigger
@@ -2045,18 +2044,18 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 									},
 									{
 										status: "AWAITING_QC",
-										...parked,
-										...(generation !== undefined && {
-											watchContinuationId: null,
-											// A lost create acknowledgement must not release a
-											// parent with a committed or already running report.
-											vmafJobs: {
-												none: {
-													mode: "VOD" as const,
-													triggerKey: autoTriggerKey(encodingJobId),
-												},
+										queueGeneration: parkedGeneration,
+										watchContinuationId: null,
+										watchHandoff: null,
+										qcOverriddenAt: null,
+										// A lost create acknowledgement must not release a
+										// parent with a committed or already running report.
+										vmafJobs: {
+											none: {
+												mode: "VOD" as const,
+												triggerKey: autoTriggerKey(encodingJobId),
 											},
-										}),
+										},
 									},
 								);
 								if (!landed) {
@@ -2523,15 +2522,22 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// VOD completion hook (VMAF trigger). Best-effort: the encoding is
 			// already FINISHED and persisted; a trigger failure is logged and
 			// swallowed so it can never revert a green encoding to ERROR.
-			if (deps.onVodFinished) {
+			// A persisted post-QC step proves this delivery already crossed
+			// the gate (or an explicit override). BLOCK_MANIFESTS by itself
+			// proves nothing: qc.only and manifestless jobs score here.
+			if (
+				deps.onVodFinished &&
+				!entries.some((entry) => entry.phase === "post-qc")
+			) {
 				try {
 					await deps.onVodFinished({
 						encodingJobId,
 						plan,
 						...(generation !== undefined && {
-							watchOwner: {
-								watchQueueGeneration: generation,
-								watchParentStatus: "FINISHED" as const,
+							owner: {
+								queueGeneration: generation,
+								status: "FINISHED" as const,
+								watch: true,
 							},
 						}),
 					});

@@ -4514,6 +4514,7 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const row: Record<string, unknown> = {
 			id: JOB_ID,
 			name: "gated-job",
+			queueGeneration: 0,
 			vmafJobs: [],
 			labels: ["qc"],
 			status: opts.rowStatus ?? "QUEUED",
@@ -4684,9 +4685,10 @@ describe("orchestrator processor — QC gate boundary", () => {
 		).resolves.toMatchObject({ status: "LEASE_LOST" });
 		expect(trigger).toHaveBeenCalledWith(
 			expect.objectContaining({
-				watchOwner: {
-					watchParentStatus: "AWAITING_QC",
-					watchQueueGeneration: 1,
+				owner: {
+					watch: true,
+					status: "AWAITING_QC",
+					queueGeneration: 1,
 				},
 			}),
 		);
@@ -4788,10 +4790,90 @@ describe("orchestrator processor — QC gate boundary", () => {
 		expect(trigger).toHaveBeenCalledWith(
 			expect.objectContaining({ encodingJobId: JOB_ID }),
 		);
+		expect(trigger).toHaveBeenCalledWith(
+			expect.objectContaining({
+				owner: { queueGeneration: 0, status: "AWAITING_QC", watch: false },
+			}),
+		);
 		expect(statusAtTriggerTime).toEqual(["AWAITING_QC"]);
 		expect(emitted.map((e) => e.kind)).not.toContain("JOB_FINISHED");
 	});
 
+	it.each([
+		"superseded",
+		"committed",
+	])("preserves an ordinary gate if a late trigger failed after it was %s", async (reason) => {
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: async () => {
+				if (reason === "superseded") row.queueGeneration = 1;
+				else
+					row.vmafJobs = [
+						{
+							mode: "VOD",
+							triggerKey: db.autoTriggerKey(JOB_ID),
+							status: "PENDING",
+						},
+					];
+				throw new Error("late trigger");
+			},
+		});
+		await expect(processor({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_LOST",
+		});
+		expect(row.status).toBe("AWAITING_QC");
+		expect(row.error).toBeNull();
+	});
+	it.each([
+		false,
+		true,
+	])("invokes the FINISHED Watch hook once when BLOCK_MANIFESTS has no deferred work (qc.only=%s)", async (only) => {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		plan.generation.timing = "POST_ENCODING";
+		plan.manifests = [];
+		if (only) {
+			plan.renditions = plan.renditions.filter((r) => r.key.startsWith("v"));
+			plan.muxings = plan.muxings.filter((m) => m.key.startsWith("v"));
+			plan.ingest = plan.ingest.filter((i) => i.key === "video");
+		}
+		plan.qc = {
+			only,
+			vmaf: true,
+			model: "vmaf_v0.6.1",
+			gate: {
+				onFail: "BLOCK_MANIFESTS",
+				rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+			},
+		};
+		const steps = initStepLog(compilePlan(plan));
+		expect(steps.some((step) => step.phase === "post-qc")).toBe(false);
+		for (const step of steps) {
+			step.status = "DONE";
+			step.resourceId = `bm-${step.step}`;
+		}
+		const trigger = vi.fn(async () => {});
+		const { processor } = setup(
+			{
+				plan,
+				stepLog: steps,
+				createdBy: "worker:watch-sweep",
+				queueGeneration: 0,
+				watchHandoff: null,
+				watchContinuationId: null,
+			},
+			{},
+			trigger,
+		);
+		await expect(
+			processor({ encodingJobId: JOB_ID, queueGeneration: 0 }, JOB_ID),
+		).resolves.toMatchObject({ status: "FINISHED" });
+		expect(trigger).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				owner: { queueGeneration: 0, status: "FINISHED", watch: true },
+			}),
+		);
+	});
 	it("a trigger failure after the park cannot ERROR a row another attempt has since finished (review-322 C1)", async () => {
 		// The park RELEASES the lease (token null). While attempt A's trigger call
 		// is in flight, attempt C claims the open row, runs the deferred group,
@@ -4886,7 +4968,9 @@ describe("orchestrator processor — QC gate boundary", () => {
 	});
 
 	it("continuation with a PASSING verdict runs the deferred group to FINISHED", async () => {
+		const trigger = vi.fn(async () => {});
 		const { processor, row, sdk, emitted } = gateSetup({
+			onVodFinished: trigger,
 			rowStatus: "AWAITING_QC",
 			preGateDone: true,
 			vmafRow: {
@@ -4898,6 +4982,7 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const result = await processor({ encodingJobId: JOB_ID });
 		expect(result.status).toBe("FINISHED");
 		expect(row.status).toBe("FINISHED");
+		expect(trigger).not.toHaveBeenCalled();
 		// The continuation ends through the same persist funnel → same stamp.
 		expect(row.finishedAt).toBeDefined();
 		expect(sdk.createHlsManifest).toHaveBeenCalled();
@@ -4982,11 +5067,8 @@ describe("orchestrator processor — QC gate boundary", () => {
 		expect(result.status).toBe("AWAITING_QC");
 		expect(row.status).toBe("AWAITING_QC");
 		expect(sdk.createHlsManifest).not.toHaveBeenCalled();
-		// The park re-fires the trigger. Load-bearing since review-201 C1:
-		// the trigger re-ENQUEUES an existing PENDING VmafJob (a crash in its
-		// create→enqueue gap left a row with nothing queued), so this re-fire
-		// is the parked job's only exit from that state — trigger.test.ts
-		// pins the re-enqueue itself.
+		// The re-fired trigger is generation-bound and leaves an accepted
+		// report with its worker or the owner reconciliation sweep.
 		expect(trigger).toHaveBeenCalled();
 	});
 
@@ -5072,6 +5154,29 @@ describe("orchestrator processor — QC gate boundary", () => {
 		});
 	});
 
+	it("does not request another Watch measurement after an authorized override ran the deferred steps", async () => {
+		const trigger = vi.fn(async () => {});
+		const { processor, row, sdk } = gateSetup({
+			preGateDone: true,
+			onVodFinished: trigger,
+		});
+		Object.assign(row, {
+			queueGeneration: 2,
+			createdBy: "worker:watch-sweep",
+			watchHandoff: "QC_OVERRIDE",
+			watchContinuationId: null,
+			attemptClaimedAt: null,
+			qcOverriddenAt: new Date("2026-08-14T00:00:00.000Z"),
+		});
+		await expect(
+			processor(
+				{ encodingJobId: JOB_ID, queueGeneration: 2 },
+				watchDeliveryId(JOB_ID, 2),
+			),
+		).resolves.toMatchObject({ status: "FINISHED" });
+		expect(sdk.createHlsManifest).toHaveBeenCalled();
+		expect(trigger).not.toHaveBeenCalled();
+	});
 	it("qcOverriddenAt runs the deferred group DESPITE a failing verdict (ledger #86 PR4)", async () => {
 		// The override route flips QC_FAILED→QUEUED and stamps the flag; the
 		// boundary must then deliver without re-judging — the verdict stays

@@ -121,6 +121,7 @@ import {
 	resolveLocalSelection,
 	type SelectLocalNative,
 } from "./local-selection";
+import { watchMeasurementClaim } from "./measurement";
 import { isUnresolvableModel, unresolvableModelMessage } from "./model-error";
 import { NativePairRefusal, nativePair } from "./native-score";
 import {
@@ -141,7 +142,6 @@ import {
 	type ResourceVideo,
 	resourceVideoFromProbe,
 } from "./resource-plan";
-import { watchMeasurementClaim } from "./watch-measurement";
 import { bindWatchReference, type WatchReference } from "./watch-reference";
 
 /**
@@ -1766,7 +1766,13 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				encodingJobId: row.encodingJobId,
 				queueGeneration: watchGeneration(row.encodingJob),
 				parked: row.encodingJob.status === "AWAITING_QC",
-				gate: parsed.data.qc.gate,
+				// With no manifests to defer the encoding finishes before
+				// scoring. Its BLOCK_MANIFESTS rule is MARK_ONLY (C29).
+				gate:
+					row.encodingJob.status === "FINISHED" &&
+					(parsed.data.qc.only || parsed.data.manifests.length === 0)
+						? { ...parsed.data.qc.gate, onFail: "MARK_ONLY" }
+						: parsed.data.qc.gate,
 				expected: gateExpectedRenditionKeys(parsed.data),
 				jobName: row.encodingJob.name,
 				jobLabels: row.encodingJob.labels,
@@ -3121,6 +3127,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			row.status === "ERROR" &&
 			row.encodingJobId &&
 			row.encodingJob &&
+			row.encodingJob.status !== "FINISHED" &&
 			row.triggerKey === autoTriggerKey(row.encodingJobId) &&
 			plan.success &&
 			plan.data.qc?.gate?.onFail === "BLOCK_MANIFESTS"

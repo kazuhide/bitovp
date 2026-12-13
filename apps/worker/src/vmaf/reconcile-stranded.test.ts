@@ -72,7 +72,7 @@ function harness(
 		}),
 	} as unknown as Parameters<typeof createStrandedVmafReconciler>[0]["queue"];
 	const orchestratorQueue = {
-		getJob: vi.fn(async () => undefined),
+		getJobForRecovery: vi.fn(async () => undefined),
 		add: vi.fn(async (name: string, data: unknown, opts: unknown) => {
 			added.push({ name, data, opts });
 		}),

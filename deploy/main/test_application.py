@@ -530,8 +530,12 @@ class ActivationTest(unittest.TestCase):
         self.app.db.sql = Mock()
         self.monitor = Mock()
         self.startup_sources = Mock()
+        self.file_change = Mock(return_value=4000)
         for name, replacement in {
             "require_fresh_unit_sources": self.startup_sources,
+            "unit_properties": Mock(return_value=(5,)),
+            "unit_bus_path": Mock(return_value="/test"),
+            "startup_source_change": self.file_change,
             "unit_view": self.get_view,
             "unit_stop_timeout": lambda role: 365 if role == "web" else 725,
             "source_revision": lambda root: self.commit if root == self.target else application.LEGACY_RELEASE,
@@ -694,7 +698,8 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"),
                                        ("start", "worker"), ("start", "web")])
         self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {queue})
-        self.assertEqual(self.loader_calls, [(self.before, self.app.user, ("REDIS_URL", "DATABASE_URL"))])
+        self.assertEqual(self.loader_calls, [(self.before, self.app.user, ("REDIS_URL", "DATABASE_URL")),
+                                             (self.target, self.app.user, ("REDIS_URL",))])
         self.assertFalse(self.app.journal.exists())
 
     def test_runtime_file_that_the_service_loader_reads_differently_is_refused_before_anything_stops(self):
@@ -862,6 +867,142 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, events)
         self.assertTrue(self.app.journal.exists())
 
+    def use_file_queue(self, *roles):
+        self.environment = {role: dict(env) for role, env in self.environment.items()}
+        self.runtime["REDIS_URL"] = [self.environment["worker"]["REDIS_URL"]]
+        for role in roles:
+            del self.environment[role]["REDIS_URL"]
+
+    def test_old_journal_cannot_bind_a_file_only_worker_during_recovery(self):
+        self.use_file_queue("worker", "web")
+        self.defer_rollback_between_the_stops("active")
+        journal = json.loads(self.app.journal.read_text())
+        del journal["redisDigest"]
+        self.app.save(journal)
+        self.guard.reset_mock(side_effect=True)
+        self.stop("web")
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.get_view("worker")["ActiveState"], "active")
+        self.assertTrue(self.app.journal.exists())
+
+    def test_immediate_rollback_checks_the_live_candidate_before_draining(self):
+        def failed_start(*args):
+            self.environment["worker"]["REDIS_URL"] = "redis://127.0.0.1:6379/5"
+            self.guard.reset_mock()
+            raise RuntimeError("Worker settings changed")
+
+        self.app.process_proof.side_effect = failed_start
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.activate()
+        self.assertEqual(self.events[-1], ("start", "worker"))
+        self.guard.assert_not_called()
+        self.assertTrue(self.app.journal.exists())
+
+    def test_immediate_rollback_checks_that_file_did_not_change_back_after_start(self):
+        self.use_file_queue("worker")
+
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                # The Worker started on another queue. Even restoring the
+                # preflight file contents cannot restore the running process.
+                self.file_change.return_value = 6000
+                self.guard.reset_mock()
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.activate()
+        self.assertEqual(self.events[-1], ("start", "web"))
+        self.guard.assert_not_called()
+        self.assertTrue(self.app.journal.exists())
+
+    def test_rollback_cannot_stop_a_replacement_worker_with_an_unverified_binding(self):
+        def replaced(*args, **kwargs):
+            self.views["worker"]["MainPID"] = "2000"
+
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                self.guard.side_effect = replaced
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(application.RollbackPending, "changed"):
+            self.activate()
+        self.assertEqual(self.get_view("worker")["ActiveState"], "active")
+        self.assertTrue(self.app.journal.exists())
+
+    def test_fallback_cannot_substitute_for_a_live_pid_during_restart(self):
+        def failed_start(*args):
+            self.views["worker"]["ActiveState"] = "activating"
+            self.guard.reset_mock()
+            raise RuntimeError("unexpected worker state")
+
+        self.app.process_proof.side_effect = failed_start
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.activate()
+        self.guard.assert_not_called()
+        self.assertTrue(self.app.journal.exists())
+
+    def test_immediate_rollback_keeps_the_bound_url_between_restarts(self):
+        def verify(root, settings=None, payload=None):
+            if root == self.target:
+                for view in self.views.values():
+                    view.update(ActiveState="activating", MainPID="0")
+                self.guard.reset_mock()
+                return False
+            return True
+
+        self.app.verify.side_effect = verify
+        with self.assertRaisesRegex(RuntimeError, "failed health verification"):
+            self.activate()
+        self.assertEqual({call.args[4] for call in self.guard.call_args_list}, {self.environment["worker"]["REDIS_URL"]})
+        self.assertFalse(self.app.journal.exists())
+
+    def test_candidate_cannot_be_published_after_its_file_queue_changes(self):
+        self.use_file_queue("web", "worker")
+
+        def start(role):
+            self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+            self.start(role)
+
+        self.app.start = start
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.activate()
+        self.assertFalse((self.app.state / "app-release.json").exists())
+        self.assertTrue(self.app.journal.exists())
+        self.monitor.assert_not_called()
+
+    def test_verified_candidate_recovery_rechecks_both_effective_queues(self):
+        self.use_file_queue("web")
+        with patch.object(self.app, "publish_release_state", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.activate()
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        self.guard.reset_mock()
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertTrue(self.app.journal.exists())
+        self.assertFalse((self.app.state / "app-release.json").exists())
+
+    def test_recovery_after_both_candidates_stopped_rechecks_the_restored_queue(self):
+        self.use_file_queue("worker")
+        self.defer_rollback_between_the_stops("active")
+        self.guard.reset_mock(side_effect=True)
+        for role in application.ROLES:
+            self.stop(role)
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/5"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertTrue(self.app.journal.exists())
+        self.assertFalse((self.app.state / "app-release.json").exists())
+
     def test_rollback_stops_a_candidate_web_that_is_between_restarts(self):
         def verify(root, settings=None, payload=None):
             if root == self.target:
@@ -993,6 +1134,8 @@ class ActivationTest(unittest.TestCase):
         def verify(root, settings=None, payload=None):
             if root == self.target:
                 self.views["worker"]["ActiveState"] = worker_state
+                if worker_state == "activating":
+                    self.views["worker"]["MainPID"] = "0"
                 self.guard.side_effect = [None, None, DeploymentDeferred("work appeared")]
                 return False
             return True
@@ -1095,7 +1238,8 @@ class ActivationTest(unittest.TestCase):
         old = {"old": digest(self.sql)}
         self.app.save({
             "candidate": str(self.target), "before": str(self.before), "beforeLedger": old, "targetLedger": old,
-            "settings": {}, "original": dict.fromkeys(application.ROLES),
+            "settings": {role: application.settings_digest(env) for role, env in self.environment.items()},
+            "original": dict.fromkeys(application.ROLES),
             "desired": dict.fromkeys(application.ROLES, self.commit),
         })
         self.stop("web")

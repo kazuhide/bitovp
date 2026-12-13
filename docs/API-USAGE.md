@@ -792,6 +792,16 @@ closed. Missing provenance/FPS and unretained Live captures have no preview.
 (default 30, maximum 100), `direction`, `status`, `verdict`, or `encodingJobId`.
 `GET /api/file-qc/jobs/<id>` returns the findings, saved profile, and measurements.
 
+For a finished full report, use `GET /api/file-qc/jobs/<id>?series=audio&track=0`
+to retrieve one audio track separately. `track` is a zero-based ordinal into
+`signalSummary.audio` and defaults to 0. `streamIndex` identifies the input stream.
+Each metric retains its own `atMs` timestamps. Loudness is in hundredths of LUFS
+and stereo correlation in thousandths. A null value or an empty array indicates
+no measurement. The response marks `partial` for an incomplete scan, truncated
+evidence, gaps between samples or unavailable expected data. Each metric contains at most 14,400
+observations. Requests for an unavailable track or a restricted staging report
+return 404. Omit `findingCursor` when requesting audio.
+
 An OPERATOR can submit `{\"credentialId\":\"<id>\",\"bucket\":\"input\",\"objectKey\":\"master.mov\"}`
 to `POST /api/file-qc/jobs`. The default direction is `INTAKE`.
 For `OUTPUT`, supply `referenceQcJobId` to compare with an intake report and

@@ -664,7 +664,10 @@ describe("File QC structural subprocess boundary", () => {
 		).toMatchObject({ formats: formats.split(","), mediaInfoFormat: "MPEG-4" });
 	});
 
-	it("waits for a supported ffprobe result before invoking the confined MediaInfo executable", async () => {
+	it.each([
+		undefined,
+		"/opt/file-qc/bin/bitovp-file-qc-mediainfo",
+	])("waits for supported ffprobe evidence and confines MediaInfo at %s", async (mediaInfoPath) => {
 		vi.stubEnv("MEDIAINFO_PATH", undefined);
 		let finish!: (value: typeof probeJson) => void;
 		const probe = new Promise<typeof probeJson>((resolve) => {
@@ -675,6 +678,7 @@ describe("File QC structural subprocess boundary", () => {
 			.mockResolvedValueOnce({ stdout: JSON.stringify(mediaInfo) });
 		const pending = inspectFileQcStructure("/private/staging/./input.mov", {
 			ffprobePath,
+			mediaInfoPath,
 		});
 		expect(execute).toHaveBeenCalledTimes(1);
 		const linux = process.platform === "linux";
@@ -706,10 +710,39 @@ describe("File QC structural subprocess boundary", () => {
 		});
 		expect(execute).toHaveBeenNthCalledWith(
 			2,
-			"/usr/local/bin/bitovp-file-qc-mediainfo",
+			mediaInfoPath ?? "/usr/local/bin/bitovp-file-qc-mediainfo",
 			["--Output=JSON", "--Full", localPath],
 			expect.objectContaining({ env: {} }),
 		);
+	});
+
+	it("finds a legacy MediaInfo command on PATH without passing worker settings", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "file-qc-path-"));
+		const command = "bitovp-file-qc-mediainfo";
+		const { execFile } =
+			await vi.importActual<typeof import("node:child_process")>(
+				"node:child_process",
+			);
+		try {
+			await writeFile(
+				join(directory, command),
+				`#!/bin/sh\ntest -z "$FILE_QC_TEST_ONLY" || exit 1\nprintf '%s' '${JSON.stringify(mediaInfo)}'\n`,
+				{ mode: 0o700 },
+			);
+			vi.stubEnv("FILE_QC_TEST_ONLY", "worker");
+			vi.stubEnv("PATH", directory);
+			vi.stubEnv("MEDIAINFO_PATH", command);
+			execute
+				.mockResolvedValueOnce(probeJson)
+				.mockImplementationOnce(promisify(execFile));
+			await expect(
+				inspectFileQcStructure(localPath, { ffprobePath }),
+			).resolves.toMatchObject({
+				tools: { mediaInfoAvailable: true },
+			});
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
 	});
 
 	it("does not invoke MediaInfo for unsupported or failed ffprobe evidence", async () => {

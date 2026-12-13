@@ -47,7 +47,7 @@ export const FEATURES = Object.freeze(
 				"src/app/qc/compare/banding-report-comparison.test.tsx": 2,
 				"src/app/qc/[id]/presentation-origin.test.ts": 6,
 				"src/app/qc/[id]/banding-comparison.test.tsx": 19,
-				"src/app/qc/[id]/banding-interval-player.test.tsx": 19,
+				"src/app/qc/[id]/banding-interval-player.test.tsx": 20,
 				"src/app/qc/vmaf-violin.test.tsx": 6,
 				"src/lib/server/vmaf-frames.test.ts": 31,
 			},

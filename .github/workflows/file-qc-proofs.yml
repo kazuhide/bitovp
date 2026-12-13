@@ -12,6 +12,7 @@ on:
       - packages/core/src/plan/schema.ts
       - packages/core/package.json
       - apps/web/package.json
+      - apps/web/src/app/qc/files/adm/**
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
   push:
@@ -26,6 +27,7 @@ on:
       - packages/core/src/plan/schema.ts
       - packages/core/package.json
       - apps/web/package.json
+      - apps/web/src/app/qc/files/adm/**
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
 

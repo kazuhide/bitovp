@@ -958,6 +958,186 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.events, events)
         self.assertTrue(self.app.journal.exists())
 
+    def reboot_during_legacy_overlay_change(self):
+        self.make_legacy_rollback("web")
+        self.overlays["worker"] = None
+        self.systemctl("daemon-reload")
+        self.events.clear()
+        self.loader_calls.clear()
+
+    def test_legacy_recovery_qualifies_each_live_unit_against_its_installed_release(self):
+        self.reboot_during_legacy_overlay_change()
+
+        def environment(role, view, root, commit):
+            self.assertEqual(view["WorkingDirectory"], str(root / "apps" / role))
+            self.assertEqual(commit, self.commit if root == self.target else application.LEGACY_RELEASE)
+            return dict(self.environment[role])
+
+        with patch.object(application, "process_environment", side_effect=environment) as observed:
+            self.app.recover()
+        self.assertEqual([(call.args[0], call.args[2]) for call in observed.call_args_list[:2]],
+                         [("web", self.target), ("worker", self.before)])
+        self.assertEqual(self.loader_calls[0][0], self.target)
+        self.assertEqual(self.events, [("stop", "web"), ("start", "web")])
+        self.assertTrue(self.guard.called)
+        for call in self.guard.call_args_list:
+            self.assertEqual((call.args[0], call.kwargs["paired_release"]), (self.target, self.before))
+        self.assertFalse(self.app.journal.exists())
+
+    def reboot_with_original_web(self):
+        self.make_legacy_rollback("worker")
+        self.overlays["web"] = None
+        self.systemctl("daemon-reload")
+        self.events.clear()
+        self.web_fence.reset_mock()
+        self.web_retire.reset_mock()
+        application.worker_queue_connections.reset_mock()
+
+    def test_mixed_recovery_closes_original_web_until_original_worker_is_ready(self):
+        self.reboot_with_original_web()
+
+        def connected(root, commit, view):
+            self.assertEqual((root, commit), (self.before, application.LEGACY_RELEASE))
+            self.assertEqual(self.get_view("web")["ActiveState"], "inactive")
+            self.events.append(("verified", "worker"))
+            return True
+
+        application.worker_queue_connections.side_effect = connected
+        self.app.recover()
+        self.web_fence.assert_called_once_with("/system.slice/bitovp-web.service")
+        self.web_retire.assert_not_called()
+        self.assertEqual(self.events, [("stop", "web"), ("stop", "worker"), ("start", "worker"),
+                                       ("verified", "worker"), ("start", "web")])
+        self.assertFalse(self.app.journal.exists())
+
+    def test_mixed_recovery_keeps_original_web_down_if_restored_worker_is_unready(self):
+        self.reboot_with_original_web()
+        application.worker_queue_connections.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "queue connections did not start"):
+            self.app.recover()
+        self.assertEqual(self.get_view("web")["ActiveState"], "inactive")
+        self.assertNotIn(("start", "web"), self.events)
+        self.assertTrue(self.app.journal.exists())
+
+    def test_mixed_recovery_deferral_does_not_reopen_original_web_on_candidate_worker(self):
+        self.reboot_with_original_web()
+        self.guard.side_effect = [None, None, DeploymentDeferred("work appeared")]
+        with self.assertRaisesRegex(application.RollbackPending, "work appeared"):
+            self.app.recover()
+        self.assertEqual(self.events, [("stop", "web")])
+        self.assertTrue(self.app.journal.exists())
+        self.guard.reset_mock(side_effect=True)
+        self.app.recover()
+        self.assertEqual(self.events[-3:], [("stop", "worker"), ("start", "worker"), ("start", "web")])
+        self.assertFalse(self.app.journal.exists())
+
+    def test_mixed_retry_rechecks_non_candidate_worker_before_drain(self):
+        self.reboot_during_legacy_overlay_change()
+        self.guard.side_effect = DeploymentDeferred("work appeared")
+        with self.assertRaisesRegex(application.RollbackPending, "work appeared"):
+            self.app.recover()
+        self.assertIn("redisDigest", json.loads(self.app.journal.read_text()))
+        self.guard.reset_mock(side_effect=True)
+        self.environment["worker"]["REDIS_URL"] = "redis://127.0.0.1:6379/5"
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.app.journal.exists())
+
+    def test_mixed_retry_rechecks_non_candidate_web_before_drain(self):
+        self.reboot_with_original_web()
+        self.guard.side_effect = DeploymentDeferred("work appeared")
+        with self.assertRaisesRegex(application.RollbackPending, "work appeared"):
+            self.app.recover()
+        self.guard.reset_mock(side_effect=True)
+        self.environment["web"]["REDIS_URL"] = "redis://127.0.0.1:6379/5"
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, [])
+
+    def test_mixed_deferral_never_reopens_candidate_web_on_the_original_worker(self):
+        self.reboot_during_legacy_overlay_change()
+
+        def unavailable(*args, **kwargs):
+            self.stop("web")
+            raise DeploymentDeferred("work appeared")
+
+        self.guard.side_effect = unavailable
+        with self.assertRaisesRegex(application.RollbackPending, "work appeared"):
+            self.app.recover()
+        self.assertEqual(self.events, [("stop", "web")])
+        self.assertEqual(self.get_view("worker")["ActiveState"], "active")
+
+    def test_recovery_rechecks_both_bindings_between_admission_scans(self):
+        self.reboot_during_legacy_overlay_change()
+
+        def change_queue(*args, **kwargs):
+            self.environment["worker"]["REDIS_URL"] = "redis://127.0.0.1:6379/5"
+
+        self.guard.side_effect = change_queue
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_called_once()
+        self.assertEqual(self.events, [])
+
+    def test_original_web_already_down_must_stay_inactive_through_worker_stop(self):
+        self.reboot_with_original_web()
+        self.stop("web")
+        self.events.clear()
+        self.verify_watch_fence.side_effect = lambda: self.views["web"].update(ActiveState="active", MainPID="2000")
+        with self.assertRaisesRegex(RuntimeError, "web"):
+            self.app.recover()
+        self.assertNotIn(("stop", "worker"), self.events)
+        self.assertTrue(self.app.journal.exists())
+
+    def test_transient_restart_of_an_inactive_web_during_worker_stop_is_detected(self):
+        self.reboot_with_original_web()
+        self.stop("web")
+        self.views["web"]["InvocationID"] = "a" * 32
+
+        def stop(role, *args):
+            self.stop(role)
+            self.views["web"]["InvocationID"] = "b" * 32
+
+        self.app.stop = stop
+        with self.assertRaisesRegex(application.RollbackPending, "web changed"):
+            self.app.recover()
+        self.assertTrue(self.app.journal.exists())
+        self.assertNotIn(("start", "web"), self.events)
+
+    def test_restarted_web_during_worker_stop_cannot_skip_admission_verification(self):
+        self.reboot_with_original_web()
+
+        def stop(role, *args):
+            self.stop(role)
+            if role == "worker":
+                self.views["web"].update(ActiveState="active", MainPID="2000")
+
+        self.app.stop = stop
+        with self.assertRaisesRegex(RuntimeError, "web"):
+            self.app.recover()
+        self.assertTrue(self.app.journal.exists())
+        self.assertFalse((self.app.state / "app-release.json").exists())
+
+    def test_mixed_legacy_recovery_rejects_an_unrecorded_release(self):
+        self.reboot_during_legacy_overlay_change()
+        self.views["worker"] = self.view("worker", self.before.parent / "unrecorded", True)
+        with self.assertRaisesRegex(RuntimeError, "outside the updater"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, [])
+
+    def test_mixed_legacy_recovery_refuses_disagreement_before_any_candidate_stop(self):
+        self.reboot_during_legacy_overlay_change()
+        self.runtime["REDIS_URL"] = ["redis://127.0.0.1:6379/1"]
+        with self.assertRaisesRegex(application.RollbackPending, "production queue"):
+            self.app.recover()
+        self.guard.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.app.journal.exists())
+
     def test_old_journal_can_recover_a_file_backed_web_with_a_bound_worker(self):
         self.make_legacy_rollback("web")
         self.stop("web")
@@ -1370,6 +1550,45 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(self.overlays, dict.fromkeys(application.ROLES))
         self.assertTrue(list(self.app.state.glob("database-*.json")))
         self.monitor.assert_not_called()
+
+    def test_same_commit_needs_matching_and_fresh_web_and_worker_queues(self):
+        self.overlays = dict.fromkeys(application.ROLES, self.commit)
+        self.systemctl("daemon-reload")
+        self.use_file_queue("web")
+        for url, changed in (("redis://127.0.0.1:6379/1", 4000), (self.environment["worker"]["REDIS_URL"], 6000)):
+            with self.subTest(changed=changed):
+                self.runtime["REDIS_URL"] = [url]
+                self.file_change.return_value = changed
+                with self.assertRaisesRegex(RuntimeError, "production queue"):
+                    self.activate()
+                self.monitor.assert_not_called()
+                self.assertFalse((self.app.state / "app-release.json").exists())
+                self.assertEqual(self.events, [])
+
+    def test_same_commit_rejects_a_replacement_during_queue_verification(self):
+        self.overlays = dict.fromkeys(application.ROLES, self.commit)
+        self.systemctl("daemon-reload")
+        self.use_file_queue("web")
+
+        def replaced(*args):
+            self.views["web"]["MainPID"] = "2000"
+            return self.load(*args)
+
+        with patch.object(application, "loaded_settings", side_effect=replaced):
+            with self.assertRaisesRegex(RuntimeError, "processes changed"):
+                self.activate()
+        self.monitor.assert_not_called()
+        self.assertFalse((self.app.state / "app-release.json").exists())
+
+    def test_same_commit_accepts_consistent_file_queues_without_a_cutover_journal(self):
+        self.overlays = dict.fromkeys(application.ROLES, self.commit)
+        self.systemctl("daemon-reload")
+        self.use_file_queue("web", "worker")
+        self.activate()
+        self.app.verify.assert_called_once()
+        self.assertEqual(self.loader_calls, [(self.target, self.app.user, ("REDIS_URL",))])
+        self.monitor.assert_called_once_with()
+        self.assertEqual(self.events, [])
 
     def test_monitor_failure_preserves_verified_application_and_retries_without_stopping(self):
         committed = self.release_record(self.target, self.commit, {

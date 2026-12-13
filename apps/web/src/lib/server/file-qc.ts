@@ -141,8 +141,8 @@ type FindingRow = Prisma.FileQcFindingGetPayload<{
 	select: typeof FILE_QC_FINDING_SELECT;
 }>;
 
-function publicationStorageWithheld(
-	row: ListRow,
+export function publicationStorageWithheld(
+	row: Pick<ListRow, "triggerKey">,
 	canReadPublicationStorage: boolean,
 ) {
 	// Manual requests have their own trigger prefix. This marker survives

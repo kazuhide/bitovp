@@ -137,7 +137,10 @@ import {
 import { createExhaustedProvisionRecovery } from "./live/exhausted-provisions";
 import { createExhaustedScheduledStopRecovery } from "./live/exhausted-scheduled-stops";
 import { releaseDeadLiveToVodIfFinal } from "./live/live-to-vod-release";
-import { createOriginObserver } from "./live/origin-observer";
+import {
+	createOriginObserver,
+	ORIGIN_SWEEP_INTERVAL_MS,
+} from "./live/origin-observer";
 import {
 	createAbandonedProbeSweep,
 	createProbeBatchProcessor,
@@ -230,8 +233,8 @@ import {
 import { createUsageBackfillProcessor } from "./usage/statistics-backfill";
 import {
 	createUsageStatisticsProvider,
+	runScheduledUsageSweep,
 	scheduleUsageSweep,
-	sweepUsageStatistics,
 	USAGE_SWEEP_INTERVAL_MS,
 } from "./usage/statistics-sweep";
 import {
@@ -313,13 +316,22 @@ const resetCleanupLoop = tenantService(() =>
 runTenantTick(() => resetCleanupLoop.run());
 setTenantInterval(() => resetCleanupLoop.run(), 30_000).unref();
 
-const pruneAttempts = coordinate("operation-attempts", 60 * 60 * 1000, () =>
-	pruneOperationAttempts(prisma),
+const pruneAttempts = coordinate(
+	"operation-attempts",
+	60 * 60 * 1000,
+	async () => {
+		await pruneOperationAttempts(prisma);
+		return true;
+	},
 );
 runTenantTick(pruneAttempts);
-setTenantInterval(pruneAttempts, 60 * 60 * 1000).unref();
+// Probe admission after restarts while Redis keeps the hourly cadence.
+setTenantInterval(pruneAttempts, 60_000).unref();
 setTenantInterval(
-	coordinate("history", 60_000, () => pruneTenantHistory(prisma, env)),
+	coordinate("history", 60_000, async () => {
+		await pruneTenantHistory(prisma, env);
+		return true;
+	}),
 	60_000,
 ).unref();
 
@@ -668,13 +680,9 @@ const watchWake = createInboundWakePump({
 const WATCH_SWEEP_INTERVAL_MS = 30_000;
 setTenantInterval(
 	coordinate("watch-poll", WATCH_SWEEP_INTERVAL_MS, async () => {
-		if (!(await isOrganizationActive())) return;
-		return watchSweep().catch((err) =>
-			console.error(
-				"[watch] sweep tick failed (next tick retries):",
-				err instanceof Error ? err.message : err,
-			),
-		);
+		if (!(await isOrganizationActive())) return false;
+		const stats = await watchSweep();
+		return stats.errors === 0;
 	}),
 	WATCH_SWEEP_INTERVAL_MS,
 ).unref();
@@ -783,6 +791,7 @@ const analysisSweepLoop = tenantService(() =>
 		coordinate("library-analysis", ANALYSIS_SWEEP_INTERVAL_MS, async () => {
 			await captureLibrarySources();
 			await importLibraryAnalysis();
+			return true;
 		}),
 		() => console.error("[library-analysis] sweep failed; next tick retries"),
 	),
@@ -1139,16 +1148,8 @@ const usageProviderFor = tenantService(() =>
 	}),
 );
 const runUsageSweep = coordinate("usage", USAGE_SWEEP_INTERVAL_MS, async () => {
-	if (!(await isOrganizationActive())) return;
-	return sweepUsageStatistics({ prisma, providerFor: usageProviderFor })
-		.then((stats) => {
-			if (stats.rowsUpserted > 0 || stats.errors.length > 0) {
-				console.log(
-					`[usage-sweep] accounts=${stats.accounts} rows=${stats.rowsUpserted} skipped=${stats.skippedNoDate} errors=${stats.errors.length}`,
-				);
-			}
-		})
-		.catch((err) => console.error("[usage-sweep] tick failed:", err));
+	if (!(await isOrganizationActive())) return false;
+	return runScheduledUsageSweep({ prisma, providerFor: usageProviderFor });
 });
 scheduleUsageSweep(() => runTenantTick(runUsageSweep));
 runTenantTick(() => registrarLoop.run());
@@ -1415,21 +1416,14 @@ const reconcileStrandedInspections = tenantService(() =>
 		queue: storageInspectQueue,
 	}),
 );
-const strandedInspectionSweep = coordinate("inspection", 60_000, () => {
-	return reconcileStrandedInspections()
-		.then((retired) => {
-			if (retired > 0) {
-				console.warn(
-					`[inspect] retired ${retired} stranded RUNNING inspection(s) — their worker went away`,
-				);
-			}
-		})
-		.catch((err) =>
-			console.error(
-				"[inspect] stranded-inspection reconcile failed (inspections still work):",
-				err instanceof Error ? err.message : err,
-			),
+const strandedInspectionSweep = coordinate("inspection", 60_000, async () => {
+	const retired = await reconcileStrandedInspections();
+	if (retired > 0) {
+		console.warn(
+			`[inspect] retired ${retired} stranded RUNNING inspection(s) — their worker went away`,
 		);
+	}
+	return true;
 });
 setTenantInterval(strandedInspectionSweep, 60_000).unref();
 runTenantTick(() => strandedInspectionSweep());
@@ -1914,15 +1908,11 @@ const originObserver = tenantService(() =>
 // A single origin pass can outlast the interval by several network reads.
 // Keep both the process-local latch and renewable per-tenant coordination.
 setTenantInterval(
-	coordinate("origin", 10_000, () =>
-		originObserver().catch((err) =>
-			console.error(
-				"origin observer failed:",
-				err instanceof Error ? err.message : err,
-			),
-		),
-	),
-	10_000,
+	coordinate("origin", ORIGIN_SWEEP_INTERVAL_MS, async () => {
+		const stats = await originObserver();
+		return stats.failed === 0;
+	}),
+	ORIGIN_SWEEP_INTERVAL_MS,
 ).unref();
 
 // #160 PR4 §4: the out-of-process probe teardown — a dead runner's RUNNING

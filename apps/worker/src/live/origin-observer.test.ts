@@ -1,14 +1,17 @@
+import { PassThrough } from "node:stream";
 import { manifestElementEstimate, parseMediaPlaylist } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getObject = vi.fn();
+const dispose = vi.fn();
 vi.mock("@bitovp/storage", async (orig) => ({
 	...(await orig<Record<string, unknown>>()),
 	createBrowserForCredential: () => ({
 		listBuckets: async () => [],
 		listObjects: async () => ({ objects: [], prefixes: [] }),
 		getObject: (input: unknown) => getObject(input),
+		dispose,
 	}),
 }));
 
@@ -243,12 +246,80 @@ function makeWorld(
 
 beforeEach(() => {
 	getObject.mockReset();
+	dispose.mockClear();
 	getObject.mockImplementation(async () =>
 		streamOf(playlist(["segment_1.m4s", "segment_2.m4s"])),
 	);
 });
 
 describe("origin observer", () => {
+	it("bounds stalled playlist bodies and opens, cancels late streams and preserves alert evidence", async () => {
+		vi.useFakeTimers();
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const stalled = new PassThrough();
+		const late = new PassThrough();
+		try {
+			const signals: AbortSignal[] = [];
+			const openAfter =
+				(body: PassThrough, ms: number) =>
+				({ signal }: { signal: AbortSignal }) => {
+					signals.push(signal);
+					return new Promise<PassThrough>((resolve) =>
+						setTimeout(() => resolve(body), ms),
+					);
+				};
+			stalled.write(playlist(["partial.m4s"], { endlist: true }));
+			getObject
+				.mockImplementationOnce(openAfter(stalled, 1_000))
+				.mockImplementationOnce(openAfter(late, 6_000));
+			const cursor = {
+				lastSegmentUri: "old.m4s",
+				segmentCount: 1,
+				mediaSequence: 0,
+				lastProgressAtMs: 800_000,
+			};
+			const world = makeWorld({
+				runObservation: {
+					publish: "PUBLISHED",
+					playlists: { "live-origin/video_800000.m3u8": cursor },
+				},
+				rules: [
+					{ id: "stale", metric: "ORIGIN_MANIFEST_STALE", threshold: null },
+					{ id: "end", metric: "ORIGIN_ENDLIST_PRESENT", threshold: null },
+				],
+				openEvents: [{ id: "open", ruleId: "stale" }],
+			});
+			const sweep = world.observer();
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(stalled.destroyed).toBe(true);
+			expect(signals[0]?.aborted).toBe(true);
+			expect(getObject).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(signals[1]?.aborted).toBe(true);
+			expect(await sweep).toMatchObject({ observed: 1, failed: 0 });
+			expect(world.persisted[0]).toMatchObject({
+				publish: "PUBLISHED",
+				playlists: { "live-origin/video_800000.m3u8": cursor },
+				unavailableReason: expect.stringContaining("playlist read failed"),
+				lastVerdicts: {},
+			});
+			expect(world.resolved).toEqual([]);
+			expect(world.created).toEqual([]);
+			expect(dispose).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(late.destroyed).toBe(true);
+			await world.observer();
+			expect(getObject).toHaveBeenCalledTimes(4);
+			expect(world.persisted[1]).not.toHaveProperty("unavailableReason");
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			stalled.destroy();
+			late.destroy();
+			log.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
 	it("derives cadence from live segments, never the MP4 archive", async () => {
 		const plan = structuredClone(PLAN);
 		const mixed = {

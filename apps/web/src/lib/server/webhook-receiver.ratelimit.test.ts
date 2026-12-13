@@ -18,7 +18,10 @@ afterEach(() => {
  */
 const ctx = () =>
 	({
-		prisma: { webhookEvent: { create: vi.fn() } },
+		prisma: {
+			webhookEvent: { create: vi.fn() },
+			webhookRegistration: { findFirst: vi.fn(async () => null) },
+		},
 		cipher: {},
 	}) as unknown as ServerContext;
 
@@ -41,7 +44,7 @@ describe("signed receiver — rate limiting", () => {
 		expect(statuses[120]).toBe(429);
 	});
 
-	it("the hb bucket (1,200/min) is granted ONLY to the master's derived hb token; a well-formed unknown hb token pays the general bucket (rev414 R3)", async () => {
+	it("the derived heartbeat token gets 1,200/min and an unknown token pays the general bucket (rev414 R3)", async () => {
 		// The general bucket is already exhausted by the arm above. The env
 		// master keeps resolution off the database.
 		vi.stubEnv("BITMOVIN_WEBHOOK_SECRET", "ratelimit-master");
@@ -54,7 +57,7 @@ describe("signed receiver — rate limiting", () => {
 			{ ctx },
 		);
 		// Not the derived token → metered like any probe → the exhausted
-		// general bucket answers 429 before the body or the token is touched.
+		// general bucket answers 429 before the body is touched.
 		expect(probe.status).toBe(429);
 
 		const hbToken = deriveScopedToken("ratelimit-master", "hb");

@@ -68,8 +68,13 @@ tests):
   Non-paginated collections have neither `items` nor `nextCursor`,
   and some are unbounded. **Read each route before looping**: neither pagination
   nor arrays are universal.
-- **On the ten that do paginate by cursor, a missing `nextCursor` is the ONLY end-of-list
-  signal; a short page does NOT mean the end** (C6). Loop until it is absent.
+- **On the ten that do paginate by cursor, continue until `nextCursor`
+  is absent or null** (C6). A short page may still have a next page.
+  For `access-events` and `audit-logs`, pass `nextCursor` unchanged as a
+  URL-encoded `cursor`. Each position records the timestamp, row ID and
+  organization and remains usable after retention removes the boundary row.
+  A legacy UUID cursor still works while its row is visible. Restart at the
+  first page on HTTP 404 for an expired or foreign cursor.
   For the heartbeat log, pass `nextCursor` unchanged as a URL-encoded `cursor`
   with the same time window. The cursor records the poll time and ID so a
   retention pass can remove the previous row without interrupting pagination.
@@ -325,7 +330,7 @@ rejects writes, including queue operations. [Full contract](user-guide/LIBRARY-A
 - Owner-only `POST /api/account/impersonation` `{organizationId,targetUserId,currentPassword}`
   starts read-only view-as for at most15min; DELETE exits without extending login expiry.
 - ADMIN `GET /api/access-events?limit=50` returns `{events,nextCursor}` for the current
-  organization. Cursor is an event UUID, limit1..100; foreign cursor404. These are
+  organization. The limit is 1 to 100 and the last page returns a null cursor. These are
   non-admin access-gate decisions, not downstream provider/completion statuses.
   Query/body/secrets and background GETs are excluded.
 - ADMIN `GET /api/operation-analytics` returns `{weeks,isCollecting}` for the current

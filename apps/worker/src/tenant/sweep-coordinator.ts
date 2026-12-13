@@ -42,7 +42,9 @@ export function createSweepCoordinator(
 	return function coordinated(
 		name: string,
 		intervalMs: number,
-		work: () => Promise<unknown>,
+		// A void callback (including a swallowed rejection) must never earn a
+		// success cooldown. Partial provider results can request a short retry.
+		work: () => Promise<boolean | { retryAfterMs: number }>,
 	) {
 		return async () => {
 			const key = `bitovp:sweep:v1:${requireOrganizationId()}:${name}`;
@@ -69,26 +71,32 @@ export function createSweepCoordinator(
 					}
 				}, LEASE_MS / 3);
 				renewal.unref();
-				let completed = false;
+				let cooldown = 0;
+				let since = started;
 				try {
 					if (stopping()) return;
-					await work();
-					completed = true;
+					const outcome = await work();
+					if (outcome === true) {
+						cooldown = intervalMs - Math.min(intervalMs / 10, 1000);
+					} else if (outcome && Number.isFinite(outcome.retryAfterMs)) {
+						// Count provider backoff from the failure itself.
+						cooldown = Math.min(intervalMs, outcome.retryAfterMs);
+						since = performance.now();
+					}
+				} catch (error) {
+					// The tenant dispatcher aggregates failures across organizations.
+					// Retain the sweep name without logging provider response bodies.
+					console.error("[sweep] coordinated pass failed", name);
+					throw error;
 				} finally {
 					clearInterval(renewal);
 					// Hold through the scheduled dispatch interval, including time on
 					// prior tenants. A faster next pass must still admit later tenants.
 					// Leave modest timer jitter at the next tick.
-					const remaining = completed
-						? Math.max(
-								0,
-								Math.floor(
-									intervalMs -
-										Math.min(intervalMs / 10, 1000) -
-										(performance.now() - started),
-								),
-							)
-						: 0;
+					const remaining = Math.max(
+						0,
+						Math.floor(cooldown - (performance.now() - since)),
+					);
 					await redis.eval(finish, 1, key, owner, remaining);
 				}
 			} finally {

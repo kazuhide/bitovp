@@ -1,9 +1,12 @@
 import type BitmovinApi from "@bitmovin/api-sdk";
 import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
+import { runInOrganization } from "../tenant/scope";
+import { createSweepCoordinator } from "../tenant/sweep-coordinator";
 import {
 	createUsageStatisticsProvider,
 	localCalendarDay,
+	runScheduledUsageSweep,
 	scheduleUsageSweep,
 	sweepUsageStatistics,
 	USAGE_SWEEP_CHUNK_DAYS,
@@ -112,25 +115,81 @@ const NOW = new Date("2026-09-06T12:00:00Z");
 const day = (key: string) => new Date(`${key}T00:00:00.000Z`);
 const keyOf = (d: unknown) => (d as Date).toISOString().slice(0, 10);
 
-it("schedules the second refresh a full coordination interval after the first pass", () => {
+it.each([
+	0,
+	USAGE_SWEEP_INTERVAL_MS - 5 * 60_000,
+])("resumes six-hour usage refreshes after a boot at %d without refreshing early", async (bootAt) => {
 	vi.useFakeTimers();
 	try {
-		const tick = vi.fn();
-		scheduleUsageSweep(tick);
-		vi.advanceTimersByTime(USAGE_SWEEP_FIRST_DELAY_MS - 1);
-		expect(tick).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		expect(tick).toHaveBeenCalledTimes(1);
-		for (let calls = 2; calls <= 3; calls++) {
-			vi.advanceTimersByTime(USAGE_SWEEP_INTERVAL_MS - 1);
-			expect(tick).toHaveBeenCalledTimes(calls - 1);
-			vi.advanceTimersByTime(1);
-			expect(tick).toHaveBeenCalledTimes(calls);
-		}
+		const org = "10000000-0000-4000-8000-000000000001";
+		let expires = bootAt ? USAGE_SWEEP_INTERVAL_MS : 0;
+		const redis = {
+			set: async () => {
+				if (performance.now() < expires) return null;
+				expires = Infinity;
+				return "OK";
+			},
+			eval: async (
+				script: string,
+				_n: number,
+				_key: string,
+				_owner: string,
+				ms: number,
+			) => {
+				if (script.includes("'idle'")) expires = performance.now() + ms;
+				return 1;
+			},
+		};
+		const work = vi.fn(async () => true);
+		const run = createSweepCoordinator(redis, () => false)(
+			"usage",
+			USAGE_SWEEP_INTERVAL_MS,
+			work,
+		);
+		await vi.advanceTimersByTimeAsync(bootAt);
+		scheduleUsageSweep(() => runInOrganization(org, run));
+		const firstDue =
+			USAGE_SWEEP_FIRST_DELAY_MS +
+			(bootAt ? USAGE_SWEEP_INTERVAL_MS - bootAt : 0);
+		await vi.advanceTimersByTimeAsync(firstDue - 1);
+		expect(work).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(work).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(USAGE_SWEEP_INTERVAL_MS - 1);
+		expect(work).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(work).toHaveBeenCalledTimes(2);
 	} finally {
 		vi.clearAllTimers();
 		vi.useRealTimers();
 	}
+});
+
+it("propagates enumeration failures and requests a bounded retry for partial provider failures", async () => {
+	const { prisma } = fakePrisma(["account"]);
+	const providerFor = vi.fn(async () => ({
+		listDaily: async () => {
+			throw Object.assign(new Error("limited"), { httpStatusCode: 429 });
+		},
+	}));
+	const log = vi.fn();
+	const refresh = () =>
+		runScheduledUsageSweep({ prisma, providerFor, log, now: () => NOW });
+	vi.spyOn(prisma.bitmovinAccount, "findMany").mockRejectedValueOnce(
+		new Error("query failed"),
+	);
+	await expect(refresh()).rejects.toThrow("query failed");
+	expect(providerFor).not.toHaveBeenCalled();
+	await expect(refresh()).resolves.toEqual({ retryAfterMs: 300_000 });
+	expect(providerFor).toHaveBeenCalledOnce();
+	await expect(
+		runScheduledUsageSweep({
+			prisma,
+			providerFor: async () => ({ listDaily: async () => [] }),
+			log,
+			now: () => NOW,
+		}),
+	).resolves.toBe(true);
 });
 
 describe("usageSweepFrom", () => {

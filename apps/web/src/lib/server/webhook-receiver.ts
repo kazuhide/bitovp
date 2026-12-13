@@ -27,6 +27,8 @@ import {
 	clientKey,
 	createFixedWindowLimiter,
 	createHeartbeatLookup,
+	GENERAL_WEBHOOK_LIMIT,
+	HEARTBEAT_LIMIT,
 } from "./rate-limit";
 import { readBoundedBody } from "./request-body";
 import {
@@ -76,7 +78,7 @@ export { MAX_WEBHOOK_BODY_BYTES } from "./request-body-limits";
  */
 const limiter = createFixedWindowLimiter({
 	scope: "webhooks-bitmovin",
-	limit: 120,
+	limit: GENERAL_WEBHOOK_LIMIT,
 	windowMs: 60_000,
 });
 
@@ -90,7 +92,7 @@ const limiter = createFixedWindowLimiter({
  */
 const heartbeatLimiter = createFixedWindowLimiter({
 	scope: "webhooks-bitmovin-heartbeatLimiter",
-	limit: 1_200,
+	limit: HEARTBEAT_LIMIT,
 	windowMs: 60_000,
 });
 const heartbeatLookup = createHeartbeatLookup();
@@ -230,48 +232,49 @@ export async function receiveSignedWebhook(
 	}
 	const scope: WebhookScope = params.scope;
 
+	const client = clientKey(req);
+	// No token-shaped request can trigger an unbounded tenant lookup. A
+	// depleted heartbeat preflight must never spend terminal capacity.
+	const refusal =
+		scope === "hb"
+			? await heartbeatLookup.preflight(client)
+			: await limiter.refusal(client);
+	if (refusal) return refusal;
+	const tokenHash = hashWebhookToken(params.token);
 	let ctx: ServerContext;
+	let hasOwner: boolean;
 	try {
-		if (deps.ctx) ctx = await deps.ctx();
-		else {
-			const organizationId = await resolveWebhookOrganization(
-				hashWebhookToken(params.token),
-			);
+		if (deps.ctx) {
+			ctx = await deps.ctx();
+			hasOwner = true;
+		} else {
+			const organizationId = await resolveWebhookOrganization(tokenHash);
+			hasOwner = organizationId !== null;
 			// Only historical account/heartbeat derived tokens may resolve against
 			// Main without a registration. New per-encoding tokens always own a row.
-			if (!organizationId && scope === "j") return jsonError(404, "Not found");
+			if (!hasOwner && scope === "j") return jsonError(404, "Not found");
 			ctx = contextForOrganization(organizationId ?? DEFAULT_ORGANIZATION_ID);
+		}
+		if (scope === "hb") {
+			const expected = await derivedHbToken(ctx, Date.now());
+			// No registration owns an unmapped token. Only the legacy comparison
+			// is needed before charging such probes to the ordinary budget.
+			const known =
+				webhookTokenEquals(params.token, expected) ||
+				(hasOwner &&
+					(await heartbeatLookup.known(
+						tenantOrganizationId(ctx.prisma) ?? DEFAULT_ORGANIZATION_ID,
+						tokenHash,
+						async () => !!(await registeredHeartbeatToken(ctx, params.token)),
+					)));
+			if (known === null)
+				return jsonError(503, "Rate limit service unavailable");
+			const denied = await (known ? heartbeatLimiter : limiter).refusal(client);
+			if (denied) return denied;
 		}
 	} catch (err) {
 		return routeError(err);
 	}
-	// The hb budget is for the provider's own cadence on derived and
-	// registered tokens (rev414 R3). Other tokens on the hb path pay the
-	// general bucket. An unresolvable master falls to the general bucket
-	// here and reports its fault at resolution below.
-	let bucket = limiter;
-	if (scope === "hb") {
-		try {
-			const expected = await derivedHbToken(ctx, Date.now());
-			if (webhookTokenEquals(params.token, expected)) {
-				bucket = heartbeatLimiter;
-			} else {
-				const known = await heartbeatLookup(
-					clientKey(req),
-					tenantOrganizationId(ctx.prisma) ?? DEFAULT_ORGANIZATION_ID,
-					hashWebhookToken(params.token),
-					async () => !!(await registeredHeartbeatToken(ctx, params.token)),
-				);
-				if (known === null)
-					return jsonError(503, "Rate limit service unavailable");
-				if (known) bucket = heartbeatLimiter;
-			}
-		} catch {
-			bucket = limiter;
-		}
-	}
-	const refusal = await bucket.refusal(clientKey(req));
-	if (refusal) return refusal;
 
 	// The DECLARED size, before anything is read.
 	if (
@@ -350,7 +353,7 @@ export async function receiveSignedWebhook(
 			heartbeatBinding = await bindHeartbeatRun(
 				ctx.prisma,
 				body,
-				hashWebhookToken(params.token),
+				tokenHash,
 				binding.scope === "hb" && binding.legacy,
 			);
 		}
@@ -365,9 +368,7 @@ export async function receiveSignedWebhook(
 					? redactSecrets(body)
 					: body) as Prisma.InputJsonValue,
 				signatureValid: true,
-				...(scope === "hb"
-					? { receiverTokenHash: hashWebhookToken(params.token) }
-					: {}),
+				...(scope === "hb" ? { receiverTokenHash: tokenHash } : {}),
 				receivedAt,
 				// Only actively bound heartbeats enter the inbox. Early verified
 				// receipts can be promoted once registration identity is known.

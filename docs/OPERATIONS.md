@@ -164,6 +164,43 @@ packages, and the packaged Prisma runtime and engine. System libraries and
 external media tools use their separate installation checks. A failed smoke
 keeps admission closed until the mismatch is resolved or rollback completes.
 
+### Reopen a site after an upgrade
+
+Use these checks while automatic admission and external event delivery remain
+paused. Use existing job IDs and recordings. The checks require no encoding
+orders, paid sessions or test uploads to a production bucket.
+
+1. Confirm the migration ledger, release identities and the restored backup.
+   When upgrading across the 2026-12-13 migrations, plan one coordinated
+   window for [history indexes](#upgrade-tenant-history-indexes-on-native-linux),
+   [event rules](./DATABASE-UPGRADES.md#upgrade-cloud-watch-folder-events-on-native-linux)
+   and [batch receipts](./DATABASE-UPGRADES.md#upgrade-work-order-batches-on-native-linux).
+   A native updater result of `WAIT_DEPLOY` leaves activation pending.
+2. Check Web and Worker readiness. For Compose, use the same project and
+   ordered files as the running installation. Check `docker compose ps`, the
+   actual mount and free space at `FILE_QC_WORKDIR`, then sign in through the
+   configured management hostname. Verify a read-only page in each supported
+   language. A healthy loopback check cannot detect a missing site override.
+3. Open a known completed job. Compare its ID, outcome and QC evidence with the
+   pre-upgrade record. On an account with two organizations, switch away and
+   confirm that the previous media, playback and private data disappear.
+   Verify ordinary Live monitoring with AISA disabled.
+4. Reconcile [Work Order receipts](./VOD-WORK-ORDER.md#queue-and-resume-a-batch)
+   against accepted jobs before resuming a batch. A replayed `QUEUED` record
+   alone cannot establish delivery to Redis. Keep the original document and
+   mapping. Check pending Watch Folder events against their object versions,
+   account bindings and destinations before resuming notifications.
+5. For an inspected [video package](./FILE-QC-ABR.md#check-and-publish),
+   use `--check` on the original private inputs. This checks the package and
+   its database evidence. It does not establish destination access or delivery.
+   Leave optional history deletion off until the site approves the periods.
+
+Record the release, UTC times, affected job IDs, observed outcomes and any
+unverified items in the private change log. Omit environment files, object
+URLs, secrets and personal identifiers. For a mismatch, keep admission paused,
+preserve the database and queue state, and reconcile external jobs before
+[rollback](#backup-and-rollback). Reopen admission only for verified paths.
+
 ### Shared Web rate limits
 
 All production Web replicas must use the same `REDIS_URL` and trusted proxy

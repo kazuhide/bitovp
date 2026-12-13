@@ -38,3 +38,16 @@ pnpm --filter @bitovp/web exec vitest run 'src/app/live/[id]/moq-' src/lib/moq-p
 - `sessions` は録画選択に出るID、同じオリジンの録画 API の `archivePath`、録画の観測開始 UTC をミリ秒化した `originMs`、観測期間内でシークする位置の配列 `seeks` を持つ。位置は秒で指定し、各録画に少なくとも2か所用意する。
 
 準備した Chromium へ `bombadil browser test-external` で接続します。実 DOM のセッション変更とメディアのシークを繰り返し、録画とグラフの出所が一致し続けることを検査します。既知の対照は修正前の #171 で、API に入力測定があっても画面にグラフが出ません。
+
+## 手元でフレームの進行と停止を再現する
+
+Node.js 24 と Playwright の Chromium を用意し、リポジトリのルートから実行します。
+
+```sh
+node tests/browser/moq-continuity-smoke.mjs --quick
+node tests/browser/moq-continuity-smoke.mjs
+```
+
+最初のコマンドは10秒、次のコマンドは30分の連続再生を確認します。実行中は端末をスリープさせないでください。ブラウザーにはローカルの計測モジュールだけを読み込み、160×90、毎秒10フレームの変化する合成映像を渡します。描画の観測期間に中断がなく、映像を意図的に止めると連続時間が未計測に戻り、中断回数が1になって最長時間が残ることを確認します。
+
+この試験は配信を開始しません。実際の Encoder、Relay、Player Web X 間の通信、選択されたプロトコル、受信の安定性は、同じ配信回の記録を使って別途確認します。

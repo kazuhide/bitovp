@@ -12,11 +12,14 @@ const candidate = {
 const images = ["web", "worker"].map(
 	(role) => `ghcr.io/kazuhide/bitovp-${role}`,
 );
-const receipt = (role, index) =>
+const invocation =
+	"https://github.com/kazuhide/bitovp/actions/runs/42/attempts/2";
+const receipt = (role, index, invocationId = invocation) =>
 	JSON.stringify([
 		{
 			verificationResult: {
 				statement: {
+					predicate: { runDetails: { metadata: { invocationId } } },
 					subject: [
 						{
 							name: images[role],
@@ -28,40 +31,206 @@ const receipt = (role, index) =>
 		},
 	]);
 
-test("only two verified immutable manifests from this source can replace local builds", () => {
-	let calls = 0;
-	const override = verifiedImages(candidate, (command, args) => {
-		assert.equal(command, "gh");
-		const index = calls++;
+const publication = {
+	id: 42,
+	run_attempt: 2,
+	repository: { full_name: "kazuhide/bitovp" },
+	head_sha: candidate.revision,
+	path: ".github/workflows/prebuilt-images.yml",
+	event: "workflow_dispatch",
+	status: "completed",
+	conclusion: "success",
+};
+const amd64 = { os: "linux", architecture: "amd64" };
+const arm64 = { os: "linux", architecture: "arm64" };
+const inspected = (i, image = amd64) => ({
+	manifest: { digest: candidate.digests[i] },
+	image,
+});
+function fixture({
+	receipts = [receipt(0, 0), receipt(1, 1)],
+	run = publication,
+	platform = "linux/amd64",
+	inspections = [inspected(0), inspected(1)],
+} = {}) {
+	const calls = [];
+	const execute = (command, args) => {
+		calls.push([command, ...args]);
+		if (command === "gh" && args[0] === "attestation") {
+			const index = calls.length - 1;
+			assert.deepEqual(args, [
+				"attestation",
+				"verify",
+				`oci://${images[index]}@${candidate.digests[index]}`,
+				"--repo",
+				"kazuhide/bitovp",
+				"--signer-workflow",
+				"kazuhide/bitovp/.github/workflows/prebuilt-images.yml",
+				"--source-digest",
+				candidate.revision,
+				"--source-ref",
+				"refs/tags/v2.3.4",
+				"--deny-self-hosted-runners",
+				"--predicate-type",
+				"https://slsa.dev/provenance/v1",
+				"--format",
+				"json",
+			]);
+			return receipts[index];
+		}
+		if (command === "gh") {
+			assert.deepEqual(args, [
+				"api",
+				"--hostname",
+				"github.com",
+				"repos/kazuhide/bitovp/actions/runs/42/attempts/2",
+			]);
+			return JSON.stringify(run);
+		}
+		assert.equal(command, "docker");
+		if (args[0] === "version") {
+			assert.deepEqual(args, [
+				"version",
+				"--format",
+				"{{.Server.Os}}/{{.Server.Arch}}",
+			]);
+			return `${platform}\n`;
+		}
+		const index = calls.length - 5;
 		assert.deepEqual(args, [
-			"attestation",
-			"verify",
-			`oci://${images[index]}@${candidate.digests[index]}`,
-			"--repo",
-			"kazuhide/bitovp",
-			"--signer-workflow",
-			"kazuhide/bitovp/.github/workflows/prebuilt-images.yml",
-			"--source-digest",
-			candidate.revision,
-			"--source-ref",
-			"refs/tags/v2.3.4",
-			"--deny-self-hosted-runners",
-			"--predicate-type",
-			"https://slsa.dev/provenance/v1",
+			"buildx",
+			"imagetools",
+			"inspect",
 			"--format",
-			"json",
+			'{"manifest":{{json .Manifest}},"image":{{json .Image}}}',
+			`${images[index]}@${candidate.digests[index]}`,
 		]);
-		return receipt(index, index);
-	});
-	assert.equal(calls, 2);
-	assert.equal(override.match(/build: !reset null/g).length, 3);
-	const service = (i) => ({
-		build: null,
-		image: `${images[i]}@${candidate.digests[i]}`,
-	});
-	assert.deepEqual(parse(override.replaceAll("!reset ", "")), {
-		services: { web: service(0), worker: service(1), migrate: service(1) },
-	});
+		return JSON.stringify(inspections[index]);
+	};
+	return { calls, verify: () => verifiedImages(candidate, execute) };
+}
+
+test("two signed manifests from one successful attempt match the active Docker daemon", () => {
+	for (const image of [amd64, arm64]) {
+		const platform = `linux/${image.architecture}`;
+		const web = inspected(0, image);
+		web.manifest.manifests = [
+			{ platform: image },
+			{
+				platform: { os: "unknown", architecture: "unknown" },
+				annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+			},
+		];
+		const { calls, verify } = fixture({
+			platform,
+			inspections: [web, inspected(1, image)],
+		});
+		const override = verify();
+		assert.equal(calls.length, 6);
+		assert.equal(override.match(/build: !reset null/g).length, 3);
+		const service = (i) => ({
+			build: null,
+			platform,
+			image: `${images[i]}@${candidate.digests[i]}`,
+		});
+		assert.deepEqual(parse(override.replaceAll("!reset ", "")), {
+			services: { web: service(0), worker: service(1), migrate: service(1) },
+		});
+	}
+});
+
+test("a shared release tag cannot join partial runs or different reruns", () => {
+	for (const other of [
+		invocation.replace("/42/", "/43/"),
+		invocation.replace("attempts/2", "attempts/1"),
+	]) {
+		const { calls, verify } = fixture({
+			receipts: [receipt(0, 0), receipt(1, 1, other)],
+		});
+		assert.throws(verify, /same successful publication/);
+		assert.equal(calls.length, 2);
+	}
+	for (const invalid of [
+		null,
+		"",
+		invocation.replace("kazuhide/", "other/"),
+		invocation.replace("/attempts/2", ""),
+		`${invocation}/../1`,
+	]) {
+		assert.throws(
+			fixture({ receipts: [receipt(0, 0), receipt(1, 1, invalid)] }).verify,
+			/provenance for worker/,
+		);
+	}
+});
+
+test("run identity is taken only from the verified subject and digest, even for re-signed images", () => {
+	const other = JSON.parse(receipt(1, 1, invocation.replace("/42/", "/43/")));
+	for (const [role, index] of [
+		[0, 1],
+		[1, 0],
+		[1, 1],
+	]) {
+		const worker = JSON.stringify([
+			...other,
+			...JSON.parse(receipt(role, index)),
+		]);
+		const { verify } = fixture({ receipts: [receipt(0, 0), worker] });
+		if (role === 1 && index === 1) assert.match(verify(), /services:/);
+		else assert.throws(verify, /same successful publication/);
+	}
+});
+
+test("failed, unfinished or misidentified publication attempts cannot produce a deployment", () => {
+	for (const change of [
+		{ conclusion: "failure" },
+		{ conclusion: "cancelled" },
+		{ status: "in_progress" },
+		{ id: 41 },
+		{ run_attempt: 3 },
+		{ head_sha: "a".repeat(40) },
+		{ event: "push" },
+		{ path: ".github/workflows/ci.yml" },
+		{ repository: { full_name: "other/bitovp" } },
+	]) {
+		const { verify, calls } = fixture({ run: { ...publication, ...change } });
+		assert.throws(verify, /same successful publication/);
+		assert.equal(calls.length, 3);
+	}
+});
+
+test("mixed or incompatible platforms, conflicting index entries and substituted digests fail closed", () => {
+	for (const [web, worker] of [
+		[arm64, amd64],
+		[amd64, arm64],
+		[arm64, arm64],
+		[amd64, { ...amd64, os: "windows" }],
+		[null, amd64],
+	]) {
+		assert.throws(
+			fixture({ inspections: [inspected(0, web), inspected(1, worker)] })
+				.verify,
+			/linux\/amd64/,
+		);
+	}
+	for (const manifest of [
+		{ digest: candidate.digests[1] },
+		{ platform: arm64 },
+		{ manifests: [] },
+		{ manifests: [{ platform: arm64 }] },
+		{ manifests: [{ platform: amd64 }, { platform: arm64 }] },
+	]) {
+		const web = inspected(0);
+		Object.assign(web.manifest, manifest);
+		assert.throws(
+			fixture({ inspections: [web, inspected(1)] }).verify,
+			/linux\/amd64/,
+		);
+	}
+	assert.throws(
+		fixture({ platform: "linux/386" }).verify,
+		/target Docker daemon/,
+	);
 });
 
 test("invalid source or image input, failed verification and mismatched role or digest fail closed", () => {
@@ -112,6 +281,13 @@ test("registry writes only follow explicit dispatch for a published release", ()
 		/\.target_commitish == \$sha.*\n.*\.draft == false and \.prerelease == false/,
 	);
 	assert.equal(publish.needs, "release");
+	const build = publish.steps.find((step) =>
+		step.run?.includes("docker build"),
+	);
+	assert.match(
+		build.run,
+		/docker image inspect --format '\{\{\.Os\}\}\/\{\{\.Architecture\}\}'.* = "linux\/\$ARCH"/,
+	);
 	assert.deepEqual(publish.strategy.matrix.role, ["web", "worker"]);
 	assert.deepEqual(publish.strategy.matrix.arch, ["amd64", "arm64"]);
 	const sign = publish.steps.find((s) => s.uses?.startsWith("actions/attest@"));

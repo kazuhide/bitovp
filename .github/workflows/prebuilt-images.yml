@@ -78,6 +78,7 @@ jobs:
             --build-arg "GIT_COMMIT=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --tag "$IMAGE:$GITHUB_REF_NAME-$ARCH" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE:$GITHUB_REF_NAME-$ARCH")" = "linux/$ARCH"
           docker run --rm --network none "$IMAGE:$GITHUB_REF_NAME-$ARCH" \
             node -e 'if (process.getuid() !== 1000 || process.env.BITOVP_COMMIT !== process.argv[1]) process.exit(1)' "$GITHUB_SHA"
       - name: Push the image and record its manifest digest

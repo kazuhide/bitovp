@@ -5,7 +5,105 @@ import { isEntryPoint } from "./gate-report.mjs";
 import { sourceRevision } from "./source-revision.mjs";
 
 const repo = "kazuhide/bitovp";
-const workflow = `${repo}/.github/workflows/prebuilt-images.yml`;
+const workflowPath = ".github/workflows/prebuilt-images.yml";
+const workflow = `${repo}/${workflowPath}`;
+const invocationPrefix = `https://github.com/${repo}/actions/runs/`;
+const commandOptions = {
+	encoding: "utf8",
+	timeout: 90_000,
+	stdio: ["ignore", "pipe", "inherit"],
+};
+
+// The signed SLSA statement identifies an attempt, including when a digest
+// was signed again. Never borrow an invocation from another subject.
+function verifiedAttempts(results, image, digest) {
+	const attempts = new Set();
+	if (!Array.isArray(results)) return attempts;
+	for (const result of results) {
+		const statement = result?.verificationResult?.statement;
+		const subjects = statement?.subject;
+		const invocation = statement?.predicate?.runDetails?.metadata?.invocationId;
+		if (
+			!Array.isArray(subjects) ||
+			subjects.length !== 1 ||
+			subjects[0]?.name !== image ||
+			subjects[0]?.digest?.sha256 !== digest.slice(7) ||
+			typeof invocation !== "string" ||
+			!invocation.startsWith(invocationPrefix)
+		)
+			continue;
+		const attempt = invocation.slice(invocationPrefix.length);
+		if (/^[1-9]\d*\/attempts\/[1-9]\d*$/.test(attempt)) attempts.add(attempt);
+	}
+	return attempts;
+}
+
+function successfulPublication(execute, attempt, revision, version) {
+	const run = JSON.parse(
+		execute(
+			"gh",
+			[
+				"api",
+				"--hostname",
+				"github.com",
+				`repos/${repo}/actions/runs/${attempt}`,
+			],
+			commandOptions,
+		),
+	);
+	return (
+		run?.repository?.full_name === repo &&
+		Number.isSafeInteger(run.id) &&
+		Number.isSafeInteger(run.run_attempt) &&
+		`${run.id}/attempts/${run.run_attempt}` === attempt &&
+		[
+			workflowPath,
+			`${workflowPath}@v${version}`,
+			`${workflowPath}@refs/tags/v${version}`,
+		].includes(run.path) &&
+		run.event === "workflow_dispatch" &&
+		run.head_sha === revision &&
+		run.status === "completed" &&
+		run.conclusion === "success"
+	);
+}
+
+// The publisher builds a single runnable image for each role and platform.
+// BuildKit may wrap that image and provenance descriptors in an OCI index.
+function verifyPlatform(execute, { reference, digest }, platform) {
+	const { manifest, image } = JSON.parse(
+		execute(
+			"docker",
+			[
+				"buildx",
+				"imagetools",
+				"inspect",
+				"--format",
+				'{"manifest":{{json .Manifest}},"image":{{json .Image}}}',
+				reference,
+			],
+			commandOptions,
+		),
+	);
+	const [os, architecture] = platform.split("/");
+	const matches = (value) =>
+		value?.os === os && value?.architecture === architecture;
+	if (
+		manifest?.digest !== digest ||
+		!matches(image) ||
+		(manifest.platform !== undefined && !matches(manifest.platform))
+	)
+		throw new Error(`Expected ${reference} to target ${platform}.`);
+	if (manifest.manifests !== undefined) {
+		const runnable = manifest.manifests.filter(
+			(entry) =>
+				entry?.annotations?.["vnd.docker.reference.type"] !==
+				"attestation-manifest",
+		);
+		if (runnable.length !== 1 || !matches(runnable[0]?.platform))
+			throw new Error(`Expected a single ${platform} image in ${reference}.`);
+	}
+}
 
 // Emit a complete Compose override only after both manifests pass verification.
 export function verifiedImages(
@@ -48,36 +146,40 @@ export function verifiedImages(
 					"--format",
 					"json",
 				],
-				{
-					encoding: "utf8",
-					timeout: 90_000,
-					stdio: ["ignore", "pipe", "inherit"],
-				},
+				commandOptions,
 			),
 		);
-		if (
-			!Array.isArray(results) ||
-			!results.some((result) => {
-				const subjects = result?.verificationResult?.statement?.subject;
-				return (
-					Array.isArray(subjects) &&
-					subjects.length === 1 &&
-					subjects[0]?.name === image &&
-					subjects[0]?.digest?.sha256 === digest.slice(7)
-				);
-			})
-		)
+		const attempts = verifiedAttempts(results, image, digest);
+		if (!attempts.size)
 			throw new Error(`Missing verified provenance for ${role}.`);
-		return reference;
+		return { reference, digest, attempts };
 	}
 	const web = verify("web", digests[0]);
 	const worker = verify("worker", digests[1]);
+	const published = [...web.attempts].some(
+		(attempt) =>
+			worker.attempts.has(attempt) &&
+			successfulPublication(execute, attempt, revision, version),
+	);
+	if (!published)
+		throw new Error(
+			"Images must come from the same successful publication attempt.",
+		);
+	const platform = execute(
+		"docker",
+		["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+		commandOptions,
+	).trim();
+	if (!["linux/amd64", "linux/arm64"].includes(platform))
+		throw new Error("The target Docker daemon must run Linux amd64 or arm64.");
+	verifyPlatform(execute, web, platform);
+	verifyPlatform(execute, worker, platform);
 	return (
 		"services:\n" +
 		Object.entries({ web, worker, migrate: worker })
 			.map(
-				([service, image]) =>
-					`  ${service}:\n    build: !reset null\n    image: ${image}\n`,
+				([service, { reference }]) =>
+					`  ${service}:\n    build: !reset null\n    platform: ${platform}\n    image: ${reference}\n`,
 			)
 			.join("")
 	);

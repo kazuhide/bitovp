@@ -532,7 +532,7 @@ async function main() {
 				]::text[] FROM "EncodingJob" j
 				UNION ALL SELECT 'StorageInspection', to_jsonb(i) - 'verifyAudioCopy' - 'sourceIdentity' FROM "StorageInspection" i
 				UNION ALL SELECT 'PlatformSetting', to_jsonb(p) FROM "PlatformSetting" p WHERE p.key <> 'internal.encoding_resource_removal_epoch'
-				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' FROM "WatchRule" r
+				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' - 'azureAccountName' FROM "WatchRule" r
 				UNION ALL SELECT 'WatchedObject', to_jsonb(o) - 's3Event' FROM "WatchedObject" o
 			)
 			SELECT t.name, count(l.content)::int AS rows,
@@ -572,6 +572,7 @@ async function main() {
 				triggerMode: true,
 				eventEnabled: true,
 				s3EventTokenHash: true,
+				azureAccountName: true,
 			},
 		});
 		assert.deepEqual(
@@ -582,6 +583,7 @@ async function main() {
 				triggerMode: "POLL",
 				eventEnabled: false,
 				s3EventTokenHash: null,
+				azureAccountName: null,
 			})),
 		);
 		assert.deepEqual(

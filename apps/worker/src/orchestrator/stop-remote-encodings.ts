@@ -101,14 +101,19 @@ export async function stopRemoteEncodingsFor(
 	encodingJobId: string,
 	opts: {
 		unattendedOnly?: boolean;
+		queueGeneration?: number;
 		eligibleBefore?: Date;
 		afterEncodingId?: string | null;
 		beforeEncoding?: (encodingId: string) => Promise<boolean>;
 	} = {},
 ): Promise<StopRemoteOutcome> {
 	const out: StopRemoteOutcome = { found: [], stopped: [] };
+	const generation =
+		opts.queueGeneration === undefined
+			? {}
+			: { queueGeneration: opts.queueGeneration };
 	const row = await deps.prisma.encodingJob.findUnique({
-		where: { id: encodingJobId },
+		where: { id: encodingJobId, ...generation },
 		select: {
 			id: true,
 			status: true,
@@ -167,11 +172,12 @@ export async function stopRemoteEncodingsFor(
 			// The cursor callback and earlier resources may have awaited writes.
 			// Confirmation exempts only the current pointer, read after that await.
 			const confirmation = await deps.prisma.encodingJob.findUnique({
-				where: { id: encodingJobId },
+				where: { id: encodingJobId, ...generation },
 				select: { bitmovinEncodingId: true, encoderStoppedConfirmedFor: true },
 			});
+			if (!confirmation) continue;
 			if (
-				confirmation?.bitmovinEncodingId === encodingId &&
+				confirmation.bitmovinEncodingId === encodingId &&
 				confirmation.encoderStoppedConfirmedFor === encodingId
 			)
 				continue;
@@ -202,7 +208,7 @@ export async function stopRemoteEncodingsFor(
 			// Retry and STOP intent compete on the SAME row. A read alone would
 			// leave a TOCTOU window. No provider I/O is held inside a DB transaction.
 			const fresh = await deps.prisma.encodingJob.findUnique({
-				where: { id: encodingJobId },
+				where: { id: encodingJobId, ...generation },
 				select: {
 					status: true,
 					updatedAt: true,
@@ -230,6 +236,7 @@ export async function stopRemoteEncodingsFor(
 			const claimed = await deps.prisma.encodingJob.updateMany({
 				where: {
 					id: encodingJobId,
+					...generation,
 					status: "ERROR",
 					updatedAt: fresh.updatedAt,
 					bitmovinAccountId: row.bitmovinAccountId,

@@ -42,9 +42,20 @@ describe("claimableWhere", () => {
 			new URL("../index.ts", import.meta.url),
 			"utf8",
 		);
-		const handler = source.slice(
-			source.indexOf('worker.on("failed"'),
-			source.indexOf("// Same wedge prevention for live channels"),
+		const failure = source.slice(
+			source.indexOf('worker.on("failed", (job, err)'),
+			source.indexOf('worker.on("error"'),
+		);
+		expect(failure).toContain("failedJobWrites.track(handled)");
+		expect(failure).toContain(
+			"{ reserveFeederStopSlot: false, enforceActive: false }",
+		);
+		expect(failure).toMatch(
+			/failOrchestratorDelivery\(\s*processorDeps,\s*job,\s*failureMessage,?\s*\)/,
+		);
+		const handler = readFileSync(
+			new URL("./failed-delivery.ts", import.meta.url),
+			"utf8",
 		);
 		expect(handler).toMatch(
 			/where:\s*\{\s*\.\.\.claimableWhere\(\s*encodingJobId,\s*\["QUEUED", "RUNNING"\],/,
@@ -52,11 +63,11 @@ describe("claimableWhere", () => {
 		expect(handler).toMatch(/NOT:\s*roleManifestStopPendingWhere,/);
 		expect(handler).toMatch(/fileQcPublicationPhase:\s*null,/);
 		expect(handler).toMatch(
-			/count\s*===\s*0\s*&&\s*!\(await\s+recordAbandonedFileQcStagingFailure\(/,
+			/count\s*===\s*0\s*&&\s*\(delivery.generation !== undefined\s*\|\|\s*!\(await\s+recordAbandonedFileQcStagingFailure\(/,
 		);
 		expect(
 			handler.indexOf("await recordAbandonedFileQcStagingFailure("),
-		).toBeLessThan(handler.indexOf("return stopRemoteEncodingsFor("));
+		).toBeLessThan(handler.indexOf("await stopRemoteEncodingsFor("));
 		expect(handler).not.toMatch(/where:\s*\{\s*id: encodingJobId,\s*status:/);
 	});
 

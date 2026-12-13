@@ -9,6 +9,7 @@ import {
 	initStepLog,
 	reseedFailedSteps,
 	type StepLogEntry,
+	watchDeliveryId,
 } from "@bitovp/core";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
@@ -231,6 +232,198 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+describe("Watch Folder delivery ownership", () => {
+	const watch = {
+		createdBy: "worker:watch-sweep",
+		queueGeneration: 1,
+		watchHandoff: "RETRY",
+		attemptClaimedAt: null,
+	};
+	const payload = { encodingJobId: JOB_ID, queueGeneration: 1 };
+	const queueId = watchDeliveryId(JOB_ID, 1);
+	it.each([
+		[0, JOB_ID],
+		[1, JOB_ID],
+		[undefined, queueId],
+		[1, watchDeliveryId(JOB_ID, 2)],
+		[undefined, JOB_ID],
+		[1, undefined],
+	] as const)("skips an obsolete or mismatched generation %s on %s", async (queueGeneration, id) => {
+		const h = setup(watch);
+		await expect(
+			h.processor({ encodingJobId: JOB_ID, queueGeneration }, id),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(h.updateMany).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+
+	it("checks generation in the claim even if another retry commits after the first read", async () => {
+		const h = setup(watch);
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw new Error("Missing fixture");
+		h.updateMany.mockImplementationOnce(async (args) => {
+			h.row.queueGeneration = 2;
+			return write(args);
+		});
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "STALE_DELIVERY",
+		});
+		expect(h.row).toMatchObject({
+			...watch,
+			status: "QUEUED",
+			queueGeneration: 2,
+		});
+		expect(h.updates).toHaveLength(0);
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		0, 1, 2,
+	])("checks Watch upload identity before any SDK call for generation %i", async (generation) => {
+		const h = setup({
+			...watch,
+			queueGeneration: generation,
+			watchHandoff: generation === 0 ? null : "RETRY",
+		});
+		const validate = vi.fn(async () => {
+			throw Error("Watch upload replaced");
+		});
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(
+			h.processor(
+				{ encodingJobId: JOB_ID, queueGeneration: generation },
+				watchDeliveryId(JOB_ID, generation),
+			),
+		).rejects.toThrow("Watch upload replaced");
+		expect(validate).toHaveBeenCalledExactlyOnceWith(JOB_ID, generation);
+		expect(h.updates[0]).toMatchObject({
+			watchHandoff: null,
+			attemptClaimedAt: expect.any(Date),
+		});
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			watchHandoff: null,
+			attemptClaimedAt: null,
+		});
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("requires source verification after provisioning and immediately before START", async () => {
+		const h = setup(watch);
+		const validate = vi
+			.fn(async () => {})
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error("Source changed before START"));
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			"Source changed before START",
+		);
+		expect(validate).toHaveBeenCalledTimes(2);
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({ status: "ERROR", attemptClaimedAt: null });
+	});
+
+	it("checks the Watch source again before an SDK retry after START backoff", async () => {
+		const h = setup(watch);
+		const validate = vi
+			.fn(async () => {})
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error("Upload changed during backoff"));
+		h.deps.validateWatchSourceForDelivery = validate;
+		const send = vi.fn(async () => {
+			throw new BitmovinCallError("POST", "/encoding/encodings/x/start", {
+				httpStatusCode: 500,
+				errorCode: 1004,
+			});
+		});
+		h.deps.makeSdk = ({ startControl }) => ({
+			...h.sdk,
+			startEncoding: async () => {
+				await startWithRetry1004(
+					send,
+					async () => ({ status: "CREATED" }),
+					startControl,
+					{ requireCreatedBeforeRetry: true },
+				);
+			},
+		});
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			"Upload changed during backoff",
+		);
+		expect(validate).toHaveBeenCalledTimes(3);
+		expect(send).toHaveBeenCalledOnce();
+	});
+
+	it("does not acknowledge a same-generation lease held before RUNNING and can resume it once stale", async () => {
+		const h = setup({
+			...watch,
+			watchHandoff: null,
+			attemptClaimedAt: new Date("2026-06-11T00:00:00.000Z"),
+		});
+		const verify = vi.fn(async () => {});
+		h.deps.validateWatchSourceForDelivery = verify;
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "LEASE_HELD",
+		});
+		expect(verify).not.toHaveBeenCalled();
+		h.row.attemptClaimedAt = new Date(0);
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(verify).toHaveBeenCalledTimes(2);
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		"DONE",
+		"RUNNING",
+	] as const)("does not re-read a replaced upload when recovering an accepted %s START", async (status) => {
+		const h = setup(watch);
+		h.deps.validateWatchSourceForDelivery = vi.fn(async () => {});
+		await h.processor(payload, queueId);
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((e) => e.kind === "START_ENCODING");
+		const wait = entries.find((e) => e.kind === "AWAIT_ENCODING");
+		if (!start || !wait) throw new Error("Missing fixture");
+		start.status = status;
+		wait.status = "PENDING";
+		h.row.status = "RUNNING";
+		const validate = vi.fn(async () => {
+			throw Error("Source no longer available");
+		});
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(validate).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("does not authorize a fresh START on recovery until source identity is re-established", async () => {
+		const h = setup(watch);
+		h.deps.validateWatchSourceForDelivery = vi.fn(async () => {});
+		await h.processor(payload, queueId);
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "START_ENCODING",
+		);
+		if (!start) throw new Error("Missing fixture");
+		start.status = "RUNNING";
+		h.row.status = "RUNNING";
+		h.sdk.getEncodingStatus = vi.fn(async () => ({ status: "CREATED" }));
+		const validate = vi.fn(async () => {
+			throw Error("Source replaced before redelivery");
+		});
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			"Source replaced before redelivery",
+		);
+		expect(validate).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+});
 
 describe("VOD lifecycle through the SDK transport", () => {
 	const collection = "/v1/encoding/encodings";

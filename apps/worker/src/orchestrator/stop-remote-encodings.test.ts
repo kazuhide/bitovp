@@ -116,6 +116,42 @@ function setup(
 }
 
 describe("stopRemoteEncodingsFor", () => {
+	it("rechecks the failed Watch generation on every read and before committing STOP intent", async () => {
+		const { deps, stopEncoding } = setup({});
+		const updateMany = vi.fn(async () => ({ count: 0 }));
+		const findUnique = deps.prisma.encodingJob.findUnique;
+		const scoped = {
+			...deps,
+			prisma: {
+				encodingJob: { findUnique, updateMany },
+			} as unknown as StopRemoteDeps["prisma"],
+		};
+		const out = await stopRemoteEncodingsFor(scoped, "job-1", {
+			unattendedOnly: true,
+			queueGeneration: 2,
+		});
+		expect(findUnique).toHaveBeenCalledTimes(3);
+		for (const nth of [1, 2, 3]) {
+			expect(findUnique).toHaveBeenNthCalledWith(
+				nth,
+				expect.objectContaining({
+					where: { id: "job-1", queueGeneration: 2 },
+				}),
+			);
+		}
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					id: "job-1",
+					status: "ERROR",
+					queueGeneration: 2,
+				}),
+			}),
+		);
+		expect(stopEncoding).not.toHaveBeenCalled();
+		expect(out.stopped).toEqual([]);
+	});
+
 	it("uses exact current confirmation without credentials, SDK I/O or a fabricated STOP", async () => {
 		const { deps, getEncodingStatus, stopEncoding } = setup({
 			bitmovinEncodingId: "enc-1",

@@ -1,6 +1,9 @@
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	attemptLeaseAvailable,
+	type Prisma,
+} from "@bitovp/db";
 import type { Queue } from "bullmq";
-import { attemptLeaseAvailable } from "./processor";
 
 export const roleManifestStopPendingWhere = {
 	OR: [

@@ -16,6 +16,7 @@ import {
 	stepLogSchema,
 	type VodClipAnalysis,
 	type VodClipBinding,
+	type VodClipDelivery,
 	VodClipProviderError,
 	vodClipAnalysisPayload,
 	vodClipBindingSchema,
@@ -43,6 +44,15 @@ type Save = (
 type Checkpoint = () => Promise<void>;
 const LEASE_MS = 120_000;
 const POLL_MS = 10_000;
+// Start at a terminal observation, never at submission. Empty results require
+// a complete listing. A positive page starts its own delivery deadline.
+const EMPTY_LIST_GRACE_MS = 5 * 60_000;
+const DELIVERY_GRACE_MS = 30 * 60_000;
+const deliveryWaitSchema = z.strictObject({
+	// Null pauses the deadline when a terminal job resumes processing.
+	since: z.int().nonnegative().nullable(),
+	clipIds: z.array(z.string().min(1)).max(500),
+});
 const UNCERTAIN_AFTER_MS = 5 * 60_000;
 const preparedSchema = z.strictObject({
 	key: z.string(),
@@ -555,6 +565,23 @@ async function assertNewWorkAllowed(deps: Dependencies) {
 	assertBinding(!deps.allowNewWork || (await deps.allowNewWork()));
 }
 
+// Only classify a response from the write itself. A missing input or a
+// failed readback is not proof of a rejected write. Lost responses retain
+// the durable STARTING/CREATING claimant and must never cause a redispatch.
+async function dispatchVodWrite<T>(dispatch: () => Promise<T>, save: Save) {
+	try {
+		return await dispatch();
+	} catch (error) {
+		if (
+			!(error instanceof VodClipProviderError) ||
+			!(error.status === 404 || error.status === 405 || error.status === 422)
+		)
+			throw error;
+		await save({ state: "FAILED" });
+		return null;
+	}
+}
+
 async function advanceAnalysis(
 	deps: Dependencies,
 	api: VodClipProvider,
@@ -571,29 +598,22 @@ async function advanceAnalysis(
 		const analysis = await attemptVodClipCreate(
 			(patch) => save(patch, direct ? binding : undefined),
 			() =>
-				dispatch
-					.createAnalysis(
-						vodClipAnalysisPayload({
-							name: analysisName(task.id),
-							inputId: binding.source.id,
-							inputPath: analysisInputPath(binding),
-							output,
-							...(direct && {
-								filename: STANDALONE_VOD_ANALYSIS_FILENAME,
-								renderSource: binding.renderSource,
+				dispatchVodWrite(
+					() =>
+						dispatch.createAnalysis(
+							vodClipAnalysisPayload({
+								name: analysisName(task.id),
+								inputId: binding.source.id,
+								inputPath: analysisInputPath(binding),
+								output,
+								...(direct && {
+									filename: STANDALONE_VOD_ANALYSIS_FILENAME,
+									renderSource: binding.renderSource,
+								}),
 							}),
-						}),
-					)
-					.catch(async (error: unknown) => {
-						if (
-							!(error instanceof VodClipProviderError) ||
-							error.status !== 422
-						)
-							throw error;
-						// This validation response confirms the create had no effect.
-						await save({ state: "FAILED" });
-						return null;
-					}),
+						),
+					save,
+				),
 		);
 		if (!analysis || !matchingAnalysis(analysis, task.id, binding, true))
 			return;
@@ -627,7 +647,20 @@ async function advanceAnalysis(
 		// outputs, or recovery with exact destination readback. A GET can
 		// omit unresolved outputs, but any reported destination must match.
 		await save({ state: "STARTING" }, direct ? binding : undefined);
-		const started = await dispatch.startAnalysis(task.providerId);
+		const providerId = task.providerId;
+		const started = await dispatchVodWrite(
+			() => dispatch.startAnalysis(providerId),
+			save,
+		);
+		if (!started) return;
+		if (started.status === "ERROR" || started.status === "CANCELED") {
+			if (
+				started.encodingId === task.providerEncodingId &&
+				started.origin === "STANDALONE"
+			)
+				await save({ state: "FAILED" });
+			return;
+		}
 		if (
 			started.encodingId === task.providerEncodingId &&
 			started.origin === "STANDALONE" &&
@@ -680,16 +713,24 @@ async function advanceAnalysis(
 async function readPages<T>(
 	checkpoint: Checkpoint,
 	read: (offset: number) => Promise<{ items: T[]; totalCount: number }>,
-): Promise<T[]> {
+	observe?: (page: T[]) => Promise<void>,
+): Promise<{ items: T[]; complete: boolean }> {
 	const items: T[] = [];
+	let total: number | undefined;
 	for (let offset = 0; offset < 500; offset += 100) {
 		await checkpoint();
-		const page = await read(offset);
+		// Failed or partial reads cannot prove absence. Keep lease failures
+		// separate so a stale worker stops immediately.
+		const page = await read(offset).catch(() => null);
+		if (!page) break;
 		items.push(...page.items);
-		if (offset + page.items.length >= page.totalCount) return items;
-		if (page.items.length !== 100) break;
+		if (page.items.length) await observe?.(page.items);
+		if (total !== undefined && total !== page.totalCount) break;
+		total = page.totalCount;
+		if (items.length === total) return { items, complete: true };
+		if (page.items.length !== 100 || items.length > total) break;
 	}
-	throw new Error("Incomplete VOD clip listing");
+	return { items, complete: false };
 }
 
 async function collectRenders(
@@ -697,24 +738,26 @@ async function collectRenders(
 	api: VodClipProvider,
 	parentId: string,
 	jobId: string,
-	task: Pick<Task, "id" | "renders">,
+	clips: Awaited<ReturnType<VodClipProvider["clips"]>>["items"],
+	recorded: VodClipDelivery[],
+	output: ReturnType<typeof clipOutput>,
 	binding: VodClipBinding,
 	checkpoint: Checkpoint,
 ) {
-	const clips = await readPages(checkpoint, (offset) =>
-		api.clips(parentId, jobId, offset),
-	);
-	const output = clipOutput(task.id, binding);
-	const recorded = z.array(vodClipDeliverySchema).parse(task.renders);
-	const results = new Map(recorded.map((render) => [render.renderId, render]));
+	if (!clips.length) return { allInitial: false, results: recorded };
 	await checkpoint();
-	const browser = await deps.browserFor(binding.destination.credentialId);
+	const results = new Map(recorded.map((render) => [render.renderId, render]));
+	const browser = await deps
+		.browserFor(binding.destination.credentialId)
+		.catch(() => null);
+	if (!browser) return { allInitial: false, results: recorded };
 	let allInitial = true;
 	try {
 		assertBinding(browser.headObject);
 		for (const clip of clips) {
-			const renders = await readPages(checkpoint, (offset) =>
-				api.renders(parentId, jobId, clip.clipId, offset),
+			const { items: renders, complete } = await readPages(
+				checkpoint,
+				(offset) => api.renders(parentId, jobId, clip.clipId, offset),
 			);
 			let foundInitial = false;
 			for (const render of renders) {
@@ -765,7 +808,9 @@ async function collectRenders(
 					// Delivery can be reported before this application's credential can read it.
 				}
 			}
-			allInitial &&= foundInitial;
+			// An incomplete read cannot establish success, but any verified
+			// media and the remaining clips are still worth collecting.
+			allInitial &&= complete && foundInitial;
 		}
 		return { allInitial, results: [...results.values()] };
 	} finally {
@@ -829,9 +874,13 @@ async function advanceClip(
 		await assertNewWorkAllowed(deps);
 		const job = await attemptVodClipCreate(
 			(patch) => save(patch, fromEncoding),
-			() => api.createClipJob(parentId, { prompt, subtitles, output }),
+			() =>
+				dispatchVodWrite(
+					() => api.createClipJob(parentId, { prompt, subtitles, output }),
+					save,
+				),
 		);
-		await save({ state: "RUNNING", providerId: job.clippingJobId });
+		if (job) await save({ state: "RUNNING", providerId: job.clippingJobId });
 		return;
 	}
 	if (
@@ -850,23 +899,82 @@ async function advanceClip(
 			job.outputs.length === 1 &&
 			job.outputs.every((item) => vodClipOutputMatches(item, output)),
 	);
-	if (job.status === "QUEUED" || job.status === "RUNNING") return;
+	const wait =
+		task.deliveryWait == null
+			? undefined
+			: deliveryWaitSchema.parse(task.deliveryWait);
+	if (job.status === "QUEUED" || job.status === "RUNNING") {
+		if (wait?.since != null)
+			await save({ deliveryWait: { ...wait, since: null } });
+		return;
+	}
+
+	const nowMs = () => deps.now?.().getTime() ?? Date.now();
+	const recorded = z.array(vodClipDeliverySchema).parse(task.renders);
+	const observed = new Set([
+		...(wait?.clipIds ?? []),
+		...recorded.map((r) => r.clipId),
+	]);
+	let startedAt = recorded.length && !wait?.clipIds.length ? null : wait?.since;
+	const { items: clips, complete: listingComplete } = await readPages(
+		checkpoint,
+		(offset) => api.clips(parentId, job.clippingJobId, offset),
+		async (page) => {
+			// Commit positive evidence under the lease before requesting another
+			// page. Only the first clip replaces a previous empty-list timer.
+			const at = nowMs();
+			if (!observed.size || startedAt == null || startedAt > at) startedAt = at;
+			for (const clip of page) observed.add(clip.clipId);
+			if (observed.size <= 500)
+				await save({
+					deliveryWait: { since: startedAt, clipIds: [...observed] },
+				});
+		},
+	);
+	if (observed.size > 500) {
+		await save({ state: "FAILED" });
+		return;
+	}
+	const at = nowMs();
+	if (!listingComplete && !clips.length) {
+		if (
+			job.status !== "FINISHED" ||
+			(startedAt != null &&
+				observed.size > 0 &&
+				at - startedAt >= DELIVERY_GRACE_MS)
+		)
+			await save({ state: "FAILED" });
+		return;
+	}
+
+	const listed = new Set(clips.map(({ clipId }) => clipId));
+	const since = startedAt == null || startedAt > at ? at : startedAt;
+	if (!clips.length)
+		await save({ deliveryWait: { since, clipIds: [...observed] } });
 	const { results, allInitial } = await collectRenders(
 		deps,
 		api,
 		parentId,
 		job.clippingJobId,
-		task,
+		clips,
+		recorded,
+		output,
 		binding,
 		checkpoint,
 	);
+	const complete =
+		listingComplete &&
+		allInitial &&
+		listed.size === clips.length &&
+		listed.size === observed.size;
+	const elapsed = nowMs() - since;
+	let state: "FINISHED" | "RUNNING" | "FAILED" = "RUNNING";
+	if (job.status !== "FINISHED") state = "FAILED";
+	else if (complete || (observed.size === 0 && elapsed >= EMPTY_LIST_GRACE_MS))
+		state = "FINISHED";
+	else if (elapsed >= DELIVERY_GRACE_MS) state = "FAILED";
 	await save({
-		state:
-			job.status === "FINISHED"
-				? allInitial
-					? "FINISHED"
-					: "RUNNING"
-				: "FAILED",
+		state,
 		renders: JSON.parse(JSON.stringify(results)) as Prisma.InputJsonValue,
 	});
 }

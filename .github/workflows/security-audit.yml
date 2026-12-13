@@ -20,19 +20,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/setup-workspace
         with:
-          node-version: "24"
-          check-latest: true
-      - name: Install the pinned package manager
-        run: |
-          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
-          export COREPACK_HOME
-          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
-          corepack enable
-          corepack install
-      - name: Resolve the committed dependencies without lifecycle scripts
-        run: pnpm install --frozen-lockfile --ignore-scripts
+          install: ignore-scripts
       - name: Check all dependency advisories
         run: node scripts/dependency-audit.mjs --output "$RUNNER_TEMP/dependency-audit"
       - name: Retain raw dependency audit and mitigation proof

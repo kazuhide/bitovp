@@ -43,7 +43,13 @@ import {
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
 import { makeEngineDeps, probeFile } from "./adapters";
-import type { VerificationReport } from "./engine";
+import {
+	deliveryMirrorIncompleteReason,
+	type VerificationReport,
+} from "./verification-report";
+
+export { deliveryMirrorIncompleteReason } from "./verification-report";
+
 import {
 	appendCheck,
 	perTitleUnverifiedChecks,
@@ -983,20 +989,6 @@ export function addQcMeasurementChecks(
 			});
 		}
 	}
-}
-
-export function deliveryMirrorIncompleteReason(
-	report: Pick<VerificationReport, "checks">,
-): string | undefined {
-	const mirrors = report.checks.filter(
-		(check) =>
-			check.verdict === "SKIP" &&
-			(check.id.startsWith("hygiene:s3-role-mirror:") ||
-				check.id.startsWith("hygiene:delivery-mirror:")),
-	);
-	return mirrors.length > 0
-		? mirrors.map((mirror) => mirror.detail).join("; ")
-		: undefined;
 }
 
 /**

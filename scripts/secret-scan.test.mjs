@@ -45,7 +45,19 @@ function exceptions() {
 			const linePattern = block.match(/regexes = \['''(.*?)'''\]/)?.[1];
 			assert.ok(pathPattern?.startsWith("^") && pathPattern.endsWith("$"));
 			assert.ok(linePattern?.startsWith("^") && linePattern.endsWith("$"));
-			const matched = files.filter((file) =>
+			// The scanner includes removed history. Pin a reviewed historical
+			// source when a concrete non-secret line moves out of its file.
+			const revision = block.match(
+				/^# Historical source: ([a-f0-9]{40})$/m,
+			)?.[1];
+			const candidates = revision
+				? execFileSync(
+						"git",
+						["ls-tree", "-r", "--name-only", "-z", revision],
+						{ cwd: root, encoding: "utf8" },
+					).split("\0")
+				: files;
+			const matched = candidates.filter((file) =>
 				new RegExp(pathPattern).test(file),
 			);
 			assert.equal(
@@ -54,9 +66,6 @@ function exceptions() {
 				"Each exception must name one tracked file",
 			);
 			const path = matched[0];
-			// The scanner includes removed history. Pin a reviewed historical
-			// source when a concrete non-secret line moves out of its file.
-			const revision = block.match(/^# Historical source: ([a-f0-9]{40})$/m)?.[1];
 			const source = revision
 				? execFileSync("git", ["show", `${revision}:${path}`], {
 						cwd: root,
@@ -232,7 +241,8 @@ for (const placement of ["next line", "same line", "changed value"]) {
 					path,
 					line:
 						preceding.split("\n").length +
-						content.slice(0, secretOffset).split("\n").length - 1,
+						content.slice(0, secretOffset).split("\n").length -
+						1,
 				});
 				files.set(path, `${preceding}${content}\n`);
 			}

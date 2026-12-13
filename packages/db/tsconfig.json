@@ -3,10 +3,5 @@
 	"compilerOptions": {
 		"types": ["node"]
 	},
-	"include": [
-		"src/**/*.ts",
-		"scripts/**/*.ts",
-		"vitest.config.ts",
-		"vitest.hierarchical-flow.config.ts"
-	]
+	"include": ["src/**/*.ts", "scripts/**/*.ts", "vitest.config.ts"]
 }

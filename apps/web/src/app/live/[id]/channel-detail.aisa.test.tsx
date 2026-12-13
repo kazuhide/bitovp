@@ -10,7 +10,13 @@ import { ChannelDetail as ChannelDetailBase } from "./channel-detail";
 
 const ownerId = "00000000-0000-4000-8000-000000000099";
 function ChannelDetail(props: Parameters<typeof ChannelDetailBase>[0]) {
-	return <ChannelDetailBase aisaFeatureUserId={ownerId} {...props} />;
+	return (
+		<ChannelDetailBase
+			aisaFeatureOrganizationId="00000000-0000-4000-8000-000000000001"
+			aisaFeatureUserId={ownerId}
+			{...props}
+		/>
+	);
 }
 
 const apiFetch = vi.fn();
@@ -324,7 +330,7 @@ function respond(
 				role,
 				effectiveUserId: ownerId,
 				actorUserId: ownerId,
-				organizationId: "org",
+				organizationId: "00000000-0000-4000-8000-000000000001",
 				isImpersonating: false,
 			};
 		if (/\/runs\/[^/]+\/health$/.test(url))
@@ -675,7 +681,7 @@ it("withholds cached operator telemetry and raw logs while a fresh session is pe
 		configured: true,
 		authenticated: true,
 		role: "OPERATOR",
-		organizationId: "org",
+		organizationId: "00000000-0000-4000-8000-000000000001",
 		effectiveUserId: "operator",
 		isImpersonating: false,
 	};
@@ -767,7 +773,7 @@ it.each([
 		configured: true,
 		authenticated: true,
 		role: "ADMIN",
-		organizationId: "org",
+		organizationId: "00000000-0000-4000-8000-000000000001",
 		effectiveUserId: ownerId,
 		actorUserId: ownerId,
 		isImpersonating: false,
@@ -1044,7 +1050,7 @@ it.each([
 					role,
 					effectiveUserId: userId,
 					actorUserId: actorId,
-					organizationId: "org",
+					organizationId: "00000000-0000-4000-8000-000000000001",
 					isImpersonating: false,
 				})
 			: respondNormally?.(url),
@@ -1094,7 +1100,7 @@ it("does not trust cached owner results after the fresh session request fails", 
 			role: "ADMIN",
 			actorUserId: ownerId,
 			effectiveUserId: ownerId,
-			organizationId: "org",
+			organizationId: "00000000-0000-4000-8000-000000000001",
 			isImpersonating: false,
 		},
 	);
@@ -1270,7 +1276,7 @@ it.each([
 		role: "ADMIN",
 		actorUserId: ownerId,
 		effectiveUserId: ownerId,
-		organizationId: "org",
+		organizationId: "00000000-0000-4000-8000-000000000001",
 		isImpersonating: false,
 	};
 	const rendered = renderWithQuery(<ChannelDetail id={ID} />, cachedOwner);
@@ -1398,6 +1404,7 @@ it("retains the private operational DTO for the same freshly authenticated owner
 
 it.each([
 	"owner",
+	"other-org",
 	"other-admin",
 	"operator",
 	"unauthenticated",
@@ -1509,6 +1516,11 @@ it.each([
 			if (outcome === "error")
 				rejectRecheck?.(new Error("Session revalidation failed"));
 			else if (outcome === "owner") resolveRecheck?.({ ...ownerSession });
+			else if (outcome === "other-org")
+				resolveRecheck?.({
+					...ownerSession,
+					organizationId: "00000000-0000-4000-8000-000000000002",
+				});
 			else if (outcome === "unauthenticated")
 				resolveRecheck?.({ ...ownerSession, authenticated: false });
 			else

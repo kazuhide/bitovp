@@ -91,8 +91,10 @@ before activation or draft release promotion.
 
 `pnpm check` runs Biome and actionlint against every workflow. The mandatory
 source checks job installs checksum-pinned actionlint 1.7.12 before this check. It
-validates workflow syntax, expressions and available contexts. The optional
-ShellCheck/Pyflakes integrations run separately from this workflow check.
+validates workflow syntax, expressions and available contexts. ShellCheck is
+mandatory. The runner checks composite action scripts directly. On macOS it
+also checks workflow shell steps directly to avoid an actionlint pipe stall
+with long scripts. Linux CI uses actionlint's ShellCheck integration.
 An invalid job-level `runner` context found during initial integration is retained
 as the reason to require this semantic check before pushing future candidates.
 

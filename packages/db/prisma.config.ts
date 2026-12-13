@@ -9,10 +9,38 @@ const defaults = new Map<string, string>();
 for (const path of ["./.env", "./prisma/.env"]) {
 	const file = new URL(path, import.meta.url);
 	if (!existsSync(file)) continue;
-	for (const [key, value] of Object.entries(
-		parseEnv(readFileSync(file, "utf8")),
-	)) {
-		if (process.env[key] !== undefined || value === undefined) continue;
+	const parsed = parseEnv(readFileSync(file, "utf8"));
+	// Prisma 6 expands braced references, including forward references
+	// in this file. Bare dollars and escaped references remain literal.
+	const resolving = new Set<string>();
+	const resolved = new Map<string, string>();
+	function expand(key: string): string {
+		const prior = resolved.get(key);
+		if (prior !== undefined) return prior;
+		if (resolving.has(key))
+			throw new Error("Circular Prisma environment reference");
+		resolving.add(key);
+		const raw = Object.hasOwn(process.env, key)
+			? process.env[key]
+			: Object.hasOwn(parsed, key)
+				? parsed[key]
+				: undefined;
+		const result = (raw ?? "").replace(
+			/(\\)?\$\{([a-zA-Z0-9_]+)\}/g,
+			(match: string, escaped: string | undefined, name: string) =>
+				escaped ? match.slice(1) : (defaults.get(name) ?? expand(name)),
+		);
+		resolving.delete(key);
+		resolved.set(key, result);
+		return result;
+	}
+	// Resolve the entire file first, so an earlier declaration cannot
+	// shadow a reference while conflicts are being checked.
+	for (const key of Object.keys(parsed)) {
+		if (process.env[key] === undefined) expand(key);
+	}
+	for (const [key, value] of resolved) {
+		if (process.env[key] !== undefined || !Object.hasOwn(parsed, key)) continue;
 		const previous = defaults.get(key);
 		if (previous === undefined) defaults.set(key, value);
 		else if (key === "DATABASE_URL" && previous !== value)

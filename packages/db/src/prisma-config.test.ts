@@ -45,6 +45,8 @@ function validate(packageEnv?: string, schemaEnv?: string, override?: string) {
 			env: {
 				PATH: process.env.PATH,
 				HOME: cwd,
+				CLI_TARGET: first,
+				CLI_ALIAS: `\${CLI_TARGET}`,
 				CHECKPOINT_DISABLE: "1",
 				PRISMA_HIDE_UPDATE_MESSAGE: "1",
 				NO_COLOR: "1",
@@ -95,3 +97,57 @@ it.each([
 	},
 	25_000,
 );
+
+it.each([
+	[
+		"forward and nested references",
+		`DATABASE_URL=\${BASE}?schema=public\nBASE=\${ROOT}/first\nROOT=postgresql://fixture@127.0.0.1:1`,
+		undefined,
+	],
+	[
+		"a URL using an inherited variable",
+		`DATABASE_URL=\${CLI_ALIAS}`,
+		`DATABASE_URL=${first}`,
+	],
+	[
+		"package defaults referenced from the schema file",
+		`BASE=${first}`,
+		`DATABASE_URL=\${BASE}`,
+	],
+	[
+		"matching targets after expansion",
+		`BASE=${first}\nDATABASE_URL=\${BASE}`,
+		`DATABASE_URL=${first}`,
+	],
+	[
+		"escaped references",
+		`DATABASE_URL=${first}?app=\\\${LITERAL}`,
+		`DOLLAR=$\nDATABASE_URL=${first}?app=\${DOLLAR}{LITERAL}`,
+	],
+] as const)(
+	"supports Prisma 6 %s",
+	(_, packageEnv, schemaEnv) => {
+		const { status, output } = validate(packageEnv, schemaEnv);
+		expect(status, output).toBe(0);
+	},
+	25_000,
+);
+
+it("compares expanded URLs without disclosing a referenced value", () => {
+	const { status, output } = validate(
+		`ROOT=${first}\nDATABASE_URL=\${ROOT}`,
+		`DATABASE_URL=${second}`,
+	);
+	expect(status).toBe(1);
+	expect(output).toContain("Conflicting DATABASE_URL");
+	expect(output).not.toContain("placeholder");
+}, 25_000);
+
+it("stops cyclic local URL definitions without printing their contents", () => {
+	const { status, output } = validate(
+		`DATABASE_URL=\${BASE}\nBASE=\${DATABASE_URL}/private-label`,
+	);
+	expect(status).toBe(1);
+	expect(output).toContain("Circular Prisma environment reference");
+	expect(output).not.toContain("private-label");
+}, 25_000);

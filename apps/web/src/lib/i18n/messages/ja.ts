@@ -1351,7 +1351,7 @@ export const ja = {
 			"この画面で映像フレームの進行または Canvas の画像変化を観測します。直近 1 秒に更新がなければ未計測となります。{gap} 秒以上の途切れ、一時停止、画面の非表示で連続時間をリセットします。",
 		longestSpan: "今回の最長連続時間",
 		interruptions: "連続観測の中断回数",
-		encoderAlpn: "エンコーダーの交渉済み ALPN",
+		encoderAlpn: "エンコーダ側の ALPN 交渉結果",
 		relayObjects: "リレーの転送オブジェクト数",
 		endpointDraft: "リレー URL のドラフト",
 		draftMismatch:

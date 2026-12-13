@@ -3,7 +3,6 @@ import { vmafSourceFor } from "../vmaf/streamable-io";
 import {
 	enumerateBandingQcTargets,
 	enumerateFrameIndexQcTargets,
-	enumerateQcMirrorsWithoutReference,
 	enumerateQcTargets,
 	hasOnlyXdcamVideo,
 } from "../vmaf/targets";
@@ -53,6 +52,14 @@ import {
 } from "./manifest-reference-validation";
 import { filterFamily, supportsDolbyLoudness } from "./media-filters";
 import {
+	DOLBY_VISION_AUDIO_CODECS,
+	MUXING_CODEC_MATRIX,
+	UNMEASURED_MUXING_KINDS,
+	UNVERIFIED_DOLBY_VISION_MUXING_KINDS,
+	UNVERIFIED_MUXING_CODECS,
+	unmeasuredKindDetail,
+} from "./muxing-codecs";
+import {
 	hasMuxedInAudio,
 	isFileOnlyMuxingKind,
 	isStandaloneDeliveryDrm,
@@ -67,191 +74,20 @@ import {
 import { outputFileCollisions } from "./output-file-collisions";
 import { isPerTitleRendition } from "./per-title-results";
 import { outputKindHasAcl } from "./role-output-acl";
-import {
-	AUDIO_CODECS,
-	type EncodingPlan,
-	type PlanMuxing,
-	vmafModelNeedsFile,
-} from "./schema";
+import { AUDIO_CODECS, type EncodingPlan, vmafModelNeedsFile } from "./schema";
+
+export {
+	DOLBY_VISION_AUDIO_CODECS,
+	MUXING_CODEC_MATRIX,
+	UNMEASURED_MUXING_KINDS,
+	UNVERIFIED_DOLBY_VISION_MUXING_KINDS,
+	UNVERIFIED_MUXING_CODECS,
+} from "./muxing-codecs";
+
 import { validateBroadcastFilters } from "./validate-broadcast-filters";
+import { validatePlanQc } from "./validate-qc";
 
 const VIDEO_CODECS_FOR_MODE = new Set(["H264", "H265", "VP9", "AV1"]);
-
-/**
- * Container/codec matrix: the CLOSED set of codecs each muxing kind may
- * package. Everything else is `PLAN_MUXING_CODEC_MISMATCH`.
- *
- * Exported because a form that offers a container has to offer only the codecs
- * this rail will accept — a second, hand-kept list in the UI would agree on the
- * day it was written and drift on the next edit here. `Record` over the muxing
- * union rather than `Record<string, …>`: a kind added to the schema does not
- * compile until its row exists, where the old string-keyed lookup fell back to
- * `[]` and refused every codec with no hint as to why.
- *
- * WHERE EACH ROW COMES FROM is not uniform, and the difference matters to
- * anyone widening it:
- *
- *  - FMP4, CMAF, TS, WEBM and CHUNKED_TEXT are sample-derived — the
- *    combinations Bitmovin's vendor samples build, each exercised by a golden.
- *  - MP4 and the three PROGRESSIVE_* rows are the whole-file containers. They
- *    hold what Bitmovin documents for them, looked up on 2026-11-13 in its
- *    support matrix ("Product Support Matrix - ENCODING - VOD Muxings", last
- *    reviewed for encoder 2.193.1 on 25-Mar-2024 and marked as guidance), its
- *    guides "Creating Progressive MOV, MP4 and TS Outputs" and "Creating Dolby
- *    Digital (Plus) Encodings", and the encoder release notes:
- *      MP4: H.264, H.265, AAC, Dolby Digital, Dolby Digital Plus and Dolby
- *        Atmos (the matrix); AV1, with audio in the same file (encoder
- *        2.105.0); the older AC3 and E-AC3 configurations (encoder 2.19.0).
- *      PROGRESSIVE_TS: H.264, H.265, AAC, Dolby Digital and Dolby Digital Plus
- *        (the matrix; the Dolby guide names ProgressiveTS); AC3 (encoder
- *        2.6.0).
- *      PROGRESSIVE_WEBM: VP9 and AV1 (the matrix); Opus beside VP9 (two
- *        examples in Bitmovin's older API clients).
- *      PROGRESSIVE_MOV: Dolby Digital ("MOV (DD only)"). H.264, H.265 and AAC
- *        are blank in the matrix — "support unknown, combination not tested by
- *        Bitmovin" — and are in the row on that footing: the kind as a whole
- *        raises `PLAN_MUXING_UNMEASURED_KIND`.
- *    A pair the matrix marks "not feasible" or "not supported" stays out, also
- *    where the container's own format defines it: VP9 in MP4; VP9 and AV1 in
- *    TS and MOV; Dolby Digital Plus and Dolby Atmos in MOV; H.264, H.265 and
- *    the Dolby codecs in WebM. So do pairs neither Bitmovin nor a format
- *    definition read for this table names: Opus in TS and in MOV, Dolby Atmos
- *    in TS, AAC in WebM.
- *  - A pair no Bitmovin source names either way is in the row where the
- *    container side is known to take that kind of stream, and is listed in
- *    `UNVERIFIED_MUXING_CODECS`, which raises a warning on every plan that
- *    uses it (owner directive 2026-11-13: a file job is offered every
- *    combination that can be built, not only the ones on record).
- */
-export const MUXING_CODEC_MATRIX: Record<
-	PlanMuxing["kind"],
-	readonly string[]
-> = {
-	// AV1 packages into fMP4 and WebM; dedicated CMAF is H264/AAC only.
-	FMP4: [
-		"HE_AAC_V1",
-		"HE_AAC_V2",
-		"H264",
-		"H265",
-		"AV1",
-		"AAC",
-		"DOLBY_ATMOS",
-		"DDPLUS",
-		"DD",
-		"AC3",
-		"EAC3",
-	],
-	CMAF: ["H264", "AAC"],
-	MP4: [
-		"AUDIO_PASSTHROUGH",
-		"H264",
-		"H265",
-		"AV1",
-		"AAC",
-		"OPUS",
-		"DOLBY_ATMOS",
-		"DDPLUS",
-		"DD",
-		"AC3",
-		"EAC3",
-	],
-	TS: ["H264", "AAC", "AC3"],
-	WEBM: ["VP9", "AV1", "OPUS"],
-	// Encoder 2.22 documents sidecar WebVTT with a Text muxing.
-	TEXT: ["IMSC", "WEBVTT"],
-	CHUNKED_TEXT: ["WEBVTT"],
-	PROGRESSIVE_TS: ["H264", "H265", "AAC", "DDPLUS", "DD", "AC3", "EAC3"],
-	PROGRESSIVE_MOV: ["H264", "H265", "AAC", "DD", "AC3", "AUDIO_PASSTHROUGH"],
-	PROGRESSIVE_WAV: ["PCM", "AUDIO_PASSTHROUGH"],
-	PROGRESSIVE_WEBM: ["VP9", "AV1", "OPUS"],
-	BROADCAST_TS: ["H264", "AAC", "AC3", "DVB_SUBTITLE"],
-	MP3: ["MP3"],
-	MXF: ["H262", "PCM"],
-	PACKED_AUDIO: ["AAC"],
-	SEGMENTED_RAW: ["AAC"],
-};
-
-/**
- * Whole-file kinds whose row holds H.265 and for which no Bitmovin source read
- * for the table says anything of Dolby Vision. Bitmovin's sources name Dolby
- * Vision for fMP4 and MP4 only; its formats page lists it as an output without
- * crossing it with the containers. A Dolby Vision rendition in one of these
- * raises `PLAN_MUXING_UNVERIFIED_CODEC`, as a codec in
- * `UNVERIFIED_MUXING_CODECS` does.
- */
-export const UNVERIFIED_DOLBY_VISION_MUXING_KINDS: readonly PlanMuxing["kind"][] =
-	["PROGRESSIVE_TS", "PROGRESSIVE_MOV"];
-
-/**
- * The audio codecs Bitmovin's VOD rulebook takes beside Dolby Vision video in
- * one muxing: "Muxings carrying Dolby Vision video may only contain AAC or
- * DOLBY_ATMOS audio streams." Another audio codec there raises
- * `PLAN_MUXING_DOLBY_VISION_AUDIO`, a warning and not a refusal: `AC3` and
- * `EAC3` were accepted beside Dolby Vision before the rule was read, no encode
- * of the pair has been run by this app, and a plan that was accepted is not
- * refused on a reading.
- */
-export const DOLBY_VISION_AUDIO_CODECS: readonly string[] = [
-	"AAC",
-	"DOLBY_ATMOS",
-];
-
-/**
- * Kinds for which this app has no live run on record. Each one raises
- * `PLAN_MUXING_UNMEASURED_KIND` — a warning, never a block: the request shape
- * is the SDK's own, so it may well be accepted, and an error would forbid a
- * plan on a guess (`PLAN_MUXING_CONDITIONAL_STREAM` and
- * `PLAN_PER_TITLE_MUXED_AUDIO` are the precedents for "unmeasured → say so").
- *
- * What else is known differs by kind, so the warning is worded per kind
- * (`unmeasuredKindDetail`).
- */
-export const UNMEASURED_MUXING_KINDS: ReadonlySet<PlanMuxing["kind"]> = new Set(
-	["PROGRESSIVE_MOV", "PROGRESSIVE_WEBM"],
-);
-
-/**
- * What is and is not known about an unmeasured kind — the middle of its
- * `PLAN_MUXING_UNMEASURED_KIND` message.
- *
- *  - PROGRESSIVE_MOV: Bitmovin's guide shows no request for it, and its
- *    support matrix leaves H.264, H.265 and AAC in it blank.
- *  - PROGRESSIVE_WEBM: the support matrix lists VP9 and AV1 for it. What this
- *    app has is the same request for a single stream, and this kind is the
- *    first here to put audio beside the picture.
- */
-function unmeasuredKindDetail(kind: PlanMuxing["kind"]): string {
-	if (kind === "PROGRESSIVE_WEBM") {
-		return "which Bitmovin's support matrix lists for VP9 and AV1, and for which this app has no live encode on record: it builds the same request for one stream elsewhere (the QC mirror of a VP9 rendition, a WEBM muxing marked progressive), and a file that holds video and audio together is new with this kind";
-	}
-	return "which this app has not measured on a live encode, for which Bitmovin publishes no sample request, and in which its support matrix leaves H.264, H.265 and AAC untested";
-}
-
-/**
- * Pairs of `MUXING_CODEC_MATRIX` that no Bitmovin source names, as supported
- * or as not. Each raises `PLAN_MUXING_UNVERIFIED_CODEC` — a warning, never a
- * block, for the reason `UNMEASURED_MUXING_KINDS` gives: the encoding may well
- * be accepted, and an error would forbid a plan on silence.
- *
- * Why each is in the matrix at all:
- *  - Opus in MP4: the format defines it ("Encapsulation of Opus in ISO Base
- *    Media File Format", 1.0.0). Bitmovin names no container for Opus anywhere
- *    but in its two WebM examples.
- *  - E-AC3 in progressive TS, AC3 in MOV: Bitmovin documents the container
- *    with its Dolby Digital Plus and Dolby Digital configurations, which write
- *    the same two bitstream formats, and names the older E-AC3 and AC3
- *    configurations for other containers only.
- *
- * Exported for the same reason as the matrix: a form that offers one of these
- * says so where it is chosen.
- */
-export const UNVERIFIED_MUXING_CODECS: Partial<
-	Record<PlanMuxing["kind"], readonly string[]>
-> = {
-	MP4: ["OPUS"],
-	PROGRESSIVE_TS: ["EAC3"],
-	PROGRESSIVE_MOV: ["AC3"],
-};
 
 /**
  * Plan-level (cross-field) validation per ARCHITECTURE §3 — runs after zod
@@ -3716,265 +3552,7 @@ export function validatePlan(
 		}
 	}
 
-	// VMAF and PSNR compare an encode with the file it was encoded from. A rendition
-	// that reads a stream derived from the source (a trimmed part, a concatenation,
-	// a Dolby Vision input) has no such file, so it gets a mirror and no score. A
-	// warning, as the encode itself is what was asked for: what is lost is the
-	// measurement, and a gate rule that covers the rendition fails for the lack of
-	// it, which the rule can avoid by naming the renditions it is for.
-	for (const { rendition } of enumerateQcMirrorsWithoutReference(plan)) {
-		const gated = (plan.qc?.gate?.rules ?? []).some(
-			(rule) =>
-				rule.metric !== "CAMBI_MAX" &&
-				(rule.renditions === undefined ||
-					rule.renditions.includes(rendition.key)),
-		);
-		issues.push({
-			code: "PLAN_QC_NO_REFERENCE",
-			level: "warning",
-			path: `renditions[${plan.renditions.indexOf(rendition)}].ingestKey`,
-			message: `quality control compares an encode with the source file it reads, and video rendition "${rendition.key}" reads "${rendition.ingestKey}", which is a stream derived from a source and not a source file: VMAF and PSNR will not be measured for it${
-				gated
-					? ", and the QC gate rule that covers it will fail for the missing score — name the renditions that rule is for, or leave this rendition out of the measurement"
-					: ""
-			}`,
-		});
-	}
-
-	// Native HEVCv2 compiles to SMART_PASS. The provider refuses a video stream
-	// attached to multiple muxing resources, including the synthesized QC MP4.
-	// Storage mirrors are extra outputs on the same resource, not extra muxings.
-	if (
-		plan.internal?.hevcV2 &&
-		!issues.some(
-			(issue) =>
-				issue.code === "PLAN_INTERNAL_HEVC_V2_UNSUPPORTED" ||
-				issue.code === "PLAN_PER_TITLE_BITRATE",
-		)
-	) {
-		for (const [index, rendition] of plan.renditions.entries()) {
-			if (rendition.codec !== "H265") continue;
-			const deliveryCount = plan.qc?.only
-				? 0
-				: plan.muxings.filter((muxing) =>
-						muxingStreamKeys(muxing).includes(rendition.key),
-					).length;
-			const qcCount =
-				(plan.qc?.vmaf || plan.qc?.psnr || plan.qc?.banding) &&
-				renditionOutputBase(plan, rendition.key)
-					? 1
-					: 0;
-			if (deliveryCount + qcCount > 1)
-				issues.push({
-					code: "PLAN_INTERNAL_HEVC_V2_MULTIPLE_MUXINGS",
-					level: "error",
-					path: `renditions.${index}`,
-					message: `Native HEVCv2 SMART_PASS rendition "${rendition.key}" would feed ${deliveryCount + qcCount} muxings${qcCount ? " including a generated QC MP4" : ""}. SMART_PASS permits one muxing per video stream. Use qc.only:true with video-only renditions and no manifests/DRM, or disable automatic QC and keep one delivery muxing.`,
-				});
-		}
-	}
-
-	// QC-only encode (qc.only): the encode produces ONLY the per-video QC
-	// mirror MP4s — no delivery muxings, manifests, audio, thumbnails, sprites,
-	// DRM, or keyframes. Reject a plan that asks for those alongside qc.only
-	// (the compiler drops them, so they would be a silent surprise) and a plan
-	// that would produce nothing at all. Muxings stay ALLOWED — they carry the
-	// qc mirror's destination (compiler §4). Only runs when qc.only is set, so
-	// the 56 goldens (no qc) are unaffected.
-	if (plan.qc?.only) {
-		const qcVideoCodecs = new Set(["H264", "H265", "VP9", "AV1"]);
-		if (!plan.qc.vmaf && !plan.qc.psnr && !plan.qc.banding) {
-			issues.push({
-				code: "PLAN_QC_ONLY_NO_METRIC",
-				level: "error",
-				message:
-					"QC-only encode (qc.only) produces nothing unless qc.vmaf, qc.psnr or qc.banding is true",
-				path: "qc",
-			});
-		}
-		if (!plan.renditions.some((r) => qcVideoCodecs.has(r.codec))) {
-			issues.push({
-				code: "PLAN_QC_ONLY_NO_VIDEO",
-				level: "error",
-				message:
-					"QC-only encode (qc.only) needs at least one video rendition to mirror",
-				path: "renditions",
-			});
-		}
-		// A qc mirror only emits for a VIDEO rendition whose muxing carries a
-		// destination (compiler §4 base resolution). Without one the encode would
-		// have ZERO muxings — Bitmovin rejects a start on a muxing-less encoding.
-		if (
-			!plan.renditions.some(
-				(r) =>
-					qcVideoCodecs.has(r.codec) &&
-					plan.muxings.some((m) => m.streamKey === r.key && m.destination),
-			)
-		) {
-			issues.push({
-				code: "PLAN_QC_ONLY_NO_MIRROR",
-				level: "error",
-				message:
-					"QC-only encode (qc.only) produces no QC mirror: a video rendition needs a muxing with a destination",
-				path: "muxings",
-			});
-		}
-		// Non-video renditions (audio/subtitle) score nothing in VMAF and are
-		// dropped by the compiler — forbid them so the drop is never silent.
-		if (plan.renditions.some((r) => !qcVideoCodecs.has(r.codec))) {
-			issues.push({
-				code: "PLAN_QC_ONLY_FORBIDDEN_RESOURCE",
-				level: "error",
-				message:
-					"QC-only encodes score video only; remove non-video (audio/subtitle) renditions or disable qc.only",
-				path: "renditions",
-			});
-		}
-		// AI Scene Analysis still emits its asset-description output (not a QC
-		// mirror) — forbid it under qc.only.
-		if (plan.aiSceneAnalysis) {
-			issues.push({
-				code: "PLAN_QC_ONLY_FORBIDDEN_RESOURCE",
-				level: "error",
-				message:
-					"QC-only encodes produce no AI scene analysis output; remove it or disable qc.only",
-				path: "aiSceneAnalysis",
-			});
-		}
-		// Resources the qc.only compiler never emits — carrying them is an error
-		// (they would be silently dropped). Muxings are intentionally NOT here.
-		const emptyForbidden: [keyof EncodingPlan, string][] = [
-			["manifests", "manifests"],
-			["thumbnails", "thumbnails"],
-			["sprites", "sprites"],
-			["drm", "drm"],
-			["keyframes", "keyframes"],
-		];
-		for (const [field, label] of emptyForbidden) {
-			if ((plan[field] as unknown[]).length > 0) {
-				issues.push({
-					code: "PLAN_QC_ONLY_FORBIDDEN_RESOURCE",
-					level: "error",
-					message: `QC-only encodes produce no ${label}; remove them or disable qc.only`,
-					path: label,
-				});
-			}
-		}
-	}
-
-	// QC gate rails . Errors are the
-	// unsatisfiable configs; the qc.only/no-manifest cases are WARNINGS that
-	// state the MARK_ONLY normalization instead of silently switching.
-	if (plan.qc?.gate) {
-		const gate = plan.qc.gate;
-		if (
-			gate.rules.some((rule) => rule.metric !== "CAMBI_MAX") &&
-			!plan.qc.vmaf
-		) {
-			issues.push({
-				code: "PLAN_QC_GATE_WITHOUT_VMAF",
-				level: "error",
-				message: "qc.gate is a gate over nothing unless qc.vmaf is true (C29)",
-				path: "qc.gate",
-			});
-		}
-		// review-204 I2: gte 0 cannot fail on QUALITY (VMAF and PSNR are both
-		// ≥ 0) — the rule degenerates to "was it measured at all". A config
-		// lie of the C29 nothing-to-block class, so it WARNS with the honest
-		// residual meaning rather than erroring (measurement-presence gating
-		// is a legitimate, if unusual, intent).
-		if (
-			gate.rules.some((rule) => rule.metric !== "CAMBI_MAX" && rule.gte === 0)
-		) {
-			issues.push({
-				code: "PLAN_QC_GATE_GTE_ZERO",
-				level: "warning",
-				message:
-					"a gte of 0 passes every measured rendition; only unmeasured targets can fail this rule (C29)",
-				path: "qc.gate.rules",
-			});
-		}
-		// review-204 N3: a gate over a ladder with ZERO video renditions can
-		// never pass under BLOCK_MANIFESTS (every default-population rule
-		// fails on an empty expected set) — fails safe, but say it at save
-		// time (the qc.only precedent one screen up).
-		if (
-			!plan.renditions.some(
-				(rendition) =>
-					rendition.codec === "H264" ||
-					rendition.codec === "H265" ||
-					rendition.codec === "VP9" ||
-					rendition.codec === "AV1",
-			)
-		) {
-			issues.push({
-				code: "PLAN_QC_GATE_NO_VIDEO",
-				level: "warning",
-				message:
-					"qc.gate has no video renditions to judge — default-population rules can only fail (C29)",
-				path: "qc.gate.rules",
-			});
-		}
-		if (
-			gate.rules.some((rule) => rule.metric === "PSNR_MEAN") &&
-			!plan.qc.psnr
-		) {
-			issues.push({
-				code: "PLAN_QC_GATE_PSNR_OFF",
-				level: "error",
-				message:
-					"a PSNR_MEAN gate rule needs qc.psnr: true — the run would never measure it (C29)",
-				path: "qc.gate.rules",
-			});
-		}
-		if (
-			gate.rules.some((rule) => rule.metric === "CAMBI_MAX") &&
-			!plan.qc.banding
-		) {
-			issues.push({
-				code: "PLAN_QC_GATE_BANDING_OFF",
-				level: "error",
-				path: "qc.gate.rules",
-				message:
-					"a CAMBI_MAX rule needs qc.banding: true; otherwise no banding score would be measured",
-			});
-		}
-		// Rules naming renditions must name renditions the PLAN has — a rule
-		// over a typo would fail as UNMEASURED at runtime; say it at save.
-		const renditionKeys = new Set(plan.renditions.map((r) => r.key));
-		for (const rule of gate.rules) {
-			for (const key of rule.renditions ?? []) {
-				if (!renditionKeys.has(key)) {
-					issues.push({
-						code: "PLAN_QC_GATE_UNKNOWN_RENDITION",
-						level: "error",
-						message: `qc.gate rule names rendition "${key}", which this plan does not define (C29)`,
-						path: "qc.gate.rules",
-					});
-				}
-			}
-		}
-		if (gate.onFail === "BLOCK_MANIFESTS") {
-			if (plan.generation.timing !== "POST_ENCODING") {
-				issues.push({
-					code: "PLAN_QC_GATE_BLOCK_JIT",
-					level: "error",
-					message:
-						"onFail: BLOCK_MANIFESTS needs generation.timing POST_ENCODING — JIT manifests exist before quality measurement can run, so blocking them is unsatisfiable (C29; composes with C1)",
-					path: "qc.gate.onFail",
-				});
-			}
-			if (plan.qc.only || plan.manifests.length === 0) {
-				issues.push({
-					code: "PLAN_QC_GATE_NOTHING_TO_BLOCK",
-					level: "warning",
-					message:
-						"onFail: BLOCK_MANIFESTS has nothing to block on this plan (qc.only or no manifests) — the gate runs with MARK_ONLY semantics (C29)",
-					path: "qc.gate.onFail",
-				});
-			}
-		}
-	}
+	validatePlanQc(plan, issues);
 
 	checkSecretEgressHosts(
 		secretEgressSites(plan),

@@ -63,7 +63,13 @@ import {
 import { verificationCreateIdentity } from "../orchestrator/stamping-fetch";
 import { edgeReaderFor } from "./edge-reader";
 import type { VerificationReport } from "./engine";
-import { perTitleUnverifiedChecks } from "./engine";
+import { vodOutcomeForReport } from "./verification-report";
+
+export {
+	vodOutcomeForReport,
+	vodVerdictForCounts,
+} from "./verification-report";
+
 import { UNOBSERVABLE_READ_PREFIX } from "./engine-live";
 import {
 	assertFreshRun,
@@ -83,7 +89,7 @@ import {
 	validateRunId,
 } from "./harness-rails";
 import type { VerifyJobResult } from "./job";
-import { browsable, deliveryMirrorIncompleteReason, verifyJob } from "./job";
+import { browsable, verifyJob } from "./job";
 import { verifyLiveArchives } from "./live-archive-runtime";
 import {
 	finalizeLiveCleanupSeal,
@@ -1331,118 +1337,6 @@ async function runLive(
 		await recordLiveEvidence(result.evidence);
 	}
 	return outcomeFromLiveResult(result, base, scenario.name);
-}
-
-/**
- * The live report → outcome decision, as a pure function.
- *
- * Extracted because it silently dropped `checks` on all four of its paths, which made every
- * live scenario invisible to the report's "greens that verified the least" ranking — a green
- * backed by 13 PASSes and 5 SKIPs could not be weighed against the VOD corpus at all. A
- * decision buried inside an async function that needs a live encoder to reach is a decision
- * nothing can test, so it is out here now and the test asserts the invariant directly: any
- * outcome derived from a report carries that report's counts.
- */
-/**
- * Counts → verdict for a VOD scenario report. The twin of the zero-PASS branch
- * in `outcomeFromLiveResult`, and out here for the same stated reason: buried
- * inside `runVerification` it needed a real encoding to reach, so nothing tested
- * it — and the rule the live arm and `exitCodeFor` both apply never arrived.
- *
- * What that cost: the VOD arm scored FAIL=0, WARN=0 as PASS without ever asking
- * whether anything had PASSed. A scenario whose every check SKIPped (credentials
- * absent, or an output that could not be opened at all) therefore read green;
- * the top-level exit sums only FAIL and INVALID, so the process exited 0 and
- * `verify-nightly.sh` printed "all scenarios green" over a corpus that verified
- * nothing. A report with no PASS verified nothing whatever its FAIL count says
- * (design §5) — INVALID keeps a harness or credential problem from reading as
- * an encoder pass, and INVALID is never product-green.
- */
-export function vodVerdictForCounts(counts: {
-	PASS: number;
-	WARN: number;
-	FAIL: number;
-}): "PASS" | "WARN" | "FAIL" | "INVALID" {
-	if (counts.PASS === 0) {
-		return "INVALID";
-	}
-	if (counts.FAIL > 0) {
-		return "FAIL";
-	}
-	if (counts.WARN > 0) {
-		return "WARN";
-	}
-	return "PASS";
-}
-
-/**
- * The VOD scenario's verdict AND its reason, together.
- *
- * Extracted for the reason `outcomeFromLiveResult` was: a decision that only a
- * real encoding can reach is a decision nothing can test. The first cut of this
- * fix extracted the RULE and left the wiring inline — and review-298 showed
- * that was not enough. Reverting the single call site to the pre-fix ternary
- * re-introduced the whole defect (all-SKIP scenarios scoring PASS, the nightly
- * printing "all scenarios green") with the entire worker suite still green,
- * because no test invokes `runVerification` at all.
- *
- * Returning the whole outcome leaves the call site a spread with nothing to get
- * wrong. It also removes a second copy of the rule: the old `reason` re-derived
- * `verdict === "INVALID"` beside the verdict that already knew.
- */
-export function vodOutcomeForReport(
-	report: VerificationReport,
-	scenarioName: string,
-	releaseRequired = false,
-): {
-	verdict: "PASS" | "WARN" | "FAIL" | "INVALID";
-	reason: string;
-} {
-	const counts = report.counts;
-	const verdict = vodVerdictForCounts(counts);
-	if (verdict === "INVALID") {
-		return {
-			verdict,
-			reason: `no check PASSed for ${scenarioName} — this report verified nothing, which is not a pass`,
-		};
-	}
-	if (counts.FAIL > 0) {
-		return {
-			verdict,
-			reason: report.checks
-				.filter((c) => c.verdict === "FAIL")
-				.slice(0, 2)
-				.map((c) => `${c.id}: ${c.detail}`)
-				.join(" | "),
-		};
-	}
-	const mirrorReason = deliveryMirrorIncompleteReason(report);
-	if (mirrorReason) {
-		return { verdict: "INVALID", reason: mirrorReason };
-	}
-	const unverified = perTitleUnverifiedChecks(report);
-	if (unverified.length > 0) {
-		return {
-			verdict: "INVALID",
-			reason: `per-title evidence is UNVERIFIED for ${scenarioName} — ${unverified
-				.map((check) => `${check.id}: ${check.detail}`)
-				.join("; ")}`,
-		};
-	}
-	// A release that claims this scenario needs evidence for its configured
-	// protection as well as the rest of its output. Other skips stay diagnostic.
-	const unverifiedDrm =
-		releaseRequired &&
-		report.checks.find(
-			(check) => check.area === "drm" && check.verdict === "SKIP",
-		);
-	if (unverifiedDrm) {
-		return {
-			verdict: "INVALID",
-			reason: `Configured DRM evidence is incomplete for ${scenarioName} — ${unverifiedDrm.id}: ${unverifiedDrm.detail}`,
-		};
-	}
-	return { verdict, reason: `${counts.PASS} check(s) passed` };
 }
 
 /**

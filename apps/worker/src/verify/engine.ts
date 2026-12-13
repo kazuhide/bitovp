@@ -80,76 +80,25 @@ import {
 import { smoothClientQualityLevels, smoothServerTracks } from "./smooth-xml";
 import { MAX_SUBTITLE_XML_BYTES, validateSubtitleXml } from "./subtitle-xml";
 import {
+	type Check,
+	ReportBuilder,
+	type VerificationReport,
+} from "./verification-report";
+import {
 	initPathMatcher,
 	PER_TITLE_PATH_VARIABLE,
 	segmentPathMatcher,
 	vodDestinationPath,
 } from "./vod-destination-path";
 
-export type Verdict = "PASS" | "WARN" | "FAIL" | "SKIP";
-
-export type Check = {
-	/** Stable id so a report diff is readable across runs. */
-	id: string;
-	area:
-		| "muxing"
-		| "rendition"
-		| "manifest"
-		| "drm"
-		| "thumbnails"
-		| "sprites"
-		| "qc"
-		| "hygiene";
-	verdict: Verdict;
-	/** One line, in the form "what was expected vs what was there". */
-	detail: string;
-};
-
-export type VerificationReport = {
-	planName: string;
-	checks: Check[];
-	counts: Record<Verdict, number>;
-	/** FAIL count — the number a caller gates on. Derived; see `appendCheck`. */
-	readonly failed: number;
-};
-
-/**
- * Append a check to a finished report and keep every derived number honest.
- *
- * `build` used to snapshot `failed: counts.FAIL`, and callers appended checks after the
- * fact by bumping `counts.FAIL` directly. `verify job` returns `report.failed` as its
- * PROCESS EXIT CODE — so a truncated listing printed `FAIL 1` in its own summary and
- * exited 0, which the nightly job reads as green. The comment beside that push described
- * the mechanism it was failing to use (review catch).
- *
- * `failed` is a getter now, so no snapshot can go stale, and this is the only sanctioned
- * way to append: fixing the single call site would have left the trap armed for whoever
- * pushes the next check.
- */
-export function appendCheck(report: VerificationReport, check: Check): void {
-	report.checks.push(check);
-	report.counts[check.verdict] += 1;
-}
-
-/**
- * Per-title evidence gaps that forbid a release PASS.
- *
- * A SKIP is normally capability-limited and does not make an otherwise useful
- * report fail. The per-title population is different: it is the authority for
- * which RESULT rungs and output legs existed. If that authority is incomplete,
- * legacy, or cannot be joined to a provider output, another artefact's PASS
- * must not launder the scenario green. Callers map these rows to INVALID while
- * preserving the SKIP/UNVERIFIED classification inside the report.
- */
-export function perTitleUnverifiedChecks(
-	report: Pick<VerificationReport, "checks">,
-): Check[] {
-	return report.checks.filter(
-		(check) =>
-			check.verdict === "SKIP" &&
-			(check.id.startsWith("pertitle:") || check.id.startsWith("qc:pertitle:")),
-	);
-}
+export {
+	appendCheck,
+	type Check,
+	perTitleUnverifiedChecks,
+	ReportBuilder,
+	type Verdict,
+	type VerificationReport,
+} from "./verification-report";
 
 /** One object as the storage layer describes it. */
 export type ObjectEntry = {
@@ -456,59 +405,6 @@ const HLS_BANDWIDTH_HIGH = 3.0;
  * which is the diagnosis a bare count withheld.
  */
 const FOREIGN_KEYS_NAMED = 5;
-
-export class ReportBuilder {
-	readonly checks: Check[] = [];
-
-	add(id: string, area: Check["area"], verdict: Verdict, detail: string): void {
-		this.checks.push({ id, area, verdict, detail });
-	}
-
-	pass(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "PASS", detail);
-	}
-	fail(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "FAIL", detail);
-	}
-	warn(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "WARN", detail);
-	}
-	skip(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "SKIP", detail);
-	}
-
-	/** `cond ? PASS : FAIL`, so a call site reads as the assertion it is. */
-	assert(
-		id: string,
-		area: Check["area"],
-		cond: boolean,
-		detail: string,
-	): boolean {
-		this.add(id, area, cond ? "PASS" : "FAIL", detail);
-		return cond;
-	}
-
-	build(planName: string): VerificationReport {
-		const counts: Record<Verdict, number> = {
-			PASS: 0,
-			WARN: 0,
-			FAIL: 0,
-			SKIP: 0,
-		};
-		for (const c of this.checks) {
-			counts[c.verdict] += 1;
-		}
-		return {
-			planName,
-			checks: this.checks,
-			counts,
-			// Derived, never snapshotted: see `appendCheck`.
-			get failed() {
-				return counts.FAIL;
-			},
-		};
-	}
-}
 
 /** Generic matcher for non-segment paths whose plan patterns can carry placeholders. */
 function patternToRegExp(pattern: string): RegExp {

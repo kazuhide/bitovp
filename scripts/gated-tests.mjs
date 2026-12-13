@@ -137,6 +137,7 @@ export const REDIS = {
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
 			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
+			"src/lib/server/rate-limit.redis.integration.test.ts": 3,
 		},
 	},
 	servers: {
@@ -146,6 +147,7 @@ export const REDIS = {
 		CLIP_AVAILABILITY_TEST_REDIS_URL: 16382,
 		SWEEP_HISTORY_TEST_REDIS_URL: 16384,
 		VOD_START_RECOVERY_TEST_REDIS_URL: 16385,
+		RATE_LIMIT_TEST_REDIS_URL: 16386,
 	},
 };
 

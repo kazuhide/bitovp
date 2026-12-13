@@ -164,6 +164,21 @@ packages, and the packaged Prisma runtime and engine. System libraries and
 external media tools use their separate installation checks. A failed smoke
 keeps admission closed until the mismatch is resolved or rollback completes.
 
+### Shared Web rate limits
+
+All production Web replicas must use the same `REDIS_URL` and trusted proxy
+depth. Reserve that Redis database for one installation. Each operation has
+its own expiring budget, shared across replicas and restarts. Keys contain
+digests of client identifiers. Redis provides the clock for token refills.
+Sign-in and setup debit their failure budgets only after a failed check.
+The CPU concurrency limit and the additional account backoff remain local.
+
+A depleted budget returns HTTP 429. A failed Redis check returns HTTP 503.
+The Web process stops waiting after one second and allows another connection
+attempt after a one-second delay. It never replaces an unavailable shared
+budget with fresh process-local credit. Development without a configured
+Redis URL and isolated unit tests use local counters.
+
 ### Redis queue memory
 
 The worker removes each finished periodic Live heartbeat and slate promotion

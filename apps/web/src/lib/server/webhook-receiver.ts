@@ -70,7 +70,11 @@ export { MAX_WEBHOOK_BODY_BYTES } from "./request-body-limits";
  * trusted proxy). Module state: the limiter test lives in its own file so
  * its 121 requests never perturb the matrix test's bucket.
  */
-const limiter = createFixedWindowLimiter({ limit: 120, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "webhooks-bitmovin",
+	limit: 120,
+	windowMs: 60_000,
+});
 
 /**
  * WP-G G-3: the heartbeat scope gets its OWN, larger bucket. Bitmovin pushes
@@ -81,10 +85,12 @@ const limiter = createFixedWindowLimiter({ limit: 120, windowMs: 60_000 });
  * doing that without metering the provider's own cadence.
  */
 const heartbeatLimiter = createFixedWindowLimiter({
+	scope: "webhooks-bitmovin-heartbeatLimiter",
 	limit: 1_200,
 	windowMs: 60_000,
 });
 const heartbeatLookupLimiter = createFixedWindowLimiter({
+	scope: "webhooks-bitmovin-heartbeatLookupLimiter",
 	limit: 120,
 	windowMs: 60_000,
 });
@@ -219,9 +225,8 @@ export async function receiveSignedWebhook(
 	// 404 for BOTH a bad scope and a bad token shape: the URL names nothing —
 	// metered by the general bucket like any probe.
 	if (!isWebhookScope(params.scope) || !isWebhookToken(params.token)) {
-		if (!limiter.check(clientKey(req))) {
-			return jsonError(429, "Too many requests");
-		}
+		const refusal = await limiter.refusal(clientKey(req));
+		if (refusal) return refusal;
 		return jsonError(404, "Not found");
 	}
 	const scope: WebhookScope = params.scope;
@@ -256,7 +261,7 @@ export async function receiveSignedWebhook(
 				const cachedUntil = knownHeartbeatTokens.get(hash) ?? 0;
 				if (cachedUntil > Date.now()) bucket = heartbeatLimiter;
 				else if (
-					heartbeatLookupLimiter.check(clientKey(req)) &&
+					(await heartbeatLookupLimiter.check(clientKey(req))) &&
 					(await registeredHeartbeatToken(ctx, params.token))
 				) {
 					// Cache only positive admissions, bounded independently of attacker tokens.
@@ -269,9 +274,8 @@ export async function receiveSignedWebhook(
 			bucket = limiter;
 		}
 	}
-	if (!bucket.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await bucket.refusal(clientKey(req));
+	if (refusal) return refusal;
 
 	// The DECLARED size, before anything is read.
 	if (

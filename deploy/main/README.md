@@ -94,6 +94,47 @@ fails the same way until one completes the rollback. Check
 `bitovp-web.service`, `bitovp-worker.service` and
 `/var/lib/bitovp-main-deploy/application-cutover.json`.
 
+## Optional signed GitHub webhook
+
+The [loopback receiver](./github_webhook.py) can wake the existing native
+operator from a GitHub repository webhook. Use this option when an ephemeral
+CI node cannot reach the host. Select one notification path. The installer
+leaves existing listeners enabled and makes no changes to external routes.
+
+1. On a host with the native operator prerequisites, provision a dedicated
+   32-byte random secret encoded as 64 lowercase hexadecimal characters in
+   `/etc/bitovp-main-deploy/github-webhook` (root only, mode 0600). Use the
+   same **text** as the GitHub webhook secret, without a trailing newline.
+   systemd supplies it through `LoadCredential`.
+2. With native maintenance complete, pause delivery while installing the
+   reviewed release. Run
+   `sudo deploy/main/install.sh /etc/bitovp-main-deploy/config.json --github-webhook`.
+   Verify `bitovp-main-webhook.socket` and `bitovp-main-deploy.path` are active.
+3. Forward only HTTPS POST requests for the exact path
+   `/hooks/bitovp/workflow-run` to `127.0.0.1:28416` on the same host.
+   Use a trusted local reverse proxy, a rate limit, and a 1 MiB body limit.
+   Preserve the raw JSON body, Content-Length, X-GitHub-Event and
+   X-Hub-Signature-256. Disable chunked request forwarding. Keep other
+   application paths behind their existing access controls.
+4. In the repository webhook settings, enable TLS verification, choose
+   `application/json`, and subscribe only to workflow runs. A correctly
+   signed ping gets 204. Successful completions of the five supported main
+   push workflows can return 202. A previous attempt, an unrelated event
+   or a stale delivery gets 204. Signature checks cover the original bytes
+   using [GitHub's signature format](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).
+   Prevent clock drift. The freshness window is ten minutes, allowing up to
+   one minute of clock skew into the future.
+
+Only a wake-up marker crosses into the updater. The deployment target is the
+current main revision selected by the host. The receiver never supplies a
+command or a checkout revision. A 202 acknowledges queueing only. Verify the
+service journal, running commit and health after all checks complete. If
+delivery failed, inspect GitHub's recent deliveries and redeliver within the
+freshness window or run the normal on-demand check. To retire this route,
+disable the webhook and proxy mapping, disable and stop
+`bitovp-main-webhook.socket`, and retire its credential. Leave the shared path
+and recovery units in place while the other receiver is in use.
+
 ## Start from GitHub check completion
 
 The [Native production deploy workflow](../../.github/workflows/native-production-deploy.yml)

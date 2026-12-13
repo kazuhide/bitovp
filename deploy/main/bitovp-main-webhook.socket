@@ -1,0 +1,11 @@
+[Unit]
+Description=Receive GitHub workflow notifications from a local proxy
+
+[Socket]
+ListenStream=127.0.0.1:28416
+Accept=yes
+MaxConnections=8
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

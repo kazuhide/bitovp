@@ -49,11 +49,7 @@ import type {
 	PerTitleActualQcUnit,
 	PerTitleActualVideoFamilies,
 } from "@bitovp/core";
-import {
-	bindHlsAesChildWriters,
-	createFilenameMatcher,
-	createPerTitleQcKeyMatcher,
-} from "@bitovp/core";
+import { bindHlsAesChildWriters, createFilenameMatcher } from "@bitovp/core";
 import { expandRandomFilenameTokens } from "../bitmovin/filename-template";
 import {
 	bindHlsVideoReferences,
@@ -74,6 +70,7 @@ import {
 } from "./one-to-one";
 import {
 	bindPerTitleDelivery,
+	matchesPerTitleQcLeg,
 	type PerTitleDeliveryBinding,
 } from "./per-title-delivery";
 import { perTitleMediaExpectation } from "./per-title-media";
@@ -651,9 +648,7 @@ async function verifyMuxing(
 					const pattern = wholeFile ? patternToRegExp(file) : undefined;
 					return {
 						outputKey: dir.outputKey,
-						matches: (key: string) =>
-							key.startsWith(dir.prefix) &&
-							(pattern?.test(key) ?? key === file),
+						matches: (key: string) => pattern?.test(key) ?? key === file,
 					};
 				})
 			: [];
@@ -5622,12 +5617,7 @@ async function verifyPerTitleQcPopulation(
 		}
 		const id = `qc:pertitle:unit:${template}:${result.streamId}:${unit.variant}`;
 		const key = selected.resolvedPath + mirror.filename;
-		const metadataOk =
-			selected.streamId === result.streamId &&
-			selected.templateRendition === template &&
-			selected.filename === mirror.filename &&
-			createPerTitleQcKeyMatcher(mirror.dir.pattern + mirror.filename)(key) ===
-				"MATCH";
+		const metadataOk = matchesPerTitleQcLeg(selected, mirror, result.streamId);
 		report.assert(
 			id,
 			"qc",

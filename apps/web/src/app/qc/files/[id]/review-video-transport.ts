@@ -11,6 +11,7 @@ export type VideoPosition = {
 
 const deadlineMs = 10_000;
 const precision = 0.000001;
+const clockTolerance = 0.002;
 const maxSkew = 0.06;
 
 function channel(video: HTMLVideoElement, url: string) {
@@ -19,6 +20,7 @@ function channel(video: HTMLVideoElement, url: string) {
 		url,
 		origin: undefined as number | undefined,
 		pts: undefined as number | undefined,
+		provisional: false,
 		cancel: () => {},
 		elapsed() {
 			return video.currentTime - (this.origin ?? 0);
@@ -40,7 +42,9 @@ export function connectReviewVideos(
 	const b = channel(output, urls.output);
 	const pair = [a, b];
 	const { startSeconds: from, endSeconds: to } = range;
-	const last = Math.max(from, to - Math.min(precision, (to - from) / 2));
+	const lastBefore = (end: number) =>
+		Math.max(from, end - Math.min(precision, (end - from) / 2));
+	const last = lastBefore(to);
 	let disposed = false;
 	let status: VideoPosition["status"] = "loading";
 	let target = initial;
@@ -59,7 +63,7 @@ export function connectReviewVideos(
 		const relative = side.elapsed();
 		return (
 			!Number.isFinite(relative) ||
-			relative < from - precision ||
+			relative < from - clockTolerance ||
 			relative >= to
 		);
 	};
@@ -89,19 +93,34 @@ export function connectReviewVideos(
 		emit();
 	}
 	function ready() {
+		if (!live() || status !== "seeking" || starting) return;
+		// A provisional MP4 duration can clamp a perfectly valid seek.
+		// Retry only that side on growth, within the original deadline.
+		for (const side of pair) {
+			if (side.video.seeking) return;
+			if (side.provisional) {
+				const requested = (side.origin ?? 0) + target;
+				if (requested > side.video.duration) return;
+				side.provisional = false;
+				if (side.elapsed() < target - precision) {
+					side.pts = undefined;
+					try {
+						side.video.currentTime = requested;
+					} catch {
+						return fail();
+					}
+					if (side.video.seeking) return;
+				}
+			}
+			if (side.video.readyState < (running ? 3 : 2)) return;
+		}
+		// Seek targets must be inside the window. A readback can round to
+		// either side of an edge on browsers with a coarse currentTime clock.
 		if (
-			!live() ||
-			status !== "seeking" ||
-			starting ||
 			pair.some(
-				({ video }) => video.seeking || video.readyState < (running ? 3 : 2),
-			)
-		)
-			return;
-		// Some engines clamp a seek when the MP4 duration has not settled.
-		if (
-			pair.some(
-				(side) => outside(side) || Math.abs(side.elapsed() - target) > 0.002,
+				(side) =>
+					!Number.isFinite(side.elapsed()) ||
+					Math.abs(side.elapsed() - target) > clockTolerance,
 			)
 		)
 			return fail();
@@ -138,13 +157,13 @@ export function connectReviewVideos(
 	// while both promises are pending, including in throttled background tabs.
 	// Retry at the user's original position so the lagging side misses nothing.
 	function checkStart() {
-		if (!live() || !starting) return false;
+		if (!live() || !starting || holdForData()) return false;
 		if (
 			!pair.some((side) => outside(side) || side.video.ended) &&
 			Math.abs(a.elapsed() - b.elapsed()) <= maxSkew
 		)
 			return true;
-		if (b.elapsed() >= to && a.elapsed() >= to) finish();
+		if (pair.every(atEnd)) finish();
 		else resync(target);
 		return false;
 	}
@@ -172,7 +191,9 @@ export function connectReviewVideos(
 		timer = window.setTimeout(fail, deadlineMs);
 		try {
 			for (const side of pair) {
+				side.provisional = (side.origin ?? 0) + seconds > side.video.duration;
 				if (
+					!side.video.ended &&
 					inside(side.elapsed()) &&
 					Math.abs(side.elapsed() - target) <= precision &&
 					!side.video.seeking
@@ -189,9 +210,42 @@ export function connectReviewVideos(
 		ready();
 		return live();
 	}
+	// Durations from the probe are rounded to milliseconds. If a file
+	// actually ends just short of that mark, never retry beyond its EOF.
+	function atEnd(side: typeof a) {
+		return (
+			side.elapsed() >= to - precision ||
+			(pair.some((s) => s.video.ended) && side.elapsed() >= to - clockTolerance)
+		);
+	}
 	function finish() {
 		if (looping) position(from, true);
-		else position(last, false, true);
+		else {
+			let end = to;
+			for (const side of pair) {
+				const limit = side.video.ended
+					? side.elapsed()
+					: side.video.duration - (side.origin ?? 0);
+				if (limit >= to - clockTolerance && limit > from)
+					end = Math.min(end, limit);
+			}
+			position(lastBefore(end), false, true);
+		}
+	}
+	// HAVE_CURRENT_DATA can display a paused picture but cannot advance.
+	// A waiting event can precede the next animation tick or arrive while
+	// animation is throttled. Resume at the last common playable position.
+	function holdForData() {
+		const waiting = pair.filter(
+			(side) => !side.video.ended && side.video.readyState < 3 && !atEnd(side),
+		);
+		if (!waiting.length) return false;
+		const t = starting
+			? target
+			: Math.min(b.elapsed(), ...waiting.map((side) => side.elapsed()));
+		if (!Number.isFinite(t)) fail();
+		else resync(bound(t));
+		return true;
 	}
 	function checkEnd() {
 		if (starting) {
@@ -199,9 +253,14 @@ export function connectReviewVideos(
 			return;
 		}
 		if (status !== "playing" || !live()) return;
-		if (pair.some((side) => side.video.ended && side.elapsed() < to - 0.002))
+		if (
+			pair.some(
+				(side) => side.video.ended && side.elapsed() < to - clockTolerance,
+			)
+		)
 			return fail();
-		if (b.elapsed() >= to - precision || b.video.ended) finish();
+		if (holdForData()) return;
+		if (atEnd(b)) finish();
 		// The earlier input EOF must not discard the final output frames.
 		else if (a.elapsed() >= to || a.video.ended) resync(bound(b.elapsed()));
 	}
@@ -209,7 +268,8 @@ export function connectReviewVideos(
 		checkEnd();
 		if (!live() || status !== "playing") return;
 		const seconds = b.elapsed();
-		if (!Number.isFinite(seconds) || seconds < from - 0.002) return fail();
+		if (!Number.isFinite(seconds) || seconds < from - clockTolerance)
+			return fail();
 		target = bound(seconds);
 		if (
 			pair.some(
@@ -255,7 +315,9 @@ export function connectReviewVideos(
 		error: fail,
 		seeked: ready,
 		canplay: ready,
+		durationchange: ready,
 		loadeddata: ready,
+		waiting: checkEnd,
 		timeupdate: checkEnd,
 		ended: checkEnd,
 	};

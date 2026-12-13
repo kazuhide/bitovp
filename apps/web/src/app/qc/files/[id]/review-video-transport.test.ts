@@ -6,6 +6,7 @@ import {
 
 class Video extends EventTarget {
 	src = "";
+	duration = 12;
 	currentTime = 0;
 	paused = true;
 	ended = false;
@@ -277,4 +278,111 @@ it("resets the retry budget after sustained paired playback, even with short ani
 		expect(current()?.status).toBe("playing");
 	}
 	controller.dispose();
+});
+
+it.each([
+	true,
+	false,
+])("honors a fractional input EOF inside a rounded-up comparison window (loop %s)", async (looping) => {
+	const { a, b, controller, current } = setup(false, 3.337);
+	a.show(0);
+	b.show(0);
+	controller.setLoop(looping);
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	a.currentTime = 3.336667;
+	a.ended = true;
+	a.paused = true;
+	b.currentTime = 3.3368;
+	a.dispatchEvent(new Event("ended"));
+	// A real seek inside the playable timeline releases the ended flag.
+	if (a.currentTime < 3.336667) a.ended = false;
+	await vi.advanceTimersByTimeAsync(30);
+	expect(current()?.status).toBe(looping ? "playing" : "ended");
+	expect(a.currentTime).toBeLessThan(3.336667);
+	expect(a.currentTime).toBe(b.currentTime);
+	if (looping) expect(b.currentTime).toBe(1);
+	else expect(b.currentTime).toBeGreaterThan(3.336);
+	controller.dispose();
+});
+
+it("holds the target during provisional MP4 duration, then seeks only after the clamped peer can reach it", () => {
+	const { a, b, controller, current } = setup(false);
+	a.duration = 1.6;
+	let time = 0;
+	Object.defineProperty(a, "currentTime", {
+		get: () => time,
+		set: (value) => {
+			time = Math.min(value, a.duration);
+		},
+	});
+	a.show(0.25);
+	b.show(0.125);
+	expect(current()?.status).toBe("seeking");
+	expect(b.paused).toBe(true);
+	a.duration = 10;
+	a.dispatchEvent(new Event("durationchange"));
+	expect([a.currentTime, b.currentTime]).toEqual([2.25, 2.125]);
+	expect(current()?.status).toBe("paused");
+	controller.dispose();
+});
+
+it("holds at the last available input picture when waiting fires before the output reaches the loop point", async () => {
+	const { a, b, controller, current } = setup(false);
+	a.show(0);
+	b.show(0);
+	controller.setLoop(true);
+	controller.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	a.currentTime = 5.95;
+	a.readyState = 2;
+	b.currentTime = 6;
+	a.dispatchEvent(new Event("waiting"));
+	b.dispatchEvent(new Event("timeupdate"));
+	expect(a.paused && b.paused).toBe(true);
+	expect(current()).toMatchObject({ status: "seeking", seconds: 5.95 });
+	expect(b.currentTime).toBe(5.95);
+	a.readyState = 3;
+	a.dispatchEvent(new Event("canplay"));
+	await vi.advanceTimersByTimeAsync(1);
+	expect(current()?.status).toBe("playing");
+	controller.dispose();
+});
+
+it("honors exact seek requests even when the browser reports a coarser media clock", async () => {
+	const a = new Video(),
+		b = new Video();
+	const seeks = new Map<Video, number>();
+	for (const v of [a, b])
+		Object.defineProperty(v, "currentTime", {
+			get() {
+				const t = seeks.get(v) ?? 0;
+				return t === 0.003 ? 0.002 : Math.round(t * 500) / 500;
+			},
+			set(value: number) {
+				seeks.set(v, value);
+			},
+		});
+	const states: VideoPosition[] = [];
+	const c = connectReviewVideos(
+		a as unknown as HTMLVideoElement,
+		b as unknown as HTMLVideoElement,
+		{ input: "/input", output: "/output" },
+		{ startSeconds: 0.003, endSeconds: 4.56 },
+		2,
+		(p) => states.push(p),
+	);
+	a.show(0);
+	b.show(0);
+	c.toggle();
+	await vi.advanceTimersByTimeAsync(1);
+	a.currentTime = b.currentTime = 4.56;
+	b.dispatchEvent(new Event("timeupdate"));
+	expect(states.at(-1)?.status).toBe("ended");
+	for (const v of [a, b]) expect(seeks.get(v)).toBeLessThan(4.56);
+	c.toggle();
+	await vi.advanceTimersByTimeAsync(20);
+	expect(states.at(-1)).toMatchObject({ status: "playing", seconds: 0.003 });
+	for (const v of [a, b]) expect(seeks.get(v)).toBe(0.003);
+	c.dispose();
 });

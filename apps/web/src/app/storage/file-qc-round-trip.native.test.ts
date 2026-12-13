@@ -407,6 +407,13 @@ it.runIf(run)(
 					canPreviewEvidence: true,
 				}),
 			);
+			// Black and freeze can share the same onset and severity.
+			const navigator = within(
+				await screen.findByRole("list", { name: "Finding navigator" }),
+			);
+			await user.click(
+				await navigator.findByRole("button", { name: /Black frames/u }),
+			);
 			const blackFinding = await screen.findByText("Black video interval");
 			expect(blackFinding).toBeInTheDocument();
 			expect(screen.getByText(sha256)).toBeInTheDocument();

@@ -83,6 +83,30 @@ it("keeps audio ordinals across excluded tracks and only steps known CFR", () =>
 	expect(metadata("CFR").durationMs).toBe(10000);
 });
 
+it("keeps phase evidence when the duration is zero or unavailable", () => {
+	const audio = [
+		{
+			track: { stream: 3, isDolbyE: false },
+			loudnessSampleCount: 0,
+			phaseSampleCount: 3,
+		},
+	];
+	for (const durationMs of [0, null, -1, "unknown"]) {
+		const report = reviewMetadata({
+			signalSummary: { durationMs, audio },
+			structuralProbe: { container: { durationMs: 0 } },
+		});
+		expect(report.tracks).toEqual([{ ordinal: 0, stream: 3 }]);
+		expect(report.durationMs).toBeNull();
+	}
+	expect(
+		reviewMetadata({
+			signalSummary: { durationMs: 0, audio },
+			structuralProbe: { container: { durationMs: 2400 } },
+		}).durationMs,
+	).toBe(2400);
+});
+
 it("keeps the stopped frame in the last eligible bucket", () => {
 	expect(playbackCursor(2, 2)).toBe(1999);
 	expect(playbackCursor(1.999999, 2)).toBe(1999);

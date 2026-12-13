@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 
-const duration = z.int().positive().nullish();
+// A missing or zero duration must not hide independent track measurements.
+const duration = z.int().positive().nullish().catch(undefined);
 const observations = z.object({
 	durationMs: duration,
 	audio: z.array(z.unknown()).max(128).optional(),

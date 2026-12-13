@@ -162,10 +162,15 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		});
 	});
 
-	it("refuses an enable if a reset stamps the event rule before the write", async () => {
+	it.each([
+		"POLL",
+		"AWS_S3_EVENT",
+		"GCS_PUBSUB",
+		"AZURE_EVENT_GRID",
+	])("refuses an enable if a reset stamps the %s rule before the write", async (triggerMode) => {
 		ruleFindUnique
 			.mockResolvedValueOnce({
-				triggerMode: "AWS_S3_EVENT",
+				triggerMode,
 				disarmedByResetAt: null,
 			})
 			.mockResolvedValueOnce({ id: RULE_ID });
@@ -176,7 +181,7 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		expect(res.status).toBe(409);
 		expect(ruleUpdateMany).toHaveBeenCalledWith({
 			where: { id: RULE_ID, disarmedByResetAt: null },
-			data: { eventEnabled: true },
+			data: triggerMode === "POLL" ? { enabled: true } : { eventEnabled: true },
 		});
 	});
 

@@ -28,6 +28,7 @@ import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
 import {
 	DELETE as remove,
 	GET as ruleDetails,
+	PATCH as updateRule,
 } from "@/app/api/watch-rules/[id]/route";
 import { blockedVmafFixture } from "@/test/blocked-vmaf";
 import { POST as receive } from "./[organizationId]/[id]/route";
@@ -626,6 +627,148 @@ describe.runIf(appUrl && adminUrl)(
 			} finally {
 				await scope.app?.$disconnect();
 				await admin?.$disconnect();
+			}
+		});
+
+		it("requires redetection consent after clearing history even for already paused polling and event rules", async () => {
+			assert(scope.app);
+			const tenant = createTenantPrismaClient(scope.app, otherOrgId);
+			const patch = (
+				ruleId: string,
+				enabled: boolean,
+				acknowledgeRedetection?: true,
+			) =>
+				updateRule(
+					new Request("http://test/rule", {
+						method: "PATCH",
+						body: JSON.stringify({ enabled, acknowledgeRedetection }),
+					}),
+					{ params: Promise.resolve({ id: ruleId }) },
+				);
+			scope.prisma = tenant;
+			scope.role = "ADMIN";
+			try {
+				const preset = await tenant.preset.create({
+					data: { kind: "FULL_PLAN", name: "paused", body: {} },
+				});
+				const job = await tenant.encodingJob.create({
+					data: {
+						name: "Already encoded",
+						plan: {},
+						status: "FINISHED",
+						createdBy: "worker:watch-sweep",
+					},
+				});
+				const rules = [];
+				for (const provider of [
+					"AZURE_BLOB",
+					"AWS_S3",
+					"GCS_SERVICE_ACCOUNT",
+				] as const) {
+					const azureAccountName = provider === "AZURE_BLOB" ? "sample" : null;
+					const credential = await tenant.credential.create({
+						data: {
+							label: provider,
+							provider,
+							encryptedSecret: "fixture",
+							config: azureAccountName ? { accountName: azureAccountName } : {},
+						},
+					});
+					const base = {
+						credentialId: credential.id,
+						presetId: preset.id,
+						azureAccountName,
+						outputPrefixTemplate: "out/{uuid}",
+						bucket: "source-bucket",
+						prefix: "in/",
+						enabled: false,
+					};
+					const poll = await tenant.watchRule.create({
+						data: { ...base, name: provider, scanCursor: "page-2" },
+					});
+					rules.push(poll);
+					await tenant.watchedObject.create({
+						data: {
+							watchRuleId: poll.id,
+							objectKey: "in/archive.mp4",
+							contentId: "100:1",
+							size: 100n,
+							mtimeMs: 1,
+							state: "SUBMITTED",
+							encodingJobId: job.id,
+						},
+					});
+					if (provider === "AWS_S3") {
+						for (const eventEnabled of [true, false])
+							rules.push(
+								await tenant.watchRule.create({
+									data: {
+										...base,
+										name: eventEnabled ? "active-event" : "paused-event",
+										triggerMode: "AWS_S3_EVENT",
+										eventEnabled,
+										s3EventTokenHash: "a".repeat(64),
+									},
+								}),
+							);
+					}
+				}
+				const response = await reset(
+					new Request("http://test/reset", {
+						method: "POST",
+						headers: { "x-bitovp-actor": "session" },
+						body: JSON.stringify({
+							confirm: "RESET",
+							categories: ["watchFolderHistory"],
+						}),
+					}),
+				);
+				expect(response.status).toBe(200);
+				expect(await response.json()).toMatchObject({
+					disabledWatchFolders: [{ name: "active-event" }],
+				});
+				expect(await tenant.watchedObject.count()).toBe(0);
+				expect(await tenant.encodingJob.count()).toBe(1);
+				for (const rule of rules) {
+					const where = { id: rule.id };
+					const poll = rule.triggerMode === "POLL";
+					// Neither pausing again nor an acknowledgement without enabling
+					// may consume the reset marker.
+					expect((await patch(rule.id, false, true)).status).toBe(200);
+					expect((await patch(rule.id, true)).status, rule.name).toBe(409);
+					expect(await tenant.watchRule.findUnique({ where })).toMatchObject({
+						enabled: false,
+						eventEnabled: false,
+						scanCursor: null,
+						s3EventTokenHash: null,
+						disarmedByResetAt: expect.any(Date),
+						azureAccountName: rule.azureAccountName,
+					});
+					expect((await patch(rule.id, true, true)).status).toBe(200);
+					expect(await tenant.watchRule.findUnique({ where })).toMatchObject({
+						enabled: poll,
+						eventEnabled: !poll,
+						disarmedByResetAt: null,
+						s3EventTokenHash: null,
+						azureAccountName: rule.azureAccountName,
+					});
+				}
+				// The event rule belonging to the other tenant remains armed.
+				expect(
+					await prisma.watchRule.findUnique({ where: { id } }),
+				).toMatchObject({
+					eventEnabled: true,
+					disarmedByResetAt: null,
+					s3EventTokenHash: expect.any(String),
+				});
+			} finally {
+				scope.prisma = prisma;
+				scope.role = "OPERATOR";
+				await tenant.watchRule.deleteMany();
+				await tenant.encodingJob.deleteMany();
+				await tenant.credential.deleteMany();
+				await tenant.preset.deleteMany();
+				await tenant.auditLog.deleteMany();
 			}
 		});
 

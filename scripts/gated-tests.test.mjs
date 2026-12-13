@@ -236,8 +236,8 @@ test("a plain run may skip the tests that another job runs", () => {
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
-		// events add six PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips.
-		["@bitovp/web", 438],
+		// events and history reset add seven PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips.
+		["@bitovp/web", 439],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],

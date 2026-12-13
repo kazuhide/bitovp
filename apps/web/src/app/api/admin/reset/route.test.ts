@@ -1676,7 +1676,7 @@ describe("rows that still name a cloud encoder (review-265 130-B2)", () => {
 });
 
 describe("kept configuration that would act on the wiped world (review-2 C1)", () => {
-	it("disarms enabled rules and protects paused S3 rules from replay in the reset transaction", async () => {
+	it("disarms enabled rules and protects all paused rules from replay in the reset transaction", async () => {
 		await POST(postRequest({ confirm: "RESET" }));
 		// WatchedObject is the at-most-once record. Deleting it while the rules
 		// stay enabled makes the 30s sweep re-detect every object under every
@@ -1693,7 +1693,7 @@ describe("kept configuration that would act on the wiped world (review-2 C1)", (
 			[
 				"watchRule",
 				{
-					where: { triggerMode: { not: "POLL" }, eventEnabled: false },
+					where: { enabled: false, eventEnabled: false },
 					data: disarm,
 				},
 			],

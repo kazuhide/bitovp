@@ -229,9 +229,8 @@ export const RESET_SCOPED_DELETES = [
  * reappear.
  *
  * So the rules are DISARMED in the same transaction: `enabled: false` and the
- * scan cursor cleared, counted, and named in the dialog. Not deleted — they
- * are the operator's configuration, and re-enabling is one click when they
- * actually want the next project watched.
+ * scan cursor cleared. The dialog counts the rules switched off. All retained
+ * rules require acknowledgement of redetection before they can resume.
  */
 export const RESET_DISARMS = [
 	{
@@ -258,10 +257,10 @@ export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
 		s3EventTokenHash: null,
 		disarmedByResetAt: new Date(),
 	};
-	// A paused event rule loses its delivery history as well. Require the same
-	// acknowledgement and new token before it can receive uploads again.
+	// Paused pollers and event rules lose the same detection history. Stamp
+	// them too, without counting them among the rules switched off below.
 	await tx.watchRule.updateMany({
-		where: { triggerMode: { not: "POLL" }, eventEnabled: false },
+		where: { enabled: false, eventEnabled: false },
 		data: disarm,
 	});
 	const disarmed = await tx.watchRule.findMany({

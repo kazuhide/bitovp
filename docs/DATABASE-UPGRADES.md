@@ -634,3 +634,14 @@ merely to silence a mismatch. Establish schema equivalence, inspect hand-written
 objects and data effects, preserve a verified backup, and resolve the specific
 divergence. `migrate resolve --applied` records a migration as applied; it does
 not execute its SQL.
+
+## Reconcile delayed VOD clipping results
+
+Apply `20261213135000_clip_delivery_wait` before starting the new Web and Worker.
+This nullable observation starts at the first complete terminal listing. It does
+not backdate old jobs to their creation time. A confirmed empty listing after
+five minutes with no previously seen clip settles as “No matching clips”.
+For observed clips, missing delivery evidence after 30 minutes of terminal
+observations fails the operation and preserves any verified renders. An
+unsuccessful listing cannot prove absence. Keep the column during rollback.
+This change leaves the provider release switch paused.

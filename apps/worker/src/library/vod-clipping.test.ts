@@ -307,7 +307,17 @@ describe("VOD render collection lease", () => {
 					ReturnType<Dependencies["browserFor"]>
 				>,
 		});
-		return { row, provider, headObject, dispose, sweep, foreignLease };
+		return {
+			row,
+			provider,
+			headObject,
+			dispose,
+			sweep,
+			foreignLease,
+			advance: (ms: number) => {
+				clock += ms;
+			},
+		};
 	}
 
 	it("waits for at least one verified initial render even when the provider reports FINISHED", async () => {
@@ -319,6 +329,37 @@ describe("VOD render collection lease", () => {
 		await f.sweep();
 		expect(f.row.state).toBe("FINISHED");
 		expect(f.row.renders).toHaveLength(5);
+	});
+
+	it("settles a repeatedly confirmed empty result from the first terminal listing", async () => {
+		const f = fixture(() => {});
+		f.provider.clips.mockResolvedValue({ items: [], totalCount: 0 });
+		await f.sweep();
+		f.advance(299_999);
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		f.advance(1);
+		f.provider.clips.mockRejectedValueOnce(new Error("lost response"));
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		await f.sweep();
+		expect(f.row.state).toBe("FINISHED");
+		expect(f.row.renders).toEqual([]);
+		expect(f.headObject).not.toHaveBeenCalled();
+	});
+
+	it("a clip that never produces media cannot turn into an empty success", async () => {
+		const f = fixture(() => {});
+		f.provider.renders.mockResolvedValue({ items: [], totalCount: 0 });
+		await f.sweep();
+		f.provider.clips.mockResolvedValue({ items: [], totalCount: 0 });
+		f.advance(5 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("RUNNING");
+		f.advance(25 * 60_000);
+		await f.sweep();
+		expect(f.row.state).toBe("FAILED");
+		expect(f.row.renders).toEqual([]);
 	});
 
 	it("retains ownership and delivers renders when bounded reads take longer than one lease", async () => {

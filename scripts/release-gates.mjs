@@ -41,6 +41,7 @@ const inside = (root, path) =>
 		!isAbsolute(relative(root, path)));
 const git = (root, ...args) =>
 	execFileSync("git", ["-C", root, ...args], {
+		env: childEnvironment(process.env),
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();

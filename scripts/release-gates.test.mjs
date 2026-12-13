@@ -19,12 +19,20 @@ import {
 	runGates,
 } from "./release-gates.mjs";
 
+// No subprocess in a temporary repository may inherit another worktree,
+// index, object database, hooks or git-config injection from the parent.
+const fixtureEnv = {
+	PATH: process.env.PATH,
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_CONFIG_GLOBAL: "/dev/null",
+};
+
 test("review command reclaims only unchanged disposable worktrees, retaining failures and local evidence", () => {
 	const temp = mkdtempSync(join(tmpdir(), "review-command-"));
 	const root = join(temp, "repo");
 	mkdirSync(root);
 	const git = (...args) =>
-		execFileSync("git", args, { cwd: root, encoding: "utf8" });
+		execFileSync("git", args, { cwd: root, encoding: "utf8", env: fixtureEnv });
 	try {
 		git("init", "-q");
 		mkdirSync(join(root, "scripts"));
@@ -78,7 +86,7 @@ test("review command reclaims only unchanged disposable worktrees, retaining fai
 			spawnSync(
 				"bash",
 				[script, "--run", "HEAD", "--", "bash", "-c", command],
-				{ cwd: root, encoding: "utf8", env: { ...process.env, TMPDIR: temp } },
+				{ cwd: root, encoding: "utf8", env: { ...fixtureEnv, TMPDIR: temp } },
 			);
 		const before = git("worktree", "list", "--porcelain");
 		const failed = run("exit 23");
@@ -165,21 +173,26 @@ test("review Biome guard rejects zero processed files even with exit zero and pr
 
 const fixture = () => {
 	const root = mkdtempSync(join(tmpdir(), "release-gates-test-"));
-	execFileSync("git", ["init", "-q", root]);
+	execFileSync("git", ["init", "-q", root], { env: fixtureEnv });
 	writeFileSync(join(root, "source.txt"), "original");
-	execFileSync("git", ["-C", root, "add", "source.txt"]);
-	execFileSync("git", [
-		"-C",
-		root,
-		"-c",
-		"user.name=Test",
-		"-c",
-		"user.email=test@example.invalid",
-		"commit",
-		"-qm",
-		"fixture",
-	]);
+	execFileSync("git", ["-C", root, "add", "source.txt"], { env: fixtureEnv });
+	execFileSync(
+		"git",
+		[
+			"-C",
+			root,
+			"-c",
+			"user.name=Test",
+			"-c",
+			"user.email=test@example.invalid",
+			"commit",
+			"-qm",
+			"fixture",
+		],
+		{ env: fixtureEnv },
+	);
 	const sha = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+		env: fixtureEnv,
 		encoding: "utf8",
 	}).trim();
 	const output = join(
@@ -275,7 +288,7 @@ test("linked worktree is refused before any command", () => {
 	execFileSync(
 		"git",
 		["-C", f.root, "worktree", "add", "--detach", linked, f.sha],
-		{ stdio: "pipe" },
+		{ stdio: "pipe", env: fixtureEnv },
 	);
 	assert.throws(() => preflight(linked, f.sha), /standalone/);
 });

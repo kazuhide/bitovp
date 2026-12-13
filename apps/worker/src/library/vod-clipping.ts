@@ -43,6 +43,14 @@ type Save = (
 type Checkpoint = () => Promise<void>;
 const LEASE_MS = 120_000;
 const POLL_MS = 10_000;
+// Start at the first complete terminal read, never at submission. A clip may
+// wait for hours on the provider before the visibility window even begins.
+const EMPTY_LIST_GRACE_MS = 5 * 60_000;
+const DELIVERY_GRACE_MS = 30 * 60_000;
+const deliveryWaitSchema = z.strictObject({
+	since: z.int().nonnegative(),
+	clipIds: z.array(z.string().min(1)).max(500),
+});
 const UNCERTAIN_AFTER_MS = 5 * 60_000;
 const preparedSchema = z.strictObject({
 	key: z.string(),
@@ -792,7 +800,11 @@ async function collectRenders(
 			}
 			allInitial &&= foundInitial;
 		}
-		return { allInitial, results: [...results.values()] };
+		return {
+			allInitial,
+			clipIds: clips.map(({ clipId }) => clipId),
+			results: [...results.values()],
+		};
 	} finally {
 		browser.dispose?.();
 	}
@@ -879,8 +891,18 @@ async function advanceClip(
 			job.outputs.length === 1 &&
 			job.outputs.every((item) => vodClipOutputMatches(item, output)),
 	);
-	if (job.status === "QUEUED" || job.status === "RUNNING") return;
-	const { results, allInitial } = await collectRenders(
+	const wait =
+		task.deliveryWait == null
+			? undefined
+			: deliveryWaitSchema.parse(task.deliveryWait);
+	if (job.status === "QUEUED" || job.status === "RUNNING") {
+		if (wait)
+			await save({
+				deliveryWait: { ...wait, since: deps.now?.().getTime() ?? Date.now() },
+			});
+		return;
+	}
+	const { results, allInitial, clipIds } = await collectRenders(
 		deps,
 		api,
 		parentId,
@@ -889,13 +911,33 @@ async function advanceClip(
 		binding,
 		checkpoint,
 	);
+	const at = deps.now?.().getTime() ?? Date.now();
+	const previouslySeen = wait?.clipIds ?? [];
+	const observed = new Set([
+		...previouslySeen,
+		...clipIds,
+		...results.map((r) => r.clipId),
+	]);
+	const listed = new Set(clipIds);
+	// Never erase evidence if a later page temporarily omits a clip. Do not
+	// interpret a failed read or an incomplete page as a zero-result response.
+	const complete =
+		allInitial &&
+		listed.size === clipIds.length &&
+		[...observed].every((id) => listed.has(id));
+	const firstWithClips = observed.size > 0 && !previouslySeen.length;
+	const since = !wait || firstWithClips || wait.since > at ? at : wait.since;
+	const elapsed = at - since;
+	let state: "FINISHED" | "RUNNING" | "FAILED" = "RUNNING";
+	if (job.status !== "FINISHED" || observed.size > 500) state = "FAILED";
+	else if (complete || (observed.size === 0 && elapsed >= EMPTY_LIST_GRACE_MS))
+		state = "FINISHED";
+	else if (elapsed >= DELIVERY_GRACE_MS) state = "FAILED";
 	await save({
-		state:
-			job.status === "FINISHED"
-				? allInitial
-					? "FINISHED"
-					: "RUNNING"
-				: "FAILED",
+		state,
+		...(state === "RUNNING"
+			? { deliveryWait: { since, clipIds: [...observed] } }
+			: {}),
 		renders: JSON.parse(JSON.stringify(results)) as Prisma.InputJsonValue,
 	});
 }

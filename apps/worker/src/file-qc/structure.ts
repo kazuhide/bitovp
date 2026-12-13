@@ -617,7 +617,7 @@ type FileQcProbeOptions = {
 async function executeStructureProbe(
 	binary: string,
 	argv: string[],
-	tool: string,
+	tool: "ffprobe" | "MediaInfo",
 	signal?: AbortSignal,
 	optional = false,
 ) {
@@ -628,7 +628,7 @@ async function executeStructureProbe(
 			killSignal: "SIGKILL",
 			maxBuffer: 4 * 1024 * 1024,
 			encoding: "utf8",
-			env: binary === nativeMediaInfo ? {} : undefined,
+			env: tool === "MediaInfo" ? {} : undefined,
 		});
 		const { child } = execution;
 		const closed = new Promise<void>((resolve) => {

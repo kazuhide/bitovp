@@ -379,10 +379,11 @@ The launcher requires Landlock ABI 3 or later.
 To retain existing GPU tools, set `FILE_QC_BIN_DIR` on each worker that can
 own File QC. Use an absolute directory such as `/opt/file-qc/bin` containing
 `ffmpeg`, `ffprobe` and the compiled `bitovp-file-qc-mediainfo` launcher.
-Both scans and remediation use these paths. A missing tool fails the operation
-that needs it. With this variable unset, the worker continues to use
+Both scans and remediation use these paths. Missing tools have no fallback
+to shared binaries. With this variable unset, the worker continues to use
 `FFMPEG_PATH`, `FFPROBE_PATH` and `MEDIAINFO_PATH` respectively.
-Restart the worker after changing tool paths.
+The MediaInfo launcher runs with an empty environment at any path. Use an
+absolute path for the launcher. Restart the worker after changing tool paths.
 
 For structure-only QC, compile the launcher from the same release as the Worker.
 This mode probes the launcher's range protocol before sending storage requests.

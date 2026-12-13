@@ -1,7 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { apiFetch } from "@/lib/api";
-import { openWorkOrderBatch } from "./batch-receipts";
+import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
 
 vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
@@ -101,4 +101,70 @@ it("reopens server receipts in a new tab and verifies the original launch digest
 	expect(lookup?.[0]).toBe("/api/encoding-jobs");
 	expect(new Headers(lookup?.[1]?.headers).get("Idempotency-Key")).toBe(key);
 	expect(JSON.stringify([...storage.values()])).not.toContain(input.document);
+});
+
+it("retains the acknowledged link and stops if storing it fails after launch", async () => {
+	const id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+	let bytes: string | null = null;
+	const store = {
+		getItem: () => bytes,
+		setItem: (_key: string, value: string) => {
+			if (value.includes(id))
+				throw new DOMException("No space", "QuotaExceededError");
+			bytes = value;
+		},
+	};
+	vi.mocked(apiFetch)
+		.mockImplementationOnce(async (_, init) => ({
+			seed: JSON.parse(String(init?.body)).seed,
+			rows: {},
+		}))
+		.mockResolvedValueOnce({ id, status: "QUEUED", enqueueConfirmed: true });
+	const batch = await openWorkOrderBatch(input, authority, store);
+	expect(
+		await batch.submit(
+			{
+				...input,
+				seed: batch.seed,
+				pricing: {
+					aisaBilling: "CONTRACT",
+					monthlyRepeats: 1,
+					paygAisaAllowanceMinutes: 0,
+				},
+			},
+			"A",
+			"a".repeat(64),
+		),
+	).toEqual({ status: "quarantined", resourceId: id });
+	expect(apiFetch).toHaveBeenCalledTimes(2);
+});
+
+it("never replaces a locally observed job with a conflicting server seal", async () => {
+	const seed = "c".repeat(32);
+	const key = await workOrderRowKey(seed, "A");
+	const resourceId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+	let bytes = JSON.stringify({
+		seed,
+		rows: { [key]: { requestSha256: "a".repeat(64), resourceId } },
+	});
+	vi.mocked(apiFetch).mockResolvedValueOnce({
+		seed,
+		rows: {
+			[key]: {
+				requestSha256: "b".repeat(64),
+				resourceId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2",
+			},
+		},
+	});
+	const batch = await openWorkOrderBatch(input, authority, {
+		getItem: () => bytes,
+		setItem: (_, value) => {
+			bytes = value;
+		},
+	});
+	expect((await batch.recover()).get(key)).toEqual({
+		status: "quarantined",
+		resourceId,
+	});
+	expect(apiFetch).toHaveBeenCalledOnce();
 });

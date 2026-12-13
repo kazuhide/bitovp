@@ -58,6 +58,10 @@ type SubmitRequest = WorkOrderPreviewRequest & {
 	submit: { id: string; digest: string };
 };
 type TestNetwork = {
+	openBatch?: (proposal: string) => {
+		seed: string;
+		rows: Record<string, { requestSha256: string; resourceId?: string }>;
+	};
 	readSession?: () => Promise<void>;
 	preview?: (
 		request: WorkOrderPreviewRequest,
@@ -69,7 +73,13 @@ type TestNetwork = {
 	lookup?: (headers: Headers) => Promise<{ id: string }> | { id: string };
 };
 
-function network({ preview, queue, lookup, readSession }: TestNetwork = {}) {
+function network({
+	openBatch,
+	preview,
+	queue,
+	lookup,
+	readSession,
+}: TestNetwork = {}) {
 	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
 		if (url === "/api/auth/session") {
 			await readSession?.();
@@ -84,7 +94,7 @@ function network({ preview, queue, lookup, readSession }: TestNetwork = {}) {
 		if (url === "/api/work-orders") {
 			const request = JSON.parse(String(init?.body));
 			if (request.operation === "OPEN_BATCH")
-				return { seed: request.seed, rows: {} };
+				return openBatch?.(request.seed) ?? { seed: request.seed, rows: {} };
 			if (request.submit)
 				return {
 					status: "QUEUED",
@@ -273,7 +283,7 @@ describe("work order receipt recovery before a new template preview", () => {
 	it.each([
 		"accepted",
 		"conflict",
-	] as const)("keeps A, recovers or quarantines B (%s), and queues C after auth refresh and template drift", async (bReceipt) => {
+	] as const)("keeps A and gates C on recovery of B (%s) after auth refresh and template drift", async (bReceipt) => {
 		let currentDigest = oldDigest;
 		const requests: SubmitRequest[] = [];
 		const recorded = new Map<
@@ -391,9 +401,17 @@ describe("work order receipt recovery before a new template preview", () => {
 				forRow("B").getByRole("button", { name: "Queue encoding" }),
 			).toBeDisabled();
 		}
-		fireEvent.click(
-			forRow("C").getByRole("button", { name: "Queue encoding" }),
-		);
+		const next = forRow("C").getByRole("button", { name: "Queue encoding" });
+		if (bReceipt === "conflict") {
+			expect(next).toBeDisabled();
+			fireEvent.click(next);
+			fireEvent.click(
+				screen.getByRole("button", { name: /Queue all eligible orders/ }),
+			);
+			expect(requests.map((request) => request.submit.id)).toEqual(["A", "B"]);
+			return;
+		}
+		fireEvent.click(next);
 		expect(
 			await forRow("C").findByRole("link", { name: "Open queued job" }),
 		).toHaveAttribute("href", `/vod/jobs/${thirdJob}`);
@@ -552,7 +570,10 @@ it("queues eligible rows serially, stops at an uncertain response and preserves 
 		forRow("A").getByRole("link", { name: "Open queued job" }),
 	).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
 	expect(forRow("Blocked").getByRole("button")).toBeDisabled();
-	expect(forRow("C").getByRole("button")).toBeEnabled();
+	expect(forRow("B").getByRole("button")).toBeEnabled();
+	expect(forRow("C").getByRole("button")).toBeDisabled();
+	fireEvent.click(forRow("C").getByRole("button"));
+	expect(sent).toEqual(["A", "B"]);
 	expect(screen.getByRole("status")).toHaveTextContent("Queued 1 / 4");
 });
 
@@ -721,4 +742,136 @@ it.each([
 			"B",
 		]);
 	}
+});
+
+it.each([
+	["same tab", 503],
+	["new browser", 503],
+	["same tab", 404],
+	["same tab", 409],
+] as const)("retains the paused job link during an inconclusive %s lookup (%s) and resumes only after proof", async (mode, status) => {
+	let persisted: { seed: string; key: string } | undefined;
+	let delivered = false;
+	const queue = vi.fn((request: SubmitRequest, headers: Headers) => {
+		if (request.submit.id === "B") return { id: secondJob };
+		persisted = {
+			seed: request.seed,
+			key: String(headers.get("Idempotency-Key")),
+		};
+		return { id: firstJob, status: "QUEUED", replayed: true };
+	});
+	network({
+		openBatch(proposal) {
+			if (mode === "new browser" && persisted)
+				return {
+					seed: persisted.seed,
+					rows: {
+						[persisted.key]: { requestSha256: oldDigest, resourceId: firstJob },
+					},
+				};
+			return { seed: proposal, rows: {} };
+		},
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+		queue,
+		lookup() {
+			if (delivered) return { id: firstJob, status: "RUNNING" };
+			throw new ApiError(status, "Unavailable", {
+				code:
+					status === 409
+						? "CREATE_REQUEST_CONFLICT"
+						: status === 404
+							? "CREATE_REQUEST_NOT_FOUND"
+							: "UNAVAILABLE",
+			});
+		},
+	});
+	const initial = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Queue all eligible orders (2)",
+		}),
+	);
+	await screen.findByRole("link", { name: "Review job (QUEUED)" });
+	const assertHeld = async () => {
+		await previewButton();
+		await screen.findByRole("heading", { name: "B" });
+		expect(forRow("A").getByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${firstJob}`,
+		);
+		expect(
+			forRow("A").getByText(/receipt could not be verified/),
+		).toBeVisible();
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+		for (const button of [
+			forRow("B").getByRole("button"),
+			screen.getByRole("button", { name: /Queue all eligible orders/ }),
+		]) {
+			expect(button).toBeDisabled();
+			fireEvent.click(button);
+		}
+		expect(queue).toHaveBeenCalledOnce();
+	};
+	await assertHeld();
+	initial.unmount();
+	if (mode === "new browser") sessionStorage.clear();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await assertHeld();
+	delivered = true;
+	await previewButton();
+	await screen.findByRole("link", { name: "Open queued job" });
+	fireEvent.click(forRow("B").getByRole("button"));
+	await waitFor(() =>
+		expect(screen.getByRole("status")).toHaveTextContent("Queued 2 / 2"),
+	);
+	expect(queue.mock.calls.map(([request]) => request.submit.id)).toEqual([
+		"A",
+		"B",
+	]);
+});
+
+it("limits an unacknowledged batch to the original pending row until the same-key retry is accepted", async () => {
+	const queue = vi
+		.fn()
+		.mockRejectedValueOnce(new Error("lost response"))
+		.mockResolvedValueOnce({ id: firstJob });
+	network({
+		preview: () =>
+			fixture(
+				"Batch",
+				["B", "A"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+		lookup: () => {
+			throw new ApiError(404, "Missing", { code: "CREATE_REQUEST_NOT_FOUND" });
+		},
+		queue,
+	});
+	const initial = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	fireEvent.click(forRow("A").getByRole("button"));
+	await screen.findByRole("alert");
+	initial.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	expect(forRow("B").getByRole("button")).toBeDisabled();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Queue all eligible orders (1)" }),
+	);
+	await forRow("A").findByRole("link");
+	expect(queue.mock.calls.map(([r]) => r.submit.id)).toEqual(["A", "A"]);
+	expect(queue.mock.calls[1]?.[1].get("Idempotency-Key")).toBe(
+		queue.mock.calls[0]?.[1].get("Idempotency-Key"),
+	);
+	expect(forRow("B").getByRole("button")).toBeEnabled();
 });

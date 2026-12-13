@@ -11,13 +11,21 @@ import {
 	verificationRequestBodySha256,
 	vodClipEnabled,
 } from "@bitovp/core";
-import type { EncodingJobStatus, Prisma } from "@bitovp/db";
+import type {
+	AppTransactionClient,
+	EncodingJobStatus,
+	Prisma,
+} from "@bitovp/db";
 import {
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
 } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+	WORK_ORDER_PREVIEW_CHANGED,
+	WORK_ORDER_RECEIPT_PENDING,
+} from "@/app/vod/intake/contract";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
@@ -69,6 +77,7 @@ import {
 } from "@/lib/server/verification-key";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
+import type { WorkOrderAdmission } from "@/lib/server/work-order-batch";
 import {
 	azureOutputAccountError,
 	sharedAzureContainers,
@@ -339,12 +348,29 @@ async function readCreationReceipt(req: Request, digest: string) {
 	}
 }
 
+class WorkOrderPending extends Error {}
+
+// Next's route context, headers and JSON cannot supply admission controls.
+// Only the in-process Work Order caller binds its batch to a transaction.
+function withWorkOrderAdmission(
+	create: (
+		req: Request,
+		workOrder?: { admission: WorkOrderAdmission },
+	) => Promise<Response>,
+) {
+	return Object.assign((req: Request) => create(req), {
+		fromWorkOrder: (req: Request, admission: WorkOrderAdmission) =>
+			create(req, { admission }),
+	});
+}
+
 /**
  * Creates a job through CORE's submitEncodingJob ( PR1 — ONE
  * pipeline; reRunJob and the watch-folder sweep are the other callers).
  * This route owns the HTTP mapping and the web-process deps only.
  */
-export async function POST(req: Request) {
+export const POST = withWorkOrderAdmission(async (req, workOrder) => {
+	const admission = workOrder?.admission;
 	const rawBody = await readJson(req);
 	const body = bodySchema.safeParse(rawBody);
 	if (!body.success) {
@@ -384,6 +410,20 @@ export async function POST(req: Request) {
 		const ctx = await getServerContext();
 		const changed = changedCreationSession(req, ctx.tenant);
 		if (changed) return changed;
+		if (
+			workOrder &&
+			(!admission ||
+				!ctx.tenant ||
+				!ordinaryIdentity ||
+				!req.headers.has(CREATE_SESSION_HEADER) ||
+				ctx.tenant.organizationId !== admission.organizationId ||
+				ctx.tenant.actor !== admission.actor ||
+				ordinaryIdentity.requestKey !== admission.requestKey ||
+				ordinaryIdentity.requestSha256 !== admission.requestSha256)
+		)
+			return jsonError(409, "Invalid work order dispatch", {
+				code: WORK_ORDER_RECEIPT_PENDING,
+			});
 		if (ordinaryIdentity) {
 			ordinaryContext = ctx;
 			const replay = await ordinaryCreateReplay(
@@ -443,7 +483,13 @@ export async function POST(req: Request) {
 			const parsed = encodingPlanSchema.safeParse(plan);
 			if (!parsed.success) return validationError(parsed.error);
 			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, parsed.data);
-			if (!resolved.plan) return jsonError(400, azureOutputAccountError);
+			if (!resolved.plan)
+				return admission
+					? jsonError(409, azureOutputAccountError, {
+							code: WORK_ORDER_PREVIEW_CHANGED,
+							errors: ["AZURE_OUTPUT_ACCOUNT_CHANGED"],
+						})
+					: jsonError(400, azureOutputAccountError);
 			plan = resolved.plan;
 		}
 		const outcome = await submitEncodingJob(plan, {
@@ -513,7 +559,9 @@ export async function POST(req: Request) {
 						requestSha256 !== undefined &&
 						verificationDispatch !== undefined)
 				) {
-					return ctx.prisma.$transaction(async (tx) => {
+					const persist = async (tx: AppTransactionClient) => {
+						if (admission && !(await admission.seal(tx)))
+							throw new WorkOrderPending();
 						if (
 							verificationKey !== undefined &&
 							requestSha256 !== undefined &&
@@ -541,7 +589,12 @@ export async function POST(req: Request) {
 								row.id,
 							);
 						return row;
-					});
+					};
+					return admission
+						? ctx.prisma.$transaction(persist, {
+								isolationLevel: "ReadCommitted",
+							})
+						: ctx.prisma.$transaction(persist);
 				}
 				return ctx.prisma.encodingJob.create(createArgs);
 			},
@@ -602,6 +655,12 @@ export async function POST(req: Request) {
 			},
 		);
 	} catch (err) {
+		if (err instanceof WorkOrderPending)
+			return jsonError(
+				409,
+				"Refresh the batch and reconcile outstanding work orders",
+				{ code: WORK_ORDER_RECEIPT_PENDING },
+			);
 		if (
 			ordinaryIdentity &&
 			ordinaryContext &&
@@ -660,4 +719,4 @@ export async function POST(req: Request) {
 		}
 		return routeError(err);
 	}
-}
+});

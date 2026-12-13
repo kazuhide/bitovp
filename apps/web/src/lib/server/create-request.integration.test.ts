@@ -13,10 +13,18 @@ import {
 import {
 	confirmWorkOrderEnqueue,
 	registerWorkOrderBatch,
-	sealWorkOrderRow,
 	workOrderRequestKey,
+	workOrderSeal,
 } from "./work-order-batch";
 
+function sealWorkOrderRow(
+	prisma: AppPrismaClient,
+	...args: Parameters<typeof workOrderSeal>
+) {
+	return prisma.$transaction(workOrderSeal(...args), {
+		isolationLevel: "ReadCommitted",
+	});
+}
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const appUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
 
@@ -112,6 +120,20 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const second = "b".repeat(64);
 			const admit = (rowKey: string, hash: string, confirmed: string[] = []) =>
 				sealWorkOrderRow(tenant, scope, seed, rowKey, hash, orders, confirmed);
+			// A failed local create must roll back its admission too. The corrected
+			// preview is free to bind a different digest under the same row key.
+			await expect(
+				tenant.$transaction(
+					async (tx) => {
+						expect(
+							await workOrderSeal(scope, seed, key, second, orders)(tx),
+						).toBe(true);
+						throw new Error("create rejected");
+					},
+					{ isolationLevel: "ReadCommitted" },
+				),
+			).rejects.toThrow("create rejected");
+			expect(await open(seed)).toEqual({ seed, rows: {} });
 			// Two tabs have both previewed the same rows. Only one may
 			// dispatch a new key until its receipt and delivery are known.
 			const [one, two] = await Promise.all([

@@ -1,10 +1,11 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import type { AppPrismaClient } from "@bitovp/db";
+import type { AppPrismaClient, AppTransactionClient } from "@bitovp/db";
 import { z } from "zod";
 import type { WorkOrderPreviewRequest } from "@/app/vod/intake/contract";
 import type { AuthenticatedContext } from "@/lib/auth/tenancy";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import type { CreateRequestIdentity } from "./create-request";
 
 type BatchClient = Pick<
 	AppPrismaClient,
@@ -92,12 +93,16 @@ export async function registerWorkOrderBatch(
 	return { seed, rows };
 }
 
-/** Serialize admission across tabs and replicas. Keep this transaction short:
- * only read the batch and its local receipts. The ordinary VOD dispatch runs
- * after commit, so a missing receipt is an outstanding launch, never permission
- * to skip ahead. Only the exact unresolved row can be retried. */
-export async function sealWorkOrderRow(
-	prisma: Pick<AppPrismaClient, "$transaction">,
+/** Internal dispatch only. The HTTP request cannot supply this callback. */
+export type WorkOrderAdmission = CreateRequestIdentity &
+	Pick<AuthenticatedContext, "organizationId" | "actor"> & {
+		seal: (tx: AppTransactionClient) => Promise<boolean>;
+	};
+
+/** Serialize admission in the same transaction as the job and receipt.
+ * Validation failures cannot strand a new seal. Existing unresolved seals
+ * still block siblings and permit only an identical retry. */
+export function workOrderSeal(
 	scopeHash: string,
 	seed: string,
 	key: string,
@@ -106,71 +111,64 @@ export async function sealWorkOrderRow(
 	confirmedEnqueues: readonly string[] = [],
 ) {
 	const keys = orders.map((order) => workOrderRequestKey(seed, order.id));
-	if (!keys.includes(key)) return false;
-	return prisma.$transaction(
-		async (tx) => {
-			const [batch] = await tx.$queryRaw<{ submitted: unknown }[]>`
+	return async (tx: AppTransactionClient) => {
+		if (!keys.includes(key)) return false;
+		const [batch] = await tx.$queryRaw<{ submitted: unknown }[]>`
    SELECT "submitted" FROM "WorkOrderBatch"
    WHERE "scopeHash" = ${scopeHash} AND "seed" = ${seed} FOR UPDATE
   `;
-			if (!batch) return false;
-			const seals = sealedRows.parse(batch.submitted);
-			if (seals[key] && seals[key].requestSha256 !== requestSha256)
-				return false;
-			const others = [...new Set([...keys, ...Object.keys(seals)])].filter(
-				(id) => id !== key,
-			);
-			if (others.length) {
-				// Include paid receipts from before managed batches were introduced.
-				const receipts = await tx.createRequest.findMany({
-					where: { kind: "VOD_JOB", requestKey: { in: others } },
-					select: { requestKey: true, requestSha256: true, resourceId: true },
-				});
-				const byKey = new Map(receipts.map((r) => [r.requestKey, r]));
-				const jobs = await tx.encodingJob.findMany({
-					where: { id: { in: receipts.map((r) => r.resourceId) } },
-					select: { id: true, status: true, queueGeneration: true },
-				});
-				const byId = new Map(jobs.map((j) => [j.id, j]));
-				for (const id of others) {
-					const seal = seals[id],
-						receipt = byKey.get(id);
-					if (!seal && !receipt) continue;
-					if (
-						!receipt ||
-						(seal && receipt.requestSha256 !== seal.requestSha256)
-					)
-						return false;
-					const job = byId.get(receipt.resourceId);
-					switch (job?.status) {
-						case "RUNNING":
-						case "AWAITING_QC":
-						case "FINISHED":
-							break;
-						case "QUEUED":
-							// The creation receipt alone predates queue.add. Both the server
-							// and the current page must have observed the fresh delivery.
-							if (
-								job.queueGeneration !== 0 ||
-								seal?.enqueuedJobId !== receipt.resourceId ||
-								!confirmedEnqueues.includes(receipt.resourceId)
-							)
-								return false;
-							break;
-						default:
+		if (!batch) return false;
+		const seals = sealedRows.parse(batch.submitted);
+		if (seals[key] && seals[key].requestSha256 !== requestSha256) return false;
+		const others = [...new Set([...keys, ...Object.keys(seals)])].filter(
+			(id) => id !== key,
+		);
+		if (others.length) {
+			// Include paid receipts from before managed batches were introduced.
+			const receipts = await tx.createRequest.findMany({
+				where: { kind: "VOD_JOB", requestKey: { in: others } },
+				select: { requestKey: true, requestSha256: true, resourceId: true },
+			});
+			const byKey = new Map(receipts.map((r) => [r.requestKey, r]));
+			const jobs = await tx.encodingJob.findMany({
+				where: { id: { in: receipts.map((r) => r.resourceId) } },
+				select: { id: true, status: true, queueGeneration: true },
+			});
+			const byId = new Map(jobs.map((j) => [j.id, j]));
+			for (const id of others) {
+				const seal = seals[id],
+					receipt = byKey.get(id);
+				if (!seal && !receipt) continue;
+				if (!receipt || (seal && receipt.requestSha256 !== seal.requestSha256))
+					return false;
+				const job = byId.get(receipt.resourceId);
+				switch (job?.status) {
+					case "RUNNING":
+					case "AWAITING_QC":
+					case "FINISHED":
+						break;
+					case "QUEUED":
+						// The creation receipt alone predates queue.add. Both the server
+						// and the current page must have observed the fresh delivery.
+						if (
+							job.queueGeneration !== 0 ||
+							seal?.enqueuedJobId !== receipt.resourceId ||
+							!confirmedEnqueues.includes(receipt.resourceId)
+						)
 							return false;
-					}
+						break;
+					default:
+						return false;
 				}
 			}
-			if (seals[key]) return true;
-			const count = await tx.$executeRaw`
+		}
+		if (seals[key]) return true;
+		const count = await tx.$executeRaw`
    UPDATE "WorkOrderBatch" SET "submitted" = "submitted" || jsonb_build_object(${key}::text, ${requestSha256}::text)
    WHERE "scopeHash" = ${scopeHash} AND "seed" = ${seed}
   `;
-			return count === 1;
-		},
-		{ isolationLevel: "ReadCommitted" },
-	);
+		return count === 1;
+	};
 }
 
 /** Record enqueue evidence only on the fresh VOD 201 path. A lookup or

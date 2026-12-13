@@ -1225,3 +1225,56 @@ it("keeps an unpersisted acknowledgement through a failed open and a missing rec
 	);
 	expect(screen.queryByRole("heading", { name: "A" })).toBeNull();
 });
+
+it.each([
+	[
+		"en",
+		/Select a credential for the intended output account, save the template and preview again/,
+	],
+	[
+		"ja",
+		/出力先のアカウントに合う認証情報を選び、テンプレートを保存してから再度投入前確認/,
+	],
+] as const)("explains a stale Azure binding in %s during dispatch and the next preview", async (locale, remedy) => {
+	const copy = intakeCopy(locale);
+	let rotated = false;
+	const queue = vi.fn(() => {
+		rotated = true;
+		throw new ApiError(409, "Stale binding", {
+			code: "WORK_ORDER_PREVIEW_CHANGED",
+			errors: ["AZURE_OUTPUT_ACCOUNT_CHANGED"],
+		});
+	});
+	network({
+		preview: () =>
+			fixture("Alpha", [
+				{
+					...commonRow,
+					name: "Alpha",
+					...(rotated && {
+						launchDigest: undefined,
+						errors: ["AZURE_OUTPUT_ACCOUNT_CHANGED"],
+					}),
+				},
+			]),
+		queue,
+	});
+	renderWithQuery(<IntakeClient copy={copy} />, locale);
+	fireEvent.change(screen.getByLabelText(copy.sourceDocument), {
+		target: { value: alpha },
+	});
+	const preview = screen.getByRole("button", { name: copy.preview });
+	await waitFor(() => expect(preview).toBeEnabled());
+	fireEvent.click(preview);
+	await screen.findByRole("heading", { name: "Alpha" });
+	fireEvent.click(forRow("Alpha").getByRole("button", { name: copy.queue }));
+	expect(await screen.findByRole("alert")).toHaveTextContent(remedy);
+	await waitFor(() => expect(preview).toBeEnabled());
+	fireEvent.click(preview);
+	await screen.findByRole("heading", { name: "Alpha" });
+	expect(forRow("Alpha").getByText(remedy)).toBeVisible();
+	expect(
+		screen.queryByText("AZURE_OUTPUT_ACCOUNT_CHANGED"),
+	).not.toBeInTheDocument();
+	expect(queue).toHaveBeenCalledOnce();
+});

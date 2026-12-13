@@ -24,12 +24,17 @@ import {
 import {
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
+	watchAzureOutputAccounts,
 } from "@bitovp/db";
 import type {
 	WorkOrderPreview,
 	WorkOrderPreviewRow,
 } from "@/app/vod/intake/contract";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import {
+	bindAzureOutputAccounts,
+	sharedAzureContainers,
+} from "@/lib/vod-azure-outputs";
 import type { ServerContext } from "./context";
 import { readFeatureFlags } from "./feature-flags";
 import { submitterValidationOptions } from "./plan-validation";
@@ -98,6 +103,9 @@ export async function prepareWorkOrders(
 	const templatesById = new Map(
 		templates.map((template) => [template.id, template]),
 	);
+	// Rows from one template share a tenant-scoped snapshot for this preview
+	// only. A submit prepares its row again with a fresh credential read.
+	const azureByTemplate = new Map<string, ReadonlyMap<string, string>>();
 	const accounts = new Map<
 		string,
 		ReturnType<ServerContext["bitmovinAccounts"]["get"]>
@@ -132,11 +140,25 @@ export async function prepareWorkOrders(
 			row.errors.push(...built.reasons);
 			return { order, row };
 		}
-		const accountId = built.plan.bitmovin.accountId;
+		let resolved = built.plan;
+		if (sharedAzureContainers(resolved).size) {
+			let names = azureByTemplate.get(template.id);
+			if (!names) {
+				names = await watchAzureOutputAccounts(ctx.prisma, resolved);
+				azureByTemplate.set(template.id, names);
+			}
+			const pinned = bindAzureOutputAccounts(resolved, names);
+			if (!pinned) {
+				row.errors.push("AZURE_OUTPUT_ACCOUNT_CHANGED");
+				return { order, row };
+			}
+			resolved = pinned;
+		}
+		const accountId = resolved.bitmovin.accountId;
 		const account = accountId ? await accountFor(accountId) : null;
 		const configured = account
-			? applyAccountDefaultsToPlan(built.plan, account.defaults)
-			: built.plan;
+			? applyAccountDefaultsToPlan(resolved, account.defaults)
+			: resolved;
 		// Preserve the checked settings across delegation, including an empty
 		// fallback list if another request changes the account defaults.
 		const plan: EncodingPlan = {

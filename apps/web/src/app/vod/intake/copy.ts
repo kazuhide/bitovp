@@ -78,6 +78,8 @@ const en = {
 	error: "The work order request failed.",
 	previewChanged: "The plan changed. Preview again before queuing.",
 	security: {
+		AZURE_OUTPUT_ACCOUNT_CHANGED:
+			"The Azure storage account changed or is unavailable. Select a credential for the intended output account, save the template and preview again.",
 		PUBLIC_READ: "The plan contains a public output ACL.",
 		REGION_OUTSIDE_ALLOWLIST:
 			"An encoding or fallback region is outside the deployment allowlist.",
@@ -183,6 +185,8 @@ const ja: typeof en = {
 	error: "作業指示を処理できませんでした。",
 	previewChanged: "プランが変わりました。再度確認してから投入してください。",
 	security: {
+		AZURE_OUTPUT_ACCOUNT_CHANGED:
+			"Azure ストレージ アカウントが変更されたか、利用できません。出力先のアカウントに合う認証情報を選び、テンプレートを保存してから再度投入前確認を実行してください。",
 		PUBLIC_READ: "プランに公開読み取りの ACL が含まれています。",
 		REGION_OUTSIDE_ALLOWLIST:
 			"プランまたはフォールバックのリージョンが許可範囲外です。",

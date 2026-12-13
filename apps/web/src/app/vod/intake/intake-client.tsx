@@ -40,8 +40,13 @@ function formatError(error: unknown, copy: IntakeCopy) {
 		code?: string;
 		row?: number;
 		field?: string;
+		errors?: unknown;
 	} | null;
-	if (details?.code === WORK_ORDER_PREVIEW_CHANGED) return copy.previewChanged;
+	if (details?.code === WORK_ORDER_PREVIEW_CHANGED)
+		return Array.isArray(details.errors) &&
+			details.errors.includes("AZURE_OUTPUT_ACCOUNT_CHANGED")
+			? copy.security.AZURE_OUTPUT_ACCOUNT_CHANGED
+			: copy.previewChanged;
 	if (details?.code === WORK_ORDER_RECEIPT_PENDING) return copy.receiptPending;
 	if (details?.code === WORK_ORDER_RECEIPT_STORAGE) return copy.receiptStorage;
 	const cause =

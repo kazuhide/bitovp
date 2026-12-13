@@ -26,9 +26,9 @@ import { jsonError, routeError, validationError } from "@/lib/server/http";
 import {
 	confirmWorkOrderEnqueue,
 	registerWorkOrderBatch,
-	sealWorkOrderRow,
 	workOrderRequestKey,
 	workOrderScope,
+	workOrderSeal,
 } from "@/lib/server/work-order-batch";
 import {
 	allowedWorkOrderRegions,
@@ -216,35 +216,33 @@ export async function POST(req: Request) {
 						errors: prepared?.row.errors ?? [],
 					},
 				);
-			if (
-				browserBatch &&
-				!(await sealWorkOrderRow(
-					ctx.prisma,
-					workOrderScope(ctx.tenant, input),
+			const forwarded = jobRequest(req, prepared.launchBody);
+			if (!browserBatch) return createJob(forwarded);
+			const scope = workOrderScope(ctx.tenant, input);
+			const key = workOrderRequestKey(input.seed, submit.id);
+			const response = await createJob.fromWorkOrder(forwarded, {
+				organizationId: ctx.tenant.organizationId,
+				actor: ctx.tenant.actor,
+				requestKey: key,
+				requestSha256: submit.digest,
+				seal: workOrderSeal(
+					scope,
 					input.seed,
-					workOrderRequestKey(input.seed, submit.id),
+					key,
 					submit.digest,
 					orders,
 					input.managedBatch ? input.confirmedEnqueues : undefined,
-				))
-			)
-				return jsonError(
-					409,
-					"Refresh the batch and reconcile outstanding work orders",
-					{
-						code: WORK_ORDER_RECEIPT_PENDING,
-					},
-				);
-			const response = await createJob(jobRequest(req, prepared.launchBody));
+				),
+			});
 			// Only the ordinary VOD route's fresh 201 follows a successful
 			// queue.add. A unique-key race can still return a 200 replay here.
 			if (!input.managedBatch || response.status !== 201) return response;
 			const job = await response.json();
 			const enqueueConfirmed = await confirmWorkOrderEnqueue(
 				ctx.prisma,
-				workOrderScope(ctx.tenant, input),
+				scope,
 				input.seed,
-				workOrderRequestKey(input.seed, submit.id),
+				key,
 				submit.digest,
 				job.id,
 			).catch(() => false);

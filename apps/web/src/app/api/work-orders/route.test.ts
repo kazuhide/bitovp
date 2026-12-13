@@ -4,6 +4,7 @@ import { encodingPlanSchema } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
 import {
+	type WorkOrderAdmission,
 	workOrderRequestKey,
 	workOrderScope,
 } from "@/lib/server/work-order-batch";
@@ -32,7 +33,16 @@ vi.mock("@bitovp/db", () => ({
 }));
 vi.mock("@/app/api/encoding-jobs/route", () => ({
 	GET: mocks.jobLookup,
-	POST: mocks.jobCreate,
+	POST: Object.assign(mocks.jobCreate, {
+		fromWorkOrder: async (req: Request, admission: WorkOrderAdmission) => {
+			if (!(await context.prisma.$transaction(admission.seal)))
+				return Response.json(
+					{ details: { code: "WORK_ORDER_RECEIPT_PENDING" } },
+					{ status: 409 },
+				);
+			return mocks.jobCreate(req);
+		},
+	}),
 }));
 
 const templateId = "00000000-0000-4000-8000-000000000101";

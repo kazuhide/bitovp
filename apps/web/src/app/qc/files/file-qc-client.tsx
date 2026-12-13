@@ -1,11 +1,14 @@
 "use client";
 
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { AudioLines } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import { AdmReview } from "./adm-review";
 import { FileQcState } from "./file-qc-badges";
 import { type FileQcListItem, isActiveFileQcStatus } from "./file-qc-shared";
 
@@ -13,6 +16,7 @@ export type FileQcJobPage = { items: FileQcListItem[]; nextCursor?: string };
 
 export function FileQcClient() {
 	const { t } = useT();
+	const [inspectAdm, toggleAdm] = useState(false);
 	const jobs = useInfiniteQuery({
 		queryKey: ["file-qc-jobs"],
 		queryFn: ({ pageParam }) =>
@@ -43,6 +47,15 @@ export function FileQcClient() {
 					</h1>
 				</div>
 				<div className="flex flex-wrap gap-2">
+					<Button
+						variant="secondary"
+						size="sm"
+						aria-expanded={inspectAdm}
+						onClick={() => toggleAdm((value) => !value)}
+					>
+						<AudioLines aria-hidden size={15} />
+						{t("fileQc.adm.title")}
+					</Button>
 					<Link
 						className={buttonVariants({ variant: "secondary", size: "sm" })}
 						href="/qc/profiles"
@@ -65,6 +78,7 @@ export function FileQcClient() {
 					</Button>
 				</div>
 			</header>
+			{inspectAdm ? <AdmReview /> : null}
 			{jobs.isError ? (
 				<p role="alert" className="text-red-300 text-sm">
 					{t("fileQc.loadFailed")}

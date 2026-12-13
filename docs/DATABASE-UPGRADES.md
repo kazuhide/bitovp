@@ -135,9 +135,10 @@ checks each migration added since the running Web and Worker release. Applying
 these migrations and leaving the older release running still causes the updater
 to return `WAIT_DEPLOY`, even with matching checksums in `_prisma_migrations`.
 
-Before this maintenance, qualify the installed native operator and its
-protected workload verifier for the exact queue sets of both releases. The
-current standard Worker includes `verified-webhook-inbox`. An operator or
+Before this maintenance, [prepare the inbox scanner](../deploy/main/README.md#prepare-the-webhook-inbox-scanner)
+and qualify the installed native operator and its protected workload verifier
+for the exact queue sets of both releases. The current standard Worker
+includes `verified-webhook-inbox`. An operator or
 verifier configured for the previous queue vocabulary cannot validate this
 Worker. Keep native update activation paused until both queue sets have
 passed the installation's qualification.

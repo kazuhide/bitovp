@@ -1,7 +1,9 @@
 """Read-only production workload guard using the host's sealed stop evidence."""
 
 import base64
+import hashlib
 import json
+import os
 from pathlib import Path
 import pwd
 import re
@@ -15,12 +17,18 @@ class DeploymentDeferred(RuntimeError):
 
 
 NODE = "/opt/bitovp/node/bin/node"
-RUNTIME_CONFIG = "/etc/bitovp/runtime.env"
-QUEUE_NAMES = frozenset({
-    "usage-statistics", "encoding-orchestrator", "live-channel-lifecycle",
-    "vmaf-runner", "feeder-manager", "storage-inspect", "notify-dispatch",
-    "startup-probe", "slate-normalize", "vod-input-preview",
-})
+LEGACY_QUEUES = {
+    "usageStatistics": "usage-statistics", "orchestrator": "encoding-orchestrator",
+    "liveChannel": "live-channel-lifecycle", "vmafRunner": "vmaf-runner",
+    "feederManager": "feeder-manager", "storageInspect": "storage-inspect",
+    "notify": "notify-dispatch", "startupProbe": "startup-probe",
+    "slateNormalize": "slate-normalize", "vodInputPreview": "vod-input-preview",
+}
+CURRENT_QUEUES = LEGACY_QUEUES | {"verifiedWebhook": "verified-webhook-inbox"}
+LEGACY_SCANNER = "d283acd83c5ed6ece477b1600fa58512b47d6bfa5d4568bc5987379ad50758c0"
+INBOX_SCANNER = "7b79e22bb62b3c5189427ace694ca3beb6f5ab6081d042206c65610ba0641b46"
+FILE_QC = "20261212000000_file_qc"
+PUBLICATION = "20261212132000_file_qc_publication"
 WORK_TABLES = frozenset({
     "LiveStopNotification", "LiveRunStopNotification", "EncodingResourceRemoval",
     "NativeCodecConfiguration", "NativeEncodingOperation", "DnsMappingWriteFence",
@@ -143,7 +151,29 @@ def terminal_extensions(path):
     return {table: set(values) for table, values in report.items()}
 
 
-def database_query(sql):
+def file_qc_query(expected):
+    # File QC and remediation run from PostgreSQL leases, outside BullMQ.
+    # Admission must also wait for queued work and any uncertain promotion.
+    if FILE_QC not in expected:
+        require(PUBLICATION not in expected, "DATABASE_MIGRATIONS_MISMATCH")
+        return ""
+    checks = [f"""EXISTS (
+        SELECT FROM public."{table}" WHERE status NOT IN ('FINISHED', 'ERROR', 'CANCELED')
+        OR "leaseToken" IS NOT NULL OR "leaseUntil" IS NOT NULL
+    )""" for table in ("FileQcJob", "RemediationJob")]
+    if PUBLICATION in expected:
+        checks.append("""EXISTS (
+            SELECT FROM public."EncodingJob" WHERE "fileQcPublicationPhase" IS NOT NULL
+            AND ("attemptClaimedAt" IS NOT NULL OR NOT (
+                ("fileQcPublicationPhase" = 'PUBLISHED' AND status = 'FINISHED') OR
+                ("fileQcPublicationPhase" = 'CANCELED' AND status = 'CANCELED') OR
+                ("fileQcPublicationPhase" = 'BLOCKED' AND status IN ('QC_FAILED', 'ERROR'))
+            ))
+        )""")
+    return "SELECT to_json(" + " OR ".join(checks) + ");\n"
+
+
+def database_query(sql, expected):
     require(sql.count(LEGACY_VOD_QUERY) == sql.count(CHANNEL_WITNESS_FIELDS) == 1
             and sql.rstrip().endswith("COMMIT;"),
             "WORKLOAD_SQL_REVISION")
@@ -155,12 +185,17 @@ def database_query(sql):
     # The existing workload query already counts every CREATED channel.
     sql = sql.replace(CHANNEL_WITNESS_FIELDS,
                       CHANNEL_WITNESS_FIELDS[:-1] + ",'initialProvisionQueuedAt','originPlayback']")
-    return sql.rsplit("COMMIT;", 1)[0] + EXPERIMENT_QUERY + DIRECT_STOP_QUERY + "COMMIT;\n"
+    return (sql.rsplit("COMMIT;", 1)[0] + EXPERIMENT_QUERY + DIRECT_STOP_QUERY
+            + file_qc_query(expected) + "COMMIT;\n")
 
 
 def qualified_database(output, expected, guard, extensions=None):
     try:
-        rows, later, clips, experiments, direct_stops = map(json.loads, output.splitlines())
+        results = list(map(json.loads, output.splitlines()))
+        if FILE_QC in expected:
+            require(len(results) == 6, "DATABASE_WORKLOAD_INCOMPLETE")
+            require(results.pop() is False, "FILE_QC_WORKLOAD")
+        rows, later, clips, experiments, direct_stops = results
         require(rows["schema"] == "bitovp-worker-resource-drain-v1"
                 and rows["database"] == "bitovp" and rows["migrationCount"] == len(expected)
                 and rows["failedMigration"] == 0 and rows["migrationChecksums"] == expected,
@@ -203,15 +238,43 @@ def qualified_database(output, expected, guard, extensions=None):
 
 def queue_vocabulary(release):
     namespace = (release / "packages/core/src/queues.ts").read_text()
-    entries = namespace.partition("export const QUEUE_NAMES = {")[2].partition("} as const;")[0]
-    names = re.findall(r'^\s*[A-Za-z0-9_]+:\s*"([a-z-]+)",\s*$', entries, re.M)
-    require(len(names) == len(QUEUE_NAMES) and set(names) == QUEUE_NAMES, "QUEUE_VOCABULARY_CHANGED")
+    declaration = "export const QUEUE_NAMES = {"
+    entries, end, _ = namespace.partition(declaration)[2].partition("} as const;")
+    require(namespace.count(declaration) == 1 and end, "QUEUE_VOCABULARY_CHANGED")
+    # Parse every entry, including its consumer key. Do not skip a new line
+    # just because it no longer matches the queue name grammar.
+    entries = re.sub(r"/\*.*?\*/", "", entries, flags=re.S)
+    names = {}
+    for line in entries.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'\s*([A-Za-z0-9_]+):\s*"([a-z-]+)",\s*', line)
+        require(match and match[1] not in names, "QUEUE_VOCABULARY_CHANGED")
+        names[match[1]] = match[2]
+    require(names in (LEGACY_QUEUES, CURRENT_QUEUES), "QUEUE_VOCABULARY_CHANGED")
+    return names
 
 
-def check(release, expected, config, read_sql, redis_url=None):
+def queue_scanner(directory, guard, names):
+    # Readiness is release-specific. Draining covers both releases because
+    # the inbox can retain Redis metadata after its consumer stops.
+    legacy = guard["pinned"]("queue-drain.mjs", LEGACY_SCANNER)
+    require(hashlib.sha256(legacy).hexdigest() == LEGACY_SCANNER, "QUEUE_SCANNER_REVISION")
+    path = directory / "queue-drain-inbox.mjs"
+    if not os.path.lexists(path):
+        require(names == LEGACY_QUEUES, "QUEUE_INBOX_SCANNER_REQUIRED")
+        return legacy, frozenset(LEGACY_QUEUES.values())
+    protected_file(path)
+    module = guard["pinned"](path.name, INBOX_SCANNER)
+    require(hashlib.sha256(module).hexdigest() == INBOX_SCANNER, "QUEUE_SCANNER_REVISION")
+    return module, frozenset(CURRENT_QUEUES.values())
+
+
+def check(release, expected, config, read_sql, redis_url, *, paired_release):
     """Raise on active work, ownership changes, incomplete evidence or read errors."""
     try:
-        queue_vocabulary(release)
+        require(redis_url, "QUEUE_ENDPOINT_REQUIRED")
+        names = queue_vocabulary(release) | queue_vocabulary(paired_release)
         guard_file = protected_file(config["workload_guard"])
         for name in ("worker-drain.sql", "queue-drain.mjs", "historical-stop-pins.json", "terminal-stop-pins.json"):
             protected_file(guard_file.parent / name)
@@ -219,11 +282,9 @@ def check(release, expected, config, read_sql, redis_url=None):
         query = guard["pinned"](
             "worker-drain.sql", "7a98f74a3ef6a19b68d06f12a87d4a9b853d06403ae0a7985291f7af0e661b56",
         ).decode()
-        qualified_database(read_sql(database_query(query)), expected, guard,
+        qualified_database(read_sql(database_query(query, expected)), expected, guard,
                            terminal_extensions(config.get("terminal_stop_witnesses")))
-        module = guard["pinned"](
-            "queue-drain.mjs", "d283acd83c5ed6ece477b1600fa58512b47d6bfa5d4568bc5987379ad50758c0",
-        )
+        module, scanned = queue_scanner(guard_file.parent, guard, names)
         payload = "data:text/javascript;base64," + base64.b64encode(module).decode()
         user = pwd.getpwnam("bitovp")
         result = subprocess.run(
@@ -232,14 +293,15 @@ def check(release, expected, config, read_sql, redis_url=None):
             cwd=release / "apps/worker", user=user.pw_uid, group=user.pw_gid, extra_groups=[],
             env={
                 "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                "REDIS_URL": redis_url or guard["dotenv"](RUNTIME_CONFIG, "REDIS_URL"),
+                "REDIS_URL": redis_url,
             },
         )
         result_data = json.loads(result.stdout)
         reason = result_data.get("code") or "QUEUE_WORKLOAD_UNKNOWN"
         require(result.returncode == 0, reason if CODE.fullmatch(reason) else "QUEUE_WORKLOAD_UNKNOWN")
-        names = result_data["queues"]
-        require(len(names) == len(QUEUE_NAMES) and set(names) == QUEUE_NAMES, "QUEUE_WORKLOAD_UNKNOWN")
+        observed = result_data["queues"]
+        require(isinstance(observed, list) and len(observed) == len(scanned)
+                and set(observed) == scanned, "QUEUE_WORKLOAD_UNKNOWN")
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
             subprocess.SubprocessError) as error:
         reason = str(error)

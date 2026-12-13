@@ -112,6 +112,7 @@ private def runRequest (json : Json) : Except String Json := do
   | "pinRangeSource" => evaluate input pinRangeSource
   | "chooseAcquisition" => evaluate input chooseAcquisition
   | "acquisitionEvidence" => evaluate input mayAcceptAcquisitionEvidence
+  | "admCoverage" => evaluate input AdmCoverage.check
   | "sampledFieldOrder" => evaluate input SampledFieldOrderInput.evaluate
   | "artifactConstraint" => evaluate input evaluateArtifactCheck
   | "artifactFinding" => evaluate input fun (i : ArtifactFindingInput) =>

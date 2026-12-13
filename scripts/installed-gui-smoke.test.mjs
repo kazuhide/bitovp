@@ -2420,6 +2420,7 @@ test("a process being up is insufficient without all worker queue registrations"
 		"vmafRunner",
 		"feederManager",
 		"storageInspect",
+		"vodInputPreview",
 		"notify",
 		"verifiedWebhook",
 		"startupProbe",

@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import {
+	type Ref,
+	useEffect,
+	useImperativeHandle,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
 import type { PublicBandingAssessment } from "@/lib/server/banding-public";
@@ -12,10 +18,24 @@ type Interval = Pick<
 >;
 type Status = "loading" | "playing" | "paused" | "ended" | "error";
 type Failure = "timing" | "range" | "media";
-type Actions = { play: () => void; pause: () => void; replay: () => void };
+export type IntervalTransport = { seek: (seconds: number) => boolean };
+type Actions = IntervalTransport & {
+	step: (delta: number) => void;
+	play: () => void;
+	pause: () => void;
+	replay: () => void;
+};
 
 /** Each mount owns one measured object and establishes its clock before any seek. */
-function useIntervalVideo(url: string, range: Interval) {
+function useIntervalVideo(
+	url: string,
+	range: Interval,
+	onPosition?: (seconds: number) => void,
+) {
+	const report = useRef(onPosition);
+	useEffect(() => {
+		report.current = onPosition;
+	}, [onPosition]);
 	const videoRef = useRef<HTMLVideoElement>(null);
 	const actions = useRef<Actions | null>(null);
 	const [status, setStatus] = useState<Status>("loading");
@@ -52,6 +72,8 @@ function useIntervalVideo(url: string, range: Interval) {
 		}
 		function bound() {
 			if (origin === undefined || disposed || failed || pendingPlay) return;
+			if (video.currentTime >= start)
+				report.current?.(Math.min(end, video.currentTime) - origin);
 			if (video.currentTime >= end) {
 				pause("ended");
 				// The end is exclusive. Browser seeking is approximate, not frame-exact.
@@ -144,6 +166,33 @@ function useIntervalVideo(url: string, range: Interval) {
 		for (const [name, listener] of Object.entries(listeners))
 			video.addEventListener(name, listener);
 		actions.current = {
+			step: (delta) => {
+				if (origin === undefined) return;
+				actions.current?.seek(
+					Math.max(
+						range.startSeconds,
+						Math.min(
+							range.endSeconds - 0.000001,
+							video.currentTime - origin + delta,
+						),
+					),
+				);
+			},
+			seek: (seconds) => {
+				if (
+					disposed ||
+					failed ||
+					origin === undefined ||
+					pendingPlay ||
+					!Number.isFinite(seconds) ||
+					seconds < range.startSeconds ||
+					seconds >= range.endSeconds
+				)
+					return false;
+				pause();
+				video.currentTime = origin + seconds;
+				return true;
+			},
 			pause: () => pause(),
 			replay: seekAndPlay,
 			play: () => {
@@ -206,15 +255,30 @@ export function BandingIntervalPlayer({
 	range,
 	onClose,
 	ariaLabel,
+	transport,
+	onPosition,
+	frameInterval,
 }: {
 	url: string;
 	label: string;
 	range: Interval;
 	onClose: () => void;
 	ariaLabel?: string;
+	transport?: Ref<IntervalTransport>;
+	onPosition?: (seconds: number) => void;
+	frameInterval?: number;
 }) {
 	const { t } = useT();
-	const { videoRef, actions, status, failure } = useIntervalVideo(url, range);
+	const { videoRef, actions, status, failure } = useIntervalVideo(
+		url,
+		range,
+		onPosition,
+	);
+	useImperativeHandle(
+		transport,
+		() => ({ seek: (seconds) => actions.current?.seek(seconds) ?? false }),
+		[actions],
+	);
 	const section = useRef<HTMLElement>(null);
 	useEffect(() => section.current?.focus(), []);
 	return (
@@ -266,6 +330,25 @@ export function BandingIntervalPlayer({
 				>
 					{t("banding.previewReplay")}
 				</Button>
+				{frameInterval && frameInterval > 0
+					? ([-1, 1] as const).map((direction) => (
+							<Button
+								key={direction}
+								title={t("fileQc.studio.stepHint")}
+								aria-label={t(
+									direction === -1
+										? "fileQc.studio.stepBack"
+										: "fileQc.studio.stepForward",
+								)}
+								variant="secondary"
+								size="sm"
+								disabled={status === "loading" || status === "error"}
+								onClick={() => actions.current?.step(direction * frameInterval)}
+							>
+								{direction === -1 ? "−1 f" : "+1 f"}
+							</Button>
+						))
+					: null}
 			</div>
 			{status === "loading" ? (
 				<p role="status" className="text-sm text-zinc-400">

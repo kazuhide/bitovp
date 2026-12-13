@@ -10,9 +10,11 @@ tags: [aisa, live, preview]
 
 通常の Live 作成画面 `/live/new` の設定に AISA 解析の有効化を追加する。作成、一覧 `/live`、チャンネル詳細 `/live/[id]`、実行履歴を共通にし、AISA 専用の作成フローや上部の3つの切り替えリンクは設けない。解析がある実行には、利用を許可した本人だけに key moments、日本語訳、サムネイルと区間再生を表示する。
 
-## 単一管理者への限定
+## 組織と管理者ロールによる制御
 
-server設定 `BITOVP_AISA_LIVE_PREVIEW=true` と `BITOVP_AISA_LIVE_PREVIEW_USER_ID=<本人のUUID>` を両方満たす場合だけ公開する。現在のusers認証で毎回解決した本人セッションのactor/effective user IDが設定値と一致し、ADMIN membershipがあり、impersonation中ではないことを確認する。他のADMIN、OPERATOR、VIEWER、API token、legacy password/noneは許可しない。設定不在・不正は全員拒否する。SDKを使うworkerの永続run処理とHTTPユーザーの許可判定は分ける。
+サーバーで `BITOVP_AISA_LIVE_PREVIEW=true` とし、`BITOVP_AISA_LIVE_ORGANIZATION_IDS` に許可する組織の UUID をカンマ区切りで指定する。現在の組織で ADMIN の本人だけが利用できる。全要素の UUID を検査し、1件でも不正なら全員拒否する。組織指定がある場合は旧設定で対象外の組織に入れない。組織リストが空の既存環境では `BITOVP_AISA_LIVE_PREVIEW_USER_ID` の単一管理者設定を引き続き使う。
+
+users 認証で現在の actor と effective user の一致を確認し、代理操作中、OPERATOR、VIEWER、API token、password、none は拒否する。作成画面と詳細画面ではサーバーが許可した本人と組織をセッション再取得後にも照合する。SDKを使うworkerの永続run処理とHTTPユーザーの許可判定は分ける。
 
 作成wizard・旧リンク・SSR/RSC、専用APIの全read/write、録画と子media、翻訳・import、通常channelのAISA作成/操作、AISA保存preset、AISA監査ログを同じserver policyで保護する。AISA対象の対応済みruntime挿入・停止と予約の登録/解除にも本人確認を適用する。通常Liveの状態・Heartbeat等は従来の権限で表示するが、非本人向けchannel/run DTOにはAnalysis ID・snapshot・接続情報を含めない。画面の表示にはserverの許可と現在の本人セッションの一致も必要とし、以前のADMINのcacheだけでは許可しない。
 

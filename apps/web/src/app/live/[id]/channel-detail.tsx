@@ -137,12 +137,13 @@ type ChannelDetailProps = {
 	initialAisaRun?: AisaSelectedRun;
 	initialHeartbeatCorrelation?: HeartbeatCorrelation;
 	aisaFeatureUserId?: string;
+	aisaFeatureOrganizationId?: string;
 };
 
 export function ChannelDetail(props: ChannelDetailProps) {
 	return (
 		<ChannelConsole
-			key={`${props.id}:${props.initialAisaRun?.id ?? "latest"}`}
+			key={`${props.aisaFeatureOrganizationId}:${props.aisaFeatureUserId}:${props.id}:${props.initialAisaRun?.id ?? "latest"}`}
 			{...props}
 		/>
 	);
@@ -155,6 +156,7 @@ function ChannelConsole({
 	initialAisaRun,
 	initialHeartbeatCorrelation,
 	aisaFeatureUserId,
+	aisaFeatureOrganizationId,
 }: ChannelDetailProps) {
 	const { t } = useT();
 	const router = useRouter();
@@ -363,6 +365,8 @@ function ChannelConsole({
 		technicalSession.data?.mode === "users" &&
 		technicalSession.data.authenticated === true &&
 		technicalSession.data.role === "ADMIN" &&
+		Boolean(aisaFeatureOrganizationId) &&
+		technicalSession.data.organizationId === aisaFeatureOrganizationId &&
 		technicalSession.data.isImpersonating === false &&
 		technicalSession.data.effectiveUserId === aisaFeatureUserId &&
 		technicalSession.data.actorUserId === aisaFeatureUserId;

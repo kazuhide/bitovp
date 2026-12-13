@@ -22,7 +22,13 @@ import { LiveWizard as LiveWizardBase } from "./live-wizard";
 
 const ownerId = "00000000-0000-4000-8000-000000000099";
 function LiveWizard(props: NonNullable<Parameters<typeof LiveWizardBase>[0]>) {
-	return <LiveWizardBase aisaFeatureUserId={ownerId} {...props} />;
+	return (
+		<LiveWizardBase
+			aisaFeatureOrganizationId="org"
+			aisaFeatureUserId={ownerId}
+			{...props}
+		/>
+	);
 }
 
 beforeEach(() => {
@@ -484,4 +490,15 @@ it("places key moment start options in Encoding and links to its output settings
 		"00000000-0000-4000-8000-000000000012",
 	);
 	expect(steps()).toHaveLength(8);
+});
+
+it("hides analysis after an organization switch by the same administrator", async () => {
+	renderWithQuery(
+		<LiveWizard aisaPreviewEnabled aisaFeatureOrganizationId="different-org" />,
+	);
+	await showStep(5);
+	expect(
+		screen.queryByLabelText("Detect key moments automatically"),
+	).toBeNull();
+	expect(screen.getByRole("heading", { name: "Auto-restart" })).toBeVisible();
 });

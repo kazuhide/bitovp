@@ -15,6 +15,7 @@ import {
 	vi,
 } from "vitest";
 import { POST as reset } from "@/app/api/admin/reset/route";
+import { POST as retry } from "@/app/api/encoding-jobs/[id]/retry/route";
 import { POST as issue } from "@/app/api/watch-rules/[id]/event-token/route";
 import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
 import {
@@ -27,6 +28,12 @@ const scope = vi.hoisted(() => ({
 	app: undefined as AppPrismaClient | undefined,
 	prisma: undefined as AppPrismaClient | undefined,
 	role: "OPERATOR",
+	enqueue: vi.fn(),
+}));
+
+vi.mock("@/lib/server/queue", async (original) => ({
+	...(await original<typeof import("@/lib/server/queue")>()),
+	getOrchestratorQueue: () => ({ add: scope.enqueue }),
 }));
 
 vi.mock("@bitovp/db", async (original) => {
@@ -109,6 +116,56 @@ describe.runIf(appUrl && adminUrl)(
 			});
 		}
 
+		function retryJob(jobId: string) {
+			return retry(new Request("http://test/retry", { method: "POST" }), {
+				params: Promise.resolve({ id: jobId }),
+			});
+		}
+
+		async function checkPollRetryOrder() {
+			const poll = await prisma.watchRule.create({
+				data: {
+					name: randomUUID(),
+					credentialId,
+					presetId,
+					bucket: "source-bucket",
+					outputPrefixTemplate: "out/{uuid}",
+				},
+			});
+			// Legacy re-arms created in the same millisecond, including a
+			// nested attempt and another upload with a similar size:mtime.
+			const createdAt = new Date();
+			async function failed(contentId: string) {
+				const job = await prisma.encodingJob.create({
+					data: { name: contentId, plan: {}, status: "ERROR" },
+				});
+				await prisma.watchedObject.create({
+					data: {
+						watchRuleId: poll.id,
+						objectKey: "in/sample.mp4",
+						contentId,
+						createdAt,
+						encodingJobId: job.id,
+						state: "ERROR",
+					},
+				});
+				return job.id;
+			}
+			const older = await failed("10:1#rearm-13");
+			const latest = await failed("10:1#rearm-11#rearm-14");
+			const distinct = await failed("10:10");
+			expect((await retryJob(older)).status).toBe(409);
+			expect((await retryJob(latest)).status).toBe(200);
+			await prisma.encodingJob.update({
+				where: { id: latest },
+				data: { status: "FINISHED" },
+			});
+			expect((await retryJob(older)).status).toBe(409);
+			const ambiguous = await failed("10:1#rearm-12#rearm-14");
+			expect((await retryJob(ambiguous)).status).toBe(409);
+			expect((await retryJob(distinct)).status).toBe(200);
+		}
+
 		function submitWithoutRedis(objectId: string) {
 			return prisma.$transaction(async (tx) => {
 				const job = await tx.encodingJob.create({
@@ -181,6 +238,7 @@ describe.runIf(appUrl && adminUrl)(
 		});
 
 		afterAll(async () => {
+			vi.unstubAllEnvs();
 			try {
 				if (!admin) return;
 				await prisma?.encodingJob.deleteMany();
@@ -429,11 +487,19 @@ describe.runIf(appUrl && adminUrl)(
 			).toBe(0);
 		});
 
-		it("admits only one concurrent re-arm and preserves its S3 object identity", async () => {
+		it("serializes re-arm and linked retry for event and poll uploads and preserves S3 identity", async () => {
+			vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 			expect((await send({ Records: [mainRecord] })).status).toBe(202);
 			const source = await prisma.watchedObject.findFirstOrThrow({
 				where: { watchRuleId: id },
 			});
+			const failed = await submitWithoutRedis(source.id);
+			const failJob = () =>
+				prisma.encodingJob.update({
+					where: { id: failed.id },
+					data: { status: "ERROR" },
+				});
+			await failJob();
 			await prisma.watchedObject.update({
 				where: { id: source.id },
 				data: { state: "ERROR" },
@@ -447,6 +513,16 @@ describe.runIf(appUrl && adminUrl)(
 					}),
 					{ params: Promise.resolve({ id }) },
 				);
+			// An ERROR receipt can still refer to an active manual retry.
+			expect((await retryJob(failed.id)).status).toBe(200);
+			expect(scope.enqueue).toHaveBeenCalledTimes(1);
+			expect((await request()).status).toBe(409);
+			await prisma.encodingJob.update({
+				where: { id: failed.id },
+				data: { status: "RUNNING" },
+			});
+			expect((await request()).status).toBe(409);
+			await failJob();
 			let now = Date.now();
 			// Distinct suffixes make the rule lock responsible for deduplication.
 			const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
@@ -475,7 +551,10 @@ describe.runIf(appUrl && adminUrl)(
 				},
 			});
 
+			expect((await retryJob(failed.id)).status).toBe(409);
 			const queued = await submitWithoutRedis(receipt.id);
+			expect((await retryJob(failed.id)).status).toBe(409);
+			expect(scope.enqueue).toHaveBeenCalledTimes(1);
 			const deletedRule = await removeRule();
 			expect(deletedRule.status).toBe(409);
 			expect(await deletedRule.json()).toMatchObject({
@@ -518,7 +597,20 @@ describe.runIf(appUrl && adminUrl)(
 				await prisma.watchedObject.findUnique({ where: { id: receipt.id } }),
 			).toBeNull();
 
-			const started = await submitWithoutRedis(source.id);
+			// With only the original failed receipt left, either operation can
+			// win. Only one can commit an admission for this upload.
+			const [armed, retried] = await Promise.all([
+				request(),
+				retryJob(failed.id),
+			]);
+			expect([
+				[201, 409],
+				[409, 200],
+			]).toContainEqual([armed.status, retried.status]);
+			expect(scope.enqueue).toHaveBeenCalledTimes(retried.ok ? 2 : 1);
+			const started = retried.ok
+				? failed
+				: await submitWithoutRedis((await armed.json()).id);
 			await prisma.encodingJob.update({
 				where: { id: started.id },
 				data: { status: "RUNNING" },
@@ -527,6 +619,7 @@ describe.runIf(appUrl && adminUrl)(
 			expect(
 				await prisma.encodingJob.findUnique({ where: { id: started.id } }),
 			).toMatchObject({ status: "RUNNING" });
+			await checkPollRetryOrder();
 		});
 	},
 );

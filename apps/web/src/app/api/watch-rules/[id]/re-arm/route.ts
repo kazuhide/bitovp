@@ -9,6 +9,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import { latestWatchRearm, pendingWatchWork } from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -87,14 +88,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 					where: {
 						watchRuleId: id,
 						objectKey: source.objectKey,
-						OR: [
-							{ state: { in: ["SEEN", "STABLE"] } },
-							{ state: "SUBMITTED", encodingJobId: null },
-							{
-								state: "SUBMITTED",
-								encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } },
-							},
-						],
+						...pendingWatchWork,
 					},
 					select: { id: true, state: true },
 				});
@@ -104,11 +98,18 @@ export async function POST(req: Request, { params }: RouteParams) {
 						`This object already has a ${pending.state} row pending or in flight — re-arming again would bill twice for one file`,
 					);
 				}
+				// Transaction start time can precede the previous lock holder.
+				// Give each successful re-arm of this upload a strict order.
+				const previous = await latestWatchRearm(tx, source);
+				const now = Date.now();
 				const bumped = await tx.watchedObject.create({
 					data: {
 						watchRuleId: id,
 						objectKey: source.objectKey,
-						contentId: `${source.contentId}#rearm-${Date.now()}`,
+						contentId: `${source.contentId}#rearm-${now}`,
+						createdAt: new Date(
+							Math.max(now, (previous?.createdAt.getTime() ?? 0) + 1),
+						),
 						state: "STABLE",
 						size: source.size,
 						mtimeMs: source.mtimeMs,

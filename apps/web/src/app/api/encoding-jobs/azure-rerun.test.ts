@@ -162,7 +162,13 @@ it.each([
 	if (!output) throw new Error("Expected a retained output");
 	output.status = "DONE";
 	output.resourceId = "created";
-	source.mockResolvedValueOnce({ id, plan, status: "ERROR", stepLog });
+	source.mockResolvedValueOnce({
+		id,
+		plan,
+		status: "ERROR",
+		stepLog,
+		watchedObjects: [],
+	});
 	updateMany.mockResolvedValue({ count: 1 });
 	const response = await retry(request(), params);
 	expect(create).not.toHaveBeenCalled();
@@ -197,7 +203,13 @@ it.each([
 			refs: {},
 		},
 	];
-	source.mockResolvedValue({ id, plan, status: "ERROR", stepLog });
+	source.mockResolvedValue({
+		id,
+		plan,
+		status: "ERROR",
+		stepLog,
+		watchedObjects: [],
+	});
 	credentials.mockResolvedValue(azureCredentials("changed"));
 	updateMany.mockResolvedValue({ count: 1 });
 	const resume = await retry(request(), params);

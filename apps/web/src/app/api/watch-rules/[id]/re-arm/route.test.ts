@@ -125,14 +125,39 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		expect(res.status).toBe(409);
 		expect((await res.json()).error).toContain("bill twice");
 		expect(objectCreate).not.toHaveBeenCalled();
-		// And the dedup probe carried the money-relevant predicate: pending
-		// states OR an unlinked/active SUBMITTED row.
+		// The linked job can be retried even after a failed queue handoff
+		// left the receipt in ERROR.
 		const where = objectFindFirst.mock.calls[1]?.[0]?.where as {
 			objectKey: string;
 			OR: unknown[];
 		};
 		expect(where.objectKey).toBe("in/show.mp4");
-		expect(where.OR).toHaveLength(3);
+		expect(where.OR).toEqual([
+			{ state: { in: ["SEEN", "STABLE"] } },
+			{ state: "SUBMITTED", encodingJobId: null },
+			{ encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } } },
+		]);
+	});
+
+	it("orders nested re-arms after the latest sibling even if the clock repeats", async () => {
+		const prior = new Date(Date.now() + 60_000);
+		objectFindFirst
+			.mockReset()
+			.mockResolvedValueOnce({
+				...SOURCE,
+				contentId: `${SOURCE.contentId}#rearm-11#rearm-12`,
+			})
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce({ id: "sibling", createdAt: prior });
+		expect((await post()).status).toBe(201);
+		expect(objectFindFirst.mock.calls[2]?.[0].where).toEqual({
+			watchRuleId: RULE_ID,
+			objectKey: SOURCE.objectKey,
+			contentId: { startsWith: `${SOURCE.contentId}#rearm-` },
+		});
+		expect(objectCreate.mock.calls[0]?.[0].data.createdAt).toEqual(
+			new Date(prior.getTime() + 1),
+		);
 	});
 
 	it("409 when the bump suffix matches a historical attempt", async () => {

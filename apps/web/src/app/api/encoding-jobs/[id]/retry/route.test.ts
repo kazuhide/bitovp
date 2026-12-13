@@ -14,11 +14,28 @@ const findPreset = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
 const queueAdd = vi.fn();
+const lockRule = vi.fn();
+const findReceipt = vi.fn();
+const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
+	run({
+		$queryRaw: lockRule,
+		watchedObject: { findFirst: findReceipt, findMany: async () => [] },
+		encodingJob: { updateMany },
+	}),
+);
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
-			encodingJob: { findUnique, updateMany, update },
+			encodingJob: {
+				findUnique: async (args: unknown) => {
+					const row = await findUnique(args);
+					return row && { watchedObjects: [], ...row };
+				},
+				updateMany,
+				update,
+			},
+			$transaction: transaction,
 			preset: { findFirst: findPreset },
 		},
 	}),
@@ -163,6 +180,83 @@ afterEach(() => {
 
 describe("POST /api/encoding-jobs/[id]/retry", () => {
 	it.each([
+		"deleted rule",
+		"lost link",
+		"completed re-arm",
+		"active sibling",
+		"latest failure",
+	] as const)("checks the current watch upload under its tenant rule lock before claiming a retry (%s)", async (scenario) => {
+		const organizationId = "00000000-0000-4000-8000-0000000000bb";
+		const watchRuleId = "00000000-0000-4000-8000-0000000000cc";
+		const link = { id: "00000000-0000-4000-8000-0000000000dd", watchRuleId };
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			organizationId,
+			watchedObjects: [link],
+			status: "ERROR",
+			queueGeneration: 2,
+			stepLog: [],
+		});
+		lockRule.mockResolvedValueOnce(
+			scenario === "deleted rule" ? [] : [{ id: watchRuleId }],
+		);
+		const source = {
+			watchRuleId,
+			objectKey: "in/one.mp4",
+			contentId: "200:99#rearm-1#rearm-2",
+			createdAt: new Date(2),
+		};
+		findReceipt
+			.mockReset()
+			.mockResolvedValueOnce(scenario === "lost link" ? null : source)
+			.mockResolvedValueOnce({
+				createdAt: new Date(scenario === "completed re-arm" ? 3 : 2),
+			})
+			.mockResolvedValueOnce(
+				scenario === "active sibling" ? { id: "older" } : null,
+			);
+		const response = await POST(req(), params);
+		const [sql, rule, tenant] = lockRule.mock.calls[0] as [
+			TemplateStringsArray,
+			string,
+			string,
+		];
+		expect(sql.join("")).toContain("FOR UPDATE");
+		expect([rule, tenant]).toEqual([watchRuleId, organizationId]);
+		expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		if (scenario !== "deleted rule") {
+			expect(findReceipt.mock.calls[0]?.[0].where).toEqual({
+				...link,
+				organizationId,
+				encodingJobId: ID,
+			});
+		}
+		if (scenario !== "latest failure") {
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				details: { code: "WATCH_UPLOAD_CHANGED" },
+			});
+			expect(updateMany).not.toHaveBeenCalled();
+			expect(queueAdd).not.toHaveBeenCalled();
+			return;
+		}
+		expect(response.status).toBe(200);
+		expect(findReceipt.mock.calls[1]?.[0].where).toEqual({
+			watchRuleId,
+			objectKey: source.objectKey,
+			contentId: { startsWith: "200:99#rearm-" },
+		});
+		expect(updateMany.mock.calls[0]?.[0].where).toMatchObject({
+			id: ID,
+			queueGeneration: 2,
+			watchedObjects: { some: { id: link.id } },
+		});
+		expect(queueAdd).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
 		"S3",
 		"GCS",
 		"malformed plan",
@@ -297,6 +391,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			stepLog: failedStart,
 		});
 		expect((await POST(req(), params)).status).toBe(200);
+		expect(transaction).not.toHaveBeenCalled();
 		expect(updateMany).toHaveBeenCalledOnce();
 		expect(queueAdd).toHaveBeenCalledOnce();
 	});

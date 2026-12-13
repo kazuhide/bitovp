@@ -313,7 +313,8 @@ database before sending the job to the queue. If the queue reply is lost,
 open the linked job first. A queued or running job may already be processing
 the upload. If the job reports an enqueue failure, check its status and use
 the existing job’s retry action. Re-arming the upload requests another encode
-and can incur a second charge.
+and can incur a second charge. Once you re-arm an upload, only its latest
+job can be retried.
 
 ### S3 events with AWS Lambda
 

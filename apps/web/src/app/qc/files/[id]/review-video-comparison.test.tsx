@@ -47,7 +47,12 @@ it("requests separate bound sources after retry and keeps time controls without 
 	const dispose = vi.fn(),
 		seek = vi.fn(() => true);
 	connect.mockImplementation((_a, _b, _data, _range, _initial, report) => {
-		report({ status: "paused", seconds: 2, deltaMs: null });
+		report({
+			status: "paused",
+			seconds: 2,
+			deltaMs: null,
+			origins: { input: 0, output: 0 },
+		});
 		return { setLoop: vi.fn(), dispose, seek };
 	});
 	const view = renderWithQuery(<ReviewVideoComparison {...props} />);

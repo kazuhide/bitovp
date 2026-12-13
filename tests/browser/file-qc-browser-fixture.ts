@@ -170,6 +170,16 @@ async function verifyVideoComparison(
 	const videos = panel.locator("video");
 	await expect(videos).toHaveCount(2);
 	await expectComparisonFrame(panel, 15, PREVIEW.startSeconds * 1000);
+	const scopes = panel.getByRole("region", { name: "Video scopes" });
+	const inspectFrames = scopes.getByRole("button", {
+		name: "Video scopes",
+		exact: true,
+	});
+	await inspectFrames.click();
+	for (const name of ["Luma waveform", "RGB histogram", "A/B difference"]) {
+		await expect(scopes.getByRole("img", { name, exact: true })).toBeVisible();
+	}
+	await inspectFrames.click();
 	await next.click();
 	await expectComparisonFrame(panel, 16, 550);
 	const wipe = panel.getByRole("slider", { name: "Wipe position" });
@@ -722,7 +732,18 @@ export async function verifyFileQcBrowser(
 				lastPts: 45568,
 				cadenceTicks: 512,
 			},
-			audio: [{ index: 1, codec: "aac", channels: 2, sampleRate: 48000 }],
+			audio: [
+				{
+					index: 1,
+					codec: "aac",
+					channels: 2,
+					sampleRate: 48000,
+					startMs: 0,
+					durationMs: 3000,
+					isDolbyE: false,
+					skipAudioAnalysis: false,
+				},
+			],
 			video: [
 				{
 					index: 0,
@@ -788,10 +809,23 @@ export async function verifyFileQcBrowser(
 			progress: { ended: true },
 			processErrors: { count: 0 },
 			durationMs: 3000,
-			truncated: { samples: 0 },
+			decodeErrors: { count: 0 },
+			truncated: {
+				stderrLines: 0,
+				progressLines: 0,
+				phaseLines: 0,
+				intervals: 0,
+				intervalEdges: 0,
+				samples: 0,
+				filterInstances: 0,
+			},
 			audio: [
 				{
 					track: { stream: 1, isDolbyE: false },
+					observedEndMs: 3000,
+					overall: { sampleCount: 144000 },
+					openSilenceAtMs: null,
+					silence: [{ startMs: 710, endMs: 810 }],
 					loudnessSampleCount: loudness.length,
 					phaseSampleCount: phase.length,
 					loudness: { integratedCentiLufs: -2310, truePeakCentiDbTp: -190 },
@@ -972,6 +1006,21 @@ COMMIT;`);
 		await expect(subtitles.locator('button[aria-current="time"]')).toHaveCount(
 			2,
 		);
+		const sync = page.getByRole("region", { name: "Audio sync" });
+		const inspectSync = sync.getByRole("button", {
+			name: "Audio sync",
+			exact: true,
+		});
+		await inspectSync.click();
+		await sync
+			.getByRole("button", { name: "Jump to cue #1 at 00:00:00.710" })
+			.click();
+		await expect(slider).toHaveValue("710");
+		await inspectSync.click();
+		await subtitles
+			.getByRole("button", { name: "Readability", exact: true })
+			.click();
+		await expect(subtitles.getByText("Too short · 500 ms")).toBeVisible();
 		const html = (
 			await download(
 				page,
@@ -979,7 +1028,8 @@ COMMIT;`);
 				".html",
 			)
 		).toString("utf8");
-		expect(html).toContain("Local subtitle timing");
+		expect(html).toContain("Local subtitle timing and readability");
+		expect(html).toContain("Fast reading");
 		expect(html).toContain("Overlap");
 		expect(html).toContain("Past end");
 		expect(html).toContain("00:00:03.001");

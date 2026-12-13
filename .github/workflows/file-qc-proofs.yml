@@ -18,6 +18,8 @@ on:
       - apps/web/src/app/qc/files/*/review-frames.ts
       - apps/web/src/app/qc/files/*/review-coverage.ts
       - apps/web/src/app/qc/files/*/subtitle-timing.ts
+      - apps/web/src/app/qc/files/*/review-measures.ts
+      - apps/web/src/app/qc/files/*/subtitle-reading.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
   push:
@@ -38,6 +40,8 @@ on:
       - apps/web/src/app/qc/files/*/review-frames.ts
       - apps/web/src/app/qc/files/*/review-coverage.ts
       - apps/web/src/app/qc/files/*/subtitle-timing.ts
+      - apps/web/src/app/qc/files/*/review-measures.ts
+      - apps/web/src/app/qc/files/*/subtitle-reading.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
 

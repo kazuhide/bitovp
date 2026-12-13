@@ -80,7 +80,8 @@ export function SubtitleLane({
 			const right = position(Math.min(domain.to, cue.to), domain) * 10;
 			const path = `M${left.toFixed(3)} 0H${right.toFixed(3)}`;
 			cues.push(path);
-			if (cue.overlap || cue.overrun) issues.push(path);
+			if (cue.overlap || cue.overrun || cue.reading?.issues.length)
+				issues.push(path);
 		}
 		return { normal: cues.join(""), flagged: issues.join("") };
 	}, [track, domain]);

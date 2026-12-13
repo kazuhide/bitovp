@@ -132,6 +132,9 @@ export async function publishPackage(
 		receipts.push({
 			reportId: item.reportId,
 			profileDigest: item.profileDigest,
+			width: track.width,
+			height: track.height,
+			frameCount: track.frameCount,
 			bytes,
 			sha256,
 			duration,

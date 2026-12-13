@@ -1706,6 +1706,9 @@ export type FileQcPackageRendition = {
 	profileDigest: string;
 	sha256: string;
 	bytes: number;
+	width: number;
+	height: number;
+	frameCount: number;
 	timescale: number;
 	duration: number;
 };
@@ -1791,6 +1794,13 @@ export async function assertFileQcPackageReady(
 				if (row.id === referenceId) continue;
 				const item = renditions.find((r) => r.reportId === row.id);
 				const output = timeline(row);
+				// A stale avc1 sample entry can disagree with the measured
+				// picture even when the file decodes without errors.
+				const video = jsonRecord(row.structuralProbe)?.video;
+				const picture =
+					Array.isArray(video) && video.length === 1
+						? jsonRecord(video[0])
+						: undefined;
 				if (
 					!item ||
 					row.direction !== "OUTPUT" ||
@@ -1799,6 +1809,13 @@ export async function assertFileQcPackageReady(
 					item.profileDigest !== target.profileDigest ||
 					item.bytes !== source.size ||
 					!output?.cadenceTicks ||
+					!picture ||
+					picture.attachedPicture !== false ||
+					picture.codec !== "h264" ||
+					picture.index !== output.streamIndex ||
+					picture.width !== item.width ||
+					picture.height !== item.height ||
+					output.frameCount !== item.frameCount ||
 					output.firstPts !== 0 ||
 					BigInt(item.duration) * BigInt(output.timeBase.den) !==
 						BigInt(item.timescale) *

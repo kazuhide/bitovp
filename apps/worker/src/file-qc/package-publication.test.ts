@@ -63,6 +63,7 @@ function sample(
 	function moof(offset: number) {
 		return box(
 			"moof",
+			box("mfhd", word(0), word(1)),
 			box(
 				"traf",
 				box("tfhd", word(0x20000), word(1)),
@@ -95,7 +96,18 @@ function sample(
 					word(version << 24),
 					Buffer.alloc(8 + version * 8),
 					word(1),
-					Buffer.alloc(68 + 4 * version),
+					Buffer.alloc(24 + 4 * version),
+					word(65536),
+					word(0),
+					word(0),
+					word(0),
+					word(65536),
+					word(0),
+					word(0),
+					word(0),
+					word(0x40000000),
+					word(320 * 65536),
+					word(180 * 65536),
 				),
 				media,
 				...(edit
@@ -191,6 +203,10 @@ it.each([
 	);
 	expect(result.state).toBe("PUBLISHED");
 	expect(authorize.mock.calls.length).toBeGreaterThanOrEqual(2);
+	expect(authorize).toHaveBeenCalledWith([
+		expect.objectContaining({ width: 320, height: 180, frameCount: 1 }),
+		expect.objectContaining({ width: 320, height: 180, frameCount: 1 }),
+	]);
 	for (const i of [0, 1])
 		expect(
 			Buffer.concat([
@@ -311,6 +327,12 @@ it("derives peak HLS bitrate from contiguous target-duration windows", () => {
 it("requires an independent IDR sample and matching sizes, offsets, timing and track IDs even for SAP segments", async () => {
 	const path = join(directory, "video1.mp4");
 	for (const [name, delta, value] of [
+		["mfhd", 0, 0x66726565],
+		["mfhd", 4, 1],
+		["mfhd", 8, 0],
+		["mfhd", 8, 2],
+		["avc1", 28, 0x050002d0],
+		["tfdt", 4, 1],
 		["trun", 16, 0x02010000],
 		["trun", 16, 0x01000000],
 		["trun", 12, 1],

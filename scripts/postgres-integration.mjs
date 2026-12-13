@@ -84,7 +84,7 @@ export const GROUPS = [
 			"src/alerts/engine-locking.integration.test.ts": 3,
 			"src/live/poll-transition-locking.integration.test.ts": 11,
 			"src/live/owned-transition-locking.integration.test.ts": 251,
-			"src/watch/sweep.capacity.integration.test.ts": 19,
+			"src/watch/sweep.capacity.integration.test.ts": 21,
 			"src/library-editing/derivatives.integration.test.ts": 8,
 			"src/library-editing/media-task-sweep.integration.test.ts": 5,
 			"src/library-editing/generation.integration.test.ts": 9,

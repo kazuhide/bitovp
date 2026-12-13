@@ -3,6 +3,7 @@ import {
 	type AppTransactionClient,
 	autoTriggerKey,
 	type Prisma,
+	watchMeasurementOutput,
 } from "@bitovp/db";
 
 export type MeasurementOwner = {
@@ -63,6 +64,10 @@ function ownsMeasurement(owner: MeasurementOwner, requireReceipt: boolean) {
 	} satisfies Prisma.EncodingJobWhereInput;
 }
 
+async function lockParent(tx: AppTransactionClient, id: string) {
+	await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE`;
+}
+
 // Creation and missing-report recovery lock the same parent. Under READ
 // COMMITTED the next statement also sees reports committed while we waited.
 // No Redis, storage or provider work is performed under this lock.
@@ -73,7 +78,7 @@ export async function withLockedMeasurementParent<T>(
 ) {
 	return prisma.$transaction(
 		async (tx) => {
-			await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE`;
+			await lockParent(tx, id);
 			return write(tx);
 		},
 		{ isolationLevel: "ReadCommitted" },
@@ -88,43 +93,60 @@ export async function createMeasurement(
 ) {
 	const requireReceipt =
 		owner.watch && needsWatchReceipt(owner.status, data.params);
-	return withLockedMeasurementParent(prisma, id, async (tx) => {
-		const parent = await tx.encodingJob.findFirst({
-			where: {
-				id,
-				...ownsMeasurement(owner, requireReceipt),
-				vmafJobs: {
-					none:
-						owner.status === "AWAITING_QC"
-							? {
-									OR: [
-										{ triggerKey: autoTriggerKey(id) },
-										{ status: { in: ["PENDING", "RUNNING"] } },
-									],
-								}
-							: {},
-				},
-			},
-			select: {
-				id: true,
-				...(requireReceipt && {
-					watchedObjects: { take: 2, select: { state: true } },
-				}),
-			},
-		});
-		if (!parent) return null;
-		// A Watch marker alone cannot attest to the original upload.
-		if (requireReceipt) {
-			const receipts = parent.watchedObjects;
-			if (
-				receipts?.length !== 1 ||
-				!receipts[0] ||
-				!["SUBMITTED", "ERROR"].includes(receipts[0].state)
-			)
+	return prisma.$transaction(
+		async (tx) => {
+			// Rule first, then parent, in the same order as manual submissions.
+			// An AWAITING_QC encoding still holds the key through its active slot.
+			const output =
+				owner.watch && owner.status === "FINISHED"
+					? await watchMeasurementOutput(tx, id)
+					: undefined;
+			if (output === "superseded" || (output === "missing" && requireReceipt))
 				return null;
-		}
-		return tx.vmafJob.create({ data, select: { id: true } });
-	});
+			await lockParent(tx, id);
+			const parent = await tx.encodingJob.findFirst({
+				where: {
+					id,
+					...ownsMeasurement(owner, requireReceipt),
+					...(output === "missing" && { watchedObjects: { none: {} } }),
+					...(output === "current" && {
+						watchSourceDetached: false,
+						watchedObjects: { some: {} },
+					}),
+					vmafJobs: {
+						none:
+							owner.status === "AWAITING_QC"
+								? {
+										OR: [
+											{ triggerKey: autoTriggerKey(id) },
+											{ status: { in: ["PENDING", "RUNNING"] } },
+										],
+									}
+								: {},
+					},
+				},
+				select: {
+					id: true,
+					...(requireReceipt && {
+						watchedObjects: { take: 2, select: { state: true } },
+					}),
+				},
+			});
+			if (!parent) return null;
+			// A Watch marker alone cannot attest to the original upload.
+			if (requireReceipt) {
+				const receipts = parent.watchedObjects;
+				if (
+					receipts?.length !== 1 ||
+					!receipts[0] ||
+					!["SUBMITTED", "ERROR"].includes(receipts[0].state)
+				)
+					return null;
+			}
+			return tx.vmafJob.create({ data, select: { id: true } });
+		},
+		{ isolationLevel: "ReadCommitted" },
+	);
 }
 
 /** Bind the actual PENDING claim, including delayed queue arrivals, to the
@@ -190,14 +212,71 @@ export function watchMeasurementClaim(
 					},
 					requireReceipt,
 				),
-				...(requireReceipt &&
-					receiptId && {
-						watchedObjects: {
-							some: { id: receiptId, state: { in: ["SUBMITTED", "ERROR"] } },
-							every: { id: receiptId },
-						},
-					}),
+				// CAMBI needs no input, but a linked report still belongs to the
+				// original output. A detached report is only valid without a link.
+				...(receiptId
+					? {
+							watchSourceDetached: false,
+							watchedObjects: {
+								some: { id: receiptId, state: { in: ["SUBMITTED", "ERROR"] } },
+								every: { id: receiptId },
+							},
+						}
+					: { watchedObjects: { none: {} } }),
 			},
 		},
 	};
+}
+
+/** A finished encoding released its slot before scoring. Even if the input
+ * identity still matches, re-arm may have replaced this job's output since
+ * the report was queued. Resolve the exact owner before touching storage. */
+export async function claimMeasurement(
+	prisma: AppPrismaClient,
+	row: Parameters<typeof watchMeasurementClaim>[0] & {
+		id: string;
+		status: string;
+	},
+	params: Prisma.InputJsonObject,
+	generation: number | undefined,
+	parentStatus: string | undefined,
+): Promise<"claimed" | "unchanged" | "superseded"> {
+	const claim = watchMeasurementClaim(row, params, generation, parentStatus);
+	if (!claim) return "unchanged";
+	const where = {
+		id: row.id,
+		status: "PENDING",
+		...claim,
+	} satisfies Prisma.VmafJobWhereInput;
+	const take = async (db: Pick<AppTransactionClient, "vmafJob">) => {
+		const { count } = await db.vmafJob.updateMany({
+			where,
+			data: { status: "RUNNING", error: null },
+		});
+		return count ? ("claimed" as const) : ("unchanged" as const);
+	};
+	const id = row.encodingJobId;
+	if (generation === undefined || !id || parentStatus !== "FINISHED")
+		return take(prisma);
+	if (row.status !== "PENDING") return "unchanged";
+	return prisma.$transaction(
+		async (tx) => {
+			const output = await watchMeasurementOutput(tx, id);
+			const standalone =
+				!needsWatchReceipt("FINISHED", params) &&
+				!row.encodingJob?.watchedObjects?.length;
+			if (output === "current" || (output === "missing" && standalone))
+				return take(tx);
+			const { count } = await tx.vmafJob.updateMany({
+				where,
+				data: {
+					status: "ERROR",
+					error:
+						"The original Watch Folder output could not be confirmed. Check the latest encoding for this file.",
+				},
+			});
+			return count ? ("superseded" as const) : ("unchanged" as const);
+		},
+		{ isolationLevel: "ReadCommitted" },
+	);
 }

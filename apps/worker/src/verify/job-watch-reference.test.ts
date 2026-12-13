@@ -7,15 +7,19 @@ import {
 import { beforeEach, expect, it, vi } from "vitest";
 import base from "../../../../packages/core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json";
 import type { AdapterConfig } from "./adapters";
-import { verifyJob } from "./job";
+import { exitCodeFor, verifyJob } from "./job";
 
 const ports = vi.hoisted(() => ({
 	credentials: vi.fn(),
+	ownership: vi.fn(),
 	browser: vi.fn(),
 	reference: vi.fn(),
 	output: vi.fn(),
 }));
-vi.mock("@bitovp/db", () => ({ createCredentialStore: ports.credentials }));
+vi.mock("@bitovp/db", () => ({
+	createCredentialStore: ports.credentials,
+	watchMeasurementOutput: ports.ownership,
+}));
 vi.mock("@bitovp/core", async (original) => ({
 	...(await original<typeof import("@bitovp/core")>()),
 	cipherFromEnv: () => ({}),
@@ -60,6 +64,7 @@ const receipt = {
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	ports.ownership.mockResolvedValue("current");
 	ports.reference.mockResolvedValue(facts);
 	ports.output.mockResolvedValue({
 		height: 360,
@@ -87,7 +92,10 @@ function fixture(fields: Record<string, unknown> = {}) {
 		...fields,
 	};
 	const findMany = vi.fn(async () => [row]);
-	const encodingJob = { findMany };
+	const findFirst = vi.fn(
+		async (): Promise<{ id: string } | null> => ({ id: jobId }),
+	);
+	const encodingJob = { findMany, findFirst };
 	let inTransaction = false;
 	const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {
 		inTransaction = true;
@@ -134,7 +142,18 @@ function fixture(fields: Record<string, unknown> = {}) {
 	});
 	const run = () =>
 		verifyJob({ prisma, jobIdPrefix: jobId, ffprobePath: "unused" });
-	return { run, transaction, records, read, head, list, output, get, plan };
+	return {
+		run,
+		transaction,
+		findFirst,
+		records,
+		read,
+		head,
+		list,
+		output,
+		get,
+		plan,
+	};
 }
 
 async function expectUnverified(t: ReturnType<typeof fixture>) {
@@ -166,16 +185,75 @@ async function expectUnverified(t: ReturnType<typeof fixture>) {
 
 it.each([
 	{ watchSourceDetached: true, watchedObjects: [] },
-	{ watchSourceDetached: true, watchedObjects: [{ id: "replacement" }] },
 	{ createdBy: "worker:watch", watchedObjects: [] },
 	{ createdBy: "worker:watch-sweep", watchedObjects: [] },
-	{ watchedObjects: [{ id: "one" }, { id: "two" }] },
-])("skips a missing, detached or ambiguous Watch input without reading its current key (%#)", async (identity) => {
+])("skips a missing or detached Watch input without reading its current key (%#)", async (identity) => {
 	const t = fixture(identity);
 	await expectUnverified(t);
 	expect(t.get).not.toHaveBeenCalledWith(inputId);
 	expect(t.read).not.toHaveBeenCalled();
 	expect(t.head).not.toHaveBeenCalled();
+});
+
+it.each([
+	"superseded",
+	"missing",
+	"detached",
+	"ambiguous",
+	"during-probe",
+])("does not attribute another Watch encoding's outputs to the selected job (%s)", async (reason) => {
+	const t = fixture(
+		reason === "detached"
+			? { watchSourceDetached: true, watchedObjects: [{ id: "replacement" }] }
+			: reason === "ambiguous"
+				? { watchedObjects: [{ id: "one" }, { id: "two" }] }
+				: {},
+	);
+	if (reason === "during-probe")
+		ports.ownership
+			.mockResolvedValueOnce("current")
+			.mockResolvedValueOnce("superseded");
+	if (reason === "superseded" || reason === "missing")
+		ports.ownership.mockResolvedValueOnce(reason);
+	const result = await t.run();
+	expect(result.reference).toBeUndefined();
+	expect(result.report.checks).toEqual([
+		expect.objectContaining({ id: "hygiene:watch-output", verdict: "SKIP" }),
+	]);
+	expect(exitCodeFor(result.report).invalid).toBeTruthy();
+	if (reason === "during-probe") {
+		expect(ports.output).toHaveBeenCalled();
+		expect(ports.ownership).toHaveBeenCalledTimes(2);
+	} else {
+		expect(ports.credentials).not.toHaveBeenCalled();
+		expect(ports.browser).not.toHaveBeenCalled();
+	}
+});
+
+it.each([
+	"ERROR",
+	"CANCELED",
+	"QC_FAILED",
+])("discards Watch observations if a %s job changes attempt during verification", async (status) => {
+	const t = fixture({ status });
+	t.findFirst.mockResolvedValueOnce({ id: jobId }).mockResolvedValueOnce(null);
+	const result = await t.run();
+	expect(t.findFirst).toHaveBeenLastCalledWith({
+		where: {
+			id: jobId,
+			status,
+			queueGeneration: 1,
+			watchSourceDetached: false,
+			watchedObjects: { some: { id: receipt.id } },
+		},
+		select: { id: true },
+	});
+	expect(ports.output).toHaveBeenCalled();
+	expect(result.reference).toBeUndefined();
+	expect(result.report.checks).toEqual([
+		expect.objectContaining({ id: "hygiene:watch-output", verdict: "SKIP" }),
+	]);
+	expect(exitCodeFor(result.report).invalid).toBeTruthy();
 });
 
 it("checks both sides of a conditional GET against the committed Watch event", async () => {
@@ -184,6 +262,8 @@ it("checks both sides of a conditional GET against the committed Watch event", a
 	expect(t.transaction).toHaveBeenCalledWith(expect.any(Function), {
 		isolationLevel: "RepeatableRead",
 	});
+	expect(ports.ownership).toHaveBeenCalledTimes(2);
+	expect(ports.ownership).toHaveBeenCalledWith(expect.anything(), jobId);
 	expect(t.head).toHaveBeenCalledTimes(2);
 	expect(t.records).toHaveBeenCalledTimes(2);
 	expect(t.read).toHaveBeenCalledExactlyOnceWith({

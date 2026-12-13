@@ -123,7 +123,7 @@ import {
 	resolveLocalSelection,
 	type SelectLocalNative,
 } from "./local-selection";
-import { watchMeasurementClaim } from "./measurement";
+import { claimMeasurement } from "./measurement";
 import { isUnresolvableModel, unresolvableModelMessage } from "./model-error";
 import { NativePairRefusal, nativePair } from "./native-score";
 import {
@@ -1813,20 +1813,16 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		};
 		// Atomic claim PENDING → RUNNING — the transition is the lock (a stale
 		// duplicate matches zero rows and skips instead of re-running ffmpeg).
-		const watchClaim = watchMeasurementClaim(
+		const claim = await claimMeasurement(
+			deps.prisma,
 			row,
 			paramsAcc,
 			row.encodingJob ? watchGeneration(row.encodingJob) : undefined,
 			row.encodingJob?.status,
 		);
-		const { count } =
-			watchClaim === null
-				? { count: 0 }
-				: await deps.prisma.vmafJob.updateMany({
-						where: { id: vmafJobId, status: "PENDING", ...watchClaim },
-						data: { status: "RUNNING", error: null },
-					});
-		if (count === 0) {
+		if (claim === "superseded")
+			return { acknowledged: true, vmafJobId, status: "ERROR", results: 0 };
+		if (claim === "unchanged") {
 			// Claim-failed self-heal : a process death between
 			// markTerminal's verdict transaction and the continuation enqueue
 			// leaves this vmaf job "active" in BullMQ — the stalled redelivery

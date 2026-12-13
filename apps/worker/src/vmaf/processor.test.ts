@@ -24,7 +24,7 @@ import {
 	VMAF_SCORING_VERSION,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
-import { labManualTriggerPrefix } from "@bitovp/db";
+import { labManualTriggerPrefix, watchMeasurementOutput } from "@bitovp/db";
 import { createBrowserForCredential } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessRunner } from "../feeder/supervisor";
@@ -55,6 +55,11 @@ import { createSharedVmafExecution } from "./shared-execution";
  * JSON to the log path the argv names, an injected download no-ops, and a
  * fake prisma holds the rows in memory. Mirrors the feeder test style.
  */
+
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: vi.fn(async () => "current"),
+}));
 
 // The fixture injects download and listing implementations. A missing
 // injection must fail locally even if a new path starts opening storage.
@@ -428,10 +433,12 @@ function setup(
 		}),
 	};
 
-	// Array form only — the processor's verdict transaction passes started
-	// PrismaPromises; the fake just awaits them together.
-	const $transaction = vi.fn(async (ops: Promise<unknown>[]) =>
-		Promise.all(ops),
+	// Verdict writes use the array form. Watch output admission takes a
+	// transaction scoped to the rule check and exact report claim.
+	const $transaction = vi.fn(
+		async (
+			ops: Promise<unknown>[] | ((tx: AppPrismaClient) => Promise<unknown>),
+		) => (typeof ops === "function" ? ops(prisma) : Promise.all(ops)),
 	);
 	const prisma = {
 		vmafJob,
@@ -805,6 +812,52 @@ describe("Watch Folder reference binding", () => {
 		expect(t.findMany).not.toHaveBeenCalled();
 		expect(t.download).not.toHaveBeenCalled();
 		expect(t.cloudScore).not.toHaveBeenCalled();
+	});
+	it.each([
+		"automatic",
+		"Lab",
+		"CAMBI",
+	])("retires a superseded FINISHED Watch %s before any storage reads or scoring", async (kind) => {
+		const t = watchRun(1, true);
+		Object.assign(t.encodingJobRow ?? {}, { status: "FINISHED" });
+		if (kind !== "automatic")
+			t.job.triggerKey = `${labManualTriggerPrefix(ENCODING_JOB_ID)}1`;
+		if (kind === "CAMBI")
+			Object.assign(t.job, {
+				model: "CAMBI",
+				params: { kind: "BANDING", banding: true },
+			});
+		vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("superseded");
+		await expect(t.run()).resolves.toMatchObject({
+			status: "ERROR",
+			results: 0,
+		});
+		expect(t.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		expect(t.vmafJob.updateMany).toHaveBeenCalledExactlyOnceWith({
+			where: expect.objectContaining({
+				id: VMAF_JOB_ID,
+				status: "PENDING",
+				triggerKey: t.job.triggerKey,
+				encodingJobId: ENCODING_JOB_ID,
+				encodingJob: {
+					is: expect.objectContaining({
+						status: "FINISHED",
+						queueGeneration: 1,
+					}),
+				},
+			}),
+			data: {
+				status: "ERROR",
+				error: expect.stringContaining("original Watch Folder output"),
+			},
+		});
+		expect(t.resolveCredential).not.toHaveBeenCalled();
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.runner.run).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.encodingJobWrites).toEqual([]);
 	});
 	it("claims a stamped Watch measurement under its active parent generation and report key", async () => {
 		const t = watchRun(2, false);
@@ -6513,6 +6566,8 @@ describe("banding measurement integration", () => {
 				},
 			},
 		});
+		if (detached)
+			vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("missing");
 		Object.assign(t.encodingJobRow ?? {}, {
 			createdBy: null,
 			watchSourceDetached: detached,

@@ -27,6 +27,7 @@ import { createInboundWakePump } from "../notify/inbound-wake";
 import type { SdkOps } from "../orchestrator/sdk-ops";
 import { tenantQueue } from "../tenant/queue";
 import { runInOrganization } from "../tenant/scope";
+import { claimMeasurement, createMeasurement } from "../vmaf/measurement";
 import { watchQueueState } from "./queue-state";
 import {
 	claimStableWatchObjects,
@@ -327,6 +328,158 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			if (!job.ok) throw new Error("missing poll job");
 			return { rule, claim, job };
 		}
+		it("protects a measuring job's key in POLL and event admission while unrelated keys can still encode", async () => {
+			for (const mode of ["POLL", "AWS_S3_EVENT"] as const) {
+				const { rule, objects } = await fixture(1, ["a.mp4", "b.mp4"], mode);
+				const [original, other] = objects;
+				if (!original || !other) throw Error("Missing fixture uploads");
+				const job = await first.encodingJob.create({
+					data: {
+						name: "Synthetic watch job",
+						plan: {},
+						stepLog: {},
+						status: "FINISHED",
+						createdBy: "worker:watch-sweep",
+					},
+				});
+				await first.watchedObject.update({
+					where: { id: original.id },
+					data: { state: "SUBMITTED", encodingJobId: job.id },
+				});
+				const report = await createMeasurement(
+					first,
+					job.id,
+					{
+						watch: true,
+						status: "FINISHED",
+						queueGeneration: job.queueGeneration,
+					},
+					{
+						encodingJobId: job.id,
+						mode: "VOD",
+						status: "PENDING",
+						model: "fixture",
+					},
+				);
+				if (!report) throw Error("Missing measurement of current output");
+				const claimReport = () =>
+					claimMeasurement(
+						second,
+						{
+							id: report.id,
+							status: "PENDING",
+							mode: "VOD",
+							triggerKey: null,
+							encodingJobId: job.id,
+							encodingJob: {
+								watchSourceDetached: false,
+								watchedObjects: [{ id: original.id }],
+							},
+						},
+						{},
+						job.queueGeneration,
+						"FINISHED",
+					);
+				try {
+					expect(await claimReport()).toBe("claimed");
+					const sibling = await first.watchedObject.create({
+						data: {
+							watchRuleId: rule.id,
+							objectKey: original.objectKey,
+							contentId: `${original.contentId}#rearm-2`,
+							state: "STABLE",
+							stableCount: 2,
+							size: original.size,
+							mtimeMs: original.mtimeMs,
+							createdAt: now,
+						},
+					});
+					const reserveEvent = (objectId: string) =>
+						createWatchEncodingJob(
+							second,
+							{
+								name: "Synthetic event job",
+								status: "QUEUED",
+								plan: {},
+								stepLog: {},
+							},
+							objectId,
+							"EVENT",
+						);
+					for (const status of ["PENDING", "RUNNING"] as const) {
+						await first.vmafJob.update({
+							where: { id: report.id },
+							data: { status },
+						});
+						if (mode === "POLL") {
+							expect(
+								await claimStableWatchObjects(second, rule.id),
+							).toMatchObject([{ id: other.id }]);
+							await second.watchedObject.update({
+								where: { id: other.id },
+								data: { state: "STABLE" },
+							});
+						} else {
+							await expect(reserveEvent(sibling.id)).rejects.toThrow(
+								/claim is no longer active/,
+							);
+						}
+						expect(
+							(
+								await first.watchedObject.findUniqueOrThrow({
+									where: { id: sibling.id },
+								})
+							).state,
+						).toBe("STABLE");
+					}
+					if (mode !== "POLL") {
+						const unrelated = await reserveEvent(other.id);
+						await second.encodingJob.update({
+							where: { id: unrelated.id },
+							data: { status: "FINISHED" },
+						});
+					}
+					await first.vmafJob.update({
+						where: { id: report.id },
+						data: { status: "ERROR" },
+					});
+					if (mode === "POLL") {
+						expect(
+							await claimStableWatchObjects(second, rule.id),
+						).toMatchObject([{ id: sibling.id }]);
+						await first.watchedObject.update({
+							where: { id: sibling.id },
+							data: { state: "ERROR" },
+						});
+					} else {
+						const released = await reserveEvent(sibling.id);
+						await second.encodingJob.update({
+							where: { id: released.id },
+							data: { status: "FINISHED" },
+						});
+					}
+					// A pre-upgrade queue entry may arrive after a newer admission.
+					// It must not score the replacement even with the same upload.
+					await first.vmafJob.update({
+						where: { id: report.id },
+						data: { status: "PENDING" },
+					});
+					expect(await claimReport()).toBe("superseded");
+					expect(
+						await first.vmafJob.findUnique({ where: { id: report.id } }),
+					).toMatchObject({
+						status: "ERROR",
+						error: expect.stringContaining("original Watch Folder output"),
+					});
+				} finally {
+					await first.vmafJob.update({
+						where: { id: report.id },
+						data: { status: "ERROR" },
+					});
+					await first.vmafJob.delete({ where: { id: report.id } });
+				}
+			}
+		});
 		it("preserves a claimed, completed, canceled or retried poll job after losing the Redis acknowledgement", async () => {
 			for (const progress of [
 				{ attemptClaimedAt: now },

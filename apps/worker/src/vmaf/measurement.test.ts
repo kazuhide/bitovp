@@ -1,6 +1,12 @@
 import type { AppPrismaClient } from "@bitovp/db";
+import { watchMeasurementOutput } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { createMeasurement, watchMeasurementClaim } from "./measurement";
+
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: vi.fn(async () => "current"),
+}));
 
 const owner = { watch: true, status: "FINISHED", queueGeneration: 0 } as const;
 const reference = {
@@ -43,6 +49,7 @@ describe("Watch measurement receipt ownership", () => {
 		await expect(
 			createMeasurement(f.db, "job", owner, reference),
 		).resolves.toBeNull();
+		expect(watchMeasurementOutput).toHaveBeenCalledBefore(f.lock);
 		expect(f.lock).toHaveBeenCalledBefore(f.parent);
 		expect(f.parent).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -144,6 +151,7 @@ describe("Watch measurement receipt ownership", () => {
 			model: "CAMBI",
 			params: { kind: "BANDING" },
 		};
+		vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("missing");
 		await expect(
 			createMeasurement(f.db, "job", owner, banding),
 		).resolves.toEqual({ id: "report" });
@@ -169,7 +177,28 @@ describe("Watch measurement receipt ownership", () => {
 		};
 		expect(
 			watchMeasurementClaim(row, banding.params, 0, "FINISHED"),
-		).not.toBeNull();
+		).toMatchObject({ encodingJob: { is: { watchedObjects: { none: {} } } } });
+		expect(
+			watchMeasurementClaim(
+				{
+					...row,
+					encodingJob: {
+						watchSourceDetached: false,
+						watchedObjects: [{ id: "original" }],
+					},
+				},
+				banding.params,
+				0,
+				"FINISHED",
+			),
+		).toMatchObject({
+			encodingJob: {
+				is: {
+					watchSourceDetached: false,
+					watchedObjects: { every: { id: "original" } },
+				},
+			},
+		});
 		expect(
 			watchMeasurementClaim(row, banding.params, 0, "AWAITING_QC"),
 		).toBeNull();

@@ -41,6 +41,7 @@ import {
 	autoTriggerKey,
 	createCredentialStore,
 	createPrismaClient,
+	watchMeasurementOutput,
 } from "@bitovp/db";
 import type { BrowserCredential, ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
@@ -60,6 +61,7 @@ import {
 } from "./per-title-measurement";
 import {
 	deliveryMirrorIncompleteReason,
+	ReportBuilder,
 	type VerificationReport,
 } from "./verification-report";
 
@@ -1247,6 +1249,55 @@ export async function verifyJob(
 	// Reject retained ambiguous destinations before credentials are resolved,
 	// including the verifier's optional reference download.
 	if (expected.storageConflict) throw new Error(expected.storageConflict);
+	// A linked terminal job may have released this key to another encoding,
+	// even if its input has not changed. This read-only verifier has no queued
+	// measurement to reserve it. Check on both sides of I/O and discard all
+	// observations if ownership changed. Never hold the rule over the network.
+	const ownsOutput = async () => {
+		if (
+			!watch?.receipts?.length ||
+			!["FINISHED", "ERROR", "CANCELED", "QC_FAILED"].includes(job.status)
+		)
+			return true;
+		const receipt = watch.receipts[0];
+		if (job.watchSourceDetached || watch.receipts.length !== 1 || !receipt)
+			return false;
+		return options.prisma.$transaction(
+			async (tx) => {
+				if ((await watchMeasurementOutput(tx, job.id)) !== "current")
+					return false;
+				// A retry or QC override may also have reused the same job ID.
+				return Boolean(
+					await tx.encodingJob.findFirst({
+						where: {
+							id: job.id,
+							status: job.status,
+							queueGeneration: watch.generation,
+							watchSourceDetached: false,
+							watchedObjects: { some: { id: receipt.id } },
+						},
+						select: { id: true },
+					}),
+				);
+			},
+			{ isolationLevel: "ReadCommitted" },
+		);
+	};
+	const unconfirmedOutput = (): VerifyJobResult => {
+		const builder = new ReportBuilder();
+		builder.skip(
+			"hygiene:watch-output",
+			"hygiene",
+			"The original Watch Folder output could not be confirmed. Check the latest encoding for this file.",
+		);
+		return {
+			jobId: job.id,
+			jobName: job.name,
+			status: String(job.status),
+			report: builder.build(plan.name),
+		};
+	};
+	if (!(await ownsOutput())) return unconfirmedOutput();
 	const roleMirrors = new Set(
 		expected.deliveryMirrorOutputKeys?.filter((key) =>
 			plan.outputs.some(
@@ -1508,6 +1559,7 @@ export async function verifyJob(
 			});
 		}
 
+		if (!(await ownsOutput())) return unconfirmedOutput();
 		return {
 			jobId: job.id,
 			jobName: job.name,

@@ -8,8 +8,10 @@ import {
 } from "@bitovp/core";
 import {
 	type AppPrismaClient,
+	type AppTransactionClient,
 	type Prisma,
 	watchAzureOutputAccounts,
+	watchMeasurementReservation,
 } from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
@@ -143,6 +145,19 @@ function activeReservations(ruleId: string): Prisma.WatchedObjectWhereInput {
 			},
 		],
 	};
+}
+
+// A measurement can outlive the encoder. Its output must remain available
+// for this key, without using up a concurrent encoding slot for another key.
+async function measuringKeys(
+	db: Pick<AppTransactionClient, "watchedObject">,
+	watchRuleId: string,
+) {
+	return db.watchedObject.findMany({
+		where: { watchRuleId, ...watchMeasurementReservation },
+		distinct: ["objectKey"],
+		select: { objectKey: true },
+	});
 }
 
 // Let another key use the slot even at capacity one. Stop after two
@@ -285,7 +300,15 @@ export async function createWatchEncodingJob(
 		});
 		if (
 			inFlight.length >= rule.maxConcurrentJobs ||
-			inFlight.some(({ objectKey }) => objectKey === rule.objectKey)
+			inFlight.some(({ objectKey }) => objectKey === rule.objectKey) ||
+			(await tx.watchedObject.findFirst({
+				where: {
+					watchRuleId: rule.id,
+					objectKey: rule.objectKey,
+					...watchMeasurementReservation,
+				},
+				select: { id: true },
+			}))
 		) {
 			throw new DeferredWatchAdmission();
 		}
@@ -328,13 +351,16 @@ export async function claimStableWatchObjects(
 			});
 			const budget = Math.max(0, rule.maxConcurrentJobs - inFlight.length);
 			if (budget === 0) return [];
+			const measuring = await measuringKeys(tx, ruleId);
 			const stable = await tx.watchedObject.findMany({
 				// Exclude occupied keys before limiting so an upload waiting on
 				// manifest delivery cannot starve unrelated keys behind it.
 				where: {
 					watchRuleId: ruleId,
 					state: "STABLE",
-					objectKey: { notIn: inFlight.map((row) => row.objectKey) },
+					objectKey: {
+						notIn: [...inFlight, ...measuring].map((row) => row.objectKey),
+					},
 				},
 				orderBy: WATCH_OBJECT_ORDER,
 				take: budget,
@@ -466,15 +492,17 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			select: { objectKey: true },
 		});
 		if (active.length >= rule.maxConcurrentJobs) return null;
+		const measuring = await measuringKeys(deps.prisma, rule.id);
+		const reserved = [...active, ...measuring].map(
+			({ objectKey }) => objectKey,
+		);
 		return await deps.prisma.watchedObject.findFirst({
 			where: {
 				watchRuleId: rule.id,
 				state: "STABLE",
 				// A blocked upload of one key must not hide other eligible keys.
 				encodingJobId: null,
-				objectKey: {
-					notIn: [...active.map(({ objectKey }) => objectKey), ...deferredKeys],
-				},
+				objectKey: { notIn: [...reserved, ...deferredKeys] },
 			},
 			// Revisit older untouched receipts first, across workers and restarts.
 			orderBy: [{ updatedAt: "asc" }, ...WATCH_OBJECT_ORDER],

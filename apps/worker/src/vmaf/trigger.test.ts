@@ -3,9 +3,14 @@ import { join } from "node:path";
 import type { EncodingPlan, VmafCloudProfile } from "@bitovp/core";
 import { VMAF_SCORING_VERSION } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
-import { TENANT_ORGANIZATION } from "@bitovp/db";
+import { TENANT_ORGANIZATION, watchMeasurementOutput } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { createVmafTrigger, type VmafQueueLike } from "./trigger";
+
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: vi.fn(async () => "current"),
+}));
 
 const ENCODING_JOB_ID = "00000000-0000-4000-8000-0000000000e1";
 const CLOUD_PROFILE: VmafCloudProfile = {
@@ -573,6 +578,29 @@ describe("Watch Folder measurement creation", () => {
 		);
 		expect(t.created[0]).toMatchObject({ params: watchOwner });
 		expect(t.added).toHaveLength(1);
+	});
+	it.each([
+		false,
+		true,
+	])("does not schedule automatic FINISHED Watch scoring after re-arm (CAMBI=%s)", async (bandingOnly) => {
+		const t = watchSetup();
+		vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("superseded");
+		await t.trigger({
+			...input,
+			owner: { ...input.owner, status: "FINISHED" },
+			plan: plan({
+				vmaf: !bandingOnly,
+				banding: bandingOnly,
+				model: "vmaf_v0.6.1",
+			}),
+		});
+		expect(watchMeasurementOutput).toHaveBeenCalledWith(
+			t.prisma,
+			ENCODING_JOB_ID,
+		);
+		expect(t.lock).not.toHaveBeenCalled();
+		expect(t.created).toHaveLength(0);
+		expect(t.added).toHaveLength(0);
 	});
 	it("does not create after a delayed trigger loses the generation or parked state", async () => {
 		const t = watchSetup(false);

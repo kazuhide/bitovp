@@ -10,7 +10,10 @@ import { type EngineDeps, ReportBuilder, verifyArtefacts } from "./engine";
 import { addQcMeasurementChecks, verifyJob } from "./job";
 
 const ports = vi.hoisted(() => ({ credentials: vi.fn(), browser: vi.fn() }));
-vi.mock("@bitovp/db", () => ({ createCredentialStore: ports.credentials }));
+vi.mock("@bitovp/db", () => ({
+	createCredentialStore: ports.credentials,
+	watchMeasurementOutput: vi.fn(async () => "current"),
+}));
 vi.mock("@bitovp/core", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@bitovp/core")>()),
 	cipherFromEnv: () => ({}),
@@ -290,7 +293,7 @@ describe("persisted file-only Watch provenance", () => {
 			$transaction(run: (tx: unknown) => unknown) {
 				return run(this);
 			},
-			encodingJob: { findMany },
+			encodingJob: { findMany, findFirst: async () => ({ id }) },
 		} as unknown as AppPrismaClient;
 		const credential = {
 			provider: "AZURE_BLOB",

@@ -120,11 +120,13 @@ function makeRule(over: Partial<RuleRow> = {}): RuleRow {
 function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 	let nextId = 0;
 	const jobStatuses = new Map<string, string>();
+	const measurements = new Map<string, string>();
 	let transactionTail = Promise.resolve();
 	const store = {
 		rules,
 		objects,
 		jobStatuses,
+		measurements,
 		prisma: {
 			$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ruleId: string) =>
 				rules
@@ -280,7 +282,14 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 					async (args: {
 						where: {
 							watchRuleId?: string;
-							state: string | { in: string[] };
+							state?: string | { in: string[] };
+							encodingJob?: {
+								is: {
+									vmafJobs: {
+										some: { mode: string; status: { in: string[] } };
+									};
+								};
+							};
 							OR?: (
 								| { state: string; encodingJobId: null }
 								| { encodingJob: { is: { status: { in: string[] } } } }
@@ -296,9 +305,16 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 								(row) =>
 									(args.where.watchRuleId === undefined ||
 										row.watchRuleId === args.where.watchRuleId) &&
-									(typeof args.where.state === "string"
-										? row.state === args.where.state
-										: args.where.state.in.includes(row.state)) &&
+									(!args.where.encodingJob ||
+										(row.encodingJobId !== null &&
+											args.where.encodingJob.is.vmafJobs.some.mode === "VOD" &&
+											args.where.encodingJob.is.vmafJobs.some.status.in.includes(
+												measurements.get(row.encodingJobId) ?? "",
+											))) &&
+									(args.where.state === undefined ||
+										(typeof args.where.state === "string"
+											? row.state === args.where.state
+											: args.where.state.in.includes(row.state))) &&
 									!args.where.objectKey?.notIn.includes(row.objectKey) &&
 									(!args.where.OR ||
 										args.where.OR.some((branch) =>
@@ -1498,6 +1514,39 @@ describe("the money gate (review-87b folds)", () => {
 		expect(byId.get("second")?.state).toBe("STABLE");
 	});
 
+	it.each([
+		"PENDING",
+		"RUNNING",
+	])("keeps a %s measurement's output reserved without consuming capacity for a different key", async (status) => {
+		const store = makeStore(
+			[makeRule({ maxConcurrentJobs: 1 })],
+			[
+				stableRow({
+					id: "owner",
+					state: "SUBMITTED",
+					encodingJobId: "measured",
+				}),
+				stableRow({ id: "next", contentId: "next", createdAt: new Date(2) }),
+				stableRow({
+					id: "other",
+					objectKey: "in/b.mp4",
+					createdAt: new Date(3),
+				}),
+			],
+		);
+		store.jobStatuses.set("measured", "FINISHED");
+		store.measurements.set("measured", status);
+		const claim = () =>
+			claimStableWatchObjects(
+				store.prisma as unknown as AppPrismaClient,
+				RULE_ID,
+			);
+		expect(await claim()).toMatchObject([{ id: "other" }]);
+		expect(store.objects[1]?.state).toBe("STABLE");
+		store.measurements.set("measured", "FINISHED");
+		Object.assign(store.objects[2] ?? {}, { state: "ERROR" });
+		expect(await claim()).toMatchObject([{ id: "next" }]);
+	});
 	it("a STABLE row waits while the SAME key has an active submission, and proceeds once it lands", async () => {
 		const store = makeStore(
 			[makeRule()],

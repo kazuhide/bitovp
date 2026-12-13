@@ -2,7 +2,8 @@ ALTER TYPE "WatchTriggerMode" ADD VALUE 'GCS_PUBSUB';
 ALTER TYPE "WatchTriggerMode" ADD VALUE 'AZURE_EVENT_GRID';
 
 -- Keep old pollers disarmed on every event rule, including during rollout.
-ALTER TABLE "WatchRule" DROP CONSTRAINT "WatchRule_trigger_arming_check",
+ALTER TABLE "WatchRule" ADD COLUMN "azureAccountName" TEXT,
+  DROP CONSTRAINT "WatchRule_trigger_arming_check",
   ADD CONSTRAINT "WatchRule_trigger_arming_check" CHECK (
     ("triggerMode" = 'POLL' AND NOT "eventEnabled")
     OR ("triggerMode" <> 'POLL' AND NOT enabled)

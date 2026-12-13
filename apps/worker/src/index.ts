@@ -550,7 +550,7 @@ const watchSweep = tenantService(() =>
 	createWatchSweep({
 		prisma,
 		listPage: async (rule, cursor) => {
-			const browser = await watchBrowser(rule.credentialId);
+			const browser = await watchBrowser(rule.credentialId, rule.source);
 			try {
 				const page = await browser.listObjects({
 					bucket: rule.bucket,

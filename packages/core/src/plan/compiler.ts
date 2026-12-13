@@ -739,6 +739,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					name: input.name,
 					credentialId: input.credentialId,
 					container: input.container,
+					...(input.expectedAccountName
+						? { expectedAccountName: input.expectedAccountName }
+						: {}),
 				},
 				refs: {},
 			});
@@ -816,6 +819,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					name: output.name,
 					credentialId: output.credentialId,
 					container: output.container,
+					...(output.expectedAccountName
+						? { expectedAccountName: output.expectedAccountName }
+						: {}),
 				},
 				refs: {},
 			});

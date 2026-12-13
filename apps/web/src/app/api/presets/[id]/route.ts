@@ -10,7 +10,7 @@ import {
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
 } from "@bitovp/core";
-import { DB_NULL, type Prisma } from "@bitovp/db";
+import { DB_NULL, type Prisma, watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { getServerContext } from "@/lib/server/context";
@@ -180,14 +180,21 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				select: {
 					name: true,
 					credentialId: true,
+					azureAccountName: true,
 					bucket: true,
 					prefix: true,
 					outputPrefixTemplate: true,
 					credential: { select: { provider: true } },
 				},
 			});
+			const azureOutputAccounts = watchers.some((rule) => rule.azureAccountName)
+				? await watchAzureOutputAccounts(ctx.prisma, parsed.data.plan)
+				: undefined;
 			for (const rule of watchers) {
-				const issues = watchSelfIntersectionIssues(parsed.data.plan, rule);
+				const issues = watchSelfIntersectionIssues(parsed.data.plan, {
+					...rule,
+					azureOutputAccounts,
+				});
 				if (issues.length > 0) {
 					return jsonError(
 						422,

@@ -264,7 +264,15 @@ bitrate or audio sample rate.
 
 Create a rule in `/settings/watch-folders` that links an input prefix to a
 complete `FULL_PLAN` VOD preset with one input placeholder. Keep output outside
-the watched input prefix to avoid processing generated output.
+the watched input prefix to avoid processing generated output. A periodic scan
+matches the exact prefix text. For example, `in` includes `in-out/`, while
+`in/` excludes it. Event rules add the trailing slash for you.
+
+An Azure rule keeps the storage account name selected at creation. Credential
+rotation can replace the key for that account. To watch a different account,
+disable the previous rule and review which uploads a new rule would detect.
+A queued job stops before creating its Azure input or output if the corresponding
+bound account has changed.
 
 Periodic checks are the default. The worker lists objects every 120 seconds
 with the default settings and treats matching key, size, and modification time

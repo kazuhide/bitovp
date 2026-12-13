@@ -3,6 +3,7 @@ import {
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
 } from "@bitovp/core";
+import { azureWatchAccountName, watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import {
@@ -77,12 +78,16 @@ export async function POST(req: Request) {
 		//
 		const credential = await ctx.prisma.credential.findUnique({
 			where: { id: parsed.data.credentialId },
-			select: { id: true, provider: true },
+			select: { id: true, provider: true, config: true },
 		});
 		if (!credential) {
 			return jsonError(422, "Credential does not exist");
 		}
-		const data = parsed.data;
+		const azureAccountName =
+			credential.provider === "AZURE_BLOB"
+				? azureWatchAccountName(credential.config)
+				: null;
+		const data = { ...parsed.data, azureAccountName };
 		if (data.triggerMode !== "POLL") {
 			if (watchEventTriggerFor(credential.provider) !== data.triggerMode) {
 				return jsonError(
@@ -106,13 +111,23 @@ export async function POST(req: Request) {
 			// The rule's own outputs must not land where it is watching
 			// checked HERE and on the PATCH,
 			// which can move outputPrefixTemplate under the watched prefix.
-			...watchSelfIntersectionIssues(preset.body, data),
+			...watchSelfIntersectionIssues(preset.body, {
+				...data,
+				azureOutputAccounts: azureAccountName
+					? await watchAzureOutputAccounts(ctx.prisma, preset.body)
+					: undefined,
+			}),
 		];
 		if (templateIssues.length > 0) {
 			return jsonError(422, "Preset cannot serve as a watch template", {
 				issues: templateIssues,
 			});
 		}
+		if (credential.provider === "AZURE_BLOB" && !azureAccountName)
+			return jsonError(
+				422,
+				"Choose an Azure credential with a valid storage account name",
+			);
 		const rule = await ctx.prisma.watchRule.create({
 			data:
 				data.triggerMode !== "POLL"

@@ -302,6 +302,7 @@ export {
 	labManualTriggerPrefix,
 	vmafTriggerKind,
 } from "./vmaf-trigger-key";
+export { azureWatchAccountName, watchAzureOutputAccounts } from "./watch-azure";
 export {
 	findProcessableWebhookEvents,
 	pendingBitmovinWebhook,

@@ -11,6 +11,7 @@ const ruleCreate = vi.fn();
 const groupBy = vi.fn();
 const presetFindUnique = vi.fn();
 const credentialFindUnique = vi.fn();
+const credentialFindMany = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
@@ -18,7 +19,10 @@ vi.mock("@/lib/server/context", () => ({
 			watchRule: { findMany: ruleFindMany, create: ruleCreate },
 			watchedObject: { groupBy },
 			preset: { findUnique: presetFindUnique },
-			credential: { findUnique: credentialFindUnique },
+			credential: {
+				findUnique: credentialFindUnique,
+				findMany: credentialFindMany,
+			},
 		},
 	}),
 }));
@@ -127,7 +131,11 @@ describe("POST /api/watch-rules", () => {
 				],
 			},
 		});
-		credentialFindUnique.mockResolvedValue({ id: CRED_ID, provider });
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider,
+			config: { accountName: "sourceacct" },
+		});
 		expect((await POST(post(body({ triggerMode })))).status).toBe(201);
 		expect(
 			(await POST(post(body({ triggerMode: "AWS_S3_EVENT" })))).status,
@@ -140,6 +148,56 @@ describe("POST /api/watch-rules", () => {
 				triggerMode,
 			}),
 			omit: { s3EventTokenHash: true },
+		});
+	});
+
+	it("checks Azure scan prefixes literally and requires distinct storage accounts for overlapping containers", async () => {
+		const azure = {
+			key: "main",
+			kind: "AZURE",
+			credentialId: CRED_ID,
+			container: "hot",
+		};
+		const outputId = "00000000-0000-4000-8000-0000000000e3";
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [azure],
+				outputs: [{ ...azure, key: "origin", credentialId: outputId }],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "AZURE_BLOB",
+			config: { accountName: "sourceacct" },
+		});
+		credentialFindMany.mockResolvedValue([
+			{ id: outputId, config: { accountName: "sourceacct" } },
+		]);
+		const rule = body({ prefix: "in", outputPrefixTemplate: "in-out/{uuid}" });
+		const blocked = await POST(post(rule));
+		expect(blocked.status).toBe(422);
+		expect(await blocked.json()).toMatchObject({
+			details: { issues: [{ code: "SELF_INTERSECTION" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+		const event = await POST(
+			post({ ...rule, triggerMode: "AZURE_EVENT_GRID" }),
+		);
+		expect(event.status).toBe(201);
+		expect(await event.json()).toMatchObject({
+			prefix: "in/",
+			azureAccountName: "sourceacct",
+		});
+		credentialFindMany.mockResolvedValue([
+			{ id: outputId, config: { accountName: "deliveryacct" } },
+		]);
+		const distinct = await POST(post(rule));
+		expect(distinct.status).toBe(201);
+		expect(await distinct.json()).toMatchObject({
+			prefix: "in",
+			azureAccountName: "sourceacct",
 		});
 	});
 

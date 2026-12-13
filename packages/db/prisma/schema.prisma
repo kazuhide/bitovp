@@ -2934,6 +2934,8 @@ model WatchRule {
   /// sweep); the distinction IS this stamp. Cleared only by an enable that
   /// explicitly acknowledged the re-detection (PATCH guard).
   disarmedByResetAt    DateTime?
+  /// Azure account selected at rule creation. Rotating credentials cannot change the watch source.
+  azureAccountName     String?
   triggerMode          WatchTriggerMode @default(POLL)
   /// The legacy enabled flag is false on event rules, including when armed.
   eventEnabled         Boolean          @default(false)

@@ -233,6 +233,8 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					outputPrefixTemplate: "out/{basename}/{uuid}",
 					maxConcurrentJobs: cap,
 					triggerMode,
+					azureAccountName:
+						triggerMode === "AZURE_EVENT_GRID" ? "sample" : null,
 					enabled: triggerMode === "POLL",
 					eventEnabled: triggerMode !== "POLL",
 				},
@@ -356,7 +358,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			expect(submitPlan.mock.calls[0]?.[0]).toMatchObject({
 				inputs: [
 					azure
-						? { kind: "AZURE", container: rule.bucket }
+						? {
+								kind: "AZURE",
+								container: rule.bucket,
+								expectedAccountName: "sample",
+							}
 						: { kind: "GCS_SERVICE_ACCOUNT", bucket: rule.bucket },
 				],
 				ingest: expect.arrayContaining([

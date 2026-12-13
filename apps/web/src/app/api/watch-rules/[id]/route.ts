@@ -1,4 +1,5 @@
 import { watchSelfIntersectionIssues } from "@bitovp/core";
+import { watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerContext } from "@/lib/server/context";
@@ -123,6 +124,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				where: { id },
 				select: {
 					credentialId: true,
+					azureAccountName: true,
 					bucket: true,
 					prefix: true,
 					preset: { select: { body: true } },
@@ -133,6 +135,10 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			}
 			const issues = watchSelfIntersectionIssues(rule.preset.body, {
 				credentialId: rule.credentialId,
+				azureAccountName: rule.azureAccountName,
+				azureOutputAccounts: rule.azureAccountName
+					? await watchAzureOutputAccounts(ctx.prisma, rule.preset.body)
+					: undefined,
 				bucket: rule.bucket,
 				prefix: rule.prefix,
 				outputPrefixTemplate: patch.outputPrefixTemplate,

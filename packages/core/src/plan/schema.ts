@@ -180,11 +180,15 @@ export const planInputSchema = z.discriminatedUnion("kind", [
 	}),
 	z.strictObject({
 		key: refKey,
-		// Azure Blob: account name/key live in the AZURE_BLOB vault
-		// credential; the plan carries only the container.
+		// Authentication stays in the vault. Watch submissions also pin
+		// the non-secret account name seen during discovery.
 		kind: z.literal("AZURE"),
 		credentialId: z.uuid(),
 		container: z.string().min(1),
+		expectedAccountName: z
+			.string()
+			.regex(/^[a-z0-9]{3,24}$/)
+			.optional(),
 		name: z.string().min(1).default("Azure Input"),
 	}),
 	z.strictObject({
@@ -298,6 +302,10 @@ export const planOutputSchema = z.discriminatedUnion("kind", [
 		kind: z.literal("AZURE"),
 		credentialId: z.uuid(),
 		container: z.string().min(1),
+		expectedAccountName: z
+			.string()
+			.regex(/^[a-z0-9]{3,24}$/)
+			.optional(),
 		name: z.string().min(1).default("Azure Output"),
 	}),
 	z.strictObject({

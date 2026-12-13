@@ -257,6 +257,28 @@ their audit records with the corresponding storage versions. Restore the
 verified pre-upgrade database with the matching application only after
 reconciling any publication or encoding created after the backup.
 
+## Upgrade cloud Watch Folder events on native Linux
+
+`20261213143000_cloud_watch_events` adds trigger modes, an Azure account
+binding and revised activation rules. The [native updater](../deploy/main/README.md#cutover-and-database-recovery)
+returns `WAIT_DEPLOY` from a release without this migration, even after
+manual SQL application. Use the [coordinated native cutover](#add-structural-file-qc-acquisition)
+with the matching, reviewed Web and Worker builds.
+
+Pause native activation, uploads and event delivery, drain pending receipts
+and jobs, then close admission and stop writers. Verify the backup and a
+test restore. Apply the pending migrations with the administrative wrapper.
+Advance Web and all Workers together. Verify their release identity, migration
+history, queue connections and application health. Check that existing S3
+rules retain their activation state and upload history before resuming
+delivery. Introduce GCS and Azure subscriptions only after the cutover.
+
+For rollback, keep delivery paused and use compatible workers to settle any
+pending cloud receipts. Older versions cannot read the new modes or account
+bindings. Reconcile post-backup uploads and billable jobs before restoring
+the verified backup with the matching previous release. Preserve detection
+history to avoid submitting an upload twice.
+
 ## Prepare independent VOD timelines
 
 `20261115100000_vod_input_timeline_preparation` adds `TIMELINE_PREPARE` to

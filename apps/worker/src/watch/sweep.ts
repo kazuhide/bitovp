@@ -6,11 +6,16 @@ import {
 	watchObjectExtension,
 	watchSelfIntersectionIssues,
 } from "@bitovp/core";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	type Prisma,
+	watchAzureOutputAccounts,
+} from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
 	type HeadWatchObject,
 	verifyWatchObject,
+	type WatchSource,
 	WatchStorageConfigurationError,
 } from "./event-identity";
 
@@ -50,7 +55,12 @@ export type WatchSweepDeps = {
 	prisma: AppPrismaClient;
 	/** One page of RECURSIVE listing under the rule's prefix. */
 	listPage(
-		rule: { credentialId: string; bucket: string; prefix: string },
+		rule: {
+			credentialId: string;
+			bucket: string;
+			prefix: string;
+			source?: WatchSource;
+		},
 		cursor: string | undefined,
 	): Promise<{ objects: WatchListedObject[]; nextCursor?: string }>;
 	headObject?: HeadWatchObject;
@@ -226,15 +236,13 @@ export async function claimStableWatchObjects(
 
 export function createWatchSweep(deps: WatchSweepDeps) {
 	/** List + upsert + stability advance for ONE rule. */
-	async function scan(rule: {
-		id: string;
-		credentialId: string;
-		bucket: string;
-		prefix: string;
-		extensions: string[];
-		stabilityChecks: number;
-		scanCursor: string | null;
-	}): Promise<{ seen: number; nextCursor: string | null }> {
+	async function scan(
+		rule: WatchRuleWithTemplate,
+	): Promise<{ seen: number; nextCursor: string | null }> {
+		if (rule.credential.provider === "AZURE_BLOB" && !rule.azureAccountName)
+			throw new WatchStorageConfigurationError(
+				"Azure watch rule has no bound account",
+			);
 		let cursor = rule.scanCursor ?? undefined;
 		let seen = 0;
 		for (let page = 0; page < MAX_PAGES_PER_SWEEP; page++) {
@@ -243,6 +251,14 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					credentialId: rule.credentialId,
 					bucket: rule.bucket,
 					prefix: rule.prefix,
+					...(rule.azureAccountName
+						? {
+								source: {
+									provider: "AZURE_BLOB",
+									accountName: rule.azureAccountName,
+								} as const,
+							}
+						: {}),
 				},
 				cursor,
 			);
@@ -352,6 +368,13 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			};
 		}
 		return await verifyWatchObject(rule, candidate, async (source) => {
+			if (
+				source.provider === "AZURE_BLOB" &&
+				source.accountName !== rule.azureAccountName
+			)
+				throw new WatchStorageConfigurationError(
+					"Azure watch event no longer matches the configured account",
+				);
 			if (!deps.headObject)
 				throw new WatchStorageConfigurationError("Storage HEAD unavailable");
 			return await deps.headObject({
@@ -415,9 +438,13 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		let submitted = 0;
 		let errors = 0;
 		const eventMode = rule.triggerMode !== "POLL";
-		const templateIssues = eventMode
-			? watchSelfIntersectionIssues(rule.preset.body, rule)
-			: [];
+		const azureOutputAccounts = rule.azureAccountName
+			? await watchAzureOutputAccounts(deps.prisma, rule.preset.body)
+			: undefined;
+		const templateIssues = watchSelfIntersectionIssues(rule.preset.body, {
+			...rule,
+			azureOutputAccounts,
+		});
 		for (let attempt = 0; attempt < rule.maxConcurrentJobs; attempt++) {
 			const candidate = eventMode ? await nextEventObject(rule) : null;
 			const object = eventMode
@@ -451,6 +478,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					outputPrefixTemplate: rule.outputPrefixTemplate,
 					labels: rule.labels,
 					credentialProvider: rule.credential.provider,
+					azureAccountName: rule.azureAccountName,
+					azureOutputAccounts,
 				},
 				now: deps.now(),
 				uuid: deps.uuid(),

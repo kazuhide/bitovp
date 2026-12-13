@@ -253,26 +253,125 @@ describe("watchSelfIntersectionIssues", () => {
 		expect(issues[0]).toMatchObject({ code: "SELF_INTERSECTION" });
 	});
 
-	it("refuses an overlapping Azure container even through a second credential", () => {
-		const preset = {
-			...TEMPLATE,
-			outputs: [
-				{
-					key: "origin",
-					kind: "AZURE",
-					name: "Output",
-					credentialId: ACCOUNT_ID,
-					container: RULE.bucket,
-				},
-			],
+	const azureTemplate = {
+		...TEMPLATE,
+		inputs: [
+			{
+				key: "main",
+				kind: "AZURE",
+				container: "source",
+				credentialId: RULE.credentialId,
+			},
+		],
+		outputs: [
+			{
+				key: "origin",
+				kind: "AZURE",
+				container: RULE.bucket,
+				credentialId: ACCOUNT_ID,
+			},
+		],
+	};
+	const azureRule = {
+		...RULE,
+		prefix: "in",
+		outputPrefixTemplate: "in-out/{uuid}",
+		azureAccountName: "sourceacct",
+	};
+
+	it("matches the raw Azure listing prefix for both rule creation and rendered output", () => {
+		for (const azureOutputAccounts of [
+			new Map<string, string>(),
+			new Map([[ACCOUNT_ID, "sourceacct"]]),
+		]) {
+			const rule = { ...azureRule, azureOutputAccounts };
+			expect(watchSelfIntersectionIssues(azureTemplate, rule)).toMatchObject([
+				{ code: "SELF_INTERSECTION" },
+			]);
+			expect(
+				instantiateWatchPlan({
+					presetBody: azureTemplate,
+					rule,
+					objectKey: "input.mp4",
+					now: NOW,
+					uuid: UUID,
+				}),
+			).toMatchObject({ ok: false, issues: [{ code: "SELF_INTERSECTION" }] });
+			expect(
+				watchSelfIntersectionIssues(azureTemplate, { ...rule, prefix: "in/" }),
+			).toEqual([]);
+		}
+	});
+
+	it("allows distinct Azure accounts only with their names bound to both compiled operations", () => {
+		const rule = {
+			...azureRule,
+			azureOutputAccounts: new Map([[ACCOUNT_ID, "deliveryacct"]]),
 		};
-		expect(
-			watchSelfIntersectionIssues(preset, {
-				...RULE,
-				outputPrefixTemplate: "drops/{uuid}",
-			}),
-		).toMatchObject([{ code: "SELF_INTERSECTION" }]);
-		expect(watchSelfIntersectionIssues(preset, RULE)).toEqual([]);
+		expect(watchSelfIntersectionIssues(azureTemplate, rule)).toEqual([]);
+		const instantiated = instantiateWatchPlan({
+			presetBody: azureTemplate,
+			rule,
+			objectKey: "input.mp4",
+			now: NOW,
+			uuid: UUID,
+		});
+		expect(instantiated.ok).toBe(true);
+		if (!instantiated.ok) return;
+		expect(instantiated.plan.inputs).toMatchObject([
+			{ expectedAccountName: "sourceacct" },
+		]);
+		expect(instantiated.plan.outputs).toMatchObject([
+			{ expectedAccountName: "deliveryacct" },
+		]);
+		const operations = compilePlan(instantiated.plan);
+		expect(operations).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "CREATE_INPUT_AZURE",
+					payload: expect.objectContaining({
+						expectedAccountName: "sourceacct",
+					}),
+				}),
+				expect.objectContaining({
+					kind: "CREATE_OUTPUT_AZURE",
+					payload: expect.objectContaining({
+						expectedAccountName: "deliveryacct",
+					}),
+				}),
+			]),
+		);
+	});
+
+	it("keeps equal names on distinct cloud providers independent", () => {
+		const published = outBucket(TEMPLATE, { bucket: RULE.bucket });
+		for (const presetBody of [
+			{ ...TEMPLATE, outputs: azureTemplate.outputs },
+			{ ...azureTemplate, outputs: published.outputs },
+			{
+				...TEMPLATE,
+				outputs: [
+					{
+						key: "origin",
+						kind: "GCS_SERVICE_ACCOUNT",
+						credentialId: ACCOUNT_ID,
+						bucket: RULE.bucket,
+					},
+				],
+			},
+		]) {
+			const rule = { ...azureRule, outputPrefixTemplate: "in/{uuid}" };
+			expect(watchSelfIntersectionIssues(presetBody, rule)).toEqual([]);
+			expect(
+				instantiateWatchPlan({
+					presetBody,
+					rule,
+					objectKey: "in/input.mp4",
+					now: NOW,
+					uuid: UUID,
+				}).ok,
+			).toBe(true);
+		}
 	});
 
 	it("refuses when the WATCHED prefix sits under the output head — the token tail can render into it", () => {
@@ -407,21 +506,30 @@ describe("watchSelfIntersectionIssues", () => {
 		).toEqual([]);
 	});
 
-	it("does not prefix-match a sibling folder", () => {
-		// `out` must not match `outtakes/` — directory semantics, not substring.
+	it("distinguishes S3 literal scan prefixes from folder prefixes for sibling names", () => {
+		const presetBody = outBucket(TEMPLATE, {
+			credentialId: RULE.credentialId,
+			bucket: RULE.bucket,
+		});
+		const rule = {
+			...RULE,
+			prefix: "out",
+			outputPrefixTemplate: "outtakes/{uuid}",
+		};
+		expect(watchSelfIntersectionIssues(presetBody, rule)).toMatchObject([
+			{ code: "SELF_INTERSECTION" },
+		]);
 		expect(
-			watchSelfIntersectionIssues(
-				outBucket(TEMPLATE, {
-					credentialId: RULE.credentialId,
-					bucket: RULE.bucket,
-				}),
-				{
-					credentialId: RULE.credentialId,
-					bucket: RULE.bucket,
-					prefix: "out",
-					outputPrefixTemplate: "outtakes/{uuid}",
-				},
-			),
+			instantiateWatchPlan({
+				presetBody,
+				rule,
+				objectKey: "out/a.mp4",
+				now: NOW,
+				uuid: UUID,
+			}),
+		).toMatchObject({ ok: false, issues: [{ code: "SELF_INTERSECTION" }] });
+		expect(
+			watchSelfIntersectionIssues(presetBody, { ...rule, prefix: "out/" }),
 		).toEqual([]);
 	});
 
@@ -531,7 +639,7 @@ describe("watch template compatibility", () => {
 				instantiateWatchPlan({
 					presetBody: templateWithInput(kind),
 					objectKey: "drops/a.mp4",
-					rule: RULE,
+					rule: { ...RULE, azureAccountName: "sourceacct" },
 					now: NOW,
 					uuid: UUID,
 				}).ok,

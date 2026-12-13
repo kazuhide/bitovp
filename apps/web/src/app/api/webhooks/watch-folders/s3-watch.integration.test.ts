@@ -213,6 +213,7 @@ describe.runIf(appUrl && adminUrl)(
 				where: { id },
 				data: {
 					credentialId: credential.id,
+					azureAccountName: azure ? "sample" : null,
 					triggerMode,
 					s3EventTokenHash: null,
 				},
@@ -298,6 +299,13 @@ describe.runIf(appUrl && adminUrl)(
 					? { provider: "AZURE_BLOB", accountName: "sample", etag: "0x123" }
 					: { provider: "GCS_SERVICE_ACCOUNT", generation },
 			);
+			if (azure) {
+				await prisma.credential.update({
+					where: { id: credential.id },
+					data: { config: { accountName: "otheraccount" } },
+				});
+				expect((await send(blob("otheraccount"))).status).toBe(409);
+			}
 			await prisma.watchRule.update({
 				where: { id },
 				data: { eventEnabled: false },

@@ -42,9 +42,8 @@ export type WatchTemplateIssue = {
 };
 
 /**
- * Directory-semantics form of a prefix: no leading slash, exactly one trailing
- * slash, and "" for the whole bucket. Without the trailing slash `"out"` would
- * prefix-match `"outtakes/"`, which is a different folder.
+ * The rendered output is a directory. Its child paths always follow a slash.
+ * Never apply this transformation to the raw object listing prefix.
  */
 function asDir(prefix: string): string {
 	const trimmed = prefix.replace(/^\/+/, "").replace(/\/+$/, "");
@@ -89,7 +88,13 @@ function literalHead(template: string): string {
  * credential IS the location) match on credential alone; in practice a watch
  * rule's credential is an object-storage one, so that arm rarely fires.
  */
-type WatchedStorage = { credentialId: string; bucket: string; prefix: string };
+type WatchedStorage = {
+	credentialId: string;
+	bucket: string;
+	prefix: string;
+	azureAccountName?: string | null;
+	azureOutputAccounts?: ReadonlyMap<string, string>;
+};
 
 export function watchSelfIntersectionIssues(
 	presetBody: unknown,
@@ -101,50 +106,57 @@ export function watchSelfIntersectionIssues(
 		return [];
 	}
 	return watchOutputIntersectionIssues(
-		parsed.data.outputs,
+		parsed.data,
 		rule,
 		literalHead(rule.outputPrefixTemplate),
 	);
 }
 
+// GCS has two authentication methods, as does S3. A generic S3 endpoint can
+// alias a native bucket, so keep the same-name guard when either side uses it.
+function namespace(kind: string) {
+	switch (kind) {
+		case "S3":
+		case "S3_ROLE_BASED":
+			return "s3";
+		case "GCS":
+		case "GCS_SERVICE_ACCOUNT":
+			return "gcs";
+		case "AZURE":
+			return "azure";
+		default:
+			return undefined;
+	}
+}
+
 function watchOutputIntersectionIssues(
-	outputs: EncodingPlan["outputs"],
+	plan: EncodingPlan,
 	rule: WatchedStorage,
 	head: string,
 ): WatchTemplateIssue[] {
-	const watched = asDir(rule.prefix);
-	if (!(head.startsWith(watched) || watched.startsWith(head))) {
-		return [];
-	}
+	// LIST uses the literal prefix (e.g. "out" also selects "outtakes/").
+	// Event rules already store their folder's trailing slash.
+	const watched = rule.prefix;
+	if (!(head.startsWith(watched) || watched.startsWith(head))) return [];
+	const source = namespace(plan.inputs[0]?.kind ?? "");
 	const issues: WatchTemplateIssue[] = [];
-	for (const output of outputs) {
-		const bucket = (output as { bucket?: string }).bucket;
-		const container = (output as { container?: string }).container;
-		/**
-		 * A GLOBAL bucket namespace makes the bucket NAME sufficient on its own.
-		 *
-		 * The first version also required `credentialId` equality, and review-299
-		 * showed that leaves the loop wide open: S3, GCS and GenericS3 bucket
-		 * names are globally unique, so the same name IS the same bucket whoever
-		 * opens it — and two credential rows addressing one bucket is ordinary
-		 * practice (a read-only scan credential plus a write credential, a key
-		 * rotation, two IAM users). The test that shipped with it pinned the gap
-		 * as INTENDED, reasoning "a different account"; there is no different
-		 * account, only a different key to the same door.
-		 *
-		 * Two Azure credentials can address the same account. Without an
-		 * account binding for the output, treat matching containers as a
-		 * possible loop. Kinds with neither field match on
-		 * credential alone.
-		 */
-		if (bucket !== undefined) {
-			if (bucket !== rule.bucket) {
+	for (const output of plan.outputs) {
+		const target = namespace(output.kind);
+		if (source && target && source !== target) continue;
+		if ("bucket" in output) {
+			if (source === "azure" || output.bucket !== rule.bucket) continue;
+		} else if (output.kind === "AZURE") {
+			if (source !== "azure" || output.container !== rule.bucket) continue;
+			// Two vault entries can address one account. Only distinct, pinned
+			// accounts prove that identically named containers are independent.
+			const destination = rule.azureOutputAccounts?.get(output.credentialId);
+			if (
+				destination &&
+				rule.azureAccountName &&
+				destination !== rule.azureAccountName &&
+				output.credentialId !== rule.credentialId
+			)
 				continue;
-			}
-		} else if (container !== undefined) {
-			if (container !== rule.bucket) {
-				continue;
-			}
 		} else if (output.credentialId !== rule.credentialId) {
 			continue;
 		}
@@ -395,6 +407,32 @@ export function instantiateWatchPlan(
 			issues: [{ code: "INPUT_COUNT", message: "No input" }],
 		};
 	}
+	if (soleInput.kind === "AZURE" && !input.rule.azureAccountName) {
+		return {
+			ok: false,
+			issues: [
+				{
+					code: "CREDENTIAL_PROVIDER",
+					message: "The Azure watch rule has no bound storage account.",
+				},
+			],
+		};
+	}
+	for (const output of template.outputs) {
+		if (output.kind !== "AZURE" || !output.expectedAccountName) continue;
+		const expected = input.rule.azureOutputAccounts?.get(output.credentialId);
+		if (expected && output.expectedAccountName !== expected)
+			return {
+				ok: false,
+				issues: [
+					{
+						code: "CREDENTIAL_PROVIDER",
+						message:
+							"The Azure output account changed since this preset was saved.",
+					},
+				],
+			};
+	}
 	const outputPrefix = renderWatchOutputPrefix(
 		input.rule.outputPrefixTemplate,
 		{
@@ -405,7 +443,7 @@ export function instantiateWatchPlan(
 		},
 	);
 	const outputIssues = watchOutputIntersectionIssues(
-		template.outputs,
+		template,
 		input.rule,
 		asDir(outputPrefix),
 	);
@@ -436,8 +474,18 @@ export function instantiateWatchPlan(
 				...soleInput,
 				...watchInputLocation(soleInput.kind, input.rule.bucket),
 				credentialId: input.rule.credentialId,
+				...(soleInput.kind === "AZURE"
+					? { expectedAccountName: input.rule.azureAccountName }
+					: {}),
 			},
 		],
+		outputs: rebased.outputs.map((output) => {
+			if (output.kind !== "AZURE") return output;
+			const expectedAccountName = input.rule.azureOutputAccounts?.get(
+				output.credentialId,
+			);
+			return expectedAccountName ? { ...output, expectedAccountName } : output;
+		}),
 		captionStreams: template.captionStreams.map((caption) => ({
 			...caption,
 			inputPath: input.objectKey,

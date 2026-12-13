@@ -50,9 +50,10 @@ export async function POST(
 					extensions: string[];
 					provider: string;
 					accountName: string | null;
+					azureAccountName: string | null;
 				}[]
 			>`SELECT rule."eventEnabled", rule.bucket, rule.prefix, rule.extensions,
-					cred.provider, cred.config->>'accountName' AS "accountName"
+					cred.provider, rule."azureAccountName", cred.config->>'accountName' AS "accountName"
 				FROM "WatchRule" AS rule JOIN "Credential" AS cred ON cred.id = rule."credentialId"
 					AND cred."organizationId" = rule."organizationId"
 				WHERE rule.id = ${id}::uuid AND rule."organizationId" = ${context.organizationId}::uuid
@@ -63,7 +64,12 @@ export async function POST(
 			if (!rule) return jsonError(404, "Not found");
 			if (!rule.eventEnabled)
 				return jsonError(409, "The watch folder is paused");
-			if (watchEventTriggerFor(rule.provider) !== context.triggerMode)
+			if (
+				watchEventTriggerFor(rule.provider) !== context.triggerMode ||
+				(rule.provider === "AZURE_BLOB" &&
+					(!rule.azureAccountName ||
+						rule.azureAccountName !== rule.accountName))
+			)
 				return jsonError(
 					409,
 					"The watch folder credential no longer matches its event source",

@@ -28,6 +28,9 @@ function sample(
 	parameterChange = false,
 	version = 0,
 ) {
+	const identity = Buffer.concat(
+		[65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000].map(word),
+	);
 	const entry = Buffer.alloc(78);
 	entry.writeUInt16BE(1, 6);
 	entry.writeUInt16BE(320, 24);
@@ -87,7 +90,9 @@ function sample(
 				word(version << 24),
 				Buffer.alloc(8 + version * 8),
 				word(1000),
-				Buffer.alloc(84 + 4 * version),
+				Buffer.alloc(20 + 4 * version),
+				identity,
+				Buffer.alloc(28),
 			),
 			box(
 				"trak",
@@ -97,15 +102,7 @@ function sample(
 					Buffer.alloc(8 + version * 8),
 					word(1),
 					Buffer.alloc(24 + 4 * version),
-					word(65536),
-					word(0),
-					word(0),
-					word(0),
-					word(65536),
-					word(0),
-					word(0),
-					word(0),
-					word(0x40000000),
+					identity,
 					word(320 * 65536),
 					word(180 * 65536),
 				),
@@ -403,6 +400,10 @@ it.each([
 		["tkhd", 24 + version * 8, 1],
 		["mvhd", 20 + version * 12, 1],
 		["tkhd", 24 + version * 12, 1],
+		["mvhd", 40 + version * 12, 0],
+		["mvhd", 44 + version * 12, 65536],
+		["mvhd", 72 + version * 12, 0],
+		["tkhd", 44 + version * 12, 0],
 		["mvhd", 4, 0x02000000],
 		["tkhd", 4, 0x02000000],
 		["mvex", 0, 0],
@@ -419,4 +420,23 @@ it.each([
 		await writeFile(path, corrupt);
 		await expect(inspectPackageTrack(path), name).rejects.toThrow();
 	}
+});
+
+it("rejects DASH bandwidth above unsignedInt before contacting storage", async () => {
+	for (const i of [0, 1]) {
+		const bytes = sample(i);
+		// Keep the track and index clocks aligned while raising the peak.
+		bytes.writeUInt32BE(200_000_000, bytes.indexOf("mdhd") + 16);
+		bytes.writeUInt32BE(200_000_000, bytes.indexOf("sidx") + 12);
+		const path = join(directory, `video${i}.mp4`);
+		await writeFile(path, bytes);
+		expect((await inspectPackageTrack(path)).bandwidth).toBeGreaterThan(
+			0xffffffff,
+		);
+	}
+	const open = vi.fn(async () => ({ create: vi.fn() }));
+	await expect(
+		publishPackage(config(), { ...request, format: "DASH" }, accept, open),
+	).rejects.toThrow(/DASH bandwidth/);
+	expect(open).not.toHaveBeenCalled();
 });

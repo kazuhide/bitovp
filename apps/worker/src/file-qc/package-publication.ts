@@ -92,6 +92,9 @@ function master(tracks: PackageTrack[]) {
 }
 
 function dashManifest(tracks: PackageTrack[], first: PackageTrack) {
+	// Representation@bandwidth is an unsignedInt in the MPD schema.
+	if (tracks.some(({ bandwidth }) => bandwidth > 0xffff_ffff))
+		throw new Error("DASH bandwidth exceeds the unsigned 32-bit range");
 	const seconds = (first.duration / first.timescale).toFixed(9);
 	const longest =
 		Math.max(...first.parts.map((p) => p.duration)) / first.timescale;

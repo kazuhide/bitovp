@@ -44,11 +44,25 @@ function requireCompatibleBrand(data: Buffer) {
 	}
 	return fail();
 }
-function requireEmptyDuration(header: Buffer, kind: "mvhd" | "tkhd") {
+const IDENTITY_MATRIX = Buffer.from(
+	"000100000000000000000000000000000001000000000000000000000000000040000000",
+	"hex",
+);
+
+function requirePresentationHeader(header: Buffer, kind: "mvhd" | "tkhd") {
 	const version = header[0];
 	if (version !== 0 && version !== 1) return fail();
 	const length = kind === "tkhd" ? 84 : 100;
 	if (header.length !== length + 12 * version) return fail();
+	// Movie and track transforms both affect the displayed orientation.
+	// The matrix follows the version-dependent timestamp/duration fields.
+	const matrixAt = (kind === "tkhd" ? 40 : 36) + 12 * version;
+	if (
+		!header
+			.subarray(matrixAt, matrixAt + IDENTITY_MATRIX.length)
+			.equals(IDENTITY_MATRIX)
+	)
+		return fail();
 	const offset = (kind === "tkhd" ? 20 : 16) + 8 * version;
 	if (
 		version === 1
@@ -66,14 +80,14 @@ function videoMetadata(moov: Buffer) {
 	)
 		return fail();
 	const mvhd = one(moov, "mvhd");
-	requireEmptyDuration(mvhd, "mvhd");
+	requirePresentationHeader(mvhd, "mvhd");
 	if (!mvhd.readUInt32BE(mvhd[0] === 1 ? 20 : 12)) return fail();
 
 	const trak = one(moov, "trak");
 	// Preserve a zero-origin decode and presentation clock on every player.
 	if (boxes(trak).some((entry) => entry.name === "edts")) return fail();
 	const tkhd = one(trak, "tkhd");
-	requireEmptyDuration(tkhd, "tkhd");
+	requirePresentationHeader(tkhd, "tkhd");
 	const trackId = tkhd.readUInt32BE(tkhd[0] === 1 ? 20 : 12);
 	const trex = one(one(moov, "mvex"), "trex");
 	if (
@@ -132,14 +146,7 @@ function videoMetadata(moov: Buffer) {
 	const width = avc.readUInt16BE(24);
 	const height = avc.readUInt16BE(26);
 	// Do not advertise a scaled or rotated display track as the coded picture.
-	const matrix = tkhd.subarray(tkhd.length - 44, tkhd.length - 8);
 	if (
-		!matrix.equals(
-			Buffer.from(
-				"000100000000000000000000000000000001000000000000000000000000000040000000",
-				"hex",
-			),
-		) ||
 		tkhd.readUInt32BE(tkhd.length - 8) !== width * 65536 ||
 		tkhd.readUInt32BE(tkhd.length - 4) !== height * 65536
 	)

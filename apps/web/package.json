@@ -40,6 +40,8 @@
 		"stream-json": "3.7.0",
 		"tailwind-merge": "^3.5.0",
 		"tailwindcss": "^4.2.0",
+		"tsx": "4.22.5",
+		"typescript": "catalog:",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
@@ -52,8 +54,6 @@
 		"@vitejs/plugin-react": "catalog:",
 		"fast-check": "3.23.2",
 		"jsdom": "^28.1.0",
-		"tsx": "4.22.5",
-		"typescript": "catalog:",
 		"vitest": "catalog:"
 	}
 }

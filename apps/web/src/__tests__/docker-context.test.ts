@@ -32,7 +32,9 @@ describe("security maintenance images", () => {
 	it("pins the same patched Node 24 base by digest for Web and Worker", () => {
 		const bases = ["Dockerfile", "Dockerfile.web"].map(
 			(file) =>
-				readFileSync(join(root, file), "utf8").match(/^FROM (\S+)$/m)?.[1],
+				readFileSync(join(root, file), "utf8").match(
+					file === "Dockerfile" ? /^FROM (\S+)$/m : /^FROM (\S+) AS web-base$/m,
+				)?.[1],
 		);
 		expect(bases[0]).toMatch(
 			/^node:24\.\d+\.\d+-bookworm-slim@sha256:[a-f0-9]{64}$/,
@@ -42,6 +44,29 @@ describe("security maintenance images", () => {
 		const minor = Number(version?.[1]);
 		const patch = Number(version?.[2]);
 		expect(minor > 22 || (minor === 22 && patch >= 1)).toBe(true);
+	});
+
+	it("ships only the production web workspace and compiled output", () => {
+		const source = readFileSync(join(root, "Dockerfile.web"), "utf8");
+		const [build, runtime] = source.split(
+			"FROM web-manifests AS web-runtime\n",
+		);
+		expect(build).toContain("FROM web-base AS web-manifests");
+		expect(build).toContain("FROM web-manifests AS web-build");
+		expect(build).toContain("rm -rf apps/web/.next/cache");
+		expect(runtime).toContain(
+			'pnpm install --prod --ignore-scripts --frozen-lockfile --filter "@bitovp/web..."',
+		);
+		expect(runtime).not.toContain("COPY . .");
+		for (const path of ["apps/web/.next", "packages/db/generated/client"]) {
+			expect(runtime).toContain(`COPY --from=web-build /app/${path}/ ${path}/`);
+		}
+		const web = JSON.parse(
+			readFileSync(join(root, "apps/web/package.json"), "utf8"),
+		);
+		for (const tool of ["tsx", "typescript"])
+			expect(web.dependencies[tool]).toBeDefined();
+		expect(runtime).toContain("USER node\nRUN --network=none");
 	});
 
 	it.each([

@@ -63,7 +63,7 @@ describe("claimableWhere", () => {
 		expect(handler).toMatch(/NOT:\s*roleManifestStopPendingWhere,/);
 		expect(handler).toMatch(/fileQcPublicationPhase:\s*null,/);
 		expect(handler).toMatch(
-			/count\s*===\s*0\s*&&\s*\(delivery.generation !== undefined\s*\|\|\s*!\(await\s+recordAbandonedFileQcStagingFailure\(/,
+			/count\s*===\s*0\s*&&\s*\(delivery.generation !== undefined\s*\|\|\s*!row.fileQcPublicationPhase\s*\|\|\s*!\(await\s+recordAbandonedFileQcStagingFailure\(\s*prisma,\s*encodingJobId,\s*fallbackError,\s*row.queueGeneration,/,
 		);
 		expect(
 			handler.indexOf("await recordAbandonedFileQcStagingFailure("),

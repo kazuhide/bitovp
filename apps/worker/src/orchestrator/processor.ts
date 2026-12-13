@@ -401,6 +401,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		)
 			return staleDelivery;
 		const generation = delivery.generation;
+		const observedGeneration = initial.queueGeneration;
 		const generationFence =
 			generation === undefined
 				? {}
@@ -501,8 +502,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			}
 			// Stale deliveries acknowledge quietly. A contended lease in the same
 			// generation still needs a delayed wake-up.
-			if (generation !== undefined && current.queueGeneration !== generation)
-				return staleDelivery;
+			if (current.queueGeneration !== observedGeneration) return staleDelivery;
 			if (
 				delivery.recovery &&
 				!(await deps.prisma.encodingJob.findFirst({
@@ -547,10 +547,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const row = claimedRow;
 		const publicationPhase = row.fileQcPublicationPhase ?? null;
 		if (
+			row.queueGeneration !== observedGeneration ||
 			(generation !== undefined &&
-				(row.queueGeneration !== generation ||
-					(row.watchContinuationId ?? null) !==
-						(delivery.measurement ?? null))) ||
+				(row.watchContinuationId ?? null) !== (delivery.measurement ?? null)) ||
 			((publicationPhase || generation !== undefined) &&
 				row.attemptClaimedAt?.getTime() !== heldAt.getTime())
 		)

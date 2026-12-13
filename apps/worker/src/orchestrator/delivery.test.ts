@@ -1,4 +1,5 @@
-import { watchDeliveryId } from "@bitovp/core";
+import { ordinaryRecoveryId, watchDeliveryId } from "@bitovp/core";
+import * as db from "@bitovp/db";
 import { type AppPrismaClient, autoTriggerKey } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { admitInactiveOrganization } from "../tenant/admission";
@@ -16,6 +17,7 @@ const watch = {
 	queueGeneration: 1,
 	watchHandoff: "RETRY",
 	watchContinuationId: null,
+	fileQcPublicationPhase: null,
 	qcOverriddenAt: null,
 	attemptClaimedAt: null,
 	watchedObjects: [],
@@ -366,19 +368,191 @@ describe("Watch Folder continuation ownership", () => {
 			resolveDelivery({ ...watch, ...fields, watchHandoff: null }, wake, id),
 		).toBeNull();
 	});
+});
+
+describe("ordinary VOD delivery ownership", () => {
+	const ordinary = { ...watch, createdBy: null, watchHandoff: null };
+	const payload = { encodingJobId: id };
+	const entry = (queueId: string | undefined) => ({
+		id: queueId,
+		data: payload,
+	});
+	const retry = (generation: number) =>
+		ordinaryRecoveryId(id, generation, "RETRY");
+	const override = (generation: number) =>
+		ordinaryRecoveryId(id, generation, "QC_OVERRIDE");
+	const legacyRetry = `${id}-retry-1740246832810`;
+	const legacyOverride = `${id}-qc-override-1740246832810`;
+	const approved = new Date("2026-12-14T00:00:00Z");
+
 	it.each([
-		id,
-		`${id}-retry-123`,
-		`${id}-qc-override-123`,
-		`${id}-resume-post-qc-${report}`,
-		`${id}-file-qc-delivery`,
-	])("preserves ordinary VOD producer %s", (queueId) => {
-		expect(
-			resolveDelivery(
-				{ ...watch, createdBy: null, watchHandoff: null },
-				wake,
-				queueId,
+		[0, id, null],
+		[1, id, null],
+		[1, legacyRetry, null],
+		[1, legacyOverride, approved],
+		[2, retry(2), null],
+		[3, retry(3), approved],
+		[4, override(4), approved],
+	] as const)("accepts generation %i producer %s and scopes STOP to its generation", async (queueGeneration, queueId, qcOverriddenAt) => {
+		const { deps, findUnique, updateMany } = fixture({
+			...ordinary,
+			queueGeneration,
+			qcOverriddenAt,
+		});
+		await failOrchestratorDelivery(deps, entry(queueId), "delivery lost");
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith({
+			where: expect.objectContaining({
+				id,
+				queueGeneration,
+				status: { in: ["QUEUED", "RUNNING"] },
+				OR: [
+					{ attemptClaimedAt: null },
+					{ attemptClaimedAt: { lt: expect.any(Date) } },
+				],
+			}),
+			data: { status: "ERROR", error: "delivery lost", attemptClaimedAt: null },
+		});
+		expect(findUnique).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({ where: { id, queueGeneration } }),
+		);
+		expect(deps.makeSdk).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0, undefined],
+		[0, legacyRetry],
+		[0, retry(2)],
+		[1, retry(2)],
+		[1, override(2)],
+		[1, `${id}-retry-x`],
+		[2, id],
+		[2, legacyRetry],
+		[2, legacyOverride],
+		[2, override(2)],
+		[2, `${id}-retry-g02`],
+		[2, `${id}-file-qc-delivery`],
+		[2, report],
+		[2, qcContinuationJobId(id, report)],
+		[3, retry(2)],
+		[3, override(2)],
+		[3, watchDeliveryId(id, 3)],
+		[3, undefined],
+		[3, ordinaryRecoveryId(report, 3, "RETRY")],
+	] as const)("ignores an obsolete or unbound callback already superseded before its read (generation %i, %s)", async (queueGeneration, queueId) => {
+		const { deps, updateMany } = fixture({ ...ordinary, queueGeneration });
+		await failOrchestratorDelivery(deps, entry(queueId), "late");
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(deps.makeSdk).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0, id],
+		[1, legacyRetry],
+		[2, retry(2)],
+		[3, override(3)],
+	] as const)("does not fail or stop the next retry if generation %i is superseded between read and write", async (queueGeneration, queueId) => {
+		const row = {
+			...ordinary,
+			queueGeneration: Number(queueGeneration),
+			qcOverriddenAt: queueId === override(3) ? approved : null,
+		};
+		const { deps, findUnique, updateMany } = fixture(row);
+		updateMany.mockImplementationOnce(async ({ where }) => {
+			row.queueGeneration = Math.max(2, queueGeneration + 1);
+			return { count: where.queueGeneration === row.queueGeneration ? 1 : 0 };
+		});
+		await failOrchestratorDelivery(deps, entry(queueId), "late");
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				where: expect.objectContaining({ queueGeneration }),
+			}),
+		);
+		expect(findUnique).toHaveBeenCalledOnce();
+		expect(deps.makeSdk).not.toHaveBeenCalled();
+	});
+	it("preserves the admitted File QC delivery and delegates under the original generation", async () => {
+		const staging = vi
+			.spyOn(db, "recordAbandonedFileQcStagingFailure")
+			.mockResolvedValue(false);
+		try {
+			const { deps, updateMany } = fixture({
+				...ordinary,
+				fileQcPublicationPhase: "ADMITTED",
+			});
+			updateMany.mockResolvedValue({ count: 0 });
+			for (const queueId of [id, `${id}-file-qc-delivery`]) {
+				await failOrchestratorDelivery(deps, entry(queueId), "stalled staging");
+				expect(staging).toHaveBeenLastCalledWith(
+					deps.prisma,
+					id,
+					"stalled staging",
+					1,
+				);
+			}
+			expect(staging).toHaveBeenCalledTimes(2);
+		} finally {
+			staging.mockRestore();
+		}
+	});
+	it("keeps an unversioned continuation bound to its terminal automatic measurement", async () => {
+		const queueId = qcContinuationJobId(id, report);
+		const parked = {
+			...ordinary,
+			status: "AWAITING_QC" as const,
+			queueGeneration: 3,
+		};
+		expect(resolveDelivery(parked, payload, queueId)?.where).toMatchObject({
+			status: "AWAITING_QC",
+			queueGeneration: 3,
+			qcOverriddenAt: null,
+			vmafJobs: {
+				some: {
+					id: report,
+					triggerKey: autoTriggerKey(id),
+					mode: "VOD",
+					status: { in: ["FINISHED", "ERROR"] },
+				},
+			},
+		});
+		for (const status of ["AWAITING_QC", "RUNNING"] as const) {
+			const { deps, updateMany } = fixture({ ...parked, status });
+			await failOrchestratorDelivery(deps, entry(queueId), "old continuation");
+			expect(updateMany).not.toHaveBeenCalled();
+		}
+		const { deps, updateMany } = fixture({
+			...ordinary,
+			status: "RUNNING",
+			queueGeneration: 0,
+		});
+		await failOrchestratorDelivery(
+			deps,
+			entry(queueId),
+			"interrupted continuation",
+		);
+		expect(updateMany).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					queueGeneration: 0,
+					status: "RUNNING",
+					vmafJobs: {
+						some: expect.objectContaining({
+							id: report,
+							triggerKey: autoTriggerKey(id),
+						}),
+					},
+				}),
+			}),
+		);
+	});
+	it("a stale ordinary queue ID cannot cause inactive admission to fail a new retry", async () => {
+		const { deps, updateMany } = fixture({ ...ordinary, queueGeneration: 3 });
+		await expect(
+			admitInactiveOrganization(
+				deps.prisma,
+				"orchestrator",
+				payload,
+				entry(retry(2)),
 			),
-		).toEqual({ where: {}, consume: {} });
+		).resolves.toBe(false);
+		expect(updateMany).not.toHaveBeenCalled();
 	});
 });

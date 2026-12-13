@@ -17,6 +17,7 @@ export async function failOrchestratorDelivery(
 	job: Pick<Job, "id" | "data">,
 	failureMessage: string,
 ) {
+	if (!job.id) return;
 	const payload = orchestratorJobSchema.parse(job.data);
 	const { encodingJobId } = payload;
 	const { prisma } = deps;
@@ -39,6 +40,14 @@ export async function failOrchestratorDelivery(
 		}
 		return;
 	}
+	// An ordinary post-QC wake carries its report ID but no attempt
+	// marker. A later manual Retry can still refer to that same report.
+	// Without proof that this wake owns the retry, do not fail it.
+	if (
+		delivery.recovery === "VOD_POST_QC" &&
+		(row.status !== "RUNNING" || row.queueGeneration >= 2)
+	)
+		return;
 	const fallbackError = redactSecrets(failureMessage);
 	const { count } = await prisma.encodingJob.updateMany({
 		where: {
@@ -63,10 +72,12 @@ export async function failOrchestratorDelivery(
 	if (
 		count === 0 &&
 		(delivery.generation !== undefined ||
+			!row.fileQcPublicationPhase ||
 			!(await recordAbandonedFileQcStagingFailure(
 				prisma,
 				encodingJobId,
 				fallbackError,
+				row.queueGeneration,
 			)))
 	)
 		return;
@@ -75,8 +86,6 @@ export async function failOrchestratorDelivery(
 	// actually marked an unattended attempt failed can request a remote STOP.
 	await stopRemoteEncodingsFor(deps, encodingJobId, {
 		unattendedOnly: true,
-		...(delivery.generation !== undefined && {
-			queueGeneration: delivery.generation,
-		}),
+		queueGeneration: row.queueGeneration,
 	});
 }

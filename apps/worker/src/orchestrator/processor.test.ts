@@ -7,6 +7,7 @@ import {
 	encodingPlanSchema,
 	type FileQcPublicationAdmission,
 	initStepLog,
+	ordinaryRecoveryId,
 	reseedFailedSteps,
 	type StepLogEntry,
 	watchDeliveryId,
@@ -240,6 +241,53 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+describe("ordinary VOD delivery ownership", () => {
+	const payload = { encodingJobId: JOB_ID };
+	it.each([
+		JOB_ID,
+		ordinaryRecoveryId(JOB_ID, 2, "RETRY"),
+		ordinaryRecoveryId(JOB_ID, 2, "QC_OVERRIDE"),
+	])("does not claim the current retry with an obsolete ID %s", async (queueId) => {
+		const h = setup({ queueGeneration: 3 });
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "STALE_DELIVERY",
+		});
+		expect(h.updateMany).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+	it("declines a claim raced by another retry without entering the SDK", async () => {
+		const h = setup({ queueGeneration: 2 });
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw new Error("Missing fixture");
+		h.updateMany.mockImplementationOnce(async (args) => {
+			h.row.queueGeneration = 3;
+			return write(args);
+		});
+		await expect(
+			h.processor(payload, ordinaryRecoveryId(JOB_ID, 2, "RETRY")),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(h.updates).toHaveLength(0);
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0, JOB_ID],
+		[1, JOB_ID],
+		[2, ordinaryRecoveryId(JOB_ID, 2, "RETRY")],
+	] as const)("keeps the unversioned producer payload and completes generation %i", async (queueGeneration, queueId) => {
+		const h = setup({ queueGeneration });
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(h.updateMany).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({
+				where: expect.objectContaining({ queueGeneration }),
+			}),
+		);
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+	});
+});
 
 describe("Watch Folder delivery ownership", () => {
 	const watch = {

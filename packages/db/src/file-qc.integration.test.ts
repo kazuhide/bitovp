@@ -382,7 +382,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 					structuralProbe: options.missingTimeline
 						? {}
-						: { observedVideoTimeline: timelineFixture },
+						: {
+								observedVideoTimeline: timelineFixture,
+								video: [
+									{
+										index: 0,
+										attachedPicture: false,
+										codec: "h264",
+										width: 320,
+										height: 180,
+									},
+								],
+							},
 					signalSummary: {
 						...publicationScan,
 						...(options.missingConstraint
@@ -436,6 +447,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						sha256,
 						profileDigest,
 						bytes: identity.size,
+						width: 320,
+						height: 180,
+						frameCount: 20,
 						timescale: 25,
 						duration: 20,
 					});
@@ -466,6 +480,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			for (const patch of [
 				{ reportId: source.id },
 				{ duration: 21 },
+				{ width: 640 },
+				{ height: 360 },
+				{ frameCount: 19 },
 				{ sha256: digest },
 				{ bytes: 0 },
 				{ profileDigest: digest },

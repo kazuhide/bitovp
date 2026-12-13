@@ -131,6 +131,19 @@ function videoMetadata(moov: Buffer) {
 	if (avc.readUInt16BE(6) !== 1) return fail();
 	const width = avc.readUInt16BE(24);
 	const height = avc.readUInt16BE(26);
+	// Do not advertise a scaled or rotated display track as the coded picture.
+	const matrix = tkhd.subarray(tkhd.length - 44, tkhd.length - 8);
+	if (
+		!matrix.equals(
+			Buffer.from(
+				"000100000000000000000000000000000001000000000000000000000000000040000000",
+				"hex",
+			),
+		) ||
+		tkhd.readUInt32BE(tkhd.length - 8) !== width * 65536 ||
+		tkhd.readUInt32BE(tkhd.length - 4) !== height * 65536
+	)
+		return fail();
 	const config = one(avc.subarray(78), "avcC");
 	requireParameterSets(config);
 	if (
@@ -315,15 +328,32 @@ function validatePart(
 	start: number,
 	duration: number,
 	defaults: Defaults,
+	sequence: number,
 ) {
 	const list = boxes(bytes);
 	if (list.length !== 2 || list[0]?.name !== "moof" || list[1]?.name !== "mdat")
 		return fail();
-	const traf = one(list[0].data, "traf");
+	// Closed inputs start at sequence one. Each segment carries exactly
+	// one movie fragment. Never accept missing, replayed or reordered headers.
+	const fragment = list[0].data;
+	const mfhd = one(fragment, "mfhd");
+	if (
+		boxes(fragment)[0]?.name !== "mfhd" ||
+		mfhd.length !== 8 ||
+		mfhd.readUInt32BE(0) !== 0 ||
+		mfhd.readUInt32BE(4) !== sequence
+	)
+		return fail();
+	const traf = one(fragment, "traf");
 	const data = list[1].data;
 	const base = fragmentDefaults(one(traf, "tfhd"), defaults);
 	const tfdt = one(traf, "tfdt");
-	if (tfdt[0] !== 0 && tfdt[0] !== 1) return fail();
+	if (
+		(tfdt[0] !== 0 && tfdt[0] !== 1) ||
+		tfdt.length !== 8 + 4 * tfdt[0] ||
+		tfdt.readUIntBE(1, 3) !== 0
+	)
+		return fail();
 	const time =
 		tfdt[0] === 1 ? tfdt.readBigUInt64BE(4) : BigInt(tfdt.readUInt32BE(4));
 	if (time !== BigInt(start)) return fail();
@@ -357,6 +387,7 @@ function validatePart(
 		if (
 			field(0x800, 0) !== 0 ||
 			!delta ||
+			delta * count !== duration ||
 			size < 5 ||
 			offset + size > data.length
 		)
@@ -368,6 +399,7 @@ function validatePart(
 	}
 	if (pos !== run.length || offset !== data.length || ticks !== duration)
 		return fail();
+	return count;
 }
 
 export type PackagePart = {
@@ -410,11 +442,25 @@ export async function inspectPackageTrack(path: string) {
 		if (sidx.readUInt32BE(4) !== defaults.trackId) return fail();
 		const parts: PackagePart[] = [];
 		const hash = createHash("sha256").update(initialization);
+		let frameCount = 0;
 		let duration = 0,
 			bandwidth = 0;
 		for (const item of segmentIndex(sidx, metadata.timescale)) {
 			const bytes = await readAt(file, offset, item.size);
-			validatePart(bytes, duration, item.duration, defaults);
+			const count = validatePart(
+				bytes,
+				duration,
+				item.duration,
+				defaults,
+				parts.length + 1,
+			);
+			if (
+				frameCount &&
+				BigInt(item.duration) * BigInt(frameCount) !==
+					BigInt(duration) * BigInt(count)
+			)
+				return fail();
+			frameCount += count;
 			hash.update(bytes);
 			parts.push({ ...item, offset, sha256: digest(bytes) });
 			duration += item.duration;
@@ -429,6 +475,7 @@ export async function inspectPackageTrack(path: string) {
 			...metadata,
 			path,
 			parts,
+			frameCount,
 			duration,
 			bandwidth,
 			bytes: offset,

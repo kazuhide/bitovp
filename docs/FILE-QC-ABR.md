@@ -26,7 +26,11 @@ with empty sample tables, zero movie and track durations and a movie
 extends box after the track. These checks preserve the original bytes
 and enforce the [HLS fMP4 requirements](https://www.rfc-editor.org/rfc/rfc8216.html#section-3.3).
 Each authorization reads reports and findings in one PostgreSQL snapshot.
-Each fragment must open with an independently decodable IDR sample. The
+The track must have an identity display matrix, matching sample and display
+dimensions, and constant frame duration. Dimensions and frame count must
+match the measured output report. Each fragment must have one movie fragment
+header, numbered consecutively from one, and open with an independently
+decodable IDR sample. The
 validator checks the track ID, data offset, sample sizes and timing against
 the index, and both the sample flags and the first AVC access unit. HLS
 peak bandwidth uses contiguous windows of half to one and a half target

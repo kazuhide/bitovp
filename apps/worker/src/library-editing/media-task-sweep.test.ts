@@ -33,7 +33,7 @@ type Row = Record<string, unknown>;
 type DeadlineOptions = Partial<
 	Pick<
 		Parameters<typeof createLibraryMediaTaskSweep>[0],
-		"timeoutMs" | "localStoryTimeoutMs" | "canClaim"
+		"timeoutMs" | "localStoryTimeoutMs" | "canClaim" | "model"
 	>
 >;
 function setup(
@@ -447,7 +447,11 @@ describe("durable production worker fences", () => {
 	}) => {
 		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
 		vi.stubEnv("WHISPER_CUDA_CLI_PATH", path);
-		const f = setup("TRANSCRIBE", {}, "d".repeat(64));
+		const f = setup(
+			"TRANSCRIBE",
+			{ model: { path: "/models/base", sha256: DEFAULT_ASR_MODEL_SHA256 } },
+			"d".repeat(64),
+		);
 		await f.sweep();
 		expect(f.row).toMatchObject({
 			state: "PENDING",
@@ -513,9 +517,69 @@ describe("durable production worker fences", () => {
 		await video.sweep();
 		expect(video.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
 	});
+	it.each([
+		"TRANSCRIBE",
+		"LOCAL_STORY",
+	] as const)("leaves stale CUDA %s selections and expired leases to the exact ASR model", async (mode) => {
+		const digest = "d".repeat(64);
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		const canClaim = vi.fn(async () => true);
+		const model = { path: "/models/custom", sha256: "b".repeat(64) };
+		const f = setup(mode, { canClaim, model }, digest);
+		Object.assign(f.media, { probe: { streams: [{ codec_type: "audio" }] } });
+		await f.sweep();
+		expect(f.row).toMatchObject({
+			state: "PENDING",
+			attempts: 0,
+			leaseToken: null,
+		});
+		const lease = {
+			state: "RUNNING",
+			attempts: 1,
+			leaseToken: randomUUID(),
+			leaseUntil: new Date(0),
+		};
+		Object.assign(f.row, lease);
+		await f.sweep();
+		expect(f.row).toMatchObject(lease);
+		expect(canClaim).not.toHaveBeenCalled();
+		expect(f.delegate.updateMany).not.toHaveBeenCalled();
+		expect(execute).not.toHaveBeenCalled();
+		model.sha256 = DEFAULT_ASR_MODEL_SHA256;
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 2 });
+		expect(execute).toHaveBeenCalledOnce();
+	});
+	it("admits only verified video-only CUDA stories or cancellation without a model", async () => {
+		const digest = "d".repeat(64);
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		const f = setup("LOCAL_STORY", {}, digest);
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
+		Object.assign(f.media, {
+			probe: { streams: [{ codec_type: "video" }, { codec_type: "audio" }] },
+		});
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "PENDING", attempts: 0 });
+		Object.assign(f.media, { probe: { streams: [{ codec_type: "video" }] } });
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+		const task = setup("TRANSCRIBE", {}, digest);
+		await task.sweep();
+		expect(task.row).toMatchObject({ state: "PENDING", attempts: 0 });
+		Object.assign(task.row, { cancelRequestedAt: new Date(0) });
+		await task.sweep();
+		expect(task.row).toMatchObject({ state: "CANCELED", attempts: 0 });
+	});
 	it("leaves CUDA GENERATE pending until a worker has the pinned decoder", async () => {
 		const digest = "d".repeat(64);
-		const f = setup("LOCAL_STORY", {}, digest);
+		const f = setup(
+			"LOCAL_STORY",
+			{ model: { path: "/models/base", sha256: DEFAULT_ASR_MODEL_SHA256 } },
+			digest,
+		);
 		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
 		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "e".repeat(64));
 		await f.sweep();

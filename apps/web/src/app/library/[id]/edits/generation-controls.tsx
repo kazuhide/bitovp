@@ -218,8 +218,9 @@ function GenerationControlsView({
 		let posted = false;
 		const pending = new AbortController();
 		controller.current = pending;
+		const recovering = uncertain && request.current?.boundary === boundary;
 		try {
-			if (!(uncertain && request.current?.boundary === boundary)) {
+			if (!recovering) {
 				const effective = withTrailerIntent(settings, trailer);
 				const parameters = {
 					...effective,
@@ -283,23 +284,28 @@ function GenerationControlsView({
 				navigating = true;
 			}
 		} catch (failure) {
+			// A replica rejecting a retry cannot establish that the original
+			// lost request will not commit. Only a receipt settles that attempt.
 			const unknown =
-				posted &&
-				!isCudaCreationRejected(failure) &&
-				(!(failure instanceof ApiError) || failure.status >= 500);
+				recovering ||
+				(posted &&
+					!isCudaCreationRejected(failure) &&
+					(!(failure instanceof ApiError) || failure.status >= 500));
 			if (!unknown) request.current = null;
 			else if (request.current) request.current.uncertain = true;
 			if (isCurrent()) {
 				setError(
-					failure instanceof ApiError &&
-						failure.status !== 401 &&
-						failure.status !== 403
-						? productionFailure(
-								editingFailureCode(failure),
-								c,
-								editingErrorMessage(failure, t),
-							)
-						: editingErrorMessage(failure, t),
+					recovering && editingFailureCode(failure).startsWith("ASR_CUDA_")
+						? c.projectMayContinue
+						: failure instanceof ApiError &&
+								failure.status !== 401 &&
+								failure.status !== 403
+							? productionFailure(
+									editingFailureCode(failure),
+									c,
+									editingErrorMessage(failure, t),
+								)
+							: editingErrorMessage(failure, t),
 				);
 				setUncertain(unknown);
 				keepReservation = renderMode === "DRAFT" && unknown;

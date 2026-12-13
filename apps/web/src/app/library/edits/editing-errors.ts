@@ -18,8 +18,8 @@ export function editingFailureCode(failure: unknown): string {
 			: "";
 }
 
-/** The server checks request-key replay before rejecting an unconfigured
- * CUDA request in the creation transaction. Other 5xx outcomes are uncertain. */
+/** This response rejects the current attempt. It cannot settle an earlier
+ * request whose outcome is unknown, even when both used the same key. */
 export function isCudaCreationRejected(failure: unknown) {
 	return (
 		failure instanceof ApiError &&

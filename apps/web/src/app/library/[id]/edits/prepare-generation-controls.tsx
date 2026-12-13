@@ -398,7 +398,9 @@ export function PrepareGenerationControls({
 			}
 		} catch (failure) {
 			if (!isCurrentReceipt(submission)) return;
-			if (isCudaCreationRejected(failure)) {
+			// The original POST can still commit while a different replica
+			// rejects a recovery. Keep the prepared source and original key.
+			if (!recovery && isCudaCreationRejected(failure)) {
 				if (submission.navigationCancelled) {
 					stop(c.asrCudaError);
 					return;
@@ -408,7 +410,7 @@ export function PrepareGenerationControls({
 				generationReceipt.current = null;
 				setReviewVerified(false);
 				setView({ phase: "generationRejected", intent, error: c.asrCudaError });
-			} else if (unknownOutcome(failure))
+			} else if (recovery || unknownOutcome(failure))
 				setView({
 					phase: "generationUnknown",
 					intent,

@@ -289,6 +289,11 @@ job. A failed video job can be rerun with frame recovery. The encoder can fill
 decode errors by duplicating frames, and the QC report records the selected
 decode error policy under **Run details**.
 
+If the queue reply is missing, open the new job ID for each affected item.
+A worker may have started the job already. Repeating the re-run can incur
+another charge. For a job stuck in `QUEUED`, ask the operator to check the
+queue and worker using that ID.
+
 Individual and bulk reruns check saved Azure accounts. For older jobs with
 several credentials for the same container name, bitovp checks the current
 accounts and records them on the new job. A confirmed Azure overwrite

@@ -387,6 +387,22 @@ creation. Preserve it for retries; replace it before creating new work.
 - Do not combine this header with the verification-only `verificationKey`,
   `requestSha256`, or `verificationDispatch` fields; that returns `400`.
 
+### When a VOD queue acknowledgement is missing
+
+An ordinary VOD creation or a single re-run can return HTTP `202` with
+`{"id":"<jobId>","enqueueConfirmed":false}`. The re-run also returns
+`sourceId`. The database committed the new job, but the queue reply was
+lost or could not be reconciled. A worker may already have claimed the job.
+No execution status is implied. For `POST /api/encoding-jobs/bulk-re-run`,
+check each entry of the `201` response's `created` array. Use `newId`
+for entries carrying `enqueueConfirmed: false`.
+
+Save the returned ID and read `GET /api/encoding-jobs/<jobId>`. Check the
+worker and queue if the job stays `QUEUED`. If the ID no longer resolves,
+reconcile with the operator before creating another job. Repeating a re-run
+can create another chargeable encoding. Managed [Work Orders](VOD-WORK-ORDER.md#queue-and-resume-a-batch)
+use separate receipts and stop when queue delivery is uncertain.
+
 A replay returns the resource's current state and does not queue it again.
 If it reports an enqueue error, use its normal retry or start action. A process
 interruption between saving a job and queueing it can leave VOD work `QUEUED`

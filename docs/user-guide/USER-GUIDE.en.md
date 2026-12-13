@@ -759,6 +759,10 @@ Per-Title results are matched to their original renditions using output identifi
 
 "Copy settings and edit" opens the wizard without starting new work. For "Re-run as new job (retry)", check input and output paths, the account, and enabled features. If you want to retain earlier outputs, do not reuse the same output path.
 
+If queue delivery is uncertain, open the new job ID shown for the re-run. Check each affected item in a bulk re-run separately. Processing may already have started, so repeating a re-run can incur a second charge. If the job stays `QUEUED`, give the ID to the operator to check the queue and worker.
+
+After changing an Azure connection, verify the original account and container. If multiple credentials use the same container name and the original accounts cannot be confirmed, review the destinations and use unused paths for a new job.
+
 Save settings as a template if you intend to reuse them. Check that referenced credentials are still available and that inputs and delivery destinations are within the same organization's permitted scope. If the form cannot represent a loaded plan, keep it in JSON editing mode.
 
 Some failed jobs can be retried using their existing resources. The recovery window is 2 hours. Resources for which automatic recovery has already recorded a stop request are no longer eligible for a retry using those same resources. Create a new job in that case.

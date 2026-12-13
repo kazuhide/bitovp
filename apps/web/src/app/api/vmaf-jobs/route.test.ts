@@ -54,6 +54,7 @@ vi.mock("@/lib/server/context", () => ({
 				findMany,
 				create: vmafCreate,
 				update: vmafUpdate,
+				updateMany: vmafUpdate,
 				count: vmafCount,
 			},
 			encodingJob: {
@@ -360,7 +361,8 @@ describe("GET /api/vmaf-jobs", () => {
 			{
 				id: "00000000-0000-4000-8000-0000000000a3",
 				encodingJobId: "00000000-0000-4000-8000-0000000000e1",
-				encodingJob: { name: "bbb-pte-crf-17" },
+				encodingJob: { name: "bbb-pte-crf-17", status: "AWAITING_QC" },
+				triggerKey: "vod-auto:00000000-0000-4000-8000-0000000000e1",
 				mode: "VOD",
 				model: "vmaf_v0.6.1",
 				scoringVersion: 2,
@@ -396,6 +398,9 @@ describe("GET /api/vmaf-jobs", () => {
 		expect(body.items).toHaveLength(2);
 		// the linked encoding's name is surfaced as the report label.
 		expect(body.items[0].encodingName).toBe("bbb-pte-crf-17");
+		expect(body.items[0].requiredForQc).toBe(true);
+		expect(body.items[0]).not.toHaveProperty("triggerKey");
+		expect(body.items[1]).not.toHaveProperty("requiredForQc");
 		// a LIVE job (no encodingJob) falls back to null.
 		expect(body.items[1].encodingName).toBeNull();
 		expect(body.items[0].renditionMeans).toEqual([
@@ -1424,9 +1429,34 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		const accepted = scenario === "current" || scenario === "output only";
 		expect(res.status).toBe(accepted ? 201 : 409);
 		expect(vmafCreate).toHaveBeenCalledTimes(accepted ? 1 : 0);
+		if (accepted)
+			expect(vmafCreate.mock.calls[0]?.[0].data.params).toMatchObject({
+				watchParentStatus: "FINISHED",
+				watchQueueGeneration: 0,
+			});
 		expect(queueAdd).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		expect(headObject).toHaveBeenCalledTimes(
 			["current", "lost link", "changed"].includes(scenario) ? 1 : 0,
+		);
+	});
+
+	it("preserves a measurement claimed before the queue acknowledgement was lost", async () => {
+		jobFindUnique.mockResolvedValueOnce({
+			id: JOB,
+			status: "FINISHED",
+			plan: qcPlan,
+		});
+		vmafCount.mockResolvedValueOnce(1);
+		vmafCreate.mockResolvedValueOnce({ id: "measuring" });
+		queueAdd.mockRejectedValueOnce(new Error("acknowledgement lost"));
+		vmafUpdate.mockResolvedValueOnce({ count: 0 });
+		expect((await post({ encodingJobId: JOB })).status).toBe(500);
+		expect(vmafUpdate).toHaveBeenCalledWith({
+			where: { id: "measuring", status: "PENDING" },
+			data: expect.objectContaining({ status: "ERROR" }),
+		});
+		expect(vmafCreate.mock.calls[0]?.[0].data.params).not.toHaveProperty(
+			"watchQueueGeneration",
 		);
 	});
 

@@ -8,9 +8,11 @@ import {
 import {
 	type AppPrismaClient,
 	type AppTransactionClient,
+	autoTriggerKey,
 	type Prisma,
 	retainLibraryInputsBeforeJobDeletion,
 } from "@bitovp/db";
+import { isJobDeletionBlocked } from "@/lib/job-status";
 import {
 	RESET_CATALOG,
 	RESET_PROTECTED_EDITING_MODELS,
@@ -37,6 +39,7 @@ import {
 } from "./reset";
 import { snapshotResetCleanup } from "./reset-cleanup-snapshot";
 import { assertResetLiveAnalyses } from "./reset-live-analyses";
+import { VMAF_REQUIRED_PARENT_STATUSES } from "./vmaf-retention";
 
 type ResetClient = AppPrismaClient | AppTransactionClient;
 type Count = {
@@ -65,6 +68,18 @@ export class SelectedResetPublisherActive extends Error {
 export class SelectedResetFileQcActive extends Error {
 	constructor() {
 		super("File QC or remediation work is still active");
+	}
+}
+
+type VmafBlocker =
+	| "VMAF_REPORT_REQUIRED"
+	| "VMAF_MEASUREMENT_ACTIVE"
+	| "WATCH_S3_HANDOFF_PENDING";
+export class SelectedResetVmafActive extends Error {
+	constructor(readonly code: VmafBlocker) {
+		super(
+			"Keep the encoding job and its automatic report until measurement and delivery have settled",
+		);
 	}
 }
 
@@ -144,6 +159,44 @@ export async function hasActiveFileQcWork(
 		}),
 	]);
 	return qcJobs > 0 || remediations > 0 || promotions > 0;
+}
+
+/** A selected reset can transfer ordinary encodes to provider cleanup,
+ * but cannot transfer a measurement, a parked gate or a Watch receipt.
+ * A failed gate's current report can go with an explicitly deleted parent. */
+export async function selectedVmafBlocker(
+	prisma: ResetClient,
+	selected: ReadonlySet<ResetCategory>,
+): Promise<VmafBlocker | null> {
+	const jobs = selected.has("vodJobs");
+	if (!jobs && !selected.has("vmafMeasurements")) return null;
+	const keepReport = VMAF_REQUIRED_PARENT_STATUSES.filter(
+		(status) => !jobs || isJobDeletionBlocked(status),
+	);
+	const [blocked] = await prisma.$queryRaw<{ code: VmafBlocker }[]>`
+		SELECT 'VMAF_MEASUREMENT_ACTIVE' AS code FROM "VmafJob" report
+		WHERE report.mode='VOD' AND report."encodingJobId" IS NOT NULL
+			AND report.status IN ('PENDING','RUNNING')
+		UNION ALL
+		SELECT 'VMAF_REPORT_REQUIRED' FROM "EncodingJob" job
+		WHERE (${jobs}::boolean AND job.status='AWAITING_QC') OR (
+			job.status::text = ANY(${keepReport}::text[]) AND EXISTS (
+				SELECT 1 FROM "VmafJob" report
+				WHERE report."organizationId"=job."organizationId" AND report."encodingJobId"=job.id
+					AND report.mode='VOD' AND report."triggerKey" = ${autoTriggerKey("")} || job.id::text
+			)
+		)
+		UNION ALL
+		SELECT 'WATCH_S3_HANDOFF_PENDING' FROM "EncodingJob" job
+		WHERE ${jobs}::boolean AND job.status IN ('QUEUED', 'RUNNING') AND (
+			job."createdBy" IN ('worker:watch-sweep','worker:watch') OR
+			job."watchHandoff" IS NOT NULL OR job."watchContinuationId" IS NOT NULL OR
+			EXISTS (SELECT 1 FROM "WatchedObject" upload
+				WHERE upload."organizationId"=job."organizationId" AND upload."encodingJobId"=job.id)
+		)
+		LIMIT 1
+	`;
+	return blocked?.code ?? null;
 }
 
 async function countProtectedEditing(prisma: ResetClient): Promise<number> {
@@ -251,6 +304,8 @@ export async function deleteSelectedData(
 					// Same lock order as capture: job, then source. A late capture cannot
 					// resurrect erased library data from retained FINISHED history.
 					await tx.$queryRaw`SELECT id FROM "EncodingJob" ORDER BY id FOR UPDATE`;
+					const vmafBlocker = await selectedVmafBlocker(tx, selected);
+					if (vmafBlocker) throw new SelectedResetVmafActive(vmafBlocker);
 					// Publication pins the report and authorizes delivery under this parent lock.
 					if (await hasActiveFileQcWork(tx, selected))
 						throw new SelectedResetFileQcActive();

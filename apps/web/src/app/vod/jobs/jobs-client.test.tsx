@@ -526,6 +526,11 @@ describe("JobsClient", () => {
 		mockList([
 			job({ name: "Done one", status: "FINISHED" }),
 			job({
+				id: "00000000-0000-4000-8000-00000000000c",
+				name: "QC gate",
+				status: "AWAITING_QC",
+			}),
+			job({
 				id: "00000000-0000-4000-8000-00000000000b",
 				name: "Live one",
 				status: "RUNNING",
@@ -540,6 +545,9 @@ describe("JobsClient", () => {
 		// Active job → the disabled variant (its aria-label carries "(disabled)").
 		expect(
 			screen.getByRole("button", { name: /Delete Live one \(disabled\)/ }),
+		).toBeDisabled();
+		expect(
+			screen.getByRole("button", { name: /Delete QC gate \(disabled\)/ }),
 		).toBeDisabled();
 	});
 

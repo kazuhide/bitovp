@@ -65,7 +65,9 @@ export async function POST(req: Request) {
 						reason: outcome.message,
 						...(outcome.code === "JOB_LIBRARY_EVIDENCE_REFERENCES"
 							? { code: outcome.code, protectedCount: outcome.protectedCount }
-							: {}),
+							: outcome.code === "ACTIVE" && outcome.qcCode
+								? { code: outcome.qcCode }
+								: {}),
 					});
 				}
 			} catch (deleteErr) {

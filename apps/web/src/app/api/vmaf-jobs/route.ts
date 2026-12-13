@@ -44,6 +44,7 @@ import {
 	vmafAccountConflict,
 	vmafAccountsMatch,
 } from "@/lib/server/vmaf-azure";
+import { requiredForQc } from "@/lib/server/vmaf-retention";
 
 import {
 	publicVmafTaskSelect,
@@ -53,6 +54,7 @@ import {
 	isWatchJob,
 	sameWatchAttempt,
 	watchJobFields,
+	watchMeasurementParams,
 	watchMeasurementProof,
 	watchRetryConflict,
 	watchRetryMessages,
@@ -100,7 +102,7 @@ export async function GET(req: Request) {
 				encodingJobId: true,
 				// The linked encoding's name (plan.name) — the human label for the
 				// report. LIVE jobs have no encodingJob, so this resolves to null.
-				encodingJob: { select: { name: true } },
+				encodingJob: { select: { name: true, status: true } },
 				mode: true,
 				model: true,
 				scoringVersion: true,
@@ -135,6 +137,9 @@ export async function GET(req: Request) {
 			: [];
 		const items: VmafJobListItem[] = page.map((job) => ({
 			id: job.id,
+			...(requiredForQc(job, job.encodingJob?.status)
+				? { requiredForQc: true }
+				: {}),
 			localRetryAvailable:
 				job.mode === "VOD" &&
 				job.status === "ERROR" &&
@@ -492,6 +497,7 @@ export async function POST(req: Request) {
 										: VMAF_SCORING_VERSION,
 							status: "PENDING",
 							params: {
+								...watchMeasurementParams(current, false),
 								...(bandingOnly ? { kind: "BANDING" } : {}),
 								// Manual intent overrides the historical encoding plan,
 								// including an explicit/default VMAF-only choice.
@@ -569,8 +575,10 @@ export async function POST(req: Request) {
 				{ jobId: created.id, removeOnComplete: 1000, removeOnFail: 1000 },
 			);
 		} catch (enqueueErr) {
-			await ctx.prisma.vmafJob.update({
-				where: { id: created.id },
+			// A rejected Redis call can mean only the acknowledgement was
+			// lost. Keep results if the worker already claimed the report.
+			await ctx.prisma.vmafJob.updateMany({
+				where: { id: created.id, status: "PENDING" },
 				data: { status: "ERROR", error: "Enqueue failed — measure again" },
 			});
 			throw enqueueErr;

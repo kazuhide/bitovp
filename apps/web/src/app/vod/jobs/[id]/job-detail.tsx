@@ -44,6 +44,7 @@ import {
 	useVodClippingEnabled,
 } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
+import { isJobDeletionBlocked } from "@/lib/job-status";
 import type { StandaloneVodAnalysisView } from "@/lib/standalone-vod-analysis";
 import { InternalHevcV2Badge } from "../../internal-hevc-v2-badge";
 import { AuxOutputsPanel } from "./aux-outputs-panel";
@@ -528,8 +529,12 @@ export function JobDetail({
 						/>
 						<DeleteResourceButton
 							resourceLabel={t("ui.job")}
-							disabled={isActive}
-							disabledReason={t("ui.cancelTheJobBeforeDeleting")}
+							disabled={isJobDeletionBlocked(row.status)}
+							disabledReason={t(
+								row.status === "AWAITING_QC"
+									? "jobs.awaitingQcDeletionBlocked"
+									: "ui.cancelTheJobBeforeDeleting",
+							)}
 							confirmTitle={t("ui.deleteThisJob")}
 							confirmDescription={t("jobs.deleteConfirmOne")}
 							pending={remove.isPending}

@@ -44,7 +44,10 @@ export function dedupeIds(ids: readonly string[]): string[] {
 export type BulkSkip = {
 	id: string;
 	reason: string;
-	code?: "JOB_LIBRARY_EVIDENCE_REFERENCES";
+	code?:
+		| "JOB_LIBRARY_EVIDENCE_REFERENCES"
+		| "VMAF_REPORT_REQUIRED"
+		| "VMAF_MEASUREMENT_ACTIVE";
 	protectedCount?: number;
 };
 

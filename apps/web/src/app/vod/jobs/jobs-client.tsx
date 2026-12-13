@@ -35,6 +35,7 @@ import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
 	isActiveJobStatus,
+	isJobDeletionBlocked,
 	JOB_STATUSES,
 	type JobStatus,
 	STATUS_TONE,
@@ -322,10 +323,7 @@ export function JobsClient() {
 		() => selectedJobs.map((job) => job.id),
 		[selectedJobs],
 	);
-	// Per-action eligible subsets, both derived from the SHARED
-	// `isActiveJobStatus` — the same predicate the routes' guards use, so the
-	// buttons can never offer (or hide) something the server would answer
-	// differently.
+	// A parked gate can neither be cancelled nor removed.
 	const cancelableSelected = useMemo(
 		() =>
 			selectedJobs
@@ -336,7 +334,7 @@ export function JobsClient() {
 	const deletableSelected = useMemo(
 		() =>
 			selectedJobs
-				.filter((job) => !isActiveJobStatus(job.status))
+				.filter((job) => !isJobDeletionBlocked(job.status))
 				.map((j) => j.id),
 		[selectedJobs],
 	);
@@ -708,13 +706,17 @@ export function JobsClient() {
 					</Link>
 					{": "}
 					<span>
-						{item.reason === "Re-run failed"
-							? t("jobs.rerunFailed")
-							: item.reason === "Cancel failed"
-								? t("jobs.cancelFailed")
-								: item.reason === "Delete failed"
-									? t("jobs.deleteFailed")
-									: item.reason}
+						{"code" in item && item.code === "VMAF_REPORT_REQUIRED"
+							? t("customerError.vmafReportRequired")
+							: "code" in item && item.code === "VMAF_MEASUREMENT_ACTIVE"
+								? t("customerError.vmafMeasurementActive")
+								: item.reason === "Re-run failed"
+									? t("jobs.rerunFailed")
+									: item.reason === "Cancel failed"
+										? t("jobs.cancelFailed")
+										: item.reason === "Delete failed"
+											? t("jobs.deleteFailed")
+											: item.reason}
 					</span>
 				</p>
 			))}
@@ -854,8 +856,12 @@ export function JobsClient() {
 											<RoleAccess control="vod.jobs.list">
 												<DeleteResourceButton
 													resourceLabel={job.name}
-													disabled={isActiveJobStatus(job.status)}
-													disabledReason={t("ui.cancelTheJobBeforeDeleting")}
+													disabled={isJobDeletionBlocked(job.status)}
+													disabledReason={t(
+														job.status === "AWAITING_QC"
+															? "jobs.awaitingQcDeletionBlocked"
+															: "ui.cancelTheJobBeforeDeleting",
+													)}
 													confirmTitle={t("uiX.deleteJobNamed", {
 														name: job.name,
 													})}

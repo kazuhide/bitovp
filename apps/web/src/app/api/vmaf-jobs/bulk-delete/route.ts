@@ -61,7 +61,13 @@ export async function POST(req: Request) {
 				if (outcome.ok) {
 					deleted.push(id);
 				} else {
-					skipped.push({ id, reason: outcome.message });
+					skipped.push({
+						id,
+						reason: outcome.message,
+						...(outcome.code === "ACTIVE" && outcome.qcCode
+							? { code: outcome.qcCode }
+							: {}),
+					});
 				}
 			} catch (deleteErr) {
 				// UNEXPECTED (not-found / still-scoring / lost-race are typed

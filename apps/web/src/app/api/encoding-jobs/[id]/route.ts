@@ -230,9 +230,8 @@ export async function GET(_req: Request, { params }: RouteParams) {
  * remote encoding (if any) is left exactly as it is. The job's plan/stepLog/
  * snapshots are JSON columns on the row, so they vanish with it.
  *
- * Terminal-only: QUEUED/RUNNING jobs return 409 (cancel them first) so an
- * in-flight orchestrator never has its row pulled from under it. Terminal =
- * DRAFT/FINISHED/ERROR/CANCELED.
+ * QUEUED and RUNNING jobs must stop first. AWAITING_QC still belongs
+ * to a delivery decision and must survive until the gate resolves.
  *
  * The delete itself (atomic terminal guard, cascade order, audit) lives in the
  * shared `deleteEncodingJobLocally` helper, which the bulk-delete route runs per
@@ -258,7 +257,9 @@ export async function DELETE(req: Request, { params }: RouteParams) {
 				outcome.message,
 				outcome.code === "JOB_LIBRARY_EVIDENCE_REFERENCES"
 					? { code: outcome.code, protectedCount: outcome.protectedCount }
-					: undefined,
+					: outcome.code === "ACTIVE" && outcome.qcCode
+						? { code: outcome.qcCode }
+						: undefined,
 			);
 		}
 		return NextResponse.json({ id, deleted: true });

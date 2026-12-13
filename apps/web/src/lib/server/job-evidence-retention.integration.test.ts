@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { AesGcmCipher } from "@bitovp/core";
+import { AesGcmCipher, FEATURE_FLAGS_KEY } from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	type AppTransactionClient,
+	autoTriggerKey,
 	createPrismaClient,
 	createTenantPrismaClient,
 	type Prisma,
@@ -29,6 +30,8 @@ vi.mock("server-only", () => ({}));
 import { POST as reset } from "@/app/api/admin/reset/route";
 import { DELETE } from "@/app/api/encoding-jobs/[id]/route";
 import { POST as bulkDelete } from "@/app/api/encoding-jobs/bulk-delete/route";
+import { DELETE as deleteReport } from "@/app/api/vmaf-jobs/[id]/route";
+import { POST as bulkReports } from "@/app/api/vmaf-jobs/bulk-delete/route";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const appUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
@@ -127,6 +130,20 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					const where = { organizationId };
 					await admin.libraryEvidenceReceipt.deleteMany({ where });
 					await admin.librarySource.deleteMany({ where });
+					await admin.appSetting.deleteMany({ where });
+					await admin.vmafJob.updateMany({
+						where: { ...where, status: { in: ["RUNNING", "PENDING"] } },
+						data: { status: "ERROR" },
+					});
+					await admin.encodingJob.updateMany({
+						where: { ...where, status: { not: "FINISHED" } },
+						data: {
+							status: "FINISHED",
+							watchHandoff: null,
+							watchContinuationId: null,
+							attemptClaimedAt: null,
+						},
+					});
 					await admin.vmafJob.deleteMany({ where });
 					await admin.encodingJob.deleteMany({ where });
 					await admin.bitmovinAccount.deleteMany({ where });
@@ -354,6 +371,120 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					req: request(`/api/encoding-jobs/${freeTenant.job.id}`, "DELETE"),
 				}),
 			).toMatchObject({ ok: true });
+		});
+
+		it("protects the live automatic QC decision and its input across deletion, reset and a concurrent gate retry", async () => {
+			const f = await fixture(false);
+			state.context = f.ctx;
+			const { prisma, job, child } = f;
+			const reportId = child.id;
+			await prisma.appSetting.create({
+				data: { key: FEATURE_FLAGS_KEY, value: { qcVmaf: true } },
+			});
+			await prisma.vmafJob.update({
+				where: { id: reportId },
+				data: { triggerKey: autoTriggerKey(job.id) },
+			});
+			await prisma.vmafResult.create({
+				data: { vmafJobId: reportId, renditionRef: {}, pooled: { mean: 91 } },
+			});
+			const dropReport = () =>
+				deleteReport(request(`/api/vmaf-jobs/${reportId}`, "DELETE"), {
+					params: Promise.resolve({ id: reportId }),
+				});
+			const dropParent = () =>
+				DELETE(request(`/api/encoding-jobs/${job.id}`, "DELETE"), {
+					params: Promise.resolve({ id: job.id }),
+				});
+			const clear = (...categories: string[]) =>
+				reset(
+					request("/api/admin/reset", "POST", { confirm: "RESET", categories }),
+				);
+			async function conflict(response: Response, expected: string) {
+				expect(response.status).toBe(409);
+				expect(await response.json()).toMatchObject({
+					details: { code: expected },
+				});
+			}
+			const required = "VMAF_REPORT_REQUIRED";
+			const active = "VMAF_MEASUREMENT_ACTIVE";
+			// Change the parent after the report's initial read. Its lock
+			// must see the committed gate before any child is removed.
+			const late = instrument(prisma, async () => {
+				await prisma.encodingJob.update({
+					where: { id: job.id },
+					data: {
+						status: "AWAITING_QC",
+						createdBy: "worker:watch-sweep",
+						queueGeneration: 1,
+					},
+				});
+			});
+			state.context = context(late, f.organizationId);
+			await conflict(await dropReport(), required);
+			state.context = f.ctx;
+			await conflict(await dropParent(), required);
+			await conflict(await clear("vodJobs", "vmafMeasurements"), required);
+			await conflict(await clear("vmafMeasurements"), required);
+			const independent = await prisma.vmafJob.create({
+				data: {
+					encodingJobId: job.id,
+					mode: "VOD",
+					model: "manual",
+					status: "ERROR",
+				},
+			});
+			const bulk = await bulkReports(
+				request("/api/vmaf-jobs/bulk-delete", "POST", {
+					ids: [reportId, independent.id],
+				}),
+			);
+			expect(await bulk.json()).toMatchObject({
+				deleted: [independent.id],
+				skipped: [{ id: reportId, code: required }],
+			});
+			for (const status of ["RUNNING", "QC_FAILED", "ERROR"] as const) {
+				await prisma.encodingJob.update({
+					where: { id: job.id },
+					data: {
+						status,
+						watchContinuationId: status === "RUNNING" ? reportId : null,
+					},
+				});
+				await conflict(await dropReport(), required);
+				await conflict(await clear("vmafMeasurements"), required);
+			}
+			await prisma.encodingJob.update({
+				where: { id: job.id },
+				data: { status: "FINISHED" },
+			});
+			for (const status of ["PENDING", "RUNNING"] as const) {
+				await prisma.vmafJob.update({
+					where: { id: reportId },
+					data: { status },
+				});
+				await conflict(await dropParent(), active);
+				await conflict(await dropReport(), active);
+				await conflict(await clear("vodJobs"), active);
+				await conflict(await clear("vmafMeasurements"), active);
+			}
+			expect(
+				await prisma.vmafResult.count({ where: { vmafJobId: reportId } }),
+			).toBe(1);
+			expect(await prisma.resetCleanupTask.count()).toBe(0);
+			await prisma.vmafJob.update({
+				where: { id: reportId },
+				data: { status: "ERROR" },
+			});
+			await prisma.encodingJob.update({
+				where: { id: job.id },
+				data: { status: "QC_FAILED" },
+			});
+			expect((await dropParent()).status).toBe(200);
+			expect(await prisma.vmafJob.count({ where: { id: reportId } })).toBe(0);
+			expect(
+				await prisma.vmafResult.count({ where: { vmafJobId: reportId } }),
+			).toBe(0);
 		});
 
 		it("blocks vodJobs-only selected reset and exposes retention in its preview before cleanup handoff", async () => {

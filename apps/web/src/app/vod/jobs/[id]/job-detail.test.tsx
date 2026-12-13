@@ -910,6 +910,9 @@ describe("JobDetail — cancel", () => {
 		).toBeVisible();
 		if (status !== "AWAITING_QC")
 			expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+		expect(
+			screen.getByRole("button", { name: /Delete job \(disabled\)/ }),
+		).toBeDisabled();
 	});
 	it("shows Cancel for a RUNNING job and POSTs to the cancel route", async () => {
 		mockApi({

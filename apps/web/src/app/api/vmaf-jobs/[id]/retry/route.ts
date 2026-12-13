@@ -26,6 +26,7 @@ import {
 	isWatchJob,
 	sameWatchAttempt,
 	watchJobFields,
+	watchMeasurementParams,
 	watchMeasurementProof,
 	watchRetryConflict,
 	watchRetryMessages,
@@ -214,6 +215,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 							? autoTriggerKey(encodingJobId)
 							: `${labManualTriggerPrefix(encodingJobId)}${row.model}:retry-${id}`,
 						params: {
+							...watchMeasurementParams(job, blocked),
 							...(bandingOnly ? { kind: "BANDING" } : {}),
 							...(typeof stored.banding === "boolean"
 								? { banding: stored.banding }

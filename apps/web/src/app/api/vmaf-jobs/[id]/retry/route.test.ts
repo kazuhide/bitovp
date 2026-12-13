@@ -193,6 +193,10 @@ describe("local VMAF-only retry", () => {
 		const locks = queryRaw.mock.calls.map(([sql]) => sql.join(""));
 		expect(locks[0]).toMatch(/"WatchRule"[\s\S]+FOR UPDATE/);
 		expect(locks[1]).toMatch(/"EncodingJob".*FOR UPDATE/);
+		expect(create.mock.calls[0]?.[0].data.params).toMatchObject({
+			watchParentStatus: "AWAITING_QC",
+			watchQueueGeneration: 1,
+		});
 		expect(encodingUpdateMany).toHaveBeenCalledWith(
 			expect.objectContaining({
 				where: expect.objectContaining({
@@ -241,6 +245,11 @@ describe("local VMAF-only retry", () => {
 		expect(res.status).toBe(accepted ? 201 : 409);
 		expect(add).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		expect(create).toHaveBeenCalledTimes(accepted ? 1 : 0);
+		if (accepted)
+			expect(create.mock.calls[0]?.[0].data.params).toMatchObject({
+				watchParentStatus: "FINISHED",
+				watchQueueGeneration: 0,
+			});
 		expect(headObject).toHaveBeenCalledTimes(
 			scenario === "changed" || scenario === "current" ? 1 : 0,
 		);

@@ -35,6 +35,7 @@ import {
 	bandingPreviewDescriptor,
 	previewDescriptor,
 } from "@/lib/server/vmaf-preview";
+import { requiredForQc } from "@/lib/server/vmaf-retention";
 import { needsAzureAccountCheck } from "@/lib/vod-azure-outputs";
 
 /**
@@ -112,9 +113,10 @@ export async function GET(req: Request, { params }: RouteParams) {
 			select: {
 				id: true,
 				encodingJobId: true,
+				triggerKey: true,
 				// The linked encoding's name (plan.name) — the report's human title.
 				// LIVE jobs have no encodingJob, so this resolves to null.
-				encodingJob: { select: { name: true, plan: true } },
+				encodingJob: { select: { name: true, plan: true, status: true } },
 				mode: true,
 				model: true,
 				scoringVersion: true,
@@ -287,6 +289,9 @@ export async function GET(req: Request, { params }: RouteParams) {
 			computeTasks,
 			id: job.id,
 			encodingJobId: job.encodingJobId,
+			...(requiredForQc(job, job.encodingJob?.status)
+				? { requiredForQc: true }
+				: {}),
 			encodingName: job.encodingJob?.name ?? null,
 			mode: job.mode,
 			scoringVersion: job.scoringVersion,
@@ -361,6 +366,9 @@ export async function DELETE(req: Request, { params }: RouteParams) {
 			return jsonError(
 				outcome.code === "NOT_FOUND" ? 404 : 409,
 				outcome.message,
+				outcome.code === "ACTIVE" && outcome.qcCode
+					? { code: outcome.qcCode }
+					: undefined,
 			);
 		}
 		return NextResponse.json({ id, deleted: true });

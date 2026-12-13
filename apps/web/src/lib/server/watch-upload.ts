@@ -66,6 +66,17 @@ export function isWatchJob(job: WatchJob) {
 	);
 }
 
+/** The measurement and its future QC continuation must still belong to
+ * the attempt admitted here. Only a blocked retry advances the parent. */
+export function watchMeasurementParams(job: WatchJob, blocked: boolean) {
+	return isWatchJob(job)
+		? {
+				watchQueueGeneration: job.queueGeneration + (blocked ? 1 : 0),
+				watchParentStatus: blocked ? "AWAITING_QC" : "FINISHED",
+			}
+		: {};
+}
+
 /** Recheck the VMAF retry's pointer after taking the job lock. */
 export function sameWatchAttempt(before: WatchJob, current: WatchJob) {
 	return (

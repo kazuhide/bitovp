@@ -22,6 +22,11 @@ const findReceipt = vi.fn();
 const findReservations = vi.fn();
 const inspectReceipt = vi.fn();
 const headObject = vi.fn();
+const measurementOutput = vi.hoisted(() => vi.fn());
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: measurementOutput,
+}));
 vi.mock("@/lib/server/storage", () => ({
 	browserForCredentialId: async () => ({ headObject }),
 }));
@@ -311,6 +316,8 @@ describe("local VMAF-only retry", () => {
 		"current",
 		"output only",
 		"output only Lab",
+		"superseded",
+		"superseded output only",
 	])("validates the reference for a completed Watch job before retry (%s)", async (scenario) => {
 		const job = {
 			...row().encodingJob,
@@ -323,11 +330,14 @@ describe("local VMAF-only retry", () => {
 			...(scenario === "output only Lab"
 				? { triggerKey: `lab-manual:${JOB}:CAMBI:1`, model: "CAMBI" }
 				: {}),
-			params: scenario.startsWith("output only") ? { kind: "BANDING" } : {},
+			params: scenario.includes("output only") ? { kind: "BANDING" } : {},
 		});
 		pointer.mockResolvedValue(failed);
 		findUnique.mockResolvedValue(failed);
 		queryRaw.mockResolvedValue([{ enabled: false, maxConcurrentJobs: 1 }]);
+		measurementOutput.mockResolvedValue(
+			scenario.startsWith("superseded") ? "superseded" : "current",
+		);
 		inspectReceipt.mockResolvedValue(watchSourceFixture());
 		headObject.mockResolvedValue(
 			scenario === "changed"
@@ -339,6 +349,15 @@ describe("local VMAF-only retry", () => {
 		const accepted =
 			scenario === "current" || scenario.startsWith("output only");
 		expect(res.status).toBe(accepted ? 201 : 409);
+		if (scenario.startsWith("superseded")) {
+			expect(await res.json()).toMatchObject({
+				details: { code: "WATCH_UPLOAD_CHANGED" },
+			});
+			expect(claim).not.toHaveBeenCalled();
+			expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+				isolationLevel: "ReadCommitted",
+			});
+		}
 		expect(add).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		expect(create).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		if (accepted)
@@ -347,7 +366,7 @@ describe("local VMAF-only retry", () => {
 				watchQueueGeneration: 0,
 			});
 		expect(headObject).toHaveBeenCalledTimes(
-			scenario === "changed" || scenario === "current" ? 1 : 0,
+			["changed", "current", "superseded"].includes(scenario) ? 1 : 0,
 		);
 		expect(encodingUpdateMany).not.toHaveBeenCalled();
 	});

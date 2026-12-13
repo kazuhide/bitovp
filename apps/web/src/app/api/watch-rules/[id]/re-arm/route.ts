@@ -104,12 +104,13 @@ export async function POST(req: Request, { params }: RouteParams) {
 						objectKey: source.objectKey,
 						...pendingWatchWork,
 					},
-					select: { id: true, state: true },
+					select: { id: true },
 				});
 				if (pending) {
 					return jsonError(
 						409,
-						`This object already has a ${pending.state} row pending or in flight — re-arming again would bill twice for one file`,
+						"Wait for pending work, encoding and quality checks on this object to finish. Re-arming now could bill twice for one file.",
+						{ code: "WATCH_OBJECT_BUSY" },
 					);
 				}
 				const conflict = await watchSourceConflict(tx, source, proof);
@@ -117,8 +118,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 					return jsonError(409, watchRetryMessages[conflict], {
 						code: conflict,
 					});
-				// Transaction start time can precede the previous lock holder.
-				// Give each successful re-arm of this upload a strict order.
+				// The Web clock can lag the database even for the first re-arm.
+				// Keep the new receipt strictly after its source and earlier re-arms.
 				const previous = await latestWatchRearm(tx, source);
 				const now = Date.now();
 				const bumped = await tx.watchedObject.create({
@@ -127,7 +128,11 @@ export async function POST(req: Request, { params }: RouteParams) {
 						objectKey: source.objectKey,
 						contentId: `${source.contentId}#rearm-${now}`,
 						createdAt: new Date(
-							Math.max(now, (previous?.createdAt.getTime() ?? 0) + 1),
+							Math.max(
+								now,
+								source.createdAt.getTime() + 1,
+								(previous?.createdAt.getTime() ?? 0) + 1,
+							),
 						),
 						state: "STABLE",
 						size: source.size,

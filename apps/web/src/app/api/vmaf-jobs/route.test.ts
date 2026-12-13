@@ -15,6 +15,11 @@ const activeCount = vi.fn(async () => 0);
 const lockedJobFind = vi.fn();
 const findReceipt = vi.fn();
 const headObject = vi.fn();
+const measurementOutput = vi.hoisted(() => vi.fn());
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: measurementOutput,
+}));
 vi.mock("@/lib/server/storage", () => ({
 	browserForCredentialId: async () => ({ headObject }),
 }));
@@ -1397,6 +1402,9 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		"detached",
 		"detached under lock",
 		"output only",
+		"superseded",
+		"superseded output only",
+		"lost output only",
 	])("checks Watch input before measuring a retained job (%s)", async (scenario) => {
 		const job = {
 			id: JOB,
@@ -1421,6 +1429,13 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 					: job,
 		);
 		tx.$queryRaw.mockResolvedValue([{ enabled: false, maxConcurrentJobs: 1 }]);
+		measurementOutput.mockResolvedValue(
+			scenario.startsWith("superseded")
+				? "superseded"
+				: scenario === "lost output only"
+					? "missing"
+					: "current",
+		);
 		findReceipt.mockResolvedValue(watchSourceFixture());
 		headObject.mockResolvedValue(
 			scenario === "changed"
@@ -1431,10 +1446,21 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		vmafCount.mockResolvedValue(1);
 		const res = await post({
 			encodingJobId: JOB,
-			...(scenario === "output only" ? { kind: "BANDING" } : {}),
+			...(scenario.endsWith("output only") ? { kind: "BANDING" } : {}),
 		});
 		const accepted = scenario === "current" || scenario === "output only";
 		expect(res.status).toBe(accepted ? 201 : 409);
+		if (scenario.startsWith("superseded") || scenario === "lost output only") {
+			expect(await res.json()).toMatchObject({
+				details: {
+					code:
+						scenario === "lost output only"
+							? "WATCH_RECEIPT_MISSING"
+							: "WATCH_UPLOAD_CHANGED",
+				},
+			});
+			expect(measurementOutput).toHaveBeenCalledWith(tx, JOB);
+		}
 		expect(vmafCreate).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		if (accepted)
 			expect(vmafCreate.mock.calls[0]?.[0].data.params).toMatchObject({
@@ -1443,9 +1469,13 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 			});
 		expect(queueAdd).toHaveBeenCalledTimes(accepted ? 1 : 0);
 		expect(headObject).toHaveBeenCalledTimes(
-			["current", "lost link", "changed", "detached under lock"].includes(
-				scenario,
-			)
+			[
+				"current",
+				"lost link",
+				"changed",
+				"detached under lock",
+				"superseded",
+			].includes(scenario)
 				? 1
 				: 0,
 		);

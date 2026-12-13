@@ -3,7 +3,13 @@ import {
 	recoveryGenerationIncrement,
 	watchDeliveryId,
 } from "@bitovp/core";
-import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
+import {
+	type AppTransactionClient,
+	type Prisma,
+	type WatchedObject,
+	watchMeasurementOutput,
+	watchMeasurementReservation,
+} from "@bitovp/db";
 import type { getServerContext } from "./context";
 import { unclaimedVodAttempt } from "./vod-enqueue";
 import {
@@ -27,7 +33,11 @@ const activeReservations = [
 ] satisfies Prisma.WatchedObjectWhereInput[];
 
 export const pendingWatchWork = {
-	OR: [{ state: { in: ["SEEN", "STABLE"] } }, ...activeReservations],
+	OR: [
+		{ state: { in: ["SEEN", "STABLE"] } },
+		...activeReservations,
+		watchMeasurementReservation,
+	],
 } satisfies Prisma.WatchedObjectWhereInput;
 
 export const watchRetryMessages = {
@@ -114,7 +124,12 @@ export async function watchMeasurementProof(
 		!isWatchJob(job)
 	)
 		return null;
-	if (outputOnly) return job.status === "QC_FAILED" ? "OUTPUT_ONLY" : null;
+	// Standalone CAMBI can read detached outputs. While linked, even a
+	// no-reference measurement must own the outputs against re-arm.
+	if (outputOnly)
+		return job.status === "FINISHED" && job.watchedObjects.length === 0
+			? null
+			: "OUTPUT_ONLY";
 	const [link] = job.watchedObjects;
 	if (job.watchSourceDetached || !link || job.watchedObjects.length !== 1)
 		return "WATCH_SOURCE_UNVERIFIED";
@@ -236,16 +251,26 @@ export async function watchRetryConflict(
 	if (job.watchSourceDetached || !link) return "WATCH_RECEIPT_MISSING";
 	if (watchedObjects.length !== 1 || job.watchHandoff != null)
 		return "WATCH_UPLOAD_CHANGED";
-	const [rule] = await tx.$queryRaw<
-		{ enabled: boolean; maxConcurrentJobs: number }[]
-	>`
-		SELECT CASE WHEN "triggerMode" = 'POLL' THEN enabled ELSE "eventEnabled" END AS enabled,
-			"maxConcurrentJobs" FROM "WatchRule"
-		WHERE id = ${link.watchRuleId}::uuid AND "organizationId" = ${organizationId}::uuid
-		FOR UPDATE`;
-	if (!rule) return "WATCH_UPLOAD_CHANGED";
-	const measurement = job.status === "FINISHED";
-	if (!measurement && !rule.enabled) return "WATCH_RULE_DISABLED";
+	let maxConcurrentJobs: number | null;
+	if (job.status === "FINISHED") {
+		// This locks the same rule as re-arm, before the parent lock. The
+		// input can be unchanged while a new encoding owns the output key.
+		const ownership = await watchMeasurementOutput(tx, encodingJobId);
+		if (ownership === "missing") return "WATCH_RECEIPT_MISSING";
+		if (ownership !== "current") return "WATCH_UPLOAD_CHANGED";
+		maxConcurrentJobs = null;
+	} else {
+		const [rule] = await tx.$queryRaw<
+			{ enabled: boolean; maxConcurrentJobs: number }[]
+		>`
+			SELECT CASE WHEN "triggerMode" = 'POLL' THEN enabled ELSE "eventEnabled" END AS enabled,
+				"maxConcurrentJobs" FROM "WatchRule"
+			WHERE id = ${link.watchRuleId}::uuid AND "organizationId" = ${organizationId}::uuid
+			FOR UPDATE`;
+		if (!rule) return "WATCH_UPLOAD_CHANGED";
+		if (!rule.enabled) return "WATCH_RULE_DISABLED";
+		maxConcurrentJobs = rule.maxConcurrentJobs;
+	}
 	// Use a fresh READ COMMITTED snapshot after a concurrent re-arm, reset or
 	// rule deletion. Losing the original link cannot authorize this retry.
 	const source = await tx.watchedObject.findFirst({
@@ -259,7 +284,7 @@ export async function watchRetryConflict(
 		select: watchReceiptFields,
 	});
 	if (!source) return "WATCH_UPLOAD_CHANGED";
-	if (measurement) return watchSourceConflict(tx, source, proof);
+	if (maxConcurrentJobs === null) return watchSourceConflict(tx, source, proof);
 	if (!(await isCurrentWatchUpload(tx, source, link.id)))
 		return "WATCH_UPLOAD_CHANGED";
 	// Match the worker's admission checks. Even an unlinked SUBMITTED row
@@ -271,10 +296,23 @@ export async function watchRetryConflict(
 			OR: activeReservations,
 		},
 		select: { objectKey: true },
-		take: rule.maxConcurrentJobs,
+		take: maxConcurrentJobs,
 	});
-	if (active.length >= rule.maxConcurrentJobs) return "WATCH_RULE_CAPACITY";
+	if (active.length >= maxConcurrentJobs) return "WATCH_RULE_CAPACITY";
 	if (active.some(({ objectKey }) => objectKey === source.objectKey))
+		return "WATCH_OBJECT_BUSY";
+	// Measuring another upload of this key reserves the output, not a
+	// global encoding slot. An unrelated key can still make progress.
+	if (
+		await tx.watchedObject.findFirst({
+			where: {
+				watchRuleId: link.watchRuleId,
+				objectKey: source.objectKey,
+				...watchMeasurementReservation,
+			},
+			select: { id: true },
+		})
+	)
 		return "WATCH_OBJECT_BUSY";
 	return watchSourceConflict(tx, source, proof);
 }

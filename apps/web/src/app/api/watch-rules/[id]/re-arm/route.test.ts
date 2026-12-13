@@ -150,7 +150,29 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 					is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
 				},
 			},
+			{
+				encodingJob: {
+					is: {
+						vmafJobs: {
+							some: { mode: "VOD", status: { in: ["PENDING", "RUNNING"] } },
+						},
+					},
+				},
+			},
 		]);
+	});
+
+	it("orders the first re-arm after its receipt when the server clock is behind", async () => {
+		const source = { ...SOURCE, createdAt: new Date(Date.now() + 60_000) };
+		inspectReceipt.mockResolvedValue(source);
+		objectFindFirst
+			.mockReset()
+			.mockResolvedValueOnce(source)
+			.mockResolvedValue(null);
+		expect((await post()).status).toBe(201);
+		expect(objectCreate.mock.calls[0]?.[0].data.createdAt).toEqual(
+			new Date(source.createdAt.getTime() + 1),
+		);
 	});
 
 	it("orders nested re-arms after the latest sibling even if the clock repeats", async () => {

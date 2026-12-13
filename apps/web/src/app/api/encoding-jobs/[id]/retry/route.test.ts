@@ -221,6 +221,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		"disabled rule",
 		"full rule",
 		"same key",
+		"measuring same key",
 		"replaced upload",
 		"latest failure",
 		"queue unavailable",
@@ -279,6 +280,9 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			})
 			.mockResolvedValueOnce(
 				scenario === "active sibling" ? { id: "older" } : null,
+			)
+			.mockResolvedValueOnce(
+				scenario === "measuring same key" ? { id: "measuring" } : null,
 			);
 		if (scenario === "queue unavailable")
 			queueAdd.mockRejectedValueOnce(new Error("queue unavailable"));
@@ -303,10 +307,26 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		}
 		if (scenario !== "latest failure" && scenario !== "queue unavailable") {
 			expect(response.status).toBe(409);
+			if (scenario === "measuring same key")
+				expect(findReceipt).toHaveBeenLastCalledWith({
+					where: {
+						watchRuleId,
+						objectKey: source.objectKey,
+						encodingJob: {
+							is: {
+								vmafJobs: {
+									some: { mode: "VOD", status: { in: ["PENDING", "RUNNING"] } },
+								},
+							},
+						},
+					},
+					select: { id: true },
+				});
 			const conflicts: Record<string, string> = {
 				"disabled rule": "WATCH_RULE_DISABLED",
 				"full rule": "WATCH_RULE_CAPACITY",
 				"same key": "WATCH_OBJECT_BUSY",
+				"measuring same key": "WATCH_OBJECT_BUSY",
 				"replaced upload": "WATCH_SOURCE_CHANGED",
 			};
 			expect(await response.json()).toMatchObject({

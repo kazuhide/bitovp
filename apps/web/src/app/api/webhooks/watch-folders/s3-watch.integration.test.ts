@@ -377,6 +377,163 @@ describe.runIf(appUrl && adminUrl)(
 			});
 		}
 
+		async function checkFinishedMeasurementOwnership() {
+			const rule = await prisma.watchRule.create({
+				data: {
+					name: randomUUID(),
+					credentialId,
+					presetId,
+					bucket: "source-bucket",
+					outputPrefixTemplate: "out/{basename}",
+					maxConcurrentJobs: 1,
+				},
+			});
+			const { plan } = blockedVmafFixture();
+			const makeJob = () =>
+				prisma.encodingJob.create({
+					data: {
+						name: "Finished Watch upload",
+						plan,
+						status: "FINISHED",
+						queueGeneration: 4,
+						createdBy: "legacy-operator",
+					},
+				});
+			const job = await makeJob();
+			const key = "in/unchanged.mp4";
+			remember(key, 100, 1);
+			const receipt = await prisma.watchedObject.create({
+				data: {
+					watchRuleId: rule.id,
+					objectKey: key,
+					contentId: "100:1",
+					size: 100n,
+					mtimeMs: 1,
+					state: "ERROR",
+					encodingJobId: job.id,
+				},
+			});
+			const arm = (objectId: string) =>
+				reArm(
+					new Request("http://test/re-arm", {
+						method: "POST",
+						body: JSON.stringify({ objectId }),
+					}),
+					{ params: Promise.resolve({ id: rule.id }) },
+				);
+			const lab = (encodingJobId: string, kind?: "BANDING") =>
+				startMeasurement(
+					new Request("http://test/lab", {
+						method: "POST",
+						body: JSON.stringify({ encodingJobId, kind }),
+					}),
+				);
+			const retry = (id: string) =>
+				retryMeasurement(new Request("http://test/retry", { method: "POST" }), {
+					params: Promise.resolve({ id }),
+				});
+			const failed = await prisma.vmafJob.create({
+				data: {
+					encodingJobId: job.id,
+					mode: "VOD",
+					model: "vmaf_v0.6.1",
+					status: "ERROR",
+					triggerKey: autoTriggerKey(job.id),
+				},
+			});
+			// A FINISHED encoding can still have an active measurement. The
+			// rule cannot reuse that output while either run reads it.
+			async function protect(response: Response) {
+				expect(response.status).toBe(201);
+				const { id } = await response.json();
+				for (const status of ["PENDING", "RUNNING"] as const) {
+					if (status === "RUNNING")
+						await prisma.vmafJob.update({ where: { id }, data: { status } });
+					const blocked = await arm(receipt.id);
+					expect(blocked.status).toBe(409);
+					expect(await blocked.json()).toMatchObject({
+						details: { code: "WATCH_OBJECT_BUSY" },
+					});
+				}
+				await prisma.vmafJob.update({
+					where: { id },
+					data: { status: "ERROR" },
+				});
+				return id;
+			}
+			const automatic = await protect(await retry(failed.id));
+			const manual = await protect(await lab(job.id, "BANDING"));
+			const rearmed = await arm(receipt.id);
+			expect(rearmed.status).toBe(201);
+			const objectId = (await rearmed.json()).id;
+			const replacement = await makeJob();
+			const nextReceipt = await prisma.watchedObject.update({
+				where: { id: objectId },
+				data: {
+					encodingJobId: replacement.id,
+					state: "SUBMITTED",
+					// Legacy re-arms can share the original receipt's timestamp.
+					createdAt: receipt.createdAt,
+				},
+			});
+			const count = scope.measure.mock.calls.length;
+			for (const response of [
+				await retry(automatic),
+				await retry(manual),
+				await lab(job.id),
+				await lab(job.id, "BANDING"),
+			]) {
+				expect(response.status).toBe(409);
+				expect(await response.json()).toMatchObject({
+					details: { code: "WATCH_UPLOAD_CHANGED" },
+				});
+			}
+			expect(scope.measure).toHaveBeenCalledTimes(count);
+			expect(
+				await prisma.vmafJob.findUnique({ where: { id: automatic } }),
+			).toMatchObject({ triggerKey: autoTriggerKey(job.id), status: "ERROR" });
+			expect(
+				await prisma.encodingJob.findUnique({ where: { id: job.id } }),
+			).toMatchObject({
+				createdBy: "legacy-operator",
+				queueGeneration: 4,
+				status: "FINISHED",
+			});
+			// A same-time peer with the same final suffix has no proven order.
+			const peer = await prisma.watchedObject.create({
+				data: {
+					watchRuleId: rule.id,
+					objectKey: key,
+					contentId: nextReceipt.contentId.replace(
+						"#rearm-",
+						"#rearm-0#rearm-",
+					),
+					state: "ERROR",
+					createdAt: nextReceipt.createdAt,
+					size: 100n,
+					mtimeMs: 1,
+				},
+			});
+			expect((await lab(replacement.id, "BANDING")).status).toBe(409);
+			await prisma.watchedObject.delete({ where: { id: peer.id } });
+			const current = await lab(replacement.id);
+			expect(current.status).toBe(201);
+			await prisma.vmafJob.update({
+				where: { id: (await current.json()).id },
+				data: { status: "ERROR" },
+			});
+			// Both operations target the latest receipt; the one that takes
+			// the rule first reserves the key and the other observes it.
+			const race = await Promise.all([
+				lab(replacement.id, "BANDING"),
+				arm(objectId),
+			]);
+			expect(race.map((result) => result.status).sort()).toEqual([201, 409]);
+			expect(scope.measure).toHaveBeenCalledTimes(
+				count + 1 + Number(race[0].ok),
+			);
+		}
+
 		async function checkWatchQcAndDeletion() {
 			const rule = await prisma.watchRule.create({
 				data: {
@@ -1353,6 +1510,7 @@ describe.runIf(appUrl && adminUrl)(
 			).toMatchObject({ status: "FINISHED" });
 			await checkPollRetryOrder();
 			await checkWatchQcAndDeletion();
+			await checkFinishedMeasurementOwnership();
 		});
 	},
 );

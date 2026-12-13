@@ -234,8 +234,9 @@ watch folders, library analysis, usage statistics, origin monitoring,
 inspection recovery and history cleanup. Workers check every minute whether
 the hourly operation attempt cleanup is due. Usage checks begin 30 seconds
 after startup and repeat every minute. Each account's VOD and Live statistics
-refresh independently. Completed pairs wait six hours from the start of the
-pass even across UTC midnight. Partial results and HTTP 429 trigger retries
+refresh independently. Completed pairs wait six hours from the start of their
+final successful request. The worker checks UTC day coverage on a competing
+writer's results. Partial results and HTTP 429 trigger retries
 after five minutes for outstanding pairs. Each statistics request has a
 20-second deadline including retries and body reads, with an 8 MiB limit
 on the decoded response.

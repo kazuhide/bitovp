@@ -115,6 +115,7 @@ async function withMeasurement(
 		parent: string,
 		report: string,
 	) => Promise<void>,
+	event = false,
 ) {
 	const admin = createPrismaClient(adminUrl);
 	const runtime = createPrismaClient(appUrl);
@@ -137,6 +138,39 @@ async function withMeasurement(
 				status: "AWAITING_QC",
 			},
 		});
+		const credential = await tenant.credential.create({
+			data: {
+				label: randomUUID(),
+				provider: "AWS_S3",
+				encryptedSecret: "synthetic-not-decrypted",
+			},
+		});
+		const preset = await tenant.preset.create({
+			data: { name: randomUUID(), kind: "FULL_PLAN", body: {} },
+		});
+		const rule = await tenant.watchRule.create({
+			data: {
+				name: randomUUID(),
+				credentialId: credential.id,
+				bucket: "synthetic-only",
+				presetId: preset.id,
+				outputPrefixTemplate: "out/{uuid}",
+				enabled: !event,
+				triggerMode: event ? "AWS_S3_EVENT" : "POLL",
+			},
+		});
+		await tenant.watchedObject.create({
+			data: {
+				watchRuleId: rule.id,
+				objectKey: "in/clip.mp4",
+				contentId: "100:1",
+				size: 100n,
+				mtimeMs: 1,
+				...(event && { s3Event: { etag: "synthetic" } }),
+				state: event ? "ERROR" : "SUBMITTED",
+				encodingJobId: parent.id,
+			},
+		});
 		const report = await tenant.vmafJob.create({
 			data: {
 				mode: "VOD",
@@ -152,6 +186,9 @@ async function withMeasurement(
 			await tenant.encodingJob.updateMany({ data: { status: "CANCELED" } });
 			await tenant.vmafJob.deleteMany();
 			await tenant.encodingJob.deleteMany();
+			await tenant.watchRule.deleteMany();
+			await tenant.preset.deleteMany();
+			await tenant.credential.deleteMany();
 			await admin.organization.deleteMany({ where: { id: organizationId } });
 		} finally {
 			await Promise.all([admin.$disconnect(), runtime.$disconnect()]);
@@ -240,5 +277,197 @@ it.runIf(Boolean(adminUrl && appUrl))(
 			});
 			expect(await db.vmafJob.count()).toBe(0);
 		});
+	},
+);
+
+// Hold a real PostgreSQL lock until the other connection is demonstrably
+// blocked. A successful early commit is a regression, not a timing pass.
+async function releaseWhenBlocked(
+	db: AppPrismaClient,
+	owner: Client,
+	waiter: Client,
+	start: () => Promise<unknown>,
+) {
+	const pid = async (client: Client) =>
+		(await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+	const [holder, waiting] = await Promise.all([pid(owner), pid(waiter)]);
+	let settled = false;
+	const result = start()
+		.then(
+			() => ({ code: "committed" }),
+			(error: unknown) => error,
+		)
+		.finally(() => {
+			settled = true;
+		});
+	try {
+		const until = Date.now() + 3000;
+		while (!settled && Date.now() < until) {
+			const [row] = await db.$queryRaw<{ blocked: boolean }[]>`
+				SELECT ${holder}::integer = ANY(pg_blocking_pids(${waiting}::integer)) AS blocked`;
+			if (row?.blocked) {
+				await owner.query("COMMIT");
+				return await result;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		throw new Error("The second transaction did not wait for parent ownership");
+	} finally {
+		if (!settled) await owner.query("ROLLBACK");
+		await result;
+	}
+}
+
+async function raceMeasurement(
+	run: (
+		db: AppPrismaClient,
+		parent: string,
+		measure: Client,
+		remove: Client,
+	) => Promise<void>,
+	event = false,
+	isolation:
+		| "READ COMMITTED"
+		| "SERIALIZABLE"
+		| "REPEATABLE READ" = "READ COMMITTED",
+	fixedSnapshot: "remove" | "measure" = "remove",
+) {
+	await withMeasurement(async (db, parent) => {
+		const { organizationId } = await db.encodingJob.update({
+			where: { id: parent },
+			data: { status: "FINISHED" },
+		});
+		await db.vmafJob.updateMany({ data: { status: "ERROR" } });
+		await db.vmafJob.deleteMany();
+		const measure = new Client({ connectionString: appUrl });
+		const remove = new Client({ connectionString: appUrl });
+		try {
+			const reader = fixedSnapshot === "measure" ? measure : remove;
+			for (const client of [measure, remove]) {
+				await client.connect();
+				await client.query(
+					`BEGIN ISOLATION LEVEL ${client === reader ? isolation : "READ COMMITTED"}`,
+				);
+				await client.query(
+					"SELECT set_config('bitovp.organization_id', $1, true)",
+					[organizationId],
+				);
+			}
+			await run(db, parent, measure, remove);
+		} finally {
+			await Promise.all([measure.end(), remove.end()]);
+		}
+	}, event);
+}
+
+const insertMeasurement = (client: Client, parent: string) =>
+	client.query(
+		`INSERT INTO "VmafJob" (id, "encodingJobId", mode, model, "triggerKey", params, "updatedAt")
+		VALUES ($1, $2, 'VOD', 'vmaf_v0.6.1', $3, '{"watchQueueGeneration":0,"watchParentStatus":"FINISHED"}', now())`,
+		[randomUUID(), parent, autoTriggerKey(parent)],
+	);
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"rechecks reports after waiting for the FINISHED Watch parent during rule cascade",
+	async () => {
+		await raceMeasurement(async (db, parent, measure, remove) => {
+			await measure.query(
+				'SELECT id FROM "EncodingJob" WHERE id=$1 FOR UPDATE',
+				[parent],
+			);
+			await insertMeasurement(measure, parent);
+			await remove.query('DELETE FROM "WatchRule"');
+			expect(
+				await releaseWhenBlocked(db, measure, remove, () =>
+					remove.query("COMMIT"),
+				),
+			).toMatchObject({
+				code: "23503",
+				constraint: "WatchedObject_pendingS3Handoff_fkey",
+			});
+			expect(await db.watchedObject.count()).toBe(1);
+			expect(await db.vmafJob.count({ where: { status: "PENDING" } })).toBe(1);
+		});
+	},
+);
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"rejects a full-reference start if the linked event history commits its deletion first",
+	async () => {
+		await raceMeasurement(async (db, parent, measure, remove) => {
+			await remove.query('DELETE FROM "WatchedObject"');
+			await remove.query("SET CONSTRAINTS ALL IMMEDIATE");
+			expect(
+				await releaseWhenBlocked(db, remove, measure, () =>
+					insertMeasurement(measure, parent),
+				),
+			).toMatchObject({
+				code: "23503",
+				constraint: "VmafJob_watchReceipt_fkey",
+			});
+			await measure.query("ROLLBACK");
+			expect(await db.watchedObject.count()).toBe(0);
+			expect(await db.vmafJob.count()).toBe(0);
+			const data = {
+				mode: "VOD" as const,
+				encodingJobId: parent,
+				model: "vmaf_v0.6.1",
+			};
+			await expect(
+				db.vmafJob.create({ data: { ...data, params: { banding: true } } }),
+			).rejects.toMatchObject({ code: "P2003" });
+			await expect(
+				db.vmafJob.create({
+					data: {
+						...data,
+						model: "CAMBI",
+						scoringVersion: 11,
+						params: { kind: "BANDING" },
+					},
+				}),
+			).resolves.toMatchObject({ status: "PENDING" });
+		}, true);
+	},
+);
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"prevents fixed snapshots from authorizing stale Watch resets or measurement starts",
+	async () => {
+		for (const isolation of ["SERIALIZABLE", "REPEATABLE READ"] as const) {
+			await raceMeasurement(
+				async (db, parent, measure, remove) => {
+					const before = await db.encodingJob.findUniqueOrThrow({
+						where: { id: parent },
+					});
+					await remove.query('SELECT id FROM "VmafJob"');
+					await insertMeasurement(measure, parent);
+					await measure.query("COMMIT");
+					await expect(
+						remove.query('DELETE FROM "WatchedObject"; COMMIT'),
+					).rejects.toMatchObject({ code: "40001" });
+					await remove.query("ROLLBACK");
+					expect(await db.watchedObject.count()).toBe(1);
+					expect(
+						await db.encodingJob.findUniqueOrThrow({ where: { id: parent } }),
+					).toEqual(before);
+				},
+				false,
+				isolation,
+			);
+			await raceMeasurement(
+				async (db, parent, measure, remove) => {
+					await measure.query('SELECT id FROM "WatchedObject"');
+					await remove.query('DELETE FROM "WatchedObject"; COMMIT');
+					await expect(
+						insertMeasurement(measure, parent),
+					).rejects.toMatchObject({ code: "40001" });
+					await measure.query("ROLLBACK");
+					expect(await db.vmafJob.count()).toBe(0);
+				},
+				true,
+				isolation,
+				"measure",
+			);
+		}
 	},
 );

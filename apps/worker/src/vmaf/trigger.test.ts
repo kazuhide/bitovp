@@ -527,7 +527,9 @@ describe("Watch Folder measurement creation", () => {
 		const t = setup();
 		const lock = vi.fn(async () => [{ id: ENCODING_JOB_ID }]);
 		const parent = vi.fn(async () =>
-			eligible ? { id: ENCODING_JOB_ID } : null,
+			eligible
+				? { id: ENCODING_JOB_ID, watchedObjects: [{ state: "SUBMITTED" }] }
+				: null,
 		);
 		const transaction = vi.fn(
 			async (run: (tx: AppPrismaClient) => Promise<unknown>) => run(t.prisma),

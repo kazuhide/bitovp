@@ -52,21 +52,25 @@ CREATE TRIGGER bitovp_watch_encoding_capacity AFTER UPDATE ON "EncodingJob"
 -- constraint name so older consoles still recognize the conflict.
 CREATE OR REPLACE FUNCTION bitovp_watch_require_queued_receipt() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  parent_status public."EncodingJobStatus";
 BEGIN
-  IF EXISTS (
-    SELECT 1 FROM public."EncodingJob" AS job
-    WHERE job.id = OLD."encodingJobId"
-      AND job."organizationId" = OLD."organizationId"
-      AND (
-        job.status IN ('QUEUED', 'RUNNING', 'AWAITING_QC')
-        OR EXISTS (
-          SELECT 1 FROM public."VmafJob" AS report
-          WHERE report."organizationId" = job."organizationId"
-            AND report."encodingJobId" = job.id
-            AND report.mode = 'VOD' AND report.status IN ('PENDING', 'RUNNING')
-        )
-      )
-    FOR UPDATE OF job
+  -- Always take ownership first, even for a FINISHED encoding with no
+  -- visible report yet. A separate statement gets a fresh READ COMMITTED
+  -- snapshot after waiting for a concurrent start. Both writers also
+  -- advance the parent row version (without changing any fields), so a
+  -- reset or a Lab transaction with a fixed snapshot must retry a conflict.
+  UPDATE public."EncodingJob" AS job SET "createdBy" = job."createdBy"
+    WHERE job.id = OLD."encodingJobId" AND job."organizationId" = OLD."organizationId"
+    RETURNING job.status INTO parent_status;
+  IF NOT FOUND THEN
+    RETURN NULL; -- the same reset may retire the parent
+  END IF;
+  IF parent_status IN ('QUEUED', 'RUNNING', 'AWAITING_QC') OR EXISTS (
+    SELECT 1 FROM public."VmafJob" AS report
+    WHERE report."organizationId" = OLD."organizationId"
+      AND report."encodingJobId" = OLD."encodingJobId"
+      AND report.mode = 'VOD' AND report.status IN ('PENDING', 'RUNNING')
   ) THEN
     RAISE foreign_key_violation USING
       CONSTRAINT = 'WatchedObject_pendingS3Handoff_fkey',
@@ -75,6 +79,52 @@ BEGIN
   RETURN NULL;
 END;
 $$;
+
+-- Automatic, Lab and retry measurements start with a new VOD row.
+-- Serialize that insert with the deferred receipt check above. Old jobs
+-- may have only their creator marker, or only the still-linked receipt.
+CREATE FUNCTION bitovp_watch_measurement_start() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  parent_status public."EncodingJobStatus";
+BEGIN
+  UPDATE public."EncodingJob" AS job SET "createdBy" = job."createdBy"
+    WHERE job.id = NEW."encodingJobId" AND job."organizationId" = NEW."organizationId"
+      AND (
+        job."createdBy" IN ('worker:watch-sweep', 'worker:watch')
+        OR NEW.params ? 'watchQueueGeneration'
+        OR EXISTS (
+          SELECT 1 FROM public."WatchedObject" AS receipt
+          WHERE receipt."organizationId" = job."organizationId" AND receipt."encodingJobId" = job.id
+        )
+      )
+    RETURNING job.status INTO parent_status;
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+  -- Standalone CAMBI reads only outputs. A parked gate still needs the
+  -- receipt for its subsequent delivery, even for output-only scoring.
+  IF parent_status = 'FINISHED' AND NEW.params->>'kind' = 'BANDING' THEN
+    RETURN NEW;
+  END IF;
+  IF NOT (
+    SELECT count(*) = 1 AND bool_and(receipt.state IN ('SUBMITTED', 'ERROR'))
+    FROM public."WatchedObject" AS receipt
+    WHERE receipt."organizationId" = NEW."organizationId" AND receipt."encodingJobId" = NEW."encodingJobId"
+  ) THEN
+    RAISE foreign_key_violation USING
+      CONSTRAINT = 'VmafJob_watchReceipt_fkey',
+      MESSAGE = 'Starting this measurement violates foreign key constraint "VmafJob_watchReceipt_fkey" for Watch Folder history';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER "VmafJob_watchReceipt_fkey"
+  BEFORE INSERT ON "VmafJob"
+  FOR EACH ROW WHEN (
+    NEW.mode = 'VOD' AND NEW."encodingJobId" IS NOT NULL AND NEW.status IN ('PENDING', 'RUNNING')
+  ) EXECUTE FUNCTION bitovp_watch_measurement_start();
 
 -- An active measurement needs its parent even when the parent has
 -- finished. A terminal automatic report may still be the only evidence

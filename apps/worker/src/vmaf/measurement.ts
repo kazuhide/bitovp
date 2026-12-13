@@ -29,6 +29,23 @@ const measurementParent = {
 	fileQcPublicationPhase: null,
 } satisfies Prisma.EncodingJobWhereInput;
 
+// Only a standalone banding measurement can operate entirely on finished
+// outputs. A parked job still needs the upload link to resume delivery.
+function needsWatchReceipt(
+	status: MeasurementOwner["status"],
+	params: unknown,
+) {
+	return (
+		status === "AWAITING_QC" ||
+		!(
+			params &&
+			typeof params === "object" &&
+			"kind" in params &&
+			params.kind === "BANDING"
+		)
+	);
+}
+
 function ownsMeasurement(owner: MeasurementOwner) {
 	return {
 		...measurementParent,
@@ -62,6 +79,8 @@ export async function createMeasurement(
 	owner: MeasurementOwner,
 	data: Prisma.VmafJobUncheckedCreateInput,
 ) {
+	const requireReceipt =
+		owner.watch && needsWatchReceipt(owner.status, data.params);
 	return withLockedMeasurementParent(prisma, id, async (tx) => {
 		const parent = await tx.encodingJob.findFirst({
 			where: {
@@ -79,9 +98,25 @@ export async function createMeasurement(
 							: {},
 				},
 			},
-			select: { id: true },
+			select: {
+				id: true,
+				...(requireReceipt && {
+					watchedObjects: { take: 2, select: { state: true } },
+				}),
+			},
 		});
 		if (!parent) return null;
+		// createdBy identifies a former Watch job even after rule deletion.
+		// The creator marker alone cannot attest to the original upload.
+		if (requireReceipt) {
+			const receipts = parent.watchedObjects;
+			if (
+				receipts?.length !== 1 ||
+				!receipts[0] ||
+				!["SUBMITTED", "ERROR"].includes(receipts[0].state)
+			)
+				return null;
+		}
 		return tx.vmafJob.create({ data, select: { id: true } });
 	});
 }
@@ -92,6 +127,7 @@ export async function createMeasurement(
 export function watchMeasurementClaim(
 	row: {
 		encodingJobId: string | null;
+		encodingJob?: { watchedObjects: { id: string }[] } | null;
 		triggerKey: string | null;
 		mode: string;
 	},
@@ -115,16 +151,29 @@ export function watchMeasurementClaim(
 			row.triggerKey !== autoTriggerKey(row.encodingJobId))
 	)
 		return null;
+	const receipt = row.encodingJob?.watchedObjects;
+	const receiptId = receipt?.[0]?.id;
+	const requireReceipt = needsWatchReceipt(parentStatus, params);
+	if (requireReceipt && (!receiptId || receipt?.length !== 1)) return null;
 	return {
 		mode: "VOD",
 		encodingJobId: row.encodingJobId,
 		triggerKey: row.triggerKey,
 		encodingJob: {
-			is: ownsMeasurement({
-				watch: true,
-				queueGeneration: generation,
-				status: parentStatus,
-			}),
+			is: {
+				...ownsMeasurement({
+					watch: true,
+					queueGeneration: generation,
+					status: parentStatus,
+				}),
+				...(requireReceipt &&
+					receiptId && {
+						watchedObjects: {
+							some: { id: receiptId, state: { in: ["SUBMITTED", "ERROR"] } },
+							every: { id: receiptId },
+						},
+					}),
+			},
 		},
 	};
 }

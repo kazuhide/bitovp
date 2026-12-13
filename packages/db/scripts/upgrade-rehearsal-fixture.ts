@@ -521,6 +521,7 @@ async function main() {
 			WITH legacy(name, content) AS (
 				SELECT 'BitmovinAccount', to_jsonb(a) - 'resourceScopeVersion' - 'resourceScopeSince' - 'resetPriorTenantScopes' FROM "BitmovinAccount" a
 				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' - ARRAY[
+					'queueGeneration',
 					'fileQcPublicationPhase',
 					'fileQcPublicationContext',
 					'fileQcPublicationReportId',
@@ -548,6 +549,18 @@ async function main() {
 				OR NOT EXISTS(SELECT 1 FROM "PlatformSetting" WHERE key='internal.encoding_resource_removal_epoch' AND value='null'::jsonb) AS bad`;
 		stage = "checking historical account, storage and delivery defaults";
 		assert.equal(malformedDefaults[0]?.bad, false);
+		stage =
+			"checking pre-upgrade queue acknowledgements and the new job default";
+		const queueDefaults = await current.$queryRaw<
+			{ preserved: boolean; newJob: boolean }[]
+		>`
+			SELECT NOT EXISTS(SELECT 1 FROM "EncodingJob"
+				WHERE "queueGeneration" IS DISTINCT FROM 1) AS preserved,
+				EXISTS(SELECT 1 FROM information_schema.columns
+					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
+					AND column_name = 'queueGeneration' AND is_nullable = 'NO'
+					AND column_default = '0') AS "newJob"`;
+		assert.deepEqual(queueDefaults, [{ preserved: true, newJob: true }]);
 		stage = "checking historical File QC publication defaults";
 		const malformedPublicationDefaults = await current.$queryRaw<
 			{ bad: boolean }[]

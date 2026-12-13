@@ -68,9 +68,21 @@ export const verifiedWebhookJobSchema = z.discriminatedUnion("kind", [
 
 export const vodInputPreviewJobSchema = z.strictObject({ taskId: z.uuid() });
 
+const deliveryGeneration = z.int().min(0).max(2_147_483_647);
+
 export const orchestratorJobSchema = z.object({
 	encodingJobId: z.uuid(),
+	// A Watch Folder handoff is bound to the attempt that created it.
+	// Other producers can still send their original payload.
+	queueGeneration: deliveryGeneration.optional(),
 });
+
+/** BullMQ retains finished records. Retries get a stable, distinct ID,
+ * so an uncertain acknowledgement can be checked without creating work. */
+export function watchDeliveryId(id: string, generation: number): string {
+	deliveryGeneration.parse(generation);
+	return generation === 0 ? id : `${id}-watch-${generation}`;
+}
 export type OrchestratorJob = z.infer<typeof orchestratorJobSchema>;
 
 /**

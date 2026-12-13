@@ -134,7 +134,7 @@ restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgr
 `20261213152000_work_order_batches` creates a tenant-scoped receipt table,
 a row security policy and an ownership trigger.
 `20261213162600_work_order_queue_generation` adds
-`EncodingJob.queueGeneration`. New jobs start at zero. Existing jobs start
+`EncodingJob.queueGeneration` and the nullable `EncodingJob.watchHandoff`. New jobs start at zero. Existing jobs start
 at one and require an observed worker status before a batch can continue. Retry and QC
 override increment that value when they requeue an existing job. This
 prevents a stale tab from using an earlier delivery acknowledgement while
@@ -152,11 +152,17 @@ was already applied. Plan a coordinated cutover.
    ```sql
    BEGIN READ ONLY;
    SET LOCAL row_security = off;
-   SELECT count(*) AS queued_watch_jobs
-     FROM "WatchedObject" AS receipt
-     JOIN "EncodingJob" AS job ON job.id = receipt."encodingJobId"
-       AND job."organizationId" = receipt."organizationId"
-    WHERE job.status = 'QUEUED';
+   SELECT count(*) AS active_watch_jobs
+   FROM "EncodingJob" AS job
+   WHERE job.status IN ('QUEUED', 'RUNNING', 'AWAITING_QC')
+     AND (
+       job."createdBy" IN ('worker:watch-sweep', 'worker:watch')
+       OR EXISTS (
+         SELECT 1 FROM "WatchedObject" AS receipt
+         WHERE receipt."encodingJobId" = job.id
+           AND receipt."organizationId" = job."organizationId"
+       )
+     );
    COMMIT;
    ```
 
@@ -164,7 +170,9 @@ was already applied. Plan a coordinated cutover.
    before Redis received the job. Let the original worker reconcile the
    handoff and check the linked job before requesting any further encoding.
    The generation migration repeats this check under a lock and aborts
-   if a linked job remains queued. If that happens, keep admission closed
+   if a Watch Folder job is queued, running or waiting for QC.
+   This includes older jobs identified by creator after a rule was deleted.
+   If the migration aborts, keep admission closed
    and restore the pre-upgrade database and matching services for recovery.
    Keep the receipts intact. Resetting a generation or re-arming an upload
    can cause duplicate billing.
@@ -173,7 +181,9 @@ was already applied. Plan a coordinated cutover.
    the private administrator configuration.
 3. Verify both migration checksums, the `WorkOrderBatch` ownership trigger and
    forced row security. Verify that `EncodingJob.queueGeneration` is a
-   non-null integer with default zero. Replace Web and Worker together with the matching
+   non-null integer with default zero. Check that `watchHandoff` is null for
+   existing rows and the `EncodingJob_watchHandoff_check` constraint is present.
+   Replace Web and Worker together with the matching
    release. Check runtime readiness before reopening admission and resuming
    native activation. Keep the old Web instances out of service.
 4. Reload the original tabs and preview their unchanged documents first to

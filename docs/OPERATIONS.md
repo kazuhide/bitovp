@@ -284,6 +284,16 @@ needed to authorize a retry. Keep the rule and receipt until the job has
 settled, even if the rule is disabled. If a handoff is uncertain, reconcile
 the queue and the recorded job before authorizing a new encoding.
 
+A manual Watch Folder retry or forced QC delivery increments the job's
+`queueGeneration`. While Web is handing it to Redis, `watchHandoff`
+records the requested action. The worker clears this marker when it takes
+ownership. A missing or terminal queue entry after the recovery interval
+can return an unclaimed retry to `ERROR` or an unclaimed override to
+`QC_FAILED`. Check the job, source identity, existing outputs and remote
+encoding before repeating the action. An uncertain queue read cannot
+authorize a new submission. Never clear the marker or change a generation
+by hand.
+
 A Watch Folder polling page has a 15-second deadline including connection
 setup. The storage client also receives a five-second request timeout.
 When the deadline expires, the worker discards late results, disposes of

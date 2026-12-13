@@ -13,6 +13,7 @@ import {
 	orchestratorJobSchema,
 	QUEUE_NAMES,
 	vmafJobSchema,
+	watchDeliveryId,
 } from "./queues";
 
 describe("QUEUE_NAMES", () => {
@@ -29,6 +30,24 @@ describe("job payload schemas", () => {
 		expect(
 			orchestratorJobSchema.parse({ encodingJobId: uuid }).encodingJobId,
 		).toBe(uuid);
+	});
+
+	it("keeps a stable delivery ID and a bounded generation across Watch Folder retries", () => {
+		for (const queueGeneration of [0, 1, 2147483647]) {
+			const payload = { encodingJobId: uuid, queueGeneration };
+			expect(orchestratorJobSchema.parse(payload)).toEqual(payload);
+			expect(watchDeliveryId(uuid, queueGeneration)).toBe(
+				queueGeneration === 0 ? uuid : `${uuid}-watch-${queueGeneration}`,
+			);
+		}
+		for (const queueGeneration of [-1, 1.5, 2147483648, null, "1"]) {
+			expect(
+				orchestratorJobSchema.safeParse({
+					encodingJobId: uuid,
+					queueGeneration,
+				}).success,
+			).toBe(false);
+		}
 	});
 
 	it("rejects non-uuid ids", () => {

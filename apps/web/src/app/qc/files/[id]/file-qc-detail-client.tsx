@@ -393,6 +393,8 @@ export function FileQcDetailClient({
 	const { t, locale } = useT();
 	const queryClient = useQueryClient();
 	const canCancel = useMutationAccess("qc.files.cancel");
+	const savingReview =
+		useIsMutating({ mutationKey: ["file-qc-review", id] }) > 0;
 	const canStart = useMutationAccess("qc.files.start");
 	// Moving through the navigator unmounts the editor. Keep unsaved text only
 	// for this organization, job and exact review revision, never in storage.
@@ -574,6 +576,9 @@ export function FileQcDetailClient({
 							key={JSON.stringify([id, assetOrganizationId])}
 							job={job}
 							findings={findings}
+							summaryPending={
+								savingReview || detail.isFetching || detail.isError
+							}
 							organizationId={assetOrganizationId}
 							canPreview={finished && canPreviewEvidence}
 							failedSaves={findings.filter(

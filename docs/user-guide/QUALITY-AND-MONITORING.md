@@ -60,6 +60,33 @@ H.264 video starting at zero and cover the finding. Open the comparison
 again to renew expired access. Reviewing the videos leaves the verdict
 and publication status unchanged.
 
+## Check subtitle timing and share a summary
+
+In a completed full File QC report with a visible source, select **Load
+subtitles**. Choose a UTF-8 numbered SRT or basic WebVTT file ordered by
+start time. Limits are 2 MiB, 10,000 cues and 4,096 characters per cue.
+WebVTT styles, regions and timestamp maps are unsupported. Markup appears as
+plain text. The file stays in this browser tab. Remove it or reload to clear it.
+
+Blue marks show cues on the review timeline. Choose **Flagged cues** to see
+both sides of overlaps and cues ending past the recorded media duration.
+Touching endpoints count as adjacent. An unknown duration leaves the end
+check unresolved. These are timing checks only. Overlapping dialogue can be
+intentional. The stored verdict and publication gate stay unchanged.
+
+Select a cue to move the timeline and audio plots. A playing preview closes
+if the time is outside its permitted interval. A still image continues to
+represent the selected finding. Choose **Follow playhead** to resume automatic
+paging after browsing the cue list.
+
+Load any remaining findings and finish saving reviews. Choose **Download
+review summary (HTML)** to save a printable file in the current language.
+It includes all saved findings regardless of the visible filters, with local
+subtitle flags in a separate section when loaded. Check the QC job ID and
+the subtitle digest (when available) before sharing. The summary omits
+subtitle text, file names, storage paths, review notes and thumbnails.
+The original PDF and JSON downloads cover the stored report only.
+
 ## Review audio in File QC
 
 In **File QC** (`/qc/files`), open a finished output with a linked intake.

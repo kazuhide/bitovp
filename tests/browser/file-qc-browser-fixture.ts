@@ -958,6 +958,35 @@ COMMIT;`);
 				.digest("hex"),
 		).toBe(result.thumbnailSha256);
 
+		const subtitles = page.getByRole("region", { name: "External subtitles" });
+		const localVtt = Buffer.from(
+			"WEBVTT\n\n00:00.500 --> 00:01.000\nLocal transcript\n\n00:00.900 --> 00:03.001\nSecond cue\n",
+		);
+		await subtitles.locator('input[type="file"]').setInputFiles({
+			name: "private.vtt",
+			mimeType: "text/vtt",
+			buffer: localVtt,
+		});
+		await subtitles.getByRole("button", { name: /Second cue/ }).click();
+		await expect(slider).toHaveValue("900");
+		await expect(subtitles.locator('button[aria-current="time"]')).toHaveCount(
+			2,
+		);
+		const html = (
+			await download(
+				page,
+				page.getByRole("button", { name: "Download review summary (HTML)" }),
+				".html",
+			)
+		).toString("utf8");
+		expect(html).toContain("Local subtitle timing");
+		expect(html).toContain("Overlap");
+		expect(html).toContain("Past end");
+		expect(html).toContain("00:00:03.001");
+		expect(html).not.toMatch(/private\.vtt|Local transcript|Second cue/u);
+		await subtitles.getByRole("button", { name: "Remove subtitles" }).click();
+		await expect(page.getByText("Local transcript")).toHaveCount(0);
+
 		const evidence = page.getByRole("region", {
 			name: "Visual evidence",
 			exact: true,

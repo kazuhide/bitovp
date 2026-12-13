@@ -781,6 +781,131 @@ function evidenceReport(
 	);
 }
 
+const exampleCaptions = `WEBVTT
+
+00:01.000 --> 00:02.000
+<i>Opening</i>
+
+00:01.800 --> 00:03.000
+Other speaker
+
+00:03.000 --> 00:04.000
+Adjacent
+
+00:09.000 --> 00:11.000
+Long caption
+
+00:11.000 --> 00:12.000
+After end`;
+
+function captionFile() {
+	return screen.getByLabelText("External subtitles", { selector: "input" });
+}
+
+it("links local cue flags to the shared clock without widening the review interval", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([imageFinding(1)], {}, org));
+	const section = within(
+		screen.getByRole("region", { name: "External subtitles" }),
+	);
+	await user.upload(captionFile(), new File([exampleCaptions], "example.vtt"));
+	const flagged = await section.findByRole("button", {
+		name: "Flagged cues (4)",
+	});
+	expect(section.getAllByText("Overlap")).toHaveLength(2);
+	expect(section.getAllByText("Past end")).toHaveLength(2);
+	expect(section.getByRole("button", { name: /After end/ })).toBeDisabled();
+	expect(screen.getAllByText("<i>Opening</i>")).toHaveLength(2);
+	expect(
+		screen.queryByRole("img", { name: "Subtitle timing and flagged cues" }),
+	).toBeVisible();
+	const slider = screen.getByRole("slider", { name: "Timeline position" });
+	fireEvent.change(slider, { target: { value: 1800 } });
+	expect(section.getAllByRole("button", { current: "time" })).toHaveLength(2);
+	fireEvent.change(slider, { target: { value: 2000 } });
+	expect(section.getAllByRole("button", { current: "time" })).toHaveLength(1);
+	await user.click(flagged);
+	expect(section.queryByText("Adjacent")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
+	expect(slider).toHaveAttribute("max", "5000");
+	await user.click(section.getByRole("button", { name: /Long caption/ }));
+	expect(slider).toHaveAttribute("max", "10000");
+	expect(slider).toHaveValue("9000");
+	expect(
+		apiFetch.mock.calls.filter(([url]) => url !== "/api/auth/session"),
+	).toHaveLength(0);
+	const report = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	expect(report).toBeEnabled();
+	await user.upload(captionFile(), new File(["1\ninvalid"], "bad.srt"));
+	expect(await section.findByRole("alert")).toHaveTextContent("Line 2");
+	expect(screen.queryByText("Long caption")).toBeNull();
+	expect(report).toBeDisabled();
+	await user.click(section.getByRole("button", { name: "Remove subtitles" }));
+	expect(report).toBeEnabled();
+	expect(section.getByRole("button", { name: "Load subtitles" })).toHaveFocus();
+});
+
+it("keeps an unknown media duration separate from the last finding and clears local text on scope changes", async () => {
+	const user = userEvent.setup();
+	const rows = [imageFinding(1)];
+	const view = renderWithQuery(
+		evidenceReport(rows, { structuralProbe: null }, org),
+	);
+	await user.upload(captionFile(), new File([exampleCaptions], "local.vtt"));
+	expect(await screen.findByText(/Duration unknown/)).toBeVisible();
+	expect(screen.queryByText("Past end")).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Flagged cues (2)" }),
+	).toBeEnabled();
+	view.rerender(evidenceReport(rows, { status: "ANALYZING" }, org));
+	expect(screen.queryByText("local.vtt")).toBeNull();
+	view.rerender(evidenceReport(rows, {}, org));
+	expect(screen.queryByText("local.vtt")).toBeNull();
+	view.rerender(evidenceReport(rows, { objectKey: null }, org));
+	expect(
+		screen.queryByRole("region", { name: "External subtitles" }),
+	).toBeNull();
+	expect(
+		screen.queryByRole("button", { name: /Download review summary/ }),
+	).toBeNull();
+});
+
+it("does not restore an obsolete FileReader after replacement or removal", async () => {
+	const user = userEvent.setup();
+	const requests: FileReader[] = [];
+	const read = vi
+		.spyOn(FileReader.prototype, "readAsArrayBuffer")
+		.mockImplementation(function (this: FileReader) {
+			requests.push(this);
+		});
+	try {
+		renderWithQuery(evidenceReport([], {}, org));
+		const text = "1\n00:00:01,000 --> 00:00:02,000\nOld";
+		const load = (name: string) =>
+			user.upload(captionFile(), new File([text], name));
+		const complete = (reader: FileReader | undefined) => {
+			if (!reader) throw Error("Missing request");
+			Object.defineProperty(reader, "result", {
+				value: new TextEncoder().encode(text).buffer,
+			});
+			reader.dispatchEvent(new ProgressEvent("load"));
+		};
+		await load("a.srt");
+		await load("b.srt");
+		complete(requests[0]);
+		await user.click(screen.getByRole("button", { name: "Remove subtitles" }));
+		complete(requests[1]);
+		await user.upload(captionFile(), new File([], "empty.srt"));
+		expect(await screen.findByRole("alert")).toHaveTextContent("nonempty");
+		expect(screen.queryByText("Old")).toBeNull();
+		expect(requests).toHaveLength(2);
+	} finally {
+		read.mockRestore();
+	}
+});
+
 it("pages timed images in order, counts overlap across pages once and synchronizes the review", async () => {
 	const user = userEvent.setup();
 	const rows = [
@@ -959,6 +1084,10 @@ it("does not let pagination cancel a saved finding refresh", async () => {
 	});
 	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
 	const next = await screen.findByRole("button", { name: "Load more" });
+	const summary = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	expect(summary).toBeDisabled();
 	await user.selectOptions(
 		await screen.findByLabelText("Review status"),
 		"CONFIRMED",
@@ -972,6 +1101,7 @@ it("does not let pagination cancel a saved finding refresh", async () => {
 	expect(screen.getByLabelText("Review status")).toHaveValue("CONFIRMED");
 	await user.click(next);
 	await waitFor(() => expect(pages).toBe(1));
+	await waitFor(() => expect(summary).toBeEnabled());
 });
 
 it("reveals a selected row when a filter moves it to the top of the same list", async () => {

@@ -23,6 +23,9 @@ import { findingLabel } from "./review-label";
 import { ReviewOverlay } from "./review-overlay";
 import { type Reference, useReviewReference } from "./review-reference";
 import { Scrubber } from "./review-scrubber";
+import { SubtitleLane } from "./subtitle-lane";
+import { SubtitleReview } from "./subtitle-review";
+import type { SubtitleFile } from "./subtitle-track";
 
 const markerColor = {
 	INFO: "bg-zinc-400",
@@ -86,6 +89,7 @@ const Markers = memo(function Markers({
 });
 
 type Props = {
+	subtitles?: SubtitleFile;
 	reference?: Reference;
 	durationMs: number;
 	items: FileQcFindingItem[];
@@ -102,6 +106,7 @@ type Props = {
 };
 
 export function ReviewTimeline({
+	subtitles,
 	reference,
 	durationMs,
 	items,
@@ -159,7 +164,7 @@ export function ReviewTimeline({
 	);
 	const windowed = timeWindow(interval, durationMs, true);
 	const canZoom = interval && (windowed.from > 0 || windowed.to < durationMs);
-	return (
+	const timeline = (
 		<section
 			aria-label={t("fileQc.studio.title")}
 			className="border-zinc-700 border-t bg-zinc-950 px-3 py-3 sm:px-4"
@@ -268,6 +273,13 @@ export function ReviewTimeline({
 							domain={domain}
 							select={select}
 						/>
+						{subtitles?.track ? (
+							<SubtitleLane
+								track={subtitles.track}
+								domain={domain}
+								seek={seek}
+							/>
+						) : null}
 					</>
 				) : null}
 				{loading ? (
@@ -303,5 +315,21 @@ export function ReviewTimeline({
 				) : null}
 			</div>
 		</section>
+	);
+	return (
+		<>
+			{timeline}
+			{subtitles ? (
+				<SubtitleReview
+					file={subtitles}
+					cursor={cursor}
+					timelineMs={durationMs}
+					seek={(at) => {
+						if (at < domain.from || at >= domain.to) setZoom(false);
+						seek(at);
+					}}
+				/>
+			) : null}
+		</>
 	);
 }

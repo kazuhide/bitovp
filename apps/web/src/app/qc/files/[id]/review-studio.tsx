@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Maximize, Minimize } from "lucide-react";
+import { FileDown, Maximize, Minimize } from "lucide-react";
 import {
 	type ReactNode,
 	useCallback,
@@ -32,7 +32,11 @@ import { findingLabel } from "./review-label";
 import { ReviewNavigator } from "./review-navigator";
 import { reviewAudioKey } from "./review-reference";
 import { ReviewScreen } from "./review-screen";
+import { downloadReviewSummary } from "./review-summary";
 import { ReviewTimeline } from "./review-timeline";
+import { SubtitleReadout } from "./subtitle-lane";
+import { SubtitleReview } from "./subtitle-review";
+import { useSubtitleTrack } from "./subtitle-track";
 
 export { reviewAudioKey };
 
@@ -40,6 +44,7 @@ type Props = {
 	job: FileQcDetail;
 	findings: FileQcFindingItem[];
 	more?: ReactNode;
+	summaryPending?: boolean;
 	organizationId?: string;
 	canPreview: boolean;
 	failedSaves: FileQcFindingItem[];
@@ -52,6 +57,7 @@ export function ReviewStudio({
 	canPreview,
 	failedSaves,
 	more,
+	summaryPending,
 	renderDetail,
 }: Props) {
 	const { t, locale } = useT();
@@ -81,6 +87,21 @@ export function ReviewStudio({
 	const [clockAt, setPosition] = useState<{ finding?: string; ms: number }>();
 	const transport = useRef<IntervalTransport>(null);
 	const meta = useMemo(() => reviewMetadata(job), [job]);
+	const scope =
+		job.status === "FINISHED" &&
+		job.mode !== "FAST_STRUCTURAL" &&
+		organizationId &&
+		job.objectKey
+			? JSON.stringify([organizationId, job.id])
+			: null;
+	const subtitles = useSubtitleTrack(scope, meta.durationMs);
+	const summaryBlocked = more
+		? t("fileQc.captions.incomplete")
+		: summaryPending || failedSaves.length
+			? t("fileQc.captions.pending")
+			: subtitles.failure
+				? t("fileQc.captions.retry")
+				: null;
 	const items = useMemo(
 		() =>
 			findings.filter(
@@ -246,6 +267,15 @@ export function ReviewStudio({
 					}}
 					transport={transport}
 					onPosition={onPosition}
+					subtitle={
+						subtitles.track ? (
+							<SubtitleReadout
+								track={subtitles.track}
+								cursor={cursor}
+								playing={play}
+							/>
+						) : null
+					}
 				/>
 				<ReviewNavigator
 					jobId={job.id}
@@ -325,6 +355,7 @@ export function ReviewStudio({
 			) : null}
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
+					subtitles={scope ? subtitles : undefined}
 					reference={
 						job.direction === "OUTPUT" &&
 						job.referenceQcJobId &&
@@ -354,10 +385,49 @@ export function ReviewStudio({
 					loading={!!track && series.isPending}
 				/>
 			) : (
-				<p className="border-zinc-800 border-t p-3 text-xs text-zinc-400">
-					{t("fileQc.studio.notTimed")}
-				</p>
+				<>
+					<p className="border-zinc-800 border-t p-3 text-xs text-zinc-400">
+						{t("fileQc.studio.notTimed")}
+					</p>
+					{scope ? (
+						<SubtitleReview
+							file={subtitles}
+							cursor={cursor}
+							timelineMs={duration}
+							seek={seek}
+						/>
+					) : null}
+				</>
 			)}
+			{scope ? (
+				<div className="flex flex-wrap items-center justify-between gap-2 border-zinc-700 border-t bg-zinc-900 px-3 py-2 sm:px-4">
+					<span
+						className={
+							summaryBlocked
+								? "text-amber-300 text-xs"
+								: "text-xs text-zinc-300"
+						}
+					>
+						{summaryBlocked ??
+							t(
+								subtitles.track
+									? "fileQc.captions.include"
+									: "fileQc.captions.saved",
+							)}
+					</span>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={!!summaryBlocked || subtitles.loading}
+						onClick={() =>
+							downloadReviewSummary(locale, job, findings, subtitles.track)
+						}
+					>
+						<FileDown aria-hidden size={14} />
+						{t("fileQc.handoff.download")}
+					</Button>
+				</div>
+			) : null}
 			{selected ? (
 				<section
 					className="border-zinc-700 border-t bg-zinc-900"

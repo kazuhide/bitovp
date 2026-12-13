@@ -437,13 +437,32 @@ receipts after a restart or reconnect. It reads the authoritative VOD state
 after a valid terminal notification. Active encodings also have a 60-second
 reconciliation deadline while all terminal hooks are registered.
 
+## History retention
+
+Before enabling automatic deletion, agree on retention periods, archive any
+required records and check backups. Set the same values on all worker replicas.
+A blank value or `0` disables the corresponding policy. Each option applies
+to every organization, including inactive ones. The values below are examples.
+
+| Worker variable | Days | Eligible history |
+| --- | ---: | --- |
+| `ACCESS_EVENT_RETENTION_DAYS` | 30 | Access records, including IP addresses, actors and display names |
+| `AUDIT_READ_RETENTION_DAYS` | 180 | GET and HEAD audit traffic. Writes, policy markers, playback provenance and publication receipts remain available |
+| `ALERT_EVENT_RETENTION_DAYS` | 90 | Resolved alerts, measured from resolution |
+| `STARTUP_SAMPLE_RETENTION_DAYS` | 365 | Startup samples with no outstanding cleanup error or active run. The minimum preserves the 365-day profile window |
+
+The worker checks once a minute. Each pass deletes up to 500 rows per table
+and organization, oldest first. The database clock defines the cutoff. Rows
+at the cutoff and rows locked by another writer wait for a later pass. Large
+backlogs take multiple passes. Disabling a policy stops future deletion.
+It cannot restore deleted rows or remove copies from backups.
+
 ## Heartbeat history
 
-Heartbeat history is retained for seven days per channel. Pruning runs during
-monitoring; an inactive channel can retain older rows until it runs again or is
-deleted. Ended runs retain a summary. When a measurement is pruned, the summary
-preserves the available evidence. Avoid manually deleting live history while
-alerts depend on it.
+Heartbeat history is retained for seven days per channel. Monitoring prunes
+active channels. The worker also checks stopped and failed channels every
+minute, preserving run-linked samples until an ended run has a summary.
+Avoid manually deleting live history while alerts depend on it.
 
 During channel changes, background heartbeat and terminal updates may wait for
 the next monitoring sweep so cancellation can finish promptly. A skipped

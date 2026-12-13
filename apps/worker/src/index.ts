@@ -77,6 +77,7 @@ import { createFeederOrphanReconciler } from "./feeder/reconcile-orphans";
 import { startOwnedFileQcSweep } from "./file-qc/sweep";
 import { createHandlers, HEARTBEAT_SWEEP_JOB } from "./handlers";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "./heartbeat-cadence";
+import { pruneTenantHistory } from "./history-retention";
 import { createIngressMonitor } from "./ingress/monitor";
 import {
 	createBoundedObjectProbe,
@@ -310,6 +311,7 @@ setTenantInterval(() => resetCleanupLoop.run(), 30_000).unref();
 const pruneAttempts = () => pruneOperationAttempts(prisma);
 runTenantTick(pruneAttempts);
 setTenantInterval(pruneAttempts, 60 * 60 * 1000).unref();
+setTenantInterval(() => pruneTenantHistory(prisma, env), 60_000).unref();
 
 // Producer side of the feeder queue: the live channel worker enqueues
 // feeder stops when a channel stops (P3-PR3 lifecycle coupling). The

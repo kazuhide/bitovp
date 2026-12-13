@@ -11,9 +11,11 @@ import { listVmafCloudProfiles, type Prisma } from "@bitovp/db";
 import type { ServerContext } from "@/lib/server/context";
 import {
 	recordUnrestrictedEgress,
+	resolveAzureDeliveryPlan,
 	submitterValidationOptions,
 } from "@/lib/server/plan-validation";
 import type { getOrchestratorQueue } from "@/lib/server/queue";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 import { readFeatureFlags } from "./feature-flags";
 import { validateVodInputPreparation } from "./vod-input-preparation";
 
@@ -116,12 +118,17 @@ export async function reRunJob(
 			"Decode error recovery requires a video rendition",
 		);
 	}
-	const plan = decodingErrorMode
+	const sourcePlan = decodingErrorMode
 		? {
 				...parsedPlan.data,
 				bitmovin: { ...parsedPlan.data.bitmovin, decodingErrorMode },
 			}
 		: parsedPlan.data;
+	// Historical plans can predate the Azure account pins. Resolve once through
+	// this tenant before either validation pass, then compile those same pins
+	// into the new job. A stored pin remains a constraint on the credential.
+	const { plan } = await resolveAzureDeliveryPlan(deps.prisma, sourcePlan);
+	if (!plan) throw new ReRunPlanError(azureOutputAccountError);
 	const preIssues = validatePlan(plan, rerunValidationOptions);
 	if (planHasErrors(preIssues)) {
 		throw new ReRunPlanError("Source job plan failed validation", {

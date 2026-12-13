@@ -1,6 +1,4 @@
 // Server-only deterministic evidence helpers. Never re-export from the browser root barrel.
-// The hierarchical flow is fenced: its exports are in ./local-story-flow-hierarchy
-// (see hierarchical-flow-fence.json) and must not be re-exported here.
 
 export type { LocalStoryModelPin } from "./content-editing/local-semantic-stages";
 export { localStoryIdentityForModelPin } from "./content-editing/local-semantic-stages";

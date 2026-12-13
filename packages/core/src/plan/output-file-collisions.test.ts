@@ -78,6 +78,319 @@ function plan(
 const collisions = (source: Parameters<typeof outputFileCollisions>[0]) =>
 	outputFileCollisions(source).map((issue) => issue.path);
 
+describe("Azure delivery object ownership", () => {
+	const first = {
+		key: "origin",
+		kind: "AZURE",
+		credentialId: OUT,
+		container: "media",
+		expectedAccountName: "firstacct",
+	};
+	const alias = { ...first, key: "copy", credentialId: OTHER };
+	const outputs = [first, alias];
+	const destination = { outputKey: "origin", path: "media" };
+	const copy = { outputKey: "copy", path: "media/" };
+	const paired = (
+		left: Muxing,
+		right: Muxing,
+		extra: Record<string, unknown> = {},
+	) =>
+		plan(
+			[
+				{ key: "hd", streamKey: "v1080", destination, ...left },
+				{ key: "sd", streamKey: "v540", destination: copy, ...right },
+			],
+			{ outputs, ...extra },
+		);
+	const error = expect.objectContaining({
+		code: "PLAN_OUTPUT_FILE_COLLISION",
+		level: "error",
+	});
+
+	const formats = {
+		FMP4: {},
+		CMAF: {},
+		TS: {},
+		WEBM: {},
+		CHUNKED_TEXT: {},
+		PACKED_AUDIO: {
+			segmentLength: 6,
+			segmentNamingTemplate: "audio_%number%.aac",
+		},
+		SEGMENTED_RAW: { segmentLength: 6, segmentNaming: "audio_%number%.aac" },
+		TEXT: { filename: "captions.vtt" },
+		MP4: { filename: "movie.mp4" },
+		PROGRESSIVE_TS: { filename: "movie.ts" },
+		PROGRESSIVE_MOV: { filename: "movie.mov" },
+		PROGRESSIVE_WEBM: { filename: "movie.webm" },
+		PROGRESSIVE_WAV: { filename: "music.wav" },
+		BROADCAST_TS: { filename: "movie.ts" },
+		MP3: { filename: "music.mp3" },
+		MXF: { filename: "movie.mxf" },
+	} satisfies Record<EncodingPlan["muxings"][number]["kind"], Muxing>;
+
+	it.each(
+		Object.entries(formats),
+	)("checks %s on the actual account and container, including retry", (kind, fields) => {
+		const muxing = { kind, ...fields };
+		const source = paired(muxing, muxing);
+		expect(outputFileCollisions(source, "warning")).toMatchObject([
+			{
+				level: "error",
+				code:
+					kind === "SEGMENTED_RAW"
+						? "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION"
+						: "PLAN_OUTPUT_FILE_COLLISION",
+			},
+		]);
+		for (const other of [
+			{ ...alias, expectedAccountName: "otheracct" },
+			{ ...alias, container: "other" },
+		])
+			expect(
+				collisions(paired(muxing, muxing, { outputs: [first, other] })),
+			).toEqual([]);
+		expect(
+			collisions(
+				paired(muxing, { ...muxing, destination: { ...copy, path: "other" } }),
+			),
+		).toEqual([]);
+	});
+
+	it.each([
+		["parts/17/seg_17.ts", true],
+		["parts/17/seg_18.ts", false],
+		["parts//17/seg_17.ts", false],
+		["parts/17/seg_17.TS", false],
+	] as const)("matches the actual segment language against %s", (filename, overlap) => {
+		const source = paired(
+			{ kind: "TS", segmentNaming: "parts/%number%/seg_%number%.ts" },
+			{ kind: "MP4", filename },
+		);
+		for (const muxings of [source.muxings, [...source.muxings].reverse()])
+			expect(outputFileCollisions({ ...source, muxings })).toEqual(
+				overlap ? [error] : [],
+			);
+	});
+
+	it("uses effective init and segment templates and ignores retained progressive WebM fields", () => {
+		const fragmented = {
+			kind: "FMP4",
+			initSegmentNameTemplate: "init-{rand_chars:3}.mp4",
+			segmentNamingTemplate: "alt-%number%.m4s",
+		};
+		for (const filename of ["init-a0Z.mp4", "alt-2.m4s"])
+			expect(
+				outputFileCollisions(paired(fragmented, { kind: "MP4", filename })),
+			).toEqual([error]);
+		for (const filename of ["init.mp4", "segment_7.m4s"])
+			expect(collisions(paired(fragmented, { kind: "MP4", filename }))).toEqual(
+				[],
+			);
+		const progressive = { kind: "WEBM", progressive: true };
+		expect(collisions(paired({ kind: "WEBM" }, progressive))).toEqual([]);
+		expect(
+			outputFileCollisions(
+				paired(progressive, { kind: "MP4", filename: "output.webm" }),
+			),
+		).toEqual([error]);
+	});
+
+	it("compares a DRM-only FMP4 destination with a clear writer", () => {
+		const source = paired(
+			{ kind: "FMP4", destination: undefined },
+			{ kind: "MP4", filename: "init.mp4" },
+			{
+				drm: [
+					{
+						key: "protected",
+						kind: "FAIRPLAY",
+						muxingKey: "hd",
+						credentialId: IN,
+						iv: "0".repeat(32),
+						uri: "skd://key",
+						destination,
+					},
+				],
+			},
+		);
+		expect(outputFileCollisions(source)).toEqual([error]);
+	});
+
+	it("keeps conditional writers only when their conditions prove exclusivity", () => {
+		const base = paired({ kind: "FMP4" }, { kind: "FMP4" });
+		const conditional = (operator: string) =>
+			encodingPlanSchema.parse({
+				...base,
+				renditions: base.renditions.map((r, i) => ({
+					...r,
+					conditions: {
+						attribute: "HEIGHT",
+						operator: i ? operator : "LESS_THAN",
+						value: "1080",
+					},
+				})),
+			});
+		expect(collisions(conditional("GREATER_THAN_OR_EQUAL"))).toEqual([]);
+		expect(outputFileCollisions(conditional("LESS_THAN"))).toEqual([error]);
+	});
+
+	it.each([
+		{ kind: "DASH", manifestName: "init.mp4" },
+		{ kind: "HLS", manifestName: "segment_77.m4s" },
+		{ kind: "SMOOTH", clientManifestName: "init.mp4" },
+		{ kind: "SMOOTH", serverManifestName: "segment_0.m4s" },
+	])("reserves the declared manifest file for $kind", (manifest) => {
+		const source = plan(
+			[{ kind: "FMP4", key: "hd", streamKey: "v1080", destination }],
+			{ outputs, manifests: [{ key: "main", ...manifest, destination: copy }] },
+		);
+		expect(outputFileCollisions(source)).toEqual([error]);
+		expect(
+			outputFileCollisions(
+				encodingPlanSchema.parse({ ...source, qc: { only: true, vmaf: true } }),
+			),
+		).toEqual([]);
+	});
+
+	it("resolves generated HLS children relative to the nested master", () => {
+		const main = {
+			kind: "HLS",
+			key: "main",
+			destination: copy,
+			manifestName: "nested/stream.m3u8",
+		};
+		const source = (path: string) =>
+			plan(
+				[
+					{
+						kind: "TS",
+						key: "hd",
+						streamKey: "v1080",
+						segmentNaming: "video_%number%.m3u8",
+						destination: { ...destination, path },
+					},
+				],
+				{ outputs, manifests: [main] },
+			);
+		expect(outputFileCollisions(source("media/nested"))).toEqual([error]);
+		expect(collisions(source("media"))).toEqual([]);
+	});
+
+	it("checks generated and ordinary file writers on shared Azure storage", () => {
+		const source = (filename: string) =>
+			plan([mp4("main", "v1080", "media", filename)], {
+				outputs,
+				supplements: [
+					{
+						kind: "WEBVTT_SIDECAR",
+						key: "cc",
+						inputKey: "main",
+						inputPath: "captions.vtt",
+						segmentation: { segmentLength: 6 },
+						destination: copy,
+					},
+				],
+				thumbnails: [
+					{
+						key: "preview",
+						streamKey: "v1080",
+						width: 100,
+						interval: 5,
+						pattern: "snap_%number%.jpg",
+						destination: copy,
+					},
+				],
+				sprites: [
+					{
+						key: "timeline",
+						streamKey: "v1080",
+						width: 100,
+						distance: 4,
+						imagesPerFile: 8,
+						filename: "tiles.jpg",
+						vttName: "index.vtt",
+						destination: copy,
+					},
+				],
+			});
+		for (const filename of [
+			"fileSequence1.webvtt",
+			"snap_2.jpg",
+			"tiles.jpg",
+			"index.vtt",
+		])
+			expect(outputFileCollisions(source(filename))).toEqual([error]);
+		expect(collisions(source("captions.vtt"))).toEqual([]);
+	});
+
+	it("reserves runtime HLS Per-Title variants and preserves independent output directories", () => {
+		const template = paired(
+			{ kind: "FMP4", destination: { ...destination, path: "video/{uuid}" } },
+			{ kind: "MP4", filename: "video_480000.m3u8" },
+			{
+				manifests: [
+					{ kind: "HLS", key: "master", destination, videoMuxingKind: "FMP4" },
+				],
+			},
+		);
+		const source = encodingPlanSchema.parse({
+			...template,
+			renditions: template.renditions.map((r) =>
+				r.key === "v1080"
+					? { ...r, mode: "PER_TITLE_TEMPLATE", height: null, bitrate: null }
+					: r,
+			),
+		});
+		expect(outputFileCollisions(source)).toEqual([error]);
+		expect(collisions({ ...source, manifests: [] })).toEqual([]);
+	});
+
+	it("reserves manifest-to-manifest aliases, shared delivery mirrors and the AI object's own storage", () => {
+		const output = { ...first, key: "backup", container: "backup" };
+		const dash = { kind: "DASH", key: "dash", destination };
+		const hls = {
+			kind: "HLS",
+			key: "hls",
+			manifestName: "stream.mpd",
+			destination: copy,
+		};
+		const assetDescription = { filename: "stream.mpd", destination: copy };
+		const independent = [
+			first,
+			{ ...alias, expectedAccountName: "otheracct" },
+			output,
+		];
+		const deliveryMirrors = [{ outputKey: "backup" }];
+		const fixture = (settings: Record<string, unknown>) =>
+			plan([mp4("movie", "v1080", "elsewhere", "film.mp4")], {
+				outputs,
+				manifests: [dash, hls],
+				...settings,
+			});
+		expect(outputFileCollisions(fixture({}))).toEqual([error]);
+		expect(collisions(fixture({ outputs: independent }))).toEqual([]);
+		expect(
+			outputFileCollisions(fixture({ outputs: independent, deliveryMirrors })),
+		).toEqual([error]);
+		expect(
+			collisions(
+				fixture({
+					outputs: independent,
+					deliveryMirrors,
+					manifests: [dash],
+					aiSceneAnalysis: { assetDescription },
+				}),
+			),
+		).toEqual([]);
+		expect(
+			outputFileCollisions(
+				fixture({ manifests: [dash], aiSceneAnalysis: { assetDescription } }),
+			),
+		).toEqual([error]);
+	});
+});
+
 describe("compiler-generated QC mirrors", () => {
 	const file = mp4("full", "v1080", "media/qc", "v1080.mp4");
 	const collision = expect.objectContaining({

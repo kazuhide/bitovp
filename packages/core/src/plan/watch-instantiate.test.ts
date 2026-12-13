@@ -452,6 +452,58 @@ describe("watchSelfIntersectionIssues", () => {
 		}
 	});
 
+	it.each([
+		["defaults", {}, false],
+		["init only", { segmentNaming: "other_%number%.m4s" }, false],
+		["segments only", { initSegmentName: "other.mp4" }, false],
+		[
+			"separate files",
+			{ initSegmentName: "other.mp4", segmentNaming: "other_%number%.m4s" },
+			true,
+		],
+	] as const)("checks ordinary Azure FMP4 aliases at rule save and dispatch (%s)", (_case, overrides, separate) => {
+		const other = "00000000-0000-4000-8000-0000000000ef";
+		const presetBody = {
+			...azureTemplate,
+			outputs: [
+				...azureTemplate.outputs,
+				{ ...azureTemplate.outputs[0], key: "copy", credentialId: other },
+			],
+			muxings: ["origin", "copy"].map((outputKey, index) => ({
+				key: outputKey,
+				kind: "FMP4",
+				streamKey: index ? "v540" : "v360",
+				destination: { outputKey, path: index ? "media/" : "media" },
+				...(index ? overrides : {}),
+			})),
+			manifests: [],
+		};
+		for (const account of ["deliveryacct", "otheracct"]) {
+			const rule = {
+				...azureRule,
+				outputPrefixTemplate: "out/{basename}-{uuid}",
+				azureOutputAccounts: new Map([
+					[ACCOUNT_ID, "deliveryacct"],
+					[other, account],
+				]),
+			};
+			const ok = separate || account === "otheracct";
+			expect(watchSelfIntersectionIssues(presetBody, rule)).toMatchObject(
+				ok ? [] : [{ code: "OUTPUT_PATH" }],
+			);
+			for (const objectKey of ["in/movie.mp4", "in/movie{height}.mp4"])
+				expect(
+					instantiateWatchPlan({
+						presetBody,
+						rule,
+						objectKey,
+						now: NOW,
+						uuid: UUID,
+					}),
+				).toMatchObject({ ok });
+		}
+	});
+
 	it("keeps literal braces from the uploaded name and refuses encoder variables in a Per-Title prefix", () => {
 		const rule = { ...RULE, outputPrefixTemplate: "out/{basename}-{uuid}" };
 		const source = encodingPlanSchema.parse(TEMPLATE);

@@ -180,6 +180,41 @@ function literalOutputPath(folder: string, filename: string): string {
 	return `${folder}${separator}${filename}`;
 }
 
+function outputParts(
+	folder: string,
+	filename: string,
+	tokens: FilenameTokens,
+	perTitleDirectoryTokens = false,
+) {
+	const folderParts = folder ? folder.replace(/\/$/u, "").split("/") : [];
+	return [
+		...folderParts.map((value) => ({
+			value,
+			perTitleDirectoryTokens,
+			policyTokens: false,
+			randomTokens: false,
+		})),
+		...filename.split("/").map((value) => ({ value, ...tokens })),
+	];
+}
+
+/** Azure blob keys preserve empty path components. Only template folders
+ * expand Per-Title fields, even when a literal watch prefix resembles one. */
+export function azureBlobPattern(
+	folder: string,
+	filename: string,
+	tokens: FilenameTokens,
+	perTitleDirectoryTokens: boolean,
+) {
+	const parts = outputParts(
+		folder.replace(/^\//u, ""),
+		filename,
+		tokens,
+		perTitleDirectoryTokens,
+	);
+	return { parts, language: filenamePartsLanguage(parts) };
+}
+
 /** A writer's naming policy expands anywhere in the filename, including subfolders. */
 export function outputStorageFilenameLanguages(
 	plan: OutputPlan,
@@ -187,17 +222,7 @@ export function outputStorageFilenameLanguages(
 	filename: string,
 	tokens: FilenameTokens,
 ) {
-	const folderParts = destination.path
-		? destination.path.replace(/\/$/u, "").split("/")
-		: [];
-	const parts = [
-		...folderParts.map((value) => ({
-			value,
-			policyTokens: false,
-			randomTokens: false,
-		})),
-		...filename.split("/").map((value) => ({ value, ...tokens })),
-	];
+	const parts = outputParts(destination.path, filename, tokens);
 	return new Map(
 		outputObjectTargets(plan, destination.outputKey).map(
 			({ storage, policy }) => [

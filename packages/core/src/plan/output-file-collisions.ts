@@ -10,9 +10,11 @@ import {
 } from "../live/filename-language";
 import { enumerateQcMirrors } from "../vmaf/targets";
 import { supplementFilename } from "./encoding-supplements";
+import { hlsPerTitleMuxings, hlsPerTitleVariantTarget } from "./hls-legs";
 import { hlsStaticChildUris } from "./hls-media-defaults";
 import { isStandaloneDeliveryDrm, muxingStreamKeys } from "./muxing-streams";
 import {
+	azureBlobPattern,
 	hlsPlaylistStorageResolver,
 	muxingSegmentNaming,
 	outputFilePath,
@@ -86,6 +88,7 @@ type OutputClaim = {
 	writer: OutputWriter;
 	artifact: string;
 	filename: OutputFilename;
+	checkedWholeFile: boolean;
 	fixedFiles?: ReadonlyMap<string, FilenameLanguage | undefined>;
 	segmented: boolean;
 	dynamicDirectory: boolean;
@@ -211,10 +214,17 @@ function fixedFilesOverlap(
  * no clear destination. An AES key file reserves its referenced object. */
 function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 	const drms = plan.drm ?? [];
+	const azure = new Set(
+		plan.outputs
+			.filter((output) => output.kind === "AZURE")
+			.map((output) => storageIdentity(output, plan.outputs)),
+	);
+
 	const hasSegmentedRaw = plan.muxings.some(
 		({ kind }) => kind === "SEGMENTED_RAW",
 	);
 	if (
+		!azure.size &&
 		!hasSegmentedRaw &&
 		!drms.some((drm) => isStandaloneDeliveryDrm(drm.kind))
 	)
@@ -238,6 +248,9 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 			renditions.get(muxing.streamKey),
 		);
 		const requiredConditions = requiredMuxingConditions(muxing, renditions);
+		const conditional = muxingStreamKeys(muxing).some(
+			(key) => renditions.get(key)?.conditions,
+		);
 		const children: OutputWriter[] = drms.flatMap((drm, i) =>
 			drm.muxingKey === muxing.key
 				? [
@@ -294,9 +307,15 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 					randomTokens: false,
 				});
 			for (const { name, keyFile, ...tokens } of files) {
-				const claim: OutputClaim = {
+				const media: OutputClaim = {
 					writer,
 					artifact: outputFilePath(path, name),
+					// The whole-file pass skips conditional streams and tokens.
+					checkedWholeFile:
+						!segmented &&
+						!conditional &&
+						!hasOutputVariable(path) &&
+						!hasOutputVariable(name),
 					filename: outputFilenamePattern(declaredDirectory, name, {
 						...tokens,
 						perTitleDirectoryTokens: dynamicDirectory,
@@ -312,7 +331,7 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 					!writer.standaloneDrm &&
 					!keyFile
 				) {
-					claim.fixedFiles = outputStorageFilenameLanguages(
+					media.fixedFiles = outputStorageFilenameLanguages(
 						plan,
 						writer.destination,
 						name,
@@ -320,6 +339,18 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 					);
 				}
 				for (const target of targets) {
+					const blob = azure.has(target);
+					const claim = blob
+						? {
+								...media,
+								filename: azureBlobPattern(
+									declaredDirectory,
+									name,
+									tokens,
+									dynamicDirectory,
+								),
+							}
+						: media;
 					const earlier = claims.get(target) ?? [];
 					for (const other of earlier) {
 						const standaloneDrm =
@@ -327,6 +358,10 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 						const rawPair =
 							!standaloneDrm &&
 							(writer.segmentedRaw || other.writer.segmentedRaw);
+						const protectedPair =
+							(standaloneDrm || rawPair) && (segmented || other.segmented);
+						const blobPair =
+							blob && !(claim.checkedWholeFile && other.checkedWholeFile);
 						const keyClaim = keyFile ? claim : other;
 						const keyReference = keyClaim.keyFile;
 						const peer = keyFile ? other : claim;
@@ -342,32 +377,35 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 							peer.keyFile?.credentialId === keyReference.credentialId
 						)
 							continue; // A key file serves the same bytes for both configurations.
-						if (
-							(!keyReference &&
-								((!standaloneDrm && !rawPair) ||
-									(!segmented && !other.segmented) ||
-									other.writer.path === writer.path ||
-									writersAreExclusive(
-										requiredConditions,
-										other.requiredConditions,
-									))) ||
-							reported.has(pair) ||
-							// Separate media templates keep their existing allocation
-							// rules. A provisioned key can be reused by either, so compare
-							// its filename pattern against every affected directory.
-							(!keyReference &&
-								other.writer.renditionKey !== writer.renditionKey &&
-								(dynamicDirectory || other.dynamicDirectory))
-						)
-							continue;
+						if (reported.has(pair)) continue;
+						const sameRendition =
+							other.writer.renditionKey === writer.renditionKey;
+						if (!keyReference) {
+							if (!protectedPair && !blobPair) continue;
+							if (
+								(!blob && other.writer.path === writer.path) ||
+								writersAreExclusive(
+									requiredConditions,
+									other.requiredConditions,
+								)
+							)
+								continue;
+							// Different Per-Title templates allocate their own results.
+							// A fixed Azure writer can still overwrite a generated object.
+							if (
+								!sameRendition &&
+								(dynamicDirectory || other.dynamicDirectory) &&
+								(!blob || (dynamicDirectory && other.dynamicDirectory))
+							)
+								continue;
+						}
 						const overlap =
-							rawPair && claim.fixedFiles && other.fixedFiles
+							!blob && rawPair && claim.fixedFiles && other.fixedFiles
 								? fixedFilesOverlap(other.fixedFiles, claim.fixedFiles)
 								: outputFilenamePatternsOverlap(
 										other.filename,
 										claim.filename,
-										other.writer.renditionKey === writer.renditionKey &&
-											geometry !== undefined,
+										sameRendition && geometry !== undefined,
 									);
 						if (!overlap) continue;
 						reported.add(pair);
@@ -384,10 +422,12 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 						issues.push({
 							code: rawPair
 								? "PLAN_SEGMENTED_RAW_OUTPUT_COLLISION"
-								: "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION",
+								: protectedPair
+									? "PLAN_SEGMENTED_DRM_OUTPUT_COLLISION"
+									: "PLAN_OUTPUT_FILE_COLLISION",
 							level: "error",
 							path:
-								writer.standaloneDrm || (rawPair && writer.segmentedRaw)
+								!protectedPair || writer.standaloneDrm || writer.segmentedRaw
 									? writer.path
 									: other.writer.path,
 							message: `${writer.owner} and ${other.writer.owner} can write the same storage object from ${paths}. Use distinct folders or names.`,
@@ -399,6 +439,71 @@ function segmentedOutputCollisions(plan: EncodingPlan): PlanIssue[] {
 			}
 		}
 	}
+	if (azure.size)
+		issues.push(
+			...azureAdditionalOutputCollisions(plan, azure, claims, renditions),
+		);
+	return issues;
+}
+
+/** Reserve init, segments, whole files and keys before checking manifest
+ * and ancillary objects against those reservations and each other. */
+function azureAdditionalOutputCollisions(
+	plan: EncodingPlan,
+	azure: ReadonlySet<string>,
+	claims: ReadonlyMap<string, OutputClaim[]>,
+	renditions: ReadonlyMap<string, PlanRendition>,
+) {
+	const writers = new Map<
+		string,
+		{ path: string; filename: OutputFilename }[]
+	>();
+	for (const storage of azure)
+		writers.set(
+			storage,
+			(claims.get(storage) ?? []).map(({ keyFile, writer, filename }) => ({
+				path: keyFile?.path ?? writer.path,
+				filename,
+			})),
+		);
+	const issues: PlanIssue[] = [];
+	visitAdditionalOutputs(
+		plan,
+		(destination, name, tokens, path, renditionKey, copied = true) => {
+			const rendition = renditionKey ? renditions.get(renditionKey) : undefined;
+			const folder = resolveFixedPerTitleDirectory(
+				destination.path,
+				closedFixedPerTitleResult(plan, rendition),
+			);
+			const filename = azureBlobPattern(
+				folder,
+				name,
+				tokens,
+				Boolean(rendition && isPerTitleRendition(rendition)),
+			);
+			const targets = outputStorageKeys(
+				copied ? plan : { outputs: plan.outputs },
+				destination.outputKey,
+			);
+			let first: string | undefined;
+			for (const target of targets) {
+				const earlier = writers.get(target);
+				if (!earlier) continue;
+				first ??= earlier.find((other) =>
+					outputFilenamePatternsOverlap(other.filename, filename, false),
+				)?.path;
+				earlier.push({ path, filename });
+			}
+			if (first)
+				issues.push({
+					code: "PLAN_OUTPUT_FILE_COLLISION",
+					level: "error",
+					path,
+					message: `${path} and ${first} can both write Azure object "${outputFilePath(destination.path, name)}". Choose distinct folders or names.`,
+				});
+		},
+		azure,
+	);
 	return issues;
 }
 
@@ -550,6 +655,33 @@ export function qcMirrorOutputCollisions(
 				);
 		}
 	}
+	visitAdditionalOutputs(plan, check);
+	return issues;
+}
+
+/** The compiler fans all of these writes out to delivery mirrors, except
+ * for the AI description. A relative HLS child resolves against its master
+ * on each target, including any subfolders in the master filename. */
+function visitAdditionalOutputs(
+	plan: EncodingPlan,
+	check: (
+		destination: OutputWriter["destination"],
+		name: string,
+		tokens: FilenameTokens,
+		path: string,
+		renditionKey?: string,
+		copied?: boolean,
+	) => void,
+	azure?: ReadonlySet<string>,
+) {
+	const literal = { policyTokens: false, randomTokens: false };
+	// Keep a mirror's SFTP or NetStorage normalization out of Azure keys.
+	const paths = (resolved: ReadonlyMap<string, string>) =>
+		new Set(
+			[...resolved]
+				.filter(([storage]) => !azure || azure.has(storage))
+				.map(([, key]) => key),
+		);
 	for (const file of staticManifestOutputFiles(plan))
 		check(file.destination, file.filename, literal, file.path);
 	for (const [index, manifest] of plan.manifests.entries()) {
@@ -566,7 +698,7 @@ export function qcMirrorOutputCollisions(
 			continue; // Invalid master paths are handled by manifest validation.
 		}
 		for (const uri of hlsStaticChildUris(plan, manifest)) {
-			for (const key of new Set(resolve(uri).values()))
+			for (const key of paths(resolve(uri)))
 				check(
 					{ ...manifest.destination, path: "" },
 					key,
@@ -574,9 +706,35 @@ export function qcMirrorOutputCollisions(
 					`manifests[${index}]`,
 				);
 		}
+		if (azure && hlsPerTitleMuxings(plan, manifest).length) {
+			const variant = hlsPerTitleVariantTarget(manifest).uriTemplate.replace(
+				/\{(?:avg|codec)Bitrate\}/u,
+				"%number%",
+			);
+			for (const path of paths(resolve(".")))
+				check(
+					{ ...manifest.destination, path },
+					variant,
+					{ ...literal, policyTokens: true },
+					`manifests[${index}]`,
+				);
+		}
 	}
 	for (const [index, supplement] of (plan.supplements ?? []).entries()) {
 		if (!("destination" in supplement)) continue;
+		if (
+			azure &&
+			supplement.kind === "WEBVTT_SIDECAR" &&
+			supplement.segmentation
+		) {
+			check(
+				supplement.destination,
+				"fileSequence%number%.webvtt",
+				{ ...literal, policyTokens: true },
+				`supplements[${index}].destination`,
+			);
+			continue;
+		}
 		const filename = supplementFilename(supplement);
 		if (filename)
 			check(
@@ -622,7 +780,6 @@ export function qcMirrorOutputCollisions(
 			undefined,
 			false,
 		);
-	return issues;
 }
 
 /** A primary and a fan-out destination, or two fan-out destinations,
@@ -682,7 +839,8 @@ function azureMirrorAliases(plan: EncodingPlan): PlanIssue[] {
  * is one bucket, and a delivery mirror receives every destination's files. The
  * outputs compared are the ones a muxing writes under its file name: its own
  * destination and those of its DRM configurations, against each other and against
- * every other muxing's. Manifests, sprites and thumbnails are not compared here.
+ * every other muxing's. Azure additionally reserves the init and segment names,
+ * manifests, sprites and other declared writers on each physical account.
  *
  * Only what is certain is refused. Two paths spelled the same are one file. Two that
  * differ only in how they spell their way there ("./out" and "out", "a//b" and

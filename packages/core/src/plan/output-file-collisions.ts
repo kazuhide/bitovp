@@ -1,4 +1,8 @@
 import {
+	sceneAnalysisFilename,
+	sceneAnalysisLocales,
+} from "../content-library/languages";
+import {
 	type FilenameLanguage,
 	type FilenameTokens,
 	filenameLanguagesOverlap,
@@ -770,16 +774,19 @@ function visitAdditionalOutputs(
 				sprite.streamKey,
 			);
 	}
-	const description = plan.aiSceneAnalysis?.assetDescription;
-	if (description)
-		check(
-			description.destination,
-			description.filename,
-			literal,
-			"aiSceneAnalysis.assetDescription.filename",
-			undefined,
-			false,
-		);
+	const analysis = plan.aiSceneAnalysis;
+	if (analysis) {
+		const description = analysis.assetDescription;
+		for (const locale of sceneAnalysisLocales(analysis.outputLanguageCodes))
+			check(
+				description.destination,
+				sceneAnalysisFilename(description.filename, locale),
+				literal,
+				"aiSceneAnalysis.assetDescription.filename",
+				undefined,
+				false,
+			);
+	}
 }
 
 /** A primary and a fan-out destination, or two fan-out destinations,

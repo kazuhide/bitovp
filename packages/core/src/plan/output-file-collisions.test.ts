@@ -452,6 +452,27 @@ describe("Azure delivery object ownership", () => {
 		expect(collisions(source("media"))).toEqual([]);
 	});
 
+	it.each([
+		["asset.json", "asset_ja.json"],
+		["asset.scene.json", "asset.scene_ja.json"],
+		["summary", "summary_ja"],
+	])("reserves every localized description of %s on the actual Azure destination", (filename, localized) => {
+		const candidate = (name: string, account = first.expectedAccountName) =>
+			plan([mp4("main", "v1080", "media", name)], {
+				outputs: [first, { ...alias, expectedAccountName: account }],
+				aiSceneAnalysis: {
+					assetDescription: { filename, destination: copy },
+					outputLanguageCodes: ["ja", "en", "ja"],
+				},
+			});
+		expect(outputFileCollisions(candidate(localized))).toEqual([error]);
+		expect(outputFileCollisions(candidate(filename))).toEqual([error]);
+		expect(outputFileCollisions(candidate(localized, "differentacct"))).toEqual(
+			[],
+		);
+		expect(outputFileCollisions(candidate("asset_en.json"))).toEqual([]);
+		expect(outputFileCollisions(candidate("asset_fr.json"))).toEqual([]);
+	});
 	it("checks generated and ordinary file writers on shared Azure storage", () => {
 		const source = (filename: string) =>
 			plan([mp4("main", "v1080", "media", filename)], {
@@ -825,6 +846,24 @@ describe("compiler-generated QC mirrors", () => {
 		]);
 	});
 
+	it("checks localized descriptions against QC mirrors even outside Azure", () => {
+		const source = plan([mp4("main", "v1080_ja", "media", "delivery.mp4")], {
+			qc: { vmaf: true },
+			aiSceneAnalysis: {
+				assetDescription: {
+					filename: "v1080.mp4",
+					destination: { outputKey: "origin", path: "media/qc" },
+				},
+				outputLanguageCodes: ["ja"],
+			},
+		});
+		const video = source.renditions[0];
+		if (!video) throw new Error("missing video fixture");
+		video.key = "v1080_ja";
+		expect(collisions(source)).toEqual([
+			"aiSceneAnalysis.assetDescription.filename",
+		]);
+	});
 	it("reserves supplemental, image and AI outputs but keeps separate names available", () => {
 		const destination = { outputKey: "origin", path: "analysis/qc" };
 		const source = plan([primary], {

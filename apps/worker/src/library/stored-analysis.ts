@@ -1,5 +1,9 @@
 import type { Readable } from "node:stream";
-import { type LibrarySourceView, MAX_SCENE_ANALYSIS_BYTES } from "@bitovp/core";
+import {
+	type LibrarySourceView,
+	MAX_SCENE_ANALYSIS_BYTES,
+	sceneAnalysisFilename,
+} from "@bitovp/core";
 import {
 	type ObjectStorageBrowser,
 	UnsupportedBrowseError,
@@ -17,10 +21,7 @@ export function createStoredAnalysisReader(
 		try {
 			if (!browser.getObject)
 				throw new UnsupportedBrowseError("Analysis storage cannot be read");
-			const filename =
-				locale === "en"
-					? output.filename
-					: output.filename.replace(/(\.[^.]*)?$/, `_${locale}$1`);
+			const filename = sceneAnalysisFilename(output.filename, locale);
 			const key = [output.path.replace(/^\/+|\/+$/g, ""), filename]
 				.filter(Boolean)
 				.join("/");

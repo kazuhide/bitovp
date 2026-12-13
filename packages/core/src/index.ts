@@ -64,7 +64,10 @@ export {
 	missingLibraryHdrInputs,
 	recoverLibraryIngestInputs,
 } from "./content-library/hdr-inputs";
-export { sceneAnalysisLocales } from "./content-library/languages";
+export {
+	sceneAnalysisFilename,
+	sceneAnalysisLocales,
+} from "./content-library/languages";
 export {
 	libraryFileOutputs,
 	libraryPlaybackLinks,

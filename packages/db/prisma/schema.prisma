@@ -2363,7 +2363,7 @@ model AuditLog {
   @@index([bitmovinAccountId])
 
   @@unique([organizationId, id])
-  @@index([organizationId, at, id])
+  // Partial AuditLog_expirable_reads_idx is defined in 20261213141000_tenant_history_indexes.
   @@index([organizationId])
 }
 

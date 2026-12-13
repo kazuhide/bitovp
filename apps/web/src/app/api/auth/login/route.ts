@@ -21,6 +21,7 @@ import {
 } from "@/lib/auth/users";
 import { customerErrorDetails } from "@/lib/customer-error";
 import { jsonError } from "@/lib/server/http";
+import { LOGIN_RATE_SCOPES } from "@/lib/server/login-rate-scopes";
 import { clientKey, createTokenBucketLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
 import { MAX_LOGIN_BODY_BYTES } from "@/lib/server/request-body-limits";
@@ -105,13 +106,13 @@ async function withVerificationSlot<T>(
 }
 
 const failureBudget = createTokenBucketLimiter({
-	scope: "auth-login-failureBudget",
+	scope: LOGIN_RATE_SCOPES.global,
 	capacity: 40,
 	refillPerMinute: 40,
 });
 /** 8 immediate failures per client key, then one every 15s. */
 const perKeyFailures = createTokenBucketLimiter({
-	scope: "auth-login-perKeyFailures",
+	scope: LOGIN_RATE_SCOPES.client,
 	capacity: 8,
 	refillPerMinute: 4,
 });

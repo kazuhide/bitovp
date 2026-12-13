@@ -92,6 +92,22 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					{ method: "BLOCK", path: "worker:file-qc-publication", at: stale },
 				],
 			});
+			// Older retained writes must not be repeatedly scanned ahead of
+			// a small number of expirable reads in every two-second pass.
+			await a.$executeRaw`INSERT INTO "AuditLog" (id, method, path, at)
+			SELECT gen_random_uuid(), 'POST', '/protected', ${stale}::timestamp - INTERVAL '1 day'
+			FROM generate_series(1, 10000)`;
+			await admin.$executeRaw`ANALYZE "AuditLog"`;
+			const plan = await app.$transaction(async (tx) => {
+				await tx.$executeRaw`SELECT set_config('bitovp.organization_id', ${ids[0]}, true)`;
+				return tx.$queryRaw`EXPLAIN (FORMAT JSON)
+				SELECT h.id FROM "AuditLog" h
+				WHERE h."organizationId" = ${ids[0]}::uuid
+				AND h.at < (statement_timestamp() AT TIME ZONE 'UTC') - ${180}::integer * INTERVAL '1 day'
+				AND h.method IN ('GET','HEAD') AND h.path NOT LIKE 'worker:alert-default-seed%'
+				ORDER BY h.at, h.id LIMIT ${500} FOR UPDATE OF h SKIP LOCKED`;
+			});
+			expect(JSON.stringify(plan)).toContain("AuditLog_expirable_reads_idx");
 			await expect(pruneTenantHistory(app, policy)).rejects.toThrow(
 				/tenant context/,
 			);
@@ -113,7 +129,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				access: 2,
 				audit: 0,
 			});
-			expect(await a.auditLog.count()).toBe(4);
+			expect(await a.auditLog.count()).toBe(10004);
 			expect(await a.accessEvent.findMany()).toEqual([fresh]);
 			expect(await b.accessEvent.findMany()).toEqual([other]);
 		});

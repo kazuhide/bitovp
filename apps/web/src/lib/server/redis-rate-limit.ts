@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Redis } from "ioredis";
+import { LOGIN_RATE_SCOPES } from "./login-rate-scopes";
 
 const WINDOW = `
 local used = redis.call('GET', KEYS[1])
@@ -46,9 +47,12 @@ return redis.call('EXISTS',KEYS[1])
 `;
 
 const DEADLINE_MS = 1000;
+function ratePrefix(kind: string, scope: string) {
+	return `bitovp:rate:v1:${kind}:${scope}:`;
+}
 function redisKey(kind: string, scope: string, key: string) {
 	const digest = createHash("sha256").update(key).digest("hex");
-	return `bitovp:rate:v1:${kind}:${scope}:${digest}`;
+	return ratePrefix(kind, scope) + digest;
 }
 
 function connect(url: string) {
@@ -108,6 +112,23 @@ export function createRedisRateStore(url: () => string | undefined) {
 		}
 	}
 	return {
+		// Run the real debit script in both login namespaces. Production
+		// keys end in a SHA-256 digest, so neither reserved key can debit
+		// a user. Each expires in one second, even with many Web replicas.
+		async loginReady() {
+			const results = await Promise.all(
+				Object.values(LOGIN_RATE_SCOPES).map((scope) =>
+					evaluate(
+						BUCKET,
+						`${ratePrefix("bucket", scope)}ready`,
+						1_000_000,
+						60_000_000,
+						1,
+					),
+				),
+			);
+			return results.every((result) => result === true);
+		},
 		window: (scope: string, key: string, limit: number, windowMs: number) =>
 			evaluate(WINDOW, redisKey("window", scope, key), limit, windowMs),
 		bucket: (

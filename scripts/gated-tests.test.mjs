@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes the two PostgreSQL cases for scheduled polling handoff recovery.
-const EXPECTED_PLAIN_WORKER_SKIPS = 395;
+const EXPECTED_PLAIN_WORKER_SKIPS = 396;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -229,7 +229,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 138],
+		["@bitovp/db", 140],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the

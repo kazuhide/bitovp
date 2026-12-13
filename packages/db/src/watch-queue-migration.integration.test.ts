@@ -7,6 +7,8 @@ import { type AppPrismaClient, createPrismaClient } from "./client";
 import { createTenantPrismaClient } from "./tenant-client";
 import { autoTriggerKey } from "./vmaf-trigger-key";
 
+import { watchMeasurementOutput } from "./watch-measurement-output";
+
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 
 it.runIf(Boolean(adminUrl))(
@@ -285,12 +287,15 @@ it.runIf(Boolean(adminUrl && appUrl))(
 async function releaseWhenBlocked(
 	db: AppPrismaClient,
 	owner: Client,
-	waiter: Client,
+	waiter: Client | number,
 	start: () => Promise<unknown>,
 ) {
 	const pid = async (client: Client) =>
 		(await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
-	const [holder, waiting] = await Promise.all([pid(owner), pid(waiter)]);
+	const [holder, waiting] = await Promise.all([
+		pid(owner),
+		typeof waiter === "number" ? waiter : pid(waiter),
+	]);
 	let settled = false;
 	const result = start()
 		.then(
@@ -535,6 +540,118 @@ it.runIf(Boolean(adminUrl && appUrl))(
 					data: { mode: "VOD", encodingJobId: id, model: "lab" },
 				}),
 			).rejects.toMatchObject({ code: "P2003" });
+		});
+	},
+);
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"refuses a superseded Watch mirror, unresolved ties and another writer awaiting its link",
+	async () => {
+		await withMeasurement(async (db, parent, report) => {
+			await db.encodingJob.update({
+				where: { id: parent },
+				data: { status: "FINISHED" },
+			});
+			await db.vmafJob.update({
+				where: { id: report },
+				data: { status: "ERROR" },
+			});
+			const read = () =>
+				db.$transaction((tx) => watchMeasurementOutput(tx, parent), {
+					isolationLevel: "ReadCommitted",
+				});
+			const source = await db.watchedObject.findFirstOrThrow({
+				where: { encodingJobId: parent },
+			});
+			const { objectKey, watchRuleId, createdAt, contentId } = source;
+			const other = {
+				watchRuleId,
+				objectKey,
+				state: "ERROR" as const,
+				createdAt,
+			};
+			expect(await read()).toBe("current");
+			const peer = await db.watchedObject.create({
+				data: { ...other, contentId: `${contentId}#rearm-7` },
+			});
+			expect(await read()).toBe("superseded");
+			await db.watchedObject.update({
+				where: { id: source.id },
+				data: { contentId: `${contentId}#rearm-8` },
+			});
+			expect(await read()).toBe("current");
+			const update = (data: {
+				contentId?: string;
+				state?: "ERROR" | "SUBMITTED" | "SEEN";
+				createdAt?: Date;
+				objectKey?: string;
+			}) => db.watchedObject.update({ where: { id: peer.id }, data });
+			await update({ contentId: `${contentId}#rearm-7#rearm-8` });
+			expect(await read()).toBe("superseded");
+			await update({ contentId: `${contentId}#rearm-8#rearm-1` });
+			expect(await read()).toBe("superseded");
+			await update({ contentId: "different-upload" });
+			expect(await read()).toBe("superseded");
+			await update({
+				createdAt: new Date(createdAt.getTime() - 1),
+				state: "SEEN",
+			});
+			expect(await read()).toBe("current");
+			await update({ state: "SUBMITTED" });
+			expect(await read()).toBe("superseded");
+			await update({
+				objectKey: "in/different.mov",
+				createdAt: new Date(createdAt.getTime() + 1),
+			});
+			expect(await read()).toBe("current");
+		});
+	},
+);
+
+it.runIf(Boolean(adminUrl && appUrl))(
+	"checks for replacement outputs in a fresh snapshot after a concurrent re-arm commits",
+	async () => {
+		await raceMeasurement(async (db, parent, owner) => {
+			const source = await db.watchedObject.findFirstOrThrow({
+				where: { encodingJobId: parent },
+			});
+			await owner.query('SELECT id FROM "WatchRule" WHERE id=$1 FOR UPDATE', [
+				source.watchRuleId,
+			]);
+			await owner.query(
+				`INSERT INTO "WatchedObject"
+				(id,"watchRuleId","objectKey","contentId",state,"createdAt","updatedAt")
+				VALUES ($1,$2,$3,$4,'STABLE',$5,now())`,
+				[
+					randomUUID(),
+					source.watchRuleId,
+					source.objectKey,
+					`${source.contentId}#rearm-1`,
+					new Date(source.createdAt.getTime() + 1),
+				],
+			);
+			await db.$transaction(
+				async (tx) => {
+					const [backend] = await tx.$queryRaw<
+						{ pid: number }[]
+					>`SELECT pg_backend_pid() AS pid`;
+					if (!backend) throw new Error("Missing transaction backend");
+					let outcome:
+						| Awaited<ReturnType<typeof watchMeasurementOutput>>
+						| undefined;
+					const result = await releaseWhenBlocked(
+						db,
+						owner,
+						backend.pid,
+						async () => {
+							outcome = await watchMeasurementOutput(tx, parent);
+						},
+					);
+					expect(result).toEqual({ code: "committed" });
+					expect(outcome).toBe("superseded");
+				},
+				{ isolationLevel: "ReadCommitted" },
+			);
 		});
 	},
 );

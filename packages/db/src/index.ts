@@ -304,6 +304,10 @@ export {
 } from "./vmaf-trigger-key";
 export { azureWatchAccountName, watchAzureOutputAccounts } from "./watch-azure";
 export {
+	watchMeasurementOutput,
+	watchMeasurementReservation,
+} from "./watch-measurement-output";
+export {
 	findProcessableWebhookEvents,
 	pendingBitmovinWebhook,
 	WEBHOOK_RECOVERY_BATCH_SIZE,

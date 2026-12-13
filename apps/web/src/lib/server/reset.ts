@@ -87,7 +87,8 @@ export const RESET_DELETES = [
 export const RESET_PRESERVES = [
 	// The pending terminal event remains deliverable after its broadcast is deleted.
 	"liveStopNotification",
-	// A stale create retry must remain spent after its resource is reset.
+	// Keep the batch seed and its create keys spent after a job is reset.
+	"workOrderBatch",
 	"createRequest",
 	// Pending receipts protect the original job or run. Resolved receipts are immutable history.
 	"encodingResourceRemoval",

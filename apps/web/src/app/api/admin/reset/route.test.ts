@@ -182,6 +182,7 @@ const PRESERVES = [
 	"fileQcFinding",
 	"fileQcTimeSeries",
 	"fileQcJob",
+	"workOrderBatch",
 	"createRequest",
 	// Internal ownership ledgers must survive reset until external cleanup completes.
 	"resetCleanupTask",
@@ -1349,6 +1350,7 @@ describe("the reset's guards (review-265 130-A1/A3/A4)", () => {
 		expect(RESET_PRESERVES).toEqual(expect.arrayContaining(EXPERIMENT_MODELS));
 		expect(RESET_PRESERVES).toContain("nativeCodecConfiguration");
 		expect(RESET_PRESERVES).toContain("dnsMappingWriteFence");
+		expect(RESET_PRESERVES).toContain("workOrderBatch");
 		const classified = new Set([...MODELS, ...KEEPS, ...PRESERVES]);
 		expect(models.filter((m) => !classified.has(m))).toEqual([]);
 		expect([...classified].filter((m) => !models.includes(m))).toEqual([]);

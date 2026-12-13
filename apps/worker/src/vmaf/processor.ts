@@ -27,6 +27,7 @@ import {
 	isHdrVmafModel,
 	isPerTitleRendition,
 	matchesExpectedAzureAccount,
+	type OrchestratorJob,
 	PER_TITLE_ATTRIBUTION_VERSION,
 	PER_TITLE_SCHEMA_VERSION,
 	type PerTitleProviderResult,
@@ -71,6 +72,13 @@ import {
 } from "@bitovp/db";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { EmitProductEvent } from "../notify/emitter";
+import {
+	deliveryIdentity,
+	deliveryPayload,
+	deliveryRelations,
+	qcContinuationJobId,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { ResetRowDeleted, whileRowExists } from "../reset/row-liveness";
 import { type BandingRun, measureBanding } from "./banding-measure";
@@ -133,6 +141,7 @@ import {
 	type ResourceVideo,
 	resourceVideoFromProbe,
 } from "./resource-plan";
+import { bindWatchReference, type WatchReference } from "./watch-reference";
 
 /**
  * VOD VMAF runner (P4-PR3): scores a FINISHED qc-enabled encoding with our
@@ -168,7 +177,7 @@ import {
 export type OrchestratorQueueLike = {
 	add(
 		name: string,
-		data: { encodingJobId: string },
+		data: OrchestratorJob,
 		opts: { jobId: string; removeOnComplete: number; removeOnFail: number },
 	): Promise<unknown>;
 	getJob(jobId: string): Promise<unknown | null | undefined>;
@@ -184,12 +193,7 @@ export type OrchestratorQueueLike = {
  * vmafJobId rather than a timestamp so the SAME measurement still dedupes
  * its redeliveries and the claim-failed self-heal can probe for it.
  */
-export function qcContinuationJobId(
-	encodingJobId: string,
-	vmafJobId: string,
-): string {
-	return `${encodingJobId}-resume-post-qc-${vmafJobId}`;
-}
+export { qcContinuationJobId };
 
 export type ResolveLocalVmafResources = (request: {
 	pair: ResourcePair;
@@ -303,8 +307,12 @@ export type VmafResult = {
  * encoding's exact AUTO measurement with a valid gate plan. Other measurements
  * retain scoring and terminal reporting without changing delivery decisions.
  */
-type GateContext = {
+type GateOwner = {
 	encodingJobId: string;
+	queueGeneration?: number;
+	parked: boolean;
+};
+type GateContext = GateOwner & {
 	gate: QcGate;
 	/** The plan's promised measurement population (review-201 C2) — every
 	    video rendition key, resolvability-unfiltered. */
@@ -495,7 +503,7 @@ async function resolveInputSource(
 	deps: VmafProcessorDeps,
 	plan: EncodingPlan,
 	inputKey: string,
-): Promise<{ credential: ResolvedCredential; bucket: string }> {
+) {
 	const input = plan.inputs.find((i) => i.key === inputKey);
 	if (!input) {
 		throw new Error(`plan input "${inputKey}" not found`);
@@ -506,7 +514,10 @@ async function resolveInputSource(
 			`VMAF reference download cannot use input "${inputKey}": ${source.reason}`,
 		);
 	}
-	return resolveQcStorage(deps, input, source);
+	return {
+		...(await resolveQcStorage(deps, input, source)),
+		credentialId: source.credentialId,
+	};
 }
 
 async function resolveOutputSource(
@@ -551,9 +562,18 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 	 * remains parked, including deliveries that already acknowledged success.
 	 */
 	async function enqueueContinuation(
-		encodingJobId: string,
+		{ encodingJobId, queueGeneration, parked }: GateOwner,
 		vmafJobId: string,
+		repairOnly = false,
 	): Promise<void> {
+		// Once a Watch continuation has claimed RUNNING, an interrupted
+		// manifest write needs operator review rather than a new queue job.
+		if (queueGeneration !== undefined && !parked) return;
+		const jobId = qcContinuationJobId(
+			encodingJobId,
+			vmafJobId,
+			queueGeneration,
+		);
 		if (!deps.orchestratorQueue) {
 			console.error(
 				`[vmaf] gate verdict for encoding ${encodingJobId} has no orchestrator queue wired — the job stays parked until a manual resume`,
@@ -561,11 +581,17 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			return;
 		}
 		try {
+			if (
+				repairOnly &&
+				(await deps.orchestratorQueue.getJob(jobId).catch(() => undefined)) !=
+					null
+			)
+				return;
 			await deps.orchestratorQueue.add(
 				"orchestrate",
-				{ encodingJobId },
+				deliveryPayload(encodingJobId, queueGeneration),
 				{
-					jobId: qcContinuationJobId(encodingJobId, vmafJobId),
+					jobId,
 					removeOnComplete: 1000,
 					removeOnFail: 1000,
 				},
@@ -683,7 +709,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				// BLOCK_MANIFESTS: wake the parked job. PASS and FAIL both ride
 				// the continuation — the orchestrator (single writer of status)
 				// decides FINISHED vs QC_FAILED there, and emits on FAIL.
-				await enqueueContinuation(gateCtx.encodingJobId, vmafJobId);
+				await enqueueContinuation(gateCtx, vmafJobId);
 			}
 		} else {
 			if (status === "FINISHED") {
@@ -709,7 +735,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				// must still be woken — the boundary maps a non-FINISHED
 				// measurement to QC_FAILED with a "measurement failed" reason
 				// (design §6: measurement failed ≠ quality failed).
-				await enqueueContinuation(gateCtx.encodingJobId, vmafJobId);
+				await enqueueContinuation(gateCtx, vmafJobId);
 			}
 		}
 		// : the vmaf terminal choke point (both processors share the
@@ -952,7 +978,10 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		pairCount: number,
 		executionProfile?: VmafCloudProfile,
 		measurementMethod?: "FRAME_INDEX_BT709_10BIT",
-		referenceCredential?: ResolvedCredential,
+		referenceSource?: {
+			credential: ResolvedCredential;
+			watch?: WatchReference;
+		},
 		resourceSession?: LocalVmafResourceSession,
 		referenceResource?: ResourceVideo,
 		referenceProbe?: string,
@@ -1281,6 +1310,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				)
 					throw new Error("VMAF_LOCAL_GPU_ADMISSION_REQUIRED");
 				const scoringOptions = optionsFor(allocation);
+				if (execution.backend === "LOCAL")
+					await referenceSource?.watch?.revalidate();
 				let run: { code: number | null; stderr: string };
 				let localExecution: LocalVmafExecution | undefined;
 				let localLog: unknown;
@@ -1332,9 +1363,11 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 					const [referenceRemote, distortedRemote] =
 						executionProfile?.provider === "GCP_BATCH"
 							? await Promise.all([
-									referenceCredential
+									// Always stage the verified local bytes for Watch. A
+									// signed read of the mutable key could fetch a replacement.
+									referenceSource && !referenceSource.watch
 										? signGcsVmafInput(
-												referenceCredential,
+												referenceSource.credential,
 												referenceProvenance,
 												ttl,
 											)
@@ -1342,6 +1375,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 									signGcsVmafInput(out.credential, distortedProvenance, ttl),
 								])
 							: [];
+					await referenceSource?.watch?.revalidate();
 					await deps.cloudScore({
 						...(referenceRemote || distortedRemote
 							? {
@@ -1664,7 +1698,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				pairCount,
 				executionProfile,
 				measurementMethod,
-				referenceCredential,
+				referenceSource,
 				resourceSession,
 				referenceResource,
 				referenceProbe,
@@ -1685,6 +1719,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			include: {
 				encodingJob: {
 					select: {
+						...deliveryIdentity,
 						plan: true,
 						status: true,
 						// Per-title over-counting scope: createdAt bounds the time window
@@ -1728,6 +1763,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			}
 			return {
 				encodingJobId: row.encodingJobId,
+				queueGeneration: watchGeneration(row.encodingJob),
+				parked: row.encodingJob.status === "AWAITING_QC",
 				gate: parsed.data.qc.gate,
 				expected: gateExpectedRenditionKeys(parsed.data),
 				jobName: row.encodingJob.name,
@@ -1787,12 +1824,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				(row.status === "FINISHED" || row.status === "ERROR") &&
 				deps.orchestratorQueue
 			) {
-				const existing = await deps.orchestratorQueue
-					.getJob(qcContinuationJobId(gateCtx.encodingJobId, row.id))
-					.catch(() => undefined);
-				if (existing === null || existing === undefined) {
-					await enqueueContinuation(gateCtx.encodingJobId, row.id);
-				}
+				await enqueueContinuation(gateCtx, row.id, true);
 			}
 			return {
 				acknowledged: true,
@@ -2253,7 +2285,10 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				provenance: DownloadProvenance;
 				preparation?: VmafReferencePreparationEvidence;
 				credential: ResolvedCredential;
+				watch?: WatchReference;
 			};
+			const parent = row.encodingJob;
+			const generation = watchGeneration(parent);
 			const refCache = new Map<string, Promise<Reference>>();
 			const referenceFor = (target: QcTarget): Promise<Reference> => {
 				const cacheKey = `${target.reference.inputKey}\0${target.reference.inputPath}`;
@@ -2269,14 +2304,29 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 						plan,
 						target.reference.inputKey,
 					);
+					const watch =
+						generation === undefined
+							? undefined
+							: await bindWatchReference(
+									deps.prisma,
+									{
+										encodingJobId: row.encodingJobId,
+										generation,
+										receipts: parent.watchedObjects,
+									},
+									{ ...src, key: target.reference.inputPath },
+									signal,
+								);
 					const referenceProvenance = await download({
 						signal,
+						...(watch && { watchIdentity: watch.identity }),
 						credential: src.credential,
 						bucket: src.bucket,
 						key: target.reference.inputPath,
 						destPath: referencePath,
 						label: `reference source for rendition ${target.renditionKey} (input "${target.reference.inputKey}")`,
 					});
+					await watch?.verify(referenceProvenance);
 					const referenceInputOptions = hdr
 						? await hdrReferenceInputOptions(
 								referencePath,
@@ -2383,6 +2433,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 							? { resourceVideo: resourceVideoFromProbe(selectedProbe) }
 							: {}),
 						provenance: referenceProvenance,
+						watch,
 						...(preparation ? { preparation } : {}),
 						credential: src.credential,
 					};
@@ -2866,7 +2917,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 									work.length,
 									executionProfile,
 									measurementMethod,
-									reference.credential,
+									reference,
 									resourceSession,
 									reference.resourceVideo,
 									reference.probe,
@@ -2932,6 +2983,12 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			}
 			if (firstError !== undefined) {
 				throw firstError;
+			}
+			// A long-running cloud or local measurement must not release the
+			// manifest gate if the linked upload changed during scoring.
+			if (generation !== undefined) {
+				for (const ref of refCache.values())
+					await (await ref).watch?.revalidate();
 			}
 
 			/**
@@ -3042,7 +3099,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		}
 		const row = await deps.prisma.vmafJob.findUnique({
 			where: { id: vmafJobId },
-			include: { encodingJob: true },
+			include: { encodingJob: { include: deliveryRelations } },
 		});
 		if (!row)
 			return { acknowledged: true, vmafJobId, status: "MISSING", results: 0 };
@@ -3053,15 +3110,20 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		if (
 			row.status === "ERROR" &&
 			row.encodingJobId &&
+			row.encodingJob &&
 			row.triggerKey === autoTriggerKey(row.encodingJobId) &&
 			plan.success &&
 			plan.data.qc?.gate?.onFail === "BLOCK_MANIFESTS"
 		) {
-			const existing = await deps.orchestratorQueue
-				?.getJob(qcContinuationJobId(row.encodingJobId, vmafJobId))
-				.catch(() => undefined);
-			if (existing == null)
-				await enqueueContinuation(row.encodingJobId, vmafJobId);
+			await enqueueContinuation(
+				{
+					encodingJobId: row.encodingJobId,
+					queueGeneration: watchGeneration(row.encodingJob),
+					parked: row.encodingJob.status === "AWAITING_QC",
+				},
+				vmafJobId,
+				true,
+			);
 		}
 		const results = await deps.prisma.vmafResult.findMany({
 			where: { vmafJobId },

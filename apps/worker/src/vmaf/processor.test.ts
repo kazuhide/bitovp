@@ -25,6 +25,7 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { labManualTriggerPrefix } from "@bitovp/db";
+import { createBrowserForCredential } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { ResolvedCredential } from "../orchestrator/executor";
@@ -58,9 +59,9 @@ import { createSharedVmafExecution } from "./shared-execution";
 // The fixture injects download and listing implementations. A missing
 // injection must fail locally even if a new path starts opening storage.
 vi.mock("@bitovp/storage", () => ({
-	createBrowserForCredential() {
+	createBrowserForCredential: vi.fn(() => {
 		throw new Error("Unexpected storage browser in isolated processor test");
-	},
+	}),
 }));
 
 const VMAF_JOB_ID = "00000000-0000-4000-8000-0000000000a1";
@@ -617,6 +618,7 @@ function setup(
 
 	return {
 		processor: createVmafProcessor(deps),
+		encodingJobRow,
 		deps,
 		job,
 		results,
@@ -641,6 +643,191 @@ beforeEach(() => {
 });
 afterEach(() => {
 	rmSync(workDir, { recursive: true, force: true });
+});
+
+describe("Watch Folder reference binding", () => {
+	const original = {
+		etag: '"original"',
+		size: 1234,
+		lastModified: "2026-06-18T00:00:00.000Z",
+	};
+	const changed = { ...original, etag: '"changed"' };
+	afterEach(() => {
+		vi.mocked(createBrowserForCredential).mockReset();
+	});
+	function watchRun(generation: number, cloud: boolean) {
+		const plan = qcPlan();
+		plan.qc = {
+			vmaf: true,
+			gate: {
+				rules: [{ metric: "VMAF_MEAN", scope: "PER_RENDITION", gte: 80 }],
+				onFail: "BLOCK_MANIFESTS",
+			},
+		};
+		const cloudScore = vi.fn<NonNullable<VmafProcessorDeps["cloudScore"]>>(
+			async (request) => {
+				await writeFile(request.options.logPath, vmafJson([98]));
+			},
+		);
+		const headObject = vi.fn(async () => original);
+		const dispose = vi.fn();
+		vi.mocked(createBrowserForCredential).mockImplementation(
+			() =>
+				({ headObject, dispose }) as unknown as ReturnType<
+					typeof createBrowserForCredential
+				>,
+		);
+		const download = vi.fn<VmafDownload>(
+			async ({ bucket, key, watchIdentity }) => ({
+				bucket,
+				key,
+				identity: watchIdentity,
+				pinned: true,
+				sha256: "a".repeat(64),
+				bytes: original.size,
+			}),
+		);
+		const t = setup({
+			plan,
+			cloudScore,
+			download,
+			concurrency: 2,
+			job: {
+				params: {
+					...(generation ? { retryOf: "previous-measurement" } : {}),
+					...(cloud
+						? {
+								execution: {
+									backend: "CLOUD",
+									profileId: "gcp",
+									budgetUsd: 10,
+								},
+							}
+						: {}),
+				},
+			},
+		});
+		if (!t.encodingJobRow) throw new Error("Missing test encoding");
+		Object.assign(t.encodingJobRow, {
+			status: "AWAITING_QC",
+			createdBy: "worker:watch-sweep",
+			watchedObjects: [{ id: "receipt" }],
+			queueGeneration: generation,
+		});
+		const mtimeMs = Date.parse(original.lastModified);
+		const findMany = vi.fn(async () => [
+			{
+				id: "receipt",
+				state: generation ? "ERROR" : "SUBMITTED",
+				watchRuleId: "rule",
+				objectKey: "src/master.mkv",
+				size: 1234n,
+				mtimeMs,
+				createdAt: new Date(mtimeMs),
+				contentId: `1234:${mtimeMs}`,
+				s3Event: null,
+				watchRule: {
+					id: "rule",
+					triggerMode: "POLL",
+					credential: { provider: "AWS_S3" },
+					credentialId: INPUT_CRED,
+					bucket: "src-bucket",
+					prefix: "src/",
+					extensions: ["mkv"],
+					azureAccountName: null,
+				},
+			},
+		]);
+		Object.assign(t.deps.prisma, {
+			watchedObject: { findMany, findFirst: async () => null },
+		});
+		const run = () => t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		return { ...t, run, findMany, download, headObject, dispose, cloudScore };
+	}
+
+	it.each([
+		0, 2,
+	])("rejects a replacement before transfer on Watch generation %i", async (generation) => {
+		const t = watchRun(generation, generation > 0);
+		t.headObject.mockResolvedValue({
+			...changed,
+			lastModified: "2026-06-19T00:00:00.000Z",
+		});
+		await expect(t.run()).rejects.toThrow(/replaced/);
+		expect(t.findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					encodingJobId: ENCODING_JOB_ID,
+					encodingJob: { is: { queueGeneration: generation } },
+				},
+			}),
+		);
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.job).toMatchObject({ status: "ERROR" });
+		expect(t.job.gateVerdict).toBeUndefined();
+		expect(t.results).toHaveLength(0);
+	});
+
+	it.each([
+		false,
+		true,
+	])("shares a single proven reference across the ladder (cloud=%s)", async (cloud) => {
+		const t = watchRun(2, cloud);
+		await expect(t.run()).resolves.toMatchObject({
+			status: "FINISHED",
+			results: 2,
+		});
+		expect(t.job.gateVerdict).toMatchObject({ pass: true });
+		const refs = t.download.mock.calls.filter(
+			([args]) => args.bucket === "src-bucket",
+		);
+		expect(refs).toHaveLength(1);
+		expect(refs[0]?.[0].watchIdentity).toEqual(original);
+		expect(t.dispose).toHaveBeenCalledTimes(t.headObject.mock.calls.length);
+		expect(t.cloudScore).toHaveBeenCalledTimes(cloud ? 2 : 0);
+	});
+
+	it("fails before probing when a pinned download was downgraded", async () => {
+		const t = watchRun(0, false);
+		t.download.mockResolvedValueOnce({
+			bucket: "src-bucket",
+			key: "src/master.mkv",
+			identity: original,
+			pinned: false,
+			bytes: original.size,
+			sha256: "a".repeat(64),
+		});
+		await expect(t.run()).rejects.toThrow(/original Watch Folder reference/);
+		expect(t.runner.run).not.toHaveBeenCalled();
+		expect(t.job.gateVerdict).toBeUndefined();
+	});
+
+	it("checks again after the distorted transfer and before cloud dispatch", async () => {
+		const t = watchRun(1, true);
+		t.headObject
+			.mockResolvedValueOnce(original)
+			.mockResolvedValueOnce(original)
+			.mockResolvedValue(changed);
+		await expect(t.run()).rejects.toThrow(/changed during/);
+		expect(
+			t.download.mock.calls.some(([args]) => args.bucket === "out-bucket"),
+		).toBe(true);
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+
+	it("cannot pass the deferred gate after replacement during scoring", async () => {
+		const t = watchRun(0, true);
+		t.cloudScore.mockImplementation(async ({ options }) => {
+			t.headObject.mockResolvedValue(changed);
+			await writeFile(options.logPath, vmafJson([98]));
+		});
+		await expect(t.run()).rejects.toThrow(/changed during/);
+		expect(t.job.status).toBe("ERROR");
+		expect(t.job.gateVerdict).toBeUndefined();
+		expect(t.encodingJobWrites).toHaveLength(0);
+	});
 });
 
 describe("HDR QC execution policy", () => {
@@ -3610,6 +3797,41 @@ describe("QC gate verdict", () => {
 		expect(t.job).toMatchObject({ status: "ERROR", error: "Canceled" });
 	});
 
+	it.each([
+		"ERROR",
+		"FINISHED",
+	])("binds a lost Watch %s continuation to the parked generation and exact measurement", async (status) => {
+		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80), job: { status } });
+		Object.assign(t.encodingJobRow ?? {}, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 3,
+			status: "AWAITING_QC",
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.queueAdds).toHaveLength(1);
+		expect(t.queueAdds[0]).toMatchObject({
+			data: { encodingJobId: ENCODING_JOB_ID, queueGeneration: 3 },
+			opts: {
+				jobId: `${ENCODING_JOB_ID}-watch-3-resume-post-qc-${VMAF_JOB_ID}`,
+			},
+		});
+		expect(t.downloaded).toEqual([]);
+	});
+	it("does not replay a Watch continuation that already took RUNNING", async () => {
+		const t = setup({
+			plan: gatePlan("BLOCK_MANIFESTS", 80),
+			job: { status: "FINISHED" },
+		});
+		Object.assign(t.encodingJobRow ?? {}, {
+			createdBy: "worker:watch",
+			queueGeneration: 2,
+			watchContinuationId: VMAF_JOB_ID,
+			status: "RUNNING",
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.queueAdds).toEqual([]);
+	});
 	it("claim-failed self-heal: a stalled redelivery re-adds a LOST continuation", async () => {
 		// Terminal row (FINISHED) → the PENDING claim fails; the queue holds no
 		// continuation (the crash window) → the redelivery adds it.

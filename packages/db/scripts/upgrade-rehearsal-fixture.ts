@@ -522,6 +522,7 @@ async function main() {
 				SELECT 'BitmovinAccount', to_jsonb(a) - 'resourceScopeVersion' - 'resourceScopeSince' - 'resetPriorTenantScopes' FROM "BitmovinAccount" a
 				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' - ARRAY[
 					'queueGeneration',
+					'watchHandoff',
 					'fileQcPublicationPhase',
 					'fileQcPublicationContext',
 					'fileQcPublicationReportId',
@@ -555,11 +556,15 @@ async function main() {
 			{ preserved: boolean; newJob: boolean }[]
 		>`
 			SELECT NOT EXISTS(SELECT 1 FROM "EncodingJob"
-				WHERE "queueGeneration" IS DISTINCT FROM 1) AS preserved,
+				WHERE "queueGeneration" IS DISTINCT FROM 1 OR "watchHandoff" IS NOT NULL) AS preserved,
 				EXISTS(SELECT 1 FROM information_schema.columns
 					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
 					AND column_name = 'queueGeneration' AND is_nullable = 'NO'
-					AND column_default = '0') AS "newJob"`;
+					AND column_default = '0')
+				AND EXISTS(SELECT 1 FROM information_schema.columns
+					WHERE table_schema = current_schema() AND table_name = 'EncodingJob'
+					AND column_name = 'watchHandoff' AND is_nullable = 'YES'
+					AND column_default IS NULL) AS "newJob"`;
 		assert.deepEqual(queueDefaults, [{ preserved: true, newJob: true }]);
 		stage = "checking historical File QC publication defaults";
 		const malformedPublicationDefaults = await current.$queryRaw<

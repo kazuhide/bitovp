@@ -2204,7 +2204,7 @@ export const en = {
 		resetLocalWorkActive:
 			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
 		watchS3HandoffPending:
-			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
+			"Wait for the queued watch-folder job to start before deleting its rule or history.",
 		resetActiveWork:
 			"Encoding or live processing is still active. Stop the active work, wait for it to finish stopping, and try the data reset again.",
 		resetVodClippingRetained:
@@ -8822,7 +8822,7 @@ export const en = {
 
 		title: "Watch folders",
 		explainer:
-			"Watch a bucket prefix and automatically submit encoding jobs from a FULL_PLAN preset. Use scheduled scans or receive upload notifications from AWS S3.",
+			"Watch a bucket prefix and automatically submit encoding jobs from a FULL_PLAN preset. Use scheduled scans or receive upload notifications from S3, GCS or Azure Blob Storage.",
 		noWritesPromise:
 			"The app uses read-only access to watch your input files and stores processing records in its own database.",
 		name: "Rule name",
@@ -8839,29 +8839,31 @@ export const en = {
 			"Tokens (write them in curly braces): basename, ext, date, uuid, rule — outputs land under this per-object prefix.",
 		trigger: "Trigger",
 		triggerHelp:
-			"Choose S3 events to start when an upload completes. Set up Lambda after creating the rule.",
+			"Select events to start on upload completion. Configure the forwarding function after creating the rule.",
 		triggerPoll: "Scheduled scans",
 		triggerS3: "S3 events (Lambda)",
-		eventDetails: "Lambda & objects",
+		triggerGcs: "GCS events (Pub/Sub)",
+		triggerAzure: "Azure Blob events (Event Grid)",
+		eventDetails: "Events & objects",
 		eventError: "Processing error",
-		eventSetup: "Lambda setup",
+		eventSetup: "Event setup",
 		eventSetupGuide: "Setup guide",
 		eventWebhookPath: "Webhook path",
 		eventWebhookPathHelp:
-			"Append this path to the console’s public URL and use the full URL in Lambda.",
+			"Append this path to the console’s public URL and configure the forwarding function with the full URL.",
 		copyEventWebhookPath: "Copy webhook path",
 		generateEventToken: "Generate token",
 		rotateEventToken: "Rotate token",
 		rotateEventTokenConfirm:
-			"Rotation revokes the previous token immediately. Update the token in Lambda.",
-		eventToken: "Lambda token",
+			"Rotation revokes the previous token immediately. Update the token in the forwarding function.",
+		eventToken: "Event token",
 		eventTokenOnce:
-			"Copy this token before closing and add it to the Lambda configuration.",
-		copyEventToken: "Copy Lambda token",
-		eventTokenFailed: "The Lambda token could not be issued. Try again.",
-		eventResetTitle: "Enable this S3 event rule?",
+			"Copy this token before closing and add it to the forwarding function.",
+		copyEventToken: "Copy event token",
+		eventTokenFailed: "The event token could not be issued. Try again.",
+		eventResetTitle: "Enable this event rule?",
 		eventResetBody:
-			"The reset removed the processing records and token for “{name}”. Enable the rule and issue a new Lambda token to resume. Replaying old notifications can start billable encodings again.",
+			"The reset removed the processing records and token for “{name}”. Enable the rule and issue a new event token to resume. Replaying old notifications can start billable encodings again.",
 		createButton: "Create rule",
 		createFailed: "Creating the rule failed",
 		noRules: "No watch rules yet — new objects go unnoticed until one exists.",

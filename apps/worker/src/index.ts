@@ -248,7 +248,10 @@ import { createVmafWorkerServices } from "./vmaf/worker-services";
 import { createVodInputPreviewSweep } from "./vod-input-preview/cleanup";
 import { createVodInputPreviewProcessor } from "./vod-input-preview/processor";
 import { createVodInputPreviewReservation } from "./vod-input-preview/resources";
-import { WatchStorageConfigurationError } from "./watch/s3-event";
+import {
+	type WatchSource,
+	WatchStorageConfigurationError,
+} from "./watch/event-identity";
 import { createWatchEncodingJob, createWatchSweep } from "./watch/sweep";
 import { createRegistrarProvider } from "./webhooks/provider";
 import { createWebhookRegistrar } from "./webhooks/registrar";
@@ -462,7 +465,7 @@ const inboundWake = createInboundWakePump({
 			"[dispatch] verified webhook handoff failed; pending receipts retained",
 		),
 });
-// Polling rules list objects; S3 event rules verify the reported key with HEAD.
+// Polling rules list objects; event rules verify the reported key with HEAD.
 // Both submit through the existing encoding pipeline and use its queue.
 /** Validation context for watch-folder submissions, including DRM and secret egress. */
 const workerValidationOptions = async () => ({
@@ -483,9 +486,15 @@ const workerValidationOptions = async () => ({
 	// diverged once on a gate: this one was declared and never passed.
 	credentialHasPublishingAuth: await credentials.publishingAuthCredentialIds(),
 });
-async function watchBrowser(credentialId: string, s3Event = false) {
+async function watchBrowser(credentialId: string, source?: WatchSource) {
 	const credential = await credentials.get(credentialId);
-	if (!credential || (s3Event && credential.provider !== "AWS_S3")) {
+	if (
+		!credential ||
+		(source && credential.provider !== source.provider) ||
+		(source?.provider === "AZURE_BLOB" &&
+			(credential.config as { accountName?: unknown } | null)?.accountName !==
+				source.accountName)
+	) {
 		throw new WatchStorageConfigurationError(
 			"Watch rule storage credential is unavailable",
 		);
@@ -498,7 +507,7 @@ async function watchBrowser(credentialId: string, s3Event = false) {
 		>;
 	} catch (error) {
 		if (
-			s3Event &&
+			source &&
 			(error instanceof SyntaxError || error instanceof SecretDecryptError)
 		)
 			throw new WatchStorageConfigurationError(
@@ -506,7 +515,10 @@ async function watchBrowser(credentialId: string, s3Event = false) {
 			);
 		throw error;
 	}
-	if (s3Event && (!secret?.accessKeyId || !secret?.secretAccessKey)) {
+	if (
+		source?.provider === "AWS_S3" &&
+		(!secret?.accessKeyId || !secret?.secretAccessKey)
+	) {
 		throw new WatchStorageConfigurationError("S3 access keys are missing");
 	}
 	return createBrowserForCredential(
@@ -523,7 +535,7 @@ async function watchBrowser(credentialId: string, s3Event = false) {
 							process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
 						),
 			onWarning: (message) => console.warn(`[watch] ${message}`),
-			...(s3Event ? { readTimeoutMs: 5_000 } : {}),
+			...(source ? { readTimeoutMs: 5_000 } : {}),
 		},
 	);
 }
@@ -539,7 +551,7 @@ const watchSweep = tenantService(() =>
 	createWatchSweep({
 		prisma,
 		listPage: async (rule, cursor) => {
-			const browser = await watchBrowser(rule.credentialId);
+			const browser = await watchBrowser(rule.credentialId, rule.source);
 			try {
 				const page = await browser.listObjects({
 					bucket: rule.bucket,
@@ -552,11 +564,11 @@ const watchSweep = tenantService(() =>
 				browser.dispose?.();
 			}
 		},
-		headObject: async ({ credentialId, bucket, key }) => {
-			const browser = await watchBrowser(credentialId, true);
+		headObject: async ({ credentialId, bucket, key, source }) => {
+			const browser = await watchBrowser(credentialId, source);
 			try {
 				if (!browser.headObject)
-					throw new WatchStorageConfigurationError("S3 HEAD unavailable");
+					throw new WatchStorageConfigurationError("Storage HEAD unavailable");
 				return await browser.headObject({ bucket, key });
 			} finally {
 				browser.dispose?.();
@@ -641,7 +653,9 @@ const watchWake = createInboundWakePump({
 			if (await isOrganizationActive()) await watchSweep.recoverEventRules();
 		}),
 	failed: () =>
-		console.error("[watch] S3 event dispatch failed; pending uploads retained"),
+		console.error(
+			"[watch] storage event dispatch failed; pending uploads retained",
+		),
 });
 const WATCH_SWEEP_INTERVAL_MS = 30_000;
 setTenantInterval(async () => {
@@ -2423,7 +2437,7 @@ const stopWatchNotifications = listenForDatabaseNotifications({
 	ready: watchWake.recover,
 	unavailable: () =>
 		console.warn(
-			"[watch] S3 event subscription disconnected; reconnect will recover pending uploads",
+			"[watch] storage event subscription disconnected; reconnect will recover pending uploads",
 		),
 	message(payload) {
 		const wake = parseInboundWebhookNotification(payload);
@@ -2663,7 +2677,7 @@ const shutdown = createShutdown({
 				"pending receipts are recovered on the next listener connection",
 		},
 		{
-			name: "S3 watch-folder events",
+			name: "watch-folder events",
 			run: async () => {
 				try {
 					await stopWatchNotifications();

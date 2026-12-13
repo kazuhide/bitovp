@@ -79,7 +79,11 @@ function mockApi(
 		rules?: (typeof RULE)[];
 		objects?: unknown[];
 		reArmError?: Error;
-		credentialProvider?: "AWS_S3" | "GENERIC_S3";
+		credentialProvider?:
+			| "AWS_S3"
+			| "GENERIC_S3"
+			| "GCS_SERVICE_ACCOUNT"
+			| "AZURE_BLOB";
 		eventTokenConfigured?: boolean;
 	} = {},
 ) {
@@ -177,8 +181,12 @@ describe("WatchFoldersClient", () => {
 		expect(screen.queryByLabelText("Trigger")).toBeNull();
 	});
 
-	it("offers an S3 event trigger for AWS S3 and submits the selected mode", async () => {
-		mockApi({ rules: [], credentialProvider: "AWS_S3" });
+	it.each([
+		["AWS_S3", "S3 events (Lambda)", "AWS_S3_EVENT"],
+		["GCS_SERVICE_ACCOUNT", "GCS events (Pub/Sub)", "GCS_PUBSUB"],
+		["AZURE_BLOB", "Azure Blob events (Event Grid)", "AZURE_EVENT_GRID"],
+	] as const)("offers an event trigger for %s and submits the selected mode", async (credentialProvider, label, mode) => {
+		mockApi({ rules: [], credentialProvider });
 		const user = userEvent.setup();
 		renderWithQuery(<WatchFoldersClient />);
 		await user.type(screen.getByLabelText("Rule name"), "mezz-drop");
@@ -186,7 +194,7 @@ describe("WatchFoldersClient", () => {
 		await user.click(screen.getByRole("button", { name: "mock-pick" }));
 		await user.selectOptions(
 			await screen.findByRole("combobox", { name: "Trigger" }),
-			"S3 events (Lambda)",
+			label,
 		);
 		await user.selectOptions(
 			screen.getByLabelText("Job template (FULL_PLAN preset)"),
@@ -197,7 +205,7 @@ describe("WatchFoldersClient", () => {
 			"/api/watch-rules",
 			expect.objectContaining({
 				method: "POST",
-				body: expect.stringContaining('"triggerMode":"AWS_S3_EVENT"'),
+				body: expect.stringContaining(`"triggerMode":"${mode}"`),
 			}),
 		);
 	});
@@ -207,7 +215,7 @@ describe("WatchFoldersClient", () => {
 		const user = userEvent.setup();
 		renderWithQuery(<WatchFoldersClient />);
 		await user.click(
-			await screen.findByRole("button", { name: "Lambda & objects" }),
+			await screen.findByRole("button", { name: "Events & objects" }),
 		);
 		expect(await screen.findByLabelText("Webhook path")).toHaveValue(
 			WEBHOOK_PATH,
@@ -223,20 +231,20 @@ describe("WatchFoldersClient", () => {
 				body: JSON.stringify({ rotate: false }),
 			}),
 		);
-		expect(await screen.findByLabelText("Lambda token")).toHaveValue(
+		expect(await screen.findByLabelText("Event token")).toHaveValue(
 			"issued-token-1",
 		);
-		await user.click(screen.getByRole("button", { name: "Copy Lambda token" }));
+		await user.click(screen.getByRole("button", { name: "Copy event token" }));
 		expect(await navigator.clipboard.readText()).toBe("issued-token-1");
 		await user.click(screen.getByRole("button", { name: "Hide" }));
-		await user.click(screen.getByRole("button", { name: "Lambda & objects" }));
+		await user.click(screen.getByRole("button", { name: "Events & objects" }));
 		expect(
 			await screen.findByRole("button", { name: "Rotate token" }),
 		).toBeEnabled();
-		expect(screen.queryByLabelText("Lambda token")).toBeNull();
+		expect(screen.queryByLabelText("Event token")).toBeNull();
 	});
 
-	it("asks before revoking a Lambda token on rotation", async () => {
+	it("asks before revoking a event token on rotation", async () => {
 		mockApi({
 			rules: [{ ...RULE, triggerMode: "AWS_S3_EVENT" }],
 			eventTokenConfigured: true,
@@ -244,7 +252,7 @@ describe("WatchFoldersClient", () => {
 		const user = userEvent.setup();
 		renderWithQuery(<WatchFoldersClient />);
 		await user.click(
-			await screen.findByRole("button", { name: "Lambda & objects" }),
+			await screen.findByRole("button", { name: "Events & objects" }),
 		);
 		await user.click(
 			await screen.findByRole("button", { name: "Rotate token" }),

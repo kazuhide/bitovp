@@ -1,6 +1,7 @@
 import { providersForIoKind } from "../credentials/io-kind-providers";
 import type { CredentialProviderId } from "../credentials/schemas";
 import { CREDENTIAL_PROVIDER_BROWSABLE } from "../credentials/schemas";
+import { collectDestinationPaths } from "./destinations";
 import {
 	type EncodingPlan,
 	encodingPlanSchema,
@@ -35,16 +36,79 @@ export type WatchTemplateIssue = {
 		| "HDR10_PLUS_SIDECAR"
 		| "CAPTION_SOURCE"
 		| "VERIFIED_AUDIO_SOURCE"
+		| "UNSUPPORTED_SOURCE"
+		| "OUTPUT_PATH"
 		| "SELF_INTERSECTION"
 		| "INPUT_KIND"
 		| "CREDENTIAL_PROVIDER";
 	message: string;
 };
 
+// A provider or URL layer may normalize dot segments, encoded separators or
+// a backslash. Never rely on the literal prefix check for such a path.
+function safeWatchPath(path: string) {
+	return (
+		!/^[a-z][a-z0-9+.-]*:|[\p{Cc}\\?#]|%(?:00|25|2e|2f|5c)/iu.test(path) &&
+		path.split("/").every((segment) => segment !== "." && segment !== "..")
+	);
+}
+
+function outputPathIssue(): WatchTemplateIssue {
+	return {
+		code: "OUTPUT_PATH",
+		message:
+			"Watch outputs must stay under the per-object prefix. Use relative paths without traversal or encoded separators.",
+	};
+}
+
+function hasUnsafeWatchOutput(plan: EncodingPlan) {
+	// A destination is a directory. The encoder also appends filenames,
+	// segment patterns and child playlists from the surrounding plan.
+	const directories = [
+		...collectDestinationPaths(plan),
+		plan.qc?.mirrorPath ?? "",
+	];
+	if (directories.some((path) => !safeWatchPath(path))) return true;
+	const files = [
+		...plan.muxings,
+		...plan.manifests,
+		...plan.thumbnails,
+		...plan.sprites,
+		...plan.renditions,
+		...plan.renditions.flatMap((r) => (r.hlsMedia ? [r.hlsMedia] : [])),
+		plan.aiSceneAnalysis?.assetDescription ?? {},
+	];
+	const names = new Set([
+		"filename",
+		"pattern",
+		"spriteName",
+		"vttName",
+		"segmentNaming",
+		"segmentNamingTemplate",
+		"initSegmentName",
+		"initSegmentNameTemplate",
+		"manifestName",
+		"serverManifestName",
+		"clientManifestName",
+		"audioMediaUri",
+		"audioGroupId",
+		"uri",
+		"hlsVariantLabel",
+		"groupId",
+	]);
+	return files.some((file) =>
+		Object.entries(file).some(
+			([key, value]) =>
+				names.has(key) &&
+				typeof value === "string" &&
+				(value.startsWith("/") || !safeWatchPath(value)),
+		),
+	);
+}
+
 /**
- * Directory-semantics form of a prefix: no leading slash, exactly one trailing
- * slash, and "" for the whole bucket. Without the trailing slash `"out"` would
- * prefix-match `"outtakes/"`, which is a different folder.
+ * The rendered output is a directory. Its child paths always follow a slash.
+ * Never apply this transformation to the raw object listing prefix.
  */
 function asDir(prefix: string): string {
 	const trimmed = prefix.replace(/^\/+/, "").replace(/\/+$/, "");
@@ -89,7 +153,13 @@ function literalHead(template: string): string {
  * credential IS the location) match on credential alone; in practice a watch
  * rule's credential is an object-storage one, so that arm rarely fires.
  */
-type WatchedStorage = { credentialId: string; bucket: string; prefix: string };
+type WatchedStorage = {
+	credentialId: string;
+	bucket: string;
+	prefix: string;
+	azureAccountName?: string | null;
+	azureOutputAccounts?: ReadonlyMap<string, string>;
+};
 
 export function watchSelfIntersectionIssues(
 	presetBody: unknown,
@@ -100,54 +170,79 @@ export function watchSelfIntersectionIssues(
 		// NOT_A_PLAN is watchTemplateIssues' to report; do not double-report.
 		return [];
 	}
+	if (!safeWatchPath(rule.outputPrefixTemplate)) return [outputPathIssue()];
 	return watchOutputIntersectionIssues(
-		parsed.data.outputs,
+		parsed.data,
 		rule,
 		literalHead(rule.outputPrefixTemplate),
 	);
 }
 
+// GCS has two authentication methods, as does S3. A generic S3 endpoint can
+// alias a native bucket, so keep the same-name guard when either side uses it.
+function namespace(kind: string) {
+	switch (kind) {
+		case "S3":
+		case "S3_ROLE_BASED":
+			return "s3";
+		case "GCS":
+		case "GCS_SERVICE_ACCOUNT":
+			return "gcs";
+		case "AZURE":
+			return "azure";
+		default:
+			return undefined;
+	}
+}
+
 function watchOutputIntersectionIssues(
-	outputs: EncodingPlan["outputs"],
+	plan: EncodingPlan,
 	rule: WatchedStorage,
 	head: string,
 ): WatchTemplateIssue[] {
-	const watched = asDir(rule.prefix);
-	if (!(head.startsWith(watched) || watched.startsWith(head))) {
-		return [];
-	}
+	// LIST uses the literal prefix (e.g. "out" also selects "outtakes/").
+	// Event rules already store their folder's trailing slash.
+	const watched = rule.prefix;
+	const overlaps = head.startsWith(watched) || watched.startsWith(head);
+	const source = namespace(plan.inputs[0]?.kind ?? "");
 	const issues: WatchTemplateIssue[] = [];
-	for (const output of outputs) {
-		const bucket = (output as { bucket?: string }).bucket;
-		const container = (output as { container?: string }).container;
-		/**
-		 * A GLOBAL bucket namespace makes the bucket NAME sufficient on its own.
-		 *
-		 * The first version also required `credentialId` equality, and review-299
-		 * showed that leaves the loop wide open: S3, GCS and GenericS3 bucket
-		 * names are globally unique, so the same name IS the same bucket whoever
-		 * opens it — and two credential rows addressing one bucket is ordinary
-		 * practice (a read-only scan credential plus a write credential, a key
-		 * rotation, two IAM users). The test that shipped with it pinned the gap
-		 * as INTENDED, reasoning "a different account"; there is no different
-		 * account, only a different key to the same door.
-		 *
-		 * Azure `container` names are per-ACCOUNT, so there the credential is
-		 * genuinely part of the identity and both must match. Kinds with neither
-		 * (SFTP, Akamai NetStorage — the credential IS the location) match on
-		 * credential alone.
-		 */
-		if (bucket !== undefined) {
-			if (bucket !== rule.bucket) {
-				continue;
-			}
-		} else if (container !== undefined) {
+	const accounts: WatchTemplateIssue[] = [];
+	for (const output of plan.outputs) {
+		// Bind every Azure destination, including fan-out mirrors. Cross-cloud
+		// and disjoint-prefix jobs still need the account held through dispatch.
+		if (output.kind === "AZURE") {
+			const account = rule.azureOutputAccounts?.get(output.credentialId);
 			if (
-				container !== rule.bucket ||
-				output.credentialId !== rule.credentialId
+				!account ||
+				!/^[a-z0-9]{3,24}$/.test(account) ||
+				(output.expectedAccountName &&
+					output.expectedAccountName !== account) ||
+				(output.credentialId === rule.credentialId &&
+					account !== rule.azureAccountName)
 			) {
-				continue;
+				accounts.push({
+					code: "CREDENTIAL_PROVIDER",
+					message: `Azure output "${output.key}" needs a resolved storage account matching its credential and preset.`,
+				});
 			}
+		}
+		if (!overlaps) continue;
+		const target = namespace(output.kind);
+		if (source && target && source !== target) continue;
+		if ("bucket" in output) {
+			if (source === "azure" || output.bucket !== rule.bucket) continue;
+		} else if (output.kind === "AZURE") {
+			if (source !== "azure" || output.container !== rule.bucket) continue;
+			// Two vault entries can address one account. Only distinct, pinned
+			// accounts prove that identically named containers are independent.
+			const destination = rule.azureOutputAccounts?.get(output.credentialId);
+			if (
+				destination &&
+				rule.azureAccountName &&
+				destination !== rule.azureAccountName &&
+				output.credentialId !== rule.credentialId
+			)
+				continue;
 		} else if (output.credentialId !== rule.credentialId) {
 			continue;
 		}
@@ -156,20 +251,32 @@ function watchOutputIntersectionIssues(
 			message: `Output "${output.key}" writes to the same storage this rule watches (${rule.bucket}/${watched || "<whole bucket>"}), so every encode's own output would be discovered as a new source and encoded again — an unbounded, billable loop. Point the preset's output at a different bucket or prefix.`,
 		});
 	}
-	return issues;
+	return issues.length ? issues : accounts;
+}
+
+/** Each event mode must support a strong object identity check via HEAD. */
+export function watchEventTriggerFor(provider?: string) {
+	switch (provider) {
+		case "AWS_S3":
+			return "AWS_S3_EVENT";
+		case "GCS_SERVICE_ACCOUNT":
+			return "GCS_PUBSUB";
+		case "AZURE_BLOB":
+			return "AZURE_EVENT_GRID";
+		default:
+			return null;
+	}
+}
+
+function watchInputLocation(kind: string, bucket: string) {
+	return kind === "AZURE" ? { container: bucket } : { bucket };
 }
 
 /**
  * Can substitution actually TARGET this input kind?
  *
- * `instantiateWatchPlan` rebases the sole input by spreading `bucket` and
- * `credentialId` onto it. Three of the seven input kinds cannot receive that:
- * HTTPS has no credential and a `host`, AZURE keys its location as `container`,
- * and AKAMAI_NETSTORAGE has no bucket at all (the upload account IS the
- * container). The schema is `strictObject`, so those three produce an
- * unparseable plan — but only when an object arrives, AFTER the sweep has
- * claimed it, which is why the operator saw an ERROR with no reason at
- * folder-configuration time (audit AA972-WATCH-001).
+ * Each input must accept the same location fields used when rendering a plan.
+ * Azure uses a container. HTTPS and Akamai have no bucket or container field.
  *
  * DERIVED from the schema rather than listed: a new input kind classifies
  * itself, and one whose shape changes reclassifies itself. A hand-written
@@ -180,7 +287,7 @@ export function isWatchSubstitutableInputKind(kind: string): boolean {
 		key: "probe",
 		kind,
 		credentialId: "00000000-0000-4000-8000-000000000000",
-		bucket: "probe-bucket",
+		...watchInputLocation(kind, "probe-bucket"),
 		name: "probe",
 	}).success;
 }
@@ -218,6 +325,42 @@ export function watchTemplateIssues(
 			message: `Watch templates need exactly ONE input (found ${parsed.data.inputs.length}) — substitution has no unambiguous target otherwise`,
 		});
 	}
+	const plan = parsed.data;
+	// Substitution only covers media ingest and captions embedded in that
+	// same object. Moving the storage input would leave the other paths
+	// pointing at old assets in the watched location.
+	if (
+		(plan.inputs.length === 1 &&
+			plan.ingest.some(
+				(stream) =>
+					stream.inputKey !== plan.inputs[0]?.key ||
+					stream.inputPath !== plan.ingest[0]?.inputPath,
+			)) ||
+		plan.inputTimelinePreparation ||
+		plan.fileStreams.length ||
+		plan.dolbyStreams.length ||
+		plan.filters.some((filter) => "inputKey" in filter) ||
+		plan.renditions.some((r) => "burnInSrt" in r && r.burnInSrt) ||
+		plan.supplements?.some((item) => "inputKey" in item) ||
+		plan.manifests.some(
+			(manifest) =>
+				(manifest.kind === "HLS" &&
+					manifest.detailed?.additionalMedia?.some(
+						(media) => media.type === "VTT",
+					)) ||
+				(manifest.kind === "DASH" &&
+					manifest.detailed?.additionalRepresentations?.some(
+						(media) => media.type === "VTT",
+					)),
+		)
+	) {
+		issues.push({
+			code: "UNSUPPORTED_SOURCE",
+			message:
+				"Watch discovery can replace one media object and its embedded captions. Submit templates with fixed, prepared or additional sources as VOD jobs.",
+		});
+	}
+	if (hasUnsafeWatchOutput(plan)) issues.push(outputPathIssue());
 	if (parsed.data.hdr10PlusStreams.length) {
 		issues.push({
 			code: "HDR10_PLUS_SIDECAR",
@@ -259,17 +402,12 @@ export function watchTemplateIssues(
 	if (soleInput) {
 		const allowed = providersForIoKind(soleInput.kind);
 		if (!isWatchSubstitutableInputKind(soleInput.kind)) {
-			// The list is DERIVED, not written out. This function's own doc
-			// argues a hand-written allowlist is a second place to forget, and
-			// the first cut then hardcoded one in its error message. Also: "no
-			// bucket to replace" was wrong for AZURE, which has a location —
-			// keyed `container`, which is not the field substitution writes.
 			const usable = planInputSchema.options
 				.map((o) => o.shape.kind.value)
 				.filter(isWatchSubstitutableInputKind);
 			issues.push({
 				code: "INPUT_KIND",
-				message: `Watch templates cannot use an input of kind ${soleInput.kind} — substitution rewrites the input's \`bucket\` and \`credentialId\` per object, and this kind has no \`bucket\` field to rewrite. Use ${usable.join(", ")}`,
+				message: `Watch templates cannot use an input of kind ${soleInput.kind} — this kind has no replaceable bucket or container. Use ${usable.join(", ")}`,
 			});
 		} else if (
 			allowed &&
@@ -391,6 +529,17 @@ export function instantiateWatchPlan(
 			issues: [{ code: "INPUT_COUNT", message: "No input" }],
 		};
 	}
+	if (soleInput.kind === "AZURE" && !input.rule.azureAccountName) {
+		return {
+			ok: false,
+			issues: [
+				{
+					code: "CREDENTIAL_PROVIDER",
+					message: "The Azure watch rule has no bound storage account.",
+				},
+			],
+		};
+	}
 	const outputPrefix = renderWatchOutputPrefix(
 		input.rule.outputPrefixTemplate,
 		{
@@ -400,8 +549,10 @@ export function instantiateWatchPlan(
 			uuid: input.uuid,
 		},
 	);
+	if (!outputPrefix || !safeWatchPath(outputPrefix))
+		return { ok: false, issues: [outputPathIssue()] };
 	const outputIssues = watchOutputIntersectionIssues(
-		template.outputs,
+		template,
 		input.rule,
 		asDir(outputPrefix),
 	);
@@ -411,6 +562,10 @@ export function instantiateWatchPlan(
 		template,
 		outputPrefix,
 	) as unknown as EncodingPlan;
+	// The compiler derives QC mirror files from this optional override
+	// instead of a destination object, so the structural rebase misses it.
+	if (rebased.qc?.mirrorPath !== undefined)
+		rebased.qc.mirrorPath = `${outputPrefix}/${rebased.qc.mirrorPath.replace(/^\/+/, "")}`;
 	const candidate = {
 		...rebased,
 		name: file,
@@ -430,10 +585,20 @@ export function instantiateWatchPlan(
 		inputs: [
 			{
 				...soleInput,
-				bucket: input.rule.bucket,
+				...watchInputLocation(soleInput.kind, input.rule.bucket),
 				credentialId: input.rule.credentialId,
+				...(soleInput.kind === "AZURE"
+					? { expectedAccountName: input.rule.azureAccountName }
+					: {}),
 			},
 		],
+		outputs: rebased.outputs.map((output) => {
+			if (output.kind !== "AZURE") return output;
+			const expectedAccountName = input.rule.azureOutputAccounts?.get(
+				output.credentialId,
+			);
+			return expectedAccountName ? { ...output, expectedAccountName } : output;
+		}),
 		captionStreams: template.captionStreams.map((caption) => ({
 			...caption,
 			inputPath: input.objectKey,

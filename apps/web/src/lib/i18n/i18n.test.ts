@@ -168,7 +168,8 @@ describe("catalogue parity", () => {
 		// Measured File QC review and local ADM inspection catalogue.
 		// Measured after adding linked audio comparisons and bounded PCM inspection.
 		// Measured after adding video comparison guidance.
-		pinWithDriftAid(long.length, 1813, "long");
+		// Cloud watch event trigger labels and forwarding guidance.
+		pinWithDriftAid(long.length, 1814, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -230,7 +231,7 @@ describe("catalogue parity", () => {
 		// File QC review controls and ADM reference labels.
 		// Measured after adding input stream and waveform controls.
 		// Measured after adding video comparison controls.
-		pinWithDriftAid(short.size, 4293, "short");
+		pinWithDriftAid(short.size, 4294, "short");
 	});
 
 	/**

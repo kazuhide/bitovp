@@ -35,6 +35,7 @@ type ObjectRow = {
 };
 
 type RuleRow = {
+	azureAccountName?: string;
 	id: string;
 	name: string;
 	credentialId: string;
@@ -392,6 +393,119 @@ beforeEach(() => {
 	vi.clearAllMocks();
 });
 
+it("refuses an already saved S3 polling loop before dispatch even when the output shares only a raw prefix", async () => {
+	const body = structuredClone(PRESET_BODY);
+	body.outputs[0].bucket = "hot";
+	const rule = makeRule({
+		prefix: "in",
+		outputPrefixTemplate: "in-out/{uuid}",
+		preset: { body, revision: 1 },
+	});
+	const store = makeStore([rule], [stableRow({ objectKey: "input.mp4" })]);
+	const { sweep, submitPlan } = makeSweep(store, { pages: [{ objects: [] }] });
+	await sweep();
+	expect(submitPlan).not.toHaveBeenCalled();
+	expect(store.objects[0]).toMatchObject({
+		state: "ERROR",
+		error: expect.stringContaining("loop"),
+	});
+});
+
+it("refuses stored presets with fixed video or output traversal before a billable submission", async () => {
+	for (const change of [
+		{
+			dolbyStreams: [
+				{
+					key: "dv",
+					kind: "VISION",
+					inputKey: "main",
+					videoInputPath: PRESET_BODY.ingest[0].inputPath,
+				},
+			],
+		},
+		{ qc: { vmaf: true, mirrorPath: "../../in" } },
+	]) {
+		const rule = makeRule({
+			preset: { body: { ...PRESET_BODY, ...change }, revision: 1 },
+		});
+		const store = makeStore([rule], [stableRow({ objectKey: "in/fresh.mp4" })]);
+		const { sweep, submitPlan } = makeSweep(store);
+		await sweep();
+		expect(submitPlan).not.toHaveBeenCalled();
+		expect(store.objects[0]?.state).toBe("ERROR");
+	}
+});
+
+it("resolves every Azure output on a non-Azure poller and refuses missing or changed accounts", async () => {
+	const outputId = "00000000-0000-4000-8000-0000000000ab";
+	const body = structuredClone(PRESET_BODY);
+	body.outputs = [
+		{
+			key: "origin",
+			kind: "AZURE",
+			container: "delivery",
+			credentialId: outputId,
+			expectedAccountName: "deliveryacct",
+		},
+	];
+	for (const accountName of [null, "replacement", "deliveryacct"]) {
+		const rule = makeRule({ preset: { body, revision: 2 } });
+		const store = makeStore([rule], [stableRow({ objectKey: "in/fresh.mp4" })]);
+		const findMany = vi.fn(async () =>
+			accountName ? [{ id: outputId, config: { accountName } }] : [],
+		);
+		Object.assign(store.prisma, { credential: { findMany } });
+		const { sweep, submitPlan } = makeSweep(store);
+		await sweep();
+		expect(findMany).toHaveBeenCalledWith({
+			where: { id: { in: [outputId] }, provider: "AZURE_BLOB" },
+			select: { id: true, config: true },
+		});
+		if (accountName === "deliveryacct") {
+			expect(submitPlan.mock.calls[0]?.[0]).toMatchObject({
+				outputs: [{ kind: "AZURE", expectedAccountName: "deliveryacct" }],
+			});
+		} else {
+			expect(submitPlan).not.toHaveBeenCalled();
+			expect(store.objects[0]?.state).toBe("ERROR");
+		}
+	}
+});
+
+it("checks the Azure poller's source account while listing and keeps that binding on the queued input", async () => {
+	const body = structuredClone(PRESET_BODY);
+	body.inputs = [
+		{ key: "main", kind: "AZURE", credentialId: CRED_ID, container: "hot" },
+	];
+	const rule = makeRule({
+		credential: { provider: "AZURE_BLOB" },
+		azureAccountName: "sourceacct",
+		preset: { body, revision: 1 },
+	});
+	const store = makeStore([rule], [stableRow({ objectKey: "in/input.mp4" })]);
+	const { sweep, submitPlan, listPage } = makeSweep(store, {
+		pages: [{ objects: [] }],
+	});
+	await sweep();
+	expect(listPage).toHaveBeenCalledWith(
+		expect.objectContaining({
+			source: { provider: "AZURE_BLOB", accountName: "sourceacct" },
+		}),
+		undefined,
+	);
+	expect(submitPlan).toHaveBeenCalledWith(
+		expect.objectContaining({
+			inputs: [
+				expect.objectContaining({
+					kind: "AZURE",
+					expectedAccountName: "sourceacct",
+				}),
+			],
+		}),
+		expect.anything(),
+	);
+});
+
 describe("reserved editing outputs never enter automatic encoding", () => {
 	it.each([
 		CRED_ID,
@@ -712,7 +826,11 @@ describe("backpressure + pagination + backoff", () => {
 		 * then fails at the vendor, instead of landing ERROR before any spend.
 		 */
 		const store = makeStore([
-			makeRule({ stabilityChecks: 1, credential: { provider: "AZURE_BLOB" } }),
+			makeRule({
+				stabilityChecks: 1,
+				azureAccountName: "sourceacct",
+				credential: { provider: "AZURE_BLOB" },
+			}),
 		]);
 		const { sweep, submitPlan, emitEvent } = makeSweep(store, {
 			pages: [{ objects: [MP4("in/a.mp4")] }],

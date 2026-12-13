@@ -253,6 +253,221 @@ describe("watchSelfIntersectionIssues", () => {
 		expect(issues[0]).toMatchObject({ code: "SELF_INTERSECTION" });
 	});
 
+	const azureTemplate = {
+		...TEMPLATE,
+		inputs: [
+			{
+				key: "main",
+				kind: "AZURE",
+				container: "source",
+				credentialId: RULE.credentialId,
+			},
+		],
+		outputs: [
+			{
+				key: "origin",
+				kind: "AZURE",
+				container: RULE.bucket,
+				credentialId: ACCOUNT_ID,
+			},
+		],
+	};
+	const azureRule = {
+		...RULE,
+		prefix: "in",
+		outputPrefixTemplate: "in-out/{uuid}",
+		azureAccountName: "sourceacct",
+	};
+
+	it("matches the raw Azure listing prefix for both rule creation and rendered output", () => {
+		for (const azureOutputAccounts of [
+			new Map<string, string>(),
+			new Map([[ACCOUNT_ID, "sourceacct"]]),
+		]) {
+			const rule = { ...azureRule, azureOutputAccounts };
+			expect(watchSelfIntersectionIssues(azureTemplate, rule)).toMatchObject([
+				{ code: "SELF_INTERSECTION" },
+			]);
+			expect(
+				instantiateWatchPlan({
+					presetBody: azureTemplate,
+					rule,
+					objectKey: "input.mp4",
+					now: NOW,
+					uuid: UUID,
+				}),
+			).toMatchObject({ ok: false, issues: [{ code: "SELF_INTERSECTION" }] });
+			expect(
+				watchSelfIntersectionIssues(azureTemplate, {
+					...rule,
+					prefix: "in/",
+				}).map((issue) => issue.code),
+			).toEqual(azureOutputAccounts.size ? [] : ["CREDENTIAL_PROVIDER"]);
+		}
+	});
+
+	it("rebases explicit QC paths before a watched Azure container can see a mirror", () => {
+		const presetBody = {
+			...azureTemplate,
+			qc: { vmaf: true, mirrorPath: "in" },
+		};
+		const rule = {
+			...azureRule,
+			prefix: "in/",
+			outputPrefixTemplate: "out/{uuid}",
+			azureOutputAccounts: new Map([[ACCOUNT_ID, "sourceacct"]]),
+		};
+		expect(watchSelfIntersectionIssues(presetBody, rule)).toEqual([]);
+		for (const uuid of ["first", "second"]) {
+			const result = instantiateWatchPlan({
+				presetBody,
+				rule,
+				objectKey: "in/video.mp4",
+				now: NOW,
+				uuid,
+			});
+			if (!result.ok) throw new Error(JSON.stringify(result.issues));
+			const ops = compilePlan(result.plan);
+			const mirrors = ops.filter((op) => op.step.startsWith("qc-muxing:"));
+			expect(mirrors.length).toBeGreaterThan(0);
+			for (const op of mirrors)
+				expect(op.payload.outputPath).toBe(`out/${uuid}/in/qc/`);
+			for (const op of ops) {
+				if (typeof op.payload.outputPath === "string")
+					expect(op.payload.outputPath.startsWith(`out/${uuid}/`)).toBe(true);
+			}
+		}
+	});
+
+	it("requires the current Azure account for every output even with a GCS input", () => {
+		const presetBody = {
+			...TEMPLATE,
+			inputs: [
+				{
+					key: "main",
+					kind: "GCS_SERVICE_ACCOUNT",
+					credentialId: RULE.credentialId,
+					bucket: "incoming",
+				},
+			],
+			outputs: [
+				...(TEMPLATE.outputs as unknown[]),
+				{ ...azureTemplate.outputs[0], key: "mirror" },
+			],
+			deliveryMirrors: [{ outputKey: "mirror" }],
+		};
+		const request = {
+			presetBody,
+			rule: RULE,
+			objectKey: "drops/upload.mp4",
+			now: NOW,
+			uuid: UUID,
+		};
+		expect(instantiateWatchPlan(request)).toMatchObject({
+			ok: false,
+			issues: [{ code: "CREDENTIAL_PROVIDER" }],
+		});
+		const rule = {
+			...RULE,
+			azureOutputAccounts: new Map([[ACCOUNT_ID, "deliveryacct"]]),
+		};
+		const result = instantiateWatchPlan({ ...request, rule });
+		if (!result.ok) throw new Error(JSON.stringify(result.issues));
+		expect(compilePlan(result.plan)).toContainEqual(
+			expect.objectContaining({
+				kind: "CREATE_OUTPUT_AZURE",
+				payload: expect.objectContaining({
+					expectedAccountName: "deliveryacct",
+				}),
+			}),
+		);
+		expect(
+			instantiateWatchPlan({
+				...request,
+				presetBody: result.plan,
+				rule: {
+					...rule,
+					azureOutputAccounts: new Map([[ACCOUNT_ID, "replacement"]]),
+				},
+			}),
+		).toMatchObject({ ok: false, issues: [{ code: "CREDENTIAL_PROVIDER" }] });
+	});
+
+	it("allows distinct Azure accounts only with their names bound to both compiled operations", () => {
+		const rule = {
+			...azureRule,
+			azureOutputAccounts: new Map([[ACCOUNT_ID, "deliveryacct"]]),
+		};
+		expect(watchSelfIntersectionIssues(azureTemplate, rule)).toEqual([]);
+		const instantiated = instantiateWatchPlan({
+			presetBody: azureTemplate,
+			rule,
+			objectKey: "input.mp4",
+			now: NOW,
+			uuid: UUID,
+		});
+		expect(instantiated.ok).toBe(true);
+		if (!instantiated.ok) return;
+		expect(instantiated.plan.inputs).toMatchObject([
+			{ expectedAccountName: "sourceacct" },
+		]);
+		expect(instantiated.plan.outputs).toMatchObject([
+			{ expectedAccountName: "deliveryacct" },
+		]);
+		const operations = compilePlan(instantiated.plan);
+		expect(operations).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "CREATE_INPUT_AZURE",
+					payload: expect.objectContaining({
+						expectedAccountName: "sourceacct",
+					}),
+				}),
+				expect.objectContaining({
+					kind: "CREATE_OUTPUT_AZURE",
+					payload: expect.objectContaining({
+						expectedAccountName: "deliveryacct",
+					}),
+				}),
+			]),
+		);
+	});
+
+	it("keeps equal names on distinct cloud providers independent", () => {
+		const published = outBucket(TEMPLATE, { bucket: RULE.bucket });
+		for (const presetBody of [
+			{ ...TEMPLATE, outputs: azureTemplate.outputs },
+			{ ...azureTemplate, outputs: published.outputs },
+			{
+				...TEMPLATE,
+				outputs: [
+					{
+						key: "origin",
+						kind: "GCS_SERVICE_ACCOUNT",
+						credentialId: ACCOUNT_ID,
+						bucket: RULE.bucket,
+					},
+				],
+			},
+		]) {
+			const rule = {
+				...azureRule,
+				outputPrefixTemplate: "in/{uuid}",
+				azureOutputAccounts: new Map([[ACCOUNT_ID, "deliveryacct"]]),
+			};
+			expect(watchSelfIntersectionIssues(presetBody, rule)).toEqual([]);
+			expect(
+				instantiateWatchPlan({
+					presetBody,
+					rule,
+					objectKey: "in/input.mp4",
+					now: NOW,
+					uuid: UUID,
+				}).ok,
+			).toBe(true);
+		}
+	});
+
 	it("refuses when the WATCHED prefix sits under the output head — the token tail can render into it", () => {
 		// rule prefix `out/x/`, template `out/{basename}/` → `out/x/…` is a
 		// reachable rendering, so this direction is an overlap too.
@@ -385,21 +600,30 @@ describe("watchSelfIntersectionIssues", () => {
 		).toEqual([]);
 	});
 
-	it("does not prefix-match a sibling folder", () => {
-		// `out` must not match `outtakes/` — directory semantics, not substring.
+	it("distinguishes S3 literal scan prefixes from folder prefixes for sibling names", () => {
+		const presetBody = outBucket(TEMPLATE, {
+			credentialId: RULE.credentialId,
+			bucket: RULE.bucket,
+		});
+		const rule = {
+			...RULE,
+			prefix: "out",
+			outputPrefixTemplate: "outtakes/{uuid}",
+		};
+		expect(watchSelfIntersectionIssues(presetBody, rule)).toMatchObject([
+			{ code: "SELF_INTERSECTION" },
+		]);
 		expect(
-			watchSelfIntersectionIssues(
-				outBucket(TEMPLATE, {
-					credentialId: RULE.credentialId,
-					bucket: RULE.bucket,
-				}),
-				{
-					credentialId: RULE.credentialId,
-					bucket: RULE.bucket,
-					prefix: "out",
-					outputPrefixTemplate: "outtakes/{uuid}",
-				},
-			),
+			instantiateWatchPlan({
+				presetBody,
+				rule,
+				objectKey: "out/a.mp4",
+				now: NOW,
+				uuid: UUID,
+			}),
+		).toMatchObject({ ok: false, issues: [{ code: "SELF_INTERSECTION" }] });
+		expect(
+			watchSelfIntersectionIssues(presetBody, { ...rule, prefix: "out/" }),
 		).toEqual([]);
 	});
 
@@ -480,7 +704,9 @@ describe("watch template compatibility", () => {
 			const soleInput = (template.inputs as Record<string, unknown>[])[0];
 			const substituted = {
 				...soleInput,
-				bucket: RULE.bucket,
+				...(kind === "AZURE"
+					? { container: RULE.bucket }
+					: { bucket: RULE.bucket }),
 				credentialId: RULE.credentialId,
 			};
 			if (planInputSchema.safeParse(substituted).success) {
@@ -490,6 +716,7 @@ describe("watch template compatibility", () => {
 		expect(byProbe).toEqual([
 			"S3",
 			"S3_ROLE_BASED",
+			"AZURE",
 			"GENERIC_S3",
 			"GCS",
 			"GCS_SERVICE_ACCOUNT",
@@ -506,16 +733,22 @@ describe("watch template compatibility", () => {
 				instantiateWatchPlan({
 					presetBody: templateWithInput(kind),
 					objectKey: "drops/a.mp4",
-					rule: RULE,
+					rule: { ...RULE, azureAccountName: "sourceacct" },
 					now: NOW,
 					uuid: UUID,
 				}).ok,
 		);
-		expect(ok).toEqual(["S3", "GENERIC_S3", "GCS", "GCS_SERVICE_ACCOUNT"]);
+		expect(ok).toEqual([
+			"S3",
+			"AZURE",
+			"GENERIC_S3",
+			"GCS",
+			"GCS_SERVICE_ACCOUNT",
+		]);
 	});
 
-	it("refuses the three kinds substitution cannot target, at SAVE time", () => {
-		for (const kind of ["HTTPS", "AKAMAI_NETSTORAGE", "AZURE"]) {
+	it("refuses the two kinds substitution cannot target, at SAVE time", () => {
+		for (const kind of ["HTTPS", "AKAMAI_NETSTORAGE"]) {
 			const issues = watchTemplateIssues(templateWithInput(kind));
 			expect(issues.map((i) => i.code)).toContain("INPUT_KIND");
 		}
@@ -544,7 +777,13 @@ describe("watch template compatibility", () => {
 	it("accepts each substitutable kind with each provider that CAN back it", () => {
 		// The accept side, over the whole cross product — a guard that refused
 		// everything would pass the two arms above.
-		for (const kind of ["S3", "GENERIC_S3", "GCS", "GCS_SERVICE_ACCOUNT"]) {
+		for (const kind of [
+			"S3",
+			"AZURE",
+			"GENERIC_S3",
+			"GCS",
+			"GCS_SERVICE_ACCOUNT",
+		]) {
 			for (const provider of providersForIoKind(kind) ?? []) {
 				expect(
 					watchTemplateIssues(templateWithInput(kind), {
@@ -607,4 +846,176 @@ it("rebases co-located embedded captions and rejects independent caption or veri
 			expect.objectContaining({ code: "VERIFIED_AUDIO_SOURCE" }),
 		]),
 	);
+});
+
+describe("watch template containment", () => {
+	const template = encodingPlanSchema.parse(TEMPLATE);
+	const original = template.ingest[0]?.inputPath;
+	const fixed = { inputKey: "main", inputPath: "sidecar.vtt" };
+	const rule = {
+		...RULE,
+		azureAccountName: "sourceacct",
+		outputPrefixTemplate: "out/{uuid}",
+	};
+	const preset = {
+		...template,
+		inputs: [
+			{
+				key: "main",
+				kind: "AZURE",
+				credentialId: RULE.credentialId,
+				container: "inbox",
+			},
+		],
+	};
+	const check = (body: unknown) =>
+		instantiateWatchPlan({
+			presetBody: body,
+			rule,
+			objectKey: "drops/new.mp4",
+			now: NOW,
+			uuid: UUID,
+		});
+	it.each([
+		[
+			"Dolby Vision",
+			{
+				ingest: template.ingest.slice(1),
+				dolbyStreams: [
+					{
+						kind: "VISION",
+						key: "video",
+						inputKey: "main",
+						videoInputPath: original,
+					},
+				],
+			},
+		],
+		["sidecar", { fileStreams: [{ key: "cc", ...fixed, fileType: "WEBVTT" }] }],
+		[
+			"separate audio",
+			{
+				ingest: [
+					template.ingest[0],
+					{ ...template.ingest[1], inputPath: "audio.mov" },
+				],
+			},
+		],
+		[
+			"nested burn-in",
+			{
+				renditions: [
+					{
+						...template.renditions[0],
+						burnInSrt: { ...fixed, characterEncoding: "ASCII" },
+					},
+				],
+			},
+		],
+		[
+			"watermark",
+			{
+				filters: [
+					{
+						kind: "WATERMARK",
+						key: "logo",
+						inputKey: "main",
+						imagePath: "logo.png",
+					},
+				],
+			},
+		],
+		[
+			"supplement",
+			{
+				supplements: [
+					{
+						kind: "SIDECAR",
+						key: "cc",
+						...fixed,
+						destination: { outputKey: "origin", path: "cc" },
+					},
+				],
+			},
+		],
+		[
+			"prepared timeline",
+			{
+				inputTimelinePreparation: {
+					taskId: ACCOUNT_ID,
+					requestHash: "0".repeat(64),
+				},
+			},
+		],
+	] as const)("refuses an unsupported %s source on save and before submission", (_site, over) => {
+		const body = { ...preset, ...over };
+		expect(watchTemplateIssues(body)).toMatchObject([
+			{ code: "UNSUPPORTED_SOURCE" },
+		]);
+		expect(check(body)).toMatchObject({
+			ok: false,
+			issues: [{ code: "UNSUPPORTED_SOURCE" }],
+		});
+	});
+	it.each([
+		{ qc: { vmaf: true, mirrorPath: "../../drops" } },
+		{ qc: { vmaf: true, mirrorPath: "%2e%2e/drops" } },
+		{
+			manifests: [
+				{
+					...template.manifests[0],
+					destination: { outputKey: "origin", path: "../../drops" },
+				},
+			],
+		},
+		{
+			muxings: [
+				{ ...template.muxings[0], segmentNaming: "../../drops/video.mp4" },
+			],
+		},
+		{
+			aiSceneAnalysis: {
+				assetDescription: {
+					filename: "../../drops/description.json",
+					destination: { outputKey: "origin", path: "analysis" },
+				},
+			},
+		},
+	])("rejects output paths that can escape the per-object directory", (over) => {
+		const body = { ...preset, ...over };
+		expect(watchTemplateIssues(body)).toMatchObject([{ code: "OUTPUT_PATH" }]);
+		expect(check(body)).toMatchObject({
+			ok: false,
+			issues: [{ code: "OUTPUT_PATH" }],
+		});
+	});
+	it("rejects unsafe literal and rendered path segments without interpreting custom metadata", () => {
+		expect(
+			watchSelfIntersectionIssues(preset, {
+				...rule,
+				outputPrefixTemplate: "out/../drops/{uuid}",
+			}),
+		).toMatchObject([{ code: "OUTPUT_PATH" }]);
+		expect(
+			instantiateWatchPlan({
+				presetBody: preset,
+				rule: { ...rule, outputPrefixTemplate: "out/{basename}" },
+				objectKey: "drops/...mp4",
+				now: NOW,
+				uuid: UUID,
+			}),
+		).toMatchObject({ ok: false, issues: [{ code: "OUTPUT_PATH" }] });
+		const customData = {
+			inputKey: "somewhere",
+			filename: "../sidecar",
+			outputKey: "origin",
+			path: "../evidence",
+		};
+		const result = check({
+			...preset,
+			bitmovin: { ...template.bitmovin, customData },
+		});
+		if (!result.ok) throw new Error(JSON.stringify(result.issues));
+		expect(result.plan.bitmovin.customData).toEqual(customData);
+	});
 });

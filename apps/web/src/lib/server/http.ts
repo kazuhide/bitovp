@@ -75,7 +75,7 @@ export function routeError(err: unknown) {
 	if (foreignKeyConstraint(err) === "WatchedObject_pendingS3Handoff_fkey") {
 		return jsonError(
 			409,
-			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
+			"Wait for the queued watch-folder job to start before deleting its rule or history.",
 			{ code: "WATCH_S3_HANDOFF_PENDING" },
 		);
 	}

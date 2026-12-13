@@ -1641,7 +1641,7 @@ describe("kept configuration that would act on the wiped world (review-2 C1)", (
 			[
 				"watchRule",
 				{
-					where: { triggerMode: "AWS_S3_EVENT", eventEnabled: false },
+					where: { triggerMode: { not: "POLL" }, eventEnabled: false },
 					data: disarm,
 				},
 			],

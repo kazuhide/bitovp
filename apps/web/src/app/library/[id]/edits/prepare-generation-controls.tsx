@@ -102,6 +102,7 @@ type Phase =
 	| "review"
 	| "generating"
 	| "generationUnknown"
+	| "generationRejected"
 	| "preparationUnknown"
 	| "stopped"
 	| "done";
@@ -307,7 +308,9 @@ export function PrepareGenerationControls({
 		},
 		[reviewEpoch],
 	);
-	const reserved = !["draft", "stopped"].includes(view.phase);
+	const reserved = !["draft", "stopped", "generationRejected"].includes(
+		view.phase,
+	);
 	const blocked =
 		disabled || !canPrepare || !canEdit || actorIdentity === null || reserved;
 	const selectable =
@@ -395,8 +398,17 @@ export function PrepareGenerationControls({
 			}
 		} catch (failure) {
 			if (!isCurrentReceipt(submission)) return;
-			if (isCudaCreationRejected(failure)) stop(c.asrCudaError);
-			else if (unknownOutcome(failure))
+			if (isCudaCreationRejected(failure)) {
+				if (submission.navigationCancelled) {
+					stop(c.asrCudaError);
+					return;
+				}
+				// Only the generation request was rejected. Keep the prepared source
+				// reserved across eligibility polls while the operator edits settings.
+				generationReceipt.current = null;
+				setReviewVerified(false);
+				setView({ phase: "generationRejected", intent, error: c.asrCudaError });
+			} else if (unknownOutcome(failure))
 				setView({
 					phase: "generationUnknown",
 					intent,
@@ -475,8 +487,11 @@ export function PrepareGenerationControls({
 		});
 	}
 	async function start(fileKey: string, output: Intent["output"]) {
+		const retry = view.phase === "generationRejected" ? view.intent : undefined;
 		if (
-			active.current ||
+			(retry
+				? !isActive(retry) || !retry.mediaVersionId || retry.fileKey !== fileKey
+				: active.current) ||
 			blocked ||
 			!selectable ||
 			targetDurationFrames === null
@@ -509,12 +524,21 @@ export function PrepareGenerationControls({
 			requestKey: crypto.randomUUID(),
 			controller: new AbortController(),
 		};
+		if (retry) {
+			retry.controller.abort();
+			intent.mediaVersionId = retry.mediaVersionId;
+		}
 		active.current = intent;
 		setAcknowledgedTask(null);
-		setView({ phase: "preparing", intent });
+		setView({ phase: retry ? "checking" : "preparing", intent });
 		onBusyChange(true);
 		try {
 			requireActive(intent);
+			if (retry) {
+				// Revalidate the association before submitting a fresh generation key.
+				await inspect(intent);
+				return;
+			}
 			let response: unknown;
 			try {
 				response = await apiFetch<unknown>(
@@ -690,11 +714,13 @@ export function PrepareGenerationControls({
 					{phaseLabel}
 				</p>
 			)}
-			{view.error && (
-				<p role="alert" className="break-words text-amber-300 text-sm">
-					{view.error}
-				</p>
-			)}
+			{view.error &&
+				(view.phase !== "generationRejected" ||
+					(settings.asrBackend === "cuda" && !cudaUnavailable)) && (
+					<p role="alert" className="break-words text-amber-300 text-sm">
+						{view.error}
+					</p>
+				)}
 			{view.phase === "generationUnknown" && view.error !== mayContinue && (
 				<p className="text-amber-300 text-sm">{mayContinue}</p>
 			)}
@@ -821,7 +847,9 @@ export function PrepareGenerationControls({
 					/>
 				</MediaPreparation>
 			)}
-			{["preparationUnknown", "stopped"].includes(view.phase) && (
+			{["preparationUnknown", "stopped", "generationRejected"].includes(
+				view.phase,
+			) && (
 				<Button variant="secondary" onClick={returnToSources}>
 					{c.selectPreparedExplicitly}
 				</Button>

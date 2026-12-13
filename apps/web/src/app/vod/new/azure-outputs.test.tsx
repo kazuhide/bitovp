@@ -24,6 +24,7 @@ import {
 	DEFAULT_WIZARD_STATE,
 	tryImportPresetIntoWizard,
 } from "./build-plan";
+import { CopyVodJob } from "./copy-job";
 import { withOutputCredential } from "./stream-model";
 import { VodWizard } from "./wizard";
 
@@ -146,6 +147,7 @@ function mirrorPlan() {
 function wizardApi(body: unknown, sdAccount = "sdaccount") {
 	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
 		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url === `/api/encoding-jobs/${presetId}`) return { plan: body };
 		if (url === "/api/credentials") return azureCredentials(sdAccount);
 		if (
 			url === "/api/encoding-jobs" ||
@@ -215,6 +217,40 @@ it.each([
 	expect(
 		bindAzureOutputAccounts(encodingPlanSchema.parse(payload.plan), rotated),
 	).toBeNull();
+});
+
+it.each([
+	"legacy",
+	"rotated",
+])("checks a copied job against the current Azure accounts (%s)", async (mode) => {
+	const plan = azurePlan("qc");
+	if (mode === "rotated") {
+		const target = plan.outputs[1];
+		if (target?.kind !== "AZURE") throw new Error("Expected Azure");
+		target.expectedAccountName = "original";
+	}
+	wizardApi(plan);
+	renderWithQuery(<CopyVodJob source={presetId} />);
+	const start = await screen.findByRole("button", { name: /Start encoding/i });
+	const sent = () =>
+		apiFetch.mock.calls.find(
+			([url, init]) => url === "/api/encoding-jobs" && init?.method === "POST",
+		);
+	if (mode === "rotated") {
+		await screen.findByText(/Choose an available Azure credential/i);
+		expect(start).toBeDisabled();
+		fireEvent.click(start);
+		expect(sent()).toBeUndefined();
+		return;
+	}
+	await waitFor(() => expect(start).toBeEnabled());
+	fireEvent.click(start);
+	await waitFor(() => expect(sent()).toBeDefined());
+	expect(JSON.parse(sent()?.[1].body).plan.outputs).toMatchObject([
+		{ expectedAccountName: "hdaccount" },
+		{ expectedAccountName: "sdaccount" },
+	]);
+	expect(plan).toEqual(azurePlan("qc"));
 });
 
 it("refuses to retarget a reviewed imported plan on a credential cache refresh", async () => {

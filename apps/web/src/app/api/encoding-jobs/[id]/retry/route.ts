@@ -10,9 +10,13 @@ import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
-import { serverPlanValidationOptions } from "@/lib/server/plan-validation";
+import {
+	resolveAzureDeliveryPlan,
+	serverPlanValidationOptions,
+} from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -55,6 +59,20 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
 				code: "FILE_QC_UNAVAILABLE",
 			});
+		// A retry keeps completed output resources. Verify saved shared-container
+		// pins before reusing them, without assigning new accounts to old steps.
+		if (
+			plan.success &&
+			plan.data.outputs.some(
+				(output) => output.kind === "AZURE" && output.expectedAccountName,
+			)
+		) {
+			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
+			if (!resolved.plan)
+				return jsonError(409, azureOutputAccountError, {
+					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
+				});
+		}
 		if (plan.success && plan.data.inputTimelinePreparation) {
 			try {
 				await validateVodInputPreparation(plan.data, true);

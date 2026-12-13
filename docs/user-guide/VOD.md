@@ -284,6 +284,13 @@ job. A failed video job can be rerun with frame recovery. The encoder can fill
 decode errors by duplicating frames, and the QC report records the selected
 decode error policy under **Run details**.
 
+For individual and bulk reruns, bitovp checks Azure accounts when multiple
+credentials use the same container name. Older jobs without account names
+use the current credentials. A new job records those accounts and leaves the
+original job unchanged. Retrying the same job also checks saved accounts
+before reusing resources. If a credential no longer matches, copy the
+settings and review the output destinations before starting a new job.
+
 While the Bitmovin encoding is queued, open **Change encoding priority** on the
 job detail to set a priority from 0 through 100.
 Review output paths before either action. A failed job may reuse its resources

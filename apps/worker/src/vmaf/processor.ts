@@ -2477,16 +2477,15 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			const snapshot = capturedPerTitleSnapshot(row.encodingJob);
 			// A watch folder can include a literal brace in a filename or rule.
 			// Only a provider template generates a population to resolve.
-			const perTitleKeys = new Set(
+			const perTitleModes = new Map(
 				plan.renditions
 					.filter(isPerTitleRendition)
-					.map((rendition) => rendition.key),
+					.map((rendition) => [rendition.key, rendition.mode]),
 			);
-			if (
-				measurementMethod &&
-				targets.some((target) => perTitleKeys.has(target.renditionKey)) &&
-				!snapshot
-			)
+			const hasPerTitleTargets = targets.some((target) =>
+				perTitleModes.has(target.renditionKey),
+			);
+			if (measurementMethod && hasPerTitleTargets && !snapshot)
 				throw new Error(
 					"Frame-index Per-Title measurement requires a captured RESULT population",
 				);
@@ -2507,6 +2506,13 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 					`inconsistent per-title RESULT snapshot: scan reports ${snapshot.scan.resultsCaptured} captured result(s), but ${snapshot.streams.length} are persisted`,
 				);
 			}
+			// A flexible template may be pruned from an actual ladder. An empty
+			// capture proves no ladder at all. Reject before listing or scoring:
+			// even a successful standard mirror cannot cover the missing population.
+			if (hasPerTitleTargets && snapshot && snapshot.streams.length === 0)
+				throw new Error(
+					`Cannot score Per-Title QC: empty provider RESULT population (${snapshot.scan.complete ? "complete" : "incomplete"} capture)`,
+				);
 			if (
 				snapshot &&
 				new Set(snapshot.streams.map((s) => s.streamId)).size !==
@@ -2528,7 +2534,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				: undefined;
 			let population: "snapshot" | "listing" | "none" = "none";
 			for (const target of targets) {
-				const isPerTitle = perTitleKeys.has(target.renditionKey);
+				const mode = perTitleModes.get(target.renditionKey);
+				const isPerTitle = mode !== undefined;
 				const out = await resolveOutputSource(
 					deps,
 					plan,
@@ -2580,6 +2587,21 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 								"the provider RESULT/muxing scan was incomplete, so the captured rungs cannot prove the template's whole population",
 						});
 					}
+					// Match the verifier's FIXED mode: only a template that pins
+					// both resolution and bitrate requires its own RESULT. Missing
+					// evidence for it must reach the partial report and the gate.
+					if (
+						snapshot.scan.complete &&
+						rungs.length === 0 &&
+						mode === "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE"
+					) {
+						unmeasured.push({
+							rendition: target.renditionKey,
+							variant: "(fixed RESULT missing)",
+							reason: "the fixed template has no attributed provider RESULT",
+						});
+						continue;
+					}
 					if (
 						snapshot.scan.complete &&
 						rungs.length === 0 &&
@@ -2593,10 +2615,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 											: target.codec)),
 						)
 					) {
-						// No RESULT attributed to this template. With explicit-marker / exact
-						// fixed-settings attribution, that means
-						// the PROVIDER generated
-						// none for it — per-title templates are not fixed rungs, so the
+						// No RESULT attributed to this flexible template, and no
+						// unresolved matching RESULT. It can legitimately be omitted: the
 						// paid run's real ladder was 6 of 7 (`v900` had no RESULT). Shown
 						// as "not generated", NOT a synthetic failed measurement, and NOT
 						// counted in `expectedUnits`. The whole-population false-green this
@@ -2639,7 +2659,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			const claimedObjects = new Set<string>();
 			const claimedResults = new Set<string>();
 			for (const { target, key, variant } of work) {
-				if (!perTitleKeys.has(target.renditionKey)) continue;
+				if (!perTitleModes.has(target.renditionKey)) continue;
 				const object = JSON.stringify([target.distorted.outputKey, key]);
 				const result = JSON.stringify([target.renditionKey, variant]);
 				if (claimedObjects.has(object) || claimedResults.has(result))
@@ -2931,7 +2951,13 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			 * measurement did not happen".
 			 */
 			const expectedUnits = work.length + unmeasured.length;
-			if (expectedUnits > 0 && resultCount === 0) {
+			// The no-target case returned before population resolution. With
+			// requested targets, even an empty derived work list is not success.
+			if (expectedUnits === 0)
+				throw new Error(
+					"VMAF resolved no measurable units for the requested targets",
+				);
+			if (resultCount === 0) {
 				throw new Error(
 					`VMAF scored 0 of ${expectedUnits} expected rendition unit(s) — nothing was measured. ${describeUnmeasured(unmeasured)}`,
 				);

@@ -2213,6 +2213,73 @@ describe("createVmafProcessor", () => {
 			plan.qc = { vmaf: true, mirrorPath };
 			return plan;
 		}
+		it.each([
+			{ only: true, standard: false, complete: true },
+			{ only: false, standard: false, complete: true },
+			{ only: true, standard: true, complete: true },
+			{ only: false, standard: true, complete: true },
+			{ only: false, standard: true, complete: false },
+		])("rejects an empty captured RESULT population before scoring any mirror (only=$only, standard=$standard, complete=$complete)", async ({
+			only,
+			standard,
+			complete,
+		}) => {
+			const plan = fixedPlan("analysis", "media/{bitrate}", "delivery.mp4");
+			plan.qc = { ...(plan.qc as Row), only };
+			if (standard) {
+				const base = qcPlan();
+				plan.renditions = [
+					...(base.renditions as Row[]),
+					...(plan.renditions as Row[]),
+				];
+				plan.muxings = [...(base.muxings as Row[]), ...(plan.muxings as Row[])];
+			}
+			const captured = snapshot([]);
+			captured.scan.complete = complete;
+			const listKeys = vi.fn(async () => []);
+			const t = setup({
+				plan,
+				listKeys,
+				encodingJob: {
+					stepLog: [outputStep()],
+					snapshots: { perTitleResults: captured },
+				},
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/empty provider RESULT population/i);
+			expect(t.job.status).toBe("ERROR");
+			expect(t.job.error).toMatch(/empty provider RESULT population/i);
+			expect(t.job.gateVerdict).toBeUndefined();
+			expect(t.results).toHaveLength(0);
+			expect(t.downloaded).toHaveLength(0);
+			expect(listKeys).not.toHaveBeenCalled();
+		});
+
+		it("keeps the captured-count mismatch distinct from a valid zero count", async () => {
+			const captured = snapshot([]);
+			captured.scan.resultsCaptured = 1;
+			const t = setup({
+				plan: perTitlePlan(),
+				encodingJob: {
+					stepLog: [outputStep()],
+					snapshots: { perTitleResults: captured },
+				},
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/inconsistent per-title RESULT snapshot/);
+			expect(t.job.status).toBe("ERROR");
+			expect(t.results).toHaveLength(0);
+		});
+
+		it("does not reject a standard-only measurement because of an unrelated empty capture", async () => {
+			const t = runCaptured(qcPlan());
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 2 });
+		});
+
 		it("fails locally if an exact Per-Title listing has no injected fixture", async () => {
 			const t = setup({
 				plan: fixedPlan(
@@ -3174,6 +3241,58 @@ describe("per-title population from filename attribution", () => {
 		expect(t.queueAdds).toHaveLength(1);
 	});
 
+	it.each([
+		{ only: true, fixedBitrate: true },
+		{ only: false, fixedBitrate: true },
+		{ only: true, fixedBitrate: false },
+		{ only: false, fixedBitrate: false },
+	])("distinguishes a required fixed rung from a pruned resolution in a nonempty capture (only=$only, fixedBitrate=$fixedBitrate)", async ({
+		only,
+		fixedBitrate,
+	}) => {
+		const plan = multiPerTitlePlan(["va", "vb"]);
+		const missing = (plan.renditions as Row[])[1];
+		if (!missing) throw new Error("Fixture missing rendition");
+		missing.mode = fixedBitrate
+			? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE"
+			: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION";
+		missing.height = 540;
+		missing.bitrate = fixedBitrate ? 900000 : null;
+		plan.qc = {
+			vmaf: true,
+			only,
+			gate: {
+				rules: [{ metric: "VMAF_MEAN", scope: "PER_RENDITION", gte: 80 }],
+				onFail: "MARK_ONLY",
+			},
+		};
+		const captured = await captureSnapshot(
+			[resultStream("va")],
+			[qcMuxing("va", "360p_500000_aaa")],
+			[
+				{ rendition: "va", codec: "H264" },
+				{ rendition: "vb", codec: "H264" },
+			],
+		);
+		const t = setup({ plan, encodingJob: { stepLog: stepLogWith(captured) } });
+		expect(await t.processor.process({ vmafJobId: VMAF_JOB_ID })).toMatchObject(
+			{ status: "FINISHED", results: 1 },
+		);
+		expect(t.job.gateVerdict).toMatchObject({ pass: !fixedBitrate });
+		if (fixedBitrate) {
+			expect(t.job.error).toMatch(
+				/PARTIAL.*vb.*fixed.*no attributed provider RESULT/i,
+			);
+			expect(t.job.params).toMatchObject({
+				perTitle: { notGenerated: [], unmeasured: [{ rendition: "vb" }] },
+			});
+		} else {
+			expect(t.job.error).toBeFalsy();
+			expect(t.job.params).toMatchObject({
+				perTitle: { notGenerated: [{ rendition: "vb" }], unmeasured: [] },
+			});
+		}
+	});
 	it("a NOT-GENERATED template does not fail the gate as a synthetic failed rung", async () => {
 		// A per-title QC GATE where two templates passed and a third (vc) generated
 		// no RESULT. vc must NOT synthesize a failing gate actual (audit §5.4 item 4)

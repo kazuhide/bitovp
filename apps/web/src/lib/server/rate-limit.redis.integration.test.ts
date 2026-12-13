@@ -52,24 +52,38 @@ describe.runIf(Boolean(redisUrl))("Shared Web rate budgets", () => {
 		await delay(20);
 		expect(await first.check(key)).toBe(true);
 	});
-	it("keeps three waves of 100 registered heartbeats out of the general budget across alternating replicas", async () => {
+	it("keeps three waves of 160 registered heartbeats out of the general budget across alternating replicas", async () => {
 		const org = randomUUID();
 		const client = randomUUID();
-		const tokens = Array.from({ length: 100 }, () => randomUUID());
+		const tokens = Array.from({ length: 160 }, () => randomUUID());
 		const first = createHeartbeatLookup(a);
 		const second = createHeartbeatLookup(b);
 		const registered = vi.fn(async () => true);
 		for (const receive of [first, second, first]) {
 			const admissions = await Promise.all(
-				tokens.map((hash) => receive(client, org, hash, registered)),
+				tokens.map(async (hash) => {
+					if (await receive.preflight(client)) return false;
+					return receive.known(org, hash, registered);
+				}),
 			);
 			expect(admissions.every((value) => value === true)).toBe(true);
 		}
-		expect(registered).toHaveBeenCalledTimes(100);
+		expect(registered).toHaveBeenCalledTimes(160);
+		// The same installation-wide preflight bounds discovery even when
+		// all probes are unknown and alternate between replicas.
+		for (let batch = 0; batch < 7; batch++) {
+			const lookup = batch % 2 ? first : second;
+			const remaining = await Promise.all(
+				Array.from({ length: 120 }, () => lookup.preflight(client)),
+			);
+			expect(remaining.every((value) => value === null)).toBe(true);
+		}
+		expect((await first.preflight(client))?.status).toBe(429);
+		expect((await second.preflight(client))?.status).toBe(429);
 		const hash = tokens[0];
 		if (!hash) throw new Error("Missing fixture");
 		const missing = vi.fn(async () => false);
-		expect(await second(client, randomUUID(), hash, missing)).toBe(false);
+		expect(await second.known(randomUUID(), hash, missing)).toBe(false);
 		expect(missing).toHaveBeenCalledOnce();
 		const entries = await inspector.keys("bitovp:rate:v1:registration:hb:*");
 		const key = entries[0];

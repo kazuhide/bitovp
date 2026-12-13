@@ -37,39 +37,45 @@ export function createFixedWindowLimiter(
 	};
 }
 
-/** Share positive registrations for a full lookup window. With a shorter
- * cache, a 20s cadence can spend multiple lookups on the same token in one
- * minute and force genuine deliveries into the terminal notification budget.
- * Only the organization and a digest enter the cache. The cache never grants
- * webhook authorization. */
+export const GENERAL_WEBHOOK_LIMIT = 120;
+export const HEARTBEAT_LIMIT = 1_200;
+
+/** Bound tenant discovery before any database access. A cold cache must
+ * accommodate all valid heartbeats as well as the ordinary probe allowance.
+ * A positive hint selects a budget only. Authentication always reads the
+ * current registration and verifies the signature independently. */
 export function createHeartbeatLookup(
 	store: RateStore | undefined = sharedStore(),
 ) {
 	const windowMs = 60_000;
-	const limiter = createFixedWindowLimiter(
-		{ scope: "webhooks-bitmovin-heartbeatLookupLimiter", limit: 120, windowMs },
+	const preflight = createFixedWindowLimiter(
+		{
+			scope: "webhooks-bitmovin-heartbeatPreflight",
+			limit: HEARTBEAT_LIMIT + GENERAL_WEBHOOK_LIMIT,
+			windowMs,
+		},
 		store,
 	);
 	const localKnown = new Map<string, number>();
-	return async (
-		client: string,
-		organizationId: string,
-		tokenHash: string,
-		registered: () => Promise<boolean>,
-	) => {
-		const key = `${organizationId}:${tokenHash}`;
-		const known = store
-			? await store.heartbeat(key)
-			: (localKnown.get(key) ?? 0) > Date.now();
-		if (known !== false) return known;
-		const allowed = await limiter.check(client);
-		if (!allowed) return allowed;
-		if (!(await registered())) return false;
-		if (store) return store.heartbeat(key, windowMs);
-		if (localKnown.size >= 128)
-			localKnown.delete(localKnown.keys().next().value ?? "");
-		localKnown.set(key, Date.now() + windowMs);
-		return true;
+	return {
+		preflight: preflight.refusal,
+		async known(
+			organizationId: string,
+			tokenHash: string,
+			registered: () => Promise<boolean>,
+		) {
+			const key = `${organizationId}:${tokenHash}`;
+			const known = store
+				? await store.heartbeat(key)
+				: (localKnown.get(key) ?? 0) > Date.now();
+			if (known !== false) return known;
+			if (!(await registered())) return false;
+			if (store) return store.heartbeat(key, windowMs);
+			if (localKnown.size >= HEARTBEAT_LIMIT)
+				localKnown.delete(localKnown.keys().next().value ?? "");
+			localKnown.set(key, Date.now() + windowMs);
+			return true;
+		},
 	};
 }
 

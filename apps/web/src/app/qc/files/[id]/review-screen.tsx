@@ -7,7 +7,7 @@ import {
 	Play,
 	SplitSquareHorizontal,
 } from "lucide-react";
-import { type Ref, useRef, useState } from "react";
+import { type ReactNode, type Ref, useRef, useState } from "react";
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
 import { useNamespace, useT } from "@/lib/i18n/context";
@@ -109,6 +109,7 @@ export function ReviewScreen({
 	setPlaying,
 	transport,
 	onPosition,
+	subtitle,
 	metadata,
 	track,
 }: {
@@ -122,6 +123,7 @@ export function ReviewScreen({
 	setPlaying: (state: "single" | "compare" | undefined) => void;
 	transport: Ref<IntervalTransport>;
 	onPosition: (s: number) => void;
+	subtitle?: ReactNode;
 	metadata: ReturnType<typeof reviewMetadata>;
 	track?: ReviewTrack;
 }) {
@@ -187,6 +189,7 @@ export function ReviewScreen({
 					<MonitorSlate finding={finding} metadata={metadata} track={track} />
 				)}
 			</div>
+			{subtitle}
 			<div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-zinc-800 border-t bg-zinc-900 px-3 py-2">
 				<span className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
 					{finding?.streamIndex != null ? (

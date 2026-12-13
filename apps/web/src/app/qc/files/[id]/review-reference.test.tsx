@@ -43,6 +43,12 @@ const input = {
 	loudness: [point(850, -1310), point(1800, -2400)],
 };
 const view = {
+	view: {
+		interval: null,
+		domain: { from: 0, to: 3000 },
+		zoom: false,
+		setZoom: vi.fn(),
+	},
 	reference,
 	items: [],
 	tracks: [],

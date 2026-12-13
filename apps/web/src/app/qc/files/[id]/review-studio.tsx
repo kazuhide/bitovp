@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Maximize, Minimize } from "lucide-react";
+import { FileDown, Maximize, Minimize } from "lucide-react";
 import {
 	type ReactNode,
 	useCallback,
@@ -32,7 +32,11 @@ import { findingLabel } from "./review-label";
 import { ReviewNavigator } from "./review-navigator";
 import { reviewAudioKey } from "./review-reference";
 import { ReviewScreen } from "./review-screen";
-import { ReviewTimeline } from "./review-timeline";
+import { downloadReviewSummary } from "./review-summary";
+import { ReviewTimeline, useReviewWindow } from "./review-timeline";
+import { SubtitleReadout } from "./subtitle-lane";
+import { SubtitleReview } from "./subtitle-review";
+import { useSubtitleTrack } from "./subtitle-track";
 
 export { reviewAudioKey };
 
@@ -40,6 +44,7 @@ type Props = {
 	job: FileQcDetail;
 	findings: FileQcFindingItem[];
 	more?: ReactNode;
+	summaryPending?: "refresh" | "pending";
 	organizationId?: string;
 	canPreview: boolean;
 	failedSaves: FileQcFindingItem[];
@@ -52,10 +57,12 @@ export function ReviewStudio({
 	canPreview,
 	failedSaves,
 	more,
+	summaryPending,
 	renderDetail,
 }: Props) {
-	const { t } = useT();
-	const labelsByRule = useNamespace("fileQc").studio.rule;
+	const { t, locale } = useT();
+	const fileQc = useNamespace("fileQc");
+	const labelsByRule = fileQc.studio.rule;
 	const panel = useRef<HTMLDivElement>(null);
 	const [expanded, expand] = useState(false);
 	const [enabled, enable] = useState(false);
@@ -82,6 +89,19 @@ export function ReviewStudio({
 	const [clockAt, setPosition] = useState<{ finding?: string; ms: number }>();
 	const transport = useRef<IntervalTransport>(null);
 	const meta = useMemo(() => reviewMetadata(job), [job]);
+	const scope =
+		job.status === "FINISHED" &&
+		job.mode !== "FAST_STRUCTURAL" &&
+		organizationId &&
+		job.objectKey
+			? JSON.stringify([organizationId, job.id])
+			: null;
+	const subtitles = useSubtitleTrack(scope, meta.durationMs);
+	let summaryBlocked: string | null = null;
+	if (summaryPending) summaryBlocked = t(`fileQc.captions.${summaryPending}`);
+	else if (failedSaves.length) summaryBlocked = t("fileQc.captions.pending");
+	else if (more) summaryBlocked = t("fileQc.captions.incomplete");
+	else if (subtitles.failure) summaryBlocked = t("fileQc.captions.retry");
 	const items = useMemo(
 		() =>
 			findings.filter(
@@ -172,10 +192,15 @@ export function ReviewStudio({
 			data?.phase.at(-1)?.atMs ?? 0,
 		);
 	}, [meta.durationMs, findings, series.data]);
-	const cursor =
+	const view = useReviewWindow(selected, duration);
+	const requested =
 		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
-		(duration ? intervalOf(selected, duration)?.from : undefined) ??
+		view.interval?.from ??
 		0;
+	const cursor = Math.max(
+		view.domain.from,
+		Math.min(requested, view.domain.to),
+	);
 	function seek(ms: number) {
 		if (play && !transport.current?.seek(ms / 1000)) setPreview(undefined);
 		setPosition({ finding: selected?.id, ms });
@@ -247,6 +272,15 @@ export function ReviewStudio({
 					}}
 					transport={transport}
 					onPosition={onPosition}
+					subtitle={
+						subtitles.track && duration > 0 ? (
+							<SubtitleReadout
+								track={subtitles.track}
+								cursor={cursor}
+								playing={play}
+							/>
+						) : null
+					}
 				/>
 				<ReviewNavigator
 					jobId={job.id}
@@ -326,6 +360,8 @@ export function ReviewStudio({
 			) : null}
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
+					view={view}
+					subtitles={scope ? subtitles : undefined}
 					reference={
 						job.direction === "OUTPUT" &&
 						job.referenceQcJobId &&
@@ -355,10 +391,55 @@ export function ReviewStudio({
 					loading={!!track && series.isPending}
 				/>
 			) : (
-				<p className="border-zinc-800 border-t p-3 text-xs text-zinc-400">
-					{t("fileQc.studio.notTimed")}
-				</p>
+				<>
+					<p className="border-zinc-800 border-t p-3 text-xs text-zinc-400">
+						{t("fileQc.studio.notTimed")}
+					</p>
+					{scope ? (
+						<SubtitleReview
+							file={subtitles}
+							cursor={cursor}
+							timelineMs={duration}
+							seek={seek}
+						/>
+					) : null}
+				</>
 			)}
+			{scope ? (
+				<div className="flex flex-wrap items-center justify-between gap-2 border-zinc-700 border-t bg-zinc-900 px-3 py-2 sm:px-4">
+					<span
+						className={
+							summaryBlocked
+								? "text-amber-300 text-xs"
+								: "text-xs text-zinc-300"
+						}
+					>
+						{summaryBlocked ??
+							t(
+								subtitles.track
+									? "fileQc.captions.include"
+									: "fileQc.captions.saved",
+							)}
+					</span>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={!!summaryBlocked || subtitles.loading}
+						onClick={() =>
+							downloadReviewSummary(
+								locale,
+								fileQc,
+								job,
+								findings,
+								subtitles.track,
+							)
+						}
+					>
+						<FileDown aria-hidden size={14} />
+						{t("fileQc.handoff.download")}
+					</Button>
+				</div>
+			) : null}
 			{selected ? (
 				<section
 					className="border-zinc-700 border-t bg-zinc-900"

@@ -16,6 +16,7 @@ import type {
 	EncodingPlan,
 	ExpectedArtefacts,
 	PerTitleActualPopulations,
+	PerTitleActualQcUnit,
 	PerTitleProviderResult,
 	PerTitleResultsView,
 	PooledMetrics,
@@ -42,6 +43,7 @@ import {
 } from "@bitovp/db";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
+import { providerOutputIdsFromStepLog } from "../vmaf/provider-outputs";
 import { makeEngineDeps, probeFile } from "./adapters";
 import {
 	deliveryMirrorIncompleteReason,
@@ -457,15 +459,7 @@ export async function readPerTitleEvidence(
 	}
 	const parsedLog = stepLogSchema.safeParse(row.stepLog);
 	const providerOutputIds = parsedLog.success
-		? Object.fromEntries(
-				parsedLog.data.flatMap((entry) =>
-					entry.status === "DONE" &&
-					entry.step.startsWith("output:") &&
-					entry.resourceId
-						? [[entry.step.slice("output:".length), entry.resourceId] as const]
-						: [],
-				),
-			)
+		? Object.fromEntries(providerOutputIdsFromStepLog(parsedLog.data))
 		: {};
 	return {
 		view: perTitleResultsView({
@@ -669,9 +663,12 @@ export function addQcMeasurementChecks(
 	// ---- population: exactly the mirrors / provider RESULT units ----------------
 	const renditionKeys = qc.mirrors.map((m) => m.renditionKey);
 	const perTitleKeys = new Set(
-		renditionKeys.filter((key) =>
-			found.expected.muxings.some((m) => m.renditionKey === key && m.perTitle),
-		),
+		qc.perTitleRenditionKeys ??
+			renditionKeys.filter((key) =>
+				found.expected.muxings.some(
+					(m) => m.renditionKey === key && m.perTitle,
+				),
+			),
 	);
 	if (perTitleKeys.size > 0 && found.perTitlePopulations === undefined) {
 		const measuredRenditions = new Set(
@@ -776,23 +773,67 @@ export function addQcMeasurementChecks(
 					),
 				]
 			: renditionKeys;
+		const unitsByKey = new Map<string, PerTitleActualQcUnit>();
+		const shortKeys = new Map<string, string | null>();
+		for (const unit of exactPopulation?.qc ?? []) {
+			const template = unit.templateRendition;
+			if (template === undefined || !perTitleKeys.has(template)) continue;
+			const key = `${template}:${unit.variant}`;
+			unitsByKey.set(key, unit);
+			// The old scorer stored only the first variable-bearing directory.
+			// A shared label is ambiguous even if one row happens to have provenance.
+			const short = `${template}:${unit.variant.split("/")[0]}`;
+			shortKeys.set(short, shortKeys.has(short) ? null : key);
+		}
+
+		const expectedSet = new Set(expectedKeys);
 		const counts = new Map<string, number>();
-		for (const row of vmaf.results) {
+		const measurements = vmaf.results.map((row) => {
 			const ref = row.renditionRef as {
 				renditionKey?: unknown;
 				perTitleVariant?: unknown;
 			} | null;
 			const renditionKey =
 				typeof ref?.renditionKey === "string" ? ref.renditionKey : "(unkeyed)";
-			const key =
+			const hasVariant =
 				exactPerTitle &&
 				perTitleKeys.has(renditionKey) &&
-				typeof ref?.perTitleVariant === "string"
-					? `${renditionKey}:${ref.perTitleVariant}`
-					: renditionKey;
+				typeof ref?.perTitleVariant === "string";
+			let key = hasVariant
+				? `${renditionKey}:${ref.perTitleVariant}`
+				: renditionKey;
+			if (!hasVariant && unitsByKey.has(key)) {
+				exactPopulationProblems.push("invalid provider RESULT rendition key");
+			}
+			const providerResult = providerResultFromProvenance(row.provenance);
+			const canonical = shortKeys.get(key);
+			if (hasVariant && canonical && !expectedSet.has(key) && providerResult) {
+				const unit = unitsByKey.get(canonical);
+				const filename = qc.mirrors.find(
+					(m) => m.renditionKey === renditionKey,
+				)?.filename;
+				const matches = unit?.mirrors.filter((m) =>
+					sameProviderResult(providerResult, m),
+				);
+				const distorted = (
+					row.provenance as { distorted?: { key?: unknown } | null }
+				).distorted;
+				// A legacy label can name only this exact captured object. Count
+				// the canonical key once so mixed old/new duplicate rows still fail.
+				if (
+					unit?.templateRendition === renditionKey &&
+					unit.streamId === providerResult.streamId &&
+					filename &&
+					matches?.length === 1 &&
+					matches[0]?.filename === filename &&
+					(distorted === undefined ||
+						distorted?.key === providerResult.resolvedPath + filename)
+				)
+					key = canonical;
+			}
 			counts.set(key, (counts.get(key) ?? 0) + 1);
-		}
-		const expectedSet = new Set(expectedKeys);
+			return { key, providerResult };
+		});
 		const missing = [...expectedSet].filter((key) => !counts.has(key));
 		const extra = [...counts.keys()].filter((key) => !expectedSet.has(key));
 		const duplicated = [...expectedSet].filter(
@@ -804,33 +845,10 @@ export function addQcMeasurementChecks(
 		);
 		const provenanceProblems: string[] = [];
 		if (exactPopulation !== undefined && perTitleKeys.size > 0) {
-			const unitsByKey = new Map<string, (typeof exactPopulation.qc)[number]>(
-				exactPopulation.qc.flatMap((unit) =>
-					unit.templateRendition !== undefined &&
-					perTitleKeys.has(unit.templateRendition)
-						? [[`${unit.templateRendition}:${unit.variant}`, unit] as const]
-						: [],
-				),
-			);
 			const usedProviderResults = new Map<string, string>();
-			for (const row of vmaf.results) {
-				const ref = row.renditionRef as {
-					renditionKey?: unknown;
-					perTitleVariant?: unknown;
-				} | null;
-				if (
-					typeof ref?.renditionKey !== "string" ||
-					!perTitleKeys.has(ref.renditionKey) ||
-					typeof ref.perTitleVariant !== "string"
-				) {
-					continue;
-				}
-				const resultKey = `${ref.renditionKey}:${ref.perTitleVariant}`;
+			for (const { key: resultKey, providerResult } of measurements) {
 				const unit = unitsByKey.get(resultKey);
-				if (unit === undefined) {
-					continue;
-				}
-				const providerResult = providerResultFromProvenance(row.provenance);
+				if (unit === undefined) continue;
 				if (providerResult === undefined) {
 					provenanceProblems.push(
 						`${resultKey} is missing exact provider RESULT provenance`,
@@ -1240,7 +1258,11 @@ export async function verifyJob(
 			: undefined;
 	const perTitlePopulations =
 		perTitleView !== undefined
-			? perTitleActualPopulations(perTitleView, plan)
+			? perTitleActualPopulations(
+					perTitleView,
+					plan,
+					perTitleEvidence?.providerOutputIds,
+				)
 			: undefined;
 	const scratch = await mkdtemp(join(tmpdir(), "verify-job-"));
 

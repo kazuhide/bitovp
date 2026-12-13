@@ -476,6 +476,8 @@ export type ExpectedQc = {
 	model?: string;
 	/** One QC mirror per VIDEO rendition; audio has nothing to score. */
 	mirrorRenditionKeys: string[];
+	/** QC-only jobs retain template identities even though they omit all delivery muxings. */
+	perTitleRenditionKeys?: string[];
 	/** Mirrors are written under this suffix of each muxing's directory. */
 	mirrorDirSuffix: "qc/";
 	/**
@@ -1663,12 +1665,13 @@ export function compileExpectedArtefacts(
 	const qcMirrors = (
 		qcPlan?.banding ? enumerateBandingQcTargets(plan) : enumerateQcTargets(plan)
 	).map((target) => {
-		const slash = target.distorted.path.lastIndexOf("/");
+		const pattern = target.distorted.matchPath ?? target.distorted.path;
+		const slash = pattern.lastIndexOf("/");
 		return {
 			renditionKey: target.renditionKey,
 			outputKey: target.distorted.outputKey,
-			dir: pathPattern(target.distorted.path.slice(0, slash + 1)),
-			filename: target.distorted.path.slice(slash + 1),
+			dir: pathPattern(pattern.slice(0, slash + 1)),
+			filename: pattern.slice(slash + 1),
 		};
 	});
 	/**
@@ -1691,6 +1694,13 @@ export function compileExpectedArtefacts(
 						? { model: qcPlan.model }
 						: {}),
 					mirrorRenditionKeys: videoRenditions.map((r) => r.key),
+					...(anyPerTitle
+						? {
+								perTitleRenditionKeys: videoRenditions
+									.filter(isPerTitleRendition)
+									.map((r) => r.key),
+							}
+						: {}),
 					mirrorDirSuffix: "qc/",
 					mirrors: qcMirrors,
 				}

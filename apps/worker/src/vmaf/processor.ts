@@ -118,6 +118,7 @@ import {
 	sealVerifiedNativeScore,
 	type VerifiedNativeScore,
 } from "./native-score-reuse";
+import { providerOutputIdsFromStepLog } from "./provider-outputs";
 import { prepareDisplayScaleReference } from "./reference-preparation";
 import {
 	defaultKeyLister,
@@ -335,40 +336,6 @@ function capturedPerTitleSnapshot(job: {
 		snapshots: job.snapshots,
 	});
 	return "snapshot" in view ? view.snapshot : undefined;
-}
-
-/**
- * Provider output resource created for one exact plan output key.
- *
- * A per-title muxing snapshot can retain several delivery-mirror output legs
- * with the same object key. The persisted DONE create step is the run-bound
- * map from the plan key to provider id; array order is not identity. Conflicting
- * duplicate ids are ambiguous and therefore fail closed.
- */
-function providerOutputIdFromStepLog(
-	stepLog: unknown,
-	outputKey: string,
-): string | undefined {
-	if (!Array.isArray(stepLog)) {
-		return undefined;
-	}
-	const expectedStep = `output:${outputKey}`;
-	const ids = new Set<string>();
-	for (const entry of stepLog) {
-		if (
-			typeof entry !== "object" ||
-			entry === null ||
-			(entry as Record<string, unknown>).step !== expectedStep ||
-			(entry as Record<string, unknown>).status !== "DONE"
-		) {
-			continue;
-		}
-		const resourceId = (entry as Record<string, unknown>).resourceId;
-		if (typeof resourceId === "string" && resourceId.length > 0) {
-			ids.add(resourceId);
-		}
-	}
-	return ids.size === 1 ? ids.values().next().value : undefined;
 }
 
 /** One rung the run was asked to measure and could not, with the reason. */
@@ -2556,22 +2523,21 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			// RESULT streams a target scored or marked unmeasured, so the sweep below
 			// can find any the provider generated that NOTHING placed.
 			const coveredStreamIds = new Set<string>();
+			const providerOutputs = snapshot
+				? providerOutputIdsFromStepLog(row.encodingJob.stepLog)
+				: undefined;
 			let population: "snapshot" | "listing" | "none" = "none";
 			for (const target of targets) {
 				const isPerTitle = perTitleKeys.has(target.renditionKey);
-				const providerOutputId =
-					isPerTitle && snapshot
-						? providerOutputIdFromStepLog(
-								row.encodingJob.stepLog,
-								target.distorted.outputKey,
-							)
-						: undefined;
 				const out = await resolveOutputSource(
 					deps,
 					plan,
 					target.distorted.outputKey,
 				);
 				if (isPerTitle && snapshot) {
+					const providerOutputId = providerOutputs?.get(
+						target.distorted.outputKey,
+					);
 					if (providerOutputId === undefined) {
 						throw new Error(
 							`Current per-title RESULT snapshot cannot be scored: DONE output:${target.distorted.outputKey} step-log entry carries no unambiguous provider output identity`,
@@ -2657,14 +2623,13 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 							listKeys,
 							out.credential,
 							out.bucket,
-							target.distorted.path,
+							target.distorted.matchPath ?? target.distorted.path,
 							mirrorScopeFloor,
 						)
 					: [{ key: target.distorted.path }];
 				for (const d of distorted) {
 					const variant = isPerTitle
-						? (d.variant ??
-							perTitleVariantFromPath(d.key, target.distorted.path))
+						? perTitleVariantFromPath(d.key, target.distorted.path)
 						: undefined;
 					work.push({ target, out, key: d.key, variant });
 				}

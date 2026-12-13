@@ -5451,9 +5451,10 @@ async function verifyPerTitleQcPopulation(
 		return;
 	}
 	const perTitleKeys = new Set(
-		expected.muxings
-			.filter((muxing) => muxing.perTitle)
-			.map((muxing) => muxing.renditionKey),
+		qc.perTitleRenditionKeys ??
+			expected.muxings
+				.filter((muxing) => muxing.perTitle)
+				.map((muxing) => muxing.renditionKey),
 	);
 	if (![...perTitleKeys].some((key) => qc.mirrorRenditionKeys.includes(key))) {
 		return;
@@ -5799,9 +5800,10 @@ export async function verifyArtefacts(
 	 */
 	await verifyPerTitleQcPopulation(report, deps, expected);
 	const perTitleRenditionKeys = new Set(
-		expected.muxings
-			.filter((muxing) => muxing.perTitle)
-			.map((muxing) => muxing.renditionKey),
+		expected.qc?.perTitleRenditionKeys ??
+			expected.muxings
+				.filter((muxing) => muxing.perTitle)
+				.map((muxing) => muxing.renditionKey),
 	);
 	for (const mirror of expected.qc?.mirrors ?? []) {
 		if (

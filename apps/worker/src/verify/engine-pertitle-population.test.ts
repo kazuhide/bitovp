@@ -371,7 +371,10 @@ describe("verifyArtefacts — per-title actual RESULT population", () => {
 		).toBe(false);
 	});
 
-	it("checks one QC mirror per RESULT even when each RESULT has a delivery-mirror candidate", async () => {
+	it.each([
+		true,
+		false,
+	])("checks one QC mirror per RESULT with a delivery-mirror candidate (QC only = %s)", async (only) => {
 		const populations: PerTitleActualPopulations = {
 			...twoResults,
 			status: "complete",
@@ -416,10 +419,11 @@ describe("verifyArtefacts — per-title actual RESULT population", () => {
 			},
 		);
 		const report = await verifyArtefacts(
-			expected([muxing("fixed-a")], {
+			expected(only ? [] : [muxing("fixed-a")], {
 				outputKeys: ["origin", "mirror"],
 				deliveryMirrorOutputKeys: ["mirror"],
 				qc: {
+					...(only ? { perTitleRenditionKeys: ["fixed-a"] } : {}),
 					vmaf: true,
 					psnr: false,
 					mirrorRenditionKeys: ["fixed-a"],

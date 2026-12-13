@@ -677,6 +677,31 @@ describe("readPerTitleRungDirs", () => {
 		expect(evidence.providerOutputIds).toEqual({ origin: "provider-origin" });
 	});
 
+	it("cannot use conflicting output bindings from a repeated step or ambiguous provider id", async () => {
+		const entries = [
+			["origin", "old"],
+			["origin", "new"],
+			["b", "shared"],
+			["c", "shared"],
+			["copy", "safe"],
+			["copy", "safe"],
+		];
+		const evidence = await readPerTitleEvidence(
+			prismaWith({
+				stepLog: entries.map(([key, resourceId]) => ({
+					step: `output:${key}`,
+					resourceId,
+					kind: "CREATE_OUTPUT_S3",
+					payload: {},
+					refs: {},
+					status: "DONE",
+				})),
+				snapshots: null,
+			}),
+			"job-1",
+		);
+		expect(evidence.providerOutputIds).toEqual({ copy: "safe" });
+	});
 	it("uses captured output identity when accepting fresh rung objects", async () => {
 		const stream = SNAPSHOT.streams[0];
 		if (!stream) throw new Error("Missing fixture stream");
@@ -821,7 +846,9 @@ describe("the wiring, pinned by shape", () => {
 			/perTitleRungDirsOf\(\s*perTitleEvidence\.view,\s*perTitleEvidence\.providerOutputIds/,
 		);
 		expect(body).toContain("perTitleActualVideoFamilies(perTitleView)");
-		expect(body).toContain("perTitleActualPopulations(perTitleView, plan)");
+		expect(body).toMatch(
+			/perTitleActualPopulations\(\s*perTitleView,\s*plan,\s*perTitleEvidence\?\.providerOutputIds/,
+		);
 		expect(body).toContain("deps.perTitleActual = perTitleActual");
 		expect(body).toContain("deps.perTitlePopulations = perTitlePopulations");
 		expect(body).toContain(

@@ -173,7 +173,11 @@ function resolvePreview(
 		(r) => r.key === target.renditionKey && isPerTitleRendition(r),
 	);
 	if (perTitle) {
-		if (createPerTitleQcKeyMatcher(template)(actual.key) !== "MATCH")
+		if (
+			createPerTitleQcKeyMatcher(target.distorted.matchPath ?? template)(
+				actual.key,
+			) !== "MATCH"
+		)
 			return unavailable("UNSUPPORTED_SOURCE");
 		const expected = perTitleVariantFromPath(actual.key, template);
 		// Before multi-directory identities, captured rows stored only the first

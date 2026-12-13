@@ -156,7 +156,7 @@ export function perTitleRungsFromSnapshot(
 		/** Provider output resource created for the target's exact outputKey. */
 		providerOutputId: string;
 		/** The compiler's templated mirror path — names the placeholder depth. */
-		distorted?: { path: string };
+		distorted?: { path: string; matchPath?: string };
 	},
 ): PerTitleRung[] {
 	const templatePath = target.distorted?.path;
@@ -164,7 +164,7 @@ export function perTitleRungsFromSnapshot(
 	const matches = createPerTitleMirrorMatcher(
 		target.renditionKey,
 		target.codec,
-		templatePath,
+		target.distorted?.matchPath ?? templatePath,
 		(snapshot.schemaVersion ?? 0) < PER_TITLE_SCHEMA_VERSION,
 	);
 	const rungs: PerTitleRung[] = [];

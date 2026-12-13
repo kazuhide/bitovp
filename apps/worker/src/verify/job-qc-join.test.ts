@@ -405,6 +405,114 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 		).toContain("measured more than once: pt:360p_400000_a");
 	});
 
+	describe("historical AUTO labels for analysis/{height}/{bitrate}/{height}", () => {
+		const measured = (id: string, height: string, bitrate: number) => {
+			const variant = `${height}/${bitrate}/${height}`;
+			const providerResult = {
+				streamId: id,
+				muxingId: `mux-${id}`,
+				outputId: "provider-origin",
+				resolvedPath: `analysis/${variant}/qc/`,
+			};
+			const stream = { streamId: id, templateRendition: "pt" };
+			const mirror = {
+				...providerResult,
+				templateRendition: "pt",
+				muxingType: "MP4",
+				filename: "pt.mp4",
+			};
+			const unit = { ...stream, variant, mirrors: [mirror] };
+			const row = (label = height) => ({
+				...exactPerTitleResult("pt", label, providerResult),
+				provenance: {
+					providerResult,
+					distorted: { key: `${providerResult.resolvedPath}pt.mp4` },
+				},
+			});
+			return { stream, unit, providerResult, row };
+		};
+		const a = measured("a", "720", 150000);
+		const b = measured("b", "360", 100000);
+		const sameHeight = measured("c", "720", 190000);
+		const check = (
+			rungs: ReturnType<typeof measured>[],
+			rows: Row["results"],
+			only = false,
+		) => {
+			const expected = expectedFor(["pt"], { perTitle: ["pt"] });
+			if (only && expected.qc) {
+				expected.muxings = [];
+				expected.qc.perTitleRenditionKeys = ["pt"];
+			}
+			return verdictOf(
+				run({
+					expected,
+					job: finishedJob,
+					gate: undefined,
+					perTitlePopulations: {
+						status: "complete",
+						results: rungs.map((r) => r.stream),
+						qc: rungs.map((r) => r.unit),
+						deliveryMuxings: [],
+					},
+					vmaf: finished(rows),
+				}),
+				"qc:results",
+			);
+		};
+		it.each([
+			true,
+			false,
+		])("recognises one legacy label per unique provider RESULT (QC only = %s)", (only) => {
+			expect(check([a, b], [b.row(), a.row()], only)).toBe("PASS");
+			expect(check([a, b], [a.row(a.unit.variant), b.row()], only)).toBe(
+				"PASS",
+			);
+			expect(check([a], [a.row(), a.row(a.unit.variant)], only)).toBe("FAIL");
+			expect(check([a], [a.row(), a.row()], only)).toBe("FAIL");
+			expect(check([a], [exactPerTitleResult("pt", "720")], only)).toBe("FAIL");
+			expect(check([a], [a.row("150000")], only)).toBe("FAIL");
+		});
+		it("requires complete variants when two captured RESULTs could claim the same short key", () => {
+			expect(check([a, sameHeight], [a.row(), sameHeight.row()])).toBe("FAIL");
+			expect(
+				check(
+					[a, sameHeight],
+					[a.row(), sameHeight.row(sameHeight.unit.variant)],
+				),
+			).toBe("FAIL");
+			expect(
+				check(
+					[a, sameHeight],
+					[a.row(a.unit.variant), sameHeight.row(sameHeight.unit.variant)],
+				),
+			).toBe("PASS");
+		});
+		it.each([
+			"streamId",
+			"muxingId",
+			"outputId",
+			"resolvedPath",
+		] as const)("rejects a short label with mismatched %s", (field) => {
+			expect(
+				check(
+					[a],
+					[
+						exactPerTitleResult("pt", "720", {
+							...a.providerResult,
+							[field]: "wrong",
+						}),
+					],
+				),
+			).toBe("FAIL");
+		});
+		it("does not pair a shortened label with a conflicting measured object", () => {
+			const row = a.row();
+			row.provenance.distorted.key = "analysis/720/150000/720/qc/delivery.mp4";
+			expect(check([a], [row])).toBe("FAIL");
+		});
+	});
+
 	it("FAILs a correctly labelled per-title VMAF row when exact provider provenance is missing", () => {
 		const population: PerTitleActualPopulations = {
 			status: "complete",

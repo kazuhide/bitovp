@@ -2164,7 +2164,11 @@ describe("createVmafProcessor", () => {
 					snapshots: { perTitleResults: snapshot(rungs) },
 				},
 			});
-		it("scores the fixed literal mirror even if the delivery MP4 under qc/ is listed first", async () => {
+		function fixedPlan(
+			mirrorPath: string,
+			deliveryPath: string,
+			filename: string,
+		) {
 			const plan = perTitlePlan();
 			plan.renditions = [
 				{
@@ -2184,11 +2188,15 @@ describe("createVmafProcessor", () => {
 					key: "mpt",
 					kind: "MP4",
 					streamKey: "vpt",
-					filename: "delivery.mp4",
-					destination: { outputKey: "origin", path: "media/{bitrate}/qc" },
+					filename,
+					destination: { outputKey: "origin", path: deliveryPath },
 				},
 			];
-			plan.qc = { vmaf: true, mirrorPath: "copies" };
+			plan.qc = { vmaf: true, mirrorPath };
+			return plan;
+		}
+		it("scores the fixed literal mirror even if the delivery MP4 under qc/ is listed first", async () => {
+			const plan = fixedPlan("copies", "media/{bitrate}/qc", "delivery.mp4");
 			const t = runCaptured(plan, written("s1", "copies"));
 			expect(
 				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
@@ -2201,6 +2209,59 @@ describe("createVmafProcessor", () => {
 				provenance: { providerResult: { muxingId: "s1-mirror" } },
 			});
 		});
+		it.each([
+			"capture",
+			"listing",
+		] as const)("only scores the pinned height in a %s when delivery uses the same name under a different height", async (source) => {
+			const plan = fixedPlan(
+				"media/{height}p/{bitrate}",
+				"media/720p/{bitrate}/qc",
+				"vpt.mp4",
+			);
+			const leg = (height: number) => ({
+				muxingId: `m-${height}`,
+				muxingType: "MP4",
+				filename: "vpt.mp4",
+				outputs: [
+					{
+						outputId: PROVIDER_OUTPUT_ID,
+						outputPath: `media/${height}p/150000/qc/`,
+					},
+				],
+				drm: [],
+			});
+			const withHeights = (...heights: number[]) =>
+				source === "capture"
+					? runCaptured(plan, {
+							...rung("s1", "", false),
+							muxings: heights.map(leg),
+						})
+					: setup({
+							plan,
+							listKeys: vi.fn(async () =>
+								heights.map((height) => ({
+									key: `media/${height}p/150000/qc/vpt.mp4`,
+								})),
+							),
+						});
+			const t = withHeights(720, 360);
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual(["media/360p/150000/qc/vpt.mp4"]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: "360p/150000" },
+			});
+			const missing = withHeights(720);
+			await expect(
+				missing.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/scored 0 of 1|no object under/i);
+			expect(missing.results).toEqual([]);
+			expect(missing.downloaded).toEqual([]);
+		});
+
 		it.each([
 			["analysis/{height}/{bitrate}", "360/150000", "360/240000"],
 			["analysis/{uuid}/{uuid}", "a_b/c", "a/b_c"],

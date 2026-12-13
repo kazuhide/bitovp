@@ -596,6 +596,33 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		});
 		return f;
 	}
+	it("does not open a same-name delivery file at a different height for a fixed Per-Title result", () => {
+		const f = perTitlePreviewFixture(true);
+		if (!f.encodingJob.plan.qc) throw Error("missing QC settings");
+		f.encodingJob.plan.qc.mirrorPath = "media/{height}p/{bitrate}";
+		const job = { ...f, params: { ...f.params, banding: true } };
+		const at = (height: number) => ({
+			...f.result,
+			renditionRef: {
+				renditionKey: "v360",
+				perTitleVariant: `${height}p/150000`,
+			},
+			provenance: {
+				distorted: {
+					...f.result.provenance.distorted,
+					key: `media/${height}p/150000/qc/v360.mp4`,
+				},
+			},
+		});
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview]) {
+			expect(resolve(job, at(360))).toMatchObject({
+				key: "media/360p/150000/qc/v360.mp4",
+			});
+			expect(resolve(job, at(720))).toEqual({
+				unavailableReason: "UNSUPPORTED_SOURCE",
+			});
+		}
+	});
 	it.each([
 		"copies",
 		"movie{cut}/copies",

@@ -13,4 +13,5 @@ import FileQc.ReviewFrames
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
 import FileQc.StagingWake
+import FileQc.SubtitleTiming
 import FileQc.VerdictAndGate

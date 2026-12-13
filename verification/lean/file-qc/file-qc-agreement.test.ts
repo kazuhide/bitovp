@@ -9,6 +9,10 @@ import {
 	stepReviewFrame,
 } from "../../../apps/web/src/app/qc/files/[id]/review-frames";
 import {
+	subtitleActive,
+	subtitleTiming,
+} from "../../../apps/web/src/app/qc/files/[id]/subtitle-timing";
+import {
 	type AdmCoverage,
 	checkAdmCoverage,
 } from "../../../apps/web/src/app/qc/files/adm/coverage";
@@ -114,8 +118,12 @@ type CompletedReport = {
 	findings: FileQcFinding[];
 };
 
+type WireInterval = { startMs: number; endMs: number };
+
 type InputByOperation = {
-	evidenceDurationMs: { startMs: number; endMs: number }[];
+	evidenceDurationMs: WireInterval[];
+	subtitleTiming: { cues: WireInterval[]; durationMs: number | null };
+	subtitleActive: { cue: WireInterval; ms: number };
 	reviewFrameStep: {
 		grid: FrameGrid;
 		startUs: number;
@@ -220,13 +228,18 @@ function decodeCheck({
 	};
 }
 
+function interval({ startMs, endMs }: WireInterval) {
+	return { from: startMs, to: endMs };
+}
+
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
 		case "evidenceDurationMs":
-			return evidenceDurationMs(entry.input.map(({ startMs, endMs }) => ({
-				from: startMs,
-				to: endMs,
-			})));
+			return evidenceDurationMs(entry.input.map(interval));
+		case "subtitleTiming":
+			return subtitleTiming(entry.input.cues.map(interval), entry.input.durationMs);
+		case "subtitleActive":
+			return subtitleActive(interval(entry.input.cue), entry.input.ms);
 		case "reviewFrameStep": {
 			const { grid, startUs, endUs, currentUs, direction } = entry.input;
 			const step = stepReviewFrame(
@@ -362,6 +375,73 @@ function evaluateInLean(
 	return result;
 }
 
+// Enumerate all start-ordered lists of up to four positive intervals.
+function* orderedIntervals(
+	limit: number,
+	intervals: WireInterval[] = [],
+): Generator<WireInterval[]> {
+	yield intervals;
+	if (intervals.length === 4) return;
+	for (let startMs = intervals.at(-1)?.startMs ?? 0; startMs < limit; startMs++) {
+		for (let endMs = startMs + 1; endMs <= limit; endMs++) {
+			yield* orderedIntervals(limit, [...intervals, { startMs, endMs }]);
+		}
+	}
+}
+
+test("subtitle flags agree with all other cue positions, including equal cues", () => {
+	const cases: Request[] = [];
+	const expected: ReturnType<typeof subtitleTiming>[] = [];
+	for (const cues of orderedIntervals(4)) {
+		for (const durationMs of [null, 1, 2, 3, 4, 5]) {
+			cases.push(request("subtitleTiming", { cues, durationMs }));
+			expected.push(cues.map((x, i) => ({
+				overlap: cues.some((y, j) => i !== j &&
+					Math.max(x.startMs, y.startMs) < Math.min(x.endMs, y.endMs)),
+				overrun: durationMs === null ? null : x.endMs > durationMs,
+			})));
+		}
+	}
+	assert.equal(cases.length, 12_762);
+	const good = { startMs: 1, endMs: 3 };
+	for (const input of [
+		{ cues: [good], durationMs: 0 },
+		{ cues: [good], durationMs: -1 },
+		{ cues: [{ startMs: -1, endMs: 1 }], durationMs: null },
+		{ cues: [good, { startMs: 1, endMs: 1 }], durationMs: null },
+		{ cues: [good, { startMs: 3, endMs: 1 }], durationMs: 2 },
+		{ cues: [good, { startMs: 0, endMs: 2 }], durationMs: 4 },
+	]) {
+		cases.push(request("subtitleTiming", input));
+		expected.push(null);
+	}
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.deepEqual(answers[i], expected[i], JSON.stringify(entry));
+		assert.deepEqual(evaluateInTypeScript(entry), expected[i], JSON.stringify(entry));
+	}
+});
+
+test("active subtitles agree with the set of covered integer milliseconds", () => {
+	const cases: Request[] = [];
+	const expected: boolean[] = [];
+	for (let startMs = -1; startMs <= 5; startMs++) {
+		for (let endMs = -1; endMs <= 5; endMs++) {
+			const ticks = new Set<number>();
+			if (startMs >= 0) {
+				for (let t = startMs; t < endMs; t++) ticks.add(t);
+			}
+			for (let ms = -1; ms <= 5; ms++) {
+				cases.push(request("subtitleActive", { cue: { startMs, endMs }, ms }));
+				expected.push(ticks.has(ms));
+			}
+		}
+	}
+	assert.equal(cases.length, 343);
+	assert.deepEqual(evaluateInLean(cases), expected);
+	assert.deepEqual(cases.map(evaluateInTypeScript), expected);
+});
+
 test("evidence duration matches the distinct covered milliseconds", () => {
 	type Intervals = InputByOperation["evidenceDurationMs"];
 	const cases: Request[] = [];
@@ -371,21 +451,13 @@ test("evidence duration matches the distinct covered milliseconds", () => {
 		expected.push(duration);
 	}
 
-	// All ordered lists up to four intervals with endpoints in [0, 5].
-	function enumerate(intervals: Intervals, earliest: number) {
+	for (const intervals of orderedIntervals(5)) {
 		const points = new Set<number>();
 		for (const { startMs, endMs } of intervals) {
 			for (let ms = startMs; ms < endMs; ms++) points.add(ms);
 		}
 		add(intervals, points.size);
-		if (intervals.length === 4) return;
-		for (let startMs = earliest; startMs < 5; startMs++) {
-			for (let endMs = startMs + 1; endMs <= 5; endMs++) {
-				enumerate([...intervals, { startMs, endMs }], startMs);
-			}
-		}
 	}
-	enumerate([], 0);
 	assert.equal(cases.length, 8_157);
 
 	const max = Number.MAX_SAFE_INTEGER;

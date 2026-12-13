@@ -42,6 +42,8 @@ positive denominator. Intervals use integer milliseconds and denote
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
 | `evidenceDurationMs` | Ordered array of half-open `[startMs, endMs)` intervals | Milliseconds in the union, zero for no intervals, or `null` for invalid bounds or ordering |
+| `subtitleTiming` | Ordered `cues` with `startMs` and `endMs`, plus nullable `durationMs` | Per-cue `overlap` and nullable `overrun`, or `null` for invalid cues or duration |
+| `subtitleActive` | One `cue` and an integer clock position `ms` | Whether the cue covers the position |
 | `reviewFrameStep` | `grid` with `num`, `den` and `count`, half-open `[startUs, endUs)`, `currentUs` and `direction` (−1 or 1) | Adjacent zero-based `index` and seek target `timeUs`, or `null` |
 | `pcmExtrema` | Array of signed integer PCM samples in one physical channel and display column | Observed `min` and `max`, or `null` for an empty column |
 | `pcmPeak` | Ordered signed integer PCM samples in one channel of the selected window | First signed `sample` with maximal magnitude and its zero-based `offset`, or `null` for an empty window |
@@ -185,6 +187,24 @@ in the proof. Both executables scan the intervals without expanding them
 into individual milliseconds. The running total fits the safe integer range.
 The agreement test independently enumerates covered points on a small
 timeline and checks large endpoints separately.
+
+## Subtitle timing
+
+Cues follow the evidence interval rules. A known duration must be a
+positive safe integer in milliseconds. A cue ending exactly at the duration
+fits. A later end gives `overrun: true`. With an unknown duration each
+overrun stays `null`. A cue is active at its start and inactive at its end.
+
+After validation, one pass compares each start with the greatest earlier
+end and each end with the next start. Lean proves for every position that
+the flag matches intersection with any other cue. Splitting by position
+preserves duplicates, so equal cues flag each other. Nested cues flag both
+sides and adjacent cues do not overlap. The agreement tests use all pairs
+of cue positions and independent sets of active milliseconds.
+
+These results cover the timing of normalized cues. File parsing and display
+are separate checks. The TypeScript tests also cover fractional playback
+positions between the integer timestamps accepted by the oracle.
 
 ## Video review
 

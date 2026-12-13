@@ -23,6 +23,9 @@ import { findingLabel } from "./review-label";
 import { ReviewOverlay } from "./review-overlay";
 import { type Reference, useReviewReference } from "./review-reference";
 import { Scrubber } from "./review-scrubber";
+import { SubtitleLane } from "./subtitle-lane";
+import { SubtitleReview } from "./subtitle-review";
+import type { SubtitleFile } from "./subtitle-track";
 
 const markerColor = {
 	INFO: "bg-zinc-400",
@@ -85,7 +88,27 @@ const Markers = memo(function Markers({
 	);
 });
 
+// The monitor and the graph must agree on the visible window, even if
+// changing the selected audio series changes its end while zoomed in.
+export function useReviewWindow(
+	selected: FileQcFindingItem | undefined,
+	durationMs: number,
+) {
+	const [zoom, setZoom] = useState(false);
+	const interval = useMemo(
+		() => intervalOf(selected, durationMs),
+		[selected, durationMs],
+	);
+	const domain = useMemo(
+		() => timeWindow(interval, durationMs, zoom),
+		[interval, durationMs, zoom],
+	);
+	return { interval, domain, zoom, setZoom };
+}
+
 type Props = {
+	view: ReturnType<typeof useReviewWindow>;
+	subtitles?: SubtitleFile;
 	reference?: Reference;
 	durationMs: number;
 	items: FileQcFindingItem[];
@@ -102,6 +125,8 @@ type Props = {
 };
 
 export function ReviewTimeline({
+	view,
+	subtitles,
 	reference,
 	durationMs,
 	items,
@@ -117,7 +142,7 @@ export function ReviewTimeline({
 	failed,
 }: Props) {
 	const { t } = useT();
-	const [zoom, setZoom] = useState(false);
+	const { interval, domain, zoom, setZoom } = view;
 	const compare = useReviewReference(reference);
 	const [metric, setMetric] = useState<Metric>("momentary");
 	const metrics: Metric[] = [];
@@ -127,16 +152,7 @@ export function ReviewTimeline({
 	const displayed = metrics.includes(metric)
 		? metric
 		: (metrics[0] ?? "momentary");
-	const interval = useMemo(
-		() => intervalOf(selected, durationMs),
-		[selected, durationMs],
-	);
-	const domain = useMemo(
-		() => timeWindow(interval, durationMs, zoom),
-		[interval, durationMs, zoom],
-	);
 	const span = domain.to - domain.from;
-	const ms = Math.max(domain.from, Math.min(cursor, domain.to));
 	const chart = data ? (
 		compare.audio ? (
 			<ReviewOverlay
@@ -144,12 +160,12 @@ export function ReviewTimeline({
 				output={data}
 				metric={displayed}
 				domain={domain}
-				cursor={ms}
+				cursor={cursor}
 				seek={seek}
 			/>
 		) : (
 			<Scrubber domain={domain} seek={seek}>
-				<ReviewChart data={data} domain={domain} cursor={ms} />
+				<ReviewChart data={data} domain={domain} cursor={cursor} />
 			</Scrubber>
 		)
 	) : null;
@@ -159,7 +175,7 @@ export function ReviewTimeline({
 	);
 	const windowed = timeWindow(interval, durationMs, true);
 	const canZoom = interval && (windowed.from > 0 || windowed.to < durationMs);
-	return (
+	const timeline = (
 		<section
 			aria-label={t("fileQc.studio.title")}
 			className="border-zinc-700 border-t bg-zinc-950 px-3 py-3 sm:px-4"
@@ -224,7 +240,7 @@ export function ReviewTimeline({
 							className="min-w-28 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-center font-mono text-emerald-300 text-sm tabular-nums"
 							aria-live="off"
 						>
-							{clock(ms)}
+							{clock(cursor)}
 						</output>
 					) : null}
 				</div>
@@ -255,9 +271,9 @@ export function ReviewTimeline({
 							min={domain.from}
 							max={domain.to}
 							step="1"
-							value={ms}
+							value={cursor}
 							aria-label={t("fileQc.studio.playhead")}
-							aria-valuetext={clock(ms)}
+							aria-valuetext={clock(cursor)}
 							onChange={(event) => seek(event.target.valueAsNumber)}
 							className="relative -left-2 block h-5 w-[calc(100%+1rem)] cursor-pointer appearance-none bg-transparent accent-emerald-400 focus-visible:outline-2 focus-visible:outline-emerald-400 [&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded [&::-moz-range-track]:bg-zinc-700 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded [&::-webkit-slider-runnable-track]:bg-zinc-700 [&::-webkit-slider-thumb]:-mt-1.5"
 						/>
@@ -268,6 +284,13 @@ export function ReviewTimeline({
 							domain={domain}
 							select={select}
 						/>
+						{subtitles?.track ? (
+							<SubtitleLane
+								track={subtitles.track}
+								domain={domain}
+								seek={seek}
+							/>
+						) : null}
 					</>
 				) : null}
 				{loading ? (
@@ -297,11 +320,27 @@ export function ReviewTimeline({
 						) : null}
 						<span
 							className="absolute inset-y-0 z-10 w-px bg-emerald-300/75"
-							style={{ left: `${position(ms, domain)}%` }}
+							style={{ left: `${position(cursor, domain)}%` }}
 						/>
 					</div>
 				) : null}
 			</div>
 		</section>
+	);
+	return (
+		<>
+			{timeline}
+			{subtitles ? (
+				<SubtitleReview
+					file={subtitles}
+					cursor={cursor}
+					timelineMs={durationMs}
+					seek={(at) => {
+						if (at < domain.from || at >= domain.to) setZoom(false);
+						seek(at);
+					}}
+				/>
+			) : null}
+		</>
 	);
 }

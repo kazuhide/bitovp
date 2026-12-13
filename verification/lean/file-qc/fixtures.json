@@ -100,5 +100,37 @@
     "operation": "evidenceDurationMs",
     "input": [{"startMs": 2, "endMs": 4}, {"startMs": 1, "endMs": 5}],
     "expected": null
+  },
+  {
+    "name": "A long cue overlaps both inner cues and unknown duration stays unknown",
+    "operation": "subtitleTiming",
+    "input": {
+      "durationMs": null,
+      "cues": [
+        {"startMs": 1, "endMs": 10},
+        {"startMs": 2, "endMs": 3},
+        {"startMs": 4, "endMs": 5}
+      ]
+    },
+    "expected": [
+      {"overlap": true, "overrun": null},
+      {"overlap": true, "overrun": null},
+      {"overlap": true, "overrun": null}
+    ]
+  },
+  {
+    "name": "Adjacent cues remain separate and only a late end overruns",
+    "operation": "subtitleTiming",
+    "input": {
+      "durationMs": 5,
+      "cues": [{"startMs": 2, "endMs": 5}, {"startMs": 5, "endMs": 6}]
+    },
+    "expected": [{"overlap": false, "overrun": false}, {"overlap": false, "overrun": true}]
+  },
+  {
+    "name": "A subtitle is inactive at its exclusive end",
+    "operation": "subtitleActive",
+    "input": {"cue": {"startMs": 3, "endMs": 5}, "ms": 5},
+    "expected": false
   }
 ]

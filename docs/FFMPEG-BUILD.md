@@ -4980,8 +4980,11 @@ done
 
 File QC probes the staged file with ffprobe before opening it in MediaInfo.
 The worker installs Debian MediaInfo 23.04 and uses a launcher with the pinned
-library. The launcher confines file reads to the staged input and denies
-network access. It requires Linux Landlock ABI 3 or later and reports a probe
+library. The Dockerfile and the Ubuntu CI job accept distribution packaging
+revisions of the specified upstream versions. This allows a security rebuild
+to replace an older revision on the mirror. Both run the compiled launcher
+with `--Version` to reject any unexpected MediaInfoLib version. The launcher
+confines file reads to the staged input and denies network access. It requires Linux Landlock ABI 3 or later and reports a probe
 failure if confinement cannot be established.
 
 ```dockerfile

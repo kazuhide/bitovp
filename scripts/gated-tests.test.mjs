@@ -2720,10 +2720,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		.match(/ && apt-get install -y --no-install-recommends ([^&]+) &&/)?.[1]
 		?.split(" ");
 	assert.deepEqual(
-		packages?.filter(
-			(name) => name.startsWith("mediainfo") || name.startsWith("libmediainfo"),
-		),
-		["mediainfo=23.04-1", "libmediainfo0v5=23.04+dfsg-1"],
+		packages?.filter((name) => /^['"]?(?:lib)?mediainfo/.test(name)),
+		["'mediainfo=23.04-*'", "'libmediainfo0v5=23.04+dfsg-*'"],
 	);
 	for (const check of [
 		" && /usr/bin/mediainfo --Version &&",
@@ -4838,7 +4836,7 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
 			"run: node scripts/gated-tests.mjs --clip-recovery",
 			"sudo apt-get update",
-			"sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2",
+			"sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'",
 			"mediainfo --Version",
 			'cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl',
 			'"$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version',
@@ -5572,7 +5570,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				"      - name: Install pinned MediaInfo for File QC fixtures\n" +
 				"        run: |\n" +
 				"          sudo apt-get update\n" +
-				"          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2\n" +
+				"          sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'\n" +
 				"          mediainfo --Version\n" +
 				'          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl\n' +
 				'          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version\n' +

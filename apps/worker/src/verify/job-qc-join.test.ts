@@ -4,7 +4,9 @@ import type {
 	PerTitleActualPopulations,
 	PooledMetrics,
 } from "@bitovp/core";
+import { compileExpectedArtefacts, encodingPlanSchema } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
+import base from "../../../../packages/core/src/plan/__fixtures__/vmaf-only-h264.plan.json";
 import type { VerificationReport } from "./engine";
 import { ReportBuilder } from "./engine";
 import type { AutoVmafRow } from "./job";
@@ -54,8 +56,54 @@ const exactPerTitleResult = (
 	},
 ) => ({
 	...result(renditionKey, 90, { perTitleVariant: variant }),
-	...(providerResult !== undefined ? { provenance: { providerResult } } : {}),
+	...(providerResult !== undefined
+		? {
+				provenance: {
+					providerResult,
+					distorted: {
+						bucket: "sample-output-bucket",
+						key: `${providerResult.resolvedPath}${renditionKey}.mp4`,
+					},
+				},
+			}
+		: {}),
 });
+
+function perTitleEvidence(path: string, only = false, fixed = false) {
+	const plan = encodingPlanSchema.parse({
+		...base,
+		renditions: [
+			{
+				key: "pt",
+				codec: "H264",
+				ingestKey: "video",
+				mode: fixed
+					? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE"
+					: "PER_TITLE_TEMPLATE",
+				height: fixed ? 720 : null,
+				bitrate: fixed ? 150000 : null,
+			},
+		],
+		muxings: [
+			{
+				key: "media",
+				kind: "MP4",
+				streamKey: "pt",
+				filename: "pt.mp4",
+				destination: { outputKey: "origin", path: "media/{uuid}" },
+			},
+		],
+		...(fixed ? { perTitle: { h264Configuration: {} } } : {}),
+		qc: { vmaf: true, only, mirrorPath: path },
+	});
+	return {
+		expected: compileExpectedArtefacts(plan),
+		perTitleMeasurement: {
+			plan,
+			providerOutputIds: { origin: "provider-origin" },
+		},
+	};
+}
 
 type Row = NonNullable<AutoVmafRow>;
 
@@ -328,7 +376,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 							muxingId: "m-a",
 							muxingType: "MP4",
 							filename: "pt.mp4",
-							outputId: "o-a",
+							outputId: "provider-origin",
 							resolvedPath: "out/360p_400000_a/qc/",
 						},
 					],
@@ -344,7 +392,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 							muxingId: "m-b",
 							muxingType: "MP4",
 							filename: "pt.mp4",
-							outputId: "o-b",
+							outputId: "provider-origin",
 							resolvedPath: "out/720p_1800000_b/qc/",
 						},
 					],
@@ -353,7 +401,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 			deliveryMuxings: [],
 		};
 		const exact = run({
-			expected: expectedFor(["pt"], { perTitle: ["pt"] }),
+			...perTitleEvidence("out/{height}p_{bitrate}_{uuid}"),
 			gate: undefined,
 			job: finishedJob,
 			perTitlePopulations: population,
@@ -361,13 +409,13 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 				exactPerTitleResult("pt", "360p_400000_a", {
 					streamId: "s-a",
 					muxingId: "m-a",
-					outputId: "o-a",
+					outputId: "provider-origin",
 					resolvedPath: "out/360p_400000_a/qc/",
 				}),
 				exactPerTitleResult("pt", "720p_1800000_b", {
 					streamId: "s-b",
 					muxingId: "m-b",
-					outputId: "o-b",
+					outputId: "provider-origin",
 					resolvedPath: "out/720p_1800000_b/qc/",
 				}),
 			]),
@@ -375,7 +423,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 		expect(verdictOf(exact, "qc:results")).toBe("PASS");
 
 		const wrong = run({
-			expected: expectedFor(["pt"], { perTitle: ["pt"] }),
+			...perTitleEvidence("out/{height}p_{bitrate}_{uuid}"),
 			gate: undefined,
 			job: finishedJob,
 			perTitlePopulations: population,
@@ -390,7 +438,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 		);
 
 		const duplicated = run({
-			expected: expectedFor(["pt"], { perTitle: ["pt"] }),
+			...perTitleEvidence("out/{height}p_{bitrate}_{uuid}"),
 			gate: undefined,
 			job: finishedJob,
 			perTitlePopulations: population,
@@ -426,7 +474,10 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 				...exactPerTitleResult("pt", label, providerResult),
 				provenance: {
 					providerResult,
-					distorted: { key: `${providerResult.resolvedPath}pt.mp4` },
+					distorted: {
+						bucket: "sample-output-bucket",
+						key: `${providerResult.resolvedPath}pt.mp4`,
+					},
 				},
 			});
 			return { stream, unit, providerResult, row };
@@ -439,14 +490,9 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 			rows: Row["results"],
 			only = false,
 		) => {
-			const expected = expectedFor(["pt"], { perTitle: ["pt"] });
-			if (only && expected.qc) {
-				expected.muxings = [];
-				expected.qc.perTitleRenditionKeys = ["pt"];
-			}
 			return verdictOf(
 				run({
-					expected,
+					...perTitleEvidence("analysis/{height}/{bitrate}/{height}", only),
 					job: finishedJob,
 					gate: undefined,
 					perTitlePopulations: {
@@ -472,6 +518,61 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 			expect(check([a], [a.row(), a.row()], only)).toBe("FAIL");
 			expect(check([a], [exactPerTitleResult("pt", "720")], only)).toBe("FAIL");
 			expect(check([a], [a.row("150000")], only)).toBe("FAIL");
+		});
+		it.each([
+			true,
+			false,
+		])("retains the original variant for a resolved fixed height and needs primary account evidence (only=%s)", (only) => {
+			const source = perTitleEvidence(
+				"analysis/{height}/{bitrate}/{height}",
+				only,
+				true,
+			);
+			const found = {
+				...source,
+				job: finishedJob,
+				gate: undefined,
+				perTitlePopulations: {
+					status: "complete" as const,
+					results: [a.stream],
+					qc: [a.unit],
+					deliveryMuxings: [],
+				},
+				vmaf: finished([a.row(a.unit.variant)]),
+			};
+			expect(verdictOf(run(found), "qc:results")).toBe("PASS");
+			expect(
+				verdictOf(
+					run({ ...found, perTitleMeasurement: undefined }),
+					"qc:results",
+				),
+			).toBe("FAIL");
+			expect(
+				verdictOf(
+					run({
+						...found,
+						perTitleMeasurement: {
+							...source.perTitleMeasurement,
+							providerOutputIds: {},
+						},
+					}),
+					"qc:results",
+				),
+			).toBe("FAIL");
+			const missing = run({
+				...found,
+				perTitlePopulations: { ...found.perTitlePopulations, results: [] },
+			});
+			expect(verdictOf(missing, "qc:results")).toBe("FAIL");
+			expect(missing.checks.find((c) => c.id === "qc:results")?.detail).toMatch(
+				/fixed template pt has no attributed provider RESULT/,
+			);
+			expect(
+				verdictOf(
+					run({ ...found, vmaf: finished([a.row("150000")]) }),
+					"qc:results",
+				),
+			).toBe("FAIL");
 		});
 		it("requires complete variants when two captured RESULTs could claim the same short key", () => {
 			expect(check([a, sameHeight], [a.row(), sameHeight.row()])).toBe("FAIL");
@@ -506,10 +607,71 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 				),
 			).toBe("FAIL");
 		});
-		it("does not pair a shortened label with a conflicting measured object", () => {
-			const row = a.row();
-			row.provenance.distorted.key = "analysis/720/150000/720/qc/delivery.mp4";
-			expect(check([a], [row])).toBe("FAIL");
+		it.each([
+			"short",
+			"canonical",
+		] as const)("checks the exact measured object for a %s label", (label) => {
+			const row = a.row(label === "short" ? undefined : a.unit.variant);
+			const { distorted } = row.provenance;
+			for (const changed of [
+				undefined,
+				null,
+				{},
+				{ key: distorted.key },
+				{ bucket: distorted.bucket },
+				{ ...distorted, key: "analysis/720/150000/720/qc/delivery.mp4" },
+				{ ...distorted, key: "analysis/360/150000/720/qc/pt.mp4" },
+				{ ...distorted, bucket: "another-bucket" },
+			]) {
+				expect(
+					check(
+						[a],
+						[{ ...row, provenance: { ...row.provenance, distorted: changed } }],
+					),
+				).toBe("FAIL");
+			}
+			expect(check([a], [row])).toBe("PASS");
+		});
+		it.each([
+			"short",
+			"canonical",
+		] as const)("requires a unique primary capture matching the %s label, not a delivery copy", (label) => {
+			const row = a.row(label === "short" ? undefined : a.unit.variant);
+			const original = a.unit.mirrors[0];
+			if (!original) throw new Error("Missing fixture capture");
+			const copy = { ...original, outputId: "provider-copy" };
+			const withMirrors = (...mirrors: typeof a.unit.mirrors) => ({
+				...a,
+				unit: { ...a.unit, mirrors },
+			});
+			for (const mirrors of [
+				[original, original],
+				[{ ...original, muxingId: "duplicate" }, original],
+				[{ ...original, filename: "delivery.mp4" }],
+				[{ ...original, streamId: "other" }],
+				[{ ...original, templateRendition: "other" }],
+			]) {
+				expect(check([withMirrors(...mirrors)], [row])).toBe("FAIL");
+			}
+			expect(check([withMirrors(copy, original)], [row])).toBe("PASS");
+			const copyRow = {
+				...row,
+				provenance: { ...row.provenance, providerResult: copy },
+			};
+			expect(check([withMirrors(copy, original)], [copyRow])).toBe("FAIL");
+			expect(check([withMirrors(copy)], [copyRow])).toBe("FAIL");
+		});
+		it("rejects matching capture and measurement labels that disagree with the resolved template", () => {
+			const variant = "720/160000/720";
+			const stale = { ...a, unit: { ...a.unit, variant } };
+			expect(check([stale], [a.row(variant)])).toBe("FAIL");
+			expect(check([stale], [a.row()])).toBe("FAIL");
+			const other = measured("a", "720", 150000);
+			other.providerResult.resolvedPath = "wrong/720/150000/720/qc/";
+			const mirror = other.unit.mirrors[0];
+			if (!mirror) throw new Error("Missing fixture capture");
+			mirror.resolvedPath = other.providerResult.resolvedPath;
+			expect(check([other], [other.row(other.unit.variant)])).toBe("FAIL");
 		});
 	});
 
@@ -529,7 +691,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 							muxingId: "m-720",
 							muxingType: "MP4",
 							filename: "pt.mp4",
-							outputId: "o-720",
+							outputId: "provider-origin",
 							resolvedPath: "out/720p_1800000_a/qc/",
 						},
 					],
@@ -538,7 +700,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 			deliveryMuxings: [],
 		};
 		const report = run({
-			expected: expectedFor(["pt"], { perTitle: ["pt"] }),
+			...perTitleEvidence("out/{height}p_{bitrate}_{uuid}"),
 			gate: undefined,
 			job: finishedJob,
 			perTitlePopulations: population,
@@ -560,7 +722,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 		const expectedProviderResult = {
 			streamId: "s-720",
 			muxingId: "m-720",
-			outputId: "o-720",
+			outputId: "provider-origin",
 			resolvedPath: "out/720p_1800000_a/qc/",
 		};
 		const population: PerTitleActualPopulations = {
@@ -584,7 +746,7 @@ describe("addQcMeasurementChecks — the shapes the audit measured", () => {
 			deliveryMuxings: [],
 		};
 		const report = run({
-			expected: expectedFor(["pt"], { perTitle: ["pt"] }),
+			...perTitleEvidence("out/{height}p_{bitrate}_{uuid}"),
 			gate: undefined,
 			job: finishedJob,
 			perTitlePopulations: population,
@@ -811,6 +973,9 @@ describe("the wiring, pinned by shape", () => {
 		expect(hygiene).toBeGreaterThan(-1);
 		expect(qc).toBeGreaterThan(hygiene);
 		expect(body).toContain("vmaf: await readAutoVmaf(options.prisma, job.id)");
+		expect(body).toMatch(
+			/perTitleMeasurement:\s*\{\s*plan,\s*providerOutputIds:\s*perTitleEvidence\.providerOutputIds/,
+		);
 	});
 
 	it("readAutoVmaf carries persisted result provenance into qc:results", async () => {

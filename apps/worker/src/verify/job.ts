@@ -17,7 +17,6 @@ import type {
 	ExpectedArtefacts,
 	PerTitleActualPopulations,
 	PerTitleActualQcUnit,
-	PerTitleProviderResult,
 	PerTitleResultsView,
 	PooledMetrics,
 	QcVerdict,
@@ -46,6 +45,10 @@ import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
 import { providerOutputIdsFromStepLog } from "../vmaf/provider-outputs";
 import { makeEngineDeps, probeFile } from "./adapters";
+import {
+	type PerTitleMeasurementEvidence,
+	perTitleMeasurementProof,
+} from "./per-title-measurement";
 import {
 	deliveryMirrorIncompleteReason,
 	type VerificationReport,
@@ -558,59 +561,6 @@ export async function readAutoVmaf(
 	});
 }
 
-function providerResultFromProvenance(
-	value: unknown,
-): PerTitleProviderResult | undefined {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		return undefined;
-	}
-	const providerResult = (value as { providerResult?: unknown }).providerResult;
-	if (
-		typeof providerResult !== "object" ||
-		providerResult === null ||
-		Array.isArray(providerResult)
-	) {
-		return undefined;
-	}
-	const candidate = providerResult as Record<string, unknown>;
-	if (
-		!["streamId", "muxingId", "outputId", "resolvedPath"].every(
-			(field) =>
-				typeof candidate[field] === "string" &&
-				(candidate[field] as string).length > 0,
-		)
-	) {
-		return undefined;
-	}
-	return {
-		streamId: candidate.streamId as string,
-		muxingId: candidate.muxingId as string,
-		outputId: candidate.outputId as string,
-		resolvedPath: candidate.resolvedPath as string,
-	};
-}
-
-function sameProviderResult(
-	a: PerTitleProviderResult,
-	b: PerTitleProviderResult,
-): boolean {
-	return (
-		a.streamId === b.streamId &&
-		a.muxingId === b.muxingId &&
-		a.outputId === b.outputId &&
-		a.resolvedPath === b.resolvedPath
-	);
-}
-
-function providerResultKey(value: PerTitleProviderResult): string {
-	return JSON.stringify([
-		value.streamId,
-		value.muxingId,
-		value.outputId,
-		value.resolvedPath,
-	]);
-}
-
 /**
  * The QC MEASUREMENT, joined to the report .
  *
@@ -642,6 +592,7 @@ export function addQcMeasurementChecks(
 		job: { status: string; qcOverriddenAt: Date | null };
 		/** Actual RESULT/QC units; present for every per-title verification. */
 		perTitlePopulations?: PerTitleActualPopulations;
+		perTitleMeasurement?: PerTitleMeasurementEvidence;
 		vmaf: AutoVmafRow;
 	},
 ): void {
@@ -773,6 +724,24 @@ export function addQcMeasurementChecks(
 					);
 				}
 			}
+			const required = new Set([
+				...(qc.requiredPerTitleRenditionKeys ?? []),
+				...found.expected.muxings
+					.filter(
+						(muxing) => muxing.perTitle && muxing.perTitleMode === "FIXED",
+					)
+					.map((muxing) => muxing.renditionKey),
+			]);
+			for (const key of required) {
+				if (
+					!exactPopulation.results.some(
+						(result) => result.templateRendition === key,
+					)
+				)
+					exactPopulationProblems.push(
+						`fixed template ${key} has no attributed provider RESULT`,
+					);
+			}
 			for (const streamId of qcByStream.keys()) {
 				if (!resultCounts.has(streamId)) {
 					exactPopulationProblems.push(
@@ -824,34 +793,12 @@ export function addQcMeasurementChecks(
 			if (!hasVariant && unitsByKey.has(key)) {
 				exactPopulationProblems.push("invalid provider RESULT rendition key");
 			}
-			const providerResult = providerResultFromProvenance(row.provenance);
+			// Only a unique shortened label can point at a canonical unit. Both
+			// forms then need the same provider and measured-object proof below.
 			const canonical = shortKeys.get(key);
-			if (hasVariant && canonical && !expectedSet.has(key) && providerResult) {
-				const unit = unitsByKey.get(canonical);
-				const filename = qc.mirrors.find(
-					(m) => m.renditionKey === renditionKey,
-				)?.filename;
-				const matches = unit?.mirrors.filter((m) =>
-					sameProviderResult(providerResult, m),
-				);
-				const distorted = (
-					row.provenance as { distorted?: { key?: unknown } | null }
-				).distorted;
-				// A legacy label can name only this exact captured object. Count
-				// the canonical key once so mixed old/new duplicate rows still fail.
-				if (
-					unit?.templateRendition === renditionKey &&
-					unit.streamId === providerResult.streamId &&
-					filename &&
-					matches?.length === 1 &&
-					matches[0]?.filename === filename &&
-					(distorted === undefined ||
-						distorted?.key === providerResult.resolvedPath + filename)
-				)
-					key = canonical;
-			}
+			if (hasVariant && canonical && !expectedSet.has(key)) key = canonical;
 			counts.set(key, (counts.get(key) ?? 0) + 1);
-			return { key, providerResult };
+			return { key, renditionKey, provenance: row.provenance };
 		});
 		const missing = [...expectedSet].filter((key) => !counts.has(key));
 		const extra = [...counts.keys()].filter((key) => !expectedSet.has(key));
@@ -864,27 +811,17 @@ export function addQcMeasurementChecks(
 		);
 		const provenanceProblems: string[] = [];
 		if (exactPopulation !== undefined && perTitleKeys.size > 0) {
+			const prove = perTitleMeasurementProof(qc, found.perTitleMeasurement);
 			const usedProviderResults = new Map<string, string>();
-			for (const { key: resultKey, providerResult } of measurements) {
+			for (const { key: resultKey, renditionKey, provenance } of measurements) {
 				const unit = unitsByKey.get(resultKey);
 				if (unit === undefined) continue;
-				if (providerResult === undefined) {
-					provenanceProblems.push(
-						`${resultKey} is missing exact provider RESULT provenance`,
-					);
+				const proof = prove(unit, renditionKey, provenance);
+				if (proof.problem) {
+					provenanceProblems.push(`${resultKey} ${proof.problem}`);
 					continue;
 				}
-				if (
-					!unit.mirrors.some((mirror) =>
-						sameProviderResult(providerResult, mirror),
-					)
-				) {
-					provenanceProblems.push(
-						`${resultKey} provenance does not match its provider QC mirror`,
-					);
-					continue;
-				}
-				const identityKey = providerResultKey(providerResult);
+				const identityKey = proof.identity;
 				const first = usedProviderResults.get(identityKey);
 				if (first !== undefined) {
 					provenanceProblems.push(
@@ -1450,7 +1387,15 @@ export async function verifyJob(
 				expected,
 				gate: plan.qc?.gate,
 				job: { status: String(job.status), qcOverriddenAt: job.qcOverriddenAt },
-				...(perTitlePopulations ? { perTitlePopulations } : {}),
+				...(perTitlePopulations && perTitleEvidence
+					? {
+							perTitlePopulations,
+							perTitleMeasurement: {
+								plan,
+								providerOutputIds: perTitleEvidence.providerOutputIds,
+							},
+						}
+					: {}),
 				vmaf: await readAutoVmaf(options.prisma, job.id),
 			});
 		}

@@ -219,8 +219,25 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				body.inputs[0].container = "template";
 				delete body.inputs[0].bucket;
 			}
-			if (triggerMode === "GCS_PUBSUB")
+			if (triggerMode === "GCS_PUBSUB") {
 				body.inputs[0].kind = "GCS_SERVICE_ACCOUNT";
+				const destination = await first.credential.create({
+					data: {
+						label: randomUUID(),
+						provider: "AZURE_BLOB",
+						config: { accountName: "deliveryacct" },
+						encryptedSecret: "synthetic-not-decrypted",
+					},
+				});
+				body.outputs = [
+					{
+						key: "origin",
+						kind: "AZURE",
+						container: "out",
+						credentialId: destination.id,
+					},
+				];
+			}
 			const preset = await first.preset.create({
 				data: { name: randomUUID(), kind: "FULL_PLAN", body },
 			});
@@ -356,6 +373,15 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			await controller.recoverEventRules();
 			expect(submitPlan).toHaveBeenCalledTimes(1);
 			expect(submitPlan.mock.calls[0]?.[0]).toMatchObject({
+				...(!azure && {
+					outputs: [
+						{
+							kind: "AZURE",
+							container: "out",
+							expectedAccountName: "deliveryacct",
+						},
+					],
+				}),
 				inputs: [
 					azure
 						? {

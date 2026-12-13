@@ -1308,6 +1308,10 @@ A watch folder creates VOD jobs automatically for input objects in a selected lo
 3. Configure the output prefix template. It must contain `{basename}` or `{uuid}`. Include `{uuid}` as well if inputs may share a name, and keep the expanded output outside the watched input range.
 4. Review the scope and create the rule. Rules created through the GUI are enabled immediately. With periodic checks, the first pass can detect existing input. To process new uploads, connect the event rule to [S3 and Lambda](./LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda) or [GCS Pub/Sub or Azure Event Grid](./LIBRARY-AND-ADMIN.md#gcs-pubsub-and-azure-event-grid).
 
+Choose a single file for all audio and video tracks. Embedded captions are supported. Submit Dolby or HDR10+ streams, external subtitles, watermark images and prepared timelines as manual VOD jobs.
+
+The QC mirror folder also sits under the output prefix. Each Azure output is bound to the storage account resolved at submission, including jobs watching S3 or GCS.
+
 The default periodic check interval is 120 seconds. An object becomes a processing candidate after its key, size, and last-modified time remain the same across 2 observations. Each sweep examines up to 500 objects and resumes on the next sweep, so large collections or connection errors can delay detection.
 
 Open a rule to review detection status, linked jobs, and errors. Monitoring does not move input files or write processed markers. Disabling a rule stops new detection and submission; stopping jobs already created requires a separate job stop action.

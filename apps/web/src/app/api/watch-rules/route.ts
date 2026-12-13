@@ -113,9 +113,10 @@ export async function POST(req: Request) {
 			// which can move outputPrefixTemplate under the watched prefix.
 			...watchSelfIntersectionIssues(preset.body, {
 				...data,
-				azureOutputAccounts: azureAccountName
-					? await watchAzureOutputAccounts(ctx.prisma, preset.body)
-					: undefined,
+				azureOutputAccounts: await watchAzureOutputAccounts(
+					ctx.prisma,
+					preset.body,
+				),
 			}),
 		];
 		if (templateIssues.length > 0) {

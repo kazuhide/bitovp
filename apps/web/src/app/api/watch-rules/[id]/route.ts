@@ -1,4 +1,4 @@
-import { watchSelfIntersectionIssues } from "@bitovp/core";
+import { watchSelfIntersectionIssues, watchTemplateIssues } from "@bitovp/core";
 import { watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -124,6 +124,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				where: { id },
 				select: {
 					credentialId: true,
+					credential: { select: { provider: true } },
 					azureAccountName: true,
 					bucket: true,
 					prefix: true,
@@ -133,16 +134,19 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			if (!rule) {
 				return jsonError(404, "Not found");
 			}
-			const issues = watchSelfIntersectionIssues(rule.preset.body, {
-				credentialId: rule.credentialId,
-				azureAccountName: rule.azureAccountName,
-				azureOutputAccounts: rule.azureAccountName
-					? await watchAzureOutputAccounts(ctx.prisma, rule.preset.body)
-					: undefined,
-				bucket: rule.bucket,
-				prefix: rule.prefix,
-				outputPrefixTemplate: patch.outputPrefixTemplate,
-			});
+			const issues = [
+				...watchTemplateIssues(rule.preset.body, {
+					credentialProvider: rule.credential.provider,
+				}),
+				...watchSelfIntersectionIssues(rule.preset.body, {
+					...rule,
+					azureOutputAccounts: await watchAzureOutputAccounts(
+						ctx.prisma,
+						rule.preset.body,
+					),
+					outputPrefixTemplate: patch.outputPrefixTemplate,
+				}),
+			];
 			if (issues.length > 0) {
 				return jsonError(422, "Preset cannot serve as a watch template", {
 					issues,

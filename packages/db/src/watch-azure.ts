@@ -8,14 +8,14 @@ export function azureWatchAccountName(config: unknown): string | null {
 		: null;
 }
 
-/** Only named tenant credentials can prove that equal container names are distinct. */
+/** Resolve every Azure output in this tenant, independent of the watched input. */
 export async function watchAzureOutputAccounts(
 	prisma: Pick<AppPrismaClient, "credential">,
 	body: unknown,
 ) {
 	const accounts = new Map<string, string>();
 	const plan = encodingPlanSchema.safeParse(body);
-	if (!plan.success || plan.data.inputs[0]?.kind !== "AZURE") return accounts;
+	if (!plan.success) return accounts;
 	const ids = plan.data.outputs.flatMap((output) =>
 		output.kind === "AZURE" ? [output.credentialId] : [],
 	);

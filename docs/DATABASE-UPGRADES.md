@@ -271,7 +271,11 @@ test restore. Apply the pending migrations with the administrative wrapper.
 Advance Web and all Workers together. Verify their release identity, migration
 history, queue connections and application health. Check that existing S3
 rules retain their activation state and upload history before resuming
-delivery. Introduce GCS and Azure subscriptions only after the cutover.
+delivery. Review existing presets for [single-object source and output
+requirements](./user-guide/LIBRARY-AND-ADMIN.md#watch-folders). A fixed
+source or an unresolved Azure output now prevents submission. An explicit
+QC mirror folder moves under the rendered output prefix for new jobs.
+Introduce GCS and Azure subscriptions only after the cutover.
 
 For rollback, keep delivery paused and use compatible workers to settle any
 pending cloud receipts. Older versions cannot read the new modes or account

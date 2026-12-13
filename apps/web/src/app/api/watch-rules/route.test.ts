@@ -201,6 +201,78 @@ describe("POST /api/watch-rules", () => {
 		});
 	});
 
+	it("requires an Azure output account even when watching GCS uploads", async () => {
+		const outputId = "00000000-0000-4000-8000-0000000000e3";
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [{ ...VALID_PLAN.inputs[0], kind: "GCS_SERVICE_ACCOUNT" }],
+				outputs: [
+					{
+						key: "origin",
+						kind: "AZURE",
+						container: "delivery",
+						credentialId: outputId,
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "GCS_SERVICE_ACCOUNT",
+		});
+		const create = () => POST(post(body({ triggerMode: "GCS_PUBSUB" })));
+		credentialFindMany.mockResolvedValue([]);
+		const rejected = await create();
+		expect(rejected.status).toBe(422);
+		expect(await rejected.json()).toMatchObject({
+			details: { issues: [{ code: "CREDENTIAL_PROVIDER" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+		credentialFindMany.mockResolvedValue([
+			{ id: outputId, config: { accountName: "deliveryacct" } },
+		]);
+		expect((await create()).status).toBe(201);
+	});
+
+	it("rejects a fixed Dolby video path even when it matches the original Azure audio source", async () => {
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [
+					{
+						key: "main",
+						kind: "AZURE",
+						container: "source",
+						credentialId: CRED_ID,
+					},
+				],
+				ingest: [VALID_PLAN.ingest[1]],
+				dolbyStreams: [
+					{
+						kind: "VISION",
+						key: "video",
+						inputKey: "main",
+						videoInputPath: VALID_PLAN.ingest[1].inputPath,
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "AZURE_BLOB",
+			config: { accountName: "sourceacct" },
+		});
+		const result = await POST(post(body({ triggerMode: "AZURE_EVENT_GRID" })));
+		expect(result.status).toBe(422);
+		expect(await result.json()).toMatchObject({
+			details: { issues: [{ code: "UNSUPPORTED_SOURCE" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+	});
+
 	it("refuses a watch preset with fixed HDR10+ video and JSON before saving the rule", async () => {
 		presetFindUnique.mockResolvedValue({
 			kind: "FULL_PLAN",

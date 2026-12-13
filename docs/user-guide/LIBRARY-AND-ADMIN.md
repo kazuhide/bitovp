@@ -268,11 +268,24 @@ the watched input prefix to avoid processing generated output. A periodic scan
 matches the exact prefix text. For example, `in` includes `in-out/`, while
 `in/` excludes it. Event rules add the trailing slash for you.
 
+Use one media object for every ingest track. Embedded captions from that
+object are supported. Submit Dolby or HDR10+ streams, sidecars, image
+watermarks, prepared timelines and other fixed sources as manual VOD jobs.
+The rule checks the template at creation and the worker checks it again
+before submission.
+
+Use `{uuid}` in the output prefix if uploads can share a basename. All
+destinations, including an explicit QC mirror folder, are relative to that
+prefix. For example, `out/{uuid}` and a QC mirror folder of `measurements`
+produce `out/<uuid>/measurements/qc/`. Avoid dot segments and encoded path
+separators in output folders and filenames.
+
 An Azure rule keeps the storage account name selected at creation. Credential
 rotation can replace the key for that account. To watch a different account,
 disable the previous rule and review which uploads a new rule would detect.
-A queued job stops before creating its Azure input or output if the corresponding
-bound account has changed.
+The worker records the account for every Azure output when it queues a job,
+including delivery mirrors and jobs watching S3 or GCS. A queued job stops
+before creating an Azure input or output if its bound account has changed.
 
 Periodic checks are the default. The worker lists objects every 120 seconds
 with the default settings and treats matching key, size, and modification time

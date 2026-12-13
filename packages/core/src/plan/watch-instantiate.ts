@@ -1,6 +1,7 @@
 import { providersForIoKind } from "../credentials/io-kind-providers";
 import type { CredentialProviderId } from "../credentials/schemas";
 import { CREDENTIAL_PROVIDER_BROWSABLE } from "../credentials/schemas";
+import { collectDestinationPaths } from "./destinations";
 import {
 	type EncodingPlan,
 	encodingPlanSchema,
@@ -35,11 +36,75 @@ export type WatchTemplateIssue = {
 		| "HDR10_PLUS_SIDECAR"
 		| "CAPTION_SOURCE"
 		| "VERIFIED_AUDIO_SOURCE"
+		| "UNSUPPORTED_SOURCE"
+		| "OUTPUT_PATH"
 		| "SELF_INTERSECTION"
 		| "INPUT_KIND"
 		| "CREDENTIAL_PROVIDER";
 	message: string;
 };
+
+// A provider or URL layer may normalize dot segments, encoded separators or
+// a backslash. Never rely on the literal prefix check for such a path.
+function safeWatchPath(path: string) {
+	return (
+		!/^[a-z][a-z0-9+.-]*:|[\p{Cc}\\?#]|%(?:00|25|2e|2f|5c)/iu.test(path) &&
+		path.split("/").every((segment) => segment !== "." && segment !== "..")
+	);
+}
+
+function outputPathIssue(): WatchTemplateIssue {
+	return {
+		code: "OUTPUT_PATH",
+		message:
+			"Watch outputs must stay under the per-object prefix. Use relative paths without traversal or encoded separators.",
+	};
+}
+
+function hasUnsafeWatchOutput(plan: EncodingPlan) {
+	// A destination is a directory. The encoder also appends filenames,
+	// segment patterns and child playlists from the surrounding plan.
+	const directories = [
+		...collectDestinationPaths(plan),
+		plan.qc?.mirrorPath ?? "",
+	];
+	if (directories.some((path) => !safeWatchPath(path))) return true;
+	const files = [
+		...plan.muxings,
+		...plan.manifests,
+		...plan.thumbnails,
+		...plan.sprites,
+		...plan.renditions,
+		...plan.renditions.flatMap((r) => (r.hlsMedia ? [r.hlsMedia] : [])),
+		plan.aiSceneAnalysis?.assetDescription ?? {},
+	];
+	const names = new Set([
+		"filename",
+		"pattern",
+		"spriteName",
+		"vttName",
+		"segmentNaming",
+		"segmentNamingTemplate",
+		"initSegmentName",
+		"initSegmentNameTemplate",
+		"manifestName",
+		"serverManifestName",
+		"clientManifestName",
+		"audioMediaUri",
+		"audioGroupId",
+		"uri",
+		"hlsVariantLabel",
+		"groupId",
+	]);
+	return files.some((file) =>
+		Object.entries(file).some(
+			([key, value]) =>
+				names.has(key) &&
+				typeof value === "string" &&
+				(value.startsWith("/") || !safeWatchPath(value)),
+		),
+	);
+}
 
 /**
  * The rendered output is a directory. Its child paths always follow a slash.
@@ -105,6 +170,7 @@ export function watchSelfIntersectionIssues(
 		// NOT_A_PLAN is watchTemplateIssues' to report; do not double-report.
 		return [];
 	}
+	if (!safeWatchPath(rule.outputPrefixTemplate)) return [outputPathIssue()];
 	return watchOutputIntersectionIssues(
 		parsed.data,
 		rule,
@@ -137,10 +203,30 @@ function watchOutputIntersectionIssues(
 	// LIST uses the literal prefix (e.g. "out" also selects "outtakes/").
 	// Event rules already store their folder's trailing slash.
 	const watched = rule.prefix;
-	if (!(head.startsWith(watched) || watched.startsWith(head))) return [];
+	const overlaps = head.startsWith(watched) || watched.startsWith(head);
 	const source = namespace(plan.inputs[0]?.kind ?? "");
 	const issues: WatchTemplateIssue[] = [];
+	const accounts: WatchTemplateIssue[] = [];
 	for (const output of plan.outputs) {
+		// Bind every Azure destination, including fan-out mirrors. Cross-cloud
+		// and disjoint-prefix jobs still need the account held through dispatch.
+		if (output.kind === "AZURE") {
+			const account = rule.azureOutputAccounts?.get(output.credentialId);
+			if (
+				!account ||
+				!/^[a-z0-9]{3,24}$/.test(account) ||
+				(output.expectedAccountName &&
+					output.expectedAccountName !== account) ||
+				(output.credentialId === rule.credentialId &&
+					account !== rule.azureAccountName)
+			) {
+				accounts.push({
+					code: "CREDENTIAL_PROVIDER",
+					message: `Azure output "${output.key}" needs a resolved storage account matching its credential and preset.`,
+				});
+			}
+		}
+		if (!overlaps) continue;
 		const target = namespace(output.kind);
 		if (source && target && source !== target) continue;
 		if ("bucket" in output) {
@@ -165,7 +251,7 @@ function watchOutputIntersectionIssues(
 			message: `Output "${output.key}" writes to the same storage this rule watches (${rule.bucket}/${watched || "<whole bucket>"}), so every encode's own output would be discovered as a new source and encoded again — an unbounded, billable loop. Point the preset's output at a different bucket or prefix.`,
 		});
 	}
-	return issues;
+	return issues.length ? issues : accounts;
 }
 
 /** Each event mode must support a strong object identity check via HEAD. */
@@ -239,6 +325,42 @@ export function watchTemplateIssues(
 			message: `Watch templates need exactly ONE input (found ${parsed.data.inputs.length}) — substitution has no unambiguous target otherwise`,
 		});
 	}
+	const plan = parsed.data;
+	// Substitution only covers media ingest and captions embedded in that
+	// same object. Moving the storage input would leave the other paths
+	// pointing at old assets in the watched location.
+	if (
+		(plan.inputs.length === 1 &&
+			plan.ingest.some(
+				(stream) =>
+					stream.inputKey !== plan.inputs[0]?.key ||
+					stream.inputPath !== plan.ingest[0]?.inputPath,
+			)) ||
+		plan.inputTimelinePreparation ||
+		plan.fileStreams.length ||
+		plan.dolbyStreams.length ||
+		plan.filters.some((filter) => "inputKey" in filter) ||
+		plan.renditions.some((r) => "burnInSrt" in r && r.burnInSrt) ||
+		plan.supplements?.some((item) => "inputKey" in item) ||
+		plan.manifests.some(
+			(manifest) =>
+				(manifest.kind === "HLS" &&
+					manifest.detailed?.additionalMedia?.some(
+						(media) => media.type === "VTT",
+					)) ||
+				(manifest.kind === "DASH" &&
+					manifest.detailed?.additionalRepresentations?.some(
+						(media) => media.type === "VTT",
+					)),
+		)
+	) {
+		issues.push({
+			code: "UNSUPPORTED_SOURCE",
+			message:
+				"Watch discovery can replace one media object and its embedded captions. Submit templates with fixed, prepared or additional sources as VOD jobs.",
+		});
+	}
+	if (hasUnsafeWatchOutput(plan)) issues.push(outputPathIssue());
 	if (parsed.data.hdr10PlusStreams.length) {
 		issues.push({
 			code: "HDR10_PLUS_SIDECAR",
@@ -418,21 +540,6 @@ export function instantiateWatchPlan(
 			],
 		};
 	}
-	for (const output of template.outputs) {
-		if (output.kind !== "AZURE" || !output.expectedAccountName) continue;
-		const expected = input.rule.azureOutputAccounts?.get(output.credentialId);
-		if (expected && output.expectedAccountName !== expected)
-			return {
-				ok: false,
-				issues: [
-					{
-						code: "CREDENTIAL_PROVIDER",
-						message:
-							"The Azure output account changed since this preset was saved.",
-					},
-				],
-			};
-	}
 	const outputPrefix = renderWatchOutputPrefix(
 		input.rule.outputPrefixTemplate,
 		{
@@ -442,6 +549,8 @@ export function instantiateWatchPlan(
 			uuid: input.uuid,
 		},
 	);
+	if (!outputPrefix || !safeWatchPath(outputPrefix))
+		return { ok: false, issues: [outputPathIssue()] };
 	const outputIssues = watchOutputIntersectionIssues(
 		template,
 		input.rule,
@@ -453,6 +562,10 @@ export function instantiateWatchPlan(
 		template,
 		outputPrefix,
 	) as unknown as EncodingPlan;
+	// The compiler derives QC mirror files from this optional override
+	// instead of a destination object, so the structural rebase misses it.
+	if (rebased.qc?.mirrorPath !== undefined)
+		rebased.qc.mirrorPath = `${outputPrefix}/${rebased.qc.mirrorPath.replace(/^\/+/, "")}`;
 	const candidate = {
 		...rebased,
 		name: file,

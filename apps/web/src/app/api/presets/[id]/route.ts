@@ -187,7 +187,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 					credential: { select: { provider: true } },
 				},
 			});
-			const azureOutputAccounts = watchers.some((rule) => rule.azureAccountName)
+			const azureOutputAccounts = watchers.length
 				? await watchAzureOutputAccounts(ctx.prisma, parsed.data.plan)
 				: undefined;
 			for (const rule of watchers) {
@@ -198,7 +198,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				if (issues.length > 0) {
 					return jsonError(
 						422,
-						`This preset is the template for watch rule "${rule.name}", and the edit would make its outputs land where that rule watches`,
+						`Watch rule "${rule.name}" cannot use these output settings. ${issues[0]?.message}`,
 						{ issues },
 					);
 				}

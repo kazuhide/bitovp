@@ -438,9 +438,10 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		let submitted = 0;
 		let errors = 0;
 		const eventMode = rule.triggerMode !== "POLL";
-		const azureOutputAccounts = rule.azureAccountName
-			? await watchAzureOutputAccounts(deps.prisma, rule.preset.body)
-			: undefined;
+		const azureOutputAccounts = await watchAzureOutputAccounts(
+			deps.prisma,
+			rule.preset.body,
+		);
 		const templateIssues = watchSelfIntersectionIssues(rule.preset.body, {
 			...rule,
 			azureOutputAccounts,
@@ -457,15 +458,6 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					reason: RESERVED_EDITING_OUTPUT_REASON,
 				});
 				continue;
-			}
-			if (candidate && templateIssues.length === 0) {
-				// HEAD does not reserve capacity. Leave transient failures in the
-				// durable STABLE inbox so the wake pump can retry them.
-				const verification = await verifyEventCandidate(rule, candidate);
-				if (verification) {
-					errors += await finishUnsubmittedObject(rule, object, verification);
-					continue;
-				}
 			}
 			const instantiated = instantiateWatchPlan({
 				presetBody: rule.preset.body,
@@ -491,6 +483,15 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					reason: issues.map((issue) => issue.message).join("; "),
 				});
 				continue;
+			}
+			if (candidate) {
+				// HEAD does not reserve capacity. Leave transient failures in the
+				// durable STABLE inbox so the wake pump can retry them.
+				const verification = await verifyEventCandidate(rule, candidate);
+				if (verification) {
+					errors += await finishUnsubmittedObject(rule, object, verification);
+					continue;
+				}
 			}
 			try {
 				const provenance = {

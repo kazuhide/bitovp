@@ -1,3 +1,4 @@
+import { samplePresetPlan } from "@bitovp/core/presets";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -101,9 +102,24 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		expect(ruleUpdateMany).not.toHaveBeenCalled();
 	});
 
-	it("accepts a template carrying {uuid}", async () => {
-		const res = await patch({ outputPrefixTemplate: "watch/{uuid}" });
-		expect(res.status).toBe(200);
+	it("checks the stored preset before accepting a new output prefix", async () => {
+		const rule = {
+			...RULE,
+			credential: { provider: "AWS_S3" },
+			credentialId: RULE_ID,
+			bucket: "hot",
+			prefix: "in/",
+		};
+		const body = samplePresetPlan("fixed-bitrate-hls-on-aws");
+		const edit = () => patch({ outputPrefixTemplate: "watch/{uuid}" });
+		ruleFindUnique.mockResolvedValueOnce({
+			...rule,
+			preset: { body: { ...body, qc: { vmaf: true, mirrorPath: "../in" } } },
+		});
+		expect((await edit()).status).toBe(422);
+		expect(ruleUpdateMany).not.toHaveBeenCalled();
+		ruleFindUnique.mockResolvedValueOnce({ ...rule, preset: { body } });
+		expect((await edit()).status).toBe(200);
 	});
 
 	it("enabling a reset-disarmed rule REFUSES without the acknowledgement (ledger #132)", async () => {

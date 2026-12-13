@@ -411,6 +411,67 @@ it("refuses an already saved S3 polling loop before dispatch even when the outpu
 	});
 });
 
+it("refuses stored presets with fixed video or output traversal before a billable submission", async () => {
+	for (const change of [
+		{
+			dolbyStreams: [
+				{
+					key: "dv",
+					kind: "VISION",
+					inputKey: "main",
+					videoInputPath: PRESET_BODY.ingest[0].inputPath,
+				},
+			],
+		},
+		{ qc: { vmaf: true, mirrorPath: "../../in" } },
+	]) {
+		const rule = makeRule({
+			preset: { body: { ...PRESET_BODY, ...change }, revision: 1 },
+		});
+		const store = makeStore([rule], [stableRow({ objectKey: "in/fresh.mp4" })]);
+		const { sweep, submitPlan } = makeSweep(store);
+		await sweep();
+		expect(submitPlan).not.toHaveBeenCalled();
+		expect(store.objects[0]?.state).toBe("ERROR");
+	}
+});
+
+it("resolves every Azure output on a non-Azure poller and refuses missing or changed accounts", async () => {
+	const outputId = "00000000-0000-4000-8000-0000000000ab";
+	const body = structuredClone(PRESET_BODY);
+	body.outputs = [
+		{
+			key: "origin",
+			kind: "AZURE",
+			container: "delivery",
+			credentialId: outputId,
+			expectedAccountName: "deliveryacct",
+		},
+	];
+	for (const accountName of [null, "replacement", "deliveryacct"]) {
+		const rule = makeRule({ preset: { body, revision: 2 } });
+		const store = makeStore([rule], [stableRow({ objectKey: "in/fresh.mp4" })]);
+		const findMany = vi.fn(async () =>
+			accountName ? [{ id: outputId, config: { accountName } }] : [],
+		);
+		Object.assign(store.prisma, { credential: { findMany } });
+		const { sweep, submitPlan } = makeSweep(store);
+		await sweep();
+		expect(findMany).toHaveBeenCalledWith({
+			where: { id: { in: [outputId] }, provider: "AZURE_BLOB" },
+			select: { id: true, config: true },
+		});
+		if (accountName === "deliveryacct") {
+			expect(submitPlan.mock.calls[0]?.[0]).toMatchObject({
+				outputs: [{ kind: "AZURE", expectedAccountName: "deliveryacct" }],
+			});
+		} else {
+			expect(submitPlan).not.toHaveBeenCalled();
+			expect(store.objects[0]?.state).toBe("ERROR");
+		}
+	}
+});
+
 it("checks the Azure poller's source account while listing and keeps that binding on the queued input", async () => {
 	const body = structuredClone(PRESET_BODY);
 	body.inputs = [

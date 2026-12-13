@@ -7,6 +7,7 @@ export type FilenameLanguage = {
 	end: number;
 	literal?: string;
 	repeatedNumber?: RepeatedNumber;
+	repeatedResult?: ResultPiece[];
 };
 const DIGITS = "0123456789";
 const HEX_DIGITS = `${DIGITS}abcdefABCDEF`;
@@ -176,6 +177,119 @@ export function isValidInitSegmentNameTemplate(template: string): boolean {
 
 export type FilenameMembership = "MATCH" | "NO_MATCH" | "UNVERIFIED";
 
+type ResultPiece = string | { variable: string };
+
+function resultPieces(parts: readonly FilenamePart[], uuidOnly = false) {
+	const pieces: ResultPiece[] = [];
+	const variables = new Set<string>();
+	let repeated = false;
+	const pattern = uuidOnly
+		? /\{uuid\}/g
+		: new RegExp(perTitleDirectoryVariable.source, "g");
+	for (const part of parts) {
+		let offset = 0;
+		if (part.perTitleDirectoryTokens) {
+			for (const { 0: variable, index } of part.value.matchAll(pattern)) {
+				if (index > offset) pieces.push(part.value.slice(offset, index));
+				if (variables.has(variable)) repeated = true;
+				variables.add(variable);
+				pieces.push({ variable });
+				offset = index + variable.length;
+			}
+		}
+		if (offset < part.value.length) pieces.push(part.value.slice(offset));
+	}
+	return { pieces, repeated };
+}
+
+/** A result has one value per field even when fields are adjacent. Only a
+ * previously unseen field recurses (at most four). Bound the work across all
+ * possible splits rather than relying on regex backtracking for object keys. */
+function matchResult(
+	pieces: readonly ResultPiece[],
+	key: string,
+	mode: "opaque" | "resolved" | "diagnostic",
+): FilenameMembership {
+	const bindings = new Map<string, string>();
+	let remaining = 50_000;
+	function visit(index: number, offset: number): FilenameMembership {
+		for (let i = index; i < pieces.length; i++) {
+			const piece = pieces[i];
+			if (!piece) continue;
+			const resolved =
+				typeof piece === "string"
+					? piece
+					: (bindings.get(piece.variable) ?? piece);
+			if (typeof resolved === "string") {
+				remaining -= resolved.length;
+				if (remaining < 0) return "UNVERIFIED";
+				if (!key.startsWith(resolved, offset)) return "NO_MATCH";
+				offset += resolved.length;
+				continue;
+			}
+
+			const { variable } = resolved;
+			const next = pieces[i + 1];
+			const diagnostic =
+				mode === "diagnostic" && key.startsWith(variable, offset);
+			for (let end = offset + 1; end <= key.length; end++) {
+				if (--remaining < 0) return "UNVERIFIED";
+				if (diagnostic) end = offset + variable.length;
+				else {
+					const c = key.charAt(end - 1);
+					if (
+						variable === "{uuid}"
+							? c === "/" || (mode !== "opaque" && (c === "{" || c === "}"))
+							: !DIGITS.includes(c)
+					)
+						break;
+				}
+				if (
+					next === undefined
+						? end === key.length
+						: typeof next !== "string" || key[end] === next[0]
+				) {
+					remaining -= end - offset;
+					if (remaining < 0) return "UNVERIFIED";
+					bindings.set(variable, key.slice(offset, end));
+					const result = visit(i + 1, end);
+					bindings.delete(variable);
+					if (result !== "NO_MATCH") return result;
+				}
+				if (diagnostic) break;
+			}
+			return "NO_MATCH";
+		}
+		return offset === key.length ? "MATCH" : "NO_MATCH";
+	}
+	return visit(0, 0);
+}
+
+/** The VOD verifier may need to diagnose a provider that wrote the literal
+ * placeholder. Such a path is never proof of a resolved rendition. */
+export function createResultDirectoryMatcher(
+	path: string,
+	mode: true | "uuid",
+) {
+	const { pieces } = resultPieces(
+		[
+			{
+				value: path,
+				policyTokens: false,
+				randomTokens: false,
+				perTitleDirectoryTokens: true,
+			},
+		],
+		mode === "uuid",
+	);
+	return (directory: string, includeUnexpanded = false) =>
+		matchResult(
+			pieces,
+			directory,
+			includeUnexpanded ? "diagnostic" : "resolved",
+		);
+}
+
 function matchFilename(
 	language: FilenameLanguage | undefined,
 	filename: string,
@@ -207,7 +321,11 @@ function matchFilename(
 	}
 	// Every state can reach the accepting state by consuming the remaining
 	// literals and tokens, so a prefix needs only one surviving state.
-	return prefix || active.has(language.end) ? "MATCH" : "NO_MATCH";
+	if (prefix) return "MATCH";
+	if (!active.has(language.end)) return "NO_MATCH";
+	return language.repeatedResult
+		? matchResult(language.repeatedResult, filename, "opaque")
+		: "MATCH";
 }
 
 /** Runtime evidence requires MATCH; unlike collision admission, unknown is not proof. */
@@ -239,8 +357,22 @@ export function hasPerTitleDirectoryVariable(path: string): boolean {
 
 /** The QC reader also accepts legacy result identifiers. Any writer that can
  * produce an object matching that wider grammar can be mistaken for a mirror. */
-function qcObjectLanguage(parts: readonly FilenamePart[]) {
-	return filenameLanguage(parts, true);
+function qcObjectLanguage(
+	parts: readonly FilenamePart[],
+): FilenameLanguage | undefined {
+	const language = filenameLanguage(parts, true);
+	// For other variable grammars, keep the wider collision approximation.
+	if (
+		!language ||
+		parts.some(
+			(p) =>
+				(p.policyTokens && filenamePolicyVariable.test(p.value)) ||
+				(p.randomTokens && randomFilenameVariable.test(p.value)),
+		)
+	)
+		return language;
+	const { pieces, repeated } = resultPieces(parts);
+	return repeated ? { ...language, repeatedResult: pieces } : language;
 }
 
 /** Match only the encoder variables in a QC key. */
@@ -281,6 +413,10 @@ export function filenameLanguagesOverlap(
 ): boolean {
 	// Resource bounds and unknown expansions must never certify disjoint writers.
 	if (!left || !right) return true;
+	if (left.repeatedResult && right.literal !== undefined)
+		return matchFilename(left, right.literal) !== "NO_MATCH";
+	if (right.repeatedResult && left.literal !== undefined)
+		return matchFilename(right, left.literal) !== "NO_MATCH";
 	if (options?.bindRepeatedNumber) {
 		if (left.repeatedNumber && right.literal !== undefined)
 			return matchesRepeatedNumber(left.repeatedNumber, right.literal);

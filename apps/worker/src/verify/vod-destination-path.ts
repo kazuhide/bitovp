@@ -1,5 +1,6 @@
 import {
 	createFilenameMatcher,
+	createResultDirectoryMatcher,
 	type ExpectedMuxing,
 	isFileOnlyMuxingKind,
 	type PathPattern,
@@ -12,35 +13,28 @@ export function vodDestinationPath(path: string, mode: boolean | "uuid") {
 	const pattern = path === "" || path.endsWith("/") ? path : `${path}/`;
 	const variable = mode === "uuid" ? /\{(uuid)\}/ : PER_TITLE_PATH_VARIABLE;
 	const firstVariable = mode ? variable.exec(pattern) : null;
-	if (!firstVariable) {
+	if (!mode || !firstVariable) {
 		return {
 			prefix: pattern,
 			directoryOf: (key: string) =>
 				key.startsWith(pattern) ? pattern : undefined,
 		};
 	}
-	const boundVariables = new Set<string>();
-	const source = pattern
-		.split(variable)
-		.map((part, index) => {
-			if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-			if (boundVariables.has(part)) return `\\k<${part}>`;
-			boundVariables.add(part);
-			const value = part === "uuid" ? "[^/{}]+" : "[0-9]+";
-			// Keep an explicit placeholder match for the legacy listing diagnostic.
-			return `(?<${part}>${value}|\\{${part}\\})`;
-		})
-		.join("");
-	const matcher = new RegExp(`^${source}`);
+	const match = createResultDirectoryMatcher(pattern, mode);
+	const components = pattern.split("/").length - 1;
 	return {
 		prefix: pattern.slice(0, firstVariable.index),
 		directoryOf: (key: string, includeUnexpanded = false) => {
-			const match = matcher.exec(key);
-			if (!match) return undefined;
-			const wroteTemplate = match
-				.slice(1)
-				.some((value) => PER_TITLE_PATH_VARIABLE.test(value));
-			return includeUnexpanded || !wroteTemplate ? match[0] : undefined;
+			let end = 0;
+			for (let i = 0; i < components; i++) {
+				end = key.indexOf("/", end) + 1;
+				if (!end) return undefined;
+			}
+			const directory = key.slice(0, end);
+			const result = match(directory, includeUnexpanded);
+			if (result === "UNVERIFIED")
+				throw new Error("Could not verify VOD result directory");
+			return result === "MATCH" ? directory : undefined;
 		},
 	};
 }

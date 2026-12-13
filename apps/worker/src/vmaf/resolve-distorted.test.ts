@@ -286,3 +286,18 @@ describe("resolveDistortedKeys", () => {
 		});
 	});
 });
+
+it("ignores listed QC objects whose repeated rendition fields disagree", async () => {
+	const key = "analysis/360/200000/360/qc/pt.mp4";
+	const list: KeyLister = async () => [
+		{ key: "analysis/360/200000/720/qc/pt.mp4" },
+		{ key },
+	];
+	const results = await resolveDistortedKeys(
+		list,
+		cred,
+		"bucket",
+		"analysis/{height}/{bitrate}/{height}/qc/pt.mp4",
+	);
+	expect(results.map((r) => r.key)).toEqual([key]);
+});

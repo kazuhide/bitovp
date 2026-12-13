@@ -35,3 +35,25 @@ it("keeps literal path tokens fixed outside Per-Title and retains its unexpanded
 	expect(perTitle.directoryOf(`${own}clip.mp4`)).toBeUndefined();
 	expect(perTitle.directoryOf(`${own}clip.mp4`, true)).toBe(own);
 });
+
+it("keeps the standalone UUID grammar separate from Per-Title fields", () => {
+	const { directoryOf } = vodDestinationPath(
+		"job/{height}/{uuid}/v{uuid}",
+		"uuid",
+	);
+	expect(directoryOf("job/{height}/id/vid/file.mp4")).toBe(
+		"job/{height}/id/vid/",
+	);
+	expect(directoryOf("job/720/id/vid/file.mp4")).toBeUndefined();
+	expect(directoryOf("job/{height}/id/vother/file.mp4")).toBeUndefined();
+});
+
+it("rejects inconclusive splits without accepting a partial directory listing", () => {
+	const { directoryOf } = vodDestinationPath(
+		"job/{height}{width}{bitrate}{height}/",
+		true,
+	);
+	expect(() => directoryOf(`job/${"1".repeat(800)}2/file.mp4`)).toThrow(
+		"Could not verify",
+	);
+});

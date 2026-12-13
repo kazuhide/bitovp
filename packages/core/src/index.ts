@@ -447,6 +447,7 @@ export {
 export {
 	createFilenameMatcher,
 	createPerTitleKeyMatcher,
+	createResultDirectoryMatcher,
 	type FilenameMembership,
 	hasPerTitleDirectoryVariable,
 	isValidInitSegmentNameTemplate,

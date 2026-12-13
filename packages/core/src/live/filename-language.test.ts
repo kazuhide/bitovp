@@ -326,3 +326,61 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 		}
 	}
 });
+
+it.each([
+	["{height}/{bitrate}/{height}", "360/200000/720", false],
+	["{height}/{bitrate}/{height}", "360/200000/360", true],
+	["{uuid}/{uuid}", "a-1/b-2", false],
+	["{uuid}/{uuid}", "a-1/a-1", true],
+	["movie{cut}/{width}/{width}", "movie{cut}/0640/640", false],
+	["{bitrate}-{bitrate}", "200000-100000", false],
+	["{height}{width}{height}", "12312", true],
+	["{height}{width}{height}", "12314", false],
+] as const)("binds repeated QC result fields in %s against %s", (template, value, expected) => {
+	const folder = `analysis/${template}/qc`;
+	const matches = createPerTitleKeyMatcher(`${folder}/pt.mp4`);
+	const key = `analysis/${value}/qc/pt.mp4`;
+	expect(matches(key)).toBe(expected ? "MATCH" : "NO_MATCH");
+	const writer = qcOutputFilenameLanguage(folder, "pt.mp4", {
+		policyTokens: false,
+		randomTokens: false,
+		perTitleDirectoryTokens: true,
+	});
+	const literal = literalFilenameLanguage(key);
+	expect(filenameLanguagesOverlap(writer, literal)).toBe(expected);
+	expect(filenameLanguagesOverlap(literal, writer)).toBe(expected);
+});
+
+it("keeps token-shaped literal filenames outside the directory bindings", () => {
+	const writer = qcOutputFilenameLanguage("{height}/{height}", "{height}.mov", {
+		policyTokens: false,
+		randomTokens: false,
+		perTitleDirectoryTokens: true,
+	});
+	expect(
+		filenameLanguagesOverlap(
+			writer,
+			literalFilenameLanguage("360/360/{height}.mov"),
+		),
+	).toBe(true);
+	expect(
+		filenameLanguagesOverlap(
+			writer,
+			literalFilenameLanguage("360/720/{height}.mov"),
+		),
+	).toBe(false);
+});
+
+it("withholds evidence and retains collision protection on ambiguous paths that exhaust the budget", () => {
+	const folder = "{height}{width}{bitrate}{height}";
+	const key = `${"1".repeat(800)}2/pt.mp4`;
+	expect(createPerTitleKeyMatcher(`${folder}/pt.mp4`)(key)).toBe("UNVERIFIED");
+	const writer = qcOutputFilenameLanguage(folder, "pt.mp4", {
+		policyTokens: false,
+		randomTokens: false,
+		perTitleDirectoryTokens: true,
+	});
+	expect(filenameLanguagesOverlap(writer, literalFilenameLanguage(key))).toBe(
+		true,
+	);
+});

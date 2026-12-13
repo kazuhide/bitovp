@@ -302,15 +302,15 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
 		}
 
+		async function reserve() {
+			const { rule } = await fixture();
+			const [claim] = await claimStableWatchObjects(first, rule.id);
+			if (!claim) throw new Error("missing poll reservation");
+			const job = await queuedJob(claim.id);
+			if (!job.ok) throw new Error("missing poll job");
+			return { rule, claim, job };
+		}
 		it("preserves a claimed, completed, canceled or retried poll job after losing the Redis acknowledgement", async () => {
-			async function reserve() {
-				const { rule } = await fixture();
-				const [claim] = await claimStableWatchObjects(first, rule.id);
-				if (!claim) throw new Error("missing poll reservation");
-				const job = await queuedJob(claim.id);
-				if (!job.ok) throw new Error("missing poll job");
-				return { rule, claim, job };
-			}
 			for (const progress of [
 				{ attemptClaimedAt: now },
 				{ status: "RUNNING" as const },
@@ -318,17 +318,40 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				{ status: "CANCELED" as const },
 				{ queueGeneration: 1 },
 			]) {
-				const { job } = await reserve();
+				const { job, claim } = await reserve();
 				const where = { id: job.id };
 				const before = await second.encodingJob.update({
 					where,
 					data: progress,
 				});
-				expect(await markWatchEnqueueFailed(first, job.id)).toBe("retained");
+				expect(await markWatchEnqueueFailed(first, job.id, claim.id)).toBe(
+					"retained",
+				);
 				expect(await first.encodingJob.findUnique({ where })).toEqual(before);
 			}
-			const { job } = await reserve();
-			expect(await markWatchEnqueueFailed(first, job.id)).toBeUndefined();
+			const { job, claim, rule } = await reserve();
+			await expect(
+				markWatchEnqueueFailed(first, job.id, randomUUID()),
+			).rejects.toThrow();
+			expect(
+				await second.encodingJob.findUnique({ where: { id: job.id } }),
+			).toMatchObject({ status: "QUEUED" });
+			expect(
+				await markWatchEnqueueFailed(otherTenant, job.id, claim.id),
+			).toBeUndefined();
+			expect(
+				await second.encodingJob.findUnique({ where: { id: job.id } }),
+			).toMatchObject({ status: "QUEUED" });
+			await expect(
+				markWatchEnqueueFailed(first, job.id, claim.id),
+			).rejects.toThrow("Enqueue failed");
+			expect(
+				await second.watchedObject.findUnique({ where: { id: claim.id } }),
+			).toMatchObject({
+				state: "ERROR",
+				encodingJobId: job.id,
+				error: "Enqueue failed — retry the job",
+			});
 			expect(
 				await first.encodingJob.findUnique({ where: { id: job.id } }),
 			).toMatchObject({
@@ -336,8 +359,16 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				attemptClaimedAt: null,
 				queueGeneration: 0,
 			});
-			expect(await markWatchEnqueueFailed(first, randomUUID())).toBeUndefined();
-
+			expect(
+				await markWatchEnqueueFailed(first, randomUUID(), claim.id),
+			).toBeUndefined();
+			await first.encodingJob.update({
+				where: { id: job.id },
+				data: { status: "QUEUED", queueGeneration: 1 },
+			});
+			expect(await claimStableWatchObjects(second, rule.id)).toEqual([]);
+		});
+		it("recovers a POLL commit on a surviving scheduler through lost replies, concurrent workers and a manual retry", async () => {
 			// A lost COMMIT reply leaves one linked, unclaimed generation zero.
 			// Another creator cannot overwrite it, even after a long outage.
 			const pending = await reserve();
@@ -375,24 +406,31 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			const listPage = vi.fn(async () => {
 				throw new Error("Unexpected scan");
 			});
+			let clock = now;
+			const emitEvent = vi.fn(async () => {});
 			const controller = createWatchSweep({
 				prisma: second,
 				enqueueEventJob,
 				submitPlan,
 				listPage,
-				now: () => now,
+				now: () => clock,
 				uuid: randomUUID,
-				emitEvent: async () => {
+				emitEvent,
+				hasPollQueueJob: async () => {
 					if (enqueueEventJob.mock.calls.length === 2) {
-						// A manual retry takes ownership during notification delivery.
+						// A manual retry takes ownership during the queue read.
 						await first.encodingJob.update({
 							where,
 							data: { queueGeneration: 1 },
 						});
 					}
+					return false;
 				},
 			});
-			await controller();
+			// No wake hint, listener reconnect, or restart. Only scheduled
+			// sweeps in the surviving worker see this disabled POLL rule.
+			enqueueEventJob.mockRejectedValueOnce(new Error("Lost queue reply"));
+			expect(await controller()).toMatchObject({ rulesSwept: 0, errors: 1 });
 			expect(
 				await second.watchedObject.findUnique({
 					where: { id: pending.claim.id },
@@ -401,11 +439,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				state: "SUBMITTED",
 				encodingJobId: pending.job.id,
 			});
-			enqueueEventJob.mockRejectedValueOnce(new Error("Lost queue reply"));
-			await expect(controller.recoverEventRules()).rejects.toThrow(
-				"recovery failed",
-			);
-			await controller.recoverEventRules();
+			expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(pending.job.id);
+			await controller();
+			expect(enqueueEventJob).toHaveBeenCalledOnce();
+			clock = new Date(clock.getTime() + 60_000);
+			await Promise.all([controller(), controller()]);
 			expect(enqueueEventJob.mock.calls).toEqual([
 				[pending.job.id],
 				[pending.job.id],
@@ -416,14 +454,109 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				data: { enabled: true },
 			});
 			expect(await claimStableWatchObjects(first, pending.rule.id)).toEqual([]);
-			await controller.recoverEventRules();
+			await first.watchRule.update({
+				where: { id: pending.rule.id },
+				data: { enabled: false },
+			});
+			clock = new Date(clock.getTime() + 60_000);
+			await controller();
 			expect(await first.encodingJob.findUnique({ where })).toMatchObject({
 				queueGeneration: 1,
 			});
 			expect(enqueueEventJob).toHaveBeenCalledTimes(2);
+			expect(emitEvent).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					kind: "WATCH_SUBMITTED",
+					jobId: pending.job.id,
+				}),
+			);
 			expect(submitPlan).not.toHaveBeenCalled();
 			expect(listPage).not.toHaveBeenCalled();
 			expect(await second.encodingJob.count()).toBe(before);
+		});
+
+		it("rotates a full page of queued jobs and skips consumer leases while recovering later disabled POLL receipts", async () => {
+			const { rule } = await fixture(1, []);
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { enabled: false },
+			});
+			const ids = Array.from({ length: 68 }, () => randomUUID());
+			const [lost, claimed, uncertain, another] = ids.slice(64);
+			if (!lost || !claimed || !uncertain || !another)
+				throw new Error("Missing watch fixture");
+			await first.encodingJob.createMany({
+				data: ids.map((id) => ({
+					id,
+					name: "Synthetic watch job",
+					plan: {},
+					stepLog: {},
+					status: "QUEUED" as const,
+				})),
+			});
+			await first.watchedObject.createMany({
+				data: ids.map((encodingJobId, i) => ({
+					watchRuleId: rule.id,
+					objectKey: `${encodingJobId}.mp4`,
+					contentId: randomUUID(),
+					encodingJobId,
+					state: "SUBMITTED" as const,
+					updatedAt: new Date(now.getTime() - 60_000 + i),
+				})),
+			});
+			const present = new Set<string>(ids.slice(0, 64));
+			const hasPollQueueJob = vi.fn(async (id: string) => {
+				if (id === claimed)
+					await first.encodingJob.update({
+						where: { id },
+						data: { attemptClaimedAt: now },
+					});
+				if (id === uncertain && !present.has(id)) {
+					present.add(id);
+					throw new Error("Uncertain Redis read");
+				}
+				return present.has(id);
+			});
+			const enqueueEventJob = vi.fn(async (id: string) => {
+				present.add(id);
+			});
+			const emitEvent = vi.fn(async () => {});
+			let clock = now;
+			const run = createWatchSweep({
+				prisma: second,
+				hasPollQueueJob,
+				enqueueEventJob,
+				emitEvent,
+				listPage: async () => {
+					throw new Error("Unexpected scan");
+				},
+				submitPlan: async () => {
+					throw new Error("Unexpected submit");
+				},
+				now: () => clock,
+				uuid: randomUUID,
+			});
+			expect(await run()).toMatchObject({ rulesSwept: 0, errors: 0 });
+			expect(hasPollQueueJob).toHaveBeenCalledTimes(64);
+			expect(enqueueEventJob).not.toHaveBeenCalled();
+			expect(emitEvent).not.toHaveBeenCalled();
+			for (let round = 1; round <= 4; round++) {
+				clock = new Date(clock.getTime() + 31_000);
+				expect(await run()).toMatchObject({
+					rulesSwept: 0,
+					errors: round === 1 ? 1 : 0,
+				});
+				expect(enqueueEventJob.mock.calls).toEqual([[lost], [another]]);
+				expect(emitEvent).toHaveBeenCalledTimes(2);
+			}
+			expect(
+				await first.encodingJob.findUnique({ where: { id: claimed } }),
+			).toMatchObject({ attemptClaimedAt: now });
+			expect(
+				await first.watchedObject.count({
+					where: { watchRuleId: rule.id, state: "SUBMITTED" },
+				}),
+			).toBe(68);
 		});
 
 		const queueEventJob =

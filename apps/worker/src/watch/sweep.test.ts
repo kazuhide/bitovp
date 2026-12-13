@@ -276,9 +276,9 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 						where: {
 							watchRuleId: string;
 							objectKey: string;
-							state: string;
+							state: { in: string[] };
 							OR: (
-								| { encodingJobId: null }
+								| { state: string; encodingJobId: null }
 								| { encodingJob: { is: { status: { in: string[] } } } }
 							)[];
 						};
@@ -287,13 +287,13 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 							if (
 								row.watchRuleId !== args.where.watchRuleId ||
 								row.objectKey !== args.where.objectKey ||
-								row.state !== args.where.state
+								!args.where.state.in.includes(row.state)
 							) {
 								return false;
 							}
 							return args.where.OR.some((branch) =>
 								"encodingJobId" in branch
-									? row.encodingJobId === null
+									? row.encodingJobId === null && branch.state === row.state
 									: row.encodingJobId !== null &&
 										branch.encodingJob.is.status.in.includes(
 											jobStatuses.get(row.encodingJobId) ?? "",
@@ -333,16 +333,22 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 					async (args: {
 						where: {
 							watchRuleId: string;
-							state: string;
-							OR?: ({ encodingJobId: null } | { encodingJob: unknown })[];
+							state: { in: string[] };
+							OR?: (
+								| { state: string; encodingJobId: null }
+								| { encodingJob: unknown }
+							)[];
 						};
 					}) =>
 						store.objects.filter(
 							(row) =>
 								row.watchRuleId === args.where.watchRuleId &&
-								row.state === args.where.state &&
+								args.where.state.in.includes(row.state) &&
 								((row.encodingJobId === null &&
-									args.where.OR?.some((branch) => "encodingJobId" in branch)) ||
+									args.where.OR?.some(
+										(branch) =>
+											"encodingJobId" in branch && branch.state === row.state,
+									)) ||
 									(row.encodingJobId !== null &&
 										["QUEUED", "RUNNING"].includes(
 											jobStatuses.get(row.encodingJobId) ?? "",
@@ -1121,6 +1127,107 @@ function stableRow(over: Partial<ObjectRow> = {}): ObjectRow {
 }
 
 describe("POLL queue acknowledgements", () => {
+	it("a scheduled survivor recovers the exact abandoned POLL job without scanning or rebuilding a disabled rule", async () => {
+		const id = "12345678-1234-4234-8234-123456789abc";
+		const rule = makeRule({ enabled: false });
+		const receipt = stableRow({ state: "SUBMITTED", encodingJobId: id });
+		const store = makeStore([rule], [receipt]);
+		store.prisma.watchedObject.findFirst.mockResolvedValue({ id: receipt.id });
+		store.prisma.watchedObject.findMany.mockImplementation(async ({ where }) =>
+			"encodingJob" in where ? [receipt] : [],
+		);
+		const enqueueEventJob = vi.fn(async (_id: string) => {});
+		const emitEvent = vi.fn(async () => {});
+		const hasPollQueueJob = vi.fn(
+			async () => enqueueEventJob.mock.calls.length > 0,
+		);
+		const listPage = vi.fn(async () => {
+			throw new Error("Unexpected storage listing");
+		});
+		const submitPlan = vi.fn(async () => {
+			throw new Error("Unexpected creation");
+		});
+		const dispatch = createWatchSweep({
+			prisma: store.prisma as unknown as AppPrismaClient,
+			enqueueEventJob,
+			hasPollQueueJob,
+			emitEvent,
+			submitPlan,
+			listPage,
+			now: () => new Date("2026-08-13T12:30:00Z"),
+			uuid: () => "test",
+		});
+		expect(await dispatch()).toMatchObject({
+			rulesSwept: 0,
+			submitted: 0,
+			errors: 0,
+		});
+		await dispatch();
+		expect(hasPollQueueJob).toHaveBeenCalledTimes(2);
+		expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(id);
+		expect(emitEvent).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ kind: "WATCH_SUBMITTED", jobId: id }),
+		);
+		expect(listPage).not.toHaveBeenCalled();
+		expect(submitPlan).not.toHaveBeenCalled();
+		expect(receipt).toMatchObject({ state: "SUBMITTED", encodingJobId: id });
+	});
+	it("atomically fails and notifies the exact linked receipt on a proven initial rollback", async () => {
+		const object = stableRow();
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [object]);
+		const id = "12345678-1234-4234-8234-123456789abc";
+		const prisma = Object.assign(store.prisma, {
+			encodingJob: {
+				create: async () => {
+					store.jobStatuses.set(id, "QUEUED");
+					return { id };
+				},
+				updateMany: async () => {
+					store.jobStatuses.set(id, "ERROR");
+					return { count: 1 };
+				},
+			},
+		}) as unknown as AppPrismaClient;
+		const emitEvent = vi.fn(async () => {});
+		const dispatch = createWatchSweep({
+			prisma,
+			emitEvent,
+			listPage: async () => ({ objects: [] }),
+			now: () => new Date("2026-08-13T12:00:00Z"),
+			uuid: () => "test",
+			submitPlan: async (_plan, _provenance, objectId, mode) => {
+				const job = await createWatchEncodingJob(
+					prisma,
+					{
+						name: "synthetic",
+						plan: {},
+						stepLog: {},
+						status: "QUEUED",
+					},
+					objectId,
+					mode,
+				);
+				await markWatchEnqueueFailed(prisma, job.id, objectId);
+				throw new Error("Redis reply lost");
+			},
+		});
+		expect(await dispatch()).toMatchObject({ submitted: 0, errors: 1 });
+		expect(object).toMatchObject({
+			state: "ERROR",
+			encodingJobId: id,
+			error: "Enqueue failed — retry the job",
+		});
+		expect(emitEvent).toHaveBeenCalledExactlyOnceWith({
+			kind: "WATCH_ERROR",
+			watchFolderId: rule.id,
+			objectPath: object.objectKey,
+			error: "Enqueue failed — retry the job",
+			path: "/settings/watch-folders",
+		});
+		expect(rule.errorStreak).toBe(0);
+	});
+
 	it.each([
 		"rollback",
 		"lookup",
@@ -1157,10 +1264,8 @@ describe("POLL queue acknowledgements", () => {
 			encodingJob: { create, updateMany, findUnique },
 		}) as unknown as AppPrismaClient;
 		const atHandoff = vi.fn();
-		const requestPollRecovery = vi.fn();
 		const dispatch = createWatchSweep({
 			prisma,
-			requestPollRecovery,
 			listPage: async () => ({ objects: [] }),
 			now: () => new Date("2026-08-13T12:00:00Z"),
 			uuid: () => "test",
@@ -1186,7 +1291,10 @@ describe("POLL queue acknowledgements", () => {
 					issues: [],
 				};
 				if (stage === "accepted") return accepted;
-				if ((await markWatchEnqueueFailed(prisma, job.id)) === "retained")
+				if (
+					(await markWatchEnqueueFailed(prisma, job.id, objectId)) ===
+					"retained"
+				)
 					return { ...accepted, enqueueConfirmed: false };
 				throw new Error("Redis reply lost");
 			},
@@ -1196,9 +1304,6 @@ describe("POLL queue acknowledgements", () => {
 			stage === "accepted" || stage === "retained" ? 0 : 1,
 		);
 		expect(create).toHaveBeenCalledOnce();
-		if (stage === "accepted")
-			expect(requestPollRecovery).not.toHaveBeenCalled();
-		else expect(requestPollRecovery).toHaveBeenCalledExactlyOnceWith(rule.id);
 		if (stage === "lookup") expect(findUnique).toHaveBeenCalledOnce();
 		if (stage === "rollback") expect(updateMany).toHaveBeenCalledOnce();
 		expect(first).toMatchObject({ state: "SUBMITTED", encodingJobId: id });

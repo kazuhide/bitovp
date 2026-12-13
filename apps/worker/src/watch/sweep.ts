@@ -20,8 +20,8 @@ import {
 } from "./event-identity";
 
 /**
- * Watch-folder sweep . LISTS the customer's own
- * bucket — never writes a byte to it; processed-state lives in OUR rows.
+ * Watch-folder sweeps list the customer's bucket read-only. The worker
+ * keeps processed objects and queue handoffs in the tenant database.
  *
  * Multi-worker safety is layered: the SEEN→STABLE→SUBMITTED transitions
  * are status-guarded updateMany claims. A rule-row lock serializes capacity
@@ -34,14 +34,15 @@ import {
 const MAX_PAGES_PER_SWEEP = 5;
 const BACKOFF_CAP_MS = 15 * 60_000;
 /**
- * review-87b I-2: a worker that dies between the claim and the submit
- * leaves SUBMITTED ∧ encodingJobId NULL forever — unretried, unsurfaced,
- * and keeps a capacity reservation. After this window such rows are swept to
- * ERROR (visible, re-armable). NOT back to STABLE: the crash may have
- * landed AFTER the job row was created but BEFORE the link write, and an
- * auto-retry there is a second paid encoding. At-most-once wins.
+ * A worker can die between claim and job creation. After this window,
+ * a reservation with no job becomes a visible ERROR for operator review.
+ * Legacy workers could create jobs without a link, so auto-submission
+ * of unlinked rows could charge twice. Linked POLL jobs recover separately.
  */
 const LOST_CLAIM_REAP_MS = 15 * 60_000;
+const POLL_HANDOFF_RETRY_MS = 30_000;
+const POLL_HANDOFF_BATCH = 64;
+const POLL_HANDOFF_ERROR = "Enqueue failed — retry the job";
 const RESERVED_EDITING_OUTPUT_REASON =
 	"The bitovp-editing namespace is reserved for Content Library output and is never encoded automatically.";
 
@@ -66,8 +67,8 @@ export type WatchSweepDeps = {
 	headObject?: HeadWatchObject;
 	/** Idempotent handoff for a linked initial QUEUED job. */
 	enqueueEventJob?(jobId: string): Promise<void>;
-	/** Wake durable handoff recovery without waiting for the next reconnect. */
-	requestPollRecovery?(ruleId: string): void;
+	/** Check the original tenant-scoped BullMQ job before periodic redelivery. */
+	hasPollQueueJob?(jobId: string): Promise<boolean>;
 	/** The create callback commits the job and its object link together,
 	 * before attempting any queue handoff. */
 	submitPlan(
@@ -113,9 +114,11 @@ type WatchRuleWithTemplate = Prisma.WatchRuleGetPayload<{
 function activeReservations(ruleId: string): Prisma.WatchedObjectWhereInput {
 	return {
 		watchRuleId: ruleId,
-		state: "SUBMITTED",
+		// A manual /retry may reactivate a linked job after the original
+		// queue failure. It must consume the same slot and per-key exclusion.
+		state: { in: ["SUBMITTED", "ERROR"] },
 		OR: [
-			{ encodingJobId: null },
+			{ state: "SUBMITTED", encodingJobId: null },
 			{ encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } } },
 		],
 	};
@@ -139,25 +142,52 @@ class DeferredWatchAdmission extends Error {
 	}
 }
 
-/** Only polling submits directly. An event already has a durable link and
- * uses its separate recovery handoff. The link is already committed for
- * both modes. Neither a failed rollback nor a failed lookup can detach it. */
+class ConfirmedPollEnqueueFailure extends Error {
+	constructor(readonly objectId: string) {
+		super(POLL_HANDOFF_ERROR);
+	}
+}
+
+/** Only polling submits directly. A lost Redis acknowledgement is not a
+ * failure if a consumer or a retry owns the job. Never separate a failed
+ * attempt from its receipt or publish its failure before commit. */
 export async function markWatchEnqueueFailed(
 	prisma: AppPrismaClient,
 	id: string,
+	objectId: string,
 ): Promise<"retained" | undefined> {
-	const { count } = await prisma.encodingJob.updateMany({
-		where: { id, status: "QUEUED", queueGeneration: 0, attemptClaimedAt: null },
-		data: { status: "ERROR", error: "Enqueue failed — retry the job" },
+	const result = await prisma.$transaction(async (tx) => {
+		const { count } = await tx.encodingJob.updateMany({
+			where: {
+				id,
+				status: "QUEUED",
+				queueGeneration: 0,
+				attemptClaimedAt: null,
+			},
+			data: { status: "ERROR", error: POLL_HANDOFF_ERROR },
+		});
+		if (!count) {
+			const existing = await tx.encodingJob.findUnique({
+				where: { id },
+				select: { id: true },
+			});
+			return existing ? ("retained" as const) : undefined;
+		}
+		const receipt = await tx.watchedObject.updateMany({
+			where: {
+				id: objectId,
+				encodingJobId: id,
+				state: "SUBMITTED",
+				watchRule: { is: { triggerMode: "POLL" } },
+			},
+			data: { state: "ERROR", error: POLL_HANDOFF_ERROR },
+		});
+		if (receipt.count !== 1)
+			throw new Error("Watch job no longer has its POLL reservation");
+		return "failed" as const;
 	});
-	if (
-		!count &&
-		(await prisma.encodingJob.findUnique({
-			where: { id },
-			select: { id: true },
-		}))
-	)
-		return "retained";
+	if (result === "failed") throw new ConfirmedPollEnqueueFailure(objectId);
+	return result;
 }
 
 export async function createWatchEncodingJob(
@@ -444,14 +474,36 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			data: { state: failure.state, error },
 		});
 		if (count !== 1 || failure.state !== "ERROR") return 0;
+		await notifyWatchError(rule.id, object.objectKey, error);
+		return 1;
+	}
+
+	async function notifyWatchError(
+		watchFolderId: string,
+		objectPath: string,
+		error: string,
+	) {
 		await deps.emitEvent?.({
 			kind: "WATCH_ERROR",
-			watchFolderId: rule.id,
-			objectPath: object.objectKey,
+			watchFolderId,
+			objectPath,
 			error,
 			path: "/settings/watch-folders",
 		});
-		return 1;
+	}
+
+	async function notifyPollSubmission(
+		watchFolderId: string,
+		objectPath: string,
+		jobId: string,
+	) {
+		await deps.emitEvent?.({
+			kind: "WATCH_SUBMITTED",
+			watchFolderId,
+			objectPath,
+			jobId,
+			path: `/vod/jobs/${jobId}`,
+		});
 	}
 
 	async function handoffLinkedJob(
@@ -580,15 +632,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				if (eventMode) {
 					await handoffLinkedJob(rule.id, object.objectKey, outcome.id);
 				} else {
-					if (outcome.enqueueConfirmed === false)
-						deps.requestPollRecovery?.(rule.id);
-					await deps.emitEvent?.({
-						kind: "WATCH_SUBMITTED",
-						watchFolderId: rule.id,
-						objectPath: object.objectKey,
-						jobId: outcome.id,
-						path: `/vod/jobs/${outcome.id}`,
-					});
+					await notifyPollSubmission(rule.id, object.objectKey, outcome.id);
 				}
 				submitted += 1;
 			} catch (err) {
@@ -596,20 +640,21 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				// Event errors leave either a STABLE receipt or a linked QUEUED
 				// job. Retry from that committed state without changing it here.
 				if (eventMode) throw err;
+				if (
+					err instanceof ConfirmedPollEnqueueFailure &&
+					err.objectId === object.id
+				) {
+					await notifyWatchError(rule.id, object.objectKey, err.message);
+					errors++;
+					continue;
+				}
 				// A POLL failure is safe to release only before commit. This
 				// conditional write cannot release a linked job, even when the
 				// database lost its COMMIT or rollback acknowledgement.
-				let recorded = 0;
-				try {
-					recorded = await finishUnsubmittedObject(rule, object, {
-						state: "ERROR",
-						reason: err instanceof Error ? err.message : String(err),
-					});
-				} finally {
-					// A poll receipt sends no database notification. Wake the
-					// durable handoff pump even if the conditional write failed.
-					if (!recorded) deps.requestPollRecovery?.(rule.id);
-				}
+				const recorded = await finishUnsubmittedObject(rule, object, {
+					state: "ERROR",
+					reason: err instanceof Error ? err.message : String(err),
+				});
 				if (!recorded) throw err;
 				errors += recorded;
 			}
@@ -619,7 +664,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 
 	async function processEventRule(ruleId: string) {
 		const rule = await deps.prisma.watchRule.findFirst({
-			where: { id: ruleId },
+			where: { id: ruleId, triggerMode: { not: "POLL" } },
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
@@ -635,21 +680,15 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					await handoffLinkedJob(ruleId, objectKey, encodingJobId);
 			}
 		}
-		if (rule.triggerMode !== "POLL" && rule.eventEnabled)
-			return submitStable(rule);
+		if (rule.eventEnabled) return submitStable(rule);
 	}
 
 	async function recoverEventRules() {
 		const rules = await deps.prisma.watchRule.findMany({
 			where: {
+				triggerMode: { not: "POLL" },
 				OR: [
-					{
-						triggerMode: { not: "POLL" },
-						eventEnabled: true,
-						objects: { some: { state: "STABLE" } },
-					},
-					// POLL can also lose a COMMIT or Redis reply. Redeliver
-					// its original accepted job without listing or submitting.
+					{ eventEnabled: true, objects: { some: { state: "STABLE" } } },
 					{ objects: { some: LINKED_QUEUED_WATCH_OBJECT } },
 				],
 			},
@@ -667,6 +706,67 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			throw new AggregateError(failures, "Watch event recovery failed");
 	}
 
+	// A worker can die after committing the POLL link and before its first
+	// Redis call. Recover independently of notifications, rule arming, poll
+	// interval and storage availability. Never re-instantiate a paid plan.
+	async function recoverPollHandoffs(now: Date) {
+		if (!deps.enqueueEventJob || !deps.hasPollQueueJob) return 0;
+		const eligible = {
+			...LINKED_QUEUED_WATCH_OBJECT,
+			watchRule: { is: { triggerMode: "POLL" } },
+		} satisfies Prisma.WatchedObjectWhereInput;
+		const pending = await deps.prisma.watchedObject.findMany({
+			where: {
+				...eligible,
+				updatedAt: { lte: new Date(now.getTime() - POLL_HANDOFF_RETRY_MS) },
+			},
+			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+			take: POLL_HANDOFF_BATCH,
+			select: {
+				id: true,
+				updatedAt: true,
+				watchRuleId: true,
+				objectKey: true,
+				encodingJobId: true,
+			},
+		});
+		let errors = 0;
+		for (const {
+			id,
+			updatedAt,
+			watchRuleId,
+			objectKey,
+			encodingJobId,
+		} of pending) {
+			if (!encodingJobId) continue;
+			try {
+				// Only one worker can advance this receipt per interval. A
+				// crash before handoff leaves the next sweep able to retry.
+				const { count } = await deps.prisma.watchedObject.updateMany({
+					where: { ...eligible, id, updatedAt, encodingJobId },
+					data: { updatedAt: now },
+				});
+				// Advance even ordinary queue backlog to the back of this
+				// bounded scan. Never re-add or re-notify a present queue job.
+				if (count !== 1 || (await deps.hasPollQueueJob(encodingJobId)))
+					continue;
+				// The consumer or a manual retry may have acted during the
+				// Redis read. Only this same still-unclaimed attempt can replay.
+				const pendingAttempt = await deps.prisma.watchedObject.findFirst({
+					where: { ...eligible, id, encodingJobId, updatedAt: now },
+					select: { id: true },
+				});
+				if (!pendingAttempt) continue;
+				await deps.enqueueEventJob(encodingJobId);
+				await notifyPollSubmission(watchRuleId, objectKey, encodingJobId);
+			} catch {
+				// Leave the link intact and continue with independent receipts.
+				errors++;
+			}
+		}
+		return errors;
+	}
+
 	async function runOnce(): Promise<WatchSweepStats> {
 		const stats: WatchSweepStats = {
 			rulesSwept: 0,
@@ -675,6 +775,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			errors: 0,
 		};
 		const now = deps.now();
+		stats.errors += await recoverPollHandoffs(now);
 		// review-87b I-2 reaper: lost claims (worker died between claim and
 		// submit) surface as ERROR after LOST_CLAIM_REAP_MS. Global — a rule
 		// disabled after the crash must still surface its stranded row. The
@@ -698,13 +799,11 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			});
 			if (count === 1) {
 				stats.errors += 1;
-				await deps.emitEvent?.({
-					kind: "WATCH_ERROR",
-					watchFolderId: lost.watchRuleId,
-					objectPath: lost.objectKey,
-					error: "claimed but never submitted (lost claim reaped)",
-					path: "/settings/watch-folders",
-				});
+				await notifyWatchError(
+					lost.watchRuleId,
+					lost.objectKey,
+					"claimed but never submitted (lost claim reaped)",
+				);
 			}
 		}
 		const rules = await deps.prisma.watchRule.findMany({

@@ -602,12 +602,8 @@ const watchSweep = tenantService(() =>
 			}
 		},
 		enqueueEventJob: enqueueWatchEncoding,
-		requestPollRecovery: (ruleId): void => {
-			watchWake.message({
-				organizationId: requireOrganizationId(),
-				eventId: ruleId,
-			});
-		},
+		hasPollQueueJob: async (jobId) =>
+			Boolean(await orchestratorProducerQueue.getJob(jobId)),
 		submitPlan: async (plan, provenance, objectId, mode) =>
 			submitEncodingJob(plan, {
 				loadDeliveryPreset: (presetId) =>
@@ -660,7 +656,8 @@ const watchSweep = tenantService(() =>
 					// the initial path and recovery, after the database commit.
 					if (mode === "POLL") await enqueueWatchEncoding(jobId);
 				},
-				markEnqueueFailed: (jobId) => markWatchEnqueueFailed(prisma, jobId),
+				markEnqueueFailed: (jobId) =>
+					markWatchEnqueueFailed(prisma, jobId, objectId),
 			}),
 		emitEvent,
 		now: () => new Date(),

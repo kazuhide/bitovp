@@ -12,6 +12,28 @@ import {
 } from "./contract";
 import type { IntakeCopy } from "./copy";
 
+function receiptMessage(
+	receipt: WorkOrderReceipt | undefined,
+	copy: IntakeCopy,
+) {
+	switch (receipt?.status) {
+		case "failed":
+			return receipt.jobStatus === "CANCELED"
+				? copy.receiptCanceled
+				: copy.receiptFailed;
+		case "gone":
+			return copy.receiptGone;
+		case "unconfirmed":
+			return copy.queueUnconfirmed;
+		case "stale":
+			return copy.previewChanged;
+		case "quarantined":
+			return copy.receiptQuarantined;
+		case "pending":
+			return copy.receiptPending;
+	}
+}
+
 export function valueFormat(locale: string, copy: IntakeCopy) {
 	const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
 	const money = new Intl.NumberFormat(locale, {
@@ -181,18 +203,7 @@ export function IntakeResults({
 					const canQueue =
 						!row.errors.length &&
 						workOrderCanQueue(row.launchDigest, receipt, queueMode);
-					const receiptNotice =
-						receipt?.status === "unconfirmed"
-							? copy.queueUnconfirmed
-							: receipt?.status === "gone"
-								? copy.receiptGone
-								: receipt?.status === "stale"
-									? copy.previewChanged
-									: receipt?.status === "quarantined"
-										? copy.receiptQuarantined
-										: receipt?.status === "pending"
-											? copy.receiptPending
-											: undefined;
+					const receiptNotice = receiptMessage(receipt, copy);
 					return (
 						<li
 							key={row.id}

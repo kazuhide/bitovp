@@ -4,7 +4,7 @@ import { MAX_WORK_ORDER_BYTES } from "@bitovp/core/work-order";
 import { useQuery } from "@tanstack/react-query";
 import { FileUp } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
@@ -86,6 +86,16 @@ export function IntakeClient() {
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
+
+	useEffect(
+		() => () => {
+			// A queued request may complete, but leaving this page cancels later rows.
+			currentReview.current = undefined;
+			fileRead.current = undefined;
+			revision.current++;
+		},
+		[],
+	);
 
 	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		currentReceipts.current = entries;
@@ -180,7 +190,10 @@ export function IntakeClient() {
 			const batch = await openWorkOrderBatch(input, {
 				scope: [...identity, ...submissionScope],
 				headers,
-				beforeSend,
+				beforeSend() {
+					if (generation !== revision.current) throw new Error("Review closed");
+					beforeSend();
+				},
 			});
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
@@ -221,39 +234,56 @@ export function IntakeClient() {
 		}
 	}
 
-	async function queue(row: WorkOrderPreviewRow) {
-		const digest = row.launchDigest;
-		const intentDigest = reviewed?.rowDigests.get(row.id);
+	async function queue(rows: WorkOrderPreviewRow[]) {
 		if (
 			!scopeKey ||
 			!reviewed ||
 			reviewed !== currentReview.current ||
-			!digest ||
-			!intentDigest ||
 			inFlight.current ||
-			fileRead.current !== undefined ||
-			!workOrderCanQueue(digest, currentReceipts.current.get(intentDigest))
+			fileRead.current !== undefined
 		)
 			return;
 		const { batch, request } = reviewed;
 		inFlight.current = true;
-		setWorking(row.id);
 		setError(undefined);
 		try {
-			const result = await batch.submit(request, row.id, digest);
-			showReceipt(intentDigest, { status: "accepted", resourceId: result.id });
-		} catch (error) {
-			const code = creationErrorCode(error);
-			if (code === WORK_ORDER_PREVIEW_CHANGED)
-				showReceipt(intentDigest, { status: "stale" });
-			else if (
-				code === "CREATE_REQUEST_CONFLICT" ||
-				code === WORK_ORDER_RECEIPT_PENDING
-			)
-				showReceipt(intentDigest, { status: "quarantined" });
-			else if (code === "CREATE_REQUEST_GONE")
-				showReceipt(intentDigest, { status: "gone" });
-			setError(formatError(error, copy));
+			// Only one paid launch at a time. Stop on a changed review, identity or
+			// uncertain response so the operator can inspect partial acceptance.
+			for (const row of rows) {
+				const digest = row.launchDigest;
+				const key = reviewed.rowDigests.get(row.id);
+				if (
+					!digest ||
+					!key ||
+					row.errors.length ||
+					currentReview.current !== reviewed ||
+					!workOrderCanQueue(digest, currentReceipts.current.get(key))
+				)
+					return;
+				setWorking(row.id);
+				try {
+					const result = await batch.submit(request, row.id, digest);
+					showReceipt(key, { status: "accepted", resourceId: result.id });
+				} catch (error) {
+					const code = creationErrorCode(error);
+					if (code === WORK_ORDER_PREVIEW_CHANGED)
+						showReceipt(key, { status: "stale" });
+					else if (
+						code === "CREATE_REQUEST_CONFLICT" ||
+						code === WORK_ORDER_RECEIPT_PENDING
+					)
+						showReceipt(key, { status: "quarantined" });
+					else if (code === "CREATE_REQUEST_GONE")
+						showReceipt(key, { status: "gone" });
+					else showReceipt(key, { status: "pending", requestSha256: digest });
+					setError(
+						rows.length > 1
+							? `${row.id} · ${formatError(error, copy)}`
+							: formatError(error, copy),
+					);
+					return;
+				}
+			}
 		} finally {
 			inFlight.current = false;
 			setWorking(undefined);

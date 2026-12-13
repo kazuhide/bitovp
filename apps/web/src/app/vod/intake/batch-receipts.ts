@@ -40,8 +40,8 @@ export function workOrderRowKey(seed: string, id: string) {
 	return creationIntentDigest({ seed, id });
 }
 
-/** One verified tab and one immutable input can resume the same batch after
- * a session refresh. Records contain only the seed, row keys and plan digests. */
+/** The server owns the batch seed and submitted digests. Retain old tab
+ * receipts so an upgrade cannot forget a previous in-flight submission. */
 export async function openWorkOrderBatch(
 	input: Omit<WorkOrderPreviewRequest, "seed" | "pricing">,
 	{
@@ -85,8 +85,29 @@ export async function openWorkOrderBatch(
 	}
 
 	const existing = read();
-	const seed = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
-	if (!existing) write({ seed, rows: {} });
+	const proposal = existing?.seed ?? crypto.randomUUID().replaceAll("-", "");
+	if (!existing) write({ seed: proposal, rows: {} });
+	beforeSend();
+	const registered = batchSchema.parse(
+		await apiFetch(WORK_ORDER_ENDPOINT, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({
+				...input,
+				operation: "OPEN_BATCH",
+				seed: proposal,
+			}),
+		}),
+	);
+	beforeSend();
+	const currentTab = read();
+	if (!currentTab || currentTab.seed !== proposal) throw storageUnavailable();
+	const { seed } = registered;
+	if (seed !== proposal && Object.keys(currentTab.rows).length)
+		throw storageUnavailable();
+	// Preserve local seals on conflict. The normal digest-bound lookup will
+	// quarantine the row instead of silently adopting a different launch.
+	write({ seed, rows: { ...registered.rows, ...currentTab.rows } });
 
 	function current() {
 		const batch = read();
@@ -153,6 +174,7 @@ export async function openWorkOrderBatch(
 						headers: { ...headers, "Idempotency-Key": key },
 						body: JSON.stringify({
 							...request,
+							managedBatch: true,
 							submit: { id, digest: launchDigest },
 						}),
 					}),

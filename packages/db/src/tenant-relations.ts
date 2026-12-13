@@ -45,6 +45,9 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		organization: "organization",
 		credential: "credential",
 	},
+	workOrderBatch: {
+		organization: "organization",
+	},
 	createRequest: {
 		organization: "organization",
 	},

@@ -2,12 +2,13 @@
 
 Open **VOD jobs → Import work orders** as an organization operator. Select a saved VOD template or include its UUID in each order. Upload a UTF-8 XML or JSON document with up to 40 orders and 256 KiB of data. Preview displays the effective region, priority, output prefix, operation count and blockers. **Queue encoding** submits an individual previewed order through the standard VOD job API.
 
-The browser keeps a receipt for each queued row in the current tab. Reopening the
-same document and job settings checks these receipts before showing the refreshed
-preview. Rows with a confirmed receipt link to their existing jobs. A row whose
-receipt cannot be verified stays blocked while the other rows remain available.
-A template change that rejects the first queue attempt before creation lets you
-preview and queue that row again.
+## Queue and resume a batch
+
+**Queue all eligible orders** submits reviewed rows in document order, one at a time. Each accepted row can incur encoding charges. Rows with validation errors and confirmed jobs are skipped. Submission stops on the first error or uncertain response. Accepted jobs keep their links. Leaving the page stops further launches, and the current request may still complete.
+
+To resume, preview the same document with the original organization, operator, format, mapping, default template and AISA selection. The server recovers the batch across tabs and browsers. Each row is checked against the original launch digest and the normal VOD receipt before templates are refreshed. A missing receipt can be retried only with the same launch digest. Changed or unverified receipts stay blocked. A template change rejected before the first launch can be reviewed again.
+
+Preview registers a batch identity. The database stores a hash of the inputs, a random batch seed and the submitted row keys and digests. Original files and pricing estimates stay out of this record. The tab keeps a local copy to protect in-flight requests across upgrades. Changing pricing alone preserves the batch. Editing any document text, including whitespace, can create a new batch and allow new charges. Keep the original file for recovery. For a deliberate repeat, use a new document containing only the intended orders with new IDs.
 
 ## Standard document
 

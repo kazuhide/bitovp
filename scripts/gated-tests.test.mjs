@@ -235,7 +235,7 @@ test("a plain run may skip the tests that another job runs", () => {
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. S3 watch-folder
 		// events add four PostgreSQL cases. File QC adds three round trips.
-		["@bitovp/web", 430],
+		["@bitovp/web", 431],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],

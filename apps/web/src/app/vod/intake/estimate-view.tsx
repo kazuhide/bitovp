@@ -117,9 +117,17 @@ export function IntakeResults({
 	receipts: ReadonlyMap<string, WorkOrderReceipt>;
 	working?: string;
 	canSubmit: boolean;
-	queue: (row: WorkOrderPreviewRow) => Promise<void>;
+	queue: (rows: WorkOrderPreviewRow[]) => Promise<void>;
 }) {
 	const { result, request, rowDigests } = reviewed;
+	const ready = result.rows.filter((row) => {
+		const key = rowDigests.get(row.id);
+		return (
+			key &&
+			!row.errors.length &&
+			workOrderCanQueue(row.launchDigest, receipts.get(key))
+		);
+	});
 	const { numeric, currency } = valueFormat(locale, copy);
 	return (
 		<section aria-labelledby="intake-review" className="space-y-5">
@@ -133,6 +141,27 @@ export function IntakeResults({
 						: copy.policyInactive}
 				</p>
 			</div>
+			{result.rows.length > 1 && (
+				<div className="flex flex-wrap items-center gap-3">
+					<Button
+						type="button"
+						onClick={() => void queue(ready)}
+						disabled={!canSubmit || working !== undefined || !ready.length}
+					>
+						{copy.queueReady} ({ready.length})
+					</Button>
+					<p role="status" className="text-sm text-zinc-400">
+						{copy.accepted}{" "}
+						{
+							result.rows.filter(
+								({ id }) =>
+									receipts.get(rowDigests.get(id) ?? "")?.status === "accepted",
+							).length
+						}{" "}
+						/ {result.rows.length}
+					</p>
+				</div>
+			)}
 			<ul className="divide-y divide-zinc-700 rounded-lg border border-zinc-700">
 				{result.rows.map((row) => {
 					const estimate = row.estimate;
@@ -145,7 +174,8 @@ export function IntakeResults({
 					const receipt = intentDigest ? receipts.get(intentDigest) : undefined;
 					const jobId =
 						receipt?.status === "accepted" ? receipt.resourceId : undefined;
-					const canQueue = workOrderCanQueue(row.launchDigest, receipt);
+					const canQueue =
+						!row.errors.length && workOrderCanQueue(row.launchDigest, receipt);
 					const receiptNotice =
 						receipt?.status === "gone"
 							? copy.receiptGone
@@ -266,7 +296,7 @@ export function IntakeResults({
 									variant="secondary"
 									disabled={!canSubmit || !canQueue || working !== undefined}
 									className="justify-self-start"
-									onClick={() => void queue(row)}
+									onClick={() => void queue([row])}
 								>
 									{working === row.id ? copy.queuing : copy.queue}
 								</Button>

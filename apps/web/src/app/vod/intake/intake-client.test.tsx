@@ -83,6 +83,8 @@ function network({ preview, queue, lookup, readSession }: TestNetwork = {}) {
 		if (url === "/api/presets") return [];
 		if (url === "/api/work-orders") {
 			const request = JSON.parse(String(init?.body));
+			if (request.operation === "OPEN_BATCH")
+				return { seed: request.seed, rows: {} };
 			if (request.submit) return queue?.(request, new Headers(init?.headers));
 			return await (preview?.(request) ??
 				fixture(request.document === alpha ? "Alpha" : "Beta"));
@@ -501,4 +503,77 @@ describe("work order receipt recovery before a new template preview", () => {
 			forRow("Alpha").getByRole("button", { name: "Queue encoding" }),
 		).toBeEnabled();
 	});
+});
+
+it("queues eligible rows serially, stops at an uncertain response and preserves accepted links", async () => {
+	const sent: string[] = [];
+	network({
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "Blocked", "B", "C"].map((id) => ({
+					...commonRow,
+					id,
+					name: id,
+					...(id === "Blocked" && {
+						errors: ["PUBLIC_READ"],
+						launchDigest: undefined,
+					}),
+				})),
+			),
+		queue: (request) => {
+			sent.push(request.submit.id);
+			if (request.submit.id === "B") throw new Error("Response unavailable");
+			return { id: firstJob };
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const button = await screen.findByRole("button", {
+		name: "Queue all eligible orders (3)",
+	});
+	fireEvent.click(button);
+	fireEvent.click(button);
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		"B · The work order request failed.",
+	);
+	expect(sent).toEqual(["A", "B"]);
+	expect(
+		forRow("A").getByRole("link", { name: "Open queued job" }),
+	).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	expect(forRow("Blocked").getByRole("button")).toBeDisabled();
+	expect(forRow("C").getByRole("button")).toBeEnabled();
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 1 / 4");
+});
+
+it("leaves later rows unsubmitted when the operator leaves during a launch", async () => {
+	let accept!: (value: { id: string }) => void;
+	const firstLaunch = new Promise<{ id: string }>((resolve) => {
+		accept = resolve;
+	});
+	const queue = vi.fn(() => firstLaunch);
+	network({
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+		queue,
+	});
+	const view = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Queue all eligible orders (2)",
+		}),
+	);
+	await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
+	view.unmount();
+	await act(async () => {
+		accept({ id: firstJob });
+		await firstLaunch;
+	});
+	expect(queue).toHaveBeenCalledTimes(1);
 });

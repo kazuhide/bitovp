@@ -74,6 +74,60 @@ describe("live MoQ frame continuity", () => {
 		evidence.frame("presented", 3, 5500, 5500, 5.5);
 		expect(evidence.snapshot(5500, 5500).currentMs).toBeNull();
 	});
+	it.each([
+		"rendered",
+		"presented",
+	] as const)("does not credit a frozen %s counter when only media time reaches the target", (source) => {
+		const evidence = createMoqContinuity();
+		const target = MOQ_CONTINUITY_TARGET_MS;
+		let count = 0;
+		for (let t = 0; t <= target - 2000; t += 1000)
+			evidence.frame(source, ++count, t, t, t / 1000);
+		evidence.frame(
+			source,
+			++count,
+			target - 1900,
+			target - 1900,
+			(target - 2000) / 1000,
+		);
+		evidence.frame(source, count, target, target, target / 1000);
+		expect(evidence.snapshot(target, target)).toEqual({
+			basis: null,
+			currentMs: null,
+			longestMs: target - 2000,
+			interruptions: 0,
+		});
+		evidence.frame(
+			source,
+			++count,
+			target + 1100,
+			target + 1100,
+			target / 1000 + 1.1,
+		);
+		expect(evidence.snapshot(target + 1100, target + 1100)).toMatchObject({
+			currentMs: null,
+			interruptions: 1,
+		});
+		evidence.frame(
+			source,
+			++count,
+			target + 1140,
+			target + 1140,
+			target / 1000 + 1.14,
+		);
+		expect(evidence.snapshot(target + 1140, target + 1140).currentMs).toBe(40);
+	});
+	it("consumes a counter observed on a duplicate callback time or invalid timestamp", () => {
+		const evidence = createMoqContinuity();
+		evidence.frame("rendered", 1, 0, 0, 0);
+		evidence.frame("rendered", 2, 0, 0, 0.1);
+		evidence.frame("rendered", 2, 500, 500, 0.5);
+		expect(evidence.snapshot(500, 500).currentMs).toBeNull();
+		evidence.frame("rendered", 3, 600, 600, Number.NaN);
+		evidence.frame("rendered", 3, 800, 800, 0.8);
+		evidence.frame("rendered", 4, 1000, 1000, 1);
+		expect(evidence.snapshot(1000, 1000).currentMs).toBeNull();
+	});
 	it("requires both rendered counter and media time to advance", () => {
 		const observation = createMoqContinuity();
 		observation.frame("rendered", 1, 0, 0, 0);

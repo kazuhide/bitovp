@@ -346,6 +346,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				modelSha256: otherModel,
 			});
 			await backlog(incompatible);
+			// Retaining the old CUDA decoder during rotation must not let its
+			// CPU executable pick up speech pinned to different weights either.
+			const cpuModel = "c".repeat(64);
+			const incompatibleCpu = await fixture(true, { modelSha256: cpuModel });
+			await backlog(incompatibleCpu);
 			const canceled = await fixture(true, {
 				asrCudaBinarySha256: otherDigest,
 				createdAt: new Date(0),
@@ -398,6 +403,16 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}),
 			).toMatchObject({ state: "CANCELED", attempts: 1, leaseToken: null });
 			expect(execute).toHaveBeenCalledTimes(2);
+
+			expect(
+				await a.libraryMediaTask.count({
+					where: {
+						cacheKey: incompatibleCpu.task.cacheKey,
+						state: "PENDING",
+						attempts: 0,
+					},
+				}),
+			).toBe(22);
 
 			// An expired CPU lease and more than a page of queued CPU jobs
 			// cannot occupy a CUDA-only worker's selection window.
@@ -463,6 +478,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					where: { id: incompatible.task.id },
 				}),
 			).toMatchObject({ state: "SUCCEEDED", attempts: 2, leaseToken: null });
+			const cpuLease = { ...lease, leaseToken: randomUUID() };
+			await a.libraryMediaTask.update({
+				where: { id: incompatibleCpu.task.id },
+				data: cpuLease,
+			});
 			vi.stubEnv("WHISPER_CUDA_CLI_PATH", undefined);
 			vi.stubEnv("WHISPER_CLI_PATH", process.execPath);
 			await sweep()();
@@ -473,6 +493,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				attempts: 2,
 				leaseToken: null,
 				parameters: legacy.data.parameters,
+			});
+			const cpuRow = () =>
+				a.libraryMediaTask.findUnique({
+					where: { id: incompatibleCpu.task.id },
+				});
+			expect(await cpuRow()).toMatchObject(cpuLease);
+			await sweep(undefined, cpuModel)();
+			expect(await cpuRow()).toMatchObject({
+				state: "SUCCEEDED",
+				attempts: 2,
+				leaseToken: null,
+				parameters: incompatibleCpu.data.parameters,
 			});
 			expect(
 				await a.libraryMediaTask.count({

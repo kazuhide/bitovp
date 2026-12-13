@@ -15,7 +15,7 @@ import {
 } from "@bitovp/core";
 import { matchesWhere, orderRows } from "@bitovp/core/testing";
 import type { AppPrismaClient } from "@bitovp/db";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLibraryMediaTaskSweep } from "./media-task-sweep";
 import { MediaOperationError } from "./process";
 
@@ -24,6 +24,10 @@ vi.mock("./media-task-execution", async (original) => ({
 	...(await original<object>()),
 	executeMediaTask: execute,
 }));
+beforeEach(() => {
+	vi.stubEnv("WHISPER_MODEL_PATH", undefined);
+	vi.stubEnv("WHISPER_CUDA_CLI_PATH", undefined);
+});
 afterEach(() => {
 	execute.mockReset();
 	vi.unstubAllEnvs();
@@ -218,7 +222,7 @@ function setup(
 	let serial = Promise.resolve();
 	const prisma = {
 		...tx,
-		// Include potentially stale CUDA candidates; PostgreSQL tests cover the actual SQL filter.
+		// Include stale candidates for both backends. PostgreSQL tests cover the SQL filter.
 		$queryRaw: async (_query: TemplateStringsArray, due: Date) =>
 			orderRows(
 				rows.filter((row) =>
@@ -518,15 +522,27 @@ describe("durable production worker fences", () => {
 		expect(video.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
 	});
 	it.each([
-		"TRANSCRIBE",
-		"LOCAL_STORY",
-	] as const)("leaves stale CUDA %s selections and expired leases to the exact ASR model", async (mode) => {
+		["TRANSCRIBE", "CUDA"],
+		["LOCAL_STORY", "CUDA"],
+		["TRANSCRIBE", "CPU on mixed"],
+		["LOCAL_STORY", "CPU on mixed"],
+		["TRANSCRIBE", "CPU only"],
+		["LOCAL_STORY", "CPU only"],
+	] as const)("leaves stale %s selections and expired leases to the exact ASR model (%s)", async (mode, backend) => {
 		const digest = "d".repeat(64);
 		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
-		vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+		vi.stubEnv(
+			"WHISPER_CUDA_CLI_PATH",
+			backend === "CPU only" ? undefined : "/models/whisper-cuda",
+		);
+		vi.stubEnv("WHISPER_CLI_PATH", process.execPath);
 		const canClaim = vi.fn(async () => true);
 		const model = { path: "/models/custom", sha256: "b".repeat(64) };
-		const f = setup(mode, { canClaim, model }, digest);
+		const f = setup(
+			mode,
+			{ canClaim, model },
+			backend === "CUDA" ? digest : undefined,
+		);
 		Object.assign(f.media, { probe: { streams: [{ codec_type: "audio" }] } });
 		await f.sweep();
 		expect(f.row).toMatchObject({
@@ -550,6 +566,49 @@ describe("durable production worker fences", () => {
 		await f.sweep();
 		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 2 });
 		expect(execute).toHaveBeenCalledOnce();
+	});
+	it("checks the CPU transcription fallback weights when the executable uses the environment model", async () => {
+		vi.stubEnv("WHISPER_MODEL_PATH", "/models/custom");
+		vi.stubEnv("WHISPER_MODEL_SHA256", "b".repeat(64));
+		const f = setup();
+		await f.sweep();
+		expect(f.delegate.updateMany).not.toHaveBeenCalled();
+		expect(execute).not.toHaveBeenCalled();
+		vi.stubEnv("WHISPER_MODEL_SHA256", DEFAULT_ASR_MODEL_SHA256);
+		await f.sweep();
+		expect(f.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+	});
+	it("only bypasses a configured CPU model mismatch when generation skips model verification", async () => {
+		const model = { path: "/models/old", sha256: "b".repeat(64) };
+		const metadata = setup("DURATION", { model });
+		await metadata.sweep();
+		expect(metadata.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+		const captions = setup("DURATION", { model });
+		const envelope = mediaTaskEnvelopeSchema.parse(captions.row.parameters);
+		if (envelope.input.kind !== "GENERATE")
+			throw new Error("Missing generation fixture");
+		envelope.input.parameters.captions = "AUTO";
+		envelope.identity.speechSelectionPolicyVersion =
+			LOCAL_SPEECH_SELECTION_POLICY_VERSION;
+		Object.assign(captions.row, {
+			parameters: envelope,
+			requestHash: mediaTaskIntentHash(envelope.input),
+			cacheKey: mediaTaskCacheKey(envelope.input, envelope.identity),
+		});
+		await captions.sweep();
+		expect(captions.delegate.updateMany).not.toHaveBeenCalled();
+		const videoOnly = { probe: { streams: [{ codec_type: "video" }] } };
+		Object.assign(captions.media, videoOnly);
+		await captions.sweep();
+		expect(captions.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+		// The local story engine checks configured weights before it inspects audio.
+		const story = setup("LOCAL_STORY", { model });
+		Object.assign(story.media, videoOnly);
+		await story.sweep();
+		expect(story.delegate.updateMany).not.toHaveBeenCalled();
+		model.sha256 = DEFAULT_ASR_MODEL_SHA256;
+		await story.sweep();
+		expect(story.row).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
 	});
 	it("admits only verified video-only CUDA stories or cancellation without a model", async () => {
 		const digest = "d".repeat(64);

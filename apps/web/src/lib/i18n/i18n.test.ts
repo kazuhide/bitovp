@@ -172,8 +172,8 @@ describe("catalogue parity", () => {
 		// The retained re-run receipt adds one queue reconciliation message.
 		// Measured after adding explanations for protected VMAF and QC data.
 		// Watch rule deletion now warns about loss of retry and QC evidence.
-		// Includes local subtitle controls and printable review guidance.
-		pinWithDriftAid(long.length, 1830, "long");
+		// Includes subtitle reading, video scope and audio timing controls.
+		pinWithDriftAid(long.length, 1839, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -239,8 +239,8 @@ describe("catalogue parity", () => {
 		// visual evidence, interval coverage and unavailable images.
 		// One compact reason for retaining the current QC report.
 		// The Watch deletion warning moved from the short to the long list.
-		// Includes local subtitle controls and printable review guidance.
-		pinWithDriftAid(short.size, 4357, "short");
+		// Includes subtitle reading, video scope and audio timing controls.
+		pinWithDriftAid(short.size, 4400, "short");
 	});
 
 	/**

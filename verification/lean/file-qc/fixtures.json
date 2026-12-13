@@ -132,5 +132,38 @@
     "operation": "subtitleActive",
     "input": {"cue": {"startMs": 3, "endMs": 5}, "ms": 5},
     "expected": false
+  },
+  {
+    "name": "Equality at every reading limit passes",
+    "operation": "readingFlags",
+    "input": {
+      "metrics": {"durationMs": 1000, "characters": 20, "longestLine": 10, "lines": 2},
+      "policy": {"minMs": 1000, "maxCps": 20, "maxLine": 10, "maxLines": 2}
+    },
+    "expected": {"short": false, "fast": false, "wide": false, "tall": false}
+  },
+  {
+    "name": "Audio starts later but ends earlier",
+    "operation": "avDelta",
+    "input": {
+      "video": {"startMs": -30, "durationMs": 1000},
+      "audio": {"startMs": 20, "durationMs": 900}
+    },
+    "expected": {"startMs": 50, "endMs": -50}
+  },
+  {
+    "name": "Missing duration preserves the start offset alone",
+    "operation": "avDelta",
+    "input": {
+      "video": {"startMs": 40, "durationMs": null},
+      "audio": {"startMs": 0, "durationMs": 900}
+    },
+    "expected": {"startMs": -40, "endMs": null}
+  },
+  {
+    "name": "Preview luma rounds an exact half code up",
+    "operation": "previewLuma",
+    "input": {"r": 0, "g": 14, "b": 76},
+    "expected": 16
   }
 ]

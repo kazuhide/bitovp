@@ -83,9 +83,10 @@ Write the project name as `bitovp` in the console and documentation.
 `pnpm test:repo-contracts` checks for former spellings.
 
 Install [actionlint 1.7.12](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)
-for local development checks. `pnpm check` runs Biome and validates every GitHub
-Actions workflow, including expression contexts. CI installs a checksum-pinned
-copy of the same tool.
+and [ShellCheck](https://www.shellcheck.net/) for local development checks.
+`pnpm check` runs Biome and validates GitHub Actions expressions and shell
+steps, including those in the shared setup action. CI uses checksum-pinned
+actionlint and the runner's ShellCheck.
 
 Use `pnpm verify:change plan --base <local-base-revision>` to select the fixed
 contracts affected by a change and show integration checks that remain pending.

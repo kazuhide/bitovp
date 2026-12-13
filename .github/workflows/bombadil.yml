@@ -18,17 +18,7 @@ jobs:
         with:
           # The negative control loads the real immutable pre-fix component.
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      - name: Install the pinned package manager
-        run: |
-          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
-          export COREPACK_HOME
-          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
-          corepack enable
-          corepack install
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-workspace
       - run: node --test scripts/bombadil-*.test.mjs
       - name: Install the Chromium version pinned by Playwright
         run: pnpm exec playwright install --with-deps chromium

@@ -1,0 +1,35 @@
+name: Set up the bitovp workspace
+description: Use Node 24 and the package manager pinned by the selected source tree
+inputs:
+  directory:
+    description: Directory containing package.json and pnpm-lock.yaml
+    default: "."
+  install:
+    description: workspace, ignore-scripts, web-ignore-scripts or node-only
+    default: workspace
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: "24"
+        check-latest: true
+        package-manager-cache: false
+    - name: Install the pinned package manager and dependencies
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        INSTALL: ${{ inputs.install }}
+      run: |
+        if [[ "$INSTALL" == node-only ]]; then exit 0; fi
+        COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
+        export COREPACK_HOME
+        printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
+        corepack enable
+        corepack install
+        case "$INSTALL" in
+          workspace) pnpm install --frozen-lockfile ;;
+          ignore-scripts) pnpm install --frozen-lockfile --ignore-scripts ;;
+          web-ignore-scripts) pnpm --filter @bitovp/web... install --frozen-lockfile --ignore-scripts ;;
+          *) echo "Unknown dependency installation mode" >&2; exit 1 ;;
+        esac

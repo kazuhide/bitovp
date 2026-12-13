@@ -510,7 +510,10 @@ test("CI always runs all fixed semantic controls and the package keeps its runne
 		"Semantic control job must run independently and unconditionally",
 	);
 	assert.match(block, /runs-on: ubuntu-latest/);
-	assert.match(block, /pnpm install --frozen-lockfile/);
+	assert.match(
+		block,
+		/^ {6}- uses: \.\/\.github\/actions\/setup-workspace\n {6}- /m,
+	);
 	assert.match(block, /pnpm --filter @bitovp\/db build/);
 	assert.match(block, /pnpm test:semantic-controls/);
 	assert.match(

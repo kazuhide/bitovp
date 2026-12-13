@@ -141,28 +141,28 @@ describe("security maintenance images", () => {
 			join(root, ".github/workflows", file),
 			"utf8",
 		);
-		const installs =
-			workflow.match(/pnpm install --frozen-lockfile/g)?.length ?? 0;
 		expect(workflow).not.toContain("pnpm/action-setup");
-		expect(installs).toBeGreaterThan(0);
-		expect(
-			workflow.match(/corepack enable\n\s+corepack install\n/g)?.length,
-		).toBe(installs);
-		expect(
-			workflow.match(/mktemp -d "\$RUNNER_TEMP\/corepack-bitovp\.XXXXXX"/g)
-				?.length,
-		).toBe(installs);
-		expect(
-			workflow.match(
-				/printf 'COREPACK_HOME=%s\\n' "\$COREPACK_HOME" >> "\$GITHUB_ENV"/g,
-			)?.length,
-		).toBe(installs);
+		expect(workflow).not.toContain("actions/setup-node@");
+		expect(workflow).toContain("uses: ./.github/actions/setup-workspace");
+		const setup = readFileSync(
+			join(root, ".github/actions/setup-workspace/action.yml"),
+			"utf8",
+		);
+		expect(setup).toMatch(/corepack enable\n\s+corepack install\n/);
+		expect(setup).toContain('mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX"');
+		expect(setup).toContain(
+			`printf 'COREPACK_HOME=%s\\n' "$COREPACK_HOME" >> "$GITHUB_ENV"`,
+		);
+		expect(setup).toContain("workspace) pnpm install --frozen-lockfile ;;");
 	});
 
 	it("exports the source archive directory separately from the package-manager cache", () => {
 		const workflow = readFileSync(
 			join(root, ".github/workflows/installed-gui.yml"),
 			"utf8",
+		);
+		expect(workflow).toMatch(
+			/setup-workspace\n\s+with:\n\s+directory: \$\{\{ env\.BITOVP_ARCHIVE_DIR \}\}/,
 		);
 		expect(workflow).toContain('git archive HEAD | tar -x -C "$archive_dir"');
 		expect(workflow).toContain('test ! -e "$archive_dir/.git"');

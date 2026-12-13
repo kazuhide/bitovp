@@ -27,10 +27,13 @@ import {
 	isQcMirrorOutputPath,
 	QC_MIRROR_MUXING_TYPES,
 } from "../plan/qc-mirror";
+import type { EncodingPlan } from "../plan/schema";
 import {
+	createPerTitleMirrorMatcher,
 	type PerTitleProviderResult,
 	perTitleVariantFromPath,
 } from "../vmaf/per-title-population";
+import { enumerateQcMirrors } from "../vmaf/targets";
 
 export type PerTitleActualVideoFamilies =
 	| {
@@ -138,6 +141,7 @@ function actualVideo(
  */
 export function perTitleActualPopulations(
 	view: PerTitleResultsView,
+	plan?: EncodingPlan,
 ): PerTitleActualPopulations {
 	if (view.origin === "absent") {
 		return {
@@ -207,6 +211,25 @@ export function perTitleActualPopulations(
 	>["results"] = [];
 	const qc: PerTitleActualQcUnit[] = [];
 	const deliveryMuxings: PerTitleActualDeliveryMuxing[] = [];
+	const planned = new Map(
+		plan
+			? enumerateQcMirrors(plan).map(
+					({ rendition, path }) =>
+						[
+							rendition.key,
+							{
+								path,
+								matches: createPerTitleMirrorMatcher(
+									rendition.key,
+									rendition.codec,
+									path,
+								),
+							},
+						] as const,
+				)
+			: [],
+	);
+	const seenObjects = new Set<string>();
 	for (const stream of snapshot.streams) {
 		const resultIdentity = {
 			streamId: stream.streamId,
@@ -223,22 +246,26 @@ export function perTitleActualPopulations(
 			...(video ? { video } : {}),
 		});
 
-		const qcMuxings = stream.muxings.filter(
-			(muxing) =>
+		const template =
+			stream.templateRendition === undefined
+				? undefined
+				: planned.get(stream.templateRendition);
+		type Muxing = PerTitleResultStream["muxings"][number];
+		const matches = (muxing: Muxing, output: Muxing["outputs"][number]) => {
+			if (plan && stream.templateRendition !== undefined)
+				return template?.matches(muxing, output) === true;
+			return (
 				QC_MIRROR_MUXING_TYPES.has(muxing.muxingType.toUpperCase()) &&
-				muxing.outputs.some(
-					(output) =>
-						typeof output.outputPath === "string" &&
-						isQcMirrorOutputPath(output.outputPath),
-				),
+				typeof output.outputPath === "string" &&
+				isQcMirrorOutputPath(output.outputPath)
+			);
+		};
+		const qcMuxings = stream.muxings.filter((muxing) =>
+			muxing.outputs.some((output) => matches(muxing, output)),
 		);
 		const mirrors = qcMuxings.flatMap((muxing) =>
 			muxing.outputs
-				.filter(
-					(output) =>
-						typeof output.outputPath === "string" &&
-						isQcMirrorOutputPath(output.outputPath),
-				)
+				.filter((output) => matches(muxing, output))
 				.map(
 					(output): PerTitleActualOutputLeg => ({
 						...resultIdentity,
@@ -252,10 +279,26 @@ export function perTitleActualPopulations(
 					}),
 				),
 		);
+		const resolvedPath = mirrors[0]?.resolvedPath;
+		if (template) {
+			for (const mirror of mirrors) {
+				const identity = JSON.stringify([
+					mirror.outputId,
+					mirror.resolvedPath,
+					mirror.filename,
+				]);
+				if (resolvedPath !== mirror.resolvedPath || seenObjects.has(identity))
+					return {
+						status: "incomplete",
+						reason: `RESULT ${stream.streamId} has an ambiguous Per-Title QC mirror`,
+					};
+				seenObjects.add(identity);
+			}
+		}
 		qc.push({
 			...resultIdentity,
 			variant:
-				perTitleVariantFromPath(mirrors[0]?.resolvedPath ?? "") ??
+				perTitleVariantFromPath(resolvedPath ?? "", template?.path) ??
 				stream.streamId,
 			mirrors,
 		});

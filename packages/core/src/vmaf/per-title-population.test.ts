@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	capturePerTitleResults,
 	PER_TITLE_RESULT_MODE,
+	PER_TITLE_SCHEMA_VERSION,
 	type PerTitleCapturePort,
 	type PerTitleResultsSnapshot,
 	type ScannedMuxing,
@@ -84,6 +85,69 @@ const SNAPSHOT: PerTitleResultsSnapshot = {
 };
 
 describe("perTitleRungsFromSnapshot", () => {
+	const fixed = {
+		renditionKey: "vpt",
+		codec: "H264",
+		providerOutputId: PROVIDER_OUTPUT_ID,
+		distorted: { path: "copies/qc/vpt.mp4" },
+	};
+	const leg = (
+		muxingId: string,
+		filename: string | undefined,
+		outputPath = "copies/qc/",
+		muxingType = "MP4",
+	) => ({
+		muxingId,
+		muxingType,
+		filename,
+		outputs: [{ outputId: PROVIDER_OUTPUT_ID, outputPath }],
+		drm: [],
+	});
+	const captured = (...muxings: ReturnType<typeof leg>[]) => ({
+		...SNAPSHOT,
+		schemaVersion: PER_TITLE_SCHEMA_VERSION,
+		streams: [{ ...stream("s1", "vpt", []), muxings }],
+	});
+	it("matches the exact compiler filename, kind and directory on the selected output", () => {
+		const delivery = [
+			leg("delivery", "delivery.mp4", "media/150000/qc/"),
+			leg("other-name", "delivery.mp4"),
+			leg("other-path", "vpt.mp4", "media/150000/qc/"),
+			leg("unnamed", undefined),
+			leg("other-kind", "vpt.mp4", "copies/qc/", "PROGRESSIVE_WEBM"),
+		];
+		expect(
+			perTitleRungsFromSnapshot(captured(...delivery), fixed),
+		).toMatchObject([{ missing: true }]);
+		expect(
+			perTitleRungsFromSnapshot(
+				captured(...delivery, leg("qc", "vpt.mp4")),
+				fixed,
+			),
+		).toMatchObject([
+			{
+				variant: "copies",
+				key: "copies/qc/vpt.mp4",
+				providerResult: { muxingId: "qc" },
+			},
+		]);
+	});
+	it("rejects multiple matching muxings or an object also written by an unattributed RESULT", () => {
+		const one = leg("qc", "vpt.mp4");
+		const other = leg("second", "vpt.mp4", "copies/qc");
+		expect(() =>
+			perTitleRungsFromSnapshot(captured(one, other), fixed),
+		).toThrow(/ambiguous/i);
+		const duplicate = captured(one);
+		duplicate.streams.push({
+			...stream("s2", undefined, []),
+			muxings: [other],
+		});
+		expect(() => perTitleRungsFromSnapshot(duplicate, fixed)).toThrow(
+			/shared/i,
+		);
+	});
+
 	it("labels the actual result component after literal braces in a watch folder", () => {
 		const rungs = perTitleRungsFromSnapshot(
 			{

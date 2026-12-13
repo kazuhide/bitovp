@@ -573,8 +573,90 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 			unavailableReason: "UNSUPPORTED_SOURCE",
 		});
 	});
-	it("accepts captured and legacy-listing variants for multi-segment per-title paths", () => {
+	function perTitlePreviewFixture(fixed = false) {
 		const f = fixture();
+		const plan = f.encodingJob.plan;
+		f.encodingJob.plan = encodingPlanSchema.parse({
+			...plan,
+			perTitle: {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			},
+			renditions: plan.renditions.map((r) =>
+				r.key !== "v360"
+					? r
+					: {
+							...r,
+							mode: fixed
+								? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION"
+								: "PER_TITLE_TEMPLATE",
+							height: fixed ? 360 : null,
+							bitrate: null,
+						},
+			),
+		});
+		return f;
+	}
+	it.each([
+		"copies",
+		"movie{cut}/copies",
+	])("previews the pinned fixed Per-Title mirror %s with the captured literal variant", (mirrorPath) => {
+		const f = perTitlePreviewFixture(true);
+		if (!f.encodingJob.plan.qc) throw new Error("missing QC settings");
+		f.encodingJob.plan.qc.mirrorPath = mirrorPath;
+		const key = `${mirrorPath}/qc/v360.mp4`;
+		f.result.provenance.distorted.key = key;
+		const result = {
+			...f.result,
+			renditionRef: { renditionKey: "v360", perTitleVariant: "copies" },
+		};
+		const job = { ...f, params: { ...f.params, banding: true } };
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview]) {
+			expect(resolve(job, result)).toMatchObject({ key });
+			expect(
+				resolve(job, {
+					...result,
+					renditionRef: { renditionKey: "v360", perTitleVariant: "wrong" },
+				}),
+			).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+			expect(
+				resolve(job, {
+					...result,
+					provenance: {
+						distorted: {
+							...f.result.provenance.distorted,
+							key: "other/qc/v360.mp4",
+						},
+					},
+				}),
+			).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+		}
+	});
+	it.each([
+		"movie{cut}",
+		"movie{uuid}",
+		"movie{height}",
+		"movie{",
+	])("uses exact literal brace paths for standard preview of %s", (mirrorPath) => {
+		const f = fixture();
+		if (!f.encodingJob.plan.qc) throw new Error("missing QC settings");
+		f.encodingJob.plan.qc.mirrorPath = mirrorPath;
+		const job = { ...f, params: { ...f.params, banding: true } };
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview]) {
+			const key = `${mirrorPath}/qc/v360.mp4`;
+			f.result.provenance.distorted.key = key;
+			expect(resolve(job, f.result)).toMatchObject({ key });
+			f.result.provenance.distorted.key = "other/qc/v360.mp4";
+			expect(
+				resolve(job, {
+					...f.result,
+					renditionRef: { renditionKey: "v360", perTitleVariant: "other" },
+				}),
+			).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+		}
+	});
+
+	it("accepts canonical and historical captured variants for multi-segment per-title paths", () => {
+		const f = perTitlePreviewFixture();
 		const destination = f.encodingJob.plan.muxings[0]?.destination;
 		if (!destination) throw new Error("Missing fixture destination");
 		destination.path = "runs/run-1/{height}/{bitrate}_{uuid}";
@@ -619,9 +701,9 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		);
 		if (!captured || "missing" in captured)
 			throw new Error("Missing captured rung");
-		expect(captured.variant).toBe("720");
+		expect(captured.variant).toBe("720/1000_abcd");
 		f.result.provenance.distorted.key = captured.key;
-		for (const perTitleVariant of [captured.variant, "720/1000_abcd"]) {
+		for (const perTitleVariant of [captured.variant, "720"]) {
 			const result = {
 				...f.result,
 				renditionRef: { renditionKey: "v360", perTitleVariant },
@@ -665,7 +747,7 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		}
 	});
 	it("matches each per-title template segment and the recorded variant", () => {
-		const f = fixture();
+		const f = perTitlePreviewFixture();
 		const destination = f.encodingJob.plan.muxings[0]?.destination;
 		if (!destination) throw new Error("Missing fixture destination");
 		destination.path = "runs/run-1/{height}_{bitrate}_{uuid}";

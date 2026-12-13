@@ -1036,6 +1036,7 @@ export {
 	objectInputReceipts,
 	vodObjectPathFields,
 } from "./plan/object-input-path";
+export { qcMirrorOutputCollisions } from "./plan/output-file-collisions";
 export {
 	outputFileKeys,
 	outputFilePath,
@@ -1778,10 +1779,12 @@ export {
 	nativeVmafReceiptSchema,
 } from "./vmaf/native-receipt";
 export {
+	createPerTitleQcKeyMatcher,
 	type PerTitleProviderResult,
 	type PerTitleRung,
 	perTitleRungDirsFromSnapshot,
 	perTitleRungsFromSnapshot,
+	perTitleVariantFromPath,
 } from "./vmaf/per-title-population";
 export type {
 	ParsedVmaf,

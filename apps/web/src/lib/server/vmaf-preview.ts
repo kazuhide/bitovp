@@ -1,12 +1,16 @@
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import "server-only";
 import {
+	createPerTitleQcKeyMatcher,
 	encodingPlanSchema,
 	enumerateBandingTargets,
 	enumerateExistingHlsQcTargets,
 	enumerateExistingQcMirrorTargets,
+	hasPerTitleDirectoryVariable,
 	hlsQcEvidenceOf,
+	isPerTitleRendition,
 	matchesHlsQcInitKey,
+	perTitleVariantFromPath,
 	retainedHlsQcKey,
 	vmafSourceFor,
 } from "@bitovp/core";
@@ -161,33 +165,26 @@ function resolvePreview(
 	if (!target || !output) return unavailable("UNSUPPORTED_SOURCE");
 	const source = vmafSourceFor(output);
 	const actual = provenance.data.distorted;
-	const template = target.distorted.path.split("/");
-	const parts = actual.key.split("/");
-	const variants = template.flatMap((p, i) =>
-		p.includes("{") ? [parts[i]] : [],
+	if (!source.streamable || source.bucket !== actual.bucket)
+		return unavailable("UNSUPPORTED_SOURCE");
+	const template = target.distorted.path;
+	const variant = ref.data.perTitleVariant;
+	const perTitle = plan.data.renditions.some(
+		(r) => r.key === target.renditionKey && isPerTitleRendition(r),
 	);
-	// Captured results use the first placeholder segment (perTitleVariantFromPath);
-	// legacy listing results join all placeholder segments (buildKeyMatcher).
-	// The full stored key, output and version remain independently pinned below.
-	if (
-		!source.streamable ||
-		source.bucket !== actual.bucket ||
-		template.length !== parts.length ||
-		!template.every((p, i) =>
-			p.includes("{")
-				? Boolean(
-						parts[i] &&
-							parts[i] !== "." &&
-							parts[i] !== ".." &&
-							!/[{}\\]/.test(parts[i] ?? ""),
-					)
-				: p === parts[i],
-		) ||
-		(variants.length
-			? variants[0] !== ref.data.perTitleVariant &&
-				variants.join("/") !== ref.data.perTitleVariant
-			: ref.data.perTitleVariant !== undefined)
-	)
+	if (perTitle) {
+		if (createPerTitleQcKeyMatcher(template)(actual.key) !== "MATCH")
+			return unavailable("UNSUPPORTED_SOURCE");
+		const expected = perTitleVariantFromPath(actual.key, template);
+		// Before multi-directory identities, captured rows stored only the first
+		// variable component. Legacy literal mirrors had no variant at all. Keep
+		// playback of these pinned historical objects after validating the full key.
+		const legacy = hasPerTitleDirectoryVariable(template)
+			? expected?.split("/")[0]
+			: undefined;
+		if (variant !== expected && variant !== legacy)
+			return unavailable("UNSUPPORTED_SOURCE");
+	} else if (template !== actual.key || variant !== undefined)
 		return unavailable("UNSUPPORTED_SOURCE");
 	const contentType =
 		primaryBandingMp4 || actual.key.endsWith(".mp4")

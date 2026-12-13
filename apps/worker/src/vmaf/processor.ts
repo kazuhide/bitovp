@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -32,8 +33,10 @@ import {
 	parseVmafJson,
 	perTitleResultsView,
 	perTitleRungsFromSnapshot,
+	perTitleVariantFromPath,
 	type QcGate,
 	type QcTarget,
+	qcMirrorOutputCollisions,
 	type RenditionPooled,
 	redactSecrets,
 	sameQcTargetPopulation,
@@ -779,12 +782,22 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		target: BandingTarget,
 		variant: string | undefined,
 	) {
-		const slot = (variant ?? "std").replace(/[^A-Za-z0-9._-]/g, "_");
+		// The display identity may contain slashes. Replacing them with underscores
+		// aliases distinct paths and allows concurrent scorers to share scratch files.
+		const fileSlot =
+			variant === undefined
+				? "std"
+				: createHash("sha256")
+						.update(JSON.stringify([target.renditionKey, variant]))
+						.digest("hex");
 		const ext = target.distorted.path.endsWith(".webm") ? "webm" : "mp4";
 		return {
-			slot,
-			distortedPath: join(jobDir, `dist-${target.renditionKey}-${slot}.${ext}`),
-			logPath: join(jobDir, `vmaf-${target.renditionKey}-${slot}.json`),
+			slot: variant ?? "std",
+			distortedPath: join(
+				jobDir,
+				`dist-${target.renditionKey}-${fileSlot}.${ext}`,
+			),
+			logPath: join(jobDir, `vmaf-${target.renditionKey}-${fileSlot}.json`),
 		};
 	}
 	async function cleanScoreFiles(
@@ -1873,6 +1886,13 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				);
 			}
 			const plan = encodingPlanSchema.parse(row.encodingJob.plan);
+			// Jobs and retries queued before mirror collision checks must also pass them.
+			if (
+				paramsAcc.source !== "OUTPUT_MP4" &&
+				paramsAcc.source !== "OUTPUT_HLS" &&
+				qcMirrorOutputCollisions(plan).length > 0
+			)
+				throw new Error("Ambiguous QC mirror output in stored plan");
 			const bandingOnly = paramsAcc.kind === "BANDING";
 			// A measurement owns its requested metrics. Parent-plan defaults must
 			// not add CAMBI to a historical/manual VMAF-only job or its retry.
@@ -2520,6 +2540,14 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 					`inconsistent per-title RESULT snapshot: scan reports ${snapshot.scan.resultsCaptured} captured result(s), but ${snapshot.streams.length} are persisted`,
 				);
 			}
+			if (
+				snapshot &&
+				new Set(snapshot.streams.map((s) => s.streamId)).size !==
+					snapshot.streams.length
+			)
+				throw new Error(
+					"Ambiguous Per-Title QC mirror population: duplicate RESULT stream id",
+				);
 			const unmeasured: UnmeasuredRung[] = [];
 			// Templates the PROVIDER generated no RESULT for
 			// are shown for what they are, "not generated", never a
@@ -2634,8 +2662,24 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 						)
 					: [{ key: target.distorted.path }];
 				for (const d of distorted) {
-					work.push({ target, out, key: d.key, variant: d.variant });
+					const variant = isPerTitle
+						? (d.variant ??
+							perTitleVariantFromPath(d.key, target.distorted.path))
+						: undefined;
+					work.push({ target, out, key: d.key, variant });
 				}
+			}
+			// Check every work item before scoring any, including paginated legacy listings.
+			const claimedObjects = new Set<string>();
+			const claimedResults = new Set<string>();
+			for (const { target, key, variant } of work) {
+				if (!perTitleKeys.has(target.renditionKey)) continue;
+				const object = JSON.stringify([target.distorted.outputKey, key]);
+				const result = JSON.stringify([target.renditionKey, variant]);
+				if (claimedObjects.has(object) || claimedResults.has(result))
+					throw new Error("Ambiguous Per-Title QC mirror object or variant");
+				claimedObjects.add(object);
+				claimedResults.add(result);
 			}
 			// Every RESULT the provider generated stays in the population.
 			// A per-title RESULT that no target scored and

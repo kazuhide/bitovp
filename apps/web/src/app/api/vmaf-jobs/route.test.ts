@@ -811,6 +811,45 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 	});
 
 	it.each([
+		{},
+		{
+			source: "QC_MIRROR",
+			kind: "BANDING",
+			execution: { backend: "LOCAL", localMode: "CPU" },
+		},
+		{
+			source: "QC_MIRROR",
+			banding: true,
+			execution: { backend: "LOCAL", localMode: "CPU" },
+		},
+	])("blocks historical flexible Per-Title mirrors sharing one key before enqueue %o", async (body) => {
+		const plan = {
+			...qcPlan,
+			qc: { vmaf: true, only: true, mirrorPath: "copies" },
+			renditions: [
+				{
+					...qcPlan.renditions[0],
+					mode: "PER_TITLE_TEMPLATE",
+					height: null,
+					bitrate: null,
+				},
+			],
+			muxings: [
+				{
+					...qcPlan.muxings[0],
+					destination: { outputKey: "out", path: "media/{bitrate}" },
+				},
+			],
+		};
+		jobFindUnique.mockResolvedValueOnce({ id: JOB, status: "FINISHED", plan });
+		const response = await post({ encodingJobId: JOB, ...body });
+		expect(response.status).toBe(409);
+		expect(await response.text()).toMatch(/ambiguous QC mirror/i);
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
+	it.each([
 		{ label: "historical VMAF", qc: { vmaf: true }, perTitle: false },
 		{
 			label: "historical PSNR",

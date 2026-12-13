@@ -41,7 +41,7 @@ COPY . .
 ARG GIT_COMMIT=unknown
 ENV BITOVP_COMMIT=$GIT_COMMIT
 RUN pnpm --filter @bitovp/db run build \
-	&& pnpm --filter @bitovp/web run build \
+	&& NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @bitovp/web run build \
 	&& rm -rf apps/web/.next/cache
 
 # Keep the custom ingress, Next config and Prisma engine available offline.

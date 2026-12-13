@@ -152,6 +152,7 @@ beforeEach(() => {
 	});
 	findUnique.mockResolvedValue(row());
 	claim.mockResolvedValue({ count: 1 });
+	encodingUpdateMany.mockResolvedValue({ count: 1 });
 	count.mockResolvedValue(0);
 	create.mockResolvedValue({ id: "new-report" });
 	getJob.mockResolvedValue(null);
@@ -674,7 +675,41 @@ describe("local VMAF-only retry", () => {
 		});
 		expect(queryRaw).toHaveBeenCalled();
 	});
-	it("reopens a measurement-error gate only after every encoding step is done", async () => {
+	it.each([
+		[0, 2],
+		[1, 2],
+		[2, 3],
+	])("transfers an ordinary failed QC gate from generation %i to %i", async (queueGeneration, next) => {
+		const failed = row();
+		failed.encodingJob.status = "QC_FAILED";
+		failed.encodingJob.queueGeneration = queueGeneration;
+		pointer.mockResolvedValue({
+			encodingJobId: JOB,
+			encodingJob: failed.encodingJob,
+		});
+		findUnique.mockResolvedValue(failed);
+		expect((await post()).status).toBe(201);
+		expect(encodingUpdate).not.toHaveBeenCalled();
+		expect(encodingUpdateMany.mock.calls[0]?.[0]).toMatchObject({
+			where: {
+				id: JOB,
+				status: "QC_FAILED",
+				queueGeneration,
+				watchHandoff: null,
+				attemptClaimedAt: null,
+			},
+			data: {
+				status: "AWAITING_QC",
+				error: null,
+				queueGeneration: { increment: next - queueGeneration },
+				watchContinuationId: null,
+			},
+		});
+		expect(create.mock.calls[0]?.[0].data.params).not.toHaveProperty(
+			"watchQueueGeneration",
+		);
+	});
+	it("does not enqueue a replacement for an ordinary gate that changed owners", async () => {
 		const failed = row();
 		failed.encodingJob.status = "QC_FAILED";
 		pointer.mockResolvedValue({
@@ -682,12 +717,14 @@ describe("local VMAF-only retry", () => {
 			encodingJob: failed.encodingJob,
 		});
 		findUnique.mockResolvedValue(failed);
-		expect((await post()).status).toBe(201);
-		expect(encodingUpdate).toHaveBeenCalledWith(
-			expect.objectContaining({
-				data: expect.objectContaining({ status: "AWAITING_QC", error: null }),
-			}),
+		encodingUpdateMany.mockResolvedValueOnce({ count: 0 });
+		const response = await post();
+		expect(response.status).toBe(409);
+		expect(await response.json()).not.toHaveProperty(
+			"details.code",
+			"WATCH_UPLOAD_CHANGED",
 		);
+		expect(add).not.toHaveBeenCalled();
 	});
 	it("rejects unfinished pre-QC work instead of restarting encoding", async () => {
 		const failed = row();
@@ -797,7 +834,10 @@ describe("local VMAF-only retry", () => {
 			.mockResolvedValueOnce({ count: 0 });
 		add.mockRejectedValueOnce(new Error("redis acknowledgement lost"));
 		expect((await post()).status).toBe(500);
-		expect(encodingUpdateMany).not.toHaveBeenCalled();
+		expect(encodingUpdateMany).toHaveBeenCalledOnce();
+		expect(encodingUpdateMany.mock.calls[0]?.[0].where.status).toBe(
+			"QC_FAILED",
+		);
 	});
 	it("turns a concurrent serializable conflict into an actionable 409", async () => {
 		transaction.mockRejectedValueOnce({ code: "P2034" });
@@ -822,7 +862,14 @@ describe("local VMAF-only retry", () => {
 		);
 		expect(encodingUpdateMany).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { id: JOB, status: "AWAITING_QC" },
+				where: {
+					id: JOB,
+					status: "AWAITING_QC",
+					queueGeneration: 2,
+					watchHandoff: null,
+					watchContinuationId: null,
+					attemptClaimedAt: null,
+				},
 				data: expect.objectContaining({ status: "QC_FAILED" }),
 			}),
 		);

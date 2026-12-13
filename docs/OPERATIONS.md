@@ -308,12 +308,19 @@ encoding before repeating the action. An uncertain queue read cannot
 authorize a new submission. Never clear the marker or change a generation
 by hand.
 
-A Watch Folder job that waits for automatic QC advances its generation
-again. When the worker resumes deferred delivery, `watchContinuationId`
+An ordinary VOD or Watch Folder job advances its generation when it waits
+for automatic QC and again when a failed measurement is retried. When the
+worker resumes deferred delivery, `watchContinuationId`
 identifies the measurement that authorized it. If the worker dies, check
 the existing job and the associated measurement before attempting recovery.
 An expired lease alone cannot prove that delivery stopped. Reconcile
 published manifests and provider status before retrying a failed delivery.
+
+Before upgrading, drain ordinary VOD jobs that are publishing deferred
+manifests. An older worker may have entered `RUNNING` before it could record
+a continuation owner. If an older job has no marker and no surviving queue
+record, check the provider, outputs and worker logs before taking action.
+An expired timestamp alone cannot identify which attempt was running.
 
 If an encoding waits for automatic QC for more than five minutes without
 a report, recovery can move it to `ERROR` once its processing lease is free.

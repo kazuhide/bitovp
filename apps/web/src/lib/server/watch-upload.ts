@@ -1,4 +1,8 @@
-import { ordinaryRecoveryId, watchDeliveryId } from "@bitovp/core";
+import {
+	ordinaryRecoveryId,
+	recoveryGenerationIncrement,
+	watchDeliveryId,
+} from "@bitovp/core";
 import type { AppTransactionClient, Prisma, WatchedObject } from "@bitovp/db";
 import type { getServerContext } from "./context";
 import { unclaimedVodAttempt } from "./vod-enqueue";
@@ -123,7 +127,7 @@ export async function watchMeasurementProof(
 // generation one is reserved for pre-upgrade deliveries with legacy IDs.
 // A new retry of generation zero must never accept that legacy callback.
 function recoveryIncrement(job: WatchJob) {
-	return job.queueGeneration === 0 && !isWatchJob(job) ? 2 : 1;
+	return recoveryGenerationIncrement(job.queueGeneration, isWatchJob(job));
 }
 
 /** Retry and override share the same generation, upload and capacity checks.
@@ -141,6 +145,7 @@ export async function claimVodRecovery(
 	const data = {
 		...changes,
 		queueGeneration: { increment: recoveryIncrement(job) },
+		watchContinuationId: null,
 	};
 	const [link] = job.watchedObjects;
 	const where: Prisma.EncodingJobWhereInput = {
@@ -166,7 +171,7 @@ export async function claimVodRecovery(
 			if (conflict) return { conflict };
 			const { count } = await tx.encodingJob.updateMany({
 				where: { ...where, watchHandoff: null, attemptClaimedAt: null },
-				data: { ...data, watchHandoff: handoff, watchContinuationId: null },
+				data: { ...data, watchHandoff: handoff },
 			});
 			return { count, handoff };
 		},

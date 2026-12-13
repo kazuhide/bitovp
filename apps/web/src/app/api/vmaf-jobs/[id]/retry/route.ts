@@ -4,6 +4,7 @@ import {
 	HDR_VMAF_SCORING_VERSION,
 	isHdrVmafModel,
 	qcMirrorOutputCollisions,
+	recoveryGenerationIncrement,
 	stepLogSchema,
 	VMAF_SCORING_VERSION,
 	vmafExecutionSchema,
@@ -46,6 +47,17 @@ class RetryConflict extends Error {
 	) {
 		super(publicMessage);
 	}
+}
+
+function gateChanged(watch: boolean) {
+	return watch
+		? new RetryConflict(
+				watchRetryMessages.WATCH_UPLOAD_CHANGED,
+				"WATCH_UPLOAD_CHANGED",
+			)
+		: new RetryConflict(
+				"The encoding job changed. Check its current QC status before retrying.",
+			);
 }
 
 /** A new local measurement over existing outputs, never an encoding retry.
@@ -104,9 +116,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						!sameWatchAttempt(expected, row.encodingJob)) ||
 					(isWatchJob(expected) && outputOnly !== isBandingOnly(row.params))
 				) {
-					throw new RetryConflict(
-						watchRetryMessages.WATCH_UPLOAD_CHANGED,
-						"WATCH_UPLOAD_CHANGED",
+					throw gateChanged(
+						isWatchJob(expected) || isWatchJob(row.encodingJob),
 					);
 				}
 				if (row.mode !== "VOD" || row.status !== "ERROR")
@@ -272,45 +283,33 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					},
 					select: { id: true },
 				});
-				const watchResume = blocked && isWatchJob(job);
-				const releaseGate = {
-					status: "AWAITING_QC" as const,
-					error: null,
-					qcVerdict: DB_NULL,
-				};
-				if (watchResume) {
-					// An old post-QC delivery can still arrive after a retry.
-					// Advance its generation as we transfer gate ownership.
-					const admitted = await tx.encodingJob.updateMany({
-						where: {
-							id: encodingJobId,
-							status: "QC_FAILED",
-							queueGeneration: job.queueGeneration,
-							watchHandoff: null,
-							attemptClaimedAt: null,
-						},
-						data: {
-							...releaseGate,
-							queueGeneration: { increment: 1 },
-							watchContinuationId: null,
-						},
-					});
-					if (admitted.count !== 1)
-						throw new RetryConflict(
-							watchRetryMessages.WATCH_UPLOAD_CHANGED,
-							"WATCH_UPLOAD_CHANGED",
-						);
-				} else if (blocked) {
-					await tx.encodingJob.update({
-						where: { id: encodingJobId },
-						data: releaseGate,
-					});
-				}
-				return {
-					...next,
-					blocked,
-					watchGeneration: watchResume ? job.queueGeneration + 1 : null,
-				};
+				if (!blocked) return { ...next, gateGeneration: null };
+				// Only the new measurement may release deferred manifests.
+				// Carry ownership across ordinary and Watch VOD alike, including
+				// a lost Redis acknowledgement and delayed failure callbacks.
+				const watch = isWatchJob(job);
+				const increment = recoveryGenerationIncrement(
+					job.queueGeneration,
+					watch,
+				);
+				const admitted = await tx.encodingJob.updateMany({
+					where: {
+						id: encodingJobId,
+						status: "QC_FAILED",
+						queueGeneration: job.queueGeneration,
+						watchHandoff: null,
+						attemptClaimedAt: null,
+					},
+					data: {
+						status: "AWAITING_QC",
+						error: null,
+						qcVerdict: DB_NULL,
+						queueGeneration: { increment },
+						watchContinuationId: null,
+					},
+				});
+				if (admitted.count !== 1) throw gateChanged(watch);
+				return { ...next, gateGeneration: job.queueGeneration + increment };
 			},
 			{ isolationLevel: proof !== null ? "ReadCommitted" : "Serializable" },
 		);
@@ -331,19 +330,15 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						error: "Enqueue failed — retry this VMAF measurement",
 					},
 				});
-				if (created.blocked && failed.count)
+				if (created.gateGeneration !== null && failed.count)
 					await tx.encodingJob.updateMany({
 						where: {
 							id: encodingJobId,
 							status: "AWAITING_QC",
-							...(created.watchGeneration !== null
-								? {
-										queueGeneration: created.watchGeneration,
-										watchHandoff: null,
-										watchContinuationId: null,
-										attemptClaimedAt: null,
-									}
-								: {}),
+							queueGeneration: created.gateGeneration,
+							watchHandoff: null,
+							watchContinuationId: null,
+							attemptClaimedAt: null,
 						},
 						data: { status: "QC_FAILED", error: "VMAF enqueue failed" },
 					});

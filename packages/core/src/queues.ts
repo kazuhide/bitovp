@@ -84,6 +84,15 @@ export function watchDeliveryId(id: string, generation: number): string {
 	return generation === 0 ? id : `${id}-watch-${generation}`;
 }
 
+/** Ordinary generation one is reserved for pre-upgrade deliveries.
+ * Watch jobs are drained before migration and start at generation zero. */
+export function recoveryGenerationIncrement(
+	generation: number,
+	watch: boolean,
+) {
+	return generation === 0 && !watch ? 2 : 1;
+}
+
 /** Ordinary retries retain their original payload. The BullMQ ID binds a
  * delivery (including its late failure callback) to the committed attempt.
  * Generation 0 is the initial enqueue and 1 belongs to migrated records. */

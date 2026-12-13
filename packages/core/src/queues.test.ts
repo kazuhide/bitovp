@@ -13,6 +13,7 @@ import {
 	orchestratorJobSchema,
 	ordinaryRecoveryId,
 	QUEUE_NAMES,
+	recoveryGenerationIncrement,
 	vmafJobSchema,
 	watchDeliveryId,
 } from "./queues";
@@ -51,6 +52,14 @@ describe("job payload schemas", () => {
 		}
 	});
 
+	it("reserves generation one only for ordinary deliveries on upgrade", () => {
+		expect(recoveryGenerationIncrement(0, false)).toBe(2);
+		expect(recoveryGenerationIncrement(0, true)).toBe(1);
+		for (const watch of [true, false]) {
+			for (const generation of [1, 2, 135])
+				expect(recoveryGenerationIncrement(generation, watch)).toBe(1);
+		}
+	});
 	it("distinguishes ordinary recoveries from initial, upgraded and Watch deliveries", () => {
 		expect(ordinaryRecoveryId(uuid, 2, "RETRY")).toBe(`${uuid}-retry-g2`);
 		expect(ordinaryRecoveryId(uuid, 3, "QC_OVERRIDE")).toBe(

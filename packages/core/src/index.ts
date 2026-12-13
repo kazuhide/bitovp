@@ -1446,6 +1446,7 @@ export {
 	ordinaryRecoveryId,
 	probeBatchJobSchema,
 	QUEUE_NAMES,
+	recoveryGenerationIncrement,
 	SLATE_NORMALIZE_PROMOTE_JOB,
 	type SlateNormalizeJob,
 	scheduledStopJobId,

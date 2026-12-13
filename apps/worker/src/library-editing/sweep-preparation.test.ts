@@ -1,6 +1,7 @@
-import { hashEditingEvidence } from "@bitovp/core";
+import { hashEditingEvidence, matchesExpectedAzureAccount } from "@bitovp/core";
 import { matchesWhere } from "@bitovp/core/testing";
 import type { AppPrismaClient } from "@bitovp/db";
+import { ObjectVersionMismatchError } from "@bitovp/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -8,7 +9,8 @@ const mocks = vi.hoisted(() => ({
 	normalize: vi.fn(),
 	reconcile: vi.fn(),
 }));
-vi.mock("./media", () => ({
+vi.mock("./media", async (original) => ({
+	...(await original<object>()),
 	downloadPinnedEditingMedia: mocks.download,
 	probeEditingMedia: vi.fn(),
 }));
@@ -149,6 +151,7 @@ function setup() {
 	const browser = {
 		listBuckets: async () => [],
 		listObjects: async () => ({ objects: [], prefixes: [] }),
+		getObject: vi.fn(),
 		putObject: vi.fn(async (_input: { filePath: string }) => {}),
 		headObject: vi.fn().mockResolvedValue({ size: 30, etag: "prepared" }),
 		dispose: vi.fn(),
@@ -190,6 +193,35 @@ function setup() {
 		prepared,
 	};
 }
+
+function pinnedHls(accountName: string) {
+	const f = setup();
+	f.media.storage = {
+		source: {
+			credentialId: id(4),
+			expectedAccountName: "original",
+			bucket: "b",
+			key: "retained/master.m3u8",
+			size: 20,
+			expect: { etag: "master" },
+		},
+		sourceFormat: "HLS",
+		hlsRootPrefix: "retained/",
+		output: { credentialId: id(5), bucket: "b", prefix: "out" },
+	};
+	f.browserFor.mockImplementationOnce(async (_id, expected) => {
+		if (
+			!matchesExpectedAzureAccount(expected, {
+				provider: "AZURE_BLOB",
+				config: { accountName },
+			})
+		)
+			throw new Error("Storage unavailable");
+		return f.browser;
+	});
+	return f;
+}
+
 describe("normalized preparation sweep wiring", () => {
 	it("passes a saved Azure source account to the storage factory before reading any media", async () => {
 		const f = setup();
@@ -200,6 +232,42 @@ describe("normalized preparation sweep wiring", () => {
 		await f.tick();
 		expect(f.browserFor).toHaveBeenNthCalledWith(1, id(4), "original");
 		expect(f.media.state).toBe("READY");
+	});
+
+	it("keeps the HLS root object identity check after matching the Azure account", async () => {
+		const f = pinnedHls("original");
+		const { downloadPinnedEditingMedia } =
+			await vi.importActual<typeof import("./media")>("./media");
+		mocks.download.mockImplementationOnce(downloadPinnedEditingMedia);
+		f.browser.getObject.mockRejectedValueOnce(
+			new ObjectVersionMismatchError("b", "retained/master.m3u8", {
+				etag: "master",
+			}),
+		);
+		await f.tick();
+		expect(f.browserFor).toHaveBeenCalledWith(id(4), "original");
+		expect(f.browser.getObject).toHaveBeenCalledWith({
+			bucket: "b",
+			key: "retained/master.m3u8",
+			expect: expect.objectContaining({ etag: "master" }),
+		});
+		expect(f.media).toMatchObject({ state: "ERROR", error: "SOURCE_CHANGED" });
+		expect(mocks.normalize).not.toHaveBeenCalled();
+		expect(f.receipts).toEqual([]);
+	});
+
+	it("rejects a moved Azure HLS account before reading even the master playlist", async () => {
+		const f = pinnedHls("moved");
+		await f.tick();
+		expect(f.browserFor).toHaveBeenCalledTimes(1);
+		expect(f.browserFor).toHaveBeenCalledWith(id(4), "original");
+		expect(mocks.download).not.toHaveBeenCalled();
+		expect(f.browser.getObject).not.toHaveBeenCalled();
+		expect(f.browser.headObject).not.toHaveBeenCalled();
+		expect(f.browser.putObject).not.toHaveBeenCalled();
+		expect(mocks.normalize).not.toHaveBeenCalled();
+		expect(f.media.state).toBe("ERROR");
+		expect(f.receipts).toEqual([]);
 	});
 
 	it("uploads normalized bytes and binds original/prepared hashes after atomic READY", async () => {

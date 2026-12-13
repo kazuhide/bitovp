@@ -267,13 +267,13 @@ async function prepareMedia(
 				? untilEditingSignal(pending, signal)
 				: pending;
 		resources = await taskResources(deps, signal);
-		if (!storage.source.size || !storage.source.expect)
+		// Bind the browser separately from the strict HLS locator. Persist the
+		// original storage record with the source account intact.
+		const { expectedAccountName, ...source } = storage.source;
+		if (!source.size || !source.expect)
 			throw new MediaOperationError("SOURCE_UNVERIFIED");
 		const sourceBrowser = await awaitOperation(
-			resources.browser(
-				storage.source.credentialId,
-				storage.source.expectedAccountName,
-			),
+			resources.browser(source.credentialId, expectedAccountName),
 		);
 		const sourcePath = join(resources.directory, "source.mp4");
 		await guard.checkpoint();
@@ -281,7 +281,7 @@ async function prepareMedia(
 			storage.sourceFormat === "HLS"
 				? await prepareHlsEditingSource({
 						browser: sourceBrowser,
-						source: storage.source,
+						source,
 						rootPrefix: storage.hlsRootPrefix ?? "",
 						directory: resources.directory,
 						signal,
@@ -293,12 +293,12 @@ async function prepareMedia(
 			capturedHls ??
 			(await downloadPinnedEditingMedia({
 				browser: sourceBrowser,
-				bucket: storage.source.bucket,
-				key: storage.source.key,
+				bucket: source.bucket,
+				key: source.key,
 				destinationPath: sourcePath,
 				expectedIdentity: {
-					...storage.source.expect,
-					size: storage.source.size,
+					...source.expect,
+					size: source.size,
 				},
 				signal: guard.signal,
 			}));

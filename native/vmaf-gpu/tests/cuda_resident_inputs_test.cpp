@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include "model_oracle.hpp"
 #include "frame_pipeline.hpp"
 #include <cuda_runtime.h>
@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 void check(cudaError_t code) {
     if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

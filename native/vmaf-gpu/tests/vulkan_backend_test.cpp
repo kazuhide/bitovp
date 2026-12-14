@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 
 #include <array>
 #include <cmath>
@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 
 namespace {
 void require(bool condition, const char *message) {

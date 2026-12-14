@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace vmaf_accelerator::gpu::adm_csf_test {
+namespace vmaf_accel::gpu::adm_csf_test {
 constexpr std::uint32_t guard = 0x39c715afu;
 inline std::int64_t shift(std::int64_t value, unsigned count) {
     const std::int64_t divisor = std::int64_t(1) << count;

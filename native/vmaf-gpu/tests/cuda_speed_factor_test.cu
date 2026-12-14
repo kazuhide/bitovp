@@ -8,9 +8,9 @@ namespace {
 void check_status(cudaError_t code) {
     if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));
 }
-std::vector<std::uint32_t> execute(const vmaf_accelerator::gpu::speed_factor_test::Fixture &fixture,
+std::vector<std::uint32_t> execute(const vmaf_accel::gpu::speed_factor_test::Fixture &fixture,
                                  unsigned groups, bool scalar) {
-    using namespace vmaf_accelerator::gpu;
+    using namespace vmaf_accel::gpu;
     unsigned *workspace = nullptr;
     check_status(cudaMalloc(&workspace, fixture.words.size() * sizeof(unsigned)));
     try {
@@ -29,7 +29,7 @@ std::vector<std::uint32_t> execute(const vmaf_accelerator::gpu::speed_factor_tes
 }
 int main() {
     try {
-        const auto count = vmaf_accelerator::gpu::speed_factor_test::cases([](const auto &fixture, unsigned groups) {
+        const auto count = vmaf_accel::gpu::speed_factor_test::cases([](const auto &fixture, unsigned groups) {
             const auto scalar = execute(fixture, groups, true);
             const auto cooperative = execute(fixture, groups, false);
             for (std::size_t i = 0; i < scalar.size(); ++i)

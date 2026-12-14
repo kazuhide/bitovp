@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,12 +11,12 @@
 #include <vector>
 
 namespace {
-using vmaf_accelerator::gpu::Picture;
+using vmaf_accel::gpu::Picture;
 
 struct Fixture {
     Picture reference, distorted;
     std::array<std::vector<std::uint8_t>, 3> a, b;
-    vmaf_accelerator::gpu::PsnrSums expected;
+    vmaf_accel::gpu::PsnrSums expected;
 
     Fixture(unsigned bpc, unsigned width, unsigned height, bool chroma_only,
             bool maximum_difference = false) {
@@ -63,7 +63,7 @@ void require(bool condition, const char *message) {
 
 int main() {
     try {
-        auto backend = vmaf_accelerator::gpu::create_cuda_backend({});
+        auto backend = vmaf_accel::gpu::create_cuda_backend({});
         for (const unsigned bpc : {8u, 10u}) {
             for (const bool chroma_only : {false, true}) {
                 Fixture fixture(bpc, 133, 77, chroma_only);

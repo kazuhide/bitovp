@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 
 namespace {
 constexpr unsigned fixture_width = 768, fixture_height = 768;

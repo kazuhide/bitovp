@@ -128,8 +128,8 @@ public:
             check(vkCreatePipelineLayout(device, &layout_info, nullptr, &layout), "create test layout");
             for (unsigned index = 0; index < pipelines.size(); ++index) {
                 VkShaderModuleCreateInfo shader_info{}; shader_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-                shader_info.codeSize = index == 0 ? sizeof(vmaf_accelerator_vulkan_adm_spv) : sizeof(vmaf_accelerator_vulkan_adm_mask_test_spv);
-                shader_info.pCode = index == 0 ? vmaf_accelerator_vulkan_adm_spv : vmaf_accelerator_vulkan_adm_mask_test_spv;
+                shader_info.codeSize = index == 0 ? sizeof(vmaf_accel_vulkan_adm_spv) : sizeof(vmaf_accel_vulkan_adm_mask_test_spv);
+                shader_info.pCode = index == 0 ? vmaf_accel_vulkan_adm_spv : vmaf_accel_vulkan_adm_mask_test_spv;
                 VkShaderModule shader = VK_NULL_HANDLE;
                 check(vkCreateShaderModule(device, &shader_info, nullptr, &shader), "create actual ADM shader");
                 VkComputePipelineCreateInfo pipeline_info{}; pipeline_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -159,7 +159,7 @@ public:
     Harness(const Harness &) = delete;
     Harness &operator=(const Harness &) = delete;
 
-    void run(const vmaf_accelerator::gpu::adm_csf_test::Fixture &fixture) {
+    void run(const vmaf_accel::gpu::adm_csf_test::Fixture &fixture) {
         const auto bytes = fixture.words.size() * sizeof(std::uint32_t);
         reserve(bytes);
         std::memcpy(mapped, fixture.words.data(), bytes);
@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
         if (argc > 3) throw std::invalid_argument("Usage: vulkan_adm_csf_test [device-index] [vendor-id]");
         Harness harness(argc > 1 ? std::stoi(argv[1]) : -1,
                         argc > 2 ? std::stoul(argv[2], nullptr, 0) : 0x1002);
-        const auto count = vmaf_accelerator::gpu::adm_csf_test::cases([&](const auto &fixture) {
+        const auto count = vmaf_accel::gpu::adm_csf_test::cases([&](const auto &fixture) {
             harness.run(fixture);
         });
         std::cout << "PASS Vulkan exact integer ADM compact CSF and masking: " << count << " scale/selector/edge/rounding/ownership cases\n";

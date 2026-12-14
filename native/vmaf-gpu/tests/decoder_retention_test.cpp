@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);

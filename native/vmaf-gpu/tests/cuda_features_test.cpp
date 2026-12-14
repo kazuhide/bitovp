@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include "model_oracle.hpp"
 #include <algorithm>
 #include <cmath>
@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 enum class Pattern { Textured, Flat, RankDeficient, Edge };
 struct TestCase {

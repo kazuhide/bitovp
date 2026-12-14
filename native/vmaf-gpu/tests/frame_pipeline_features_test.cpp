@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include "model_oracle.hpp"
 #include "frame_pipeline.hpp"
 #include <algorithm>
@@ -15,7 +15,7 @@
 #include <cstring>
 #include <set>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 enum class Pattern { Textured, Flat, RankDeficient, Edge };
 struct TestCase {
@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
         const std::string filter = argc > 2 ? argv[2] : "all";
         require(filter == "all" || filter == "rank8", "Unknown fixture filter");
         const auto factory = []() -> std::unique_ptr<FeatureBackend> {
-#ifdef VMAF_ACCELERATOR_PIPELINE_CUDA
+#ifdef VMAF_ACCEL_PIPELINE_CUDA
             return create_cuda_backend({});
 #else
             BackendOptions options; options.vendor_id = 0x1002;

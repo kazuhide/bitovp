@@ -44,7 +44,7 @@ void block_multiply(int destination, int x, int y) {
     }
     barrier();
 }
-#ifndef VMAF_ACCELERATOR_SPEED_SCALAR_EIGEN
+#ifndef VMAF_ACCEL_SPEED_SCALAR_EIGEN
 shared precise float eigen_tau;
 shared precise float eigen_alpha;
 void cooperative_eigenvalues() {
@@ -144,7 +144,7 @@ void main() {
     uint output_base = matrix_offset(slot, 5u);
     for (int i = lane; i < square; i += 256) f[i] = global_values[covariance + i];
     barrier();
-#ifdef VMAF_ACCELERATOR_SPEED_SCALAR_EIGEN
+#ifdef VMAF_ACCEL_SPEED_SCALAR_EIGEN
     if (lane == 0) compute_eigenvalues(0, square, size, square + size);
 #else
     cooperative_eigenvalues();

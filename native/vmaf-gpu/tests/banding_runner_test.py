@@ -20,7 +20,7 @@ args, remaining = parser.parse_known_args()
 class BandingRunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.directory = tempfile.TemporaryDirectory(prefix="vmaf-accelerator-native-banding-")
+        cls.directory = tempfile.TemporaryDirectory(prefix="vmaf-accel-native-banding-")
         cls.root = Path(cls.directory.name)
         for bits in (8, 10, 12):
             source = f"nullsrc=s=640x360:r=25:d=0.24,format=yuv420p{str(bits)+'le' if bits>8 else ''}"
@@ -75,7 +75,7 @@ class BandingRunnerTests(unittest.TestCase):
         self.assertIn("CAMBI_NR", value["metrics"])
         self.assertIn(args.backend, value["backends"])
         version = subprocess.check_output([str(args.binary), "--version"], text=True)
-        self.assertRegex(version, r"^vmaf-accelerator 0\.1 owned CUDA/Vulkan; official=[0-9a-f]{40}; source=[0-9a-f]{64}\n$")
+        self.assertRegex(version, r"^vmaf-accel 0\.1 owned CUDA/Vulkan; official=[0-9a-f]{40}; source=[0-9a-f]{64}\n$")
 
     def test_complete_model_free_original_precision_and_positive_scores(self):
         for bits in (8, 10):

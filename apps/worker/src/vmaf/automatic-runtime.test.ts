@@ -18,7 +18,7 @@ import {
 	createAvailableAutomaticVmafRuntime,
 } from "./automatic-runtime";
 import { resolveLocalSelection } from "./local-selection";
-import { NATIVE_OFFICIAL_REVISION } from "./native-contract";
+import { NATIVE_OFFICIAL_REVISION, NATIVE_SCORERS } from "./native-contract";
 
 vi.mock("./supervised-runner", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./supervised-runner")>();
@@ -43,7 +43,7 @@ afterEach(async () => {
 			.map((path) => rm(path, { recursive: true, force: true })),
 	);
 });
-async function fixture(name = "vmaf-accelerator") {
+async function fixture(name = "vmaf-accel", supervisorName = name) {
 	const directory = await mkdtemp(join(tmpdir(), "bitovp-automatic-runtime-"));
 	directories.push(directory);
 	const nativePath = join(directory, name);
@@ -60,7 +60,7 @@ async function fixture(name = "vmaf-accelerator") {
 			args[0] === "--version"
 				? `${name} 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`
 				: args[0] === "--identity"
-					? `${name}-supervisor-v1-clock=boottime-source=${source}\n`
+					? `${supervisorName}-supervisor-v1-clock=boottime-source=${source}\n`
 					: "output",
 	}));
 	const evalRedis = vi.fn(async () => {
@@ -100,14 +100,14 @@ it.each([
 	);
 });
 
-it.each([
-	["vmaf-accelerator", "bitovp-vmaf"],
-	["bitovp-vmaf", "vmaf-accelerator"],
-	["frame-fidelity", "vmaf-accelerator"],
-	["vmaf-accelerator", "frame-fidelity"],
-	["frame-fidelity", "bitovp-vmaf"],
-	["bitovp-vmaf", "frame-fidelity"],
-])("pairs %s with its own supervisor during upgrades and rollback", async (name, other) => {
+const mixedPairs = NATIVE_SCORERS.flatMap((name) =>
+	NATIVE_SCORERS.filter((other) => other !== name).map(
+		(other) => [name, other] as const,
+	),
+);
+it.each(
+	mixedPairs,
+)("pairs %s with its own supervisor when invoked as %s", async (name, other) => {
 	const f = await fixture(name);
 	const alias = join(f.directory, other);
 	await symlink(f.nativePath, alias);
@@ -124,16 +124,10 @@ it.each([
 	expect(f.run).toHaveBeenCalledTimes(1);
 });
 
-it("refuses the legacy supervisor banner even if the new scorer has the same hash", async () => {
-	const f = await fixture();
-	f.run.mockImplementation(async (_program, args) => ({
-		code: 0,
-		stderr: "",
-		stdout:
-			args[0] === "--version"
-				? `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
-				: `bitovp-vmaf-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
-	}));
+it.each(
+	mixedPairs,
+)("rejects a %s scorer with a %s supervisor even for the same source hash", async (name, other) => {
+	const f = await fixture(name, other);
 	const onInvalid = vi.fn();
 	expect(
 		await createAvailableAutomaticVmafRuntime({ ...f.deps, onInvalid }),
@@ -150,8 +144,8 @@ it("rejects an incompatible companion identity without installing automatic exec
 		stderr: "",
 		stdout:
 			args[0] === "--version"
-				? `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
-				: `vmaf-accelerator-supervisor-v1-clock=boottime-source=${"b".repeat(64)}\n`,
+				? `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
+				: `vmaf-accel-supervisor-v1-clock=boottime-source=${"b".repeat(64)}\n`,
 	}));
 	expect(await createAvailableAutomaticVmafRuntime(f.deps)).toBeUndefined();
 	expect(f.run.mock.calls.map(([, args]) => args)).toEqual([
@@ -171,8 +165,8 @@ it("preflights only a matching pair and reuses its pinned runner without GPU or 
 	]);
 	expect(f.evalRedis).not.toHaveBeenCalled();
 	expect((await readdir(f.directory)).sort()).toEqual([
-		"vmaf-accelerator",
-		"vmaf-accelerator-supervisor",
+		"vmaf-accel",
+		"vmaf-accel-supervisor",
 	]);
 	expect(await runtime?.runner.run("/ffprobe", ["-v", "error"])).toMatchObject({
 		code: 0,
@@ -290,7 +284,7 @@ function gpuInfo(backend: "cuda" | "vulkan"): NativeDeviceInfo {
 }
 async function gpuFixture(
 	available: readonly ("cuda" | "vulkan")[],
-	name = "vmaf-accelerator",
+	name = "vmaf-accel",
 ) {
 	const f = await fixture(name);
 	f.run.mockImplementation(async (_program, wrapped) => {
@@ -317,12 +311,16 @@ async function gpuFixture(
 	});
 	return f;
 }
-it.each([
-	["vmaf-accelerator", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
-	["vmaf-accelerator", ["vulkan"], "vulkan", 3, ["cuda", "vulkan"]],
-	["bitovp-vmaf", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
-	["frame-fidelity", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
-] as const)("%s selects the first eligible device without media or resource reservations (%s)", async (name, available, backend, device, inspected) => {
+const deviceSelections = NATIVE_SCORERS.flatMap(
+	(name) =>
+		[
+			[name, ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
+			[name, ["vulkan"], "vulkan", 3, ["cuda", "vulkan"]],
+		] as const,
+);
+it.each(
+	deviceSelections,
+)("%s selects the first eligible device without media or resource reservations (%s)", async (name, available, backend, device, inspected) => {
 	const f = await gpuFixture(available, name);
 	const runtime = await createAvailableAutomaticVmafRuntime(f.deps);
 	const selected = await runtime?.selectLocalNative({

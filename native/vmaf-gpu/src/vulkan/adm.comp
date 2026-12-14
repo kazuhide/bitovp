@@ -19,7 +19,7 @@
 #version 450
 #extension GL_ARB_gpu_shader_fp64 : require
 #extension GL_ARB_gpu_shader_int64 : require
-#if defined(VMAF_ACCELERATOR_ADM_ROW_PIPELINE) || defined(VMAF_ACCELERATOR_ADM_REDUCE_PIPELINE)
+#if defined(VMAF_ACCEL_ADM_ROW_PIPELINE) || defined(VMAF_ACCEL_ADM_REDUCE_PIPELINE)
 layout(local_size_x = 32, local_size_y = 1) in;
 #else
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -31,18 +31,18 @@ layout(push_constant) uniform Parameters {
     uint mode, scale, width, height, source_width, source_height, selector, unused;
 } p;
 
-#ifdef VMAF_ACCELERATOR_ADM_ROW_PIPELINE
+#ifdef VMAF_ACCEL_ADM_ROW_PIPELINE
 // Pool one row across 32 lanes. Only the row pipeline reserves the 1,536-byte
 // partial-sum workspace; the other ADM stages use no workgroup memory.
 shared uint64_t row_denominators[96];
 shared uint64_t row_numerators[96];
 #endif
-#ifdef VMAF_ACCELERATOR_ADM_REDUCE_PIPELINE
+#ifdef VMAF_ACCEL_ADM_REDUCE_PIPELINE
 // Dedicated reduction pipeline: nine exact row totals, 32 lanes, 2,304 bytes.
 // The pixel and row pipelines do not reserve this workgroup workspace.
 shared uint64_t scale_partials[288];
 #endif
-#ifdef VMAF_ACCELERATOR_ADM_DWT_PIPELINE
+#ifdef VMAF_ACCEL_ADM_DWT_PIPELINE
 // A 16x16 output tile needs 34 reflected source columns. Each entry keeps
 // the exact vertical low/high values before the horizontal rounding point.
 shared ivec2 dwt_tile[16 * 34];
@@ -66,7 +66,7 @@ uint64_t load64(uint offset) { return uint64_t(words[offset]) | (uint64_t(words[
 void store64(uint offset, uint64_t value) {
     words[offset] = uint(value); words[offset + 1u] = uint(value >> 32);
 }
-#ifdef VMAF_ACCELERATOR_ADM_ROW_PIPELINE
+#ifdef VMAF_ACCEL_ADM_ROW_PIPELINE
 uint64_t half_round(uint shift) { return shift == 0u ? uint64_t(0) : uint64_t(1) << (shift - 1u); }
 #endif
 double power2(int exponent) { return ldexp(1.0LF, exponent); }
@@ -135,7 +135,7 @@ void horizontal(uint x, uint y) {
     for (uint k = 0u; k < 4u; ++k)
         put(p.selector * 4u + k, x, y, p.scale == 0u ? narrow16(values[k]) : values[k]);
 }
-#ifdef VMAF_ACCELERATOR_ADM_DWT_PIPELINE
+#ifdef VMAF_ACCEL_ADM_DWT_PIPELINE
 void fused_zero() {
     uint tile_x = gl_WorkGroupID.x * 16u, tile_y = gl_WorkGroupID.y * 16u;
     uint valid_columns = 2u * min(16u, p.width - tile_x) + 2u;
@@ -226,7 +226,7 @@ void contrast_sensitivity(uint x, uint y) {
     }
     put(14u, x, y, center_sum); put(17u, x, y, filtered_sum);
 }
-#ifdef VMAF_ACCELERATOR_ADM_ROW_PIPELINE
+#ifdef VMAF_ACCEL_ADM_ROW_PIPELINE
 int masking_threshold(uint x, uint y) {
     int sum = at(14u, x, y);
     for (int dy = -1; dy <= 1; ++dy)
@@ -300,7 +300,7 @@ void reduce_scale() {
     uint64_t den[3] = uint64_t[3](uint64_t(0), uint64_t(0), uint64_t(0));
     uint64_t num[3] = uint64_t[3](uint64_t(0), uint64_t(0), uint64_t(0));
     uint64_t aim[3] = uint64_t[3](uint64_t(0), uint64_t(0), uint64_t(0));
-#ifdef VMAF_ACCELERATOR_ADM_REDUCE_PIPELINE
+#ifdef VMAF_ACCEL_ADM_REDUCE_PIPELINE
     uint lane = gl_LocalInvocationIndex;
     for (uint y = lane; y < p.height; y += 32u) for (uint theta = 0u; theta < 3u; ++theta) {
         uint offset = (y * 3u + theta) * 2u;
@@ -333,7 +333,7 @@ void reduce_scale() {
         aim[theta] += load64(words[56] + offset);
     }
 #endif
-#ifdef VMAF_ACCELERATOR_ADM_REDUCE_TEST_OUTPUT
+#ifdef VMAF_ACCEL_ADM_REDUCE_TEST_OUTPUT
     // The direct integer-stage test observes the exact totals before the
     // unchanged float arithmetic, including modulo-2^64 overflow fixtures.
     for (uint theta = 0u; theta < 3u; ++theta) {
@@ -398,15 +398,15 @@ void finish_score() {
     store_double(words[58], adm3); store_double(words[58] + 2u, score); store_double(words[58] + 4u, aim);
 }
 void main() {
-#ifdef VMAF_ACCELERATOR_ADM_DWT_PIPELINE
+#ifdef VMAF_ACCEL_ADM_DWT_PIPELINE
     if (p.scale == 0u) fused_zero();
-#elif defined(VMAF_ACCELERATOR_ADM_MASK_TEST_OUTPUT)
+#elif defined(VMAF_ACCEL_ADM_MASK_TEST_OUTPUT)
     uint pixel = gl_GlobalInvocationID.x;
     if (pixel < p.width * p.height)
         words[words[59] + pixel] = uint(masking_threshold(pixel % p.width, pixel / p.width));
-#elif defined(VMAF_ACCELERATOR_ADM_ROW_PIPELINE)
+#elif defined(VMAF_ACCEL_ADM_ROW_PIPELINE)
     if (gl_WorkGroupID.x < p.height) pool_row(gl_WorkGroupID.x);
-#elif defined(VMAF_ACCELERATOR_ADM_REDUCE_PIPELINE)
+#elif defined(VMAF_ACCEL_ADM_REDUCE_PIPELINE)
     if (gl_WorkGroupID.x == 0u) reduce_scale();
 #else
     uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;

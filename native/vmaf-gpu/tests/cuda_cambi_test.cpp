@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include "model_oracle.hpp"
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <map>
 #include <stdexcept>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 struct Frame {
     Picture picture;

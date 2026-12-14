@@ -47,12 +47,18 @@ class BenchmarkProcessTests(unittest.TestCase):
             self.assertTrue(pid_file.exists())
             child = int(pid_file.read_text())
             state = Path(f"/proc/{child}/stat")
-            try:
-                status = state.read_text()
-            except FileNotFoundError:
-                return  # Already reaped by init.
-            # A killed descendant can briefly await reaping by init.
-            self.assertEqual(status.split(") ", 1)[1].split()[0], "Z")
+            # Pipe EOF can precede the kernel publishing the final process state.
+            deadline = min(start + 8, time.monotonic() + 1)
+            while True:
+                try:
+                    status = state.read_text().rsplit(") ", 1)[1].split()[0]
+                except (FileNotFoundError, ProcessLookupError):
+                    return  # Already reaped by init.
+                if status == "Z":
+                    return  # Exited, awaiting reaping.
+                if time.monotonic() >= deadline:
+                    self.fail(f"Timed-out descendant still active ({status})")
+                time.sleep(0.01)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,8 @@ afterEach(async () => {
 async function fixture() {
 	const dir = await mkdtemp(join(tmpdir(), "bitovp-supervised-"));
 	directories.push(dir);
-	const nativePath = join(dir, "bitovp-vmaf"),
-		companion = join(dir, "bitovp-vmaf-supervisor"),
+	const nativePath = join(dir, "vmaf-accel"),
+		companion = join(dir, "vmaf-accel-supervisor"),
 		source = "a".repeat(64);
 	await writeFile(nativePath, "native");
 	await chmod(nativePath, 0o700);
@@ -31,9 +31,9 @@ async function fixture() {
 		stderr: "",
 		stdout:
 			args[0] === "--version"
-				? `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`
+				? `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`
 				: args[0] === "--identity"
-					? `bitovp-vmaf-supervisor-v1-clock=boottime-source=${source}\n`
+					? `vmaf-accel-supervisor-v1-clock=boottime-source=${source}\n`
 					: "output",
 	}));
 	return {
@@ -105,7 +105,7 @@ it("rejects incompatible clocks, platforms and sources before work starts", asyn
 	).rejects.toThrow("REQUIRES_LINUX");
 	f.run.mockImplementationOnce(async () => ({
 		code: 0,
-		stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"b".repeat(64)}\n`,
+		stdout: `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"b".repeat(64)}\n`,
 		stderr: "",
 	}));
 	await expect(createSupervisedVmafRunner(f.deps)).rejects.toThrow(

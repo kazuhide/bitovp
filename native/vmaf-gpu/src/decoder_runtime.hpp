@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 using LoaderGeneration = std::pair<std::uint64_t, std::uint64_t>;
 
 struct DecoderRuntime {

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 using Parameters = vulkan_detail::AdmParameters;
 void require(bool value, const std::string &message) {

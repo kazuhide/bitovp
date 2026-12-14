@@ -88,14 +88,17 @@ instead of choosing CPU decoding. `cpu` skips hardware discovery.
 
 ## Owned GPU scoring
 
-The optional `vmaf-accelerator` scorer uses owned CUDA/Vulkan feature extractors and the
+The optional `vmaf-accel` scorer uses owned CUDA/Vulkan feature extractors and the
 official Netflix libvmaf predictor. It does not require an external FFmpeg fork
 or a VMAF filter patch. Build instructions are in the
 [native scorer guide](../../native/vmaf-gpu/README.md).
 
-Install the scorer and supervisor from the same build in a new directory.
-The worker also recognizes an existing `bitovp-vmaf` pair for rollback.
-Keep the model and binary paths together when switching installations.
+Install `vmaf-accel` and `vmaf-accel-supervisor` from the same build in a
+new directory. Upgrade the Worker before switching the scorer. The Worker
+also recognizes `vmaf-accelerator`, `frame-fidelity` and `bitovp-vmaf` with
+their matching supervisors. Switch the binary and model paths together.
+Before rolling back the Worker, restore its previous scorer, supervisor and
+model directory.
 A new binary identity requires fresh calibration. The command-line FFmpeg
 build and the scorer's linked libav libraries are selected separately.
 Check the resolved libraries with `ldd` before switching.
@@ -106,8 +109,8 @@ Example worker settings for a Linux native installation:
 VMAF_SCORING_BACKEND=cuda
 VMAF_DECODE_BACKEND=cpu
 VMAF_GPU_DEVICE=0
-VMAF_NATIVE_PATH=/opt/vmaf-accelerator/bin/vmaf-accelerator
-VMAF_MODEL_DIR=/opt/vmaf-accelerator/share/vmaf-accelerator/model
+VMAF_NATIVE_PATH=/opt/vmaf-accel/bin/vmaf-accel
+VMAF_MODEL_DIR=/opt/vmaf-accel/share/vmaf-accel/model
 ```
 
 Explicit GUI choices override `VMAF_SCORING_BACKEND`, `VMAF_DECODE_BACKEND` and
@@ -323,8 +326,8 @@ without the native pair retain the existing local execution policy.
 The native scorer can inspect a GPU without opening a video or loading a model:
 
 ```sh
-/opt/vmaf-accelerator/bin/vmaf-accelerator --device-info --backend cuda
-/opt/vmaf-accelerator/bin/vmaf-accelerator --device-info --backend vulkan --vendor amd
+/opt/vmaf-accel/bin/vmaf-accel --device-info --backend cuda
+/opt/vmaf-accel/bin/vmaf-accel --device-info --backend vulkan --vendor amd
 ```
 
 The JSON identifies the selected GPU, driver, native build, and supported frame
@@ -343,11 +346,7 @@ value does not guarantee better performance. Compare complete-process time and
 memory on the same files before increasing it, especially when other
 measurements share the GPU. CPU scoring accepts only `1`.
 
-Upgrade the Worker before switching the scorer. It also recognizes existing
-`bitovp-vmaf` and `frame-fidelity` installations with their matching supervisors.
-If rolling back the Worker, restore its previous scorer and supervisor first.
-
-The Linux build installs `vmaf-accelerator-supervisor` beside the scorer. Keep the
+The Linux build installs `vmaf-accel-supervisor` beside the scorer. Keep the
 matching pair together when copying or updating an installation. The
 `--device-info` result reports whether the matching companion is available and
 includes its binary hash. The scorer's internal `--supervise` mode lets a VMAF

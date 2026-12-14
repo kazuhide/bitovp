@@ -21,7 +21,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 namespace {
 using Math = parallel_speed_detail::SpeedMath;
 using Dimensions = Math::SpeedDimensions;
@@ -485,4 +485,4 @@ std::vector<FeatureScore> CudaParallelSpeed::collect() {
         impl_->failed = true; cudaStreamSynchronize(impl_->stream); impl_->pending = false; throw;
     }
 }
-} // namespace vmaf_accelerator::gpu
+} // namespace vmaf_accel::gpu

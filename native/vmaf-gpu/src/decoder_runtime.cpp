@@ -31,7 +31,7 @@ extern "C" {
 #include <unistd.h>
 #endif
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 #if defined(__linux__) && defined(__GLIBC__)
 namespace {
 class Sha256 {

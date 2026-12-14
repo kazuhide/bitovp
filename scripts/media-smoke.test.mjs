@@ -109,6 +109,17 @@ test("native startup refuses ambiguous PATH lookups and non-executable overrides
 			/EACCES|not executable/,
 		);
 		refuses({ VMAF_FFMPEG_PATH: " " }, /absolute native media/);
+
+		// The OS follows link before traversing '..'. Lexically collapsing
+		// the pair would mistake the VMAF override for the primary executable.
+		const actual = join(root, "actual");
+		mkdirSync(join(actual, "sub"), { recursive: true });
+		symlinkSync(join(actual, "sub"), join(bin, "link"), "dir");
+		writeFileSync(join(actual, "ffmpeg"), "different", { mode: 0o700 });
+		refuses(
+			{ PATH: `${bin}/link/..:${bin}`, VMAF_FFMPEG_PATH: join(bin, "ffmpeg") },
+			/Conflicting native ffmpeg override/,
+		);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

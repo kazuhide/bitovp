@@ -8,7 +8,6 @@ import {
 	constants,
 	existsSync,
 	readFileSync,
-	realpathSync,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -70,7 +69,6 @@ if (runtime) {
 	}
 }
 
-const digests = new Map();
 let revision;
 let configuration;
 for (const [name, path] of [
@@ -84,6 +82,17 @@ for (const [name, path] of [
 	// Read through symlinks. CI wrappers forward inspection commands to
 	// the real binary but encode with software, so a banner alone is insufficient.
 	const bytes = readFileSync(path);
+	// Do not normalize link/.. before opening the file. The kernel follows
+	// symlinks before resolving the parent component during execution.
+	const checked = new Set([path]);
+	for (const [tool, alias] of overrides) {
+		if (tool !== name || checked.has(alias)) continue;
+		assert(
+			bytes.equals(readFileSync(alias)),
+			`Conflicting native ${name} override`,
+		);
+		checked.add(alias);
+	}
 	const magic = bytes.subarray(0, 4).toString("hex");
 	assert(
 		["7f454c46", "cffaedfe", "feedfacf", "cafebabe", "cafebabf"].includes(
@@ -107,7 +116,6 @@ for (const [name, path] of [
 		assert(!flags.includes(`--enable-${name}`));
 	}
 	const digest = createHash("sha256").update(bytes).digest("hex");
-	digests.set(name, digest);
 	console.log(flags.split("\n")[0], digest);
 }
 const encoders = String(run(ffmpeg, ["-encoders"]));
@@ -118,19 +126,7 @@ assert.doesNotMatch(filters, /\bcropdetect\b/);
 for (const filter of ["libvmaf", "zscale", "bitovp_active_area"])
 	assert(filters.includes(` ${filter} `));
 
-if (runtime) {
-	for (const [name, path] of overrides) {
-		if (
-			realpathSync(path) === realpathSync(name === "ffmpeg" ? ffmpeg : ffprobe)
-		)
-			continue;
-		assert.equal(
-			createHash("sha256").update(readFileSync(path)).digest("hex"),
-			digests.get(name),
-			`Conflicting native ${name} override`,
-		);
-	}
-} else {
+if (!runtime) {
 	for (const kind of ["live", "slate", "preview", "editing", "preparation"]) {
 		const plan = planLocalAvc({ kind, gop: 25, profile: "high" }, hardware);
 		const encoded = run(ffmpeg, [

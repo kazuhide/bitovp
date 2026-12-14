@@ -2261,6 +2261,12 @@ it.each([
 	["after", "blocked read", true],
 	["before", "blocked read", true],
 	["before", "accepted before refusal", true],
+	["before", "403 before preview", false],
+	["before", "401 before preview", false],
+	["before", "403 between mounts", false],
+	["before", "403 then other document", false],
+	["before", "preview blocked read", true],
+	["before", "preview blocked after quota", true],
 	["before", "other document after suspension", false],
 	["during", "different document", false],
 	["after", "changed seed", false],
@@ -2289,7 +2295,10 @@ it.each([
 		.fn()
 		.mockReturnValueOnce({ seed, rows: {} })
 		.mockReturnValueOnce({ seed, rows: {} });
-	if (mode === "other document after suspension")
+	const otherDocument =
+		mode === "other document after suspension" ||
+		mode === "403 then other document";
+	if (otherDocument)
 		openBatch.mockReturnValueOnce({ seed: "d".repeat(32), rows: {} });
 	openBatch.mockImplementationOnce(() => registration);
 	const lookup = vi.fn(() => {
@@ -2318,7 +2327,8 @@ it.each([
 		await waitFor(() => expect(queue).toHaveBeenCalledTimes(index));
 		view.unmount();
 	}
-	enter(mode === "different document" ? beta : alpha);
+	if (mode !== "403 between mounts")
+		enter(mode === "different document" ? beta : alpha);
 	const hide = () => {
 		fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
 		fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
@@ -2331,14 +2341,19 @@ it.each([
 		await screen.findByRole("heading", { name: "A" });
 		fireEvent.change(documentField(), { target: { value: alpha } });
 	}
+	const denied = mode.startsWith("403") || mode.startsWith("401");
 	const refuseRetry = async () =>
 		act(async () => {
 			decline(
-				new ApiError(409, "Rejected", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
+				denied
+					? new ApiError(mode.startsWith("401") ? 401 : 403, "Denied")
+					: new ApiError(409, "Rejected", {
+							code: "WORK_ORDER_PREVIEW_CHANGED",
+						}),
 			);
 			await retry.catch(() => {});
 		});
-	if (mode !== "accepted before refusal") await refuseRetry();
+	if (mode !== "accepted before refusal" && !denied) await refuseRetry();
 	if (mode === "page hidden after refusal") hide();
 	if (mode === "changed seed") {
 		const key = String(sessionStorage.key(0));
@@ -2356,7 +2371,9 @@ it.each([
 			.mockImplementation(function (this: Storage, key) {
 				if (
 					this === sessionStorage &&
-					(mode === "blocked read" || mode === "accepted before refusal")
+					(mode === "blocked read" ||
+						mode === "accepted before refusal" ||
+						(denied && mode !== "403 between mounts"))
 				)
 					throw new Error("Storage blocked");
 				return read.call(this, key);
@@ -2366,7 +2383,7 @@ it.each([
 			.mockImplementation(function (this: Storage, key, value) {
 				if (
 					this === sessionStorage &&
-					mode === "quota" &&
+					(mode === "quota" || mode === "preview blocked after quota") &&
 					value.includes(firstJob)
 				)
 					throw new Error("Storage full");
@@ -2383,12 +2400,37 @@ it.each([
 		}
 	};
 	if (timing === "before") await acknowledge();
-	if (mode === "accepted before refusal") await refuseRetry();
+	if (mode === "accepted before refusal" || denied) await refuseRetry();
+	if (mode === "403 between mounts") enter();
+	if (mode === "403 then other document") {
+		fireEvent.change(documentField(), { target: { value: beta } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		fireEvent.change(documentField(), { target: { value: alpha } });
+	}
+	if (
+		mode === "preview blocked read" ||
+		mode === "preview blocked after quota"
+	) {
+		const blocked = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(() => {
+				throw new Error("Read unavailable");
+			});
+		try {
+			await previewButton();
+			await screen.findByRole("alert");
+			expect(
+				screen.queryByRole("link", { name: intakeCopy("en").recovered }),
+			).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+			expect(screen.queryByRole("button", { name: /Queue/ })).toBeNull();
+		} finally {
+			blocked.mockRestore();
+		}
+	}
 	await previewButton();
 	await waitFor(() =>
-		expect(openBatch).toHaveBeenCalledTimes(
-			mode === "other document after suspension" ? 4 : 3,
-		),
+		expect(openBatch).toHaveBeenCalledTimes(otherDocument ? 4 : 3),
 	);
 	if (timing === "during") await acknowledge();
 	await act(async () => {

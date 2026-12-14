@@ -117,6 +117,23 @@ function sameAttempts(a: Seal, b: Seal) {
 	return JSON.stringify(localAttempts(a)) === JSON.stringify(localAttempts(b));
 }
 
+// Merge compatible histories by prefix, never by arrival time. A shorter
+// snapshot cannot retire later attempts. Divergent or incomplete histories
+// remain opaque and cannot be discharged by a local rejection.
+function mergeSeal(previous: Seal, incoming: Seal): Seal {
+	if (incoming.resourceId) return { ...incoming };
+	if (previous.resourceId) return { ...previous };
+	const left = localAttempts(previous);
+	const right = localAttempts(incoming);
+	if (left && right) {
+		const [shorter, longer] =
+			left.length <= right.length ? [left, right] : [right, left];
+		if (shorter.every((nonce, index) => nonce === longer[index]))
+			return localSeal(previous.requestSha256, longer);
+	}
+	return { requestSha256: previous.requestSha256, repeated: true };
+}
+
 function workOrderAccessRevoked(error: unknown): error is ApiError {
 	return (
 		error instanceof ApiError &&
@@ -164,19 +181,25 @@ const mountedForms = new Map<WorkOrderMemory, Observer>();
 // After suspension only an exact, newly registered batch may be shown.
 // This applies even to replies arriving after a different document opens.
 const restoredBatches = new WeakMap<WorkOrderMemory, Map<string, string>>();
-function suspended(
-	memory: WorkOrderMemory | undefined,
-	storageKey: string,
-	seed: string,
-) {
-	const restored = memory && restoredBatches.get(memory);
-	return restored !== undefined && restored.get(storageKey) !== seed;
+// A denial can arrive between SPA mounts, even before the next session
+// read. Keep the restriction for this document and principal independently
+// of the UI subscriber. A fresh registration restores only its exact batch.
+const deniedScopes = new WeakMap<Document, Map<string, Map<string, string>>>();
+function documentDenials() {
+	if (typeof document === "undefined") return;
+	let scopes = deniedScopes.get(document);
+	if (!scopes) {
+		scopes = new Map();
+		deniedScopes.set(document, scopes);
+	}
+	return scopes;
 }
 
 // Revocation applies to the same authenticated principal, even when a
 // request from an earlier review finishes after an SPA navigation.
 export function reportWorkOrderRevocation(scopeKey: string, error: unknown) {
 	if (!workOrderAccessRevoked(error)) return false;
+	documentDenials()?.set(scopeKey, new Map());
 	for (const observer of mountedForms.values())
 		observer.revoke(scopeKey, error);
 	return true;
@@ -252,6 +275,9 @@ export async function openWorkOrderBatch(
 	},
 	providedStorage?: BatchStorage,
 ) {
+	const principal = JSON.stringify(scope);
+	const denials = documentDenials();
+	const requestedUnder = denials?.get(principal);
 	const discriminator = await creationIntentDigest(input);
 	beforeSend();
 	const storageKey = `bitovp.work-order-batch:${JSON.stringify([...scope, discriminator])}`;
@@ -259,9 +285,19 @@ export async function openWorkOrderBatch(
 	const conflicts = new Map<string, "digest" | "job">();
 	const retirements = retirementHints();
 
+	function suspended(form: WorkOrderMemory | undefined, batch: BatchEvidence) {
+		const restored = form && restoredBatches.get(form);
+		const scopeRestore = denials?.get(principal);
+		return (
+			batch.needsRegistration ||
+			(restored !== undefined && restored.get(storageKey) !== batch.seed) ||
+			(scopeRestore !== undefined &&
+				scopeRestore.get(storageKey) !== batch.seed)
+		);
+	}
+
 	function inspect(batch: BatchEvidence) {
-		if (batch.needsRegistration || suspended(memory, storageKey, batch.seed))
-			return;
+		if (suspended(memory, batch)) return;
 		const ids = new Set<string>();
 		for (const [key, row] of Object.entries(batch.rows))
 			if (row.resourceId && !batch.gone.has(key)) ids.add(row.resourceId);
@@ -286,8 +322,7 @@ export async function openWorkOrderBatch(
 						!seal.resourceId ||
 						held.resourceId === seal.resourceId)
 				) {
-					if (held.resourceId)
-						incoming = { ...seal, resourceId: held.resourceId };
+					incoming = mergeSeal(held, seal);
 					delete remembered.unverified[key];
 				} else if (source === "server" && seal.resourceId && !held.resourceId) {
 					// A different plan may have won admission in another tab.
@@ -321,20 +356,13 @@ export async function openWorkOrderBatch(
 				continue;
 			}
 			if (source === "tab" && local.resourceId) continue;
-			// A separate issuance or server seal is independent evidence.
-			// No older reply may retire their combined seal as a sole attempt.
-			if (
-				!sameAttempts(local, incoming) ||
-				local.requestSha256 !== incoming.requestSha256
-			)
-				delete local.localAttemptId;
 			if (local.requestSha256 !== incoming.requestSha256) {
 				if (!conflicts.has(key)) conflicts.set(key, "digest");
+				delete local.localAttemptId;
 				if (incoming.resourceId) remembered.rows[key] = { ...incoming };
 				continue;
 			}
-			if (incoming.resourceId) local.resourceId = incoming.resourceId;
-			if (incoming.repeated) local.repeated = true;
+			remembered.rows[key] = mergeSeal(local, incoming);
 		}
 		if (source === "server") {
 			// A surviving local attempt still needs lookup even when the
@@ -474,6 +502,8 @@ export async function openWorkOrderBatch(
 	// An earlier launch may have reached a newly mounted form while
 	// registration was outstanding and before any tab receipt was read.
 	remembered ??= memory?.get(storageKey);
+	if (denials?.get(principal) !== requestedUnder) throw storageUnavailable();
+	requestedUnder?.set(storageKey, seed);
 	if (memory) restoredBatches.get(memory)?.set(storageKey, seed);
 	if (remembered) remembered.needsRegistration = false;
 	const evidence = retain(registered, "server");
@@ -512,12 +542,7 @@ export async function openWorkOrderBatch(
 	function refreshMounted() {
 		for (const [form, { refresh }] of mountedForms) {
 			const batch = form.get(storageKey);
-			if (
-				batch?.seed === seed &&
-				!batch.needsRegistration &&
-				!suspended(form, storageKey, seed)
-			)
-				refresh();
+			if (batch?.seed === seed && !suspended(form, batch)) refresh();
 		}
 	}
 
@@ -529,10 +554,21 @@ export async function openWorkOrderBatch(
 		key: string,
 		row: Seal | undefined,
 	) {
-		if (!row || copy.rows[key] || copy.gone.has(key)) return;
+		if (!row || copy.gone.has(key)) return;
+		const bound = copy.rows[key];
+		if (bound) {
+			if (
+				bound.requestSha256 === row.requestSha256 &&
+				!bound.resourceId &&
+				!row.resourceId
+			)
+				copy.rows[key] = mergeSeal(bound, row);
+			return;
+		}
 		const held = copy.unverified[key];
-		if (!held || (held.requestSha256 === row.requestSha256 && !held.resourceId))
-			copy.unverified[key] = { ...row };
+		if (!held) copy.unverified[key] = { ...row };
+		else if (held.requestSha256 === row.requestSha256 && !held.resourceId)
+			copy.unverified[key] = mergeSeal(held, row);
 		trimRetired({ seed, rows: copy.unverified }, key, copy.retired);
 	}
 
@@ -627,6 +663,20 @@ export async function openWorkOrderBatch(
 				return quarantine(receipt.resourceId);
 			if (row.resourceId && row.resourceId !== receipt.resourceId)
 				return quarantine(row.resourceId);
+			// The tab already corroborated this exact launch. Promote the ID
+			// now, before a quota failure or a later blocked read can lose it.
+			for (const copy of mountedCopies()) {
+				const held = copy.unverified[key];
+				if (
+					!copy.rows[key] &&
+					!copy.gone.has(key) &&
+					held?.requestSha256 === requestSha256 &&
+					held.resourceId === receipt.resourceId
+				) {
+					copy.rows[key] = mergeSeal(row, held);
+					delete copy.unverified[key];
+				}
+			}
 			if (!row.resourceId) {
 				row.resourceId = receipt.resourceId;
 				write(batch);

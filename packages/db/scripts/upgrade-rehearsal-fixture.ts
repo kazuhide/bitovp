@@ -537,7 +537,7 @@ async function main() {
 				UNION ALL SELECT 'StorageInspection', to_jsonb(i) - 'verifyAudioCopy' - 'sourceIdentity' FROM "StorageInspection" i
 				UNION ALL SELECT 'PlatformSetting', to_jsonb(p) FROM "PlatformSetting" p WHERE p.key <> 'internal.encoding_resource_removal_epoch'
 				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' - 'azureAccountName' FROM "WatchRule" r
-				UNION ALL SELECT 'WatchedObject', to_jsonb(o) - 's3Event' FROM "WatchedObject" o
+				UNION ALL SELECT 'WatchedObject', to_jsonb(o) - 's3Event' - 'watchOutputPrefix' FROM "WatchedObject" o
 			)
 			SELECT t.name, count(l.content)::int AS rows,
 				encode(sha256(convert_to(coalesce(jsonb_agg(l.content ORDER BY l.content::text) FILTER (WHERE l.content IS NOT NULL),'[]'::jsonb)::text,'UTF8')),'hex') AS sha256
@@ -619,9 +619,9 @@ async function main() {
 		assert.deepEqual(
 			await current.watchedObject.findUniqueOrThrow({
 				where: { id: watchedObject.id },
-				select: { s3Event: true },
+				select: { s3Event: true, watchOutputPrefix: true },
 			}),
-			{ s3Event: null },
+			{ s3Event: null, watchOutputPrefix: null },
 		);
 		for (const table of before.tables)
 			if (table.name !== "_prisma_migrations") {

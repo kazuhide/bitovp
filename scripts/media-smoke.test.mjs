@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -33,6 +34,96 @@ import {
 	verifyFfmpeg,
 	verifySource,
 } from "./media-smoke.mjs";
+
+test("hardware qualification refuses a headless adapter even through a symlink", () => {
+	const directory = mkdtempSync(join(tmpdir(), "bitovp-qualify-"));
+	try {
+		const script = join(directory, "adapter");
+		const link = join(directory, "ffmpeg");
+		writeFileSync(script, '#!/bin/sh\necho invoked > "$MARKER"\n', {
+			mode: 0o700,
+		});
+		symlinkSync(script, link);
+		const marker = join(directory, "invoked");
+		const result = spawnSync(
+			process.execPath,
+			["scripts/qualify-local-avc.mjs"],
+			{
+				cwd: new URL("..", import.meta.url),
+				env: { FFMPEG_PATH: link, FFPROBE_PATH: link, MARKER: marker },
+				encoding: "utf8",
+				timeout: 10_000,
+			},
+		);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /native executable/);
+		assert.equal(existsSync(marker), false);
+		assert.equal(result.stdout, "");
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("native startup refuses ambiguous PATH lookups and non-executable overrides", () => {
+	const root = mkdtempSync(join(tmpdir(), "bitovp-startup-"));
+	try {
+		// Use an isolated checkout so a developer's .env cannot supply overrides.
+		mkdirSync(join(root, "scripts"));
+		const check = join(root, "scripts/qualify-local-avc.mjs");
+		copyFileSync(new URL("./qualify-local-avc.mjs", import.meta.url), check);
+		symlinkSync(
+			new URL("../packages", import.meta.url),
+			join(root, "packages"),
+			"dir",
+		);
+		const bin = join(root, "bin");
+		const qc = join(root, "qc");
+		for (const dir of [bin, qc]) {
+			mkdirSync(dir);
+			for (const tool of ["ffmpeg", "ffprobe"])
+				writeFileSync(join(dir, tool), "fixture", {
+					mode: dir === bin ? 0o700 : 0o644,
+				});
+		}
+		function refuses(env, reason) {
+			const result = spawnSync(process.execPath, [check, "--check-runtime"], {
+				cwd: bin,
+				env: { PATH: bin, ...env },
+				encoding: "utf8",
+				timeout: 10_000,
+			});
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, reason);
+			assert.equal(result.stdout, "");
+		}
+		for (const dir of [".", "", "../bin"]) {
+			refuses({ PATH: `${dir}:${bin}` }, /absolute PATH/);
+			refuses(
+				{ PATH: `${dir}:${bin}`, FFMPEG_PATH: join(bin, "ffmpeg") },
+				/absolute PATH/,
+			);
+		}
+		refuses({ FILE_QC_BIN_DIR: qc }, /EACCES|not executable/);
+		refuses(
+			{ VMAF_HDR_FFPROBE_PATH: join(qc, "ffprobe") },
+			/EACCES|not executable/,
+		);
+		refuses({ VMAF_FFMPEG_PATH: " " }, /absolute native media/);
+
+		// The OS follows link before traversing '..'. Lexically collapsing
+		// the pair would mistake the VMAF override for the primary executable.
+		const actual = join(root, "actual");
+		mkdirSync(join(actual, "sub"), { recursive: true });
+		symlinkSync(join(actual, "sub"), join(bin, "link"), "dir");
+		writeFileSync(join(actual, "ffmpeg"), "different", { mode: 0o700 });
+		refuses(
+			{ PATH: `${bin}/link/..:${bin}`, VMAF_FFMPEG_PATH: join(bin, "ffmpeg") },
+			/Conflicting native ffmpeg override/,
+		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 const fixtureLog = (name, counts) =>
 	`media fixture: ${name}\n✔ a test (1ms)\nmedia fixture totals: ${JSON.stringify(
@@ -307,7 +398,7 @@ test("the offline image runs every real feeder, editing and reference fixture", 
 	);
 	assert(Object.values(FIXTURES).every((tests) => tests > 0));
 	assert(args.includes("BITOVP_HLS_NATIVE_OUT=/work/hls-gates"));
-	assert(args.includes("BITOVP_HLS_FFMPEG=/usr/local/bin/ffmpeg"));
+	assert(args.includes("BITOVP_HLS_FFMPEG=/opt/fixture/bin/ffmpeg"));
 	assert(args.includes("BITOVP_HLS_FFPROBE=/usr/local/bin/ffprobe"));
 	assert(args.at(-1).startsWith("sh scripts/editing-media.sh >&2 && "));
 });
@@ -1135,7 +1226,11 @@ test("the image build takes an FFmpeg that is already built in place of the Dock
 		// The image build of a run, with the run's own identity left out.
 		const build = (run) =>
 			run.builds.map((args) =>
-				args.map((argument) => argument.replace(/[a-f0-9]{32}$/, "ID")),
+				args.map((argument) =>
+					argument.endsWith("/Dockerfile.fixtures")
+						? "Dockerfile.fixtures"
+						: argument.replace(/[a-f0-9]{32}$/, "ID"),
+				),
 			);
 		const BUILD = (context) => [
 			"build",
@@ -1146,7 +1241,7 @@ test("the image build takes an FFmpeg that is already built in place of the Dock
 			"--tag",
 			"bitovp-media-ID",
 			"--file",
-			"Dockerfile",
+			"Dockerfile.fixtures",
 			".",
 		];
 		const ANNOUNCED = "Media check: building the worker image";

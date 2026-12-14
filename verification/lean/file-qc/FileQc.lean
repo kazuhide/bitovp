@@ -1,4 +1,5 @@
 import FileQc.AcquisitionPolicy
+import FileQc.ActiveArea
 import FileQc.AdmCoverage
 import FileQc.ArtifactConstraints
 import FileQc.IgnoreRegions
@@ -7,6 +8,7 @@ import FileQc.Profiles
 import FileQc.ProvenanceAndRemediation
 import FileQc.PublicationFence
 import FileQc.ReferenceDiff
+import FileQc.RemediationAvc
 import FileQc.ReviewAudio
 import FileQc.ReviewCoverage
 import FileQc.ReviewFrames

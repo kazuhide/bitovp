@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
 	compileComposition,
 	evaluateCompositionFrame,
+	planLocalAvc,
 	toCompositionDocument,
 } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
@@ -103,17 +104,36 @@ describe("legacy encoder programs pinned before AUTO", () => {
 				timelineStartFrame: 20,
 				transitionIn: { type: "CROSSFADE", durationFrames: 10 },
 			});
-		const program = buildCompositionRenderProgram(
-			compileComposition(document, sources),
-			canvas,
-			resources,
-		);
-		// New structural counters are additive. Keep every existing graph,
-		// command, file, canvas and duration byte pinned to the old program.
-		const { planningMetrics: _metrics, ...legacyProgram } = program;
-		expect(
-			createHash("sha256").update(JSON.stringify(legacyProgram)).digest("hex"),
-		).toBe(expected);
+		const plan = compileComposition(document, sources);
+		for (const hardware of [
+			{ encoder: "h264_nvenc" },
+			{ encoder: "h264_videotoolbox" },
+			{ encoder: "h264_vaapi", device: "/dev/dri/renderD129" },
+		] as const) {
+			const program = buildCompositionRenderProgram(
+				plan,
+				canvas,
+				resources,
+				planLocalAvc({ kind: "editing" }, hardware),
+			);
+			// Only the terminal AVC colour tags and hardware upload may differ.
+			// Pin their exact form independently, then compare the original bytes.
+			const tags =
+				"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+			const tail =
+				hardware.encoder === "h264_vaapi"
+					? `format=nv12,${tags},hwupload`
+					: tags;
+			const sink = `setpts=N,${tail}[video]`;
+			expect(program.graph.split(sink)).toHaveLength(2);
+			const { planningMetrics: _metrics, ...legacyProgram } = program;
+			legacyProgram.graph = program.graph.replace(sink, "setpts=N[video]");
+			expect(
+				createHash("sha256")
+					.update(JSON.stringify(legacyProgram))
+					.digest("hex"),
+			).toBe(expected);
+		}
 	});
 });
 

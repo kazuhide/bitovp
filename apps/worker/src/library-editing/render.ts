@@ -1,7 +1,11 @@
 import { createReadStream } from "node:fs";
 import { chmod, link, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { MAX_EDIT_FRAMING_SEGMENTS, type RenderRecipe } from "@bitovp/core";
+import {
+	MAX_EDIT_FRAMING_SEGMENTS,
+	planLocalAvc,
+	type RenderRecipe,
+} from "@bitovp/core";
 import { digestStream } from "@bitovp/storage";
 import {
 	assertLocalMediaPath,
@@ -47,6 +51,7 @@ export function buildEditingFilterGraph(
 	recipe: RenderRecipe,
 	facts: EditingMediaFacts,
 	mode: EditingRenderMode,
+	avc = planLocalAvc({ kind: "editing" }),
 ): string {
 	const canvas = editingRenderCanvas(recipe.canvas, mode);
 	if (
@@ -139,7 +144,8 @@ export function buildEditingFilterGraph(
 	}
 	if (cursor !== recipe.durationFrames) return invalid();
 	filters.push(
-		`${recipe.segments.map((_, i) => `[v${i}][a${i}]`).join("")}concat=n=${recipe.segments.length}:v=1:a=1[video][audio]`,
+		`${recipe.segments.map((_, i) => `[v${i}][a${i}]`).join("")}concat=n=${recipe.segments.length}:v=1:a=1[composed][audio]`,
+		`[composed]${avc.filter()}[video]`,
 	);
 	const graph = filters.join(";\n");
 	if (Buffer.byteLength(graph) > 100_000)
@@ -164,10 +170,12 @@ export async function renderEditingRecipe(input: {
 	assertLocalMediaPath(input.destinationPath);
 	if (resolve(input.sourcePath) === resolve(input.destinationPath))
 		throw new MediaOperationError("INVALID_LOCAL_PATH");
+	const avc = planLocalAvc({ kind: "editing" });
 	const graph = buildEditingFilterGraph(
 		input.recipe,
 		input.sourceFacts,
 		input.mode,
+		avc,
 	);
 	const canvas = editingRenderCanvas(input.recipe.canvas, input.mode);
 	if (input.signal?.aborted) throw new MediaOperationError("CANCELED");
@@ -186,6 +194,7 @@ export async function renderEditingRecipe(input: {
 				"error",
 				"-nostdin",
 				"-n",
+				...avc.globalArgs,
 				"-threads",
 				"2",
 				"-protocol_whitelist",
@@ -206,16 +215,9 @@ export async function renderEditingRecipe(input: {
 				"[video]",
 				"-map",
 				"[audio]",
-				"-c:v",
-				"libx264",
-				"-preset",
-				"veryfast",
-				"-crf",
-				"18",
+				...avc.codecArgs,
 				"-threads",
 				"2",
-				"-pix_fmt",
-				"yuv420p",
 				"-r",
 				"30",
 				"-fps_mode",
@@ -226,14 +228,6 @@ export async function renderEditingRecipe(input: {
 				"30000",
 				"-movie_timescale",
 				"30000",
-				"-color_primaries",
-				"bt709",
-				"-color_trc",
-				"bt709",
-				"-colorspace",
-				"bt709",
-				"-x264-params",
-				"colorprim=bt709:transfer=bt709:colormatrix=bt709",
 				"-c:a",
 				"aac",
 				"-ar",

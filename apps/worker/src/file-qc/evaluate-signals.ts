@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import {
 	type ArtifactConstraint,
@@ -74,8 +75,12 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 		metric: string,
 		samples: Prisma.InputJsonArray,
 	) => {
-		if (samples.length === 0) return;
-		const text = JSON.stringify(samples);
+		if (samples.length === 0) return "[]";
+		// Canonical v1 CROP order for both gzip and SHA-256. PostgreSQL jsonb
+		// preserves the series order but may reorder fields in each sample.
+		const keys =
+			metric === "CROP" ? ["atMs", "width", "height", "x", "y"] : undefined;
+		const text = JSON.stringify(samples, keys);
 		timeSeries.push({
 			streamTag,
 			metric,
@@ -84,6 +89,7 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 				? { samplesGzip: Uint8Array.from(gzipSync(text)) }
 				: { samplesJson: samples }),
 		});
+		return text;
 	};
 	return {
 		summary: {
@@ -100,8 +106,21 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 				},
 			),
 			video: analysis.video.map(({ cropSamples, ...track }, ordinal) => {
-				save(`v${ordinal}`, "CROP", cropSamples);
-				return { ...track, cropSampleCount: cropSamples.length };
+				const text = save(`v${ordinal}`, "CROP", cropSamples);
+				return {
+					...track,
+					cropSampleCount: cropSamples.length,
+					...(track.activeArea
+						? {
+								activeArea: {
+									...track.activeArea,
+									samplesSha256: createHash("sha256")
+										.update(text)
+										.digest("hex"),
+								},
+							}
+						: {}),
+				};
 			}),
 		},
 		timeSeries,

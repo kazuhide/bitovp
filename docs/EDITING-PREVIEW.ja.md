@@ -6,6 +6,8 @@
 
 編集previewのworkerはメモリ4GiB、メモリ＋swapの合計上限も4GiBとし、追加swapは許可しません。これは別hostで動くローカルLLMのRAM予算とは別です。1つのworker process内では重い編集処理を直列化します。任意の4K、多数の重複layerや複数worker全体の予算を保証する設定ではありません。
 
+この開発用プレビューは GPU のない環境でも合成素材を生成できるよう、試験専用イメージでディストリビューションの FFmpeg と x264 を使用します。顧客向け配布や GPU 性能の評価には使用できません。標準構成の GPU 確認手順は [Local AVC](LOCAL-AVC.md) にあります。
+
 ## 起動
 
 Docker と Docker Compose 2.30.0 以降、Node.js 24 以降、pnpm 11 を用意します。先に後述の「ローカルLLMで話のつながりから編集する」に従ってGatewayの接続設定を配置し、checkoutで実行します。

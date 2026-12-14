@@ -39,6 +39,7 @@ function config(
 	customer = "alpha",
 	file = envFile,
 	migrationFile = migrationEnvFile,
+	gpu: string[] = [],
 ) {
 	return JSON.parse(
 		execFileSync(
@@ -48,6 +49,7 @@ function config(
 				customer,
 				file,
 				migrationFile,
+				...gpu,
 				"config",
 				"--format",
 				"json",
@@ -61,6 +63,10 @@ function config(
 					HOME: homedir(),
 					COMPOSE_FILE: "absent.yml",
 					COMPOSE_PROFILES: "quick-tunnel",
+					BITOVP_NVENC_DEVICE_ID: "all",
+					BITOVP_VAAPI_RENDER_INDEX: "000",
+					BITOVP_VAAPI_RENDER_GID: "0",
+					NVIDIA_VISIBLE_DEVICES: "all",
 					CUSTOMER_DB_PASSWORD: "parent-secret",
 					COMPOSE_DATABASE_URL:
 						"postgresql://parent:parent-secret@parent-db/parent",
@@ -74,6 +80,97 @@ function config(
 }
 
 describe("customer Compose isolation", () => {
+	it("grants no devices until the operator selects one with a launcher flag", () => {
+		const file = join(temp, "gpu-settings.env");
+		writeFileSync(
+			file,
+			`${fixture}\n${runtimeSettings}\nNVIDIA_VISIBLE_DEVICES=all\nBITOVP_NVENC_DEVICE_ID=all\n`,
+			{ mode: 0o600 },
+		);
+		const c = config("alpha", file);
+		for (const name of Object.keys(c.services)) {
+			const s = c.services[name];
+			expect(s.devices).toBeUndefined();
+			expect(s.gpus).toBeUndefined();
+			expect(s.group_add).toBeUndefined();
+			expect(s.deploy?.resources?.reservations?.devices).toBeUndefined();
+		}
+		for (const name of ["worker", "web"]) {
+			expect(c.services[name].environment.NVIDIA_VISIBLE_DEVICES).toBe("void");
+		}
+	});
+
+	it("keeps verified image references and changes only worker hardware access", () => {
+		const { worker: original, ...otherServices } = config().services;
+		function workerFor(...gpu: string[]) {
+			const { worker, ...rest } = config(
+				"alpha",
+				envFile,
+				migrationEnvFile,
+				gpu,
+			).services;
+			expect(rest).toEqual(otherServices);
+			expect(worker.image).toBe(`example/worker@sha256:${"b".repeat(64)}`);
+			expect(worker.build).toBeUndefined();
+			expect(worker.privileged).toBeUndefined();
+			expect(worker.user).toBe(original.user);
+			expect(worker.volumes).toEqual(original.volumes);
+			expect(worker.command).toEqual(original.command);
+			expect(worker.environment.DATABASE_URL).toBe(
+				original.environment.DATABASE_URL,
+			);
+			expect(worker.environment).not.toHaveProperty("POSTGRES_PASSWORD");
+			return worker;
+		}
+		for (const id of ["0", "GPU-aaaabbbb-cccc-dddd-eeee-ffffffffffff"]) {
+			const worker = workerFor("--nvenc", id);
+			expect(worker.deploy.resources.reservations.devices).toEqual([
+				{ driver: "nvidia", capabilities: ["gpu"], device_ids: [id] },
+			]);
+			expect(worker.devices).toBeUndefined();
+			expect(worker.environment).toMatchObject({
+				NVIDIA_VISIBLE_DEVICES: id,
+				BITOVP_AVC_ENCODER: "h264_nvenc",
+				BITOVP_VAAPI_DEVICE: "",
+			});
+		}
+		const node = "/dev/dri/renderD129";
+		const worker = workerFor("--vaapi", node, "107");
+		expect(worker.devices).toEqual([
+			{ source: node, target: node, permissions: "rw" },
+		]);
+		expect(worker.group_add).toEqual(["107"]);
+		expect(worker.environment).toMatchObject({
+			NVIDIA_VISIBLE_DEVICES: "void",
+			BITOVP_AVC_ENCODER: "h264_vaapi",
+			BITOVP_VAAPI_DEVICE: node,
+			LIBVA_DRIVER_NAME: "radeonsi",
+		});
+		expect(worker.deploy?.resources?.reservations?.devices).toBeUndefined();
+	});
+
+	it("rejects arbitrary overrides, multiple backends and unsafe device arguments", () => {
+		const node = "/dev/dri/renderD128";
+		for (const args of [
+			["-f", "deploy/local-avc/compose.nvenc.yaml"],
+			["--nvenc"],
+			["--nvenc", "all"],
+			["--nvenc", "0,1"],
+			["--nvenc", "GPU-unknown"],
+			["--nvenc", "0", "--vaapi", node, "107"],
+			["--vaapi", "/dev/dri/card0", "107"],
+			["--vaapi", `${node}:/other`, "107"],
+			["--vaapi", node],
+			["--vaapi", node, "0"],
+			["--vaapi", node, "render"],
+			["--vaapi", node, "4294967295"],
+		]) {
+			expect(() => config("alpha", envFile, migrationEnvFile, args)).toThrow(
+				/Usage:/,
+			);
+		}
+	});
+
 	it("preserves retired or unknown private settings for startup validation", () => {
 		for (const profile of ["AKAMAI_ONLY", "UNKNOWN_PROFILE"]) {
 			const privateFile = join(temp, `${profile}.env`);

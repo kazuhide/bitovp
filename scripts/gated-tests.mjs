@@ -6,8 +6,10 @@
  *
  *   node scripts/gated-tests.mjs --native-media
  *     Runs the tests that drive real FFmpeg and requires each one to run and
- *     pass. FFmpeg with libvmaf, libx264 and libsvtav1 must be on PATH and
- *     VMAF_MODEL_DIR must hold the models; scripts/native-media-tools.sh
+ *     pass. Install the test-only adapter ahead of the unified FFmpeg
+ *     on PATH to author AVC fixtures. Set BITOVP_TEST_AVC_MODE=hardware
+ *     for real hardware commands. VMAF_MODEL_DIR must hold the models.
+ *     scripts/native-media-tools.sh
  *     builds the worker image's FFmpeg and installs the models that it pins.
  *
  *   node scripts/gated-tests.mjs --redis
@@ -69,9 +71,9 @@ export const NATIVE_MEDIA = [
 		directory: "apps/worker",
 		files: {
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
-			"src/file-qc/remediation-executor.ffmpeg.test.ts": 15,
+			"src/file-qc/remediation-executor.ffmpeg.test.ts": 18,
 			"src/file-qc/remediation-recipes.ffmpeg.test.ts": 4,
-			"src/file-qc/scan.ffmpeg.test.ts": 33,
+			"src/file-qc/scan.ffmpeg.test.ts": 34,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
 			"src/vmaf/live-two-loop-ffmpeg.test.ts": 3,
@@ -314,13 +316,24 @@ async function runListed(group, kind, output, execute, options) {
 	if (failure) throw failure;
 }
 
+function fixtureAvcSettings(env) {
+	const selected = {};
+	for (const key of [
+		"BITOVP_TEST_AVC_MODE",
+		"BITOVP_AVC_ENCODER",
+		"BITOVP_VAAPI_DEVICE",
+	])
+		if (env[key]) selected[key] = env[key];
+	return selected;
+}
+
 /** Runs every test that drives real FFmpeg; none may fail or be skipped. */
 export async function runNativeMedia(
 	{ root = ROOT, env = process.env, notify = console.log, signal } = {},
 	execute = command,
 ) {
 	const directory = mkdtempSync(join(tmpdir(), "bitovp-native-media-"));
-	const clean = childEnvironment(env);
+	const clean = { ...childEnvironment(env), ...fixtureAvcSettings(env) };
 	for (const key of [
 		"VMAF_MODEL_DIR",
 		"FFMPEG_PATH",
@@ -445,6 +458,7 @@ export async function runFileQcRoundTrip(
 					env: {
 						...testEnv,
 						...testEnvironment(testEnv),
+						...fixtureAvcSettings(env),
 						FFMPEG_PATH: env.FFMPEG_PATH || "ffmpeg",
 						FFPROBE_PATH: env.FFPROBE_PATH || "ffprobe",
 						MEDIAINFO_PATH: env.MEDIAINFO_PATH || "mediainfo",

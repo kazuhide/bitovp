@@ -40,8 +40,6 @@ export const DEFAULT_MINIMUM_FREEZE_MS = 2_000;
 export const FILE_QC_EOF_MARKER = "bitovp.qc.eof";
 export const FILE_QC_SINGLE_FILE_DEMUXERS =
 	"mov,matroska,webm,mpegts,mpeg,mxf,avi,wav,aiff,flac,mp3,aac,ogg,nut";
-const CROP_FRAME_SELECTION =
-	"select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)'";
 
 export function assertFileQcFilterInstanceSuffix(
 	suffix: string | undefined,
@@ -203,12 +201,16 @@ export function buildFileQcFilterGraph(
 
 	if (video) {
 		const instance = `${video.tag}${instanceSuffix}`;
-		const idet = `[0:${video.index}]idet@${instance}`;
-		const branches = [
-			fullScan
-				? `${idet},split=4[vfull][vtap][vblack][vfreeze]`
-				: `${idet}[vfull]`,
-		];
+		const source = `[0:${video.index}]`;
+		const idet = `idet@${instance}`;
+		// Tap the decoder before idet can negotiate an RGB-to-YUV conversion.
+		// Keep the field-order, black and freeze measurements on the same branch.
+		const branches = fullScan
+			? [
+					`${source}split=2[vtap][vscan]`,
+					`[vscan]${idet},split=3[vfull][vblack][vfreeze]`,
+				]
+			: [`${source}${idet}[vfull]`];
 		outputs.push("[vfull]");
 		if (fullScan) {
 			durationMs(rules.minimumBlackMs, DEFAULT_MINIMUM_BLACK_MS);
@@ -216,9 +218,7 @@ export function buildFileQcFilterGraph(
 				rules.minimumFreezeMs,
 				DEFAULT_MINIMUM_FREEZE_MS,
 			);
-			branches.push(
-				`[vtap]${CROP_FRAME_SELECTION},cropdetect@${instance}=limit=0.09411765:round=2:reset=1:skip=0[vcrop]`,
-			);
+			branches.push(`[vtap]bitovp_active_area@${instance}[vcrop]`);
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(
@@ -360,6 +360,8 @@ export function buildFileQcCommand(options: {
 			FILE_QC_SINGLE_FILE_DEMUXERS,
 			"-err_detect",
 			"explode",
+			// Measure the decoded raster, before any display-matrix transform.
+			...(graph.video ? ["-noautorotate"] : []),
 			"-i",
 			inputPath,
 			...graph.filterGraphs.flatMap((filters) => ["-filter_complex", filters]),

@@ -1,0 +1,11 @@
+# Worker-only AMD access. The shared image already includes Mesa.
+services:
+  worker:
+    devices:
+      - "/dev/dri/renderD${BITOVP_VAAPI_RENDER_INDEX:?Set the render node number}:/dev/dri/renderD${BITOVP_VAAPI_RENDER_INDEX:?Set the render node number}:rw"
+    group_add:
+      - "${BITOVP_VAAPI_RENDER_GID:?Set the numeric group of the render node}"
+    environment:
+      BITOVP_AVC_ENCODER: h264_vaapi
+      BITOVP_VAAPI_DEVICE: "/dev/dri/renderD${BITOVP_VAAPI_RENDER_INDEX:?Set the render node number}"
+      LIBVA_DRIVER_NAME: radeonsi

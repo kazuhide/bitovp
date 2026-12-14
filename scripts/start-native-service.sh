@@ -17,4 +17,7 @@ cd "$package/apps/$service"
 identity=$("$node" "$package/scripts/post-deploy-native.mjs" --launch-argument "$service" "$package")
 PRISMA_QUERY_ENGINE_LIBRARY="$package/packages/db/generated/client/${identity##*/}"
 export PRISMA_QUERY_ENGINE_LIBRARY
+if [ "$service" = worker ]; then
+	"$node" "$package/scripts/qualify-local-avc.mjs" --check-runtime
+fi
 exec "$node" --import tsx "$package/apps/$service/$entry" "$identity"

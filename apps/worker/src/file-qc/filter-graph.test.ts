@@ -14,14 +14,12 @@ describe("File QC FFmpeg command", () => {
 		const [videoGraph] = command.filterGraphs;
 		expect(command.video).toEqual({ index: 2, tag: "v0" });
 		expect(videoGraph).toContain(
-			"[0:2]idet@v0,split=4[vfull][vtap][vblack][vfreeze]",
+			"[0:2]split=2[vtap][vscan];[vscan]idet@v0,split=3[vfull][vblack][vfreeze]",
 		);
 		expect(videoGraph).toContain(
 			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms:log_pts=1,nullsink",
 		);
-		expect(videoGraph).toContain(
-			"[vtap]select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',cropdetect@v0=limit=0.09411765:round=2:reset=1:skip=0[vcrop]",
-		);
+		expect(videoGraph).toContain("[vtap]bitovp_active_area@v0[vcrop]");
 		expect(videoGraph).toContain(
 			"[vblack]tpad@v0=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98:log_pts=1,nullsink",
 		);
@@ -40,6 +38,7 @@ describe("File QC FFmpeg command", () => {
 			expect.stringContaining("mxf"),
 			"-err_detect",
 			"explode",
+			"-noautorotate",
 			"-i",
 			BASE.inputPath,
 		]);
@@ -261,6 +260,7 @@ describe("File QC FFmpeg command", () => {
 			},
 			rules: { loudness: false },
 		});
+		expect(command.args).not.toContain("-noautorotate");
 		expect(command.filterGraphs[0]).toContain(
 			"[ain0]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl[aout0]",
 		);

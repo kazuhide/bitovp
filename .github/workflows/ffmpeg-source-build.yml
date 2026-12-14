@@ -20,12 +20,16 @@ concurrency:
 
 jobs:
   ffmpeg-from-source:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-apt
+        timeout-minutes: 5
+      - name: Install VA loader
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libva-drm2
       - name: Build the worker image's FFmpeg from its pinned sources and prove it with the pinned VMAF models
         run: sh scripts/native-media-tools.sh "$RUNNER_TEMP/native-media"
 

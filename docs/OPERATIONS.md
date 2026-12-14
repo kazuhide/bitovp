@@ -423,9 +423,7 @@ To change a version:
 - Take a commit that is on the project's own branch. An archive URL also
   answers for a commit that exists only in a fork. For a GitHub repository,
   `gh api repos/<owner>/<repo>/compare/<commit>...<branch>` must report
-  `behind_by: 0`. For x264,
-  `https://code.videolan.org/api/v4/projects/videolan%2Fx264/repository/commits/<commit>/refs?type=branch`
-  must list the branch.
+  `behind_by: 0`.
 - For FFmpeg, set `FFMPEG_VER` to what
   `git describe --tags --long --abbrev=10` prints for the commit, and
   `SOURCE_DATE_EPOCH` to the commit's date (`git show -s --format=%ct`).
@@ -444,25 +442,22 @@ To change a version:
 To build the image with another FFmpeg, replace the `ffmpeg` stage with a
 directory that holds `bin/ffmpeg`, `bin/ffprobe` and `share/licenses/`:
 `docker build --build-context ffmpeg=<directory> --file Dockerfile .`, or
-`additional_contexts` in a Compose override. The build does not verify a
-replaced FFmpeg. Check its SHA-256 yourself, keep the directory writable only
-by you, and do not name a remote image or URL as the context unless a digest
-fixes it. `share/licenses/` must hold the licences of what that FFmpeg
-contains. bitovp needs libvmaf, libx264, libdav1d, libass with Fontconfig, SRT
-with encryption, TLS for RTMPS, zlib for PNG image assets and, for GPU
-decoding, NVDEC.
+`additional_contexts` in a Compose override. The image checks both programs' licence output and required
+capabilities. Verify the source and SHA-256 of any replacement before the
+build and keep it writable only by the build operator. Include all relevant
+notices under `share/licenses/`. Use the same executable pair for Web, the
+worker and both VMAF profiles. The Web build takes `worker-tools` from the
+worker service. For a standalone Web build, pass a local context containing
+`usr/local/bin/{ffmpeg,ffprobe}` and `usr/local/share/licenses` via
+`--build-context worker-tools=<directory>`. See [Local AVC](LOCAL-AVC.md)
+to qualify the GPU and install the native tools before upgrading a worker.
 
-CI keeps the build of the `ffmpeg` stage and reuses it.
-`scripts/native-media-tools.sh --cache <directory>` keeps the build, with the
-VMAF models, under a key made from `Dockerfile`, `docker/vmaf-models.sha256`,
-the script itself and the processor architecture, and GitHub's cache carries
-that directory from run to run under a key of the same three files. A run
-that finds a build under its key copies it instead of compiling. A run
-compiles when no build is kept for its key where it may read: after a change
-to one of the three files; on `main` after such a change is merged, because
-GitHub keeps what a pull request stores for that pull request alone; and when
-GitHub has removed the entry, which it does when no run has read it for 7 days
-and may do earlier when the repository's caches exceed their size limit. The
+CI keeps the `ffmpeg` stage and VMAF models under a key covering the
+architecture, Dockerfile, patches, notices, manifests and installer. The
+exact list is in `scripts/native-media-tools.sh`. The HDR installer accepts
+the verified output via `--shared-tools` and checks both binary digests before
+running its proof. When any input changes or an entry is unavailable the job
+rebuilds its tools. The
 three jobs do not wait for each other: those that start before a build is
 stored each compile, GitHub stores one build, and the others log
 `Failed to save: Unable to reserve cache` and pass all the same. A job that
@@ -520,9 +515,10 @@ Building for another processor architecture, for example `--platform
 linux/amd64` on an Apple silicon Mac for a cloud quality worker, compiles
 FFmpeg under emulation. That took 12 to 17 minutes on a 10-core machine.
 
-FFmpeg in the image is under the GPL, version 3 or later, which sets
-conditions for giving the image to others, among them offering the source.
-`Dockerfile` names every source by commit or release.
+The standard FFmpeg build reports LGPL version 3 or later. Keep the
+corresponding source, patches, build configuration and notices with the
+distribution review. See [the build record](FFMPEG-BUILD.md) before
+redistributing a binary or image.
 
 ## Backup and rollback
 
@@ -578,7 +574,10 @@ The Docker worker contains ffmpeg/ffprobe. A host worker needs `ffmpeg -version`
 and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
-It reports a `-fileqc14` suffix for the audio and video evidence patch.
+It reports `-fileqc14-lgpl1` and includes `bitovp_active_area`. Install this
+build before updating a native worker. The development installer expects the
+pair under `/opt/bitovp/ffmpeg/bin` unless its integration settings override
+both paths. Check the elected GPU with [Local AVC](LOCAL-AVC.md).
 Compile `docker/file-qc-mediainfo.c` with its pinned MediaInfo library.
 The launcher requires Landlock ABI 3 or later.
 
@@ -835,8 +834,12 @@ replication or persistence change, or endpoint move, stop and drain all QC
 consumers. Bring the queue back online after verifying the intended topology.
 
 For Live QC, share the feeder spool when possible so the QC worker can read the
-original normalized file. Otherwise it rebuilds the reference using the
-recorded profile and verifies the source checksum. To move QC back, stop the
+original normalized file. Drain active legacy Live sessions and their QC jobs
+before upgrading or removing the shared spool. Version 1 normalizers require
+the original loop for QC. With version 2, rebuilding requires the same AVC
+encoder, the recorded profile and a matching source checksum. QC verifies the
+normalized AVC/AAC digest for both spooled and rebuilt loops, excluding H.264
+SEI from the digest. A mismatch prevents scoring. To move QC back, stop the
 dedicated worker after its active jobs complete and restart the primary with
 `VMAF_QUEUE_OWNER=worker`. Both modes use the same Redis queue, so waiting jobs
 carry over.

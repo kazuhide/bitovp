@@ -5,6 +5,7 @@ import {
 	INGEST_CONNECTED_MAX_AGE_MS,
 	parseFeederError,
 	REDACTED,
+	resolveAvcHardware,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,14 +100,14 @@ const PROBE_COPY = {
 	format: { duration: "30.0", start_time: "0.000000" },
 };
 
-/**
- *  (PR-C): the normalize argv the harness last saw per loop path —
- * the loop's probe is synthesized from it, so the fake models what the
- * normalizer pins (`-s`, `-r`, `-profile:v`, `-ar`, `-ac`) on top of the
- * raw source's attributes.
- */
+const hdSizePin =
+	resolveAvcHardware().encoder === "h264_vaapi"
+		? "scale=1920:1080,format=nv12,hwupload"
+		: "-s 1920x1080";
+/** The harness synthesizes ffprobe results from each loop's actual ffmpeg
+ * arguments, including VAAPI scaling before upload and the ingest pins. */
 const normalizeArgvByLoop = new Map<string, string[]>();
-/** The abort signal the last normalize run received (rev429 R1 arm). */
+/** The abort signal received by the deliberately blocked normalization stage. */
 let lastNormalizeSignal: AbortSignal | undefined;
 // rev429 R3: the map is keyed by the (shared) loop path, so a test that never
 // normalizes must not read the previous test's argv.
@@ -132,11 +133,12 @@ function synthesizeLoopProbe(
 	const source = sourceProbe.streams ?? [];
 	const srcVideo = source.find((st) => st.codec_type === "video") ?? {};
 	const srcAudio = source.find((st) => st.codec_type === "audio") ?? {};
-	const size = flag("-s");
+	const vf = flag("-vf") ?? "";
+	const scaled = vf.match(/(?:^|,)scale=(\d+):(\d+),format=nv12,hwupload$/);
+	const size = scaled ? `${scaled[1]}x${scaled[2]}` : flag("-s");
 	const [w, h] = size
 		? size.split("x").map(Number)
 		: [srcVideo.width, srcVideo.height];
-	const vf = flag("-vf") ?? "";
 	const fps = flag("-r") ?? vf.match(/fps=([^,]+)/)?.[1] ?? "30";
 	const rate = Number.parseFloat(
 		fps.includes("/")
@@ -209,6 +211,8 @@ function answerNormalization(
 		}
 		return { code: 0, stdout: "", stderr: "" };
 	}
+	if (loopPath && joined.includes("-f hash"))
+		return { code: 0, stdout: `SHA256=${"c".repeat(64)}\n`, stderr: "" };
 	if (loopPath && joined.includes("-show_streams")) {
 		if (knobs.loopProbe) {
 			return knobs.loopProbe;
@@ -256,8 +260,9 @@ function setup(
 		probe?: { code: number; stdout: string; stderr: string };
 		/** rev429 R2: the normalize run exits with this code. */
 		normalizeExit?: number;
-		/** rev429 R1: the normalize run only settles when its signal aborts. */
-		normalizeHangs?: boolean;
+		/** The named stage waits until its abort signal fires. */
+		normalizeHangs?: "encode" | "probe" | "digest";
+		digestFails?: boolean;
 		/** rev429 R2: the loop probe answer. */
 		loopProbe?: { code: number; stdout: string; stderr: string };
 		resolveCredential?: FeederDeps["resolveCredential"];
@@ -1170,13 +1175,14 @@ function setup(
 					}
 					return { ...sourceAnswer, stdout: "" };
 				}
-				const isNormalize =
-					argv.some((a) => a.endsWith(".loop.mp4")) &&
-					argv.join(" ").includes("-vf fps=");
-				if (isNormalize) {
-					lastNormalizeSignal = options?.signal;
-					if (opts.normalizeHangs) {
-						// Like a long transcode: ends only when the signal kills it.
+				if (argv.some((a) => a.endsWith(".loop.mp4"))) {
+					const stage = argv.includes("-hash")
+						? "digest"
+						: argv.includes("-show_streams")
+							? "probe"
+							: "encode";
+					if (opts.normalizeHangs === stage) {
+						lastNormalizeSignal = options?.signal;
 						return new Promise<{
 							code: number | null;
 							stdout: string;
@@ -1187,6 +1193,8 @@ function setup(
 							);
 						});
 					}
+					if (stage === "digest" && opts.digestFails)
+						return { code: 1, stdout: "", stderr: "read failed" };
 				}
 				return (
 					answerNormalization(argv, sourceAnswer.stdout, {
@@ -2860,7 +2868,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 			normalizeArgvByLoop
 				.get(`/tmp/spool-test/${SESSION_ID}.loop.mp4`)
 				?.join(" ") ?? "";
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).toMatch(/-r (30000\/1001|29\.97)/);
 		expect(norm).toContain("-profile:v main");
 		// … and the push copies the loop, never the raw source
@@ -2874,6 +2882,9 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 			normalise?: Record<string, unknown>;
 		} | null;
 		expect(profile?.mode).toBe("normalized");
+		expect(profile).toMatchObject({
+			normalizer: { version: 2, loopSha256: "c".repeat(64) },
+		});
 		expect(profile?.frames).toBeGreaterThan(0);
 		// the pins the loop was encoded with ride in the profile, so the VMAF
 		// side can rebuild the same loop when the spool copy is gone
@@ -2889,7 +2900,11 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 		await expect(run).resolves.toMatchObject({ status: "STOPPED" });
 	});
 
-	it("rev429 R1: a stop during the normalize aborts the transcode (signal threaded) and lands STOPPED without a push", async () => {
+	it.each([
+		"encode",
+		"probe",
+		"digest",
+	] as const)("a stop during the normalized loop %s aborts the tool and lands STOPPED without a push", async (stage) => {
 		const s = setup({
 			session: { liveChannelRunId: RUN_ID },
 			runIngestMedia: RECORDED_REFERENCE,
@@ -2898,7 +2913,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 				stdout: JSON.stringify(PROBE_INCOMPATIBLE),
 				stderr: "",
 			},
-			normalizeHangs: true,
+			normalizeHangs: stage,
 		});
 		const run = s.processor.process(startJob);
 		await vi.waitFor(() => expect(lastNormalizeSignal).toBeDefined());
@@ -2909,6 +2924,19 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 		expect(lastNormalizeSignal?.aborted).toBe(true);
 		await expect(run).resolves.toMatchObject({ status: "STOPPED" });
 		expect(s.session.status).toBe("STOPPED");
+		expect(s.spawned).toHaveLength(0);
+	});
+
+	it("fails before publishing a loop if its digest fails without a stop", async () => {
+		const s = setup({
+			session: { liveChannelRunId: RUN_ID },
+			digestFails: true,
+		});
+		await expect(s.processor.process(startJob)).rejects.toThrow(
+			/Cannot hash the normalized loop/,
+		);
+		expect(s.session.status).toBe("ERROR");
+		expect(s.session.loopProfile).toBeFalsy();
 		expect(s.spawned).toHaveLength(0);
 	});
 
@@ -2979,7 +3007,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 	it("emits the refusal to Slack and the schedule note as ENGLISH, keeping the row STRUCTURED", async () => {
 		// : geometry/rate differences are now normalized away, so the
 		// refusal that still exists is the one the normalizer cannot pin — a
-		// reference profile x264 cannot produce in yuv420p.
+		// reference profile the AVC encoder cannot produce in yuv420p.
 		const s = setup({
 			session: { liveChannelRunId: RUN_ID },
 			runIngestMedia: {
@@ -3055,7 +3083,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 			normalizeArgvByLoop
 				.get(`/tmp/spool-test/${SESSION_ID}.loop.mp4`)
 				?.join(" ") ?? "";
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).toContain("-r 29.97");
 		// a heartbeat carries no profile, so none is pinned
 		expect(norm).not.toContain("-profile:v");
@@ -3165,14 +3193,14 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 			normalizeArgvByLoop
 				.get(`/tmp/spool-test/${SESSION_ID}.loop.mp4`)
 				?.join(" ") ?? "";
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).toMatch(/-r (30000\/1001|29\.97)/);
 		expect(norm).toContain("-profile:v main");
 		expect(norm).toContain("-ar 48000");
 		expect(norm).toContain("-ac 2");
 		const push = s.spawned[0]?.argv.join(" ") ?? "";
 		expect(push).toContain("-c copy");
-		expect(push).not.toContain("-s 1920x1080");
+		expect(push).not.toContain(hdSizePin);
 		await s.processor.process(stopJob);
 		s.spawned[0]?.exit(null, "SIGTERM");
 		await expect(run).resolves.toMatchObject({ status: "STOPPED" });
@@ -3187,7 +3215,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 		// asked about. A rule tested through a shape the caller never
 		// constructs is not tested.
 		//
-		// The run is bound to High 10, which maps to no x264 token, so the
+		// The run is bound to High 10, which maps to no AVC token, so the
 		// transcode cannot emit `-profile:v` and the encoder WOULD see the
 		// change. Everything else is deliberately identical: geometry, frame
 		// rate and pixel format all match, so profile is the only variable and
@@ -3295,7 +3323,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 			normalizeArgvByLoop
 				.get(`/tmp/spool-test/${SESSION_ID}.loop.mp4`)
 				?.join(" ") ?? "";
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).toContain("-r 29.97");
 	});
 });

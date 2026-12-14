@@ -146,6 +146,8 @@ private def runRequest (json : Json) : Except String Json := do
     { nextAttempt := nextAttempt i.step
       outputPasses := i.output.any fun output => remediationOutputPasses i.step output i.postQc
       : RemediationOutput }
+  | "remediationAvc" => evaluate input planRemediationAvc
+  | "remediationAvcOutput" => evaluate input matchesRemediationAvc
   | "remediationCapacity" => evaluate input fun (i : RemediationCapacityInput) =>
     { claim := reserveRemediationAttempt i.current i.maxAttempts
       nextRenderAttempt := reserveRemediationRenderAttempt i.current i.maxAttempts

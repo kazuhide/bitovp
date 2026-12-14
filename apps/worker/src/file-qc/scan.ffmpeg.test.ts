@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
 	mkdtemp,
 	open,
@@ -828,6 +828,148 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(output).toBe("R 0 20\n");
 	});
 
+	it("measures active-picture bounds at native luma depth and exact rational intervals", async () => {
+		function observations(format: string, frame: Buffer, flip = false) {
+			// Frames one tick short of a second do not trigger another observation.
+			const result = spawnSync(
+				ffmpeg,
+				[
+					"-nostdin",
+					"-nostats",
+					"-hide_banner",
+					"-f",
+					"rawvideo",
+					"-pix_fmt",
+					format,
+					"-s",
+					"32x24",
+					"-framerate",
+					"10",
+					"-i",
+					"pipe:0",
+					"-vf",
+					(flip ? "vflip," : "") +
+						"settb=1/1001,setpts=N*500,bitovp_active_area@v0",
+					"-fps_mode",
+					"passthrough",
+					"-f",
+					"null",
+					"-",
+				],
+				{
+					input: Buffer.concat(Array<Buffer>(5).fill(frame)),
+					encoding: "utf8",
+					timeout: 5000,
+				},
+			);
+			expect(result.status, result.stderr).toBe(0);
+			return result.stderr.split("\n").flatMap((line) => {
+				const row = /^\[bitovp_active_area@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(
+					line,
+				);
+				return row ? [row[1]] : [];
+			});
+		}
+		for (const [format, depth] of [
+			["gray", 8],
+			["gray10le", 10],
+			["yuv422p10le", 10],
+			["gray16be", 16],
+		] as const) {
+			const bytes = depth === 8 ? 1 : 2;
+			const frame = Buffer.alloc(
+				32 * 24 * bytes * (format === "yuv422p10le" ? 2 : 1),
+			);
+			const cutoff = Math.floor((24 * (2 ** depth - 1)) / 255);
+			for (let y = 0; y < 24; y++) {
+				for (let x = 0; x < 32; x++) {
+					// A single hot pixel and one isolated bright scan line are noise.
+					const visible =
+						(x >= 6 && x < 26 && y >= 4 && y < 18) ||
+						(x === 0 && y === 0) ||
+						y === 22;
+					const value = cutoff + Number(visible);
+					const offset = bytes * (y * 32 + x);
+					if (format === "gray16be") frame.writeUInt16BE(value, offset);
+					else frame.writeUIntLE(value, offset, bytes);
+				}
+			}
+			const flipped = depth === 8;
+			const row = ` tb=1/1001 size=32x24 active=20:14:6:${flipped ? "6" : "4"}`;
+			expect(observations(format, frame, flipped)).toEqual([
+				`pts:0${row}`,
+				`pts:1500${row}`,
+			]);
+		}
+		expect(observations("gray", Buffer.alloc(32 * 24))).toEqual(
+			Array(2).fill("active=unknown reason=signal"),
+		);
+		expect(observations("rgb24", Buffer.alloc(32 * 24 * 3, 255))).toEqual(
+			Array(2).fill("active=unknown reason=format"),
+		);
+
+		// Exercise the complete graph. idet needs a conversion for RGB, but the
+		// active-area tap must still see the original decoded format.
+		const rgbFile = media("rgb.mov", [
+			...lavfi("testsrc=s=160x96:r=25:d=2"),
+			"-c:v",
+			"rawvideo",
+			"-pix_fmt",
+			"rgb24",
+		]);
+		const { structure, analysis } = await inspect(rgbFile);
+		expect(structure.video[0]?.pixelFormat).toBe("rgb24");
+		expect(analysis.video[0]?.idet.length).toBeGreaterThan(0);
+		expect(analysis.video[0]).toMatchObject({
+			cropSamples: [],
+			activeArea: {
+				version: 1,
+				observations: 2,
+				unknown: { signal: 0, format: 2, clock: 0 },
+			},
+		});
+		await rm(rgbFile);
+
+		// A display matrix changes presentation, never the decoded coordinates.
+		// Unequal margins also expose a flip or a displaced origin.
+		const landscape = media("landscape.mov", [
+			...lavfi("color=white:s=120x64:r=25:d=2,pad=160:96:10:20"),
+			"-c:v",
+			"ffv1",
+		]);
+		const rotated = media("rotated.mov", [
+			"-display_rotation",
+			"90",
+			"-i",
+			landscape,
+			"-c",
+			"copy",
+		]);
+		await rm(landscape);
+		const rotation = execFileSync(
+			ffprobe,
+			[
+				"-v",
+				"error",
+				"-select_streams",
+				"v:0",
+				"-show_entries",
+				"stream_side_data=rotation",
+				"-of",
+				"default=nw=1:nk=1",
+				rotated,
+			],
+			{ encoding: "utf8", timeout: 5_000 },
+		);
+		expect(rotation.trim()).toBe("90");
+		const scan = await inspect(rotated);
+		expect(scan.structure.video[0]).toMatchObject({ width: 160, height: 96 });
+		expect(scan.analysis.video[0]?.cropSamples).toEqual([
+			{ atMs: 0, x: 10, y: 20, width: 120, height: 64 },
+			{ atMs: 1000, x: 10, y: 20, width: 120, height: 64 },
+		]);
+	});
+
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {
 		const file = media("bars-and-freeze.mkv", [
 			...lavfi("color=c=black:s=160x96:r=25:d=1"),
@@ -851,7 +993,12 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 				expect.objectContaining({ atMs: 2000, width: 160, height: 64, y: 16 }),
 			]),
 		);
-		expect(video?.cropSamples.length).toBeLessThanOrEqual(6);
+		expect(video?.cropSamples).toHaveLength(5);
+		expect(video?.activeArea).toEqual({
+			version: 1,
+			observations: 6,
+			unknown: { signal: 1, format: 0, clock: 0 },
+		});
 		const orgId = "00000000-0000-4000-8000-000000000001";
 		const jobId = "00000000-0000-4000-8000-000000000002";
 		const leaseToken = "00000000-0000-4000-8000-000000000003";
@@ -1228,6 +1375,9 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"[v]",
 			"-enc_time_base:v",
 			"1/1000",
+			// Preserve source PTS across FFmpeg muxer default changes.
+			"-fps_mode:v",
+			"passthrough",
 			"-c:v",
 			"libx264",
 			"-bf",

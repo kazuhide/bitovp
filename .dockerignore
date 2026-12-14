@@ -62,3 +62,6 @@ apps/worker/src/library-editing/fixtures/sintel-dialogue-cfr30.mp4
 
 # Standalone opt-in Grafana stack.
 deploy/observability
+
+# CPU fixture adapter is only used by the headless test harness.
+scripts/test-only

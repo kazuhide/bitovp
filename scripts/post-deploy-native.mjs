@@ -34,6 +34,7 @@ const common = [
 	"scripts/gate-report.mjs",
 	"scripts/post-deploy-native-identity.mjs",
 	"scripts/post-deploy-native.mjs",
+	"scripts/qualify-local-avc.mjs",
 	"scripts/start-native-service.sh",
 	"packages/core/package.json",
 	"packages/core/src",

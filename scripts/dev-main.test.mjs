@@ -40,11 +40,39 @@ import {
 	startWebAfterWorker,
 	startWorkerWithReadiness,
 	unitFiles,
+	verifyDevMedia,
 	workerReadinessMatches,
 } from "./dev-main.mjs";
 
 const previous = `${"a".repeat(40)}-10000000aa`;
 const candidate = `${"b".repeat(40)}-20000000bb`;
+
+test("dev candidates require matching native LGPL media tools and measurement filters", () => {
+	const tools = new Set();
+	const check = (config = "", { mismatch, old, missing, gpl } = {}) => {
+		verifyDevMedia(config, (path, args) => {
+			tools.add(path);
+			if (args.includes("-filters"))
+				return missing ? "libvmaf" : "bitovp_active_area libvmaf";
+			if (args.includes("-L"))
+				return gpl ? "General Public License" : "Lesser General Public License";
+			const program = path.split("/").at(-1);
+			const revision = mismatch && program === "ffprobe" ? "v2" : "v1";
+			return `${program} version ${revision}-fileqc14${old ? "" : "-lgpl1"} Copyright`;
+		});
+	};
+	check();
+	assert.deepEqual(
+		[...tools],
+		["/opt/bitovp/ffmpeg/bin/ffmpeg", "/opt/bitovp/ffmpeg/bin/ffprobe"],
+	);
+	tools.clear();
+	check("FFMPEG_PATH=/opt/a/ffmpeg\nFFPROBE_PATH=/opt/a/ffprobe");
+	assert.deepEqual([...tools], ["/opt/a/ffmpeg", "/opt/a/ffprobe"]);
+	for (const issue of ["mismatch", "old", "missing", "gpl"])
+		assert.throws(() => check("", { [issue]: true }), /native/);
+	assert.throws(() => check("FFMPEG_PATH=ffmpeg"), /absolute/);
+});
 
 test("dev integrations override media defaults without replacing dev identity", () => {
 	const directory = realpathSync(

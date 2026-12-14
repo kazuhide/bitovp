@@ -1,3 +1,4 @@
+import { type AvcHardware, planLocalAvc } from "../local-avc";
 import {
 	canonicalPixelFormat,
 	FRAME_RATE_EPSILON,
@@ -295,6 +296,7 @@ export function slateNormalizedKeyWithRateToken(
 }
 
 export type BuildSlateNormalizeInput = {
+	avcHardware?: AvcHardware;
 	sourcePath: string;
 	destPath: string;
 	target: SlateNormalizationTarget;
@@ -327,19 +329,19 @@ function channelLayout(channels: number): string {
  * The transcode. Each choice is a measured requirement or a measured
  * freedom (module docblock): scale+pad keeps the picture's aspect inside the
  * ingest geometry (the provider fits stills on black the same way); `fps`
- * makes the stream CFR at the ingest rate; `format=yuv420p`; libx264 with a
- * 2 s CLOSED GOP (`-flags +cgop`, `-sc_threshold 0` so a scene cut cannot
- * open one); AAC at the ingest rate and channel count; `-f mpegts`. A source
+ * makes the stream CFR at the ingest rate; hardware AVC with a two-second
+ * closed GOP and 8-bit 4:2:0 output; AAC at the ingest rate and channel count; `-f mpegts`. A source
  * without audio gets synthesised silence cut at the video's end
  * (`-shortest`); an interlaced source is deinterlaced frame-for-frame so the
- * rate is unchanged. Bitrate is free, so quality is CRF-driven.
+ * rate is unchanged. Bitrate is free, so use the device quality target.
  */
 export function buildSlateNormalizeArgs(
 	input: BuildSlateNormalizeInput,
 ): string[] {
 	const { target } = input;
 	const fps = slateFrameRateToken(target.frameRate);
-	const gop = String(Math.max(1, Math.round(target.frameRate * 2)));
+	const gop = Math.max(1, Math.round(target.frameRate * 2));
+	const avc = planLocalAvc({ kind: "slate", gop }, input.avcHardware);
 	const filters = [
 		...(input.interlaced ? ["yadif=mode=send_frame"] : []),
 		`scale=${target.width}:${target.height}:force_original_aspect_ratio=decrease`,
@@ -354,6 +356,7 @@ export function buildSlateNormalizeArgs(
 		"-v",
 		"error",
 		"-y",
+		...avc.globalArgs,
 		"-i",
 		input.sourcePath,
 		...(input.hasAudio
@@ -371,25 +374,8 @@ export function buildSlateNormalizeArgs(
 		"-map",
 		input.hasAudio ? "0:a:0" : "1:a:0",
 		"-vf",
-		filters.join(","),
-		"-c:v",
-		"libx264",
-		"-preset",
-		"veryfast",
-		"-profile:v",
-		"high",
-		"-pix_fmt",
-		"yuv420p",
-		"-crf",
-		"21",
-		"-g",
-		gop,
-		"-keyint_min",
-		gop,
-		"-sc_threshold",
-		"0",
-		"-flags",
-		"+cgop",
+		avc.filter(filters.join(",")),
+		...avc.codecArgs,
 		"-c:a",
 		"aac",
 		"-ar",

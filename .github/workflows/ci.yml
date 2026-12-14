@@ -206,21 +206,28 @@ jobs:
       - uses: ./.github/actions/setup-workspace
       - run: pnpm test:gated-runner
       - run: pnpm --filter @bitovp/db build
+      - name: Install VA loader and headless fixture encoder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libva-drm2 ffmpeg
       - name: Reuse an earlier build of the same FFmpeg sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-build
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'LICENSE', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-wrap.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
       - name: Get the worker image's FFmpeg and the VMAF models that it pins
         run: |
           sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"
           printf '%s\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"
           printf 'VMAF_MODEL_DIR=%s\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"
+      - name: Prepare the CPU-only AVC fixture adapter for this job
+        run: |
+          python3 -B scripts/test-only/test_ffmpeg.py
+          sh scripts/test-only/install.sh "$RUNNER_TEMP/native-media/bin"
       - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg
         run: node scripts/gated-tests.mjs --clip-recovery
       - name: Install pinned MediaInfo for File QC fixtures
         run: |
-          sudo apt-get update
           sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'
           mediainfo --Version
           cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION='"24.01"' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl

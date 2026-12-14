@@ -452,3 +452,77 @@ it("rejects missing, stale and mismatched required checks without blocking unrel
 		"NATIVE_PREFLIGHT_MEDIA_TOOLS",
 	);
 });
+
+it("runs a real encoder command against the selected VAAPI device during the media probe", async () => {
+	const f = await fixture();
+	const env = {
+		BITOVP_AVC_ENCODER: "h264_vaapi",
+		BITOVP_VAAPI_DEVICE: "/dev/dri/renderD129",
+	};
+	const checks = await probeNativeEditingRuntime({
+		run: f.run,
+		env,
+		components: ["MEDIA_TOOLS"],
+	});
+	expect(checks.code).toBe("READY");
+	const args = f.run.mock.calls[0]?.[1] ?? [];
+	expect(args.join(" ")).toContain(
+		"-vaapi_device /dev/dri/renderD129 -f lavfi",
+	);
+	expect(args.join(" ")).toContain("colorspace=bt709,hwupload -c:v h264_vaapi");
+	f.run.mockClear().mockRejectedValueOnce(new Error("no device"));
+	const failed = await probeNativeEditingRuntime({
+		run: f.run,
+		env,
+		components: ["MEDIA_TOOLS"],
+	});
+	expect(failed.code).toBe("UNAVAILABLE");
+	expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+	undefined,
+	"EXPORT",
+] as const)("requires an operational AVC device for generation with renderMode=%s", async (renderMode) => {
+	const f = await fixture();
+	f.run.mockRejectedValueOnce(new Error("encoder unavailable"));
+	await expect(
+		preflightNativeGeneration(
+			{ policy: "AUTO", captions: "OFF", renderMode },
+			new AbortController().signal,
+			false,
+			undefined,
+			{
+				env: { BITOVP_AVC_ENCODER: "h264_nvenc" },
+				run: f.run,
+				scratchRoot: f.root,
+			},
+		),
+	).rejects.toMatchObject({ code: "NATIVE_PREFLIGHT_MEDIA_TOOLS" });
+	expect(f.run.mock.calls[0]?.[1].join(" ")).toContain("-c:v h264_nvenc");
+	expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+it("still rejects a draft when ffprobe cannot run", async () => {
+	const f = await fixture();
+	f.run
+		.mockResolvedValueOnce({ stdout: "", stderr: "" })
+		.mockRejectedValueOnce(new Error("missing ffprobe"));
+	await expect(
+		preflightNativeGeneration(
+			{ policy: "AUTO", captions: "OFF", renderMode: "DRAFT" },
+			new AbortController().signal,
+			false,
+			undefined,
+			{
+				env: { FFMPEG_PATH: "/opt/ffmpeg", FFPROBE_PATH: "/opt/ffprobe" },
+				run: f.run,
+				scratchRoot: f.root,
+			},
+		),
+	).rejects.toMatchObject({ code: "NATIVE_PREFLIGHT_MEDIA_TOOLS" });
+	expect(f.run.mock.calls.map(([binary]) => binary)).toEqual([
+		"/opt/ffmpeg",
+		"/opt/ffprobe",
+	]);
+});

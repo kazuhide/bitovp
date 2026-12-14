@@ -7,21 +7,24 @@ import { describe, expect, it } from "vitest";
 const root = join(__dirname, "../../../..");
 const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
 
-describe("isolated HDR QC runtime source contract", () => {
-	it("keeps the SDR libvmaf pin and exports distinct HDR programs", () => {
-		expect(dockerfile).toContain(
-			'ARG LIBVMAF_COMMIT="f712fa7564fe49b12991d83920b83573af2ae063"',
-		);
+describe("unified HDR QC runtime source contract", () => {
+	it("uses one FFmpeg build with separate HDR model data", () => {
 		expect(dockerfile).toContain("FROM ffmpeg-source AS ffmpeg-build");
-		expect(dockerfile).toContain("FROM ffmpeg-source AS ffmpeg-hdr-build");
-		expect(dockerfile).not.toContain("FROM ffmpeg-build AS ffmpeg-hdr-build");
-		expect(dockerfile).toContain("FROM scratch AS ffmpeg-hdr");
-		expect(dockerfile).toContain("/bin/ffmpeg-hdr /bin/ffprobe-hdr");
+		expect(
+			dockerfile.match(/\.\/configure --prefix=\/opt\/ffmpeg\b/g),
+		).toHaveLength(1);
 		expect(dockerfile).toContain(
-			"VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr",
+			"COPY --from=ffmpeg /bin/ffmpeg /hdr-out/bin/ffmpeg-hdr",
 		);
 		expect(dockerfile).toContain(
-			"VMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr",
+			"COPY --from=ffmpeg /bin/ffprobe /hdr-out/bin/ffprobe-hdr",
+		);
+		expect(dockerfile).not.toContain("/opt/bitovp-hdr/bin/");
+		expect(dockerfile).toContain("FROM scratch AS ffmpeg-hdr");
+
+		expect(dockerfile).toContain("VMAF_HDR_FFMPEG_PATH=/usr/local/bin/ffmpeg");
+		expect(dockerfile).toContain(
+			"VMAF_HDR_FFPROBE_PATH=/usr/local/bin/ffprobe",
 		);
 		expect(dockerfile).toContain("VMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model");
 		expect(dockerfile).toContain(
@@ -32,7 +35,7 @@ describe("isolated HDR QC runtime source contract", () => {
 
 	it("pins zimg, the HDR library, models and colorimetry bridge", () => {
 		expect(dockerfile).toContain(
-			'ARG HDR_LIBVMAF_COMMIT="a6ed0f18285cab504b779bbccb0bbaddc3bf44c2"',
+			'ARG LIBVMAF_COMMIT="a6ed0f18285cab504b779bbccb0bbaddc3bf44c2"',
 		);
 		expect(dockerfile).toContain("-Denable_zimg=true");
 		expect(dockerfile).toContain("--enable-libzimg");

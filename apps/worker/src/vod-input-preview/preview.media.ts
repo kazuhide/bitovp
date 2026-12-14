@@ -1,4 +1,4 @@
-/** Explicit local-media gate; no provider, GPU or model service is contacted. */
+/** Local media gate using synthetic sources and the configured AVC encoder. */
 import assert from "node:assert/strict";
 import { createReadStream } from "node:fs";
 import {
@@ -22,7 +22,7 @@ import { runMediaProcess } from "../library-editing/process";
 import { probeVodInputSources, renderVodInputPreview } from "./media";
 import { runIndependentOverwriteFixture } from "./overwrite-fixture";
 
-test("real CPU FFmpeg previews scaled QuickTime display matrices with encoded SAR and quarter-turn orientation", {
+test("local FFmpeg previews scaled QuickTime display matrices with encoded SAR and quarter-turn orientation", {
 	timeout: 45_000,
 }, async () => {
 	const directory = await mkdtemp(join(tmpdir(), "bitovp-vod-scaled-matrix-"));
@@ -211,14 +211,14 @@ test("real CPU FFmpeg previews scaled QuickTime display matrices with encoded SA
 });
 
 test(
-	"real CPU FFmpeg preserves the untouched channel in V1/A1 overwrite, WAV/MP3 and gaps",
+	"local FFmpeg preserves the untouched channel in V1/A1 overwrite, WAV/MP3 and gaps",
 	{
 		timeout: 90_000,
 	},
 	runIndependentOverwriteFixture,
 );
 
-test("real CPU FFmpeg previews A latter → B first → A first over pinned sparse Range reads", {
+test("local FFmpeg previews A latter → B first → A first over pinned sparse Range reads", {
 	timeout: 60_000,
 }, async () => {
 	const directory = await mkdtemp(join(tmpdir(), "bitovp-vod-range-media-"));
@@ -529,6 +529,8 @@ test("real CPU FFmpeg previews A latter → B first → A first over pinned spar
 			["anamorphic", anamorphicPath, 480, 360],
 			["rotated", rotatedPath, 270, 360],
 		] as const) {
+			// Sample each quadrant in RGB. A 2x2 YUV420 image has just one
+			// chroma sample, exactly on the boundary between the two colours.
 			const reference = join(directory, `${key}-reference.rgb`);
 			await runMediaProcess("ffmpeg", [
 				"-v",
@@ -539,7 +541,7 @@ test("real CPU FFmpeg previews A latter → B first → A first over pinned spar
 				"-frames:v",
 				"1",
 				"-vf",
-				"scale=2:2:flags=neighbor",
+				"format=rgb24,scale=2:2:flags=neighbor",
 				"-f",
 				"rawvideo",
 				"-pix_fmt",
@@ -619,7 +621,7 @@ test("real CPU FFmpeg previews A latter → B first → A first over pinned spar
 				"-frames:v",
 				"1",
 				"-vf",
-				"scale=2:2:flags=neighbor",
+				"format=rgb24,scale=2:2:flags=neighbor",
 				"-f",
 				"rawvideo",
 				"-pix_fmt",

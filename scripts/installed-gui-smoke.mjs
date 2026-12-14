@@ -44,6 +44,8 @@ import {
 } from "./nonpaid-submit-proof.mjs";
 import { sourceRevision } from "./source-revision.mjs";
 
+import { fixtureDockerfile } from "./test-only/overlay.mjs";
+
 const ROOT = resolve(import.meta.dirname, "..");
 const SOCKET = "unix:///var/run/docker.sock";
 const LABEL = "io.bitovp.gui-smoke";
@@ -164,6 +166,42 @@ export function verifyFfmpeg(path, hdr = false) {
 	return canonical;
 }
 
+// The ephemeral fixture Dockerfiles live outside the checkout. When the
+// native export is available, build both images directly with BuildKit so
+// Compose does not need to hand external Dockerfiles to Bake.
+export function fixtureBuildCommands({
+	id,
+	directory,
+	revision,
+	ffmpeg,
+	ffmpegHdr,
+}) {
+	assert(/^[0-9a-f]{32}$/.test(id));
+	assert(isAbsolute(ffmpeg));
+	const contexts = [
+		[
+			"worker",
+			"Dockerfile",
+			[`ffmpeg=${ffmpeg}`, ...(ffmpegHdr ? [`ffmpeg-hdr=${ffmpegHdr}`] : [])],
+		],
+		["web", "Dockerfile.web", [`worker-tools=${ffmpeg}`]],
+	];
+	return contexts.map(([role, file, inputs]) => [
+		"build",
+		"--pull",
+		"--build-arg",
+		`GIT_COMMIT=${revision}`,
+		...inputs.flatMap((value) => ["--build-context", value]),
+		"--label",
+		`${LABEL}=${id}`,
+		"--tag",
+		`bitovp-gui-${role}:${id}`,
+		"--file",
+		join(directory, `${file}.fixtures`),
+		".",
+	]);
+}
+
 export function composeOverride({
 	id,
 	directory,
@@ -189,13 +227,15 @@ export function composeOverride({
 		`env_file: !override\n      - path: ${JSON.stringify(join(directory, file))}\n        required: true\n        format: raw`;
 	const owned = `labels:\n      ${LABEL}: ${id}`;
 	// Each build of the Worker's Dockerfile takes the checked native directories
-	// in place of their stages. Dockerfile.web has neither native stage.
+	// in place of their stages. Prefer the same export for Web so the two
+	// builds can run independently even on Compose with Bake disabled.
+	const webContext = ffmpeg ? JSON.stringify(ffmpeg) : "service:worker";
 	const prebuilt =
 		ffmpeg || ffmpegHdr
 			? `\n      additional_contexts:${ffmpeg ? `\n        ffmpeg: ${JSON.stringify(ffmpeg)}` : ""}${ffmpegHdr ? `\n        ffmpeg-hdr: ${JSON.stringify(ffmpegHdr)}` : ""}`
 			: "";
 	const build = (dockerfile) =>
-		`build:\n      context: ${JSON.stringify(ROOT)}\n      dockerfile: ${dockerfile}${dockerfile === "Dockerfile" ? prebuilt : ""}\n      labels:\n        ${LABEL}: ${id}`;
+		`build:\n      context: ${JSON.stringify(ROOT)}\n      dockerfile: ${JSON.stringify(join(directory, `${dockerfile}.fixtures`))}${dockerfile === "Dockerfile" ? prebuilt : `\n      additional_contexts:\n        worker-tools: ${webContext}`}\n      labels:\n        ${LABEL}: ${id}`;
 	// Only this fixed-target relay and PostgreSQL can use the host-access network.
 	// Web and Worker stay on the internal network without an external route.
 	const relay = `const net = require('node:net'); net.createServer(client => { const upstream = net.connect(3100, 'web'); client.on('error', () => upstream.destroy()); upstream.on('error', () => client.destroy()); client.on('close', () => upstream.destroy()); upstream.on('close', () => client.destroy()); client.pipe(upstream).pipe(client); }).listen(3100, '0.0.0.0');`;
@@ -1355,6 +1395,8 @@ async function install(
 		`MASTER_KEY=${randomBytes(32).toString("base64")}\nAUTH_SESSION_SECRET=${randomBytes(48).toString("base64")}\nAUTH_MODE=users\nAUTH_ALLOW_INSECURE_HTTP=true\nPUBLIC_BASE_URL=http://${hostname}\nINGRESS_MODE=none\nCOMPOSE_PROFILES=\nSTORAGE_ENDPOINT_ALLOWED_HOSTS=${journeys ? "journey-provider.internal" : "media-fixture.internal"}\n`,
 		{ mode: 0o600, flag: "wx" },
 	);
+	fixtureDockerfile(directory);
+	fixtureDockerfile(directory, "Dockerfile.web", Boolean(ffmpeg));
 	writeFileSync(
 		override,
 		composeOverride({ ...state, imageId, ffmpeg, ffmpegHdr, journeys }),
@@ -1416,17 +1458,34 @@ async function install(
 		if (ffmpegHdr)
 			notify("The Worker image takes the HDR FFmpeg verified in this run");
 		const buildStarted = performance.now();
-		await compose(
-			[
-				"build",
-				"--pull",
-				"--build-arg",
-				`GIT_COMMIT=${revision}`,
-				"worker",
-				"web",
-			],
-			{ timeout: 1_800_000 },
-		);
+		if (ffmpeg) {
+			const commands = fixtureBuildCommands({
+				id,
+				directory,
+				revision,
+				ffmpeg,
+				ffmpegHdr,
+			});
+			for (const [index, args] of commands.entries()) {
+				stage(
+					index === 0
+						? "building the Worker fixture"
+						: "building the Web fixture",
+				);
+				await docker(args, clean, run, { timeout: 1_800_000 });
+			}
+		} else
+			await compose(
+				[
+					"build",
+					"--pull",
+					"--build-arg",
+					`GIT_COMMIT=${revision}`,
+					"worker",
+					"web",
+				],
+				{ timeout: 1_800_000 },
+			);
 		notify("Web and Worker Docker builds passed");
 		notify(
 			`Installed GUI image build: elapsedMs=${Math.round(performance.now() - buildStarted)}`,

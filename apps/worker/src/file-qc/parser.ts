@@ -119,7 +119,14 @@ type AudioAnalysis = {
 	phaseSamples: PhaseSample[];
 };
 
+type ActiveAreaEvidence = {
+	version: 1;
+	observations: number;
+	unknown: { signal: number; clock: number; format: number };
+};
+
 type VideoAnalysis = {
+	activeArea?: ActiveAreaEvidence;
 	stream: number;
 	idet: IdetSummary[];
 	black: FileQcInterval[];
@@ -155,6 +162,8 @@ export type FileQcParserOptions = {
 	filterInstanceSuffix?: string;
 	/** Full video scans require a terminal observation from the decoded frame. */
 	requireExactVideoEnd?: boolean;
+	/** A full scan must receive an observation even if no picture bounds are known. */
+	requireActiveArea?: boolean;
 	/** Global input indices selected for audio measurement. */
 	analyzedAudioStreams?: readonly number[];
 	/** Decoded audio streams whose complete terminal summaries are required. */
@@ -234,12 +243,12 @@ type VideoState = {
 	timing: TrackTiming;
 	observedEndUs: number | null;
 	decodedEnd: VideoTime | null;
-	decodedEndPts: bigint | null;
+	activeArea?: ActiveAreaEvidence;
 	repeated: Map<string, RepeatCounts>;
 	idet: Map<string, IdetSummary>;
 	black: VideoRange[];
 	freezeEdges: VideoEdge[];
-	cropSamples: SampleBuckets<TimedSample<CropSample>>;
+	cropSamples: SampleBuckets<CropSample & { at: VideoTime }>;
 };
 type LoudnessBlock = {
 	audio: AudioState;
@@ -271,13 +280,14 @@ const CONTEXT_LOG = new RegExp(
 	"u",
 );
 const NAMED_FILTER =
-	/^(idet|blackdetect|freezedetect|cropdetect|silencedetect|astats|ebur128|metadata|ametadata|ashowinfo|tpad)@([avp][0-9]+)(?:_([0-9a-f]{32}))? @ (0x[0-9a-f]+)$/iu;
+	/^(idet|blackdetect|freezedetect|bitovp_active_area|silencedetect|astats|ebur128|metadata|ametadata|ashowinfo|tpad)@([avp][0-9]+)(?:_([0-9a-f]{32}))? @ (0x[0-9a-f]+)$/iu;
 const REPEATED_FIELDS =
 	/^Repeated Fields:\s+Neither:\s*(\d+)\s+Top:\s*(\d+)\s+Bottom:\s*(\d+)$/u;
 const MULTI_FRAME_FIELDS =
 	/^Multi frame detection:\s+TFF:\s*(\d+)\s+BFF:\s*(\d+)\s+Progressive:\s*(\d+)\s+Undetermined:\s*(\d+)$/u;
 const ASTATS_CHANNEL = /^Channel:\s*(\d+)$/u;
-const CROP_RECT = /(?:^|\s)crop=(\d+):(\d+):(\d+):(\d+)(?:\s|$)/u;
+const ACTIVE_AREA =
+	/^pts:(-?\d{1,19}) tb=([1-9]\d{0,9})\/([1-9]\d{0,9}) size=([1-9]\d{0,9})x([1-9]\d{0,9}) active=([1-9]\d{0,9}):([1-9]\d{0,9}):(\d{1,10}):(\d{1,10})$/u;
 const BLACK_RANGE =
 	/^black_start:(\S+)\s+black_end:(\S+)(?:\s+black_duration:(\S+))?/u;
 const BLACK_TICKS =
@@ -292,7 +302,6 @@ const TIME = /(?:^|\s)t:\s*(\S+)/u;
 const METADATA_FRAME = /^frame:\s*(\d+)\s+pts:\s*(\S+)\s+pts_time:\s*(\S+)$/u;
 const FIRST_AUDIO_FRAME =
 	/^n:0 pts:(-?\d{1,19}) pts_time:\S+ fmt:\S+ channels:[1-9]\d* chlayout:.+ rate:([1-9]\d{0,5}) nb_samples:[1-9]\d* checksum:[0-9A-F]{8}\b/u;
-const CROP_PTS = /(?:^|\s)pts:\s*(-?\d{1,19})(?:\s|$)/u;
 const LOUDNESS_WINDOW_COUNT = /^File QC windows: (\d+)$/u;
 const ASTATS_VALUE = /^([^:]+):\s*(\S+)$/u;
 
@@ -819,7 +828,6 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		timing: trackTiming(stream, options.videoTrackEndsMs),
 		observedEndUs: null,
 		decodedEnd: null,
-		decodedEndPts: null,
 		repeated: new Map(),
 		idet: new Map(),
 		black: [],
@@ -1385,35 +1393,59 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const end = decodedVideoTime(ticks?.[1], ticks?.[2], ticks?.[3]);
 				if (end && end.numerator > 0n) {
 					track.decodedEnd = end;
-					track.decodedEndPts = parsePts(ticks?.[1]);
 					track.observedEndUs = Number(
 						(end.numerator * 1_000_000n) / end.denominator,
 					);
 				}
 				break;
 			}
-			case "cropdetect": {
-				const atMs = timestamp(TIME.exec(message)?.[1]);
-				const crop = CROP_RECT.exec(message);
-				const width = nonnegativeInteger(crop?.[1]);
-				const height = nonnegativeInteger(crop?.[2]);
-				const x = nonnegativeInteger(crop?.[3]);
-				const y = nonnegativeInteger(crop?.[4]);
-				if (atMs !== null && width && height && x !== null && y !== null) {
-					// The decoded video end can exceed the declared container duration.
-					addSample(
-						track.cropSamples,
-						{
-							atMs,
-							width,
-							height,
-							x,
-							y,
-							pts: parsePts(CROP_PTS.exec(message)?.[1]),
-						},
-						requireExactVideoEnd ? null : durationMs,
-					);
+			case "bitovp_active_area": {
+				track.activeArea ??= {
+					version: 1,
+					observations: 0,
+					unknown: { signal: 0, format: 0, clock: 0 },
+				};
+				const evidence = track.activeArea;
+				evidence.observations++;
+				const reason = /^active=unknown reason=(signal|format|clock)$/u.exec(
+					message,
+				)?.[1];
+				if (reason === "signal" || reason === "format" || reason === "clock") {
+					evidence.unknown[reason]++;
+					break;
 				}
+
+				const match = ACTIVE_AREA.exec(message);
+				const at = decodedVideoTime(match?.[1], match?.[2], match?.[3]);
+				const pictureWidth = Number(match?.[4]);
+				const pictureHeight = Number(match?.[5]);
+				const width = Number(match?.[6]);
+				const height = Number(match?.[7]);
+				const x = Number(match?.[8]);
+				const y = Number(match?.[9]);
+				if (
+					!at ||
+					pictureWidth > 2_147_483_647 ||
+					pictureHeight > 2_147_483_647 ||
+					width % 2 !== 0 ||
+					height % 2 !== 0 ||
+					x + width > pictureWidth ||
+					y + height > pictureHeight
+				) {
+					noteDiagnostic(
+						"",
+						"error",
+						"Invalid active-picture observation",
+						true,
+					);
+					break;
+				}
+				// Preserve the rational timestamp through the decoded-end check.
+				addSample(
+					track.cropSamples,
+					{ at, atMs: reportVideoTimeMs(at), width, height, x, y },
+					requireExactVideoEnd ? null : durationMs,
+				);
 				break;
 			}
 		}
@@ -1656,6 +1688,19 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					phaseIncomplete = true;
 				}
 			}
+			if (
+				completed &&
+				options.requireActiveArea &&
+				video.some(
+					(track) => !track.presentationUnavailable && !track.activeArea,
+				)
+			) {
+				noteScopedMediaDiagnostic(
+					"",
+					"error",
+					"FFmpeg did not emit active-picture observations",
+				);
+			}
 			// The CLI can flush available frames and report progress=end after a
 			// demux or decode failure. The prefix does not establish whole-file EOF.
 			const nativeExitedCleanly = completed && decodeErrors.count === 0;
@@ -1853,10 +1898,10 @@ export function createFileQcParser(options: FileQcParserOptions) {
 						idet: [...track.idet.values()],
 						black,
 						...finishVideoFreeze(track.freezeEdges, end, videoCompleted),
-						cropSamples: byTimestamp(track.cropSamples, ({ atMs, pts }) => {
-							if (track.decodedEndPts !== null && pts !== null) {
-								return pts < track.decodedEndPts;
-							}
+						...(track.activeArea ? { activeArea: track.activeArea } : {}),
+						cropSamples: byTimestamp(track.cropSamples, ({ atMs, at }) => {
+							if (track.decodedEnd)
+								return compareVideoTimes(at, track.decodedEnd) < 0n;
 							const cutoff =
 								endUs === null ? durationMs : Math.ceil(endUs / 1_000);
 							return cutoff === null || atMs < cutoff;

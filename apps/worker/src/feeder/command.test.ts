@@ -1,4 +1,8 @@
-import { describeMediaDifferences } from "@bitovp/core";
+import {
+	describeMediaDifferences,
+	planLocalAvc,
+	resolveAvcHardware,
+} from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import {
 	AAC_FRAME_SAMPLES,
@@ -231,16 +235,19 @@ describe("buildFeederCommand", () => {
 		expect(redactedArgv.at(-1)).toBe("rtmp://203.0.113.7/live/[REDACTED]");
 	});
 
-	it("transcode fallback carries the live x264/aac defaults", () => {
+	it("transcode carries low-latency hardware AVC/AAC settings", () => {
 		const { argv } = buildFeederCommand({
+			avcHardware: { encoder: "h264_nvenc" },
 			sourcePath: "/spool/s.mp4",
 			decision: { mode: "transcode", reasons: ["hevc"] },
 			target: { protocol: "RTMP", url: "rtmp://h/live", streamKey: "k" },
 		});
 		const joined = argv.join(" ");
-		expect(joined).toContain("-c:v libx264 -preset veryfast -tune zerolatency");
+		expect(joined).toContain("-c:v h264_nvenc -preset p4 -tune ll");
+		expect(joined).toContain("-zerolatency 1 -delay 0");
 		expect(joined).toContain("-pix_fmt yuv420p");
-		expect(joined).toContain("-g 60 -sc_threshold 0");
+		expect(joined).toContain("-bf 0 -g 60");
+		expect(joined).toContain("-no-scenecut 1");
 		// #99: stereo rides the RTMP branch (FLV-scoped), after the codec set.
 		expect(joined).toContain("-c:a aac -b:a 128k -ar 48000");
 		expect(joined).toContain("-ac 2");
@@ -249,6 +256,7 @@ describe("buildFeederCommand", () => {
 
 	it("audio-only downmix mode: video COPIES through, audio re-encodes to stereo (review-227 I2)", () => {
 		const { argv } = buildFeederCommand({
+			avcHardware: { encoder: "h264_vaapi", device: "/dev/dri/renderD129" },
 			sourcePath: "/spool/s.mp4",
 			decision: { mode: "transcode-audio", reasons: ["6ch"] },
 			target: { protocol: "RTMP", url: "rtmp://h/live", streamKey: "k" },
@@ -257,7 +265,8 @@ describe("buildFeederCommand", () => {
 		expect(joined).toContain("-c:v copy");
 		expect(joined).toContain("-c:a aac -b:a 128k -ar 48000");
 		expect(joined).toContain("-ac 2");
-		expect(joined).not.toContain("libx264");
+		expect(joined).not.toContain("h264_");
+		expect(joined).not.toContain("-vaapi_device");
 		// review-229 S1: -tune under -c:v copy is silently ignored by ffmpeg
 		// (measured) — benign, but its presence here would mislead a reader.
 		expect(joined).not.toContain("-tune");
@@ -277,7 +286,7 @@ describe("buildFeederCommand", () => {
 			target: { protocol: "SRT_CALLER", host: "ingest.example", port: 2088 },
 		});
 		const joined = argv.join(" ");
-		expect(joined).toContain("libx264");
+		expect(joined).toContain(resolveAvcHardware().encoder);
 		expect(joined).not.toContain("-ac 2");
 		expect(argv.at(-1)).toBe("srt://ingest.example:2088?mode=caller");
 	});
@@ -1060,7 +1069,7 @@ describe("compareSourceCompatibility (ledger #239)", () => {
 	});
 
 	it("TRANSCODE mode still blocks on what a transcode cannot make", () => {
-		// A source with no video at all: `-c:v libx264` has nothing to encode.
+		// A source with no video at all: the AVC encoder has nothing to encode.
 		const result = compareSourceCompatibility(
 			reference,
 			sourceMediaAttributes({ streams: [refAudio] }),
@@ -1076,9 +1085,9 @@ describe("compareSourceCompatibility (ledger #239)", () => {
 		});
 	});
 
-	it("TRANSCODE cannot pin a profile it has no x264 token for, so it blocks", () => {
+	it("TRANSCODE cannot pin a profile it has no AVC token for, so it blocks", () => {
 		// A run bound to High 10 (not in the 8-bit 4:2:0 token map): the
-		// transcode would silently emit x264's own default profile instead.
+		// transcode would silently emit the encoder's own default profile instead.
 		const high10 = sourceMediaAttributes({
 			streams: [{ ...refVideo, profile: "High 10" }, refAudio],
 		});
@@ -1313,6 +1322,7 @@ describe("normalisationTargets + the argv it produces (ledger #239)", () => {
 
 	it("the transcode command CARRIES the pins — -s, -r, -profile:v, -ar, -ac", () => {
 		const { argv } = buildFeederCommand({
+			avcHardware: { encoder: "h264_nvenc" },
 			sourcePath: "/spool/s.mp4",
 			decision: transcodeDecision,
 			target: { protocol: "RTMP", url: "rtmp://h/live", streamKey: "k" },
@@ -1364,8 +1374,9 @@ describe("normalisationTargets + the argv it produces (ledger #239)", () => {
 		expect(argv).not.toContain("-r");
 	});
 
-	it("with no reference the argv is byte-identical to the pre-#239 command", () => {
+	it("with no reference the hardware command carries no ingest pins", () => {
 		const { argv } = buildFeederCommand({
+			avcHardware: { encoder: "h264_nvenc" },
 			sourcePath: "/spool/s.mp4",
 			decision: transcodeDecision,
 			target: { protocol: "RTMP", url: "rtmp://h/live", streamKey: "k" },
@@ -1380,24 +1391,7 @@ describe("normalisationTargets + the argv it produces (ledger #239)", () => {
 			"-1",
 			"-i",
 			"/spool/s.mp4",
-			"-c:v",
-			"libx264",
-			"-preset",
-			"veryfast",
-			"-tune",
-			"zerolatency",
-			"-pix_fmt",
-			"yuv420p",
-			"-g",
-			"60",
-			"-sc_threshold",
-			"0",
-			"-b:v",
-			"4500k",
-			"-maxrate",
-			"5000k",
-			"-bufsize",
-			"10000k",
+			...planLocalAvc({ kind: "live" }, { encoder: "h264_nvenc" }).codecArgs,
 			"-c:a",
 			"aac",
 			"-b:a",
@@ -1567,6 +1561,7 @@ describe("parseMediaAttributes — reading the persisted reference back", () => 
 describe("buildNormalizeCommand", () => {
 	it("trims the container to the video span, conforms to the loop fps from pts 0, cuts the audio on the AAC grid inside the video, and encodes with the push transcode's own codecs", () => {
 		const argv = buildNormalizeCommand({
+			avcHardware: { encoder: "h264_nvenc" },
 			sourcePath: "/spool/s.mp4",
 			destPath: "/spool/s.loop.mp4",
 			fps: 30,
@@ -1598,9 +1593,9 @@ describe("buildNormalizeCommand", () => {
 		expect(argv).not.toContain("-shortest");
 		expect(argv.slice(argv.indexOf("-c:v"), argv.indexOf("-c:v") + 4)).toEqual([
 			"-c:v",
-			"libx264",
+			"h264_nvenc",
 			"-preset",
-			"veryfast",
+			"p4",
 		]);
 		expect(argv).toContain("aac");
 		// RTMP without a reference: the push's stereo pin rides along
@@ -1617,8 +1612,29 @@ describe("buildNormalizeCommand", () => {
 		]);
 	});
 
+	it("scales on the CPU before uploading frames to the selected VAAPI device", () => {
+		const argv = buildNormalizeCommand({
+			avcHardware: { encoder: "h264_vaapi", device: "/dev/dri/renderD129" },
+			sourcePath: "input.mp4",
+			destPath: "loop.mp4",
+			videoStartSec: 0,
+			videoDurationSec: 9,
+			fps: 30,
+			protocol: "RTMP",
+			normalise: { width: 1280, height: 720, profile: "baseline" },
+		});
+		expect(argv.join(" ")).toContain("-vaapi_device /dev/dri/renderD129 -ss");
+		expect(argv[argv.indexOf("-vf") + 1]).toBe(
+			"fps=30,setpts=N/FRAME_RATE/TB,scale=1280:720,format=nv12,hwupload",
+		);
+		expect(argv).not.toContain("-s");
+		expect(argv.join(" ")).toContain("-profile:v constrained_baseline");
+		expect(argv.join(" ")).toContain("-c:v h264_vaapi");
+	});
+
 	it("carries the reference geometry/rate/profile and channel count when a normalisation target exists (ledger #239)", () => {
 		const argv = buildNormalizeCommand({
+			avcHardware: { encoder: "h264_nvenc" },
 			sourcePath: "/spool/s.mp4",
 			destPath: "/spool/s.loop.mp4",
 			fps: 29.97,
@@ -1688,9 +1704,42 @@ describe("loopProfileFromProbe", () => {
 	});
 	const sha = "b".repeat(64);
 	const at = "2026-09-07T00:00:00.000Z";
+	const normalizer = {
+		version: 2,
+		encoder: "h264_nvenc",
+		loopSha256: "b".repeat(64),
+	} as const;
+
+	it("refuses a hardware encoder that ignored the reference pins", () => {
+		const pins = { width: 1280, height: 720, profile: "baseline" };
+		const source = probe({ noAudio: true });
+		const video = {
+			...source.streams[0],
+			width: 1280,
+			height: 720,
+			profile: "Constrained Baseline",
+		};
+		const read = (over: Partial<ProbeStream>) =>
+			loopProfileFromProbe(
+				{ ...source, streams: [{ ...video, ...over }] },
+				30,
+				sha,
+				at,
+				normalizer,
+				pins,
+			);
+		expect(read({}).normalise).toEqual(pins);
+		for (const over of [
+			{ width: 1920 },
+			{ height: 1080 },
+			{ profile: "High" },
+			{ r_frame_rate: "25/1" },
+		])
+			expect(() => read(over)).toThrow(/did not preserve/);
+	});
 
 	it("reads F from the video frame count, D = F / fps, and the audio end within a frame of D", () => {
-		expect(loopProfileFromProbe(probe(), 30, sha, at)).toEqual({
+		expect(loopProfileFromProbe(probe(), 30, sha, at, normalizer)).toEqual({
 			version: 1,
 			mode: "normalized",
 			fps: 30,
@@ -1698,12 +1747,13 @@ describe("loopProfileFromProbe", () => {
 			loopSeconds: 271 / 30,
 			audioEndSec: 9.024,
 			sourceSha256: sha,
-			normalizer: { version: 1 },
+			normalizer,
 			recordedAt: at,
 		});
 		// an audio-less loop ends where the video does
 		expect(
-			loopProfileFromProbe(probe({ noAudio: true }), 30, sha, at).audioEndSec,
+			loopProfileFromProbe(probe({ noAudio: true }), 30, sha, at, normalizer)
+				.audioEndSec,
 		).toBeCloseTo(271 / 30, 6);
 		// container start is subtracted (an MPEG-TS-shaped intermediate)
 		expect(
@@ -1716,26 +1766,45 @@ describe("loopProfileFromProbe", () => {
 				30,
 				sha,
 				at,
+				normalizer,
 			).frames,
 		).toBe(271);
 	});
 
 	it("refuses a loop the VMAF side could not model exactly", () => {
 		expect(() =>
-			loopProfileFromProbe(probe({ videoStart: "0.500000" }), 30, sha, at),
+			loopProfileFromProbe(
+				probe({ videoStart: "0.500000" }),
+				30,
+				sha,
+				at,
+				normalizer,
+			),
 		).toThrow(/video starts at 0.5000 s/);
 		expect(() =>
-			loopProfileFromProbe(probe({ audioStart: "0.040000" }), 30, sha, at),
+			loopProfileFromProbe(
+				probe({ audioStart: "0.040000" }),
+				30,
+				sha,
+				at,
+				normalizer,
+			),
 		).toThrow(/audio starts at 0.0400 s/);
 		expect(() =>
-			loopProfileFromProbe(probe({ audioDuration: "9.100000" }), 30, sha, at),
+			loopProfileFromProbe(
+				probe({ audioDuration: "9.100000" }),
+				30,
+				sha,
+				at,
+				normalizer,
+			),
 		).toThrow(/audio ends at 9.1000 s/);
 		expect(() =>
-			loopProfileFromProbe(probe({ nbFrames: "0" }), 30, sha, at),
+			loopProfileFromProbe(probe({ nbFrames: "0" }), 30, sha, at, normalizer),
 		).toThrow(/no video frame count/);
-		expect(() => loopProfileFromProbe({ streams: [] }, 30, sha, at)).toThrow(
-			/no video stream/,
-		);
+		expect(() =>
+			loopProfileFromProbe({ streams: [] }, 30, sha, at, normalizer),
+		).toThrow(/no video stream/);
 	});
 });
 
@@ -1790,6 +1859,7 @@ describe("loopProfileFromProbe audio-end tolerance (row #256)", () => {
 			30,
 			"a".repeat(64),
 			"2026-09-07T00:00:00.000Z",
+			{ version: 1 },
 		);
 	it("accepts the normalizer's audio: one AAC frame early", () => {
 		expect(read("8.981333").audioEndSec).toBeCloseTo(8.981333, 5);

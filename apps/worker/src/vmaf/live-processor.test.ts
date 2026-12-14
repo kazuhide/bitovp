@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { gunzipSync } from "node:zlib";
+import { resolveAvcHardware } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import type { ObjectStorageBrowser, StorageObject } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -280,6 +281,8 @@ function setup(
 			// ffprobe on the downloaded source → the reference geometry the
 			// distorted side is conformed to (HIGH-1). Canned 1080p30 unless the
 			// test asks for another source size.
+			if (joined.includes("-f hash") && joined.includes("loop.mp4"))
+				return { code: 0, stdout: `SHA256=${"c".repeat(64)}\n`, stderr: "" };
 			if (joined.includes("-show_streams") && joined.includes("loop.mp4")) {
 				//  follow-up: the reference LOOP's probe — the frame count the
 				// feeder's profile must be reproduced by, at the profile's fps.
@@ -1554,6 +1557,10 @@ describe("live VMAF records the window tuple on both the result and its provenan
 });
 
 describe("row #256 follow-up: the normalized loop is the reference", () => {
+	const hdSizePin =
+		resolveAvcHardware().encoder === "h264_vaapi"
+			? "scale=1920:1080,format=nv12,hwupload"
+			: "-s 1920x1080";
 	const SOURCE_SHA = createHash("sha256")
 		.update(Buffer.from("bytes:src/loop.mp4", "utf8"))
 		.digest("hex");
@@ -1565,7 +1572,11 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		loopSeconds: 8 / 30,
 		audioEndSec: 8 / 30,
 		sourceSha256: SOURCE_SHA,
-		normalizer: { version: 1 },
+		normalizer: {
+			version: 2,
+			encoder: resolveAvcHardware().encoder,
+			loopSha256: "c".repeat(64),
+		},
 		normalise: {
 			width: 1920,
 			height: 1080,
@@ -1623,7 +1634,7 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		});
 		const norm = normalizeOf(t.calls) ?? "";
 		expect(norm).toContain("-vf fps=30,setpts=N/FRAME_RATE/TB");
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).toContain("-profile:v main");
 		expect(norm).toContain("-ar 48000");
 		expect(norm).toContain("-ac 2");
@@ -1632,6 +1643,56 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		const prov = t.results[0]?.provenance as Row;
 		expect((prov.reference as Row).sha256).toBe(SOURCE_SHA);
 		expect(prov.referenceSource).toBe("renormalized-source");
+	});
+
+	it("permits a legacy loop only while its spool copy is available", async () => {
+		const loopProfile = { ...PROFILE, normalizer: { version: 1 } };
+		const fromSpool = setup({ loopProfile, spoolLoop: true });
+		expect(
+			(await fromSpool.processor.process({ vmafJobId: VMAF_JOB_ID })).status,
+		).toBe("FINISHED");
+		const missing = setup({ loopProfile });
+		await expect(
+			missing.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/different normalizer/);
+		expect(normalizeOf(missing.calls)).toBeUndefined();
+	});
+
+	it("refuses a rebuild with a different hardware backend", async () => {
+		const encoder =
+			resolveAvcHardware().encoder === "h264_vaapi"
+				? "h264_nvenc"
+				: "h264_vaapi";
+		const t = setup({
+			loopProfile: {
+				...PROFILE,
+				normalizer: { ...(PROFILE.normalizer as Row), encoder },
+			},
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/different normalizer/);
+		expect(normalizeOf(t.calls)).toBeUndefined();
+	});
+
+	it.each([
+		true,
+		false,
+	])("rejects changed loop bytes even with matching frame count (spooled %s)", async (spoolLoop) => {
+		const t = setup({
+			spoolLoop,
+			loopProfile: {
+				...PROFILE,
+				normalizer: {
+					...(PROFILE.normalizer as Row),
+					loopSha256: "d".repeat(64),
+				},
+			},
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/loop bytes differ/);
+		expect(pushOf(t.calls)).toBe("");
 	});
 
 	it("refuses to rebuild from a source whose bytes are not the ones the feeder normalized", async () => {
@@ -1680,7 +1741,7 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		});
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		const norm = normalizeOf(t.calls) ?? "";
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).not.toContain("-ac 2");
 	});
 

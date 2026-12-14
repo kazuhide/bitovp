@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AVC_ENCODERS } from "../local-avc";
 
 /**
  *  — the LOOP TIMELINE of a pseudo-live source: what the feeder
@@ -42,10 +43,19 @@ export const loopProfileSchema = z.object({
 	audioEndSec: z.number().nonnegative(),
 	/** The bytes that were normalized . */
 	sourceSha256: z.string().min(1),
-	normalizer: z.object({ version: z.literal(1) }),
+	// Older sessions can still be measured against their existing spooled loop.
+	// A hardware re-encode must reproduce the same AVC/AAC payload before it can be scored.
+	normalizer: z.discriminatedUnion("version", [
+		z.object({ version: z.literal(1) }),
+		z.object({
+			version: z.literal(2),
+			encoder: z.enum(AVC_ENCODERS),
+			loopSha256: z.string().regex(/^[a-f0-9]{64}$/),
+		}),
+	]),
 	/**
 	 * The ingest-reference pins the normalizer encoded with (geometry, rate,
-	 * x264 profile token, audio rate/channels) — enough for the VMAF side to
+	 * AVC profile token, audio rate/channels) — enough for the VMAF side to
 	 * rebuild the same loop from the same source when the spool copy is gone.
 	 * Absent when the feeder had no reference to pin to.
 	 */

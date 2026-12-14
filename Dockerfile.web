@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-# Web application image with an isolated production build.
+# Supply worker-tools as an additional build context (see docker-compose.yml).
+# The empty stage makes a standalone build without the artifact fail locally.
+FROM scratch AS worker-tools
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS web-base
 ADD --chmod=0644 --checksum=sha256:68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5 https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf /usr/local/share/fonts/bitovp/NotoSansCJKjp-Regular.otf
 ADD --chmod=0644 --checksum=sha256:6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2 https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/LICENSE /usr/local/share/fonts/bitovp/OFL.txt
@@ -11,7 +13,7 @@ RUN chmod 0755 /usr/local/share/fonts /usr/local/share/fonts/bitovp /usr/local/s
 
 RUN apt-get update \
 	&& apt-get upgrade -y \
-	&& apt-get install -y --no-install-recommends openssl ca-certificates fontconfig ffmpeg \
+	&& apt-get install -y --no-install-recommends openssl ca-certificates fontconfig libva-drm2 \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& rm -rf /var/lib/apt/lists/*
 
@@ -69,7 +71,10 @@ COPY scripts/post-deploy-native-identity.mjs scripts/installed-journey-*.mjs scr
 RUN mkdir -p /vod-input-previews && chown node:node /vod-input-previews && chmod 0700 /vod-input-previews
 RUN mkdir -p /moq-archives && chown node:node /moq-archives && chmod 0700 /moq-archives
 
-ENV FFPROBE_PATH=/usr/bin/ffprobe
+COPY --from=worker-tools /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/
+COPY --from=worker-tools /usr/local/share/licenses/ /usr/local/share/licenses/
+ENV FFPROBE_PATH=/usr/local/bin/ffprobe
+RUN --network=none ffprobe -hide_banner -version && ffmpeg -hide_banner -L | grep -q "Lesser General Public License"
 ENV BITOVP_MOQ_ARCHIVE_DIR=/moq-archives
 
 USER node

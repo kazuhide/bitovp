@@ -73,7 +73,7 @@ export async function measureHdrJourney(signal: AbortSignal) {
 			name: string,
 		) => {
 			const path = join(directory, `${name}.mp4`);
-			await run(ffmpegPath, [
+			await run(process.env.FFMPEG_PATH ?? ffmpegPath, [
 				"-nostdin",
 				"-f",
 				"lavfi",

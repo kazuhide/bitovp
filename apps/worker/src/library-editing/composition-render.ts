@@ -24,6 +24,7 @@ import {
 	evaluateCompositionFrame,
 	evaluateCompositionVideoLayers,
 	type PixelRect,
+	planLocalAvc,
 	resolveCompositionCaptionDisplay,
 } from "@bitovp/core";
 import { digestStream } from "@bitovp/storage";
@@ -175,6 +176,7 @@ export function buildCompositionRenderProgram(
 	input: CompositionPlan,
 	canvas: { width: number; height: number },
 	resourceDirectory: string,
+	avc = planLocalAvc({ kind: "editing" }),
 ): CompositionRenderProgram {
 	if (
 		input.schemaVersion !== 2 ||
@@ -489,7 +491,7 @@ export function buildCompositionRenderProgram(
 		current = "captioned";
 	}
 	filters.push(
-		`[${current}]format=yuv420p,setsar=1,settb=1/30,setpts=N[video]`,
+		`[${current}]format=yuv420p,setsar=1,settb=1/30,setpts=N,${avc.filter()}[video]`,
 	);
 	for (const [index, item] of plan.audio.entries()) {
 		const a = item.automation;
@@ -724,7 +726,8 @@ export async function renderCompositionRecipe(input: {
 		complete = false;
 	try {
 		resources = await mkdtemp(join(tmpdir(), "bitovp-composition-"));
-		const program = buildCompositionRenderProgram(plan, canvas, resources);
+		const avc = planLocalAvc({ kind: "editing" });
+		const program = buildCompositionRenderProgram(plan, canvas, resources, avc);
 		if (program.needsFont) {
 			const font =
 				input.fontPath ??
@@ -801,6 +804,7 @@ export async function renderCompositionRecipe(input: {
 				"error",
 				"-nostdin",
 				"-n",
+				...avc.globalArgs,
 				...inputs,
 				...imageInputs,
 				...clipVideoInputs,
@@ -812,16 +816,9 @@ export async function renderCompositionRecipe(input: {
 				"[video]",
 				"-map",
 				"[audio]",
-				"-c:v",
-				"libx264",
-				"-preset",
-				"veryfast",
-				"-crf",
-				"18",
+				...avc.codecArgs,
 				"-threads",
 				"2",
-				"-pix_fmt",
-				"yuv420p",
 				"-r",
 				"30",
 				"-fps_mode",
@@ -832,14 +829,6 @@ export async function renderCompositionRecipe(input: {
 				"30000",
 				"-movie_timescale",
 				"30000",
-				"-color_primaries",
-				"bt709",
-				"-color_trc",
-				"bt709",
-				"-colorspace",
-				"bt709",
-				"-x264-params",
-				"colorprim=bt709:transfer=bt709:colormatrix=bt709",
 				"-c:a",
 				"aac",
 				"-ar",

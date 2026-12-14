@@ -51,6 +51,8 @@ const integrations = join(base, "integrations.env");
 const integrationKeys = new Set([
 	"FFMPEG_PATH",
 	"FFPROBE_PATH",
+	"BITOVP_AVC_ENCODER",
+	"BITOVP_VAAPI_DEVICE",
 	"BITOVP_LOCAL_SEMANTIC_ENABLED",
 	"BITOVP_LOCAL_SEMANTIC_GATEWAY_URL",
 	"BITOVP_LOCAL_SEMANTIC_GATEWAY_TOKEN",
@@ -643,7 +645,39 @@ function runtimePassword(slot) {
 	return password;
 }
 
-function prepare(slot, previous) {
+const nativeMediaDefaults = `FFMPEG_PATH=/opt/bitovp/ffmpeg/bin/ffmpeg
+FFPROBE_PATH=/opt/bitovp/ffmpeg/bin/ffprobe`;
+
+// Verify the resolved pair before provisioning the candidate database. A
+// missing or mismatched native installation must leave the active slot alone.
+export function verifyDevMedia(integrationEnv, invoke = run) {
+	const { FFMPEG_PATH: ffmpeg, FFPROBE_PATH: ffprobe } = parseEnv(
+		`${nativeMediaDefaults}\n${integrationEnv}`,
+	);
+	const version = (tool, name) => {
+		assertDev(tool?.startsWith("/"), "Expected absolute media tool paths");
+		const banner = invoke(tool, ["-version"]);
+		const [program, , revision] = banner.split(/\s+/u);
+		assertDev(
+			program === name &&
+				/-fileqc\d+-lgpl\d+$/u.test(revision) &&
+				invoke(tool, ["-L"]).includes("Lesser General Public License"),
+			"Install the unified native FFmpeg build before upgrading",
+		);
+		return revision;
+	};
+	assertDev(
+		version(ffmpeg, "ffmpeg") === version(ffprobe, "ffprobe"),
+		"The native FFmpeg pair must match",
+	);
+	const filters = invoke(ffmpeg, ["-hide_banner", "-filters"]);
+	assertDev(
+		/\bbitovp_active_area\b/u.test(filters) && /\blibvmaf\b/u.test(filters),
+		"Missing native FFmpeg measurement filters",
+	);
+}
+
+function prepare(slot, previous, integrationEnv) {
 	const dir = slotPath(slot);
 	const secrets = read(secretPath);
 	const marker = read(markerPath(slot));
@@ -651,7 +685,6 @@ function prepare(slot, previous) {
 		marker.owner === owner() && marker.slot === slot,
 		"Dev candidate is not owned by this installation",
 	);
-	const integrationEnv = readDevIntegrationEnv(integrations);
 	const password = runtimePassword(previous);
 	assertDev(
 		!psql(`SELECT 1 FROM pg_database WHERE datname='${database(slot)}'`),
@@ -702,8 +735,7 @@ PORT=${ports.web}
 BITOVP_INTERNAL_PORT=${ports.upstream}
 BITOVP_COMMIT=${commitOf(slot)}
 REDIS_URL=redis://:${secrets.redis}@127.0.0.1:${ports.redis}
-FFMPEG_PATH=/usr/bin/ffmpeg
-FFPROBE_PATH=/usr/bin/ffprobe
+${nativeMediaDefaults}
 VOD_INPUT_PREVIEW_DIR=${join(base, "vod-previews")}
 DATABASE_URL=postgresql://${runtimeRole}:${password}@127.0.0.1:${ports.pg}/${database(slot)}
 ${integrationEnv}
@@ -1016,7 +1048,6 @@ const ops = {
 	current: selected,
 	published: (slot) => existsSync(join(slotPath(slot), "published.json")),
 	pause,
-	prepare,
 	stage,
 	syncCandidate: (slot) => {
 		// A committed slot must survive a host restart, including its ancestry,
@@ -1339,8 +1370,13 @@ async function deploy() {
 	let phase = "build";
 	try {
 		build(candidate);
+		const integrationEnv = readDevIntegrationEnv(integrations);
+		verifyDevMedia(integrationEnv);
 		phase = "cutover";
-		await applyCutover(ops, { previous, candidate });
+		await applyCutover(
+			{ ...ops, prepare: (slot, old) => prepare(slot, old, integrationEnv) },
+			{ previous, candidate },
+		);
 	} catch (error) {
 		json(lastFailure, {
 			revision,

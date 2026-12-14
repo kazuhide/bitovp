@@ -315,7 +315,7 @@ describe("offline media validation", () => {
 		).resolves.toBe("ARMv8 NEON");
 		expect(run.mock.calls).toEqual([
 			[
-				"/usr/local/bin/ffmpeg",
+				"/usr/bin/ffmpeg",
 				[
 					"-v",
 					"info",

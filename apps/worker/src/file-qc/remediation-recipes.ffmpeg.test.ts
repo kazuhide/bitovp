@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { qcProfileRulesSchema } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { evaluateFileQcSignals } from "./evaluate-signals";
+import {
+	inspectRemediationDecodedVideo,
+	remediationOrders,
+} from "./remediation-decoded-video";
 import { executeRemediation } from "./remediation-executor";
 import {
 	buildRemediationCommand,
@@ -186,9 +190,18 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 			}).args,
 		);
 		const telecined = await verified(telecinedPath);
+		const decoded = await inspectRemediationDecodedVideo({
+			path: telecinedPath,
+			streamIndex: 0,
+			ffprobePath: ffprobe,
+			idleTimeoutMs: 10_000,
+		});
+		expect(decoded.scanOrder).toBe("TFF");
+		expect(
+			telecined.structure.video[0]?.ffprobeScanOrder ?? decoded.scanOrder,
+		).toBe("TFF");
 		expect(telecined.structure.video[0]).toMatchObject({
 			frameRate: { num: 30_000, den: 1001 },
-			ffprobeScanOrder: "TFF",
 			declaredFrameCount: 60,
 		});
 		const nativeNtsc = await verified(
@@ -228,7 +241,8 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 					"-f",
 					"lavfi",
 					"-i",
-					"testsrc2=s=96x64:r=24000/1001:d=2.002",
+					// Exercise the same cadence above the GPU minimum frame size.
+					"testsrc2=s=160x96:r=24000/1001:d=2.002",
 					"-vf",
 					`telecine=pattern=23:first_field=${firstField},setfield=${order}`,
 					"-c:v",
@@ -260,9 +274,11 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 				recipes,
 				scratchDir: root,
 				async consume({ path, structure, receipt }) {
+					expect(new Set(remediationOrders(structure.video[0]))).toEqual(
+						new Set(["PROGRESSIVE"]),
+					);
 					expect(structure.video[0]).toMatchObject({
 						frameRate: { num: 24_000, den: 1001 },
-						ffprobeScanOrder: "PROGRESSIVE",
 						declaredFrameCount: 48,
 					});
 					const signal = new AbortController().signal;
@@ -337,21 +353,32 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 			height: 108,
 			sampleAspectRatio: { num: 1, den: 1 },
 		});
-		expect(
-			run([
-				"-hide_banner",
-				"-nostats",
+		// Decode the artwork rather than trusting the estimator under test.
+		const gray = execFileSync(
+			ffmpeg,
+			[
+				"-nostdin",
+				"-v",
+				"error",
 				"-i",
 				borderedPath,
-				"-vf",
-				"cropdetect=limit=0.1:round=2:skip=0",
 				"-frames:v",
 				"1",
+				"-pix_fmt",
+				"gray",
 				"-f",
-				"null",
-				"-",
-			]).stderr,
-		).toContain("crop=144:108:24:0");
+				"rawvideo",
+				"pipe:1",
+			],
+			{ timeout: 15000 },
+		);
+		expect(gray).toHaveLength(192 * 108);
+		expect(
+			gray.every((value, index) => {
+				const x = index % 192;
+				return x >= 24 && x < 168 ? value > 192 : value < 64;
+			}),
+		).toBe(true);
 		const before = await readFile(borderedPath);
 		const duplicate = spawnSync(ffmpeg, pad.args, {
 			encoding: "utf8",
@@ -373,38 +400,35 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 				"uyvy422",
 			]),
 		);
-		const intraPath = join(root, "intra.mov");
-		run(
-			buildRemediationCommand({
-				input: raw,
-				outputPath: intraPath,
-				recipe: {
-					kind: "NORMALIZE_INTERMEDIATE_CODEC",
-					codec: "H264_INTRA_10BIT",
-				},
-			}).args,
-		);
-		const intra = await verified(intraPath);
-		expect(intra.structure.video[0]).toMatchObject({
-			codec: "h264",
-			pixelFormat: "yuv422p10le",
-			declaredFrameCount: 25,
-		});
-		const frames = run(
-			[
-				"-v",
-				"error",
-				"-select_streams",
-				"v:0",
-				"-show_frames",
-				"-show_entries",
-				"frame=key_frame",
-				"-of",
-				"json",
-				intraPath,
+		const { result: frames } = await executeRemediation({
+			input: raw,
+			recipes: [
+				{ kind: "NORMALIZE_INTERMEDIATE_CODEC", codec: "H264_INTRA_10BIT" },
 			],
-			ffprobe,
-		);
+			scratchDir: root,
+			async consume({ path, structure }) {
+				expect(structure.video[0]).toMatchObject({
+					codec: "h264",
+					pixelFormat: "yuv422p10le",
+					declaredFrameCount: 25,
+				});
+				return run(
+					[
+						"-v",
+						"error",
+						"-select_streams",
+						"v:0",
+						"-show_frames",
+						"-show_entries",
+						"frame=key_frame",
+						"-of",
+						"json",
+						path,
+					],
+					ffprobe,
+				);
+			},
+		});
 		expect(
 			(JSON.parse(frames.stdout) as { frames: { key_frame: number }[] }).frames,
 		).toMatchObject(Array.from({ length: 25 }, () => ({ key_frame: 1 })));

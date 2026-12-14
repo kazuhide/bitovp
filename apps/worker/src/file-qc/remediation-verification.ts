@@ -1,6 +1,17 @@
 import { type RemediationRecipe, remediationRecipeSchema } from "@bitovp/core";
 import type { Prisma } from "@bitovp/db";
 import { z } from "zod";
+import {
+	canonicalAvcPixelFormat,
+	matchesRemediationAvc,
+	type RemediationAvcTarget,
+	remediationAvcRange,
+} from "./remediation-avc";
+import {
+	conflictsWithScanType,
+	needsDecodedOrder,
+	remediationOrders,
+} from "./remediation-decoded-video";
 import type { NormalizedStructuralProbe } from "./structure";
 import type { FileQcVideoTimeline } from "./timeline";
 
@@ -76,10 +87,42 @@ export type RemediationOutputMismatch = {
 export function remediationStructureMismatches(
 	recipes: readonly RemediationRecipe[],
 	structure: NormalizedStructuralProbe,
+	avcTarget?: RemediationAvcTarget,
 ): RemediationOutputMismatch[] {
 	const video = structure.video.filter((track) => !track.attachedPicture);
 	const primary = video.length === 1 ? video[0] : undefined;
 	const findings: RemediationOutputMismatch[] = [];
+	const orders = remediationOrders(primary);
+	const scanTypeConflict = orders.some((order) =>
+		conflictsWithScanType(primary, order),
+	);
+	const range = remediationAvcRange(primary);
+	const decodedFormat = primary?.pixelFormat
+		? canonicalAvcPixelFormat(primary.pixelFormat)
+		: null;
+	if (avcTarget) {
+		const measured = {
+			codec: primary?.codec ?? null,
+			profile: primary?.profile ?? null,
+			pixelFormat: decodedFormat,
+			range,
+			orders,
+			scanType: primary?.scanType ?? null,
+		};
+		if (
+			needsDecodedOrder(primary) ||
+			scanTypeConflict ||
+			range === "conflict" ||
+			!matchesRemediationAvc(avcTarget, measured)
+		)
+			findings.push({
+				ruleId: "REMEDIATION_AVC_MISMATCH",
+				category: "VIDEO_TECH",
+				message:
+					"The encoded AVC format, color range or field order differs from the planned correction",
+				measured: { ...measured, expected: avcTarget },
+			});
+	}
 	const timecodeRecipe = recipes.findLast(
 		(recipe) => recipe.kind === "REMUX_TIMECODE" || isCadenceRecipe(recipe),
 	);
@@ -149,36 +192,45 @@ export function remediationStructureMismatches(
 		if (
 			primary?.codec !== "h264" ||
 			primary.profile !== "High 4:2:2 Intra" ||
-			primary.pixelFormat !== pixelFormat
+			decodedFormat !== pixelFormat ||
+			(!avcTarget && range === "conflict")
 		)
 			findings.push({
 				ruleId: "REMEDIATION_CODEC_MISMATCH",
 				category: "VIDEO_TECH",
 				message:
-					"The output coded profile or pixel format does not match the requested intermediate codec",
+					"The output coded profile, pixel format or color range does not match the requested intermediate codec",
 				measured: {
 					codec: primary?.codec ?? null,
 					profile: primary?.profile ?? null,
 					pixelFormat: primary?.pixelFormat ?? null,
+					range,
 					expected: intermediate.codec,
 				},
 			});
 	}
 	const cadence = recipes.findLast(isCadenceRecipe);
+	if (!avcTarget && !cadence && (canvas || intermediate) && scanTypeConflict)
+		findings.push({
+			ruleId: "REMEDIATION_FIELD_ORDER_MISMATCH",
+			category: "VIDEO_TECH",
+			message: "The output field order conflicts with the scan type",
+			measured: { orders, scanType: primary?.scanType ?? null },
+		});
 	if (cadence) {
 		const expected = cadence.kind === "HARD_TELECINE" ? "TFF" : "PROGRESSIVE";
-		const orders = [
-			primary?.ffprobeScanOrder,
-			primary?.containerScanOrder,
-			primary?.bitstreamScanOrder,
-		].filter((order) => order != null);
-		if (!orders.length || orders.some((order) => order !== expected))
+		if (
+			needsDecodedOrder(primary) ||
+			scanTypeConflict ||
+			!orders.length ||
+			orders.some((order) => order !== expected)
+		)
 			findings.push({
 				ruleId: "REMEDIATION_FIELD_ORDER_MISMATCH",
 				category: "VIDEO_TECH",
 				message:
 					"The output field order does not match the requested telecine correction",
-				measured: { orders, expected },
+				measured: { orders, expected, scanType: primary?.scanType ?? null },
 			});
 	}
 	return findings;

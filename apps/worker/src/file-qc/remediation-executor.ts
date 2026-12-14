@@ -9,8 +9,14 @@ import type { ProcessRunner } from "../feeder/supervisor";
 import { requireAbsoluteFileQcPath } from "./filter-graph";
 import { FileQcMediaError } from "./media-job";
 import { createLineReader } from "./parser-lines";
+import type { RemediationAvcTarget } from "./remediation-avc";
 import type { RemediationTelecineEvidence } from "./remediation-cadence";
-import { inspectRemediationDecodedVideo } from "./remediation-decoded-video";
+import {
+	inspectRemediationDecodedVideo,
+	needsDecodedOrder,
+	recordDecodedOrder,
+	remediationFrameCount,
+} from "./remediation-decoded-video";
 import {
 	buildRemediationCommand,
 	buildRemediationLoudnessAnalysis,
@@ -386,8 +392,9 @@ function fileFormat(value: string) {
 function assertRemediationStructure(
 	recipes: readonly RemediationRecipe[],
 	structure: NormalizedStructuralProbe,
+	avcTarget?: RemediationAvcTarget,
 ) {
-	const [issue] = remediationStructureMismatches(recipes, structure);
+	const [issue] = remediationStructureMismatches(recipes, structure, avcTarget);
 	if (issue) throw new Error(issue.message);
 }
 
@@ -439,7 +446,13 @@ export async function executeRemediation<T>(
 			"Remediation audio rewrap requires its verified audio source",
 		);
 
-	const original = await verifyStagedInput(options.input);
+	const original = await verifyStagedInput({
+		...options.input,
+		structure: {
+			...options.input.structure,
+			video: options.input.structure.video.map((video) => ({ ...video })),
+		},
+	});
 	const donor = audioSource ? await verifyStagedInput(audioSource) : undefined;
 	const root = await realpath(requireAbsoluteFileQcPath(options.scratchDir));
 	signal?.throwIfAborted();
@@ -481,6 +494,7 @@ export async function executeRemediation<T>(
 		};
 		let sourceCadence: RemediationCadencePoint | undefined;
 		let outputCadence: RemediationCadencePoint | undefined;
+		let avcTarget: RemediationAvcTarget | undefined;
 		let input = original;
 		for (const [index, recipe] of recipes.entries()) {
 			signal?.throwIfAborted();
@@ -491,6 +505,9 @@ export async function executeRemediation<T>(
 			const step: RemediationStepReceipt = { recipe, redactedArgv: [] };
 			const loudness = recipe.kind === "LOUDNESS_2PASS_NORMALIZE";
 			let stepCadence: RemediationCadence | null = null;
+			const sourcePicture = input.structure.video.find(
+				(t) => !t.attachedPicture,
+			);
 			if (loudness) {
 				const first = buildRemediationLoudnessAnalysis({
 					input,
@@ -533,11 +550,22 @@ export async function executeRemediation<T>(
 			} else if (recipe.kind === "HARD_TELECINE") {
 				await beginNativeWork();
 				const decoded = await inspectDecodedVideo(input);
+				if (sourcePicture) recordDecodedOrder(sourcePicture, decoded);
 				stepCadence = expectedRemediationCadence(recipe, decoded.frameCount);
 				if (!decoded.matchesCadence(stepCadence.source, "PROGRESSIVE"))
 					throw new Error(
 						"Hard telecine requires a complete decoded progressive source on its original clock",
 					);
+				await assertStable(input);
+			}
+
+			if (
+				(recipe.kind === "PILLARBOX_SCALE_PAD" ||
+					recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC") &&
+				needsDecodedOrder(sourcePicture)
+			) {
+				await beginNativeWork();
+				recordDecodedOrder(sourcePicture, await inspectDecodedVideo(input));
 				await assertStable(input);
 			}
 
@@ -646,10 +674,18 @@ export async function executeRemediation<T>(
 				);
 			}
 			const generated = { path, stamp, structure };
-			assertRemediationStructure([recipe], structure);
+			avcTarget = second.avcTarget ?? avcTarget;
 			const activeCadence = stepCadence?.output ?? outputCadence;
-			if (activeCadence || recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC") {
-				const decoded = await inspectDecodedVideo(generated);
+			const outputPicture = structure.video.find((t) => !t.attachedPicture);
+			const decoded =
+				activeCadence ||
+				second.avcTarget?.intra ||
+				(avcTarget && needsDecodedOrder(outputPicture))
+					? await inspectDecodedVideo(generated)
+					: undefined;
+			if (decoded && outputPicture) recordDecodedOrder(outputPicture, decoded);
+			assertRemediationStructure([recipe], structure, avcTarget);
+			if (decoded) {
 				if (
 					activeCadence &&
 					!decoded.matchesCadence(
@@ -660,13 +696,21 @@ export async function executeRemediation<T>(
 					throw new Error(
 						"The decoded output cadence, field order, or duration does not match the requested correction",
 					);
-				if (
-					recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC" &&
-					!decoded.allKeyFrames
-				)
-					throw new Error(
-						"The decoded output contains non-keyframes after intermediate codec normalization",
-					);
+				if (second.avcTarget?.intra) {
+					if (!decoded.allKeyFrames)
+						throw new Error(
+							"The decoded output contains non-keyframes after intermediate codec normalization",
+						);
+					const sourceFrames = remediationFrameCount(sourcePicture);
+					if (
+						!stepCadence &&
+						sourceFrames != null &&
+						sourceFrames !== decoded.frameCount
+					)
+						throw new Error(
+							"Intermediate normalization changed the source video frame count",
+						);
+				}
 			}
 			if (stepCadence) {
 				sourceCadence ??= stepCadence.source;
@@ -677,13 +721,15 @@ export async function executeRemediation<T>(
 			input = generated;
 			steps.push(step);
 		}
-		assertRemediationStructure(recipes, input.structure);
+		assertRemediationStructure(recipes, input.structure, avcTarget);
 		const digest = await digestFile(input, signal);
 		await assertStable(original);
 		if (donor) await assertStable(donor);
 		const receipt = {
 			...digest,
-			algorithmVersion,
+			algorithmVersion: avcTarget
+				? "file-qc-remediation-avc-v2"
+				: algorithmVersion,
 			runtime: {
 				ffmpegVersion: version,
 				ffprobeVersion: input.structure.tools.ffprobeVersion,

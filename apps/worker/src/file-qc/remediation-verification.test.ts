@@ -2,7 +2,12 @@ import { qcProfileRulesSchema } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import { evaluateFileQcSignals } from "./evaluate-signals";
 import { createFileQcParser } from "./parser";
-import { createRemediationDecodedVideoReader } from "./remediation-decoded-video";
+import {
+	createRemediationDecodedVideoReader,
+	needsDecodedOrder,
+	recordDecodedOrder,
+	remediationFrameCount,
+} from "./remediation-decoded-video";
 import {
 	expectedRemediationCadence,
 	readRemediationVerification,
@@ -47,6 +52,98 @@ const media = (streams: object[]) =>
 	);
 
 describe("remediation result evidence", () => {
+	it("uses a complete uniform decode without changing probe declarations", () => {
+		const track = media([{ ...canvasVideo, nb_frames: "10" }]).video[0];
+		if (!track) throw new Error("No primary track");
+		expect(track.declaredFrameCount).toBe(10);
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder: null, frameCount: 10 }),
+		).toThrow(/consistent/);
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder: "TFF", frameCount: 9 }),
+		).toThrow(/consistent/);
+		expect(track.bitstreamScanOrder).toBeNull();
+		expect(needsDecodedOrder(track)).toBe(true);
+		recordDecodedOrder(track, { scanOrder: "TFF", frameCount: 10 });
+		expect(needsDecodedOrder(track)).toBe(false);
+		expect(track.bitstreamScanOrder).toBeNull();
+		expect(track.ffprobeScanOrder).toBeNull();
+		expect(track.containerScanOrder).toBeNull();
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 10 }),
+		).toThrow(/field order differs/u);
+	});
+
+	it("retains the measured count without deriving field parity from an interlaced label", () => {
+		const track = media([canvasVideo]).video[0];
+		if (!track) throw new Error("Missing fixture track");
+		track.scanType = "Interlaced";
+		expect(needsDecodedOrder(track)).toBe(true);
+		expect(remediationFrameCount(track)).toBeNull();
+		recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 11 });
+		expect(remediationFrameCount(track)).toBe(11);
+		expect(track.declaredFrameCount).toBeNull();
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 10 }),
+		).toThrow(/consistent/u);
+		expect(remediationFrameCount(track)).toBe(11);
+	});
+
+	it("requires a known target and a matching complete decode for an untagged MOV", () => {
+		const structure = media([canvasVideo]);
+		const track = structure.video[0];
+		if (!track) throw new Error("Missing fixture track");
+		const target = {
+			pixelFormat: "yuv422p10le",
+			range: null,
+			order: "TFF",
+			intra: true,
+		} as const;
+		track.containerScanOrder = "TFF";
+		expect(needsDecodedOrder(track)).toBe(true);
+		expect(
+			remediationStructureMismatches([codecRecipe], structure, target),
+		).toHaveLength(1);
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 10 }),
+		).toThrow(/field order differs/u);
+		expect(needsDecodedOrder(track)).toBe(true);
+		recordDecodedOrder(track, { scanOrder: "TFF", frameCount: 10 });
+		expect(
+			remediationStructureMismatches([codecRecipe], structure, target),
+		).toEqual([]);
+		for (const order of [null, "BFF"] as const) {
+			expect(
+				remediationStructureMismatches([codecRecipe], structure, {
+					...target,
+					order,
+				}),
+			).toHaveLength(1);
+		}
+	});
+
+	it("rejects a progressive output with an unpaired interlaced scan type", () => {
+		const target = {
+			pixelFormat: "yuv422p10le",
+			range: null,
+			order: "PROGRESSIVE",
+			intra: true,
+		} as const;
+		const output = media([{ ...canvasVideo, field_order: "progressive" }]);
+		const video = output.video[0];
+		if (!video) throw new Error("Missing fixture track");
+		video.scanType = "Interlaced";
+		for (const plan of [target, undefined]) {
+			expect(
+				remediationStructureMismatches([codecRecipe], output, plan),
+			).toHaveLength(1);
+		}
+		video.scanType = "Progressive";
+		expect(
+			remediationStructureMismatches([codecRecipe], output, target),
+		).toEqual([]);
+	});
+
 	it("requires a physical timecode track with the requested first address", () => {
 		expect(
 			remediationStructureMismatches(
@@ -87,6 +184,152 @@ describe("remediation result evidence", () => {
 			{ ruleId: "REMEDIATION_CANVAS_MISMATCH" },
 			{ ruleId: "REMEDIATION_CODEC_MISMATCH" },
 		]);
+	});
+
+	it("refuses a silent encoder, precision, range or field order change before handing off the file", () => {
+		const target = {
+			pixelFormat: "yuv422p10le",
+			range: "tv",
+			order: "TFF",
+			intra: true,
+		} as const;
+		const output = { ...canvasVideo, field_order: "tt", color_range: "tv" };
+		expect(
+			remediationStructureMismatches([codecRecipe], media([output]), target),
+		).toEqual([]);
+		for (const delta of [
+			{ codec_name: "hevc" },
+			{ pix_fmt: "yuv422p" },
+			{ pix_fmt: "yuv420p10le" },
+			{ profile: "High 4:2:2" },
+			{ field_order: "progressive" },
+			{ field_order: "bb" },
+			{ field_order: undefined },
+			{ color_range: "pc" },
+			{ color_range: undefined },
+		]) {
+			expect(
+				remediationStructureMismatches(
+					[codecRecipe],
+					media([{ ...output, ...delta }]),
+					target,
+				),
+			).toContainEqual(
+				expect.objectContaining({ ruleId: "REMEDIATION_AVC_MISMATCH" }),
+			);
+		}
+		const conflict = media([output]);
+		const primary = conflict.video[0];
+		if (!primary) throw new Error("Missing primary track");
+		primary.containerScanOrder = "BFF";
+		expect(
+			remediationStructureMismatches([codecRecipe], conflict, target),
+		).toHaveLength(1);
+	});
+
+	it("accepts a full-range 8-bit Intra alias only with consistent range evidence", () => {
+		const recipe = { ...codecRecipe, codec: "H264_INTRA_8BIT" } as const;
+		const target = {
+			pixelFormat: "yuv422p",
+			range: "pc",
+			order: "TFF",
+			intra: true,
+		} as const;
+		const output = { ...canvasVideo, field_order: "tt", pix_fmt: "yuvj422p" };
+		const structure = media([output]);
+		for (const plan of [undefined, target]) {
+			expect(remediationStructureMismatches([recipe], structure, plan)).toEqual(
+				[],
+			);
+			expect(
+				remediationStructureMismatches(
+					[recipe],
+					media([{ ...output, color_range: "tv" }]),
+					plan,
+				),
+			).not.toEqual([]);
+		}
+		expect(
+			remediationStructureMismatches([codecRecipe], structure),
+		).toHaveLength(1);
+		expect(
+			remediationStructureMismatches([recipe], structure, {
+				...target,
+				range: "tv",
+			}),
+		).toHaveLength(1);
+	});
+
+	it("uses paired container and bitstream ranges and rejects contradictory output evidence", () => {
+		const target = {
+			pixelFormat: "yuv422p10le",
+			range: "pc",
+			order: "TFF",
+			intra: true,
+		} as const;
+		const check = (
+			ffprobe: string | null,
+			container: string | null,
+			bitstream: string | null,
+		) => {
+			const output = media([{ ...canvasVideo, field_order: "tt" }]);
+			const primary = output.video[0];
+			if (!primary) throw new Error("Missing primary track");
+			primary.color.range = { ffprobe, container, bitstream, matches: null };
+			return remediationStructureMismatches([codecRecipe], output, target);
+		};
+		expect(check(null, "Full", null)).toEqual([]);
+		expect(check(null, null, "Full")).toEqual([]);
+		expect(check("pc", "Full", "Full")).toEqual([]);
+		expect(check("pc", "Limited", null)).toHaveLength(1);
+		expect(check("pc", null, "Limited")).toHaveLength(1);
+		expect(check(null, "Full", "Limited")).toHaveLength(1);
+		expect(check(null, "Unrecognized", null)).toHaveLength(1);
+	});
+
+	it("requires High 10 profile evidence after automatic profile selection", () => {
+		const target = {
+			pixelFormat: "yuv420p10le",
+			range: null,
+			order: "PROGRESSIVE",
+			intra: false,
+		} as const;
+		const check = (profile: string | undefined) =>
+			remediationStructureMismatches(
+				[canvasRecipe],
+				media([
+					{
+						...canvasVideo,
+						pix_fmt: target.pixelFormat,
+						profile,
+						field_order: "progressive",
+					},
+				]),
+				target,
+			);
+		expect(check("High 10")).toEqual([]);
+		for (const profile of ["High", "Multiview High", undefined]) {
+			expect(check(profile)).toMatchObject([
+				{ ruleId: "REMEDIATION_AVC_MISMATCH" },
+			]);
+		}
+	});
+
+	it("requires consistent decoded field evidence through the final frame", () => {
+		const read = (lastOrder: string) => {
+			const reader = createRemediationDecodedVideoReader(() => {});
+			reader.write(
+				Buffer.from(
+					"frame|key_frame=1|pts=0|duration=1|interlaced_frame=1|top_field_first=1\n" +
+						`frame|key_frame=1|pts=1|duration=1|interlaced_frame=1|top_field_first=${lastOrder}\n` +
+						"stream|time_base=1/25\n",
+				),
+			);
+			return reader.finish().scanOrder;
+		};
+		expect(read("1")).toBe("TFF");
+		expect(read("0")).toBeNull();
+		expect(read("?")).toBeNull();
 	});
 
 	it("observes the decoded terminal frame duration and rejects gaps", () => {

@@ -162,9 +162,9 @@ function readTypography({ surface, disclosureButtons, playback }) {
 		const cells = [
 			...panel.querySelectorAll('[role="cell"], [role="gridcell"], td'),
 		].filter(visible);
-		if (headers.length !== 3 || cells.length !== 3) {
+		if (headers.length !== 4 || cells.length !== 4) {
 			result.missing.push(
-				`Expected three labels and three values, found ${headers.length} / ${cells.length}`,
+				`Expected four labels and four values, found ${headers.length} / ${cells.length}`,
 			);
 		}
 		for (const title of [

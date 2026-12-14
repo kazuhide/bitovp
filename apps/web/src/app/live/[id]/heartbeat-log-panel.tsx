@@ -13,8 +13,12 @@ import { Button } from "@/components/ui/button";
 import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
-import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import {
+	BroadcastClock,
+	BroadcastLink,
+	broadcastTime,
+} from "./broadcast-clock";
 import { DetailSummary, DetailTitle } from "./detail-typography";
 import {
 	type HeartbeatLogView,
@@ -50,6 +54,7 @@ type RunOption = {
 	status: string;
 	createdAt: string;
 	endedAt: string | null;
+	lastHeartbeatAt?: string | null;
 };
 
 const SELECT_CLASS =
@@ -92,6 +97,7 @@ function statusTone(
  */
 export function HeartbeatLogPanel({
 	channelId,
+	grafanaDashboard,
 	currentRunId,
 	currentRunStatus,
 	currentRunEnded = false,
@@ -100,6 +106,7 @@ export function HeartbeatLogPanel({
 	initialCorrelation,
 }: {
 	channelId: string;
+	grafanaDashboard?: string;
 	/** The channel's current run, preselected; null when the channel never ran. */
 	currentRunId: string | null;
 	currentRunStatus?: LiveChannelStatus;
@@ -111,6 +118,8 @@ export function HeartbeatLogPanel({
 }) {
 	const { t } = useT();
 	const selectId = useId();
+	const [utc, setUtc] = useState(true);
+	const formatDateTime = (iso: string) => broadcastTime(iso, utc);
 	const canRead = useMutationAccess("live.channel.heartbeat-log");
 	const runs = useQuery({
 		// Same key as RunsPanel: status changes refresh the list without a new timer.
@@ -281,15 +290,28 @@ export function HeartbeatLogPanel({
 						))}
 					</select>
 				</label>
+				<BroadcastClock utc={utc} onChange={setUtc} />
+				<BroadcastLink
+					base={grafanaDashboard}
+					channelId={channelId}
+					run={runOptions.find((option) => option.id === runId)}
+				/>
 				{run?.summary && !timeWindow ? (
 					<span className="text-xs text-zinc-500">
 						{t("heartbeatLog.summaryLine", {
 							samples: run.summary.sampleCount,
-							connectedMinutes: Math.round(
-								run.summary.ingest.connectedSpanMs / 60_000,
-							),
+							connectedSeconds:
+								run.summary.ingest.connectedPolls > 0
+									? run.summary.ingest.connectedSpanMs / 1_000
+									: "—",
+							outputSeconds:
+								run.summary.output?.flowingPolls > 0
+									? run.summary.output.flowingSpanMs / 1_000
+									: "—",
 							warnings: run.summary.events.warning + run.summary.events.error,
 						})}
+						{" · "}
+						{t("heartbeatLog.connectionOnly")}
 						{run.summary.rowsPruned ? ` · ${t("heartbeatLog.rowsPruned")}` : ""}
 					</span>
 				) : null}
@@ -313,6 +335,7 @@ export function HeartbeatLogPanel({
 
 			{runId && !timeWindow ? (
 				<ProviderDiagnosticsPanel
+					utc={utc}
 					channelId={channelId}
 					runId={runId}
 					status={
@@ -327,6 +350,7 @@ export function HeartbeatLogPanel({
 
 			{runId ? (
 				<PushHeartbeatLog
+					utc={utc}
 					key={runId}
 					channelId={channelId}
 					runId={runId}

@@ -42,7 +42,7 @@ export function SourcePanel({
 		onSeek?: (seconds: number) => void;
 	};
 }) {
-	const { t } = useT();
+	const { t, locale: language } = useT();
 	const id = useId();
 	const canRetry = useMutationAccess("library.source.retry");
 	const client = useQueryClient();
@@ -80,12 +80,20 @@ export function SourcePanel({
 			!item.url && item.reason?.code === "NOT_PUBLIC" && item.kind !== "SMOOTH",
 	);
 	const [selectedLink, setSelectedLink] = useState("");
+	const [failedFile, setFailedFile] = useState<string | null>(null);
 	const link =
 		playable.find((item) => item.key === selectedLink) ?? playable[0];
 	const previewKey = link
 		? JSON.stringify([link.key, link.kind, link.url])
 		: null;
 	const filePreview = isLibraryFileKind(link?.kind);
+	const onFilePreviewFailed = useCallback(
+		(failed: boolean) => {
+			setFailedFile(failed ? previewKey : null);
+		},
+		[previewKey],
+	);
+	const fileFailed = filePreview && failedFile === previewKey;
 	const [videoGeometry, setVideoGeometry] = useState<{
 		previewKey: string;
 		geometry: VideoPreviewGeometry;
@@ -100,6 +108,7 @@ export function SourcePanel({
 	);
 	const previewGeometry =
 		filePreview &&
+		!fileFailed &&
 		videoGeometry?.previewKey === previewKey &&
 		videoGeometry.geometry.analysisRevisionId === analysis?.id
 			? videoGeometry.geometry
@@ -170,6 +179,11 @@ export function SourcePanel({
 						)}
 					</p>
 				)}
+				{analysis && (
+					<span className="break-words text-xs">
+						AISA {analysis.document.providerVersion}
+					</span>
+				)}
 				{source.error && (
 					<p role="alert" className="break-words text-sm">
 						{source.error}
@@ -202,10 +216,12 @@ export function SourcePanel({
 						{link ? (
 							<>
 								<SelectNative
+									id={`${id}-preview`}
 									aria-label={t("library.playback")}
 									value={link.key}
 									onChange={(e) => {
 										setSelectedLink(e.target.value);
+										setFailedFile(null);
 										setSeekRequest(undefined);
 										setMediaTime(null);
 										setVideoGeometry(null);
@@ -232,8 +248,32 @@ export function SourcePanel({
 									sceneAnalysis={analysis?.document}
 									sceneAnalysisRevisionId={analysis?.id}
 									onTimeChange={setMediaTime}
+									onFilePreviewFailed={onFilePreviewFailed}
 									onVideoGeometry={analysis ? updateVideoGeometry : undefined}
 								/>
+								{fileFailed && (
+									<div className="flex flex-wrap items-center gap-2 text-sm text-zinc-400">
+										<p>
+											{language === "ja"
+												? "保存先のファイルと読み取り権限を確認してください。"
+												: "Check the file in storage and its read access."}
+										</p>
+										{playable.length > 1 && (
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												onClick={() =>
+													document.getElementById(`${id}-preview`)?.focus()
+												}
+											>
+												{language === "ja"
+													? "別の映像を選ぶ"
+													: "Choose another preview"}
+											</Button>
+										)}
+									</div>
+								)}
 							</>
 						) : (
 							<p className="text-sm text-zinc-400" role="status">
@@ -333,6 +373,13 @@ export function SourcePanel({
 							key={`insights:${analysis.id}`}
 							document={analysis.document}
 							filePreview={filePreview}
+							fileUnavailable={
+								fileFailed
+									? "failed"
+									: !playable.some((item) => isLibraryFileKind(item.kind))
+										? "absent"
+										: undefined
+							}
 							geometry={previewGeometry}
 							previewKey={previewKey ?? undefined}
 							reference={catalogReference}

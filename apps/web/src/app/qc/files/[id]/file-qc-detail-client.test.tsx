@@ -5,6 +5,8 @@ import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 
 const apiFetch = vi.fn();
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
 	apiFetch: (...args: unknown[]) => apiFetch(...args),
@@ -379,6 +381,12 @@ it("requires a waiver reason and submits the review against the displayed revisi
 		await screen.findByText("Approved delivery exception"),
 	).toBeInTheDocument();
 	expect(screen.getByText("Fail")).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "Open only" }));
+	expect(
+		await screen.findByText("Saved · audio-silent · Waived"),
+	).toBeVisible();
+	expect(screen.getByText("0 still open")).toBeVisible();
+	expect(screen.getByText("Verdict · Fail")).toBeVisible();
 });
 
 it("requires a reason to confirm an intentional intake interval in Japanese", async () => {
@@ -440,7 +448,7 @@ it("requires a reason to confirm an intentional intake interval in Japanese", as
 	).toBeInTheDocument();
 	expect(
 		screen.getByRole("link", { name: "ストレージで出力コピーを選択" }),
-	).toHaveAttribute("href", "/storage");
+	).toHaveAttribute("href", `/storage?qcInput=${id}`);
 });
 
 it("shows the retained original severity and links the matched intake report", async () => {
@@ -1026,7 +1034,7 @@ it("can expand long subtitle text even when the cue cannot be selected", async (
 	expect(text).toHaveClass("line-clamp-3");
 });
 
-it("applies local reading limits without changing timing flags or keeping them after replacement", async () => {
+it("retains local reading limits across replacement and measures the new file independently", async () => {
 	const user = userEvent.setup();
 	renderWithQuery(evidenceReport([], {}, org));
 	const tab = within(
@@ -1054,7 +1062,13 @@ it("applies local reading limits without changing timing flags or keeping them a
 	expect(tab.getByText("No flags in the checks performed")).toBeVisible();
 	await user.upload(captionFile(), new File([exampleCaptions], "new.vtt"));
 	const reset = await tab.findByRole("button", { name: "Readability" });
-	expect(reset).toHaveAttribute("aria-pressed", "false");
+	expect(reset).toHaveAttribute("aria-pressed", "true");
+	expect(
+		await tab.findByRole("combobox", { name: "Max characters/s" }),
+	).toHaveValue("15");
+	expect(tab.getByLabelText("Minimum duration (ms)")).toHaveValue("500");
+	await user.click(reset);
+	expect(tab.getByText("Readability not checked")).toBeVisible();
 	expect(flagged(4)).toBeVisible();
 	expect(tab.queryByRole("combobox", { name: "Max characters/s" })).toBeNull();
 });
@@ -1407,4 +1421,143 @@ it("retries only the failed audio request on refresh and preserves the draft", a
 	await user.click(refresh);
 	await waitFor(() => expect(refresh).toBeEnabled());
 	expect(attempts).toBe(2);
+});
+
+it("starts full QC only after confirming the same inspected object and opens the bound folder", async () => {
+	const credentialId = "40000000-0000-4000-8000-000000000030";
+	const job = {
+		...pending,
+		mode: "FAST_STRUCTURAL",
+		status: "FINISHED",
+		provenance: {
+			source: {
+				credentialId,
+				orgId: org,
+				bucket: pending.bucket,
+				key: pending.objectKey,
+			},
+		},
+		structuralProbe: {
+			video: [{ index: 0, codec: "h264", width: 640, height: 360 }],
+			audio: [{ index: 1, codec: "aac", channels: 2 }],
+		},
+	};
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session")
+			return { ...OPERATOR_SESSION, organizationId: org };
+		if (url === "/api/file-qc/profiles")
+			return { standards: ["STANDARD_FULL_GUARD"], items: [] };
+		if (init?.method === "POST") return { id: "continued" };
+		return job;
+	});
+	const user = userEvent.setup();
+	const view = renderWithQuery(
+		<FileQcDetailClient id={id} assetOrganizationId={org} />,
+	);
+	const launch = await screen.findByRole("button", {
+		name: "Run full QC on this file",
+	});
+	expect(screen.getByText("Video 0 · H264 640 × 360")).toBeVisible();
+	expect(screen.getByText("Audio 1 · AAC 2 ch")).toBeVisible();
+	expect(
+		screen.getByRole("link", { name: "Open the same folder" }),
+	).toHaveAttribute("href", `/storage?qcFolder=${id}`);
+	await user.click(launch);
+	const start = await screen.findByRole("button", { name: "Run File QC" });
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+	await user.click(start);
+	await waitFor(() => expect(push).toHaveBeenCalledWith("/qc/files/continued"));
+	const post = apiFetch.mock.calls.find(([, init]) => init?.method === "POST");
+	expect(JSON.parse(post?.[1].body)).toEqual({
+		credentialId,
+		bucket: pending.bucket,
+		objectKey: pending.objectKey,
+		direction: "INTAKE",
+		fromInspectionId: id,
+		requestKey: expect.any(String),
+	});
+	view.rerender(
+		<FileQcDetailClient id={id} assetOrganizationId={credentialId} />,
+	);
+	expect(
+		screen.queryByRole("link", { name: "Open the same folder" }),
+	).toBeNull();
+	expect(
+		screen.queryByRole("button", { name: "Run full QC on this file" }),
+	).toBeNull();
+});
+
+it("exposes overlapping findings by keyboard and keeps the total independent of the navigator filter", async () => {
+	const user = userEvent.setup();
+	const same = imageFinding(3);
+	const freeze = {
+		...same,
+		id: imageFinding(1).id,
+		ruleId: "VIDEO_FREEZE",
+		reviewStatus: "CONFIRMED" as const,
+	};
+	renderWithQuery(
+		evidenceReport([same, freeze, imageFinding(5)], { verdict: "FAIL" }, org),
+	);
+	const group = screen.getByRole("button", {
+		name: /2 overlapping findings at 00:00:03/,
+	});
+	group.focus();
+	await user.keyboard("{Enter}");
+	expect(screen.getByText("Frozen picture · Confirmed")).toBeVisible();
+	expect(screen.getByText("2 still open")).toBeVisible();
+	expect(screen.getByText("Verdict · Fail")).toBeVisible();
+	await user.click(screen.getByRole("button", { name: "Open only" }));
+	expect(screen.queryByRole("button", { name: /2 overlapping/ })).toBeNull();
+	expect(screen.getByText("All 3 findings · 1 reviewed")).toBeVisible();
+});
+
+it("explains unavailable perceptual evidence and shows measured crop coverage separately", async () => {
+	const job = {
+		...pending,
+		status: "FINISHED",
+		verdict: "FAIL",
+		findings: [
+			{
+				...finding,
+				ruleId: "VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE",
+				category: "VIDEO_TECH",
+			},
+		],
+		signalSummary: {
+			video: [
+				{
+					stream: 0,
+					cropSampleCount: 17,
+					activeArea: {
+						version: 1,
+						observations: 20,
+						unknown: { signal: 3, clock: 0, format: 0 },
+					},
+				},
+			],
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session" ? OPERATOR_SESSION : job,
+	);
+	renderWithQuery(
+		<FileQcDetailClient id={id} assetOrganizationId={org} />,
+		"ja",
+	);
+	expect(
+		await screen.findByText(
+			/有効映像領域 · 映像 0 · 観測20件 · 未確定3件 · クロップ標本17件/,
+		),
+	).toBeVisible();
+	expect(screen.getByRole("link", { name: "VMAF ラボ" })).toHaveAttribute(
+		"href",
+		"/qc",
+	);
+	expect(screen.getByText(/オブジェクトの版を特定できません/)).toBeVisible();
+	expect(
+		screen.getAllByText("画質評価の結果がありません").length,
+	).toBeGreaterThan(0);
 });

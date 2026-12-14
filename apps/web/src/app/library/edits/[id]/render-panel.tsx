@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { type Translator, useT } from "@/lib/i18n/context";
 import type { EditingProjectView } from "@/lib/library-editing";
+import { ClipExportVideo } from "../../clip-export-video";
 import { editingErrorMessage } from "../editing-errors";
 import { useCompositionCopy } from "./composition-copy";
 
@@ -72,18 +73,16 @@ export function RenderPanel({
 					<summary className="cursor-pointer text-sm text-zinc-300">
 						{t("editing.generatedInspect")}
 					</summary>
-					<video
-						controls
-						muted
-						playsInline
-						preload="metadata"
+					<ClipExportVideo
+						key={preview.artifact.url}
 						src={preview.artifact.url}
-						className="max-h-96 w-full rounded-md bg-black"
-						aria-label={t("editing.preview")}
+						title={t("editing.preview")}
 					/>
 				</details>
 			) : (
-				<p className="text-sm text-zinc-400">{t("editing.previewHelp")}</p>
+				<p className="text-sm text-zinc-400">
+					{showGeneration ? t("editing.previewHelp") : t("editing.noSource")}
+				</p>
 			)}
 			{showGeneration && (
 				<div className="flex flex-wrap gap-2">

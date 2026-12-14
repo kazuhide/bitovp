@@ -67,15 +67,15 @@ export function NavList() {
 		...section,
 		items: section.items.filter(
 			(item) =>
-				// : the QC entry only exists when the
-				// deployment has QC/VMAF on.
-				(item.href !== "/qc" || qcVmaf) &&
+				// Both QC pages share the deployment flag.
+				(section.labelKey !== "nav.sectionQuality" || qcVmaf) &&
 				(item.href !== "/encoding-experiments" || encodingExperiments) &&
 				canAccess(item, view),
 		),
 	}));
 	const activeHref = activeDestination(
-		pathname,
+		// The profile editor is part of File QC, outside its /files subtree.
+		isActive(pathname, "/qc/profiles") ? "/qc/files" : pathname,
 		sections.flatMap((section) => section.items.map((item) => item.href)),
 	);
 

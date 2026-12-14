@@ -1531,6 +1531,7 @@ function ChannelConsole({
 				{/* Push receipts first; separately retained Poll history / ADMIN export. */}
 				{!aisaRow || aisaOperatorAllowed ? (
 					<HeartbeatLogPanel
+						grafanaDashboard={monitoringAllowed ? grafanaDashboard : undefined}
 						key={`${id}:${heartbeatCorrelationKey}`}
 						channelId={id}
 						initialCorrelation={initialHeartbeatCorrelation}
@@ -1592,6 +1593,7 @@ function ChannelConsole({
 				{/*  PR4 (design §5): the history a 1:1 model
 				    never had — each row one encoding's lifetime. */}
 				<RunsPanel
+					grafanaDashboard={monitoringAllowed ? grafanaDashboard : undefined}
 					channelId={id}
 					currentRunId={run?.id ?? null}
 					currentRunStatus={run?.status}

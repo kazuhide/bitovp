@@ -32,6 +32,7 @@ import { FrameComparison } from "./frame-comparison";
 import { HdrMeasurementSummary } from "./hdr-measurement-summary";
 import { LadderScatter } from "./ladder-scatter";
 import { LivePanels, LiveQualityWarnings } from "./live-panels";
+import { MetricEvidence } from "./metric-evidence";
 import { PooledTable } from "./pooled-table";
 import { ReferencePreparationSummary } from "./reference-preparation-summary";
 import {
@@ -391,6 +392,16 @@ function VmafResults({
 	return (
 		<div className="space-y-3">
 			<div className="space-y-2">
+				<MetricEvidence
+					metric="VMAF"
+					results={job.results.map((result) => ({
+						localExecution: result.localExecution,
+						request: job.execution,
+						frameCount: result.frameCount,
+						referenceHeight: job.reference?.height,
+						renditionRef: result.renditionRef,
+					}))}
+				/>
 				<HdrMeasurementSummary results={job.results} />
 				<ReferencePreparationSummary results={job.results} />
 				<VmafContextBanner

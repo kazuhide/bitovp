@@ -1157,6 +1157,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				0,
 			);
 			expect(page.items[0]).toMatchObject({
+				firstSourceInUs: 0,
 				durationFrames: 180,
 				currentRevisionMatchesDraft: true,
 				latestExport: { id: failed.run.id, state: "FAILED", artifact: null },

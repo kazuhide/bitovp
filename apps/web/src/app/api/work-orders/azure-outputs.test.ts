@@ -340,3 +340,13 @@ it("does not acknowledge a lost queue response even when the worker has claimed 
 	expect(tx.encodingJob.create).toHaveBeenCalledOnce();
 	expect(confirm).not.toHaveBeenCalled();
 });
+
+it("keeps externally managed access distinct and rejects it when explicit ACLs are required", async () => {
+	const digest = await validDigest();
+	vi.stubEnv("BITOVP_WORK_ORDER_REQUIRE_PRIVATE_ACL", "1");
+	const { rows } = await (await post()).json();
+	expect(rows[0].errors).toContain("OUTPUT_ACL_UNRESOLVED");
+	expect(rows[0].launchDigest).toBeUndefined();
+	expect((await post(digest)).status).toBe(409);
+	expect(enqueue).not.toHaveBeenCalled();
+});

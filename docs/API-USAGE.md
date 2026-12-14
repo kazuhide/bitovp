@@ -102,7 +102,7 @@ tests):
   `details.code = "SLATE_INCOMPATIBLE"` and attribute differences before creation.
   Picked sources may enter normalization instead; see Workflow2.
 - **Rate limiting is per token**: bulk ops 5–30/min, storage inspections 20/min,
-  playback-cors 30/min. Sessions instead share per-IP/install-wide buckets.
+  playback-cors 30/min, and the OPERATOR-only GET /api/encoding-jobs/<id>/output-access 10/min. Sessions instead share per-IP/install-wide buckets.
 - Token ROLE is enforced in every `AUTH_MODE`, including `none`. Default:
   OPERATOR; VIEWER reads only. ADMIN is required for `/api/audit-logs`,
   `/api/api-tokens`, `/api/users`, `/api/admin/reset`, writes under

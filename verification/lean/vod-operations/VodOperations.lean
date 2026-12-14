@@ -10,6 +10,7 @@ structure Job where
   finished : Option Int
   priority : Json
   vmafPass : Json
+  labels : Option (List String)
   deriving FromJson
 
 structure FileQc where
@@ -18,6 +19,7 @@ structure FileQc where
   submitted : Int
   finished : Option Int
   verdict : Option String
+  parentLabels : Option (List String)
   deriving FromJson
 
 structure UsageDay where
@@ -36,6 +38,7 @@ structure Request where
   fromMs : Int
   toMs : Int
   targetSeconds : String
+  testJobs : Option String
   jobs : List Job
   checks : List FileQc
   account : String
@@ -116,7 +119,7 @@ def fileQcVerdict (check : FileQc) : Option String := do
     ["PASS", "PASS_WITH_WARNINGS", "NEEDS_REMEDIATION", "FAIL"].contains value
 
 theorem verdict_without_finish (direction status : String) (atMs : Int) (verdict : Option String) :
-    fileQcVerdict ⟨direction, status, atMs, none, verdict⟩ = none := rfl
+    fileQcVerdict ⟨direction, status, atMs, none, verdict, none⟩ = none := rfl
 
 def targetMs (text : String) : Option Nat :=
   if ["900", "1800", "3600", "7200", "14400"].contains text
@@ -182,14 +185,29 @@ structure Projection where
   billableMinutes : List (Option Json)
   deriving ToJson
 
+def matchesTestLabel (selection : Option String) (labels : Option (List String)) : Bool :=
+  let marked := (labels.getD []).contains "test"
+  match selection.getD "all" with
+  | "all" => true
+  | "only" => marked
+  | "exclude" => !marked
+  | _ => false
+
+theorem test_filter_partition (labels : Option (List String)) :
+    matchesTestLabel (some "only") labels = !(matchesTestLabel (some "exclude") labels) := by
+  simp [matchesTestLabel]
+
+theorem only_test_omits_unlinked : matchesTestLabel (some "only") none = false := rfl
+
 private def activeProjection (req : Request) : Projection := Id.run do
-  let jobs := req.jobs.filter (·.status != "DRAFT")
+  let jobs := req.jobs.filter fun j => j.status != "DRAFT" && matchesTestLabel req.testJobs j.labels
   let submitted := jobs.filter (inRange req.fromMs req.toMs ∘ Job.submitted)
   let completions := jobs.filterMap fun job => do
     let endMs ← finishTime job.status job.submitted job.finished
     if !inRange req.fromMs req.toMs endMs then none
     else some (priorityOf job.priority, (endMs - job.submitted).toNat)
-  let checks := req.checks.filter (inRange req.fromMs req.toMs ∘ FileQc.submitted)
+  let checks := req.checks.filter fun q =>
+    inRange req.fromMs req.toMs q.submitted && matchesTestLabel req.testJobs q.parentLabels
   let mut latencies := []
   for priority in (completions.map Prod.fst).eraseDups do
     let durations := (completions.filter (·.fst == priority)).map Prod.snd
@@ -212,7 +230,8 @@ private def activeProjection (req : Request) : Projection := Id.run do
   }
 
 def project (req : Request) : Option Projection :=
-  if req.organizationActive then some (activeProjection req) else none
+  if req.organizationActive && ["all", "only", "exclude"].contains (req.testJobs.getD "all")
+    then some (activeProjection req) else none
 
 theorem inactive_organization_has_no_projection (req : Request) (inactive : req.organizationActive = false) :
     project req = none := by

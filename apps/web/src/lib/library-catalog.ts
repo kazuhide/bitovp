@@ -12,6 +12,9 @@ export type LibraryCatalogItem = ContentView & {
 		formats: ("HLS" | "DASH" | LibraryFileKind)[];
 		duration?: number;
 		sceneCount?: number;
+		analysisVersion?: string;
+		/** Box metadata in the current revision, not a playback or framing check. */
+		hasSubjectBoxes?: boolean;
 	};
 };
 export type LibraryCatalog = {

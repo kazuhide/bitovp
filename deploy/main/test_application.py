@@ -14,6 +14,22 @@ import application
 from application import DeploymentDeferred, digest, migration_plan
 
 
+class DeploymentMetadataTest(unittest.TestCase):
+    def test_public_activation_metadata_is_journalled_only_for_web(self):
+        from base64 import b64decode
+        previous = "a" * 40
+        with patch.object(application.time, "time", return_value=1797231030):
+            def overlay(role):
+                return b64decode(application.Application.desired_overlay(
+                    None, role, Path("/opt/release"), "/release.env", previous
+                )).decode()
+            self.assertIn("BITOVP_DEPLOYED_AT=1797231030 BITOVP_PREVIOUS_COMMIT=" + previous, overlay("web"))
+            self.assertNotIn("BITOVP_DEPLOYED_AT", overlay("worker"))
+        self.assertEqual(application.settings_digest({"BITOVP_PREVIOUS_COMMIT": previous,
+                                                     "BITOVP_DEPLOYED_AT": "1797231030"}),
+                         application.settings_digest({}))
+
+
 class MigrationPlanTest(unittest.TestCase):
     def test_existing_live_migrations_are_additive(self):
         migrations = Path(__file__).resolve().parents[2] / application.MIGRATIONS
@@ -524,7 +540,7 @@ class ActivationTest(unittest.TestCase):
         self.app.overlay = Mock(return_value=Path("/unused"))
         self.app.original_overlay = lambda role: self.overlays[role]
         self.app.choose_overlay = self.choose_overlay
-        self.app.desired_overlay = lambda role, root, env: self.commit
+        self.app.desired_overlay = lambda role, root, env, previous: self.commit
         self.app.start = self.start
         self.app.stop = self.stop
         self.app.db.sql = Mock()

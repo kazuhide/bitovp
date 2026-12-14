@@ -14,6 +14,7 @@ import {
 	storageSummaries,
 	withheldPlanSources,
 } from "@bitovp/core";
+import { hasWorkOrderOutputs } from "@bitovp/core/work-order";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -38,7 +39,7 @@ import { CompactDetailText } from "@/components/ui/compact-detail-text";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { activityQuery } from "@/lib/activity-query";
 import { ApiError, apiFetch } from "@/lib/api";
-import { RoleAccess } from "@/lib/auth/use-role-access";
+import { RoleAccess, useRoleAccess } from "@/lib/auth/use-role-access";
 import {
 	useQcVmafEnabled,
 	useVodClippingEnabled,
@@ -54,6 +55,7 @@ import {
 } from "./encoding-priority";
 import { FileQcPublicationStatus } from "./file-qc-publication-status";
 import { InputFilesPanel } from "./input-files-panel";
+import { OutputAccess } from "./output-access";
 import { OverviewStrip } from "./overview-strip";
 import { PerTitleResultsPanel } from "./per-title-results-panel";
 import { PlayerDialog } from "./player-dialog";
@@ -152,6 +154,7 @@ export function JobDetail({
 		/** Lets the dialog ask whether CORS is why playback failed. */
 		manifestKey: string;
 	} | null>(null);
+	const canInspectFiles = useRoleAccess("OPERATOR");
 	const [tab, setTab] = useState<DetailTab>("overview");
 	/** Disclosure state for the step timeline, lifted so a tab switch keeps it. */
 	const [timelineOpen, setTimelineOpen] = useState(false);
@@ -165,6 +168,15 @@ export function JobDetail({
 	const { plan, privatePaths } = useMemo(
 		() => parseOverview(job.data?.plan),
 		[job.data?.plan],
+	);
+	const showOutputAccess = useMemo(
+		() =>
+			canInspectFiles &&
+			job.data?.status === "FINISHED" &&
+			!job.data.fileQcPublication &&
+			plan.success &&
+			hasWorkOrderOutputs(plan.data),
+		[canInspectFiles, job.data?.status, job.data?.fileQcPublication, plan],
 	);
 	const analysisEnabled = plan.success && !!plan.data.aiSceneAnalysis;
 	const analysis = useJobAnalysis(
@@ -628,6 +640,7 @@ export function JobDetail({
 				</p>
 			) : null}
 
+			{showOutputAccess && <OutputAccess key={id} id={id} />}
 			<div className="@container/vod-detail mt-5">
 				{/* Reserve the desktop rail even while the job has no playback links. */}
 				<div className="grid min-w-0 grid-cols-1 gap-6 @min-[66rem]/vod-detail:grid-cols-[minmax(0,1fr)_380px] @min-[66rem]/vod-detail:gap-8">

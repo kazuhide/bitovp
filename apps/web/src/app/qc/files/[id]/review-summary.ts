@@ -158,7 +158,7 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 					return [m.reading[field], reading.policy[field]];
 				}),
 			)}`
-		: "";
+		: `<p>${escapeHtml(m.workflow.readingOff)}</p>`;
 	const rows = track.cues
 		.filter(
 			(cue) =>

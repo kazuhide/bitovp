@@ -13,6 +13,7 @@ import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
 import { AisaInsights } from "./aisa-insights";
 import { AnalysisData, AnalysisHighlights } from "./analysis-data";
+import { markerTime } from "./analysis-time";
 import { ContentCredits } from "./content-credits";
 
 export function AnalysisView({
@@ -57,7 +58,7 @@ export function AnalysisView({
 				onClick={() => onSeek?.(seconds)}
 				aria-label={t("library.seek", { seconds })}
 			>
-				{seconds.toFixed(2)}s
+				{markerTime(seconds)}
 			</Button>
 		);
 	return (
@@ -125,8 +126,9 @@ export function AnalysisView({
 						className="rounded-md border border-zinc-800 p-3"
 					>
 						<summary className="cursor-pointer break-words font-medium">
-							{scene.startInSeconds.toFixed(2)}–{scene.endInSeconds.toFixed(2)}s
-							· {scene.title || scene.type || scene.id}
+							{markerTime(scene.startInSeconds)}–
+							{markerTime(scene.endInSeconds)} ·{" "}
+							{scene.title || scene.type || scene.id}
 						</summary>
 						<div className="mt-3 space-y-3 text-sm">
 							{time(scene.startInSeconds)}
@@ -282,8 +284,8 @@ export function AnalysisView({
 									className="border-zinc-800 border-l pl-3"
 								>
 									<summary className="cursor-pointer">
-										{shot.startInSeconds.toFixed(2)}–
-										{shot.endInSeconds.toFixed(2)}s
+										{markerTime(shot.startInSeconds)}–
+										{markerTime(shot.endInSeconds)}
 									</summary>
 									{time(shot.startInSeconds)}
 									<p>{shot.detailedDescription}</p>

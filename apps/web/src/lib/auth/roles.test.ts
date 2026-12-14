@@ -196,6 +196,7 @@ describe("the §4 decisions", () => {
 		["/api/library/content-1/clip-analyses", "GET", "VIEWER"],
 		["/api/library/content-1/clip-analyses/destinations", "GET", "OPERATOR"],
 		["/api/library/content-1/clip-renders/task-1/render-1", "HEAD", "VIEWER"],
+		["/api/encoding-jobs/job-1/output-access", "GET", "OPERATOR"],
 		["/api/encoding-jobs/job-1/analysis", "GET", "VIEWER"],
 		["/api/encoding-jobs/job-1/standalone-analysis/metadata", "GET", "VIEWER"],
 		["/api/encoding-jobs/job-1/standalone-analysis/render-1", "HEAD", "VIEWER"],
@@ -590,7 +591,8 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		expect(evaluateRole("VIEWER", previewPath, "GET").allowed).toBe(false);
 		expect(evaluateRole("OPERATOR", previewPath, "GET").allowed).toBe(true);
 		// Remediation adds one read handler and two operator mutation handlers.
-		expect(guarded.length).toBe(245);
-		expect(methods.length).toBe(346);
+		// Completed work order object ACLs add one OPERATOR GET.
+		expect(guarded.length).toBe(246);
+		expect(methods.length).toBe(347);
 	});
 });

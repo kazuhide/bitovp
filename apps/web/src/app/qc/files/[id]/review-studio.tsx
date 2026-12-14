@@ -45,6 +45,7 @@ type Props = {
 	job: FileQcDetail;
 	findings: FileQcFindingItem[];
 	more?: ReactNode;
+	saved?: FileQcFindingItem;
 	summaryPending?: "refresh" | "pending";
 	organizationId?: string;
 	canPreview: boolean;
@@ -58,6 +59,7 @@ export function ReviewStudio({
 	canPreview,
 	failedSaves,
 	more,
+	saved,
 	summaryPending,
 	renderDetail,
 }: Props) {
@@ -116,6 +118,9 @@ export function ReviewStudio({
 			),
 		[findings, severity, onlyOpen],
 	);
+	const openCount = findings.filter(
+		(item) => item.reviewStatus === "OPEN",
+	).length;
 	const selected = items.find((item) => item.id === selectedId) ?? items[0];
 	const evidence = useMemo(
 		() =>
@@ -433,14 +438,24 @@ export function ReviewStudio({
 								: "text-xs text-zinc-300"
 						}
 					>
+						{!summaryBlocked && !subtitles.loading ? (
+							<span className="block font-medium">
+								{t("fileQc.workflow.exportScope", {
+									count: findings.length,
+									reviewed: findings.length - openCount,
+								})}
+							</span>
+						) : null}
 						{summaryBlocked ??
-							t(
-								subtitles.track?.reading
-									? "fileQc.reading.include"
-									: subtitles.track
-										? "fileQc.captions.include"
-										: "fileQc.captions.saved",
-							)}
+							(subtitles.loading
+								? t("common.loading")
+								: t(
+										subtitles.track?.reading
+											? "fileQc.reading.include"
+											: subtitles.track
+												? "fileQc.captions.include"
+												: "fileQc.captions.saved",
+									))}
 					</span>
 					<Button
 						variant="secondary"
@@ -460,6 +475,37 @@ export function ReviewStudio({
 						{t("fileQc.handoff.download")}
 					</Button>
 				</div>
+			) : null}
+			{job.status === "FINISHED" && findings.length > 0 ? (
+				<p
+					role="status"
+					className="flex flex-wrap gap-x-3 border-zinc-700 border-t px-3 py-2 text-sm text-zinc-200"
+				>
+					{saved ? (
+						<span className="wrap-anywhere text-emerald-300">
+							{t("fileQc.workflow.savedReview", {
+								name: findingLabel(saved, labelsByRule),
+								status: t(`fileQc.review.${saved.reviewStatus}`),
+							})}
+						</span>
+					) : selected ? (
+						<span className="wrap-anywhere">
+							{findingLabel(selected, labelsByRule)} ·{" "}
+							{t(`fileQc.review.${selected.reviewStatus}`)}
+						</span>
+					) : null}
+					<span>
+						{t(more ? "fileQc.workflow.openLoaded" : "fileQc.workflow.open", {
+							count: openCount,
+						})}
+					</span>
+					<span>
+						{t("fileQc.verdictLabel")} ·{" "}
+						{job.verdict
+							? t(`fileQc.verdict.${job.verdict}`)
+							: t("fileQc.notAssessed")}
+					</span>
+				</p>
 			) : null}
 			{selected ? (
 				<section

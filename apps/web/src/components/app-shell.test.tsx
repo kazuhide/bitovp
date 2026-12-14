@@ -174,7 +174,7 @@ describe("AppShell responsive shells", () => {
 			section.items.map((item) => item.href),
 		).filter(
 			(href) =>
-				(qcVmaf || href !== "/qc") &&
+				(qcVmaf || !href.startsWith("/qc")) &&
 				(encodingExperiments || href !== "/encoding-experiments"),
 		);
 		expect(fromColumn).toEqual(declared);

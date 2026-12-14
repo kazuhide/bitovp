@@ -23,17 +23,31 @@ export function grafanaDashboardBase(
 export function grafanaRunLink(
 	base: string,
 	channelId: string,
-	run: { id: string; createdAt: string; endedAt?: string | null },
+	run: {
+		id: string;
+		createdAt: string;
+		endedAt?: string | null;
+		lastHeartbeatAt?: string | null;
+	},
+	window: "recent" | "full" = "recent",
 ): string {
 	const url = new URL(base);
 	url.searchParams.set("var-channel", channelId);
 	url.searchParams.set("var-run", run.id);
 	if (run.endedAt) {
 		const from = Date.parse(run.createdAt);
-		const to = Date.parse(run.endedAt);
+		const ended = Date.parse(run.endedAt);
+		const last = run.lastHeartbeatAt
+			? Date.parse(run.lastHeartbeatAt)
+			: Number.NaN;
+		const to = Number.isFinite(last) ? Math.max(ended, last) : ended;
 		if (Number.isFinite(from) && Number.isFinite(to) && from < to) {
-			// Match the live window and keep long historical broadcasts queryable.
-			url.searchParams.set("from", String(Math.max(from, to - 30 * 60_000)));
+			// The header's quick link stays within the analytics window. The
+			// history link intentionally opens every retained heartbeat.
+			url.searchParams.set(
+				"from",
+				String(window === "full" ? from : Math.max(from, to - 30 * 60_000)),
+			);
 			url.searchParams.set("to", String(to));
 		}
 	}

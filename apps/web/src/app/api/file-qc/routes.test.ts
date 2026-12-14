@@ -22,7 +22,11 @@ const mocks = vi.hoisted(() => ({
 		$queryRaw: vi.fn(),
 		preset: { findFirst: vi.fn() },
 		qcProfile: { findUnique: vi.fn(), findMany: vi.fn() },
-		fileQcJob: { findUnique: vi.fn(), findMany: vi.fn() },
+		fileQcJob: {
+			findUnique: vi.fn(),
+			findMany: vi.fn(),
+			fields: { createdAt: "createdAt" },
+		},
 		fileQcFinding: { findFirst: vi.fn(), findMany: vi.fn() },
 	},
 }));
@@ -398,6 +402,40 @@ it("refuses a completed structural inspection as the intake reference for full Q
 	expect(response.status).toBe(409);
 	expect(mocks.browser).not.toHaveBeenCalled();
 	expect(mocks.createJob).not.toHaveBeenCalled();
+});
+
+it("applies dashboard selection before cursor pagination and preserves the missing-verdict group", async () => {
+	const url =
+		"jobs?ops=qc&opFilter=File+QC+intake&opResult=missing&opSample=only&opFrom=1735689600000&opTo=1735691400000&cursor=" +
+		id;
+	vi.stubEnv("GRAFANA_BITOVP_ORG_ID", "other");
+	try {
+		expect((await list(req(url))).status).toBe(403);
+		vi.stubEnv("GRAFANA_BITOVP_ORG_ID", org);
+		mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({ createdAt });
+		mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([]);
+		expect((await list(req(url))).status).toBe(200);
+		expect(mocks.prisma.fileQcJob.findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					AND: [
+						{},
+						expect.objectContaining({
+							direction: "INTAKE",
+							encodingJob: { is: { labels: { has: "test" } } },
+							OR: expect.arrayContaining([
+								{ finishedAt: null },
+								{ verdict: null },
+							]),
+						}),
+					],
+					OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }],
+				},
+			}),
+		);
+	} finally {
+		vi.unstubAllEnvs();
+	}
 });
 
 it("exposes the bounded acquisition on list, details and JSON without a publish certificate", async () => {
@@ -1552,4 +1590,88 @@ it("looks up thumbnails by job and finding and serves only the authorized organi
 		findingId,
 		"lease/finding.jpg",
 	);
+});
+
+it("continues an inspection only for its scoped, unchanged storage identity", async () => {
+	const submit = () =>
+		start(req("jobs", "POST", { ...body, fromInspectionId: id }));
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(structuralJob);
+	mocks.head.mockResolvedValue({
+		...inspectionIdentity,
+		versionId: "replaced",
+	});
+	expect((await submit()).status).toBe(409);
+	expect(mocks.createJob).not.toHaveBeenCalled();
+	expect(mocks.prisma.fileQcJob.findUnique).toHaveBeenCalledWith({
+		where: {
+			id,
+			organizationId: org,
+			credentialId,
+			namespaceId: "s3:aws",
+			bucket: body.bucket,
+			objectKey: body.objectKey,
+			status: "FINISHED",
+			mode: "FAST_STRUCTURAL",
+		},
+		select: { sourceIdentity: true },
+	});
+	mocks.head.mockResolvedValue(inspectionIdentity);
+	expect((await submit()).status).toBe(201);
+	expect(mocks.createJob).toHaveBeenCalledOnce();
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue(null);
+	expect((await submit()).status).toBe(409);
+	expect(mocks.createJob).toHaveBeenCalledOnce();
+});
+
+it("accepts the same strong ETag when S3 returns the null version sentinel", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+		sourceIdentity: { size: 1000, etag: '"strong-etag"' },
+	});
+	mocks.head.mockResolvedValue({
+		size: 1000,
+		etag: '"strong-etag"',
+		versionId: "null",
+	});
+	expect(
+		(await start(req("jobs", "POST", { ...body, fromInspectionId: id })))
+			.status,
+	).toBe(201);
+});
+
+it("can inspect a version without enqueueing QC, then refuses an object replaced after that preview", async () => {
+	mocks.head.mockResolvedValue(inspectionIdentity);
+	const preview = await start(
+		req("jobs", "POST", { ...body, checkVersionOnly: true }),
+	);
+	expect(preview.status).toBe(200);
+	const receipt = await preview.json();
+	expect(receipt).toEqual({
+		digest: expect.stringMatching(/^[0-9a-f]{64}$/u),
+		version: "fixture-v1",
+	});
+	expect(mocks.createJob).not.toHaveBeenCalled();
+	mocks.head.mockResolvedValue({
+		...inspectionIdentity,
+		versionId: "new-version",
+	});
+	const request = { ...body, expectedVersionDigest: receipt.digest };
+	expect((await start(req("jobs", "POST", request))).status).toBe(409);
+	expect(mocks.createJob).not.toHaveBeenCalled();
+	mocks.head.mockResolvedValue(inspectionIdentity);
+	expect((await start(req("jobs", "POST", request))).status).toBe(201);
+	expect(mocks.createJob).toHaveBeenCalledOnce();
+	expect(mocks.dispose).toHaveBeenCalledTimes(3);
+});
+
+it("reports an ETag alone as unversioned, and never treats an invalid preview key as a submission", async () => {
+	const preview = await start(
+		req("jobs", "POST", { ...body, checkVersionOnly: true }),
+	);
+	expect(preview.status).toBe(200);
+	expect(await preview.json()).toMatchObject({ version: null });
+	expect(
+		(await start(req("jobs", "POST", { ...body, checkVersionOnly: false })))
+			.status,
+	).toBe(400);
+	expect(mocks.createJob).not.toHaveBeenCalled();
 });

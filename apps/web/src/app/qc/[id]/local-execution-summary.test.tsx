@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { renderLocalized } from "@/test/render";
 import { LocalExecutionSummary } from "./local-execution-summary";
+import { MetricEvidence } from "./metric-evidence";
 
 const cpu: LocalVmafExecution = {
 	version: 1,
@@ -21,48 +22,77 @@ describe("local execution facts", () => {
 		"cuda",
 		"vulkan",
 	] as const)("labels owned %s scoring separately from historical VMAFx execution", (backend) => {
+		const evidence: LocalVmafExecution = {
+			...cpu,
+			selection: { requested: "AUTO" },
+			scoring: {
+				backend,
+				implementation: "bitovp-owned",
+				model: cpu.scoring.model,
+				modelSha256: "a".repeat(64),
+				features: [
+					"cambi",
+					"speed_chroma_uv",
+					"integer_adm3",
+					"integer_motion3",
+					"psnr_y",
+					"psnr_cb",
+					"psnr_cr",
+				],
+				bitDepth: 10,
+				distortedOriginal: { width: 640, height: 360, bitdepth: 8 },
+				officialRevision: "b".repeat(40),
+				sourceSha256: "c".repeat(64),
+				device: {
+					index: 0,
+					name: "AMD fixture",
+					uuid: "device",
+					vendorId: 0x1002,
+					deviceId: 1,
+					integrated: true,
+				},
+				cpuParity: {
+					checked: true,
+					featureCount: 14,
+					scoreCount: 2,
+					maxFeatureError: 0,
+					maxScoreError: 0,
+				},
+			},
+		};
 		renderLocalized(
-			<LocalExecutionSummary
-				execution={{
-					...cpu,
-					selection: { requested: "AUTO" },
-					scoring: {
-						backend,
-						implementation: "bitovp-owned",
-						model: cpu.scoring.model,
-						modelSha256: "a".repeat(64),
-						features: [
-							"cambi",
-							"speed_chroma_uv",
-							"integer_adm3",
-							"integer_motion3",
-							"psnr_y",
-							"psnr_cb",
-							"psnr_cr",
-						],
-						bitDepth: 10,
-						distortedOriginal: { width: 640, height: 360, bitdepth: 8 },
-						officialRevision: "b".repeat(40),
-						sourceSha256: "c".repeat(64),
-						device: {
-							index: 0,
-							name: "AMD fixture",
-							uuid: "device",
-							vendorId: 0x1002,
-							deviceId: 1,
-							integrated: true,
+			<>
+				<LocalExecutionSummary execution={evidence} />
+				<MetricEvidence
+					metric="VMAF"
+					results={[
+						{
+							localExecution: evidence,
+							frameCount: 2,
+							renditionRef: { height: 360 },
+							referenceHeight: 720,
 						},
-						cpuParity: {
-							checked: true,
-							featureCount: 14,
-							scoreCount: 2,
-							maxFeatureError: 0,
-							maxScoreError: 0,
+						{
+							localExecution: { ...evidence, reusedVerifiedResult: true },
+							frameCount: 2,
+							renditionRef: {},
+							referenceHeight: 720,
 						},
-					},
-				}}
-			/>,
+						{
+							localExecution: cpu,
+							frameCount: 2,
+							renditionRef: { height: 180 },
+							referenceHeight: 720,
+						},
+					]}
+				/>
+			</>,
 		);
+		const facts = screen.getByLabelText("VMAF · Processing");
+		expect(facts).toHaveTextContent("GPU score checked against CPU");
+		expect(facts).toHaveTextContent("Reused verified score");
+		expect(facts).toHaveTextContent("CPU · libvmaf");
+		expect(facts).not.toHaveTextContent("Official CPU reference");
 		expect(
 			screen.getByText(
 				`VMAF processing: GPU (owned ${backend === "cuda" ? "CUDA" : "Vulkan"}, experimental)`,
@@ -254,4 +284,23 @@ it("keeps unknown safe selection codes visible without interpreting them", () =>
 		screen.getByText("処理方法の選択理由: FUTURE_GPU_REASON"),
 	).toBeInTheDocument();
 	expect(screen.queryByText(/CPUでデコードした理由/)).not.toBeInTheDocument();
+});
+
+it("distinguishes a GPU request from missing score evidence in Japanese", () => {
+	renderLocalized(
+		<MetricEvidence
+			metric="VMAF"
+			results={[
+				{
+					request: { backend: "LOCAL", localMode: "AUTO" },
+					renditionRef: {},
+					frameCount: 3,
+				},
+			]}
+		/>,
+		"ja",
+	);
+	const record = screen.getByLabelText("VMAF · 実行");
+	expect(record).toHaveTextContent("AUTO → 記録なし");
+	expect(record).not.toHaveTextContent("GPU 算出");
 });

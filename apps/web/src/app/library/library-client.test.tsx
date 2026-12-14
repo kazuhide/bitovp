@@ -41,6 +41,7 @@ vi.mock("@/lib/api", () => ({
 	apiFetch: (url: string) => apiFetch(url),
 }));
 vi.mock("@/lib/auth/use-role-access", () => ({
+	useRoleAccess: () => false,
 	useMutationAccess: () => false,
 }));
 vi.mock("./catalog-thumbnail", () => ({
@@ -110,12 +111,53 @@ it("shows retained export counts and a generation history link with editing offl
 		screen.getByRole("link", { name: /2 clips exported/ }),
 	).toHaveAttribute("href", "/library/exports#finished-clips");
 	expect(screen.getByText("0 clips exported")).toBeVisible();
-	expect(screen.getByText("1 clip draft")).toBeVisible();
+	// The same total as the project list, including drafts that already have exports.
+	expect(screen.getAllByText("2 clip drafts")).toHaveLength(3);
 	expect(
 		screen.getByRole("link", { name: "Generation history" }),
 	).toHaveAttribute("href", "/library/generations");
 });
 
+it("shows current analysis and rectangle prerequisites separately from remote playback", async () => {
+	const original = response.items[0];
+	if (!original) throw new Error("Missing fixture");
+	apiFetch.mockResolvedValue({
+		...response,
+		items: [
+			{
+				...original,
+				catalogMetadata: {
+					formats: ["MP4"],
+					sceneCount: 2,
+					analysisVersion: "1.211.0",
+					hasSubjectBoxes: true,
+				},
+			},
+			{
+				...original,
+				id: "adaptive",
+				catalogMetadata: {
+					formats: ["HLS"],
+					sceneCount: 1,
+					hasSubjectBoxes: true,
+				},
+			},
+			{
+				...original,
+				id: "legacy",
+				catalogMetadata: { formats: [], sceneCount: 1, hasSubjectBoxes: false },
+			},
+		],
+	});
+	renderWithQuery(<LibraryClient />);
+	expect(await screen.findByText("Analyzed · AISA 1.211.0")).toBeVisible();
+	expect(screen.getByText(/confirm framing in preview/)).toBeVisible();
+	expect(screen.getByText(/matching MP4 or WebM/)).toBeVisible();
+	expect(screen.getByText("No rectangle data")).toBeVisible();
+	expect(
+		screen.getByRole("link", { name: /No playback metadata/ }),
+	).toBeVisible();
+});
 it("distinguishes unavailable export counts from verified zero and drafts", async () => {
 	apiFetch.mockResolvedValue({
 		...response,
@@ -127,7 +169,7 @@ it("distinguishes unavailable export counts from verified zero and drafts", asyn
 	renderWithQuery(<LibraryClient />);
 	expect(await screen.findByText("Export count unavailable")).toBeVisible();
 	expect(screen.queryByText("0 clips exported")).toBeNull();
-	expect(screen.queryByText("2 clip drafts")).toBeNull();
+	expect(screen.getByText("2 clip drafts")).toBeVisible();
 });
 
 it.each([
@@ -391,10 +433,10 @@ it("searches scenes with immutable selection links and preserves archive/query a
 	expect(params.get("analysisRevisionId")).toBe(hit.analysisRevisionId);
 	expect(params.get("locale")).toBe("ja");
 	expect(params.has("time")).toBe(false);
-	expect(link).toHaveTextContent("0:10–0:25");
+	expect(link).toHaveTextContent("00:00:10.500–00:00:25.000");
 	expect(link).toHaveTextContent("Metadata asset");
 	expect(
-		screen.getByRole("link", { name: /Scenes · 0:10/ }),
+		screen.getByRole("link", { name: /Scenes · 00:00:10/ }),
 	).toBeInTheDocument();
 	fireEvent.click(screen.getByRole("button", { name: "Next" }));
 	await waitFor(() =>

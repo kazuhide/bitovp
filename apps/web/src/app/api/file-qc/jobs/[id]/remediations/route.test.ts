@@ -229,6 +229,27 @@ it("allows viewers to read a bounded and explicitly projected history without al
 			status: true,
 			dstKey: true,
 			outputQcJobId: true,
+			dstCredentialId: true,
+			dstNamespaceId: true,
+			dstBucket: true,
+			dstSha256: true,
+			outputQcJob: {
+				select: {
+					organizationId: true,
+					id: true,
+					triggerKey: true,
+					direction: true,
+					status: true,
+					verdict: true,
+					credentialId: true,
+					namespaceId: true,
+					bucket: true,
+					objectKey: true,
+					targetSha256: true,
+					signalSummary: true,
+					_count: { select: { findings: true } },
+				},
+			},
 			createdAt: true,
 			finishedAt: true,
 			error: true,
@@ -371,4 +392,59 @@ it("binds cancellation to the source job and returns the actual status from the 
 		mocks.prisma,
 		remediationId,
 	);
+});
+
+it("returns only verified output measurements, suppressing mismatched and foreign reports", async () => {
+	const outputQcJob = {
+		organizationId,
+		id: outputQcJobId,
+		triggerKey: `remediation-validation:${remediationId}`,
+		direction: "OUTPUT",
+		status: "FINISHED",
+		verdict: "FAIL",
+		credentialId,
+		namespaceId: source.namespaceId,
+		bucket: source.bucket,
+		objectKey: "output.mov",
+		targetSha256: "e".repeat(64),
+		signalSummary: {
+			audio: [
+				{ track: { stream: 1 }, loudness: { integratedCentiLufs: -2400 } },
+			],
+			privateData: true,
+		},
+		_count: { findings: 3 },
+	};
+	const job = {
+		id: remediationId,
+		status: "ERROR",
+		outputQcJobId,
+		dstCredentialId: credentialId,
+		dstBucket: source.bucket,
+		dstKey: "output.mov",
+		dstNamespaceId: source.namespaceId,
+		dstSha256: "e".repeat(64),
+	};
+	mocks.prisma.remediationJob.findMany.mockResolvedValue(
+		[
+			{},
+			{ organizationId: otherOrganizationId },
+			{ targetSha256: "f".repeat(64) },
+			{ objectKey: "other.mov" },
+		].map((change) => ({ ...job, outputQcJob: { ...outputQcJob, ...change } })),
+	);
+	const response = await readHistory();
+	const { jobs } = await response.json();
+	expect(jobs[0]).toEqual({
+		id: remediationId,
+		status: "ERROR",
+		dstKey: "output.mov",
+		outputQcJobId,
+		verification: {
+			verdict: "FAIL",
+			findings: 3,
+			loudness: [{ stream: 1, centiLufs: -2400 }],
+		},
+	});
+	for (const other of jobs.slice(1)) expect(other.verification).toBeUndefined();
 });

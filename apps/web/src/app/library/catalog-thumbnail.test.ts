@@ -220,6 +220,14 @@ it.each([
 		"title",
 		`${format} file is missing from storage.`,
 	);
+	view.rerender(
+		createElement(CatalogThumbnail, {
+			source: file,
+			fallback: format,
+			compact: true,
+		}),
+	);
+	expect(screen.getByText(`${format} file missing`)).not.toHaveClass("sr-only");
 	expect(fetch).toHaveBeenCalledTimes(1);
 	expect(fetch).toHaveBeenCalledWith(file.url, {
 		headers: { Range: "bytes=0-0" },

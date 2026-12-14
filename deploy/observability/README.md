@@ -34,6 +34,21 @@ Install the [VOD views and reader grants](sql/README.md#enable-vod-views) after 
 
 In a self-managed Grafana, import or provision `vod-dashboards/bitovp-vod-ops.json` with the granted direct reader. For an archive-backed Live datasource, point the VOD dashboard's PostgreSQL bindings to a separate direct datasource for the same organization.
 
+### Open matching jobs from Grafana
+
+Refresh `sql/install-vod.sql` before provisioning this dashboard on an older installation. It adds an organization-scoped boolean to the existing job and File QC views. It does not expose label lists or object paths. The **VOD label** selector uses the exact, case-sensitive label `test`. Linked checks follow the job's label. Standalone checks and checks whose job has been removed are unlabelled. Billing always includes the account's test usage.
+
+Set `GRAFANA_BITOVP_ORG_ID` in the web environment to the direct reader's organization. Select a job total, status, priority or QC count to open the same UTC range, cohort and test filter in bitovp. Job outcomes can change between dashboard refreshes. The link carries filters only. It cannot change your organization or grant access.
+
+Links default to the same web origin under `/vod/jobs`. When Grafana and the web app have separate origins, render a copy for the site and set `GRAFANA_VOD_DASHBOARD_DIR` in the Compose environment to its absolute directory. For self-managed installations, provision that rendered copy.
+
+```sh
+mkdir -p /absolute/private/vod-dashboards
+python3 render-vod.py https://app.example.org > /absolute/private/vod-dashboards/bitovp-vod-ops.json
+```
+
+### Interpret the panels
+
 - **VOD activity** uses retained submissions and recorded success timestamps in the selected UTC range. The submission cohort shows current statuses. The success-rate denominator consists of finished, error and QC-failed jobs.
 - **Turnaround** uses the submitted scheduler priority and elapsed time from job creation to recorded success. Compare P50, P95 and the measured sample count with the selected target. Historical finish timestamps include the application's older approximations.
 - **QC coverage** shows the VMAF gate and the two File QC directions. Only recorded verdicts contribute to the pass rate. A File QC pass with warnings counts as a pass and appears in its own column.
@@ -49,11 +64,11 @@ Instrument the audience player with the Bitmovin Collector. Pass the run's encod
 
 The dashboard refreshes every 30 seconds. Heartbeat graphs combine Push and Poll for the selected broadcast. When both report a metric at the same provider time, the graphs prefer Push. They use Poll when the Push metric is missing. Minimum, mean, and maximum values stay together from one receipt. Packet increases use two readings from the same source and skip Poll intervals that overlap a usable Push interval for that counter. Push requires signed webhook ingress. [Ingress setup](../../docs/OPERATIONS.md#public-ingress)
 
-The **Broadcast summary** shows the current status, the start time, and the recorded end time in UTC. The end appears once the run is stopped or has failed. Start uses the first retained input connection. When that time is unavailable, the **Run created** label identifies the stored creation time. Draft broadcasts show a dash for the start time. The summary follows the selected broadcast and remains visible when you zoom the charts.
+The **Broadcast summary** shows status, start, recorded end and last retained receipt in UTC. A late Push notification or Poll write can arrive after the run ends. The receipt timestamp alone does not establish playback duration. The end appears once the run is stopped or has failed. Start uses the first retained input connection. When that time is unavailable, the **Run created** label identifies the stored creation time. Draft broadcasts show a dash for the start time. The summary follows the selected broadcast and remains visible when you zoom the charts.
 
 Drag across a chart to zoom in and use the dashboard time picker or zoom-out button to widen the range. Heartbeat graphs break lines at missing values and between observations more than 90 seconds apart. **Recent heartbeat receipts** lists the latest 100 deliveries or writes by receipt time in the selected range, including repeat deliveries. Select a narrower historical range to inspect earlier receipts. Ordinary Poll retention is seven days per channel during active pruning. [Grafana time range controls](https://grafana.com/docs/grafana/latest/visualizations/dashboards/use-dashboards/#set-dashboard-time-range)
 
-Playback uses completed one-minute buckets. Set `BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS` in the monitoring environment to control how often the gateway repeats a playback query (default 60, range 10–3600 seconds). For example, `120` lets the heartbeat panels refresh every 30 seconds while playback queries for the same live view reuse results for two minutes. Recreate the analytics service after changing the setting. The gateway queries on demand when Grafana requests data. Empty and incomplete buckets remain gaps. Compare the times in **Recent heartbeat receipts** and **Playback breakdowns → Latest playback minute** before interpreting an apparent drop. Playback queries support a window of up to three hours.
+Playback uses completed one-minute buckets. Set `BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS` in the monitoring environment to control how often the gateway repeats a playback query (default 60, range 10–3600 seconds). For example, `120` lets the heartbeat panels refresh every 30 seconds while playback queries for the same live view reuse results for two minutes. Recreate the analytics service after changing the setting. The gateway queries on demand when Grafana requests data. Empty and incomplete buckets remain gaps. Compare the times in **Recent heartbeat receipts** and **Playback breakdowns → Latest playback minute** before interpreting an apparent drop. Playback queries support a window of up to three hours. Broadcast history and heartbeat log links open the full recorded run. Zoom in for playback analytics on longer runs. The quick link in the channel header keeps the last 30 minutes for an ended broadcast.
 
 ## Existing Grafana and rollback
 

@@ -336,3 +336,49 @@ it("rejects duplicate passthrough indices locally and only cancels a still-activ
 		screen.queryByRole("button", { name: "Cancel remediation" }),
 	).not.toBeInTheDocument();
 });
+
+it("distinguishes the generated file from failed verification and absent measurements", async () => {
+	const fail = {
+		...media,
+		status: "ERROR",
+		verification: {
+			verdict: "FAIL",
+			findings: 3,
+			loudness: [{ stream: 1, centiLufs: -2400 }],
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? OPERATOR_SESSION
+			: {
+					jobs: [
+						fail,
+						{ ...media, id: "no-report", status: "ERROR" },
+						{
+							...fail,
+							id: "unsealed",
+							verification: { ...fail.verification, verdict: "PASS" },
+						},
+						{
+							...media,
+							id: "processing-failure",
+							status: "ERROR",
+							outputQcJobId: null,
+						},
+					],
+				},
+	);
+	renderWithQuery(
+		<FileQcRemediationPanel id={id} audioIndexes={[1]} allowStart={false} />,
+	);
+	expect(await screen.findByText("Verification did not pass")).toBeVisible();
+	expect(screen.getByText("Output file created")).toBeVisible();
+	expect(screen.getByText("Audio 1 · -24.00 LUFS")).toBeVisible();
+	expect(screen.getByText("Verification QC · Fail · 3 findings")).toBeVisible();
+	expect(
+		screen.getAllByText("Verification incomplete or unmatched"),
+	).toHaveLength(2);
+	expect(screen.queryByText(/Verification QC · Pass/)).toBeNull();
+	expect(screen.getByText("Remediation failed.")).toBeVisible();
+	expect(screen.queryByText("Verification passed")).toBeNull();
+});

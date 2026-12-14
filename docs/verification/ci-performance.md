@@ -109,7 +109,7 @@ GUI and Offline media use the narrow HDR output cache described in
 source/patch/model/proof/helper inputs and architecture. Every hit validates the
 complete file census and checksums and reruns the current HDR proof. Application
 images still build from the current checkout or distributed source archive.
-The cache-free weekly source build remains in place.
+The weekly jobs compile from source. Only the SHA-256-verified test video can be reused, independently of both native builds.
 
 For both workflows, require two warm runs of the same source to complete within
 600 seconds, with their image builds within 420 seconds. Include restore, fresh

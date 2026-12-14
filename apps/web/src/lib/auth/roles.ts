@@ -75,6 +75,13 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
  */
 export const ROUTE_RULES: readonly RouteRule[] = [
 	{
+		prefix: "/api/encoding-jobs/[id]/output-access",
+		methods: ["GET", "HEAD"],
+		minRole: "OPERATOR",
+		reason:
+			"Checks the ACL of saved job outputs through the organization storage connection",
+	},
+	{
 		prefix: "/api/file-qc/jobs/[id]/findings/[findingId]/preview",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

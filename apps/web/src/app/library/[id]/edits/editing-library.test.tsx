@@ -17,6 +17,7 @@ vi.mock("@/lib/api", async (original) => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/lib/auth/use-role-access", () => ({
+	useRoleAccess: () => false,
 	useMutationAccess: () => canMutate,
 }));
 vi.mock("@/components/storage-picker", () => ({ StoragePicker: () => null }));

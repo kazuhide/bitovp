@@ -5789,8 +5789,11 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				"    runs-on: ubuntu-latest\n" +
 				"    timeout-minutes: 40\n" +
 				prepared +
+				MEDIA_SOURCE_CACHE +
 				"      - name: Build the whole worker image from the Dockerfile alone and validate the ten-second asset with it\n" +
-				'        run: pnpm test:media --state-file "$RUNNER_TEMP/bitovp-media-state.json"\n' +
+				"        run: pnpm test:media " +
+				MEDIA_SOURCE_ARGUMENT +
+				' --state-file "$RUNNER_TEMP/bitovp-media-state.json"\n' +
 				CLEANUP,
 		),
 	);
@@ -5798,7 +5801,8 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	// failure pass: the only condition is the one that removes what the image
 	// job made, whatever came of it.
 	assert.doesNotMatch(
-		weekly,
+		// Only the hash-pinned input clip is reusable. Both builds must be cold.
+		weekly.replace(MEDIA_SOURCE_CACHE, ""),
 		/--cache|--ffmpeg|build-context|actions\/cache|hashFiles|continue-on-error|^\s*(?:- )?needs:/m,
 	);
 	assert.deepEqual(weekly.match(/^\s*(?:- )?if:.*$/gm), [

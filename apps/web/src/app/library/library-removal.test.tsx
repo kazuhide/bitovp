@@ -38,6 +38,7 @@ vi.mock("@/lib/api", async (original) => ({
 	apiFetch: (...args: Parameters<typeof apiFetch>) => apiFetch(...args),
 }));
 vi.mock("@/lib/auth/use-role-access", () => ({
+	useRoleAccess: () => true,
 	useMutationAccess: () => true,
 }));
 vi.mock("./catalog-thumbnail", () => ({

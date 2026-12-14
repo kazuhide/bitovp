@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
 		| ((input: { signal: AbortSignal }) => Promise<unknown>),
 }));
 vi.mock("@/lib/auth/use-role-access", () => ({
+	useRoleAccess: () => state.canMutate,
 	useMutationAccess: () => state.canMutate,
 }));
 vi.mock("@/lib/i18n/context", () => ({
@@ -122,6 +123,10 @@ it.each([
 	expect(
 		screen.queryByRole("button", { name: "editing.saveDraft" }),
 	).not.toBeInTheDocument();
+	expect(screen.queryByText("editing.readOnly")).toBeNull();
+	expect(
+		screen.getByRole("link", { name: "Check settings and editing service" }),
+	).toHaveAttribute("href", "/settings/clip-editing");
 	expect(state.api).not.toHaveBeenCalled();
 });
 
@@ -158,11 +163,34 @@ it("keeps viewer history readable without granting cancellation", () => {
 	expect(
 		screen.getByRole("link", { name: "editing.preview" }),
 	).toBeInTheDocument();
+	expect(
+		screen.queryByRole("link", { name: "Check settings and editing service" }),
+	).toBeNull();
 	for (const button of screen.getAllByRole("button", {
 		name: "editing.cancel",
 	})) {
 		expect(button).toBeDisabled();
 		fireEvent.click(button);
 	}
+	expect(state.api).not.toHaveBeenCalled();
+});
+
+it("retries the exact failed preview without creating a new render", () => {
+	state.project.currentRevisionId = "old-revision";
+	render(<EditorClient id="project" historyOnly />);
+	const video = screen.getByLabelText("editing.preview");
+	fireEvent.error(video);
+	expect(screen.getByRole("alert", { hidden: true })).toHaveTextContent(
+		"editing.autoPortrait.videoError",
+	);
+	fireEvent.click(
+		screen.getByRole("button", { name: "playback.retry", hidden: true }),
+	);
+	expect(screen.getByLabelText("editing.preview")).not.toBe(video);
+	expect(screen.getByLabelText("editing.preview")).toHaveAttribute(
+		"src",
+		"/stored/preview",
+	);
+	expect(screen.queryByRole("alert", { hidden: true })).toBeNull();
 	expect(state.api).not.toHaveBeenCalled();
 });

@@ -14,9 +14,14 @@ export default function SettingsPage() {
 	const build = getWebBuildInfo();
 	return (
 		<>
+			<BuildInfoPanel
+				version={build.version}
+				commit={build.commit}
+				previousCommit={build.previousCommit}
+				deployedAt={build.deployedAt}
+			/>
 			<SettingsAreas />
 			<PlatformRedisMemory />
-			<BuildInfoPanel version={build.version} commit={build.commit} />
 		</>
 	);
 }

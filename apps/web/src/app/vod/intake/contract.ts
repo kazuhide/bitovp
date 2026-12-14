@@ -1,4 +1,5 @@
 import type {
+	WorkOrderAccess,
 	WorkOrderEstimate,
 	WorkOrderFormat,
 	WorkOrderMapping,
@@ -16,6 +17,7 @@ export type WorkOrderPreviewRequest = {
 	mapping?: WorkOrderMapping;
 	defaultTemplateId?: string;
 	seed: string;
+	testBatch?: true;
 	aisaSelection: "OFF" | "FLAGGED" | "ALL";
 	pricing: WorkOrderPricing;
 };
@@ -26,9 +28,11 @@ export type WorkOrderPreviewRow = {
 	template: string;
 	priority: number | null;
 	aisa: boolean;
+	testLabel?: boolean;
 	regions: string[];
 	outputPrefix?: string;
 	destinations?: string[];
+	outputAccess?: WorkOrderAccess[];
 	operationCount?: number;
 	estimate?: WorkOrderEstimate;
 	durationSeconds?: number;

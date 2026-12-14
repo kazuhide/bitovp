@@ -2,4 +2,4 @@
 services:
   grafana:
     volumes:
-      - ./vod-dashboards:/var/lib/bitovp/dashboards/vod:ro
+      - ${GRAFANA_VOD_DASHBOARD_DIR:-./vod-dashboards}:/var/lib/bitovp/dashboards/vod:ro

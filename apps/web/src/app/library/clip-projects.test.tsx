@@ -20,6 +20,7 @@ function project(id: string): EditingProjectSummary {
 		variant: "PORTRAIT",
 		archived: false,
 		updatedAt: "2026-11-05T01:00:00Z",
+		firstSourceInUs: 12_340_000,
 		draftRevision: 3,
 		currentRevisionId: "revision",
 		currentRevisionMatchesDraft: true,
@@ -117,6 +118,7 @@ it("links directly to the last successful export when a new export fails", async
 	expect(
 		within(section).getByRole("link", { name: "Alternative two" }),
 	).toHaveAttribute("href", "/library/edits/two");
+	expect(within(section).getByText("1 with an export")).toBeVisible();
 	expect(within(section).queryByText("Failed")).not.toBeInTheDocument();
 	expect(within(section).getByText("Earlier version")).toBeVisible();
 	expect(
@@ -126,7 +128,12 @@ it("links directly to the last successful export when a new export fails", async
 		within(section).queryByRole("link", { name: "Download MP4" }),
 	).not.toBeInTheDocument();
 	for (const row of within(section).getAllByRole("listitem")) {
-		expect(row.querySelector("time")).toBeNull();
+		expect(row.querySelector("time")).toHaveAttribute(
+			"datetime",
+			"2026-11-05T01:00:00Z",
+		);
+		expect(row).toHaveTextContent("First shot at 00:00:12.340");
+		expect(row).toHaveTextContent(/#(one|two)/);
 		expect(row.querySelector("[data-clip-thumbnail]")).not.toBeNull();
 	}
 	expect(

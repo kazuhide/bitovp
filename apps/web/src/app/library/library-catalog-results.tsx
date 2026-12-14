@@ -1,5 +1,6 @@
 "use client";
 
+import { isLibraryFileKind } from "@bitovp/core";
 import { FileText } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
@@ -16,11 +17,19 @@ const clipCounts = {
 		drafts: (count: number) =>
 			`${count} clip ${count === 1 ? "draft" : "drafts"}`,
 		unavailable: "Export count unavailable",
+		analyzed: "Analyzed",
+		boxes: "Boxes · confirm framing in preview",
+		fileRequired: "Boxes need a matching MP4 or WebM",
+		noBoxes: "No rectangle data",
 	},
 	ja: {
 		exported: (count: number) => `書き出し済み ${count}件`,
 		drafts: (count: number) => `クリップ案 ${count}件`,
 		unavailable: "書き出し件数を取得できません",
+		analyzed: "解析済み",
+		boxes: "矩形あり・再生時に画角を確認",
+		fileRequired: "矩形表示には同じ画角の MP4 / WebM が必要",
+		noBoxes: "矩形データなし",
 	},
 };
 
@@ -57,10 +66,8 @@ export function LibraryCatalogResults({
 		>
 			{assets.map((item) => {
 				const { clipProjectCount, clipExportCount, singleClipExport } = item;
-				const draftCount =
-					clipProjectCount !== undefined && clipExportCount !== undefined
-						? clipProjectCount - clipExportCount
-						: 0;
+				const { sceneCount, formats, analysisVersion, hasSubjectBoxes } =
+					item.catalogMetadata;
 				const href = `/library/${encodeURIComponent(item.id)}`;
 				const exportHref =
 					clipExportCount === 1 && singleClipExport
@@ -127,11 +134,28 @@ export function LibraryCatalogResults({
 										<span>{t("library.noPlaybackMetadata")}</span>
 									)}
 									{item.locale !== "und" && <span>{item.locale}</span>}
-									{draftCount > 0 && <span>{copy.drafts(draftCount)}</span>}
-									{item.catalogMetadata.sceneCount !== undefined && (
+									{clipProjectCount !== undefined && clipProjectCount > 0 && (
+										<span>{copy.drafts(clipProjectCount)}</span>
+									)}
+									{sceneCount !== undefined && (
+										<span className="break-words">
+											{copy.analyzed}
+											{analysisVersion ? ` · AISA ${analysisVersion}` : ""}
+										</span>
+									)}
+									{hasSubjectBoxes !== undefined && (
+										<span>
+											{hasSubjectBoxes
+												? formats.some(isLibraryFileKind)
+													? copy.boxes
+													: copy.fileRequired
+												: copy.noBoxes}
+										</span>
+									)}
+									{sceneCount !== undefined && (
 										<span>
 											{t("library.sceneCount", {
-												count: item.catalogMetadata.sceneCount,
+												count: sceneCount,
 											})}
 										</span>
 									)}

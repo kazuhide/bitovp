@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
 import { useRestoreOperationListRow } from "@/components/operation-list-navigation";
+import { OperationsScope } from "@/components/operations-scope";
 import { useDocumentOrganization } from "@/components/providers";
 import {
 	ResizableTable,
@@ -47,6 +48,7 @@ import {
 	readOperationListReturn,
 	recordOperationListOpen,
 } from "@/lib/operation-list-return";
+import type { OperationsFilter } from "@/lib/operations-filter";
 
 // The status contract lives in a UI-free module (`lib/job-status`) because the
 // server routes gate on the SAME `isActiveJobStatus`; re-exported here so every
@@ -148,7 +150,11 @@ function readStoredColumns(): Set<ColumnKey> {
 	}
 }
 
-export function JobsClient() {
+export function JobsClient({
+	operations,
+}: {
+	operations?: OperationsFilter;
+} = {}) {
 	const qcVmafEnabled = useQcVmafEnabled();
 	const { t } = useT();
 	const organizationId = useDocumentOrganization();
@@ -197,9 +203,9 @@ export function JobsClient() {
 
 	const jobs = useInfiniteQuery({
 		// Filters are part of the key so changing them refetches from page 1.
-		queryKey: ["encoding-jobs", { status, qc, label }],
+		queryKey: ["encoding-jobs", { status, qc, label, operations }],
 		queryFn: ({ pageParam }) => {
-			const params = new URLSearchParams();
+			const params = new URLSearchParams(operations);
 			if (pageParam) {
 				params.set("cursor", pageParam);
 			}
@@ -235,7 +241,14 @@ export function JobsClient() {
 			"vod",
 			organizationId,
 			id,
-			{ status, qc, label },
+			{
+				status,
+				qc,
+				label,
+				...(operations
+					? { scope: new URLSearchParams(operations).toString() }
+					: {}),
+			},
 			pageCount,
 		);
 
@@ -423,6 +436,9 @@ export function JobsClient() {
 					</div>
 				</RoleAccess>
 			</header>
+			{operations ? (
+				<OperationsScope filter={operations} unavailable={jobs.isError} />
+			) : null}
 
 			<div className="mt-6 flex flex-wrap items-center gap-3">
 				<div className="flex items-center gap-2 text-xs text-zinc-400">
@@ -876,7 +892,7 @@ export function JobsClient() {
 									) : null}
 								</tr>
 							))}
-							{!jobs.isLoading && items.length === 0 ? (
+							{jobs.isSuccess && items.length === 0 ? (
 								<tr>
 									<td
 										colSpan={columns.length}
@@ -885,7 +901,7 @@ export function JobsClient() {
 										{/* review-202 I1: qc was missing here while the
 										    Clear-filters predicate had it — a QC-only filter
 										    with zero matches claimed the account was empty. */}
-										{status || qc || label
+										{operations || status || qc || label
 											? t("jobs.noMatches")
 											: t("jobs.emptyHint")}
 									</td>

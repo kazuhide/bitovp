@@ -92,6 +92,48 @@ afterEach(() => {
 });
 
 describe("JobsClient", () => {
+	it("retains the dashboard cohort across pages and offers a clear link", async () => {
+		const cursor = job().id;
+		apiFetch.mockImplementation(async (input: string) =>
+			input.includes("cursor=")
+				? { items: [] }
+				: { items: [job()], nextCursor: cursor },
+		);
+		const operations = {
+			ops: "priority",
+			opFrom: "1735689600000",
+			opTo: "1735691400000",
+			opFilter: "90",
+			opSample: "exclude",
+		} as const;
+		wrap(<JobsClient operations={operations} />, "ja");
+		expect(await screen.findByText(/投入優先度 90/)).toBeVisible();
+		expect(screen.getByText("test ラベルを除く")).toBeVisible();
+		expect(
+			screen.getByRole("link", { name: "運用画面の条件を解除" }),
+		).toHaveAttribute("href", "/vod/jobs");
+		await waitFor(() =>
+			expect(
+				apiFetch.mock.calls.some(
+					([input]) =>
+						input === `/api/encoding-jobs?${new URLSearchParams(operations)}`,
+				),
+			).toBe(true),
+		);
+		const user = userEvent.setup();
+		await user.click(
+			await screen.findByRole("button", { name: "さらに読み込む" }),
+		);
+		await waitFor(() =>
+			expect(
+				apiFetch.mock.calls.some(
+					([input]) =>
+						input ===
+						`/api/encoding-jobs?${new URLSearchParams({ ...operations, cursor })}`,
+				),
+			).toBe(true),
+		);
+	});
 	it("offers output comparison for three finished jobs", async () => {
 		const jobs = [1, 2, 3].map((n) =>
 			job({

@@ -256,6 +256,10 @@ ORDER BY r."projectId", r.generation DESC, r."createdAt" DESC, r.id DESC`;
 					};
 				}
 				const success = summary(successful.get(row.id));
+				// A single source timestamp cannot describe simultaneous opening layers.
+				const clips = !exportedOnly && draft.success ? draft.data.clips : [];
+				const start = Math.min(...clips.map((clip) => clip.timelineStartFrame));
+				const first = clips.filter((clip) => clip.timelineStartFrame === start);
 				return {
 					id: row.id,
 					contentId: row.contentId,
@@ -270,6 +274,9 @@ ORDER BY r."projectId", r.generation DESC, r."createdAt" DESC, r.id DESC`;
 						? editingDurationFrames(draft.data)
 						: null,
 					fps: draft.success ? draft.data.fps : null,
+					...(first.length === 1
+						? { firstSourceInUs: first[0]?.sourceInUs }
+						: {}),
 					thumbnail:
 						draft.success && !exportedOnly
 							? editingThumbnailReference(

@@ -31,6 +31,10 @@ import {
 	CREATE_REQUEST_NOT_FOUND,
 	CREATE_SESSION_HEADER,
 } from "@/lib/creation-submission-contract";
+import {
+	operationsListPath,
+	parseOperationsFilter,
+} from "@/lib/operations-filter";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
 import {
@@ -52,6 +56,10 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import {
+	operationsAllowed,
+	operationsJobs,
+} from "@/lib/server/operations-filter";
 import {
 	recordUnrestrictedEgress,
 	resolveAzureDeliveryPlan,
@@ -210,13 +218,20 @@ export async function GET(req: Request) {
 	};
 	try {
 		const ctx = await getServerContext();
-		const rows = await ctx.prisma.encodingJob.findMany({
-			where,
-			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-			take: limit + 1,
-			...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-			select: { ...LIST_SELECT, fileQcPublicationPhase: true },
-		});
+		const scope = parseOperationsFilter(url.searchParams);
+		if (scope === null || (scope && operationsListPath(scope) !== "/vod/jobs"))
+			return jsonError(400, "Invalid dashboard selection");
+		if (scope && !operationsAllowed(ctx.tenant?.organizationId))
+			return jsonError(403, "Dashboard organization unavailable");
+		const rows = scope
+			? await operationsJobs(ctx.prisma, scope, parsed.data)
+			: await ctx.prisma.encodingJob.findMany({
+					where,
+					orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+					take: limit + 1,
+					...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+					select: { ...LIST_SELECT, fileQcPublicationPhase: true },
+				});
 		const items = rows
 			.slice(0, limit)
 			.map(({ fileQcPublicationPhase, ...row }) => ({
@@ -227,9 +242,11 @@ export async function GET(req: Request) {
 					ctx.tenant,
 				),
 				// Projection, not the whole verdict (review-202 N3).
-				qcVerdict: row.qcVerdict
-					? { pass: (row.qcVerdict as { pass?: unknown }).pass === true }
-					: null,
+				qcVerdict:
+					typeof (row.qcVerdict as { pass?: unknown } | null)?.pass ===
+					"boolean"
+						? { pass: (row.qcVerdict as { pass: boolean }).pass }
+						: null,
 			}));
 		return NextResponse.json({
 			items,

@@ -63,6 +63,7 @@ const FLOOR = [
 	"/vod/jobs",
 	"/live",
 	"/live/feeders",
+	"/qc/files",
 	"/qc",
 	"/library",
 	"/presets",
@@ -76,6 +77,7 @@ const EXPECTED: Record<UserRole, string[]> = {
 		"/vod/jobs",
 		"/live",
 		"/live/feeders",
+		"/qc/files",
 		"/qc",
 		"/library",
 		"/storage",
@@ -87,6 +89,7 @@ const EXPECTED: Record<UserRole, string[]> = {
 		"/vod/jobs",
 		"/live",
 		"/live/feeders",
+		"/qc/files",
 		"/qc",
 		"/library",
 		"/storage",
@@ -96,7 +99,7 @@ const EXPECTED: Record<UserRole, string[]> = {
 };
 
 function withFlag(hrefs: string[], qcVmaf: boolean): string[] {
-	return hrefs.filter((href) => qcVmaf || href !== "/qc");
+	return hrefs.filter((href) => qcVmaf || !href.startsWith("/qc"));
 }
 
 function renderShell(locale: Locale = "en", qcVmaf = true) {
@@ -152,6 +155,21 @@ async function bothShellsOnceResolved(anchor: string | RegExp) {
  * mobile sheet are both in the DOM, and each is read inside its own root.
  */
 describe("NavList role filter", () => {
+	it.each([
+		"/qc/files",
+		"/qc/files/report",
+		"/qc/profiles",
+	])("marks only File QC on %s", async (path) => {
+		pathname = path;
+		apiFetch.mockResolvedValue(usersSession("VIEWER"));
+		renderShell();
+		await screen.findAllByText("Alice · VIEWER");
+		for (const root of [desktopColumn(), await openSheet()]) {
+			const active = root.querySelectorAll('a[aria-current="page"]');
+			expect(active).toHaveLength(1);
+			expect(active[0]).toHaveAttribute("href", "/qc/files");
+		}
+	});
 	it("uses one Templates destination in desktop and mobile navigation", async () => {
 		pathname = "/presets";
 		apiFetch.mockResolvedValue(usersSession("VIEWER"));

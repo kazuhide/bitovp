@@ -58,10 +58,12 @@ def time_ms(bound):
 def verify_lean(container, checker, read):
     clocks = ('(extract(epoch FROM "createdAt") * 1000)::bigint AS "submitted", '
               '(extract(epoch FROM "finishedAt") * 1000)::bigint AS "finished"')
-    jobs = source_fixture(container, "EncodingJob", clocks + """, status,
+    jobs = source_fixture(container, "EncodingJob", clocks + """, status, labels,
         plan #> '{bitmovin,schedulingPriority}' AS "priority", "qcVerdict"->'pass' AS "vmafPass"
     """)
-    checks = source_fixture(container, "FileQcJob", clocks + ", direction, status, verdict")
+    checks = source_fixture(container, "FileQcJob", clocks + """, direction, status, verdict,
+        (SELECT j.labels FROM public."EncodingJob" j WHERE j.id="FileQcJob"."encodingJobId"
+         AND j."organizationId"="FileQcJob"."organizationId") AS "parentLabels" """)
     usage = source_fixture(container, "UsageDailyStatistic", """
         "bitmovinAccountId" AS "accountId", date::text AS "usageDay", kind,
         (extract(epoch FROM date::timestamp) * 1000)::bigint AS "dayStartMs",
@@ -69,22 +71,24 @@ def verify_lean(container, checker, read):
         breakdown -> 'encodingClasses' AS "encodingClasses"
     """)
     billing_days = [f"2025-01-{day:02}" for day in range(1, 11)]
-    for start, end, target in [
-        (START, END, "900"),
-        (START, END, "3600"),
-        (START, END, "invalid'"),
-        ("'2025-01-02T00:00:00Z'::timestamptz", "'2025-01-02T00:10:00Z'::timestamptz", "900"),
+    for start, end, target, sample in [
+        (START, END, "900", "all"),
+        (START, END, "900", "exclude"),
+        (START, END, "900", "only"),
+        (START, END, "3600", "all"),
+        (START, END, "invalid'", "all"),
+        ("'2025-01-02T00:00:00Z'::timestamptz", "'2025-01-02T00:10:00Z'::timestamptz", "900", "all"),
     ]:
         source = {"schemaVersion": 1, "organizationActive": True,
                   "fromMs": time_ms(start), "toMs": time_ms(end),
-                  "targetSeconds": target, "account": ACCOUNT, "billingDays": billing_days}
+                  "targetSeconds": target, "testJobs": sample, "account": ACCOUNT, "billingDays": billing_days}
         want = run_lean(checker, source, {"jobs": jobs, "checks": checks, "usage": usage})
 
-        bills = read("Recorded encoding billable minutes", end=BILLING_END, exact=True)
+        bills = read("Recorded encoding billable minutes", end=BILLING_END, sample=sample, exact=True)
         assert [r["Billable minutes"] for r in bills] == want["billableMinutes"]
 
         def scoped(panel):
-            return read(panel, start=start, end=end, target=target)
+            return read(panel, start=start, end=end, target=target, sample=sample)
 
         assert scoped("VOD jobs submitted") == [{"Jobs": want["submitted"]}]
         assert scoped("VOD jobs finished") == [{"Jobs": want["finished"]}]
@@ -111,7 +115,7 @@ def verify_lean(container, checker, read):
                 "Pass rate": (expected["passed"] + expected["warnings"]) / expected["observed"]
                 if expected["observed"] else None,
             }, (actual, expected)
-    print("Lean and PostgreSQL agree on four cohorts, success, priority percentiles, target, QC coverage and observed billing days.")
+    print("Lean and PostgreSQL agree on six cohorts including test label filters, success, priority percentiles, target, QC coverage and observed billing days.")
 
 
 def verify(container):
@@ -124,11 +128,17 @@ def verify(container):
     assert OTHER_ACCOUNT not in {r["__value"] for r in accounts}
     sql = {p["title"]: p["targets"][0]["rawSql"] for p in dashboard["panels"]}
 
-    def read(title, start=START, end=END, account=ACCOUNT, target="900", *, exact=False):
-        return query(container, sql[title], {"account": account, "slaSeconds": target}, end=end, start=start,
+    def read(title, start=START, end=END, account=ACCOUNT, target="900", *, exact=False, sample="all"):
+        return query(container, sql[title], {"account": account, "slaSeconds": target, "testJobs": sample}, end=end, start=start,
                      parse_float=Decimal if exact else None)
 
     assert read("VOD jobs submitted") == [{"Jobs": 13}]
+    assert read("VOD jobs submitted", sample="exclude") == [{"Jobs": 12}]
+    assert read("VOD jobs submitted", sample="only") == [{"Jobs": 1}]
+    assert read("VOD jobs submitted", sample="invalid'") == [{"Jobs": None}]
+    assert read("QC verdict coverage", sample="only")[1]["Cohort"] == 1
+    assert read("QC verdict coverage", sample="exclude")[1]["Cohort"] == 2
+    assert read("QC verdict coverage", sample="invalid'") == []
     assert read("VOD jobs finished") == [{"Jobs": 6}]
     assert read("VOD job success rate") == [{"Success rate": 0.8}]
     point, = read("VOD activity by UTC day")
@@ -156,6 +166,10 @@ def verify(container):
     assert [r["Billable minutes"] for r in receipts] == [None, None, 0, None, -2.5, None, None, None, 0, 14]
     by_day = {r["UTC day"]: r for r in receipts}
     assert by_day["2025-01-05"]["Fetched (UTC)"] is None
+    assert by_day["2025-01-05"]["Evidence"] == "Not fetched"
+    assert by_day["2025-01-03"]["Evidence"] == "Minutes unverified"
+    assert by_day["2025-01-02"]["Evidence"] == "Recorded zero"
+    assert by_day["2025-01-01"]["Evidence"] == "Recorded"
     assert all(by_day[date]["Fetched (UTC)"] for date in ("2025-01-03", "2025-01-04", "2025-01-08",
                                                         "2025-01-09", "2025-01-10"))
     print("Confirmed exact signed cancellation and withheld missing or inconsistent billing provenance.")

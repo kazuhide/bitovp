@@ -4,27 +4,36 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { AudioLines } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { OperationsScope } from "@/components/operations-scope";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
+import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import type { OperationsFilter } from "@/lib/operations-filter";
 import { AdmReview } from "./adm-review";
 import { FileQcState } from "./file-qc-badges";
 import { type FileQcListItem, isActiveFileQcStatus } from "./file-qc-shared";
 
 export type FileQcJobPage = { items: FileQcListItem[]; nextCursor?: string };
 
-export function FileQcClient() {
+export function FileQcClient({
+	operations,
+}: {
+	operations?: OperationsFilter;
+} = {}) {
 	const { t } = useT();
+	const canStart = useMutationAccess("qc.files.start");
 	const [inspectAdm, toggleAdm] = useState(false);
 	const jobs = useInfiniteQuery({
-		queryKey: ["file-qc-jobs"],
-		queryFn: ({ pageParam }) =>
-			apiFetch<FileQcJobPage>(
-				pageParam
-					? `/api/file-qc/jobs?cursor=${encodeURIComponent(pageParam)}`
-					: "/api/file-qc/jobs",
-			),
+		queryKey: operations ? ["file-qc-jobs", operations] : ["file-qc-jobs"],
+		queryFn: ({ pageParam }) => {
+			const params = new URLSearchParams(operations);
+			if (pageParam) params.set("cursor", pageParam);
+			return apiFetch<FileQcJobPage>(
+				params.size ? `/api/file-qc/jobs?${params}` : "/api/file-qc/jobs",
+			);
+		},
 		initialPageParam: "",
 		getNextPageParam: (page) => page.nextCursor,
 		refetchInterval: (query) =>
@@ -35,6 +44,7 @@ export function FileQcClient() {
 				: false,
 	});
 	const rows = jobs.data?.pages.flatMap((page) => page.items) ?? [];
+	const empty = !operations && jobs.isSuccess && rows.length === 0;
 	return (
 		<section className="space-y-4">
 			<header className="flex flex-wrap items-center justify-between gap-3">
@@ -47,27 +57,31 @@ export function FileQcClient() {
 					</h1>
 				</div>
 				<div className="flex flex-wrap gap-2">
-					<Button
-						variant="secondary"
-						size="sm"
-						aria-expanded={inspectAdm}
-						onClick={() => toggleAdm((value) => !value)}
-					>
-						<AudioLines aria-hidden size={15} />
-						{t("fileQc.adm.title")}
-					</Button>
+					{!empty ? (
+						<Button
+							variant="secondary"
+							size="sm"
+							aria-expanded={inspectAdm}
+							onClick={() => toggleAdm((value) => !value)}
+						>
+							<AudioLines aria-hidden size={15} />
+							{t("fileQc.adm.title")}
+						</Button>
+					) : null}
 					<Link
 						className={buttonVariants({ variant: "secondary", size: "sm" })}
 						href="/qc/profiles"
 					>
 						{t("fileQc.profiles.title")}
 					</Link>
-					<Link
-						className={buttonVariants({ variant: "secondary", size: "sm" })}
-						href="/storage"
-					>
-						{t("fileQc.browse")}
-					</Link>
+					{!empty && canStart ? (
+						<Link
+							className={buttonVariants({ variant: "secondary", size: "sm" })}
+							href="/storage"
+						>
+							{t("fileQc.browse")}
+						</Link>
+					) : null}
 					<Button
 						variant="ghost"
 						size="sm"
@@ -78,6 +92,36 @@ export function FileQcClient() {
 					</Button>
 				</div>
 			</header>
+			{operations ? (
+				<OperationsScope
+					filter={operations}
+					unavailable={jobs.isError}
+					empty={jobs.isSuccess && !rows.length}
+				/>
+			) : null}
+			{empty ? (
+				<div className="space-y-3 rounded-md border border-zinc-800 p-4">
+					<p className="text-zinc-400 text-sm">{t("fileQc.empty")}</p>
+					<div className="grid max-w-xl gap-2 sm:grid-cols-2">
+						{canStart ? (
+							<Link
+								className={buttonVariants({ variant: "secondary" })}
+								href="/storage"
+							>
+								{t("fileQc.workflow.openVideo")}
+							</Link>
+						) : null}
+						<Button
+							variant="secondary"
+							aria-expanded={inspectAdm}
+							onClick={() => toggleAdm((value) => !value)}
+						>
+							<AudioLines aria-hidden size={15} />
+							{t("fileQc.workflow.openWav")}
+						</Button>
+					</div>
+				</div>
+			) : null}
 			{inspectAdm ? <AdmReview /> : null}
 			{jobs.isError ? (
 				<p role="alert" className="text-red-300 text-sm">
@@ -88,9 +132,6 @@ export function FileQcClient() {
 				<p role="status" className="text-zinc-400 text-sm">
 					{t("common.loading")}
 				</p>
-			) : null}
-			{jobs.isSuccess && rows.length === 0 ? (
-				<p className="text-zinc-400 text-sm">{t("fileQc.empty")}</p>
 			) : null}
 			{rows.length > 0 ? (
 				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">

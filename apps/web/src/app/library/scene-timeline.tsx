@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { InfoHint } from "@/components/ui/info-hint";
 import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
+import { markerTime } from "./analysis-time";
 import { SceneNavigator } from "./scene-navigator";
 
 const tensionStyles: Record<string, { height: number; color: string }> = {
@@ -20,12 +21,6 @@ const sceneTypes: Record<string, string> = {
 	BREAK_BUMPER: "bg-amber-950",
 	PREVIEW_THIS_TITLE: "bg-purple-950",
 };
-export function clockTime(seconds: number) {
-	return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60)
-		.toString()
-		.padStart(2, "0")}`;
-}
-
 // Follow horizontally inside this strip only; never pull the page or focused reader.
 function useFollow(active: string | number | undefined) {
 	const ref = useRef<HTMLDivElement>(null);
@@ -117,8 +112,8 @@ export function SceneTimeline({
 											aria-current={active}
 											data-ad-opportunity={ad}
 											onClick={() => onSeek(scene.startInSeconds)}
-											aria-label={`${clockTime(scene.startInSeconds)} · ${scene.title || scene.type} · ${t("library.adOpportunity")}: ${score ?? t("library.unreported")}`}
-											title={`${scene.title}\n${scene.type} · ${clockTime(scene.startInSeconds)}–${clockTime(scene.endInSeconds)}\n${tension ?? t("library.unreported")} · ${scene.content?.dynamics?.pacing ?? ""}\n${scene.adOpportunityInformation?.reason ?? ""}`}
+											aria-label={`${markerTime(scene.startInSeconds)} · ${scene.title || scene.type} · ${t("library.adOpportunity")}: ${score ?? t("library.unreported")}`}
+											title={`${scene.title}\n${scene.type} · ${markerTime(scene.startInSeconds)}–${markerTime(scene.endInSeconds)}\n${tension ?? t("library.unreported")} · ${scene.content?.dynamics?.pacing ?? ""}\n${scene.adOpportunityInformation?.reason ?? ""}`}
 											className={`min-w-0 flex-1 overflow-hidden rounded border text-left focus-visible:outline-2 focus-visible:outline-emerald-400 ${active ? "border-emerald-400" : "border-zinc-800"}`}
 										>
 											<span
@@ -210,7 +205,7 @@ export function SceneTimeline({
 								className={`w-40 shrink-0 rounded-md border p-2 text-left focus-visible:outline-2 focus-visible:outline-emerald-400 ${shotIndex === i ? "border-emerald-500 bg-emerald-950/30" : "border-zinc-800 bg-zinc-900"}`}
 							>
 								<span className="font-mono text-xs text-emerald-300">
-									{clockTime(shot.startInSeconds)}
+									{markerTime(shot.startInSeconds)}
 								</span>
 								<span className="mt-1 line-clamp-2 text-xs text-zinc-300">
 									{shot.detailedDescription || "—"}

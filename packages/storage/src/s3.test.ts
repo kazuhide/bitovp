@@ -35,6 +35,10 @@ vi.mock("@aws-sdk/client-s3", () => ({
 		readonly kind = "ListObjectsV2";
 		constructor(readonly input: Record<string, unknown>) {}
 	},
+	GetObjectAclCommand: class {
+		readonly kind = "GetObjectAcl";
+		constructor(readonly input: Record<string, unknown>) {}
+	},
 	GetObjectCommand: class {
 		readonly kind = "GetObject";
 		middlewareStack = { addRelativeTo: vi.fn() };
@@ -66,6 +70,37 @@ beforeEach(() => {
 const credentials = { accessKeyId: "a", secretAccessKey: "s" };
 
 describe("createS3Browser", () => {
+	it("reports object grants without inferring privacy from missing fields or extra grantees", async () => {
+		const browser = createS3Browser({ credentials, region: "us-east-1" });
+		const owner = {
+			Grantee: { Type: "CanonicalUser", ID: "owner" },
+			Permission: "FULL_CONTROL",
+		};
+		const group = {
+			Grantee: {
+				Type: "Group",
+				URI: "http://acs.amazonaws.com/groups/global/AllUsers",
+			},
+			Permission: "READ",
+		};
+		const read = () =>
+			browser.readObjectAcl?.({ bucket: "media", key: "out.mp4" });
+		for (const [reply, result] of [
+			[{ Owner: { ID: "owner" }, Grants: [owner] }, "OWNER_ONLY"],
+			[{ Owner: { ID: "owner" }, Grants: [owner, group] }, "PUBLIC_READ"],
+			[{ Owner: { ID: "another" }, Grants: [owner] }, "OTHER_GRANTS"],
+			[{ Grants: [owner] }, "UNKNOWN"],
+			[{ Grants: [] }, "UNKNOWN"],
+		] as const) {
+			send.mockResolvedValueOnce(reply);
+			expect(await read()).toBe(result);
+		}
+		expect(send.mock.calls[0]?.[0]).toMatchObject({
+			kind: "GetObjectAcl",
+			input: { Bucket: "media", Key: "out.mp4" },
+		});
+	});
+
 	it("opts readiness clients into a request timeout and one attempt only", () => {
 		createS3Browser({ credentials, region: "us-east-1", readTimeoutMs: 5000 });
 		expect(clientConfigs[0]).toMatchObject({

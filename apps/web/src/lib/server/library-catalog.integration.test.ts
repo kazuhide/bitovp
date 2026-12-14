@@ -1113,6 +1113,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 								{
 									id: randomUUID(),
 									title: text,
+									shots: [{ mainSubjects: [{ box2d: [15, 25, 30, 36] }] }],
 									startInSeconds: 1,
 									endInSeconds: 9,
 								},
@@ -1148,6 +1149,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					formats: ["HLS"],
 					duration: 60,
 					sceneCount: 1,
+					analysisVersion: "synthetic",
+					hasSubjectBoxes: true,
 				});
 				expect(result.items[0]?.catalogPreview?.time).toBeCloseTo(3.4);
 			}

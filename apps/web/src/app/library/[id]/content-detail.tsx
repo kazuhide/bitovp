@@ -7,6 +7,7 @@ import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { LibrarySceneSelection } from "@/lib/library-scenes";
+import { ClipAvailability } from "../clip-availability";
 import { ContentClipPanel } from "../content-clip-panel";
 import { ContentRemovalAction } from "../content-removal-action";
 import { FinishedClips } from "../finished-clips";
@@ -170,6 +171,10 @@ function ContentDetailView({
 							)}
 						</div>
 					</header>
+					{!clipEditingAvailable &&
+						!usesVodClipping &&
+						!query.data.archived &&
+						!query.data.parent && <ClipAvailability />}
 					{freshSelectionRead &&
 						initialScene &&
 						!validSelection &&

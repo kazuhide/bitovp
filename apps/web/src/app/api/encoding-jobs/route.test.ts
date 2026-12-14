@@ -753,6 +753,44 @@ describe("GET /api/encoding-jobs", () => {
 		expect(args.where).toEqual({});
 	});
 
+	it("guards drill-downs against unavailable scope and preserves decimal priority filtering and projection", async () => {
+		const url =
+			"http://test/api/encoding-jobs?ops=priority&opFilter=90&opSample=exclude&opFrom=1735689600000&opTo=1735691400000";
+		vi.stubEnv("GRAFANA_BITOVP_ORG_ID", "other");
+		try {
+			expect((await GET(new Request(url))).status).toBe(403);
+			expect((await GET(new Request(`${url}&opFilter=91`))).status).toBe(400);
+			expect(queryRaw).not.toHaveBeenCalled();
+			vi.stubEnv("GRAFANA_BITOVP_ORG_ID", "org");
+			queryRaw.mockResolvedValueOnce([
+				{
+					id: "1",
+					name: "job",
+					status: "FINISHED",
+					qcVerdict: { pass: "true" },
+				},
+			]);
+			const response = await GET(new Request(url));
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({
+				items: [{ id: "1", qcVerdict: null }],
+			});
+			const sql = queryRaw.mock.calls[0]
+				?.slice(1)
+				.find(
+					(v) =>
+						typeof v === "object" &&
+						v !== null &&
+						"sql" in v &&
+						String(v.sql).includes("trunc"),
+				);
+			expect(sql).toMatchObject({ values: [90] });
+			expect(findMany).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("filters by status and label and composes with the cursor", async () => {
 		findMany.mockResolvedValueOnce([]);
 		const cursor = "00000000-0000-4000-8000-0000000000ff";

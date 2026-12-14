@@ -37,7 +37,6 @@ export function EditingLibraryClient({
 	clipEditingAvailable?: boolean;
 	showMethod?: boolean;
 }) {
-	const { t } = useT();
 	return clipEditingAvailable ? (
 		<EditingLibraryView
 			key={contentId}
@@ -47,10 +46,12 @@ export function EditingLibraryClient({
 	) : (
 		<div className="space-y-4">
 			{showMethod && <ClipMethodBadge method="LOCAL" />}
-			<p className="text-sm text-zinc-400">
-				{t("clipDiagnostics.unavailable")}
-			</p>
-			<ClipProjects contentId={contentId} readOnly showCreate={false} />
+			<ClipProjects
+				contentId={contentId}
+				readOnly
+				showCreate={false}
+				clipEditingAvailable={false}
+			/>
 		</div>
 	);
 }

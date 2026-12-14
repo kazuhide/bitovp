@@ -8,6 +8,7 @@ import {
 	workOrderBaseMilliMinutes,
 	workOrderBitrateMultiplierPercent,
 	workOrderPolicyProblems,
+	workOrderAccessAllowed,
 } from "../../../packages/core/src/work-order/index";
 
 type Case = {
@@ -61,6 +62,8 @@ test("Lean and TypeScript agree on work order policy, quantity, and bundle bound
 			{ aisaBilling: "CONTRACT", monthlyRepeats: 1, paygAisaAllowanceMinutes: 0 },
 		);
 		return {
+			aclChecks: [false,true].flatMap((capable)=>[false,true].flatMap((privateAcl)=>
+				[false,true].map((strict)=>workOrderAccessAllowed(capable,privateAcl,strict)))),
 			problems: workOrderPolicyProblems(fixture, new Set(fixture.allowed)),
 			allMs: scenarios.all.inputMinutes === null ? null : Math.round(scenarios.all.inputMinutes * 60_000),
 			flaggedMs: scenarios.flagged.inputMinutes === null ? null : Math.round(scenarios.flagged.inputMinutes * 60_000),

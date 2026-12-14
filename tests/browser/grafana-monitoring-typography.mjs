@@ -14,7 +14,12 @@ const cases = [
 		width: 1440,
 		channel: "25000",
 		run: "25001",
-		summary: ["STOPPED", "2025-01-01 00:00:03", "2025-01-01 00:20:00"],
+		summary: [
+			"STOPPED",
+			"2025-01-01 00:00:03",
+			"2025-01-01 00:20:00",
+			"2025-01-01 00:15:01.400",
+		],
 	},
 	{
 		name: "stopped-with-pruned-history",
@@ -25,6 +30,7 @@ const cases = [
 			"STOPPED",
 			"2025-01-01 00:00:00 · Run created",
 			"2025-01-01 00:22:00",
+			"—",
 		],
 	},
 	{
@@ -32,7 +38,7 @@ const cases = [
 		width: 1440,
 		channel: "25000",
 		run: "25002",
-		summary: ["RUNNING", "2025-01-01 00:00:05", "—"],
+		summary: ["RUNNING", "2025-01-01 00:00:05", "—", "2025-01-01 00:15:01.000"],
 	},
 	{
 		name: "error",
@@ -43,6 +49,7 @@ const cases = [
 			"ERROR",
 			"2025-01-01 00:00:00 · Run created",
 			"2025-01-01 00:01:00",
+			"2025-01-01 00:15:01.000",
 		],
 	},
 	{
@@ -50,7 +57,7 @@ const cases = [
 		width: 1440,
 		channel: "25100",
 		run: "25101",
-		summary: ["CREATED", "—", "—"],
+		summary: ["CREATED", "—", "—", "—"],
 	},
 ];
 
@@ -138,7 +145,7 @@ try {
 			const summary = summaryPanel.getByRole("grid");
 			assert.deepEqual(
 				await summary.getByRole("columnheader").allTextContents(),
-				["Status", "Start (UTC)", "Ended (UTC)"],
+				["Status", "Start (UTC)", "Ended (UTC)", "Receipt (UTC)"],
 			);
 			assert.deepEqual(
 				(await summary.getByRole("gridcell").allTextContents()).map((text) =>

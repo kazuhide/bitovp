@@ -16,7 +16,7 @@ import { Field } from "@/components/ui/field";
 import { SelectNative } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
-import { baseName } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import type { InspectTarget } from "./inspect-dialog";
 
@@ -28,12 +28,19 @@ type SpecChoices = {
 	items: Array<{ id: string; name: string; qcProfileId?: string }>;
 };
 
+type FollowUp = {
+	reference?: FileQcDetail;
+	inspection?: FileQcDetail;
+	onStarted?: (id: string) => void;
+};
+
 export function FileQcStartDialog({
 	target,
 	supportsFastStructural = false,
 	onClose,
 	onCloseAutoFocus,
-}: {
+	...followUp
+}: FollowUp & {
 	target: FileQcStartTarget | null;
 	supportsFastStructural?: boolean;
 	onClose: () => void;
@@ -53,7 +60,12 @@ export function FileQcStartDialog({
 		>
 			{canStart && target ? (
 				<StartForm
-					key={JSON.stringify(target)}
+					key={JSON.stringify([
+						target,
+						followUp.reference?.id,
+						followUp.inspection?.id,
+					])}
+					{...followUp}
 					target={target}
 					canInspectStructure={
 						supportsFastStructural && /\.(?:mp4|mov)$/iu.test(target.objectKey)
@@ -67,16 +79,21 @@ export function FileQcStartDialog({
 function StartForm({
 	target,
 	canInspectStructure,
-}: {
+	reference,
+	inspection,
+	onStarted,
+}: FollowUp & {
 	target: FileQcStartTarget;
 	canInspectStructure: boolean;
 }) {
 	const { t } = useT();
 	const fieldId = useId();
-	const [direction, setDirection] = useState<FileQcDirection>("INTAKE");
+	const [direction, setDirection] = useState<FileQcDirection>(
+		reference ? "OUTPUT" : (inspection?.direction ?? "INTAKE"),
+	);
 	const [profileChoice, setProfileChoice] = useState("");
 	const [presetId, setPresetId] = useState("");
-	const [referenceQcJobId, setReferenceQcJobId] = useState("");
+	const [referenceQcJobId, setReferenceQcJobId] = useState(reference?.id ?? "");
 	const [compareIntentional, setCompareIntentional] = useState(false);
 	const [structureSelected, setStructureSelected] = useState(false);
 	const structureOnly = canInspectStructure && structureSelected;
@@ -104,6 +121,12 @@ function StartForm({
 			),
 		enabled: needsOutputChoices,
 	});
+	const choices =
+		references.data?.items.filter((item) => item.mode !== "FAST_STRUCTURAL") ??
+		[];
+	// Deep links can refer to an intake older than the last 100 reports.
+	if (reference && !choices.some((item) => item.id === reference.id))
+		choices.unshift(reference);
 	const requiredProfileId = specs.data?.items.find(
 		(item) => item.id === presetId,
 	)?.qcProfileId;
@@ -121,35 +144,59 @@ function StartForm({
 				)?.rules,
 			).data?.standardProfile
 		: selectedProfile.standardProfile;
+	const selectedReference =
+		needsOutputChoices && choices.some((item) => item.id === referenceQcJobId);
 	const checkReference =
-		needsOutputChoices &&
-		effectiveStandard === "STRICT_DUAL_FULL" &&
-		references.data?.items.some(
-			(item) => item.id === referenceQcJobId && item.mode !== "FAST_STRUCTURAL",
-		) === true;
+		selectedReference && effectiveStandard === "STRICT_DUAL_FULL";
 	const referenceDetail = useQuery({
 		queryKey: ["file-qc-intentional-reference", referenceQcJobId],
 		queryFn: () =>
 			apiFetch<FileQcDetail>(`/api/file-qc/jobs/${referenceQcJobId}`),
-		enabled: checkReference,
+		enabled: selectedReference,
+	});
+	const version = useMutation({
+		mutationFn: () =>
+			apiFetch<{ digest: string; version: string | null }>(
+				"/api/file-qc/jobs",
+				{
+					method: "POST",
+					body: JSON.stringify({ ...target, checkVersionOnly: true }),
+				},
+			),
 	});
 	const canCompareIntentional =
+		version.data?.version !== null &&
 		checkReference &&
 		referenceDetail.isSuccess &&
 		!referenceDetail.isFetching &&
 		referenceDetail.data.intentionalIntake?.hasConfirmedFindings === true;
 	const comparisonUnavailable = compareIntentional && !canCompareIntentional;
+	const missingReference =
+		needsOutputChoices && !!referenceQcJobId && !selectedReference;
+	const versionId =
+		referenceDetail.data?.sourceIdentity?.generation ??
+		referenceDetail.data?.sourceIdentity?.versionId;
 	const pendingChoices =
+		version.isPending ||
+		(selectedReference && referenceDetail.isPending) ||
 		(!structureOnly && profiles.isPending) ||
 		(needsOutputChoices && (specs.isPending || references.isPending));
 	const failedChoices =
 		(!structureOnly && profiles.isError) ||
 		(needsOutputChoices && (specs.isError || references.isError));
+	const cannotStart =
+		pendingChoices ||
+		failedChoices ||
+		missingReference ||
+		(selectedReference && referenceDetail.isError) ||
+		version.isError ||
+		comparisonUnavailable;
 	const start = useMutation({
 		mutationFn: (body: string) =>
 			apiFetch<FileQcListItem>("/api/file-qc/jobs", { method: "POST", body }),
 		onSuccess: (job) => {
 			void queryClient.invalidateQueries({ queryKey: ["file-qc-jobs"] });
+			onStarted?.(job.id);
 			router.push(`/qc/files/${job.id}`);
 		},
 	});
@@ -158,16 +205,14 @@ function StartForm({
 			className="mt-4 space-y-3"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (
-					start.isPending ||
-					pendingChoices ||
-					failedChoices ||
-					comparisonUnavailable
-				)
-					return;
+				if (start.isPending || start.isSuccess || cannotStart) return;
 				const request = {
 					...target,
+					...(version.data
+						? { expectedVersionDigest: version.data.digest }
+						: {}),
 					direction,
+					...(inspection ? { fromInspectionId: inspection.id } : {}),
 					...(structureOnly ? { mode: "FAST_STRUCTURAL" } : {}),
 					...(!structureOnly && !requiredProfileId ? selectedProfile : {}),
 					...(needsOutputChoices && presetId ? { presetId } : {}),
@@ -258,18 +303,39 @@ function StartForm({
 							}}
 						>
 							<option value="">{t("common.none")}</option>
-							{references.data?.items
-								.filter((item) => item.mode !== "FAST_STRUCTURAL")
-								.map((item) => (
-									<option key={item.id} value={item.id}>
-										{item.objectKey
-											? baseName(item.objectKey)
-											: t("fileQc.detail")}{" "}
-										· {item.createdAt}
-									</option>
-								))}
+							{choices.map((item) => (
+								<option key={item.id} value={item.id}>
+									{item.bucket ? `${item.bucket}/` : ""}
+									{item.objectKey ?? t("fileQc.detail")} ·{" "}
+									{formatDateTime(item.createdAt)} · {item.id.slice(0, 8)}
+								</option>
+							))}
 						</SelectNative>
 					</Field>
+					{missingReference ||
+					(selectedReference && referenceDetail.isError) ? (
+						<p role="alert" className="text-xs text-amber-300">
+							{t("fileQc.workflow.unavailable")}
+						</p>
+					) : null}
+					{selectedReference && referenceDetail.isSuccess ? (
+						<p className="wrap-anywhere text-zinc-300 text-xs">
+							{t("fileQc.reference")} · {referenceQcJobId.slice(0, 8)} ·{" "}
+							{t("fileQc.inspectionVersionId")}{" "}
+							{versionId && versionId !== "null"
+								? versionId
+								: t("fileQc.unresolved")}{" "}
+							{(!versionId || versionId === "null") &&
+							!referenceDetail.data.intentionalIntake
+								? t("fileQc.workflow.noVersion")
+								: !checkReference
+									? t("fileQc.workflow.strictHint")
+									: !referenceDetail.data.intentionalIntake
+												?.hasConfirmedFindings
+										? t("fileQc.workflow.intentionalHint")
+										: null}
+						</p>
+					) : null}
 				</>
 			) : null}
 			{!structureOnly ? (
@@ -311,6 +377,31 @@ function StartForm({
 					</SelectNative>
 				</Field>
 			) : null}
+			<div className="space-y-1 text-xs text-zinc-400">
+				{!structureOnly ? <p>{t("fileQc.workflow.versionHint")}</p> : null}
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={version.isPending || start.isPending || start.isSuccess}
+						onClick={() => {
+							start.reset();
+							version.mutate();
+						}}
+					>
+						{t("fileQc.workflow.checkVersion")}
+					</Button>
+					<span className="wrap-anywhere" role="status">
+						{version.isPending
+							? t("common.loading")
+							: version.isError
+								? t("fileQc.workflow.versionFailed")
+								: version.data?.version === null
+									? t("fileQc.workflow.noVersion")
+									: version.data?.version}
+					</span>
+				</div>
+			</div>
 			{canCompareIntentional || compareIntentional ? (
 				<div className="space-y-1">
 					<label className="flex w-fit items-center gap-2 text-sm text-zinc-200">
@@ -344,7 +435,13 @@ function StartForm({
 			) : null}
 			{start.isError ? (
 				<p role="alert" className="text-red-300 text-sm">
-					{t("fileQc.startFailed")}
+					{t(
+						(inspection || version.data) &&
+							start.error instanceof ApiError &&
+							start.error.status === 409
+							? "fileQc.workflow.changed"
+							: "fileQc.startFailed",
+					)}
 					{start.error instanceof ApiError ? (
 						<> ({start.error.status})</>
 					) : null}
@@ -353,13 +450,7 @@ function StartForm({
 			<div className="flex justify-end">
 				<Button
 					type="submit"
-					disabled={
-						start.isPending ||
-						start.isSuccess ||
-						pendingChoices ||
-						failedChoices ||
-						comparisonUnavailable
-					}
+					disabled={start.isPending || start.isSuccess || cannotStart}
 				>
 					{pendingChoices || start.isPending
 						? t("common.loading")

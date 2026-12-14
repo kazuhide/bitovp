@@ -22,7 +22,8 @@ SELECT j.status::text AS status,
        CASE WHEN p.value BETWEEN 0 AND 100 AND p.value = trunc(p.value)
             THEN p.value::int END AS submitted_priority,
        CASE WHEN jsonb_typeof(j."qcVerdict"->'pass') = 'boolean'
-            THEN (j."qcVerdict"->'pass')::boolean END AS vmaf_pass
+            THEN (j."qcVerdict"->'pass')::boolean END AS vmaf_pass,
+       coalesce('test' = ANY(j.labels), false) AS is_test
 FROM public."EncodingJob" j
 JOIN bitovp_monitor.identity m ON m.organization_id = j."organizationId"
 CROSS JOIN LATERAL (
@@ -33,9 +34,11 @@ WHERE j.status <> 'DRAFT' AND isfinite(j."createdAt");
 CREATE OR REPLACE VIEW bitovp_monitor_vod.file_qc WITH (security_barrier=true) AS
 SELECT q.direction::text AS direction, q."createdAt" AS submitted_at_utc,
        CASE WHEN q.status = 'FINISHED' AND isfinite(q."finishedAt") AND q."finishedAt" >= q."createdAt"
-            THEN q.verdict::text END AS verdict
+            THEN q.verdict::text END AS verdict,
+       coalesce('test' = ANY(j.labels), false) AS is_test
 FROM public."FileQcJob" q
 JOIN bitovp_monitor.identity m ON m.organization_id = q."organizationId"
+LEFT JOIN public."EncodingJob" j ON j.id = q."encodingJobId" AND j."organizationId" = m.organization_id
 WHERE isfinite(q."createdAt");
 
 CREATE OR REPLACE VIEW bitovp_monitor_vod.accounts WITH (security_barrier=true) AS

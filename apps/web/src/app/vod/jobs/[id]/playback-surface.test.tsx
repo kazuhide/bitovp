@@ -2581,7 +2581,10 @@ describe("PlaybackSurface progressive files", () => {
 				),
 			);
 		const url = `/api/library/sources/${JOB}/media?key=${kind.toLowerCase()}%3Avideo`;
-		renderL(<PlaybackSurface url={url} kind={kind} />);
+		const failed = vi.fn();
+		renderL(
+			<PlaybackSurface url={url} kind={kind} onFilePreviewFailed={failed} />,
+		);
 		const video = document.querySelector("video") as HTMLVideoElement;
 		await waitFor(() => expect(video).toHaveAttribute("src", url));
 		fireEvent.error(video);
@@ -2592,6 +2595,7 @@ describe("PlaybackSurface progressive files", () => {
 			url,
 			expect.objectContaining({ headers: { Range: "bytes=0-0" } }),
 		);
+		expect(failed).toHaveBeenLastCalledWith(true);
 		fetch.mockRestore();
 	});
 	it.each([

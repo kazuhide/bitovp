@@ -129,6 +129,7 @@ it("follows overlapping shots inside their owning scene and seeks to the exact p
 	);
 	const shot = screen.getByRole("button", { name: /Boundary shot/ });
 	expect(shot).toHaveAttribute("aria-current", "true");
+	expect(shot).toHaveTextContent("00:02:29.875");
 	fireEvent.click(shot);
 	expect(onSeek).toHaveBeenCalledWith(149.875);
 });

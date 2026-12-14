@@ -16,6 +16,7 @@ import { FileJson, FileText, Mail, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useId, useState } from "react";
 import { z } from "zod";
+import { FileQcStartDialog } from "@/app/storage/file-qc-start-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, FieldRow, FieldRowAction } from "@/components/ui/field";
@@ -23,16 +24,98 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatBytes } from "@/lib/format";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { FileQcState } from "../file-qc-badges";
 import {
 	type FileQcDetail,
 	type FileQcFindingItem,
 	isActiveFileQcStatus,
+	reportLocation,
 } from "../file-qc-shared";
 import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
+import { findingLabel } from "./review-label";
 import { ReviewStudio, reviewAudioKey } from "./review-studio";
+
+const structuralTrack = z.object({
+	index: z.int().nonnegative(),
+	codec: z.string().nullish(),
+});
+const trackSummary = z.object({
+	video: z.array(
+		structuralTrack.extend({
+			width: z.int().positive().nullish(),
+			height: z.int().positive().nullish(),
+			attachedPicture: z.boolean().optional(),
+		}),
+	),
+	audio: z.array(
+		structuralTrack.extend({ channels: z.int().positive().nullish() }),
+	),
+});
+const observations = z.object({
+	stream: z.int().nonnegative(),
+	cropSampleCount: z.int().nonnegative(),
+	activeArea: z.object({
+		version: z.literal(1),
+		observations: z.int().nonnegative(),
+		unknown: z.object({
+			signal: z.int().nonnegative(),
+			format: z.int().nonnegative(),
+			clock: z.int().nonnegative(),
+		}),
+	}),
+});
+function InspectionSummary({ job }: { job: FileQcDetail }) {
+	const { t } = useT();
+	if (job.status !== "FINISHED") return null;
+	if (job.mode === "FAST_STRUCTURAL") {
+		const tracks = trackSummary.safeParse(job.structuralProbe).data;
+		if (!tracks) return null;
+		const video = tracks.video.filter((v) => !v.attachedPicture);
+		if (!video.length && !tracks.audio.length) return null;
+		return (
+			<ul className="space-y-1 text-sm text-zinc-200 tabular-nums">
+				{video.map((track) => (
+					<li key={track.index}>
+						{t("fileQc.workflow.video", { stream: track.index })} ·{" "}
+						{track.codec?.toUpperCase() ?? t("fileQc.unresolved")}{" "}
+						{track.width && track.height
+							? `${track.width} × ${track.height}`
+							: null}
+					</li>
+				))}
+				{tracks.audio.map((track) => (
+					<li key={track.index}>
+						{t("fileQc.workflow.audio", { stream: track.index })} ·{" "}
+						{track.codec?.toUpperCase() ?? t("fileQc.unresolved")}{" "}
+						{track.channels ? `${track.channels} ch` : null}
+					</li>
+				))}
+			</ul>
+		);
+	}
+	const data = z
+		.object({ video: z.array(z.unknown()) })
+		.safeParse(job.signalSummary).data;
+	return (
+		data?.video.map((track) => {
+			const row = observations.safeParse(track).data;
+			if (!row) return null;
+			const { signal, format, clock } = row.activeArea.unknown;
+			return (
+				<p key={row.stream} className="text-sm text-zinc-200 tabular-nums">
+					{t("fileQc.workflow.area", {
+						stream: row.stream,
+						count: row.activeArea.observations,
+						unknown: signal + format + clock,
+						samples: row.cropSampleCount,
+					})}
+				</p>
+			);
+		}) ?? null
+	);
+}
 
 const detailKey = (id: string) => ["file-qc-detail", id] as const;
 const audioInventory = z.object({
@@ -120,6 +203,7 @@ type Draft = {
 	intentional: boolean;
 };
 type DraftProps = {
+	onSaved: (item: FileQcFindingItem) => void;
 	draft?: Draft;
 	updateDraft: (value: Draft | undefined) => void;
 };
@@ -127,6 +211,7 @@ type DraftProps = {
 function FindingReview({
 	draft,
 	updateDraft,
+	onSaved,
 	id,
 	finding,
 	canConfirmIntent,
@@ -167,8 +252,9 @@ function FindingReview({
 				},
 			),
 		onError: () => updateDraft({ ...values, failed: true }),
-		onSuccess: () => {
+		onSuccess: (item) => {
 			updateDraft(undefined);
+			if (item?.id === finding.id && item.reviewedAt) onSaved(item);
 			return Promise.all([
 				queryClient.invalidateQueries({ queryKey: detailKey(id) }),
 				queryClient.invalidateQueries({
@@ -264,6 +350,7 @@ function FindingReview({
 function FindingCard({
 	draft,
 	updateDraft,
+	onSaved,
 	id,
 	finding,
 	finished,
@@ -277,14 +364,23 @@ function FindingCard({
 	referenceQcJobId: string | null;
 }) {
 	const { t } = useT();
+	const label = findingLabel(finding, useNamespace("fileQc").studio.rule);
+	const qualityMissing =
+		finding.category === "VIDEO_TECH" &&
+		finding.ruleId === "VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE";
 	const match = matchedIntake.safeParse(finding.measured).data
 		?.referenceComparison;
 	return (
 		<article className="space-y-2 px-3 py-3">
 			<div className="flex flex-wrap items-center gap-2">
 				<strong className="wrap-anywhere font-medium text-sm text-zinc-100">
-					{finding.ruleId}
+					{label}
 				</strong>
+				{!qualityMissing && label !== finding.ruleId ? (
+					<code className="wrap-anywhere text-xs text-zinc-400">
+						{finding.ruleId}
+					</code>
+				) : null}
 				<Badge
 					tone={
 						finding.severity === "INFO"
@@ -302,7 +398,22 @@ function FindingCard({
 					<Badge>{t("fileQc.intentional")}</Badge>
 				) : null}
 			</div>
-			<p className="wrap-anywhere text-sm text-zinc-200">{finding.message}</p>
+			{qualityMissing ? (
+				<>
+					<p className="text-sm text-zinc-200">
+						{t("fileQc.workflow.qualityMissing")}{" "}
+						<Link href="/qc" className="text-emerald-300 underline">
+							{t("nav.vmafLab")}
+						</Link>
+					</p>
+					<details className="wrap-anywhere text-xs text-zinc-400">
+						<summary className="cursor-pointer">{finding.ruleId}</summary>
+						{finding.message}
+					</details>
+				</>
+			) : (
+				<p className="wrap-anywhere text-sm text-zinc-200">{finding.message}</p>
+			)}
 			{match && match.matchedIntakeReportId === referenceQcJobId ? (
 				<p className="flex flex-wrap gap-x-3 text-xs text-zinc-300">
 					<Link
@@ -363,6 +474,7 @@ function FindingCard({
 			{finished ? (
 				<FindingReview
 					draft={draft}
+					onSaved={onSaved}
 					updateDraft={updateDraft}
 					key={finding.reviewedAt ?? "open"}
 					id={id}
@@ -401,6 +513,7 @@ export function FileQcDetailClient({
 	const [drafts, setDrafts] = useState<Map<string, Draft>>(() => {
 		return new Map();
 	});
+	const [savedKey, setSavedKey] = useState<string>();
 	function draftKey(item: FileQcFindingItem) {
 		return JSON.stringify([assetOrganizationId, id, item.id, item.reviewedAt]);
 	}
@@ -447,6 +560,9 @@ export function FileQcDetailClient({
 	const structureVersionId = versionId === "null" ? undefined : versionId;
 	const constraints = constraintsSchema.safeParse(job?.signalSummary);
 	const structureOnly = job?.mode === "FAST_STRUCTURAL";
+	const [inspectId, inspect] = useState<string>();
+	const target =
+		canStart && job ? reportLocation(job, assetOrganizationId) : null;
 	const downloads = [
 		{ format: "json", Icon: FileJson, label: t("fileQc.json") },
 		{ format: "pdf", Icon: FileText, label: t("fileQc.pdf") },
@@ -515,9 +631,25 @@ export function FileQcDetailClient({
 										))}
 								</div>
 							) : null}
+							{target && structureOnly ? (
+								<Button size="sm" onClick={() => inspect(job.id)}>
+									{t("fileQc.workflow.runFull")}
+								</Button>
+							) : null}
+							{target ? (
+								<Link
+									href={`/storage?qcFolder=${job.id}`}
+									className={buttonVariants({
+										variant: "secondary",
+										size: "sm",
+									})}
+								>
+									{t("fileQc.workflow.folder")}
+								</Link>
+							) : null}
 							{canStart && job.intentionalIntake?.hasConfirmedFindings ? (
 								<Link
-									href="/storage"
+									href={`/storage?qcInput=${job.id}`}
 									className={buttonVariants({
 										variant: "secondary",
 										size: "sm",
@@ -558,6 +690,23 @@ export function FileQcDetailClient({
 							</Button>
 						</div>
 					</header>
+					{structureOnly && inspectId === job.id && target ? (
+						<FileQcStartDialog
+							target={target}
+							inspection={job}
+							onClose={() => inspect(undefined)}
+						/>
+					) : null}
+					{!structureOnly &&
+					canStart &&
+					finished &&
+					!structureVersionId &&
+					!job.sourceIdentity?.generation &&
+					job.objectKey ? (
+						<p className="text-sm text-amber-300">
+							{t("fileQc.workflow.unversioned")}
+						</p>
+					) : null}
 					{job.status === "ERROR" ? (
 						<p role="alert" className="text-red-300 text-sm">
 							{t("fileQc.processingFailed")}{" "}
@@ -585,6 +734,11 @@ export function FileQcDetailClient({
 							job={job}
 							findings={findings}
 							summaryPending={summaryPending}
+							saved={
+								savedKey && !summaryPending
+									? findings.find((item) => draftKey(item) === savedKey)
+									: undefined
+							}
 							organizationId={assetOrganizationId}
 							canPreview={finished && canPreviewEvidence}
 							failedSaves={findings.filter(
@@ -606,6 +760,7 @@ export function FileQcDetailClient({
 							}
 							renderDetail={(finding) => (
 								<FindingCard
+									onSaved={(item) => setSavedKey(draftKey(item))}
 									draft={drafts.get(draftKey(finding))}
 									updateDraft={(value) =>
 										setDrafts((previous) => {
@@ -629,6 +784,7 @@ export function FileQcDetailClient({
 						<h2 className="font-medium text-sm text-zinc-100">
 							{t("fileQc.provenance")}
 						</h2>
+						<InspectionSummary job={job} />
 						{structureOnly && job.acquisition ? (
 							<>
 								<p className="text-sm text-zinc-400">

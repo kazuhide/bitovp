@@ -283,7 +283,7 @@ async function verifyAdmReferences(page: Page) {
 	await expect(waveforms.getByText(/First peak at sample/)).toHaveCount(0);
 	const artifact = await download(
 		page,
-		inspector.getByRole("button", { name: "Download inspection JSON" }),
+		inspector.getByRole("button", { name: "Save track references as JSON" }),
 		".json",
 	);
 	const report = JSON.parse(artifact.toString());
@@ -914,7 +914,10 @@ COMMIT;`);
 		await verifyAdmReferences(page);
 		await page.getByRole("link", { name: "QC profiles", exact: true }).click();
 		await expect(page.getByText(PROFILE, { exact: true })).toBeVisible();
-		await page.getByRole("link", { name: "File QC", exact: true }).click();
+		await page
+			.getByRole("main")
+			.getByRole("link", { name: "File QC", exact: true })
+			.click();
 		const [measurements] = await Promise.all([
 			page.waitForResponse((response) => {
 				const url = new URL(response.url());

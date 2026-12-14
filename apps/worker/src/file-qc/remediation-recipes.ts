@@ -25,6 +25,7 @@ import {
 	type RemediationTelecineEvidence,
 } from "./remediation-cadence";
 import {
+	conflictsWithScanType,
 	needsDecodedOrder,
 	remediationOrders,
 } from "./remediation-decoded-video";
@@ -288,9 +289,9 @@ export function createRemediationCadenceAnalysis(options: {
 
 function verifiedScanOrder(video: Video) {
 	const orders = new Set(remediationOrders(video));
-	if (orders.size > 1)
-		throw new Error("Conflicting scan-order evidence for video remediation");
 	const [order] = orders;
+	if (orders.size > 1 || (order && conflictsWithScanType(video, order)))
+		throw new Error("Conflicting scan-order evidence for video remediation");
 	if (!order || needsDecodedOrder(video))
 		throw new Error("Video remediation requires verified source field order");
 	return order;

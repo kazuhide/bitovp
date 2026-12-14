@@ -360,6 +360,8 @@ export function buildFileQcCommand(options: {
 			FILE_QC_SINGLE_FILE_DEMUXERS,
 			"-err_detect",
 			"explode",
+			// Measure the decoded raster, before any display-matrix transform.
+			...(graph.video ? ["-noautorotate"] : []),
 			"-i",
 			inputPath,
 			...graph.filterGraphs.flatMap((filters) => ["-filter_complex", filters]),

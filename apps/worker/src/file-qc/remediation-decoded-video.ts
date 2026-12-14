@@ -18,12 +18,38 @@ type Order = "TFF" | "BFF" | "PROGRESSIVE";
 // MOV and other containers can carry field-coded frames without a stream
 // field_order. Keep the complete decode tied to this exact probe without
 // rewriting the ffprobe or MediaInfo declarations in the structural report.
-const decodedOrders = new WeakMap<Video, Order>();
+const decodedTracks = new WeakMap<
+	Video,
+	{ order: Order; frameCount: number }
+>();
 
 export function needsDecodedOrder(
 	video: Video | undefined,
 ): video is Video & { ffprobeScanOrder: null } {
-	return !!video && !video.ffprobeScanOrder && !decodedOrders.has(video);
+	return !!video && !video.ffprobeScanOrder && !decodedTracks.has(video);
+}
+
+export function remediationFrameCount(video: Video | undefined) {
+	return (
+		video?.declaredFrameCount ??
+		(video && decodedTracks.get(video)?.frameCount) ??
+		null
+	);
+}
+
+// An unpaired ScanType can contradict a proposed order. It cannot establish
+// which field is first or identify a container versus a bitstream declaration.
+export function conflictsWithScanType(video: Video | undefined, order: Order) {
+	switch (video?.scanType?.toLowerCase()) {
+		case "interlaced":
+			return order === "PROGRESSIVE";
+		case "progressive":
+			return order !== "PROGRESSIVE";
+		case "mixed":
+			return true;
+		default:
+			return false;
+	}
 }
 
 export function remediationOrders(video: Video | undefined): Order[] {
@@ -32,7 +58,7 @@ export function remediationOrders(video: Video | undefined): Order[] {
 		video.ffprobeScanOrder,
 		video.containerScanOrder,
 		video.bitstreamScanOrder,
-		decodedOrders.get(video),
+		decodedTracks.get(video)?.order,
 	].filter((order) => order != null);
 }
 
@@ -40,18 +66,22 @@ export function recordDecodedOrder(
 	video: Video,
 	decoded: { scanOrder: Order | null; frameCount: number },
 ) {
+	const knownFrames = remediationFrameCount(video);
 	if (
 		!decoded.scanOrder ||
 		!Number.isSafeInteger(decoded.frameCount) ||
 		decoded.frameCount < 1 ||
-		(video.declaredFrameCount !== null &&
-			video.declaredFrameCount !== decoded.frameCount) ||
+		(knownFrames !== null && knownFrames !== decoded.frameCount) ||
+		conflictsWithScanType(video, decoded.scanOrder) ||
 		remediationOrders(video).some((order) => order !== decoded.scanOrder)
 	)
 		throw new Error(
 			"Decoded field order differs or lacks consistent evidence across the complete track",
 		);
-	decodedOrders.set(video, decoded.scanOrder);
+	decodedTracks.set(video, {
+		order: decoded.scanOrder,
+		frameCount: decoded.frameCount,
+	});
 }
 
 function scanOrder(

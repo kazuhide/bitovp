@@ -34,6 +34,35 @@ import {
 	verifySource,
 } from "./media-smoke.mjs";
 
+test("hardware qualification refuses a headless adapter even through a symlink", () => {
+	const directory = mkdtempSync(join(tmpdir(), "bitovp-qualify-"));
+	try {
+		const script = join(directory, "adapter");
+		const link = join(directory, "ffmpeg");
+		writeFileSync(script, '#!/bin/sh\necho invoked > "$MARKER"\n', {
+			mode: 0o700,
+		});
+		symlinkSync(script, link);
+		const marker = join(directory, "invoked");
+		const result = spawnSync(
+			process.execPath,
+			["scripts/qualify-local-avc.mjs"],
+			{
+				cwd: new URL("..", import.meta.url),
+				env: { FFMPEG_PATH: link, FFPROBE_PATH: link, MARKER: marker },
+				encoding: "utf8",
+				timeout: 10_000,
+			},
+		);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /native executable/);
+		assert.equal(existsSync(marker), false);
+		assert.equal(result.stdout, "");
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 const fixtureLog = (name, counts) =>
 	`media fixture: ${name}\n✔ a test (1ms)\nmedia fixture totals: ${JSON.stringify(
 		{

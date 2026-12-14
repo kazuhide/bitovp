@@ -15,6 +15,7 @@ import {
 	inspectRemediationDecodedVideo,
 	needsDecodedOrder,
 	recordDecodedOrder,
+	remediationFrameCount,
 } from "./remediation-decoded-video";
 import {
 	buildRemediationCommand,
@@ -700,14 +701,14 @@ export async function executeRemediation<T>(
 						throw new Error(
 							"The decoded output contains non-keyframes after intermediate codec normalization",
 						);
-					const sourceFrames = sourcePicture?.declaredFrameCount;
+					const sourceFrames = remediationFrameCount(sourcePicture);
 					if (
 						!stepCadence &&
 						sourceFrames != null &&
 						sourceFrames !== decoded.frameCount
 					)
 						throw new Error(
-							"Intermediate normalization changed the declared video frame count",
+							"Intermediate normalization changed the source video frame count",
 						);
 				}
 			}

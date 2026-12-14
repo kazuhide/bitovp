@@ -1,17 +1,39 @@
 // Run on the target host with its installed tools. Node 24 strips the
-// planner's types. No files, customer input, network or fixture adapter.
+// planner's types. No customer input, network or fixture adapter.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import {
 	planLocalAvc,
 	resolveAvcHardware,
 } from "../packages/core/src/local-avc.ts";
 
-const ffmpeg = process.env.FFMPEG_PATH ?? "/usr/local/bin/ffmpeg";
-const ffprobe = process.env.FFPROBE_PATH ?? "/usr/local/bin/ffprobe";
+// Service startup verifies the linked tools before accepting work. The
+// standalone command additionally requires a live hardware encode.
+const runtime = process.argv[2] === "--check-runtime";
+assert(
+	process.argv.length === (runtime ? 3 : 2),
+	"Unexpected verification arguments",
+);
+if (runtime) {
+	const file = resolve(import.meta.dirname, "../.env");
+	if (existsSync(file)) process.loadEnvFile(file);
+}
+function installed(path, name) {
+	if (path?.trim()) return path;
+	if (runtime) {
+		for (const dir of (process.env.PATH ?? "").split(":")) {
+			const target = join(dir, name);
+			if (isAbsolute(dir) && existsSync(target)) return target;
+		}
+		throw new Error(`Missing native ${name} on PATH`);
+	}
+	return `/usr/local/bin/${name}`;
+}
+const ffmpeg = installed(process.env.FFMPEG_PATH, "ffmpeg");
+const ffprobe = installed(process.env.FFPROBE_PATH, "ffprobe");
 const hardware = resolveAvcHardware();
 function run(tool, args, input) {
 	return execFileSync(tool, ["-hide_banner", ...args], {
@@ -20,21 +42,45 @@ function run(tool, args, input) {
 		maxBuffer: 16 * 1024 * 1024,
 	});
 }
-for (const path of [ffmpeg, ffprobe]) {
+const digests = new Map();
+let revision;
+let configuration;
+for (const [name, path] of [
+	["ffmpeg", ffmpeg],
+	["ffprobe", ffprobe],
+]) {
 	assert(
 		isAbsolute(path),
 		"Specify absolute paths to the installed executables",
 	);
+	// Read through symlinks. CI wrappers forward inspection commands to
+	// the real binary but encode with software, so a banner alone is insufficient.
+	const bytes = readFileSync(path);
+	const magic = bytes.subarray(0, 4).toString("hex");
+	assert(
+		["7f454c46", "cffaedfe", "feedfacf", "cafebabe", "cafebabf"].includes(
+			magic,
+		),
+		"Hardware qualification requires a native executable",
+	);
 	assert.match(String(run(path, ["-L"])), /Lesser General Public License/);
 	const flags = String(run(path, ["-version"]));
+	const version = /^(ffmpeg|ffprobe) version (\S+)/u.exec(flags);
+	assert.equal(version?.[1], name);
+	assert.match(version[2], /-fileqc[1-9]\d*-lgpl[1-9]\d*$/u);
+	revision ??= version[2];
+	assert.equal(version[2], revision, "FFmpeg/ffprobe revision mismatch");
+	const build = /^\s*configuration: (.+)$/mu.exec(flags)?.[1];
+	assert(build);
+	configuration ??= build;
+	assert.equal(build, configuration, "FFmpeg/ffprobe configuration mismatch");
 	for (const name of ["gpl", "nonfree", "libx264", "libx265"]) {
 		assert(flags.includes(`--disable-${name}`));
 		assert(!flags.includes(`--enable-${name}`));
 	}
-	console.log(
-		flags.split("\n")[0],
-		createHash("sha256").update(readFileSync(path)).digest("hex"),
-	);
+	const digest = createHash("sha256").update(bytes).digest("hex");
+	digests.set(name, digest);
+	console.log(flags.split("\n")[0], digest);
 }
 const encoders = String(run(ffmpeg, ["-encoders"]));
 assert.doesNotMatch(encoders, /\blibx26[45]/);
@@ -44,62 +90,87 @@ assert.doesNotMatch(filters, /\bcropdetect\b/);
 for (const filter of ["libvmaf", "zscale", "bitovp_active_area"])
 	assert(filters.includes(` ${filter} `));
 
-for (const kind of ["live", "slate", "preview", "editing", "preparation"]) {
-	const plan = planLocalAvc({ kind, gop: 25, profile: "high" }, hardware);
-	const encoded = run(ffmpeg, [
-		"-nostdin",
-		"-v",
-		"error",
-		"-filter_threads",
-		"2",
-		...plan.globalArgs,
-		"-f",
-		"lavfi",
-		"-i",
-		"testsrc2=size=640x360:rate=25:duration=1",
-		"-vf",
-		plan.filter("setsar=1"),
-		...plan.codecArgs,
-		"-an",
-		"-f",
-		"h264",
-		"pipe:1",
-	]);
-	const probe = JSON.parse(
-		run(
-			ffprobe,
-			[
-				"-v",
-				"error",
-				"-threads",
-				"2",
-				"-f",
-				"h264",
-				"-show_entries",
-				"stream=codec_name,profile,width,height,pix_fmt,color_space:frame=interlaced_frame",
-				"-of",
-				"json",
-				"pipe:0",
-			],
-			encoded,
-		),
-	);
-	assert.equal(probe.streams.length, 1);
-	const stream = probe.streams[0];
-	assert.equal(stream.codec_name, "h264");
-	assert.equal(stream.profile, "High");
-	assert.equal(stream.width, 640);
-	assert.equal(stream.height, 360);
-	assert.equal(stream.pix_fmt, "yuv420p");
-	assert.equal(probe.frames.length, 25);
-	assert(probe.frames.every((frame) => frame.interlaced_frame === 0));
-	if (kind === "editing" || kind === "preparation")
-		assert.equal(stream.color_space, "bt709");
-	console.log(
-		hardware.encoder,
-		kind,
-		probe.frames.length,
-		stream.profile,
-		stream.pix_fmt,
-	);
+if (runtime) {
+	// A separate QC directory takes precedence in sweep.ts. Legacy aliases
+	// may be symlinks or byte-identical copies of the verified programs.
+	const qc = process.env.FILE_QC_BIN_DIR;
+	for (const [name, path] of [
+		["ffmpeg", process.env.VMAF_FFMPEG_PATH],
+		["ffmpeg", process.env.VMAF_HDR_FFMPEG_PATH],
+		["ffprobe", process.env.VMAF_HDR_FFPROBE_PATH],
+		["ffmpeg", qc && join(qc, "ffmpeg")],
+		["ffprobe", qc && join(qc, "ffprobe")],
+	]) {
+		if (!path?.trim()) continue;
+		assert(isAbsolute(path), "Expected an absolute native media path");
+		if (
+			realpathSync(path) === realpathSync(name === "ffmpeg" ? ffmpeg : ffprobe)
+		)
+			continue;
+		assert.equal(
+			createHash("sha256").update(readFileSync(path)).digest("hex"),
+			digests.get(name),
+			`Conflicting native ${name} override`,
+		);
+	}
+} else {
+	for (const kind of ["live", "slate", "preview", "editing", "preparation"]) {
+		const plan = planLocalAvc({ kind, gop: 25, profile: "high" }, hardware);
+		const encoded = run(ffmpeg, [
+			"-nostdin",
+			"-v",
+			"error",
+			"-filter_threads",
+			"2",
+			...plan.globalArgs,
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=size=640x360:rate=25:duration=1",
+			"-vf",
+			plan.filter("setsar=1"),
+			...plan.codecArgs,
+			"-an",
+			"-f",
+			"h264",
+			"pipe:1",
+		]);
+		const probe = JSON.parse(
+			run(
+				ffprobe,
+				[
+					"-v",
+					"error",
+					"-threads",
+					"2",
+					"-f",
+					"h264",
+					"-show_entries",
+					"stream=codec_name,profile,width,height,pix_fmt,color_space:frame=interlaced_frame",
+					"-of",
+					"json",
+					"pipe:0",
+				],
+				encoded,
+			),
+		);
+		assert.equal(probe.streams.length, 1);
+		const stream = probe.streams[0];
+		assert.equal(stream.codec_name, "h264");
+		assert.equal(stream.profile, "High");
+		assert.equal(stream.width, 640);
+		assert.equal(stream.height, 360);
+		assert.equal(stream.pix_fmt, "yuv420p");
+		assert.equal(probe.frames.length, 25);
+		assert(probe.frames.every((frame) => frame.interlaced_frame === 0));
+		if (kind === "editing" || kind === "preparation")
+			assert.equal(stream.color_space, "bt709");
+		console.log(
+			hardware.encoder,
+			kind,
+			probe.frames.length,
+			stream.profile,
+			stream.pix_fmt,
+		);
+	}
 }

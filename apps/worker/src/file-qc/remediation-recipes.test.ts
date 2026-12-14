@@ -240,6 +240,41 @@ describe("File QC remediation recipes", () => {
 		expect(() => compile(input, canvas)).toThrow(/cannot encode/u);
 	});
 
+	it.each([
+		["Interlaced", "PROGRESSIVE", "progressive"],
+		["Progressive", "BFF", "bb"],
+		["Mixed", "TFF", "tt"],
+	] as const)("rejects %s scan type when the decoded or declared order is %s", (ScanType, scanOrder, field_order) => {
+		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_videotoolbox");
+		const input = media([video]);
+		input.structure = normalizeFileQcStructure(
+			{
+				streams: [{ ...video, field_order: undefined }],
+				format: { format_name: "mov" },
+			},
+			{ media: { track: [{ "@type": "Video", ScanType }] } },
+		);
+		const track = input.structure.video[0];
+		if (!track) throw new Error("Missing fixture track");
+		expect(track.scanType).toBe(ScanType);
+		expect(track.containerScanOrder).toBeNull();
+		expect(track.bitstreamScanOrder).toBeNull();
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder, frameCount: 4 }),
+		).toThrow(/field order differs/u);
+		const canvas = {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		} as const;
+		expect(() => compile(input, canvas)).toThrow(/source field order/u);
+		const tagged = media([{ ...video, field_order }]);
+		const primary = tagged.structure.video[0];
+		if (!primary) throw new Error("Missing fixture track");
+		primary.scanType = ScanType;
+		expect(() => compile(tagged, canvas)).toThrow(/Conflicting scan-order/u);
+	});
+
 	it("requires decoded evidence on an untagged progressive-only encoder", () => {
 		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_vaapi");
 		vi.stubEnv("BITOVP_VAAPI_DEVICE", "/dev/dri/renderD129");

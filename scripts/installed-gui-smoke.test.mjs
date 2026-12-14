@@ -29,6 +29,7 @@ import {
 	composeOverride,
 	exportInstalledScreenshots,
 	failureSummary,
+	fixtureBuildCommands,
 	inside,
 	JOURNEY_CASES,
 	runFixture,
@@ -521,6 +522,44 @@ test("the journey report must contain both named cases without retries or skips"
 	assert.throws(() => validateReport(completed), /discovery changed/);
 	completed.suites[0].specs[0].tests[0].results[0].status = "skipped";
 	assert.throws(() => validateReport(completed, JOURNEY_CASES), /did not run/);
+});
+test("external fixture Dockerfiles get the same native export and private build labels", () => {
+	const revision = "f".repeat(40);
+	const directory = "/tmp/isolated fixture";
+	const [worker, web] = fixtureBuildCommands({
+		id,
+		directory,
+		revision,
+		ffmpeg: "/sdr",
+		ffmpegHdr: "/hdr",
+	});
+	for (const [role, file, argv] of [
+		["worker", "Dockerfile", worker],
+		["web", "Dockerfile.web", web],
+	]) {
+		assert.deepEqual(argv.slice(0, 4), [
+			"build",
+			"--pull",
+			"--build-arg",
+			`GIT_COMMIT=${revision}`,
+		]);
+		assert.deepEqual(argv.slice(-7), [
+			"--label",
+			`io.bitovp.gui-smoke=${id}`,
+			"--tag",
+			`bitovp-gui-${role}:${id}`,
+			"--file",
+			join(directory, `${file}.fixtures`),
+			".",
+		]);
+	}
+	assert.deepEqual(worker.slice(4, -7), [
+		"--build-context",
+		"ffmpeg=/sdr",
+		"--build-context",
+		"ffmpeg-hdr=/hdr",
+	]);
+	assert.deepEqual(web.slice(4, -7), ["--build-context", "worker-tools=/sdr"]);
 });
 test("installed application builds refresh their base image", () => {
 	const source = readFileSync(

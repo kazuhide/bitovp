@@ -104,7 +104,7 @@ def cpu_fixture_args(args, streams):
     return output
 
 
-def command(argv):
+def command(argv, mode="headless"):
     # argv[0] can be a symlink. Select its sibling, not the script's real path.
     product = str(Path(os.path.abspath(argv[0])).parent / "ffmpeg-lgpl")
     args = argv[1:]
@@ -116,7 +116,11 @@ def command(argv):
             streams.add(codec[1] or ":v")
         if codec and value == "libx264":
             fixture = True
+    if mode not in ("headless", "hardware"):
+        raise ValueError("Unknown fixture AVC mode")
     if streams:
+        if mode == "hardware":
+            return [product, *args]
         return [FIXTURE_ENCODER, *cpu_fixture_args(args, streams)]
     if fixture:
         return [FIXTURE_ENCODER, *args]
@@ -124,5 +128,5 @@ def command(argv):
 
 
 if __name__ == "__main__":
-    cmd = command(sys.argv)
+    cmd = command(sys.argv, os.environ.get("BITOVP_TEST_AVC_MODE", "headless"))
     os.execv(cmd[0], cmd)

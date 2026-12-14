@@ -928,6 +928,46 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 				unknown: { signal: 0, format: 2, clock: 0 },
 			},
 		});
+		await rm(rgbFile);
+
+		// A display matrix changes presentation, never the decoded coordinates.
+		// Unequal margins also expose a flip or a displaced origin.
+		const landscape = media("landscape.mov", [
+			...lavfi("color=white:s=120x64:r=25:d=2,pad=160:96:10:20"),
+			"-c:v",
+			"ffv1",
+		]);
+		const rotated = media("rotated.mov", [
+			"-display_rotation",
+			"90",
+			"-i",
+			landscape,
+			"-c",
+			"copy",
+		]);
+		await rm(landscape);
+		const rotation = execFileSync(
+			ffprobe,
+			[
+				"-v",
+				"error",
+				"-select_streams",
+				"v:0",
+				"-show_entries",
+				"stream_side_data=rotation",
+				"-of",
+				"default=nw=1:nk=1",
+				rotated,
+			],
+			{ encoding: "utf8", timeout: 5_000 },
+		);
+		expect(rotation.trim()).toBe("90");
+		const scan = await inspect(rotated);
+		expect(scan.structure.video[0]).toMatchObject({ width: 160, height: 96 });
+		expect(scan.analysis.video[0]?.cropSamples).toEqual([
+			{ atMs: 0, x: 10, y: 20, width: 120, height: 64 },
+			{ atMs: 1000, x: 10, y: 20, width: 120, height: 64 },
+		]);
 	});
 
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {

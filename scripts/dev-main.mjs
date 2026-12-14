@@ -677,7 +677,7 @@ export function verifyDevMedia(integrationEnv, invoke = run) {
 	);
 }
 
-function prepare(slot, previous) {
+function prepare(slot, previous, integrationEnv) {
 	const dir = slotPath(slot);
 	const secrets = read(secretPath);
 	const marker = read(markerPath(slot));
@@ -685,8 +685,6 @@ function prepare(slot, previous) {
 		marker.owner === owner() && marker.slot === slot,
 		"Dev candidate is not owned by this installation",
 	);
-	const integrationEnv = readDevIntegrationEnv(integrations);
-	verifyDevMedia(integrationEnv);
 	const password = runtimePassword(previous);
 	assertDev(
 		!psql(`SELECT 1 FROM pg_database WHERE datname='${database(slot)}'`),
@@ -1050,7 +1048,6 @@ const ops = {
 	current: selected,
 	published: (slot) => existsSync(join(slotPath(slot), "published.json")),
 	pause,
-	prepare,
 	stage,
 	syncCandidate: (slot) => {
 		// A committed slot must survive a host restart, including its ancestry,
@@ -1373,8 +1370,13 @@ async function deploy() {
 	let phase = "build";
 	try {
 		build(candidate);
+		const integrationEnv = readDevIntegrationEnv(integrations);
+		verifyDevMedia(integrationEnv);
 		phase = "cutover";
-		await applyCutover(ops, { previous, candidate });
+		await applyCutover(
+			{ ...ops, prepare: (slot, old) => prepare(slot, old, integrationEnv) },
+			{ previous, candidate },
+		);
 	} catch (error) {
 		json(lastFailure, {
 			revision,

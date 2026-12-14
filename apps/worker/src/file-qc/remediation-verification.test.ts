@@ -6,6 +6,7 @@ import {
 	createRemediationDecodedVideoReader,
 	needsDecodedOrder,
 	recordDecodedOrder,
+	remediationFrameCount,
 } from "./remediation-decoded-video";
 import {
 	expectedRemediationCadence,
@@ -73,6 +74,21 @@ describe("remediation result evidence", () => {
 		).toThrow(/field order differs/u);
 	});
 
+	it("retains the measured count without deriving field parity from an interlaced label", () => {
+		const track = media([canvasVideo]).video[0];
+		if (!track) throw new Error("Missing fixture track");
+		track.scanType = "Interlaced";
+		expect(needsDecodedOrder(track)).toBe(true);
+		expect(remediationFrameCount(track)).toBeNull();
+		recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 11 });
+		expect(remediationFrameCount(track)).toBe(11);
+		expect(track.declaredFrameCount).toBeNull();
+		expect(() =>
+			recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 10 }),
+		).toThrow(/consistent/u);
+		expect(remediationFrameCount(track)).toBe(11);
+	});
+
 	it("requires a known target and a matching complete decode for an untagged MOV", () => {
 		const structure = media([canvasVideo]);
 		const track = structure.video[0];
@@ -104,6 +120,28 @@ describe("remediation result evidence", () => {
 				}),
 			).toHaveLength(1);
 		}
+	});
+
+	it("rejects a progressive output with an unpaired interlaced scan type", () => {
+		const target = {
+			pixelFormat: "yuv422p10le",
+			range: null,
+			order: "PROGRESSIVE",
+			intra: true,
+		} as const;
+		const output = media([{ ...canvasVideo, field_order: "progressive" }]);
+		const video = output.video[0];
+		if (!video) throw new Error("Missing fixture track");
+		video.scanType = "Interlaced";
+		for (const plan of [target, undefined]) {
+			expect(
+				remediationStructureMismatches([codecRecipe], output, plan),
+			).toHaveLength(1);
+		}
+		video.scanType = "Progressive";
+		expect(
+			remediationStructureMismatches([codecRecipe], output, target),
+		).toEqual([]);
 	});
 
 	it("requires a physical timecode track with the requested first address", () => {

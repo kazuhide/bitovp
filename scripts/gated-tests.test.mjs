@@ -458,6 +458,9 @@ test("a native media run passes only when every listed test ran and passed", asy
 		signal: controller.signal,
 		env: {
 			PATH: "/tools/bin",
+			BITOVP_TEST_AVC_MODE: "hardware",
+			BITOVP_AVC_ENCODER: "h264_vaapi",
+			BITOVP_VAAPI_DEVICE: "/dev/dri/renderD129",
 			VMAF_MODEL_DIR: "/tools/model",
 			FFMPEG_PATH: "/tools/bin/ffmpeg",
 			FFPROBE_PATH: "/tools/bin/ffprobe",
@@ -513,6 +516,9 @@ test("a native media run passes only when every listed test ran and passed", asy
 			CI: "1",
 			TURBO_TELEMETRY_DISABLED: "1",
 			NEXT_TELEMETRY_DISABLED: "1",
+			BITOVP_TEST_AVC_MODE: "hardware",
+			BITOVP_AVC_ENCODER: "h264_vaapi",
+			BITOVP_VAAPI_DEVICE: "/dev/dri/renderD129",
 			VMAF_MODEL_DIR: "/tools/model",
 			FFMPEG_PATH: "/tools/bin/ffmpeg",
 			FFPROBE_PATH: "/tools/bin/ffprobe",
@@ -965,6 +971,8 @@ test("File QC round trip requires every report case with native media and dedica
 	const directory = mkdtempSync(join(tmpdir(), "gated-file-qc-fixture-"));
 	const files = Object.keys(FILE_QC_ROUND_TRIP.files);
 	const tools = {
+		BITOVP_TEST_AVC_MODE: "hardware",
+		BITOVP_AVC_ENCODER: "h264_nvenc",
 		FFMPEG_PATH: "/fixture/bin/ffmpeg",
 		FFPROBE_PATH: "/fixture/bin/ffprobe",
 		MEDIAINFO_PATH: "/fixture/bin/mediainfo",

@@ -8,6 +8,7 @@ import {
 	remediationAvcRange,
 } from "./remediation-avc";
 import {
+	conflictsWithScanType,
 	needsDecodedOrder,
 	remediationOrders,
 } from "./remediation-decoded-video";
@@ -92,6 +93,9 @@ export function remediationStructureMismatches(
 	const primary = video.length === 1 ? video[0] : undefined;
 	const findings: RemediationOutputMismatch[] = [];
 	const orders = remediationOrders(primary);
+	const scanTypeConflict = orders.some((order) =>
+		conflictsWithScanType(primary, order),
+	);
 	const range = remediationAvcRange(primary);
 	const decodedFormat = primary?.pixelFormat
 		? canonicalAvcPixelFormat(primary.pixelFormat)
@@ -103,9 +107,11 @@ export function remediationStructureMismatches(
 			pixelFormat: decodedFormat,
 			range,
 			orders,
+			scanType: primary?.scanType ?? null,
 		};
 		if (
 			needsDecodedOrder(primary) ||
+			scanTypeConflict ||
 			range === "conflict" ||
 			!matchesRemediationAvc(avcTarget, measured)
 		)
@@ -204,10 +210,18 @@ export function remediationStructureMismatches(
 			});
 	}
 	const cadence = recipes.findLast(isCadenceRecipe);
+	if (!avcTarget && !cadence && (canvas || intermediate) && scanTypeConflict)
+		findings.push({
+			ruleId: "REMEDIATION_FIELD_ORDER_MISMATCH",
+			category: "VIDEO_TECH",
+			message: "The output field order conflicts with the scan type",
+			measured: { orders, scanType: primary?.scanType ?? null },
+		});
 	if (cadence) {
 		const expected = cadence.kind === "HARD_TELECINE" ? "TFF" : "PROGRESSIVE";
 		if (
 			needsDecodedOrder(primary) ||
+			scanTypeConflict ||
 			!orders.length ||
 			orders.some((order) => order !== expected)
 		)
@@ -216,7 +230,7 @@ export function remediationStructureMismatches(
 				category: "VIDEO_TECH",
 				message:
 					"The output field order does not match the requested telecine correction",
-				measured: { orders, expected },
+				measured: { orders, expected, scanType: primary?.scanType ?? null },
 			});
 	}
 	return findings;

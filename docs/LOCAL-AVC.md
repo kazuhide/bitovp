@@ -177,3 +177,24 @@ for application tests. Those temporary images carry a test-only label.
 Do not publish them. Standard image builds exclude the harness and contain
 no fallback encoder. The software encoder experiments use their own optional
 runtime and are outside this installation.
+
+### Running the native media suite
+
+The native service launcher runs `node scripts/qualify-local-avc.mjs --check-runtime`
+before the worker accepts jobs. Run this check as the service user with its
+environment before upgrading. It verifies the local pair, filters and configured
+File QC and VMAF aliases without encoding a frame. A stale override fails startup.
+Keep the previous application and tools together for rollback.
+
+The standalone device check accepts native executables with matching
+revision and configure flags. Point it directly at the installed pair.
+The test adapter and shell wrappers are rejected even through symlinks.
+
+The broader `pnpm test:native-media` suite also authors synthetic AVC inputs.
+Use the isolated `scripts/test-only/install.sh` setup from the native CI job
+in a disposable test directory with the distribution fixture encoder.
+Prepend the adapter's directory to `PATH` and keep `FFMPEG_PATH` unset.
+For hardware testing set `BITOVP_TEST_AVC_MODE=hardware` and select the device.
+Only the explicitly authored software inputs use the fixture encoder then.
+The full suite needs a device that can encode the broadcast profiles too.
+The default `headless` mode simulates NVIDIA encoding and cannot certify a GPU.

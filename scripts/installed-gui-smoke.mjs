@@ -166,6 +166,42 @@ export function verifyFfmpeg(path, hdr = false) {
 	return canonical;
 }
 
+// The ephemeral fixture Dockerfiles live outside the checkout. When the
+// native export is available, build both images directly with BuildKit so
+// Compose does not need to hand external Dockerfiles to Bake.
+export function fixtureBuildCommands({
+	id,
+	directory,
+	revision,
+	ffmpeg,
+	ffmpegHdr,
+}) {
+	assert(/^[0-9a-f]{32}$/.test(id));
+	assert(isAbsolute(ffmpeg));
+	const contexts = [
+		[
+			"worker",
+			"Dockerfile",
+			[`ffmpeg=${ffmpeg}`, ...(ffmpegHdr ? [`ffmpeg-hdr=${ffmpegHdr}`] : [])],
+		],
+		["web", "Dockerfile.web", [`worker-tools=${ffmpeg}`]],
+	];
+	return contexts.map(([role, file, inputs]) => [
+		"build",
+		"--pull",
+		"--build-arg",
+		`GIT_COMMIT=${revision}`,
+		...inputs.flatMap((value) => ["--build-context", value]),
+		"--label",
+		`${LABEL}=${id}`,
+		"--tag",
+		`bitovp-gui-${role}:${id}`,
+		"--file",
+		join(directory, `${file}.fixtures`),
+		".",
+	]);
+}
+
 export function composeOverride({
 	id,
 	directory,
@@ -1422,17 +1458,34 @@ async function install(
 		if (ffmpegHdr)
 			notify("The Worker image takes the HDR FFmpeg verified in this run");
 		const buildStarted = performance.now();
-		await compose(
-			[
-				"build",
-				"--pull",
-				"--build-arg",
-				`GIT_COMMIT=${revision}`,
-				"worker",
-				"web",
-			],
-			{ timeout: 1_800_000 },
-		);
+		if (ffmpeg) {
+			const commands = fixtureBuildCommands({
+				id,
+				directory,
+				revision,
+				ffmpeg,
+				ffmpegHdr,
+			});
+			for (const [index, args] of commands.entries()) {
+				stage(
+					index === 0
+						? "building the Worker fixture"
+						: "building the Web fixture",
+				);
+				await docker(args, clean, run, { timeout: 1_800_000 });
+			}
+		} else
+			await compose(
+				[
+					"build",
+					"--pull",
+					"--build-arg",
+					`GIT_COMMIT=${revision}`,
+					"worker",
+					"web",
+				],
+				{ timeout: 1_800_000 },
+			);
 		notify("Web and Worker Docker builds passed");
 		notify(
 			`Installed GUI image build: elapsedMs=${Math.round(performance.now() - buildStarted)}`,

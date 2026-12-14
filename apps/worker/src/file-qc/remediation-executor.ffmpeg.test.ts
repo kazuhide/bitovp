@@ -144,8 +144,11 @@ case " $* " in
     cat <<'DECODED_VIDEO'
 frame|key_frame=1|pts=0|duration=1|interlaced_frame=1|top_field_first=1
 frame|key_frame=${options.intra?.lastKey}|pts=1|duration=1|interlaced_frame=1|top_field_first=${options.intra?.lastTop}
-stream|time_base=1/25
 DECODED_VIDEO
+    case "$*" in
+      *"verified-input.mov") echo 'frame|key_frame=1|pts=2|duration=1|interlaced_frame=1|top_field_first=1' ;;
+    esac
+    echo 'stream|time_base=1/25'
     exit 0 ;;
 esac
 cat <<'FILE_QC_PROBE'
@@ -159,32 +162,38 @@ FILE_QC_PROBE
 
 describe("local remediation execution", () => {
 	it.each([
-		[0, 1, 2, /non-keyframes/],
-		[1, 0, 2, /field order differs/],
-		[1, 1, 3, /changed the declared video frame count/],
-	] as const)("withholds apparently valid Intra after decoded check (%i, %i, %i)", async (lastKey, lastTop, frames, error) => {
+		[0, 1, [2], /non-keyframes/],
+		[1, 0, [2], /field order differs/],
+		[1, 1, [3, null], /changed the source video frame count/],
+	] as const)("withholds apparently valid Intra after decoded check (%i, %i, %j)", async (lastKey, lastTop, counts, error) => {
 		const input = verifiedInput();
 		const video = input.structure.video[0];
 		if (!video) throw new Error("Missing fixture video");
-		video.declaredFrameCount = frames;
-		video.ffprobeScanOrder = "TFF";
 		const consume = vi.fn();
 		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_nvenc");
 		vi.stubEnv("BITOVP_VAAPI_DEVICE", undefined);
 		try {
-			await expect(
-				executeRemediation({
-					input,
-					recipes: [
-						{ kind: "NORMALIZE_INTERMEDIATE_CODEC", codec: "H264_INTRA_10BIT" },
-					],
-					scratchDir,
-					tools: await fixtureTools({ intra: { lastKey, lastTop } }),
-					consume,
-				}),
-			).rejects.toThrow(error);
-			expect(consume).not.toHaveBeenCalled();
-			expect(await readdir(scratchDir)).toEqual([]);
+			for (const frames of counts) {
+				// The untagged input has three decoded frames and no nb_frames.
+				video.declaredFrameCount = frames;
+				video.ffprobeScanOrder = frames === null ? null : "TFF";
+				await expect(
+					executeRemediation({
+						input,
+						recipes: [
+							{
+								kind: "NORMALIZE_INTERMEDIATE_CODEC",
+								codec: "H264_INTRA_10BIT",
+							},
+						],
+						scratchDir,
+						tools: await fixtureTools({ intra: { lastKey, lastTop } }),
+						consume,
+					}),
+				).rejects.toThrow(error);
+				expect(consume).not.toHaveBeenCalled();
+				expect(await readdir(scratchDir)).toEqual([]);
+			}
 		} finally {
 			vi.unstubAllEnvs();
 		}

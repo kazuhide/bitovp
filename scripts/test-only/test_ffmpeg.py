@@ -59,6 +59,15 @@ class FixtureCommandTests(unittest.TestCase):
         args[7] = "37"
         self.assertIn("-frames:v", command([CLI, *args]))
 
+    def test_hardware_run_only_uses_software_for_authored_fixtures(self):
+        for codec in ["h264_nvenc", "h264_vaapi", "h264_videotoolbox"]:
+            args = ["-c:v", codec, "-g", "60", "out.mp4"]
+            self.assertEqual(command([CLI, *args], "hardware"), [REAL, *args])
+        args = ["-c:v", "libx264", "source.mp4"]
+        self.assertEqual(command([CLI, *args], "hardware"), [SYSTEM, *args])
+        with self.assertRaises(ValueError):
+            command([CLI, *args], "typo")
+
     def test_live(self):
         got = command([
             CLI, "-y", "-i", "source.mp4", "-vf", "fps=30,setpts=N/FRAME_RATE/TB",

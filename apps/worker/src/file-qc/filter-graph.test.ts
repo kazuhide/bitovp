@@ -38,6 +38,7 @@ describe("File QC FFmpeg command", () => {
 			expect.stringContaining("mxf"),
 			"-err_detect",
 			"explode",
+			"-noautorotate",
 			"-i",
 			BASE.inputPath,
 		]);
@@ -259,6 +260,7 @@ describe("File QC FFmpeg command", () => {
 			},
 			rules: { loudness: false },
 		});
+		expect(command.args).not.toContain("-noautorotate");
 		expect(command.filterGraphs[0]).toContain(
 			"[ain0]silencedetect@a0=n=-50dB:d=2000ms,astats@a0=metadata=0:reset=0,aresample=osf=dbl[aout0]",
 		);

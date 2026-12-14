@@ -1963,3 +1963,230 @@ it.each([
 	expect(queue.mock.calls[0]?.[0].submit.digest).toBe(launchDigest);
 	view.client.clear();
 });
+
+it.each([
+	["during", 404],
+	["during", 503],
+	["after", 404],
+	["after", 503],
+	["after", 410],
+] as const)("refreshes inspection without dispatch when the old acceptance arrives %s preview (lookup %s)", async (timing, status) => {
+	let acknowledge!: (value: { id: string }) => void;
+	const pending = new Promise<{ id: string }>((resolve) => {
+		acknowledge = resolve;
+	});
+	let finish!: (value: WorkOrderPreview) => void;
+	const refresh = new Promise<WorkOrderPreview>((resolve) => {
+		finish = resolve;
+	});
+	const batch = fixture(
+		"Batch",
+		["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+	);
+	const queue = vi.fn(() => pending);
+	const preview = vi
+		.fn()
+		.mockResolvedValueOnce(batch)
+		.mockImplementationOnce(() => refresh);
+	network({
+		queue,
+		preview,
+		lookup() {
+			throw new ApiError(status, "Unavailable", {
+				code:
+					status === 404
+						? "CREATE_REQUEST_NOT_FOUND"
+						: status === 410
+							? "CREATE_REQUEST_GONE"
+							: "SERVICE_UNAVAILABLE",
+			});
+		},
+	});
+	const first = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	fireEvent.click(forRow("A").getByRole("button"));
+	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+	first.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+	const completePreview = async () => {
+		await act(async () => {
+			finish(batch);
+			await refresh;
+		});
+		await screen.findByRole("heading", { name: "A" });
+	};
+	if (timing === "after") await completePreview();
+	const earlier = screen.queryByRole("heading", { name: "A" })
+		? forRow("A").queryByRole("button")
+		: null;
+	await act(async () => {
+		acknowledge({ id: firstJob });
+		await pending;
+	});
+	if (timing === "during") await completePreview();
+	if (status === 410) expect(forRow("A").queryByRole("link")).toBeNull();
+	else
+		expect(forRow("A").getByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${firstJob}`,
+		);
+	expect(forRow("B").getByRole("button")).toBeDisabled();
+	expect(
+		screen.getByRole("button", { name: "Queue all eligible orders (0)" }),
+	).toBeDisabled();
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+	if (earlier) fireEvent.click(earlier);
+	expect(queue).toHaveBeenCalledOnce();
+});
+
+it.each([
+	"register",
+	"lookup",
+	"preview",
+	"submit",
+] as const)("revokes all inspection and launch permissions when %s detects CREATE_SESSION_CHANGED", async (phase) => {
+	let revoked = false;
+	const changed = new ApiError(409, "Session changed", {
+		code: "CREATE_SESSION_CHANGED",
+	});
+	const queue = vi.fn(() => {
+		if (revoked) throw changed;
+		return { id: firstJob };
+	});
+	network({
+		queue,
+		openBatch(seed) {
+			if (revoked && phase === "register") throw changed;
+			return { seed, rows: {} };
+		},
+		lookup() {
+			if (revoked && phase === "lookup") throw changed;
+			return { id: firstJob };
+		},
+		preview() {
+			if (revoked && phase === "preview") throw changed;
+			return fixture(
+				"Batch",
+				["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			);
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	fireEvent.click(forRow("A").getByRole("button"));
+	await forRow("A").findByRole("link");
+	const stale = forRow("B").getByRole("button");
+	const headers = apiFetch.mock.calls
+		.filter(([url]) => url === "/api/work-orders")
+		.map(([, init]) => new Headers(init.headers).get(CREATE_SESSION_HEADER));
+	expect(headers[0]).toBeTruthy();
+	expect(headers).toEqual([headers[0], headers[0], headers[0]]);
+	revoked = true;
+	if (phase === "submit") fireEvent.click(stale);
+	else await previewButton();
+	expect(await screen.findByRole("alert")).toHaveTextContent("Session changed");
+	const noAccess = () => {
+		expect(screen.queryByRole("heading", { name: "A" })).toBeNull();
+		expect(screen.queryByRole("link", { name: /job$/i })).toBeNull();
+		fireEvent.click(stale);
+		expect(queue).toHaveBeenCalledTimes(phase === "submit" ? 2 : 1);
+	};
+	noAccess();
+	const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+		throw new Error("Offline");
+	});
+	try {
+		await previewButton();
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			intakeCopy("en").receiptStorage,
+		);
+		noAccess();
+	} finally {
+		read.mockRestore();
+	}
+});
+
+it.each([
+	"expired submit",
+	"expired lookup",
+	"session changed locally",
+] as const)("does not republish a pending preview after access revocation (%s)", async (phase) => {
+	let deny!: (reason: ApiError) => void;
+	let accept!: (result: { id: string }) => void;
+	const launch = new Promise<{ id: string }>((resolve, reject) => {
+		accept = resolve;
+		deny = reject;
+	});
+	const queue = vi.fn(() =>
+		phase === "expired lookup" ? { id: firstJob } : launch,
+	);
+	const batch = fixture(
+		"Batch",
+		["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+	);
+	let show!: (value: WorkOrderPreview) => void;
+	const refresh = new Promise<WorkOrderPreview>((resolve) => {
+		show = resolve;
+	});
+	const preview = vi
+		.fn()
+		.mockResolvedValueOnce(batch)
+		.mockImplementationOnce(() => refresh);
+	const lookup = vi.fn<NonNullable<TestNetwork["lookup"]>>(() => {
+		throw new ApiError(404, "Missing", { code: "CREATE_REQUEST_NOT_FOUND" });
+	});
+	if (phase === "expired lookup") lookup.mockImplementationOnce(() => launch);
+	network({ queue, lookup, preview });
+	const original = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	fireEvent.click(forRow("A").getByRole("button"));
+	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+	if (phase === "expired lookup") {
+		await forRow("A").findByRole("link");
+		await previewButton();
+		await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+	}
+	original.unmount();
+	const { client } = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+	const session = client.getQueryData(SESSION_QUERY_KEY);
+	await act(async () => {
+		if (phase === "session changed locally") {
+			client.setQueryData(SESSION_QUERY_KEY, {
+				configured: true,
+				authenticated: false,
+			});
+			accept({ id: firstJob });
+		} else
+			deny(
+				new ApiError(409, "Session changed", {
+					code: "CREATE_SESSION_CHANGED",
+				}),
+			);
+		await launch.catch(() => {});
+	});
+	await act(async () => {
+		client.setQueryData(SESSION_QUERY_KEY, session);
+		show(batch);
+		await refresh;
+	});
+	await waitFor(() =>
+		expect(
+			screen.getByRole("button", { name: "Preview work orders" }),
+		).toBeEnabled(),
+	);
+	expect(screen.queryByRole("heading", { name: "A" })).toBeNull();
+	expect(screen.queryByRole("link", { name: /job$/i })).toBeNull();
+	expect(queue).toHaveBeenCalledOnce();
+});

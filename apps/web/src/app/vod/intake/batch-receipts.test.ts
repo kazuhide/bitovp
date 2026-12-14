@@ -876,3 +876,100 @@ it.each([
 		});
 	}
 });
+
+it.each([
+	"before",
+	"after",
+] as const)("restores the first attempt after unsent retry readback failure when the refusal arrives %s remount", async (timing) => {
+	const { open, request, key, tab, digest, missing, settle } =
+		await delayedReply();
+	const original = JSON.parse(String(tab.bytes)).rows[key];
+	const retry = await open();
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	expect((await retry.recover()).get(key)?.status).toBe("pending");
+	const calls = vi.mocked(apiFetch).mock.calls.length;
+	tab.failure = "readback";
+	await expect(retry.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	expect(apiFetch).toHaveBeenCalledTimes(calls);
+	const failedWrite = tab.bytes;
+	if (timing === "before") await settle();
+	tab.failure = "none";
+	const remount = () => {
+		vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+		return openWorkOrderBatch(input, authority, tab);
+	};
+	if (timing === "after") {
+		const current = await remount();
+		vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+		expect((await current.recover()).get(key)?.status).toBe("pending");
+		expect(JSON.parse(String(tab.bytes)).rows[key]).toEqual(original);
+		await settle();
+	}
+	for (const stored of [tab.bytes, failedWrite]) {
+		tab.bytes = stored;
+		const fresh = await remount();
+		expect(JSON.parse(String(tab.bytes)).rows).toEqual({});
+		expect(await fresh.recover()).toEqual(new Map());
+	}
+	const fresh = await remount();
+	vi.mocked(apiFetch).mockResolvedValueOnce({
+		id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3",
+		status: "RUNNING",
+	});
+	await expect(
+		fresh.submit(request, "A", "f".repeat(64)),
+	).resolves.toMatchObject({ status: "accepted" });
+});
+
+it.each([
+	"local",
+	"registered",
+	"retry",
+] as const)("persists delayed acceptance of a matching %s seal before a remount with failed registration", async (mode) => {
+	const { open, request, key, tab, digest, id, missing, settle } =
+		await delayedReply();
+	const review = await open(
+		mode === "registered" ? { [key]: { requestSha256: digest } } : {},
+	);
+	if (mode === "retry") {
+		vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+		await review.recover();
+		vi.mocked(apiFetch).mockRejectedValueOnce(new Error("Lost retry"));
+		await expect(review.submit(request, "A", digest)).rejects.toThrow(
+			"Lost retry",
+		);
+	}
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		await settle(true);
+		throw new ApiError(503, "Unavailable");
+	});
+	expect((await review.recover()).get(key)).toEqual({
+		status: "quarantined",
+		resourceId: id,
+	});
+	expect(JSON.parse(String(tab.bytes)).rows[key]).toMatchObject({
+		requestSha256: digest,
+		resourceId: id,
+	});
+	const onKnownJobs = vi.fn();
+	vi.mocked(apiFetch).mockRejectedValueOnce(new Error("Cannot register"));
+	await expect(
+		openWorkOrderBatch(input, { ...authority, onKnownJobs }, tab),
+	).rejects.toThrow("Cannot register");
+	expect(onKnownJobs).toHaveBeenLastCalledWith([id]);
+});
+
+it("propagates CREATE_SESSION_CHANGED without presenting an earlier principal's acknowledgement", async () => {
+	const { open, settle } = await delayedReply();
+	const review = await open();
+	const changed = new ApiError(409, "Changed", {
+		code: "CREATE_SESSION_CHANGED",
+	});
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		await settle(true);
+		throw changed;
+	});
+	await expect(review.recover()).rejects.toBe(changed);
+});

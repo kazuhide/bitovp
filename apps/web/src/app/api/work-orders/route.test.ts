@@ -158,6 +158,31 @@ describe("work order route", () => {
 			Response.json({ id: jobId }, { status: 201 }),
 		);
 	});
+	it("verifies the bound operator on preview before resolving any template", async () => {
+		const preview = (organization: string) =>
+			POST(
+				new Request("http://local.test/api/work-orders", {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						[CREATE_SESSION_HEADER]: JSON.stringify([
+							organization,
+							"main:password",
+						]),
+					},
+					body: JSON.stringify(input),
+				}),
+			);
+		const changed = await preview(accountId);
+		expect(changed.status).toBe(409);
+		expect(await changed.json()).toMatchObject({
+			details: { code: "CREATE_SESSION_CHANGED" },
+		});
+		expect(mocks.findTemplates).not.toHaveBeenCalled();
+		expect((await preview(organizationId)).status).toBe(200);
+		expect((await post()).status).toBe(200);
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+	});
 	it("opens the existing batch only for the authorized session without launching or storing its document", async () => {
 		const operation = { operation: "OPEN_BATCH", pricing: undefined };
 		const key = workOrderRequestKey(input.seed, "wo-1");

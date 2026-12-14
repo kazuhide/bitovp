@@ -4,7 +4,13 @@ import { MAX_WORK_ORDER_BYTES } from "@bitovp/core/work-order";
 import { useQuery } from "@tanstack/react-query";
 import { FileUp } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+	type FormEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
@@ -14,6 +20,7 @@ import { useT } from "@/lib/i18n/context";
 import {
 	observeWorkOrderSettlements,
 	openWorkOrderBatch,
+	reportWorkOrderRevocation,
 	suspendWorkOrderMemory,
 	type WorkOrderMemory,
 	workOrderRowKey,
@@ -96,39 +103,54 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	const currentReview = useRef<ActiveReview | undefined>(undefined);
 	const currentReceipts = useRef(receipts);
 	const memory = useRef<WorkOrderMemory>(new Map());
+	const reviewScope = useRef<string | null>(null);
+	const refreshInspection = useRef<(() => void) | undefined>(undefined);
 	const revision = useRef(0);
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
 
+	const revokeInspection = useCallback((error?: ApiError) => {
+		revision.current++;
+		currentReview.current = undefined;
+		refreshInspection.current = undefined;
+		reviewScope.current = null;
+		suspendWorkOrderMemory(memory.current);
+		inFlight.current = false;
+		setWorking(undefined);
+		setReviewed(undefined);
+		currentReceipts.current = new Map();
+		setReceipts(currentReceipts.current);
+		setRecoveredJobs([]);
+		setError(error?.message);
+	}, []);
+
 	useEffect(() => {
 		const batches = memory.current;
-		const unsubscribe = observeWorkOrderSettlements(batches);
-		function invalidate() {
-			currentReview.current = undefined;
-			fileRead.current = undefined;
-			revision.current++;
-		}
+		const unsubscribe = observeWorkOrderSettlements(batches, {
+			refresh: () => refreshInspection.current?.(),
+			revoke(scope, error) {
+				if (scope === reviewScope.current) revokeInspection(error);
+			},
+		});
 		function leavePage() {
 			// BFCache can suspend a page without unmounting React. A request
 			// already sent may finish, but its response cannot authorize another.
-			invalidate();
-			suspendWorkOrderMemory(batches);
-			inFlight.current = false;
-			setWorking(undefined);
+			revokeInspection();
+			fileRead.current = undefined;
 			setReadingFile(false);
-			setReviewed(undefined);
-			setRecoveredJobs([]);
-			setError(undefined);
 		}
 		window.addEventListener("pagehide", leavePage);
 		return () => {
 			window.removeEventListener("pagehide", leavePage);
-			invalidate();
+			currentReview.current = undefined;
+			refreshInspection.current = undefined;
+			fileRead.current = undefined;
+			revision.current++;
 			unsubscribe();
 			batches.clear();
 		};
-	}, []);
+	}, [revokeInspection]);
 
 	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		currentReceipts.current = entries;
@@ -138,7 +160,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	function showReceipt(rowKey: string, entry: WorkOrderReceipt) {
 		const next = new Map(currentReceipts.current);
 		next.set(rowKey, entry);
-		showReceipts(next);
+		showReceipts(currentReview.current?.batch.reconcile(next) ?? next);
 	}
 
 	function cancelFileRead() {
@@ -147,6 +169,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	}
 
 	function clearPreview() {
+		refreshInspection.current = undefined;
 		revision.current++;
 		currentReview.current = undefined;
 		setReviewed(undefined);
@@ -210,6 +233,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		inFlight.current = true;
 		setWorking("preview");
 		clearPreview();
+		reviewScope.current = scopeKey;
 		const generation = revision.current;
 		const input = {
 			format,
@@ -219,34 +243,52 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			aisaSelection: selection,
 		};
 		try {
-			const { identity, headers, beforeSend } = authorize();
+			const { identity, headers, beforeSend: verifySession } = authorize();
+			const beforeSend = () => {
+				if (generation !== revision.current) throw new Error("Review closed");
+				try {
+					verifySession();
+				} catch (error) {
+					revokeInspection(error instanceof ApiError ? error : undefined);
+					throw error;
+				}
+			};
 			const batch = await openWorkOrderBatch(input, {
 				scope: [...identity, ...submissionScope],
 				headers,
 				memory: memory.current,
 				onKnownJobs: setRecoveredJobs,
-				beforeSend() {
-					if (generation !== revision.current) throw new Error("Review closed");
-					beforeSend();
-				},
+				beforeSend,
 			});
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
-			showReceipts(recovered);
-			setRecoveredJobs(
-				Array.from(recovered.values()).flatMap((entry) =>
-					"resourceId" in entry && entry.resourceId ? [entry.resourceId] : [],
-				),
-			);
+			const refresh = () => {
+				try {
+					beforeSend();
+				} catch {
+					return false;
+				}
+				const latest = batch.reconcile(currentReceipts.current);
+				showReceipts(latest);
+				setRecoveredJobs(
+					Array.from(latest.values()).flatMap((entry) =>
+						"resourceId" in entry && entry.resourceId ? [entry.resourceId] : [],
+					),
+				);
+				return true;
+			};
+			currentReceipts.current = recovered;
+			refreshInspection.current = refresh;
+			if (!refresh()) return;
 			const request = {
 				...input,
 				seed: batch.seed,
 				pricing: { ...pricing, contractUsdPerBillableMinute: enteredRate },
 			};
-			beforeSend();
 			const result = await apiFetch<WorkOrderPreview>(WORK_ORDER_ENDPOINT, {
 				method: "POST",
+				headers,
 				body: JSON.stringify(request),
 			});
 			const rowDigests = new Map(
@@ -257,20 +299,13 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 					),
 				),
 			);
-			if (generation !== revision.current) return;
-			beforeSend();
+			if (!refresh()) return;
 			const next = { batch, request, result, rowDigests };
 			currentReview.current = next;
 			setReviewed(next);
 		} catch (error) {
+			if (reportWorkOrderRevocation(scopeKey, error)) return;
 			if (generation !== revision.current) return;
-			if (
-				error instanceof ApiError &&
-				(error.status === 401 || error.status === 403)
-			) {
-				suspendWorkOrderMemory(memory.current);
-				setRecoveredJobs([]);
-			}
 			setError(formatError(error, copy));
 		} finally {
 			if (generation === revision.current) {
@@ -316,16 +351,11 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 					const receipt = await batch.submit(request, row.id, digest);
 					if (generation !== revision.current) return;
 					showReceipt(key, receipt);
-					if (
-						receipt.status === "unconfirmed" ||
-						receipt.status === "quarantined"
-					)
-						return;
-					if (receipt.status === "failed") {
+					if (receipt.status === "failed")
 						setError(`${row.id} · ${copy.queueFailed} (${receipt.jobStatus})`);
-						return;
-					}
+					if (receipt.status !== "accepted") return;
 				} catch (error) {
+					if (reportWorkOrderRevocation(scopeKey, error)) return;
 					if (generation !== revision.current) return;
 					const code = creationErrorCode(error);
 					if (

@@ -3,6 +3,7 @@ import { ApiError, apiFetch } from "@/lib/api";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
+	CREATE_SESSION_CHANGED,
 	creationErrorCode,
 } from "@/lib/creation-submission-contract";
 import { creationIntentDigest } from "@/lib/creation-submission-digest";
@@ -67,7 +68,10 @@ const batchSchema = z.strictObject({
 const tabSchema = batchSchema.extend({
 	rows: z.record(
 		digest,
-		sealSchema.extend({ localAttemptId: z.uuid().optional() }),
+		sealSchema.extend({
+			localAttemptId: z.uuid().optional(),
+			previousAttemptId: z.uuid().optional(),
+		}),
 	),
 });
 type StoredBatch = z.infer<typeof tabSchema>;
@@ -77,6 +81,43 @@ function soleAttempt(key: string, row: Seal) {
 	if (row.localAttemptId && !row.resourceId && !row.repeated)
 		return JSON.stringify([key, row.requestSha256, row.localAttemptId]);
 }
+// A retry may overwrite a first local attempt before readback fails.
+// The sealed predecessor can only be restored with proof that this exact
+// retry was never sent. Neither an unknown nor an older retry qualifies.
+function predecessor(row: Seal): Seal | undefined {
+	if (
+		row.repeated &&
+		row.previousAttemptId &&
+		row.localAttemptId &&
+		!row.resourceId
+	)
+		return {
+			requestSha256: row.requestSha256,
+			localAttemptId: row.previousAttemptId,
+		};
+}
+
+function attemptIdentity(key: string, row: Seal) {
+	return predecessor(row)
+		? JSON.stringify([
+				key,
+				row.requestSha256,
+				row.localAttemptId,
+				row.previousAttemptId,
+			])
+		: soleAttempt(key, row);
+}
+
+function workOrderAccessRevoked(error: unknown): error is ApiError {
+	return (
+		error instanceof ApiError &&
+		(error.status === 401 ||
+			error.status === 403 ||
+			(error.status === 409 &&
+				creationErrorCode(error) === CREATE_SESSION_CHANGED))
+	);
+}
+
 type BatchStorage = Pick<Storage, "getItem" | "setItem">;
 /** A seal records an attempt, never permission to proceed. Mounted pages
  * retain the same evidence as the tab, including attempts without a job ID.
@@ -94,12 +135,26 @@ function emptyEvidence(seed: string): BatchEvidence {
 
 // An SPA navigation can mount a new form and import the same tab attempt
 // before its original request settles. Keep only live subscribers, with no
-// log of responses and no authority to update the UI or start work.
-const mountedForms = new Set<WorkOrderMemory>();
+// log of responses. Only a live, independently verified review can use a
+// notification to refresh inspection links. It cannot authorize a launch.
+type Observer = {
+	refresh: () => void;
+	revoke: (scopeKey: string, error: ApiError) => void;
+};
+const mountedForms = new Map<WorkOrderMemory, Observer>();
+
+// Revocation applies to the same authenticated principal, even when a
+// request from an earlier review finishes after an SPA navigation.
+export function reportWorkOrderRevocation(scopeKey: string, error: unknown) {
+	if (!workOrderAccessRevoked(error)) return false;
+	for (const observer of mountedForms.values())
+		observer.revoke(scopeKey, error);
+	return true;
+}
 
 // A tab write can survive a failed readback, or an explicit rejection
 // can arrive with no form mounted. Retain only SHA-256 fingerprints of
-// exact first attempts known never to have been admitted.
+// exact local attempts known never to have been admitted.
 // Eviction falls back to ordinary receipt verification.
 const RETIREMENT_LIMIT = 128;
 const documentRetirements = new WeakMap<Document, Set<string>>();
@@ -121,8 +176,11 @@ function noteRetirement(hints: Set<string>, fingerprint: string) {
 	}
 }
 
-export function observeWorkOrderSettlements(memory: WorkOrderMemory) {
-	mountedForms.add(memory);
+export function observeWorkOrderSettlements(
+	memory: WorkOrderMemory,
+	observer: Observer,
+) {
+	mountedForms.set(memory, observer);
 	return () => {
 		mountedForms.delete(memory);
 	};
@@ -177,16 +235,19 @@ export async function openWorkOrderBatch(
 		if (!batch || !retirements.size) return;
 		const candidates: Promise<void>[] = [];
 		for (const [key, row] of Object.entries(batch.rows)) {
-			const attempt = soleAttempt(key, row);
-			if (!attempt) continue;
-			const identity = JSON.stringify([batch.seed, attempt]);
-			if (fingerprints.has(identity)) continue;
-			candidates.push(
-				creationIntentDigest([storageKey, identity]).then((value) => {
-					fingerprints.set(identity, value);
-				}),
-			);
-			if (candidates.length === RETIREMENT_LIMIT) break;
+			const original = predecessor(row);
+			for (const seal of original ? [row, original] : [row]) {
+				const attempt = attemptIdentity(key, seal);
+				if (!attempt) continue;
+				const identity = JSON.stringify([batch.seed, attempt]);
+				if (fingerprints.has(identity)) continue;
+				candidates.push(
+					creationIntentDigest([storageKey, identity]).then((value) => {
+						fingerprints.set(identity, value);
+					}),
+				);
+			}
+			if (candidates.length >= RETIREMENT_LIMIT) break;
 		}
 		if (candidates.length) return Promise.all(candidates);
 	}
@@ -273,17 +334,22 @@ export async function openWorkOrderBatch(
 	}
 
 	function excludeRetired(batch: StoredBatch) {
-		for (const [key, row] of Object.entries(batch.rows)) {
-			const attempt = soleAttempt(key, row);
-			if (!attempt) continue;
+		function retired(key: string, row: Seal) {
+			const attempt = attemptIdentity(key, row);
+			if (!attempt) return false;
 			const fingerprint = fingerprints.get(
 				JSON.stringify([batch.seed, attempt]),
 			);
-			if (
+			return (
 				(remembered?.seed === batch.seed && remembered.retired.has(attempt)) ||
 				(fingerprint && retirements.has(fingerprint))
-			)
-				delete batch.rows[key];
+			);
+		}
+		for (const [key, row] of Object.entries(batch.rows)) {
+			if (!retired(key, row)) continue;
+			const original = predecessor(row);
+			if (original && !retired(key, original)) batch.rows[key] = original;
+			else delete batch.rows[key];
 		}
 		return batch;
 	}
@@ -367,7 +433,7 @@ export async function openWorkOrderBatch(
 
 	function mountedCopies(retiring = false) {
 		const copies = new Set([evidence]);
-		for (const form of mountedForms) {
+		for (const form of mountedForms.keys()) {
 			let batch = form.get(storageKey);
 			if (!batch && retiring) {
 				// A remounted form may still be unable to read the tab. Keep
@@ -381,12 +447,25 @@ export async function openWorkOrderBatch(
 		return copies;
 	}
 
+	function refreshMounted() {
+		for (const [form, { refresh }] of mountedForms) {
+			const batch = form.get(storageKey);
+			if (batch?.seed === seed && !batch.needsRegistration) refresh();
+		}
+	}
+
 	// Retire only this exact, never-admitted attempt. Remember the decision
 	// before any fallible cleanup, since stale tab bytes can reappear later.
 	function retire(key: string, row: Seal, fingerprint: string) {
-		const attempt = soleAttempt(key, row);
+		const attempt = attemptIdentity(key, row);
 		if (!attempt) return false;
 		noteRetirement(retirements, fingerprint);
+		if (predecessor(row)) {
+			// No dispatch occurred, so the prior seal is still in memory.
+			// A future tab read may also have to retire that prior attempt.
+			evidence.retired.add(attempt);
+			return true;
+		}
 		const known = evidence.rows[key];
 		if (
 			(known && soleAttempt(key, known) !== attempt) ||
@@ -402,6 +481,7 @@ export async function openWorkOrderBatch(
 		// Only a pre-send write failure has no mounted seal yet. A response
 		// arriving after unmount must not reattach the disposed cache.
 		if (!known) memory?.set(storageKey, evidence);
+		else refreshMounted();
 		return true;
 	}
 
@@ -440,8 +520,18 @@ export async function openWorkOrderBatch(
 		requestSha256: string,
 		receipt: ReturnType<typeof jobReceipt>,
 	) {
-		// Bind an acknowledgement to the exact issued digest before a quota
-		// failure can lose it. A conflicting ID never replaces a known job.
+		// An acceptance belongs to the managed request (scope, seed, row,
+		// digest), even if another tab has registered it or retried it.
+		// Only negative evidence depends on a single local attempt ID.
+		for (const copy of mountedCopies()) {
+			const issued = copy.rows[key];
+			if (
+				issued?.requestSha256 === requestSha256 &&
+				!issued.resourceId &&
+				!copy.gone.has(key)
+			)
+				issued.resourceId = receipt.resourceId;
+		}
 		const known = evidence.rows[key];
 		if (
 			!known ||
@@ -449,7 +539,7 @@ export async function openWorkOrderBatch(
 			(known.resourceId && known.resourceId !== receipt.resourceId)
 		)
 			return quarantine(known?.resourceId);
-		known.resourceId = receipt.resourceId;
+		if (evidence.gone.has(key)) return { status: "gone" } as const;
 		try {
 			const batch = current();
 			const row = batch.rows[key];
@@ -469,12 +559,39 @@ export async function openWorkOrderBatch(
 		}
 	}
 
+	// A previous form can settle during a lookup, while preview is
+	// running or after its buttons are visible. Outside recovery, these
+	// updates may only block dispatch or supply an inspection link.
+	function reconcile(entries: ReadonlyMap<string, WorkOrderReceipt>) {
+		const receipts = new Map(entries);
+		for (const [key, receipt] of entries) {
+			if (evidence.gone.has(key)) {
+				receipts.set(key, { status: "gone" });
+				continue;
+			}
+			if (
+				receipt.status !== "pending" &&
+				!(receipt.status === "quarantined" && !receipt.resourceId)
+			)
+				continue;
+			const latest = evidence.rows[key];
+			if (latest?.resourceId) receipts.set(key, quarantine(latest.resourceId));
+			else if (
+				receipt.status === "pending" &&
+				latest?.requestSha256 !== receipt.requestSha256
+			)
+				receipts.set(key, quarantine());
+		}
+		return receipts;
+	}
+
 	// A fresh 201 covers only the remaining submissions in this open
 	// batch. A recovered link never proves that queue.add succeeded.
 	const confirmedEnqueues = new Set<string>();
 	const reviewedPending = new Set<string>();
 	return {
 		seed,
+		reconcile,
 		async recover(): Promise<Map<string, WorkOrderReceipt>> {
 			beforeSend();
 			retain(current());
@@ -510,13 +627,12 @@ export async function openWorkOrderBatch(
 					evidence.rows[key] ??= { requestSha256 };
 					receipts.set(key, remember(key, requestSha256, receipt));
 				} catch (error) {
+					if (workOrderAccessRevoked(error)) throw error;
 					beforeSend();
 					const code = creationErrorCode(error);
 					// Even a missing record contradicts an already observed job.
 					// Never downgrade that evidence to permission to retry.
 					const status = error instanceof ApiError ? error.status : undefined;
-					// Let the page revoke inspection as well as dispatch.
-					if (status === 401 || status === 403) throw error;
 					if (
 						!resourceId &&
 						status === 404 &&
@@ -530,24 +646,13 @@ export async function openWorkOrderBatch(
 				}
 			}
 			beforeSend();
-			// A previous form can settle during any sibling lookup. A known
-			// job surviving a failed lookup is inspectable, never retryable.
 			reviewedPending.clear();
 			for (const [key, receipt] of receipts) {
-				if (
-					receipt.status !== "pending" &&
-					!(receipt.status === "quarantined" && !receipt.resourceId)
-				)
-					continue;
-				const latest = evidence.rows[key];
-				if (latest?.resourceId)
-					receipts.set(key, quarantine(latest.resourceId));
-				else if (receipt.status === "pending") {
-					if (!latest) receipts.delete(key);
-					else reviewedPending.add(key);
-				}
+				if (receipt.status !== "pending") continue;
+				if (!evidence.rows[key]) receipts.delete(key);
+				else reviewedPending.add(key);
 			}
-			return receipts;
+			return reconcile(receipts);
 		},
 		async submit(
 			request: WorkOrderPreviewRequest,
@@ -557,15 +662,19 @@ export async function openWorkOrderBatch(
 			if (request.seed !== seed) throw storageUnavailable();
 			const key = await workOrderRowKey(seed, id);
 			const launchDigest = digest.parse(requestSha256);
-			const localAttemptId = crypto.randomUUID();
-			const attempt = soleAttempt(key, {
+			const initial = evidence.rows[key];
+			const row: Seal = {
 				requestSha256: launchDigest,
-				localAttemptId,
-			});
-			const fingerprint = await creationIntentDigest([
-				storageKey,
-				JSON.stringify([seed, attempt]),
-			]);
+				localAttemptId: crypto.randomUUID(),
+				...(initial && { repeated: true as const }),
+				...(initial &&
+					soleAttempt(key, initial) && {
+						previousAttemptId: initial.localAttemptId,
+					}),
+			};
+			const identity = JSON.stringify([seed, attemptIdentity(key, row)]);
+			const fingerprint = await creationIntentDigest([storageKey, identity]);
+			fingerprints.set(identity, fingerprint);
 			beforeSend();
 			const batch = current();
 			const prior = batch.rows[key];
@@ -582,18 +691,22 @@ export async function openWorkOrderBatch(
 				throw new ApiError(409, "An earlier work order receipt is unresolved", {
 					code: WORK_ORDER_RECEIPT_PENDING,
 				});
-			const row = {
-				requestSha256: launchDigest,
-				localAttemptId,
-				...(prior && { repeated: true as const }),
-			};
+			if (
+				initial !== known ||
+				(row.previousAttemptId &&
+					(!prior ||
+						!known ||
+						soleAttempt(key, prior) !== soleAttempt(key, known) ||
+						known.localAttemptId !== row.previousAttemptId))
+			)
+				throw storageUnavailable();
 			batch.rows[key] = row;
 			try {
 				write(batch);
 			} catch (error) {
 				// A readback can fail after setItem succeeded. No request
 				// has been dispatched, so this is not an unknown launch.
-				if (!prior) retire(key, row, fingerprint);
+				retire(key, row, fingerprint);
 				throw error;
 			}
 			// From this point the request may reach the server, even if the
@@ -618,6 +731,7 @@ export async function openWorkOrderBatch(
 					},
 				);
 			} catch (error) {
+				if (workOrderAccessRevoked(error)) throw error;
 				const code = creationErrorCode(error);
 				if (
 					!prior &&
@@ -638,19 +752,12 @@ export async function openWorkOrderBatch(
 				throw error;
 			}
 			const observed = jobReceipt(job, "submit");
-			// A delayed job ID is evidence against a second attempt, never
-			// delivery authority for the new review.
-			for (const copy of mountedCopies()) {
-				const issued = copy.rows[key];
-				if (
-					issued?.localAttemptId === row.localAttemptId &&
-					issued.requestSha256 === launchDigest &&
-					!issued.resourceId
-				)
-					issued.resourceId = observed.resourceId;
-			}
-			beforeSend();
+			// Record the matching ID before rechecking the submitting form.
+			// A closed form may finish recording a receipt but cannot confer
+			// delivery authority on itself or another review.
 			const receipt = remember(key, launchDigest, observed);
+			refreshMounted();
+			beforeSend();
 			if (
 				receipt.status === "accepted" &&
 				job.enqueueConfirmed === true &&

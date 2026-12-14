@@ -154,9 +154,11 @@ export async function POST(req: Request) {
 		// A tab loaded before server batches existed still sends a creation
 		// session and a deterministic row key. Bind it to the same ledger.
 		const browserBatch = req.headers.has(CREATE_SESSION_HEADER);
-		if (submit) {
+		if (submit || browserBatch) {
 			const changed = changedCreationSession(req, ctx.tenant);
 			if (changed) return changed;
+		}
+		if (submit) {
 			const key = req.headers.get("Idempotency-Key");
 			if (!key || !/^[a-zA-Z0-9._:-]{1,200}$/u.test(key))
 				return jsonError(400, "A valid Idempotency-Key is required");

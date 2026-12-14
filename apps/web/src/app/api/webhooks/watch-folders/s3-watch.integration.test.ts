@@ -237,6 +237,7 @@ describe.runIf(appUrl && adminUrl)(
 						size: BigInt(size),
 						mtimeMs,
 						createdAt: new Date(createdAt.getTime() + mtimeMs),
+						watchOutputPrefix: `out/${job.id}`,
 						encodingJobId: job.id,
 						state: "ERROR",
 					},
@@ -268,6 +269,18 @@ describe.runIf(appUrl && adminUrl)(
 					}),
 					{ params: Promise.resolve({ id: poll.id }) },
 				);
+			// A migrated job without a usable plan cannot rule out a collision
+			// with another key. An explicit, separate directory removes that
+			// ambiguity without establishing anything about the current source.
+			await prisma.watchedObject.update({
+				where: { id: root.id },
+				data: { watchOutputPrefix: null },
+			});
+			await expectBlockedRetry(stale, "WATCH_UPLOAD_CHANGED");
+			await prisma.watchedObject.update({
+				where: { id: root.id },
+				data: { watchOutputPrefix: root.watchOutputPrefix },
+			});
 			// Replacement at storage before the next sweep.
 			scope.head.mockResolvedValueOnce({
 				size: 55,
@@ -371,7 +384,11 @@ describe.runIf(appUrl && adminUrl)(
 				});
 				await tx.watchedObject.update({
 					where: { id: objectId },
-					data: { state: "SUBMITTED", encodingJobId: job.id },
+					data: {
+						state: "SUBMITTED",
+						encodingJobId: job.id,
+						watchOutputPrefix: `out/${job.id}`,
+					},
 				});
 				return job;
 			});

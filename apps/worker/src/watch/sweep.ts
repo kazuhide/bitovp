@@ -186,7 +186,7 @@ const LINKED_QUEUED_WATCH_OBJECT = {
 class WatchOutputCollision extends Error {
 	constructor() {
 		super(
-			"Another file in this watch folder owns an overlapping output directory. Use separate directories with {uuid} and re-arm the upload. For older jobs use distinct filenames.",
+			"The output directory overlaps another upload or its previous destinations could not be verified. Check the earlier job and use separate directories with {uuid} before re-arming.",
 		);
 	}
 }
@@ -273,41 +273,42 @@ export async function createWatchEncodingJob(
 	watchOutputPrefix: string,
 ) {
 	const args = { data, select: { id: true } } as const;
-	return prisma.$transaction(async (tx) => {
-		if (mode === "POLL") {
-			// A polling reservation precedes plan instantiation. Serialize the
-			// rendered path with event jobs, retries and measurements at link
-			// time, after rendering and before creating or enqueuing a job.
-			const [rule] = await tx.$queryRaw<{ id: string }[]>`
+	return prisma.$transaction(
+		async (tx) => {
+			if (mode === "POLL") {
+				// A polling reservation precedes plan instantiation. Serialize the
+				// rendered path with event jobs, retries and measurements at link
+				// time, after rendering and before creating or enqueuing a job.
+				const [rule] = await tx.$queryRaw<{ id: string }[]>`
 				SELECT rule.id FROM "WatchRule" AS rule
 				JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
 					AND object."organizationId" = rule."organizationId"
 				WHERE object.id = ${objectId}::uuid AND object.state = 'SUBMITTED'
 					AND object."encodingJobId" IS NULL AND rule."triggerMode" = 'POLL'
 				FOR UPDATE OF rule`;
-			if (!rule) throw new DeferredWatchAdmission();
-			if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
-				throw new WatchOutputCollision();
-			// The claim already consumes capacity. If the reaper won or this
-			// reservation was consumed, roll back creation before reaching Redis.
-			const job = await tx.encodingJob.create(args);
-			const { count } = await tx.watchedObject.updateMany({
-				where: {
-					id: objectId,
-					state: "SUBMITTED",
-					encodingJobId: null,
-					watchRule: { is: { triggerMode: "POLL" } },
-				},
-				data: { encodingJobId: job.id, watchOutputPrefix },
-			});
-			if (count !== 1) throw new DeferredWatchAdmission();
-			return job;
-		}
-		// Reserve capacity, create and link atomically. A process death
-		// before commit leaves the verified receipt STABLE for recovery.
-		const [rule] = await tx.$queryRaw<
-			{ id: string; maxConcurrentJobs: number; objectKey: string }[]
-		>`
+				if (!rule) throw new DeferredWatchAdmission();
+				if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
+					throw new WatchOutputCollision();
+				// The claim already consumes capacity. If the reaper won or this
+				// reservation was consumed, roll back creation before reaching Redis.
+				const job = await tx.encodingJob.create(args);
+				const { count } = await tx.watchedObject.updateMany({
+					where: {
+						id: objectId,
+						state: "SUBMITTED",
+						encodingJobId: null,
+						watchRule: { is: { triggerMode: "POLL" } },
+					},
+					data: { encodingJobId: job.id, watchOutputPrefix },
+				});
+				if (count !== 1) throw new DeferredWatchAdmission();
+				return job;
+			}
+			// Reserve capacity, create and link atomically. A process death
+			// before commit leaves the verified receipt STABLE for recovery.
+			const [rule] = await tx.$queryRaw<
+				{ id: string; maxConcurrentJobs: number; objectKey: string }[]
+			>`
 			SELECT rule.id, rule."maxConcurrentJobs", object."objectKey"
 			FROM "WatchRule" AS rule
 			JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
@@ -316,40 +317,42 @@ export async function createWatchEncodingJob(
 				AND object."encodingJobId" IS NULL
 				AND rule."triggerMode" <> 'POLL' AND rule."eventEnabled"
 			FOR UPDATE OF rule`;
-		if (!rule) throw new DeferredWatchAdmission();
-		const active = activeReservations(rule.id);
-		const inFlight = await tx.watchedObject.findMany({
-			where: active,
-			select: { objectKey: true },
-		});
-		if (
-			inFlight.length >= rule.maxConcurrentJobs ||
-			inFlight.some(({ objectKey }) => objectKey === rule.objectKey) ||
-			(await tx.watchedObject.findFirst({
+			if (!rule) throw new DeferredWatchAdmission();
+			const active = activeReservations(rule.id);
+			const inFlight = await tx.watchedObject.findMany({
+				where: active,
+				select: { objectKey: true },
+			});
+			if (
+				inFlight.length >= rule.maxConcurrentJobs ||
+				inFlight.some(({ objectKey }) => objectKey === rule.objectKey) ||
+				(await tx.watchedObject.findFirst({
+					where: {
+						watchRuleId: rule.id,
+						objectKey: rule.objectKey,
+						...watchMeasurementReservation,
+					},
+					select: { id: true },
+				}))
+			) {
+				throw new DeferredWatchAdmission();
+			}
+			if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
+				throw new WatchOutputCollision();
+			const job = await tx.encodingJob.create(args);
+			const { count } = await tx.watchedObject.updateMany({
 				where: {
-					watchRuleId: rule.id,
-					objectKey: rule.objectKey,
-					...watchMeasurementReservation,
+					id: objectId,
+					state: "STABLE",
+					encodingJobId: null,
 				},
-				select: { id: true },
-			}))
-		) {
-			throw new DeferredWatchAdmission();
-		}
-		if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
-			throw new WatchOutputCollision();
-		const job = await tx.encodingJob.create(args);
-		const { count } = await tx.watchedObject.updateMany({
-			where: {
-				id: objectId,
-				state: "STABLE",
-				encodingJobId: null,
-			},
-			data: { state: "SUBMITTED", encodingJobId: job.id, watchOutputPrefix },
-		});
-		if (count !== 1) throw new DeferredWatchAdmission();
-		return job;
-	});
+				data: { state: "SUBMITTED", encodingJobId: job.id, watchOutputPrefix },
+			});
+			if (count !== 1) throw new DeferredWatchAdmission();
+			return job;
+		},
+		{ isolationLevel: "ReadCommitted" },
+	);
 }
 
 /**

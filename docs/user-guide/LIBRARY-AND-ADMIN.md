@@ -304,10 +304,11 @@ the template to a separate directory such as `exports/{uuid}`, then re-arm
 the rejected upload. Existing receipts keep their original directories.
 Use separate roots across rules, manual jobs and external writers.
 
-Older receipts have no saved directory. The worker treats matching filename
-stems as ambiguous even across extensions. Use distinct filenames for new
-uploads in this case. Before retrying, inspect historical output paths,
-especially if a rule has changed or its history was cleared.
+Older receipts have no saved directory. The worker checks the destinations
+and QC mirror from the original job plan. If that plan cannot establish
+separate directories for different uploads, inspect the original jobs and
+move new inputs to a separate rule with a dedicated output root. Check the
+old storage paths before reopening a rule whose history was cleared.
 
 An Azure rule keeps the storage account name selected at creation. Credential
 rotation can replace the key for that account. To watch a different account,

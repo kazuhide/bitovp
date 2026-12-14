@@ -359,8 +359,8 @@ QC mirror folder moves under the rendered output prefix for new jobs.
 Introduce GCS and Azure subscriptions only after the cutover.
 
 New receipts preserve the rendered output directory in `watchOutputPrefix`.
-The migration leaves earlier directories unknown. Check old jobs with
-matching filename stems and separate output roots across rules before
+Old receipts use the destinations and QC mirror from the original job plan.
+Check their output paths and separate output roots across rules before
 reopening. A terminal measurement now wakes the associated event rule,
 including when the worker rejected a superseded measurement during recovery.
 

@@ -129,21 +129,23 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 		measurements,
 		prisma: {
 			$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ruleId: string) =>
-				_sql.join("").includes("AS conflict")
-					? [{ conflict: false }]
-					: _sql.join("").includes("FOR UPDATE OF rule")
-						? [{ id: rules[0]?.id }]
-						: rules
-								.filter(
-									(rule) =>
-										rule.id === ruleId &&
-										rule.triggerMode === "POLL" &&
-										rule.enabled,
-								)
-								.map((rule) => ({
-									id: rule.id,
-									maxConcurrentJobs: rule.maxConcurrentJobs,
-								})),
+				_sql.join("").includes('FROM "WatchedObject" AS src')
+					? [{ prefix: ruleId }]
+					: _sql.join("").includes('FROM "WatchedObject" AS peer')
+						? []
+						: _sql.join("").includes("FOR UPDATE OF rule")
+							? [{ id: rules[0]?.id }]
+							: rules
+									.filter(
+										(rule) =>
+											rule.id === ruleId &&
+											rule.triggerMode === "POLL" &&
+											rule.enabled,
+									)
+									.map((rule) => ({
+										id: rule.id,
+										maxConcurrentJobs: rule.maxConcurrentJobs,
+									})),
 			),
 			$transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {
 				const previous = transactionTail;

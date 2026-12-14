@@ -1,3 +1,4 @@
+import { collectDestinationPaths, encodingPlanSchema } from "@bitovp/core";
 import type { Prisma } from "../generated/client";
 import type { AppTransactionClient } from "./client";
 
@@ -14,42 +15,103 @@ export const watchMeasurementReservation = {
 } satisfies Prisma.WatchedObjectWhereInput;
 
 /**
- * Call under the rule lock in READ COMMITTED. Different source keys may
- * render the same output (including the optional QC mirror). Reserve the
- * whole directory, not just a filename in the current version of the preset.
+ * Existing rules and presets can change. For historical receipts, look at
+ * the actual submitted destinations, not today's template or the input name.
+ * Reserve everything below the last static directory before any provider
+ * substitution. Treat a missing, invalid or unbounded plan as unresolved.
+ */
+function legacyDirectories(plan: unknown): string[] {
+	const parsed = encodingPlanSchema.safeParse(plan);
+	if (!parsed.success) return [];
+	const paths = collectDestinationPaths(parsed.data);
+	if (!paths.length) return [];
+	const mirror = parsed.data.qc?.mirrorPath;
+	if (mirror !== undefined) paths.push(mirror);
+	const roots = new Set<string>();
+	for (const path of paths) {
+		if (/[\p{Cc}\\?#%]/u.test(path)) return [];
+		const segments = path.split("/").filter(Boolean);
+		if (segments.some((part) => part === "." || part === "..")) return [];
+		const dynamic = segments.findIndex((part) => /[{}$]/u.test(part));
+		const root = (dynamic < 0 ? segments : segments.slice(0, dynamic)).join(
+			"/",
+		);
+		if (!root) return [];
+		roots.add(`${root}/`);
+	}
+	return [...roots];
+}
+
+type DirectoryOwner = {
+	prefix: string | null;
+	plan: unknown;
+};
+
+function directories(owner: DirectoryOwner) {
+	return owner.prefix ? [`${owner.prefix}/`] : legacyDirectories(owner.plan);
+}
+
+/**
+ * Call under the rule lock in READ COMMITTED. Two keys can render the same
+ * directory even with different names (for example a.mts and am.ts with
+ * {basename}{ext}). A nested target could replace a rendition or QC mirror.
  * Same-key retries/re-arms have their own generation and upload checks.
- *
- * For a legacy receipt there is no immutable rendered prefix. Treat equal
- * filename stems as ambiguous, even across extensions and input directories.
- * The last suffix is removed only after a non-empty stem, as in
- * renderWatchOutputPrefix. A stored root is never inferred from today's rule.
  */
 export async function watchOutputConflict(
 	tx: AppTransactionClient,
 	receiptId: string,
 	proposed?: string,
-) {
-	const [result] = await tx.$queryRaw<{ conflict: boolean }[]>`
-		SELECT EXISTS (
-			SELECT 1 FROM "WatchedObject" AS peer
-			WHERE peer."watchRuleId" = src."watchRuleId"
-				AND peer."organizationId" = src."organizationId"
-				AND peer."objectKey" <> src."objectKey"
+): Promise<boolean> {
+	const [source] = await tx.$queryRaw<
+		(DirectoryOwner & {
+			watchRuleId: string;
+			organizationId: string;
+			objectKey: string;
+		})[]
+	>`
+		SELECT src."watchRuleId", src."organizationId", src."objectKey",
+			COALESCE(${proposed ?? null}::text, src."watchOutputPrefix") AS prefix,
+			CASE WHEN src."watchOutputPrefix" IS NULL THEN job.plan END AS plan
+		FROM "WatchedObject" AS src
+		LEFT JOIN "EncodingJob" AS job ON job.id = src."encodingJobId"
+			AND job."organizationId" = src."organizationId"
+		WHERE src.id = ${receiptId}::uuid`;
+	if (!source) return true;
+	const roots = directories(source);
+	// Filter disjoint recorded prefixes in PostgreSQL. Fetch old plans in
+	// small pages so a long-running rule never loads all job bodies at once.
+	let cursor: string | null = null;
+	const pageSize = 16;
+	for (;;) {
+		const peers: (DirectoryOwner & { id: string })[] = await tx.$queryRaw`
+			SELECT peer.id, peer."watchOutputPrefix" AS prefix,
+				CASE WHEN peer."watchOutputPrefix" IS NULL THEN job.plan END AS plan
+			FROM "WatchedObject" AS peer
+			LEFT JOIN "EncodingJob" AS job ON job.id = peer."encodingJobId"
+				AND job."organizationId" = peer."organizationId"
+			WHERE peer."watchRuleId" = ${source.watchRuleId}::uuid
+				AND peer."organizationId" = ${source.organizationId}::uuid
+				AND peer."objectKey" <> ${source.objectKey}
 				AND (peer."encodingJobId" IS NOT NULL OR peer."watchOutputPrefix" IS NOT NULL)
-				AND CASE WHEN src.prefix IS NULL OR peer."watchOutputPrefix" IS NULL THEN
-					regexp_replace(substring(src."objectKey" FROM '[^/]*$'), '(?<=.)[.][^.]*$', '') =
-					regexp_replace(substring(peer."objectKey" FROM '[^/]*$'), '(?<=.)[.][^.]*$', '')
-				ELSE
-					starts_with(src.prefix || '/', peer."watchOutputPrefix" || '/')
-					OR starts_with(peer."watchOutputPrefix" || '/', src.prefix || '/')
-				END
-		) AS conflict
-		FROM (
-			SELECT "watchRuleId", "organizationId", "objectKey",
-				COALESCE(${proposed ?? null}::text, "watchOutputPrefix") AS prefix
-			FROM "WatchedObject" WHERE id = ${receiptId}::uuid
-		) AS src`;
-	return result?.conflict !== false;
+				AND (${cursor}::uuid IS NULL OR peer.id > ${cursor}::uuid)
+				AND (${source.prefix}::text IS NULL OR peer."watchOutputPrefix" IS NULL
+					OR starts_with(${source.prefix}::text || '/', peer."watchOutputPrefix" || '/')
+					OR starts_with(peer."watchOutputPrefix" || '/', ${source.prefix}::text || '/'))
+			ORDER BY peer.id LIMIT ${pageSize}`;
+		for (const peer of peers) {
+			const other = directories(peer);
+			if (
+				!roots.length ||
+				!other.length ||
+				roots.some((root) =>
+					other.some((path) => path.startsWith(root) || root.startsWith(path)),
+				)
+			)
+				return true;
+			cursor = peer.id;
+		}
+		if (peers.length < pageSize) return false;
+	}
 }
 
 function root(contentId: string) {

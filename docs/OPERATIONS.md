@@ -412,6 +412,11 @@ into the digest-pinned base image and parts of which are linked into the
 programs, and the Dockerfile frontend that line 1 names. The image build fails
 unless the result has libvmaf and SRT and scores with a pinned VMAF model.
 
+FFmpeg 9.1 enables [TLS peer verification](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/tls.h)
+by default. Before switching a feeder to this build, test RTMPS delivery
+against its configured endpoint. If the endpoint uses a private certificate
+authority, install that authority in the worker's trust store.
+
 [FFMPEG-BUILD.md](FFMPEG-BUILD.md) records this build: every source and
 command, what the logs of a build showed, the programs that came out, what was
 checked on them, what the build leaves out, and its known limits.

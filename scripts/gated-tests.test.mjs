@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes four additional native File QC cases.
-const EXPECTED_PLAIN_WORKER_SKIPS = 405;
+const EXPECTED_PLAIN_WORKER_SKIPS = 408;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -217,7 +217,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 89);
+	assert.equal(total(NATIVE_MEDIA), 92);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 3);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
@@ -471,7 +471,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 64 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 67 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -760,7 +760,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 63, required 64",
+		"  - tests passed: 66, required 67",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -2502,7 +2502,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
 		`printf '%s  %s\\n' "$FFMPEG_ACTIVE_AREA_SHA256" ${areaTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${areaTarget}`,
-		`printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > VERSION`,
+		`printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2510,6 +2510,13 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		1,
 	);
 
+	assert(
+		release.some((step) =>
+			step.includes(
+				'/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "',
+			),
+		),
+	);
 	const sources = [];
 	const open = [];
 	for (const name of made) {
@@ -2645,7 +2652,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(

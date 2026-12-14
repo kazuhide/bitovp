@@ -1485,6 +1485,47 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		);
 	});
 
+	it.each([
+		["2500/1249", 499_600_000, 499],
+		["2", 500_000_000, 500],
+	] as const)("counts only complete Matroska ticks for strict video at %s fps", async (rate, ns, ticks) => {
+		const file = media("one-black-frame.mkv", [
+			...lavfi(`color=black:s=160x96:r=${rate}`),
+			"-frames:v",
+			"1",
+			"-c:v",
+			"ffv1",
+		]);
+		// Matroska DefaultDuration is in nanoseconds. Only the second
+		// fixture meets the 500 ms black threshold on the 1 ms track clock.
+		const bytes = await readFile(file);
+		const offset = bytes.indexOf(Buffer.from("23e38384", "hex"));
+		expect(offset).toBeGreaterThan(0);
+		expect(bytes.readUInt32BE(offset + 4)).toBe(ns);
+		const probe = (options: string[]) =>
+			JSON.parse(
+				execFileSync(
+					ffprobe,
+					[
+						"-v",
+						"error",
+						...options,
+						"-show_entries",
+						"stream=time_base:packet=pts,duration",
+						"-of",
+						"json",
+						file,
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				),
+			);
+		expect(probe([]).packets).toEqual([{ pts: 0, duration: 500 }]);
+		expect(probe(["-err_detect", "explode"])).toMatchObject({
+			streams: [{ time_base: "1/1000" }],
+			packets: [{ pts: 0, duration: ticks }],
+		});
+	});
+
 	it("rejects a VFR end inferred from the nominal rate when the last packet has no duration", async () => {
 		const file = media("without-final-duration.mkv", [
 			...lavfi("testsrc2=s=64x64:r=25:d=6"),

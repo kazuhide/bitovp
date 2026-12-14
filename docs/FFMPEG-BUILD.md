@@ -80,7 +80,7 @@ appendix is written in the same way.
 ## What is built and where
 
 The unified recipe pins FFmpeg release `n9.1` at `74e4393595` and writes
-`n9.1-0-g74e4393595-fileqc15-lgpl1` to `VERSION`. The zero counts commits
+`n9.1-0-g74e4393595-fileqc15-lgpl1` to `FF_VERSION`. The zero counts commits
 since the release tag. The File QC patches provide per-track audio
 evidence, exact video intervals and the independent active-picture estimator.
 During a transition to digital silence, subtracting the previous samples
@@ -88,6 +88,13 @@ can leave a small negative running sum. In File QC mode, the EBU R128
 filter recomputes a finite negative window power from the stored squared
 samples before converting to LUFS. Non-finite measurements still prevent
 a successful scan.
+
+With strict video inspection (`-err_detect explode`), MOV keeps the
+sample-table durations for reordered variable-rate video. FFmpeg 9.1 normally
+recomputes them from adjacent presentation timestamps. A Matroska video
+block without an explicit duration uses complete track ticks for its declared
+default duration. On a millisecond clock, 499.6 ms stays below a 500 ms
+threshold. Ordinary playback retains upstream rounding.
 
 If a container edit leaves the presented frame range unverified, File QC
 reports a measurement error and withholds observations for that track. A
@@ -554,7 +561,7 @@ programs when building for distribution.
 | Patch in application order | SHA-256 |
 |---|---|
 | `ffmpeg-hdr-colorimetry.patch` | `885087d5856cedb1079358bdf241733ca50288bda27f94f389b5a8b1b0eb1c3e` |
-| `ffmpeg-file-qc.patch` | `fb0f3d4eaad6e0f66bd956ba92d34e7e0865ac5b715f05e6b81b04300301beb2` |
+| `ffmpeg-file-qc.patch` | `5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2` |
 | `ffmpeg-active-area.patch` | `1a118d124b7e88916567f61ff1e8935e29cbc124c8974bcb1a7ce9707cdf1f2f` |
 
 ## Toolchain
@@ -1583,7 +1590,7 @@ ARG FFMPEG_COMMIT="74e4393595cf2b5857f0da925c4e0dd74ea306e5"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
-ARG FFMPEG_FILE_QC_PATCH_SHA256="fb0f3d4eaad6e0f66bd956ba92d34e7e0865ac5b715f05e6b81b04300301beb2"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
@@ -1599,7 +1606,7 @@ RUN --network=none cd ffmpeg \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
   && printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-  && printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > VERSION \
+  && printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -1799,6 +1806,7 @@ RUN --network=none cd ffmpeg \
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
   for tool in ffmpeg ffprobe; do \
+    /out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "; \
     /out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
     ldd /out/bin/"$tool" > /tmp/linkage; \
     ! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -4357,14 +4365,10 @@ and the same measurement may pass when it is started again.
   Fontconfig inside FFmpeg is 2.18.3: it writes `.cache-12` files and reads the
   versions 9 to 12, so FFmpeg scans the font directories itself. The earlier
   build behaved in the same way.
-- An RTMPS push does not verify the server's certificate. FFmpeg verifies a TLS
-  certificate only when it is asked to: `TLS_VERIFY_DEFAULT` is 0 while the
-  major version of libavformat is below 63, and it is 62. The product's feeder
-  does not ask. The push is encrypted, but the server is not authenticated. The
-  earlier build behaved in the same way. The security review found that
-  verification works when it is requested: with `-tls_verify 1` FFmpeg finds the
-  trust store of the image in `/etc/ssl/certs`. The feeder does not pass that
-  option; passing it would be a change to the feeder, not to this build.
+- The historical 8.1 build used libavformat 62 and required an explicit
+  request to verify the peer certificate for RTMPS. The 9.1 build uses
+  libavformat 63, whose [TLS options](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/tls.h)
+  enable verification by default. Check private CA trust before migration.
 - Outside the image, the programs need a host with glibc 2.36 or newer (see
   "Result").
 - Two inputs are not pinned: Debian's compiler and build tools, and the

@@ -51,3 +51,14 @@ example : (324900000 + 180000 : Int) - (324898200 + 180000) = 1800 ∧
       (324900000 + 180000) * longClip.movieScale ≤ longClip.endNumerator + 2002 * longClip.mediaScale) ↔
       longClip.containsWholeSample 324898200 324900000) := by
   exact exact_leading_empty_shift_preserves_interval longClip 2002 180000 324898200 324900000 (by decide)
+
+-- SimpleBlock with one sample, DefaultDuration in ns and a 1 ms track clock.
+-- A whole-tick QC threshold is reached exactly when the source reaches it.
+private theorem defaultDurationThreshold (ns threshold : Int) :
+    threshold ≤ ns / 1000000 ↔ threshold * 1000000 ≤ ns :=
+  Int.le_ediv_iff_mul_le (by decide)
+
+example : ¬ (500 : Int) ≤ 499600000 / 1000000 ∧
+    (500 : Int) ≤ 500000000 / 1000000 := by
+  rw [defaultDurationThreshold, defaultDurationThreshold]
+  decide

@@ -600,23 +600,32 @@
 
      av_assert1(buf);
 
-@@ -4381,10 +4383,14 @@
+@@ -4381,10 +4383,20 @@
          }
      }
 
 -    if (!block_duration && trust_default_duration)
+-        block_duration = av_rescale_q(track->default_duration * laces,
+-                                      (AVRational) { 1, 1000000000 },
+-                                      st->time_base);
 +    packet_flags = is_keyframe;
 +    if (!block_duration && trust_default_duration) {
-         block_duration = av_rescale_q(track->default_duration * laces,
-                                       (AVRational) { 1, 1000000000 },
-                                       st->time_base);
++        // Strict video QC may count only complete ticks at a threshold.
++        const int strict_video = st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
++                                 (matroska->ctx->error_recognition & AV_EF_EXPLODE);
++        if (strict_video && (laces <= 0 || track->default_duration > INT64_MAX / (uint64_t)laces))
++            return AVERROR_INVALIDDATA;
++        block_duration = av_rescale_q_rnd(track->default_duration * laces,
++                                         (AVRational) { 1, 1000000000 },
++                                         st->time_base,
++                                         strict_video ? AV_ROUND_DOWN : AV_ROUND_NEAR_INF);
 +        if (track->default_duration_inferred)
 +            packet_flags |= AV_PKT_FLAG_INFERRED_DURATION;
 +    }
 
      if (cluster_time != (uint64_t)-1 && (block_time >= 0 || cluster_time >= -block_time))
          track->end_timecode =
-@@ -4426,7 +4432,7 @@
+@@ -4426,7 +4438,7 @@
          } else {
              res = matroska_parse_frame(matroska, track, st, buf, out_data,
                                         out_size, timecode, lace_duration,

@@ -43,7 +43,7 @@ meson install -C vmaf/build
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 (
     cd ffmpeg
-    printf '%s\n' n9.1-0-g74e4393595 > VERSION
+    printf '%s\n' n9.1-0-g74e4393595 > FF_VERSION
     ./configure --prefix="$prefix" --disable-autodetect --disable-everything --disable-network \
         --disable-doc --disable-debug --disable-ffplay --enable-gpl --enable-version3 --extra-libs='-lstdc++ -lm' \
         --enable-libvmaf --enable-libx264 --enable-libx265 --enable-libvpx --enable-libsvtav1 --enable-libdav1d \

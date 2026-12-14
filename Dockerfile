@@ -203,7 +203,7 @@ RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-compo
 FROM ffmpeg-source AS ffmpeg-build
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
 # Keep the terminal EBU R128 summary together when audio graphs finish in parallel.
-ARG FFMPEG_FILE_QC_PATCH_SHA256="fb0f3d4eaad6e0f66bd956ba92d34e7e0865ac5b715f05e6b81b04300301beb2"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
@@ -219,7 +219,7 @@ RUN --network=none cd ffmpeg \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
 	&& printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-	&& printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > VERSION \
+	&& printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -244,6 +244,7 @@ RUN --network=none cd ffmpeg \
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
 	for tool in ffmpeg ffprobe; do \
+		/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "; \
 		/out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
 		ldd /out/bin/"$tool" > /tmp/linkage; \
 		! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \

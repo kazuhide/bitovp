@@ -30,31 +30,17 @@ jobs:
         run: |
           printf 'BITOVP_BOMBADIL_BINARY=%s/bombadil\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf 'BITOVP_BOMBADIL_OUTPUT=%s/bitovp-installed-bombadil\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Prepare Ubuntu mirrors for browser dependencies
+      - uses: ./.github/actions/setup-ubuntu-apt
         timeout-minutes: 5
-        run: |
-          python3 -B scripts/prepare-browser-ci-apt.test.py
-          python3 -B scripts/prepare-browser-ci-apt.py
       - name: Prepare the distributed source archive without Git metadata
         run: |
           archive_dir=$(mktemp -d "$RUNNER_TEMP/bitovp-source.XXXXXX")
           git archive HEAD | tar -x -C "$archive_dir"
           test ! -e "$archive_dir/.git"
           printf 'BITOVP_ARCHIVE_DIR=%s\n' "$archive_dir" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/setup-workspace
         with:
-          node-version: "24"
-          check-latest: true
-      - name: Install the pinned package manager
-        working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
-        run: |
-          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
-          export COREPACK_HOME
-          printf 'COREPACK_HOME=%s\n' "$COREPACK_HOME" >> "$GITHUB_ENV"
-          corepack enable
-          corepack install
-      - run: pnpm install --frozen-lockfile
-        working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
+          directory: ${{ env.BITOVP_ARCHIVE_DIR }}
       - run: pnpm test:release-gates
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
       - run: pnpm --filter @bitovp/db build

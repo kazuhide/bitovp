@@ -7,6 +7,7 @@ import {
 	parseInboundWebhookNotification,
 } from "./notifications";
 import { createTenantPrismaClient } from "./tenant-client";
+import { watchMeasurementReservation } from "./watch-measurement-output";
 import { findProcessableWebhookEvents } from "./webhook-events";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
@@ -121,6 +122,151 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await sync();
 				expect(visible()).toHaveLength(1);
 			});
+		});
+
+		it("wakes event rules after a committed VOD measurement releases a waiting upload", async () => {
+			const setup = async (
+				triggerMode:
+					| "AWS_S3_EVENT"
+					| "GCS_PUBSUB"
+					| "AZURE_EVENT_GRID"
+					| "POLL",
+			) => {
+				const event = triggerMode !== "POLL";
+				const credential = await tenant.credential.create({
+					data: {
+						label: randomUUID(),
+						provider:
+							triggerMode === "GCS_PUBSUB"
+								? "GCS_SERVICE_ACCOUNT"
+								: triggerMode === "AZURE_EVENT_GRID"
+									? "AZURE_BLOB"
+									: "AWS_S3",
+						encryptedSecret: "synthetic",
+					},
+				});
+				const preset = await tenant.preset.create({
+					data: { name: randomUUID(), kind: "FULL_PLAN", body: {} },
+				});
+				const rule = await tenant.watchRule.create({
+					data: {
+						name: randomUUID(),
+						triggerMode,
+						enabled: !event,
+						eventEnabled: event,
+						credentialId: credential.id,
+						bucket: "synthetic",
+						presetId: preset.id,
+						outputPrefixTemplate: "out/{basename}",
+					},
+				});
+				const job = await tenant.encodingJob.create({
+					data: {
+						name: "Watch",
+						status: "FINISHED",
+						createdBy: "worker:watch-sweep",
+						plan: {},
+						stepLog: [],
+					},
+				});
+				const receipt = {
+					watchRuleId: rule.id,
+					objectKey: "private/clip.mp4",
+					...(event && { s3Event: { etag: "synthetic" } }),
+				};
+				await tenant.watchedObject.create({
+					data: {
+						...receipt,
+						contentId: "upload",
+						state: "SUBMITTED",
+						encodingJobId: job.id,
+					},
+				});
+				const report = await tenant.vmafJob.create({
+					data: {
+						mode: "VOD",
+						encodingJobId: job.id,
+						status: "PENDING",
+						model: "CAMBI",
+						params: { kind: "BANDING" },
+					},
+				});
+				// Simulate the backlog already present when a worker reconnects.
+				await tenant.watchedObject.create({
+					data: { ...receipt, contentId: "upload#rearm-1", state: "STABLE" },
+				});
+				return { eventId: rule.id, reportId: report.id };
+			};
+			try {
+				const s3 = await setup("AWS_S3_EVENT");
+				const gcs = await setup("GCS_PUBSUB");
+				const azure = await setup("AZURE_EVENT_GRID");
+				const poll = await setup("POLL");
+				const reserved = () =>
+					tenant.watchedObject.count({
+						where: { watchRuleId: s3.eventId, ...watchMeasurementReservation },
+					});
+				await observe("bitovp_watch_folder", async (payloads, sync) => {
+					const visible = () =>
+						payloads
+							.map(parseInboundWebhookNotification)
+							.filter((hint) => hint?.organizationId === organizationId);
+					const where = { id: s3.reportId };
+					expect(await reserved()).toBe(1);
+					await expect(
+						tenant.$transaction(async (tx) => {
+							await tx.vmafJob.update({ where, data: { status: "ERROR" } });
+							throw new Error("roll back");
+						}),
+					).rejects.toThrow("roll back");
+					await tenant.vmafJob.updateMany({
+						where: { id: { in: [gcs.reportId, azure.reportId] } },
+						data: { status: "RUNNING" },
+					});
+					await tenant.vmafJob.update({
+						where: { id: poll.reportId },
+						data: { status: "ERROR" },
+					});
+					await sync();
+					expect(visible()).toEqual([]);
+					// A superseded backlog report never reaches RUNNING.
+					await tenant.$transaction(async (tx) => {
+						await tx.vmafJob.update({ where, data: { status: "ERROR" } });
+						await sync();
+						expect(visible()).toEqual([]);
+					});
+					await sync();
+					expect(visible()).toEqual([{ organizationId, eventId: s3.eventId }]);
+					expect(await reserved()).toBe(0);
+					await tenant.vmafJob.update({
+						where,
+						data: { status: "ERROR", error: "bookkeeping" },
+					});
+					await tenant.vmafJob.update({
+						where: { id: gcs.reportId },
+						data: { status: "FINISHED" },
+					});
+					await tenant.vmafJob.update({
+						where: { id: azure.reportId },
+						data: { status: "ERROR" },
+					});
+					await sync();
+					expect(visible()).toEqual(
+						[s3, gcs, azure].map(({ eventId }) => ({
+							organizationId,
+							eventId,
+						})),
+					);
+					expect(payloads.join(" ")).not.toContain("private/clip.mp4");
+				});
+			} finally {
+				await tenant.vmafJob.updateMany({ data: { status: "ERROR" } });
+				await tenant.vmafJob.deleteMany();
+				await tenant.encodingJob.deleteMany();
+				await tenant.watchRule.deleteMany();
+				await tenant.preset.deleteMany();
+				await tenant.credential.deleteMany();
+			}
 		});
 
 		it("coalesces library changes, suppresses bookkeeping, and scopes live hints to the changed run", async () => {

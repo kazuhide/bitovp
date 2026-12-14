@@ -810,6 +810,88 @@ describe("pathPattern", () => {
 	});
 });
 
+describe("storage path provenance", () => {
+	it.each([
+		"watch:archive",
+		"project:show",
+		undefined,
+	])("reads standalone UUIDs from trusted job provenance, independently of label %s", (label) => {
+		const raw = JSON.parse(
+			readFileSync(join(FIXTURES, "vmaf-only-h264.plan.json"), "utf8"),
+		);
+		const path = "out/files-{uuid}/";
+		const plan = encodingPlanSchema.parse({
+			...raw,
+			qc: undefined,
+			bitmovin: { ...raw.bitmovin, labels: label ? [label] : [] },
+			muxings: [
+				{
+					key: "film",
+					kind: "PROGRESSIVE_MOV",
+					streamKey: "v540",
+					filename: "movie.mov",
+					destination: { outputKey: "origin", path },
+				},
+			],
+		});
+		const standalone = { pattern: path, prefix: "out/files-", templated: true };
+		expect(compileExpectedArtefacts(plan).muxings[0]?.dir).toEqual(standalone);
+		expect(
+			compileExpectedArtefacts(plan, { watchFolder: false }).muxings[0]?.dir,
+		).toEqual(standalone);
+		expect(
+			compileExpectedArtefacts(plan, { watchFolder: true }).muxings[0]?.dir,
+		).toEqual({ pattern: path, prefix: path, templated: false });
+	});
+
+	it.each([
+		"{cut}",
+		"{height}",
+		"{uuid}",
+		"%number%",
+	])("keeps the complete literal watch basename %s in STANDARD directories", (token) => {
+		const raw = JSON.parse(
+			readFileSync(join(FIXTURES, "vmaf-only-h264.plan.json"), "utf8"),
+		);
+		const root = `out/movie${token}-unique/`;
+		raw.muxings[0].destination.path = `${root}media`;
+		raw.qc = { vmaf: true, mirrorPath: `${root}review` };
+		const expected = compileExpectedArtefacts(encodingPlanSchema.parse(raw));
+		for (const [dir, path] of [
+			[expected.muxings[0]?.dir, "media/"],
+			[expected.qc?.mirrors[0]?.dir, "review/qc/"],
+		] as const)
+			expect(dir).toEqual({
+				pattern: root + path,
+				prefix: root + path,
+				templated: false,
+			});
+	});
+	it("keeps the watch prefix before the first real QC variable and records required QC-only results", () => {
+		const raw = JSON.parse(
+			readFileSync(join(FIXTURES, "vmaf-only-h264.plan.json"), "utf8"),
+		);
+		const root = "out/movie{cut}-unique/";
+		raw.renditions[0].mode = "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE";
+		raw.renditions[0].bitrate = null;
+		raw.perTitle = { h264Configuration: {} };
+		raw.muxings[0].destination.path = `${root}media/{uuid}`;
+		raw.qc = { only: true, vmaf: true, mirrorPath: `${root}review/{uuid}` };
+		const expected = compileExpectedArtefacts(encodingPlanSchema.parse(raw));
+		expect(expected.muxings).toEqual([]);
+		expect(expected.qc).toMatchObject({
+			only: true,
+			perTitleRenditionKeys: ["v540"],
+			requiredPerTitleRenditionKeys: ["v540"],
+		});
+		expect(expected.qc?.mirrors[0]?.dir).toEqual({
+			pattern: `${root}review/{uuid}/qc/`,
+			prefix: `${root}review/`,
+			templated: true,
+		});
+	});
+});
+
 describe("a destination path is a directory, not a prefix", () => {
 	/**
 	 * Bitmovin joins `manifestName` onto `destination.path`, and the schema does

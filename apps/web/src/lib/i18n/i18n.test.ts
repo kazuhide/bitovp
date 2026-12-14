@@ -156,7 +156,7 @@ describe("catalogue parity", () => {
 		// Live output status and Push event cleanup change the measured long values.
 		// Redundant RTMP includes point names in selection and clipboard buttons.
 		// Push and Pull share shorter source descriptions (runtime measured).
-		// S3 watch folders add Lambda setup, token instructions, and queued-job deletion guidance.
+		// Watch folders add event setup, token instructions and deletion guidance for active jobs and QC.
 		// The VOD wizard shows the active delivery spec when viewing another spec.
 		// The selected reset preview explains active File QC work.
 		// Standalone File QC adds operator state and report guidance.
@@ -168,7 +168,12 @@ describe("catalogue parity", () => {
 		// Measured File QC review and local ADM inspection catalogue.
 		// Measured after adding linked audio comparisons and bounded PCM inspection.
 		// Measured after adding video comparison guidance.
-		pinWithDriftAid(long.length, 1813, "long");
+		// MoQ continuity help and endpoint draft comparison (runtime measured).
+		// The retained re-run receipt adds one queue reconciliation message.
+		// Measured after adding explanations for protected VMAF and QC data.
+		// Watch rule deletion now warns about loss of retry and QC evidence.
+		// Includes subtitle reading, video scope and audio timing controls.
+		pinWithDriftAid(long.length, 1839, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -230,7 +235,12 @@ describe("catalogue parity", () => {
 		// File QC review controls and ADM reference labels.
 		// Measured after adding input stream and waveform controls.
 		// Measured after adding video comparison controls.
-		pinWithDriftAid(short.size, 4293, "short");
+		// Includes MoQ evidence, Work Order intake and File QC physical peaks,
+		// visual evidence, interval coverage and unavailable images.
+		// One compact reason for retaining the current QC report.
+		// The Watch deletion warning moved from the short to the long list.
+		// Includes subtitle reading, video scope and audio timing controls.
+		pinWithDriftAid(short.size, 4400, "short");
 	});
 
 	/**

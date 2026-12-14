@@ -11,9 +11,17 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
-import { createRetryingFetch } from "../orchestrator/retrying-fetch";
 import { advanceUsageSweepCursor } from "./cursor";
 import { mergeLiveOptionsStatistics } from "./live-options-statistics";
+import { createUsageStatisticsFetch } from "./statistics-fetch";
+import {
+	assertUsageScope,
+	lockUsageScope,
+	storeUsageDays,
+	UsageScopeChanged,
+	usageReadTime,
+	usageWindowReadTime,
+} from "./statistics-store";
 
 /**
  *  — the usage sweep: Bitmovin's daily VOD / live encoding statistics
@@ -39,6 +47,19 @@ import { mergeLiveOptionsStatistics } from "./live-options-statistics";
 export const USAGE_SWEEP_CHUNK_DAYS = 25;
 export const USAGE_SWEEP_INTERVAL_MS = 6 * 60 * 60_000;
 export const USAGE_SWEEP_FIRST_DELAY_MS = 30_000;
+
+const USAGE_ADMISSION_INTERVAL_MS = 60_000;
+const USAGE_PARTIAL_RETRY_MS = 5 * 60_000;
+
+/** Redis holds the six-hour cadence across restarts. Recheck admission each
+ * minute so a worker booting inside the cooldown does not miss the next pass. */
+export function scheduleUsageSweep(tick: () => void) {
+	const initial = setTimeout(() => {
+		tick();
+		setInterval(tick, USAGE_ADMISSION_INTERVAL_MS).unref();
+	}, USAGE_SWEEP_FIRST_DELAY_MS);
+	initial.unref();
+}
 
 /** A successful aggregate window proves omitted quiet days, never malformed rows. */
 export function completeUsageWindow(
@@ -87,22 +108,25 @@ export function localCalendarDay(key: string): Date {
 }
 
 export function createUsageStatisticsProvider(deps: {
-	revealBitmovinAccount(
-		accountId: string,
-	): Promise<{ apiKey: string; tenantOrgId: string | null }>;
+	revealBitmovinAccount(accountId: string): Promise<{
+		apiKey: string;
+		tenantOrgId: string | null;
+		resourceScopeVersion: string;
+	}>;
 	/** Test seam: the SDK constructor. */
 	makeApi?: (args: { apiKey: string; tenantOrgId?: string }) => BitmovinApi;
-}): (bitmovinAccountId: string) => Promise<UsageStatisticsProvider> {
+}): UsageSweepDeps["providerFor"] {
 	const makeApi =
 		deps.makeApi ??
 		((args) =>
 			new BitmovinApi({
 				apiKey: args.apiKey,
 				...(args.tenantOrgId ? { tenantOrgId: args.tenantOrgId } : {}),
-				fetch: createRetryingFetch(),
+				fetch: createUsageStatisticsFetch(),
 			}));
-	return async (bitmovinAccountId) => {
+	return async (bitmovinAccountId, resourceScopeVersion) => {
 		const account = await deps.revealBitmovinAccount(bitmovinAccountId);
+		assertUsageScope(account.resourceScopeVersion, resourceScopeVersion);
 		const api = makeApi({
 			apiKey: account.apiKey,
 			...(account.tenantOrgId ? { tenantOrgId: account.tenantOrgId } : {}),
@@ -156,7 +180,10 @@ export type UsageSweepStats = {
 
 export type UsageSweepDeps = {
 	prisma: AppPrismaClient;
-	providerFor(bitmovinAccountId: string): Promise<UsageStatisticsProvider>;
+	providerFor(
+		bitmovinAccountId: string,
+		resourceScopeVersion: string,
+	): Promise<UsageStatisticsProvider>;
 	/** Internal maintenance only: reread all accounts/kinds through the normal
 	 * bounded retention-window GET/upsert path, ignoring the cursor start. */
 	rereadRetentionWindow?: boolean;
@@ -181,12 +208,58 @@ function isRateLimit(err: unknown): boolean {
 	return (err as { httpStatusCode?: number }).httpStatusCode === 429;
 }
 
-export async function sweepUsageStatistics(
+const readTime = (deps: UsageSweepDeps) =>
+	deps.now?.() ?? usageReadTime(deps.prisma);
+
+// Historical chunks advance the cursor too. Only a chunk covering its own
+// UTC observation day earns the per-account, per-kind cooldown.
+function completedRefreshDue(
+	cursor: { sweptThrough: Date; sweptAt: Date },
+	scopeSince: Date | null,
+) {
+	// Keep the historical watermark, but refresh the trailing days for the new
+	// account scope even if the old one was refreshed within the last six hours.
+	if (scopeSince && cursor.sweptAt < scopeSince) return null;
+	return utcDayKey(cursor.sweptThrough) >= utcDayKey(cursor.sweptAt)
+		? cursor.sweptAt.getTime() + USAGE_SWEEP_INTERVAL_MS
+		: null;
+}
+
+/** Redis gates admission for the organization. A successful pair's durable
+ * cursor still owns its six-hour cadence during partial retries and failover. */
+export async function runScheduledUsageSweep(deps: UsageSweepDeps) {
+	const schedule = { nextDueAt: Infinity };
+	const stats = await collectUsageStatistics(deps, schedule);
+	const partial = stats.errors.length > 0 || stats.skippedNoDate > 0;
+	if (stats.rowsUpserted > 0 || partial) {
+		const log = deps.log ?? ((line: string) => console.log(line));
+		log(
+			`[usage-sweep] accounts=${stats.accounts} rows=${stats.rowsUpserted} skipped=${stats.skippedNoDate} errors=${stats.errors.length}`,
+		);
+	}
+	if (partial) return { retryAfterMs: USAGE_PARTIAL_RETRY_MS };
+	if (Number.isFinite(schedule.nextDueAt)) {
+		// A later recovery must not postpone a healthy pair's original due time.
+		const remaining = schedule.nextDueAt - (await readTime(deps)).getTime();
+		if (remaining < USAGE_SWEEP_INTERVAL_MS)
+			return { retryAfterMs: Math.max(0, remaining) };
+	}
+	return true;
+}
+
+export function sweepUsageStatistics(deps: UsageSweepDeps) {
+	return collectUsageStatistics(deps);
+}
+
+async function collectUsageStatistics(
 	deps: UsageSweepDeps,
+	schedule?: { nextDueAt: number },
 ): Promise<UsageSweepStats> {
-	const now = deps.now?.() ?? new Date();
+	const now = await readTime(deps);
 	const log = deps.log ?? ((line) => console.log(line));
 	const today = utcDayKey(now);
+	const retentionEdge = usageSweepFrom(today, null);
+	const honorCooldown = schedule && !deps.rereadRetentionWindow;
 	const stats: UsageSweepStats = {
 		accounts: 0,
 		rowsUpserted: 0,
@@ -194,28 +267,40 @@ export async function sweepUsageStatistics(
 		errors: [],
 	};
 	const accounts = await deps.prisma.bitmovinAccount.findMany({
-		select: { id: true },
+		select: { id: true, resourceScopeVersion: true, resourceScopeSince: true },
 	});
 	accountLoop: for (const account of accounts) {
 		stats.accounts += 1;
-		let provider: UsageStatisticsProvider;
-		try {
-			provider = await deps.providerFor(account.id);
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			stats.errors.push(`${account.id}: ${message}`);
-			log(`[usage-sweep] account ${account.id}: ${message}`);
-			if (isRateLimit(err)) break;
-			continue;
-		}
+		let provider: UsageStatisticsProvider | undefined;
 		for (const kind of USAGE_STATISTIC_KINDS) {
 			try {
 				const cursor = await deps.prisma.usageSweepCursor.findUnique({
 					where: {
 						bitmovinAccountId_kind: { bitmovinAccountId: account.id, kind },
 					},
-					select: { sweptThrough: true },
+					select: { id: true, sweptThrough: true, sweptAt: true },
 				});
+				let cursorId = cursor?.id;
+				const due =
+					cursor && completedRefreshDue(cursor, account.resourceScopeSince);
+				if (honorCooldown && due !== null && due > now.getTime()) {
+					schedule.nextDueAt = Math.min(schedule.nextDueAt, due);
+					continue;
+				}
+				if (!provider) {
+					try {
+						provider = await deps.providerFor(
+							account.id,
+							account.resourceScopeVersion,
+						);
+					} catch (err) {
+						const message = err instanceof Error ? err.message : String(err);
+						stats.errors.push(`${account.id}: ${message}`);
+						log(`[usage-sweep] account ${account.id}: ${message}`);
+						if (isRateLimit(err)) break accountLoop;
+						continue accountLoop;
+					}
+				}
 				const from = usageSweepFrom(
 					today,
 					deps.rereadRetentionWindow === true || !cursor
@@ -229,6 +314,14 @@ export async function sweepUsageStatistics(
 				) {
 					const endCandidate = addUtcDays(start, USAGE_SWEEP_CHUNK_DAYS - 1);
 					const end = endCandidate < today ? endCandidate : today;
+					// A manual import can update these dates without touching the
+					// cursor while we are reading a different account or window.
+					const fetchedAt = await usageWindowReadTime(
+						deps.prisma,
+						account.id,
+						account.resourceScopeVersion,
+						deps.now,
+					);
 					const raws = await provider.listDaily(kind, start, end);
 					const days = raws
 						.map((raw) => summarizeProviderDay(kind, raw))
@@ -238,50 +331,91 @@ export async function sweepUsageStatistics(
 						})
 						// provider order is not a contract (rev426 O2)
 						.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-					for (const day of days) {
-						await deps.prisma.usageDailyStatistic.upsert({
+					if (schedule && days.length !== raws.length)
+						throw new Error("Invalid statistics date");
+					const outcome = await deps.prisma.$transaction(async (tx) => {
+						// Backfills lock this same row. Never hold a transaction over the
+						// network, and recheck freshness once other writers have committed.
+						const owner = await lockUsageScope(tx, account.id);
+						assertUsageScope(
+							owner.resourceScopeVersion,
+							account.resourceScopeVersion,
+						);
+						const latest = await tx.usageSweepCursor.findUnique({
 							where: {
-								bitmovinAccountId_date_kind: {
+								bitmovinAccountId_kind: {
 									bitmovinAccountId: account.id,
-									date: utcDayStart(day.date),
 									kind,
 								},
 							},
-							create: {
-								bitmovinAccountId: account.id,
-								date: utcDayStart(day.date),
-								kind,
-								bytesEncoded: day.bytesEncoded,
-								timeEncodedS: day.timeEncodedS,
-								bytesEgress: day.bytesEgress,
-								billableMinutes: day.billableMinutes,
-								breakdown: day.breakdown,
-								fetchedAt: now,
-							},
-							update: {
-								bytesEncoded: day.bytesEncoded,
-								timeEncodedS: day.timeEncodedS,
-								bytesEgress: day.bytesEgress,
-								billableMinutes: day.billableMinutes,
-								breakdown: day.breakdown,
-								fetchedAt: now,
-							},
+							select: { id: true, sweptThrough: true, sweptAt: true },
 						});
-						stats.rowsUpserted += 1;
+						// Reset takes the account lock and deletes both snapshots and
+						// cursors. Only the first full-window read can start new history.
+						if (!latest && (cursorId !== undefined || start !== retentionEdge))
+							throw new Error("Usage statistics reset during refresh");
+						if (latest) {
+							const latestDue = completedRefreshDue(
+								latest,
+								account.resourceScopeSince,
+							);
+							if (
+								latest.id !== cursorId ||
+								latest.sweptAt > fetchedAt ||
+								(honorCooldown &&
+									latestDue !== null &&
+									latestDue > now.getTime())
+							)
+								return { written: 0, cursorId: latest.id, final: latest };
+						}
+						const written = await storeUsageDays(
+							tx,
+							account.id,
+							kind,
+							days,
+							fetchedAt,
+						);
+						const id = await advanceUsageSweepCursor(
+							tx,
+							account.id,
+							kind,
+							end,
+							fetchedAt,
+						);
+						return {
+							written,
+							cursorId: id,
+							final:
+								end === today
+									? { sweptThrough: utcDayStart(end), sweptAt: fetchedAt }
+									: null,
+						};
+					});
+					stats.rowsUpserted += outcome.written;
+					if (!outcome.final) {
+						// The first chunk of a cold start just established this cursor.
+						cursorId = outcome.cursorId;
+						continue;
 					}
-					// Only now — after this chunk is stored — does the cursor move.
-					await advanceUsageSweepCursor(
-						deps.prisma,
-						account.id,
-						kind,
-						end,
-						now,
-					);
+					if (schedule) {
+						// A newer automatic import may have stopped after its first
+						// chunk. Do not treat supersession as proof of full coverage.
+						const next = completedRefreshDue(
+							outcome.final,
+							account.resourceScopeSince,
+						);
+						if (next === null)
+							throw new Error("Usage refresh coverage incomplete");
+						schedule.nextDueAt = Math.min(schedule.nextDueAt, next);
+					}
+					break;
 				}
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				stats.errors.push(`${account.id}/${kind}: ${message}`);
 				log(`[usage-sweep] account ${account.id} ${kind}: ${message}`);
+				// Never reuse the provider for the other kind after rotation.
+				if (err instanceof UsageScopeChanged) continue accountLoop;
 				// A rate limit is account-independent: stop this tick, the next
 				// one resumes from every cursor exactly where it stood.
 				if (isRateLimit(err)) break accountLoop;

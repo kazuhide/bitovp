@@ -3,14 +3,25 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { evidenceDurationMs } from "../../../apps/web/src/app/qc/files/[id]/review-coverage";
 import {
 	type FrameGrid,
 	stepReviewFrame,
 } from "../../../apps/web/src/app/qc/files/[id]/review-frames";
 import {
+	avDelta,
+	previewLuma,
+	readingFlags,
+} from "../../../apps/web/src/app/qc/files/[id]/review-measures";
+import {
+	subtitleActive,
+	subtitleTiming,
+} from "../../../apps/web/src/app/qc/files/[id]/subtitle-timing";
+import {
 	type AdmCoverage,
 	checkAdmCoverage,
 } from "../../../apps/web/src/app/qc/files/adm/coverage";
+import { includePeak } from "../../../apps/web/src/app/qc/files/adm/pcm-peak";
 import {
 	includeSample,
 	reviewDelta,
@@ -112,7 +123,18 @@ type CompletedReport = {
 	findings: FileQcFinding[];
 };
 
+type WireInterval = { startMs: number; endMs: number };
+
 type InputByOperation = {
+	readingFlags: {
+		metrics: Parameters<typeof readingFlags>[0];
+		policy: Parameters<typeof readingFlags>[1];
+	};
+	avDelta: { video: Parameters<typeof avDelta>[0]; audio: Parameters<typeof avDelta>[1] };
+	previewLuma: { r: number; g: number; b: number };
+	evidenceDurationMs: WireInterval[];
+	subtitleTiming: { cues: WireInterval[]; durationMs: number | null };
+	subtitleActive: { cue: WireInterval; ms: number };
 	reviewFrameStep: {
 		grid: FrameGrid;
 		startUs: number;
@@ -125,6 +147,7 @@ type InputByOperation = {
 		output: Parameters<typeof reviewDelta>[1];
 	};
 	pcmExtrema: number[];
+	pcmPeak: number[];
 	admCoverage: AdmCoverage;
 	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
@@ -216,8 +239,24 @@ function decodeCheck({
 	};
 }
 
+function interval({ startMs, endMs }: WireInterval) {
+	return { from: startMs, to: endMs };
+}
+
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "readingFlags":
+			return readingFlags(entry.input.metrics, entry.input.policy);
+		case "avDelta":
+			return avDelta(entry.input.video, entry.input.audio);
+		case "previewLuma":
+			return previewLuma(entry.input.r, entry.input.g, entry.input.b);
+		case "evidenceDurationMs":
+			return evidenceDurationMs(entry.input.map(interval));
+		case "subtitleTiming":
+			return subtitleTiming(entry.input.cues.map(interval), entry.input.durationMs);
+		case "subtitleActive":
+			return subtitleActive(interval(entry.input.cue), entry.input.ms);
 		case "reviewFrameStep": {
 			const { grid, startUs, endUs, currentUs, direction } = entry.input;
 			const step = stepReviewFrame(
@@ -230,6 +269,13 @@ function evaluateInTypeScript(entry: Request): unknown {
 		}
 		case "reviewDelta":
 			return reviewDelta(entry.input.input, entry.input.output);
+		case "pcmPeak": {
+			let peak: ReturnType<typeof includePeak> | undefined;
+			for (const [offset, sample] of entry.input.entries()) {
+				peak = includePeak(peak, sample, offset);
+			}
+			return peak ?? null;
+		}
 		case "pcmExtrema": {
 			let bin: ReturnType<typeof includeSample> | undefined;
 			for (const sample of entry.input) bin = includeSample(bin, sample);
@@ -346,6 +392,177 @@ function evaluateInLean(
 	return result;
 }
 
+function checkMeasures(cases: Request[]) {
+	const answers = evaluateInLean(cases);
+	for (const [index, entry] of cases.entries()) {
+		assert.deepEqual(evaluateInTypeScript(entry), answers[index], JSON.stringify(entry));
+	}
+}
+
+test("reading limits agree at equality, on either side and for large durations", () => {
+	const cases: Request[] = [];
+	const standard = { minMs: 1000, maxCps: 20, maxLine: 10, maxLines: 2 };
+	for (const policy of [
+		{ minMs: 1, maxCps: 1, maxLine: 1, maxLines: 1 },
+		standard,
+		{ minMs: 10_000, maxCps: 100, maxLine: 120, maxLines: 10 },
+	]) {
+		const { minMs, maxCps, maxLine, maxLines } = policy;
+		for (const durationMs of [minMs - 1, minMs, minMs + 1, 999, 1000, 1001, Number.MAX_SAFE_INTEGER]) {
+			for (const characters of [0, maxCps - 1, maxCps, maxCps + 1, 4096, 4097]) {
+				for (const longestLine of [maxLine - 1, maxLine, maxLine + 1, characters]) {
+					for (const lines of [1, maxLines, maxLines + 1, 4096]) {
+						const metrics = { durationMs, characters, longestLine, lines };
+						cases.push(request("readingFlags", { metrics, policy }));
+					}
+				}
+			}
+		}
+	}
+	const metrics = { durationMs: 1000, characters: 20, longestLine: 10, lines: 2 };
+	for (const [field, max] of Object.entries({
+		minMs: 10_000, maxCps: 100, maxLine: 120, maxLines: 10,
+	})) {
+		for (const bad of [0, max + 1]) {
+			cases.push(request("readingFlags", { metrics, policy: { ...standard, [field]: bad } }));
+		}
+	}
+	for (const bad of [{ characters: -1 }, { longestLine: -1 }, { lines: 0 }, { lines: 4097 }]) {
+		cases.push(request("readingFlags", { metrics: { ...metrics, ...bad }, policy: standard }));
+	}
+	assert.equal(cases.length, 2_028);
+	checkMeasures(cases);
+});
+
+test("signed stream offsets agree at both bounds with either duration missing", () => {
+	const max = 1_000_000_000_000;
+	const clocks = [-max - 1, -max, -1, 0, 1, max, max + 1].flatMap((startMs) =>
+		[null, -1, 0, 1, max, max + 1].map((durationMs) => ({ startMs, durationMs })),
+	);
+	const cases = clocks.flatMap((video) =>
+		clocks.map((audio) => request("avDelta", { video, audio })),
+	);
+	assert.equal(cases.length, 1_764);
+	checkMeasures(cases);
+});
+
+test("preview luma agrees on gray codes, half steps and out-of-range channels", () => {
+	const values = [-1, 0, 1, 7, 15, 16, 17, 127, 128, 129, 234, 235, 236, 254, 255, 256];
+	const cases = values.flatMap((r) => values.flatMap((g) =>
+		values.map((b) => request("previewLuma", { r, g, b })),
+	));
+	for (let x = 0; x < 256; x++) cases.push(request("previewLuma", { r: x, g: x, b: x }));
+	for (const [g, b] of [[5, 179], [14, 76], [24, 157]] as const) {
+		cases.push(request("previewLuma", { r: 0, g, b }));
+	}
+	assert.equal(cases.length, 4_355);
+	checkMeasures(cases);
+});
+
+// Enumerate all start-ordered lists of up to four positive intervals.
+function* orderedIntervals(
+	limit: number,
+	intervals: WireInterval[] = [],
+): Generator<WireInterval[]> {
+	yield intervals;
+	if (intervals.length === 4) return;
+	for (let startMs = intervals.at(-1)?.startMs ?? 0; startMs < limit; startMs++) {
+		for (let endMs = startMs + 1; endMs <= limit; endMs++) {
+			yield* orderedIntervals(limit, [...intervals, { startMs, endMs }]);
+		}
+	}
+}
+
+test("subtitle flags agree with all other cue positions, including equal cues", () => {
+	const cases: Request[] = [];
+	const expected: ReturnType<typeof subtitleTiming>[] = [];
+	for (const cues of orderedIntervals(4)) {
+		for (const durationMs of [null, 1, 2, 3, 4, 5]) {
+			cases.push(request("subtitleTiming", { cues, durationMs }));
+			expected.push(cues.map((x, i) => ({
+				overlap: cues.some((y, j) => i !== j &&
+					Math.max(x.startMs, y.startMs) < Math.min(x.endMs, y.endMs)),
+				overrun: durationMs === null ? null : x.endMs > durationMs,
+			})));
+		}
+	}
+	assert.equal(cases.length, 12_762);
+	const good = { startMs: 1, endMs: 3 };
+	for (const input of [
+		{ cues: [good], durationMs: 0 },
+		{ cues: [good], durationMs: -1 },
+		{ cues: [{ startMs: -1, endMs: 1 }], durationMs: null },
+		{ cues: [good, { startMs: 1, endMs: 1 }], durationMs: null },
+		{ cues: [good, { startMs: 3, endMs: 1 }], durationMs: 2 },
+		{ cues: [good, { startMs: 0, endMs: 2 }], durationMs: 4 },
+	]) {
+		cases.push(request("subtitleTiming", input));
+		expected.push(null);
+	}
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.deepEqual(answers[i], expected[i], JSON.stringify(entry));
+		assert.deepEqual(evaluateInTypeScript(entry), expected[i], JSON.stringify(entry));
+	}
+});
+
+test("active subtitles agree with the set of covered integer milliseconds", () => {
+	const cases: Request[] = [];
+	const expected: boolean[] = [];
+	for (let startMs = -1; startMs <= 5; startMs++) {
+		for (let endMs = -1; endMs <= 5; endMs++) {
+			const ticks = new Set<number>();
+			if (startMs >= 0) {
+				for (let t = startMs; t < endMs; t++) ticks.add(t);
+			}
+			for (let ms = -1; ms <= 5; ms++) {
+				cases.push(request("subtitleActive", { cue: { startMs, endMs }, ms }));
+				expected.push(ticks.has(ms));
+			}
+		}
+	}
+	assert.equal(cases.length, 343);
+	assert.deepEqual(evaluateInLean(cases), expected);
+	assert.deepEqual(cases.map(evaluateInTypeScript), expected);
+});
+
+test("evidence duration matches the distinct covered milliseconds", () => {
+	type Intervals = InputByOperation["evidenceDurationMs"];
+	const cases: Request[] = [];
+	const expected: (number | null)[] = [];
+	function add(intervals: Intervals, duration: number | null) {
+		cases.push(request("evidenceDurationMs", intervals));
+		expected.push(duration);
+	}
+
+	for (const intervals of orderedIntervals(5)) {
+		const points = new Set<number>();
+		for (const { startMs, endMs } of intervals) {
+			for (let ms = startMs; ms < endMs; ms++) points.add(ms);
+		}
+		add(intervals, points.size);
+	}
+	assert.equal(cases.length, 8_157);
+
+	const max = Number.MAX_SAFE_INTEGER;
+	add([{ startMs: 0, endMs: max - 1 }, { startMs: 1, endMs: max }], max);
+	add([{ startMs: 0, endMs: max - 2 }, { startMs: max - 1, endMs: max }], max - 1);
+	add([{ startMs: -1, endMs: 1 }], null);
+	add([{ startMs: 1, endMs: 1 }], null);
+	add([{ startMs: 1, endMs: 0 }], null);
+	add([{ startMs: 2, endMs: 3 }, { startMs: 0, endMs: 1 }], null);
+	add([
+		{ startMs: 0, endMs: max },
+		{ startMs: 10, endMs: 11 },
+		{ startMs: 9, endMs: 12 },
+	], null);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.equal(answers[i], expected[i], JSON.stringify(entry));
+		assert.equal(evaluateInTypeScript(entry), expected[i], JSON.stringify(entry));
+	}
+});
+
 test("frame steps agree on rational boundaries and clipped first and last frames", () => {
 	const cases: Request[] = [];
 	const grids = [
@@ -429,6 +646,38 @@ test("the review adapter refuses times and values outside the integer wire domai
 		assert.equal(reviewDelta(valid, invalidValue), null);
 	}
 	assert.equal(reviewDelta(valid, { atMs: 0, value: -0 }), 0);
+});
+
+test("PCM peak sign and first offset agree across ties and signed full scales", () => {
+	const values = [
+		-2147483648, -2147483647, -8388608, -8388607, -32768, -32767,
+		-1, 0, 1, 32767, 8388607, 2147483647,
+	];
+	const cases = [request("pcmPeak", [])];
+	function extend(samples: number[]) {
+		if (samples.length === 4) return;
+		for (const sample of values) {
+			const window = [...samples, sample];
+			cases.push(request("pcmPeak", window));
+			extend(window);
+		}
+	}
+	extend([]);
+	// Exercise the full reader window, with a tie at the final two offsets.
+	for (const depth of [16, 24, 32]) {
+		const max = 2 ** (depth - 1) - 1;
+		cases.push(request("pcmPeak", [...Array(95_998).fill(0), -max, max]));
+	}
+	assert.equal(cases.length, 22_624);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		const samples = entry.input;
+		const magnitude = samples.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+		const offset = samples.findIndex((x) => Math.abs(x) === magnitude);
+		const expected = offset < 0 ? null : { sample: samples[offset], offset };
+		assert.deepEqual(answers[i], expected, `Lean PCM peak case ${i}`);
+		assert.deepEqual(evaluateInTypeScript(entry), expected, `TypeScript PCM peak case ${i}`);
+	}
 });
 
 test("PCM display bins preserve signed extrema without inserting zero", () => {

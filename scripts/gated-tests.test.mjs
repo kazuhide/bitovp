@@ -58,7 +58,8 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 377;
+// Includes the two PostgreSQL cases for scheduled polling handoff recovery.
+const EXPECTED_PLAIN_WORKER_SKIPS = 401;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -90,6 +91,7 @@ test("the required Redis run registers clip availability and VOD Worker crash re
 		files: {
 			"src/lib/server/local-semantic-readiness.redis.integration.test.ts": 8,
 			"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts": 2,
+			"src/lib/server/rate-limit.redis.integration.test.ts": 4,
 		},
 	});
 	assert.equal(REDIS.servers.CLIP_AVAILABILITY_TEST_REDIS_URL, 16382);
@@ -220,22 +222,22 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 3);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 30);
-	assert.equal(total([REDIS.queues]), 4);
-	assert.equal(total([REDIS.web]), 10);
+	assert.equal(total([REDIS.queues]), 5);
+	assert.equal(total([REDIS.web]), 14);
 });
 
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 129],
+		["@bitovp/db", 141],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
-		// two VOD start and two clip export recovery cases. S3 watch-folder
-		// events add four PostgreSQL cases. File QC adds three round trips.
-		["@bitovp/web", 430],
+		// two VOD start and two clip export recovery cases. Cloud watch-folder
+		// events and history reset add seven PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips.
+		["@bitovp/web", 439],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -1122,8 +1124,8 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 	assert.deepEqual(passed.notes, [
 		"Redis server 8.10.3",
 		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
-		"@bitovp/worker: 4 queue tests passed against Redis and PostgreSQL, 0 skipped",
-		"@bitovp/web: 10 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
+		"@bitovp/worker: 5 queue tests passed against Redis and PostgreSQL, 0 skipped",
+		"@bitovp/web: 14 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
 	]);
 	const child = {
 		PATH: "/tools/bin",
@@ -1170,6 +1172,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 				"run",
 				"src/lib/server/local-semantic-readiness.redis.integration.test.ts",
 				"src/app/api/encoding-jobs/[id]/vod-start-recovery.redis.integration.test.ts",
+				"src/lib/server/rate-limit.redis.integration.test.ts",
 				"--maxWorkers=2",
 				"--reporter=json",
 			],
@@ -1200,6 +1203,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 			CLIP_AVAILABILITY_TEST_REDIS_URL: "redis://127.0.0.1:16382",
 			SWEEP_HISTORY_TEST_REDIS_URL: "redis://127.0.0.1:16384",
 			VOD_START_RECOVERY_TEST_REDIS_URL: "redis://127.0.0.1:16385",
+			RATE_LIMIT_TEST_REDIS_URL: "redis://127.0.0.1:16386",
 		},
 	});
 	assert.deepEqual(passed.calls[3].options, {
@@ -1223,7 +1227,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 			mode,
 			stopped,
 		})),
-		[16379, 16380, 16381, 16382, 16384, 16385].map((port) => ({
+		[16379, 16380, 16381, 16382, 16384, 16385, 16386].map((port) => ({
 			program: "redis-server",
 			port,
 			directory: join(seen.directory, `redis-${port}`),
@@ -1388,7 +1392,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 		"Step: running the queue tests that need Redis",
 		"Reason: Redis tests must all run and pass",
 		"  - skipped tests: 1, required 0",
-		"  - tests passed: 3, required 4",
+		"  - tests passed: 4, required 5",
 		"  - src/tenant/redis.integration.test.ts: 0 of 1 tests passed, 1 required",
 		'  - "skipped": apps/worker/src/tenant/redis.integration.test.ts > test 1',
 	]);
@@ -1398,7 +1402,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		skippedQueue.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true, true],
+		Object.keys(REDIS.servers).map(() => true),
 	);
 	// No report at all, with and without a failed command.
 	const silent = await redisRun({
@@ -1410,7 +1414,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		silent.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true, true],
+		Object.keys(REDIS.servers).map(() => true),
 	);
 	const failed = await redisRun({
 		vitest: (group) => {
@@ -1427,7 +1431,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 	]);
 	assert.deepEqual(
 		failed.servers.map(({ stopped }) => stopped),
-		[true, true, true, true, true, true],
+		Object.keys(REDIS.servers).map(() => true),
 	);
 
 	// A server that does not start: the ones before it are stopped, no test runs.
@@ -2720,10 +2724,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		.match(/ && apt-get install -y --no-install-recommends ([^&]+) &&/)?.[1]
 		?.split(" ");
 	assert.deepEqual(
-		packages?.filter(
-			(name) => name.startsWith("mediainfo") || name.startsWith("libmediainfo"),
-		),
-		["mediainfo=23.04-1", "libmediainfo0v5=23.04+dfsg-1"],
+		packages?.filter((name) => /^['"]?(?:lib)?mediainfo/.test(name)),
+		["'mediainfo=23.04-*'", "'libmediainfo0v5=23.04+dfsg-*'"],
 	);
 	for (const check of [
 		" && /usr/bin/mediainfo --Version &&",
@@ -4831,14 +4833,14 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 		"native-media",
 		[
 			"runs-on: ubuntu-24.04",
-			"run: pnpm install --frozen-lockfile",
+			"uses: ./.github/actions/setup-workspace",
 			"run: pnpm test:gated-runner",
 			'sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"',
 			`printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"`,
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
 			"run: node scripts/gated-tests.mjs --clip-recovery",
 			"sudo apt-get update",
-			"sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2",
+			"sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'",
 			"mediainfo --Version",
 			'cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl',
 			'"$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version',
@@ -4850,7 +4852,7 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 	gatedJob(
 		"redis-integration",
 		[
-			"run: pnpm install --frozen-lockfile",
+			"uses: ./.github/actions/setup-workspace",
 			"run: pnpm test:gated-runner",
 			"run: pnpm --filter @bitovp/db build",
 			'sh scripts/redis-server-tools.sh "$RUNNER_TEMP/redis"',
@@ -4894,18 +4896,7 @@ const WEB_SHARD_JOBS = [
 	"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
 	"        with:",
 	"          persist-credentials: false",
-	"      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0",
-	"        with:",
-	'          node-version: "24"',
-	"          check-latest: true",
-	"      - name: Install the pinned package manager",
-	"        run: |",
-	'          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"',
-	"          export COREPACK_HOME",
-	'          printf \'COREPACK_HOME=%s\\n\' "$COREPACK_HOME" >> "$GITHUB_ENV"',
-	"          corepack enable",
-	"          corepack install",
-	"      - run: pnpm install --frozen-lockfile",
+	"      - uses: ./.github/actions/setup-workspace",
 	"      - run: pnpm --filter @bitovp/db build",
 	"      - run: touch .env.migrate",
 	"      - name: Run one quarter of the complete Web test inventory",
@@ -4932,10 +4923,9 @@ const WEB_SHARD_JOBS = [
 	"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
 	"        with:",
 	"          persist-credentials: false",
-	"      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0",
+	"      - uses: ./.github/actions/setup-workspace",
 	"        with:",
-	'          node-version: "24"',
-	"          check-latest: true",
+	"          install: node-only",
 	"      - name: Require every shard job to succeed",
 	"        run: node scripts/web-test-shards.mjs require-success",
 	"      - name: Download this run and attempt's Web receipts separately",
@@ -5572,7 +5562,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 				"      - name: Install pinned MediaInfo for File QC fixtures\n" +
 				"        run: |\n" +
 				"          sudo apt-get update\n" +
-				"          sudo apt-get install -y --no-install-recommends mediainfo=24.01.1-1build2 libmediainfo0v5=24.01+dfsg-1build2\n" +
+				"          sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'\n" +
 				"          mediainfo --Version\n" +
 				'          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl\n' +
 				'          "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" --Version\n' +
@@ -5717,7 +5707,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	);
 	assert.match(
 		prepared,
-		/^ {4}steps:\n {6}- uses: actions\/checkout@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}node-version: "24"\n {10}check-latest: true\n {6}- name: Install the pinned package manager\n {8}run: \|\n(?: {10}.+\n){5} {6}- run: pnpm install --frozen-lockfile\n$/,
+		/^ {4}steps:\n {6}- uses: actions\/checkout@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}persist-credentials: false\n {6}- uses: \.\/\.github\/actions\/setup-workspace\n$/,
 	);
 	assert(prepared.startsWith(`    steps:\n${CHECKOUT}`));
 	assert(media.endsWith(CLEANUP));
@@ -5761,17 +5751,18 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		)
 		.sort();
 	assert.deepEqual(others, [
+		"aisa-insights.yml",
 		"bombadil.yml",
 		"encoding-experiments.yml",
 		"encoding-resource-proofs.yml",
 		"file-qc-proofs.yml",
-		"hierarchical-flow.yml",
 		"live-grafana.yml",
 		"monitoring-typography.yml",
 		"native-production-deploy.yml",
 		"native-queue-proofs.yml",
 		"native-vmaf.yml",
 		"pages.yml",
+		"prebuilt-images.yml",
 		"security-audit.yml",
 		"upgrade-rehearsal.yml",
 		"wizard-fuzz.yml",

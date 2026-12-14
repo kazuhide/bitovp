@@ -23,7 +23,13 @@ import { NextResponse } from "next/server";
 import { contextForOrganization, type ServerContext } from "./context";
 import { jsonError, routeError } from "./http";
 import { bindHeartbeatRun } from "./live-heartbeat-reception";
-import { clientKey, createFixedWindowLimiter } from "./rate-limit";
+import {
+	clientKey,
+	createFixedWindowLimiter,
+	createHeartbeatLookup,
+	GENERAL_WEBHOOK_LIMIT,
+	HEARTBEAT_LIMIT,
+} from "./rate-limit";
 import { readBoundedBody } from "./request-body";
 import {
 	declaredBodyTooLarge,
@@ -41,7 +47,7 @@ export { MAX_WEBHOOK_BODY_BYTES } from "./request-body-limits";
  *      by the general bucket like any probe;
  *   2. rate limit (one install-wide bucket without a trusted proxy — a cap,
  *      not a per-client budget; the legacy route's precedent). The larger `hb`
- *      bucket is granted ONLY to the master's derived hb token, compared here
+ *      bucket is reserved for a derived or registered heartbeat token
  *      (rev414 R3) — a well-formed unknown token never buys the 10× budget;
  *   3. body-size cap (413) on the DECLARED length before anything is read;
  *   4. token RESOLUTION before the body is read — an unknown token is a 404
@@ -70,7 +76,11 @@ export { MAX_WEBHOOK_BODY_BYTES } from "./request-body-limits";
  * trusted proxy). Module state: the limiter test lives in its own file so
  * its 121 requests never perturb the matrix test's bucket.
  */
-const limiter = createFixedWindowLimiter({ limit: 120, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "webhooks-bitmovin",
+	limit: GENERAL_WEBHOOK_LIMIT,
+	windowMs: 60_000,
+});
 
 /**
  * WP-G G-3: the heartbeat scope gets its OWN, larger bucket. Bitmovin pushes
@@ -81,14 +91,11 @@ const limiter = createFixedWindowLimiter({ limit: 120, windowMs: 60_000 });
  * doing that without metering the provider's own cadence.
  */
 const heartbeatLimiter = createFixedWindowLimiter({
-	limit: 1_200,
+	scope: "webhooks-bitmovin-heartbeatLimiter",
+	limit: HEARTBEAT_LIMIT,
 	windowMs: 60_000,
 });
-const heartbeatLookupLimiter = createFixedWindowLimiter({
-	limit: 120,
-	windowMs: 60_000,
-});
-const knownHeartbeatTokens = new Map<string, number>();
+const heartbeatLookup = createHeartbeatLookup();
 
 async function registeredHeartbeatToken(ctx: ServerContext, token: string) {
 	return ctx.prisma.webhookRegistration.findFirst({
@@ -102,8 +109,8 @@ async function registeredHeartbeatToken(ctx: ServerContext, token: string) {
 }
 
 /**
- * rev414 R3: the hb bucket is granted only to the master's DERIVED hb token,
- * compared before any bucket is chosen — so a well-formed but unknown token
+ * rev414 R3: the legacy hb bucket is granted to the master's DERIVED hb token,
+ * or to a registered per-encoding heartbeat. A well-formed but unknown token
  * is metered like any probe and never buys the 10× budget. The derived token
  * is cached per process for 30 s so the compare costs no master-secret read
  * under a flood; a rotation is honoured within that window (the resolution
@@ -219,58 +226,54 @@ export async function receiveSignedWebhook(
 	// 404 for BOTH a bad scope and a bad token shape: the URL names nothing —
 	// metered by the general bucket like any probe.
 	if (!isWebhookScope(params.scope) || !isWebhookToken(params.token)) {
-		if (!limiter.check(clientKey(req))) {
-			return jsonError(429, "Too many requests");
-		}
+		const refusal = await limiter.refusal(clientKey(req));
+		if (refusal) return refusal;
 		return jsonError(404, "Not found");
 	}
 	const scope: WebhookScope = params.scope;
 
+	const client = clientKey(req);
+	// No token-shaped request can trigger an unbounded tenant lookup. A
+	// depleted heartbeat preflight must never spend terminal capacity.
+	const refusal =
+		scope === "hb"
+			? await heartbeatLookup.preflight(client)
+			: await limiter.refusal(client);
+	if (refusal) return refusal;
+	const tokenHash = hashWebhookToken(params.token);
 	let ctx: ServerContext;
+	let hasOwner: boolean;
 	try {
-		if (deps.ctx) ctx = await deps.ctx();
-		else {
-			const organizationId = await resolveWebhookOrganization(
-				hashWebhookToken(params.token),
-			);
+		if (deps.ctx) {
+			ctx = await deps.ctx();
+			hasOwner = true;
+		} else {
+			const organizationId = await resolveWebhookOrganization(tokenHash);
+			hasOwner = organizationId !== null;
 			// Only historical account/heartbeat derived tokens may resolve against
 			// Main without a registration. New per-encoding tokens always own a row.
-			if (!organizationId && scope === "j") return jsonError(404, "Not found");
+			if (!hasOwner && scope === "j") return jsonError(404, "Not found");
 			ctx = contextForOrganization(organizationId ?? DEFAULT_ORGANIZATION_ID);
+		}
+		if (scope === "hb") {
+			const expected = await derivedHbToken(ctx, Date.now());
+			// No registration owns an unmapped token. Only the legacy comparison
+			// is needed before charging such probes to the ordinary budget.
+			const known =
+				webhookTokenEquals(params.token, expected) ||
+				(hasOwner &&
+					(await heartbeatLookup.known(
+						tenantOrganizationId(ctx.prisma) ?? DEFAULT_ORGANIZATION_ID,
+						tokenHash,
+						async () => !!(await registeredHeartbeatToken(ctx, params.token)),
+					)));
+			if (known === null)
+				return jsonError(503, "Rate limit service unavailable");
+			const denied = await (known ? heartbeatLimiter : limiter).refusal(client);
+			if (denied) return denied;
 		}
 	} catch (err) {
 		return routeError(err);
-	}
-	// The hb budget is for the provider's own cadence on the DERIVED token
-	// (rev414 R3); anything else on the hb path is a probe and pays the
-	// general bucket. An unresolvable master falls to the general bucket
-	// here and reports its fault at resolution below.
-	let bucket = limiter;
-	if (scope === "hb") {
-		try {
-			const expected = await derivedHbToken(ctx, Date.now());
-			if (webhookTokenEquals(params.token, expected)) {
-				bucket = heartbeatLimiter;
-			} else {
-				const hash = hashWebhookToken(params.token);
-				const cachedUntil = knownHeartbeatTokens.get(hash) ?? 0;
-				if (cachedUntil > Date.now()) bucket = heartbeatLimiter;
-				else if (
-					heartbeatLookupLimiter.check(clientKey(req)) &&
-					(await registeredHeartbeatToken(ctx, params.token))
-				) {
-					// Cache only positive admissions, bounded independently of attacker tokens.
-					if (knownHeartbeatTokens.size >= 128) knownHeartbeatTokens.clear();
-					knownHeartbeatTokens.set(hash, Date.now() + HB_TOKEN_CACHE_MS);
-					bucket = heartbeatLimiter;
-				}
-			}
-		} catch {
-			bucket = limiter;
-		}
-	}
-	if (!bucket.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
 	}
 
 	// The DECLARED size, before anything is read.
@@ -350,7 +353,7 @@ export async function receiveSignedWebhook(
 			heartbeatBinding = await bindHeartbeatRun(
 				ctx.prisma,
 				body,
-				hashWebhookToken(params.token),
+				tokenHash,
 				binding.scope === "hb" && binding.legacy,
 			);
 		}
@@ -365,9 +368,7 @@ export async function receiveSignedWebhook(
 					? redactSecrets(body)
 					: body) as Prisma.InputJsonValue,
 				signatureValid: true,
-				...(scope === "hb"
-					? { receiverTokenHash: hashWebhookToken(params.token) }
-					: {}),
+				...(scope === "hb" ? { receiverTokenHash: tokenHash } : {}),
 				receivedAt,
 				// Only actively bound heartbeats enter the inbox. Early verified
 				// receipts can be promoted once registration identity is known.

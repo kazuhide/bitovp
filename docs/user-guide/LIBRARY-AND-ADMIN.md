@@ -9,6 +9,22 @@ open available HLS/DASH/MP4 playback references. The playback filter indicates
 that references exist, not that the remote files are still available. A missing
 thumbnail does not mean the media cannot play.
 
+Private MP4 and WebM playback requires the source credential to remain
+available in the same organization. If the credential is deleted, the library
+keeps the metadata and removes the internal playback link. An independent
+public link can still play. A record with no remaining playback links appears
+under the metadata filter.
+
+For Azure MP4 and WebM files, the library checks the saved storage account
+before playback or editing. Older entries can recover an account from the
+unchanged encoding plan when the output key, format, credential, container
+and path all match. An older plan without an account name remains usable
+only if a single credential addressed that container. If the job has been
+deleted, an Azure entry needs an account name in its own snapshot.
+When the account cannot be verified, the metadata remains available.
+Restore the original credential binding or register a new encoding with
+verified destinations.
+
 Use `/storage` to browse supported storage credentials, buckets/containers, and
 objects. A successful list does not establish write permission. Input and output
 paths have different purposes; inspect each before starting work.
@@ -222,7 +238,7 @@ Delivery presets describe output requirements, not provider credentials. See
 | `/settings/infrastructure` | Cloud Connect, static IPs, regions, and prewarmed pools |
 | `/settings/live` | Live defaults, heartbeat interval, alerts, and related resources |
 | `/settings/vmaf` | Quality-worker profiles and cloud credentials |
-| `/settings/watch-folders` | Automatically submit files under an input prefix using periodic checks or AWS S3 events |
+| `/settings/watch-folders` | Automatically submit files under an input prefix using periodic checks or S3, GCS and Azure Blob events |
 | `/settings/encoding-native` | Browse inputs, outputs, templates, watch folders, codecs, and filters in a saved Bitmovin Encoding account (ADMIN) |
 | `/settings/webhooks` | Public receiver, automatic registrations, and receipt status |
 | `/settings/notifications` | Outbound notifications, event filters, and delivery history |
@@ -264,25 +280,98 @@ bitrate or audio sample rate.
 
 Create a rule in `/settings/watch-folders` that links an input prefix to a
 complete `FULL_PLAN` VOD preset with one input placeholder. Keep output outside
-the watched input prefix to avoid processing generated output.
+the watched input prefix to avoid processing generated output. A periodic scan
+matches the exact prefix text. For example, `in` includes `in-out/`, while
+`in/` excludes it. Event rules add the trailing slash for you.
+
+Use one media object for every ingest track. Embedded captions from that
+object are supported. Submit Dolby or HDR10+ streams, sidecars, image
+watermarks, prepared timelines and other fixed sources as manual VOD jobs.
+The rule checks the template at creation and the worker checks it again
+before submission.
+
+Use `{uuid}` in the output prefix if uploads can share a basename. All
+destinations, including an explicit QC mirror folder, are relative to that
+prefix. For example, `out/{uuid}` and a QC mirror folder of `measurements`
+produce `out/<uuid>/measurements/qc/`. Avoid dot segments and encoded path
+separators in output folders and filenames.
+
+Within a rule, two different source keys cannot reserve the same output
+directory or nested directories. For example, with `out/{basename}` the
+first of `a/film.mp4` and `b/film.mov` reserves `out/film`. The second is
+marked ERROR before it can enqueue a job. Check the first receipt, change
+the template to a separate directory such as `exports/{uuid}`, then re-arm
+the rejected upload. Existing receipts keep their original directories.
+Use separate roots across rules, manual jobs and external writers.
+
+Older receipts have no saved directory. The worker checks destinations,
+filenames, segment patterns and the QC mirror in the original job plan.
+If the worker cannot confirm that the uploads use separate directories,
+inspect the original jobs and move new inputs to a rule with a dedicated
+output root. Check the old storage paths before reopening a rule whose
+history was cleared.
+
+An Azure rule keeps the storage account name selected at creation. Credential
+rotation can replace the key for that account. To watch a different account,
+disable the previous rule and review which uploads a new rule would detect.
+The worker records the account for every Azure output when it queues a job,
+including delivery mirrors and jobs watching S3 or GCS. A queued job stops
+before creating an Azure input or output if its bound account has changed.
 
 Periodic checks are the default. The worker lists objects every 120 seconds
 with the default settings and treats matching key, size, and modification time
 in two observations as stable. Each pass lists at most 500 objects and continues
 later. Backlogs and failures can delay submission beyond the interval.
 
-The worker only reads the source storage. The application stores processed
-state in its database. Re-arm or re-encode an object explicitly when needed.
-If submission became uncertain after a worker interruption, check existing jobs
-before requesting another encoding.
+The worker reads the source and records the upload and its job in the
+database before sending the job to the queue. If the queue reply is lost,
+open the linked job first. A queued or running job may already be processing
+the upload. If the job reports an enqueue failure, check its status and use
+the existing job’s retry action. A manual retry requires an enabled rule
+and a free slot under its concurrency limit. A job awaiting QC still holds
+its slot and object key until the gate releases it.
+
+For polling rules, retries that can read the input and explicit re-arms
+verify the current object size and modification time. Use a new key for
+each upload. An overwrite with the same size and timestamp cannot be
+distinguished by polling. A replacement seen at the same time or later
+blocks recovery of the older upload, even while the replacement is still
+waiting for stability checks.
+
+Disable the rule to stop new submissions. You can delete the rule or clear
+its history once linked jobs have left `QUEUED`, `RUNNING` and `AWAITING_QC`
+and all their VOD measurements have finished. This includes a new measurement
+on a finished encoding. Retain the rule and history if you intend to retry a
+failed job, approve delivery after failed QC or measure the original input again.
+
+Keep the original file and its Watch Folder history available through any
+full-reference VMAF measurement, including retries and new VMAF Lab reports.
+bitovp checks the current object before accepting the measurement, even
+between polling passes. If the original upload cannot be verified or the
+storage driver cannot pin the reference for download, the report cannot
+start. **Deliver anyway** and Banding-only measurements use the existing
+outputs and do not need to read the input.
+
+If the console closes during a retry or a QC override, check the existing
+job first. If a worker stopped before starting the job, recovery waits for
+its lease to expire and checks whether the delivery is missing or has ended.
+The job can return to `ERROR` or `QC_FAILED` for review. Use **Retry** or
+authorize delivery again only after confirming that state.
+
+Re-arming the upload requests another encode and can incur a second charge.
+Only the latest job for that upload can resume. This also applies to overriding
+a failed QC gate or retrying its automatic VMAF measurement. Wait until any
+other upload at the same key has finished. If the rule or its history was
+deleted, check for a replacement job and verify the input and output paths
+before creating a new job. The original watch job can no longer resume.
 
 ### S3 events with AWS Lambda
 
 An AWS S3 rule can receive completed object uploads through Lambda. The worker
 submits the saved VOD plan within the rule's concurrency limit. [Bitmovin's S3 and Lambda ingest example](https://bitmovin.com/blog/aws-lambda-bitmovin-video-encoder/) · [Amazon S3 event types](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
 
-Give each upload a new key and keep the input available at that key through the
-end of the encoding. Before submission, bitovp uses `HeadObject` to compare the
+Give each upload a new key and keep the input available at that key through
+encoding and reference measurements. Before submission, bitovp uses `HeadObject` to compare the
 current object's ETag, size and version ID with the upload notice. Bitmovin
 receives the key as `inputPath` and reads the object at that key when it fetches
 the input. An optional bucket policy can require `If-None-Match: *` on object
@@ -348,6 +437,78 @@ environment before resuming deliveries. Keep failed payloads from before a
 history reset separate, since replay can start a new encoding after its
 deduplication record has been removed.
 
+### GCS Pub/Sub and Azure Event Grid
+
+Create an event rule with a matching storage credential and a single-input
+`FULL_PLAN` preset. Open **Events & objects** and generate a token. Copy
+[the shared forwarder](../../tools/s3-watch-folder/index.mjs) into a private
+Node.js function package as `forward.mjs`. Set `BITOVP_WEBHOOK_URL` to the
+public HTTPS origin plus the displayed webhook path. Store `BITOVP_WATCH_TOKEN`
+as a function secret. Configure both Cloudflare Access variables described
+above when required. Only the selected cloud event service should invoke
+the function. The source string check supplements the provider's authorization.
+
+#### Google Cloud Storage
+
+Select **GCS events (Pub/Sub)** with a service-account credential and a
+`GCS_SERVICE_ACCOUNT` input. Grant read access for inspecting the object.
+HMAC connections use scheduled scans because they lack the native generation
+check. Create a dedicated topic with publish access restricted to the Cloud
+Storage service agent. Enable [Cloud Storage notifications](https://docs.cloud.google.com/storage/docs/pubsub-notifications)
+for `OBJECT_FINALIZE` with `JSON_API_V1` payloads under the watched prefix.
+
+Set `BITOVP_WATCH_SOURCE` to the exact CloudEvent source
+`//pubsub.googleapis.com/projects/PROJECT_ID/topics/TOPIC_ID`. Register a
+[Pub/Sub CloudEvent function](https://docs.cloud.google.com/functions/docs/samples/functions-cloudevent-pubsub)
+with `@google-cloud/functions-framework`, using this ES module entry point.
+Select `watchUpload` and the topic as the trigger. Enable retry on failures.
+
+```js
+import functions from "@google-cloud/functions-framework";
+import { gcsPubsub } from "./forward.mjs";
+functions.cloudEvent("watchUpload", gcsPubsub);
+```
+
+#### Azure Blob Storage
+
+Select **Azure Blob events (Event Grid)** with the storage account credential
+and an `AZURE` input. Grant read access to the source container. Subscribe
+to [BlobCreated](https://learn.microsoft.com/en-us/azure/event-grid/event-schema-blob-storage)
+in the **Event Grid schema** using the Azure Function endpoint type.
+Set the Event Grid filter `subjectBeginsWith=/blobServices/default/containers/CONTAINER/blobs/PREFIX`.
+The adapter accepts completed block blobs created with `PutBlob` or
+`PutBlockList` on `blob.core.windows.net`. Use scans for other upload methods.
+
+Set `BITOVP_WATCH_SOURCE` to the exact event topic, including path casing,
+`/subscriptions/SUBSCRIPTION_ID/resourceGroups/GROUP/providers/Microsoft.Storage/storageAccounts/ACCOUNT`.
+Use an [Event Grid trigger](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-event-grid-trigger)
+in a Node.js v4 function app with this ES module entry point.
+
+```js
+import { app } from "@azure/functions";
+import { azureEventGrid } from "./forward.mjs";
+app.eventGrid("watchUpload", { handler: azureEventGrid });
+```
+
+#### Delivery and recovery
+
+The receiver accepts one cloud event per request up to 256 KiB. Its HTTP
+202 receipt confirms storage or filtering, including duplicate suppression.
+Before submission, retry or re-encoding, bitovp checks the size and the GCS
+generation or Azure account and ETag. If the Azure event includes a Blob
+version ID, the current Blob must also match that version.
+The encoder later reads the key. Keep each upload under a unique key and
+unchanged through encoding and reference measurements. A changed object is skipped. Use a new
+key for its replacement. Keep outputs outside the watched location and
+disable overlapping polling rules before enabling notifications.
+
+Configure provider failure handling and retain failed messages for replay.
+Pausing a rule returns HTTP 409 on new notifications. Resume the rule and
+replay undelivered events through the same private trigger. A reset revokes
+the token and removes upload history. Replaying earlier notifications after
+a reset may start additional billable jobs. Check the first real upload in
+an isolated test account before connecting production input.
+
 ## Webhooks and coverage
 
 Webhook registration is automatic per encoding and is removed when work ends.
@@ -378,10 +539,13 @@ An organization administrator selects categories and dependencies in
 selected application data. Global users, memberships, organizations, and setup
 identity remain. Cloud output files and `.env` are not deleted.
 
-Active work is stopped and cleanup is retried through retained private receipts;
-the selected rows can disappear before remote cleanup finishes. Keep the worker
-and required credentials available and investigate cleanup failures. Clearing
-watch history disables affected watch rules to avoid accidental resubmission.
+Resolve any blockers shown in the preview before resetting data. An active
+Watch Folder job, its pending QC decision or a VOD measurement can still need
+the original upload record. Keep automatic QC reports needed for delivery or
+retry. For other jobs that allow cleanup during reset, selected rows can
+disappear before remote cleanup finishes. Keep the worker and required
+credentials available and investigate cleanup failures. Clearing watch
+history disables affected watch rules to avoid accidental resubmission.
 Deleting library entries does not automatically recreate them from retained jobs.
 
 Storage connections used as either the input or output of an editing material

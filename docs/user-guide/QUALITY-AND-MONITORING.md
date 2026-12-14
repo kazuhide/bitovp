@@ -18,6 +18,23 @@ provide Live Units or a sum across overlapping labels.
 For failures, use the job/channel lists and system queue status rather than
 assuming the usage dashboard is an incident monitor.
 
+## Browse visual evidence in File QC
+
+Open a finished report in **File QC** (`/qc/files`) and choose **Show visual
+evidence** below the monitor. Up to six saved images appear in time order.
+Select an image to move the timeline and finding details to its start.
+Use the left and right arrows on an image to step across pages. The page
+buttons select the first image in the adjacent group. **A/B** opens the
+linked video comparison where available. Browsing images alone loads no
+video.
+
+The count and duration cover **loaded findings with an image and a timed
+interval** matching the current filters. A shared millisecond counts once,
+even when the findings appear on different pages. An unavailable image
+keeps its timing and shows an error. Use **Open only** to exclude reviewed
+findings. Ignored regions and review decisions still follow the report
+rules. This display does not recalculate the verdict.
+
 ## Compare video in File QC
 
 Open a finished output in **File QC** (`/qc/files`) and select a timed video
@@ -43,6 +60,54 @@ H.264 video starting at zero and cover the finding. Open the comparison
 again to renew expired access. Reviewing the videos leaves the verdict
 and publication status unchanged.
 
+Pause the comparison and expand **Video scopes**. Choose **Input** or
+**Output** to inspect the luma waveform by horizontal position and the RGB
+histogram. The A/B heat map always compares both images. Brighter colors
+indicate a larger absolute change in the most changed channel. Mean and
+peak differences use all RGB channels. Resume playback or seek to clear
+the previous plots.
+
+The plots sample the browser previews at a common size up to 256 × 144.
+They use 8-bit display RGB and approximate Rec. 709 luma weights. Use
+these plots to locate changes for inspection. Exact frame alignment,
+source HDR levels and delivery compliance remain unverified.
+
+## Check subtitle timing and share a summary
+
+In a completed full File QC report with a visible source, select **Load
+subtitles**. Choose a UTF-8 numbered SRT or basic WebVTT file ordered by
+start time. Limits are 2 MiB, 10,000 cues and 4,096 characters per cue.
+WebVTT styles, regions and timestamp maps are unsupported. Markup appears as
+plain text. The file stays in this browser tab. Remove it or reload to clear it.
+
+Blue marks show cues on the review timeline. Choose **Flagged cues** to see
+both sides of overlaps and cues ending past the recorded media duration.
+Touching endpoints count as adjacent. An unknown duration leaves the end
+check unresolved. Overlapping dialogue can be intentional.
+
+Turn on **Readability** to check minimum display time, characters per
+second, characters per line and lines per cue. Adjust the example limits
+to match the delivery. The checks count graphemes, including punctuation
+and literal tags, excluding whitespace. A cue with several timing or
+reading flags appears once with all its reasons. The limits and flags
+stay in the current tab and are included in the printable summary when
+enabled. The stored verdict and publication gate stay unchanged.
+
+Choose **Full text** to reveal all lines of long cues, including cues outside
+the timeline. Select a cue to move the timeline and audio plots. A playing preview closes
+if the time is outside its permitted interval. A still image continues to
+represent the selected finding. Choose **Follow playhead** to resume automatic
+paging after browsing the cue list.
+
+Load any remaining findings and finish saving reviews. If the refresh after
+a save fails, choose **Refresh** before loading more. Choose **Download
+review summary (HTML)** to save a printable file in the current language.
+It includes all saved findings regardless of the visible filters, with local
+subtitle flags in a separate section when loaded. Check the QC job ID and
+the subtitle digest (when available) before sharing. The summary omits
+subtitle text, file names, storage paths, review notes and thumbnails.
+The original PDF and JSON downloads cover the stored report only.
+
 ## Review audio in File QC
 
 In **File QC** (`/qc/files`), open a finished output with a linked intake.
@@ -59,14 +124,38 @@ to the visible time range. A missing reading stays blank. If the input is
 unavailable, you can continue reviewing the output. This view reads saved
 measurements and leaves findings, approvals and publication decisions intact.
 
+Expand **Audio sync** to compare the selected audio stream's start and
+end timestamps with the video. Negative values mean audio starts or
+ends earlier. Values are rounded to milliseconds. A zero offset does
+not establish lip sync. Missing or ambiguous timestamps leave the
+corresponding comparison unavailable.
+
+Load subtitles to see where cues overlap detected silence on the
+selected stream. Choose a cue in **Audio sync** to jump to its first
+overlap. The duration adds all overlapping time for that cue, counting
+each millisecond once. Silence measurements do not identify speech.
+Incomplete measurements leave this check unavailable.
+
 For local audio, open **ADM BWF inspection**. Choosing a file checks metadata.
 Select **Show PCM waveforms** to read a single interval of 16-, 24- or 32-bit
 integer PCM. Use the arrow buttons or slider to inspect another interval.
-Each read covers at most one second, 96,000 sample frames and 2 MiB. Groups
-show up to eight physical channels. The dBFS value is the largest absolute
-sample in that interval. Digital silence means every sample in that channel
-and interval is zero. The browser keeps the audio on the device and excludes
-waveforms from the metadata JSON.
+Each read covers at most one second, 96,000 sample frames and 2 MiB.
+
+- **Highest peak** selects the physical channel with the largest absolute
+  sample in the interval. Ties go to the lowest channel number. **Silent
+  channels** cycles through channels whose samples are all zero in this
+  interval. Both controls consider channels outside the current view.
+- Select a meter or use the arrow keys to inspect a channel. Meters show up
+  to 16 channels and waveforms show eight at a time. Changing channels reuses
+  the same audio bytes. The channel arrows move to the next group of eight.
+- The vertical marker identifies the waveform column containing the first peak.
+  The readout gives its signed PCM value and the exact sample index, counting
+  from zero at the start of the file. Silent channels have no peak marker.
+  Meter bars span −60 to 0 dBFS. Use the numeric value for quieter signals.
+
+These are sample peaks for the current interval. A reading near 0 dBFS alone
+does not establish clipping. The browser keeps audio on the device. The
+metadata JSON excludes peak readings and waveforms.
 
 ## Measure quality
 
@@ -124,6 +213,19 @@ HDR presentation. Compare scores only with matching models, measurement
 conditions, and references. HDR PQ, HLG and SDR appear in separate panels.
 
 For playback without QC reports, use [Compare outputs in VOD Jobs](VOD.md#packaging-and-playback).
+
+### Retaining reports during delivery
+
+An automatic report can finish before the encoding job publishes its
+manifests. You can compare a completed report during this interval.
+Deletion and report-only resets keep the current automatic report while
+the job is queued, running, awaiting QC or available for retry after a
+failure. A failed gate may need that report for a measurement retry or
+an explicit delivery override.
+
+Wait for active measurements to finish before removing their encoding
+job. If you no longer need to recover a failed job, deleting that job
+also removes its local reports. Bulk deletion skips protected rows.
 
 ### Manual HDR measurement
 

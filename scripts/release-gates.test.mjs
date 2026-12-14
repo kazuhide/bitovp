@@ -19,6 +19,166 @@ import {
 	runGates,
 } from "./release-gates.mjs";
 
+// No subprocess in a temporary repository may inherit another worktree,
+// index, object database, hooks or git-config injection from the parent.
+const fixtureEnv = {
+	PATH: process.env.PATH,
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_CONFIG_GLOBAL: "/dev/null",
+};
+
+test("review command reclaims only unchanged disposable worktrees, retaining failures and local evidence", () => {
+	const temp = mkdtempSync(join(tmpdir(), "review-command-"));
+	const root = join(temp, "repo");
+	mkdirSync(root);
+	const git = (...args) =>
+		execFileSync("git", args, { cwd: root, encoding: "utf8", env: fixtureEnv });
+	try {
+		git("init", "-q");
+		mkdirSync(join(root, "scripts"));
+		const script = "scripts/review-worktree.sh";
+		writeFileSync(
+			join(root, script),
+			readFileSync(new URL("./review-worktree.sh", import.meta.url)),
+		);
+		writeFileSync(
+			join(root, ".gitignore"),
+			"node_modules/\npackages/db/generated/\napps/web/.next/\n*.log\n",
+		);
+		writeFileSync(join(root, "pnpm-lock.yaml"), "test");
+		for (const dir of ["packages/core", "packages/db", "apps/web"]) {
+			mkdirSync(join(root, dir), { recursive: true });
+			writeFileSync(join(root, dir, "package.json"), "{}");
+		}
+		git("add", ".");
+		git(
+			"-c",
+			"user.name=Fixture",
+			"-c",
+			"user.email=fixture@example.test",
+			"commit",
+			"-qm",
+			"seed",
+		);
+		for (const dir of [
+			"node_modules/.pnpm",
+			"packages/db/node_modules/.bin",
+			"apps/web/node_modules/.bin",
+			"apps/web/node_modules/@bitovp",
+		])
+			mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "node_modules/.pnpm/lock.yaml"), "test");
+		writeFileSync(
+			join(root, "packages/db/node_modules/.bin/prisma"),
+			"#!/bin/sh\nmkdir -p generated/client\n",
+			{ mode: 0o755 },
+		);
+		writeFileSync(
+			join(root, "apps/web/node_modules/.bin/vitest"),
+			"#!/bin/sh\nexit 0\n",
+			{ mode: 0o755 },
+		);
+		symlinkSync(
+			"../../../../packages/core",
+			join(root, "apps/web/node_modules/@bitovp/core"),
+		);
+		const run = (command, gitEnv = {}) =>
+			spawnSync(
+				"bash",
+				[script, "--run", "HEAD", "--", "bash", "-c", command],
+				{
+					cwd: root,
+					encoding: "utf8",
+					env: { ...fixtureEnv, TMPDIR: temp, ...gitEnv },
+				},
+			);
+		const before = git("worktree", "list", "--porcelain");
+		const failed = run("exit 23");
+		assert.equal(failed.status, 23, failed.stderr);
+		assert.equal(git("worktree", "list", "--porcelain"), before);
+		const ok = run(
+			"mkdir -p apps/web/.next/types && touch apps/web/.next/types/{routes.d.ts,validator.ts}",
+		);
+		assert.equal(ok.status, 0, ok.stderr);
+		assert.equal(git("worktree", "list", "--porcelain"), before);
+		for (const command of [
+			"echo keep > evidence.log",
+			"echo keep > packages/db/generated/review.log",
+			"echo keep > apps/web/node_modules/review.log",
+			"mkdir -p apps/web/.next/types && echo keep >apps/web/.next/types/evidence.log",
+			"echo keep > local.txt",
+			"echo keep >> .gitignore",
+			"git switch -c review-edits",
+		]) {
+			const result = run(command);
+			assert.equal(result.status, 1, result.stderr);
+			assert.match(result.stderr, /preserved for inspection/);
+		}
+		assert.equal(
+			git("worktree", "list", "--porcelain").match(/^worktree /gm)?.length,
+			8,
+		);
+
+		const tracked = "packages/core/package.json";
+		const retainedTree = (result) => {
+			assert.equal(result.status, 1, result.stderr);
+			const match = result.stderr.match(
+				/Review tree preserved for inspection: (.+)/,
+			);
+			assert.ok(match, result.stderr);
+			return match[1];
+		};
+		// This is a repository setting, not an injected environment value.
+		// "git worktree remove" can honor it even for ordinary untracked files.
+		git("config", "--local", "status.showUntrackedFiles", "no");
+		const clean = run("true");
+		assert.equal(clean.status, 0, clean.stderr);
+		for (const name of ["local.txt", "nested/review notes.txt"]) {
+			const kept = retainedTree(
+				run('mkdir -p nested && printf keep > "$EVIDENCE"', { EVIDENCE: name }),
+			);
+			assert.equal(git("-C", kept, "status", "--porcelain"), "");
+			assert.equal(readFileSync(join(kept, name), "utf8"), "keep");
+		}
+
+		const ownerDir = join(root, ".git");
+		const ownerIndex = join(ownerDir, "index");
+		writeFileSync(join(root, tracked), "owner");
+		git("add", "--", tracked);
+		const beforeIndex = readFileSync(ownerIndex);
+		// Reproduce absolute overrides inside this isolated repository only.
+		for (const gitEnv of [
+			{ GIT_INDEX_FILE: ownerIndex },
+			{
+				GIT_DIR: ownerDir,
+				GIT_COMMON_DIR: ownerDir,
+				GIT_WORK_TREE: root,
+				GIT_INDEX_FILE: ownerIndex,
+			},
+		]) {
+			const result = run(
+				`printf reviewed > ${tracked} && git add -- ${tracked}`,
+				gitEnv,
+			);
+			assert.deepEqual(readFileSync(ownerIndex), beforeIndex);
+			assert.equal(git("show", `:${tracked}`), "owner");
+			const retained = retainedTree(result);
+			assert.equal(git("-C", retained, "show", `:${tracked}`), "reviewed");
+		}
+		for (const flag of ["assume-unchanged", "skip-worktree"]) {
+			const retained = retainedTree(
+				run(
+					`git update-index --${flag} -- ${tracked} && printf keep > ${tracked}`,
+				),
+			);
+			assert.equal(readFileSync(join(retained, tracked), "utf8"), "keep");
+			assert.equal(readFileSync(join(root, tracked), "utf8"), "owner");
+		}
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
+	}
+});
+
 test("review Biome guard rejects zero processed files even with exit zero and preserves failures", () => {
 	const root = mkdtempSync(join(tmpdir(), "review-biome-test-"));
 	const wrapper = new URL("./review-worktree.sh", import.meta.url).pathname;
@@ -73,21 +233,26 @@ test("review Biome guard rejects zero processed files even with exit zero and pr
 
 const fixture = () => {
 	const root = mkdtempSync(join(tmpdir(), "release-gates-test-"));
-	execFileSync("git", ["init", "-q", root]);
+	execFileSync("git", ["init", "-q", root], { env: fixtureEnv });
 	writeFileSync(join(root, "source.txt"), "original");
-	execFileSync("git", ["-C", root, "add", "source.txt"]);
-	execFileSync("git", [
-		"-C",
-		root,
-		"-c",
-		"user.name=Test",
-		"-c",
-		"user.email=test@example.invalid",
-		"commit",
-		"-qm",
-		"fixture",
-	]);
+	execFileSync("git", ["-C", root, "add", "source.txt"], { env: fixtureEnv });
+	execFileSync(
+		"git",
+		[
+			"-C",
+			root,
+			"-c",
+			"user.name=Test",
+			"-c",
+			"user.email=test@example.invalid",
+			"commit",
+			"-qm",
+			"fixture",
+		],
+		{ env: fixtureEnv },
+	);
 	const sha = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+		env: fixtureEnv,
 		encoding: "utf8",
 	}).trim();
 	const output = join(
@@ -183,7 +348,7 @@ test("linked worktree is refused before any command", () => {
 	execFileSync(
 		"git",
 		["-C", f.root, "worktree", "add", "--detach", linked, f.sha],
-		{ stdio: "pipe" },
+		{ stdio: "pipe", env: fixtureEnv },
 	);
 	assert.throws(() => preflight(linked, f.sha), /standalone/);
 });
@@ -307,4 +472,37 @@ test("nightly preflight initializes diagnostics before refusal and pins build re
 	);
 	assert(source.includes("export GIT_COMMIT"));
 	assert(source.includes("git status --porcelain"));
+});
+
+test("both Compose deployments drain Node directly and isolate File QC staging", async () => {
+	const { parse } = await import("yaml");
+	const dockerfile = readFileSync(
+		new URL("../Dockerfile", import.meta.url),
+		"utf8",
+	);
+	assert.match(dockerfile, /^ENV FILE_QC_WORKDIR=\/file-qc-scratch$/m);
+	for (const file of ["docker-compose.yml", "docker-compose.customer.yml"]) {
+		const config = parse(
+			readFileSync(new URL(`../${file}`, import.meta.url), "utf8"),
+			{ merge: true },
+		);
+		const { worker, web } = config.services;
+		assert.equal(worker.init, true);
+		assert.deepEqual(worker.command, [
+			"node",
+			"--import",
+			"tsx",
+			"src/index.ts",
+		]);
+		assert.equal(worker.working_dir, "/app/apps/worker");
+		assert.match(worker.stop_grace_period, /^\d+s$/);
+		assert.ok(Number.parseInt(worker.stop_grace_period, 10) >= 75);
+		assert.equal(worker.environment.BITOVP_WORKER_HEALTH, "true");
+		assert.match(worker.healthcheck.test.at(-1), /127\.0\.0\.1:3101\/health/);
+		assert.match(web.healthcheck.test.at(-1), /127\.0\.0\.1:3100\/api\/health/);
+		assert.ok(Object.hasOwn(config.volumes, "file-qc-scratch"));
+		assert.ok(!Object.hasOwn(worker.environment, "FILE_QC_WORKDIR"));
+		assert.ok(worker.volumes.includes("file-qc-scratch:/file-qc-scratch"));
+		assert.ok(!web.volumes.some((v) => v.includes("file-qc-scratch")));
+	}
 });

@@ -2,7 +2,12 @@ import { type NextRequest, NextResponse } from "next/server";
 import { ACTOR_HEADER, bearerToken } from "@/lib/auth/api-token-gate";
 import { type AuthMode, loadAuthConfig } from "@/lib/auth/config";
 import { experimentScopeRefusal } from "@/lib/auth/encoding-experiment-scope";
-import { classifyPath, loginPath, type PathClass } from "@/lib/auth/gate";
+import {
+	classifyPath,
+	isApiPath,
+	loginPath,
+	type PathClass,
+} from "@/lib/auth/gate";
 import { ingressHostname } from "@/lib/auth/ingress-allowlist";
 import {
 	authorizeInputCaptureRequest,
@@ -46,6 +51,7 @@ import { viewAsMayRead } from "@/lib/auth/view-as";
 import { OPERATION_ATTEMPTS_PATH } from "@/lib/operation-attempts";
 import { passiveOrganizationBinding } from "@/lib/passive-request";
 import { recordAccessNonAdmin } from "@/lib/server/access-audit";
+import { consolePolicy, POLICY_HEADER } from "@/lib/server/console-policy";
 
 /**
  * Request guard (Next 16 "proxy" convention, ex-middleware). Two layers, in
@@ -344,7 +350,18 @@ function forward(
 	} else {
 		headers.delete(ROLE_HEADER);
 	}
-	return NextResponse.next({ request: { headers } });
+	// Next reads the nonce from the forwarded CSP before emitting scripts.
+	// Keep API responses (including the printable report) on their own policies.
+	headers.delete(POLICY_HEADER);
+	headers.delete("Content-Security-Policy-Report-Only");
+	headers.delete("x-nonce");
+	const policy = isApiPath(req.nextUrl.pathname)
+		? null
+		: consolePolicy(req.nextUrl.pathname, requestIsHttps(req.headers, req.url));
+	if (policy) headers.set(POLICY_HEADER, policy);
+	const response = NextResponse.next({ request: { headers } });
+	if (policy) response.headers.set(POLICY_HEADER, policy);
+	return response;
 }
 
 /** §4's decision for api-guarded paths, both actor kinds. 403 or null. */

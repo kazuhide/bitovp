@@ -10,12 +10,7 @@ import {
 	ENCODING_JOB_NOT_CANCELABLE,
 	requestEncodingJobCancellation,
 } from "@/lib/server/encoding-job-cancel";
-import {
-	jsonError,
-	readJson,
-	routeError,
-	validationError,
-} from "@/lib/server/http";
+import { readJson, routeError, validationError } from "@/lib/server/http";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 
 /**
@@ -24,7 +19,11 @@ import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
  * UI's click rate — cancelling is a deliberate, confirmed action — while
  * bounding a loop to 1500 row-updates/min. Per-process, per-client-IP.
  */
-const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "encoding-jobs-bulk-cancel",
+	limit: 30,
+	windowMs: 60_000,
+});
 
 /**
  * Bulk cooperative cancel  — N × the single-job cancel route, with
@@ -47,9 +46,8 @@ const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
  * worker, which does need the key, owns the cancel finalize.
  */
 export async function POST(req: Request) {
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const body = bulkIdsSchema.safeParse(await readJson(req));
 	if (!body.success) {
 		return validationError(body.error);

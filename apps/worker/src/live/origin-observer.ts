@@ -49,6 +49,7 @@ export const MAX_PLAYLIST_BYTES = 256 * 1024;
  */
 const PLAYLIST_TRUNCATED_REASON = `PLAYLIST_TRUNCATED_AT_${MAX_PLAYLIST_BYTES / 1024}KIB`;
 export const ORIGIN_SWEEP_INTERVAL_MS = 10_000;
+const PLAYLIST_TIMEOUT_MS = 5_000;
 
 type StoredOriginCursor = OriginPlaylistCursor & {
 	validatedRead?: true;
@@ -183,6 +184,39 @@ async function readBounded(
 		}
 	}
 	return { text: Buffer.concat(chunks).toString("utf8"), truncated };
+}
+
+// One wall-clock budget covers both opening the request and consuming its
+// body. Some drivers only time out headers or ignore AbortSignal entirely.
+async function readPlaylistWithDeadline(
+	open: (signal: AbortSignal) => Promise<NodeJS.ReadableStream>,
+) {
+	const controller = new AbortController();
+	let body: (NodeJS.ReadableStream & { destroy?: () => void }) | undefined;
+	async function read() {
+		body = await open(controller.signal);
+		// A late response still owns a socket. Never consume or publish it.
+		if (controller.signal.aborted) {
+			body.destroy?.();
+			controller.signal.throwIfAborted();
+		}
+		return readBounded(body, MAX_PLAYLIST_BYTES);
+	}
+	let timer: NodeJS.Timeout | undefined;
+	const deadline = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			const error = new Error("Origin playlist read deadline exceeded");
+			reject(error);
+			controller.abort(error);
+			body?.destroy?.();
+		}, PLAYLIST_TIMEOUT_MS);
+		timer.unref();
+	});
+	try {
+		return await Promise.race([read(), deadline]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**
@@ -419,12 +453,14 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					continue;
 				}
 				const storageCredential = credential as BrowserCredential;
-				browser = createBrowserForCredential(storageCredential);
 				destination = fingerprintDestination(
 					storageCredential,
 					output.credentialId,
 					bucket,
 				);
+				browser = createBrowserForCredential(storageCredential, {
+					readTimeoutMs: PLAYLIST_TIMEOUT_MS,
+				});
 			} catch (err) {
 				unavailableReasons.push(
 					err instanceof UnsupportedBrowseError
@@ -436,7 +472,9 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 				);
 				continue;
 			}
-			if (!browser.getObject) {
+			const getObject = browser.getObject?.bind(browser);
+			if (!getObject) {
+				browser.dispose?.();
 				unavailableReasons.push("storage driver has no object-read capability");
 				continue;
 			}
@@ -458,14 +496,13 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					continue;
 				}
 				try {
-					const stream = await browser.getObject({
-						bucket,
-						key,
-						range: { start: 0, end: MAX_PLAYLIST_BYTES - 1 },
-					});
-					const { text, truncated } = await readBounded(
-						stream,
-						MAX_PLAYLIST_BYTES,
+					const { text, truncated } = await readPlaylistWithDeadline((signal) =>
+						getObject({
+							bucket,
+							key,
+							signal,
+							range: { start: 0, end: MAX_PLAYLIST_BYTES - 1 },
+						}),
 					);
 					if (truncated) {
 						playlistReadLimitReached = true;
@@ -558,6 +595,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					}
 				}
 			}
+			browser.dispose?.();
 		}
 
 		/**

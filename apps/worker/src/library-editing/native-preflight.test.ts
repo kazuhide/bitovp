@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	chmod,
 	mkdir,
@@ -12,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
 	assertNativeGenerationReady,
 	nativeGenerationComponents,
+	preflightNativeGeneration,
 	probeNativeEditingRuntime,
 } from "./native-preflight";
 import { runMediaProcess } from "./process";
@@ -98,6 +100,94 @@ it("does not treat missing ASR configuration as healthy", async () => {
 	expect(io.asr).not.toHaveBeenCalled();
 });
 
+it.each([
+	"ready",
+	"changed",
+	"unpinned",
+	"unpatched",
+] as const)("probes the private CUDA executable without a CPU installation (%s)", async (scenario) => {
+	const f = await fixture();
+	const cuda = join(f.root, "whisper-cuda");
+	const shim = `#!/bin/sh
+case "$1" in
+--version) printf '%s\\n' 'whisper.cpp version: 1.9.5' ;;
+--help) printf '%s\\n' '--vad -vm -vt -vspd -vsd -vp -vo -nth -lpt -ng -nf -tp -bs -bo -ojf' ;;
+*) exit 2 ;;
+esac
+# ${scenario === "unpatched" ? "unpatched" : "bitovp-mapped-quality-v1"}
+`;
+	const digest = createHash("sha256").update(shim).digest("hex");
+	await writeFile(cuda, scenario === "changed" ? `${shim}# changed` : shim);
+	await rm(f.env.WHISPER_CLI_PATH);
+	const run = vi.fn(runMediaProcess);
+	const report = await probeNativeEditingRuntime({
+		env: {
+			...f.env,
+			WHISPER_CUDA_CLI_PATH: cuda,
+			WHISPER_CUDA_CLI_SHA256:
+				scenario === "unpinned" ? "d".repeat(64) : digest,
+		},
+		scratchRoot: f.root,
+		run,
+		components: ["ASR_RUNTIME", "ASR_MODEL", "VAD_MODEL"],
+		asrCudaBinarySha256: digest,
+	});
+	expect(report.checks).toEqual([
+		{
+			component: "ASR_RUNTIME",
+			code: scenario === "ready" ? "READY" : "MISMATCH",
+		},
+		{ component: "ASR_MODEL", code: "READY" },
+		{ component: "VAD_MODEL", code: "READY" },
+	]);
+	if (scenario === "changed" || scenario === "unpinned")
+		expect(run).not.toHaveBeenCalled();
+	else {
+		const binary = run.mock.calls[0]?.[0];
+		expect(binary).toContain(f.root);
+		expect(binary).not.toBe(cuda);
+		expect(run.mock.calls.map(([path, args]) => [path, args])).toEqual([
+			[binary, ["--version"]],
+			[binary, ["--help"]],
+		]);
+	}
+	expect((await readdir(f.root)).sort()).toEqual(["font.otf", "whisper-cuda"]);
+	if (scenario === "ready") {
+		// Exercise the exact generation callback. Media and model checks use
+		// fixtures here, but the selected CUDA shim runs as a child process.
+		const mediaTool = join(f.root, "media-tool");
+		await writeFile(mediaTool, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+		vi.stubEnv("FFMPEG_PATH", mediaTool);
+		vi.stubEnv("FFPROBE_PATH", mediaTool);
+		vi.stubEnv("WHISPER_MODEL_PATH", f.env.WHISPER_MODEL_PATH);
+		vi.stubEnv("WHISPER_CLI_PATH", f.env.WHISPER_CLI_PATH);
+		vi.stubEnv("WHISPER_CUDA_CLI_PATH", cuda);
+		vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
+		const signal = new AbortController().signal;
+		const parameters = {
+			policy: "LOCAL_STORY",
+			captions: "OFF",
+			asrBackend: "cuda",
+		} as const;
+		await preflightNativeGeneration(parameters, signal, true, digest);
+		await expect(
+			preflightNativeGeneration(parameters, signal, true),
+		).rejects.toMatchObject({
+			code: "ASR_CUDA_NOT_CONFIGURED",
+		});
+		await expect(
+			preflightNativeGeneration(
+				{ ...parameters, asrBackend: undefined },
+				signal,
+				true,
+			),
+		).rejects.toMatchObject({
+			code: "NATIVE_PREFLIGHT_ASR_RUNTIME",
+		});
+		vi.stubEnv("WHISPER_MODEL_PATH", undefined);
+		await preflightNativeGeneration(parameters, signal, false, digest);
+	}
+});
 it("rejects stock Whisper even when it reports the pinned version and supports the flags", async () => {
 	const f = await fixture();
 	await writeFile(

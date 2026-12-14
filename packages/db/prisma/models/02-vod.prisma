@@ -36,6 +36,22 @@ enum FileQcPublicationPhase {
   CANCELED
 }
 
+/// Actor and input digest to stable launch namespace. Each submitted row
+/// records its digest and, after confirmed enqueue, the job ID. CreateRequest
+/// remains the acceptance authority.
+model WorkOrderBatch {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  scopeHash String @db.Char(64)
+  seed String @db.Char(32)
+  submitted Json @default("{}")
+  createdAt DateTime @default(now())
+
+  @@id([organizationId, scopeHash])
+  @@unique([organizationId, seed])
+}
+
 /// Durable acceptance receipt for a paid GUI create request. Kept after deletion
 /// and reset so a delayed retry cannot create another resource.
 model CreateRequest {
@@ -123,6 +139,20 @@ model EncodingJob {
   name               String
   labels             String[]          @default([])
   status             EncodingJobStatus @default(DRAFT)
+  /// Increment atomically when retry or QC override requeues an existing job.
+  /// Ordinary and Watch VOD also advance when parked for automatic QC.
+  /// Only new jobs at generation zero can use the initial Work Order receipt.
+  /// Pre-upgrade jobs start at one and require a worker status instead.
+  queueGeneration    Int               @default(0)
+  /// Unclaimed Watch Folder retry or override. Cleared by the first worker
+  /// claim or a conditional rollback for this same delivery generation.
+  watchHandoff       String?
+  /// Set when a Watch Folder receipt is deleted or detached. The original
+  /// creator is preserved. A later link cannot prove the original upload.
+  watchSourceDetached Boolean          @default(false)
+  /// Automatic VMAF measurement resuming deferred VOD delivery, including
+  /// ordinary jobs. Retained through worker death to verify ownership.
+  watchContinuationId String?          @db.Uuid
   /// Explicit library reset keeps job history without automatic re-registration.
   /// Cleared only by a successful explicit capture under the job row lock.
   libraryCaptureSuppressed Boolean @default(false)

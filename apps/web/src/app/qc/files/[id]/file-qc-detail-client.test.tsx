@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
@@ -34,6 +34,7 @@ vi.mock("@/app/qc/[id]/banding-interval-player", () => ({
 }));
 
 import { FileQcDetailClient } from "./file-qc-detail-client";
+import { ReviewStudio } from "./review-studio";
 
 const id = "20000000-0000-4000-8000-000000000002";
 const org = "20000000-0000-4000-8000-000000000001";
@@ -725,6 +726,501 @@ it("shows findings beyond a short container clock without expanding preview righ
 	).toBeInTheDocument();
 });
 
+const inputId = "30000000-0000-4000-8000-000000000002";
+function imageFinding(second: number): FileQcFindingItem {
+	return {
+		...finding,
+		streamIndex: 0,
+		category: "VIDEO_DEFECT",
+		ruleId: "VIDEO_BLACK",
+		id: `40000000-0000-4000-8000-${String(second).padStart(12, "0")}`,
+		startSec: second,
+		endSec: second + 2,
+		durationSec: 2,
+	};
+}
+
+function evidenceReport(
+	findings: FileQcFindingItem[],
+	change?: Partial<FileQcDetail>,
+	organizationId?: string,
+	canPreview = true,
+) {
+	const job: FileQcDetail = {
+		...pending,
+		direction: "OUTPUT",
+		referenceQcJobId: inputId,
+		objectKey: "fixture.mp4",
+		status: "FINISHED",
+		canPreviewFindings: true,
+		structuralProbe: {
+			container: { formats: ["mp4"], startMs: 0, durationMs: 10000 },
+			video: [
+				{
+					index: 0,
+					durationMs: 10000,
+					startMs: 0,
+					attachedPicture: false,
+					codec: "h264",
+				},
+			],
+		},
+		findings,
+		...change,
+	};
+	return (
+		<ReviewStudio
+			key={JSON.stringify([id, organizationId])}
+			job={job}
+			findings={findings}
+			organizationId={organizationId}
+			canPreview={canPreview}
+			failedSaves={[]}
+			renderDetail={(item) => item.id}
+		/>
+	);
+}
+
+const exampleCaptions = `WEBVTT
+
+00:01.000 --> 00:02.000
+<i>Opening</i>
+
+00:01.800 --> 00:03.000
+Other speaker
+
+00:03.000 --> 00:04.000
+Adjacent
+
+00:09.000 --> 00:11.000
+Long caption
+
+00:11.000 --> 00:12.000
+After end`;
+
+function captionFile() {
+	return screen.getByLabelText("External subtitles", { selector: "input" });
+}
+
+it("links local cue flags to the shared clock without widening the review interval", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([imageFinding(1)], {}, org));
+	const section = within(
+		screen.getByRole("region", { name: "External subtitles" }),
+	);
+	await user.upload(captionFile(), new File([exampleCaptions], "example.vtt"));
+	const flagged = await section.findByRole("button", {
+		name: "Flagged cues (4)",
+	});
+	expect(section.getAllByText("Overlap")).toHaveLength(2);
+	expect(section.getAllByText("Past end")).toHaveLength(2);
+	expect(section.getByRole("button", { name: /After end/ })).toBeDisabled();
+	expect(screen.getAllByText("<i>Opening</i>")).toHaveLength(2);
+	expect(
+		screen.queryByRole("img", { name: "Subtitle timing and flagged cues" }),
+	).toBeVisible();
+	const slider = screen.getByRole("slider", { name: "Timeline position" });
+	fireEvent.change(slider, { target: { value: 1800 } });
+	expect(section.getAllByRole("button", { current: "time" })).toHaveLength(2);
+	fireEvent.change(slider, { target: { value: 2000 } });
+	expect(section.getAllByRole("button", { current: "time" })).toHaveLength(1);
+	await user.click(flagged);
+	expect(section.queryByText("Adjacent")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
+	expect(slider).toHaveAttribute("max", "5000");
+	await user.click(section.getByRole("button", { name: /Long caption/ }));
+	expect(slider).toHaveAttribute("max", "10000");
+	expect(slider).toHaveValue("9000");
+	expect(
+		apiFetch.mock.calls.filter(([url]) => url !== "/api/auth/session"),
+	).toHaveLength(0);
+	const report = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	expect(report).toBeEnabled();
+	await user.upload(captionFile(), new File(["1\ninvalid"], "bad.srt"));
+	expect(await section.findByRole("alert")).toHaveTextContent("Line 2");
+	expect(screen.queryByText("Long caption")).toBeNull();
+	expect(report).toBeDisabled();
+	await user.click(section.getByRole("button", { name: "Remove subtitles" }));
+	expect(report).toBeEnabled();
+	expect(section.getByRole("button", { name: "Load subtitles" })).toHaveFocus();
+});
+
+it("keeps an unknown media duration separate from the last finding and clears local text on scope changes", async () => {
+	const user = userEvent.setup();
+	const rows = [imageFinding(1)];
+	const view = renderWithQuery(
+		evidenceReport(rows, { structuralProbe: null }, org),
+	);
+	await user.upload(captionFile(), new File([exampleCaptions], "local.vtt"));
+	expect(await screen.findByText(/Duration unknown/)).toBeVisible();
+	expect(screen.queryByText("Past end")).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Flagged cues (2)" }),
+	).toBeEnabled();
+	view.rerender(evidenceReport(rows, { status: "ANALYZING" }, org));
+	expect(screen.queryByText("local.vtt")).toBeNull();
+	view.rerender(evidenceReport(rows, {}, org));
+	expect(screen.queryByText("local.vtt")).toBeNull();
+	view.rerender(evidenceReport(rows, { objectKey: null }, org));
+	expect(
+		screen.queryByRole("region", { name: "External subtitles" }),
+	).toBeNull();
+	expect(
+		screen.queryByRole("button", { name: /Download review summary/ }),
+	).toBeNull();
+});
+
+it("keeps subtitles aligned when the new track shortens an unknown timeline", async () => {
+	const user = userEvent.setup();
+	const report = {
+		structuralProbe: null,
+		signalSummary: {
+			audio: [1, 2].map((stream) => ({
+				track: { stream, isDolbyE: false },
+				loudnessSampleCount: 1,
+				phaseSampleCount: 0,
+			})),
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		const track = url.endsWith("track=1") ? 1 : 0;
+		return {
+			track,
+			streamIndex: track + 1,
+			partial: true,
+			durationMs: null,
+			loudness: [
+				{
+					atMs: track === 0 ? 9500 : 2500,
+					momentaryCentiLufs: -2560,
+					shortTermCentiLufs: null,
+					integratedCentiLufs: null,
+				},
+			],
+			phase: [],
+		};
+	});
+	const view = renderWithQuery(evidenceReport([], report, org));
+	const slider = await screen.findByRole("slider", {
+		name: "Timeline position",
+	});
+	await user.upload(captionFile(), new File([exampleCaptions], "local.vtt"));
+	const captions = within(
+		screen.getByRole("region", { name: "External subtitles" }),
+	);
+	await user.click(
+		await captions.findByRole("button", { name: /Long caption/ }),
+	);
+	expect(slider).toHaveValue("9000");
+	expect(captions.getByRole("button", { current: "time" })).toHaveTextContent(
+		"Long caption",
+	);
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Audio stream" }),
+		"1",
+	);
+	await waitFor(() =>
+		expect(
+			screen.getByRole("slider", { name: "Timeline position" }),
+		).toHaveValue("2500"),
+	);
+	expect(captions.getByRole("button", { current: "time" })).toHaveTextContent(
+		"Other speaker",
+	);
+	expect(screen.getAllByText("Other speaker")).toHaveLength(2);
+	expect(screen.getAllByText("Long caption")).toHaveLength(1);
+	expect(screen.getByText(/Duration unknown/)).toBeVisible();
+
+	// The 3–5 s finding extends the shorter series. Its zoomed view ends at
+	// 7 s once the longer series is restored. All clocks must use that edge.
+	view.rerender(evidenceReport([imageFinding(3)], report, org));
+	const audio = screen.getByRole("combobox", { name: "Audio stream" });
+	const timeline = screen.getByRole("slider", { name: "Timeline position" });
+	await user.selectOptions(audio, "0");
+	await user.click(captions.getByRole("button", { name: /Long caption/ }));
+	expect(timeline).toHaveValue("9000");
+	await user.selectOptions(audio, "1");
+	expect(timeline).toHaveValue("5000");
+	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
+	await user.selectOptions(audio, "0");
+	expect(timeline).toHaveValue("7000");
+	expect(captions.queryByRole("button", { current: "time" })).toBeNull();
+	expect(screen.getAllByText("Long caption")).toHaveLength(1);
+	expect(screen.getAllByText("00:00:07.000").length).toBeGreaterThanOrEqual(2);
+});
+
+it("requires a successful refresh after a save before appending more pages and sharing review counts", async () => {
+	const user = userEvent.setup();
+	const report = {
+		...pending,
+		status: "FINISHED",
+		findings: [finding],
+		nextFindingCursor: "last",
+	};
+	const updated = {
+		...finding,
+		reviewStatus: "CONFIRMED",
+		reviewedAt: "2026-12-13T06:00:00Z",
+	};
+	let saved = false,
+		unavailable = true,
+		loads = 0;
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH") {
+			saved = true;
+			return updated;
+		}
+		if (url.includes("findingCursor")) {
+			loads++;
+			return { ...report, findings: [], nextFindingCursor: null };
+		}
+		if (!saved) return report;
+		if (unavailable) throw new Error("Refresh failed");
+		return { ...report, findings: [updated] };
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	const more = await screen.findByRole("button", { name: "Load more" });
+	const summary = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	await user.selectOptions(
+		await screen.findByLabelText("Review status"),
+		"CONFIRMED",
+	);
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await screen.findByRole("alert");
+	await user.click(more);
+	expect(loads).toBe(0);
+	expect(more).toBeDisabled();
+	expect(summary).toBeDisabled();
+	unavailable = false;
+	await user.click(screen.getByRole("button", { name: "Refresh" }));
+	await waitFor(() => expect(more).toBeEnabled());
+	expect(screen.getByLabelText("Review status")).toHaveValue("CONFIRMED");
+	await user.click(more);
+	await waitFor(() => expect(summary).toBeEnabled());
+	expect(loads).toBe(1);
+});
+
+it("can expand long subtitle text even when the cue cannot be selected", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([], {}, org));
+	await user.upload(
+		captionFile(),
+		new File(
+			["WEBVTT\n\n00:11.000 --> 00:14.000\nLine A\nLine B\nLine C\nLine D"],
+			"caption.vtt",
+		),
+	);
+	const text = await screen.findByText("Line A Line B Line C Line D");
+	const expand = screen.getByRole("button", { name: "Full text" });
+	expect(text).toHaveClass("line-clamp-3");
+	await user.click(expand);
+	expect(expand).toHaveAttribute("aria-pressed", "true");
+	expect(text).not.toHaveClass("line-clamp-3");
+	await user.click(expand);
+	expect(text).toHaveClass("line-clamp-3");
+});
+
+it("applies local reading limits without changing timing flags or keeping them after replacement", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([], {}, org));
+	const tab = within(
+		screen.getByRole("region", { name: "External subtitles" }),
+	);
+	const data =
+		"WEBVTT\n\n00:00.000 --> 00:00.500\n👩🏽‍💻 abc\n\n00:00.500 --> 00:01.500\nABCDEFGHIJKLM";
+	await user.upload(captionFile(), new File([data], "cues.vtt"));
+	const toggle = await tab.findByRole("button", { name: "Readability" });
+	const flagged = (count: number) =>
+		tab.getByRole("button", { name: `Flagged cues (${count})` });
+	expect(flagged(0)).toBeVisible();
+	await user.click(toggle);
+	const cps = await tab.findByRole("combobox", { name: "Max characters/s" });
+	expect(cps).toHaveValue("12");
+	expect(flagged(2)).toBeVisible();
+	expect(tab.getByText("Too short · 500 ms")).toBeVisible();
+	expect(tab.getByText("Fast reading · 13.0 char/s")).toBeVisible();
+	await user.click(flagged(2));
+	await user.selectOptions(cps, "15");
+	expect(flagged(1)).toHaveAttribute("aria-pressed", "true");
+	expect(tab.queryByText("ABCDEFGHIJKLM")).toBeNull();
+	await user.selectOptions(tab.getByLabelText("Minimum duration (ms)"), "500");
+	expect(flagged(0)).toBeVisible();
+	expect(tab.getByText("No flags in the checks performed")).toBeVisible();
+	await user.upload(captionFile(), new File([exampleCaptions], "new.vtt"));
+	const reset = await tab.findByRole("button", { name: "Readability" });
+	expect(reset).toHaveAttribute("aria-pressed", "false");
+	expect(flagged(4)).toBeVisible();
+	expect(tab.queryByRole("combobox", { name: "Max characters/s" })).toBeNull();
+});
+
+it("marks unavailable segmentation explicitly and holds the export until timing-only review is chosen", async () => {
+	const user = userEvent.setup();
+	renderWithQuery(evidenceReport([], {}, org));
+	await user.upload(captionFile(), new File([exampleCaptions], "test.vtt"));
+	const toggle = await screen.findByRole("button", { name: "Readability" });
+	const summary = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	const old = Intl.Segmenter;
+	try {
+		vi.stubGlobal(
+			"Intl",
+			Object.assign(Object.create(Intl), { Segmenter: undefined }),
+		);
+		await user.click(toggle);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Reading checks unavailable",
+		);
+		expect(summary).toBeDisabled();
+		await user.click(toggle);
+		expect(summary).toBeEnabled();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+	expect(Intl.Segmenter).toBe(old);
+});
+
+it("does not restore an obsolete FileReader after replacement or removal", async () => {
+	const user = userEvent.setup();
+	const requests: FileReader[] = [];
+	const read = vi
+		.spyOn(FileReader.prototype, "readAsArrayBuffer")
+		.mockImplementation(function (this: FileReader) {
+			requests.push(this);
+		});
+	try {
+		renderWithQuery(evidenceReport([], {}, org));
+		const text = "1\n00:00:01,000 --> 00:00:02,000\nOld";
+		const load = (name: string) =>
+			user.upload(captionFile(), new File([text], name));
+		const complete = (reader: FileReader | undefined) => {
+			if (!reader) throw Error("Missing request");
+			Object.defineProperty(reader, "result", {
+				value: new TextEncoder().encode(text).buffer,
+			});
+			reader.dispatchEvent(new ProgressEvent("load"));
+		};
+		await load("a.srt");
+		await load("b.srt");
+		complete(requests[0]);
+		await user.click(screen.getByRole("button", { name: "Remove subtitles" }));
+		complete(requests[1]);
+		await user.upload(captionFile(), new File([], "empty.srt"));
+		expect(await screen.findByRole("alert")).toHaveTextContent("nonempty");
+		expect(screen.queryByText("Old")).toBeNull();
+		expect(requests).toHaveLength(2);
+	} finally {
+		read.mockRestore();
+	}
+});
+
+it("pages timed images in order, counts overlap across pages once and synchronizes the review", async () => {
+	const user = userEvent.setup();
+	const rows = [
+		{ ...imageFinding(12), startSec: null, endSec: null },
+		{ ...imageFinding(11), hasEvidenceThumbnail: false },
+		{ ...imageFinding(10), endSec: 10 },
+		{
+			...imageFinding(7),
+			severity: "WARN",
+			ignoredByRegion: true,
+			reviewStatus: "WAIVED",
+		},
+		...[5, 3, 6, 1, 2, 4].map(imageFinding),
+	] satisfies FileQcFindingItem[];
+	renderWithQuery(evidenceReport(rows, {}, org));
+	const strip = screen.getByRole("region", { name: "Visual evidence" });
+	const images = () => strip.querySelectorAll("img");
+	const list = screen.getByRole("list", { name: "Finding navigator" });
+	const button = (name: string | RegExp) =>
+		within(strip).getByRole("button", { name });
+	expect(images()).toHaveLength(0);
+	expect(list.querySelectorAll("img").length).toBeGreaterThan(0);
+	expect(strip).toHaveTextContent("Loaded matches with images · 7");
+	expect(strip).toHaveTextContent("00:00:08.000");
+	await user.click(button("Show visual evidence"));
+	expect(images()).toHaveLength(6);
+	expect(list.querySelectorAll("img")).toHaveLength(0);
+	expect(within(strip).queryByRole("button", { pressed: true })).toBeNull();
+	expect(images()[0]).toHaveAttribute(
+		"src",
+		`/api/file-qc/jobs/${id}/findings/${imageFinding(1).id}/thumbnail?expectedOrganizationId=${org}`,
+	);
+	fireEvent.error(images()[0] as HTMLImageElement);
+	expect(images()).toHaveLength(5);
+	expect(strip).toHaveTextContent("Image unavailable");
+	await user.click(button(/^00:00:06/));
+	await user.keyboard("{ArrowRight}");
+	expect(button(/^00:00:07/)).toHaveFocus();
+	expect(images()).toHaveLength(1);
+	expect(strip).toHaveTextContent("7–7 / 7");
+	expect(screen.getByRole("slider")).toHaveValue("7000");
+	expect(
+		screen.getByRole("region", { name: "Selected finding" }),
+	).toHaveTextContent(imageFinding(7).id);
+	await user.keyboard("{ArrowLeft}");
+	expect(button(/^00:00:06/)).toHaveFocus();
+	await user.click(button("Next images"));
+	await user.click(button("Previous images"));
+	expect(button(/^00:00:01/)).toHaveFocus();
+	await user.click(screen.getByRole("button", { name: "Open only" }));
+	expect(strip).toHaveTextContent("00:00:07.000");
+	expect(
+		within(strip).queryByRole("button", { name: "Next images" }),
+	).toBeNull();
+	await user.selectOptions(
+		screen.getByRole("combobox", { name: "Filter by severity" }),
+		"WARN",
+	);
+	expect(strip).not.toBeInTheDocument();
+	expect(apiFetch).not.toHaveBeenCalled();
+});
+
+it("issues a comparison only for an explicit, eligible image action and retires it on selection", async () => {
+	const user = userEvent.setup();
+	const rows = [imageFinding(1), imageFinding(2), imageFinding(9)];
+	const view = renderWithQuery(evidenceReport(rows, {}, org));
+	apiFetch.mockImplementation(() => new Promise(() => {}));
+	await user.click(
+		screen.getByRole("button", { name: "Show visual evidence" }),
+	);
+	const strip = within(screen.getByRole("region", { name: "Visual evidence" }));
+	const compare = () => strip.queryAllByRole("button", { name: /^Compare / });
+	expect(compare()).toHaveLength(2);
+	expect(apiFetch).not.toHaveBeenCalled();
+	await user.click(
+		strip.getByRole("button", {
+			name: "Compare Black frames at 00:00:02.000 with input",
+		}),
+	);
+	expect(apiFetch).toHaveBeenCalledTimes(1);
+	const [path, request] = apiFetch.mock.calls[0] ?? [];
+	expect(path).toBe(
+		`/api/file-qc/jobs/${id}/findings/${imageFinding(2).id}/preview?compare=${inputId}&expectedOrganizationId=${org}`,
+	);
+	expect(request.signal.aborted).toBe(false);
+	await user.click(strip.getByRole("button", { name: /^00:00:01/ }));
+	expect(request.signal.aborted).toBe(true);
+	view.rerender(evidenceReport(rows, {}, org, false));
+	expect(compare()).toHaveLength(0);
+	view.rerender(evidenceReport(rows, { referenceQcJobId: null }, org));
+	expect(compare()).toHaveLength(0);
+	view.rerender(evidenceReport(rows, { canPreviewFindings: undefined }, org));
+	expect(compare()).toHaveLength(0);
+	view.rerender(evidenceReport(rows, { status: "ANALYZING" }, org));
+	expect(screen.queryByRole("region", { name: "Visual evidence" })).toBeNull();
+	view.rerender(evidenceReport(rows));
+	expect(screen.queryByRole("region", { name: "Visual evidence" })).toBeNull();
+	expect(screen.queryByRole("img")).toBeNull();
+	expect(apiFetch).toHaveBeenCalledTimes(1);
+});
+
 it("shows a lone phase reading at the origin without inventing a duration", async () => {
 	const user = userEvent.setup();
 	apiFetch.mockImplementation(async (url: string) => {
@@ -802,6 +1298,10 @@ it("does not let pagination cancel a saved finding refresh", async () => {
 	});
 	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
 	const next = await screen.findByRole("button", { name: "Load more" });
+	const summary = screen.getByRole("button", {
+		name: /Download review summary/,
+	});
+	expect(summary).toBeDisabled();
 	await user.selectOptions(
 		await screen.findByLabelText("Review status"),
 		"CONFIRMED",
@@ -815,6 +1315,7 @@ it("does not let pagination cancel a saved finding refresh", async () => {
 	expect(screen.getByLabelText("Review status")).toHaveValue("CONFIRMED");
 	await user.click(next);
 	await waitFor(() => expect(pages).toBe(1));
+	await waitFor(() => expect(summary).toBeEnabled());
 });
 
 it("reveals a selected row when a filter moves it to the top of the same list", async () => {

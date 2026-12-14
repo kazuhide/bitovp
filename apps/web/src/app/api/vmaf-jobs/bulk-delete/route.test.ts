@@ -4,7 +4,7 @@ const findUnique = vi.fn();
 const vmafDeleteMany = vi.fn();
 const auditCreate = vi.fn();
 
-const tx = { vmafJob: { deleteMany: vmafDeleteMany } };
+const tx = { $queryRaw: vi.fn(), vmafJob: { deleteMany: vmafDeleteMany } };
 const $transaction = vi.fn((cb: (t: typeof tx) => Promise<unknown>) => cb(tx));
 
 let qcVmafEnabled = true;
@@ -110,11 +110,46 @@ describe("POST /api/vmaf-jobs/bulk-delete", () => {
 		expect(body.skipped).toEqual([
 			{
 				id: running,
+				code: "VMAF_MEASUREMENT_ACTIVE",
 				reason:
 					"VMAF report is still RUNNING — wait for it to finish before deleting",
 			},
 		]);
 		expect($transaction).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps the current automatic report and deletes only independent terminal reports", async () => {
+		const encodingJobId = id(8);
+		const automatic = id(1),
+			manual = id(2),
+			history = id(3);
+		findUnique.mockImplementation(async ({ where }) => ({
+			id: where.id,
+			encodingJobId,
+			mode: "VOD",
+			status: "ERROR",
+			triggerKey:
+				where.id === automatic
+					? `vod-auto:${encodingJobId}`
+					: where.id === manual
+						? `lab-manual:${encodingJobId}:m:1`
+						: `retry-history:${history}`,
+		}));
+		tx.$queryRaw.mockResolvedValue([{ status: "QC_FAILED" }]);
+		const response = await POST(
+			postRequest({ ids: [automatic, manual, history] }),
+		);
+		expect(await response.json()).toEqual({
+			deleted: [manual, history],
+			skipped: [
+				{
+					id: automatic,
+					code: "VMAF_REPORT_REQUIRED",
+					reason: expect.stringMatching(/automatic QC/),
+				},
+			],
+		});
+		expect(auditCreate).toHaveBeenCalledTimes(2);
 	});
 
 	it("skips a missing report and rolls back a raced one, isolating both", async () => {

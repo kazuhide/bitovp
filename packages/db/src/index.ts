@@ -93,11 +93,13 @@ export {
 	requestFileQcCancellation,
 } from "./file-qc-jobs";
 export type {
+	FileQcPackageRendition,
 	FileQcPublicationLease,
 	VerifiedFileQcDelivery,
 } from "./file-qc-publication";
 export {
 	admitFileQcPublication,
+	assertFileQcPackageReady,
 	attemptLeaseAvailable,
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,
@@ -142,8 +144,6 @@ export {
 	touchApiTokenForAuthentication,
 } from "./identity-client";
 export { readIngressSnapshot, writeIngressSnapshot } from "./ingress-setting";
-// The hierarchical flow evidence reader is fenced: its exports are in
-// ./library-flow (see hierarchical-flow-fence.json at the repository root).
 export type { CapturedOriginalInput } from "./library-input-capture";
 export {
 	listCapturedOriginalInputs,
@@ -302,6 +302,12 @@ export {
 	labManualTriggerPrefix,
 	vmafTriggerKind,
 } from "./vmaf-trigger-key";
+export { azureWatchAccountName, watchAzureOutputAccounts } from "./watch-azure";
+export {
+	watchMeasurementOutput,
+	watchMeasurementReservation,
+	watchOutputConflict,
+} from "./watch-measurement-output";
 export {
 	findProcessableWebhookEvents,
 	pendingBitmovinWebhook,

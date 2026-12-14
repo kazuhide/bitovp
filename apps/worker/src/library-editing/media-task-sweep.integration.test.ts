@@ -77,9 +77,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			ready = true,
 			{
 				asrCudaBinarySha256,
+				modelSha256 = DEFAULT_ASR_MODEL_SHA256,
 				createdAt,
 			}: {
 				asrCudaBinarySha256?: string;
+				modelSha256?: string;
 				createdAt?: Date;
 			} = {},
 		) {
@@ -138,7 +140,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const identity = {
 				organizationId,
 				mediaSha256: ready ? media.sha256 : null,
-				modelSha256: DEFAULT_ASR_MODEL_SHA256,
+				modelSha256,
 				analysisDocumentHash: null,
 				analysisRawHash: null,
 				timeMapHash: ready ? hashEditingEvidence(map) : null,
@@ -158,8 +160,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const task = await a.libraryMediaTask.create({ data });
 			return { media, map, task, data };
 		}
-		const sweep = (now = () => new Date()) =>
+		const sweep = (now = () => new Date(), sha256 = DEFAULT_ASR_MODEL_SHA256) =>
 			createLibraryMediaTaskSweep({
+				model: { path: "/models/fixture", sha256 },
 				canClaim: async () => true,
 				prisma: a,
 				browserFor: vi.fn(),
@@ -309,27 +312,45 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}),
 			).toMatchObject({ state: "ERROR", error: "TASK_ATTEMPTS_EXHAUSTED" });
 		});
-		it("skips an incompatible CUDA backlog and still claims legacy CPU and recovers matching CUDA", async () => {
+		async function backlog({ data }: Awaited<ReturnType<typeof fixture>>) {
+			await a.libraryMediaTask.createMany({
+				data: Array.from({ length: 21 }, () => {
+					const requestKey = randomUUID();
+					const input = { ...data.parameters.input, requestKey };
+					return {
+						...data,
+						requestKey,
+						requestHash: mediaTaskIntentHash(input),
+						parameters: { ...data.parameters, input },
+						createdAt: new Date(0),
+						availableAt: new Date(5),
+					};
+				}),
+			});
+		}
+		it("routes through incompatible backlogs and reclaims leases with mixed, CUDA-only and CPU-only workers", async () => {
 			const digest = "d".repeat(64),
 				otherDigest = "e".repeat(64);
 			vi.stubEnv("WHISPER_CUDA_CLI_SHA256", digest);
 			vi.stubEnv("WHISPER_CUDA_CLI_PATH", "/models/whisper-cuda");
+			vi.stubEnv("WHISPER_CLI_PATH", process.execPath);
 			const unsupported = await fixture(true, {
 				asrCudaBinarySha256: otherDigest,
 			});
-			await a.libraryMediaTask.createMany({
-				data: Array.from({ length: 21 }, () => {
-					const requestKey = randomUUID();
-					const input = { ...unsupported.data.parameters.input, requestKey };
-					return {
-						...unsupported.data,
-						requestKey,
-						requestHash: mediaTaskIntentHash(input),
-						parameters: { ...unsupported.data.parameters, input },
-						createdAt: new Date(0),
-					};
-				}),
+			await backlog(unsupported);
+			// Same executable, different pinned weights. More than one page of
+			// these must not hide work for this worker's actual ASR model.
+			const otherModel = "f".repeat(64);
+			const incompatible = await fixture(true, {
+				asrCudaBinarySha256: digest,
+				modelSha256: otherModel,
 			});
+			await backlog(incompatible);
+			// Retaining the old CUDA decoder during rotation must not let its
+			// CPU executable pick up speech pinned to different weights either.
+			const cpuModel = "c".repeat(64);
+			const incompatibleCpu = await fixture(true, { modelSha256: cpuModel });
+			await backlog(incompatibleCpu);
 			const canceled = await fixture(true, {
 				asrCudaBinarySha256: otherDigest,
 				createdAt: new Date(0),
@@ -382,6 +403,118 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}),
 			).toMatchObject({ state: "CANCELED", attempts: 1, leaseToken: null });
 			expect(execute).toHaveBeenCalledTimes(2);
+
+			expect(
+				await a.libraryMediaTask.count({
+					where: {
+						cacheKey: incompatibleCpu.task.cacheKey,
+						state: "PENDING",
+						attempts: 0,
+					},
+				}),
+			).toBe(22);
+
+			// An expired CPU lease and more than a page of queued CPU jobs
+			// cannot occupy a CUDA-only worker's selection window.
+			vi.stubEnv("WHISPER_CLI_PATH", "/dev/null/no-cpu-runtime");
+			const legacy = await fixture();
+			const lease = {
+				state: "RUNNING",
+				attempts: 1,
+				leaseToken: randomUUID(),
+				leaseUntil: expired,
+				availableAt: new Date(0),
+			} as const;
+			await a.libraryMediaTask.update({
+				where: { id: legacy.task.id },
+				data: lease,
+			});
+			await backlog(legacy);
+			const matching = await fixture(true, { asrCudaBinarySha256: digest });
+			execute.mockClear();
+			await sweep()();
+			expect(execute).toHaveBeenCalledOnce();
+			expect(
+				await a.libraryMediaTask.findUnique({
+					where: { id: matching.task.id },
+				}),
+			).toMatchObject({ state: "SUCCEEDED", attempts: 1 });
+			expect(
+				await a.libraryMediaTask.findUnique({ where: { id: legacy.task.id } }),
+			).toMatchObject(lease);
+			expect(
+				await a.libraryMediaTask.count({
+					where: {
+						cacheKey: legacy.task.cacheKey,
+						state: "PENDING",
+						attempts: 0,
+					},
+				}),
+			).toBe(21);
+
+			expect(
+				await a.libraryMediaTask.count({
+					where: {
+						cacheKey: incompatible.task.cacheKey,
+						state: "PENDING",
+						attempts: 0,
+					},
+				}),
+			).toBe(22);
+			const otherLease = { ...lease, leaseToken: randomUUID() };
+			await a.libraryMediaTask.update({
+				where: { id: incompatible.task.id },
+				data: otherLease,
+			});
+			await sweep()();
+			expect(
+				await a.libraryMediaTask.findUnique({
+					where: { id: incompatible.task.id },
+				}),
+			).toMatchObject(otherLease);
+			await sweep(undefined, otherModel)();
+			expect(
+				await a.libraryMediaTask.findUnique({
+					where: { id: incompatible.task.id },
+				}),
+			).toMatchObject({ state: "SUCCEEDED", attempts: 2, leaseToken: null });
+			const cpuLease = { ...lease, leaseToken: randomUUID() };
+			await a.libraryMediaTask.update({
+				where: { id: incompatibleCpu.task.id },
+				data: cpuLease,
+			});
+			vi.stubEnv("WHISPER_CUDA_CLI_PATH", undefined);
+			vi.stubEnv("WHISPER_CLI_PATH", process.execPath);
+			await sweep()();
+			expect(
+				await a.libraryMediaTask.findUnique({ where: { id: legacy.task.id } }),
+			).toMatchObject({
+				state: "SUCCEEDED",
+				attempts: 2,
+				leaseToken: null,
+				parameters: legacy.data.parameters,
+			});
+			const cpuRow = () =>
+				a.libraryMediaTask.findUnique({
+					where: { id: incompatibleCpu.task.id },
+				});
+			expect(await cpuRow()).toMatchObject(cpuLease);
+			await sweep(undefined, cpuModel)();
+			expect(await cpuRow()).toMatchObject({
+				state: "SUCCEEDED",
+				attempts: 2,
+				leaseToken: null,
+				parameters: incompatibleCpu.data.parameters,
+			});
+			expect(
+				await a.libraryMediaTask.count({
+					where: {
+						cacheKey: unsupported.task.cacheKey,
+						state: "PENDING",
+						attempts: 0,
+					},
+				}),
+			).toBe(22);
 		});
 	},
 );

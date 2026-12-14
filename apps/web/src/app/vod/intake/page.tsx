@@ -1,18 +1,17 @@
-import type { Metadata } from "next";
-import { cookies, headers } from "next/headers";
-import { LOCALE_COOKIE, resolveLocale } from "@/lib/i18n";
+import { LocaleProvider } from "@/lib/i18n/context";
+import { localizedTitle, requestLocale } from "@/lib/i18n/metadata";
 import { intakeCopy } from "./copy";
 import { IntakeClient } from "./intake-client";
 
-export async function generateMetadata(): Promise<Metadata> {
-	const [cookieStore, headerStore] = await Promise.all([cookies(), headers()]);
-	const locale = resolveLocale({
-		cookie: cookieStore.get(LOCALE_COOKIE)?.value,
-		acceptLanguage: headerStore.get("accept-language"),
-	});
-	return { title: intakeCopy(locale).title };
-}
+export const generateMetadata = localizedTitle("jobs.importWorkOrders");
 
-export default function WorkOrderIntakePage() {
-	return <IntakeClient />;
+export default async function WorkOrderIntakePage() {
+	const locale = await requestLocale();
+	// The VOD layout can outlive a language change in another tab. Use
+	// its normal locale mismatch guard for this page-specific payload too.
+	return (
+		<LocaleProvider locale={locale} messages={{}}>
+			<IntakeClient copy={intakeCopy(locale)} />
+		</LocaleProvider>
+	);
 }

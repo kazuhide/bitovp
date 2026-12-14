@@ -1,4 +1,5 @@
-import { watchSelfIntersectionIssues } from "@bitovp/core";
+import { watchSelfIntersectionIssues, watchTemplateIssues } from "@bitovp/core";
+import { watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerContext } from "@/lib/server/context";
@@ -9,7 +10,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { s3WatchWebhookPath } from "@/lib/watch/s3-events";
+import { watchWebhookPath } from "@/lib/watch/cloud-events";
 import {
 	watchOutputPrefixTemplateSchema,
 	watchRuleResponse,
@@ -51,9 +52,9 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		const { s3EventTokenHash, ...publicRule } = rule;
 		return NextResponse.json({
 			...watchRuleResponse(publicRule),
-			...(rule.triggerMode === "AWS_S3_EVENT"
+			...(rule.triggerMode !== "POLL"
 				? {
-						webhookPath: s3WatchWebhookPath(rule.organizationId, rule.id),
+						webhookPath: watchWebhookPath(rule.organizationId, rule.id),
 						eventTokenConfigured: !!s3EventTokenHash,
 					}
 				: {}),
@@ -123,6 +124,8 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				where: { id },
 				select: {
 					credentialId: true,
+					credential: { select: { provider: true } },
+					azureAccountName: true,
 					bucket: true,
 					prefix: true,
 					preset: { select: { body: true } },
@@ -131,12 +134,19 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			if (!rule) {
 				return jsonError(404, "Not found");
 			}
-			const issues = watchSelfIntersectionIssues(rule.preset.body, {
-				credentialId: rule.credentialId,
-				bucket: rule.bucket,
-				prefix: rule.prefix,
-				outputPrefixTemplate: patch.outputPrefixTemplate,
-			});
+			const issues = [
+				...watchTemplateIssues(rule.preset.body, {
+					credentialProvider: rule.credential.provider,
+				}),
+				...watchSelfIntersectionIssues(rule.preset.body, {
+					...rule,
+					azureOutputAccounts: await watchAzureOutputAccounts(
+						ctx.prisma,
+						rule.preset.body,
+					),
+					outputPrefixTemplate: patch.outputPrefixTemplate,
+				}),
+			];
 			if (issues.length > 0) {
 				return jsonError(422, "Preset cannot serve as a watch template", {
 					issues,
@@ -151,7 +161,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			if (!rule) {
 				return jsonError(404, "Not found");
 			}
-			if (rule.triggerMode === "AWS_S3_EVENT") {
+			if (rule.triggerMode !== "POLL") {
 				delete data.enabled;
 				data.eventEnabled = patch.enabled;
 			}
@@ -162,7 +172,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 					// it billable, and the caller must say they know.
 					return jsonError(
 						409,
-						rule.triggerMode === "AWS_S3_EVENT"
+						rule.triggerMode !== "POLL"
 							? "The data reset deleted this rule’s event history and revoked its token. Issue a new token after enabling. Replayed uploads can start new encodings. Repeat with acknowledgeRedetection: true to enable."
 							: "This rule was disarmed by the data reset, which deleted its watched-object memory. Enabling it re-detects every object under the prefix as NEW and submits an encoding for each — that is billable. Repeat with acknowledgeRedetection: true if that is what you want.",
 					);
@@ -203,7 +213,11 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 	}
 }
 
-/** Deletes the rule and its history once queued S3 jobs can proceed independently. */
+/**
+ * The deferred receipt constraint also checks the cascading deletes. Let it
+ * make the decision at commit so an encoding or measurement starting during
+ * DELETE cannot lose its source history. routeError maps conflicts to 409.
+ */
 export async function DELETE(_req: Request, { params }: RouteParams) {
 	const { id } = await params;
 	const invalid = invalidIdResponse(id);

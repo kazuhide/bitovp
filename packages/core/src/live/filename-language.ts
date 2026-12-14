@@ -1,12 +1,18 @@
 type FilenameState = {
 	transitions: { to: number; characters: string | null }[];
 };
-type RepeatedNumber = { positions: (string | null)[]; count: number };
+type RepeatedNumber = {
+	positions: (string | null)[];
+	count: number;
+	thumbnailPosition: boolean;
+	independent?: ReadonlySet<number>;
+};
 export type FilenameLanguage = {
 	states: FilenameState[];
 	end: number;
 	literal?: string;
 	repeatedNumber?: RepeatedNumber;
+	repeatedResult?: ResultPiece[];
 };
 const DIGITS = "0123456789";
 const HEX_DIGITS = `${DIGITS}abcdefABCDEF`;
@@ -26,7 +32,12 @@ const leadingRandomFilenameVariable = new RegExp(
 	`^${randomFilenameVariable.source}`,
 );
 
-export type FilenameTokens = { policyTokens: boolean; randomTokens: boolean };
+export type FilenameTokens = {
+	policyTokens: boolean;
+	randomTokens: boolean;
+	/** Thumbnail %number% denotes a position in seconds, e.g. 25_5. */
+	thumbnailPosition?: boolean;
+};
 type OutputFilenameTokens = FilenameTokens & {
 	perTitleDirectoryTokens?: boolean;
 };
@@ -35,10 +46,13 @@ type FilenamePart = { value: string } & OutputFilenameTokens;
 /** A bounded automaton with explicit token provenance for every path component. */
 function filenameLanguage(
 	parts: readonly FilenamePart[],
+	opaqueResultIds = false,
 ): FilenameLanguage | undefined {
 	const states: FilenameState[] = [{ transitions: [] }];
 	let current = 0;
-	let fixedPositions: (string | null)[] | undefined = [];
+	const positions: (string | null)[] = [];
+	let independent: Set<number> | undefined;
+	let positionsOnly = true;
 	let numberCount = 0;
 	const append = (
 		characters: string | null,
@@ -49,8 +63,11 @@ function filenameLanguage(
 		states.push({ transitions: [] });
 		states[current]?.transitions.push({ to: next, characters });
 		if (repeat) states[next]?.transitions.push({ to: next, characters });
-		if (repeat === "independent") fixedPositions = undefined;
-		else fixedPositions?.push(repeat === "segment" ? null : characters);
+		if (repeat === "independent") {
+			independent ??= new Set();
+			independent.add(positions.length);
+		}
+		positions.push(repeat === "segment" ? null : characters);
 		if (repeat === "segment") numberCount++;
 		current = next;
 		return true;
@@ -59,6 +76,7 @@ function filenameLanguage(
 		value: pattern,
 		policyTokens,
 		randomTokens,
+		thumbnailPosition,
 		perTitleDirectoryTokens,
 	} of parts) {
 		for (let at = 0; at < pattern.length; ) {
@@ -68,6 +86,8 @@ function filenameLanguage(
 			if (numeric) {
 				// Unknown provider tokens may expand to any non-directory filename text.
 				const segmentNumber = numeric[1] === "number";
+				const start = current;
+				if (segmentNumber && !thumbnailPosition) positionsOnly = false;
 				if (
 					!append(
 						segmentNumber ? DIGITS : null,
@@ -75,6 +95,23 @@ function filenameLanguage(
 					)
 				)
 					return undefined;
+				if (segmentNumber && thumbnailPosition) {
+					// The direct digits loop admits integers. An alternative path
+					// reads the whole seconds, '_', then enters the same terminal
+					// loop on its first fractional digit. No empty or second fraction.
+					if (states.length + 2 > 2048) return undefined;
+					const whole = states.length;
+					states[start]?.transitions.push({ to: whole, characters: DIGITS });
+					states.push(
+						{
+							transitions: [
+								{ to: whole, characters: DIGITS },
+								{ to: whole + 1, characters: "_" },
+							],
+						},
+						{ transitions: [{ to: current, characters: DIGITS }] },
+					);
+				}
 				at += numeric[0].length;
 				continue;
 			}
@@ -82,7 +119,10 @@ function filenameLanguage(
 				? leadingPerTitleDirectoryVariable.exec(pattern.slice(at))
 				: null;
 			if (directoryToken) {
-				if (directoryToken[0] === "{uuid}") {
+				if (directoryToken[0] === "{uuid}" && opaqueResultIds) {
+					// Legacy QC listings also carry short provider result identifiers.
+					if (!append(null, "independent")) return undefined;
+				} else if (directoryToken[0] === "{uuid}") {
 					// Per-Title UUIDs use the canonical hyphenated hexadecimal layout.
 					for (const character of UUID_LAYOUT)
 						if (!append(character === "x" ? HEX_DIGITS : character))
@@ -114,41 +154,97 @@ function filenameLanguage(
 		}
 	}
 	const language = { states, end: current };
-	if (!fixedPositions) return language;
-	if (numberCount >= 2) {
+	if (numberCount >= 2 && (!independent || positionsOnly)) {
 		return {
 			...language,
-			repeatedNumber: { positions: fixedPositions, count: numberCount },
+			repeatedNumber: {
+				positions,
+				count: numberCount,
+				thumbnailPosition: positionsOnly,
+				independent,
+			},
 		};
 	}
-	return fixedPositions.every((position) => position?.length === 1)
-		? { ...language, literal: fixedPositions.join("") }
+	return !independent && positions.every((position) => position?.length === 1)
+		? { ...language, literal: positions.join("") }
 		: language;
+}
+
+const positionNumber = /^[0-9]+(?:_[0-9]+)?$/;
+
+/** Other variable-length tokens can hide both the start and the width of
+ * a repeated position. Bound each split and each comparison, without
+ * recursion or regex backtracking across the provider's filename. */
+function matchVariablePosition(
+	positions: readonly (string | null)[],
+	independent: ReadonlySet<number>,
+	name: string,
+): FilenameMembership {
+	let budget = 50_000;
+	const pending: [number, number, string?][] = [[0, 0]];
+	for (let i = 0; i < pending.length; i++) {
+		if (--budget < 0) return "UNVERIFIED";
+		const state = pending[i];
+		if (!state) continue;
+		const [index, offset, bound] = state;
+		const part = positions[index];
+		if (part === undefined) {
+			if (offset === name.length) return "MATCH";
+			continue;
+		}
+		if (offset >= name.length) continue;
+		if (independent.has(index) || part !== null) {
+			const c = name.charAt(offset);
+			if (part === null ? c === "/" : !part.includes(c)) continue;
+			pending.push([index + 1, offset + 1, bound]);
+			if (independent.has(index)) pending.push([index, offset + 1, bound]);
+		} else if (bound !== undefined) {
+			budget -= bound.length;
+			if (budget < 0) return "UNVERIFIED";
+			if (name.startsWith(bound, offset))
+				pending.push([index + 1, offset + bound.length, bound]);
+		} else {
+			for (let end = offset + 1; end <= name.length; end++) {
+				if (!"0123456789_".includes(name.charAt(end - 1))) break;
+				budget -= end - offset;
+				if (budget < 0) return "UNVERIFIED";
+				const value = name.slice(offset, end);
+				if (positionNumber.test(value)) pending.push([index + 1, end, value]);
+			}
+		}
+	}
+	return "NO_MATCH";
 }
 
 /** The length of the filename fixes the width of every repeated segment index.
  * Literal and random characters each occupy one position. */
-function matchesRepeatedNumber(
+function matchRepeatedNumber(
 	pattern: RepeatedNumber,
 	filename: string,
-): boolean {
-	const { positions, count } = pattern;
+): FilenameMembership {
+	const { positions, count, independent, thumbnailPosition } = pattern;
+	if (independent)
+		return matchVariablePosition(positions, independent, filename);
+	if (filename.length > 50_000) return "UNVERIFIED";
 	const width = (filename.length - (positions.length - count)) / count;
-	if (width < 1 || !Number.isInteger(width)) return false;
+	if (width < 1 || !Number.isInteger(width)) return "NO_MATCH";
 	let index: string | undefined;
 	let offset = 0;
 	for (const position of positions) {
 		if (position !== null) {
-			if (!position.includes(filename.charAt(offset))) return false;
+			if (!position.includes(filename.charAt(offset))) return "NO_MATCH";
 			offset++;
 			continue;
 		}
 		const value = filename.slice(offset, offset + width);
-		if (index === undefined ? /\D/.test(value) : value !== index) return false;
-		index = value;
+		if (index === undefined) {
+			if (thumbnailPosition ? !positionNumber.test(value) : /\D/.test(value))
+				return "NO_MATCH";
+			index = value;
+		} else if (value !== index) return "NO_MATCH";
 		offset += width;
 	}
-	return true;
+	return "MATCH";
 }
 
 /** Initialization segments may vary once per encoder start. */
@@ -172,6 +268,119 @@ export function isValidInitSegmentNameTemplate(template: string): boolean {
 
 export type FilenameMembership = "MATCH" | "NO_MATCH" | "UNVERIFIED";
 
+type ResultPiece = string | { variable: string };
+
+function resultPieces(parts: readonly FilenamePart[], uuidOnly = false) {
+	const pieces: ResultPiece[] = [];
+	const variables = new Set<string>();
+	let repeated = false;
+	const pattern = uuidOnly
+		? /\{uuid\}/g
+		: new RegExp(perTitleDirectoryVariable.source, "g");
+	for (const part of parts) {
+		let offset = 0;
+		if (part.perTitleDirectoryTokens) {
+			for (const { 0: variable, index } of part.value.matchAll(pattern)) {
+				if (index > offset) pieces.push(part.value.slice(offset, index));
+				if (variables.has(variable)) repeated = true;
+				variables.add(variable);
+				pieces.push({ variable });
+				offset = index + variable.length;
+			}
+		}
+		if (offset < part.value.length) pieces.push(part.value.slice(offset));
+	}
+	return { pieces, repeated };
+}
+
+/** A result has one value per field even when fields are adjacent. Only a
+ * previously unseen field recurses (at most four). Bound the work across all
+ * possible splits rather than relying on regex backtracking for object keys. */
+function matchResult(
+	pieces: readonly ResultPiece[],
+	key: string,
+	mode: "opaque" | "resolved" | "diagnostic",
+): FilenameMembership {
+	const bindings = new Map<string, string>();
+	let remaining = 50_000;
+	function visit(index: number, offset: number): FilenameMembership {
+		for (let i = index; i < pieces.length; i++) {
+			const piece = pieces[i];
+			if (!piece) continue;
+			const resolved =
+				typeof piece === "string"
+					? piece
+					: (bindings.get(piece.variable) ?? piece);
+			if (typeof resolved === "string") {
+				remaining -= resolved.length;
+				if (remaining < 0) return "UNVERIFIED";
+				if (!key.startsWith(resolved, offset)) return "NO_MATCH";
+				offset += resolved.length;
+				continue;
+			}
+
+			const { variable } = resolved;
+			const next = pieces[i + 1];
+			const diagnostic =
+				mode === "diagnostic" && key.startsWith(variable, offset);
+			for (let end = offset + 1; end <= key.length; end++) {
+				if (--remaining < 0) return "UNVERIFIED";
+				if (diagnostic) end = offset + variable.length;
+				else {
+					const c = key.charAt(end - 1);
+					if (
+						variable === "{uuid}"
+							? c === "/" || (mode !== "opaque" && (c === "{" || c === "}"))
+							: !DIGITS.includes(c)
+					)
+						break;
+				}
+				if (
+					next === undefined
+						? end === key.length
+						: typeof next !== "string" || key[end] === next[0]
+				) {
+					remaining -= end - offset;
+					if (remaining < 0) return "UNVERIFIED";
+					bindings.set(variable, key.slice(offset, end));
+					const result = visit(i + 1, end);
+					bindings.delete(variable);
+					if (result !== "NO_MATCH") return result;
+				}
+				if (diagnostic) break;
+			}
+			return "NO_MATCH";
+		}
+		return offset === key.length ? "MATCH" : "NO_MATCH";
+	}
+	return visit(0, 0);
+}
+
+/** The VOD verifier may need to diagnose a provider that wrote the literal
+ * placeholder. Such a path is never proof of a resolved rendition. */
+export function createResultDirectoryMatcher(
+	path: string,
+	mode: true | "uuid",
+) {
+	const { pieces } = resultPieces(
+		[
+			{
+				value: path,
+				policyTokens: false,
+				randomTokens: false,
+				perTitleDirectoryTokens: true,
+			},
+		],
+		mode === "uuid",
+	);
+	return (directory: string, includeUnexpanded = false) =>
+		matchResult(
+			pieces,
+			directory,
+			includeUnexpanded ? "diagnostic" : "resolved",
+		);
+}
+
 function matchFilename(
 	language: FilenameLanguage | undefined,
 	filename: string,
@@ -179,9 +388,7 @@ function matchFilename(
 ): FilenameMembership {
 	if (!language) return "UNVERIFIED";
 	if (language.repeatedNumber && !prefix)
-		return matchesRepeatedNumber(language.repeatedNumber, filename)
-			? "MATCH"
-			: "NO_MATCH";
+		return matchRepeatedNumber(language.repeatedNumber, filename);
 	let active = new Set([0]);
 	let steps = 0;
 	for (let at = 0; at < filename.length; at++) {
@@ -203,7 +410,11 @@ function matchFilename(
 	}
 	// Every state can reach the accepting state by consuming the remaining
 	// literals and tokens, so a prefix needs only one surviving state.
-	return prefix || active.has(language.end) ? "MATCH" : "NO_MATCH";
+	if (prefix) return "MATCH";
+	if (!active.has(language.end)) return "NO_MATCH";
+	return language.repeatedResult
+		? matchResult(language.repeatedResult, filename, "opaque")
+		: "MATCH";
 }
 
 /** Runtime evidence requires MATCH; unlike collision admission, unknown is not proof. */
@@ -213,6 +424,59 @@ export function createFilenameMatcher(
 ): (filename: string) => FilenameMembership {
 	const language = filenameLanguage([{ value: pattern, ...options }]);
 	return (filename) => matchFilename(language, filename);
+}
+
+/** Punctuation on its own never makes an object name dynamic. */
+export function hasOutputVariable(text: string): boolean {
+	return (
+		perTitleDirectoryVariable.test(text) ||
+		filenamePolicyVariable.test(text) ||
+		randomFilenameVariable.test(text)
+	);
+}
+
+/** Keep all literal path bytes before the first encoder variable. */
+export function firstPerTitleDirectoryVariable(path: string): number {
+	return path.search(perTitleDirectoryVariable);
+}
+
+export function hasPerTitleDirectoryVariable(path: string): boolean {
+	return perTitleDirectoryVariable.test(path);
+}
+
+/** The QC reader also accepts legacy result identifiers. Any writer that can
+ * produce an object matching that wider grammar can be mistaken for a mirror. */
+function qcObjectLanguage(
+	parts: readonly FilenamePart[],
+): FilenameLanguage | undefined {
+	const language = filenameLanguage(parts, true);
+	// For other variable grammars, keep the wider collision approximation.
+	if (
+		!language ||
+		parts.some(
+			(p) =>
+				(p.policyTokens && filenamePolicyVariable.test(p.value)) ||
+				(p.randomTokens && randomFilenameVariable.test(p.value)),
+		)
+	)
+		return language;
+	const { pieces, repeated } = resultPieces(parts);
+	return repeated ? { ...language, repeatedResult: pieces } : language;
+}
+
+/** Match only the encoder variables in a QC key. */
+export function createPerTitleKeyMatcher(
+	template: string,
+): (key: string) => FilenameMembership {
+	const language = qcObjectLanguage([
+		{
+			value: template,
+			policyTokens: false,
+			randomTokens: false,
+			perTitleDirectoryTokens: true,
+		},
+	]);
+	return (key) => matchFilename(language, key);
 }
 
 /** A literal raw prefix is possible only if an expansion accepts its bytes. */
@@ -238,11 +502,19 @@ export function filenameLanguagesOverlap(
 ): boolean {
 	// Resource bounds and unknown expansions must never certify disjoint writers.
 	if (!left || !right) return true;
+	if (left.repeatedResult && right.literal !== undefined)
+		return matchFilename(left, right.literal) !== "NO_MATCH";
+	if (right.repeatedResult && left.literal !== undefined)
+		return matchFilename(right, left.literal) !== "NO_MATCH";
 	if (options?.bindRepeatedNumber) {
 		if (left.repeatedNumber && right.literal !== undefined)
-			return matchesRepeatedNumber(left.repeatedNumber, right.literal);
+			return (
+				matchRepeatedNumber(left.repeatedNumber, right.literal) !== "NO_MATCH"
+			);
 		if (right.repeatedNumber && left.literal !== undefined)
-			return matchesRepeatedNumber(right.repeatedNumber, left.literal);
+			return (
+				matchRepeatedNumber(right.repeatedNumber, left.literal) !== "NO_MATCH"
+			);
 	}
 	// An intersection between variable patterns is a conservative approximation.
 	const pending: [number, number][] = [[0, 0]];
@@ -314,13 +586,27 @@ function outputFilenameParts(
 }
 
 /** Join physical path components without discarding literal separators. */
+function joinFilenameParts(parts: readonly FilenamePart[]) {
+	return parts.flatMap((part, i) =>
+		i
+			? [{ value: "/", policyTokens: false, randomTokens: false }, part]
+			: [part],
+	);
+}
+
 export function filenamePartsLanguage(parts: readonly FilenamePart[]) {
-	return filenameLanguage(
-		parts.flatMap((part, i) =>
-			i
-				? [{ value: "/", policyTokens: false, randomTokens: false }, part]
-				: [part],
-		),
+	return filenameLanguage(joinFilenameParts(parts));
+}
+
+/** Compare a planned writer against what a QC lookup can actually select.
+ * Other delivery and live paths keep their own canonical UUID grammar. */
+export function qcOutputFilenameLanguage(
+	directory: string,
+	filename: string,
+	options: OutputFilenameTokens,
+): FilenameLanguage | undefined {
+	return qcObjectLanguage(
+		joinFilenameParts(outputFilenameParts(directory, filename, options)),
 	);
 }
 
@@ -478,7 +764,10 @@ export function outputFilenamePattern(
 	};
 }
 
-type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern>;
+export type OutputFilenamePattern = ReturnType<typeof outputFilenamePattern> & {
+	/** Set only for a result directory owned by a known Per-Title template. */
+	perTitleTemplate?: string;
+};
 
 function matchOnlyUnknownToken(
 	tokens: readonly string[],
@@ -561,9 +850,20 @@ export function outputFilenamePatternsOverlap(
 			directoryPairs.set(index, [a, b]);
 	}
 	if (directoryPairs.size === 0) return true;
-	const sameResult =
-		knownSameResult ||
-		[...directoryPairs.values()].some(([a, b]) => identifiesSameResult(a, b));
+	const alignedResultId = [...directoryPairs.values()].some(([a, b]) =>
+		identifiesSameResult(a, b),
+	);
+	// C4 uses the generated result UUID as a directory discriminator. Distinct
+	// templates cannot own the same result. Require alignment: a UUID token
+	// can otherwise coincide with a literal UUID in the other writer's key.
+	if (
+		alignedResultId &&
+		left.perTitleTemplate !== undefined &&
+		right.perTitleTemplate !== undefined &&
+		left.perTitleTemplate !== right.perTitleTemplate
+	)
+		return false;
+	const sameResult = knownSameResult || alignedResultId;
 	const matchedTokens = new Set<string>();
 	// Matching layouts can make up to three numeric fields known, including
 	// when matching one field makes an adjacent run unambiguous.

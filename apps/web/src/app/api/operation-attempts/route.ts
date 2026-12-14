@@ -10,7 +10,11 @@ import { recordOperationAttempt } from "@/lib/server/operation-attempt-collector
 import { createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
 
-const limiter = createFixedWindowLimiter({ limit: 120, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "operation-attempts",
+	limit: 120,
+	windowMs: 60_000,
+});
 
 export async function POST(req: Request) {
 	try {
@@ -30,9 +34,11 @@ export async function POST(req: Request) {
 		if (req.headers.get(EXPECTED_ORGANIZATION_HEADER) !== organizationId) {
 			return jsonError(409, "Organization changed");
 		}
-		if (!limiter.check(JSON.stringify([organizationId, actor]))) {
-			return jsonError(429, "Too many operation events");
-		}
+		const refusal = await limiter.refusal(
+			JSON.stringify([organizationId, actor]),
+			"Too many operation events",
+		);
+		if (refusal) return refusal;
 		if (
 			req.headers
 				.get("content-type")

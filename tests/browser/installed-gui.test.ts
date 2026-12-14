@@ -11,7 +11,7 @@ import {
 	test,
 } from "@playwright/test";
 import { CREATE_SESSION_HEADER } from "../../apps/web/src/lib/creation-submission-contract";
-import { messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 import type { NativeOperationReceipt } from "../../apps/web/src/lib/native-account-operations";
 import { liveChannelPlanSchema } from "../../packages/core/src/live/schema";
 import { encodingPlanSchema } from "../../packages/core/src/plan/schema";
@@ -647,47 +647,68 @@ async function verifyResizableListColumns(page: Page) {
 test("keep VOD and Live wizard steps compact across viewport widths", async ({
 	browser,
 }, info) => {
+	// One serial case covers 28 layout measurements, both list pages and
+	// six toolbar navigations. Keep the original one-minute ceiling on each
+	// phase, including screenshots, while budgeting for both locales together.
+	test.setTimeout(120_000);
+	const phase = { timeout: 60_000 };
 	const { context, page, unexpected } = await open(browser);
 	try {
 		for (const locale of ["en", "ja"] as const) {
-			await context.addCookies([
-				{ name: "ovp-locale", value: locale, url: fixture.baseURL },
-			]);
-			await verifyWizardLayout(page, locale, async (screen) => {
-				await info.attach(`wizard-${locale}-${screen.screen}-${screen.width}`, {
-					body: JSON.stringify(screen),
-					contentType: "application/json",
-				});
-			});
+			await test.step(
+				`check wizard steps in ${locale}`,
+				async () => {
+					await context.addCookies([
+						{ name: "ovp-locale", value: locale, url: fixture.baseURL },
+					]);
+					await verifyWizardLayout(page, locale, async (screen) => {
+						await info.attach(
+							`wizard-${locale}-${screen.screen}-${screen.width}`,
+							{
+								body: JSON.stringify(screen),
+								contentType: "application/json",
+							},
+						);
+					});
+				},
+				phase,
+			);
 		}
-		await test.step("resize VOD and Live list columns", () =>
-			verifyResizableListColumns(page));
+		await test.step(
+			"resize VOD and Live list columns",
+			() => verifyResizableListColumns(page),
+			phase,
+		);
 		expect(unexpected).toEqual([]);
 	} finally {
 		await context.close();
 	}
 	for (const locale of ["en", "ja"] as const) {
-		await test.step(`check wizard toolbar geometry in ${locale}`, async () => {
-			// Each locale starts with no saved draft from the previous layout checks.
-			const { context, page, unexpected } = await open(browser);
-			try {
-				await context.addCookies([
-					{ name: "ovp-locale", value: locale, url: fixture.baseURL },
-				]);
-				await verifyWizardToolbars(page, locale, async (name) => {
-					const path = info.outputPath(name);
-					await page.screenshot({
-						path,
-						animations: "disabled",
-						caret: "hide",
+		await test.step(
+			`check wizard toolbar geometry in ${locale}`,
+			async () => {
+				// Each locale starts with no saved draft from the previous layout checks.
+				const { context, page, unexpected } = await open(browser);
+				try {
+					await context.addCookies([
+						{ name: "ovp-locale", value: locale, url: fixture.baseURL },
+					]);
+					await verifyWizardToolbars(page, locale, async (name) => {
+						const path = info.outputPath(name);
+						await page.screenshot({
+							path,
+							animations: "disabled",
+							caret: "hide",
+						});
+						await info.attach(name, { path, contentType: "image/png" });
 					});
-					await info.attach(name, { path, contentType: "image/png" });
-				});
-				expect(unexpected).toEqual([]);
-			} finally {
-				await context.close();
-			}
-		});
+					expect(unexpected).toEqual([]);
+				} finally {
+					await context.close();
+				}
+			},
+			phase,
+		);
 	}
 });
 
@@ -1712,6 +1733,9 @@ test("remove and restore Library registration through the authenticated API", as
 test("decode and seek QC comparison previews and inspect violin distributions", async ({
 	browser,
 }, info) => {
+	// This one case covers 42 cold navigations across VMAF, CAMBI,
+	// combined scores, synchronized playback and HDR on a shared runner.
+	test.setTimeout(150_000);
 	await verifyQcComparisonBrowser(
 		browser,
 		fixture.baseURL,

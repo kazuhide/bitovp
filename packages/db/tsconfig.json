@@ -7,7 +7,6 @@
 		"src/**/*.ts",
 		"prisma.config.ts",
 		"scripts/**/*.ts",
-		"vitest.config.ts",
-		"vitest.hierarchical-flow.config.ts"
+		"vitest.config.ts"
 	]
 }

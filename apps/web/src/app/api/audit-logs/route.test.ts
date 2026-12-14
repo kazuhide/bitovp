@@ -1,22 +1,80 @@
+import { matchesWhere } from "@bitovp/core/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const findFirst = vi.fn();
 const findMany = vi.fn();
 const findUnique = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
-	getServerContext: () => ({ prisma: { auditLog: { findMany, findUnique } } }),
+	getServerContext: () => ({
+		tenant: { organizationId: ORG },
+		prisma: { auditLog: { findFirst, findMany, findUnique } },
+	}),
 }));
 
 import { GET as detail } from "./[id]/route";
 import { GET as list } from "./route";
 
+const ORG = "f54901ba-80aa-4002-8b84-400000000001";
 const ID = "3f1f0e8e-2c5b-4a4e-9a64-0f6f4d2c9b11";
 
 beforeEach(() => {
-	vi.clearAllMocks();
+	vi.resetAllMocks();
 });
 
 describe("GET /api/audit-logs", () => {
+	it("returns retained writes past a removed GET cursor, preserving ties and AISA visibility", async () => {
+		const at = new Date("2026-08-04T03:00:00.000Z");
+		const get = { at, id: ID, method: "GET", path: "/encoding", error: null };
+		const write = { ...get, id: `${ID.slice(0, -1)}0`, method: "POST" };
+		const older = {
+			...write,
+			at: new Date(at.getTime() - 1),
+			id: `${ID.slice(0, -1)}2`,
+		};
+		const hidden = {
+			...older,
+			id: `${ID.slice(0, -1)}3`,
+			path: "/api/live/analyses/private",
+		};
+		const rows = [get, write, hidden, older];
+		findMany.mockImplementation(async ({ where, take }) =>
+			rows.filter((row) => matchesWhere(row, where)).slice(0, take),
+		);
+		findFirst.mockImplementation(
+			async ({ where }) => rows.find((row) => matchesWhere(row, where)) ?? null,
+		);
+		const read = (cursor = "") =>
+			list(
+				new Request(
+					`http://test/api/audit-logs?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+				),
+			);
+		const first = await (await read()).json();
+		expect(first.items.map((item: { id: string }) => item.id)).toEqual([
+			get.id,
+		]);
+		expect(first.nextCursor).toBe(`${at.toISOString()}|${get.id}|${ORG}`);
+		expect(
+			(await read(`${at.toISOString()}|${get.id}|${older.id}`)).status,
+		).toBe(404);
+		rows.shift();
+		const second = await (await read(first.nextCursor)).json();
+		expect(second.items.map((item: { id: string }) => item.id)).toEqual([
+			write.id,
+		]);
+		const final = await (await read(second.nextCursor)).json();
+		expect(final.items.map((item: { id: string }) => item.id)).toEqual([
+			older.id,
+		]);
+		expect(final.nextCursor).toBeUndefined();
+		expect(findFirst).not.toHaveBeenCalled();
+		expect((await read(write.id)).status).toBe(200);
+		expect((await read(get.id)).status).toBe(404);
+		expect((await read(hidden.id)).status).toBe(404);
+		expect((await read(`bad-time|${get.id}`)).status).toBe(400);
+		expect(findMany).toHaveBeenCalledTimes(4);
+	});
 	it.each([
 		"//fixture.invalid/media/file.json?token=PRIVATE_AUDIT_FIXTURE",
 		"https://fixture.invalid/media?\nkey=PRIVATE_AUDIT_FIXTURE",
@@ -24,7 +82,7 @@ describe("GET /api/audit-logs", () => {
 		"https:/fixture:PRIVATE_AUDIT_FIXTURE'quote@fixture.invalid/picture",
 	])("withholds historical native HDR paths in audit records and diagnostic-only summaries", async (privatePath) => {
 		const path = "/encoding/encodings/encoder/input-streams/hdr10-plus",
-			error = "Could not read " + privatePath;
+			error = `Could not read ${privatePath}`;
 		const row = {
 			id: ID,
 			path,

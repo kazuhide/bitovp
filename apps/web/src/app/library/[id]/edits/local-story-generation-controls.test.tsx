@@ -37,7 +37,7 @@ const ids = {
 	analysis: "33333333-3333-4333-8333-333333333333",
 	task: "44444444-4444-4444-8444-444444444444",
 };
-const form = (available = true) => (
+const form = (available = true, asrCudaConfigured = false, hasAudio = true) => (
 	<GenerationControls
 		contentId={ids.content}
 		mediaVersionId={ids.media}
@@ -45,8 +45,9 @@ const form = (available = true) => (
 		targetDurationFrames={900}
 		disabled={false}
 		renderMode="DRAFT"
-		hasAudio
+		hasAudio={hasAudio}
 		localStoryAvailable={available}
+		asrCudaConfigured={asrCudaConfigured}
 	/>
 );
 beforeEach(() => {
@@ -69,6 +70,9 @@ it("defaults a configured project to a local story draft with an automatic appro
 	).toHaveValue("AUTO");
 	expect(
 		screen.queryByRole("textbox", { name: "Context to include" }),
+	).not.toBeInTheDocument();
+	expect(
+		screen.queryByRole("checkbox", { name: "Transcribe with CUDA" }),
 	).not.toBeInTheDocument();
 	expect(container.textContent).not.toMatch(/qwen|ollama|nvidia|rocm|gateway/i);
 	fireEvent.click(screen.getByRole("button", { name: "Association checked" }));
@@ -114,9 +118,49 @@ it.each([
 	});
 	expect(p).not.toHaveProperty("query");
 });
-it("clears the story approach when explicitly returning to metadata selection", async () => {
-	renderWithQuery(form());
+it("offers CUDA in Japanese while retaining CPU by default", () => {
+	renderWithQuery(form(true, true), "ja");
+	fireEvent.click(screen.getByText("字幕・構図・場面の設定"));
+	expect(
+		screen.getByRole("checkbox", { name: "CUDA で文字起こし" }),
+	).not.toBeChecked();
+});
+it("hides CUDA for sources without audio and requires opt-out if configuration disappears", async () => {
+	const view = renderWithQuery(form(true, true, false));
 	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	expect(
+		screen.queryByRole("checkbox", { name: "Transcribe with CUDA" }),
+	).not.toBeInTheDocument();
+	view.rerender(form(true, true));
+	fireEvent.click(
+		screen.getByRole("checkbox", { name: "Transcribe with CUDA" }),
+	);
+	view.rerender(form());
+	fireEvent.click(screen.getByRole("button", { name: "Association checked" }));
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		"CUDA transcription is unavailable",
+	);
+	expect(screen.getByRole("button", { name: "Create project" })).toBeDisabled();
+	const checked = screen.getByRole("checkbox", {
+		name: "Transcribe with CUDA",
+	});
+	expect(checked).toBeChecked();
+	fireEvent.click(checked);
+	expect(
+		screen.queryByRole("checkbox", { name: "Transcribe with CUDA" }),
+	).not.toBeInTheDocument();
+	fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+	await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
+	expect(
+		JSON.parse(mocks.api.mock.calls[0]?.[1].body).parameters,
+	).not.toHaveProperty("asrBackend");
+});
+it("clears the story approach and CUDA choice when explicitly returning to metadata selection", async () => {
+	renderWithQuery(form(true, true));
+	fireEvent.click(screen.getByText("Caption, framing and scene settings"));
+	fireEvent.click(
+		screen.getByRole("checkbox", { name: "Transcribe with CUDA" }),
+	);
 	fireEvent.change(screen.getByRole("combobox", { name: "Editing approach" }), {
 		target: { value: "THEME" },
 	});
@@ -131,6 +175,7 @@ it("clears the story approach when explicitly returning to metadata selection", 
 	await waitFor(() => expect(mocks.api).toHaveBeenCalledOnce());
 	const p = JSON.parse(mocks.api.mock.calls[0]?.[1].body).parameters;
 	expect(p.policy).toBe("AUTO");
+	expect(p).not.toHaveProperty("asrBackend");
 	expect(p).not.toHaveProperty("storyMode");
 });
 it("keeps speech language editable for story analysis with captions turned off", () => {

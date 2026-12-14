@@ -15,6 +15,7 @@ import type { AutomaticEditingContext } from "@/lib/library-editing";
 export type AutomaticEditingOutput = {
 	key: string;
 	kind: "MP4" | "HLS";
+	expectedAccountName?: string;
 	credentialId: string;
 	bucket: string;
 	path: string;
@@ -82,6 +83,8 @@ export async function resolveAutomaticEditingContext(input: {
 		return outputs.find(
 			(output) =>
 				output.credentialId === storage.data.source.credentialId &&
+				output.expectedAccountName ===
+					storage.data.source.expectedAccountName &&
 				output.bucket === storage.data.source.bucket &&
 				output.path === storage.data.source.key,
 		);

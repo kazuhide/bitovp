@@ -72,17 +72,13 @@ export const STATUS_TONE: Record<JobStatus, "neutral" | "ok" | "error"> = {
 };
 
 /**
- * In-flight statuses: the orchestrator owns the row (QUEUED waiting to start,
- * RUNNING mid-execution). Shared single source of truth so the DELETE/bulk
- * routes' 409 guards, the runtime actions' `requireActive` gate and the UI's
- * disabled sets can't drift (mirrors isActiveChannelStatus /
- * isActiveFeederStatus).
- *
- * AWAITING_QC is deliberately NOT active: the orchestrator's queue job has
- * completed and nothing owns the row while it waits, so delete/cancel guards
- * must not treat it as in-flight ( PR2 — cancel-while-awaiting is
- * PR4 scope alongside the override).
+ * Runtime cancellation applies while the orchestrator owns the job.
  */
 export function isActiveJobStatus(status: JobStatus): boolean {
 	return status === "QUEUED" || status === "RUNNING";
+}
+
+/** The QC worker may be done scoring while delivery still needs its result. */
+export function isJobDeletionBlocked(status: JobStatus): boolean {
+	return isActiveJobStatus(status) || status === "AWAITING_QC";
 }

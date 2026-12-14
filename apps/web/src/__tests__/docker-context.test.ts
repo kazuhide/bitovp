@@ -32,7 +32,9 @@ describe("security maintenance images", () => {
 	it("pins the same patched Node 24 base by digest for Web and Worker", () => {
 		const bases = ["Dockerfile", "Dockerfile.web"].map(
 			(file) =>
-				readFileSync(join(root, file), "utf8").match(/^FROM (\S+)$/m)?.[1],
+				readFileSync(join(root, file), "utf8").match(
+					file === "Dockerfile" ? /^FROM (\S+)$/m : /^FROM (\S+) AS web-base$/m,
+				)?.[1],
 		);
 		expect(bases[0]).toMatch(
 			/^node:24\.\d+\.\d+-bookworm-slim@sha256:[a-f0-9]{64}$/,
@@ -42,6 +44,29 @@ describe("security maintenance images", () => {
 		const minor = Number(version?.[1]);
 		const patch = Number(version?.[2]);
 		expect(minor > 22 || (minor === 22 && patch >= 1)).toBe(true);
+	});
+
+	it("ships only the production web workspace and compiled output", () => {
+		const source = readFileSync(join(root, "Dockerfile.web"), "utf8");
+		const [build, runtime] = source.split(
+			"FROM web-manifests AS web-runtime\n",
+		);
+		expect(build).toContain("FROM web-base AS web-manifests");
+		expect(build).toContain("FROM web-manifests AS web-build");
+		expect(build).toContain("rm -rf apps/web/.next/cache");
+		expect(runtime).toContain(
+			'pnpm install --prod --ignore-scripts --frozen-lockfile --filter "@bitovp/web..."',
+		);
+		expect(runtime).not.toContain("COPY . .");
+		for (const path of ["apps/web/.next", "packages/db/generated/client"]) {
+			expect(runtime).toContain(`COPY --from=web-build /app/${path}/ ${path}/`);
+		}
+		const web = JSON.parse(
+			readFileSync(join(root, "apps/web/package.json"), "utf8"),
+		);
+		for (const tool of ["tsx", "typescript"])
+			expect(web.dependencies[tool]).toBeDefined();
+		expect(runtime).toContain("USER node\nRUN --network=none");
 	});
 
 	it.each([
@@ -116,28 +141,28 @@ describe("security maintenance images", () => {
 			join(root, ".github/workflows", file),
 			"utf8",
 		);
-		const installs =
-			workflow.match(/pnpm install --frozen-lockfile/g)?.length ?? 0;
 		expect(workflow).not.toContain("pnpm/action-setup");
-		expect(installs).toBeGreaterThan(0);
-		expect(
-			workflow.match(/corepack enable\n\s+corepack install\n/g)?.length,
-		).toBe(installs);
-		expect(
-			workflow.match(/mktemp -d "\$RUNNER_TEMP\/corepack-bitovp\.XXXXXX"/g)
-				?.length,
-		).toBe(installs);
-		expect(
-			workflow.match(
-				/printf 'COREPACK_HOME=%s\\n' "\$COREPACK_HOME" >> "\$GITHUB_ENV"/g,
-			)?.length,
-		).toBe(installs);
+		expect(workflow).not.toContain("actions/setup-node@");
+		expect(workflow).toContain("uses: ./.github/actions/setup-workspace");
+		const setup = readFileSync(
+			join(root, ".github/actions/setup-workspace/action.yml"),
+			"utf8",
+		);
+		expect(setup).toMatch(/corepack enable\n\s+corepack install\n/);
+		expect(setup).toContain('mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX"');
+		expect(setup).toContain(
+			`printf 'COREPACK_HOME=%s\\n' "$COREPACK_HOME" >> "$GITHUB_ENV"`,
+		);
+		expect(setup).toContain("workspace) pnpm install --frozen-lockfile ;;");
 	});
 
 	it("exports the source archive directory separately from the package-manager cache", () => {
 		const workflow = readFileSync(
 			join(root, ".github/workflows/installed-gui.yml"),
 			"utf8",
+		);
+		expect(workflow).toMatch(
+			/setup-workspace\n\s+with:\n\s+directory: \$\{\{ env\.BITOVP_ARCHIVE_DIR \}\}/,
 		);
 		expect(workflow).toContain('git archive HEAD | tar -x -C "$archive_dir"');
 		expect(workflow).toContain('test ! -e "$archive_dir/.git"');

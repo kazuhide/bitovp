@@ -64,7 +64,7 @@ describe("createHandlers", () => {
 			acknowledged: true,
 			queue: "orchestrator",
 		});
-		expect(d.orchestrate).toHaveBeenCalledWith({ encodingJobId: "x" });
+		expect(d.orchestrate).toHaveBeenCalledWith({ encodingJobId: "x" }, job.id);
 	});
 
 	it("keeps a lease-held delivery pending past the attempt lease instead of acknowledging it", async () => {
@@ -144,6 +144,7 @@ describe("createHandlers", () => {
 		"MISSING",
 		"AWAITING_QC",
 		"LEASE_LOST",
+		"STALE_DELIVERY",
 	])("acknowledges %s without delaying it", async (status) => {
 		const d = deps();
 		d.orchestrate.mockResolvedValue({ status });

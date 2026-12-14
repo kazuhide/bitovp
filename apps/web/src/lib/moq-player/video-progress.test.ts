@@ -224,3 +224,75 @@ describe("MoQ telemetry publication cadence", () => {
 		expect(statistics).toHaveBeenCalledOnce();
 	});
 });
+
+it("clears native continuity on a visibility, playback or surface change without needing stage collection", async () => {
+	vi.useFakeTimers();
+	const host = document.createElement("div");
+	let count = 0;
+	function surface() {
+		const video = document.createElement("video");
+		Object.defineProperties(video, {
+			videoWidth: { value: 640 },
+			videoHeight: { value: 360 },
+			paused: { value: false },
+		});
+		Object.assign(video, {
+			getVideoPlaybackQuality: () => ({
+				totalVideoFrames: count,
+				droppedVideoFrames: 0,
+			}),
+		});
+		return video;
+	}
+	let video = surface();
+	host.append(video);
+	const visibility = vi
+		.spyOn(document, "visibilityState", "get")
+		.mockReturnValue("visible");
+	const statistics = vi.fn();
+	const observer = observeMoqVideo(host, vi.fn(), vi.fn(), {
+		startedAt: performance.now(),
+		onStatistics: statistics,
+		source: () => undefined,
+	});
+	const emit = () => {
+		video.currentTime = ++count / 3;
+		video.dispatchEvent(new Event("timeupdate"));
+	};
+	const snapshot = () => statistics.mock.calls.at(-1)?.[0].continuity;
+	try {
+		emit();
+		vi.advanceTimersByTime(500);
+		emit();
+		vi.advanceTimersByTime(500);
+		expect(snapshot()).toMatchObject({
+			basis: "rendered",
+			currentMs: 500,
+			interruptions: 0,
+		});
+		visibility.mockReturnValue("hidden");
+		document.dispatchEvent(new Event("visibilitychange"));
+		emit();
+		vi.advanceTimersByTime(1000);
+		expect(snapshot()).toMatchObject({ currentMs: null, interruptions: 1 });
+		visibility.mockReturnValue("visible");
+		document.dispatchEvent(new Event("visibilitychange"));
+		emit();
+		vi.advanceTimersByTime(500);
+		emit();
+		video.dispatchEvent(new Event("pause"));
+		vi.advanceTimersByTime(500);
+		expect(snapshot()).toMatchObject({ currentMs: null, interruptions: 2 });
+		emit();
+		vi.advanceTimersByTime(500);
+		emit();
+		video = surface();
+		host.replaceChildren(video);
+		await Promise.resolve();
+		vi.advanceTimersByTime(500);
+		expect(snapshot()).toMatchObject({ currentMs: null, interruptions: 3 });
+	} finally {
+		observer.disposeSurface();
+		visibility.mockRestore();
+	}
+});

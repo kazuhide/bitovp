@@ -22,13 +22,16 @@ vi.mock("@bitovp/core", async (importOriginal) => ({
 }));
 vi.mock("@bitovp/db", () => ({
 	createPrismaClient: () => ({
+		$transaction(run: (tx: unknown) => unknown) {
+			return run(this);
+		},
 		encodingJob: { findMany: ports.jobs },
 		$disconnect: ports.disconnect,
 	}),
 	createCredentialStore: () => ({
 		list: ports.credentials,
 		get: ports.credential,
-		revealSecret: ports.reveal,
+		revealVersioned: ports.reveal,
 	}),
 }));
 vi.mock("@bitovp/storage", () => ({
@@ -38,6 +41,8 @@ vi.mock("./adapters", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./adapters")>()),
 	probeFile: async () => ({ durationSec: 9, fps: 30, nbFrames: 270 }),
 }));
+
+const updatedAt = new Date("2026-06-01T12:00:00Z");
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -89,6 +94,7 @@ describe("verify job on a saved S3 role-based VOD", () => {
 		const observer = {
 			id: "00000000-0000-4000-8000-000000000003",
 			label: "verify-reader",
+			updatedAt,
 			provider: "AWS_S3",
 			config: { region: "ap-northeast-1" },
 		};
@@ -125,7 +131,12 @@ describe("verify job on a saved S3 role-based VOD", () => {
 			id === observer.id ? observer : null,
 		);
 		const secret = { accessKeyId: "test", secretAccessKey: "test" };
-		ports.reveal.mockResolvedValue(JSON.stringify(secret));
+		ports.reveal.mockResolvedValue({
+			id: observer.id,
+			provider: observer.provider,
+			updatedAt,
+			secret: JSON.stringify(secret),
+		});
 		const manifestKey = "output/fixed-bitrate-hls-on-aws-role/stream.m3u8";
 		const listObjects = vi.fn(async () => ({
 			objects: [{ key: manifestKey, size: 60 }],
@@ -283,14 +294,21 @@ it.each([
 		candidate === readerId && copy !== "deleted-primary-credential"
 			? {
 					id: readerId,
+					updatedAt,
 					provider: "AWS_S3",
 					config: { region: "ap-northeast-1" },
 				}
 			: null,
 	);
-	ports.reveal.mockResolvedValue(
-		JSON.stringify({ accessKeyId: "fixture", secretAccessKey: "fixture" }),
-	);
+	ports.reveal.mockResolvedValue({
+		id: readerId,
+		provider: "AWS_S3",
+		updatedAt,
+		secret: JSON.stringify({
+			accessKeyId: "fixture",
+			secretAccessKey: "fixture",
+		}),
+	});
 	const healthyCopy = copy === "present" || copy === "sftp" || deletedMirror;
 	const segmentKey = "job/encrypted/seg_0.ts";
 	const objects = new Map([
@@ -386,4 +404,107 @@ it.each([
 	} else {
 		expect(exitCodeFor(report)).toEqual({ code: 1 });
 	}
+});
+
+describe("verify job on an account-bound Azure VOD", () => {
+	it.each([
+		{ target: "input", change: "account" },
+		{ target: "input", change: "provider" },
+		{ target: "output", change: "account" },
+		{ target: "output", change: "provider" },
+		{ target: "input", change: "missing" },
+		{ target: "output", change: "missing" },
+		{ target: "input", change: "rotated-provider" },
+		{ target: "input", change: "rotated-version" },
+		{ target: "output", change: "rotated-provider" },
+		{ target: "output", change: "rotated-version" },
+		{ target: "neither", change: "unchanged" },
+	])("binds $target to the saved account before opening the browser ($change)", async ({
+		target,
+		change,
+	}) => {
+		const plan = JSON.parse(
+			readFileSync(
+				join(
+					import.meta.dirname,
+					"../../../../packages/core/src/plan/__fixtures__/mp4-muxed-av-progressive.plan.json",
+				),
+				"utf8",
+			),
+		);
+		const id = "88888888-8888-4888-8888-888888888888";
+		const input = "00000000-0000-4000-8000-000000000003";
+		const output = "00000000-0000-4000-8000-000000000004";
+		const storage = {
+			kind: "AZURE",
+			container: "media",
+			expectedAccountName: "original",
+		};
+		plan.inputs = [{ ...storage, key: "main", credentialId: input }];
+		plan.outputs = [{ ...storage, key: "origin", credentialId: output }];
+		ports.jobs.mockResolvedValue([
+			{ id, name: plan.name, status: "FINISHED", plan, createdAt: new Date() },
+		]);
+		const mismatch =
+			target === "input" ? input : target === "output" ? output : undefined;
+		ports.credential.mockImplementation(async (key: string) =>
+			key === mismatch && change === "missing"
+				? null
+				: {
+						id: key,
+						updatedAt,
+						provider:
+							key === mismatch && change === "provider"
+								? "AWS_S3"
+								: "AZURE_BLOB",
+						config: {
+							accountName:
+								key === mismatch && change === "account" ? "other" : "original",
+						},
+					},
+		);
+		ports.reveal.mockImplementation(async (key: string) => ({
+			id: key,
+			provider:
+				key === mismatch && change === "rotated-provider"
+					? "AWS_S3"
+					: "AZURE_BLOB",
+			updatedAt:
+				key === mismatch && change === "rotated-version"
+					? new Date(updatedAt.getTime() + 1)
+					: updatedAt,
+			secret: "{}",
+		}));
+		const read = vi.fn(async () => Readable.from(["fixture"]));
+		ports.browser.mockReturnValue({ getObject: read });
+		const inspect = vi
+			.spyOn(engine, "verifyArtefacts")
+			.mockImplementation(async (expected) =>
+				new engine.ReportBuilder().build(expected.planName),
+			);
+		const result = verifyJob({
+			prisma: createPrismaClient(),
+			ffprobePath: "ffprobe",
+			jobIdPrefix: id,
+		});
+		if (mismatch) {
+			if (change.startsWith("rotated-")) {
+				await expect(result).rejects.toThrow(
+					"Storage credential changed during lookup",
+				);
+				expect(ports.reveal).toHaveBeenCalledWith(mismatch);
+			} else {
+				await expect(result).rejects.toThrow("Azure verification account");
+				expect(ports.reveal).not.toHaveBeenCalledWith(mismatch);
+			}
+			expect(ports.browser).toHaveBeenCalledTimes(target === "input" ? 1 : 0);
+			expect(read).not.toHaveBeenCalled();
+			expect(inspect).not.toHaveBeenCalled();
+		} else {
+			await expect(result).resolves.toMatchObject({ jobId: id });
+			expect(ports.browser).toHaveBeenCalledTimes(2);
+			expect(read).toHaveBeenCalledTimes(1);
+			expect(inspect).toHaveBeenCalledTimes(1);
+		}
+	});
 });

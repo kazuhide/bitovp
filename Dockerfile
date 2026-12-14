@@ -330,8 +330,8 @@ RUN apt-get update \
 		ca-certificates \
 		libstdc++6 \
 		fontconfig \
-		mediainfo=23.04-1 \
-		libmediainfo0v5=23.04+dfsg-1 \
+		'mediainfo=23.04-*' \
+		'libmediainfo0v5=23.04+dfsg-*' \
 	&& /usr/bin/mediainfo --Version \
 	&& /usr/local/bin/bitovp-file-qc-mediainfo --Version \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
@@ -416,6 +416,8 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
 
 RUN pnpm --filter @bitovp/db run build
 
+ENV FILE_QC_WORKDIR=/file-qc-scratch
+RUN install -d -m 0700 -o node -g node /file-qc-scratch
 RUN mkdir -p /vod-input-previews && chown node:node /vod-input-previews && chmod 0700 /vod-input-previews
 
 USER node

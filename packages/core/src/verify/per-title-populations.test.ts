@@ -4,6 +4,11 @@ import {
 	PER_TITLE_SCHEMA_VERSION,
 	type PerTitleResultsSnapshot,
 } from "../plan/per-title-results";
+import { encodingPlanSchema } from "../plan/schema";
+import { validatePlan } from "../plan/validate";
+import { perTitleRungsFromSnapshot } from "../vmaf/per-title-population";
+import { enumerateBandingQcTargets, enumerateQcTargets } from "../vmaf/targets";
+import { compileExpectedArtefacts } from "./expected";
 import { perTitleActualPopulations } from "./per-title-actual";
 
 type ResultStream = PerTitleResultsSnapshot["streams"][number];
@@ -63,6 +68,364 @@ const qc = (
 });
 
 describe("perTitleActualPopulations", () => {
+	const providers = { origin: "provider-origin" };
+	const plan = encodingPlanSchema.parse({
+		planVersion: 1,
+		name: "QC population",
+		bitmovin: {},
+		generation: { timing: "POST_ENCODING" },
+		inputs: [
+			{
+				key: "main",
+				kind: "S3",
+				bucket: "input",
+				credentialId: "00000000-0000-4000-8000-000000000001",
+			},
+		],
+		outputs: [
+			{
+				key: "origin",
+				kind: "S3",
+				bucket: "output",
+				credentialId: "00000000-0000-4000-8000-000000000002",
+			},
+		],
+		ingest: [
+			{
+				key: "video",
+				inputKey: "main",
+				inputPath: "input.mp4",
+				selectionMode: "VIDEO_RELATIVE",
+			},
+		],
+		renditions: [
+			{
+				key: "vpt",
+				ingestKey: "video",
+				codec: "H264",
+				mode: "PER_TITLE_TEMPLATE",
+				height: null,
+				bitrate: null,
+			},
+		],
+		muxings: [
+			{
+				kind: "MP4",
+				key: "video",
+				streamKey: "vpt",
+				filename: "delivery.mp4",
+				destination: { outputKey: "origin", path: "media/{bitrate}/qc" },
+			},
+		],
+		qc: { vmaf: true, mirrorPath: "analysis/{height}/{bitrate}" },
+	});
+	const measured = (id: string, bitrate: number) =>
+		result(id, "vpt", [
+			qc(`${id}-delivery`, "delivery.mp4", "", [
+				output("provider-origin", `media/${bitrate}/qc/`),
+			]),
+			qc(`${id}-mirror`, "vpt.mp4", "", [
+				output("provider-origin", `analysis/360/${bitrate}/qc/`),
+			]),
+		]);
+
+	it.each([
+		["{height}p", "360p", "720p"],
+		["{width}w", "640w", "1280w"],
+	] as const)("uses the same fixed %s to prove delivery disjointness, select the QC mirror and verify its variant", (variable, mine, other) => {
+		const fixed = (delivery: string) =>
+			encodingPlanSchema.parse({
+				...plan,
+				renditions: [
+					{
+						...plan.renditions[0],
+						mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+						height: 360,
+						width: 640,
+					},
+				],
+				perTitle: {
+					h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+				},
+				muxings: [
+					{
+						...plan.muxings[0],
+						filename: "vpt.mp4",
+						destination: {
+							outputKey: "origin",
+							path: `media/${delivery}/{bitrate}/qc`,
+						},
+					},
+				],
+				qc: {
+					vmaf: true,
+					banding: true,
+					mirrorPath: `media/${variable}/{bitrate}`,
+				},
+			});
+		const source = fixed(other);
+		expect(
+			validatePlan(source).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		expect(validatePlan(fixed(mine))).toContainEqual(
+			expect.objectContaining({ code: "PLAN_QC_MIRROR_OUTPUT_COLLISION" }),
+		);
+		const delivery = qc("delivery", "vpt.mp4", "", [
+			output("provider-origin", `media/${other}/150000/qc/`),
+		]);
+		const mirror = qc("mirror", "vpt.mp4", "", [
+			output("provider-origin", `media/${mine}/150000/qc/`),
+		]);
+		const full = snapshot([result("s1", "vpt", [delivery, mirror])]);
+		const missing = snapshot([result("s1", "vpt", [delivery])]);
+		const targets = [
+			...enumerateQcTargets(source),
+			...enumerateBandingQcTargets(source),
+		];
+		expect(targets).toHaveLength(2);
+		for (const target of targets) {
+			const selected = { ...target, providerOutputId: "provider-origin" };
+			expect(perTitleRungsFromSnapshot(full, selected)).toMatchObject([
+				{ variant: `${mine}/150000`, providerResult: { muxingId: "mirror" } },
+			]);
+			expect(perTitleRungsFromSnapshot(missing, selected)).toMatchObject([
+				{ missing: true },
+			]);
+		}
+		expect(compileExpectedArtefacts(source).qc?.mirrors[0]?.dir.pattern).toBe(
+			`media/${mine}/{bitrate}/qc/`,
+		);
+		expect(
+			perTitleActualPopulations(
+				{ origin: "step", snapshot: full },
+				source,
+				providers,
+			),
+		).toMatchObject({
+			status: "complete",
+			qc: [{ variant: `${mine}/150000`, mirrors: [{ muxingId: "mirror" }] }],
+			deliveryMuxings: [{ muxingId: "delivery" }],
+		});
+		expect(
+			perTitleActualPopulations(
+				{ origin: "step", snapshot: missing },
+				source,
+				providers,
+			),
+		).toMatchObject({
+			status: "complete",
+			qc: [{ mirrors: [] }],
+			deliveryMuxings: [{ muxingId: "delivery" }],
+		});
+	});
+
+	it.each([
+		["{bitrate}/100000", "200000/{bitrate}", "200000/100000"],
+		["200000/{bitrate}", "{bitrate}/100000", "200000/100000"],
+		["{bitrate}", "{uuid}", "200000"],
+		["{uuid}", "{bitrate}", "200000"],
+	])("cannot verify a legacy delivery %s through an overlapping QC template %s", (delivery, mirror, resolved) => {
+		const source = encodingPlanSchema.parse({
+			...plan,
+			renditions: [
+				{
+					...plan.renditions[0],
+					mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+					height: 360,
+				},
+			],
+			perTitle: {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			},
+			muxings: [
+				{
+					...plan.muxings[0],
+					filename: "vpt.mp4",
+					destination: { outputKey: "origin", path: `media/${delivery}/qc` },
+				},
+			],
+			qc: { vmaf: true, mirrorPath: `media/${mirror}` },
+		});
+		const lone = qc("delivery", "vpt.mp4", "", [
+			output("provider-origin", `media/${resolved}/qc/`),
+		]);
+		const capture = snapshot([result("s1", "vpt", [lone])]);
+		expect(
+			perTitleActualPopulations(
+				{ origin: "step", snapshot: capture },
+				source,
+				providers,
+			),
+		).toMatchObject({
+			status: "incomplete",
+			reason: expect.stringMatching(/ambiguous QC mirror/i),
+		});
+	});
+
+	it("keeps a delivery MP4 on another provider output when it shares the exact QC key", () => {
+		const source = encodingPlanSchema.parse({
+			...plan,
+			outputs: [
+				...plan.outputs,
+				{ ...plan.outputs[0], key: "delivery", bucket: "other-output" },
+			],
+			muxings: [
+				...plan.muxings,
+				{
+					...plan.muxings[0],
+					key: "other",
+					filename: "vpt.mp4",
+					destination: {
+						outputKey: "delivery",
+						path: "analysis/{height}/{bitrate}/qc",
+					},
+				},
+			],
+		});
+		expect(
+			validatePlan(source).filter(
+				(issue) => issue.code === "PLAN_QC_MIRROR_OUTPUT_COLLISION",
+			),
+		).toEqual([]);
+		const path = "analysis/360/150000/qc/";
+		const delivery = qc("delivery", "vpt.mp4", "", [
+			output("provider-delivery", path),
+		]);
+		const mirror = qc("mirror", "vpt.mp4", "", [
+			output("provider-origin", path),
+		]);
+		const view = {
+			origin: "step" as const,
+			snapshot: snapshot([result("s1", "vpt", [delivery, mirror])]),
+		};
+		const bound = { ...providers, delivery: "provider-delivery" };
+		expect(perTitleActualPopulations(view, source, bound)).toMatchObject({
+			status: "complete",
+			qc: [{ mirrors: [{ muxingId: "mirror", outputId: "provider-origin" }] }],
+			deliveryMuxings: [
+				{ muxingId: "delivery", legs: [{ outputId: "provider-delivery" }] },
+			],
+		});
+		for (const ids of [{}, { ...bound, origin: "provider-delivery" }]) {
+			expect(perTitleActualPopulations(view, source, ids)).toMatchObject({
+				status: "incomplete",
+				reason: expect.stringMatching(/provider output identity/),
+			});
+		}
+		const missing = {
+			...view,
+			snapshot: snapshot([result("s1", "vpt", [delivery])]),
+		};
+		expect(perTitleActualPopulations(missing, source, bound)).toMatchObject({
+			qc: [{ mirrors: [] }],
+			deliveryMuxings: [{ muxingId: "delivery" }],
+		});
+	});
+	it("keeps clear and encrypted delivery legs separate from planned primary and copy outputs", () => {
+		const source = encodingPlanSchema.parse({
+			...plan,
+			outputs: [
+				...plan.outputs,
+				{ ...plan.outputs[0], key: "copy", bucket: "other-bucket" },
+			],
+			deliveryMirrors: [{ outputKey: "copy" }],
+		});
+		const path = "analysis/360/150000/qc/";
+		const mirror = {
+			...qc("mirror", "vpt.mp4", "", [
+				output("provider-copy", path),
+				output("provider-other", path),
+				output("provider-origin", path),
+			]),
+			drm: [
+				{
+					drmId: "drm",
+					drmType: "CENC",
+					outputs: [output("provider-origin", path)],
+				},
+			],
+		};
+		const view = {
+			origin: "step" as const,
+			snapshot: snapshot([result("s1", "vpt", [mirror])]),
+		};
+		expect(
+			perTitleActualPopulations(view, source, {
+				...providers,
+				copy: "provider-copy",
+			}),
+		).toMatchObject({
+			status: "complete",
+			qc: [
+				{
+					mirrors: [
+						{ outputId: "provider-copy" },
+						{ outputId: "provider-origin" },
+					],
+				},
+			],
+			deliveryMuxings: [
+				{
+					muxingId: "mirror",
+					legs: [
+						{ outputId: "provider-other" },
+						{ outputId: "provider-origin", drmId: "drm" },
+					],
+				},
+			],
+		});
+		expect(perTitleActualPopulations(view, source, providers)).toMatchObject({
+			status: "incomplete",
+		});
+	});
+	it("identifies QC-only templates without delivery muxings", () => {
+		const expected = compileExpectedArtefacts(
+			encodingPlanSchema.parse({ ...plan, qc: { ...plan.qc, only: true } }),
+		);
+		expect(expected.muxings).toEqual([]);
+		expect(expected.qc?.perTitleRenditionKeys).toEqual(["vpt"]);
+	});
+	it("joins same-height QC scores to the same multi-directory RESULT variants while keeping delivery under qc separate", () => {
+		const capture = snapshot([measured("s1", 150000), measured("s2", 240000)]);
+		const [target] = enumerateQcTargets(plan);
+		if (!target) throw Error("missing target");
+		const scored = perTitleRungsFromSnapshot(capture, {
+			...target,
+			providerOutputId: "provider-origin",
+		});
+		const actual = perTitleActualPopulations(
+			{ origin: "step", snapshot: capture },
+			plan,
+			providers,
+		);
+		if (actual.status !== "complete") throw Error(actual.reason);
+		expect(scored.map((r) => r.variant)).toEqual(["360/150000", "360/240000"]);
+		expect(actual.qc.map((unit) => unit.variant)).toEqual(
+			scored.map((r) => r.variant),
+		);
+		expect(
+			actual.qc.map((unit) => unit.mirrors.map((m) => m.muxingId)),
+		).toEqual([["s1-mirror"], ["s2-mirror"]]);
+		expect(actual.deliveryMuxings.map((m) => m.muxingId)).toEqual([
+			"s1-delivery",
+			"s2-delivery",
+		]);
+	});
+
+	it("cannot verify two RESULTs that wrote the same QC object", () => {
+		const capture = snapshot([measured("s1", 150000), measured("s2", 150000)]);
+		expect(
+			perTitleActualPopulations(
+				{ origin: "step", snapshot: capture },
+				plan,
+				providers,
+			),
+		).toMatchObject({
+			status: "incomplete",
+			reason: expect.stringMatching(/ambiguous/i),
+		});
+	});
+
 	it("retains sanitized RESULT codec parameters and prefers applied dimensions", () => {
 		const actual = perTitleActualPopulations({
 			origin: "step",

@@ -263,6 +263,13 @@ export const resetPreviewResponseSchema = z
 		confirmation: z.literal("RESET"),
 		selectionBlocked: z.boolean().optional(),
 		fileQcWorkActive: z.literal(true).optional(),
+		selectionBlocker: z
+			.enum([
+				"VMAF_REPORT_REQUIRED",
+				"VMAF_MEASUREMENT_ACTIVE",
+				"WATCH_S3_HANDOFF_PENDING",
+			])
+			.optional(),
 	})
 	.strict();
 

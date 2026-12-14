@@ -9,7 +9,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { s3WatchWebhookPath } from "@/lib/watch/s3-events";
+import { watchWebhookPath } from "@/lib/watch/cloud-events";
 
 const bodySchema = z.strictObject({ rotate: z.boolean().default(false) });
 
@@ -32,14 +32,14 @@ export async function POST(
 		)
 			return jsonError(
 				403,
-				"Open watch folder settings to issue an S3 event token",
+				"Open watch folder settings to issue an event token",
 			);
 
 		const token = randomBytes(32).toString("base64url");
 		const [rule] = await prisma.watchRule.updateManyAndReturn({
 			where: {
 				id,
-				triggerMode: "AWS_S3_EVENT",
+				triggerMode: { not: "POLL" },
 				s3EventTokenHash: parsed.data.rotate ? { not: null } : null,
 			},
 			data: {
@@ -49,7 +49,7 @@ export async function POST(
 		});
 		if (!rule) {
 			const exists = await prisma.watchRule.findFirst({
-				where: { id, triggerMode: "AWS_S3_EVENT" },
+				where: { id, triggerMode: { not: "POLL" } },
 				select: { id: true },
 			});
 			return exists
@@ -60,7 +60,7 @@ export async function POST(
 				: jsonError(404, "Not found");
 		}
 		return NextResponse.json(
-			{ webhookPath: s3WatchWebhookPath(rule.organizationId, id), token },
+			{ webhookPath: watchWebhookPath(rule.organizationId, id), token },
 			{ status: 201, headers: { "cache-control": "private, no-store" } },
 		);
 	} catch (error) {

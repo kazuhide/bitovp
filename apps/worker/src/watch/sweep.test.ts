@@ -1,11 +1,18 @@
 import type { SubmitOutcome } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { projectSelected } from "@bitovp/db";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ListObjectsInput, ListObjectsResult } from "@bitovp/storage";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runInOrganization } from "../tenant/scope";
+import { createSweepCoordinator } from "../tenant/sweep-coordinator";
+import { listWatchPage, WATCH_PAGE_TIMEOUT_MS } from "./list-page";
 import {
 	claimStableWatchObjects,
+	createWatchEncodingJob,
 	createWatchSweep,
+	markWatchEnqueueFailed,
 	type WatchListedObject,
+	type WatchSweepDeps,
 } from "./sweep";
 
 /**
@@ -35,6 +42,7 @@ type ObjectRow = {
 };
 
 type RuleRow = {
+	azureAccountName?: string;
 	id: string;
 	name: string;
 	credentialId: string;
@@ -112,22 +120,32 @@ function makeRule(over: Partial<RuleRow> = {}): RuleRow {
 function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 	let nextId = 0;
 	const jobStatuses = new Map<string, string>();
+	const measurements = new Map<string, string>();
 	let transactionTail = Promise.resolve();
 	const store = {
 		rules,
 		objects,
 		jobStatuses,
+		measurements,
 		prisma: {
 			$queryRaw: vi.fn(async (_sql: TemplateStringsArray, ruleId: string) =>
-				rules
-					.filter(
-						(rule) =>
-							rule.id === ruleId && rule.triggerMode === "POLL" && rule.enabled,
-					)
-					.map((rule) => ({
-						id: rule.id,
-						maxConcurrentJobs: rule.maxConcurrentJobs,
-					})),
+				_sql.join("").includes('FROM "WatchedObject" AS src')
+					? [{ prefix: ruleId }]
+					: _sql.join("").includes('FROM "WatchedObject" AS peer')
+						? []
+						: _sql.join("").includes("FOR UPDATE OF rule")
+							? [{ id: rules[0]?.id }]
+							: rules
+									.filter(
+										(rule) =>
+											rule.id === ruleId &&
+											rule.triggerMode === "POLL" &&
+											rule.enabled,
+									)
+									.map((rule) => ({
+										id: rule.id,
+										maxConcurrentJobs: rule.maxConcurrentJobs,
+									})),
 			),
 			$transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {
 				const previous = transactionTail;
@@ -264,42 +282,27 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 					},
 				),
 				findFirst: vi.fn(
-					async (args: {
-						where: {
-							watchRuleId: string;
-							objectKey: string;
-							state: string;
-							OR: (
-								| { encodingJobId: null }
-								| { encodingJob: { is: { status: { in: string[] } } } }
-							)[];
-						};
-					}) => {
-						const hit = store.objects.find((row) => {
-							if (
-								row.watchRuleId !== args.where.watchRuleId ||
-								row.objectKey !== args.where.objectKey ||
-								row.state !== args.where.state
-							) {
-								return false;
-							}
-							return args.where.OR.some((branch) =>
-								"encodingJobId" in branch
-									? row.encodingJobId === null
-									: row.encodingJobId !== null &&
-										branch.encodingJob.is.status.in.includes(
-											jobStatuses.get(row.encodingJobId) ?? "",
-										),
-							);
-						});
-						return hit ? { id: hit.id } : null;
-					},
+					async (_args: {
+						where: Record<string, unknown>;
+					}): Promise<{ id: string } | null> => null,
 				),
 				findMany: vi.fn(
 					async (args: {
 						where: {
 							watchRuleId?: string;
-							state: string;
+							state?: string | { in: string[] };
+							encodingJob?: {
+								is: {
+									vmafJobs: {
+										some: { mode: string; status: { in: string[] } };
+									};
+								};
+							};
+							OR?: (
+								| { state: string; encodingJobId: null }
+								| { encodingJob: { is: { status: { in: string[] } } } }
+							)[];
+							objectKey?: { notIn: string[] };
 							encodingJobId?: string | null;
 							updatedAt?: { lt: Date };
 						};
@@ -310,7 +313,27 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 								(row) =>
 									(args.where.watchRuleId === undefined ||
 										row.watchRuleId === args.where.watchRuleId) &&
-									row.state === args.where.state &&
+									(!args.where.encodingJob ||
+										(row.encodingJobId !== null &&
+											args.where.encodingJob.is.vmafJobs.some.mode === "VOD" &&
+											args.where.encodingJob.is.vmafJobs.some.status.in.includes(
+												measurements.get(row.encodingJobId) ?? "",
+											))) &&
+									(args.where.state === undefined ||
+										(typeof args.where.state === "string"
+											? row.state === args.where.state
+											: args.where.state.in.includes(row.state))) &&
+									!args.where.objectKey?.notIn.includes(row.objectKey) &&
+									(!args.where.OR ||
+										args.where.OR.some((branch) =>
+											"encodingJobId" in branch
+												? row.encodingJobId === null &&
+													branch.state === row.state
+												: row.encodingJobId !== null &&
+													branch.encodingJob.is.status.in.includes(
+														jobStatuses.get(row.encodingJobId) ?? "",
+													),
+										)) &&
 									(!("encodingJobId" in args.where) ||
 										row.encodingJobId === args.where.encodingJobId) &&
 									(args.where.updatedAt === undefined ||
@@ -320,26 +343,6 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 							.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
 							.slice(0, args.take ?? 100)
 							.map((row) => ({ ...row })),
-				),
-				count: vi.fn(
-					async (args: {
-						where: {
-							watchRuleId: string;
-							state: string;
-							OR?: ({ encodingJobId: null } | { encodingJob: unknown })[];
-						};
-					}) =>
-						store.objects.filter(
-							(row) =>
-								row.watchRuleId === args.where.watchRuleId &&
-								row.state === args.where.state &&
-								((row.encodingJobId === null &&
-									args.where.OR?.some((branch) => "encodingJobId" in branch)) ||
-									(row.encodingJobId !== null &&
-										["QUEUED", "RUNNING"].includes(
-											jobStatuses.get(row.encodingJobId) ?? "",
-										))),
-						).length,
 				),
 			},
 		},
@@ -362,13 +365,26 @@ function makeSweep(
 		call += 1;
 		return page as { objects: WatchListedObject[]; nextCursor?: string };
 	});
-	const submitPlan = vi.fn(
+	const submit =
 		over.submit ??
-			(async (): Promise<SubmitOutcome> => {
-				const id = `44444444-4444-4444-8444-44444444444${call}`;
-				store.jobStatuses.set(id, "QUEUED");
-				return { ok: true, id, plan: {} as never, issues: [] };
-			}),
+		(async (): Promise<SubmitOutcome> => {
+			const id = `44444444-4444-4444-8444-44444444444${call}`;
+			store.jobStatuses.set(id, "QUEUED");
+			return { ok: true, id, plan: {} as never, issues: [] };
+		});
+	const submitPlan = vi.fn<WatchSweepDeps["submitPlan"]>(
+		async (plan, _provenance, objectId) => {
+			const outcome = await submit(plan);
+			if (outcome.ok) {
+				// A successful submission now carries its durable POLL link.
+				const { count } = await store.prisma.watchedObject.updateMany({
+					where: { id: objectId, state: "SUBMITTED", encodingJobId: null },
+					data: { encodingJobId: outcome.id },
+				});
+				if (count !== 1) throw new Error("Missed synthetic POLL reservation");
+			}
+			return outcome;
+		},
 	);
 	const emitEvent = vi.fn(async () => {});
 	const sweep = createWatchSweep({
@@ -390,6 +406,122 @@ const MP4 = (key: string, size = 100): WatchListedObject => ({
 
 beforeEach(() => {
 	vi.clearAllMocks();
+});
+
+it("refuses an already saved S3 polling loop before dispatch even when the output shares only a raw prefix", async () => {
+	const body = structuredClone(PRESET_BODY);
+	body.outputs[0].bucket = "hot";
+	const rule = makeRule({
+		prefix: "in",
+		outputPrefixTemplate: "in-out/{uuid}",
+		preset: { body, revision: 1 },
+	});
+	const store = makeStore([rule], [stableRow({ objectKey: "input.mp4" })]);
+	const { sweep, submitPlan } = makeSweep(store, { pages: [{ objects: [] }] });
+	await sweep();
+	expect(submitPlan).not.toHaveBeenCalled();
+	expect(store.objects[0]).toMatchObject({
+		state: "ERROR",
+		error: expect.stringContaining("loop"),
+	});
+});
+
+it("refuses stored presets with fixed video or output traversal before a billable submission", async () => {
+	for (const change of [
+		{
+			dolbyStreams: [
+				{
+					key: "dv",
+					kind: "VISION",
+					inputKey: "main",
+					videoInputPath: PRESET_BODY.ingest[0].inputPath,
+				},
+			],
+		},
+		{ qc: { vmaf: true, mirrorPath: "../../in" } },
+	]) {
+		const rule = makeRule({
+			preset: { body: { ...PRESET_BODY, ...change }, revision: 1 },
+		});
+		const store = makeStore([rule], [stableRow({ objectKey: "in/fresh.mp4" })]);
+		const { sweep, submitPlan } = makeSweep(store);
+		await sweep();
+		expect(submitPlan).not.toHaveBeenCalled();
+		expect(store.objects[0]?.state).toBe("ERROR");
+	}
+});
+
+it("resolves every Azure output on a non-Azure poller and refuses missing or changed accounts", async () => {
+	const outputId = "00000000-0000-4000-8000-0000000000ab";
+	const body = structuredClone(PRESET_BODY);
+	body.outputs = [
+		{
+			key: "origin",
+			kind: "AZURE",
+			container: "delivery",
+			credentialId: outputId,
+			expectedAccountName: "deliveryacct",
+		},
+	];
+	for (const accountName of [null, "replacement", "deliveryacct"]) {
+		const rule = makeRule({ preset: { body, revision: 2 } });
+		const store = makeStore([rule], [stableRow({ objectKey: "in/fresh.mp4" })]);
+		const findMany = vi.fn(async () =>
+			accountName ? [{ id: outputId, config: { accountName } }] : [],
+		);
+		Object.assign(store.prisma, { credential: { findMany } });
+		const { sweep, submitPlan } = makeSweep(store);
+		await sweep();
+		expect(findMany).toHaveBeenCalledWith({
+			where: { id: { in: [outputId] }, provider: "AZURE_BLOB" },
+			select: { id: true, config: true },
+		});
+		if (accountName === "deliveryacct") {
+			expect(submitPlan.mock.calls[0]?.[0]).toMatchObject({
+				outputs: [{ kind: "AZURE", expectedAccountName: "deliveryacct" }],
+			});
+		} else {
+			expect(submitPlan).not.toHaveBeenCalled();
+			expect(store.objects[0]?.state).toBe("ERROR");
+		}
+	}
+});
+
+it("checks the Azure poller's source account while listing and keeps that binding on the queued input", async () => {
+	const body = structuredClone(PRESET_BODY);
+	body.inputs = [
+		{ key: "main", kind: "AZURE", credentialId: CRED_ID, container: "hot" },
+	];
+	const rule = makeRule({
+		credential: { provider: "AZURE_BLOB" },
+		azureAccountName: "sourceacct",
+		preset: { body, revision: 1 },
+	});
+	const store = makeStore([rule], [stableRow({ objectKey: "in/input.mp4" })]);
+	const { sweep, submitPlan, listPage } = makeSweep(store, {
+		pages: [{ objects: [] }],
+	});
+	await sweep();
+	expect(listPage).toHaveBeenCalledWith(
+		expect.objectContaining({
+			source: { provider: "AZURE_BLOB", accountName: "sourceacct" },
+		}),
+		undefined,
+	);
+	expect(submitPlan).toHaveBeenCalledWith(
+		expect.objectContaining({
+			inputs: [
+				expect.objectContaining({
+					kind: "AZURE",
+					expectedAccountName: "sourceacct",
+				}),
+			],
+		}),
+		expect.anything(),
+		store.objects[0]?.id,
+		"POLL",
+		"out/input",
+	);
 });
 
 describe("reserved editing outputs never enter automatic encoding", () => {
@@ -504,10 +636,16 @@ describe("state machine", () => {
 		expect(submitPlan).toHaveBeenCalledTimes(1);
 		// : a watch rule is template+trigger — the submission
 		// carries the rule's preset as provenance, revision as loaded.
-		expect(submitPlan).toHaveBeenCalledWith(expect.anything(), {
-			presetId: "22222222-3333-4444-8555-666666666666",
-			presetRevision: 4,
-		});
+		expect(submitPlan).toHaveBeenCalledWith(
+			expect.anything(),
+			{
+				presetId: "22222222-3333-4444-8555-666666666666",
+				presetRevision: 4,
+			},
+			store.objects[0]?.id,
+			"POLL",
+			"out/a",
+		);
 		expect(emitEvent).toHaveBeenCalledWith(
 			expect.objectContaining({
 				kind: "WATCH_SUBMITTED",
@@ -588,6 +726,162 @@ describe("state machine", () => {
 			pages: [{ objects: [MP4("in/a.mp4")] }],
 		});
 		await expect(sweep()).resolves.toMatchObject({ errors: 0 });
+	});
+});
+
+describe("coordinated watch polling deadlines", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	function polling(
+		rules: RuleRow[],
+		list: (input: ListObjectsInput) => Promise<ListObjectsResult>,
+	) {
+		const store = makeStore(rules);
+		const listObjects = vi.fn(list);
+		const dispose = vi.fn();
+		const submitPlan = vi.fn();
+		const sweep = createWatchSweep({
+			prisma: store.prisma as unknown as AppPrismaClient,
+			listPage: (rule, cursor) =>
+				listWatchPage(async () => ({ listObjects, dispose }), rule, cursor),
+			submitPlan,
+			now: () => new Date(),
+			uuid: () => "u-fixed",
+		});
+		const redis = {
+			set: vi.fn(async () => "OK"),
+			eval: vi.fn(async (..._args: unknown[]) => 1),
+		};
+		const run = createSweepCoordinator(redis, () => false)(
+			"watch-poll",
+			30_000,
+			async () => (await sweep()).errors === 0,
+		);
+		return {
+			tick: () => runInOrganization(RULE_ID, run),
+			store,
+			listObjects,
+			dispose,
+			submitPlan,
+			redis,
+		};
+	}
+
+	it("aborts a stalled page, releases the lease and backs off only its rule even when the driver ignores cancellation", async () => {
+		const slow = makeRule({ scanCursor: "saved" });
+		const healthy = makeRule({
+			id: "55555555-5555-4555-8555-555555555555",
+			bucket: "healthy",
+		});
+		let late!: (result: ListObjectsResult) => void;
+		const stalled = new Promise<ListObjectsResult>((resolve) => {
+			late = resolve;
+		});
+		const t = polling([slow, healthy], async ({ bucket }) =>
+			bucket === "hot" ? stalled : { prefixes: [], objects: [] },
+		);
+		const tick = t.tick();
+		await vi.advanceTimersByTimeAsync(WATCH_PAGE_TIMEOUT_MS - 1);
+		expect(t.redis.eval).toHaveBeenCalledTimes(1);
+		expect(t.dispose).not.toHaveBeenCalled();
+		const page = t.listObjects.mock.calls[0]?.[0];
+		expect(page).toMatchObject({
+			bucket: "hot",
+			prefix: "in/",
+			cursor: "saved",
+			recursive: true,
+		});
+		expect(page?.signal?.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await tick;
+		expect(page?.signal?.aborted).toBe(true);
+		expect(t.dispose).toHaveBeenCalledTimes(2);
+		expect(t.listObjects.mock.calls[1]?.[0].bucket).toBe("healthy");
+		expect(t.redis.eval.mock.calls.at(-1)?.at(-1)).toBe(0);
+		expect(slow).toMatchObject({
+			errorStreak: 1,
+			lastError: "Watch folder listing timed out",
+			scanCursor: "saved",
+		});
+		expect(healthy).toMatchObject({ errorStreak: 0, lastError: null });
+		late({
+			prefixes: [],
+			objects: [MP4("in/late.mp4")],
+			nextCursor: "ignored",
+		});
+		await vi.advanceTimersByTimeAsync(150_000);
+		expect(t.redis.eval).toHaveBeenCalledTimes(2);
+		expect(t.store.objects).toEqual([]);
+		expect(t.submitPlan).not.toHaveBeenCalled();
+		await t.tick();
+		expect(t.listObjects.mock.calls.map(([input]) => input.bucket)).toEqual([
+			"hot",
+			"healthy",
+			"healthy",
+		]);
+		expect(slow.scanCursor).toBe("saved");
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("renews the lease during a longer working scan and starts a fresh deadline on each page", async () => {
+		let pages = 0;
+		const t = polling([makeRule()], async () => {
+			await new Promise<void>((resolve) => setTimeout(resolve, 9_000));
+			return {
+				prefixes: [],
+				objects: [],
+				nextCursor: ++pages < 4 ? String(pages) : undefined,
+			};
+		});
+		const tick = t.tick();
+		await vi.advanceTimersByTimeAsync(36_000);
+		await tick;
+		expect(t.listObjects.mock.calls.map(([input]) => input.cursor)).toEqual([
+			undefined,
+			"1",
+			"2",
+			"3",
+		]);
+		expect(t.dispose).toHaveBeenCalledTimes(4);
+		expect(t.redis.eval.mock.calls.map((call) => call.at(-1))).toEqual([
+			30_000, 30_000, 30_000, 0,
+		]);
+		expect(t.store.rules[0]).toMatchObject({
+			errorStreak: 0,
+			lastError: null,
+			scanCursor: null,
+		});
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("disposes a late browser without starting the read and clears timers on provider failures", async () => {
+		const browser = { listObjects: vi.fn(), dispose: vi.fn() };
+		const open = async () => {
+			await new Promise<void>((resolve) =>
+				setTimeout(resolve, WATCH_PAGE_TIMEOUT_MS + 1),
+			);
+			return browser;
+		};
+		const check = expect(
+			listWatchPage(open, makeRule(), undefined),
+		).rejects.toThrow("Watch folder listing timed out");
+		await vi.advanceTimersByTimeAsync(WATCH_PAGE_TIMEOUT_MS + 1);
+		await check;
+		expect(browser.listObjects).not.toHaveBeenCalled();
+		expect(browser.dispose).toHaveBeenCalledTimes(1);
+		browser.listObjects.mockRejectedValueOnce(
+			new Error("provider unavailable"),
+		);
+		await expect(
+			listWatchPage(async () => browser, makeRule(), undefined),
+		).rejects.toThrow("provider unavailable");
+		expect(browser.dispose).toHaveBeenCalledTimes(2);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
 
@@ -712,7 +1006,11 @@ describe("backpressure + pagination + backoff", () => {
 		 * then fails at the vendor, instead of landing ERROR before any spend.
 		 */
 		const store = makeStore([
-			makeRule({ stabilityChecks: 1, credential: { provider: "AZURE_BLOB" } }),
+			makeRule({
+				stabilityChecks: 1,
+				azureAccountName: "sourceacct",
+				credential: { provider: "AZURE_BLOB" },
+			}),
 		]);
 		const { sweep, submitPlan, emitEvent } = makeSweep(store, {
 			pages: [{ objects: [MP4("in/a.mp4")] }],
@@ -819,7 +1117,258 @@ function stableRow(over: Partial<ObjectRow> = {}): ObjectRow {
 	};
 }
 
+describe("POLL queue acknowledgements", () => {
+	it("a scheduled survivor recovers the exact abandoned POLL job without scanning or rebuilding a disabled rule", async () => {
+		const id = "12345678-1234-4234-8234-123456789abc";
+		const rule = makeRule({ enabled: false });
+		const mtimeMs = Date.parse("2026-08-13T11:00:00Z");
+		const receipt = stableRow({
+			state: "SUBMITTED",
+			encodingJobId: id,
+			mtimeMs,
+			contentId: `100:${mtimeMs}`,
+		});
+		const store = makeStore([rule], [receipt]);
+		store.prisma.watchedObject.findFirst.mockImplementation(
+			async ({ where }) => ("NOT" in where ? null : { id: receipt.id }),
+		);
+		store.prisma.watchedObject.findMany.mockImplementation(async ({ where }) =>
+			"OR" in where || "encodingJob" in where
+				? [
+						{
+							...receipt,
+							watchRule: rule,
+							encodingJob: {
+								status: "QUEUED",
+								queueGeneration: 0,
+								watchHandoff: null,
+								cancelRequested: false,
+								attemptClaimedAt: null,
+								qcOverriddenAt: null,
+								updatedAt: receipt.updatedAt,
+							},
+						},
+					]
+				: [],
+		);
+		const enqueueEventJob = vi.fn(async (_id: string) => {});
+		const emitEvent = vi.fn(async () => {});
+		const watchQueueState = vi.fn(async () =>
+			enqueueEventJob.mock.calls.length > 0
+				? ("ACTIVE" as const)
+				: ("MISSING" as const),
+		);
+		const listPage = vi.fn(async () => {
+			throw new Error("Unexpected storage listing");
+		});
+		const submitPlan = vi.fn(async () => {
+			throw new Error("Unexpected creation");
+		});
+		const dispatch = createWatchSweep({
+			prisma: store.prisma as unknown as AppPrismaClient,
+			enqueueEventJob,
+			watchQueueState,
+			headObject: async () => ({
+				size: 100,
+				lastModified: new Date(mtimeMs).toISOString(),
+			}),
+			emitEvent,
+			submitPlan,
+			listPage,
+			now: () => new Date("2026-08-13T12:30:00Z"),
+			uuid: () => "test",
+		});
+		expect(await dispatch()).toMatchObject({
+			rulesSwept: 0,
+			submitted: 0,
+			errors: 0,
+		});
+		await dispatch();
+		expect(watchQueueState).toHaveBeenCalledTimes(2);
+		expect(enqueueEventJob).toHaveBeenCalledExactlyOnceWith(id);
+		expect(emitEvent).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ kind: "WATCH_SUBMITTED", jobId: id }),
+		);
+		expect(listPage).not.toHaveBeenCalled();
+		expect(submitPlan).not.toHaveBeenCalled();
+		expect(receipt).toMatchObject({ state: "SUBMITTED", encodingJobId: id });
+	});
+	it("atomically fails and notifies the exact linked receipt on a proven initial rollback", async () => {
+		const object = stableRow();
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [object]);
+		const id = "12345678-1234-4234-8234-123456789abc";
+		const prisma = Object.assign(store.prisma, {
+			encodingJob: {
+				create: async () => {
+					store.jobStatuses.set(id, "QUEUED");
+					return { id };
+				},
+				updateMany: async () => {
+					store.jobStatuses.set(id, "ERROR");
+					return { count: 1 };
+				},
+			},
+		}) as unknown as AppPrismaClient;
+		const emitEvent = vi.fn(async () => {});
+		const dispatch = createWatchSweep({
+			prisma,
+			emitEvent,
+			listPage: async () => ({ objects: [] }),
+			now: () => new Date("2026-08-13T12:00:00Z"),
+			uuid: () => "test",
+			submitPlan: async (_plan, _provenance, objectId, mode, output) => {
+				const job = await createWatchEncodingJob(
+					prisma,
+					{
+						name: "synthetic",
+						plan: {},
+						stepLog: {},
+						status: "QUEUED",
+					},
+					objectId,
+					mode,
+					output,
+				);
+				await markWatchEnqueueFailed(prisma, job.id, objectId);
+				throw new Error("Redis reply lost");
+			},
+		});
+		expect(await dispatch()).toMatchObject({ submitted: 0, errors: 1 });
+		expect(object).toMatchObject({
+			state: "ERROR",
+			encodingJobId: id,
+			error: "Enqueue failed — retry the job",
+		});
+		expect(emitEvent).toHaveBeenCalledExactlyOnceWith({
+			kind: "WATCH_ERROR",
+			watchFolderId: rule.id,
+			objectPath: object.objectKey,
+			error: "Enqueue failed — retry the job",
+			path: "/settings/watch-folders",
+		});
+		expect(rule.errorStreak).toBe(0);
+	});
+
+	it.each([
+		"rollback",
+		"lookup",
+		"release",
+		"retained",
+		"accepted",
+		"commit",
+	] as const)("keeps one durable link through %s, including after the reaper window", async (stage) => {
+		const first = stableRow({ id: "first" });
+		const second = stableRow({
+			id: "next",
+			objectKey: "in/b.mp4",
+			createdAt: new Date(2),
+		});
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [first, second]);
+		const id = "12345678-1234-4234-8234-123456789abc";
+		const timeout = new Error("database reply timed out");
+		const create = vi.fn(async () => {
+			store.jobStatuses.set(id, "QUEUED");
+			return { id };
+		});
+		const updateMany = vi.fn(async () => {
+			if (stage === "rollback") throw timeout;
+			return { count: 0 };
+		});
+		const findUnique = vi.fn(async () => {
+			if (stage === "retained") return { id };
+			if (stage === "release")
+				store.prisma.watchedObject.updateMany.mockRejectedValueOnce(timeout);
+			throw timeout;
+		});
+		const prisma = Object.assign(store.prisma, {
+			encodingJob: { create, updateMany, findUnique },
+		}) as unknown as AppPrismaClient;
+		const atHandoff = vi.fn();
+		const dispatch = createWatchSweep({
+			prisma,
+			listPage: async () => ({ objects: [] }),
+			now: () => new Date("2026-08-13T12:00:00Z"),
+			uuid: () => "test",
+			submitPlan: async (_plan, _provenance, objectId, mode, output) => {
+				const job = await createWatchEncodingJob(
+					prisma,
+					{
+						name: "synthetic",
+						plan: {},
+						stepLog: {},
+						status: "QUEUED",
+					},
+					objectId,
+					mode,
+					output,
+				);
+				if (stage === "commit") throw timeout;
+				atHandoff(first.encodingJobId);
+				store.jobStatuses.set(job.id, "RUNNING");
+				const accepted = {
+					ok: true as const,
+					id: job.id,
+					plan: {} as never,
+					issues: [],
+				};
+				if (stage === "accepted") return accepted;
+				if (
+					(await markWatchEnqueueFailed(prisma, job.id, objectId)) ===
+					"retained"
+				)
+					return { ...accepted, enqueueConfirmed: false };
+				throw new Error("Redis reply lost");
+			},
+		});
+		const stats = await dispatch();
+		expect(stats.errors).toBe(
+			stage === "accepted" || stage === "retained" ? 0 : 1,
+		);
+		expect(create).toHaveBeenCalledOnce();
+		if (stage === "lookup") expect(findUnique).toHaveBeenCalledOnce();
+		if (stage === "rollback") expect(updateMany).toHaveBeenCalledOnce();
+		expect(first).toMatchObject({ state: "SUBMITTED", encodingJobId: id });
+		if (stage !== "commit")
+			expect(atHandoff).toHaveBeenCalledExactlyOnceWith(id);
+		first.updatedAt = new Date("2026-08-13T11:00:00Z");
+		rule.lastSweepAt = null;
+		const next = makeSweep(store);
+		await next.sweep();
+		expect(first).toMatchObject({ state: "SUBMITTED", encodingJobId: id });
+		expect(second.state).toBe("STABLE");
+		expect(next.submitPlan).not.toHaveBeenCalled();
+	});
+});
+
 describe("rule capacity reservations", () => {
+	it.each([
+		"SUBMITTED",
+		"ERROR",
+	] as const)("reserves linked %s work through deferred QC without blocking unrelated keys behind it", async (state) => {
+		const active = stableRow({ id: "active", state, encodingJobId: "held" });
+		const waiting = stableRow({ id: "same", createdAt: new Date(2) });
+		const available = stableRow({
+			id: "free",
+			objectKey: "in/unrelated.mp4",
+			createdAt: new Date(3),
+		});
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [active, waiting, available]);
+		const claim = () =>
+			claimStableWatchObjects(
+				store.prisma as unknown as AppPrismaClient,
+				rule.id,
+			);
+		store.jobStatuses.set("held", "AWAITING_QC");
+		expect(await claim()).toEqual([]);
+		rule.maxConcurrentJobs = 2;
+		expect(await claim()).toMatchObject([{ id: available.id }]);
+		expect(waiting.state).toBe("STABLE");
+		store.jobStatuses.set("held", "QC_FAILED");
+		expect(await claim()).toMatchObject([{ id: waiting.id }]);
+	});
 	it("leaves unstarted objects stable if processing the previous reservation aborts", async () => {
 		const store = makeStore(
 			[makeRule({ maxConcurrentJobs: 2 })],
@@ -977,6 +1526,39 @@ describe("the money gate (review-87b folds)", () => {
 		expect(byId.get("second")?.state).toBe("STABLE");
 	});
 
+	it.each([
+		"PENDING",
+		"RUNNING",
+	])("keeps a %s measurement's output reserved without consuming capacity for a different key", async (status) => {
+		const store = makeStore(
+			[makeRule({ maxConcurrentJobs: 1 })],
+			[
+				stableRow({
+					id: "owner",
+					state: "SUBMITTED",
+					encodingJobId: "measured",
+				}),
+				stableRow({ id: "next", contentId: "next", createdAt: new Date(2) }),
+				stableRow({
+					id: "other",
+					objectKey: "in/b.mp4",
+					createdAt: new Date(3),
+				}),
+			],
+		);
+		store.jobStatuses.set("measured", "FINISHED");
+		store.measurements.set("measured", status);
+		const claim = () =>
+			claimStableWatchObjects(
+				store.prisma as unknown as AppPrismaClient,
+				RULE_ID,
+			);
+		expect(await claim()).toMatchObject([{ id: "other" }]);
+		expect(store.objects[1]?.state).toBe("STABLE");
+		store.measurements.set("measured", "FINISHED");
+		Object.assign(store.objects[2] ?? {}, { state: "ERROR" });
+		expect(await claim()).toMatchObject([{ id: "next" }]);
+	});
 	it("a STABLE row waits while the SAME key has an active submission, and proceeds once it lands", async () => {
 		const store = makeStore(
 			[makeRule()],

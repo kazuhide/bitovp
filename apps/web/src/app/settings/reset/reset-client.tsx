@@ -29,6 +29,12 @@ import {
 	requiredResetCategories,
 } from "@/lib/reset-selection";
 
+const selectionBlockerKeys = {
+	VMAF_REPORT_REQUIRED: "customerError.vmafReportRequired",
+	VMAF_MEASUREMENT_ACTIVE: "customerError.vmafMeasurementActive",
+	WATCH_S3_HANDOFF_PENDING: "customerError.watchS3HandoffPending",
+} as const;
+
 export function ResetClient() {
 	const { t } = useT();
 	const queryClient = useQueryClient();
@@ -232,8 +238,13 @@ export function ResetClient() {
 								{t("settingsX.resetFileQcWorkActive")}
 							</p>
 						) : null}
+						{data.selectionBlocker ? (
+							<p role="alert" className="mt-3 text-amber-300 text-xs">
+								{t(selectionBlockerKeys[data.selectionBlocker])}
+							</p>
+						) : null}
 						{data.selectionBlocked &&
-						(!data.fileQcWorkActive ||
+						((!data.fileQcWorkActive && !data.selectionBlocker) ||
 							data.active.totals.liveChannels > 0 ||
 							data.active.totals.pseudoLiveFeeds > 0) ? (
 							<div role="alert" className="mt-3 text-amber-300 text-xs">

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -24,6 +25,9 @@ import {
 	hasOnlyXdcamVideo,
 	hdrInputFromProbe,
 	isHdrVmafModel,
+	isPerTitleRendition,
+	matchesExpectedAzureAccount,
+	type OrchestratorJob,
 	PER_TITLE_ATTRIBUTION_VERSION,
 	PER_TITLE_SCHEMA_VERSION,
 	type PerTitleProviderResult,
@@ -31,12 +35,15 @@ import {
 	parseVmafJson,
 	perTitleResultsView,
 	perTitleRungsFromSnapshot,
+	perTitleVariantFromPath,
 	type QcGate,
 	type QcTarget,
+	qcMirrorOutputCollisions,
 	type RenditionPooled,
 	redactSecrets,
 	sameQcTargetPopulation,
 	sampleAspectRatioFromProbe,
+	sharedAzureContainers,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	type VmafCloudProfile,
 	type VmafCommandOptions,
@@ -65,6 +72,15 @@ import {
 } from "@bitovp/db";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { EmitProductEvent } from "../notify/emitter";
+import {
+	type ContinuationOwner,
+	continuationOwner,
+	deliveryIdentity,
+	deliveryPayload,
+	deliveryRelations,
+	qcContinuationJobId,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { ResetRowDeleted, whileRowExists } from "../reset/row-liveness";
 import { type BandingRun, measureBanding } from "./banding-measure";
@@ -107,6 +123,7 @@ import {
 	resolveLocalSelection,
 	type SelectLocalNative,
 } from "./local-selection";
+import { claimMeasurement } from "./measurement";
 import { isUnresolvableModel, unresolvableModelMessage } from "./model-error";
 import { NativePairRefusal, nativePair } from "./native-score";
 import {
@@ -114,6 +131,7 @@ import {
 	sealVerifiedNativeScore,
 	type VerifiedNativeScore,
 } from "./native-score-reuse";
+import { providerOutputIdsFromStepLog } from "./provider-outputs";
 import { prepareDisplayScaleReference } from "./reference-preparation";
 import {
 	defaultKeyLister,
@@ -126,6 +144,7 @@ import {
 	type ResourceVideo,
 	resourceVideoFromProbe,
 } from "./resource-plan";
+import { bindWatchReference, type WatchReference } from "./watch-reference";
 
 /**
  * VOD VMAF runner (P4-PR3): scores a FINISHED qc-enabled encoding with our
@@ -161,7 +180,7 @@ import {
 export type OrchestratorQueueLike = {
 	add(
 		name: string,
-		data: { encodingJobId: string },
+		data: OrchestratorJob,
 		opts: { jobId: string; removeOnComplete: number; removeOnFail: number },
 	): Promise<unknown>;
 	getJob(jobId: string): Promise<unknown | null | undefined>;
@@ -177,12 +196,7 @@ export type OrchestratorQueueLike = {
  * vmafJobId rather than a timestamp so the SAME measurement still dedupes
  * its redeliveries and the claim-failed self-heal can probe for it.
  */
-export function qcContinuationJobId(
-	encodingJobId: string,
-	vmafJobId: string,
-): string {
-	return `${encodingJobId}-resume-post-qc-${vmafJobId}`;
-}
+export { qcContinuationJobId };
 
 export type ResolveLocalVmafResources = (request: {
 	pair: ResourcePair;
@@ -296,8 +310,11 @@ export type VmafResult = {
  * encoding's exact AUTO measurement with a valid gate plan. Other measurements
  * retain scoring and terminal reporting without changing delivery decisions.
  */
-type GateContext = {
+type GateOwner = ContinuationOwner & {
 	encodingJobId: string;
+	parked: boolean;
+};
+type GateContext = GateOwner & {
 	gate: QcGate;
 	/** The plan's promised measurement population (review-201 C2) — every
 	    video rendition key, resolvability-unfiltered. */
@@ -331,40 +348,6 @@ function capturedPerTitleSnapshot(job: {
 		snapshots: job.snapshots,
 	});
 	return "snapshot" in view ? view.snapshot : undefined;
-}
-
-/**
- * Provider output resource created for one exact plan output key.
- *
- * A per-title muxing snapshot can retain several delivery-mirror output legs
- * with the same object key. The persisted DONE create step is the run-bound
- * map from the plan key to provider id; array order is not identity. Conflicting
- * duplicate ids are ambiguous and therefore fail closed.
- */
-function providerOutputIdFromStepLog(
-	stepLog: unknown,
-	outputKey: string,
-): string | undefined {
-	if (!Array.isArray(stepLog)) {
-		return undefined;
-	}
-	const expectedStep = `output:${outputKey}`;
-	const ids = new Set<string>();
-	for (const entry of stepLog) {
-		if (
-			typeof entry !== "object" ||
-			entry === null ||
-			(entry as Record<string, unknown>).step !== expectedStep ||
-			(entry as Record<string, unknown>).status !== "DONE"
-		) {
-			continue;
-		}
-		const resourceId = (entry as Record<string, unknown>).resourceId;
-		if (typeof resourceId === "string" && resourceId.length > 0) {
-			ids.add(resourceId);
-		}
-	}
-	return ids.size === 1 ? ids.values().next().value : undefined;
 }
 
 /** One rung the run was asked to measure and could not, with the reason. */
@@ -485,6 +468,23 @@ async function probeDistortedMetrics(
 	}
 }
 
+// QC reopens the vault after encoding. Bind the credentials we will actually
+// use for both listing and downloading to the account used for submission.
+async function resolveQcStorage(
+	deps: VmafProcessorDeps,
+	io: EncodingPlan["inputs"][number] | EncodingPlan["outputs"][number],
+	source: { credentialId: string; bucket: string },
+) {
+	const credential = await deps.resolveCredential(source.credentialId);
+	if (
+		io.kind === "AZURE" &&
+		!matchesExpectedAzureAccount(io.expectedAccountName, credential)
+	) {
+		throw new Error("Azure storage account changed after submission");
+	}
+	return { credential, bucket: source.bucket };
+}
+
 /**
  * Resolves an input/output key to a download-ready (credential, bucket).
  *
@@ -505,7 +505,7 @@ async function resolveInputSource(
 	deps: VmafProcessorDeps,
 	plan: EncodingPlan,
 	inputKey: string,
-): Promise<{ credential: ResolvedCredential; bucket: string }> {
+) {
 	const input = plan.inputs.find((i) => i.key === inputKey);
 	if (!input) {
 		throw new Error(`plan input "${inputKey}" not found`);
@@ -517,8 +517,8 @@ async function resolveInputSource(
 		);
 	}
 	return {
-		credential: await deps.resolveCredential(source.credentialId),
-		bucket: source.bucket,
+		...(await resolveQcStorage(deps, input, source)),
+		credentialId: source.credentialId,
 	};
 }
 
@@ -531,16 +531,23 @@ async function resolveOutputSource(
 	if (!output) {
 		throw new Error(`plan output "${outputKey}" not found`);
 	}
+	// Queued jobs and retries can predate account pins. A container shared
+	// across credentials does not identify the original account on its own.
+	if (
+		output.kind === "AZURE" &&
+		!output.expectedAccountName &&
+		sharedAzureContainers(plan).has(output.container)
+	)
+		throw new Error(
+			"Cannot verify the original account for a shared Azure container",
+		);
 	const source = vmafSourceFor(output);
 	if (!source.streamable) {
 		throw new Error(
 			`VMAF distorted download cannot use output "${outputKey}": ${source.reason}`,
 		);
 	}
-	return {
-		credential: await deps.resolveCredential(source.credentialId),
-		bucket: source.bucket,
-	};
+	return resolveQcStorage(deps, output, source);
 }
 
 export function createVmafProcessor(deps: VmafProcessorDeps) {
@@ -557,9 +564,14 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 	 * remains parked, including deliveries that already acknowledged success.
 	 */
 	async function enqueueContinuation(
-		encodingJobId: string,
+		{ encodingJobId, parked, ...owner }: GateOwner,
 		vmafJobId: string,
+		repairOnly = false,
 	): Promise<void> {
+		// Once a continuation has claimed RUNNING, an interrupted
+		// manifest write needs operator review rather than a new queue job.
+		if (!parked) return;
+		const jobId = qcContinuationJobId(encodingJobId, vmafJobId, owner);
 		if (!deps.orchestratorQueue) {
 			console.error(
 				`[vmaf] gate verdict for encoding ${encodingJobId} has no orchestrator queue wired — the job stays parked until a manual resume`,
@@ -567,11 +579,20 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			return;
 		}
 		try {
+			if (
+				repairOnly &&
+				(await deps.orchestratorQueue.getJob(jobId).catch(() => undefined)) !=
+					null
+			)
+				return;
 			await deps.orchestratorQueue.add(
 				"orchestrate",
-				{ encodingJobId },
+				deliveryPayload(
+					encodingJobId,
+					owner.watch ? owner.queueGeneration : undefined,
+				),
 				{
-					jobId: qcContinuationJobId(encodingJobId, vmafJobId),
+					jobId,
 					removeOnComplete: 1000,
 					removeOnFail: 1000,
 				},
@@ -689,7 +710,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				// BLOCK_MANIFESTS: wake the parked job. PASS and FAIL both ride
 				// the continuation — the orchestrator (single writer of status)
 				// decides FINISHED vs QC_FAILED there, and emits on FAIL.
-				await enqueueContinuation(gateCtx.encodingJobId, vmafJobId);
+				await enqueueContinuation(gateCtx, vmafJobId);
 			}
 		} else {
 			if (status === "FINISHED") {
@@ -715,7 +736,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				// must still be woken — the boundary maps a non-FINISHED
 				// measurement to QC_FAILED with a "measurement failed" reason
 				// (design §6: measurement failed ≠ quality failed).
-				await enqueueContinuation(gateCtx.encodingJobId, vmafJobId);
+				await enqueueContinuation(gateCtx, vmafJobId);
 			}
 		}
 		// : the vmaf terminal choke point (both processors share the
@@ -765,12 +786,22 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		target: BandingTarget,
 		variant: string | undefined,
 	) {
-		const slot = (variant ?? "std").replace(/[^A-Za-z0-9._-]/g, "_");
+		// The display identity may contain slashes. Replacing them with underscores
+		// aliases distinct paths and allows concurrent scorers to share scratch files.
+		const fileSlot =
+			variant === undefined
+				? "std"
+				: createHash("sha256")
+						.update(JSON.stringify([target.renditionKey, variant]))
+						.digest("hex");
 		const ext = target.distorted.path.endsWith(".webm") ? "webm" : "mp4";
 		return {
-			slot,
-			distortedPath: join(jobDir, `dist-${target.renditionKey}-${slot}.${ext}`),
-			logPath: join(jobDir, `vmaf-${target.renditionKey}-${slot}.json`),
+			slot: variant ?? "std",
+			distortedPath: join(
+				jobDir,
+				`dist-${target.renditionKey}-${fileSlot}.${ext}`,
+			),
+			logPath: join(jobDir, `vmaf-${target.renditionKey}-${fileSlot}.json`),
 		};
 	}
 	async function cleanScoreFiles(
@@ -948,7 +979,10 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		pairCount: number,
 		executionProfile?: VmafCloudProfile,
 		measurementMethod?: "FRAME_INDEX_BT709_10BIT",
-		referenceCredential?: ResolvedCredential,
+		referenceSource?: {
+			credential: ResolvedCredential;
+			watch?: WatchReference;
+		},
 		resourceSession?: LocalVmafResourceSession,
 		referenceResource?: ResourceVideo,
 		referenceProbe?: string,
@@ -1277,6 +1311,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				)
 					throw new Error("VMAF_LOCAL_GPU_ADMISSION_REQUIRED");
 				const scoringOptions = optionsFor(allocation);
+				if (execution.backend === "LOCAL")
+					await referenceSource?.watch?.revalidate();
 				let run: { code: number | null; stderr: string };
 				let localExecution: LocalVmafExecution | undefined;
 				let localLog: unknown;
@@ -1328,9 +1364,11 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 					const [referenceRemote, distortedRemote] =
 						executionProfile?.provider === "GCP_BATCH"
 							? await Promise.all([
-									referenceCredential
+									// Always stage the verified local bytes for Watch. A
+									// signed read of the mutable key could fetch a replacement.
+									referenceSource && !referenceSource.watch
 										? signGcsVmafInput(
-												referenceCredential,
+												referenceSource.credential,
 												referenceProvenance,
 												ttl,
 											)
@@ -1338,6 +1376,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 									signGcsVmafInput(out.credential, distortedProvenance, ttl),
 								])
 							: [];
+					await referenceSource?.watch?.revalidate();
 					await deps.cloudScore({
 						...(referenceRemote || distortedRemote
 							? {
@@ -1660,7 +1699,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				pairCount,
 				executionProfile,
 				measurementMethod,
-				referenceCredential,
+				referenceSource,
 				resourceSession,
 				referenceResource,
 				referenceProbe,
@@ -1681,6 +1720,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			include: {
 				encodingJob: {
 					select: {
+						...deliveryIdentity,
 						plan: true,
 						status: true,
 						// Per-title over-counting scope: createdAt bounds the time window
@@ -1724,7 +1764,15 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			}
 			return {
 				encodingJobId: row.encodingJobId,
-				gate: parsed.data.qc.gate,
+				...continuationOwner(row.encodingJob),
+				parked: row.encodingJob.status === "AWAITING_QC",
+				// With no manifests to defer the encoding finishes before
+				// scoring. Its BLOCK_MANIFESTS rule is MARK_ONLY (C29).
+				gate:
+					row.encodingJob.status === "FINISHED" &&
+					(parsed.data.qc.only || parsed.data.manifests.length === 0)
+						? { ...parsed.data.qc.gate, onFail: "MARK_ONLY" }
+						: parsed.data.qc.gate,
 				expected: gateExpectedRenditionKeys(parsed.data),
 				jobName: row.encodingJob.name,
 				jobLabels: row.encodingJob.labels,
@@ -1765,11 +1813,16 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		};
 		// Atomic claim PENDING → RUNNING — the transition is the lock (a stale
 		// duplicate matches zero rows and skips instead of re-running ffmpeg).
-		const { count } = await deps.prisma.vmafJob.updateMany({
-			where: { id: vmafJobId, status: "PENDING" },
-			data: { status: "RUNNING", error: null },
-		});
-		if (count === 0) {
+		const claim = await claimMeasurement(
+			deps.prisma,
+			row,
+			paramsAcc,
+			row.encodingJob ? watchGeneration(row.encodingJob) : undefined,
+			row.encodingJob?.status,
+		);
+		if (claim === "superseded")
+			return { acknowledged: true, vmafJobId, status: "ERROR", results: 0 };
+		if (claim === "unchanged") {
 			// Claim-failed self-heal : a process death between
 			// markTerminal's verdict transaction and the continuation enqueue
 			// leaves this vmaf job "active" in BullMQ — the stalled redelivery
@@ -1783,12 +1836,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				(row.status === "FINISHED" || row.status === "ERROR") &&
 				deps.orchestratorQueue
 			) {
-				const existing = await deps.orchestratorQueue
-					.getJob(qcContinuationJobId(gateCtx.encodingJobId, row.id))
-					.catch(() => undefined);
-				if (existing === null || existing === undefined) {
-					await enqueueContinuation(gateCtx.encodingJobId, row.id);
-				}
+				await enqueueContinuation(gateCtx, row.id, true);
 			}
 			return {
 				acknowledged: true,
@@ -1859,6 +1907,9 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				);
 			}
 			const plan = encodingPlanSchema.parse(row.encodingJob.plan);
+			// Jobs and retries queued before mirror collision checks must also pass them.
+			if (qcMirrorOutputCollisions(plan).length > 0)
+				throw new Error("Ambiguous QC mirror output in stored plan");
 			const bandingOnly = paramsAcc.kind === "BANDING";
 			// A measurement owns its requested metrics. Parent-plan defaults must
 			// not add CAMBI to a historical/manual VMAF-only job or its retry.
@@ -2246,7 +2297,10 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				provenance: DownloadProvenance;
 				preparation?: VmafReferencePreparationEvidence;
 				credential: ResolvedCredential;
+				watch?: WatchReference;
 			};
+			const parent = row.encodingJob;
+			const generation = watchGeneration(parent);
 			const refCache = new Map<string, Promise<Reference>>();
 			const referenceFor = (target: QcTarget): Promise<Reference> => {
 				const cacheKey = `${target.reference.inputKey}\0${target.reference.inputPath}`;
@@ -2262,14 +2316,29 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 						plan,
 						target.reference.inputKey,
 					);
+					const watch =
+						generation === undefined
+							? undefined
+							: await bindWatchReference(
+									deps.prisma,
+									{
+										encodingJobId: row.encodingJobId,
+										generation,
+										receipts: parent.watchedObjects,
+									},
+									{ ...src, key: target.reference.inputPath },
+									signal,
+								);
 					const referenceProvenance = await download({
 						signal,
+						...(watch && { watchIdentity: watch.identity }),
 						credential: src.credential,
 						bucket: src.bucket,
 						key: target.reference.inputPath,
 						destPath: referencePath,
 						label: `reference source for rendition ${target.renditionKey} (input "${target.reference.inputKey}")`,
 					});
+					await watch?.verify(referenceProvenance);
 					const referenceInputOptions = hdr
 						? await hdrReferenceInputOptions(
 								referencePath,
@@ -2376,6 +2445,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 							? { resourceVideo: resourceVideoFromProbe(selectedProbe) }
 							: {}),
 						provenance: referenceProvenance,
+						watch,
 						...(preparation ? { preparation } : {}),
 						credential: src.credential,
 					};
@@ -2444,9 +2514,9 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			// at the same output base, leaves stale mirrors there). Pass this
 			// encoding's createdAt as the `modifiedSince` lower bound so a prior
 			// run's older mirrors are dropped (a re-run-as-new gets a later
-			// createdAt). STANDARD renditions never over-counted: their qc path is
-			// LITERAL, so resolveDistortedKeys returns that one key with no listing
-			// and the bound is irrelevant — passed only for templated paths.
+			// createdAt). This also applies to literal Per-Title paths: a fixed
+			// template can be omitted even though we know its exact object key.
+			// Only STANDARD renditions skip listing entirely.
 			// createdAt is stamped at plan-build, BEFORE the encode runs — a
 			// deliberately loose floor (always earlier than the mirror writes) so
 			// THIS run's rungs are never wrongly dropped; don't tighten it to a
@@ -2474,11 +2544,17 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			 * encodings that never captured (and says so in `params.perTitle`).
 			 */
 			const snapshot = capturedPerTitleSnapshot(row.encodingJob);
-			if (
-				measurementMethod &&
-				targets.some((target) => target.distorted.path.includes("{")) &&
-				!snapshot
-			)
+			// A watch folder can include a literal brace in a filename or rule.
+			// Only a provider template generates a population to resolve.
+			const perTitleModes = new Map(
+				plan.renditions
+					.filter(isPerTitleRendition)
+					.map((rendition) => [rendition.key, rendition.mode]),
+			);
+			const hasPerTitleTargets = targets.some((target) =>
+				perTitleModes.has(target.renditionKey),
+			);
+			if (measurementMethod && hasPerTitleTargets && !snapshot)
 				throw new Error(
 					"Frame-index Per-Title measurement requires a captured RESULT population",
 				);
@@ -2499,6 +2575,21 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 					`inconsistent per-title RESULT snapshot: scan reports ${snapshot.scan.resultsCaptured} captured result(s), but ${snapshot.streams.length} are persisted`,
 				);
 			}
+			// A flexible template may be pruned from an actual ladder. An empty
+			// capture proves no ladder at all. Reject before listing or scoring:
+			// even a successful standard mirror cannot cover the missing population.
+			if (hasPerTitleTargets && snapshot && snapshot.streams.length === 0)
+				throw new Error(
+					`Cannot score Per-Title QC: empty provider RESULT population (${snapshot.scan.complete ? "complete" : "incomplete"} capture)`,
+				);
+			if (
+				snapshot &&
+				new Set(snapshot.streams.map((s) => s.streamId)).size !==
+					snapshot.streams.length
+			)
+				throw new Error(
+					"Ambiguous Per-Title QC mirror population: duplicate RESULT stream id",
+				);
 			const unmeasured: UnmeasuredRung[] = [];
 			// Templates the PROVIDER generated no RESULT for
 			// are shown for what they are, "not generated", never a
@@ -2507,22 +2598,22 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			// RESULT streams a target scored or marked unmeasured, so the sweep below
 			// can find any the provider generated that NOTHING placed.
 			const coveredStreamIds = new Set<string>();
+			const providerOutputs = snapshot
+				? providerOutputIdsFromStepLog(row.encodingJob.stepLog)
+				: undefined;
 			let population: "snapshot" | "listing" | "none" = "none";
 			for (const target of targets) {
-				const isPerTitle = target.distorted.path.includes("{");
-				const providerOutputId =
-					isPerTitle && snapshot
-						? providerOutputIdFromStepLog(
-								row.encodingJob.stepLog,
-								target.distorted.outputKey,
-							)
-						: undefined;
+				const mode = perTitleModes.get(target.renditionKey);
+				const isPerTitle = mode !== undefined;
 				const out = await resolveOutputSource(
 					deps,
 					plan,
 					target.distorted.outputKey,
 				);
 				if (isPerTitle && snapshot) {
+					const providerOutputId = providerOutputs?.get(
+						target.distorted.outputKey,
+					);
 					if (providerOutputId === undefined) {
 						throw new Error(
 							`Current per-title RESULT snapshot cannot be scored: DONE output:${target.distorted.outputKey} step-log entry carries no unambiguous provider output identity`,
@@ -2565,6 +2656,21 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 								"the provider RESULT/muxing scan was incomplete, so the captured rungs cannot prove the template's whole population",
 						});
 					}
+					// Match the verifier's FIXED mode: only a template that pins
+					// both resolution and bitrate requires its own RESULT. Missing
+					// evidence for it must reach the partial report and the gate.
+					if (
+						snapshot.scan.complete &&
+						rungs.length === 0 &&
+						mode === "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE"
+					) {
+						unmeasured.push({
+							rendition: target.renditionKey,
+							variant: "(fixed RESULT missing)",
+							reason: "the fixed template has no attributed provider RESULT",
+						});
+						continue;
+					}
 					if (
 						snapshot.scan.complete &&
 						rungs.length === 0 &&
@@ -2578,10 +2684,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 											: target.codec)),
 						)
 					) {
-						// No RESULT attributed to this template. With explicit-marker / exact
-						// fixed-settings attribution, that means
-						// the PROVIDER generated
-						// none for it — per-title templates are not fixed rungs, so the
+						// No RESULT attributed to this flexible template, and no
+						// unresolved matching RESULT. It can legitimately be omitted: the
 						// paid run's real ladder was 6 of 7 (`v900` had no RESULT). Shown
 						// as "not generated", NOT a synthetic failed measurement, and NOT
 						// counted in `expectedUnits`. The whole-population false-green this
@@ -2603,16 +2707,34 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				// real key(s) by listing, scoped to this run's time window, then
 				// score each rung as its own result. A non-templated (standard) path
 				// resolves to itself: one key, no listing, no variant.
-				const distorted = await resolveDistortedKeys(
-					listKeys,
-					out.credential,
-					out.bucket,
-					target.distorted.path,
-					isPerTitle ? mirrorScopeFloor : undefined,
-				);
+				const distorted = isPerTitle
+					? await resolveDistortedKeys(
+							listKeys,
+							out.credential,
+							out.bucket,
+							target.distorted.matchPath ?? target.distorted.path,
+							mirrorScopeFloor,
+							"PER_TITLE",
+						)
+					: [{ key: target.distorted.path }];
 				for (const d of distorted) {
-					work.push({ target, out, key: d.key, variant: d.variant });
+					const variant = isPerTitle
+						? perTitleVariantFromPath(d.key, target.distorted.path)
+						: undefined;
+					work.push({ target, out, key: d.key, variant });
 				}
+			}
+			// Check every work item before scoring any, including paginated legacy listings.
+			const claimedObjects = new Set<string>();
+			const claimedResults = new Set<string>();
+			for (const { target, key, variant } of work) {
+				if (!perTitleModes.has(target.renditionKey)) continue;
+				const object = JSON.stringify([target.distorted.outputKey, key]);
+				const result = JSON.stringify([target.renditionKey, variant]);
+				if (claimedObjects.has(object) || claimedResults.has(result))
+					throw new Error("Ambiguous Per-Title QC mirror object or variant");
+				claimedObjects.add(object);
+				claimedResults.add(result);
 			}
 			// Every RESULT the provider generated stays in the population.
 			// A per-title RESULT that no target scored and
@@ -2807,7 +2929,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 									work.length,
 									executionProfile,
 									measurementMethod,
-									reference.credential,
+									reference,
 									resourceSession,
 									reference.resourceVideo,
 									reference.probe,
@@ -2874,6 +2996,12 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			if (firstError !== undefined) {
 				throw firstError;
 			}
+			// A long-running cloud or local measurement must not release the
+			// manifest gate if the linked upload changed during scoring.
+			if (generation !== undefined) {
+				for (const ref of refCache.values())
+					await (await ref).watch?.revalidate();
+			}
 
 			/**
 			 * A run that scored NOTHING is not a finished measurement
@@ -2898,7 +3026,13 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			 * measurement did not happen".
 			 */
 			const expectedUnits = work.length + unmeasured.length;
-			if (expectedUnits > 0 && resultCount === 0) {
+			// The no-target case returned before population resolution. With
+			// requested targets, even an empty derived work list is not success.
+			if (expectedUnits === 0)
+				throw new Error(
+					"VMAF resolved no measurable units for the requested targets",
+				);
+			if (resultCount === 0) {
 				throw new Error(
 					`VMAF scored 0 of ${expectedUnits} expected rendition unit(s) — nothing was measured. ${describeUnmeasured(unmeasured)}`,
 				);
@@ -2977,7 +3111,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		}
 		const row = await deps.prisma.vmafJob.findUnique({
 			where: { id: vmafJobId },
-			include: { encodingJob: true },
+			include: { encodingJob: { include: deliveryRelations } },
 		});
 		if (!row)
 			return { acknowledged: true, vmafJobId, status: "MISSING", results: 0 };
@@ -2988,15 +3122,21 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		if (
 			row.status === "ERROR" &&
 			row.encodingJobId &&
+			row.encodingJob &&
+			row.encodingJob.status !== "FINISHED" &&
 			row.triggerKey === autoTriggerKey(row.encodingJobId) &&
 			plan.success &&
 			plan.data.qc?.gate?.onFail === "BLOCK_MANIFESTS"
 		) {
-			const existing = await deps.orchestratorQueue
-				?.getJob(qcContinuationJobId(row.encodingJobId, vmafJobId))
-				.catch(() => undefined);
-			if (existing == null)
-				await enqueueContinuation(row.encodingJobId, vmafJobId);
+			await enqueueContinuation(
+				{
+					encodingJobId: row.encodingJobId,
+					...continuationOwner(row.encodingJob),
+					parked: row.encodingJob.status === "AWAITING_QC",
+				},
+				vmafJobId,
+				true,
+			);
 		}
 		const results = await deps.prisma.vmafResult.findMany({
 			where: { vmafJobId },

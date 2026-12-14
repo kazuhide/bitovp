@@ -24,7 +24,8 @@ import {
 	VMAF_SCORING_VERSION,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
-import { labManualTriggerPrefix } from "@bitovp/db";
+import { labManualTriggerPrefix, watchMeasurementOutput } from "@bitovp/db";
+import { createBrowserForCredential } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { ResolvedCredential } from "../orchestrator/executor";
@@ -54,6 +55,25 @@ import { createSharedVmafExecution } from "./shared-execution";
  * JSON to the log path the argv names, an injected download no-ops, and a
  * fake prisma holds the rows in memory. Mirrors the feeder test style.
  */
+
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: vi.fn(async () => "current"),
+}));
+
+// The fixture injects download and listing implementations. A missing
+// injection must fail locally even if a new path starts opening storage.
+vi.mock("@bitovp/storage", async (original) => {
+	const { readWatchObject, compareWatchPoll } =
+		await original<typeof import("@bitovp/storage")>();
+	return {
+		readWatchObject,
+		compareWatchPoll,
+		createBrowserForCredential: vi.fn(() => {
+			throw new Error("Unexpected storage browser in isolated processor test");
+		}),
+	};
+});
 
 const VMAF_JOB_ID = "00000000-0000-4000-8000-0000000000a1";
 const ENCODING_JOB_ID = "00000000-0000-4000-8000-0000000000e1";
@@ -224,6 +244,10 @@ function logPathFromArgv(argv: string[]): string | undefined {
 
 type Row = Record<string, unknown>;
 
+const literalMirrorListing: VmafProcessorDeps["listKeys"] = async () => [
+	{ key: "out/video/pt/qc/vpt.mp4", lastModified: "2026-06-20T12:00:05.000Z" },
+];
+
 function setup(
 	opts: {
 		job?: Row;
@@ -263,6 +287,7 @@ function setup(
 		 * bound), and the captured per-title ladder  as either the
 		 * manual `snapshots.perTitleResults` or a CAPTURE step's response. */
 		encodingJob?: {
+			status?: "AWAITING_QC" | "FINISHED";
 			createdAt?: Date;
 			snapshots?: Record<string, unknown> | null;
 			stepLog?: unknown[];
@@ -294,7 +319,15 @@ function setup(
 			? null
 			: {
 					plan,
-					status: "FINISHED",
+					queueGeneration: 1,
+					// A blocking-gate fixture represents the orchestrator park unless
+					// the test explicitly models a plan without deferred work.
+					status:
+						opts.encodingJob?.status ??
+						((plan.qc as { gate?: { onFail: string } } | undefined)?.gate
+							?.onFail === "BLOCK_MANIFESTS"
+							? "AWAITING_QC"
+							: "FINISHED"),
 					createdAt:
 						opts.encodingJob?.createdAt ?? new Date("2026-06-18T00:00:00.000Z"),
 					snapshots: opts.encodingJob?.snapshots ?? null,
@@ -400,10 +433,12 @@ function setup(
 		}),
 	};
 
-	// Array form only — the processor's verdict transaction passes started
-	// PrismaPromises; the fake just awaits them together.
-	const $transaction = vi.fn(async (ops: Promise<unknown>[]) =>
-		Promise.all(ops),
+	// Verdict writes use the array form. Watch output admission takes a
+	// transaction scoped to the rule check and exact report claim.
+	const $transaction = vi.fn(
+		async (
+			ops: Promise<unknown>[] | ((tx: AppPrismaClient) => Promise<unknown>),
+		) => (typeof ops === "function" ? ops(prisma) : Promise.all(ops)),
 	);
 	const prisma = {
 		vmafJob,
@@ -587,7 +622,13 @@ function setup(
 		...(opts.cores !== undefined ? { cores: opts.cores } : {}),
 		...(opts.threads !== undefined ? { threads: opts.threads } : {}),
 		...(opts.subsample !== undefined ? { subsample: opts.subsample } : {}),
-		...(opts.listKeys ? { listKeys: opts.listKeys } : {}),
+		listKeys:
+			opts.listKeys ??
+			(async () => {
+				throw new Error(
+					"Unexpected QC mirror listing in isolated processor test",
+				);
+			}),
 		...(opts.resolveModelPath
 			? { resolveModelPath: opts.resolveModelPath }
 			: {}),
@@ -599,6 +640,7 @@ function setup(
 
 	return {
 		processor: createVmafProcessor(deps),
+		encodingJobRow,
 		deps,
 		job,
 		results,
@@ -623,6 +665,313 @@ beforeEach(() => {
 });
 afterEach(() => {
 	rmSync(workDir, { recursive: true, force: true });
+});
+
+describe("Watch Folder reference binding", () => {
+	const original = {
+		etag: '"original"',
+		size: 1234,
+		lastModified: "2026-06-18T00:00:00.000Z",
+	};
+	const changed = { ...original, etag: '"changed"' };
+	afterEach(() => {
+		vi.mocked(createBrowserForCredential).mockReset();
+	});
+	function watchRun(generation: number, cloud: boolean) {
+		const plan = qcPlan();
+		plan.qc = {
+			vmaf: true,
+			gate: {
+				rules: [{ metric: "VMAF_MEAN", scope: "PER_RENDITION", gte: 80 }],
+				onFail: "BLOCK_MANIFESTS",
+			},
+		};
+		const cloudScore = vi.fn<NonNullable<VmafProcessorDeps["cloudScore"]>>(
+			async (request) => {
+				await writeFile(request.options.logPath, vmafJson([98]));
+			},
+		);
+		const headObject = vi.fn(async () => original);
+		const listObjects = vi.fn(async () => ({
+			prefixes: [],
+			objects: [
+				{
+					key: "src/master.mkv",
+					size: original.size,
+					lastModified: original.lastModified,
+				},
+			],
+		}));
+		const dispose = vi.fn();
+		vi.mocked(createBrowserForCredential).mockImplementation(
+			() =>
+				({ headObject, listObjects, dispose }) as unknown as ReturnType<
+					typeof createBrowserForCredential
+				>,
+		);
+		const download = vi.fn<VmafDownload>(
+			async ({ bucket, key, watchIdentity }) => ({
+				bucket,
+				key,
+				identity: watchIdentity,
+				pinned: true,
+				sha256: "a".repeat(64),
+				bytes: original.size,
+			}),
+		);
+		const t = setup({
+			plan,
+			cloudScore,
+			download,
+			concurrency: 2,
+			job: {
+				params: {
+					...(generation ? { retryOf: "previous-measurement" } : {}),
+					...(cloud
+						? {
+								execution: {
+									backend: "CLOUD",
+									profileId: "gcp",
+									budgetUsd: 10,
+								},
+							}
+						: {}),
+				},
+			},
+		});
+		if (!t.encodingJobRow) throw new Error("Missing test encoding");
+		Object.assign(t.encodingJobRow, {
+			status: "AWAITING_QC",
+			createdBy: "worker:watch-sweep",
+			watchedObjects: [{ id: "receipt" }],
+			queueGeneration: generation,
+		});
+		const mtimeMs = Date.parse(original.lastModified);
+		const findMany = vi.fn(async () => [
+			{
+				id: "receipt",
+				state: generation ? "ERROR" : "SUBMITTED",
+				watchRuleId: "rule",
+				objectKey: "src/master.mkv",
+				size: 1234n,
+				mtimeMs,
+				createdAt: new Date(mtimeMs),
+				contentId: `1234:${mtimeMs}`,
+				s3Event: null,
+				watchRule: {
+					id: "rule",
+					triggerMode: "POLL",
+					credential: { provider: "AWS_S3" },
+					credentialId: INPUT_CRED,
+					bucket: "src-bucket",
+					prefix: "src/",
+					extensions: ["mkv"],
+					azureAccountName: null,
+				},
+			},
+		]);
+		Object.assign(t.deps.prisma, {
+			watchedObject: { findMany, findFirst: async () => null },
+		});
+		const run = () => t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		return { ...t, run, findMany, download, headObject, dispose, cloudScore };
+	}
+
+	it.each([
+		{ watchQueueGeneration: 1, watchParentStatus: "AWAITING_QC" },
+		{ watchQueueGeneration: 2, watchParentStatus: "FINISHED" },
+		{ watchQueueGeneration: 2 },
+	])("does not score stale or incomplete Watch measurement ownership %j", async (owner) => {
+		const t = watchRun(2, true);
+		t.job.params = { ...(t.job.params as Row), ...owner };
+		await t.run();
+		expect(t.vmafJob.updateMany).not.toHaveBeenCalled();
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ createdBy: null, watchedObjects: [] },
+		{ createdBy: "user:archive", watchedObjects: [{ id: "replacement" }] },
+	])("rejects unstamped legacy measurements after receipt loss (creator=$createdBy)", async (identity) => {
+		const t = watchRun(1, true);
+		Object.assign(t.encodingJobRow ?? {}, identity, {
+			status: "FINISHED",
+			watchSourceDetached: true,
+		});
+		await t.run();
+		expect(t.vmafJob.findUnique).toHaveBeenCalledWith(
+			expect.objectContaining({
+				include: expect.objectContaining({
+					encodingJob: expect.objectContaining({
+						select: expect.objectContaining({ watchSourceDetached: true }),
+					}),
+				}),
+			}),
+		);
+		expect(t.vmafJob.updateMany).not.toHaveBeenCalled();
+		expect(t.findMany).not.toHaveBeenCalled();
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+	});
+	it.each([
+		"automatic",
+		"Lab",
+		"CAMBI",
+	])("retires a superseded FINISHED Watch %s before any storage reads or scoring", async (kind) => {
+		const t = watchRun(1, true);
+		Object.assign(t.encodingJobRow ?? {}, { status: "FINISHED" });
+		if (kind !== "automatic")
+			t.job.triggerKey = `${labManualTriggerPrefix(ENCODING_JOB_ID)}1`;
+		if (kind === "CAMBI")
+			Object.assign(t.job, {
+				model: "CAMBI",
+				params: { kind: "BANDING", banding: true },
+			});
+		vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("superseded");
+		await expect(t.run()).resolves.toMatchObject({
+			status: "ERROR",
+			results: 0,
+		});
+		expect(t.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		expect(t.vmafJob.updateMany).toHaveBeenCalledExactlyOnceWith({
+			where: expect.objectContaining({
+				id: VMAF_JOB_ID,
+				status: "PENDING",
+				triggerKey: t.job.triggerKey,
+				encodingJobId: ENCODING_JOB_ID,
+				encodingJob: {
+					is: expect.objectContaining({
+						status: "FINISHED",
+						queueGeneration: 1,
+					}),
+				},
+			}),
+			data: {
+				status: "ERROR",
+				error: expect.stringContaining("original Watch Folder output"),
+			},
+		});
+		expect(t.resolveCredential).not.toHaveBeenCalled();
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.runner.run).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.encodingJobWrites).toEqual([]);
+	});
+	it("claims a stamped Watch measurement under its active parent generation and report key", async () => {
+		const t = watchRun(2, false);
+		t.job.params = {
+			...(t.job.params as Row),
+			watchQueueGeneration: 2,
+			watchParentStatus: "AWAITING_QC",
+		};
+		await t.run();
+		expect(t.vmafJob.updateMany).toHaveBeenCalledWith({
+			where: expect.objectContaining({
+				id: VMAF_JOB_ID,
+				encodingJobId: ENCODING_JOB_ID,
+				mode: "VOD",
+				status: "PENDING",
+				triggerKey: `vod-auto:${ENCODING_JOB_ID}`,
+				encodingJob: {
+					is: expect.objectContaining({
+						status: "AWAITING_QC",
+						queueGeneration: 2,
+						attemptClaimedAt: null,
+						watchHandoff: null,
+						watchContinuationId: null,
+					}),
+				},
+			}),
+			data: { status: "RUNNING", error: null },
+		});
+	});
+	it.each([
+		0, 2,
+	])("rejects a replacement before transfer on Watch generation %i", async (generation) => {
+		const t = watchRun(generation, generation > 0);
+		t.headObject.mockResolvedValue({
+			...changed,
+			lastModified: "2026-06-19T00:00:00.000Z",
+		});
+		await expect(t.run()).rejects.toThrow(/replaced/);
+		expect(t.findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					encodingJobId: ENCODING_JOB_ID,
+					encodingJob: {
+						is: { queueGeneration: generation, watchSourceDetached: false },
+					},
+				},
+			}),
+		);
+		expect(t.download).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.job).toMatchObject({ status: "ERROR" });
+		expect(t.job.gateVerdict).toBeUndefined();
+		expect(t.results).toHaveLength(0);
+	});
+
+	it.each([
+		false,
+		true,
+	])("shares a single proven reference across the ladder (cloud=%s)", async (cloud) => {
+		const t = watchRun(2, cloud);
+		await expect(t.run()).resolves.toMatchObject({
+			status: "FINISHED",
+			results: 2,
+		});
+		expect(t.job.gateVerdict).toMatchObject({ pass: true });
+		const refs = t.download.mock.calls.filter(
+			([args]) => args.bucket === "src-bucket",
+		);
+		expect(refs).toHaveLength(1);
+		expect(refs[0]?.[0].watchIdentity).toEqual(original);
+		expect(t.dispose).toHaveBeenCalledTimes(t.headObject.mock.calls.length);
+		expect(t.cloudScore).toHaveBeenCalledTimes(cloud ? 2 : 0);
+	});
+
+	it("fails before probing when a pinned download was downgraded", async () => {
+		const t = watchRun(0, false);
+		t.download.mockResolvedValueOnce({
+			bucket: "src-bucket",
+			key: "src/master.mkv",
+			identity: original,
+			pinned: false,
+			bytes: original.size,
+			sha256: "a".repeat(64),
+		});
+		await expect(t.run()).rejects.toThrow(/original Watch Folder reference/);
+		expect(t.runner.run).not.toHaveBeenCalled();
+		expect(t.job.gateVerdict).toBeUndefined();
+	});
+
+	it("checks again after the distorted transfer and before cloud dispatch", async () => {
+		const t = watchRun(1, true);
+		t.headObject
+			.mockResolvedValueOnce(original)
+			.mockResolvedValueOnce(original)
+			.mockResolvedValue(changed);
+		await expect(t.run()).rejects.toThrow(/changed during/);
+		expect(
+			t.download.mock.calls.some(([args]) => args.bucket === "out-bucket"),
+		).toBe(true);
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+
+	it("cannot pass the deferred gate after replacement during scoring", async () => {
+		const t = watchRun(0, true);
+		t.cloudScore.mockImplementation(async ({ options }) => {
+			t.headObject.mockResolvedValue(changed);
+			await writeFile(options.logPath, vmafJson([98]));
+		});
+		await expect(t.run()).rejects.toThrow(/changed during/);
+		expect(t.job.status).toBe("ERROR");
+		expect(t.job.gateVerdict).toBeUndefined();
+		expect(t.encodingJobWrites).toHaveLength(0);
+	});
 });
 
 describe("HDR QC execution policy", () => {
@@ -1248,6 +1597,36 @@ describe("createVmafProcessor", () => {
 		).toHaveLength(2);
 	});
 
+	it.each([
+		false,
+		true,
+	])("blocks pre-existing OUTPUT_MP4 jobs on a mirror/delivery collision before any downloads (banding only %s)", async (banding) => {
+		const plan = qcPlan();
+		const muxings = plan.muxings as Row[];
+		muxings[1] = {
+			...muxings[1],
+			filename: "v360.mp4",
+			destination: { outputKey: "origin", path: "out/video/360p/qc" },
+		};
+		const t = setup({
+			plan,
+			bandingScores: [2, 7],
+			job: {
+				triggerKey: `${labManualTriggerPrefix(ENCODING_JOB_ID)}1`,
+				...(banding ? { model: "CAMBI", scoringVersion: 11 } : {}),
+				params: {
+					source: "OUTPUT_MP4",
+					...(banding ? { kind: "BANDING", banding: true } : {}),
+				},
+			},
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/ambiguous QC mirror output in stored plan/i);
+		expect(t.downloaded).toEqual([]);
+		expect(t.results).toEqual([]);
+		expect(t.queueAdds).toEqual([]);
+	});
 	it("scores existing full MP4s through Lab with PSNR and leaves encoding QC untouched", async () => {
 		const plan = qcPlan();
 		delete plan.qc;
@@ -1277,7 +1656,16 @@ describe("createVmafProcessor", () => {
 		expect(t.job.error).toBeNull();
 		// PENDING→RUNNING claim happened.
 		expect(t.vmafJob.updateMany).toHaveBeenCalledWith({
-			where: { id: VMAF_JOB_ID, status: "PENDING" },
+			where: {
+				id: VMAF_JOB_ID,
+				status: "PENDING",
+				encodingJob: {
+					is: expect.objectContaining({
+						watchSourceDetached: false,
+						watchedObjects: { none: {} },
+					}),
+				},
+			},
 			data: { status: "RUNNING", error: null },
 		});
 		// One VmafResult per VIDEO rendition (audio gets no mirror).
@@ -1547,7 +1935,7 @@ describe("createVmafProcessor", () => {
 				destination: { outputKey: "origin", path: "out/video/pt" },
 			},
 		];
-		const t = setup({ plan });
+		const t = setup({ plan, listKeys: literalMirrorListing });
 		const res = await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		expect(res).toMatchObject({ status: "FINISHED", results: 1 });
 		const ref = t.results[0]?.renditionRef as Row;
@@ -1827,6 +2215,32 @@ describe("createVmafProcessor", () => {
 	});
 
 	describe("per-title scoping to THIS run (over-counting fix)", () => {
+		it.each([
+			"movie{cut}",
+			"movie{height}",
+			"movie{uuid}",
+			"movie{",
+		])("reads the exact standard QC mirror for a literal %s watch prefix", async (basename) => {
+			const plan = qcPlan();
+			const prefix = `out/${basename}-A`;
+			plan.qc = { vmaf: true, mirrorPath: prefix };
+			const listKeys = vi.fn(async () => [
+				{ key: "out/other-B/qc/v360.mp4" },
+				{ key: "out/other-B/qc/v540.mp4" },
+			]);
+			const t = setup({ plan, listKeys });
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).resolves.toMatchObject({ status: "FINISHED", results: 2 });
+			expect(listKeys).not.toHaveBeenCalled();
+			expect(
+				t.downloaded
+					.filter((d) => d.bucket === "out-bucket")
+					.map((d) => d.key)
+					.sort(),
+			).toEqual([`${prefix}/qc/v360.mp4`, `${prefix}/qc/v540.mp4`]);
+		});
+
 		it("scopes PER-TITLE rungs to this run via lastModified ≥ encode start (excludes a stale mirror)", async () => {
 			// A per-title plan: ONE templated qc muxing → many resolved rungs in
 			// storage. The encoding's createdAt bounds the lister: a prior run's
@@ -2025,6 +2439,9 @@ describe("createVmafProcessor", () => {
 			).toMatchObject({ status: "FINISHED", results: 2 });
 			expect(listKeys).not.toHaveBeenCalled();
 			expect(cloudScore).toHaveBeenCalledTimes(2);
+			expect(
+				cloudScore.mock.calls.map(([request]) => request.targetKey).sort(),
+			).toEqual(["vpt/360p_500000_capA", "vpt/540p_900000_capB"]);
 			for (const [, , options] of vi.mocked(t.runner.run).mock.calls)
 				expect(options ?? {}).not.toHaveProperty("abortKillAfterMs");
 			for (const [request] of cloudScore.mock.calls)
@@ -2100,6 +2517,406 @@ describe("createVmafProcessor", () => {
 			expect(variants).toEqual(["360p_500000_capA", "540p_900000_capB"]);
 		});
 
+		const written = (id: string, path: string) => ({
+			...rung(id, "", false),
+			muxings: [
+				{
+					muxingId: `${id}-delivery`,
+					muxingType: "MP4",
+					filename: "delivery.mp4",
+					outputs: [
+						{ outputId: PROVIDER_OUTPUT_ID, outputPath: "media/150000/qc/" },
+					],
+					drm: [],
+				},
+				{
+					muxingId: `${id}-mirror`,
+					muxingType: "MP4",
+					filename: "vpt.mp4",
+					outputs: [
+						{ outputId: PROVIDER_OUTPUT_ID, outputPath: `${path}/qc/` },
+					],
+					drm: [],
+				},
+			],
+		});
+		const runCaptured = (
+			plan: Record<string, unknown>,
+			...rungs: ReturnType<typeof rung>[]
+		) =>
+			setup({
+				plan,
+				concurrency: 2,
+				encodingJob: {
+					stepLog: [outputStep()],
+					snapshots: { perTitleResults: snapshot(rungs) },
+				},
+			});
+		function fixedPlan(
+			mirrorPath: string,
+			deliveryPath: string,
+			filename: string,
+		) {
+			const plan = perTitlePlan();
+			plan.renditions = [
+				{
+					key: "vpt",
+					ingestKey: "video",
+					codec: "H264",
+					mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION",
+					height: 360,
+					bitrate: null,
+				},
+			];
+			plan.perTitle = {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			};
+			plan.muxings = [
+				{
+					key: "mpt",
+					kind: "MP4",
+					streamKey: "vpt",
+					filename,
+					destination: { outputKey: "origin", path: deliveryPath },
+				},
+			];
+			plan.qc = { vmaf: true, mirrorPath };
+			return plan;
+		}
+		it.each([
+			{ only: true, standard: false, complete: true },
+			{ only: false, standard: false, complete: true },
+			{ only: true, standard: true, complete: true },
+			{ only: false, standard: true, complete: true },
+			{ only: false, standard: true, complete: false },
+		])("rejects an empty captured RESULT population before scoring any mirror (only=$only, standard=$standard, complete=$complete)", async ({
+			only,
+			standard,
+			complete,
+		}) => {
+			const plan = fixedPlan("analysis", "media/{bitrate}", "delivery.mp4");
+			plan.qc = { ...(plan.qc as Row), only };
+			if (standard) {
+				const base = qcPlan();
+				plan.renditions = [
+					...(base.renditions as Row[]),
+					...(plan.renditions as Row[]),
+				];
+				plan.muxings = [...(base.muxings as Row[]), ...(plan.muxings as Row[])];
+			}
+			const captured = snapshot([]);
+			captured.scan.complete = complete;
+			const listKeys = vi.fn(async () => []);
+			const t = setup({
+				plan,
+				listKeys,
+				encodingJob: {
+					stepLog: [outputStep()],
+					snapshots: { perTitleResults: captured },
+				},
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/empty provider RESULT population/i);
+			expect(t.job.status).toBe("ERROR");
+			expect(t.job.error).toMatch(/empty provider RESULT population/i);
+			expect(t.job.gateVerdict).toBeUndefined();
+			expect(t.results).toHaveLength(0);
+			expect(t.downloaded).toHaveLength(0);
+			expect(listKeys).not.toHaveBeenCalled();
+		});
+
+		it("keeps the captured-count mismatch distinct from a valid zero count", async () => {
+			const captured = snapshot([]);
+			captured.scan.resultsCaptured = 1;
+			const t = setup({
+				plan: perTitlePlan(),
+				encodingJob: {
+					stepLog: [outputStep()],
+					snapshots: { perTitleResults: captured },
+				},
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/inconsistent per-title RESULT snapshot/);
+			expect(t.job.status).toBe("ERROR");
+			expect(t.results).toHaveLength(0);
+		});
+
+		it("does not reject a standard-only measurement because of an unrelated empty capture", async () => {
+			const t = runCaptured(qcPlan());
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 2 });
+		});
+
+		it("fails locally if an exact Per-Title listing has no injected fixture", async () => {
+			const t = setup({
+				plan: fixedPlan(
+					"analysis/{height}",
+					"media/{bitrate}/qc",
+					"delivery.mp4",
+				),
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(
+				"Unexpected QC mirror listing in isolated processor test",
+			);
+			expect(t.downloaded).toEqual([]);
+			expect(t.results).toEqual([]);
+		});
+		it.each([
+			["analysis/{height}", "analysis/360", "360"],
+			["copies", "copies", "copies"],
+			["job/{width}/{height}p", "job/640/360p", "640/360p"],
+		])("requires a fresh exact mirror for %s when no ladder was captured", async (mirrorPath, folder, variant) => {
+			const plan = fixedPlan(mirrorPath, "media/{bitrate}/qc", "delivery.mp4");
+			plan.renditions = (plan.renditions as Row[]).map((r) => ({
+				...r,
+				width: 640,
+			}));
+			const key = `${folder}/qc/vpt.mp4`;
+			const createdAt = new Date("2026-06-20T12:00:00.000Z");
+			const listing = (lastModified?: string) => {
+				const listKeys = vi.fn(async () => [
+					{ key: `${key}.bak`, lastModified: createdAt.toISOString() },
+					{ key, lastModified },
+				]);
+				return {
+					...setup({ plan, encodingJob: { createdAt }, listKeys }),
+					listKeys,
+				};
+			};
+			for (const time of [
+				undefined,
+				"not a timestamp",
+				"2026-06-31T12:00:01Z",
+				"2026-06-20T11:59:59.999Z",
+			]) {
+				const missing = listing(time);
+				await expect(
+					missing.processor.process({ vmafJobId: VMAF_JOB_ID }),
+				).rejects.toThrow(/no object under/i);
+				expect(missing.listKeys).toHaveBeenCalledWith(
+					expect.objectContaining({ prefix: key }),
+				);
+				expect(missing.downloaded).toEqual([]);
+				expect(missing.results).toEqual([]);
+			}
+			const t = listing(createdAt.toISOString());
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(t.listKeys).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ prefix: key }),
+			);
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual([key]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: variant },
+			});
+		});
+		it.each([
+			["{bitrate}/100000", "200000/{bitrate}", "200000/100000"],
+			["200000/{bitrate}", "{bitrate}/100000", "200000/100000"],
+			["{bitrate}", "{uuid}", "200000"],
+			["{uuid}", "{bitrate}", "200000"],
+		])("refuses a historical delivery %s that could satisfy the %s mirror lookup", async (delivery, mirror, candidate) => {
+			for (const fixed of [true, false]) {
+				const plan = fixedPlan(
+					`media/${mirror}`,
+					`media/${delivery}/qc`,
+					"vpt.mp4",
+				);
+				if (!fixed) plan.renditions = perTitlePlan().renditions;
+				const path = `media/${candidate}/qc/`;
+				const listKeys = vi.fn(async () => [{ key: `${path}vpt.mp4` }]);
+				const captured = runCaptured(plan, {
+					...rung("s1", "", false),
+					muxings: [
+						{
+							muxingId: "delivery",
+							muxingType: "MP4",
+							filename: "vpt.mp4",
+							outputs: [{ outputId: PROVIDER_OUTPUT_ID, outputPath: path }],
+							drm: [],
+						},
+					],
+				});
+				for (const t of [captured, setup({ plan, listKeys })]) {
+					await expect(
+						t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+					).rejects.toThrow(/ambiguous QC mirror output in stored plan/i);
+					expect(t.downloaded).toEqual([]);
+					expect(t.results).toEqual([]);
+				}
+				expect(listKeys).not.toHaveBeenCalled();
+			}
+		});
+		it("preserves a short result identifier in a disjoint legacy mirror prefix", async () => {
+			const plan = fixedPlan(
+				"media/copy-{uuid}",
+				"media/delivery-{bitrate}/qc",
+				"vpt.mp4",
+			);
+			const key = "media/copy-short/qc/vpt.mp4";
+			const listKeys = vi.fn(async () => [
+				{ key: "media/delivery-200000/qc/vpt.mp4" },
+				{ key },
+			]);
+			const t = setup({ plan, listKeys });
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual([key]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: "copy-short" },
+			});
+		});
+		it("scores the fixed literal mirror even if the delivery MP4 under qc/ is listed first", async () => {
+			const plan = fixedPlan("copies", "media/{bitrate}/qc", "delivery.mp4");
+			const t = runCaptured(plan, written("s1", "copies"));
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual(["copies/qc/vpt.mp4"]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: "copies" },
+				provenance: { providerResult: { muxingId: "s1-mirror" } },
+			});
+		});
+		it.each([
+			"capture",
+			"listing",
+		] as const)("only scores the pinned height in a %s when delivery uses the same name under a different height", async (source) => {
+			const plan = fixedPlan(
+				"media/{height}p/{bitrate}",
+				"media/720p/{bitrate}/qc",
+				"vpt.mp4",
+			);
+			const leg = (height: number) => ({
+				muxingId: `m-${height}`,
+				muxingType: "MP4",
+				filename: "vpt.mp4",
+				outputs: [
+					{
+						outputId: PROVIDER_OUTPUT_ID,
+						outputPath: `media/${height}p/150000/qc/`,
+					},
+				],
+				drm: [],
+			});
+			const withHeights = (...heights: number[]) =>
+				source === "capture"
+					? runCaptured(plan, {
+							...rung("s1", "", false),
+							muxings: heights.map(leg),
+						})
+					: setup({
+							plan,
+							listKeys: vi.fn(async () =>
+								heights.map((height) => ({
+									key: `media/${height}p/150000/qc/vpt.mp4`,
+								})),
+							),
+						});
+			const t = withHeights(720, 360);
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 1 });
+			expect(
+				t.downloaded.filter((d) => d.key.includes("/qc/")).map((d) => d.key),
+			).toEqual(["media/360p/150000/qc/vpt.mp4"]);
+			expect(t.results[0]).toMatchObject({
+				renditionRef: { perTitleVariant: "360p/150000" },
+			});
+			const missing = withHeights(720);
+			await expect(
+				missing.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/scored 0 of 1|no object under/i);
+			expect(missing.results).toEqual([]);
+			expect(missing.downloaded).toEqual([]);
+		});
+
+		it.each([
+			["analysis/{height}/{bitrate}", "360/150000", "360/240000"],
+			// Both become a_b_a_b if the scratch path substitutes punctuation.
+			["analysis/{uuid}/{uuid}", "a_b/a_b", "a+b/a+b"],
+		])("keeps distinct %s variants and concurrent scratch files", async (mirrorPath, first, second) => {
+			const plan = perTitlePlan();
+			plan.qc = { vmaf: true, mirrorPath };
+			const t = runCaptured(
+				plan,
+				written("s1", `analysis/${first}`),
+				written("s2", `analysis/${second}`),
+			);
+			expect(
+				await t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).toMatchObject({ status: "FINISHED", results: 2 });
+			expect(
+				t.results.map((r) => (r.renditionRef as Row).perTitleVariant).sort(),
+			).toEqual([first, second].sort());
+			const destinations = t.downloaded
+				.filter((d) => d.key.includes("/qc/"))
+				.map((d) => d.destPath);
+			expect(new Set(destinations).size).toBe(2);
+		});
+		it("refuses inconsistent repeated fields in captured results before downloading either file", async () => {
+			const plan = perTitlePlan();
+			plan.qc = { vmaf: true, mirrorPath: "analysis/{uuid}/{uuid}" };
+			const t = runCaptured(
+				plan,
+				written("s1", "analysis/a_b/c"),
+				written("s2", "analysis/a/b_c"),
+			);
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/scored 0 of 2.*none is a QC mirror/i);
+			expect(t.downloaded).toEqual([]);
+			expect(t.results).toEqual([]);
+		});
+		it.each([
+			["copies", "copies"],
+			["analysis/{height}/{bitrate}", "analysis/360/150000"],
+		])("refuses a historical %s plan or duplicate captured mirror before downloads", async (mirrorPath, path) => {
+			const plan = perTitlePlan();
+			plan.qc = { vmaf: true, mirrorPath };
+			const t = runCaptured(plan, written("s1", path), written("s2", path));
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/ambiguous.*QC mirror/i);
+			expect(t.downloaded).toEqual([]);
+			expect(t.results).toEqual([]);
+		});
+
+		it("rejects a duplicate RESULT id even when it has two distinct object paths", async () => {
+			const t = runCaptured(
+				perTitlePlan(),
+				rung("same", "360p_500000_a", true),
+				rung("same", "360p_550000_b", true),
+			);
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/duplicate RESULT/i);
+			expect(t.downloaded).toEqual([]);
+		});
+		it("does not score a duplicate key returned by a paginated legacy listing", async () => {
+			const item = { key: "out/pt/360p_500000_a/qc/vpt.mp4" };
+			const t = setup({
+				plan: perTitlePlan(),
+				listKeys: vi.fn(async () => [item, item]),
+			});
+			await expect(
+				t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+			).rejects.toThrow(/ambiguous.*QC mirror/i);
+			expect(t.downloaded).toEqual([]);
+		});
 		it("binds a reversed delivery-mirror snapshot leg to the exact target output used for download and provenance", async () => {
 			const plan = perTitlePlan();
 			plan.outputs = [
@@ -2809,6 +3626,58 @@ describe("per-title population from filename attribution", () => {
 		expect(t.queueAdds).toHaveLength(1);
 	});
 
+	it.each([
+		{ only: true, fixedBitrate: true },
+		{ only: false, fixedBitrate: true },
+		{ only: true, fixedBitrate: false },
+		{ only: false, fixedBitrate: false },
+	])("distinguishes a required fixed rung from a pruned resolution in a nonempty capture (only=$only, fixedBitrate=$fixedBitrate)", async ({
+		only,
+		fixedBitrate,
+	}) => {
+		const plan = multiPerTitlePlan(["va", "vb"]);
+		const missing = (plan.renditions as Row[])[1];
+		if (!missing) throw new Error("Fixture missing rendition");
+		missing.mode = fixedBitrate
+			? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE"
+			: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION";
+		missing.height = 540;
+		missing.bitrate = fixedBitrate ? 900000 : null;
+		plan.qc = {
+			vmaf: true,
+			only,
+			gate: {
+				rules: [{ metric: "VMAF_MEAN", scope: "PER_RENDITION", gte: 80 }],
+				onFail: "MARK_ONLY",
+			},
+		};
+		const captured = await captureSnapshot(
+			[resultStream("va")],
+			[qcMuxing("va", "360p_500000_aaa")],
+			[
+				{ rendition: "va", codec: "H264" },
+				{ rendition: "vb", codec: "H264" },
+			],
+		);
+		const t = setup({ plan, encodingJob: { stepLog: stepLogWith(captured) } });
+		expect(await t.processor.process({ vmafJobId: VMAF_JOB_ID })).toMatchObject(
+			{ status: "FINISHED", results: 1 },
+		);
+		expect(t.job.gateVerdict).toMatchObject({ pass: !fixedBitrate });
+		if (fixedBitrate) {
+			expect(t.job.error).toMatch(
+				/PARTIAL.*vb.*fixed.*no attributed provider RESULT/i,
+			);
+			expect(t.job.params).toMatchObject({
+				perTitle: { notGenerated: [], unmeasured: [{ rendition: "vb" }] },
+			});
+		} else {
+			expect(t.job.error).toBeFalsy();
+			expect(t.job.params).toMatchObject({
+				perTitle: { notGenerated: [{ rendition: "vb" }], unmeasured: [] },
+			});
+		}
+	});
 	it("a NOT-GENERATED template does not fail the gate as a synthetic failed rung", async () => {
 		// A per-title QC GATE where two templates passed and a third (vc) generated
 		// no RESULT. vc must NOT synthesize a failing gate actual (audit §5.4 item 4)
@@ -2972,6 +3841,21 @@ describe("QC gate verdict", () => {
 		expect(t.queueAdds).toHaveLength(0);
 	});
 
+	it.each([
+		false,
+		true,
+	])("reports the failing gate without a wake when there are no deferred manifests (qc.only=%s)", async (only) => {
+		const plan = gatePlan("BLOCK_MANIFESTS", 99.5);
+		plan.generation = { timing: "POST_ENCODING" };
+		plan.manifests = [];
+		plan.qc = { ...(plan.qc as object), only };
+		const t = setup({ plan, encodingJob: { status: "FINISHED" } });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.job.gateVerdict).toMatchObject({ pass: false });
+		expect(t.encodingJobWrites).toHaveLength(1);
+		expect(t.queueAdds).toEqual([]);
+		expect(t.emitted.map((e) => e.kind)).toContain("JOB_QC_FAILED");
+	});
 	it("BLOCK pass: the continuation is enqueued (dash id) and the runner emits NO gate event", async () => {
 		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80) });
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
@@ -3081,6 +3965,59 @@ describe("QC gate verdict", () => {
 		expect(t.job).toMatchObject({ status: "ERROR", error: "Canceled" });
 	});
 
+	it.each([
+		"ERROR",
+		"FINISHED",
+	])("binds a lost Watch %s continuation to the parked generation and exact measurement", async (status) => {
+		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80), job: { status } });
+		Object.assign(t.encodingJobRow ?? {}, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 3,
+			status: "AWAITING_QC",
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.queueAdds).toHaveLength(1);
+		expect(t.queueAdds[0]).toMatchObject({
+			data: { encodingJobId: ENCODING_JOB_ID, queueGeneration: 3 },
+			opts: {
+				jobId: `${ENCODING_JOB_ID}-watch-3-resume-post-qc-${VMAF_JOB_ID}`,
+			},
+		});
+		expect(t.downloaded).toEqual([]);
+	});
+	it.each([
+		"PENDING",
+		"FINISHED",
+		"ERROR",
+	])("uses an attempt-specific queue ID for an ordinary %s report and the original payload", async (status) => {
+		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80), job: { status } });
+		Object.assign(t.encodingJobRow ?? {}, { queueGeneration: 3 });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.queueAdds).toHaveLength(1);
+		expect(t.queueAdds[0]?.data).toEqual({ encodingJobId: ENCODING_JOB_ID });
+		expect(t.queueAdds[0]?.opts).toMatchObject({
+			jobId: `${ENCODING_JOB_ID}-vod-g3-resume-post-qc-${VMAF_JOB_ID}`,
+		});
+	});
+	it.each([
+		"worker:watch",
+		null,
+	])("does not replay a continuation that already took RUNNING (creator=%s)", async (createdBy) => {
+		const t = setup({
+			plan: gatePlan("BLOCK_MANIFESTS", 80),
+			job: { status: "FINISHED" },
+		});
+		Object.assign(t.encodingJobRow ?? {}, {
+			createdBy,
+			queueGeneration: 2,
+			watchContinuationId: VMAF_JOB_ID,
+			status: "RUNNING",
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.queueAdds).toEqual([]);
+	});
 	it("claim-failed self-heal: a stalled redelivery re-adds a LOST continuation", async () => {
 		// Terminal row (FINISHED) → the PENDING claim fails; the queue holds no
 		// continuation (the crash window) → the redelivery adds it.
@@ -3209,6 +4146,148 @@ describe("VMAF download resolution routes every streamable kind", () => {
 		outputs[0] = { ...outputs[0], kind };
 		return plan;
 	}
+
+	function setupAzure(changedId?: string, providerChanged = false) {
+		const t = setup({
+			plan: {
+				...qcPlan(),
+				inputs: [
+					{
+						key: "main",
+						kind: "AZURE",
+						credentialId: INPUT_CRED,
+						container: "source",
+						expectedAccountName: "sourceacct",
+					},
+				],
+				outputs: [
+					{
+						key: "origin",
+						kind: "AZURE",
+						credentialId: OUTPUT_CRED,
+						container: "mirror",
+						expectedAccountName: "deliveryacct",
+					},
+				],
+			},
+		});
+		t.resolveCredential.mockImplementation(async (id) => ({
+			provider: id === changedId && providerChanged ? "AWS_S3" : "AZURE_BLOB",
+			config: {
+				accountName:
+					id === changedId && !providerChanged
+						? "movedacct"
+						: id === INPUT_CRED
+							? "sourceacct"
+							: "deliveryacct",
+			},
+			secret: {},
+		}));
+		return t;
+	}
+
+	it.each([
+		["reference account", INPUT_CRED, false],
+		["mirror account", OUTPUT_CRED, false],
+		["reference provider", INPUT_CRED, true],
+		["mirror provider", OUTPUT_CRED, true],
+	] as const)("rejects a changed Azure %s before reading the object", async (_, id, providerChanged) => {
+		const t = setupAzure(id, providerChanged);
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/Azure storage account changed/);
+		expect(t.downloaded.map(({ bucket }) => bucket)).not.toContain(
+			id === INPUT_CRED ? "source" : "mirror",
+		);
+		expect(t.results).toHaveLength(0);
+	});
+
+	function historicalAzureOutput(options: {
+		pinned: boolean;
+		shared: boolean;
+		job?: Row;
+	}) {
+		const plan = qcPlan();
+		const output = {
+			key: "origin",
+			kind: "AZURE",
+			credentialId: OUTPUT_CRED,
+			container: "shared",
+			...(options.pinned ? { expectedAccountName: "deliveryacct" } : {}),
+		};
+		plan.outputs = [
+			output,
+			...(options.shared
+				? [
+						{
+							...output,
+							key: "other",
+							credentialId: MIRROR_OUTPUT_CRED,
+							expectedAccountName: "otheracct",
+						},
+					]
+				: []),
+		];
+		const t = setup({ plan, job: options.job });
+		t.resolveCredential.mockImplementation(async (id) => ({
+			provider: id === INPUT_CRED ? "AWS_S3" : "AZURE_BLOB",
+			config: {
+				accountName: id === OUTPUT_CRED ? "deliveryacct" : "otheracct",
+			},
+			secret: {},
+		}));
+		return t;
+	}
+	it.each([
+		"queued",
+		"retry",
+		"output",
+	] as const)("rejects a legacy unpinned shared Azure destination before reading objects (%s)", async (kind) => {
+		const previous = "00000000-0000-4000-8000-000000000014";
+		const job =
+			kind === "queued"
+				? {}
+				: {
+						triggerKey: `${labManualTriggerPrefix(ENCODING_JOB_ID)}vmaf_v0.6.1:retry-${previous}`,
+						params: {
+							retryOf: previous,
+							...(kind === "output" ? { source: "OUTPUT_MP4" } : {}),
+						},
+					};
+		const t = historicalAzureOutput({ pinned: false, shared: true, job });
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/shared Azure container/i);
+		expect(t.job.status).toBe("ERROR");
+		expect(t.downloaded).toHaveLength(0);
+		expect(t.resolveCredential).not.toHaveBeenCalledWith(OUTPUT_CRED);
+		expect(t.results).toHaveLength(0);
+	});
+	it.each([
+		{ pinned: true, shared: true },
+		{ pinned: false, shared: false },
+	])("allows proven shared and historical single Azure destinations (pinned=$pinned, shared=$shared)", async (options) => {
+		const t = historicalAzureOutput(options);
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).resolves.toMatchObject({ status: "FINISHED", results: 2 });
+		expect(t.downloaded.map(({ bucket }) => bucket).sort()).toEqual([
+			"shared",
+			"shared",
+			"src-bucket",
+		]);
+	});
+	it("scores the pinned Azure reference and mirror on distinct accounts", async () => {
+		const t = setupAzure();
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).resolves.toMatchObject({ status: "FINISHED", results: 2 });
+		expect(t.downloaded.map(({ bucket }) => bucket).sort()).toEqual([
+			"mirror",
+			"mirror",
+			"source",
+		]);
+	});
 
 	// Akamai Object Storage is GENERIC_S3 with V4 signing (C10) — the shape the
 	// audit ran, and the one that billed an encode before failing here.
@@ -3971,9 +5050,9 @@ it("never publishes a VOD result after execution authority is lost", async () =>
 	const observer = resources.begin(new AbortController().signal);
 	expect(observer.report().queued).toBe(0);
 	expect(observer.report().active).toBe(0);
-	expect((await import("node:fs/promises")).readdir(workDir)).resolves.toEqual(
-		[],
-	);
+	await expect(
+		(await import("node:fs/promises")).readdir(workDir),
+	).resolves.toEqual([]);
 });
 
 it("passes the selected native device and pipeline depth through the real processor boundary", async () => {
@@ -4154,6 +5233,7 @@ it.each([
 	};
 	const t = setup({
 		plan: runnerBoundaryPlan(),
+		listKeys: literalMirrorListing,
 		localRunner,
 		...(withResources
 			? {
@@ -4195,6 +5275,7 @@ it("keeps every cloud preparation probe on the raw runner without accessing the 
 	};
 	const t = setup({
 		plan: runnerBoundaryPlan(),
+		listKeys: literalMirrorListing,
 		localRunner,
 		cloudScore,
 		scoringBackend: "vulkan",
@@ -5461,7 +6542,10 @@ describe("banding measurement integration", () => {
 		expect(t.encodingJobWrites).toHaveLength(0);
 	});
 
-	it("measures an existing manual MP4 without any enabled source QC or reference", async () => {
+	it.each([
+		false,
+		true,
+	])("measures an existing manual MP4 without any enabled source QC or reference (detached=%s)", async (detached) => {
 		const plan = qcPlan();
 		delete plan.qc;
 		const t = setup({
@@ -5471,11 +6555,39 @@ describe("banding measurement integration", () => {
 				model: "CAMBI",
 				scoringVersion: 11,
 				triggerKey: `${labManualTriggerPrefix(ENCODING_JOB_ID)}1`,
-				params: { kind: "BANDING", banding: true, source: "OUTPUT_MP4" },
+				params: {
+					kind: "BANDING",
+					banding: true,
+					source: "OUTPUT_MP4",
+					...(detached && {
+						watchQueueGeneration: 1,
+						watchParentStatus: "FINISHED",
+					}),
+				},
 			},
+		});
+		if (detached)
+			vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("missing");
+		Object.assign(t.encodingJobRow ?? {}, {
+			createdBy: null,
+			watchSourceDetached: detached,
+			watchedObjects: [],
 		});
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		expect(t.results).toHaveLength(2);
+		if (detached)
+			expect(t.vmafJob.updateMany).toHaveBeenCalledWith({
+				where: expect.objectContaining({
+					status: "PENDING",
+					encodingJob: {
+						is: expect.objectContaining({
+							status: "FINISHED",
+							OR: expect.arrayContaining([{ watchSourceDetached: true }]),
+						}),
+					},
+				}),
+				data: { status: "RUNNING", error: null },
+			});
 		expect(
 			t.downloaded.every(
 				(item) => item.bucket === "out-bucket" && !item.key.includes("/qc/"),

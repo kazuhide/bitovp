@@ -128,7 +128,7 @@ const en = {
 	trailerSearchLimit:
 		"The search reached its limit before finding an exact fit. Choose a target or maximum duration to review a candidate.",
 	trailerTranscriptRequired:
-		"Trailer planning requires a transcript for the full source. Check the transcription settings and try again.",
+		"This edit requires a transcript for the full source. Check the transcription settings and try again.",
 	queryHelp:
 		"Describe the topic or scene. Selection uses the recorded scene descriptions.",
 	videoFit: "Video framing",
@@ -194,6 +194,11 @@ const en = {
 	tracking: "Follow the visible subject",
 	trackingHelp:
 		"Measure sampled frames within each shot. Use FIT when the subject cannot be followed reliably.",
+	asrCuda: "Transcribe with CUDA",
+	asrCudaHelp:
+		"Waits for a worker with the configured CUDA decoder. The job will not switch to CPU.",
+	asrCudaError:
+		"CUDA transcription is unavailable. Check the worker configuration or start a new project with CUDA off.",
 	language: "Speech language",
 	auto: "Detect automatically",
 	japanese: "Japanese",
@@ -430,7 +435,7 @@ const ja: Record<keyof typeof en, string> = {
 	trailerSearchLimit:
 		"指定尺ちょうどの候補を探す処理が上限に達しました。「目標」または「指定秒数以内」に変更して候補を確認できます。",
 	trailerTranscriptRequired:
-		"予告編の作成には、素材の全編の文字起こしが必要です。文字起こしの設定を確認してください。",
+		"この編集には、素材全編の文字起こしが必要です。文字起こしの設定を確認してください。",
 	queryHelp: "話題や場面を入力します。記録済みのシーン説明をもとに選択します。",
 	videoFit: "映像の収め方",
 	videoPreserveAuto: "全体表示＋ぼかし背景",
@@ -491,6 +496,11 @@ const ja: Record<keyof typeof en, string> = {
 	tracking: "映っている被写体を追う",
 	trackingHelp:
 		"各ショットの映像を測定します。追跡の信頼度が足りない区間は全体表示にします。",
+	asrCuda: "CUDA で文字起こし",
+	asrCudaHelp:
+		"設定した CUDA に対応するワーカーを待ちます。CPU への自動切り替えは行いません。",
+	asrCudaError:
+		"CUDA で文字起こしできません。ワーカーの設定を確認するか、CUDA をオフにして新しいプロジェクトを作成してください。",
 	language: "音声の言語",
 	auto: "自動判定",
 	japanese: "日本語",
@@ -663,6 +673,11 @@ export function productionFailure(
 	fallback = c.error,
 ): string {
 	switch (code) {
+		case "ASR_CUDA_NOT_CONFIGURED":
+		case "ASR_CUDA_CONFIGURATION_CHANGED":
+		case "ASR_CUDA_BINARY_CHANGED":
+		case "ASR_CUDA_NOT_VERIFIED":
+			return c.asrCudaError;
 		case "LOCAL_SEMANTIC_UNAVAILABLE":
 		case "LOCAL_SEMANTIC_TARGET_UNAVAILABLE":
 		case "LOCAL_STORY_ENGINE_UNAVAILABLE":

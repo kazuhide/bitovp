@@ -3,6 +3,7 @@ name: File QC proofs
 on:
   pull_request:
     paths:
+      - .github/actions/setup-workspace/**
       - .github/workflows/file-qc-proofs.yml
       - verification/lean/file-qc/**
       - packages/core/src/file-qc/**
@@ -15,11 +16,16 @@ on:
       - apps/web/src/app/qc/files/adm/**
       - apps/web/src/app/qc/files/review-delta.ts
       - apps/web/src/app/qc/files/*/review-frames.ts
+      - apps/web/src/app/qc/files/*/review-coverage.ts
+      - apps/web/src/app/qc/files/*/subtitle-timing.ts
+      - apps/web/src/app/qc/files/*/review-measures.ts
+      - apps/web/src/app/qc/files/*/subtitle-reading.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
   push:
     branches: [main]
     paths:
+      - .github/actions/setup-workspace/**
       - .github/workflows/file-qc-proofs.yml
       - verification/lean/file-qc/**
       - packages/core/src/file-qc/**
@@ -32,6 +38,10 @@ on:
       - apps/web/src/app/qc/files/adm/**
       - apps/web/src/app/qc/files/review-delta.ts
       - apps/web/src/app/qc/files/*/review-frames.ts
+      - apps/web/src/app/qc/files/*/review-coverage.ts
+      - apps/web/src/app/qc/files/*/subtitle-timing.ts
+      - apps/web/src/app/qc/files/*/review-measures.ts
+      - apps/web/src/app/qc/files/*/subtitle-reading.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
 
@@ -46,16 +56,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/setup-workspace
         with:
-          node-version: "24"
-      - name: Install the TypeScript test dependencies
-        run: |
-          COREPACK_HOME="$(mktemp -d "$RUNNER_TEMP/corepack-bitovp.XXXXXX")"
-          export COREPACK_HOME
-          corepack enable
-          corepack install
-          pnpm --filter @bitovp/web... install --frozen-lockfile --ignore-scripts
+          install: web-ignore-scripts
       - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
         with:
           lake-package-directory: verification/lean/file-qc

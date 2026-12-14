@@ -21,6 +21,9 @@ export function SetupForm() {
 	const form = useForm<FormValues>({
 		defaultValues: { code: "", email: "", displayName: "", password: "" },
 	});
+	// Before registration completes, mounting the fields can reset values
+	// typed into the server HTML and the browser owns submission.
+	const ready = form.formState.isReady;
 	const submit = useMutation({
 		mutationFn: (values: FormValues) =>
 			apiFetch<{ ok: true }>("/api/auth/setup", {
@@ -52,6 +55,8 @@ export function SetupForm() {
 			</div>
 			<p className="mt-3 text-sm text-zinc-400">{t("setup.subtitle")}</p>
 			<form
+				method="post"
+				aria-busy={!ready}
 				className="mt-5 space-y-4"
 				onSubmit={form.handleSubmit((values) => submit.mutate(values))}
 				noValidate
@@ -62,6 +67,7 @@ export function SetupForm() {
 					error={error ?? form.formState.errors.code?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="setup-code"
 						autoComplete="one-time-code"
 						{...form.register("code", { required: t("setup.codeRequired") })}
@@ -74,6 +80,7 @@ export function SetupForm() {
 					error={form.formState.errors.email?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="setup-email"
 						type="email"
 						autoComplete="username"
@@ -86,6 +93,7 @@ export function SetupForm() {
 					error={form.formState.errors.displayName?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="setup-display-name"
 						{...form.register("displayName", {
 							required: t("setup.displayNameRequired"),
@@ -98,6 +106,7 @@ export function SetupForm() {
 					error={form.formState.errors.password?.message}
 				>
 					<Input
+						disabled={!ready}
 						id="setup-password"
 						type="password"
 						autoComplete="new-password"
@@ -107,7 +116,11 @@ export function SetupForm() {
 						})}
 					/>
 				</Field>
-				<Button type="submit" className="w-full" disabled={submit.isPending}>
+				<Button
+					type="submit"
+					className="w-full"
+					disabled={!ready || submit.isPending}
+				>
 					{submit.isPending ? t("setup.submitting") : t("setup.submit")}
 				</Button>
 			</form>

@@ -16,6 +16,7 @@ import {
 	planRequestsFileQc,
 	publicStorageDiagnostic,
 	type QcVerdict,
+	recoveryGenerationIncrement,
 	redactSecrets,
 	redactStepRequest,
 	type StepLogEntry,
@@ -53,8 +54,14 @@ import {
 	type ResetOwnerState,
 } from "../reset/lost-encodings";
 import { qcVmafEnabled } from "../settings/feature-flags";
+import {
+	type MeasurementOwner,
+	withLockedMeasurementParent,
+} from "../vmaf/measurement";
 import { unresolvableModelMessage } from "../vmaf/model-error";
 import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
+import { resolveDelivery } from "./delivery";
+import { deliveryRelations } from "./delivery-identity";
 import {
 	CancelRequested,
 	type ExecutorContext,
@@ -101,6 +108,10 @@ import {
 	verificationCreateIdentity,
 } from "./stamping-fetch";
 import type { StartRetryControl } from "./start-1004-retry";
+import {
+	needsVodOutputSetupCheck,
+	vodOutputCheck,
+} from "./vod-output-admission";
 import { createVodStatusWait } from "./vod-status-wait";
 
 /**
@@ -116,6 +127,10 @@ export type OrchestratorDeps = {
 	fileQcStaging?: FileQcStagingDriver;
 	/** Available only to a trusted File QC publication runner. */
 	fileQcDelivery?: FileQcDeliveryHandler;
+	validateWatchSourceForDelivery?(
+		encodingJobId: string,
+		queueGeneration: number,
+	): Promise<void>;
 	validateInputPreparation?: (
 		plan: import("@bitovp/core").EncodingPlan,
 	) => Promise<void>;
@@ -178,6 +193,7 @@ export type OrchestratorDeps = {
 	 */
 	onVodFinished?(args: {
 		encodingJobId: string;
+		owner?: MeasurementOwner;
 		plan: ReturnType<typeof encodingPlanSchema.parse>;
 	}): Promise<void>;
 	/**
@@ -347,40 +363,82 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 	const process = async function process(
 		jobData: unknown,
 		resetOwner: ResetOwnerState,
+		queueJobId?: string,
 	): Promise<{
 		acknowledged: true;
 		encodingJobId: string;
 		status: string;
 	}> {
-		const { encodingJobId } = orchestratorJobSchema.parse(jobData);
+		const payload = orchestratorJobSchema.parse(jobData);
+		const { encodingJobId } = payload;
 		resetOwner.entityKey = `encodingJob:${encodingJobId}`;
-		// `let`: re-read after the lease claim below (CRITICAL-1).
-		let row = await deps.prisma.encodingJob.findUnique({
+		const initial = await deps.prisma.encodingJob.findUnique({
 			where: { id: encodingJobId },
+			include: deliveryRelations,
 		});
-		if (!row) {
+		if (!initial) {
 			console.warn(`[orchestrator] job ${encodingJobId} not found — skipping`);
 			return { acknowledged: true, encodingJobId, status: "MISSING" };
 		}
 		if (
-			row.status === "FINISHED" ||
-			row.status === "CANCELED" ||
-			row.status === "ERROR" ||
-			row.status === "QC_FAILED"
+			initial.status === "FINISHED" ||
+			initial.status === "CANCELED" ||
+			initial.status === "ERROR" ||
+			initial.status === "QC_FAILED"
 		) {
 			// QC_FAILED is terminal for the PROCESSOR too: delivery-despite-
 			// failure is PR4's audited override, never a redelivered queue job.
-			return { acknowledged: true, encodingJobId, status: row.status };
+			return { acknowledged: true, encodingJobId, status: initial.status };
 		}
+		const delivery = resolveDelivery(initial, payload, queueJobId);
+		const staleDelivery = {
+			acknowledged: true as const,
+			encodingJobId,
+			status: "STALE_DELIVERY",
+		};
+		if (
+			!delivery ||
+			(delivery.generation !== undefined && initial.fileQcPublicationPhase)
+		)
+			return staleDelivery;
+		const generation = delivery.generation;
+		const observedGeneration = initial.queueGeneration;
+		const boundAttempt =
+			generation !== undefined || delivery.measurement !== undefined;
+		const generationFence = !boundAttempt
+			? {}
+			: {
+					queueGeneration: observedGeneration,
+					watchContinuationId: delivery.measurement ?? null,
+				};
+		const releaseContinuation = delivery.measurement
+			? { watchContinuationId: null }
+			: {};
+		const checkWatchSource =
+			generation === undefined
+				? undefined
+				: async () => {
+						if (initial.watchSourceDetached)
+							throw new Error(
+								"The original Watch Folder upload receipt was removed.",
+							);
+						if (!deps.validateWatchSourceForDelivery)
+							throw new Error("Watch Folder source verification unavailable.");
+						await deps.validateWatchSourceForDelivery(
+							encodingJobId,
+							generation,
+						);
+					};
 		if (
 			!deps.fileQcDelivery &&
-			isFileQcDeliveryPhase(row.fileQcPublicationPhase) &&
-			(row.fileQcPublicationPhase === "PROMOTING" || !row.cancelRequested)
+			isFileQcDeliveryPhase(initial.fileQcPublicationPhase) &&
+			(initial.fileQcPublicationPhase === "PROMOTING" ||
+				!initial.cancelRequested)
 		) {
 			return {
 				acknowledged: true,
 				encodingJobId,
-				status: row.fileQcPublicationPhase,
+				status: initial.fileQcPublicationPhase,
 			};
 		}
 
@@ -405,7 +463,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		 * poll tick and every persist (see `renewLease` / `persist`).
 		 */
 		let heldAt: Date | null;
-		if (row.fileQcPublicationPhase) {
+		if (initial.fileQcPublicationPhase) {
 			const claim = await claimFileQcPublicationAttemptForDelivery(
 				deps.prisma,
 				encodingJobId,
@@ -422,9 +480,20 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						["QUEUED", "RUNNING", "AWAITING_QC"],
 						now,
 					),
+					...delivery.where,
 					fileQcPublicationPhase: null,
 				},
-				data: { attemptClaimedAt: now },
+				// Take the continuation, its lease and its measurement in
+				// the same write. A crash cannot leave a RUNNING parent without
+				// the durable identity required to recover this exact attempt.
+				data: {
+					attemptClaimedAt: now,
+					...delivery.consume,
+					...(delivery.measurement && {
+						status: "RUNNING" as const,
+						watchContinuationId: delivery.measurement,
+					}),
+				},
 			});
 			heldAt = claimed.count ? now : null;
 		}
@@ -437,6 +506,17 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			if (!current) {
 				return { acknowledged: true, encodingJobId, status: "MISSING" };
 			}
+			// Stale deliveries acknowledge quietly. A contended lease in the same
+			// generation still needs a delayed wake-up.
+			if (current.queueGeneration !== observedGeneration) return staleDelivery;
+			if (
+				delivery.recovery &&
+				!(await deps.prisma.encodingJob.findFirst({
+					where: { id: encodingJobId, ...delivery.where },
+					select: { id: true },
+				}))
+			)
+				return staleDelivery;
 			if (!["QUEUED", "RUNNING", "AWAITING_QC"].includes(current.status)) {
 				return { acknowledged: true, encodingJobId, status: current.status };
 			}
@@ -470,11 +550,14 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		if (!claimedRow) {
 			return { acknowledged: true, encodingJobId, status: "MISSING" };
 		}
-		row = claimedRow;
+		const row = claimedRow;
 		const publicationPhase = row.fileQcPublicationPhase ?? null;
 		if (
-			publicationPhase &&
-			row.attemptClaimedAt?.getTime() !== heldAt.getTime()
+			row.queueGeneration !== observedGeneration ||
+			(boundAttempt &&
+				(row.watchContinuationId ?? null) !== (delivery.measurement ?? null)) ||
+			((publicationPhase || boundAttempt) &&
+				row.attemptClaimedAt?.getTime() !== heldAt.getTime())
 		)
 			return { acknowledged: true, encodingJobId, status: "LEASE_LOST" };
 		const writeStagingAttempt = async (
@@ -509,7 +592,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			if (publicationPhase === "ADMITTED") return writeStagingAttempt(data);
 			const next = new Date(new Date(deps.now()).getTime());
 			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: { id: encodingJobId, attemptClaimedAt: heldAt },
+				where: {
+					id: encodingJobId,
+					...generationFence,
+					attemptClaimedAt: heldAt,
+				},
 				data: { ...data, attemptClaimedAt: next },
 			});
 			if (count === 0) {
@@ -573,63 +660,84 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// previous lease, even when both times came from the same clock tick.
 			if (pending && !leaving && originalLease && next <= originalLease)
 				next.setTime(originalLease.getTime() + 1);
-			const { count } = await deps.prisma.encodingJob
-				.updateMany({
-					where: { id, attemptClaimedAt: originalLease, ...guard },
-					data: {
-						...data,
-						// Derive the completion stamp in the same write as FINISHED.
-						...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
-						attemptClaimedAt: leaving ? null : next,
-					},
-				})
-				.catch(async (error: unknown) => {
-					if (!pending || leaving) throw error;
-					const current = await deps.prisma.encodingJob
-						.findUnique({
-							where: { id },
-							select: {
-								status: true,
-								attemptClaimedAt: true,
-								plan: true,
-								totalSteps: true,
-								stepLog: true,
-								doneSteps: true,
-							},
-						})
-						.catch(() => {
-							throw new JitCommitReadbackUnavailable();
-						});
-					if (current?.status !== "RUNNING")
-						throw new AttemptLeaseLostError(id);
-					const leaseTime = current.attemptClaimedAt?.getTime();
-					if (leaseTime === next.getTime()) {
-						// The rewritten START log includes this write's opaque receipt.
-						// Require the full plan/progress and matching lease before resuming.
-						const snapshot = {
-							plan: current.plan,
-							totalSteps: current.totalSteps,
-							stepLog: current.stepLog,
-							doneSteps: current.doneSteps,
-						};
-						const expected = {
-							...pending.fields,
-							stepLog: stepEntries,
-							doneSteps,
-						};
-						if (
-							verificationRequestSha256(snapshot) ===
-							verificationRequestSha256(expected)
+			const update = {
+				where: {
+					id,
+					...generationFence,
+					attemptClaimedAt: originalLease,
+					...guard,
+				},
+				data: {
+					...data,
+					...(leaving && releaseContinuation),
+					// Derive the completion stamp in the same write as FINISHED.
+					...(extra.status === "FINISHED" ? { finishedAt: deps.now() } : {}),
+					attemptClaimedAt: leaving ? null : next,
+				},
+			} satisfies Prisma.EncodingJobUpdateManyArgs;
+			// A lost trigger reply can leave COMMIT in flight. Wait for that
+			// insert before using the absence of a report to fail the parked gate.
+			const write =
+				guard.status === "AWAITING_QC"
+					? withLockedMeasurementParent(deps.prisma, id, (tx) =>
+							tx.encodingJob.updateMany(update),
 						)
-							return { count: 1 };
+					: deps.prisma.encodingJob.updateMany(update);
+			const { count } = await write.catch(async (error: unknown) => {
+				if (!pending || leaving) throw error;
+				const current = await deps.prisma.encodingJob
+					.findUnique({
+						where: { id },
+						select: {
+							status: true,
+							queueGeneration: true,
+							watchContinuationId: true,
+							attemptClaimedAt: true,
+							plan: true,
+							totalSteps: true,
+							stepLog: true,
+							doneSteps: true,
+						},
+					})
+					.catch(() => {
 						throw new JitCommitReadbackUnavailable();
-					}
-					// The previous lease can still be visible while COMMIT finishes
-					// after a lost reply. Keep delivery scheduled in that case.
-					if (originalLease && leaseTime === originalLease.getTime())
-						throw new JitCommitReadbackUnavailable();
+					});
+				if (
+					current?.status !== "RUNNING" ||
+					(boundAttempt &&
+						(current.queueGeneration !== observedGeneration ||
+							(current.watchContinuationId ?? null) !==
+								(delivery.measurement ?? null)))
+				)
 					throw new AttemptLeaseLostError(id);
-				});
+				const leaseTime = current.attemptClaimedAt?.getTime();
+				if (leaseTime === next.getTime()) {
+					// The rewritten START log includes this write's opaque receipt.
+					// Require the full plan/progress and matching lease before resuming.
+					const snapshot = {
+						plan: current.plan,
+						totalSteps: current.totalSteps,
+						stepLog: current.stepLog,
+						doneSteps: current.doneSteps,
+					};
+					const expected = {
+						...pending.fields,
+						stepLog: stepEntries,
+						doneSteps,
+					};
+					if (
+						verificationRequestSha256(snapshot) ===
+						verificationRequestSha256(expected)
+					)
+						return { count: 1 };
+					throw new JitCommitReadbackUnavailable();
+				}
+				// The previous lease can still be visible while COMMIT finishes
+				// after a lost reply. Keep delivery scheduled in that case.
+				if (originalLease && leaseTime === originalLease.getTime())
+					throw new JitCommitReadbackUnavailable();
+				throw new AttemptLeaseLostError(id);
+			});
 			if (count === 0) {
 				return false;
 			}
@@ -652,8 +760,17 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// Recovery is already authorized by the saved block or accepted Cancel.
 			// Release this delivery without rewriting its durable attempt journal.
 			const { count } = await deps.prisma.encodingJob.updateMany({
-				where: { id: encodingJobId, attemptClaimedAt: heldAt },
-				data: { status: "RUNNING", error, attemptClaimedAt: null },
+				where: {
+					id: encodingJobId,
+					...generationFence,
+					attemptClaimedAt: heldAt,
+				},
+				data: {
+					status: "RUNNING",
+					error,
+					attemptClaimedAt: null,
+					...releaseContinuation,
+				},
 			});
 			if (count > 0) heldAt = null;
 			return {
@@ -826,7 +943,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		};
 
 		if (row.status === "AWAITING_QC" && !publicationPhase) {
-			// Continuation entry . The claim SERIALIZES
+			// Direct, unversioned generation-zero calls only. Queue wakes
+			// already changed status in the lease claim above. The claim SERIALIZES
 			// deliveries that arrive while the row is parked: whichever loses
 			// this CAS returns without touching the step log. It is a claim,
 			// not a lease (review-201 I1) — a delivery that arrives AFTER the
@@ -840,7 +958,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// per-measurement continuation ids (review-201 I2) keep routine
 			// operation to one wake per verdict.
 			const claim = await deps.prisma.encodingJob.updateMany({
-				where: { id: encodingJobId, status: "AWAITING_QC" },
+				where: {
+					id: encodingJobId,
+					...generationFence,
+					attemptClaimedAt: heldAt,
+					status: "AWAITING_QC",
+				},
 				data: { status: "RUNNING" },
 			});
 			if (claim.count === 0) {
@@ -849,7 +972,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				// Whoever moved it owns the work; RELEASE the lease we just took so
 				// they (or a retry) are not locked out for a full window.
 				await deps.prisma.encodingJob.updateMany({
-					where: { id: encodingJobId, attemptClaimedAt: heldAt },
+					where: {
+						id: encodingJobId,
+						...generationFence,
+						attemptClaimedAt: heldAt,
+					},
 					data: { attemptClaimedAt: null },
 				});
 				return { acknowledged: true, encodingJobId, status: "CLAIMED" };
@@ -863,6 +990,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let plan: ReturnType<typeof encodingPlanSchema.parse>;
 		let entries: ReturnType<typeof stepLogSchema.parse>;
 		let resolveCredential = deps.resolveCredential;
+		let checkOutputs: ReturnType<typeof vodOutputCheck>;
+		let outputProvisioningChecked = false;
 		let stagedPublication:
 			| { io: QualifiedFileQcStaging; ownerAccountId: string }
 			| undefined;
@@ -1016,11 +1145,30 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					}
 				} else if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
-				if (!cleanupOnly && !stagedPublication)
+				if (!cleanupOnly && !stagedPublication) {
+					// A crashed START can already be running. Reconcile its remote
+					// status first. Validate fresh work before provisioning and again
+					// immediately before a real START, including SDK retries.
+					if (
+						checkWatchSource &&
+						entries.some(
+							(entry) =>
+								entry.kind === "START_ENCODING" &&
+								entry.status === "PENDING" &&
+								!entry.startedAt,
+						)
+					)
+						await checkWatchSource();
+					checkOutputs = vodOutputCheck(plan, entries, deps.resolveCredential);
+					if (checkOutputs && needsVodOutputSetupCheck(entries)) {
+						resolveCredential = await checkOutputs();
+						outputProvisioningChecked = true;
+					}
 					resolveCredential = await preflightAzureEncoderCredentials(
 						entries,
-						deps.resolveCredential,
+						resolveCredential,
 					);
+				}
 				// Cleanup uses saved provider resources. Source receipts and scoring
 				// capability can change without invalidating their recorded owner.
 				if (
@@ -1156,6 +1304,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
+						...((checkOutputs || checkWatchSource) && {
+							// The executor checks the first send. An SDK retry may follow
+							// a long backoff and its own CREATED status reconciliation.
+							beforeSend: async (attempted: boolean) => {
+								if (attempted) await beforeOutputDispatch(true);
+							},
+						}),
 						...(stagedPublication && {
 							beforeSend: async (attempted) => {
 								if (!heldAt) throw new AttemptLeaseLostError(encodingJobId);
@@ -1311,6 +1466,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								await deps.prisma.encodingJob.updateMany({
 									where: {
 										id: encodingJobId,
+										...generationFence,
 										attemptClaimedAt: heldAt,
 										...guard,
 									},
@@ -1318,6 +1474,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 										status: "ERROR",
 										error: message,
 										attemptClaimedAt: null,
+										...releaseContinuation,
 									},
 								})
 							).count > 0;
@@ -1380,6 +1537,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				return true;
 			}
 			return fresh.cancelRequested === true;
+		};
+		const beforeOutputDispatch = async (attempted: boolean) => {
+			await checkOutputs?.();
+			if (activeEntry?.kind === "START_ENCODING") await checkWatchSource?.();
+			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
+			if (await checkCancel())
+				throw new CancelRequested(stampStep ?? "start", !attempted);
 		};
 		const roleManifests = recordedRoleManifests(entries, outputKinds);
 		const recordedAccountMatches = (entry: StepLogEntry) =>
@@ -1582,6 +1746,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				plan.renditions.map(({ key, codec }) => [`stream:${key}`, codec]),
 			),
 			resolveCredential,
+			beforeVodStart:
+				checkOutputs || checkWatchSource
+					? () => beforeOutputDispatch(false)
+					: undefined,
 			captureIngestInput: captureIngestInput
 				? (input: { operation: CompiledOperation; encodingId: string }) =>
 						captureIngestInput({
@@ -1664,6 +1832,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					.updateMany({
 						where: {
 							id: encodingJobId,
+							...generationFence,
 							attemptClaimedAt: heldAt,
 							status: "RUNNING",
 						},
@@ -1705,6 +1874,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				// fail-closed a job that already passed.
 				where: {
 					encodingJobId,
+					...(delivery.measurement && {
+						id: delivery.measurement,
+						mode: "VOD" as const,
+					}),
 					triggerKey: autoTriggerKey(encodingJobId),
 				},
 				orderBy: { createdAt: "desc" },
@@ -1827,10 +2000,30 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						// Persist BEFORE firing the trigger — a fast measurement's
 						// continuation must find AWAITING_QC or its claim no-ops and
 						// nothing ever re-delivers the verdict.
-						await persist(encodingJobId, entries, { status: "AWAITING_QC" });
+						// Parking transfers ownership to a new generation. A
+						// belated failure of the original encode must never be able
+						// to fail a later RUNNING continuation on the same row.
+						const parkedGeneration =
+							observedGeneration +
+							recoveryGenerationIncrement(
+								observedGeneration,
+								generation !== undefined,
+							);
+						await persist(encodingJobId, entries, {
+							status: "AWAITING_QC",
+							queueGeneration: parkedGeneration,
+						});
 						if (deps.onVodFinished) {
 							try {
-								await deps.onVodFinished({ encodingJobId, plan });
+								await deps.onVodFinished({
+									encodingJobId,
+									plan,
+									owner: {
+										queueGeneration: parkedGeneration,
+										status: "AWAITING_QC",
+										watch: generation !== undefined,
+									},
+								});
 							} catch (hookErr) {
 								// Unlike the FINISHED tail (best-effort), a trigger
 								// failure HERE would park the job forever — no VmafJob
@@ -1856,7 +2049,21 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 										status: "ERROR",
 										error: redactSecrets(`QC trigger failed: ${message}`),
 									},
-									{ status: "AWAITING_QC" },
+									{
+										status: "AWAITING_QC",
+										queueGeneration: parkedGeneration,
+										watchContinuationId: null,
+										watchHandoff: null,
+										qcOverriddenAt: null,
+										// A lost create acknowledgement must not release a
+										// parent with a committed or already running report.
+										vmafJobs: {
+											none: {
+												mode: "VOD" as const,
+												triggerKey: autoTriggerKey(encodingJobId),
+											},
+										},
+									},
 								);
 								if (!landed) {
 									// Someone else owns the row now: no ERROR event about a job
@@ -1929,6 +2136,21 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				const inspectStartOnResume =
 					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
 				try {
+					// A poll can span a credential change. Recheck at the next
+					// provisioning boundary, before reusing an output to
+					// create a post-encoding manifest or a deferred delivery.
+					if (checkOutputs) {
+						if (entry.kind.startsWith("AWAIT_"))
+							outputProvisioningChecked = false;
+						else if (
+							!outputProvisioningChecked &&
+							entry.kind.startsWith("CREATE_")
+						) {
+							await checkOutputs();
+							if (await checkCancel()) return await finalizeCancel();
+							outputProvisioningChecked = true;
+						}
+					}
 					if (stagedPublication && entry.kind === "START_ENCODING") {
 						const providerEncodingId = soleStep && ids.get(soleStep);
 						if (!providerEncodingId)
@@ -2307,9 +2529,25 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			// VOD completion hook (VMAF trigger). Best-effort: the encoding is
 			// already FINISHED and persisted; a trigger failure is logged and
 			// swallowed so it can never revert a green encoding to ERROR.
-			if (deps.onVodFinished) {
+			// A persisted post-QC step proves this delivery already crossed
+			// the gate (or an explicit override). BLOCK_MANIFESTS by itself
+			// proves nothing: qc.only and manifestless jobs score here.
+			if (
+				deps.onVodFinished &&
+				!entries.some((entry) => entry.phase === "post-qc")
+			) {
 				try {
-					await deps.onVodFinished({ encodingJobId, plan });
+					await deps.onVodFinished({
+						encodingJobId,
+						plan,
+						...(generation !== undefined && {
+							owner: {
+								queueGeneration: generation,
+								status: "FINISHED" as const,
+								watch: true,
+							},
+						}),
+					});
 				} catch (hookErr) {
 					console.error(
 						`[orchestrator] onVodFinished hook failed for ${encodingJobId}:`,
@@ -2337,7 +2575,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			throw err;
 		}
 	};
-	return async (jobData: unknown) => {
+	return async (jobData: unknown, queueJobId?: string) => {
 		const owner: ResetOwnerState = {
 			entityKey: "",
 			ownerToken: null,
@@ -2345,7 +2583,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		};
 		let deferLeaseRecovery = false;
 		try {
-			const result = await process(jobData, owner);
+			const result = await process(jobData, owner, queueJobId);
 			deferLeaseRecovery = result.status === "LEASE_HELD";
 			return result;
 		} catch (error) {

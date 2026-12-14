@@ -7,6 +7,8 @@ export type VideoPosition = {
 	// The latest presented frames, relative to each stream's own first PTS.
 	// Browser currentTime alone is not evidence that a frame was presented.
 	deltaMs: number | null;
+	// Convert raw browser clocks to the same elapsed timeline as seconds.
+	origins: { input: number; output: number } | null;
 };
 
 const deadlineMs = 10_000;
@@ -76,7 +78,11 @@ export function connectReviewVideos(
 			b.pts !== undefined
 				? Math.round((a.pts - b.pts) * 1000)
 				: null;
-		notify({ status, seconds: target, deltaMs });
+		const origins =
+			a.origin !== undefined && b.origin !== undefined
+				? { input: a.origin, output: b.origin }
+				: null;
+		notify({ status, seconds: target, deltaMs, origins });
 	}
 	function stop() {
 		epoch++;

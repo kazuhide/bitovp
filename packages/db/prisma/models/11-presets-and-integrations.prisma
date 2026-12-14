@@ -189,6 +189,7 @@ model AuditLog {
   @@index([bitmovinAccountId])
 
   @@unique([organizationId, id])
+  // Partial AuditLog_expirable_reads_idx is defined in 20261213162500_audit_read_retention.
   @@index([organizationId])
 }
 

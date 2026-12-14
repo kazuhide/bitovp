@@ -78,7 +78,7 @@ export function contextForOrganization(
 }
 
 /** Authenticate a rule-specific machine token before returning its tenant client. */
-export async function getS3WatchDeliveryContext(
+export async function getWatchDeliveryContext(
 	organizationId: string,
 	ruleId: string,
 	tokenHash: string,
@@ -94,13 +94,18 @@ export async function getS3WatchDeliveryContext(
 	const rule = await prisma.watchRule.findFirst({
 		where: {
 			id: ruleId,
-			triggerMode: "AWS_S3_EVENT",
+			triggerMode: { not: "POLL" },
 			s3EventTokenHash: tokenHash,
 		},
-		select: { eventEnabled: true },
+		select: { eventEnabled: true, triggerMode: true },
 	});
 	return rule
-		? { prisma, organizationId: organization.id, enabled: rule.eventEnabled }
+		? {
+				prisma,
+				organizationId: organization.id,
+				enabled: rule.eventEnabled,
+				triggerMode: rule.triggerMode,
+			}
 		: null;
 }
 

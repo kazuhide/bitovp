@@ -13,6 +13,7 @@ model Organization {
   liveStopNotificationRows LiveStopNotification[]
   bitmovinAccountRows BitmovinAccount[]
   storageLocationPresetRows StorageLocationPreset[]
+  workOrderBatches WorkOrderBatch[]
   createRequestRows CreateRequest[]
   nativeCodecConfigurationRows NativeCodecConfiguration[]
   nativeEncodingOperationRows NativeEncodingOperation[]

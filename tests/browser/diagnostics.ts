@@ -1,5 +1,18 @@
 import type { ConsoleMessage, Page } from "@playwright/test";
 
+// Only fixed stage names may appear in installed browser failure summaries.
+export const QC_BROWSER_STAGES = [
+	"qc-setup",
+	"qc-cancellation",
+	"qc-vmaf",
+	"qc-vmaf-layouts",
+	"qc-cambi",
+	"qc-combined",
+	"qc-output-comparison",
+	"qc-hdr",
+	"qc-restore",
+] as const;
+
 export type AuthenticationPhase = "initial-login" | "post-login";
 
 const phases = ["initial-login", "post-login"] as const;

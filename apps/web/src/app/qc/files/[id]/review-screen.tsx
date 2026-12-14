@@ -7,10 +7,10 @@ import {
 	Play,
 	SplitSquareHorizontal,
 } from "lucide-react";
-import { type Ref, useRef, useState } from "react";
+import { type ReactNode, type Ref, useRef, useState } from "react";
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import type { FileQcFindingItem } from "../file-qc-shared";
 import { FileQcFindingPlayback } from "./file-qc-finding-playback";
@@ -27,7 +27,8 @@ function MonitorSlate({
 	metadata: ReturnType<typeof reviewMetadata>;
 	track?: ReviewTrack;
 }) {
-	const { t, locale } = useT();
+	const { t } = useT();
+	const labelsByRule = useNamespace("fileQc").studio.rule;
 	const { video, fps } = metadata;
 	const loudness = track?.loudness;
 	const labels = [
@@ -44,7 +45,9 @@ function MonitorSlate({
 		<div className="flex min-h-52 flex-col sm:min-h-72 lg:min-h-80 items-center justify-center gap-3 p-4 text-center">
 			<Icon size={28} className="text-zinc-400" aria-hidden />
 			<p className="wrap-anywhere font-medium text-base text-zinc-100">
-				{finding ? findingLabel(finding, locale) : t("fileQc.studio.summary")}
+				{finding
+					? findingLabel(finding, labelsByRule)
+					: t("fileQc.studio.summary")}
 			</p>
 			{labels.length ? (
 				<div className="flex flex-wrap justify-center gap-x-3 gap-y-1 font-mono text-xs text-zinc-300">
@@ -106,6 +109,7 @@ export function ReviewScreen({
 	setPlaying,
 	transport,
 	onPosition,
+	subtitle,
 	metadata,
 	track,
 }: {
@@ -119,6 +123,7 @@ export function ReviewScreen({
 	setPlaying: (state: "single" | "compare" | undefined) => void;
 	transport: Ref<IntervalTransport>;
 	onPosition: (s: number) => void;
+	subtitle?: ReactNode;
 	metadata: ReturnType<typeof reviewMetadata>;
 	track?: ReviewTrack;
 }) {
@@ -184,6 +189,7 @@ export function ReviewScreen({
 					<MonitorSlate finding={finding} metadata={metadata} track={track} />
 				)}
 			</div>
+			{subtitle}
 			<div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-zinc-800 border-t bg-zinc-900 px-3 py-2">
 				<span className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
 					{finding?.streamIndex != null ? (

@@ -102,8 +102,10 @@ contextModule.namespaceObject = injectedContextExports;
 
 const originalFetch = globalThis.fetch;
 const originalFlag = process.env.BITOVP_AISA_LIVE_PREVIEW;
+const originalOrganizations = process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS;
 const originalOwnerId = process.env.BITOVP_AISA_LIVE_PREVIEW_USER_ID;
 const sdkPath = process.env.BITOVP_AISA_LIVE_SDK_PATH;
+delete process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS;
 process.env.BITOVP_AISA_LIVE_PREVIEW = "true";
 process.env.BITOVP_AISA_LIVE_PREVIEW_USER_ID = ownerId;
 globalThis.fetch = async (url, init) => {
@@ -174,7 +176,8 @@ try {
 	assert.equal(accountReads.length, 3);
 	process.env.BITOVP_AISA_LIVE_PREVIEW = "false";
 	assert.equal((await list(request)).status, 404, "A disabled feature must stay hidden");
-	process.env.BITOVP_AISA_LIVE_PREVIEW = "true";
+	delete process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS;
+process.env.BITOVP_AISA_LIVE_PREVIEW = "true";
 	context.tenant.effectiveUserId = encodingId;
 	assert.equal((await list(request)).status, 404, "A delegated principal must not use the compiled handler");
 	context.tenant.effectiveUserId = ownerId;
@@ -199,6 +202,8 @@ try {
 	globalThis.fetch = originalFetch;
 	if (originalFlag === undefined) delete process.env.BITOVP_AISA_LIVE_PREVIEW;
 	else process.env.BITOVP_AISA_LIVE_PREVIEW = originalFlag;
+	if (originalOrganizations === undefined) delete process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS;
+	else process.env.BITOVP_AISA_LIVE_ORGANIZATION_IDS = originalOrganizations;
 	if (originalOwnerId === undefined) delete process.env.BITOVP_AISA_LIVE_PREVIEW_USER_ID;
 	else process.env.BITOVP_AISA_LIVE_PREVIEW_USER_ID = originalOwnerId;
 	if (sdkPath === undefined) delete process.env.BITOVP_AISA_LIVE_SDK_PATH;

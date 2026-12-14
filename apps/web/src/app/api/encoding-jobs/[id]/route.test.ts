@@ -599,6 +599,20 @@ describe("GET /api/encoding-jobs/[id] File QC publication", () => {
 });
 
 describe("GET /api/encoding-jobs/[id]", () => {
+	it("keeps the original actor without exposing the internal Watch recovery guard", async () => {
+		findUnique.mockResolvedValueOnce(
+			timesRow({ watchSourceDetached: true, createdBy: "legacy-operator" }),
+		);
+		const res = await GET(
+			new Request(`http://test/api/encoding-jobs/${JOB_ID}`),
+			ctx(JOB_ID),
+		);
+		expect(res.status).toBe(200);
+		const detail = await res.json();
+		expect(detail.createdBy).toBe("legacy-operator");
+		expect(detail).not.toHaveProperty("watchSourceDetached");
+	});
+
 	it("400s a non-uuid id before touching the DB", async () => {
 		const res = await GET(
 			new Request("http://test/api/encoding-jobs/nope"),
@@ -983,6 +997,7 @@ describe("DELETE /api/encoding-jobs/[id]", () => {
 	it.each([
 		"QUEUED",
 		"RUNNING",
+		"AWAITING_QC",
 	])("409s an active job (%s) without deleting", async (status) => {
 		findUnique.mockResolvedValueOnce({
 			id: JOB_ID,
@@ -991,6 +1006,10 @@ describe("DELETE /api/encoding-jobs/[id]", () => {
 		});
 		const res = await DELETE(delReq(), ctx(JOB_ID));
 		expect(res.status).toBe(409);
+		if (status === "AWAITING_QC")
+			expect(await res.json()).toMatchObject({
+				details: { code: "VMAF_REPORT_REQUIRED" },
+			});
 		expect($transaction).not.toHaveBeenCalled();
 		expect(jobDeleteMany).not.toHaveBeenCalled();
 	});
@@ -1013,6 +1032,7 @@ describe("DELETE /api/encoding-jobs/[id]", () => {
 		expect(res.status).toBe(409);
 		expect(await res.json()).toMatchObject({
 			error: `A VMAF report for this job is still ${vmafStatus} — wait for it to finish before deleting`,
+			details: { code: "VMAF_MEASUREMENT_ACTIVE" },
 		});
 		expect($transaction).not.toHaveBeenCalled();
 		expect(vmafDeleteMany).not.toHaveBeenCalled();
@@ -1045,7 +1065,10 @@ describe("DELETE /api/encoding-jobs/[id]", () => {
 			},
 		});
 		expect(jobDeleteMany).toHaveBeenCalledWith({
-			where: { id: JOB_ID, status: { notIn: ["QUEUED", "RUNNING"] } },
+			where: {
+				id: JOB_ID,
+				status: { notIn: ["QUEUED", "RUNNING", "AWAITING_QC"] },
+			},
 		});
 		expect($transaction).toHaveBeenCalledTimes(1);
 	});

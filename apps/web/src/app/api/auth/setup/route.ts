@@ -42,10 +42,12 @@ import { MAX_SETUP_BODY_BYTES } from "@/lib/server/request-body-limits";
  * can never complete.
  */
 const globalFailures = createTokenBucketLimiter({
+	scope: "auth-setup-globalFailures",
 	capacity: 20,
 	refillPerMinute: 10,
 });
 const perIpFailures = createTokenBucketLimiter({
+	scope: "auth-setup-perIpFailures",
 	capacity: 6,
 	refillPerMinute: 3,
 });
@@ -81,14 +83,24 @@ export async function POST(req: Request) {
 		return jsonError(422, policyError);
 	}
 	const ip = clientKey(req);
-	if (!globalFailures.peek("all") || !perIpFailures.peek(ip)) {
+	const [global, perIp] = await Promise.all([
+		globalFailures.peek("all"),
+		perIpFailures.peek(ip),
+	]);
+	if (global === null || perIp === null)
+		return jsonError(503, "Rate limit service unavailable");
+	if (!global || !perIp) {
 		return jsonError(429, "Too many setup attempts — wait and retry");
 	}
 
 	const codeOk = await consumeSetupCode(parsed.data.code);
 	if (!codeOk) {
-		globalFailures.take("all");
-		perIpFailures.take(ip);
+		const charged = await Promise.all([
+			globalFailures.take("all"),
+			perIpFailures.take(ip),
+		]);
+		if (charged.includes(null))
+			return jsonError(503, "Rate limit service unavailable");
 		return jsonError(401, "Setup code is wrong, expired, or already used");
 	}
 

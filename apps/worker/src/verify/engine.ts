@@ -50,7 +50,6 @@ import type {
 	PerTitleActualVideoFamilies,
 } from "@bitovp/core";
 import { bindHlsAesChildWriters, createFilenameMatcher } from "@bitovp/core";
-import { expandRandomFilenameTokens } from "../bitmovin/filename-template";
 import {
 	bindHlsVideoReferences,
 	checkHlsReferenceObjects,
@@ -70,6 +69,7 @@ import {
 } from "./one-to-one";
 import {
 	bindPerTitleDelivery,
+	matchesPerTitleQcLeg,
 	type PerTitleDeliveryBinding,
 } from "./per-title-delivery";
 import { perTitleMediaExpectation } from "./per-title-media";
@@ -80,76 +80,27 @@ import {
 import { smoothClientQualityLevels, smoothServerTracks } from "./smooth-xml";
 import { MAX_SUBTITLE_XML_BYTES, validateSubtitleXml } from "./subtitle-xml";
 import {
+	type Check,
+	ReportBuilder,
+	type VerificationReport,
+} from "./verification-report";
+import {
+	imagePathMatcher,
 	initPathMatcher,
+	muxingDestinationPath,
 	PER_TITLE_PATH_VARIABLE,
 	segmentPathMatcher,
 	vodDestinationPath,
 } from "./vod-destination-path";
 
-export type Verdict = "PASS" | "WARN" | "FAIL" | "SKIP";
-
-export type Check = {
-	/** Stable id so a report diff is readable across runs. */
-	id: string;
-	area:
-		| "muxing"
-		| "rendition"
-		| "manifest"
-		| "drm"
-		| "thumbnails"
-		| "sprites"
-		| "qc"
-		| "hygiene";
-	verdict: Verdict;
-	/** One line, in the form "what was expected vs what was there". */
-	detail: string;
-};
-
-export type VerificationReport = {
-	planName: string;
-	checks: Check[];
-	counts: Record<Verdict, number>;
-	/** FAIL count — the number a caller gates on. Derived; see `appendCheck`. */
-	readonly failed: number;
-};
-
-/**
- * Append a check to a finished report and keep every derived number honest.
- *
- * `build` used to snapshot `failed: counts.FAIL`, and callers appended checks after the
- * fact by bumping `counts.FAIL` directly. `verify job` returns `report.failed` as its
- * PROCESS EXIT CODE — so a truncated listing printed `FAIL 1` in its own summary and
- * exited 0, which the nightly job reads as green. The comment beside that push described
- * the mechanism it was failing to use (review catch).
- *
- * `failed` is a getter now, so no snapshot can go stale, and this is the only sanctioned
- * way to append: fixing the single call site would have left the trap armed for whoever
- * pushes the next check.
- */
-export function appendCheck(report: VerificationReport, check: Check): void {
-	report.checks.push(check);
-	report.counts[check.verdict] += 1;
-}
-
-/**
- * Per-title evidence gaps that forbid a release PASS.
- *
- * A SKIP is normally capability-limited and does not make an otherwise useful
- * report fail. The per-title population is different: it is the authority for
- * which RESULT rungs and output legs existed. If that authority is incomplete,
- * legacy, or cannot be joined to a provider output, another artefact's PASS
- * must not launder the scenario green. Callers map these rows to INVALID while
- * preserving the SKIP/UNVERIFIED classification inside the report.
- */
-export function perTitleUnverifiedChecks(
-	report: Pick<VerificationReport, "checks">,
-): Check[] {
-	return report.checks.filter(
-		(check) =>
-			check.verdict === "SKIP" &&
-			(check.id.startsWith("pertitle:") || check.id.startsWith("qc:pertitle:")),
-	);
-}
+export {
+	appendCheck,
+	type Check,
+	perTitleUnverifiedChecks,
+	ReportBuilder,
+	type Verdict,
+	type VerificationReport,
+} from "./verification-report";
 
 /** One object as the storage layer describes it. */
 export type ObjectEntry = {
@@ -457,68 +408,6 @@ const HLS_BANDWIDTH_HIGH = 3.0;
  */
 const FOREIGN_KEYS_NAMED = 5;
 
-export class ReportBuilder {
-	readonly checks: Check[] = [];
-
-	add(id: string, area: Check["area"], verdict: Verdict, detail: string): void {
-		this.checks.push({ id, area, verdict, detail });
-	}
-
-	pass(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "PASS", detail);
-	}
-	fail(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "FAIL", detail);
-	}
-	warn(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "WARN", detail);
-	}
-	skip(id: string, area: Check["area"], detail: string): void {
-		this.add(id, area, "SKIP", detail);
-	}
-
-	/** `cond ? PASS : FAIL`, so a call site reads as the assertion it is. */
-	assert(
-		id: string,
-		area: Check["area"],
-		cond: boolean,
-		detail: string,
-	): boolean {
-		this.add(id, area, cond ? "PASS" : "FAIL", detail);
-		return cond;
-	}
-
-	build(planName: string): VerificationReport {
-		const counts: Record<Verdict, number> = {
-			PASS: 0,
-			WARN: 0,
-			FAIL: 0,
-			SKIP: 0,
-		};
-		for (const c of this.checks) {
-			counts[c.verdict] += 1;
-		}
-		return {
-			planName,
-			checks: this.checks,
-			counts,
-			// Derived, never snapshotted: see `appendCheck`.
-			get failed() {
-				return counts.FAIL;
-			},
-		};
-	}
-}
-
-/** Generic matcher for non-segment paths whose plan patterns can carry placeholders. */
-function patternToRegExp(pattern: string): RegExp {
-	const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const source = expandRandomFilenameTokens(escaped)
-		.replace(/%[a-zA-Z]+%/g, "[^/]+")
-		.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
-	return new RegExp(`^${source}$`);
-}
-
 const AES128_SAMPLE_REQUIRED =
 	"AES-128 protects complete segments. Codec checks require a decrypted sample.";
 const SAMPLE_AES_SAMPLE_REQUIRED =
@@ -575,7 +464,7 @@ type MuxingDirectory = {
 	outputKey: string;
 	prefix: string;
 	pattern: string;
-	directoryOf?: ReturnType<typeof vodDestinationPath>["directoryOf"];
+	directoryOf: ReturnType<typeof vodDestinationPath>["directoryOf"];
 };
 
 /** Resolve the directories a muxing may have written into. */
@@ -589,12 +478,7 @@ function directoriesFor(
 	): MuxingDirectory => ({
 		outputKey,
 		pattern: dir.pattern,
-		...(muxing.segmentNaming ||
-		muxing.initSegment ||
-		muxing.initSegmentNameTemplate ||
-		(muxing.perTitle && muxing.filename)
-			? vodDestinationPath(dir.pattern, muxing.perTitle)
-			: { prefix: dir.prefix }),
+		...muxingDestinationPath(dir.pattern, muxing),
 	});
 	if (muxing.outputKey !== "") {
 		return [destination(muxing.outputKey, muxing.dir)];
@@ -645,21 +529,22 @@ async function verifyMuxing(
 		const listed = await deps.listAll(dir.outputKey, dir.prefix);
 		let kept = 0;
 		for (const o of listed) {
-			const resolvedDirectory = dir.directoryOf?.(o.key, muxing.perTitle);
-			const relativeKey =
-				resolvedDirectory === undefined
-					? undefined
-					: o.key.slice(resolvedDirectory.length);
-			if (dir.directoryOf && !relativeKey) continue;
-			const isInit =
-				relativeKey !== undefined && matchesInit?.(relativeKey) === true;
-			const isSegment =
-				relativeKey !== undefined && matchesSegment?.(relativeKey) === true;
-			const isFile =
-				relativeKey !== undefined && relativeKey === muxing.filename;
-			// Recursive listings can include another writer's files. Keep nested
-			// objects only when their relative path belongs to this muxing.
-			if (!isInit && !isSegment && !isFile && relativeKey?.includes("/"))
+			const resolvedDirectory = dir.directoryOf(o.key, muxing.perTitle);
+			if (resolvedDirectory === undefined) continue;
+			const relativeKey = o.key.slice(resolvedDirectory.length);
+			if (!relativeKey) continue;
+			const isInit = matchesInit?.(relativeKey) === true;
+			const isSegment = matchesSegment?.(relativeKey) === true;
+			const isFile = relativeKey === muxing.filename;
+			// Ignore unrelated nested files when identifying segments or rungs.
+			// A standalone file still reports the missing exact name below.
+			if (
+				(muxing.perTitle || !muxing.filename) &&
+				!isInit &&
+				!isSegment &&
+				!isFile &&
+				relativeKey.includes("/")
+			)
 				continue;
 			if (deps.foreignKeyFilter?.(o.key, o, dir.outputKey) === true) continue;
 			listedKeys.push({
@@ -670,12 +555,11 @@ async function verifyMuxing(
 				isSegment,
 				isFile,
 				resolvedDirectory,
-				rung:
-					muxing.perTitle && resolvedDirectory !== undefined
-						? resolvedDirectory.slice(dir.prefix.length, -1)
-						: undefined,
+				rung: muxing.perTitle
+					? resolvedDirectory.slice(dir.prefix.length, -1)
+					: undefined,
 			});
-			kept += 1;
+			if (!muxing.filename || isFile) kept += 1;
 		}
 		// EACH destination must have received something. `keys` is the union across dirs,
 		// so without this a muxing writing to two outputs passed every check on ONE
@@ -745,22 +629,9 @@ async function verifyMuxing(
 		muxing.container === "MP4_FRAGMENTED";
 	if (single) {
 		const name = muxing.filename;
-		const fileDestinations = name
-			? dirs.map((dir) => {
-					const file = `${dir.pattern}${name}`;
-					const pattern = wholeFile ? patternToRegExp(file) : undefined;
-					return {
-						outputKey: dir.outputKey,
-						matches: (key: string) => pattern?.test(key) ?? key === file,
-					};
-				})
-			: [];
-		const hit = listedKeys.find(({ key, outputKey }) =>
-			fileDestinations.some(
-				(destination) =>
-					destination.outputKey === outputKey && destination.matches(key),
-			),
-		);
+		// Directory expansion has already happened with the writer's policy.
+		// A whole-file name is literal, even if it looks like a template.
+		const hit = listedKeys.find((object) => object.isFile);
 		report.assert(
 			`${id}:file`,
 			"muxing",
@@ -4960,7 +4831,7 @@ async function verifyDashFileReferences(
 	}
 	for (const [index, sprite] of (manifest.dashSprites ?? []).entries()) {
 		const sid = `${id}:sprite:${index}`;
-		const pattern = patternToRegExp(`${sprite.dir.pattern}${sprite.filename}`);
+		const matches = imagePathMatcher(sprite.dir, sprite.filename, "sprite");
 		const references = (row: ParsedDash["representations"][number]) =>
 			row.imageUris?.length ? row.imageUris : row.baseUrl ? [row.baseUrl] : [];
 		const match = available.findIndex(
@@ -4970,7 +4841,7 @@ async function verifyDashFileReferences(
 				references(row).every(
 					(uri) =>
 						!/^[a-z][a-z\d+.-]*:/i.test(uri) &&
-						pattern.test(resolveReferencedKey(directory, uri)),
+						matches(resolveReferencedKey(directory, uri)),
 				),
 		);
 		const image = match >= 0 ? available.splice(match, 1)[0] : undefined;
@@ -5360,6 +5231,20 @@ async function verifyPerTitleDeliveryPopulation(
 	if (population === undefined) {
 		return;
 	}
+	// Only QC evidence is expected for an explicitly measurement-only plan.
+	// Never infer this from missing provider legs or an empty RESULT set.
+	if (expected.qc?.only && expected.muxings.length === 0) {
+		if (
+			population.status === "complete" &&
+			population.deliveryMuxings.length > 0
+		)
+			report.fail(
+				"pertitle:delivery:unexpected",
+				"muxing",
+				"QC-only results include unexpected delivery muxings",
+			);
+		return;
+	}
 	const binding = bindPerTitleDelivery(
 		expected,
 		population,
@@ -5551,22 +5436,23 @@ async function verifyPerTitleQcPopulation(
 ): Promise<void> {
 	const population = deps.perTitlePopulations;
 	const qc = expected.qc;
-	if (population === undefined || qc === undefined) {
+	if (qc === undefined) {
 		return;
 	}
 	const perTitleKeys = new Set(
-		expected.muxings
-			.filter((muxing) => muxing.perTitle)
-			.map((muxing) => muxing.renditionKey),
+		qc.perTitleRenditionKeys ??
+			expected.muxings
+				.filter((muxing) => muxing.perTitle)
+				.map((muxing) => muxing.renditionKey),
 	);
 	if (![...perTitleKeys].some((key) => qc.mirrorRenditionKeys.includes(key))) {
 		return;
 	}
-	if (population.status !== "complete") {
+	if (population?.status !== "complete") {
 		report.skip(
 			"qc:pertitle:population",
 			"qc",
-			`UNVERIFIED per-title QC population: ${population.reason}`,
+			`UNVERIFIED per-title QC population: ${population?.reason ?? "no provider RESULT evidence"}`,
 		);
 		return;
 	}
@@ -5608,6 +5494,12 @@ async function verifyPerTitleQcPopulation(
 			result.templateRendition !== undefined &&
 			perTitleKeys.has(result.templateRendition),
 	);
+	for (const required of qc.requiredPerTitleRenditionKeys ?? []) {
+		if (!eligibleResults.some((row) => row.templateRendition === required))
+			populationIssues.push(
+				`fixed template ${required} has no attributed provider RESULT`,
+			);
+	}
 	const qcByStream = new Map<string, PerTitleActualQcUnit[]>();
 	for (const unit of population.qc) {
 		qcByStream.set(unit.streamId, [
@@ -5668,67 +5560,58 @@ async function verifyPerTitleQcPopulation(
 			);
 			continue;
 		}
-		const allowedOutputKeys = [
-			mirror.outputKey,
-			...(expected.deliveryMirrorOutputKeys ?? []),
-		];
-		const allowed = new Map(
-			allowedOutputKeys.flatMap((outputKey) => {
-				const providerId = deps.providerOutputIds?.[outputKey];
-				return providerId ? [[providerId, outputKey] as const] : [];
-			}),
-		);
-		if (allowed.size === 0) {
+		// The scorer reads the primary mirror on this exact provider output.
+		// A copy cannot stand in for missing primary evidence.
+		const outputKey = mirror.outputKey;
+		const primaryId = deps.providerOutputIds?.[outputKey];
+		if (
+			!primaryId ||
+			Object.values(deps.providerOutputIds ?? {}).filter(
+				(id) => id === primaryId,
+			).length !== 1
+		) {
 			report.skip(
 				`qc:pertitle:unit:${template}:${result.streamId}`,
 				"qc",
-				`UNVERIFIED: no provider output id is recorded for QC outputs ${allowedOutputKeys.join(", ")}`,
+				`UNVERIFIED: no unique provider output id is recorded for QC output ${outputKey}`,
 			);
 			continue;
 		}
-		const candidates = unit.mirrors.filter((candidate) =>
-			allowed.has(candidate.outputId),
+		const candidates = unit.mirrors.filter(
+			(candidate) => candidate.outputId === primaryId,
 		);
-		const primaryId = deps.providerOutputIds?.[mirror.outputKey];
-		const selected =
-			candidates.find((candidate) => candidate.outputId === primaryId) ??
-			candidates[0];
+		const [selected] = candidates;
 		if (!selected) {
 			report.fail(
 				`qc:pertitle:unit:${template}:${result.streamId}`,
 				"qc",
-				`RESULT ${result.streamId} has no decodable QC mirror on provider output(s) ${[...allowed.keys()].join(", ")}`,
+				`RESULT ${result.streamId} has no decodable QC mirror on provider output ${primaryId}`,
 			);
 			continue;
 		}
 		const id = `qc:pertitle:unit:${template}:${result.streamId}:${unit.variant}`;
-		const outputKey = allowed.get(selected.outputId) as string;
-		const metadataOk =
-			selected.filename === mirror.filename &&
-			patternToRegExp(mirror.dir.pattern).test(selected.resolvedPath);
+		const key = selected.resolvedPath + mirror.filename;
+		const metadataOk = matchesPerTitleQcLeg(selected, mirror, result.streamId);
 		report.assert(
 			id,
 			"qc",
 			metadataOk,
 			`QC score unit ${unitKey}: ${selected.outputId}:${selected.resolvedPath}${selected.filename ?? "(filename absent)"}; expected ${mirror.dir.pattern}${mirror.filename}`,
 		);
-		const duplicateCandidates = unit.mirrors.filter(
-			(candidate) =>
-				candidate.outputId === selected.outputId &&
-				candidate.resolvedPath === selected.resolvedPath &&
-				candidate.filename === selected.filename,
-		);
-		const candidateUnique = duplicateCandidates.length === 1;
+		const candidateUnique = candidates.length === 1;
 		if (!candidateUnique) {
 			report.fail(
 				`${id}:duplicate`,
 				"qc",
-				`the selected QC mirror candidate appears ${duplicateCandidates.length} times`,
+				`the primary output contains ${candidates.length} candidate QC mirrors`,
 			);
 		}
+		if (!metadataOk || !candidateUnique) continue;
 		const listed = await deps.listAll(outputKey, selected.resolvedPath);
-		const key = `${selected.resolvedPath}${selected.filename ?? mirror.filename}`;
-		const hit = listed.find((object) => object.key === key);
+		const hit = listed.find(
+			(object) =>
+				object.key === key && !deps.foreignKeyFilter?.(key, object, outputKey),
+		);
 		if (
 			!report.assert(
 				`${id}:present`,
@@ -5811,6 +5694,14 @@ export async function verifyArtefacts(
 	deps: EngineDeps,
 ): Promise<VerificationReport> {
 	const report = new ReportBuilder();
+	if (expected.storageConflict) {
+		report.fail(
+			"hygiene:storage-conflict",
+			"hygiene",
+			expected.storageConflict,
+		);
+		return report.build(expected.planName);
+	}
 	const usesActualPerTitlePopulation = deps.perTitlePopulations !== undefined;
 	await verifyPerTitleDeliveryPopulation(report, deps, expected);
 
@@ -5838,18 +5729,13 @@ export async function verifyArtefacts(
 
 	for (const thumb of expected.thumbnails) {
 		const listed = await deps.listAll(thumb.outputKey, thumb.dir.prefix);
-		const directory = patternToRegExp(thumb.dir.pattern);
-		const filename = patternToRegExp(thumb.pattern);
-		const hits = listed.filter((object) => {
-			const { key, size } = object;
-			const separator = key.lastIndexOf("/") + 1;
-			return (
-				(size === undefined || size > 0) &&
-				directory.test(key.slice(0, separator)) &&
-				filename.test(key.slice(separator)) &&
-				deps.foreignKeyFilter?.(key, object, thumb.outputKey) !== true
-			);
-		});
+		const matches = imagePathMatcher(thumb.dir, thumb.pattern, "thumbnail");
+		const hits = listed.filter(
+			(object) =>
+				(object.size === undefined || object.size > 0) &&
+				matches(object.key) &&
+				deps.foreignKeyFilter?.(object.key, object, thumb.outputKey) !== true,
+		);
 		const check = `thumbnails:${thumb.thumbnailKey}`;
 		if (
 			thumb.count === undefined &&
@@ -5869,8 +5755,26 @@ export async function verifyArtefacts(
 	}
 
 	for (const sprite of expected.sprites) {
-		const listed = await deps.listAll(sprite.outputKey, sprite.dir.prefix);
-		const images = listed.filter((o) => /\.(jpe?g|png)$/i.test(o.key));
+		const listed = (
+			await deps.listAll(sprite.outputKey, sprite.dir.prefix)
+		).filter(
+			(o) => deps.foreignKeyFilter?.(o.key, o, sprite.outputKey) !== true,
+		);
+		const { directoryOf } = vodDestinationPath(
+			sprite.dir.pattern,
+			sprite.dir.templated,
+		);
+		const matches = sprite.spriteName
+			? imagePathMatcher(sprite.dir, sprite.spriteName, "sprite")
+			: undefined;
+		const images = listed.filter(({ key }) => {
+			if (matches) return matches(key);
+			const folder = directoryOf(key);
+			return (
+				folder !== undefined &&
+				/^[^/]+\.(jpe?g|png)$/i.test(key.slice(folder.length))
+			);
+		});
 		report.assert(
 			`sprites:${sprite.spriteKey}:images`,
 			"sprites",
@@ -5878,7 +5782,12 @@ export async function verifyArtefacts(
 			`at least one sprite image under ${sprite.dir.pattern} — found ${images.length}`,
 		);
 		if (sprite.vttName) {
-			const vtt = listed.find((o) => o.key.endsWith(sprite.vttName as string));
+			const vtt = listed.find(({ key }) => {
+				const folder = directoryOf(key);
+				return (
+					folder !== undefined && key.slice(folder.length) === sprite.vttName
+				);
+			});
 			report.assert(
 				`sprites:${sprite.spriteKey}:vtt`,
 				"sprites",
@@ -5903,19 +5812,22 @@ export async function verifyArtefacts(
 	 */
 	await verifyPerTitleQcPopulation(report, deps, expected);
 	const perTitleRenditionKeys = new Set(
-		expected.muxings
-			.filter((muxing) => muxing.perTitle)
-			.map((muxing) => muxing.renditionKey),
+		expected.qc?.perTitleRenditionKeys ??
+			expected.muxings
+				.filter((muxing) => muxing.perTitle)
+				.map((muxing) => muxing.renditionKey),
 	);
 	for (const mirror of expected.qc?.mirrors ?? []) {
-		if (
-			usesActualPerTitlePopulation &&
-			perTitleRenditionKeys.has(mirror.renditionKey)
-		) {
-			continue;
-		}
-		const listed = await deps.listAll(mirror.outputKey, mirror.dir.prefix);
-		const hit = listed.find((o) => o.key.endsWith(mirror.filename));
+		if (perTitleRenditionKeys.has(mirror.renditionKey)) continue;
+		// STANDARD mirror directories are literal even when a watched basename
+		// contains braces. Recursive listings may include a same-named delivery.
+		const key = mirror.dir.pattern + mirror.filename;
+		const listed = await deps.listAll(mirror.outputKey, mirror.dir.pattern);
+		const hit = listed.find(
+			(object) =>
+				object.key === key &&
+				!deps.foreignKeyFilter?.(key, object, mirror.outputKey),
+		);
 		const present = report.assert(
 			`qc:mirror:${mirror.renditionKey}`,
 			"muxing",

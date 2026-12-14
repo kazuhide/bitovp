@@ -96,6 +96,7 @@ beforeEach(() => {
 		kind,
 		sweptThrough: day(through),
 		sweptAt: new Date(at),
+		bitmovinAccount: { resourceScopeSince: null },
 	});
 	cursors = [
 		cursor(
@@ -250,6 +251,20 @@ describe("GET /api/dashboard/usage (row #314)", () => {
 			UNKNOWN: 0,
 		});
 		expect(body.pendingDays).toBe(1);
+	});
+
+	it("keeps earlier snapshots but does not report freshness from the prior upstream", async () => {
+		const prior = cursors[0];
+		if (!prior) throw new Error("fixture missing");
+		prior.bitmovinAccount = {
+			resourceScopeSince: new Date("2026-09-06T06:00:01Z"),
+		};
+		const body = await (await GET(request("?days=7"))).json();
+		expect(body.refreshedAt).toBeNull();
+		expect(body.pendingDays).toBe(7);
+		expect(body.totals.VOD.billableMinutes).toBe(3);
+		expect(body.totals.LIVE.billableMinutes).toBe(10);
+		expect(body.accounts[0]).not.toHaveProperty("resourceScopeSince");
 	});
 
 	it("names no freshness while a selected account × kind has never been swept", async () => {

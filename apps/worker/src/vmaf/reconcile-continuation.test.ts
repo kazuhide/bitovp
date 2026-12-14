@@ -11,7 +11,7 @@ type Report = {
 	status: string;
 	gateVerdict?: { pass: boolean };
 };
-type Parent = { id: string; status: string };
+type Parent = { id: string; status: string; queueGeneration: number };
 type ReportWhere = {
 	status: string | { in: string[] };
 	mode?: string;
@@ -20,6 +20,7 @@ type ReportWhere = {
 	encodingJob?: { is: { status: string } };
 };
 type ParentWhere = {
+	queueGeneration?: number;
 	id: string;
 	status: string;
 	vmafJobs?: {
@@ -45,7 +46,9 @@ function report(id = "qc-0000", status = "FINISHED"): Report {
 
 function harness(rows = [report()]) {
 	const parents: Parent[] = rows.flatMap((row) =>
-		row.encodingJobId ? [{ id: row.encodingJobId, status: "AWAITING_QC" }] : [],
+		row.encodingJobId
+			? [{ id: row.encodingJobId, status: "AWAITING_QC", queueGeneration: 1 }]
+			: [],
 	);
 	const jobs = new Map<string, ReturnType<typeof continuation>>();
 	const scans: string[][] = [];
@@ -54,6 +57,8 @@ function harness(rows = [report()]) {
 
 	function continuation(row: Report, state: string) {
 		const job = {
+			id: qcContinuationJobId(row.encodingJobId as string, row.id),
+			name: "orchestrate",
 			data: { encodingJobId: row.encodingJobId },
 			state,
 			getState: vi.fn(async (): Promise<string> => job.state),
@@ -126,10 +131,15 @@ function harness(rows = [report()]) {
 			),
 		},
 		encodingJob: {
+			findMany: vi.fn(async () => []),
 			findFirst: vi.fn(async ({ where }: { where: ParentWhere }) => {
 				beforeParentRead?.();
 				const parent = parents.find(
-					(parent) => parent.id === where.id && parent.status === where.status,
+					(parent) =>
+						parent.id === where.id &&
+						parent.status === where.status &&
+						(where.queueGeneration === undefined ||
+							parent.queueGeneration === where.queueGeneration),
 				);
 				const owner = where.vmafJobs?.some;
 				if (
@@ -145,12 +155,12 @@ function harness(rows = [report()]) {
 						))
 				)
 					return null;
-				return { id: parent.id };
+				return { id: parent.id, queueGeneration: parent.queueGeneration };
 			}),
 		},
 	};
 	const orchestratorQueue = {
-		getJob: vi.fn(async (id: string) => jobs.get(id)),
+		getJobForRecovery: vi.fn(async (id: string) => jobs.get(id)),
 		add: vi.fn(
 			async (
 				_name: string,
@@ -162,7 +172,10 @@ function harness(rows = [report()]) {
 						(row) => row.encodingJobId === data.encodingJobId,
 					);
 					if (!row) throw new Error("Unknown encoding");
-					jobs.set(opts.jobId, continuation(row, "waiting"));
+					jobs.set(opts.jobId, {
+						...continuation(row, "waiting"),
+						id: opts.jobId,
+					});
 					added.push(opts.jobId);
 				}
 			},
@@ -213,6 +226,23 @@ describe("periodic recovery of a committed QC continuation", () => {
 		expect(t.parents[0]?.status).toBe("AWAITING_QC");
 	});
 
+	it("uses the parked ordinary generation even when a legacy queue entry for that report is still present", async () => {
+		const t = harness();
+		const earlier = t.seed("failed");
+		(t.parents[0] as Parent).queueGeneration = 3;
+		await t.reconcile();
+		const jobId = "encoding-qc-0000-vod-g3-resume-post-qc-qc-0000";
+		expect(t.added).toEqual([jobId]);
+		expect(t.orchestratorQueue.add).toHaveBeenCalledExactlyOnceWith(
+			"orchestrate",
+			{ encodingJobId: "encoding-qc-0000" },
+			expect.objectContaining({ jobId }),
+		);
+		expect(earlier.retry).not.toHaveBeenCalled();
+		expect(
+			t.orchestratorQueue.getJobForRecovery,
+		).toHaveBeenCalledExactlyOnceWith(jobId);
+	});
 	it("retries repeated enqueue failures on later ticks", async () => {
 		const t = harness();
 		t.orchestratorQueue.add.mockRejectedValueOnce(
@@ -326,6 +356,26 @@ describe("periodic recovery of a committed QC continuation", () => {
 		expect(t.added).toHaveLength(0);
 	});
 
+	it.each([
+		"generation",
+		"identity",
+		"name",
+		"payload",
+	])("leaves an ordinary parked wake alone on %s mismatch", async (kind) => {
+		const t = harness();
+		const job = t.seed("failed");
+		if (kind === "identity") job.id = "another";
+		if (kind === "name") job.name = "another";
+		if (kind === "payload") Object.assign(job.data, { queueGeneration: 1 });
+		if (kind === "generation")
+			job.getState.mockImplementationOnce(async () => {
+				(t.parents[0] as Parent).queueGeneration++;
+				return "failed";
+			});
+		await t.reconcile();
+		expect(job.retry).not.toHaveBeenCalled();
+		expect(t.added).toEqual([]);
+	});
 	it("never retries a retained job carrying another encoding", async () => {
 		const t = harness();
 		const job = t.seed("failed");
@@ -364,7 +414,7 @@ describe("periodic recovery of a committed QC continuation", () => {
 
 	it("retries after an unavailable queue state probe", async () => {
 		const t = harness();
-		t.orchestratorQueue.getJob.mockRejectedValueOnce(
+		t.orchestratorQueue.getJobForRecovery.mockRejectedValueOnce(
 			new Error("queue unavailable"),
 		);
 		await t.reconcile();

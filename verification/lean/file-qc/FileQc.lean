@@ -2,13 +2,17 @@ import FileQc.AcquisitionPolicy
 import FileQc.AdmCoverage
 import FileQc.ArtifactConstraints
 import FileQc.IgnoreRegions
+import FileQc.PcmPeak
 import FileQc.Profiles
 import FileQc.ProvenanceAndRemediation
 import FileQc.PublicationFence
 import FileQc.ReferenceDiff
 import FileQc.ReviewAudio
+import FileQc.ReviewCoverage
 import FileQc.ReviewFrames
+import FileQc.ReviewMeasures
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
 import FileQc.StagingWake
+import FileQc.SubtitleTiming
 import FileQc.VerdictAndGate

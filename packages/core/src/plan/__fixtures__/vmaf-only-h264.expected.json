@@ -9,6 +9,7 @@
 	"thumbnails": [],
 	"sprites": [],
 	"qc": {
+		"only": true,
 		"vmaf": true,
 		"psnr": false,
 		"model": "vmaf_v1.0.16_3d0h",

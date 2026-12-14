@@ -3,8 +3,18 @@ import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import { autoTriggerKey } from "@bitovp/db";
 import type { Queue } from "bullmq";
 import { createSweepLoop } from "../lifecycle";
+import { terminalAutomaticReport } from "../orchestrator/delivery";
+import {
+	continuationOwner,
+	deliveryIdentity,
+	deliveryPayload,
+	qcContinuationJobId,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
+import type { RecoveryLookup } from "../tenant/queue";
 import { tenantService } from "../tenant/scope";
-import { qcContinuationJobId } from "./processor";
+import { createMeasurementRecovery } from "./reconcile-measurements";
+import { createRunningContinuationRecovery } from "./reconcile-running-continuations";
 
 const VMAF_QUEUE_NAME = QUEUE_NAMES.vmafRunner;
 
@@ -63,7 +73,7 @@ export const STRANDED_VMAF_ERROR =
  */
 const DEAD_STATES = new Set(["completed", "failed", "unknown"]);
 
-type OrchestratorQueueLike = Pick<Queue, "add" | "getJob">;
+type OrchestratorQueueLike = Pick<Queue, "add"> & RecoveryLookup;
 const CONTINUATION_SCAN_LIMIT = 500;
 
 /** A producer cannot use its configured Redis absence as proof that an
@@ -99,7 +109,7 @@ export function startOwnedVmafReconciliation(
 
 export function createStrandedVmafReconciler(deps: {
 	prisma: AppPrismaClient;
-	queue: Pick<Queue, "getJob" | "name">;
+	queue: Pick<Queue, "getJob" | "name"> & RecoveryLookup;
 	/** Wired in every real deployment; see `wakeParkedJob`. */
 	orchestratorQueue?: OrchestratorQueueLike;
 }) {
@@ -116,6 +126,13 @@ export function createStrandedVmafReconciler(deps: {
 	// while their continuation waits, so a fixed first page would starve the
 	// tail. Advance even when Redis is unavailable and revisit on the next lap.
 	let continuationCursor: string | undefined;
+	const recoverMeasurements = createMeasurementRecovery(
+		deps.prisma,
+		deps.queue,
+	);
+	const recoverRunning = deps.orchestratorQueue
+		? createRunningContinuationRecovery(deps.prisma, deps.orchestratorQueue)
+		: undefined;
 	let inFlight: Promise<number> | undefined;
 
 	/**
@@ -166,29 +183,48 @@ export function createStrandedVmafReconciler(deps: {
 			return;
 		}
 		try {
-			const jobId = qcContinuationJobId(encodingJobId, vmafJobId);
-			const existing = await deps.orchestratorQueue.getJob(jobId);
-			const state = existing ? await existing.getState() : undefined;
+			const parkedWhere = {
+				id: encodingJobId,
+				status: "AWAITING_QC",
+				...terminalAutomaticReport(encodingJobId, vmafJobId),
+			} satisfies Prisma.EncodingJobWhereInput;
 			const parked = await deps.prisma.encodingJob.findFirst({
-				where: {
-					id: encodingJobId,
-					status: "AWAITING_QC",
-					vmafJobs: {
-						some: {
-							id: vmafJobId,
-							mode: "VOD",
-							triggerKey: autoTriggerKey(encodingJobId),
-							status: { in: ["FINISHED", "ERROR"] },
-						},
-					},
-				},
-				select: { id: true },
+				where: parkedWhere,
+				select: deliveryIdentity,
 			});
-			if (!parked) {
+			if (!parked) return;
+			const generation = watchGeneration(parked);
+			const jobId = qcContinuationJobId(
+				encodingJobId,
+				vmafJobId,
+				continuationOwner(parked),
+			);
+			// A hidden job is not proof of absence for ordinary VOD either.
+			const existing = await deps.orchestratorQueue.getJobForRecovery(jobId);
+			const state = existing ? await existing.getState() : undefined;
+			// Ownership, report or generation may change during Redis I/O.
+			if (
+				!(await deps.prisma.encodingJob.findFirst({
+					where: {
+						...parkedWhere,
+						// Ordinary continuation payloads remain unversioned. Pin
+						// the DB generation read before consulting Redis on both paths.
+						queueGeneration: parked.queueGeneration,
+						watchContinuationId: null,
+						watchHandoff: null,
+						qcOverriddenAt: null,
+					},
+					select: { id: true },
+				}))
+			)
 				return;
-			}
 			if (existing) {
-				if (existing.data?.encodingJobId !== encodingJobId) {
+				if (
+					existing.id !== jobId ||
+					existing.name !== "orchestrate" ||
+					existing.data?.encodingJobId !== encodingJobId ||
+					existing.data.queueGeneration !== generation
+				) {
 					console.error(
 						`[vmaf] continuation ${jobId} belongs to a different encoding`,
 					);
@@ -204,7 +240,7 @@ export function createStrandedVmafReconciler(deps: {
 			}
 			await deps.orchestratorQueue.add(
 				"orchestrate",
-				{ encodingJobId },
+				deliveryPayload(encodingJobId, generation),
 				{
 					jobId,
 					removeOnComplete: 1000,
@@ -286,7 +322,9 @@ export function createStrandedVmafReconciler(deps: {
 			newlyRetired.add(row.id);
 			await wakeParkedJob(row.id, row.encodingJobId, row.triggerKey);
 		}
+		await recoverMeasurements(new Date());
 		await recoverContinuations(newlyRetired);
+		await recoverRunning?.(new Date());
 		return retired;
 	}
 

@@ -141,6 +141,8 @@ model VodClipOperation {
   providerEncodingId String?
   analysisMetadata Json?
   preparedSource Json?
+  /// First complete terminal listing and previously observed clip IDs, retained across polls.
+  deliveryWait Json?
   renders Json @default("[]")
   leaseToken String? @db.Uuid
   leaseUntil DateTime?

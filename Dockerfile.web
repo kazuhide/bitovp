@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Web application image with an isolated production build.
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS web-base
 ADD --chmod=0644 --checksum=sha256:68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5 https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf /usr/local/share/fonts/bitovp/NotoSansCJKjp-Regular.otf
 ADD --chmod=0644 --checksum=sha256:6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2 https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/LICENSE /usr/local/share/fonts/bitovp/OFL.txt
 ADD --chmod=0644 --checksum=sha256:de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551 https://raw.githubusercontent.com/google/fonts/b979dba422e445492b0eb9951ac52ee0b4d648c3/ofl/notoemoji/NotoEmoji%5Bwght%5D.ttf /usr/local/share/fonts/bitovp/NotoEmoji-wght.ttf
@@ -22,22 +22,49 @@ RUN corepack enable \
 
 WORKDIR /app
 
-ARG GIT_COMMIT=unknown
-ENV BITOVP_COMMIT=$GIT_COMMIT
-LABEL org.opencontainers.image.revision=$GIT_COMMIT
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
 
+# Cache dependency layers independently of source edits.
+FROM web-base AS web-manifests
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY patches/ patches/
+COPY apps/web/package.json apps/web/
+COPY packages/core/package.json packages/core/
+COPY packages/db/package.json packages/db/
+COPY packages/storage/package.json packages/storage/
+
+FROM web-manifests AS web-build
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+	pnpm install --frozen-lockfile --filter "@bitovp/web..."
 COPY . .
+ARG GIT_COMMIT=unknown
+ENV BITOVP_COMMIT=$GIT_COMMIT
+RUN pnpm --filter @bitovp/db run build \
+	&& NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @bitovp/web run build \
+	&& rm -rf apps/web/.next/cache
+
+# Keep the custom ingress, Next config and Prisma engine available offline.
+FROM web-manifests AS web-runtime
+ARG GIT_COMMIT=unknown
+ENV BITOVP_COMMIT=$GIT_COMMIT
+LABEL org.opencontainers.image.revision=$GIT_COMMIT
 
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
-	pnpm install --frozen-lockfile --filter "@bitovp/web..." \
-	|| ( echo "filtered frozen install failed — falling back to full frozen install" \
-		&& pnpm install --frozen-lockfile )
-
-RUN pnpm --filter @bitovp/db run build
-
-RUN pnpm --filter @bitovp/web run build
+	pnpm install --prod --ignore-scripts --frozen-lockfile --filter "@bitovp/web..."
+COPY SOURCE_REVISION tsconfig.base.json LICENSE ./
+COPY packages/core/src/ packages/core/src/
+COPY packages/db/src/ packages/db/src/
+COPY packages/storage/src/ packages/storage/src/
+COPY --from=web-build /app/packages/db/generated/client/ packages/db/generated/client/
+COPY --from=web-build /app/apps/web/.next/ apps/web/.next/
+COPY apps/web/next.config.ts apps/web/tsconfig.json apps/web/
+COPY apps/web/config/ apps/web/config/
+COPY apps/web/runtime/ apps/web/runtime/
+COPY apps/web/src/lib/server/request-body-limits.ts apps/web/src/lib/server/
+COPY apps/web/scripts/*.ts apps/web/scripts/
+COPY apps/web/src/lib/auth/api-token.ts apps/web/src/lib/auth/password.ts apps/web/src/lib/auth/
+COPY scripts/post-deploy-native-identity.mjs scripts/installed-journey-*.mjs scripts/installed-live-provider.mjs scripts/installed-vod-provider.mjs scripts/
 
 RUN mkdir -p /vod-input-previews && chown node:node /vod-input-previews && chmod 0700 /vod-input-previews
 RUN mkdir -p /moq-archives && chown node:node /moq-archives && chmod 0700 /moq-archives
@@ -46,6 +73,8 @@ ENV FFPROBE_PATH=/usr/bin/ffprobe
 ENV BITOVP_MOQ_ARCHIVE_DIR=/moq-archives
 
 USER node
+RUN --network=none pnpm --filter @bitovp/web exec tsx --version \
+	&& pnpm --filter @bitovp/web exec next --version
 
 ENV BITOVP_BIND_HOST=0.0.0.0
 CMD ["pnpm", "--filter", "@bitovp/web", "run", "start"]

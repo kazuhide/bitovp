@@ -8,6 +8,14 @@ import {
 	translate,
 } from ".";
 
+export async function requestLocale() {
+	const [cookieStore, headerStore] = await Promise.all([cookies(), headers()]);
+	return resolveLocale({
+		cookie: cookieStore.get(LOCALE_COOKIE)?.value,
+		acceptLanguage: headerStore.get("accept-language"),
+	});
+}
+
 /**
  * Localized page titles, i.e. what the BROWSER TAB says.
  *
@@ -27,14 +35,7 @@ import {
  */
 export function localizedTitle(key: MessageKey) {
 	return async function generateMetadata(): Promise<Metadata> {
-		const [cookieStore, headerStore] = await Promise.all([
-			cookies(),
-			headers(),
-		]);
-		const locale = resolveLocale({
-			cookie: cookieStore.get(LOCALE_COOKIE)?.value,
-			acceptLanguage: headerStore.get("accept-language"),
-		});
+		const locale = await requestLocale();
 		return { title: translate(messagesFor(locale), key) };
 	};
 }
@@ -46,14 +47,7 @@ export function localizedTitle(key: MessageKey) {
  */
 export function rootMetadata(descriptionKey: MessageKey, brand: string) {
 	return async function generateMetadata(): Promise<Metadata> {
-		const [cookieStore, headerStore] = await Promise.all([
-			cookies(),
-			headers(),
-		]);
-		const locale = resolveLocale({
-			cookie: cookieStore.get(LOCALE_COOKIE)?.value,
-			acceptLanguage: headerStore.get("accept-language"),
-		});
+		const locale = await requestLocale();
 		return {
 			title: { default: brand, template: `%s · ${brand}` },
 			description: translate(messagesFor(locale), descriptionKey),

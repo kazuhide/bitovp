@@ -2167,6 +2167,9 @@ export function planToWizardState(
 					credentialId: asString(output.credentialId) ?? "",
 					kind,
 					bucket: kind === "SFTP" ? "" : readLocation(output),
+					...(kind === "AZURE" && asString(output.expectedAccountName)
+						? { expectedAccountName: asString(output.expectedAccountName) }
+						: {}),
 					name: asString(output.name) ?? "Mirror Output",
 					...((kind === "GCS" || kind === "GCS_SERVICE_ACCOUNT") &&
 					asString(output.region) !== undefined
@@ -2519,6 +2522,9 @@ export function planToWizardState(
 			credentialId: asString(origin.credentialId) ?? "",
 			kind: outputKind,
 			bucket: outputKind === "SFTP" ? "" : readLocation(origin),
+			...(outputKind === "AZURE" && asString(origin.expectedAccountName)
+				? { expectedAccountName: asString(origin.expectedAccountName) }
+				: {}),
 			basePath: base,
 			publicRead,
 			name: asString(origin.name) ?? "S3 Output",

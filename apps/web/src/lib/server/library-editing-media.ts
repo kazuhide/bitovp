@@ -22,7 +22,12 @@ import {
 	loadAutomaticEditingCandidates,
 	readAutomaticEditingOutputIdentity,
 } from "./library-editing-candidates";
-import { EditingRequestError, json, mediaView } from "./library-editing-common";
+import {
+	configuredAsrCudaDigest,
+	EditingRequestError,
+	json,
+	mediaView,
+} from "./library-editing-common";
 import { resolveAutomaticEditingContext } from "./library-editing-context";
 import { isClipEditingAvailable } from "./library-editing-feature";
 import { libraryEditingHlsOutputs } from "./library-editing-hls-output";
@@ -33,13 +38,18 @@ import { browserForCredentialId } from "./storage";
 
 export async function captureEditingIdentity(
 	ctx: ServerContext,
-	source: { credentialId: string; bucket: string; path: string },
+	source: {
+		credentialId: string;
+		bucket: string;
+		path: string;
+		expectedAccountName?: string;
+	},
 ): Promise<ObjectIdentity> {
 	const browser = await browserForCredentialId(
 		ctx,
 		source.credentialId,
 		undefined,
-		{ readTimeoutMs: 15_000 },
+		{ readTimeoutMs: 15_000, expectedAccountName: source.expectedAccountName },
 	);
 	if (!browser?.headObject) {
 		browser?.dispose?.();
@@ -172,6 +182,8 @@ export async function editingEligibility(sourceId: string) {
 		sourceId,
 		storyAvailable: false,
 		localStoryAvailable,
+		asrCudaConfigured:
+			localStoryAvailable && configuredAsrCudaDigest() !== undefined,
 		captionTranslationAvailable: localStoryAvailable,
 		automatic,
 		files: [
@@ -280,6 +292,9 @@ export async function requestEditingMedia(sourceId: string, value: unknown) {
 		const identity = await captureEditingIdentity(ctx, source);
 		pinnedSource = {
 			credentialId: source.credentialId,
+			...("expectedAccountName" in source && source.expectedAccountName
+				? { expectedAccountName: source.expectedAccountName }
+				: {}),
 			bucket: source.bucket,
 			key: source.path,
 			size: identity.size,

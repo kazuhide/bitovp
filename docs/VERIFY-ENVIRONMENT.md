@@ -163,6 +163,12 @@ when available.
 Role-backed delivery mirrors remain a named SKIP and prevent a successful
 verification outcome until each mirror can be checked independently.
 
+For Watch Folder jobs, select the latest `FINISHED` encoding. A running or
+canceled attempt may share a prefix with another job. `verify job` checks
+the linked output owner before and after reading storage. An unfinished job
+or a change of owner yields `hygiene:watch-output` with an `INVALID` result.
+A finished job without its upload receipt permits only output checks.
+
 For HEVC/HDR10+ verification, stage the declared HDR10 video and its matching
 metadata JSON. The harness checks both `HDR10_ASSET` and
 `TYPED_SOURCE_ASSETS` and cannot substitute its generic video for the pair.

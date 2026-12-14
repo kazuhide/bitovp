@@ -9,6 +9,16 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import {
+	inspectWatchSource,
+	watchReceiptFields,
+	watchSourceConflict,
+} from "@/lib/server/watch-source";
+import {
+	latestWatchRearm,
+	pendingWatchWork,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -49,13 +59,17 @@ export async function POST(req: Request, { params }: RouteParams) {
 	}
 	try {
 		const ctx = await getServerContext();
+		const proof = await inspectWatchSource(ctx, {
+			id: parsed.data.objectId,
+			watchRuleId: id,
+		});
 		return await ctx.prisma.$transaction(
 			async (tx) => {
 				// The receiver and worker acquire this rule lock as well. Each
 				// request checks for pending work after the prior writer commits.
 				const [rule] = await tx.$queryRaw<
 					{ enabled: boolean; extensions: string[] }[]
-				>`SELECT CASE WHEN "triggerMode" = 'AWS_S3_EVENT' THEN "eventEnabled"
+				>`SELECT CASE WHEN "triggerMode" <> 'POLL' THEN "eventEnabled"
 					ELSE enabled END AS enabled, extensions
 					FROM "WatchRule" WHERE id = ${id}::uuid FOR UPDATE`;
 				if (!rule) {
@@ -69,6 +83,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 				}
 				const source = await tx.watchedObject.findFirst({
 					where: { id: parsed.data.objectId, watchRuleId: id },
+					include: { watchRule: watchReceiptFields.watchRule },
 				});
 				if (!source) {
 					return jsonError(404, "Not found");
@@ -87,28 +102,38 @@ export async function POST(req: Request, { params }: RouteParams) {
 					where: {
 						watchRuleId: id,
 						objectKey: source.objectKey,
-						OR: [
-							{ state: { in: ["SEEN", "STABLE"] } },
-							{ state: "SUBMITTED", encodingJobId: null },
-							{
-								state: "SUBMITTED",
-								encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } },
-							},
-						],
+						...pendingWatchWork,
 					},
-					select: { id: true, state: true },
+					select: { id: true },
 				});
 				if (pending) {
 					return jsonError(
 						409,
-						`This object already has a ${pending.state} row pending or in flight — re-arming again would bill twice for one file`,
+						"Wait for pending work, encoding and quality checks on this object to finish. Re-arming now could bill twice for one file.",
+						{ code: "WATCH_OBJECT_BUSY" },
 					);
 				}
+				const conflict = await watchSourceConflict(tx, source, proof);
+				if (conflict)
+					return jsonError(409, watchRetryMessages[conflict], {
+						code: conflict,
+					});
+				// The Web clock can lag the database even for the first re-arm.
+				// Keep the new receipt strictly after its source and earlier re-arms.
+				const previous = await latestWatchRearm(tx, source);
+				const now = Date.now();
 				const bumped = await tx.watchedObject.create({
 					data: {
 						watchRuleId: id,
 						objectKey: source.objectKey,
-						contentId: `${source.contentId}#rearm-${Date.now()}`,
+						contentId: `${source.contentId}#rearm-${now}`,
+						createdAt: new Date(
+							Math.max(
+								now,
+								source.createdAt.getTime() + 1,
+								(previous?.createdAt.getTime() ?? 0) + 1,
+							),
+						),
 						state: "STABLE",
 						size: source.size,
 						mtimeMs: source.mtimeMs,

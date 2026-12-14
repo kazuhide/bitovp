@@ -1,6 +1,15 @@
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	attemptLeaseAvailable,
+	type Prisma,
+} from "@bitovp/db";
 import type { Queue } from "bullmq";
-import { attemptLeaseAvailable } from "./processor";
+import {
+	deliveryIdentity,
+	deliveryPayload,
+	manifestStopJobId,
+	watchGeneration,
+} from "./delivery-identity";
 
 export const roleManifestStopPendingWhere = {
 	OR: [
@@ -34,21 +43,24 @@ export function createManifestStopRecovery({
 				// Give a normally delayed delivery (30s) time to resume.
 				updatedAt: { lt: new Date(at.getTime() - 60_000) },
 			},
-			select: { id: true },
+			select: { id: true, ...deliveryIdentity },
 			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
 			take: 20,
 		});
 		if (jobs.length === 0) return;
 		await queue.addBulk(
-			jobs.map(({ id }) => ({
-				name: "orchestrate",
-				data: { encodingJobId: id },
-				opts: {
-					jobId: `${id}-manifest-stop`,
-					removeOnComplete: true,
-					removeOnFail: true,
-				},
-			})),
+			jobs.map((row) => {
+				const generation = watchGeneration(row);
+				return {
+					name: "orchestrate",
+					data: deliveryPayload(row.id, generation),
+					opts: {
+						jobId: manifestStopJobId(row.id, generation),
+						removeOnComplete: true,
+						removeOnFail: true,
+					},
+				};
+			}),
 		);
 	};
 }

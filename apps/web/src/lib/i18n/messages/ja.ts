@@ -1343,6 +1343,19 @@ export const ja = {
 		failed: "RTMP 更新を登録できませんでした",
 	},
 	moqPlayback: {
+		continuousVideo: "映像の連続観測",
+		continuousCanvas: "Canvas の連続変化",
+		awaitingProgress: "映像の更新を待機中",
+		targetReached: "観測目標に到達",
+		continuityHelp:
+			"この画面で映像フレームの進行または Canvas の画像変化を観測します。直近 1 秒に更新がなければ未計測となります。{gap} 秒以上の途切れ、一時停止、画面の非表示で連続時間をリセットします。",
+		longestSpan: "今回の最長連続時間",
+		interruptions: "連続観測の中断回数",
+		encoderAlpn: "エンコーダ側の ALPN 交渉結果",
+		relayObjects: "リレーの転送オブジェクト数",
+		endpointDraft: "リレー URL のドラフト",
+		draftMismatch:
+			"設定したドラフトと Cloudflare の再生用 URL が一致しません。",
 		clientPlaybackTime: "クライアント再生時刻",
 		archivedClientPlaybackTime: "再生時刻（推定）",
 		archiveClockBasis:
@@ -2173,8 +2186,12 @@ export const ja = {
 			"クラウドのエンコーディングリソースが動作中の可能性があります。表示されたエンコーディング ID を Bitmovin で確認し、動作中のリソースを停止してからデータのリセットを再実行してください。",
 		resetLocalWorkActive:
 			"ファイル QC、VMAF 測定、疑似ライブ配信のいずれかが実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+		vmafMeasurementActive:
+			"VMAF の測定が完了してから、レポートやエンコードジョブを削除してください。",
+		vmafReportRequired:
+			"この自動 QC レポートは配信や再試行の判定に必要です。削除する前にジョブの状態を確認してください。",
 		watchS3HandoffPending:
-			"S3 ウォッチフォルダーから登録されたジョブが開始してから、ルールや履歴の削除を再実行してください。",
+			"監視フォルダーのジョブと関連する QC 計測がすべて終わってから、ルールや履歴を削除してください。",
 		resetActiveWork:
 			"エンコーディングまたはライブ処理が実行中です。実行中の処理を停止し、停止完了を待ってからデータのリセットを再実行してください。",
 		resetVodClippingRetained:
@@ -2702,8 +2719,11 @@ export const ja = {
 			"保存済みプランのうち {count} 件を読み取れなかったため、フォーマット構成の集計から除外しました。",
 	},
 	jobs: {
+		awaitingQcDeletionBlocked:
+			"QC 判定が完了するまで、このジョブは削除できません。",
 		columns: "表示列",
 		title: "VOD ジョブ",
+		importWorkOrders: "作業指示を取り込む",
 		newJob: "VOD ジョブを作成",
 		// QC gate column + filter .
 		qc: "QC",
@@ -2724,6 +2744,8 @@ export const ja = {
 		noTerminalInSelection:
 			"選択に終了済みのジョブがありません。先にキャンセルしてください",
 		rerunFailed: "再実行に失敗しました",
+		rerunUnconfirmed:
+			"新しいジョブは作成済みです。キューへの登録を確認できなかったため、再実行する前にジョブの状態を確認してください。",
 		cancelFailed: "キャンセルに失敗しました",
 		bulkDeleteFailed: "一括削除に失敗しました",
 		deleteFailed: "削除に失敗しました",
@@ -3163,7 +3185,153 @@ export const ja = {
 			retry: "再試行",
 			scope: "各ファイルの先頭を基準に表示",
 		},
+		evidence: {
+			title: "証拠画像",
+			show: "証拠画像を一覧表示",
+			hide: "証拠画像の一覧を閉じる",
+			matches: "取得済みの画像付き指摘 {count} 件",
+			duration: "区間合計（重複除外）",
+			previous: "前の画像グループ",
+			next: "次の画像グループ",
+			failed: "画像を取得できません",
+			seconds: "{value} 秒",
+			compare: "{time} の{name}を入力と比較",
+		},
+		audioSync: {
+			title: "音声同期",
+			track: "音声 {stream}",
+			video: "映像 {stream}",
+			start: "開始",
+			end: "終了",
+			lead: "音声が先",
+			lag: "音声が後",
+			match: "同時刻",
+			basis: "ストリームの時刻をミリ秒に丸めて比較。リップシンクは未測定です。",
+			missing: "比較には映像 1 本と音声の時刻情報が必要です。",
+			overlap: "検出した無音区間に重なる字幕",
+			count: "字幕 {count} 件",
+			missingSilence: "この音声の無音測定は未完了または利用できません。",
+			noTrack: "外部字幕を開くと無音区間との重なりを確認できます。",
+			none: "記録された無音区間に重なる字幕はありません。",
+			hint: "時刻は最初に重なる位置、長さは字幕ごとの重複時間の合計です。発話の有無は判定しません。",
+			jump: "字幕 #{cue} の重なり {time} に移動",
+			previous: "前の重なり",
+			next: "次の重なり",
+		},
+		scopes: {
+			title: "映像スコープ",
+			side: "スコープの表示対象",
+			pause: "一時停止すると両方のプレビューを解析できます。",
+			mismatch: "表示時刻の一致を確認できません。別の位置をお試しください。",
+			unavailable:
+				"両方のプレビューを取得できません。別の位置をお試しください。",
+			wave: "輝度波形",
+			range: "輝度範囲",
+			histogram: "RGB ヒストグラム",
+			averages: "RGB 平均",
+			heat: "A/B 差分",
+			mean: "平均 |ΔRGB|",
+			peak: "最大 |ΔRGB|",
+			scale: "画素ごとに最も差が大きいチャンネルの絶対差",
+			hint: "ブラウザー表示の 8 ビット RGB から求めた概算です。フレームの一致、HDR のレベル、信号規格への適合は判定しません。",
+		},
+		reading: {
+			title: "読みやすさ",
+			summary: "端末内の字幕時刻と読みやすさ",
+			hint: "用途に合わせて基準値の例を調整できます。",
+			basis:
+				"表示中の文字を句読点やタグも含めて書記素単位で数えます。空白と改行は除きます。",
+			minMs: "最短表示時間（ms）",
+			maxCps: "毎秒の最大文字数",
+			maxLine: "1 行の最大文字数",
+			maxLines: "最大行数",
+			short: "短すぎる表示",
+			fast: "読み速度超過",
+			wide: "長い行",
+			tall: "行数超過",
+			rate: "字/秒",
+			chars: "字",
+			lines: "行",
+			overview: "読みやすさの要確認 {count} 件",
+			hits: "該当 {count} 件",
+			unavailable:
+				"文字数を測定できません。「読みやすさ」を解除すると時刻のみ出力できます。",
+			waiting: "字幕の文字数を測定中…",
+			none: "確認できた範囲に指摘はありません",
+			include:
+				"保存済みの全指摘と字幕の時刻・読みやすさの指摘を収録 · 字幕本文とメモは除外",
+			scope:
+				"選択した基準は端末内の確認用です。保存済みの判定には影響しません。",
+		},
+		captions: {
+			title: "外部字幕",
+			choose: "字幕ファイルを開く",
+			replace: "字幕を差し替え",
+			clear: "字幕を解除",
+			hint: "端末内のみ · UTF-8 の SRT または WebVTT · 2 MiB まで",
+			line: "{line} 行目",
+			error: {
+				size: "空でない 2 MiB 以下のファイルを選んでください。",
+				encoding: "字幕を UTF-8 で保存して再度お試しください。",
+				syntax:
+					"字幕形式と時刻順を確認してください。連番付き SRT または基本形式の WebVTT に対応しています。",
+				limit: "字幕数、文字数、または 1 行の長さが上限を超えています。",
+				read: "ファイルを読み込めません。もう一度選択してください。",
+			},
+			playback: "再生位置",
+			position: "選択時刻",
+			quiet: "この時刻に字幕はありません",
+			lane: "字幕の表示区間と要確認箇所",
+			count: "字幕 {count} 件",
+			full: "字幕を全文表示",
+			refresh:
+				"指摘の更新に失敗しました。再読み込みしてから概要を保存してください。",
+			only: "要確認のみ（{count} 件）",
+			unknown: "素材の尺が不明なため、尺超過は未判定です。",
+			follow: "再生位置に追従",
+			previous: "字幕の前のページ",
+			next: "字幕の次のページ",
+			empty: "確認できた範囲に時刻の指摘はありません",
+			overlap: "重なり",
+			overrun: "尺超過",
+			outside: "表示範囲外",
+			incomplete: "指摘をすべて読み込むと概要を保存できます。",
+			pending:
+				"指摘の更新をお待ちください。保存に失敗した場合は再度保存してください。",
+			retry: "字幕を差し替えるか解除すると概要を保存できます。",
+			include:
+				"保存済みの全指摘と字幕の要確認時刻を収録 · 字幕本文とメモは除外",
+			saved: "保存済みの全指摘を収録 · メモは除外",
+		},
+		handoff: {
+			title: "ファイル QC レビュー概要",
+			download: "レビュー概要をダウンロード（HTML）",
+			verdict: "保存済みの判定",
+			completed: "完了日時（UTC）",
+			duration: "再生時間",
+			job: "QC ジョブ ID",
+			saved: "保存済みの指摘",
+			rule: "検査項目",
+			other: "その他の検査項目",
+			severity: "重要度",
+			unknown: "情報なし",
+			local: "ローカル字幕のタイミング",
+			scope:
+				"字幕の確認はレビュー担当者の端末で行われ、保存済みの QC 判定には影響しません。",
+			format: "形式",
+			cues: "字幕の総数",
+			flagged: "要確認の字幕",
+			cue: "字幕番号",
+			issue: "確認項目",
+		},
 		pcm: {
+			levels: "チャンネル別ピーク",
+			loudest: "最大ピーク",
+			silentCount: "無音 {count} / {total} ch",
+			firstPeak: "最初のピーク位置　サンプル {index}",
+			zero: "全サンプルが 0",
+			meterRange: "メーター範囲 −60～0 dBFS",
+			channelPeak: "CH {number}、{value}",
 			show: "PCM 波形を表示",
 			hide: "波形を閉じる",
 			title: "PCM 波形",
@@ -3492,6 +3660,7 @@ export const ja = {
 		},
 	},
 	qc: {
+		requiredForDelivery: "このレポートは配信や再試行の判定に必要です。",
 		metricView: "画質指標",
 		referencePreparationSummary: "符号化ラスタで比較・表示用の拡縮を無視",
 		referencePreparationDescription:
@@ -8769,11 +8938,12 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
-		deleteConfirm: "監視フォルダー「{name}」を削除しますか？",
+		deleteConfirm:
+			"監視フォルダー「{name}」と検知履歴を削除しますか？ 関連ジョブの再試行、QC 失敗後の配信承認、元の映像を使う VMAF 計測に必要な記録が失われます。",
 
 		title: "監視フォルダ",
 		explainer:
-			"指定したバケットとプレフィックスを監視し、FULL_PLAN プリセットからエンコードジョブを自動で登録します。定期確認または AWS S3 のアップロード完了通知を起点にできます。",
+			"指定したバケットとプレフィックスを監視し、FULL_PLAN プリセットからエンコードジョブを自動で登録します。定期確認または S3、GCS、Azure Blob Storage のアップロード完了通知を起点にできます。",
 		noWritesPromise:
 			"入力ファイルは読み取り専用で監視し、処理履歴はアプリのデータベースに保存します。",
 		name: "ルール名",
@@ -8791,29 +8961,32 @@ export const ja = {
 			"トークン(波かっこで記述): basename, ext, date, uuid, rule — 出力はオブジェクトごとのプレフィックス配下に書かれます。",
 		trigger: "開始条件",
 		triggerHelp:
-			"S3 イベントを選ぶとアップロードの完了が起点になります。ルール作成後に Lambda を設定してください。",
+			"イベントを選ぶとアップロードの完了が起点になります。ルール作成後に通知を転送する関数を設定してください。",
 		triggerPoll: "定期確認",
 		triggerS3: "S3 イベント（Lambda）",
-		eventDetails: "Lambda 設定・オブジェクト",
+		triggerGcs: "GCS イベント（Pub/Sub）",
+		triggerAzure: "Azure Blob イベント（Event Grid）",
+		eventDetails: "イベント設定・オブジェクト",
 		eventError: "処理エラー",
-		eventSetup: "Lambda 設定",
+		eventSetup: "イベント設定",
 		eventSetupGuide: "設定ガイド",
 		eventWebhookPath: "Webhook パス",
 		eventWebhookPathHelp:
-			"コンソールの公開 URL にこのパスを付け、Lambda に設定してください。",
+			"コンソールの公開 URL にこのパスを付け、通知を転送する関数に設定してください。",
 		copyEventWebhookPath: "Webhook パスをコピー",
 		generateEventToken: "トークンを発行",
 		rotateEventToken: "トークンを再発行",
 		rotateEventTokenConfirm:
-			"再発行すると現在のトークンは無効になります。Lambda の設定を新しいトークンに更新してください。",
-		eventToken: "Lambda トークン",
-		eventTokenOnce: "閉じる前にトークンをコピーし、Lambda に設定してください。",
-		copyEventToken: "Lambda トークンをコピー",
+			"再発行すると現在のトークンは無効になります。通知を転送する関数のトークンを更新してください。",
+		eventToken: "イベント用トークン",
+		eventTokenOnce:
+			"閉じる前にトークンをコピーし、通知を転送する関数に設定してください。",
+		copyEventToken: "イベント用トークンをコピー",
 		eventTokenFailed:
 			"トークンを発行できませんでした。もう一度お試しください。",
-		eventResetTitle: "S3 イベントの受信を再開しますか？",
+		eventResetTitle: "イベントの受信を再開しますか？",
 		eventResetBody:
-			"データリセットで「{name}」の処理履歴とトークンが削除されました。ルールを有効にし、Lambda トークンを再発行してください。過去の通知を再送すると再エンコードされ、課金が発生する場合があります。",
+			"データリセットで「{name}」の処理履歴とトークンが削除されました。ルールを有効にし、イベント用トークンを再発行してください。過去の通知を再送すると再エンコードされ、課金が発生する場合があります。",
 		createButton: "ルールを作成",
 		createFailed: "ルールの作成に失敗しました",
 		noRules:

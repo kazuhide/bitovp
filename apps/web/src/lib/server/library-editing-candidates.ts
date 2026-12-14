@@ -132,7 +132,10 @@ export async function readAutomaticEditingOutputIdentity(
 			ctx,
 			output.credentialId,
 			undefined,
-			{ readTimeoutMs: timeoutMs },
+			{
+				readTimeoutMs: timeoutMs,
+				expectedAccountName: output.expectedAccountName,
+			},
 		);
 		if (expired || !browser?.headObject)
 			throw new Error("OUTPUT_IDENTITY_UNVERIFIED");

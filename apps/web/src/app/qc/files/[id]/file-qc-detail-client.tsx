@@ -393,6 +393,8 @@ export function FileQcDetailClient({
 	const { t, locale } = useT();
 	const queryClient = useQueryClient();
 	const canCancel = useMutationAccess("qc.files.cancel");
+	const savingReview =
+		useIsMutating({ mutationKey: ["file-qc-review", id] }) > 0;
 	const canStart = useMutationAccess("qc.files.start");
 	// Moving through the navigator unmounts the editor. Keep unsaved text only
 	// for this organization, job and exact review revision, never in storage.
@@ -426,6 +428,14 @@ export function FileQcDetailClient({
 	});
 	const job = detail.data?.pages[0];
 	const findings = detail.data?.pages.flatMap((page) => page.findings) ?? [];
+	// Appending a page clears a refetch error but leaves earlier pages
+	// stale. Recover those pages with Refresh before appending or exporting.
+	const updating = savingReview || detail.fetchStatus !== "idle";
+	const summaryPending = detail.isRefetchError
+		? "refresh"
+		: updating || detail.isError
+			? "pending"
+			: undefined;
 	const active = job && isActiveFileQcStatus(job.status);
 	const finished = job?.status === "FINISHED";
 	const audio = audioInventory.safeParse(job?.structuralProbe);
@@ -574,6 +584,7 @@ export function FileQcDetailClient({
 							key={JSON.stringify([id, assetOrganizationId])}
 							job={job}
 							findings={findings}
+							summaryPending={summaryPending}
 							organizationId={assetOrganizationId}
 							canPreview={finished && canPreviewEvidence}
 							failedSaves={findings.filter(
@@ -584,7 +595,7 @@ export function FileQcDetailClient({
 									<Button
 										variant="secondary"
 										size="sm"
-										disabled={detail.isFetching}
+										disabled={updating || detail.isRefetchError}
 										onClick={() =>
 											detail.fetchNextPage({ cancelRefetch: false })
 										}

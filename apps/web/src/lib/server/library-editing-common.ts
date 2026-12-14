@@ -21,6 +21,11 @@ import { jsonError, routeError, validationError } from "./http";
 import { isClipEditingAvailable } from "./library-editing-feature";
 import { readBoundedJson } from "./request-body";
 
+export function configuredAsrCudaDigest() {
+	const digest = process.env.WHISPER_CUDA_CLI_SHA256;
+	return digest && /^[a-f0-9]{64}$/.test(digest) ? digest : undefined;
+}
+
 export class EditingRequestError extends Error {
 	constructor(
 		readonly status: number,

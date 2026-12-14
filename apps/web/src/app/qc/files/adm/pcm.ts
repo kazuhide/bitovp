@@ -1,5 +1,6 @@
 import { includeSample } from "../review-delta";
 import type { PcmFormat } from "./metadata";
+import { includePeak, type PcmPeak } from "./pcm-peak";
 
 export type PcmSource = PcmFormat & {
 	file: Blob;
@@ -16,6 +17,15 @@ export type PcmWindow = {
 		peak: number;
 		bins: { min: number; max: number }[];
 	}[];
+};
+
+export type PcmInterval = {
+	startFrame: number;
+	frameCount: number;
+	bytesRead: number;
+	/** Index by physical channel minus one. Offsets start at the interval's first frame. */
+	peaks: PcmPeak[];
+	rows: (firstChannel: number) => PcmWindow["rows"];
 };
 
 const maxBytes = 2 * 1024 * 1024;
@@ -51,26 +61,27 @@ function signedSample(data: DataView, offset: number, width: number) {
 	return (data.getInt8(offset + 2) << 16) | data.getUint16(offset, true);
 }
 
-/** Zero-based frame offsets, one-based physical channels. All extrema and
- * absolute peaks are integer sample values at the original bit depth. */
-export async function readPcmWindow(
+function checkChannel(channel: number, channels: number) {
+	if (!Number.isSafeInteger(channel) || channel < 1 || channel > channels)
+		throw new RangeError("Invalid PCM window");
+}
+
+async function readSamples(
 	source: PcmSource,
 	startFrame: number,
-	firstChannel: number,
+	requestedChannel: number,
 	signal?: AbortSignal,
-): Promise<PcmWindow> {
+) {
 	signal?.throwIfAborted();
 	const { file, dataStart, frames, channels, bitDepth } = source;
 	const windowFrames = pcmWindowFrames(source);
 	if (
 		!Number.isSafeInteger(startFrame) ||
 		startFrame < 0 ||
-		startFrame >= frames ||
-		!Number.isSafeInteger(firstChannel) ||
-		firstChannel < 1 ||
-		firstChannel > channels
+		startFrame >= frames
 	)
 		throw new RangeError("Invalid PCM window");
+	checkChannel(requestedChannel, channels);
 
 	const width = bitDepth / 8;
 	const stride = width * channels;
@@ -83,20 +94,64 @@ export async function readPcmWindow(
 		throw new RangeError("Incomplete PCM window");
 
 	const data = new DataView(bytes);
-	const rows: PcmWindow["rows"] = [];
-	const binCount = Math.min(frameCount, maxBins);
-	const lastChannel = Math.min(channels, firstChannel + maxChannels - 1);
-	for (let channel = firstChannel; channel <= lastChannel; channel++) {
-		let peak = 0;
-		const bins: PcmWindow["rows"][number]["bins"] = [];
-		const offset = (channel - 1) * width;
-		for (let frame = 0; frame < frameCount; frame++) {
-			const sample = signedSample(data, frame * stride + offset, width);
-			peak = Math.max(peak, Math.abs(sample));
-			const index = Math.floor((frame * binCount) / frameCount);
-			bins[index] = includeSample(bins[index], sample);
+	const sampleAt = (frame: number, channelIndex: number) =>
+		signedSample(data, frame * stride + channelIndex * width, width);
+
+	function rows(firstChannel: number): PcmWindow["rows"] {
+		checkChannel(firstChannel, channels);
+		const result: PcmWindow["rows"] = [];
+		const binCount = Math.min(frameCount, maxBins);
+		const lastChannel = Math.min(channels, firstChannel + maxChannels - 1);
+		for (let channel = firstChannel; channel <= lastChannel; channel++) {
+			let peak = 0;
+			const bins: PcmWindow["rows"][number]["bins"] = [];
+			for (let frame = 0; frame < frameCount; frame++) {
+				const sample = sampleAt(frame, channel - 1);
+				peak = Math.max(peak, Math.abs(sample));
+				const index = Math.floor((frame * binCount) / frameCount);
+				bins[index] = includeSample(bins[index], sample);
+			}
+			result.push({ channel, peak, bins });
 		}
-		rows.push({ channel, peak, bins });
+		return result;
 	}
-	return { startFrame, frameCount, bytesRead, rows };
+	return { frameCount, bytesRead, channels, sampleAt, rows };
+}
+
+/** Scan the interleaved samples once for signed peaks. Retain only the bounded
+ * block for later waveform pages, independent of the file or its position. */
+export async function readPcmInterval(
+	source: PcmSource,
+	startFrame: number,
+	signal?: AbortSignal,
+): Promise<PcmInterval> {
+	const { frameCount, bytesRead, channels, sampleAt, rows } = await readSamples(
+		source,
+		startFrame,
+		1,
+		signal,
+	);
+	const peaks: PcmPeak[] = [];
+	for (let frame = 0; frame < frameCount; frame++) {
+		for (let i = 0; i < channels; i++) {
+			peaks[i] = includePeak(peaks[i], sampleAt(frame, i), frame);
+		}
+	}
+	return { startFrame, frameCount, bytesRead, peaks, rows };
+}
+
+/** Read a single page without measuring the other channels. */
+export async function readPcmWindow(
+	source: PcmSource,
+	startFrame: number,
+	firstChannel: number,
+	signal?: AbortSignal,
+): Promise<PcmWindow> {
+	const { frameCount, bytesRead, rows } = await readSamples(
+		source,
+		startFrame,
+		firstChannel,
+		signal,
+	);
+	return { startFrame, frameCount, bytesRead, rows: rows(firstChannel) };
 }

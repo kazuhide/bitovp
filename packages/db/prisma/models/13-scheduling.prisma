@@ -144,6 +144,7 @@ model StartupSample {
   @@index([cloudRegion, source, observedAt(sort: Desc)])
 
   @@unique([organizationId, id])
+  @@index([organizationId, observedAt, id])
   @@index([organizationId])
 }
 

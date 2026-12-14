@@ -14,6 +14,7 @@ import { hdrMeasurementFixture } from "@/test/hdr-measurement";
 import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation";
 
 const findUnique = vi.fn();
+const credentialFindMany = vi.fn();
 const resultFindFirst = vi.fn(async (args) => {
 	const job = await findUnique.mock.results.at(-1)?.value;
 	return (
@@ -29,7 +30,8 @@ const auditCreate = vi.fn();
 
 // Interactive $transaction: invoke the callback with a tx exposing the model
 // method the route uses (vmafJob.deleteMany).
-const tx = { vmafJob: { deleteMany: jobDeleteMany } };
+const lockParent = vi.fn();
+const tx = { $queryRaw: lockParent, vmafJob: { deleteMany: jobDeleteMany } };
 const $transaction = vi.fn((cb: (t: typeof tx) => Promise<unknown>) => cb(tx));
 
 let qcVmafEnabled = true;
@@ -45,6 +47,7 @@ vi.mock("@/lib/server/context", () => ({
 				findUnique: async () => ({ value: { qcVmaf: qcVmafEnabled } }),
 			},
 			vmafJob: { findUnique, deleteMany: jobDeleteMany },
+			credential: { findMany: credentialFindMany },
 			vmafResult: { findFirst: resultFindFirst },
 			vmafComputeTask: { findMany: computeFindMany },
 			auditLog: { create: auditCreate },
@@ -467,7 +470,19 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		);
 	});
 
-	it("projects the measured-media descriptor without exposing the plan or provenance", async () => {
+	it.each([
+		"S3",
+		"alpha",
+		"bravo",
+		"unavailable",
+	])("projects the measured-media descriptor without exposing the plan or provenance (current=%s)", async (current) => {
+		const credentialId = "00000000-0000-4000-8000-0000000000b2";
+		if (current === "unavailable")
+			credentialFindMany.mockRejectedValueOnce(new Error("lookup unavailable"));
+		else
+			credentialFindMany.mockResolvedValue([
+				{ id: credentialId, config: { accountName: current } },
+			]);
 		const plan = encodingPlanSchema.parse({
 			...JSON.parse(
 				readFileSync(
@@ -478,6 +493,17 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 					"utf8",
 				),
 			),
+			...(current !== "S3" && {
+				outputs: [
+					{
+						key: "origin",
+						kind: "AZURE",
+						credentialId,
+						container: "sample-output-bucket",
+						expectedAccountName: "alpha",
+					},
+				],
+			}),
 			qc: { vmaf: true },
 		});
 		const target = enumerateQcTargets(plan)[0];
@@ -512,11 +538,16 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		const res = await GET(req(), params(JOB_ID));
 		expect(res.status).toBe(200);
 		const body = await res.json();
-		expect(body.results[0].preview).toEqual({
-			url: `/api/vmaf-jobs/${JOB_ID}/preview?resultId=${resultId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
-		});
+		expect(body.results[0].preview).toEqual(
+			current === "S3" || current === "alpha"
+				? {
+						url: `/api/vmaf-jobs/${JOB_ID}/preview?resultId=${resultId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
+					}
+				: { unavailableReason: "UNSUPPORTED_SOURCE" },
+		);
+		expect(credentialFindMany).toHaveBeenCalledTimes(current === "S3" ? 0 : 1);
 		expect(JSON.stringify(body)).not.toMatch(
-			/private-identity|sample-output-bucket|credentialId|provenance/,
+			/private-identity|sample-output-bucket|credentialId|provenance|alpha|bravo|lookup unavailable/,
 		);
 		expect(findUnique.mock.calls[0]?.[0]).toMatchObject({
 			select: {
@@ -671,6 +702,27 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		expect((await res.json()).scoringVersion).toBe(1);
 	});
 
+	it("marks a retained failed gate in the report detail without exposing its trigger key", async () => {
+		const encodingJobId = "00000000-0000-4000-8000-0000000000c1";
+		findUnique.mockResolvedValueOnce({
+			id: JOB_ID,
+			encodingJobId,
+			encodingJob: { status: "QC_FAILED", name: "Gate" },
+			mode: "VOD",
+			model: "vmaf_v0.6.1",
+			status: "ERROR",
+			triggerKey: `vod-auto:${encodingJobId}`,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+			results: [],
+		});
+		const res = await GET(req(), params(JOB_ID));
+		const body = await res.json();
+		expect(res.status).toBe(200);
+		expect(body.requiredForQc).toBe(true);
+		expect(body).not.toHaveProperty("triggerKey");
+	});
+
 	it("tolerates a result with no framesGzip (empty series, frameCount 0)", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: JOB_ID,
@@ -724,6 +776,9 @@ describe("DELETE /api/vmaf-jobs/[id]", () => {
 		findUnique.mockResolvedValueOnce({ id: JOB_ID, status });
 		const res = await delReq();
 		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "VMAF_MEASUREMENT_ACTIVE" },
+		});
 		expect($transaction).not.toHaveBeenCalled();
 		expect(jobDeleteMany).not.toHaveBeenCalled();
 	});
@@ -748,6 +803,61 @@ describe("DELETE /api/vmaf-jobs/[id]", () => {
 			path: `/api/vmaf-jobs/${JOB_ID}`,
 			statusCode: 200,
 		});
+	});
+
+	it.each([
+		"QUEUED",
+		"RUNNING",
+		"AWAITING_QC",
+		"QC_FAILED",
+		"ERROR",
+	])("locks and retains the gate decision for a %s parent", async (status) => {
+		const encodingJobId = "00000000-0000-4000-8000-0000000000f8";
+		findUnique.mockResolvedValueOnce({
+			id: JOB_ID,
+			status: "FINISHED",
+			mode: "VOD",
+			triggerKey: `vod-auto:${encodingJobId}`,
+			encodingJobId,
+		});
+		lockParent.mockResolvedValueOnce([{ status }]);
+		const response = await delReq();
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			details: { code: "VMAF_REPORT_REQUIRED" },
+		});
+		expect(lockParent.mock.calls[0]?.[0].join("")).toMatch(
+			/"EncodingJob" .*FOR UPDATE/,
+		);
+		expect(jobDeleteMany).not.toHaveBeenCalled();
+		expect(auditCreate).not.toHaveBeenCalled();
+	});
+
+	it("pins report ownership in the terminal delete after locking a settled parent", async () => {
+		const encodingJobId = "00000000-0000-4000-8000-0000000000f8";
+		const data = {
+			mode: "VOD",
+			triggerKey: `vod-auto:${encodingJobId}`,
+			encodingJobId,
+		};
+		findUnique.mockResolvedValueOnce({ ...data, id: JOB_ID, status: "ERROR" });
+		lockParent.mockResolvedValueOnce([{ status: "FINISHED" }]);
+		expect((await delReq()).status).toBe(200);
+		expect(jobDeleteMany).toHaveBeenCalledWith({
+			where: { ...data, id: JOB_ID, status: { in: ["FINISHED", "ERROR"] } },
+		});
+	});
+
+	it.each([
+		["VmafJob_activeMeasurement_fkey", "VMAF_MEASUREMENT_ACTIVE"],
+		["VmafJob_requiredReport_fkey", "VMAF_REPORT_REQUIRED"],
+	])("preserves the operator error code for a concurrent %s constraint", async (constraint, code) => {
+		findUnique.mockResolvedValueOnce({ id: JOB_ID, status: "FINISHED" });
+		$transaction.mockRejectedValueOnce({ code: "P2003", meta: { constraint } });
+		const res = await delReq();
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({ details: { code } });
+		expect(auditCreate).not.toHaveBeenCalled();
 	});
 
 	it("rolls back and 409s when the report races out of a terminal state (guarded delete hits 0 rows)", async () => {

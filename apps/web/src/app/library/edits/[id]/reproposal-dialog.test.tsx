@@ -77,6 +77,7 @@ function fixture(scoped = false) {
 			{ id: document.analysisRevisionId, locale: "en", title: "Source" },
 		],
 		localStoryAvailable: scoped,
+		asrCudaConfigured: true,
 		captionTranslationAvailable: true,
 	};
 	return { project, document, source };
@@ -225,6 +226,9 @@ it.each([
 	data.source.localStoryAvailable = localStoryAvailable;
 	tree(undefined, false, data);
 	const dialog = await prepareForm();
+	expect(
+		within(dialog).queryByRole("checkbox", { name: "Transcribe with CUDA" }),
+	).not.toBeInTheDocument();
 	const policy = within(dialog).getByRole("combobox", {
 		name: "Selection policy",
 	});

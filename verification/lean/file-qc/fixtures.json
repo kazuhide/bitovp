@@ -53,5 +53,117 @@
       "startUs": 0, "endUs": 40000, "currentUs": 1, "direction": 1
     },
     "expected": null
+  },
+  {
+    "name": "Empty channel interval has no sample peak",
+    "operation": "pcmPeak",
+    "input": [],
+    "expected": null
+  },
+  {
+    "name": "Silence retains the first observed zero",
+    "operation": "pcmPeak",
+    "input": [0, 0, 0],
+    "expected": {"sample": 0, "offset": 0}
+  },
+  {
+    "name": "Opposite signs of equal magnitude keep the earlier negative sample",
+    "operation": "pcmPeak",
+    "input": [0, -8388607, 8388607],
+    "expected": {"sample": -8388607, "offset": 1}
+  },
+  {
+    "name": "The signed 32-bit minimum exceeds the largest positive magnitude",
+    "operation": "pcmPeak",
+    "input": [2147483647, 0, -2147483648],
+    "expected": {"sample": -2147483648, "offset": 2}
+  },
+  {
+    "name": "Empty evidence has zero covered milliseconds",
+    "operation": "evidenceDurationMs",
+    "input": [],
+    "expected": 0
+  },
+  {
+    "name": "A nested range does not move the covered end backwards",
+    "operation": "evidenceDurationMs",
+    "input": [
+      {"startMs": 5, "endMs": 15},
+      {"startMs": 6, "endMs": 8},
+      {"startMs": 12, "endMs": 20},
+      {"startMs": 21, "endMs": 22}
+    ],
+    "expected": 16
+  },
+  {
+    "name": "Unsorted evidence invalidates the entire duration",
+    "operation": "evidenceDurationMs",
+    "input": [{"startMs": 2, "endMs": 4}, {"startMs": 1, "endMs": 5}],
+    "expected": null
+  },
+  {
+    "name": "A long cue overlaps both inner cues and unknown duration stays unknown",
+    "operation": "subtitleTiming",
+    "input": {
+      "durationMs": null,
+      "cues": [
+        {"startMs": 1, "endMs": 10},
+        {"startMs": 2, "endMs": 3},
+        {"startMs": 4, "endMs": 5}
+      ]
+    },
+    "expected": [
+      {"overlap": true, "overrun": null},
+      {"overlap": true, "overrun": null},
+      {"overlap": true, "overrun": null}
+    ]
+  },
+  {
+    "name": "Adjacent cues remain separate and only a late end overruns",
+    "operation": "subtitleTiming",
+    "input": {
+      "durationMs": 5,
+      "cues": [{"startMs": 2, "endMs": 5}, {"startMs": 5, "endMs": 6}]
+    },
+    "expected": [{"overlap": false, "overrun": false}, {"overlap": false, "overrun": true}]
+  },
+  {
+    "name": "A subtitle is inactive at its exclusive end",
+    "operation": "subtitleActive",
+    "input": {"cue": {"startMs": 3, "endMs": 5}, "ms": 5},
+    "expected": false
+  },
+  {
+    "name": "Equality at every reading limit passes",
+    "operation": "readingFlags",
+    "input": {
+      "metrics": {"durationMs": 1000, "characters": 20, "longestLine": 10, "lines": 2},
+      "policy": {"minMs": 1000, "maxCps": 20, "maxLine": 10, "maxLines": 2}
+    },
+    "expected": {"short": false, "fast": false, "wide": false, "tall": false}
+  },
+  {
+    "name": "Audio starts later but ends earlier",
+    "operation": "avDelta",
+    "input": {
+      "video": {"startMs": -30, "durationMs": 1000},
+      "audio": {"startMs": 20, "durationMs": 900}
+    },
+    "expected": {"startMs": 50, "endMs": -50}
+  },
+  {
+    "name": "Missing duration preserves the start offset alone",
+    "operation": "avDelta",
+    "input": {
+      "video": {"startMs": 40, "durationMs": null},
+      "audio": {"startMs": 0, "durationMs": 900}
+    },
+    "expected": {"startMs": -40, "endMs": null}
+  },
+  {
+    "name": "Preview luma rounds an exact half code up",
+    "operation": "previewLuma",
+    "input": {"r": 0, "g": 14, "b": 76},
+    "expected": 16
   }
 ]

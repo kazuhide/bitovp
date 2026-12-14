@@ -32,7 +32,12 @@ export const editingOutputSchema = z.strictObject({
 /** Server/worker only. These locators never appear in the editor's public document. */
 export const editingMediaStorageSchema = z
 	.strictObject({
-		source: editingObjectSchema,
+		source: editingObjectSchema.extend({
+			expectedAccountName: z
+				.string()
+				.regex(/^[a-z0-9]{3,24}$/)
+				.optional(),
+		}),
 		output: editingOutputSchema,
 		prepared: editingObjectSchema.optional(),
 		sourceFormat: z.literal("HLS").optional(),

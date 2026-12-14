@@ -6,6 +6,7 @@ import { renderToString } from "react-dom/server";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({
@@ -33,7 +34,7 @@ const localStorageStub: Storage = {
 
 function tree(client: QueryClient, children: ReactNode) {
 	return (
-		<LocaleProvider locale="en">
+		<LocaleProvider locale="en" messages={messagesFor("en")}>
 			<QueryClientProvider client={client}>
 				<FeatureFlagsProvider flags={{ qcVmaf: true }}>
 					{children}

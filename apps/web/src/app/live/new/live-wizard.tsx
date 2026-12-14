@@ -188,6 +188,7 @@ export function LiveWizard({
 	submitLabel,
 	aisaPreviewEnabled: configuredAisa = false,
 	aisaFeatureUserId,
+	aisaFeatureOrganizationId,
 	initialAisaEnabled = false,
 }: {
 	initialPreset?: typeof CMAF_ABR_PRESET;
@@ -195,6 +196,7 @@ export function LiveWizard({
 	submitLabel?: string;
 	aisaPreviewEnabled?: boolean;
 	aisaFeatureUserId?: string;
+	aisaFeatureOrganizationId?: string;
 	initialAisaEnabled?: boolean;
 } = {}) {
 	const { t } = useT();
@@ -223,6 +225,8 @@ export function LiveWizard({
 		session?.mode === "users" &&
 		session.authenticated === true &&
 		session.role === "ADMIN" &&
+		Boolean(aisaFeatureOrganizationId) &&
+		session.organizationId === aisaFeatureOrganizationId &&
 		session.isImpersonating === false &&
 		session.actorUserId === aisaFeatureUserId &&
 		session.effectiveUserId === aisaFeatureUserId;

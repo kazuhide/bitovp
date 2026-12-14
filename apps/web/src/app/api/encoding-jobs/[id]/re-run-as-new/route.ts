@@ -50,7 +50,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 			);
 		}
 		try {
-			const { newId } = await reRunJob(
+			const { newId, enqueueConfirmed } = await reRunJob(
 				{
 					prisma: ctx.prisma,
 					bitmovinAccounts: ctx.bitmovinAccounts,
@@ -61,6 +61,11 @@ export async function POST(req: Request, { params }: RouteParams) {
 				source,
 				decodingErrorMode,
 			);
+			if (enqueueConfirmed === false)
+				return NextResponse.json(
+					{ id: newId, sourceId: id, enqueueConfirmed },
+					{ status: 202 },
+				);
 			return NextResponse.json(
 				{ id: newId, sourceId: id, status: "QUEUED" },
 				{ status: 201 },

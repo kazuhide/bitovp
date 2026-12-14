@@ -268,16 +268,17 @@ const EXPECTATIONS: Expectation[] = [
 		emitCount: 1,
 	},
 	{
-		// Polling claims and atomic S3 admissions each emit WATCH_SUBMITTED.
-		// Live and recovered S3 handoffs share the same emit site. The
-		// finishUnsubmittedObject helper funnels pre-admission errors into
-		// one CAS and WATCH_ERROR, while SKIPPED transitions are silent.
-		// The legacy lost-claim reaper retains its own ERROR write and emit.
+		// Polling claims and event admissions each set SUBMITTED. The
+		// pre-admission error and lost-claim reaper have distinct writes.
+		// Initial enqueue and source or queue failures share a rollback.
+		// A lost manual handoff rolls back the job without changing the
+		// receipt. All five error paths notify after the database write.
+		// Polling and event handoffs have distinct WATCH_SUBMITTED emitters.
 		file: "watch/sweep.ts",
 		writes:
 			/data:\s*\{[^}]*state:\s*(?:"(?:SUBMITTED|ERROR)"|failure\.state)/gs,
-		writeCount: 4,
-		emitCount: 4,
+		writeCount: 5,
+		emitCount: 3,
 	},
 	{
 		// : the alert engine's two lifecycle writes — the open
@@ -376,6 +377,12 @@ describe("every terminal transition emits a product event (ledger #88)", () => {
 		});
 	}
 
+	it("retains each caller when Watch Folder transitions share a notifier", () => {
+		const src = readFileSync(join(WORKER_SRC, "watch/sweep.ts"), "utf8");
+		expect(src.match(/await notifyWatchError\(/g)).toHaveLength(5);
+		// Both the first submission and recovery after a crash can notify.
+		expect(src.match(/await notifyPollSubmission\(/g)).toHaveLength(2);
+	});
 	it("the expectations cover every file that emits — from disk, not from itself", () => {
 		// The first version asserted covered.size === 5 where covered was
 		// built FROM the expectations — a tautology; review-183's M5 added a

@@ -1,10 +1,16 @@
 import { masterKeyFromEnv } from "@bitovp/core";
-import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { writeAuditLog } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { getOrchestratorQueue } from "@/lib/server/queue";
+import { unconfirmedVodEnqueue } from "@/lib/server/vod-enqueue";
+import {
+	claimVodRecovery,
+	recoveryDelivery,
+	watchJobFields,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -18,10 +24,10 @@ type RouteParams = { params: Promise<{ id: string }> };
  * Mechanics mirror /retry: an atomic status claim is the lock (only one
  * concurrent override can flip QC_FAILED→QUEUED), the enqueue uses a
  * timestamped jobId (a completed BullMQ job under the plain id would swallow
- * the add), and a THROWN enqueue reverts the claim + flag with a
- * compensating audit entry. A hard crash between claim and enqueue still
- * strands QUEUED (review-203 N1) — the same residual /retry has always had,
- * shared class, not new here.
+ * the add), and an enqueue error reverts an unclaimed attempt's flag
+ * and status together. The audit records whether rollback succeeded.
+ * As with /retry, a hard crash between claim and enqueue can leave
+ * the job in QUEUED (review-203 N1).
  */
 export async function POST(req: Request, { params }: RouteParams) {
 	const { id } = await params;
@@ -38,7 +44,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const ctx = await getServerContext();
 		const row = await ctx.prisma.encodingJob.findUnique({
 			where: { id },
-			select: { id: true, status: true, stepLog: true },
+			select: { ...watchJobFields, stepLog: true },
 		});
 		if (!row) {
 			return jsonError(404, "Not found");
@@ -58,15 +64,16 @@ export async function POST(req: Request, { params }: RouteParams) {
 			return jsonError(409, "This job has no blocked manifest steps");
 		}
 		const overriddenAt = new Date();
-		const { count } = await ctx.prisma.encodingJob.updateMany({
-			where: { id, status: "QC_FAILED" },
-			data: {
-				status: "QUEUED",
-				error: null,
-				qcOverriddenAt: overriddenAt,
-			} satisfies Prisma.EncodingJobUpdateManyMutationInput,
+		const claimed = await claimVodRecovery(ctx, row, "QC_FAILED", {
+			status: "QUEUED",
+			error: null,
+			qcOverriddenAt: overriddenAt,
 		});
-		if (count === 0) {
+		if ("conflict" in claimed)
+			return jsonError(409, watchRetryMessages[claimed.conflict], {
+				code: claimed.conflict,
+			});
+		if (claimed.count === 0) {
 			return jsonError(409, "Job is no longer in QC_FAILED state");
 		}
 		// The forced delivery is an audited decision: who forced what, when.
@@ -83,34 +90,31 @@ export async function POST(req: Request, { params }: RouteParams) {
 			},
 			req,
 		);
+		const delivery = recoveryDelivery(row, claimed.handoff);
 		try {
 			await getOrchestratorQueue().add(
 				"orchestrate",
-				{ encodingJobId: id },
+				delivery.data,
 				// Unique per attempt — the /retry lesson: a completed BullMQ job
 				// under the plain row id silently swallows the re-enqueue.
 				{
-					jobId: `${id}-qc-override-${Date.now()}`,
+					jobId: delivery.jobId,
 					removeOnComplete: 1000,
 					removeOnFail: 1000,
 				},
 			);
 		} catch (enqueueErr) {
-			// Revert so the row stays actionable instead of QUEUED-forever.
-			// The flag reverts WITH the status: an un-acted override must not
-			// linger — the next successful override stamps its own time.
-			await ctx.prisma.encodingJob.update({
-				where: { id },
+			const reverted = await ctx.prisma.encodingJob.updateMany({
+				where: delivery.rollbackWhere,
 				data: {
+					...delivery.rollbackData,
 					status: "QC_FAILED",
 					error: "Enqueue failed — deliver anyway again",
 					qcOverriddenAt: null,
 				},
 			});
-			// review-203 I3: the pre-enqueue audit recorded the DECISION with a
-			// 200; without this compensating entry the trail asserted a forced
-			// delivery that never happened. writeAuditLog swallows its own
-			// errors, so this cannot mask the rethrow below.
+			// The first audit records intent. A missing reply does not prove
+			// that a worker failed to act on the override.
 			await writeAuditLog(
 				ctx,
 				{
@@ -119,12 +123,16 @@ export async function POST(req: Request, { params }: RouteParams) {
 					statusCode: 500,
 					response: {
 						id,
-						reverted: true,
-						error: "enqueue failed — override rolled back",
+						reverted: reverted.count === 1,
+						error:
+							reverted.count === 1
+								? "enqueue failed — override rolled back"
+								: "queue delivery unconfirmed — override not rolled back",
 					},
 				},
 				req,
 			);
+			if (reverted.count === 0) return unconfirmedVodEnqueue();
 			throw enqueueErr;
 		}
 		return NextResponse.json({

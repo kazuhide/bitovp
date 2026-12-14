@@ -11,6 +11,7 @@ const ruleCreate = vi.fn();
 const groupBy = vi.fn();
 const presetFindUnique = vi.fn();
 const credentialFindUnique = vi.fn();
+const credentialFindMany = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
@@ -18,7 +19,10 @@ vi.mock("@/lib/server/context", () => ({
 			watchRule: { findMany: ruleFindMany, create: ruleCreate },
 			watchedObject: { groupBy },
 			preset: { findUnique: presetFindUnique },
-			credential: { findUnique: credentialFindUnique },
+			credential: {
+				findUnique: credentialFindUnique,
+				findMany: credentialFindMany,
+			},
 		},
 	}),
 }));
@@ -106,6 +110,169 @@ describe("POST /api/watch-rules", () => {
 		expect(ruleCreate).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([
+		["AZURE_BLOB", "AZURE_EVENT_GRID", "AZURE"],
+		["GCS_SERVICE_ACCOUNT", "GCS_PUBSUB", "GCS_SERVICE_ACCOUNT"],
+	] as const)("binds %s to its event mode and a compatible input", async (provider, triggerMode, kind) => {
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [
+					{
+						key: "main",
+						kind,
+						credentialId: CRED_ID,
+						name: "upload",
+						...(kind === "AZURE"
+							? { container: "source" }
+							: { bucket: "source" }),
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider,
+			config: { accountName: "sourceacct" },
+		});
+		expect((await POST(post(body({ triggerMode })))).status).toBe(201);
+		expect(
+			(await POST(post(body({ triggerMode: "AWS_S3_EVENT" })))).status,
+		).toBe(422);
+		expect(ruleCreate).toHaveBeenCalledTimes(1);
+		expect(ruleCreate).toHaveBeenCalledWith({
+			data: expect.objectContaining({
+				enabled: false,
+				eventEnabled: true,
+				triggerMode,
+			}),
+			omit: { s3EventTokenHash: true },
+		});
+	});
+
+	it("checks Azure scan prefixes literally and requires distinct storage accounts for overlapping containers", async () => {
+		const azure = {
+			key: "main",
+			kind: "AZURE",
+			credentialId: CRED_ID,
+			container: "hot",
+		};
+		const outputId = "00000000-0000-4000-8000-0000000000e3";
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [azure],
+				outputs: [{ ...azure, key: "origin", credentialId: outputId }],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "AZURE_BLOB",
+			config: { accountName: "sourceacct" },
+		});
+		credentialFindMany.mockResolvedValue([
+			{ id: outputId, config: { accountName: "sourceacct" } },
+		]);
+		const rule = body({ prefix: "in", outputPrefixTemplate: "in-out/{uuid}" });
+		const blocked = await POST(post(rule));
+		expect(blocked.status).toBe(422);
+		expect(await blocked.json()).toMatchObject({
+			details: { issues: [{ code: "SELF_INTERSECTION" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+		const event = await POST(
+			post({ ...rule, triggerMode: "AZURE_EVENT_GRID" }),
+		);
+		expect(event.status).toBe(201);
+		expect(await event.json()).toMatchObject({
+			prefix: "in/",
+			azureAccountName: "sourceacct",
+		});
+		credentialFindMany.mockResolvedValue([
+			{ id: outputId, config: { accountName: "deliveryacct" } },
+		]);
+		const distinct = await POST(post(rule));
+		expect(distinct.status).toBe(201);
+		expect(await distinct.json()).toMatchObject({
+			prefix: "in",
+			azureAccountName: "sourceacct",
+		});
+	});
+
+	it("requires an Azure output account even when watching GCS uploads", async () => {
+		const outputId = "00000000-0000-4000-8000-0000000000e3";
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [{ ...VALID_PLAN.inputs[0], kind: "GCS_SERVICE_ACCOUNT" }],
+				outputs: [
+					{
+						key: "origin",
+						kind: "AZURE",
+						container: "delivery",
+						credentialId: outputId,
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "GCS_SERVICE_ACCOUNT",
+		});
+		const create = () => POST(post(body({ triggerMode: "GCS_PUBSUB" })));
+		credentialFindMany.mockResolvedValue([]);
+		const rejected = await create();
+		expect(rejected.status).toBe(422);
+		expect(await rejected.json()).toMatchObject({
+			details: { issues: [{ code: "CREDENTIAL_PROVIDER" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+		credentialFindMany.mockResolvedValue([
+			{ id: outputId, config: { accountName: "deliveryacct" } },
+		]);
+		expect((await create()).status).toBe(201);
+	});
+
+	it("rejects a fixed Dolby video path even when it matches the original Azure audio source", async () => {
+		presetFindUnique.mockResolvedValue({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [
+					{
+						key: "main",
+						kind: "AZURE",
+						container: "source",
+						credentialId: CRED_ID,
+					},
+				],
+				ingest: [VALID_PLAN.ingest[1]],
+				dolbyStreams: [
+					{
+						kind: "VISION",
+						key: "video",
+						inputKey: "main",
+						videoInputPath: VALID_PLAN.ingest[1].inputPath,
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValue({
+			id: CRED_ID,
+			provider: "AZURE_BLOB",
+			config: { accountName: "sourceacct" },
+		});
+		const result = await POST(post(body({ triggerMode: "AZURE_EVENT_GRID" })));
+		expect(result.status).toBe(422);
+		expect(await result.json()).toMatchObject({
+			details: { issues: [{ code: "UNSUPPORTED_SOURCE" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+	});
+
 	it("refuses a watch preset with fixed HDR10+ video and JSON before saving the rule", async () => {
 		presetFindUnique.mockResolvedValue({
 			kind: "FULL_PLAN",
@@ -154,10 +321,9 @@ describe("POST /api/watch-rules", () => {
 						key:
 							(VALID_PLAN as { inputs: { key: string }[] }).inputs[0]?.key ??
 							"in",
-						kind: "AZURE",
-						credentialId: CRED_ID,
-						container: "c",
-						name: "azure in",
+						kind: "HTTPS",
+						host: "example.com",
+						name: "external in",
 					},
 				],
 			},

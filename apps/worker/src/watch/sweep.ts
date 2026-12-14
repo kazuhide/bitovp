@@ -70,7 +70,14 @@ export type WatchListedObject = {
 	lastModified?: string;
 };
 
+// POLL can release and reserve the same receipt within one millisecond.
+// Keep the timestamp strictly increasing across each claim and release.
+function nextPollStamp(previous: Date) {
+	return new Date(Math.max(Date.now(), previous.getTime() + 1));
+}
+
 type WatchOutput = {
+	pollClaimedAt?: Date;
 	prefix: string;
 	outputPrefixTemplate: string;
 	presetId: string;
@@ -294,7 +301,8 @@ export async function createWatchEncodingJob(
 				})[]
 			>`
 			SELECT rule.id, rule."maxConcurrentJobs", object."objectKey", rule.enabled,
-				rule."outputPrefixTemplate", rule."presetId", preset.revision AS "presetRevision"
+				rule."outputPrefixTemplate", rule."presetId", preset.revision AS "presetRevision",
+				object."updatedAt" AS "pollClaimedAt"
 			FROM "WatchRule" AS rule
 			JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
 				AND object."organizationId" = rule."organizationId"
@@ -306,24 +314,32 @@ export async function createWatchEncodingJob(
 					ELSE rule."triggerMode" <> 'POLL' AND rule."eventEnabled" AND object.state = 'STABLE'
 				END
 			FOR UPDATE OF rule FOR SHARE OF preset`;
-			if (!rule) throw new DeferredWatchAdmission();
+			const stamp = output.pollClaimedAt;
 			if (
+				mode === "POLL" &&
+				(!stamp || (rule && stamp.getTime() !== rule.pollClaimedAt?.getTime()))
+			)
+				throw new DeferredWatchAdmission();
+			if (
+				!rule ||
 				(mode === "POLL" && !rule.enabled) ||
 				rule.presetId !== output.presetId ||
 				rule.presetRevision !== output.presetRevision ||
 				rule.outputPrefixTemplate !== output.outputPrefixTemplate
 			) {
-				// An event is still STABLE. Only release an unlinked polling
-				// reservation. Returning commits the release before we defer.
-				if (mode === "POLL")
+				// A preset change while waiting for the rule can invalidate the
+				// join. Release only our own unlinked POLL claim even then.
+				// An event remains STABLE. Commit the release before deferring.
+				if (mode === "POLL" && stamp)
 					await tx.watchedObject.updateMany({
 						where: {
 							id: objectId,
-							watchRuleId: rule.id,
+							watchRule: { is: { triggerMode: "POLL" } },
 							state: "SUBMITTED",
 							encodingJobId: null,
+							updatedAt: stamp,
 						},
-						data: { state: "STABLE" },
+						data: { state: "STABLE", updatedAt: nextPollStamp(stamp) },
 					});
 				return null;
 			}
@@ -338,6 +354,7 @@ export async function createWatchEncodingJob(
 						id: objectId,
 						state: "SUBMITTED",
 						encodingJobId: null,
+						updatedAt: stamp,
 						watchRule: { is: { triggerMode: "POLL" } },
 					},
 					data: { encodingJobId: job.id, watchOutputPrefix },
@@ -393,7 +410,7 @@ export async function createWatchEncodingJob(
 export async function claimStableWatchObjects(
 	prisma: AppPrismaClient,
 	ruleId: string,
-): Promise<{ id: string; objectKey: string }[]> {
+): Promise<{ id: string; objectKey: string; updatedAt: Date }[]> {
 	return prisma.$transaction(
 		async (tx) => {
 			const [rule] = await tx.$queryRaw<
@@ -424,7 +441,7 @@ export async function claimStableWatchObjects(
 				},
 				orderBy: WATCH_OBJECT_ORDER,
 				take: budget,
-				select: { id: true, objectKey: true },
+				select: { id: true, objectKey: true, updatedAt: true },
 			});
 			for (const object of stable) {
 				if (isManagedEditingObjectKey(object.objectKey)) {
@@ -435,11 +452,16 @@ export async function claimStableWatchObjects(
 					});
 					continue;
 				}
+				const updatedAt = nextPollStamp(object.updatedAt);
 				const { count } = await tx.watchedObject.updateMany({
-					where: { id: object.id, state: "STABLE" },
-					data: { state: "SUBMITTED" },
+					where: {
+						id: object.id,
+						state: "STABLE",
+						updatedAt: object.updatedAt,
+					},
+					data: { state: "SUBMITTED", updatedAt },
 				});
-				if (count === 1) return [object];
+				if (count === 1) return [{ ...object, updatedAt }];
 			}
 			return [];
 		},
@@ -578,7 +600,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 
 	async function finishUnsubmittedObject(
 		rule: WatchRuleWithTemplate,
-		object: { id: string; objectKey: string },
+		object: { id: string; objectKey: string; updatedAt: Date },
 		failure: { state: "ERROR" | "SKIPPED"; reason: string },
 	): Promise<number> {
 		const error = redactSecrets(failure.reason);
@@ -587,6 +609,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				id: object.id,
 				state: rule.triggerMode !== "POLL" ? "STABLE" : "SUBMITTED",
 				encodingJobId: null,
+				...(rule.triggerMode === "POLL" && { updatedAt: object.updatedAt }),
 			},
 			data: { state: failure.state, error },
 		});
@@ -811,6 +834,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					eventMode ? "EVENT" : "POLL",
 					{
 						...provenance,
+						...(!eventMode && { pollClaimedAt: object.updatedAt }),
 						outputPrefixTemplate: rule.outputPrefixTemplate,
 						prefix: instantiated.outputPrefix,
 					},
@@ -1121,11 +1145,17 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				encodingJobId: null,
 				updatedAt: { lt: new Date(now.getTime() - LOST_CLAIM_REAP_MS) },
 			},
-			select: { id: true, watchRuleId: true, objectKey: true },
+			select: { id: true, watchRuleId: true, objectKey: true, updatedAt: true },
 		});
 		for (const lost of lostClaims) {
 			const { count } = await deps.prisma.watchedObject.updateMany({
-				where: { id: lost.id, state: "SUBMITTED", encodingJobId: null },
+				// The same ID may already have been released and claimed again.
+				where: {
+					id: lost.id,
+					state: "SUBMITTED",
+					encodingJobId: null,
+					updatedAt: lost.updatedAt,
+				},
 				data: {
 					state: "ERROR",
 					error:

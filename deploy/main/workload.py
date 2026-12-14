@@ -175,6 +175,25 @@ def file_qc_query(expected):
 
 HEARTBEAT_SOURCE = "20261211141000_heartbeat_observation_source"
 AUDIT_UNION = "UNION ALL SELECT witness FROM audited_error_pairs"
+# Check both ends of the link. A tie must not be settled by sorting UUIDs.
+TASK_IDENTITY = """
+  AND r."archivedRtmpAttempt"=0 AND r."rtmpRetirementEvidence" IS NULL
+  AND cardinality(r."previousProviderEncodingIds")=0
+  AND creator.at BETWEEN r."createdAt" AND least(r."providerTerminalAt",r."endedAt")
+  AND NOT EXISTS (SELECT FROM public."LiveChannelRun" other
+    WHERE other.id<>r.id AND (other."bitmovinEncodingId"=r."bitmovinEncodingId"
+      OR r."bitmovinEncodingId"=ANY(other."previousProviderEncodingIds")))
+  AND NOT EXISTS (SELECT FROM public."LiveChannel" other
+    WHERE other."bitmovinEncodingId"=r."bitmovinEncodingId" AND other.id<>c.id)
+  AND NOT EXISTS (SELECT FROM public."AuditLog" a
+    WHERE a.path=proof.path AND a.method='GET' AND a.at>=proof.at AND a.id<>proof.id)
+  AND NOT EXISTS (SELECT FROM public."AuditLog" a WHERE ((a.path='/encoding/encodings' AND a.response->>'id'=r."bitmovinEncodingId")
+      OR a.path='/encoding/encodings/'||r."bitmovinEncodingId"
+      OR starts_with(a.path,'/encoding/encodings/'||r."bitmovinEncodingId"||'/'))
+    AND ((a.at>=(proof.response->>'fetchedAt')::timestamptz AND a.method NOT IN ('GET','HEAD'))
+      OR (a.method='POST' AND a."statusCode" BETWEEN 200 AND 299
+          AND a."bitmovinAccountId" IS DISTINCT FROM creator."bitmovinAccountId")))
+"""
 # A superseded run can own a different encoder from the current channel. It
 # needs its own successful creation and task reads. Never add a channel proof.
 # This distinct witness namespace requires an independently reviewed pin.
@@ -205,11 +224,8 @@ JOIN LATERAL (
 WHERE c.origin='MANAGED' AND r.status='ERROR' AND r."bitmovinEncodingId"<>c."bitmovinEncodingId"
   AND r."encoderStoppedConfirmedFor" IS DISTINCT FROM r."bitmovinEncodingId"
   AND NOT r."cancelRequested" AND r."aisaAnalysisId" IS NULL
-  AND coalesce(cardinality(r."previousProviderEncodingIds"),0)=0
   AND r."providerStatus" IN ('FINISHED','ERROR') AND r."providerTerminalAt"=r."providerStatusObservedAt"
   AND r."providerTerminalAt" BETWEEN r."createdAt" AND r."endedAt" AND r."endedAt"<CURRENT_TIMESTAMP
-  AND NOT EXISTS (SELECT 1 FROM public."LiveChannelRun" other
-    WHERE other."bitmovinEncodingId"=r."bitmovinEncodingId" AND other.id<>r.id)
   AND NOT EXISTS (SELECT 1 FROM public."FeederSession" f
     WHERE f."organizationId"=r."organizationId" AND f."liveChannelId"=c.id AND
       (f.status NOT IN ('STOPPED','ERROR') OR (f.pid IS NOT NULL AND f."processGoneAt" IS NULL)
@@ -234,16 +250,7 @@ WHERE c.origin='MANAGED' AND r.status='ERROR' AND r."bitmovinEncodingId"<>c."bit
   AND (proof.response->>'fetchedAt')::timestamptz BETWEEN
       greatest(c."updatedAt",r."updatedAt",r."endedAt",creator.at) AND proof.at
   AND proof.at<CURRENT_TIMESTAMP
-  AND NOT EXISTS (SELECT FROM public."AuditLog" a WHERE a."organizationId"=r."organizationId"
-    AND a.path=proof.path AND a.method='GET' AND a.at=proof.at AND a.id<>proof.id)
-  AND NOT EXISTS (SELECT FROM public."AuditLog" a WHERE a."organizationId"=r."organizationId"
-    AND ((a.path='/encoding/encodings' AND a.response->>'id'=r."bitmovinEncodingId")
-      OR a.path='/encoding/encodings/'||r."bitmovinEncodingId"
-      OR starts_with(a.path,'/encoding/encodings/'||r."bitmovinEncodingId"||'/'))
-    AND ((a.at>=(proof.response->>'fetchedAt')::timestamptz AND a.method NOT IN ('GET','HEAD'))
-      OR (a.method='POST' AND a."statusCode" BETWEEN 200 AND 299
-          AND a."bitmovinAccountId" IS DISTINCT FROM creator."bitmovinAccountId")))
-"""
+""" + TASK_IDENTITY
 
 
 def database_query(sql, expected, *, historical_runs=False):
@@ -267,6 +274,10 @@ def database_query(sql, expected, *, historical_runs=False):
           THEN to_jsonb(r) - ARRAY['lastHeartbeatPushAt','lastHeartbeatPushWebhookId']
           ELSE to_jsonb(r) END) - ARRAY['legacyProvisionAdmissionAt'"""
         sql = sql.replace(key, original)
+    if HEARTBEAT_SOURCE in expected or historical_runs:
+        latest = "AND proof.at<CURRENT_TIMESTAMP"
+        require(sql.count(latest) == 1, "WORKLOAD_SQL_REVISION")
+        sql = sql.replace(latest, latest + TASK_IDENTITY)
     if historical_runs:
         # Only the second union in the pinned packet is for LiveChannelRun.
         require(sql.count(AUDIT_UNION) == 2, "WORKLOAD_SQL_REVISION")

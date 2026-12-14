@@ -317,8 +317,10 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 		function rendered(
 			rule: { presetId: string; outputPrefixTemplate: string },
 			prefix: string,
+			pollClaimedAt?: Date,
 		) {
 			return {
+				pollClaimedAt,
 				prefix,
 				outputPrefixTemplate: rule.outputPrefixTemplate,
 				presetId: rule.presetId,
@@ -333,20 +335,27 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				stepLog: {},
 				status: "QUEUED" as const,
 			};
-			const job = objectId
-				? await createWatchEncodingJob(
-						first,
-						data,
-						objectId,
-						"POLL",
-						rendered(
-							await first.watchRule.findFirstOrThrow({
-								where: { objects: { some: { id: objectId } } },
-							}),
-							`out/${objectId}`,
-						),
-					)
-				: await first.encodingJob.create({ data });
+			const claimed =
+				objectId &&
+				(await first.watchedObject.findUniqueOrThrow({
+					where: { id: objectId },
+					select: {
+						updatedAt: true,
+						watchRule: {
+							select: { presetId: true, outputPrefixTemplate: true },
+						},
+					},
+				}));
+			const job =
+				objectId && claimed
+					? await createWatchEncodingJob(
+							first,
+							data,
+							objectId,
+							"POLL",
+							rendered(claimed.watchRule, `out/${objectId}`, claimed.updatedAt),
+						)
+					: await first.encodingJob.create({ data });
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
 		}
 
@@ -374,13 +383,17 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				data: { outputPrefixTemplate: "out/{basename}" },
 			});
 			const mode = trigger === "POLL" ? "POLL" : "EVENT";
+			const stamps = new Map<string, Date>();
 			if (mode === "POLL") {
-				expect(await claimStableWatchObjects(first, rule.id)).toMatchObject([
-					{ id: a.id },
-				]);
-				expect(await claimStableWatchObjects(second, rule.id)).toMatchObject([
-					{ id: b.id },
-				]);
+				for (const [client, row] of [
+					[first, a],
+					[second, b],
+				] as const) {
+					const [claim] = await claimStableWatchObjects(client, rule.id);
+					if (!claim) throw Error("Missing POLL claim");
+					expect(claim.id).toBe(row.id);
+					stamps.set(row.id, claim.updatedAt);
+				}
 			}
 			const admit = (client: AppPrismaClient, objectId: string, root: string) =>
 				createWatchEncodingJob(
@@ -388,7 +401,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					{ name: "Output collision", status: "QUEUED", plan: {}, stepLog: {} },
 					objectId,
 					mode,
-					rendered(currentRule, root),
+					rendered(currentRule, root, stamps.get(objectId)),
 				);
 			const attempts = await Promise.allSettled([
 				admit(first, a.id, "out/film"),
@@ -644,11 +657,14 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				const [a, b] = objects;
 				if (!a || !b) throw Error("Missing isolation fixtures");
 				const mode = trigger === "POLL" ? "POLL" : "EVENT";
+				const stamps = new Map<string, Date>();
 				if (mode === "POLL") {
-					for (const row of [a, b])
-						expect(await claimStableWatchObjects(first, rule.id)).toMatchObject(
-							[{ id: row.id }],
-						);
+					for (const row of [a, b]) {
+						const [claim] = await claimStableWatchObjects(first, rule.id);
+						if (!claim) throw Error("Missing POLL claim");
+						expect(claim.id).toBe(row.id);
+						stamps.set(row.id, claim.updatedAt);
+					}
 				}
 				const admit = (client: AppPrismaClient, id: string) =>
 					createWatchEncodingJob(
@@ -661,7 +677,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						},
 						id,
 						mode,
-						rendered(rule, "out/amts"),
+						rendered(rule, "out/amts", stamps.get(id)),
 					);
 				let isolation: string | undefined;
 				const waiter = new Proxy(second, {
@@ -2708,7 +2724,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						},
 						claim.id,
 						"POLL",
-						rendered(f.rule, `out/${claim.id}`),
+						rendered(f.rule, `out/${claim.id}`, claim.updatedAt),
 					),
 				),
 			);

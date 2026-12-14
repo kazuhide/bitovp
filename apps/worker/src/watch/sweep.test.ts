@@ -138,6 +138,8 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 									id: r.id,
 									presetId: r.presetId,
 									presetRevision: r.preset.revision,
+									pollClaimedAt: objects.find((o) => o.id === ruleId)
+										?.updatedAt,
 									outputPrefixTemplate: r.outputPrefixTemplate,
 									enabled: r.enabled,
 								}))
@@ -262,6 +264,7 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 							id: string;
 							state?: string;
 							encodingJobId?: string | null;
+							updatedAt?: Date;
 						};
 						data: Partial<ObjectRow>;
 					}) => {
@@ -281,7 +284,12 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 							) {
 								continue;
 							}
-							Object.assign(row, args.data, { updatedAt: new Date() });
+							if (
+								args.where.updatedAt &&
+								row.updatedAt.getTime() !== args.where.updatedAt.getTime()
+							)
+								continue;
+							Object.assign(row, { updatedAt: new Date() }, args.data);
 							count += 1;
 						}
 						return { count };
@@ -528,6 +536,7 @@ it("checks the Azure poller's source account while listing and keeps that bindin
 		"POLL",
 		{
 			prefix: "out/input",
+			pollClaimedAt: expect.any(Date),
 			outputPrefixTemplate: rule.outputPrefixTemplate,
 			presetId: rule.presetId,
 			presetRevision: 1,
@@ -1136,7 +1145,8 @@ describe("POLL queue acknowledgements", () => {
 	it.each([
 		"prefix",
 		"revision",
-	] as const)("returns only an unlinked reservation to STABLE when the %s changes before admission", async (field) => {
+		"preset replacement during lock wait",
+	] as const)("releases the unlinked POLL reservation after a concurrent edit (%s)", async (field) => {
 		const object = stableRow();
 		const rule = makeRule({ maxConcurrentJobs: 1 });
 		const store = makeStore([rule], [object]);
@@ -1155,7 +1165,12 @@ describe("POLL queue acknowledgements", () => {
 					stale = false;
 					if (field === "prefix")
 						rule.outputPrefixTemplate = "changed/{basename}";
-					else
+					else if (field === "preset replacement during lock wait") {
+						// The joined row can vanish when PostgreSQL rechecks
+						// the old preset ID after a concurrent edit commits.
+						rule.presetId = "33333333-4444-4555-8666-777777777777";
+						store.prisma.$queryRaw.mockResolvedValueOnce([]);
+					} else
 						rule.preset = {
 							...rule.preset,
 							revision: rule.preset.revision + 1,
@@ -1189,6 +1204,58 @@ describe("POLL queue acknowledgements", () => {
 			watchOutputPrefix: field === "prefix" ? "changed/a" : "out/a",
 		});
 	});
+	it("keeps a new POLL claim through a repeated old release and loss of its commit acknowledgement", async () => {
+		const row = stableRow();
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [row]);
+		const prisma = store.prisma as unknown as AppPrismaClient;
+		const now = new Date("2026-08-13T12:00:00Z");
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now.getTime());
+		let phase = "unclaimed";
+		const submit = createWatchSweep({
+			prisma,
+			now: () => now,
+			uuid: () => "test",
+			listPage: async () => ({ objects: [] }),
+			submitPlan: async (_plan, provenance, id, mode, output) => {
+				rule.outputPrefixTemplate = "changed/{basename}";
+				const oldAdmission = () =>
+					createWatchEncodingJob(
+						prisma,
+						{
+							name: "Synthetic",
+							status: "QUEUED",
+							stepLog: {},
+							plan: {},
+							...provenance,
+						},
+						id,
+						mode,
+						output,
+					);
+				await expect(oldAdmission()).rejects.toThrow("no longer active");
+				expect(row.state).toBe("STABLE");
+				expect(await claimStableWatchObjects(prisma, rule.id)).toMatchObject([
+					{ id },
+				]);
+				await expect(oldAdmission()).rejects.toThrow("no longer active");
+				phase = row.state;
+				throw new Error("Synthetic lost COMMIT reply");
+			},
+		});
+		try {
+			await submit();
+		} finally {
+			clock.mockRestore();
+		}
+		expect(phase).toBe("SUBMITTED");
+		expect(row).toMatchObject({
+			state: "SUBMITTED",
+			encodingJobId: null,
+			error: null,
+		});
+	});
+
 	it("a scheduled survivor recovers the exact abandoned POLL job without scanning or rebuilding a disabled rule", async () => {
 		const id = "12345678-1234-4234-8234-123456789abc";
 		const rule = makeRule({ enabled: false });
@@ -1573,6 +1640,32 @@ describe("the money gate (review-87b folds)", () => {
 				error: expect.stringContaining("lost claim"),
 			}),
 		);
+	});
+
+	it("does not reap a new reservation of the same object after selecting an expired claim", async () => {
+		const row = stableRow({
+			state: "SUBMITTED",
+			updatedAt: new Date("2026-08-13T11:00:00Z"),
+		});
+		const store = makeStore([makeRule({ enabled: false })], [row]);
+		const find = store.prisma.watchedObject.findMany;
+		const select = find.getMockImplementation();
+		if (!select) throw new Error("Expected the stateful receipt store");
+		find.mockImplementationOnce(async (args) => {
+			const expired = await select(args);
+			expect(expired).toHaveLength(1);
+			// The old owner released the reservation and a poller reclaimed it.
+			row.updatedAt = new Date("2026-08-13T11:59:59Z");
+			return expired;
+		});
+		const { sweep, emitEvent } = makeSweep(store);
+		expect(await sweep()).toMatchObject({ errors: 0 });
+		expect(row).toMatchObject({
+			state: "SUBMITTED",
+			encodingJobId: null,
+			error: null,
+		});
+		expect(emitEvent).not.toHaveBeenCalled();
 	});
 
 	it("two STABLE rows for ONE key submit serially, not together (C-1 backstop at the gate)", async () => {

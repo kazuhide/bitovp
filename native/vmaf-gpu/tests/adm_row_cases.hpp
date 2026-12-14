@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace vmaf_accelerator::gpu::adm_row_test {
+namespace vmaf_accel::gpu::adm_row_test {
 
 // Isolate row pooling from the preceding wavelet stages. Alternating signed
 // bands have closed-form even/odd populations, so the integer oracle does not
@@ -145,4 +145,4 @@ template<class Run> unsigned cases(Run run) {
     run(wrapping, wrapping.height); ++count;
     return count;
 }
-} // namespace vmaf_accelerator::gpu::adm_row_test
+} // namespace vmaf_accel::gpu::adm_row_test

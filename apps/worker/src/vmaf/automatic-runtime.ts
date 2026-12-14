@@ -61,7 +61,7 @@ export async function createAvailableAutomaticVmafRuntime(
 	try {
 		const executable = await resolveNativeExecutable(deps.nativePath);
 		// Avoid executing an unpaired optional binary. The version banner below
-		// decides which companion must match, even when both are installed.
+		// decides which companion must match, even when several are installed.
 		for (const name of NATIVE_SCORERS) {
 			try {
 				await access(join(dirname(executable), `${name}-supervisor`));

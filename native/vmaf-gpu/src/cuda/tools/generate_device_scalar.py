@@ -120,7 +120,7 @@ def emit(name, text, options=''):
         '// Scalar pixel math runs on the GPU; no host extractor is invoked.\n'
         '// See source-manifest.json for immutable original sources and hashes.\n')
     all_macros = re.findall(r'(?m)^\s*#\s*define\s+(\w+)', text)
-    data = header + '#pragma once\nnamespace vmaf_accelerator::gpu::scalar_cuda::' + name + ' {\n'
+    data = header + '#pragma once\nnamespace vmaf_accel::gpu::scalar_cuda::' + name + ' {\n'
     data += adapt(text) + options
     data += '\n} // namespace\n'
     for macro in dict.fromkeys(all_macros): data += '#undef ' + macro + '\n'

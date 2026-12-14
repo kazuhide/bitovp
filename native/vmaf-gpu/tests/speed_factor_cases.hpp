@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace vmaf_accelerator::gpu::speed_factor_test {
+namespace vmaf_accel::gpu::speed_factor_test {
 inline std::uint32_t bits(float value) {
     std::uint32_t result;
     std::memcpy(&result, &value, sizeof(result));
@@ -154,4 +154,4 @@ template <typename Runner> unsigned cases(Runner run) {
         }
     return count;
 }
-} // namespace vmaf_accelerator::gpu::speed_factor_test
+} // namespace vmaf_accel::gpu::speed_factor_test

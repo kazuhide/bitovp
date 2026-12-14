@@ -19,7 +19,7 @@
 // Adapted from Netflix/vmaf 74f930d17de8c58e7c2ce55e2b897b0030ebd8ef
 // libvmaf/src/feature/cambi.h; the decimal LUT is retained verbatim.
 #pragma once
-namespace vmaf_accelerator::gpu::vulkan_detail {
+namespace vmaf_accel::gpu::vulkan_detail {
 inline constexpr float cambi_reciprocal_lut[4226] = {
     0.0f, 1.0f, 0.5f, 0.333333333f, 0.25f, 0.2f, 0.166666667f, 0.142857143f,
     0.125f, 0.111111111f, 0.1f, 0.0909090909f, 0.0833333333f, 0.0769230769f, 0.0714285714f, 0.0666666667f,

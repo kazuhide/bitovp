@@ -11,7 +11,7 @@
 #include <thread>
 #include <utility>
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 // One producer and one consumer, with at most one queued value. The consumer
 // releases its current value before next(), so decoding can keep only that
 // value and one following value alive. stop() is called by the consumer.

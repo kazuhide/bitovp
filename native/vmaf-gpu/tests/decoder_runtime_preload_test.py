@@ -26,7 +26,7 @@ def fingerprint(binary: str, *libraries: Path) -> str:
 
 if __name__ == "__main__":
     binary, fixture = sys.argv[1:]
-    with tempfile.TemporaryDirectory(prefix="vmaf-accelerator-runtime-order-") as directory:
+    with tempfile.TemporaryDirectory(prefix="vmaf-accel-runtime-order-") as directory:
         first = Path(directory) / "first.so"
         second = Path(directory) / "second.so"
         shutil.copyfile(fixture, first)

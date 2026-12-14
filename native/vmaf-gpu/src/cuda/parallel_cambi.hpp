@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include <cuda_runtime.h>
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 // Inputs are already-resident planar CUDA samples on the supplied stream.
 // Only scalar settings and five pooled scale scores cross the host boundary.
 class CudaParallelCambi {

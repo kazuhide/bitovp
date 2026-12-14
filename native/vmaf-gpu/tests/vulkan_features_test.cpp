@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include "model_oracle.hpp"
 
 #include <algorithm>
@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <utility>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 
 namespace {
 struct Frame {
@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
                   << " uploaded_bytes=" << timing.uploaded_bytes
                   << " downloaded_bytes=" << timing.downloaded_bytes
                   << " cpu_postprocess_ms=" << timing.cpu_postprocess_ms << '\n';
-        if (std::getenv("VMAF_ACCELERATOR_VULKAN_PROFILE_PASSES"))
+        if (std::getenv("VMAF_ACCEL_VULKAN_PROFILE_PASSES"))
             for (const auto &entry : timing.extractor_kernel_ms)
                 std::cout << "PROFILE " << entry.first << "=" << entry.second << " ms\n";
         return 0;

@@ -61,7 +61,7 @@ args, remaining = parser.parse_known_args()
 if not sys.platform.startswith("linux"):
     raise SystemExit("Linux supervisor lifecycle tests require Linux")
 identity = subprocess.check_output([str(args.guardian), "--identity"], text=True).strip()
-match = re.fullmatch(r"vmaf-accelerator-supervisor-v1-clock=boottime-source=([0-9a-f]{64})", identity)
+match = re.fullmatch(r"vmaf-accel-supervisor-v1-clock=boottime-source=([0-9a-f]{64})", identity)
 if not match:
     raise SystemExit("Supervisor identity is not a recorded build")
 base = [str(args.native), "--supervise"] if args.native else [str(args.guardian), "--expected-source", match[1], "--expected-protocol", "1", "--expected-clock", "boottime"]
@@ -99,7 +99,7 @@ class Heartbeat:
 
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="vmaf-accelerator-supervisor-")
+        self.temp = tempfile.TemporaryDirectory(prefix="vmaf-accel-supervisor-")
         self.root = Path(self.temp.name)
         self.processes = []
         self.heartbeats = []
@@ -146,7 +146,7 @@ class SupervisorTests(unittest.TestCase):
         read, write = os.pipe()
         full = [*base, "--parent-pid", str(os.getpid()), "--heartbeat-fd", str(read),
                 "--heartbeat-timeout-ms", str(timeout), "--", *command]
-        environment = dict(os.environ if env is None else env, VMAF_ACCELERATOR_TEST_HEARTBEAT_FD=str(read))
+        environment = dict(os.environ if env is None else env, VMAF_ACCEL_TEST_HEARTBEAT_FD=str(read))
         proc = subprocess.Popen(full, pass_fds=(read,), start_new_session=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
         self.processes.append(proc)
@@ -178,14 +178,14 @@ class SupervisorTests(unittest.TestCase):
     def test_status_output_arguments_environment_and_closed_control_fd(self):
         code = """import os,sys,json
 try:
- os.fstat(int(os.environ['VMAF_ACCELERATOR_TEST_HEARTBEAT_FD'])); control_open=True
+ os.fstat(int(os.environ['VMAF_ACCEL_TEST_HEARTBEAT_FD'])); control_open=True
 except OSError:
  control_open=False
-print(json.dumps({'args':sys.argv[1:],'mps':os.getenv('CUDA_MPS_PIPE_DIRECTORY'),'sentinel':os.getenv('VMAF_ACCELERATOR_TEST_SENTINEL'),'controlOpen':control_open}))
+print(json.dumps({'args':sys.argv[1:],'mps':os.getenv('CUDA_MPS_PIPE_DIRECTORY'),'sentinel':os.getenv('VMAF_ACCEL_TEST_SENTINEL'),'controlOpen':control_open}))
 print('stderr marker',file=sys.stderr)
 sys.exit(7)
 """
-        environment = dict(os.environ, CUDA_MPS_PIPE_DIRECTORY="/a/private/original-pipe", VMAF_ACCELERATOR_TEST_SENTINEL="value with spaces")
+        environment = dict(os.environ, CUDA_MPS_PIPE_DIRECTORY="/a/private/original-pipe", VMAF_ACCEL_TEST_SENTINEL="value with spaces")
         proc, _ = self.launch([sys.executable, "-c", code, "argument with spaces", "$(literal)", "--option"], env=environment)
         stdout, stderr = proc.communicate(timeout=4)
         self.assertEqual(proc.returncode, 7, stderr)

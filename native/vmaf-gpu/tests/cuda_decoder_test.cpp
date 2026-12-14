@@ -23,10 +23,10 @@ extern "C" {
 #include <string>
 #include <vector>
 
-using vmaf_accelerator::gpu::Decoder;
-using vmaf_accelerator::gpu::Picture;
-using vmaf_accelerator::gpu::PictureMemory;
-using vmaf_accelerator::gpu::VideoInfo;
+using vmaf_accel::gpu::Decoder;
+using vmaf_accel::gpu::Picture;
+using vmaf_accel::gpu::PictureMemory;
+using vmaf_accel::gpu::VideoInfo;
 
 namespace {
 void require(bool condition, const std::string &message) {

@@ -4,15 +4,15 @@
 // Compile the actual stage in this translation unit, including its internal
 // launch entry point. No production testing hook or scalar baseline is linked.
 // A frozen source path can be supplied to reproduce the old row contract.
-#ifndef VMAF_ACCELERATOR_ADM_SOURCE_PATH
-#define VMAF_ACCELERATOR_ADM_SOURCE_PATH "../src/cuda/parallel_adm.cu"
+#ifndef VMAF_ACCEL_ADM_SOURCE_PATH
+#define VMAF_ACCEL_ADM_SOURCE_PATH "../src/cuda/parallel_adm.cu"
 #endif
-#include VMAF_ACCELERATOR_ADM_SOURCE_PATH
+#include VMAF_ACCEL_ADM_SOURCE_PATH
 #include <iostream>
 
 int main() {
     try {
-        const unsigned count = vmaf_accelerator::gpu::adm_row_test::cases([](const auto &original, unsigned rows) {
+        const unsigned count = vmaf_accel::gpu::adm_row_test::cases([](const auto &original, unsigned rows) {
             auto fixture = original;
             // The independent oracle retains all six legacy masking bands.
             // This fixture has zero bands, whose three rounded center terms
@@ -21,7 +21,7 @@ int main() {
                 fixture.words[fixture.words[46] + pixel] = fixture.scale ? std::uint32_t(-3) : 0u;
                 fixture.words[fixture.words[49] + pixel] = 0u;
             }
-            using namespace vmaf_accelerator::gpu;
+            using namespace vmaf_accel::gpu;
             std::uint32_t *workspace = nullptr;
             const auto check_status = [](cudaError_t code) {
                 if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

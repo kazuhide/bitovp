@@ -3144,7 +3144,7 @@ same two files, both with four libvmaf threads:
 ffmpeg -threads 2 -i <encode> -threads 2 -i <reference> -filter_complex \
   "[0:v]scale=<W>:<H>:flags=bicubic,fps=24,settb=AVTB,setpts=N/FRAME_RATE/TB[dist];[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[ref];[dist][ref]libvmaf=model=path=<model>:log_path=<log>:log_fmt=json:n_threads=4[out]" \
   -map "[out]" -f null -
-vmaf-accelerator --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
+vmaf-accel --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
   --backend cpu --bit-depth <8 or 10> --width <W> --height <H> --threads 4 --decode-threads 2
 ```
 

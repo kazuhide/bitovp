@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -10,7 +10,7 @@
 
 struct AVBufferRef;
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 struct VideoInfo {
     unsigned width = 0, height = 0;
     unsigned bit_depth = 0;

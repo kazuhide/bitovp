@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 void checked(cudaError_t code, const char *name) {
     if (code != cudaSuccess) throw std::runtime_error(std::string(name) + ": " + cudaGetErrorString(code));

@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { parseVmafJson, type VmafCommandOptions } from "@bitovp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runLocalVmafScore } from "./local-score";
-import { NATIVE_OFFICIAL_REVISION } from "./native-contract";
+import { NATIVE_OFFICIAL_REVISION, NATIVE_SCORERS } from "./native-contract";
 import { fixtureValue, nativeReceipt, SHA } from "./native-fixture.test-helper";
 import { NativePairRefusal, SCORER_PAIR_REFUSALS } from "./native-score";
 import { sealVerifiedNativeScore } from "./native-score-reuse";
@@ -97,7 +97,7 @@ async function setup() {
 			if (args[0] === "--version")
 				return {
 					code: 0,
-					stdout: `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+					stdout: `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 					stderr: "",
 				};
 			// As the scorer does, it compares at the bit depth that it is told.
@@ -125,7 +125,7 @@ async function setup() {
 			},
 			ffmpegPath: "ffmpeg",
 			ffprobePath: "ffprobe",
-			nativePath: "vmaf-accelerator",
+			nativePath: "vmaf-accel",
 		},
 	};
 }
@@ -670,7 +670,7 @@ describe("owned native local scoring", () => {
 		const result = await runLocalVmafScore(h.deps, h.options, h.context);
 		expect(h.run).toHaveBeenCalledTimes(2);
 		const [binary, args, context] = fixtureValue(h.run.mock.calls, 1);
-		expect(binary).toBe("vmaf-accelerator");
+		expect(binary).toBe("vmaf-accel");
 		for (const token of [
 			"--reference",
 			h.options.referencePath,
@@ -813,8 +813,8 @@ describe("owned native local scoring", () => {
 			calibrationFrames: 2,
 		});
 		expect(h.run.mock.calls.map(([binary]) => binary)).toEqual([
-			"vmaf-accelerator",
-			"vmaf-accelerator",
+			"vmaf-accel",
+			"vmaf-accel",
 		]);
 		// The same two files as a measurement are refused.
 		const measured = await setup();
@@ -980,7 +980,7 @@ describe("owned native local scoring", () => {
 	it("takes no result from a scorer that compared at another bit depth or declared the encode to CAMBI", async () => {
 		const version = {
 			code: 0,
-			stdout: `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+			stdout: `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 			stderr: "",
 		};
 		const writes = (h: Awaited<ReturnType<typeof setup>>, receipt: unknown) =>
@@ -1014,15 +1014,15 @@ describe("owned native local scoring", () => {
 		// No CPU scoring in its place, and no log of scores.
 		for (const h of [other, earlier]) {
 			expect(h.run.mock.calls.map(([binary]) => binary)).toEqual([
-				"vmaf-accelerator",
-				"vmaf-accelerator",
+				"vmaf-accel",
+				"vmaf-accel",
 			]);
 			await expect(readFile(h.options.logPath, "utf8")).rejects.toThrow();
 		}
 	});
 	it("gives a failed run in the scorer's own words and starts no CPU scoring in its place", async () => {
 		const h = await setup();
-		const failsWith = (stderr: string, name = "vmaf-accelerator") =>
+		const failsWith = (stderr: string, name = "vmaf-accel") =>
 			h.run.mockImplementation(async (_binary, args) =>
 				args[0] === "--version"
 					? {
@@ -1036,12 +1036,12 @@ describe("owned native local scoring", () => {
 		// this run, with libvmaf's limits for 4:2:0 pictures, so nothing here puts
 		// a refusal of the scorer into other words.
 		for (const stderr of [
-			"vmaf-accelerator: input is too small or too large for official SpEED chroma blocks\n",
-			"vmaf-accelerator: invalid Vulkan CAMBI encoding geometry\n",
-			"vmaf-accelerator: CUDA error: out of memory\n",
+			"vmaf-accel: input is too small or too large for official SpEED chroma blocks\n",
+			"vmaf-accel: invalid Vulkan CAMBI encoding geometry\n",
+			"vmaf-accel: CUDA error: out of memory\n",
 			// Frames that the scorer's two decoders do not give alike are its
 			// own failure, and no property of the pair.
-			"vmaf-accelerator: CPU/NVDEC reference frame coverage differs\n",
+			"vmaf-accel: CPU/NVDEC reference frame coverage differs\n",
 		]) {
 			failsWith(stderr);
 			await expect(
@@ -1059,11 +1059,11 @@ describe("owned native local scoring", () => {
 		// against an encode that has it, and for a Matroska reference and encode
 		// that leave out the same frames.
 		for (const stderr of [
-			"vmaf-accelerator: Inputs must have the same known frame rate; conform them before comparison\n",
-			"vmaf-accelerator: Comparison presentation timestamps do not align\n",
-			"vmaf-accelerator: Comparison inputs have different frame counts\n",
-			"vmaf-accelerator: Comparison frame times do not follow the frame rate\n",
-			"[matroska,webm @ 0x55d0] Could not find codec parameters\nvmaf-accelerator: Comparison presentation timestamps do not align\n",
+			"vmaf-accel: Inputs must have the same known frame rate; conform them before comparison\n",
+			"vmaf-accel: Comparison presentation timestamps do not align\n",
+			"vmaf-accel: Comparison inputs have different frame counts\n",
+			"vmaf-accel: Comparison frame times do not follow the frame rate\n",
+			"[matroska,webm @ 0x55d0] Could not find codec parameters\nvmaf-accel: Comparison presentation timestamps do not align\n",
 		]) {
 			failsWith(stderr);
 			const refusal = await runLocalVmafScore(
@@ -1078,16 +1078,18 @@ describe("owned native local scoring", () => {
 				message: `NATIVE_SCORING_FAILED (1): ${stderr}`,
 			});
 		}
-		for (const name of ["bitovp-vmaf", "frame-fidelity"]) {
-			const legacyMessage = `${name}: Comparison presentation timestamps do not align\n`;
-			failsWith(legacyMessage, name);
-			await expect(
-				runLocalVmafScore(h.deps, h.options, h.context),
-			).rejects.toBeInstanceOf(NativePairRefusal);
-			failsWith(legacyMessage);
-			await expect(
-				runLocalVmafScore(h.deps, h.options, h.context),
-			).rejects.toMatchObject({ name: "Error" });
+		for (const name of NATIVE_SCORERS) {
+			for (const prefix of NATIVE_SCORERS) {
+				failsWith(
+					`${prefix}: Comparison presentation timestamps do not align\n`,
+					name,
+				);
+				await expect(
+					runLocalVmafScore(h.deps, h.options, h.context),
+				).rejects.toMatchObject({
+					name: prefix === name ? "NativePairRefusal" : "Error",
+				});
+			}
 		}
 		// The sentence in another program's line is not the scorer's.
 		failsWith("ffmpeg: Comparison presentation timestamps do not align\n");
@@ -1096,7 +1098,7 @@ describe("owned native local scoring", () => {
 		).rejects.toMatchObject({ name: "Error" });
 		// An encode that is smaller than CAMBI's range for a declared encode is
 		// started as every other: nothing of it is declared.
-		failsWith("vmaf-accelerator: CUDA error: out of memory\n");
+		failsWith("vmaf-accel: CUDA error: out of memory\n");
 		h.run.mockClear();
 		await expect(
 			runLocalVmafScore(
@@ -1112,11 +1114,11 @@ describe("owned native local scoring", () => {
 			),
 		).rejects.toMatchObject({
 			message:
-				"NATIVE_SCORING_FAILED (1): vmaf-accelerator: CUDA error: out of memory\n",
+				"NATIVE_SCORING_FAILED (1): vmaf-accel: CUDA error: out of memory\n",
 		});
 		expect(h.run.mock.calls.map(([binary]) => binary)).toEqual([
-			"vmaf-accelerator",
-			"vmaf-accelerator",
+			"vmaf-accel",
+			"vmaf-accel",
 		]);
 	});
 	it("names the scorer's refusals of a pair in the words of the scorer's source", async () => {
@@ -1138,9 +1140,7 @@ describe("owned native local scoring", () => {
 		for (const said of SCORER_PAIR_REFUSALS)
 			expect(source).toContain(`std::runtime_error("${said}")`);
 		// The scorer writes what it throws after its name.
-		expect(source).toContain(
-			'std::cerr << "vmaf-accelerator: " << error.what()',
-		);
+		expect(source).toContain('std::cerr << "vmaf-accel: " << error.what()');
 	});
 
 	it("fails a corrupt receipt without starting a CPU fallback", async () => {
@@ -1156,7 +1156,7 @@ describe("owned native local scoring", () => {
 			controller = new AbortController();
 		h.run.mockImplementationOnce(async () => ({
 			code: 0,
-			stdout: `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+			stdout: `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 			stderr: "",
 		}));
 		h.run.mockImplementationOnce(async (_binary, args) => {

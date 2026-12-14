@@ -69,7 +69,7 @@ async function harness() {
 		if (args[0] === "--version")
 			return {
 				code: 0,
-				stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`,
+				stdout: `vmaf-accel 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`,
 				stderr: "",
 			};
 		await onProbe?.();

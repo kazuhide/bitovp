@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
 	NATIVE_MODEL_SHA256,
 	NATIVE_OFFICIAL_REVISION,
+	nativeIdentityFromVersion,
 	nativeSourceFromVersion,
 	prepareNativeModel,
 	verifyNativeReceipt,
@@ -153,19 +154,23 @@ describe("owned native receipt contract", () => {
 				JSON.stringify(declared),
 			).toThrow("NATIVE_RECEIPT_COMPARISON_MISMATCH");
 	});
-	it("pins both the official revision and a recorded owned source hash", () => {
-		expect(
-			nativeSourceFromVersion(
-				`bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${expected.sourceSha256}\n`,
-			),
-		).toBe(expected.sourceSha256);
+	it.each([
+		"vmaf-accel",
+		"vmaf-accelerator",
+		"frame-fidelity",
+		"bitovp-vmaf",
+	])("pins the official revision and recorded source for %s", (name) => {
+		const banner = `${name} 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${expected.sourceSha256}`;
+		expect(nativeIdentityFromVersion(`${banner}\n`)).toEqual({
+			name,
+			sourceSha256: expected.sourceSha256,
+		});
+		expect(nativeSourceFromVersion(banner)).toBe(expected.sourceSha256);
 		for (const text of [
-			"ffmpeg 8",
-			`other 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${expected.sourceSha256}`,
-			`vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=unrecorded`,
-			`vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${"d".repeat(40)}; source=${expected.sourceSha256}`,
-			"bitovp-vmaf source=unrecorded",
-			`bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${"d".repeat(40)}; source=${expected.sourceSha256}`,
+			banner.replace(expected.sourceSha256, "unrecorded"),
+			banner.replace(NATIVE_OFFICIAL_REVISION, "d".repeat(40)),
+			banner.replace(name, "other"),
+			`${name} source=unrecorded`,
 		])
 			expect(() => nativeSourceFromVersion(text)).toThrow(/NATIVE_BINARY/);
 	});

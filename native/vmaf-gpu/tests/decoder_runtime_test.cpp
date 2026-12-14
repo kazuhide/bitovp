@@ -15,7 +15,7 @@ extern "C" {
 #include <iostream>
 #include <stdexcept>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 void require(bool valid, const char *message) {
     if (!valid) throw std::runtime_error(message);
@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
             std::cout << startup->sha256 << '\n';
             return 0;
         }
-        char scratch_name[] = "/tmp/vmaf-accelerator-decoder-runtime-XXXXXX";
+        char scratch_name[] = "/tmp/vmaf-accel-decoder-runtime-XXXXXX";
         const auto *created = mkdtemp(scratch_name);
         require(created, "Cannot create scratch directory");
         Scratch scratch{created};

@@ -1,14 +1,12 @@
-# vmaf-accelerator
+# vmaf-accel
 
-Experimental GPU scoring for VMAF and CAMBI.
+`vmaf-accel` measures VMAF and CAMBI using CUDA on NVIDIA GPUs or Vulkan
+on supported GPUs, including AMD. It computes VMAF v1.0 features on the GPU
+and uses the official Netflix libvmaf predictor and pooling methods.
 
-The executable computes VMAF v1.0 features with owned CUDA or Vulkan
-code. It uses the official Netflix libvmaf model predictor and pooling methods.
-The regular bitovp installation continues to use CPU scoring by default.
-
-GPU scoring is experimental. The worker checks every measured feature and frame
-score against the official CPU implementation during each run. A mismatch fails
-the measurement. GPU selection does not silently switch scoring to the CPU.
+GPU scoring is experimental. The bitovp Worker checks features and frame
+scores against the official CPU implementation. A mismatch fails the
+measurement. The standard installation defaults to CPU scoring.
 
 ## Build on Linux
 
@@ -20,8 +18,8 @@ reference. It does not patch FFmpeg or install system packages.
 
 ```sh
 python3 native/vmaf-gpu/build.py \
-  --work-dir "$HOME/.cache/vmaf-accelerator-build" \
-  --prefix "$HOME/.local/vmaf-accelerator" \
+  --work-dir "$HOME/.cache/vmaf-accel-build" \
+  --prefix "$HOME/.local/vmaf-accel" \
   --test
 ```
 
@@ -43,11 +41,11 @@ misaligned timestamps, format changes, and unequal frame counts. It scales both
 inputs to the same comparison dimensions and preserves all three color planes.
 
 ```sh
-VMAF_PREFIX="$HOME/.local/vmaf-accelerator"
-"$VMAF_PREFIX/bin/vmaf-accelerator" \
+VMAF_PREFIX="$HOME/.local/vmaf-accel"
+"$VMAF_PREFIX/bin/vmaf-accel" \
   --reference reference.mp4 \
   --distorted encoded.mp4 \
-  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/vmaf-accelerator/model/vmaf_v1.0.16_3d0h.json" \
+  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/vmaf-accel/model/vmaf_v1.0.16_3d0h.json" \
   --backend cuda --bit-depth 8 --threads 4 \
   --verify-cpu --output result.json
 ```
@@ -77,8 +75,8 @@ physical devices. The result records the actual device name, index, and UUID.
 Inspect the selected GPU without opening a video or loading a model:
 
 ```sh
-"$VMAF_PREFIX/bin/vmaf-accelerator" --device-info --backend cuda
-"$VMAF_PREFIX/bin/vmaf-accelerator" --device-info --backend vulkan --vendor amd
+"$VMAF_PREFIX/bin/vmaf-accel" --device-info --backend cuda
+"$VMAF_PREFIX/bin/vmaf-accel" --device-info --backend vulkan --vendor amd
 ```
 
 The JSON identifies the GPU UUID, driver, source, and executable. It also reports
@@ -96,7 +94,7 @@ must not be interpreted as available memory.
 
 Repeat `--model id=path` to compute multiple models in the same pass. The eight
 supported standard/high-frame-rate models are installed under
-`share/vmaf-accelerator/model`. HDR models are outside this experimental scope.
+`share/vmaf-accel/model`. HDR models are outside this experimental scope.
 
 The JSON contains full-precision per-frame features and VMAF values, model and
 input hashes, a source/CPU-library build fingerprint, selected device, CPU parity, timing, and
@@ -110,7 +108,7 @@ pixel storage for 1080p, 10-bit comparisons, plus allocation and thread overhead
 Use process wall time to compare performance: decode, conversion, and extraction
 times can overlap.
 
-On Linux, the build also installs `vmaf-accelerator-supervisor` beside the scorer.
+On Linux, the build also installs `vmaf-accel-supervisor` beside the scorer.
 Its source and protocol must match the scorer. The device query reports
 `processSupervisor` and the companion's hash. VMAF workers can use the internal
 `--supervise` command mode to tie a direct native or FFmpeg subprocess to its
@@ -125,11 +123,11 @@ video or a VMAF model. It preserves original encoded dimensions and 8/10-bit
 precision and analyzes every decoded frame through EOF.
 
 ```sh
-"$VMAF_PREFIX/bin/vmaf-accelerator" --capabilities
-"$VMAF_PREFIX/bin/vmaf-accelerator" --metric cambi \
+"$VMAF_PREFIX/bin/vmaf-accel" --capabilities
+"$VMAF_PREFIX/bin/vmaf-accel" --metric cambi \
   --distorted encoded.mp4 --backend cuda --verify-cpu \
   --threads 4 --decode-threads 2 --output banding.json
-"$VMAF_PREFIX/bin/vmaf-accelerator" --metric cambi \
+"$VMAF_PREFIX/bin/vmaf-accel" --metric cambi \
   --distorted encoded.mp4 --backend vulkan --vendor amd --verify-cpu \
   --threads 4 --decode-threads 2 --output banding-amd.json
 ```
@@ -168,15 +166,15 @@ for exact keys and failure behavior. Existing output files are never replaced.
 
 ## Use from the bitovp worker
 
-Set `VMAF_NATIVE_PATH` to `$VMAF_PREFIX/bin/vmaf-accelerator`,
-`VMAF_MODEL_DIR` to `$VMAF_PREFIX/share/vmaf-accelerator/model`, and
+Set `VMAF_NATIVE_PATH` to `$VMAF_PREFIX/bin/vmaf-accel`,
+`VMAF_MODEL_DIR` to `$VMAF_PREFIX/share/vmaf-accel/model`, and
 `VMAF_SCORING_BACKEND` to `cuda` or `vulkan`. Restart the worker after changing
 its environment. CPU scoring remains the default.
 
 For an upgrade, install into a fresh prefix and deploy the worker that accepts
-`vmaf-accelerator` first. Keep the old installation intact for rollback. Switch
+`vmaf-accel` first. Keep the old installation intact for rollback. Switch
 the scorer, its matching supervisor and model directory together. The build
-receipt in `share/vmaf-accelerator/build.json` records both executable hashes
+receipt in `share/vmaf-accel/build.json` records both executable hashes
 on Linux.
 
 This first integration supports ordinary SDR, square-pixel VOD inputs. Unsupported
@@ -204,10 +202,10 @@ number of frames. The scorer checks absolute presentation timestamps within half
 an input clock tick, using ticks of at most one millisecond.
 
 ```sh
-"$VMAF_PREFIX/bin/vmaf-accelerator" --backend cuda --decode cuda --device 0 \
+"$VMAF_PREFIX/bin/vmaf-accel" --backend cuda --decode cuda --device 0 \
   --experiment-window --reference-start-frame 24 --frame-count 90 \
   --reference /absolute/reference.mp4 --distorted /absolute/encoded-window.mkv \
-  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/vmaf-accelerator/model/vmaf_v1.0.16_3d0h.json" \
+  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/vmaf-accel/model/vmaf_v1.0.16_3d0h.json" \
   --output experiment.json
 ```
 
@@ -236,9 +234,9 @@ are outside the resident decoder's scope.
 
 ```sh
 python3 native/vmaf-gpu/benchmark.py \
-  --binary "$VMAF_PREFIX/bin/vmaf-accelerator" \
+  --binary "$VMAF_PREFIX/bin/vmaf-accel" \
   --reference reference.mp4 --distorted encoded.mp4 \
-  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/vmaf-accelerator/model/vmaf_v1.0.16_3d0h.json" \
+  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/vmaf-accel/model/vmaf_v1.0.16_3d0h.json" \
   --output-dir ./vmaf-benchmark
 ```
 

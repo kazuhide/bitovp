@@ -13,7 +13,7 @@
 #include <map>
 #include <stdexcept>
 
-using namespace vmaf_accelerator::gpu;
+using namespace vmaf_accel::gpu;
 namespace {
 void check(cudaError_t status, const char *message) {
     if (status != cudaSuccess) throw std::runtime_error(std::string(message) + ": " + cudaGetErrorString(status));

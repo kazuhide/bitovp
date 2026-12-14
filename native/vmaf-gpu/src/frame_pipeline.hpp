@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "vmaf_accelerator_gpu.hpp"
+#include "vmaf_accel_gpu.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
@@ -15,7 +15,7 @@
 #include <thread>
 #include <utility>
 
-namespace vmaf_accelerator::gpu {
+namespace vmaf_accel::gpu {
 
 // A slot owns the input pixels, not a lease on the decoder's reusable output.
 // assign() completes its copy before returning; the worker may then read the

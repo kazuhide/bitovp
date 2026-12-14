@@ -1,12 +1,13 @@
 import { collectDestinationPaths, mapDestinations } from "../plan/destinations";
 import {
-	outputFilePath,
+	literalOutputPath,
 	staticManifestOutputFiles,
 	staticMuxingOutputFiles,
 } from "../plan/output-files";
 import { outputKindHasAcl } from "../plan/role-output-acl";
 import type { EncodingPlan, PlanOutput } from "../plan/schema";
 import type { StepLogEntry } from "../plan/steplog";
+import { enumerateQcMirrors } from "../vmaf/targets";
 
 export type WorkOrderAccess = {
 	key: string;
@@ -144,23 +145,33 @@ export function workOrderFileTargets(plan: EncodingPlan) {
 		return d;
 	});
 	if (!matched) return [];
-	const files = [
+	// Keep empty path components intact. Two S3 keys with different
+	// slash counts can have different grants. Never guess a substitute key.
+	const skipped = new Map<string, number>();
+	function add(outputKey: string, path: string) {
+		const exact =
+			launchPath.test(path) &&
+			!/[{}%\\\p{Cc}]/u.test(path) &&
+			!path.split("/").some((part) => part === "." || part === "..");
+		for (const key of new Set([outputKey, ...mirrors])) {
+			const set = targets.get(key);
+			if (!set) continue;
+			if (exact) set.add(path);
+			else skipped.set(key, (skipped.get(key) ?? 0) + 1);
+		}
+	}
+	for (const { destination, filename } of [
 		...staticMuxingOutputFiles(plan),
 		...staticManifestOutputFiles(plan),
-	];
-	for (const file of files) {
-		const path = outputFilePath(file.destination.path, file.filename);
-		if (
-			!launchPath.test(path) ||
-			/[{}%\\\p{Cc}]/u.test(path) ||
-			path.split("/").includes("..") ||
-			`${file.destination.path}/${file.filename}`.split("/").includes("..")
-		)
-			continue;
-		for (const key of [file.destination.outputKey, ...mirrors])
-			targets.get(key)?.add(path);
-	}
+	])
+		add(destination.outputKey, literalOutputPath(destination.path, filename));
+	for (const file of enumerateQcMirrors(plan))
+		add(file.destination.outputKey, file.matchPath ?? file.path);
 	return plan.outputs
 		.filter((o) => targets.has(o.key))
-		.map((output) => ({ output, files: [...(targets.get(output.key) ?? [])] }));
+		.map((output) => ({
+			output,
+			files: [...(targets.get(output.key) ?? [])],
+			unresolved: skipped.get(output.key) ?? 0,
+		}));
 }

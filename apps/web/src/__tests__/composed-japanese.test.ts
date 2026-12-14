@@ -80,7 +80,12 @@ function renderJapanese(body: string): string {
 	return parts.join("");
 }
 
-type Split = { file: string; line: number; around: string };
+type Split = {
+	file: string;
+	line: number;
+	around: string;
+	credentialMessage: boolean;
+};
 
 function splitSentences(path: string): Split[] {
 	const src = readFileSync(path, "utf8");
@@ -108,6 +113,10 @@ function splitSentences(path: string): Split[] {
 		if (hit) {
 			found.push({
 				file: relative(SRC, path),
+				credentialMessage:
+					body.includes("credentials.error.message") &&
+					body.includes('t("storage.credentialsLoadFailed")') &&
+					body.includes('t("uiX.addOrCheckCredentials")'),
 				line: src.slice(0, open.index).split("\n").length,
 				around: (hit[0] as string).replace(/\0/g, "␠"),
 			});
@@ -122,7 +131,13 @@ function splitSentences(path: string): Split[] {
  * moving the space into the English tail would run an English error straight into the
  * Japanese sentence. The cost is one space after 「。」 on an error line.
  */
-const EXEMPT = "app/storage/storage-client.tsx:425";
+function exempt(item: Split) {
+	return (
+		item.file === "app/storage/storage-client.tsx" &&
+		item.credentialMessage &&
+		item.around === "。␠設"
+	);
+}
 
 describe("composed Japanese sentences", () => {
 	const all = tsxFiles(SRC).flatMap(splitSentences);
@@ -130,8 +145,8 @@ describe("composed Japanese sentences", () => {
 	it("has no JSX space between two Japanese characters", () => {
 		expect(
 			all
-				.map((s) => `${s.file}:${s.line}  ${s.around}`)
-				.filter((s) => !s.startsWith(`${EXEMPT}  `)),
+				.filter((s) => !exempt(s))
+				.map((s) => `${s.file}:${s.line}  ${s.around}`),
 			'delete the {" "} and put the space English needs inside its English value',
 		).toEqual([]);
 	});
@@ -139,6 +154,6 @@ describe("composed Japanese sentences", () => {
 	it("still finds the exempt split, so the scan cannot pass over nothing", () => {
 		// Same reason as `untranslated-jsx-text.test.ts`: an empty population reports
 		// clean. This one has exactly one known instance, so it doubles as the smoke test.
-		expect(all.map((s) => `${s.file}:${s.line}`)).toContain(EXEMPT);
+		expect(all.filter(exempt)).toHaveLength(1);
 	});
 });

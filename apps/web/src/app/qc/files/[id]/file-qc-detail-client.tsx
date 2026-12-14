@@ -735,7 +735,7 @@ export function FileQcDetailClient({
 							findings={findings}
 							summaryPending={summaryPending}
 							saved={
-								savedKey && !summaryPending
+								savedKey && !drafts.has(savedKey) && !summaryPending
 									? findings.find((item) => draftKey(item) === savedKey)
 									: undefined
 							}

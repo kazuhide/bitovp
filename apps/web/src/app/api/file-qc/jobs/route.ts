@@ -201,9 +201,25 @@ export async function GET(req: Request) {
 		const page = rows.slice(0, limit);
 		return NextResponse.json(
 			{
-				items: page.map((row) =>
-					publicFileQcListItem(row, auth.canReadPublicationStorage),
-				),
+				items: page.map((row) => {
+					const item = publicFileQcListItem(
+						row,
+						auth.canReadPublicationStorage,
+					);
+					// Match the verdict projected by bitovp_monitor_vod.file_qc
+					// for every drill-down, including an unfiltered QC cohort.
+					if (
+						scope &&
+						!(
+							row.status === "FINISHED" &&
+							row.finishedAt &&
+							row.finishedAt >= row.createdAt
+						)
+					) {
+						return { ...item, verdict: null };
+					}
+					return item;
+				}),
 				nextCursor: rows.length > limit ? page.at(-1)?.id : undefined,
 			},
 			{ headers: { "Cache-Control": "no-store" } },

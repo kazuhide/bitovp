@@ -444,6 +444,40 @@ it("projects only fixed filenames of the saved launch and its mirrors", () => {
 	]);
 	expect(targets[1]?.files).toEqual(targets[0]?.files);
 });
+it.each([
+	true,
+	false,
+])("includes compiler-owned QC files (only = %s) even with delivery mirrors", (only) => {
+	const data = instantiateWorkOrder(
+		order(),
+		{
+			id: templateId,
+			name: "Template",
+			revision: 1,
+			body: { ...template, qc: { vmaf: true, only } },
+		},
+		seed,
+		"OFF",
+	);
+	if (!data.ok) throw new Error("fixture failed");
+	const first = data.plan.outputs[0];
+	if (!first) throw new Error("missing output");
+	const result = workOrderFileTargets({
+		...data.plan,
+		outputs: [first, { ...first, key: "mirror" }],
+		deliveryMirrors: [{ outputKey: "mirror" }],
+	});
+	expect(result).toHaveLength(2);
+	for (const entry of result) {
+		expect(entry.files).toHaveLength(only ? 1 : 2);
+		expect(entry.files.some((name) => /\/qc\/[^/]+\.mp4$/u.test(name))).toBe(
+			true,
+		);
+		expect(entry.files.some((name) => name.endsWith("/output.mp4"))).toBe(
+			!only,
+		);
+	}
+});
 it("checks all private grants including inherited mirrors and extra reports", () => {
 	const access = [
 		{ key: "origin", kind: "S3", state: "PRIVATE" },

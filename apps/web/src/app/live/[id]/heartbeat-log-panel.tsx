@@ -54,7 +54,7 @@ type RunOption = {
 	status: string;
 	createdAt: string;
 	endedAt: string | null;
-	lastHeartbeatAt?: string | null;
+	lastReceiptAt?: string | null;
 };
 
 const SELECT_CLASS =

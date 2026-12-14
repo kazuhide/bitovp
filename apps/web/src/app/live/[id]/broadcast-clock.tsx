@@ -53,7 +53,7 @@ type Window = {
 	seq: number;
 	createdAt: string;
 	endedAt: string | null;
-	lastHeartbeatAt?: string | null;
+	lastReceiptAt?: string | null;
 	status: string;
 };
 

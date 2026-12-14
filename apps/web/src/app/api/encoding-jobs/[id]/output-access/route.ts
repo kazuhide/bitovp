@@ -17,18 +17,18 @@ type Target = ReturnType<typeof workOrderFileTargets>[number];
 
 async function inspect(
 	ctx: ServerContext,
-	{ output, files }: Target,
+	{ output, files, unresolved }: Target,
 	createdAt: Date,
 	budget: { remaining: number; signal: AbortSignal },
 ) {
 	const result = {
 		key: output.key,
 		kind: output.kind,
-		files: files.length,
+		files: files.length + unresolved,
 		ownerOnly: 0,
 		publicRead: 0,
 		other: 0,
-		unknown: files.length,
+		unknown: files.length + unresolved,
 	};
 	if (
 		!files.length ||

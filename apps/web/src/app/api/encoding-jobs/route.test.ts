@@ -785,6 +785,10 @@ describe("GET /api/encoding-jobs", () => {
 						String(v.sql).includes("trunc"),
 				);
 			expect(sql).toMatchObject({ values: [90] });
+			const projection = queryRaw.mock.calls[0]?.[0] as TemplateStringsArray;
+			expect(projection.join(" ")).toContain(
+				"COALESCE(j.labels, ARRAY[]::text[]) AS labels",
+			);
 			expect(findMany).not.toHaveBeenCalled();
 		} finally {
 			vi.unstubAllEnvs();

@@ -166,7 +166,7 @@ def verify(container):
     assert [r["Billable minutes"] for r in receipts] == [None, None, 0, None, -2.5, None, None, None, 0, 14]
     by_day = {r["UTC day"]: r for r in receipts}
     assert by_day["2025-01-05"]["Fetched (UTC)"] is None
-    assert by_day["2025-01-05"]["Evidence"] == "Not fetched"
+    assert by_day["2025-01-05"]["Evidence"] == "No verified snapshot"
     assert by_day["2025-01-03"]["Evidence"] == "Minutes unverified"
     assert by_day["2025-01-02"]["Evidence"] == "Recorded zero"
     assert by_day["2025-01-01"]["Evidence"] == "Recorded"

@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hdrMeasurementFixture } from "@/test/hdr-measurement";
 import { renderWithQuery as wrap } from "@/test/render";
 
 vi.mock("@/lib/auth/use-role-access", () => import("@/test/owner-role-access"));
@@ -93,6 +94,44 @@ afterEach(() => {
 });
 
 describe("VmafReport", () => {
+	it("keeps pooled-only VMAF distinct from a measurement of zero frames", async () => {
+		const job = detail();
+		job.results = job.results.map((r) => ({
+			...r,
+			frames: [],
+			frameCount: 0,
+			distribution: null,
+		}));
+		apiFetch.mockResolvedValue(job);
+		wrap(<VmafReport id={job.id} />);
+		const evidence = await screen.findByLabelText("VMAF · Processing");
+		expect(evidence).toHaveTextContent("Frame count unavailable");
+		expect(evidence).not.toHaveTextContent("0 frames");
+		expect(evidence).toHaveTextContent("360p → 1080p");
+	});
+
+	it.each([
+		false,
+		true,
+	])("does not borrow the first source height across a multi-source report (partial %s)", async (partial) => {
+		const job = detail({ totalUnits: 2 });
+		const other = job.results[0];
+		if (!other) throw new Error("Expected a rendition");
+		if (!partial) {
+			job.results.push({
+				...other,
+				id: "r2",
+				renditionRef: { height: 720 },
+				hdrMeasurement: hdrMeasurementFixture(),
+			});
+		}
+		apiFetch.mockResolvedValue(job);
+		wrap(<VmafReport id={job.id} />);
+		const evidence = await screen.findByLabelText("VMAF · Processing");
+		expect(evidence).not.toHaveTextContent("→ 1080p");
+		expect(screen.queryByText(/→ 1080p .*upscale/)).toBeNull();
+		if (!partial) expect(evidence).toHaveTextContent("2160p → 2160p");
+	});
 	it("scopes the pooled summary to VMAF and restores its disclosure after switching metrics", async () => {
 		const base = detail();
 		const result = base.results[0];

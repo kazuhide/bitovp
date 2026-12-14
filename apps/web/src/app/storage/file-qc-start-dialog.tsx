@@ -98,9 +98,9 @@ function StartForm({
 	const [structureSelected, setStructureSelected] = useState(false);
 	const structureOnly = canInspectStructure && structureSelected;
 	const needsOutputChoices = !structureOnly && direction === "OUTPUT";
-	const attempt = useRef<{ serialized: string; key: string } | undefined>(
-		undefined,
-	);
+	// Retain unsuccessful attempts for this dialog, including a configuration
+	// the operator returns to after trying a different profile or reference.
+	const requestKeys = useRef(new Map<string, string>());
 	const queryClient = useQueryClient();
 	const router = useRouter();
 	const profiles = useQuery({
@@ -208,9 +208,6 @@ function StartForm({
 				if (start.isPending || start.isSuccess || cannotStart) return;
 				const request = {
 					...target,
-					...(version.data
-						? { expectedVersionDigest: version.data.digest }
-						: {}),
 					direction,
 					...(inspection ? { fromInspectionId: inspection.id } : {}),
 					...(structureOnly ? { mode: "FAST_STRUCTURAL" } : {}),
@@ -223,11 +220,19 @@ function StartForm({
 						? { compareKnownIntakeFindings: true }
 						: {}),
 				};
-				const serialized = JSON.stringify(request);
-				if (attempt.current?.serialized !== serialized)
-					attempt.current = { serialized, key: crypto.randomUUID() };
+				// A version receipt is a precondition. Keep the admission key when
+				// adding or refreshing it so the server can replay the original job
+				// or reject a changed source after a lost response.
+				const intent = JSON.stringify(request);
+				const requestKey =
+					requestKeys.current.get(intent) ?? crypto.randomUUID();
+				requestKeys.current.set(intent, requestKey);
 				start.mutate(
-					JSON.stringify({ ...request, requestKey: attempt.current.key }),
+					JSON.stringify({
+						...request,
+						expectedVersionDigest: version.data?.digest,
+						requestKey,
+					}),
 				);
 			}}
 		>

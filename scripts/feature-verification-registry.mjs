@@ -43,7 +43,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/app/qc/compare/comparison.property.test.ts": 10,
 				"src/app/qc/compare/compare-views.test.tsx": 36,
-				"src/app/qc/compare/report-frame-comparison.test.tsx": 5,
+				"src/app/qc/compare/report-frame-comparison.test.tsx": 6,
 				"src/app/qc/compare/banding-report-comparison.test.tsx": 2,
 				"src/app/qc/[id]/presentation-origin.test.ts": 6,
 				"src/app/qc/[id]/banding-comparison.test.tsx": 19,
@@ -70,7 +70,7 @@ export const FEATURES = Object.freeze(
 				"VOD, Live and single-pass feeder creation and request identity",
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
-				"src/app/api/encoding-jobs/route.test.ts": 92,
+				"src/app/api/encoding-jobs/route.test.ts": 93,
 				"src/app/api/live-channels/route.test.ts": 99,
 				"src/app/api/feeder-sessions/route.test.ts": 50,
 			},

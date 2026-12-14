@@ -382,3 +382,37 @@ it("distinguishes the generated file from failed verification and absent measure
 	expect(screen.getByText("Remediation failed.")).toBeVisible();
 	expect(screen.queryByText("Verification passed")).toBeNull();
 });
+
+it.each([
+	["VERIFYING", "Verifying with QC"],
+	["CANCELED", "Canceled"],
+	["ERROR", "Verification incomplete or unmatched"],
+	["FINISHED", "Verification passed"],
+])("shows a raw QC pass only after the remediation is committed (%s)", async (status, label) => {
+	const job = {
+		...media,
+		status,
+		verification: {
+			verdict: "PASS",
+			findings: 0,
+			loudness: [{ stream: 1, centiLufs: -2400 }],
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session" ? OPERATOR_SESSION : { jobs: [job] },
+	);
+	renderWithQuery(
+		<FileQcRemediationPanel id={id} audioIndexes={[1]} allowStart={false} />,
+	);
+	expect(await screen.findByText(label)).toBeVisible();
+	if (status === "FINISHED") {
+		expect(
+			screen.getByText("Verification QC · Pass · 0 findings"),
+		).toBeVisible();
+		expect(screen.getByText("Audio 1 · -24.00 LUFS")).toBeVisible();
+	} else {
+		expect(screen.queryByText(/Verification QC · Pass/)).toBeNull();
+		expect(screen.queryByText("Output file created")).toBeNull();
+		expect(screen.queryByText(/LUFS/)).toBeNull();
+	}
+});

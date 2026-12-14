@@ -96,6 +96,30 @@ it("reads only finished fixed outputs from this organization and returns grant c
 	]);
 	expect(dispose).toHaveBeenCalledOnce();
 });
+it("queries distinct literal S3 keys and never substitutes an ambiguous path", async () => {
+	const source = job.plan.muxings[0];
+	if (!source) throw new Error("missing muxing");
+	const muxings = ["a/b/", "a//b/", "a/./b/"].map((relative, i) => ({
+		...source,
+		key: `mux${i}`,
+		destination: { ...source.destination, path: path + relative },
+	}));
+	findFirst.mockResolvedValueOnce({ ...job, plan: { ...job.plan, muxings } });
+	readObjectAcl
+		.mockResolvedValueOnce("OWNER_ONLY")
+		.mockResolvedValueOnce("PUBLIC_READ");
+	const outputs = (await (await read()).json()).outputs;
+	expect(readObjectAcl.mock.calls.map(([request]) => request.key)).toEqual([
+		`${path}a/b/output.mp4`,
+		`${path}a//b/output.mp4`,
+	]);
+	expect(outputs[0]).toMatchObject({
+		files: 3,
+		publicRead: 1,
+		ownerOnly: 1,
+		unknown: 1,
+	});
+});
 it("withholds unverifiable state on storage failure or credential rotation", async () => {
 	readObjectAcl.mockRejectedValue(new Error("provider failure"));
 	const output = await (await read()).json();

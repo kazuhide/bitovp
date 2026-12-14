@@ -394,7 +394,7 @@ it("binds cancellation to the source job and returns the actual status from the 
 	);
 });
 
-it("returns only verified output measurements, suppressing mismatched and foreign reports", async () => {
+function measuredRemediation() {
 	const outputQcJob = {
 		organizationId,
 		id: outputQcJobId,
@@ -425,6 +425,36 @@ it("returns only verified output measurements, suppressing mismatched and foreig
 		dstNamespaceId: source.namespaceId,
 		dstSha256: "e".repeat(64),
 	};
+	return { job, outputQcJob };
+}
+
+it.each([
+	"VERIFYING",
+	"CANCELED",
+	"ERROR",
+	"FINISHED",
+])("only releases a matching QC pass after remediation finishes (%s)", async (status) => {
+	const { job, outputQcJob } = measuredRemediation();
+	mocks.prisma.remediationJob.findMany.mockResolvedValue([
+		{
+			...job,
+			status,
+			outputQcJob: { ...outputQcJob, verdict: "PASS", _count: { findings: 0 } },
+		},
+	]);
+	const { jobs } = await (await readHistory()).json();
+	expect(jobs[0]).toMatchObject({ status, outputQcJobId });
+	if (status === "FINISHED") {
+		expect(jobs[0].verification).toEqual({
+			verdict: "PASS",
+			findings: 0,
+			loudness: [{ stream: 1, centiLufs: -2400 }],
+		});
+	} else expect(jobs[0]).not.toHaveProperty("verification");
+});
+
+it("returns only verified output measurements, suppressing mismatched and foreign reports", async () => {
+	const { job, outputQcJob } = measuredRemediation();
 	mocks.prisma.remediationJob.findMany.mockResolvedValue(
 		[
 			{},

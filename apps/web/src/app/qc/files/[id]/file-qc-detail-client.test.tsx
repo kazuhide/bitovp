@@ -389,6 +389,44 @@ it("requires a waiver reason and submits the review against the displayed revisi
 	expect(screen.getByText("Verdict · Fail")).toBeVisible();
 });
 
+it("does not report a previous save while an edited reason is unsaved or its retry failed", async () => {
+	const user = userEvent.setup();
+	let state = finding;
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (init?.method === "PATCH") {
+			if (state.reviewedAt) throw new Error("save failed");
+			state = {
+				...state,
+				reviewStatus: "WAIVED",
+				reviewNote: "First",
+				reviewedAt: "2026-12-10T03:06:00.000Z",
+			};
+			return state;
+		}
+		return {
+			...pending,
+			status: "FINISHED",
+			verdict: "FAIL",
+			findings: [state],
+		};
+	});
+	renderWithQuery(<FileQcDetailClient id={id} assetOrganizationId={org} />);
+	await user.selectOptions(
+		await screen.findByLabelText("Review status"),
+		"WAIVED",
+	);
+	await user.type(screen.getByLabelText("Review reason"), "First");
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	const saved = "Saved · audio-silent · Waived";
+	expect(await screen.findByText(saved)).toBeVisible();
+	await user.type(screen.getByLabelText("Review reason"), " edit");
+	expect(screen.queryByText(saved)).not.toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	expect(await screen.findByRole("alert")).toBeVisible();
+	expect(screen.queryByText(saved)).not.toBeInTheDocument();
+	expect(screen.getByLabelText("Review reason")).toHaveValue("First edit");
+});
 it("requires a reason to confirm an intentional intake interval in Japanese", async () => {
 	let state = finding;
 	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {

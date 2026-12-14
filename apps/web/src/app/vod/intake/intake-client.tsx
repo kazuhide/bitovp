@@ -60,6 +60,7 @@ function formatError(error: unknown, copy: IntakeCopy, mapped = false) {
 		field?: string;
 		errors?: unknown;
 		duplicate?: { id: string; firstRow: number };
+		orderCount?: number;
 	} | null;
 	if (details?.code === WORK_ORDER_PREVIEW_CHANGED)
 		return Array.isArray(details.errors) &&
@@ -81,7 +82,8 @@ function formatError(error: unknown, copy: IntakeCopy, mapped = false) {
 		);
 	if (details?.code === "INVALID_FIELD" && details.field === "templateId")
 		return `#${details.row} · ${copy.templateIssue}`;
-	if (mapped && details?.code === "ORDER_COUNT") return copy.checkMapping;
+	if (mapped && details?.code === "ORDER_COUNT" && details.orderCount === 0)
+		return copy.checkMapping;
 	const cause =
 		details?.code && Object.hasOwn(copy.security, details.code)
 			? copy.security[details.code]
@@ -383,13 +385,19 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			if (error instanceof ApiError) {
 				const details = error.details as {
 					field?: string;
+					orderCount?: number;
 					code?: string;
 				} | null;
 				if (details?.field === "templateId") focusIssue("intake-template");
-				else if (details?.code === "ORDER_COUNT" && activeMapping.trim())
+				else if (
+					details?.code === "ORDER_COUNT" &&
+					details.orderCount === 0 &&
+					activeMapping.trim()
+				)
 					focusIssue("intake-mapping");
 				else if (
 					details?.field ||
+					details?.code === "ORDER_COUNT" ||
 					details?.code === "INVALID_JSON" ||
 					details?.code === "INVALID_XML"
 				)
@@ -513,7 +521,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 						<div className="space-y-3 rounded-lg border border-zinc-700 bg-zinc-900/65 p-4">
 							{/* biome-ignore lint/a11y/noStaticElementInteractions: The native file input below gives the same operation by keyboard. */}
 							<div
-								className="rounded-md border border-zinc-600 border-dashed p-3 focus-within:border-emerald-400"
+								className="relative rounded-md border border-zinc-600 border-dashed p-3 focus-within:border-emerald-400"
 								onDragOver={(event) => event.preventDefault()}
 								onDrop={(event) => {
 									event.preventDefault();
@@ -529,7 +537,9 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 								</label>
 								<Input
 									id="intake-file"
-									className={filename ? "sr-only" : undefined}
+									className={
+										filename ? "sr-only h-px w-px border-0 p-0" : undefined
+									}
 									type="file"
 									accept=".xml,.json,text/xml,application/xml,application/json"
 									aria-describedby="intake-file-limit"

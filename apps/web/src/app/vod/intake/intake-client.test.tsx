@@ -2844,6 +2844,37 @@ it("retries a failed profile with the standard mapping without losing edits", as
 	fireEvent.click(screen.getByRole("button", { name: "Restore mapping" }));
 	expect(profile).toHaveValue("bad-profile");
 });
+it.each([
+	0, 41,
+])("only recommends changing the mapping for zero results (count %i)", async (orderCount) => {
+	network({
+		openBatch: () => {
+			throw new ApiError(422, "Invalid", { code: "ORDER_COUNT", orderCount });
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	fireEvent.change(screen.getByLabelText("Mapping profile (JSON)"), {
+		target: {
+			value: JSON.stringify({
+				version: 1,
+				orders: "Batch.Task",
+				fields: { id: "ID" },
+			}),
+		},
+	});
+	await previewButton();
+	await waitFor(() =>
+		expect(document.activeElement?.id).toBe(
+			orderCount ? "intake-text" : "intake-mapping",
+		),
+	);
+	expect(
+		!!screen.queryByRole("button", {
+			name: "Use standard mapping and preview again",
+		}),
+	).toBe(orderCount === 0);
+});
 it("moves focus to the default template when the server reports a missing template ID", async () => {
 	network({
 		openBatch: () => {

@@ -94,7 +94,8 @@ export function operationsJobs(
 			? dbSql`j."finishedAt"`
 			: dbSql`j."createdAt"`;
 	return prisma.$queryRaw<ListRow[]>`
-		SELECT j.id,j.name,j.labels,j.status,j.region,j."doneSteps",j."totalSteps",j.error,
+		SELECT j.id,j.name,COALESCE(j.labels, ARRAY[]::text[]) AS labels,
+            j.status,j.region,j."doneSteps",j."totalSteps",j.error,
 			j."bitmovinEncodingId",j."bitmovinAccountId",j."qcVerdict",
 			j."createdAt",j."updatedAt",j."finishedAt",j."fileQcPublicationPhase"
 		FROM "EncodingJob" j WHERE j.status <> 'DRAFT' AND isfinite(j."createdAt")

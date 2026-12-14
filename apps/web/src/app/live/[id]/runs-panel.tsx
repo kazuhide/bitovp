@@ -34,7 +34,7 @@ type RunRow = {
 	programEndAt: string | null;
 	error: string | null;
 	createdAt: string;
-	lastHeartbeatAt?: string | null;
+	lastReceiptAt?: string | null;
 };
 
 export type AisaRunSelection = RunRow & {

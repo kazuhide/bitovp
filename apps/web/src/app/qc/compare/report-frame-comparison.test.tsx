@@ -23,7 +23,7 @@ const frames = [
 	{ frameNum: 0, vmaf: 90 },
 	{ frameNum: 240, vmaf: 85 },
 ];
-const jobs: Pick<
+const reports: Pick<
 	VmafJobDetail,
 	"id" | "mode" | "reference" | "encodingName" | "subsample"
 >[] = ["H.264", "AV1"].map((name, index) => ({
@@ -33,7 +33,7 @@ const jobs: Pick<
 	encodingName: name,
 	subsample: null,
 }));
-const series: CompareSeries[] = jobs.flatMap((job, jobIndex) =>
+const series: CompareSeries[] = reports.flatMap((job, jobIndex) =>
 	[1, 2].map((rung) => ({
 		key: `${job.id}:r${rung}`,
 		jobId: job.id,
@@ -53,12 +53,53 @@ const series: CompareSeries[] = jobs.flatMap((job, jobIndex) =>
 	})),
 );
 
+const jobs = reports.map((job) => ({
+	...job,
+	totalUnits: 2,
+	results: series
+		.filter((item) => item.jobId === job.id)
+		.map(({ result }) => result),
+}));
+
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 });
 
 describe("report comparison preview", () => {
+	it("checks the complete job before showing geometry even when a comparison group only contains one result per report", () => {
+		const mixed = jobs.map((job, i) => ({
+			...job,
+			reference: { fps: 24, height: i === 0 ? 1080 : 2160 },
+			totalUnits: i === 0 ? 2 : 1,
+			results: i === 0 ? job.results : job.results.slice(0, 1),
+		}));
+		const subset = series
+			.filter((item) => item.result.id === "r1")
+			.map((item) => ({
+				...item,
+				result: {
+					...item.result,
+					renditionRef: { height: 360 },
+					...(item.jobIndex === 0
+						? { frames: [], frameCount: 0, distribution: null }
+						: {}),
+				},
+			}));
+		renderWithQuery(
+			<ReportFrameComparison
+				jobs={mixed}
+				series={subset}
+				shownSeries={subset}
+			/>,
+		);
+		const evidence = screen.getByLabelText("VMAF · Processing");
+		expect(evidence).not.toHaveTextContent("360p → 1080p");
+		expect(evidence).toHaveTextContent("360p → 2160p");
+		expect(evidence).toHaveTextContent("Frame count unavailable");
+		expect(evidence).not.toHaveTextContent("0 frames");
+		expect(evidence).toHaveTextContent("241 frames");
+	});
 	it("opens different reports by default, labels their renditions, and loads on demand", async () => {
 		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});

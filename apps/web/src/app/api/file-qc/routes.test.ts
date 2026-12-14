@@ -438,6 +438,37 @@ it("applies dashboard selection before cursor pagination and preserves the missi
 	}
 });
 
+it.each([
+	"all",
+	"missing",
+])("withholds unobserved QC verdicts in the %s dashboard cohort", async (opResult) => {
+	vi.stubEnv("GRAFANA_BITOVP_ORG_ID", org);
+	const unobserved = [
+		{ ...fullJob, status: "EVALUATING", verdict: "PASS" },
+		{ ...fullJob, finishedAt: null },
+		{ ...fullJob, finishedAt: new Date(createdAt.getTime() - 1) },
+	];
+	const valid = opResult === "all" ? [fullJob] : [];
+	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([
+		...unobserved,
+		...valid,
+	]);
+	const response = await list(
+		req(
+			`jobs?ops=qc&opFilter=File+QC+output&opResult=${opResult}&opSample=all&opFrom=1796850000000&opTo=1796980000000`,
+		),
+	);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		items: [
+			{ verdict: null },
+			{ verdict: null },
+			{ verdict: null },
+			...valid.map(() => ({ verdict: "FAIL" })),
+		],
+	});
+});
+
 it("exposes the bounded acquisition on list, details and JSON without a publish certificate", async () => {
 	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([structuralJob]);
 	const listed = await list(req("jobs?mode=FAST_STRUCTURAL"));

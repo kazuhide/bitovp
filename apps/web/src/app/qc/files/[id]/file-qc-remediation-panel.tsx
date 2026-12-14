@@ -457,10 +457,9 @@ export function FileQcRemediationPanel({
 					{jobs.map((job) => {
 						const running = active(job.status);
 						const checkFailure = job.status === "ERROR" && !!job.outputQcJobId;
-						// A raw PASS that reconciliation rejected (e.g. broken seal)
-						// must never look like a successful verification.
+						// Older responses can include PASS before reconciliation commits.
 						const result =
-							checkFailure && job.verification?.verdict === "PASS"
+							job.status !== "FINISHED" && job.verification?.verdict === "PASS"
 								? undefined
 								: job.verification;
 						const cancellation = running && cancelRequested.has(job.id);

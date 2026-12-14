@@ -244,7 +244,10 @@ const fixtureSource = {
 		},
 	},
 };
-function resumeApi(organizationId = org) {
+function resumeApi(
+	organizationId = org,
+	onPost: (body: string) => unknown = () => ({ id: "out" }),
+) {
 	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
 		if (url === "/api/auth/session")
 			return { ...OPERATOR_SESSION, organizationId };
@@ -262,7 +265,7 @@ function resumeApi(organizationId = org) {
 				items: [],
 			};
 		if (url === "/api/file-qc/specs") return { items: [] };
-		if (init?.method === "POST") return { id: "out" };
+		if (init?.method === "POST") return onPost(String(init.body));
 		throw new Error(`Unexpected request ${url}`);
 	});
 }
@@ -412,4 +415,107 @@ it("requires a successful retry after a requested version check fails", async ()
 	expect(await screen.findByText("object-v2")).toBeVisible();
 	expect(run).toBeEnabled();
 	expect(push).not.toHaveBeenCalled();
+});
+
+it("replays the same admission after a lost response and a version check, including a pinned intake", async () => {
+	const user = userEvent.setup();
+	const digest = "a".repeat(64);
+	const attempts: { requestKey: string }[] = [];
+	const accepted = new Set<string>();
+	resumeApi(org, (body) => {
+		const request = JSON.parse(body);
+		if (request.checkVersionOnly) return { digest, version: "copy-v1" };
+		attempts.push(request);
+		accepted.add(request.requestKey);
+		if (attempts.length === 1)
+			throw new Error("Response lost after acceptance");
+		return { id: "out" };
+	});
+	renderWithQuery(storage());
+	await user.click(
+		await screen.findByRole("button", { name: "Run File QC media/copy.mp4" }),
+	);
+	const dialog = within(await screen.findByRole("dialog"));
+	expect(await dialog.findByText(/source-v2/)).toBeVisible();
+	const submit = await dialog.findByRole("button", { name: "Run File QC" });
+	await user.click(submit);
+	expect(await dialog.findByRole("alert")).toHaveTextContent(
+		"File QC could not be queued.",
+	);
+	expect(push).not.toHaveBeenCalled();
+	await user.click(
+		dialog.getByRole("button", { name: "Check object version" }),
+	);
+	expect(await dialog.findByText("copy-v1")).toBeVisible();
+	expect(attempts).toHaveLength(1);
+	await user.click(submit);
+	await waitFor(() =>
+		expect(push).toHaveBeenCalledExactlyOnceWith("/qc/files/out"),
+	);
+	expect(attempts).toHaveLength(2);
+	expect(attempts[0]).toEqual({
+		...target,
+		objectKey: "media/copy.mp4",
+		direction: "OUTPUT",
+		referenceQcJobId: id,
+		requestKey: expect.any(String),
+	});
+	expect(attempts[1]).toEqual({
+		...attempts[0],
+		expectedVersionDigest: digest,
+	});
+	expect(accepted.size).toBe(1);
+});
+
+it("gives changed profiles and references distinct keys and preserves the original key when restored", async () => {
+	const user = userEvent.setup();
+	const attempts: { requestKey: string }[] = [];
+	const digest = "8".repeat(64);
+	resumeApi(org, (body) => {
+		const request = JSON.parse(body);
+		if (request.checkVersionOnly) return { digest, version: "copy-v2" };
+		attempts.push(request);
+		throw new Error("Response lost after acceptance");
+	});
+	renderWithQuery(storage());
+	await user.click(
+		await screen.findByRole("button", { name: "Run File QC media/copy.mp4" }),
+	);
+	const dialog = within(await screen.findByRole("dialog"));
+	await user.click(
+		dialog.getByRole("button", { name: "Check object version" }),
+	);
+	expect(await dialog.findByText("copy-v2")).toBeVisible();
+	const tryStart = async () => {
+		await user.click(
+			await dialog.findByRole("button", { name: "Run File QC" }),
+		);
+		expect(await dialog.findByRole("alert")).toHaveTextContent(
+			"File QC could not be queued.",
+		);
+	};
+	const profile = dialog.getByLabelText("QC profile");
+	const reference = dialog.getByLabelText("Reference intake report");
+	await tryStart();
+	await user.selectOptions(profile, "STRICT_DUAL_FULL");
+	await tryStart();
+	await user.selectOptions(reference, "");
+	await tryStart();
+	await user.selectOptions(reference, id);
+	await tryStart();
+	expect(attempts).toHaveLength(4);
+	expect(attempts[0]).toMatchObject({
+		referenceQcJobId: id,
+		expectedVersionDigest: digest,
+	});
+	expect(attempts[1]).toMatchObject({
+		standardProfile: "STRICT_DUAL_FULL",
+		referenceQcJobId: id,
+		expectedVersionDigest: digest,
+	});
+	expect(attempts[2]).not.toHaveProperty("referenceQcJobId");
+	expect(
+		new Set(attempts.slice(0, 3).map((attempt) => attempt.requestKey)).size,
+	).toBe(3);
+	expect(attempts[3]).toEqual(attempts[1]);
 });

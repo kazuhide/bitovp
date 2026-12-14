@@ -158,7 +158,10 @@ export function IntakeResults({
 	);
 	const renderTargets = (rows: WorkOrderPreviewRow[]) =>
 		rows
-			.map((r) => `${r.name} (${r.id} · AISA ${r.aisa ? "ON" : "OFF"})`)
+			.map(
+				(r) =>
+					`${r.name} (${r.id === r.name ? "" : `${r.id} · `}AISA ${r.aisa ? "ON" : "OFF"})`,
+			)
 			.join(", ");
 	return (
 		<section aria-labelledby="intake-review" className="space-y-5">

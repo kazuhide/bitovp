@@ -3,7 +3,7 @@
 import { useT } from "@/lib/i18n/context";
 import { BandingPanels } from "../[id]/banding-panel";
 import { FrameComparison } from "../[id]/frame-comparison";
-import { MetricEvidence } from "../[id]/metric-evidence";
+import { MetricEvidence, vmafSample } from "../[id]/metric-evidence";
 import { AnalysisChartLayout } from "../analysis-chart-layout";
 import { QualityMetricTabs } from "../quality-metric-tabs";
 import type { VmafJobDetail } from "../vmaf-shared";
@@ -21,7 +21,13 @@ export function ReportFrameComparison({
 }: {
 	jobs: Pick<
 		VmafJobDetail,
-		"id" | "mode" | "reference" | "subsample" | "execution"
+		| "id"
+		| "mode"
+		| "reference"
+		| "subsample"
+		| "execution"
+		| "totalUnits"
+		| "results"
 	>[];
 	series: CompareSeries[];
 	shownSeries: CompareSeries[];
@@ -110,16 +116,12 @@ export function ReportFrameComparison({
 				<div className="min-w-0 space-y-3">
 					<MetricEvidence
 						metric="VMAF"
-						results={shownSeries.map(({ jobId, result }) => {
-							const job = jobs.find((item) => item.id === jobId);
-							return {
-								localExecution: result.localExecution,
-								request: job?.execution,
-								frameCount: result.frameCount,
-								referenceHeight: job?.reference?.height,
-								renditionRef: result.renditionRef,
-							};
-						})}
+						results={shownSeries.map(({ jobId, result }) =>
+							vmafSample(
+								result,
+								jobs.find((item) => item.id === jobId),
+							),
+						)}
 					/>
 					<FrameComparison
 						results={results}

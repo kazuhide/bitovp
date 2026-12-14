@@ -271,6 +271,7 @@ export async function POST(req: Request) {
 					row: error.row,
 					field: error.field,
 					duplicate: error.duplicate,
+					orderCount: error.orderCount,
 				},
 			);
 		return routeError(error);

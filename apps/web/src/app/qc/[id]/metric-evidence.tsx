@@ -1,7 +1,11 @@
 import type { LocalVmafExecution, VmafExecution } from "@bitovp/core";
 import { useT } from "@/lib/i18n/context";
 import type { PublicBandingExecution } from "@/lib/server/banding-public";
-import type { RenditionRef } from "../vmaf-shared";
+import type {
+	RenditionRef,
+	VmafJobDetail,
+	VmafResultDetail,
+} from "../vmaf-shared";
 import { localSelectionReason } from "./local-execution-summary";
 
 type VmafSample = {
@@ -11,6 +15,32 @@ type VmafSample = {
 	referenceHeight?: number;
 	request?: VmafExecution | null;
 };
+
+/** The worker records only the first reference at job level. A single visible
+ * series can still come from a partial report or a filtered comparison. */
+export function vmafSample(
+	result: VmafResultDetail,
+	job?: Pick<
+		VmafJobDetail,
+		"execution" | "totalUnits" | "results" | "reference"
+	>,
+): VmafSample {
+	const single =
+		job?.totalUnits === 1 &&
+		job.results.length === 1 &&
+		job.results[0]?.id === result.id;
+	const hdr = result.hdrMeasurement;
+	return {
+		localExecution: result.localExecution,
+		request: job?.execution,
+		frameCount: result.frameCount,
+		referenceHeight:
+			hdr?.reference.height ??
+			result.referencePreparation?.height ??
+			(single ? job.reference?.height : undefined),
+		renditionRef: hdr ? { height: hdr.distorted.height } : result.renditionRef,
+	};
+}
 
 type Props =
 	| { metric: "VMAF"; results: VmafSample[] }
@@ -31,6 +61,7 @@ const labels = {
 		cloud: "クラウド指定",
 		decoded: "デコード",
 		frames: "フレーム",
+		framesUnavailable: "フレーム数不明",
 		notRecorded: "記録なし",
 	},
 	en: {
@@ -44,6 +75,7 @@ const labels = {
 		cloud: "Cloud requested",
 		decoded: "Decode",
 		frames: "frames",
+		framesUnavailable: "Frame count unavailable",
 		notRecorded: "Not recorded",
 	},
 };
@@ -108,9 +140,14 @@ export function MetricEvidence(props: Props) {
 				scoring && scoring.backend !== "cpu"
 					? scoring.distortedOriginal.height
 					: renditionRef.height;
-			if (height && referenceHeight)
+			if (height && height > 0 && referenceHeight && referenceHeight > 0)
 				conditions.add(`${height}p → ${referenceHeight}p`);
-			conditions.add(`${frameCount.toLocaleString(locale)} ${copy.frames}`);
+			// The detail API uses zero when the per-frame data is absent.
+			conditions.add(
+				Number.isSafeInteger(frameCount) && frameCount > 0
+					? `${frameCount.toLocaleString(locale)} ${copy.frames}`
+					: copy.framesUnavailable,
+			);
 		}
 	} else {
 		for (const { bandingExecution: execution } of props.results) {

@@ -108,6 +108,7 @@ export class WorkOrderImportError extends Error {
 		readonly row?: number,
 		readonly field?: string,
 		readonly duplicate?: { id: string; firstRow: number },
+		readonly orderCount?: number,
 	) {
 		super(code);
 	}
@@ -366,7 +367,13 @@ export function importWorkOrders(input: ImportInput): WorkOrder[] {
 	const { defaultTemplateId } = input;
 	const { rows, profile } = selectOrderRows(input);
 	if (rows.length === 0 || rows.length > MAX_WORK_ORDERS)
-		throw new WorkOrderImportError("ORDER_COUNT");
+		throw new WorkOrderImportError(
+			"ORDER_COUNT",
+			undefined,
+			undefined,
+			undefined,
+			rows.length,
+		);
 	const ids = new Map<string, number>();
 	return rows.map((raw, index) => {
 		const row = parseOrder(raw, profile, index + 1, defaultTemplateId);

@@ -180,6 +180,25 @@ describe("work order route", () => {
 		expect((await post({ submit, testBatch: true }, true)).status).toBe(409);
 		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
 	});
+	it.each([
+		0, 41,
+	])("reports the actual order count when a custom selector finds %i rows", async (orderCount) => {
+		const response = await post({
+			format: "JSON",
+			mapping: { version: 1, orders: "Batch.Task", fields: { id: "ID" } },
+			document: JSON.stringify({
+				Batch: {
+					Task: Array.from({ length: orderCount }, (_, i) => ({
+						ID: String(i),
+					})),
+				},
+			}),
+		});
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { code: "ORDER_COUNT", orderCount },
+		});
+	});
 	it("returns both row numbers and the normalized order ID on duplicates", async () => {
 		const response = await post({
 			format: "JSON",

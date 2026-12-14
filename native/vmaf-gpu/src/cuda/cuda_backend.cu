@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 // CUDA runtime contracts: https://docs.nvidia.com/cuda/archive/13.0.1/cuda-runtime-api/
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 #include "../driver_identity.hpp"
 #include "../pci_bus_id.hpp"
 #include <cuda_runtime.h>
@@ -20,7 +20,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 
 void checked(cudaError_t status, const char *operation) {
@@ -646,4 +646,4 @@ private:
 std::unique_ptr<FeatureBackend> create_cuda_backend(const BackendOptions &options) {
     return std::make_unique<CudaBackend>(options);
 }
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

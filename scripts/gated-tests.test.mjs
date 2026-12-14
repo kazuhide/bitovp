@@ -2502,7 +2502,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
 		`printf '%s  %s\\n' "$FFMPEG_ACTIVE_AREA_SHA256" ${areaTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${areaTarget}`,
-		`printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION`,
+		`printf '%s-fileqc16-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2513,10 +2513,14 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	assert(
 		release.some((step) =>
 			step.includes(
-				'/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "',
+				'/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc16-lgpl1 "',
 			),
 		),
 	);
+	for (const option of ["log_measurements", "log_instance", "log_pts"]) {
+		assert(release.some((step) => step.includes(`grep -qw ${option};`)));
+	}
+	assert.equal(named.get("ffmpeg-qc").base, "ffmpeg");
 	const sources = [];
 	const open = [];
 	for (const name of made) {
@@ -2643,7 +2647,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	])
 		assert(
 			readFileSync(resolve(root, file), "utf8").includes(
-				`"${version[1]}-fileqc15-lgpl1"`,
+				`"${version[1]}-fileqc16-lgpl1"`,
 			),
 			`${file}: stale FFmpeg tool version`,
 		);
@@ -2652,7 +2656,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION && ./configure `,
+		` && printf '%s-fileqc16-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(

@@ -6,8 +6,8 @@
 
 int main() {
     try {
-        const auto count = frame_fidelity::gpu::speed_covariance_test::cases([](const auto &fixture, unsigned groups) {
-            using namespace frame_fidelity::gpu;
+        const auto count = vmaf_accelerator::gpu::speed_covariance_test::cases([](const auto &fixture, unsigned groups) {
+            using namespace vmaf_accelerator::gpu;
             unsigned *workspace = nullptr;
             const auto check_status = [](cudaError_t code) {
                 if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

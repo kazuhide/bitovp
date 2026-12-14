@@ -16,7 +16,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 void check(int error, const std::string &operation) {
     if (error) throw std::runtime_error(operation + " failed (libvmaf " +
@@ -41,15 +41,15 @@ struct PlanBuilder {
         return self.guard([&] { self.current = {}; self.current.name = extractor; });
     }
     static int option(void *cookie, const char *key,
-                      const FrameFidelityOracleOption *value) noexcept {
+                      const VmafAcceleratorOracleOption *value) noexcept {
         auto &self = *static_cast<PlanBuilder *>(cookie);
         return self.guard([&] {
             std::string text;
             switch (value->type) {
-            case FRAME_FIDELITY_ORACLE_BOOL: text = value->integer_value ? "true" : "false"; break;
-            case FRAME_FIDELITY_ORACLE_INT: text = std::to_string(value->integer_value); break;
-            case FRAME_FIDELITY_ORACLE_DOUBLE: text = oracle_double_to_string(value->double_value); break;
-            case FRAME_FIDELITY_ORACLE_STRING:
+            case VMAF_ACCELERATOR_ORACLE_BOOL: text = value->integer_value ? "true" : "false"; break;
+            case VMAF_ACCELERATOR_ORACLE_INT: text = std::to_string(value->integer_value); break;
+            case VMAF_ACCELERATOR_ORACLE_DOUBLE: text = oracle_double_to_string(value->double_value); break;
+            case VMAF_ACCELERATOR_ORACLE_STRING:
                 // A null optional path (for example CAMBI heatmaps_path) is
                 // represented as an empty string in the string-only plan.
                 text = value->string_value ? value->string_value : "";
@@ -87,7 +87,7 @@ struct PlanBuilder {
         if (failure) std::rethrow_exception(failure);
         check(error, "describe official model features");
     }
-    inline static const FrameFidelityOracleDescriptionCallbacks callbacks{begin, option, feature, end};
+    inline static const VmafAcceleratorOracleDescriptionCallbacks callbacks{begin, option, feature, end};
 };
 
 struct OwnedPicture {
@@ -192,44 +192,44 @@ ModelOracle::ModelOracle(std::vector<ModelInput> inputs, ModelOracleConfig confi
         model_config.name = input.id.c_str();
         VmafModel *model = nullptr;
         const int load_error = input.bytes
-            ? frame_fidelity_oracle_load_model_bytes(&model, &model_config, input.bytes->data(), input.bytes->size())
+            ? vmaf_accelerator_oracle_load_model_bytes(&model, &model_config, input.bytes->data(), input.bytes->size())
             : vmaf_model_load_from_path(&model, &model_config, input.path.c_str());
         if (load_error) {
             // The pinned loader frees a partially built model on failure.
             check(load_error, "load official model " + input.id);
         }
         impl_->models.emplace_back(input.id, model);
-        if (frame_fidelity_oracle_model_requires_conversion(model))
+        if (vmaf_accelerator_oracle_model_requires_conversion(model))
             throw std::invalid_argument("model requests implicit picture conversion; supply a qualified "
                                         "preprocessed-input contract first: " + input.id);
         for (const auto &[extractor, options] : input.feature_overrides) {
             validate_text(extractor, "extractor override");
-            std::vector<FrameFidelityOracleKeyValue> dictionary;
+            std::vector<VmafAcceleratorOracleKeyValue> dictionary;
             for (const auto &[key, value] : options) {
                 validate_text(key, "option name");
                 if (value.find('\0') != std::string::npos)
                     throw std::invalid_argument("option value contains NUL");
                 dictionary.push_back({key.c_str(), value.c_str()});
             }
-            check(frame_fidelity_oracle_override_model(model, extractor.c_str(), dictionary.data(),
+            check(vmaf_accelerator_oracle_override_model(model, extractor.c_str(), dictionary.data(),
                                                dictionary.size()), "override official extractor " + extractor);
         }
-        builder.checked(frame_fidelity_oracle_describe_model(model, &PlanBuilder::callbacks, &builder));
+        builder.checked(vmaf_accelerator_oracle_describe_model(model, &PlanBuilder::callbacks, &builder));
     }
     for (const auto &feature : features) {
         validate_text(feature.name, "feature name");
-        std::vector<FrameFidelityOracleKeyValue> dictionary;
+        std::vector<VmafAcceleratorOracleKeyValue> dictionary;
         for (const auto &[key, value] : feature.options) {
             validate_text(key, "option name");
             if (value.find('\0') != std::string::npos)
                 throw std::invalid_argument("option value contains NUL");
             dictionary.push_back({key.c_str(), value.c_str()});
         }
-        builder.checked(frame_fidelity_oracle_describe_feature(feature.name.c_str(), dictionary.data(),
+        builder.checked(vmaf_accelerator_oracle_describe_feature(feature.name.c_str(), dictionary.data(),
             dictionary.size(), &PlanBuilder::callbacks, &builder));
     }
     if (config.include_psnr)
-        builder.checked(frame_fidelity_oracle_describe_psnr(&PlanBuilder::callbacks, &builder));
+        builder.checked(vmaf_accelerator_oracle_describe_psnr(&PlanBuilder::callbacks, &builder));
     impl_->plan = std::move(builder.plan);
     for (auto &extractor : impl_->plan.extractors) {
         if (extractor.name == "speed_chroma") {
@@ -394,4 +394,4 @@ std::string oracle_double_to_string(double value) {
     output << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
     return output.str();
 }
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

@@ -12,13 +12,13 @@
 #include <vector>
 #include <unistd.h>
 
-using namespace frame_fidelity::gpu;
+using namespace vmaf_accelerator::gpu;
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }
 cli::Options options(std::vector<std::string> args) {
-    args.insert(args.begin(), "frame-fidelity");
+    args.insert(args.begin(), "vmaf-accelerator");
     std::vector<char *> argv;
     for (auto &arg : args) argv.push_back(arg.data());
     return cli::parse(int(argv.size()), argv.data());
@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
         };
         for (const auto &args : invalid) rejects([&] { options(args); }, "Invalid device probe arguments were accepted");
         const auto output = (std::filesystem::temp_directory_path() /
-            ("frame-fidelity-contract-" + std::to_string(getpid())) / "result.json").string();
+            ("vmaf-accelerator-contract-" + std::to_string(getpid())) / "result.json").string();
         const auto normal = options({"--reference", "a.mp4", "--distorted", "b.mp4", "--model", "id=model.json",
                                      "--backend", "cuda", "--output", output,
                                      "--inflight-frames", "4", "--verify-cpu"});

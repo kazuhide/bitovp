@@ -136,7 +136,7 @@ public:
             layout_info.pushConstantRangeCount = 1; layout_info.pPushConstantRanges = &push;
             check(vkCreatePipelineLayout(device, &layout_info, nullptr, &layout), "create test layout");
             VkShaderModuleCreateInfo shader_info{}; shader_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-            shader_info.codeSize = sizeof(frame_fidelity_vulkan_cambi_spv); shader_info.pCode = frame_fidelity_vulkan_cambi_spv;
+            shader_info.codeSize = sizeof(vmaf_accelerator_vulkan_cambi_spv); shader_info.pCode = vmaf_accelerator_vulkan_cambi_spv;
             VkShaderModule shader = VK_NULL_HANDLE;
             check(vkCreateShaderModule(device, &shader_info, nullptr, &shader), "create actual CAMBI shader");
             VkComputePipelineCreateInfo pipeline_info{}; pipeline_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -145,8 +145,8 @@ public:
             pipeline_info.stage.pName = "main";
             const auto result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &pipeline);
             vkDestroyShaderModule(device, shader, nullptr); check(result, "create actual CAMBI pipeline");
-            shader_info.codeSize = sizeof(frame_fidelity_vulkan_cambi_score_spv);
-            shader_info.pCode = frame_fidelity_vulkan_cambi_score_spv;
+            shader_info.codeSize = sizeof(vmaf_accelerator_vulkan_cambi_score_spv);
+            shader_info.pCode = vmaf_accelerator_vulkan_cambi_score_spv;
             shader = VK_NULL_HANDLE;
             check(vkCreateShaderModule(device, &shader_info, nullptr, &shader), "create dedicated C-score shader");
             for (unsigned index = 0; index < score_pipelines.size(); ++index) {
@@ -163,8 +163,8 @@ public:
                 }
             }
             vkDestroyShaderModule(device, shader, nullptr);
-            shader_info.codeSize = sizeof(frame_fidelity_vulkan_cambi_score_tile_spv);
-            shader_info.pCode = frame_fidelity_vulkan_cambi_score_tile_spv;
+            shader_info.codeSize = sizeof(vmaf_accelerator_vulkan_cambi_score_tile_spv);
+            shader_info.pCode = vmaf_accelerator_vulkan_cambi_score_tile_spv;
             shader = VK_NULL_HANDLE;
             check(vkCreateShaderModule(device, &shader_info, nullptr, &shader), "create halo-tiled C-score shader");
             for (unsigned window = 0; window < windows.size(); ++window)
@@ -261,12 +261,12 @@ int main(int argc, char **argv) {
         if (argc > 3) throw std::invalid_argument("Usage: vulkan_cambi_scores_test [device-index] [vendor-id]");
         Harness harness(argc > 1 ? std::stoi(argv[1]) : -1,
                         argc > 2 ? std::stoul(argv[2], nullptr, 0) : 0x1002);
-        const auto count = frame_fidelity::gpu::cambi_score_test::cases([&](const auto &fixture) {
+        const auto count = vmaf_accelerator::gpu::cambi_score_test::cases([&](const auto &fixture) {
             harness.run(fixture, false);
             harness.run(fixture, true);
             harness.run(fixture, 2);
         });
-        const auto pools = frame_fidelity::gpu::cambi_pool_test::cases([&](const auto &fixture) {
+        const auto pools = vmaf_accelerator::gpu::cambi_pool_test::cases([&](const auto &fixture) {
             harness.run(fixture, false);
         });
         std::cout << "PASS Vulkan bit-exact CAMBI C-scores: " << count << " contrast/depth/scale/visibility/ownership cases, generic, specialized and tiled pipelines\n";

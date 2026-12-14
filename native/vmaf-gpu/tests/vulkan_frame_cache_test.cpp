@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 #include "model_oracle.hpp"
 #include <libvmaf/libvmaf.h>
 #include <algorithm>
@@ -11,7 +11,7 @@
 #include <set>
 #include <stdexcept>
 
-using namespace frame_fidelity::gpu;
+using namespace vmaf_accelerator::gpu;
 namespace {
 using Key = std::pair<std::uint64_t, std::string>;
 void require(bool condition, const std::string &message) {

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
 
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 
 #include <cstdint>
 #include <map>
@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 
 inline constexpr const char *oracle_source_revision =
     "74f930d17de8c58e7c2ce55e2b897b0030ebd8ef";
@@ -92,4 +92,4 @@ private:
 // Round-trippable, locale-independent double text for golden/output values.
 std::string oracle_double_to_string(double value);
 
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

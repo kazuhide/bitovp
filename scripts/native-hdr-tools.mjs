@@ -404,7 +404,7 @@ export async function prepareHdr({
 				"-version",
 			]);
 			assert(
-				actual.startsWith(`${name} version ${version}-fileqc15-lgpl1 `),
+				actual.startsWith(`${name} version ${version}-fileqc16-lgpl1 `),
 				"HDR binary version differs from current sources",
 			);
 		}

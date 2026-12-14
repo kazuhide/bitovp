@@ -49,9 +49,21 @@ const candidate = `${"b".repeat(40)}-20000000bb`;
 
 test("dev candidates require matching native LGPL media tools and measurement filters", () => {
 	const tools = new Set();
+	const deployed = "n8.1.3-34-ga35157abb9-fileqc14";
+	const intermediate = "n9.1-0-g74e4393595-fileqc15";
+	const current = "n9.1-0-g74e4393595-fileqc16";
 	const check = (
 		config = "",
-		{ mismatch, old, missing, gpl, previous, area = "activeareadetect" } = {},
+		{
+			mismatch,
+			old,
+			missing,
+			gpl,
+			build = current,
+			area = "activeareadetect",
+			legacyLogging = false,
+			missingOption,
+		} = {},
 	) => {
 		verifyDevMedia(config, (path, args) => {
 			tools.add(path);
@@ -59,12 +71,22 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 				return missing ? "libvmaf" : `${area} libvmaf`;
 			if (args.includes("-L"))
 				return gpl ? "General Public License" : "Lesser General Public License";
+			if (args.includes("-h")) {
+				const filter = args.at(-1).replace("filter=", "");
+				if (filter === missingOption) return "  missing <boolean>";
+				const option = {
+					ebur128: legacyLogging ? "framelog_qc" : "log_measurements",
+					astats: legacyLogging ? "log_qc" : "log_instance",
+					ametadata: legacyLogging ? "log_qc" : "log_instance",
+					metadata: legacyLogging ? "log_qc" : "log_instance",
+					blackdetect: "log_pts",
+					freezedetect: "log_pts",
+				}[filter];
+				return `Filter ${filter}\n   ${option}    <boolean>\n`;
+			}
 			const program = path.split("/").at(-1);
-			const revision = previous
-				? "n8.1.3-34-ga35157abb9-fileqc14"
-				: mismatch && program === "ffprobe"
-					? "v2-fileqc15"
-					: "v1-fileqc15";
+			const revision =
+				mismatch && program === "ffprobe" ? "v2-fileqc16" : build;
 			return `${program} version ${revision}${old ? "" : "-lgpl1"} Copyright`;
 		});
 	};
@@ -76,8 +98,34 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 	tools.clear();
 	check("FFMPEG_PATH=/opt/a/ffmpeg\nFFPROBE_PATH=/opt/a/ffprobe");
 	assert.deepEqual([...tools], ["/opt/a/ffmpeg", "/opt/a/ffprobe"]);
-	check("", { previous: true, area: "bitovp_active_area" });
-	assert.throws(() => check("", { previous: true }), /measurement filters/);
+	check("", {
+		build: deployed,
+		area: "bitovp_active_area",
+		legacyLogging: true,
+	});
+	check("", { build: intermediate, legacyLogging: true });
+	assert.throws(() => check("", { build: deployed }), /measurement filters/);
+	assert.throws(
+		() => check("", { build: intermediate }),
+		/ebur128.framelog_qc/,
+	);
+	assert.throws(
+		() => check("", { legacyLogging: true }),
+		/ebur128.log_measurements/,
+	);
+	assert.throws(
+		() => check("", { build: "other-fileqc15", legacyLogging: true }),
+		/ebur128.log_measurements/,
+	);
+	for (const missingOption of [
+		"ebur128",
+		"metadata",
+		"ametadata",
+		"astats",
+		"blackdetect",
+		"freezedetect",
+	])
+		assert.throws(() => check("", { missingOption }), /native FFmpeg option/);
 	assert.throws(
 		() => check("", { area: "bitovp_active_area" }),
 		/measurement filters/,

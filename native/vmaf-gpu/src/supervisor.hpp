@@ -16,12 +16,12 @@
 #include <unistd.h>
 #endif
 
-namespace frame_fidelity::gpu::supervisor {
+namespace vmaf_accelerator::gpu::supervisor {
 inline constexpr unsigned protocol_version = 1;
 inline constexpr const char *clock_name = "boottime";
 inline constexpr unsigned maximum_timeout_ms = 15000;
 inline std::string identity(const std::string &source) {
-    return "frame-fidelity-supervisor-v1-clock=boottime-source=" + source + "\n";
+    return "vmaf-accelerator-supervisor-v1-clock=boottime-source=" + source + "\n";
 }
 inline unsigned number(const std::string &text, unsigned minimum, unsigned maximum) {
     unsigned value = 0;
@@ -79,7 +79,7 @@ inline std::string companion_path() {
     if (size <= 0 || std::size_t(size) == path.size())
         throw std::runtime_error("Cannot locate the native supervisor companion");
     return (std::filesystem::path(std::string(path.data(), std::size_t(size))).parent_path() /
-            "frame-fidelity-supervisor").string();
+            "vmaf-accelerator-supervisor").string();
 #else
     throw std::runtime_error("Native command supervision requires Linux");
 #endif
@@ -120,4 +120,4 @@ inline int forward(int argc, char **argv, const std::string &source) {
     throw std::runtime_error("Native command supervision requires Linux");
 #endif
 }
-} // namespace frame_fidelity::gpu::supervisor
+} // namespace vmaf_accelerator::gpu::supervisor

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 
 struct Plane {
     const void *data = nullptr;
@@ -124,4 +124,4 @@ public:
 std::unique_ptr<FeatureBackend> create_cuda_backend(const BackendOptions &options);
 std::unique_ptr<FeatureBackend> create_vulkan_backend(const BackendOptions &options);
 
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

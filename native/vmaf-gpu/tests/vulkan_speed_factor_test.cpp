@@ -138,8 +138,8 @@ public:
                 const auto result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &pipeline);
                 vkDestroyShaderModule(device, shader, nullptr); check(result, "create actual factor pipeline");
             };
-            create_pipeline(frame_fidelity_vulkan_speed_factor_spv, sizeof(frame_fidelity_vulkan_speed_factor_spv), pipelines[0]);
-            create_pipeline(frame_fidelity_vulkan_speed_factor_scalar_spv, sizeof(frame_fidelity_vulkan_speed_factor_scalar_spv), pipelines[1]);
+            create_pipeline(vmaf_accelerator_vulkan_speed_factor_spv, sizeof(vmaf_accelerator_vulkan_speed_factor_spv), pipelines[0]);
+            create_pipeline(vmaf_accelerator_vulkan_speed_factor_scalar_spv, sizeof(vmaf_accelerator_vulkan_speed_factor_scalar_spv), pipelines[1]);
             VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
             VkDescriptorPoolCreateInfo pool_info{}; pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             pool_info.maxSets = 1; pool_info.poolSizeCount = 1; pool_info.pPoolSizes = &pool_size;
@@ -160,7 +160,7 @@ public:
     Harness(const Harness &) = delete;
     Harness &operator=(const Harness &) = delete;
 
-    std::vector<std::uint32_t> execute(const frame_fidelity::gpu::speed_factor_test::Fixture &fixture, unsigned groups, unsigned selected) {
+    std::vector<std::uint32_t> execute(const vmaf_accelerator::gpu::speed_factor_test::Fixture &fixture, unsigned groups, unsigned selected) {
         const auto bytes = fixture.words.size() * sizeof(std::uint32_t);
         reserve(bytes);
         std::memcpy(mapped, fixture.words.data(), bytes);
@@ -200,7 +200,7 @@ public:
         }
         return actual;
     }
-    void run(const frame_fidelity::gpu::speed_factor_test::Fixture &fixture, unsigned groups) {
+    void run(const vmaf_accelerator::gpu::speed_factor_test::Fixture &fixture, unsigned groups) {
         const auto scalar = execute(fixture, groups, 1);
         const auto cooperative = execute(fixture, groups, 0);
         for (std::size_t i = 0; i < scalar.size(); ++i)
@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
         if (argc > 3) throw std::invalid_argument("Usage: vulkan_speed_factor_test [device-index] [vendor-id]");
         Harness harness(argc > 1 ? std::stoi(argv[1]) : -1,
                         argc > 2 ? std::stoul(argv[2], nullptr, 0) : 0x1002);
-        const auto count = frame_fidelity::gpu::speed_factor_test::cases([&](const auto &fixture, unsigned groups) {
+        const auto count = vmaf_accelerator::gpu::speed_factor_test::cases([&](const auto &fixture, unsigned groups) {
             harness.run(fixture, groups);
         });
         std::cout << "PASS Vulkan exact cooperative factor: " << count << " diagonal/SPD/rank/failure/slot/guard cases\n";

@@ -672,14 +672,31 @@ export function verifyDevMedia(integrationEnv, invoke = run) {
 		"The native FFmpeg pair must match",
 	);
 	const filters = invoke(ffmpeg, ["-hide_banner", "-filters"]);
-	const activeArea =
-		revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1"
-			? /\bbitovp_active_area\b/u
-			: /\bactiveareadetect\b/u;
+	const legacyArea = revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+	const activeArea = legacyArea
+		? /\bbitovp_active_area\b/u
+		: /\bactiveareadetect\b/u;
 	assertDev(
 		activeArea.test(filters) && /\blibvmaf\b/u.test(filters),
 		"Missing native FFmpeg measurement filters",
 	);
+	const legacyLogging =
+		legacyArea || revision === "n9.1-0-g74e4393595-fileqc15-lgpl1";
+	const instance = legacyLogging ? "log_qc" : "log_instance";
+	for (const [filter, option] of [
+		["ebur128", legacyLogging ? "framelog_qc" : "log_measurements"],
+		["metadata", instance],
+		["ametadata", instance],
+		["astats", instance],
+		["blackdetect", "log_pts"],
+		["freezedetect", "log_pts"],
+	]) {
+		const help = invoke(ffmpeg, ["-hide_banner", "-h", `filter=${filter}`]);
+		assertDev(
+			new RegExp(`^\\s*${option}\\s+`, "mu").test(help),
+			`Missing native FFmpeg option ${filter}.${option}`,
+		);
+	}
 }
 
 function prepare(slot, previous, integrationEnv) {

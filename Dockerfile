@@ -203,7 +203,7 @@ RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-compo
 FROM ffmpeg-source AS ffmpeg-build
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
 # Keep the terminal EBU R128 summary together when audio graphs finish in parallel.
-ARG FFMPEG_FILE_QC_PATCH_SHA256="5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="fa843e25b4fc54cf96fdca400adeb304d4d21ccf7174e35977b5cbc0a52047f4"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
@@ -219,7 +219,7 @@ RUN --network=none cd ffmpeg \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
 	&& printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-	&& printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
+	&& printf '%s-fileqc16-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -244,7 +244,7 @@ RUN --network=none cd ffmpeg \
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
 	for tool in ffmpeg ffprobe; do \
-		/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "; \
+		/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc16-lgpl1 "; \
 		/out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
 		ldd /out/bin/"$tool" > /tmp/linkage; \
 		! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -253,6 +253,9 @@ RUN --network=none set -eu; \
 	/out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
 	for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
 	for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+	/out/bin/ffmpeg -hide_banner -h filter=ebur128 | grep -qw log_measurements; \
+	for filter in metadata ametadata astats; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_instance; done; \
+	for filter in blackdetect freezedetect; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_pts; done; \
 	! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 
 # The two programs and the licences of what they contain.
@@ -260,8 +263,8 @@ FROM scratch AS ffmpeg
 COPY --from=ffmpeg-build /out/ /
 
 # Export the same binaries under their distribution name.
-FROM ffmpeg AS ffmpeg-quality-build
-LABEL org.opencontainers.image.title="ffmpeg-quality-build"
+FROM ffmpeg AS ffmpeg-qc
+LABEL org.opencontainers.image.title="ffmpeg-qc"
 
 FROM ffmpeg-toolchain AS file-qc-mediainfo-build
 COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c

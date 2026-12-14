@@ -18,7 +18,7 @@
 #include "cambi_parameters.hpp"
 #include <array>
 
-namespace frame_fidelity::gpu::vulkan_detail {
+namespace vmaf_accelerator::gpu::vulkan_detail {
 struct SpeedMatrixSlot {
     unsigned covariance, eigenvalues, independent, solution, temporary, result, failure;
 };
@@ -183,4 +183,4 @@ struct SpeedParameters {
         return {score / float(blocks), r.failed || d.failed};
     }
 };
-} // namespace frame_fidelity::gpu::vulkan_detail
+} // namespace vmaf_accelerator::gpu::vulkan_detail

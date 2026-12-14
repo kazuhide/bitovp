@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 #include <cuda_runtime.h>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 // Borrows the caller's current CUDA device and stream. Input 4:2:0 pictures
 // remain owned by the caller and must be resident on that device. enqueue()
 // borrows their storage until collect() returns. extract() waits for its own

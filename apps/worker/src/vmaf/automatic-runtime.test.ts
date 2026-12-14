@@ -43,7 +43,7 @@ afterEach(async () => {
 			.map((path) => rm(path, { recursive: true, force: true })),
 	);
 });
-async function fixture(name = "frame-fidelity") {
+async function fixture(name = "vmaf-accelerator") {
 	const directory = await mkdtemp(join(tmpdir(), "bitovp-automatic-runtime-"));
 	directories.push(directory);
 	const nativePath = join(directory, name);
@@ -101,8 +101,8 @@ it.each([
 });
 
 it.each([
-	["frame-fidelity", "bitovp-vmaf"],
-	["bitovp-vmaf", "frame-fidelity"],
+	["vmaf-accelerator", "bitovp-vmaf"],
+	["bitovp-vmaf", "vmaf-accelerator"],
 ])("pairs %s with its own supervisor during upgrades and rollback", async (name, other) => {
 	const f = await fixture(name);
 	const alias = join(f.directory, other);
@@ -127,7 +127,7 @@ it("refuses the legacy supervisor banner even if the new scorer has the same has
 		stderr: "",
 		stdout:
 			args[0] === "--version"
-				? `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
+				? `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
 				: `bitovp-vmaf-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
 	}));
 	const onInvalid = vi.fn();
@@ -146,8 +146,8 @@ it("rejects an incompatible companion identity without installing automatic exec
 		stderr: "",
 		stdout:
 			args[0] === "--version"
-				? `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
-				: `frame-fidelity-supervisor-v1-clock=boottime-source=${"b".repeat(64)}\n`,
+				? `vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
+				: `vmaf-accelerator-supervisor-v1-clock=boottime-source=${"b".repeat(64)}\n`,
 	}));
 	expect(await createAvailableAutomaticVmafRuntime(f.deps)).toBeUndefined();
 	expect(f.run.mock.calls.map(([, args]) => args)).toEqual([
@@ -167,8 +167,8 @@ it("preflights only a matching pair and reuses its pinned runner without GPU or 
 	]);
 	expect(f.evalRedis).not.toHaveBeenCalled();
 	expect((await readdir(f.directory)).sort()).toEqual([
-		"frame-fidelity",
-		"frame-fidelity-supervisor",
+		"vmaf-accelerator",
+		"vmaf-accelerator-supervisor",
 	]);
 	expect(await runtime?.runner.run("/ffprobe", ["-v", "error"])).toMatchObject({
 		code: 0,
@@ -284,8 +284,11 @@ function gpuInfo(backend: "cuda" | "vulkan"): NativeDeviceInfo {
 		},
 	};
 }
-async function gpuFixture(available: readonly ("cuda" | "vulkan")[]) {
-	const f = await fixture();
+async function gpuFixture(
+	available: readonly ("cuda" | "vulkan")[],
+	name = "vmaf-accelerator",
+) {
+	const f = await fixture(name);
 	f.run.mockImplementation(async (_program, wrapped) => {
 		const args =
 			wrapped[0] === "--supervise"
@@ -295,13 +298,13 @@ async function gpuFixture(available: readonly ("cuda" | "vulkan")[]) {
 			return {
 				code: 0,
 				stderr: "",
-				stdout: `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`,
+				stdout: `${name} 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`,
 			};
 		if (args[0] === "--identity")
 			return {
 				code: 0,
 				stderr: "",
-				stdout: `frame-fidelity-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
+				stdout: `${name}-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
 			};
 		const backend = args[args.indexOf("--backend") + 1] as "cuda" | "vulkan";
 		return available.includes(backend)
@@ -311,10 +314,11 @@ async function gpuFixture(available: readonly ("cuda" | "vulkan")[]) {
 	return f;
 }
 it.each([
-	[["cuda", "vulkan"], "cuda", 2, ["cuda"]],
-	[["vulkan"], "vulkan", 3, ["cuda", "vulkan"]],
-] as const)("selects the first eligible device without media or resource reservations (%s)", async (available, backend, device, inspected) => {
-	const f = await gpuFixture(available);
+	["vmaf-accelerator", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
+	["vmaf-accelerator", ["vulkan"], "vulkan", 3, ["cuda", "vulkan"]],
+	["bitovp-vmaf", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
+] as const)("%s selects the first eligible device without media or resource reservations (%s)", async (name, available, backend, device, inspected) => {
+	const f = await gpuFixture(available, name);
 	const runtime = await createAvailableAutomaticVmafRuntime(f.deps);
 	const selected = await runtime?.selectLocalNative({
 		signal: new AbortController().signal,
@@ -337,8 +341,8 @@ it.each([
 	).toEqual(inspected);
 	expect(f.evalRedis).not.toHaveBeenCalled();
 	expect((await readdir(f.directory)).sort()).toEqual([
-		"frame-fidelity",
-		"frame-fidelity-supervisor",
+		name,
+		`${name}-supervisor`,
 	]);
 });
 it("returns CPU only after both device queries explicitly report unavailable", async () => {

@@ -66,25 +66,47 @@ describe("File QC FFmpeg command", () => {
 		]);
 	});
 
-	it("uses the legacy filter only for the previously installed FFmpeg revision", () => {
-		const previous = "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+	it("uses historical filter names only for exact installed revisions", () => {
+		const deployed = "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+		const intermediate = "n9.1-0-g74e4393595-fileqc15-lgpl1";
 		const suffix = "01".repeat(16);
-		const graph = (ffmpegVersion: string) =>
+		const graphs = (ffmpegVersion?: string) =>
 			buildFileQcCommand({
 				...BASE,
+				probe: {
+					...BASE.probe,
+					audioStreams: [
+						{
+							index: 1,
+							channels: 2,
+							channelLayout: "stereo",
+							sampleRate: 48000,
+							isDolbyE: false,
+						},
+					],
+				},
 				ffmpegVersion,
+				rules: { stereoPhase: true, loudnessTimeSeries: true },
 				filterInstanceSuffix: suffix,
-			}).filterGraphs[0];
-		expect(graph(previous)).toContain(
-			`[vtap]bitovp_active_area@v0_${suffix}[vcrop]`,
-		);
+			}).filterGraphs;
+		const modern = graphs();
+		expect(modern[0]).toContain(`[vtap]activeareadetect@v0_${suffix}[vcrop]`);
+		expect(modern[1]).toContain(":log_measurements=1");
+		expect(modern[1]?.match(/:log_instance=1/gu)).toHaveLength(3);
+		const oldLogging = modern[1]
+			?.replaceAll(":log_instance=", ":log_qc=")
+			.replace(":log_measurements=", ":framelog_qc=");
+		expect(graphs(deployed)).toEqual([
+			modern[0]?.replace("activeareadetect@", "bitovp_active_area@"),
+			oldLogging,
+		]);
+		expect(graphs(intermediate)).toEqual([modern[0], oldLogging]);
 		for (const version of [
-			"n9.1-0-g74e4393595-fileqc15-lgpl1",
-			`${previous}-other`,
+			"n9.1-0-g74e4393595-fileqc16-lgpl1",
+			`${deployed}-other`,
+			`${intermediate}-other`,
 		]) {
-			expect(graph(version)).toContain(
-				`[vtap]activeareadetect@v0_${suffix}[vcrop]`,
-			);
+			expect(graphs(version)).toEqual(modern);
 		}
 	});
 
@@ -115,12 +137,15 @@ describe("File QC FFmpeg command", () => {
 			legacy.args.map((arg) =>
 				arg
 					.replace(/@([avp]\d+)/gu, `@$1_${suffix}`)
-					.replace("framelog=quiet", "framelog=quiet:framelog_qc=1")
+					.replace("framelog=quiet", "framelog=quiet:log_measurements=1")
 					.replace(
 						/(astats@[^=]+)=metadata=0:reset=0/gu,
-						"$1=metadata=0:reset=0:log_qc=1",
+						"$1=metadata=0:reset=0:log_instance=1",
 					)
-					.replace(/(ametadata@.*?=mode=print:key=[^,;[\s]+)/gu, "$1:log_qc=1"),
+					.replace(
+						/(ametadata@.*?=mode=print:key=[^,;[\s]+)/gu,
+						"$1:log_instance=1",
+					),
 			),
 		);
 		expect(bound.video).toEqual(legacy.video);
@@ -133,7 +158,7 @@ describe("File QC FFmpeg command", () => {
 		});
 		expect(series.loudnessStreams).toEqual([4]);
 		expect(series.filterGraphs[1]).toContain(
-			`ebur128@a0_${suffix}=peak=true:framelog=info:framelog_qc=1`,
+			`ebur128@a0_${suffix}=peak=true:framelog=info:log_measurements=1`,
 		);
 		expect(series.outputs).toEqual(legacy.outputs);
 		expect(() =>
@@ -192,13 +217,13 @@ describe("File QC FFmpeg command", () => {
 			otherAudioGraph,
 		]);
 		expect(stereoGraph).toContain(
-			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info:framelog_qc=1[aout1]",
+			"[ain1]silencedetect@a1=n=-50dB:d=500ms,astats@a1=metadata=0:reset=0,aresample=osf=dbl,ebur128@a1=peak=true:framelog=info:log_measurements=1[aout1]",
 		);
 		expect(stereoGraph).toContain(
 			"[aphase_in1]asettb=expr=1/sr,asetnsamples=n=44100:p=0,aphasemeter@a1=video=0:rate=1,ametadata@p1=mode=print:key=lavfi.aphasemeter.phase[aphase_out1]",
 		);
 		expect(otherAudioGraph).toContain(
-			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info:framelog_qc=1[aout2]",
+			"[ain2]silencedetect@a2=n=-50dB:d=500ms,astats@a2=metadata=0:reset=0,aresample=osf=dbl,ebur128@a2=peak=true:framelog=info:log_measurements=1[aout2]",
 		);
 		expect(otherAudioGraph).not.toContain("aphasemeter");
 		expect(command.filterGraphs.join(";")).not.toContain(SCRATCH);

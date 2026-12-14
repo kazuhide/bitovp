@@ -162,8 +162,8 @@ describe("owned native receipt contract", () => {
 		for (const text of [
 			"ffmpeg 8",
 			`other 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${expected.sourceSha256}`,
-			`frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=unrecorded`,
-			`frame-fidelity 0.1 owned CUDA/Vulkan; official=${"d".repeat(40)}; source=${expected.sourceSha256}`,
+			`vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=unrecorded`,
+			`vmaf-accelerator 0.1 owned CUDA/Vulkan; official=${"d".repeat(40)}; source=${expected.sourceSha256}`,
 			"bitovp-vmaf source=unrecorded",
 			`bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${"d".repeat(40)}; source=${expected.sourceSha256}`,
 		])

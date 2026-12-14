@@ -5,7 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 
-using namespace frame_fidelity::gpu;
+using namespace vmaf_accelerator::gpu;
 
 int main() {
     try {

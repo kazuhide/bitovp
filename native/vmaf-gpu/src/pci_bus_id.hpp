@@ -7,7 +7,7 @@
 #include <sstream>
 #include <string>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 inline std::optional<std::string> pci_bus_id(unsigned domain, unsigned bus, unsigned device, unsigned function) {
     if (domain > 0xffff || bus > 0xff || device > 0x1f || function > 7) return std::nullopt;
     std::ostringstream out;
@@ -31,4 +31,4 @@ inline std::optional<std::string> normalize_pci_bus_id(const std::string &value)
     if (!domain || !bus || !device || !function) return std::nullopt;
     return pci_bus_id(*domain, *bus, *device, *function);
 }
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

@@ -21,7 +21,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 using Word = unsigned;
 struct Parameters {

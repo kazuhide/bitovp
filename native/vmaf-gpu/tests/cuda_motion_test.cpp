@@ -7,7 +7,7 @@
 // Licensed under the BSD+Patent License:
 // https://opensource.org/licenses/BSDplusPatent
 // Distributed on an "AS IS" basis, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -75,10 +75,10 @@ std::vector<double> cpu_motion(const std::vector<std::vector<std::uint16_t>> &fr
 
 int main() {
     try {
-        auto backend = frame_fidelity::gpu::create_cuda_backend({});
+        auto backend = vmaf_accelerator::gpu::create_cuda_backend({});
         for (unsigned bpc : {8u, 10u}) for (bool hfr : {false, true})
             for (unsigned count : {1u, 2u, 5u, 6u}) {
-                frame_fidelity::gpu::ExtractorSpec spec;
+                vmaf_accelerator::gpu::ExtractorSpec spec;
                 spec.name = "motion";
                 spec.options = {{"motion_max_val", "18"}, {"motion_fps_weight", "1.7"},
                     {"motion_blend_factor", "0.35"}, {"motion_blend_offset", "4"},
@@ -89,7 +89,7 @@ int main() {
                 backend->configure({17, 13, bpc, {spec}});
                 std::vector<std::vector<std::uint16_t>> frames(count);
                 std::map<std::uint64_t, double> output;
-                auto consume = [&](const std::vector<frame_fidelity::gpu::FeatureScore> &scores) {
+                auto consume = [&](const std::vector<vmaf_accelerator::gpu::FeatureScore> &scores) {
                     for (const auto &score : scores) {
                         if (score.name != "motion3_for_test" ||
                             !output.emplace(score.index, score.value).second)
@@ -106,7 +106,7 @@ int main() {
                         if (bpc == 8) padded[y * 24 + x] = value;
                         else reinterpret_cast<std::uint16_t *>(padded.data())[y * 24 + x] = value;
                     }
-                    frame_fidelity::gpu::Picture picture;
+                    vmaf_accelerator::gpu::Picture picture;
                     picture.bit_depth = bpc;
                     picture.planes[0] = {padded.data(), 24u * (bpc > 8 ? 2u : 1u), 17, 13};
                     consume(backend->extract(i, picture, picture));

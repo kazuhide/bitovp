@@ -5,7 +5,7 @@
 #include <iostream>
 
 namespace {
-__global__ void observe_threshold(frame_fidelity::gpu::Stage stage) {
+__global__ void observe_threshold(vmaf_accelerator::gpu::Stage stage) {
     const unsigned x = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x < stage.p.width && y < stage.p.height)
@@ -14,8 +14,8 @@ __global__ void observe_threshold(frame_fidelity::gpu::Stage stage) {
 }
 int main() {
     try {
-        const auto count = frame_fidelity::gpu::adm_csf_test::cases([](const auto &fixture) {
-            using namespace frame_fidelity::gpu;
+        const auto count = vmaf_accelerator::gpu::adm_csf_test::cases([](const auto &fixture) {
+            using namespace vmaf_accelerator::gpu;
             unsigned *workspace = nullptr;
             const auto check_status = [](cudaError_t code) {
                 if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

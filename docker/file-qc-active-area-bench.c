@@ -8,12 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "bitovp_active_area.h"
+#include "activeareadetect.h"
 
 /* Generate an asymmetric picture with bright alternating texture, dark
  * margins and one hot line. Leave any row padding at a hostile high value. */
 static void fill(uint8_t *base, ptrdiff_t stride, int width, int height,
-                 int depth, int be, BitovpArea picture)
+                 int depth, int be, ActivePictureBounds picture)
 {
     unsigned black = (1u << depth) / 16;
     unsigned white = black * 14;
@@ -33,7 +33,7 @@ static void fill(uint8_t *base, ptrdiff_t stride, int width, int height,
     }
 }
 
-static int run(int w, int h, int depth, int be, int flip, BitovpArea input, int repeats)
+static int run(int w, int h, int depth, int be, int flip, ActivePictureBounds input, int repeats)
 {
     const int row_bytes = w * (depth == 8 ? 1 : 2) + 7;
     const size_t size = (size_t)row_bytes * h;
@@ -57,8 +57,8 @@ static int run(int w, int h, int depth, int be, int flip, BitovpArea input, int 
         if (i == 1)
             start = clock(); /* Skip one warm-up. */
         memset(counts, 0, counter_bytes);
-        BitovpArea got;
-        int found = bitovp_measure(first, stride, w, h, depth, be, counts, &got);
+        ActivePictureBounds got;
+        int found = measure_active_area(first, stride, w, h, depth, be, counts, &got);
         if (found != (input.w > 0) ||
             (found && (got.x != input.x || got.y != input.y ||
                        got.w != input.w - input.w % 2 || got.h != input.h - input.h % 2))) {
@@ -87,13 +87,13 @@ int main(void)
     for (int depth = 8; depth <= 16; ++depth) {
         for (int be = 0; be <= 1; ++be) {
             for (int flip = 0; flip <= 1; ++flip) {
-                if (run(37, 29, depth, be, flip, (BitovpArea){ 3, 4, 25, 17 }, 0) ||
-                    run(37, 29, depth, be, flip, (BitovpArea){ 0, 0, 0, 0 }, 0))
+                if (run(37, 29, depth, be, flip, (ActivePictureBounds){ 3, 4, 25, 17 }, 0) ||
+                    run(37, 29, depth, be, flip, (ActivePictureBounds){ 0, 0, 0, 0 }, 0))
                     return 1;
             }
         }
     }
     puts("72 synthetic cases passed");
-    return run(1920, 1080, 8, 0, 0, (BitovpArea){ 60, 100, 1760, 860 }, 64) ||
-           run(3840, 2160, 10, 0, 0, (BitovpArea){ 120, 200, 3520, 1720 }, 32);
+    return run(1920, 1080, 8, 0, 0, (ActivePictureBounds){ 60, 100, 1760, 860 }, 64) ||
+           run(3840, 2160, 10, 0, 0, (ActivePictureBounds){ 120, 200, 3520, 1720 }, 32);
 }

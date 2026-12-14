@@ -213,7 +213,7 @@ RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
 	&& cd /src/ffmpeg \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
-ARG FFMPEG_ACTIVE_AREA_SHA256="1a118d124b7e88916567f61ff1e8935e29cbc124c8974bcb1a7ce9707cdf1f2f"
+ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"
 RUN --network=none cd ffmpeg \
 	&& printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
@@ -252,12 +252,16 @@ RUN --network=none set -eu; \
 	/out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
 	/out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
 	for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
-	for filter in bitovp_active_area libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+	for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
 	! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 
 # The two programs and the licences of what they contain.
 FROM scratch AS ffmpeg
 COPY --from=ffmpeg-build /out/ /
+
+# Export the same binaries under their distribution name.
+FROM ffmpeg AS ffmpeg-quality-build
+LABEL org.opencontainers.image.title="ffmpeg-quality-build"
 
 FROM ffmpeg-toolchain AS file-qc-mediainfo-build
 COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
@@ -315,7 +319,7 @@ RUN apt-get update \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
 	&& /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
-	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' bitovp_active_area ' \
+	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' activeareadetect ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \

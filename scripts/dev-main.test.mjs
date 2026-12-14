@@ -49,16 +49,23 @@ const candidate = `${"b".repeat(40)}-20000000bb`;
 
 test("dev candidates require matching native LGPL media tools and measurement filters", () => {
 	const tools = new Set();
-	const check = (config = "", { mismatch, old, missing, gpl } = {}) => {
+	const check = (
+		config = "",
+		{ mismatch, old, missing, gpl, previous, area = "activeareadetect" } = {},
+	) => {
 		verifyDevMedia(config, (path, args) => {
 			tools.add(path);
 			if (args.includes("-filters"))
-				return missing ? "libvmaf" : "bitovp_active_area libvmaf";
+				return missing ? "libvmaf" : `${area} libvmaf`;
 			if (args.includes("-L"))
 				return gpl ? "General Public License" : "Lesser General Public License";
 			const program = path.split("/").at(-1);
-			const revision = mismatch && program === "ffprobe" ? "v2" : "v1";
-			return `${program} version ${revision}-fileqc14${old ? "" : "-lgpl1"} Copyright`;
+			const revision = previous
+				? "n8.1.3-34-ga35157abb9-fileqc14"
+				: mismatch && program === "ffprobe"
+					? "v2-fileqc15"
+					: "v1-fileqc15";
+			return `${program} version ${revision}${old ? "" : "-lgpl1"} Copyright`;
 		});
 	};
 	check();
@@ -69,6 +76,12 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 	tools.clear();
 	check("FFMPEG_PATH=/opt/a/ffmpeg\nFFPROBE_PATH=/opt/a/ffprobe");
 	assert.deepEqual([...tools], ["/opt/a/ffmpeg", "/opt/a/ffprobe"]);
+	check("", { previous: true, area: "bitovp_active_area" });
+	assert.throws(() => check("", { previous: true }), /measurement filters/);
+	assert.throws(
+		() => check("", { area: "bitovp_active_area" }),
+		/measurement filters/,
+	);
 	for (const issue of ["mismatch", "old", "missing", "gpl"])
 		assert.throws(() => check("", { [issue]: true }), /native/);
 	assert.throws(() => check("FFMPEG_PATH=ffmpeg"), /absolute/);

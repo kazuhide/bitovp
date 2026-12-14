@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include "model_oracle.hpp"
 #include "frame_pipeline.hpp"
 #include <algorithm>
@@ -15,7 +15,7 @@
 #include <cstring>
 #include <set>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 enum class Pattern { Textured, Flat, RankDeficient, Edge };
 struct TestCase {
@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
         const std::string filter = argc > 2 ? argv[2] : "all";
         require(filter == "all" || filter == "rank8", "Unknown fixture filter");
         const auto factory = []() -> std::unique_ptr<FeatureBackend> {
-#ifdef BITOVP_PIPELINE_CUDA
+#ifdef FRAME_FIDELITY_PIPELINE_CUDA
             return create_cuda_backend({});
 #else
             BackendOptions options; options.vendor_id = 0x1002;

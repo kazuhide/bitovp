@@ -8,7 +8,7 @@
 #include <set>
 #include <string>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 struct State {

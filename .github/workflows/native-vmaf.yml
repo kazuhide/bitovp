@@ -45,4 +45,4 @@ jobs:
             --work-dir "$RUNNER_TEMP/native-vmaf-build" \
             --prefix "$RUNNER_TEMP/native-vmaf-install" \
             --jobs 4 --test
-          "$RUNNER_TEMP/native-vmaf-install/bin/bitovp-vmaf" --version
+          "$RUNNER_TEMP/native-vmaf-install/bin/frame-fidelity" --version

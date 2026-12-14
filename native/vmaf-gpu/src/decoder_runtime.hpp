@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 using LoaderGeneration = std::pair<std::uint64_t, std::uint64_t>;
 
 struct DecoderRuntime {

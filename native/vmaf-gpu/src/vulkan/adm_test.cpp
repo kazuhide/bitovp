@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include "model_oracle.hpp"
 #include "adm_parameters.hpp"
 #include <cmath>
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 struct Fixture {
     Picture reference, distorted;

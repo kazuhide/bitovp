@@ -13,7 +13,7 @@
 #include <map>
 #include <stdexcept>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 void check(cudaError_t status, const char *message) {
     if (status != cudaSuccess) throw std::runtime_error(std::string(message) + ": " + cudaGetErrorString(status));

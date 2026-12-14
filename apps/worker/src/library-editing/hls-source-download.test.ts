@@ -303,6 +303,38 @@ describe("selected HLS inputs retain an unambiguous stream layout", () => {
 		expect(JSON.stringify([...f.files])).toBe(before);
 	});
 	it.each([
+		{ frames: [], clock: "1/90000" },
+		{ frames: [{}], clock: "1/90000" },
+		{ frames: [{ pts: 0.5 }], clock: "1/90000" },
+		{ frames: [{ pts: 133500 }], clock: "1/48000" },
+	])("refuses ambiguous muxed video timing before remuxing ($frames, $clock)", async ({
+		frames,
+		clock,
+	}) => {
+		const f = await fixture();
+		remux.mockResolvedValueOnce({
+			stdout: JSON.stringify({
+				streams: [measuredVideo, { codec_type: "audio" }],
+			}),
+			stderr: "",
+		});
+		remux.mockResolvedValueOnce({
+			stdout: JSON.stringify({ streams: [{ codec_type: "audio" }] }),
+			stderr: "",
+		});
+		remux.mockResolvedValueOnce({
+			stdout: JSON.stringify({ streams: [{ time_base: clock }], frames }),
+			stderr: "",
+		});
+		await expect(prepareHlsEditingSource(f.input)).rejects.toMatchObject({
+			code: "HLS_UNSUPPORTED",
+		});
+		expect(remux.mock.calls.some(([, argv]) => argv.includes("copy"))).toBe(
+			false,
+		);
+		expect(await readdir(f.directory)).toEqual([]);
+	});
+	it.each([
 		0, 1, 2,
 	])("admits %i muxed audio streams only when at most one is present", async (audioCount) => {
 		const f = await fixture(),
@@ -314,19 +346,27 @@ describe("selected HLS inputs retain an unambiguous stream layout", () => {
 		f.input.source.size = root.length;
 		f.input.source.expect.etag = `"${digest(root)}"`;
 		remux.mockImplementation((binary, argv: string[]) =>
-			argv.includes("-show_entries")
+			argv.includes("-read_intervals")
 				? Promise.resolve({
 						stdout: JSON.stringify({
-							streams: [
-								measuredVideo,
-								...Array.from({ length: audioCount }, () => ({
-									codec_type: "audio",
-								})),
-							],
+							streams: [{ time_base: "1/90000" }],
+							frames: [{ pts: 133500 }],
 						}),
 						stderr: "",
 					})
-				: original(binary, argv),
+				: argv.includes("-show_entries")
+					? Promise.resolve({
+							stdout: JSON.stringify({
+								streams: [
+									{ ...measuredVideo, start_pts: 131580 },
+									...Array.from({ length: audioCount }, () => ({
+										codec_type: "audio",
+									})),
+								],
+							}),
+							stderr: "",
+						})
+					: original(binary, argv),
 		);
 		if (audioCount > 1) {
 			await expect(prepareHlsEditingSource(f.input)).rejects.toMatchObject({
@@ -341,6 +381,27 @@ describe("selected HLS inputs retain an unambiguous stream layout", () => {
 		} else {
 			const result = await prepareHlsEditingSource(f.input);
 			expect(result.witness.audioPlaylistKey).toBeNull();
+			const probe = remux.mock.calls.find(([, argv]) =>
+				argv.includes("-read_intervals"),
+			);
+			if (audioCount) {
+				expect(probe?.[1]).toEqual(
+					expect.arrayContaining([
+						"file,pipe",
+						"-select_streams",
+						"v:0",
+						"%+#1",
+					]),
+				);
+				expect(result.witness.timestampOrigin).toEqual({
+					videoStartPts: 133500,
+					timeBase: { num: 1, den: 90000 },
+					offsetSeconds: "-1.483333333",
+				});
+				expect(remux.mock.calls.at(-1)?.[1]).toContain("-1.483333333");
+			} else {
+				expect(probe).toBeUndefined();
+			}
 			expect(await readFile(result.path, "utf8")).toBe(
 				"unit remux bytes, not a native MP4",
 			);

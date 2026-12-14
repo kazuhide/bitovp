@@ -223,9 +223,11 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"copy",
 			"-movflags",
 			movFlags,
-			...(clock
-				? ["-movie_timescale", "1000", "-video_track_timescale", "12288"]
-				: []),
+			// The edit-list fixtures read and write movie ticks as milliseconds.
+			// FFmpeg 9.1 otherwise derives this clock from the input tracks.
+			"-movie_timescale",
+			"1000",
+			...(clock ? ["-video_track_timescale", "12288"] : []),
 		]);
 		await rm(source);
 
@@ -896,7 +898,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 					"pipe:0",
 					"-vf",
 					(flip ? "vflip," : "") +
-						"settb=1/1001,setpts=N*500,bitovp_active_area@v0",
+						"settb=1/1001,setpts=N*500,activeareadetect@v0",
 					"-fps_mode",
 					"passthrough",
 					"-f",
@@ -911,9 +913,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			);
 			expect(result.status, result.stderr).toBe(0);
 			return result.stderr.split("\n").flatMap((line) => {
-				const row = /^\[bitovp_active_area@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(
-					line,
-				);
+				const row = /^\[activeareadetect@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(line);
 				return row ? [row[1]] : [];
 			});
 		}

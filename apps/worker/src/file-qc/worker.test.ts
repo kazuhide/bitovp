@@ -318,6 +318,9 @@ it("defers a 4K capacity refusal and reaches smaller jobs in both organization s
 	expect(
 		mocks.scanFileQcSignals.mock.calls.map(([{ inputPath }]) => inputPath),
 	).toEqual([other.id]);
+	expect(mocks.scanFileQcSignals.mock.calls[0]?.[0].ffmpegVersion).toBe(
+		"fixture",
+	);
 
 	await tick();
 	expect(

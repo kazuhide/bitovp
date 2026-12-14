@@ -2,7 +2,7 @@
 // Scalar pixel math runs on the GPU; no host extractor is invoked.
 // See source-manifest.json for immutable original sources and hashes.
 #pragma once
-namespace bitovp::gpu::scalar_cuda::adm {
+namespace frame_fidelity::gpu::scalar_cuda::adm {
 #ifndef FEATURE_ADM_H_
 #define FEATURE_ADM_H_
 

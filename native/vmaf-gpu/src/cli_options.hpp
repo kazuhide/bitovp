@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::cli {
+namespace frame_fidelity::gpu::cli {
 inline unsigned integer(const std::string &value, const std::string &key, unsigned maximum) {
     if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
         throw std::invalid_argument(key + " requires an unsigned integer");
@@ -147,4 +147,4 @@ inline Options parse(int argc, char **argv) {
     if (std::filesystem::exists(out.output)) throw std::invalid_argument("Output already exists");
     return out;
 }
-} // namespace bitovp::gpu::cli
+} // namespace frame_fidelity::gpu::cli

@@ -10,7 +10,7 @@
 #include <cstring>
 #include <cassert>
 
-namespace bitovp::gpu::scalar_cuda {
+namespace frame_fidelity::gpu::scalar_cuda {
 struct Pointer {
     void *value = nullptr;
     __host__ __device__ Pointer() : value(nullptr) {}
@@ -116,16 +116,16 @@ struct Option { const char *name; double value, minimum, maximum; bool boolean, 
 #define FORCE_INLINE
 #define MAX_ALIGN 32
 #define ALIGN_CEIL(x) (((x) + MAX_ALIGN - 1) & ~(MAX_ALIGN - 1))
-#define aligned_malloc bitovp::gpu::scalar_cuda::allocate
-#define aligned_free bitovp::gpu::scalar_cuda::release
+#define aligned_malloc frame_fidelity::gpu::scalar_cuda::allocate
+#define aligned_free frame_fidelity::gpu::scalar_cuda::release
 #define vmaf_log(...) ((void)0)
-#define strcmp bitovp::gpu::scalar_cuda::string_compare
-#define sqrt bitovp::gpu::scalar_cuda::c_sqrt
-#define log2 bitovp::gpu::scalar_cuda::c_log2
-#define log bitovp::gpu::scalar_cuda::c_log
-#define log10 bitovp::gpu::scalar_cuda::c_log10
-#define exp bitovp::gpu::scalar_cuda::c_exp
-#define ceil bitovp::gpu::scalar_cuda::c_ceil
-#define floor bitovp::gpu::scalar_cuda::c_floor
-#define fabs bitovp::gpu::scalar_cuda::c_fabs
-#define pow bitovp::gpu::scalar_cuda::c_pow
+#define strcmp frame_fidelity::gpu::scalar_cuda::string_compare
+#define sqrt frame_fidelity::gpu::scalar_cuda::c_sqrt
+#define log2 frame_fidelity::gpu::scalar_cuda::c_log2
+#define log frame_fidelity::gpu::scalar_cuda::c_log
+#define log10 frame_fidelity::gpu::scalar_cuda::c_log10
+#define exp frame_fidelity::gpu::scalar_cuda::c_exp
+#define ceil frame_fidelity::gpu::scalar_cuda::c_ceil
+#define floor frame_fidelity::gpu::scalar_cuda::c_floor
+#define fabs frame_fidelity::gpu::scalar_cuda::c_fabs
+#define pow frame_fidelity::gpu::scalar_cuda::c_pow

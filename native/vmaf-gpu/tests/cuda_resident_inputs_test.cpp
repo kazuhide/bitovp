@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include "model_oracle.hpp"
 #include "frame_pipeline.hpp"
 #include <cuda_runtime.h>
@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 void check(cudaError_t code) {
     if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

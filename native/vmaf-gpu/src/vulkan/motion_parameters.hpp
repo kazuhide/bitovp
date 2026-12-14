@@ -16,7 +16,7 @@
 #pragma once
 #include "cambi_parameters.hpp"
 
-namespace bitovp::gpu::vulkan_detail {
+namespace frame_fidelity::gpu::vulkan_detail {
 struct MotionParameters {
     ExtractorSpec spec;
     double blend_factor, blend_offset, fps_weight, maximum, previous_processed = 0;
@@ -85,4 +85,4 @@ struct MotionParameters {
         } else finalize(count - 1u, false, output);
     }
 };
-} // namespace bitovp::gpu::vulkan_detail
+} // namespace frame_fidelity::gpu::vulkan_detail

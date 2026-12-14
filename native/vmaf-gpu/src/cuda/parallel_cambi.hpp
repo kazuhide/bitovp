@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include <cuda_runtime.h>
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 // Inputs are already-resident planar CUDA samples on the supplied stream.
 // Only scalar settings and five pooled scale scores cross the host boundary.
 class CudaParallelCambi {

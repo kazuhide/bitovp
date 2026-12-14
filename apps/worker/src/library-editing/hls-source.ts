@@ -625,8 +625,8 @@ export async function prepareHlsEditingSource(input: {
 			if (audioStreams.length !== 1 || audioStreams[0]?.codec_type !== "audio")
 				unsupported();
 		}
-		const videoStartPts = stream[0]?.start_pts,
-			base = /^(\d+)\/(\d+)$/.exec(String(stream[0]?.time_base));
+		let videoStartPts = stream[0]?.start_pts;
+		const base = /^(\d+)\/(\d+)$/.exec(String(stream[0]?.time_base));
 		if (
 			typeof videoStartPts !== "number" ||
 			!Number.isSafeInteger(videoStartPts) ||
@@ -642,6 +642,47 @@ export async function prepareHlsEditingSource(input: {
 			den < 1
 		)
 			unsupported();
+		if (muxedAudio.length) {
+			// HLS can report the earliest audio PTS as the start of every stream.
+			// Measure the first video frame and shift both tracks by the same amount.
+			const first = await runMediaProcess(
+				input.ffprobePath ?? "ffprobe",
+				[
+					"-v",
+					"error",
+					...hlsInput(video),
+					"-select_streams",
+					"v:0",
+					"-read_intervals",
+					"%+#1",
+					"-show_entries",
+					"stream=time_base:frame=pts",
+					"-of",
+					"json",
+				],
+				{ signal, timeoutMs: remaining() },
+			);
+			if (first.stderr.trim())
+				throw new MediaOperationError("SOURCE_INCOMPLETE");
+			const probe = JSON.parse(first.stdout) as {
+				streams?: { time_base?: unknown }[];
+				frames?: { pts?: unknown }[];
+			} | null;
+			if (
+				!Array.isArray(probe?.streams) ||
+				probe.streams.length !== 1 ||
+				probe.streams[0]?.time_base !== stream[0]?.time_base ||
+				!Array.isArray(probe.frames) ||
+				probe.frames.length !== 1
+			)
+				unsupported();
+			videoStartPts = probe.frames[0]?.pts;
+			if (
+				typeof videoStartPts !== "number" ||
+				!Number.isSafeInteger(videoStartPts)
+			)
+				unsupported();
+		}
 		const numerator = BigInt(videoStartPts) * BigInt(num),
 			absolute = numerator < 0n ? -numerator : numerator,
 			units = (absolute * 1000000000n + BigInt(den) / 2n) / BigInt(den),

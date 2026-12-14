@@ -5,7 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 
-using namespace bitovp::gpu::supervisor;
+using namespace frame_fidelity::gpu::supervisor;
 namespace {
 void require(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 void rejects(const std::function<void()> &operation) {
@@ -13,7 +13,7 @@ void rejects(const std::function<void()> &operation) {
     throw std::runtime_error("Invalid supervisor input was accepted");
 }
 Options options(std::vector<std::string> args) {
-    args.insert(args.begin(), "bitovp-vmaf-supervisor");
+    args.insert(args.begin(), "frame-fidelity-supervisor");
     std::vector<char *> argv;
     for (auto &arg : args) argv.push_back(arg.data());
     return parse(int(argv.size()), argv.data());
@@ -54,7 +54,7 @@ int main() {
         rejects([&] { deadline(std::to_string(UINT64_MAX), UINT64_MAX - 1, 15000, 0); });
         // Simulate suspend advancing boot time beyond a previously issued deadline.
         rejects([&] { deadline(std::to_string(now + window), now + window + 1, 15000, 0); });
-        require(identity(std::string(64, 'a')) == "bitovp-vmaf-supervisor-v1-clock=boottime-source=" + std::string(64, 'a') + "\n",
+        require(identity(std::string(64, 'a')) == "frame-fidelity-supervisor-v1-clock=boottime-source=" + std::string(64, 'a') + "\n",
                 "Companion clock/protocol/source marker changed");
 #if !defined(__linux__)
         try { companion_path(); throw std::runtime_error("Unsupported platform claimed a companion"); }

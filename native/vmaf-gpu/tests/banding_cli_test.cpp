@@ -6,10 +6,10 @@
 #include <unistd.h>
 #include <vector>
 
-using namespace bitovp::gpu::cli;
+using namespace frame_fidelity::gpu::cli;
 namespace {
 Options options(std::vector<std::string> arguments) {
-    arguments.insert(arguments.begin(), "bitovp-vmaf");
+    arguments.insert(arguments.begin(), "frame-fidelity");
     std::vector<char *> argv;
     for (auto &value : arguments) argv.push_back(value.data());
     return parse(int(argv.size()), argv.data());
@@ -19,7 +19,7 @@ void require(bool value, const char *message) {
 }
 std::string test_output() {
     return (std::filesystem::temp_directory_path() /
-        ("bitovp-native-cli-receipt-" + std::to_string(getpid()) + ".json")).string();
+        ("frame-fidelity-native-cli-receipt-" + std::to_string(getpid()) + ".json")).string();
 }
 void rejects(const std::vector<std::string> &extra) {
     std::vector<std::string> args{"--metric", "cambi", "--distorted", "target.mp4", "--output",

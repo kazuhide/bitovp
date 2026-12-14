@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::adm_row_test {
+namespace frame_fidelity::gpu::adm_row_test {
 
 // Isolate row pooling from the preceding wavelet stages. Alternating signed
 // bands have closed-form even/odd populations, so the integer oracle does not
@@ -145,4 +145,4 @@ template<class Run> unsigned cases(Run run) {
     run(wrapping, wrapping.height); ++count;
     return count;
 }
-} // namespace bitovp::gpu::adm_row_test
+} // namespace frame_fidelity::gpu::adm_row_test

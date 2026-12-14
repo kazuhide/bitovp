@@ -8,7 +8,7 @@
 #include <limits>
 #include <stdexcept>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 void official(int error, const char *operation) {

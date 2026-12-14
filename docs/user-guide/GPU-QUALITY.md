@@ -88,10 +88,17 @@ instead of choosing CPU decoding. `cpu` skips hardware discovery.
 
 ## Owned GPU scoring
 
-The optional native scorer uses owned CUDA/Vulkan feature extractors and the
+The optional `frame-fidelity` scorer uses owned CUDA/Vulkan feature extractors and the
 official Netflix libvmaf predictor. It does not require an external FFmpeg fork
 or a VMAF filter patch. Build instructions are in the
 [native scorer guide](../../native/vmaf-gpu/README.md).
+
+Install the scorer and supervisor from the same build in a new directory.
+The worker also recognizes an existing `bitovp-vmaf` pair for rollback.
+Keep the model and binary paths together when switching installations.
+A new binary identity requires fresh calibration. The command-line FFmpeg
+build and the scorer's linked libav libraries are selected separately.
+Check the resolved libraries with `ldd` before switching.
 
 Example worker settings for a Linux native installation:
 
@@ -99,8 +106,8 @@ Example worker settings for a Linux native installation:
 VMAF_SCORING_BACKEND=cuda
 VMAF_DECODE_BACKEND=cpu
 VMAF_GPU_DEVICE=0
-VMAF_NATIVE_PATH=/opt/bitovp-vmaf/bin/bitovp-vmaf
-VMAF_MODEL_DIR=/opt/bitovp-vmaf/share/bitovp-vmaf/model
+VMAF_NATIVE_PATH=/opt/frame-fidelity/bin/frame-fidelity
+VMAF_MODEL_DIR=/opt/frame-fidelity/share/frame-fidelity/model
 ```
 
 Explicit GUI choices override `VMAF_SCORING_BACKEND`, `VMAF_DECODE_BACKEND` and
@@ -316,8 +323,8 @@ without the native pair retain the existing local execution policy.
 The native scorer can inspect a GPU without opening a video or loading a model:
 
 ```sh
-/opt/bitovp-vmaf/bin/bitovp-vmaf --device-info --backend cuda
-/opt/bitovp-vmaf/bin/bitovp-vmaf --device-info --backend vulkan --vendor amd
+/opt/frame-fidelity/bin/frame-fidelity --device-info --backend cuda
+/opt/frame-fidelity/bin/frame-fidelity --device-info --backend vulkan --vendor amd
 ```
 
 The JSON identifies the selected GPU, driver, native build, and supported frame
@@ -336,7 +343,7 @@ value does not guarantee better performance. Compare complete-process time and
 memory on the same files before increasing it, especially when other
 measurements share the GPU. CPU scoring accepts only `1`.
 
-The Linux build installs `bitovp-vmaf-supervisor` beside the scorer. Keep the
+The Linux build installs `frame-fidelity-supervisor` beside the scorer. Keep the
 matching pair together when copying or updating an installation. The
 `--device-info` result reports whether the matching companion is available and
 includes its binary hash. The scorer's internal `--supervise` mode lets a VMAF

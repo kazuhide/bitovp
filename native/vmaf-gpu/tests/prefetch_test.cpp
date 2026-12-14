@@ -32,7 +32,7 @@ public:
 };
 void ordered_end() {
     unsigned reads = 0;
-    bitovp::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> {
+    frame_fidelity::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> {
         const auto index = reads++;
         if (index == 100) return std::nullopt;
         return index;
@@ -50,7 +50,7 @@ void ordered_end() {
 void frame_limit() {
     for (unsigned limit : {1u, 2u, 7u}) {
         unsigned reads = 0;
-        bitovp::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> { return reads++; }, limit);
+        frame_fidelity::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> { return reads++; }, limit);
         unsigned count = 0;
         for (;;) {
             auto value = reader.next();
@@ -79,7 +79,7 @@ void bounded_ownership() {
     unsigned reads = 0;
     Gate second;
     {
-        bitovp::gpu::Prefetch<std::shared_ptr<Owned>> reader([&]() -> std::optional<std::shared_ptr<Owned>> {
+        frame_fidelity::gpu::Prefetch<std::shared_ptr<Owned>> reader([&]() -> std::optional<std::shared_ptr<Owned>> {
             auto value = std::make_shared<Owned>(track, reads++);
             if (value->index == 1) second.open();
             return value;
@@ -98,7 +98,7 @@ void bounded_ownership() {
 }
 void producer_error() {
     unsigned reads = 0;
-    bitovp::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> {
+    frame_fidelity::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> {
         if (reads++ == 0) return 42;
         throw std::runtime_error("decoder failure");
     });
@@ -117,7 +117,7 @@ void consumer_error() {
     bool caught = false;
     try {
         unsigned reads = 0;
-        bitovp::gpu::Prefetch<std::shared_ptr<Owned>> reader([&]() -> std::optional<std::shared_ptr<Owned>> {
+        frame_fidelity::gpu::Prefetch<std::shared_ptr<Owned>> reader([&]() -> std::optional<std::shared_ptr<Owned>> {
             return std::make_shared<Owned>(track, reads++);
         });
         auto value = reader.next();
@@ -130,7 +130,7 @@ void consumer_error() {
 }
 void cancellation() {
     Gate entered, release;
-    bitovp::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> {
+    frame_fidelity::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> {
         entered.open(); release.wait(); return 1;
     });
     entered.wait();
@@ -152,7 +152,7 @@ void discard_queued() {
     Track track;
     Gate created;
     {
-        bitovp::gpu::Prefetch<std::shared_ptr<Owned>> reader([&]() -> std::optional<std::shared_ptr<Owned>> {
+        frame_fidelity::gpu::Prefetch<std::shared_ptr<Owned>> reader([&]() -> std::optional<std::shared_ptr<Owned>> {
             auto value = std::make_shared<Owned>(track, 0);
             created.open(); return value;
         }, 1);
@@ -164,7 +164,7 @@ void discard_queued() {
 }
 void empty_input() {
     unsigned reads = 0;
-    bitovp::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> { ++reads; return std::nullopt; });
+    frame_fidelity::gpu::Prefetch<unsigned> reader([&]() -> std::optional<unsigned> { ++reads; return std::nullopt; });
     require(!reader.next(), "Empty input produced a value");
     reader.stop();
     require(reads == 1, "Empty input was read repeatedly");

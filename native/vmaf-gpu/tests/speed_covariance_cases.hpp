@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::speed_covariance_test {
+namespace frame_fidelity::gpu::speed_covariance_test {
 inline std::uint32_t bits(float value) {
     std::uint32_t result;
     std::memcpy(&result, &value, sizeof(result));
@@ -110,4 +110,4 @@ template <typename Runner> unsigned cases(Runner run) {
             }
     return count;
 }
-} // namespace bitovp::gpu::speed_covariance_test
+} // namespace frame_fidelity::gpu::speed_covariance_test

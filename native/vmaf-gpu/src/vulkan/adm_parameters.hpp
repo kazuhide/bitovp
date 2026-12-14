@@ -15,7 +15,7 @@
 // 74f930d17de8c58e7c2ce55e2b897b0030ebd8ef:
 // integer_adm.c/.h and barten_csf_tools.h. No image samples are computed here.
 #pragma once
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -23,7 +23,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace bitovp::gpu::vulkan_detail {
+namespace frame_fidelity::gpu::vulkan_detail {
 struct AdmPass {
     std::array<std::uint32_t, 8> push{};
     std::uint32_t groups_x = 1, groups_y = 1;

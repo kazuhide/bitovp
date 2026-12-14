@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace bitovp::gpu::scalar_cuda { using FILE = void; }
+namespace frame_fidelity::gpu::scalar_cuda { using FILE = void; }
 #include "generated/adm.cuh"
 #undef div_lookup
 #include "generated/cambi.cuh"
@@ -24,7 +24,7 @@ namespace bitovp::gpu::scalar_cuda { using FILE = void; }
 #undef fabs
 #undef pow
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 namespace {
 using namespace scalar_cuda;
 
@@ -271,4 +271,4 @@ std::vector<FeatureScore> CudaScalarFeatures::extract(std::uint64_t index,
     }
     return output;
 }
-} // namespace bitovp::gpu
+} // namespace frame_fidelity::gpu

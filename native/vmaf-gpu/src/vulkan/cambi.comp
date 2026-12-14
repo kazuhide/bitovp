@@ -45,14 +45,14 @@ bool derivative(uint x, uint y) {
     return (x + 1u == parameters.width || value == image(x + 1u, y)) &&
            (y + 1u == parameters.height || value == image(x, y + 1u));
 }
-#ifdef BITOVP_CAMBI_SCORE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_SCORE_PIPELINE
 // Specialize only the contrast range used by this extractor configuration.
 // A dedicated score pipeline has no radix/pooling shared-memory allocation.
 layout(constant_id = 0) const uint score_contrasts = 32u;
 #else
 const uint score_contrasts = 32u;
 #endif
-#ifdef BITOVP_CAMBI_TILE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_TILE_PIPELINE
 // Only the configured window is allocated. A 17-pixel window needs 4 KiB;
 // the largest qualified 65-pixel window needs 25 KiB, including its halo.
 layout(constant_id = 1) const uint score_window = 65u;
@@ -92,7 +92,7 @@ void calculate_score(uint x, uint y, uint pixel) {
     precise float result = 0.0;
     if (words[parameters.source_mask + pixel] != 0u) {
         uint raw = image(x, y);
-#ifdef BITOVP_CAMBI_SCORE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_SCORE_PIPELINE
         const uint differences = score_contrasts;
 #else
         uint differences = words[8];
@@ -110,7 +110,7 @@ void calculate_score(uint x, uint y, uint pixel) {
         uint p0 = 0u;
         uint positives[score_contrasts], negatives[score_contrasts];
         for (uint d = 0u; d < differences; ++d) { positives[d] = 0u; negatives[d] = 0u; }
-#ifdef BITOVP_CAMBI_TILE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_TILE_PIPELINE
         int radius = int(score_window >> 1u);
         ivec2 tile_origin = ivec2(gl_WorkGroupID.xy * 16u) - ivec2(radius);
 #else
@@ -118,7 +118,7 @@ void calculate_score(uint x, uint y, uint pixel) {
 #endif
         for (int yy = max(0, int(y) - radius); yy <= min(int(parameters.height) - 1, int(y) + radius); ++yy) {
             for (int xx = max(0, int(x) - radius); xx <= min(int(parameters.width) - 1, int(x) + radius); ++xx) {
-#ifdef BITOVP_CAMBI_TILE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_TILE_PIPELINE
                 uint packed = score_tile[uint(yy - tile_origin.y) * tile_pitch + uint(xx - tile_origin.x)];
                 if ((packed & 65536u) == 0u) continue;
                 uint v = packed & 65535u;
@@ -149,7 +149,7 @@ void calculate_score(uint x, uint y, uint pixel) {
     words[words[20] + pixel] = floatBitsToUint(result);
 }
 
-#ifndef BITOVP_CAMBI_SCORE_PIPELINE
+#ifndef FRAME_FIDELITY_CAMBI_SCORE_PIPELINE
 // CAMBI c-values are finite nonnegative binary32 numbers, so their unsigned
 // bit patterns have the same order. Four eight-bit radix steps find the exact
 // kth-largest threshold without rearranging or copying the image workspace.
@@ -262,9 +262,9 @@ void pool_finish() {
 }
 #endif
 void main() {
-#ifdef BITOVP_CAMBI_SCORE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_SCORE_PIPELINE
     if (parameters.mode != 5u) return;
-#ifdef BITOVP_CAMBI_TILE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_TILE_PIPELINE
     // A whole workgroup shares this guard. Its first output must be in range
     // before the tile load uses that sample as its anchor.
     if (any(greaterThanEqual(gl_WorkGroupID.xy * 16u, uvec2(parameters.width, parameters.height)))) return;
@@ -273,7 +273,7 @@ void main() {
     uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
     if (x >= parameters.width || y >= parameters.height) return;
     uint pixel = y * parameters.width + x;
-#ifdef BITOVP_CAMBI_TILE_PIPELINE
+#ifdef FRAME_FIDELITY_CAMBI_TILE_PIPELINE
     // Every active center and every active sample in its clipped window is
     // in the loaded halo. When all equal the anchor, no contrast can score.
     if (tile_has_contrast == 0u) {

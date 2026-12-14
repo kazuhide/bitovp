@@ -111,6 +111,7 @@ export function buildFileQcFilterGraph(
 	rules: FileQcGraphRules,
 	scratchDir: string,
 	filterInstanceSuffix?: string,
+	ffmpegVersion?: string,
 ) {
 	const cwd = requireAbsoluteFileQcPath(scratchDir);
 	assertFileQcFilterInstanceSuffix(filterInstanceSuffix);
@@ -218,7 +219,12 @@ export function buildFileQcFilterGraph(
 				rules.minimumFreezeMs,
 				DEFAULT_MINIMUM_FREEZE_MS,
 			);
-			branches.push(`[vtap]bitovp_active_area@${instance}[vcrop]`);
+			// The previous native pair can serve this Worker during rollout and rollback.
+			const areaFilter =
+				ffmpegVersion === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1"
+					? "bitovp_active_area"
+					: "activeareadetect";
+			branches.push(`[vtap]${areaFilter}@${instance}[vcrop]`);
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(
@@ -328,6 +334,7 @@ export function buildFileQcCommand(options: {
 	threads?: number;
 	rules?: FileQcGraphRules;
 	filterInstanceSuffix?: string;
+	ffmpegVersion?: string;
 }) {
 	const inputPath = requireAbsoluteFileQcPath(options.inputPath);
 	const threads = options.threads ?? 1;
@@ -339,6 +346,7 @@ export function buildFileQcCommand(options: {
 		options.rules ?? {},
 		options.scratchDir,
 		options.filterInstanceSuffix,
+		options.ffmpegVersion,
 	);
 	return {
 		...graph,

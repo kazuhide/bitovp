@@ -132,7 +132,7 @@ COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/
 ### File QC active-picture estimation
 
 `docker/ffmpeg-active-area.patch` adds the MIT-licensed
-`bitovp_active_area` filter. Its estimator, sampling logic and synthetic
+`activeareadetect` filter. Its estimator, sampling logic and synthetic
 fixtures were written independently without consulting the GPL filter
 implementation. The FFmpeg wrapper uses the standard filter and frame
 interfaces. Full scans share one decode with the other measurements.
@@ -183,11 +183,19 @@ with representative assets on each deployment platform.
 
 ### Running the build
 
-Building the worker image runs these stages. This command builds the programs
-alone into a new directory:
+The standalone package is named `ffmpeg-quality-build`. This export target
+inherits the worker's `ffmpeg` stage and sets its image title. Both targets
+produce the same files. Existing installers can keep using `--target ffmpeg`.
+
+```dockerfile
+FROM ffmpeg AS ffmpeg-quality-build
+LABEL org.opencontainers.image.title="ffmpeg-quality-build"
+```
+
+To export the programs and licenses to a new directory, run
 
 ```bash
-docker build --file Dockerfile --target ffmpeg --output type=local,dest=<new directory> .
+docker build --file Dockerfile --target ffmpeg-quality-build --output type=local,dest=./ffmpeg-quality-build .
 ```
 
 The directory then holds `bin/ffmpeg`, `bin/ffprobe` and `share/licenses/`.
@@ -562,7 +570,7 @@ programs when building for distribution.
 |---|---|
 | `ffmpeg-hdr-colorimetry.patch` | `885087d5856cedb1079358bdf241733ca50288bda27f94f389b5a8b1b0eb1c3e` |
 | `ffmpeg-file-qc.patch` | `5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2` |
-| `ffmpeg-active-area.patch` | `1a118d124b7e88916567f61ff1e8935e29cbc124c8974bcb1a7ce9707cdf1f2f` |
+| `ffmpeg-active-area.patch` | `e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45` |
 
 ## Toolchain
 
@@ -1600,7 +1608,7 @@ RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
   && cd /src/ffmpeg \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
-ARG FFMPEG_ACTIVE_AREA_SHA256="1a118d124b7e88916567f61ff1e8935e29cbc124c8974bcb1a7ce9707cdf1f2f"
+ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"
 RUN --network=none cd ffmpeg \
   && printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
@@ -1814,7 +1822,7 @@ RUN --network=none set -eu; \
   /out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
   /out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
   for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
-  for filter in bitovp_active_area libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+  for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
   ! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 ```
 
@@ -2317,7 +2325,7 @@ The section "Verification record" holds the later comparison on a real GPU.
 ## Verification record
 
 The current shared build checks both programs' licence output and linkage.
-It requires `h264_nvenc`, `h264_vaapi`, `bitovp_active_area`, `libvmaf` and
+It requires `h264_nvenc`, `h264_vaapi`, `activeareadetect`, `libvmaf` and
 `zscale` and rejects the external x264 and x265 encoders and GPL crop
 detection. The checks establish compiled capabilities. Hardware execution
 also requires a run on a host with a supported driver and device.
@@ -2333,7 +2341,7 @@ look for libvmaf and SRT in the configuration and for the `libvmaf` filter:
 ```dockerfile
   && /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
   && /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
-  && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' bitovp_active_area ' \
+  && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' activeareadetect ' \
   && /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
   && /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \
   && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \
@@ -3039,7 +3047,7 @@ seven encodes above, and a reference of 1920x1080 with encodes of 640x360 to
 
 The scorer ended a refusal with status 1 and one line, which names no limit:
 
-| Line after `bitovp-vmaf: ` | Refusals | What was too small |
+| Line after the scorer name and colon | Refusals | What was too small |
 |---|---|---|
 | `input is too small or too large for official SpEED chroma blocks` | 20 | the pictures, for SpEED |
 | `invalid Vulkan CAMBI encoding geometry` | 11 | the pictures or the encode: both sides below 216 |
@@ -3122,7 +3130,7 @@ same two files, both with four libvmaf threads:
 ffmpeg -threads 2 -i <encode> -threads 2 -i <reference> -filter_complex \
   "[0:v]scale=<W>:<H>:flags=bicubic,fps=24,settb=AVTB,setpts=N/FRAME_RATE/TB[dist];[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[ref];[dist][ref]libvmaf=model=path=<model>:log_path=<log>:log_fmt=json:n_threads=4[out]" \
   -map "[out]" -f null -
-bitovp-vmaf --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
+frame-fidelity --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
   --backend cpu --bit-depth <8 or 10> --width <W> --height <H> --threads 4 --decode-threads 2
 ```
 

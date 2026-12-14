@@ -126,7 +126,7 @@ public:
             layout_info.pushConstantRangeCount = 1; layout_info.pPushConstantRanges = &push;
             check(vkCreatePipelineLayout(device, &layout_info, nullptr, &layout), "create test layout");
             VkShaderModuleCreateInfo shader_info{}; shader_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-            shader_info.codeSize = sizeof(bitovp_vulkan_adm_row_spv); shader_info.pCode = bitovp_vulkan_adm_row_spv;
+            shader_info.codeSize = sizeof(frame_fidelity_vulkan_adm_row_spv); shader_info.pCode = frame_fidelity_vulkan_adm_row_spv;
             VkShaderModule shader = VK_NULL_HANDLE;
             check(vkCreateShaderModule(device, &shader_info, nullptr, &shader), "create actual ADM shader");
             VkComputePipelineCreateInfo pipeline_info{}; pipeline_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -155,7 +155,7 @@ public:
     Harness(const Harness &) = delete;
     Harness &operator=(const Harness &) = delete;
 
-    void run(const bitovp::gpu::adm_row_test::Fixture &original, unsigned rows) {
+    void run(const frame_fidelity::gpu::adm_row_test::Fixture &original, unsigned rows) {
         auto fixture = original;
         // The independent row oracle retains the original six masking bands.
         // Pack their contributions for the Vulkan shader's compact two-map
@@ -206,7 +206,7 @@ int main(int argc, char **argv) {
         if (argc > 3) throw std::invalid_argument("Usage: vulkan_adm_rows_test [device-index] [vendor-id]");
         Harness harness(argc > 1 ? std::stoi(argv[1]) : -1,
                         argc > 2 ? std::stoul(argv[2], nullptr, 0) : 0x1002);
-        const auto count = bitovp::gpu::adm_row_test::cases([&](const auto &fixture, unsigned rows) {
+        const auto count = frame_fidelity::gpu::adm_row_test::cases([&](const auto &fixture, unsigned rows) {
             harness.run(fixture, rows);
         });
         std::cout << "PASS Vulkan exact integer ADM rows: " << count << " tail/crop/rounding/ownership cases\n";

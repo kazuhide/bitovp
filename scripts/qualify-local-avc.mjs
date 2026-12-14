@@ -123,7 +123,12 @@ assert.doesNotMatch(encoders, /\blibx26[45]/);
 assert(encoders.includes(` ${hardware.encoder} `));
 const filters = String(run(ffmpeg, ["-filters"]));
 assert.doesNotMatch(filters, /\bcropdetect\b/);
-for (const filter of ["libvmaf", "zscale", "bitovp_active_area"])
+// Permit startup against the previous native pair during rollout and rollback.
+const activeArea =
+	runtime && revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1"
+		? "bitovp_active_area"
+		: "activeareadetect";
+for (const filter of ["libvmaf", "zscale", activeArea])
 	assert(filters.includes(` ${filter} `));
 
 if (!runtime) {

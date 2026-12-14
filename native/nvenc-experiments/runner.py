@@ -701,7 +701,7 @@ def discover_vmaf_v1(index, gpu_uuid, driver_version, supported_codecs):
     try:
         if optional_stage_timeout(8, VMAF_V1_PROBE_RECEIPT_MARGIN_SECONDS) <= 0:
             return None
-        tool = executable("VMAF_NATIVE_PATH", "bitovp-vmaf")
+        tool = executable("VMAF_NATIVE_PATH", "frame-fidelity")
         identity = runtime_tool_identity(tool)
         binary_sha = sha256_file(tool, identity)
         model = read_file(

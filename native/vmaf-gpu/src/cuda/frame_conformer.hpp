@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 // Converts resident NV12/P010 surfaces to resident planar 4:2:0. Dimensions
 // remain unchanged. Input ownership stays with FFmpeg; output lives until the
 // next conversion or destruction of this object.

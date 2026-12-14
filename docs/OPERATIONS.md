@@ -580,9 +580,15 @@ and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
 Both tools report `n9.1-0-g74e4393595-fileqc15-lgpl1`. Check that
-`ffmpeg -filters` lists `bitovp_active_area`. For HDR, run the
+`ffmpeg -filters` lists `activeareadetect`. For HDR, run the
 [HDR proof](FFMPEG-BUILD.md#isolated-hdr-qc-runtime) against the same build.
-Install the pair before updating a native worker. The development installer
+Stage the pair in a separate directory before updating a native worker.
+For a rolling upgrade from `n8.1.3-34-ga35157abb9-fileqc14-lgpl1`, deploy
+the compatible worker first. Only that previous build uses the legacy
+`bitovp_active_area` filter. Drain jobs before switching both executable
+paths and restarting the services. Run `node scripts/qualify-local-avc.mjs
+--check-runtime` in the service environment. For a rollback, restore the
+previous pair before reverting the worker. The development installer
 expects the pair under `/opt/bitovp/ffmpeg/bin` unless its integration settings
 override both paths. Check the selected GPU with [Local AVC](LOCAL-AVC.md).
 Compile `docker/file-qc-mediainfo.c` with its pinned MediaInfo library.

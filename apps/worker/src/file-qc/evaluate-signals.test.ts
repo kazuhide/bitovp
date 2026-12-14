@@ -77,7 +77,7 @@ describe("File QC measured report", () => {
 	it("binds normalized CROP samples to the summary before compression", async () => {
 		const parser = measuredParser({ requireActiveArea: true });
 		parser.writeStderr(
-			"[bitovp_active_area@v0 @ 0x111] [info] active=unknown reason=signal\n[bitovp_active_area@v0 @ 0x111] [info] pts:25 tb=1/25 size=160x96 active=160:64:0:16\n",
+			"[activeareadetect@v0 @ 0x111] [info] active=unknown reason=signal\n[activeareadetect@v0 @ 0x111] [info] pts:25 tb=1/25 size=160x96 active=160:64:0:16\n",
 		);
 		const analysis = parser.finish();
 		const report = await evaluate({ analysis });

@@ -280,7 +280,7 @@ const CONTEXT_LOG = new RegExp(
 	"u",
 );
 const NAMED_FILTER =
-	/^(idet|blackdetect|freezedetect|bitovp_active_area|silencedetect|astats|ebur128|metadata|ametadata|ashowinfo|tpad)@([avp][0-9]+)(?:_([0-9a-f]{32}))? @ (0x[0-9a-f]+)$/iu;
+	/^(idet|blackdetect|freezedetect|activeareadetect|bitovp_active_area|silencedetect|astats|ebur128|metadata|ametadata|ashowinfo|tpad)@([avp][0-9]+)(?:_([0-9a-f]{32}))? @ (0x[0-9a-f]+)$/iu;
 const REPEATED_FIELDS =
 	/^Repeated Fields:\s+Neither:\s*(\d+)\s+Top:\s*(\d+)\s+Bottom:\s*(\d+)$/u;
 const MULTI_FRAME_FIELDS =
@@ -1399,6 +1399,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				}
 				break;
 			}
+			case "activeareadetect":
 			case "bitovp_active_area": {
 				track.activeArea ??= {
 					version: 1,

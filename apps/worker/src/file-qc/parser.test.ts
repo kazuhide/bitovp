@@ -743,7 +743,10 @@ describe("streaming File QC observations", () => {
 		expect(result.video[0]).toMatchObject({ openFreezeAtMs: 500, freeze: [] });
 	});
 
-	it("accepts only the bound active-area observations and checks rational EOF across clocks", () => {
+	it.each([
+		"activeareadetect",
+		"bitovp_active_area",
+	])("accepts only bound %s observations and checks rational EOF across clocks", (filter) => {
 		const suffix = "12".repeat(16);
 		const parser = createFileQcParser({
 			...tracks,
@@ -751,15 +754,12 @@ describe("streaming File QC observations", () => {
 			requireExactVideoEnd: true,
 			requireActiveArea: true,
 		});
-		const tag = `bitovp_active_area@v0_${suffix}`;
+		const tag = `${filter}@v0_${suffix}`;
 		parser.writeStderr(
 			[
+				row(`${filter}@v0`, "pts:1 tb=1/1000 size=160x96 active=160:96:0:0"),
 				row(
-					"bitovp_active_area@v0",
-					"pts:1 tb=1/1000 size=160x96 active=160:96:0:0",
-				),
-				row(
-					`bitovp_active_area@v0_${"34".repeat(16)}`,
+					`${filter}@v0_${"34".repeat(16)}`,
 					"pts:2 tb=1/1000 size=160x96 active=160:96:0:0",
 				),
 				row(tag, "active=unknown reason=signal"),
@@ -793,7 +793,7 @@ describe("streaming File QC observations", () => {
 			"pts:9223372036854775808 tb=1/1000 size=160x96 active=160:96:0:0",
 		]) {
 			const parser = createFileQcParser({ ...tracks, requireActiveArea: true });
-			if (line) parser.writeStderr(row("bitovp_active_area@v0", line));
+			if (line) parser.writeStderr(row("activeareadetect@v0", line));
 			const result = parser.finish();
 			expect(result.completed).toBe(false);
 			expect(result.video[0]?.cropSamples).toEqual([]);
@@ -805,7 +805,7 @@ describe("streaming File QC observations", () => {
 		const parser = createFileQcParser({ ...tracks, requireActiveArea: true });
 		parser.writeStderr(
 			row(
-				"bitovp_active_area@v0",
+				"activeareadetect@v0",
 				"pts:10 tb=1/25 size=160x96 active=160:64:0:16",
 			) +
 				"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x22] [warning] File QC video presentation unverified: stream=0\n",
@@ -820,23 +820,23 @@ describe("streaming File QC observations", () => {
 		parser.writeStderr(
 			[
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:1 tb=1/10 size=160x90 active=160:90:0:0",
 				),
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:7 tb=1/10 size=160x90 active=144:80:8:6",
 				),
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:3 tb=1/10 size=160x90 active=128:72:16:10",
 				),
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:12 tb=1/10 size=160x90 active=144:80:8:6",
 				),
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:21 tb=1/10 size=160x90 active=144:80:8:6",
 				),
 				row(
@@ -875,15 +875,15 @@ describe("streaming File QC observations", () => {
 		});
 		parser.writeStderr(
 			row(
-				"bitovp_active_area@v0",
+				"activeareadetect@v0",
 				"pts:7000 tb=1/1000 size=160x90 active=160:90:0:0",
 			) +
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:9000 tb=1/1000 size=160x90 active=144:80:8:6",
 				) +
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:10000 tb=1/1000 size=160x90 active=128:72:16:10",
 				) +
 				row("ebur128@a1", "t:7.5 M:-20.0 S:-21.0 I:-22.0 LUFS") +
@@ -921,11 +921,11 @@ describe("streaming File QC observations", () => {
 		});
 		parser.writeStderr(
 			row(
-				"bitovp_active_area@v0",
+				"activeareadetect@v0",
 				"pts:10006 tb=1/10000 size=160x90 active=144:80:8:6",
 			) +
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:10009 tb=1/10000 size=160x90 active=128:72:16:10",
 				) +
 				row("tpad@v0", "Decoded video frame end: pts=10009 tb=1/10000"),
@@ -946,11 +946,11 @@ describe("streaming File QC observations", () => {
 			});
 			parser.writeStderr(
 				row(
-					"bitovp_active_area@v0",
+					"activeareadetect@v0",
 					"pts:7000 tb=1/1000 size=160x90 active=160:90:0:0",
 				) +
 					row(
-						"bitovp_active_area@v0",
+						"activeareadetect@v0",
 						"pts:9000 tb=1/1000 size=160x90 active=144:80:8:6",
 					),
 			);

@@ -60,15 +60,24 @@ export async function prepareNativeModel(
 	return { modelSha256: actual };
 }
 
-export function nativeSourceFromVersion(stdout: string): string {
+// Keep the old installation usable through a rolling upgrade or rollback.
+// Only a recognized version banner can select a supervisor and diagnostic prefix.
+export const NATIVE_SCORERS = ["frame-fidelity", "bitovp-vmaf"] as const;
+
+export function nativeIdentityFromVersion(stdout: string) {
 	const version =
-		/^bitovp-vmaf 0\.1 owned CUDA\/Vulkan; official=([a-f0-9]{40}); source=([a-f0-9]{64})\s*$/.exec(
+		/^(\S+) 0\.1 owned CUDA\/Vulkan; official=([a-f0-9]{40}); source=([a-f0-9]{64})\s*$/.exec(
 			stdout,
 		);
-	const source = version?.[2];
-	if (!version || version[1] !== NATIVE_OFFICIAL_REVISION || !source)
+	const name = NATIVE_SCORERS.find((candidate) => candidate === version?.[1]);
+	const sourceSha256 = version?.[3];
+	if (!name || version?.[2] !== NATIVE_OFFICIAL_REVISION || !sourceSha256)
 		throw new Error("NATIVE_BINARY_REVISION_MISMATCH");
-	return source;
+	return { name, sourceSha256 };
+}
+
+export function nativeSourceFromVersion(stdout: string): string {
+	return nativeIdentityFromVersion(stdout).sourceSha256;
 }
 
 export type NativeExpected = {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include <cuda_runtime.h>
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 // Private device-only feature engine. Picture pointers passed to extract() are
 // CUDA device pointers owned by CudaBackend, never host pixel-processing inputs.
 class CudaScalarFeatures {

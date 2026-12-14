@@ -6,14 +6,14 @@ This is additive: existing VMAF arguments, --version and --device-info remain un
 
 Capability discovery (no input/device initialization):
 ```
-bitovp-vmaf --capabilities
+frame-fidelity --capabilities
 ```
 
 Standalone analysis:
 ```
-bitovp-vmaf --metric cambi --distorted PATH --output NEW_PATH --backend cpu --threads 2 --decode-threads 2
-bitovp-vmaf --metric cambi --distorted PATH --output NEW_PATH --backend cuda --vendor nvidia --device 0 --threads 2 --decode-threads 2 --verify-cpu
-bitovp-vmaf --metric cambi --distorted PATH --output NEW_PATH --backend vulkan --vendor amd --device 0 --threads 2 --decode-threads 2 --verify-cpu
+frame-fidelity --metric cambi --distorted PATH --output NEW_PATH --backend cpu --threads 2 --decode-threads 2
+frame-fidelity --metric cambi --distorted PATH --output NEW_PATH --backend cuda --vendor nvidia --device 0 --threads 2 --decode-threads 2 --verify-cpu
+frame-fidelity --metric cambi --distorted PATH --output NEW_PATH --backend vulkan --vendor amd --device 0 --threads 2 --decode-threads 2 --verify-cpu
 ```
 
 --backend defaults cpu. --threads/--decode-threads default 1.

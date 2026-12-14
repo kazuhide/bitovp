@@ -13,6 +13,7 @@ import {
 	nativeCalibrationTemplates,
 } from "./native-calibration-adapter";
 import { createNativeCalibrationBudget } from "./native-calibration-budget";
+import { NATIVE_SCORERS } from "./native-contract";
 import {
 	createVmafResourceLeases,
 	type ResourceLeaseRedis,
@@ -39,6 +40,10 @@ type AutomaticVmafRuntimeDependencies = {
 };
 type PreparedRunner = Awaited<ReturnType<typeof createSupervisedVmafRunner>>;
 
+function missingFile(error: unknown) {
+	return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
 /** Explicit native callers keep lazy initialization and receive native failures. */
 export function createAutomaticVmafRuntime(
 	deps: AutomaticVmafRuntimeDependencies,
@@ -55,18 +60,27 @@ export async function createAvailableAutomaticVmafRuntime(
 	let pairPresent = false;
 	try {
 		const executable = await resolveNativeExecutable(deps.nativePath);
-		await access(join(dirname(executable), "bitovp-vmaf-supervisor"));
-		pairPresent = true;
+		// Avoid executing an unpaired optional binary. The version banner below
+		// decides which companion must match, even when both are installed.
+		for (const name of NATIVE_SCORERS) {
+			try {
+				await access(join(dirname(executable), `${name}-supervisor`));
+				pairPresent = true;
+				break;
+			} catch (error) {
+				if (!missingFile(error)) throw error;
+			}
+		}
+		if (!pairPresent) throw new Error("NATIVE_EXECUTABLE_UNAVAILABLE");
 		prepared = await createSupervisedVmafRunner(
-			{ runner: deps.runner, nativePath: deps.nativePath },
+			{ runner: deps.runner, nativePath: executable },
 			AbortSignal.timeout(10_000),
 		);
 	} catch (error) {
 		const unavailable =
 			!pairPresent &&
 			error instanceof Error &&
-			(error.message === "NATIVE_EXECUTABLE_UNAVAILABLE" ||
-				("code" in error && error.code === "ENOENT"));
+			(error.message === "NATIVE_EXECUTABLE_UNAVAILABLE" || missingFile(error));
 		if (!unavailable)
 			deps.onInvalid?.(
 				error instanceof Error

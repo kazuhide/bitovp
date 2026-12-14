@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #pragma once
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include "pci_bus_id.hpp"
 #include <algorithm>
 #include <iomanip>
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::protocol {
+namespace frame_fidelity::gpu::protocol {
 inline std::string quoted(const std::string &value) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
@@ -108,4 +108,4 @@ inline std::string device_info(const DeviceInfo &device, const std::string &sour
     out << '}';
     return out.str();
 }
-} // namespace bitovp::gpu::protocol
+} // namespace frame_fidelity::gpu::protocol

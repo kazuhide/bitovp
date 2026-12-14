@@ -89,6 +89,7 @@ export function createRemediationDecodedVideoReader(onFrame: () => void) {
 			return {
 				frameCount: frames,
 				allKeyFrames,
+				scanOrder: order,
 				matchesCadence(
 					expected: RemediationCadencePoint,
 					expectedOrder: Order,

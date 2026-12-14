@@ -35,7 +35,7 @@ const models = [
 	"hdr_vmaf_v1.1.8_hfr_3d0h_2160.json",
 	"hdr_vmaf_v1.1.8_hfr_1d5h_2160.json",
 ].sort();
-const version = "n8.1.3-34-ga35157abb9-hdr1";
+const version = "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
 
 function fixture() {
 	const directory = realpathSync(
@@ -144,13 +144,19 @@ function fixture() {
 	};
 }
 
-test("HDR source builds branch before SDR configuration or compilation", () => {
+test("HDR export reuses the unified media build", () => {
 	const file = readFileSync(join(ROOT, "Dockerfile"), "utf8");
 	assert.match(
 		file,
 		/FROM ffmpeg-source AS ffmpeg-build\nCOPY --from=ffmpeg-vmaf/,
 	);
-	assert.match(file, /FROM ffmpeg-source AS ffmpeg-hdr-build/);
+	assert.match(file, /FROM ffmpeg-toolchain AS ffmpeg-hdr-build/);
+	assert(
+		file.includes("COPY --from=ffmpeg /bin/ffmpeg /hdr-out/bin/ffmpeg-hdr"),
+	);
+	assert(
+		file.includes("COPY --from=ffmpeg /bin/ffprobe /hdr-out/bin/ffprobe-hdr"),
+	);
 	const source = file.slice(
 		file.indexOf("FROM ffmpeg-toolchain AS ffmpeg-source"),
 		file.indexOf("FROM ffmpeg-source AS ffmpeg-build"),
@@ -201,6 +207,28 @@ test("cold HDR cache seeds only proven outputs; every hit reruns the current pro
 		);
 		assert.deepEqual(readdirSync(f.cache), [cold.key]);
 		assert(f.notes.some((line) => /HDR native cache: status=hit/.test(line)));
+	} finally {
+		f.dispose();
+	}
+});
+
+test("HDR uses the installed worker programs and refuses any different binary", async () => {
+	const f = fixture();
+	try {
+		const shared = join(f.directory, "shared");
+		mkdirSync(join(shared, "bin"), { recursive: true });
+		for (const name of ["ffmpeg", "ffprobe"])
+			writeFileSync(join(shared, "bin", name), `fake-${name}-hdr`);
+		const cold = await f.run("cold", { shared });
+		assert(
+			f.calls
+				.find(({ binary }) => binary === "docker")
+				.args.includes(`ffmpeg=${shared}`),
+		);
+		assert.equal((await f.run("warm", { shared })).key, cold.key);
+		writeFileSync(join(shared, "bin/ffmpeg"), "different");
+		await assert.rejects(f.run("wrong", { shared }), /same programs/);
+		assert(!existsSync(join(f.directory, "wrong")));
 	} finally {
 		f.dispose();
 	}

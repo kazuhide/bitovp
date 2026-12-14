@@ -123,6 +123,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      additional_contexts:
+        worker-tools: service:worker
       args:
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
     depends_on:

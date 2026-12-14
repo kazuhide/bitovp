@@ -307,7 +307,7 @@ test("the offline image runs every real feeder, editing and reference fixture", 
 	);
 	assert(Object.values(FIXTURES).every((tests) => tests > 0));
 	assert(args.includes("BITOVP_HLS_NATIVE_OUT=/work/hls-gates"));
-	assert(args.includes("BITOVP_HLS_FFMPEG=/usr/local/bin/ffmpeg"));
+	assert(args.includes("BITOVP_HLS_FFMPEG=/opt/fixture/bin/ffmpeg"));
 	assert(args.includes("BITOVP_HLS_FFPROBE=/usr/local/bin/ffprobe"));
 	assert(args.at(-1).startsWith("sh scripts/editing-media.sh >&2 && "));
 });
@@ -1135,7 +1135,11 @@ test("the image build takes an FFmpeg that is already built in place of the Dock
 		// The image build of a run, with the run's own identity left out.
 		const build = (run) =>
 			run.builds.map((args) =>
-				args.map((argument) => argument.replace(/[a-f0-9]{32}$/, "ID")),
+				args.map((argument) =>
+					argument.endsWith("/Dockerfile.fixtures")
+						? "Dockerfile.fixtures"
+						: argument.replace(/[a-f0-9]{32}$/, "ID"),
+				),
 			);
 		const BUILD = (context) => [
 			"build",
@@ -1146,7 +1150,7 @@ test("the image build takes an FFmpeg that is already built in place of the Dock
 			"--tag",
 			"bitovp-media-ID",
 			"--file",
-			"Dockerfile",
+			"Dockerfile.fixtures",
 			".",
 		];
 		const ANNOUNCED = "Media check: building the worker image";

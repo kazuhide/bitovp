@@ -209,6 +209,8 @@ function answerNormalization(
 		}
 		return { code: 0, stdout: "", stderr: "" };
 	}
+	if (loopPath && joined.includes("-f hash"))
+		return { code: 0, stdout: `SHA256=${"c".repeat(64)}\n`, stderr: "" };
 	if (loopPath && joined.includes("-show_streams")) {
 		if (knobs.loopProbe) {
 			return knobs.loopProbe;
@@ -2874,6 +2876,9 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 			normalise?: Record<string, unknown>;
 		} | null;
 		expect(profile?.mode).toBe("normalized");
+		expect(profile).toMatchObject({
+			normalizer: { version: 2, loopSha256: "c".repeat(64) },
+		});
 		expect(profile?.frames).toBeGreaterThan(0);
 		// the pins the loop was encoded with ride in the profile, so the VMAF
 		// side can rebuild the same loop when the spool copy is gone
@@ -2979,7 +2984,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 	it("emits the refusal to Slack and the schedule note as ENGLISH, keeping the row STRUCTURED", async () => {
 		// : geometry/rate differences are now normalized away, so the
 		// refusal that still exists is the one the normalizer cannot pin — a
-		// reference profile x264 cannot produce in yuv420p.
+		// reference profile the AVC encoder cannot produce in yuv420p.
 		const s = setup({
 			session: { liveChannelRunId: RUN_ID },
 			runIngestMedia: {
@@ -3187,7 +3192,7 @@ describe("createFeederProcessor — source compatibility gate (ledger #239)", ()
 		// asked about. A rule tested through a shape the caller never
 		// constructs is not tested.
 		//
-		// The run is bound to High 10, which maps to no x264 token, so the
+		// The run is bound to High 10, which maps to no AVC token, so the
 		// transcode cannot emit `-profile:v` and the encoder WOULD see the
 		// change. Everything else is deliberately identical: geometry, frame
 		// rate and pixel format all match, so profile is the only variable and

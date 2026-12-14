@@ -91,7 +91,6 @@ export function vodInputPreparationProfile(
 		height: main.height,
 		fps: `${main.frameRate.num}/${main.frameRate.den}`,
 		frameMs: (1000 * main.frameRate.den) / main.frameRate.num,
-		crf: "12",
 		audioBitrate: "320k",
 	};
 }

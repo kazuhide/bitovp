@@ -25,6 +25,8 @@ import {
 	withLaterFailure,
 } from "./gate-report.mjs";
 
+import { fixtureDockerfile } from "./test-only/overlay.mjs";
+
 const ROOT = resolve(import.meta.dirname, "..");
 const SOCKET = "unix:///var/run/docker.sock";
 const LABEL = "io.bitovp.media-smoke";
@@ -344,7 +346,7 @@ export function containerArguments(state, source) {
 		"--env",
 		"BITOVP_HLS_NATIVE_OUT=/work/hls-gates",
 		"--env",
-		"BITOVP_HLS_FFMPEG=/usr/local/bin/ffmpeg",
+		"BITOVP_HLS_FFMPEG=/opt/fixture/bin/ffmpeg",
 		"--env",
 		"BITOVP_HLS_FFPROBE=/usr/local/bin/ffprobe",
 		"--tmpfs",
@@ -717,7 +719,7 @@ export async function runFixture(
 				"--tag",
 				resourceName(state.id),
 				"--file",
-				"Dockerfile",
+				fixtureDockerfile(directory),
 				".",
 			],
 			clean,

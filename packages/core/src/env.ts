@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AVC_ENCODERS, resolveAvcHardware } from "./local-avc";
 
 /**
  * Server-side environment. Local URLs name the restricted runtime role;
@@ -55,6 +56,8 @@ const envSchema = z.object({
 	/** ffmpeg/ffprobe binaries (P3 feeder, P4 VMAF). PATH lookup by default. */
 	FFMPEG_PATH: z.string().min(1).default("ffmpeg"),
 	FFPROBE_PATH: z.string().min(1).default("ffprobe"),
+	BITOVP_AVC_ENCODER: z.enum(AVC_ENCODERS).optional(),
+	BITOVP_VAAPI_DEVICE: z.string().optional(),
 	MEDIAINFO_PATH: z
 		.string()
 		.min(1)
@@ -182,5 +185,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 			);
 		}
 	}
+	resolveAvcHardware(parsed.data);
 	return parsed.data;
 }

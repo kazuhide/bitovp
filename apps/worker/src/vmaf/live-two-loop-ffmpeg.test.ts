@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { liveChannelPlanSchema } from "@bitovp/core";
+import { liveChannelPlanSchema, resolveAvcHardware } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import type { ObjectStorageBrowser, StorageObject } from "@bitovp/storage";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -22,6 +22,7 @@ import {
 	probeArgs,
 	sourceVideoSpan,
 } from "../feeder/command";
+import { digestNormalizedLoop } from "../feeder/loop-digest";
 import { createNodeProcessRunner } from "../feeder/process-runner";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { createLiveVmafProcessor, type LiveMetadata } from "./live-processor";
@@ -173,12 +174,12 @@ describe.skipIf(!HAVE_TOOLS)(
 		 * way (`-ignore_editlist 1 -stream_loop … -c copy`), encode it the
 		 * encoder's way, and hand the processor the feeder's profile + spool.
 		 */
-		function normalizedFixture(): {
+		async function normalizedFixture(): Promise<{
 			loop: string;
 			segDirNorm: string;
 			profile: ReturnType<typeof loopProfileFromProbe>;
 			spoolDir: string;
-		} {
+		}> {
 			const loop = join(root, "loop.mp4");
 			const probe = (path: string) =>
 				parseProbeJson(
@@ -201,7 +202,14 @@ describe.skipIf(!HAVE_TOOLS)(
 				{ stdio: ["ignore", "ignore", "pipe"] },
 			);
 			const sha = createHash("sha256").update(readFileSync(src)).digest("hex");
-			const profile = loopProfileFromProbe(probe(loop), FPS, sha, NOW);
+			const profile = loopProfileFromProbe(probe(loop), FPS, sha, NOW, {
+				version: 2,
+				encoder: resolveAvcHardware().encoder,
+				loopSha256: await digestNormalizedLoop(
+					{ runner: createNodeProcessRunner(), ffmpegPath: "ffmpeg" },
+					loop,
+				),
+			});
 			const pushed = join(root, "pushed-norm.ts");
 			execFileSync(
 				"ffmpeg",
@@ -499,7 +507,7 @@ describe.skipIf(!HAVE_TOOLS)(
 
 		for (const mode of ["spool-loop", "renormalized-source"] as const) {
 			it(`row #256 follow-up (${mode}): the normalized loop is the reference — no hole, every segment included, no drift, the profile's period confirmed by the decode`, async () => {
-				const fx = normalizedFixture();
+				const fx = await normalizedFixture();
 				const plan = liveChannelPlanSchema.parse({
 					planVersion: 1,
 					name: "live-vmaf-normalized",

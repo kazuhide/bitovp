@@ -58,7 +58,7 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-const EXPECTED_PLAIN_WORKER_SKIPS = 377;
+const EXPECTED_PLAIN_WORKER_SKIPS = 381;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -215,7 +215,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 85);
+	assert.equal(total(NATIVE_MEDIA), 89);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 3);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
@@ -466,7 +466,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 60 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 64 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -752,7 +752,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 59, required 60",
+		"  - tests passed: 63, required 64",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -2367,30 +2367,26 @@ test("the VMAF proof passes only when FFmpeg ends without an error and scores tw
 	}
 });
 
-// The native HDR runtime is deliberately a second program, not a replacement
-// for SDR FFmpeg. Only these exact additions may be outside the SDR contract;
-// the HDR source/consumer contract below checks all of them independently.
+// HDR shares the standard executables. Its models and proof remain separate.
 const hdrRuntimeLines = [
-	"COPY --from=ffmpeg-hdr /bin/ffmpeg-hdr /bin/ffprobe-hdr /opt/bitovp-hdr/bin/",
 	"RUN --network=none install -d -m 0755 /opt/bitovp-hdr/model",
 	"COPY --from=ffmpeg-hdr --chmod=0644 /model/* /opt/bitovp-hdr/model/",
-	"COPY --from=ffmpeg-hdr /share/ /opt/bitovp-hdr/share/",
-	"ENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr VMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr VMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model",
+	"COPY --from=ffmpeg-hdr /share/hdr-build-proof/ /opt/bitovp-hdr/share/hdr-build-proof/",
+	"ENV VMAF_HDR_FFMPEG_PATH=/usr/local/bin/ffmpeg VMAF_HDR_FFPROBE_PATH=/usr/local/bin/ffprobe VMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model",
 ];
-const hdrRuntimeBlock = `${hdrRuntimeLines.slice(0, -1).join("\n")}\nENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr \\\n\tVMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr \\\n\tVMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model\n`;
+const hdrRuntimeBlock = `${hdrRuntimeLines.slice(0, -1).join("\n")}\nENV VMAF_HDR_FFMPEG_PATH=/usr/local/bin/ffmpeg \\\n\tVMAF_HDR_FFPROBE_PATH=/usr/local/bin/ffprobe \\\n\tVMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model\n`;
 const hdrModelReadback =
 	"USER node\nRUN --network=none cd /opt/bitovp-hdr/model && sha256sum -c --strict hdr-vmaf-models.sha256\n";
 
 function isolatedHdrStages(dockerfile) {
 	const first = dockerfile.indexOf(
-		"FROM ffmpeg-toolchain AS ffmpeg-hdr-vmaf\n",
+		"FROM ffmpeg-toolchain AS ffmpeg-hdr-build\n",
 	);
 	const last = dockerfile.indexOf("\nFROM node:", first);
 	assert(first > 0 && last > first, "the isolated HDR stages exist once");
 	const block = dockerfile.slice(first, last);
 	assert.deepEqual(block.match(/^FROM .*$/gm), [
-		"FROM ffmpeg-toolchain AS ffmpeg-hdr-vmaf",
-		"FROM ffmpeg-source AS ffmpeg-hdr-build",
+		"FROM ffmpeg-toolchain AS ffmpeg-hdr-build",
 		"FROM scratch AS ffmpeg-hdr",
 	]);
 	return block;
@@ -2465,12 +2461,27 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		.update(readFileSync(resolve(root, patch)))
 		.digest("hex");
 	const copyPatch = `COPY ${patch} ${patchTarget}`;
+	const area = "docker/ffmpeg-active-area.patch";
+	const areaTarget = "/tmp/ffmpeg-active-area.patch";
+	const areaPin = createHash("sha256")
+		.update(readFileSync(resolve(root, area)))
+		.digest("hex");
+	const copies = [
+		copyPatch,
+		`COPY ${area} ${areaTarget}`,
+		"COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch",
+		"COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch",
+		"COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256",
+		"COPY LICENSE /out/share/licenses/bitovp/LICENSE",
+	];
 	const installPatch =
-		"RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*";
+		"RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev libdrm-dev && rm -rf /var/lib/apt/lists/* && cp /usr/lib/*/pkgconfig/libva.pc /usr/lib/*/pkgconfig/libva-drm.pc /usr/lib/*/pkgconfig/libdrm.pc /opt/ffbuild/lib/pkgconfig/";
 	const release = named.get("ffmpeg-build").lines;
 	for (const instruction of [
 		`ARG FFMPEG_FILE_QC_PATCH_SHA256="${pin}"`,
-		copyPatch,
+		`ARG FFMPEG_ACTIVE_AREA_SHA256="${areaPin}"`,
+		...copies,
+		"RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 && cd /src/ffmpeg && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch",
 		installPatch,
 	])
 		assert.equal(release.filter((line) => line === instruction).length, 1);
@@ -2478,7 +2489,9 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"RUN --network=none cd ffmpeg",
 		`printf '%s  %s\\n' "$FFMPEG_FILE_QC_PATCH_SHA256" ${patchTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
-		`printf '%s-fileqc14\\n' "$FFMPEG_VER" > VERSION`,
+		`printf '%s  %s\\n' "$FFMPEG_ACTIVE_AREA_SHA256" ${areaTarget} | sha256sum -c --strict`,
+		`patch --batch --forward -p1 --fuzz=0 < ${areaTarget}`,
+		`printf '%s-fileqc14-lgpl1\\n' "$FFMPEG_VER" > VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2528,10 +2541,6 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 					) ??
 					/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/[\w.-]+\/[\w.-]+\.tar\.gz$/.exec(
 						url,
-					) ??
-					// x264's project keeps no repository on GitHub.
-					/^https:\/\/(code\.videolan\.org\/videolan\/x264)\/-\/archive\/([a-f0-9]{40})\/x264-\2\.tar\.gz$/.exec(
-						url,
 					);
 				assert(source, url);
 				sources.push(source[1]);
@@ -2551,7 +2560,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 				assert.doesNotMatch(line, /\b(?:curl|wget|git|pip|npm|pnpm)\b/, line);
 			} else if (instruction === "COPY") {
 				// Allow the hash-checked patch in the release stage.
-				if (name === "ffmpeg-build" && line === copyPatch) continue;
+				if (name === "ffmpeg-build" && copies.includes(line)) continue;
 				const copied = /^COPY --from=(\S+) \S+ \S+$/.exec(line);
 				assert(copied && made.has(copied[1]), line);
 			} else {
@@ -2565,8 +2574,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 				assert(downloaded.has(key), `${name}: ${key} names no source`);
 	}
 	// What goes into the two programs, and the one build tool that Debian's
-	// packages do not provide: repositories on GitHub, and x264 on VideoLAN's
-	// server. A name does not show that a commit is the project's own, because
+	// packages do not provide: repositories on GitHub. A name does not show that a commit is the project's own, because
 	// GitHub also serves a commit that only a fork holds. docs/OPERATIONS.md
 	// says how to check a new commit.
 	assert.deepEqual(sources.sort(), [
@@ -2577,7 +2585,6 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"Haivision/srt",
 		"Netflix/vmaf",
 		"adah1972/libunibreak",
-		"code.videolan.org/videolan/x264",
 		"fontconfig/fontconfig",
 		"freetype/freetype",
 		"fribidi/fribidi",
@@ -2587,6 +2594,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"mesonbuild/meson",
 		"nyorain/dlg",
 		"openssl/openssl",
+		"sekrit-twc/zimg",
 		"videolan/dav1d",
 	]);
 	// Network access is limited to installing the compiler and build tools.
@@ -2615,7 +2623,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc14\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc14-lgpl1\\n' "$FFMPEG_VER" > VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(
@@ -2626,7 +2634,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		);
 
 	// What is built in besides FFmpeg's own parts: nothing that its configure
-	// finds among Debian's packages, nothing that may not be redistributed,
+	// autodetects. The system VA and DRM libraries are explicitly selected,
 	// and each library and NVIDIA interface that bitovp uses, whether or not a
 	// test of CI reaches it.
 	const configure = steps.find((line) =>
@@ -2643,7 +2651,10 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 			"--disable-debug",
 			"--disable-doc",
 			"--disable-ffplay",
-			"--enable-gpl",
+			"--disable-gpl",
+			"--disable-nonfree",
+			"--disable-libx264",
+			"--disable-libx265",
 			"--enable-version3",
 			"--enable-zlib",
 			"--enable-iconv",
@@ -2655,7 +2666,9 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 			"--enable-fontconfig",
 			"--enable-libass",
 			"--enable-libvmaf",
-			"--enable-libx264",
+			"--enable-libzimg",
+			"--enable-vaapi",
+			"--enable-libdrm",
 			"--enable-libsvtav1",
 			"--enable-libdav1d",
 			"--enable-libsrt",
@@ -2677,6 +2690,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		))
 			licences.add(name);
 	assert.deepEqual([...licences].sort(), [
+		"bitovp",
 		"dav1d",
 		"ffmpeg",
 		"fontconfig",
@@ -2691,7 +2705,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		"openssl",
 		"srt",
 		"svt-av1",
-		"x264",
+		"zimg",
 		"zlib",
 	]);
 	// dav1d keeps its patent notice in a second file.
@@ -2767,35 +2781,39 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 test("the isolated HDR runtime pins every added source and patch, closes compile networks, and records its own stage and consumer bytes", () => {
 	const dockerfile = readFileSync(resolve(root, "Dockerfile"), "utf8");
 	const block = isolatedHdrStages(dockerfile);
+	const library = dockerfile.slice(
+		dockerfile.indexOf("FROM ffmpeg-toolchain AS ffmpeg-vmaf"),
+		dockerfile.indexOf("FROM ffmpeg-toolchain AS ffmpeg-codecs"),
+	);
 	const args = new Map(
-		[...block.matchAll(/^ARG ([A-Z_]+)="([a-f0-9]{40})"$/gm)].map(
+		[...library.matchAll(/^ARG ([A-Z_]+)="([a-f0-9]{40})"$/gm)].map(
 			([, name, value]) => [name, value],
 		),
 	);
-	assert.deepEqual([...args.keys()], ["HDR_ZIMG_COMMIT", "HDR_LIBVMAF_COMMIT"]);
+	assert.deepEqual([...args.keys()], ["HDR_ZIMG_COMMIT", "LIBVMAF_COMMIT"]);
 	assert.equal(
 		args.get("HDR_ZIMG_COMMIT"),
 		"f819b14e8f39d1282400b0d9543e8ef73c1b2bbd",
 	);
 	assert.equal(
-		args.get("HDR_LIBVMAF_COMMIT"),
+		args.get("LIBVMAF_COMMIT"),
 		"a6ed0f18285cab504b779bbccb0bbaddc3bf44c2",
 	);
-	const sources = block.match(/^ADD .*$/gm);
+	const sources = (library + block).match(/^ADD .*$/gm);
 	assert.equal(sources.length, 6);
 	for (const line of sources) {
 		assert.match(
 			line,
-			/^ADD --checksum=sha256:[a-f0-9]{64} https:\/\/(?:codeload\.github\.com\/(?:sekrit-twc\/zimg|Netflix\/vmaf)\/tar\.gz\/\$\{HDR_(?:ZIMG|LIBVMAF)_COMMIT\}|raw\.githubusercontent\.com\/Netflix\/vmaf\/a6ed0f18285cab504b779bbccb0bbaddc3bf44c2\/model\/(hdr_vmaf_v1\.1\.8(?:_hfr)?)\/\1_(?:3d0h|1d5h)_2160\.json) \S+$/,
+			/^ADD --checksum=sha256:[a-f0-9]{64} https:\/\/(?:codeload\.github\.com\/(?:sekrit-twc\/zimg|Netflix\/vmaf)\/tar\.gz\/\$\{(?:HDR_ZIMG|LIBVMAF)_COMMIT\}|raw\.githubusercontent\.com\/Netflix\/vmaf\/a6ed0f18285cab504b779bbccb0bbaddc3bf44c2\/model\/(hdr_vmaf_v1\.1\.8(?:_hfr)?)\/\1_(?:3d0h|1d5h)_2160\.json) \S+$/,
 		);
 	}
 	const commands = block.replace(/\s*\\\n\s*/g, " ").match(/^RUN .*$/gm);
-	assert.equal(commands.length, 6);
+	assert.equal(commands.length, 2);
 	const network = commands.filter(
 		(line) => !line.startsWith("RUN --network=none "),
 	);
 	assert.deepEqual(network, [
-		"RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*",
+		"RUN apt-get update && apt-get install -y --no-install-recommends libva-drm2 && rm -rf /var/lib/apt/lists/*",
 	]);
 	for (const command of commands.filter((line) =>
 		line.startsWith("RUN --network=none "),
@@ -2808,10 +2826,9 @@ test("the isolated HDR runtime pins every added source and patch, closes compile
 	}
 	const copies = block.match(/^COPY .*$/gm);
 	assert.deepEqual(copies, [
-		"COPY --from=ffmpeg-hdr-vmaf /opt/ffbuild/ /opt/ffbuild/",
-		"COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch",
-		"COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch",
-		"COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256",
+		"COPY --from=ffmpeg /bin/ffmpeg /hdr-out/bin/ffmpeg-hdr",
+		"COPY --from=ffmpeg /bin/ffprobe /hdr-out/bin/ffprobe-hdr",
+		"COPY --from=ffmpeg /share/licenses/ /hdr-out/share/licenses/",
 		"COPY docker/hdr-vmaf-models.sha256 /hdr-out/model/hdr-vmaf-models.sha256",
 		"COPY docker/hdr-build-proof.sh /tmp/hdr-build-proof.sh",
 		"COPY docker/hdr-build-proof.py /tmp/hdr-build-proof.py",
@@ -2842,10 +2859,10 @@ test("the isolated HDR runtime pins every added source and patch, closes compile
 		"ffmpeg-hdr-wrap.patch",
 		"ffmpeg-hdr-colorimetry.patch",
 	]);
-	assert(block.includes("-Denable_zimg=true"));
-	assert(block.includes("--enable-libzimg"));
-	assert(block.includes("--fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch"));
-	assert(block.includes("--fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch"));
+	assert(dockerfile.includes("-Denable_zimg=true"));
+	assert(dockerfile.includes("--enable-libzimg"));
+	assert(dockerfile.includes("--fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch"));
+	assert(dockerfile.includes("--fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch"));
 	assert(block.includes("sh /tmp/hdr-build-proof.sh"));
 	const section = readFileSync(
 		resolve(root, "docs/FFMPEG-BUILD.md"),
@@ -3441,6 +3458,13 @@ const withMediaInstaller = (check) => {
 		);
 		const reference = "c".repeat(40);
 		const pinned = `FROM scratch\nARG VMAF_MODEL_REF="${reference}"\n`;
+		const sharedInputs = [
+			"LICENSE",
+			"docker/ffmpeg-active-area.patch",
+			"docker/ffmpeg-hdr-wrap.patch",
+			"docker/ffmpeg-hdr-colorimetry.patch",
+			"docker/hdr-ffmpeg-patches.sha256",
+		];
 		const sourcePatch = "pinned FFmpeg patch\n";
 		// Of the bytes that the stand-in for curl writes as a model.
 		const digest = sha256("model\n");
@@ -3518,6 +3542,8 @@ const withMediaInstaller = (check) => {
 				join(checkout, "docker/vmaf-build-proof.sh"),
 			);
 			writeFileSync(join(checkout, "Dockerfile"), file);
+			for (const input of sharedInputs)
+				writeFileSync(join(checkout, input), input);
 			writeFileSync(join(checkout, "docker/ffmpeg-file-qc.patch"), patch);
 			// With `models: null` the checkout has no list of models.
 			if (models !== null)
@@ -3573,18 +3599,18 @@ const withMediaInstaller = (check) => {
 			);
 			assert.deepEqual(readdirSync(checkout).sort(), [
 				"Dockerfile",
+				"LICENSE",
 				"docker",
 				"scripts",
 			]);
 			assert.deepEqual(
 				readdirSync(join(checkout, "docker")).sort(),
-				models === null
-					? ["ffmpeg-file-qc.patch", "vmaf-build-proof.sh"]
-					: [
-							"ffmpeg-file-qc.patch",
-							"vmaf-build-proof.sh",
-							"vmaf-models.sha256",
-						],
+				[
+					...sharedInputs.slice(1).map((file) => file.slice("docker/".length)),
+					"ffmpeg-file-qc.patch",
+					"vmaf-build-proof.sh",
+					...(models === null ? [] : ["vmaf-models.sha256"]),
+				].sort(),
 			);
 			assert.deepEqual(readdirSync(join(checkout, "scripts")), [
 				"native-media-tools.sh",
@@ -3614,6 +3640,7 @@ const withMediaInstaller = (check) => {
 				[
 					machine,
 					`${sha256(file)}  Dockerfile`,
+					...sharedInputs.map((file) => `${sha256(file)}  ${file}`),
 					`${sha256(patch)}  docker/ffmpeg-file-qc.patch`,
 					`${sha256(models)}  docker/vmaf-models.sha256`,
 					`${sha256(script)}  scripts/native-media-tools.sh`,
@@ -3673,7 +3700,7 @@ const withMediaInstaller = (check) => {
 			// What the key of a build is made from, then the key itself, from
 			// the installer's input.
 			INPUTS: ({ checkout }) =>
-				`sha256sum[4] Dockerfile docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
+				`sha256sum[9] Dockerfile LICENSE docker/ffmpeg-active-area.patch docker/ffmpeg-hdr-wrap.patch docker/ffmpeg-hdr-colorimetry.patch docker/hdr-ffmpeg-patches.sha256 docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
 			KEY: ({ directory }) => `sha256sum[0]  in ${directory}`,
 			// The check of a build that is kept, in its directory.
 			KEPT: (entry) =>
@@ -4831,11 +4858,13 @@ test("CI audits every package's skipped tests and runs the native media and Redi
 			"runs-on: ubuntu-24.04",
 			"uses: ./.github/actions/setup-workspace",
 			"run: pnpm test:gated-runner",
+			"sudo apt-get update",
+			"sudo apt-get install -y --no-install-recommends libva-drm2 ffmpeg",
 			'sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"',
 			`printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"`,
 			`printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"`,
+			'sh scripts/test-only/install.sh "$RUNNER_TEMP/native-media/bin"',
 			"run: node scripts/gated-tests.mjs --clip-recovery",
-			"sudo apt-get update",
 			"sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'",
 			"mediainfo --Version",
 			'cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl',
@@ -5495,6 +5524,11 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	);
 	assert.deepEqual(inputs.split(" "), [
 		"Dockerfile",
+		"LICENSE",
+		"docker/ffmpeg-active-area.patch",
+		"docker/ffmpeg-hdr-wrap.patch",
+		"docker/ffmpeg-hdr-colorimetry.patch",
+		"docker/hdr-ffmpeg-patches.sha256",
 		"docker/ffmpeg-file-qc.patch",
 		"docker/vmaf-models.sha256",
 		"scripts/native-media-tools.sh",
@@ -5521,6 +5555,9 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 	assert.deepEqual(HDR_CACHE_INPUTS, [
 		"Dockerfile",
 		".dockerignore",
+		"LICENSE",
+		"docker/ffmpeg-file-qc.patch",
+		"docker/ffmpeg-active-area.patch",
 		"docker/ffmpeg-hdr-wrap.patch",
 		"docker/ffmpeg-hdr-colorimetry.patch",
 		"docker/hdr-ffmpeg-patches.sha256",
@@ -5537,7 +5574,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		`          key: ffmpeg-hdr-v1-${expression("runner.os")}-${expression("runner.arch")}-${expression(`hashFiles(${HDR_CACHE_INPUTS.map((file) => `'${file}'`).join(", ")})`)}\n` +
 		"      - name: Verify HDR binaries and rerun the current HDR proof\n";
 	const HDR_INSTALL =
-		'node scripts/native-hdr-tools.mjs --cache "$RUNNER_TEMP/ffmpeg-hdr-build" "$RUNNER_TEMP/native-hdr"';
+		'node scripts/native-hdr-tools.mjs --cache "$RUNNER_TEMP/ffmpeg-hdr-build" --shared-tools "$RUNNER_TEMP/native-media" "$RUNNER_TEMP/native-hdr"';
 	const archive = `        working-directory: ${expression("env.BITOVP_ARCHIVE_DIR")}\n`;
 	// The last step of the media job, which removes what the job made.
 	const CLEANUP =
@@ -5553,11 +5590,14 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 			`${REUSE}        run: |\n          ${INSTALL}\n` +
 				`          printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"\n` +
 				`          printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"\n` +
+				"      - name: Prepare the CPU-only AVC fixture adapter for this job\n" +
+				"        run: |\n" +
+				"          python3 -B scripts/test-only/test_ffmpeg.py\n" +
+				'          sh scripts/test-only/install.sh "$RUNNER_TEMP/native-media/bin"\n' +
 				"      - name: Recover a killed clip-export worker with real PostgreSQL and FFmpeg\n" +
 				"        run: node scripts/gated-tests.mjs --clip-recovery\n" +
 				"      - name: Install pinned MediaInfo for File QC fixtures\n" +
 				"        run: |\n" +
-				"          sudo apt-get update\n" +
 				"          sudo apt-get install -y --no-install-recommends 'mediainfo=24.01.1-*' 'libmediainfo0v5=24.01+dfsg-*'\n" +
 				"          mediainfo --Version\n" +
 				'          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -DBITOVP_MEDIAINFO_VERSION=\'"24.01"\' docker/file-qc-mediainfo.c -o "$RUNNER_TEMP/native-media/bin/bitovp-file-qc-mediainfo" -ldl\n' +
@@ -5711,10 +5751,14 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		weekly.endsWith(
 			"\njobs:\n" +
 				"  ffmpeg-from-source:\n" +
-				"    runs-on: ubuntu-latest\n" +
+				"    runs-on: ubuntu-24.04\n" +
 				"    timeout-minutes: 30\n" +
 				"    steps:\n" +
 				CHECKOUT +
+				"      - uses: ./.github/actions/setup-ubuntu-apt\n" +
+				"        timeout-minutes: 5\n" +
+				"      - name: Install VA loader\n" +
+				"        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libva-drm2\n" +
 				"      - name: Build the worker image's FFmpeg from its pinned sources and prove it with the pinned VMAF models\n" +
 				'        run: sh scripts/native-media-tools.sh "$RUNNER_TEMP/native-media"\n' +
 				"\n" +

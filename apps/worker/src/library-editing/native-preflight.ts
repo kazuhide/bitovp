@@ -21,6 +21,8 @@ import {
 	type NativeEditingComponent,
 	type NativeEditingPreflight,
 	nativeEditingPreflightSchema,
+	planLocalAvc,
+	resolveAvcHardware,
 	TRANSCRIPTION_QUALITY_POLICY,
 	usesGeneratedCaptions,
 } from "@bitovp/core";
@@ -197,14 +199,16 @@ export async function probeNativeEditingRuntime(
 		});
 	const checks: Record<NativeEditingComponent, () => Promise<void>> = {
 		MEDIA_TOOLS: async () => {
+			const avc = planLocalAvc({ kind: "editing" }, resolveAvcHardware(env));
 			await run(env.FFMPEG_PATH ?? "ffmpeg", [
 				"-hide_banner",
 				"-loglevel",
 				"error",
+				...avc.globalArgs,
 				"-f",
 				"lavfi",
 				"-i",
-				"color=s=16x16:r=1:d=1",
+				"color=s=320x180:r=30:d=1",
 				"-f",
 				"lavfi",
 				"-i",
@@ -212,9 +216,10 @@ export async function probeNativeEditingRuntime(
 				"-t",
 				"0.04",
 				"-vf",
-				"scale=16:16,format=yuv420p",
-				"-c:v",
-				"libx264",
+				avc.filter("scale=320:180,format=yuv420p"),
+				...avc.codecArgs,
+				"-frames:v",
+				"1",
 				"-c:a",
 				"aac",
 				"-f",

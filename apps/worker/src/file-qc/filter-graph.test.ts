@@ -19,9 +19,7 @@ describe("File QC FFmpeg command", () => {
 		expect(videoGraph).toContain(
 			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms:log_pts=1,nullsink",
 		);
-		expect(videoGraph).toContain(
-			"[vtap]select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',cropdetect@v0=limit=0.09411765:round=2:reset=1:skip=0[vcrop]",
-		);
+		expect(videoGraph).toContain("[vtap]bitovp_active_area@v0[vcrop]");
 		expect(videoGraph).toContain(
 			"[vblack]tpad@v0=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98:log_pts=1,nullsink",
 		);

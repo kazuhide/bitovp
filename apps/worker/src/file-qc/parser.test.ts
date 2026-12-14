@@ -743,15 +743,102 @@ describe("streaming File QC observations", () => {
 		expect(result.video[0]).toMatchObject({ openFreezeAtMs: 500, freeze: [] });
 	});
 
+	it("accepts only the bound active-area observations and checks rational EOF across clocks", () => {
+		const suffix = "12".repeat(16);
+		const parser = createFileQcParser({
+			...tracks,
+			filterInstanceSuffix: suffix,
+			requireExactVideoEnd: true,
+			requireActiveArea: true,
+		});
+		const tag = `bitovp_active_area@v0_${suffix}`;
+		parser.writeStderr(
+			[
+				row(
+					"bitovp_active_area@v0",
+					"pts:1 tb=1/1000 size=160x96 active=160:96:0:0",
+				),
+				row(
+					`bitovp_active_area@v0_${"34".repeat(16)}`,
+					"pts:2 tb=1/1000 size=160x96 active=160:96:0:0",
+				),
+				row(tag, "active=unknown reason=signal"),
+				row(tag, "active=unknown reason=format"),
+				row(tag, "active=unknown reason=clock"),
+				row(tag, "pts:90001 tb=1/90000 size=160x96 active=160:64:0:16"),
+				row(tag, "pts:1001 tb=1/1000 size=160x96 active=160:96:0:0"),
+				row(`tpad@v0_${suffix}`, "Decoded video frame end: pts=1001 tb=1/1000"),
+			].join(""),
+		);
+		const result = parser.finish();
+		expect(result.completed).toBe(true);
+		expect(result.video[0]?.cropSamples).toEqual([
+			{ atMs: 1000, width: 160, height: 64, x: 0, y: 16 },
+		]);
+		expect(result.video[0]?.activeArea).toEqual({
+			version: 1,
+			observations: 5,
+			unknown: { signal: 1, format: 1, clock: 1 },
+		});
+	});
+
+	it("never fabricates a full frame from a missing, malformed or out-of-range measurement", () => {
+		for (const line of [
+			"",
+			"pts:1 tb=1/1000 size=160x96 active=160:96:2:0",
+			"pts:1 tb=1/1000 size=160x96 active=160:96:0:2",
+			"pts:1 tb=1/1000 size=160x96 active=159:96:0:0",
+			"pts:1 tb=1/1000 size=160x96 active=0:96:0:0",
+			"pts:1 tb=1/0 size=160x96 active=160:96:0:0",
+			"pts:9223372036854775808 tb=1/1000 size=160x96 active=160:96:0:0",
+		]) {
+			const parser = createFileQcParser({ ...tracks, requireActiveArea: true });
+			if (line) parser.writeStderr(row("bitovp_active_area@v0", line));
+			const result = parser.finish();
+			expect(result.completed).toBe(false);
+			expect(result.video[0]?.cropSamples).toEqual([]);
+			expect(result.processErrors.count).toBeGreaterThan(0);
+		}
+	});
+
+	it("withdraws active-area receipts when presentation coverage cannot be verified", () => {
+		const parser = createFileQcParser({ ...tracks, requireActiveArea: true });
+		parser.writeStderr(
+			row(
+				"bitovp_active_area@v0",
+				"pts:10 tb=1/25 size=160x96 active=160:64:0:16",
+			) +
+				"[mov,mp4,m4a,3gp,3g2,mj2 @ 0x22] [warning] File QC video presentation unverified: stream=0\n",
+		);
+		const result = parser.finish();
+		expect(result.video[0]?.cropSamples).toEqual([]);
+		expect(result.video[0]?.activeArea).toBeUndefined();
+	});
+
 	it("retains one latest observation per second and caps series without manufacturing data", () => {
 		const parser = createFileQcParser({ ...tracks, limits: { samples: 2 } });
 		parser.writeStderr(
 			[
-				row("cropdetect@v0", "pts:1 t:0.1 crop=160:90:0:0"),
-				row("cropdetect@v0", "pts:7 t:0.7 crop=144:80:8:6"),
-				row("cropdetect@v0", "pts:3 t:0.3 crop=128:72:16:10"),
-				row("cropdetect@v0", "pts:12 t:1.2 crop=144:80:8:6"),
-				row("cropdetect@v0", "pts:21 t:2.1 crop=144:80:8:6"),
+				row(
+					"bitovp_active_area@v0",
+					"pts:1 tb=1/10 size=160x90 active=160:90:0:0",
+				),
+				row(
+					"bitovp_active_area@v0",
+					"pts:7 tb=1/10 size=160x90 active=144:80:8:6",
+				),
+				row(
+					"bitovp_active_area@v0",
+					"pts:3 tb=1/10 size=160x90 active=128:72:16:10",
+				),
+				row(
+					"bitovp_active_area@v0",
+					"pts:12 tb=1/10 size=160x90 active=144:80:8:6",
+				),
+				row(
+					"bitovp_active_area@v0",
+					"pts:21 tb=1/10 size=160x90 active=144:80:8:6",
+				),
 				row(
 					"ebur128@a1",
 					"t: 0.1  TARGET:-23 LUFS   M:-inf S:-120.7 I: -70.0 LUFS LRA: 0.0 LU",
@@ -787,9 +874,18 @@ describe("streaming File QC observations", () => {
 			phaseStreams: [{ stream: 4, samplesPerWindow: 48_000 }],
 		});
 		parser.writeStderr(
-			row("cropdetect@v0", "pts:7000 t:7 crop=160:90:0:0") +
-				row("cropdetect@v0", "pts:9000 t:9 crop=144:80:8:6") +
-				row("cropdetect@v0", "pts:10000 t:10 crop=128:72:16:10") +
+			row(
+				"bitovp_active_area@v0",
+				"pts:7000 tb=1/1000 size=160x90 active=160:90:0:0",
+			) +
+				row(
+					"bitovp_active_area@v0",
+					"pts:9000 tb=1/1000 size=160x90 active=144:80:8:6",
+				) +
+				row(
+					"bitovp_active_area@v0",
+					"pts:10000 tb=1/1000 size=160x90 active=128:72:16:10",
+				) +
 				row("ebur128@a1", "t:7.5 M:-20.0 S:-21.0 I:-22.0 LUFS") +
 				row("ebur128@a1", "t:9.5 M:-20.0 S:-21.0 I:-22.0 LUFS") +
 				row("tpad@v0", "Decoded video frame end: pts=10000 tb=1/1000") +
@@ -824,8 +920,14 @@ describe("streaming File QC observations", () => {
 			requireExactVideoEnd: true,
 		});
 		parser.writeStderr(
-			row("cropdetect@v0", "pts:10006 t:1.0006 crop=144:80:8:6") +
-				row("cropdetect@v0", "pts:10009 t:1.0009 crop=128:72:16:10") +
+			row(
+				"bitovp_active_area@v0",
+				"pts:10006 tb=1/10000 size=160x90 active=144:80:8:6",
+			) +
+				row(
+					"bitovp_active_area@v0",
+					"pts:10009 tb=1/10000 size=160x90 active=128:72:16:10",
+				) +
 				row("tpad@v0", "Decoded video frame end: pts=10009 tb=1/10000"),
 		);
 		const result = parser.finish();
@@ -843,8 +945,14 @@ describe("streaming File QC observations", () => {
 				requireExactVideoEnd,
 			});
 			parser.writeStderr(
-				row("cropdetect@v0", "pts:7000 t:7 crop=160:90:0:0") +
-					row("cropdetect@v0", "pts:9000 t:9 crop=144:80:8:6"),
+				row(
+					"bitovp_active_area@v0",
+					"pts:7000 tb=1/1000 size=160x90 active=160:90:0:0",
+				) +
+					row(
+						"bitovp_active_area@v0",
+						"pts:9000 tb=1/1000 size=160x90 active=144:80:8:6",
+					),
 			);
 			parser.writeProgress("out_time_us=10000000\nprogress=end\n");
 			const result = parser.finish();

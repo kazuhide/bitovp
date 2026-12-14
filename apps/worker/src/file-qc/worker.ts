@@ -52,7 +52,7 @@ const LEASE_MS = 120_000;
 const HEARTBEAT_MS = 20_000;
 const CLAIM_CANDIDATES = 8;
 export const FILE_QC_SWEEP_INTERVAL_MS = 5_000;
-export const FILE_QC_ALGORITHM_VERSION = "file-qc-v1";
+export const FILE_QC_ALGORITHM_VERSION = "file-qc-v2";
 
 async function ffmpegVersion(path: string, signal: AbortSignal) {
 	const { stdout } = await spawnFile(path, ["-version"], {

@@ -1,10 +1,12 @@
 import { extname } from "node:path";
 import {
+	avcDeviceArgs,
 	remediationStreamIndexSchema as indexSchema,
 	type RemediationLoudnessRecipe as LoudnessRecipe,
 	remediationLoudnessRecipeSchema as loudnessRecipeSchema,
 	type RemediationRecipe,
 	remediationRecipeSchema,
+	resolveAvcHardware,
 	remediationTimecodePattern as timecodePattern,
 } from "@bitovp/core";
 import { z } from "zod";
@@ -12,6 +14,10 @@ import {
 	FILE_QC_SINGLE_FILE_DEMUXERS,
 	requireAbsoluteFileQcPath,
 } from "./filter-graph";
+import {
+	planRemediationAvc,
+	type RemediationAvcTarget,
+} from "./remediation-avc";
 import {
 	createRemediationCadenceReader,
 	type RemediationTelecineEvidence,
@@ -335,7 +341,7 @@ function sourceTimecode(
 	return [...timecodes][0];
 }
 
-const exactX264Formats = new Set([
+const cadenceFormats = new Set([
 	"yuv420p",
 	"yuv422p",
 	"yuv444p",
@@ -368,51 +374,111 @@ function requireReencodableVideo(video: Video) {
 }
 
 function exactPixelFormat(video: Video): string {
-	if (!video.pixelFormat || !exactX264Formats.has(video.pixelFormat))
+	if (!video.pixelFormat || !cadenceFormats.has(video.pixelFormat))
 		throw new Error("Unsupported pixel format for video remediation");
 	return video.pixelFormat;
+}
+
+function correctionRange(video: Video) {
+	const range = video.color.range;
+	if (range?.matches === false)
+		throw new Error("Conflicting color range for video remediation");
+	if (video.pixelFormat?.startsWith("yuvj")) {
+		if (range?.ffprobe === "tv")
+			throw new Error("Conflicting color range for video remediation");
+		return "pc";
+	}
+	return range?.ffprobe === "pc" || range?.ffprobe === "tv"
+		? range.ffprobe
+		: null;
 }
 
 function videoEncoderArgs(options: {
 	ordinal: number;
 	threads: number;
-	pixelFormat: string;
-	fieldOrder?: "TFF" | "BFF" | "PROGRESSIVE";
-	intra?: true;
+	target: RemediationAvcTarget;
+	filter?: string;
 }) {
-	const { ordinal, threads, pixelFormat, fieldOrder, intra } = options;
+	const { ordinal, threads, target, filter } = options;
+	const { pixelFormat, range, order, intra } = target;
+	const hardware = resolveAvcHardware();
+	const interlaced = order === "TFF" || order === "BFF";
+	const plan = planRemediationAvc({
+		encoder: hardware.encoder,
+		pixelFormat,
+		interlaced,
+		intra,
+	});
+	if (!plan)
+		throw new Error(
+			`${hardware.encoder} cannot encode ${pixelFormat} with the requested remediation settings`,
+		);
 	const stream = `v:${ordinal}`;
+	// The '+' pixel format prevents implicit negotiation with a lower
+	// precision or a different chroma format. Convert layouts explicitly.
+	const vaapi = plan.encoder === "h264_vaapi";
+	const scale = [
+		"scale=iw:ih:flags=accurate_rnd",
+		...(interlaced ? ["interl=1"] : []),
+		...(range ? [`out_range=${range}`] : []),
+	].join(":");
+	const graph = [
+		filter,
+		scale,
+		`format=${plan.surface}`,
+		...(interlaced ? [`setfield=${order.toLowerCase()}`] : []),
+		...(vaapi ? ["hwupload"] : []),
+	]
+		.filter(Boolean)
+		.join(",");
 	const args = [
+		`-filter:${stream}`,
+		graph,
 		`-c:${stream}`,
-		"libx264",
+		plan.encoder,
 		`-threads:${stream}`,
 		String(threads),
-		`-preset:${stream}`,
-		"medium",
-		`-crf:${stream}`,
-		"16",
+		...(plan.profile ? [`-profile:${stream}`, plan.profile] : []),
 		`-pix_fmt:${stream}`,
-		pixelFormat,
+		`+${vaapi ? "vaapi" : plan.surface}`,
 		`-fps_mode:${stream}`,
 		"passthrough",
 	];
-	if (fieldOrder === "TFF" || fieldOrder === "BFF")
-		args.push(
-			`-flags:${stream}`,
-			"+ilme+ildct",
-			`-x264-params:${stream}`,
-			fieldOrder === "TFF" ? "tff=1" : "bff=1",
-		);
-	if (intra)
+	switch (plan.encoder) {
+		case "h264_nvenc":
+			args.push(
+				`-preset:${stream}`,
+				"p5",
+				`-rc:${stream}`,
+				"vbr",
+				`-cq:${stream}`,
+				"16",
+				`-b:${stream}`,
+				"0",
+			);
+			break;
+		case "h264_vaapi":
+			args.push(`-rc_mode:${stream}`, "CQP", `-qp:${stream}`, "16");
+			break;
+		case "h264_videotoolbox":
+			args.push(`-allow_sw:${stream}`, "0", `-q:${stream}`, "86");
+			break;
+	}
+	if (range) args.push(`-color_range:${stream}`, range);
+	if (interlaced) args.push(`-flags:${stream}`, "+ilme+ildct");
+	// NVENC's all-intra mode is GOP 0. GOP 1 is rejected by the driver.
+	if (plan.intra)
 		args.push(
 			`-g:${stream}`,
-			"1",
+			"0",
+			`-bf:${stream}`,
+			"0",
 			`-maxrate:${stream}`,
 			"100M",
 			`-bufsize:${stream}`,
 			"100M",
 		);
-	return args;
+	return { args, deviceArgs: avcDeviceArgs(hardware) };
 }
 
 function pillarboxFilter(
@@ -516,6 +582,8 @@ export function buildRemediationCommand(options: {
 
 	const maps = streams.map(({ index }) => `0:${index}`);
 	const codecArgs: string[] = [];
+	const deviceArgs: string[] = [];
+	let avcTarget: RemediationAvcTarget | undefined;
 	const metadataArgs: string[] = [];
 	let loudnessAudioOrdinal: number | undefined;
 	if (changesCadence) {
@@ -592,7 +660,7 @@ export function buildRemediationCommand(options: {
 				const sourceOrder = verifiedScanOrder(video);
 				if (sourceOrder && sourceOrder !== "PROGRESSIVE")
 					throw new Error("Hard telecine requires progressive source video");
-				filter = "telecine=pattern=23:first_field=top,setfield=tff";
+				filter = "telecine=pattern=23:first_field=top";
 				fieldOrder = "TFF";
 			} else {
 				fieldOrder = verifiedScanOrder(video);
@@ -603,28 +671,35 @@ export function buildRemediationCommand(options: {
 						fieldOrder === "TFF" || fieldOrder === "BFF",
 					);
 			}
-			const intra = recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC";
-			const pixelFormat = intra
+			const normalize = recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC";
+			const pixelFormat = normalize
 				? recipe.codec === "H264_INTRA_10BIT"
 					? "yuv422p10le"
 					: "yuv422p"
-				: exactPixelFormat(video);
-			if (filter) codecArgs.push(`-filter:v:${ordinal}`, filter);
-			codecArgs.push(
-				...videoEncoderArgs({
-					ordinal,
-					threads,
-					pixelFormat,
-					fieldOrder,
-					intra: intra || undefined,
-				}),
-			);
+				: exactPixelFormat(video).replace(/^yuvj/u, "yuv");
+			avcTarget = {
+				pixelFormat,
+				range: correctionRange(video),
+				order: fieldOrder ?? null,
+				intra:
+					normalize ||
+					(video.codec === "h264" && video.profile === "High 4:2:2 Intra"),
+			};
+			const encode = videoEncoderArgs({
+				ordinal,
+				threads,
+				target: avcTarget,
+				filter,
+			});
+			deviceArgs.push(...encode.deviceArgs);
+			codecArgs.push(...encode.args);
 			break;
 		}
 	}
 
 	const args = [
 		...commandPrefix(threads),
+		...deviceArgs,
 		...inputArgs(path, threads),
 		...(secondary ? inputArgs(secondary, threads) : []),
 		...maps.flatMap((map) => ["-map", map]),
@@ -646,5 +721,5 @@ export function buildRemediationCommand(options: {
 	]);
 	if (secondary && secondary !== path)
 		localPaths.set(secondary, "<local-audio>");
-	return { ...command(args, localPaths), loudnessAudioOrdinal };
+	return { ...command(args, localPaths), loudnessAudioOrdinal, avcTarget };
 }

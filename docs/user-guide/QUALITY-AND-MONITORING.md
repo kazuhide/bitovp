@@ -502,11 +502,13 @@ holds `bin/ffmpeg`, `bin/ffprobe` and `share/licenses/`, as
 `sh scripts/native-media-tools.sh <new directory>` leaves it on Linux.
 
 To reproduce, extract the MP4 from the [official Blender ZIP](https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4.zip)
-as `source.mp4` in a scratch directory, then run with the worker's FFmpeg:
+as `source.mp4` in a scratch directory, then use the CPU fixture encoder in the temporary test image
+for the first command. Use the shared worker FFmpeg for packaging and scoring.
+This comparison does not qualify GPU output.
 
 ```sh
 mkdir -p hls dash
-ffmpeg -v error -nostdin -y -ss 30 -i source.mp4 -t 10 \
+/usr/bin/ffmpeg -v error -nostdin -y -ss 30 -i source.mp4 -t 10 \
   -map 0:v:0 -map 0:a:0 -c:v libx264 -threads 1 -crf 23 \
   -r 24 -g 48 -keyint_min 48 -sc_threshold 0 \
   -force_key_frames 'expr:gte(t,n_forced*2)' \

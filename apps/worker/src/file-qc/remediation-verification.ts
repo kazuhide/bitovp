@@ -1,6 +1,10 @@
 import { type RemediationRecipe, remediationRecipeSchema } from "@bitovp/core";
 import type { Prisma } from "@bitovp/db";
 import { z } from "zod";
+import {
+	matchesRemediationAvc,
+	type RemediationAvcTarget,
+} from "./remediation-avc";
 import type { NormalizedStructuralProbe } from "./structure";
 import type { FileQcVideoTimeline } from "./timeline";
 
@@ -76,10 +80,39 @@ export type RemediationOutputMismatch = {
 export function remediationStructureMismatches(
 	recipes: readonly RemediationRecipe[],
 	structure: NormalizedStructuralProbe,
+	avcTarget?: RemediationAvcTarget,
 ): RemediationOutputMismatch[] {
 	const video = structure.video.filter((track) => !track.attachedPicture);
 	const primary = video.length === 1 ? video[0] : undefined;
 	const findings: RemediationOutputMismatch[] = [];
+	const orders = [
+		primary?.ffprobeScanOrder,
+		primary?.containerScanOrder,
+		primary?.bitstreamScanOrder,
+	].filter((order) => order != null);
+	if (avcTarget) {
+		const jpeg = primary?.pixelFormat?.startsWith("yuvj");
+		const range = primary?.color.range;
+		const measured = {
+			codec: primary?.codec ?? null,
+			profile: primary?.profile ?? null,
+			pixelFormat: primary?.pixelFormat?.replace(/^yuvj/u, "yuv") ?? null,
+			range: jpeg ? "pc" : (range?.ffprobe ?? null),
+			orders,
+		};
+		if (
+			range?.matches === false ||
+			(jpeg && range?.ffprobe === "tv") ||
+			!matchesRemediationAvc(avcTarget, measured)
+		)
+			findings.push({
+				ruleId: "REMEDIATION_AVC_MISMATCH",
+				category: "VIDEO_TECH",
+				message:
+					"The encoded AVC format, color range or field order differs from the planned correction",
+				measured: { ...measured, expected: avcTarget },
+			});
+	}
 	const timecodeRecipe = recipes.findLast(
 		(recipe) => recipe.kind === "REMUX_TIMECODE" || isCadenceRecipe(recipe),
 	);
@@ -167,11 +200,6 @@ export function remediationStructureMismatches(
 	const cadence = recipes.findLast(isCadenceRecipe);
 	if (cadence) {
 		const expected = cadence.kind === "HARD_TELECINE" ? "TFF" : "PROGRESSIVE";
-		const orders = [
-			primary?.ffprobeScanOrder,
-			primary?.containerScanOrder,
-			primary?.bitstreamScanOrder,
-		].filter((order) => order != null);
 		if (!orders.length || orders.some((order) => order !== expected))
 			findings.push({
 				ruleId: "REMEDIATION_FIELD_ORDER_MISMATCH",

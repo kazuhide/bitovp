@@ -1,0 +1,27 @@
+# Opt in with docker-compose.yml for an AMD render node.
+services:
+  worker:
+    # The source stack's migrate target already builds the complete worker
+    # image. Reuse its build output only. Runtime credentials stay separate.
+    build: !override
+      context: .
+      additional_contexts:
+        worker-base: service:migrate
+      dockerfile_inline: |
+        FROM scratch AS worker-base
+        FROM worker-base
+        USER root
+        RUN test -x /usr/local/bin/ffmpeg \
+          && apt-get update \
+          && apt-get install -y --no-install-recommends mesa-va-drivers \
+          && test -f /usr/lib/*/dri/radeonsi_drv_video.so \
+          && rm -rf /var/lib/apt/lists/*
+        USER node
+    devices:
+      - "/dev/dri/renderD${BITOVP_VAAPI_RENDER_INDEX:?Set the render node number}:/dev/dri/renderD${BITOVP_VAAPI_RENDER_INDEX:?Set the render node number}:rw"
+    group_add:
+      - "${BITOVP_VAAPI_RENDER_GID:?Set the numeric group of the render node}"
+    environment:
+      BITOVP_AVC_ENCODER: h264_vaapi
+      BITOVP_VAAPI_DEVICE: "/dev/dri/renderD${BITOVP_VAAPI_RENDER_INDEX:?Set the render node number}"
+      LIBVA_DRIVER_NAME: radeonsi

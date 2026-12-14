@@ -1,7 +1,9 @@
 import {
 	type AudioAttributes,
+	type AvcHardware,
 	canonicalPixelFormat,
 	compareMediaAttributes,
+	FRAME_RATE_EPSILON,
 	formatFrameRate,
 	heartbeatIngestMedia,
 	LIVE_AUDIO_CODECS,
@@ -18,8 +20,10 @@ import {
 	type ProbeStream,
 	parseFrameRate,
 	parseMediaAttributes,
+	planLocalAvc,
 	pushableVideoStreams,
 	REDACTED,
+	resolveAvcHardware,
 	sourceMediaAttributes,
 	type VideoAttributes,
 } from "@bitovp/core";
@@ -110,7 +114,7 @@ export type CodecDecision = {
  *     High 10 / 4:2:2 / 4:4:4 profiles break FLV and most ingests), and
  *   - every audio stream is AAC (FLV cannot carry most other codecs and
  *     the encoder expects AAC from the feeder).
- * Everything else falls back to the libx264/aac transcode below. The
+ * Everything else falls back to the hardware AVC/AAC transcode below. The
  * decision is data-driven from ffprobe JSON so the table tests pin it.
  */
 export function decideCodecMode(
@@ -214,6 +218,7 @@ export type BuildCommandInput = {
 	 * a run, where there is nothing to match.
 	 */
 	normalise?: IngestNormalisation;
+	avcHardware?: AvcHardware;
 };
 
 export type BuiltCommand = {
@@ -222,43 +227,6 @@ export type BuiltCommand = {
 	/** The ONLY form that may be logged/persisted (secrets masked). */
 	redactedArgv: string[];
 };
-
-/**
- * Live-sane transcode fallback: 2s-ish GOP without scene-cut keyframes
- * (stable segmenting), 8-bit 4:2:0, capped VBV so the push bitrate stays
- * bounded, 48 kHz AAC. veryfast keeps a single feeder core sufficient.
- */
-const TRANSCODE_VIDEO_ARGS = [
-	"-c:v",
-	"libx264",
-	"-preset",
-	"veryfast",
-	//  hypothesis 2 (the A/B refuted 5.1 — stereo transcode still
-	// never bound while copy binds 4/4): the transcode's STARTUP TRICKLE.
-	// libx264 at veryfast buffers rc_lookahead=10 (~25–30 frames incl.
-	// frame-thread delay — review-229 measured; an earlier "~40" here was
-	// asserted) before the first packet, and the cold encoder ramps 6→24fps
-	// over ~20s (both unbound runs' logs; review-229 confirmed the ramp is
-	// REAL, not an averaging artefact — only the plain-transcode arm shows
-	// the rising signature and this tune removes it). NOTE (review-229 I1):
-	// zerolatency moves FIVE x264 params at once (bframes 3→0,
-	// rc_lookahead 0, sliced_threads on, mbtree off, thread split) — run 4
-	// tests the BUNDLE; a bind does not attribute the win to one of them.
-	"-tune",
-	"zerolatency",
-	"-pix_fmt",
-	"yuv420p",
-	"-g",
-	"60",
-	"-sc_threshold",
-	"0",
-	"-b:v",
-	"4500k",
-	"-maxrate",
-	"5000k",
-	"-bufsize",
-	"10000k",
-] as const;
 
 /**
  * The audio half of both transcoding modes, WITHOUT `-ar`: the sample rate is
@@ -314,24 +282,31 @@ function audioArgs(normalise: IngestNormalisation | undefined): string[] {
 	return args;
 }
 
-/**
- * The video half of the full transcode, plus the geometry the encoder must
- * keep seeing. `-s` / `-r` / `-profile:v` are emitted ONLY when a reference
- * exists : with no reference there is nothing to match and the
- * argv stays byte-identical to the pre-#239 command.
- */
-function videoArgs(normalise: IngestNormalisation | undefined): string[] {
-	const args: string[] = [...TRANSCODE_VIDEO_ARGS];
+/** Keep scaling on the CPU side of the VAAPI upload. The output-side
+ * -s option would otherwise ask ffmpeg to rescale hardware frames. */
+function videoArgs(
+	normalise: IngestNormalisation | undefined,
+	hardware = resolveAvcHardware(),
+	baseFilter = "",
+) {
+	const avc = planLocalAvc(
+		{ kind: "live", profile: normalise?.profile },
+		hardware,
+	);
+	const filters = baseFilter ? [baseFilter] : [];
+	const args: string[] = [];
 	if (normalise?.width !== undefined && normalise.height !== undefined) {
-		args.push("-s", `${normalise.width}x${normalise.height}`);
+		if (hardware.encoder === "h264_vaapi")
+			filters.push(`scale=${normalise.width}:${normalise.height}`);
+		else args.push("-s", `${normalise.width}x${normalise.height}`);
 	}
-	if (normalise?.frameRate !== undefined) {
+	if (normalise?.frameRate !== undefined)
 		args.push("-r", formatFrameRate(normalise.frameRate));
-	}
-	if (normalise?.profile !== undefined) {
-		args.push("-profile:v", normalise.profile);
-	}
-	return args;
+	const filter = avc.filter(filters.join(","));
+	return {
+		globalArgs: avc.globalArgs,
+		outputArgs: [...(filter ? ["-vf", filter] : []), ...avc.codecArgs, ...args],
+	};
 }
 
 export function buildFeederCommand(input: BuildCommandInput): BuiltCommand {
@@ -342,8 +317,13 @@ export function buildFeederCommand(input: BuildCommandInput): BuiltCommand {
 	// claim a guarantee the command cannot make.
 	const normalise = decision.mode === "copy" ? undefined : input.normalise;
 
+	const video =
+		decision.mode === "transcode"
+			? videoArgs(normalise, input.avcHardware)
+			: undefined;
 	const head = [
 		"-hide_banner",
+		...(video?.globalArgs ?? []),
 		"-nostdin",
 		// Finite playback needs muxer packet totals and fatal read/write errors.
 		...(once ? ["-loglevel", "level+verbose", "-nostats", "-xerror"] : []),
@@ -371,9 +351,10 @@ export function buildFeederCommand(input: BuildCommandInput): BuiltCommand {
 	const codec =
 		decision.mode === "copy"
 			? ["-c", "copy"]
-			: decision.mode === "transcode-audio"
-				? [...AUDIO_ONLY_TRANSCODE_VIDEO_ARGS, ...audioArgs(normalise)]
-				: [...videoArgs(normalise), ...audioArgs(normalise)];
+			: [
+					...(video?.outputArgs ?? AUDIO_ONLY_TRANSCODE_VIDEO_ARGS),
+					...audioArgs(normalise),
+				];
 	// Progress key=value blocks ride stdout; the human log stays on stderr.
 	const progress = ["-progress", "pipe:1"];
 
@@ -649,7 +630,7 @@ export type IngestNormalisation = {
 	frameRate?: number;
 	sampleRate?: number;
 	channels?: number;
-	/** An x264 profile TOKEN (`baseline` | `main` | `high`), not ffprobe's. */
+	/** An AVC profile TOKEN (`baseline` | `main` | `high`), not ffprobe's. */
 	profile?: string;
 };
 
@@ -670,26 +651,27 @@ export type SourceCompatibility = {
 };
 
 /**
- * ffprobe's H.264 profile names → the tokens libx264 accepts on
+ * ffprobe's H.264 profile names → the AVC profile tokens used on
  * `-profile:v`. Only the 8-bit 4:2:0 family is mapped: everything the copy
  * path admits, plus what a transcode can actually produce. An unmapped
  * profile returns undefined, which is the honest answer — and it makes the
  * profile difference BLOCKING in transcode mode, because a push that cannot
  * pin the profile cannot promise it.
  */
-const X264_PROFILE_TOKENS: Record<string, string> = {
+const AVC_PROFILE_TOKENS: Record<string, string> = {
 	baseline: "baseline",
 	"constrained baseline": "baseline",
 	main: "main",
 	high: "high",
 };
 
-export function x264ProfileToken(
+export function avcProfileToken(
 	profile: string | undefined,
 ): string | undefined {
-	return profile === undefined
-		? undefined
-		: X264_PROFILE_TOKENS[profile.trim().toLowerCase()];
+	const token = profile?.trim().toLowerCase();
+	return token && Object.hasOwn(AVC_PROFILE_TOKENS, token)
+		? AVC_PROFILE_TOKENS[token]
+		: undefined;
 }
 
 /**
@@ -699,7 +681,7 @@ export function x264ProfileToken(
  *  - `buildFeederCommand` emits no `-map`, so ffmpeg's DEFAULT STREAM
  *    SELECTION pushes one best video and one best audio however many the
  *    file holds (the same fact `checkSourceSatisfiesIngest` is built on);
- *  - the transcoding modes REPLACE attributes — libx264/yuv420p, AAC at the
+ *  - the transcoding modes REPLACE attributes — AVC/yuv420p, AAC at the
  *    normalised sample rate, RTMP's stereo cap.
  *
  * Comparing files instead of wires would refuse a 3-language mezzanine that
@@ -759,11 +741,11 @@ export function pushedMediaAttributes(
 	// unpinnable profile accepted any profile at all, which is the one case
 	// the unpinnable rule exists for.
 	//
-	// Unpinned, x264 picks its own profile rather than the source's, so this
+	// Unpinned, the encoder picks its own profile rather than the source's, so this
 	// value is not a prediction of the wire — it is the only statement about
 	// the candidate a comparison can be made against, and it is the safe one:
 	// where it differs from the reference the difference is BLOCKING (the
-	// reference had no x264 token, or `normalisedAttributes` would have
+	// reference had no AVC token, or `normalisedAttributes` would have
 	// absorbed it), which is the correct verdict for an attribute the command
 	// cannot guarantee.
 	const profile = normalise?.profile ?? video.profile;
@@ -773,7 +755,7 @@ export function pushedMediaAttributes(
 			...(width !== undefined ? { width } : {}),
 			...(height !== undefined ? { height } : {}),
 			...(frameRate !== undefined ? { frameRate } : {}),
-			// TRANSCODE_VIDEO_ARGS pins the pixel format unconditionally.
+			// The hardware AVC path pins the pixel format unconditionally.
 			pixelFormat: "yuv420p",
 			...(profile !== undefined ? { profile } : {}),
 		},
@@ -787,19 +769,19 @@ export function pushedMediaAttributes(
  *
  * The rule is not "does the mode re-encode this" but "does the command land
  * on the REFERENCE'S OWN VALUE", and the difference between those two
- * questions is a false accept. A transcode always emits libx264 into
+ * questions is a false accept. A transcode always emits AVC into
  * `yuv420p` at whatever `normalise` pins: against a run bound to 10-bit
  * 4:2:0 that is a pixel-format CHANGE, not a match, and the first cut of
  * this function called it absorbed because "transcode re-encodes the pixel
  * format" was true in the wrong sense. So each attribute is derived from
  * what the argv will actually produce, checked against the reference:
  *
- *  - `-c:v libx264` / `-c:a aac` match only an h264 / aac reference;
- *  - `-pix_fmt yuv420p` matches only an 8-bit 4:2:0 reference;
+ *  - hardware AVC / `-c:a aac` match only an h264 / aac reference;
+ *  - The 8-bit 4:2:0 output matches only an 8-bit 4:2:0 reference;
  *  - `-s` / `-r` / `-ar` / `-ac` match only when `normalise` actually
  *    carries the reference's value (RTMP's #99 stereo cap is why `-ac` can
  *    fail to: a 6-channel reference cannot be matched over FLV);
- *  - `-profile:v` only when the reference profile mapped to an x264 token.
+ *  - `-profile:v` only when the reference profile mapped to an AVC token.
  *
  * `copy` normalises nothing by construction: `-c copy` hands the encoder the
  * source's own bitstream, which is exactly why the 2026-08-29 incident got
@@ -807,7 +789,7 @@ export function pushedMediaAttributes(
  * path). `transcode-audio` re-encodes only audio; its video rides `-c:v
  * copy` untouched.
  *
- * LEVEL is the one attribute a transcode reports but does not pin. x264
+ * LEVEL is the one attribute a transcode reports but does not pin. The encoder
  * DERIVES the level from the geometry, frame rate and bitrate — all of which
  * the normalisation has already fixed to the reference — while `-level`
  * makes the encode FAIL outright when the constraints do not fit. Blocking
@@ -927,7 +909,7 @@ export function normalisationTargets(
 				? Math.min(audio.channels, 2)
 				: audio.channels;
 	const video = mode === "transcode" ? reference.video : undefined;
-	const profile = x264ProfileToken(video?.profile);
+	const profile = avcProfileToken(video?.profile);
 	const targets: IngestNormalisation = {
 		...(video?.width !== undefined ? { width: video.width } : {}),
 		...(video?.height !== undefined ? { height: video.height } : {}),
@@ -961,6 +943,7 @@ export type BuildNormalizeInput = {
 	fps: number;
 	protocol: "RTMP" | "SRT_CALLER";
 	normalise?: IngestNormalisation;
+	avcHardware?: AvcHardware;
 	/** The video's start inside the container (seconds, relative to the container start). */
 	videoStartSec: number;
 	/** The video's duration (seconds). */
@@ -1016,6 +999,11 @@ export function buildNormalizeCommand(input: BuildNormalizeInput): string[] {
 			? [...RTMP_STEREO_ARGS]
 			: [];
 	const sampleRate = normalise?.sampleRate ?? DEFAULT_PUSH_SAMPLE_RATE;
+	const video = videoArgs(
+		normalise,
+		input.avcHardware,
+		`fps=${formatFrameRate(input.fps)},setpts=N/FRAME_RATE/TB`,
+	);
 	const audioSamples = normalizedAudioSamples(
 		input.videoDurationSec,
 		sampleRate,
@@ -1026,17 +1014,16 @@ export function buildNormalizeCommand(input: BuildNormalizeInput): string[] {
 		"-v",
 		"error",
 		"-y",
+		...video.globalArgs,
 		"-ss",
 		input.videoStartSec.toFixed(6),
 		"-i",
 		input.sourcePath,
 		"-t",
 		input.videoDurationSec.toFixed(6),
-		"-vf",
-		`fps=${formatFrameRate(input.fps)},setpts=N/FRAME_RATE/TB`,
+		...video.outputArgs,
 		"-af",
 		`aresample=async=1:first_pts=0,apad,atrim=start_sample=${AAC_FRAME_SAMPLES}:end_sample=${AAC_FRAME_SAMPLES + audioSamples},asetpts=PTS-STARTPTS`,
-		...videoArgs(normalise),
 		...audioArgs(normalise),
 		...stereo,
 		"-movflags",
@@ -1100,6 +1087,7 @@ export function loopProfileFromProbe(
 	fps: number,
 	sourceSha256: string,
 	recordedAt: string,
+	normalizer: LoopProfile["normalizer"],
 	normalise?: IngestNormalisation,
 ): LoopProfile {
 	const streams = probe.streams ?? [];
@@ -1120,6 +1108,21 @@ export function loopProfileFromProbe(
 	}
 	const rate =
 		parseFrameRate(video.r_frame_rate) ?? parseFrameRate(video.avg_frame_rate);
+	// A successful encode is insufficient if the device silently altered an
+	// ingest pin. Never publish or switch the live wire to that result.
+	if (
+		normalizer.version === 2 &&
+		((rate !== undefined && Math.abs(rate - fps) > FRAME_RATE_EPSILON) ||
+			(normalise?.width !== undefined &&
+				normalise.height !== undefined &&
+				(video.width !== normalise.width ||
+					video.height !== normalise.height)) ||
+			(normalise?.profile !== undefined &&
+				avcProfileToken(video.profile) !== normalise.profile))
+	)
+		throw new Error(
+			"The hardware encoder did not preserve the normalized loop's frame rate, geometry or AVC profile",
+		);
 	const frames =
 		probeNumber(video.nb_frames) ??
 		(probeNumber(video.duration) !== undefined && rate
@@ -1168,7 +1171,7 @@ export function loopProfileFromProbe(
 		loopSeconds,
 		audioEndSec,
 		sourceSha256,
-		normalizer: { version: 1 },
+		normalizer,
 		// The pins the loop was encoded with, so the VMAF side can rebuild it
 		// (`normalise` carries only the six the normalizer reads).
 		...(normalise

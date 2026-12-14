@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
+import { planLocalAvc } from "@bitovp/core";
 import {
 	MAX_VOD_INPUT_IMAGE_BYTES,
 	type VodInputImagePrepareRequest,
@@ -237,6 +238,7 @@ export async function prepareVodInputImage(
 			timeoutMs: Math.max(1, deadline - Date.now()),
 			maxOutputBytes: 1024 ** 2,
 		});
+		const avc = planLocalAvc({ kind: "editing" });
 		const foreground = [
 			...vodStillImageOrientationFilters(header.orientation),
 			"format=rgba",
@@ -260,6 +262,7 @@ export async function prepareVodInputImage(
 				"-filter_complex_threads",
 				"1",
 				"-n",
+				...avc.globalArgs,
 				"-threads",
 				"1",
 				"-protocol_whitelist",
@@ -282,7 +285,9 @@ export async function prepareVodInputImage(
 				"-filter_complex",
 				"[0:v]" +
 					foreground +
-					"[image];color=c=black:s=1920x1080:r=30[black];[black][image]overlay=(W-w)/2:(H-h)/2:shortest=1:format=rgb,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[out]",
+					"[image];color=c=black:s=1920x1080:r=30[black];[black][image]overlay=(W-w)/2:(H-h)/2:shortest=1:format=rgb,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
+					avc.filter() +
+					"[out]",
 				"-map",
 				"[out]",
 				"-map",
@@ -297,18 +302,9 @@ export async function prepareVodInputImage(
 				String(Math.ceil((request.durationMs * 30) / 1000)),
 				"-t",
 				String(Math.ceil((request.durationMs * 30) / 1000) / 30),
-				"-c:v",
-				"libx264",
-				"-preset",
-				"veryfast",
-				"-tune",
-				"stillimage",
-				"-crf",
-				"18",
+				...avc.codecArgs,
 				"-threads",
 				"1",
-				"-pix_fmt",
-				"yuv420p",
 				"-c:a",
 				"aac",
 				"-b:a",

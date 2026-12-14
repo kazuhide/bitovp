@@ -15,7 +15,7 @@ RUN mkdir /source && tar xzf /tmp/whisper.tar.gz -C /source --strip-components=1
 # Isolated CPU-only caption alignment dependencies; no model execution at build time.
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS caption-alignment-runtime
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-dev build-essential cmake pkg-config libsndfile1 sox ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-dev build-essential cmake pkg-config libsndfile1 ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/bitovp-caption-alignment \
     && case "$TARGETARCH" in \
       amd64) TORCH_WHEEL="https://download-r2.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl#sha256=b7cb1ec66cefb90fd7b676eac72cfda3b8d4e4d0cacd7a531963bc2e0a9710ab" ;; \
@@ -27,9 +27,8 @@ RUN python3 -m venv /opt/bitovp-caption-alignment \
 
 # FFmpeg and ffprobe, compiled from source. Every source is pinned by commit or
 # release and by SHA-256, and every compile step runs without network access.
-# Libraries that bitovp does not use are left out, and of the hardware families
-# only NVIDIA decoding and encoding are built; FFmpeg's built-in software codecs,
-# formats and filters are all kept. The commits and the build options follow the
+# NVENC and VA-API share an LGPL build with the SDR, HDR and inspection filters.
+# The commits and most of the dependency build options follow the
 # recipe of github.com/BtbN/FFmpeg-Builds at c63bb308a1de.
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS ffmpeg-toolchain
 RUN apt-get update \
@@ -135,30 +134,28 @@ RUN --network=none mkdir libass && tar xzf libass.tar.gz -C libass --strip-compo
 # report a release version. Each is told its revision instead: bitovp records the
 # libvmaf version with every measurement, and a revision is not a release.
 FROM ffmpeg-toolchain AS ffmpeg-vmaf
-# libvmaf's command-line tool is not built. As in that recipe, the swap, min and
-# max of svm.cpp get names that the C++ library does not use.
-ARG LIBVMAF_COMMIT="f712fa7564fe49b12991d83920b83573af2ae063"
-ADD --checksum=sha256:18e7e34c4165d4fd9781beb4aac11866c3b7d5ad4e1149b201417e7b7e379b54 https://codeload.github.com/Netflix/vmaf/tar.gz/${LIBVMAF_COMMIT} vmaf.tar.gz
-RUN --network=none mkdir vmaf && tar xzf vmaf.tar.gz -C vmaf --strip-components=1 && cd vmaf \
+ARG HDR_ZIMG_COMMIT="f819b14e8f39d1282400b0d9543e8ef73c1b2bbd"
+ADD --checksum=sha256:4dc9faba466bce429226f0f5454cb7948ec2b70f6b5b6de383898227b38e51da https://codeload.github.com/sekrit-twc/zimg/tar.gz/${HDR_ZIMG_COMMIT} hdr-zimg.tar.gz
+RUN --network=none mkdir hdr-zimg && tar xzf hdr-zimg.tar.gz -C hdr-zimg --strip-components=1 && cd hdr-zimg \
+	&& ./autogen.sh && STL_LIBS="-l:libstdc++.a -lm" ./configure --prefix=/opt/ffbuild --disable-shared --enable-static --with-pic \
+	&& make -j"$(nproc)" && make install \
+	&& install -D -m 0644 COPYING /opt/ffbuild/share/licenses/zimg/COPYING
+ARG LIBVMAF_COMMIT="a6ed0f18285cab504b779bbccb0bbaddc3bf44c2"
+ADD --checksum=sha256:fdf254f9034a406745b5aa325d04675f8e7e64e482840a4fbd726f609544c82c https://codeload.github.com/Netflix/vmaf/tar.gz/${LIBVMAF_COMMIT} hdr-vmaf.tar.gz
+RUN --network=none mkdir hdr-vmaf && tar xzf hdr-vmaf.tar.gz -C hdr-vmaf --strip-components=1 && cd hdr-vmaf \
 	&& revision=$(printf '%.7s' "$LIBVMAF_COMMIT") \
 	&& sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in \
 	&& grep -q "\"$revision\"" libvmaf/include/vcs_version.h.in \
 	&& echo > libvmaf/tools/meson.build \
 	&& sed -i -E -e 's/([^.>:_[:alnum:]])swap\(/\1libsvm_swap(/g' -e 's/([^.>:_[:alnum:]])min\(/\1libsvm_min(/g' -e 's/([^.>:_[:alnum:]])max\(/\1libsvm_max(/g' libvmaf/src/svm.cpp \
 	&& meson setup build libvmaf --wrap-mode=nodownload --prefix=/opt/ffbuild --libdir=lib --buildtype=release --default-library=static \
-		-Dbuilt_in_models=true -Denable_tests=false -Denable_docs=false -Denable_float=true -Denable_avx512=true -Denable_asm=true \
+		-Dbuilt_in_models=true -Denable_tests=false -Denable_docs=false -Denable_float=true -Denable_avx512=true -Denable_asm=true -Denable_zimg=true \
 	&& ninja -C build install \
 	&& sed -i 's/Libs.private:/Libs.private: -l:libstdc++.a/; t; $ a Libs.private: -l:libstdc++.a' /opt/ffbuild/lib/pkgconfig/libvmaf.pc \
 	&& install -D -m 0644 LICENSE /opt/ffbuild/share/licenses/libvmaf/LICENSE
 
-# H.264 and AV1 encoding, AV1 decoding.
+# AV1 encoding and decoding. Hardware AVC is provided by the device driver.
 FROM ffmpeg-toolchain AS ffmpeg-codecs
-# x264 comes from VideoLAN's own server; the project keeps no repository on GitHub.
-ADD --checksum=sha256:d0967a1348c85dfde363bb52610403be898171493100561efa0dd05d5fd1ae50 https://code.videolan.org/videolan/x264/-/archive/0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee/x264-0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee.tar.gz x264.tar.gz
-RUN --network=none mkdir x264 && tar xzf x264.tar.gz -C x264 --strip-components=1 && cd x264 \
-	&& ./configure --prefix=/opt/ffbuild --disable-cli --enable-static --enable-pic --disable-lavf --disable-swscale \
-	&& make -j"$(nproc)" && make install \
-	&& install -D -m 0644 COPYING /opt/ffbuild/share/licenses/x264/COPYING
 ARG SVTAV1_COMMIT="ad11d76a6c9cb05ec49d166cf20ec5d286715dc1"
 ADD --checksum=sha256:a27ef1d03167efd516682bf740d76c0bce70770c59ecc6d1cbb639daa5b3f2f2 https://codeload.github.com/AOMediaCodec/SVT-AV1/tar.gz/${SVTAV1_COMMIT} svt-av1.tar.gz
 RUN --network=none mkdir svt-av1 && tar xzf svt-av1.tar.gz -C svt-av1 --strip-components=1 && cd svt-av1 \
@@ -202,34 +199,59 @@ ADD --checksum=sha256:0dd30eb8eca5370dc2dad5f9958d9d7221fa4e8a1d407fd06fbc305c15
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
 	&& case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 
-# SDR and HDR compile independently from the same pinned source and common
-# libraries. Building HDR alone never compiles and then discards SDR FFmpeg.
+# One pinned media build for ordinary processing, HDR and File QC.
 FROM ffmpeg-source AS ffmpeg-build
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
 # Keep the terminal EBU R128 summary together when audio graphs finish in parallel.
 ARG FFMPEG_FILE_QC_PATCH_SHA256="66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
-RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
+COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch
+COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
+COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
+RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev libdrm-dev && rm -rf /var/lib/apt/lists/* \
+	&& cp /usr/lib/*/pkgconfig/libva.pc /usr/lib/*/pkgconfig/libva-drm.pc /usr/lib/*/pkgconfig/libdrm.pc /opt/ffbuild/lib/pkgconfig/
+RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
+	&& cd /src/ffmpeg \
+	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch \
+	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
+COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
+ARG FFMPEG_ACTIVE_AREA_SHA256="7aff8c3965960ada7f619ea04275d43ee2ab72607b0b8f25b4a83a66a7a6a924"
 RUN --network=none cd ffmpeg \
 	&& printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
-	&& printf '%s-fileqc14\n' "$FFMPEG_VER" > VERSION \
+	&& printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
+	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
+	&& printf '%s-fileqc14-lgpl1\n' "$FFMPEG_VER" > VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
-		--enable-gpl --enable-version3 \
+		--disable-gpl --disable-nonfree --enable-version3 --disable-libx264 --disable-libx265 \
 		--enable-zlib --enable-iconv --enable-openssl --enable-libxml2 \
 		--enable-libfreetype --enable-libharfbuzz --enable-libfribidi --enable-fontconfig --enable-libass \
-		--enable-libvmaf --enable-libx264 --enable-libsvtav1 --enable-libdav1d --enable-libsrt \
+		--enable-libvmaf --enable-libzimg --enable-vaapi --enable-libdrm --enable-libsvtav1 --enable-libdav1d --enable-libsrt \
 		--enable-ffnvcodec --enable-cuda --enable-cuvid --enable-nvdec --enable-nvenc \
 	|| { tail -n 60 ffbuild/config.log; exit 1; }
 RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
 	&& mkdir -p /out/bin /out/share/licenses \
 	&& cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /out/bin/ \
 	&& cp -a /opt/ffbuild/share/licenses/. /out/share/licenses/ \
-	&& install -D -m 0644 -t /out/share/licenses/ffmpeg COPYING.GPLv3 LICENSE.md \
+	&& install -D -m 0644 -t /out/share/licenses/ffmpeg COPYING.LGPLv3 COPYING.GPLv3 LICENSE.md \
+	&& install -D -m 0644 -t /out/share/licenses/ffmpeg /tmp/ffmpeg-*.patch ffbuild/config.mak \
 	&& /out/bin/ffmpeg -hide_banner -version \
 	&& ldd /out/bin/ffmpeg && ldd /out/bin/ffprobe
+
+COPY LICENSE /out/share/licenses/bitovp/LICENSE
+RUN --network=none set -eu; \
+	for tool in ffmpeg ffprobe; do \
+		/out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
+		ldd /out/bin/"$tool" > /tmp/linkage; \
+		! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
+	done; \
+	/out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
+	/out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
+	for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
+	for filter in bitovp_active_area libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+	! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 
 # The two programs and the licences of what they contain.
 FROM scratch AS ffmpeg
@@ -240,59 +262,13 @@ COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
 RUN --network=none cc -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie \
 	/tmp/file-qc-mediainfo.c -o /usr/local/bin/bitovp-file-qc-mediainfo -ldl
 
-# HDR QC has a separate library and program. The existing ffmpeg target above
-# keeps its original libvmaf and numerical behavior.
-FROM ffmpeg-toolchain AS ffmpeg-hdr-vmaf
-ARG HDR_ZIMG_COMMIT="f819b14e8f39d1282400b0d9543e8ef73c1b2bbd"
-ADD --checksum=sha256:4dc9faba466bce429226f0f5454cb7948ec2b70f6b5b6de383898227b38e51da https://codeload.github.com/sekrit-twc/zimg/tar.gz/${HDR_ZIMG_COMMIT} hdr-zimg.tar.gz
-RUN --network=none mkdir hdr-zimg && tar xzf hdr-zimg.tar.gz -C hdr-zimg --strip-components=1 && cd hdr-zimg \
-	&& ./autogen.sh && STL_LIBS="-l:libstdc++.a -lm" ./configure --prefix=/opt/ffbuild --disable-shared --enable-static --with-pic \
-	&& make -j"$(nproc)" && make install \
-	&& install -D -m 0644 COPYING /opt/ffbuild/share/licenses/zimg/COPYING
-ARG HDR_LIBVMAF_COMMIT="a6ed0f18285cab504b779bbccb0bbaddc3bf44c2"
-ADD --checksum=sha256:fdf254f9034a406745b5aa325d04675f8e7e64e482840a4fbd726f609544c82c https://codeload.github.com/Netflix/vmaf/tar.gz/${HDR_LIBVMAF_COMMIT} hdr-vmaf.tar.gz
-RUN --network=none mkdir hdr-vmaf && tar xzf hdr-vmaf.tar.gz -C hdr-vmaf --strip-components=1 && cd hdr-vmaf \
-	&& revision=$(printf '%.7s' "$HDR_LIBVMAF_COMMIT") \
-	&& sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in \
-	&& grep -q "\"$revision\"" libvmaf/include/vcs_version.h.in \
-	&& echo > libvmaf/tools/meson.build \
-	&& sed -i -E -e 's/([^.>:_[:alnum:]])swap\(/\1libsvm_swap(/g' -e 's/([^.>:_[:alnum:]])min\(/\1libsvm_min(/g' -e 's/([^.>:_[:alnum:]])max\(/\1libsvm_max(/g' libvmaf/src/svm.cpp \
-	&& meson setup build libvmaf --wrap-mode=nodownload --prefix=/opt/ffbuild --libdir=lib --buildtype=release --default-library=static \
-		-Dbuilt_in_models=true -Denable_tests=false -Denable_docs=false -Denable_float=true -Denable_avx512=true -Denable_asm=true -Denable_zimg=true \
-	&& ninja -C build install \
-	&& sed -i 's/Libs.private:/Libs.private: -l:libstdc++.a/; t; $ a Libs.private: -l:libstdc++.a' /opt/ffbuild/lib/pkgconfig/libvmaf.pc \
-	&& install -D -m 0644 LICENSE /opt/ffbuild/share/licenses/libvmaf/LICENSE
-
-FROM ffmpeg-source AS ffmpeg-hdr-build
-COPY --from=ffmpeg-hdr-vmaf /opt/ffbuild/ /opt/ffbuild/
-# These two official FFmpeg changes pass complete AVFrame colorimetry to the
-# HDR library. They are applied only to this copy of the pinned release source.
-COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch
-COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
-COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
-RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*
-RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
-	&& cd /src/ffmpeg \
-	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch \
-	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch \
-	&& printf '%s-hdr1\n' "$FFMPEG_VER" > VERSION \
-	&& ./configure --prefix=/opt/ffmpeg-hdr --pkg-config-flags=--static \
-		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
-		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
-		--enable-gpl --enable-version3 \
-		--enable-zlib --enable-iconv --enable-openssl --enable-libxml2 \
-		--enable-libfreetype --enable-libharfbuzz --enable-libfribidi --enable-fontconfig --enable-libass \
-		--enable-libvmaf --enable-libzimg --enable-libx264 --enable-libsvtav1 --enable-libdav1d --enable-libsrt \
-		--enable-ffnvcodec --enable-cuda --enable-cuvid --enable-nvdec --enable-nvenc \
-	|| { tail -n 60 ffbuild/config.log; exit 1; }
-RUN --network=none cd /src/ffmpeg && make -j"$(nproc)" && make install \
-	&& mkdir -p /hdr-out/bin /hdr-out/share/licenses \
-	&& cp /opt/ffmpeg-hdr/bin/ffmpeg /hdr-out/bin/ffmpeg-hdr \
-	&& cp /opt/ffmpeg-hdr/bin/ffprobe /hdr-out/bin/ffprobe-hdr \
-	&& cp -a /opt/ffbuild/share/licenses/. /hdr-out/share/licenses/ \
-	&& install -D -m 0644 -t /hdr-out/share/licenses/ffmpeg COPYING.GPLv3 LICENSE.md \
-	&& /hdr-out/bin/ffmpeg-hdr -hide_banner -version \
-	&& ldd /hdr-out/bin/ffmpeg-hdr && ldd /hdr-out/bin/ffprobe-hdr
+# Preserve the standalone HDR export layout for existing native installers.
+# Both names are copies of the very same programs. The worker only copies the models.
+FROM ffmpeg-toolchain AS ffmpeg-hdr-build
+COPY --from=ffmpeg /bin/ffmpeg /hdr-out/bin/ffmpeg-hdr
+COPY --from=ffmpeg /bin/ffprobe /hdr-out/bin/ffprobe-hdr
+COPY --from=ffmpeg /share/licenses/ /hdr-out/share/licenses/
+RUN apt-get update && apt-get install -y --no-install-recommends libva-drm2 && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:6e1bb29ade13e1cad05e1d13fed2ad76fc8e3d3621bd5e02ab23e5c98c0afffd https://raw.githubusercontent.com/Netflix/vmaf/a6ed0f18285cab504b779bbccb0bbaddc3bf44c2/model/hdr_vmaf_v1.1.8/hdr_vmaf_v1.1.8_3d0h_2160.json /hdr-out/model/hdr_vmaf_v1.1.8_3d0h_2160.json
 ADD --checksum=sha256:53d36d3173012efa6eb65ada92aa3967d3caceee68d088275b2a51a320948510 https://raw.githubusercontent.com/Netflix/vmaf/a6ed0f18285cab504b779bbccb0bbaddc3bf44c2/model/hdr_vmaf_v1.1.8/hdr_vmaf_v1.1.8_1d5h_2160.json /hdr-out/model/hdr_vmaf_v1.1.8_1d5h_2160.json
 ADD --checksum=sha256:f32904ac748319a8dc584aeffa776df30e5002e95270414a57a9802a9c2b31d1 https://raw.githubusercontent.com/Netflix/vmaf/a6ed0f18285cab504b779bbccb0bbaddc3bf44c2/model/hdr_vmaf_v1.1.8_hfr/hdr_vmaf_v1.1.8_hfr_3d0h_2160.json /hdr-out/model/hdr_vmaf_v1.1.8_hfr_3d0h_2160.json
@@ -304,7 +280,7 @@ RUN --network=none cd /hdr-out/model && sha256sum -c --strict hdr-vmaf-models.sh
 	&& chmod 0644 /hdr-out/model/*.json \
 	&& sh /tmp/hdr-build-proof.sh /hdr-out/bin/ffmpeg-hdr /hdr-out/model /hdr-out/share/hdr-build-proof
 
-# Export without changing the SDR-only "ffmpeg" export target.
+# Export the legacy HDR filenames, models and proof.
 FROM scratch AS ffmpeg-hdr
 COPY --from=ffmpeg-hdr-build /hdr-out/ /
 
@@ -328,13 +304,18 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		openssl \
 		ca-certificates \
-		libstdc++6 \
+		libva-drm2 libstdc++6 \
 		fontconfig \
 		'mediainfo=23.04-*' \
 		'libmediainfo0v5=23.04+dfsg-*' \
 	&& /usr/bin/mediainfo --Version \
 	&& /usr/local/bin/bitovp-file-qc-mediainfo --Version \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
+	&& /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
+	&& /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
+	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' bitovp_active_area ' \
+	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
+	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' \
 	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' libvmaf ' \
@@ -380,17 +361,16 @@ RUN --mount=type=bind,source=docker/vmaf-build-proof.sh,target=/tmp/vmaf-build-p
 	&& rm -rf /var/lib/apt/lists/*
 
 # Pre-create the directory with search permission before applying file modes.
-COPY --from=ffmpeg-hdr /bin/ffmpeg-hdr /bin/ffprobe-hdr /opt/bitovp-hdr/bin/
 RUN --network=none install -d -m 0755 /opt/bitovp-hdr/model
 COPY --from=ffmpeg-hdr --chmod=0644 /model/* /opt/bitovp-hdr/model/
-COPY --from=ffmpeg-hdr /share/ /opt/bitovp-hdr/share/
-ENV VMAF_HDR_FFMPEG_PATH=/opt/bitovp-hdr/bin/ffmpeg-hdr \
-	VMAF_HDR_FFPROBE_PATH=/opt/bitovp-hdr/bin/ffprobe-hdr \
+COPY --from=ffmpeg-hdr /share/hdr-build-proof/ /opt/bitovp-hdr/share/hdr-build-proof/
+ENV VMAF_HDR_FFMPEG_PATH=/usr/local/bin/ffmpeg \
+	VMAF_HDR_FFPROBE_PATH=/usr/local/bin/ffprobe \
 	VMAF_HDR_MODEL_DIR=/opt/bitovp-hdr/model
 
 COPY --from=caption-alignment-runtime /opt/bitovp-caption-alignment /opt/bitovp-caption-alignment
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends python3 libsndfile1 sox libgomp1 \
+	&& apt-get install -y --no-install-recommends python3 libsndfile1 libgomp1 \
 	&& rm -rf /var/lib/apt/lists/*
 
 ENV COREPACK_HOME=/corepack

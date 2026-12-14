@@ -337,21 +337,32 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 			height: 108,
 			sampleAspectRatio: { num: 1, den: 1 },
 		});
-		expect(
-			run([
-				"-hide_banner",
-				"-nostats",
+		// Decode the artwork rather than trusting the estimator under test.
+		const gray = execFileSync(
+			ffmpeg,
+			[
+				"-nostdin",
+				"-v",
+				"error",
 				"-i",
 				borderedPath,
-				"-vf",
-				"cropdetect=limit=0.1:round=2:skip=0",
 				"-frames:v",
 				"1",
+				"-pix_fmt",
+				"gray",
 				"-f",
-				"null",
-				"-",
-			]).stderr,
-		).toContain("crop=144:108:24:0");
+				"rawvideo",
+				"pipe:1",
+			],
+			{ timeout: 15000 },
+		);
+		expect(gray).toHaveLength(192 * 108);
+		expect(
+			gray.every((value, index) => {
+				const x = index % 192;
+				return x >= 24 && x < 168 ? value > 192 : value < 64;
+			}),
+		).toBe(true);
 		const before = await readFile(borderedPath);
 		const duplicate = spawnSync(ffmpeg, pad.args, {
 			encoding: "utf8",

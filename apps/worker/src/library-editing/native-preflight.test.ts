@@ -362,3 +362,30 @@ it("rejects missing, stale and mismatched required checks without blocking unrel
 		"NATIVE_PREFLIGHT_MEDIA_TOOLS",
 	);
 });
+
+it("runs a real encoder command against the selected VAAPI device during the media probe", async () => {
+	const f = await fixture();
+	const env = {
+		BITOVP_AVC_ENCODER: "h264_vaapi",
+		BITOVP_VAAPI_DEVICE: "/dev/dri/renderD129",
+	};
+	const checks = await probeNativeEditingRuntime({
+		run: f.run,
+		env,
+		components: ["MEDIA_TOOLS"],
+	});
+	expect(checks.code).toBe("READY");
+	const args = f.run.mock.calls[0]?.[1] ?? [];
+	expect(args.join(" ")).toContain(
+		"-vaapi_device /dev/dri/renderD129 -f lavfi",
+	);
+	expect(args.join(" ")).toContain("colorspace=bt709,hwupload -c:v h264_vaapi");
+	f.run.mockClear().mockRejectedValueOnce(new Error("no device"));
+	const failed = await probeNativeEditingRuntime({
+		run: f.run,
+		env,
+		components: ["MEDIA_TOOLS"],
+	});
+	expect(failed.code).toBe("UNAVAILABLE");
+	expect(f.run).toHaveBeenCalledTimes(1);
+});

@@ -9,6 +9,7 @@ import type { ProcessRunner } from "../feeder/supervisor";
 import { requireAbsoluteFileQcPath } from "./filter-graph";
 import { FileQcMediaError } from "./media-job";
 import { createLineReader } from "./parser-lines";
+import type { RemediationAvcTarget } from "./remediation-avc";
 import type { RemediationTelecineEvidence } from "./remediation-cadence";
 import { inspectRemediationDecodedVideo } from "./remediation-decoded-video";
 import {
@@ -386,8 +387,9 @@ function fileFormat(value: string) {
 function assertRemediationStructure(
 	recipes: readonly RemediationRecipe[],
 	structure: NormalizedStructuralProbe,
+	avcTarget?: RemediationAvcTarget,
 ) {
-	const [issue] = remediationStructureMismatches(recipes, structure);
+	const [issue] = remediationStructureMismatches(recipes, structure, avcTarget);
 	if (issue) throw new Error(issue.message);
 }
 
@@ -481,6 +483,7 @@ export async function executeRemediation<T>(
 		};
 		let sourceCadence: RemediationCadencePoint | undefined;
 		let outputCadence: RemediationCadencePoint | undefined;
+		let avcTarget: RemediationAvcTarget | undefined;
 		let input = original;
 		for (const [index, recipe] of recipes.entries()) {
 			signal?.throwIfAborted();
@@ -646,9 +649,10 @@ export async function executeRemediation<T>(
 				);
 			}
 			const generated = { path, stamp, structure };
-			assertRemediationStructure([recipe], structure);
+			avcTarget = second.avcTarget ?? avcTarget;
+			assertRemediationStructure([recipe], structure, avcTarget);
 			const activeCadence = stepCadence?.output ?? outputCadence;
-			if (activeCadence || recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC") {
+			if (activeCadence || second.avcTarget?.intra) {
 				const decoded = await inspectDecodedVideo(generated);
 				if (
 					activeCadence &&
@@ -660,13 +664,34 @@ export async function executeRemediation<T>(
 					throw new Error(
 						"The decoded output cadence, field order, or duration does not match the requested correction",
 					);
-				if (
-					recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC" &&
-					!decoded.allKeyFrames
-				)
-					throw new Error(
-						"The decoded output contains non-keyframes after intermediate codec normalization",
+				if (second.avcTarget?.intra) {
+					if (!decoded.allKeyFrames)
+						throw new Error(
+							"The decoded output contains non-keyframes after intermediate codec normalization",
+						);
+					const primary = structure.video.find(
+						(track) => !track.attachedPicture,
 					);
+					const order =
+						primary?.ffprobeScanOrder ??
+						primary?.containerScanOrder ??
+						primary?.bitstreamScanOrder;
+					if (!order || decoded.scanOrder !== order)
+						throw new Error(
+							"Decoded intra field order differs from the output structure",
+						);
+					const sourceFrames = input.structure.video.find(
+						(track) => !track.attachedPicture,
+					)?.declaredFrameCount;
+					if (
+						!stepCadence &&
+						sourceFrames != null &&
+						sourceFrames !== decoded.frameCount
+					)
+						throw new Error(
+							"Intermediate normalization changed the declared video frame count",
+						);
+				}
 			}
 			if (stepCadence) {
 				sourceCadence ??= stepCadence.source;
@@ -677,13 +702,15 @@ export async function executeRemediation<T>(
 			input = generated;
 			steps.push(step);
 		}
-		assertRemediationStructure(recipes, input.structure);
+		assertRemediationStructure(recipes, input.structure, avcTarget);
 		const digest = await digestFile(input, signal);
 		await assertStable(original);
 		if (donor) await assertStable(donor);
 		const receipt = {
 			...digest,
-			algorithmVersion,
+			algorithmVersion: avcTarget
+				? "file-qc-remediation-avc-v2"
+				: algorithmVersion,
 			runtime: {
 				ffmpegVersion: version,
 				ffprobeVersion: input.structure.tools.ffprobeVersion,

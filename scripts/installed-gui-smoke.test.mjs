@@ -534,7 +534,8 @@ test("installed application builds refresh their base image", () => {
 });
 test("only the builds of the Worker's Dockerfile take a directory of built FFmpeg in place of the stage, and only when one is given", () => {
 	const plain = composeOverride({ id, directory: "/private/smoke" });
-	assert(!plain.includes("additional_contexts"));
+	assert.equal(plain.split("additional_contexts:").length, 2);
+	assert(plain.includes("worker-tools: service:worker"));
 	const ffmpeg = "/private/native-media";
 	const text = composeOverride({ id, directory: "/private/smoke", ffmpeg });
 	// The form of the Compose specification: the name of the stage, then the
@@ -546,14 +547,14 @@ test("only the builds of the Worker's Dockerfile take a directory of built FFmpe
 	for (const name of ["migrate", "worker"])
 		assert(
 			service(name).includes(
-				`\n    build:\n      context: ${JSON.stringify(root)}\n      dockerfile: Dockerfile${context}\n      labels:\n`,
+				`\n    build:\n      context: ${JSON.stringify(root)}\n      dockerfile: "/private/smoke/Dockerfile.fixtures"${context}\n      labels:\n`,
 			),
 			name,
 		);
 	// The Web image has no such stage.
 	assert(
 		service("web").includes(
-			"\n      dockerfile: Dockerfile.web\n      labels:\n",
+			'\n      dockerfile: "/private/smoke/Dockerfile.web.fixtures"\n      additional_contexts:\n        worker-tools: service:worker\n      labels:\n',
 		),
 	);
 	// Nothing else differs from the override without a directory.
@@ -606,11 +607,9 @@ test("HDR native output replaces only the worker HDR stage alongside or without 
 			ffmpegHdr: "/private/hdr",
 		});
 		assert.equal(text.match(/ffmpeg-hdr: "\/private\/hdr"/g)?.length, 2);
-		assert(
-			!text
-				.slice(text.indexOf("  web:"), text.indexOf("  gateway:"))
-				.includes("additional_contexts"),
-		);
+		const web = text.slice(text.indexOf("  web:"), text.indexOf("  gateway:"));
+		assert(web.includes("worker-tools: service:worker"));
+		assert.doesNotMatch(web, /ffmpeg(?:-hdr)?:/);
 	}
 	for (const ffmpegHdr of ["relative", "/private/a$b", "/private/a\nb"])
 		assert.throws(() =>
@@ -834,10 +833,11 @@ test("the command hands the FFmpeg directory that it checked to the run, whose i
 			2,
 			given,
 		);
-		assert.equal(given.split("additional_contexts").length - 1, 2);
+		assert.equal(given.split("additional_contexts").length - 1, 3);
 		const plain = run("plain");
 		assert.match(plain, /^services:\n/);
-		assert(!plain.includes("additional_contexts"));
+		assert.equal(plain.split("additional_contexts:").length, 2);
+		assert(plain.includes("worker-tools: service:worker"));
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

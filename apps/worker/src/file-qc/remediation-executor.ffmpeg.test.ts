@@ -80,6 +80,7 @@ async function fixtureTools(
 		activeMarker?: string;
 		repeatProgress?: boolean;
 		timecode?: boolean;
+		intra?: { lastKey: number; lastTop: number };
 	} = {},
 ) {
 	const binary = join(root, "fixture-tool");
@@ -89,8 +90,17 @@ async function fixtureTools(
 		codec_tag_string: "tmcd",
 		tags: { timecode: timecodeRecipe.timecode },
 	};
-	const renderedProbe =
-		options.timecode === false
+	const renderedProbe = options.intra
+		? {
+				...fixtureProbe,
+				streams: fixtureProbe.streams.map((stream) => ({
+					...stream,
+					pix_fmt: "yuv422p10le",
+					profile: "High 4:2:2 Intra",
+					field_order: "tt",
+				})),
+			}
+		: options.timecode === false
 			? fixtureProbe
 			: { ...fixtureProbe, streams: [...fixtureProbe.streams, tmcd] };
 	const program = `#!${process.execPath}
@@ -128,6 +138,15 @@ if (args[0] === "-version") {
 	await writeFile(
 		ffprobePath,
 		`#!/bin/sh
+case " $* " in
+  *" -show_frames "*)
+    cat <<'DECODED_VIDEO'
+frame|key_frame=1|pts=0|duration=1|interlaced_frame=1|top_field_first=1
+frame|key_frame=${options.intra?.lastKey}|pts=1|duration=1|interlaced_frame=1|top_field_first=${options.intra?.lastTop}
+stream|time_base=1/25
+DECODED_VIDEO
+    exit 0 ;;
+esac
 cat <<'FILE_QC_PROBE'
 ${JSON.stringify(renderedProbe)}
 FILE_QC_PROBE
@@ -138,6 +157,38 @@ FILE_QC_PROBE
 }
 
 describe("local remediation execution", () => {
+	it.each([
+		[0, 1, 2, /non-keyframes/],
+		[1, 0, 2, /field order differs/],
+		[1, 1, 3, /changed the declared video frame count/],
+	] as const)("withholds apparently valid Intra after decoded check (%i, %i, %i)", async (lastKey, lastTop, frames, error) => {
+		const input = verifiedInput();
+		const video = input.structure.video[0];
+		if (!video) throw new Error("Missing fixture video");
+		video.declaredFrameCount = frames;
+		video.ffprobeScanOrder = "TFF";
+		const consume = vi.fn();
+		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_nvenc");
+		vi.stubEnv("BITOVP_VAAPI_DEVICE", undefined);
+		try {
+			await expect(
+				executeRemediation({
+					input,
+					recipes: [
+						{ kind: "NORMALIZE_INTERMEDIATE_CODEC", codec: "H264_INTRA_10BIT" },
+					],
+					scratchDir,
+					tools: await fixtureTools({ intra: { lastKey, lastTop } }),
+					consume,
+				}),
+			).rejects.toThrow(error);
+			expect(consume).not.toHaveBeenCalled();
+			expect(await readdir(scratchDir)).toEqual([]);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("sets a hard render budget before the muxer runs and refuses an oversized result", async () => {
 		const tools = await fixtureTools();
 		const limiter = join(root, "fixture-limiter");

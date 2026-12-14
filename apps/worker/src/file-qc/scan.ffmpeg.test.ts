@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
 	mkdtemp,
 	open,
@@ -828,6 +828,87 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(output).toBe("R 0 20\n");
 	});
 
+	it("measures active-picture bounds at native luma depth and exact rational intervals", () => {
+		function observations(format: string, frame: Buffer, flip = false) {
+			// Frames one tick short of a second do not trigger another observation.
+			const result = spawnSync(
+				ffmpeg,
+				[
+					"-nostdin",
+					"-nostats",
+					"-hide_banner",
+					"-f",
+					"rawvideo",
+					"-pix_fmt",
+					format,
+					"-s",
+					"32x24",
+					"-framerate",
+					"10",
+					"-i",
+					"pipe:0",
+					"-vf",
+					(flip ? "vflip," : "") +
+						"settb=1/1001,setpts=N*500,bitovp_active_area@v0",
+					"-fps_mode",
+					"passthrough",
+					"-f",
+					"null",
+					"-",
+				],
+				{
+					input: Buffer.concat(Array<Buffer>(5).fill(frame)),
+					encoding: "utf8",
+					timeout: 5000,
+				},
+			);
+			expect(result.status, result.stderr).toBe(0);
+			return result.stderr.split("\n").flatMap((line) => {
+				const row = /^\[bitovp_active_area@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(
+					line,
+				);
+				return row ? [row[1]] : [];
+			});
+		}
+		for (const [format, depth] of [
+			["gray", 8],
+			["gray10le", 10],
+			["yuv422p10le", 10],
+			["gray16be", 16],
+		] as const) {
+			const bytes = depth === 8 ? 1 : 2;
+			const frame = Buffer.alloc(
+				32 * 24 * bytes * (format === "yuv422p10le" ? 2 : 1),
+			);
+			const cutoff = Math.floor((24 * (2 ** depth - 1)) / 255);
+			for (let y = 0; y < 24; y++) {
+				for (let x = 0; x < 32; x++) {
+					// A single hot pixel and one isolated bright scan line are noise.
+					const visible =
+						(x >= 6 && x < 26 && y >= 4 && y < 18) ||
+						(x === 0 && y === 0) ||
+						y === 22;
+					const value = cutoff + Number(visible);
+					const offset = bytes * (y * 32 + x);
+					if (format === "gray16be") frame.writeUInt16BE(value, offset);
+					else frame.writeUIntLE(value, offset, bytes);
+				}
+			}
+			const flipped = depth === 8;
+			const row = ` tb=1/1001 size=32x24 active=20:14:6:${flipped ? "6" : "4"}`;
+			expect(observations(format, frame, flipped)).toEqual([
+				`pts:0${row}`,
+				`pts:1500${row}`,
+			]);
+		}
+		expect(observations("gray", Buffer.alloc(32 * 24))).toEqual(
+			Array(2).fill("active=unknown reason=signal"),
+		);
+		expect(observations("rgb24", Buffer.alloc(32 * 24 * 3, 255))).toEqual(
+			Array(2).fill("active=unknown reason=format"),
+		);
+	});
+
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {
 		const file = media("bars-and-freeze.mkv", [
 			...lavfi("color=c=black:s=160x96:r=25:d=1"),
@@ -851,7 +932,12 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 				expect.objectContaining({ atMs: 2000, width: 160, height: 64, y: 16 }),
 			]),
 		);
-		expect(video?.cropSamples.length).toBeLessThanOrEqual(6);
+		expect(video?.cropSamples).toHaveLength(5);
+		expect(video?.activeArea).toEqual({
+			version: 1,
+			observations: 6,
+			unknown: { signal: 1, format: 0, clock: 0 },
+		});
 		const orgId = "00000000-0000-4000-8000-000000000001";
 		const jobId = "00000000-0000-4000-8000-000000000002";
 		const leaseToken = "00000000-0000-4000-8000-000000000003";

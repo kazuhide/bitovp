@@ -22,6 +22,7 @@ import {
 	parseVmafJson,
 	poolFrames,
 	redactSecrets,
+	resolveAvcHardware,
 	type SegmentAlignmentResult,
 	sourceMaskOf,
 	timelineFromProfile,
@@ -41,6 +42,7 @@ import {
 	probeArgs,
 	sourceVideoSpan,
 } from "../feeder/command";
+import { digestNormalizedLoop } from "../feeder/loop-digest";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { EmitProductEvent } from "../notify/emitter";
 import type { ResolvedCredential } from "../orchestrator/executor";
@@ -1570,6 +1572,8 @@ function createLiveVmafProcessorRun(
 					// with the profile's pins. A session that pushed before the feeder
 					// normalized (no profile) keeps the raw-source reproduction below.
 					const profileParsed = loopProfileSchema.safeParse(feeder.loopProfile);
+					if (feeder.loopProfile != null && !profileParsed.success)
+						throw new Error("The feeder loop profile is invalid");
 					const profile: LoopProfile | null = profileParsed.success
 						? profileParsed.data
 						: null;
@@ -1600,6 +1604,14 @@ function createLiveVmafProcessorRun(
 						if (spoolCopied) {
 							referenceSource = "spool-loop";
 						} else {
+							const avcHardware = resolveAvcHardware();
+							if (
+								profile.normalizer.version !== 2 ||
+								profile.normalizer.encoder !== avcHardware.encoder
+							)
+								throw new Error(
+									"Cannot rebuild the feeder loop with a different normalizer",
+								);
 							const sourceCredential = await deps.resolveCredential(
 								feeder.sourceCredentialId,
 							);
@@ -1627,6 +1639,7 @@ function createLiveVmafProcessorRun(
 							const rebuild = await deps.runner.run(
 								deps.ffmpegPath,
 								buildNormalizeCommand({
+									avcHardware,
 									sourcePath,
 									destPath: loopPath,
 									fps: profile.fps,
@@ -1661,6 +1674,7 @@ function createLiveVmafProcessorRun(
 							profile.fps,
 							profile.sourceSha256,
 							profile.recordedAt,
+							profile.normalizer,
 						);
 						if (rebuilt.frames !== profile.frames) {
 							throw new Error(
@@ -1677,6 +1691,14 @@ function createLiveVmafProcessorRun(
 								`the reference loop's audio ends at ${rebuilt.audioEndSec.toFixed(4)} s but the feeder's ended at ${profile.audioEndSec.toFixed(4)} s (${referenceSource}) — the copy-loop period would differ (row #256)`,
 							);
 						}
+						if (
+							profile.normalizer.version === 2 &&
+							(await digestNormalizedLoop(deps, loopPath)) !==
+								profile.normalizer.loopSha256
+						)
+							throw new Error(
+								"The reference loop bytes differ from the loop the feeder pushed",
+							);
 						referencePath = loopPath;
 					} else {
 						const sourceCredential = await deps.resolveCredential(

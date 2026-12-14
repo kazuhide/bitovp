@@ -40,8 +40,6 @@ export const DEFAULT_MINIMUM_FREEZE_MS = 2_000;
 export const FILE_QC_EOF_MARKER = "bitovp.qc.eof";
 export const FILE_QC_SINGLE_FILE_DEMUXERS =
 	"mov,matroska,webm,mpegts,mpeg,mxf,avi,wav,aiff,flac,mp3,aac,ogg,nut";
-const CROP_FRAME_SELECTION =
-	"select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)'";
 
 export function assertFileQcFilterInstanceSuffix(
 	suffix: string | undefined,
@@ -216,9 +214,7 @@ export function buildFileQcFilterGraph(
 				rules.minimumFreezeMs,
 				DEFAULT_MINIMUM_FREEZE_MS,
 			);
-			branches.push(
-				`[vtap]${CROP_FRAME_SELECTION},cropdetect@${instance}=limit=0.09411765:round=2:reset=1:skip=0[vcrop]`,
-			);
+			branches.push(`[vtap]bitovp_active_area@${instance}[vcrop]`);
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(

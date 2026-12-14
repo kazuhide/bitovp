@@ -24,6 +24,7 @@ import {
 	providerEffectIdentityRefusal,
 	providerEffectRefusal,
 	redactSecrets,
+	resolveAvcHardware,
 	type SourceIdentity,
 } from "@bitovp/core";
 import {
@@ -71,6 +72,7 @@ import {
 	type FetchedSource,
 	type FetchSource,
 } from "./fetch-source";
+import { digestNormalizedLoop } from "./loop-digest";
 import {
 	createKillLadder,
 	isProcessAbsent,
@@ -2118,9 +2120,11 @@ export function createFeederProcessor(deps: FeederDeps) {
 					// a STOP (or a lost lease) aborts it through the controller's
 					// signal instead of waiting for ffmpeg to finish, and the
 					// `throwIfStopped` below turns the aborted exit into a clean STOP.
+					const avcHardware = resolveAvcHardware();
 					const normalizeRun = await deps.runner.run(
 						deps.ffmpegPath,
 						buildNormalizeCommand({
+							avcHardware,
 							sourcePath: fetched.path,
 							destPath: loopPath,
 							fps: loopFps,
@@ -2147,12 +2151,19 @@ export function createFeederProcessor(deps: FeederDeps) {
 						);
 					}
 					const loopProbe = parseProbeJson(loopProbeRun.stdout);
+					const loopSha256 = await digestNormalizedLoop(
+						deps,
+						loopPath,
+						controller.signal,
+					);
+					controller.throwIfStopped();
 					const nowMs = Date.parse(deps.now());
 					const loopProfile = loopProfileFromProbe(
 						loopProbe,
 						loopFps,
 						fetched.sha256,
 						new Date(Number.isFinite(nowMs) ? nowMs : Date.now()).toISOString(),
+						{ version: 2, encoder: avcHardware.encoder, loopSha256 },
 						normalise,
 					);
 					// A takeover (#242) re-stages on another worker: the encoder is
@@ -2168,18 +2179,29 @@ export function createFeederProcessor(deps: FeederDeps) {
 							`the normalized loop (${loopProfile.frames} frames at ${loopProfile.fps} fps) does not reproduce the profile this session already pushed (${priorProfile.data.frames} at ${priorProfile.data.fps})`,
 						);
 					}
-					await deps.prisma.feederSession.updateMany({
-						where: fence,
-						data: {
-							loopProfile: loopProfile as unknown as Prisma.InputJsonValue,
-						},
-					});
+					if (
+						row.loopProfile != null &&
+						(!priorProfile.success ||
+							priorProfile.data.normalizer.version !== 2 ||
+							priorProfile.data.normalizer.encoder !== avcHardware.encoder ||
+							priorProfile.data.normalizer.loopSha256 !== loopSha256)
+					) {
+						throw new Error(
+							"Cannot reproduce the normalized loop this session already pushed",
+						);
+					}
 					const decision = decideCodecMode(loopProbe, target.protocol);
 					if (decision.mode !== "copy") {
 						throw new Error(
 							`the normalized loop is not copy-compatible with the ${target.protocol} push: ${decision.reasons.join("; ")}`,
 						);
 					}
+					await deps.prisma.feederSession.updateMany({
+						where: fence,
+						data: {
+							loopProfile: loopProfile as unknown as Prisma.InputJsonValue,
+						},
+					});
 					// What the encoder sees is the loop itself — recorded as the run's
 					// ingest reference from the loop's own probe.
 					return {

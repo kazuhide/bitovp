@@ -77,7 +77,8 @@ export function x264Capabilities(log: string) {
  * no byte of the output; `-nostats` leaves the progress lines out.
  */
 export async function encodeWithX264(args: string[], run = launch) {
-	const { stderr } = await run("/usr/local/bin/ffmpeg", [
+	// The baseline CPU encodes exist only in the headless fixture image.
+	const { stderr } = await run("/usr/bin/ffmpeg", [
 		"-v",
 		"info",
 		"-nostats",

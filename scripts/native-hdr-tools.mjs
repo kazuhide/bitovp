@@ -31,6 +31,9 @@ const ROOT = resolve(import.meta.dirname, "..");
 export const HDR_CACHE_INPUTS = Object.freeze([
 	"Dockerfile",
 	".dockerignore",
+	"LICENSE",
+	"docker/ffmpeg-file-qc.patch",
+	"docker/ffmpeg-active-area.patch",
 	"docker/ffmpeg-hdr-wrap.patch",
 	"docker/ffmpeg-hdr-colorimetry.patch",
 	"docker/hdr-ffmpeg-patches.sha256",
@@ -260,7 +263,6 @@ const BUILD_STAGES = new Set([
 	"ffmpeg-codecs",
 	"ffmpeg-vmaf",
 	"ffmpeg-build",
-	"ffmpeg-hdr-vmaf",
 	"ffmpeg-hdr-build",
 	"ffmpeg-hdr",
 ]);
@@ -291,6 +293,7 @@ export async function prepareHdr({
 	root = ROOT,
 	target,
 	cache,
+	shared,
 	platform = process.platform,
 	arch = process.arch,
 	env = process.env,
@@ -310,8 +313,28 @@ export async function prepareHdr({
 		);
 	}
 	pins(root);
-	const key = cacheKey(root, platform, arch),
-		entry = cache && join(cache, key);
+	const inputs = cacheKey(root, platform, arch);
+	const sharedHashes = new Map();
+	if (shared !== undefined) {
+		shared = destination(shared, root);
+		assert(!shared.includes(","), "Invalid shared FFmpeg directory");
+		assert(
+			!inside(shared, target) && !inside(target, shared),
+			"Separate FFmpeg and HDR directories required",
+		);
+		for (const name of ["ffmpeg", "ffprobe"]) {
+			const file = join(shared, "bin", name);
+			assert(
+				lstatSync(file).isFile() && realpathSync(file) === file,
+				"Expected plain shared binaries",
+			);
+			sharedHashes.set(name, digest(readFileSync(file)));
+		}
+	}
+	const key = sharedHashes.size
+		? digest([inputs, ...sharedHashes.values()].join("\n"))
+		: inputs;
+	const entry = cache && join(cache, key);
 	const hit = entry && exists(entry);
 	if (hit) verify(entry, root);
 	assert(!signal?.aborted, "HDR preparation cancelled");
@@ -344,6 +367,7 @@ export async function prepareHdr({
 					join(root, "Dockerfile"),
 					"--target",
 					"ffmpeg-hdr",
+					...(shared ? ["--build-context", `ffmpeg=${shared}`] : []),
 					"--output",
 					`type=local,dest=${target}`,
 					root,
@@ -367,6 +391,13 @@ export async function prepareHdr({
 			);
 		}
 		verify(target, root);
+		for (const [name, expected] of sharedHashes) {
+			assert.equal(
+				digest(readFileSync(join(target, "bin", `${name}-hdr`))),
+				expected,
+				"HDR proof must use the same programs as the worker",
+			);
+		}
 		const version = /^ARG FFMPEG_VER="([A-Za-z0-9.-]+)"$/m.exec(
 			readFileSync(join(root, "Dockerfile"), "utf8"),
 		)?.[1];
@@ -377,7 +408,7 @@ export async function prepareHdr({
 				"-version",
 			]);
 			assert(
-				actual.startsWith(`${name} version ${version}-hdr1 `),
+				actual.startsWith(`${name} version ${version}-fileqc14-lgpl1 `),
 				"HDR binary version differs from current sources",
 			);
 		}
@@ -430,18 +461,18 @@ export async function prepareHdr({
 
 export function parseOptions(args) {
 	const options = {};
-	if (args[0] === "--cache") {
-		assert(
-			args.length === 3 && args[1] && !args[1].startsWith("-"),
-			"usage: native-hdr-tools.mjs [--cache <directory>] <new directory>",
-		);
-		options.cache = args[1];
+	const usage =
+		"usage: native-hdr-tools.mjs [--cache <directory>] [--shared-tools <directory>] <new directory>";
+	for (const [flag, name] of [
+		["--cache", "cache"],
+		["--shared-tools", "shared"],
+	]) {
+		if (args[0] !== flag) continue;
+		assert(args[1] && !args[1].startsWith("-"), usage);
+		options[name] = args[1];
 		args = args.slice(2);
 	}
-	assert(
-		args.length === 1 && args[0] && !args[0].startsWith("-"),
-		"usage: native-hdr-tools.mjs [--cache <directory>] <new directory>",
-	);
+	assert(args.length === 1 && args[0] && !args[0].startsWith("-"), usage);
 	return { ...options, target: args[0] };
 }
 

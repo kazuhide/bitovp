@@ -18,7 +18,6 @@ describe("cloud input preparation quality", () => {
 			width: 1920,
 			height: 1080,
 			fps: "30000/1001",
-			crf: "12",
 			audioBitrate: "320k",
 		});
 	});

@@ -133,6 +133,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      additional_contexts:
+        worker-tools: service:worker
       args: { GIT_COMMIT: editing-preview-working-tree }
     init: true
     env_file:

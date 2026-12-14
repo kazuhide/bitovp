@@ -462,7 +462,7 @@ it.runIf(shouldRun)(
 						sha256: destination.digest,
 						profileDigest: parseFileQcProfileSnapshot(original.profileSnapshot)
 							.profileDigest,
-						algorithmVersion: "file-qc-v1",
+						algorithmVersion: "file-qc-v2",
 					},
 					runtime: {
 						ffmpegVersion,

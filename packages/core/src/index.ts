@@ -801,6 +801,8 @@ export {
 	supportedLiveToVodFamilies,
 	vodManifestFileName,
 } from "./live/vod-manifest-target";
+export type { AvcHardware } from "./local-avc";
+export { avcDeviceArgs, planLocalAvc, resolveAvcHardware } from "./local-avc";
 export { applyAccountDefaultsToPlan } from "./plan/account-defaults";
 /**
  * Akamai MSL version behavior — , exported 2026-08-27 on review.

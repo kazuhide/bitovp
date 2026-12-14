@@ -67,6 +67,13 @@ positive denominator. Intervals use integer milliseconds and denote
 | `referenceDiff` | Output finding and bound, aligned intake evidence | Original and effective severity with the matched report ID |
 | `remediation` | Remediation step, expected identity of the stored result and post-QC report | Next allowed attempt and post-QC decision |
 | `remediationCapacity` | Retained counters and destination digest, render limit, cancellation, validation presence and optional pre-render capacity wait receipt | Reserved counters for a claim, the next possible render attempt and refunded counters |
+| `remediationAvc` | Configured hardware encoder, target decoded layout, interlacing and intra requirement | Exact encoder, profile and hardware input surface, or `null` |
+| `remediationAvcOutput` | Planned AVC format and independent output probe evidence | Acceptance of codec, intra profile, decoded format, color range and field order |
+
+The AVC proofs preserve the requested hardware backend and the 8- or 10-bit
+4:2:2 Intra layout. Missing or conflicting output field orders prevent
+acceptance. Device support still requires a successful native encode.
+The worker separately verifies decoded keyframes for Intra results.
 
 For constrained scalars, raw JSON `null` represents absence and the string
 `"null"` represents a measured null. Tagged values use the shape
@@ -298,8 +305,12 @@ The tested fixture includes that case.
 [ffprobe read interval documentation](https://ffmpeg.org/ffprobe.html)
 
 Run the fixture in a 4 GiB Linux container with the pinned Worker FFmpeg
-tools at `/usr/local/bin/ffmpeg` and `/usr/local/bin/ffprobe`, the checkout
-and its locked Node dependencies, `prlimit`, and only loopback networking.
+tools at `/usr/local/bin/ffmpeg` and `/usr/local/bin/ffprobe`, an NVENC device
+capable of interlaced AVC fixture generation, the checkout and its locked Node
+dependencies, `prlimit`, and only loopback networking.
+For a CPU-only fixture run, set `FFMPEG_PATH` explicitly to the test adapter.
+This changes fixture generation only. The probe remains pinned and a CPU-only
+result does not qualify an encoder or driver.
 
 ```sh
 pnpm --filter @bitovp/worker exec tsx \

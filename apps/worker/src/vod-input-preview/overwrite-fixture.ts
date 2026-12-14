@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveAvcHardware } from "@bitovp/core";
 import {
 	buildVodInputSourcePreviewDocument,
 	type VodInputTimelineSource,
@@ -430,6 +431,12 @@ export async function runIndependentOverwriteFixture() {
 					"-an",
 					"-c:v",
 					"copy",
+					// VideoToolbox embeds a fresh clock value in SEI on each run.
+					// Compare all encoded pictures and headers of this caption-free
+					// fixture while leaving the actual preview untouched.
+					...(resolveAvcHardware().encoder === "h264_videotoolbox"
+						? ["-bsf:v", "h264_mp4toannexb,filter_units=remove_types=6"]
+						: []),
 					"-f",
 					"h264",
 					target,
@@ -442,7 +449,7 @@ export async function runIndependentOverwriteFixture() {
 		assert.equal(
 			await encodedVideo(moved),
 			untouchedVideo,
-			"moving A1 leaves the entire encoded V1 byte-identical",
+			"moving A1 leaves the encoded V1 pictures byte-identical",
 		);
 		for (const [second, expectedHz] of [
 			[13.8, 770],

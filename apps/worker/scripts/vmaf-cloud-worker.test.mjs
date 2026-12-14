@@ -623,10 +623,8 @@ test("actual H264 and AV1 probes retain reported SAR and accept legacy no-claim 
 	const command = promisify(execFile);
 	const ffmpegPath = process.env.FFMPEG_PATH ?? "ffmpeg";
 	const ffprobePath = process.env.FFPROBE_PATH ?? "ffprobe";
-	let encoders;
 	try {
-		encoders = (await command(ffmpegPath, ["-hide_banner", "-encoders"]))
-			.stdout;
+		await command(ffmpegPath, ["-version"]);
 		await command(ffprobePath, ["-version"]);
 	} catch {
 		return t.skip("ffmpeg/ffprobe unavailable");
@@ -639,30 +637,39 @@ test("actual H264 and AV1 probes retain reported SAR and accept legacy no-claim 
 			["libsvtav1", "ivf", "0:1", ["-preset", "12", "-svtav1-params", "lp=2"]],
 		]) {
 			await t.test(
-				`${codec} ${sar}`,
-				{ skip: !encoders.includes(codec) },
-				async () => {
+				`${codec} ${suffix} preserves the sample aspect ratio ${sar}`,
+				async (subtest) => {
 					const path = join(dir, `${codec}-${suffix}.${suffix}`);
-					await command(
-						ffmpegPath,
-						[
-							"-v",
-							"error",
-							"-f",
-							"lavfi",
-							"-i",
-							"testsrc2=size=144x108:rate=25",
-							"-vf",
-							`setsar=${sar.replace(":", "/")}`,
-							"-frames:v",
-							"4",
-							"-c:v",
-							codec,
-							...extra,
-							path,
-						],
-						{ timeout: 20_000 },
-					);
+					// The fixture encoder may live outside the product binary. Exercise
+					// the actual four-frame encode, not its advertised codec list.
+					try {
+						await command(
+							ffmpegPath,
+							[
+								"-v",
+								"error",
+								"-f",
+								"lavfi",
+								"-i",
+								"testsrc2=size=144x108:rate=25",
+								"-vf",
+								`setsar=${sar.replace(":", "/")}`,
+								"-frames:v",
+								"4",
+								"-c:v",
+								codec,
+								...extra,
+								path,
+							],
+							{ timeout: 20_000 },
+						);
+					} catch (error) {
+						if (
+							/Unknown encoder|Encoder .* not found/i.test(error.stderr ?? "")
+						)
+							return subtest.skip(`Missing fixture encoder ${codec}`);
+						throw error;
+					}
 					const { stdout } = await command(ffprobePath, [
 						"-v",
 						"error",

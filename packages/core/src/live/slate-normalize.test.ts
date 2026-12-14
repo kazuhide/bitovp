@@ -247,6 +247,7 @@ describe("slateNormalizedKey", () => {
 
 describe("buildSlateNormalizeArgs", () => {
 	const base = {
+		avcHardware: { encoder: "h264_nvenc" } as const,
 		sourcePath: "/tmp/in.mp4",
 		destPath: "/tmp/out.ts",
 		target: TARGET,
@@ -262,11 +263,9 @@ describe("buildSlateNormalizeArgs", () => {
 		expect(joined).toContain(
 			"-vf scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p",
 		);
-		expect(joined).toContain("-c:v libx264");
+		expect(joined).toContain("-c:v h264_nvenc");
 		expect(joined).toContain("-pix_fmt yuv420p");
-		expect(joined).toContain(
-			"-g 60 -keyint_min 60 -sc_threshold 0 -flags +cgop",
-		);
+		expect(joined).toContain("-g 60 -flags +cgop");
 		expect(joined).toContain("-c:a aac -ar 48000 -ac 2");
 		expect(argv).not.toContain("-shortest");
 		expect(argv).not.toContain("lavfi");

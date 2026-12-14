@@ -51,6 +51,8 @@ const integrations = join(base, "integrations.env");
 const integrationKeys = new Set([
 	"FFMPEG_PATH",
 	"FFPROBE_PATH",
+	"BITOVP_AVC_ENCODER",
+	"BITOVP_VAAPI_DEVICE",
 	"BITOVP_LOCAL_SEMANTIC_ENABLED",
 	"BITOVP_LOCAL_SEMANTIC_GATEWAY_URL",
 	"BITOVP_LOCAL_SEMANTIC_GATEWAY_TOKEN",
@@ -702,8 +704,8 @@ PORT=${ports.web}
 BITOVP_INTERNAL_PORT=${ports.upstream}
 BITOVP_COMMIT=${commitOf(slot)}
 REDIS_URL=redis://:${secrets.redis}@127.0.0.1:${ports.redis}
-FFMPEG_PATH=/usr/bin/ffmpeg
-FFPROBE_PATH=/usr/bin/ffprobe
+FFMPEG_PATH=/opt/bitovp/ffmpeg/bin/ffmpeg
+FFPROBE_PATH=/opt/bitovp/ffmpeg/bin/ffprobe
 VOD_INPUT_PREVIEW_DIR=${join(base, "vod-previews")}
 DATABASE_URL=postgresql://${runtimeRole}:${password}@127.0.0.1:${ports.pg}/${database(slot)}
 ${integrationEnv}

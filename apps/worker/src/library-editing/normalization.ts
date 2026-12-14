@@ -7,6 +7,7 @@ import {
 	editingNormalizationEvidenceSchema,
 	editingNormalizationSourceSchema,
 	hashEditingEvidence,
+	planLocalAvc,
 } from "@bitovp/core";
 import {
 	assertLocalMediaPath,
@@ -458,6 +459,7 @@ export async function normalizeEditingMedia(input: {
 	let owned = false;
 	try {
 		if (!facts) {
+			const avc = planLocalAvc({ kind: "editing" });
 			const output = await open(input.destinationPath, "wx", 0o600);
 			owned = true;
 			await output.close();
@@ -471,13 +473,14 @@ export async function normalizeEditingMedia(input: {
 					"-filter_threads",
 					"2",
 					"-y",
+					...avc.globalArgs,
 					"-noautorotate",
 					...readInput(input.sourcePath),
 					"-map",
 					"0:v:0",
 					...(audio ? ["-map", "0:a:0"] : ["-an"]),
 					"-vf",
-					recipe.videoFilter,
+					avc.filter(recipe.videoFilter),
 					...(recipe.audioFilter
 						? [
 								"-af",
@@ -490,25 +493,9 @@ export async function normalizeEditingMedia(input: {
 								String(audio?.channels),
 							]
 						: []),
-					"-c:v",
-					"libx264",
-					// Bound CPU use while keeping long-source preparation within its deadline.
+					...avc.codecArgs,
 					"-threads",
 					"4",
-					"-preset",
-					"veryfast",
-					"-crf",
-					"18",
-					"-pix_fmt",
-					"yuv420p",
-					"-color_primaries",
-					"bt709",
-					"-color_trc",
-					"bt709",
-					"-colorspace",
-					"bt709",
-					"-x264-params",
-					"colorprim=bt709:transfer=bt709:colormatrix=bt709",
 					"-color_range",
 					"tv",
 					"-fps_mode",

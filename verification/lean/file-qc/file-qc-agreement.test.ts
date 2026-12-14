@@ -27,6 +27,13 @@ import {
 	reviewDelta,
 } from "../../../apps/web/src/app/qc/files/review-delta";
 import {
+	matchesRemediationAvc,
+	planRemediationAvc,
+	type RemediationAvcOutput,
+	type RemediationAvcRequest,
+	type RemediationAvcTarget,
+} from "../../../apps/worker/src/file-qc/remediation-avc";
+import {
 	chooseFileQcAcquisition,
 	type FileQcAcquisitionEvidence,
 	type FileQcAcquisitionPolicy,
@@ -188,6 +195,11 @@ type InputByOperation = {
 		output: FileQcReferenceAudioObservation;
 	};
 	remediationCapacity: RemediationCapacityInput;
+	remediationAvc: RemediationAvcRequest;
+	remediationAvcOutput: {
+		target: RemediationAvcTarget;
+		output: RemediationAvcOutput;
+	};
 };
 
 type Operation = keyof InputByOperation;
@@ -353,6 +365,10 @@ function evaluateInTypeScript(entry: Request): unknown {
 				entry.input.intake,
 				entry.input.output,
 			);
+		case "remediationAvc":
+			return planRemediationAvc(entry.input);
+		case "remediationAvcOutput":
+			return matchesRemediationAvc(entry.input.target, entry.input.output);
 		case "remediationCapacity": {
 			const { current, maxAttempts } = entry.input;
 			return {
@@ -398,6 +414,74 @@ function checkMeasures(cases: Request[]) {
 		assert.deepEqual(evaluateInTypeScript(entry), answers[index], JSON.stringify(entry));
 	}
 }
+
+test("local AVC selection agrees on layouts, cadence, intra and unavailable encoders", () => {
+	const cases: Request[] = [];
+	for (const encoder of [
+		"h264_nvenc",
+		"h264_vaapi",
+		"h264_videotoolbox",
+		"libx264",
+		"cloud",
+		"",
+	]) {
+		for (const pixelFormat of [
+			"yuv420p", "yuv420p10le", "yuv422p", "yuv422p10le",
+			"yuv444p", "yuv444p10le", "gray", "gray10le", "yuv422p12le", "nv16",
+		]) {
+			for (const interlaced of [false, true]) {
+				for (const intra of [false, true]) {
+					cases.push(request("remediationAvc", { encoder, pixelFormat, interlaced, intra }));
+				}
+			}
+		}
+	}
+	checkMeasures(cases);
+});
+
+test("AVC output checks agree on missing evidence, conflicting orders and downgrades", () => {
+	const cases: Request[] = [];
+	for (const pixelFormat of [
+		"yuv420p", "yuv420p10le", "yuv422p", "yuv422p10le",
+		"yuv444p", "yuv444p10le", "gray",
+	]) {
+		for (const intra of [true, false]) {
+			for (const profile of [
+				null, "High", "High 10", "High 4:2:2", "High 4:2:2 Intra",
+				"High 4:4:4 Predictive", "Multiview High",
+			]) {
+				cases.push(request("remediationAvcOutput", {
+					target: { pixelFormat, intra, range: null, order: "PROGRESSIVE" },
+					output: { codec: "h264", profile, pixelFormat, range: null, orders: ["PROGRESSIVE"] },
+				}));
+			}
+		}
+	}
+	for (const intra of [false, true]) {
+		for (const range of ["pc", "tv", null] as const) {
+			for (const order of ["TFF", "BFF", "PROGRESSIVE", null] as const) {
+				const target = { pixelFormat: "yuv422p10le", intra, range, order };
+				const expected = order ?? "PROGRESSIVE";
+				const output: RemediationAvcOutput = {
+					codec: "h264", profile: intra ? "High 4:2:2 Intra" : "High 4:2:2", pixelFormat: target.pixelFormat,
+					range, orders: [expected, expected],
+				};
+				const changes: Partial<RemediationAvcOutput>[] = [
+					{}, { codec: null }, { codec: "hevc" }, { profile: "High 4:2:2" },
+					{ profile: null }, { pixelFormat: "yuv422p" }, { pixelFormat: "yuv420p10le" },
+					{ pixelFormat: null }, { range: null }, { range: range === "tv" ? "pc" : "tv" },
+					{ orders: [] }, { orders: ["BFF", "TFF"] }, { orders: ["TFF"] },
+				];
+				for (const change of changes) {
+					cases.push(request("remediationAvcOutput", {
+						target, output: { ...output, ...change },
+					}));
+				}
+			}
+		}
+	}
+	checkMeasures(cases);
+});
 
 test("reading limits agree at equality, on either side and for large durations", () => {
 	const cases: Request[] = [];

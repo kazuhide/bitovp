@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import {
 	type ArtifactConstraint,
@@ -74,7 +75,7 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 		metric: string,
 		samples: Prisma.InputJsonArray,
 	) => {
-		if (samples.length === 0) return;
+		if (samples.length === 0) return "[]";
 		const text = JSON.stringify(samples);
 		timeSeries.push({
 			streamTag,
@@ -84,6 +85,7 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 				? { samplesGzip: Uint8Array.from(gzipSync(text)) }
 				: { samplesJson: samples }),
 		});
+		return text;
 	};
 	return {
 		summary: {
@@ -100,8 +102,21 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 				},
 			),
 			video: analysis.video.map(({ cropSamples, ...track }, ordinal) => {
-				save(`v${ordinal}`, "CROP", cropSamples);
-				return { ...track, cropSampleCount: cropSamples.length };
+				const text = save(`v${ordinal}`, "CROP", cropSamples);
+				return {
+					...track,
+					cropSampleCount: cropSamples.length,
+					...(track.activeArea
+						? {
+								activeArea: {
+									...track.activeArea,
+									samplesSha256: createHash("sha256")
+										.update(text)
+										.digest("hex"),
+								},
+							}
+						: {}),
+				};
 			}),
 		},
 		timeSeries,

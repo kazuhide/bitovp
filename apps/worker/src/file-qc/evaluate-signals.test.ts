@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { artifactConstraintSchema, qcProfileRulesSchema } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
 import * as artifactRegex from "./artifact-regex";
@@ -73,6 +74,36 @@ function evaluate(overrides: Partial<Evaluation>) {
 }
 
 describe("File QC measured report", () => {
+	it("binds normalized CROP samples to the summary before compression", async () => {
+		const parser = measuredParser({ requireActiveArea: true });
+		parser.writeStderr(
+			"[bitovp_active_area@v0 @ 0x111] [info] active=unknown reason=signal\n[bitovp_active_area@v0 @ 0x111] [info] pts:25 tb=1/25 size=160x96 active=160:64:0:16\n",
+		);
+		const report = await evaluate({ analysis: parser.finish() });
+		const samples = [{ atMs: 1000, width: 160, height: 64, x: 0, y: 16 }];
+		expect(report.timeSeries).toContainEqual({
+			streamTag: "v0",
+			metric: "CROP",
+			intervalMs: 1000,
+			samplesJson: samples,
+		});
+		expect(report.signalSummary).toMatchObject({
+			video: [
+				{
+					cropSampleCount: 1,
+					activeArea: {
+						version: 1,
+						observations: 2,
+						unknown: { signal: 1, format: 0, clock: 0 },
+						samplesSha256: createHash("sha256")
+							.update(JSON.stringify(samples))
+							.digest("hex"),
+					},
+				},
+			],
+		});
+	});
+
 	it("keeps excluded findings for audit and counts only active observations", async () => {
 		const parser = createFileQcParser({
 			audioTracks: [],

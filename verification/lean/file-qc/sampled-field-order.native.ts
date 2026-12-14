@@ -27,7 +27,7 @@ const MIB = 1024 ** 2;
 const maxBytes = 32 * MIB;
 const maxRequestBytes = 4 * MIB;
 const maxRequests = 128;
-const toolVersion = "n8.1.3-34-ga35157abb9-fileqc14";
+const toolVersion = "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
 const exec = promisify(execFile);
 const resources = createLocalVmafResources();
 
@@ -149,7 +149,7 @@ async function makeFixture(
 ) {
 	const interlaced = order !== "PROGRESSIVE";
 	await exec(
-		"/usr/local/bin/ffmpeg",
+		process.env.FFMPEG_PATH ?? "/usr/local/bin/ffmpeg",
 		[
 			"-hide_banner",
 			"-v",
@@ -157,30 +157,28 @@ async function makeFixture(
 			"-f",
 			"lavfi",
 			"-i",
-			`testsrc2=s=320x180:r=${interlaced ? 50 : 25}:d=6`,
+			`testsrc2=s=320x${interlaced ? 90 : 180}:r=${interlaced ? 50 : 25}:d=6`,
 			...(interlaced
 				? [
 						"-vf",
-						`interlace=scan=${order.toLowerCase()}`,
+						`weave=first_field=${order === "TFF" ? "top" : "bottom"},setfield=${order.toLowerCase()}`,
 						"-flags",
 						"+ilme+ildct",
-						"-x264-params",
-						`${order.toLowerCase()}=1`,
 					]
 				: []),
 			"-c:v",
-			"libx264",
+			"h264_nvenc",
 			"-threads:v",
 			"1",
 			"-pix_fmt",
 			"yuv420p",
 			"-preset",
-			"veryfast",
+			"p5",
 			"-g",
 			String(gop),
-			"-keyint_min",
-			String(gop),
-			"-sc_threshold",
+			"-bf",
+			"0",
+			"-rc-lookahead",
 			"0",
 			"-video_track_timescale",
 			"90000",

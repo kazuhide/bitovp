@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { planLocalAvc } from "@bitovp/core";
 import {
 	MAX_VOD_INPUT_PREPARATION_BYTES,
 	resolveVodInputTimeline,
@@ -137,6 +138,7 @@ export async function renderVodInputPreview(
 	const sources = input.sources.filter((source) => used.has(source.key));
 	if (sources.length !== used.size)
 		throw new MediaOperationError("SOURCE_NOT_READY");
+	const avc = planLocalAvc({ kind: preparing ? "preparation" : "preview" });
 	const bridge = await createVodRangeBridge({
 		sources: sources.map((source) => ({
 			source,
@@ -222,6 +224,7 @@ export async function renderVodInputPreview(
 		}
 		const args = [
 			...common,
+			...(media === "video" ? avc.globalArgs : []),
 			...read,
 			"-t",
 			seconds,
@@ -237,27 +240,12 @@ export async function renderVodInputPreview(
 				? [
 						"-an",
 						"-vf",
-						`scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=${canvas.width}:${canvas.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}${preparing ? ",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709" : ""}`,
-						"-c:v",
-						"libx264",
-						"-preset",
-						preparing ? "veryfast" : "ultrafast",
-						"-crf",
-						preparedProfile?.crf ?? "32",
-						...(preparing
-							? [
-									"-color_primaries",
-									"bt709",
-									"-color_trc",
-									"bt709",
-									"-colorspace",
-									"bt709",
-								]
-							: ["-maxrate", "1200k", "-bufsize", "2400k"]),
+						avc.filter(
+							`scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=${canvas.width}:${canvas.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}`,
+						),
+						...avc.codecArgs,
 						"-threads",
 						"1",
-						"-pix_fmt",
-						"yuv420p",
 						"-f",
 						"mp4",
 						"-video_track_timescale",

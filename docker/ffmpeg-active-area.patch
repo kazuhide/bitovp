@@ -1,0 +1,199 @@
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -208,6 +208,7 @@
+ OBJS-$(CONFIG_BENCH_FILTER)                  += f_bench.o
+ OBJS-$(CONFIG_BILATERAL_FILTER)              += vf_bilateral.o
+ OBJS-$(CONFIG_BILATERAL_CUDA_FILTER)         += vf_bilateral_cuda.o vf_bilateral_cuda.ptx.o
++OBJS-$(CONFIG_BITOVP_ACTIVE_AREA_FILTER)     += vf_bitovp_active_area.o
+ OBJS-$(CONFIG_BITPLANENOISE_FILTER)          += vf_bitplanenoise.o
+ OBJS-$(CONFIG_BLACKDETECT_FILTER)            += vf_blackdetect.o
+ OBJS-$(CONFIG_BLACKDETECT_VULKAN_FILTER)     += vf_blackdetect_vulkan.o
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -191,6 +191,7 @@
+ extern const FFFilter ff_vf_bench;
+ extern const FFFilter ff_vf_bilateral;
+ extern const FFFilter ff_vf_bilateral_cuda;
++extern const FFFilter ff_vf_bitovp_active_area;
+ extern const FFFilter ff_vf_bitplanenoise;
+ extern const FFFilter ff_vf_blackdetect;
+ extern const FFFilter ff_vf_blackdetect_vulkan;
+--- /dev/null
++++ b/libavfilter/bitovp_active_area.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Kazuhide Yamamoto
++ *
++ * Independent active-picture estimator for bitovp. Coordinates use the
++ * decoded raster, before any display scaling or pixel-aspect adjustment.
++ */
++#ifndef BITOVP_ACTIVE_AREA_H
++#define BITOVP_ACTIVE_AREA_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++typedef struct BitovpArea {
++    int x, y, w, h;
++} BitovpArea;
++
++/* Count supported scan lines in pairs to ignore isolated bright lines.
++ * Round a detected interval inward to an even length without moving the
++ * leading edge. A frame with too little evidence has no rectangle. */
++static int bitovp_extent(const int *hits, int length, int across, int *start)
++{
++    const int needed = (across - 1) / 8 + 1;
++    int first = -1, last = -1;
++
++    for (int i = 1; i < length; ++i) {
++        if (hits[i - 1] >= needed && hits[i] >= needed) {
++            if (first < 0)
++                first = i - 1;
++            last = i;
++        }
++    }
++    if (first < 0)
++        return 0;
++    *start = first;
++    return (last - first + 1) & ~1;
++}
++
++/* Caller supplies w + h zeroed counters and a validated planar luma view.
++ * Work at native precision. The cutoff is exactly 24/255 of the code space,
++ * with no implicit conversion of range or transfer characteristics. */
++static int bitovp_measure(const uint8_t *data, ptrdiff_t stride,
++                          int w, int h, int depth, int be,
++                          int *counts, BitovpArea *area)
++{
++    const unsigned cutoff = 24u * ((1u << depth) - 1) / 255u;
++    int *rows = counts + w;
++
++    for (int y = 0; y < h; ++y) {
++        const uint8_t *row = data + y * stride;
++        for (int x = 0; x < w; ++x) {
++            unsigned level;
++            if (depth == 8) {
++                level = row[x];
++            } else {
++                const uint8_t *sample = row + (ptrdiff_t)x * 2;
++                level = be ? (sample[0] << 8) | sample[1] :
++                             (sample[1] << 8) | sample[0];
++            }
++            if (level > cutoff) {
++                ++counts[x];
++                ++rows[y];
++            }
++        }
++    }
++
++    area->w = bitovp_extent(counts, w, h, &area->x);
++    area->h = bitovp_extent(rows, h, w, &area->y);
++    return area->w && area->h;
++}
++
++#endif
+--- /dev/null
++++ b/libavfilter/vf_bitovp_active_area.c
+@@ -0,0 +1,102 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026 Kazuhide Yamamoto
++ *
++ * File QC tap. Only selected frames reach this branch's null muxer.
++ * No pixel or frame data is changed on the other branches.
++ */
++#include <inttypes.h>
++#include "libavutil/internal.h"
++#include "libavutil/mem.h"
++#include "libavutil/pixdesc.h"
++#include "bitovp_active_area.h"
++#include "filters.h"
++#include "video.h"
++
++typedef struct ActiveAreaContext {
++    int sampled;
++    int64_t previous;
++} ActiveAreaContext;
++
++static int supports_luma(const AVFrame *frame, const AVPixFmtDescriptor *desc)
++{
++    const AVComponentDescriptor *y;
++    int step;
++
++    if (!desc || !desc->nb_components || !frame->data[0] ||
++        frame->width <= 0 || frame->height <= 0 ||
++        desc->flags & (AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL |
++                       AV_PIX_FMT_FLAG_BITSTREAM | AV_PIX_FMT_FLAG_HWACCEL |
++                       AV_PIX_FMT_FLAG_FLOAT | AV_PIX_FMT_FLAG_BAYER |
++                       AV_PIX_FMT_FLAG_XYZ))
++        return 0;
++
++    y = &desc->comp[0];
++    step = y->depth == 8 ? 1 : 2;
++    return y->depth >= 8 && y->depth <= 16 && !y->plane && !y->offset &&
++           !y->shift && y->step == step &&
++           (desc->nb_components == 1 || (desc->flags & AV_PIX_FMT_FLAG_PLANAR)) &&
++           FFABS((int64_t)frame->linesize[0]) >= (int64_t)frame->width * step;
++}
++
++static int sample_frame(AVFilterLink *link, AVFrame *frame)
++{
++    AVFilterContext *ctx = link->dst;
++    ActiveAreaContext *state = ctx->priv;
++    const AVRational tb = link->time_base;
++    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
++    const int w = frame->width, h = frame->height;
++    const int64_t pts = frame->pts;
++    BitovpArea area;
++    int *counts;
++    int found;
++
++    if (pts == AV_NOPTS_VALUE || tb.num <= 0 || tb.den <= 0) {
++        av_log(ctx, AV_LOG_INFO, "active=unknown reason=clock\n");
++        return ff_filter_frame(ctx->outputs[0], frame);
++    }
++
++    /* First frame, then the first frame at least one exact second later.
++     * Unsigned subtraction avoids overflow across the signed PTS origin. */
++    if (state->sampled &&
++        (pts <= state->previous ||
++         (uint64_t)pts - (uint64_t)state->previous < 1u + (tb.den - 1) / tb.num)) {
++        av_frame_free(&frame);
++        return 0;
++    }
++    state->sampled = 1;
++    state->previous = pts;
++
++    if (!supports_luma(frame, desc)) {
++        av_log(ctx, AV_LOG_INFO, "active=unknown reason=format\n");
++        return ff_filter_frame(ctx->outputs[0], frame);
++    }
++    counts = av_calloc((size_t)w + h, sizeof(*counts));
++    if (!counts) {
++        av_frame_free(&frame);
++        return AVERROR(ENOMEM);
++    }
++    found = bitovp_measure(frame->data[0], frame->linesize[0], w, h,
++                           desc->comp[0].depth, desc->flags & AV_PIX_FMT_FLAG_BE,
++                           counts, &area);
++    av_free(counts);
++
++    if (found)
++        av_log(ctx, AV_LOG_INFO, "pts:%" PRId64 " tb=%d/%d size=%dx%d active=%d:%d:%d:%d\n",
++               pts, tb.num, tb.den, w, h, area.w, area.h, area.x, area.y);
++    else
++        av_log(ctx, AV_LOG_INFO, "active=unknown reason=signal\n");
++
++    return ff_filter_frame(ctx->outputs[0], frame);
++}
++
++static const AVFilterPad inputs[] = {
++    { .name = "default", .type = AVMEDIA_TYPE_VIDEO, .filter_frame = sample_frame },
++};
++
++const FFFilter ff_vf_bitovp_active_area = {
++    .p.name = "bitovp_active_area",
++    .p.description = NULL_IF_CONFIG_SMALL("Sample active-picture bounds for bitovp File QC."),
++    .priv_size = sizeof(ActiveAreaContext),
++    FILTER_INPUTS(inputs),
++    FILTER_OUTPUTS(ff_video_default_filterpad),
++};

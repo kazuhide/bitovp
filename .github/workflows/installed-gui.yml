@@ -62,11 +62,13 @@ jobs:
         timeout-minutes: 1
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
         run: node scripts/bombadil-installed.mjs --preflight
+      - name: Install VA loader
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libva-drm2
       - name: Reuse an earlier build of the same FFmpeg sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-build
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'LICENSE', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-wrap.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
       - name: Get the worker image's FFmpeg and the VMAF models that it pins
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
         run: sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"
@@ -74,10 +76,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-hdr-build
-          key: ffmpeg-hdr-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', '.dockerignore', 'docker/ffmpeg-hdr-wrap.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/hdr-vmaf-models.sha256', 'docker/hdr-build-proof.sh', 'docker/hdr-build-proof.py', 'scripts/native-hdr-tools.mjs') }}
+          key: ffmpeg-hdr-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', '.dockerignore', 'LICENSE', 'docker/ffmpeg-file-qc.patch', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-wrap.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/hdr-vmaf-models.sha256', 'docker/hdr-build-proof.sh', 'docker/hdr-build-proof.py', 'scripts/native-hdr-tools.mjs') }}
       - name: Verify HDR binaries and rerun the current HDR proof
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
-        run: node scripts/native-hdr-tools.mjs --cache "$RUNNER_TEMP/ffmpeg-hdr-build" "$RUNNER_TEMP/native-hdr"
+        run: node scripts/native-hdr-tools.mjs --cache "$RUNNER_TEMP/ffmpeg-hdr-build" --shared-tools "$RUNNER_TEMP/native-media" "$RUNNER_TEMP/native-hdr"
       - run: node scripts/installed-gui-smoke.mjs --ffmpeg "$RUNNER_TEMP/native-media" --ffmpeg-hdr "$RUNNER_TEMP/native-hdr" --state-file "$RUNNER_TEMP/bitovp-gui-state.json"
         working-directory: ${{ env.BITOVP_ARCHIVE_DIR }}
       - name: Save synthetic installed UI screenshots

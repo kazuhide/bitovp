@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveAvcHardware } from "@bitovp/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	AAC_FRAME_SAMPLES,
@@ -11,6 +12,8 @@ import {
 	probeArgs,
 	sourceVideoSpan,
 } from "./command";
+import { digestNormalizedLoop } from "./loop-digest";
+import { createNodeProcessRunner } from "./process-runner";
 
 /**
  *  item 1, measured with real ffmpeg: the  sample's shape (video
@@ -214,7 +217,7 @@ describe.skipIf(!HAVE_FFMPEG)(
 			return pushed;
 		}
 
-		it("trims to the video span, starts both streams at 0, and ends the audio on the AAC grid inside the video", () => {
+		it("trims to the video span, starts both streams at 0, and ends the audio on the AAC grid inside the video", async () => {
 			// The profile is read from the loop's OWN probe, exactly as START does;
 			// `loopProfileFromProbe` refuses a loop whose streams do not start at 0
 			// or whose audio ends late or more than two AAC frames early.
@@ -223,6 +226,14 @@ describe.skipIf(!HAVE_FFMPEG)(
 				FPS,
 				"a".repeat(64),
 				"2026-09-07T00:00:00.000Z",
+				{
+					version: 2,
+					encoder: resolveAvcHardware().encoder,
+					loopSha256: await digestNormalizedLoop(
+						{ runner: createNodeProcessRunner(), ffmpegPath: "ffmpeg" },
+						loop,
+					),
+				},
 			);
 			expect(profile.fps).toBe(FPS);
 			expect(profile.frames).toBe(frames);

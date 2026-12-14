@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	buildRemediationCommand,
 	buildRemediationLoudnessAnalysis,
@@ -73,6 +73,14 @@ function compile(input: VerifiedRemediationInput, recipe: RemediationRecipe) {
 }
 
 describe("File QC remediation recipes", () => {
+	beforeEach(() => {
+		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_nvenc");
+		vi.stubEnv("BITOVP_VAAPI_DEVICE", undefined);
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
 	it("accepts only validated arguments and a distinct absolute output", () => {
 		const input = media([video]);
 		const recipe = { kind: "REMUX_TIMECODE", timecode: "00:00:00;00" } as const;
@@ -184,8 +192,10 @@ describe("File QC remediation recipes", () => {
 			width: 1920,
 			height: 1080,
 		} as const;
-		expect(compile(input, recipe).args).toContain(
-			"scale=1440:1080:flags=lanczos,pad=1920:1080:(ow-iw)/2:0:color=black,setsar=sar=1/1:max=65535",
+		expect(compile(input, recipe).args).toContainEqual(
+			expect.stringContaining(
+				"scale=1440:1080:flags=lanczos,pad=1920:1080:(ow-iw)/2:0:color=black,setsar=sar=1/1:max=65535,",
+			),
 		);
 		expect(() => compile(input, { ...recipe, width: 1280 })).toThrow(
 			"narrower",
@@ -207,11 +217,138 @@ describe("File QC remediation recipes", () => {
 			{ ...video, avg_frame_rate: "24000/1001", r_frame_rate: "24000/1001" },
 		]);
 		const telecined = compile(film, { kind: "HARD_TELECINE" });
-		expect(telecined.args).toContain(
-			"telecine=pattern=23:first_field=top,setfield=tff",
+		expect(telecined.args).toContainEqual(
+			expect.stringMatching(
+				/^telecine=pattern=23:first_field=top,.*setfield=tff$/u,
+			),
 		);
-		expect(telecined.args).toContain("tff=1");
+		expect(telecined.args).toContain("+ilme+ildct");
 		expect(telecined.args).toContain("-write_tmcd");
+	});
+
+	it.each([
+		["H264_INTRA_8BIT", "nv16", "yuv422p", "tt", "tff"],
+		["H264_INTRA_10BIT", "p210le", "yuv422p10le", "bb", "bff"],
+	] as const)("requires strict 4:2:2 surfaces and the NVENC intra mode for %s", (codec, surface, pixelFormat, field_order, order) => {
+		const input = media([
+			{ ...video, disposition: { attached_pic: 1 } },
+			audio,
+			{ ...video, index: 2, field_order },
+		]);
+		const result = compile(input, {
+			kind: "NORMALIZE_INTERMEDIATE_CODEC",
+			codec,
+		});
+		const arg = (name: string) => {
+			const i = result.args.indexOf(`-${name}:v:1`);
+			expect(i).toBeGreaterThan(-1);
+			return result.args[i + 1];
+		};
+		expect(arg("c")).toBe("h264_nvenc");
+		expect(arg("profile")).toBe("high422");
+		expect(arg("g")).toBe("0");
+		expect(arg("bf")).toBe("0");
+		expect(arg("maxrate")).toBe("100M");
+		expect(arg("bufsize")).toBe("100M");
+		expect(arg("filter")).toContain(`format=${surface},setfield=${order}`);
+		expect(arg("pix_fmt")).toBe(`+${surface}`);
+		expect(arg("flags")).toBe("+ilme+ildct");
+		expect(result.avcTarget).toMatchObject({
+			pixelFormat,
+			intra: true,
+			order: order.toUpperCase(),
+		});
+		expect(result.args).not.toContain("-c:v:0");
+		expect(result.args.join(" ")).not.toMatch(/x264|openh264|x265/iu);
+	});
+
+	it.each([
+		"h264_vaapi",
+		"h264_videotoolbox",
+	])("rejects unsupported formats on %s without choosing a different encoder", (backend) => {
+		vi.stubEnv("BITOVP_AVC_ENCODER", backend);
+		if (backend === "h264_vaapi")
+			vi.stubEnv("BITOVP_VAAPI_DEVICE", "/dev/dri/renderD129");
+		const recipe = {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		} as const;
+		const { args } = compile(media([video]), recipe);
+		expect(args).toContain(backend);
+		if (backend === "h264_vaapi") {
+			expect(args.indexOf("/dev/dri/renderD129")).toBeGreaterThan(0);
+			expect(args.indexOf("/dev/dri/renderD129")).toBeLessThan(
+				args.indexOf("-i"),
+			);
+			expect(args).toContainEqual(
+				expect.stringMatching(/format=nv12,hwupload$/u),
+			);
+		} else {
+			expect(args).toContain("-allow_sw:v:0");
+			expect(args[args.indexOf("-allow_sw:v:0") + 1]).toBe("0");
+		}
+		for (const delta of [
+			{ pix_fmt: "yuv420p10le" },
+			{ pix_fmt: "yuv422p" },
+			{ field_order: "tt" },
+		]) {
+			expect(() => compile(media([{ ...video, ...delta }]), recipe)).toThrow(
+				/cannot encode/u,
+			);
+		}
+		expect(() =>
+			compile(media([video]), {
+				kind: "NORMALIZE_INTERMEDIATE_CODEC",
+				codec: "H264_INTRA_8BIT",
+			}),
+		).toThrow(/cannot encode/u);
+	});
+
+	it("selects High 10 via strict P010 and refuses interlaced 4:4:4 on NVENC", () => {
+		const recipe = {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		} as const;
+		const high10 = compile(
+			media([{ ...video, pix_fmt: "yuv420p10le" }]),
+			recipe,
+		);
+		expect(high10.args).toContain("+p010le");
+		expect(high10.args).not.toContain("-profile:v:0");
+		for (const pix_fmt of ["yuv444p", "yuv444p10le"]) {
+			const input = media([{ ...video, pix_fmt }]);
+			expect(compile(input, recipe).args).toContain("high444p");
+			expect(() =>
+				compile(media([{ ...video, pix_fmt, field_order: "tt" }]), recipe),
+			).toThrow(/cannot encode/u);
+		}
+	});
+
+	it("preserves full range, rejects unknown or grayscale surfaces, and never invokes a GPU for remux", () => {
+		const recipe = {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		} as const;
+		const full = compile(media([{ ...video, pix_fmt: "yuvj444p" }]), recipe);
+		expect(full.args).toContain("+yuv444p");
+		expect(full.args).toContain("-color_range:v:0");
+		expect(full.avcTarget).toMatchObject({
+			pixelFormat: "yuv444p",
+			range: "pc",
+		});
+		for (const pix_fmt of ["gray", "gray10le", "unknown", undefined]) {
+			expect(() => compile(media([{ ...video, pix_fmt }]), recipe)).toThrow();
+		}
+		vi.stubEnv("BITOVP_AVC_ENCODER", "cloud");
+		expect(() => compile(media([video]), recipe)).toThrow();
+		const copied = compile(media([video]), {
+			kind: "REMUX_TIMECODE",
+			timecode: "00:00:00:00",
+		});
+		expect(copied.avcTarget).toBeUndefined();
 	});
 
 	it("copies remux packets and rejects impossible timecode or audio mappings", () => {

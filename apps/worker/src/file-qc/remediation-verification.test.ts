@@ -89,6 +89,92 @@ describe("remediation result evidence", () => {
 		]);
 	});
 
+	it("refuses a silent encoder, precision, range or field order change before handing off the file", () => {
+		const target = {
+			pixelFormat: "yuv422p10le",
+			range: "tv",
+			order: "TFF",
+			intra: true,
+		} as const;
+		const output = { ...canvasVideo, field_order: "tt", color_range: "tv" };
+		expect(
+			remediationStructureMismatches([codecRecipe], media([output]), target),
+		).toEqual([]);
+		for (const delta of [
+			{ codec_name: "hevc" },
+			{ pix_fmt: "yuv422p" },
+			{ pix_fmt: "yuv420p10le" },
+			{ profile: "High 4:2:2" },
+			{ field_order: "progressive" },
+			{ field_order: "bb" },
+			{ field_order: undefined },
+			{ color_range: "pc" },
+			{ color_range: undefined },
+		]) {
+			expect(
+				remediationStructureMismatches(
+					[codecRecipe],
+					media([{ ...output, ...delta }]),
+					target,
+				),
+			).toContainEqual(
+				expect.objectContaining({ ruleId: "REMEDIATION_AVC_MISMATCH" }),
+			);
+		}
+		const conflict = media([output]);
+		const primary = conflict.video[0];
+		if (!primary) throw new Error("Missing primary track");
+		primary.containerScanOrder = "BFF";
+		expect(
+			remediationStructureMismatches([codecRecipe], conflict, target),
+		).toHaveLength(1);
+	});
+
+	it("requires High 10 profile evidence after automatic profile selection", () => {
+		const target = {
+			pixelFormat: "yuv420p10le",
+			range: null,
+			order: "PROGRESSIVE",
+			intra: false,
+		} as const;
+		const check = (profile: string | undefined) =>
+			remediationStructureMismatches(
+				[canvasRecipe],
+				media([
+					{
+						...canvasVideo,
+						pix_fmt: target.pixelFormat,
+						profile,
+						field_order: "progressive",
+					},
+				]),
+				target,
+			);
+		expect(check("High 10")).toEqual([]);
+		for (const profile of ["High", "Multiview High", undefined]) {
+			expect(check(profile)).toMatchObject([
+				{ ruleId: "REMEDIATION_AVC_MISMATCH" },
+			]);
+		}
+	});
+
+	it("requires consistent decoded field evidence through the final frame", () => {
+		const read = (lastOrder: string) => {
+			const reader = createRemediationDecodedVideoReader(() => {});
+			reader.write(
+				Buffer.from(
+					"frame|key_frame=1|pts=0|duration=1|interlaced_frame=1|top_field_first=1\n" +
+						`frame|key_frame=1|pts=1|duration=1|interlaced_frame=1|top_field_first=${lastOrder}\n` +
+						"stream|time_base=1/25\n",
+				),
+			);
+			return reader.finish().scanOrder;
+		};
+		expect(read("1")).toBe("TFF");
+		expect(read("0")).toBeNull();
+		expect(read("?")).toBeNull();
+	});
+
 	it("observes the decoded terminal frame duration and rejects gaps", () => {
 		const source = expectedRemediationCadence(
 			{ kind: "HARD_TELECINE" },

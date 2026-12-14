@@ -689,6 +689,11 @@ export async function openWorkOrderBatch(
 		}
 	}
 
+	// A sibling can settle while this review awaits a first POST. That
+	// exact attempt is already guarded by the sending UI. Other reviews,
+	// retries and requests with an unknown outcome must still see a hold.
+	const sendingFirst = new Set<string>();
+
 	// A previous form can settle during a lookup, while preview is
 	// running or after its buttons are visible. Outside recovery, these
 	// updates may only block dispatch or supply an inspection link.
@@ -698,6 +703,13 @@ export async function openWorkOrderBatch(
 		// present at all when this preview recovered its receipts.
 		for (const [key, seal] of Object.entries(evidence.rows)) {
 			const receipt = entries.get(key);
+			const first =
+				!receipt && !seal.repeated ? localAttempts(seal)?.[0] : undefined;
+			if (
+				first &&
+				sendingFirst.has(attemptIdentity(key, seal.requestSha256, first))
+			)
+				continue;
 			if (
 				!receipt ||
 				receipt.status === "stale" ||
@@ -827,16 +839,16 @@ export async function openWorkOrderBatch(
 			const batch = current();
 			const prior = batch.rows[key];
 			const known = evidence.rows[key];
-			if (reviewedRows.has(key) && !known) throw storageUnavailable();
-			if (known?.resourceId || prior?.resourceId)
-				return quarantine(known?.resourceId ?? prior?.resourceId);
+			const observedJob = known?.resourceId ?? prior?.resourceId;
 			const unseen = hasUnseenRows(batch) || hasUnseenRows(evidence);
-			if (unseen) {
+			if (unseen || observedJob) {
 				// Retain the entire restored snapshot before notifying the UI.
 				// No new row is authorized by discovering it at dispatch time.
 				retain(batch);
 				refreshMounted();
 			}
+			if (observedJob) return quarantine(observedJob);
+			if (reviewedRows.has(key) && !known) throw storageUnavailable();
 			if (
 				unseen ||
 				conflicts.has(key) ||
@@ -865,6 +877,7 @@ export async function openWorkOrderBatch(
 			reviewedRows.set(key, { ...row });
 			memory?.set(storageKey, evidence);
 			let job: z.infer<typeof resultSchema>;
+			if (!prior) sendingFirst.add(attempt);
 			try {
 				job = await apiFetch<z.infer<typeof resultSchema>>(
 					WORK_ORDER_ENDPOINT,
@@ -916,6 +929,8 @@ export async function openWorkOrderBatch(
 				)
 					evidence.gone.add(key);
 				throw error;
+			} finally {
+				sendingFirst.delete(attempt);
 			}
 			const observed = jobReceipt(job, "submit");
 			// Record the matching ID before rechecking the submitting form.

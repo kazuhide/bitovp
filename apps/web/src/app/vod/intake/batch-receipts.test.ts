@@ -1529,3 +1529,59 @@ it.each([
 		unsubscribe();
 	}
 });
+
+it("exempts the first POST only while in flight and only in the review that sent it", async () => {
+	const { batch, open, request, key, digest } = await rejectionFixture();
+	let fail!: (error: Error) => void;
+	const send = vi.fn(
+		() =>
+			new Promise<never>((_, reject) => {
+				fail = reject;
+			}),
+	);
+	vi.mocked(apiFetch).mockImplementationOnce(send);
+	const posting = batch.submit(request, "A", digest).catch((error) => error);
+	await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { interval: 5 });
+	const observer = await open();
+	const receipts = new Map();
+	expect(observer.reconcile(receipts).get(key)).toEqual({
+		status: "quarantined",
+	});
+	expect(batch.reconcile(receipts).has(key)).toBe(false);
+	const unknown = new Error("Lost response");
+	fail(unknown);
+	expect(await posting).toBe(unknown);
+	expect(batch.reconcile(receipts).get(key)).toEqual({ status: "quarantined" });
+});
+
+it.each([
+	"new job",
+	"conflicting job",
+] as const)("retains every restored sibling while stopping a submission with a %s", async (mode) => {
+	const { batch, request, key, tab, digest } = await rejectionFixture();
+	const id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+	const other = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+	const sibling = await workOrderRowKey(request.seed, "B");
+	if (mode === "conflicting job") {
+		vi.mocked(apiFetch).mockResolvedValueOnce({ id, status: "RUNNING" });
+		await batch.submit(request, "A", digest);
+	}
+	tab.bytes = JSON.stringify({
+		seed: request.seed,
+		rows: {
+			[key]: {
+				requestSha256: digest,
+				resourceId: mode === "new job" ? id : other,
+			},
+			[sibling]: { requestSha256: digest, localAttemptId: crypto.randomUUID() },
+		},
+	});
+	vi.mocked(apiFetch).mockClear();
+	const receipt = await batch.submit(request, "A", digest);
+	expect(receipt).toEqual({ status: "quarantined", resourceId: id });
+	tab.failure = "blocked";
+	const result = batch.reconcile(new Map([[key, receipt]]));
+	expect(result.get(key)).toEqual(receipt);
+	expect(result.get(sibling)).toEqual({ status: "quarantined" });
+	expect(apiFetch).not.toHaveBeenCalled();
+});

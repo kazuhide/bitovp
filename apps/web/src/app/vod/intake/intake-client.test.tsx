@@ -2455,6 +2455,8 @@ it.each([
 	"during preview",
 	"after preview",
 	"before acknowledgement",
+	"restore job and click A",
+	"restore job and queue all",
 ] as const)("holds a newly observed row when its tab history returns %s", async (timing) => {
 	const seed = "f".repeat(32);
 	let accept!: (job: { id: string }) => void;
@@ -2503,15 +2505,38 @@ it.each([
 		await screen.findByRole("heading", { name: "A" });
 	};
 	if (timing !== "during preview") await show();
-	sessionStorage.setItem(key, saved);
+	const restored = timing.startsWith("restore job");
+	if (restored) {
+		const tab = JSON.parse(saved);
+		tab.rows[await workOrderRowKey(seed, "A")].resourceId = firstJob;
+		sessionStorage.setItem(key, JSON.stringify(tab));
+		fireEvent.click(
+			timing === "restore job and click A"
+				? forRow("A").getByRole("button")
+				: screen.getByRole("button", { name: "Queue all eligible orders (2)" }),
+		);
+		expect(await forRow("A").findByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${firstJob}`,
+		);
+	} else sessionStorage.setItem(key, saved);
 	if (timing === "before acknowledgement") {
 		fireEvent.click(forRow("B").getByRole("button"));
 		await waitFor(() => expect(forRow("B").getByRole("button")).toBeDisabled());
 	}
-	await act(async () => {
-		accept({ id: firstJob });
-		await original;
-	});
+	const blocked = restored
+		? vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+				throw new Error("Read unavailable");
+			})
+		: undefined;
+	try {
+		await act(async () => {
+			accept({ id: firstJob });
+			await original;
+		});
+	} finally {
+		blocked?.mockRestore();
+	}
 	if (timing === "during preview") await show();
 	expect(
 		forRow("A").getByRole("link", { name: intakeCopy("en").inspectFailed }),
@@ -2533,4 +2558,92 @@ it.each([
 	fireEvent.click(forRow("B").getByRole("button"));
 	await forRow("B").findByRole("link");
 	expect(queue).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+	"before",
+	"during",
+	"during retry",
+] as const)("distinguishes the current submission when A settles %s B's refused launch", async (timing) => {
+	let accept!: (job: { id: string }) => void;
+	const original = new Promise<{ id: string }>((resolve) => {
+		accept = resolve;
+	});
+	let refuse!: (error: ApiError) => void;
+	const second = new Promise<never>((_, reject) => {
+		refuse = reject;
+	});
+	const retry = timing === "during retry";
+	const queue = vi.fn().mockImplementationOnce(() => original);
+	if (retry) queue.mockRejectedValueOnce(new Error("Outcome unknown"));
+	queue
+		.mockImplementationOnce(() => second)
+		.mockResolvedValue({ id: thirdJob });
+	const result = fixture(
+		"Batch",
+		["A", "B", "C"].map((id) => ({ ...commonRow, id, name: id })),
+	);
+	network({ queue, lookup: () => ({ id: firstJob }), preview: () => result });
+	const first = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	fireEvent.click(forRow("A").getByRole("button"));
+	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+	first.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("link", { name: intakeCopy("en").queued });
+	const acknowledge = () =>
+		act(async () => {
+			accept({ id: firstJob });
+			await original;
+		});
+	if (timing === "before") await acknowledge();
+	if (retry) {
+		fireEvent.click(forRow("B").getByRole("button"));
+		await screen.findByRole("alert");
+		expect(forRow("C").getByRole("button")).toBeDisabled();
+	}
+	fireEvent.click(forRow("B").getByRole("button"));
+	await waitFor(() => expect(queue).toHaveBeenCalledTimes(retry ? 3 : 2));
+	if (timing !== "before") await acknowledge();
+	await act(async () => {
+		refuse(
+			new ApiError(409, "Rejected", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
+		);
+		await second.catch(() => {});
+	});
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		"The plan changed.",
+	);
+	expect(forRow("A").getByRole("link")).toHaveAttribute(
+		"href",
+		`/vod/jobs/${firstJob}`,
+	);
+	expect(forRow("B").getByRole("button")).toBeDisabled();
+	const sibling = forRow("C").getByRole("button");
+	const bulk = screen.getByRole("button", {
+		name: /Queue all eligible orders/,
+	});
+	if (retry) {
+		expect(sibling).toBeDisabled();
+		expect(bulk).toBeDisabled();
+		expect(queue).toHaveBeenCalledTimes(3);
+	} else {
+		expect(sibling).toBeEnabled();
+		expect(bulk).toHaveAccessibleName("Queue all eligible orders (1)");
+		expect(bulk).toBeEnabled();
+		fireEvent.click(bulk);
+		expect(await forRow("C").findByRole("link")).toHaveAttribute(
+			"href",
+			`/vod/jobs/${thirdJob}`,
+		);
+		expect(queue.mock.calls.map(([request]) => request.submit.id)).toEqual([
+			"A",
+			"B",
+			"C",
+		]);
+	}
 });

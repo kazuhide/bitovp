@@ -231,6 +231,26 @@ these jobs and any File QC publication to settle when the corresponding
 migrations are recorded. The initial [File QC upgrade](../../docs/DATABASE-UPGRADES.md#upgrade-file-qc-on-native-linux)
 requires coordinated maintenance.
 
+### Historical Live airings
+
+An older failed run can have a different provider encoding from its current
+channel. Keep both the original evidence packet and live records intact.
+When a reviewed supplemental run list is installed, the drain also checks
+superseded runs against the current channel audit and their own creation and
+latest status receipts. Each run must match its account, encoding, terminal
+state and time window. Later writes, ambiguous ownership and missing proof
+defer the cutover. A prior run never certifies the channel.
+
+For an audited maintenance window, an operator may set
+`terminal_stop_witnesses` in the private deployment configuration to an
+absolute, root-owned JSON file under protected directories. Its only keys
+are `LiveChannel` and `LiveChannelRun`, each containing an array of reviewed
+SHA-256 witness digests. Verify the terminal records and their independent
+provider evidence before approving any additional digest. Do not populate
+this file automatically from a failing check. A changed record needs another
+review. Original paired error receipts remain comparable across the heartbeat
+migration only while both new push observation fields are null.
+
 ## Cutover and database recovery
 
 The updater checks workload before replacing the processes and again after

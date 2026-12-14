@@ -61,6 +61,38 @@ class WorkloadTest(unittest.TestCase):
         with self.assertRaisesRegex(DeploymentDeferred, "DATABASE_MIGRATIONS_MISMATCH"):
             self.check()
 
+    def test_live_run_witness_is_stable_only_for_empty_new_columns(self):
+        sql = ("WITH audited_error_pairs AS (SELECT " + workload.CHANNEL_WITNESS_FIELDS
+               + ",to_jsonb(r) - ARRAY['legacyProvisionAdmissionAt'])\n"
+               + workload.LEGACY_VOD_QUERY + "COMMIT;")
+        self.assertNotIn("lastHeartbeatPushAt", workload.database_query(sql, self.ledger))
+        ledger = self.ledger | {"20261211141000_heartbeat_observation_source": "b" * 64}
+        projection = workload.database_query(sql, ledger)
+        self.assertIn('r."lastHeartbeatPushAt" IS NULL AND r."lastHeartbeatPushWebhookId" IS NULL', projection)
+        self.assertIn("ELSE to_jsonb(r)", projection)
+        with self.assertRaisesRegex(DeploymentDeferred, "WORKLOAD_SQL_REVISION"):
+            workload.database_query(sql.replace("to_jsonb(r)", "unrecognized"), ledger)
+
+    def test_prior_error_evidence_requires_exact_supplement_and_current_audit(self):
+        packet = (workload.LEGACY_VOD_QUERY + workload.CHANNEL_WITNESS_FIELDS
+                  + "\nUNION ALL SELECT witness FROM audited_error_pairs\n"
+                  + "UNION ALL SELECT witness FROM audited_error_pairs\nCOMMIT;")
+        self.assertNotIn("prior-error", workload.database_query(packet, self.ledger))
+        query = workload.database_query(packet, self.ledger, historical_runs=True)
+        self.assertEqual(query.count("prior-error"), 1)
+        self.assertIn("JOIN audited_error_pairs", query)
+        self.assertIn('proof.response->>\'runId\'=r.id::text', query)
+        self.assertIn('r."providerStatus"::text', query)
+        with self.assertRaisesRegex(DeploymentDeferred, "WORKLOAD_SQL_REVISION"):
+            workload.database_query(packet.replace("UNION ALL", "UNION", 1), self.ledger, historical_runs=True)
+
+        self.counts["LiveChannelRun"] = 1
+        self.rows["qualifiedTerminalStops"]["LiveChannelRun"] = ["a" * 64]
+        for extensions in (None, {"LiveChannel": {"a" * 64}}, {"LiveChannelRun": {"b" * 64}}):
+            with self.assertRaisesRegex(DeploymentDeferred, "DATABASE_ACTIVE_WORK"):
+                self.check(extensions)
+        self.check({"LiveChannelRun": {"a" * 64}})
+
     def test_new_native_work_defers(self):
         self.later["NativeEncodingOperation"] = 1
         with self.assertRaisesRegex(DeploymentDeferred, "DATABASE_ACTIVE_WORK"):

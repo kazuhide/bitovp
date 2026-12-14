@@ -173,7 +173,80 @@ def file_qc_query(expected):
     return "SELECT to_json(" + " OR ".join(checks) + ");\n"
 
 
-def database_query(sql, expected):
+HEARTBEAT_SOURCE = "20261211141000_heartbeat_observation_source"
+AUDIT_UNION = "UNION ALL SELECT witness FROM audited_error_pairs"
+# A superseded run can own a different encoder from the current channel. It
+# needs its own successful creation and task reads. Never add a channel proof.
+# This distinct witness namespace requires an independently reviewed pin.
+PRIOR_ERROR_QUERY = """
+UNION ALL
+SELECT encode(sha256(convert_to(jsonb_build_array(
+    'native-live-prior-error-v1', current_pair.witness, to_jsonb(r),
+    creator.id, creator.at, creator."bitmovinAccountId", proof.id, proof.at, proof.response
+)::text,'UTF8')),'hex') AS witness
+FROM public."LiveChannelRun" r
+JOIN public."LiveChannel" c ON c.id=r."liveChannelId" AND c."organizationId"=r."organizationId"
+JOIN audited_error_pairs current_pair ON current_pair.channel_id=c.id
+JOIN public."LiveChannelRun" latest ON latest.id=current_pair.run_id
+    AND latest."organizationId"=r."organizationId" AND latest."liveChannelId"=c.id AND latest.seq>r.seq
+JOIN LATERAL (
+    SELECT a.id,a.at,a."bitmovinAccountId" FROM public."AuditLog" a
+    WHERE a."organizationId"=r."organizationId" AND a.method='POST' AND a.path='/encoding/encodings'
+      AND a."statusCode" BETWEEN 200 AND 299 AND a."bitmovinAccountId"=c."bitmovinAccountId"
+      AND a.response->>'id'=r."bitmovinEncodingId"
+    ORDER BY a.at DESC,a.id DESC LIMIT 1
+) creator ON true
+JOIN LATERAL (
+    SELECT a.* FROM public."AuditLog" a
+    WHERE a."organizationId"=r."organizationId" AND a.method='GET'
+      AND a.path='/encoding/encodings/'||r."bitmovinEncodingId"||'/status'
+    ORDER BY a.at DESC,a.id DESC LIMIT 1
+) proof ON true
+WHERE c.origin='MANAGED' AND r.status='ERROR' AND r."bitmovinEncodingId"<>c."bitmovinEncodingId"
+  AND r."encoderStoppedConfirmedFor" IS DISTINCT FROM r."bitmovinEncodingId"
+  AND NOT r."cancelRequested" AND r."aisaAnalysisId" IS NULL
+  AND coalesce(cardinality(r."previousProviderEncodingIds"),0)=0
+  AND r."providerStatus" IN ('FINISHED','ERROR') AND r."providerTerminalAt"=r."providerStatusObservedAt"
+  AND r."providerTerminalAt" BETWEEN r."createdAt" AND r."endedAt" AND r."endedAt"<CURRENT_TIMESTAMP
+  AND NOT EXISTS (SELECT 1 FROM public."LiveChannelRun" other
+    WHERE other."bitmovinEncodingId"=r."bitmovinEncodingId" AND other.id<>r.id)
+  AND NOT EXISTS (SELECT 1 FROM public."FeederSession" f
+    WHERE f."organizationId"=r."organizationId" AND f."liveChannelId"=c.id AND
+      (f.status NOT IN ('STOPPED','ERROR') OR (f.pid IS NOT NULL AND f."processGoneAt" IS NULL)
+       OR (f."publisherClaimedAt" IS NOT NULL AND f."publisherReleasedAt" IS NULL)))
+  AND jsonb_typeof(r."stepLog")='array'
+  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r."stepLog") step
+    WHERE jsonb_typeof(step)<>'object' OR step->>'kind' IS NULL OR step->>'kind' NOT IN (
+      'CREATE_ENCODING','CREATE_INPUT_REDUNDANT_RTMP','CREATE_CODEC_H264','CREATE_CODEC_AAC',
+      'CREATE_STREAM','CREATE_OUTPUT_MOQ','CREATE_MUXING_CMAF','CREATE_MUXING_FMP4',
+      'START_LIVE_ENCODING','AWAIT_LIVE_RUNNING'))
+  AND (SELECT count(*)=1 FROM jsonb_array_elements(r."stepLog") s WHERE s->>'kind'='CREATE_ENCODING')
+  AND (SELECT count(*)=1 FROM jsonb_array_elements(r."stepLog") s WHERE s->>'kind'='START_LIVE_ENCODING')
+  AND EXISTS (SELECT FROM jsonb_array_elements(r."stepLog") cr, jsonb_array_elements(r."stepLog") st
+    WHERE cr->>'kind'='CREATE_ENCODING' AND cr->>'status'='DONE' AND cr->>'resourceId'=r."bitmovinEncodingId"
+      AND st->>'kind'='START_LIVE_ENCODING' AND st->>'status' IN ('DONE','FAILED')
+      AND st->'refs'->>'encodingId'=cr->>'step')
+  AND proof."statusCode"=200 AND proof."bitmovinAccountId"=creator."bitmovinAccountId"
+  AND proof.response->>'kind'='task' AND proof.response->>'runId'=r.id::text
+  AND proof.response->>'encodingId'=r."bitmovinEncodingId"
+  AND proof.response->'data'->>'status'=r."providerStatus"::text
+  AND proof.response->>'fetchedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+  AND (proof.response->>'fetchedAt')::timestamptz BETWEEN
+      greatest(c."updatedAt",r."updatedAt",r."endedAt",creator.at) AND proof.at
+  AND proof.at<CURRENT_TIMESTAMP
+  AND NOT EXISTS (SELECT FROM public."AuditLog" a WHERE a."organizationId"=r."organizationId"
+    AND a.path=proof.path AND a.method='GET' AND a.at=proof.at AND a.id<>proof.id)
+  AND NOT EXISTS (SELECT FROM public."AuditLog" a WHERE a."organizationId"=r."organizationId"
+    AND ((a.path='/encoding/encodings' AND a.response->>'id'=r."bitmovinEncodingId")
+      OR a.path='/encoding/encodings/'||r."bitmovinEncodingId"
+      OR starts_with(a.path,'/encoding/encodings/'||r."bitmovinEncodingId"||'/'))
+    AND ((a.at>=(proof.response->>'fetchedAt')::timestamptz AND a.method NOT IN ('GET','HEAD'))
+      OR (a.method='POST' AND a."statusCode" BETWEEN 200 AND 299
+          AND a."bitmovinAccountId" IS DISTINCT FROM creator."bitmovinAccountId")))
+"""
+
+
+def database_query(sql, expected, *, historical_runs=False):
     require(sql.count(LEGACY_VOD_QUERY) == sql.count(CHANNEL_WITNESS_FIELDS) == 1
             and sql.rstrip().endswith("COMMIT;"),
             "WORKLOAD_SQL_REVISION")
@@ -185,6 +258,20 @@ def database_query(sql, expected):
     # The existing workload query already counts every CREATED channel.
     sql = sql.replace(CHANNEL_WITNESS_FIELDS,
                       CHANNEL_WITNESS_FIELDS[:-1] + ",'initialProvisionQueuedAt','originPlayback']")
+    if HEARTBEAT_SOURCE in expected:
+        # Only reconstruct the original shape when both post-release fields
+        # are NULL. Any actual push observation remains part of the digest.
+        key = "to_jsonb(r) - ARRAY['legacyProvisionAdmissionAt'"
+        require(sql.count(key) == 1, "WORKLOAD_SQL_REVISION")
+        original = """(CASE WHEN r."lastHeartbeatPushAt" IS NULL AND r."lastHeartbeatPushWebhookId" IS NULL
+          THEN to_jsonb(r) - ARRAY['lastHeartbeatPushAt','lastHeartbeatPushWebhookId']
+          ELSE to_jsonb(r) END) - ARRAY['legacyProvisionAdmissionAt'"""
+        sql = sql.replace(key, original)
+    if historical_runs:
+        # Only the second union in the pinned packet is for LiveChannelRun.
+        require(sql.count(AUDIT_UNION) == 2, "WORKLOAD_SQL_REVISION")
+        before, marker, after = sql.rpartition(AUDIT_UNION)
+        sql = before + marker + PRIOR_ERROR_QUERY + after
     return (sql.rsplit("COMMIT;", 1)[0] + EXPERIMENT_QUERY + DIRECT_STOP_QUERY
             + file_qc_query(expected) + "COMMIT;\n")
 
@@ -282,8 +369,9 @@ def check(release, expected, config, read_sql, redis_url, *, paired_release):
         query = guard["pinned"](
             "worker-drain.sql", "7a98f74a3ef6a19b68d06f12a87d4a9b853d06403ae0a7985291f7af0e661b56",
         ).decode()
-        qualified_database(read_sql(database_query(query, expected)), expected, guard,
-                           terminal_extensions(config.get("terminal_stop_witnesses")))
+        extensions = terminal_extensions(config.get("terminal_stop_witnesses"))
+        statement = database_query(query, expected, historical_runs=bool(extensions.get("LiveChannelRun")))
+        qualified_database(read_sql(statement), expected, guard, extensions)
         module, scanned = queue_scanner(guard_file.parent, guard, names)
         payload = "data:text/javascript;base64," + base64.b64encode(module).decode()
         user = pwd.getpwnam("bitovp")

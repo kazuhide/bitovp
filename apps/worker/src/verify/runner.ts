@@ -16,12 +16,11 @@
  */
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
 	EncodingPlan,
-	ExpectedArtefacts,
 	LiveChannelPlan,
 	VerificationDispatchFence,
 	VerificationEncodingIdentity,
@@ -30,14 +29,8 @@ import {
 	CREDENTIAL_PROVIDER_SHAPES,
 	cipherFromEnv,
 	compileExpectedArtefacts,
-	DEFAULT_MSL_EDGE_HOST_SUFFIXES,
-	encodingPlanSchema,
-	isObjectStorageInput,
 	type LiveEvidenceLeg,
-	type LiveEvidenceSummary,
 	liveEvidenceSupportsPass,
-	mapDestinationPaths,
-	parseEdgeBaseUrl,
 	type StepLogEntry,
 	summarizeLiveEvidence,
 	VERIFICATION_KEY_SHA_CONFLICT,
@@ -47,7 +40,6 @@ import {
 	verificationKeyLabel,
 	verificationRequestSha256,
 } from "@bitovp/core";
-import type { AppPrismaClient } from "@bitovp/db";
 import {
 	autoTriggerKey,
 	createBitmovinAccountStore,
@@ -63,13 +55,6 @@ import {
 import { verificationCreateIdentity } from "../orchestrator/stamping-fetch";
 import { edgeReaderFor } from "./edge-reader";
 import type { VerificationReport } from "./engine";
-import { vodOutcomeForReport } from "./verification-report";
-
-export {
-	vodOutcomeForReport,
-	vodVerdictForCounts,
-} from "./verification-report";
-
 import { UNOBSERVABLE_READ_PREFIX } from "./engine-live";
 import {
 	assertFreshRun,
@@ -88,28 +73,31 @@ import {
 	sealReport,
 	validateRunId,
 } from "./harness-rails";
-import type { VerifyJobResult } from "./job";
-import { browsable, verifyJob } from "./job";
+import { verifyJob } from "./job";
 import { verifyLiveArchives } from "./live-archive-runtime";
 import {
 	finalizeLiveCleanupSeal,
 	type LiveCleanupSeal,
 	unestablishedCleanupElements,
 } from "./live-cleanup-seal";
-import { listLiveOutputObjects } from "./live-storage-list";
-import type { Capability, PreflightReport, ScenarioPlan } from "./preflight";
+import {
+	liveMslEdgeAllowedHosts,
+	liveMslEdgeBaseUrlForRun,
+	resolveLiveEvidenceImage,
+	resolveLiveMslEdgeAllowedRoots,
+	resolveLiveMslEdgeBaseUrl,
+} from "./live-evidence-options";
+import type { Capability, ScenarioPlan } from "./preflight";
 import {
 	bucketFromLabel,
 	liveDestinationKinds,
 	loadScenarios,
 	preflight,
 	requiredSourceSeconds,
-	videoSeconds,
 } from "./preflight";
 import {
 	assessReleaseAcceptance,
 	isReleaseSelection,
-	type ReleaseAcceptance,
 	releaseAcceptancePasses,
 	releaseFingerprintIssue,
 } from "./release-acceptance";
@@ -145,7 +133,6 @@ import {
 	noteCanaryAdoption,
 	noteCanaryCreatePost,
 	type PostCreateResponseLossCanaryState,
-	type PostCreateResponseLossEvidence,
 	postCreateResponseLossEvidence,
 	shouldInjectPostCreateResponseLoss,
 	validatePostCreateResponseLossCanary,
@@ -156,10 +143,16 @@ import {
 	evidenceSealPolicy,
 	loadResumeEvidence,
 	prismaResumeEvidenceStore,
-	type ResumeEvidenceManifest,
 	sealKeyringFromEnv,
 	validateSealedReportAuthority,
 } from "./resume-evidence";
+import {
+	dryRunArtefactCount,
+	planIdentitySha256,
+	type RewriteOptions,
+	rewriteForRun,
+	ucNameFor,
+} from "./run-plan";
 import type { RunRecorder } from "./run-record";
 import {
 	createRunRecorder,
@@ -167,535 +160,75 @@ import {
 	recordableError,
 } from "./run-record";
 import {
+	formatRunReport,
+	publishSealedRunReport,
+	restoreSealedRunReportExports,
+} from "./run-report";
+import type {
+	RunnerConfig,
+	RunReport,
+	ScenarioOutcome,
+	ScenarioVerdict,
+} from "./runner-contracts";
+import {
 	prepareLiveScenarioForRun,
 	runLiveScenario,
 	teardownAdoptedChannel,
 	validateLiveEncoderVersion,
 } from "./runner-live";
 import {
-	type S3RoleVerificationBinding,
-	type S3VerificationStorage,
-	s3VerificationStorageEnv,
-	verificationAssetPrefix,
-	verificationOutputPrefix,
-} from "./s3-verification-storage";
+	assetResolver,
+	browserForCredentialId,
+	collectRunFingerprint,
+	listOutput,
+	outputBrowser,
+	planSourceIdentity,
+	prefixHoldsObjects,
+	readOutputText,
+	s3CredentialId,
+	sourceStagedIn,
+	stagedSourceSeconds,
+	storageEnv,
+} from "./runner-storage";
+import { verificationOutputPrefix } from "./s3-verification-storage";
+import { vodOutcomeForReport } from "./verification-report";
 
-export type ScenarioVerdict = "PASS" | "WARN" | "FAIL" | "SKIP" | "INVALID";
+export {
+	liveMslEdgeAllowedHosts,
+	liveMslEdgeBaseUrlForRun,
+	resolveLiveEvidenceImage,
+	resolveLiveMslEdgeAllowedRoots,
+	resolveLiveMslEdgeBaseUrl,
+} from "./live-evidence-options";
+export {
+	dryRunArtefactCount,
+	planIdentitySha256,
+	type RepointTarget,
+	type RewriteOptions,
+	rewriteForRun,
+} from "./run-plan";
+export {
+	formatRunReport,
+	publishSealedRunReport,
+	restoreSealedRunReportExports,
+} from "./run-report";
+export type {
+	RunnerConfig,
+	RunReport,
+	ScenarioOutcome,
+	ScenarioVerdict,
+} from "./runner-contracts";
+export {
+	collectRunFingerprint,
+	planSourceIdentity,
+	stagedSourceSeconds,
+	storageEnv,
+} from "./runner-storage";
 
-export type ScenarioOutcome = {
-	scenario: string;
-	verdict: ScenarioVerdict;
-	/** Why, in one line — required for every non-PASS. */
-	reason: string;
-	jobId?: string;
-	encodingId?: string;
-	checks?: VerifyJobResult["report"]["counts"];
-	elapsedMs?: number;
-	/**
-	 * LIVE only: how long the origin took to publish its first playable segment.
-	 *
-	 * Kept on the outcome so it reaches report.json and report.md. `MIN_SAMPLE_GAP_SEC = 10`
-	 * governs whether the live movement checks can mean anything and was a reasoned guess; a
-	 * reviewer's ask was that it be a measurement, and a measurement nobody can read is not one.
-	 */
-	firstPublishMs?: number;
-	firstPublishNote?: string;
-	/** Which wizard submit path produced the plan — see `wizardPaths` in this file. */
-	submittedVia?: "wizard-form" | "wizard-import";
-	/** The field the form could not author, when that is why the import path was used. */
-	wizardDivergence?: string;
-	/**
-	 * What this PASS is a PASS *of* : the exact plan submitted,
-	 * the source it read and the account it billed. `--resume-from` honours a
-	 * prior PASS only when all three — and the report's fingerprint — match.
-	 */
-	planSha256?: string;
-	sourceObject?: string;
-	/** etag / versionId / size of the staged source , or "unavailable". */
-	sourceIdentity?: string;
-	bitmovinAccountId?: string | null;
-	/** Prior run supplying this PASS; present only when no paid submit occurred. */
-	resumedFromRunId?: string;
-	/**
-	 * LIVE only: the durable teardown seal
-	 * provider terminal, local terminal, feeder `processGoneAt`, host process
-	 * and queue, as one artefact. Rides onto the outcome so it lands in the
-	 * VerificationRun evidence row; an unclean seal is what makes the verdict
-	 * INVALID.
-	 */
-	liveCleanup?: LiveCleanupSeal;
-	/**
-	 * LIVE only: the versioned evidence-tuple summary
-	 * — per output leg, complete or the elements it lacks.
-	 * A PASS/WARN live outcome is refused (INVALID) unless every leg is
-	 * complete, and the run recorder refuses SEALED for a green live outcome
-	 * whose tuple is not. The full legs (object lists, hashes) live in the
-	 * VerificationLiveEvidence child rows; this is the same summary the
-	 * Dashboard renders.
-	 */
-	liveEvidence?: LiveEvidenceSummary;
-};
-
-/**
- * Stage the three local exports under non-canonical names, run the DB's
- * read-only seal gate, then atomically commit DB SEALED with the exact report
- * bytes before publishing any canonical file. The DB is the sole release
- * authority; report.json/report.md/report.seal are recoverable exports. This
- * ordering has no file-only green crash window. A DB refusal removes staging
- * and fails the run. A later filesystem failure leaves no newly-published seal
- * receipt and retains this invocation's remaining unique pending bytes; it
- * never deletes canonical bytes that a concurrent repair may have completed.
- */
-type SealedRunReportExportInput = {
-	runDir: string;
-	reportJson: string;
-	reportMarkdown: string;
-	seal: string;
-	/** Injection seam for deterministic filesystem-failure tests. */
-	publishFile?: (pending: string, published: string) => Promise<void>;
-};
-
-const sealedRunReportFiles = (input: SealedRunReportExportInput) => {
-	// A recovery may overlap the original publisher or another recovery. Fixed
-	// pending names let one invocation rename/delete another invocation's bytes.
-	// Per-invocation names make identical DB-authoritative repairs idempotent.
-	const nonce = randomBytes(12).toString("hex");
-	return [
-		{
-			pending: join(input.runDir, `report.json.pending.${nonce}`),
-			published: join(input.runDir, "report.json"),
-			contents: input.reportJson,
-		},
-		{
-			pending: join(input.runDir, `report.md.pending.${nonce}`),
-			published: join(input.runDir, "report.md"),
-			contents: input.reportMarkdown,
-		},
-		{
-			pending: join(input.runDir, `report.seal.pending.${nonce}`),
-			published: join(input.runDir, "report.seal"),
-			contents: `${input.seal}\n`,
-		},
-	];
-};
-
-async function stageSealedRunReportExports(
-	files: ReturnType<typeof sealedRunReportFiles>,
-): Promise<void> {
-	await Promise.all(
-		files.map((file) => writeFile(file.pending, file.contents)),
-	);
-}
-
-async function publishStagedRunReportExports(
-	files: ReturnType<typeof sealedRunReportFiles>,
-	publishFile: (pending: string, published: string) => Promise<void>,
-): Promise<{ exported: boolean; error?: string }> {
-	try {
-		// The array order is the export protocol: the local seal is never visible
-		// before both report representations. It is still only an export receipt;
-		// the DB row owns release authority.
-		for (const file of files) {
-			await publishFile(file.pending, file.published);
-		}
-		return { exported: true };
-	} catch (publishError) {
-		// Never delete canonical paths here: a concurrent repair may already have
-		// published the same validated DB-authoritative bytes. If that happened, this repair
-		// is successful too. Otherwise the seal-last protocol means a partial write
-		// is not a local release receipt, and this invocation's remaining unique
-		// pending files are safe material for diagnosis/retry.
-		const canonicalMatches = await Promise.all(
-			files.map(
-				async (file) =>
-					(await readFile(file.published, "utf8").catch(() => null)) ===
-					file.contents,
-			),
-		);
-		if (canonicalMatches.every(Boolean)) {
-			await Promise.all(files.map((file) => rm(file.pending, { force: true })));
-			return { exported: true };
-		}
-		return { exported: false, error: recordableError(publishError) };
-	}
-}
-
-/** Rebuild local exports from a self-contained SEALED database row. */
-export async function restoreSealedRunReportExports(
-	input: SealedRunReportExportInput,
-): Promise<{ exported: boolean; error?: string }> {
-	const files = sealedRunReportFiles(input);
-	await stageSealedRunReportExports(files);
-	return publishStagedRunReportExports(files, input.publishFile ?? rename);
-}
-
-export async function publishSealedRunReport(
-	input: SealedRunReportExportInput & {
-		validateDurably: () => Promise<void>;
-		sealDurably: () => Promise<void>;
-	},
-): Promise<{ exported: boolean; error?: string }> {
-	const files = sealedRunReportFiles(input);
-	await stageSealedRunReportExports(files);
-	try {
-		await input.validateDurably();
-		// SEALED is truthful here because this callback stores reportJson,
-		// reportMarkdown, digest, seal and evidence in the same DB row update.
-		await input.sealDurably();
-	} catch (err) {
-		await Promise.all(files.map((file) => rm(file.pending, { force: true })));
-		throw err;
-	}
-	return publishStagedRunReportExports(files, input.publishFile ?? rename);
-}
-
-export type RunReport = {
-	runId: string;
-	startedAt: string;
-	finishedAt: string;
-	/**
-	 *  I-08: what code and what schema this run actually ran
-	 * against — the E2E observed a dev DB carrying a migration the
-	 * checkout lacked, and reports without a fingerprint cannot even
-	 * express that drift.
-	 */
-	fingerprint: {
-		commit: string;
-		checkoutLatestMigration: string;
-		dbLatestMigration: string;
-		drift: boolean;
-	};
-	preflight: PreflightReport["capabilities"];
-	outcomes: ScenarioOutcome[];
-	counts: Record<ScenarioVerdict, number>;
-	releaseAcceptance?: ReleaseAcceptance;
-	releaseRuntime?: ReleaseRuntime;
-	releaseScopeSha256?: string;
-	/** EV-03: the HMAC/retention metadata and every retained PASS evidence hash. */
-	evidence?: {
-		version: number;
-		algorithm: "SHA256" | "HMAC_SHA256";
-		keyId: string | null;
-		retentionUntil: string;
-		manifest: ResumeEvidenceManifest;
-		/** Exact report.md digest inside the JSON seal/HMAC contract. */
-		reportMarkdownSha256: string;
-	};
-	/** EV-01: redacted DB-authoritative paid-resource closure dossiers. */
-	resourceIntents?: IntentRow[];
-	/** Audit canary proving one successful create was lost, adopted, and cleaned. */
-	faultInjection?: PostCreateResponseLossEvidence & {
-		lookupCandidates: number;
-		exactLookupCandidates: number;
-		intentState: string | null;
-		cleanupState: string | null;
-		exactResourceSet: boolean;
-	};
-};
-
-export type RunnerConfig = {
-	prisma: AppPrismaClient;
-	/** Product base URL — the runner talks HTTP, like an operator. */
-	baseUrl: string;
-	/** Shared team password for the session cookie. */
-	password?: string;
-	/**
-	 *  I-09: a scoped API token  — the preferred
-	 * runner identity. When set, the runner never touches the password
-	 * flow and every request rides `Authorization: Bearer`; runs are then
-	 * attributable in AuditLog.actor instead of hiding behind a shared
-	 * session (or an AUTH_MODE=none sidecar).
-	 */
-	apiToken?: string;
-	/**
-	 * The Bitmovin account the run bills . Required when more than
-	 * one is registered — "the oldest" was the old answer, and a paid run must
-	 * not choose its account by creation date.
-	 */
-	bitmovinAccountId?: string;
-	/** Credential + bucket the rewrite points every S3 scenario at. */
-	s3CredentialLabel: string;
-	s3RoleCredentialLabel?: string;
-	inputBucket: string;
-	outputBucket: string;
-	outputPrefixRoot?: string;
-	/** Source object every rewritten scenario reads. */
-	sourceObject: string;
-	/** `verify-runs/<runId>` on disk. */
-	runDir: string;
-	runId: string;
-	ffprobePath: string;
-	concurrency: number;
-	perScenarioTimeoutMs: number;
-	/** Only these scenarios (names); empty = every runnable one. */
-	only?: string[];
-	/** Stop before submitting anything — the dry run the nightly job uses to check itself. */
-	dryRun?: boolean;
-	/**
-	 *  I-03: the circuit breaker's caps. `maxSubmits` bounds how
-	 * many scenarios may actually SUBMIT (cost cap); `resumeFrom` is a prior
-	 * report.json whose PASSes are honored instead of re-spent.
-	 */
-	maxSubmits?: number;
-	/** One-shot public audit canary; guarded to one selected, non-dry paid scenario. */
-	injectPostCreateResponseLoss?: boolean;
-	resumeFrom?: string;
-	/** Acceptance requires fresh PASS for the explicit scope and named HMAC evidence. */
-	releaseMode?: boolean;
-	releaseRuntime?: ReleaseRuntime;
-	releaseScope?: ReleaseScope;
-	/** Rotation keyring; only key ids are persisted. */
-	sealKeyring?: {
-		activeKeyId?: string;
-		keys: Readonly<Record<string, string>>;
-	};
-	/** Retain report/seal/scenario/plan evidence for this many days (default 90). */
-	evidenceRetentionDays?: number;
-	/**
-	 * Seconds to feed each live channel. Omitted means the live tier is not run.
-	 *
-	 * Opt-in rather than default, because a live scenario costs encoder minutes per run
-	 * while a VOD one costs a short encode — and the nightly job wants both while an
-	 * ad-hoc `--only` usually does not. `runner-live.ts` refuses anything below the
-	 * engine's sample-gap floor rather than spending those minutes to report SKIPs.
-	 */
-	liveFeedSeconds?: number;
-	/** How long to wait for a live channel to reach RUNNING. */
-	liveStartTimeoutSec?: number;
-	liveEncoderVersion?: string;
-	/** Override `qc.model` on VMAF-measuring scenarios — see `rewriteForRun`. */
-	vmafModel?: string;
-	/**
-	 * Force `acl: PUBLIC_READ` on live destinations so the run's output can be
-	 * played in a browser. Opt-in — see `rewriteLiveForRun`.
-	 */
-	livePublicRead?: boolean;
-	/**
-	 * The Akamai DELIVERY base URL an MSL stream is served from, for the
-	 * delivery-mirror edge closure .
-	 *
-	 * This is the OVERRIDE (2026-09-02). The default lives on the `AKAMAI_MSL`
-	 * credential as `edgeBaseUrl` — the question this docblock used to leave
-	 * open, answered: a CDN property is an account/provisioning fact, not a
-	 * plan literal and not a per-run flag — and `liveMslEdgeBaseUrlForRun`
-	 * re-validates that value against the delivery-host allowlist per
-	 * scenario. Absent both, an MSL mirror leg is UNOBSERVED (a SKIP that
-	 * cannot pass the run), which is honest — the harness genuinely cannot
-	 * see the mirror. Present, the runner reads master → children → segments
-	 * back on the edge and the leg can PASS.
-	 */
-	liveMslEdgeBaseUrl?: string;
-	/**
-	 * Extra delivery hosts (`VERIFY_LIVE_MSL_EDGE_ALLOWED_HOSTS`) for the edge
-	 * base the CREDENTIAL declares (2026-09-02). The flag above is validated
-	 * against them in `main` before anything is spent; a credential's
-	 * `edgeBaseUrl` is only known per scenario, so the same allowlist has to
-	 * travel with the config for `liveMslEdgeBaseUrlForRun` to apply it there.
-	 */
-	liveMslEdgeAllowedHosts?: readonly string[];
-	/**
-	 * Explicit additional event roots an MSL master may reference. Cross-origin
-	 * children are refused unless their fully resolved URL remains beneath one
-	 * of these validated HTTPS roots.
-	 */
-	liveMslEdgeAllowedRoots?: readonly string[];
-	/** Immutable worker image reference/id (`sha256:<64>`), required for live evidence. */
-	liveEvidenceImage?: string;
-	/** The source object in the GenericS3 input bucket — see `storageEnv`. */
-	genericS3SourceObject?: string;
-	/** Where the corpus's declared asset paths live in the input bucket — see `storageEnv`. */
-	assetPrefix?: string;
-	/** A longer mezzanine for scenarios the default cannot satisfy — see `storageEnv`. */
-	longSourceObject?: string;
-	log?: (line: string) => void;
-};
-
-/**
- * Where the harness's storage lives, read from the environment ONCE.
- *
- * Shared because the smoke command duplicated it with different variable names AND a
- * different default source object — so the smoke reported "the source object does not
- * exist" about a name the runner never uses, i.e. a FAIL that was true of the smoke and
- * false of the harness. Two spellings of one configuration is the disagreement class this
- * project keeps paying for; the smoke exists to be believed, so it has to be reading the
- * same values the corpus will.
- */
-export function storageEnv(
-	env: NodeJS.ProcessEnv = process.env,
-): S3VerificationStorage & {
-	genericS3SourceObject: string;
-	assetPrefix: string;
-	longSourceObject: string;
-} {
-	const storage = s3VerificationStorageEnv(env);
-	return {
-		...storage,
-		/**
-		 * The source object in the GenericS3 input bucket, which is a DIFFERENT object.
-		 *
-		 * One global source object was the wrong model. `generic-s3-akamai-io` read from
-		 * `bitmovin-api-jp-osa-1-input`, which holds no `big_buck_bunny_1080p_h264_short.mov` —
-		 * and I concluded the bucket needed the file copied in, right up to writing (and deleting)
-		 * a staging command and recording an owner task. The owner then pointed out
-		 * `input/AWOLNATION_muxed_30s.mkv`, which had been sitting there the whole time along with
-		 * a 10-minute mezzanine and a whole `fujitv/` tree.
-		 *
-		 * The harness could not see any of it because its absence check reported only absence.
-		 * Saying WHAT IS THERE was one extra call and it answered the question immediately — an
-		 * instrument that reports "not found" should report what it found instead.
-		 */
-		genericS3SourceObject:
-			env.VERIFY_GENERIC_S3_SOURCE_OBJECT ?? "input/AWOLNATION_muxed_30s.mkv",
-		/**
-		 * Where the corpus's DECLARED asset paths live in the input bucket.
-		 *
-		 * The fixtures name real relative paths and the bucket has them one prefix down: of the 34
-		 * paths the corpus declares, `sintel/subtitles_en.vtt` and `sintel/Sintel.2010.1080p.mkv`
-		 * resolve under `general/`, and the other 32 are placeholders or assets that are not here.
-		 * Measured by listing all 108 objects and matching, not assumed.
-		 *
-		 * Used for TYPED sources only. Video and audio still collapse to the one staged mezzanine,
-		 * because resolving those would point 21 fixtures at a 1.17 GB, ~15-minute Sintel and
-		 * multiply the encoder bill for no extra coverage. A typed source is different: a WebVTT
-		 * stream cannot be satisfied by a video file at any price, which is why it was gated.
-		 */
-		assetPrefix: verificationAssetPrefix(storage, env.VERIFY_ASSET_PREFIX),
-		/**
-		 * A LONGER mezzanine, for the scenarios the short one cannot satisfy.
-		 *
-		 * Two scenarios declare a window the 9-second default cannot cover — `trimming-time-based`
-		 * wants `offset 10 + duration 30` and `…thumbnail-on-aws` samples at 10s — and the duration
-		 * gate correctly refused to submit them. Correct, and a permanent hole: a standard corpus
-		 * run would SKIP them forever.
-		 *
-		 * So the run stages BOTH and picks per scenario from the measured requirement. The short
-		 * one stays the default because it is 8 MB against 725 MB and 9s of video against ~10
-		 * minutes — using the long one everywhere would multiply the encoder bill for 64 scenarios
-		 * that do not need it.
-		 */
-		longSourceObject:
-			env.VERIFY_LONG_SOURCE_OBJECT ??
-			(storage.outputPrefixRoot === undefined
-				? "big_buck_bunny_1080p_h264.mov"
-				: ""),
-	};
-}
-
-/**
- * What the plan's sources ARE, in bytes — folded over EVERY ingest entry.
- *
- * The first cut read `plan.ingest[0]` only (re-audit BLOCKER-3), which is a resume
- * identity for exactly the single-source scenarios. `concatenation-two-sources`
- * ingests `part-a.mp4` AND `part-b.mp4` from the same input, so replacing the
- * SECOND object left the identity untouched and `--resume-from` would have
- * handed out the prior PASS for a plan that now reads different bytes (review
- * of this PR).
- *
- * Fail-closed in three places, because an identity that cannot be established
- * must refuse rather than assume: no ingest at all, an ingest whose input is
- * not a credentialed bucket (an HTTP or RTMP source has nothing to HEAD), and
- * ANY entry the driver could not HEAD all collapse the whole plan to
- * "unavailable", which `resumeEligibility` refuses on either side. The order
- * is the plan's own `ingest` order, which is deterministic for a given plan —
- * and a reordering changes `planSha256`, so it cannot silently pass either.
- */
-export async function planSourceIdentity(
-	plan: Pick<EncodingPlan, "ingest" | "inputs">,
-	identityOf: (
-		credentialId: string,
-		bucket: string,
-		key: string,
-	) => Promise<string>,
-	s3RoleBinding?: S3RoleVerificationBinding,
-): Promise<string> {
-	if (plan.ingest.length === 0) {
-		return "unavailable";
-	}
-	const parts: string[] = [];
-	for (const ingest of plan.ingest) {
-		const input = plan.inputs.find((i) => i.key === ingest.inputKey);
-		if (
-			!input ||
-			!isObjectStorageInput(input.kind) ||
-			!("credentialId" in input) ||
-			!("bucket" in input) ||
-			typeof input.bucket !== "string"
-		) {
-			return "unavailable";
-		}
-		let credentialId = input.credentialId;
-		if (input.kind === "S3_ROLE_BASED") {
-			const source = browsable(input, "the reference input", s3RoleBinding);
-			if (!source.ok || source.bucket !== s3RoleBinding?.inputBucket) {
-				return "unavailable";
-			}
-			credentialId = source.credentialId;
-		}
-		// Probe the literal key carried by the compiled ingest request.
-		const key = ingest.inputPath;
-		const identity = await identityOf(credentialId, input.bucket, key);
-		if (identity === "unavailable") {
-			return "unavailable";
-		}
-		parts.push(`${key}=${identity}`);
-	}
-	return parts.join(" | ");
-}
-
-/** I-08: commit + latest-migration on both sides, plus the drift verdict. */
-export async function collectRunFingerprint(
-	prisma: AppPrismaClient,
-): Promise<RunReport["fingerprint"]> {
-	let commit = "unknown";
-	// Re-audit BLOCKER-3 : the container has no `.git`, so the
-	// image's own commit — `ARG GIT_COMMIT` → `ENV BITOVP_COMMIT` at build —
-	// is the identity; git is the checkout fallback for a dev run.
-	const fromImage = process.env.BITOVP_COMMIT?.trim();
-	if (fromImage && fromImage !== "unknown") {
-		commit = fromImage;
-	}
-	try {
-		if (commit === "unknown") {
-			const { execFileSync } = await import("node:child_process");
-			commit = execFileSync("git", ["rev-parse", "HEAD"], {
-				encoding: "utf8",
-			}).trim();
-		}
-	} catch {
-		// Outside a checkout (a container) the commit is honestly unknown.
-	}
-	let checkoutLatestMigration = "unknown";
-	try {
-		const { readdirSync } = await import("node:fs");
-		const { join } = await import("node:path");
-		const dir = join(
-			import.meta.dirname,
-			"../../../../packages/db/prisma/migrations",
-		);
-		const names = readdirSync(dir).filter((n) => /^\d{14}_/.test(n));
-		checkoutLatestMigration = names.sort().at(-1) ?? "none";
-	} catch {
-		// Migrations dir unreadable — say so rather than guess.
-	}
-	let dbLatestMigration = "unknown";
-	try {
-		const rows = await prisma.$queryRawUnsafe<{ migration_name: string }[]>(
-			"SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name DESC LIMIT 1",
-		);
-		dbLatestMigration = rows[0]?.migration_name ?? "none";
-	} catch {
-		// No migrations table (fresh DB) — also worth saying.
-	}
-	return {
-		commit,
-		checkoutLatestMigration,
-		dbLatestMigration,
-		drift:
-			checkoutLatestMigration !== "unknown" &&
-			dbLatestMigration !== "unknown" &&
-			checkoutLatestMigration !== dbLatestMigration,
-	};
-}
+export {
+	vodOutcomeForReport,
+	vodVerdictForCounts,
+} from "./verification-report";
 
 /** I-09: Bearer wins; a session cookie is the password-flow fallback. */
 function authHeaders(
@@ -735,332 +268,6 @@ async function signIn(
 		throw new Error("sign-in returned no session cookie");
 	}
 	return session;
-}
-
-/**
- * Point a fixture at the harness's own credential, bucket and namespace.
- *
- * The fixtures carry placeholder credentials and paths on purpose — they are the
- * encoding examples scenarios, not a deployment. Rewriting is therefore part of running
- * them, and it is done structurally (walk the plan, replace the fields) rather than by
- * string substitution on JSON, so a path that happens to contain the same text is not
- * corrupted.
- */
-/**
- * The harness's own S3 credential id, or `undefined` when it is not registered.
- *
- * `undefined` rather than a throw: a live scenario with no feed source is still worth
- * running for its provisioning and heartbeat checks, and the engine turns the media
- * assertions into named SKIPs. Throwing here would lose those checks to a missing
- * credential the scenario did not strictly need.
- */
-async function s3CredentialId(
-	config: RunnerConfig,
-): Promise<string | undefined> {
-	const rows = await config.prisma.credential.findMany({
-		where: { provider: "AWS_S3" },
-		select: { id: true, label: true },
-	});
-	return pickByLabel(rows, config.s3CredentialLabel, "S3 credential")?.id;
-}
-
-/** A browser onto the harness's output bucket. */
-type OutputBrowserT = Awaited<ReturnType<typeof browserForCredentialId>>;
-
-async function outputBrowser(config: RunnerConfig) {
-	const credentialId = await s3CredentialId(config);
-	if (!credentialId) {
-		throw new Error(
-			`no credential whose label starts with "${config.s3CredentialLabel}"`,
-		);
-	}
-	return browserForCredentialId(config, credentialId);
-}
-
-/**
- * A browser for ANY registered credential by id — the general form
- * `outputBrowser` special-cases to the S3 label. The Akamai live set
- * (2026-08-23) reads GENERIC_S3 origins through their own credential, so the
- * reader can no longer assume the S3 one.
- */
-async function browserForCredentialId(config: RunnerConfig, id: string) {
-	const credentials = createCredentialStore(config.prisma, cipherFromEnv());
-	const row = await credentials.get(id);
-	if (!row) {
-		throw new Error(`credential ${id} no longer exists`);
-	}
-	return createBrowserForCredential({
-		provider: row.provider,
-		config: (row.config ?? {}) as Record<string, unknown>,
-		secret: JSON.parse(await credentials.revealSecret(id)) as Record<
-			string,
-			string
-		>,
-	});
-}
-
-/**
- * How long the staged mezzanine actually is, measured once per run.
- *
- * Measured, not configured. A scenario that needs a longer source than the run stages will fail
- * at Bitmovin with something that reads like a product fault — `trimming-time-based` asks for a
- * 40-second window and got `Internal encoding error occurred. Please contact support` on a
- * 10.04-second file — and the harness recorded it as the product's. Gating on a value from an
- * env var would repeat the mistake one level up: the number has to come from the file.
- *
- * Returns `undefined` when the source cannot be probed, and the caller then submits rather than
- * skipping: refusing to run because the harness could not measure something would turn a
- * measurement failure into a coverage loss.
- */
-export async function stagedSourceSeconds(
-	config: RunnerConfig,
-	key: string,
-): Promise<number | undefined> {
-	let dir: string | undefined;
-	try {
-		const browser = await outputBrowser(config);
-		if (!browser.getObject) {
-			return undefined;
-		}
-		const { mkdtemp } = await import("node:fs/promises");
-		const { createWriteStream } = await import("node:fs");
-		const { pipeline } = await import("node:stream/promises");
-		const { tmpdir } = await import("node:os");
-		dir = await mkdtemp(join(tmpdir(), "verify-src-"));
-		const path = join(dir, "source");
-		await pipeline(
-			await browser.getObject({ bucket: config.inputBucket, key }),
-			createWriteStream(path),
-		);
-		const { probeFile } = await import("./adapters");
-		const probed = await probeFile(config.ffprobePath, path);
-		/**
-		 * The VIDEO stream's length, not the container's.
-		 *
-		 * On the staged mezzanine those differ: `217 frames @ 24fps` is 9.04s of video inside a
-		 * 10.04s container, because the audio runs longer. A thumbnail at `positions: [10]` has
-		 * no frame to grab, and comparing against 10.04 is what let it reach the encoder —
-		 * which answered `Setting up encoding configuration failed! No valid thumbnail positions
-		 * set!`
-		 */
-		return videoSeconds(probed);
-	} catch {
-		return undefined;
-	} finally {
-		// The measured source is scratch, including partial downloads.
-		if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
-	}
-}
-
-/**
- * Is the staged mezzanine actually present in a NON-S3 input bucket?
- *
- * The capability probe lists a bucket with `limit: 1` and counts what comes back, which proves
- * REACH and nothing more. `generic-s3-akamai-io` was declared runnable on that evidence and then
- * failed with `Download of input file failed. File not found on your GENERIC_S3 storage. (404 Not
- * Found)` — because the harness stages the mezzanine in the S3 input bucket and nowhere else. A
- * reachable bucket is not a stocked one, and the difference is a billed encoding.
- *
- * Measured against the specific key the run will ask for, which is the only question that
- * matters. Returns `undefined` when it cannot be measured, and the caller then submits rather
- * than skipping.
- */
-/**
- * Does the run's output prefix already hold objects? A reused run id would let
- * a prior run's artefacts stand as this run's evidence (paid
- * audit BLOCKER-3) — so the prefix must be EMPTY before the first submit.
- */
-async function prefixHoldsObjects(
-	config: RunnerConfig,
-	credentialId: string,
-	bucket: string,
-	prefix: string,
-): Promise<{ holds?: boolean; first?: string; error?: string }> {
-	try {
-		const credentials = createCredentialStore(config.prisma, cipherFromEnv());
-		const row = await credentials.get(credentialId);
-		if (!row) {
-			return { error: `credential ${credentialId} no longer exists` };
-		}
-		const browser = createBrowserForCredential({
-			provider: row.provider,
-			config: (row.config ?? {}) as Record<string, unknown>,
-			secret: JSON.parse(
-				await credentials.revealSecret(credentialId),
-			) as Record<string, string>,
-		});
-		const page = await browser.listObjects({
-			bucket,
-			prefix,
-			limit: 1,
-			recursive: true,
-		});
-		browser.dispose?.();
-		const first = page.objects[0]?.key;
-		return { holds: first !== undefined, ...(first ? { first } : {}) };
-	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
-	}
-}
-
-async function sourceStagedIn(
-	config: RunnerConfig,
-	credentialId: string,
-	bucket: string,
-	/** The key the plan will actually ask for — per-provider, not the S3 one. */
-	key: string,
-): Promise<{ present?: boolean; error?: string; found?: string[] }> {
-	try {
-		const credentials = createCredentialStore(config.prisma, cipherFromEnv());
-		const row = await credentials.get(credentialId);
-		if (!row) {
-			return { error: `credential ${credentialId} no longer exists` };
-		}
-		const browser = createBrowserForCredential({
-			provider: row.provider,
-			config: (row.config ?? {}) as Record<string, unknown>,
-			secret: JSON.parse(
-				await credentials.revealSecret(credentialId),
-			) as Record<string, string>,
-		});
-		// The object's DIRECTORY, because `s3.ts` drops a key equal to the prefix — the same
-		// trap `verify smoke` documents at length.
-		const slash = key.lastIndexOf("/");
-		const dir = slash >= 0 ? key.slice(0, slash + 1) : "";
-		const page = await browser.listObjects({ bucket, prefix: dir, limit: 100 });
-		const present = page.objects.some((o) => o.key === key);
-		/**
-		 * When the answer is "not there", say WHAT IS.
-		 *
-		 * The first version reported only absence, and absence of one name is not absence of a
-		 * usable source: this bucket turned out to hold a mezzanine under a different name and
-		 * prefix, which the owner knew and the harness could not say. A recursive listing costs
-		 * one more call and turns "copy the file" into "here is what you already have".
-		 */
-		let found: string[] | undefined;
-		if (!present && (config.outputPrefixRoot === undefined || dir)) {
-			const all = await browser.listObjects({
-				bucket,
-				prefix: config.outputPrefixRoot === undefined ? "" : dir,
-				limit: 100,
-				recursive: true,
-			});
-			found = all.objects.map((o) => o.key).slice(0, 20);
-		}
-		browser.dispose?.();
-		return { present, ...(found ? { found } : {}) };
-	} catch (err) {
-		/**
-		 * NAMED, not swallowed. The first version returned `undefined` on any error and the run
-		 * logged `COULD NOT MEASURE` with no way to find out why — the same silent-catch mistake
-		 * this file has now made three times, in three different places.
-		 */
-		return { error: err instanceof Error ? err.message : String(err) };
-	}
-}
-
-/**
- * One recursive listing of the input bucket, turned into a declared-path → real-key resolver.
- *
- * The fixtures name real relative paths and the bucket has them one prefix down: of the 34 paths
- * the corpus declares, `sintel/subtitles_en.vtt` and `sintel/Sintel.2010.1080p.mkv` resolve under
- * `general/`, and the other 32 are placeholders or assets that are simply not here. I only know
- * that because I listed all 108 objects and matched — the same move that ended the Akamai hunt,
- * and the same move I should have made before writing a staging command and an owner task.
- *
- * Returns a resolver that reports `undefined` for anything absent, so the caller refuses rather
- * than substituting.
- */
-async function assetResolver(
-	config: RunnerConfig,
-): Promise<{ resolve: (path: string) => string | undefined; total: number }> {
-	const keys = new Set<string>();
-	const prefix = verificationAssetPrefix(config, config.assetPrefix);
-	if (config.outputPrefixRoot !== undefined && !prefix)
-		return { resolve: () => undefined, total: 0 };
-	try {
-		const browser = await outputBrowser(config);
-		let cursor: string | undefined;
-		let pages = 0;
-		do {
-			const page = await browser.listObjects({
-				bucket: config.inputBucket,
-				prefix: config.outputPrefixRoot === undefined ? "" : prefix,
-				limit: 1000,
-				recursive: true,
-				...(cursor ? { cursor } : {}),
-			});
-			for (const o of page.objects) {
-				keys.add(o.key);
-			}
-			cursor = page.nextCursor;
-			pages++;
-		} while (cursor && pages < 20);
-		browser.dispose?.();
-	} catch {
-		// An unlistable bucket resolves nothing, and the typed-source refusal then stands with
-		// its own message. Better than pretending an asset is there.
-	}
-	return {
-		total: keys.size,
-		resolve: (declared) => {
-			for (const candidate of [`${prefix}${declared}`, declared]) {
-				if (keys.has(candidate)) {
-					return candidate;
-				}
-			}
-			return undefined;
-		},
-	};
-}
-
-/** Read one object's text out of the output bucket. */
-async function readOutputText(
-	config: RunnerConfig,
-	key: string,
-	via?: { browser: OutputBrowserT; bucket: string },
-): Promise<string> {
-	const browser = via?.browser ?? (await outputBrowser(config));
-	const bucket = via?.bucket ?? config.outputBucket;
-	if (!browser.getObject) {
-		throw new Error(
-			`the ${config.s3CredentialLabel} driver cannot stream objects, so a live playlist cannot be read`,
-		);
-	}
-	// A live playlist is small. A bounded read rather than an unbounded one, because the
-	// wrong key here would otherwise pull a media segment into memory — and the range is
-	// generous enough that a 54,000-element DVR manifest still fits.
-	const stream = await browser.getObject({
-		bucket,
-		key,
-		range: { start: 0, end: 8 * 1024 * 1024 },
-	});
-	const chunks: Buffer[] = [];
-	for await (const chunk of stream) {
-		chunks.push(Buffer.from(chunk as Uint8Array));
-	}
-	return Buffer.concat(chunks).toString("utf8");
-}
-
-/** List the output prefix through the live storage collector. */
-async function listOutput(
-	config: RunnerConfig,
-	prefix: string,
-	via?: { browser: OutputBrowserT; bucket: string },
-): Promise<{ key: string; size?: number }[]> {
-	/**
-	 * Paginated, per C6 — and this one is not theoretical.
-	 *
-	 * A single page of 100 meant that once a muxing prefix passed 100 objects, both samples
-	 * returned exactly 100, `advanced` saw `100 → 100`, and `live:segments` FAILed on a
-	 * perfectly healthy channel. The runner deliberately never cleans output, so the prefix
-	 * accumulates across nightly runs and crosses 100 within a couple of weeks (review
-	 * catch). Bounded so a runaway prefix cannot hang the run, and the bound is REPORTED
-	 * rather than silently truncating a count the engine then compares.
-	 */
-	const browser = via?.browser ?? (await outputBrowser(config));
-	const bucket = via?.bucket ?? config.outputBucket;
-	return listLiveOutputObjects(browser, bucket, prefix);
 }
 
 export function selectFreshnessFamilies(
@@ -2632,366 +1839,6 @@ function liveReportOutcome(
 		reason: `${report.counts.PASS} live check(s) passed, ${report.counts.SKIP} skipped`,
 		checks: report.counts,
 	};
-}
-
-/** Where one provider family's io gets repointed. */
-export type RepointTarget = {
-	/**
-	 * Separate credentials per DIRECTION, because they are separate rows.
-	 *
-	 * The first version used the output credential for input io too, on the reasoning that "one
-	 * credential id can only be one row". That was a shortcut, not a reason: `verify-akamai-input`
-	 * and `verify-akamai-output` are two registered credentials with their own key pairs, and
-	 * handing Bitmovin the output pair to READ the input bucket is not what an operator would
-	 * configure. Whether it is the cause of the 404 is unproven — but shipping a knowingly wrong
-	 * pairing while investigating that 404 makes the investigation worthless.
-	 */
-	inputCredentialId: string;
-	outputCredentialId: string;
-	inputBucket: string;
-	outputBucket: string;
-};
-
-/**
- * What a DRY RUN counts as "this plan produces something" (E2E 2026-08-14,
- * I-05): delivery muxings + manifests + QC mirrors. The mirrors term exists
- * because a `qc.only` plan legitimately compiles to zero of the first two —
- * counting only those misjudged vmaf-only-h264 as "NO expected artefacts".
- */
-export function dryRunArtefactCount(expected: ExpectedArtefacts): number {
-	return (
-		expected.muxings.length +
-		expected.manifests.length +
-		(expected.qc?.mirrorRenditionKeys.length ?? 0)
-	);
-}
-
-/**
- * Customer use-case number for a verification scenario. The colocated data
- * file is an executable runner input, not documentation. Its numbers are
- * stable run labels; add a mapping for each new scenario rather than
- * renumbering existing ones. Missing file or unmapped scenario → "uc00" — a
- * VISIBLE unmapped marker, never a throw (naming must not fail a run).
- */
-let ucMapCache: Record<string, number> | undefined;
-function ucNameFor(scenario: string): string {
-	if (ucMapCache === undefined) {
-		try {
-			ucMapCache = JSON.parse(
-				readFileSync(
-					join(import.meta.dirname, "data/fixture-to-uc.json"),
-					"utf8",
-				),
-			) as Record<string, number>;
-		} catch {
-			ucMapCache = {};
-		}
-	}
-	const no = ucMapCache[scenario];
-	return `uc${String(no ?? 0).padStart(2, "0")}-${scenario}`;
-}
-
-export function rewriteForRun(
-	plan: EncodingPlan,
-	options: {
-		credentialId: string;
-		inputBucket: string;
-		outputBucket: string;
-		sourceObject: string;
-		prefix: string;
-		bitmovinAccountId?: string;
-		/**
-		 * The GenericS3 family's target, when one is registered.
-		 *
-		 * Absent means "no Akamai/OCI credential" — the io then stays as authored and the
-		 * capability gate reports it, which is the honest outcome.
-		 */
-		genericS3?: RepointTarget;
-		s3RoleBinding?: S3RoleVerificationBinding;
-		/** The source object in the GenericS3 input bucket, when the plan reads from one. */
-		genericS3SourceObject?: string;
-		/** UC-numbered job name (uc{NN}-{scenario}); overrides the fixture name. */
-		jobName?: string;
-		/**
-		 * The GCS family's target, when a `verify-gcs-*` credential is registered.
-		 *
-		 *  harness follow-up (found by the 2026-08-23 billed run):
-		 * multi-output-s3-gcs's GCS MIRROR output kept the
-		 * fixture's placeholder credential and failed its real run with `Storage credential no
-		 * longer exists` — the exact "product-shaped message for a harness omission" this file's
-		 * GenericS3 comment PREDICTED would hit GCS. Absent means no GCS credential is registered,
-		 * and the GCS io then stays as authored and is gated by its capability.
-		 */
-		gcs?: RepointTarget;
-		/**
-		 * Declared asset path → the key that actually exists, or `undefined`.
-		 *
-		 * Injected rather than looked up here, so this function stays pure and testable; the runner
-		 * builds it from ONE recursive listing of the input bucket.
-		 */
-		resolveAsset?: (declaredPath: string) => string | undefined;
-		/**
-		 * Override `qc.model` on any plan that measures VMAF.
-		 *
-		 * The corpus's one VMAF fixture OMITS `qc.model`, so it takes the schema
-		 * default — now `vmaf_v1.0.16_3d0h`, a file-only VMAF v1 model (ledger
-		 * #104). The un-overridden run therefore exercises `model=path=`, and
-		 * this override's remaining use is the opposite one: pinning a BUILT-IN
-		 * (`--vmaf-model vmaf_v0.6.1`) to reach `model=version=` without forking
-		 * a fixture. review-234 I3 caught this comment still claiming the
-		 * reverse — the sentence stopped being true in the same commit that
-		 * changed the default, today, not months ago.
-		 */
-		vmafModel?: string;
-	},
-): EncodingPlan {
-	const next = structuredClone(plan) as unknown as Record<string, unknown>;
-
-	// Only when the plan already measures VMAF: adding `qc` to a plan that has
-	// none would change what the scenario verifies.
-	if (options.vmafModel) {
-		const qc = next.qc as Record<string, unknown> | undefined;
-		if (qc && qc.vmaf === true) {
-			qc.model = options.vmafModel;
-		}
-	}
-
-	/**
-	 * S3-KIND ONLY. Repointing everything at the S3 credential broke C10.
-	 *
-	 * `generic-s3-akamai-io` failed its real run with `step "input:main" needs an
-	 * Akamai/OCI/GenericS3 credential but got provider "AWS_S3"` — because this loop
-	 * overwrote its GenericS3 credential with the S3 one. The same would happen to the GCS
-	 * and Azure scenarios the moment their capabilities are satisfied, so the fix is not
-	 * "special-case Akamai": a rewrite may only repoint a credential at one of the SAME
-	 * provider family. Anything else stays as authored and is gated by its capability.
-	 *
-	 * Found by the first real corpus run. No fixture test could: every runner test asserts
-	 * the credential WAS replaced, which is exactly the wrong assertion for these kinds.
-	 */
-	/**
-	 * One repoint target per PROVIDER FAMILY, because a family with no target must stay as
-	 * authored.
-	 *
-	 * The S3-only rule above fixed a real C10 violation but left the other half undone:
-	 * `generic-s3-akamai-io` kept the fixture's PLACEHOLDER credential id and failed its next
-	 * real run with `Storage credential no longer exists` — another product-shaped message for a
-	 * harness omission. The Akamai credentials were registered the whole time
-	 * (`verify-akamai-input (…)` / `verify-akamai-output (…)`); nothing pointed the scenario at
-	 * them.
-	 *
-	 * Akamai Object Storage IS GenericS3 with V4 signing (C10), so GENERIC_S3 io repoints to an
-	 * `AKAMAI_OBJECT_STORAGE` credential and its own buckets — never to the S3 ones, which is
-	 * the mistake that started this.
-	 */
-	const family = (kind: string): RepointTarget | undefined => {
-		if (kind === "S3") {
-			// One S3 credential covers both directions for this harness; the shape still carries
-			// them separately so no family is special-cased.
-			return {
-				inputCredentialId: options.credentialId,
-				outputCredentialId: options.credentialId,
-				inputBucket: options.inputBucket,
-				outputBucket: options.outputBucket,
-			};
-		}
-		if (kind === "S3_ROLE_BASED") {
-			const binding = options.s3RoleBinding;
-			if (!binding)
-				throw new Error(
-					"S3 role verification requires a configured role and separate S3 observer",
-				);
-			return {
-				inputCredentialId: binding.roleCredentialId,
-				outputCredentialId: binding.roleCredentialId,
-				inputBucket: binding.inputBucket,
-				outputBucket: binding.outputBucket,
-			};
-		}
-		if (kind === "GENERIC_S3") {
-			return options.genericS3;
-		}
-		if (kind === "GCS") {
-			return options.gcs;
-		}
-		return undefined;
-	};
-	const repoint = (
-		io: { kind: string; [k: string]: unknown },
-		which: "inputBucket" | "outputBucket",
-	): void => {
-		const target = family(io.kind);
-		const credentialFor =
-			which === "inputBucket" ? "inputCredentialId" : "outputCredentialId";
-		if (!target) {
-			// No registered credential of this family: leave it exactly as authored, so the
-			// capability gate is what reports it rather than a confusing runtime error.
-			return;
-		}
-		if ("credentialId" in io) {
-			io.credentialId = target[credentialFor];
-		}
-		if ("bucket" in io) {
-			io.bucket = target[which];
-		}
-		if ("container" in io) {
-			io.container = target[which];
-		}
-	};
-	for (const input of next.inputs as { kind: string; [k: string]: unknown }[]) {
-		repoint(input, "inputBucket");
-	}
-	for (const output of next.outputs as {
-		kind: string;
-		[k: string]: unknown;
-	}[]) {
-		repoint(output, "outputBucket");
-	}
-
-	/**
-	 * Every source object becomes the one asset we know the shape of — and this now REFUSES
-	 * rather than trusting that preflight got there first.
-	 *
-	 * The previous version of this comment said a scenario needing distinct sources "is gated
-	 * by preflight, so it never reaches here with the wrong asset". That was a promise, not a
-	 * mechanism, and it was false: preflight matched only literal placeholder spellings, so
-	 * REAL-VOD-4 collapsed five Dolby masters and two WebVTT sidecars into an H.264 `.mov`,
-	 * billed for seven encodings that could not succeed, and reported each as a product FAIL.
-	 *
-	 * A gate somewhere else cannot be relied on by the code that depends on it. So the
-	 * substitution that is unsound is refused HERE, where it would happen — an exception costs
-	 * one INVALID row, and the alternative costs encoder minutes and a wrong verdict.
-	 */
-	/**
-	 * Which source object THIS plan reads, chosen by the provider it reads FROM.
-	 *
-	 * Each provider's input bucket holds its own mezzanine; one global object was a wrong model
-	 * that cost a whole round of misdiagnosis. Falls back to the S3 object when no GenericS3
-	 * source is configured, so an install with only S3 behaves exactly as before.
-	 */
-	const readsGenericS3 = (next.inputs as { kind: string }[]).some(
-		(io) => io.kind === "GENERIC_S3",
-	);
-	const sourceObjectForRun =
-		readsGenericS3 && options.genericS3SourceObject
-			? options.genericS3SourceObject
-			: options.sourceObject;
-
-	const fileStreams = (next.fileStreams ?? []) as {
-		key?: string;
-		fileType?: string;
-	}[];
-	/**
-	 * A typed source is RESOLVED to its real asset when one exists, and refused otherwise.
-	 *
-	 * The refusal was right — pointing a WEBVTT stream at an H.264 `.mov` submits an encoding that
-	 * cannot succeed — but it was the whole answer, and it should not have been. The fixtures
-	 * declare real paths and the bucket has them one prefix down, so the honest first move is to
-	 * LOOK. `resolveAsset` returns the key that exists, or `undefined`, and only then does the
-	 * refusal stand.
-	 */
-	for (const stream of fileStreams.filter(
-		(x) => typeof x.fileType === "string",
-	)) {
-		const declared = (stream as { inputPath?: unknown }).inputPath;
-		const resolved =
-			typeof declared === "string"
-				? options.resolveAsset?.(declared)
-				: undefined;
-		if (!resolved) {
-			throw new Error(
-				`refusing to rewrite: fileStream "${stream.key}" declares fileType ${stream.fileType} and no asset for "${typeof declared === "string" ? declared : "(no path)"}" is in the input bucket — pointing it at ${options.sourceObject} would submit an encoding that cannot succeed (needs TYPED_SOURCE_ASSETS)`,
-			);
-		}
-		(stream as { inputPath?: unknown }).inputPath = resolved;
-	}
-	const dolbyStreams = (next.dolbyStreams ?? []) as unknown[];
-	const hdr10PlusStreams = (next.hdr10PlusStreams ?? []) as unknown[];
-	if (hdr10PlusStreams.length > 0) {
-		throw new Error(
-			"refusing to rewrite: HDR10+ requires its declared HDR10 video and matching JSON metadata (needs HDR10_ASSET and TYPED_SOURCE_ASSETS)",
-		);
-	}
-	if (dolbyStreams.length > 0) {
-		throw new Error(
-			`refusing to rewrite: the plan has ${dolbyStreams.length} dolbyStream(s), whose masters and sidecars ${options.sourceObject} cannot stand in for — this scenario needs DOLBY_ASSETS`,
-		);
-	}
-	for (const key of ["ingest", "fileStreams", "dolbyStreams"] as const) {
-		for (const stream of (next[key] ?? []) as Record<string, unknown>[]) {
-			// A typed stream was resolved above to a real asset; collapsing it now would undo that
-			// and hand the encoder the mezzanine again.
-			if (typeof stream.fileType === "string") {
-				continue;
-			}
-			// All THREE source fields. A review found `sourcesOf` was reading only
-			// `inputPath`, and fixing that immediately exposed this: the rewrite left
-			// `videoInputPath` and `metadataInputPath` pointing at the original DV
-			// mezzanine and metadata sidecar, so a Dolby scenario would have been
-			// submitted still reading `<REDACTED_DV_MEZZANINE>.mxf` from a bucket the run
-			// never staged — the "verify the wrong place" hazard this function's own doc
-			// comment warns about, caught by a corpus-wide assertion rather than by luck.
-			for (const field of [
-				"inputPath",
-				"videoInputPath",
-				"metadataInputPath",
-			] as const) {
-				if (typeof stream[field] === "string") {
-					stream[field] = sourceObjectForRun;
-				}
-			}
-		}
-	}
-
-	if (options.bitmovinAccountId) {
-		const bitmovin = next.bitmovin as Record<string, unknown>;
-		bitmovin.accountId = options.bitmovinAccountId;
-	}
-	// Test-job naming (owner item 3, 2026-08-23): fixture display names were
-	// mixed-case and inconsistent in the Bitmovin console. The caller passes
-	// the UC-numbered form (uc{NN}-{scenario}, lowercase, from the use-case
-	// table's fixture map); absent (unit tests, unmapped) falls back to the
-	// fixture name so nothing breaks silently.
-	next.name = `${options.jobName ?? plan.name} [verify ${options.prefix.split("/").at(-3) ?? ""}]`;
-	// Destinations move under the run namespace, keeping their internal structure so
-	// per-rendition folders, {uuid}/{bitrate} placeholders and qc/ suffixes survive.
-	// Expressed over the shared structural walk (review-284 N1): the hand-listed
-	// five-array loop this replaces was blind to any destination site off its list.
-	return encodingPlanSchema.parse(
-		mapDestinationPaths(
-			next,
-			(path) => `${options.prefix}${path.replace(/^\/+/, "")}`,
-		),
-	);
-}
-
-export type RewriteOptions = Parameters<typeof rewriteForRun>[1];
-
-/**
- * What a scenario's verdict is a verdict OF — independent of the run that
- * produced it .
- *
- * The real rewrite embeds the run id twice: in the job name and in every
- * destination path (`verify/<runId>/<scenario>/…`). A run never reuses an id,
- * so a digest of the real rewrite could never equal a prior run's, and
- * `--resume-from` — whose whole purpose is to not re-spend on an unchanged
- * scenario — honoured nothing. This digest is taken over the SAME rewrite
- * (credentials, buckets, source, repoints, VMAF model, asset resolution) under
- * a placeholder run id, so it changes when anything that changes the encoding
- * changes, and only then.
- */
-export function planIdentitySha256(
-	plan: EncodingPlan,
-	options: RewriteOptions,
-	scenario: string,
-): string {
-	const canonical = rewriteForRun(plan, {
-		...options,
-		// Only the final run and scenario components are replaced. The scoped
-		// destination is part of the evidence identity.
-		prefix: `${options.prefix.split("/").slice(0, -3).join("/")}/RUN/${scenario}/`,
-	});
-	return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 /**
@@ -5413,181 +4260,6 @@ async function runVerificationRecorded(
 	return report;
 }
 
-export function formatRunReport(report: RunReport): string {
-	const fp = report.fingerprint;
-	const lines = [
-		`# verify run ${report.runId}`,
-		"",
-		`${report.startedAt} → ${report.finishedAt}`,
-		"",
-		`commit \`${fp.commit}\` · checkout migration \`${fp.checkoutLatestMigration}\` · DB migration \`${fp.dbLatestMigration}\`${
-			fp.drift
-				? " · **DRIFT — the DB and the checkout disagree; this run's results describe a hybrid**"
-				: ""
-		}`,
-		"",
-	];
-	if (report.releaseAcceptance) {
-		const { status, requiredScenarios, issues } = report.releaseAcceptance;
-		lines.push(
-			`Release scenario acceptance: **${status}**`,
-			`Required scenarios: ${requiredScenarios.join(", ")}`,
-			"Identity scope: verifier build and database schema. Installed Web and Worker images and feature settings require deployment evidence.",
-			...issues.map((issue) => `- ${issue}`),
-			"",
-		);
-	}
-	lines.push("| scenario | verdict | detail |", "|---|---|---|");
-	for (const o of report.outcomes) {
-		lines.push(
-			`| ${o.scenario} | ${o.verdict} | ${o.reason.replace(/\|/g, "\\|")} |`,
-		);
-	}
-	const c = report.counts;
-	lines.push(
-		"",
-		`PASS ${c.PASS} · WARN ${c.WARN} · FAIL ${c.FAIL} · SKIP ${c.SKIP} · INVALID ${c.INVALID} · total ${report.outcomes.length}`,
-		"",
-		"Every scenario in the corpus appears above. A SKIP names the resource that",
-		"would open it; an INVALID is a harness fault and is never product-green.",
-	);
-	lines.push(...leastTrustworthyGreens(report));
-	lines.push(...originLatency(report));
-	lines.push(...wizardPaths(report));
-	return `${lines.join("\n")}\n`;
-}
-
-/**
- * Which of the wizard's two submit paths each scenario used.
- *
- * "Verified" means something different depending on the answer: the FORM path exercises
- * `buildPlan`, i.e. what an operator filling in the wizard produces; the IMPORT path exercises
- * `buildSubmissionPlan`, i.e. what an operator pasting a plan produces. Both are real, and a
- * report that does not distinguish them lets the reader assume the first when it was the second.
- *
- * Only the exceptions are listed. All-form is the expected state and a table of 65 identical
- * rows would bury the two that matter.
- */
-function wizardPaths(report: RunReport): string[] {
-	const viaImport = report.outcomes.filter(
-		(o) => o.submittedVia === "wizard-import",
-	);
-	if (viaImport.length === 0) {
-		return [];
-	}
-	const out = [
-		"",
-		"## Submitted through the wizard's IMPORT path, not the form",
-		"",
-		"These scenarios exercise `buildSubmissionPlan` (paste-a-plan), not `buildPlan`",
-		"(fill-in-the-form), because the form cannot author them. The reason names the field.",
-		"",
-		"| scenario | what the form cannot author |",
-		"|---|---|",
-	];
-	for (const o of viaImport) {
-		out.push(
-			`| ${o.scenario} | ${(o.wizardDivergence ?? "a different wizard (live channels have their own form)").replace(/\|/g, "\\|")} |`,
-		);
-	}
-	return out;
-}
-
-/**
- * What the real origin measured, printed next to the constant it justifies.
- *
- * `MIN_SAMPLE_GAP_SEC = 10` decides whether the live movement checks can mean anything, and it
- * was a reasoned guess. A reviewer asked for a measurement, so the runner takes one — and it is
- * printed HERE rather than only in report.json, because a measurement nobody reads cannot
- * justify anything. Nothing branches on it: a slow origin must not become a FAIL.
- */
-function originLatency(report: RunReport): string[] {
-	const measured = report.outcomes.filter(
-		(o) => o.firstPublishNote !== undefined,
-	);
-	if (measured.length === 0) {
-		return [];
-	}
-	const out = [
-		"",
-		"## Origin publish latency (live)",
-		"",
-		"Time from the feed being up to the first playable segment appearing in the media",
-		"playlist. Recorded, never gated on. Compare with MIN_SAMPLE_GAP_SEC in engine-live.ts:",
-		"a sample gap below this cannot show movement.",
-		"",
-		"| channel | first segment after | note |",
-		"|---|---|---|",
-	];
-	for (const o of measured) {
-		out.push(
-			`| ${o.scenario} | ${o.firstPublishMs !== undefined ? `${(o.firstPublishMs / 1000).toFixed(1)}s` : "not observed"} | ${(o.firstPublishNote ?? "").replace(/\|/g, "\\|")} |`,
-		);
-	}
-	return out;
-}
-
-/**
- * The greens that verified the least, worst first — because a PASS is not a quantity.
- *
- * A scenario whose checks came back `PASS 2 · SKIP 30` is reported in exactly the same word as
- * one that came back `PASS 34 · SKIP 0`, and the first has barely touched the product. Every
- * "green over a population it could not reach" defect this harness has shipped would have shown
- * up here as a skew, so the skew is now printed next to the verdict instead of being derivable
- * only by opening report.json.
- *
- * Ranked by skipped ÷ evaluated rather than by skip count, so a big scenario with a few
- * legitimate SKIPs does not crowd out a small one that verified almost nothing.
- */
-function leastTrustworthyGreens(report: RunReport): string[] {
-	const ranked = report.outcomes
-		.filter((o) => o.verdict === "PASS" || o.verdict === "WARN")
-		.flatMap((o) => {
-			const k = o.checks;
-			if (!k) {
-				return [];
-			}
-			const evaluated = k.PASS + k.WARN + k.FAIL;
-			const skipped = k.SKIP;
-			/**
-			 * The guard is for `0 / 0`, and only that.
-			 *
-			 * I first wrote that dividing by zero "produces NaN" — it does not: `12 / 0` is
-			 * `Infinity`, which already sorts first and already prints as ∞, so a mutation to
-			 * plain division survived the test I wrote to catch it. The case that genuinely needs
-			 * this is a green carrying check counts that are ALL zero — nothing evaluated and
-			 * nothing skipped, which `live:measured-something` exists because the engine has
-			 * really produced. `0 / 0` is NaN, a NaN comparator leaves the array in whatever order
-			 * it was already in, and the most worthless green in the run lands wherever chance
-			 * put it.
-			 */
-			const ratio =
-				evaluated === 0 ? Number.POSITIVE_INFINITY : skipped / evaluated;
-			return [{ scenario: o.scenario, evaluated, skipped, ratio }];
-		})
-		.sort((a, b) => b.ratio - a.ratio)
-		.slice(0, 10);
-	if (ranked.length === 0) {
-		return [];
-	}
-	const out = [
-		"",
-		"## Greens that verified the least",
-		"",
-		"Ranked by skipped ÷ evaluated. A PASS high on this list is a scenario the harness",
-		"could barely see — treat it as unverified rather than as working.",
-		"",
-		"| scenario | evaluated | skipped | skipped/evaluated |",
-		"|---|---|---|---|",
-	];
-	for (const r of ranked) {
-		out.push(
-			`| ${r.scenario} | ${r.evaluated} | ${r.skipped} | ${r.ratio === Number.POSITIVE_INFINITY ? "∞ (nothing evaluated)" : r.ratio.toFixed(2)} |`,
-		);
-	}
-	return out;
-}
-
 /**
  * Day count for `verify clean`, from either documented spelling.
  *
@@ -5897,139 +4569,6 @@ export async function runRecoveryCommand(
 	} finally {
 		await prisma.$disconnect();
 	}
-}
-
-/**
- * `--live-msl-edge-base-url`, else `VERIFY_LIVE_MSL_EDGE_BASE_URL`.
- * Absent ⇒ undefined, and every MSL mirror
- * leg stays UNOBSERVED (the honest default). Present ⇒ validated by core's
- * `parseEdgeBaseUrl`: HTTPS only, no userinfo, no query or fragment, and a
- * host on the delivery allowlist (Akamai's media hostnames by default;
- * `VERIFY_LIVE_MSL_EDGE_ALLOWED_HOSTS` names others on purpose). Throws on a
- * bad value so `main` refuses before anything is spent.
- */
-export function resolveLiveMslEdgeBaseUrl(
-	flagValue: string | undefined,
-	env: NodeJS.ProcessEnv,
-): string | undefined {
-	const raw = flagValue ?? env.VERIFY_LIVE_MSL_EDGE_BASE_URL?.trim();
-	if (raw === undefined || raw === "") {
-		return undefined;
-	}
-	const parsed = parseEdgeBaseUrl(raw, {
-		allowedHosts: [
-			...DEFAULT_MSL_EDGE_HOST_SUFFIXES,
-			...liveMslEdgeAllowedHosts(env),
-		],
-	});
-	if (!parsed.ok) {
-		throw new Error(`--live-msl-edge-base-url: ${parsed.reason}`);
-	}
-	return parsed.url;
-}
-
-/** The operator's extra delivery hosts, `VERIFY_LIVE_MSL_EDGE_ALLOWED_HOSTS`. */
-export function liveMslEdgeAllowedHosts(env: NodeJS.ProcessEnv): string[] {
-	return (env.VERIFY_LIVE_MSL_EDGE_ALLOWED_HOSTS ?? "")
-		.split(",")
-		.map((entry) => entry.trim())
-		.filter((entry) => entry.length > 0);
-}
-
-/**
- * Where an MSL scenario's edge base comes from (2026-09-02): the CLI flag /
- * env override when one was given, else the credential's own `edgeBaseUrl`.
- * The credential value receives the SAME pre-spend validation the flag does
- * — HTTPS, no userinfo, no query or fragment, and the delivery-host
- * allowlist — because the credential schema validated it for VIEWERS (public
- * host, shape), not for the harness's egress rail: a customer CNAME in front
- * of the stream is a fine playback link and still not somewhere this harness
- * reads unless `VERIFY_LIVE_MSL_EDGE_ALLOWED_HOSTS` names it. Neither ⇒ no
- * edge base, and the mirror leg stays UNOBSERVED as it always did.
- */
-export function liveMslEdgeBaseUrlForRun(args: {
-	override: string | undefined;
-	credentialEdgeBaseUrl: unknown;
-	allowedHosts: readonly string[] | undefined;
-}):
-	| { ok: true; url: string; source: "flag" | "credential" }
-	| { ok: true; url: undefined; source: "none" }
-	| { ok: false; reason: string } {
-	if (args.override !== undefined && args.override !== "") {
-		return { ok: true, url: args.override, source: "flag" };
-	}
-	const declared =
-		typeof args.credentialEdgeBaseUrl === "string"
-			? args.credentialEdgeBaseUrl.trim()
-			: "";
-	if (declared === "") {
-		return { ok: true, url: undefined, source: "none" };
-	}
-	const parsed = parseEdgeBaseUrl(declared, {
-		allowedHosts: [
-			...DEFAULT_MSL_EDGE_HOST_SUFFIXES,
-			...(args.allowedHosts ?? []),
-		],
-	});
-	if (!parsed.ok) {
-		return {
-			ok: false,
-			reason: `the credential's edgeBaseUrl cannot be read by this harness — ${parsed.reason}; pass --live-msl-edge-base-url to override it`,
-		};
-	}
-	return { ok: true, url: parsed.url, source: "credential" };
-}
-
-/**
- * `--live-msl-edge-allowed-roots`, else
- * `VERIFY_LIVE_MSL_EDGE_ALLOWED_ROOTS`. These are the only cross-origin URL
- * prefixes a manifest walk may follow. Each comma-separated entry receives
- * the same pre-spend validation as the primary edge base; the resolver then
- * enforces the root boundary after normal URL resolution.
- */
-export function resolveLiveMslEdgeAllowedRoots(
-	flagValue: string | undefined,
-	env: NodeJS.ProcessEnv,
-): string[] {
-	const raw = flagValue ?? env.VERIFY_LIVE_MSL_EDGE_ALLOWED_ROOTS?.trim();
-	if (raw === undefined || raw === "") {
-		return [];
-	}
-	const extra = liveMslEdgeAllowedHosts(env);
-	const roots = raw
-		.split(",")
-		.map((entry) => entry.trim())
-		.filter((entry) => entry.length > 0)
-		.map((entry) => {
-			const parsed = parseEdgeBaseUrl(entry, {
-				allowedHosts: [...DEFAULT_MSL_EDGE_HOST_SUFFIXES, ...extra],
-			});
-			if (!parsed.ok) {
-				throw new Error(`--live-msl-edge-allowed-roots: ${parsed.reason}`);
-			}
-			return parsed.url;
-		});
-	return [...new Set(roots)];
-}
-
-/** Exact worker image identity for the versioned live evidence tuple. */
-export function resolveLiveEvidenceImage(
-	flagValue: string | undefined,
-	env: NodeJS.ProcessEnv,
-): string | undefined {
-	const raw =
-		flagValue ??
-		env.VERIFY_LIVE_EVIDENCE_IMAGE?.trim() ??
-		env.BITOVP_IMAGE?.trim();
-	if (raw === undefined || raw === "") {
-		return undefined;
-	}
-	if (!/(?:^|@)sha256:[0-9a-f]{64}$/i.test(raw)) {
-		throw new Error(
-			"--live-evidence-image must be an immutable sha256 digest (sha256:<64 hex> or image@sha256:<64 hex>)",
-		);
-	}
-	return raw;
 }
 
 /** CLI: `verify run [--dry-run] [--only a,b] [--concurrency N]`. */

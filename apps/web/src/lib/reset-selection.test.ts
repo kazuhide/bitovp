@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
 import {
 	RESET_CATALOG,
 	RESET_GLOBAL_MODELS,
@@ -12,10 +11,7 @@ import {
 
 describe("reset selection", () => {
 	it("classifies every model for selected Application data reset", () => {
-		const schema = readFileSync(
-			join(__dirname, "../../../../packages/db/prisma/schema.prisma"),
-			"utf8",
-		);
+		const schema = readPrismaSchema();
 		const models = [...schema.matchAll(/^model (\w+) \{/gm)].map((match) => {
 			const name = match[1] ?? "";
 			return name.charAt(0).toLowerCase() + name.slice(1);

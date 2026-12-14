@@ -31,7 +31,7 @@ import { jsonError } from "./http";
  * `stepLog` is NOT selected. It was, for the transfer-retry gate — and that
  * feature is gone (the API was removed in 1.271.1, COVERAGE C25), so every
  * remaining caller was pulling the full ordered log with its persisted
- * request/response snapshots for nothing. `schema.prisma` makes "never select
+ * request/response snapshots for nothing. The Prisma schema makes "never select
  * plan/stepLog" an explicit perf contract, and reprioritize/reschedule were
  * breaking it on every call (review catch).
  * last known BITMOVIN status without a second read.

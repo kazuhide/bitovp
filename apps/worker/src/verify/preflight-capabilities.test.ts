@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { AppPrismaClient, CredentialProvider } from "@bitovp/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
 import { type Capability, capabilityOfProvider, preflight } from "./preflight";
 
 const ports = vi.hoisted(() => ({
@@ -34,19 +33,16 @@ afterEach(() => vi.resetAllMocks());
  * switch over the typed enum (a new member is a COMPILE error until
  * someone decides its capability). This test is the second layer, and the
  * one that names the gap in words: the member list is derived from
- * schema.prisma — the same derivation client.test.ts uses for encrypted
+ * the Prisma schema — the same derivation client.test.ts uses for encrypted
  * columns — so the expectation table below must name every member, and a
  * schema addition fails here with the missing member in the diff.
  */
 
 function schemaMembers(): string[] {
-	const schema = readFileSync(
-		join(__dirname, "../../../../packages/db/prisma/schema.prisma"),
-		"utf8",
-	);
+	const schema = readPrismaSchema();
 	const block = schema.match(/enum CredentialProvider \{([^}]*)\}/);
 	if (!block?.[1]) {
-		throw new Error("CredentialProvider enum not found in schema.prisma");
+		throw new Error("CredentialProvider enum not found in Prisma schema");
 	}
 	return block[1]
 		.split("\n")

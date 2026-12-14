@@ -266,6 +266,13 @@ test("independent path examples preserve exact classifications, reasons and over
 			],
 		],
 		["packages/db/prisma/schema.prisma", "broad", ["shared"], ALL_PROFILES],
+		[
+			"packages/db/prisma/models/03-library.prisma",
+			"broad",
+			["shared"],
+			ALL_PROFILES,
+		],
+		["packages/db/prisma.config.ts", "broad", ["shared"], ALL_PROFILES],
 		["scripts/new-harness.mjs", "broad", ["shared"], ALL_PROFILES],
 		[
 			"apps/new-service/source.ts",

@@ -1,0 +1,51 @@
+/// Keep every source/image ever used by a project alive across draft and revision history.
+model EditProjectResource {
+ organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+ organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+ id String @id @default(uuid()) @db.Uuid
+ projectId String @db.Uuid
+ project EditProject @relation(fields: [organizationId, projectId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EditProjectResource_projectId_tenant_fkey")
+ mediaVersionId String? @db.Uuid
+ mediaVersion LibraryMediaVersion? @relation(fields: [organizationId, mediaVersionId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EditProjectResource_mediaVersionId_tenant_fkey")
+ imageAssetId String? @db.Uuid
+ imageAsset LibraryImageAsset? @relation(fields: [organizationId, imageAssetId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EditProjectResource_imageAssetId_tenant_fkey")
+ createdAt DateTime @default(now())
+ @@unique([organizationId,projectId,mediaVersionId])
+ @@unique([organizationId,projectId,imageAssetId])
+ @@unique([organizationId,id])
+ @@index([organizationId])
+ @@index([mediaVersionId])
+ @@index([imageAssetId])
+}
+
+/// Account-bound provider deletion. Uncertain sends retain references to the exact source.
+model EncodingResourceRemoval {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  sourceKind String
+  sourceId String @db.Uuid
+  channelId String? @db.Uuid
+  step String
+  attempt Int
+  providerId String
+  accountId String @db.Uuid
+  scopeVersion String @db.Uuid
+  token String @db.Uuid
+  state String
+  /// Collection-only, durable permission to send before this absolute deadline.
+  collectionDispatchUntil DateTime?
+  collectionFilterIds String[] @default([]) @db.Uuid
+  /// Exact successful provider response for this collection DELETE.
+  collectionAcknowledged Boolean @default(false)
+  /// Keep the retired-graph guard even when a verified changed set is nonempty.
+  collectionChanged Boolean @default(false)
+  pendingJobId String? @db.Uuid
+  pendingRunId String? @db.Uuid
+  pendingJob EncodingJob? @relation(fields: [organizationId, pendingJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EncodingResourceRemoval_pendingJob_fkey")
+  pendingRun LiveChannelRun? @relation(fields: [organizationId, pendingRunId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "EncodingResourceRemoval_pendingRun_fkey")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([organizationId,sourceKind,sourceId,step,attempt,providerId],map:"EncodingResourceRemoval_source_key")
+  @@index([organizationId,channelId,state],map:"EncodingResourceRemoval_channel_state")
+}

@@ -1,9 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readPrismaSchema } from "../scripts/prisma-schema";
 import { TENANT_MODEL_RELATIONS } from "./tenant-relations";
 
-const schema = readFileSync(join(__dirname, "../prisma/schema.prisma"), "utf8");
+const schema = readPrismaSchema();
 const migrations = join(__dirname, "../prisma/migrations");
 const sql = readdirSync(migrations)
 	.filter((name) => /^\d/.test(name))

@@ -1,0 +1,306 @@
+/// One paid verification run, durably. Re-audit 2026-08-29 HIGH-7 / GO 11:
+/// the harness already proved provider-terminal cleanup, a known commit, the
+/// source's bytes and a sealed report — but every one of those facts lived in
+/// `verify-runs/<runId>/` on the operator's disk and in a terminal scrollback,
+/// so release evidence could not be reconstructed from the Dashboard once the
+/// session ended. This row is the join: run → provider account → source bytes
+/// → per-scenario verdicts (VMAF and delivery checks included) → cleanup seal.
+///
+/// It holds NO secrets. `baseUrlOrigin` is an origin, never the token or the
+/// password that rode on it; `actor` is the AuditLog convention (`token:<id>`),
+/// which is what lets a run join its own audit rows.
+model VerificationRun {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String @id @default(uuid()) @db.Uuid
+
+  /// The harness's own run id (`verify-runs/<runId>`) — and the RESERVATION.
+  /// Unique, created before anything is spent: `prepareRunDir` refuses a reused
+  /// id on ONE host's disk, and this refuses it across every host that shares
+  /// the database (re-audit GO 4).
+  runId String @unique
+
+  /// VOD | LIVE | MIXED (core's VerificationRunKind), derived from the
+  /// scenarios the run selected. Null until that set is known — a run that
+  /// dies in preflight never had a kind, and naming one would be a guess.
+  kind String?
+
+  /// RUNNING | SEALED | INCOMPLETE (core's VerificationRunStatus). A row left
+  /// RUNNING is not a gap in this model: it is the evidence that the run never
+  /// sealed a report — and that reading is only worth making because the seal
+  /// write RETRIES first (SEAL_WRITE_ATTEMPTS in the worker's run-record.ts).
+  /// Without the retry a single transient write failure would leave this
+  /// column saying "never sealed" about a run that sealed perfectly, which is
+  /// the same class of untrustworthy evidence this table exists to end.
+  status String @default("RUNNING")
+
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  /// The run report's fingerprint. Defaulted to the same
+  /// word `collectRunFingerprint` itself uses, because the reservation is
+  /// written BEFORE the fingerprint is collected — nothing is spent in that
+  /// window, and "unknown" is what a row that died inside it truthfully says.
+  commit                  String  @default("unknown")
+  checkoutLatestMigration String  @default("unknown")
+  dbLatestMigration       String  @default("unknown")
+  drift                   Boolean @default(false)
+
+  /// The account the run BILLED. SetNull, not Cascade: deleting an account
+  /// must not delete the evidence of what it was charged for.
+  bitmovinAccountId String?          @db.Uuid
+  bitmovinAccount   BitmovinAccount? @relation(fields: [bitmovinAccountId], references: [id], onDelete: SetNull)
+
+  /// Origin only (scheme://host:port) — never a path, a query or a credential.
+  baseUrlOrigin String?
+  /// `token:<id>`, resolved from the runner's own API token, so the run joins
+  /// AuditLog.actor. The token itself is never stored, hashed or otherwise.
+  actor         String?
+
+  /// The staged mezzanine every scenario reads, and its version identity
+  /// (etag/versionId/size) — a NAME says nothing about bytes.
+  sourceObject   String?
+  sourceIdentity String?
+
+  /// The prior SEALED run whose PASSes this one honoured (`--resume-from`).
+  /// This is a real self-relation, not a free-form run-id string: a resumed
+  /// PASS was not re-spent, so the evidence authority lives in THAT row.
+  resumedFromId String?          @db.Uuid
+  resumedFrom   VerificationRun? @relation("VerificationRunResume", fields: [resumedFromId], references: [id], onDelete: SetNull)
+  resumedRuns   VerificationRun[] @relation("VerificationRunResume")
+
+  /// The pre-spend resume decision (accepted or refused), including the
+  /// compared digests, algorithm/key id and retention deadline. Never a key.
+  resumeDecision Json?
+
+  /// ScenarioOutcome[] — every field the report carries, per scenario
+  /// (verdict, reason, jobId, encodingId, check counts, planSha256, the
+  /// source it read, the account it billed). Written as each scenario
+  /// finishes, so a crash mid-run leaves partial evidence rather than none.
+  outcomes Json @default("[]")
+  /// Record<ScenarioVerdict, number>.
+  counts   Json @default("{}")
+
+  /// encodingId → the PROVIDER's status at cleanup time, exactly what
+  /// `ensureTerminal` read through the worker's own SDK.
+  providerReadback Json?
+  /// Per-scenario cleanup: { scenario, jobId, status, cancelHttp, terminal,
+  /// localTerminal, providerTerminal, encodingIds }. `ensureTerminal` runs
+  /// once per ABANDONED job, so this is an array, not one run-level verdict.
+  cleanup          Json?
+
+  /// The database is the release authority: SEALED stores the exact bytes
+  /// covered by `seal` in the same row update. `reportPath` names a recoverable
+  /// local export only; a file or file-side seal is never authoritative alone.
+  reportPath     String
+  reportJson     String? @db.Text
+  reportMarkdown String? @db.Text
+  reportSha256   String?
+  seal           String?
+  /// SHA256 is local corruption detection only; HMAC_SHA256 is release-grade.
+  sealAlgorithm String?
+  /// Identifier used to select a key from the runtime keyring. No key material.
+  sealKeyId String?
+  /// Version of the joined DB/file/scenario evidence contract.
+  evidenceVersion Int?
+  /// Hashes of every PASS scenario's retained plan and scenario report.
+  evidenceManifest Json?
+  /// Resume is refused at or after this instant; the row remains as a tombstone.
+  retentionUntil DateTime?
+  sealedAt     DateTime?
+
+  /// Why an INCOMPLETE run ended — redacted and truncated.
+  error String?
+
+  /// Run-level restart fence. A producer may create/transition paid-resource
+  /// intents or SEALED-CAS only the generation it reserved. Explicit recovery
+  /// increments this generation and leases the run before touching child
+  /// intents, so a merely slow producer cannot submit or publish success after
+  /// an operator has begun teardown.
+  recoveryOwner      String?
+  recoveryLeaseUntil DateTime?
+  recoveryGeneration Int       @default(0)
+
+  /// EV-01: every paid resource this run INTENDED to create, written before
+  /// the create was sent. The seal reads these, not the in-memory ids.
+  intents VerificationResourceIntent[]
+  /// The Live/MSL evidence tuples this run sealed, one per output leg.
+  liveEvidence VerificationLiveEvidence[]
+
+  @@index([startedAt(sort: Desc)])
+  @@index([bitmovinAccountId])
+  @@index([resumedFromId])
+  @@index([retentionUntil])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// The durable INTENT to create one
+/// paid resource, committed BEFORE the create request is sent.
+///
+/// The defect: the harness learned a job's or channel's id from the HTTP
+/// response. A timeout, a reset or an unparseable body between the server's
+/// create and that assignment left nothing in memory for cleanup to act on,
+/// while the resource billed. This row is what survives that window: its
+/// `verificationKey` is derivable from (run, scenario, kind) with no response
+/// at all, the product stamps the same key on the job/channel it creates, and
+/// the resource's name/label carries it too — so the set of "resources that
+/// MAY have been created" is rediscoverable, and the run's cleanup seal is
+/// driven by this set (`verificationIntentsSealable` in core), never by the
+/// ids a process happened to still hold.
+///
+/// Vocabulary in core's `verify/resource-intent.ts` (states, kinds, cleanup
+/// states) — plain strings here, the VerificationRun precedent.
+model VerificationResourceIntent {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String @id @default(uuid()) @db.Uuid
+
+  /// Cascade: an intent is a child of its run's evidence row.
+  verificationRunId String          @db.Uuid
+  verificationRun   VerificationRun @relation(fields: [verificationRunId], references: [id], onDelete: Cascade)
+
+  scenario String
+  /// VOD_JOB | LIVE_CHANNEL (core's VerificationIntentKind).
+  kind     String
+
+  /// `verify:<runId>:<scenario>:<kind>` — the idempotency key the product
+  /// honours (EncodingJob/LiveChannel.verificationKey). Unique: one intent
+  /// per paid resource, across every run that shares this database.
+  verificationKey String  @unique
+  /// SHA-256 of the request body the harness meant to send, recorded before
+  /// the send; the product stores the same value beside the key.
+  requestSha256   String
+  /// The exact `name` the request carried — the resource's second marker.
+  /// A VOD job also carries the key as a label; a live channel has only its
+  /// name, so a lookup that must work from THIS ROW alone needs it here.
+  resourceName    String?
+
+  /// PREPARED | SUBMITTED | CONFIRMED | AMBIGUOUS | TERMINAL.
+  state String @default("PREPARED")
+
+  /// The product's id for the resource (EncodingJob.id / LiveChannel.id),
+  /// from the response or from the lookup that adopted it.
+  localId     String?
+  /// The provider's encoding id once known (read back from the local row).
+  providerId  String?
+  /// Every provider encoding for ladders/multi-encoding jobs. `providerId`
+  /// remains the sole/primary compatibility projection.
+  providerIds String[] @default([])
+
+  /// What an AMBIGUOUS lookup found: [{ localId, matchedBy[], status,
+  /// providerId }]. Kept whatever the count, so an UNRESOLVED intent tells the
+  /// operator exactly which rows competed for it.
+  candidates Json?
+
+  /// PENDING | CLEANED | NEVER_CREATED | UNRESOLVED.
+  cleanupState        String    @default("PENDING")
+  /// The terminal readback that closed the intent: local status, provider
+  /// statuses, live cleanup seal — whatever the kind's resolver read.
+  readback            Json?
+  /// Canonical resource identities used by the closure equality gate.
+  possiblyCreatedKeys String[]  @default([])
+  cleanedResourceKeys String[]  @default([])
+  /// SHA-256 over the closure dossier fields; recomputed before run seal.
+  closureDigest       String?
+  /// When the intent reached TERMINAL.
+  sealedAt            DateTime?
+
+  /// Monotonic append-only event sequence and the dispatch/recovery lease. A
+  /// crashed process can be resumed without racing an in-flight paid POST or
+  /// allowing two reconcilers to act.
+  eventSeq           Int                               @default(0)
+  recoveryOwner      String?
+  recoveryLeaseUntil DateTime?
+  recoveryGeneration Int                               @default(0)
+  events             VerificationResourceIntentEvent[]
+
+  /// The last fault or refusal, redacted and truncated.
+  error String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([verificationRunId])
+  @@index([state])
+  @@index([state, recoveryLeaseUntil])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Append-only state/cleanup history for third-party reconstruction of EV-01.
+model VerificationResourceIntentEvent {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id String @id @default(uuid()) @db.Uuid
+
+  verificationResourceIntentId String                     @db.Uuid
+  verificationResourceIntent   VerificationResourceIntent @relation(fields: [verificationResourceIntentId], references: [id], onDelete: Cascade)
+
+  sequence     Int
+  eventType    String
+  fromState    String?
+  toState      String?
+  cleanupState String?
+  details      Json?
+  createdAt    DateTime @default(now())
+
+  @@unique([verificationResourceIntentId, sequence])
+  @@index([createdAt(sort: Desc)])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// One Live / MSL evidence TUPLE.
+/// A live PASS used to rest on facts that were never joined: the run row held
+/// a channel id, a report and a cleanup seal, but no plan digest, no source
+/// identity, no provider resource, no output prefix / edge URL and no media
+/// bytes — and the edge closure could close on ZERO segments. This row is the
+/// join, per (run, scenario, airing, output leg): `tuple` is core's versioned
+/// `LiveEvidenceLeg` (build → source → channel → output → master → children →
+/// media → two probes → progression → provider terminal → cleanup), and
+/// `complete` is core's single completeness rule over it. The run recorder
+/// refuses to write SEALED while a green live outcome has an incomplete leg.
+///
+/// `liveChannelRunId` is TEXT, not a relation: the evidence must outlive the
+/// channel row (a data reset deletes channels; an FK would have to SetNull the
+/// very join key the seal is about). Every URL inside `tuple` is credential-
+/// free (userinfo dropped, query VALUES dropped, key names + a SHA-256 kept).
+model VerificationLiveEvidence {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String          @id @default(uuid()) @db.Uuid
+  verificationRunId String          @db.Uuid
+  verificationRun   VerificationRun @relation(fields: [verificationRunId], references: [id], onDelete: Cascade)
+
+  scenario         String
+  /// The airing (LiveChannelRun.id), or "unknown" when the channel detail
+  /// could not be read — in which case `complete` is false and `missing`
+  /// names it; the unique key still needs a value.
+  liveChannelRunId String
+  /// `<manifestKey>@<outputKey>` — one delivery target of one manifest.
+  outputLeg        String
+
+  /// core's LIVE_EVIDENCE_VERSION at write time.
+  version  Int
+  complete Boolean
+  /// string[] — every element the completeness rule found absent.
+  missing  Json    @default("[]")
+  /// The whole LiveEvidenceLeg, credential-free.
+  tuple    Json
+
+  createdAt DateTime @default(now())
+
+  @@unique([verificationRunId, scenario, liveChannelRunId, outputLeg])
+  @@index([verificationRunId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

@@ -2713,8 +2713,8 @@
 			"scope": "live",
 			"scenario": "The Worker reads the exact active encoding into run-bound health history when Push is unregistered or silent, using the selected provider account.",
 			"entrypoint": {
-				"file": "apps/worker/src/orchestrator/live-processor.ts",
-				"handler": "createLiveHeartbeatSweep",
+				"file": "apps/worker/src/orchestrator/live-heartbeat-sweep.ts",
+				"handler": "buildLiveHeartbeatSweep",
 				"anchor": "const tick = await actions.sweepTick"
 			},
 			"transport": {

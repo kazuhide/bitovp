@@ -23,6 +23,9 @@ type Expectation = {
 	emitCount: number;
 };
 
+const LIVE_TERMINAL_WRITES =
+	/(projectProvisionEnd\(failed\)|data:\s*\{\s*status,\s*error\s*\}|data:\s*\{[^}]*status:\s*(?:"(ERROR|STOPPED|RUNNING)"|settledStatus|outcome\.status)|persist\((?:liveChannelId, )?(?:entries|untouched)[^;]*?status:\s*(?:"(ERROR|RUNNING|STOPPED)"|feeders\.length\s*\?\s*"STOPPING"\s*:\s*"STOPPED"|aisaFailure\s*\?\s*"ERROR"\s*:\s*"STOPPED"))/gs;
+
 const EXPECTATIONS: Expectation[] = [
 	{
 		// Each claimed STOP notification uses the usual notification delivery rules.
@@ -71,8 +74,7 @@ const EXPECTATIONS: Expectation[] = [
 		// markError, stop-STOPPED, restart-RUNNING, setup-ERROR, step-loop
 		// ERROR persist, finalize-RUNNING persist, finalize-catch ERROR.
 		file: "orchestrator/live-processor.ts",
-		writes:
-			/(projectProvisionEnd\(failed\)|data:\s*\{\s*status,\s*error\s*\}|data:\s*\{[^}]*status:\s*(?:"(ERROR|STOPPED|RUNNING)"|settledStatus|outcome\.status)|persist\((?:liveChannelId, )?(?:entries|untouched)[^;]*?status:\s*(?:"(ERROR|RUNNING|STOPPED)"|feeders\.length\s*\?\s*"STOPPING"\s*:\s*"STOPPED"|aisaFailure\s*\?\s*"ERROR"\s*:\s*"STOPPED"))/gs,
+		writes: LIVE_TERMINAL_WRITES,
 		// AISA completion keeps these same two terminal sites and emits. Stop's
 		// settledStatus and cancellation's explicit ERROR/STOPPED branch preserve
 		// terminal failure rather than reporting success. Count both spellings;
@@ -129,8 +131,16 @@ const EXPECTATIONS: Expectation[] = [
 		// Live Azure credential admission commits ERROR under the provision lease
 		// before dispatch and emits CHANNEL_ERROR only after that commit.
 		writeCount: 14,
-		// Deliver Push alerts after the shared observation transaction commits.
-		emitCount: 15,
+		// The post-commit Push notification moved to the heartbeat sweep.
+		emitCount: 14,
+	},
+	{
+		// The sweep delivers Push alerts after recordPushHeartbeat commits.
+		// It delegates lifecycle transitions to the channel actions.
+		file: "orchestrator/live-heartbeat-sweep.ts",
+		writes: LIVE_TERMINAL_WRITES,
+		writeCount: 0,
+		emitCount: 1,
 	},
 	{
 		// the provider-lifecycle
@@ -139,7 +149,7 @@ const EXPECTATIONS: Expectation[] = [
 		// coordinates cleared), ONE CHANNEL_ERROR. The UNKNOWN arm writes
 		// `providerUnknownSince` only — no status moves, nothing to notify;
 		// the grace alert for a long UNKNOWN is the sweep's (an
-		// `emitChannelEvent(` call in live-processor.ts, deliberately outside
+		// `emitChannelEvent(` call in live-heartbeat-sweep.ts, deliberately outside
 		// this instrument's `emitChannel(` shape: it pairs with no write).
 		// 2→4 writes : commitRunning adds the
 		// exact run + channel RUNNING pair in one transaction. Its two success

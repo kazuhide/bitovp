@@ -154,7 +154,7 @@ describe("GET /api/settings/api-coverage", () => {
 		const [, row, ...others] = (await response.text()).trimEnd().split("\r\n");
 		expect(others).toEqual([]);
 		expect(row).toContain(
-			"apps/worker/src/orchestrator/live-processor.ts#createLiveHeartbeatSweep",
+			"apps/worker/src/orchestrator/live-heartbeat-sweep.ts#buildLiveHeartbeatSweep",
 		);
 		expect(row).not.toContain("/health");
 	});

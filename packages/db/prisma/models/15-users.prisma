@@ -1,0 +1,54 @@
+/// per-user accounts for AUTH_MODE=users.
+enum UserRole {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+model User {
+  id                 String    @id @default(uuid()) @db.Uuid
+  /// Normalized at WRITE and LOOKUP: lowercase + trim (one shared helper) —
+  /// `Admin@x.com` and `admin@x.com` must be one account, not two.
+  email              String    @unique
+  displayName        String
+  /// scrypt$N$r$p$salt$hash — SAME format and parser as AUTH_PASSWORD_HASH.
+  passwordHash       String
+  role               UserRole  @default(OPERATOR)
+  active             Boolean   @default(true)
+  /// Forced-rotate flag (bootstrap / admin reset). Enforced by the GATE:
+  /// while true, only change-password and logout continue (§3c).
+  mustChangePassword Boolean   @default(false)
+  /// Temp-password TTL (§3c, ~72h from issuance). Expired ⇒ a distinct
+  /// "ask an admin to reissue" login response (caller already proved the
+  /// password, so distinguishing is safe).
+  passwordExpiresAt  DateTime?
+  /// Session watermark: cookies with iat at or before this are invalid.
+  /// Bumped on password change, admin reset, and role change.
+  sessionsValidFrom  DateTime  @default(now())
+  /// Monotonic revocation generation. A users-mode cookie carries the exact
+  /// generation whose password was verified; the gate requires equality.
+  /// Unlike a millisecond timestamp this cannot alias two concurrent resets.
+  sessionGeneration  Int       @default(0)
+  /// OIDC seam (#31): subject claim once oidc mode exists.
+  oidcSubject        String?   @unique
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  platformOwner Boolean @default(false)
+  memberships Membership[]
+  accessEvents AccessEvent[]
+  apiTokens ApiToken[]
+}
+
+/// First-boot setup code (§3c). A DB row, NOT process memory: the akamai
+/// profile runs TWO web processes against one DB — an in-memory code minted
+/// by one process could never be verified by the other. Holds the SHA-256 of
+/// the code; the plaintext is printed to stdout once and never stored.
+model SetupCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}

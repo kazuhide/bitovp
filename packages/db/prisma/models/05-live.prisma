@@ -1,0 +1,329 @@
+// ---------------------------------------------------------------------------
+// Live
+// ---------------------------------------------------------------------------
+
+/// Orchestration status of a LiveChannel (our state machine, not
+/// Bitmovin's). Unlike EncodingJob, RUNNING is the STEADY state (the
+/// channel stays up until stopped); PROVISIONING covers the compiled
+/// step-log replay up to AWAIT_LIVE_RUNNING.
+enum LiveChannelStatus {
+  CREATED
+  PROVISIONING
+  RUNNING
+  STOPPING
+  STOPPED
+  ERROR
+}
+
+model LiveChannel {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                 String            @id @default(uuid()) @db.Uuid
+  name               String
+  /// MANAGED is the normal worker-owned plan; AISA_IMPORTED is historical/read-only.
+  origin             String            @default("MANAGED")
+  status             LiveChannelStatus @default(CREATED)
+  /// The monotonic CAS authority shared by run
+  /// transitions and external-effect claims. Every claim and every stop/start
+  /// transition increments it; an effect may send only while its committed
+  /// claim generation is still current.
+  liveEffectFenceVersion Int           @default(0)
+  /// Upgrade-only fence for retained START and STOP deliveries without a recorded admission.
+  legacyAdmissionFenceVersion Int?
+  /// Generation claimed by the public manual START transaction.
+  manualProvisionAdmissionFenceVersion Int?
+  /// Initial provision handoff confirmed by the producer before the first claim.
+  initialProvisionQueuedAt DateTime?
+  /// Ledger #160 PR4: startup probes ride the NORMAL pipeline but are
+  /// not operator content — PROBE rows are hidden from the default
+  /// channel list (a toggle reveals them) and their finalize sample
+  /// records source PROBE. Null = an ordinary channel.
+  purpose            String?
+  /// Public origin manifests, editable without modifying the immutable encoder plan.
+  originPlayback     Json              @default("{}")
+  /// LiveChannelPlan JSON (zod-parsed in packages/core before persisting).
+  plan               Json
+  /// Ordered provisioning step log — same contract as EncodingJob.stepLog:
+  /// redacted snapshots only, single writer (the live-channel worker), the
+  /// worker replays THIS (never recompiles). The AWAIT_LIVE_RUNNING entry
+  /// additionally carries the C7 start-request snapshot (getLiveStartRequest)
+  /// and live details, redacted.
+  stepLog            Json              @default("[]")
+  /// Lease held by the worker currently provisioning this channel.
+  ///
+  /// The status alone could not be the lock. `provision()` accepts CREATED
+  /// (the create route's own enqueue) AND PROVISIONING (a start action that
+  /// atomically claimed the row), so when a start arrived while the row was
+  /// still CREATED, BOTH jobs passed the guard and ran every op — two encoding
+  /// trees writing the same output prefix, both billed.
+  /// The start action's claim was correct; it
+  /// just never stopped the create path's job.
+  ///
+  /// A TIMESTAMP rather than an owner token, so a worker that dies mid-provision
+  /// does not wedge the channel forever: the lease simply goes stale and the
+  /// next attempt takes it. That keeps the three existing stale-PROVISIONING
+  /// recovery paths (worker index sweep, reconcile-stranded-runs, startup
+  /// sample) unchanged rather than adding a fourth thing they must remember to
+  /// release.
+  provisionClaimedAt DateTime?
+  bitmovinEncodingId String?           @unique
+  /// Row #313: exact encoding id confirmed terminal or CREATED (never started),
+  /// or verified absent by reset-only account/provenance checks and locked CAS.
+  /// Exempts only the current bitmovinEncodingId; every (re)start clears it.
+  /// Unknown/ambiguous reads remain blocking. Absence never changes lifecycle.
+  /// Exact account/encoding terminal reads for surviving claims whose owning run no longer exists.
+  resetOrphanEncoderEvidence Json?
+  encoderStoppedConfirmedFor String?
+  bitmovinAccountId  String?           @db.Uuid
+  bitmovinAccount    BitmovinAccount?  @relation(fields: [bitmovinAccountId], references: [id], onDelete: SetNull)
+  /// Live encoder ingest coordinates from LiveEncoding (live get). The
+  /// stream key column is the ONE structural redaction exception (COVERAGE
+  /// P3 batch 1): it is connection-routing material the user must read back
+  /// to point an encoder; redactSecrets still masks streamKey fields inside
+  /// persisted JSON snapshots/step logs.
+  streamKey          String?
+  encoderIp          String?
+  /// Latest heartbeat poll: { at, raw, deltas } — the SDK packet counters
+  /// are CUMULATIVE since encoding start, so the worker stores the raw
+  /// sample plus per-poll deltas. This is the CURRENT-STATE column the
+  /// detail panel reads; the per-poll HISTORY (the dashboard trend chart)
+  /// lives in the LiveHeartbeat time-series table below, appended by the
+  /// same sweep and pruned to a retention window.
+  lastHeartbeat      Json?
+  /// live-to-VOD result (P5): Bitmovin has no live-to-VOD API, so this is
+  /// OUR record of the workflow — { status: RUNNING|FINISHED|ERROR,
+  /// requestedAt, finishedAt?, outputId, path, manifests: [{ type, manifestId,
+  /// url }], error? } — generated by creating DEFAULT VOD manifests over this
+  /// channel's own (stopped) encoding with manifestGenerator LEGACY. Written
+  /// only by the channel worker; the route just claims the RUNNING state so a
+  /// double-submit cannot start two runs.
+  liveToVod          Json?
+  error              String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  /// Ledger #32 §5: creating actor — user:<id> / token:<id> in users mode,
+  /// `session` in shared-password mode, `none` under AUTH_MODE=none,
+  /// worker:<name> for the runner (a probe stamps worker:startup-probe).
+  /// Additive, nullable.
+  createdBy          String?
+
+  /// Runtime cap (ledger #84): RUNNING longer than this many minutes =>
+  /// the schedule sweep stops the channel, measured from runningSince.
+  maxRunMinutes  Int?
+  /// Scheduled program window (ledger #94), from the creation-time slot.
+  /// PROGRAM_START_NO_INGEST alerts only inside this window, and the detail
+  /// timeline renders it.
+  programStartAt DateTime?
+  programEndAt   DateTime?
+  /// Observed-RUNNING epoch (ledger #84, review-190 I6): set by the worker
+  /// whenever it writes status RUNNING (provision finalize AND restart), so
+  /// the cap never reads step logs and a restart starts a fresh epoch.
+  runningSince   DateTime?
+
+  /// Template provenance (ledger #109) — same pair, same semantics as
+  /// EncodingJob.presetId/presetRevision (COPIED at launch, SetNull).
+  presetId       String? @db.Uuid
+  preset         Preset? @relation(fields: [presetId], references: [id], onDelete: SetNull)
+  presetRevision Int?
+
+  /// The verification harness's idempotency
+  /// key — same contract as `EncodingJob.verificationKey`, honoured by
+  /// `POST /api/live-channels`. A channel is billed from creation (ledger
+  /// #125), which is exactly why a lost create response must be recoverable.
+  verificationKey           String? @unique
+  verificationRequestSha256 String?
+
+  feederSessions FeederSession[]
+  liveHeartbeats LiveHeartbeat[]
+  /// Ledger #108: the channel's run history (1:N). At most one non-terminal
+  /// run — enforced by a hand-written partial unique index in the migration
+  /// (Prisma cannot express it; the #83 precedent).
+  runs           LiveChannelRun[]
+  schedules      LiveSchedule[]
+  slateNormalizations SlateNormalization[]
+  effectClaims   LiveEffectClaim[]
+  alertRules     AlertRule[]
+  alertEvents    AlertEvent[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@index([bitmovinAccountId])
+  @@index([presetId])
+  /// review-pr34 Q6: the default channel list filters `purpose: null` and
+  /// the probe reconciler scans `purpose: "PROBE"` — btree carries both.
+  @@index([purpose])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// One Bitmovin encoding = one RUN of a channel (ledger #108 §2). The channel
+/// outlives it: FINISHED releases the vendor's infrastructure and nothing
+/// resurrects it (C30), so a re-air is a NEW run, never a restart. This PR
+/// (#108 PR1) is schema+backfill+derivation only — the worker still writes
+/// the channel columns; the run rows become the write path in the follow-up.
+model LiveChannelRun {
+  pendingResourceRemovals EncodingResourceRemoval[]
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                            String            @id @default(uuid()) @db.Uuid
+  liveChannelId                 String            @db.Uuid
+  liveChannel                   LiveChannel       @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  /// Upgrade-only lower bound for a timestamped START delivery on this airing.
+  legacyProvisionAdmissionAt DateTime?
+  /// Monotonic per channel, starting at one; displayed as the broadcast number.
+  seq                           Int
+  status                        LiveChannelStatus @default(CREATED)
+  /// Durable cooperative startup cancellation; kept on the exact airing across retries.
+  cancelRequested               Boolean           @default(false)
+  /// Encoder IDs removed when this broadcast's RTMP provisioning graph was rebuilt.
+  previousProviderEncodingIds   String[]          @default([])
+  /// Highest contiguous RTMP rebuild attempt whose replaced encoder IDs were archived.
+  archivedRtmpAttempt            Int               @default(0)
+  /// Displaced RTMP encoder IDs positively retired under their originating account.
+  rtmpRetirementEvidence        Json?
+  /// Unique across ALL runs; null only until CREATE_ENCODING lands.
+  bitmovinEncodingId            String?           @unique
+  /// Provider Analysis identity belongs to this exact airing, never the channel.
+  aisaAnalysisId                String?           @db.Uuid
+  aisaStatus                    String?
+  /// Last validated cumulative snapshot; null does not mean a zero-moment result.
+  aisaSnapshot                  Json?
+  aisaFinalization              Json?
+  aisaObservedAt                DateTime?
+  /// Row #313: exact encoding id confirmed terminal or CREATED (never started),
+  /// or verified absent by reset-only account/provenance checks and locked CAS.
+  /// Exempts only the current bitmovinEncodingId; every (re)start clears it.
+  /// Unknown/ambiguous reads remain blocking. Absence never changes lifecycle.
+  encoderStoppedConfirmedFor    String?
+  /// The compiled step log for THIS run — replay/resume is per run.
+  stepLog                       Json              @default("[]")
+  /// Private, bounded browser observation sessions and received-preview archive metadata.
+  /// Read only through the OPERATOR MoQ history API; contains server actor ownership.
+  moqObservations               Json              @default("{\"version\":1,\"sessions\":[]}")
+  /// Per-run ingest facts: Bitmovin allocates a fresh encoder per run.
+  encoderIp                     String?
+  streamKey                     String?
+  /// Where this run's segments/manifests were written (§4):
+  /// <channel base>/runs/<seq>-<runId8>/… — empty for backfilled run #1,
+  /// which wrote at the plan's own paths before the rebase existed.
+  outputPrefix                  String
+  /// Ledger #160: Bitmovin queue/allocation seconds for THIS run's start
+  /// (the AWAIT pair) — denormalized so lists and the Runs card never read
+  /// the step log. Null until the run reaches RUNNING via provision.
+  /// Ledger #161 §4 — the origin observer's per-RUN cursor (last fetch,
+  /// due-at, per-playlist segment counts/URIs, last verdicts). On the RUN,
+  /// not the channel: run 2's fresh manifest read against run 1's cursor
+  /// would be a false CRIT at the top of the new airing (#108/#127/#155).
+  originObservation             Json?
+  /// Ledger #239 — the media attributes THIS run's encoder is bound to, as
+  /// the first feeder push put them on the wire (`MediaAttributes`: video
+  /// codec/size/frame rate/profile/level/pixel format + the audio streams).
+  /// A live encoding binds its input format once and faults on a mid-run
+  /// change, so a later feeder (a scheduled FEEDER_SWITCH, an operator's
+  /// manual session) is compared against this before ffmpeg is spawned.
+  /// On the RUN, not the channel, for the same reason `originObservation`
+  /// is: a re-air provisions a FRESH encoder that binds whatever arrives
+  /// next, and inheriting the previous airing's format would refuse a
+  /// perfectly good first push. Written once per run (CAS on NULL) — the
+  /// switch being checked must never redefine the reference it was checked
+  /// against. Null = nothing recorded; the gate then falls back to the
+  /// encoder's own heartbeat, or stands down.
+  ingestMedia                   Json?
+  /// The CAS lock for the column above, and the reason it is a separate
+  /// DateTime rather than a filter on the Json itself: row #254 (the live-to-VOD sentinel finding, PR #349) measured
+  /// `{ equals: Prisma.DbNull }` matching NOTHING against a SQL-NULL Json
+  /// column in the deployed (bundled) web image while the same predicate
+  /// matched from a plain process — the sentinel is an identity, and an
+  /// identity does not survive every build. A first-writer-wins lock whose
+  /// failure mode is "the reference is never recorded, silently" must not
+  /// rest on that. `ingestMediaRecordedAt: null` is an ordinary IS NULL that
+  /// no bundler can reinterpret. Written in the SAME update as ingestMedia,
+  /// so the two can never disagree.
+  ingestMediaRecordedAt         DateTime?
+  queueSeconds                  Int?
+  runningSince                  DateTime?
+  endedAt                       DateTime?
+  /// Transactional handoff of the confirmed STOP event for this broadcast.
+  stopNotificationKind          String?
+  stopNotificationAt            DateTime?
+  stopNotificationState         String?
+  /// Snapshot of the window THIS run served (R6): the channel's own
+  /// programStartAt/EndAt mean the UPCOMING window and get rewritten.
+  programStartAt                DateTime?
+  programEndAt                  DateTime?
+  error                         String?
+  liveToVod                     Json?
+  lastHeartbeat                 Json?
+  /// The HEARTBEAT_STALE anchor (ledger #108 PR2; review-109pr1's pre-build
+  /// catch): ONLY the heartbeat mirror writes this. `updatedAt` moves on ANY
+  /// row write (step-log mirrors, status transitions, encoder facts) and is
+  /// NOT a sign of encoder life — anchoring staleness there lets unrelated
+  /// writes silently reset the clock on a genuinely dead feed. Null = no
+  /// sample this run; staleness grace then measures from createdAt, which is
+  /// how a fresh run avoids inheriting the previous run's grace (R5/I3).
+  lastHeartbeatAt               DateTime?
+  /// Most recent accepted Push sample for the registered hook. A fallback
+  /// Pull may advance lastHeartbeatAt but cannot advance Push liveness.
+  lastHeartbeatPushAt           DateTime?
+  lastHeartbeatPushWebhookId    String?
+  /// The PROVIDER's own lifecycle word
+  /// for THIS run's encoding — RUNNING / QUEUED / FINISHED / … as last read
+  /// back from the encoding-status endpoint for exactly `bitmovinEncodingId`.
+  /// Never inferred from a local write (a Restart 2xx, a details GET or a
+  /// heartbeat that succeeded is not a lifecycle observation). Null until the
+  /// first exact readback — existing rows are NOT backfilled by guess.
+  providerStatus                String?
+  /// When that successful readback happened. Readers treat a RUNNING older
+  /// than the freshness TTL (core PROVIDER_STATUS_TTL_MS) as UNKNOWN.
+  providerStatusObservedAt      DateTime?
+  /// First failed/inconclusive readback (timeout, network/credential error,
+  /// 404) since the last successful one. Null = confirmed, or never observed.
+  /// Cleared by the next successful readback — the UNKNOWN window's start,
+  /// which the grace alert and the customer strip both measure from.
+  providerUnknownSince          DateTime?
+  /// Set by the first sweep that reports an UNKNOWN window past grace.
+  /// Cleared with the window so a later outage has its own transition.
+  providerUnknownAlertedAt      DateTime?
+  /// Stamped ONCE when a terminal provider status (FINISHED/ERROR/CANCELED/
+  /// TRANSFER_ERROR) was reconciled onto this run. A run carrying this is
+  /// never revived by Start nor restarted — the audited sequence reused a
+  /// FINISHED encoding's id, ingest coordinates and DONE step log.
+  providerTerminalAt            DateTime?
+  /// Durable completion marker for the terminal run's feeder-stop intents.
+  /// A terminal run may move its channel to ERROR even when Redis is briefly
+  /// unavailable; the heartbeat sweep retries every still-null marker until
+  /// all matching feeder stop jobs have been accepted.
+  providerFeederStopsEnqueuedAt DateTime?
+  /// Per-run heartbeat poll token: every sweep
+  /// claim bumps it by compare-and-swap, and a poll result whose epoch no
+  /// longer matches is discarded whole — no sample, no history, no alert.
+  heartbeatPollEpoch            Int               @default(0)
+  /// The run's heartbeat SUMMARY (core `RunHeartbeatSummary`): sample count,
+  /// first/last poll, ingest-connected span, packet totals, provider event
+  /// counts. Written ONCE by the sweep's summarizer after `endedAt` lands, so
+  /// a run outlives its heartbeat rows (retention prunes them after 7 days).
+  heartbeatSummary              Json?
+  /// When the summary was computed — the write-once lock for the column
+  /// above, a plain `IS NULL` for the same reason `ingestMediaRecordedAt` is
+  /// (a Json-null sentinel is not a reliable predicate in every build). A
+  /// revive clears it WITH `endedAt`, so a resumed airing is re-summarized
+  /// when it finally ends.
+  heartbeatSummaryAt            DateTime?
+  createdAt                     DateTime          @default(now())
+  updatedAt                     DateTime          @updatedAt
+
+  liveHeartbeats LiveHeartbeat[]
+  feederSessions FeederSession[]
+  webhookRegistrations WebhookRegistration[]
+
+  @@unique([liveChannelId, seq])
+  @@unique([organizationId, aisaAnalysisId])
+  @@index([liveChannelId, createdAt(sort: Desc)])
+  @@index([providerTerminalAt, providerFeederStopsEnqueuedAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

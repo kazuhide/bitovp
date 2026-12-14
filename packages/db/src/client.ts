@@ -90,7 +90,7 @@ export const dbSql = prismaModule.Prisma.sql;
  * — a fake that strips the column ITSELF — so they were testing an imitation of
  * this mechanism rather than the mechanism (measured 2026-08-21 by removing it
  * and running the whole suite green). `client.test.ts` now derives the expected
- * entries from schema.prisma, so a NEW encrypted column added without a line
+ * entries from the Prisma schema, so a NEW encrypted column added without a line
  * here fails immediately, which is the case that actually threatens us.
  */
 export const CIPHERTEXT_OMIT = {

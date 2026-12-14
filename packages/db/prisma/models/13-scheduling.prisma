@@ -1,0 +1,394 @@
+/// Live schedule statuses.
+enum LiveScheduleStatus {
+  ARMED
+  FIRED
+  COMPLETED
+  CANCELED
+  MISSED
+  ERROR
+  /// Row #241: the row was armed for a DIFFERENT airing than the one on
+  /// the air now, so it was refused rather than fired. Terminal, and not an
+  /// ERROR — nothing malfunctioned; the generation the operator armed
+  /// against ended. `note` names both run ids so the refusal is auditable.
+  SKIPPED_STALE_GENERATION
+}
+
+/// The observed result of a scheduled action. FIRED records the scheduler's
+/// claim, and dispatchedAt records a confirmed queue handoff. An outcome
+/// requires its own evidence from the worker, provider, or ingest.
+///
+/// The first cut of this column collapsed the middle: it wrote `DELIVERED` the
+/// instant a feeder's ffmpeg started pushing (~16s before the provider bound
+/// the ingest) and the instant a slate's provider entry was ARMED (no
+/// segment/frame witness that it aired). "Delivered" was thus claimed
+/// before any media flowed. Each positive state now requires the evidence
+/// appropriate for its action:
+///
+///   PENDING          — the outcome is still expected.
+///   PROCESS_PUSHING  — our feeder's ffmpeg is pushing bytes, but the provider
+///                      has NOT confirmed it received them. Not a success.
+///   INGEST_CONNECTED — the provider's live encoder reports a fresh CONNECTED
+///                      ingest while we push: the media reached the provider.
+///                      This is the strongest witness the app holds for a feed
+///                      (there is no output frame-probe), so it is the feeder's
+///                      terminal-positive green.
+///   SLATE_ARMED      — the provider ARMED a scheduled insertion. The SDK has
+///                      no played/finished status, so this is NOT a witness the
+///                      slate aired — it stays short of a green.
+///   DELIVERED        — a START whose channel reached RUNNING, or a STOP with a
+///                      terminal observation and delivery evidence for that schedule.
+///   FAILED           — a definitive non-delivery. STICKY: a later, weaker
+///                      observation must not un-fail a feed that died.
+///   UNKNOWN          — nobody will ever tell us: the deadline passed, the job
+///                      died, or the row fired before this column existed. A
+///                      later positive observation must NOT upgrade it
+///                      (a manual START hours later must not
+///                      relabel a past UNKNOWN as DELIVERED).
+///
+/// PENDING / UNKNOWN / PROCESS_PUSHING / SLATE_ARMED all render amber-or-neutral
+/// (unconfirmed); INGEST_CONNECTED and DELIVERED render green with valid evidence. The reader
+/// (`schedule-panel.tsx`) and the precedence writer (`schedule-outcome.ts`) are
+/// the two authorities and a test set-equals the enum against them.
+enum LiveScheduleOutcome {
+  PENDING
+  PROCESS_PUSHING
+  INGEST_CONNECTED
+  SLATE_ARMED
+  DELIVERED
+  FAILED
+  UNKNOWN
+}
+
+/// START provisions; STOP always stops, even when late.
+/// SLATE_IN schedules insertable content over the stream
+/// (start-like grace: a slate fired late into a program is worse than a
+/// missed slate).
+enum LiveScheduleAction {
+  START
+  STOP
+  SLATE_IN
+  FEEDER_START
+  FEEDER_SWITCH
+}
+
+/// Durable state at the external-effect boundary.
+/// DISPATCHING means the intent is committed and the request/process may have
+/// been sent; a timeout or owner loss moves it to AMBIGUOUS, never back to a
+/// retryable empty slot without exact readback.
+enum LiveEffectClaimState {
+  CLAIMED
+  DISPATCHING
+  ACKED
+  FAILED
+  AMBIGUOUS
+  RESOLVED
+}
+
+/// Why a schedule outcome may be trusted. The version is
+/// stored separately so a future evidence contract can fail closed without
+/// relabelling rows written under this one.
+enum LiveScheduleOutcomeEvidenceKind {
+  PROVIDER_RUNNING
+  PROVIDER_TERMINAL
+  PROVIDER_STATUS_UNKNOWN
+  HEARTBEAT_INGEST_CONNECTED
+  FEEDER_PROCESS_PUSHING
+  SLATE_ARMED
+  EFFECT_FAILED
+  JOB_TERMINAL_UNKNOWN
+  STALE_GENERATION_REFUSAL
+}
+
+/// Ledger #160 PR1 — one row per RUN start attempt (per-run: #108).
+/// queueSeconds = the AWAIT pair (Bitmovin's allocation time isolated);
+/// totalSeconds = end-to-end from the first step. cloudRegion is the
+/// RESOLVED region (infrastructure.cloudRegion ?? plan region; AUTO stays
+/// its own honest bucket). One sample per run: the success writer UPSERTS
+/// over a reconciler's provisional FAILED row.
+enum StartupSampleSource {
+  CHANNEL
+  PROBE
+}
+
+enum StartupOutcome {
+  RUNNING
+  FAILED
+  CENSORED
+}
+
+model StartupSample {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                String              @id @default(uuid()) @db.Uuid
+  cloudRegion       String
+  infrastructureId  String?
+  bitmovinAccountId String?
+  source            StartupSampleSource
+  outcome           StartupOutcome
+  failedPhase       String?
+  queueSeconds      Int?
+  totalSeconds      Int?
+  encoderVersion    String?
+  /// Ledger #160 PR4: a probe's post-run cleanup failure is recorded ON the
+  /// sample (design §4) — the measurement stands, the leftover is named.
+  cleanupError      String?
+  /// Provenance, NOT a relation — deliberately no FK: samples are REGION
+  /// statistics and must survive their channel/run being deleted (deleting
+  /// a test channel must not erase the region's history). Unique so the
+  /// success upsert and the failure create-if-absent converge per run.
+  liveChannelRunId  String?             @unique @db.Uuid
+  poolAcquired      Boolean             @default(false)
+  observedAt        DateTime            @default(now())
+
+  @@index([cloudRegion, source, observedAt(sort: Desc)])
+
+  @@unique([organizationId, id])
+  @@index([organizationId, observedAt, id])
+  @@index([organizationId])
+}
+
+model LiveSchedule {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                    String              @id @default(uuid()) @db.Uuid
+  liveChannelId         String              @db.Uuid
+  liveChannel           LiveChannel         @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  /// Row #241 — WHICH AIRING this row was armed for (audit 2026-08-29
+  /// HIGH-4). A schedule bound only to the channel outlives the run it was
+  /// meant for: after a re-air, a STOP armed for last night's programme
+  /// could take today's off the air, and a slate or feeder armed for run N
+  /// could push its content into run N+1. The sweep compares this against
+  /// the channel's current run before it fires and refuses a mismatch as
+  /// `SKIPPED_STALE_GENERATION`.
+  ///
+  /// NULL = armed before any run existed (creation-time rows; a channel not
+  /// yet provisioned). Those keep today's behaviour and bind LAZILY, to the
+  /// run that is current when they first fire — see `bindGeneration` in
+  /// `apps/worker/src/scheduler/sweep.ts`.
+  ///
+  /// Provenance, NOT a relation — deliberately no FK, for the same reason
+  /// `feederSessionId` below and `StartupSample.liveChannelRunId` have none:
+  /// the schedule LEDGER must be able to outlive the run it names.
+  liveChannelRunId      String?             @db.Uuid
+  action                LiveScheduleAction
+  /// Wall-clock fire time, UTC.
+  fireAt                DateTime
+  /// Ledger #160 PR3: fireAt was RESOLVED from airAt − lead at arm time
+  /// (P90 + margin, or the default lead below the honesty bar). The sweep
+  /// derives this row's MISSED deadline from airAt instead of fireAt — an
+  /// early fire time must not shrink the useful window (design §5).
+  autoLeadTime          Boolean             @default(false)
+  /// Ledger #160 PR2 (START rows only): the intended AIR time. When set,
+  /// the sweep raises SCHEDULE_NOT_RUNNING_AT_DEADLINE if the channel is
+  /// not RUNNING by airAt − deadlineMarginSeconds — the #94-F11 gap, one
+  /// alert instead of two surfaces. PR3's auto-lead resolves fireAt FROM
+  /// this value; a null airAt means no deadline monitoring.
+  airAt                 DateTime?
+  deadlineMarginSeconds Int                 @default(300)
+  /// Dedup stamp: the deadline event fires once per row.
+  deadlineNotifiedAt    DateTime?
+  /// SLATE_IN only: the registered insertable-content id + play length.
+  insertableContentId   String?
+  slateDurationSeconds  Int?
+  /// Creation-time slate (ledger #94): the CLIP SOURCE, because insertable
+  /// content is per-encoding and no encoding exists at creation. The worker
+  /// registers it once the channel is RUNNING and only then fills
+  /// insertableContentId — which is also the fire path's READY gate.
+  slateSource           Json?
+  /// Slate insertion upper bound: fire-time duration = slateUntil − now. A duration
+  /// fixed at arm time would overrun into the program by however late
+  /// provisioning ran.
+  slateUntil            DateTime?
+  /// Registration CAS claim — two sweep ticks must not register twice.
+  contentClaimedAt      DateTime?
+  /// Ledger #96: the file a scheduled FEEDER row pushes ({credentialId, bucket, key}).
+  feederSource          Json?
+  status                LiveScheduleStatus  @default(ARMED)
+  firedAt               DateTime?
+  /// Ledger #236 — the queue-handoff OUTBOX stamp (audit 2026-08-29
+  /// CRITICAL-1). The sweep used to write the claim (row FIRED, and for a
+  /// STOP the channel STOPPING) and only THEN call `queue.add`; a SIGKILL
+  /// between the two lost the action forever, because the next sweep reads
+  /// only ARMED rows. A FIRED row now means CLAIMED, and `dispatchedAt`
+  /// means HANDED TO THE QUEUE — a successful add or the actual queue job
+  /// can prove the handoff.
+  /// FIRED + null is therefore the recoverable state the dispatcher pass
+  /// re-adds (under the same deterministic job id, so a handoff that DID
+  /// land dedupes instead of running twice).
+  dispatchedAt          DateTime?
+  /// First acknowledged START handoff in this admission, even after its
+  /// original BullMQ job is replaced. Null means no handoff was observed.
+  firstStartDispatchAt  DateTime?
+  /// The BullMQ job id reserved for or acknowledged by this handoff.
+  dispatchJobId         String?
+  /// The STOP envelope committed with FIRED. Redis retries retain the admitted encoder and generation.
+  stopProviderEncodingId String?
+  stopAdmissionFenceVersion Int?
+  /// Distinguishes instances of a scheduled STOP requeued under its same Redis key.
+  stopDeliveryToken         String? @db.Uuid
+  /// No queue delivery remains for this schedule at the sampled legacy channel fence.
+  /// This observation does not identify which schedule originally admitted the channel.
+  legacyStopExhaustedFence Int?
+  /// Exact channel generation committed with a scheduled START and its airing.
+  startAdmissionFenceVersion Int?
+  note                  String?
+  error                 String?
+  /// Ledger #238: did the fired action actually land? Written by whoever
+  /// LEARNS the answer — the slate poll, the feeder session's own status
+  /// transitions, the stop confirmation, the dead-job handler — never by the
+  /// enqueue. FAILED is sticky: a later success must not un-fail a row.
+  outcome               LiveScheduleOutcome @default(PENDING)
+  outcomeAt             DateTime?
+  outcomeNote           String?
+  /// SC-02: green is allowed only for the current evidence contract. Null is
+  /// legacy/unverified and therefore amber even if an old row says DELIVERED.
+  outcomeEvidenceVersion Int?
+  outcomeEvidenceKind    LiveScheduleOutcomeEvidenceKind?
+  outcomeEvidenceAt      DateTime?
+  /// FEEDER_START / FEEDER_SWITCH: the session this row created. Provenance,
+  /// NOT a relation — deliberately no FK, so the feeder session can be
+  /// deleted (the DELETE route exists) without taking the schedule ledger's
+  /// history with it, and so the outcome writer can find its row by a single
+  /// reverse lookup instead of threading the id through the queue payload.
+  feederSessionId       String?             @db.Uuid
+  /// Row #240 — a FEEDER_SWITCH row's own outbox pair for the PRE-STAGE
+  /// (audit 2026-08-29 HIGH-3). `stagedAt` is the sweep's claim at
+  /// fireAt − lead (the row stays ARMED — staging is not firing);
+  /// `stageDispatchedAt` is written only after the stage job's `queue.add`
+  /// resolved, so a crash between the two is a claim with no handoff that the
+  /// dispatcher pass re-adds under the same deterministic job id — the same
+  /// shape `firedAt`/`dispatchedAt` give the fire itself. `readyAt` is a
+  /// write-once RECORD mirrored from the session when its staging completed;
+  /// the sweep's commit gate reads the SESSION, which is the live truth (a
+  /// takeover re-stages it). `switchSeamMs` is the measured seam, mirrored
+  /// from the session at its first push.
+  stagedAt              DateTime?
+  stageDispatchedAt     DateTime?
+  readyAt               DateTime?
+  switchSeamMs          Int?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@index([status, fireAt])
+  @@index([liveChannelId])
+  /// "Every row armed for this run" — the lazy bind pass reads it, and so
+  /// does anyone auditing which airing a refused row belonged to (row #241).
+  @@index([liveChannelRunId])
+  /// The dispatcher's scan: FIRED rows with no handoff stamp. FIRED rows
+  /// accumulate for the life of a channel, so the scan needs its own index
+  /// rather than riding [status, fireAt].
+  @@index([status, dispatchedAt])
+  @@index([feederSessionId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Row #330 — slate normalization + registration for the DIRECT route.
+/// A movie slate registered from the channel page is no longer handed to the
+/// provider as it is: the worker transcodes it to an MPEG-TS that matches
+/// the live ingest (measured 2026-09-12/13: MP4/MOV audio plays at half
+/// speed, mono/yuv422p/MKV pass every preflight and fail on air, a frame-rate
+/// mismatch plays fast and ends black). This row is the operator's view of
+/// that work — waiting for the input, converting, registering, ready, or the
+/// reason it failed. A scheduled (creation-time) slate keeps its own path on
+/// `LiveSchedule` and shares the worker's preparer, not this table.
+enum SlateNormalizationStatus {
+  /// The channel has no ingest reference yet; the promoter re-queues the row
+  /// once a heartbeat with stream attributes exists.
+  WAITING_FOR_INPUT
+  QUEUED
+  NORMALIZING
+  REGISTERING
+  READY
+  ERROR
+}
+
+model SlateNormalization {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                  String                   @id @default(uuid()) @db.Uuid
+  liveChannelId       String                   @db.Uuid
+  liveChannel         LiveChannel              @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  bitmovinAccountId   String                   @db.Uuid
+  /// The operator's content name (optional) — becomes the provider content's name.
+  name                String?
+  /// The source triple, exactly as the picker chose it (the credential is a REFERENCE).
+  credentialId        String                   @db.Uuid
+  bucket              String
+  sourceKey           String
+  status              SlateNormalizationStatus @default(QUEUED)
+  /// The ingest attributes the file was matched to (`SlateNormalizationTarget`), once known.
+  target              Json?
+  /// Why the row is where it is — the preparer's plain-English reason (localized by code in the panel).
+  note                String?
+  error               String?
+  /// The object the provider was pointed at: the source itself (as-is) or the normalized MPEG-TS.
+  registeredKey       String?
+  /// Its bucket when it is not the source's (the channel's S3-family output, #330 follow-up); null = `bucket`.
+  registeredBucket    String?
+  normalized          Boolean                  @default(false)
+  /// Provider content id once READY at the provider — what the schedule form needs.
+  insertableContentId String?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+
+  @@index([liveChannelId, status])
+  /// The promoter's scan: WAITING_FOR_INPUT rows across channels, oldest first.
+  @@index([status, updatedAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// One durable intent per idempotency key. Run ids are
+/// provenance rather than foreign keys: claims must survive historical run
+/// cleanup long enough to explain an ambiguous provider/process effect.
+model LiveEffectClaim {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                    String               @id @default(uuid()) @db.Uuid
+  liveChannelId         String               @db.Uuid
+  liveChannel           LiveChannel          @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  liveChannelRunId      String               @db.Uuid
+  scheduleId            String?              @db.Uuid
+  action                String
+  idempotencyKey        String               @unique
+  requestSha256         String?
+  providerResultId      String?
+  /// Analysis STOP is reserved at its independent provider boundary.
+  stopAnalysisSendId    String?
+  /// NULL marks a legacy STOP with no per-encoder send journal.
+  stopProtocolVersion   Int?
+  /// A pre-upgrade attempt failed before send and may have emitted CHANNEL_ERROR.
+  legacyStopErrorNotificationPossible Boolean @default(false)
+  stopSendEncodingIds   String[]             @default([])
+  /// Archived IDs outside the earlier confirmed STOP's target set. Null protocol still preserves legacy delivery provenance.
+  legacyUnsentStopIds   String[]             @default([])
+  /// Account-bound terminal GETs and the exact failed projection from the original owner.
+  stopOutcomeEvidence   Json?
+  providerEncodingId    String
+  targetId              String?
+  generation            Int
+  state                 LiveEffectClaimState @default(CLAIMED)
+  token                 String               @unique @db.Uuid
+  attempt               Int                  @default(1)
+  ownerId               String
+  expiresAt             DateTime
+  dispatchedAt          DateTime?
+  acknowledgedAt        DateTime?
+  failure               String?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  @@index([liveChannelId, state])
+  @@index([scheduleId])
+  @@index([state, expiresAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

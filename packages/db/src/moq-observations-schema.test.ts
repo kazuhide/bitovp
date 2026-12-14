@@ -1,13 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readPrismaSchema } from "../scripts/prisma-schema";
 
 describe("bounded MoQ history on the existing tenant-owned run", () => {
 	it("adds an empty backward-compatible JSON document without changing RLS ownership", () => {
-		const schema = readFileSync(
-			join(__dirname, "../prisma/schema.prisma"),
-			"utf8",
-		);
+		const schema = readPrismaSchema();
 		const run = schema.split("model LiveChannelRun {")[1]?.split("\n}")[0];
 		expect(run).toMatch(/moqObservations\s+Json\s+@default/);
 		const migration = readFileSync(

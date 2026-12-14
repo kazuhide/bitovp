@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readPrismaSchema } from "../scripts/prisma-schema";
 
-const schema = readFileSync(join(__dirname, "../prisma/schema.prisma"), "utf8");
+const schema = readPrismaSchema();
 const migration = join(
 	__dirname,
 	"../prisma/migrations/20261101000000_library_editing/migration.sql",

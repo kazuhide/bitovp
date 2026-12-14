@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	RESET_DELETES,
@@ -7,13 +5,14 @@ import {
 	RESET_PRESERVES,
 	RESET_SCOPED_DELETES,
 } from "@/lib/server/reset";
+import { readPrismaSchema } from "../../../../../packages/db/scripts/prisma-schema";
 
 /**
  * The reset's promise — "configuration survives" — is a claim about ROWS, and
  * every instrument we had asked about CALLS.
  *
  * review-265 130-B1: `AlertRule` is in RESET_KEEPS, and `AlertRule.liveChannel`
- * carries `onDelete: Cascade` (schema.prisma:418, from migration
+ * carries `onDelete: Cascade` (06-live-monitoring.prisma, from migration
  * 20260813070000). Step 13's `liveChannel.deleteMany({})` therefore destroyed
  * every channel-scoped alert rule — silently, in Postgres, with no
  * `alertRule.deleteMany` call anywhere in our code. `route.test.ts` asserts
@@ -37,10 +36,6 @@ import {
  * edge must be DECLARED in RESET_SCOPED_DELETES, which is what the dialog and
  * the audit row read.
  */
-const SCHEMA = join(
-	__dirname,
-	"../../../../../packages/db/prisma/schema.prisma",
-);
 
 type Edge = { from: string; field: string; to: string; action: string };
 
@@ -57,7 +52,7 @@ const clientKey = (model: string) =>
  * skipped; counting it would invert half the graph.
  */
 function relationEdges(): Edge[] {
-	const src = readFileSync(SCHEMA, "utf8");
+	const src = readPrismaSchema();
 	const edges: Edge[] = [];
 	let model: string | null = null;
 	for (const line of src.split("\n")) {

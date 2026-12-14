@@ -10,4 +10,4 @@ BITOVP_VOD_OPERATIONS_CHECK="$PWD/verification/lean/vod-operations/.lake/build/b
   python3 -B deploy/observability/tests/test_vod_grafana.py
 ```
 
-The fixture compares PostgreSQL results with Lean across time boundaries, fractional turnaround, an empty cohort, an invalid target, exact fractional priority and billing evidence including cancellation within one resolution. The authenticated Grafana probe executes all provisioned VOD targets. PostgreSQL scope and Live and archive compatibility are exercised by `deploy/observability/sql/test.sh`.
+The fixture compares PostgreSQL results with Lean across time boundaries, fractional turnaround, the exact test-label partition for VOD and linked checks, including unlabelled standalone checks, an empty cohort, an invalid target, exact fractional priority and billing evidence including cancellation within one resolution. The authenticated Grafana probe executes all provisioned VOD targets. PostgreSQL scope and Live and archive compatibility are exercised by `deploy/observability/sql/test.sh`.

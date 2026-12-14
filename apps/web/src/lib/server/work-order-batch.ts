@@ -36,7 +36,14 @@ export function workOrderScope(
 		organizationId,
 		actor,
 	}: Pick<AuthenticatedContext, "organizationId" | "actor">,
-	{ format, document, mapping, defaultTemplateId, aisaSelection }: BatchInput,
+	{
+		format,
+		document,
+		mapping,
+		defaultTemplateId,
+		aisaSelection,
+		testBatch,
+	}: BatchInput,
 ) {
 	return sha256({
 		organizationId,
@@ -46,6 +53,7 @@ export function workOrderScope(
 		mapping,
 		defaultTemplateId,
 		aisaSelection,
+		...(testBatch ? { testBatch } : {}),
 	});
 }
 

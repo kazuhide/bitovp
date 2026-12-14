@@ -107,6 +107,8 @@ export class WorkOrderImportError extends Error {
 		readonly code: string,
 		readonly row?: number,
 		readonly field?: string,
+		readonly duplicate?: { id: string; firstRow: number },
+		readonly orderCount?: number,
 	) {
 		super(code);
 	}
@@ -320,18 +322,13 @@ function parseOrder(
 	};
 }
 
-/** Profiles bind field names only. Incoming data never supplies executable rules or credentials. */
-export function importWorkOrders({
-	format,
-	document,
-	mapping,
-	defaultTemplateId,
-}: {
+type ImportInput = {
 	format: WorkOrderFormat;
 	document: string;
 	mapping?: WorkOrderMapping;
 	defaultTemplateId?: string;
-}): WorkOrder[] {
+};
+function selectOrderRows({ format, document, mapping }: ImportInput) {
 	if (new TextEncoder().encode(document).length > MAX_WORK_ORDER_BYTES)
 		throw new WorkOrderImportError("DOCUMENT_TOO_LARGE");
 	let parsed: DocumentValue;
@@ -353,15 +350,40 @@ export function importWorkOrders({
 				? "orders"
 				: "";
 	const profile = mapping ?? { version: 1, orders, fields: defaultFields };
-	const rows = select(parsed, profile.orders);
+	return { rows: select(parsed, profile.orders), profile };
+}
+
+/** Non-authoritative count for the file picker. Validation stays on the server. */
+export function workOrderRowCount(input: ImportInput) {
+	try {
+		return selectOrderRows(input).rows.length;
+	} catch {
+		return null;
+	}
+}
+
+/** Profiles bind field names only. Incoming data never supplies executable rules or credentials. */
+export function importWorkOrders(input: ImportInput): WorkOrder[] {
+	const { defaultTemplateId } = input;
+	const { rows, profile } = selectOrderRows(input);
 	if (rows.length === 0 || rows.length > MAX_WORK_ORDERS)
-		throw new WorkOrderImportError("ORDER_COUNT");
-	const ids = new Set<string>();
+		throw new WorkOrderImportError(
+			"ORDER_COUNT",
+			undefined,
+			undefined,
+			undefined,
+			rows.length,
+		);
+	const ids = new Map<string, number>();
 	return rows.map((raw, index) => {
 		const row = parseOrder(raw, profile, index + 1, defaultTemplateId);
-		if (ids.has(row.id))
-			throw new WorkOrderImportError("DUPLICATE_ORDER", index + 1, "id");
-		ids.add(row.id);
+		const firstRow = ids.get(row.id);
+		if (firstRow !== undefined)
+			throw new WorkOrderImportError("DUPLICATE_ORDER", index + 1, "id", {
+				id: row.id,
+				firstRow,
+			});
+		ids.set(row.id, index + 1);
 		return row;
 	});
 }

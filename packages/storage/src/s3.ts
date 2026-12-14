@@ -8,6 +8,7 @@ import {
 	GetBucketOwnershipControlsCommand,
 	GetBucketPolicyStatusCommand,
 	GetBucketVersioningCommand,
+	GetObjectAclCommand,
 	GetObjectCommand,
 	GetPublicAccessBlockCommand,
 	HeadObjectCommand,
@@ -801,6 +802,39 @@ export function createS3Browser(
 					})),
 				nextCursor: res.IsTruncated ? res.NextContinuationToken : undefined,
 			};
+		},
+
+		async readObjectAcl({ bucket, key, signal }) {
+			signal?.throwIfAborted();
+			const { Owner, Grants } = await client.send(
+				new GetObjectAclCommand({ Bucket: bucket, Key: key }),
+				signal ? { abortSignal: signal } : undefined,
+			);
+			if (!Grants?.length) return "UNKNOWN";
+			if (
+				Grants.some(
+					({ Grantee, Permission }) =>
+						Grantee?.Type === "Group" &&
+						Grantee.URI === "http://acs.amazonaws.com/groups/global/AllUsers" &&
+						(Permission === "READ" || Permission === "FULL_CONTROL"),
+				)
+			)
+				return "PUBLIC_READ";
+			if (
+				!Owner?.ID ||
+				Grants.some(({ Grantee, Permission }) => !Permission || !Grantee?.Type)
+			)
+				return "UNKNOWN";
+			return Grants.every(
+				({ Grantee, Permission }) =>
+					Grantee?.Type === "CanonicalUser" &&
+					Grantee.ID === Owner.ID &&
+					!Grantee.URI &&
+					!Grantee.EmailAddress &&
+					Permission === "FULL_CONTROL",
+			)
+				? "OWNER_ONLY"
+				: "OTHER_GRANTS";
 		},
 
 		async headObject(input: {

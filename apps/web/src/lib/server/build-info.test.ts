@@ -39,3 +39,16 @@ describe("this Web build's public information", () => {
 		});
 	});
 });
+
+it("publishes only exact previous revisions and numeric activation epochs", () => {
+	vi.stubEnv("BITOVP_COMMIT", "a".repeat(40));
+	vi.stubEnv("BITOVP_PREVIOUS_COMMIT", "b".repeat(40));
+	vi.stubEnv("BITOVP_DEPLOYED_AT", "1797231030");
+	expect(getWebBuildInfo()).toMatchObject({
+		previousCommit: "b".repeat(40),
+		deployedAt: new Date(1797231030000).toISOString(),
+	});
+	vi.stubEnv("BITOVP_PREVIOUS_COMMIT", "arbitrary");
+	vi.stubEnv("BITOVP_DEPLOYED_AT", "not an epoch");
+	expect(getWebBuildInfo()).toEqual({ version, commit: "a".repeat(40) });
+});

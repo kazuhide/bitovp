@@ -280,6 +280,12 @@ export type BucketCorsRule = {
 };
 
 export interface ObjectStorageBrowser {
+	/** Current object ACL only. This is not an assessment of bucket policies. */
+	readObjectAcl?(input: {
+		bucket: string;
+		key: string;
+		signal?: AbortSignal;
+	}): Promise<"OWNER_ONLY" | "PUBLIC_READ" | "OTHER_GRANTS" | "UNKNOWN">;
 	/** May throw UnsupportedBrowseError when the provider cannot enumerate. */
 	listBuckets(): Promise<string[]>;
 	listObjects(input: ListObjectsInput): Promise<ListObjectsResult>;

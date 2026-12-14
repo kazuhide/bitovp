@@ -1,8 +1,10 @@
 import {
 	deliverySpecMetaSchema,
 	fileQcDirectionSchema,
+	pinFileQcRangeSource,
 	qcProfileRulesSchema,
 	standardFileQcProfileSchema,
+	verificationRequestSha256,
 } from "@bitovp/core";
 import {
 	createFileQcJob,
@@ -18,6 +20,10 @@ import { UnsupportedBrowseError } from "@bitovp/storage";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+	operationsListPath,
+	parseOperationsFilter,
+} from "@/lib/operations-filter";
+import {
 	authorizeFileQcRequest,
 	FILE_QC_LIST_SELECT,
 	fileQcMetadataText,
@@ -29,6 +35,10 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import {
+	operationsAllowed,
+	operationsFileChecks,
+} from "@/lib/server/operations-filter";
 import { createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import {
 	fileQcBrowserForCredentialId,
@@ -78,6 +88,12 @@ const startSchema = z
 		presetId: z.uuid().optional(),
 		referenceQcJobId: z.uuid().optional(),
 		compareKnownIntakeFindings: z.boolean().optional(),
+		fromInspectionId: z.uuid().optional(),
+		checkVersionOnly: z.literal(true).optional(),
+		expectedVersionDigest: z
+			.string()
+			.regex(/^[a-f0-9]{64}$/u)
+			.optional(),
 		requestKey: z.uuid().optional(),
 	})
 	.refine(
@@ -114,9 +130,20 @@ const startSchema = z
 		},
 	)
 	.refine(
-		({ mode, presetId, standardProfile, qcProfileId, referenceQcJobId }) =>
+		({
+			mode,
+			presetId,
+			standardProfile,
+			qcProfileId,
+			referenceQcJobId,
+			fromInspectionId,
+		}) =>
 			mode !== "FAST_STRUCTURAL" ||
-			(!presetId && !standardProfile && !qcProfileId && !referenceQcJobId),
+			(!presetId &&
+				!standardProfile &&
+				!qcProfileId &&
+				!referenceQcJobId &&
+				!fromInspectionId),
 		{
 			message:
 				"Structural inspection does not accept QC profiles, delivery presets or references",
@@ -141,7 +168,16 @@ export async function GET(req: Request) {
 		);
 		if (!parsed.success) return validationError(parsed.error);
 		const { limit, cursor, ...filters } = parsed.data;
-		let where: Prisma.FileQcJobWhereInput = filters;
+		const scope = parseOperationsFilter(new URL(req.url).searchParams);
+		if (scope === null || (scope && operationsListPath(scope) !== "/qc/files"))
+			return jsonError(400, "Invalid dashboard selection");
+		if (scope && !operationsAllowed(auth.tenant.organizationId))
+			return jsonError(403, "Dashboard organization unavailable");
+		const base: Prisma.FileQcJobWhereInput =
+			scope?.ops === "qc"
+				? { AND: [filters, operationsFileChecks(prisma, scope)] }
+				: filters;
+		let where: Prisma.FileQcJobWhereInput = base;
 		if (cursor) {
 			const boundary = await prisma.fileQcJob.findUnique({
 				where: { id: cursor },
@@ -149,7 +185,7 @@ export async function GET(req: Request) {
 			});
 			if (!boundary) return jsonError(404, "File QC cursor not found");
 			where = {
-				...filters,
+				...base,
 				OR: [
 					{ createdAt: { lt: boundary.createdAt } },
 					{ createdAt: boundary.createdAt, id: { lt: cursor } },
@@ -165,9 +201,25 @@ export async function GET(req: Request) {
 		const page = rows.slice(0, limit);
 		return NextResponse.json(
 			{
-				items: page.map((row) =>
-					publicFileQcListItem(row, auth.canReadPublicationStorage),
-				),
+				items: page.map((row) => {
+					const item = publicFileQcListItem(
+						row,
+						auth.canReadPublicationStorage,
+					);
+					// Match the verdict projected by bitovp_monitor_vod.file_qc
+					// for every drill-down, including an unfiltered QC cohort.
+					if (
+						scope &&
+						!(
+							row.status === "FINISHED" &&
+							row.finishedAt &&
+							row.finishedAt >= row.createdAt
+						)
+					) {
+						return { ...item, verdict: null };
+					}
+					return item;
+				}),
 				nextCursor: rows.length > limit ? page.at(-1)?.id : undefined,
 			},
 			{ headers: { "Cache-Control": "no-store" } },
@@ -202,6 +254,7 @@ export async function POST(req: Request) {
 			referenceQcJobId,
 			compareKnownIntakeFindings,
 			requestKey,
+			fromInspectionId,
 		} = parsed.data;
 		const preset = presetId
 			? await ctx.prisma.preset.findFirst({
@@ -315,6 +368,69 @@ export async function POST(req: Request) {
 				422,
 				"Storage cannot bind this file to an object version",
 			);
+		}
+		if (parsed.data.checkVersionOnly || parsed.data.expectedVersionDigest) {
+			const digest = verificationRequestSha256({
+				organizationId: tenant.organizationId,
+				credentialId,
+				namespaceId,
+				bucket,
+				objectKey,
+				sourceIdentity,
+			});
+			if (parsed.data.checkVersionOnly) {
+				const { versionId, generation } = sourceIdentity;
+				return NextResponse.json(
+					{
+						digest,
+						version:
+							generation ??
+							(versionId && versionId !== "null" ? versionId : null),
+					},
+					{ headers: { "Cache-Control": "no-store" } },
+				);
+			}
+			if (parsed.data.expectedVersionDigest !== digest)
+				return jsonError(409, "File QC source changed after the version check");
+		}
+		if (fromInspectionId) {
+			// A structure-to-full transition must bind the same source. A
+			// changed key or version requires an explicit fresh selection.
+			const previous = await ctx.prisma.fileQcJob.findUnique({
+				where: {
+					id: fromInspectionId,
+					organizationId: tenant.organizationId,
+					mode: "FAST_STRUCTURAL",
+					status: "FINISHED",
+					credentialId,
+					namespaceId,
+					bucket,
+					objectKey,
+				},
+				select: { sourceIdentity: true },
+			});
+			let matches = false;
+			try {
+				const retained =
+					previous && parseFileQcSourceIdentity(previous.sourceIdentity);
+				const prior =
+					retained && !retained.generation && pinFileQcRangeSource(retained);
+				const current =
+					!sourceIdentity.generation && pinFileQcRangeSource(sourceIdentity);
+				matches =
+					!!prior &&
+					!!current &&
+					prior.size === current.size &&
+					prior.versionId === current.versionId &&
+					prior.etag === current.etag;
+			} catch {
+				// A retained malformed identity cannot prove continuity.
+			}
+			if (!matches)
+				return jsonError(
+					409,
+					"The selected file no longer matches the inspection",
+				);
 		}
 		const { job, replayed } = await createFileQcJob(ctx.prisma, {
 			direction,

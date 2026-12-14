@@ -3,6 +3,7 @@
 import { useT } from "@/lib/i18n/context";
 import { BandingPanels } from "../[id]/banding-panel";
 import { FrameComparison } from "../[id]/frame-comparison";
+import { MetricEvidence, vmafSample } from "../[id]/metric-evidence";
 import { AnalysisChartLayout } from "../analysis-chart-layout";
 import { QualityMetricTabs } from "../quality-metric-tabs";
 import type { VmafJobDetail } from "../vmaf-shared";
@@ -18,7 +19,16 @@ export function ReportFrameComparison({
 	series,
 	shownSeries,
 }: {
-	jobs: Pick<VmafJobDetail, "id" | "mode" | "reference" | "subsample">[];
+	jobs: Pick<
+		VmafJobDetail,
+		| "id"
+		| "mode"
+		| "reference"
+		| "subsample"
+		| "execution"
+		| "totalUnits"
+		| "results"
+	>[];
 	series: CompareSeries[];
 	shownSeries: CompareSeries[];
 }) {
@@ -103,38 +113,49 @@ export function ReportFrameComparison({
 				) : undefined
 			}
 			vmaf={
-				<FrameComparison
-					results={results}
-					fps={commonClock ? fps : undefined}
-					mode="VOD"
-					labels={labels}
-					initialIds={[first?.key ?? "", second?.key ?? ""]}
-					unavailableReason={
-						available.length > 0 && !commonClock
-							? t("qc.previewReportsClock")
-							: undefined
-					}
-					renderChart={(selection) => (
-						<AnalysisChartLayout
-							frames={
-								<>
-									<h2 className="font-medium text-sm text-zinc-200">
-										{t("qc.perFrame")}
-										<span className="ml-2 font-normal text-xs text-zinc-500">
-											{t("uiX.downsampledSeries", {
-												shown: shownSeries.length,
-												total: series.length,
-											})}
-										</span>
-									</h2>
-									<CompareFrameChart series={shownSeries} {...selection} />
-								</>
-							}
-							distribution={distribution}
-							ladder={ladder}
-						/>
-					)}
-				/>
+				<div className="min-w-0 space-y-3">
+					<MetricEvidence
+						metric="VMAF"
+						results={shownSeries.map(({ jobId, result }) =>
+							vmafSample(
+								result,
+								jobs.find((item) => item.id === jobId),
+							),
+						)}
+					/>
+					<FrameComparison
+						results={results}
+						fps={commonClock ? fps : undefined}
+						mode="VOD"
+						labels={labels}
+						initialIds={[first?.key ?? "", second?.key ?? ""]}
+						unavailableReason={
+							available.length > 0 && !commonClock
+								? t("qc.previewReportsClock")
+								: undefined
+						}
+						renderChart={(selection) => (
+							<AnalysisChartLayout
+								frames={
+									<>
+										<h2 className="font-medium text-sm text-zinc-200">
+											{t("qc.perFrame")}
+											<span className="ml-2 font-normal text-xs text-zinc-500">
+												{t("uiX.downsampledSeries", {
+													shown: shownSeries.length,
+													total: series.length,
+												})}
+											</span>
+										</h2>
+										<CompareFrameChart series={shownSeries} {...selection} />
+									</>
+								}
+								distribution={distribution}
+								ladder={ladder}
+							/>
+						)}
+					/>
+				</div>
 			}
 		/>
 	);

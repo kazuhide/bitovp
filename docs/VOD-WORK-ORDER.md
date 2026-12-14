@@ -65,6 +65,12 @@ For a template with separate video, audio, and sidecars, map each template sourc
 
 Set BITOVP_WORK_ORDER_ALLOWED_REGIONS on the web process to a comma-separated list of provider region codes, such as AWS_AP_NORTHEAST_1. The intake checks the effective encoding and fallback regions, including Cloud Connect's internal region. With an allowlist, AUTO and unresolved regions are blocked. PUBLIC_READ destinations are blocked on intake. Preview and submit each re-evaluate the template and organization policy.
 
+Select the test label when preparing a new trial batch to identify it on the operations dashboard. Changing the label starts a different batch and can incur another charge. Reuse the original selection to resume. Existing template labels are retained.
+
+For outputs that accept an ACL, intake fills an omitted grant with PRIVATE on the launched copy. It checks the compiled destinations, including mirrors, reports and AISA, before issuing a launch digest. The template is unchanged. Transports such as Azure and SFTP manage access externally. Set BITOVP_WORK_ORDER_REQUIRE_PRIVATE_ACL=1 on the web process to also block those transports. These checks apply to individual and bulk intake.
+
+Operators can open a completed work order job to inspect the current object ACLs for up to 24 fixed filenames on supported S3-compatible connections. The application requires read access to the object ACL. Missing permissions, changed credentials, dynamically generated segments and unsupported storage cannot establish a private result. Bucket policy and public reachability are outside this check. The read does not change grants.
+
 Encoding estimates use a declared source duration and modeled job factors, including the input format and bitrate bands, explicit supported output dimensions and codec presets, and pass count. For example, a template with video width unset leaves the total unknown when the width cannot be derived. A supplied contract unit rate converts the estimate to USD. AISA scenarios use either the contractual seven-minute addend per input minute or the published AISA usage rate with the entered remaining allowance. The scenarios represent the whole imported batch repeated at the entered monthly frequency. Compatible progressive S3 destinations can be proposed for existing delivery mirror support. Savings cover repeated encoding units for an identical processing layout.
 
 [Bitmovin encoding calculation methodology](https://legal.bitmovin.com/legal/emcm) · [Bitmovin public prices](https://bitmovin.com/pricing/)

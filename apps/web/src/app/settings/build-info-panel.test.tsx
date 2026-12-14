@@ -1,5 +1,5 @@
-import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { LOCALES, messagesFor, translate } from "@/lib/i18n";
 import { renderLocalized } from "@/test/render";
 import { BuildInfoPanel } from "./build-info-panel";
@@ -45,5 +45,55 @@ describe("Settings Web build information", () => {
 			expect(screen.getByText("0.1.0")).toBeInTheDocument();
 			expect(document.querySelector("time")).toBeNull();
 		});
+	}
+});
+
+it("separates the current deployment, an unavailable check and a weekly rebuild of a different revision", async () => {
+	const value = {
+		head_sha: "a".repeat(40),
+		head_branch: "main",
+		status: "completed",
+		conclusion: "success",
+		id: 42,
+		updated_at: "2026-12-13T01:02:03Z",
+	};
+	const fetch = vi
+		.spyOn(globalThis, "fetch")
+		.mockImplementation(async (url) => {
+			const actual = String(url).includes("ci.yml");
+			const weekly = String(url).includes("ffmpeg-source-build");
+			return Response.json({
+				workflow_runs: [
+					{
+						...value,
+						head_sha: actual ? value.head_sha : "c".repeat(40),
+						conclusion: weekly ? "failure" : "success",
+					},
+				],
+			});
+		});
+	try {
+		renderLocalized(
+			<BuildInfoPanel
+				version="1"
+				commit={value.head_sha}
+				previousCommit={"b".repeat(40)}
+				deployedAt="2026-12-14T01:00:00.000Z"
+			/>,
+			"ja",
+		);
+		expect(screen.getByText("2026-12-14 01:00:00 UTC")).toBeVisible();
+		expect(screen.getByText("前回配備からの差分")).toHaveAttribute(
+			"href",
+			expect.stringContaining("compare/"),
+		);
+		expect(fetch).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: /公開 GitHub/ }));
+		expect(await screen.findByText("失敗")).toBeVisible();
+		expect(screen.getByText("成功")).toBeVisible();
+		expect(screen.getByText("未確認")).toBeVisible();
+		expect(screen.getByText(/別コミット/)).toBeVisible();
+	} finally {
+		fetch.mockRestore();
 	}
 });

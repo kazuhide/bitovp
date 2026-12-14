@@ -38,8 +38,23 @@ def probe():
     assert data["meta"]["provisioned"] and data["dashboard"]["uid"] == UID
     assert api("/api/dashboards/uid/bitovp-live")["meta"]["provisioned"]
 
+    links = []
+    for panel in data["dashboard"]["panels"]:
+        cfg = panel["fieldConfig"]
+        links.extend(cfg["defaults"].get("links", []))
+        for rule in cfg.get("overrides", []):
+            for prop in rule["properties"]:
+                if prop["id"] == "links":
+                    links.extend(prop["value"])
+    assert len(links) == 12
+    for link in links:
+        assert link["url"].startswith("https://web.example.org/console/vod/jobs?ops=")
+        assert "opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}" in link["url"]
+    print("Verified 12 provisioned bitovp links with the deployment's fixed web origin and dashboard filters.")
+
     def target(query):
         sql = query["rawSql"].replace('${account:sqlstring}', f"'{ACCOUNT}'").replace('${slaSeconds:sqlstring}', "'900'")
+        sql = sql.replace('${testJobs:sqlstring}', "'all'")
         reply = api("/api/ds/query", {"queries": [{**query, "rawSql": sql}], "from": START, "to": END})
         result = reply["results"][query["refId"]]
         assert not result.get("error") and isinstance(result["frames"], list), result

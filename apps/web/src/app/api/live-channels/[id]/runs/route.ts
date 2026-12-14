@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, routeError } from "@/lib/server/http";
+import { latestRunReceipts } from "@/lib/server/live-receipt-times";
 import { publicMoqListErrors } from "@/lib/server/moq-public-history";
+import { operationsAllowed } from "@/lib/server/operations-filter";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -46,7 +48,26 @@ export async function GET(_req: Request, { params }: RouteParams) {
 				createdAt: true,
 			},
 		});
-		const runs = await publicMoqListErrors(ctx.prisma, "run", storedRuns);
+		const history = await publicMoqListErrors(ctx.prisma, "run", storedRuns);
+		const receipts = operationsAllowed(ctx.tenant?.organizationId)
+			? await latestRunReceipts(
+					ctx.prisma,
+					id,
+					history
+						.filter(
+							(run) =>
+								run.endedAt &&
+								(run.status === "STOPPED" || run.status === "ERROR"),
+						)
+						.map((run) => run.id),
+				)
+			: undefined;
+		const runs = receipts
+			? history.map((run) => ({
+					...run,
+					lastReceiptAt: receipts.get(run.id) ?? null,
+				}))
+			: history;
 		return NextResponse.json(
 			{
 				runs: aisaLiveAccessAllowed(ctx.tenant)

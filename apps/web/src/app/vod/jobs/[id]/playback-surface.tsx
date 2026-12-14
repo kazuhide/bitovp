@@ -158,6 +158,8 @@ export type PlaybackSurfaceProps = {
 	onTimeChange?: (time: number | null) => void;
 	/** Active video's intrinsic display dimensions after metadata is available. */
 	onVideoGeometry?: (value: VideoPreviewGeometry | null) => void;
+	/** Distinguish a failed file from a player still awaiting metadata. */
+	onFilePreviewFailed?: (failed: boolean) => void;
 	/** Optional shared controls; decoding and cleanup remain owned by this surface. */
 	onControl?: (control: PlaybackControl | null) => void;
 	controls?: boolean;
@@ -213,6 +215,7 @@ function PlaybackAttempt({
 	sceneAnalysisRevisionId,
 	onTimeChange,
 	onVideoGeometry,
+	onFilePreviewFailed,
 	onControl,
 	controls = true,
 	onRetry,
@@ -264,6 +267,9 @@ function PlaybackAttempt({
 			? dimensionSample.value
 			: null;
 	const filePreview = isLibraryFileKind(kind);
+	useEffect(() => {
+		onFilePreviewFailed?.(filePreview && !!playbackError);
+	}, [filePreview, playbackError, onFilePreviewFailed]);
 	const hasSubjectBoxes = useMemo(
 		() =>
 			sceneAnalysis?.scenes.some((scene) =>
@@ -1359,7 +1365,11 @@ function PlaybackAttempt({
 									? aisa.overlayHint
 									: canConfirmFraming
 										? aisa.unconfirmedOverlayHint
-										: aisa.adaptiveOverlayHint
+										: !filePreview
+											? aisa.adaptiveOverlayHint
+											: playbackError
+												? aisa.previewFailed
+												: aisa.geometryPending
 								: t("library.subjectOverlayHint")}
 						</p>
 					)}

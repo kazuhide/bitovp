@@ -42,6 +42,7 @@ const inputSchema = z.strictObject({
 	mapping: workOrderMappingSchema.optional(),
 	defaultTemplateId: z.uuid().optional(),
 	seed: z.string().regex(/^[a-f0-9]{32}$/u),
+	testBatch: z.literal(true).optional(),
 	aisaSelection: z.enum(["OFF", "FLAGGED", "ALL"]),
 });
 const previewSchema = inputSchema.extend({
@@ -206,6 +207,7 @@ export async function POST(req: Request) {
 			input.seed,
 			input.aisaSelection,
 			regions,
+			input.testBatch,
 		);
 		if (submit) {
 			const prepared = result.prepared[0];
@@ -268,6 +270,8 @@ export async function POST(req: Request) {
 					code: error.code,
 					row: error.row,
 					field: error.field,
+					duplicate: error.duplicate,
+					orderCount: error.orderCount,
 				},
 			);
 		return routeError(error);

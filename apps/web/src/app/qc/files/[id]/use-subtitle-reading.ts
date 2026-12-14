@@ -9,18 +9,24 @@ type ReadingResult = {
 	measures: Awaited<ReturnType<typeof measureTrack>>;
 };
 
-export function useSubtitleReading(base: SubtitleTrack | null) {
+export function useSubtitleReading(
+	base: SubtitleTrack | null,
+	scope: string | null,
+) {
 	const [choice, setChoice] = useState<{
-		source: Cues;
+		scope: string;
 		policy: ReadingPolicy;
 	}>();
 	const [result, setResult] = useState<ReadingResult>();
-	const policy = base && choice?.source === base.cues ? choice.policy : null;
-	const source = policy ? choice?.source : undefined;
+	// Settings belong to this review. Only the measurements belong to a file.
+	const policy = base && choice?.scope === scope ? choice.policy : null;
+	const source = policy ? base?.cues : undefined;
+	useEffect(() => {
+		setChoice((current) => (current?.scope === scope ? current : undefined));
+	}, [scope]);
 
 	useEffect(() => {
 		if (!source) {
-			setChoice(undefined);
 			setResult(undefined);
 			return;
 		}
@@ -47,7 +53,7 @@ export function useSubtitleReading(base: SubtitleTrack | null) {
 			pending,
 			unavailable,
 			choose: (policy: ReadingPolicy | null) =>
-				setChoice(base && policy ? { source: base.cues, policy } : undefined),
+				setChoice(scope && base && policy ? { scope, policy } : undefined),
 		},
 	};
 }

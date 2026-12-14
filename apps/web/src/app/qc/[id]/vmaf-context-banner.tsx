@@ -136,9 +136,8 @@ export function VmafContextBanner({
 		return null;
 	}
 
-	// The tallest rendition stands in for the comparison's terms: every rung was scored
-	// against the same source, so one upscale factor per report would be misleading —
-	// this names the BEST case, and the per-row heights are in the table below.
+	// Only the caller can establish a common reference height across results.
+	// Where known, the tallest rendition gives the smallest upscale factor.
 	const tallest = results.reduce<VmafResultDetail | undefined>(
 		(best, r) =>
 			(r.renditionRef.height ?? 0) > (best?.renditionRef.height ?? 0)

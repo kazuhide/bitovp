@@ -33,6 +33,8 @@ export const listQuery = z.object({
 const catalogSummary = z.object({
 	duration: z.number().finite().positive(),
 	sceneCount: z.number().int().min(0).max(5000),
+	analysisVersion: z.string().min(1).max(128).optional(),
+	hasSubjectBoxes: z.boolean().optional(),
 });
 
 const catalogLinksSchema = z
@@ -289,7 +291,10 @@ export async function listContents(
         SELECT c.id, c.title, c.description, c.tags, c.locale, c.revision, c.archived, c."updatedAt", a.summary AS "analysisSummary"
         FROM "Content" c LEFT JOIN "ContentRevision" r ON r."contentId" = c.id AND r.revision = c.revision
         LEFT JOIN LATERAL (
-          SELECT jsonb_build_object('duration', document->'duration', 'sceneCount', jsonb_array_length(document->'scenes'), 'start', document->'scenes'->0->'startInSeconds', 'end', document->'scenes'->0->'endInSeconds') AS summary
+          SELECT jsonb_build_object('duration', document->'duration', 'sceneCount', jsonb_array_length(document->'scenes'), 'start', document->'scenes'->0->'startInSeconds', 'end', document->'scenes'->0->'endInSeconds',
+            'analysisVersion', "providerVersion",
+            'hasSubjectBoxes', jsonb_path_exists(document, '$.scenes[*].shots[*].mainSubjects[*] ? (@.box2d.type() == "array" && @.box2d.size() == 4)')
+          ) AS summary
           FROM "SceneAnalysisRevision" WHERE "sourceId" = r."sourceId" AND locale = c.locale
           ORDER BY "createdAt" DESC, id DESC LIMIT 1
         ) a ON true
@@ -324,6 +329,8 @@ export async function listContents(
 								? {
 										duration: summary.data.duration,
 										sceneCount: summary.data.sceneCount,
+										analysisVersion: summary.data.analysisVersion,
+										hasSubjectBoxes: summary.data.hasSubjectBoxes,
 									}
 								: {}),
 						},

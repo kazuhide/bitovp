@@ -27,6 +27,7 @@ import { SubtitleLane } from "./subtitle-lane";
 import { SubtitleReview } from "./subtitle-review";
 import type { SubtitleFile } from "./subtitle-track";
 
+const level = { INFO: 0, WARN: 1, ERROR: 2, FATAL: 3 };
 const markerColor = {
 	INFO: "bg-zinc-400",
 	WARN: "bg-amber-300",
@@ -55,37 +56,90 @@ const Markers = memo(function Markers({
 		return [{ item, interval }];
 	});
 	if (!events.length) return null;
+	// Merge overlapping, half-open intervals. Adjacent events remain separate.
+	const groups: { from: number; to: number; events: typeof events }[] = [];
+	for (const event of events.sort(
+		(a, b) => a.interval.from - b.interval.from,
+	)) {
+		const group = groups.at(-1);
+		if (group && event.interval.from < group.to) {
+			group.events.push(event);
+			group.to = Math.max(group.to, event.interval.to);
+		} else groups.push({ ...event.interval, events: [event] });
+	}
+	const group = groups.find(
+		(g) =>
+			g.events.length > 1 && g.events.some((e) => e.item.id === selected?.id),
+	);
 	return (
-		<div className="relative mt-2 h-8 rounded bg-zinc-800">
-			{events.map(({ item, interval }) => {
-				const left = position(Math.max(domain.from, interval.from), domain);
-				const right = position(Math.min(domain.to, interval.to), domain);
-				const title = t("fileQc.studio.marker", {
-					name: findingLabel(item, labelsByRule),
-					time: clock(interval.from),
-				});
-				const current = selected?.id === item.id;
-				return (
-					<button
-						type="button"
-						key={item.id}
-						aria-label={title}
-						title={title}
-						aria-pressed={current}
-						className="absolute inset-y-0 min-w-1 cursor-pointer py-1.5 focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-emerald-400 aria-pressed:z-10"
-						style={{
-							left: `${Math.min(left, 99.5)}%`,
-							width: `${right - left}%`,
-						}}
-						onClick={() => select(item)}
-					>
-						<span
-							className={`block size-full rounded-sm ${markerColor[item.severity]} ${item.ignoredByRegion ? "opacity-40" : ""} ${current ? "ring-2 ring-zinc-50 ring-offset-1 ring-offset-zinc-950" : "opacity-80 hover:opacity-100"}`}
-						/>
-					</button>
-				);
-			})}
-		</div>
+		<>
+			<div className="relative mt-2 h-8 rounded bg-zinc-800">
+				{groups.map(({ from, to, events }) => {
+					const first = events[0];
+					if (!first) return null;
+					const left = position(Math.max(domain.from, from), domain);
+					const right = position(Math.min(domain.to, to), domain);
+					const count = events.length;
+					const current = events.findIndex((e) => e.item.id === selected?.id);
+					const name =
+						count > 1
+							? t("fileQc.workflow.group", { count })
+							: findingLabel(first.item, labelsByRule);
+					const title = t("fileQc.studio.marker", { name, time: clock(from) });
+					const worst = events.reduce((a, b) =>
+						level[a.item.severity] >= level[b.item.severity] ? a : b,
+					);
+					return (
+						<button
+							type="button"
+							key={first.item.id}
+							aria-label={title}
+							title={title}
+							aria-pressed={current >= 0}
+							className="absolute inset-y-0 min-w-1 cursor-pointer py-1.5 focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-emerald-400 aria-pressed:z-10"
+							style={{
+								left: `${Math.min(left, 99.5)}%`,
+								width: `${right - left}%`,
+							}}
+							onClick={() =>
+								select((events[(current + 1) % count] ?? first).item)
+							}
+						>
+							<span
+								className={`block size-full rounded-sm ${markerColor[worst.item.severity]} ${events.every((e) => e.item.ignoredByRegion) ? "opacity-40" : ""} ${current >= 0 ? "ring-2 ring-zinc-50 ring-offset-1 ring-offset-zinc-950" : "opacity-80 hover:opacity-100"}`}
+							/>
+							{count > 1 ? (
+								<span
+									style={left > 50 ? { right: 0 } : { left: 0 }}
+									className="absolute top-1/2 min-w-5 -translate-y-1/2 rounded bg-zinc-950 px-1 font-semibold text-xs text-zinc-50 ring-1 ring-zinc-400"
+								>
+									{count}
+								</span>
+							) : null}
+						</button>
+					);
+				})}
+			</div>
+			{group ? (
+				<div className="relative z-10 mt-2 flex max-h-28 flex-wrap items-center gap-2 overflow-auto p-1">
+					<span className="text-xs text-zinc-300">
+						{t("fileQc.workflow.group", { count: group.events.length })}
+					</span>
+					{group.events.map(({ item, interval }) => (
+						<button
+							key={item.id}
+							type="button"
+							aria-pressed={selected?.id === item.id}
+							onClick={() => select(item)}
+							className="wrap-anywhere rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-200 tabular-nums focus-visible:outline-2 focus-visible:outline-emerald-400 aria-pressed:border-emerald-400 aria-pressed:bg-emerald-950"
+						>
+							{findingLabel(item, labelsByRule)} · {clock(interval.from)} –{" "}
+							{clock(interval.to)}
+						</button>
+					))}
+				</div>
+			) : null}
+		</>
 	);
 });
 

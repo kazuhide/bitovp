@@ -37,6 +37,11 @@ VALUES (gen_random_uuid(),'00000000-0000-4000-8000-000000000002','Foreign job',
 INSERT INTO public."Credential"(id,"organizationId",label,provider,"encryptedSecret","updatedAt")
 SELECT gen_random_uuid(), id, 'VOD fixture', 'AWS_S3', 'fixture', now() FROM public."Organization";
 
+-- Label exactly one measured job and one of its QC requests. The label
+-- itself, other labels and job names must never leave the VOD view.
+UPDATE public."EncodingJob" SET labels=ARRAY['test', 'never-export']
+WHERE name='Private job' AND "createdAt" = '2025-01-01 00:05';
+
 WITH checks(direction, status, verdict, finished) AS (VALUES
   ('INTAKE','FINISHED','PASS','2025-01-01 00:07'),
   ('INTAKE','FINISHED','FAIL','2025-01-01 00:08'),
@@ -47,9 +52,12 @@ WITH checks(direction, status, verdict, finished) AS (VALUES
   ('OUTPUT','FINISHED','FAIL',NULL),
   ('OUTPUT','FINISHED','FAIL','2025-01-01 00:00')
 )
-INSERT INTO public."FileQcJob"(id,"organizationId",direction,status,verdict,"credentialId","requestHash",
+INSERT INTO public."FileQcJob"(id,"organizationId","encodingJobId",direction,status,verdict,"credentialId","requestHash",
         "namespaceId",bucket,"objectKey","profileSnapshot","createdAt","finishedAt","updatedAt")
-SELECT gen_random_uuid(),c."organizationId",direction::public."FileQcDirection",status::public."FileQcStatus",
+SELECT gen_random_uuid(),c."organizationId",
+       CASE WHEN verdict='PASS' AND direction='INTAKE' THEN (SELECT j.id FROM public."EncodingJob" j
+                                    WHERE j."organizationId"=c."organizationId" AND 'test'=ANY(j.labels)) END,
+       direction::public."FileQcDirection",status::public."FileQcStatus",
        verdict::public."FileQcVerdict",c.id,repeat('a',64),'fixture','fixture','stored/private.mxf',
        '{}','2025-01-01 00:01',finished::timestamp,now()
 FROM checks CROSS JOIN public."Credential" c WHERE c.label='VOD fixture';

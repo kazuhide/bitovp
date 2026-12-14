@@ -1447,7 +1447,7 @@ describe("JobDetail — inline playback preview", () => {
 		expect(
 			screen.queryByRole("button", { name: "Import analysis" }),
 		).toBeNull();
-		await user.click(screen.getByText(/1.00–9.00s/));
+		await user.click(screen.getByText(/00:00:01.000–00:00:09.000/));
 		const video = view.container.querySelector("video");
 		if (!video) throw new Error("Missing shared video");
 		Object.defineProperty(video, "readyState", {

@@ -6,7 +6,7 @@ import {
 	remediationLoudnessRecipeSchema,
 	remediationRecipeSchema,
 } from "@bitovp/core";
-import type { RemediationStatus } from "@bitovp/db";
+import type { FileQcJob, RemediationStatus } from "@bitovp/db";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
@@ -25,6 +25,11 @@ type RemediationJob = {
 	status: RemediationStatus;
 	dstKey: string;
 	outputQcJobId: string | null;
+	verification?: {
+		verdict: NonNullable<FileQcJob["verdict"]>;
+		findings: number;
+		loudness: { stream: number; centiLufs: number }[];
+	};
 	createdAt: string;
 	finishedAt: string | null;
 	error: string | null;
@@ -451,6 +456,12 @@ export function FileQcRemediationPanel({
 				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
 					{jobs.map((job) => {
 						const running = active(job.status);
+						const checkFailure = job.status === "ERROR" && !!job.outputQcJobId;
+						// Older responses can include PASS before reconciliation commits.
+						const result =
+							job.status !== "FINISHED" && job.verification?.verdict === "PASS"
+								? undefined
+								: job.verification;
 						const cancellation = running && cancelRequested.has(job.id);
 						const code =
 							job.error &&
@@ -474,7 +485,13 @@ export function FileQcRemediationPanel({
 															: "neutral"
 												}
 											>
-												{t(`fileQc.remediation.status.${job.status}`)}
+												{checkFailure
+													? t(
+															result
+																? "fileQc.workflow.notPassed"
+																: "fileQc.workflow.unconfirmed",
+														)
+													: t(`fileQc.remediation.status.${job.status}`)}
 											</Badge>
 											{cancellation ? (
 												<Badge tone="warn">{t("fileQc.cancelPending")}</Badge>
@@ -498,6 +515,23 @@ export function FileQcRemediationPanel({
 										</Button>
 									) : null}
 								</div>
+								{result ? (
+									<p className="flex flex-wrap gap-x-3 text-sm text-zinc-200 tabular-nums">
+										<span>{t("fileQc.workflow.generated")}</span>
+										{result.loudness.map(({ stream, centiLufs }) => (
+											<span key={stream}>
+												{t("fileQc.workflow.audio", { stream })} ·{" "}
+												{(centiLufs / 100).toFixed(2)} LUFS
+											</span>
+										))}
+										<span>
+											{t("fileQc.workflow.rechecked", {
+												verdict: t(`fileQc.verdict.${result.verdict}`),
+												count: result.findings,
+											})}
+										</span>
+									</p>
+								) : null}
 								{job.outputQcJobId ? (
 									<Link
 										href={`/qc/files/${job.outputQcJobId}`}
@@ -506,7 +540,7 @@ export function FileQcRemediationPanel({
 										{t("fileQc.remediation.verification")}
 									</Link>
 								) : null}
-								{job.status === "ERROR" ? (
+								{job.status === "ERROR" && !checkFailure ? (
 									<p className="text-red-300 text-xs">
 										{t("fileQc.remediation.failed")}{" "}
 										{code ? <code>{code}</code> : null}

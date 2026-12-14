@@ -385,3 +385,7 @@ Preserve the dev data directory and the disabled units for recovery. Remove the
 dev hostname's published route and corresponding DNS record at the tunnel
 provider. Verify that the dev hostname no longer resolves and that both
 production URLs still respond.
+
+### Web deployment information
+
+The native Web overlay records the deployment start as a Unix epoch in BITOVP_DEPLOYED_AT and the predecessor SHA in BITOVP_PREVIOUS_COMMIT. The values follow the overlay during a rollback. Installations without these optional values show the current commit alone. Updating the installed native deployment helper is a separate host operation. Settings queries the public upstream workflows only when a user requests them and displays the weekly build revision independently.

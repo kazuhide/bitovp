@@ -86,7 +86,7 @@ if [[ "$vod_enabled" == true ]]; then
     -f /sql/grant-vod-reader.sql </dev/null >/dev/null
   psql_admin -f /sql/vod-fixture.sql </dev/null
   python3 -B "$root/deploy/observability/tests/test_vod_dashboard_sql.py" "$postgres"
-  dashboard_mounts+=(-v "$root/deploy/observability/vod-dashboards:/var/lib/bitovp/dashboards/vod:ro")
+  python3 -B "$root/deploy/observability/render-vod.py" https://web.example.org/console/ > "$state/dashboards/vod/bitovp-vod-ops.json"
   anonymous=false
   export BITOVP_GRAFANA_LAYOUT_FIXTURE_USER="$grafana_fixture_user"
   export BITOVP_GRAFANA_LAYOUT_FIXTURE_PASSWORD="$grafana_fixture_password"

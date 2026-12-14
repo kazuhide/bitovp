@@ -13,7 +13,12 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import {
+	type FileQcDetail,
+	reportLocation,
+} from "@/app/qc/files/file-qc-shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -22,6 +27,7 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useRoleAccess } from "@/lib/auth/use-role-access";
+import { useSession } from "@/lib/auth/use-session";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { prefixCrumbs } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
@@ -135,7 +141,123 @@ function BucketOwnerOffer({
 	);
 }
 
-export function StorageClient() {
+type BrowserPosition = {
+	credentialId: string;
+	bucket: string;
+	prefix: string;
+	query: string;
+	ext: string;
+	jobId: string;
+	inputId?: string;
+};
+type Continuation = { id: string; output: boolean };
+export function StorageClient({
+	continuation,
+}: {
+	continuation?: Continuation;
+}) {
+	const { t } = useT();
+	const session = useSession();
+	const actor =
+		session.isSuccess &&
+		session.data?.authenticated &&
+		!session.data.isImpersonating
+			? session.data
+			: undefined;
+	const org =
+		actor?.organizationId ??
+		(actor?.mode === "password" || actor?.mode === "none"
+			? "00000000-0000-4000-8000-000000000001"
+			: undefined);
+	const canStart = useRoleAccess("OPERATOR");
+	const enabled = useQcVmafEnabled();
+	const request =
+		continuation && enabled && canStart && org ? continuation : undefined;
+	const scope = JSON.stringify([
+		org,
+		actor?.effectiveUserId,
+		actor?.actorUserId,
+	]);
+	const resume = useQuery({
+		queryKey: ["file-qc-continuation", scope, request?.id],
+		queryFn: () => apiFetch<FileQcDetail>(`/api/file-qc/jobs/${request?.id}`),
+		enabled: !!request,
+		retry: false,
+		gcTime: 0,
+		refetchOnWindowFocus: false,
+	});
+	const saved = useQueryClient().getQueryData<BrowserPosition>([
+		"file-qc-storage-return",
+		scope,
+	]);
+	if (continuation && (session.isPending || (request && resume.isPending)))
+		return <p role="status">{t("common.loading")}</p>;
+	const job =
+		request && resume.isSuccess && resume.data?.id === request.id
+			? resume.data
+			: undefined;
+	const target = job && reportLocation(job, org);
+	if (
+		continuation &&
+		(!job ||
+			!target ||
+			(continuation.output &&
+				(job.direction !== "INTAKE" || job.mode === "FAST_STRUCTURAL")))
+	) {
+		return (
+			<p role="alert">
+				{t("fileQc.workflow.unavailable")}{" "}
+				<Link href="/storage" className="text-emerald-300 underline">
+					{t("storage.title")}
+				</Link>
+			</p>
+		);
+	}
+	const restore =
+		job &&
+		target &&
+		saved &&
+		(request?.output
+			? saved.inputId === job.id
+			: saved.jobId === job.id &&
+				saved.credentialId === target.credentialId &&
+				saved.bucket === target.bucket);
+	const position =
+		job && target
+			? restore
+				? saved
+				: {
+						...target,
+						jobId: job.id,
+						prefix: target.objectKey.slice(
+							0,
+							target.objectKey.lastIndexOf("/") + 1,
+						),
+						query: "",
+						ext: "",
+					}
+			: org && enabled && canStart
+				? saved
+				: undefined;
+	return (
+		<StorageBrowser
+			key={JSON.stringify([scope, request])}
+			scope={org ? scope : undefined}
+			initial={position}
+			reference={request?.output ? job : undefined}
+		/>
+	);
+}
+
+function StorageBrowser({
+	scope,
+	initial,
+	reference,
+}: {
+	scope?: string;
+	initial?: BrowserPosition;
+	reference?: FileQcDetail;
+}) {
 	const { t } = useT();
 	const errorText = useStorageErrorText();
 	/**
@@ -150,7 +272,7 @@ export function StorageClient() {
 	 */
 
 	const queryClient = useQueryClient();
-	const [credentialId, setCredentialId] = useState("");
+	const [credentialId, setCredentialId] = useState(initial?.credentialId ?? "");
 	const [denied, setDenied] = useState<DeniedBuckets>(NO_DENIALS);
 	/**
 	 * The answer to "then which of my credentials DOES open this?" (#144).
@@ -176,9 +298,9 @@ export function StorageClient() {
 	 */
 	const deniedBuckets =
 		denied.credentialId === credentialId ? denied.buckets : EMPTY_BUCKETS;
-	const [bucket, setBucket] = useState("");
+	const [bucket, setBucket] = useState(initial?.bucket ?? "");
 	const [bucketInput, setBucketInput] = useState("");
-	const [prefix, setPrefix] = useState("");
+	const [prefix, setPrefix] = useState(initial?.prefix ?? "");
 	const [selection, setSelection] = useState<StorageSelection>({});
 	// The object currently being ffprobed; null closes the dialog. Carries the
 	// page's credential/bucket context, so inspection never re-asks for either.
@@ -187,10 +309,10 @@ export function StorageClient() {
 	const qcTrigger = useRef<HTMLButtonElement>(null);
 	const canStartFileQc = useRoleAccess("OPERATOR");
 	const qcEnabled = useQcVmafEnabled();
-	const [queryInput, setQueryInput] = useState("");
-	const [extInput, setExtInput] = useState("");
-	const [search, setSearch] = useState("");
-	const [ext, setExt] = useState("");
+	const [queryInput, setQueryInput] = useState(initial?.query ?? "");
+	const [extInput, setExtInput] = useState(initial?.ext ?? "");
+	const [search, setSearch] = useState(initial?.query ?? "");
+	const [ext, setExt] = useState(initial?.ext ?? "");
 	const searching = search !== "" || ext !== "";
 
 	useEffect(() => {
@@ -213,7 +335,7 @@ export function StorageClient() {
 			apiFetch<{ buckets: string[] }>(
 				`/api/credentials/${credentialId}/storage/buckets`,
 			),
-		enabled: credentialId !== "",
+		enabled: !!credential,
 		retry: false,
 		staleTime: 60_000,
 	});
@@ -242,7 +364,7 @@ export function StorageClient() {
 		},
 		initialPageParam: "",
 		getNextPageParam: (last) => last.nextCursor ?? null,
-		enabled: credentialId !== "" && bucket !== "",
+		enabled: !!credential && bucket !== "",
 		retry: false,
 	});
 
@@ -394,6 +516,23 @@ export function StorageClient() {
 						{t("ui.namedBucketPrefixShortcutsOfferedAsOne")}
 					</HelpOverlay>
 				</div>
+				{reference ? (
+					<div className="mt-3 flex flex-wrap gap-3 text-sm text-zinc-200">
+						<span>{t("fileQc.chooseOutputCopy")}</span>
+						<Link
+							className="wrap-anywhere text-emerald-300 underline"
+							href={`/qc/files/${reference.id}`}
+						>
+							{t("fileQc.reference")} · {reference.bucket}/{reference.objectKey}{" "}
+							· {reference.id.slice(0, 8)}
+						</Link>
+					</div>
+				) : null}
+				{initial && credentialId && credentials.isSuccess && !credential ? (
+					<p role="alert" className="text-amber-300 text-sm">
+						{t("fileQc.workflow.unavailable")}
+					</p>
+				) : null}
 			</header>
 
 			<div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr]">
@@ -561,7 +700,7 @@ export function StorageClient() {
 				</div>
 
 				<div className="min-w-0 space-y-4">
-					{bucket ? (
+					{bucket && credential ? (
 						<>
 							<nav
 								aria-label={t("storage.prefixBreadcrumb")}
@@ -587,9 +726,17 @@ export function StorageClient() {
 									</span>
 								))}
 								<Button
-									variant="secondary"
+									variant="ghost"
 									size="sm"
 									className="ml-auto"
+									disabled={objects.isFetching}
+									onClick={() => objects.refetch()}
+								>
+									{t("fileQc.workflow.refreshFolder")}
+								</Button>
+								<Button
+									variant="secondary"
+									size="sm"
 									onClick={() =>
 										setSelection((prev) => ({
 											...prev,
@@ -731,6 +878,24 @@ export function StorageClient() {
 			{qcEnabled ? (
 				<FileQcStartDialog
 					target={qcTarget}
+					reference={reference}
+					onStarted={(jobId) => {
+						// The tab-local query cache expires naturally. No credentials,
+						// keys or search terms enter browser history or persistent storage.
+						if (scope)
+							queryClient.setQueryData<BrowserPosition>(
+								["file-qc-storage-return", scope],
+								{
+									jobId,
+									inputId: reference?.id,
+									credentialId,
+									bucket,
+									prefix,
+									query: queryInput,
+									ext: extInput,
+								},
+							);
+					}}
 					supportsFastStructural={
 						credential?.provider === "AWS_S3" ||
 						credential?.provider === "GENERIC_S3"

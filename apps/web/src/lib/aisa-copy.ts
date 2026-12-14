@@ -25,6 +25,10 @@ export const aisaCopy = {
 		openRegion: "Clear of sampled boxes",
 		noFrames: "No eligible rectangle samples.",
 		sampleHint: "Crop and placement suggestions describe the sampled frame.",
+		previewFailed:
+			"Preview unavailable. Check the file’s storage location and access, or select another matching preview.",
+		noFile:
+			"Rectangle overlays and crops need a matching MP4 or WebM. There is no file preview for this source.",
 		geometryPending:
 			"Play a preview to load its dimensions for crop suggestions.",
 		geometryUnconfirmed:
@@ -86,6 +90,10 @@ export const aisaCopy = {
 		openRegion: "観測矩形と重ならない領域",
 		noFrames: "候補にできる矩形サンプルがありません。",
 		sampleHint: "クロップと配置案はサンプルフレームに対応します。",
+		previewFailed:
+			"映像を取得できません。保存先と読み取り権限を確認するか、同じ画角の別の映像を選んでください。",
+		noFile:
+			"矩形表示とクロップには同じ画角の MP4 または WebM が必要です。この素材に対応するファイルがありません。",
 		geometryPending:
 			"再生プレビューで映像サイズを取得するとクロップ候補を表示します。",
 		geometryUnconfirmed:

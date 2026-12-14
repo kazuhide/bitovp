@@ -2008,6 +2008,8 @@ export const en = {
 		signedInAs: "{name} · {role}",
 		brand: "bitovp",
 		tagline: "encoding console",
+		sectionQuality: "Quality control",
+		fileQc: "File QC",
 		sectionPlatform: "Platform",
 		sectionLibrary: "Library",
 		sectionSystem: "System",
@@ -3207,6 +3209,45 @@ export const en = {
 		language: "Language",
 	},
 	fileQc: {
+		workflow: {
+			savedReview: "Saved · {name} · {status}",
+			openVideo: "Check a video in Storage",
+			openWav: "Check WAV on this device",
+			readingOff: "Readability not checked",
+			exportScope: "All {count} findings · {reviewed} reviewed",
+			open: "{count} still open",
+			openLoaded: "{count} open in loaded findings",
+			group: "{count} overlapping findings",
+			checkVersion: "Check object version",
+			noVersion:
+				"No stable version. Interval playback and matching of intentional intervals are unavailable.",
+			versionFailed:
+				"Could not verify the version. Check the file and storage access.",
+			versionHint:
+				"Interval playback requires a versioned H.264 MP4 in S3. Matching intentional intervals requires a versioned, byte-identical copy.",
+			unversioned:
+				"No object version ID. Interval playback and intentional interval matching are unavailable for this report.",
+			strictHint:
+				"Choose the strict full profile to compare approved intervals.",
+			intentionalHint:
+				"The selected version has no eligible approved intervals.",
+			unavailable:
+				"Could not restore the report or storage location. Select the file again.",
+			changed:
+				"Could not confirm the inspected file and settings. Reopen the folder and check the current version.",
+			runFull: "Run full QC on this file",
+			folder: "Open the same folder",
+			refreshFolder: "Refresh listing",
+			video: "Video {stream}",
+			audio: "Audio {stream}",
+			area: "Active area · Video {stream} · {count} observations · {unknown} unknown · {samples} crop samples",
+			qualityMissing:
+				"The profile requires a perceptual measurement. Compare the original and output in VMAF Lab. This report remains unchanged.",
+			notPassed: "Verification did not pass",
+			unconfirmed: "Verification incomplete or unmatched",
+			generated: "Output file created",
+			rechecked: "Verification QC · {verdict} · {count} findings",
+		},
 		compare: {
 			toggle: "Compare with input",
 			input: "Input",
@@ -3419,6 +3460,8 @@ export const en = {
 		},
 		studio: {
 			rule: {
+				VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE:
+					"Missing perceptual quality results",
 				VIDEO_FREEZE: "Frozen picture",
 				VIDEO_BLACK: "Black frames",
 				VIDEO_TELECINE_CANDIDATE: "Possible telecine",
@@ -3501,7 +3544,7 @@ export const en = {
 			no: "Unverified",
 			sampleFormat: "PCM format",
 			differences: "Unverified only",
-			download: "Download inspection JSON",
+			download: "Save track references as JSON",
 			issue: {
 				container: "Unsupported WAVE structure or ds64 header.",
 				truncated: "Incomplete file or inconsistent chunk lengths.",
@@ -4670,6 +4713,11 @@ export const en = {
 		poll: "Poll history",
 	},
 	heartbeatLog: {
+		showLocal: "UTC · Show local time",
+		showUtc: "Local · Show UTC",
+		openRun: "Open broadcast #{n} in Grafana",
+		connectionOnly: "Continuous video playback was not measured.",
+		longRange: "Zoom to 3 hours or less for playback analytics.",
 		openGrafana: "Open in Grafana",
 		title: "Heartbeat log",
 		summary: "Push receipts and separate Poll history by run",
@@ -4682,7 +4730,7 @@ export const en = {
 		noEvents: "The encoder has reported no events for this run.",
 		export: "Export JSON (admin)",
 		summaryLine:
-			"Heartbeat · {samples} samples · observed input {connectedMinutes} min · {warnings} warning/error events",
+			"Heartbeat · {samples} samples · observed input {connectedSeconds} s · fresh manifest {outputSeconds} s · {warnings} warning/error events",
 		rowsPruned: "samples pruned before the summary",
 		time: "Time",
 		ingest: "Input",
@@ -5514,6 +5562,25 @@ export const en = {
 		addRaw: "Add raw ID3 tag",
 	},
 	vodSupplements: {
+		opSubmitted: "Submitted",
+		opFinished: "Completed",
+		opTerminal: "Submitted and ended in Finished, Error or QC failed",
+		opPriority: "Completed at submitted priority {value}",
+		opUnspecified: "Unspecified",
+		opAll: "Includes jobs labelled test",
+		opOnly: "Only jobs labelled test",
+		opExclude: "Excludes jobs labelled test",
+		opIntake: "File QC intake",
+		opOutput: "File QC output",
+		opGate: "VMAF gate",
+		opAllChecks: "All checks",
+		opObserved: "With verdict",
+		opMissing: "Without verdict",
+		opStandAlone: "Standalone checks have no VOD label.",
+		opClear: "Clear dashboard filters",
+		opNoChecks: "No checks match this selection.",
+		opFailed:
+			"Check that this organization's dashboard and permissions are configured.",
 		captionOutputs: "Caption conversion and output",
 		addCaptionOutput: "Add caption output",
 		scte35Triggers: "SCTE-35 triggers",
@@ -8991,6 +9058,9 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
+		reArmCost:
+			"Re-encoding {bucket}/{key} with {preset} starts another job and may incur additional charges.",
+		reArmDisabled: "This rule is disabled.",
 		deleteConfirm:
 			"Delete watch folder “{name}” and its history? Linked jobs will lose the upload record needed for retries, QC overrides and full-reference VMAF.",
 

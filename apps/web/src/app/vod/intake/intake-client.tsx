@@ -1,13 +1,18 @@
 "use client";
 
-import { MAX_WORK_ORDER_BYTES } from "@bitovp/core/work-order";
+import {
+	MAX_WORK_ORDER_BYTES,
+	workOrderMappingSchema,
+	workOrderRowCount,
+} from "@bitovp/core/work-order";
 import { useQuery } from "@tanstack/react-query";
 import { FileUp } from "lucide-react";
 import Link from "next/link";
 import {
-	type FormEvent,
 	useCallback,
+	useDeferredValue,
 	useEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -47,13 +52,15 @@ type ActiveReview = WorkOrderReviewedBatch & {
 
 const submissionScope = ["vod", "work-order"] as const;
 
-function formatError(error: unknown, copy: IntakeCopy) {
+function formatError(error: unknown, copy: IntakeCopy, mapped = false) {
 	if (!(error instanceof ApiError)) return copy.error;
 	const details = error.details as {
 		code?: string;
 		row?: number;
 		field?: string;
 		errors?: unknown;
+		duplicate?: { id: string; firstRow: number };
+		orderCount?: number;
 	} | null;
 	if (details?.code === WORK_ORDER_PREVIEW_CHANGED)
 		return Array.isArray(details.errors) &&
@@ -62,6 +69,21 @@ function formatError(error: unknown, copy: IntakeCopy) {
 			: copy.previewChanged;
 	if (details?.code === WORK_ORDER_RECEIPT_PENDING) return copy.receiptPending;
 	if (details?.code === WORK_ORDER_RECEIPT_STORAGE) return copy.receiptStorage;
+	if (details?.code === "DUPLICATE_ORDER" && details.duplicate)
+		return (
+			copy.duplicate +
+			" · " +
+			details.duplicate.id +
+			" (" +
+			details.duplicate.firstRow +
+			", " +
+			details.row +
+			")"
+		);
+	if (details?.code === "INVALID_FIELD" && details.field === "templateId")
+		return `#${details.row} · ${copy.templateIssue}`;
+	if (mapped && details?.code === "ORDER_COUNT" && details.orderCount === 0)
+		return copy.checkMapping;
 	const cause =
 		details?.code && Object.hasOwn(copy.security, details.code)
 			? copy.security[details.code]
@@ -83,7 +105,47 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		useState<WorkOrderPreviewRequest["format"]>("XML");
 	const [text, setText] = useState("");
 	const [selectedTemplate, setSelectedTemplate] = useState("");
-	const [mapping, setMapping] = useState("");
+	const [filename, setFilename] = useState("");
+	const [profiles, setProfiles] = useState({ XML: "", JSON: "" });
+	const [savedProfiles, setSavedProfiles] = useState({ XML: "", JSON: "" });
+	const mapping = profiles[format];
+	const otherFormat = format === "XML" ? "JSON" : "XML";
+	function setMapping(value: string) {
+		clearPreview();
+		setProfiles((prev) => ({ ...prev, [format]: value }));
+		if (!value.trim() && mapping.trim())
+			setSavedProfiles((prev) => ({ ...prev, [format]: mapping }));
+	}
+	const deferredDocument = useDeferredValue(text);
+	const summary = useMemo(() => {
+		if (!deferredDocument.trim()) return null;
+		try {
+			const profile = mapping.trim()
+				? workOrderMappingSchema.parse(JSON.parse(mapping))
+				: undefined;
+			return workOrderRowCount({
+				format,
+				document: deferredDocument,
+				mapping: profile,
+			});
+		} catch {
+			return null;
+		}
+	}, [deferredDocument, format, mapping]);
+	const [invalid, setInvalid] = useState<string>();
+	const [mappingOpen, setMappingOpen] = useState(false);
+	function focusIssue(field: string) {
+		if (field === "intake-mapping") setMappingOpen(true);
+		if (field === "intake-rate")
+			document.getElementById("intake-pricing")?.setAttribute("open", "");
+		setInvalid(field);
+	}
+
+	function description(id: string) {
+		return invalid === id
+			? { "aria-invalid": true, "aria-describedby": "intake-problem" }
+			: {};
+	}
 	const [selection, setSelection] =
 		useState<WorkOrderPreviewRequest["aisaSelection"]>("FLAGGED");
 	const [pricing, setPricing] = useState<WorkOrderPreviewRequest["pricing"]>({
@@ -91,6 +153,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		aisaBilling: "CONTRACT",
 		paygAisaAllowanceMinutes: 0,
 	});
+	const [testBatch, setTestBatch] = useState(false);
 	const [rate, setRate] = useState("");
 	const [reviewed, setReviewed] = useState<ActiveReview>();
 	const [working, setWorking] = useState<string>();
@@ -109,6 +172,9 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
+	useEffect(() => {
+		if (invalid && error && !working) document.getElementById(invalid)?.focus();
+	}, [invalid, error, working]);
 
 	const revokeInspection = useCallback((error?: ApiError) => {
 		revision.current++;
@@ -174,6 +240,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		currentReview.current = undefined;
 		setReviewed(undefined);
 		setRecoveredJobs([]);
+		setInvalid(undefined);
 		setError(undefined);
 	}
 
@@ -182,6 +249,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		cancelFileRead();
 		clearPreview();
 		setText("");
+		setFilename("");
 		if (file.size > MAX_WORK_ORDER_BYTES) {
 			setError(copy.security.DOCUMENT_TOO_LARGE);
 			return;
@@ -195,6 +263,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			);
 			if (fileRead.current !== generation) return;
 			setText(content);
+			setFilename(file.name);
 			setFormat(content.trimStart().startsWith("<") ? "XML" : "JSON");
 		} catch {
 			if (fileRead.current === generation) setError(copy.error);
@@ -206,8 +275,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		}
 	}
 
-	async function preview(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
+	async function preview(activeMapping: string) {
 		if (
 			inFlight.current ||
 			fileRead.current !== undefined ||
@@ -220,13 +288,17 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			enteredRate !== undefined &&
 			(!Number.isFinite(enteredRate) || enteredRate < 0 || enteredRate > 100)
 		) {
+			focusIssue("intake-rate");
 			setError(copy.contractRateInvalid);
 			return;
 		}
 		let profile: WorkOrderPreviewRequest["mapping"];
 		try {
-			profile = mapping.trim() ? JSON.parse(mapping) : undefined;
+			profile = activeMapping.trim()
+				? workOrderMappingSchema.parse(JSON.parse(activeMapping))
+				: undefined;
 		} catch {
+			focusIssue("intake-mapping");
 			setError(copy.mappingError);
 			return;
 		}
@@ -241,6 +313,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 			mapping: profile,
 			defaultTemplateId: selectedTemplate || undefined,
 			aisaSelection: selection,
+			...(testBatch ? { testBatch: true as const } : {}),
 		};
 		try {
 			const { identity, headers, beforeSend: verifySession } = authorize();
@@ -309,7 +382,28 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 		} catch (error) {
 			if (reportWorkOrderRevocation(scopeKey, error)) return;
 			if (generation !== revision.current) return;
-			setError(formatError(error, copy));
+			if (error instanceof ApiError) {
+				const details = error.details as {
+					field?: string;
+					orderCount?: number;
+					code?: string;
+				} | null;
+				if (details?.field === "templateId") focusIssue("intake-template");
+				else if (
+					details?.code === "ORDER_COUNT" &&
+					details.orderCount === 0 &&
+					activeMapping.trim()
+				)
+					focusIssue("intake-mapping");
+				else if (
+					details?.field ||
+					details?.code === "ORDER_COUNT" ||
+					details?.code === "INVALID_JSON" ||
+					details?.code === "INVALID_XML"
+				)
+					focusIssue("intake-text");
+			}
+			setError(formatError(error, copy, !!activeMapping.trim()));
 		} finally {
 			if (generation === revision.current) {
 				inFlight.current = false;
@@ -416,13 +510,18 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 					{t("jobs.importWorkOrders")}
 				</h1>
 			</header>
-			<form onSubmit={preview}>
+			<form
+				onSubmit={(event) => {
+					event.preventDefault();
+					void preview(mapping);
+				}}
+			>
 				<fieldset disabled={disabled} className="space-y-5">
 					<section className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
 						<div className="space-y-3 rounded-lg border border-zinc-700 bg-zinc-900/65 p-4">
 							{/* biome-ignore lint/a11y/noStaticElementInteractions: The native file input below gives the same operation by keyboard. */}
 							<div
-								className="rounded-md border border-zinc-600 border-dashed p-3 focus-within:border-emerald-400"
+								className="relative rounded-md border border-zinc-600 border-dashed p-3 focus-within:border-emerald-400"
 								onDragOver={(event) => event.preventDefault()}
 								onDrop={(event) => {
 									event.preventDefault();
@@ -431,13 +530,16 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 							>
 								<label
 									htmlFor="intake-file"
-									className="mb-2 flex items-center gap-2 font-medium text-sm"
+									className="mb-2 flex cursor-pointer items-center gap-2 font-medium text-sm"
 								>
 									<FileUp aria-hidden="true" className="h-4 w-4" />
 									{copy.file}
 								</label>
 								<Input
 									id="intake-file"
+									className={
+										filename ? "sr-only h-px w-px border-0 p-0" : undefined
+									}
 									type="file"
 									accept=".xml,.json,text/xml,application/xml,application/json"
 									aria-describedby="intake-file-limit"
@@ -452,6 +554,23 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 								>
 									{copy.fileLimit}
 								</p>
+								<p
+									aria-live="polite"
+									className="mt-1 break-all text-sm text-emerald-300"
+								>
+									{filename && (
+										<>
+											{copy.loaded} · {filename} ·{" "}
+										</>
+									)}
+									{text.trim() && format}
+									{summary !== null && text === deferredDocument && (
+										<>
+											{" "}
+											· {summary} {copy.rows}
+										</>
+									)}
+								</p>
 							</div>
 							<label
 								htmlFor="intake-text"
@@ -461,6 +580,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 							</label>
 							<Textarea
 								id="intake-text"
+								{...description("intake-text")}
 								rows={9}
 								value={text}
 								className="w-full resize-y font-mono text-xs"
@@ -468,7 +588,12 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 								onChange={(event) => {
 									cancelFileRead();
 									clearPreview();
-									setText(event.target.value);
+									const value = event.target.value;
+									setText(value);
+									setFilename("");
+									const first = value.trimStart()[0];
+									if (first === "<") setFormat("XML");
+									else if (first === "{" || first === "[") setFormat("JSON");
 								}}
 							/>
 						</div>
@@ -498,6 +623,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 								<span>{copy.template}</span>
 								<SelectNative
 									id="intake-template"
+									{...description("intake-template")}
 									value={selectedTemplate}
 									className="w-full"
 									onChange={(event) => {
@@ -543,7 +669,56 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 									<option value="OFF">{copy.off}</option>
 								</SelectNative>
 							</label>
-							<details className="space-y-2 rounded-lg border border-zinc-700 p-3">
+							<div className="flex flex-wrap items-center gap-2 text-sm">
+								<span
+									className={
+										mapping.trim() ? "text-amber-300" : "text-zinc-300"
+									}
+								>
+									{mapping.trim() ? copy.profileActive : copy.noProfile} ·{" "}
+									{format}
+								</span>
+								{mapping.trim() ? (
+									<button
+										type="button"
+										className="underline"
+										onClick={() => {
+											setMapping("");
+											if (invalid === "intake-mapping") void preview("");
+										}}
+									>
+										{invalid === "intake-mapping"
+											? copy.retryStandard
+											: copy.resetMapping}
+									</button>
+								) : (
+									<>
+										{savedProfiles[format] && (
+											<button
+												type="button"
+												className="underline"
+												onClick={() => setMapping(savedProfiles[format])}
+											>
+												{copy.restoreMapping}
+											</button>
+										)}
+										{profiles[otherFormat].trim() && (
+											<button
+												type="button"
+												className="underline"
+												onClick={() => setMapping(profiles[otherFormat])}
+											>
+												{copy.usePrevious} · {otherFormat}
+											</button>
+										)}
+									</>
+								)}
+							</div>
+							<details
+								open={mappingOpen}
+								onToggle={(event) => setMappingOpen(event.currentTarget.open)}
+								className="space-y-2 rounded-lg border border-zinc-700 p-3"
+							>
 								<summary className="cursor-pointer font-medium text-sm">
 									{copy.mapping}
 								</summary>
@@ -555,22 +730,27 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 								</label>
 								<Textarea
 									id="intake-mapping"
+									{...description("intake-mapping")}
 									aria-label={copy.mapping}
 									className="w-full resize-y font-mono text-xs"
 									rows={6}
 									maxLength={48 * 1024}
 									value={mapping}
 									onChange={(event) => {
-										clearPreview();
 										setMapping(event.target.value);
 									}}
 								/>
 							</details>
 						</div>
 					</section>
-					<details className="rounded-lg border border-zinc-700 px-4 py-3">
+					<details
+						id="intake-pricing"
+						className="rounded-lg border border-zinc-700 px-4 py-3"
+					>
 						<summary className="cursor-pointer font-medium text-sm">
-							{copy.pricing}
+							{copy.pricing} · {pricing.monthlyRepeats} × ·{" "}
+							{pricing.aisaBilling === "PAYG" ? copy.payg : copy.contract}{" "}
+							{rate && ` · $${rate}`}
 						</summary>
 						<div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 							<label htmlFor="intake-repeats" className="space-y-1 text-sm">
@@ -596,6 +776,7 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 								<span>{copy.contractRate}</span>
 								<Input
 									id="intake-rate"
+									{...description("intake-rate")}
 									className="w-full"
 									inputMode="decimal"
 									placeholder={copy.rateOptional}
@@ -646,6 +827,25 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 							)}
 						</div>
 					</details>
+					<label className="flex items-start gap-2 text-sm">
+						<input
+							type="checkbox"
+							className="mt-1"
+							checked={testBatch}
+							onChange={(e) => {
+								clearPreview();
+								setTestBatch(e.target.checked);
+							}}
+						/>
+						<span>
+							{copy.testBatch}
+							{testBatch && (
+								<span className="block text-xs text-amber-300">
+									{copy.testNote}
+								</span>
+							)}
+						</span>
+					</label>
 					<Button
 						type="submit"
 						disabled={readingFile || !scopeKey || !text.trim()}
@@ -659,7 +859,22 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 					role="alert"
 					className="rounded-md border border-red-800 bg-red-950/50 px-3 py-2 text-sm text-red-200"
 				>
-					{error}
+					<span id="intake-problem">{error}</span>
+					{invalid && (
+						<button
+							type="button"
+							className="ml-3 underline"
+							onClick={() => {
+								focusIssue(invalid);
+								const el = document.getElementById(invalid);
+								if (el?.closest("details"))
+									el.closest("details")?.setAttribute("open", "");
+								el?.focus();
+							}}
+						>
+							{copy.locate}
+						</button>
+					)}
 				</p>
 			)}
 			{scopeKey && !reviewed && recoveredJobs.length > 0 && (

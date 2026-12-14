@@ -4,8 +4,8 @@ import { FileText } from "lucide-react";
 import Link from "next/link";
 import { useT } from "@/lib/i18n/context";
 import { type LibrarySceneHit, librarySceneHref } from "@/lib/library-scenes";
+import { markerTime } from "./analysis-time";
 import { CatalogThumbnail } from "./catalog-thumbnail";
-import { libraryTimeLabel } from "./library-view-preference";
 
 export function LibrarySceneResults({ items }: { items: LibrarySceneHit[] }) {
 	const { t } = useT();
@@ -39,15 +39,15 @@ export function LibrarySceneResults({ items }: { items: LibrarySceneHit[] }) {
 						<div className="min-w-0 flex-1 space-y-1">
 							<h2 className="break-words font-medium text-sm text-zinc-100 group-hover:text-emerald-400">
 								{hit.title.trim() ||
-									`${t("library.scenes")} · ${libraryTimeLabel(hit.startInSeconds)}`}
+									`${t("library.scenes")} · ${markerTime(hit.startInSeconds)}`}
 							</h2>
 							<p className="line-clamp-2 break-words text-sm text-zinc-400">
 								{hit.summary}
 							</p>
 							<div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-400">
 								<span className="tabular-nums">
-									{libraryTimeLabel(hit.startInSeconds)}–
-									{libraryTimeLabel(hit.endInSeconds)}
+									{markerTime(hit.startInSeconds)}–
+									{markerTime(hit.endInSeconds)}
 								</span>
 								<span className="break-words">{hit.contentTitle}</span>
 								<span>{hit.locale}</span>

@@ -16,7 +16,7 @@ import { SettingsAreas } from "./settings-areas";
 beforeEach(() => getWebBuildInfo.mockReset());
 
 describe("Settings page build-info boundary", () => {
-	it("is request-time dynamic and places the panel after SettingsAreas with only allowed props", () => {
+	it("is request-time dynamic and places the panel before SettingsAreas with only allowed props", () => {
 		getWebBuildInfo.mockReturnValue({
 			version: "0.1.0",
 			commit: "a".repeat(40),
@@ -25,10 +25,10 @@ describe("Settings page build-info boundary", () => {
 		expect(dynamic).toBe("force-dynamic");
 		const children = SettingsPage().props.children;
 		expect(children).toHaveLength(3);
-		expect(children[0].type).toBe(SettingsAreas);
-		expect(children[1].type).toBe(PlatformRedisMemory);
-		expect(children[2].type).toBe(BuildInfoPanel);
-		expect(children[2].props).toEqual({
+		expect(children[1].type).toBe(SettingsAreas);
+		expect(children[2].type).toBe(PlatformRedisMemory);
+		expect(children[0].type).toBe(BuildInfoPanel);
+		expect(children[0].props).toEqual({
 			version: "0.1.0",
 			commit: "a".repeat(40),
 		});
@@ -44,7 +44,7 @@ describe("Settings page build-info boundary", () => {
 				version: "0.1.0",
 				commit: "b".repeat(40),
 			});
-		expect(SettingsPage().props.children[2].props.commit).toBeNull();
-		expect(SettingsPage().props.children[2].props.commit).toBe("b".repeat(40));
+		expect(SettingsPage().props.children[0].props.commit).toBeNull();
+		expect(SettingsPage().props.children[0].props.commit).toBe("b".repeat(40));
 	});
 });

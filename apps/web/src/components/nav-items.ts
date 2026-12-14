@@ -1,6 +1,7 @@
 import type { UserRole } from "@bitovp/db";
 import {
 	Activity,
+	FileCheck2,
 	Film,
 	FlaskConical,
 	HardDrive,
@@ -53,8 +54,14 @@ export const NAV_SECTIONS: NavSection[] = [
 			navItem("nav.vodJobs", "/vod/jobs", Film),
 			navItem("nav.liveChannels", "/live", Radio),
 			navItem("nav.pseudoLiveFeeds", "/live/feeders", RefreshCcw),
-			navItem("nav.vmafLab", "/qc", Activity),
 			navItem("experiments.title", "/encoding-experiments", FlaskConical),
+		],
+	},
+	{
+		labelKey: "nav.sectionQuality",
+		items: [
+			navItem("nav.fileQc", "/qc/files", FileCheck2),
+			navItem("nav.vmafLab", "/qc", Activity),
 		],
 	},
 	{

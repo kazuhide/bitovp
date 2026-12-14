@@ -117,7 +117,7 @@ export function useSubtitleTrack(
 			flagged: cues.filter((cue) => cue.overrun || cue.overlap),
 		};
 	}, [state, durationMs]);
-	const reading = useSubtitleReading(track);
+	const reading = useSubtitleReading(track, scope);
 	const loading = state === "loading";
 	return {
 		load,

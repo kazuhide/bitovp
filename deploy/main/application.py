@@ -77,6 +77,7 @@ LEDGER_PROJECTION = f"""
 """
 ENV_METADATA = {
     "BITOVP_COMMIT", "PRISMA_QUERY_ENGINE_LIBRARY", "INVOCATION_ID",
+    "BITOVP_DEPLOYED_AT", "BITOVP_PREVIOUS_COMMIT",
     "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "OLDPWD", "PWD", "SHLVL", "_",
 }
 RUNTIME_NAMES = ("REDIS_URL", "DATABASE_URL")
@@ -928,12 +929,16 @@ class Application:
             else:
                 atomic_write(path, b64decode(new, validate=True), mode=0o644)
 
-    def desired_overlay(self, role, root, env):
+    def desired_overlay(self, role, root, env, previous):
         body = OVERLAY_MARKER + (
             f"[Service]\nWorkingDirectory={root / 'apps' / role}\nEnvironmentFile={env}\n"
             f"ExecStart=\nExecStart=/bin/sh {root / 'scripts/start-native-service.sh'} {role} {NODE}\n"
         )
         if role == "web":
+            # Part of the journalled overlay. A restart retains the original
+            # activation time and a rollback restores the previous identity.
+            require(SHA.fullmatch(previous), "Invalid predecessor revision")
+            body += f"Environment=BITOVP_DEPLOYED_AT={int(time.time())} BITOVP_PREVIOUS_COMMIT={previous}\n"
             body += f"ReadWritePaths={cache_path(root)}\n"
         return b64encode(body.encode()).decode()
 
@@ -1230,7 +1235,7 @@ class Application:
             "redisDigest": hashlib.sha256(redis_url.encode()).hexdigest(),
             "redisFileRoles": [role for role in ROLES if "REDIS_URL" not in environment[role]],
             "original": {role: self.original_overlay(role) for role in ROLES},
-            "desired": {role: self.desired_overlay(role, root, env) for role in ROLES},
+            "desired": {role: self.desired_overlay(role, root, env, before_commit) for role in ROLES},
         }
         self.save(transaction)
         try:

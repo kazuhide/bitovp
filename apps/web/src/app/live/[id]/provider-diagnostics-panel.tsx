@@ -6,12 +6,12 @@ import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
-import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import type {
 	LiveDiagnosticsKind,
 	LiveDiagnosticsResponse,
 } from "@/lib/live-diagnostics/types";
+import { broadcastTime } from "./broadcast-clock";
 import { DetailSummary } from "./detail-typography";
 
 const DIAGNOSTICS_API = "/api/live-channels/[id]/runs/[runId]/diagnostics";
@@ -26,6 +26,7 @@ type Props = {
 	runId: string;
 	status?: string;
 	open: boolean;
+	utc?: boolean;
 };
 
 export function ProviderDiagnosticsPanel(props: Props) {
@@ -46,7 +47,7 @@ export function ProviderDiagnosticsPanel(props: Props) {
 	);
 }
 
-function RunDiagnostics({ channelId, runId, status }: Props) {
+function RunDiagnostics({ channelId, runId, status, utc = false }: Props) {
 	const { t } = useT();
 	const canExport = useMutationAccess("live.channel.heartbeat-export");
 	const [kind, setKind] = useState<LiveDiagnosticsKind>("summary");
@@ -140,7 +141,7 @@ function RunDiagnostics({ channelId, runId, status }: Props) {
 				{query.data ? (
 					<span className="text-zinc-500">
 						{t("providerDiagnostics.fetched", {
-							time: formatDateTime(query.data.fetchedAt),
+							time: broadcastTime(query.data.fetchedAt, utc),
 						})}
 					</span>
 				) : null}
@@ -202,7 +203,7 @@ function RunDiagnostics({ channelId, runId, status }: Props) {
 					{t("heartbeatLog.loading")}
 				</p>
 			) : null}
-			{query.data ? <DiagnosticResults result={query.data} /> : null}
+			{query.data ? <DiagnosticResults result={query.data} utc={utc} /> : null}
 			{query.data && "offset" in query.data ? (
 				<div className="flex items-center gap-2 text-zinc-400">
 					<Button
@@ -286,7 +287,14 @@ function FinalHeartbeatDownload({ path }: { path: string }) {
 	);
 }
 
-function DiagnosticResults({ result }: { result: LiveDiagnosticsResponse }) {
+function DiagnosticResults({
+	result,
+	utc,
+}: {
+	result: LiveDiagnosticsResponse;
+	utc: boolean;
+}) {
+	const formatDateTime = (iso: string) => broadcastTime(iso, utc);
 	const { t } = useT();
 	const [rawOpen, setRawOpen] = useState(false);
 	const rows = Array.isArray(result.data) ? result.data : [];

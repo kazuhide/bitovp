@@ -89,6 +89,11 @@ function CueList({
 					<BookOpenCheck aria-hidden size={14} />
 					{t("fileQc.reading.title")}
 				</Button>
+				{!reading.policy ? (
+					<span className="text-zinc-400">
+						{t("fileQc.workflow.readingOff")}
+					</span>
+				) : null}
 				{track.durationMs === null ? (
 					<span className="text-amber-300">{t("fileQc.captions.unknown")}</span>
 				) : null}

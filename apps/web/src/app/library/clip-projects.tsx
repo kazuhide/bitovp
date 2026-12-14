@@ -11,13 +11,15 @@ import type {
 	EditingProjectPage,
 	EditingProjectSummary,
 } from "@/lib/library-editing";
+import { markerTime } from "./analysis-time";
+import { ClipAvailability } from "./clip-availability";
 import { ClipThumbnail } from "./clip-thumbnail";
 
 const linkClass =
 	"rounded text-emerald-400 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-emerald-500";
 
 export function ClipProjects({
-	clipEditingAvailable = false,
+	clipEditingAvailable,
 	readOnly = false,
 	...props
 }: {
@@ -41,9 +43,9 @@ function AvailableClipProjects({
 	contentId: string;
 	showCreate?: boolean;
 	showHeading?: boolean;
-	canEdit: boolean;
+	canEdit: boolean | undefined;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
 	const hasEditAccess = useMutationAccess("library.edits.edit");
 	const [offset, setOffset] = useState(0);
 	const query = useQuery({
@@ -55,6 +57,11 @@ function AvailableClipProjects({
 				{ signal },
 			),
 	});
+	const page = query.isSuccess ? query.data : undefined;
+	const exports =
+		page && page.offset === 0 && page.items.length === page.total
+			? page.items.filter((project) => project.latestSuccessfulExport).length
+			: undefined;
 	return (
 		<section
 			aria-label={t("editing.clipDrafts")}
@@ -76,6 +83,13 @@ function AvailableClipProjects({
 							t("editing.clipDraftCount", { count: query.data.total })}
 					</span>
 				)}
+				{exports !== undefined && exports > 0 && (
+					<span className="text-sm text-zinc-400">
+						{locale === "ja"
+							? `うち書き出し済み ${exports}件`
+							: `${exports} with an export`}
+					</span>
+				)}
 				{showCreate && canEdit && hasEditAccess && (
 					<Link
 						href={`/library/${contentId}/edits`}
@@ -85,6 +99,11 @@ function AvailableClipProjects({
 					</Link>
 				)}
 			</div>
+			{canEdit === false ? (
+				<ClipAvailability />
+			) : !hasEditAccess ? (
+				<p className="text-sm text-zinc-400">{t("editing.readOnly")}</p>
+			) : null}
 			{query.isPending && (
 				<p role="status" className="text-sm text-zinc-400">
 					{t("editing.loading")}
@@ -113,7 +132,7 @@ function AvailableClipProjects({
 							<ClipProjectRow
 								key={project.id}
 								project={project}
-								canEdit={canEdit && hasEditAccess}
+								canEdit={!!canEdit && hasEditAccess}
 							/>
 						))}
 					</ul>
@@ -161,7 +180,9 @@ function ClipProjectRow({
 	project: EditingProjectSummary;
 	canEdit: boolean;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
+	const descriptionId = useId();
+	const updated = new Date(project.updatedAt);
 	const titleId = useId();
 	const editorLabelId = useId();
 	const exported = project.latestSuccessfulExport;
@@ -174,7 +195,7 @@ function ClipProjectRow({
 			<Link
 				href={`/library/edits/${project.id}`}
 				aria-labelledby={titleId}
-				aria-describedby={editorLabelId}
+				aria-describedby={[editorLabelId, descriptionId].join(" ")}
 				className="flex min-w-0 flex-1 items-center gap-3 rounded p-3 hover:bg-zinc-900/50 focus-visible:outline-2 focus-visible:outline-emerald-500"
 			>
 				<ClipThumbnail reference={project.thumbnail} />
@@ -197,6 +218,32 @@ function ClipProjectRow({
 							<span className="tabular-nums">{seconds.toFixed(1)}s</span>
 						)}
 					</div>
+					<div
+						id={descriptionId}
+						className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-400 tabular-nums"
+					>
+						{project.firstSourceInUs !== undefined && (
+							<span>
+								{locale === "ja" ? "先頭の素材位置" : "First shot at"}{" "}
+								{markerTime(project.firstSourceInUs / 1_000_000)}
+							</span>
+						)}
+						{Number.isFinite(updated.getTime()) && (
+							<time dateTime={project.updatedAt}>
+								{locale === "ja" ? "更新" : "Updated"}{" "}
+								{updated.toLocaleString(locale, {
+									year: "numeric",
+									month: "2-digit",
+									day: "2-digit",
+									hour: "2-digit",
+									minute: "2-digit",
+									second: "2-digit",
+									timeZoneName: "short",
+								})}
+							</time>
+						)}
+						<span title={project.id}>#{project.id.slice(0, 8)}</span>
+					</div>
 					<span id={editorLabelId} className="text-emerald-400 text-xs">
 						{t(canEdit ? "editing.open" : "editing.renders")}
 					</span>
@@ -206,7 +253,7 @@ function ClipProjectRow({
 				<div className="flex shrink-0 flex-col items-start gap-1 px-3 pb-2 text-xs sm:items-end sm:pb-0">
 					<Link
 						href={`/library/edits/${project.id}/result?exportId=${exported.id}`}
-						aria-describedby={titleId}
+						aria-describedby={[titleId, descriptionId].join(" ")}
 						className={linkClass}
 					>
 						{t("editing.watchExport")}

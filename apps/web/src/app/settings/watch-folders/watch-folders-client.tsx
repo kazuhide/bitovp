@@ -504,9 +504,10 @@ export function WatchFoldersClient() {
 								<Button
 									type="button"
 									variant="secondary"
-									onClick={() =>
-										setExpanded(expanded === rule.id ? null : rule.id)
-									}
+									onClick={() => {
+										setReArmConfirmId(null);
+										setExpanded(expanded === rule.id ? null : rule.id);
+									}}
 								>
 									{expanded === rule.id
 										? t("watch.collapse")
@@ -527,6 +528,7 @@ export function WatchFoldersClient() {
 												setConfirmEnable(rule);
 												return;
 											}
+											setReArmConfirmId(null);
 											toggle.mutate({ id: rule.id, enabled: !rule.enabled });
 										}}
 									>
@@ -601,7 +603,7 @@ export function WatchFoldersClient() {
 													<Badge tone={STATE_TONE[object.state]}>
 														{object.state}
 													</Badge>
-													<span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-300">
+													<span className="wrap-anywhere min-w-0 flex-1 font-mono text-xs text-zinc-300">
 														{object.objectKey}
 													</span>
 													{object.encodingJob ? (
@@ -636,12 +638,41 @@ export function WatchFoldersClient() {
 																	}
 																	setReArmConfirmId(object.id);
 																}}
-																disabled={reArm.isPending}
+																disabled={
+																	!rule.enabled ||
+																	toggle.isPending ||
+																	reArm.isPending
+																}
+																aria-describedby={`watch-cost-${object.id}`}
 															>
 																{reArmConfirmId === object.id
 																	? t("watch.reArmConfirm")
 																	: t("watch.reArm")}
 															</Button>
+															{reArmConfirmId === object.id ? (
+																<Button
+																	type="button"
+																	variant="ghost"
+																	onClick={() => setReArmConfirmId(null)}
+																>
+																	{t("common.cancel")}
+																</Button>
+															) : null}
+															<span
+																id={`watch-cost-${object.id}`}
+																className="wrap-anywhere basis-full text-xs text-zinc-400"
+															>
+																{t("watch.reArmCost", {
+																	bucket: rule.bucket,
+																	key: object.objectKey,
+																	preset: rule.presetName,
+																})}
+																{!rule.enabled ? (
+																	<span className="ml-1">
+																		{t("watch.reArmDisabled")}
+																	</span>
+																) : null}
+															</span>
 														</RoleAccess>
 													) : null}
 													{reArm.isError &&

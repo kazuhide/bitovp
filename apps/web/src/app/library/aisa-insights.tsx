@@ -23,25 +23,17 @@ import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
 import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
+import { markerTime } from "./analysis-time";
 
 type InsightsProps = {
 	document: SceneAnalysisDocument;
 	geometry?: VideoPreviewGeometry;
 	filePreview?: boolean;
+	fileUnavailable?: "failed" | "absent";
 	previewKey?: string;
 	reference?: { title: string; description: string };
 	onSeek?: (time: number) => void;
 };
-
-function markerTime(seconds: number) {
-	const milliseconds = Math.round(seconds * 1000);
-	const parts = [
-		Math.floor(milliseconds / 3_600_000),
-		Math.floor(milliseconds / 60_000) % 60,
-		Math.floor(milliseconds / 1000) % 60,
-	];
-	return `${parts.map((part) => String(part).padStart(2, "0")).join(":")}.${String(milliseconds % 1000).padStart(3, "0")}`;
-}
 
 function SeekTime({
 	time,
@@ -232,17 +224,19 @@ function FrameSuggestions({
 	analysis,
 	geometry,
 	filePreview,
+	fileUnavailable,
 	onSeek,
 }: {
 	analysis: SceneAnalysisDocument;
 	geometry?: VideoPreviewGeometry;
 	filePreview: boolean;
+	fileUnavailable?: InsightsProps["fileUnavailable"];
 	onSeek?: InsightsProps["onSeek"];
 }) {
 	const copy = useAisaCopy();
 	const candidates = useMemo(() => suggestAisaFrames(analysis), [analysis]);
 	const [aspect, setAspect] = useState<AisaFramingAspect>("9:16");
-	const fileGeometry = filePreview ? geometry : undefined;
+	const fileGeometry = filePreview && !fileUnavailable ? geometry : undefined;
 	const cropGeometry = fileGeometry?.aisaFramingConfirmed
 		? fileGeometry
 		: undefined;
@@ -273,13 +267,17 @@ function FrameSuggestions({
 			) : (
 				<>
 					<p className="text-xs text-zinc-400">
-						{cropGeometry
-							? copy.sampleHint
-							: fileGeometry
-								? copy.geometryUnconfirmed
-								: filePreview
-									? copy.geometryPending
-									: copy.filePreviewRequired}
+						{fileUnavailable === "failed"
+							? copy.previewFailed
+							: fileUnavailable === "absent"
+								? copy.noFile
+								: cropGeometry
+									? copy.sampleHint
+									: fileGeometry
+										? copy.geometryUnconfirmed
+										: filePreview
+											? copy.geometryPending
+											: copy.filePreviewRequired}
 					</p>
 					<ul className="grid gap-2">
 						{candidates.map((candidate) => (
@@ -514,6 +512,7 @@ export function AisaInsights({
 	document,
 	geometry,
 	filePreview = false,
+	fileUnavailable,
 	previewKey,
 	reference,
 	onSeek,
@@ -536,6 +535,7 @@ export function AisaInsights({
 						analysis={document}
 						geometry={geometry}
 						filePreview={filePreview}
+						fileUnavailable={fileUnavailable}
 						onSeek={onSeek}
 					/>
 					<ContentReview

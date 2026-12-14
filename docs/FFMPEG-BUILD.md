@@ -440,8 +440,7 @@ A job compiles when no build is kept for its key where the job may read:
 A run that reuses a build does not show that the pinned sources can still be
 downloaded and compiled, and the two image jobs no longer show that `Dockerfile`
 alone builds the image that an installation gets. The workflow "FFmpeg from
-source" (`.github/workflows/ffmpeg-source-build.yml`) shows both without the
-cache, every Sunday at 19:17 UTC and on request:
+source" (`.github/workflows/ffmpeg-source-build.yml`) builds both from source every Sunday at 19:17 UTC and on request. Only the test video may be reused. Its SHA-256 is checked before the image build and after playback. A missing video still requires the official download.
 
 | Job | What it runs |
 |---|---|

@@ -26,6 +26,7 @@ import {
 } from "../vmaf-shared";
 import { BandingFrameComparison } from "./banding-frame-comparison";
 import { BandingIntervalPlayer } from "./banding-interval-player";
+import { MetricEvidence } from "./metric-evidence";
 import { QcReportHeader, QcReportRunDetails } from "./report-header";
 
 type Result = BandingResultData & {
@@ -65,6 +66,7 @@ export function BandingPanels({
 			) : (
 				heading
 			)}
+			<MetricEvidence metric="CAMBI" results={results} />
 			{!compact ? (
 				<p className="text-sm text-zinc-400">{t("banding.hint")}</p>
 			) : null}

@@ -24,6 +24,7 @@ structure Input where
   deriving FromJson
 
 structure Output where
+  aclChecks : List Bool
   problems : List String
   allMs : Option Nat
   flaggedMs : Option Nat
@@ -35,7 +36,10 @@ structure Output where
 def verify (input : Input) : Output :=
   let assets := input.assets.map (fun row => (⟨row.durationMs, row.flagged⟩ : Asset))
   let tier := inputBitratePct input.kbps
-  { problems := policy input.publicRead input.regions input.allowed
+  { aclChecks := [false, true].flatMap fun capable =>
+      [false, true].flatMap fun privateAcl =>
+        [false, true].map fun strict => accessAllowed capable privateAcl strict
+    problems := policy input.publicRead input.regions input.allowed
     allMs := aisaDuration assets "ALL"
     flaggedMs := aisaDuration assets "FLAGGED"
     bitratePct := tier

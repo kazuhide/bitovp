@@ -117,6 +117,8 @@ export function CatalogThumbnail({
 					unoptimized
 					className="absolute inset-0 h-full w-full object-cover"
 				/>
+			) : compact && missing ? (
+				<span className="px-1 text-center text-xs">{label}</span>
 			) : (
 				<span className="flex flex-col items-center gap-2 text-xs">
 					{pending ? (

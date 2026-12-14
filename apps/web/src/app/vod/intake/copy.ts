@@ -29,8 +29,41 @@ const en = {
 	preview: "Preview work orders",
 	previewing: "Building preview…",
 	review: "Work order preview",
-	policyActive: "Region allowlist and public ACL checks active",
-	policyInactive: "Public ACL check active. Region allowlist unset.",
+	policyActive:
+		"Region allowlist enabled. ACLs below are requests, not stored permissions.",
+	testBatch: "Add the test label to this batch",
+	testNote: "Changes the batch identity. Encoding still incurs normal charges.",
+	noProfile: "Standard mapping",
+	usePrevious: "Use mapping from",
+	resetMapping: "Use standard mapping",
+	retryStandard: "Use standard mapping and preview again",
+	restoreMapping: "Restore mapping",
+	profileActive: "Using custom mapping",
+	rows: "orders",
+	loaded: "Loaded",
+	templateIssue:
+		"Check the template ID in this order or select a default VOD template for a missing ID.",
+	duplicate: "Duplicate order ID",
+	checkMapping:
+		"No orders matched this mapping. Check the orders path or return to the standard mapping.",
+	locate: "Go to field",
+	ready: "Included in this run",
+	excluded: "Needs changes",
+	reason: "Missing or unsupported factors",
+	duration: "Duration",
+	weight: "Output profile",
+	codec: "Input codec",
+	bitrate: "Input bitrate",
+	pass: "Passes",
+	access: {
+		PRIVATE: "Private ACL requested",
+		DEFAULT_PRIVATE: "Private ACL applied by intake",
+		PUBLIC_READ: "Public read requested · blocked",
+		EXTERNAL: "Access managed at destination · unverified",
+		UNRESOLVED: "Private ACL unresolved · blocked",
+	},
+	policyInactive:
+		"Region allowlist unset. Check actual file ACLs in the completed job.",
 	order: "Work order",
 	priority: "Priority",
 	region: "Encoding regions",
@@ -44,7 +77,7 @@ const en = {
 		"Encoding estimates use declared duration and the shown plan. Unsupported or missing factors give an unknown total. Storage, egress, taxes, allowances and discounts are outside the encoding estimate.",
 	scenarioNote:
 		"AISA-only estimate for the supplied monthly repeats. All-orders assumes an AISA-enabled template for every order.",
-	monthly: "Monthly AISA scenarios",
+	monthly: "Monthly AISA scenarios assuming compatible templates",
 	scenario: "AISA coverage",
 	inputMinutes: "Input minutes",
 	addend: "Added billable minutes",
@@ -81,6 +114,8 @@ const en = {
 	security: {
 		AZURE_OUTPUT_ACCOUNT_CHANGED:
 			"The Azure storage account changed or is unavailable. Select a credential for the intended storage account, save the template and preview again.",
+		OUTPUT_ACL_UNRESOLVED:
+			"The destination has no confirmed private ACL in the encoding request. Check the template and mirrors.",
 		PUBLIC_READ: "The plan contains a public output ACL.",
 		REGION_OUTSIDE_ALLOWLIST:
 			"An encoding or fallback region is outside the deployment allowlist.",
@@ -137,8 +172,42 @@ const ja: typeof en = {
 	preview: "投入前に確認",
 	previewing: "プランを確認中…",
 	review: "作業指示の確認",
-	policyActive: "許可リージョン・公開 ACL を検査",
-	policyInactive: "公開 ACL を検査。許可リージョンは未設定",
+	policyActive:
+		"リージョン制限あり。ACL は投入時の指定です。保存結果は完了後に確認できます。",
+	testBatch: "このバッチに test ラベルを付ける",
+	testNote:
+		"切り替えると別の受付になります。テストでも通常の料金が発生します。",
+	noProfile: "標準マッピング",
+	usePrevious: "次の形式の設定を使用",
+	resetMapping: "標準に戻す",
+	retryStandard: "標準に戻して再確認",
+	restoreMapping: "マッピングを復元",
+	profileActive: "カスタムマッピングを使用中",
+	rows: "件",
+	loaded: "読込済み",
+	templateIssue:
+		"作業指示のテンプレート ID を確認してください。未指定の場合は「既定の VOD テンプレート」を選んでください。",
+	duplicate: "作業指示 ID が重複しています",
+	checkMapping:
+		"マッピングに一致する作業指示がありません。対象パスを確認するか、標準に戻してください。",
+	locate: "該当欄に移動",
+	ready: "今回の投入対象",
+	excluded: "要修正",
+	reason: "未指定または試算対象外の項目",
+	duration: "入力尺",
+	weight: "出力構成",
+	codec: "入力コーデック",
+	bitrate: "入力ビットレート",
+	pass: "パス数",
+	access: {
+		PRIVATE: "非公開 ACL を指定済み",
+		DEFAULT_PRIVATE: "作業指示の取込時に非公開 ACL を適用",
+		PUBLIC_READ: "公開指定あり・投入不可",
+		EXTERNAL: "保存先でアクセス管理・未確認",
+		UNRESOLVED: "非公開 ACL 未確定・投入不可",
+	},
+	policyInactive:
+		"リージョン制限なし。実ファイルの ACL は完了後にジョブで確認できます。",
 	order: "作業指示",
 	priority: "優先度",
 	region: "エンコードリージョン",
@@ -152,7 +221,7 @@ const ja: typeof en = {
 		"入力尺の申告値とプランから試算します。倍率の根拠が不足する場合は不明と表示します。ストレージ・転送・税・無料枠・割引はエンコード試算の対象外です。",
 	scenarioNote:
 		"入力した月間実行回数に基づく AISA 費用の試算です。全件適用は各案件に AISA 対応テンプレートがある場合を想定します。",
-	monthly: "月間 AISA 費用の比較",
+	monthly: "月間 AISA 費用の比較（対応テンプレートを想定）",
 	scenario: "対象",
 	inputMinutes: "入力分数",
 	addend: "追加課金分数",
@@ -189,6 +258,8 @@ const ja: typeof en = {
 	security: {
 		AZURE_OUTPUT_ACCOUNT_CHANGED:
 			"Azure ストレージ アカウントが変更されたか、利用できません。対象のストレージ アカウントに合う認証情報を選び、テンプレートを保存してから再度投入前確認を実行してください。",
+		OUTPUT_ACL_UNRESOLVED:
+			"エンコード要求の非公開 ACL を確定できません。テンプレートの出力先とミラーを確認してください。",
 		PUBLIC_READ: "プランに公開読み取りの ACL が含まれています。",
 		REGION_OUTSIDE_ALLOWLIST:
 			"プランまたはフォールバックのリージョンが許可範囲外です。",

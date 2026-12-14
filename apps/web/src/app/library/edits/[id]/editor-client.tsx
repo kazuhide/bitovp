@@ -20,6 +20,7 @@ import type {
 	EditingProjectView,
 	EditingRenderView,
 } from "@/lib/library-editing";
+import { ClipAvailability } from "../../clip-availability";
 import { reflowClips } from "../edit-model";
 import { editingErrorMessage } from "../editing-errors";
 import { EditorWorkbench } from "./editor-workbench";
@@ -326,9 +327,7 @@ function EditorView({
 					{t("editing.backProjects")}
 				</Link>
 				<h1 className="font-semibold text-2xl">{project.title}</h1>
-				<p role="status" className="text-sm text-zinc-400">
-					{t("editing.readOnly")}
-				</p>
+				<ClipAvailability />
 				{error && (
 					<p role="alert" className="text-amber-300">
 						{error}

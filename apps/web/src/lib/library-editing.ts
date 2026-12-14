@@ -90,6 +90,8 @@ export type EditingProjectSummary = {
 	currentRevisionMatchesDraft: boolean;
 	durationFrames: number | null;
 	fps: { num: 30; den: 1 } | null;
+	/** Start in the first shot’s source. Multi-layer starts may have no unique shot. */
+	firstSourceInUs?: number;
 	thumbnail?: EditingThumbnailReference | null;
 	latestExport: EditingProjectExportSummary | null;
 	latestSuccessfulExport:

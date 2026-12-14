@@ -41,8 +41,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-workspace
+      - name: Reuse the exact verified official media input
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bitovp-media-source/f78f39603e6774907f2faafabf26a667f4a6fc31769ec304a8a8f7c62d280508.mp4
+          key: media-source-v1-f78f39603e6774907f2faafabf26a667f4a6fc31769ec304a8a8f7c62d280508
+      - name: Verify or prepare the pinned official media input
+        run: node scripts/media-source.mjs --cache "$RUNNER_TEMP/bitovp-media-source"
       - name: Build the whole worker image from the Dockerfile alone and validate the ten-second asset with it
-        run: pnpm test:media --state-file "$RUNNER_TEMP/bitovp-media-state.json"
+        run: pnpm test:media --source "$RUNNER_TEMP/bitovp-media-source/f78f39603e6774907f2faafabf26a667f4a6fc31769ec304a8a8f7c62d280508.mp4" --state-file "$RUNNER_TEMP/bitovp-media-state.json"
       - name: Remove only this job's owned media resources
         if: always()
         run: node scripts/media-smoke.mjs --cleanup --state-file "$RUNNER_TEMP/bitovp-media-state.json"

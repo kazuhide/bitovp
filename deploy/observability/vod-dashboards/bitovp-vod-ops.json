@@ -6,10 +6,10 @@
     "bitovp",
     "vod"
   ],
-  "description": "Retained VOD job activity, turnaround, quality coverage and recorded Bitmovin usage.",
+  "description": "Retained jobs, turnaround and QC in UTC. Filter by the exact test label. Recorded billing always includes the entire selected account.",
   "timezone": "utc",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": false,
   "refresh": "1m",
   "time": {
@@ -18,6 +18,35 @@
   },
   "templating": {
     "list": [
+      {
+        "type": "custom",
+        "name": "testJobs",
+        "label": "VOD label",
+        "query": "Include test : all, Exclude test : exclude, Only test : only",
+        "current": {
+          "text": "Include test",
+          "value": "all"
+        },
+        "multi": false,
+        "includeAll": false,
+        "options": [
+          {
+            "text": "Include test",
+            "value": "all",
+            "selected": true
+          },
+          {
+            "text": "Exclude test",
+            "value": "exclude",
+            "selected": false
+          },
+          {
+            "text": "Only test",
+            "value": "only",
+            "selected": false
+          }
+        ]
+      },
       {
         "type": "custom",
         "name": "slaSeconds",
@@ -79,7 +108,7 @@
       "id": 1,
       "type": "stat",
       "title": "VOD jobs submitted",
-      "description": "Retained jobs created in the selected range, excluding drafts.",
+      "description": "Retained jobs created in the selected range, excluding drafts. The VOD label selector includes, excludes or isolates the exact label test. Open the value to review these jobs.",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -100,12 +129,19 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT CASE WHEN EXISTS (SELECT FROM bitovp_monitor.identity) THEN count(*) END AS \"Jobs\" FROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT CASE WHEN EXISTS (SELECT FROM bitovp_monitor.identity WHERE (${testJobs:sqlstring} = 'all' OR (${testJobs:sqlstring} IN ('exclude','only') AND (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'bitovp_monitor_vod' AND column_name = 'is_test' AND table_name IN ('jobs','file_qc'))))) THEN count(*) END AS \"Jobs\" FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "noValue": "Unknown"
+          "noValue": "Unknown",
+          "links": [
+            {
+              "title": "Open in bitovp",
+              "targetBlank": true,
+              "url": "/vod/jobs?ops=submitted&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}"
+            }
+          ]
         },
         "overrides": []
       },
@@ -126,7 +162,7 @@
       "id": 2,
       "type": "stat",
       "title": "VOD jobs finished",
-      "description": "Successful jobs with a stored finish time in the selected range.",
+      "description": "Successful jobs with a stored finish time in the selected range. The VOD label selector includes, excludes or isolates the exact label test. Open the value to review these jobs.",
       "gridPos": {
         "x": 8,
         "y": 0,
@@ -147,12 +183,19 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT CASE WHEN EXISTS (SELECT FROM bitovp_monitor.identity) THEN count(*) END AS \"Jobs\" FROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE finished_at_utc >= range_start AND finished_at_utc < range_end"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT CASE WHEN EXISTS (SELECT FROM bitovp_monitor.identity WHERE (${testJobs:sqlstring} = 'all' OR (${testJobs:sqlstring} IN ('exclude','only') AND (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'bitovp_monitor_vod' AND column_name = 'is_test' AND table_name IN ('jobs','file_qc'))))) THEN count(*) END AS \"Jobs\" FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds WHERE finished_at_utc >= range_start AND finished_at_utc < range_end"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "noValue": "Unknown"
+          "noValue": "Unknown",
+          "links": [
+            {
+              "title": "Open in bitovp",
+              "targetBlank": true,
+              "url": "/vod/jobs?ops=finished&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}"
+            }
+          ]
         },
         "overrides": []
       },
@@ -194,13 +237,20 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT (count(*) FILTER (WHERE status = 'FINISHED'))::double precision\n       / nullif(count(*) FILTER (WHERE status IN ('FINISHED', 'ERROR', 'QC_FAILED')), 0) AS \"Success rate\"\nFROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n)\nSELECT (count(*) FILTER (WHERE status = 'FINISHED'))::double precision\n       / nullif(count(*) FILTER (WHERE status IN ('FINISHED', 'ERROR', 'QC_FAILED')), 0) AS \"Success rate\"\nFROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "noValue": "Unknown",
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "links": [
+            {
+              "title": "Open in bitovp",
+              "targetBlank": true,
+              "url": "/vod/jobs?ops=terminal&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}"
+            }
+          ]
         },
         "overrides": []
       },
@@ -242,7 +292,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "time_series",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds CROSS JOIN bitovp_monitor.identity\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE day < range_end AND range_start < range_end\n), activity AS (\n  SELECT date_trunc('day', submitted_at_utc) AS day, 'Submitted'::text AS metric\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  UNION ALL\n  SELECT date_trunc('day', finished_at_utc) AS day, 'Finished'\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE finished_at_utc >= range_start AND finished_at_utc < range_end\n), totals AS (\n  SELECT day, count(*) FILTER (WHERE metric = 'Submitted') AS submitted,\n         count(*) FILTER (WHERE metric = 'Finished') AS finished\n  FROM activity GROUP BY day\n)\nSELECT days.time, coalesce(totals.submitted, 0) AS \"Submitted\", coalesce(totals.finished, 0) AS \"Finished\"\nFROM days LEFT JOIN totals USING (day) ORDER BY days.time"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds CROSS JOIN bitovp_monitor.identity\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE (${testJobs:sqlstring} = 'all' OR (${testJobs:sqlstring} IN ('exclude','only') AND (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'bitovp_monitor_vod' AND column_name = 'is_test' AND table_name IN ('jobs','file_qc')))) AND day < range_end AND range_start < range_end\n), activity AS (\n  SELECT date_trunc('day', submitted_at_utc) AS day, 'Submitted'::text AS metric\n  FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds\n  WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  UNION ALL\n  SELECT date_trunc('day', finished_at_utc) AS day, 'Finished'\n  FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds\n  WHERE finished_at_utc >= range_start AND finished_at_utc < range_end\n), totals AS (\n  SELECT day, count(*) FILTER (WHERE metric = 'Submitted') AS submitted,\n         count(*) FILTER (WHERE metric = 'Finished') AS finished\n  FROM activity GROUP BY day\n)\nSELECT days.time, coalesce(totals.submitted, 0) AS \"Submitted\", coalesce(totals.finished, 0) AS \"Finished\"\nFROM days LEFT JOIN totals USING (day) ORDER BY days.time"
         }
       ],
       "fieldConfig": {
@@ -295,14 +345,33 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH states(status, label) AS (VALUES\n  ('QUEUED', 'Queued'), ('RUNNING', 'Running'), ('AWAITING_QC', 'Awaiting QC'),\n  ('FINISHED', 'Finished'), ('ERROR', 'Error'), ('QC_FAILED', 'QC failed'), ('CANCELED', 'Canceled')\n), bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), counts AS (\n  SELECT status, count(*) AS count FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  GROUP BY status\n)\nSELECT coalesce(states.label, 'Other') AS \"Status\", coalesce(sum(counts.count), 0)::bigint AS \"Jobs\"\nFROM states FULL JOIN counts USING (status)\nWHERE EXISTS (SELECT FROM bitovp_monitor.identity)\nGROUP BY coalesce(states.label, 'Other')\nORDER BY \"Jobs\" DESC, \"Status\""
+          "rawSql": "WITH states(status, label) AS (VALUES\n  ('QUEUED', 'Queued'), ('RUNNING', 'Running'), ('AWAITING_QC', 'Awaiting QC'),\n  ('FINISHED', 'Finished'), ('ERROR', 'Error'), ('QC_FAILED', 'QC failed'), ('CANCELED', 'Canceled')\n), bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), counts AS (\n  SELECT status, count(*) AS count FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds\n  WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  GROUP BY status\n)\nSELECT coalesce(states.label, 'Other') AS \"Status\", coalesce(sum(counts.count), 0)::bigint AS \"Jobs\"\nFROM states FULL JOIN counts USING (status)\nWHERE EXISTS (SELECT FROM bitovp_monitor.identity WHERE (${testJobs:sqlstring} = 'all' OR (${testJobs:sqlstring} IN ('exclude','only') AND (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'bitovp_monitor_vod' AND column_name = 'is_test' AND table_name IN ('jobs','file_qc')))))\nGROUP BY coalesce(states.label, 'Other')\nORDER BY \"Jobs\" DESC, \"Status\""
         }
       ],
       "fieldConfig": {
         "defaults": {
           "noValue": "Unknown"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=status&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
@@ -334,7 +403,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), target AS (\n  SELECT CASE ${slaSeconds:sqlstring}\n    WHEN '900' THEN 900 WHEN '1800' THEN 1800 WHEN '3600' THEN 3600\n    WHEN '7200' THEN 7200 WHEN '14400' THEN 14400 END AS seconds\n), completions AS (\n  SELECT submitted_priority, extract(epoch FROM finished_at_utc - submitted_at_utc) AS elapsed_seconds\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds\n  WHERE finished_at_utc >= range_start AND finished_at_utc < range_end\n)\nSELECT coalesce(submitted_priority::text, 'Unspecified') AS \"Priority\",\n       count(*) AS \"Samples\",\n       percentile_cont(0.50) WITHIN GROUP (ORDER BY elapsed_seconds) AS \"P50\",\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY elapsed_seconds) AS \"P95\",\n       CASE WHEN target.seconds IS NOT NULL\n            THEN count(*) FILTER (WHERE elapsed_seconds <= target.seconds) END AS \"Within target\",\n       CASE WHEN target.seconds IS NOT NULL\n            THEN (count(*) FILTER (WHERE elapsed_seconds <= target.seconds))::double precision / nullif(count(*), 0)\n       END AS \"Within target %\"\nFROM completions CROSS JOIN target\nGROUP BY submitted_priority, target.seconds\nORDER BY submitted_priority DESC NULLS LAST"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), target AS (\n  SELECT CASE ${slaSeconds:sqlstring}\n    WHEN '900' THEN 900 WHEN '1800' THEN 1800 WHEN '3600' THEN 3600\n    WHEN '7200' THEN 7200 WHEN '14400' THEN 14400 END AS seconds\n), completions AS (\n  SELECT submitted_priority, extract(epoch FROM finished_at_utc - submitted_at_utc) AS elapsed_seconds\n  FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds\n  WHERE (${testJobs:sqlstring} = 'all' OR (${testJobs:sqlstring} IN ('exclude','only') AND (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'bitovp_monitor_vod' AND column_name = 'is_test' AND table_name IN ('jobs','file_qc')))) AND finished_at_utc >= range_start AND finished_at_utc < range_end\n)\nSELECT coalesce(submitted_priority::text, 'Unspecified') AS \"Priority\",\n       count(*) AS \"Samples\",\n       percentile_cont(0.50) WITHIN GROUP (ORDER BY elapsed_seconds) AS \"P50\",\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY elapsed_seconds) AS \"P95\",\n       CASE WHEN target.seconds IS NOT NULL\n            THEN count(*) FILTER (WHERE elapsed_seconds <= target.seconds) END AS \"Within target\",\n       CASE WHEN target.seconds IS NOT NULL\n            THEN (count(*) FILTER (WHERE elapsed_seconds <= target.seconds))::double precision / nullif(count(*), 0)\n       END AS \"Within target %\"\nFROM completions CROSS JOIN target\nGROUP BY submitted_priority, target.seconds\nORDER BY submitted_priority DESC NULLS LAST"
         }
       ],
       "fieldConfig": {
@@ -389,6 +458,50 @@
                 "value": 1
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Priority"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=priority&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Samples"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "1 \u00b7 indicative only",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 152
+              }
+            ]
           }
         ]
       },
@@ -401,7 +514,7 @@
       "id": 7,
       "type": "table",
       "title": "QC verdict coverage",
-      "description": "VMAF uses the VOD submission cohort. File QC counts check requests by direction. Pass rate uses recorded verdicts and includes passes with warnings.",
+      "description": "VMAF uses the VOD submission cohort. File QC counts check requests by direction. Pass rate uses recorded verdicts and includes passes with warnings. Linked checks inherit the VOD test label. Standalone checks have no label. Select counts to view the matching records.",
       "gridPos": {
         "x": 0,
         "y": 20,
@@ -422,7 +535,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), kinds(id, label) AS (\n  VALUES (1, 'VMAF gate'), (2, 'File QC intake'), (3, 'File QC output')\n), observations(kind, verdict) AS (\n  SELECT 1, CASE vmaf_pass WHEN true THEN 'PASS' WHEN false THEN 'FAIL' END\n  FROM bitovp_monitor_vod.jobs CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  UNION ALL\n  SELECT CASE direction WHEN 'INTAKE' THEN 2 WHEN 'OUTPUT' THEN 3 END, verdict\n  FROM bitovp_monitor_vod.file_qc CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n)\nSELECT k.label AS \"Check\",\n       (count(*) FILTER (WHERE o.verdict IN ('PASS', 'PASS_WITH_WARNINGS')))::double precision\n         / nullif(count(o.verdict), 0) AS \"Pass rate\",\n       count(o.kind) AS \"Cohort\",\n       count(o.verdict) AS \"With verdict\",\n       count(o.kind) - count(o.verdict) AS \"Without verdict\",\n       count(*) FILTER (WHERE o.verdict = 'PASS') AS \"Pass\",\n       count(*) FILTER (WHERE o.verdict = 'PASS_WITH_WARNINGS') AS \"Pass with warnings\",\n       count(*) FILTER (WHERE o.verdict = 'NEEDS_REMEDIATION') AS \"Needs remediation\",\n       count(*) FILTER (WHERE o.verdict = 'FAIL') AS \"Fail\"\nFROM kinds k LEFT JOIN observations o ON o.kind = k.id\nWHERE EXISTS (SELECT FROM bitovp_monitor.identity)\nGROUP BY k.id, k.label\nORDER BY k.id"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), kinds(id, label) AS (\n  VALUES (1, 'VMAF gate'), (2, 'File QC intake'), (3, 'File QC output')\n), observations(kind, verdict) AS (\n  SELECT 1, CASE vmaf_pass WHEN true THEN 'PASS' WHEN false THEN 'FAIL' END\n  FROM (SELECT * FROM bitovp_monitor_vod.jobs j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n  UNION ALL\n  SELECT CASE direction WHEN 'INTAKE' THEN 2 WHEN 'OUTPUT' THEN 3 END, verdict\n  FROM (SELECT * FROM bitovp_monitor_vod.file_qc j WHERE CASE ${testJobs:sqlstring} WHEN 'all' THEN true WHEN 'only' THEN (to_jsonb(j)->>'is_test')::boolean WHEN 'exclude' THEN NOT (to_jsonb(j)->>'is_test')::boolean END) cohort CROSS JOIN bounds WHERE submitted_at_utc >= range_start AND submitted_at_utc < range_end\n)\nSELECT k.label AS \"Check\",\n       (count(*) FILTER (WHERE o.verdict IN ('PASS', 'PASS_WITH_WARNINGS')))::double precision\n         / nullif(count(o.verdict), 0) AS \"Pass rate\",\n       count(o.kind) AS \"Cohort\",\n       count(o.verdict) AS \"With verdict\",\n       count(o.kind) - count(o.verdict) AS \"Without verdict\",\n       count(*) FILTER (WHERE o.verdict = 'PASS') AS \"Pass\",\n       count(*) FILTER (WHERE o.verdict = 'PASS_WITH_WARNINGS') AS \"Pass with warnings\",\n       count(*) FILTER (WHERE o.verdict = 'NEEDS_REMEDIATION') AS \"Needs remediation\",\n       count(*) FILTER (WHERE o.verdict = 'FAIL') AS \"Fail\"\nFROM kinds k LEFT JOIN observations o ON o.kind = k.id\nWHERE EXISTS (SELECT FROM bitovp_monitor.identity WHERE (${testJobs:sqlstring} = 'all' OR (${testJobs:sqlstring} IN ('exclude','only') AND (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'bitovp_monitor_vod' AND column_name = 'is_test' AND table_name IN ('jobs','file_qc')))))\nGROUP BY k.id, k.label\nORDER BY k.id"
         }
       ],
       "fieldConfig": {
@@ -471,6 +584,16 @@
               {
                 "id": "custom.width",
                 "value": 76
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=all"
+                  }
+                ]
               }
             ]
           },
@@ -483,6 +606,16 @@
               {
                 "id": "custom.width",
                 "value": 110
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=observed"
+                  }
+                ]
               }
             ]
           },
@@ -495,6 +628,16 @@
               {
                 "id": "custom.width",
                 "value": 130
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=missing"
+                  }
+                ]
               }
             ]
           },
@@ -507,6 +650,16 @@
               {
                 "id": "custom.width",
                 "value": 70
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=pass"
+                  }
+                ]
               }
             ]
           },
@@ -519,6 +672,16 @@
               {
                 "id": "custom.width",
                 "value": 146
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=warnings"
+                  }
+                ]
               }
             ]
           },
@@ -531,6 +694,16 @@
               {
                 "id": "custom.width",
                 "value": 146
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=remediation"
+                  }
+                ]
               }
             ]
           },
@@ -543,6 +716,16 @@
               {
                 "id": "custom.width",
                 "value": 63
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in bitovp",
+                    "targetBlank": true,
+                    "url": "/vod/jobs?ops=qc&opFrom=${__from}&opTo=${__to}&opSample=${testJobs:percentencode}&opFilter=${__data.fields[\"Check\"]}&opResult=fail"
+                  }
+                ]
               }
             ]
           }
@@ -557,11 +740,11 @@
       "id": 8,
       "type": "timeseries",
       "title": "Recorded encoding billable minutes",
-      "description": "Bitmovin daily encoding buckets for the selected account. Partial ranges include their overlapping UTC days. Current usage can settle later.",
+      "description": "Bitmovin daily encoding buckets for the selected account. Partial ranges include their overlapping UTC days. Current usage can settle later. Account totals include test work regardless of the VOD label selector. No estimates are plotted.",
       "gridPos": {
         "x": 0,
         "y": 25,
-        "w": 14,
+        "w": 11,
         "h": 9
       },
       "datasource": {
@@ -611,11 +794,11 @@
       "id": 9,
       "type": "table",
       "title": "Billing evidence by UTC day",
-      "description": "Missing or invalid observations stay unknown. An all-zero snapshot requires recorded class entries that cancel within each resolution.",
+      "description": "Daily Bitmovin snapshots for overlapping UTC calendar days. Fetched shows when each record was saved. Missing or unverified amounts remain unknown. Includes test activity. Not an estimate or an invoice.",
       "gridPos": {
-        "x": 14,
+        "x": 11,
         "y": 25,
-        "w": 10,
+        "w": 13,
         "h": 9
       },
       "datasource": {
@@ -632,7 +815,7 @@
           "editorMode": "code",
           "rawQuery": true,
           "format": "table",
-          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day::date AS usage_day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE day < range_end AND range_start < range_end\n), selected AS (\n  SELECT account_id FROM bitovp_monitor_vod.accounts WHERE account_id::text = ${account:sqlstring}\n), snapshots AS (\n  SELECT d.time, d.usage_day, u.encoding_minutes, u.fetched_at_utc\n  FROM selected s CROSS JOIN days d\n  LEFT JOIN bitovp_monitor_vod.usage_days u ON u.account_id = s.account_id AND u.usage_day = d.usage_day\n)\nSELECT usage_day::text AS \"UTC day\", encoding_minutes AS \"Billable minutes\",\n       fetched_at_utc AT TIME ZONE 'UTC' AS \"Fetched (UTC)\"\nFROM snapshots ORDER BY usage_day DESC"
+          "rawSql": "WITH bounds AS (\n  SELECT $__timeFrom()::timestamptz AT TIME ZONE 'UTC' AS range_start,\n         $__timeTo()::timestamptz AT TIME ZONE 'UTC' AS range_end\n), days AS (\n  SELECT day::date AS usage_day, greatest(day, range_start) AT TIME ZONE 'UTC' AS time\n  FROM bounds\n  CROSS JOIN LATERAL generate_series(date_trunc('day', range_start), date_trunc('day', range_end), interval '1 day') day\n  WHERE day < range_end AND range_start < range_end\n), selected AS (\n  SELECT account_id FROM bitovp_monitor_vod.accounts WHERE account_id::text = ${account:sqlstring}\n), snapshots AS (\n  SELECT d.time, d.usage_day, u.encoding_minutes, u.fetched_at_utc\n  FROM selected s CROSS JOIN days d\n  LEFT JOIN bitovp_monitor_vod.usage_days u ON u.account_id = s.account_id AND u.usage_day = d.usage_day\n)\nSELECT usage_day::text AS \"UTC day\", encoding_minutes AS \"Billable minutes\",\n       CASE WHEN fetched_at_utc IS NULL THEN 'No verified snapshot'\n            WHEN encoding_minutes IS NULL THEN 'Minutes unverified'\n            WHEN encoding_minutes = 0 THEN 'Recorded zero'\n            ELSE 'Recorded' END AS \"Evidence\",\n       fetched_at_utc AT TIME ZONE 'UTC' AS \"Fetched (UTC)\"\nFROM snapshots ORDER BY usage_day DESC"
         }
       ],
       "fieldConfig": {

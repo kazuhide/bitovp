@@ -158,6 +158,62 @@ describe("work order route", () => {
 			Response.json({ id: jobId }, { status: 201 }),
 		);
 	});
+	it("pins omitted ACLs before preview, binds the test label and refuses stale public intent", async () => {
+		const body = structuredClone(template.body);
+		for (const m of body.muxings) Reflect.deleteProperty(m.destination, "acl");
+		mocks.findTemplates.mockResolvedValue([{ ...template, body }]);
+		const row = (await (await post({ testBatch: true })).json()).rows[0];
+		expect(row.outputAccess).toEqual([
+			{ key: "origin", kind: "S3", state: "DEFAULT_PRIVATE" },
+		]);
+		expect(row.testLabel).toBe(true);
+		const submit = { id: "wo-1", digest: row.launchDigest };
+		expect((await post({ submit }, true)).status).toBe(409);
+		expect((await post({ submit, testBatch: true }, true)).status).toBe(201);
+		const wire = await mocks.jobCreate.mock.calls[0]?.[0].json();
+		expect(wire.plan.muxings[0].destination.acl).toBe("PRIVATE");
+		expect(wire.plan.bitmovin.labels).toContain("test");
+		expect(body.muxings[0]?.destination).not.toHaveProperty("acl");
+		mocks.findTemplates.mockResolvedValue([
+			{ ...template, body: { ...body, muxings: fixture.muxings } },
+		]);
+		expect((await post({ submit, testBatch: true }, true)).status).toBe(409);
+		expect(mocks.jobCreate).toHaveBeenCalledTimes(1);
+	});
+	it.each([
+		0, 41,
+	])("reports the actual order count when a custom selector finds %i rows", async (orderCount) => {
+		const response = await post({
+			format: "JSON",
+			mapping: { version: 1, orders: "Batch.Task", fields: { id: "ID" } },
+			document: JSON.stringify({
+				Batch: {
+					Task: Array.from({ length: orderCount }, (_, i) => ({
+						ID: String(i),
+					})),
+				},
+			}),
+		});
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { code: "ORDER_COUNT", orderCount },
+		});
+	});
+	it("returns both row numbers and the normalized order ID on duplicates", async () => {
+		const response = await post({
+			format: "JSON",
+			document: JSON.stringify(
+				[1, 2].map(() => ({ id: "duplicated", source: "clip.mov" })),
+			),
+		});
+		expect(await response.json()).toMatchObject({
+			details: {
+				code: "DUPLICATE_ORDER",
+				row: 2,
+				duplicate: { firstRow: 1, id: "duplicated" },
+			},
+		});
+	});
 	it("verifies the bound operator on preview before resolving any template", async () => {
 		const preview = (organization: string) =>
 			POST(

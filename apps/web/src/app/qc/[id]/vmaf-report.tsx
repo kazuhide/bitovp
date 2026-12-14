@@ -32,6 +32,7 @@ import { FrameComparison } from "./frame-comparison";
 import { HdrMeasurementSummary } from "./hdr-measurement-summary";
 import { LadderScatter } from "./ladder-scatter";
 import { LivePanels, LiveQualityWarnings } from "./live-panels";
+import { MetricEvidence, vmafSample } from "./metric-evidence";
 import { PooledTable } from "./pooled-table";
 import { ReferencePreparationSummary } from "./reference-preparation-summary";
 import {
@@ -353,6 +354,13 @@ function VmafResults({
 	onSummaryToggle: (open: boolean) => void;
 }) {
 	const { t } = useT();
+	const samples = job.results.map((result) => vmafSample(result, job));
+	const firstHeight = samples[0]?.referenceHeight;
+	const commonHeight = samples.every(
+		(item) => item.referenceHeight === firstHeight,
+	)
+		? firstHeight
+		: undefined;
 	const maxFrameCount = job.results.reduce(
 		(m, r) => Math.max(m, r.frameCount),
 		0,
@@ -391,12 +399,13 @@ function VmafResults({
 	return (
 		<div className="space-y-3">
 			<div className="space-y-2">
+				<MetricEvidence metric="VMAF" results={samples} />
 				<HdrMeasurementSummary results={job.results} />
 				<ReferencePreparationSummary results={job.results} />
 				<VmafContextBanner
 					results={job.results}
 					model={job.model}
-					referenceHeight={job.reference?.height ?? null}
+					referenceHeight={commonHeight}
 				/>
 				{(job.scoringVersion ?? 1) < VMAF_SCORING_VERSION ? (
 					<Badge tone="error">

@@ -681,7 +681,7 @@ export const MUTATION_SOURCE_CENSUS = {
 		controls: ["qc.files.cancel", "qc.files.review"],
 	},
 	"app/storage/file-qc-start-dialog.tsx": {
-		writeCalls: 1,
+		writeCalls: 2,
 		controls: ["qc.files.start"],
 	},
 	"app/qc/[id]/vmaf-report.tsx": {
@@ -1194,6 +1194,8 @@ export const MUTATION_WRITE_FAMILIES = {
 		},
 	],
 	"app/storage/file-qc-start-dialog.tsx": [
+		// The optional version read and admission use the same role-gated endpoint.
+		{ write: "POST /api/file-qc/jobs", controls: ["qc.files.start"] },
 		{ write: "POST /api/file-qc/jobs", controls: ["qc.files.start"] },
 	],
 	"app/qc/[id]/vmaf-report.tsx": [

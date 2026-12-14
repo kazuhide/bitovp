@@ -153,6 +153,16 @@ export function IntakeResults({
 		);
 	});
 	const { numeric, currency } = valueFormat(locale, copy);
+	const invalid = result.rows.filter(
+		(row) => row.errors.length && !receipts.get(rowDigests.get(row.id) ?? ""),
+	);
+	const renderTargets = (rows: WorkOrderPreviewRow[]) =>
+		rows
+			.map(
+				(r) =>
+					`${r.name} (${r.id === r.name ? "" : `${r.id} · `}AISA ${r.aisa ? "ON" : "OFF"})`,
+			)
+			.join(", ");
 	return (
 		<section aria-labelledby="intake-review" className="space-y-5">
 			<div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -169,10 +179,17 @@ export function IntakeResults({
 				<div className="flex flex-wrap items-center gap-3">
 					<Button
 						type="button"
+						aria-describedby="intake-ready"
 						onClick={() => void queue(ready)}
 						disabled={!canSubmit || working !== undefined || !ready.length}
 					>
 						{copy.queueReady} ({ready.length})
+						{ready.length === 1 && (
+							<span aria-hidden="true" className="max-w-44 truncate">
+								{" "}
+								· {ready[0]?.name}
+							</span>
+						)}
 					</Button>
 					<p role="status" className="text-sm text-zinc-400">
 						{copy.accepted}{" "}
@@ -184,6 +201,18 @@ export function IntakeResults({
 						}{" "}
 						/ {result.rows.length}
 					</p>
+					<div id="intake-ready" className="w-full break-words text-sm">
+						{ready.length > 0 && (
+							<p>
+								{copy.ready} · {renderTargets(ready)}
+							</p>
+						)}
+						{invalid.length > 0 && (
+							<p className="text-amber-300">
+								{copy.excluded} · {renderTargets(invalid)}
+							</p>
+						)}
+					</div>
 				</div>
 			)}
 			<ul className="divide-y divide-zinc-700 rounded-lg border border-zinc-700">
@@ -219,6 +248,7 @@ export function IntakeResults({
 									<p className="mt-2 text-sm text-zinc-300">
 										{copy.priority} {numeric(row.priority)} · AISA{" "}
 										{row.aisa ? "ON" : "OFF"}
+										{row.testLabel && " · test"}
 									</p>
 								)}
 								{!jobId && row.regions.length > 0 && (
@@ -226,6 +256,22 @@ export function IntakeResults({
 										{copy.region} {row.regions.join(", ")}
 									</p>
 								)}
+								{!jobId &&
+									row.outputAccess?.map((access) => (
+										<p className="mt-1 break-all text-sm" key={access.key}>
+											{access.kind} / {access.key} ·{" "}
+											<span
+												className={
+													access.state === "PRIVATE" ||
+													access.state === "DEFAULT_PRIVATE"
+														? "text-zinc-200"
+														: "text-amber-300"
+												}
+											>
+												{copy.access[access.state]}
+											</span>
+										</p>
+									))}
 								{receiptNotice && (
 									<p className="text-sm text-amber-300">{receiptNotice}</p>
 								)}
@@ -259,6 +305,24 @@ export function IntakeResults({
 												{currency(minutes === null ? null : minutes * rate)}
 											</strong>
 										</p>
+									)}
+									{minutes === null && estimate && (
+										<details className="text-sm text-amber-300">
+											<summary className="cursor-pointer">
+												{copy.reason}
+											</summary>
+											<p>
+												{[
+													row.durationSeconds == null && copy.duration,
+													estimate.weightedOutputFactor === null && copy.weight,
+													estimate.codecMultiplier === null && copy.codec,
+													estimate.bitrateMultiplier === null && copy.bitrate,
+													estimate.passMultiplier === null && copy.pass,
+												]
+													.filter(Boolean)
+													.join(" / ")}
+											</p>
+										</details>
 									)}
 									{row.operationCount !== undefined && (
 										<details className="mt-1 space-y-1">

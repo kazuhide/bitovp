@@ -8,6 +8,7 @@ import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { HeartbeatReceiptPage } from "@/lib/server/heartbeat-receipt-value";
+import { broadcastTime } from "./broadcast-clock";
 import { DetailSummary, DetailTitle } from "./detail-typography";
 import { incomingMbps } from "./heartbeat";
 import {
@@ -30,6 +31,7 @@ export function PushHeartbeatLog({
 	currentRunStatus,
 	open,
 	timeWindow,
+	utc = true,
 }: {
 	channelId: string;
 	runId: string;
@@ -39,6 +41,7 @@ export function PushHeartbeatLog({
 	currentRunStatus?: LiveChannelStatus;
 	open: boolean;
 	timeWindow?: HeartbeatWindow;
+	utc?: boolean;
 }) {
 	const { t } = useT();
 	const [cursor, setCursor] = useState<string>();
@@ -180,10 +183,10 @@ export function PushHeartbeatLog({
 										className="border-zinc-800 border-t text-zinc-300"
 									>
 										<td className="whitespace-nowrap px-2 py-1.5 font-mono">
-											{row.sampledAt ?? "—"}
+											{broadcastTime(row.sampledAt ?? undefined, utc)}
 										</td>
 										<td className="whitespace-nowrap px-2 py-1.5 font-mono">
-											{row.receivedAt}
+											{broadcastTime(row.receivedAt, utc)}
 										</td>
 										<td className="px-2 py-1.5">
 											{ingest?.status && ingest.status !== "UNKNOWN"

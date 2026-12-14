@@ -12,6 +12,7 @@ import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import { type LibraryCatalog, MAX_LIBRARY_OFFSET } from "@/lib/library-catalog";
 import type { LibrarySceneResults as SceneResults } from "@/lib/library-scenes";
+import { ClipAvailability } from "./clip-availability";
 import { LibraryCatalogResults } from "./library-catalog-results";
 import { LibrarySceneResults } from "./library-scene-results";
 import {
@@ -197,11 +198,7 @@ export function LibraryClient({
 				</div>
 			</div>
 			<TabsContent value={mode} className="mt-0 space-y-4">
-				{!clipEditingAvailable && (
-					<p className="text-sm text-zinc-400">
-						{t("clipDiagnostics.unavailable")}
-					</p>
-				)}
+				{!clipEditingAvailable && <ClipAvailability />}
 				<div className="flex flex-wrap items-center gap-3">
 					<Input
 						className="max-w-md"

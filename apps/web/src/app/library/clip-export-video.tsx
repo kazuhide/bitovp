@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
 import type { EditingRenderView } from "@/lib/library-editing";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
@@ -32,10 +33,13 @@ export function ClipExportVideo({
 	inline?: boolean;
 }) {
 	const { t } = useT();
-	const [failed, setFailed] = useState(false);
+	const [failedAttempt, setFailedAttempt] = useState<string>();
+	const [retry, setRetry] = useState(0);
+	const attempt = JSON.stringify([src, retry]);
 	return (
 		<div className="min-w-0 space-y-2">
 			<video
+				key={attempt}
 				controls
 				muted
 				playsInline
@@ -47,11 +51,18 @@ export function ClipExportVideo({
 						? "block aspect-video w-full rounded-md bg-black object-contain"
 						: "mx-auto block max-h-[65vh] max-w-full rounded-md bg-black object-contain"
 				}
-				onError={() => setFailed(true)}
+				onError={() => setFailedAttempt(attempt)}
 			/>
-			{failed && (
+			{failedAttempt === attempt && (
 				<p role="alert" className="text-amber-300 text-sm">
-					{t("editing.autoPortrait.videoError")}
+					{t("editing.autoPortrait.videoError")}{" "}
+					<Button
+						variant="secondary"
+						size="sm"
+						onClick={() => setRetry((n) => n + 1)}
+					>
+						{t("playback.retry")}
+					</Button>
 				</p>
 			)}
 		</div>

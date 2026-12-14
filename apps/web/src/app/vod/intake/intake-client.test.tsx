@@ -2761,3 +2761,136 @@ it.each([
 		]);
 	}
 });
+
+it("keeps XML settings separate when pasting JSON, shows included names and restores XML", async () => {
+	const requests: WorkOrderPreviewRequest[] = [];
+	network({
+		preview: (r) => {
+			requests.push(r);
+			return fixture("Included", [
+				{
+					...commonRow,
+					name: "Included",
+					outputAccess: [
+						{ key: "archive", kind: "S3", state: "DEFAULT_PRIVATE" },
+					],
+				},
+				{
+					...commonRow,
+					id: "other",
+					name: "Excluded",
+					errors: ["PUBLIC_READ"],
+				},
+			]);
+		},
+	});
+	form();
+	const profile = JSON.stringify({
+		version: 1,
+		orders: "Batch.Task",
+		fields: { id: "ID" },
+	});
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	const mapping = screen.getByLabelText("Mapping profile (JSON)");
+	fireEvent.change(mapping, { target: { value: profile } });
+	fireEvent.change(documentField(), {
+		target: { value: '[{"id":"a"},{"id":"b"}]' },
+	});
+	expect(mapping).toHaveValue("");
+	expect(await screen.findByText(/2 orders/)).toBeVisible();
+	fireEvent.click(screen.getByRole("checkbox", { name: /test label/ }));
+	await previewButton();
+	const queued = await screen.findByRole("button", {
+		name: "Queue all eligible orders (1)",
+	});
+	expect(queued).toHaveAccessibleDescription(
+		/Included.*Needs changes.*Excluded/,
+	);
+	expect(screen.getByText("Private ACL applied by intake")).toBeVisible();
+	expect(requests[0]).toMatchObject({ format: "JSON", testBatch: true });
+	expect(requests[0]?.mapping).toBeUndefined();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	expect(mapping).toHaveValue(profile);
+	fireEvent.click(screen.getByRole("button", { name: "Use standard mapping" }));
+	expect(mapping).toHaveValue("");
+	fireEvent.click(screen.getByRole("button", { name: "Restore mapping" }));
+	expect(mapping).toHaveValue(profile);
+});
+it("retries a failed profile with the standard mapping without losing edits", async () => {
+	const requests: WorkOrderPreviewRequest[] = [];
+	network({
+		preview: (r) => {
+			requests.push(r);
+			return fixture("Alpha");
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	const profile = screen.getByLabelText("Mapping profile (JSON)");
+	fireEvent.change(profile, { target: { value: "bad-profile" } });
+	await previewButton();
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Use standard mapping and preview again",
+		}),
+	);
+	await waitFor(() => expect(requests).toHaveLength(1));
+	expect(requests[0]?.mapping).toBeUndefined();
+	await waitFor(() =>
+		expect(
+			screen.getByRole("button", { name: "Restore mapping" }),
+		).toBeEnabled(),
+	);
+	fireEvent.click(screen.getByRole("button", { name: "Restore mapping" }));
+	expect(profile).toHaveValue("bad-profile");
+});
+it.each([
+	0, 41,
+])("only recommends changing the mapping for zero results (count %i)", async (orderCount) => {
+	network({
+		openBatch: () => {
+			throw new ApiError(422, "Invalid", { code: "ORDER_COUNT", orderCount });
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	fireEvent.change(screen.getByLabelText("Mapping profile (JSON)"), {
+		target: {
+			value: JSON.stringify({
+				version: 1,
+				orders: "Batch.Task",
+				fields: { id: "ID" },
+			}),
+		},
+	});
+	await previewButton();
+	await waitFor(() =>
+		expect(document.activeElement?.id).toBe(
+			orderCount ? "intake-text" : "intake-mapping",
+		),
+	);
+	expect(
+		!!screen.queryByRole("button", {
+			name: "Use standard mapping and preview again",
+		}),
+	).toBe(orderCount === 0);
+});
+it("moves focus to the default template when the server reports a missing template ID", async () => {
+	network({
+		openBatch: () => {
+			throw new ApiError(422, "Invalid", {
+				code: "INVALID_FIELD",
+				row: 1,
+				field: "templateId",
+			});
+		},
+	});
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	const field = screen.getByRole("combobox", { name: "Default VOD template" });
+	await waitFor(() => expect(field).toHaveFocus());
+	expect(field).toHaveAccessibleDescription(
+		/#1.*select a default VOD template/,
+	);
+});

@@ -179,3 +179,38 @@ export function fileQcComparisonBoundary(seconds: number, offset: -2 | 2) {
 export function isActiveFileQcStatus(status: FileQcStatus) {
 	return status !== "FINISHED" && status !== "ERROR" && status !== "CANCELED";
 }
+
+const location = z.object({
+	orgId: z.uuid(),
+	credentialId: z.uuid(),
+	bucket: z.string().min(1),
+	key: z.string().min(1),
+});
+const proof = z.object({
+	source: location.optional(),
+	target: location.optional(),
+});
+
+/** Navigation carries only the report ID. Derive storage coordinates again from
+ * the authorized report, never an operator-supplied URL or another tenant. */
+export function reportLocation(
+	job: FileQcDetail,
+	organizationId: string | undefined,
+) {
+	const parsed = proof.safeParse(job.provenance).data;
+	const source =
+		job.mode === "FAST_STRUCTURAL" ? parsed?.source : parsed?.target;
+	if (
+		!source ||
+		source.orgId !== organizationId ||
+		job.status !== "FINISHED" ||
+		source.bucket !== job.bucket ||
+		source.key !== job.objectKey
+	)
+		return null;
+	return {
+		credentialId: source.credentialId,
+		bucket: source.bucket,
+		objectKey: source.key,
+	};
+}

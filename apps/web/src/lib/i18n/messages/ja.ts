@@ -1981,6 +1981,8 @@ export const ja = {
 		signedInAs: "{name} · {role}",
 		brand: "bitovp",
 		tagline: "エンコード管理コンソール",
+		sectionQuality: "品質管理",
+		fileQc: "ファイル QC",
 		sectionPlatform: "プラットフォーム",
 		sectionLibrary: "ライブラリ",
 		sectionSystem: "システム",
@@ -3169,6 +3171,44 @@ export const ja = {
 		language: "言語",
 	},
 	fileQc: {
+		workflow: {
+			savedReview: "保存済み · {name} · {status}",
+			openVideo: "動画をストレージから検査",
+			openWav: "WAV を端末内で検査",
+			readingOff: "読みやすさは未検査",
+			exportScope: "全{count}件を書き出し · レビュー済み{reviewed}件",
+			open: "レビュー待ち 残り{count}件",
+			openLoaded: "読込済みのうちレビュー待ち{count}件",
+			group: "重なる指摘 {count}件",
+			checkVersion: "オブジェクトの版を確認",
+			noVersion:
+				"版を特定できないため、区間再生と意図した区間の照合は利用できません。",
+			versionFailed:
+				"版の確認に失敗しました。ファイルと保存先へのアクセス権を確認してください。",
+			versionHint:
+				"区間再生には S3 上の版を特定できる H.264 MP4 が必要です。意図した区間の照合には、版を特定できる同一内容のコピーを使ってください。",
+			unversioned:
+				"オブジェクトの版を特定できません。区間再生と意図した区間の照合は利用できません。",
+			strictHint:
+				"意図した区間の照合には「入出力ともに厳格」を選んでください。",
+			intentionalHint: "選択した版には照合可能な確認済み区間がありません。",
+			unavailable:
+				"レポートまたは保存先を復元できません。ファイルを選び直してください。",
+			changed:
+				"検査したファイルと設定を確認できません。フォルダーを開き、現在の版を確認してください。",
+			runFull: "このファイルを通常検査",
+			folder: "同じフォルダーを開く",
+			refreshFolder: "一覧を更新",
+			video: "映像 {stream}",
+			audio: "音声 {stream}",
+			area: "有効映像領域 · 映像 {stream} · 観測{count}件 · 未確定{unknown}件 · クロップ標本{samples}件",
+			qualityMissing:
+				"このプロファイルには画質の測定が必要です。VMAF ラボで元映像と出力を比較してください。このレポートの判定は変わりません。",
+			notPassed: "検証 QC の合格条件を満たしていません",
+			unconfirmed: "検証未完了または照合できません",
+			generated: "補正ファイルを作成済み",
+			rechecked: "再検査 · {verdict} · 指摘{count}件",
+		},
 		compare: {
 			toggle: "入力と比較",
 			input: "入力",
@@ -3377,6 +3417,7 @@ export const ja = {
 		},
 		studio: {
 			rule: {
+				VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE: "画質評価の結果がありません",
 				VIDEO_FREEZE: "映像の静止",
 				VIDEO_BLACK: "黒画面",
 				VIDEO_TELECINE_CANDIDATE: "テレシネの可能性",
@@ -3459,7 +3500,7 @@ export const ja = {
 			no: "照合できず",
 			sampleFormat: "PCM 形式",
 			differences: "照合できない割当のみ",
-			download: "検査結果を JSON で保存",
+			download: "トラック参照を JSON で保存",
 			issue: {
 				container: "WAVE 構造または ds64 が非対応です。",
 				truncated: "ファイル末尾またはチャンク長に不整合があります。",
@@ -4610,6 +4651,11 @@ export const ja = {
 		poll: "定期取得（Poll）",
 	},
 	heartbeatLog: {
+		showLocal: "UTC 表示中・現地時刻に切替",
+		showUtc: "現地時刻表示中・UTC に切替",
+		openRun: "配信 #{n} を Grafana で開く",
+		connectionOnly: "映像の連続再生時間は未計測です。",
+		longRange: "再生分析は3時間以内に拡大して確認してください。",
 		openGrafana: "Grafana で開く",
 		title: "ハートビートログ",
 		summary: "配信ごとの Push 通知と定期取得の履歴",
@@ -4623,7 +4669,7 @@ export const ja = {
 		noEvents: "この配信でエンコーダはイベントを報告していません。",
 		export: "JSON をエクスポート(管理者)",
 		summaryLine:
-			"Heartbeat {samples}件 · 入力接続 {connectedMinutes}分（観測） · 警告・エラー {warnings}件",
+			"Heartbeat {samples}件 · 入力接続 {connectedSeconds}秒 · マニフェスト更新 {outputSeconds}秒（観測） · 警告・エラー {warnings}件",
 		rowsPruned: "元の計測値は削除済みです",
 		time: "時刻",
 		ingest: "入力",
@@ -5450,6 +5496,24 @@ export const ja = {
 		addRaw: "RAW ID3 タグを追加",
 	},
 	vodSupplements: {
+		opSubmitted: "投入日時",
+		opFinished: "完了日時",
+		opTerminal: "完了・エラー・QC 不合格の投入日時",
+		opPriority: "投入優先度 {value} の完了日時",
+		opUnspecified: "未指定",
+		opAll: "test ラベルを含む",
+		opOnly: "test ラベルのみ",
+		opExclude: "test ラベルを除く",
+		opIntake: "ファイル QC 入力",
+		opOutput: "ファイル QC 出力",
+		opGate: "VMAF ゲート",
+		opAllChecks: "すべての検査",
+		opObserved: "判定あり",
+		opMissing: "判定なし",
+		opStandAlone: "単独検査には VOD ラベルがありません。",
+		opClear: "運用画面の条件を解除",
+		opNoChecks: "この条件に一致する検査はありません。",
+		opFailed: "この組織のダッシュボード設定と閲覧権限を確認してください。",
 		captionOutputs: "字幕の変換・出力",
 		addCaptionOutput: "字幕出力を追加",
 		scte35Triggers: "SCTE-35 トリガー",
@@ -8938,6 +9002,9 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
+		reArmCost:
+			"{bucket}/{key} を {preset} で再エンコードすると、別のジョブが作成され追加料金がかかる場合があります。",
+		reArmDisabled: "このルールは無効です。",
 		deleteConfirm:
 			"監視フォルダー「{name}」と検知履歴を削除しますか？ 関連ジョブの再試行、QC 失敗後の配信承認、元の映像を使う VMAF 計測に必要な記録が失われます。",
 

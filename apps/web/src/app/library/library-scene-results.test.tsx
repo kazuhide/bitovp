@@ -41,7 +41,7 @@ it.each([
 	const link = screen.getByRole("link", { name: /Forest scene/ });
 	expect(await within(link).findByText(label)).toHaveClass("tabular-nums");
 	expect(link).toHaveAttribute("href", expectedHref);
-	expect(link).toHaveTextContent("0:10–0:25");
+	expect(link).toHaveTextContent("00:00:10.500–00:00:25.000");
 	expect(link).toHaveTextContent("Nature film");
 	expect(within(link).getByTestId("thumbnail")).toBeInTheDocument();
 	expect(

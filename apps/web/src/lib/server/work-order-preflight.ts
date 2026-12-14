@@ -9,6 +9,8 @@ import {
 } from "@bitovp/core";
 import {
 	type AisaSelection,
+	bindWorkOrderAccess,
+	compiledWorkOrderAccess,
 	estimateWorkOrder,
 	estimateWorkOrderScenarios,
 	instantiateWorkOrder,
@@ -90,6 +92,7 @@ export async function prepareWorkOrders(
 	seed: string,
 	aisaSelection: AisaSelection,
 	allowedRegions: ReadonlySet<string>,
+	testBatch = false,
 ) {
 	const ids = [...new Set(orders.map((order) => order.templateId))];
 	const [templates, validationOptions, flags] = await Promise.all([
@@ -161,16 +164,26 @@ export async function prepareWorkOrders(
 			: resolved;
 		// Preserve the checked settings across delegation, including an empty
 		// fallback list if another request changes the account defaults.
-		const plan: EncodingPlan = {
+		const configuredPlan: EncodingPlan = {
 			...configured,
 			bitmovin: {
 				...configured.bitmovin,
+				...(testBatch
+					? {
+							labels: [
+								...new Set([...(configured.bitmovin.labels ?? []), "test"]),
+							],
+						}
+					: {}),
 				fallbackCloudRegions: configured.bitmovin.fallbackCloudRegions ?? [],
 				prewarmedEncoderPoolIds:
 					configured.bitmovin.prewarmedEncoderPoolIds ?? [],
 				schedulingPriority: configured.bitmovin.schedulingPriority ?? 50,
 			},
 		};
+		const { plan, access } = bindWorkOrderAccess(configuredPlan);
+		row.outputAccess = access;
+		row.testLabel = plan.bitmovin.labels?.includes("test");
 		const policy = observeWorkOrderPolicy(plan);
 		const estimate = estimateWorkOrder(order, plan);
 		row.regions = policy.regions;
@@ -200,7 +213,14 @@ export async function prepareWorkOrders(
 				),
 			loadAccountDefaults: accountFor,
 			recordEgress: async () => {},
-			createJob: async ({ totalSteps }) => {
+			createJob: async ({ totalSteps, stepLog }) => {
+				const compiled = compiledWorkOrderAccess(
+					access,
+					stepLog,
+					process.env.BITOVP_WORK_ORDER_REQUIRE_PRIVATE_ACL === "1",
+				);
+				row.outputAccess = compiled.outputs;
+				if (compiled.blocked) row.errors.push("OUTPUT_ACL_UNRESOLVED");
 				row.operationCount = totalSteps;
 				return { id: order.id };
 			},
@@ -216,6 +236,7 @@ export async function prepareWorkOrders(
 			);
 			return { order, row };
 		}
+		if (row.errors.length) return { order, row };
 		row.warnings = [...new Set(result.issues.map(({ code }) => code))];
 		const launchBody = {
 			plan: result.plan,

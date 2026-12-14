@@ -1,5 +1,36 @@
 import type { LocalVmafExecution } from "@bitovp/core";
-import { useT } from "@/lib/i18n/context";
+import { type Translator, useT } from "@/lib/i18n/context";
+
+export function localSelectionReason(
+	reason: string | undefined,
+	t: Translator,
+) {
+	switch (reason) {
+		case "GPU_NOT_AVAILABLE":
+			return t("qc.gpuNotAvailable");
+		case "GPU_RUNTIME_UNAVAILABLE":
+			return t("qc.gpuRuntimeUnavailable");
+		case "GPU_MODEL_UNSUPPORTED":
+			return t("qc.gpuModelUnsupported");
+		case "GPU_GATE_CPU_ONLY":
+			return t("qc.gpuGateCpuOnly");
+		// A pair that GPU scoring does not take, scored on the CPU in its
+		// place (`VMAF_GPU_PAIR_REASONS`); the other pairs of the measurement
+		// keep the GPU.
+		case "GPU_PAIR_PIXEL_FORMAT":
+			return t("qc.gpuPairPixelFormat");
+		case "GPU_PAIR_COLOR_RANGE":
+			return t("qc.gpuPairColorRange");
+		case "GPU_PAIR_COLOR_MATRIX":
+			return t("qc.gpuPairColorMatrix");
+		case "GPU_PAIR_FRAME_TIMES":
+			return t("qc.gpuPairFrameTimes");
+		case "GPU_PAIR_INPUT":
+			return t("qc.gpuPairInput");
+		default:
+			return reason;
+	}
+}
 
 /** Show actual decoding and scoring separately, including CPU fallbacks. */
 export function LocalExecutionSummary({
@@ -15,33 +46,7 @@ export function LocalExecutionSummary({
 			execution.scoring.backend === "cpu")
 	)
 		return null;
-	const selectionReason = (() => {
-		switch (execution.selection?.reason) {
-			case "GPU_NOT_AVAILABLE":
-				return t("qc.gpuNotAvailable");
-			case "GPU_RUNTIME_UNAVAILABLE":
-				return t("qc.gpuRuntimeUnavailable");
-			case "GPU_MODEL_UNSUPPORTED":
-				return t("qc.gpuModelUnsupported");
-			case "GPU_GATE_CPU_ONLY":
-				return t("qc.gpuGateCpuOnly");
-			// A pair that GPU scoring does not take, scored on the CPU in its
-			// place (`VMAF_GPU_PAIR_REASONS`); the other pairs of the measurement
-			// keep the GPU.
-			case "GPU_PAIR_PIXEL_FORMAT":
-				return t("qc.gpuPairPixelFormat");
-			case "GPU_PAIR_COLOR_RANGE":
-				return t("qc.gpuPairColorRange");
-			case "GPU_PAIR_COLOR_MATRIX":
-				return t("qc.gpuPairColorMatrix");
-			case "GPU_PAIR_FRAME_TIMES":
-				return t("qc.gpuPairFrameTimes");
-			case "GPU_PAIR_INPUT":
-				return t("qc.gpuPairInput");
-			default:
-				return execution.selection?.reason;
-		}
-	})();
+	const selectionReason = localSelectionReason(execution.selection?.reason, t);
 	const decoder = (backend: "cpu" | "cuda") =>
 		backend === "cuda" ? "GPU (NVDEC)" : "CPU";
 	const fallback = [

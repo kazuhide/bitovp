@@ -27,6 +27,7 @@ vi.mock("@/lib/api", async (original) => ({
 			: apiFetch(...args),
 }));
 vi.mock("@/lib/auth/use-role-access", () => ({
+	useRoleAccess: () => canMutate,
 	useMutationAccess: () => canMutate,
 }));
 vi.mock("@/app/vod/jobs/[id]/playback-surface", () => ({
@@ -218,6 +219,17 @@ it.each([
 	expect(ratio()).not.toBeInTheDocument();
 	reportGeometry(true);
 	expect(ratio()).toBeInTheDocument();
+	act(() => currentPlayer()?.onFilePreviewFailed?.(true));
+	expect(ratio()).not.toBeInTheDocument();
+	expect(candidates().getByText(copy.previewFailed)).toBeInTheDocument();
+	expect(candidates().queryByText(copy.filePreviewRequired)).toBeNull();
+	const changePreview = screen.getByRole("button", {
+		name: "Choose another preview",
+	});
+	fireEvent.click(changePreview);
+	expect(preview).toHaveFocus();
+	act(() => currentPlayer()?.onFilePreviewFailed?.(false));
+	expect(changePreview).not.toBeInTheDocument();
 	reportGeometry();
 	expect(ratio()).not.toBeInTheDocument();
 	reportGeometry(true);
@@ -378,10 +390,10 @@ it("synchronizes the library inspector to its only player's clock and clears gap
 		}
 	).onTimeChange;
 	act(() => clock(2));
-	expect(screen.getByText("2.00–5.00s · Opening")).toBeVisible();
+	expect(screen.getByText("00:00:02.000–00:00:05.000 · Opening")).toBeVisible();
 	expect(screen.getAllByText("Player")).toHaveLength(1);
 	act(() => clock(5));
-	expect(screen.queryByText("2.00–5.00s · Opening")).toBeNull();
+	expect(screen.queryByText("00:00:02.000–00:00:05.000 · Opening")).toBeNull();
 	expect(
 		screen.getByText("No scene at the current playback position."),
 	).toBeVisible();
@@ -465,15 +477,19 @@ it("paginates 21 scenes and resets pagination on search", () => {
 		})),
 	});
 	renderLocalized(<AnalysisView document={document} />);
-	expect(screen.getAllByText(/s · Scene \d+$/)).toHaveLength(20);
+	expect(screen.getAllByText(/\.000 · Scene \d+$/)).toHaveLength(20);
 	fireEvent.click(screen.getByRole("button", { name: "Next" }));
-	expect(screen.getAllByText(/s · Scene \d+$/)).toHaveLength(1);
-	expect(screen.getByText("20.00–21.00s · Scene 20")).toBeInTheDocument();
-	expect(screen.queryByText("0.00–1.00s · Scene 0")).toBeNull();
+	expect(screen.getAllByText(/\.000 · Scene \d+$/)).toHaveLength(1);
+	expect(
+		screen.getByText("00:00:20.000–00:00:21.000 · Scene 20"),
+	).toBeInTheDocument();
+	expect(screen.queryByText("00:00:00.000–00:00:01.000 · Scene 0")).toBeNull();
 	fireEvent.change(screen.getByRole("searchbox"), {
 		target: { value: "Scene 0" },
 	});
-	expect(screen.getByText("0.00–1.00s · Scene 0")).toBeInTheDocument();
+	expect(
+		screen.getByText("00:00:00.000–00:00:01.000 · Scene 0"),
+	).toBeInTheDocument();
 	expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
 });
 
@@ -883,7 +899,7 @@ it("selects metadata-only scenes without a second player", () => {
 	fireEvent.click(
 		screen.getByRole("button", { name: /Opening · Ad Opportunity/ }),
 	);
-	expect(screen.getByText("2.00–5.00s · Opening")).toBeVisible();
+	expect(screen.getByText("00:00:02.000–00:00:05.000 · Opening")).toBeVisible();
 	expect(playback).not.toHaveBeenCalled();
 });
 
@@ -941,7 +957,7 @@ it("applies a validated scene pin once and preserves user navigation across poll
 	expect(playback.mock.lastCall?.[0]).toMatchObject({
 		seekRequest: { seconds: 10, requestId: 2 },
 	});
-	expect(screen.getByText("10.00–15.00s · Later")).toBeVisible();
+	expect(screen.getByText("00:00:10.000–00:00:15.000 · Later")).toBeVisible();
 });
 
 it.each([

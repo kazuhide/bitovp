@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import { compilePlan } from "../plan/compiler";
 import { type EncodingPlan, encodingPlanSchema } from "../plan/schema";
 import {
+	bindWorkOrderAccess,
+	compiledWorkOrderAccess,
 	estimateWorkOrder,
 	estimateWorkOrderScenarios,
 	importWorkOrders,
 	instantiateWorkOrder,
 	observeWorkOrderPolicy,
 	proposeWorkOrderBundles,
+	workOrderFileTargets,
 	workOrderMappingSchema,
 	workOrderPolicyProblems,
 } from "./index";
@@ -417,4 +420,119 @@ describe("work order estimates and compatibility", () => {
 			),
 		).toEqual({ ok: false, reasons: ["AISA_TEMPLATE_REQUIRED"] });
 	});
+});
+
+it("projects only fixed filenames of the saved launch and its mirrors", () => {
+	const data = instantiateWorkOrder(
+		order(),
+		{ id: templateId, name: "Template", revision: 1, body: template },
+		seed,
+		"OFF",
+	);
+	if (!data.ok) throw new Error("fixture failed");
+	expect(workOrderFileTargets(template)).toEqual([]);
+	const first = data.plan.outputs[0];
+	if (!first) throw new Error("missing fixture output");
+	const targets = workOrderFileTargets({
+		...data.plan,
+		outputs: [first, { ...first, key: "mirror" }],
+		deliveryMirrors: [{ outputKey: "mirror" }],
+	});
+	expect(targets).toHaveLength(2);
+	expect(targets[0]?.files).toEqual([
+		`work-orders/${seed}/episode-001/output/mp4-muxed-av-progressive/output.mp4`,
+	]);
+	expect(targets[1]?.files).toEqual(targets[0]?.files);
+});
+it.each([
+	true,
+	false,
+])("includes compiler-owned QC files (only = %s) even with delivery mirrors", (only) => {
+	const data = instantiateWorkOrder(
+		order(),
+		{
+			id: templateId,
+			name: "Template",
+			revision: 1,
+			body: { ...template, qc: { vmaf: true, only } },
+		},
+		seed,
+		"OFF",
+	);
+	if (!data.ok) throw new Error("fixture failed");
+	const first = data.plan.outputs[0];
+	if (!first) throw new Error("missing output");
+	const result = workOrderFileTargets({
+		...data.plan,
+		outputs: [first, { ...first, key: "mirror" }],
+		deliveryMirrors: [{ outputKey: "mirror" }],
+	});
+	expect(result).toHaveLength(2);
+	for (const entry of result) {
+		expect(entry.files).toHaveLength(only ? 1 : 2);
+		expect(entry.files.some((name) => /\/qc\/[^/]+\.mp4$/u.test(name))).toBe(
+			true,
+		);
+		expect(entry.files.some((name) => name.endsWith("/output.mp4"))).toBe(
+			!only,
+		);
+	}
+});
+it("checks all private grants including inherited mirrors and extra reports", () => {
+	const access = [
+		{ key: "origin", kind: "S3", state: "PRIVATE" },
+		{ key: "mirror", kind: "S3", state: "UNRESOLVED" },
+	] as const;
+	const refs = {
+		outputId: "output:origin",
+		mirrorOutputIds: ["output:mirror"],
+		reportOutputId: "output:origin",
+		aiAssetDescriptionOutputId: "output:origin",
+	};
+	const payload = {
+		acl: "PRIVATE",
+		reportAcl: "PRIVATE",
+		aiSceneAnalysis: { features: { assetDescription: { acl: "PRIVATE" } } },
+	};
+	expect(compiledWorkOrderAccess(access, [{ refs, payload }], true)).toEqual({
+		blocked: false,
+		outputs: [access[0], { ...access[1], state: "DEFAULT_PRIVATE" }],
+	});
+	for (const override of [
+		{ reportAcl: undefined },
+		{ acl: undefined },
+		{ aiSceneAnalysis: {} },
+		{ mirrorOutputAcls: ["PUBLIC_READ"] },
+		{ mirrorOutputAcls: [] },
+	]) {
+		expect(
+			compiledWorkOrderAccess(
+				access,
+				[
+					{ refs, payload: { ...payload, ...override } },
+					{ refs, payload },
+				],
+				false,
+			).blocked,
+		).toBe(true);
+	}
+});
+it("fails closed for dropped or public compiled grants including mirrors, AISA and report writes", () => {
+	const access = bindWorkOrderAccess(template).access;
+	expect(access[0]?.state).toEqual("PUBLIC_READ");
+	const writes: Record<string, string | string[]>[] = [
+		{ outputId: "output:origin" },
+		{ reportOutputId: "output:origin" },
+		{ aiAssetDescriptionOutputId: "output:origin" },
+		{ mirrorOutputIds: ["output:origin"] },
+	];
+	for (const refs of writes) {
+		expect(
+			compiledWorkOrderAccess(
+				[{ key: "origin", kind: "S3", state: "PRIVATE" }],
+				[{ refs, payload: {} }],
+				false,
+			).blocked,
+		).toBe(true);
+	}
 });

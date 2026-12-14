@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
 	enterOperationListDetail,
 	type OperationList,
@@ -10,6 +10,10 @@ import {
 	operationListPath,
 	recordOperationListReturn,
 } from "@/lib/operation-list-return";
+import {
+	operationsListPath,
+	parseOperationsFilter,
+} from "@/lib/operations-filter";
 import { useDocumentOrganization } from "./providers";
 
 export function OperationListBack({
@@ -22,12 +26,22 @@ export function OperationListBack({
 	label: string;
 }) {
 	const organizationId = useDocumentOrganization();
+	const [returnUrl, setReturnUrl] = useState<string>();
 	useEffect(() => {
-		enterOperationListDetail(list, organizationId, row);
+		const prior = enterOperationListDetail(list, organizationId, row);
+		const scope =
+			list === "vod" && prior?.filters.scope
+				? parseOperationsFilter(new URLSearchParams(prior.filters.scope))
+				: undefined;
+		setReturnUrl(
+			scope && operationsListPath(scope) === "/vod/jobs"
+				? `/vod/jobs?${new URLSearchParams(scope)}`
+				: undefined,
+		);
 	}, [list, organizationId, row]);
 	return (
 		<Link
-			href={operationListPath(list)}
+			href={returnUrl ?? operationListPath(list)}
 			onNavigate={() => recordOperationListReturn(list, organizationId, row)}
 			className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-emerald-400"
 		>

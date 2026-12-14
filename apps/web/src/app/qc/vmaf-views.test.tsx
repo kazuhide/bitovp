@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hdrMeasurementFixture } from "@/test/hdr-measurement";
 import { renderWithQuery as wrap } from "@/test/render";
 
 vi.mock("@/lib/auth/use-role-access", () => import("@/test/owner-role-access"));
@@ -93,6 +94,44 @@ afterEach(() => {
 });
 
 describe("VmafReport", () => {
+	it("keeps pooled-only VMAF distinct from a measurement of zero frames", async () => {
+		const job = detail();
+		job.results = job.results.map((r) => ({
+			...r,
+			frames: [],
+			frameCount: 0,
+			distribution: null,
+		}));
+		apiFetch.mockResolvedValue(job);
+		wrap(<VmafReport id={job.id} />);
+		const evidence = await screen.findByLabelText("VMAF · Processing");
+		expect(evidence).toHaveTextContent("Frame count unavailable");
+		expect(evidence).not.toHaveTextContent("0 frames");
+		expect(evidence).toHaveTextContent("360p → 1080p");
+	});
+
+	it.each([
+		false,
+		true,
+	])("does not borrow the first source height across a multi-source report (partial %s)", async (partial) => {
+		const job = detail({ totalUnits: 2 });
+		const other = job.results[0];
+		if (!other) throw new Error("Expected a rendition");
+		if (!partial) {
+			job.results.push({
+				...other,
+				id: "r2",
+				renditionRef: { height: 720 },
+				hdrMeasurement: hdrMeasurementFixture(),
+			});
+		}
+		apiFetch.mockResolvedValue(job);
+		wrap(<VmafReport id={job.id} />);
+		const evidence = await screen.findByLabelText("VMAF · Processing");
+		expect(evidence).not.toHaveTextContent("→ 1080p");
+		expect(screen.queryByText(/→ 1080p .*upscale/)).toBeNull();
+		if (!partial) expect(evidence).toHaveTextContent("2160p → 2160p");
+	});
 	it("scopes the pooled summary to VMAF and restores its disclosure after switching metrics", async () => {
 		const base = detail();
 		const result = base.results[0];
@@ -103,6 +142,30 @@ describe("VmafReport", () => {
 				{
 					...result,
 					preview: { url: "/vmaf.mp4" },
+					localExecution: {
+						version: 1,
+						selection: { requested: "AUTO", reason: "GPU_PAIR_FRAME_TIMES" },
+						requestedDecode: "auto",
+						attempts: 1,
+						decode: {
+							reference: { backend: "cuda" },
+							distorted: { backend: "cpu" },
+						},
+						scoring: {
+							backend: "cpu",
+							implementation: "libvmaf",
+							model: "vmaf_v0.6.1",
+						},
+					},
+					bandingExecution: {
+						version: 1,
+						metric: "CAMBI_NR",
+						backend: "cuda",
+						implementation: "bitovp-owned",
+						selection: { requested: "AUTO" },
+						decisionSource: "CPU_REFERENCE",
+						coverage: { frameCount: 1, durationSeconds: 0.04, complete: true },
+					},
 					pooled: {
 						...result.pooled,
 						banding: {
@@ -136,6 +199,16 @@ describe("VmafReport", () => {
 		).toHaveLength(1);
 		const summary = screen.getByText("Pooled summary").closest("details");
 		expect(summary).not.toHaveAttribute("open");
+		const evidence = screen.getByLabelText("VMAF · Processing");
+		expect(evidence).toBeVisible();
+		expect(evidence).toHaveTextContent("AUTO → CPU");
+		expect(evidence).toHaveTextContent("CPU · libvmaf");
+		expect(evidence).toHaveTextContent("NVDEC / CPU");
+		expect(evidence).toHaveTextContent("360p → 1080p");
+		expect(evidence.parentElement).toHaveTextContent(
+			/frame times of these two files/,
+		);
+		expect(evidence).not.toHaveTextContent("Official CPU reference");
 		expect(summary?.querySelector("table")).toBeInTheDocument();
 		await userEvent.click(screen.getByText("Pooled summary"));
 		await waitFor(() => expect(summary).toHaveAttribute("open"));
@@ -145,6 +218,12 @@ describe("VmafReport", () => {
 		await userEvent.click(screen.getByRole("tab", { name: "CAMBI" }));
 		expect(screen.getByRole("tabpanel", { name: "CAMBI" })).toBeInTheDocument();
 		expect(screen.queryByText("Pooled summary")).not.toBeInTheDocument();
+		const cambi = screen.getByLabelText("CAMBI · Processing");
+		expect(cambi).toBeVisible();
+		expect(cambi).toHaveTextContent("AUTO → GPU · CUDA");
+		expect(cambi).toHaveTextContent("Official CPU reference");
+		expect(cambi).toHaveTextContent("Output only · all frames");
+		expect(cambi).not.toHaveTextContent("NVDEC");
 		expect(
 			screen.getAllByRole("button", { name: "Open comparison preview" }),
 		).toHaveLength(1);

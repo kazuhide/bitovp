@@ -164,6 +164,37 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("HeartbeatLogPanel", () => {
+	it("opens the selected full historical interval and switches between local and UTC", async () => {
+		mockApi("OPERATOR");
+		renderWithQuery(
+			<HeartbeatLogPanel
+				channelId={CHANNEL_ID}
+				currentRunId={RUN_ID}
+				grafanaDashboard="https://monitor.example/d/bitovp-live"
+			/>,
+		);
+		const latest = await screen.findByRole("link", {
+			name: "Open broadcast #3 in Grafana",
+		});
+		const current = new URL((latest as HTMLAnchorElement).href);
+		expect(current.searchParams.get("from")).toBe(String(T0 - 60_000));
+		expect(current.searchParams.get("to")).toBe(String(T0 + 3_600_000));
+		expect(await screen.findByText(PAGE_ONE.rows[0]?.at ?? "")).toBeVisible();
+		fireEvent.click(screen.getByRole("button", { name: /Show local time/ }));
+		expect(screen.queryByText(PAGE_ONE.rows[0]?.at ?? "")).toBeNull();
+		expect(screen.getAllByText(/GMT/).length).toBeGreaterThan(0);
+		fireEvent.change(screen.getByRole("combobox"), {
+			target: { value: OLDER_RUN_ID },
+		});
+		const selected = await screen.findByRole("link", {
+			name: "Open broadcast #2 in Grafana",
+		});
+		const historical = new URL((selected as HTMLAnchorElement).href);
+		expect(historical.searchParams.get("var-channel")).toBe(CHANNEL_ID);
+		expect(historical.searchParams.get("var-run")).toBe(OLDER_RUN_ID);
+		expect(historical.searchParams.get("from")).toBe(String(T0 - 86_400_000));
+		expect(historical.searchParams.get("to")).toBe(String(T0 - 80_000_000));
+	});
 	it.each([
 		"pinned",
 		"following",
@@ -466,6 +497,12 @@ describe("HeartbeatLogPanel", () => {
 		);
 		const label = await screen.findByText(source);
 		expect(label).toHaveTextContent(input);
+		expect(label).toHaveTextContent(
+			locale === "ja" ? "入力接続 480秒" : "observed input 480 s",
+		);
+		expect(label).toHaveTextContent(
+			locale === "ja" ? "マニフェスト更新 —秒" : "fresh manifest — s",
+		);
 	});
 
 	it("passes exact current-run shutdown status to the Push receipt snapshot query", async () => {

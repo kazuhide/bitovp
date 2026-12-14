@@ -335,6 +335,11 @@ describe("WatchFoldersClient", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Objects" }));
 		expect(await screen.findByText("in/show.mp4")).toBeInTheDocument();
 		expect(screen.getByText("job: RUNNING")).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Re-encode" }),
+		).toHaveAccessibleDescription(
+			/hot\/in\/show.mp4 with mezz.*additional charges/,
+		);
 		// C-1: the FIRST click only arms the confirm — money moves on the
 		// second. One click must never POST.
 		await userEvent.click(screen.getByRole("button", { name: "Re-encode" }));
@@ -354,6 +359,19 @@ describe("WatchFoldersClient", () => {
 		});
 	});
 
+	it("keeps a disabled rule read-only and names the extra paid job before selection", async () => {
+		mockApi({
+			rules: [{ ...RULE, enabled: false }],
+			objects: [{ id: "prior", objectKey: "in/test.mp4", state: "SUBMITTED" }],
+		});
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Objects" }),
+		);
+		const button = await screen.findByRole("button", { name: "Re-encode" });
+		expect(button).toBeDisabled();
+		expect(button).toHaveAccessibleDescription(/in\/test.mp4.*disabled/);
+	});
 	it("a REFUSED re-arm surfaces the server's reason beside the row", async () => {
 		mockApi({
 			objects: [

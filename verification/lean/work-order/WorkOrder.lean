@@ -70,4 +70,22 @@ theorem identicalBucketNeverCoalesces (processing storage : Bool) :
     canCoalesce processing storage false = false := by
   simp [canCoalesce]
 
+/-- An ACL-aware target must always carry PRIVATE. An external transport
+    cannot satisfy a deployment that requires explicit object ACLs. -/
+def accessAllowed (capable boundPrivate strict : Bool) : Bool :=
+  if capable then boundPrivate else !strict
+
+theorem noImplicitAcl (strict : Bool) :
+    accessAllowed true false strict = false := by cases strict <;> rfl
+
+theorem strictRequiresPrivate (capable boundPrivate : Bool)
+    (h : accessAllowed capable boundPrivate true = true) :
+    capable = true ∧ boundPrivate = true := by
+  cases capable <;> cases boundPrivate <;> simp_all [accessAllowed]
+
+theorem allDestinationsPrivate (outputs : List (Bool × Bool))
+    (h : outputs.all (fun p => accessAllowed p.1 p.2 true) = true)
+    (p : Bool × Bool) (mem : p ∈ outputs) : p.1 = true ∧ p.2 = true :=
+  strictRequiresPrivate _ _ (List.all_eq_true.mp h p mem)
+
 end WorkOrder

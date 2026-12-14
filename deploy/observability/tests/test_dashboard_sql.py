@@ -181,7 +181,10 @@ def verify_broadcast_summary(container):
     ]
     for channel_id, run, status, start, end in cases:
         selection = {"channel": channel_id, "run": run}
-        expected = [{"Status": status, "Start (UTC)": start, "Ended (UTC)": end}]
+        receipt = {stopped: "2025-01-01 00:15:01.400", running: "2025-01-01 00:15:01.000",
+                   failed: "2025-01-01 00:15:01.000"}.get(run)
+        expected = [{"Status": status, "Start (UTC)": start, "Ended (UTC)": end,
+                     "Receipt (UTC)": receipt}]
         assert query(container, sql, selection) == expected, status
         assert query(container, sql, selection, start=utc("00:03:00"), end=utc("00:05:00")) == expected
 

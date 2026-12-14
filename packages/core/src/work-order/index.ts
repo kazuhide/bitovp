@@ -17,7 +17,16 @@ export {
 	WorkOrderImportError,
 	type WorkOrderMapping,
 	workOrderMappingSchema,
+	workOrderRowCount,
 } from "./import";
+export {
+	bindWorkOrderAccess,
+	compiledWorkOrderAccess,
+	hasWorkOrderOutputs,
+	type WorkOrderAccess,
+	workOrderAccessAllowed,
+	workOrderFileTargets,
+} from "./output-access";
 export {
 	compatibleWorkOrderDestinations,
 	instantiateWorkOrder,

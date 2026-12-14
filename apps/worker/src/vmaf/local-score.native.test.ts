@@ -1078,16 +1078,17 @@ describe("owned native local scoring", () => {
 				message: `NATIVE_SCORING_FAILED (1): ${stderr}`,
 			});
 		}
-		const legacyMessage =
-			"bitovp-vmaf: Comparison presentation timestamps do not align\n";
-		failsWith(legacyMessage, "bitovp-vmaf");
-		await expect(
-			runLocalVmafScore(h.deps, h.options, h.context),
-		).rejects.toBeInstanceOf(NativePairRefusal);
-		failsWith(legacyMessage);
-		await expect(
-			runLocalVmafScore(h.deps, h.options, h.context),
-		).rejects.toMatchObject({ name: "Error" });
+		for (const name of ["bitovp-vmaf", "frame-fidelity"]) {
+			const legacyMessage = `${name}: Comparison presentation timestamps do not align\n`;
+			failsWith(legacyMessage, name);
+			await expect(
+				runLocalVmafScore(h.deps, h.options, h.context),
+			).rejects.toBeInstanceOf(NativePairRefusal);
+			failsWith(legacyMessage);
+			await expect(
+				runLocalVmafScore(h.deps, h.options, h.context),
+			).rejects.toMatchObject({ name: "Error" });
+		}
 		// The sentence in another program's line is not the scorer's.
 		failsWith("ffmpeg: Comparison presentation timestamps do not align\n");
 		await expect(

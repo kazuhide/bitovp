@@ -343,6 +343,10 @@ value does not guarantee better performance. Compare complete-process time and
 memory on the same files before increasing it, especially when other
 measurements share the GPU. CPU scoring accepts only `1`.
 
+Upgrade the Worker before switching the scorer. It also recognizes existing
+`bitovp-vmaf` and `frame-fidelity` installations with their matching supervisors.
+If rolling back the Worker, restore its previous scorer and supervisor first.
+
 The Linux build installs `vmaf-accelerator-supervisor` beside the scorer. Keep the
 matching pair together when copying or updating an installation. The
 `--device-info` result reports whether the matching companion is available and

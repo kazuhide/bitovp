@@ -103,6 +103,10 @@ it.each([
 it.each([
 	["vmaf-accelerator", "bitovp-vmaf"],
 	["bitovp-vmaf", "vmaf-accelerator"],
+	["frame-fidelity", "vmaf-accelerator"],
+	["vmaf-accelerator", "frame-fidelity"],
+	["frame-fidelity", "bitovp-vmaf"],
+	["bitovp-vmaf", "frame-fidelity"],
 ])("pairs %s with its own supervisor during upgrades and rollback", async (name, other) => {
 	const f = await fixture(name);
 	const alias = join(f.directory, other);
@@ -317,6 +321,7 @@ it.each([
 	["vmaf-accelerator", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
 	["vmaf-accelerator", ["vulkan"], "vulkan", 3, ["cuda", "vulkan"]],
 	["bitovp-vmaf", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
+	["frame-fidelity", ["cuda", "vulkan"], "cuda", 2, ["cuda"]],
 ] as const)("%s selects the first eligible device without media or resource reservations (%s)", async (name, available, backend, device, inspected) => {
 	const f = await gpuFixture(available, name);
 	const runtime = await createAvailableAutomaticVmafRuntime(f.deps);

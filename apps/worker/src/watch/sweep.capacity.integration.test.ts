@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type SubmitOutcome, watchDeliveryId } from "@bitovp/core";
+import {
+	encodingPlanSchema,
+	mapDestinationPaths,
+	renderWatchOutputPrefix,
+	type SubmitOutcome,
+	watchDeliveryId,
+} from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	type AppTransactionClient,
@@ -438,6 +444,206 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				await first.vmafJob.delete({ where: { id: report.id } });
 			}
 		});
+		it("uses a legacy job's submitted destinations and QC mirror across keys and template changes", async () => {
+			const { rule, objects } = await fixture(
+				2,
+				["in/a.mts", "in/am.ts"],
+				"AWS_S3_EVENT",
+			);
+			const [a, b] = objects;
+			if (!a || !b) throw Error("Missing legacy fixtures");
+			const template = "out/{basename}{ext}";
+			const render = (pattern: string, objectKey: string) =>
+				renderWatchOutputPrefix(pattern, {
+					objectKey,
+					ruleName: rule.name,
+					now,
+					uuid: randomUUID(),
+				});
+			const prefix = render(template, a.objectKey);
+			expect(prefix).toBe("out/amts");
+			expect(render(template, b.objectKey)).toBe(prefix);
+			const preset = await first.preset.findUniqueOrThrow({
+				where: { id: rule.presetId },
+			});
+			const body = encodingPlanSchema.parse(preset.body);
+			const plan = (key: string, root: string, mirrorPath: string) =>
+				encodingPlanSchema.parse(
+					mapDestinationPaths(
+						{
+							...body,
+							ingest: body.ingest
+								.slice(0, 1)
+								.map((input) => ({ ...input, inputPath: key })),
+							renditions: body.renditions.slice(0, 1),
+							muxings: body.muxings.slice(0, 1),
+							manifests: [],
+							qc: { vmaf: true, mirrorPath },
+						},
+						() => `${root}/video`,
+					),
+				);
+			const legacy = await first.encodingJob.create({
+				data: {
+					name: "Legacy",
+					plan: plan(a.objectKey, prefix, "out/legacy-meter"),
+					stepLog: {},
+					status: "FINISHED",
+				},
+			});
+			await first.watchedObject.update({
+				where: { id: a.id },
+				data: {
+					state: "SUBMITTED",
+					encodingJobId: legacy.id,
+					watchOutputPrefix: null,
+				},
+			});
+			const report = await first.vmafJob.create({
+				data: {
+					mode: "VOD",
+					encodingJobId: legacy.id,
+					status: "PENDING",
+					model: "CAMBI",
+					params: { kind: "BANDING" },
+				},
+			});
+			try {
+				const changed = await first.watchRule.update({
+					where: { id: rule.id },
+					data: { outputPrefixTemplate: "out/new-{basename}" },
+				});
+				const admit = (root: string) =>
+					createWatchEncodingJob(
+						second,
+						{
+							name: "Synthetic event job",
+							status: "QUEUED",
+							stepLog: {},
+							plan: plan(b.objectKey, root, `${root}/meter`),
+						},
+						b.id,
+						"EVENT",
+						root,
+					);
+				for (const proposed of [
+					prefix,
+					"out/amts/video/child",
+					"out/legacy-meter",
+					"out/legacy-meter/child",
+				]) {
+					await expect(admit(proposed)).rejects.toThrow(/output directory/);
+				}
+				expect(
+					await first.watchedObject.findUniqueOrThrow({ where: { id: b.id } }),
+				).toMatchObject({
+					state: "STABLE",
+					encodingJobId: null,
+					watchOutputPrefix: null,
+				});
+				const separate = render(changed.outputPrefixTemplate, b.objectKey);
+				const newer = await admit(separate);
+				await second.encodingJob.update({
+					where: { id: newer.id },
+					data: { status: "FINISHED" },
+				});
+				const checkBoth = async (expected: "current" | "superseded") => {
+					for (const id of [legacy.id, newer.id]) {
+						expect(
+							await first.$transaction((tx) => watchMeasurementOutput(tx, id), {
+								isolationLevel: "ReadCommitted",
+							}),
+						).toBe(expected);
+					}
+				};
+				await checkBoth("current");
+				// Simulate a directory a prior release already allowed to overlap.
+				for (const root of [prefix, "out/legacy-meter/child"]) {
+					await first.watchedObject.update({
+						where: { id: b.id },
+						data: { watchOutputPrefix: root },
+					});
+					await checkBoth("superseded");
+				}
+				await first.watchedObject.update({
+					where: { id: b.id },
+					data: { watchOutputPrefix: separate },
+				});
+				await first.encodingJob.update({
+					where: { id: legacy.id },
+					data: { plan: {} },
+				});
+				await checkBoth("superseded");
+			} finally {
+				await first.vmafJob.update({
+					where: { id: report.id },
+					data: { status: "ERROR" },
+				});
+				await first.vmafJob.delete({ where: { id: report.id } });
+			}
+		});
+
+		it("overrides a repeatable-read default for both POLL and event output admission", async () => {
+			for (const trigger of ["POLL", "AWS_S3_EVENT"] as const) {
+				const { rule, objects } = await fixture(
+					2,
+					["in/a.mts", "in/am.ts"],
+					trigger,
+				);
+				const [a, b] = objects;
+				if (!a || !b) throw Error("Missing isolation fixtures");
+				const mode = trigger === "POLL" ? "POLL" : "EVENT";
+				if (mode === "POLL") {
+					for (const row of [a, b])
+						expect(await claimStableWatchObjects(first, rule.id)).toMatchObject(
+							[{ id: row.id }],
+						);
+				}
+				const admit = (client: AppPrismaClient, id: string) =>
+					createWatchEncodingJob(
+						client,
+						{
+							name: "Synthetic watch job",
+							status: "QUEUED",
+							plan: {},
+							stepLog: {},
+						},
+						id,
+						mode,
+						"out/amts",
+					);
+				let isolation: string | undefined;
+				const waiter = new Proxy(second, {
+					get(target, key) {
+						if (key !== "$transaction") return Reflect.get(target, key);
+						return (
+							run: (tx: AppTransactionClient) => Promise<unknown>,
+							options?: { isolationLevel?: "ReadCommitted" | "RepeatableRead" },
+						) =>
+							target.$transaction(
+								async (tx) => {
+									// Establish the waiter's snapshot before the competing commit.
+									const [row] = await tx.$queryRaw<
+										{ level: string }[]
+									>`SELECT current_setting('transaction_isolation') AS level`;
+									isolation = row?.level;
+									await admit(first, a.id);
+									return run(tx);
+								},
+								{ isolationLevel: "RepeatableRead", ...options },
+							);
+					},
+				});
+				await expect(admit(waiter, b.id)).rejects.toThrow(/output directory/);
+				expect(isolation).toBe("read committed");
+				expect(
+					await first.watchedObject.count({
+						where: { watchRuleId: rule.id, encodingJobId: { not: null } },
+					}),
+				).toBe(1);
+			}
+		});
+
 		it("protects a measuring job's key in POLL and event admission while unrelated keys can still encode", async () => {
 			for (const mode of ["POLL", "AWS_S3_EVENT"] as const) {
 				const { rule, objects } = await fixture(1, ["a.mp4", "b.mp4"], mode);
@@ -454,7 +660,11 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				});
 				await first.watchedObject.update({
 					where: { id: original.id },
-					data: { state: "SUBMITTED", encodingJobId: job.id },
+					data: {
+						state: "SUBMITTED",
+						encodingJobId: job.id,
+						watchOutputPrefix: "out/a",
+					},
 				});
 				const report = await createMeasurement(
 					first,

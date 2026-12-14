@@ -2141,22 +2141,31 @@ export function createFeederProcessor(deps: FeederDeps) {
 							`normalizing the source loop failed (code ${normalizeRun.code}): ${normalizeRun.stderr.trim().split("\n").at(-1) ?? "no output"}`,
 						);
 					}
-					const loopProbeRun = await deps.runner.run(
-						deps.ffprobePath,
-						probeArgs(loopPath),
-					);
-					if (loopProbeRun.code !== 0) {
-						throw new Error(
-							`ffprobe failed on the normalized loop (code ${loopProbeRun.code}): ${loopProbeRun.stderr.trim().split("\n").at(-1) ?? "no output"}`,
+					let loopProbe: ProbeResult;
+					let loopSha256: string;
+					try {
+						const loopProbeRun = await deps.runner.run(
+							deps.ffprobePath,
+							probeArgs(loopPath),
+							{ signal: controller.signal },
 						);
+						controller.throwIfStopped();
+						if (loopProbeRun.code !== 0) {
+							throw new Error(
+								`ffprobe failed on the normalized loop (code ${loopProbeRun.code}): ${loopProbeRun.stderr.trim().split("\n").at(-1) ?? "no output"}`,
+							);
+						}
+						loopProbe = parseProbeJson(loopProbeRun.stdout);
+						loopSha256 = await digestNormalizedLoop(
+							deps,
+							loopPath,
+							controller.signal,
+						);
+					} finally {
+						// Aborted tools can reject or return a nonzero exit. A stop
+						// takes precedence in either case. Other failures propagate.
+						controller.throwIfStopped();
 					}
-					const loopProbe = parseProbeJson(loopProbeRun.stdout);
-					const loopSha256 = await digestNormalizedLoop(
-						deps,
-						loopPath,
-						controller.signal,
-					);
-					controller.throwIfStopped();
 					const nowMs = Date.parse(deps.now());
 					const loopProfile = loopProfileFromProbe(
 						loopProbe,

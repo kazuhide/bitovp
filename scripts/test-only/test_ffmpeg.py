@@ -42,6 +42,23 @@ class FixtureCommandTests(unittest.TestCase):
                 "-tune", "stillimage", "-preset", "ultrafast", "fixture.mov"]
         self.assertEqual(command([CLI, *args]), [SYSTEM, *args])
 
+    def test_editing_cfr_limit_preserves_the_audio_clock(self):
+        args = ["-map", "[audio]", "-r", "30", "-frames:v", "31",
+                "-c:v", "h264_nvenc", "out.mp4"]
+        self.assertEqual(command([CLI, *args]), [
+            SYSTEM, "-map", "[audio]", "-r", "30", "-t", str(31 / 30),
+            "-c:v", "libx264", "out.mp4",
+        ])
+
+    def test_still_image_bounds_remain_exact(self):
+        args = ["-f", "image2", "-framerate", "30", "-i", "picture.png",
+                "-frames:v", "38", "-t", str(38 / 30), "-c:v", "h264_nvenc", "out.mp4"]
+        got = command([CLI, *args])
+        self.assertNotIn("-frames:v", got)
+        self.assertEqual(got[got.index("-t") + 1], str(38 / 30))
+        args[7] = "37"
+        self.assertIn("-frames:v", command([CLI, *args]))
+
     def test_live(self):
         got = command([
             CLI, "-y", "-i", "source.mp4", "-vf", "fps=30,setpts=N/FRAME_RATE/TB",

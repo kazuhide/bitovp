@@ -12,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
 	assertNativeGenerationReady,
 	nativeGenerationComponents,
+	preflightNativeGeneration,
 	probeNativeEditingRuntime,
 } from "./native-preflight";
 import { runMediaProcess } from "./process";
@@ -388,4 +389,49 @@ it("runs a real encoder command against the selected VAAPI device during the med
 	});
 	expect(failed.code).toBe("UNAVAILABLE");
 	expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+	undefined,
+	"EXPORT",
+] as const)("requires an operational AVC device for generation with renderMode=%s", async (renderMode) => {
+	const f = await fixture();
+	f.run.mockRejectedValueOnce(new Error("encoder unavailable"));
+	await expect(
+		preflightNativeGeneration(
+			{ policy: "AUTO", captions: "OFF", renderMode },
+			new AbortController().signal,
+			false,
+			{
+				env: { BITOVP_AVC_ENCODER: "h264_nvenc" },
+				run: f.run,
+				scratchRoot: f.root,
+			},
+		),
+	).rejects.toMatchObject({ code: "NATIVE_PREFLIGHT_MEDIA_TOOLS" });
+	expect(f.run.mock.calls[0]?.[1].join(" ")).toContain("-c:v h264_nvenc");
+	expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+it("still rejects a draft when ffprobe cannot run", async () => {
+	const f = await fixture();
+	f.run
+		.mockResolvedValueOnce({ stdout: "", stderr: "" })
+		.mockRejectedValueOnce(new Error("missing ffprobe"));
+	await expect(
+		preflightNativeGeneration(
+			{ policy: "AUTO", captions: "OFF", renderMode: "DRAFT" },
+			new AbortController().signal,
+			false,
+			{
+				env: { FFMPEG_PATH: "/opt/ffmpeg", FFPROBE_PATH: "/opt/ffprobe" },
+				run: f.run,
+				scratchRoot: f.root,
+			},
+		),
+	).rejects.toMatchObject({ code: "NATIVE_PREFLIGHT_MEDIA_TOOLS" });
+	expect(f.run.mock.calls.map(([binary]) => binary)).toEqual([
+		"/opt/ffmpeg",
+		"/opt/ffprobe",
+	]);
 });

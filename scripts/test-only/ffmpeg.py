@@ -62,6 +62,16 @@ def cpu_fixture_args(args, streams):
         value = args[i]
         if CODEC.fullmatch(option) and value == "h264_nvenc":
             output.extend([option, "libx264"])
+        elif (option == "-frames:v" and "image2" in args and "-t" in args
+              and "-framerate" in args and args[args.index("-framerate") + 1] == "30"
+              and float(args[args.index("-t") + 1]) == int(value) / 30):
+            # The still-image graph already has the exact CFR time limit.
+            pass
+        elif option == "-frames:v" and "-r" in args and "[audio]" in args:
+            # FFmpeg 5 stops the audio graph early on a frame cap. Bound the
+            # same number of CFR frames by time for the paired editing graph.
+            rate = int(args[args.index("-r") + 1])
+            output.extend(["-t", str(int(value) / rate)])
         elif key in ("-rc", "-delay", "-zerolatency", "-forced-idr", "-rc-lookahead"):
             pass
         elif key == "-b" and value == "0":

@@ -6,11 +6,53 @@ import {
 } from "./filter-graph";
 import { createLineReader } from "./parser-lines";
 import type { RemediationCadencePoint } from "./remediation-verification";
+import type { NormalizedStructuralProbe } from "./structure";
 
 const clockLine = /^stream\|time_base=([1-9]\d{0,9})\/([1-9]\d{0,9})$/u;
 const signedTick = /^-?\d{1,19}$/u;
 const frameDuration = /^[1-9]\d{0,18}$/u;
+
+type Video = NormalizedStructuralProbe["video"][number];
 type Order = "TFF" | "BFF" | "PROGRESSIVE";
+
+// MOV and other containers can carry field-coded frames without a stream
+// field_order. Keep the complete decode tied to this exact probe without
+// rewriting the ffprobe or MediaInfo declarations in the structural report.
+const decodedOrders = new WeakMap<Video, Order>();
+
+export function needsDecodedOrder(
+	video: Video | undefined,
+): video is Video & { ffprobeScanOrder: null } {
+	return !!video && !video.ffprobeScanOrder && !decodedOrders.has(video);
+}
+
+export function remediationOrders(video: Video | undefined): Order[] {
+	if (!video) return [];
+	return [
+		video.ffprobeScanOrder,
+		video.containerScanOrder,
+		video.bitstreamScanOrder,
+		decodedOrders.get(video),
+	].filter((order) => order != null);
+}
+
+export function recordDecodedOrder(
+	video: Video,
+	decoded: { scanOrder: Order | null; frameCount: number },
+) {
+	if (
+		!decoded.scanOrder ||
+		!Number.isSafeInteger(decoded.frameCount) ||
+		decoded.frameCount < 1 ||
+		(video.declaredFrameCount !== null &&
+			video.declaredFrameCount !== decoded.frameCount) ||
+		remediationOrders(video).some((order) => order !== decoded.scanOrder)
+	)
+		throw new Error(
+			"Decoded field order differs or lacks consistent evidence across the complete track",
+		);
+	decodedOrders.set(video, decoded.scanOrder);
+}
 
 function scanOrder(
 	interlaced: string | undefined,

@@ -471,6 +471,7 @@ test("AVC output checks agree on missing evidence, conflicting orders and downgr
 					{ profile: null }, { pixelFormat: "yuv422p" }, { pixelFormat: "yuv420p10le" },
 					{ pixelFormat: null }, { range: null }, { range: range === "tv" ? "pc" : "tv" },
 					{ orders: [] }, { orders: ["BFF", "TFF"] }, { orders: ["TFF"] },
+					{ orders: ["BFF", "BFF"] }, { orders: ["PROGRESSIVE"] },
 				];
 				for (const change of changes) {
 					cases.push(request("remediationAvcOutput", {

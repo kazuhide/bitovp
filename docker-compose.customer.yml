@@ -6,6 +6,8 @@ x-app-environment: &app-environment
   NODE_ENV: production
   DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-UNRESTRICTED}
   INGRESS_MODE: none
+  # Only the explicit NVENC launcher option may expose a device to worker.
+  NVIDIA_VISIBLE_DEVICES: "void"
 
 x-logging: &logging
   driver: json-file

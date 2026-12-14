@@ -96,12 +96,12 @@ private def observedProfile (target : RemediationAvcTarget) : Option String :=
     | _ => none
 
 def matchesRemediationAvc (i : RemediationAvcCheck) : Bool :=
-  let expected := i.target.order <|> i.output.orders.head?
   decide (i.output.codec = some "h264" ∧
     i.output.profile ≠ none ∧ i.output.profile = observedProfile i.target ∧
     i.output.pixelFormat = some i.target.pixelFormat ∧
     (i.target.range ≠ none → i.output.range = i.target.range) ∧
-    i.output.orders ≠ [] ∧ ∀ order ∈ i.output.orders, some order = expected)
+    i.target.order ≠ none ∧ i.output.orders ≠ [] ∧
+    ∀ order ∈ i.output.orders, some order = i.target.order)
 
 theorem accepted_avc_requires_evidence (i : RemediationAvcCheck)
     (accepted : matchesRemediationAvc i = true) :
@@ -110,8 +110,8 @@ theorem accepted_avc_requires_evidence (i : RemediationAvcCheck)
     (i.target.pixelFormat = "yuv420p10le" → i.output.profile = some "High 10") ∧
     i.output.pixelFormat = some i.target.pixelFormat ∧
     (i.target.range ≠ none → i.output.range = i.target.range) ∧
-    i.output.orders ≠ [] ∧
-    ∀ order ∈ i.output.orders, some order = (i.target.order <|> i.output.orders.head?) := by
+    i.target.order ≠ none ∧ i.output.orders ≠ [] ∧
+    ∀ order ∈ i.output.orders, some order = i.target.order := by
   unfold matchesRemediationAvc at accepted
   obtain ⟨codec, measured, profile, layout, range, orders⟩ := of_decide_eq_true accepted
   refine ⟨codec, ?_, ?_, layout, range, orders⟩

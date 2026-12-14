@@ -309,9 +309,10 @@ Building for another processor architecture, for example `--platform
 linux/amd64` on an Apple silicon Mac for a cloud quality worker, compiles
 FFmpeg under emulation. That took 12 to 17 minutes on a 10-core machine.
 
-FFmpeg in the image is under the GPL, version 3 or later, which sets
-conditions for giving the image to others, among them offering the source.
-`Dockerfile` names every source by commit or release.
+The standard FFmpeg build reports LGPL version 3 or later. Keep the
+corresponding source, patches, build configuration and notices with the
+distribution review. See [the build record](FFMPEG-BUILD.md) before
+redistributing a binary or image.
 
 ## Backup and rollback
 
@@ -367,7 +368,10 @@ The Docker worker contains ffmpeg/ffprobe. A host worker needs `ffmpeg -version`
 and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
-It reports a `-fileqc14` suffix for the audio and video evidence patch.
+It reports `-fileqc14-lgpl1` and includes `bitovp_active_area`. Install this
+build before updating a native worker. The development installer expects the
+pair under `/opt/bitovp/ffmpeg/bin` unless its integration settings override
+both paths. Check the elected GPU with [Local AVC](LOCAL-AVC.md).
 Compile `docker/file-qc-mediainfo.c` with its pinned MediaInfo library.
 The launcher requires Landlock ABI 3 or later.
 
@@ -577,8 +581,12 @@ replication or persistence change, or endpoint move, stop and drain all QC
 consumers. Bring the queue back online after verifying the intended topology.
 
 For Live QC, share the feeder spool when possible so the QC worker can read the
-original normalized file. Otherwise it rebuilds the reference using the
-recorded profile and verifies the source checksum. To move QC back, stop the
+original normalized file. Drain active legacy Live sessions and their QC jobs
+before upgrading or removing the shared spool. Version 1 normalizers require
+the original loop for QC. With version 2, rebuilding requires the same AVC
+encoder, the recorded profile and a matching source checksum. QC verifies the
+normalized AVC/AAC digest for both spooled and rebuilt loops, excluding H.264
+SEI from the digest. A mismatch prevents scoring. To move QC back, stop the
 dedicated worker after its active jobs complete and restart the primary with
 `VMAF_QUEUE_OWNER=worker`. Both modes use the same Redis queue, so waiting jobs
 carry over.

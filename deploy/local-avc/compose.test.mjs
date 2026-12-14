@@ -42,6 +42,7 @@ function workerOnly(overlay, settings) {
 	const { worker, ...services } = render(overlay, settings);
 	const { worker: original, ...rest } = render();
 	assert.deepEqual(rest, services);
+	assert.deepEqual(worker.build, original.build);
 	assert.deepEqual(worker.volumes, original.volumes);
 	assert.deepEqual(worker.depends_on, original.depends_on);
 	assert.deepEqual(worker.env_file, original.env_file);
@@ -70,29 +71,18 @@ test("NVENC requests only one configured NVIDIA GPU for the worker", () => {
 			{ driver: "nvidia", capabilities: ["gpu"], device_ids: [device] },
 		]);
 		assert.equal(worker.environment.BITOVP_AVC_ENCODER, "h264_nvenc");
+		assert.equal(worker.environment.NVIDIA_VISIBLE_DEVICES, device);
 		assert.equal(worker.environment.BITOVP_VAAPI_DEVICE, "");
 		assert.match(worker.environment.NVIDIA_DRIVER_CAPABILITIES, /\bvideo\b/);
 		assert.equal(worker.devices, undefined);
 	}
 });
 
-test("VA-API uses one render node, with a one-way build chain and a non-root worker", () => {
-	const source = render();
-	assert.deepEqual(source.migrate.build, source.worker.build);
-	assert.equal(source.migrate.build.additional_contexts, undefined);
-	assert.deepEqual(source.web.build.additional_contexts, {
-		"worker-tools": "service:worker",
-	});
+test("VA-API uses one render node and preserves the worker build and user", () => {
 	const worker = workerOnly("vaapi", {
 		BITOVP_VAAPI_RENDER_INDEX: "129",
 		BITOVP_VAAPI_RENDER_GID: "123",
 	});
-	assert.deepEqual(worker.build.additional_contexts, {
-		"worker-base": "service:migrate",
-	});
-	assert.equal(worker.build.dockerfile, undefined);
-	assert.match(worker.build.dockerfile_inline, /mesa-va-drivers/);
-	assert.match(worker.build.dockerfile_inline, /USER node\s*$/);
 	const node = "/dev/dri/renderD129";
 	assert.deepEqual(worker.devices, [
 		{ source: node, target: node, permissions: "rw" },

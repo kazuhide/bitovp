@@ -79,8 +79,20 @@ describe("File QC measured report", () => {
 		parser.writeStderr(
 			"[bitovp_active_area@v0 @ 0x111] [info] active=unknown reason=signal\n[bitovp_active_area@v0 @ 0x111] [info] pts:25 tb=1/25 size=160x96 active=160:64:0:16\n",
 		);
-		const report = await evaluate({ analysis: parser.finish() });
+		const analysis = parser.finish();
+		const report = await evaluate({ analysis });
 		const samples = [{ atMs: 1000, width: 160, height: 64, x: 0, y: 16 }];
+		// PostgreSQL jsonb can return the same observation in a different key order.
+		const reordered = await evaluate({
+			analysis: {
+				...analysis,
+				video: analysis.video.map((track) => ({
+					...track,
+					cropSamples: [{ x: 0, y: 16, atMs: 1000, width: 160, height: 64 }],
+				})),
+			},
+		});
+		expect(reordered.signalSummary).toEqual(report.signalSummary);
 		expect(report.timeSeries).toContainEqual({
 			streamTag: "v0",
 			metric: "CROP",

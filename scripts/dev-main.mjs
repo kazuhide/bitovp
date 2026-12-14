@@ -645,6 +645,38 @@ function runtimePassword(slot) {
 	return password;
 }
 
+const nativeMediaDefaults = `FFMPEG_PATH=/opt/bitovp/ffmpeg/bin/ffmpeg
+FFPROBE_PATH=/opt/bitovp/ffmpeg/bin/ffprobe`;
+
+// Verify the resolved pair before provisioning the candidate database. A
+// missing or mismatched native installation must leave the active slot alone.
+export function verifyDevMedia(integrationEnv, invoke = run) {
+	const { FFMPEG_PATH: ffmpeg, FFPROBE_PATH: ffprobe } = parseEnv(
+		`${nativeMediaDefaults}\n${integrationEnv}`,
+	);
+	const version = (tool, name) => {
+		assertDev(tool?.startsWith("/"), "Expected absolute media tool paths");
+		const banner = invoke(tool, ["-version"]);
+		const [program, , revision] = banner.split(/\s+/u);
+		assertDev(
+			program === name &&
+				/-fileqc\d+-lgpl\d+$/u.test(revision) &&
+				invoke(tool, ["-L"]).includes("Lesser General Public License"),
+			"Install the unified native FFmpeg build before upgrading",
+		);
+		return revision;
+	};
+	assertDev(
+		version(ffmpeg, "ffmpeg") === version(ffprobe, "ffprobe"),
+		"The native FFmpeg pair must match",
+	);
+	const filters = invoke(ffmpeg, ["-hide_banner", "-filters"]);
+	assertDev(
+		/\bbitovp_active_area\b/u.test(filters) && /\blibvmaf\b/u.test(filters),
+		"Missing native FFmpeg measurement filters",
+	);
+}
+
 function prepare(slot, previous) {
 	const dir = slotPath(slot);
 	const secrets = read(secretPath);
@@ -654,6 +686,7 @@ function prepare(slot, previous) {
 		"Dev candidate is not owned by this installation",
 	);
 	const integrationEnv = readDevIntegrationEnv(integrations);
+	verifyDevMedia(integrationEnv);
 	const password = runtimePassword(previous);
 	assertDev(
 		!psql(`SELECT 1 FROM pg_database WHERE datname='${database(slot)}'`),
@@ -704,8 +737,7 @@ PORT=${ports.web}
 BITOVP_INTERNAL_PORT=${ports.upstream}
 BITOVP_COMMIT=${commitOf(slot)}
 REDIS_URL=redis://:${secrets.redis}@127.0.0.1:${ports.redis}
-FFMPEG_PATH=/opt/bitovp/ffmpeg/bin/ffmpeg
-FFPROBE_PATH=/opt/bitovp/ffmpeg/bin/ffprobe
+${nativeMediaDefaults}
 VOD_INPUT_PREVIEW_DIR=${join(base, "vod-previews")}
 DATABASE_URL=postgresql://${runtimeRole}:${password}@127.0.0.1:${ports.pg}/${database(slot)}
 ${integrationEnv}

@@ -96,7 +96,7 @@ services:
     <<: *worker-image
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: ${EDITING_PREVIEW_DIRECTORY:?required}/Dockerfile.fixtures
       args: { GIT_COMMIT: editing-preview-working-tree }
     init: true
     env_file:
@@ -104,7 +104,7 @@ services:
         required: true
         format: raw
     environment:
-      FFMPEG_PATH: /usr/local/bin/ffmpeg
+      FFMPEG_PATH: /opt/fixture/bin/ffmpeg
       FFPROBE_PATH: /usr/local/bin/ffprobe
       VERIFY_RUN_ROOT: /verify-runs
       VOD_INPUT_PREVIEW_DIR: /vod-input-previews
@@ -198,7 +198,7 @@ services:
         required: true
         format: raw
     environment:
-      FFMPEG_PATH: /usr/local/bin/ffmpeg
+      FFMPEG_PATH: /opt/fixture/bin/ffmpeg
       FFPROBE_PATH: /usr/local/bin/ffprobe
     mem_limit: 1g
     memswap_limit: 1g

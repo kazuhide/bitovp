@@ -76,7 +76,11 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 		samples: Prisma.InputJsonArray,
 	) => {
 		if (samples.length === 0) return "[]";
-		const text = JSON.stringify(samples);
+		// Canonical v1 CROP order for both gzip and SHA-256. PostgreSQL jsonb
+		// preserves the series order but may reorder fields in each sample.
+		const keys =
+			metric === "CROP" ? ["atMs", "width", "height", "x", "y"] : undefined;
+		const text = JSON.stringify(samples, keys);
 		timeSeries.push({
 			streamTag,
 			metric,

@@ -70,8 +70,7 @@ async function source(path: string, fps = "24/1", frames = 48, vfr = false) {
 		"48000",
 		"-ac",
 		"1",
-		"-frames:v",
-		String(frames),
+		// A frame cap can end the audio stream early on older fixture encoders.
 		"-t",
 		String((frames * (den ?? 1)) / (num ?? 24)),
 		"-fps_mode",

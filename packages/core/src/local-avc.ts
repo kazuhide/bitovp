@@ -21,7 +21,10 @@ function isRenderNode(device: string | undefined): device is string {
 }
 
 export function resolveAvcHardware(
-	env: AvcEnv = process.env,
+	env: AvcEnv = {
+		BITOVP_AVC_ENCODER: process.env.BITOVP_AVC_ENCODER,
+		BITOVP_VAAPI_DEVICE: process.env.BITOVP_VAAPI_DEVICE,
+	},
 	platform: string = process.platform,
 ): AvcHardware {
 	const encoder =

@@ -1,4 +1,5 @@
 import type { AvcHardware } from "@bitovp/core";
+import type { NormalizedStructuralProbe } from "./structure";
 
 type Order = "PROGRESSIVE" | "TFF" | "BFF";
 export type RemediationAvcTarget = {
@@ -7,6 +8,49 @@ export type RemediationAvcTarget = {
 	range: "pc" | "tv" | null;
 	intra: boolean;
 };
+
+/** The legacy JPEG names describe full-range samples in the same 8-bit layouts. */
+export function canonicalAvcPixelFormat(pixelFormat: string) {
+	return pixelFormat.replace(/^yuvj(420|422|444)p$/u, "yuv$1p");
+}
+
+function knownRange(
+	value: string | null | undefined,
+): RemediationAvcTarget["range"] {
+	switch (value?.toLowerCase()) {
+		case "pc":
+		case "full":
+		case "jpeg":
+			return "pc";
+		case "tv":
+		case "limited":
+		case "mpeg":
+			return "tv";
+		default:
+			return null;
+	}
+}
+
+/** Resolve paired evidence identically before encoding and on the output probe. */
+export function remediationAvcRange(
+	video: NormalizedStructuralProbe["video"][number] | undefined,
+): RemediationAvcTarget["range"] | "conflict" {
+	const range = video?.color.range;
+	const container = knownRange(range?.container);
+	const bitstream = knownRange(range?.bitstream);
+	// MediaInfo compares raw labels. Only equivalent, recognized aliases can
+	// resolve an explicit disagreement between the container and bitstream.
+	if (range?.matches === false && (!container || !bitstream)) return "conflict";
+	const format = video?.pixelFormat;
+	let result: RemediationAvcTarget["range"] =
+		format && canonicalAvcPixelFormat(format) !== format ? "pc" : null;
+	for (const value of [knownRange(range?.ffprobe), container, bitstream]) {
+		if (!value) continue;
+		if (result && result !== value) return "conflict";
+		result = value;
+	}
+	return result;
+}
 
 export type RemediationAvcRequest = {
 	encoder: string;
@@ -91,14 +135,14 @@ export function matchesRemediationAvc(
 	target: RemediationAvcTarget,
 	output: RemediationAvcOutput,
 ) {
-	const expectedOrder = target.order ?? output.orders[0];
 	return (
 		output.codec === "h264" &&
 		output.profile !== null &&
 		output.profile === expectedProfile(target) &&
 		output.pixelFormat === target.pixelFormat &&
 		(target.range === null || output.range === target.range) &&
+		target.order !== null &&
 		output.orders.length > 0 &&
-		output.orders.every((order) => order === expectedOrder)
+		output.orders.every((order) => order === target.order)
 	);
 }

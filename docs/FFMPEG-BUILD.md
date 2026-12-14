@@ -5208,7 +5208,9 @@ under `model/`, licences under `share/licenses/`, and real execution receipts
 under `share/hdr-build-proof/`. The model manifest is
 `docker/hdr-vmaf-models.sha256`; it is separate from the SDR manifest.
 
-### Historical HDR proof record
+### HDR proof record
+
+The results below describe an earlier build.
 
 The following November receipts belong to the previous separate HDR build.
 The current export reruns the proof with its own executable and models.

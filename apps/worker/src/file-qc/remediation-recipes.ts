@@ -15,13 +15,19 @@ import {
 	requireAbsoluteFileQcPath,
 } from "./filter-graph";
 import {
+	canonicalAvcPixelFormat,
 	planRemediationAvc,
 	type RemediationAvcTarget,
+	remediationAvcRange,
 } from "./remediation-avc";
 import {
 	createRemediationCadenceReader,
 	type RemediationTelecineEvidence,
 } from "./remediation-cadence";
+import {
+	needsDecodedOrder,
+	remediationOrders,
+} from "./remediation-decoded-video";
 import type { NormalizedStructuralProbe } from "./structure";
 
 export { type RemediationRecipe, remediationRecipeSchema } from "@bitovp/core";
@@ -281,16 +287,13 @@ export function createRemediationCadenceAnalysis(options: {
 }
 
 function verifiedScanOrder(video: Video) {
-	const orders = new Set(
-		[
-			video.ffprobeScanOrder,
-			video.containerScanOrder,
-			video.bitstreamScanOrder,
-		].filter((order) => order !== null),
-	);
+	const orders = new Set(remediationOrders(video));
 	if (orders.size > 1)
 		throw new Error("Conflicting scan-order evidence for video remediation");
-	return [...orders][0];
+	const [order] = orders;
+	if (!order || needsDecodedOrder(video))
+		throw new Error("Video remediation requires verified source field order");
+	return order;
 }
 
 function timecodeArgs(video: Video, timecode: string): string[] {
@@ -379,18 +382,8 @@ function exactPixelFormat(video: Video): string {
 	return video.pixelFormat;
 }
 
-function correctionRange(video: Video) {
-	const range = video.color.range;
-	if (range?.matches === false)
-		throw new Error("Conflicting color range for video remediation");
-	if (video.pixelFormat?.startsWith("yuvj")) {
-		if (range?.ffprobe === "tv")
-			throw new Error("Conflicting color range for video remediation");
-		return "pc";
-	}
-	return range?.ffprobe === "pc" || range?.ffprobe === "tv"
-		? range.ffprobe
-		: null;
+function scaleRange(range: RemediationAvcTarget["range"]) {
+	return range ? `:in_range=${range}:out_range=${range}` : "";
 }
 
 function videoEncoderArgs(options: {
@@ -417,11 +410,11 @@ function videoEncoderArgs(options: {
 	// The '+' pixel format prevents implicit negotiation with a lower
 	// precision or a different chroma format. Convert layouts explicitly.
 	const vaapi = plan.encoder === "h264_vaapi";
-	const scale = [
-		"scale=iw:ih:flags=accurate_rnd",
-		...(interlaced ? ["interl=1"] : []),
-		...(range ? [`out_range=${range}`] : []),
-	].join(":");
+	const scale =
+		[
+			"scale=iw:ih:flags=accurate_rnd",
+			...(interlaced ? ["interl=1"] : []),
+		].join(":") + scaleRange(range);
 	const graph = [
 		filter,
 		scale,
@@ -484,6 +477,7 @@ function videoEncoderArgs(options: {
 function pillarboxFilter(
 	video: Video,
 	recipe: Extract<RemediationRecipe, { kind: "PILLARBOX_SCALE_PAD" }>,
+	range: RemediationAvcTarget["range"],
 	interlaced: boolean,
 ): string {
 	const { width, height, sar = { num: 1, den: 1 } } = recipe;
@@ -503,7 +497,7 @@ function pillarboxFilter(
 		throw new Error("Interlaced pillarbox height must be divisible by four");
 	const scale = `scale=${innerWidth}:${height}:flags=lanczos${interlaced ? ":interl=1" : ""}`;
 	return [
-		scale,
+		scale + scaleRange(range),
 		`pad=${width}:${height}:(ow-iw)/2:0:color=black`,
 		`setsar=sar=${sar.num}/${sar.den}:max=65535`,
 	].join(",");
@@ -637,11 +631,14 @@ export function buildRemediationCommand(options: {
 		case "NORMALIZE_INTERMEDIATE_CODEC": {
 			const video = primaryVideo(input);
 			requireReencodableVideo(video);
+			const range = remediationAvcRange(video);
+			if (range === "conflict")
+				throw new Error("Conflicting color range for video remediation");
 			const ordinal = input.structure.video.filter(
 				(track) => track.index < video.index,
 			).length;
 			let filter: string | undefined;
-			let fieldOrder: Video["ffprobeScanOrder"] | undefined;
+			let fieldOrder: NonNullable<Video["ffprobeScanOrder"]>;
 			if (recipe.kind === "INVERSE_TELECINE") {
 				requireVideoRate(video, 30_000);
 				if (
@@ -658,7 +655,7 @@ export function buildRemediationCommand(options: {
 			} else if (recipe.kind === "HARD_TELECINE") {
 				requireVideoRate(video, 24_000);
 				const sourceOrder = verifiedScanOrder(video);
-				if (sourceOrder && sourceOrder !== "PROGRESSIVE")
+				if (sourceOrder !== "PROGRESSIVE")
 					throw new Error("Hard telecine requires progressive source video");
 				filter = "telecine=pattern=23:first_field=top";
 				fieldOrder = "TFF";
@@ -668,6 +665,7 @@ export function buildRemediationCommand(options: {
 					filter = pillarboxFilter(
 						video,
 						recipe,
+						range,
 						fieldOrder === "TFF" || fieldOrder === "BFF",
 					);
 			}
@@ -676,11 +674,11 @@ export function buildRemediationCommand(options: {
 				? recipe.codec === "H264_INTRA_10BIT"
 					? "yuv422p10le"
 					: "yuv422p"
-				: exactPixelFormat(video).replace(/^yuvj/u, "yuv");
+				: canonicalAvcPixelFormat(exactPixelFormat(video));
 			avcTarget = {
 				pixelFormat,
-				range: correctionRange(video),
-				order: fieldOrder ?? null,
+				range,
+				order: fieldOrder,
 				intra:
 					normalize ||
 					(video.codec === "h264" && video.profile === "High 4:2:2 Intra"),

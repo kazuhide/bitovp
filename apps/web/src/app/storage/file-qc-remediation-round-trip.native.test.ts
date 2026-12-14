@@ -125,7 +125,7 @@ it.runIf(shouldRun)(
 				]);
 			const ffmpegVersion = /^ffmpeg version (\S+)/u.exec(ffmpegBanner)?.[1];
 			const ffprobeVersion = /^ffprobe version (\S+)/u.exec(ffprobeBanner)?.[1];
-			expect(ffmpegVersion).toMatch(/-fileqc[1-9]\d*$/u);
+			expect(ffmpegVersion).toMatch(/-fileqc[1-9]\d*-lgpl[1-9]\d*$/u);
 			expect(ffprobeVersion).toBe(ffmpegVersion);
 			const input = join(root, sourceKey);
 			await spawnFile(

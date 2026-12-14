@@ -201,12 +201,16 @@ export function buildFileQcFilterGraph(
 
 	if (video) {
 		const instance = `${video.tag}${instanceSuffix}`;
-		const idet = `[0:${video.index}]idet@${instance}`;
-		const branches = [
-			fullScan
-				? `${idet},split=4[vfull][vtap][vblack][vfreeze]`
-				: `${idet}[vfull]`,
-		];
+		const source = `[0:${video.index}]`;
+		const idet = `idet@${instance}`;
+		// Tap the decoder before idet can negotiate an RGB-to-YUV conversion.
+		// Keep the field-order, black and freeze measurements on the same branch.
+		const branches = fullScan
+			? [
+					`${source}split=2[vtap][vscan]`,
+					`[vscan]${idet},split=3[vfull][vblack][vfreeze]`,
+				]
+			: [`${source}${idet}[vfull]`];
 		outputs.push("[vfull]");
 		if (fullScan) {
 			durationMs(rules.minimumBlackMs, DEFAULT_MINIMUM_BLACK_MS);

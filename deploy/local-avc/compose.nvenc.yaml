@@ -1,9 +1,10 @@
-# Opt in with docker-compose.yml. Only the worker receives a device.
+# Worker-only NVIDIA access for the source and customer deployments.
 services:
   worker:
     environment:
       BITOVP_AVC_ENCODER: h264_nvenc
       BITOVP_VAAPI_DEVICE: ""
+      NVIDIA_VISIBLE_DEVICES: "${BITOVP_NVENC_DEVICE_ID:-0}"
       NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
     deploy:
       resources:

@@ -554,12 +554,17 @@ test("only the builds of the Worker's Dockerfile take a directory of built FFmpe
 	// The Web image has no such stage.
 	assert(
 		service("web").includes(
-			'\n      dockerfile: "/private/smoke/Dockerfile.web.fixtures"\n      additional_contexts:\n        worker-tools: service:worker\n      labels:\n',
+			'\n      dockerfile: "/private/smoke/Dockerfile.web.fixtures"\n      additional_contexts:\n        worker-tools: "/private/native-media"\n      labels:\n',
 		),
 	);
 	// Nothing else differs from the override without a directory.
 	assert.equal(text.split(context).length - 1, 2);
-	assert.equal(text.replaceAll(context, ""), plain);
+	assert.equal(
+		text
+			.replaceAll(context, "")
+			.replace(JSON.stringify(ffmpeg), "service:worker"),
+		plain,
+	);
 	// Whatever the path holds, it stays one value.
 	const odd = '/private/a "b": #c';
 	assert(
@@ -608,7 +613,11 @@ test("HDR native output replaces only the worker HDR stage alongside or without 
 		});
 		assert.equal(text.match(/ffmpeg-hdr: "\/private\/hdr"/g)?.length, 2);
 		const web = text.slice(text.indexOf("  web:"), text.indexOf("  gateway:"));
-		assert(web.includes("worker-tools: service:worker"));
+		assert(
+			web.includes(
+				`worker-tools: ${ffmpeg ? JSON.stringify(ffmpeg) : "service:worker"}`,
+			),
+		);
 		assert.doesNotMatch(web, /ffmpeg(?:-hdr)?:/);
 	}
 	for (const ffmpegHdr of ["relative", "/private/a$b", "/private/a\nb"])

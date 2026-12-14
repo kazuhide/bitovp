@@ -180,14 +180,22 @@ function failureCode(
 	return "FAILED";
 }
 
-export async function probeNativeEditingRuntime(
-	input: {
-		env?: Record<string, string | undefined>;
-		signal?: AbortSignal;
-		components?: readonly NativeEditingComponent[];
-		scratchRoot?: string;
-		run?: typeof runMediaProcess;
-	} = {},
+type ProbeOptions = {
+	env?: Record<string, string | undefined>;
+	signal?: AbortSignal;
+	components?: readonly NativeEditingComponent[];
+	scratchRoot?: string;
+	run?: typeof runMediaProcess;
+};
+
+/** Diagnostics and standalone probes always qualify the actual render path. */
+export function probeNativeEditingRuntime(input: ProbeOptions = {}) {
+	return probeRuntime(input, "EXPORT");
+}
+
+async function probeRuntime(
+	input: ProbeOptions,
+	renderMode: "DRAFT" | "EXPORT",
 ): Promise<NativeEditingPreflight> {
 	const env = input.env ?? process.env;
 	const budget = analysisBudget(input.signal, 35_000);
@@ -199,12 +207,18 @@ export async function probeNativeEditingRuntime(
 		});
 	const checks: Record<NativeEditingComponent, () => Promise<void>> = {
 		MEDIA_TOOLS: async () => {
-			const avc = planLocalAvc({ kind: "editing" }, resolveAvcHardware(env));
+			// Drafts consume frames for analysis without scheduling an encode.
+			// Exercise the CPU filter and ffprobe even when no encoder is needed.
+			const avc =
+				renderMode === "DRAFT"
+					? undefined
+					: planLocalAvc({ kind: "editing" }, resolveAvcHardware(env));
+			const filter = "scale=320:180,format=yuv420p";
 			await run(env.FFMPEG_PATH ?? "ffmpeg", [
 				"-hide_banner",
 				"-loglevel",
 				"error",
-				...avc.globalArgs,
+				...(avc?.globalArgs ?? []),
 				"-f",
 				"lavfi",
 				"-i",
@@ -216,12 +230,11 @@ export async function probeNativeEditingRuntime(
 				"-t",
 				"0.04",
 				"-vf",
-				avc.filter("scale=320:180,format=yuv420p"),
-				...avc.codecArgs,
+				avc?.filter(filter) ?? filter,
+				...(avc?.codecArgs ?? []),
 				"-frames:v",
 				"1",
-				"-c:a",
-				"aac",
+				...(avc ? ["-c:a", "aac"] : []),
 				"-f",
 				"null",
 				"-",
@@ -415,4 +428,24 @@ export function assertNativeGenerationReady(
 		)
 			throw new MediaOperationError(`NATIVE_PREFLIGHT_${component}`);
 	}
+}
+
+/** Keep draft-only readiness private to the generation task. It does not
+ * establish hardware readiness for a later export or preview. */
+export async function preflightNativeGeneration(
+	parameters: Pick<
+		GenerationTaskParameters,
+		"policy" | "captions" | "renderMode"
+	>,
+	signal: AbortSignal,
+	hasAudio: boolean,
+	options: Pick<ProbeOptions, "run" | "env" | "scratchRoot"> = {},
+) {
+	const components = nativeGenerationComponents(parameters, hasAudio);
+	const result = await probeRuntime(
+		{ ...options, components, signal },
+		parameters.renderMode ?? "EXPORT",
+	);
+	if (signal.aborted) throw new MediaOperationError("CANCELED");
+	assertNativeGenerationReady(result, components);
 }

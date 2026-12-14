@@ -242,7 +242,9 @@ export async function prepareVodInputImage(
 		const foreground = [
 			...vodStillImageOrientationFilters(header.orientation),
 			"format=rgba",
-			"scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv",
+			// Keep RGB through compositing. Apply the limited-range BT.709
+			// conversion once, when the composited result becomes YUV.
+			"scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2",
 			"setsar=1",
 			"loop=loop=-1:size=1:start=0",
 			"setpts=N/(30*TB)",

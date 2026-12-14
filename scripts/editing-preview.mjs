@@ -22,6 +22,8 @@ import {
 	VAD_MODEL,
 } from "../apps/worker/scripts/download-asr-model.mjs";
 
+import { fixtureDockerfile } from "./test-only/overlay.mjs";
+
 const commands = new Set([
 	"up",
 	"build",
@@ -597,9 +599,16 @@ export async function main(args = process.argv.slice(2), options = {}) {
 			composeInvocation(config, argsToRun, options.environment ?? process.env),
 		);
 	if (command === "up" || command === "build") {
-		await run(["build", "worker", "web", "gateway"]);
-		if (command === "build") return;
-		await run(["up", "--detach", "--wait", "--wait-timeout", "180"]);
+		// This disposable development stack has synthetic AVC sources and
+		// no GPU device. Never add its adapter to a standard worker build.
+		const dockerfile = fixtureDockerfile(config.directory);
+		try {
+			await run(["build", "worker", "web", "gateway"]);
+			if (command === "build") return;
+			await run(["up", "--detach", "--wait", "--wait-timeout", "180"]);
+		} finally {
+			rmSync(dockerfile, { force: true });
+		}
 		await (options.verify ?? verifyHostHealth)(config.port);
 		await run(["run", "--rm", "--no-deps", "seed"]);
 		log(`Editing preview ready: http://127.0.0.1:${config.port}/library`);

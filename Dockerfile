@@ -304,7 +304,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		openssl \
 		ca-certificates \
-		libva-drm2 libstdc++6 \
+		libva-drm2 mesa-va-drivers libstdc++6 \
 		fontconfig \
 		'mediainfo=23.04-*' \
 		'libmediainfo0v5=23.04+dfsg-*' \

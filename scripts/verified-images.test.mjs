@@ -288,13 +288,27 @@ test("registry writes only follow explicit dispatch for a published release", ()
 		build.run,
 		/docker image inspect --format '\{\{\.Os\}\}\/\{\{\.Architecture\}\}'.* = "linux\/\$ARCH"/,
 	);
-	assert.deepEqual(publish.strategy.matrix.role, ["web", "worker"]);
+	assert.equal(publish.strategy.matrix.role, undefined);
 	assert.deepEqual(publish.strategy.matrix.arch, ["amd64", "arm64"]);
-	const sign = publish.steps.find((s) => s.uses?.startsWith("actions/attest@"));
-	assert.match(sign.uses, /^actions\/attest@[a-f0-9]{40}$/);
-	assert.equal(
-		sign.with["subject-digest"],
-		`\${{ steps.publish.outputs.digest }}`,
+	assert.equal(build.run.match(/--target ffmpeg\b/g)?.length, 1);
+	assert(build.run.includes('for image in "$WORKER" "$WEB"'));
+	assert(build.run.includes('--build-context "ffmpeg=$dest/usr/local"'));
+	assert(build.run.includes('--build-context "worker-tools=$dest"'));
+	assert(build.run.includes('test "$actual" = "$expected"'));
+	const attestations = publish.steps.filter((s) =>
+		s.uses?.startsWith("actions/attest@"),
 	);
-	assert.equal(sign.with["push-to-registry"], true);
+	assert.equal(attestations.length, 2);
+	for (const role of ["worker", "web"]) {
+		const sign = attestations.find(
+			(s) => s.with["subject-name"] === `\${{ env.${role.toUpperCase()} }}`,
+		);
+		assert(sign);
+		assert.match(sign.uses, /^actions\/attest@[a-f0-9]{40}$/);
+		assert.equal(
+			sign.with["subject-digest"],
+			`\${{ steps.publish.outputs.${role} }}`,
+		);
+		assert.equal(sign.with["push-to-registry"], true);
+	}
 });

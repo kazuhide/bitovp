@@ -38,6 +38,7 @@ import {
 import {
 	assertNativeGenerationReady,
 	nativeGenerationComponents,
+	preflightNativeGeneration,
 } from "./native-preflight";
 import { MediaOperationError } from "./process";
 import * as tracking from "./tracking";
@@ -491,6 +492,39 @@ describe("local story project generation", () => {
 			code: "TASK_RESULT_UNVERIFIED",
 		});
 		expectNoPublication(f);
+	});
+
+	it("publishes a silent draft after checking media tools without an AVC encoder", async () => {
+		const run = vi.fn(async (_binary: string, args: readonly string[]) => {
+			if (args.includes("-c:v") || args.includes("h264_vaapi"))
+				throw new Error("No video encoder on this worker");
+			return { stdout: "", stderr: "" };
+		});
+		const f = fixture({
+			preflight: (parameters, signal, hasAudio) =>
+				preflightNativeGeneration(parameters, signal, hasAudio, {
+					run,
+					env: {
+						BITOVP_AVC_ENCODER: "h264_vaapi",
+						BITOVP_VAAPI_DEVICE: "/dev/dri/renderD129",
+					},
+				}),
+		});
+		f.media.probe.streams = [];
+		f.authored.segments = [];
+		f.authored.warnings.push("SOURCE_HAS_NO_AUDIO");
+		const result = await f.run();
+		expect(run.mock.calls.map(([binary]) => binary)).toEqual([
+			"ffmpeg",
+			"ffprobe",
+		]);
+		const args = run.mock.calls[0]?.[1] ?? [];
+		expect(args.join(" ")).toContain("scale=320:180,format=yuv420p");
+		expect(args.join(" ")).not.toMatch(/vaapi|hwupload|-c:a/);
+		expect(result.renderMode).toBe("DRAFT");
+		expect(f.plan).toHaveBeenCalledOnce();
+		expect(f.projects).toHaveLength(1);
+		expect(f.render).not.toHaveBeenCalled();
 	});
 
 	it.each([

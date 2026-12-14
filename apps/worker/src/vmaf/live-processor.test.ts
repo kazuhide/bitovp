@@ -1557,6 +1557,10 @@ describe("live VMAF records the window tuple on both the result and its provenan
 });
 
 describe("row #256 follow-up: the normalized loop is the reference", () => {
+	const hdSizePin =
+		resolveAvcHardware().encoder === "h264_vaapi"
+			? "scale=1920:1080,format=nv12,hwupload"
+			: "-s 1920x1080";
 	const SOURCE_SHA = createHash("sha256")
 		.update(Buffer.from("bytes:src/loop.mp4", "utf8"))
 		.digest("hex");
@@ -1630,7 +1634,7 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		});
 		const norm = normalizeOf(t.calls) ?? "";
 		expect(norm).toContain("-vf fps=30,setpts=N/FRAME_RATE/TB");
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).toContain("-profile:v main");
 		expect(norm).toContain("-ar 48000");
 		expect(norm).toContain("-ac 2");
@@ -1737,7 +1741,7 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		});
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		const norm = normalizeOf(t.calls) ?? "";
-		expect(norm).toContain("-s 1920x1080");
+		expect(norm).toContain(hdSizePin);
 		expect(norm).not.toContain("-ac 2");
 	});
 

@@ -36,7 +36,7 @@ async function verifyMediaReference(audioFirst: boolean) {
 			"-threads",
 			"1",
 			"-i",
-			"testsrc2=s=192x108:r=24",
+			"testsrc2=s=192x108:r=24:d=0.5",
 			...(audioFirst
 				? [
 						"-f",
@@ -53,8 +53,6 @@ async function verifyMediaReference(audioFirst: boolean) {
 						"aac",
 					]
 				: []),
-			"-frames:v",
-			"12",
 			"-c:v",
 			"libx264",
 			"-bf",

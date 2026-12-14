@@ -479,6 +479,36 @@ test("arguments reject extra Compose options, invalid ports, and unknown command
 		assert.throws(() => parseArguments(args));
 });
 
+test("the offline preview and seed share an isolated fixture image, even on a failed build", async (t) => {
+	const repository = fixture(t);
+	const path = join(repository, "output/editing-preview/Dockerfile.fixtures");
+	await assert.rejects(
+		main(["build"], {
+			repository,
+			execute: async () => {
+				const dockerfile = readFileSync(path, "utf8");
+				assert.match(dockerfile, /stream\.bitovp\.test-only="headless-avc"/);
+				assert.match(dockerfile, /FFMPEG_PATH=\/opt\/fixture\/bin\/ffmpeg/);
+				throw new Error("synthetic build failure");
+			},
+		}),
+		/synthetic build failure/,
+	);
+	assert.equal(existsSync(path), false);
+	const compose = readFileSync(
+		new URL("../docker-compose.editing.yml", import.meta.url),
+		"utf8",
+	);
+	assert.equal(
+		compose.split("FFMPEG_PATH: /opt/fixture/bin/ffmpeg").length - 1,
+		2,
+	);
+	assert.match(
+		compose,
+		/dockerfile: \$\{EDITING_PREVIEW_DIRECTORY:\?required\}\/Dockerfile\.fixtures/,
+	);
+});
+
 test("startup builds branch images, waits for services, then seeds through the runtime role", async (t) => {
 	const calls = [];
 	await main(["up"], {

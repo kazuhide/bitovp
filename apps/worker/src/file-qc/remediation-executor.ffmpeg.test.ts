@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { remediationOrders } from "./remediation-decoded-video";
 import { executeRemediation } from "./remediation-executor";
 import { remediationRecipeSchema } from "./remediation-recipes";
 import * as scratch from "./scratch";
@@ -557,6 +558,7 @@ it.skipIf(!haveTools)(
 			source: { frameCount: 8, rateNumerator: 24_000 },
 			output: { frameCount: 10, rateNumerator: 30_000 },
 		});
+		expect(new Set(remediationOrders(result))).toEqual(new Set(["TFF"]));
 		expect(result).toMatchObject({
 			width: 256,
 			height: 96,
@@ -564,7 +566,6 @@ it.skipIf(!haveTools)(
 			codec: "h264",
 			profile: "High 4:2:2 Intra",
 			pixelFormat: "yuv422p10le",
-			ffprobeScanOrder: "TFF",
 		});
 	},
 );

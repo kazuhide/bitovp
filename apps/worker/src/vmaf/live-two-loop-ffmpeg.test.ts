@@ -97,6 +97,9 @@ describe.skipIf(!HAVE_TOOLS)(
 					"1:v",
 					"-map",
 					"0:a",
+					// Preserve source PTS across FFmpeg muxer default changes.
+					"-fps_mode:v",
+					"passthrough",
 					"-c:v",
 					"libx264",
 					"-preset",

@@ -828,7 +828,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(output).toBe("R 0 20\n");
 	});
 
-	it("measures active-picture bounds at native luma depth and exact rational intervals", () => {
+	it("measures active-picture bounds at native luma depth and exact rational intervals", async () => {
 		function observations(format: string, frame: Buffer, flip = false) {
 			// Frames one tick short of a second do not trigger another observation.
 			const result = spawnSync(
@@ -907,6 +907,27 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(observations("rgb24", Buffer.alloc(32 * 24 * 3, 255))).toEqual(
 			Array(2).fill("active=unknown reason=format"),
 		);
+
+		// Exercise the complete graph. idet needs a conversion for RGB, but the
+		// active-area tap must still see the original decoded format.
+		const rgbFile = media("rgb.mov", [
+			...lavfi("testsrc=s=160x96:r=25:d=2"),
+			"-c:v",
+			"rawvideo",
+			"-pix_fmt",
+			"rgb24",
+		]);
+		const { structure, analysis } = await inspect(rgbFile);
+		expect(structure.video[0]?.pixelFormat).toBe("rgb24");
+		expect(analysis.video[0]?.idet.length).toBeGreaterThan(0);
+		expect(analysis.video[0]).toMatchObject({
+			cropSamples: [],
+			activeArea: {
+				version: 1,
+				observations: 2,
+				unknown: { signal: 0, format: 2, clock: 0 },
+			},
+		});
 	});
 
 	it("detects black and trailing freeze while sampling crop changes at one hertz", async () => {
@@ -1314,6 +1335,9 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"[v]",
 			"-enc_time_base:v",
 			"1/1000",
+			// Preserve source PTS across FFmpeg muxer default changes.
+			"-fps_mode:v",
+			"passthrough",
 			"-c:v",
 			"libx264",
 			"-bf",

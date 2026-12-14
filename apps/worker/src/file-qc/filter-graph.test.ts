@@ -14,7 +14,7 @@ describe("File QC FFmpeg command", () => {
 		const [videoGraph] = command.filterGraphs;
 		expect(command.video).toEqual({ index: 2, tag: "v0" });
 		expect(videoGraph).toContain(
-			"[0:2]idet@v0,split=4[vfull][vtap][vblack][vfreeze]",
+			"[0:2]split=2[vtap][vscan];[vscan]idet@v0,split=3[vfull][vblack][vfreeze]",
 		);
 		expect(videoGraph).toContain(
 			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms:log_pts=1,nullsink",

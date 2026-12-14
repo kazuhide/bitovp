@@ -1,11 +1,11 @@
 # Local AVC hardware on Linux
 
-The Linux worker selects `h264_nvenc` by default. The base Compose file
-does not grant device access. Use one of the overlays below for a
-[source installation](user-guide/INSTALLATION.md) that runs local AVC jobs.
-Use the [native instructions](#native-worker) for a systemd deployment.
-The customer image launcher and editing preview stack have separate
-manifests and do not accept these overlays.
+The Linux worker selects `h264_nvenc` by default. Both the source and
+customer Compose stacks start without GPU access. Select a device explicitly
+for local AVC jobs using the [customer launcher](#verified-customer-images)
+or a [source overlay](#select-one-source-overlay). For systemd deployments,
+follow the [native instructions](#native-worker). The editing preview stack
+has its own deployment procedure.
 
 The worker encodes live feeds, slates, previews, prepared inputs, library
 exports and eligible File QC remedies. If the requested device or profile
@@ -18,6 +18,52 @@ normalization runs on the worker. The overlays grant the worker one GPU and
 leave the web, database, migration, Redis and ingress services unchanged.
 AVC selection is independent of the VMAF scoring backend and of any local
 semantic gateway.
+
+## Verified customer images
+
+First [verify the signed image pair](PREBUILT-IMAGES.md#customer-context) for
+the target Docker daemon. Keep those exact `CUSTOMER_WEB_IMAGE` and
+`CUSTOMER_WORKER_IMAGE` digest references in the private application file.
+The launcher accepts a single device selector before the Compose command.
+It adds a fixed worker-only overlay with no builds, image substitutions,
+host directory mounts or changes to migration access.
+
+Use Bash in the matching release checkout. Set `CUSTOMER_NAME`,
+`APP_ENV_FILE` and `MIGRATION_ENV_FILE` to the existing customer identifier
+and separate private file paths. Choose **one** of the following arrays.
+Replace the example ID or node and group with the values on the Docker
+host. The [NVIDIA](#nvidia) and [AMD](#amd-through-va-api) sections below
+describe the driver and device checks.
+
+```bash
+# NVIDIA device index or full GPU UUID
+customer_hardware=(--nvenc 0)
+```
+
+```bash
+# AMD render node and its non-root numeric group on the Docker host
+customer_hardware=(--vaapi /dev/dri/renderD128 107)
+```
+
+Use that selection for each operation, including upgrades and restarts.
+Keep GPU selection out of the private env files. The launcher clears
+inherited Compose settings and does not accept arbitrary Compose files.
+
+```bash
+bitovp_customer_avc() {
+  bash scripts/customer-compose.sh "${CUSTOMER_NAME:?}" "${APP_ENV_FILE:?}" \
+    "${MIGRATION_ENV_FILE:?}" "${customer_hardware[@]}" "$@"
+}
+bitovp_customer_avc config --quiet &&
+bitovp_customer_avc run --rm --no-deps -T worker node /app/scripts/qualify-local-avc.mjs
+```
+
+Expect 25 decoded H.264 frames for each synthetic plan. Stop on a failure
+and check the selected driver and worker device permissions. After the
+[upgrade checks](OPERATIONS.md#upgrades), start with
+`bitovp_customer_avc up -d --no-build`. The original launcher invocation
+without a device selector still grants no GPU. Omitting the selector on a
+subsequent `up` can therefore remove worker device access.
 
 ## Select one source overlay
 
@@ -58,17 +104,14 @@ export BITOVP_VAAPI_RENDER_GID &&
 export BITOVP_AVC_OVERLAY=deploy/local-avc/compose.vaapi.yaml
 ```
 
-The shared FFmpeg build includes the VA-API loader. The AMD overlay adds
-Debian's `mesa-va-drivers` and selects `radeonsi`. The base source stack
-builds `migrate` and `worker` from identical inputs, so the overlay extends
-the `migrate` **image** before the web build copies the media executables
-from the worker. The migration process and its runtime credentials are not
-part of that build. The layer runs as `node` after package installation.
+The shared Linux worker image includes the VA-API loader and Debian's
+`mesa-va-drivers`. The AMD overlay selects `radeonsi` and leaves the worker
+image and non-root user unchanged.
 Check that this version of Mesa supports the adapter and the requested
 encoding modes. File QC hardware remediation on VA-API currently accepts
 progressive 8-bit 4:2:0 without an intra-only requirement.
 
-## Verify the candidate
+## Verify the source candidate
 
 Retain the same project name and overlay for subsequent Compose operations.
 Use the [upgrade procedure](OPERATIONS.md#upgrades) for existing deployments.

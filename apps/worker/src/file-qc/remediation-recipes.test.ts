@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { recordDecodedOrder } from "./remediation-decoded-video";
 import {
 	buildRemediationCommand,
 	buildRemediationLoudnessAnalysis,
@@ -205,6 +206,56 @@ describe("File QC remediation recipes", () => {
 		).toThrow("unidentified stream codec");
 	});
 
+	it.each([
+		"h264",
+		"prores",
+		"rawvideo",
+	])("requires independent order evidence before processing untagged %s", (codec_name) => {
+		const input = media([
+			{ ...video, codec_name, field_order: "unknown", nb_frames: "4" },
+		]);
+		const track = input.structure.video[0];
+		if (!track) throw new Error("Missing fixture track");
+		const canvas = {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		} as const;
+		const intra = {
+			kind: "NORMALIZE_INTERMEDIATE_CODEC",
+			codec: "H264_INTRA_8BIT",
+		} as const;
+		for (const recipe of [canvas, intra]) {
+			expect(() => compile(input, recipe)).toThrow(/source field order/u);
+		}
+		recordDecodedOrder(track, { scanOrder: "BFF", frameCount: 4 });
+		for (const recipe of [canvas, intra]) {
+			const result = compile(input, recipe);
+			expect(result.avcTarget?.order).toBe("BFF");
+			expect(result.args).toContainEqual(
+				expect.stringMatching(/:interl=1.*setfield=bff/u),
+			);
+		}
+		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_videotoolbox");
+		expect(() => compile(input, canvas)).toThrow(/cannot encode/u);
+	});
+
+	it("requires decoded evidence on an untagged progressive-only encoder", () => {
+		vi.stubEnv("BITOVP_AVC_ENCODER", "h264_vaapi");
+		vi.stubEnv("BITOVP_VAAPI_DEVICE", "/dev/dri/renderD129");
+		const input = media([{ ...video, field_order: undefined }]);
+		const track = input.structure.video[0];
+		if (!track) throw new Error("Missing fixture track");
+		const canvas = {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		} as const;
+		expect(() => compile(input, canvas)).toThrow(/source field order/u);
+		recordDecodedOrder(track, { scanOrder: "PROGRESSIVE", frameCount: 4 });
+		expect(compile(input, canvas).avcTarget?.order).toBe("PROGRESSIVE");
+	});
+
 	it("requires the exact telecine cadence and preserves the field order contract", () => {
 		const ntsc = media([video]);
 		expect(() =>
@@ -324,6 +375,66 @@ describe("File QC remediation recipes", () => {
 				compile(media([{ ...video, pix_fmt, field_order: "tt" }]), recipe),
 			).toThrow(/cannot encode/u);
 		}
+	});
+
+	it.each([
+		["Full", "Container", "pc"],
+		["Limited", "Stream", "tv"],
+		["Unrecognized", "Container / Stream", null],
+	] as const)("uses %s range evidence from %s for every scale", (colour_range, colour_range_Source, range) => {
+		const input = media([video]);
+		input.structure = normalizeFileQcStructure(
+			{ streams: [video], format: { format_name: "mov" } },
+			{
+				media: {
+					track: [{ "@type": "Video", colour_range, colour_range_Source }],
+				},
+			},
+		);
+		const result = compile(input, {
+			kind: "PILLARBOX_SCALE_PAD",
+			width: 1920,
+			height: 1080,
+		});
+		expect(result.avcTarget?.range).toBe(range);
+		const graph = result.args[result.args.indexOf("-filter:v:0") + 1];
+		const scales = graph
+			?.split(",")
+			.filter((filter) => filter.startsWith("scale="));
+		expect(scales).toHaveLength(2);
+		for (const scale of scales ?? []) {
+			if (range)
+				expect(scale).toContain(`in_range=${range}:out_range=${range}`);
+			else expect(scale).not.toMatch(/(?:in|out)_range=/u);
+		}
+		const flag = result.args.indexOf("-color_range:v:0");
+		if (range) expect(result.args[flag + 1]).toBe(range);
+		else expect(flag).toBe(-1);
+	});
+
+	it.each([
+		["yuv420p", "pc", "Limited", "Container"],
+		["yuv420p", "tv", "Full", "Stream"],
+		["yuvj420p", undefined, "Limited", "Stream"],
+	] as const)("rejects conflicting %s, %s and %s input evidence", (pix_fmt, color_range, colour_range, colour_range_Source) => {
+		const input = media([video]);
+		input.structure = normalizeFileQcStructure(
+			{
+				streams: [{ ...video, pix_fmt, color_range }],
+				format: { format_name: "mov" },
+			},
+			{
+				media: {
+					track: [{ "@type": "Video", colour_range, colour_range_Source }],
+				},
+			},
+		);
+		expect(() =>
+			compile(input, {
+				kind: "NORMALIZE_INTERMEDIATE_CODEC",
+				codec: "H264_INTRA_8BIT",
+			}),
+		).toThrow("Conflicting color range");
 	});
 
 	it("preserves full range, rejects unknown or grayscale surfaces, and never invokes a GPU for remux", () => {

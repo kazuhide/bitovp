@@ -258,6 +258,9 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 				headers,
 				memory: memory.current,
 				onKnownJobs: setRecoveredJobs,
+				onInspect: (refresh) => {
+					refreshInspection.current = refresh;
+				},
 				beforeSend,
 			});
 			if (generation !== revision.current) return;

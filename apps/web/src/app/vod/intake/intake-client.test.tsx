@@ -2045,15 +2045,17 @@ it.each([
 });
 
 it.each([
-	"register",
-	"lookup",
-	"preview",
-	"submit",
-] as const)("revokes all inspection and launch permissions when %s detects CREATE_SESSION_CHANGED", async (phase) => {
+	["register", "CREATE_SESSION_CHANGED"],
+	["lookup", "CREATE_SESSION_CHANGED"],
+	["preview", "CREATE_SESSION_CHANGED"],
+	["submit", "CREATE_SESSION_CHANGED"],
+	["register", "TENANT_CHANGED"],
+	["lookup", "TENANT_CHANGED"],
+	["preview", "TENANT_CHANGED"],
+	["submit", "TENANT_CHANGED"],
+] as const)("revokes all inspection and launch permissions when %s detects %s", async (phase, code) => {
 	let revoked = false;
-	const changed = new ApiError(409, "Session changed", {
-		code: "CREATE_SESSION_CHANGED",
-	});
+	const changed = new ApiError(409, "Session changed", { code });
 	const queue = vi.fn(() => {
 		if (revoked) throw changed;
 		return { id: firstJob };
@@ -2188,5 +2190,64 @@ it.each([
 	);
 	expect(screen.queryByRole("heading", { name: "A" })).toBeNull();
 	expect(screen.queryByRole("link", { name: /job$/i })).toBeNull();
+	expect(queue).toHaveBeenCalledOnce();
+});
+
+it.each([
+	"during",
+	"after",
+	"revoked",
+] as const)("refreshes inspection when a previous launch settles %s a failed registration", async (timing) => {
+	const seed = "e".repeat(32);
+	let accept!: (value: { id: string }) => void;
+	const pending = new Promise<{ id: string }>((resolve) => {
+		accept = resolve;
+	});
+	let fail!: (error: Error) => void;
+	const registration = new Promise<never>((_, reject) => {
+		fail = reject;
+	});
+	const openBatch = vi
+		.fn()
+		.mockReturnValueOnce({ seed, rows: {} })
+		.mockImplementationOnce(() => registration);
+	const queue = vi.fn(() => pending);
+	const lookup = vi.fn();
+	network({ queue, openBatch, lookup });
+	const original = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "Alpha" });
+	fireEvent.click(forRow("Alpha").getByRole("button"));
+	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+	original.unmount();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await waitFor(() => expect(openBatch).toHaveBeenCalledTimes(2));
+	const outage = async () => {
+		await act(async () => {
+			fail(
+				timing === "revoked"
+					? new ApiError(409, "Organization changed", {
+							code: "TENANT_CHANGED",
+						})
+					: new ApiError(503, "Unavailable"),
+			);
+			await registration.catch(() => {});
+		});
+		await screen.findByRole("alert");
+	};
+	if (timing === "after") await outage();
+	await act(async () => {
+		accept({ id: firstJob });
+		await pending;
+	});
+	if (timing !== "after") await outage();
+	const link = screen.queryByRole("link", { name: intakeCopy("en").recovered });
+	if (timing === "revoked") expect(link).toBeNull();
+	else expect(link).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	expect(screen.queryByRole("heading", { name: "Alpha" })).toBeNull();
+	expect(lookup).not.toHaveBeenCalled();
 	expect(queue).toHaveBeenCalledOnce();
 });

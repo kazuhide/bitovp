@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, apiFetch } from "@/lib/api";
 import { CREATE_REQUEST_DIGEST_HEADER } from "@/lib/creation-submission-contract";
 import {
+	observeWorkOrderSettlements,
 	openWorkOrderBatch,
 	type WorkOrderMemory,
 	workOrderRowKey,
@@ -15,6 +16,8 @@ vi.mock("@/lib/api", async (original) => ({
 
 beforeEach(() => {
 	vi.stubGlobal("crypto", webcrypto);
+	// Each test starts a new browser document, without earlier hints.
+	vi.stubGlobal("document", document.implementation.createHTMLDocument());
 	vi.clearAllMocks();
 });
 const input = {
@@ -972,4 +975,148 @@ it("propagates CREATE_SESSION_CHANGED without presenting an earlier principal's 
 		throw changed;
 	});
 	await expect(review.recover()).rejects.toBe(changed);
+});
+
+it.each([
+	["first then retry", [0, 1]],
+	["retry then first", [1, 0]],
+	["overlapping retries", [2, 0, 3, 1]],
+	["reverse order", [3, 2, 1, 0]],
+	["unanswered retry", [0, 2]],
+	["unanswered first", [1, 2]],
+] as const)("releases an issued digest only after every local launch was explicitly refused (%s)", async (mode, order) => {
+	const { key, tab, digest, open, request, rejection, missing } =
+		await rejectionFixture();
+	const deferred: Array<() => Promise<void>> = [];
+	const total = Math.max(...order) + 1;
+	for (let index = 0; index < total; index++) {
+		const review = await open();
+		if (index) {
+			vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+			expect((await review.recover()).get(key)).toEqual({
+				status: "pending",
+				requestSha256: digest,
+			});
+		}
+		let decline!: (error: Error) => void;
+		const pending = new Promise<never>((_, reject) => {
+			decline = reject;
+		});
+		const submit = vi.fn(() => pending);
+		vi.mocked(apiFetch).mockImplementationOnce(submit);
+		const sent = review.submit(request, "A", digest).catch((error) => error);
+		await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce(), {
+			interval: 5,
+		});
+		deferred.push(async () => {
+			decline(
+				index % 2 === 0
+					? rejection
+					: new ApiError(409, "Pending", {
+							code: "WORK_ORDER_RECEIPT_PENDING",
+						}),
+			);
+			expect(await sent).toBeInstanceOf(Error);
+		});
+	}
+	const stale = tab.bytes;
+	for (const [index, attempt] of order.entries()) {
+		await deferred[attempt]?.();
+		if (index < total - 1)
+			expect(JSON.parse(String(tab.bytes)).rows[key].requestSha256).toBe(
+				digest,
+			);
+	}
+	const outstanding = mode.startsWith("unanswered");
+	if (!outstanding) expect(JSON.parse(String(tab.bytes)).rows).toEqual({});
+	for (const saved of [tab.bytes, stale]) {
+		tab.bytes = saved;
+		const review = await open();
+		if (outstanding) {
+			vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+			expect((await review.recover()).get(key)).toEqual({
+				status: "pending",
+				requestSha256: digest,
+			});
+			await expect(
+				review.submit(request, "A", "d".repeat(64)),
+			).rejects.toMatchObject({
+				details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+			});
+		} else expect(await review.recover()).toEqual(new Map());
+	}
+	if (!outstanding) {
+		const review = await open();
+		vi.mocked(apiFetch).mockResolvedValueOnce({
+			id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3",
+			status: "RUNNING",
+		});
+		await expect(
+			review.submit(request, "A", "d".repeat(64)),
+		).resolves.toMatchObject({ status: "accepted" });
+	}
+});
+
+it("cleans the durable tab record if storage is restored between a failed retry readback and first rejection", async () => {
+	const { request, key, tab, digest, missing, settle } = await delayedReply();
+	vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+	const retry = await openWorkOrderBatch(input, authority, tab);
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	expect((await retry.recover()).get(key)?.status).toBe("pending");
+	tab.failure = "readback";
+	await expect(retry.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	tab.failure = "none";
+	await settle();
+	expect(JSON.parse(String(tab.bytes)).rows).toEqual({});
+	vi.stubGlobal("document", document.implementation.createHTMLDocument());
+	vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+	const reloaded = await openWorkOrderBatch(input, authority, tab);
+	expect(await reloaded.recover()).toEqual(new Map());
+});
+
+it.each([
+	"available",
+	"blocked",
+] as const)("settles rejections across three live form lifetimes when final cleanup storage is %s", async (storage) => {
+	const { request, key, tab, digest, missing, settle, rejection } =
+		await delayedReply();
+	async function review(memory: WorkOrderMemory) {
+		vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+		return openWorkOrderBatch(input, { ...authority, memory }, tab);
+	}
+	const retry = await review(new Map());
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	await retry.recover();
+	let refuse!: (reason: Error) => void;
+	const send = vi.fn(
+		() =>
+			new Promise<never>((_, reject) => {
+				refuse = reject;
+			}),
+	);
+	vi.mocked(apiFetch).mockImplementationOnce(send);
+	const posting = retry.submit(request, "A", digest).catch((error) => error);
+	await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { interval: 5 });
+	await settle();
+	const memory: WorkOrderMemory = new Map();
+	const unsubscribe = observeWorkOrderSettlements(memory, {
+		refresh: vi.fn(),
+		revoke: vi.fn(),
+	});
+	try {
+		const waiting = await review(memory);
+		vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+		expect((await waiting.recover()).get(key)?.status).toBe("pending");
+		if (storage === "blocked") tab.failure = "blocked";
+		refuse(rejection);
+		expect(await posting).toBeInstanceOf(Error);
+		tab.failure = "none";
+		const clean = await review(memory);
+		expect(await clean.recover()).toEqual(new Map());
+		expect(JSON.parse(String(tab.bytes)).rows).toEqual({});
+	} finally {
+		unsubscribe();
+	}
 });

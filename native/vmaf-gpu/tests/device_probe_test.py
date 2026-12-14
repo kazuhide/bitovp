@@ -55,7 +55,7 @@ if a.backend:
     assert type(capabilities["processSupervisor"]) is bool
     if capabilities["processSupervisor"]:
         assert re.fullmatch("[0-9a-f]{64}", capabilities["supervisorBinarySha256"])
-        companion = a.binary.resolve().parent / "frame-fidelity-supervisor"
+        companion = a.binary.resolve().parent / "vmaf-accelerator-supervisor"
         assert capabilities["supervisorBinarySha256"] == hashlib.sha256(companion.read_bytes()).hexdigest()
     device = result["device"]
     assert type(device["index"]) is int and device["index"] >= 0
@@ -96,7 +96,7 @@ if a.backend:
             assert re.fullmatch("[0-9a-f]{64}", report["decoderRuntimeSha256"])
         assert set(report) == set(selected) | extra
         if a.nvdec_library_fixture:
-            with TemporaryDirectory(prefix="frame-fidelity-nvdec-probe-test-") as directory:
+            with TemporaryDirectory(prefix="vmaf-accelerator-nvdec-probe-test-") as directory:
                 # Load an unrelated library from an isolated search path to exercise missing NVDEC symbols.
                 (Path(directory) / "libnvcuvid.so.1").symlink_to(a.nvdec_library_fixture.resolve(strict=True))
                 env = os.environ.copy()

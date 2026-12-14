@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 #include "../device_memory.hpp"
 #include "../pci_bus_id.hpp"
 #include <vulkan/vulkan.h>
@@ -33,7 +33,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 using Clock = std::chrono::steady_clock;
 double milliseconds(Clock::time_point start) {
@@ -132,14 +132,14 @@ struct Context {
 class VulkanBackend final : public FeatureBackend {
 public:
     explicit VulkanBackend(const BackendOptions &options) : options_(options) {
-        const char *profile = std::getenv("FRAME_FIDELITY_VULKAN_PROFILE_PASSES");
+        const char *profile = std::getenv("VMAF_ACCELERATOR_VULKAN_PROFILE_PASSES");
         context_.profile_passes = profile && std::strcmp(profile, "1") == 0;
         const std::uint16_t endian = 1;
         if (*reinterpret_cast<const std::uint8_t *>(&endian) != 1)
             throw std::runtime_error("Vulkan packed samples require a little-endian host");
         VkApplicationInfo app{};
         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        app.pApplicationName = "frame-fidelity";
+        app.pApplicationName = "vmaf-accelerator";
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo instance{};
         instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -212,24 +212,24 @@ public:
             }
         }
         if (!cambi.empty() && !context_.cambi_pipeline)
-            context_.cambi_pipeline = additional_pipeline(frame_fidelity_vulkan_cambi_spv, sizeof(frame_fidelity_vulkan_cambi_spv));
+            context_.cambi_pipeline = additional_pipeline(vmaf_accelerator_vulkan_cambi_spv, sizeof(vmaf_accelerator_vulkan_cambi_spv));
         for (const auto &parameters : cambi) (void)cambi_score_pipeline(parameters);
         if (!speed.empty() && !context_.speed_pipeline)
-            context_.speed_pipeline = additional_pipeline(frame_fidelity_vulkan_speed_spv, sizeof(frame_fidelity_vulkan_speed_spv));
+            context_.speed_pipeline = additional_pipeline(vmaf_accelerator_vulkan_speed_spv, sizeof(vmaf_accelerator_vulkan_speed_spv));
         if (!speed.empty() && !context_.speed_factor_pipeline)
-            context_.speed_factor_pipeline = additional_pipeline(frame_fidelity_vulkan_speed_factor_spv, sizeof(frame_fidelity_vulkan_speed_factor_spv));
+            context_.speed_factor_pipeline = additional_pipeline(vmaf_accelerator_vulkan_speed_factor_spv, sizeof(vmaf_accelerator_vulkan_speed_factor_spv));
         if (!adm.empty() && !context_.adm_pipeline)
-            context_.adm_pipeline = additional_pipeline(frame_fidelity_vulkan_adm_spv, sizeof(frame_fidelity_vulkan_adm_spv));
+            context_.adm_pipeline = additional_pipeline(vmaf_accelerator_vulkan_adm_spv, sizeof(vmaf_accelerator_vulkan_adm_spv));
         if (!adm.empty() && !context_.adm_row_pipeline)
-            context_.adm_row_pipeline = additional_pipeline(frame_fidelity_vulkan_adm_row_spv, sizeof(frame_fidelity_vulkan_adm_row_spv));
+            context_.adm_row_pipeline = additional_pipeline(vmaf_accelerator_vulkan_adm_row_spv, sizeof(vmaf_accelerator_vulkan_adm_row_spv));
         if (!speed.empty() && !context_.speed_covariance_pipeline)
-            context_.speed_covariance_pipeline = additional_pipeline(frame_fidelity_vulkan_speed_covariance_spv, sizeof(frame_fidelity_vulkan_speed_covariance_spv));
+            context_.speed_covariance_pipeline = additional_pipeline(vmaf_accelerator_vulkan_speed_covariance_spv, sizeof(vmaf_accelerator_vulkan_speed_covariance_spv));
         if (!adm.empty() && !context_.adm_reduce_pipeline)
-            context_.adm_reduce_pipeline = additional_pipeline(frame_fidelity_vulkan_adm_reduce_spv, sizeof(frame_fidelity_vulkan_adm_reduce_spv));
+            context_.adm_reduce_pipeline = additional_pipeline(vmaf_accelerator_vulkan_adm_reduce_spv, sizeof(vmaf_accelerator_vulkan_adm_reduce_spv));
         if (!adm.empty() && !context_.adm_dwt_pipeline)
-            context_.adm_dwt_pipeline = additional_pipeline(frame_fidelity_vulkan_adm_dwt_spv, sizeof(frame_fidelity_vulkan_adm_dwt_spv));
+            context_.adm_dwt_pipeline = additional_pipeline(vmaf_accelerator_vulkan_adm_dwt_spv, sizeof(vmaf_accelerator_vulkan_adm_dwt_spv));
         if (!motion.empty() && !context_.motion_pipeline)
-            context_.motion_pipeline = additional_pipeline(frame_fidelity_vulkan_motion_spv, sizeof(frame_fidelity_vulkan_motion_spv));
+            context_.motion_pipeline = additional_pipeline(vmaf_accelerator_vulkan_motion_spv, sizeof(vmaf_accelerator_vulkan_motion_spv));
         plan_ = plan;
         cambi_ = std::move(cambi);
         speed_ = std::move(speed);
@@ -580,8 +580,8 @@ private:
         check(vkCreatePipelineLayout(context_.device, &pipeline_layout, nullptr, &context_.pipeline_layout), "vkCreatePipelineLayout");
         VkShaderModuleCreateInfo shader{};
         shader.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        shader.codeSize = sizeof(frame_fidelity_vulkan_psnr_spv);
-        shader.pCode = frame_fidelity_vulkan_psnr_spv;
+        shader.codeSize = sizeof(vmaf_accelerator_vulkan_psnr_spv);
+        shader.pCode = vmaf_accelerator_vulkan_psnr_spv;
         VkShaderModule module = VK_NULL_HANDLE;
         check(vkCreateShaderModule(context_.device, &shader, nullptr, &module), "vkCreateShaderModule");
         VkComputePipelineCreateInfo pipeline{};
@@ -684,8 +684,8 @@ private:
         if (!pipeline) {
             const VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(unsigned)}, {1, sizeof(unsigned), sizeof(unsigned)}};
             const VkSpecializationInfo specialization{tiled ? 2u : 1u, entries, sizeof(values), values};
-            pipeline = additional_pipeline(tiled ? frame_fidelity_vulkan_cambi_score_tile_spv : frame_fidelity_vulkan_cambi_score_spv,
-                tiled ? sizeof(frame_fidelity_vulkan_cambi_score_tile_spv) : sizeof(frame_fidelity_vulkan_cambi_score_spv), &specialization);
+            pipeline = additional_pipeline(tiled ? vmaf_accelerator_vulkan_cambi_score_tile_spv : vmaf_accelerator_vulkan_cambi_score_spv,
+                tiled ? sizeof(vmaf_accelerator_vulkan_cambi_score_tile_spv) : sizeof(vmaf_accelerator_vulkan_cambi_score_spv), &specialization);
         }
         return pipeline;
     }
@@ -1177,4 +1177,4 @@ private:
 std::unique_ptr<FeatureBackend> create_vulkan_backend(const BackendOptions &options) {
     return std::make_unique<VulkanBackend>(options);
 }
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

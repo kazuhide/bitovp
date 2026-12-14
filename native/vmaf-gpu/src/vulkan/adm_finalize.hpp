@@ -16,7 +16,7 @@
 #pragma once
 #include "adm_parameters.hpp"
 
-namespace frame_fidelity::gpu::vulkan_detail {
+namespace vmaf_accelerator::gpu::vulkan_detail {
 using AdmTotals = std::array<std::array<std::uint64_t, 9>,4>;
 struct AdmFinalized {
     // Per scale: numerator, denominator and AIM numerator in binary32.

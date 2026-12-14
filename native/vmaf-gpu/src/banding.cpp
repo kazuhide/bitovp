@@ -27,7 +27,7 @@ extern "C" {
 #include <sys/resource.h>
 #include <unistd.h>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 using Clock = std::chrono::steady_clock;
 using protocol::quoted;

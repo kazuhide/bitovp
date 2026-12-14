@@ -142,38 +142,38 @@ def main():
     run(["cmake", "-S", root, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
          "-DCMAKE_INSTALL_PREFIX=" + str(prefix), "-DLIBVMAF_SOURCE_DIR=" + str(source / "libvmaf"),
          "-DLIBVMAF_BUILD_DIR=" + str(cpu), "-DVMAF_MODEL_DIR=" + str(source / "model"),
-         "-DFRAME_FIDELITY_TESTS=" + ("ON" if options.test else "OFF"),
-         "-DFRAME_FIDELITY_CUDA=" + ("ON" if options.cuda else "OFF"),
-         "-DFRAME_FIDELITY_VULKAN=" + ("ON" if options.vulkan else "OFF"),
+         "-DVMAF_ACCELERATOR_TESTS=" + ("ON" if options.test else "OFF"),
+         "-DVMAF_ACCELERATOR_CUDA=" + ("ON" if options.cuda else "OFF"),
+         "-DVMAF_ACCELERATOR_VULKAN=" + ("ON" if options.vulkan else "OFF"),
          *(["-DCMAKE_CUDA_ARCHITECTURES=" + options.cuda_architectures] if options.cuda else [])])
     run(["cmake", "--build", build, "-j", options.jobs])
     if options.test:
         run(["ctest", "--test-dir", build, "--output-on-failure"])
     run(["cmake", "--install", build])
-    models = prefix / "share/frame-fidelity/model"
+    models = prefix / "share/vmaf-accelerator/model"
     models.mkdir(parents=True, exist_ok=True)
     for family in ("vmaf_v1.0.16", "vmaf_v1.0.16_hfr"):
         for model in sorted((source / "model" / family).glob("*.json")):
             shutil.copy2(model, models / model.name)
-    licenses = prefix / "share/frame-fidelity/licenses"
+    licenses = prefix / "share/vmaf-accelerator/licenses"
     licenses.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / "LICENSE", licenses / "Netflix-vmaf.txt")
     shutil.copy2(root / "NOTICE", licenses / "NOTICE")
     shutil.copy2(root / "licenses/LIBSVM.txt", licenses / "LIBSVM.txt")
     if options.cuda:
         shutil.copy2(root / "licenses/NVIDIA-CUB.txt", licenses / "NVIDIA-CUB.txt")
-    receipt = {"official": lock, "binarySha256": sha256(prefix / "bin/frame-fidelity"),
+    receipt = {"official": lock, "binarySha256": sha256(prefix / "bin/vmaf-accelerator"),
                "cuda": options.cuda, "vulkan": options.vulkan, "testsRequested": options.test,
                "cudaArchitectures": options.cuda_architectures if options.cuda else None,
                "tools": {tool: subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
                          for tool in tools if tool != "glslangValidator"}}
-    supervisor = prefix / "bin/frame-fidelity-supervisor"
+    supervisor = prefix / "bin/vmaf-accelerator-supervisor"
     if sys.platform.startswith("linux"):
         if not supervisor.is_file():
             raise RuntimeError("The native supervisor companion was not installed")
         receipt["supervisorBinarySha256"] = sha256(supervisor)
-    (prefix / "share/frame-fidelity/build.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print("Built", prefix / "bin/frame-fidelity")
+    (prefix / "share/vmaf-accelerator/build.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    print("Built", prefix / "bin/vmaf-accelerator")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ exit 2
 			scratchDir: root,
 			structure,
 			ffmpegPath: executable,
+			ffmpegVersion: "fixture",
 		});
 		expect(result.exitCode).toBe(1);
 		expect(JSON.stringify(result.analysis)).toContain(

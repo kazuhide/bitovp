@@ -123,13 +123,29 @@ assert.doesNotMatch(encoders, /\blibx26[45]/);
 assert(encoders.includes(` ${hardware.encoder} `));
 const filters = String(run(ffmpeg, ["-filters"]));
 assert.doesNotMatch(filters, /\bcropdetect\b/);
-// Permit startup against the previous native pair during rollout and rollback.
-const activeArea =
-	runtime && revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1"
-		? "bitovp_active_area"
-		: "activeareadetect";
+// Only the two prior native installations need legacy options during rollout.
+const legacyArea = runtime && revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+const activeArea = legacyArea ? "bitovp_active_area" : "activeareadetect";
 for (const filter of ["libvmaf", "zscale", activeArea])
 	assert(filters.includes(` ${filter} `));
+const legacyLogging =
+	legacyArea || (runtime && revision === "n9.1-0-g74e4393595-fileqc15-lgpl1");
+const instance = legacyLogging ? "log_qc" : "log_instance";
+for (const [filter, option] of [
+	["ebur128", legacyLogging ? "framelog_qc" : "log_measurements"],
+	["metadata", instance],
+	["ametadata", instance],
+	["astats", instance],
+	["blackdetect", "log_pts"],
+	["freezedetect", "log_pts"],
+]) {
+	const help = String(run(ffmpeg, ["-h", `filter=${filter}`]));
+	assert.match(
+		help,
+		new RegExp(`^\\s*${option}\\s+`, "mu"),
+		`Missing native FFmpeg option ${filter}.${option}`,
+	);
+}
 
 if (!runtime) {
 	for (const kind of ["live", "slate", "preview", "editing", "preparation"]) {

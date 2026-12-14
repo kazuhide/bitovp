@@ -14,14 +14,14 @@
 // feature/cambi.c and feature/luminance_tools.c. Only scalar configuration is
 // evaluated on the CPU; image processing and spatial pooling run in Vulkan.
 #pragma once
-#include "frame_fidelity_gpu.hpp"
+#include "vmaf_accelerator_gpu.hpp"
 #include "cambi_lut.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
 
-namespace frame_fidelity::gpu::vulkan_detail {
+namespace vmaf_accelerator::gpu::vulkan_detail {
 inline double option(const ExtractorSpec &spec, const char *name, double fallback) {
     const auto found = spec.options.find(name);
     if (found == spec.options.end()) return fallback;
@@ -188,4 +188,4 @@ struct CambiParameters {
         word_count += std::size_t(words[27]) * 3u;
     }
 };
-} // namespace frame_fidelity::gpu::vulkan_detail
+} // namespace vmaf_accelerator::gpu::vulkan_detail

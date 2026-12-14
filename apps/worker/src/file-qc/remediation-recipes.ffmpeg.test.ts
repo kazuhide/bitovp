@@ -3,8 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { qcProfileRulesSchema } from "@bitovp/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { evaluateFileQcSignals } from "./evaluate-signals";
+import { ffmpegVersion } from "./ffmpeg-version";
 import {
 	inspectRemediationDecodedVideo,
 	remediationOrders,
@@ -79,6 +80,10 @@ async function verified(path: string) {
 }
 
 describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
+	let version: string;
+	beforeAll(async () => {
+		version = await ffmpegVersion(ffmpeg);
+	});
 	let root: string;
 	beforeEach(async () => {
 		root = await mkdtemp(join(tmpdir(), "file-qc remediation:"));
@@ -175,6 +180,7 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 			]),
 		);
 		const reference = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: film.path,
 			scratchDir: root,
 			structure: film.structure,
@@ -283,6 +289,7 @@ describe.skipIf(!haveTools)("File QC remediation with real FFmpeg", () => {
 					});
 					const signal = new AbortController().signal;
 					const output = await scanFileQcSignals({
+						ffmpegVersion: version,
 						inputPath: path,
 						scratchDir: root,
 						structure,

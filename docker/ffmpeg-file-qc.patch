@@ -12,7 +12,7 @@
 
      /* misc */
      int loglevel;                   ///< log level for frame logging
-+    int framelog_qc;                ///< log three-decimal File QC windows and terminal coverage
++    int log_measurements;                ///< log three-decimal File QC windows and terminal coverage
 +    uint64_t framelog_windows;     ///< number of File QC measurement windows
      int metadata;                   ///< whether or not to inject loudness results in frames
      int dual_mono;                  ///< whether or not to treat single channel input files as dual-mono
@@ -21,7 +21,7 @@
          { "quiet",   "logging disabled",          0, AV_OPT_TYPE_CONST, {.i64 = AV_LOG_QUIET},   INT_MIN, INT_MAX, A|V|F, .unit = "level" },
          { "info",    "information logging level", 0, AV_OPT_TYPE_CONST, {.i64 = AV_LOG_INFO},    INT_MIN, INT_MAX, A|V|F, .unit = "level" },
          { "verbose", "verbose logging level",     0, AV_OPT_TYPE_CONST, {.i64 = AV_LOG_VERBOSE}, INT_MIN, INT_MAX, A|V|F, .unit = "level" },
-+    { "framelog_qc", "emit self-identifying File QC measurements and terminal window count", OFFSET(framelog_qc), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, A|F },
++    { "log_measurements", "log loudness measurements with instance identifiers and a final window count", OFFSET(log_measurements), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, A|F },
      { "metadata", "inject metadata in the filtergraph", OFFSET(metadata), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, A|V|F },
      { "peak", "set peak mode", OFFSET(peak_mode), AV_OPT_TYPE_FLAGS, {.i64 = PEAK_MODE_NONE}, 0, INT_MAX, A|F, .unit = "mode" },
          { "none",   "disable any peak mode",   0, AV_OPT_TYPE_CONST, {.i64 = PEAK_MODE_NONE},          INT_MIN, INT_MAX, A|F, .unit = "mode" },
@@ -51,7 +51,7 @@
 +
 +    /* Another log context can leave a line open between callbacks. Put
 +     * the File QC instance name within the same complete record. */
-+    if (ebur128->framelog_qc && level == AV_LOG_INFO)
++    if (ebur128->log_measurements && level == AV_LOG_INFO)
 +        av_log(ctx, level, "\n[%s @ %p] [info] %s\n", ctx->name, (void *)ctx, message);
 +    else
 +        av_log(ctx, level, "%s\n", message);
@@ -64,7 +64,7 @@
                               ctx->outputs[ebur128->do_video]->time_base);
 
              ebur128->sample_count = 0;
-+            if (ebur128->framelog_qc && ebur128->loglevel != AV_LOG_QUIET)
++            if (ebur128->log_measurements && ebur128->loglevel != AV_LOG_QUIET)
 +                ebur128->framelog_windows++;
 
  #define COMPUTE_LOUDNESS(m, time) do {                                              \
@@ -72,7 +72,7 @@
          /* weighting sum of the last <time> ms */                                   \
          for (int ch = 0; ch < nb_channels; ch++)                                    \
              power_##time += ebur128->ch_weighting[ch] * ebur128->i##time.sum[ch];   \
-+        if (ebur128->framelog_qc && power_##time < 0 && isfinite(power_##time))     \
++        if (ebur128->log_measurements && power_##time < 0 && isfinite(power_##time))     \
 +            power_##time = qc_rebuild_power(ebur128, &ebur128->i##time);            \
          power_##time /= I##time##_BINS(inlink->sample_rate);                        \
      }                                                                               \
@@ -101,7 +101,7 @@
 -        av_log(ctx, ebur128->loglevel, " dBFS");                    \
 -    }                                                               \
 +                AVBPrint row;
-+                const int decimals = ebur128->framelog_qc ? 3 : 1;
++                const int decimals = ebur128->log_measurements ? 3 : 1;
 +                const double offset = ebur128->scale == SCALE_TYPE_ABSOLUTE ? 0.0 : ebur128->target;
 +                const char *unit = ebur128->scale == SCALE_TYPE_ABSOLUTE ? "LUFS" : "LU";
 +
@@ -185,7 +185,7 @@
 +            av_bprintf(&summary, "\n\n  True peak:\n"
 +                       "    Peak:      %5.1f dBFS", ebur128->true_peak);
 +
-+        if (ebur128->framelog_qc && ebur128->loglevel != AV_LOG_QUIET)
++        if (ebur128->log_measurements && ebur128->loglevel != AV_LOG_QUIET)
 +            av_bprintf(&summary, "\n\n  File QC windows: %"PRIu64, ebur128->framelog_windows);
 +
 +        /* Keep the summary under one log callback lock across filter graphs. */
@@ -300,7 +300,7 @@
      void (*print)(AVFilterContext *ctx, const char *msg, ...) av_printf_format(2, 3);
 
      int direct;    // reduces buffering when printing to user-supplied URL
-+    int log_qc;    // include the named instance in every QC record
++    int log_instance;    // include the named instance in every QC record
  } MetadataContext;
 
  #define OFFSET(x) offsetof(MetadataContext, x)
@@ -308,7 +308,7 @@
      { "expr", "set expression for expr function", OFFSET(expr_str), AV_OPT_TYPE_STRING, {.str = NULL }, 0, 0, FLAGS }, \
      { "file", "set file where to print metadata information", OFFSET(file_str), AV_OPT_TYPE_STRING, {.str=NULL}, 0, 0, FLAGS }, \
      { "direct", "reduce buffering when printing to user-set file or pipe", OFFSET(direct), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS }, \
-+    { "log_qc", "emit self-identifying File QC print records", OFFSET(log_qc), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS }, \
++    { "log_instance", "identify the filter instance in each printed record", OFFSET(log_instance), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS }, \
      { NULL } \
  }
 
@@ -321,7 +321,7 @@
 
      va_start(argument_list, msg);
 -    if (msg)
-+    if (msg && s->log_qc) {
++    if (msg && s->log_instance) {
 +        AVBPrint row;
 +
 +        av_bprint_init(&row, 0, AV_BPRINT_SIZE_UNLIMITED);
@@ -650,7 +650,7 @@
      int metadata;
      int used;
      int reset_count;
-+    int log_qc;
++    int log_instance;
      int nb_frames;
      int maxbitdepth;
      int measure_perchannel;
@@ -658,7 +658,7 @@
  static const AVOption astats_options[] = {
      { "length", "set the window length", OFFSET(time_constant), AV_OPT_TYPE_DOUBLE, {.dbl=.05}, 0, 10, FLAGS },
      { "metadata", "inject metadata in the filtergraph", OFFSET(metadata), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
-+    { "log_qc", "emit self-identifying File QC statistics", OFFSET(log_qc), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
++    { "log_instance", "identify the filter instance in each statistics record", OFFSET(log_instance), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
      { "reset", "Set the number of frames over which cumulative stats are calculated before being reset", OFFSET(reset_count), AV_OPT_TYPE_INT, {.i64=0}, 0, INT_MAX, FLAGS },
      { "measure_perchannel", "Select the parameters which are measured per channel", OFFSET(measure_perchannel), AV_OPT_TYPE_FLAGS, {.i64=MEASURE_ALL}, 0, UINT_MAX, FLAGS, .unit = "measure" },
        { "none"                      , "", 0, AV_OPT_TYPE_CONST, {.i64=MEASURE_NONE                }, 0, 0, FLAGS, .unit = "measure" },
@@ -672,7 +672,7 @@
 +    va_list args;
 +
 +    va_start(args, fmt);
-+    if (s->log_qc) {
++    if (s->log_instance) {
 +        AVBPrint row;
 +
 +        av_bprint_init(&row, 0, AV_BPRINT_SIZE_UNLIMITED);

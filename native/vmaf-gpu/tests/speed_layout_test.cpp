@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-using namespace frame_fidelity::gpu;
+using namespace vmaf_accelerator::gpu;
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);

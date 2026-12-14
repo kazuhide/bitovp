@@ -5,8 +5,8 @@
 #include <cstdlib>
 #include <sstream>
 
-#ifndef FRAME_FIDELITY_NATIVE_SOURCE_SHA256
-#define FRAME_FIDELITY_NATIVE_SOURCE_SHA256 "unrecorded"
+#ifndef VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256
+#define VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256 "unrecorded"
 #endif
 
 #if defined(__linux__)
@@ -27,7 +27,7 @@
 extern char **environ;
 
 namespace {
-using frame_fidelity::gpu::supervisor::Options;
+using vmaf_accelerator::gpu::supervisor::Options;
 // Boot time includes suspend, so a resumed host cannot retain expired ownership.
 std::uint64_t boottime_ns() {
     timespec now{};
@@ -108,7 +108,7 @@ public:
     void accept(const std::string &line) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_) return;
-        const auto value = frame_fidelity::gpu::supervisor::deadline(line, boottime_ns(), timeout_, previous_);
+        const auto value = vmaf_accelerator::gpu::supervisor::deadline(line, boottime_ns(), timeout_, previous_);
         arm(value); previous_ = value;
     }
     void stop() {
@@ -227,13 +227,13 @@ int run(const Options &options) {
 int main(int argc, char **argv) {
     try {
         static constexpr char build_identity[] =
-            "frame-fidelity-supervisor-v1-clock=boottime-source=" FRAME_FIDELITY_NATIVE_SOURCE_SHA256 "\n";
+            "vmaf-accelerator-supervisor-v1-clock=boottime-source=" VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256 "\n";
         if (argc == 2 && std::string(argv[1]) == "--identity") {
             std::cout << build_identity; return 0;
         }
-        const auto options = frame_fidelity::gpu::supervisor::parse(argc, argv);
-        if (options.source != FRAME_FIDELITY_NATIVE_SOURCE_SHA256 ||
-            options.protocol != frame_fidelity::gpu::supervisor::protocol_version)
+        const auto options = vmaf_accelerator::gpu::supervisor::parse(argc, argv);
+        if (options.source != VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256 ||
+            options.protocol != vmaf_accelerator::gpu::supervisor::protocol_version)
             throw std::invalid_argument("Supervisor build identity or protocol does not match");
 #if defined(__linux__)
         return run(options);

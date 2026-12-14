@@ -82,8 +82,53 @@ def check (e : Evidence) : Lean.Json :=
     ("ready", Lean.toJson (ready e.source e.journal e.redis)),
     ("scan", Lean.toJson (queues.map Prod.snd))]
 
-def main : IO Unit := do
+def validOrganization (id : String) : Bool :=
+  match id.splitOn "-" with
+  | [a, b, c, d, e] =>
+    [a.length, b.length, c.length, d.length, e.length] == [8, 4, 4, 4, 12] &&
+    "12345678".contains c.front && "89ab".contains d.front &&
+    [a, b, c, d, e].all (fun s => s.toList.all (fun x => x.isDigit || ('a' ≤ x && x ≤ 'f')))
+  | _ => false
+
+/-- Success leaves one second of jitter. A usage retry may consume any
+    positive number of milliseconds strictly below six hours. -/
+def sweepCap (key : String) : Option Int := do
+  let ["bitovp", "sweep", "v1", org, name] := key.splitOn ":" | none
+  guard (validOrganization org)
+  match name with
+  | "operation-attempts" => some (60 * 60 * 1000 - 1000)
+  | "history" | "inspection" => some (60 * 1000 - 1000)
+  | "watch-poll" => some (30 * 1000 - 1000)
+  | "library-analysis" | "origin" => some (10 * 1000 - 1000)
+  | "usage" => some (6 * 60 * 60 * 1000 - 1)
+  | _ => none
+
+structure Sweep where
+  key : String
+  kind : String
+  value : String
+  ttl : Lean.Json
+  deriving Lean.FromJson
+
+def idleSweep (s : Sweep) : Bool :=
+  match sweepCap s.key, s.ttl.getInt?.toOption with
+  | some cap, some ms => decide (s.kind = "string" ∧ s.value = "idle" ∧ 0 < ms ∧ ms ≤ cap)
+  | _, _ => false
+
+theorem idleRequiresBoundedCooldown (s : Sweep) (ok : idleSweep s = true) :
+    s.kind = "string" ∧ s.value = "idle" ∧
+    ∃ cap ms : Int, sweepCap s.key = some cap ∧ s.ttl.getInt?.toOption = some ms ∧
+      0 < ms ∧ ms ≤ cap := by
+  cases hc : sweepCap s.key <;> cases ht : s.ttl.getInt?.toOption <;> simp_all [idleSweep]
+
+def runCases [Lean.FromJson α] [Lean.ToJson β] (f : α → β) : IO Unit := do
   let input ← (← IO.getStdin).readToEnd
-  match Lean.Json.parse input >>= (Lean.fromJson? (α := Array Evidence)) with
-  | .ok cases => IO.println (Lean.toJson (cases.map check)).compress
+  match Lean.Json.parse input >>= (Lean.fromJson? (α := Array α)) with
+  | .ok cases => IO.println (Lean.toJson (cases.map f)).compress
   | .error err => throw (IO.userError err)
+
+def main (args : List String) : IO Unit :=
+  match args with
+  | [] => runCases check
+  | ["sweeps"] => runCases idleSweep
+  | _ => throw (IO.userError "Expected no arguments or sweeps")

@@ -9,8 +9,9 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { FileQcGraphRules } from "./filter-graph";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ffmpegVersion } from "./ffmpeg-version";
+import { type FileQcGraphRules, fileQcFilterNames } from "./filter-graph";
 import { readFileQcMediaInfoRange } from "./mediainfo-range";
 import { scanFileQcSignals } from "./scan";
 import { inspectFileQcStructure, normalizeFileQcStructure } from "./structure";
@@ -85,6 +86,10 @@ function setSingleVideoEdit(
 }
 
 describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
+	let version: string;
+	beforeAll(async () => {
+		version = await ffmpegVersion(ffmpeg);
+	});
 	let root: string;
 	beforeEach(async () => {
 		root = await mkdtemp(join(tmpdir(), "file-qc media:"));
@@ -118,6 +123,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 	async function inspect(file: string, rules?: FileQcGraphRules) {
 		const structure = await inspectFileQcStructure(file);
 		const { analysis, exitCode } = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: file,
 			scratchDir: root,
 			structure,
@@ -300,6 +306,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		const structure = await inspectFileQcStructure(edited);
 		for (const signalScan of ["FULL", "TARGETED"] as const) {
 			const { analysis, exitCode } = await scanFileQcSignals({
+				ffmpegVersion: version,
 				inputPath: edited,
 				scratchDir: root,
 				structure,
@@ -412,6 +419,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		await writeFile(edited, bytes);
 		const structure = await inspectFileQcStructure(edited);
 		const { analysis, exitCode } = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: edited,
 			scratchDir: root,
 			structure,
@@ -475,6 +483,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		async function capture(path: string) {
 			const structure = await inspectFileQcStructure(path);
 			const result = await scanFileQcSignals({
+				ffmpegVersion: version,
 				inputPath: path,
 				scratchDir: root,
 				structure,
@@ -722,6 +731,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			mediaInfoPath: mediaInfo,
 		});
 		const { analysis } = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: clipped,
 			scratchDir: root,
 			structure,
@@ -878,6 +888,11 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 	});
 
 	it("measures active-picture bounds at native luma depth and exact rational intervals", async () => {
+		const { activeArea } = fileQcFilterNames(version);
+		const observation = new RegExp(
+			`^\\[${activeArea}@v0 @ 0x[0-9a-f]+\\] (.*)$`,
+			"iu",
+		);
 		function observations(format: string, frame: Buffer, flip = false) {
 			// Frames one tick short of a second do not trigger another observation.
 			const result = spawnSync(
@@ -897,8 +912,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 					"-i",
 					"pipe:0",
 					"-vf",
-					(flip ? "vflip," : "") +
-						"settb=1/1001,setpts=N*500,activeareadetect@v0",
+					`${flip ? "vflip," : ""}settb=1/1001,setpts=N*500,${activeArea}@v0`,
 					"-fps_mode",
 					"passthrough",
 					"-f",
@@ -913,7 +927,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			);
 			expect(result.status, result.stderr).toBe(0);
 			return result.stderr.split("\n").flatMap((line) => {
-				const row = /^\[activeareadetect@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(line);
+				const row = observation.exec(line);
 				return row ? [row[1]] : [];
 			});
 		}
@@ -1469,6 +1483,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		const changed = join(root, "changed-timing.mp4");
 		await writeFile(changed, modified);
 		const result = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: changed,
 			scratchDir: root,
 			structure: await inspectFileQcStructure(changed),
@@ -1564,6 +1579,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(lastPacket([])).toBe("6480,40");
 		expect(lastPacket(["-fflags", "+nofillin"])).toBe("6480,N/A");
 		const { analysis, exitCode } = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: file,
 			scratchDir: root,
 			structure: await inspectFileQcStructure(file),
@@ -1766,6 +1782,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		const file = media("format-change.mkv", ["-i", transport, "-c", "copy"]);
 		const structure = await inspectFileQcStructure(file);
 		const { analysis, exitCode } = await scanFileQcSignals({
+			ffmpegVersion: version,
 			inputPath: file,
 			scratchDir: root,
 			structure,

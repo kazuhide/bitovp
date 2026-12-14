@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Kazuhide Yamamoto
 #include "decoder.hpp"
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
 #include "cuda/frame_conformer.hpp"
 #include <cuda.h>
 #ifdef __linux__
@@ -16,7 +16,7 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
 #include <libavutil/hwcontext_cuda.h>
 #endif
 #include <libswscale/swscale.h>
@@ -27,7 +27,7 @@ extern "C" {
 #include <limits>
 #include <stdexcept>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 using Clock = std::chrono::steady_clock;
 double ms(Clock::time_point start) {
@@ -84,7 +84,7 @@ bool has_display_transform(const AVStream *video) {
 #endif
 }
 
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
 int create_primary_cuda_device(AVBufferRef **context, int device) {
     return av_hwdevice_ctx_create(context, AV_HWDEVICE_TYPE_CUDA, std::to_string(device).c_str(),
                                   nullptr, AV_CUDA_USE_PRIMARY_CONTEXT);
@@ -109,7 +109,7 @@ const AVCodec *resident_decoder(AVCodecID id, const AVCodec *preferred) {
 }
 
 ExperimentCudaDecoders load_experiment_cuda_decoders([[maybe_unused]] int device) {
-#if defined(FRAME_FIDELITY_HAVE_CUDA) && defined(__linux__)
+#if defined(VMAF_ACCELERATOR_HAVE_CUDA) && defined(__linux__)
     // CUDA can otherwise first load its JIT libraries during feature extraction.
     if (setenv("CUDA_FORCE_PRELOAD_LIBRARIES", "1", 1) != 0) return {};
     // FFmpeg resolves the resident decoder's NVDEC entry points at run time.
@@ -158,7 +158,7 @@ struct Decoder::Impl {
     bool experiment_input = false;
     int device_index = 0;
     Picture resident;
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
     std::unique_ptr<CudaFrameConformer> cuda_conformer;
 #endif
     int stream = -1;
@@ -249,7 +249,7 @@ struct Decoder::Impl {
                     throw std::invalid_argument("Standalone CAMBI presentation transforms are unsupported");
             }
             if (cuda_decode) {
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
                 decoder = resident_decoder(video->codecpar->codec_id, decoder);
                 if (!decoder) throw std::runtime_error("No CUDA-capable decoder is available for this codec");
 #else
@@ -286,7 +286,7 @@ struct Decoder::Impl {
             if (experiment_input) codec->pkt_timebase = video->time_base;
             codec->thread_count = int(threads);
             if (cuda_decode) {
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
                 if (width != info.width || height != info.height)
                     throw std::invalid_argument("Resident CUDA decoding currently requires unchanged input dimensions");
                 if (device < 0 || (info.bit_depth != 8 && info.bit_depth != 10) || info.bit_depth > bits)
@@ -319,7 +319,7 @@ struct Decoder::Impl {
     }
     ~Impl() { close(); }
     void close() {
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
         cuda_conformer.reset();
 #endif
         sws_freeContext(scale);
@@ -414,7 +414,7 @@ struct Decoder::Impl {
         if (first_pts == AV_NOPTS_VALUE) first_pts = current_pts;
         const auto conform_start = Clock::now();
         if (cuda_decode) {
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
             if (actual_format != AV_PIX_FMT_NV12 && actual_format != AV_PIX_FMT_P010LE)
                 throw std::runtime_error("CUDA decoder returned an unsupported surface layout");
             auto *context = static_cast<AVHWDeviceContext *>(static_cast<void *>(hardware->data));

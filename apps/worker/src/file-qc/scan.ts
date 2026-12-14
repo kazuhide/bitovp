@@ -38,7 +38,7 @@ export async function scanFileQcSignals(options: {
 	threads?: number;
 	captureTimeline?: boolean;
 	ffmpegPath?: string;
-	ffmpegVersion?: string;
+	ffmpegVersion: string;
 	supervisedRunner?: ProcessRunner;
 	signal?: AbortSignal;
 	onEvent?: (event: FileQcParserEvent) => void;

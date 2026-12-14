@@ -16,7 +16,7 @@
 #version 450
 #extension GL_ARB_gpu_shader_fp64 : require
 #extension GL_GOOGLE_include_directive : require
-#ifdef FRAME_FIDELITY_SPEED_COVARIANCE_PIPELINE
+#ifdef VMAF_ACCELERATOR_SPEED_COVARIANCE_PIPELINE
 layout(local_size_x = 32, local_size_y = 1) in;
 #else
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -66,7 +66,7 @@ void means_stage() {
     if (i < 25) f[int(meta(31)) + i] = compute_mean(dimensions(), int(parameters.source_image), int(meta(4)), i / 5, i % 5);
 }
 void covariance_stage() {
-#ifdef FRAME_FIDELITY_SPEED_COVARIANCE_PIPELINE
+#ifdef VMAF_ACCELERATOR_SPEED_COVARIANCE_PIPELINE
     uint index = gl_WorkGroupID.x * 32u + gl_LocalInvocationIndex;
     if (index >= 325u) return;
     // Pack the 25x25 symmetric matrix's lower triangle into eleven workgroups.
@@ -133,7 +133,7 @@ void solve_stage() {
     f[output_base + 25u + uint(block)] = variance;
 }
 void main() {
-#ifdef FRAME_FIDELITY_SPEED_COVARIANCE_PIPELINE
+#ifdef VMAF_ACCELERATOR_SPEED_COVARIANCE_PIPELINE
     if (parameters.mode == 8u) covariance_stage();
 #else
     if (parameters.mode == 6u) { means_stage(); return; }

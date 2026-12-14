@@ -105,6 +105,19 @@ function audioClockTap(
 	].join(";");
 }
 
+// Only these two installed builds predate the portable option names.
+// The earlier one also predates the active-area filter rename.
+export function fileQcFilterNames(ffmpegVersion?: string) {
+	const legacyArea = ffmpegVersion === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+	const legacyLogging =
+		legacyArea || ffmpegVersion === "n9.1-0-g74e4393595-fileqc15-lgpl1";
+	return {
+		activeArea: legacyArea ? "bitovp_active_area" : "activeareadetect",
+		logMeasurements: legacyLogging ? "framelog_qc" : "log_measurements",
+		logInstance: legacyLogging ? "log_qc" : "log_instance",
+	} as const;
+}
+
 /** Analyze the selected input streams exactly once. */
 export function buildFileQcFilterGraph(
 	probe: FileQcProbe,
@@ -117,7 +130,10 @@ export function buildFileQcFilterGraph(
 	assertFileQcFilterInstanceSuffix(filterInstanceSuffix);
 	const instanceSuffix =
 		filterInstanceSuffix === undefined ? "" : `_${filterInstanceSuffix}`;
-	const qcMetadataLog = filterInstanceSuffix === undefined ? "" : ":log_qc=1";
+	const { activeArea, logMeasurements, logInstance } =
+		fileQcFilterNames(ffmpegVersion);
+	const qcMetadataLog =
+		filterInstanceSuffix === undefined ? "" : `:${logInstance}=1`;
 	const signalScan = rules.signalScan ?? "FULL";
 	if (signalScan !== "FULL" && signalScan !== "TARGETED") {
 		throw new Error(
@@ -219,12 +235,7 @@ export function buildFileQcFilterGraph(
 				rules.minimumFreezeMs,
 				DEFAULT_MINIMUM_FREEZE_MS,
 			);
-			// The previous native pair can serve this Worker during rollout and rollback.
-			const areaFilter =
-				ffmpegVersion === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1"
-					? "bitovp_active_area"
-					: "activeareadetect";
-			branches.push(`[vtap]${areaFilter}@${instance}[vcrop]`);
+			branches.push(`[vtap]${activeArea}@${instance}[vcrop]`);
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(
@@ -284,7 +295,7 @@ export function buildFileQcFilterGraph(
 			const frameLog = loudnessTimeSeries ? "info" : "quiet";
 			const qcLog =
 				loudnessTimeSeries || filterInstanceSuffix !== undefined
-					? ":framelog_qc=1"
+					? `:${logMeasurements}=1`
 					: "";
 			filters.push(
 				`ebur128@${instance}=peak=true:framelog=${frameLog}${qcLog}`,

@@ -60,9 +60,13 @@ export async function prepareNativeModel(
 	return { modelSha256: actual };
 }
 
-// Keep the old installation usable through a rolling upgrade or rollback.
+// Keep both earlier installations usable through an upgrade or rollback.
 // Only a recognized version banner can select a supervisor and diagnostic prefix.
-export const NATIVE_SCORERS = ["frame-fidelity", "bitovp-vmaf"] as const;
+export const NATIVE_SCORERS = [
+	"vmaf-accelerator",
+	"bitovp-vmaf",
+	"frame-fidelity",
+] as const;
 
 export function nativeIdentityFromVersion(stdout: string) {
 	const version =

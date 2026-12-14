@@ -2,7 +2,7 @@
 // Scalar pixel math runs on the GPU; no host extractor is invoked.
 // See source-manifest.json for immutable original sources and hashes.
 #pragma once
-namespace frame_fidelity::gpu::scalar_cuda::speed {
+namespace vmaf_accelerator::gpu::scalar_cuda::speed {
 /**
  *
  *  Copyright 2016-2020 Netflix, Inc.

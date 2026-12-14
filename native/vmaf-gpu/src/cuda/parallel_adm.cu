@@ -24,7 +24,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace frame_fidelity::gpu::cuda_adm_detail {
+namespace vmaf_accelerator::gpu::cuda_adm_detail {
 struct AdmPass {
     std::array<std::uint32_t, 8> push{};
     std::uint32_t groups_x = 1, groups_y = 1;
@@ -172,7 +172,7 @@ struct AdmParameters {
 }
 
 #include <cstdint>
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 namespace {
 using uint = unsigned;
 using uint64_t = unsigned long long;
@@ -596,4 +596,4 @@ std::vector<FeatureScore> CudaParallelAdm::extract(std::uint64_t index, const Pl
     return impl_->extract(index, reference, distorted);
 }
 BackendTimings CudaParallelAdm::timings() const { return impl_->timing; }
-} // namespace frame_fidelity::gpu
+} // namespace vmaf_accelerator::gpu

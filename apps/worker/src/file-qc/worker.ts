@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
-import { promisify } from "node:util";
 import {
 	mayAcceptFileQcAcquisitionEvidence,
 	standardFileQcStageChecks,
@@ -28,6 +26,7 @@ import {
 	fileQcDetectionLength,
 } from "./evaluate-signals";
 import { createFileQcEvidenceReclaimer } from "./evidence-cleanup";
+import { ffmpegVersion } from "./ffmpeg-version";
 import { FileQcMediaError, withSpooledFileQcObject } from "./media-job";
 import {
 	estimateFileQcScanBytes,
@@ -52,27 +51,11 @@ import {
 	fileQcVideoTimelineSchema,
 } from "./timeline";
 
-const spawnFile = promisify(execFile);
 const LEASE_MS = 120_000;
 const HEARTBEAT_MS = 20_000;
 const CLAIM_CANDIDATES = 8;
 export const FILE_QC_SWEEP_INTERVAL_MS = 5_000;
 export const FILE_QC_ALGORITHM_VERSION = "file-qc-v2";
-
-async function ffmpegVersion(path: string, signal: AbortSignal) {
-	const { stdout } = await spawnFile(path, ["-version"], {
-		signal,
-		timeout: 10_000,
-		killSignal: "SIGKILL",
-		maxBuffer: 64 * 1_024,
-	});
-	const version = /^ffmpeg version ([A-Za-z0-9.+_-]{1,100})\s/m.exec(
-		stdout,
-	)?.[1];
-	if (!version)
-		throw new FileQcMediaError("FILE_QC_FFMPEG_VERSION_UNAVAILABLE");
-	return version;
-}
 
 type FileQcWorkerOptions = {
 	prisma: AppPrismaClient;

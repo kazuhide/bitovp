@@ -19,7 +19,7 @@
  */
 #pragma once
 
-namespace frame_fidelity::gpu::motion_cuda {
+namespace vmaf_accelerator::gpu::motion_cuda {
 __device__ __constant__ int filter[5] = {3571, 16004, 26386, 16004, 3571};
 
 __device__ int mirror(int index, int size) {
@@ -70,4 +70,4 @@ __global__ void horizontal_sad(const std::int32_t *filtered, unsigned width,
     }
     if (threadIdx.x == 0) atomicAdd(sad, partial[0]);
 }
-} // namespace frame_fidelity::gpu::motion_cuda
+} // namespace vmaf_accelerator::gpu::motion_cuda

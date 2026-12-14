@@ -83,18 +83,77 @@ def cases(current):
         yield source, target, source, [name for _, name in source], installed
 
 
+def decisions(command, inputs):
+    results = json.loads(subprocess.run(
+        command, cwd=ROOT, input=json.dumps(inputs), check=True,
+        text=True, capture_output=True, timeout=60,
+    ).stdout)
+    if len(inputs) != len(results):
+        raise ValueError("Expected one decision per input")
+    return results
+
+
+def sweeps():
+    org = "12345678-abcd-4def-8123-0123456789ab"
+    prefix = f"bitovp:sweep:v1:{org}:"
+
+    def sample(key, ttl=1, kind="string", value="idle"):
+        return dict(key=key, kind=kind, value=value, ttl=ttl)
+
+    for name, cap in {
+        "operation-attempts": 3_599_000, "history": 59_000, "inspection": 59_000,
+        "watch-poll": 29_000, "library-analysis": 9_000, "origin": 9_000, "usage": 21_599_999,
+    }.items():
+        for ttl in (-2, -1, 0, 1, cap, cap + 1, 1.5, "1", None, True):
+            yield sample(prefix + name, ttl), type(ttl) is int and 0 < ttl <= cap
+    key = prefix + "origin"
+    for version, variant in product("12345678", "89ab"):
+        yield sample(key.replace("4def-8", f"{version}def-{variant}")), True
+    for bad in (org.upper(), org[:-1], org.replace("-", ""), org.replace("4def", "9def"),
+                org.replace("8123-", "7123-"), org.replace("abcd", "abcg"),
+                "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"):
+        yield sample(key.replace(org, bad)), False
+    for bad in ("x" + key, key.replace("v1", "v2"), prefix + "unknown", key + ":extra", key + "\n"):
+        yield sample(bad), False
+    for value in ("", "idle!", "idle\0", "IDLE", org):
+        yield sample(key, value=value), False
+    for kind in ("none", "hash", "list"):
+        yield sample(key, kind=kind), False
+
+
+SWEEP_CHECK = """
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { isIdleSweep } from './deploy/main/sweep-cooldown.mjs';
+const results = [];
+for (const {key, kind, value, ttl} of JSON.parse(readFileSync(0, 'utf8'))) {
+  const redis = {multi() {
+    const rows = [];
+    return {
+      type(k) { assert.equal(k, key); rows.push([null, kind]); return this; },
+      getrange(k, start, end) {
+        assert.deepEqual([k, start, end], [key, 0, 4]);
+        rows.push([null, Buffer.from(value).subarray(0, 5).toString()]);
+        return this;
+      },
+      pttl(k) { assert.equal(k, key); rows.push([null, ttl]); return this; },
+      async exec() { return rows; }
+    };
+  }};
+  results.push(await isIdleSweep(redis, key));
+}
+console.log(JSON.stringify(results));
+"""
+
+
 def main():
     current = list(workload.queue_vocabulary(ROOT).items())
     if len(current) != 11 or ("verifiedWebhook", "verified-webhook-inbox") not in current:
         raise ValueError("Expected the checked-in release to include the verified webhook queue")
     inputs = [dict(source=src, target=dst, journal=journal, redis=redis, inboxInstalled=installed)
               for src, dst, journal, redis, installed in cases(current)]
-    results = json.loads(subprocess.run(
-        [HERE / ".lake/build/bin/native-queues"], input=json.dumps(inputs), check=True,
-        text=True, capture_output=True, timeout=60,
-    ).stdout)
-    if len(inputs) != len(results):
-        raise ValueError("Lean did not return one decision per input")
+    lean = HERE / ".lake/build/bin/native-queues"
+    results = decisions([lean], inputs)
     with TemporaryDirectory() as temp:
         directory = Path(temp)
         releases = {tuple(xs): release(directory, xs) for xs in variants(current)}
@@ -106,6 +165,13 @@ def main():
             if observed != expected["ready"] or scanned != sorted(expected["scan"]):
                 raise ValueError(f"{case}: expected {expected}, got {observed}, {scanned}")
     print(f"Lean and the native deployment checks agree on {len(inputs)} cases.")
+    samples, expected = zip(*sweeps())
+    model = decisions([lean, "sweeps"], samples)
+    actual = decisions(["node", "--input-type=module", "--eval", SWEEP_CHECK], samples)
+    for sample, want, reference, observed in zip(samples, expected, model, actual):
+        if reference is not want or observed is not want:
+            raise ValueError(f"{sample}: expected {want}, Lean {reference}, JS {observed}")
+    print(f"Lean and isIdleSweep agree on {len(samples)} sweep cases.")
 
 
 if __name__ == "__main__":

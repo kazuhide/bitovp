@@ -31,19 +31,19 @@ extern "C" {
 #include <sys/resource.h>
 #include <unistd.h>
 
-#ifndef FRAME_FIDELITY_NATIVE_SOURCE_SHA256
-#define FRAME_FIDELITY_NATIVE_SOURCE_SHA256 "unrecorded"
+#ifndef VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256
+#define VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256 "unrecorded"
 #endif
 
-using namespace frame_fidelity::gpu;
-using frame_fidelity::gpu::cli::Options;
-using frame_fidelity::gpu::cli::parse;
+using namespace vmaf_accelerator::gpu;
+using vmaf_accelerator::gpu::cli::Options;
+using vmaf_accelerator::gpu::cli::parse;
 namespace {
 using Clock = std::chrono::steady_clock;
 double elapsed(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
-using frame_fidelity::gpu::protocol::quoted;
+using vmaf_accelerator::gpu::protocol::quoted;
 
 bool same_loader_generation(const LoaderGeneration &expected) {
     const auto actual = runtime_loader_generation();
@@ -94,14 +94,14 @@ std::string file_hash(const std::string &path, std::string *snapshot = nullptr) 
 
 std::unique_ptr<FeatureBackend> make_backend(const Options &options) {
     if (options.backend == "cuda") {
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
         return create_cuda_backend(options.device);
 #else
         throw std::runtime_error("This binary was built without CUDA");
 #endif
     }
     if (options.backend == "vulkan") {
-#ifdef FRAME_FIDELITY_HAVE_VULKAN
+#ifdef VMAF_ACCELERATOR_HAVE_VULKAN
         return create_vulkan_backend(options.device);
 #else
         throw std::runtime_error("This binary was built without Vulkan");
@@ -167,7 +167,7 @@ void write_output(const Options &o, const OracleResult &result, const FeaturePla
     const auto time_ms = [](const timeval &t) { return t.tv_sec * 1000.0 + t.tv_usec / 1000.0; };
     out << "{\"schema\":1,\"implementation\":\"bitovp-owned\",\"officialRevision\":" << quoted(oracle_source_revision)
         << ",\"resourceSnapshotScope\":\"before-result-serialization\""
-        << ",\"sourceSha256\":" << quoted(FRAME_FIDELITY_NATIVE_SOURCE_SHA256)
+        << ",\"sourceSha256\":" << quoted(VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256)
         << ",\"backend\":" << quoted(o.backend) << ",\"frames\":" << result.frame_count
         << ",\"decodeBackend\":" << quoted(o.decode)
         << ",\"width\":" << plan.width << ",\"height\":" << plan.height
@@ -295,28 +295,28 @@ void write_output(const Options &o, const OracleResult &result, const FeaturePla
 int main(int argc, char **argv) {
     try {
         if (argc >= 2 && std::string(argv[1]) == "--supervise")
-            return supervisor::forward(argc, argv, FRAME_FIDELITY_NATIVE_SOURCE_SHA256);
+            return supervisor::forward(argc, argv, VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256);
         if (argc == 2 && std::string(argv[1]) == "--version") {
-            std::cout << "frame-fidelity 0.1 owned CUDA/Vulkan; official=" << oracle_source_revision
-                      << "; source=" << FRAME_FIDELITY_NATIVE_SOURCE_SHA256 << '\n';
+            std::cout << "vmaf-accelerator 0.1 owned CUDA/Vulkan; official=" << oracle_source_revision
+                      << "; source=" << VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256 << '\n';
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--decoder-runtime") {
             const auto runtime = capture_decoder_runtime();
             std::cout << "{\"schemaVersion\":1,\"sourceSha256\":"
-                      << quoted(FRAME_FIDELITY_NATIVE_SOURCE_SHA256) << ",\"sha256\":"
+                      << quoted(VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256) << ",\"sha256\":"
                       << (runtime ? quoted(runtime->sha256) : "null") << "}\n";
             return 0;
         }
         if (argc == 2 && std::string(argv[1]) == "--capabilities") {
             std::vector<std::string> backends{"cpu"};
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
             backends.push_back("cuda");
 #endif
-#ifdef FRAME_FIDELITY_HAVE_VULKAN
+#ifdef VMAF_ACCELERATOR_HAVE_VULKAN
             backends.push_back("vulkan");
 #endif
-            std::cout << banding_capabilities(FRAME_FIDELITY_NATIVE_SOURCE_SHA256, argv[0], backends) << '\n';
+            std::cout << banding_capabilities(VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256, argv[0], backends) << '\n';
             return 0;
         }
         const auto options = parse(argc, argv);
@@ -347,7 +347,7 @@ int main(int argc, char **argv) {
             ProcessSupervisorInfo supervision;
 #if defined(__linux__)
             const auto companion = supervisor::companion_path();
-            if (supervisor::companion_matches(companion, FRAME_FIDELITY_NATIVE_SOURCE_SHA256)) {
+            if (supervisor::companion_matches(companion, VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256)) {
                 try {
                     supervision.binary_sha256 = file_hash(companion);
                     supervision.available = true;
@@ -371,14 +371,14 @@ int main(int argc, char **argv) {
                     decoder_runtime_sha256 = admitted_experiment_runtime->sha256;
                 }
             }
-            std::cout << protocol::device_info(device, FRAME_FIDELITY_NATIVE_SOURCE_SHA256,
+            std::cout << protocol::device_info(device, VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256,
                                                oracle_source_revision, binary_hash, supervision,
                                                decoder_runtime_sha256, scoring_runtime_sha256, experiment_codecs) << '\n';
             return 0;
         }
         if (options.metric == "cambi")
             return run_banding(options, [&] { return make_backend(options); },
-                               FRAME_FIDELITY_NATIVE_SOURCE_SHA256, argv[0]);
+                               VMAF_ACCELERATOR_NATIVE_SOURCE_SHA256, argv[0]);
         const bool resident_decode = options.decode == "cuda";
         const bool experiment = options.experiment_window;
         if (experiment_cuda && !admitted_experiment_runtime)
@@ -437,7 +437,7 @@ int main(int argc, char **argv) {
         std::unique_ptr<FeatureBackend> backend;
         if (options.inflight_frames > 1) {
             PictureStager stager = stage_host_picture;
-#ifdef FRAME_FIDELITY_HAVE_CUDA
+#ifdef VMAF_ACCELERATOR_HAVE_CUDA
             if (resident_decode) stager = stage_cuda_picture;
 #endif
             backend = std::make_unique<FramePipeline>(create_backend, options.inflight_frames, std::move(stager));
@@ -552,7 +552,7 @@ int main(int argc, char **argv) {
         std::cout << '\n';
         return 0;
     } catch (const std::exception &error) {
-        std::cerr << "frame-fidelity: " << error.what() << '\n';
+        std::cerr << "vmaf-accelerator: " << error.what() << '\n';
         return 1;
     }
 }

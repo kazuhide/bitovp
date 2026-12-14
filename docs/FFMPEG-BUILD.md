@@ -80,7 +80,7 @@ appendix is written in the same way.
 ## What is built and where
 
 The unified recipe pins FFmpeg release `n9.1` at `74e4393595` and writes
-`n9.1-0-g74e4393595-fileqc15-lgpl1` to `FF_VERSION`. The zero counts commits
+`n9.1-0-g74e4393595-fileqc16-lgpl1` to `FF_VERSION`. The zero counts commits
 since the release tag. The File QC patches provide per-track audio
 evidence, exact video intervals and the independent active-picture estimator.
 During a transition to digital silence, subtracting the previous samples
@@ -128,6 +128,17 @@ from the `ffmpeg` stage.
 COPY --from=ffmpeg /bin/ffmpeg /bin/ffprobe /usr/local/bin/
 COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/
 ```
+
+### File QC diagnostics
+
+The `ffmpeg-file-qc` patch provides opt-in diagnostic output. The worker
+checks the option names against the build revision before it starts.
+
+| Filter | Option | Evidence |
+|---|---|---|
+| `ebur128` | `log_measurements` | Measurements with three decimal places and a terminal window count |
+| `metadata`, `ametadata`, `astats` | `log_instance` | The originating filter instance in each record |
+| `blackdetect`, `freezedetect` | `log_pts` | Source timestamps and the time base for interval boundaries |
 
 ### File QC active-picture estimation
 
@@ -183,19 +194,19 @@ with representative assets on each deployment platform.
 
 ### Running the build
 
-The standalone package is named `ffmpeg-quality-build`. This export target
+The standalone package is named `ffmpeg-qc`. This export target
 inherits the worker's `ffmpeg` stage and sets its image title. Both targets
 produce the same files. Existing installers can keep using `--target ffmpeg`.
 
 ```dockerfile
-FROM ffmpeg AS ffmpeg-quality-build
-LABEL org.opencontainers.image.title="ffmpeg-quality-build"
+FROM ffmpeg AS ffmpeg-qc
+LABEL org.opencontainers.image.title="ffmpeg-qc"
 ```
 
 To export the programs and licenses to a new directory, run
 
 ```bash
-docker build --file Dockerfile --target ffmpeg-quality-build --output type=local,dest=./ffmpeg-quality-build .
+docker build --file Dockerfile --target ffmpeg-qc --output type=local,dest=./ffmpeg-qc .
 ```
 
 The directory then holds `bin/ffmpeg`, `bin/ffprobe` and `share/licenses/`.
@@ -523,7 +534,7 @@ zimg, libvmaf and FFmpeg it describes the current configuration.
 | SVT-AV1 | `main` | v4.3.0; the library is told to report `v4.3.0-gad11d76a6` |
 | dav1d | `master` | 1.5.4; the library is told to report `b8b2d72` |
 | nv-codec-headers | `sdk/13.0` | not printed |
-| FFmpeg | release tag `n9.1` | `n9.1-0-g74e4393595-fileqc15-lgpl1` |
+| FFmpeg | release tag `n9.1` | `n9.1-0-g74e4393595-fileqc16-lgpl1` |
 
 The uses are those that the design note, `Dockerfile` and `docs/OPERATIONS.md`
 give. A licence is named where the shipped text or the security review names it;
@@ -569,7 +580,7 @@ programs when building for distribution.
 | Patch in application order | SHA-256 |
 |---|---|
 | `ffmpeg-hdr-colorimetry.patch` | `885087d5856cedb1079358bdf241733ca50288bda27f94f389b5a8b1b0eb1c3e` |
-| `ffmpeg-file-qc.patch` | `5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2` |
+| `ffmpeg-file-qc.patch` | `fa843e25b4fc54cf96fdca400adeb304d4d21ccf7174e35977b5cbc0a52047f4` |
 | `ffmpeg-active-area.patch` | `e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45` |
 
 ## Toolchain
@@ -1598,7 +1609,7 @@ ARG FFMPEG_COMMIT="74e4393595cf2b5857f0da925c4e0dd74ea306e5"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
-ARG FFMPEG_FILE_QC_PATCH_SHA256="5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="fa843e25b4fc54cf96fdca400adeb304d4d21ccf7174e35977b5cbc0a52047f4"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
@@ -1614,7 +1625,7 @@ RUN --network=none cd ffmpeg \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
   && printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-  && printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
+  && printf '%s-fileqc16-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -1814,7 +1825,7 @@ RUN --network=none cd ffmpeg \
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
   for tool in ffmpeg ffprobe; do \
-    /out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "; \
+    /out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc16-lgpl1 "; \
     /out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
     ldd /out/bin/"$tool" > /tmp/linkage; \
     ! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -1823,6 +1834,9 @@ RUN --network=none set -eu; \
   /out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
   for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
   for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+  /out/bin/ffmpeg -hide_banner -h filter=ebur128 | grep -qw log_measurements; \
+  for filter in metadata ametadata astats; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_instance; done; \
+  for filter in blackdetect freezedetect; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_pts; done; \
   ! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 ```
 
@@ -3130,7 +3144,7 @@ same two files, both with four libvmaf threads:
 ffmpeg -threads 2 -i <encode> -threads 2 -i <reference> -filter_complex \
   "[0:v]scale=<W>:<H>:flags=bicubic,fps=24,settb=AVTB,setpts=N/FRAME_RATE/TB[dist];[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[ref];[dist][ref]libvmaf=model=path=<model>:log_path=<log>:log_fmt=json:n_threads=4[out]" \
   -map "[out]" -f null -
-frame-fidelity --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
+vmaf-accelerator --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
   --backend cpu --bit-depth <8 or 10> --width <W> --height <H> --threads 4 --decode-threads 2
 ```
 

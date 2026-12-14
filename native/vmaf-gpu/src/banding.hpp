@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 std::string banding_capabilities(const std::string &source,
     const std::string &executable, const std::vector<std::string> &backends);
 int run_banding(const cli::Options &options,

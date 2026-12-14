@@ -27,6 +27,7 @@ LEGACY_QUEUES = {
 CURRENT_QUEUES = LEGACY_QUEUES | {"verifiedWebhook": "verified-webhook-inbox"}
 LEGACY_SCANNER = "d283acd83c5ed6ece477b1600fa58512b47d6bfa5d4568bc5987379ad50758c0"
 INBOX_SCANNER = "7b79e22bb62b3c5189427ace694ca3beb6f5ab6081d042206c65610ba0641b46"
+SWEEP_SCANNER = "e5d7cdc744c1d83f90a930af9d0d8f80269a137798af1c68e4fd2caae22e893f"
 FILE_QC = "20261212000000_file_qc"
 PUBLICATION = "20261212132000_file_qc_publication"
 WORK_TABLES = frozenset({
@@ -356,15 +357,21 @@ def queue_vocabulary(release):
 def queue_scanner(directory, guard, names):
     # Readiness is release-specific. Draining covers both releases because
     # the inbox can retain Redis metadata after its consumer stops.
-    legacy = guard["pinned"]("queue-drain.mjs", LEGACY_SCANNER)
-    require(hashlib.sha256(legacy).hexdigest() == LEGACY_SCANNER, "QUEUE_SCANNER_REVISION")
-    path = directory / "queue-drain-inbox.mjs"
-    if not os.path.lexists(path):
-        require(names == LEGACY_QUEUES, "QUEUE_INBOX_SCANNER_REQUIRED")
+    def pinned(path, digest):
+        protected_file(path)
+        module = guard["pinned"](path.name, digest)
+        require(hashlib.sha256(module).hexdigest() == digest, "QUEUE_SCANNER_REVISION")
+        return module
+
+    legacy = pinned(directory / "queue-drain.mjs", LEGACY_SCANNER)
+    inbox = directory / "queue-drain-inbox.mjs"
+    sweeps = directory / "queue-drain-sweeps.mjs"
+    if not os.path.lexists(inbox):
+        require(names == LEGACY_QUEUES and not os.path.lexists(sweeps), "QUEUE_INBOX_SCANNER_REQUIRED")
         return legacy, frozenset(LEGACY_QUEUES.values())
-    protected_file(path)
-    module = guard["pinned"](path.name, INBOX_SCANNER)
-    require(hashlib.sha256(module).hexdigest() == INBOX_SCANNER, "QUEUE_SCANNER_REVISION")
+    module = pinned(inbox, INBOX_SCANNER)
+    if os.path.lexists(sweeps):
+        module = pinned(sweeps, SWEEP_SCANNER)
     return module, frozenset(CURRENT_QUEUES.values())
 
 

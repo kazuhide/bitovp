@@ -2,16 +2,16 @@
 // Copyright (c) 2026 Kazuhide Yamamoto
 #include "cambi_mask_cases.hpp"
 // Compile the production kernels, not a test copy of the optimized stages.
-#ifndef FRAME_FIDELITY_CAMBI_SOURCE_PATH
-#define FRAME_FIDELITY_CAMBI_SOURCE_PATH "../src/cuda/parallel_cambi.cu"
+#ifndef VMAF_ACCELERATOR_CAMBI_SOURCE_PATH
+#define VMAF_ACCELERATOR_CAMBI_SOURCE_PATH "../src/cuda/parallel_cambi.cu"
 #endif
-#include FRAME_FIDELITY_CAMBI_SOURCE_PATH
+#include VMAF_ACCELERATOR_CAMBI_SOURCE_PATH
 #include <iostream>
 
 int main() {
     try {
-        const auto count = frame_fidelity::gpu::cambi_mask_test::cases([](const auto &fixture) {
-            using namespace frame_fidelity::gpu;
+        const auto count = vmaf_accelerator::gpu::cambi_mask_test::cases([](const auto &fixture) {
+            using namespace vmaf_accelerator::gpu;
             std::uint32_t *workspace = nullptr;
             const auto check_status = [](cudaError_t code) {
                 if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

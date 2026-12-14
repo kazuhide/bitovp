@@ -24,7 +24,7 @@ args, remaining = parser.parse_known_args()
 class RunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.directory = tempfile.TemporaryDirectory(prefix="frame-fidelity-native-test-")
+        cls.directory = tempfile.TemporaryDirectory(prefix="vmaf-accelerator-native-test-")
         cls.root = Path(cls.directory.name)
         cls.reference = cls.root / "reference.mkv"
         cls.distorted = cls.root / "distorted.mkv"
@@ -272,7 +272,7 @@ class RunnerTests(unittest.TestCase):
     def test_different_input_lengths_fail_without_publishing_a_result(self):
         run, output = self.score("mismatched.json", distorted=self.short)
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("frame-fidelity: Comparison inputs have different frame counts", run.stderr)
+        self.assertIn("vmaf-accelerator: Comparison inputs have different frame counts", run.stderr)
         self.assertFalse(output.exists())
 
     def test_inputs_that_leave_out_the_same_frames_fail_without_publishing_a_result(self):
@@ -299,7 +299,7 @@ class RunnerTests(unittest.TestCase):
         for label, distorted in (("same", gaps), ("encoded", gaps_distorted)):
             run, output = self.score(f"gaps-{label}.json", reference=gaps, distorted=distorted)
             self.assertNotEqual(run.returncode, 0, label)
-            self.assertIn("frame-fidelity: Comparison frame times do not follow the frame rate", run.stderr, label)
+            self.assertIn("vmaf-accelerator: Comparison frame times do not follow the frame rate", run.stderr, label)
             self.assertFalse(output.exists(), label)
         run, output = self.score("late.json", reference=late, distorted=late)
         self.assertEqual(run.returncode, 0, run.stderr)

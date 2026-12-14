@@ -7,7 +7,7 @@
 int main() {
     try {
         unsigned count = 0;
-        frame_fidelity::gpu::adm_dwt_test::cases([&](const auto &original) {
+        vmaf_accelerator::gpu::adm_dwt_test::cases([&](const auto &original) {
             if (original.passes.size() != 2) return;
             auto fixture = original;
             const auto &pass = fixture.passes.back();
@@ -16,7 +16,7 @@ int main() {
             // must leave the unused global vertical scratch guards untouched.
             for (unsigned slot : {52u, 53u}) for (unsigned i = 0; i < intermediate_size; ++i)
                 fixture.expected[fixture.words[slot] + i] = fixture.words[fixture.words[slot] + i];
-            using namespace frame_fidelity::gpu;
+            using namespace vmaf_accelerator::gpu;
             unsigned *workspace = nullptr;
             const auto check_status = [](cudaError_t code) {
                 if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

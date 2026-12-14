@@ -7,7 +7,7 @@
 #include <optional>
 #include <stdexcept>
 
-namespace frame_fidelity::gpu {
+namespace vmaf_accelerator::gpu {
 struct RetainedPair { RetainedPicture reference, distorted; };
 inline std::optional<RetainedPair> next_retained_pair(Decoder &reference, Decoder &distorted) {
     const bool has_reference = reference.next(), has_distorted = distorted.next();

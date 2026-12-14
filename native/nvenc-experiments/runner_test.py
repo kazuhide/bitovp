@@ -307,7 +307,7 @@ class RunnerTest(unittest.TestCase):
     def test_v1_requires_a_pinned_model_and_matching_cuda_identity(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            tool = root / "frame-fidelity"
+            tool = root / "vmaf-accelerator"
             tool.write_bytes(b"owned scorer")
             tool.chmod(0o700)
             model = root / (runner.VMAF_V1_MODEL_ID + ".json")

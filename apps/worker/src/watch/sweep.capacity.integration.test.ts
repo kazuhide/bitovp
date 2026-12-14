@@ -314,6 +314,18 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			};
 		}
 
+		function rendered(
+			rule: { presetId: string; outputPrefixTemplate: string },
+			prefix: string,
+		) {
+			return {
+				prefix,
+				outputPrefixTemplate: rule.outputPrefixTemplate,
+				presetId: rule.presetId,
+				presetRevision: 1,
+			};
+		}
+
 		async function queuedJob(objectId?: string): Promise<SubmitOutcome> {
 			const data = {
 				name: "Synthetic watch job",
@@ -327,7 +339,12 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						data,
 						objectId,
 						"POLL",
-						`out/${objectId}`,
+						rendered(
+							await first.watchRule.findFirstOrThrow({
+								where: { objects: { some: { id: objectId } } },
+							}),
+							`out/${objectId}`,
+						),
 					)
 				: await first.encodingJob.create({ data });
 			return { ok: true, id: job.id, plan: {} as never, issues: [] };
@@ -352,7 +369,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 			);
 			const [a, b] = objects;
 			if (!a || !b) throw Error("missing collision fixtures");
-			await first.watchRule.update({
+			let currentRule = await first.watchRule.update({
 				where: { id: rule.id },
 				data: { outputPrefixTemplate: "out/{basename}" },
 			});
@@ -371,7 +388,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					{ name: "Output collision", status: "QUEUED", plan: {}, stepLog: {} },
 					objectId,
 					mode,
-					root,
+					rendered(currentRule, root),
 				);
 			const attempts = await Promise.allSettled([
 				admit(first, a.id, "out/film"),
@@ -413,7 +430,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						where: { id: other.id },
 					}),
 				).toMatchObject({ encodingJobId: null, watchOutputPrefix: null });
-				await first.watchRule.update({
+				currentRule = await first.watchRule.update({
 					where: { id: rule.id },
 					data: { outputPrefixTemplate: "out/{basename}-{uuid}" },
 				});
@@ -524,7 +541,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						},
 						b.id,
 						"EVENT",
-						root,
+						rendered(changed, root),
 					);
 				for (const proposed of [
 					prefix,
@@ -644,7 +661,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						},
 						id,
 						mode,
-						"out/amts",
+						rendered(rule, "out/amts"),
 					);
 				let isolation: string | undefined;
 				const waiter = new Proxy(second, {
@@ -759,7 +776,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 							},
 							objectId,
 							"EVENT",
-							`out/${objectId}`,
+							rendered(rule, `out/${objectId}`),
 						);
 					for (const status of ["PENDING", "RUNNING"] as const) {
 						await first.vmafJob.update({
@@ -1804,13 +1821,10 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				return { ok: true, id: job.id, plan: {} as never, issues: [] };
 			};
 
-		it("reports an output collision without enqueuing it or hiding the next unrelated event", async () => {
+		it("defers stale event plans and checks output collisions after refreshing the rule", async () => {
 			const keys = ["in/a/film.mp4", "in/b/film.mov", "in/c/other.mp4"];
 			const { rule } = await fixture(3, keys, "AWS_S3_EVENT");
-			await first.watchRule.update({
-				where: { id: rule.id },
-				data: { outputPrefixTemplate: "out/{basename}" },
-			});
+			let change: (() => Promise<unknown>) | undefined;
 			const enqueueEventJob = vi.fn(async () => {});
 			const controller = createWatchSweep({
 				prisma: first,
@@ -1819,14 +1833,51 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				},
 				submitPlan: queueEventJob(first),
 				enqueueEventJob,
-				headObject: async ({ key }) => ({
-					size: 200,
-					etag: eventEtag,
-					versionId: `version-${keys.indexOf(key)}`,
-				}),
+				headObject: async ({ key }) => {
+					const edit = change;
+					change = undefined;
+					await edit?.();
+					return {
+						size: 200,
+						etag: eventEtag,
+						versionId: `version-${keys.indexOf(key)}`,
+					};
+				},
 				now: () => now,
 				uuid: randomUUID,
 			});
+			const before = await first.encodingJob.count();
+			for (const update of [
+				() =>
+					second.watchRule.update({
+						where: { id: rule.id },
+						data: { outputPrefixTemplate: "out/{basename}" },
+					}),
+				() =>
+					second.preset.update({
+						where: { id: rule.presetId },
+						data: { revision: { increment: 1 } },
+					}),
+			]) {
+				// Another operator saved a new launch target while HEAD was in flight.
+				change = update;
+				expect(await controller.processEventRule(rule.id)).toEqual({
+					submitted: 0,
+					errors: 0,
+				});
+				expect(change).toBeUndefined();
+				expect(enqueueEventJob).not.toHaveBeenCalled();
+				expect(await first.encodingJob.count()).toBe(before);
+				expect(
+					await first.watchedObject.count({
+						where: {
+							watchRuleId: rule.id,
+							state: "STABLE",
+							encodingJobId: null,
+						},
+					}),
+				).toBe(3);
+			}
 			expect(await controller.processEventRule(rule.id)).toMatchObject({
 				submitted: 2,
 				errors: 1,
@@ -2202,7 +2253,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				},
 				linked.id,
 				"EVENT",
-				`out/${linked.id}`,
+				rendered(rule, `out/${linked.id}`),
 			);
 			const enqueueEventJob = vi.fn(async () => {});
 			const dispatch = createWatchSweep({
@@ -2386,7 +2437,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						data,
 						id,
 						"EVENT",
-						`out/${id}`,
+						rendered(rule, `out/${id}`),
 					);
 					return { ok: true, id: job.id, plan: {} as never, issues: [] };
 				},
@@ -2436,7 +2487,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					data,
 					object.id,
 					"EVENT",
-					`out/${object.id}`,
+					rendered(rule, `out/${object.id}`),
 				),
 			).rejects.toThrow("The watch-folder claim is no longer active");
 			expect(
@@ -2657,7 +2708,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						},
 						claim.id,
 						"POLL",
-						`out/${claim.id}`,
+						rendered(f.rule, `out/${claim.id}`),
 					),
 				),
 			);

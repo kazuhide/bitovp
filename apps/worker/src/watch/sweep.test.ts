@@ -134,7 +134,13 @@ function makeStore(rules: RuleRow[], objects: ObjectRow[] = []) {
 					: _sql.join("").includes('FROM "WatchedObject" AS peer')
 						? []
 						: _sql.join("").includes("FOR UPDATE OF rule")
-							? [{ id: rules[0]?.id }]
+							? rules.map((r) => ({
+									id: r.id,
+									presetId: r.presetId,
+									presetRevision: r.preset.revision,
+									outputPrefixTemplate: r.outputPrefixTemplate,
+									enabled: r.enabled,
+								}))
 							: rules
 									.filter(
 										(rule) =>
@@ -520,7 +526,12 @@ it("checks the Azure poller's source account while listing and keeps that bindin
 		expect.anything(),
 		store.objects[0]?.id,
 		"POLL",
-		"out/input",
+		{
+			prefix: "out/input",
+			outputPrefixTemplate: rule.outputPrefixTemplate,
+			presetId: rule.presetId,
+			presetRevision: 1,
+		},
 	);
 });
 
@@ -644,7 +655,11 @@ describe("state machine", () => {
 			},
 			store.objects[0]?.id,
 			"POLL",
-			"out/a",
+			expect.objectContaining({
+				prefix: "out/a",
+				outputPrefixTemplate: "out/{basename}",
+				presetRevision: 4,
+			}),
 		);
 		expect(emitEvent).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -1118,6 +1133,62 @@ function stableRow(over: Partial<ObjectRow> = {}): ObjectRow {
 }
 
 describe("POLL queue acknowledgements", () => {
+	it.each([
+		"prefix",
+		"revision",
+	] as const)("returns only an unlinked reservation to STABLE when the %s changes before admission", async (field) => {
+		const object = stableRow();
+		const rule = makeRule({ maxConcurrentJobs: 1 });
+		const store = makeStore([rule], [object]);
+		const create = vi.fn(async () => ({ id: "synthetic" }));
+		const prisma = Object.assign(store.prisma, {
+			encodingJob: { create },
+		}) as unknown as AppPrismaClient;
+		let stale = true;
+		const dispatch = createWatchSweep({
+			prisma,
+			listPage: async () => ({ objects: [] }),
+			now: () => new Date("2026-08-13T12:00:00Z"),
+			uuid: () => "test",
+			submitPlan: async (_plan, provenance, objectId, mode, output) => {
+				if (stale) {
+					stale = false;
+					if (field === "prefix")
+						rule.outputPrefixTemplate = "changed/{basename}";
+					else
+						rule.preset = {
+							...rule.preset,
+							revision: rule.preset.revision + 1,
+						};
+				}
+				const job = await createWatchEncodingJob(
+					prisma,
+					{
+						name: "Synthetic",
+						status: "QUEUED",
+						stepLog: {},
+						plan: {},
+						...provenance,
+					},
+					objectId,
+					mode,
+					output,
+				);
+				return { ok: true, id: job.id, plan: {} as never, issues: [] };
+			},
+		});
+		expect(await dispatch()).toMatchObject({ submitted: 0, errors: 0 });
+		expect(create).not.toHaveBeenCalled();
+		expect(object).toMatchObject({ state: "STABLE", encodingJobId: null });
+		rule.lastSweepAt = null;
+		expect(await dispatch()).toMatchObject({ submitted: 1, errors: 0 });
+		expect(create).toHaveBeenCalledOnce();
+		expect(object).toMatchObject({
+			state: "SUBMITTED",
+			encodingJobId: "synthetic",
+			watchOutputPrefix: field === "prefix" ? "changed/a" : "out/a",
+		});
+	});
 	it("a scheduled survivor recovers the exact abandoned POLL job without scanning or rebuilding a disabled rule", async () => {
 		const id = "12345678-1234-4234-8234-123456789abc";
 		const rule = makeRule({ enabled: false });

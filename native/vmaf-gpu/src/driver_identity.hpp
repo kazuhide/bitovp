@@ -10,7 +10,7 @@
 #include <dlfcn.h>
 #endif
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 struct DriverIdentity { std::string version, source; };
 inline bool numeric_driver_version(const std::string &value) {
     return !value.empty() && value.front() >= '0' && value.front() <= '9' &&
@@ -62,4 +62,4 @@ inline DriverIdentity nvidia_driver_identity() {
 #endif
     return {};
 }
-} // namespace bitovp::gpu
+} // namespace frame_fidelity::gpu

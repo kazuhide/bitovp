@@ -376,6 +376,7 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									scratchDir: file.directory,
 									structure,
 									ffmpegPath: options.ffmpegPath,
+									ffmpegVersion: ffmpeg,
 									signal,
 									captureTimeline: true,
 									supervisedRunner: options.qualityWork.supervisedRunner,

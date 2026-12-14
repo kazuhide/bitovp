@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::adm_dwt_test {
+namespace frame_fidelity::gpu::adm_dwt_test {
 // Independent 64-bit integer oracle. This deliberately retains the original
 // four-tap sums and every rounding/narrowing point instead of reproducing the
 // shader's modulo-32-bit specialization.

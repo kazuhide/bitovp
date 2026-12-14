@@ -223,9 +223,11 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			"copy",
 			"-movflags",
 			movFlags,
-			...(clock
-				? ["-movie_timescale", "1000", "-video_track_timescale", "12288"]
-				: []),
+			// The edit-list fixtures read and write movie ticks as milliseconds.
+			// FFmpeg 9.1 otherwise derives this clock from the input tracks.
+			"-movie_timescale",
+			"1000",
+			...(clock ? ["-video_track_timescale", "12288"] : []),
 		]);
 		await rm(source);
 
@@ -550,6 +552,53 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(JSON.stringify(structure)).not.toContain(root);
 	});
 
+	it("keeps source sample durations for strict MOV inspection with reordered VFR frames", () => {
+		const file = media("reordered-vfr.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=0.4"),
+			"-vf",
+			"setpts='if(gte(N,4),N+2,N)'",
+			"-fps_mode",
+			"passthrough",
+			"-c:v",
+			"mpeg4",
+			"-bf",
+			"2",
+			"-g",
+			"12",
+			"-video_track_timescale",
+			"1000",
+			"-use_editlist",
+			"0",
+		]);
+		const packets = (options: string[]) =>
+			JSON.parse(
+				execFileSync(
+					ffprobe,
+					[
+						"-v",
+						"error",
+						...options,
+						"-show_entries",
+						"packet=pts,dts,duration",
+						"-of",
+						"json",
+						file,
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				),
+			).packets as { pts: number; dts: number; duration: number }[];
+		const playback = packets([]);
+		const strict = packets(["-err_detect", "explode"]);
+		expect(strict).toHaveLength(10);
+		// FFmpeg 9.1 derives playback durations from the next presentation
+		// timestamp. The source's 120 ms decode interval belongs to DTS 160.
+		expect(playback[4]).toEqual({ pts: 360, dts: 160, duration: 40 });
+		expect(strict[4]).toEqual({ pts: 360, dts: 160, duration: 120 });
+		expect(
+			strict.slice(0, -1).map(({ dts, duration }) => dts + duration),
+		).toEqual(strict.slice(1).map(({ dts }) => dts));
+	});
+
 	it("keeps the presentation end of MOV frames decoded out of order", async () => {
 		const file = media("presentation-order.mov", [
 			...lavfi("testsrc2=s=160x96:r=25:d=1"),
@@ -849,7 +898,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 					"pipe:0",
 					"-vf",
 					(flip ? "vflip," : "") +
-						"settb=1/1001,setpts=N*500,bitovp_active_area@v0",
+						"settb=1/1001,setpts=N*500,activeareadetect@v0",
 					"-fps_mode",
 					"passthrough",
 					"-f",
@@ -864,9 +913,7 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 			);
 			expect(result.status, result.stderr).toBe(0);
 			return result.stderr.split("\n").flatMap((line) => {
-				const row = /^\[bitovp_active_area@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(
-					line,
-				);
+				const row = /^\[activeareadetect@v0 @ 0x[0-9a-f]+\] (.*)$/iu.exec(line);
 				return row ? [row[1]] : [];
 			});
 		}
@@ -1436,6 +1483,47 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 				message: "Decoded video frame end is unavailable",
 			}),
 		);
+	});
+
+	it.each([
+		["2500/1249", 499_600_000, 499],
+		["2", 500_000_000, 500],
+	] as const)("counts only complete Matroska ticks for strict video at %s fps", async (rate, ns, ticks) => {
+		const file = media("one-black-frame.mkv", [
+			...lavfi(`color=black:s=160x96:r=${rate}`),
+			"-frames:v",
+			"1",
+			"-c:v",
+			"ffv1",
+		]);
+		// Matroska DefaultDuration is in nanoseconds. Only the second
+		// fixture meets the 500 ms black threshold on the 1 ms track clock.
+		const bytes = await readFile(file);
+		const offset = bytes.indexOf(Buffer.from("23e38384", "hex"));
+		expect(offset).toBeGreaterThan(0);
+		expect(bytes.readUInt32BE(offset + 4)).toBe(ns);
+		const probe = (options: string[]) =>
+			JSON.parse(
+				execFileSync(
+					ffprobe,
+					[
+						"-v",
+						"error",
+						...options,
+						"-show_entries",
+						"stream=time_base:packet=pts,duration",
+						"-of",
+						"json",
+						file,
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				),
+			);
+		expect(probe([]).packets).toEqual([{ pts: 0, duration: 500 }]);
+		expect(probe(["-err_detect", "explode"])).toMatchObject({
+			streams: [{ time_base: "1/1000" }],
+			packets: [{ pts: 0, duration: ticks }],
+		});
 	});
 
 	it("rejects a VFR end inferred from the nominal rate when the last packet has no duration", async () => {

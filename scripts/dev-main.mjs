@@ -666,13 +666,18 @@ export function verifyDevMedia(integrationEnv, invoke = run) {
 		);
 		return revision;
 	};
+	const revision = version(ffmpeg, "ffmpeg");
 	assertDev(
-		version(ffmpeg, "ffmpeg") === version(ffprobe, "ffprobe"),
+		revision === version(ffprobe, "ffprobe"),
 		"The native FFmpeg pair must match",
 	);
 	const filters = invoke(ffmpeg, ["-hide_banner", "-filters"]);
+	const activeArea =
+		revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1"
+			? /\bbitovp_active_area\b/u
+			: /\bactiveareadetect\b/u;
 	assertDev(
-		/\bbitovp_active_area\b/u.test(filters) && /\blibvmaf\b/u.test(filters),
+		activeArea.test(filters) && /\blibvmaf\b/u.test(filters),
 		"Missing native FFmpeg measurement filters",
 	);
 }

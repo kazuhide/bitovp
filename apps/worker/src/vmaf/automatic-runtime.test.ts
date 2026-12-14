@@ -43,11 +43,11 @@ afterEach(async () => {
 			.map((path) => rm(path, { recursive: true, force: true })),
 	);
 });
-async function fixture() {
+async function fixture(name = "frame-fidelity") {
 	const directory = await mkdtemp(join(tmpdir(), "bitovp-automatic-runtime-"));
 	directories.push(directory);
-	const nativePath = join(directory, "bitovp-vmaf");
-	const companion = join(directory, "bitovp-vmaf-supervisor");
+	const nativePath = join(directory, name);
+	const companion = join(directory, `${name}-supervisor`);
 	const source = "a".repeat(64);
 	await writeFile(nativePath, "native");
 	await chmod(nativePath, 0o700);
@@ -58,9 +58,9 @@ async function fixture() {
 		stderr: "",
 		stdout:
 			args[0] === "--version"
-				? `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`
+				? `${name} 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`
 				: args[0] === "--identity"
-					? `bitovp-vmaf-supervisor-v1-clock=boottime-source=${source}\n`
+					? `${name}-supervisor-v1-clock=boottime-source=${source}\n`
 					: "output",
 	}));
 	const evalRedis = vi.fn(async () => {
@@ -100,6 +100,45 @@ it.each([
 	);
 });
 
+it.each([
+	["frame-fidelity", "bitovp-vmaf"],
+	["bitovp-vmaf", "frame-fidelity"],
+])("pairs %s with its own supervisor during upgrades and rollback", async (name, other) => {
+	const f = await fixture(name);
+	const alias = join(f.directory, other);
+	await symlink(f.nativePath, alias);
+	await writeFile(join(f.directory, `${other}-supervisor`), "other guardian");
+	const deps = { ...f.deps, nativePath: alias, onInvalid: vi.fn() };
+	expect(await createAvailableAutomaticVmafRuntime(deps)).toBeDefined();
+	expect(f.run.mock.calls[1]?.[0]).toBe(await realpath(f.companion));
+	await rm(f.companion);
+	f.run.mockClear();
+	expect(await createAvailableAutomaticVmafRuntime(deps)).toBeUndefined();
+	expect(deps.onInvalid).toHaveBeenCalledWith(
+		expect.objectContaining({ code: "ENOENT" }),
+	);
+	expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+it("refuses the legacy supervisor banner even if the new scorer has the same hash", async () => {
+	const f = await fixture();
+	f.run.mockImplementation(async (_program, args) => ({
+		code: 0,
+		stderr: "",
+		stdout:
+			args[0] === "--version"
+				? `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
+				: `bitovp-vmaf-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
+	}));
+	const onInvalid = vi.fn();
+	expect(
+		await createAvailableAutomaticVmafRuntime({ ...f.deps, onInvalid }),
+	).toBeUndefined();
+	expect(onInvalid).toHaveBeenCalledWith(
+		expect.objectContaining({ message: "VMAF_SUPERVISOR_IDENTITY_MISMATCH" }),
+	);
+});
+
 it("rejects an incompatible companion identity without installing automatic execution", async () => {
 	const f = await fixture();
 	f.run.mockImplementation(async (_program, args) => ({
@@ -107,8 +146,8 @@ it("rejects an incompatible companion identity without installing automatic exec
 		stderr: "",
 		stdout:
 			args[0] === "--version"
-				? `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
-				: `bitovp-vmaf-supervisor-v1-clock=boottime-source=${"b".repeat(64)}\n`,
+				? `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`
+				: `frame-fidelity-supervisor-v1-clock=boottime-source=${"b".repeat(64)}\n`,
 	}));
 	expect(await createAvailableAutomaticVmafRuntime(f.deps)).toBeUndefined();
 	expect(f.run.mock.calls.map(([, args]) => args)).toEqual([
@@ -128,8 +167,8 @@ it("preflights only a matching pair and reuses its pinned runner without GPU or 
 	]);
 	expect(f.evalRedis).not.toHaveBeenCalled();
 	expect((await readdir(f.directory)).sort()).toEqual([
-		"bitovp-vmaf",
-		"bitovp-vmaf-supervisor",
+		"frame-fidelity",
+		"frame-fidelity-supervisor",
 	]);
 	expect(await runtime?.runner.run("/ffprobe", ["-v", "error"])).toMatchObject({
 		code: 0,
@@ -256,13 +295,13 @@ async function gpuFixture(available: readonly ("cuda" | "vulkan")[]) {
 			return {
 				code: 0,
 				stderr: "",
-				stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`,
+				stdout: `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${"a".repeat(64)}\n`,
 			};
 		if (args[0] === "--identity")
 			return {
 				code: 0,
 				stderr: "",
-				stdout: `bitovp-vmaf-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
+				stdout: `frame-fidelity-supervisor-v1-clock=boottime-source=${"a".repeat(64)}\n`,
 			};
 		const backend = args[args.indexOf("--backend") + 1] as "cuda" | "vulkan";
 		return available.includes(backend)
@@ -298,8 +337,8 @@ it.each([
 	).toEqual(inspected);
 	expect(f.evalRedis).not.toHaveBeenCalled();
 	expect((await readdir(f.directory)).sort()).toEqual([
-		"bitovp-vmaf",
-		"bitovp-vmaf-supervisor",
+		"frame-fidelity",
+		"frame-fidelity-supervisor",
 	]);
 });
 it("returns CPU only after both device queries explicitly report unavailable", async () => {

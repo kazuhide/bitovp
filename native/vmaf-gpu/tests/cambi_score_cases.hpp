@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::cambi_score_test {
+namespace frame_fidelity::gpu::cambi_score_test {
 inline std::uint32_t bits(float value) {
     std::uint32_t result;
     std::memcpy(&result, &value, sizeof(result));
@@ -156,4 +156,4 @@ template<class Run> unsigned cases(Run run) {
     run(Fixture(33, 17, 10, 1, 3, 7, 0, 0)); ++count;
     return count;
 }
-} // namespace bitovp::gpu::cambi_score_test
+} // namespace frame_fidelity::gpu::cambi_score_test

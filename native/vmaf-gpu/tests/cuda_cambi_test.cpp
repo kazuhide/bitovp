@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "bitovp_gpu.hpp"
+#include "frame_fidelity_gpu.hpp"
 #include "model_oracle.hpp"
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <map>
 #include <stdexcept>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 struct Frame {
     Picture picture;

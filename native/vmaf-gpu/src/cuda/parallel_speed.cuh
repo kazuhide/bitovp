@@ -20,7 +20,7 @@
 // Netflix/vmaf 74f930d17de8c58e7c2ce55e2b897b0030ebd8ef speed.c.
 // All intermediate stores remain binary32; compile with --fmad=false.
 #pragma once
-namespace bitovp::gpu::parallel_speed_detail {
+namespace frame_fidelity::gpu::parallel_speed_detail {
 struct SpeedMath {
     float *f;
     static constexpr double eigenvalue_epsilon = 1e-6;
@@ -412,4 +412,4 @@ struct SpeedMath {
         return true;
     }
 };
-} // namespace bitovp::gpu::parallel_speed_detail
+} // namespace frame_fidelity::gpu::parallel_speed_detail

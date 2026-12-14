@@ -16,7 +16,7 @@ import {
 import {
 	hashNativeFile,
 	type NativeExpected,
-	nativeSourceFromVersion,
+	nativeIdentityFromVersion,
 	prepareNativeModel,
 	verifyNativeReceipt,
 } from "./native-contract";
@@ -307,7 +307,7 @@ export async function runNativeVmafScore(
 	});
 	signal?.throwIfAborted();
 	if (version.code !== 0) throw new Error("NATIVE_BINARY_UNAVAILABLE");
-	const sourceSha256 = nativeSourceFromVersion(version.stdout);
+	const { name, sourceSha256 } = nativeIdentityFromVersion(version.stdout);
 	const expected: NativeExpected = {
 		model: options.model,
 		modelSha256: model.modelSha256,
@@ -416,7 +416,7 @@ export async function runNativeVmafScore(
 		if (run.code !== 0) {
 			const failure = `NATIVE_SCORING_FAILED (${run.code}): ${run.stderr}`;
 			throw SCORER_PAIR_REFUSALS.some((said) =>
-				run.stderr.includes(`bitovp-vmaf: ${said}`),
+				run.stderr.includes(`${name}: ${said}`),
 			)
 				? new NativePairRefusal(failure, "GPU_PAIR_FRAME_TIMES")
 				: new Error(failure);

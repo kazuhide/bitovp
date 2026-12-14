@@ -84,10 +84,11 @@ encoding is created.
 
 ## CPU and GPU setup
 
-CPU measurement uses FFmpeg with the libvmaf CAMBI feature enabled. This worker
-image pins an updated FFmpeg 8.1.3 build with the CAMBI fixes for 144-pixel encode
-dimensions and 10-bit input strides. External FFmpeg builds need libvmaf 3.2.0
-or a compatible revision with those fixes, and features-only CAMBI extraction.
+CPU measurement uses FFmpeg with the libvmaf CAMBI feature enabled. The
+[worker build](../FFMPEG-BUILD.md#sources) pins libvmaf with the CAMBI fixes for
+144-pixel encode dimensions and 10-bit input strides. External FFmpeg builds
+need libvmaf 3.2.0 or a compatible revision with those fixes, and features-only
+CAMBI extraction.
 The reported library identity can be a release or a Git revision; it is retained
 as reported. Banding-only processing does not load a VMAF model.
 

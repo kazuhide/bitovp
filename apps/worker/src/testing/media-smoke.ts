@@ -331,11 +331,14 @@ async function probe(args: string[]) {
 export async function runMediaCheck() {
 	process.chdir("/work");
 	for (const path of ["tmp", "hls", "dash"]) await mkdir(path);
-	const version = await execute("/usr/local/bin/ffmpeg", ["-version"]);
-	assert(
-		/^ffmpeg version n?8\.1\.3(?:[-\s]|$)/.test(version),
-		"Worker FFmpeg 8.1.3 is required",
-	);
+	const revision = "n9.1-0-g74e4393595-fileqc15-lgpl1";
+	for (const tool of ["ffmpeg", "ffprobe"]) {
+		const version = await execute(`/usr/local/bin/${tool}`, ["-version"]);
+		assert(
+			version.startsWith(`${tool} version ${revision} `),
+			`Worker ${tool} ${revision} is required`,
+		);
+	}
 	const input = [
 		"-ss",
 		"30",

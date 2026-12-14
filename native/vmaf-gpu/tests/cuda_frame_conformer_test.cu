@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 void check(cudaError_t code) {
     if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

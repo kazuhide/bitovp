@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 
 namespace {
 constexpr unsigned fixture_width = 768, fixture_height = 768;

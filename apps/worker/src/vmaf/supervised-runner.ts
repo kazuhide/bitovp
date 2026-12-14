@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { ProcessRunner } from "../feeder/supervisor";
 import { verifiedFileIdentity } from "./file-identity";
 import { resolveNativeExecutable } from "./native-auto-device";
-import { nativeSourceFromVersion } from "./native-contract";
+import { nativeIdentityFromVersion } from "./native-contract";
 
 const timeoutMs = 15_000;
 
@@ -35,16 +35,16 @@ export async function createSupervisedVmafRunner(
 	if ((deps.platform ?? process.platform) !== "linux")
 		throw new Error("VMAF_SUPERVISOR_REQUIRES_LINUX");
 	const executable = await resolveNativeExecutable(deps.nativePath);
-	const companion = join(dirname(executable), "bitovp-vmaf-supervisor");
 	const binary = await verifiedFileIdentity(executable);
-	const guardian = await verifiedFileIdentity(companion);
 	const version = await deps.runner.run(executable, ["--version"], {
 		signal,
 		abortKillAfterMs: 250,
 	});
 	signal?.throwIfAborted();
 	if (version.code !== 0) throw new Error("NATIVE_BINARY_UNAVAILABLE");
-	const sourceSha256 = nativeSourceFromVersion(version.stdout);
+	const { name, sourceSha256 } = nativeIdentityFromVersion(version.stdout);
+	const companion = join(dirname(executable), `${name}-supervisor`);
+	const guardian = await verifiedFileIdentity(companion);
 	const identity = await deps.runner.run(companion, ["--identity"], {
 		signal,
 		abortKillAfterMs: 250,
@@ -53,7 +53,7 @@ export async function createSupervisedVmafRunner(
 	if (
 		identity.code !== 0 ||
 		identity.stdout !==
-			`bitovp-vmaf-supervisor-v1-clock=boottime-source=${sourceSha256}\n`
+			`${name}-supervisor-v1-clock=boottime-source=${sourceSha256}\n`
 	)
 		throw new Error("VMAF_SUPERVISOR_IDENTITY_MISMATCH");
 	const read = deps.readUptime ?? (() => readFileSync("/proc/uptime", "utf8"));

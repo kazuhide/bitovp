@@ -20,7 +20,7 @@ class FixtureCommandTests(unittest.TestCase):
             ["-encoders"],
             ["-filters"],
             ["-i", "libx264", "-vf", "libvmaf", "-f", "null", "-"],
-            ["-i", "video.mov", "-vf", "bitovp_active_area", "-f", "null", "-"],
+            ["-i", "video.mov", "-vf", "activeareadetect", "-f", "null", "-"],
             ["-i", "loop.mp4", "-c", "copy", "-f", "hash", "pipe:1"],
             ["-c:v", "h264_vaapi"],
             ["-c:v", "h264_videotoolbox"],

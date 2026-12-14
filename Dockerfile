@@ -42,7 +42,7 @@ RUN --network=none mkdir /opt/meson && tar xzf /tmp/meson.tar.gz -C /opt/meson -
 	&& test "$(meson --version)" = "1.12.1"
 # OpenSSL and SVT-AV1 store their build time. SOURCE_DATE_EPOCH fixes it, to the
 # date of the FFmpeg commit, so that the same sources give the same bytes.
-ENV SOURCE_DATE_EPOCH=1793770217 \
+ENV SOURCE_DATE_EPOCH=1795114060 \
 	PKG_CONFIG_LIBDIR=/opt/ffbuild/lib/pkgconfig \
 	CFLAGS="-I/opt/ffbuild/include -O2 -pipe -fPIC -DPIC -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fstack-clash-protection -pthread" \
 	CXXFLAGS="-I/opt/ffbuild/include -O2 -pipe -fPIC -DPIC -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fstack-clash-protection -pthread" \
@@ -193,9 +193,9 @@ RUN --network=none mkdir nv-codec-headers && tar xzf nv-codec-headers.tar.gz -C 
 # FFMPEG_VER is what FFmpeg reports as its version: the release tag, the number of
 # commits after it, and the revision. Only what FFmpeg itself provides is built in,
 # plus the libraries above.
-ARG FFMPEG_VER="n8.1.3-34-ga35157abb9"
-ARG FFMPEG_COMMIT="a35157abb96167fd7308edc92b55408d5bb084b0"
-ADD --checksum=sha256:0dd30eb8eca5370dc2dad5f9958d9d7221fa4e8a1d407fd06fbc305c15c9314e https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/${FFMPEG_COMMIT} ffmpeg.tar.gz
+ARG FFMPEG_VER="n9.1-0-g74e4393595"
+ARG FFMPEG_COMMIT="74e4393595cf2b5857f0da925c4e0dd74ea306e5"
+ADD --checksum=sha256:4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/${FFMPEG_COMMIT} ffmpeg.tar.gz
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
 	&& case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 
@@ -203,25 +203,23 @@ RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-compo
 FROM ffmpeg-source AS ffmpeg-build
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
 # Keep the terminal EBU R128 summary together when audio graphs finish in parallel.
-ARG FFMPEG_FILE_QC_PATCH_SHA256="66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
-COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
 RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev libdrm-dev && rm -rf /var/lib/apt/lists/* \
 	&& cp /usr/lib/*/pkgconfig/libva.pc /usr/lib/*/pkgconfig/libva-drm.pc /usr/lib/*/pkgconfig/libdrm.pc /opt/ffbuild/lib/pkgconfig/
 RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
 	&& cd /src/ffmpeg \
-	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
-ARG FFMPEG_ACTIVE_AREA_SHA256="7aff8c3965960ada7f619ea04275d43ee2ab72607b0b8f25b4a83a66a7a6a924"
+ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"
 RUN --network=none cd ffmpeg \
 	&& printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
 	&& printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-	&& printf '%s-fileqc14-lgpl1\n' "$FFMPEG_VER" > VERSION \
+	&& printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -231,7 +229,10 @@ RUN --network=none cd ffmpeg \
 		--enable-libvmaf --enable-libzimg --enable-vaapi --enable-libdrm --enable-libsvtav1 --enable-libdav1d --enable-libsrt \
 		--enable-ffnvcodec --enable-cuda --enable-cuvid --enable-nvdec --enable-nvenc \
 	|| { tail -n 60 ffbuild/config.log; exit 1; }
-RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
+RUN --network=none cd ffmpeg \
+	&& grep -qx 'HAVE_LIBVMAF_PICTURE_WRAP=yes' ffbuild/config.mak \
+	&& grep -qx 'HAVE_LIBVMAF_PICTURE_CONVERT=yes' ffbuild/config.mak \
+	&& make -j"$(nproc)" && make install \
 	&& mkdir -p /out/bin /out/share/licenses \
 	&& cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /out/bin/ \
 	&& cp -a /opt/ffbuild/share/licenses/. /out/share/licenses/ \
@@ -243,6 +244,7 @@ RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
 	for tool in ffmpeg ffprobe; do \
+		/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "; \
 		/out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
 		ldd /out/bin/"$tool" > /tmp/linkage; \
 		! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -250,12 +252,16 @@ RUN --network=none set -eu; \
 	/out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
 	/out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
 	for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
-	for filter in bitovp_active_area libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+	for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
 	! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 
 # The two programs and the licences of what they contain.
 FROM scratch AS ffmpeg
 COPY --from=ffmpeg-build /out/ /
+
+# Export the same binaries under their distribution name.
+FROM ffmpeg AS ffmpeg-quality-build
+LABEL org.opencontainers.image.title="ffmpeg-quality-build"
 
 FROM ffmpeg-toolchain AS file-qc-mediainfo-build
 COPY docker/file-qc-mediainfo.c /tmp/file-qc-mediainfo.c
@@ -313,7 +319,7 @@ RUN apt-get update \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
 	&& /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
-	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' bitovp_active_area ' \
+	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' activeareadetect ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \

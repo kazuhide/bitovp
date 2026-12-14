@@ -5,7 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 
 int main() {
     try {

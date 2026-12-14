@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::cambi_mask_test {
+namespace frame_fidelity::gpu::cambi_mask_test {
 // The expected final mask uses the original two-dimensional neighborhood,
 // independent of the production horizontal/vertical decomposition. Every
 // workspace word is checked to catch accidental aliasing and out-of-bounds writes.
@@ -131,4 +131,4 @@ template<class Run> unsigned cases(Run run) {
             }
     return count;
 }
-} // namespace bitovp::gpu::cambi_mask_test
+} // namespace frame_fidelity::gpu::cambi_mask_test

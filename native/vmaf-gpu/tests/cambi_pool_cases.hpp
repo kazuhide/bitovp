@@ -5,7 +5,7 @@
 #include <cmath>
 #include <functional>
 
-namespace bitovp::gpu::cambi_pool_test {
+namespace frame_fidelity::gpu::cambi_pool_test {
 struct Fixture {
     std::vector<std::uint32_t> words;
     unsigned width, height, retained, pattern;
@@ -110,4 +110,4 @@ template<class Run> unsigned cases(Run run) {
         }
     return count;
 }
-} // namespace bitovp::gpu::cambi_pool_test
+} // namespace frame_fidelity::gpu::cambi_pool_test

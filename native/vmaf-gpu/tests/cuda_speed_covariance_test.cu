@@ -6,8 +6,8 @@
 
 int main() {
     try {
-        const auto count = bitovp::gpu::speed_covariance_test::cases([](const auto &fixture, unsigned groups) {
-            using namespace bitovp::gpu;
+        const auto count = frame_fidelity::gpu::speed_covariance_test::cases([](const auto &fixture, unsigned groups) {
+            using namespace frame_fidelity::gpu;
             unsigned *workspace = nullptr;
             const auto check_status = [](cudaError_t code) {
                 if (code != cudaSuccess) throw std::runtime_error(cudaGetErrorString(code));

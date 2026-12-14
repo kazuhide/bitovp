@@ -1,6 +1,8 @@
-# Experimental GPU VMAF scorer
+# frame-fidelity
 
-This optional executable computes VMAF v1.0 features with owned CUDA or Vulkan
+Experimental GPU scoring for VMAF and CAMBI.
+
+The executable computes VMAF v1.0 features with owned CUDA or Vulkan
 code. It uses the official Netflix libvmaf model predictor and pooling methods.
 The regular bitovp installation continues to use CPU scoring by default.
 
@@ -18,8 +20,8 @@ reference. It does not patch FFmpeg or install system packages.
 
 ```sh
 python3 native/vmaf-gpu/build.py \
-  --work-dir "$HOME/.cache/bitovp-vmaf-build" \
-  --prefix "$HOME/.local/bitovp-vmaf" \
+  --work-dir "$HOME/.cache/frame-fidelity-build" \
+  --prefix "$HOME/.local/frame-fidelity" \
   --test
 ```
 
@@ -41,11 +43,11 @@ misaligned timestamps, format changes, and unequal frame counts. It scales both
 inputs to the same comparison dimensions and preserves all three color planes.
 
 ```sh
-VMAF_PREFIX="$HOME/.local/bitovp-vmaf"
-"$VMAF_PREFIX/bin/bitovp-vmaf" \
+VMAF_PREFIX="$HOME/.local/frame-fidelity"
+"$VMAF_PREFIX/bin/frame-fidelity" \
   --reference reference.mp4 \
   --distorted encoded.mp4 \
-  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/bitovp-vmaf/model/vmaf_v1.0.16_3d0h.json" \
+  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/frame-fidelity/model/vmaf_v1.0.16_3d0h.json" \
   --backend cuda --bit-depth 8 --threads 4 \
   --verify-cpu --output result.json
 ```
@@ -62,9 +64,10 @@ FFmpeg has to convert neither file's range or colour matrix nor the reference's
 pixel format. The bitovp worker passes these values and refuses the pairs that
 FFmpeg converts; the
 [GPU quality guide](../../docs/user-guide/GPU-QUALITY.md#gpu-scores-and-local-cpu-scores)
-names them. The pictures are decoded and scaled with the FFmpeg libraries that
-the scorer is built against; the comparison with FFmpeg n8.1.3 used those of
-FFmpeg 6.1.1.
+names them. The scorer decodes and scales pictures using the FFmpeg libraries
+on its build host. The November comparison paired FFmpeg 6.1.1 libraries with
+the worker's FFmpeg n8.1.3. Record both versions when comparing scores with
+the [current worker build](../../docs/FFMPEG-BUILD.md#sources).
 
 Use `--backend cpu` without `--verify-cpu` for the official CPU reference.
 Use `--backend vulkan --vendor amd` for an AMD GPU. `--device` selects a device
@@ -74,8 +77,8 @@ physical devices. The result records the actual device name, index, and UUID.
 Inspect the selected GPU without opening a video or loading a model:
 
 ```sh
-"$VMAF_PREFIX/bin/bitovp-vmaf" --device-info --backend cuda
-"$VMAF_PREFIX/bin/bitovp-vmaf" --device-info --backend vulkan --vendor amd
+"$VMAF_PREFIX/bin/frame-fidelity" --device-info --backend cuda
+"$VMAF_PREFIX/bin/frame-fidelity" --device-info --backend vulkan --vendor amd
 ```
 
 The JSON identifies the GPU UUID, driver, source, and executable. It also reports
@@ -93,7 +96,7 @@ must not be interpreted as available memory.
 
 Repeat `--model id=path` to compute multiple models in the same pass. The eight
 supported standard/high-frame-rate models are installed under
-`share/bitovp-vmaf/model`. HDR models are outside this experimental scope.
+`share/frame-fidelity/model`. HDR models are outside this experimental scope.
 
 The JSON contains full-precision per-frame features and VMAF values, model and
 input hashes, a source/CPU-library build fingerprint, selected device, CPU parity, timing, and
@@ -107,7 +110,7 @@ pixel storage for 1080p, 10-bit comparisons, plus allocation and thread overhead
 Use process wall time to compare performance: decode, conversion, and extraction
 times can overlap.
 
-On Linux, the build also installs `bitovp-vmaf-supervisor` beside the scorer.
+On Linux, the build also installs `frame-fidelity-supervisor` beside the scorer.
 Its source and protocol must match the scorer. The device query reports
 `processSupervisor` and the companion's hash. VMAF workers can use the internal
 `--supervise` command mode to tie a direct native or FFmpeg subprocess to its
@@ -122,11 +125,11 @@ video or a VMAF model. It preserves original encoded dimensions and 8/10-bit
 precision and analyzes every decoded frame through EOF.
 
 ```sh
-"$VMAF_PREFIX/bin/bitovp-vmaf" --capabilities
-"$VMAF_PREFIX/bin/bitovp-vmaf" --metric cambi \
+"$VMAF_PREFIX/bin/frame-fidelity" --capabilities
+"$VMAF_PREFIX/bin/frame-fidelity" --metric cambi \
   --distorted encoded.mp4 --backend cuda --verify-cpu \
   --threads 4 --decode-threads 2 --output banding.json
-"$VMAF_PREFIX/bin/bitovp-vmaf" --metric cambi \
+"$VMAF_PREFIX/bin/frame-fidelity" --metric cambi \
   --distorted encoded.mp4 --backend vulkan --vendor amd --verify-cpu \
   --threads 4 --decode-threads 2 --output banding-amd.json
 ```
@@ -157,16 +160,24 @@ overlapping timing fails instead of publishing a partial result.
 
 The separate `CAMBI_NR` receipt records complete frame coverage, raw and CPU
 scores, resolved options, input/build/device identities, CPU parity, timing and
-resource counters. The existing VMAF receipt and version/device-info protocols
-are unchanged. `--capabilities` reports compiled modes/backends without claiming
-an available GPU. See [the standalone receipt contract](BANDING.md) for exact
-keys and failure behavior. Existing output files are never replaced.
+resource counters. The VMAF and CAMBI receipts retain the implementation
+identifier `bitovp-owned`. The `--capabilities` response keeps its
+`bitovp-native-capabilities` kind and lists the compiled modes and backends.
+It does not check GPU availability. See [the standalone receipt contract](BANDING.md)
+for exact keys and failure behavior. Existing output files are never replaced.
 
 ## Use from the bitovp worker
 
-Set `VMAF_NATIVE_PATH` to the built executable, `VMAF_MODEL_DIR` to the installed
-model directory, and `VMAF_SCORING_BACKEND` to `cuda` or `vulkan`. Restart the
-worker after changing its environment. CPU scoring remains the default.
+Set `VMAF_NATIVE_PATH` to `$VMAF_PREFIX/bin/frame-fidelity`,
+`VMAF_MODEL_DIR` to `$VMAF_PREFIX/share/frame-fidelity/model`, and
+`VMAF_SCORING_BACKEND` to `cuda` or `vulkan`. Restart the worker after changing
+its environment. CPU scoring remains the default.
+
+For an upgrade, install into a fresh prefix and deploy the worker that accepts
+`frame-fidelity` first. Keep the old installation intact for rollback. Switch
+the scorer, its matching supervisor and model directory together. The build
+receipt in `share/frame-fidelity/build.json` records both executable hashes
+on Linux.
 
 This first integration supports ordinary SDR, square-pixel VOD inputs. Unsupported
 timing, crop, color, or sampling settings produce an explicit error. Hardware
@@ -193,10 +204,10 @@ number of frames. The scorer checks absolute presentation timestamps within half
 an input clock tick, using ticks of at most one millisecond.
 
 ```sh
-"$VMAF_PREFIX/bin/bitovp-vmaf" --backend cuda --decode cuda --device 0 \
+"$VMAF_PREFIX/bin/frame-fidelity" --backend cuda --decode cuda --device 0 \
   --experiment-window --reference-start-frame 24 --frame-count 90 \
   --reference /absolute/reference.mp4 --distorted /absolute/encoded-window.mkv \
-  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/bitovp-vmaf/model/vmaf_v1.0.16_3d0h.json" \
+  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/frame-fidelity/model/vmaf_v1.0.16_3d0h.json" \
   --output experiment.json
 ```
 
@@ -225,9 +236,9 @@ are outside the resident decoder's scope.
 
 ```sh
 python3 native/vmaf-gpu/benchmark.py \
-  --binary "$VMAF_PREFIX/bin/bitovp-vmaf" \
+  --binary "$VMAF_PREFIX/bin/frame-fidelity" \
   --reference reference.mp4 --distorted encoded.mp4 \
-  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/bitovp-vmaf/model/vmaf_v1.0.16_3d0h.json" \
+  --model "vmaf_v1.0.16_3d0h=$VMAF_PREFIX/share/frame-fidelity/model/vmaf_v1.0.16_3d0h.json" \
   --output-dir ./vmaf-benchmark
 ```
 

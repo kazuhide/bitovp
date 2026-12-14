@@ -21,7 +21,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 namespace {
 using Word = unsigned;
 struct Parameters {

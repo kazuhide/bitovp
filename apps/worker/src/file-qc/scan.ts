@@ -38,6 +38,7 @@ export async function scanFileQcSignals(options: {
 	threads?: number;
 	captureTimeline?: boolean;
 	ffmpegPath?: string;
+	ffmpegVersion?: string;
 	supervisedRunner?: ProcessRunner;
 	signal?: AbortSignal;
 	onEvent?: (event: FileQcParserEvent) => void;
@@ -65,6 +66,7 @@ export async function scanFileQcSignals(options: {
 			},
 			rules: options.rules,
 			threads: options.threads,
+			ffmpegVersion: options.ffmpegVersion,
 			filterInstanceSuffix,
 		});
 		const fullVideo =

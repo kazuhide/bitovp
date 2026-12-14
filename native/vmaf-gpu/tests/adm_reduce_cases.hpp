@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace bitovp::gpu::adm_reduce_test {
+namespace frame_fidelity::gpu::adm_reduce_test {
 constexpr std::uint32_t guard = 0x5c19e3afu;
 struct Fixture {
     std::vector<std::uint32_t> words, expected;

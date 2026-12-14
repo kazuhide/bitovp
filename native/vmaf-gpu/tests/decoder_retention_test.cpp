@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-using namespace bitovp::gpu;
+using namespace frame_fidelity::gpu;
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);

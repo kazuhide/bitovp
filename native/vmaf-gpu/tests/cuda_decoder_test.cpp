@@ -23,10 +23,10 @@ extern "C" {
 #include <string>
 #include <vector>
 
-using bitovp::gpu::Decoder;
-using bitovp::gpu::Picture;
-using bitovp::gpu::PictureMemory;
-using bitovp::gpu::VideoInfo;
+using frame_fidelity::gpu::Decoder;
+using frame_fidelity::gpu::Picture;
+using frame_fidelity::gpu::PictureMemory;
+using frame_fidelity::gpu::VideoInfo;
 
 namespace {
 void require(bool condition, const std::string &message) {

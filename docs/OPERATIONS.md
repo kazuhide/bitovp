@@ -412,6 +412,11 @@ into the digest-pinned base image and parts of which are linked into the
 programs, and the Dockerfile frontend that line 1 names. The image build fails
 unless the result has libvmaf and SRT and scores with a pinned VMAF model.
 
+FFmpeg 9.1 enables [TLS peer verification](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/tls.h)
+by default. Before switching a feeder to this build, test RTMPS delivery
+against its configured endpoint. If the endpoint uses a private certificate
+authority, install that authority in the worker's trust store.
+
 [FFMPEG-BUILD.md](FFMPEG-BUILD.md) records this build: every source and
 command, what the logs of a build showed, the programs that came out, what was
 checked on them, what the build leaves out, and its known limits.
@@ -574,10 +579,18 @@ The Docker worker contains ffmpeg/ffprobe. A host worker needs `ffmpeg -version`
 and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
-It reports `-fileqc14-lgpl1` and includes `bitovp_active_area`. Install this
-build before updating a native worker. The development installer expects the
-pair under `/opt/bitovp/ffmpeg/bin` unless its integration settings override
-both paths. Check the elected GPU with [Local AVC](LOCAL-AVC.md).
+Both tools report `n9.1-0-g74e4393595-fileqc15-lgpl1`. Check that
+`ffmpeg -filters` lists `activeareadetect`. For HDR, run the
+[HDR proof](FFMPEG-BUILD.md#isolated-hdr-qc-runtime) against the same build.
+Stage the pair in a separate directory before updating a native worker.
+For a rolling upgrade from `n8.1.3-34-ga35157abb9-fileqc14-lgpl1`, deploy
+the compatible worker first. Only that previous build uses the legacy
+`bitovp_active_area` filter. Drain jobs before switching both executable
+paths and restarting the services. Run `node scripts/qualify-local-avc.mjs
+--check-runtime` in the service environment. For a rollback, restore the
+previous pair before reverting the worker. The development installer
+expects the pair under `/opt/bitovp/ffmpeg/bin` unless its integration settings
+override both paths. Check the selected GPU with [Local AVC](LOCAL-AVC.md).
 Compile `docker/file-qc-mediainfo.c` with its pinned MediaInfo library.
 The launcher requires Landlock ABI 3 or later.
 

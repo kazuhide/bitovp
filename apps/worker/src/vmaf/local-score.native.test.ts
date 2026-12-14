@@ -97,7 +97,7 @@ async function setup() {
 			if (args[0] === "--version")
 				return {
 					code: 0,
-					stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+					stdout: `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 					stderr: "",
 				};
 			// As the scorer does, it compares at the bit depth that it is told.
@@ -125,7 +125,7 @@ async function setup() {
 			},
 			ffmpegPath: "ffmpeg",
 			ffprobePath: "ffprobe",
-			nativePath: "bitovp-vmaf",
+			nativePath: "frame-fidelity",
 		},
 	};
 }
@@ -670,7 +670,7 @@ describe("owned native local scoring", () => {
 		const result = await runLocalVmafScore(h.deps, h.options, h.context);
 		expect(h.run).toHaveBeenCalledTimes(2);
 		const [binary, args, context] = fixtureValue(h.run.mock.calls, 1);
-		expect(binary).toBe("bitovp-vmaf");
+		expect(binary).toBe("frame-fidelity");
 		for (const token of [
 			"--reference",
 			h.options.referencePath,
@@ -813,8 +813,8 @@ describe("owned native local scoring", () => {
 			calibrationFrames: 2,
 		});
 		expect(h.run.mock.calls.map(([binary]) => binary)).toEqual([
-			"bitovp-vmaf",
-			"bitovp-vmaf",
+			"frame-fidelity",
+			"frame-fidelity",
 		]);
 		// The same two files as a measurement are refused.
 		const measured = await setup();
@@ -980,7 +980,7 @@ describe("owned native local scoring", () => {
 	it("takes no result from a scorer that compared at another bit depth or declared the encode to CAMBI", async () => {
 		const version = {
 			code: 0,
-			stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+			stdout: `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 			stderr: "",
 		};
 		const writes = (h: Awaited<ReturnType<typeof setup>>, receipt: unknown) =>
@@ -1014,20 +1014,20 @@ describe("owned native local scoring", () => {
 		// No CPU scoring in its place, and no log of scores.
 		for (const h of [other, earlier]) {
 			expect(h.run.mock.calls.map(([binary]) => binary)).toEqual([
-				"bitovp-vmaf",
-				"bitovp-vmaf",
+				"frame-fidelity",
+				"frame-fidelity",
 			]);
 			await expect(readFile(h.options.logPath, "utf8")).rejects.toThrow();
 		}
 	});
 	it("gives a failed run in the scorer's own words and starts no CPU scoring in its place", async () => {
 		const h = await setup();
-		const failsWith = (stderr: string) =>
+		const failsWith = (stderr: string, name = "frame-fidelity") =>
 			h.run.mockImplementation(async (_binary, args) =>
 				args[0] === "--version"
 					? {
 							code: 0,
-							stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+							stdout: `${name} 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 							stderr: "",
 						}
 					: { code: 1, stdout: "", stderr },
@@ -1036,12 +1036,12 @@ describe("owned native local scoring", () => {
 		// this run, with libvmaf's limits for 4:2:0 pictures, so nothing here puts
 		// a refusal of the scorer into other words.
 		for (const stderr of [
-			"bitovp-vmaf: input is too small or too large for official SpEED chroma blocks\n",
-			"bitovp-vmaf: invalid Vulkan CAMBI encoding geometry\n",
-			"bitovp-vmaf: CUDA error: out of memory\n",
+			"frame-fidelity: input is too small or too large for official SpEED chroma blocks\n",
+			"frame-fidelity: invalid Vulkan CAMBI encoding geometry\n",
+			"frame-fidelity: CUDA error: out of memory\n",
 			// Frames that the scorer's two decoders do not give alike are its
 			// own failure, and no property of the pair.
-			"bitovp-vmaf: CPU/NVDEC reference frame coverage differs\n",
+			"frame-fidelity: CPU/NVDEC reference frame coverage differs\n",
 		]) {
 			failsWith(stderr);
 			await expect(
@@ -1059,11 +1059,11 @@ describe("owned native local scoring", () => {
 		// against an encode that has it, and for a Matroska reference and encode
 		// that leave out the same frames.
 		for (const stderr of [
-			"bitovp-vmaf: Inputs must have the same known frame rate; conform them before comparison\n",
-			"bitovp-vmaf: Comparison presentation timestamps do not align\n",
-			"bitovp-vmaf: Comparison inputs have different frame counts\n",
-			"bitovp-vmaf: Comparison frame times do not follow the frame rate\n",
-			"[matroska,webm @ 0x55d0] Could not find codec parameters\nbitovp-vmaf: Comparison presentation timestamps do not align\n",
+			"frame-fidelity: Inputs must have the same known frame rate; conform them before comparison\n",
+			"frame-fidelity: Comparison presentation timestamps do not align\n",
+			"frame-fidelity: Comparison inputs have different frame counts\n",
+			"frame-fidelity: Comparison frame times do not follow the frame rate\n",
+			"[matroska,webm @ 0x55d0] Could not find codec parameters\nframe-fidelity: Comparison presentation timestamps do not align\n",
 		]) {
 			failsWith(stderr);
 			const refusal = await runLocalVmafScore(
@@ -1078,6 +1078,16 @@ describe("owned native local scoring", () => {
 				message: `NATIVE_SCORING_FAILED (1): ${stderr}`,
 			});
 		}
+		const legacyMessage =
+			"bitovp-vmaf: Comparison presentation timestamps do not align\n";
+		failsWith(legacyMessage, "bitovp-vmaf");
+		await expect(
+			runLocalVmafScore(h.deps, h.options, h.context),
+		).rejects.toBeInstanceOf(NativePairRefusal);
+		failsWith(legacyMessage);
+		await expect(
+			runLocalVmafScore(h.deps, h.options, h.context),
+		).rejects.toMatchObject({ name: "Error" });
 		// The sentence in another program's line is not the scorer's.
 		failsWith("ffmpeg: Comparison presentation timestamps do not align\n");
 		await expect(
@@ -1085,7 +1095,7 @@ describe("owned native local scoring", () => {
 		).rejects.toMatchObject({ name: "Error" });
 		// An encode that is smaller than CAMBI's range for a declared encode is
 		// started as every other: nothing of it is declared.
-		failsWith("bitovp-vmaf: CUDA error: out of memory\n");
+		failsWith("frame-fidelity: CUDA error: out of memory\n");
 		h.run.mockClear();
 		await expect(
 			runLocalVmafScore(
@@ -1101,11 +1111,11 @@ describe("owned native local scoring", () => {
 			),
 		).rejects.toMatchObject({
 			message:
-				"NATIVE_SCORING_FAILED (1): bitovp-vmaf: CUDA error: out of memory\n",
+				"NATIVE_SCORING_FAILED (1): frame-fidelity: CUDA error: out of memory\n",
 		});
 		expect(h.run.mock.calls.map(([binary]) => binary)).toEqual([
-			"bitovp-vmaf",
-			"bitovp-vmaf",
+			"frame-fidelity",
+			"frame-fidelity",
 		]);
 	});
 	it("names the scorer's refusals of a pair in the words of the scorer's source", async () => {
@@ -1127,7 +1137,7 @@ describe("owned native local scoring", () => {
 		for (const said of SCORER_PAIR_REFUSALS)
 			expect(source).toContain(`std::runtime_error("${said}")`);
 		// The scorer writes what it throws after its name.
-		expect(source).toContain('std::cerr << "bitovp-vmaf: " << error.what()');
+		expect(source).toContain('std::cerr << "frame-fidelity: " << error.what()');
 	});
 
 	it("fails a corrupt receipt without starting a CPU fallback", async () => {
@@ -1143,7 +1153,7 @@ describe("owned native local scoring", () => {
 			controller = new AbortController();
 		h.run.mockImplementationOnce(async () => ({
 			code: 0,
-			stdout: `bitovp-vmaf 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
+			stdout: `frame-fidelity 0.1 owned CUDA/Vulkan; official=${NATIVE_OFFICIAL_REVISION}; source=${source}\n`,
 			stderr: "",
 		}));
 		h.run.mockImplementationOnce(async (_binary, args) => {

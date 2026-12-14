@@ -19,7 +19,7 @@ describe("File QC FFmpeg command", () => {
 		expect(videoGraph).toContain(
 			"[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@v0=n=-60dB:d=2000ms:log_pts=1,nullsink",
 		);
-		expect(videoGraph).toContain("[vtap]bitovp_active_area@v0[vcrop]");
+		expect(videoGraph).toContain("[vtap]activeareadetect@v0[vcrop]");
 		expect(videoGraph).toContain(
 			"[vblack]tpad@v0=stop=1:stop_mode=add:color=white:stop_from_frame_duration=1,blackdetect@v0=d=0:pix_th=0.10:pic_th=0.98:log_pts=1,nullsink",
 		);
@@ -64,6 +64,28 @@ describe("File QC FFmpeg command", () => {
 			"null",
 			"-",
 		]);
+	});
+
+	it("uses the legacy filter only for the previously installed FFmpeg revision", () => {
+		const previous = "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+		const suffix = "01".repeat(16);
+		const graph = (ffmpegVersion: string) =>
+			buildFileQcCommand({
+				...BASE,
+				ffmpegVersion,
+				filterInstanceSuffix: suffix,
+			}).filterGraphs[0];
+		expect(graph(previous)).toContain(
+			`[vtap]bitovp_active_area@v0_${suffix}[vcrop]`,
+		);
+		for (const version of [
+			"n9.1-0-g74e4393595-fileqc15-lgpl1",
+			`${previous}-other`,
+		]) {
+			expect(graph(version)).toContain(
+				`[vtap]activeareadetect@v0_${suffix}[vcrop]`,
+			);
+		}
 	});
 
 	it("binds every named filter while preserving stream labels", () => {

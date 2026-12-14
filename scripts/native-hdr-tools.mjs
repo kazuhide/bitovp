@@ -34,7 +34,6 @@ export const HDR_CACHE_INPUTS = Object.freeze([
 	"LICENSE",
 	"docker/ffmpeg-file-qc.patch",
 	"docker/ffmpeg-active-area.patch",
-	"docker/ffmpeg-hdr-wrap.patch",
 	"docker/ffmpeg-hdr-colorimetry.patch",
 	"docker/hdr-ffmpeg-patches.sha256",
 	"docker/hdr-vmaf-models.sha256",
@@ -108,10 +107,7 @@ function pins(root) {
 		readFileSync(join(root, "docker/hdr-ffmpeg-patches.sha256"), "utf8"),
 		true,
 	);
-	assert.deepEqual([...patches.keys()].sort(), [
-		"ffmpeg-hdr-colorimetry.patch",
-		"ffmpeg-hdr-wrap.patch",
-	]);
+	assert.deepEqual([...patches.keys()], ["ffmpeg-hdr-colorimetry.patch"]);
 	for (const [name, expected] of patches)
 		assert.equal(
 			digest(readFileSync(join(root, "docker", name))),
@@ -408,7 +404,7 @@ export async function prepareHdr({
 				"-version",
 			]);
 			assert(
-				actual.startsWith(`${name} version ${version}-fileqc14-lgpl1 `),
+				actual.startsWith(`${name} version ${version}-fileqc15-lgpl1 `),
 				"HDR binary version differs from current sources",
 			);
 		}

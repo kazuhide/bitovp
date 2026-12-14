@@ -79,9 +79,9 @@ appendix is written in the same way.
 
 ## What is built and where
 
-The unified recipe writes `n8.1.3-34-ga35157abb9-fileqc14-lgpl1` to
-`VERSION`. The FFmpeg revision `a35157abb9` is 34 commits after `n8.1.3` on
-`release/8.1`. The suffix records the File QC patches for per-track audio
+The unified recipe pins FFmpeg release `n9.1` at `74e4393595` and writes
+`n9.1-0-g74e4393595-fileqc15-lgpl1` to `FF_VERSION`. The zero counts commits
+since the release tag. The File QC patches provide per-track audio
 evidence, exact video intervals and the independent active-picture estimator.
 During a transition to digital silence, subtracting the previous samples
 can leave a small negative running sum. In File QC mode, the EBU R128
@@ -89,16 +89,23 @@ filter recomputes a finite negative window power from the stored squared
 samples before converting to LUFS. Non-finite measurements still prevent
 a successful scan.
 
+With strict video inspection (`-err_detect explode`), MOV keeps the
+sample-table durations for reordered variable-rate video. FFmpeg 9.1 normally
+recomputes them from adjacent presentation timestamps. A Matroska video
+block without an explicit duration uses complete track ticks for its declared
+default duration. On a millisecond clock, 499.6 ms stays below a 500 ms
+threshold. Ordinary playback retains upstream rounding.
+
 If a container edit leaves the presented frame range unverified, File QC
 reports a measurement error and withholds observations for that track. A
 sample with an exact source end remains measurable when an edit covers it
 even if the movie clock rounds the edit duration.
 
 The main target builds nine stages. It compiles libvmaf once with zimg support
-and applies both HDR patches before the two File QC patches. Software AV1
-encoding remains available through SVT-AV1. Hardware AVC requires a compatible
-driver and a device accessible to the worker. A compiled encoder name alone
-cannot establish that a device can open the requested profile.
+and applies the HDR colour metadata patch before the two File QC patches.
+Software AV1 encoding remains available through SVT-AV1. Hardware AVC requires
+a compatible driver and a device accessible to the worker. A compiled encoder
+name alone cannot establish that a device can open the requested profile.
 
 | Stage | Starts from | What it adds |
 |---|---|---|
@@ -125,7 +132,7 @@ COPY --from=ffmpeg /share/licenses/ /usr/local/share/licenses/
 ### File QC active-picture estimation
 
 `docker/ffmpeg-active-area.patch` adds the MIT-licensed
-`bitovp_active_area` filter. Its estimator, sampling logic and synthetic
+`activeareadetect` filter. Its estimator, sampling logic and synthetic
 fixtures were written independently without consulting the GPL filter
 implementation. The FFmpeg wrapper uses the standard filter and frame
 interfaces. Full scans share one decode with the other measurements.
@@ -176,11 +183,19 @@ with representative assets on each deployment platform.
 
 ### Running the build
 
-Building the worker image runs these stages. This command builds the programs
-alone into a new directory:
+The standalone package is named `ffmpeg-quality-build`. This export target
+inherits the worker's `ffmpeg` stage and sets its image title. Both targets
+produce the same files. Existing installers can keep using `--target ffmpeg`.
+
+```dockerfile
+FROM ffmpeg AS ffmpeg-quality-build
+LABEL org.opencontainers.image.title="ffmpeg-quality-build"
+```
+
+To export the programs and licenses to a new directory, run
 
 ```bash
-docker build --file Dockerfile --target ffmpeg --output type=local,dest=<new directory> .
+docker build --file Dockerfile --target ffmpeg-quality-build --output type=local,dest=./ffmpeg-quality-build .
 ```
 
 The directory then holds `bin/ffmpeg`, `bin/ffprobe` and `share/licenses/`.
@@ -207,7 +222,7 @@ obtains this build").
 - The Debian package installation steps use the network. Compilation runs
   with `--network=none` and every `meson setup` uses `--wrap-mode=nodownload`.
   No compile step can fetch what is not pinned.
-- `SOURCE_DATE_EPOCH=1793770217` is 2026-11-04 05:30:17 UTC, the date of the
+- `SOURCE_DATE_EPOCH=1795114060` is 2026-11-19 18:47:40 UTC, the date of the
   pinned FFmpeg commit. OpenSSL and SVT-AV1 store their build time, and this
   value fixes it.
 - The base image is pinned by digest.
@@ -460,7 +475,7 @@ SHA-256 of each archive.
 | SVT-AV1 | commit `ad11d76a6c9cb05ec49d166cf20ec5d286715dc1` | `a27ef1d03167efd516682bf740d76c0bce70770c59ecc6d1cbb639daa5b3f2f2` | 11283471 |
 | dav1d | commit `b8b2d726b4b78a2fb174cb45baff441b5969672c` | `9c97302591bc60d51cc8583ac179fdebc661e45542b9c12fd41de585f2e67882` | 1755660 |
 | nv-codec-headers | commit `ced4f8eba3ba5dd431932cba17928f0dffdaeb2b` | `625ddd8f2a603699fdba101bebcde0e7a97bcc7b8a82ec7f45a7d06d61336597` | 84047 |
-| FFmpeg | commit `a35157abb96167fd7308edc92b55408d5bb084b0` | `0dd30eb8eca5370dc2dad5f9958d9d7221fa4e8a1d407fd06fbc305c15c9314e` | 16924021 |
+| FFmpeg | commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5` | `4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de` | 18036608 |
 
 All sixteen commit archives come from `codeload.github.com`. Meson and
 OpenSSL use their projects' GitHub releases.
@@ -484,12 +499,12 @@ OpenSSL use their projects' GitHub releases.
 | SVT-AV1 | `https://codeload.github.com/AOMediaCodec/SVT-AV1/tar.gz/ad11d76a6c9cb05ec49d166cf20ec5d286715dc1` |
 | dav1d | `https://codeload.github.com/videolan/dav1d/tar.gz/b8b2d726b4b78a2fb174cb45baff441b5969672c` |
 | nv-codec-headers | `https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/ced4f8eba3ba5dd431932cba17928f0dffdaeb2b` |
-| FFmpeg | `https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/a35157abb96167fd7308edc92b55408d5bb084b0` |
+| FFmpeg | `https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/74e4393595cf2b5857f0da925c4e0dd74ea306e5` |
 
-The version column records historical log output for the unchanged inputs.
-The zimg and libvmaf rows identify the inputs to the shared recipe.
+The version column shows historical log output for unchanged inputs. For
+zimg, libvmaf and FFmpeg it describes the current configuration.
 
-| Source | Branch or tag of the pin | Version in the build logs |
+| Source | Branch or tag of the pin | Configured or logged version |
 |---|---|---|
 | Meson | release tag `1.12.1` | 1.12.1 |
 | zlib | `develop` | 1.3.2.1-motley |
@@ -508,7 +523,7 @@ The zimg and libvmaf rows identify the inputs to the shared recipe.
 | SVT-AV1 | `main` | v4.3.0; the library is told to report `v4.3.0-gad11d76a6` |
 | dav1d | `master` | 1.5.4; the library is told to report `b8b2d72` |
 | nv-codec-headers | `sdk/13.0` | not printed |
-| FFmpeg | `release/8.1` | `n8.1.3-34-ga35157abb9` |
+| FFmpeg | release tag `n9.1` | `n9.1-0-g74e4393595-fileqc15-lgpl1` |
 
 The uses are those that the design note, `Dockerfile` and `docs/OPERATIONS.md`
 give. A licence is named where the shipped text or the security review names it;
@@ -546,17 +561,16 @@ relinking materials and third-party terms.
 
 `share/licenses/bitovp/LICENSE` contains the MIT terms for the independent
 active-area source. `share/licenses/ffmpeg/` contains `COPYING.LGPLv3`,
-`COPYING.GPLv3`, `LICENSE.md`, `config.mak` and the four applied patch files.
+`COPYING.GPLv3`, `LICENSE.md`, `config.mak` and the three applied patch files.
 The source and executable hashes serve different purposes. The values below
 identify patch inputs. Record fresh hashes for each architecture's exported
 programs when building for distribution.
 
 | Patch in application order | SHA-256 |
 |---|---|
-| `ffmpeg-hdr-wrap.patch` | `84ca00f17015d72dfd8b153c88a2f235c9707ae8a3b30bbfe75e37068babef79` |
-| `ffmpeg-hdr-colorimetry.patch` | `93971124ecd29e88da8960491281f317529be49a3be0effa5d3df053bc19b3e3` |
-| `ffmpeg-file-qc.patch` | `66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6` |
-| `ffmpeg-active-area.patch` | `7aff8c3965960ada7f619ea04275d43ee2ab72607b0b8f25b4a83a66a7a6a924` |
+| `ffmpeg-hdr-colorimetry.patch` | `885087d5856cedb1079358bdf241733ca50288bda27f94f389b5a8b1b0eb1c3e` |
+| `ffmpeg-file-qc.patch` | `5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2` |
+| `ffmpeg-active-area.patch` | `e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45` |
 
 ## Toolchain
 
@@ -664,7 +678,7 @@ The stage ends with the environment that every later step inherits, and with the
 working directory:
 
 ```dockerfile
-ENV SOURCE_DATE_EPOCH=1793770217 \
+ENV SOURCE_DATE_EPOCH=1795114060 \
   PKG_CONFIG_LIBDIR=/opt/ffbuild/lib/pkgconfig \
   CFLAGS="-I/opt/ffbuild/include -O2 -pipe -fPIC -DPIC -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fstack-clash-protection -pthread" \
   CXXFLAGS="-I/opt/ffbuild/include -O2 -pipe -fPIC -DPIC -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fstack-clash-protection -pthread" \
@@ -1579,30 +1593,28 @@ and writes the version suffix before configuration. A configuration failure
 prints the last 60 lines of `ffbuild/config.log`.
 
 ```dockerfile
-ARG FFMPEG_VER="n8.1.3-34-ga35157abb9"
-ARG FFMPEG_COMMIT="a35157abb96167fd7308edc92b55408d5bb084b0"
+ARG FFMPEG_VER="n9.1-0-g74e4393595"
+ARG FFMPEG_COMMIT="74e4393595cf2b5857f0da925c4e0dd74ea306e5"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
-ARG FFMPEG_FILE_QC_PATCH_SHA256="66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="5535086e82c2529dcc7f2d75956c5dbdd8a7343c97400441d2877bba61e8e5b2"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
-COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
 RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev libdrm-dev && rm -rf /var/lib/apt/lists/* \
   && cp /usr/lib/*/pkgconfig/libva.pc /usr/lib/*/pkgconfig/libva-drm.pc /usr/lib/*/pkgconfig/libdrm.pc /opt/ffbuild/lib/pkgconfig/
 RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
   && cd /src/ffmpeg \
-  && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
-ARG FFMPEG_ACTIVE_AREA_SHA256="7aff8c3965960ada7f619ea04275d43ee2ab72607b0b8f25b4a83a66a7a6a924"
+ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"
 RUN --network=none cd ffmpeg \
   && printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
   && printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-  && printf '%s-fileqc14-lgpl1\n' "$FFMPEG_VER" > VERSION \
+  && printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -1788,7 +1800,10 @@ of the summary.
 ### Make, install and checks
 
 ```dockerfile
-RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
+RUN --network=none cd ffmpeg \
+  && grep -qx 'HAVE_LIBVMAF_PICTURE_WRAP=yes' ffbuild/config.mak \
+  && grep -qx 'HAVE_LIBVMAF_PICTURE_CONVERT=yes' ffbuild/config.mak \
+  && make -j"$(nproc)" && make install \
   && mkdir -p /out/bin /out/share/licenses \
   && cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /out/bin/ \
   && cp -a /opt/ffbuild/share/licenses/. /out/share/licenses/ \
@@ -1799,6 +1814,7 @@ RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
   for tool in ffmpeg ffprobe; do \
+    /out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc15-lgpl1 "; \
     /out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
     ldd /out/bin/"$tool" > /tmp/linkage; \
     ! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -1806,7 +1822,7 @@ RUN --network=none set -eu; \
   /out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
   /out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
   for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
-  for filter in bitovp_active_area libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+  for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
   ! grep -Ew 'libx26[45]|cropdetect' /tmp/encoders /tmp/filters || exit 1
 ```
 
@@ -2309,7 +2325,7 @@ The section "Verification record" holds the later comparison on a real GPU.
 ## Verification record
 
 The current shared build checks both programs' licence output and linkage.
-It requires `h264_nvenc`, `h264_vaapi`, `bitovp_active_area`, `libvmaf` and
+It requires `h264_nvenc`, `h264_vaapi`, `activeareadetect`, `libvmaf` and
 `zscale` and rejects the external x264 and x265 encoders and GPL crop
 detection. The checks establish compiled capabilities. Hardware execution
 also requires a run on a host with a supported driver and device.
@@ -2325,7 +2341,7 @@ look for libvmaf and SRT in the configuration and for the `libvmaf` filter:
 ```dockerfile
   && /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
   && /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
-  && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' bitovp_active_area ' \
+  && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' activeareadetect ' \
   && /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
   && /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \
   && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' \
@@ -3031,7 +3047,7 @@ seven encodes above, and a reference of 1920x1080 with encodes of 640x360 to
 
 The scorer ended a refusal with status 1 and one line, which names no limit:
 
-| Line after `bitovp-vmaf: ` | Refusals | What was too small |
+| Line after the scorer name and colon | Refusals | What was too small |
 |---|---|---|
 | `input is too small or too large for official SpEED chroma blocks` | 20 | the pictures, for SpEED |
 | `invalid Vulkan CAMBI encoding geometry` | 11 | the pictures or the encode: both sides below 216 |
@@ -3114,7 +3130,7 @@ same two files, both with four libvmaf threads:
 ffmpeg -threads 2 -i <encode> -threads 2 -i <reference> -filter_complex \
   "[0:v]scale=<W>:<H>:flags=bicubic,fps=24,settb=AVTB,setpts=N/FRAME_RATE/TB[dist];[1:v]settb=AVTB,setpts=N/FRAME_RATE/TB[ref];[dist][ref]libvmaf=model=path=<model>:log_path=<log>:log_fmt=json:n_threads=4[out]" \
   -map "[out]" -f null -
-bitovp-vmaf --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
+frame-fidelity --reference <reference> --distorted <encode> --model <id>=<model> --output <receipt> \
   --backend cpu --bit-depth <8 or 10> --width <W> --height <H> --threads 4 --decode-threads 2
 ```
 
@@ -4357,14 +4373,10 @@ and the same measurement may pass when it is started again.
   Fontconfig inside FFmpeg is 2.18.3: it writes `.cache-12` files and reads the
   versions 9 to 12, so FFmpeg scans the font directories itself. The earlier
   build behaved in the same way.
-- An RTMPS push does not verify the server's certificate. FFmpeg verifies a TLS
-  certificate only when it is asked to: `TLS_VERIFY_DEFAULT` is 0 while the
-  major version of libavformat is below 63, and it is 62. The product's feeder
-  does not ask. The push is encrypted, but the server is not authenticated. The
-  earlier build behaved in the same way. The security review found that
-  verification works when it is requested: with `-tls_verify 1` FFmpeg finds the
-  trust store of the image in `/etc/ssl/certs`. The feeder does not pass that
-  option; passing it would be a change to the feeder, not to this build.
+- The historical 8.1 build used libavformat 62 and required an explicit
+  request to verify the peer certificate for RTMPS. The 9.1 build uses
+  libavformat 63, whose [TLS options](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavformat/tls.h)
+  enable verification by default. Check private CA trust before migration.
 - Outside the image, the programs need a host with glibc 2.36 or newer (see
   "Result").
 - Two inputs are not pinned: Debian's compiler and build tools, and the
@@ -4524,9 +4536,8 @@ What the records state about this:
    `--long` keeps the number of commits and the revision in the name of a
    commit that is itself a tag. The build checks only that `FFMPEG_VER` ends
    with the first ten characters of the revision. For the pinned commit the
-   command prints `n8.1.3-34-ga35157abb9`; for the commit of the tag `n8.1.3`
-   it prints `n8.1.3-0-g1041abdc96`, where `git describe --tags` prints
-   `n8.1.3` alone.
+   command prints `n9.1-0-g74e4393595`. Without `--long`, the same commit
+   prints as `n9.1`.
 4. With a new FreeType commit, take the dlg revision that it records for
    `subprojects/dlg`. With a newer FFmpeg release, check which branch of the
    NVIDIA headers that release needs.
@@ -5144,11 +5155,13 @@ copies of `ffmpeg` and `ffprobe` from the same build. The HDR stage only
 installs runtime dependencies, verifies the four model files, runs
 `docker/hdr-build-proof.sh` and exports the results.
 
-The HDR patches are backports of upstream FFmpeg commits
-`179d08349347e00b2a24593cfa8b3cbbde2a6cfb` and
-`58584087cfc34a6b0894886b23e3d912ca4568f2`. Their configure hunk context
-was adapted for release/8.1. The main build verifies the backport bytes
-with `docker/hdr-ffmpeg-patches.sha256`.
+FFmpeg 9.1 includes [picture wrapping](https://github.com/FFmpeg/FFmpeg/commit/179d08349347e00b2a24593cfa8b3cbbde2a6cfb).
+The only HDR backport is the upstream [frame colour metadata change](https://github.com/FFmpeg/FFmpeg/commit/58584087cfc34a6b0894886b23e3d912ca4568f2).
+It passes range, primaries, transfer characteristics and matrix coefficients
+to libvmaf. The shared build checks the unmodified patch against
+`docker/hdr-ffmpeg-patches.sha256` and requires both
+`HAVE_LIBVMAF_PICTURE_WRAP=yes` and `HAVE_LIBVMAF_PICTURE_CONVERT=yes`
+in `ffbuild/config.mak` before compiling FFmpeg.
 
 For the native export, `scripts/native-hdr-tools.mjs` checks the cached
 files and model pins and reruns the HDR proof in a temporary directory.

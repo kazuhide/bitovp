@@ -27,7 +27,7 @@ extern "C" {
 #include <sys/resource.h>
 #include <unistd.h>
 
-namespace bitovp::gpu {
+namespace frame_fidelity::gpu {
 namespace {
 using Clock = std::chrono::steady_clock;
 using protocol::quoted;

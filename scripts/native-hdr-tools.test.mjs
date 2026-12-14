@@ -35,7 +35,7 @@ const models = [
 	"hdr_vmaf_v1.1.8_hfr_3d0h_2160.json",
 	"hdr_vmaf_v1.1.8_hfr_1d5h_2160.json",
 ].sort();
-const version = "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
+const version = "n9.1-0-g74e4393595-fileqc15-lgpl1";
 
 function fixture() {
 	const directory = realpathSync(
@@ -49,20 +49,16 @@ function fixture() {
 	}
 	writeFileSync(
 		join(root, "Dockerfile"),
-		'ARG FFMPEG_VER="n8.1.3-34-ga35157abb9"\n',
+		'ARG FFMPEG_VER="n9.1-0-g74e4393595"\n',
 	);
 	writeFileSync(
 		join(root, "docker/hdr-vmaf-models.sha256"),
 		models.map((name) => `${hash(name)}  ${name}\n`).join(""),
 	);
+	const patch = "ffmpeg-hdr-colorimetry.patch";
 	writeFileSync(
 		join(root, "docker/hdr-ffmpeg-patches.sha256"),
-		["ffmpeg-hdr-wrap.patch", "ffmpeg-hdr-colorimetry.patch"]
-			.map(
-				(name) =>
-					`${hash(readFileSync(join(root, "docker", name)))}  ${name}\n`,
-			)
-			.join(""),
+		`${hash(readFileSync(join(root, "docker", patch)))}  ${patch}\n`,
 	);
 	const calls = [];
 	const notes = [];
@@ -369,22 +365,34 @@ test("an input change causes a new build; abandoned partial entries are never re
 	}
 });
 
-test("wrong binary version and source patch mismatch fail before the fresh proof", async () => {
-	for (const variant of ["version", "patch"]) {
+test("an unverified colorimetry patch fails before the build", async () => {
+	const f = fixture();
+	try {
+		writeFileSync(
+			join(f.root, "docker/ffmpeg-hdr-colorimetry.patch"),
+			"unverified-patch",
+		);
+		await assert.rejects(f.run("bad"), /HDR patch checksum differs/);
+		assert.equal(f.calls.length, 0);
+		assert(!existsSync(join(f.directory, "bad")));
+		assert(!existsSync(f.cache));
+	} finally {
+		f.dispose();
+	}
+});
+
+test("a wrong version of either binary fails before the fresh proof", async () => {
+	for (const name of ["ffmpeg", "ffprobe"]) {
 		const f = fixture();
 		try {
-			if (variant === "patch")
-				writeFileSync(
-					join(f.root, "docker/ffmpeg-hdr-wrap.patch"),
-					"unverified-patch",
-				);
 			await assert.rejects(
 				f.run("bad", {
 					execute: (binary, args, options) =>
-						binary.endsWith("ffmpeg-hdr")
-							? Promise.resolve("ffmpeg version old Copyright")
+						binary.endsWith(`${name}-hdr`)
+							? Promise.resolve(`${name} version old Copyright`)
 							: f.execute(binary, args, options),
 				}),
+				/HDR binary version differs/,
 			);
 			assert.equal(f.calls.filter((call) => call.binary === "sh").length, 0);
 			assert(!existsSync(join(f.directory, "bad")));

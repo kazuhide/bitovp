@@ -1,46 +1,40 @@
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -208,6 +208,7 @@
- OBJS-$(CONFIG_BENCH_FILTER)                  += f_bench.o
- OBJS-$(CONFIG_BILATERAL_FILTER)              += vf_bilateral.o
- OBJS-$(CONFIG_BILATERAL_CUDA_FILTER)         += vf_bilateral_cuda.o vf_bilateral_cuda.ptx.o
-+OBJS-$(CONFIG_BITOVP_ACTIVE_AREA_FILTER)     += vf_bitovp_active_area.o
- OBJS-$(CONFIG_BITPLANENOISE_FILTER)          += vf_bitplanenoise.o
- OBJS-$(CONFIG_BLACKDETECT_FILTER)            += vf_blackdetect.o
- OBJS-$(CONFIG_BLACKDETECT_VULKAN_FILTER)     += vf_blackdetect_vulkan.o
+@@ -195,3 +195,4 @@
++OBJS-$(CONFIG_ACTIVEAREADETECT_FILTER)       += vf_activeareadetect.o
+ OBJS-$(CONFIG_ADDROI_FILTER)                 += vf_addroi.o
+ OBJS-$(CONFIG_ALPHAEXTRACT_FILTER)           += vf_extractplanes.o
+ OBJS-$(CONFIG_ALPHAMERGE_FILTER)             += vf_alphamerge.o framesync.o
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -191,6 +191,7 @@
- extern const FFFilter ff_vf_bench;
- extern const FFFilter ff_vf_bilateral;
- extern const FFFilter ff_vf_bilateral_cuda;
-+extern const FFFilter ff_vf_bitovp_active_area;
- extern const FFFilter ff_vf_bitplanenoise;
- extern const FFFilter ff_vf_blackdetect;
- extern const FFFilter ff_vf_blackdetect_vulkan;
+@@ -180,3 +180,4 @@
++extern const FFFilter ff_vf_activeareadetect;
+ extern const FFFilter ff_vf_addroi;
+ extern const FFFilter ff_vf_alphaextract;
+ extern const FFFilter ff_vf_alphamerge;
 --- /dev/null
-+++ b/libavfilter/bitovp_active_area.h
++++ b/libavfilter/activeareadetect.h
 @@ -0,0 +1,71 @@
 +/* SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Kazuhide Yamamoto
 + *
-+ * Independent active-picture estimator for bitovp. Coordinates use the
++ * Independent active-picture estimator. Coordinates use the
 + * decoded raster, before any display scaling or pixel-aspect adjustment.
 + */
-+#ifndef BITOVP_ACTIVE_AREA_H
-+#define BITOVP_ACTIVE_AREA_H
++#ifndef AVFILTER_ACTIVEAREADETECT_H
++#define AVFILTER_ACTIVEAREADETECT_H
 +
 +#include <stddef.h>
 +#include <stdint.h>
 +
-+typedef struct BitovpArea {
++typedef struct ActivePictureBounds {
 +    int x, y, w, h;
-+} BitovpArea;
++} ActivePictureBounds;
 +
 +/* Count supported scan lines in pairs to ignore isolated bright lines.
 + * Round a detected interval inward to an even length without moving the
 + * leading edge. A frame with too little evidence has no rectangle. */
-+static int bitovp_extent(const int *hits, int length, int across, int *start)
++static int measure_axis_extent(const int *hits, int length, int across, int *start)
 +{
 +    const int needed = (across - 1) / 8 + 1;
 +    int first = -1, last = -1;
@@ -61,9 +55,9 @@
 +/* Caller supplies w + h zeroed counters and a validated planar luma view.
 + * Work at native precision. The cutoff is exactly 24/255 of the code space,
 + * with no implicit conversion of range or transfer characteristics. */
-+static int bitovp_measure(const uint8_t *data, ptrdiff_t stride,
++static int measure_active_area(const uint8_t *data, ptrdiff_t stride,
 +                          int w, int h, int depth, int be,
-+                          int *counts, BitovpArea *area)
++                          int *counts, ActivePictureBounds *area)
 +{
 +    const unsigned cutoff = 24u * ((1u << depth) - 1) / 255u;
 +    int *rows = counts + w;
@@ -86,14 +80,14 @@
 +        }
 +    }
 +
-+    area->w = bitovp_extent(counts, w, h, &area->x);
-+    area->h = bitovp_extent(rows, h, w, &area->y);
++    area->w = measure_axis_extent(counts, w, h, &area->x);
++    area->h = measure_axis_extent(rows, h, w, &area->y);
 +    return area->w && area->h;
 +}
 +
 +#endif
 --- /dev/null
-+++ b/libavfilter/vf_bitovp_active_area.c
++++ b/libavfilter/vf_activeareadetect.c
 @@ -0,0 +1,102 @@
 +/* SPDX-License-Identifier: MIT
 + * Copyright (c) 2026 Kazuhide Yamamoto
@@ -105,7 +99,7 @@
 +#include "libavutil/internal.h"
 +#include "libavutil/mem.h"
 +#include "libavutil/pixdesc.h"
-+#include "bitovp_active_area.h"
++#include "activeareadetect.h"
 +#include "filters.h"
 +#include "video.h"
 +
@@ -143,7 +137,7 @@
 +    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
 +    const int w = frame->width, h = frame->height;
 +    const int64_t pts = frame->pts;
-+    BitovpArea area;
++    ActivePictureBounds area;
 +    int *counts;
 +    int found;
 +
@@ -172,7 +166,7 @@
 +        av_frame_free(&frame);
 +        return AVERROR(ENOMEM);
 +    }
-+    found = bitovp_measure(frame->data[0], frame->linesize[0], w, h,
++    found = measure_active_area(frame->data[0], frame->linesize[0], w, h,
 +                           desc->comp[0].depth, desc->flags & AV_PIX_FMT_FLAG_BE,
 +                           counts, &area);
 +    av_free(counts);
@@ -190,9 +184,9 @@
 +    { .name = "default", .type = AVMEDIA_TYPE_VIDEO, .filter_frame = sample_frame },
 +};
 +
-+const FFFilter ff_vf_bitovp_active_area = {
-+    .p.name = "bitovp_active_area",
-+    .p.description = NULL_IF_CONFIG_SMALL("Sample active-picture bounds for bitovp File QC."),
++const FFFilter ff_vf_activeareadetect = {
++    .p.name = "activeareadetect",
++    .p.description = NULL_IF_CONFIG_SMALL("Sample active-picture bounds."),
 +    .priv_size = sizeof(ActiveAreaContext),
 +    FILTER_INPUTS(inputs),
 +    FILTER_OUTPUTS(ff_video_default_filterpad),

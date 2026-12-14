@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-int bitovp_oracle_load_model_bytes(VmafModel **model, VmafModelConfig *config,
+int frame_fidelity_oracle_load_model_bytes(VmafModel **model, VmafModelConfig *config,
                                   const char *bytes, size_t size)
 {
     if (size > INT_MAX) return -EOVERFLOW;
@@ -58,7 +58,7 @@ static int validate_value(const VmafOption *option, const char *value)
 
 static int describe(VmafFeatureExtractor *extractor, VmafDictionary *dictionary,
                     const char *required,
-                    const struct BitovpOracleDescriptionCallbacks *callbacks,
+                    const struct FrameFidelityOracleDescriptionCallbacks *callbacks,
                     void *cookie)
 {
     if (!extractor || !extractor->provided_features) return -EINVAL;
@@ -88,22 +88,22 @@ static int describe(VmafFeatureExtractor *extractor, VmafDictionary *dictionary,
     if (context->fex->options) {
         for (const VmafOption *option = context->fex->options; option->name; ++option) {
             const void *data = (const uint8_t *)context->fex->priv + option->offset;
-            struct BitovpOracleOption value = {0};
+            struct FrameFidelityOracleOption value = {0};
             switch (option->type) {
             case VMAF_OPT_TYPE_BOOL:
-                value.type = BITOVP_ORACLE_BOOL;
+                value.type = FRAME_FIDELITY_ORACLE_BOOL;
                 value.integer_value = *(const bool *)data;
                 break;
             case VMAF_OPT_TYPE_INT:
-                value.type = BITOVP_ORACLE_INT;
+                value.type = FRAME_FIDELITY_ORACLE_INT;
                 value.integer_value = *(const int *)data;
                 break;
             case VMAF_OPT_TYPE_DOUBLE:
-                value.type = BITOVP_ORACLE_DOUBLE;
+                value.type = FRAME_FIDELITY_ORACLE_DOUBLE;
                 value.double_value = *(const double *)data;
                 break;
             case VMAF_OPT_TYPE_STRING:
-                value.type = BITOVP_ORACLE_STRING;
+                value.type = FRAME_FIDELITY_ORACLE_STRING;
                 value.string_value = *(const char *const *)data;
                 break;
             }
@@ -129,13 +129,13 @@ done:
     return err;
 }
 
-int bitovp_oracle_model_requires_conversion(const VmafModel *model)
+int frame_fidelity_oracle_model_requires_conversion(const VmafModel *model)
 {
     return model ? model->conversion_target.enabled : -EINVAL;
 }
 
-int bitovp_oracle_describe_model(VmafModel *model,
-    const struct BitovpOracleDescriptionCallbacks *callbacks, void *cookie)
+int frame_fidelity_oracle_describe_model(VmafModel *model,
+    const struct FrameFidelityOracleDescriptionCallbacks *callbacks, void *cookie)
 {
     if (!model || !callbacks || !callbacks->begin || !callbacks->option ||
         !callbacks->feature || !callbacks->end) return -EINVAL;
@@ -149,16 +149,16 @@ int bitovp_oracle_describe_model(VmafModel *model,
     return 0;
 }
 
-int bitovp_oracle_describe_psnr(
-    const struct BitovpOracleDescriptionCallbacks *callbacks, void *cookie)
+int frame_fidelity_oracle_describe_psnr(
+    const struct FrameFidelityOracleDescriptionCallbacks *callbacks, void *cookie)
 {
     return describe(vmaf_get_feature_extractor_by_name("psnr"), NULL, NULL,
                      callbacks, cookie);
 }
 
-int bitovp_oracle_describe_feature(const char *extractor_name,
-    const struct BitovpOracleKeyValue *options, size_t option_count,
-    const struct BitovpOracleDescriptionCallbacks *callbacks, void *cookie)
+int frame_fidelity_oracle_describe_feature(const char *extractor_name,
+    const struct FrameFidelityOracleKeyValue *options, size_t option_count,
+    const struct FrameFidelityOracleDescriptionCallbacks *callbacks, void *cookie)
 {
     if (!extractor_name || (!options && option_count) || !callbacks ||
         !callbacks->begin || !callbacks->option || !callbacks->feature || !callbacks->end)
@@ -179,8 +179,8 @@ done:
     return err;
 }
 
-int bitovp_oracle_override_model(VmafModel *model, const char *extractor_name,
-    const struct BitovpOracleKeyValue *options, size_t option_count)
+int frame_fidelity_oracle_override_model(VmafModel *model, const char *extractor_name,
+    const struct FrameFidelityOracleKeyValue *options, size_t option_count)
 {
     if (!model || !extractor_name || (!options && option_count)) return -EINVAL;
     VmafFeatureExtractor *extractor = NULL;

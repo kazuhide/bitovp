@@ -1653,6 +1653,120 @@ describe("work order evidence in the mounted page", () => {
 		screen.getByRole("button", { name: /Queue all eligible orders/ });
 
 	it.each([
+		"refused",
+		"blocked storage",
+		"unknown",
+		"refused first",
+	] as const)("holds a delayed acceptance while the same row has a revised launch (%s)", async (mode) => {
+		const key = await workOrderRowKey(seed, "A");
+		let accept!: (job: { id: string }) => void;
+		const original = new Promise<{ id: string }>((resolve) => {
+			accept = resolve;
+		});
+		let decline!: (error: Error) => void;
+		const revision = new Promise<never>((_, reject) => {
+			decline = reject;
+		});
+		const queue = vi
+			.fn()
+			.mockImplementationOnce(() => original)
+			.mockImplementationOnce(() => revision)
+			.mockResolvedValue({ id: secondJob });
+		const lookup = vi
+			.fn()
+			.mockRejectedValueOnce(missing())
+			.mockResolvedValue({ id: firstJob });
+		let published = false;
+		network({
+			queue,
+			lookup,
+			preview: vi
+				.fn()
+				.mockReturnValueOnce(twoRows(oldDigest))
+				.mockReturnValue(twoRows(newDigest)),
+			openBatch: () => ({
+				seed,
+				rows: published
+					? { [key]: { requestSha256: oldDigest, resourceId: firstJob } }
+					: {},
+			}),
+		});
+		const first = form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		fireEvent.click(forRow("A").getByRole("button"));
+		await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+		first.unmount();
+		sessionStorage.clear();
+		form();
+		fireEvent.change(documentField(), { target: { value: alpha } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		fireEvent.click(forRow("A").getByRole("button"));
+		await waitFor(() => expect(queue).toHaveBeenCalledTimes(2));
+		expect(queue.mock.calls.map(([request]) => request.submit)).toEqual([
+			{ id: "A", digest: oldDigest },
+			{ id: "A", digest: newDigest },
+		]);
+		const refuse = () =>
+			act(async () => {
+				decline(
+					mode === "unknown"
+						? new Error("Lost response")
+						: new ApiError(409, "Changed", {
+								code: "WORK_ORDER_PREVIEW_CHANGED",
+							}),
+				);
+				await revision.catch(() => {});
+			});
+		const blocked =
+			mode === "blocked storage"
+				? vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+						throw new Error("Read unavailable");
+					})
+				: undefined;
+		try {
+			if (mode === "refused first") await refuse();
+			await act(async () => {
+				accept({ id: firstJob });
+				await original;
+			});
+			if (mode !== "refused first") await refuse();
+		} finally {
+			blocked?.mockRestore();
+		}
+		await screen.findByRole("alert");
+		const held = () => {
+			expect(forRow("A").queryByRole("link")).toBeNull();
+			expect(forRow("A").getByRole("button")).toBeDisabled();
+			expect(forRow("B").getByRole("button")).toBeDisabled();
+			expect(bulk()).toBeDisabled();
+			expect(queue).toHaveBeenCalledTimes(2);
+		};
+		held();
+		sessionStorage.clear();
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		held();
+		expect(lookup).not.toHaveBeenCalled();
+		published = true;
+		await previewButton();
+		expect(
+			await screen.findByRole("link", { name: intakeCopy("en").inspectFailed }),
+		).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+		expect(forRow("B").getByRole("button")).toBeDisabled();
+		await previewButton();
+		await screen.findByRole("link", { name: intakeCopy("en").queued });
+		expect(lookup).toHaveBeenCalledTimes(2);
+		for (const [headers] of lookup.mock.calls)
+			expect(headers.get(CREATE_REQUEST_DIGEST_HEADER)).toBe(oldDigest);
+		fireEvent.click(forRow("B").getByRole("button"));
+		await forRow("B").findByRole("link");
+		expect(queue).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([
 		"retry",
 		"digest changed",
 		"status unavailable",

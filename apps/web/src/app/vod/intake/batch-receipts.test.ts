@@ -1585,3 +1585,58 @@ it.each([
 	expect(result.get(sibling)).toEqual({ status: "quarantined" });
 	expect(apiFetch).not.toHaveBeenCalled();
 });
+
+it.each([
+	"original",
+	"revised",
+	"no proof",
+] as const)("holds a different plan's acceptance through refusal and a failed registration with %s tab evidence", async (mode) => {
+	const { tab, request, key, id, digest, settle, rejection } =
+		await delayedReply();
+	const original = tab.bytes;
+	tab.bytes = null;
+	const memory: WorkOrderMemory = new Map();
+	const unsubscribe = observeWorkOrderSettlements(memory, {
+		refresh: vi.fn(),
+		revoke: vi.fn(),
+	});
+	try {
+		vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+		const review = await openWorkOrderBatch(
+			input,
+			{ ...authority, memory },
+			tab,
+		);
+		const entries = await review.recover();
+		let revised: string | null = null;
+		vi.mocked(apiFetch).mockImplementationOnce(async () => {
+			revised = tab.bytes;
+			await settle(true);
+			throw rejection;
+		});
+		await expect(review.submit(request, "A", "f".repeat(64))).rejects.toBe(
+			rejection,
+		);
+		expect(review.reconcile(entries).get(key)).toEqual({
+			status: "quarantined",
+		});
+		vi.mocked(apiFetch).mockClear();
+		await expect(review.submit(request, "B", digest)).rejects.toMatchObject({
+			details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+		});
+		expect(apiFetch).not.toHaveBeenCalled();
+		tab.bytes =
+			mode === "original" ? original : mode === "revised" ? revised : null;
+		const onKnownJobs = vi.fn();
+		vi.mocked(apiFetch).mockRejectedValueOnce(new ApiError(503, "Offline"));
+		await expect(
+			openWorkOrderBatch(input, { ...authority, memory, onKnownJobs }, tab),
+		).rejects.toMatchObject({ status: 503 });
+		expect(onKnownJobs).toHaveBeenLastCalledWith(
+			mode === "original" ? [id] : [],
+		);
+		expect(apiFetch).toHaveBeenCalledOnce();
+	} finally {
+		unsubscribe();
+	}
+});

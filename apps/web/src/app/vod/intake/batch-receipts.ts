@@ -300,7 +300,8 @@ export async function openWorkOrderBatch(
 		if (suspended(memory, batch)) return;
 		const ids = new Set<string>();
 		for (const [key, row] of Object.entries(batch.rows))
-			if (row.resourceId && !batch.gone.has(key)) ids.add(row.resourceId);
+			if (row.resourceId && !batch.gone.has(key) && !batch.unverified[key])
+				ids.add(row.resourceId);
 		onKnownJobs?.([...ids]);
 	}
 
@@ -556,7 +557,13 @@ export async function openWorkOrderBatch(
 	) {
 		if (!row || copy.gone.has(key)) return;
 		const bound = copy.rows[key];
-		if (bound) {
+		// An older plan can win admission while this form submits a
+		// revision. Its job must survive even if the revision is refused,
+		// without becoming the revision's job or authorizing a sibling.
+		if (
+			bound &&
+			(!row.resourceId || bound.requestSha256 === row.requestSha256)
+		) {
 			if (
 				bound.requestSha256 === row.requestSha256 &&
 				!bound.resourceId &&
@@ -566,7 +573,8 @@ export async function openWorkOrderBatch(
 			return;
 		}
 		const held = copy.unverified[key];
-		if (!held) copy.unverified[key] = { ...row };
+		if (!held || (!held.resourceId && row.resourceId))
+			copy.unverified[key] = { ...row };
 		else if (held.requestSha256 === row.requestSha256 && !held.resourceId)
 			copy.unverified[key] = mergeSeal(held, row);
 		trimRetired({ seed, rows: copy.unverified }, key, copy.retired);
@@ -636,7 +644,7 @@ export async function openWorkOrderBatch(
 		// Only negative evidence depends on a single local attempt ID.
 		for (const copy of mountedCopies()) {
 			const issued = copy.rows[key];
-			if (!issued && copy !== evidence)
+			if (issued?.requestSha256 !== requestSha256 && copy !== evidence)
 				holdUnverified(copy, key, {
 					requestSha256,
 					resourceId: receipt.resourceId,

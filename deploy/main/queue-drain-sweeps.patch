@@ -1,0 +1,12 @@
+--- queue-drain-inbox.mjs
++++ queue-drain-sweeps.mjs
+@@ -148,4 +148,9 @@
+         return;
+       }
++      if (key.startsWith('bitovp:sweep:v1:')) {
++        typeIs(kind, 'string');
++        need(await isIdleSweep(redis, key), 'QUEUE_RESOURCE_OWNERS');
++        return;
++      }
+       // The standard Worker publishes this control-plane registration. The
+       // separate BullMQ and reservation checks still prove no QC work is active.

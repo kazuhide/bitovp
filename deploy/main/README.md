@@ -231,6 +231,37 @@ these jobs and any File QC publication to settle when the corresponding
 migrations are recorded. The initial [File QC upgrade](../../docs/DATABASE-UPGRADES.md#upgrade-file-qc-on-native-linux)
 requires coordinated maintenance.
 
+### Recognize idle tenant sweeps
+
+The Worker keeps a short-lived Redis entry after a periodic tenant sweep
+finishes. An entry may outlive the Worker. Prepare the following additional
+scanner in the same offline directory before deploying or retiring a Worker
+that uses the sweep coordinator.
+
+```sh
+set -eu
+test ! -e queue-drain-sweeps.mjs
+printf '%s  %s\n' 7b79e22bb62b3c5189427ace694ca3beb6f5ab6081d042206c65610ba0641b46 queue-drain-inbox.mjs | sha256sum -c -
+patch --batch -F 0 -o queue-drain-sweeps.mjs queue-drain-inbox.mjs "$source/deploy/main/queue-drain-sweeps.patch"
+cat "$source/deploy/main/sweep-cooldown.mjs" >> queue-drain-sweeps.mjs
+printf '%s  %s\n' e5d7cdc744c1d83f90a930af9d0d8f80269a137798af1c68e4fd2caae22e893f queue-drain-sweeps.mjs | sha256sum -c -
+```
+
+While activation is paused, install this third file with the same ownership
+and mode as the inbox scanner. Keep both earlier files in place. Install the
+matching updater and verify the protected files on both upgrade and rollback.
+The updater checks all installed digests and uses the newest scanner in both
+directions. Without this extension, sweep records defer deployment.
+
+Only the seven named sweeps in [the cooldown check](./sweep-cooldown.mjs)
+qualify. The scanner checks the organization UUID and reads the type, value
+and remaining lifetime together. Only a string equal to `idle` with positive
+time left within the sweep's limit is passive. An owner, an expired or
+unrecognized record, or an incomplete read defers deployment. Retry once
+the sweep settles. Preserve the records and all normal database and queue
+checks. If the [coordinator](../../apps/worker/src/tenant/sweep-coordinator.ts)
+or its callers change, recheck these limits and the scanner digest.
+
 ### Historical Live airings
 
 An older failed run can have a different provider encoding from its current

@@ -186,6 +186,42 @@ class QueueVocabularyTest(unittest.TestCase):
                 with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_SCANNER_REVISION"):
                     workload.queue_scanner(root, guard, current)
 
+    def test_sweeps_scanner_requires_the_full_protected_chain_even_on_rollback(self):
+        legacy, current = workload.LEGACY_QUEUES, workload.CURRENT_QUEUES
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "queue-drain.mjs"
+            inbox = root / "queue-drain-inbox.mjs"
+            sweeps = root / "queue-drain-sweeps.mjs"
+            guard = {"pinned": lambda name, digest: (root / name).read_bytes()}
+
+            def protected(path):
+                workload.require(not path.is_symlink(), "WORKLOAD_PACKET_PATH")
+
+            first.write_bytes(b"legacy")
+            sweeps.write_bytes(b"sweeps")
+            with patch.object(workload, "LEGACY_SCANNER", hashlib.sha256(b"legacy").hexdigest()), \
+                    patch.object(workload, "INBOX_SCANNER", hashlib.sha256(b"inbox").hexdigest()), \
+                    patch.object(workload, "SWEEP_SCANNER", hashlib.sha256(b"sweeps").hexdigest()), \
+                    patch.object(workload, "protected_file", side_effect=protected):
+                for bindings in (legacy, current):
+                    with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_INBOX_SCANNER_REQUIRED"):
+                        workload.queue_scanner(root, guard, bindings)
+                inbox.write_bytes(b"inbox")
+                for bindings in (legacy, current):
+                    self.assertEqual(workload.queue_scanner(root, guard, bindings), (b"sweeps", set(current.values())))
+                for path in (first, inbox, sweeps):
+                    original = path.read_bytes()
+                    path.write_bytes(b"drift")
+                    with self.subTest(drift=path.name), self.assertRaisesRegex(DeploymentDeferred, "QUEUE_SCANNER_REVISION"):
+                        workload.queue_scanner(root, guard, legacy)
+                    path.unlink()
+                    path.symlink_to(root / "missing")
+                    with self.subTest(link=path.name), self.assertRaisesRegex(DeploymentDeferred, "WORKLOAD_PACKET_PATH"):
+                        workload.queue_scanner(root, guard, current)
+                    path.unlink()
+                    path.write_bytes(original)
+
     def test_both_directions_scan_the_union_and_refuse_incomplete_results(self):
         legacy, current = workload.LEGACY_QUEUES, workload.CURRENT_QUEUES
         root = Path("/fixture")

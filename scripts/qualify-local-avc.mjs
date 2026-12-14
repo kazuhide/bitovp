@@ -3,7 +3,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	existsSync,
+	readFileSync,
+	realpathSync,
+} from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
 	planLocalAvc,
@@ -22,11 +28,14 @@ if (runtime) {
 	if (existsSync(file)) process.loadEnvFile(file);
 }
 function installed(path, name) {
-	if (path?.trim()) return path;
+	if (path) return path;
 	if (runtime) {
 		for (const dir of (process.env.PATH ?? "").split(":")) {
-			const target = join(dir, name);
-			if (isAbsolute(dir) && existsSync(target)) return target;
+			// An empty or relative entry can resolve differently in a job's cwd.
+			// Preserve symlink/.. lookup semantics of the worker's exec call.
+			assert(isAbsolute(dir), "Expected absolute PATH entries for media lookup");
+			const target = `${dir}/${name}`;
+			if (existsSync(target)) return target;
 		}
 		throw new Error(`Missing native ${name} on PATH`);
 	}
@@ -42,6 +51,25 @@ function run(tool, args, input) {
 		maxBuffer: 16 * 1024 * 1024,
 	});
 }
+const overrides = [];
+if (runtime) {
+	// A separate QC directory takes precedence in sweep.ts. Legacy aliases
+	// may be symlinks or byte-identical copies of the verified programs.
+	const qc = process.env.FILE_QC_BIN_DIR;
+	for (const [name, path] of [
+		["ffmpeg", process.env.VMAF_FFMPEG_PATH],
+		["ffmpeg", process.env.VMAF_HDR_FFMPEG_PATH],
+		["ffprobe", process.env.VMAF_HDR_FFPROBE_PATH],
+		["ffmpeg", qc && join(qc, "ffmpeg")],
+		["ffprobe", qc && join(qc, "ffprobe")],
+	]) {
+		if (!path) continue;
+		assert(isAbsolute(path), "Expected an absolute native media path");
+		accessSync(path, constants.X_OK);
+		overrides.push([name, path]);
+	}
+}
+
 const digests = new Map();
 let revision;
 let configuration;
@@ -91,18 +119,7 @@ for (const filter of ["libvmaf", "zscale", "bitovp_active_area"])
 	assert(filters.includes(` ${filter} `));
 
 if (runtime) {
-	// A separate QC directory takes precedence in sweep.ts. Legacy aliases
-	// may be symlinks or byte-identical copies of the verified programs.
-	const qc = process.env.FILE_QC_BIN_DIR;
-	for (const [name, path] of [
-		["ffmpeg", process.env.VMAF_FFMPEG_PATH],
-		["ffmpeg", process.env.VMAF_HDR_FFMPEG_PATH],
-		["ffprobe", process.env.VMAF_HDR_FFPROBE_PATH],
-		["ffmpeg", qc && join(qc, "ffmpeg")],
-		["ffprobe", qc && join(qc, "ffprobe")],
-	]) {
-		if (!path?.trim()) continue;
-		assert(isAbsolute(path), "Expected an absolute native media path");
+	for (const [name, path] of overrides) {
 		if (
 			realpathSync(path) === realpathSync(name === "ffmpeg" ? ffmpeg : ffprobe)
 		)

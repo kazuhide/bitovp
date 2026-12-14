@@ -183,7 +183,9 @@ runtime and are outside this installation.
 The native service launcher runs `node scripts/qualify-local-avc.mjs --check-runtime`
 before the worker accepts jobs. Run this check as the service user with its
 environment before upgrading. It verifies the local pair, filters and configured
-File QC and VMAF aliases without encoding a frame. A stale override fails startup.
+File QC and VMAF aliases without encoding a frame. Use absolute tool paths.
+For an unset path, startup rejects relative or empty search directories before
+the selected program on `PATH`. Stale or non-executable overrides fail startup.
 Keep the previous application and tools together for rollback.
 
 The standalone device check accepts native executables with matching

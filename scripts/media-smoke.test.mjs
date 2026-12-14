@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -60,6 +61,56 @@ test("hardware qualification refuses a headless adapter even through a symlink",
 		assert.equal(result.stdout, "");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("native startup refuses ambiguous PATH lookups and non-executable overrides", () => {
+	const root = mkdtempSync(join(tmpdir(), "bitovp-startup-"));
+	try {
+		// Use an isolated checkout so a developer's .env cannot supply overrides.
+		mkdirSync(join(root, "scripts"));
+		const check = join(root, "scripts/qualify-local-avc.mjs");
+		copyFileSync(new URL("./qualify-local-avc.mjs", import.meta.url), check);
+		symlinkSync(
+			new URL("../packages", import.meta.url),
+			join(root, "packages"),
+			"dir",
+		);
+		const bin = join(root, "bin");
+		const qc = join(root, "qc");
+		for (const dir of [bin, qc]) {
+			mkdirSync(dir);
+			for (const tool of ["ffmpeg", "ffprobe"])
+				writeFileSync(join(dir, tool), "fixture", {
+					mode: dir === bin ? 0o700 : 0o644,
+				});
+		}
+		function refuses(env, reason) {
+			const result = spawnSync(process.execPath, [check, "--check-runtime"], {
+				cwd: bin,
+				env: { PATH: bin, ...env },
+				encoding: "utf8",
+				timeout: 10_000,
+			});
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, reason);
+			assert.equal(result.stdout, "");
+		}
+		for (const dir of [".", "", "../bin"]) {
+			refuses({ PATH: `${dir}:${bin}` }, /absolute PATH/);
+			refuses(
+				{ PATH: `${dir}:${bin}`, FFMPEG_PATH: join(bin, "ffmpeg") },
+				/absolute PATH/,
+			);
+		}
+		refuses({ FILE_QC_BIN_DIR: qc }, /EACCES|not executable/);
+		refuses(
+			{ VMAF_HDR_FFPROBE_PATH: join(qc, "ffprobe") },
+			/EACCES|not executable/,
+		);
+		refuses({ VMAF_FFMPEG_PATH: " " }, /absolute native media/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 

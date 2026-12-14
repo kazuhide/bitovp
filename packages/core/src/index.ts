@@ -1367,6 +1367,7 @@ export type {
 	WatchTemplateIssue,
 } from "./plan/watch-instantiate";
 export {
+	hasUnsafeWatchOutput,
 	instantiateWatchPlan,
 	renderWatchOutputPrefix,
 	watchEventTriggerFor,

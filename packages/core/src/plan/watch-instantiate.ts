@@ -67,7 +67,7 @@ function outputPathIssue(): WatchTemplateIssue {
 	};
 }
 
-function hasUnsafeWatchOutput(plan: EncodingPlan) {
+export function hasUnsafeWatchOutput(plan: EncodingPlan) {
 	// A destination is a directory. The encoder also appends filenames,
 	// segment patterns and child playlists from the surrounding plan.
 	const directories = [

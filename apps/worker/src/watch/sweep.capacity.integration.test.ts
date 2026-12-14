@@ -542,6 +542,34 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					watchOutputPrefix: null,
 				});
 				const separate = render(changed.outputPrefixTemplate, b.objectKey);
+				// A legacy directory by itself does not prove where the writer
+				// placed its child files. Check both single files and patterns.
+				const original = plan(a.objectKey, prefix, "out/legacy-meter");
+				const relative = `../${separate.split("/").at(-1)}/video/part.mp4`;
+				const base = original.muxings[0];
+				if (!base) throw Error("missing legacy muxing");
+				const uncertain = [
+					{
+						key: "file",
+						kind: "MP4",
+						streamKey: "v360",
+						filename: relative,
+						destination: { outputKey: "origin", path: "out/video" },
+					},
+					{ ...base, segmentNaming: "../other/segment_%number%.m4s" },
+				].map((muxing) =>
+					encodingPlanSchema.parse({ ...original, muxings: [muxing] }),
+				);
+				const updatePlan = (value: typeof original) =>
+					first.encodingJob.update({
+						where: { id: legacy.id },
+						data: { plan: value },
+					});
+				for (const problem of uncertain) {
+					await updatePlan(problem);
+					await expect(admit(separate)).rejects.toThrow(/output directory/);
+				}
+				await updatePlan(original);
 				const newer = await admit(separate);
 				await second.encodingJob.update({
 					where: { id: newer.id },
@@ -556,6 +584,12 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 						).toBe(expected);
 					}
 				};
+				await checkBoth("current");
+				for (const problem of uncertain) {
+					await updatePlan(problem);
+					await checkBoth("superseded");
+				}
+				await updatePlan(original);
 				await checkBoth("current");
 				// Simulate a directory a prior release already allowed to overlap.
 				for (const root of [prefix, "out/legacy-meter/child"]) {

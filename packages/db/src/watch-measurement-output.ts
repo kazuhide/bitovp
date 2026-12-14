@@ -1,4 +1,8 @@
-import { collectDestinationPaths, encodingPlanSchema } from "@bitovp/core";
+import {
+	collectDestinationPaths,
+	encodingPlanSchema,
+	hasUnsafeWatchOutput,
+} from "@bitovp/core";
 import type { Prisma } from "../generated/client";
 import type { AppTransactionClient } from "./client";
 
@@ -22,7 +26,9 @@ export const watchMeasurementReservation = {
  */
 function legacyDirectories(plan: unknown): string[] {
 	const parsed = encodingPlanSchema.safeParse(plan);
-	if (!parsed.success) return [];
+	// A prior release may have accepted child filenames or segment patterns
+	// that do not stay under the directory. Use the same policy as admission.
+	if (!parsed.success || hasUnsafeWatchOutput(parsed.data)) return [];
 	const paths = collectDestinationPaths(parsed.data);
 	if (!paths.length) return [];
 	const mirror = parsed.data.qc?.mirrorPath;

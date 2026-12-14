@@ -1,3 +1,4 @@
+import { workOrderAttemptFingerprint } from "@bitovp/core/work-order";
 import { z } from "zod";
 import { ApiError, apiFetch } from "@/lib/api";
 import {
@@ -151,6 +152,8 @@ type Observer = {
 	revoke: (scopeKey: string, error: ApiError) => void;
 };
 const mountedForms = new Map<WorkOrderMemory, Observer>();
+// A page can be suspended before any receipt or refusal reaches its memory.
+const suspendedForms = new WeakSet<WorkOrderMemory>();
 
 // Revocation applies to the same authenticated principal, even when a
 // request from an earlier review finishes after an SPA navigation.
@@ -197,6 +200,7 @@ export function observeWorkOrderSettlements(
 /** Hide links until a fresh registration re-verifies their batch. Do not
  * drop an outstanding attempt when navigating via the back-forward cache. */
 export function suspendWorkOrderMemory(memory: WorkOrderMemory) {
+	suspendedForms.add(memory);
 	for (const batch of memory.values()) batch.needsRegistration = true;
 }
 
@@ -237,34 +241,10 @@ export async function openWorkOrderBatch(
 	let remembered = memory?.get(storageKey);
 	const conflicts = new Map<string, "digest" | "job">();
 	const retirements = retirementHints();
-	const fingerprints = new Map<string, string>();
-
-	// Hash outside the synchronous storage read/compare/write path. A fresh
-	// read after hashing can only match the exact same seed and local seal.
-	function checkRetirements(batch: StoredBatch | null) {
-		// An earlier launch can be refused after this review opens. Bind
-		// every imported nonce even if no such reply has arrived yet.
-		if (!batch) return;
-		const candidates: Promise<void>[] = [];
-		for (const [key, row] of Object.entries(batch.rows)) {
-			for (const id of localAttempts(row) ?? []) {
-				if (candidates.length >= RETIREMENT_LIMIT) break;
-				const attempt = attemptIdentity(key, row.requestSha256, id);
-				const identity = JSON.stringify([batch.seed, attempt]);
-				if (fingerprints.has(identity)) continue;
-				candidates.push(
-					creationIntentDigest([storageKey, identity]).then((value) => {
-						fingerprints.set(identity, value);
-					}),
-				);
-			}
-			if (candidates.length >= RETIREMENT_LIMIT) break;
-		}
-		if (candidates.length) return Promise.all(candidates);
-	}
 
 	function inspect(batch: BatchEvidence) {
-		if (batch.needsRegistration) return;
+		if (batch.needsRegistration || (memory && suspendedForms.has(memory)))
+			return;
 		const ids = new Set<string>();
 		for (const [key, row] of Object.entries(batch.rows))
 			if (row.resourceId && !batch.gone.has(key)) ids.add(row.resourceId);
@@ -358,7 +338,12 @@ export async function openWorkOrderBatch(
 	// Keep older IDs under a live newer attempt. This leaves a new
 	// issuance untouched by an old reply, yet permits either reply order
 	// to release the seal once every exact ID has been accounted for.
-	function trimRetired(batch: StoredBatch, key: string, retired?: Set<string>) {
+	function trimRetired(
+		batch: StoredBatch,
+		key: string,
+		retired?: Set<string>,
+		budget = { remaining: RETIREMENT_LIMIT },
+	) {
 		const row = batch.rows[key];
 		if (!row) return false;
 		const ids = localAttempts(row);
@@ -368,14 +353,16 @@ export async function openWorkOrderBatch(
 			const id = ids.at(-1);
 			if (!id) break;
 			const attempt = attemptIdentity(key, row.requestSha256, id);
-			const fingerprint = fingerprints.get(
-				JSON.stringify([batch.seed, attempt]),
-			);
-			if (
-				!retired?.has(attempt) &&
-				!(fingerprint && retirements.has(fingerprint))
-			)
-				break;
+			if (!retired?.has(attempt)) {
+				if (!retirements.size || budget.remaining <= 0) break;
+				budget.remaining--;
+				if (
+					!retirements.has(
+						workOrderAttemptFingerprint(storageKey, batch.seed, attempt),
+					)
+				)
+					break;
+			}
 			ids.pop();
 		}
 		if (ids.length === length) return false;
@@ -387,7 +374,11 @@ export async function openWorkOrderBatch(
 	function excludeRetired(batch: StoredBatch) {
 		const retired =
 			remembered?.seed === batch.seed ? remembered.retired : undefined;
-		for (const key of Object.keys(batch.rows)) trimRetired(batch, key, retired);
+		// Never yield between observing a pending seal and retaining it.
+		// Bound synchronous work even for malformed or oversized tab data.
+		const budget = { remaining: RETIREMENT_LIMIT };
+		for (const key of Object.keys(batch.rows))
+			trimRetired(batch, key, retired, budget);
 		return batch;
 	}
 
@@ -406,13 +397,7 @@ export async function openWorkOrderBatch(
 		}
 	}
 
-	let existing = read();
-	const checking = checkRetirements(existing);
-	if (checking) {
-		await checking;
-		beforeSend();
-		existing = read();
-	}
+	const existing = read();
 	// An empty tab entry may only be a proposal left by a failed OPEN_BATCH.
 	// It cannot supersede a previously confirmed seed until registration.
 	if (existing && Object.keys(existing.rows).length) {
@@ -441,15 +426,10 @@ export async function openWorkOrderBatch(
 	const { seed } = registered;
 	// A verified server snapshot can be the only copy of another tab's
 	// launch if reading or writing storage fails at the next instruction.
+	if (memory) suspendedForms.delete(memory);
 	if (remembered) remembered.needsRegistration = false;
 	const evidence = retain(registered, "server");
-	let currentTab = read();
-	const rechecking = checkRetirements(currentTab);
-	if (rechecking) {
-		await rechecking;
-		beforeSend();
-		currentTab = read();
-	}
+	const currentTab = read();
 	if (!currentTab || currentTab.seed !== proposal) {
 		if (currentTab) {
 			evidence.needsRegistration = true;
@@ -473,10 +453,11 @@ export async function openWorkOrderBatch(
 		for (const form of mountedForms.keys()) {
 			let batch = form.get(storageKey);
 			if (!batch && retiring) {
-				// A remounted form may still be unable to read the tab. Keep
-				// just the exact rejection marker until it can verify its seed.
+				// An exact refusal is independent of any access suspension.
+				// The empty entry cannot produce links by itself. It can later
+				// join a matching tab seal, even if registration is offline.
 				batch = emptyEvidence(seed);
-				batch.needsRegistration = true;
+				if (suspendedForms.has(form)) batch.needsRegistration = true;
 				form.set(storageKey, batch);
 			}
 			if (batch?.seed === seed) copies.add(batch);
@@ -508,24 +489,17 @@ export async function openWorkOrderBatch(
 		else memory?.set(storageKey, evidence);
 	}
 
-	async function settleRejection(
+	function settleRejection(
 		key: string,
 		attempt: string,
 		fingerprint: string,
 		retry: boolean,
 	) {
 		retire(key, attempt, fingerprint, true);
-		// Another review may have issued a retry (or failed readback)
-		// since dispatch. Hash its IDs, then re-read and compare the exact
-		// current tab bytes before changing only this row.
-		let latest = readTab();
+		// Another review may have issued a retry or failed readback.
+		// Read, compare and update only this row without yielding.
+		const latest = readTab();
 		if (!latest || latest.seed !== seed) throw storageUnavailable();
-		const checking = checkRetirements(latest);
-		if (checking) {
-			await checking;
-			latest = readTab();
-			if (!latest || latest.seed !== seed) throw storageUnavailable();
-		}
 		let failed = false;
 		if (trimRetired(latest, key, evidence.retired)) {
 			try {
@@ -578,6 +552,13 @@ export async function openWorkOrderBatch(
 				return quarantine(receipt.resourceId);
 			if (row.resourceId && row.resourceId !== receipt.resourceId)
 				return quarantine(row.resourceId);
+			// A mounted form may only have the refusal of a later retry.
+			// The matching tab row binds the original acceptance even if
+			// persisting its job ID is about to fail.
+			for (const copy of mountedCopies()) {
+				if (!copy.rows[key] && !copy.gone.has(key))
+					copy.rows[key] = { requestSha256, resourceId: receipt.resourceId };
+			}
 			if (!row.resourceId) {
 				row.resourceId = receipt.resourceId;
 				write(batch);
@@ -705,9 +686,11 @@ export async function openWorkOrderBatch(
 						}
 					: localSeal(launchDigest, [...(previous ?? []), nonce]);
 			const attempt = attemptIdentity(key, launchDigest, nonce);
-			const identity = JSON.stringify([seed, attempt]);
-			const fingerprint = await creationIntentDigest([storageKey, identity]);
-			fingerprints.set(identity, fingerprint);
+			const fingerprint = workOrderAttemptFingerprint(
+				storageKey,
+				seed,
+				attempt,
+			);
 			beforeSend();
 			const batch = current();
 			const prior = batch.rows[key];
@@ -767,7 +750,7 @@ export async function openWorkOrderBatch(
 						code === WORK_ORDER_RECEIPT_PENDING)
 				) {
 					try {
-						await settleRejection(key, attempt, fingerprint, Boolean(prior));
+						settleRejection(key, attempt, fingerprint, Boolean(prior));
 					} catch (cleanup) {
 						// A still-unresolved earlier attempt already prevents
 						// advancing, even if the tab disappeared during retry.

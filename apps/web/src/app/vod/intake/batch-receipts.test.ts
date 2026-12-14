@@ -1,7 +1,9 @@
 import { webcrypto } from "node:crypto";
+import { workOrderAttemptFingerprint } from "@bitovp/core/work-order";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, apiFetch } from "@/lib/api";
 import { CREATE_REQUEST_DIGEST_HEADER } from "@/lib/creation-submission-contract";
+import { creationIntentDigest } from "@/lib/creation-submission-digest";
 import {
 	observeWorkOrderSettlements,
 	openWorkOrderBatch,
@@ -20,6 +22,19 @@ beforeEach(() => {
 	vi.stubGlobal("document", document.implementation.createHTMLDocument());
 	vi.clearAllMocks();
 });
+it("matches existing Web Crypto tab fingerprints exactly", async () => {
+	const key = JSON.stringify(["日本語", "operator", "d".repeat(64)]);
+	const seed = "b".repeat(32);
+	const attempt = JSON.stringify([
+		"a".repeat(64),
+		"f".repeat(64),
+		crypto.randomUUID(),
+	]);
+	expect(workOrderAttemptFingerprint(key, seed, attempt)).toBe(
+		await creationIntentDigest([key, JSON.stringify([seed, attempt])]),
+	);
+});
+
 const input = {
 	format: "XML" as const,
 	document: "<workOrder />",
@@ -1119,4 +1134,59 @@ it.each([
 	} finally {
 		unsubscribe();
 	}
+});
+
+it.each([
+	"before registration",
+	"after registration",
+] as const)("preserves an observed pending receipt when tab storage is cleared immediately after reading it %s", async (phase) => {
+	const { request, tab, batch, digest, missing, key } =
+		await rejectionFixture();
+	vi.mocked(apiFetch).mockRejectedValueOnce(new Error("No acknowledgement"));
+	await expect(batch.submit(request, "A", digest)).rejects.toThrow(
+		"No acknowledgement",
+	);
+	const saved = tab.bytes;
+	if (phase === "after registration")
+		tab.bytes = JSON.stringify({ seed: request.seed, rows: {} });
+	let clear = true;
+	const storage = {
+		getItem() {
+			const bytes = tab.bytes;
+			if (clear && bytes === saved) {
+				clear = false;
+				queueMicrotask(() => {
+					tab.bytes = null;
+				});
+			}
+			return bytes;
+		},
+		setItem: tab.setItem,
+	};
+	const session = { ...authority, memory: new Map() as WorkOrderMemory };
+	vi.mocked(apiFetch).mockImplementationOnce(async () => {
+		if (phase === "after registration") tab.bytes = saved;
+		return { seed: request.seed, rows: {} };
+	});
+	const opening = openWorkOrderBatch(input, session, storage);
+	if (phase === "before registration")
+		await expect(opening).rejects.toMatchObject(storageFailure);
+	else
+		await expect((await opening).recover()).rejects.toMatchObject(
+			storageFailure,
+		);
+	expect(clear).toBe(false);
+	vi.mocked(apiFetch)
+		.mockReset()
+		.mockResolvedValueOnce({ seed: request.seed, rows: {} })
+		.mockRejectedValueOnce(missing);
+	const next = await openWorkOrderBatch(input, session, storage);
+	expect((await next.recover()).get(key)).toEqual({
+		status: "pending",
+		requestSha256: digest,
+	});
+	await expect(next.submit(request, "A", "c".repeat(64))).rejects.toMatchObject(
+		{ details: { code: "WORK_ORDER_RECEIPT_PENDING" } },
+	);
+	expect(apiFetch).toHaveBeenCalledTimes(2);
 });

@@ -2251,3 +2251,138 @@ it.each([
 	expect(lookup).not.toHaveBeenCalled();
 	expect(queue).toHaveBeenCalledOnce();
 });
+
+it.each([
+	["before", "normal", true],
+	["during", "normal", true],
+	["after", "normal", true],
+	["before", "quota", true],
+	["during", "quota", true],
+	["after", "blocked read", true],
+	["during", "different document", false],
+	["after", "changed seed", false],
+	["before", "page hidden before refusal", false],
+	["after", "page hidden after refusal", false],
+	["during", "revoked", false],
+] as const)("handles the original acceptance %s failed registration after a rejected retry (%s)", async (timing, mode, visible) => {
+	const seed = "a".repeat(32);
+	let accept!: (result: { id: string }) => void;
+	const original = new Promise<{ id: string }>((resolve) => {
+		accept = resolve;
+	});
+	let decline!: (error: Error) => void;
+	const retry = new Promise<never>((_, reject) => {
+		decline = reject;
+	});
+	let fail!: (error: Error) => void;
+	const registration = new Promise<never>((_, reject) => {
+		fail = reject;
+	});
+	const queue = vi
+		.fn()
+		.mockImplementationOnce(() => original)
+		.mockImplementationOnce(() => retry);
+	const openBatch = vi
+		.fn()
+		.mockReturnValueOnce({ seed, rows: {} })
+		.mockReturnValueOnce({ seed, rows: {} })
+		.mockImplementationOnce(() => registration);
+	const lookup = vi.fn(() => {
+		throw new ApiError(404, "Missing", { code: "CREATE_REQUEST_NOT_FOUND" });
+	});
+	network({
+		openBatch,
+		queue,
+		lookup,
+		preview: () =>
+			fixture(
+				"Batch",
+				["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			),
+	});
+	const enter = (value = alpha) => {
+		const view = form();
+		fireEvent.change(documentField(), { target: { value } });
+		return view;
+	};
+	for (const index of [1, 2]) {
+		const view = enter();
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		fireEvent.click(forRow("A").getByRole("button"));
+		await waitFor(() => expect(queue).toHaveBeenCalledTimes(index));
+		view.unmount();
+	}
+	enter(mode === "different document" ? beta : alpha);
+	const hide = () => {
+		fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }));
+		fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+	};
+	if (mode === "page hidden before refusal") hide();
+	await act(async () => {
+		decline(
+			new ApiError(409, "Rejected", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
+		);
+		await retry.catch(() => {});
+	});
+	if (mode === "page hidden after refusal") hide();
+	if (mode === "changed seed") {
+		const key = String(sessionStorage.key(0));
+		const saved = JSON.parse(String(sessionStorage.getItem(key)));
+		sessionStorage.setItem(
+			key,
+			JSON.stringify({ ...saved, seed: "b".repeat(32) }),
+		);
+	}
+	const acknowledge = async () => {
+		const read = Storage.prototype.getItem;
+		const write = Storage.prototype.setItem;
+		const get = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key) {
+				if (this === sessionStorage && mode === "blocked read")
+					throw new Error("Storage blocked");
+				return read.call(this, key);
+			});
+		const set = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key, value) {
+				if (
+					this === sessionStorage &&
+					mode === "quota" &&
+					value.includes(firstJob)
+				)
+					throw new Error("Storage full");
+				write.call(this, key, value);
+			});
+		try {
+			await act(async () => {
+				accept({ id: firstJob });
+				await original;
+			});
+		} finally {
+			get.mockRestore();
+			set.mockRestore();
+		}
+	};
+	if (timing === "before") await acknowledge();
+	await previewButton();
+	await waitFor(() => expect(openBatch).toHaveBeenCalledTimes(3));
+	if (timing === "during") await acknowledge();
+	await act(async () => {
+		fail(
+			mode === "revoked"
+				? new ApiError(409, "Denied", { code: "TENANT_CHANGED" })
+				: new ApiError(503, "Unavailable"),
+		);
+		await registration.catch(() => {});
+	});
+	await screen.findByRole("alert");
+	if (timing === "after") await acknowledge();
+	const link = screen.queryByRole("link", { name: intakeCopy("en").recovered });
+	if (visible) expect(link).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	else expect(link).toBeNull();
+	expect(screen.queryByRole("button", { name: /Queue/ })).toBeNull();
+	expect(queue).toHaveBeenCalledTimes(2);
+	expect(lookup).toHaveBeenCalledOnce();
+});

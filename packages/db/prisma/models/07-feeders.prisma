@@ -1,0 +1,274 @@
+/// Pseudo-live feeder lifecycle (P3-PR3). CREATED → DOWNLOADING (source
+/// spool) → PUSHING (supervised ffmpeg loop) → STOPPED; ERROR from any
+/// stage. There is deliberately no STOPPING state: stop is handled
+/// in-process by the supervisor (SIGTERM → grace → SIGKILL) and the worker
+/// flips straight to STOPPED — the stop route therefore cannot claim a
+/// transition and relies on worker-side idempotency instead.
+enum FeederStatus {
+  CREATED
+  DOWNLOADING
+  PUSHING
+  STOPPED
+  ERROR
+}
+
+/// Push protocol. SRT is CALLER mode only — the feeder dials Bitmovin's
+/// SRT listener (the shared contract gotcha); listener-side SRT belongs to real
+/// external feeds, not the feeder.
+enum FeederProtocol {
+  RTMP
+  SRT_CALLER
+}
+
+model FeederSession {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                 String          @id @default(uuid()) @db.Uuid
+  liveChannelId      String          @db.Uuid
+  liveChannel        LiveChannel     @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  /// Ledger #108: the run this feeder fed (nullable through the move).
+  liveChannelRunId   String?         @db.Uuid
+  liveChannelRun     LiveChannelRun? @relation(fields: [liveChannelRunId], references: [id], onDelete: Cascade)
+  status             FeederStatus    @default(CREATED)
+  /// LOOP is the legacy default. ONCE never restarts from the beginning.
+  /// Values are constrained by FeederSession_playbackMode_check in SQL.
+  playbackMode       String          @default("LOOP")
+  /// Durable intent taken once, immediately before a single-pass spawn.
+  /// A takeover must not replay a session once this is present.
+  playbackDispatchedAt DateTime?
+  /// The worker's single-pass end evidence (exit, progress and source span).
+  /// A STOPPED status alone does not prove that the source reached EOF.
+  playbackReceipt    Json?
+  /// Source MP4 storage coordinates; the credential is resolved from the
+  /// vault at spawn only — never persisted here.
+  sourceCredentialId String          @db.Uuid
+  sourceBucket       String
+  sourceKey          String
+  /// Row #241 — the SEAL: which bytes the operator chose (audit 2026-08-29
+  /// HIGH-4). bucket/key name a LOCATION, and a location is not a version:
+  /// an object replaced under the same key between arm and air aired
+  /// different content than the one that was scheduled, and nothing in this
+  /// row could tell the two apart. Captured by `headObject` at ARM (or at
+  /// creation for an immediate session) and DEMANDED at download —
+  /// `getObject({ expect })` where the driver can express it, an observed-vs-
+  /// sealed compare where it cannot.
+  ///
+  /// Verbatim, never normalized: S3 returns quoted ETags and wants the same
+  /// quoted form back in `If-Match` (packages/storage `ObjectVersion`).
+  /// All nullable — providers genuinely disagree about which they have, and
+  /// rows written before this column carry nothing.
+  sourceEtag         String?
+  sourceVersionId    String?
+  /// GCS's exact-version selector. Carried as a string because that is how
+  /// the API returns it and how it round-trips through JSON; it is ALSO the
+  /// only selector the GCS driver can enforce, so dropping it would make
+  /// every GCS seal unenforceable.
+  sourceGeneration   String?
+  /// BigInt — mezzanines exceed Int32 (the `StorageInspection.objectSize`
+  /// precedent). The transfer is asserted against it, so a truncated or
+  /// swapped object fails the download instead of reaching the encoder.
+  sourceSize         BigInt?
+  /// SHA-256 of the bytes that were actually pushed, computed WHILE
+  /// streaming to the spool (never a second read of the file). The audit
+  /// trail: the seal proves we asked for the right version, this proves what
+  /// arrived. Written when the download completes.
+  sourceSha256       String?
+  /// Row #256 (PR-C): the normalized loop the feeder pushes — `{version, mode,
+  /// fps, frames, loopSeconds, audioEndSec, sourceSha256, normalizer, recordedAt}`
+  /// (`loopProfileSchema` in core). Written once the intermediate is built and
+  /// probed; null for a session that pushed the raw source (older sessions).
+  loopProfile        Json?
+  protocol           FeederProtocol
+  /// Push coordinates: { url, streamKey } for RTMP | { host, port,
+  /// passphraseCredentialId? } for SRT_CALLER. The SRT passphrase itself
+  /// is NEVER stored (vault ref only, resolved at spawn). target.streamKey
+  /// is connection-routing material under the SAME ledgered redaction
+  /// exception as LiveChannel.streamKey: the worker must rebuild the push
+  /// URL across restarts, so it stays readable in THIS column while
+  /// redactSecrets keeps masking streamKey inside every persisted JSON
+  /// snapshot, log line and error string.
+  target             Json
+  /// ffmpeg pid while PUSHING (log forensics + best-effort orphan stop);
+  /// nulled on terminal states — with ONE deliberate exception: the dead-job
+  /// handler (apps/worker/src/index.ts) marks the session ERROR and KEEPS the
+  /// pid, because it is the operator's only pointer to a possibly-orphaned
+  /// ffmpeg. That exception is what `processGoneAt` below exists to close.
+  pid                Int?
+  /// Host whose worker spawned `pid` (os.hostname()), written and released
+  /// with it. A pid is only actionable on the host that owns it: signalling a
+  /// bare number from another host kills whatever local process happens to
+  /// wear it. Null on rows written before this column existed — read as "the
+  /// single-worker assumption held", never as "some other host".
+  ownerHost          String?
+  /// Row #242 — the OWNER LEASE (audit 2026-08-29 HIGH-5). `ownerHost` says
+  /// where a pid is signallable; these three say WHO is supervising the push
+  /// right now, so a session survives the death of the worker that started it.
+  ///
+  /// `ownerId` is a worker INSTANCE id (host + pid + a per-boot nonce), not a
+  /// host: two workers on one host are two owners, and a restart under the
+  /// same pid is a different owner. `ownerGeneration` is the fencing token —
+  /// every claim and every takeover bumps it, so a renewal, a terminal write
+  /// or a log flush from a superseded owner matches ZERO rows instead of
+  /// landing on the winner's row. `ownerLeaseAt` is the liveness: the owner
+  /// re-stamps it on a ticker, and a lease older than the takeover window
+  /// belongs to a worker that is gone.
+  ///
+  /// All three are NULL/0 on rows written before this column existed and on
+  /// rows nobody has claimed yet (a CREATED session waiting for its start
+  /// job). A NULL `ownerLeaseAt` is therefore NEVER takeable — "not claimed"
+  /// and "claimed by a dead worker" are different facts, the same distinction
+  /// `provisionClaimedAt` draws in `live/provision-lease.ts` (ledger #216).
+  ownerId            String?
+  ownerLeaseAt       DateTime?
+  ownerGeneration    Int             @default(0)
+  /// When `pid` was PROVEN gone: a verified kill ladder (SIGTERM → grace →
+  /// SIGKILL, re-probing between rungs) or an existence probe that answered
+  /// ESRCH. Audit 2026-08-29 CRITICAL-2: absence of evidence (pid = null) and
+  /// evidence of absence are different facts, and DELETE needs the second —
+  /// deleting an ERROR row that still carries an unreclaimed pid erases the
+  /// last reference to an ffmpeg still pushing into a live ingest.
+  processGoneAt      DateTime?
+  /// The PUBLISHER CLAIM, a
+  /// status-independent reservation of the channel's single ingest slot.
+  /// `status` says what the SESSION is doing; `pid`/`processGoneAt` say what is
+  /// known about the PROCESS; neither is a DB-enforced cardinality. The active
+  /// partial index above covers only CREATED/DOWNLOADING/PUSHING, so a row that
+  /// left the active set with its process still alive — a cross-host takeover
+  /// refusal, a stop the owner's host could not verify, a dead START job — was
+  /// invisible to admission while its ffmpeg kept pushing, and a second
+  /// publisher could open at the same ingest until the old owner self-fenced.
+  ///
+  /// `publisherClaimedAt IS NOT NULL AND publisherReleasedAt IS NULL` = this row
+  /// holds the channel's publisher slot. Enforced by the hand-written partial
+  /// unique index `FeederSession_one_publisher_claim_per_channel` (migration
+  /// SQL), so two claims on one channel cannot coexist whatever their status.
+  /// A claim is taken by the owning worker BEFORE it spawns ffmpeg (an ordinary
+  /// session just before the supervisor starts; a two-phase switch inside the
+  /// commit CAS, after every predecessor is proven gone), and RELEASED only on
+  /// positive proof that the process is gone: the owning supervisor observing
+  /// its child's exit, a verified kill ladder, or ESRCH — never a terminal
+  /// status, a lease expiry, or a pid-null rewrite. A staged two-phase hold
+  /// (`commitAt` set, `commitRequestedAt` null) claims nothing: it cannot
+  /// spawn before its commit, so several future holds coexist on one channel
+  /// and serialise only at their commit. `publisherGeneration` counts claims
+  /// on this row (a takeover's resumed push re-claims), so an attempt record
+  /// can name which claim it served.
+  publisherClaimedAt  DateTime?
+  publisherReleasedAt DateTime?
+  publisherGeneration Int             @default(0)
+  /// Row #240 — the TWO-PHASE switch (audit 2026-08-29 HIGH-3). A switch used
+  /// to enqueue a stop for the running feeder and create its replacement in
+  /// the same breath; the replacement then downloaded the whole source and
+  /// probed it AFTER air time (paid run #5: 29 s to PUSHING for 725 MB), and
+  /// nothing waited for the old push to end — the seam was dead air or a
+  /// dual push depending on queue scheduling, and no point was "the commit".
+  ///
+  /// `commitAt` non-null marks a session that runs in two phases. Phase A
+  /// (pre-stage) downloads the sealed bytes, probes them and runs the
+  /// compatibility gate, then records `readyAt` and HOLDS the spooled file
+  /// without spawning. Phase B (commit) starts when `commitRequestedAt` is
+  /// written — by the scheduler's commit at fireAt, or at creation for an
+  /// immediate switch — and spawns only after every predecessor on the
+  /// channel is proven gone (`predecessorGoneAt`); `committedAt` is the
+  /// fenced write that IS the commit point, and `switchSeamMs` is the
+  /// measured cost, first push minus `predecessorGoneAt`. Policy: dead air
+  /// is preferred over overlap — the ingest is single-owner, so a session
+  /// whose predecessor cannot be confirmed gone lands ERROR and never spawns.
+  ///
+  /// `readyAt` is cleared by a takeover claim: a resumed session re-stages
+  /// under the new owner's generation, and the commit is fenced on the same
+  /// `(ownerId, ownerGeneration)` pair as the staging — the superseded owner
+  /// cannot commit a source it no longer holds.
+  commitAt           DateTime?
+  readyAt            DateTime?
+  commitRequestedAt  DateTime?
+  committedAt        DateTime?
+  predecessorGoneAt  DateTime?
+  switchSeamMs       Int?
+  /// Append-only [{ loopIndex, wallClock, streamTimeSec }] written by the
+  /// supervisor (single writer) as each -stream_loop iteration wraps —
+  /// C7-style local truth: P4 VMAF live alignment depends on these.
+  loopBoundaries     Json            @default("[]")
+  /// Ring buffer of the last N ffmpeg-stderr/supervisor lines, scrubbed of
+  /// secret literals BEFORE buffering (redaction discipline).
+  logTail            Json            @default("[]")
+  startedAt          DateTime?
+  stoppedAt          DateTime?
+  error              String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  /// At most ONE active feeder session per
+  /// channel whose push is UN-COORDINATED — enforced by a hand-written PARTIAL
+  /// UNIQUE INDEX (`FeederSession_one_active_pusher_per_channel`) in the
+  /// migration SQL, `ON (liveChannelId) WHERE status IN active AND
+  /// commitAt IS NULL`. Prisma cannot express it declaratively (the #83
+  /// precedent). A two-phase SWITCH row (commitAt set — row #240) is exempt: it
+  /// stages behind the predecessor barrier, so it may hold a second active row
+  /// for the handoff. The DB, not a check-then-act count, dedups racing creates;
+  /// the loser treats P2002 as "channel already has an active feeder session".
+  ///
+  /// A SECOND hand-written partial unique
+  /// index, `FeederSession_one_publisher_claim_per_channel`, `ON (liveChannelId)
+  /// WHERE publisherClaimedAt IS NOT NULL AND publisherReleasedAt IS NULL` —
+  /// at most one held publisher claim per channel, independent of `status`.
+  /// The index above admits at most one uncoordinated ROW; this one admits at
+  /// most one PUBLISHER, and it is the guarantee a spawn rests on.
+
+  @@index([liveChannelId])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  /// The takeover sweep's population: non-terminal rows whose lease has gone
+  /// stale. Status leads because it is the selective half — terminal rows are
+  /// the overwhelming majority of this table and never take part.
+  @@index([status, ownerLeaseAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// One durable, attempt-bound record for every feeder
+/// process spawn. These identifiers deliberately are not foreign keys: the
+/// operational ledger must survive deletion of a schedule, run or feeder
+/// session. Rows are inserted before spawn, advanced only with facts from that
+/// attempt, and never reused or deleted by feeder lifecycle code.
+model FeederPushAttempt {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                  String   @id @default(uuid()) @db.Uuid
+  liveScheduleId      String?  @db.Uuid
+  liveChannelRunId    String?  @db.Uuid
+  feederSessionId     String   @db.Uuid
+  ownerGeneration     Int
+  publisherGeneration Int
+  attemptNo           Int
+  pid                 Int?
+  /// Durable pre-spawn intent. This is not provider evidence authority.
+  startedAt           DateTime
+  /// Captured only after runner.spawn returns with an actual process.
+  processSpawnedAt    DateTime?
+  /// The latest of actual process spawn, intent-clock floor and switch commit.
+  /// Written atomically with pid/processSpawnedAt; null accepts no evidence.
+  evidenceNotBefore   DateTime?
+  endedAt             DateTime?
+  exitCode            Int?
+  exitSignal          String?
+  /// Secret-free endpoint copied from buildFeederCommand.redactedArgv.
+  sanitizedTarget     String
+  /// { mode, reasons, normalise } — the A/B hook for copy vs transcode runs.
+  codecDecision       Json
+  sourceSha256        String?
+  providerSampleAt    DateTime?
+  providerStatus      String   @default("UNKNOWN")
+  providerAcceptedAt  DateTime?
+  createdAt           DateTime @default(now())
+
+  @@unique([feederSessionId, ownerGeneration, attemptNo])
+  @@index([liveScheduleId, startedAt])
+  @@index([liveChannelRunId, startedAt])
+  @@index([feederSessionId, startedAt])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}

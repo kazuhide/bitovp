@@ -4,7 +4,7 @@
 	"tasks": {
 		"build": {
 			"cache": false,
-			"inputs": ["prisma/schema.prisma"]
+			"inputs": ["prisma.config.ts", "prisma/**/*.prisma"]
 		},
 		"typecheck": {
 			"dependsOn": ["build", "^build"]

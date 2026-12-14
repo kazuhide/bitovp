@@ -12,7 +12,7 @@
  * The channel's orchestration status — OUR state machine, mirroring the Prisma
  * `LiveChannelStatus` enum. Core is the canonical home for a cross-package
  * contract; `next-action.test.ts` pins this list byte-for-byte against BOTH
- * `schema.prisma` and the web layer's `LIVE_CHANNEL_STATUSES`, so a fork in
+ * the Prisma schema and the web layer's `LIVE_CHANNEL_STATUSES`, so a fork in
  * either direction fails rather than silently narrowing this function.
  */
 export const LIVE_CHANNEL_STATUS_VALUES = [

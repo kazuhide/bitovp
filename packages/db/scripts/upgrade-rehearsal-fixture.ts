@@ -8,7 +8,7 @@ import {
 	realpathSync,
 	symlinkSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
 	AesGcmCipher,
@@ -19,6 +19,7 @@ import { type AppPrismaClient, createPrismaClient } from "../src/client";
 import { prepareRuntimeRole } from "../src/runtime-role-setup";
 import { createTenantPrismaClient } from "../src/tenant-client";
 import { readUpgradePreflight } from "../src/upgrade-preflight";
+import { prismaDirectory, prismaSchemaFiles } from "./prisma-schema";
 
 type Snapshot = {
 	tables: { name: string; rows: number; sha256: string }[];
@@ -99,7 +100,8 @@ async function main() {
 		const initiallyClean =
 			run("git", ["status", "--porcelain", "--untracked-files=all"]) === "";
 		const sourceFiles = [
-			"packages/db/prisma/schema.prisma",
+			"packages/db/prisma.config.ts",
+			"packages/db/scripts/prisma-schema.ts",
 			"packages/db/scripts/upgrade-rehearsal-fixture.ts",
 			"packages/db/src/upgrade-preflight.ts",
 			"packages/core/src/plan/saved-plan-compatibility.ts",
@@ -118,7 +120,10 @@ async function main() {
 				);
 		const sourceHash = () => {
 			const hash = createHash("sha256");
-			for (const file of sourceFiles.sort())
+			const schemas = prismaSchemaFiles().map((file) =>
+				relative(root, join(prismaDirectory, file)),
+			);
+			for (const file of [...sourceFiles, ...schemas].sort())
 				hash
 					.update(file)
 					.update("\0")
@@ -140,7 +145,9 @@ async function main() {
 				join(oldRoot, folder, "node_modules"),
 				"dir",
 			);
-		const oldSchema = join(oldRoot, "packages/db/prisma/schema.prisma");
+		// Pass the archived release's own directory explicitly. This works
+		// for the original single schema and future multi-file baselines.
+		const oldSchema = join(oldRoot, "packages/db/prisma");
 		const oldEnv = { ...process.env, DATABASE_URL: url(database) };
 		const prisma = (commands: string[], env = oldEnv) =>
 			run(
@@ -505,12 +512,7 @@ async function main() {
 			before,
 		);
 		stage = "applying candidate migrations to existing data";
-		prisma([
-			"migrate",
-			"deploy",
-			"--schema",
-			join(root, "packages/db/prisma/schema.prisma"),
-		]);
+		prisma(["migrate", "deploy", "--schema", prismaDirectory]);
 		await prepareRuntimeRole(current, fixtureRuntime.username);
 		const upgraded = await snapshotModule.snapshotDatabase(compose, database);
 		// Compare every original column and row. Check added columns and the

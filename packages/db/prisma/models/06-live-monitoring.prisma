@@ -1,0 +1,100 @@
+enum AlertSeverity {
+  WARN
+  CRIT
+}
+
+/// Live alert rule (ledger #83). Thresholds an operator can read — no
+/// anomaly detection. Metric values are validated in core
+/// (ALERT_METRICS); PACKET_DELTA_ZERO from the design is RESERVED, not
+/// accepted: the heartbeat sample carries no received-packet counter, so
+/// the metric cannot be computed honestly from the data we have.
+model AlertRule {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id            String        @id @default(uuid()) @db.Uuid
+  /// null ⇒ applies to ALL channels; else channel-scoped.
+  liveChannelId String?       @db.Uuid
+  liveChannel   LiveChannel?  @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  metric        String
+  /// Numeric rules only (BITRATE_BELOW / FPS_BELOW).
+  threshold     Float?
+  /// How many consecutive polls must breach before the alert opens.
+  windowPolls   Int           @default(2)
+  severity      AlertSeverity @default(WARN)
+  enabled       Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  events AlertEvent[]
+
+  @@index([liveChannelId])
+
+  @@unique([organizationId, id])
+  @@index([organizationId])
+}
+
+/// Open/resolve alert lifecycle (ledger #83). At most one OPEN event per
+/// (rule, channel) — enforced by a PARTIAL UNIQUE INDEX in the migration
+/// SQL (Prisma cannot express `WHERE "resolvedAt" IS NULL` declaratively;
+/// the #14 triggerKey precedent). The DB, not a check-then-act read,
+/// dedups racing opens; the loser treats P2002 as "already open".
+model AlertEvent {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id            String      @id @default(uuid()) @db.Uuid
+  ruleId        String      @db.Uuid
+  rule          AlertRule   @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  liveChannelId String      @db.Uuid
+  liveChannel   LiveChannel @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  openedAt      DateTime
+  resolvedAt    DateTime?
+  /// Snapshot of the breaching observation(s) — chart-linkable.
+  context       Json
+
+  @@index([liveChannelId, openedAt(sort: Desc)])
+
+  @@unique([organizationId, id])
+  @@index([organizationId, resolvedAt, id])
+  @@index([organizationId])
+}
+
+enum LiveHeartbeatSource {
+  POLL
+  PUSH
+}
+
+/// Heartbeat observations for alerts, charts and ended-run summaries.
+/// Push projections are coalesced while each verified receipt is retained
+/// separately. All sample JSON is redacted before persistence.
+model LiveHeartbeat {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id               String          @id @default(uuid()) @db.Uuid
+  liveChannelId    String          @db.Uuid
+  liveChannel      LiveChannel     @relation(fields: [liveChannelId], references: [id], onDelete: Cascade)
+  /// Ledger #108: which RUN this sample belongs to. Nullable through the
+  /// two-step move (backfilled for existing rows; required once the worker
+  /// writes runs).
+  liveChannelRunId String?         @db.Uuid
+  liveChannelRun   LiveChannelRun? @relation(fields: [liveChannelRunId], references: [id], onDelete: Cascade)
+  /// Provider sample time for Push, request-start time for Poll.
+  at               DateTime
+  source           LiveHeartbeatSource @default(POLL)
+  /// Cumulative heartbeat sample, redacted.
+  raw              Json
+  /// Per-poll counter deltas (HeartbeatCounterDeltas) computed by the worker.
+  deltas           Json
+  createdAt        DateTime        @default(now())
+
+  @@index([liveChannelId, at])
+  /// review-293 I3: the run-health route filters by run — without this the
+  /// query scans every channel's heartbeats per page poll.
+  @@index([liveChannelRunId, at])
+
+  @@unique([organizationId, id])
+  @@index([organizationId, at, id])
+  @@index([organizationId])
+}

@@ -1,16 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import {
-	cpSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { prismaDirectory, prismaSchemaFiles } from "../scripts/prisma-schema";
 import { createPrismaClient } from "./client";
 import {
 	createTenantPrismaClient,
@@ -43,14 +37,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			const deploy = () =>
 				execFileSync(
 					"pnpm",
-					[
-						"exec",
-						"prisma",
-						"migrate",
-						"deploy",
-						"--schema",
-						join(scratch, "schema.prisma"),
-					],
+					["exec", "prisma", "migrate", "deploy", "--schema", scratch],
 					{
 						cwd: join(__dirname, ".."),
 						env: { ...process.env, DATABASE_URL: legacyUrl.toString() },
@@ -66,10 +53,8 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				)[0]?.name;
 				if (!role || !/^[A-Za-z_][A-Za-z_0-9]*$/.test(role))
 					throw new Error("Unexpected test runtime role name");
-				writeFileSync(
-					join(scratch, "schema.prisma"),
-					readFileSync(join(__dirname, "../prisma/schema.prisma")),
-				);
+				for (const file of prismaSchemaFiles())
+					cpSync(join(prismaDirectory, file), join(scratch, file));
 				for (const entry of readdirSync(migrations, { withFileTypes: true })) {
 					// Seed the schema before organization isolation. Later migrations
 					// may depend on its tables and must be applied only after seeding.

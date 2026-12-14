@@ -7,6 +7,7 @@ import type {
 	FeederSession,
 	LiveChannel,
 } from "../generated/client";
+import { readPrismaSchema } from "../scripts/prisma-schema";
 
 /**
  * Schema-shape pins for the P3-PR2 live lifecycle: the generated client
@@ -15,14 +16,13 @@ import type {
  * or hand-edit migrations out of sync.
  */
 
-const schemaPath = join(__dirname, "../prisma/schema.prisma");
-const schema = readFileSync(schemaPath, "utf8");
+const schema = readPrismaSchema();
 
 function block(kind: "enum" | "model", name: string): string {
 	// Up to the first line-leading "}" — doc comments may contain braces.
 	const match = schema.match(new RegExp(`${kind} ${name} \\{[\\s\\S]*?\\n\\}`));
 	if (!match) {
-		throw new Error(`${kind} ${name} not found in schema.prisma`);
+		throw new Error(`${kind} ${name} not found in Prisma schema`);
 	}
 	return match[0];
 }
@@ -478,7 +478,7 @@ describe("CredentialProvider enum", () => {
 describe("LiveScheduleOutcome enum", () => {
 	/**
 	 * The delivery column's media-witnessed progression. The generated-client
-	 * pins below are the compile-time half (a member dropped from schema.prisma
+	 * pins below are the compile-time half (a member dropped from the Prisma schema
 	 * without `prisma generate` fails typecheck); the schema text + migration
 	 * assertions are the runtime half (a hand-edited migration or a schema value
 	 * with no DDL fails here). Together: schema ↔ migration ↔ generated client,
@@ -499,7 +499,7 @@ describe("LiveScheduleOutcome enum", () => {
 	});
 
 	it("pins the three media-progression members against the generated client", () => {
-		// A drift between schema.prisma and the generated enum is a typecheck
+		// A drift between the Prisma schema and the generated enum is a typecheck
 		// failure on these assignments.
 		const pushing: $Enums.LiveScheduleOutcome = "PROCESS_PUSHING";
 		const connected: $Enums.LiveScheduleOutcome = "INGEST_CONNECTED";

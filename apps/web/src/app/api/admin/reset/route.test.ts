@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
 	feederOccupancyWhere,
 	verificationIntentClosureDigest,
@@ -29,6 +27,7 @@ import {
 	RESET_STOPPED_CHANNEL_STATUSES,
 	RESET_STOPPED_JOB_STATUSES,
 } from "@/lib/server/reset";
+import { readPrismaSchema } from "../../../../../../../packages/db/scripts/prisma-schema";
 
 /**
  * . Three properties, each of which the owner's decision makes
@@ -1388,12 +1387,7 @@ describe("the reset's guards (review-265 130-A1/A3/A4)", () => {
 	});
 
 	it("classifies EVERY schema model — the next model added cannot be silently neither deleted nor kept", async () => {
-		const { readFileSync } = await import("node:fs");
-		const { join } = await import("node:path");
-		const schema = readFileSync(
-			join(__dirname, "../../../../../../../packages/db/prisma/schema.prisma"),
-			"utf8",
-		);
+		const schema = readPrismaSchema();
 		const models = [...schema.matchAll(/^model (\w+) \{/gm)]
 			.map((m) => m[1] ?? "")
 			.map((name) => name.charAt(0).toLowerCase() + name.slice(1));
@@ -1578,10 +1572,7 @@ describe("rows that still name a cloud encoder (review-265 130-B2)", () => {
 	});
 
 	it("classifies EVERY status in both enums — a new one blocks by default", () => {
-		const schema = readFileSync(
-			join(__dirname, "../../../../../../../packages/db/prisma/schema.prisma"),
-			"utf8",
-		);
+		const schema = readPrismaSchema();
 		const enumValues = (name: string) => {
 			const block = new RegExp(`enum ${name} \\{([^}]*)\\}`).exec(schema);
 			return (block?.[1] ?? "")

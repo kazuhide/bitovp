@@ -46,12 +46,19 @@ describe("claimableWhere", () => {
 			source.indexOf('worker.on("failed", (job, err)'),
 			source.indexOf('worker.on("error"'),
 		);
-		expect(failure).toContain("failedJobWrites.track(handled)");
+		expect(failure).toMatch(
+			/const handled = consumeTenantJob\(\s*key,\s*\(job\) =>\s*handleFailedQueueJob\(processorDeps, key, job, failureMessage\)/,
+		);
 		expect(failure).toContain(
 			"{ reserveFeederStopSlot: false, enforceActive: false }",
 		);
-		expect(failure).toMatch(
-			/failOrchestratorDelivery\(\s*processorDeps,\s*job,\s*failureMessage,?\s*\)/,
+		expect(failure).toContain("failedJobWrites.track(handled)");
+		const projection = readFileSync(
+			new URL("../failed-queue-job.ts", import.meta.url),
+			"utf8",
+		);
+		expect(projection).toContain(
+			"failOrchestratorDelivery(processorDeps, job, failureMessage)",
 		);
 		const handler = readFileSync(
 			new URL("./failed-delivery.ts", import.meta.url),

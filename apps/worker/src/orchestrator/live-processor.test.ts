@@ -10206,7 +10206,16 @@ describe("the provisioning lease is a WRITE fence (ledger #216, re-audit BLOCKER
 			join(__dirname, "../live/dead-job-outcome.ts"),
 			"utf8",
 		);
-		expect(index).toMatch(/await recordFinalProvisionFailure\(/);
+		const failure = readFileSync(
+			join(__dirname, "../failed-queue-job.ts"),
+			"utf8",
+		);
+		expect(index).toContain(
+			"handleFailedQueueJob(processorDeps, key, job, failureMessage)",
+		);
+		expect(failure).toMatch(
+			/liveAction === "provision"\s*\)\s*\{\s*await recordFinalProvisionFailure\(/,
+		);
 		expect(outcomes).toMatch(/return recordExpiredProvisionFailure\(/);
 		expect(outcomes).toMatch(/at.getTime\(\) - PROVISION_LEASE_MS/);
 	});

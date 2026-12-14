@@ -10,10 +10,8 @@ import {
 	classifyProviderLifecycle,
 	classifyProviderStatusWord,
 	deriveFeederRtmpTarget,
-	deriveLiveToVodStatus,
 	FEEDER_ACTIVE_STATUSES,
 	FEEDER_MAX_ACTIVE_SESSIONS,
-	type FeederJob,
 	feederOccupancyWhere,
 	hasAisaLiveBinding,
 	hasAisaLiveStepLog,
@@ -22,7 +20,6 @@ import {
 	isRuntimeRecordKind,
 	isStaleGeneration,
 	isStampedLiveChild,
-	joinManifestPath,
 	type LiveAutoShutdownUpdateParams,
 	type LiveChannelAction,
 	type LiveChannelJob,
@@ -34,12 +31,6 @@ import {
 	type LiveResetTimeshiftParams,
 	type LiveRtmpIngestParams,
 	type LiveScte35Params,
-	type LiveToVodErrorCode,
-	type LiveToVodFamily,
-	type LiveToVodFamilyRecord,
-	type LiveToVodParams,
-	type LiveToVodProviderIdentity,
-	type LiveToVodRecord,
 	liveAutoShutdownFingerprint,
 	liveAutoShutdownUpdateParamsSchema,
 	liveAutoShutdownUpdateReceiptSchema,
@@ -54,24 +45,14 @@ import {
 	liveRtmpIngestParamsSchema,
 	liveScte35ParamsSchema,
 	liveStartupCancelParamsSchema,
-	liveToVodFamilyPlan,
-	liveToVodFamilySupport,
-	liveToVodManifestsOf,
 	liveToVodParamsSchema,
 	MIN_SLATE_FIRE_SECONDS,
 	moqTrackNamespaceSchema,
 	nativeProvisionMayHaveSent,
-	normalizeLiveToVodRecord,
-	PROVIDER_STATUS_TTL_MS,
-	PROVIDER_UNKNOWN_GRACE_MS,
-	type ProviderLifecycle,
-	priorRollManifestFiles,
 	projectMoqTaskHistory,
-	providerUnknownPastGrace,
 	publicStorageDiagnostic,
 	readLiveAutoShutdownUpdate,
 	redactSecrets,
-	resolveLiveToVodTarget,
 	restoreLiveProvisionEvidence,
 	type SlateSource,
 	type StepLogEntry,
@@ -95,7 +76,6 @@ import {
 	bindLiveEffectTarget,
 	claimLiveStopSend,
 	LIVE_EFFECT_OPEN_STATES,
-	LiveToVodFenceError,
 	liveChannelAccountId,
 	liveEffectSendUncertainty,
 	liveStopFeederWhere,
@@ -107,7 +87,6 @@ import {
 	mergeRtmpRetirementEvidence,
 	outstandingLiveStopTargets,
 	ownedLiveStopEncoders,
-	persistLiveToVodAttempt,
 	type RtmpRetirementReceipt,
 	readAiringEffectHistory,
 	recordConfirmedLiveStopNotification,
@@ -119,7 +98,6 @@ import {
 	wasLiveStopAcknowledged,
 } from "@bitovp/db";
 import { UnrecoverableError } from "bullmq";
-import type { HeartbeatAlertFence } from "../alerts/engine";
 import {
 	heartbeatIngestMedia,
 	type MediaAttributes,
@@ -128,9 +106,6 @@ import {
 import {
 	HEARTBEAT_PRUNE_BATCH,
 	HEARTBEAT_RETENTION_MS,
-	HEARTBEAT_SWEEP_CONCURRENCY,
-	HEARTBEAT_SWEEP_INTERVAL_MS,
-	HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS,
 } from "../heartbeat-cadence";
 import type { BoundedObjectProbe } from "../inspect/processor";
 import {
@@ -159,22 +134,9 @@ import {
 	lockProvisionAiring,
 	type ProvisionEnd,
 } from "../live/provision-outcome";
-import {
-	findPushHeartbeatRegistration,
-	type PushHeartbeatReceipt,
-	type PushHeartbeatRegistration,
-	type PushSilenceCheck,
-	parsePushHeartbeatReceipt,
-	pushHeartbeatDeadline,
-} from "../live/push-heartbeat";
-import {
-	type EmitInput,
-	type EmitProductEvent,
-	emitScheduleFired,
-} from "../notify/emitter";
+import { emitScheduleFired } from "../notify/emitter";
 import {
 	finishResetOwner,
-	type ResetEncodingJournal,
 	type ResetOwnerState,
 } from "../reset/lost-encodings";
 import {
@@ -184,34 +146,39 @@ import {
 	transitionScheduleToStale,
 } from "../scheduler/schedule-outcome";
 import { recordScheduledStopHandoff } from "../scheduler/stop-handoff";
-import type { SlatePreparer } from "../slate/prepare";
 import {
 	type AisaLiveControl,
 	AisaLiveFinalizationPendingError,
 	AisaLiveIdentityError,
 } from "./aisa-live-ops";
 import { preflightAzureEncoderCredentials } from "./azure-encoder-admission";
-import { executeStep, type ResolvedCredential } from "./executor";
+import { executeStep } from "./executor";
 import {
 	computeHeartbeatDeltas,
 	type PersistedHeartbeat,
 } from "./heartbeat-deltas";
+import {
+	ChannelStateError,
+	emitChannelEvent,
+	type LiveChannelDeps,
+	type LiveChannelRow,
+} from "./live-channel-runtime";
 import { liveFallbackAdmissionError } from "./live-fallback-admission";
+import {
+	buildLiveHeartbeatSweep,
+	type LiveHeartbeatSweepDeps,
+	type SweepTickResult,
+} from "./live-heartbeat-sweep";
+import { createLiveToVodAction } from "./live-to-vod";
 import { VerificationProviderIdPersistenceError } from "./ops/encoding";
 import { CancelRequested, LiveEncodingCanceled } from "./ops/exec-shared";
-import {
-	isBitmovinError,
-	ManifestCreateNotAuthorizedError,
-	ManifestIdentityAmbiguousError,
-	ManifestIdentityLookupError,
-	ManifestIdentityScanIncompleteError,
-} from "./ops/shared";
 
 export {
 	computeHeartbeatDeltas,
 	type HeartbeatCounterDeltas,
 	type PersistedHeartbeat,
 } from "./heartbeat-deltas";
+export type { LiveChannelDeps } from "./live-channel-runtime";
 
 import { pollSleepFor } from "./poll-sleep";
 import {
@@ -219,12 +186,7 @@ import {
 	createRunMirror,
 	type HeartbeatPollToken,
 } from "./run-mirror";
-import type {
-	EncodingMessage,
-	LiveHeartbeatSample,
-	SdkOps,
-	TaskStatusResult,
-} from "./sdk-ops";
+import type { EncodingMessage, LiveHeartbeatSample, SdkOps } from "./sdk-ops";
 import {
 	providerReasonClause,
 	selectProviderFailureReason,
@@ -239,17 +201,10 @@ import {
 	VerificationProviderOwnershipLostError,
 	verificationCreateIdentity,
 } from "./stamping-fetch";
-import type { StartRetryControl } from "./start-1004-retry";
 import {
 	recordFailedStartupSample,
 	recordRunningStartupSample,
 } from "./startup-sample";
-import {
-	CHANNEL_TIMED_OUT,
-	createSingleFlightSweep,
-	type HeartbeatSweepResult,
-	runChannelsBounded,
-} from "./sweep-runner";
 
 /**
  * Live channel lifecycle worker (P3-PR2). Provisioning mirrors the VOD
@@ -268,82 +223,6 @@ import {
  * ERROR → PROVISIONING → RUNNING.
  */
 
-export type LiveChannelDeps = {
-	journalResetEncoding?: ResetEncodingJournal;
-	acknowledgeResetEntity?: (
-		entityKey: string,
-		ownerToken: string | null,
-	) => Promise<void>;
-	/**
-	 * How often the provisioning lease is renewed DURING a long SDK call
-	 * the poll seam renews between polls, but a create/start
-	 * call that outlives the lease window had nothing renewing it. Test seam;
-	 * defaults to a third of PROVISION_LEASE_MS.
-	 */
-	leaseRenewalIntervalMs?: number;
-	/** Product-event emit ; never throws. */
-	emitEvent?: EmitProductEvent;
-	/** Webhook-driven early wake ; optional. */
-	wakeSleep?(ms: number, interestedIds: () => string[]): Promise<void>;
-	prisma: AppPrismaClient;
-	revealBitmovinAccount(accountId: string): Promise<{
-		resourceScopeVersion?: string;
-		apiKey: string;
-		tenantOrgId: string | null;
-	}>;
-	resolveCredential(credentialId: string): Promise<ResolvedCredential>;
-	makeSdk(args: {
-		apiKey: string;
-		tenantOrgId: string | null;
-		bitmovinAccountId: string;
-		/**
-		 * The create stamp is typed here so index.ts's shared
-		 * implementation cannot be assignability-masked into dropping it again
-		 * (contravariance made tsc silent the first time — review of PR #163,
-		 * C1). The PROVISION path passes one (job = the CHANNEL id; step
-		 * identity is `step#attempt` so a stale-RTMP rebuild can never adopt
-		 * the abandoned generation's resource). The actions/heartbeat call
-		 * site stays stampless: it issues runtime actions and the LEGACY
-		 * default-manifest flow, whose adoption keys on encodingId (S6),
-		 * not on a stamp.
-		 */
-		stamp?: CreateStamp;
-		monitoringSignal?: AbortSignal;
-		startControl?: StartRetryControl;
-		aisaLive?: AisaLiveControl;
-	}): SdkOps;
-	sleep(ms: number): Promise<void>;
-	pollIntervalMs: number;
-	pollTimeoutMs: number;
-	now(): string;
-	/**
-	 * Producer for the feeder-manager queue (P3-PR3 lifecycle coupling):
-	 * stopChannel enqueues a stop for every attached active feeder session.
-	 */
-	enqueueFeederJob(job: FeederJob): Promise<void>;
-	/**
-	 * Heartbeat-history retention window. Each sweep appends one LiveHeartbeat
-	 * row per RUNNING channel and prunes that channel's rows older than this
-	 * in capped batches; defaults to HEARTBEAT_RETENTION_MS (7 days ≈ 20k
-	 * rows/channel/week @30s, bounded).
-	 */
-	heartbeatRetentionMs?: number;
-	/**
-	 *  — bounded ffprobe over one customer object
-	 * (`createBoundedObjectProbe`). Slate registration uses it to check a clip
-	 * against what the encoder is ingesting before creating anything at the
-	 * provider. Optional: absent = the check stands down, which is what every
-	 * test that is not about the check wants.
-	 */
-	probeStorageObject?: BoundedObjectProbe;
-	/**
-	 * the slate preparer (`createSlatePreparer`) — transcodes a
-	 * scheduled slate to match the ingest before it is registered. Optional
-	 * for the same reason as `probeStorageObject`.
-	 */
-	prepareSlate?: SlatePreparer;
-};
-
 export {
 	HEARTBEAT_PRUNE_BATCH,
 	HEARTBEAT_RETENTION_MS,
@@ -355,226 +234,6 @@ export type LiveChannelResult = {
 	action: LiveChannelAction;
 	status: string;
 };
-
-/**
- * The live-to-VOD record is core's `LiveToVodRecord` : per-family
- * status + manifest id/url/error, with the overall status DERIVED from the
- * families. Here it is held with `families` present — the worker always
- * writes the new shape.
- */
-type LiveToVodWorkRecord = LiveToVodRecord & {
-	attemptId: string;
-	revision: number;
-	liveChannelRunId: string;
-	outputKey: string;
-	families: LiveToVodFamilyRecord[];
-};
-
-type LiveToVodAttemptCoordinates = {
-	attemptId: string;
-	liveChannelRunId: string;
-	encodingId: string;
-};
-
-type LiveToVodErrorFamily = Extract<LiveToVodFamilyRecord, { status: "ERROR" }>;
-
-class LiveToVodStaleAttemptError extends Error {
-	constructor() {
-		super("live-to-VOD attempt lost its exact channel/run fence");
-		this.name = "LiveToVodStaleAttemptError";
-	}
-}
-
-function familyManifestId(family: LiveToVodFamilyRecord): string | undefined {
-	return "manifestId" in family ? family.manifestId : undefined;
-}
-
-function familyProviderIdentity(
-	family: LiveToVodFamilyRecord,
-): LiveToVodProviderIdentity | undefined {
-	return "providerIdentity" in family ? family.providerIdentity : undefined;
-}
-
-function liveToVodFamilyError(
-	family: LiveToVodFamilyRecord,
-	errorCode: LiveToVodErrorCode,
-	technicalDetail: string,
-	overrides: Partial<LiveToVodErrorFamily> = {},
-): LiveToVodErrorFamily {
-	const providerIdentity = familyProviderIdentity(family);
-	const createIntent =
-		"createIntent" in family ? family.createIntent : undefined;
-	const manifestId = familyManifestId(family);
-	const cleanup = "cleanup" in family ? family.cleanup : undefined;
-	const url = "url" in family ? family.url : undefined;
-	return {
-		type: family.type,
-		status: "ERROR",
-		errorCode,
-		technicalDetail,
-		...(providerIdentity ? { providerIdentity } : {}),
-		...(createIntent ? { createIntent } : {}),
-		...(manifestId ? { manifestId } : {}),
-		...(url ? { url } : {}),
-		...(cleanup ? { cleanup } : {}),
-		...overrides,
-	};
-}
-
-/**
- * Polls one DEFAULT manifest's generation to FINISHED. Deliberately a local
- * helper rather than the executor's awaitTask: live-to-VOD is not a compiled
- * step (no CompiledOperation, no step log), and its terminal handling is the
- * simpler VOD-style one (FINISHED wins; ERROR/CANCELED fail).
- */
-async function awaitManifest(
-	family: LiveToVodFamily,
-	manifestId: string,
-	sdk: SdkOps,
-	poll: {
-		intervalMs: number;
-		timeoutMs: number;
-		sleep(ms: number): Promise<void>;
-	},
-	label: string,
-): Promise<void> {
-	const deadline = Date.now() + poll.timeoutMs;
-	for (;;) {
-		const task =
-			family === "HLS"
-				? await sdk.getHlsManifestStatus(manifestId)
-				: await sdk.getDashManifestStatus(manifestId);
-		if (task.status === "FINISHED") {
-			return;
-		}
-		if (
-			task.status === "ERROR" ||
-			task.status === "CANCELED" ||
-			task.status === "TRANSFER_ERROR"
-		) {
-			const detail = task.messages?.length
-				? `: ${task.messages.join("; ")}`
-				: "";
-			throw new Error(`${label} ended ${task.status}${detail}`);
-		}
-		if (Date.now() >= deadline) {
-			throw new Error(
-				`${label} timed out after ${Math.round(poll.timeoutMs / 1000)}s (last status ${task.status})`,
-			);
-		}
-		await poll.sleep(poll.intervalMs);
-	}
-}
-
-/**
- *  — what a SAVED manifest id reads back as at the provider, on a
- * retry after a start/poll failure or a lost response. The decision this
- * feeds is made BEFORE any new create: FINISHED is adopted as-is, CREATED is
- * started, RUNNING is polled, FAILED is deleted (terminal cleanup) and then
- * replaced, MISSING (404) is replaced. Any other readback failure propagates —
- * the family goes ERROR with its id retained for the next retry.
- */
-type ManifestReadback =
-	| { kind: "FINISHED" }
-	| { kind: "CREATED" }
-	| { kind: "RUNNING"; status: string }
-	| { kind: "FAILED"; detail: string }
-	| { kind: "MISSING" };
-
-async function readbackManifest(
-	family: LiveToVodFamily,
-	manifestId: string,
-	sdk: SdkOps,
-): Promise<ManifestReadback> {
-	let task: TaskStatusResult;
-	try {
-		task =
-			family === "HLS"
-				? await sdk.getHlsManifestStatus(manifestId)
-				: await sdk.getDashManifestStatus(manifestId);
-	} catch (err) {
-		if (isBitmovinError(err) && err.httpStatusCode === 404) {
-			return { kind: "MISSING" };
-		}
-		throw err;
-	}
-	switch (task.status) {
-		case "FINISHED":
-			return { kind: "FINISHED" };
-		case "CREATED":
-			return { kind: "CREATED" };
-		case "ERROR":
-		case "CANCELED":
-		case "TRANSFER_ERROR":
-			return {
-				kind: "FAILED",
-				detail: task.messages?.length
-					? `${task.status}: ${task.messages.join("; ")}`
-					: task.status,
-			};
-		default:
-			return { kind: "RUNNING", status: task.status };
-	}
-}
-
-/**
- *  — terminal cleanup of a default manifest this roll can no longer
- * use (for example, generation failed or the destination changed). The exact
- * provider id and DELETE_PENDING intent are persisted before this helper runs;
- * a rejected delete or non-404 readback leaves that identity unresolved and
- * blocks replacement. Returns true only after readback confirms it is gone.
- */
-async function discardManifest(
-	family: LiveToVodFamily,
-	manifestId: string,
-	sdk: SdkOps,
-	why: string,
-): Promise<boolean> {
-	try {
-		if (family === "HLS") {
-			await sdk.deleteHlsManifest(manifestId);
-		} else {
-			await sdk.deleteDashManifest(manifestId);
-		}
-		const readback = await readbackManifest(family, manifestId, sdk);
-		if (readback.kind === "MISSING") {
-			return true;
-		}
-		console.error(
-			`[live-channel] live-to-VOD delete of ${family} manifest ${manifestId} was not confirmed (${String(redactSecrets(why))}); readback is ${readback.kind}`,
-		);
-		return false;
-	} catch (err) {
-		const safeWhy = String(redactSecrets(why));
-		const safeError = String(
-			redactSecrets(err instanceof Error ? err.message : String(err)),
-		);
-		console.error(
-			`[live-channel] live-to-VOD could not delete ${family} manifest ${manifestId} (${safeWhy}): ${safeError} — it is an ORPHAN at the provider until a retry deletes it`,
-		);
-		return false;
-	}
-}
-
-/**
- * A live-to-VOD record write that FAILED (the DB, not the provider). Distinct
- * from a family failure on purpose: a family failure is recorded and the loop
- * moves on; a persist failure means nothing more can be recorded, so the roll
- * stops where it is. The create identity was persisted before the provider
- * POST, so a response that arrived after this failed write stays attributable
- * and a retry may only reconcile it; it is never deleted without a durable id.
- */
-class LiveToVodPersistError extends Error {
-	constructor(cause: unknown) {
-		super(
-			`live-to-VOD record could not be persisted: ${
-				cause instanceof Error ? cause.message : String(cause)
-			}`,
-			{ cause },
-		);
-		this.name = "LiveToVodPersistError";
-	}
-}
 
 /**
  * How far back a provider-side scheduled insertion still counts as "this
@@ -662,27 +321,6 @@ const STOP_TERMINAL_STATUSES: readonly string[] = [
 const RESTART_READBACK_ATTEMPTS = 12;
 const RESTART_READBACK_INTERVAL_MS = 5_000;
 
-/** What one channel's sweep tick observed and did . */
-type SweepTickResult = {
-	lifecycle: ProviderLifecycle | "UNOBSERVED";
-	/** The provider readback was TERMINAL and THIS tick reconciled it. */
-	terminal: boolean;
-	pollFailed: boolean;
-	/** The tick's token no longer matched — sample/history/alert dropped. */
-	discarded: boolean;
-	/** A current poll returned an observation too old or invalid to store. */
-	outdated?: true;
-	/** UNKNOWN only: when the window opened. */
-	unknownSince: Date | null;
-};
-
-class ChannelStateError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "ChannelStateError";
-	}
-}
-
 /**
  * the provider's lifecycle refused an action — a TERMINAL encoding
  * (already reconciled onto run + channel by the reconciler) or an UNKNOWN
@@ -766,42 +404,6 @@ function liveEffectFence(
 			crossedSendBoundary = true;
 		},
 	};
-}
-
-type LiveChannelRow = NonNullable<
-	Awaited<ReturnType<AppPrismaClient["liveChannel"]["findUnique"]>>
->;
-
-/**
- * channel product events. Loads the name lazily (terminal
- * transitions only — never on the poll path); best-effort by the emitter's
- * contract, so callers never guard it.
- */
-async function emitChannelEvent(
-	deps: LiveChannelDeps,
-	kind: "CHANNEL_RUNNING" | "CHANNEL_ERROR" | "CHANNEL_STOPPED",
-	liveChannelId: string,
-	error?: string,
-): Promise<void> {
-	if (!deps.emitEvent) {
-		return;
-	}
-	const row = await deps.prisma.liveChannel
-		.findUnique({ where: { id: liveChannelId }, select: { name: true } })
-		.catch(() => null);
-	const name = row?.name ?? liveChannelId;
-	const path = `/live/${liveChannelId}`;
-	if (kind === "CHANNEL_ERROR") {
-		await deps.emitEvent({
-			kind,
-			liveChannelId,
-			name,
-			error: publicStorageDiagnostic(error ?? "channel error"),
-			path,
-		});
-		return;
-	}
-	await deps.emitEvent({ kind, liveChannelId, name, path });
 }
 
 /**
@@ -3575,849 +3177,11 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 			}
 		},
 
-		/**
-		 * live-to-VOD (P5): Bitmovin has NO live-to-VOD API. This generates
-		 * DEFAULT VOD manifests over the channel's own STOPPED encoding —
-		 * i.e. over the segments it already recorded — and starts them with
-		 * **manifestGenerator LEGACY**, the single documented exception to
-		 * C3's "always V2" (V2 refuses a live encoding's muxings).
-		 *
-		 * STOPPED-only by design: a RUNNING channel's recording is still
-		 * growing, so a manifest generated now would be truncated and
-		 * immediately stale. The output is REUSED from the channel's own step
-		 * log (`output:<key>` → resourceId), so no new credentials are needed
-		 * and the VOD manifest lands beside the recording it describes.
-		 *
-		 * WHERE it lands is a provider constraint, not a preference (C35): a
-		 * default manifest's `outputPath` must be a PARENT of every muxing's,
-		 * or the create is refused with `code 2701`. The destination is
-		 * therefore DERIVED from the muxing paths in this channel's own step
-		 * log, and an explicit `params.path` is held to the same rule here
-		 * rather than at Bitmovin — see `resolveLiveToVodTarget`. Because that
-		 * path is the same on every roll, a RETRY is separated by FILENAME:
-		 * earlier rolls' manifests are read back from the records and the new
-		 * one counts past them, so a re-run never overwrites a previous one.
-		 *
-		 * WHICH families is a property of the recording, not a preference either
-		 * a DASH default manifest
-		 * enumerates fMP4 muxings only, so the default over a segmented-TS
-		 * recording is HLS alone (`liveToVodFamilySupport`). Each family is then
-		 * processed INDEPENDENTLY with its own status, id, url and error on the
-		 * record; the overall status is derived (FINISHED / PARTIAL / ERROR) and
-		 * one family's failure never erases another's success. A retry (the
-		 * route carries a PARTIAL/ERROR record forward) re-runs only the failed
-		 * families, and a family whose id was saved is READ BACK — adopted,
-		 * started, polled or cleaned up — before anything new is created.
-		 *
-		 * Progress/result live in `liveChannel.liveToVod`. This worker is NOT
-		 * the only writer (the earlier "only writer" claim here is what made the
-		 * blind update look safe): the route claims RUNNING first so a
-		 * double-submit cannot start two runs, a scheduler/route re-air nulls
-		 * the column as it mints a new run, and the dead-job reaper stamps
-		 * ERROR. So every `save` below is FENCED on `bitmovinEncodingId`
-		 *  — a write whose encoding is no longer the channel's current
-		 * one is abandoned, never allowed to clobber the new run. Channel
-		 * `status` is NEVER touched — a live-to-VOD failure is not a channel
-		 * failure.
-		 */
-		async liveToVod(
-			liveChannelId: string,
-			params: LiveToVodParams,
-			coordinates?: LiveToVodAttemptCoordinates,
-		): Promise<void> {
-			const row = await loadChannel(liveChannelId);
-			const encodingId = encodingIdOf(row);
-			const claimed = normalizeLiveToVodRecord(row.liveToVod);
-			const attemptId = coordinates?.attemptId ?? claimed?.attemptId;
-			const liveChannelRunId =
-				coordinates?.liveChannelRunId ?? claimed?.liveChannelRunId;
-			if (
-				claimed === null ||
-				attemptId === undefined ||
-				liveChannelRunId === undefined ||
-				claimed.attemptId !== attemptId ||
-				claimed.liveChannelRunId !== liveChannelRunId ||
-				claimed.revision === undefined ||
-				(coordinates !== undefined && coordinates.encodingId !== encodingId)
-			) {
-				throw new ChannelStateError(
-					"live-to-VOD queue identity does not match the exact claimed channel run",
-				);
-			}
-			const retryableDelivery =
-				claimed.status === "RUNNING" ||
-				claimed.status === "ERROR" ||
-				claimed.status === "PARTIAL";
-			if (!retryableDelivery || claimed.errorCode === "L2V_RECORD_INVALID") {
-				throw new ChannelStateError(
-					claimed.errorCode === "L2V_RECORD_INVALID"
-						? "live-to-VOD claimed record is invalid; provider reconciliation is required before another create"
-						: `live-to-VOD queue attempt is no longer active (status: ${claimed.status})`,
-				);
-			}
-			if (row.status !== "STOPPED") {
-				throw new ChannelStateError(
-					`live-to-VOD needs a STOPPED channel (status: ${row.status}) — a running recording would yield a truncated manifest`,
-				);
-			}
-			// A delivery can outlive an upgrade or a change in the recording's binding.
-			// Read both the exact recording and the newest airing, as the public route does.
-			const assertPublishable = async () => {
-				const binding = {
-					stepLog: true,
-					aisaAnalysisId: true,
-					aisaStatus: true,
-					aisaSnapshot: true,
-				} as const;
-				const exact = await deps.prisma.liveChannelRun.findFirst({
-					where: {
-						id: liveChannelRunId,
-						liveChannelId,
-						bitmovinEncodingId: encodingId,
-					},
-					select: {
-						...binding,
-						liveChannel: {
-							select: {
-								origin: true,
-								plan: true,
-								stepLog: true,
-								bitmovinEncodingId: true,
-								status: true,
-								liveToVod: true,
-								runs: { orderBy: { seq: "desc" }, take: 1, select: binding },
-							},
-						},
-					},
-				});
-				if (
-					!exact ||
-					exact.liveChannel.bitmovinEncodingId !== encodingId ||
-					exact.liveChannel.status !== "STOPPED" ||
-					normalizeLiveToVodRecord(exact.liveChannel.liveToVod)?.attemptId !==
-						attemptId
-				)
-					throw new LiveToVodStaleAttemptError();
-				if (
-					hasAisaLiveBinding(exact.liveChannel, exact) ||
-					hasAisaLiveBinding(exact.liveChannel, exact.liveChannel.runs[0])
-				)
-					throw new ChannelStateError(
-						"Live-to-VOD publication is unavailable for an AISA recording",
-					);
-			};
-			await assertPublishable();
-			const plan = liveChannelPlanSchema.parse(row.plan);
-			const outputKey = claimed.outputKey;
-			if (!outputKey) {
-				throw new ChannelStateError(
-					"live-to-VOD claim carries no exact output identity",
-				);
-			}
-			if (params.outputKey !== undefined && params.outputKey !== outputKey) {
-				throw new ChannelStateError(
-					`Queued output "${params.outputKey}" does not match claimed output "${outputKey}"`,
-				);
-			}
-			const target = plan.outputs.find((o) => o.key === outputKey);
-			if (!target) {
-				throw new ChannelStateError(
-					`Output "${outputKey}" is not in the channel plan`,
-				);
-			}
-			//  (review-4 #7). An Akamai MSL output is a LIVE
-			// streaming destination addressed by streamId + eventName; it has
-			// no bucket and no path, so writing a VOD asset "to <name>/vod"
-			// into it is meaningless. It matters because the default is
-			// `outputs[0]`, so an MSL-only channel would silently pick it and
-			// build a request Akamai cannot honour.
-			if (target.kind === "AKAMAI_MSL") {
-				const usable = plan.outputs
-					.filter((o) => o.kind !== "AKAMAI_MSL")
-					.map((o) => `"${o.key}" (${o.kind})`);
-				throw new ChannelStateError(
-					`Output "${outputKey}" is an Akamai MSL live destination and cannot receive a live-to-VOD asset — ${
-						usable.length > 0
-							? `pick a storage output: ${usable.join(", ")}`
-							: "this channel has no storage output to write one to"
-					}`,
-				);
-			}
-			// The Bitmovin output resource was created during provisioning —
-			// its id lives in the step log, so live-to-VOD never re-creates it.
-			const entries = stepLogSchema.parse(row.stepLog);
-			const outputId = entries.find(
-				(e) => e.step === `output:${outputKey}` && e.status === "DONE",
-			)?.resourceId;
-			if (!outputId) {
-				throw new ChannelStateError(
-					`Step log carries no provisioned output for "${outputKey}" — provision the channel first`,
-				);
-			}
-			// C35 / : a DEFAULT manifest's outputPath must be a PARENT
-			// of every muxing's outputPath, or the create is refused with
-			// `code 2701 … not a sub path`. The old default `<run
-			// outputPrefix>/vod`  and its `<name>/vod`
-			// predecessor were SIBLINGS of the muxings, so every roll died at
-			// the first manifest (measured against the real provider
-			// 2026-08-29). Both the derived default and an explicit
-			// `params.path` are resolved against the muxing paths the STEP LOG
-			// records — see `resolveLiveToVodTarget` for why that source
-			// cannot drift from what was sent. #155's re-air isolation
-			// survives: for a run-scoped plan every recorded muxing path is
-			// already inside the run's subtree, so their parent is too.
-			//
-			// A RETRY is the second half of the same rule (review-357). A
-			// FINISHED or ERRORed roll does not block another one (the route's
-			// 409 is RUNNING-only), and a second roll derives the SAME path, so
-			// without the earlier rolls' filenames it would point a new manifest
-			// resource at the file the first one wrote. They are NOT in the step
-			// log — that describes provisioning, and a roll is not a step — so
-			// they are read from the records: the run mirror keeps one per run,
-			// and this MUST happen before the first `save`, which replaces the
-			// latest run's record with this roll's RUNNING one. (The channel
-			// column is read too, though by now the route has usually replaced
-			// it with its claim — it costs nothing and covers a direct call.)
-			const priorRolls = await deps.prisma.liveChannelRun.findMany({
-				where: { liveChannelId },
-				select: { liveToVod: true },
-			});
-			const resolved = resolveLiveToVodTarget(
-				entries,
-				params.path,
-				priorRollManifestFiles([
-					row.liveToVod,
-					...priorRolls.map((run) => run.liveToVod),
-				]),
-			);
-			if (!resolved.ok) {
-				throw new ChannelStateError(resolved.reason);
-			}
-			const { path, nameFor } = resolved.target;
-			// The DEFAULT family set is what
-			// the RECORDED muxings can carry — a segmented-TS recording rolls HLS
-			// alone. Asking the provider for a DASH default manifest over TS is
-			// refused (400 / code 2700), and the previous `?? ["HLS", "DASH"]`
-			// plus a sequential all-or-error loop then reported the DELIVERED HLS
-			// as a whole-record ERROR with `manifests: []` (paid run 2026-08-30).
-			// An explicit incompatible family is refused HERE before any provider
-			// call; the route 422s it first, so this is the answer for a direct
-			// call and the reason both give is the same function's.
-			const support = liveToVodFamilySupport(entries);
-			const explicit = params.manifests !== undefined;
-			const requested: LiveToVodFamily[] =
-				params.manifests ?? support.supported;
-			const refused = support.unsupported.find((u) =>
-				requested.includes(u.family),
-			);
-			if (refused) {
-				throw new ChannelStateError(refused.reason);
-			}
-			if (requested.length === 0) {
-				throw new ChannelStateError(
-					"No manifest family is compatible with this recording's muxings",
-				);
-			}
-			// What the route CLAIMED: a fresh roll (planned families PENDING), or a
-			// RETRY carrying a PARTIAL/ERROR record's families forward so only the
-			// failed ones run again (§14.6 LF-02 item 5). Those families are this
-			// roll's own only at the destination they were created at; a
-			// re-targeted roll cannot reuse their ids, so the ones that never
-			// finished are cleaned up rather than left behind at the provider.
-			const claimedFamilies = claimed?.families ?? [];
-			const everyFamilyAtDestination = claimedFamilies.every((family) => {
-				const identity = familyProviderIdentity(family);
-				return (
-					identity === undefined ||
-					(identity.encodingId === encodingId &&
-						identity.outputId === outputId &&
-						identity.outputPath === path)
-				);
-			});
-			const resumable =
-				claimed !== null &&
-				claimedFamilies.length > 0 &&
-				claimed.outputId === outputId &&
-				claimed.path === path &&
-				everyFamilyAtDestination;
-			let record: LiveToVodWorkRecord = {
-				status: "RUNNING",
-				attemptId,
-				revision: claimed.revision,
-				liveChannelRunId,
-				outputKey,
-				...(claimed.queueJobId ? { queueJobId: claimed.queueJobId } : {}),
-				requestedAt: claimed.requestedAt ?? deps.now(),
-				outputId,
-				path,
-				...(claimed.priorManifests && claimed.priorManifests.length > 0
-					? { priorManifests: claimed.priorManifests }
-					: {}),
-				families: resumable
-					? liveToVodFamilyPlan({
-							requested,
-							explicit,
-							support,
-							carried: claimedFamilies,
-						})
-					: claimedFamilies,
-				manifests: [],
-			};
-			// : this roll's progress writes are FENCED on the encoding it
-			// is archiving. A scheduler re-air of a STOPPED channel (sweep.ts case
-			// "STOPPED", and the actions-route restart) nulls bitmovinEncodingId
-			// and liveToVod and mints a new run in ONE claim; once it lands, this
-			// roll belongs to a run that is gone, so a BLIND update (what this was)
-			// would write the old run's record over the new run's PROVISIONING
-			// state — the #216 blind-writer race, here for live-to-VOD. The token
-			// is the encoding id (`encodingId`, read once at entry via
-			// encodingIdOf): every re-air changes it, this roll never touches it
-			// (so successive saves stay self-consistent, which an `updatedAt` token
-			// could not — save itself bumps updatedAt), and it is @unique (so a
-			// full re-air cycle back to STOPPED cannot ABA past a bare state-enum
-			// token). A String identity match also dodges #254's SQL-NULL
-			// `{ equals: DbNull }` sentinel trap. persistFenced's shape: fence the
-			// channel write, and mirror to the run only when the fence held.
-			// A family outcome is durable on every write, but the roll stays claimed
-			// RUNNING until the one final save that also seals `finishedAt`. If the
-			// last family made an intermediate save terminal, the route could accept a
-			// retry while this worker still had a final write left and that stale write
-			// could replace the retry's claim. Once settled, the overall status is
-			// derived from the families and `manifests` is always their FINISHED
-			// projection .
-			const save = async (
-				families: LiveToVodFamilyRecord[],
-				options: {
-					settled?: boolean;
-					finishedAt?: string;
-					errorCode?: LiveToVodErrorCode;
-					technicalDetail?: string;
-				} = {},
-			): Promise<void> => {
-				const next: LiveToVodWorkRecord = {
-					...record,
-					families,
-					manifests: liveToVodManifestsOf(families),
-					status: options.settled ? deriveLiveToVodStatus(families) : "RUNNING",
-					...(options.finishedAt ? { finishedAt: options.finishedAt } : {}),
-					...(options.errorCode ? { errorCode: options.errorCode } : {}),
-					...(options.technicalDetail
-						? { technicalDetail: options.technicalDetail }
-						: {}),
-				};
-				try {
-					record = (await persistLiveToVodAttempt(deps.prisma, {
-						liveChannelId,
-						liveChannelRunId,
-						encodingId,
-						attemptId,
-						expectedRevision: record.revision,
-						// Structural identity fields include names such as outputKey and
-						// ownerToken. Generic object redaction treats those key names as
-						// secrets and would destroy the CAS/reconciliation identity itself.
-						// Provider prose is redacted before it enters technicalDetail.
-						record: next,
-					})) as LiveToVodWorkRecord;
-				} catch (err) {
-					if (err instanceof LiveToVodFenceError) {
-						throw new LiveToVodStaleAttemptError();
-					}
-					throw new LiveToVodPersistError(err);
-				}
-			};
-			const replaceFamily = (
-				index: number,
-				family: LiveToVodFamilyRecord,
-			): LiveToVodFamilyRecord[] =>
-				record.families.map((current, i) => (i === index ? family : current));
-			const familyAt = (index: number): LiveToVodFamilyRecord => {
-				const family = record.families[index];
-				if (!family) {
-					throw new Error(
-						`live-to-VOD family index ${index} disappeared during the exact attempt`,
-					);
-				}
-				return family;
-			};
-			const saveFinishedUnlessTerminal = async (
-				families: LiveToVodFamilyRecord[],
-			): Promise<void> => {
-				const stillInFlight = families.some(
-					(family) =>
-						family.status === "PENDING" ||
-						family.status === "CREATED" ||
-						family.status === "RUNNING",
-				);
-				if (stillInFlight) {
-					await save(families);
-					return;
-				}
-				// Keep the last outcome in memory until the one settled write adds
-				// finishedAt. Normalization derives overall status from families, so
-				// persisting it one write earlier would expose a retryable terminal
-				// record while this delivery still owns a final write.
-				record = {
-					...record,
-					families,
-					manifests: liveToVodManifestsOf(families),
-				};
-			};
-			let manifestStep: string | undefined;
-			let manifestRecovery = false;
-			let manifestCreateAllowed = false;
-			const sdk = await sdkFor(row, undefined, {
-				jobId: liveChannelId,
-				currentStep: () => manifestStep,
-				beforeMutation: assertPublishable,
-				adoptWindow: () => manifestRecovery,
-				allowCreate: () => manifestCreateAllowed,
-			});
-			const poll = {
-				intervalMs: deps.pollIntervalMs,
-				timeoutMs: deps.pollTimeoutMs,
-				sleep: deps.sleep,
-			};
-			const ownerToken = randomUUID();
-			const manifestNameFor = (family: LiveToVodFamily): string =>
-				nameFor(family);
-			const createFor = async (
-				identity: LiveToVodProviderIdentity,
-				allowCreate: boolean,
-			): Promise<string> => {
-				const isHls = identity.manifestName.endsWith(".m3u8");
-				const create = isHls
-					? sdk.createDefaultHlsManifest
-					: sdk.createDefaultDashManifest;
-				manifestStep = `live-to-vod:${liveChannelRunId}:${identity.attemptId}:${isHls ? "hls" : "dash"}`;
-				manifestCreateAllowed = allowCreate;
-				// An unresolved intent from this attempt may reconcile, never POST again.
-				// A different durable attempt can establish absence before claiming new intent.
-				manifestRecovery = !allowCreate && identity.attemptId === attemptId;
-				try {
-					return await create({
-						encodingId: identity.encodingId,
-						manifestName: identity.manifestName,
-						name: `${String(row.name ?? liveChannelId)} VOD ${identity.manifestName.endsWith(".m3u8") ? "HLS" : "DASH"}`,
-						destination: {
-							outputId: identity.outputId,
-							outputPath: identity.outputPath,
-						},
-						strictIdentity: true,
-						allowCreate,
-					});
-				} finally {
-					manifestStep = undefined;
-					manifestRecovery = false;
-					manifestCreateAllowed = false;
-				}
-			};
-
-			try {
-				await save(record.families);
-
-				// A destination change cannot inherit an unfinished provider object.
-				// Persist DELETE_PENDING first and require a 404 readback before the
-				// family plan is replaced at the new destination.
-				if (!resumable) {
-					for (let i = 0; i < record.families.length; i++) {
-						const stale = familyAt(i);
-						const staleId = familyManifestId(stale);
-						if (stale.status === "FINISHED" || staleId === undefined) {
-							continue;
-						}
-						if (!familyProviderIdentity(stale)) {
-							const invalid = liveToVodFamilyError(
-								stale,
-								"L2V_RECORD_INVALID",
-								"An unfinished legacy family has a provider id but no exact provider identity; automatic cleanup is unsafe",
-							);
-							await save(replaceFamily(i, invalid), {
-								settled: true,
-								finishedAt: deps.now(),
-								errorCode: "L2V_RECORD_INVALID",
-								technicalDetail: invalid.technicalDetail,
-							});
-							throw new Error(invalid.technicalDetail);
-						}
-						const pendingCleanup = liveToVodFamilyError(
-							stale,
-							"L2V_PROVIDER_DELETE_UNCONFIRMED",
-							"Retargeted manifest cleanup is pending provider confirmation",
-							{
-								cleanup: {
-									providerId: staleId,
-									status: "DELETE_PENDING",
-									requestedAt: deps.now(),
-									errorCode: "L2V_PROVIDER_DELETE_UNCONFIRMED",
-								},
-							},
-						);
-						await save(replaceFamily(i, pendingCleanup));
-						await assertPublishable();
-						const gone = await discardManifest(
-							stale.type,
-							staleId,
-							sdk,
-							"the roll was re-targeted before it finished",
-						);
-						if (!gone) {
-							await save(record.families, {
-								settled: true,
-								finishedAt: deps.now(),
-								errorCode: "L2V_PROVIDER_DELETE_UNCONFIRMED",
-								technicalDetail:
-									"Retargeted manifest deletion was not confirmed by provider readback",
-							});
-							throw new Error(
-								"Retargeted manifest deletion was not confirmed — no replacement is created",
-							);
-						}
-						const persistedCleanup = familyAt(i);
-						const confirmed = liveToVodFamilyError(
-							persistedCleanup,
-							"L2V_PROVIDER_DELETE_UNCONFIRMED",
-							"Retargeted manifest deletion confirmed",
-							{
-								cleanup: {
-									providerId: staleId,
-									status: "DELETE_CONFIRMED",
-									requestedAt:
-										"cleanup" in persistedCleanup && persistedCleanup.cleanup
-											? persistedCleanup.cleanup.requestedAt
-											: deps.now(),
-									confirmedAt: deps.now(),
-								},
-							},
-						);
-						await save(replaceFamily(i, confirmed));
-					}
-					await save(
-						liveToVodFamilyPlan({
-							requested,
-							explicit,
-							support,
-							carried: [],
-						}),
-					);
-				}
-				// Families are INDEPENDENT (§14.6 LF-02 items 3–5): each runs in its
-				// own try, records its own outcome, and the loop goes on to the next.
-				// A FINISHED family (carried from a retry) and a SKIPPED one are never
-				// touched; a carried family that was not requested keeps its history.
-				const failures: Array<{
-					code: LiveToVodErrorCode;
-					detail: string;
-				}> = [];
-				for (let index = 0; index < record.families.length; index++) {
-					let entry = familyAt(index);
-					if (
-						!requested.includes(entry.type) ||
-						entry.status === "FINISHED" ||
-						entry.status === "SKIPPED_UNSUPPORTED"
-					) {
-						continue;
-					}
-					const family = entry.type;
-					const label = `live-to-vod:${family.toLowerCase()}`;
-					let stage: "lookup" | "create" | "start" | "status" | "delete" =
-						"lookup";
-					try {
-						const existingId = familyManifestId(entry);
-						if (existingId !== undefined) {
-							const identity = familyProviderIdentity(entry);
-							if (!identity) {
-								throw new Error(
-									`${label} has a provider id without an exact provider identity`,
-								);
-							}
-							// A retry over a SAVED id (item 4): read it back and decide —
-							// adopt, reuse or clean up — before any create can happen.
-							const seen = await readbackManifest(family, existingId, sdk);
-							if (seen.kind === "FINISHED") {
-								await saveFinishedUnlessTerminal(
-									replaceFamily(index, {
-										type: family,
-										status: "FINISHED",
-										providerIdentity: identity,
-										manifestId: existingId,
-										url: joinManifestPath(
-											identity.outputPath,
-											identity.manifestName,
-										),
-									}),
-								);
-								continue;
-							}
-							if (seen.kind === "RUNNING") {
-								entry = {
-									type: family,
-									status: "RUNNING",
-									providerIdentity: identity,
-									manifestId: existingId,
-								};
-								await save(replaceFamily(index, entry));
-							} else if (seen.kind === "CREATED") {
-								entry = {
-									type: family,
-									status: "CREATED",
-									providerIdentity: identity,
-									manifestId: existingId,
-								};
-								await save(replaceFamily(index, entry));
-							} else {
-								if (seen.kind === "FAILED") {
-									stage = "delete";
-									const pendingCleanup = liveToVodFamilyError(
-										entry,
-										"L2V_PROVIDER_DELETE_UNCONFIRMED",
-										`${label} ended ${seen.detail}; deletion is pending confirmation`,
-										{
-											cleanup: {
-												providerId: existingId,
-												status: "DELETE_PENDING",
-												requestedAt: deps.now(),
-												errorCode: "L2V_PROVIDER_DELETE_UNCONFIRMED",
-											},
-										},
-									);
-									await save(replaceFamily(index, pendingCleanup));
-									await assertPublishable();
-									const gone = await discardManifest(
-										family,
-										existingId,
-										sdk,
-										`its generation ended ${seen.detail}`,
-									);
-									if (!gone) {
-										throw new Error(
-											`${label} manifest ${existingId} ended ${seen.detail} and could not be deleted — no replacement is created until it is`,
-										);
-									}
-									const requestedAt =
-										pendingCleanup.cleanup?.requestedAt ?? deps.now();
-									await save(
-										replaceFamily(
-											index,
-											liveToVodFamilyError(
-												pendingCleanup,
-												"L2V_PROVIDER_DELETE_UNCONFIRMED",
-												"Provider deletion confirmed",
-												{
-													cleanup: {
-														providerId: existingId,
-														status: "DELETE_CONFIRMED",
-														requestedAt,
-														confirmedAt: deps.now(),
-													},
-												},
-											),
-										),
-									);
-								}
-								// Gone (deleted, or never there): this family starts over.
-								// Its old url stays in the taken set through the claim the
-								// route carried, so the replacement counts past it.
-								entry = { type: family, status: "PENDING" };
-								await save(replaceFamily(index, entry));
-							}
-						}
-						entry = familyAt(index);
-						if (familyManifestId(entry) === undefined) {
-							// The VOD manifest now shares a directory with the LIVE
-							// ones, so the FILENAME is what keeps them apart — the
-							// live plan's own `stream.m3u8`/`stream.mpd` must not be
-							// overwritten by the archive of the very run they describe.
-							let identity = familyProviderIdentity(entry);
-							let intent =
-								"createIntent" in entry ? entry.createIntent : undefined;
-							if (!identity || !intent) {
-								identity = {
-									attemptId,
-									encodingId,
-									outputId,
-									outputPath: path,
-									manifestName: manifestNameFor(family),
-								};
-								intent = {
-									ownerToken,
-									status: "CREATE_PENDING",
-									requestedAt: deps.now(),
-								};
-								entry = {
-									type: family,
-									status: "PENDING",
-									providerIdentity: identity,
-									createIntent: intent,
-								};
-								await save(replaceFamily(index, entry));
-							}
-							const ownsCreate =
-								identity.attemptId === attemptId &&
-								intent.ownerToken === ownerToken;
-							stage = ownsCreate ? "create" : "lookup";
-							let manifestId: string;
-							try {
-								manifestId = await createFor(identity, ownsCreate);
-							} catch (err) {
-								if (
-									err instanceof ManifestCreateNotAuthorizedError &&
-									identity.attemptId !== attemptId
-								) {
-									identity = {
-										attemptId,
-										encodingId,
-										outputId,
-										outputPath: path,
-										manifestName: manifestNameFor(family),
-									};
-									intent = {
-										ownerToken,
-										status: "CREATE_PENDING",
-										requestedAt: deps.now(),
-									};
-									entry = {
-										type: family,
-										status: "PENDING",
-										providerIdentity: identity,
-										createIntent: intent,
-									};
-									await save(replaceFamily(index, entry));
-									stage = "create";
-									manifestId = await createFor(identity, true);
-								} else {
-									throw err;
-								}
-							}
-							entry = {
-								type: family,
-								status: "CREATED",
-								providerIdentity: identity,
-								manifestId,
-							};
-							// Item 4: the id is DURABLE before start/poll. If this write
-							// fails, the pre-POST create identity remains durable and the
-							// retry becomes lookup-only; never delete an id the DB did not
-							// successfully retain.
-							await save(replaceFamily(index, entry));
-						}
-						entry = familyAt(index);
-						if (entry.status === "CREATED") {
-							await assertPublishable();
-							stage = "start";
-							// C3 exception: LEGACY is what can enumerate a live
-							// encoding's recorded muxings.
-							if (family === "HLS") {
-								await sdk.startHlsManifest(entry.manifestId, {
-									manifestGenerator: "LEGACY",
-								});
-							} else {
-								await sdk.startDashManifest(entry.manifestId, {
-									manifestGenerator: "LEGACY",
-								});
-							}
-							entry = {
-								type: family,
-								status: "RUNNING",
-								providerIdentity: entry.providerIdentity,
-								manifestId: entry.manifestId,
-							};
-							await save(replaceFamily(index, entry));
-						}
-						entry = familyAt(index);
-						if (entry.status !== "RUNNING") {
-							throw new Error(
-								`${label} did not reach a runnable provider state`,
-							);
-						}
-						stage = "status";
-						await awaitManifest(family, entry.manifestId, sdk, poll, label);
-						await saveFinishedUnlessTerminal(
-							replaceFamily(index, {
-								type: family,
-								status: "FINISHED",
-								providerIdentity: entry.providerIdentity,
-								manifestId: entry.manifestId,
-								url: joinManifestPath(
-									entry.providerIdentity.outputPath,
-									entry.providerIdentity.manifestName,
-								),
-							}),
-						);
-					} catch (err) {
-						if (
-							err instanceof LiveToVodPersistError ||
-							err instanceof LiveToVodStaleAttemptError ||
-							err instanceof ChannelStateError
-						) {
-							throw err;
-						}
-						// This family failed; the others still run, and whatever it
-						// created stays recorded (manifestId/url) for the retry's readback.
-						const message = String(
-							redactSecrets(err instanceof Error ? err.message : String(err)),
-						);
-						const code: LiveToVodErrorCode =
-							err instanceof ManifestIdentityAmbiguousError ||
-							err instanceof ManifestIdentityScanIncompleteError
-								? "L2V_PROVIDER_LOOKUP_AMBIGUOUS"
-								: err instanceof ManifestIdentityLookupError
-									? "L2V_PROVIDER_LOOKUP_FAILED"
-									: err instanceof ManifestCreateNotAuthorizedError
-										? "L2V_QUEUE_STATE_UNKNOWN"
-										: stage === "delete"
-											? "L2V_PROVIDER_DELETE_UNCONFIRMED"
-											: stage === "start"
-												? "L2V_PROVIDER_START_FAILED"
-												: stage === "status"
-													? "L2V_PROVIDER_STATUS_FAILED"
-													: stage === "lookup"
-														? "L2V_PROVIDER_LOOKUP_FAILED"
-														: "L2V_PROVIDER_CREATE_FAILED";
-						entry = familyAt(index);
-						const failed = liveToVodFamilyError(entry, code, message, {
-							...("createIntent" in entry && entry.createIntent
-								? {
-										createIntent: {
-											...entry.createIntent,
-											...(code === "L2V_PROVIDER_LOOKUP_FAILED" ||
-											code === "L2V_PROVIDER_LOOKUP_AMBIGUOUS" ||
-											code === "L2V_QUEUE_STATE_UNKNOWN"
-												? {
-														status: "LOOKUP_UNKNOWN" as const,
-														errorCode: code,
-														technicalDetail: message,
-													}
-												: {}),
-										},
-									}
-								: {}),
-						});
-						failures.push({ code, detail: `${family}: ${message}` });
-						await save(replaceFamily(index, failed));
-					}
-				}
-				const detail = failures.map((failure) => failure.detail).join("; ");
-				await save(record.families, {
-					settled: true,
-					finishedAt: deps.now(),
-					...(failures[0] ? { errorCode: failures[0].code } : {}),
-					...(detail ? { technicalDetail: detail } : {}),
-				});
-				if (failures.length > 0) {
-					// FINISHED families are already on the record (PARTIAL keeps them);
-					// the job still fails so the failure is visible where jobs are.
-					throw new Error(`live-to-VOD ${record.status}: ${detail}`);
-				}
-			} catch (err) {
-				if (err instanceof LiveToVodStaleAttemptError) {
-					console.warn(
-						`[live-channel] live-to-VOD attempt ${attemptId} lost its exact channel/run fence; abandoning stale delivery`,
-					);
-					return;
-				}
-				throw err;
-			}
-		},
+		liveToVod: createLiveToVodAction(deps, {
+			loadChannel,
+			encodingIdOf,
+			sdkFor,
+		}),
 
 		/**
 		 * Polls the heartbeat and persists { at, raw, deltas }: the raw
@@ -4642,564 +3406,27 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 
 export type LiveChannelActions = ReturnType<typeof createLiveChannelActions>;
 
+/** Keep poll and Push write capabilities at the existing processor boundary. */
+export type LiveHeartbeatBindings = {
+	actions: Pick<
+		LiveChannelActions,
+		"providerLifecycle" | "sweepTick" | "pruneHeartbeatHistory"
+	>;
+	heartbeatDoor: Pick<
+		ReturnType<typeof createHeartbeatDoor>,
+		"recordPushHeartbeat"
+	>;
+};
+
 /**
  * Repeatable-sweep entry point: polls every RUNNING channel once.
  * Per-channel failures are logged and skipped — one dead channel must not
  * starve the rest of the sweep.
  */
-export function createLiveHeartbeatSweep(
-	deps: LiveChannelDeps & {
-		/**
-		 * Alert transition engine  — evaluated per channel AFTER
-		 * the poll attempt, success or failure: HEARTBEAT_STALE exists
-		 * precisely for channels whose polls keep failing. Optional so the
-		 * sweep's poll tests stay poll tests.
-		 */
-		alertEngine?: (
-			liveChannelId: string,
-			channelStatus: string,
-			lastTouchedAt?: string,
-			programWindow?: {
-				programStartAt: Date | null;
-				programEndAt: Date | null;
-			},
-			/**
-			 * The current run  — this sweep already holds the row
-			 * for the stale anchor, so it hands the engine the scope rather
-			 * than making it re-read. `null` means "looked, no run row".
-			 */
-			runScope?: { id: string; createdAt: Date } | null,
-			pollToken?: HeartbeatAlertFence | null,
-		) => Promise<{ opened: number; resolved: number }>;
-		/**
-		 * review-83b C1: resolves open alert events the engine can no longer
-		 * reach (channel left RUNNING, rule disabled or re-scoped) — without
-		 * it those events were stranded OPEN forever with no escape in the
-		 * product. Runs once per sweep over the RUNNING id set.
-		 */
-		resolveOrphanedAlerts?: (
-			runningChannelIds: ReadonlySet<string>,
-		) => Promise<{ resolved: number }>;
-		/**
-		 * The per-run heartbeat summarizer (`createRunHeartbeatSummarizer`):
-		 * writes `LiveChannelRun.heartbeatSummary` once for every run whose
-		 * `endedAt` has landed, a few per tick. Rides this sweep — BEFORE the
-		 * RUNNING-only channel query, like the terminal feeder-stop retry —
-		 * because the runs it serves have, by definition, left RUNNING.
-		 * Optional so the sweep's poll tests stay poll tests.
-		 */
-		summarizeEndedRuns?: () => Promise<{ summarized: number }>;
-		/**
-		 * Per-channel deadline + parallel lane count.
-		 * Test seams; default to the shared cadence
-		 * constants. A monitoring attempt that outlives `perChannelTimeoutMs`
-		 * is cancelled before alert evaluation; `sweepConcurrency` caps how
-		 * many channel attempts run at once.
-		 */
-		/** Producer for a tenant-scoped, delayed run check. */
-		schedulePushSilence?: (check: PushSilenceCheck) => Promise<void>;
-		perChannelTimeoutMs?: number;
-		sweepConcurrency?: number;
-	},
-) {
+export function createLiveHeartbeatSweep(deps: LiveHeartbeatSweepDeps) {
 	const actions = createLiveChannelActions(deps);
 	const heartbeatDoor = createHeartbeatDoor(deps.prisma);
-	const channelSelect = {
-		id: true,
-		status: true,
-		bitmovinAccountId: true,
-		updatedAt: true,
-		programStartAt: true,
-		programEndAt: true,
-		purpose: true,
-	} as const;
-	type HeartbeatChannel = Pick<LiveChannelRow, keyof typeof channelSelect>;
-	type ChannelTickOutcome = {
-		pollFailed: boolean;
-		terminal?: true;
-		discarded?: true;
-		claimSkipped?: true;
-	};
-	const nextChecks = new Map<string, PushSilenceCheck>();
-
-	function statusDeadline(run: RunLifecycleRow): number {
-		// An exact status read still gates live controls. Leave a 10 second
-		// request budget plus 5 seconds for queue dispatch before its TTL.
-		const refreshMs =
-			PROVIDER_STATUS_TTL_MS - HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS - 5_000;
-		return (
-			(run.providerStatusObservedAt?.getTime() ?? run.createdAt.getTime()) +
-			(run.providerStatusObservedAt ? refreshMs : 0)
-		);
-	}
-	function registrationOf(row: HeartbeatChannel, run: RunLifecycleRow) {
-		if (!row.bitmovinAccountId || !run.bitmovinEncodingId)
-			return Promise.resolve(null);
-		return findPushHeartbeatRegistration(deps.prisma, {
-			id: run.id,
-			liveChannelId: row.id,
-			bitmovinEncodingId: run.bitmovinEncodingId,
-			bitmovinAccountId: row.bitmovinAccountId,
-		});
-	}
-	function pullDeadline(
-		run: RunLifecycleRow,
-		registration: PushHeartbeatRegistration,
-	) {
-		return Math.max(
-			pushHeartbeatDeadline(run, registration),
-			(run.lastHeartbeatAt?.getTime() ?? 0) + HEARTBEAT_SWEEP_INTERVAL_MS,
-		);
-	}
-	async function scheduleCheck(
-		channelId: string,
-		run: RunLifecycleRow,
-		registration: PushHeartbeatRegistration,
-		retry: { push?: number; status?: number } = {},
-	) {
-		if (!run.bitmovinEncodingId || !deps.schedulePushSilence) return;
-		const deadlineAt = Math.min(
-			Math.max(retry.push ?? 0, pullDeadline(run, registration)),
-			Math.max(retry.status ?? 0, statusDeadline(run)),
-		);
-		const check = {
-			runId: run.id,
-			encodingId: run.bitmovinEncodingId,
-			registrationId: registration.id,
-			providerWebhookId: registration.providerWebhookId,
-			deadlineAt: new Date(deadlineAt).toISOString(),
-		};
-		await deps.schedulePushSilence(check);
-		nextChecks.set(channelId, check);
-	}
-	async function evaluateAlert(
-		row: HeartbeatChannel,
-		currentRun: {
-			id: string;
-			createdAt: Date;
-			lastHeartbeatAt?: Date | null;
-		} | null,
-		token: HeartbeatAlertFence | null,
-	) {
-		if (row.purpose === "PROBE" || row.status !== "RUNNING") return;
-		const anchor = currentRun
-			? (currentRun.lastHeartbeatAt ?? currentRun.createdAt)
-			: row.updatedAt;
-		const args = [
-			row.id,
-			"RUNNING",
-			anchor.toISOString(),
-			{ programStartAt: row.programStartAt, programEndAt: row.programEndAt },
-			currentRun
-				? { id: currentRun.id, createdAt: currentRun.createdAt }
-				: null,
-		] as const;
-		if (token) await deps.alertEngine?.(...args, token);
-		else await deps.alertEngine?.(...args);
-	}
-	// Keep ownership across repeat ticks until the physical poll settles. An
-	// injected transport may ignore abort; that must not create more requests.
-	const pendingPolls = new Map<
-		string,
-		{
-			runId?: string;
-			encodingId?: string | null;
-			token: HeartbeatPollToken | null;
-		}
-	>();
-	const failedTick: SweepTickResult = {
-		lifecycle: "UNOBSERVED",
-		terminal: false,
-		pollFailed: true,
-		discarded: false,
-		unknownSince: null,
-	};
-	type CapturedTick = {
-		tick: SweepTickResult;
-		token: HeartbeatPollToken | null;
-	};
-	const pollWithinBudget = async (
-		liveChannelId: string,
-		run: RunLifecycleRow | null,
-		statusOnly: boolean,
-	): Promise<CapturedTick | null> => {
-		const held = pendingPolls.get(liveChannelId);
-		if (held) {
-			// Staleness can progress while the first physical read is stuck.
-			// Reuse its fence for the same run without claiming another epoch.
-			return held.runId === run?.id &&
-				held.encodingId === run?.bitmovinEncodingId
-				? { tick: failedTick, token: held.token }
-				: null;
-		}
-		const owner = {
-			runId: run?.id,
-			encodingId: run?.bitmovinEncodingId,
-			token: null as HeartbeatPollToken | null,
-		};
-		pendingPolls.set(liveChannelId, owner);
-		const controller = new AbortController();
-		const pending = (async () => {
-			if (run?.bitmovinEncodingId) {
-				// Own the physical poll before bumping its database epoch. A
-				// competing check must not invalidate a read it will skip.
-				const token = await actions.providerLifecycle.claimHeartbeatPoll(run);
-				if (!token) return null;
-				owner.token = token;
-				if (deps.schedulePushSilence && !statusOnly) {
-					owner.token = {
-						...token,
-						pushObservation: {
-							at: run.lastHeartbeatPushAt ?? null,
-							webhookId: run.lastHeartbeatPushWebhookId ?? null,
-						},
-					};
-				}
-			}
-			if (controller.signal.aborted)
-				return { tick: failedTick, token: owner.token };
-			const tick = await actions.sweepTick(liveChannelId, {
-				run,
-				token: owner.token,
-				signal: controller.signal,
-				statusOnly,
-			});
-			return { tick, token: owner.token };
-		})()
-			.catch((err) => {
-				if (!controller.signal.aborted) {
-					console.error(
-						`[live-channel] heartbeat poll for ${liveChannelId} failed:`,
-						err instanceof Error ? err.message : err,
-					);
-				}
-				return { tick: failedTick, token: owner.token };
-			})
-			.finally(() => {
-				pendingPolls.delete(liveChannelId);
-			});
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const deadline = new Promise<CapturedTick>((resolve) => {
-			timer = setTimeout(() => {
-				controller.abort(new Error("Live monitoring deadline exceeded"));
-				resolve({ tick: failedTick, token: owner.token });
-			}, deps.perChannelTimeoutMs ?? HEARTBEAT_SWEEP_PER_CHANNEL_TIMEOUT_MS);
-		});
-		try {
-			return await Promise.race([pending, deadline]);
-		} finally {
-			clearTimeout(timer);
-		}
-	};
-
-	// One channel's bounded poll followed by awaited alert finalization.
-	const processChannel = async (
-		row: HeartbeatChannel,
-		opts?: { run: RunLifecycleRow; statusOnly: boolean },
-	): Promise<ChannelTickOutcome> => {
-		/**
-		 * the RUN first — it is the identity everything below is
-		 * fenced on.  PR2 / #243 already read it for the stale
-		 * anchor and the alert scope; it moved ahead of the poll so the poll
-		 * itself can carry the token. Null = looked, no run row.
-		 */
-		let currentRun: RunLifecycleRow | null = null;
-		try {
-			currentRun =
-				opts?.run ?? (await actions.providerLifecycle.loadCurrentRun(row.id));
-		} catch (err) {
-			console.error(
-				`[live-channel] run read for ${row.id} failed:`,
-				err instanceof Error ? err.message : err,
-			);
-			return { pollFailed: true };
-		}
-		if (!opts && deps.schedulePushSilence && currentRun?.status === "RUNNING") {
-			try {
-				const registration = await registrationOf(row, currentRun);
-				if (registration) {
-					const pending = nextChecks.get(row.id);
-					const nowMs = Date.parse(deps.now());
-					if (
-						!pending ||
-						pending.runId !== currentRun.id ||
-						pending.encodingId !== currentRun.bitmovinEncodingId ||
-						pending.registrationId !== registration.id ||
-						pending.providerWebhookId !== registration.providerWebhookId ||
-						Date.parse(pending.deadlineAt) + HEARTBEAT_SWEEP_INTERVAL_MS < nowMs
-					) {
-						await scheduleCheck(row.id, currentRun, registration);
-					}
-					return { pollFailed: false, claimSkipped: true };
-				}
-				nextChecks.delete(row.id);
-			} catch (err) {
-				console.error(
-					`[live-channel] Push check scheduling for ${row.id} failed:`,
-					err instanceof Error ? err.message : err,
-				);
-				return { pollFailed: true };
-			}
-		}
-		const captured = await pollWithinBudget(
-			row.id,
-			currentRun,
-			opts?.statusOnly ?? false,
-		);
-		if (!captured) return { pollFailed: false, claimSkipped: true };
-		const { tick, token } = captured;
-		if (tick.terminal) {
-			// Reconciled terminal: the channel left RUNNING under this tick;
-			// the orphan resolver retires its open alerts on the next sweep.
-			return { pollFailed: false, terminal: true };
-		}
-		if (tick.discarded) {
-			// A fenced-out late result: no sample landed, so no alert
-			// evaluation either — it would judge a window a newer tick owns.
-			return { pollFailed: false, discarded: true };
-		}
-		const pollFailed = tick.pollFailed;
-		/**
-		 * UNKNOWN past grace (§14.5 item 3): alert ONCE, on the first tick
-		 * whose clock is past `unknownSince + grace` — an edge one sweep
-		 * interval wide, not a level, so a long outage does not page every
-		 * 30 s. The customer strip shows the window itself from the columns.
-		 */
-		if (tick.lifecycle === "UNKNOWN" && tick.unknownSince) {
-			const nowMs = new Date(deps.now()).getTime();
-			if (providerUnknownPastGrace(tick.unknownSince, nowMs)) {
-				const message = `provider status for this run's encoding has been unconfirmed since ${tick.unknownSince.toISOString()} (past the ${PROVIDER_UNKNOWN_GRACE_MS / 60_000}-minute grace) — the encoding may or may not be up; every id is kept and Stop remains available`;
-				try {
-					const claimed =
-						currentRun !== null &&
-						token !== null &&
-						(await actions.providerLifecycle.claimUnknownAlert(
-							currentRun,
-							token,
-							new Date(deps.now()),
-						));
-					if (claimed) {
-						console.error(`[live-channel] ${row.id}: ${message}`);
-						await emitChannelEvent(deps, "CHANNEL_ERROR", row.id, message);
-					}
-				} catch (err) {
-					// No marker landed, so a later sweep retries instead of losing
-					// the alert because one edge tick or DB write failed.
-					console.error(
-						`[live-channel] could not persist provider-unknown alert transition for ${row.id}:`,
-						err instanceof Error ? err.message : err,
-					);
-				}
-			}
-		}
-		if (!opts?.statusOnly && (token || !currentRun?.bitmovinEncodingId)) {
-			try {
-				await evaluateAlert(
-					row,
-					currentRun,
-					tick.outdated && token ? { ...token, freshnessOnly: true } : token,
-				);
-			} catch (err) {
-				console.error(
-					`[alerts] evaluation for ${row.id} failed:`,
-					err instanceof Error ? err.message : err,
-				);
-			}
-		}
-		return { pollFailed };
-	};
-	// at most ONE sweep runs at a time
-	// (the 30s repeat scheduler must never pile on), and every channel is polled
-	// under a per-channel deadline with a bounded parallel lane count so one
-	// hung provider cannot stall the other lanes. Alert finalization is awaited
-	// after the poll deadline, so a timed-out poll still evaluates staleness.
-	const runSweep = async (): Promise<HeartbeatSweepResult> => {
-		// Terminal feeder-stop intent is a durable second phase. It must keep
-		// retrying after the channel left RUNNING, so it rides this repeatable
-		// sweep before the RUNNING-only channel query.
-		try {
-			await actions.providerLifecycle.retryPendingTerminalFeederStops();
-		} catch (err) {
-			console.error(
-				"[live-channel] terminal feeder-stop retry scan failed:",
-				err instanceof Error ? err.message : err,
-			);
-		}
-		// Ended runs get their heartbeat summary here, on the same best-effort
-		// terms: a failure is logged and the poll loop below still runs.
-		try {
-			await deps.summarizeEndedRuns?.();
-		} catch (err) {
-			console.error(
-				"[live-channel] run heartbeat summary pass failed:",
-				err instanceof Error ? err.message : err,
-			);
-		}
-		const rows = await deps.prisma.liveChannel.findMany({
-			where: { status: "RUNNING" },
-			// programStartAt/programEndAt ride the sweep's own read (review-223
-			// F10) — the engine used to re-read them per channel per tick.
-			select: channelSelect,
-		});
-		let failed = 0;
-		let terminal = 0;
-		let discarded = 0;
-		let claimSkipped = 0;
-
-		await runChannelsBounded(rows, processChannel, {
-			concurrency: deps.sweepConcurrency ?? HEARTBEAT_SWEEP_CONCURRENCY,
-			onOutcome: (_row, outcome) => {
-				if (outcome === CHANNEL_TIMED_OUT || outcome.pollFailed) {
-					failed += 1;
-				} else if (outcome.terminal) {
-					terminal += 1;
-				} else if (outcome.discarded) {
-					discarded += 1;
-				} else if (outcome.claimSkipped) {
-					claimSkipped += 1;
-				}
-			},
-		});
-		// Remove bookkeeping for a completed or displaced run. The delayed
-		// job verifies the exact run again before doing any provider work.
-		if (nextChecks.size > 0) {
-			const active = new Set(rows.map((row) => row.id));
-			for (const channelId of nextChecks.keys()) {
-				if (!active.has(channelId)) nextChecks.delete(channelId);
-			}
-		}
-		// Best-effort like everything else in the sweep: a resolver failure
-		// must not starve heartbeat collection.
-		try {
-			await deps.resolveOrphanedAlerts?.(new Set(rows.map((row) => row.id)));
-		} catch (err) {
-			console.error(
-				"[alerts] orphan resolve failed:",
-				err instanceof Error ? err.message : err,
-			);
-		}
-		return {
-			polled: rows.length - failed - terminal - discarded - claimSkipped,
-			failed,
-			...(terminal > 0 ? { terminal } : {}),
-			...(discarded > 0 ? { discarded } : {}),
-			...(claimSkipped > 0 ? { claimSkipped } : {}),
-		};
-	};
-	async function channelForRun(runId: string) {
-		const run = await deps.prisma.liveChannelRun.findFirst({
-			where: { id: runId },
-			select: { liveChannel: { select: channelSelect } },
-		});
-		return run?.liveChannel ?? null;
-	}
-
-	return Object.assign(createSingleFlightSweep(runSweep), {
-		async receivePush(event: PushHeartbeatReceipt): Promise<void> {
-			const packet = parsePushHeartbeatReceipt(event);
-			if (!packet) return;
-			const alerts: EmitInput[] = [];
-			const landed = await heartbeatDoor.recordPushHeartbeat(
-				packet,
-				(prior, at, raw) => {
-					const previous = heartbeatSampleRef(prior)?.raw as
-						| LiveHeartbeatSample
-						| undefined;
-					return redactSecrets({
-						at: at.toISOString(),
-						raw,
-						deltas: computeHeartbeatDeltas(previous, raw),
-						source: "PUSH",
-					});
-				},
-				async (transaction, { channel, run, sample }) => {
-					if (channel.purpose === "PROBE") return;
-					await deps.alertEngine?.(
-						channel.id,
-						"RUNNING",
-						sample.at,
-						{
-							programStartAt: channel.programStartAt,
-							programEndAt: channel.programEndAt,
-						},
-						run,
-						{
-							transaction,
-							emitEvent: async (event) => {
-								alerts.push(event);
-							},
-						},
-					);
-				},
-			);
-			if (!landed) return;
-			// Deliver notifications only after the alert records are visible to
-			// the notification consumer.
-			for (const alert of alerts) await deps.emitEvent?.(alert);
-			logHeartbeatStateChanges(
-				landed.channel.id,
-				heartbeatSampleRef(landed.previous),
-				{ at: landed.sample.at, raw: landed.sample.raw },
-			);
-			await actions.pruneHeartbeatHistory(landed.channel.id, landed.sample.at);
-		},
-
-		async reconcileSilence(check: PushSilenceCheck): Promise<void> {
-			const row = await channelForRun(check.runId);
-			if (row?.status !== "RUNNING") return;
-			const run = await actions.providerLifecycle.loadCurrentRun(row.id);
-			if (
-				run?.status !== "RUNNING" ||
-				run.id !== check.runId ||
-				run.bitmovinEncodingId !== check.encodingId
-			)
-				return;
-			const registration = await registrationOf(row, run);
-			if (
-				!registration ||
-				registration.id !== check.registrationId ||
-				registration.providerWebhookId !== check.providerWebhookId
-			)
-				return;
-			const nowMs = Date.parse(deps.now());
-			const pushDue = pullDeadline(run, registration) <= nowMs;
-			const statusDue = statusDeadline(run) <= nowMs;
-			if (pushDue || statusDue) {
-				const result = await processChannel(row, { run, statusOnly: !pushDue });
-				if (result.terminal) {
-					nextChecks.delete(row.id);
-					return;
-				}
-			}
-			const refreshed = await actions.providerLifecycle.loadCurrentRun(row.id);
-			if (
-				refreshed?.status !== "RUNNING" ||
-				refreshed.id !== check.runId ||
-				refreshed.bitmovinEncodingId !== check.encodingId
-			)
-				return;
-			await scheduleCheck(row.id, refreshed, registration, {
-				...(pushDue ? { push: nowMs + HEARTBEAT_SWEEP_INTERVAL_MS } : {}),
-				...(pushDue || statusDue
-					? { status: nowMs + HEARTBEAT_SWEEP_INTERVAL_MS }
-					: {}),
-			});
-		},
-
-		async reconcileLifecycle(runId: string, encodingId: string): Promise<void> {
-			const row = await channelForRun(runId);
-			if (!row || !["RUNNING", "STOPPING", "PROVISIONING"].includes(row.status))
-				return;
-			const run = await actions.providerLifecycle.loadCurrentRun(row.id);
-			if (run?.id !== runId || run.bitmovinEncodingId !== encodingId) return;
-			const outcome = await processChannel(row, { run, statusOnly: true });
-			if (outcome.pollFailed || !outcome.terminal)
-				throw new Error(
-					"Live terminal notification is awaiting provider confirmation",
-				);
-			nextChecks.delete(row.id);
-		},
-	});
+	return buildLiveHeartbeatSweep(deps, { actions, heartbeatDoor });
 }
 
 /**

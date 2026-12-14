@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readPrismaSchema } from "../scripts/prisma-schema";
 import { CIPHERTEXT_OMIT } from "./client";
 
 /**
@@ -26,13 +27,11 @@ import { CIPHERTEXT_OMIT } from "./client";
  * forget to add one — and only a check that reads the schema can see that.
  */
 
-const SCHEMA = join(__dirname, "../prisma/schema.prisma");
-
-/** model name → encrypted column names, straight out of schema.prisma. */
+/** model name → encrypted column names, straight out of the Prisma schema. */
 function encryptedColumnsByModel(): Map<string, string[]> {
 	const found = new Map<string, string[]>();
 	let model: string | null = null;
-	for (const line of readFileSync(SCHEMA, "utf8").split("\n")) {
+	for (const line of readPrismaSchema().split("\n")) {
 		const declaration = /^model (\w+)/.exec(line);
 		if (declaration?.[1]) {
 			model = declaration[1];

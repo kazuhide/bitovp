@@ -159,7 +159,7 @@ export const RESET_KEEPS = [
  * IS SCOPED TO DELETED STATE (review-265 130-B1).
  *
  * `AlertRule` is kept — but a channel-scoped rule cannot outlive its channel,
- * because the FK is ON DELETE CASCADE (`schema.prisma:418`, migration
+ * because the FK is ON DELETE CASCADE (`06-live-monitoring.prisma`, migration
  * 20260813070000). Step 13's `liveChannel.deleteMany({})` therefore destroyed
  * every channel-scoped rule while this file promised to keep them, and the
  * counts never mentioned it.
@@ -185,7 +185,7 @@ export const RESET_SCOPED_DELETES = [
 		 *
 		 * The first version ran this scoped delete before EVERYTHING, which
 		 * looked safe and was not: `AlertEvent.rule` is itself ON DELETE
-		 * CASCADE (`schema.prisma:442`), so deleting the rules first took their
+		 * CASCADE (`06-live-monitoring.prisma`), so deleting the rules first took their
 		 * events with them, and `alertEvent.deleteMany` — nine steps later —
 		 * counted 0 for a table that had just lost rows. That is the SAME
 		 * dishonest count 130-B1 was about, reintroduced by 130-B1's own fix.
@@ -383,7 +383,7 @@ export const RESET_BLOCKING_CHANNEL_STATUSES = [
 	"STOPPING",
 ] as const;
 /** The enum has no STOPPING for feeders — CREATED/DOWNLOADING/PUSHING are
- *  the live set (schema.prisma:474). */
+ *  the live set (07-feeders.prisma). */
 export const RESET_BLOCKING_FEEDER_STATUSES = [
 	"CREATED",
 	"DOWNLOADING",

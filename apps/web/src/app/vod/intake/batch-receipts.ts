@@ -694,33 +694,45 @@ export async function openWorkOrderBatch(
 	// updates may only block dispatch or supply an inspection link.
 	function reconcile(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		const receipts = new Map(entries);
+		// A restored tab or a late reply can introduce rows that were not
+		// present at all when this preview recovered its receipts.
+		for (const [key, seal] of Object.entries(evidence.rows)) {
+			const receipt = entries.get(key);
+			if (
+				!receipt ||
+				receipt.status === "stale" ||
+				(receipt.status === "pending" &&
+					(seal.resourceId || seal.requestSha256 !== receipt.requestSha256)) ||
+				(receipt.status === "quarantined" && !receipt.resourceId)
+			)
+				receipts.set(key, quarantine(seal.resourceId));
+		}
+		for (const [key, receipt] of entries)
+			if (receipt.status === "pending" && !evidence.rows[key])
+				receipts.set(key, quarantine());
 		for (const key of Object.keys(evidence.unverified))
 			receipts.set(key, quarantine());
-		for (const [key, receipt] of entries) {
-			if (evidence.gone.has(key)) {
-				receipts.set(key, { status: "gone" });
-				continue;
-			}
-			if (
-				receipt.status !== "pending" &&
-				!(receipt.status === "quarantined" && !receipt.resourceId)
-			)
-				continue;
-			const latest = evidence.rows[key];
-			if (latest?.resourceId) receipts.set(key, quarantine(latest.resourceId));
-			else if (
-				receipt.status === "pending" &&
-				latest?.requestSha256 !== receipt.requestSha256
-			)
-				receipts.set(key, quarantine());
-		}
+		for (const key of evidence.gone) receipts.set(key, { status: "gone" });
 		return receipts;
 	}
 
 	// A fresh 201 covers only the remaining submissions in this open
 	// batch. A recovered link never proves that queue.add succeeded.
 	const confirmedEnqueues = new Set<string>();
-	const reviewedPending = new Set<string>();
+	// Keep a snapshot, not a reference to the mutable mounted evidence.
+	// A receipt can change while a click awaits its asynchronous row key.
+	const reviewedRows = new Map<string, Seal>();
+	function hasUnseenRows(batch: StoredBatch) {
+		return Object.entries(batch.rows).some(([key, row]) => {
+			const reviewed = reviewedRows.get(key);
+			if (!reviewed || row.requestSha256 !== reviewed.requestSha256)
+				return true;
+			if (row.resourceId) return row.resourceId !== reviewed.resourceId;
+			// A stale pending tab copy cannot invalidate a matching job
+			// whose status was already verified by this open review.
+			return !reviewed.resourceId && !sameAttempts(reviewed, row);
+		});
+	}
 	return {
 		seed,
 		reconcile,
@@ -778,11 +790,11 @@ export async function openWorkOrderBatch(
 				}
 			}
 			beforeSend();
-			reviewedPending.clear();
+			reviewedRows.clear();
 			for (const [key, receipt] of receipts) {
-				if (receipt.status !== "pending") continue;
-				if (!evidence.rows[key]) receipts.delete(key);
-				else reviewedPending.add(key);
+				const row = evidence.rows[key];
+				if (row) reviewedRows.set(key, { ...row });
+				else if (receipt.status === "pending") receipts.delete(key);
 			}
 			return reconcile(receipts);
 		},
@@ -815,10 +827,18 @@ export async function openWorkOrderBatch(
 			const batch = current();
 			const prior = batch.rows[key];
 			const known = evidence.rows[key];
-			if (reviewedPending.has(key) && !known) throw storageUnavailable();
+			if (reviewedRows.has(key) && !known) throw storageUnavailable();
 			if (known?.resourceId || prior?.resourceId)
 				return quarantine(known?.resourceId ?? prior?.resourceId);
+			const unseen = hasUnseenRows(batch) || hasUnseenRows(evidence);
+			if (unseen) {
+				// Retain the entire restored snapshot before notifying the UI.
+				// No new row is authorized by discovering it at dispatch time.
+				retain(batch);
+				refreshMounted();
+			}
 			if (
+				unseen ||
 				conflicts.has(key) ||
 				Object.keys(evidence.unverified).length > 0 ||
 				evidence.gone.has(key) ||
@@ -842,6 +862,7 @@ export async function openWorkOrderBatch(
 			// From this point the request may reach the server, even if the
 			// browser loses the entire tab record while awaiting its reply.
 			evidence.rows[key] = { ...row };
+			reviewedRows.set(key, { ...row });
 			memory?.set(storageKey, evidence);
 			let job: z.infer<typeof resultSchema>;
 			try {
@@ -903,6 +924,7 @@ export async function openWorkOrderBatch(
 			const receipt = remember(key, launchDigest, observed);
 			refreshMounted();
 			beforeSend();
+			reviewedRows.set(key, { ...row, resourceId: observed.resourceId });
 			if (
 				receipt.status === "accepted" &&
 				job.enqueueConfirmed === true &&

@@ -2450,3 +2450,87 @@ it.each([
 	expect(queue).toHaveBeenCalledTimes(2);
 	expect(lookup).toHaveBeenCalledOnce();
 });
+
+it.each([
+	"during preview",
+	"after preview",
+	"before acknowledgement",
+] as const)("holds a newly observed row when its tab history returns %s", async (timing) => {
+	const seed = "f".repeat(32);
+	let accept!: (job: { id: string }) => void;
+	const original = new Promise<{ id: string }>((resolve) => {
+		accept = resolve;
+	});
+	const queue = vi
+		.fn()
+		.mockImplementationOnce(() => original)
+		.mockResolvedValue({ id: secondJob });
+	const lookup = vi.fn(() => ({ id: firstJob }));
+	const result = fixture(
+		"Batch",
+		["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+	);
+	let finish!: () => void;
+	const reviewing = new Promise<WorkOrderPreview>((resolve) => {
+		finish = () => resolve(result);
+	});
+	const preview = vi
+		.fn()
+		.mockResolvedValueOnce(result)
+		.mockImplementationOnce(() => reviewing)
+		.mockResolvedValue(result);
+	network({ queue, lookup, preview, openBatch: () => ({ seed, rows: {} }) });
+	const first = form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await screen.findByRole("heading", { name: "A" });
+	fireEvent.click(forRow("A").getByRole("button"));
+	await waitFor(() => expect(queue).toHaveBeenCalledOnce());
+	const key = String(sessionStorage.key(0));
+	const saved = String(sessionStorage.getItem(key));
+	first.unmount();
+	sessionStorage.clear();
+	form();
+	fireEvent.change(documentField(), { target: { value: alpha } });
+	await previewButton();
+	await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+	expect(lookup).not.toHaveBeenCalled();
+	const show = async () => {
+		await act(async () => {
+			finish();
+			await reviewing;
+		});
+		await screen.findByRole("heading", { name: "A" });
+	};
+	if (timing !== "during preview") await show();
+	sessionStorage.setItem(key, saved);
+	if (timing === "before acknowledgement") {
+		fireEvent.click(forRow("B").getByRole("button"));
+		await waitFor(() => expect(forRow("B").getByRole("button")).toBeDisabled());
+	}
+	await act(async () => {
+		accept({ id: firstJob });
+		await original;
+	});
+	if (timing === "during preview") await show();
+	expect(
+		forRow("A").getByRole("link", { name: intakeCopy("en").inspectFailed }),
+	).toHaveAttribute("href", `/vod/jobs/${firstJob}`);
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 0 / 2");
+	const sibling = forRow("B").getByRole("button");
+	const bulk = screen.getByRole("button", {
+		name: "Queue all eligible orders (0)",
+	});
+	expect(sibling).toBeDisabled();
+	expect(bulk).toBeDisabled();
+	fireEvent.click(sibling);
+	fireEvent.click(bulk);
+	expect(queue).toHaveBeenCalledOnce();
+	await previewButton();
+	await screen.findByRole("button", { name: "Queue all eligible orders (1)" });
+	expect(lookup).toHaveBeenCalledOnce();
+	expect(screen.getByRole("status")).toHaveTextContent("Queued 1 / 2");
+	fireEvent.click(forRow("B").getByRole("button"));
+	await forRow("B").findByRole("link");
+	expect(queue).toHaveBeenCalledTimes(2);
+});

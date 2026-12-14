@@ -1472,3 +1472,60 @@ it.each([
 		unsubscribe();
 	}
 });
+
+it.each([
+	"acknowledged",
+	"restored pending",
+	"restored job",
+] as const)("stops a stale sibling submission on %s evidence missing from the review", async (mode) => {
+	const { tab, request, key, digest, id, settle } = await delayedReply();
+	const snapshot = JSON.parse(String(tab.bytes));
+	tab.bytes = null;
+	const memory: WorkOrderMemory = new Map();
+	const unsubscribe = observeWorkOrderSettlements(memory, {
+		refresh: vi.fn(),
+		revoke: vi.fn(),
+	});
+	try {
+		vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+		const review = await openWorkOrderBatch(
+			input,
+			{ ...authority, memory },
+			tab,
+		);
+		const entries = await review.recover();
+		expect(entries.size).toBe(0);
+		if (mode === "restored job") snapshot.rows[key].resourceId = id;
+		tab.bytes = JSON.stringify(snapshot);
+		if (mode === "acknowledged") await settle(true);
+		vi.mocked(apiFetch).mockClear();
+		await expect(review.submit(request, "B", digest)).rejects.toMatchObject({
+			details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+		});
+		expect(apiFetch).not.toHaveBeenCalled();
+		expect(review.reconcile(entries).get(key)).toEqual({
+			status: "quarantined",
+			...(mode !== "restored pending" && { resourceId: id }),
+		});
+		if (mode !== "acknowledged") await settle(true);
+		expect(review.reconcile(entries).get(key)).toEqual({
+			status: "quarantined",
+			resourceId: id,
+		});
+		vi.mocked(apiFetch).mockResolvedValueOnce({ id, status: "RUNNING" });
+		const verified = await review.recover();
+		expect(review.reconcile(verified).get(key)).toEqual({
+			status: "accepted",
+			resourceId: id,
+		});
+		vi.mocked(apiFetch).mockResolvedValueOnce({
+			id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2",
+			status: "RUNNING",
+		});
+		await expect(review.submit(request, "B", digest)).resolves.toMatchObject({
+			status: "accepted",
+		});
+	} finally {
+		unsubscribe();
+	}
+});

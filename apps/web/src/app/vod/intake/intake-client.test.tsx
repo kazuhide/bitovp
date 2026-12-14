@@ -1491,11 +1491,16 @@ it.each([
 	"server changed",
 	"page hidden",
 	"access denied",
+	"lookup denied",
 ] as const)("does not restore an obsolete receipt after the %s during recovery", async (cause) => {
 	let reopening = false;
 	const queue = vi.fn(() => ({ id: firstJob }));
 	network({
 		queue,
+		lookup() {
+			if (cause === "lookup denied") throw new ApiError(403, "Denied");
+			return { id: firstJob };
+		},
 		openBatch(seed) {
 			if (!reopening) return { seed, rows: {} };
 			const replacement =
@@ -1872,21 +1877,24 @@ it.each([
 	["ja", "read"],
 	["en", "write"],
 	["ja", "write"],
+	["en", "readback"],
+	["ja", "readback"],
 ] as const)("requires a fresh preview in %s after tab %s fails before queue dispatch", async (locale, failure) => {
 	const copy = intakeCopy(locale);
-	const queue = vi.fn(() => ({ id: firstJob }));
+	let launchDigest = oldDigest;
+	const queue = vi.fn((_request: SubmitRequest) => ({ id: firstJob }));
 	const preview = vi.fn(() =>
 		fixture(
 			"Batch",
-			["A", "B"].map((id) => ({ ...commonRow, id, name: id })),
+			["A", "B"].map((id) => ({ ...commonRow, id, name: id, launchDigest })),
 		),
 	);
 	network({ preview, queue });
-	const { client } = renderWithQuery(<IntakeClient copy={copy} />, locale);
+	let view = renderWithQuery(<IntakeClient copy={copy} />, locale);
 	fireEvent.change(screen.getByLabelText(copy.sourceDocument), {
 		target: { value: alpha },
 	});
-	const submit = screen.getByRole("button", { name: copy.preview });
+	let submit = screen.getByRole("button", { name: copy.preview });
 	await waitFor(() => expect(submit).toBeEnabled());
 	fireEvent.click(submit);
 	await screen.findByRole("heading", { name: "A" });
@@ -1897,12 +1905,16 @@ it.each([
 			name: (name) => name.startsWith(copy.queueReady),
 		});
 	const buttons = [row("A"), row("B"), bulk()];
+	let written = false;
 	const get = Storage.prototype.getItem;
 	const set = Storage.prototype.setItem;
 	const read = vi
 		.spyOn(Storage.prototype, "getItem")
 		.mockImplementation(function (this: Storage, key) {
-			if (this === sessionStorage && failure === "read")
+			if (
+				this === sessionStorage &&
+				(failure === "read" || (failure === "readback" && written))
+			)
 				throw new DOMException("Blocked", "SecurityError");
 			return get.call(this, key);
 		});
@@ -1912,6 +1924,7 @@ it.each([
 			if (this === sessionStorage && failure === "write")
 				throw new DOMException("Full", "QuotaExceededError");
 			set.call(this, key, value);
+			if (this === sessionStorage) written = true;
 		});
 	try {
 		fireEvent.click(failure === "write" ? bulk() : row("A"));
@@ -1927,12 +1940,26 @@ it.each([
 		fireEvent.click(button);
 	}
 	expect(queue).not.toHaveBeenCalled();
+	if (failure === "readback") {
+		expect(written).toBe(true);
+		view.unmount();
+		launchDigest = newDigest;
+		view = renderWithQuery(<IntakeClient copy={copy} />, locale);
+		fireEvent.change(screen.getByLabelText(copy.sourceDocument), {
+			target: { value: alpha },
+		});
+		submit = screen.getByRole("button", { name: copy.preview });
+		await waitFor(() => expect(submit).toBeEnabled());
+	}
 	fireEvent.click(submit);
 	await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
 	await screen.findByRole("heading", { name: "A" });
 	expect(bulk()).toBeEnabled();
+	expect(row("A")).toBeEnabled();
+	expect(row("B")).toBeEnabled();
 	fireEvent.click(row("A"));
 	await forRow("A").findByRole("link", { name: copy.queued });
 	expect(queue).toHaveBeenCalledTimes(1);
-	client.clear();
+	expect(queue.mock.calls[0]?.[0].submit.digest).toBe(launchDigest);
+	view.client.clear();
 });

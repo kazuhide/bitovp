@@ -472,6 +472,32 @@ it("excludes an unsent first seal after its verification read failed", async () 
 });
 
 it.each([
+	"readback",
+	"quota",
+] as const)("retains the first uncertain seal across a failed retry %s and remount", async (failure) => {
+	const { batch, request, tab, digest, missing, key } =
+		await rejectionFixture();
+	vi.mocked(apiFetch).mockRejectedValueOnce(new Error("Lost reply"));
+	await expect(batch.submit(request, "A", digest)).rejects.toThrow(
+		"Lost reply",
+	);
+	tab.failure = failure;
+	await expect(batch.submit(request, "A", digest)).rejects.toMatchObject(
+		storageFailure,
+	);
+	expect(apiFetch).toHaveBeenCalledTimes(2);
+	tab.failure = "none";
+	vi.mocked(apiFetch)
+		.mockResolvedValueOnce({ seed: request.seed, rows: {} })
+		.mockRejectedValueOnce(missing);
+	const review = await openWorkOrderBatch(input, authority, tab);
+	expect((await review.recover()).get(key)).toEqual({
+		status: "pending",
+		requestSha256: digest,
+	});
+});
+
+it.each([
 	"WORK_ORDER_PREVIEW_CHANGED",
 	"WORK_ORDER_RECEIPT_PENDING",
 ])("retains the earlier unknown result when a repeat gets 409 %s after storage loss", async (code) => {
@@ -606,18 +632,76 @@ async function delayedReply() {
 it.each([
 	"rejected",
 	"accepted",
-] as const)("settles an expired %s launch while the new review awaits its lookup", async (outcome) => {
+	"offline",
+	"unavailable",
+	"conflict",
+	"malformed",
+	"gone",
+	"unauthenticated",
+	"forbidden",
+] as const)("settles a delayed launch while its lookup is outstanding (%s)", async (outcome) => {
 	const { open, key, missing, id, settle } = await delayedReply();
 	const reopened = await open();
 	vi.mocked(apiFetch).mockImplementationOnce(async () => {
-		await settle(outcome === "accepted");
-		throw missing;
+		await settle(outcome !== "rejected");
+		switch (outcome) {
+			case "offline":
+				throw new Error("Unavailable");
+			case "unavailable":
+				throw new ApiError(503, "Unavailable");
+			case "conflict":
+				throw new ApiError(409, "Conflict", {
+					code: "CREATE_REQUEST_CONFLICT",
+				});
+			case "malformed":
+				return { invalid: true };
+			case "gone":
+				throw new ApiError(410, "Gone", { code: "CREATE_REQUEST_GONE" });
+			case "unauthenticated":
+				throw new ApiError(401, "Denied");
+			case "forbidden":
+				throw new ApiError(403, "Denied");
+			default:
+				throw missing;
+		}
 	});
-	expect(await reopened.recover()).toEqual(
-		outcome === "rejected"
-			? new Map()
-			: new Map([[key, { status: "quarantined", resourceId: id }]]),
-	);
+	if (outcome === "unauthenticated" || outcome === "forbidden") {
+		await expect(reopened.recover()).rejects.toMatchObject({
+			status: outcome === "unauthenticated" ? 401 : 403,
+		});
+		return;
+	}
+	const receipts = await reopened.recover();
+	if (outcome === "rejected") expect(receipts).toEqual(new Map());
+	else if (outcome === "gone") {
+		expect(receipts.get(key)).toEqual({ status: "gone" });
+		expect((await (await open()).recover()).get(key)).toEqual({
+			status: "gone",
+		});
+	} else
+		expect(receipts.get(key)).toEqual({
+			status: "quarantined",
+			resourceId: id,
+		});
+});
+
+it("keeps a late acknowledgement when the first lookup failed and the next row is still being checked", async () => {
+	const { open, request, key, digest, id, settle } = await delayedReply();
+	const sibling = await workOrderRowKey(request.seed, "B");
+	const other = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+	const review = await open({ [sibling]: { requestSha256: digest } });
+	vi.mocked(apiFetch)
+		.mockRejectedValueOnce(new ApiError(503, "Unavailable"))
+		.mockImplementationOnce(async () => {
+			await settle(true);
+			return { id: other, status: "RUNNING" };
+		});
+	const receipts = await review.recover();
+	expect(receipts.get(key)).toEqual({ status: "quarantined", resourceId: id });
+	expect(receipts.get(sibling)).toEqual({
+		status: "accepted",
+		resourceId: other,
+	});
 });
 
 it.each([

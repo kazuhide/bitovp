@@ -24,6 +24,86 @@ function destination(input: ReturnType<typeof plan>) {
 }
 
 describe("libraryPlaybackLinks", () => {
+	it("retains an Azure pin for private reads and rejects both public playback links after account rotation", () => {
+		const output = {
+			kind: "AZURE",
+			key: destination(plan()).outputKey,
+			credentialId: credential.id,
+			container: "videos",
+			expectedAccountName: "original",
+		};
+		const input = encodingPlanSchema.parse({
+			...fixture,
+			outputs: [output],
+			manifests: [
+				{
+					key: "hls",
+					kind: "HLS",
+					name: "HLS",
+					manifestName: "master.m3u8",
+					destination: destination(plan()),
+				},
+			],
+		});
+		const media = libraryFileOutputSchema.parse(libraryFileOutputs(input)[0]);
+		expect(media).toMatchObject({
+			bucket: "videos",
+			expectedAccountName: "original",
+		});
+		const links = (
+			accountName: string,
+			provider: "AZURE_BLOB" | "AWS_S3" = "AZURE_BLOB",
+		) =>
+			libraryPlaybackLinks(input, [
+				{
+					...credential,
+					provider,
+					config: {
+						accountName,
+						publicBaseUrls: { videos: "https://cdn.example.test" },
+					},
+				},
+			]);
+		const available = links("original");
+		expect(available.map((link) => link.kind)).toEqual(["HLS", "MP4"]);
+		expect(
+			available.every((link) =>
+				link.url?.startsWith("https://cdn.example.test/"),
+			),
+		).toBe(true);
+		for (const unavailable of [links("changed"), links("original", "AWS_S3")]) {
+			expect(unavailable.map((link) => link.url)).toEqual([null, null]);
+		}
+	});
+	it("does not infer legacy shared-container ownership from today's account", () => {
+		const outputs = ["origin", "alias"].map((key, index) => ({
+			key,
+			kind: "AZURE",
+			credentialId: index
+				? "00000000-0000-4000-8000-000000000008"
+				: credential.id,
+			container: "videos",
+		}));
+		const credentialForOutput = {
+			...credential,
+			provider: "AZURE_BLOB" as const,
+			config: {
+				accountName: "changed",
+				publicBaseUrls: { videos: "https://cdn.example.test" },
+			},
+		};
+		const make = (count: number) =>
+			encodingPlanSchema.parse({
+				...fixture,
+				outputs: outputs.slice(0, count),
+			});
+		expect(libraryFileOutputs(make(1))).toHaveLength(1);
+		expect(libraryFileOutputs(make(2))).toEqual([]);
+		expect(
+			libraryPlaybackLinks(make(2), [credentialForOutput])[0]?.url,
+		).toBeNull();
+	});
+
 	it("retains combined Progressive WebM with the same path the compiler writes", () => {
 		const input = encodingPlanSchema.parse({
 			...fixture,

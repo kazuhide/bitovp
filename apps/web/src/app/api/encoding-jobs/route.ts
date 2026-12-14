@@ -1,4 +1,5 @@
 import {
+	encodingPlanSchema,
 	masterKeyFromEnv,
 	publicStorageDiagnostic,
 	standaloneVodAnalysisSchema,
@@ -10,13 +11,21 @@ import {
 	verificationRequestBodySha256,
 	vodClipEnabled,
 } from "@bitovp/core";
-import type { EncodingJobStatus, Prisma } from "@bitovp/db";
+import type {
+	AppTransactionClient,
+	EncodingJobStatus,
+	Prisma,
+} from "@bitovp/db";
 import {
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
 } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+	WORK_ORDER_PREVIEW_CHANGED,
+	WORK_ORDER_RECEIPT_PENDING,
+} from "@/app/vod/intake/contract";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
@@ -45,6 +54,7 @@ import {
 } from "@/lib/server/http";
 import {
 	recordUnrestrictedEgress,
+	resolveAzureDeliveryPlan,
 	submitterValidationOptions,
 } from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
@@ -65,8 +75,14 @@ import {
 	verificationKeyPairComplete,
 	verificationReplay,
 } from "@/lib/server/verification-key";
+import { markInitialVodEnqueueFailed } from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
+import type { WorkOrderAdmission } from "@/lib/server/work-order-batch";
+import {
+	azureOutputAccountError,
+	needsAzureAccountCheck,
+} from "@/lib/vod-azure-outputs";
 
 /**
  * `presetId`+`presetRevision`: template provenance from the
@@ -333,12 +349,29 @@ async function readCreationReceipt(req: Request, digest: string) {
 	}
 }
 
+class WorkOrderPending extends Error {}
+
+// Next's route context, headers and JSON cannot supply admission controls.
+// Only the in-process Work Order caller binds its batch to a transaction.
+function withWorkOrderAdmission(
+	create: (
+		req: Request,
+		workOrder?: { admission: WorkOrderAdmission },
+	) => Promise<Response>,
+) {
+	return Object.assign((req: Request) => create(req), {
+		fromWorkOrder: (req: Request, admission: WorkOrderAdmission) =>
+			create(req, { admission }),
+	});
+}
+
 /**
  * Creates a job through CORE's submitEncodingJob ( PR1 — ONE
  * pipeline; reRunJob and the watch-folder sweep are the other callers).
  * This route owns the HTTP mapping and the web-process deps only.
  */
-export async function POST(req: Request) {
+export const POST = withWorkOrderAdmission(async (req, workOrder) => {
+	const admission = workOrder?.admission;
 	const rawBody = await readJson(req);
 	const body = bodySchema.safeParse(rawBody);
 	if (!body.success) {
@@ -378,6 +411,20 @@ export async function POST(req: Request) {
 		const ctx = await getServerContext();
 		const changed = changedCreationSession(req, ctx.tenant);
 		if (changed) return changed;
+		if (
+			workOrder &&
+			(!admission ||
+				!ctx.tenant ||
+				!ordinaryIdentity ||
+				!req.headers.has(CREATE_SESSION_HEADER) ||
+				ctx.tenant.organizationId !== admission.organizationId ||
+				ctx.tenant.actor !== admission.actor ||
+				ordinaryIdentity.requestKey !== admission.requestKey ||
+				ordinaryIdentity.requestSha256 !== admission.requestSha256)
+		)
+			return jsonError(409, "Invalid work order dispatch", {
+				code: WORK_ORDER_RECEIPT_PENDING,
+			});
 		if (ordinaryIdentity) {
 			ordinaryContext = ctx;
 			const replay = await ordinaryCreateReplay(
@@ -430,7 +477,23 @@ export async function POST(req: Request) {
 				return jsonError(400, "Unknown template");
 			}
 		}
-		const outcome = await submitEncodingJob(body.data.plan, {
+		// Bind after idempotent replay. The request digest continues to describe
+		// the authored bytes, while the worker receives the checked accounts.
+		let plan = body.data.plan;
+		if (needsAzureAccountCheck(plan)) {
+			const parsed = encodingPlanSchema.safeParse(plan);
+			if (!parsed.success) return validationError(parsed.error);
+			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, parsed.data);
+			if (!resolved.plan)
+				return admission
+					? jsonError(409, azureOutputAccountError, {
+							code: WORK_ORDER_PREVIEW_CHANGED,
+							errors: ["AZURE_OUTPUT_ACCOUNT_CHANGED"],
+						})
+					: jsonError(400, azureOutputAccountError);
+			plan = resolved.plan;
+		}
+		const outcome = await submitEncodingJob(plan, {
 			validateInputPreparation: validateVodInputPreparation,
 			loadDeliveryPreset: (presetId) =>
 				findOrganizationDeliveryPreset(
@@ -497,7 +560,9 @@ export async function POST(req: Request) {
 						requestSha256 !== undefined &&
 						verificationDispatch !== undefined)
 				) {
-					return ctx.prisma.$transaction(async (tx) => {
+					const persist = async (tx: AppTransactionClient) => {
+						if (admission && !(await admission.seal(tx)))
+							throw new WorkOrderPending();
 						if (
 							verificationKey !== undefined &&
 							requestSha256 !== undefined &&
@@ -525,7 +590,12 @@ export async function POST(req: Request) {
 								row.id,
 							);
 						return row;
-					});
+					};
+					return admission
+						? ctx.prisma.$transaction(persist, {
+								isolationLevel: "ReadCommitted",
+							})
+						: ctx.prisma.$transaction(persist);
 				}
 				return ctx.prisma.encodingJob.create(createArgs);
 			},
@@ -540,12 +610,10 @@ export async function POST(req: Request) {
 				);
 			},
 			markEnqueueFailed: async (jobId) => {
-				// Recovery may have canceled the durable row while queue.add was in
-				// flight. Only the original QUEUED state may become ERROR.
-				await ctx.prisma.encodingJob.updateMany({
-					where: { id: jobId, status: "QUEUED" },
-					data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-				});
+				const result = await markInitialVodEnqueueFailed(ctx.prisma, jobId);
+				// The verification and Work Order ledgers already reconcile
+				// ambiguous submissions by key. Preserve their failure signal.
+				return admission || verificationKey !== undefined ? undefined : result;
 			},
 		});
 		if (!outcome.ok) {
@@ -569,6 +637,13 @@ export async function POST(req: Request) {
 				outcome.issues ? { issues: outcome.issues } : undefined,
 			);
 		}
+		// A retained ID is evidence of creation only. A fresh lookup could
+		// race a deletion and replace this receipt with a misleading 404.
+		if (outcome.enqueueConfirmed === false)
+			return NextResponse.json(
+				{ id: outcome.id, enqueueConfirmed: false },
+				{ status: 202 },
+			);
 		// Re-read through the list projection so the response shape is
 		// byte-identical to what this route always returned.
 		const row = await ctx.prisma.encodingJob.findUniqueOrThrow({
@@ -586,6 +661,12 @@ export async function POST(req: Request) {
 			},
 		);
 	} catch (err) {
+		if (err instanceof WorkOrderPending)
+			return jsonError(
+				409,
+				"Refresh the batch and reconcile outstanding work orders",
+				{ code: WORK_ORDER_RECEIPT_PENDING },
+			);
 		if (
 			ordinaryIdentity &&
 			ordinaryContext &&
@@ -644,4 +725,4 @@ export async function POST(req: Request) {
 		}
 		return routeError(err);
 	}
-}
+});

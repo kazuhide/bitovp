@@ -11,8 +11,7 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { messagesFor } from "@/lib/i18n";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import { ReadingControls } from "./reading-controls";
 import { clock } from "./review-clock";
 import { readingExample, readingIssue, readingValue } from "./subtitle-reading";
@@ -34,8 +33,8 @@ function CueList({
 	seek: (ms: number) => void;
 	timelineMs: number;
 }) {
-	const { t, locale } = useT();
-	const copy = messagesFor(locale).fileQc.reading;
+	const { t } = useT();
+	const copy = useNamespace("fileQc").reading;
 	const [issues, filter] = useState(false);
 	const [expanded, expand] = useState(false);
 	const [offset, page] = useState<number | null>(null);

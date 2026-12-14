@@ -293,6 +293,10 @@ export function withOutputCredential(
 		...output,
 		credentialId,
 		kind,
+		expectedAccountName:
+			kind === "AZURE" && credentialId === output.credentialId
+				? output.expectedAccountName
+				: undefined,
 		name: outputNameForKind(kind),
 		publicRead: supportsAcl && !enteringRoleBased && output.publicRead,
 		explicitPrivateAcl: supportsAcl

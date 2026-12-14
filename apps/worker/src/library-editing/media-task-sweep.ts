@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	DEFAULT_ASR_MODEL_SHA256,
 	type MediaTaskIdentity,
 	mediaTaskEnvelopeSchema,
 	mediaTaskResultCacheable,
 } from "@bitovp/core";
-import type { LibraryMediaTask, Prisma } from "@bitovp/db";
+import { dbSql, type LibraryMediaTask, type Prisma } from "@bitovp/db";
 import {
 	executeMediaTask,
 	type MediaTaskExecutionDependencies,
@@ -13,6 +14,10 @@ import {
 	type VerifiedMediaTask,
 	verifyMediaTaskEvidence,
 } from "./media-task-execution";
+import {
+	cpuWhisperExecutableAvailable,
+	nativeGenerationComponents,
+} from "./native-preflight";
 import { MediaOperationError } from "./process";
 import { readCudaTranscriptionRuntime } from "./transcription";
 
@@ -62,10 +67,47 @@ type Claimed = {
 };
 type Candidate = Pick<LibraryMediaTask, "id" | "organizationId" | "cacheKey">;
 
+// Missing probe data cannot exempt speech jobs from decoder or model checks.
+// Keep this candidate predicate aligned with the locked check below.
+const videoOnlyGeneration = dbSql`("kind" = 'GENERATE' AND EXISTS (
+	SELECT 1 FROM "LibraryMediaVersion" AS m
+	WHERE m."id" = "LibraryMediaTask"."mediaVersionId"
+		AND m."organizationId" = "LibraryMediaTask"."organizationId"
+		AND m."state" = 'READY'
+		AND m."probe"->'streams' @> '[{"codec_type":"video"}]'::jsonb
+		AND NOT (m."probe"->'streams' @> '[{"codec_type":"audio"}]'::jsonb)
+))`;
+
+function videoOnly(probe: unknown) {
+	if (
+		!probe ||
+		typeof probe !== "object" ||
+		!("streams" in probe) ||
+		!Array.isArray(probe.streams)
+	)
+		return false;
+	return (
+		probe.streams.some((stream) => stream?.codec_type === "video") &&
+		!probe.streams.some((stream) => stream?.codec_type === "audio")
+	);
+}
+
+// Standalone transcription can also load a model from the environment.
+// Generation uses only its injected model. Preserve CPU handling of a missing model.
+function cpuTranscriptionModel(deps: Dependencies) {
+	return (
+		deps.model?.sha256 ??
+		(process.env.WHISPER_MODEL_PATH
+			? (process.env.WHISPER_MODEL_SHA256 ?? DEFAULT_ASR_MODEL_SHA256)
+			: undefined)
+	);
+}
+
 async function claim(
 	deps: Dependencies,
 	candidate: Candidate,
 	now: () => Date,
+	acceptsCpuAsr: boolean,
 ): Promise<Claimed | null> {
 	return deps.prisma.$transaction(
 		async (tx) => {
@@ -120,6 +162,48 @@ async function claim(
 				});
 				return null;
 			}
+			// Recheck the stored intent under the cache lock, before admission can
+			// defer or reject work belonging to a different decoder or model.
+			const identity = stored.success ? stored.data.identity : undefined;
+			const cudaDigest = identity?.asrCudaBinarySha256;
+			if (
+				cudaDigest !== undefined &&
+				readCudaTranscriptionRuntime()?.binarySha256 !== cudaDigest
+			)
+				return null;
+			const workerModel =
+				task.kind === "TRANSCRIBE" && cudaDigest === undefined
+					? cpuTranscriptionModel(deps)
+					: deps.model?.sha256;
+			const modelMismatch =
+				identity !== undefined &&
+				workerModel !== undefined &&
+				workerModel !== identity.modelSha256;
+			const cpuUnavailable = !acceptsCpuAsr && cudaDigest === undefined;
+			// Local stories check configured weights even for a silent video.
+			if (
+				(task.kind === "TRANSCRIBE" && (cpuUnavailable || modelMismatch)) ||
+				(generation?.policy === "LOCAL_STORY" && modelMismatch)
+			)
+				return null;
+			const media = await tx.libraryMediaVersion.findUnique({
+				where: { id: task.mediaVersionId },
+			});
+			const requiresVideoOnly =
+				(cudaDigest !== undefined && !deps.model) ||
+				((cpuUnavailable || modelMismatch) &&
+					generation &&
+					nativeGenerationComponents(generation, true).includes("ASR_RUNTIME"));
+			if (
+				requiresVideoOnly &&
+				!(
+					generation &&
+					media?.state === "READY" &&
+					media.organizationId === task.organizationId &&
+					videoOnly(media.probe)
+				)
+			)
+				return null;
 			const admission = await deps.canClaim?.(
 				task.organizationId,
 				stored.success ? stored.data.identity : undefined,
@@ -152,14 +236,6 @@ async function claim(
 				});
 				return null;
 			}
-			if (
-				stored.success &&
-				stored.data.input.kind === "TRANSCRIBE" &&
-				stored.data.input.parameters.asrBackend === "cuda" &&
-				readCudaTranscriptionRuntime()?.binarySha256 !==
-					stored.data.identity.asrCudaBinarySha256
-			)
-				return null;
 			const unsupportedSpeech = stored.success
 				? speechSelectionIntentFailureCode(stored.data)
 				: undefined;
@@ -167,9 +243,6 @@ async function claim(
 				await rejectIntent(unsupportedSpeech);
 				return null;
 			}
-			const media = await tx.libraryMediaVersion.findUnique({
-				where: { id: task.mediaVersionId },
-			});
 			if (
 				media &&
 				media.organizationId === task.organizationId &&
@@ -518,7 +591,23 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 			if (deps.signal?.aborted || activeLocalTasks >= concurrency) return;
 			const due = now();
 			const cudaDigest = readCudaTranscriptionRuntime()?.binarySha256 ?? null;
-			// A missing backend is the legacy CPU intent. Cancellation bypasses admission deferral.
+			// An unset backend always means CPU. Skip incompatible work before
+			// LIMIT so it cannot starve the matching queue. Cancellation is universal.
+			const acceptsCpuAsr =
+				cudaDigest === null || (await cpuWhisperExecutableAvailable());
+			// The generation handler and this sweep share the configured model.
+			// An executable digest alone cannot identify its ASR weights.
+			const modelMatches = deps.model
+				? dbSql`"parameters" #>> '{identity,modelSha256}' = ${deps.model.sha256}::text`
+				: undefined;
+			const cudaModelMatches = modelMatches ?? videoOnlyGeneration;
+			const cpuModel = cpuTranscriptionModel(deps);
+			const cpuModelMatches =
+				modelMatches ??
+				(cpuModel !== undefined
+					? dbSql`("kind" <> 'TRANSCRIBE' OR "parameters" #>> '{identity,modelSha256}' = ${cpuModel}::text)`
+					: dbSql`TRUE`);
+			const nonStory = dbSql`"parameters" #>> '{input,parameters,policy}' IS DISTINCT FROM 'LOCAL_STORY'`;
 			const candidates = await deps.prisma.$queryRaw<Candidate[]>`
 				SELECT "id", "organizationId", "cacheKey"
 				FROM "LibraryMediaTask"
@@ -526,9 +615,15 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 					AND ("state" = 'PENDING' OR ("state" = 'RUNNING' AND "leaseUntil" <= ${due}))
 					AND (
 						"cancelRequestedAt" IS NOT NULL
-						OR "kind" <> 'TRANSCRIBE'
-						OR "parameters" #>> '{input,parameters,asrBackend}' IS DISTINCT FROM 'cuda'
-						OR "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
+						OR "kind" NOT IN ('TRANSCRIBE', 'GENERATE')
+						OR CASE WHEN "parameters" #>> '{input,parameters,asrBackend}' = 'cuda'
+							THEN "parameters" #>> '{identity,asrCudaBinarySha256}' = ${cudaDigest}::text
+								AND ${cudaModelMatches}
+							ELSE (${acceptsCpuAsr}::boolean AND ${cpuModelMatches})
+								OR ("kind" = 'GENERATE' AND ${nonStory}
+									AND COALESCE("parameters" #>> '{input,parameters,captions}', 'OFF') = 'OFF')
+								OR (${videoOnlyGeneration} AND (${nonStory} OR ${cpuModelMatches}))
+						END
 					)
 				ORDER BY "availableAt", "createdAt", "id"
 				LIMIT 20`;
@@ -537,7 +632,7 @@ export function createLibraryMediaTaskSweep(deps: Dependencies) {
 				if (deps.signal?.aborted || activeLocalTasks >= concurrency) break;
 				activeLocalTasks++;
 				try {
-					const owned = await claim(deps, candidate, now);
+					const owned = await claim(deps, candidate, now, acceptsCpuAsr);
 					if (!owned) {
 						activeLocalTasks--;
 						continue;

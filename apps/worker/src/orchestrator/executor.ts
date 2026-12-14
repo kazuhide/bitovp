@@ -39,6 +39,8 @@ export type ExecutorContext = {
 	outputKinds?: ReadonlyMap<string, PlanOutput["kind"]>;
 	vodRenditionCodecs?: ReadonlyMap<string, string>;
 	resolveCredential(credentialId: string): Promise<ResolvedCredential>;
+	/** Check storage pins only when sending a new VOD encoding or manifest START. */
+	beforeVodStart?(): Promise<void>;
 	/** Enabled only for authoritative, version-pinned AISA input capture. */
 	captureIngestInput?(input: {
 		operation: CompiledOperation;
@@ -125,15 +127,15 @@ export async function executeStep(
 	async function startedDuringCrashWindow(
 		getStatus: () => Promise<TaskStatusResult>,
 	): Promise<TaskStatusResult | null> {
-		if (!options.wasRunning) {
-			return null;
+		if (options.wasRunning) {
+			const task = await getStatus();
+			if (STARTED_STATUSES.has(task.status)) return task;
+			if (op.kind === "START_ENCODING" && task.status !== "CREATED")
+				throw new Error(
+					"Bitmovin did not establish that the VOD encoding can be started",
+				);
 		}
-		const task = await getStatus();
-		if (STARTED_STATUSES.has(task.status)) return task;
-		if (op.kind === "START_ENCODING" && task.status !== "CREATED")
-			throw new Error(
-				"Bitmovin did not establish that the VOD encoding can be started",
-			);
+		if (ctx.beforeVodStart) await ctx.beforeVodStart();
 		return null;
 	}
 

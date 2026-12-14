@@ -1,22 +1,54 @@
 import {
+	compilePlan,
 	type EncodingPlan,
 	encodingPlanSchema,
+	initStepLog,
 	validatePlan,
 } from "@bitovp/core";
 import type { VodInputTimelinePlacedClip } from "@bitovp/core/vod-input-timeline";
 import { buildPlan, DEFAULT_WIZARD_STATE } from "@bitovp/core/wizard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const findUnique = vi.fn();
 const findPreset = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
 const queueAdd = vi.fn();
+const lockRule = vi.fn();
+const findReceipt = vi.fn();
+const findReceipts = vi.fn();
+const inspectReceipt = vi.fn();
+const headObject = vi.fn();
+const outputConflict = vi.hoisted(() => vi.fn());
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchOutputConflict: outputConflict,
+}));
+vi.mock("@/lib/server/storage", () => ({
+	browserForCredentialId: async () => ({ headObject }),
+}));
+const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
+	run({
+		$queryRaw: lockRule,
+		watchedObject: { findFirst: findReceipt, findMany: findReceipts },
+		encodingJob: { updateMany },
+	}),
+);
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
-			encodingJob: { findUnique, updateMany, update },
+			watchedObject: { findFirst: inspectReceipt },
+			encodingJob: {
+				findUnique: async (args: unknown) => {
+					const row = await findUnique(args);
+					return row && { watchedObjects: [], queueGeneration: 0, ...row };
+				},
+				updateMany,
+				update,
+			},
+			$transaction: transaction,
 			preset: { findFirst: findPreset },
 		},
 	}),
@@ -150,6 +182,7 @@ const failedStart = [
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	outputConflict.mockResolvedValue(false);
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 	updateMany.mockResolvedValue({ count: 1 });
 	queueAdd.mockResolvedValue({});
@@ -160,6 +193,278 @@ afterEach(() => {
 });
 
 describe("POST /api/encoding-jobs/[id]/retry", () => {
+	it.each([
+		{ createdBy: "worker:watch-sweep", watchSourceDetached: false },
+		{ createdBy: "worker:watch", watchSourceDetached: false },
+		{ createdBy: null, watchSourceDetached: true },
+		{
+			createdBy: "legacy-operator",
+			watchSourceDetached: true,
+			watchedObjects: [{ id: "replaced", watchRuleId: "rule" }],
+		},
+	])("refuses a Watch job after losing its original receipt ($createdBy)", async (job) => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			stepLog: [],
+			...job,
+			queueGeneration: 0,
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			details: { code: "WATCH_RECEIPT_MISSING" },
+		});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+		expect(inspectReceipt).not.toHaveBeenCalled();
+	});
+	it.each([
+		"deleted rule",
+		"lost link",
+		"completed re-arm",
+		"active sibling",
+		"disabled rule",
+		"full rule",
+		"same key",
+		"measuring same key",
+		"different key sharing the output prefix",
+		"replaced upload",
+		"latest failure",
+		"queue unavailable",
+	] as const)("checks the current watch upload under its tenant rule lock before claiming a retry (%s)", async (scenario) => {
+		const organizationId = "00000000-0000-4000-8000-0000000000bb";
+		const watchRuleId = "00000000-0000-4000-8000-0000000000cc";
+		const link = { id: "00000000-0000-4000-8000-0000000000dd", watchRuleId };
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			organizationId,
+			watchedObjects: [link],
+			status: "ERROR",
+			queueGeneration: 2,
+			stepLog: [],
+		});
+		lockRule.mockResolvedValueOnce(
+			scenario === "deleted rule"
+				? []
+				: [
+						{
+							id: watchRuleId,
+							enabled: scenario !== "disabled rule",
+							maxConcurrentJobs: scenario === "full rule" ? 1 : 2,
+						},
+					],
+		);
+		const source = {
+			...watchSourceFixture(),
+			id: link.id,
+			watchRuleId,
+			objectKey: "in/one.mp4",
+			contentId: "s3-upload#rearm-1#rearm-2",
+			createdAt: new Date(2),
+		};
+		inspectReceipt.mockResolvedValue(source);
+		headObject.mockResolvedValue(
+			scenario === "replaced upload"
+				? { ...watchHeadFixture(), versionId: "later" }
+				: watchHeadFixture(),
+		);
+		findReceipts.mockImplementation(async ({ select }) =>
+			select.objectKey
+				? [
+						{
+							objectKey:
+								scenario === "same key" ? source.objectKey : "in/other.mp4",
+						},
+					]
+				: [],
+		);
+		findReceipt
+			.mockReset()
+			.mockResolvedValueOnce(scenario === "lost link" ? null : source)
+			.mockResolvedValueOnce({
+				createdAt: new Date(scenario === "completed re-arm" ? 3 : 2),
+			})
+			.mockResolvedValueOnce(
+				scenario === "active sibling" ? { id: "older" } : null,
+			)
+			.mockResolvedValueOnce(
+				scenario === "measuring same key" ? { id: "measuring" } : null,
+			);
+		if (scenario === "different key sharing the output prefix")
+			outputConflict.mockResolvedValueOnce(true);
+		if (scenario === "queue unavailable")
+			queueAdd.mockRejectedValueOnce(new Error("queue unavailable"));
+		const response = await POST(req(), params);
+		const [sql, rule, tenant] = lockRule.mock.calls[0] as [
+			TemplateStringsArray,
+			string,
+			string,
+		];
+		expect(sql.join("")).toContain("FOR UPDATE");
+		expect([rule, tenant]).toEqual([watchRuleId, organizationId]);
+		expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		if (scenario !== "deleted rule" && scenario !== "disabled rule") {
+			expect(findReceipt.mock.calls[0]?.[0].where).toEqual({
+				...link,
+				organizationId,
+				encodingJobId: ID,
+				state: { in: ["SUBMITTED", "ERROR"] },
+			});
+		}
+		if (scenario !== "latest failure" && scenario !== "queue unavailable") {
+			expect(response.status).toBe(409);
+			if (scenario === "different key sharing the output prefix") {
+				expect(outputConflict).toHaveBeenCalledWith(
+					expect.objectContaining({ $queryRaw: lockRule }),
+					link.id,
+				);
+				expect(lockRule).toHaveBeenCalledBefore(outputConflict);
+			}
+			if (scenario === "measuring same key")
+				expect(findReceipt).toHaveBeenLastCalledWith({
+					where: {
+						watchRuleId,
+						objectKey: source.objectKey,
+						encodingJob: {
+							is: {
+								vmafJobs: {
+									some: { mode: "VOD", status: { in: ["PENDING", "RUNNING"] } },
+								},
+							},
+						},
+					},
+					select: { id: true },
+				});
+			const conflicts: Record<string, string> = {
+				"disabled rule": "WATCH_RULE_DISABLED",
+				"full rule": "WATCH_RULE_CAPACITY",
+				"same key": "WATCH_OBJECT_BUSY",
+				"measuring same key": "WATCH_OBJECT_BUSY",
+				"replaced upload": "WATCH_SOURCE_CHANGED",
+			};
+			expect(await response.json()).toMatchObject({
+				details: { code: conflicts[scenario] ?? "WATCH_UPLOAD_CHANGED" },
+			});
+			expect(updateMany).not.toHaveBeenCalled();
+			expect(queueAdd).not.toHaveBeenCalled();
+			return;
+		}
+		if (scenario === "queue unavailable") {
+			expect(response.status).toBe(500);
+			expect(updateMany.mock.calls[1]?.[0]).toMatchObject({
+				where: {
+					id: ID,
+					status: "QUEUED",
+					queueGeneration: 3,
+					watchHandoff: "RETRY",
+					attemptClaimedAt: null,
+				},
+				data: { watchHandoff: null, status: "ERROR" },
+			});
+		} else {
+			expect(response.status).toBe(200);
+		}
+		expect(outputConflict).toHaveBeenCalledBefore(updateMany);
+		expect(findReceipts).toHaveBeenCalledWith({
+			where: {
+				watchRuleId,
+				state: { in: ["SUBMITTED", "ERROR"] },
+				OR: [
+					{ state: "SUBMITTED", encodingJobId: null },
+					{
+						encodingJob: {
+							is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+						},
+					},
+				],
+			},
+			select: { objectKey: true },
+			take: 2,
+		});
+		expect(findReceipt.mock.calls[1]?.[0].where).toEqual({
+			watchRuleId,
+			objectKey: source.objectKey,
+			contentId: { startsWith: "s3-upload#rearm-" },
+		});
+		expect(updateMany.mock.calls[0]?.[0].where).toMatchObject({
+			id: ID,
+			queueGeneration: 2,
+			watchHandoff: null,
+			watchSourceDetached: false,
+			attemptClaimedAt: null,
+			watchedObjects: { some: { id: link.id } },
+		});
+		expect(updateMany.mock.calls[0]?.[0].data).toMatchObject({
+			watchHandoff: "RETRY",
+			watchContinuationId: null,
+			queueGeneration: { increment: 1 },
+		});
+		expect(queueAdd).toHaveBeenCalledWith(
+			"orchestrate",
+			{ encodingJobId: ID, queueGeneration: 3 },
+			expect.objectContaining({ jobId: `${ID}-watch-3` }),
+		);
+		expect(queueAdd).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		"S3",
+		"GCS",
+		"malformed plan",
+		"missing plan",
+	] as const)("stops a delivery overwriting a retained QC mirror before retry (%s)", async (mode) => {
+		const plan = nativeQcPlan();
+		delete plan.internal;
+		if (mode === "GCS")
+			plan.outputs = [
+				{
+					key: "origin",
+					kind: "GCS",
+					name: "GCS",
+					bucket: "media",
+					credentialId: ID,
+				},
+			];
+		const parsed = encodingPlanSchema.parse({
+			...plan,
+			muxings: [
+				{
+					key: "file",
+					kind: "MP4",
+					streamKey: "v1080",
+					filename: "v1080.mp4",
+					destination: { outputKey: "origin", path: "media/qc" },
+				},
+			],
+			qc: { ...plan.qc, mirrorPath: "media" },
+		});
+		const stepLog = initStepLog(compilePlan(parsed));
+		expect(stepLog.some(({ step }) => step === "qc-muxing:v1080")).toBe(true);
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			plan:
+				mode === "missing plan"
+					? null
+					: mode === "malformed plan"
+						? { ...parsed, generation: null }
+						: parsed,
+			stepLog,
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(409);
+		if (mode === "S3" || mode === "GCS")
+			expect(await response.json()).toMatchObject({
+				details: { code: "PLAN_QC_MIRROR_OUTPUT_COLLISION" },
+			});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("does not reset steps or enqueue a prepared-input retry without current owned evidence", async () => {
 		const plan = nativeQcPlan();
 		plan.inputTimelinePreparation = { taskId: ID, requestHash: "a".repeat(64) };
@@ -240,6 +545,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			stepLog: failedStart,
 		});
 		expect((await POST(req(), params)).status).toBe(200);
+		expect(transaction).not.toHaveBeenCalled();
 		expect(updateMany).toHaveBeenCalledOnce();
 		expect(queueAdd).toHaveBeenCalledOnce();
 	});
@@ -297,6 +603,7 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 			expect.objectContaining({
 				data: expect.objectContaining({
 					status: "QUEUED",
+					queueGeneration: { increment: 2 },
 					stepLog: [
 						expect.objectContaining({
 							step: "start",
@@ -310,6 +617,33 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		[0, 2],
+		[1, 2],
+		[2, 3],
+	])("binds an ordinary retry from generation %i to generation %i", async (queueGeneration, next) => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration,
+			stepLog: failedStart,
+		});
+		const response = await POST(req(), params);
+		expect(response.status).toBe(200);
+		expect(updateMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({ queueGeneration }),
+				data: expect.objectContaining({
+					queueGeneration: { increment: next - queueGeneration },
+				}),
+			}),
+		);
+		expect(queueAdd).toHaveBeenCalledWith(
+			"orchestrate",
+			{ encodingJobId: ID },
+			expect.objectContaining({ jobId: `${ID}-retry-g${next}` }),
+		);
+	});
 	it("refuses irreversible remote STOP intent even if the job remains ERROR", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,
@@ -339,7 +673,9 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 	it("resets failed steps, claims atomically, and re-enqueues", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,
+			createdBy: "session",
 			status: "ERROR",
+			queueGeneration: 2,
 			stepLog: [
 				{
 					step: "input:main",
@@ -368,8 +704,12 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		};
 		expect(args.where).toEqual({
 			id: ID,
+			createdBy: "session",
+			watchSourceDetached: false,
+			watchedObjects: { none: {} },
 			status: "ERROR",
 			remoteStopRequestedAt: null,
+			queueGeneration: 2,
 		});
 		// rev431: a retry may resume the same encoding, so any stop/CREATED
 		// confirmation for its pointer is cleared with the QUEUED flip
@@ -426,22 +766,70 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
-	it("409s when another retry claimed the row first", async () => {
-		findUnique.mockResolvedValueOnce({ id: ID, status: "ERROR", stepLog: [] });
-		updateMany.mockResolvedValueOnce({ count: 0 });
+	it("409s when another retry reached ERROR again after the saved log was checked", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration: 2,
+			stepLog: [],
+		});
+		updateMany.mockImplementationOnce(async ({ where }) => ({
+			count: where.queueGeneration === 2 ? 0 : 1,
+		}));
 		expect((await POST(req(), params)).status).toBe(409);
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
-	it("marks the row ERROR again when enqueue fails", async () => {
-		findUnique.mockResolvedValueOnce({ id: ID, status: "ERROR", stepLog: [] });
+	it("returns a failed enqueue to ERROR only for this still-unclaimed retry", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration: 7,
+			stepLog: [],
+		});
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
 		const res = await POST(req(), params);
 		expect(res.status).toBe(500);
-		expect(update).toHaveBeenCalledWith(
-			expect.objectContaining({
-				data: expect.objectContaining({ status: "ERROR" }),
-			}),
-		);
+		expect(updateMany).toHaveBeenNthCalledWith(2, {
+			where: {
+				id: ID,
+				status: "QUEUED",
+				queueGeneration: 8,
+				attemptClaimedAt: null,
+			},
+			data: expect.objectContaining({ status: "ERROR" }),
+		});
+		expect(update).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ status: "RUNNING", queueGeneration: 8, attemptClaimedAt: new Date() },
+		{ status: "FINISHED", queueGeneration: 8, attemptClaimedAt: null },
+		{ status: "QUEUED", queueGeneration: 9, attemptClaimedAt: null },
+		{ status: "QUEUED", queueGeneration: 8, attemptClaimedAt: new Date() },
+	])("does not overwrite $status generation $queueGeneration if the queue acknowledgement is lost", async (current) => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			queueGeneration: 7,
+			stepLog: [],
+		});
+		queueAdd.mockRejectedValueOnce(new Error("lost acknowledgement"));
+		updateMany
+			.mockResolvedValueOnce({ count: 1 })
+			.mockImplementationOnce(({ where }) => ({
+				count: Object.entries(where).every(
+					([key, value]) => Reflect.get({ id: ID, ...current }, key) === value,
+				)
+					? 1
+					: 0,
+			}));
+		const res = await POST(req(), params);
+		expect(res.status).toBe(500);
+		expect(await res.json()).toMatchObject({
+			details: { code: "QUEUE_ACK_UNCONFIRMED" },
+		});
+		expect(updateMany).toHaveBeenCalledTimes(2);
+		expect(update).not.toHaveBeenCalled();
 	});
 });

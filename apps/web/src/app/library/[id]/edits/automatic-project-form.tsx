@@ -202,6 +202,7 @@ export function AutomaticProjectForm({
 				renderMode="DRAFT"
 				trailer={trailer}
 				localStoryAvailable={selectedEligibility.localStoryAvailable === true}
+				asrCudaConfigured={selectedEligibility.asrCudaConfigured}
 				captionTranslationAvailable={
 					selectedEligibility.captionTranslationAvailable === true
 				}

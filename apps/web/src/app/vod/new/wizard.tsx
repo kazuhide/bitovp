@@ -5,6 +5,7 @@ import {
 	type CredentialSummaryWire,
 	checkDeliverySpec,
 	type DeliveryConstraint,
+	encodingPlanSchema,
 	INTERNAL_HEVC_V2_BCF_VERSION,
 	resolveStandaloneVodAnalysisTarget,
 	standaloneVodAnalysisSchema,
@@ -54,6 +55,7 @@ import {
 	type ProtectedVodCopyReplacements,
 	protectedVodCopyLayout,
 } from "@/lib/protected-vod-copy";
+import { withReviewedAzureOutputs } from "@/lib/vod-azure-outputs";
 import { type VodFlow, vodFlowHref } from "@/lib/vod-flow";
 import { persistVodFlow } from "@/lib/vod-flow-preference";
 import {
@@ -114,9 +116,11 @@ import {
 	type MuxingFormTarget,
 	PlanPreview,
 	type PlanPreviewTab,
+	useAzurePreview,
 } from "./plan-preview";
 import {
 	type PresetFallbackReasonKey,
+	plansDeepEqual,
 	tryImportPresetIntoWizard,
 } from "./plan-to-wizard";
 import { PresetChecklist } from "./preset-checklist";
@@ -267,6 +271,16 @@ type PickerTarget =
 	| { timelineAdd: true }
 	| { hdr10PlusMetadata: string }
 	| null;
+
+// These inputs previously opened as verbatim JSON. Keep their original
+// defaults for retries when the new form has not changed the plan.
+function pinnedAzureSource(state: WizardState, raw: Record<string, unknown>) {
+	return [state.output, ...state.additionalOutputs].some(
+		(output) => output.kind === "AZURE" && output.expectedAccountName,
+	)
+		? raw
+		: undefined;
+}
 
 function patchWizardState(
 	prev: WizardState,
@@ -538,8 +552,10 @@ export function VodWizard({
 	);
 	const [picker, setPicker] = useState<PickerTarget>(null);
 	// Expert mode: an imported plan replaces the form-built one for preview
-	// and submission until discarded (the payload is the import, verbatim).
+	// and submission until discarded. Only account bindings are added.
 	const [imported, setImported] = useState<ImportedPlan | null>(null);
+	const [mappedAzureSource, setMappedAzureSource] =
+		useState<Record<string, unknown>>();
 	const [showImport, setShowImport] = useState(false);
 	const [jsonLoadedForEditing, setJsonLoadedForEditing] = useState(false);
 	// ?preset=<name> loads a sample preset. When the wizard form can rebuild
@@ -579,13 +595,24 @@ export function VodWizard({
 		queryFn: () => apiFetch<CredentialSummaryWire[]>("/api/credentials"),
 	});
 	const validationOptions = {
+		azureOutputAccounts: new Map(
+			(credentials.isError ? [] : (credentials.data ?? [])).flatMap(
+				({ provider, id, config }) =>
+					provider === "AZURE_BLOB" && typeof config?.accountName === "string"
+						? [[id, config.accountName] as const]
+						: [],
+			),
+		),
 		credentialProviders: new Map(
 			(credentials.data ?? []).map((c) => [c.id, c.provider]),
 		),
 	};
-	const evaluation = imported
-		? evaluatePlanDocument(imported.raw, t, validationOptions)
-		: evaluateWizardState(submissionState, t, validationOptions);
+	const evaluation = useAzurePreview(
+		imported
+			? evaluatePlanDocument(imported.raw, t, validationOptions)
+			: evaluateWizardState(submissionState, t, validationOptions),
+		validationOptions.azureOutputAccounts,
+	);
 	const vodClipping = useVodClippingEnabled();
 	const standaloneAnalysis =
 		imported || editPresetId ? undefined : state.standaloneVodAnalysis;
@@ -824,6 +851,7 @@ export function VodWizard({
 				: null;
 			const appliedState = protectedLayout?.state ?? mapping.state;
 			setState(appliedState);
+			setMappedAzureSource(pinnedAzureSource(appliedState, presetBody));
 			draftBase.current = appliedState;
 			draftReplacements.current = protectedLayout?.replacements;
 			setAppliedDraftContext(
@@ -880,9 +908,8 @@ export function VodWizard({
 		}
 	};
 
-	// A plan-carried account wins over the wizard selection (and satisfies
-	// the gate by itself); otherwise the selected account is injected — the
-	// one documented exception to verbatim submission.
+	// A plan-carried account wins over the wizard selection and satisfies
+	// the gate by itself. Otherwise inject the selected account.
 	const planAccount = imported ? importedAccountId(imported) : undefined;
 	const internalAllowed =
 		accounts.data?.some(
@@ -985,22 +1012,57 @@ export function VodWizard({
 				: "wizard:new"
 			: `wizard:${presetKey}:${presetUpdatedAt ?? ""}`,
 	);
+	function reviewedSubmission() {
+		if (!evaluation.ok) throw new Error(evaluation.zodMessage);
+		let authored = imported
+			? buildSubmissionPlan(imported, state.accountId)
+			: buildPlan(submissionState);
+		if (!imported && mappedAzureSource) {
+			const source = buildSubmissionPlan(
+				{ raw: mappedAzureSource },
+				state.accountId,
+			);
+			const original = encodingPlanSchema.safeParse(source);
+			if (
+				original.success &&
+				plansDeepEqual(original.data, encodingPlanSchema.parse(authored))
+			)
+				authored = source;
+		}
+		return {
+			authored,
+			plan: withReviewedAzureOutputs(authored, evaluation.plan),
+		};
+	}
 	const submit = useWizardSubmission(
 		() => {
 			if (internalBlocked) throw new Error(t("hevcV2.unavailable"));
 			if (timelineBlocked) throw new Error(t("vodTimeline.notReady"));
 			if (qcExecutionValidation.invalid) throw new Error(qcExecutionMessage);
 			if (standaloneIssue) throw new Error(standaloneIssue);
-			const plan = imported
-				? buildSubmissionPlan(imported, state.accountId)
-				: buildPlan(submissionState);
+			const { authored, plan } = reviewedSubmission();
 			const request = {
-				plan,
+				plan: authored,
 				...(analysisRequest?.success
 					? { standaloneVodAnalysis: analysisRequest.data }
 					: {}),
 			};
-			return () => creation.submit<{ id: string }>(request);
+			// Keep one intent across credential refreshes. Pending starts from
+			// before account binding can only be looked up, never re-posted.
+			const args: Parameters<typeof creation.submit> =
+				plan === authored
+					? [request]
+					: [
+							{ ...request, bindAzureOutputs: true },
+							() => ({ ...request, plan }),
+							{
+								legacy: {
+									intent: request,
+									request: () => ({ body: request, replayOnly: true }),
+								},
+							},
+						];
+			return () => creation.submit<{ id: string }>(...args);
 		},
 		() =>
 			!imported && !jsonLoadedForEditing ? draft.afterSubmission() : undefined,
@@ -1015,9 +1077,7 @@ export function VodWizard({
 			if (internalBlocked) throw new Error(t("hevcV2.unavailable"));
 			const path = `/api/presets/${editPresetId}`;
 			const body = JSON.stringify({
-				plan: imported
-					? buildSubmissionPlan(imported, state.accountId)
-					: buildPlan(submissionState),
+				plan: reviewedSubmission().plan,
 				expectedUpdatedAt: appliedTemplateUpdatedAt,
 			});
 			return () => apiFetch<{ id: string }>(path, { method: "PATCH", body });
@@ -1514,6 +1574,9 @@ export function VodWizard({
 								const mapping = tryImportPresetIntoWizard(loaded.raw);
 								if (mapping.ok) {
 									draftBase.current = mapping.state;
+									setMappedAzureSource(
+										pinnedAzureSource(mapping.state, loaded.raw),
+									);
 									setJsonLoadedForEditing(true);
 									openState(mapping.state, 0);
 									setImported(null);
@@ -2676,15 +2739,16 @@ export function VodWizard({
 						const index = picker.mirror;
 						const kind = outputKindForProvider(provider) ?? "S3";
 						setState((prev) => {
-							const mirrors = [...prev.additionalOutputs];
-							const current = mirrors[index];
-							if (!current) {
-								return prev;
-							}
-							mirrors[index] = {
-								...current,
+							const mirrors = applyMirrorCredentialSelection(
+								prev.additionalOutputs,
+								index,
 								credentialId,
 								kind,
+							);
+							const current = mirrors?.[index];
+							if (!mirrors || !current) return prev;
+							mirrors[index] = {
+								...current,
 								name: outputNameForKind(kind),
 								bucket,
 							};

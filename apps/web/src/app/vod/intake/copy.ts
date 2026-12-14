@@ -1,7 +1,7 @@
+import "server-only";
 import type { Locale } from "@/lib/i18n";
 
 const en = {
-	title: "Import work orders",
 	back: "VOD jobs",
 	file: "Choose or drop an XML or JSON file",
 	fileLimit: "Use a UTF-8 file up to 256 KiB.",
@@ -52,21 +52,35 @@ const en = {
 	unknown: "Unknown",
 	bundle: "Compatible delivery bundles",
 	bundleNote:
-		"These S3 deliveries can share one encoding at the same relative paths. Queue encoding submits one order at a time.",
+		"These S3 deliveries can share one encoding at the same relative paths. Queueing keeps the orders separate.",
 	saved: "Billable encoding minutes saved",
 	queue: "Queue encoding",
+	queueReady: "Queue all eligible orders",
+	accepted: "Queued",
 	queuing: "Queuing…",
 	queued: "Open queued job",
+	inspectFailed: "Review job",
+	queueFailed: "Check the existing job before continuing.",
+	queueUnconfirmed:
+		"Queue delivery is unconfirmed. Check the job and preview again to continue.",
 	recovered: "Open recovered job",
 	receiptPending:
 		"An earlier submission is still unresolved. Preview again to check its receipt.",
-	receiptGone: "The job from the earlier submission was removed.",
+	receiptFailed:
+		"Batch paused. Check the job and preview again once processing resumes.",
+	receiptCanceled:
+		"This job was canceled. To avoid duplicate charges, prepare a separate document with only unsent orders.",
+	receiptGone:
+		"The earlier job was removed. To avoid duplicate charges, prepare a separate document with only unsent orders.",
 	receiptQuarantined:
 		"This row’s receipt could not be verified. Preview again to check it.",
-	receiptStorage: "The saved work order batch could not be read.",
+	receiptStorage:
+		"Could not read or update the saved work order batch. Restore browser storage and preview again.",
 	error: "The work order request failed.",
 	previewChanged: "The plan changed. Preview again before queuing.",
 	security: {
+		AZURE_OUTPUT_ACCOUNT_CHANGED:
+			"The Azure storage account changed or is unavailable. Select a credential for the intended storage account, save the template and preview again.",
 		PUBLIC_READ: "The plan contains a public output ACL.",
 		REGION_OUTSIDE_ALLOWLIST:
 			"An encoding or fallback region is outside the deployment allowlist.",
@@ -95,7 +109,6 @@ const en = {
 };
 
 const ja: typeof en = {
-	title: "作業指示を取り込む",
 	back: "VOD ジョブ",
 	file: "XML または JSON ファイルを選択・ドロップ",
 	fileLimit: "UTF-8、最大 256 KiB",
@@ -147,21 +160,35 @@ const ja: typeof en = {
 	unknown: "不明",
 	bundle: "束ねられる納品",
 	bundleNote:
-		"同じ相対パスを使う S3 納品は 1 回のエンコードで配布できます。各案件の投入ボタンは個別に処理します。",
+		"同じ相対パスを使う S3 納品は 1 回のエンコードで配布できます。一括投入でもジョブは案件ごとに作成します。",
 	saved: "削減できる課金エンコード分数",
 	queue: "エンコードを投入",
+	queueReady: "投入可能な案件を一括投入",
+	accepted: "投入済み",
 	queuing: "投入中…",
 	queued: "投入済みジョブを開く",
+	inspectFailed: "ジョブを確認",
+	queueFailed: "既存ジョブの状態を確認してから続けてください。",
+	queueUnconfirmed:
+		"キューへの登録を確認できません。ジョブの状態を確認し、もう一度投入前確認を実行してください。",
 	recovered: "復元したジョブを開く",
 	receiptPending:
 		"先の投入結果を確認中です。もう一度投入前確認を実行すると、受領記録を確認できます。",
-	receiptGone: "先に投入したジョブは削除されています。",
+	receiptFailed:
+		"一括投入を停止しました。ジョブの状態を確認し、処理の再開後にもう一度投入前確認を実行してください。",
+	receiptCanceled:
+		"このジョブはキャンセルされています。二重課金を避けるため、未投入の案件だけを別の作業指示にまとめてください。",
+	receiptGone:
+		"先に投入したジョブは削除されています。二重課金を避けるため、未投入の案件だけを別の作業指示にまとめてください。",
 	receiptQuarantined:
 		"この行の受領記録を確認できません。もう一度投入前確認を実行してください。",
-	receiptStorage: "保存した作業指示バッチを読み込めませんでした。",
+	receiptStorage:
+		"受付記録を読み書きできません。ブラウザーの保存設定や空き容量を確認し、もう一度投入前確認を実行してください。",
 	error: "作業指示を処理できませんでした。",
 	previewChanged: "プランが変わりました。再度確認してから投入してください。",
 	security: {
+		AZURE_OUTPUT_ACCOUNT_CHANGED:
+			"Azure ストレージ アカウントが変更されたか、利用できません。対象のストレージ アカウントに合う認証情報を選び、テンプレートを保存してから再度投入前確認を実行してください。",
 		PUBLIC_READ: "プランに公開読み取りの ACL が含まれています。",
 		REGION_OUTSIDE_ALLOWLIST:
 			"プランまたはフォールバックのリージョンが許可範囲外です。",

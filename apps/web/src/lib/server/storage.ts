@@ -1,5 +1,6 @@
 import "server-only";
 import {
+	matchesExpectedAzureAccount,
 	parseStorageEndpointAllowlist,
 	type SourceIdentity,
 } from "@bitovp/core";
@@ -22,6 +23,13 @@ import { jsonError } from "./http";
 export type FileQcPlaybackBinding = FileQcPlaybackStorage & {
 	bucket: string;
 	key: string;
+};
+
+type StorageReadOptions = {
+	readTimeoutMs?: number;
+	expectedCredential?: Pick<CredentialSummary, "provider" | "updatedAt">;
+	/** Recorded Azure account, independent of the current credential config. */
+	expectedAccountName?: string;
 };
 
 /** undefined = variable absent (unrestricted, warned); throws on set-but-empty. */
@@ -55,12 +63,13 @@ export async function browserForCredentialId(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
 	stopIf: undefined,
-	options: { readTimeoutMs: number },
+	options: StorageReadOptions,
 ): Promise<ObjectStorageBrowser | null>;
 export async function browserForCredentialId(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
 	stopIf: (config: Record<string, unknown>) => boolean,
+	options?: StorageReadOptions,
 ): Promise<ObjectStorageBrowser | null | "stopped">;
 export async function browserForCredentialId(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
@@ -77,7 +86,7 @@ export async function browserForCredentialId(
 	 * decryption, and not-declared stays at two (review catch).
 	 */
 	stopIf?: (config: Record<string, unknown>) => boolean,
-	options?: { readTimeoutMs: number },
+	options?: StorageReadOptions,
 ): Promise<ObjectStorageBrowser | null | "stopped"> {
 	const resolved = await resolveStorageBrowser(
 		ctx,
@@ -92,15 +101,37 @@ async function resolveStorageBrowser(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
 	stopIf?: (config: Record<string, unknown>) => boolean,
-	options?: { readTimeoutMs: number; playbackStorage?: FileQcPlaybackBinding },
+	options?: StorageReadOptions & { playbackStorage?: FileQcPlaybackBinding },
 ) {
 	const credential = await ctx.credentials.get(credentialId);
 	if (!credential) {
 		return null;
 	}
-	const { readTimeoutMs, playbackStorage } = options ?? {};
+	const {
+		readTimeoutMs,
+		playbackStorage,
+		expectedAccountName,
+		expectedCredential,
+	} = options ?? {};
 	const { provider } = credential;
+	if (
+		expectedCredential &&
+		(!ctx.tenant ||
+			credential.organizationId !== ctx.tenant.organizationId ||
+			provider !== expectedCredential.provider ||
+			credential.updatedAt.getTime() !== expectedCredential.updatedAt.getTime())
+	)
+		return null;
 	const config = (credential.config ?? {}) as Record<string, unknown>;
+	// Blob versions and ETags identify data only within the original account.
+	// Reject a changed binding before a CDN decision or secret decryption.
+	if (
+		expectedAccountName !== undefined &&
+		(!ctx.tenant ||
+			credential.organizationId !== ctx.tenant.organizationId ||
+			!matchesExpectedAzureAccount(expectedAccountName, credential))
+	)
+		return null;
 	if (
 		playbackStorage &&
 		!(await permitsFileQcPlayback(
@@ -125,13 +156,17 @@ async function resolveStorageBrowser(
 		return "stopped" as const;
 	}
 	let secretJson: string;
-	if (playbackStorage) {
+	if (
+		playbackStorage ||
+		expectedAccountName !== undefined ||
+		expectedCredential
+	) {
 		const revealed = await ctx.credentials.revealVersioned(credentialId);
 		if (
 			revealed.provider !== provider ||
 			revealed.updatedAt.getTime() !== credential.updatedAt.getTime()
 		)
-			return "stopped" as const;
+			return null;
 		secretJson = revealed.secret;
 	} else {
 		secretJson = await ctx.credentials.revealSecret(credentialId);
@@ -203,10 +238,12 @@ export async function fileQcBrowserForCredentialId(
 	ctx: Awaited<ReturnType<typeof getServerContext>>,
 	credentialId: string,
 	playbackStorage?: FileQcPlaybackBinding,
+	expectedAccountName?: string,
 ) {
 	const resolved = await resolveStorageBrowser(ctx, credentialId, undefined, {
 		readTimeoutMs: 15_000,
 		playbackStorage,
+		expectedAccountName,
 	});
 	if (!resolved || resolved === "stopped") return null;
 	try {

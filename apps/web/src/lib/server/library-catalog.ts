@@ -12,7 +12,10 @@ import {
 	type LibraryPlaybackFilter,
 	MAX_LIBRARY_OFFSET,
 } from "@/lib/library-catalog";
-import { isLibraryMediaUrl } from "@/lib/passive-request";
+import {
+	isLibraryMediaUrl,
+	isPublicLibraryPlaybackUrl,
+} from "@/lib/passive-request";
 import {
 	enrichLibraryPlayback,
 	needsLibraryPlaybackProjection,
@@ -45,16 +48,7 @@ const catalogLinksSchema = z
 function playableCatalogLink(item: z.infer<typeof catalogLinksSchema>[number]) {
 	if (!item.url || item.reason || item.kind === "SMOOTH") return false;
 	if (isLibraryFileKind(item.kind) && isLibraryMediaUrl(item.url)) return true;
-	try {
-		const url = new URL(item.url);
-		return (
-			["https:", "http:"].includes(url.protocol) &&
-			!url.username &&
-			!url.password
-		);
-	} catch {
-		return false;
-	}
+	return isPublicLibraryPlaybackUrl(item.url);
 }
 
 function catalogFormats(
@@ -218,9 +212,15 @@ export async function listContents(
 					projectionEligible,
 				);
 				for (const [index, item] of batch.entries()) {
+					// Older rows can contain only kind and URL. Never recover a
+					// native link from that fallback without a resolved credential.
 					const links = playback[index]?.length
 						? playback[index]
-						: item.playbackLinks;
+						: catalogLinksSchema
+								.safeParse(item.playbackLinks)
+								.data?.filter(
+									(link) => link.url && isPublicLibraryPlaybackUrl(link.url),
+								);
 					const formats = catalogFormats(links);
 					const available = formats.length > 0;
 					counts.all++;
@@ -252,7 +252,8 @@ export async function listContents(
 					hashes.add(source.planHash);
 				}
 				if (!eligiblePlans.size) {
-					// Captured coordinates need no retained-plan queries.
+					// Azure file captures are checked against their own retained plan
+					// inside the batch. Only missing-file projection needs a second scan.
 					await classify(batch, sources, () => false);
 				} else if (!requiresProjection) {
 					// A later trigger can change earlier peers with the same job/hash.

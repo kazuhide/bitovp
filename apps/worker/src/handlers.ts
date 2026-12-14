@@ -26,7 +26,10 @@ export const HEARTBEAT_SWEEP_JOB = systemSweeps.liveChannel.name;
 export type HandlerDeps = {
 	usageStatistics(job: Job): Promise<unknown>;
 	/** Runs one orchestrator job to completion (resume-aware). */
-	orchestrate(jobData: unknown): Promise<{ status: string }>;
+	orchestrate(
+		jobData: unknown,
+		queueJobId?: string,
+	): Promise<{ status: string }>;
 	/** Provision/action dispatcher for one live channel. */
 	liveChannel(
 		jobData: unknown,
@@ -66,7 +69,7 @@ export function createHandlers(deps: HandlerDeps): Record<QueueKey, Handler> {
 			return { acknowledged: true, queue: "usageStatistics" };
 		},
 		orchestrator: async (job: Job) => {
-			const result = await deps.orchestrate(job.data);
+			const result = await deps.orchestrate(job.data, job.id);
 			if (result.status === "MANIFEST_STOP_PENDING") {
 				await job.moveToDelayed(Date.now() + 30_000, job.token);
 				throw new DelayedError();

@@ -44,7 +44,11 @@ import {
 import { z } from "zod";
 import { requestOrganizationId } from "@/lib/passive-request";
 import { getServerContext } from "./context";
-import { EditingRequestError, json } from "./library-editing-common";
+import {
+	configuredAsrCudaDigest,
+	EditingRequestError,
+	json,
+} from "./library-editing-common";
 import { diagnoseLocalSemanticReadiness } from "./local-semantic-readiness";
 import { readLocalSemanticModelSelection } from "./local-semantic-selection";
 import { isLocalStoryChoiceReady } from "./local-story-choice-readiness";
@@ -92,7 +96,10 @@ const lockKey = (value: string) =>
 
 type ModelPins = Pick<
 	MediaTaskIdentity,
-	"localStoryModel" | "captionTranslationModel"
+	| "localStoryModel"
+	| "captionTranslationModel"
+	| "asrCudaBinarySha256"
+	| "modelSha256"
 >;
 
 function captionTarget(model: ModelPins["captionTranslationModel"]) {
@@ -159,10 +166,15 @@ async function identityFor(
 			? { transcriptionPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT }
 			: {}),
 	};
-	if (input.kind === "TRANSCRIBE" && input.parameters.asrBackend === "cuda") {
-		const sha256 = process.env.WHISPER_CUDA_CLI_SHA256;
-		if (!sha256 || !/^[a-f0-9]{64}$/.test(sha256))
-			throw new EditingRequestError(503, "ASR_CUDA_NOT_CONFIGURED");
+	if (input.kind !== "TRACK" && input.parameters.asrBackend === "cuda") {
+		const sha256 = configuredAsrCudaDigest();
+		if (!sha256) throw new EditingRequestError(503, "ASR_CUDA_NOT_CONFIGURED");
+		if (
+			modelPins &&
+			(sha256 !== modelPins.asrCudaBinarySha256 ||
+				modelSha256 !== modelPins.modelSha256)
+		)
+			throw new EditingRequestError(409, "ASR_CUDA_CONFIGURATION_CHANGED");
 		identity.asrCudaBinarySha256 = sha256;
 	}
 	if (

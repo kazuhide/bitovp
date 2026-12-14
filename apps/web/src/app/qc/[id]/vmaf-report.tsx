@@ -129,8 +129,12 @@ export function VmafReport({ id }: { id: string }) {
 				resourceLabel={t(
 					job.kind === "BANDING" ? "banding.report" : "qc.reportTitle",
 				)}
-				disabled={running}
-				disabledReason={t("ui.waitForTheReportToFinishBefore")}
+				disabled={running || job.requiredForQc}
+				disabledReason={t(
+					job.requiredForQc
+						? "qc.requiredForDelivery"
+						: "ui.waitForTheReportToFinishBefore",
+				)}
 				confirmTitle={t("qc.deleteTitle")}
 				confirmDescription={t("qc.deleteConfirmOne")}
 				pending={remove.isPending}

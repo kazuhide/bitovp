@@ -712,6 +712,7 @@ describe("explicit MoQ preview", () => {
 			fireEvent.click(screen.getByRole("button", { name: "Play" }));
 		});
 		expect(source.play).toHaveBeenCalledOnce();
+		Object.defineProperty(video, "paused", { value: false });
 		act(() => {
 			vi.advanceTimersByTime(100);
 			frames = 3;
@@ -738,11 +739,34 @@ describe("explicit MoQ preview", () => {
 				'[data-moq-live-metrics] [data-moq-chart="bufferSeconds"]',
 			),
 		).toHaveTextContent("1.50 s");
+		expect(document.querySelector("[data-moq-continuity]")).toHaveAttribute(
+			"data-moq-continuity",
+			"unknown",
+		);
+		act(() => {
+			vi.advanceTimersByTime(100);
+			frames = 30;
+			video.currentTime = 2;
+			video.dispatchEvent(new Event("timeupdate"));
+			vi.advanceTimersByTime(900);
+		});
+		expect(document.querySelector("[data-moq-continuity]")).toHaveTextContent(
+			"00:00:01 / 00:30:00",
+		);
+		act(() => {
+			vi.advanceTimersByTime(1000);
+		});
+		expect(document.querySelector("[data-moq-continuity]")).toHaveAttribute(
+			"data-moq-continuity",
+			"unknown",
+		);
+		expect(screen.getByText("Waiting for frame progress")).toBeVisible();
 		expect(screen.getByLabelText("Target buffer (ms)")).toHaveValue(2000);
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "Stop" }));
 		});
 		expect(document.querySelector("[data-moq-resolution]")).toBeNull();
+		expect(document.querySelector("[data-moq-continuity]")).toBeNull();
 		expect(
 			document.querySelector("[data-moq-viewer-metrics] figure"),
 		).toBeNull();

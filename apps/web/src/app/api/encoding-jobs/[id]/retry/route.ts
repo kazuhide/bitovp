@@ -3,6 +3,7 @@ import {
 	FILE_QC_UNAVAILABLE_MESSAGE,
 	masterKeyFromEnv,
 	planRequestsFileQc,
+	retainedVodOutputConflict,
 	stepLogSchema,
 	validatePlan,
 } from "@bitovp/core";
@@ -10,11 +11,54 @@ import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
-import { serverPlanValidationOptions } from "@/lib/server/plan-validation";
+import {
+	resolveAzureDeliveryPlan,
+	serverPlanValidationOptions,
+} from "@/lib/server/plan-validation";
 import { getOrchestratorQueue } from "@/lib/server/queue";
+import { unconfirmedVodEnqueue } from "@/lib/server/vod-enqueue";
 import { validateVodInputPreparation } from "@/lib/server/vod-input-preparation";
+import {
+	claimVodRecovery,
+	recoveryDelivery,
+	watchJobFields,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 type RouteParams = { params: Promise<{ id: string }> };
+
+// Preserve the legacy recovery path for unrelated jobs. An unreadable
+// plan cannot establish storage or QC ownership even if startup failed
+// before the worker recorded its first successful step.
+function needsOutputHistory(
+	raw: unknown,
+	entries: readonly { kind: string; step: string }[],
+) {
+	const document = raw as {
+		qc?: unknown;
+		inputs?: unknown;
+		outputs?: unknown;
+	} | null;
+	return (
+		document?.qc !== undefined ||
+		[document?.inputs, document?.outputs].some(
+			(rows) =>
+				rows !== undefined &&
+				(!Array.isArray(rows) ||
+					rows.some(
+						(io) =>
+							io?.kind === "AZURE" || io?.expectedAccountName !== undefined,
+					)),
+		) ||
+		entries.some(
+			({ kind, step }) =>
+				kind === "CREATE_INPUT_AZURE" ||
+				kind === "CREATE_OUTPUT_AZURE" ||
+				step.startsWith("qc-muxing:"),
+		)
+	);
+}
 
 /**
  * Re-enqueues an ERROR job. FAILED steps reset to PENDING; DONE steps keep
@@ -31,7 +75,10 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		// worker cannot process the re-queued job (see POST route).
 		masterKeyFromEnv();
 		const ctx = await getServerContext();
-		const row = await ctx.prisma.encodingJob.findUnique({ where: { id } });
+		const row = await ctx.prisma.encodingJob.findUnique({
+			where: { id },
+			include: { watchedObjects: watchJobFields.watchedObjects },
+		});
 		if (!row) {
 			return jsonError(404, "Not found");
 		}
@@ -55,6 +102,31 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
 				code: "FILE_QC_UNAVAILABLE",
 			});
+		const saved = stepLogSchema.safeParse(row.stepLog);
+		if (
+			!saved.success ||
+			(!plan.success && needsOutputHistory(row.plan, saved.data))
+		) {
+			return jsonError(
+				409,
+				"The saved output settings cannot be verified. Review the plan and use re-run-as-new.",
+				{
+					code: "RETRY_OUTPUT_HISTORY_INVALID",
+				},
+			);
+		}
+		if (plan.success) {
+			// Inspect the actual saved state first. Current credentials cannot
+			// identify an Azure resource already created by an older attempt.
+			const conflict = retainedVodOutputConflict(plan.data, saved.data);
+			if (conflict)
+				return jsonError(409, conflict.message, { code: conflict.code });
+			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
+			if (!resolved.plan)
+				return jsonError(409, azureOutputAccountError, {
+					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
+				});
+		}
 		if (plan.success && plan.data.inputTimelinePreparation) {
 			try {
 				await validateVodInputPreparation(plan.data, true);
@@ -90,50 +162,53 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					{ code: unqualified.code },
 				);
 		}
-		const entries = stepLogSchema
-			.parse(row.stepLog)
-			.map((entry) =>
-				entry.status === "FAILED" || entry.status === "RUNNING"
-					? { ...entry, status: "PENDING" as const, error: undefined }
-					: entry,
-			);
-		// Atomic claim: only one concurrent retry can flip ERROR → QUEUED
-		// (single-writer contract; the worker assumes one active job per row).
-		const { count } = await ctx.prisma.encodingJob.updateMany({
-			where: { id, status: "ERROR", remoteStopRequestedAt: null },
-			data: {
-				status: "QUEUED",
-				error: null,
-				// rev431: a retry may RESUME the same encoding , so a
-				// stop/CREATED confirmation for that pointer is stale from here.
-				encoderStoppedConfirmedFor: null,
-				stepLog: entries as unknown as Prisma.InputJsonValue,
-			},
+		const entries = saved.data.map((entry) =>
+			entry.status === "FAILED" || entry.status === "RUNNING"
+				? { ...entry, status: "PENDING" as const, error: undefined }
+				: entry,
+		);
+		// Claim the same attempt we inspected. Another retry could have already
+		// reached ERROR again with newly created resources in its step log.
+		const claimed = await claimVodRecovery(ctx, row, "ERROR", {
+			status: "QUEUED",
+			error: null,
+			// A retry may resume the same encoding. Discard stale STOP evidence.
+			encoderStoppedConfirmedFor: null,
+			stepLog: entries as unknown as Prisma.InputJsonValue,
 		});
-		if (count === 0) {
+		if ("conflict" in claimed)
+			return jsonError(409, watchRetryMessages[claimed.conflict], {
+				code: claimed.conflict,
+			});
+		if (claimed.count === 0) {
 			return jsonError(
 				409,
 				"Job changed or remote STOP was requested; refresh and use re-run-as-new if STOP was requested",
 			);
 		}
+		const delivery = recoveryDelivery(row, claimed.handoff);
 		try {
 			await getOrchestratorQueue().add(
 				"orchestrate",
-				{ encodingJobId: id },
+				delivery.data,
 				// Unique per attempt: a completed BullMQ job with the same id
 				// would otherwise swallow the re-enqueue.
 				{
-					jobId: `${id}-retry-${Date.now()}`,
+					jobId: delivery.jobId,
 					removeOnComplete: 1000,
 					removeOnFail: 1000,
 				},
 			);
 		} catch (enqueueErr) {
-			// Leave the row recoverable instead of stranding it in QUEUED.
-			await ctx.prisma.encodingJob.update({
-				where: { id },
-				data: { status: "ERROR", error: "Enqueue failed — retry again" },
+			const reverted = await ctx.prisma.encodingJob.updateMany({
+				where: delivery.rollbackWhere,
+				data: {
+					...delivery.rollbackData,
+					status: "ERROR",
+					error: "Enqueue failed — retry again",
+				},
 			});
+			if (reverted.count === 0) return unconfirmedVodEnqueue();
 			throw enqueueErr;
 		}
 		return NextResponse.json({ id, status: "QUEUED" });

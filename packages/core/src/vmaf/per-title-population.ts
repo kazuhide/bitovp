@@ -1,5 +1,18 @@
-import type { PerTitleResultsSnapshot } from "../plan/per-title-results";
-import { QC_MIRROR_MUXING_TYPES, qcMirrorFilename } from "../plan/qc-mirror";
+import {
+	createPerTitleKeyMatcher,
+	hasPerTitleDirectoryVariable,
+} from "../live/filename-language";
+import {
+	PER_TITLE_SCHEMA_VERSION,
+	type PerTitleResultStream,
+	type PerTitleResultsSnapshot,
+} from "../plan/per-title-results";
+import {
+	isQcMirrorOutputPath,
+	QC_MIRROR_MUXING_TYPES,
+	qcMirrorFilename,
+	qcMirrorMuxingKind,
+} from "../plan/qc-mirror";
 
 /**
  * The per-title VMAF POPULATION, taken from the ladder the provider actually
@@ -56,29 +69,83 @@ function normalizeDir(path: string): string {
 }
 
 /**
- * The rung's label: the resolved value of the template's placeholder segment
- * (`{height}p_{bitrate}_{uuid}` → `360p_500000_e5f6`), read off any of the
- * rung's output paths at the same depth — so a rung that has no `qc/` muxing
- * is still named by its ladder position, not by whichever directory happened
- * to come last. Falls back to the segment before `qc/`, then the last one.
+ * Use every resolved variable-bearing component, in order, preserving its
+ * boundaries. A height alone is not a rung identity. A closed fixed template
+ * may have a literal destination, in which case keep its parent as the label.
  */
 export function perTitleVariantFromPath(
 	path: string,
 	templatePath?: string,
 ): string | undefined {
-	const parts = normalizeDir(path)
-		.split("/")
-		.filter((p) => p.length > 0);
+	const parts = path.split("/");
 	if (templatePath !== undefined) {
-		const templateParts = templatePath.split("/").filter((p) => p.length > 0);
-		const at = templateParts.findIndex((p) => p.includes("{"));
-		if (at >= 0 && at < parts.length) {
-			return parts[at];
-		}
+		const values = templatePath
+			.split("/")
+			.flatMap((part, i) =>
+				hasPerTitleDirectoryVariable(part) ? [parts[i]] : [],
+			);
+		if (values.length && values.every(Boolean)) return values.join("/");
 	}
-	const qcAt = parts.lastIndexOf("qc");
-	const idx = qcAt > 0 ? qcAt - 1 : parts.length - 1;
-	return parts[idx];
+	const directories = parts.filter(Boolean);
+	const qcAt = directories.lastIndexOf("qc");
+	return directories[qcAt < 0 ? directories.length - 1 : Math.max(0, qcAt - 1)];
+}
+
+/** Use the same exact template expansion for capture, listing and playback. */
+export function createPerTitleQcKeyMatcher(template: string) {
+	const match = createPerTitleKeyMatcher(template);
+	const variables = template
+		.split("/")
+		.flatMap((part, i) => (hasPerTitleDirectoryVariable(part) ? [i] : []));
+	return (key: string) => {
+		const parts = key.split("/");
+		for (const i of variables) {
+			const part = parts[i];
+			if (
+				!part ||
+				part === "." ||
+				part === ".." ||
+				part.includes("\\") ||
+				hasPerTitleDirectoryVariable(part)
+			)
+				return "NO_MATCH" as const;
+		}
+		return match(key);
+	};
+}
+
+type CapturedMuxing = PerTitleResultStream["muxings"][number];
+
+/** A delivery file can also end up in a directory named qc. Bind both the
+ * compiler's exact filename and resolved key, independent of provider order. */
+export function createPerTitleMirrorMatcher(
+	renditionKey: string,
+	codec: string,
+	template?: string,
+	allowLegacyFilename = false,
+) {
+	const filename = qcMirrorFilename(renditionKey, codec);
+	const kind = qcMirrorMuxingKind(codec);
+	const match =
+		template === undefined ? undefined : createPerTitleQcKeyMatcher(template);
+	return (
+		muxing: CapturedMuxing,
+		output: CapturedMuxing["outputs"][number],
+	) => {
+		const type = muxing.muxingType.toUpperCase();
+		if (
+			!QC_MIRROR_MUXING_TYPES.has(type) ||
+			(type === "MP4") !== (kind === "MP4") ||
+			(muxing.filename !== filename &&
+				!(allowLegacyFilename && muxing.filename === undefined)) ||
+			!output.outputPath ||
+			!isQcMirrorOutputPath(output.outputPath)
+		)
+			return false;
+		return (
+			!match || match(normalizeDir(output.outputPath) + filename) === "MATCH"
+		);
+	};
 }
 
 export function perTitleRungsFromSnapshot(
@@ -89,79 +156,60 @@ export function perTitleRungsFromSnapshot(
 		/** Provider output resource created for the target's exact outputKey. */
 		providerOutputId: string;
 		/** The compiler's templated mirror path — names the placeholder depth. */
-		distorted?: { path: string };
+		distorted?: { path: string; matchPath?: string };
 	},
 ): PerTitleRung[] {
 	const templatePath = target.distorted?.path;
 	const filename = qcMirrorFilename(target.renditionKey, target.codec);
+	const matches = createPerTitleMirrorMatcher(
+		target.renditionKey,
+		target.codec,
+		target.distorted?.matchPath ?? templatePath,
+		(snapshot.schemaVersion ?? 0) < PER_TITLE_SCHEMA_VERSION,
+	);
 	const rungs: PerTitleRung[] = [];
+	const owners = new Map<string, boolean>();
 	for (const stream of snapshot.streams) {
-		if (stream.templateRendition !== target.renditionKey) {
-			continue;
-		}
-		// The decodable QC mirror: an unencrypted MP4/WebM leg whose OWN output is a
-		// qc/ directory on the exact provider output created for the target's plan
-		// output key. A delivery mirror can put the same object key on several output
-		// resources, so array order is not identity. Its captured `filename` is the
-		// exact object the provider wrote; attribution
-		// has already guaranteed it
-		// equals `qcMirrorFilename(target)`, so the derived name is only a fallback
-		// for older snapshots that predate filename capture. One score unit per
-		// RESULT — the leg bound to `providerOutputId` (a DRM'd delivery leg is not
-		// decodable and never has an own `m.outputs` entry, so reading `m.outputs`
-		// skips it: 0 DRM duplicates).
-		const mirror = (():
-			| {
-					dir: string;
-					filename: string;
-					muxingId: string;
-					outputId?: string;
-			  }
-			| undefined => {
-			for (const m of stream.muxings) {
-				if (!QC_MIRROR_MUXING_TYPES.has(m.muxingType.toUpperCase())) {
+		const selected = stream.templateRendition === target.renditionKey;
+		let mirror: PerTitleProviderResult | undefined;
+		for (const muxing of stream.muxings) {
+			for (const output of muxing.outputs) {
+				if (
+					output.outputId !== target.providerOutputId ||
+					!output.outputPath ||
+					!matches(muxing, output)
+				)
 					continue;
-				}
-				const qcOutput = m.outputs.find(
-					(output) =>
-						output.outputId === target.providerOutputId &&
-						typeof output.outputPath === "string" &&
-						/(^|\/)qc\/?$/.test(output.outputPath),
-				);
-				if (qcOutput?.outputPath !== undefined) {
-					return {
-						dir: qcOutput.outputPath,
-						filename:
-							typeof m.filename === "string" && m.filename.length > 0
-								? m.filename
-								: filename,
-						muxingId: m.muxingId,
-						...(typeof qcOutput.outputId === "string" &&
-						qcOutput.outputId.length > 0
-							? { outputId: qcOutput.outputId }
-							: {}),
-					};
-				}
+				const resolvedPath = normalizeDir(output.outputPath);
+				// An unattributed RESULT could have overwritten the selected object too.
+				const priorSelected = owners.get(resolvedPath);
+				if (priorSelected !== undefined && (priorSelected || selected))
+					throw new Error(
+						"Ambiguous Per-Title QC mirror object shared by multiple RESULT outputs",
+					);
+				owners.set(resolvedPath, selected);
+				if (!selected) continue;
+				if (mirror)
+					throw new Error(
+						"Ambiguous Per-Title QC mirror for one RESULT on the requested output",
+					);
+				mirror = {
+					streamId: stream.streamId,
+					muxingId: muxing.muxingId,
+					outputId: output.outputId,
+					resolvedPath,
+				};
 			}
-			return undefined;
-		})();
-		if (mirror !== undefined) {
-			const variant =
-				perTitleVariantFromPath(mirror.dir, templatePath) ?? stream.streamId;
+		}
+		if (!selected) continue;
+		if (mirror) {
 			rungs.push({
-				variant,
+				variant:
+					perTitleVariantFromPath(mirror.resolvedPath, templatePath) ??
+					stream.streamId,
 				streamId: stream.streamId,
-				key: `${normalizeDir(mirror.dir)}${mirror.filename}`,
-				...(mirror.outputId !== undefined
-					? {
-							providerResult: {
-								streamId: stream.streamId,
-								muxingId: mirror.muxingId,
-								outputId: mirror.outputId,
-								resolvedPath: normalizeDir(mirror.dir),
-							},
-						}
-					: {}),
+				key: mirror.resolvedPath + filename,
+				providerResult: mirror,
 			});
 			continue;
 		}

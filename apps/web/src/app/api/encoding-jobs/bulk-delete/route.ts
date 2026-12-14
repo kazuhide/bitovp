@@ -7,12 +7,7 @@ import {
 } from "@/lib/bulk-ops";
 import { getServerContext } from "@/lib/server/context";
 import { deleteEncodingJobLocally } from "@/lib/server/delete-jobs";
-import {
-	jsonError,
-	readJson,
-	routeError,
-	validationError,
-} from "@/lib/server/http";
+import { readJson, routeError, validationError } from "@/lib/server/http";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 
 const VIA = "/api/encoding-jobs/bulk-delete";
@@ -23,7 +18,11 @@ const VIA = "/api/encoding-jobs/bulk-delete";
  * unattended loop should not get for free. 30/min is well past a list UI's
  * rate for a confirmed destructive action. Per-process, per-client-IP.
  */
-const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "encoding-jobs-bulk-delete",
+	limit: 30,
+	windowMs: 60_000,
+});
 
 /**
  * Bulk delete of terminal VOD jobs — N × the single-job DELETE, running the
@@ -41,9 +40,8 @@ const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
  * remaining ids are still deleted.
  */
 export async function POST(req: Request) {
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const body = bulkIdsSchema.safeParse(await readJson(req));
 	if (!body.success) {
 		return validationError(body.error);
@@ -67,7 +65,9 @@ export async function POST(req: Request) {
 						reason: outcome.message,
 						...(outcome.code === "JOB_LIBRARY_EVIDENCE_REFERENCES"
 							? { code: outcome.code, protectedCount: outcome.protectedCount }
-							: {}),
+							: outcome.code === "ACTIVE" && outcome.qcCode
+								? { code: outcome.qcCode }
+								: {}),
 					});
 				}
 			} catch (deleteErr) {

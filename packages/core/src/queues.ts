@@ -68,9 +68,44 @@ export const verifiedWebhookJobSchema = z.discriminatedUnion("kind", [
 
 export const vodInputPreviewJobSchema = z.strictObject({ taskId: z.uuid() });
 
+const deliveryGeneration = z.int().min(0).max(2_147_483_647);
+
 export const orchestratorJobSchema = z.object({
 	encodingJobId: z.uuid(),
+	// A Watch Folder handoff is bound to the attempt that created it.
+	// Other producers can still send their original payload.
+	queueGeneration: deliveryGeneration.optional(),
 });
+
+/** BullMQ retains finished records. Retries get a stable, distinct ID,
+ * so an uncertain acknowledgement can be checked without creating work. */
+export function watchDeliveryId(id: string, generation: number): string {
+	deliveryGeneration.parse(generation);
+	return generation === 0 ? id : `${id}-watch-${generation}`;
+}
+
+/** Ordinary generation one is reserved for pre-upgrade deliveries.
+ * Watch jobs are drained before migration and start at generation zero. */
+export function recoveryGenerationIncrement(
+	generation: number,
+	watch: boolean,
+) {
+	return generation === 0 && !watch ? 2 : 1;
+}
+
+/** Ordinary retries retain their original payload. The BullMQ ID binds a
+ * delivery (including its late failure callback) to the committed attempt.
+ * Generation 0 is the initial enqueue and 1 belongs to migrated records. */
+const ordinaryRecoveryGeneration = deliveryGeneration.min(2);
+export function ordinaryRecoveryId(
+	id: string,
+	generation: number,
+	kind: "RETRY" | "QC_OVERRIDE",
+): string {
+	ordinaryRecoveryGeneration.parse(generation);
+	return `${id}-${kind === "RETRY" ? "retry" : "qc-override"}-g${generation}`;
+}
+
 export type OrchestratorJob = z.infer<typeof orchestratorJobSchema>;
 
 /**

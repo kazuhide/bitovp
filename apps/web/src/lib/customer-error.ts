@@ -38,6 +38,8 @@ export const CUSTOMER_ERROR_CODES = [
 	"RESET_LIBRARY_EDITING_REFERENCES",
 	"RESET_CMAF_OPERATION_PENDING",
 	"WATCH_S3_HANDOFF_PENDING",
+	"VMAF_MEASUREMENT_ACTIVE",
+	"VMAF_REPORT_REQUIRED",
 	"JOB_LIBRARY_EVIDENCE_REFERENCES",
 	"LIVE_ACTION_NOT_STARTABLE",
 	"LIVE_ACTION_RUN_ALREADY_ACTIVE",
@@ -286,6 +288,10 @@ export function localizedCustomerError(
 			});
 		case "RESET_CMAF_OPERATION_PENDING":
 			return t("customerError.resetCmafOperationPending");
+		case "VMAF_MEASUREMENT_ACTIVE":
+			return t("customerError.vmafMeasurementActive");
+		case "VMAF_REPORT_REQUIRED":
+			return t("customerError.vmafReportRequired");
 		case "WATCH_S3_HANDOFF_PENDING":
 			return t("customerError.watchS3HandoffPending");
 		case "JOB_LIBRARY_EVIDENCE_REFERENCES":

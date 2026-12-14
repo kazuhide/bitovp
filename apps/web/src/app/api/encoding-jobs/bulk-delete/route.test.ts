@@ -127,7 +127,10 @@ describe("POST /api/encoding-jobs/bulk-delete", () => {
 		});
 		expect(jobDeleteMany).toHaveBeenCalledTimes(1);
 		expect(jobDeleteMany).toHaveBeenCalledWith({
-			where: { id: captured, status: { notIn: ["QUEUED", "RUNNING"] } },
+			where: {
+				id: captured,
+				status: { notIn: ["QUEUED", "RUNNING", "AWAITING_QC"] },
+			},
 		});
 		const queries = queryRaw.mock.calls.map(([sql, ...values]) => ({
 			sql: (sql as TemplateStringsArray).join("?"),
@@ -197,7 +200,7 @@ describe("POST /api/encoding-jobs/bulk-delete", () => {
 		});
 		// …then the status-guarded parent delete, whose count is asserted.
 		expect(jobDeleteMany).toHaveBeenCalledWith({
-			where: { id: a, status: { notIn: ["QUEUED", "RUNNING"] } },
+			where: { id: a, status: { notIn: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
 		});
 		expect($transaction).toHaveBeenCalledTimes(1);
 	});
@@ -357,6 +360,7 @@ describe("POST /api/encoding-jobs/bulk-delete", () => {
 		expect(body.skipped).toEqual([
 			{
 				id: scoring,
+				code: "VMAF_MEASUREMENT_ACTIVE",
 				reason:
 					"A VMAF report for this job is still RUNNING — wait for it to finish before deleting",
 			},

@@ -8,6 +8,7 @@ import { BANDING_JOB_SCORING_VERSION } from "@bitovp/core/banding";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import { autoTriggerKey, listVmafCloudProfiles } from "@bitovp/db";
 import { qcVmafEnabled } from "../settings/feature-flags";
+import { createMeasurement, type MeasurementOwner } from "./measurement";
 
 /**
  * VOD → VMAF trigger (P4-PR3). The orchestrator calls this once a VOD
@@ -28,9 +29,9 @@ import { qcVmafEnabled } from "../settings/feature-flags";
  *     same row dedupes at the queue.
  *
  * The create + enqueue are intentionally NOT a single transaction: a
- * created-but-not-enqueued row is recoverable (a PENDING VmafJob with no
- * queued job can be re-enqueued), whereas an enqueued-but-uncreated job
- * would 404 in the runner. So we create first, then enqueue.
+ * created-but-not-enqueued row is recoverable. The owner
+ * reconciler can retire an interrupted PENDING delivery after a grace period.
+ * A repeated gate or Watch trigger must not resubmit a possibly billable report.
  */
 
 /**
@@ -73,23 +74,35 @@ export function createVmafTrigger(deps: VmafTriggerDeps) {
 	return async function onVodFinished(args: {
 		encodingJobId: string;
 		plan: EncodingPlan;
+		owner?: MeasurementOwner;
 	}): Promise<void> {
-		if (deps.allowNewWork && !(await deps.allowNewWork())) return;
+		const { owner } = args;
+		const parked = owner?.status === "AWAITING_QC";
+		// A parked encoding depends on this hook. A refusal must reach the
+		// fenced failure write, even if a flag changed after the boundary.
+		if (deps.allowNewWork && !(await deps.allowNewWork())) {
+			if (parked)
+				throw new Error("Automatic QC is unavailable for this organization.");
+			return;
+		}
 		// Gate in lockstep with the compiler/enumerateQcTargets QC-mirror gate:
 		// PSNR rides the same libvmaf pass, so a psnr-only plan must enqueue too
 		// (the runner computes VMAF unconditionally and adds PSNR when asked).
 		if (!(args.plan.qc?.vmaf || args.plan.qc?.psnr || args.plan.qc?.banding)) {
-			return; // plan requested neither VMAF nor PSNR — nothing to do
+			if (parked)
+				throw new Error("The parked gate has no configured measurement.");
+			return;
 		}
-		// : read the flag AT FIRE TIME, not at worker start — the
-		// operator can flip it mid-run and the next FINISHED encode must obey
-		// the current setting. OFF stops NEW work only; the vmaf-runner
-		// consumer stays registered so rows that already exist still drain.
-		// Not `!enabled`: null (unreadable) creates nothing here, which is the
-		// safe direction for a CREATOR — review-265 131-B1.
-		if ((await qcVmafEnabled(deps.prisma)) !== true) {
+		// Read at fire time. Already accepted work can drain with the flag off.
+		const enabled = await qcVmafEnabled(deps.prisma);
+		if (enabled !== true) {
+			const reason =
+				enabled === false
+					? "QC/VMAF is disabled."
+					: "QC/VMAF settings could not be read.";
+			if (parked) throw new Error(reason);
 			console.info(
-				`[vmaf-trigger] ${args.encodingJobId}: QC/VMAF is off for this deployment — no measurement created`,
+				`[vmaf-trigger] ${args.encodingJobId}: ${reason} No measurement created.`,
 			);
 			return;
 		}
@@ -103,21 +116,16 @@ export function createVmafTrigger(deps: VmafTriggerDeps) {
 				},
 				select: { id: true, status: true },
 			})) ??
-			(await deps.prisma.vmafJob.findFirst({
-				where: { encodingJobId: args.encodingJobId },
-				select: { id: true, status: true },
-			}));
+			(parked
+				? null
+				: await deps.prisma.vmafJob.findFirst({
+						where: { encodingJobId: args.encodingJobId },
+						select: { id: true, status: true },
+					}));
 		if (existing) {
-			// review-201 C1: a PENDING row is re-ENQUEUED, not just tolerated.
-			// The create→enqueue gap is deliberately non-transactional (see
-			// above), and this pre-check used to short-circuit on the row a
-			// crashed/failed attempt had already created — so the recovery
-			// this comment promised ("a PENDING VmafJob with no queued job can
-			// be re-enqueued") had NO code performing it: the AWAITING_QC
-			// boundary re-fires this trigger on every pass, and every pass
-			// returned here. jobId dedupe makes the re-add free when the job
-			// IS queued, and the wedge exit when it is not.
-			if (existing.status === "PENDING") {
+			// Keep legacy FINISHED redeliveries idempotent. Parked and
+			// Watch submissions now have an owner sweep for this gap.
+			if (existing.status === "PENDING" && !owner) {
 				await deps.queue.add(
 					"vmaf",
 					{ vmafJobId: existing.id },
@@ -150,41 +158,43 @@ export function createVmafTrigger(deps: VmafTriggerDeps) {
 				profileError = "Cloud compute profiles are unavailable";
 			}
 		}
-		let created: { id: string };
+		let created: { id: string } | null;
 		try {
-			created = await deps.prisma.vmafJob.create({
-				data: {
-					encodingJobId: args.encodingJobId,
-					mode: "VOD",
-					model: bandingOnly ? "CAMBI" : args.plan.qc.model,
-					// Explicit, not the column default: the default is 1 so the
-					// migration labels historical rows correctly, which means a new
-					// row that relied on it would claim to be pre-fix.
-					scoringVersion: bandingOnly
-						? BANDING_JOB_SCORING_VERSION
-						: args.plan.qc.measurementMethod
-							? VMAF_FRAME_INDEX_SCORING_VERSION
-							: VMAF_SCORING_VERSION,
-					status: profileError ? "ERROR" : "PENDING",
-					...(profileError
-						? { error: profileError, finishedAt: new Date() }
+			const data = {
+				encodingJobId: args.encodingJobId,
+				mode: "VOD",
+				model: bandingOnly ? "CAMBI" : args.plan.qc.model,
+				// Explicit, not the column default: the default is 1 so the
+				// migration labels historical rows correctly, which means a new
+				// row that relied on it would claim to be pre-fix.
+				scoringVersion: bandingOnly
+					? BANDING_JOB_SCORING_VERSION
+					: args.plan.qc.measurementMethod
+						? VMAF_FRAME_INDEX_SCORING_VERSION
+						: VMAF_SCORING_VERSION,
+				status: profileError ? "ERROR" : "PENDING",
+				...(profileError ? { error: profileError } : {}),
+				params: {
+					...(owner?.watch && {
+						watchQueueGeneration: owner.queueGeneration,
+						watchParentStatus: owner.status,
+					}),
+					execution,
+					...(banding ? { banding: true } : {}),
+					...(bandingOnly ? { kind: "BANDING" } : {}),
+					...(args.plan.qc.measurementMethod
+						? {
+								source: "QC_MIRROR",
+								measurementMethod: args.plan.qc.measurementMethod,
+							}
 						: {}),
-					params: {
-						execution,
-						...(banding ? { banding: true } : {}),
-						...(bandingOnly ? { kind: "BANDING" } : {}),
-						...(args.plan.qc.measurementMethod
-							? {
-									source: "QC_MIRROR",
-									measurementMethod: args.plan.qc.measurementMethod,
-								}
-							: {}),
-						...(executionProfile ? { executionProfile } : {}),
-					} as Prisma.InputJsonValue,
-					triggerKey: autoTriggerKey(args.encodingJobId),
-				},
-				select: { id: true },
-			});
+					...(executionProfile ? { executionProfile } : {}),
+				} as Prisma.InputJsonValue,
+				triggerKey: autoTriggerKey(args.encodingJobId),
+			} satisfies Prisma.VmafJobUncheckedCreateInput;
+			created = owner
+				? await createMeasurement(deps.prisma, args.encodingJobId, owner, data)
+				: await deps.prisma.vmafJob.create({ data, select: { id: true } });
 		} catch (err) {
 			if (isTriggerKeyUniqueViolation(err)) {
 				// Lost the cross-worker race — the winner owns create + enqueue.
@@ -195,16 +205,28 @@ export function createVmafTrigger(deps: VmafTriggerDeps) {
 			}
 			throw err;
 		}
-		// Retain a failed report for the FINISHED best-effort tail. At the
-		// AWAITING_QC boundary the orchestrator catches this and persists ERROR,
-		// so a disabled/removed profile cannot leave the encoding parked forever.
-		if (profileError) throw new Error(profileError);
+		if (!created) return;
+		// A failed gate or Watch profile leaves a terminal report. Its verdict will
+		// reach the normal blocking gate via the continuation sweep.
+		if (profileError) {
+			if (owner) return;
+			throw new Error(profileError);
+		}
 		// jobId = vmafJobId dedupes any retry/redelivery at the queue too.
-		await deps.queue.add(
-			"vmaf",
-			{ vmafJobId: created.id },
-			{ jobId: created.id, removeOnComplete: 1000, removeOnFail: 1000 },
-		);
+		try {
+			await deps.queue.add(
+				"vmaf",
+				{ vmafJobId: created.id },
+				{ jobId: created.id, removeOnComplete: 1000, removeOnFail: 1000 },
+			);
+		} catch (error) {
+			if (!owner) throw error;
+			// A lost enqueue receipt cannot tell us whether scoring started.
+			// Keep the gate parked until the owner reconciles this exact ID.
+			console.warn(
+				"[vmaf-trigger] VOD measurement enqueue unconfirmed; awaiting reconciliation",
+			);
+		}
 	};
 }
 

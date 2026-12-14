@@ -1,4 +1,9 @@
-import { watchSelfIntersectionIssues, watchTemplateIssues } from "@bitovp/core";
+import {
+	watchEventTriggerFor,
+	watchSelfIntersectionIssues,
+	watchTemplateIssues,
+} from "@bitovp/core";
+import { azureWatchAccountName, watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
 import {
@@ -73,17 +78,21 @@ export async function POST(req: Request) {
 		//
 		const credential = await ctx.prisma.credential.findUnique({
 			where: { id: parsed.data.credentialId },
-			select: { id: true, provider: true },
+			select: { id: true, provider: true, config: true },
 		});
 		if (!credential) {
 			return jsonError(422, "Credential does not exist");
 		}
-		const data = parsed.data;
-		if (data.triggerMode === "AWS_S3_EVENT") {
-			if (credential.provider !== "AWS_S3") {
+		const azureAccountName =
+			credential.provider === "AZURE_BLOB"
+				? azureWatchAccountName(credential.config)
+				: null;
+		const data = { ...parsed.data, azureAccountName };
+		if (data.triggerMode !== "POLL") {
+			if (watchEventTriggerFor(credential.provider) !== data.triggerMode) {
 				return jsonError(
 					422,
-					"S3 events require an AWS S3 key-based credential",
+					"Choose a storage credential that supports this event trigger",
 				);
 			}
 			if (data.prefix && !data.prefix.endsWith("/")) data.prefix += "/";
@@ -92,7 +101,7 @@ export async function POST(req: Request) {
 				data.prefix.endsWith("//") ||
 				Buffer.byteLength(data.prefix) > 1024
 			) {
-				return jsonError(422, "Choose a valid S3 folder prefix");
+				return jsonError(422, "Choose a valid folder prefix");
 			}
 		}
 		const templateIssues = [
@@ -102,16 +111,27 @@ export async function POST(req: Request) {
 			// The rule's own outputs must not land where it is watching
 			// checked HERE and on the PATCH,
 			// which can move outputPrefixTemplate under the watched prefix.
-			...watchSelfIntersectionIssues(preset.body, data),
+			...watchSelfIntersectionIssues(preset.body, {
+				...data,
+				azureOutputAccounts: await watchAzureOutputAccounts(
+					ctx.prisma,
+					preset.body,
+				),
+			}),
 		];
 		if (templateIssues.length > 0) {
 			return jsonError(422, "Preset cannot serve as a watch template", {
 				issues: templateIssues,
 			});
 		}
+		if (credential.provider === "AZURE_BLOB" && !azureAccountName)
+			return jsonError(
+				422,
+				"Choose an Azure credential with a valid storage account name",
+			);
 		const rule = await ctx.prisma.watchRule.create({
 			data:
-				data.triggerMode === "AWS_S3_EVENT"
+				data.triggerMode !== "POLL"
 					? { ...data, enabled: false, eventEnabled: data.enabled }
 					: data,
 			omit: { s3EventTokenHash: true },

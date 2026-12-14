@@ -7,6 +7,10 @@ import {
 	qcMirrorFilename,
 	renditionOutputBase,
 } from "../plan/compiler";
+import {
+	closedFixedPerTitleResult,
+	resolveFixedPerTitleDirectory,
+} from "../plan/per-title-results";
 import type { EncodingPlan, PlanRendition } from "../plan/schema";
 
 /**
@@ -64,8 +68,10 @@ export type QcReference = {
 export type QcDistorted = {
 	/** plan.outputs[].key — resolve to a vault credential + bucket/container. */
 	outputKey: string;
-	/** Full object path of the mirror MP4 (qc/<key>.mp4 under the base dir). */
+	/** Compiler template. Retain all placeholder positions for the persisted variant. */
 	path: string;
+	/** Same template with only provably fixed Per-Title dimensions bound. */
+	matchPath?: string;
 };
 
 /** One rendition's VMAF comparison pair plus identity for the result row. */
@@ -97,6 +103,7 @@ export function sameQcTargetPopulation(
 			target.renditionKey,
 			target.distorted.outputKey,
 			target.distorted.path,
+			target.distorted.matchPath ?? target.distorted.path,
 		]);
 	const expected = new Set(left.map(identity));
 	const actual = new Set(right.map(identity));
@@ -108,10 +115,9 @@ export function sameQcTargetPopulation(
 }
 
 /** Compiler-owned output coordinates do not require a comparison reference. */
-export type QcMirrorOutput = {
+export type QcMirrorOutput = Pick<QcDistorted, "path" | "matchPath"> & {
 	rendition: Extract<PlanRendition, { codec: "H264" | "H265" | "VP9" | "AV1" }>;
 	destination: NonNullable<ReturnType<typeof renditionOutputBase>>;
-	path: string;
 };
 
 export function enumerateQcMirrors(plan: EncodingPlan): QcMirrorOutput[] {
@@ -121,10 +127,18 @@ export function enumerateQcMirrors(plan: EncodingPlan): QcMirrorOutput[] {
 		if (!isVideoCodec(rendition)) continue;
 		const destination = renditionOutputBase(plan, rendition.key);
 		if (!destination) continue;
+		const path = `${qcMirrorDirectory(plan, destination)}${qcMirrorFilename(rendition.key, rendition.codec)}`;
+		// Use the same proof as the output collision check. A delivery MP4 at a
+		// different, literal height can legitimately share the mirror filename.
+		const matchPath = resolveFixedPerTitleDirectory(
+			path,
+			closedFixedPerTitleResult(plan, rendition),
+		);
 		mirrors.push({
 			rendition,
 			destination,
-			path: `${qcMirrorDirectory(plan, destination)}${qcMirrorFilename(rendition.key, rendition.codec)}`,
+			path,
+			...(matchPath === path ? {} : { matchPath }),
 		});
 	}
 	return mirrors;
@@ -204,7 +218,7 @@ export function enumerateExistingQcMirrorTargets(
 	plan: EncodingPlan,
 ): QcTarget[] {
 	const targets: QcTarget[] = [];
-	for (const { rendition, destination, path } of enumerateQcMirrors(plan)) {
+	for (const { rendition, destination, ...paths } of enumerateQcMirrors(plan)) {
 		const reference = resolveReference(plan, rendition);
 		if (!reference) {
 			continue;
@@ -218,7 +232,7 @@ export function enumerateExistingQcMirrorTargets(
 			reference,
 			distorted: {
 				outputKey: destination.outputKey,
-				path,
+				...paths,
 			},
 		});
 	}
@@ -233,14 +247,16 @@ export function enumerateBandingQcTargets(plan: EncodingPlan): BandingTarget[] {
 /** Existing QC mirrors are usable by a new no-reference measurement regardless
  * of which metric originally caused the compiler to emit those mirrors. */
 function bandingMirrorTargets(plan: EncodingPlan): BandingTarget[] {
-	return enumerateQcMirrors(plan).map(({ rendition, destination, path }) => ({
-		renditionKey: rendition.key,
-		codec: rendition.codec,
-		height: rendition.height,
-		bitrate: rendition.bitrate,
-		...(rendition.streamName ? { streamName: rendition.streamName } : {}),
-		distorted: { outputKey: destination.outputKey, path },
-	}));
+	return enumerateQcMirrors(plan).map(
+		({ rendition, destination, ...paths }) => ({
+			renditionKey: rendition.key,
+			codec: rendition.codec,
+			height: rendition.height,
+			bitrate: rendition.bitrate,
+			...(rendition.streamName ? { streamName: rendition.streamName } : {}),
+			distorted: { outputKey: destination.outputKey, ...paths },
+		}),
+	);
 }
 
 /** Manual no-reference QC can reuse unambiguous clear fixed-ladder MP4s. */

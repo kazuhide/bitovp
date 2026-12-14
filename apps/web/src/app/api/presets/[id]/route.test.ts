@@ -317,7 +317,10 @@ describe("PATCH /api/presets/[id]", () => {
 		expect(updateMany).toHaveBeenCalled();
 	});
 
-	it("refuses an edit that leaves a watch rule unable to instantiate the preset", async () => {
+	it.each([
+		["AZURE", "CREDENTIAL_PROVIDER"],
+		["HTTPS", "INPUT_KIND"],
+	] as const)("refuses an edit to %s that leaves an S3 watch rule unable to instantiate the preset", async (kind, issue) => {
 		/**
 		 * the same bypass found for
 		 * self-intersection: the rule-save check is only as good as the preset
@@ -335,10 +338,11 @@ describe("PATCH /api/presets/[id]", () => {
 		edited.inputs = [
 			{
 				key: first?.key ?? "in",
-				kind: "AZURE",
-				credentialId: CRED,
-				container: "c",
-				name: "azure in",
+				kind,
+				...(kind === "AZURE"
+					? { credentialId: CRED, container: "c" }
+					: { host: "example.com" }),
+				name: "input",
 			},
 		];
 		watchRuleFindMany.mockResolvedValueOnce([
@@ -356,7 +360,7 @@ describe("PATCH /api/presets/[id]", () => {
 			withId(ID),
 		);
 		expect(res.status).toBe(422);
-		expect(JSON.stringify(await res.json())).toContain("INPUT_KIND");
+		expect(JSON.stringify(await res.json())).toContain(issue);
 		expect(updateMany).not.toHaveBeenCalled();
 	});
 

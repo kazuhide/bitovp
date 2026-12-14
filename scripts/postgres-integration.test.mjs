@@ -121,13 +121,13 @@ test("accepts exactly the required files and all passed assertions", () => {
 	for (const group of GROUPS) {
 		assert.doesNotThrow(() => validateReport(report(group), group, root));
 	}
-	assert.equal(GROUPS.flatMap((group) => Object.keys(group.files)).length, 48);
+	assert.equal(GROUPS.flatMap((group) => Object.keys(group.files)).length, 51);
 	assert.equal(
 		GROUPS.flatMap((group) => Object.values(group.files)).reduce(
 			(a, b) => a + b,
 			0,
 		),
-		857,
+		897,
 	);
 });
 
@@ -280,7 +280,7 @@ for (const [name, wroteReport, failed, expected] of [
 			"Reason: PostgreSQL tests must have no failures, skips or unfinished cases",
 			"  - Vitest reported a failed run",
 			"  - failed tests: 1, required 0",
-			"  - tests passed: 128, required 129",
+			"  - tests passed: 140, required 141",
 			'  - src/runtime-role.integration.test.ts: 0 of 1 tests passed, 1 required; file status "failed"',
 			'  - "failed": runtime role > cannot create tables',
 			"    | Error: permission was granted",
@@ -383,7 +383,14 @@ test("runs each selected package and validates its actual report before continui
 				assert.equal(options.env.TEMP, temporary);
 				assert.equal(command, "pnpm");
 				assert.equal(args[1], group.workspace);
-				assert(args.includes("--maxWorkers=2"));
+				assert.deepEqual(
+					args.filter((arg) => arg.startsWith("--maxWorkers=")),
+					[
+						group.workspace === "@bitovp/web"
+							? "--maxWorkers=1"
+							: "--maxWorkers=2",
+					],
+				);
 				for (const file of Object.keys(group.files))
 					assert(args.includes(file));
 				assert.equal(

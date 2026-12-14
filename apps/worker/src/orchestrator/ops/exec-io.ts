@@ -134,6 +134,11 @@ export async function executeIoStep(
 					`step "${op.step}" needs an AZURE_BLOB credential but got provider "${cred.provider}"`,
 				);
 			}
+			if (
+				p.expectedAccountName !== undefined &&
+				p.expectedAccountName !== cred.config.accountName
+			)
+				throw new Error("Azure storage account changed after submission");
 			const authentication = azureStorageAuthentication(cred.secret);
 			if (!authentication)
 				throw new Error("Azure credential has no usable authentication");
@@ -248,6 +253,11 @@ export async function executeIoStep(
 					`step "${op.step}" needs an AZURE_BLOB credential but got provider "${cred.provider}"`,
 				);
 			}
+			if (
+				p.expectedAccountName !== undefined &&
+				p.expectedAccountName !== cred.config.accountName
+			)
+				throw new Error("Azure storage account changed after submission");
 			const authentication = azureStorageAuthentication(cred.secret);
 			if (!authentication)
 				throw new Error("Azure credential has no usable authentication");

@@ -1,6 +1,7 @@
 import { VMAF_SCORING_VERSION } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudProfile } from "@/test/vmaf-cloud-profile";
+import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const findMany = vi.fn();
 const computeFindMany = vi.fn();
@@ -11,10 +12,28 @@ const vmafUpdate = vi.fn();
 const vmafCount = vi.fn();
 const queueAdd = vi.fn();
 const activeCount = vi.fn(async () => 0);
-const lockedJobFind = vi.fn(async () => ({ status: "FINISHED" }));
+const lockedJobFind = vi.fn();
+const findReceipt = vi.fn();
+const headObject = vi.fn();
+const measurementOutput = vi.hoisted(() => vi.fn());
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: measurementOutput,
+}));
+vi.mock("@/lib/server/storage", () => ({
+	browserForCredentialId: async () => ({ headObject }),
+}));
+const credentialFindMany = vi.fn();
 const tx = {
-	$queryRaw: vi.fn(async () => []),
-	encodingJob: { findUnique: lockedJobFind },
+	$queryRaw: vi.fn(),
+	watchedObject: { findFirst: findReceipt },
+	credential: { findMany: credentialFindMany },
+	encodingJob: {
+		findUnique: async (args: unknown) => {
+			const row = await lockedJobFind(args);
+			return row && { watchedObjects: [], ...row };
+		},
+	},
 	vmafJob: {
 		create: vmafCreate,
 		count: (args: { where: { status?: unknown } }) =>
@@ -40,9 +59,16 @@ vi.mock("@/lib/server/context", () => ({
 				findMany,
 				create: vmafCreate,
 				update: vmafUpdate,
+				updateMany: vmafUpdate,
 				count: vmafCount,
 			},
-			encodingJob: { findUnique: jobFindUnique },
+			encodingJob: {
+				findUnique: async (args: unknown) => {
+					const row = await jobFindUnique(args);
+					return row && { watchedObjects: [], ...row };
+				},
+			},
+			watchedObject: { findFirst: findReceipt },
 		},
 	}),
 }));
@@ -340,7 +366,8 @@ describe("GET /api/vmaf-jobs", () => {
 			{
 				id: "00000000-0000-4000-8000-0000000000a3",
 				encodingJobId: "00000000-0000-4000-8000-0000000000e1",
-				encodingJob: { name: "bbb-pte-crf-17" },
+				encodingJob: { name: "bbb-pte-crf-17", status: "AWAITING_QC" },
+				triggerKey: "vod-auto:00000000-0000-4000-8000-0000000000e1",
 				mode: "VOD",
 				model: "vmaf_v0.6.1",
 				scoringVersion: 2,
@@ -376,6 +403,9 @@ describe("GET /api/vmaf-jobs", () => {
 		expect(body.items).toHaveLength(2);
 		// the linked encoding's name is surfaced as the report label.
 		expect(body.items[0].encodingName).toBe("bbb-pte-crf-17");
+		expect(body.items[0].requiredForQc).toBe(true);
+		expect(body.items[0]).not.toHaveProperty("triggerKey");
+		expect(body.items[1]).not.toHaveProperty("requiredForQc");
 		// a LIVE job (no encodingJob) falls back to null.
 		expect(body.items[1].encodingName).toBeNull();
 		expect(body.items[0].renditionMeans).toEqual([
@@ -496,6 +526,74 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 			jobFindUnique.mockReset();
 			vmafCount.mockReset();
 			vmafCreate.mockReset();
+		});
+		it.each([
+			{ changed: "neither", status: 201 },
+			{ changed: "reference", status: 409 },
+			{ changed: "output", status: 409 },
+			{ changed: "unknown shared output", status: 409 },
+		])("checks the original Azure accounts before measuring (changed=$changed)", async ({
+			changed,
+			status,
+		}) => {
+			const input = {
+				key: "in",
+				kind: "AZURE",
+				credentialId: "00000000-0000-4000-8000-000000000001",
+				container: "input",
+				expectedAccountName: "reference",
+			};
+			const output = {
+				key: "out",
+				kind: "AZURE",
+				credentialId: "00000000-0000-4000-8000-000000000002",
+				container: "videos",
+			};
+			const outputs =
+				changed === "unknown shared output"
+					? [output, { ...output, key: "other", credentialId: JOB }]
+					: [{ ...output, expectedAccountName: "alpha" }];
+			jobFindUnique.mockResolvedValue({
+				id: JOB,
+				status: "FINISHED",
+				plan: { ...qcPlan, inputs: [input], outputs },
+			});
+			credentialFindMany.mockResolvedValue([
+				{
+					id: input.credentialId,
+					config: {
+						accountName: changed === "reference" ? "rotated" : "reference",
+					},
+				},
+				{
+					id: output.credentialId,
+					config: { accountName: changed === "output" ? "rotated" : "alpha" },
+				},
+				{ id: JOB, config: { accountName: "bravo" } },
+			]);
+			const response = await post({ encodingJobId: JOB });
+			expect(response.status).toBe(status);
+			if (status === 201) {
+				expect(credentialFindMany).toHaveBeenCalledWith(
+					expect.objectContaining({
+						where: {
+							provider: "AZURE_BLOB",
+							id: {
+								in: expect.arrayContaining([
+									input.credentialId,
+									output.credentialId,
+								]),
+							},
+						},
+						select: { id: true, config: true },
+					}),
+				);
+				expect(queueAdd).toHaveBeenCalledOnce();
+			} else {
+				expect((await response.json()).error).toMatch(/original account/);
+				expect(vmafCreate).not.toHaveBeenCalled();
+				expect(queueAdd).not.toHaveBeenCalled();
+			}
 		});
 		function bandingParent(shape: string) {
 			return {
@@ -773,6 +871,40 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		});
 	});
 
+	it.each([
+		{},
+		{ kind: "BANDING" },
+		{ banding: true },
+	])("rejects explicit MP4 measurements of a delivery overwritten by another rendition's mirror %o", async (metrics) => {
+		const plan = {
+			...qcPlan,
+			renditions: [
+				...qcPlan.renditions,
+				{ ...qcPlan.renditions[0], key: "other", height: 720, bitrate: 900000 },
+			],
+			muxings: [
+				{ ...qcPlan.muxings[0], kind: "MP4", filename: "delivery.mp4" },
+				{
+					key: "other",
+					kind: "MP4",
+					streamKey: "other",
+					filename: "v.mp4",
+					destination: { outputKey: "out", path: "x/video/qc" },
+				},
+			],
+		};
+		jobFindUnique.mockResolvedValueOnce({ id: JOB, status: "FINISHED", plan });
+		const response = await post({
+			encodingJobId: JOB,
+			source: "OUTPUT_MP4",
+			execution: { backend: "LOCAL", localMode: "CPU" },
+			...metrics,
+		});
+		expect(response.status).toBe(409);
+		expect(await response.text()).toMatch(/ambiguous QC mirror/i);
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
 	it("creates target-only CAMBI measurement without a reference or model", async () => {
 		const plan = {
 			...qcPlan,
@@ -808,6 +940,45 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 			model: null,
 		});
 		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		{},
+		{
+			source: "QC_MIRROR",
+			kind: "BANDING",
+			execution: { backend: "LOCAL", localMode: "CPU" },
+		},
+		{
+			source: "QC_MIRROR",
+			banding: true,
+			execution: { backend: "LOCAL", localMode: "CPU" },
+		},
+	])("blocks historical flexible Per-Title mirrors sharing one key before enqueue %o", async (body) => {
+		const plan = {
+			...qcPlan,
+			qc: { vmaf: true, only: true, mirrorPath: "copies" },
+			renditions: [
+				{
+					...qcPlan.renditions[0],
+					mode: "PER_TITLE_TEMPLATE",
+					height: null,
+					bitrate: null,
+				},
+			],
+			muxings: [
+				{
+					...qcPlan.muxings[0],
+					destination: { outputKey: "out", path: "media/{bitrate}" },
+				},
+			],
+		};
+		jobFindUnique.mockResolvedValueOnce({ id: JOB, status: "FINISHED", plan });
+		const response = await post({ encodingJobId: JOB, ...body });
+		expect(response.status).toBe(409);
+		expect(await response.text()).toMatch(/ambiguous QC mirror/i);
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -1220,6 +1391,114 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		expect(response.status).toBe(503);
 		expect(await response.text()).not.toContain("secret-invalid-config");
 		expect(vmafCreate).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"missing",
+		"changed",
+		"current",
+		"new link",
+		"lost link",
+		"detached",
+		"detached under lock",
+		"output only",
+		"superseded",
+		"superseded output only",
+		"lost output only",
+	])("checks Watch input before measuring a retained job (%s)", async (scenario) => {
+		const job = {
+			id: JOB,
+			status: "FINISHED",
+			plan: qcPlan,
+			queueGeneration: 0,
+			createdBy: scenario.startsWith("detached") ? null : "worker:watch-sweep",
+			watchSourceDetached: scenario === "detached",
+			watchedObjects:
+				scenario === "missing" ? [] : [{ id: "receipt", watchRuleId: "rule" }],
+		};
+		jobFindUnique.mockResolvedValueOnce(
+			scenario === "new link"
+				? { ...job, createdBy: null, watchedObjects: [] }
+				: job,
+		);
+		lockedJobFind.mockResolvedValue(
+			scenario === "lost link"
+				? { ...job, watchedObjects: [] }
+				: scenario === "detached under lock"
+					? { ...job, watchSourceDetached: true }
+					: job,
+		);
+		tx.$queryRaw.mockResolvedValue([{ enabled: false, maxConcurrentJobs: 1 }]);
+		measurementOutput.mockResolvedValue(
+			scenario.startsWith("superseded")
+				? "superseded"
+				: scenario === "lost output only"
+					? "missing"
+					: "current",
+		);
+		findReceipt.mockResolvedValue(watchSourceFixture());
+		headObject.mockResolvedValue(
+			scenario === "changed"
+				? { ...watchHeadFixture(), versionId: "later" }
+				: watchHeadFixture(),
+		);
+		vmafCreate.mockResolvedValue({ id: "vmaf-new" });
+		vmafCount.mockResolvedValue(1);
+		const res = await post({
+			encodingJobId: JOB,
+			...(scenario.endsWith("output only") ? { kind: "BANDING" } : {}),
+		});
+		const accepted = scenario === "current" || scenario === "output only";
+		expect(res.status).toBe(accepted ? 201 : 409);
+		if (scenario.startsWith("superseded") || scenario === "lost output only") {
+			expect(await res.json()).toMatchObject({
+				details: {
+					code:
+						scenario === "lost output only"
+							? "WATCH_RECEIPT_MISSING"
+							: "WATCH_UPLOAD_CHANGED",
+				},
+			});
+			expect(measurementOutput).toHaveBeenCalledWith(tx, JOB);
+		}
+		expect(vmafCreate).toHaveBeenCalledTimes(accepted ? 1 : 0);
+		if (accepted)
+			expect(vmafCreate.mock.calls[0]?.[0].data.params).toMatchObject({
+				watchParentStatus: "FINISHED",
+				watchQueueGeneration: 0,
+			});
+		expect(queueAdd).toHaveBeenCalledTimes(accepted ? 1 : 0);
+		expect(headObject).toHaveBeenCalledTimes(
+			[
+				"current",
+				"lost link",
+				"changed",
+				"detached under lock",
+				"superseded",
+			].includes(scenario)
+				? 1
+				: 0,
+		);
+	});
+
+	it("preserves a measurement claimed before the queue acknowledgement was lost", async () => {
+		jobFindUnique.mockResolvedValueOnce({
+			id: JOB,
+			status: "FINISHED",
+			plan: qcPlan,
+		});
+		vmafCount.mockResolvedValueOnce(1);
+		vmafCreate.mockResolvedValueOnce({ id: "measuring" });
+		queueAdd.mockRejectedValueOnce(new Error("acknowledgement lost"));
+		vmafUpdate.mockResolvedValueOnce({ count: 0 });
+		expect((await post({ encodingJobId: JOB })).status).toBe(500);
+		expect(vmafUpdate).toHaveBeenCalledWith({
+			where: { id: "measuring", status: "PENDING" },
+			data: expect.objectContaining({ status: "ERROR" }),
+		});
+		expect(vmafCreate.mock.calls[0]?.[0].data.params).not.toHaveProperty(
+			"watchQueueGeneration",
+		);
 	});
 
 	it("creates + enqueues for a FINISHED job whose plan asked for qc", async () => {

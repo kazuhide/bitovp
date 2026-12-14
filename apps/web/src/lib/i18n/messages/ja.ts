@@ -1343,6 +1343,19 @@ export const ja = {
 		failed: "RTMP 更新を登録できませんでした",
 	},
 	moqPlayback: {
+		continuousVideo: "映像の連続観測",
+		continuousCanvas: "Canvas の連続変化",
+		awaitingProgress: "映像の更新を待機中",
+		targetReached: "観測目標に到達",
+		continuityHelp:
+			"この画面で映像フレームの進行または Canvas の画像変化を観測します。直近 1 秒に更新がなければ未計測となります。{gap} 秒以上の途切れ、一時停止、画面の非表示で連続時間をリセットします。",
+		longestSpan: "今回の最長連続時間",
+		interruptions: "連続観測の中断回数",
+		encoderAlpn: "エンコーダ側の ALPN 交渉結果",
+		relayObjects: "リレーの転送オブジェクト数",
+		endpointDraft: "リレー URL のドラフト",
+		draftMismatch:
+			"設定したドラフトと Cloudflare の再生用 URL が一致しません。",
 		clientPlaybackTime: "クライアント再生時刻",
 		archivedClientPlaybackTime: "再生時刻（推定）",
 		archiveClockBasis:
@@ -2173,8 +2186,12 @@ export const ja = {
 			"クラウドのエンコーディングリソースが動作中の可能性があります。表示されたエンコーディング ID を Bitmovin で確認し、動作中のリソースを停止してからデータのリセットを再実行してください。",
 		resetLocalWorkActive:
 			"ファイル QC、VMAF 測定、疑似ライブ配信のいずれかが実行中です。それぞれの画面で完了を待つか停止してから、データのリセットを再実行してください。",
+		vmafMeasurementActive:
+			"VMAF の測定が完了してから、レポートやエンコードジョブを削除してください。",
+		vmafReportRequired:
+			"この自動 QC レポートは配信や再試行の判定に必要です。削除する前にジョブの状態を確認してください。",
 		watchS3HandoffPending:
-			"S3 ウォッチフォルダーから登録されたジョブが開始してから、ルールや履歴の削除を再実行してください。",
+			"監視フォルダーのジョブと関連する QC 計測がすべて終わってから、ルールや履歴を削除してください。",
 		resetActiveWork:
 			"エンコーディングまたはライブ処理が実行中です。実行中の処理を停止し、停止完了を待ってからデータのリセットを再実行してください。",
 		resetVodClippingRetained:
@@ -2702,8 +2719,11 @@ export const ja = {
 			"保存済みプランのうち {count} 件を読み取れなかったため、フォーマット構成の集計から除外しました。",
 	},
 	jobs: {
+		awaitingQcDeletionBlocked:
+			"QC 判定が完了するまで、このジョブは削除できません。",
 		columns: "表示列",
 		title: "VOD ジョブ",
+		importWorkOrders: "作業指示を取り込む",
 		newJob: "VOD ジョブを作成",
 		// QC gate column + filter .
 		qc: "QC",
@@ -2724,6 +2744,8 @@ export const ja = {
 		noTerminalInSelection:
 			"選択に終了済みのジョブがありません。先にキャンセルしてください",
 		rerunFailed: "再実行に失敗しました",
+		rerunUnconfirmed:
+			"新しいジョブは作成済みです。キューへの登録を確認できなかったため、再実行する前にジョブの状態を確認してください。",
 		cancelFailed: "キャンセルに失敗しました",
 		bulkDeleteFailed: "一括削除に失敗しました",
 		deleteFailed: "削除に失敗しました",
@@ -3638,6 +3660,7 @@ export const ja = {
 		},
 	},
 	qc: {
+		requiredForDelivery: "このレポートは配信や再試行の判定に必要です。",
 		metricView: "画質指標",
 		referencePreparationSummary: "符号化ラスタで比較・表示用の拡縮を無視",
 		referencePreparationDescription:
@@ -8915,11 +8938,12 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
-		deleteConfirm: "監視フォルダー「{name}」を削除しますか？",
+		deleteConfirm:
+			"監視フォルダー「{name}」と検知履歴を削除しますか？ 関連ジョブの再試行、QC 失敗後の配信承認、元の映像を使う VMAF 計測に必要な記録が失われます。",
 
 		title: "監視フォルダ",
 		explainer:
-			"指定したバケットとプレフィックスを監視し、FULL_PLAN プリセットからエンコードジョブを自動で登録します。定期確認または AWS S3 のアップロード完了通知を起点にできます。",
+			"指定したバケットとプレフィックスを監視し、FULL_PLAN プリセットからエンコードジョブを自動で登録します。定期確認または S3、GCS、Azure Blob Storage のアップロード完了通知を起点にできます。",
 		noWritesPromise:
 			"入力ファイルは読み取り専用で監視し、処理履歴はアプリのデータベースに保存します。",
 		name: "ルール名",
@@ -8937,29 +8961,32 @@ export const ja = {
 			"トークン(波かっこで記述): basename, ext, date, uuid, rule — 出力はオブジェクトごとのプレフィックス配下に書かれます。",
 		trigger: "開始条件",
 		triggerHelp:
-			"S3 イベントを選ぶとアップロードの完了が起点になります。ルール作成後に Lambda を設定してください。",
+			"イベントを選ぶとアップロードの完了が起点になります。ルール作成後に通知を転送する関数を設定してください。",
 		triggerPoll: "定期確認",
 		triggerS3: "S3 イベント（Lambda）",
-		eventDetails: "Lambda 設定・オブジェクト",
+		triggerGcs: "GCS イベント（Pub/Sub）",
+		triggerAzure: "Azure Blob イベント（Event Grid）",
+		eventDetails: "イベント設定・オブジェクト",
 		eventError: "処理エラー",
-		eventSetup: "Lambda 設定",
+		eventSetup: "イベント設定",
 		eventSetupGuide: "設定ガイド",
 		eventWebhookPath: "Webhook パス",
 		eventWebhookPathHelp:
-			"コンソールの公開 URL にこのパスを付け、Lambda に設定してください。",
+			"コンソールの公開 URL にこのパスを付け、通知を転送する関数に設定してください。",
 		copyEventWebhookPath: "Webhook パスをコピー",
 		generateEventToken: "トークンを発行",
 		rotateEventToken: "トークンを再発行",
 		rotateEventTokenConfirm:
-			"再発行すると現在のトークンは無効になります。Lambda の設定を新しいトークンに更新してください。",
-		eventToken: "Lambda トークン",
-		eventTokenOnce: "閉じる前にトークンをコピーし、Lambda に設定してください。",
-		copyEventToken: "Lambda トークンをコピー",
+			"再発行すると現在のトークンは無効になります。通知を転送する関数のトークンを更新してください。",
+		eventToken: "イベント用トークン",
+		eventTokenOnce:
+			"閉じる前にトークンをコピーし、通知を転送する関数に設定してください。",
+		copyEventToken: "イベント用トークンをコピー",
 		eventTokenFailed:
 			"トークンを発行できませんでした。もう一度お試しください。",
-		eventResetTitle: "S3 イベントの受信を再開しますか？",
+		eventResetTitle: "イベントの受信を再開しますか？",
 		eventResetBody:
-			"データリセットで「{name}」の処理履歴とトークンが削除されました。ルールを有効にし、Lambda トークンを再発行してください。過去の通知を再送すると再エンコードされ、課金が発生する場合があります。",
+			"データリセットで「{name}」の処理履歴とトークンが削除されました。ルールを有効にし、イベント用トークンを再発行してください。過去の通知を再送すると再エンコードされ、課金が発生する場合があります。",
 		createButton: "ルールを作成",
 		createFailed: "ルールの作成に失敗しました",
 		noRules:

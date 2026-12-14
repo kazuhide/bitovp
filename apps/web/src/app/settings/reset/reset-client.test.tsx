@@ -92,6 +92,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	delete preview.selectionBlocked;
 	delete preview.fileQcWorkActive;
+	delete preview.selectionBlocker;
 	delete postResult.deletedCounts;
 	delete postResult.requiresSetup;
 	preview.blocked = false;
@@ -205,6 +206,22 @@ describe("selected reset categories", () => {
 		vi.mocked(apiFetch).mockImplementationOnce(() => new Promise(() => {}));
 		await user.click(screen.getByRole("checkbox", { name: "API tokens" }));
 		await user.type(screen.getByLabelText(/RESET/), "RESET");
+		expect(screen.getByRole("button", { name: "Reset data" })).toBeDisabled();
+	});
+	it.each([
+		[
+			"WATCH_S3_HANDOFF_PENDING",
+			/watch-folder job and its QC measurements to finish/,
+		],
+		["VMAF_MEASUREMENT_ACTIVE", /VMAF measurement to finish/],
+		["VMAF_REPORT_REQUIRED", /Keep this automatic QC report/],
+	] as const)("explains %s without reporting a live-channel conflict", async (code, guidance) => {
+		preview.selectionBlocked = true;
+		preview.selectionBlocker = code;
+		const user = userEvent.setup();
+		mount();
+		await user.type(await screen.findByLabelText(/RESET/), "RESET");
+		expect(screen.getByRole("alert")).toHaveTextContent(guidance);
 		expect(screen.getByRole("button", { name: "Reset data" })).toBeDisabled();
 	});
 	it("explains the File QC blockage and prevents submission", async () => {

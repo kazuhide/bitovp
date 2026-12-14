@@ -2427,6 +2427,7 @@ postgres("tenant PostgreSQL reset", () => {
 				// explicit here (the schema defaults `enabled` to true).
 				enabled: false,
 				name: "probe watch",
+				scanCursor: "page-2",
 				credentialId: cred.id,
 				bucket: "b",
 				prefix: "p/",
@@ -2481,6 +2482,13 @@ postgres("tenant PostgreSQL reset", () => {
 		}
 		expect(kept.credential).toBe(1);
 		expect(kept.watchRule).toBe(1);
+		expect(
+			await prisma.watchRule.findUnique({ where: { id: watchRule.id } }),
+		).toMatchObject({
+			enabled: false,
+			scanCursor: null,
+			disarmedByResetAt: expect.any(Date),
+		});
 		// The scoped rule is gone, the global one survives — the B1 contract.
 		expect(kept.alertRule).toBe(1);
 		expect(

@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { jsonError } from "@/lib/server/http";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import {
 	readVodInputPreviewJson,
@@ -7,10 +6,14 @@ import {
 } from "@/lib/server/vod-input-preview-http";
 import { createVodInputPreviewTask } from "@/lib/server/vod-input-previews";
 
-const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "vod-input-previews",
+	limit: 30,
+	windowMs: 60_000,
+});
 export async function POST(req: Request) {
-	if (!limiter.check(clientKey(req)))
-		return jsonError(429, "Too many requests");
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	try {
 		const task = await createVodInputPreviewTask(
 			await readVodInputPreviewJson(req),

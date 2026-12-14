@@ -1,24 +1,34 @@
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import "server-only";
 import {
+	createPerTitleQcKeyMatcher,
+	type EncodingPlan,
 	encodingPlanSchema,
 	enumerateBandingTargets,
 	enumerateExistingHlsQcTargets,
 	enumerateExistingQcMirrorTargets,
+	hasPerTitleDirectoryVariable,
 	hlsQcEvidenceOf,
+	isPerTitleRendition,
 	matchesHlsQcInitKey,
+	perTitleVariantFromPath,
+	qcMirrorOutputCollisions,
 	retainedHlsQcKey,
+	sharedAzureContainers,
 	vmafSourceFor,
 } from "@bitovp/core";
 import { z } from "zod";
 import type { VmafResultDetail } from "@/app/qc/vmaf-shared";
 import { hasBanding } from "@/lib/qc-kind";
+import type { ObjectPreviewTarget as Target } from "./object-preview";
 
 type PreviewJob = {
 	id?: string;
 	mode: string;
 	params: unknown;
 	encodingJob?: { plan: unknown } | null;
+	/** Report-time availability only. Each GET rechecks the actual credential. */
+	currentAzureAccounts?: ReadonlyMap<string, string>;
 };
 type PreviewResult = { id: string; renditionRef: unknown; provenance: unknown };
 type Unavailable = Extract<
@@ -51,17 +61,34 @@ const recorded = z.object({
 		})
 		.refine((v) => v.bytes === v.identity.size),
 });
-type Target = {
-	credentialId: string;
-	bucket: string;
-	key: string;
-	size: number;
-	expect: z.infer<typeof recorded>["distorted"]["identity"];
-	contentType: string;
-};
 const unavailable = (
 	unavailableReason: Unavailable["unavailableReason"],
 ): Unavailable => ({ unavailableReason });
+
+function previewOutput(
+	job: PreviewJob,
+	plan: EncodingPlan,
+	key: string | undefined,
+) {
+	const matches = plan.outputs.filter((output) => output.key === key);
+	const output = matches[0];
+	if (matches.length !== 1 || !output) return;
+	if (output.kind === "AZURE") {
+		if (
+			!output.expectedAccountName &&
+			sharedAzureContainers(plan).has(output.container)
+		)
+			return;
+		if (
+			output.expectedAccountName &&
+			job.currentAzureAccounts &&
+			job.currentAzureAccounts.get(output.credentialId) !==
+				output.expectedAccountName
+		)
+			return;
+	}
+	return output;
+}
 
 /** Bind a recorded measurement to the compiler-selected output, never any other output. */
 function resolvePreview(
@@ -87,7 +114,12 @@ function resolvePreview(
 			perTitleVariant: z.string().optional(),
 		})
 		.safeParse(result.renditionRef);
-	if (!plan.success || !ref.success) return unavailable("UNSUPPORTED_SOURCE");
+	if (
+		!plan.success ||
+		!ref.success ||
+		qcMirrorOutputCollisions(plan.data).length > 0
+	)
+		return unavailable("UNSUPPORTED_SOURCE");
 	const persistedSource = z
 		.object({
 			source: z.enum(["QC_MIRROR", "OUTPUT_MP4", "OUTPUT_HLS"]).optional(),
@@ -98,9 +130,7 @@ function resolvePreview(
 	if (persistedSource.data?.source === "OUTPUT_HLS") {
 		const evidence = hlsQcEvidenceOf(result.provenance);
 		const [target] = enumerateExistingHlsQcTargets(plan.data);
-		const output = plan.data.outputs.find(
-			(item) => item.key === target?.distorted.outputKey,
-		);
+		const output = previewOutput(job, plan.data, target?.distorted.outputKey);
 		if (
 			!evidence ||
 			!target ||
@@ -138,6 +168,9 @@ function resolvePreview(
 		if (actual.key !== expectedKey) return unavailable("UNSUPPORTED_SOURCE");
 		return {
 			credentialId: source.credentialId,
+			...(output.kind === "AZURE" && {
+				expectedAccountName: output.expectedAccountName,
+			}),
 			bucket: source.bucket,
 			key: expectedKey,
 			size: actual.bytes,
@@ -155,39 +188,34 @@ function resolvePreview(
 				)
 			: enumerateExistingQcMirrorTargets(plan.data);
 	const target = targets.find((t) => t.renditionKey === ref.data.renditionKey);
-	const output = plan.data.outputs.find(
-		(o) => o.key === target?.distorted.outputKey,
-	);
+	const output = previewOutput(job, plan.data, target?.distorted.outputKey);
 	if (!target || !output) return unavailable("UNSUPPORTED_SOURCE");
 	const source = vmafSourceFor(output);
 	const actual = provenance.data.distorted;
-	const template = target.distorted.path.split("/");
-	const parts = actual.key.split("/");
-	const variants = template.flatMap((p, i) =>
-		p.includes("{") ? [parts[i]] : [],
+	if (!source.streamable || source.bucket !== actual.bucket)
+		return unavailable("UNSUPPORTED_SOURCE");
+	const template = target.distorted.path;
+	const variant = ref.data.perTitleVariant;
+	const perTitle = plan.data.renditions.some(
+		(r) => r.key === target.renditionKey && isPerTitleRendition(r),
 	);
-	// Captured results use the first placeholder segment (perTitleVariantFromPath);
-	// legacy listing results join all placeholder segments (buildKeyMatcher).
-	// The full stored key, output and version remain independently pinned below.
-	if (
-		!source.streamable ||
-		source.bucket !== actual.bucket ||
-		template.length !== parts.length ||
-		!template.every((p, i) =>
-			p.includes("{")
-				? Boolean(
-						parts[i] &&
-							parts[i] !== "." &&
-							parts[i] !== ".." &&
-							!/[{}\\]/.test(parts[i] ?? ""),
-					)
-				: p === parts[i],
-		) ||
-		(variants.length
-			? variants[0] !== ref.data.perTitleVariant &&
-				variants.join("/") !== ref.data.perTitleVariant
-			: ref.data.perTitleVariant !== undefined)
-	)
+	if (perTitle) {
+		if (
+			createPerTitleQcKeyMatcher(target.distorted.matchPath ?? template)(
+				actual.key,
+			) !== "MATCH"
+		)
+			return unavailable("UNSUPPORTED_SOURCE");
+		const expected = perTitleVariantFromPath(actual.key, template);
+		// Before multi-directory identities, captured rows stored only the first
+		// variable component. Legacy literal mirrors had no variant at all. Keep
+		// playback of these pinned historical objects after validating the full key.
+		const legacy = hasPerTitleDirectoryVariable(template)
+			? expected?.split("/")[0]
+			: undefined;
+		if (variant !== expected && variant !== legacy)
+			return unavailable("UNSUPPORTED_SOURCE");
+	} else if (template !== actual.key || variant !== undefined)
 		return unavailable("UNSUPPORTED_SOURCE");
 	const contentType =
 		primaryBandingMp4 || actual.key.endsWith(".mp4")
@@ -198,6 +226,9 @@ function resolvePreview(
 	if (!contentType) return unavailable("UNSUPPORTED_SOURCE");
 	return {
 		credentialId: source.credentialId,
+		...(output.kind === "AZURE" && {
+			expectedAccountName: output.expectedAccountName,
+		}),
 		bucket: source.bucket,
 		key: actual.key,
 		size: actual.bytes,

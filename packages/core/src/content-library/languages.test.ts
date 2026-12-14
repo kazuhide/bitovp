@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sceneAnalysisLocales } from "./languages";
+import { sceneAnalysisFilename, sceneAnalysisLocales } from "./languages";
 
 describe("AI Scene Analysis output locales", () => {
 	it.each([
@@ -19,4 +19,13 @@ describe("AI Scene Analysis output locales", () => {
 		expect(sceneAnalysisLocales(additional)).toEqual(["ja", "de", "fr", "en"]);
 		expect(additional).toEqual(["ja", "de", "fr"]);
 	});
+});
+
+it.each([
+	["scene.v1/asset.json", "ja", "scene.v1/asset_ja.json"],
+	["scene.v1/asset", "ja", "scene.v1/asset_ja"],
+	["base.en.json", "en", "base.en.json"],
+	["base.en.json", "de", "base.en_de.json"],
+])("uses the same localized filename for reading and reserving %s (%s)", (name, locale, expected) => {
+	expect(sceneAnalysisFilename(name, locale)).toBe(expected);
 });

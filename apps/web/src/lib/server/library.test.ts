@@ -55,6 +55,7 @@ beforeEach(() => {
 describe("library writes", () => {
 	it("does not expose the private stored-analysis locator in source detail", async () => {
 		const db = {
+			credential: { findMany: async () => [] },
 			librarySource: {
 				findUnique: async () => ({
 					id: sourceId,

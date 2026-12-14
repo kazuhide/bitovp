@@ -23,6 +23,7 @@ export type EditingEligibility = {
 	automatic?: AutomaticEditingContext;
 	storyAvailable?: boolean;
 	localStoryAvailable?: boolean;
+	asrCudaConfigured?: boolean;
 	captionTranslationAvailable?: boolean;
 };
 export type NewEditingProject = {

@@ -22,6 +22,10 @@ export const libraryPlaybackLinkSchema = z.object({
 	reason: z.object({ code: z.string() }).optional(),
 });
 export const libraryFileOutputSchema = z.object({
+	expectedAccountName: z
+		.string()
+		.regex(/^[a-z0-9]{3,24}$/)
+		.optional(),
 	key: z.string(),
 	kind: libraryFileKindSchema,
 	credentialId: z.string().uuid(),

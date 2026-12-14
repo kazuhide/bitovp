@@ -8,13 +8,17 @@ import {
 	validatePlan,
 } from "@bitovp/core";
 import { listVmafCloudProfiles, type Prisma } from "@bitovp/db";
+import type { ReRunReceipt } from "@/lib/bulk-ops";
 import type { ServerContext } from "@/lib/server/context";
 import {
 	recordUnrestrictedEgress,
+	resolveAzureDeliveryPlan,
 	submitterValidationOptions,
 } from "@/lib/server/plan-validation";
 import type { getOrchestratorQueue } from "@/lib/server/queue";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 import { readFeatureFlags } from "./feature-flags";
+import { markInitialVodEnqueueFailed } from "./vod-enqueue";
 import { validateVodInputPreparation } from "./vod-input-preparation";
 
 /**
@@ -53,11 +57,8 @@ export class ReRunPlanError extends Error {
  * the second near-copy the extraction folded). The source job is NEVER
  * mutated — each call mints a distinct id.
  *
- * Kept behavior: plan problems throw ReRunPlanError with the messages the
- * re-run route has always mapped; enqueue failures mark the new row ERROR
- * then rethrow. ONE recorded change: the egress POLICY row is now filed
- * AFTER the account-id check (the route's order — pipeline comment), so a
- * validated source plan with no account id no longer writes one.
+ * A failed enqueue is retryable only if the new attempt could be reverted.
+ * Otherwise keep its ID so clients can reconcile it without creating a copy.
  *
  * Caller is responsible for any MASTER_KEY fail-fast (masterKeyFromEnv)
  * before invoking, same as the POST route.
@@ -66,7 +67,7 @@ export async function reRunJob(
 	deps: ReRunDeps,
 	sourceJob: { id: string; organizationId: string; plan: unknown },
 	decodingErrorMode?: EncodingPlan["bitmovin"]["decodingErrorMode"],
-): Promise<{ sourceId: string; newId: string }> {
+): Promise<ReRunReceipt> {
 	// Pre-parse for the re-run-specific error MESSAGES (the pipeline's own
 	// refusals are phrased for the create route).
 	const parsedPlan = encodingPlanSchema.safeParse(sourceJob.plan);
@@ -102,7 +103,7 @@ export async function reRunJob(
 		// the warning that their delivery is silent.
 		demoteUnmuxedAudio: true,
 		// The same rule for the two rails that came with the whole-file outputs:
-		// two outputs writing one file, and an HLS ladder with no audio a playlist
+		// non-Azure outputs writing one file, and an HLS ladder with no audio a playlist
 		// can list. A job that finished before them can be run again, and is told.
 		demoteFileOutputRails: true,
 	};
@@ -116,12 +117,17 @@ export async function reRunJob(
 			"Decode error recovery requires a video rendition",
 		);
 	}
-	const plan = decodingErrorMode
+	const sourcePlan = decodingErrorMode
 		? {
 				...parsedPlan.data,
 				bitmovin: { ...parsedPlan.data.bitmovin, decodingErrorMode },
 			}
 		: parsedPlan.data;
+	// Historical plans can predate the Azure account pins. Resolve once through
+	// this tenant before either validation pass, then compile those same pins
+	// into the new job. A stored pin remains a constraint on the credential.
+	const { plan } = await resolveAzureDeliveryPlan(deps.prisma, sourcePlan);
+	if (!plan) throw new ReRunPlanError(azureOutputAccountError);
 	const preIssues = validatePlan(plan, rerunValidationOptions);
 	if (planHasErrors(preIssues)) {
 		throw new ReRunPlanError("Source job plan failed validation", {
@@ -174,12 +180,8 @@ export async function reRunJob(
 				{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
 			);
 		},
-		markEnqueueFailed: async (jobId) => {
-			await deps.prisma.encodingJob.update({
-				where: { id: jobId },
-				data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-			});
-		},
+		markEnqueueFailed: (jobId) =>
+			markInitialVodEnqueueFailed(deps.prisma, jobId),
 	});
 	if (!outcome.ok) {
 		// PARSE/VALIDATION were pre-checked above; these are the two the
@@ -192,5 +194,11 @@ export async function reRunJob(
 					: outcome.message,
 		);
 	}
-	return { sourceId: sourceJob.id, newId: outcome.id };
+	return {
+		sourceId: sourceJob.id,
+		newId: outcome.id,
+		...(outcome.enqueueConfirmed === false && {
+			enqueueConfirmed: false as const,
+		}),
+	};
 }

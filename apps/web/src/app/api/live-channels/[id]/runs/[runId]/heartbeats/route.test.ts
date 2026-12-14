@@ -1,3 +1,4 @@
+import { matchesWhere } from "@bitovp/core/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const runFindFirst = vi.fn();
@@ -41,6 +42,9 @@ function storeRows(count: number) {
 	const rows = Array.from({ length: count }, (_, i) => ({
 		id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
 		at: new Date(T0 + i * 30_000),
+		liveChannelId: CHANNEL_ID,
+		liveChannelRunId: RUN_ID,
+		source: "POLL",
 		raw: {
 			ingest: { status: i < 2 ? "WAITING_FOR_FIRST_CONNECT" : "CONNECTED" },
 			events:
@@ -57,20 +61,13 @@ function storeRows(count: number) {
 	}));
 	heartbeatFindMany.mockImplementation(
 		async (args: {
-			where: { at?: { gte?: Date; lte?: Date } };
+			where: Record<string, unknown>;
 			orderBy: unknown;
 			take: number;
 			cursor?: { id: string };
 			skip?: number;
 		}) => {
-			let list = rows.filter((row) => {
-				const gte = args.where.at?.gte;
-				const lte = args.where.at?.lte;
-				return (
-					(!gte || row.at.getTime() >= gte.getTime()) &&
-					(!lte || row.at.getTime() <= lte.getTime())
-				);
-			});
+			let list = rows.filter((row) => matchesWhere(row, args.where));
 			if (args.cursor) {
 				const index = list.findIndex((row) => row.id === args.cursor?.id);
 				list = index >= 0 ? list.slice(index + (args.skip ?? 0)) : [];
@@ -79,7 +76,8 @@ function storeRows(count: number) {
 		},
 	);
 	heartbeatFindFirst.mockImplementation(
-		async () => rows[rows.length - 1] ?? null,
+		async ({ where }) =>
+			rows.filter((row) => matchesWhere(row, where)).at(-1) ?? null,
 	);
 	return rows;
 }
@@ -99,7 +97,7 @@ beforeEach(() => {
 });
 
 describe("GET …/runs/[runId]/heartbeats — the per-run heartbeat log", () => {
-	it("pages oldest-first by row id: limit+1 read, nextCursor on a full page, absent on the last", async () => {
+	it("pages oldest-first by time and row id: limit+1 read, nextCursor on a full page, absent on the last", async () => {
 		storeRows(5);
 		const first = await get("?limit=2");
 		expect(first.status).toBe(200);
@@ -120,7 +118,7 @@ describe("GET …/runs/[runId]/heartbeats — the per-run heartbeat log", () => 
 			new Date(T0).toISOString(),
 			new Date(T0 + 30_000).toISOString(),
 		]);
-		expect(page1.nextCursor).toBe(page1.rows[1]?.id);
+		expect(page1.nextCursor).toBe(`${page1.rows[1]?.at}|${page1.rows[1]?.id}`);
 		// The row is the PERSISTED sample, deltas included, no projection.
 		expect(page1.rows[0]).toMatchObject({
 			raw: { ingest: { status: "WAITING_FOR_FIRST_CONNECT" } },
@@ -130,7 +128,17 @@ describe("GET …/runs/[runId]/heartbeats — the per-run heartbeat log", () => 
 		const second = await get(`?limit=2&cursor=${page1.nextCursor}`);
 		const page2 = (await second.json()) as HeartbeatLogResponse;
 		expect(heartbeatFindMany).toHaveBeenLastCalledWith(
-			expect.objectContaining({ cursor: { id: page1.nextCursor }, skip: 1 }),
+			expect.objectContaining({
+				where: {
+					liveChannelId: CHANNEL_ID,
+					liveChannelRunId: RUN_ID,
+					source: "POLL",
+					OR: [
+						{ at: { gt: new Date(T0 + 30_000) } },
+						{ at: new Date(T0 + 30_000), id: { gt: page1.rows[1]?.id } },
+					],
+				},
+			}),
 		);
 		expect(page2.rows.map((row) => row.at)).toEqual([
 			new Date(T0 + 60_000).toISOString(),
@@ -140,6 +148,42 @@ describe("GET …/runs/[runId]/heartbeats — the per-run heartbeat log", () => 
 		const page3 = (await third.json()) as HeartbeatLogResponse;
 		expect(page3.rows).toHaveLength(1);
 		expect(page3.nextCursor).toBeUndefined();
+	});
+
+	it("continues through timestamp ties after retention removes the page boundary", async () => {
+		const rows = storeRows(5);
+		const [, anchor, tie] = rows;
+		if (!anchor || !tie) throw new Error("Missing fixture rows");
+		tie.at = anchor.at;
+		const query = `?limit=2&to=${new Date(T0 + 90_000).toISOString()}`;
+		const first = (await (await get(query)).json()) as HeartbeatLogResponse;
+		rows.splice(1, 1);
+		const next = (await (
+			await get(`${query}&cursor=${encodeURIComponent(first.nextCursor ?? "")}`)
+		).json()) as HeartbeatLogResponse;
+		expect(next.rows.map((row) => row.id)).toEqual([tie.id, rows[2]?.id]);
+		expect(next.nextCursor).toBeUndefined();
+	});
+	it("scopes legacy UUID cursors to the same run and window and signals when expired", async () => {
+		const rows = storeRows(4);
+		const query = `?cursor=${rows[1]?.id}`;
+		const next = (await (await get(query)).json()) as HeartbeatLogResponse;
+		expect(next.rows.map((row) => row.id)).toEqual([rows[2]?.id, rows[3]?.id]);
+		expect(heartbeatFindFirst).toHaveBeenCalledWith({
+			where: {
+				liveChannelId: CHANNEL_ID,
+				liveChannelRunId: RUN_ID,
+				source: "POLL",
+				id: rows[1]?.id,
+			},
+			select: { at: true, id: true },
+		});
+		expect(
+			(await get(`${query}&to=${new Date(T0).toISOString()}`)).status,
+		).toBe(409);
+		rows.splice(1, 1);
+		expect((await get(query)).status).toBe(409);
+		expect(heartbeatFindMany).toHaveBeenCalledTimes(1);
 	});
 
 	it("sends the run header, its parsed summary, and the newest sample's event list with the FIRST page only", async () => {

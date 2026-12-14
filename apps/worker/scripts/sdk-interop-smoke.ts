@@ -50,6 +50,7 @@ createBitmovinSdkOps(
 const smokeAccount = async () => ({
 	apiKey: "smoke-dummy",
 	tenantOrgId: null as string | null,
+	resourceScopeVersion: "smoke-scope",
 });
 await createRegistrarProvider({
 	// prisma is reached only by the audit writer on a provider CALL; the smoke
@@ -59,6 +60,7 @@ await createRegistrarProvider({
 })("smoke");
 await createUsageStatisticsProvider({ revealBitmovinAccount: smokeAccount })(
 	"smoke",
+	"smoke-scope",
 );
 await createAnalysisProvider({ revealBitmovinAccount: smokeAccount })("smoke");
 

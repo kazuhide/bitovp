@@ -1,4 +1,8 @@
-import { azureStorageAuthentication, type StepLogEntry } from "@bitovp/core";
+import {
+	azureStorageAuthentication,
+	type EncodingPlan,
+	type StepLogEntry,
+} from "@bitovp/core";
 import type { ExecutorContext, ResolvedCredential } from "./executor";
 
 const azureEntraEncoderError =
@@ -23,6 +27,86 @@ function pendingAzureStorage(entry: StepLogEntry): boolean {
 		(entry.kind === "CREATE_INPUT_AZURE" ||
 			entry.kind === "CREATE_OUTPUT_AZURE")
 	);
+}
+
+/** Both the retained VOD plan and a compiled step can carry a storage pin.
+ * Recovery reuses DONE resources, so exec-io alone cannot enforce these pins.
+ * Validate only before new work: a rotated credential must not strand a poll
+ * or prevent stopping a resource that was already admitted. */
+export function vodAzureAccountCheck(
+	plan: Pick<EncodingPlan, "inputs" | "outputs">,
+	entries: readonly StepLogEntry[],
+	resolveCredential: ExecutorContext["resolveCredential"],
+) {
+	const pins = new Map<string, string>();
+	let conflict = false;
+	function pin(id: unknown, account: unknown) {
+		if (account === undefined) return;
+		if (
+			typeof id !== "string" ||
+			!id ||
+			typeof account !== "string" ||
+			!/^[a-z0-9]{3,24}$/.test(account) ||
+			(pins.has(id) && pins.get(id) !== account)
+		) {
+			conflict = true;
+			return;
+		}
+		pins.set(id, account);
+	}
+	const planIo = new Map<
+		string,
+		EncodingPlan["inputs"][number] | EncodingPlan["outputs"][number]
+	>([
+		...plan.inputs.map((input) => [`input:${input.key}`, input] as const),
+		...plan.outputs.map((output) => [`output:${output.key}`, output] as const),
+	]);
+	for (const io of [...plan.inputs, ...plan.outputs])
+		if (io.kind === "AZURE") pin(io.credentialId, io.expectedAccountName);
+	for (const entry of entries) {
+		const io = planIo.get(entry.step);
+		const azure =
+			entry.kind === "CREATE_INPUT_AZURE" ||
+			entry.kind === "CREATE_OUTPUT_AZURE";
+		const expected = azure ? entry.payload.expectedAccountName : undefined;
+		if (
+			expected === undefined &&
+			!(io?.kind === "AZURE" && io.expectedAccountName !== undefined)
+		)
+			continue;
+		if (
+			!azure ||
+			(io &&
+				(io.kind !== "AZURE" ||
+					(entry.kind === "CREATE_INPUT_AZURE") !==
+						entry.step.startsWith("input:") ||
+					io.credentialId !== entry.payload.credentialId))
+		)
+			conflict = true;
+		pin(entry.payload.credentialId, expected);
+	}
+	if (!pins.size && !conflict) return undefined;
+	return async (): Promise<ExecutorContext["resolveCredential"]> => {
+		if (conflict) throw new Error("Inconsistent Azure storage account pins");
+		const checked = new Map<string, ResolvedCredential>();
+		for (const [id, account] of pins) {
+			const credential = await resolveCredential(id).catch(() => {
+				// A retrieval or decoding error can include provider details.
+				throw new Error(
+					"Azure storage account could not be verified after submission",
+				);
+			});
+			if (
+				credential.provider !== "AZURE_BLOB" ||
+				credential.config.accountName !== account
+			)
+				throw new Error("Azure storage account changed after submission");
+			checked.set(id, credential);
+		}
+		// Use the checked snapshot for resource creation. Each START invokes
+		// this check afresh against the original resolver, including on retry.
+		return async (id) => checked.get(id) ?? resolveCredential(id);
+	};
 }
 
 /** Apply the provider's version requirement to the Azure resources an encoding uses. */

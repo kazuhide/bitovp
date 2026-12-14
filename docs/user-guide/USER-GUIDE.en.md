@@ -759,6 +759,10 @@ Per-Title results are matched to their original renditions using output identifi
 
 "Copy settings and edit" opens the wizard without starting new work. For "Re-run as new job (retry)", check input and output paths, the account, and enabled features. If you want to retain earlier outputs, do not reuse the same output path.
 
+If queue delivery is uncertain, open the new job ID shown for the re-run. Check each affected item in a bulk re-run separately. Processing may already have started, so repeating a re-run can incur a second charge. If the job stays `QUEUED`, give the ID to the operator to check the queue and worker.
+
+After changing an Azure connection, verify the original account and container. If multiple credentials use the same container name and the original accounts cannot be confirmed, review the destinations and use unused paths for a new job.
+
 Save settings as a template if you intend to reuse them. Check that referenced credentials are still available and that inputs and delivery destinations are within the same organization's permitted scope. If the form cannot represent a loaded plan, keep it in JSON editing mode.
 
 Some failed jobs can be retried using their existing resources. The recovery window is 2 hours. Resources for which automatic recovery has already recorded a stop request are no longer eligible for a retry using those same resources. Create a new job in that case.
@@ -1299,20 +1303,40 @@ Administrators can open **Manage codec configurations** to create supported conf
 
 In the VOD run dialog, check the input, output prefix, and job name for this run. For Live, check the channel name and scheduling conditions. Make sure the expanded output destination does not overlap another run. The final creation action creates a new job or channel and can start billable work in an external service. Treat it separately from loading or saving a plan. A saved plan referenced by a watch folder cannot be deleted until that reference is removed.
 
+### Importing a batch of work orders
+
+1. On **VOD jobs**, choose **Import work orders** and select a UTF-8 XML or JSON document. The limit is 40 orders and 256 KiB per file. Select a saved VOD template if any order lacks a template ID.
+2. Choose **Preview work orders** and check the source, destination, region, priority and AISA selection. Preview starts no encodings. An incomplete cost estimate leaves part of the cost unknown.
+3. Choose **Queue encoding** for a single order or **Queue all eligible orders** to proceed in document order. Each accepted order can incur charges. Dispatch pauses when delivery is uncertain. Closing the tab stops subsequent launches, but a request already in flight can still succeed.
+
+**If the batch stops**, preview the original document with the same organization, operator, format, mapping, template and AISA selection. Open existing jobs and check their status. After a retry or QC override, wait for a worker to start the new attempt even if the job ID is unchanged. Changing whitespace alone can create a separate batch. To continue after a cancellation or deletion, reconcile all accepted jobs and prepare a new document containing only the outstanding orders.
+
+If the browser cannot save receipts, keep the page open and use the visible links to check existing jobs. Preview again after storage recovers. If both the page and the tab data are lost, only server records can be recovered. Check unanswered orders against the jobs list before sending them again.
+
 ### Creating a watch folder
 
-A watch folder creates VOD jobs automatically for input objects in a selected location. It checks for new files periodically by default. AWS S3 rules can also start from upload events delivered by Lambda. VIEWER can browse rules. Creating, enabling, disabling, deleting, and re-encoding require OPERATOR or higher. Keep the worker running and give its storage connection access to the input.
+A watch folder creates VOD jobs automatically for input objects in a selected location. It checks for new files periodically by default. Upload events can also start jobs through AWS Lambda, GCS Pub/Sub or Azure Event Grid. VIEWER can browse rules. Creating, enabling, disabling, deleting, and re-encoding require OPERATOR or higher. Keep the worker running and give its storage connection access to the input.
 
 1. Save a complete VOD plan with 1 input first. Use one of the 7 browsable credential types described under "Credential types and storage browsing" in Chapter 13 for the watched location.
 2. Open "Settings" → "Watch folders", enter a rule name, and choose the bucket and prefix to watch, allowed extensions, and saved plan. Use lowercase letters, numbers, and hyphens in the name.
 3. Configure the output prefix template. It must contain `{basename}` or `{uuid}`. Include `{uuid}` as well if inputs may share a name, and keep the expanded output outside the watched input range.
-4. Review the scope and create the rule. Rules created through the GUI are enabled immediately. With periodic checks, the first pass can detect existing input. With **S3 events (Lambda)**, set up notifications for new uploads. [S3 and Lambda setup](./LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda)
+4. Review the scope and create the rule. Rules created through the GUI are enabled immediately. With periodic checks, the first pass can detect existing input. To process new uploads, connect the event rule to [S3 and Lambda](./LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda) or [GCS Pub/Sub or Azure Event Grid](./LIBRARY-AND-ADMIN.md#gcs-pubsub-and-azure-event-grid).
+
+Choose a single file for all audio and video tracks. Embedded captions are supported. Submit Dolby or HDR10+ streams, external subtitles, watermark images and prepared timelines as manual VOD jobs.
+
+The QC mirror folder also sits under the output prefix. Each Azure output is bound to the storage account resolved at submission, including jobs watching S3 or GCS.
 
 The default periodic check interval is 120 seconds. An object becomes a processing candidate after its key, size, and last-modified time remain the same across 2 observations. Each sweep examines up to 500 objects and resumes on the next sweep, so large collections or connection errors can delay detection.
 
 Open a rule to review detection status, linked jobs, and errors. Monitoring does not move input files or write processed markers. Disabling a rule stops new detection and submission; stopping jobs already created requires a separate job stop action.
 
-"Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Resetting detection history disables the affected rules. Re-enabling a polling rule can detect existing input again. For an S3 event rule, issue a new token after the reset and update the Lambda environment. Updates to the saved plan apply to future jobs.
+Wait until all linked jobs have left `QUEUED`, `RUNNING` and `AWAITING_QC` and their VOD measurements have finished before deleting the rule or resetting detection history. This includes measurements started on finished jobs. Keep the rule, history and original upload if you plan to retry, override a failed QC decision or measure the reference again.
+
+Finish measuring the original job before re-encoding the same upload. A new encoding can replace the comparison file even when the input is unchanged. If the output can no longer be attributed to the original job, open the latest job and check its output before measuring it. Include `{uuid}` in the destination to keep separate copies.
+
+"Re-encode" makes that file a processing candidate again. After confirmation, a new billable job may be created. If the result of the previous submission is uncertain, check the job list for duplicates first. Updates to the saved plan apply to future jobs.
+
+**Before clearing history**, check processed files and pending notifications, including those for paused rules. A reset disables the rules and requires confirmation when you resume them. Polling can process the same files again and incur charges. To avoid repeat encodings, keep polling off until only new inputs match the rule. For events, enable the rule, issue a new token and update the forwarding function. Check earlier notifications against existing jobs before replaying them.
 
 ## 15. Shared settings and infrastructure
 
@@ -1332,7 +1356,7 @@ Open a rule to review detection status, linked jobs, and errors. Monitoring does
 | Webhooks | Registration status, re-registration, deletion, and receipt history | OPERATOR for registration actions; ADMIN for detailed receipt and audit logs |
 | Infrastructure | Cloud Connect, regions, static IPs, and prewarmed pools | OPERATOR for regular actions; ADMIN to create, start, stop, delete, or schedule pools |
 | Live | Stream keys, DNS, alerts, heartbeat, standby pools, and startup probes | OPERATOR for keys, DNS, and alerts; ADMIN for heartbeat, standby pools, and probes |
-| Watch folders | Automatic VOD creation from periodic checks or S3 events | OPERATOR |
+| Watch folders | Automatic VOD creation from periodic checks or storage events | OPERATOR |
 | API coverage | SDK operations, source references, and workflow evidence | VIEWER for viewing |
 | Organizations | Organization list, creation, deactivation, and view switching | ADMIN screen; platform owner for platform-wide organization management |
 | Access history | Organization access decisions and allowed IPs | ADMIN |
@@ -1454,7 +1478,7 @@ Users, organizations, memberships, other organizations, and platform settings re
 
 Jobs disappearing from the screen does not mean that external encoders have stopped or cloud resources have been released. Information needed for cleanup is retained until cleanup is complete. Keep the processing service running and the required connection permissions available while checking the result. Repeating the reset does not confirm shutdown.
 
-Deleting watch-folder detection history disables the affected rules. Re-enabling a polling rule can detect existing files again. For S3 event rules, issue a new token and update the corresponding Lambda after the reset. To restore removed library entries from retained jobs, use "Register in library again" in the job details. Before removing history, check that any required analysis results have already been imported into the library.
+Deleting watch-folder detection history disables the affected rules. Re-enabling a polling rule can detect existing files again. For event rules, issue a new token and update the forwarding function after the reset. To restore removed library entries from retained jobs, use "Register in library again" in the job details. Before removing history, check that any required analysis results have already been imported into the library.
 
 ## 17. Troubleshooting
 
@@ -1479,7 +1503,7 @@ When a problem occurs, identify the operation time and time zone, organization, 
 | Cannot start a cloud measurement | Check the enabled profile, a USD budget greater than 0, working storage, and execution permissions with the administrator. |
 | Scores are low or outputs are missing | Check source/output identity, alignment, model, resolution, measurement generation, sampling, expected output count, and read permissions. |
 | Library results are missing | Check the organization, search mode, words, language, archive filters, and analysis import status. |
-| A watch folder does not work | Check the rule is enabled and review the input, preset, and latest sweep or Lambda delivery. Keep output outside the watched input prefix. |
+| A watch folder does not work | Check the rule is enabled and review the input, preset, and latest sweep or event delivery. Keep output outside the watched input prefix. |
 | Cannot overwrite saved settings | Check whether another operation updated them. Keep your edits, then reload the latest version. |
 | Notifications or webhooks do not arrive | Check destination settings, the public receiver, registration status, and receipt times. Registration and successful receipt are separate checks. |
 | Cannot save an infrastructure change | Check whether the resource requires deletion and recreation rather than an update. First check encodings using it and other dependencies. |

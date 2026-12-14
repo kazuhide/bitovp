@@ -7,6 +7,7 @@ import {
 	normalizeBaseUrl,
 	type PlaybackCorsVerdict,
 	planOutputBucket,
+	sharedAzureContainers,
 } from "@bitovp/core";
 import { describeStorageError } from "@bitovp/storage";
 import type { ServerContext } from "./context";
@@ -154,6 +155,12 @@ export async function playbackCorsForManifest(
 		// NetStorage: the account is the container; no bucket to ask about.
 		return { supported: false, origin, reason: "NO_BUCKET" };
 	}
+	if (
+		output.kind === "AZURE" &&
+		!output.expectedAccountName &&
+		sharedAzureContainers(parsed.data).has(output.container)
+	)
+		return { supported: false, origin, reason: "NOT_FOUND" };
 
 	/**
 	 * Decline BEFORE the secret is decrypted, in the one case where the answer
@@ -172,6 +179,9 @@ export async function playbackCorsForManifest(
 			const declared = declaredBaseFor(config, bucket);
 			return declared !== undefined && normalizeBaseUrl(declared) !== null;
 		},
+		output.kind === "AZURE"
+			? { expectedAccountName: output.expectedAccountName }
+			: undefined,
 	);
 	if (browser === "stopped") {
 		return { supported: false, origin, reason: "DECLARED_BASE" };

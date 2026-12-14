@@ -21,41 +21,11 @@ import {
 } from "@/lib/auth/users";
 import { customerErrorDetails } from "@/lib/customer-error";
 import { jsonError } from "@/lib/server/http";
+import { LOGIN_RATE_SCOPES } from "@/lib/server/login-rate-scopes";
 import { clientKey, createTokenBucketLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
 import { MAX_LOGIN_BODY_BYTES } from "@/lib/server/request-body-limits";
 
-/**
- * RATE LIMITING, redesigned after a review demonstrated that the previous
- * arrangement was a permanent login lockout rather than a guess cap.
- *
- * The two goals pull against each other:
- *   A. cap total password GUESSES, even from a caller rotating its identity
- *   B. the operator must always be able to sign in
- *
- * The old code consumed a global token on ARRIVAL, before the body was parsed
- * and before scrypt ran — so `{}` at 40 req/min (0.67 req/s, one curl loop) held
- * the bucket empty forever and locked every operator out, on a platform where
- * "cannot sign in" means cannot stop a runaway billable pool or intervene in a
- * live event. Refill exactly equalled the rate needed to hold it, so the "locked
- * out for a minute" I claimed was "locked out for as long as the attacker
- * bothers".
- *
- * What separates the two goals is WHEN accounting happens. A junk body is not a
- * guess, and a CORRECT password is not an attack:
- *
- *   1. `verifyBudget` — consumed on arrival, generous. Its only job is to bound
- *      scrypt CPU (~19 ms/attempt), not to stop guessing. At 600/min an attacker
- *      can keep it near-empty, but it refills at 10/s, so the operator waits
- *      milliseconds, never minutes.
- *   2. `failureBudget` and the per-IP bucket — consumed ONLY on a failed
- *      verification. Junk bodies never touch them, so they cannot be drained for
- *      free, and a correct password is never refused by them. That makes goal B
- *      absolute rather than probabilistic.
- *
- * Residual, recorded in STATUS #33: an attacker can still burn scrypt CPU inside
- * the verify budget, and all of this is per-process.
- */
 /**
  * A CONCURRENCY gate, not a rate limit — this is the third shape this control has
  * had and the reason is worth writing down.
@@ -136,11 +106,13 @@ async function withVerificationSlot<T>(
 }
 
 const failureBudget = createTokenBucketLimiter({
+	scope: LOGIN_RATE_SCOPES.global,
 	capacity: 40,
 	refillPerMinute: 40,
 });
 /** 8 immediate failures per client key, then one every 15s. */
 const perKeyFailures = createTokenBucketLimiter({
+	scope: LOGIN_RATE_SCOPES.client,
 	capacity: 8,
 	refillPerMinute: 4,
 });
@@ -231,7 +203,13 @@ export async function POST(req: Request) {
 	// and storage credential this app holds; a sign-in that needs a retry during
 	// an active attack is not. Set TRUSTED_PROXY_HOPS for per-client accounting
 	// and this stops being global at all.
-	if (!failureBudget.peek("all") || !perKeyFailures.peek(ip)) {
+	const [global, perKey] = await Promise.all([
+		failureBudget.peek("all"),
+		perKeyFailures.peek(ip),
+	]);
+	if (global === null || perKey === null)
+		return jsonError(503, "Rate limit service unavailable");
+	if (!global || !perKey) {
 		return jsonError(
 			429,
 			"Too many failed sign-in attempts — wait and retry",
@@ -260,7 +238,10 @@ export async function POST(req: Request) {
 	if (!result.ok) {
 		// Accounting happens HERE, on a failure, so a correct password can never be
 		// refused by a budget an attacker drained.
-		const withinBudget = failureBudget.take("all") && perKeyFailures.take(ip);
+		const charged = await failureBudget.take("all");
+		const withinBudget = charged && (await perKeyFailures.take(ip));
+		if (withinBudget === null)
+			return jsonError(503, "Rate limit service unavailable");
 		let accountWaitMs = 0;
 		if (settings.mode === "users" && email && result.status === 401) {
 			// The per-account ledger too — 400s (missing fields) are not guesses.

@@ -3,9 +3,14 @@ import { join } from "node:path";
 import type { EncodingPlan, VmafCloudProfile } from "@bitovp/core";
 import { VMAF_SCORING_VERSION } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
-import { TENANT_ORGANIZATION } from "@bitovp/db";
+import { TENANT_ORGANIZATION, watchMeasurementOutput } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { createVmafTrigger, type VmafQueueLike } from "./trigger";
+
+vi.mock("@bitovp/db", async (original) => ({
+	...(await original<typeof import("@bitovp/db")>()),
+	watchMeasurementOutput: vi.fn(async () => "current"),
+}));
 
 const ENCODING_JOB_ID = "00000000-0000-4000-8000-0000000000e1";
 const CLOUD_PROFILE: VmafCloudProfile = {
@@ -510,6 +515,208 @@ describe("createVmafTrigger", () => {
 			}),
 		).rejects.toThrow("db down");
 		expect(t.added).toHaveLength(0);
+	});
+});
+
+describe("Watch Folder measurement creation", () => {
+	const watchOwner = {
+		watchParentStatus: "AWAITING_QC",
+		watchQueueGeneration: 4,
+	} as const;
+	const input = {
+		encodingJobId: ENCODING_JOB_ID,
+		owner: { queueGeneration: 4, status: "AWAITING_QC" as const, watch: true },
+		plan: plan({ vmaf: true, model: "vmaf_v0.6.1" }),
+	};
+	function watchSetup(eligible = true) {
+		const t = setup();
+		const lock = vi.fn(async () => [{ id: ENCODING_JOB_ID }]);
+		const parent = vi.fn(async () =>
+			eligible
+				? { id: ENCODING_JOB_ID, watchedObjects: [{ state: "SUBMITTED" }] }
+				: null,
+		);
+		const transaction = vi.fn(
+			async (run: (tx: AppPrismaClient) => Promise<unknown>) => run(t.prisma),
+		);
+		Object.assign(t.prisma, {
+			$queryRaw: lock,
+			$transaction: transaction,
+			encodingJob: { findFirst: parent },
+		});
+		return { ...t, lock, parent, transaction };
+	}
+
+	it("creates only for the locked owner and persists the generation scoring must claim", async () => {
+		const t = watchSetup();
+		await t.trigger(input);
+		expect(t.transaction).toHaveBeenCalledWith(expect.any(Function), {
+			isolationLevel: "ReadCommitted",
+		});
+		expect(t.lock).toHaveBeenCalledBefore(t.parent);
+		expect(t.parent).toHaveBeenCalledBefore(vi.mocked(t.prisma.vmafJob.create));
+		expect(t.parent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					id: ENCODING_JOB_ID,
+					status: "AWAITING_QC",
+					queueGeneration: 4,
+					attemptClaimedAt: null,
+					watchContinuationId: null,
+					watchHandoff: null,
+					qcOverriddenAt: null,
+					vmafJobs: {
+						none: {
+							OR: [
+								{ triggerKey: `vod-auto:${ENCODING_JOB_ID}` },
+								{ status: { in: ["PENDING", "RUNNING"] } },
+							],
+						},
+					},
+				}),
+			}),
+		);
+		expect(t.created[0]).toMatchObject({ params: watchOwner });
+		expect(t.added).toHaveLength(1);
+	});
+	it.each([
+		false,
+		true,
+	])("does not schedule automatic FINISHED Watch scoring after re-arm (CAMBI=%s)", async (bandingOnly) => {
+		const t = watchSetup();
+		vi.mocked(watchMeasurementOutput).mockResolvedValueOnce("superseded");
+		await t.trigger({
+			...input,
+			owner: { ...input.owner, status: "FINISHED" },
+			plan: plan({
+				vmaf: !bandingOnly,
+				banding: bandingOnly,
+				model: "vmaf_v0.6.1",
+			}),
+		});
+		expect(watchMeasurementOutput).toHaveBeenCalledWith(
+			t.prisma,
+			ENCODING_JOB_ID,
+		);
+		expect(t.lock).not.toHaveBeenCalled();
+		expect(t.created).toHaveLength(0);
+		expect(t.added).toHaveLength(0);
+	});
+	it("does not create after a delayed trigger loses the generation or parked state", async () => {
+		const t = watchSetup(false);
+		await t.trigger(input);
+		expect(t.lock).toHaveBeenCalledOnce();
+		expect(t.created).toEqual([]);
+		expect(t.added).toEqual([]);
+	});
+	it("does not re-submit a pending Watch measurement, including cloud work", async () => {
+		const t = setup({ existing: { id: "committed", status: "PENDING" } });
+		await t.trigger({
+			...input,
+			plan: plan({
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				execution: CLOUD_EXECUTION,
+			}),
+		});
+		expect(t.created).toEqual([]);
+		expect(t.added).toEqual([]);
+	});
+	it("leaves an ambiguous enqueue for report reconciliation", async () => {
+		const t = watchSetup();
+		vi.mocked(t.queue.add).mockRejectedValueOnce(new Error("lost add receipt"));
+		await expect(t.trigger(input)).resolves.toBeUndefined();
+		expect(t.created[0]).toMatchObject({
+			status: "PENDING",
+			params: watchOwner,
+		});
+		expect(t.queue.add).toHaveBeenCalledOnce();
+	});
+	it("records a terminal report for unavailable cloud configuration without a second dispatch", async () => {
+		const t = watchSetup();
+		await t.trigger({
+			...input,
+			plan: plan({
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				execution: CLOUD_EXECUTION,
+			}),
+		});
+		expect(t.created[0]).toMatchObject({ status: "ERROR", params: watchOwner });
+		expect(t.created[0]).not.toHaveProperty("finishedAt");
+		expect(t.queue.add).not.toHaveBeenCalled();
+	});
+	it.each([
+		true,
+		false,
+	])("starts the only measurement for a FINISHED Watch gate without deferred manifests (qc.only=%s)", async (only) => {
+		const t = watchSetup();
+		await t.trigger({
+			...input,
+			owner: { ...input.owner, status: "FINISHED" },
+			plan: plan({
+				only,
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				gate: {
+					onFail: "BLOCK_MANIFESTS",
+					rules: [{ scope: "OVERALL", metric: "VMAF_MEAN", gte: 80 }],
+				},
+			}),
+		});
+		expect(t.created).toHaveLength(1);
+		expect(t.created[0]).toMatchObject({
+			params: { watchParentStatus: "FINISHED", watchQueueGeneration: 4 },
+		});
+		expect(t.added).toHaveLength(1);
+	});
+	it.each([
+		true,
+		false,
+	])("throws if a parked gate cannot start (watch=%s)", async (watch) => {
+		const args = {
+			...input,
+			owner: {
+				queueGeneration: watch ? 4 : 0,
+				status: "AWAITING_QC" as const,
+				watch,
+			},
+		};
+		const disabled = setup({ qcVmafEnabled: false });
+		await expect(disabled.trigger(args)).rejects.toThrow("disabled");
+		expect(disabled.created).toEqual([]);
+		const unreadable = setup();
+		vi.mocked(unreadable.prisma.appSetting.findUnique).mockRejectedValueOnce(
+			new Error("DB-private"),
+		);
+		await expect(unreadable.trigger(args)).rejects.toThrow("could not be read");
+		expect(unreadable.created).toEqual([]);
+		const inactive = setup();
+		await expect(
+			createVmafTrigger({ ...inactive, allowNewWork: async () => false })(args),
+		).rejects.toThrow("organization");
+		expect(inactive.created).toEqual([]);
+	});
+	it("checks the ordinary parked owner at generation zero without requiring a Watch payload", async () => {
+		const t = watchSetup();
+		await t.trigger({
+			...input,
+			owner: { queueGeneration: 0, status: "AWAITING_QC", watch: false },
+		});
+		expect(t.lock).toHaveBeenCalledBefore(t.parent);
+		expect(t.parent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({
+					queueGeneration: 0,
+					status: "AWAITING_QC",
+					attemptClaimedAt: null,
+					watchSourceDetached: false,
+					watchedObjects: { none: {} },
+				}),
+			}),
+		);
+		expect(t.created[0]).not.toHaveProperty("params.watchQueueGeneration");
+		expect(t.added).toHaveLength(1);
 	});
 });
 

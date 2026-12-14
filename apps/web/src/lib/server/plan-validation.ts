@@ -1,8 +1,25 @@
 import {
+	type EncodingPlan,
 	loadEnv,
 	type PlanValidationOptions,
 	parseSecretEgressAllowlist,
 } from "@bitovp/core";
+import { watchAzureOutputAccounts } from "@bitovp/db";
+import {
+	bindAzureOutputAccounts,
+	needsAzureAccountCheck,
+} from "../vod-azure-outputs";
+
+/** Resolve before the first validation gate and keep those exact account
+ * names through persistence. Rule checks reuse the same tenant snapshot. */
+export async function resolveAzureDeliveryPlan(
+	prisma: Parameters<typeof watchAzureOutputAccounts>[0],
+	plan: EncodingPlan,
+) {
+	if (!needsAzureAccountCheck(plan)) return { plan, accounts: undefined };
+	const accounts = await watchAzureOutputAccounts(prisma, plan);
+	return { plan: bindAzureOutputAccounts(plan, accounts), accounts };
+}
 
 /**
  * Validation context for server-side plan checks .

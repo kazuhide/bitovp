@@ -35,6 +35,12 @@ import { GET, POST } from "./route";
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const generation = "22222222-2222-4222-8222-222222222222";
+const resourceScopeVersion = "33333333-3333-4333-8333-333333333333";
+const account = {
+	id: accountId,
+	resourceScopeVersion,
+	resourceScopeSince: null,
+};
 const body = { accountId, from: "2024-01-01", to: "2024-01-26" };
 const request = (data: unknown = body) =>
 	new Request("http://test/api/dashboard/usage/backfill", {
@@ -50,9 +56,9 @@ const job = (state: string) => ({
 });
 beforeEach(() => {
 	vi.clearAllMocks();
-	findUnique.mockResolvedValue({ id: accountId });
+	findUnique.mockResolvedValue(account);
 	findMarker.mockResolvedValue({ value: generation });
-	queryRaw.mockResolvedValue([{ id: accountId }]);
+	queryRaw.mockResolvedValue([account]);
 	transaction.mockImplementation((fn) =>
 		fn({
 			$queryRaw: queryRaw,
@@ -74,7 +80,7 @@ describe("statistics backfill route", () => {
 		});
 		expect(add).toHaveBeenCalledWith(
 			"backfill",
-			expect.objectContaining(body),
+			expect.objectContaining({ ...body, resourceScopeVersion }),
 			expect.objectContaining({
 				jobId: expect.stringMatching(
 					new RegExp(`^usage-${accountId}-[0-9a-f-]{36}$`),
@@ -286,6 +292,46 @@ describe("automatic statistics refresh", () => {
 			{ kind: "VOD", sweptThrough: new Date("2026-10-16"), sweptAt: now },
 		]);
 		expect((await POST(request(automatic))).status).toBe(202);
+	});
+	it.each([
+		"active",
+		"failed",
+	])("avoids a stale %s job and prior-account freshness, preserving the existing reread range", async (state) => {
+		const oldScope = "44444444-4444-4444-8444-444444444444";
+		const rotated = {
+			...account,
+			resourceScopeSince: new Date(now.getTime() - 1_000),
+		};
+		queryRaw.mockResolvedValue([rotated]);
+		findUnique.mockResolvedValue(rotated);
+		getJob.mockResolvedValue({
+			...job(state),
+			data: { ...body, automatic: true, resourceScopeVersion: oldScope },
+			finishedOn: now.getTime(),
+		});
+		findCursors.mockResolvedValue(
+			["VOD", "LIVE"].map((kind) => ({
+				kind,
+				sweptThrough: new Date("2026-10-16"),
+				sweptAt: new Date(now.getTime() - 2_000),
+			})),
+		);
+		const status = await GET(
+			new Request(
+				`http://test/api/dashboard/usage/backfill?accountId=${accountId}`,
+			),
+		);
+		expect(await status.json()).toEqual({ job: null });
+		const response = await POST(request(automatic));
+		expect(response.status).toBe(202);
+		const result = await response.json();
+		expect(result.job).not.toHaveProperty("resourceScopeVersion");
+		expect(add.mock.calls[0]?.[1]).toMatchObject({
+			resourceScopeVersion,
+			automatic: true,
+			from: "2026-10-13",
+			to: "2026-10-16",
+		});
 	});
 	it("joins an owned manual job before checking freshness", async () => {
 		getJob.mockResolvedValue(job("active"));

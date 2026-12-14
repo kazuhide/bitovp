@@ -135,10 +135,7 @@ export async function executeMediaTask(input: {
 	if (intentFailure) throw new MediaOperationError(intentFailure);
 	const request = verified.envelope.input;
 	let cuda: CudaTranscriptionRuntime | undefined;
-	if (
-		request.kind === "TRANSCRIBE" &&
-		request.parameters.asrBackend === "cuda"
-	) {
+	if (request.kind !== "TRACK" && request.parameters.asrBackend === "cuda") {
 		cuda = readCudaTranscriptionRuntime();
 		if (
 			!cuda ||

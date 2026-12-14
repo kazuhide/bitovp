@@ -78,6 +78,22 @@ function relativePassiveUrl(value: string): URL | null {
 	return url;
 }
 
+/** Only independent HTTP(S) references can be used without a verified storage
+ * locator. An old absolute console URL is still an internal playback route. */
+export function isPublicLibraryPlaybackUrl(value: string) {
+	try {
+		const url = new URL(value);
+		return (
+			(url.protocol === "https:" || url.protocol === "http:") &&
+			!url.username &&
+			!url.password &&
+			!passiveRequestPath(url.pathname, "GET")
+		);
+	} catch {
+		return false;
+	}
+}
+
 /** Keep catalog classification and one-byte diagnostics on the same exact local media route. */
 export function isLibraryMediaUrl(value: string) {
 	const url = relativePassiveUrl(value);

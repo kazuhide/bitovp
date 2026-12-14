@@ -125,7 +125,9 @@ it("uses the stored verdict and all supplied findings, with only allowlisted lab
 			ruleId,
 		})),
 	];
-	const doc = read(reviewSummary("en", job, rows, null));
+	const doc = read(
+		reviewSummary("en", messagesFor("en").fileQc, job, rows, null),
+	);
 	const text = doc.body.textContent;
 	for (const label of [
 		"Pass with warnings",
@@ -160,6 +162,7 @@ it("separates Japanese local timing checks, omits unflagged cues and never expos
 	const doc = read(
 		reviewSummary(
 			"ja",
+			messagesFor("ja").fileQc,
 			{ ...job, direction: "INTAKE", verdict: "FAIL" },
 			[finding],
 			track,
@@ -197,7 +200,9 @@ it("exports applied reading limits and combined reasons exactly once, without su
 	);
 	if (!result) throw new Error("No measurements");
 	for (const lang of ["en", "ja"] as const) {
-		const doc = read(reviewSummary(lang, job, [], result));
+		const doc = read(
+			reviewSummary(lang, messagesFor(lang).fileQc, job, [], result),
+		);
 		const m = messagesFor(lang).fileQc.reading;
 		expect(doc.body.textContent).toContain(m.summary);
 		expect(doc.body.textContent).toContain(m.basis);
@@ -225,7 +230,7 @@ it("leaves missing metadata unknown and does not check overruns without a durati
 		signalSummary: null,
 	};
 	const doc = read(
-		reviewSummary("en", unknown, [], {
+		reviewSummary("en", messagesFor("en").fileQc, unknown, [], {
 			...track,
 			durationMs: null,
 			digest: privateData,
@@ -244,14 +249,20 @@ it("leaves missing metadata unknown and does not check overruns without a durati
 
 it("shows the track count and zero flags without inventing a digest or listing cue details", () => {
 	const doc = read(
-		reviewSummary("en", { ...job, signalSummary: null }, [], {
-			...track,
-			durationMs: 5000,
-			digest: null,
-			format: "SRT",
-			cues: cues.slice(0, 1),
-			flagged: [],
-		}),
+		reviewSummary(
+			"en",
+			messagesFor("en").fileQc,
+			{ ...job, signalSummary: null },
+			[],
+			{
+				...track,
+				durationMs: 5000,
+				digest: null,
+				format: "SRT",
+				cues: cues.slice(0, 1),
+				flagged: [],
+			},
+		),
 	);
 	expect(doc.body.textContent).toContain("00:00:05.000");
 	expect(doc.body.textContent).toContain(
@@ -275,7 +286,7 @@ it("downloads HTML with a fixed filename and releases the blob URL", () => {
 	vi.useFakeTimers();
 	vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: revoke });
 	try {
-		downloadReviewSummary("en", job, [], null);
+		downloadReviewSummary("en", messagesFor("en").fileQc, job, [], null);
 		expect(create).toHaveBeenCalledWith(
 			expect.objectContaining({ type: "text/html;charset=utf-8" }),
 		);

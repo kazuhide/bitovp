@@ -91,7 +91,7 @@ export async function GET(
 			ctx,
 			target.credentialId,
 			undefined,
-			{ readTimeoutMs: 15000 },
+			{ readTimeoutMs: 15000, expectedAccountName: target.expectedAccountName },
 		);
 		if (!browser) return finish(jsonError(404, "Media unavailable"));
 		let identity: ObjectIdentity;
@@ -120,6 +120,7 @@ export async function GET(
 				credentialId: target.credentialId,
 				bucket: target.bucket,
 				key: target.path,
+				expectedAccountName: target.expectedAccountName,
 				size: identity.size,
 				expect: identity,
 				contentType: libraryFileContentType(target.kind),

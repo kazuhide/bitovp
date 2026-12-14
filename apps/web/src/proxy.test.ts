@@ -7,6 +7,7 @@ import {
 	SESSION_COOKIE,
 	signSession,
 } from "@/lib/auth/session";
+import { allowSafariComparisonFrame } from "../../../tests/browser/safari-qc-policy";
 
 /**
  * WP-G G-1: the persisted public-ingress hostname joins the allowlist, read
@@ -812,3 +813,102 @@ function noneMode(): string {
 		SECRET,
 	);
 }
+
+describe("console document policy", () => {
+	it.each([
+		"/login",
+		"/setup",
+		"/change-password",
+		"/vod/jobs",
+		"/settings",
+	])("binds one fresh nonce to the renderer and the %s document", async (path) => {
+		vi.stubEnv("AUTH_MODE", "none");
+		const get = () =>
+			proxy(
+				request(
+					{
+						host: "localhost:3100",
+						"content-security-policy": "default-src 'none'",
+						"content-security-policy-report-only": "default-src 'none'",
+						"x-nonce": "discard",
+					},
+					`https://localhost:3100${path}`,
+					"GET",
+				),
+			);
+		const response = await get();
+		const policy = response.headers.get("content-security-policy");
+		expect(policy).toMatch(
+			/script-src 'nonce-[a-zA-Z0-9+/]{24}' 'strict-dynamic';/,
+		);
+		expect(policy).not.toContain("unsafe-eval");
+		expect(policy).toContain("script-src-attr 'none'");
+		expect(policy).toContain("frame-ancestors 'none'");
+		expect(policy).toContain("form-action 'self'");
+		expect(
+			response.headers.get("x-middleware-request-content-security-policy"),
+		).toBe(policy);
+		expect(
+			response.headers.get(
+				"x-middleware-request-content-security-policy-report-only",
+			),
+		).toBeNull();
+		expect(response.headers.get("x-middleware-request-x-nonce")).toBeNull();
+		expect((await get()).headers.get("content-security-policy")).not.toBe(
+			policy,
+		);
+		if (path === "/vod/jobs" || path === "/settings") {
+			expect(policy).toContain("connect-src 'self' blob: https:;");
+			expect(policy).toContain("media-src 'self' blob: https:;");
+			expect(policy).toContain("worker-src 'self' blob:;");
+			expect(policy).toContain("frame-src 'self';");
+		} else {
+			expect(policy).toContain("connect-src 'self';");
+			expect(policy).not.toContain("media-src");
+		}
+	});
+
+	it.each([
+		"vmaf",
+		"cambi",
+	])("limits the same-origin frame exception to the copied Safari %s fixture", async (fixture) => {
+		vi.stubEnv("AUTH_MODE", "none");
+		const response = await proxy(
+			request(
+				{ host: "localhost:3100" },
+				`http://localhost:3100/qc/compare?fixture=${fixture}`,
+				"GET",
+			),
+		);
+		const policy = response.headers.get("content-security-policy");
+		if (!policy) throw new Error("Comparison policy unavailable");
+		expect(policy).toContain("frame-ancestors 'none'");
+		const headers = {
+			"content-security-policy": policy,
+			"x-frame-options": "DENY",
+		};
+		allowSafariComparisonFrame(headers);
+		expect(headers["x-frame-options"]).toBe("SAMEORIGIN");
+		expect(headers["content-security-policy"]).toBe(
+			policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+		);
+		expect(response.headers.get("content-security-policy")).toBe(policy);
+	});
+
+	it("preserves API-owned policies", async () => {
+		const response = await proxy(
+			request(
+				{
+					host: "localhost:3100",
+					"content-security-policy": "default-src 'self'",
+				},
+				"http://localhost:3100/api/health",
+				"GET",
+			),
+		);
+		expect(response.headers.get("content-security-policy")).toBeNull();
+		expect(
+			response.headers.get("x-middleware-request-content-security-policy"),
+		).toBeNull();
+	});
+});

@@ -34,10 +34,11 @@ export const GROUPS = [
 		directory: "packages/db",
 		files: {
 			"src/runtime-role.integration.test.ts": 1,
-			"src/notifications.integration.test.ts": 2,
+			"src/notifications.integration.test.ts": 3,
 			"src/tenant-db.integration.test.ts": 10,
-			"src/file-qc.integration.test.ts": 36,
+			"src/file-qc.integration.test.ts": 37,
 			"src/tenant-legacy-migration.integration.test.ts": 1,
+			"src/watch-queue-migration.integration.test.ts": 10,
 			"src/create-request.integration.test.ts": 7,
 			"src/transaction-options.integration.test.ts": 6,
 			"src/live-run-step-log.integration.test.ts": 5,
@@ -56,8 +57,8 @@ export const GROUPS = [
 			"src/lib/server/encoding-resources/removal.integration.test.ts": 212,
 			"src/lib/server/native-account-journal.integration.test.ts": 8,
 			"src/app/api/encoding-native/codecs/route.integration.test.ts": 21,
-			"src/lib/server/create-request.integration.test.ts": 3,
-			"src/app/api/webhooks/watch-folders/s3-watch.integration.test.ts": 4,
+			"src/lib/server/create-request.integration.test.ts": 4,
+			"src/app/api/webhooks/watch-folders/s3-watch.integration.test.ts": 7,
 			"src/app/api/feeder-sessions/route.integration.test.ts": 2,
 			"src/lib/server/vod-input-previews.integration.test.ts": 11,
 			"src/lib/server/vod-input-favorites.integration.test.ts": 6,
@@ -71,7 +72,7 @@ export const GROUPS = [
 			"src/lib/server/library-media-tasks.integration.test.ts": 5,
 			"src/lib/server/library-media-tasks-generation.integration.test.ts": 2,
 			"src/lib/server/library-scene-search.integration.test.ts": 7,
-			"src/lib/server/job-evidence-retention.integration.test.ts": 7,
+			"src/lib/server/job-evidence-retention.integration.test.ts": 8,
 			"src/lib/server/selected-reset-editing.integration.test.ts": 3,
 		},
 	},
@@ -84,7 +85,7 @@ export const GROUPS = [
 			"src/alerts/engine-locking.integration.test.ts": 3,
 			"src/live/poll-transition-locking.integration.test.ts": 11,
 			"src/live/owned-transition-locking.integration.test.ts": 251,
-			"src/watch/sweep.capacity.integration.test.ts": 16,
+			"src/watch/sweep.capacity.integration.test.ts": 35,
 			"src/library-editing/derivatives.integration.test.ts": 8,
 			"src/library-editing/media-task-sweep.integration.test.ts": 5,
 			"src/library-editing/generation.integration.test.ts": 9,
@@ -93,6 +94,8 @@ export const GROUPS = [
 			"src/library-editing/dialogue-source.integration.test.ts": 2,
 			"src/vod-input-preview/preparation.integration.test.ts": 1,
 			"src/operation-analytics/retention.integration.test.ts": 1,
+			"src/history-retention.integration.test.ts": 2,
+			"src/usage/statistics-scope.integration.test.ts": 2,
 		},
 	},
 ];
@@ -430,7 +433,12 @@ export async function runIntegrationTests(
 						"vitest",
 						"run",
 						...Object.keys(group.files),
-						"--maxWorkers=2",
+						// Web reset tests run SERIALIZABLE scans across shared tables.
+						// Another file writing a different tenant can still abort a
+						// reset at commit. Keep concurrency within each race test.
+						group.workspace === "@bitovp/web"
+							? "--maxWorkers=1"
+							: "--maxWorkers=2",
 						// The console reporter includes errors from nested suite hooks.
 						"--reporter=default",
 						"--reporter=json",

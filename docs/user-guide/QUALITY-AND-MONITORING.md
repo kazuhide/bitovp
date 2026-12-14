@@ -214,6 +214,19 @@ conditions, and references. HDR PQ, HLG and SDR appear in separate panels.
 
 For playback without QC reports, use [Compare outputs in VOD Jobs](VOD.md#packaging-and-playback).
 
+### Retaining reports during delivery
+
+An automatic report can finish before the encoding job publishes its
+manifests. You can compare a completed report during this interval.
+Deletion and report-only resets keep the current automatic report while
+the job is queued, running, awaiting QC or available for retry after a
+failure. A failed gate may need that report for a measurement retry or
+an explicit delivery override.
+
+Wait for active measurements to finish before removing their encoding
+job. If you no longer need to recover a failed job, deleting that job
+also removes its local reports. Bulk deletion skips protected rows.
+
 ### Manual HDR measurement
 
 In **Measure an existing job**, choose an HDR model for an eligible finished

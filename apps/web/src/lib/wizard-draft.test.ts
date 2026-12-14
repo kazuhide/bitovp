@@ -3692,3 +3692,44 @@ it("restores an authored MP3 channel layout from the normal VOD audio file draft
 		mergeWizardDraft(DEFAULT_WIZARD_STATE, draft.value, "vod").audioFile,
 	).toEqual(state.audioFile);
 });
+
+it("retains public Azure output pins in VOD drafts and restores legacy pins by credential rather than row", () => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		output: {
+			...DEFAULT_WIZARD_STATE.output,
+			kind: "AZURE",
+			credentialId: "11111111-1111-4111-8111-111111111111",
+			expectedAccountName: "primary",
+		},
+		additionalOutputs: ["second", "third"].map((account, index) => ({
+			kind: "AZURE",
+			credentialId: `22222222-2222-4222-8222-22222222222${index}`,
+			bucket: "same",
+			name: account,
+			expectedAccountName: account,
+		})),
+	};
+	writeWizardDraft("azure", "vod", base, 3);
+	const saved = readWizardDraft("azure", "vod");
+	if (!saved) throw new Error("Missing draft");
+	const restored = restoreVodWizardDraft(DEFAULT_WIZARD_STATE, saved);
+	expect(restored.output.expectedAccountName).toBe("primary");
+	expect(
+		restored.additionalOutputs.map((output) => output.expectedAccountName),
+	).toEqual(["second", "third"]);
+	const old = JSON.parse(localStorage.getItem("azure") ?? "null");
+	delete old.value.output.expectedAccountName;
+	old.value.additionalOutputs.reverse();
+	for (const row of old.value.additionalOutputs) delete row.expectedAccountName;
+	old.value.additionalOutputs[1].credentialId =
+		"33333333-3333-4333-8333-333333333333";
+	localStorage.setItem("azure", JSON.stringify(old));
+	const legacy = readWizardDraft("azure", "vod");
+	if (!legacy) throw new Error("Missing legacy draft");
+	const loaded = restoreVodWizardDraft(base, legacy);
+	expect(loaded.output.expectedAccountName).toBe("primary");
+	expect(
+		loaded.additionalOutputs.map((output) => output.expectedAccountName),
+	).toEqual(["third", undefined]);
+});

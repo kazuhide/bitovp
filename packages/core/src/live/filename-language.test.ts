@@ -2,11 +2,13 @@ import { posix } from "node:path";
 import { expect, it } from "vitest";
 import {
 	createFilenameMatcher,
+	createPerTitleKeyMatcher,
 	filenameLanguagesOverlap,
 	literalFilenameLanguage,
 	outputFilenameLanguage,
 	outputFilenamePattern,
 	outputFilenamePatternsOverlap,
+	qcOutputFilenameLanguage,
 } from "./filename-language";
 
 it.each([
@@ -180,6 +182,50 @@ it.each([
 	expect(outputFilenamePatternsOverlap(other, video, false)).toBe(overlaps);
 });
 
+it("admits the same opaque identifiers and decimal fields in QC lookup and overlap checks", () => {
+	const literal = { policyTokens: false, randomTokens: false };
+	const templates = [
+		"{uuid}",
+		"v{uuid}",
+		"{bitrate}",
+		"{height}/{bitrate}",
+		"{height}p_{bitrate}_{uuid}",
+		"{uuid}/{uuid}",
+		"movie{cut}/{uuid}",
+	];
+	const actual = [
+		"200000",
+		"id",
+		"v200000",
+		"360/200000",
+		"360p_200000_short",
+		"x-1/y-2",
+		"movie{cut}/id",
+		"a/b/c",
+		"80000000-0000-4000-a000-000000000006",
+	];
+	for (const template of templates) {
+		const directory = `media/${template}/qc`;
+		const matches = createPerTitleKeyMatcher(`${directory}/vpt.mp4`);
+		const writer = qcOutputFilenameLanguage(directory, "vpt.mp4", {
+			...literal,
+			perTitleDirectoryTokens: true,
+		});
+		for (const result of actual) {
+			const key = `media/${result}/qc/vpt.mp4`;
+			const object = literalFilenameLanguage(key);
+			expect(
+				filenameLanguagesOverlap(writer, object),
+				`${template} / ${result}`,
+			).toBe(matches(key) === "MATCH");
+			expect(
+				filenameLanguagesOverlap(object, writer),
+				`${result} / ${template}`,
+			).toBe(matches(key) === "MATCH");
+		}
+	}
+});
+
 it("never proves disjoint keys for concrete shared result and segment assignments", () => {
 	const files = [
 		["media/{bitrate}/400000", "seg_%number%.ts"],
@@ -267,8 +313,161 @@ it("never proves disjoint keys for concrete shared result and segment assignment
 					expect(outputFilenamePatternsOverlap(a, b, false)).toBe(true);
 					if (leftResult === rightResult)
 						expect(outputFilenamePatternsOverlap(a, b, true)).toBe(true);
+					else
+						expect(
+							outputFilenamePatternsOverlap(
+								{ ...a, perTitleTemplate: "first" },
+								{ ...b, perTitleTemplate: "second" },
+								false,
+							),
+						).toBe(true);
 				}
 			}
 		}
 	}
+});
+
+it.each([
+	["{height}/{bitrate}/{height}", "360/200000/720", false],
+	["{height}/{bitrate}/{height}", "360/200000/360", true],
+	["{uuid}/{uuid}", "a-1/b-2", false],
+	["{uuid}/{uuid}", "a-1/a-1", true],
+	["movie{cut}/{width}/{width}", "movie{cut}/0640/640", false],
+	["{bitrate}-{bitrate}", "200000-100000", false],
+	["{height}{width}{height}", "12312", true],
+	["{height}{width}{height}", "12314", false],
+] as const)("binds repeated QC result fields in %s against %s", (template, value, expected) => {
+	const folder = `analysis/${template}/qc`;
+	const matches = createPerTitleKeyMatcher(`${folder}/pt.mp4`);
+	const key = `analysis/${value}/qc/pt.mp4`;
+	expect(matches(key)).toBe(expected ? "MATCH" : "NO_MATCH");
+	const writer = qcOutputFilenameLanguage(folder, "pt.mp4", {
+		policyTokens: false,
+		randomTokens: false,
+		perTitleDirectoryTokens: true,
+	});
+	const literal = literalFilenameLanguage(key);
+	expect(filenameLanguagesOverlap(writer, literal)).toBe(expected);
+	expect(filenameLanguagesOverlap(literal, writer)).toBe(expected);
+});
+
+it("keeps token-shaped literal filenames outside the directory bindings", () => {
+	const writer = qcOutputFilenameLanguage("{height}/{height}", "{height}.mov", {
+		policyTokens: false,
+		randomTokens: false,
+		perTitleDirectoryTokens: true,
+	});
+	expect(
+		filenameLanguagesOverlap(
+			writer,
+			literalFilenameLanguage("360/360/{height}.mov"),
+		),
+	).toBe(true);
+	expect(
+		filenameLanguagesOverlap(
+			writer,
+			literalFilenameLanguage("360/720/{height}.mov"),
+		),
+	).toBe(false);
+});
+
+it("withholds evidence and retains collision protection on ambiguous paths that exhaust the budget", () => {
+	const folder = "{height}{width}{bitrate}{height}";
+	const key = `${"1".repeat(800)}2/pt.mp4`;
+	expect(createPerTitleKeyMatcher(`${folder}/pt.mp4`)(key)).toBe("UNVERIFIED");
+	const writer = qcOutputFilenameLanguage(folder, "pt.mp4", {
+		policyTokens: false,
+		randomTokens: false,
+		perTitleDirectoryTokens: true,
+	});
+	expect(filenameLanguagesOverlap(writer, literalFilenameLanguage(key))).toBe(
+		true,
+	);
+});
+
+const thumbnail = {
+	policyTokens: true,
+	randomTokens: false,
+	thumbnailPosition: true,
+};
+
+it.each([
+	["%number%", "3", true],
+	["%number%", "3_0", true],
+	["%number%", "25_5", true],
+	["%number%", "0_005", true],
+	["%number%", "_5", false],
+	["%number%", "5_", false],
+	["%number%", "3__0", false],
+	["%number%", "3_0_0", false],
+	["%number%", "25.5", false],
+	["%number%", "-25_5", false],
+	["%number%", "1_0\n", false],
+	["%number%_%number%", "3_0_3_0", true],
+	["%number%_%number%", "3_0_3_1", false],
+	["%number%_%number%", "3__3_", false],
+	["%number%/%number%", "25_5/25_5", true],
+	["%number%/%number%", "25_5/25_50", false],
+	["%number%%number%", "3_03_0", true],
+	["%number%%number%", "3_03_1", false],
+	["%provider%/%number%/%number%", "x/25_5/25_5", true],
+	["%provider%/%number%/%number%", "x/25_5/25_6", false],
+] as const)("binds thumbnail positions in %s to %s for evidence and literal overlap", (pattern, filename, accepted) => {
+	expect(createFilenameMatcher(pattern, thumbnail)(filename)).toBe(
+		accepted ? "MATCH" : "NO_MATCH",
+	);
+	const literal = literalFilenameLanguage(`snap/${filename}`);
+	const options = { bindRepeatedNumber: true };
+	for (const language of [
+		outputFilenameLanguage("snap", pattern, thumbnail),
+		qcOutputFilenameLanguage("snap", pattern, thumbnail),
+	]) {
+		expect(filenameLanguagesOverlap(language, literal, options)).toBe(accepted);
+		expect(filenameLanguagesOverlap(literal, language, options)).toBe(accepted);
+	}
+});
+
+it("keeps segment, sprite, and literal directory grammar independent of thumbnail positions", () => {
+	const ordinary = { policyTokens: true, randomTokens: false };
+	const literal = { ...thumbnail, policyTokens: false };
+	expect(
+		createFilenameMatcher("still_%number%.jpg", ordinary)("still_3_0.jpg"),
+	).toBe("NO_MATCH");
+	expect(createFilenameMatcher("%number%", literal)("3_0")).toBe("NO_MATCH");
+	expect(createFilenameMatcher("%number%", literal)("%number%")).toBe("MATCH");
+	const image = outputFilenamePattern(
+		"snap/%number%",
+		"still_%number%.jpg",
+		thumbnail,
+	);
+	const variable = outputFilenamePattern(
+		"snap/%number%",
+		"still_3_%number%.jpg",
+		ordinary,
+	);
+	expect(outputFilenamePatternsOverlap(image, variable, false)).toBe(true);
+	expect(outputFilenamePatternsOverlap(variable, image, false)).toBe(true);
+	expect(
+		outputFilenamePatternsOverlap(
+			image,
+			outputFilenamePattern("snap/3_0", "still_3_0.jpg", literal),
+			false,
+		),
+	).toBe(false);
+});
+
+it("withholds evidence and keeps overlap protection when a thumbnail exceeds the state or membership budget", () => {
+	const pattern = "%number%".repeat(700);
+	const key = "3_0".repeat(700);
+	expect(createFilenameMatcher(pattern, thumbnail)(key)).toBe("UNVERIFIED");
+	expect(
+		filenameLanguagesOverlap(
+			outputFilenameLanguage("snap", pattern, thumbnail),
+			literalFilenameLanguage("snap/3_0"),
+		),
+	).toBe(true);
+	const repeated = `${"%provider%".repeat(110)}_%number%/%number%`;
+	expect(
+		createFilenameMatcher(repeated, thumbnail)(`${"a".repeat(740)}_3_0/3_0`),
+	).toBe("UNVERIFIED");
 });

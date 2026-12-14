@@ -162,8 +162,12 @@ export function createAzureBrowser(
 		},
 
 		async listObjects(input: ListObjectsInput): Promise<ListObjectsResult> {
+			input.signal?.throwIfAborted();
 			const container = service.getContainerClient(input.bucket);
-			const listOptions = { prefix: input.prefix };
+			const listOptions = {
+				prefix: input.prefix,
+				...(input.signal ? { abortSignal: input.signal } : {}),
+			};
 			const pageSettings = {
 				// An EMPTY-STRING continuation token makes the SDK's paging
 				// generator yield nothing at all (it only starts when the marker is

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { messagesFor } from "@/lib/i18n/messages";
 import { SESSION_QUERY_KEY } from "./auth/use-session";
 import { useCreationSubmission } from "./creation-submission-hook";
 import { LocaleProvider } from "./i18n/context";
@@ -22,7 +23,9 @@ vi.mock("./auth/use-session", async (original) => ({
 let client: QueryClient;
 const wrapper = ({ children }: { children: ReactNode }) => (
 	<QueryClientProvider client={client}>
-		<LocaleProvider locale="en">{children}</LocaleProvider>
+		<LocaleProvider locale="en" messages={messagesFor("en")}>
+			{children}
+		</LocaleProvider>
 	</QueryClientProvider>
 );
 const trusted = () => ({

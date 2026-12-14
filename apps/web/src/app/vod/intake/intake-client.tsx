@@ -4,14 +4,27 @@ import { MAX_WORK_ORDER_BYTES } from "@bitovp/core/work-order";
 import { useQuery } from "@tanstack/react-query";
 import { FileUp } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useRef, useState } from "react";
+import {
+	type FormEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { creationErrorCode } from "@/lib/creation-submission-contract";
 import { useVerifiedCreationScope } from "@/lib/creation-submission-scope";
 import { useT } from "@/lib/i18n/context";
-import { openWorkOrderBatch, workOrderRowKey } from "./batch-receipts";
+import {
+	observeWorkOrderSettlements,
+	openWorkOrderBatch,
+	reportWorkOrderRevocation,
+	suspendWorkOrderMemory,
+	type WorkOrderMemory,
+	workOrderRowKey,
+} from "./batch-receipts";
 import {
 	WORK_ORDER_ENDPOINT,
 	WORK_ORDER_PREVIEW_CHANGED,
@@ -23,8 +36,9 @@ import {
 	type WorkOrderReceipt,
 	type WorkOrderReviewedBatch,
 	workOrderCanQueue,
+	workOrderQueueMode,
 } from "./contract";
-import { type IntakeCopy, intakeCopy } from "./copy";
+import type { IntakeCopy } from "./copy";
 import { IntakeResults } from "./estimate-view";
 
 type ActiveReview = WorkOrderReviewedBatch & {
@@ -39,8 +53,13 @@ function formatError(error: unknown, copy: IntakeCopy) {
 		code?: string;
 		row?: number;
 		field?: string;
+		errors?: unknown;
 	} | null;
-	if (details?.code === WORK_ORDER_PREVIEW_CHANGED) return copy.previewChanged;
+	if (details?.code === WORK_ORDER_PREVIEW_CHANGED)
+		return Array.isArray(details.errors) &&
+			details.errors.includes("AZURE_OUTPUT_ACCOUNT_CHANGED")
+			? copy.security.AZURE_OUTPUT_ACCOUNT_CHANGED
+			: copy.previewChanged;
 	if (details?.code === WORK_ORDER_RECEIPT_PENDING) return copy.receiptPending;
 	if (details?.code === WORK_ORDER_RECEIPT_STORAGE) return copy.receiptStorage;
 	const cause =
@@ -51,14 +70,15 @@ function formatError(error: unknown, copy: IntakeCopy) {
 	return subject ? `${cause} (${subject})` : cause;
 }
 
-export function IntakeClient() {
-	const { locale } = useT();
-	const copy = intakeCopy(locale);
+export function IntakeClient({ copy }: { copy: IntakeCopy }) {
+	const { locale, t } = useT();
 	const templates = useQuery({
 		queryKey: ["presets", "FULL_PLAN", "work-order-picker"],
 		queryFn: () => apiFetch<{ id: string; name: string }[]>("/api/presets"),
 	});
-	const { scopeKey, authorize } = useVerifiedCreationScope(...submissionScope);
+	const { scopeKey, authorize, session } = useVerifiedCreationScope(
+		...submissionScope,
+	);
 	const [format, setFormat] =
 		useState<WorkOrderPreviewRequest["format"]>("XML");
 	const [text, setText] = useState("");
@@ -82,10 +102,55 @@ export function IntakeClient() {
 	const [error, setError] = useState<string>();
 	const currentReview = useRef<ActiveReview | undefined>(undefined);
 	const currentReceipts = useRef(receipts);
+	const memory = useRef<WorkOrderMemory>(new Map());
+	const reviewScope = useRef<string | null>(null);
+	const refreshInspection = useRef<(() => void) | undefined>(undefined);
 	const revision = useRef(0);
 	const fileRead = useRef<number | undefined>(undefined);
 	const inFlight = useRef(false);
 	const disabled = working !== undefined;
+
+	const revokeInspection = useCallback((error?: ApiError) => {
+		revision.current++;
+		currentReview.current = undefined;
+		refreshInspection.current = undefined;
+		reviewScope.current = null;
+		suspendWorkOrderMemory(memory.current);
+		inFlight.current = false;
+		setWorking(undefined);
+		setReviewed(undefined);
+		currentReceipts.current = new Map();
+		setReceipts(currentReceipts.current);
+		setRecoveredJobs([]);
+		setError(error?.message);
+	}, []);
+
+	useEffect(() => {
+		const batches = memory.current;
+		const unsubscribe = observeWorkOrderSettlements(batches, {
+			refresh: () => refreshInspection.current?.(),
+			revoke(scope, error) {
+				if (scope === reviewScope.current) revokeInspection(error);
+			},
+		});
+		function leavePage() {
+			// BFCache can suspend a page without unmounting React. A request
+			// already sent may finish, but its response cannot authorize another.
+			revokeInspection();
+			fileRead.current = undefined;
+			setReadingFile(false);
+		}
+		window.addEventListener("pagehide", leavePage);
+		return () => {
+			window.removeEventListener("pagehide", leavePage);
+			currentReview.current = undefined;
+			refreshInspection.current = undefined;
+			fileRead.current = undefined;
+			revision.current++;
+			unsubscribe();
+			batches.clear();
+		};
+	}, [revokeInspection]);
 
 	function showReceipts(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		currentReceipts.current = entries;
@@ -95,7 +160,7 @@ export function IntakeClient() {
 	function showReceipt(rowKey: string, entry: WorkOrderReceipt) {
 		const next = new Map(currentReceipts.current);
 		next.set(rowKey, entry);
-		showReceipts(next);
+		showReceipts(currentReview.current?.batch.reconcile(next) ?? next);
 	}
 
 	function cancelFileRead() {
@@ -104,6 +169,7 @@ export function IntakeClient() {
 	}
 
 	function clearPreview() {
+		refreshInspection.current = undefined;
 		revision.current++;
 		currentReview.current = undefined;
 		setReviewed(undefined);
@@ -167,6 +233,7 @@ export function IntakeClient() {
 		inFlight.current = true;
 		setWorking("preview");
 		clearPreview();
+		reviewScope.current = scopeKey;
 		const generation = revision.current;
 		const input = {
 			format,
@@ -176,29 +243,55 @@ export function IntakeClient() {
 			aisaSelection: selection,
 		};
 		try {
-			const { identity, headers, beforeSend } = authorize();
+			const { identity, headers, beforeSend: verifySession } = authorize();
+			const beforeSend = () => {
+				if (generation !== revision.current) throw new Error("Review closed");
+				try {
+					verifySession();
+				} catch (error) {
+					revokeInspection(error instanceof ApiError ? error : undefined);
+					throw error;
+				}
+			};
 			const batch = await openWorkOrderBatch(input, {
 				scope: [...identity, ...submissionScope],
 				headers,
+				memory: memory.current,
+				onKnownJobs: setRecoveredJobs,
+				onInspect: (refresh) => {
+					refreshInspection.current = refresh;
+				},
 				beforeSend,
 			});
 			if (generation !== revision.current) return;
 			const recovered = await batch.recover();
 			if (generation !== revision.current) return;
-			showReceipts(recovered);
-			setRecoveredJobs(
-				Array.from(recovered.values()).flatMap((entry) =>
-					entry.status === "accepted" ? [entry.resourceId] : [],
-				),
-			);
+			const refresh = () => {
+				try {
+					beforeSend();
+				} catch {
+					return false;
+				}
+				const latest = batch.reconcile(currentReceipts.current);
+				showReceipts(latest);
+				setRecoveredJobs(
+					Array.from(latest.values()).flatMap((entry) =>
+						"resourceId" in entry && entry.resourceId ? [entry.resourceId] : [],
+					),
+				);
+				return true;
+			};
+			currentReceipts.current = recovered;
+			refreshInspection.current = refresh;
+			if (!refresh()) return;
 			const request = {
 				...input,
 				seed: batch.seed,
 				pricing: { ...pricing, contractUsdPerBillableMinute: enteredRate },
 			};
-			beforeSend();
 			const result = await apiFetch<WorkOrderPreview>(WORK_ORDER_ENDPOINT, {
 				method: "POST",
+				headers,
 				body: JSON.stringify(request),
 			});
 			const rowDigests = new Map(
@@ -209,54 +302,104 @@ export function IntakeClient() {
 					),
 				),
 			);
-			if (generation !== revision.current) return;
+			if (!refresh()) return;
 			const next = { batch, request, result, rowDigests };
 			currentReview.current = next;
 			setReviewed(next);
 		} catch (error) {
-			if (generation === revision.current) setError(formatError(error, copy));
+			if (reportWorkOrderRevocation(scopeKey, error)) return;
+			if (generation !== revision.current) return;
+			setError(formatError(error, copy));
 		} finally {
-			inFlight.current = false;
-			setWorking(undefined);
+			if (generation === revision.current) {
+				inFlight.current = false;
+				setWorking(undefined);
+			}
 		}
 	}
 
-	async function queue(row: WorkOrderPreviewRow) {
-		const digest = row.launchDigest;
-		const intentDigest = reviewed?.rowDigests.get(row.id);
+	async function queue(rows: WorkOrderPreviewRow[]) {
 		if (
 			!scopeKey ||
 			!reviewed ||
 			reviewed !== currentReview.current ||
-			!digest ||
-			!intentDigest ||
 			inFlight.current ||
-			fileRead.current !== undefined ||
-			!workOrderCanQueue(digest, currentReceipts.current.get(intentDigest))
+			fileRead.current !== undefined
 		)
 			return;
 		const { batch, request } = reviewed;
+		const generation = revision.current;
 		inFlight.current = true;
-		setWorking(row.id);
 		setError(undefined);
 		try {
-			const result = await batch.submit(request, row.id, digest);
-			showReceipt(intentDigest, { status: "accepted", resourceId: result.id });
-		} catch (error) {
-			const code = creationErrorCode(error);
-			if (code === WORK_ORDER_PREVIEW_CHANGED)
-				showReceipt(intentDigest, { status: "stale" });
-			else if (
-				code === "CREATE_REQUEST_CONFLICT" ||
-				code === WORK_ORDER_RECEIPT_PENDING
-			)
-				showReceipt(intentDigest, { status: "quarantined" });
-			else if (code === "CREATE_REQUEST_GONE")
-				showReceipt(intentDigest, { status: "gone" });
-			setError(formatError(error, copy));
+			// Only one paid launch at a time. Stop on a changed review, identity or
+			// uncertain response so the operator can inspect partial acceptance.
+			for (const row of rows) {
+				const digest = row.launchDigest;
+				const key = reviewed.rowDigests.get(row.id);
+				if (
+					!digest ||
+					!key ||
+					row.errors.length ||
+					currentReview.current !== reviewed ||
+					!workOrderCanQueue(
+						digest,
+						currentReceipts.current.get(key),
+						workOrderQueueMode(currentReceipts.current),
+					)
+				)
+					return;
+				setWorking(row.id);
+				try {
+					const receipt = await batch.submit(request, row.id, digest);
+					if (generation !== revision.current) return;
+					showReceipt(key, receipt);
+					if (receipt.status === "failed")
+						setError(`${row.id} · ${copy.queueFailed} (${receipt.jobStatus})`);
+					if (receipt.status !== "accepted") return;
+				} catch (error) {
+					if (reportWorkOrderRevocation(scopeKey, error)) return;
+					if (generation !== revision.current) return;
+					const code = creationErrorCode(error);
+					if (
+						code === WORK_ORDER_PREVIEW_CHANGED &&
+						error instanceof ApiError &&
+						error.status === 409
+					) {
+						// A rejected retry does not settle the original attempt.
+						showReceipt(key, {
+							status: currentReceipts.current.has(key)
+								? "quarantined"
+								: "stale",
+						});
+					} else if (
+						code === "CREATE_REQUEST_CONFLICT" ||
+						code === WORK_ORDER_RECEIPT_PENDING ||
+						code === WORK_ORDER_RECEIPT_STORAGE
+					)
+						// A storage failure cannot establish whether the launch
+						// reached the server. A fresh preview must reconcile it.
+						showReceipt(key, { status: "quarantined" });
+					else if (
+						code === "CREATE_REQUEST_GONE" &&
+						error instanceof ApiError &&
+						error.status === 410
+					)
+						showReceipt(key, { status: "gone" });
+					else showReceipt(key, { status: "pending", requestSha256: digest });
+					setError(
+						rows.length > 1
+							? `${row.id} · ${formatError(error, copy)}`
+							: formatError(error, copy),
+					);
+					return;
+				}
+			}
 		} finally {
-			inFlight.current = false;
-			setWorking(undefined);
+			if (generation === revision.current) {
+				inFlight.current = false;
+				setWorking(undefined);
+			}
 		}
 	}
 
@@ -269,7 +412,9 @@ export function IntakeClient() {
 				>
 					{copy.back}
 				</Link>
-				<h1 className="font-semibold text-2xl text-zinc-50">{copy.title}</h1>
+				<h1 className="font-semibold text-2xl text-zinc-50">
+					{t("jobs.importWorkOrders")}
+				</h1>
 			</header>
 			<form onSubmit={preview}>
 				<fieldset disabled={disabled} className="space-y-5">
@@ -517,7 +662,7 @@ export function IntakeClient() {
 					{error}
 				</p>
 			)}
-			{!reviewed && recoveredJobs.length > 0 && (
+			{scopeKey && !reviewed && recoveredJobs.length > 0 && (
 				<ul className="space-y-1 text-sm" aria-label={copy.recovered}>
 					{recoveredJobs.map((id) => (
 						<li key={id}>
@@ -532,7 +677,7 @@ export function IntakeClient() {
 				</ul>
 			)}
 
-			{reviewed && (
+			{reviewed && (scopeKey || session.isFetching) && (
 				<IntakeResults
 					copy={copy}
 					locale={locale}

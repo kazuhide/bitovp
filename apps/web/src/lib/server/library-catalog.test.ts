@@ -60,7 +60,10 @@ it.each([
 		expect(catalogPreview([{ kind, url: invalid }], null)).toBeUndefined();
 });
 
-function catalogDatabase(items: Record<string, unknown>[]) {
+function catalogDatabase(
+	items: Record<string, unknown>[],
+	credentialId?: string,
+) {
 	const db = {
 		$transaction: vi.fn(async function <T>(
 			this: AppPrismaClient,
@@ -103,7 +106,13 @@ function catalogDatabase(items: Record<string, unknown>[]) {
 			},
 		),
 		encodingJob: { findMany: vi.fn(async () => []) },
-		credential: { findMany: vi.fn(async () => []) },
+		credential: {
+			findMany: vi.fn(async () =>
+				credentialId
+					? [{ id: credentialId, provider: "AWS_S3", config: {} }]
+					: [],
+			),
+		},
 	};
 	return { db, prisma: db as unknown as AppPrismaClient };
 }
@@ -172,13 +181,14 @@ it.each([
 	"MP4",
 	"WEBM",
 ] as const)("includes private %s without a thumbnail, retains analysis-only data and strips private locators", async (kind) => {
+	const credentialId = "00000000-0000-4000-8000-000000000002";
 	const privateFile = {
 		...asset(0),
 		fileOutputs: [
 			{
 				key: `${kind.toLowerCase()}:video`,
 				kind,
-				credentialId: "00000000-0000-4000-8000-000000000002",
+				credentialId,
 				bucket: "private-bucket",
 				path: `output/video.${kind.toLowerCase()}`,
 			},
@@ -212,11 +222,10 @@ it.each([
 			},
 		],
 	};
-	const { db, prisma } = catalogDatabase([
-		privateFile,
-		analysisOnly,
-		unsupported,
-	]);
+	const { db, prisma } = catalogDatabase(
+		[privateFile, analysisOnly, unsupported],
+		credentialId,
+	);
 	const result = await listContents(
 		prisma,
 		listQuery.parse({}),
@@ -236,6 +245,37 @@ it.each([
 	expect(JSON.stringify(result)).not.toContain("private-bucket");
 	expect(JSON.stringify(result)).not.toContain("credentialId");
 	expect(db.encodingJob.findMany).not.toHaveBeenCalled();
+
+	const native = result.items[0]?.catalogPreview?.url;
+	if (!native) throw new Error("Missing private playback fixture");
+	const missing = catalogDatabase([
+		privateFile,
+		{
+			...asset(1),
+			playbackLinks: [
+				{
+					...privateFile.playbackLinks[0],
+					via: "library",
+					url: native,
+					reason: undefined,
+				},
+			],
+		},
+		{ ...asset(2), playbackLinks: [{ kind, url: native }] },
+		{
+			...asset(3),
+			playbackLinks: [{ kind, url: "https://cdn.example.org/movie" }],
+		},
+	]);
+	const filtered = await listContents(
+		missing.prisma,
+		listQuery.parse({ playback: "playback" }),
+		"00000000-0000-4000-8000-000000000001",
+	);
+	expect(filtered.counts).toEqual({ all: 4, playback: 1, metadata: 3 });
+	expect(filtered.items.map((item) => item.catalogPreview?.url)).toEqual([
+		"https://cdn.example.org/movie",
+	]);
 });
 it("validates filter values and returns an empty filtered page with global counts", async () => {
 	expect(listQuery.safeParse({ playback: "remote-reachable" }).success).toBe(

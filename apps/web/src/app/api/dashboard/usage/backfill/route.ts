@@ -18,6 +18,35 @@ import { getServerContext } from "@/lib/server/context";
 import { jsonError, routeError } from "@/lib/server/http";
 import { getUsageStatisticsQueue } from "@/lib/server/queue";
 
+type UsageAccount = {
+	resourceScopeVersion: string;
+	resourceScopeSince: Date | null;
+};
+
+/** A completed job or cooldown from the previous upstream must not stand
+ * in for a refresh on the new one. Preserve existing unpinned queue records
+ * only when they predate scope pinning, not the current account scope. */
+function currentJob(job: Job | undefined, account: UsageAccount) {
+	if (!job) return undefined;
+	const progress = usageBackfillProgressSchema.safeParse(job.progress);
+	const scope = progress.success
+		? progress.data.resourceScopeVersion
+		: undefined;
+	if (scope && scope !== account.resourceScopeVersion) return undefined;
+	if (job.data?.resourceScopeVersion)
+		return job.data.resourceScopeVersion === account.resourceScopeVersion
+			? job
+			: undefined;
+	if (
+		!scope &&
+		account.resourceScopeSince &&
+		(!Number.isFinite(job.timestamp) ||
+			job.timestamp <= account.resourceScopeSince.getTime())
+	)
+		return undefined;
+	return job;
+}
+
 async function snapshot(
 	job: Job | undefined,
 ): Promise<UsageBackfillStatus | null> {
@@ -63,7 +92,7 @@ export async function GET(req: Request) {
 		const ctx = await getServerContext();
 		const account = await ctx.prisma.bitmovinAccount.findUnique({
 			where: { id: accountId.data },
-			select: { id: true },
+			select: { resourceScopeVersion: true, resourceScopeSince: true },
 		});
 		if (!account) return jsonError(404, "Bitmovin account not found");
 		const marker = await ctx.prisma.appSetting.findUnique({
@@ -75,7 +104,7 @@ export async function GET(req: Request) {
 					usageBackfillJobId(accountId.data, z.uuid().parse(marker.value)),
 				)
 			: undefined;
-		return NextResponse.json({ job: await snapshot(job) });
+		return NextResponse.json({ job: await snapshot(currentJob(job, account)) });
 	} catch (err) {
 		return routeError(err);
 	}
@@ -92,18 +121,25 @@ export async function POST(req: Request) {
 			async (tx) => {
 				// Serialize new requests for this account across
 				// both web processes. No provider call runs while this short lock is held.
-				const accounts = await tx.$queryRaw<{ id: string }[]>`
-				SELECT id FROM "BitmovinAccount" WHERE id = ${data.accountId}::uuid FOR UPDATE
+				const [account] = await tx.$queryRaw<UsageAccount[]>`
+				SELECT "resourceScopeVersion", "resourceScopeSince"
+				FROM "BitmovinAccount" WHERE id = ${data.accountId}::uuid FOR UPDATE
 			`;
-				if (accounts.length === 0) return { missing: true as const };
+				if (!account) return { missing: true as const };
 				const queue = getUsageStatisticsQueue();
 				const marker = await tx.appSetting.findUnique({
 					where: { key: `${USAGE_BACKFILL_SETTING_PREFIX}${data.accountId}` },
 					select: { value: true },
 				});
 				const previous = marker
-					? await queue.getJob(
-							usageBackfillJobId(data.accountId, z.uuid().parse(marker.value)),
+					? currentJob(
+							await queue.getJob(
+								usageBackfillJobId(
+									data.accountId,
+									z.uuid().parse(marker.value),
+								),
+							),
+							account,
 						)
 					: undefined;
 				if (previous) {
@@ -131,7 +167,11 @@ export async function POST(req: Request) {
 						where: { bitmovinAccountId: data.accountId },
 						select: { kind: true, sweptThrough: true, sweptAt: true },
 					});
-					if (usageRefreshIsFresh(now, cursors)) return null;
+					const since = account.resourceScopeSince;
+					const current = since
+						? cursors.filter((cursor) => cursor.sweptAt >= since)
+						: cursors;
+					if (usageRefreshIsFresh(now, current)) return null;
 					range = { ...usageRefreshRange(now, cursors), automatic: true };
 				} else {
 					range = { from: data.from, to: data.to };
@@ -147,7 +187,12 @@ export async function POST(req: Request) {
 				});
 				const job = await queue.add(
 					"backfill",
-					{ accountId: data.accountId, ...range, generation },
+					{
+						accountId: data.accountId,
+						...range,
+						generation,
+						resourceScopeVersion: account.resourceScopeVersion,
+					},
 					{
 						// A rolled-back DB transaction may leave a Redis job behind. Its
 						// generation can neither block a new request nor pass the worker fence.

@@ -81,6 +81,7 @@ export type RenditionRef = {
 
 /** Lean index row: one VmafJob + its per-rendition mean VMAF scores. */
 export type VmafJobListItem = {
+	requiredForQc?: boolean;
 	/** Failed local VOD report whose measurement can be retried separately. */
 	localRetryAvailable?: boolean;
 	computeTasks?: VmafComputeTaskSummary[];
@@ -275,6 +276,7 @@ export type VmafComputeTaskSummary = {
 };
 
 export type VmafJobDetail = {
+	requiredForQc?: boolean;
 	kind?: "VMAF";
 	banding?: boolean;
 	computeTasks?: VmafComputeTaskSummary[];

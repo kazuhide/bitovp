@@ -38,10 +38,14 @@ function fixture() {
 		plan,
 	};
 	const findUnique = vi.fn(async () => job);
-	const prisma = { encodingJob: { findUnique } } as unknown as AppPrismaClient;
+	const findCredentials = vi.fn();
+	const prisma = {
+		encodingJob: { findUnique },
+		credential: { findMany: findCredentials },
+	} as unknown as AppPrismaClient;
 	const run = () =>
 		libraryEditingHlsOutputs(prisma, source, snapshot, organizationId);
-	return { plan, source, snapshot, job, findUnique, run };
+	return { plan, source, snapshot, job, findUnique, findCredentials, run };
 }
 
 describe("private HLS output selection", () => {
@@ -67,6 +71,41 @@ describe("private HLS output selection", () => {
 		Object.assign(f.job, {
 			[field]: field === "status" ? "RUNNING" : randomUUID(),
 		});
+		await expect(f.run()).resolves.toEqual([]);
+	});
+	it("carries the Azure account into private HLS preparation and refuses ambiguous legacy outputs", async () => {
+		const f = fixture();
+		const key = f.plan.manifests[0]?.destination.outputKey;
+		if (!key) throw new Error("HLS fixture required");
+		const output = {
+			key,
+			name: "Output",
+			kind: "AZURE" as const,
+			credentialId: randomUUID(),
+			container: "videos",
+		};
+		f.plan.outputs = [
+			{ ...output, expectedAccountName: "original" },
+			{
+				...output,
+				key: "second",
+				credentialId: randomUUID(),
+				expectedAccountName: "other",
+			},
+		];
+		f.snapshot.planHash = hash(f.plan);
+		f.findCredentials.mockResolvedValue([
+			{ id: output.credentialId, config: { accountName: "original" } },
+		]);
+		await expect(f.run()).resolves.toMatchObject([
+			{ expectedAccountName: "original", bucket: "videos" },
+		]);
+		f.findCredentials.mockResolvedValueOnce([
+			{ id: output.credentialId, config: { accountName: "replacement" } },
+		]);
+		await expect(f.run()).resolves.toEqual([]);
+		f.plan.outputs[0] = output;
+		f.snapshot.planHash = hash(f.plan);
 		await expect(f.run()).resolves.toEqual([]);
 	});
 	it("does not reinterpret a changed plan under the stored snapshot", async () => {

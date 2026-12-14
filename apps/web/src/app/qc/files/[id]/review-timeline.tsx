@@ -5,7 +5,7 @@ import { memo, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import type { FileQcAudioSeries } from "../file-qc-series";
 import type { FileQcFindingItem } from "../file-qc-shared";
 import { ReviewChart } from "./review-chart";
@@ -46,7 +46,8 @@ const Markers = memo(function Markers({
 	domain: Domain;
 	select: (finding: FileQcFindingItem) => void;
 }) {
-	const { t, locale } = useT();
+	const { t } = useT();
+	const labelsByRule = useNamespace("fileQc").studio.rule;
 	const events = items.flatMap((item) => {
 		const interval = intervalOf(item, durationMs);
 		if (!interval || interval.to <= domain.from || interval.from >= domain.to)
@@ -60,7 +61,7 @@ const Markers = memo(function Markers({
 				const left = position(Math.max(domain.from, interval.from), domain);
 				const right = position(Math.min(domain.to, interval.to), domain);
 				const title = t("fileQc.studio.marker", {
-					name: findingLabel(item, locale),
+					name: findingLabel(item, labelsByRule),
 					time: clock(interval.from),
 				});
 				const current = selected?.id === item.id;

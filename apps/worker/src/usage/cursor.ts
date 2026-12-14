@@ -8,9 +8,10 @@ export async function advanceUsageSweepCursor(
 	kind: UsageStatisticKind,
 	through: string,
 	fetchedAt: Date,
-): Promise<void> {
+): Promise<string> {
 	const sweptThrough = utcDayStart(through);
-	await prisma.usageSweepCursor.upsert({
+	const cursor = await prisma.usageSweepCursor.upsert({
+		select: { id: true },
 		where: { bitmovinAccountId_kind: { bitmovinAccountId: accountId, kind } },
 		create: {
 			bitmovinAccountId: accountId,
@@ -29,4 +30,5 @@ export async function advanceUsageSweepCursor(
 		},
 		data: { sweptThrough, sweptAt: fetchedAt },
 	});
+	return cursor.id;
 }

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PageAccessGate } from "@/components/page-access-gate";
+import { messagesFor } from "@/lib/i18n/messages";
 import type { SessionDto } from "./auth/dto";
 import { SESSION_QUERY_KEY, useSession } from "./auth/use-session";
 import { useCreationSubmission } from "./creation-submission-hook";
@@ -86,7 +87,7 @@ function renderCreation(kind: "vod" | "live" = "vod", copies = 1) {
 		return null;
 	}
 	const tree = () => (
-		<LocaleProvider locale="en">
+		<LocaleProvider locale="en" messages={messagesFor("en")}>
 			<QueryClientProvider client={client}>
 				<PageAccessGate pathname={`/${kind}/new`}>
 					{Array.from({ length: copies }, (_, index) => (

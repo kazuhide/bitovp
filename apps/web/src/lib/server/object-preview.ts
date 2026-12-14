@@ -14,6 +14,7 @@ import {
 } from "./storage";
 export type ObjectPreviewTarget = {
 	credentialId: string;
+	expectedAccountName?: string;
 	bucket: string;
 	key: string;
 	size: number;
@@ -99,23 +100,30 @@ export async function serveObjectPreview(
 					ctx,
 					target.credentialId,
 					playbackStorage,
+					target.expectedAccountName,
 				);
 				browser = resolved?.browser ?? null;
-				if (!resolved)
-					throw new ObjectVersionMismatchError(
-						target.bucket,
-						target.key,
-						target.expect,
-					);
 			} else {
 				browser = await browserForCredentialId(
 					ctx,
 					target.credentialId,
 					undefined,
-					{ readTimeoutMs: TIMEOUT_MS },
+					{
+						readTimeoutMs: TIMEOUT_MS,
+						expectedAccountName: target.expectedAccountName,
+					},
 				);
 			}
 			if (abort.signal.aborted) throw new Error("Preview canceled");
+			if (
+				!browser &&
+				(playbackStorage || target.expectedAccountName !== undefined)
+			)
+				throw new ObjectVersionMismatchError(
+					target.bucket,
+					target.key,
+					target.expect,
+				);
 			if (!browser?.getObject) throw new Error("Preview unavailable");
 			stream = (await browser.getObject({
 				bucket: target.bucket,

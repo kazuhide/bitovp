@@ -215,6 +215,52 @@ describe("everything the plan writes stays, by place", () => {
 });
 
 describe("the declared directory set covers every family the expectation carries", () => {
+	it.each([
+		true,
+		false,
+	])("recognizes nested Azure output aliases when only one use has a pin (primary pinned = %s)", (primaryPinned) => {
+		const outputs = ["hd", "sd", "other"].map((key, i) => ({
+			key,
+			name: key,
+			kind: "AZURE" as const,
+			credentialId:
+				i === 2
+					? "00000000-0000-4000-8000-000000000002"
+					: "00000000-0000-4000-8000-000000000001",
+			container: "media",
+			expectedAccountName:
+				i === 2
+					? "otheracct"
+					: (i === 0) === primaryPinned
+						? "originacct"
+						: undefined,
+		}));
+		const dir = (prefix: string) => ({
+			prefix,
+			pattern: prefix,
+			templated: false,
+		});
+		const filter = makeForeignKeyFilter(
+			{
+				muxings: [
+					{ outputKey: "hd", dir: dir("delivery/"), filename: "a.mp4" },
+					{ outputKey: "sd", dir: dir("delivery/sd/"), filename: "b.mp4" },
+				] as never,
+				thumbnails: [],
+				manifests: [],
+				sprites: [],
+			},
+			JOB_AT,
+			[],
+			outputs,
+		);
+		const fresh = { lastModified: DURING };
+		expect(filter("delivery/sd/b.mp4", fresh, "hd")).toBe(false);
+		expect(filter("delivery/a.mp4", fresh, "sd")).toBe(false);
+		expect(filter("delivery/sd/b.mp4", fresh, "other")).toBe(true);
+		expect(filter("delivery/unrelated/b.mp4", fresh, "hd")).toBe(true);
+	});
+
 	it("scopes thumbnail paths to their physical output and delivery copies", () => {
 		const outputs = ["origin", "origin-alias", "other", "copy"].map((key) => ({
 			key,
@@ -631,6 +677,31 @@ describe("readPerTitleRungDirs", () => {
 		expect(evidence.providerOutputIds).toEqual({ origin: "provider-origin" });
 	});
 
+	it("cannot use conflicting output bindings from a repeated step or ambiguous provider id", async () => {
+		const entries = [
+			["origin", "old"],
+			["origin", "new"],
+			["b", "shared"],
+			["c", "shared"],
+			["copy", "safe"],
+			["copy", "safe"],
+		];
+		const evidence = await readPerTitleEvidence(
+			prismaWith({
+				stepLog: entries.map(([key, resourceId]) => ({
+					step: `output:${key}`,
+					resourceId,
+					kind: "CREATE_OUTPUT_S3",
+					payload: {},
+					refs: {},
+					status: "DONE",
+				})),
+				snapshots: null,
+			}),
+			"job-1",
+		);
+		expect(evidence.providerOutputIds).toEqual({ copy: "safe" });
+	});
 	it("uses captured output identity when accepting fresh rung objects", async () => {
 		const stream = SNAPSHOT.streams[0];
 		if (!stream) throw new Error("Missing fixture stream");
@@ -775,7 +846,9 @@ describe("the wiring, pinned by shape", () => {
 			/perTitleRungDirsOf\(\s*perTitleEvidence\.view,\s*perTitleEvidence\.providerOutputIds/,
 		);
 		expect(body).toContain("perTitleActualVideoFamilies(perTitleView)");
-		expect(body).toContain("perTitleActualPopulations(perTitleView)");
+		expect(body).toMatch(
+			/perTitleActualPopulations\(\s*perTitleView,\s*plan,\s*perTitleEvidence\?\.providerOutputIds/,
+		);
 		expect(body).toContain("deps.perTitleActual = perTitleActual");
 		expect(body).toContain("deps.perTitlePopulations = perTitlePopulations");
 		expect(body).toContain(
@@ -826,6 +899,9 @@ describe("the capture is read only when something will consume it", () => {
 	): Promise<string[]> {
 		const calls: string[] = [];
 		const prisma = {
+			$transaction(run: (tx: unknown) => unknown) {
+				return run(this);
+			},
 			encodingJob: {
 				findMany: async () => {
 					calls.push("findMany");

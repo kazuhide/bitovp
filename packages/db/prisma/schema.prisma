@@ -239,6 +239,22 @@ enum FileQcPublicationPhase {
   CANCELED
 }
 
+/// Actor and input digest to stable launch namespace. Each submitted row
+/// records its digest and, after confirmed enqueue, the job ID. CreateRequest
+/// remains the acceptance authority.
+model WorkOrderBatch {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  scopeHash String @db.Char(64)
+  seed String @db.Char(32)
+  submitted Json @default("{}")
+  createdAt DateTime @default(now())
+
+  @@id([organizationId, scopeHash])
+  @@unique([organizationId, seed])
+}
+
 /// Durable acceptance receipt for a paid GUI create request. Kept after deletion
 /// and reset so a delayed retry cannot create another resource.
 model CreateRequest {
@@ -326,6 +342,20 @@ model EncodingJob {
   name               String
   labels             String[]          @default([])
   status             EncodingJobStatus @default(DRAFT)
+  /// Increment atomically when retry or QC override requeues an existing job.
+  /// Ordinary and Watch VOD also advance when parked for automatic QC.
+  /// Only new jobs at generation zero can use the initial Work Order receipt.
+  /// Pre-upgrade jobs start at one and require a worker status instead.
+  queueGeneration    Int               @default(0)
+  /// Unclaimed Watch Folder retry or override. Cleared by the first worker
+  /// claim or a conditional rollback for this same delivery generation.
+  watchHandoff       String?
+  /// Set when a Watch Folder receipt is deleted or detached. The original
+  /// creator is preserved. A later link cannot prove the original upload.
+  watchSourceDetached Boolean          @default(false)
+  /// Automatic VMAF measurement resuming deferred VOD delivery, including
+  /// ordinary jobs. Retained through worker death to verify ownership.
+  watchContinuationId String?          @db.Uuid
   /// Explicit library reset keeps job history without automatic re-registration.
   /// Cleared only by a successful explicit capture under the job row lock.
   libraryCaptureSuppressed Boolean @default(false)
@@ -1362,6 +1392,7 @@ model AlertEvent {
   @@index([liveChannelId, openedAt(sort: Desc)])
 
   @@unique([organizationId, id])
+  @@index([organizationId, resolvedAt, id])
   @@index([organizationId])
 }
 
@@ -1400,6 +1431,7 @@ model LiveHeartbeat {
   @@index([liveChannelRunId, at])
 
   @@unique([organizationId, id])
+  @@index([organizationId, at, id])
   @@index([organizationId])
 }
 
@@ -2363,6 +2395,7 @@ model AuditLog {
   @@index([bitmovinAccountId])
 
   @@unique([organizationId, id])
+  // Partial AuditLog_expirable_reads_idx is defined in 20261213162500_audit_read_retention.
   @@index([organizationId])
 }
 
@@ -2653,6 +2686,7 @@ model StartupSample {
   @@index([cloudRegion, source, observedAt(sort: Desc)])
 
   @@unique([organizationId, id])
+  @@index([organizationId, observedAt, id])
   @@index([organizationId])
 }
 
@@ -2904,10 +2938,12 @@ model LiveEffectClaim {
 enum WatchTriggerMode {
   POLL
   AWS_S3_EVENT
+  GCS_PUBSUB
+  AZURE_EVENT_GRID
 }
 
 /// Watch folder rule: VOD jobs are started from the FULL_PLAN preset after
-/// detecting a stable object in a customer bucket or receiving an S3 notification.
+/// detecting a stable object in a customer bucket or receiving a storage notification.
 model WatchRule {
   organizationId String       @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -2934,10 +2970,12 @@ model WatchRule {
   /// sweep); the distinction IS this stamp. Cleared only by an enable that
   /// explicitly acknowledged the re-detection (PATCH guard).
   disarmedByResetAt    DateTime?
+  /// Azure account selected at rule creation. Rotating credentials cannot change the watch source.
+  azureAccountName     String?
   triggerMode          WatchTriggerMode @default(POLL)
   /// The legacy enabled flag is false on event rules, including when armed.
   eventEnabled         Boolean          @default(false)
-  /// Digest of the rule-scoped Lambda bearer token, returned only at issuance.
+  /// Digest of the rule-scoped event bearer token, returned only at issuance.
   s3EventTokenHash     String?
   pollIntervalSec      Int              @default(120)
   /// Consecutive identical sightings before submission ("still being
@@ -2970,7 +3008,7 @@ enum WatchedObjectState {
   ERROR
 }
 
-/// Polling uses size:mtime. S3 permits one automatic receipt per rule and key.
+/// Polling uses size:mtime. Event rules permit one automatic receipt per rule and key.
 /// An explicit re-arm creates a separate receipt.
 model WatchedObject {
   organizationId String       @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
@@ -2985,10 +3023,12 @@ model WatchedObject {
   size          BigInt?
   mtimeMs       Float?
   stableCount   Int                @default(0)
-  /// The announced S3 object identity, recorded for the dispatch check.
+  /// Provider-specific upload identity used for verification. The column retains its original S3 name.
   s3Event       Json?
   encodingJobId String?            @db.Uuid
   encodingJob   EncodingJob?       @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
+  /// Exact directory rendered for this admission. A mutable rule cannot reconstruct it later.
+  watchOutputPrefix String?
   error         String?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
@@ -3510,6 +3550,7 @@ model Organization {
   liveStopNotificationRows LiveStopNotification[]
   bitmovinAccountRows BitmovinAccount[]
   storageLocationPresetRows StorageLocationPreset[]
+  workOrderBatches WorkOrderBatch[]
   createRequestRows CreateRequest[]
   nativeCodecConfigurationRows NativeCodecConfiguration[]
   nativeEncodingOperationRows NativeEncodingOperation[]

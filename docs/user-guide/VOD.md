@@ -74,6 +74,20 @@ Importing or copying settings does not create a job. Settings that the form
 cannot represent remain available through the JSON editor instead of being
 silently discarded. Resolve validation errors before submission.
 
+When several Azure credentials use the same container name, bitovp records
+the verified storage accounts in `expectedAccountName`. Distinct accounts can
+reuse the same object paths. Credentials for one account share its files.
+Use separate object paths for each rendition and its QC files, and a separate
+container or account for each delivery mirror. A watch job also records the
+Azure account for each input and output, even when there is only one.
+
+Before saving or starting a job, bitovp checks every saved account name
+against the selected credential. If a credential now points elsewhere,
+use **Copy settings** or edit the template. Select a credential for the
+original account. To move to a new account deliberately, review the input
+and output paths and change the corresponding `expectedAccountName` in
+the plan JSON before saving again.
+
 In **Sources → Edit on timeline**, arrange or replace clips on V1 and A1. The
 CPU preview supports independent video and audio edits. For pairs that differ
 in source, trims, positions or padding, use **Prepare encoding input** to create
@@ -274,6 +288,30 @@ Copy settings opens an editable wizard. Rerun as a new job creates a separate
 job. A failed video job can be rerun with frame recovery. The encoder can fill
 decode errors by duplicating frames, and the QC report records the selected
 decode error policy under **Run details**.
+
+If the queue reply is missing, open the new job ID for each affected item.
+A worker may have started the job already. Repeating the re-run can incur
+another charge. For a job stuck in `QUEUED`, ask the operator to check the
+queue and worker using that ID.
+
+Individual and bulk reruns check saved Azure accounts. For older jobs with
+several credentials for the same container name, bitovp checks the current
+accounts and records them on the new job. A confirmed Azure overwrite
+blocks the affected job, including writes through a delivery mirror.
+Other valid jobs in a bulk rerun can proceed.
+
+Retrying the same job reuses its saved execution steps. When several Azure
+credentials use the same container name, each output must have a matching
+account recorded in both the plan and its saved steps. For older jobs
+without these records, review the current accounts and use **Re-run as new
+job (retry)**. This also applies if all output steps are still pending. Current
+credentials cannot identify the account used by a previously created
+resource.
+
+The worker checks saved accounts again before starting an encoding.
+A conflict between a delivery file and a generated QC file blocks a retry
+on any storage provider. Copy the settings, separate the conflicting paths,
+and start a new job.
 
 While the Bitmovin encoding is queued, open **Change encoding priority** on the
 job detail to set a priority from 0 through 100.

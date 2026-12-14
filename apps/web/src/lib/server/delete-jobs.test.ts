@@ -304,6 +304,7 @@ describe("deleteEncodingJobLocally — the in-tx race re-assert", () => {
 		expect(outcome).toEqual({
 			ok: false,
 			code: "ACTIVE",
+			qcCode: "VMAF_MEASUREMENT_ACTIVE",
 			message:
 				"A VMAF report for this job started scoring — wait for it to finish before deleting",
 		});
@@ -327,7 +328,7 @@ describe("deleteEncodingJobLocally — terminal guard", () => {
 	it("refuses an ACTIVE job using the SHARED predicate", async () => {
 		// `isActiveJobStatus` is documented as the single source of truth for this;
 		// this file used to hand-write the comparison as well.
-		for (const status of ["QUEUED", "RUNNING"]) {
+		for (const status of ["QUEUED", "RUNNING", "AWAITING_QC"]) {
 			const outcome = await deleteEncodingJobLocally(
 				ctxFor({ status, calls: [] }),
 				"job-1",

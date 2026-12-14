@@ -9,6 +9,7 @@ import {
 import { createTenantConsumer } from "./consumer";
 import { createTenantDispatcher } from "./dispatch";
 import { contextualTenantPrisma, requireOrganizationId } from "./scope";
+import { readStorageSecretForSnapshot } from "./storage-credential";
 
 export function createWorkerTenantContext(databaseUrl: string) {
 	const basePrisma = createPrismaClient(databaseUrl);
@@ -63,9 +64,11 @@ export function createWorkerStorageCredentialResolver(
 			provider: credential.provider,
 			config: (credential.config ?? {}) as Record<string, unknown>,
 			updatedAt: credential.updatedAt,
-			secret: JSON.parse(
-				await credentials.revealSecret(credentialId),
-			) as Record<string, string>,
+			secret: await readStorageSecretForSnapshot(
+				credentials,
+				credentialId,
+				credential,
+			),
 		};
 	};
 }

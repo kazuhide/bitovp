@@ -45,6 +45,7 @@ import {
 } from "./file-qc-jobs";
 import {
 	admitFileQcPublication,
+	assertFileQcPackageReady,
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,
 	claimFileQcPublicationAttempt,
@@ -381,7 +382,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 					structuralProbe: options.missingTimeline
 						? {}
-						: { observedVideoTimeline: timelineFixture },
+						: {
+								observedVideoTimeline: timelineFixture,
+								video: [
+									{
+										index: 0,
+										attachedPicture: false,
+										codec: "h264",
+										width: 320,
+										height: 180,
+									},
+								],
+							},
 					signalSummary: {
 						...publicationScan,
 						...(options.missingConstraint
@@ -402,6 +414,126 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			).toBe(true);
 			return target;
 		}
+
+		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
+			async function evidence(staged?: "source" | "output") {
+				const { job: source } = await createFileQcJob(a, {
+					...runtimeJobData(credentialA),
+					...(staged === "source"
+						? { objectKey: "bitovp-file-qc-staging/reserved-input.mp4" }
+						: {}),
+					sourceIdentity: publicationSourceVersion,
+				});
+				await finishPublicationReport(source, digest);
+				const renditions = [];
+				for (const [n, identity] of [
+					publicationStagedVersion,
+					{ generation: "123456789012345678", size: 160 },
+				].entries()) {
+					const { job } = await createFileQcJob(a, {
+						...runtimeJobData(credentialA),
+						direction: "OUTPUT",
+						referenceQcJobId: source.id,
+						objectKey:
+							staged === "output" && n === 0
+								? "bitovp-file-qc-staging/reserved-output.mp4"
+								: `output-${n}.mp4`,
+						sourceIdentity: identity,
+					});
+					const sha256 = String(n + 1).repeat(64);
+					const { profileDigest } = await finishPublicationReport(job, sha256);
+					renditions.push({
+						reportId: job.id,
+						sha256,
+						profileDigest,
+						bytes: identity.size,
+						width: 320,
+						height: 180,
+						frameCount: 20,
+						timescale: 25,
+						duration: 20,
+					});
+				}
+				return { source, renditions };
+			}
+			const { source, renditions } = await evidence();
+			for (const staged of ["source", "output"] as const) {
+				const reserved = await evidence(staged);
+				await expect(
+					assertFileQcPackageReady(
+						a,
+						reserved.source.id,
+						reserved.renditions,
+						"file-qc-v1",
+					),
+				).rejects.toThrow();
+			}
+			const algorithm = "file-qc-v1";
+			await expect(
+				assertFileQcPackageReady(a, source.id, renditions, algorithm),
+			).resolves.toBeUndefined();
+			await expect(
+				assertFileQcPackageReady(b, source.id, renditions, algorithm),
+			).rejects.toThrow();
+			const [first, second] = renditions;
+			if (!first || !second) throw new Error("Missing renditions");
+			for (const patch of [
+				{ reportId: source.id },
+				{ duration: 21 },
+				{ width: 640 },
+				{ height: 360 },
+				{ frameCount: 19 },
+				{ sha256: digest },
+				{ bytes: 0 },
+				{ profileDigest: digest },
+			]) {
+				await expect(
+					assertFileQcPackageReady(
+						a,
+						source.id,
+						[first, { ...second, ...patch }],
+						algorithm,
+					),
+				).rejects.toThrow();
+			}
+			await expect(
+				assertFileQcPackageReady(a, source.id, renditions, "different-version"),
+			).rejects.toThrow();
+			// Establish the gate's snapshot with an ignored error still present.
+			// Simulate the finding deletion phase of a reset from another connection.
+			const finding = await a.fileQcFinding.create({
+				data: { ...findingData(first.reportId), ignoredByRegion: true },
+			});
+			let deleted = false;
+			const base = new Proxy(app, {
+				get(target, property, receiver) {
+					if (property !== "$transaction")
+						return Reflect.get(target, property, receiver);
+					return (
+						run: (tx: AppTransactionClient) => Promise<unknown>,
+						options: Parameters<AppPrismaClient["$transaction"]>[1],
+					) =>
+						target.$transaction(async (tx) => {
+							await tx.$queryRaw`SELECT txid_current_snapshot()::text`;
+							await a.fileQcFinding.delete({ where: { id: finding.id } });
+							deleted = true;
+							return run(tx);
+						}, options);
+				},
+			});
+			await expect(
+				assertFileQcPackageReady(
+					createTenantPrismaClient(base, orgA),
+					source.id,
+					renditions,
+					algorithm,
+				),
+			).rejects.toThrow("Incomplete or mismatched package QC evidence");
+			expect(deleted).toBe(true);
+			await expect(
+				assertFileQcPackageReady(a, source.id, renditions, algorithm),
+			).resolves.toBeUndefined();
+		});
 
 		async function publicationFixture(
 			beforeOutput?: (referenceReportId: string) => Promise<void>,
@@ -4382,8 +4514,17 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await expect(
 				recordAbandonedFileQcStagingFailure(b, abandonedWhere.id, failure),
 			).resolves.toBe(false);
+			// A callback that read the initial enqueue may enter the fallback
+			// transaction after ownership has moved to the next attempt.
+			await a.encodingJob.update({
+				where: abandonedWhere,
+				data: { queueGeneration: 2 },
+			});
 			await expect(
-				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure),
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure, 0),
+			).resolves.toBe(false);
+			await expect(
+				recordAbandonedFileQcStagingFailure(a, abandonedWhere.id, failure, 2),
 			).resolves.toBe(true);
 			await expect(
 				a.encodingJob.findUnique({ where: abandonedWhere }),

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const findUnique = vi.fn();
 const create = vi.fn();
 const update = vi.fn();
+const updateMany = vi.fn();
 const getAccount = vi.fn();
 const queueAdd = vi.fn();
 const credentialFindMany = vi.fn(
@@ -14,7 +15,7 @@ const credentialFindMany = vi.fn(
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
-			encodingJob: { findUnique, create, update },
+			encodingJob: { findUnique, create, update, updateMany },
 			credential: { findMany: credentialFindMany },
 		},
 		bitmovinAccounts: { get: getAccount },
@@ -222,6 +223,32 @@ describe("POST /api/encoding-jobs/bulk-re-run", () => {
 		// Two new jobs created + enqueued (the bad id created nothing).
 		expect(create).toHaveBeenCalledTimes(2);
 		expect(queueAdd).toHaveBeenCalledTimes(2);
+	});
+
+	it("retains a claimed job separately from a failed handoff and continues the batch", async () => {
+		findUnique.mockImplementation(async ({ where }) => ({
+			id: where.id,
+			plan: planWithAccount(),
+		}));
+		queueAdd
+			.mockRejectedValueOnce(new Error("lost receipt private-queue"))
+			.mockRejectedValueOnce(new Error("offline"));
+		updateMany
+			.mockResolvedValueOnce({ count: 0 })
+			.mockResolvedValueOnce({ count: 1 });
+		const res = await POST(postRequest({ ids: [id(1), id(1), id(2), id(3)] }));
+		expect(res.status).toBe(201);
+		expect(await res.json()).toEqual({
+			created: [
+				{ sourceId: id(1), newId: "new-0", enqueueConfirmed: false },
+				{ sourceId: id(3), newId: "new-2" },
+			],
+			failed: [{ sourceId: id(2), error: "Re-run failed" }],
+		});
+		expect(create).toHaveBeenCalledTimes(3);
+		expect(queueAdd).toHaveBeenCalledTimes(3);
+		expect(updateMany).toHaveBeenCalledTimes(2);
+		expect(update).not.toHaveBeenCalled();
 	});
 
 	it("keeps unexpected details server-side while continuing the batch", async () => {

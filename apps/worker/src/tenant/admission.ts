@@ -15,6 +15,7 @@ import {
 	hasCommittedStart,
 	suppressInactiveProvision,
 } from "../live/reconcile-stranded-runs";
+import { deliveryFields, resolveDelivery } from "../orchestrator/delivery";
 import { outsideFileQcDeliveryWhere } from "../orchestrator/file-qc-delivery-attempt";
 import { roleManifestStopPendingWhere } from "../orchestrator/manifest-stop-recovery";
 import { claimableWhere } from "../orchestrator/processor";
@@ -84,16 +85,17 @@ export async function admitInactiveOrganization(
 		return false;
 	}
 	if (key === "orchestrator") {
-		const { encodingJobId: id } = orchestratorJobSchema.parse(payload);
+		const data = orchestratorJobSchema.parse(payload);
+		const { encodingJobId: id } = data;
 		const read = () =>
 			prisma.encodingJob.findUnique({
 				where: { id },
 				select: {
+					...deliveryFields,
 					cancelRequested: true,
 					bitmovinEncodingId: true,
 					fileQcPublicationPhase: true,
 					stepLog: true,
-					status: true,
 					updatedAt: true,
 				},
 			});
@@ -124,11 +126,15 @@ export async function admitInactiveOrganization(
 		};
 		const row = await read();
 		if (!row) return false;
+		const bound = resolveDelivery(row, data, delivery.id);
+		if (!bound) return false;
 		if (await canContinue(row)) return true;
+		if (bound.recovery) return false;
 		const { count } = await prisma.encodingJob.updateMany({
 			// A recovery marker, cancel, or renewed lease can commit during admission.
 			where: {
 				...claimable,
+				...bound.where,
 				cancelRequested: false,
 				updatedAt: row.updatedAt,
 				fileQcPublicationPhase: row.fileQcPublicationPhase,
@@ -139,13 +145,24 @@ export async function admitInactiveOrganization(
 				status: "ERROR",
 				error: INACTIVE_ORGANIZATION_ERROR,
 				attemptClaimedAt: null,
+				...bound.consume,
+				...(bound.rollbackOverride && {
+					status: "QC_FAILED" as const,
+					qcOverriddenAt: null,
+				}),
 				...(row.fileQcPublicationPhase === "ADMITTED" && {
 					fileQcPublicationPhase: "BLOCKED",
 				}),
 			},
 		});
 		// Cancel persists the request without publishing another delivery.
-		return count === 0 && (await canContinue(await read()));
+		if (count !== 0) return false;
+		const current = await read();
+		return (
+			!!current &&
+			!!resolveDelivery(current, data, delivery.id) &&
+			(await canContinue(current))
+		);
 	}
 	if (key === "feederManager") {
 		const data = feederJobSchema.parse(payload);

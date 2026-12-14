@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { editingSha256 } from "#editing-sha256";
 import { sceneAnalysisDocumentSchema } from "../content-library/analysis";
 import {
 	canonicalEditingJson,
@@ -17,7 +17,7 @@ export class AutomaticBindingError extends Error {
 
 /** Stable JSON evidence hashing, independent of JSONB object-key order. */
 export function hashEditingEvidence(value: unknown): string {
-	return createHash("sha256").update(canonicalEditingJson(value)).digest("hex");
+	return editingSha256(canonicalEditingJson(value));
 }
 
 type AutomaticBindingInput = {

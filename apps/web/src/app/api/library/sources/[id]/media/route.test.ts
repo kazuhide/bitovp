@@ -371,3 +371,14 @@ it.each([
 	expect(findUnique).not.toHaveBeenCalled();
 	expect(browser).not.toHaveBeenCalled();
 });
+
+it("requires the captured Azure account for both HEAD and the subsequent preview", async () => {
+	outputs.mockResolvedValueOnce([{ ...file, expectedAccountName: "original" }]);
+	expect((await call()).status).toBe(206);
+	expect(browser.mock.calls[0]?.[3]).toMatchObject({
+		expectedAccountName: "original",
+	});
+	expect(serve.mock.calls[0]?.[2]).toMatchObject({
+		expectedAccountName: "original",
+	});
+});

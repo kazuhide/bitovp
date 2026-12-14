@@ -86,6 +86,7 @@ export const generationTaskParametersSchema = z
 		captions: z.enum(["OFF", "AUTO", "ORIGINAL", "JAPANESE"]).default("OFF"),
 		tracking: z.boolean().default(false),
 		language: language.default("auto"),
+		asrBackend: z.literal("cuda").optional(),
 		transcriptionTaskId: uuid.optional(),
 		trackingTaskId: uuid.optional(),
 	})
@@ -144,6 +145,14 @@ export const generationTaskParametersSchema = z
 		(value) =>
 			value.policy !== "LOCAL_STORY" || value.transcriptionTaskId === undefined,
 		"Local story prepares its own transcript",
+	)
+	.refine(
+		(value) =>
+			value.asrBackend === undefined ||
+			(value.policy === "LOCAL_STORY" &&
+				value.storySceneId === undefined &&
+				value.storyWorkflowVersion === undefined),
+		"Generation can select CUDA only for a whole-source local story",
 	)
 	.refine(
 		(value) =>
@@ -232,10 +241,18 @@ export const mediaTaskEnvelopeSchema = z
 	})
 	.refine(
 		(value) =>
-			(value.input.kind === "TRANSCRIBE" &&
+			(value.input.kind !== "TRACK" &&
 				value.input.parameters.asrBackend === "cuda") ===
 			(value.identity.asrCudaBinarySha256 !== undefined),
 		"CUDA transcription requires its pinned executable",
+	)
+	.refine(
+		(value) =>
+			value.input.kind !== "GENERATE" ||
+			value.input.parameters.asrBackend !== "cuda" ||
+			(value.identity.modelSha256 !== null &&
+				value.identity.transcriptionPolicyFingerprint !== undefined),
+		"CUDA story generation requires the pinned ASR model and policy",
 	)
 	.refine(
 		(value) =>

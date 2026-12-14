@@ -19,6 +19,7 @@ it("refuses missing native prerequisites before analysis progress or project pub
 		f.context.parameters,
 		f.context.signal,
 		true,
+		undefined, // CPU generation must never acquire a CUDA binary binding.
 	);
 	expect(onProgress).not.toHaveBeenCalled();
 });

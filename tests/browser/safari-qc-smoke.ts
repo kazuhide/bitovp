@@ -7,6 +7,7 @@ import {
 	syntheticBandingReports,
 	syntheticReports,
 } from "./qc-comparison-fixture";
+import { allowSafariComparisonFrame } from "./safari-qc-policy";
 
 const CAMBI_MEDIA = [
 	{
@@ -464,10 +465,7 @@ async function main() {
 				if ((response.statusCode ?? 502) >= 400 && upstreamErrors.length < 8)
 					upstreamErrors.push(`${pathname}: ${response.statusCode}`);
 				// Only the synthetic comparison wrapper can embed this loopback copy.
-				if (comparisonDocument) {
-					response.headers["x-frame-options"] = "SAMEORIGIN";
-					response.headers["referrer-policy"] = "same-origin";
-				}
+				if (comparisonDocument) allowSafariComparisonFrame(response.headers);
 				outgoing.writeHead(response.statusCode ?? 502, response.headers);
 				response.on("error", () => outgoing.destroy());
 				response.pipe(outgoing);

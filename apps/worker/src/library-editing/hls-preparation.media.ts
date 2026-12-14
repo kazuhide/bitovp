@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
+import { editingMediaStorageSchema } from "@bitovp/core";
 import { matchesWhere } from "@bitovp/core/testing";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
@@ -228,6 +229,10 @@ for (const layout of [
 		const now = new Date(),
 			root = objects.get("retained/stream.m3u8");
 		assert.ok(root);
+		// Keep one legacy capture. The Azure sources use a separate writable sink.
+		const expectedAccountName =
+			layout === "TS_MULTIPLEXED" ? undefined : "original";
+		const outputCredentialId = expectedAccountName ? id(5) : id(4);
 		const media: Record<string, unknown> = {
 			id: id(1),
 			sourceId: id(2),
@@ -240,12 +245,17 @@ for (const layout of [
 			storage: {
 				source: {
 					credentialId: id(4),
+					...(expectedAccountName ? { expectedAccountName } : {}),
 					bucket: "fixture",
 					key: "retained/stream.m3u8",
 					size: root.length,
 					expect: { etag: `"${sha(root)}"` },
 				},
-				output: { credentialId: id(4), bucket: "fixture", prefix: "prepared/" },
+				output: {
+					credentialId: outputCredentialId,
+					bucket: "fixture",
+					prefix: "prepared/",
+				},
 				sourceFormat: "HLS",
 				hlsRootPrefix: "retained/",
 			},
@@ -301,7 +311,13 @@ for (const layout of [
 			await createLibraryEditingSweep({
 				canClaim: async () => true,
 				prisma: db,
-				browserFor: async () => browser,
+				browserFor: async (credentialId, account) => {
+					assert.equal(
+						account,
+						credentialId === id(4) ? expectedAccountName : undefined,
+					);
+					return browser;
+				},
 				now: () => now,
 				ffmpegPath: ffmpeg,
 				ffprobePath: ffprobe,
@@ -333,6 +349,9 @@ for (const layout of [
 			JSON.stringify({ state: media.state, error: media.error }),
 		);
 		assert.equal(media.fpsNum, 30);
+		const persisted = editingMediaStorageSchema.parse(media.storage);
+		assert.equal(persisted.source.expectedAccountName, expectedAccountName);
+		assert.equal(persisted.prepared?.credentialId, outputCredentialId);
 		assert.equal(media.durationUs, 4000000n);
 		assert.equal(receipts.length, 1);
 		assert.equal(receipts[0]?.kind, "NORMALIZATION_CAPTURE");

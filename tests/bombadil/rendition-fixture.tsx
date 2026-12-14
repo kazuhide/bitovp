@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { RenditionAddControls } from "../../apps/web/src/app/vod/new/rendition-add-controls";
 import { LocaleProvider } from "../../apps/web/src/lib/i18n/context";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
 
 type Row = { id: number; label: string };
 type Receipt = {
@@ -177,7 +178,7 @@ function Fixture() {
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing fixture root");
 createRoot(root).render(
-	<LocaleProvider locale="en">
+	<LocaleProvider locale="en" messages={messagesFor("en")}>
 		<Fixture />
 	</LocaleProvider>,
 );

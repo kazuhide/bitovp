@@ -2,11 +2,13 @@ import type {
 	ExpectedArtefacts,
 	ExpectedDrm,
 	ExpectedMuxing,
+	ExpectedQc,
 	PerTitleActualDeliveryMuxing,
 	PerTitleActualOutputLeg,
 	PerTitleActualPopulations,
 	PerTitleActualVideo,
 } from "@bitovp/core";
+import { createPerTitleQcKeyMatcher } from "@bitovp/core";
 import { matchOneToOne } from "./one-to-one";
 import { vodDestinationPath } from "./vod-destination-path";
 
@@ -78,6 +80,22 @@ function normalizeDir(path: string): string {
 function directoryPatternMatches(pattern: string, resolved: string): boolean {
 	const directory = normalizeDir(resolved);
 	return vodDestinationPath(pattern, true).directoryOf(directory) === directory;
+}
+
+/** A captured QC leg must identify this RESULT and match the scorer's whole key. */
+export function matchesPerTitleQcLeg(
+	leg: PerTitleActualOutputLeg,
+	mirror: ExpectedQc["mirrors"][number],
+	streamId: string,
+): boolean {
+	return (
+		leg.streamId === streamId &&
+		leg.templateRendition === mirror.renditionKey &&
+		leg.filename === mirror.filename &&
+		createPerTitleQcKeyMatcher(mirror.dir.pattern + mirror.filename)(
+			leg.resolvedPath + leg.filename,
+		) === "MATCH"
+	);
 }
 
 function providerMuxingTypes(expected: ExpectedMuxing): string[] {

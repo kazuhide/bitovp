@@ -1,6 +1,10 @@
 import {
 	BANDING_JOB_SCORING_VERSION,
 	encodingPlanSchema,
+	HDR_VMAF_SCORING_VERSION,
+	isHdrVmafModel,
+	qcMirrorOutputCollisions,
+	recoveryGenerationIncrement,
 	stepLogSchema,
 	VMAF_SCORING_VERSION,
 	vmafExecutionSchema,
@@ -17,12 +21,43 @@ import { getServerContext } from "@/lib/server/context";
 import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { getVmafQueue } from "@/lib/server/queue";
+import {
+	vmafAccountConflict,
+	vmafAccountsMatch,
+} from "@/lib/server/vmaf-azure";
+import {
+	labMeasurementTargets,
+	validHdrLabIntent,
+} from "@/lib/server/vmaf-lab-targets";
+import {
+	isWatchJob,
+	sameWatchAttempt,
+	watchJobFields,
+	watchMeasurementParams,
+	watchMeasurementProof,
+	watchRetryConflict,
+	watchRetryMessages,
+} from "@/lib/server/watch-upload";
 
 type RouteParams = { params: Promise<{ id: string }> };
 class RetryConflict extends Error {
-	constructor(readonly publicMessage: string) {
+	constructor(
+		readonly publicMessage: string,
+		readonly code?: keyof typeof watchRetryMessages,
+	) {
 		super(publicMessage);
 	}
+}
+
+function gateChanged(watch: boolean) {
+	return watch
+		? new RetryConflict(
+				watchRetryMessages.WATCH_UPLOAD_CHANGED,
+				"WATCH_UPLOAD_CHANGED",
+			)
+		: new RetryConflict(
+				"The encoding job changed. Check its current QC status before retrying.",
+			);
 }
 
 /** A new local measurement over existing outputs, never an encoding retry.
@@ -35,25 +70,56 @@ export async function POST(_req: Request, { params }: RouteParams) {
 	const invalid = invalidIdResponse(id);
 	if (invalid) return invalid;
 	try {
-		const { prisma } = await getServerContext();
+		const ctx = await getServerContext();
+		const { prisma } = ctx;
 		const pointer = await prisma.vmafJob.findUnique({
 			where: { id },
-			select: { encodingJobId: true },
+			select: {
+				encodingJobId: true,
+				params: true,
+				encodingJob: { select: watchJobFields },
+			},
 		});
 		if (!pointer) return jsonError(404, "Not found");
-		if (!pointer.encodingJobId)
+		if (!pointer.encodingJobId || !pointer.encodingJob)
 			return jsonError(409, "The encoding job is no longer available");
 		const encodingJobId = pointer.encodingJobId;
+		const expected = pointer.encodingJob;
+		const outputOnly = isBandingOnly(pointer.params);
+		const proof = await watchMeasurementProof(ctx, expected, outputOnly);
 		const queue = getVmafQueue();
 		const created = await prisma.$transaction(
 			async (tx) => {
+				// WatchRule precedes EncodingJob for every reactivation. The
+				// following reads must see admissions committed while we waited.
+				if (proof !== null) {
+					const denied = await watchRetryConflict(tx, expected, proof);
+					if (denied)
+						throw new RetryConflict(watchRetryMessages[denied], denied);
+				}
 				await tx.$queryRaw`SELECT id FROM "EncodingJob" WHERE id = ${encodingJobId}::uuid FOR UPDATE`;
 				const row = await tx.vmafJob.findUnique({
 					where: { id },
-					include: { encodingJob: true },
+					include: {
+						encodingJob: {
+							include: { watchedObjects: watchJobFields.watchedObjects },
+						},
+					},
 				});
 				if (!row || row.encodingJobId !== encodingJobId || !row.encodingJob)
 					throw new RetryConflict("The encoding job is no longer available");
+				if (
+					((expected.status === "QC_FAILED" ||
+						row.encodingJob.status === "QC_FAILED" ||
+						isWatchJob(expected) ||
+						isWatchJob(row.encodingJob)) &&
+						!sameWatchAttempt(expected, row.encodingJob)) ||
+					(isWatchJob(expected) && outputOnly !== isBandingOnly(row.params))
+				) {
+					throw gateChanged(
+						isWatchJob(expected) || isWatchJob(row.encodingJob),
+					);
+				}
 				if (row.mode !== "VOD" || row.status !== "ERROR")
 					throw new RetryConflict(
 						"Only failed VOD measurements can be retried",
@@ -98,6 +164,10 @@ export async function POST(_req: Request, { params }: RouteParams) {
 				const plan = encodingPlanSchema.safeParse(job.plan);
 				if (!plan.success)
 					throw new RetryConflict("The stored plan no longer parses");
+				if (qcMirrorOutputCollisions(plan.data).length > 0)
+					throw new RetryConflict(
+						"Ambiguous QC mirror output in stored plan. Re-encode with separate mirror paths before measuring.",
+					);
 				const blocked = job.status === "QC_FAILED";
 				if (job.status !== "FINISHED" && !blocked)
 					throw new RetryConflict(
@@ -125,6 +195,38 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					throw new RetryConflict(
 						"The encoding steps are not complete; VMAF-only retry cannot resume them",
 					);
+				const hdr = isHdrVmafModel(row.model);
+				const source = stored.source;
+				if (
+					source !== undefined &&
+					source !== "OUTPUT_MP4" &&
+					source !== "OUTPUT_HLS" &&
+					source !== "QC_MIRROR"
+				)
+					throw new RetryConflict(
+						"The stored measurement source is no longer supported",
+					);
+				if (
+					(hdr && automatic) ||
+					!validHdrLabIntent(hdr, execution.data, stored)
+				)
+					throw new RetryConflict(
+						"The stored HDR measurement requires a manual HLS source and local CPU execution",
+					);
+				// Lab retries read the original target set. Automatic retries can
+				// also publish deferred manifests, so keep their full plan check.
+				const targets = automatic
+					? undefined
+					: labMeasurementTargets(plan.data, {
+							source: source ?? "QC_MIRROR",
+							bandingOnly,
+							banding: bandingOnly || stored.banding === true,
+							hdrModel: hdr ? row.model : undefined,
+						});
+				if (targets && "error" in targets)
+					throw new RetryConflict(targets.error);
+				if (!(await vmafAccountsMatch(tx, plan.data, targets?.accounts)))
+					throw new RetryConflict(vmafAccountConflict);
 				if (
 					await tx.vmafJob.count({
 						where: { encodingJobId, status: { in: ["PENDING", "RUNNING"] } },
@@ -152,14 +254,17 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						encodingJobId,
 						mode: "VOD",
 						model: row.model,
-						scoringVersion: bandingOnly
-							? BANDING_JOB_SCORING_VERSION
-							: VMAF_SCORING_VERSION,
+						scoringVersion: hdr
+							? HDR_VMAF_SCORING_VERSION
+							: bandingOnly
+								? BANDING_JOB_SCORING_VERSION
+								: VMAF_SCORING_VERSION,
 						status: "PENDING",
 						triggerKey: automatic
 							? autoTriggerKey(encodingJobId)
 							: `${labManualTriggerPrefix(encodingJobId)}${row.model}:retry-${id}`,
 						params: {
+							...watchMeasurementParams(job, blocked),
 							...(bandingOnly ? { kind: "BANDING" } : {}),
 							...(typeof stored.banding === "boolean"
 								? { banding: stored.banding }
@@ -167,9 +272,9 @@ export async function POST(_req: Request, { params }: RouteParams) {
 							execution: execution.data,
 							...(referencePreparation ? { referencePreparation } : {}),
 							retryOf: id,
-							...(stored.source === "OUTPUT_MP4" ||
-							stored.source === "QC_MIRROR"
-								? { source: stored.source }
+							...(source ? { source } : {}),
+							...(hdr && stored.hdrReferenceColor === "P3_D65_PQ_RGB_FULL"
+								? { hdrReferenceColor: stored.hdrReferenceColor }
 								: {}),
 							...(!bandingOnly && typeof stored.psnr === "boolean"
 								? { psnr: stored.psnr }
@@ -178,14 +283,36 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					},
 					select: { id: true },
 				});
-				if (blocked)
-					await tx.encodingJob.update({
-						where: { id: encodingJobId },
-						data: { status: "AWAITING_QC", error: null, qcVerdict: DB_NULL },
-					});
-				return { ...next, blocked };
+				if (!blocked) return { ...next, gateGeneration: null };
+				// Only the new measurement may release deferred manifests.
+				// Carry ownership across ordinary and Watch VOD alike, including
+				// a lost Redis acknowledgement and delayed failure callbacks.
+				const watch = isWatchJob(job);
+				const increment = recoveryGenerationIncrement(
+					job.queueGeneration,
+					watch,
+				);
+				const admitted = await tx.encodingJob.updateMany({
+					where: {
+						id: encodingJobId,
+						status: "QC_FAILED",
+						queueGeneration: job.queueGeneration,
+						watchSourceDetached: false,
+						watchHandoff: null,
+						attemptClaimedAt: null,
+					},
+					data: {
+						status: "AWAITING_QC",
+						error: null,
+						qcVerdict: DB_NULL,
+						queueGeneration: { increment },
+						watchContinuationId: null,
+					},
+				});
+				if (admitted.count !== 1) throw gateChanged(watch);
+				return { ...next, gateGeneration: job.queueGeneration + increment };
 			},
-			{ isolationLevel: "Serializable" },
+			{ isolationLevel: proof !== null ? "ReadCommitted" : "Serializable" },
 		);
 		try {
 			await queue.add(
@@ -204,9 +331,16 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						error: "Enqueue failed — retry this VMAF measurement",
 					},
 				});
-				if (created.blocked && failed.count)
+				if (created.gateGeneration !== null && failed.count)
 					await tx.encodingJob.updateMany({
-						where: { id: encodingJobId, status: "AWAITING_QC" },
+						where: {
+							id: encodingJobId,
+							status: "AWAITING_QC",
+							queueGeneration: created.gateGeneration,
+							watchHandoff: null,
+							watchContinuationId: null,
+							attemptClaimedAt: null,
+						},
 						data: { status: "QC_FAILED", error: "VMAF enqueue failed" },
 					});
 			});
@@ -218,7 +352,11 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		);
 	} catch (error) {
 		if (error instanceof RetryConflict)
-			return jsonError(409, error.publicMessage);
+			return jsonError(
+				409,
+				error.publicMessage,
+				error.code ? { code: error.code } : undefined,
+			);
 		if (
 			error &&
 			typeof error === "object" &&

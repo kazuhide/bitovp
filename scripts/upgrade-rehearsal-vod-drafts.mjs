@@ -20,6 +20,7 @@ import {
 	isEntryPoint,
 	outputTail,
 } from "./gate-report.mjs";
+import { startRedis } from "./gated-tests.mjs";
 import {
 	childEnvironment,
 	command,
@@ -269,6 +270,7 @@ async function upgrade(
 	execute,
 	signal,
 	{ oldBuild, candidateBuild },
+	redisPort,
 ) {
 	const { migrationEnv, adminUrl, runtimeUrl } = await prepareDatabase(
 		env,
@@ -299,7 +301,7 @@ async function upgrade(
 	const runtime = {
 		...env,
 		DATABASE_URL: runtimeUrl,
-		REDIS_URL: `redis://${loopback}:${await unusedPort()}`,
+		REDIS_URL: `redis://${loopback}:${redisPort}`,
 		MASTER_KEY: randomBytes(32).toString("base64"),
 		AUTH_SESSION_SECRET: randomBytes(48).toString("base64"),
 		AUTH_ALLOW_INSECURE_HTTP: "true",
@@ -466,10 +468,24 @@ async function main(signal) {
 			signal,
 			run: async (fixture, execute) => {
 				signal.addEventListener("abort", stopCommands, { once: true });
+				let redis;
 				try {
-					report = await upgrade(fixture, execute, signal, builds);
+					// Both releases must pass real Web readiness. Keep this Redis
+					// instance private to the same disposable upgrade rehearsal.
+					const redisPort = await unusedPort();
+					redis = await startRedis({
+						program:
+							process.env.VMAF_RESOURCE_LEASE_TEST_REDIS_SERVER ||
+							"redis-server",
+						port: redisPort,
+						directory: mkdtempSync(join(fixture.directory, "redis-")),
+						env: childEnvironment(process.env),
+					});
+					signal.throwIfAborted();
+					report = await upgrade(fixture, execute, signal, builds, redisPort);
 				} finally {
 					signal.removeEventListener("abort", stopCommands);
+					await redis?.stop();
 				}
 			},
 		});

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 /**
  *  (review-87b I-5): the route that SPENDS MONEY had zero tests
@@ -10,10 +11,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const lockRule = vi.fn();
 const objectFindFirst = vi.fn();
 const objectCreate = vi.fn();
+const inspectReceipt = vi.fn();
+const headObject = vi.fn();
+vi.mock("@/lib/server/storage", () => ({
+	browserForCredentialId: async () => ({ headObject }),
+}));
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			watchedObject: { findFirst: inspectReceipt },
 			$transaction: (run: (tx: unknown) => Promise<Response>) =>
 				run({
 					$queryRaw: lockRule,
@@ -29,15 +36,15 @@ const RULE_ID = "00000000-0000-4000-8000-0000000000d1";
 const OBJECT_ID = "00000000-0000-4000-8000-0000000000d2";
 
 const SOURCE = {
+	...watchSourceFixture(),
 	id: OBJECT_ID,
 	watchRuleId: RULE_ID,
 	objectKey: "in/show.mp4",
-	contentId: "1000:1723600000000",
+	contentId: "s3-upload",
 	state: "SUBMITTED",
 	size: 1000n,
 	mtimeMs: 1_723_600_000_000,
 	stableCount: 2,
-	s3Event: null,
 };
 
 const post = (objectId: string = OBJECT_ID) =>
@@ -51,6 +58,8 @@ const post = (objectId: string = OBJECT_ID) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	inspectReceipt.mockResolvedValue(SOURCE);
+	headObject.mockResolvedValue(watchHeadFixture());
 	lockRule.mockResolvedValue([{ enabled: true, extensions: ["mp4"] }]);
 	// First findFirst call resolves the source row; the second is the
 	// pending-dedup probe. mockResolvedValueOnce chains model that order.
@@ -78,7 +87,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		>;
 		expect(data.state).toBe("STABLE");
 		expect(data.objectKey).toBe("in/show.mp4");
-		expect(String(data.contentId)).toMatch(/^1000:1723600000000#rearm-\d+$/);
+		expect(String(data.contentId)).toMatch(/^s3-upload#rearm-\d+$/);
 		expect(body).toEqual({
 			id: "00000000-0000-4000-8000-0000000000d9",
 			objectKey: "in/show.mp4",
@@ -107,6 +116,7 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 	});
 
 	it("an EMPTY allowlist admits every extension — parity with the sweep", async () => {
+		inspectReceipt.mockResolvedValue({ ...SOURCE, objectKey: "in/any.bin" });
 		lockRule.mockResolvedValue([{ enabled: true, extensions: [] }]);
 		objectFindFirst.mockReset();
 		objectFindFirst
@@ -125,14 +135,79 @@ describe("POST /api/watch-rules/[id]/re-arm", () => {
 		expect(res.status).toBe(409);
 		expect((await res.json()).error).toContain("bill twice");
 		expect(objectCreate).not.toHaveBeenCalled();
-		// And the dedup probe carried the money-relevant predicate: pending
-		// states OR an unlinked/active SUBMITTED row.
+		// The linked job can be retried even after a failed queue handoff
+		// left the receipt in ERROR.
 		const where = objectFindFirst.mock.calls[1]?.[0]?.where as {
 			objectKey: string;
 			OR: unknown[];
 		};
 		expect(where.objectKey).toBe("in/show.mp4");
-		expect(where.OR).toHaveLength(3);
+		expect(where.OR).toEqual([
+			{ state: { in: ["SEEN", "STABLE"] } },
+			{ state: "SUBMITTED", encodingJobId: null },
+			{
+				encodingJob: {
+					is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+				},
+			},
+			{
+				encodingJob: {
+					is: {
+						vmafJobs: {
+							some: { mode: "VOD", status: { in: ["PENDING", "RUNNING"] } },
+						},
+					},
+				},
+			},
+		]);
+	});
+
+	it("orders the first re-arm after its receipt when the server clock is behind", async () => {
+		const source = { ...SOURCE, createdAt: new Date(Date.now() + 60_000) };
+		inspectReceipt.mockResolvedValue(source);
+		objectFindFirst
+			.mockReset()
+			.mockResolvedValueOnce(source)
+			.mockResolvedValue(null);
+		expect((await post()).status).toBe(201);
+		expect(objectCreate.mock.calls[0]?.[0].data.createdAt).toEqual(
+			new Date(source.createdAt.getTime() + 1),
+		);
+	});
+
+	it("orders nested re-arms after the latest sibling even if the clock repeats", async () => {
+		const prior = new Date(Date.now() + 60_000);
+		inspectReceipt.mockResolvedValue({
+			...SOURCE,
+			contentId: `${SOURCE.contentId}#rearm-11#rearm-12`,
+		});
+		objectFindFirst
+			.mockReset()
+			.mockResolvedValueOnce({
+				...SOURCE,
+				contentId: `${SOURCE.contentId}#rearm-11#rearm-12`,
+			})
+			.mockResolvedValueOnce(null)
+			.mockResolvedValueOnce({ id: "sibling", createdAt: prior });
+		expect((await post()).status).toBe(201);
+		expect(objectFindFirst.mock.calls[2]?.[0].where).toEqual({
+			watchRuleId: RULE_ID,
+			objectKey: SOURCE.objectKey,
+			contentId: { startsWith: `${SOURCE.contentId}#rearm-` },
+		});
+		expect(objectCreate.mock.calls[0]?.[0].data.createdAt).toEqual(
+			new Date(prior.getTime() + 1),
+		);
+	});
+
+	it("rejects a replaced event key before scheduling another encode", async () => {
+		headObject.mockResolvedValue({ ...watchHeadFixture(), etag: "changed" });
+		const res = await post();
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "WATCH_SOURCE_CHANGED" },
+		});
+		expect(objectCreate).not.toHaveBeenCalled();
 	});
 
 	it("409 when the bump suffix matches a historical attempt", async () => {

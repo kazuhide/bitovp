@@ -71,11 +71,8 @@ export function VmafLabClient() {
 	});
 	const items = jobs.data?.pages.flatMap((p) => p.items) ?? [];
 
-	// ONE selection set drives both bulk actions. Selectable = TERMINAL
-	// (FINISHED|ERROR) via the shared `isActiveVmafStatus`, which is exactly the
-	// bulk-delete route's guard; comparison additionally needs results, so it uses
-	// the FINISHED subset. The set is pruned to currently-loaded selectable rows,
-	// so a deleted/paged-out id can never linger in a count.
+	// A finished automatic report can be compared while delivery still
+	// depends on it. Restrict the delete action separately.
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const selectableIds = useMemo(
 		() =>
@@ -88,6 +85,12 @@ export function VmafLabClient() {
 		() => [...selected].filter((id) => selectableIds.has(id)),
 		[selected, selectableIds],
 	);
+	const deletableIds = useMemo(() => {
+		const required = new Set(
+			items.filter((job) => job.requiredForQc).map((job) => job.id),
+		);
+		return selectedIds.filter((id) => !required.has(id));
+	}, [items, selectedIds]);
 	// Only FINISHED reports carry measurement results to compare.
 	const comparableIds = useMemo(() => {
 		const finished = new Set(
@@ -197,25 +200,27 @@ export function VmafLabClient() {
 					<RoleAccess control="qc.jobs">
 						<DeleteResourceButton
 							resourceLabel={t("uiX.selectedReportsCount", {
-								count: selectedIds.length,
+								count: deletableIds.length,
 							})}
 							disabled={
-								selectedIds.length === 0 || selectedIds.length > MAX_BULK_IDS
+								deletableIds.length === 0 || deletableIds.length > MAX_BULK_IDS
 							}
 							disabledReason={
 								selectedIds.length === 0
 									? t("qc.needOneTerminal")
-									: t("uiX.upToNReportsPerBulk", { max: MAX_BULK_IDS })
+									: deletableIds.length === 0
+										? t("qc.requiredForDelivery")
+										: t("uiX.upToNReportsPerBulk", { max: MAX_BULK_IDS })
 							}
 							confirmTitle={t(
-								selectedIds.length === 1
+								deletableIds.length === 1
 									? "uiX.deleteNReportsOne"
 									: "uiX.deleteNReportsOther",
-								{ count: selectedIds.length },
+								{ count: deletableIds.length },
 							)}
 							confirmDescription={t("qc.deleteConfirmMany")}
 							pending={bulkDelete.isPending}
-							onConfirm={() => bulkDelete.mutate(selectedIds)}
+							onConfirm={() => bulkDelete.mutate(deletableIds)}
 						/>
 					</RoleAccess>
 				</div>
@@ -254,7 +259,12 @@ export function VmafLabClient() {
 						<li key={item.id}>
 							{items.find((job) => job.id === item.id)?.encodingName ??
 								shortJobId(item.id)}
-							: {item.reason}
+							:{" "}
+							{item.code === "VMAF_REPORT_REQUIRED"
+								? t("customerError.vmafReportRequired")
+								: item.code === "VMAF_MEASUREMENT_ACTIVE"
+									? t("customerError.vmafMeasurementActive")
+									: item.reason}
 						</li>
 					))}
 				</ul>
@@ -440,9 +450,13 @@ export function VmafLabClient() {
 											<RoleAccess control="qc.jobs">
 												<DeleteResourceButton
 													resourceLabel={t("qc.reportResourceLabel", { label })}
-													disabled={isActiveVmafStatus(job.status)}
+													disabled={
+														isActiveVmafStatus(job.status) || job.requiredForQc
+													}
 													disabledReason={t(
-														"ui.waitForTheReportToFinishBefore",
+														job.requiredForQc
+															? "qc.requiredForDelivery"
+															: "ui.waitForTheReportToFinishBefore",
 													)}
 													confirmTitle={t("ui.deleteThisVmafReport")}
 													confirmDescription={t("qc.deleteConfirmOne")}

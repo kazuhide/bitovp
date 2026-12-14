@@ -21,6 +21,7 @@ import {
 	probeReaperForCredential,
 	storageErrorText,
 } from "@bitovp/storage";
+import { createSweepLoop } from "../lifecycle";
 
 /**
  * Startup-probe batch runner .
@@ -616,6 +617,26 @@ export function createProbeBatchProcessor(deps: ProbeRunnerDeps) {
 		}
 		return { acknowledged: true, outcomes };
 	};
+}
+
+/** One instance per tenant. The dispatcher starts each loop without waiting
+ * for another tenant's channel locks. Keep only one pass moving its cursors
+ * at a time and track that pass for shutdown. */
+export function createAbandonedProbeLoop(
+	prisma: AppPrismaClient,
+	onError: (error: unknown) => void,
+) {
+	const recover = createAbandonedProbeSweep(prisma);
+	let running = false;
+	return createSweepLoop(async () => {
+		if (running) return;
+		running = true;
+		try {
+			await recover(new Date());
+		} finally {
+			running = false;
+		}
+	}, onError);
 }
 
 /**

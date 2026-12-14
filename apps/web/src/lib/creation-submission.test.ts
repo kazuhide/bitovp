@@ -71,6 +71,38 @@ it("starts a fresh intent after confirmed success", async () => {
 });
 
 it.each([
+	"wizard",
+	"preset:other:2",
+])("returns a committed VOD receipt on HTTP 202 without retrying %s", async (form) => {
+	const receipt = {
+		id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1",
+		enqueueConfirmed: false,
+	};
+	const transport = vi
+		.spyOn(globalThis, "fetch")
+		.mockResolvedValue(new Response(JSON.stringify(receipt), { status: 202 }));
+	try {
+		const submission = createSubmissionClient(["org", "user", "vod", form], {
+			storage: sessionStorage,
+		});
+		await expect(submission.submit(body)).resolves.toEqual(receipt);
+		expect(transport).toHaveBeenCalledTimes(1);
+		expect(transport).toHaveBeenCalledWith(
+			"/api/encoding-jobs",
+			expect.objectContaining({
+				method: "POST",
+				headers: expect.objectContaining({
+					"Idempotency-Key": expect.any(String),
+				}),
+			}),
+		);
+		expect(sessionStorage.length).toBe(0);
+	} finally {
+		transport.mockRestore();
+	}
+});
+
+it.each([
 	["other-org", "user", "vod", "wizard"],
 	["org", "other-user", "vod", "wizard"],
 	["org", "user", "live", "wizard"],

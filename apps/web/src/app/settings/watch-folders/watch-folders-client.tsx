@@ -3,6 +3,7 @@
 import {
 	BROWSABLE_CREDENTIAL_PROVIDERS,
 	type CredentialSummaryWire,
+	watchEventTriggerFor,
 } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -33,7 +34,7 @@ import {
  * Watch folders : the hot-folder rules — list with state
  * counts, a create form (bucket/prefix through the SAME StoragePicker the
  * wizards use; FULL_PLAN preset picker), and a per-rule object table with
- * job links and re-arm. AWS S3 rules can also receive upload events.
+ * job links and re-arm. Supported cloud providers can also send upload events.
  */
 
 type RuleRow = {
@@ -49,7 +50,7 @@ type RuleRow = {
 	outputPrefixTemplate: string;
 	labels: string[];
 	enabled: boolean;
-	triggerMode: "POLL" | "AWS_S3_EVENT";
+	triggerMode: WatchRuleCreate["triggerMode"];
 	pollIntervalSec: number;
 	stabilityChecks: number;
 	maxConcurrentJobs: number;
@@ -128,7 +129,19 @@ export function WatchFoldersClient() {
 	const selectedProvider = credentials.data?.find(
 		(credential) => credential.id === location?.credentialId,
 	)?.provider;
-	const supportsEvents = selectedProvider === "AWS_S3";
+	const eventTrigger = watchEventTriggerFor(selectedProvider);
+	const triggerLabel = (mode: RuleRow["triggerMode"]) => {
+		switch (mode) {
+			case "AWS_S3_EVENT":
+				return t("watch.triggerS3");
+			case "GCS_PUBSUB":
+				return t("watch.triggerGcs");
+			case "AZURE_EVENT_GRID":
+				return t("watch.triggerAzure");
+			case "POLL":
+				return t("watch.triggerPoll");
+		}
+	};
 	const detail = useQuery({
 		queryKey: ["watch-rule", expanded],
 		enabled: expanded !== null,
@@ -151,7 +164,7 @@ export function WatchFoldersClient() {
 			}),
 		onSuccess: (rule, payload) => {
 			setName("");
-			if (payload.triggerMode === "AWS_S3_EVENT") setExpanded(rule.id);
+			if (payload.triggerMode !== "POLL") setExpanded(rule.id);
 			invalidate();
 		},
 	});
@@ -321,7 +334,7 @@ export function WatchFoldersClient() {
 								className="font-mono"
 							/>
 						</Field>
-						{supportsEvents ? (
+						{eventTrigger ? (
 							<Field
 								label={t("watch.trigger")}
 								htmlFor={triggerId}
@@ -332,15 +345,17 @@ export function WatchFoldersClient() {
 									value={triggerMode}
 									onChange={(event) =>
 										setTriggerMode(
-											event.target.value === "AWS_S3_EVENT"
-												? "AWS_S3_EVENT"
+											event.target.value === eventTrigger
+												? eventTrigger
 												: "POLL",
 										)
 									}
 									className={SELECT_CLASS}
 								>
 									<option value="POLL">{t("watch.triggerPoll")}</option>
-									<option value="AWS_S3_EVENT">{t("watch.triggerS3")}</option>
+									<option value={eventTrigger}>
+										{triggerLabel(eventTrigger)}
+									</option>
 								</select>
 							</Field>
 						) : null}
@@ -455,7 +470,7 @@ export function WatchFoldersClient() {
 								{rule.lastError ? (
 									<Badge tone="error">
 										{t(
-											rule.triggerMode === "AWS_S3_EVENT"
+											rule.triggerMode !== "POLL"
 												? "watch.eventError"
 												: "watch.errorBadge",
 										)}
@@ -477,8 +492,8 @@ export function WatchFoldersClient() {
 									)}
 								</span>
 								<span className="text-xs text-zinc-600">
-									{rule.triggerMode === "AWS_S3_EVENT"
-										? t("watch.triggerS3")
+									{rule.triggerMode !== "POLL"
+										? triggerLabel(rule.triggerMode)
 										: rule.lastSweepAt
 											? t("watch.lastSweep", {
 													time: formatDateTime(rule.lastSweepAt),
@@ -496,7 +511,7 @@ export function WatchFoldersClient() {
 									{expanded === rule.id
 										? t("watch.collapse")
 										: t(
-												rule.triggerMode === "AWS_S3_EVENT"
+												rule.triggerMode !== "POLL"
 													? "watch.eventDetails"
 													: "watch.objects",
 											)}
@@ -543,10 +558,9 @@ export function WatchFoldersClient() {
 							) : null}
 							{expanded === rule.id ? (
 								<div className="mt-2 border-zinc-800 border-t pt-2">
-									{rule.triggerMode === "AWS_S3_EVENT" &&
-									detail.data?.webhookPath ? (
+									{rule.triggerMode !== "POLL" && detail.data?.webhookPath ? (
 										<RoleAccess control="settings.watch-folders">
-											<S3EventSetup
+											<WatchEventSetup
 												key={rule.id}
 												ruleId={rule.id}
 												webhookPath={detail.data.webhookPath}
@@ -673,12 +687,12 @@ export function WatchFoldersClient() {
 						}
 					}}
 					title={t(
-						confirmEnable?.triggerMode === "AWS_S3_EVENT"
+						confirmEnable?.triggerMode !== "POLL"
 							? "watch.eventResetTitle"
 							: "watch.redetectConfirmTitle",
 					)}
 					description={t(
-						confirmEnable?.triggerMode === "AWS_S3_EVENT"
+						confirmEnable?.triggerMode !== "POLL"
 							? "watch.eventResetBody"
 							: "watch.redetectConfirmBody",
 						{ name: confirmEnable?.name ?? "" },
@@ -708,7 +722,7 @@ export function WatchFoldersClient() {
 							}}
 						>
 							{t(
-								confirmEnable?.triggerMode === "AWS_S3_EVENT"
+								confirmEnable?.triggerMode !== "POLL"
 									? "watch.enable"
 									: "watch.redetectConfirmEnable",
 							)}
@@ -720,7 +734,7 @@ export function WatchFoldersClient() {
 	);
 }
 
-function S3EventSetup({
+function WatchEventSetup({
 	ruleId,
 	webhookPath,
 	tokenConfigured,
@@ -770,7 +784,7 @@ function S3EventSetup({
 					{t("watch.eventSetup")}
 				</h2>
 				<a
-					href="https://github.com/kazuhide/bitovp/blob/main/docs/user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda"
+					href="https://github.com/kazuhide/bitovp/blob/main/docs/user-guide/LIBRARY-AND-ADMIN.md#watch-folders"
 					target="_blank"
 					rel="noreferrer"
 					className="text-emerald-400 text-xs underline"

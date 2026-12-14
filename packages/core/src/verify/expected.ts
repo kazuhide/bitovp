@@ -25,6 +25,8 @@
  * see.
  */
 
+import { sharedAzureContainers } from "../credentials/azure-account";
+import { firstPerTitleDirectoryVariable } from "../live/filename-language";
 import {
 	defaultSmoothManifestSelection,
 	manualSmoothManifestSelection,
@@ -45,6 +47,7 @@ import {
 	isFileOnlyMuxingKind,
 	muxingStreamKeys,
 } from "../plan/muxing-streams";
+import { qcMirrorOutputCollisions } from "../plan/output-file-collisions";
 import { outputFilePath } from "../plan/output-files";
 import {
 	isPerTitleRendition,
@@ -457,7 +460,7 @@ export type ExpectedSprites = {
 	streamKey: string;
 	outputKey: string;
 	dir: PathPattern;
-	/** Sprite image name as the plan gives it (may contain `%number%`); absent ⇒ the API default. */
+	/** Tiled image filename, distinct from the provider's optional resource name. */
 	spriteName?: string;
 	/** The VTT index beside the images. */
 	vttName?: string;
@@ -470,12 +473,18 @@ export type ExpectedSprites = {
 
 /** QC expectations — the shape a VMAF report must have to be believable. */
 export type ExpectedQc = {
+	/** The compiler deliberately omitted delivery and emitted only QC mirrors. */
+	only?: true;
+	/** Fixed templates still require a RESULT when delivery muxings are absent. */
+	requiredPerTitleRenditionKeys?: string[];
 	vmaf: boolean;
 	psnr: boolean;
 	banding?: boolean;
 	model?: string;
 	/** One QC mirror per VIDEO rendition; audio has nothing to score. */
 	mirrorRenditionKeys: string[];
+	/** QC-only jobs retain template identities even though they omit all delivery muxings. */
+	perTitleRenditionKeys?: string[];
 	/** Mirrors are written under this suffix of each muxing's directory. */
 	mirrorDirSuffix: "qc/";
 	/**
@@ -505,6 +514,8 @@ export type ExpectedQc = {
 
 export type ExpectedArtefacts = {
 	planName: string;
+	/** A retained plan can predate storage identity and QC collision checks. */
+	storageConflict?: string;
 	/** Output keys the plan writes to, so the engine knows which buckets to open. */
 	outputKeys: string[];
 	/** Delivery mirror outputs applied to every material muxing output. */
@@ -569,6 +580,27 @@ export function pathPattern(raw: string): PathPattern {
 		pattern: raw,
 		prefix: raw.slice(0, hit.index),
 		templated: true,
+	};
+}
+
+/** VOD directories only expand encoder variables for Per-Title
+ * renditions. Watch Folder paths can contain literal braces and percent signs,
+ * even a literal "{height}" in a STANDARD job. */
+function vodDirectory(
+	path: string,
+	perTitle = false,
+	standaloneUuid = false,
+): PathPattern {
+	const pattern = withTrailingSlash(path);
+	const variable = perTitle
+		? firstPerTitleDirectoryVariable(pattern)
+		: standaloneUuid
+			? pattern.indexOf("{uuid}")
+			: -1;
+	return {
+		pattern,
+		prefix: variable < 0 ? pattern : pattern.slice(0, variable),
+		templated: variable >= 0,
 	};
 }
 
@@ -692,8 +724,12 @@ function destinationOf(
 		: undefined;
 }
 
+/** An authored plan defaults to standalone delivery. For a persisted job
+ * pass the worker's delivery provenance. Statistics labels are user-defined
+ * and survive copying a plan into a separate, ordinary encoding. */
 export function compileExpectedArtefacts(
 	plan: EncodingPlan,
+	{ watchFolder = false }: { watchFolder?: boolean } = {},
 ): ExpectedArtefacts {
 	const notes: string[] = [];
 	const outputKeys = new Set<string>();
@@ -756,7 +792,13 @@ export function compileExpectedArtefacts(
 			// SIBLING directories too (out/thumbs vs out/thumbsXL) — false PASS
 			// on the existence/count assertions, false FAIL on foreign-objects
 			// .
-			dir: pathPattern(withTrailingSlash(dest?.path ?? "")),
+			// Watch resolves the rule's UUID before saving the job. In a
+			// STANDARD Watch path any remaining braces belong to the basename.
+			dir: vodDirectory(
+				dest?.path ?? "",
+				perTitle,
+				!watchFolder && isFileOnlyMuxingKind(muxing.kind),
+			),
 			perTitle,
 			...(dest?.acl ? { acl: dest.acl } : {}),
 			...(viaDrm && viaDrm.length > 0 ? { viaDrmKeys: viaDrm } : {}),
@@ -930,7 +972,7 @@ export function compileExpectedArtefacts(
 			// normalises for the same reason. Every VOD fixture happens to end in
 			// `/`, so this is a no-op for the corpus and a trap removed for the
 			// first plan that does not.
-			const dir = pathPattern(withTrailingSlash(manifest.destination.path));
+			const dir = vodDirectory(manifest.destination.path);
 			// The plan SAYS which, so read it rather than re-deriving it. The first
 			// version computed `anyPerTitle || multiEncoding` and ignored the required
 			// `generation.timing` — so `dash-hls-sftp-output-post-encoding` came out
@@ -1467,8 +1509,9 @@ export function compileExpectedArtefacts(
 									{
 										spriteKey: sprite.key,
 										outputKey: sprite.destination.outputKey,
-										dir: pathPattern(
-											withTrailingSlash(sprite.destination.path),
+										dir: vodDirectory(
+											sprite.destination.path,
+											isPerTitle(renditionByKey.get(sprite.streamKey)),
 										),
 										filename: sprite.filename,
 									},
@@ -1523,6 +1566,9 @@ export function compileExpectedArtefacts(
 
 	// ---- DRM ----------------------------------------------------------------
 	const drm: ExpectedDrm[] = plan.drm.flatMap((row): ExpectedDrm[] => {
+		const writer = muxingsByKey.get(row.muxingKey);
+		const perTitle =
+			writer !== undefined && isPerTitle(renditionByKey.get(writer.streamKey));
 		if (row.destination) outputKeys.add(row.destination.outputKey);
 		if (row.kind === "SPEKE")
 			return [
@@ -1535,7 +1581,7 @@ export function compileExpectedArtefacts(
 						id.replace(/-/g, "").toLowerCase(),
 					),
 					outputKey: row.destination.outputKey,
-					dir: pathPattern(withTrailingSlash(row.destination.path)),
+					dir: vodDirectory(row.destination.path, perTitle),
 				},
 			];
 		if (row.kind !== "CENC" && row.kind !== "FAIRPLAY") {
@@ -1560,7 +1606,7 @@ export function compileExpectedArtefacts(
 							}
 						: {}),
 					outputKey: row.destination.outputKey,
-					dir: pathPattern(withTrailingSlash(row.destination.path)),
+					dir: vodDirectory(row.destination.path, perTitle),
 				},
 			];
 		}
@@ -1602,7 +1648,7 @@ export function compileExpectedArtefacts(
 				...(row.destination
 					? {
 							outputKey: row.destination.outputKey,
-							dir: pathPattern(withTrailingSlash(row.destination.path)),
+							dir: vodDirectory(row.destination.path, perTitle),
 						}
 					: {}),
 			},
@@ -1616,7 +1662,10 @@ export function compileExpectedArtefacts(
 			thumbnailKey: t.key,
 			streamKey: t.streamKey,
 			outputKey: t.destination.outputKey,
-			dir: pathPattern(withTrailingSlash(t.destination.path)),
+			dir: vodDirectory(
+				t.destination.path,
+				isPerTitle(renditionByKey.get(t.streamKey)),
+			),
 			pattern: t.pattern,
 			height: t.height,
 			count: t.positions?.length,
@@ -1629,8 +1678,11 @@ export function compileExpectedArtefacts(
 			spriteKey: s.key,
 			streamKey: s.streamKey,
 			outputKey: s.destination.outputKey,
-			dir: pathPattern(withTrailingSlash(s.destination.path)),
-			...(s.spriteName ? { spriteName: s.spriteName } : {}),
+			dir: vodDirectory(
+				s.destination.path,
+				isPerTitle(renditionByKey.get(s.streamKey)),
+			),
+			spriteName: s.filename,
 			...(s.vttName ? { vttName: s.vttName } : {}),
 			...(s.width !== undefined ? { tileWidth: s.width } : {}),
 			...(s.height !== undefined ? { tileHeight: s.height } : {}),
@@ -1663,12 +1715,16 @@ export function compileExpectedArtefacts(
 	const qcMirrors = (
 		qcPlan?.banding ? enumerateBandingQcTargets(plan) : enumerateQcTargets(plan)
 	).map((target) => {
-		const slash = target.distorted.path.lastIndexOf("/");
+		const pattern = target.distorted.matchPath ?? target.distorted.path;
+		const slash = pattern.lastIndexOf("/");
 		return {
 			renditionKey: target.renditionKey,
 			outputKey: target.distorted.outputKey,
-			dir: pathPattern(target.distorted.path.slice(0, slash + 1)),
-			filename: target.distorted.path.slice(slash + 1),
+			dir: vodDirectory(
+				pattern.slice(0, slash + 1),
+				isPerTitle(renditionByKey.get(target.renditionKey)),
+			),
+			filename: pattern.slice(slash + 1),
 		};
 	});
 	/**
@@ -1684,6 +1740,18 @@ export function compileExpectedArtefacts(
 	const qc: ExpectedQc | undefined =
 		qcPlan && (qcPlan.vmaf || qcPlan.psnr || qcPlan.banding)
 			? {
+					...(qcPlan.only
+						? {
+								only: true as const,
+								...(anyPerTitle
+									? {
+											requiredPerTitleRenditionKeys: videoRenditions
+												.filter((r) => perTitleModeOf(r) === "FIXED")
+												.map((r) => r.key),
+										}
+									: {}),
+							}
+						: {}),
 					vmaf: qcPlan.vmaf === true,
 					psnr: qcPlan.psnr === true,
 					...(qcPlan.banding ? { banding: true } : {}),
@@ -1691,6 +1759,13 @@ export function compileExpectedArtefacts(
 						? { model: qcPlan.model }
 						: {}),
 					mirrorRenditionKeys: videoRenditions.map((r) => r.key),
+					...(anyPerTitle
+						? {
+								perTitleRenditionKeys: videoRenditions
+									.filter(isPerTitleRendition)
+									.map((r) => r.key),
+							}
+						: {}),
 					mirrorDirSuffix: "qc/",
 					mirrors: qcMirrors,
 				}
@@ -1750,8 +1825,24 @@ export function compileExpectedArtefacts(
 		);
 	}
 
+	// Check the original plan while credentials and aliases are still present.
+	// A strict object prefix cannot distinguish two accounts or two writers.
+	const shared = sharedAzureContainers(plan);
+	const unbound = plan.outputs.some(
+		(output) =>
+			outputKeys.has(output.key) &&
+			output.kind === "AZURE" &&
+			!output.expectedAccountName &&
+			shared.has(output.container),
+	);
+	const storageConflict = unbound
+		? "Cannot verify the original account for a shared Azure container"
+		: qc && qcMirrorOutputCollisions(plan).length > 0
+			? "Ambiguous QC mirror output in stored plan"
+			: undefined;
 	return {
 		planName: plan.name,
+		...(storageConflict ? { storageConflict } : {}),
 		outputKeys: [...outputKeys].sort(),
 		...(deliveryMirrorOutputKeys.length > 0
 			? { deliveryMirrorOutputKeys }

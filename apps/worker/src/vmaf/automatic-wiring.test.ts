@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { compileFunction } from "node:vm";
 import { loadEnv, QUEUE_NAMES, vmafJobSchema } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { DelayedError, type Job } from "bullmq";
@@ -9,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { withPendingReceiptRetry } from "../notify/receipt-retry";
 import { createTenantConsumer } from "../tenant/consumer";
 import { requireOrganizationId } from "../tenant/scope";
+import { bootstrapDeclarations } from "../testing/bootstrap-declarations";
 import {
 	cloudJobConcurrency,
 	createLocalExecutionGate,
@@ -27,60 +27,7 @@ import { createVmafWorkerServices } from "./worker-services";
 const text = ["../index.ts", "./worker-services.ts"]
 	.map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))
 	.join("\n");
-const source = ts.createSourceFile(
-	"index.ts",
-	text,
-	ts.ScriptTarget.Latest,
-	true,
-);
-function declaration(name: string, file = source) {
-	const matches: ts.Statement[] = [];
-	function visit(node: ts.Node) {
-		if (
-			(ts.isVariableStatement(node) &&
-				node.declarationList.declarations.some(
-					(item) => ts.isIdentifier(item.name) && item.name.text === name,
-				)) ||
-			(ts.isFunctionDeclaration(node) && node.name?.text === name)
-		)
-			matches.push(node);
-		ts.forEachChild(node, visit);
-	}
-	visit(file);
-	if (matches.length !== 1)
-		throw new Error(`Expected one bootstrap declaration for ${name}`);
-	return matches[0]?.getText(file) ?? "";
-}
-function evaluate(code: string, scope: Record<string, unknown>) {
-	const javascript = ts.transpileModule(code, {
-		compilerOptions: {
-			target: ts.ScriptTarget.ES2022,
-			module: ts.ModuleKind.ESNext,
-		},
-	}).outputText;
-	return compileFunction(
-		javascript,
-		Object.keys(scope),
-	)(...Object.values(scope));
-}
-function load(
-	names: string[],
-	scope: Record<string, unknown>,
-): Record<string, unknown> {
-	return evaluate(
-		`${names.map((name) => declaration(name)).join("\n")}\nreturn {${names.join(",")}};`,
-		scope,
-	);
-}
-async function loadAsync(
-	names: string[],
-	scope: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-	return evaluate(
-		`return (async () => {${names.map((name) => declaration(name)).join("\n")}\nreturn {${names.join(",")}};})();`,
-		scope,
-	);
-}
+const { declaration, evaluate, load, loadAsync } = bootstrapDeclarations(text);
 function barrier() {
 	let release!: () => void;
 	const wait = new Promise<void>((resolve) => {

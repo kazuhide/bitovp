@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseInputCaptureGatewayUrl } from "../content-editing/input-capture";
+import { parseInputCaptureGatewayUrl } from "../content-editing/input-capture-url";
 import type { EncodingPlan } from "../plan/schema";
 
 export const VOD_CLIP_SETTING = "library.vod-clip-method";

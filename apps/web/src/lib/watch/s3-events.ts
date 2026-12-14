@@ -1,4 +1,3 @@
-import { isManagedEditingObjectKey, watchObjectExtension } from "@bitovp/core";
 import { z } from "zod";
 
 const objectCreated = new Set([
@@ -38,13 +37,6 @@ const s3TestEvent = z.object({
 	Service: z.literal("Amazon S3"),
 	Event: z.literal("s3:TestEvent"),
 });
-
-export function s3WatchWebhookPath(
-	organizationId: string,
-	ruleId: string,
-): string {
-	return `/api/webhooks/watch-folders/${organizationId}/${ruleId}`;
-}
 
 export type S3WatchObject = {
 	bucket: string;
@@ -96,24 +88,4 @@ export function parseS3WatchEvents(body: unknown): S3WatchObject[] | null {
 		});
 	}
 	return objects;
-}
-
-export function isWatchedS3Object(
-	object: S3WatchObject,
-	rule: { bucket: string; prefix: string; extensions: string[] },
-): boolean {
-	return (
-		object.bucket === rule.bucket &&
-		object.objectKey.startsWith(rule.prefix) &&
-		object.size > 0 &&
-		!object.objectKey.startsWith("/") &&
-		!object.objectKey.endsWith("/") &&
-		!object.objectKey.includes("\\") &&
-		!object.objectKey
-			.split("/")
-			.some((part) => part === "." || part === "..") &&
-		!isManagedEditingObjectKey(object.objectKey) &&
-		(rule.extensions.length === 0 ||
-			rule.extensions.includes(watchObjectExtension(object.objectKey)))
-	);
 }

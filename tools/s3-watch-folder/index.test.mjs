@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { createHandler } from "./index.mjs";
+import { createCloudHandler, createHandler } from "./index.mjs";
 
 const receiver =
 	"https://bitovp.example/api/webhooks/watch-folders/8131b873-07b9-4c29-ac86-fb0a72ac2b61/e6f69361-2953-4375-9ffd-ba616799d932";
@@ -34,6 +34,7 @@ function record(index) {
 
 test("forwards encoded keys and splits AWS deliveries by record count", async () => {
 	const records = Array.from({ length: 51 }, (_, index) => record(index));
+	records[0].s3.object.versionId = "a.1+V4/reserved-chars";
 	const posted = [];
 	const handler = createHandler({
 		env,
@@ -188,4 +189,120 @@ test("rejects invalid targets and partial access credentials without a request",
 		});
 		await assert.rejects(handler({ Records: [record(0)] }), /configuration/);
 	}
+});
+
+test("Pub/Sub forwards only the configured topic's finalized object identity", async () => {
+	const source = "//pubsub.googleapis.com/projects/fixture/topics/watch";
+	const metadata = {
+		kind: "storage#object",
+		name: "in/映像 +%20.mp4",
+		bucket: "fixture",
+		generation: "123456789012345678",
+		size: "1234",
+	};
+	const attributes = {
+		eventType: "OBJECT_FINALIZE",
+		payloadFormat: "JSON_API_V1",
+		bucketId: metadata.bucket,
+		objectId: metadata.name,
+		objectGeneration: metadata.generation,
+	};
+	const event = {
+		source,
+		type: "google.cloud.pubsub.topic.v1.messagePublished",
+		data: {
+			message: {
+				attributes,
+				data: Buffer.from(
+					JSON.stringify({ ...metadata, metadata: { other: "private" } }),
+				).toString("base64"),
+			},
+		},
+	};
+	let sent = 0;
+	const handler = createCloudHandler("GCS_PUBSUB", {
+		env: { ...env, BITOVP_WATCH_SOURCE: source },
+		fetch: async (url, options) => {
+			sent++;
+			assert.equal(String(url), receiver);
+			assert.equal(
+				options.headers.Authorization,
+				`Bearer ${env.BITOVP_WATCH_TOKEN}`,
+			);
+			assert.equal(options.redirect, "manual");
+			const { message } = JSON.parse(options.body).data;
+			assert.deepEqual(message.attributes, attributes);
+			assert.deepEqual(
+				JSON.parse(Buffer.from(message.data, "base64").toString()),
+				metadata,
+			);
+			return Response.json({ accepted: 1 }, { status: 202 });
+		},
+	});
+	await assert.rejects(
+		handler({ ...event, source: "unrelated" }),
+		/Unexpected upload/,
+	);
+	assert.deepEqual(await handler(event), { forwarded: 1, accepted: 1 });
+	attributes.eventType = "OBJECT_DELETE";
+	assert.deepEqual(await handler(event), { forwarded: 0, accepted: 0 });
+	assert.equal(sent, 1);
+});
+
+test("Event Grid forwards committed block blobs from the configured storage account and propagates refusals", async () => {
+	const topic =
+		"/subscriptions/00000000-0000-4000-8000-000000000000/resourceGroups/sample/providers/Microsoft.Storage/storageAccounts/sample";
+	const data = {
+		api: "PutBlockList",
+		blobType: "BlockBlob",
+		contentLength: 100,
+		eTag: "0x123",
+		url: "https://sample.blob.core.windows.net/source/in/test.mp4",
+	};
+	const event = {
+		topic,
+		eventType: "Microsoft.Storage.BlobCreated",
+		subject: "/blobServices/default/containers/source/blobs/in/test.mp4",
+		data,
+	};
+	let sent = 0;
+	const handler = createCloudHandler("AZURE_EVENT_GRID", {
+		env: { ...env, BITOVP_WATCH_SOURCE: topic },
+		fetch: async (_, options) => {
+			sent++;
+			assert.deepEqual(JSON.parse(options.body), event);
+			return new Response(null, { status: 409 });
+		},
+	});
+	await assert.rejects(
+		handler({ ...event, topic: "unrelated" }),
+		/Unexpected upload/,
+	);
+	await assert.rejects(
+		handler({ ...event, data: { ...data, url: `${data.url}?sig=private` } }),
+		/Blob Storage event/,
+	);
+	assert.equal(
+		(await handler({ ...event, data: { ...data, api: "CreateFile" } }))
+			.forwarded,
+		0,
+	);
+	await assert.rejects(
+		handler({ ...event, data: { ...data, diagnostics: "private" } }),
+		/HTTP 409/,
+	);
+	assert.equal(sent, 1);
+	await assert.rejects(
+		handler({
+			...event,
+			data: { ...data, versionId: { diagnostics: "private" } },
+		}),
+		/Invalid Blob version ID/,
+	);
+	data.versionId = "2026-12-13T09:14:08.0000000Z";
+	await assert.rejects(
+		handler({ ...event, data: { ...data, diagnostics: "private" } }),
+		/HTTP 409/,
+	);
+	assert.equal(sent, 2);
 });

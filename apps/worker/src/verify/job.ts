@@ -16,7 +16,7 @@ import type {
 	EncodingPlan,
 	ExpectedArtefacts,
 	PerTitleActualPopulations,
-	PerTitleProviderResult,
+	PerTitleActualQcUnit,
 	PerTitleResultsView,
 	PooledMetrics,
 	QcVerdict,
@@ -24,7 +24,9 @@ import type {
 import {
 	cipherFromEnv,
 	compileExpectedArtefacts,
+	createPerTitleQcKeyMatcher,
 	encodingPlanSchema,
+	matchesExpectedAzureAccount,
 	outputStorageKeys,
 	perTitleActualPopulations,
 	perTitleActualVideoFamilies,
@@ -39,12 +41,27 @@ import {
 	autoTriggerKey,
 	createCredentialStore,
 	createPrismaClient,
+	watchMeasurementOutput,
 } from "@bitovp/db";
-import type { ObjectStorageBrowser } from "@bitovp/storage";
+import type { BrowserCredential, ObjectStorageBrowser } from "@bitovp/storage";
 import { createBrowserForCredential } from "@bitovp/storage";
+import {
+	deliveryIdentity,
+	watchGeneration,
+} from "../orchestrator/delivery-identity";
+import {
+	readStorageSecretForSnapshot,
+	StorageCredentialChangedError,
+} from "../tenant/storage-credential";
+import { providerOutputIdsFromStepLog } from "../vmaf/provider-outputs";
 import { makeEngineDeps, probeFile } from "./adapters";
 import {
+	type PerTitleMeasurementEvidence,
+	perTitleMeasurementProof,
+} from "./per-title-measurement";
+import {
 	deliveryMirrorIncompleteReason,
+	ReportBuilder,
 	type VerificationReport,
 } from "./verification-report";
 
@@ -63,6 +80,7 @@ import {
 } from "./s3-verification-storage";
 import {
 	initPathMatcher,
+	muxingDestinationPath,
 	segmentPathMatcher,
 	vodDestinationPath,
 } from "./vod-destination-path";
@@ -77,7 +95,12 @@ import {
  * fixtures; naming the reason turns those into an honest SKIP instead.
  */
 type Browsable =
-	| { ok: true; bucket: string; credentialId: string }
+	| {
+			ok: true;
+			bucket: string;
+			credentialId: string;
+			expectedAccountName?: string;
+	  }
 	| { ok: false; reason: string };
 
 type ObservedRungDirectory = {
@@ -99,7 +122,12 @@ type ForeignKeyExpectation = Pick<
 		outputKey?: string;
 		progressiveTsAes?: ExpectedArtefacts["drm"][number]["progressiveTsAes"];
 	}[];
-	qc?: { mirrors: { dir: { pattern: string }; outputKey?: string }[] };
+	qc?: {
+		mirrors: {
+			dir: { pattern: string; templated?: boolean };
+			outputKey?: string;
+		}[];
+	};
 };
 
 function childDirectory(directory: string, filename: string): string {
@@ -112,10 +140,7 @@ function muxingDestinationMemberMatcher(
 	pattern: string,
 	muxing: MuxingExpectation | undefined,
 ): (key: string) => boolean {
-	const { directoryOf } = vodDestinationPath(
-		pattern,
-		muxing?.perTitle === true,
-	);
+	const { directoryOf } = muxingDestinationPath(pattern, muxing);
 	const matchesInit = muxing && initPathMatcher(muxing);
 	const matchesSegment = muxing && segmentPathMatcher(muxing);
 	return (key) => {
@@ -180,10 +205,23 @@ function muxingLocationMatchers(expected: ForeignKeyExpectation) {
  * place the run writes even though the file inside it may be named at run time.
  */
 function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
-	const row = (outputKey: string | undefined, path: string) => {
-		const pattern = !path || path.endsWith("/") ? path : `${path}/`;
-		const directory = directoryMemberMatcher(pattern);
-		return { outputKey, matches: (key: string) => directory.test(key) };
+	const row = (
+		outputKey: string | undefined,
+		path: string,
+		perTitle = false,
+	) => {
+		const { directoryOf } = vodDestinationPath(path, perTitle);
+		return {
+			outputKey,
+			matches: (key: string) => {
+				const directory = directoryOf(key);
+				return (
+					directory !== undefined &&
+					directory.length < key.length &&
+					!key.slice(directory.length).includes("/")
+				);
+			},
+		};
 	};
 	return [
 		...expected.manifests.flatMap((manifest) => [
@@ -192,24 +230,25 @@ function declaredDirectoryMatchers(expected: ForeignKeyExpectation) {
 				row(manifest.outputKey, childDirectory(manifest.dir.pattern, file)),
 			),
 		]),
-		...[
-			...(expected.qc?.mirrors ?? []),
-			...expected.thumbnails,
-			...expected.sprites,
-		].map(({ outputKey, dir }) => row(outputKey, dir.pattern)),
+		...(expected.qc?.mirrors ?? []).map(({ outputKey, dir }) => {
+			const match = dir.templated
+				? createPerTitleQcKeyMatcher(dir.pattern)
+				: undefined;
+			return {
+				outputKey,
+				matches: (key: string) => {
+					const directory = key.slice(0, key.lastIndexOf("/") + 1);
+					return (
+						directory !== key &&
+						(match ? match(directory) === "MATCH" : directory === dir.pattern)
+					);
+				},
+			};
+		}),
+		...[...expected.thumbnails, ...expected.sprites].map(({ outputKey, dir }) =>
+			row(outputKey, dir.pattern, dir.templated),
+		),
 	];
-}
-
-/** A directory pattern → a regex matching every KEY that sits DIRECTLY in it. */
-function directoryMemberMatcher(pattern: string): RegExp {
-	// `{uuid}`/`{bitrate}`/`%number%` are runtime expansions, not literals — the same
-	// two substitutions the engine's own `patternToRegExp` makes. Two spellings of one
-	// rule disagreeing is how the original `--strict-prefix` bug happened.
-	const dir = pattern
-		.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-		.replace(/%[a-zA-Z]+%/g, "[^/]+")
-		.replace(/\\\{[a-zA-Z]+\\\}/g, "[^/]+");
-	return new RegExp(`^${dir}[^/]+$`);
 }
 
 /**
@@ -270,12 +309,14 @@ export function makeForeignKeyFilter(
 	entry?: { lastModified?: string },
 	outputKey?: string,
 ) => boolean {
+	// Resolve each physical destination against all account pins, including
+	// a sibling output that uses the same Azure credential and container.
+	// Delivery copies are accounted for separately below.
+	const storagePlan = { outputs: [...planOutputs], deliveryMirrors: [] };
 	const outputIdentities = new Map(
 		planOutputs.map((output) => [
 			output.key,
-			outputStorageKeys({ outputs: [output], deliveryMirrors: [] }, output.key)
-				.values()
-				.next().value,
+			outputStorageKeys(storagePlan, output.key).values().next().value,
 		]),
 	);
 	const identity = (outputKey: string) =>
@@ -450,15 +491,7 @@ export async function readPerTitleEvidence(
 	}
 	const parsedLog = stepLogSchema.safeParse(row.stepLog);
 	const providerOutputIds = parsedLog.success
-		? Object.fromEntries(
-				parsedLog.data.flatMap((entry) =>
-					entry.status === "DONE" &&
-					entry.step.startsWith("output:") &&
-					entry.resourceId
-						? [[entry.step.slice("output:".length), entry.resourceId] as const]
-						: [],
-				),
-			)
+		? Object.fromEntries(providerOutputIdsFromStepLog(parsedLog.data))
 		: {};
 	return {
 		view: perTitleResultsView({
@@ -538,59 +571,6 @@ export async function readAutoVmaf(
 	});
 }
 
-function providerResultFromProvenance(
-	value: unknown,
-): PerTitleProviderResult | undefined {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		return undefined;
-	}
-	const providerResult = (value as { providerResult?: unknown }).providerResult;
-	if (
-		typeof providerResult !== "object" ||
-		providerResult === null ||
-		Array.isArray(providerResult)
-	) {
-		return undefined;
-	}
-	const candidate = providerResult as Record<string, unknown>;
-	if (
-		!["streamId", "muxingId", "outputId", "resolvedPath"].every(
-			(field) =>
-				typeof candidate[field] === "string" &&
-				(candidate[field] as string).length > 0,
-		)
-	) {
-		return undefined;
-	}
-	return {
-		streamId: candidate.streamId as string,
-		muxingId: candidate.muxingId as string,
-		outputId: candidate.outputId as string,
-		resolvedPath: candidate.resolvedPath as string,
-	};
-}
-
-function sameProviderResult(
-	a: PerTitleProviderResult,
-	b: PerTitleProviderResult,
-): boolean {
-	return (
-		a.streamId === b.streamId &&
-		a.muxingId === b.muxingId &&
-		a.outputId === b.outputId &&
-		a.resolvedPath === b.resolvedPath
-	);
-}
-
-function providerResultKey(value: PerTitleProviderResult): string {
-	return JSON.stringify([
-		value.streamId,
-		value.muxingId,
-		value.outputId,
-		value.resolvedPath,
-	]);
-}
-
 /**
  * The QC MEASUREMENT, joined to the report .
  *
@@ -616,17 +596,27 @@ function providerResultKey(value: PerTitleProviderResult): string {
 export function addQcMeasurementChecks(
 	report: VerificationReport,
 	found: {
-		expected: Pick<ExpectedArtefacts, "qc" | "muxings">;
+		expected: Pick<ExpectedArtefacts, "qc" | "muxings" | "storageConflict">;
 		/** `plan.qc.gate`, when the plan carries one. */
 		gate: unknown;
 		job: { status: string; qcOverriddenAt: Date | null };
 		/** Actual RESULT/QC units; present for every per-title verification. */
 		perTitlePopulations?: PerTitleActualPopulations;
+		perTitleMeasurement?: PerTitleMeasurementEvidence;
 		vmaf: AutoVmafRow;
 	},
 ): void {
 	const qc = found.expected.qc;
 	if (!qc) {
+		return;
+	}
+	if (found.expected.storageConflict) {
+		appendCheck(report, {
+			id: "qc:results",
+			area: "qc",
+			verdict: "FAIL",
+			detail: found.expected.storageConflict,
+		});
 		return;
 	}
 	const { vmaf } = found;
@@ -662,9 +652,12 @@ export function addQcMeasurementChecks(
 	// ---- population: exactly the mirrors / provider RESULT units ----------------
 	const renditionKeys = qc.mirrors.map((m) => m.renditionKey);
 	const perTitleKeys = new Set(
-		renditionKeys.filter((key) =>
-			found.expected.muxings.some((m) => m.renditionKey === key && m.perTitle),
-		),
+		qc.perTitleRenditionKeys ??
+			renditionKeys.filter((key) =>
+				found.expected.muxings.some(
+					(m) => m.renditionKey === key && m.perTitle,
+				),
+			),
 	);
 	if (perTitleKeys.size > 0 && found.perTitlePopulations === undefined) {
 		const measuredRenditions = new Set(
@@ -750,6 +743,24 @@ export function addQcMeasurementChecks(
 					);
 				}
 			}
+			const required = new Set([
+				...(qc.requiredPerTitleRenditionKeys ?? []),
+				...found.expected.muxings
+					.filter(
+						(muxing) => muxing.perTitle && muxing.perTitleMode === "FIXED",
+					)
+					.map((muxing) => muxing.renditionKey),
+			]);
+			for (const key of required) {
+				if (
+					!exactPopulation.results.some(
+						(result) => result.templateRendition === key,
+					)
+				)
+					exactPopulationProblems.push(
+						`fixed template ${key} has no attributed provider RESULT`,
+					);
+			}
 			for (const streamId of qcByStream.keys()) {
 				if (!resultCounts.has(streamId)) {
 					exactPopulationProblems.push(
@@ -769,23 +780,45 @@ export function addQcMeasurementChecks(
 					),
 				]
 			: renditionKeys;
+		const unitsByKey = new Map<string, PerTitleActualQcUnit>();
+		const shortKeys = new Map<string, string | null>();
+		for (const unit of exactPopulation?.qc ?? []) {
+			const template = unit.templateRendition;
+			if (template === undefined || !perTitleKeys.has(template)) continue;
+			const key = `${template}:${unit.variant}`;
+			unitsByKey.set(key, unit);
+			// The old scorer stored only the first variable-bearing directory.
+			// A shared label is ambiguous even if one row happens to have provenance.
+			const short = `${template}:${unit.variant.split("/")[0]}`;
+			shortKeys.set(short, shortKeys.has(short) ? null : key);
+		}
+
+		const expectedSet = new Set(expectedKeys);
 		const counts = new Map<string, number>();
-		for (const row of vmaf.results) {
+		const measurements = vmaf.results.map((row) => {
 			const ref = row.renditionRef as {
 				renditionKey?: unknown;
 				perTitleVariant?: unknown;
 			} | null;
 			const renditionKey =
 				typeof ref?.renditionKey === "string" ? ref.renditionKey : "(unkeyed)";
-			const key =
+			const hasVariant =
 				exactPerTitle &&
 				perTitleKeys.has(renditionKey) &&
-				typeof ref?.perTitleVariant === "string"
-					? `${renditionKey}:${ref.perTitleVariant}`
-					: renditionKey;
+				typeof ref?.perTitleVariant === "string";
+			let key = hasVariant
+				? `${renditionKey}:${ref.perTitleVariant}`
+				: renditionKey;
+			if (!hasVariant && unitsByKey.has(key)) {
+				exactPopulationProblems.push("invalid provider RESULT rendition key");
+			}
+			// Only a unique shortened label can point at a canonical unit. Both
+			// forms then need the same provider and measured-object proof below.
+			const canonical = shortKeys.get(key);
+			if (hasVariant && canonical && !expectedSet.has(key)) key = canonical;
 			counts.set(key, (counts.get(key) ?? 0) + 1);
-		}
-		const expectedSet = new Set(expectedKeys);
+			return { key, renditionKey, provenance: row.provenance };
+		});
 		const missing = [...expectedSet].filter((key) => !counts.has(key));
 		const extra = [...counts.keys()].filter((key) => !expectedSet.has(key));
 		const duplicated = [...expectedSet].filter(
@@ -797,50 +830,17 @@ export function addQcMeasurementChecks(
 		);
 		const provenanceProblems: string[] = [];
 		if (exactPopulation !== undefined && perTitleKeys.size > 0) {
-			const unitsByKey = new Map<string, (typeof exactPopulation.qc)[number]>(
-				exactPopulation.qc.flatMap((unit) =>
-					unit.templateRendition !== undefined &&
-					perTitleKeys.has(unit.templateRendition)
-						? [[`${unit.templateRendition}:${unit.variant}`, unit] as const]
-						: [],
-				),
-			);
+			const prove = perTitleMeasurementProof(qc, found.perTitleMeasurement);
 			const usedProviderResults = new Map<string, string>();
-			for (const row of vmaf.results) {
-				const ref = row.renditionRef as {
-					renditionKey?: unknown;
-					perTitleVariant?: unknown;
-				} | null;
-				if (
-					typeof ref?.renditionKey !== "string" ||
-					!perTitleKeys.has(ref.renditionKey) ||
-					typeof ref.perTitleVariant !== "string"
-				) {
-					continue;
-				}
-				const resultKey = `${ref.renditionKey}:${ref.perTitleVariant}`;
+			for (const { key: resultKey, renditionKey, provenance } of measurements) {
 				const unit = unitsByKey.get(resultKey);
-				if (unit === undefined) {
+				if (unit === undefined) continue;
+				const proof = prove(unit, renditionKey, provenance);
+				if (proof.problem) {
+					provenanceProblems.push(`${resultKey} ${proof.problem}`);
 					continue;
 				}
-				const providerResult = providerResultFromProvenance(row.provenance);
-				if (providerResult === undefined) {
-					provenanceProblems.push(
-						`${resultKey} is missing exact provider RESULT provenance`,
-					);
-					continue;
-				}
-				if (
-					!unit.mirrors.some((mirror) =>
-						sameProviderResult(providerResult, mirror),
-					)
-				) {
-					provenanceProblems.push(
-						`${resultKey} provenance does not match its provider QC mirror`,
-					);
-					continue;
-				}
-				const identityKey = providerResultKey(providerResult);
+				const identityKey = proof.identity;
 				const first = usedProviderResults.get(identityKey);
 				if (first !== undefined) {
 					provenanceProblems.push(
@@ -1083,6 +1083,9 @@ export function browsable(
 			ok: true,
 			bucket: entry.container,
 			credentialId: entry.credentialId,
+			...(entry.kind === "AZURE" && entry.expectedAccountName !== undefined
+				? { expectedAccountName: entry.expectedAccountName }
+				: {}),
 		};
 	}
 	return {
@@ -1124,40 +1127,110 @@ export type VerifyJobResult = {
 	};
 };
 
-/** Open a storage connection when its saved credential still exists. */
-async function browserFor(
+class VerificationAccountChanged extends Error {}
+
+/** A watched plan binds a container to its original Azure account. Resolve
+ * this binding before opening a reader, including for reference evidence. */
+async function credentialFor(
 	prisma: AppPrismaClient,
-	credentialId: string,
-): Promise<ObjectStorageBrowser | undefined> {
+	{ credentialId, expectedAccountName }: Extract<Browsable, { ok: true }>,
+): Promise<BrowserCredential | undefined> {
 	const credentials = createCredentialStore(prisma, cipherFromEnv());
 	const row = await credentials.get(credentialId);
+	const config = (row?.config ?? {}) as Record<string, unknown>;
+	if (!matchesExpectedAzureAccount(expectedAccountName, row)) {
+		throw new VerificationAccountChanged(
+			"Azure verification account no longer matches the saved plan",
+		);
+	}
 	if (!row) return undefined;
-	return createBrowserForCredential({
+	return {
 		provider: row.provider,
-		config: (row.config ?? {}) as Record<string, unknown>,
-		secret: JSON.parse(await credentials.revealSecret(credentialId)) as Record<
-			string,
-			string
-		>,
-	});
+		config,
+		secret: await readStorageSecretForSnapshot(credentials, credentialId, row),
+	};
+}
+
+type WatchLink = {
+	encodingJobId: string;
+	generation: number;
+	receipts: { id: string }[];
+};
+
+async function downloadReference(
+	prisma: AppPrismaClient,
+	where: Extract<Browsable, { ok: true }>,
+	key: string,
+	destPath: string,
+	watch: WatchLink | undefined,
+) {
+	const credential = await credentialFor(prisma, where);
+	if (!credential)
+		throw new Error(`credential ${where.credentialId} no longer exists`);
+	const { bucket, credentialId } = where;
+	if (watch) {
+		// The VMAF reader binds the saved receipt, location and credential
+		// snapshot, requires a conditional GET and rechecks after transfer.
+		// It never falls back to reading the latest version of the key.
+		const { bindWatchReference } = await import("../vmaf/watch-reference");
+		const { defaultVmafDownload } = await import("../vmaf/download");
+		const signal = new AbortController().signal;
+		const bound = await bindWatchReference(
+			prisma,
+			watch,
+			{ credential, credentialId, bucket, key },
+			signal,
+		);
+		const transfer = await defaultVmafDownload({
+			credential,
+			bucket,
+			key,
+			destPath,
+			watchIdentity: bound.identity,
+			signal,
+		});
+		await bound.verify(transfer);
+		return true;
+	}
+	const browser = createBrowserForCredential(credential);
+	try {
+		if (!browser.getObject) return false;
+		const { createWriteStream } = await import("node:fs");
+		const { pipeline } = await import("node:stream/promises");
+		await pipeline(
+			await browser.getObject({ bucket, key }),
+			createWriteStream(destPath),
+		);
+		return true;
+	} finally {
+		browser.dispose?.();
+	}
 }
 
 export async function verifyJob(
 	options: VerifyJobOptions,
 ): Promise<VerifyJobResult> {
 	const log = options.log ?? (() => {});
-	const rows = await options.prisma.encodingJob.findMany({
-		select: {
-			id: true,
-			name: true,
-			status: true,
-			plan: true,
-			createdAt: true,
-			qcOverriddenAt: true,
-		},
-		orderBy: { createdAt: "desc" },
-		take: 200,
-	});
+	// Prisma may load relations in a second statement. A concurrent rule
+	// deletion must never pair an old detached flag with an empty receipt
+	// list and make a legacy Watch upload look like ordinary VOD.
+	const rows = await options.prisma.$transaction(
+		(tx) =>
+			tx.encodingJob.findMany({
+				select: {
+					...deliveryIdentity,
+					id: true,
+					name: true,
+					status: true,
+					plan: true,
+					createdAt: true,
+					qcOverriddenAt: true,
+				},
+				orderBy: { createdAt: "desc" },
+				take: 200,
+			}),
+		{ isolationLevel: "RepeatableRead" },
+	);
 	const job = rows.find((r) => r.id.startsWith(options.jobIdPrefix));
 	if (!job) {
 		throw new Error(
@@ -1165,7 +1238,68 @@ export async function verifyJob(
 		);
 	}
 	const plan: EncodingPlan = encodingPlanSchema.parse(job.plan);
-	const expected = compileExpectedArtefacts(plan);
+	const generation = watchGeneration(job);
+	const watch =
+		generation === undefined
+			? undefined
+			: { encodingJobId: job.id, generation, receipts: job.watchedObjects };
+	const expected = compileExpectedArtefacts(plan, {
+		watchFolder: watch !== undefined,
+	});
+	// Reject retained ambiguous destinations before credentials are resolved,
+	// including the verifier's optional reference download.
+	if (expected.storageConflict) throw new Error(expected.storageConflict);
+	// A queued or canceled attempt might not have written anything. A running
+	// job could finish and release this prefix to its replacement during a probe.
+	// Require a finished Watch job from the first read and check ownership on
+	// both sides of storage I/O, never holding a rule lock over the network.
+	const ownsOutput = async () => {
+		if (!watch) return true;
+		if (job.status !== "FINISHED") return false;
+		const receipt = watch.receipts?.[0];
+		if (receipt && (job.watchSourceDetached || watch.receipts.length !== 1))
+			return false;
+		return options.prisma.$transaction(
+			async (tx) => {
+				if (receipt && (await watchMeasurementOutput(tx, job.id)) !== "current")
+					return false;
+				// Detached jobs can only check outputs. A newly linked receipt
+				// cannot stand in for the missing original.
+				return Boolean(
+					await tx.encodingJob.findFirst({
+						where: {
+							id: job.id,
+							status: job.status,
+							queueGeneration: watch.generation,
+							watchSourceDetached: job.watchSourceDetached,
+							watchedObjects: receipt
+								? { some: { id: receipt.id } }
+								: { none: {} },
+						},
+						select: { id: true },
+					}),
+				);
+			},
+			{ isolationLevel: "ReadCommitted" },
+		);
+	};
+	const unconfirmedOutput = (): VerifyJobResult => {
+		const builder = new ReportBuilder();
+		builder.skip(
+			"hygiene:watch-output",
+			"hygiene",
+			job.status === "FINISHED"
+				? "The original Watch Folder output could not be confirmed. Check the latest encoding for this file."
+				: `Watch Folder job status is ${job.status}. Verify the latest FINISHED encoding for this file.`,
+		);
+		return {
+			jobId: job.id,
+			jobName: job.name,
+			status: String(job.status),
+			report: builder.build(plan.name),
+		};
+	};
+	if (!(await ownsOutput())) return unconfirmedOutput();
 	const roleMirrors = new Set(
 		expected.deliveryMirrorOutputKeys?.filter((key) =>
 			plan.outputs.some(
@@ -1217,7 +1351,11 @@ export async function verifyJob(
 			: undefined;
 	const perTitlePopulations =
 		perTitleView !== undefined
-			? perTitleActualPopulations(perTitleView)
+			? perTitleActualPopulations(
+					perTitleView,
+					plan,
+					perTitleEvidence?.providerOutputIds,
+				)
 			: undefined;
 	const scratch = await mkdtemp(join(tmpdir(), "verify-job-"));
 
@@ -1241,8 +1379,8 @@ export async function verifyJob(
 				unbrowsable.set(outputKey, where.reason);
 				continue;
 			}
-			const browser = await browserFor(options.prisma, where.credentialId);
-			if (!browser) {
+			const credential = await credentialFor(options.prisma, where);
+			if (!credential) {
 				if (!expected.deliveryMirrorOutputKeys?.includes(outputKey)) {
 					throw new Error(`credential ${where.credentialId} no longer exists`);
 				}
@@ -1254,35 +1392,42 @@ export async function verifyJob(
 			}
 			outputs.set(outputKey, {
 				bucket: where.bucket,
-				browser,
+				browser: createBrowserForCredential(credential),
 			});
 		}
 
 		// ---- reference facts, so segment counts and fps mean something ----------
 		let reference: VerifyJobResult["reference"];
 		const ingest = plan.ingest?.[0];
-		const where = browsable(
-			plan.inputs.find((i) => i.key === ingest?.inputKey),
-			"the reference input",
-			s3RoleBinding,
-		);
-		if (ingest && where.ok) {
+		const input = plan.inputs.find((i) => i.key === ingest?.inputKey);
+		const where = browsable(input, "the reference input", s3RoleBinding);
+		// One receipt can attest to a single input object. An observer for
+		// a different credential cannot stand in for the Watch credential.
+		const eligible =
+			!watch ||
+			(!job.watchSourceDetached &&
+				watch.receipts?.length === 1 &&
+				input &&
+				"credentialId" in input &&
+				where.ok &&
+				input.credentialId === where.credentialId &&
+				plan.ingest.every(
+					(item) =>
+						item.inputKey === ingest?.inputKey &&
+						item.inputPath === ingest.inputPath,
+				));
+		if (ingest && where.ok && eligible) {
 			try {
-				const browser = await browserFor(options.prisma, where.credentialId);
-				if (!browser) {
-					throw new Error(`credential ${where.credentialId} no longer exists`);
-				}
-				if (browser.getObject) {
-					const { createWriteStream } = await import("node:fs");
-					const { pipeline } = await import("node:stream/promises");
-					const refPath = join(scratch, "reference");
-					await pipeline(
-						await browser.getObject({
-							bucket: where.bucket,
-							key: ingest.inputPath,
-						}),
-						createWriteStream(refPath),
-					);
+				const refPath = join(scratch, "reference");
+				if (
+					await downloadReference(
+						options.prisma,
+						where,
+						ingest.inputPath,
+						refPath,
+						watch,
+					)
+				) {
 					const probed = await probeFile(options.ffprobePath, refPath);
 					reference = {
 						...(probed.durationSec !== undefined
@@ -1303,11 +1448,18 @@ export async function verifyJob(
 					);
 				}
 			} catch (err) {
-				// A missing source is worth reporting, not worth aborting: every artefact
-				// check that does not need a duration still runs.
-				log(
-					`reference unavailable (${err instanceof Error ? err.message : String(err)}) — duration-derived checks will SKIP`,
-				);
+				if (!watch) {
+					if (
+						err instanceof VerificationAccountChanged ||
+						err instanceof StorageCredentialChangedError
+					)
+						throw err;
+					// A missing source is worth reporting, not worth aborting: every artefact
+					// check that does not need a duration still runs.
+					log(
+						`reference unavailable (${err instanceof Error ? err.message : String(err)}) — duration-derived checks will SKIP`,
+					);
+				}
 			}
 		}
 
@@ -1359,6 +1511,17 @@ export async function verifyJob(
 		}
 
 		const report = await verifyArtefacts(expected, deps);
+		if (watch && !reference) {
+			const detail =
+				"The original Watch Folder input could not be verified. Source duration, frame rate and frame count are unavailable.";
+			log(detail);
+			appendCheck(report, {
+				id: "hygiene:watch-reference",
+				area: "hygiene",
+				verdict: "SKIP",
+				detail,
+			});
+		}
 		for (const outputKey of unboundMirrors) {
 			const kind = roleMirrors.has(outputKey)
 				? "s3-role-mirror"
@@ -1385,11 +1548,20 @@ export async function verifyJob(
 				expected,
 				gate: plan.qc?.gate,
 				job: { status: String(job.status), qcOverriddenAt: job.qcOverriddenAt },
-				...(perTitlePopulations ? { perTitlePopulations } : {}),
+				...(perTitlePopulations && perTitleEvidence
+					? {
+							perTitlePopulations,
+							perTitleMeasurement: {
+								plan,
+								providerOutputIds: perTitleEvidence.providerOutputIds,
+							},
+						}
+					: {}),
 				vmaf: await readAutoVmaf(options.prisma, job.id),
 			});
 		}
 
+		if (!(await ownsOutput())) return unconfirmedOutput();
 		return {
 			jobId: job.id,
 			jobName: job.name,

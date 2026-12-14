@@ -1367,6 +1367,19 @@ export const en = {
 		failed: "Could not queue the RTMP update",
 	},
 	moqPlayback: {
+		continuousVideo: "Continuous video",
+		continuousCanvas: "Continuous Canvas changes",
+		awaitingProgress: "Waiting for frame progress",
+		targetReached: "Observation target reached",
+		continuityHelp:
+			"This tab measures advancing video frames or distinct Canvas images. The reading expires after one second without progress. Gaps of {gap} seconds or more, pauses and hidden tabs reset the timer.",
+		longestSpan: "Longest continuous span this attempt",
+		interruptions: "Observation interruptions",
+		encoderAlpn: "Negotiated encoder ALPN",
+		relayObjects: "Objects forwarded by relay",
+		endpointDraft: "Relay endpoint draft",
+		draftMismatch:
+			"The configured draft differs from the Cloudflare playback endpoint.",
 		clientPlaybackTime: "Client playback time",
 		archivedClientPlaybackTime: "Client playback time (original, estimated)",
 		archiveClockBasis:
@@ -2203,8 +2216,12 @@ export const en = {
 			"Some cloud encoding resources may still be active. Check the listed encoding IDs in Bitmovin, stop any active resources, and try the data reset again.",
 		resetLocalWorkActive:
 			"A File QC job, VMAF measurement, or pseudo-live feed is still active. Finish or stop it from its page, then try the data reset again.",
+		vmafMeasurementActive:
+			"Wait for the VMAF measurement to finish before deleting it or its encoding job.",
+		vmafReportRequired:
+			"Keep this automatic QC report for delivery or retry. Check the encoding job before deleting the report.",
 		watchS3HandoffPending:
-			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
+			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",
 		resetActiveWork:
 			"Encoding or live processing is still active. Stop the active work, wait for it to finish stopping, and try the data reset again.",
 		resetVodClippingRetained:
@@ -2742,8 +2759,11 @@ export const en = {
 			"{count} stored plan(s) no longer parse and are excluded from the format mix — counted, not silently dropped.",
 	},
 	jobs: {
+		awaitingQcDeletionBlocked:
+			"Wait for the QC decision before deleting this job.",
 		columns: "Columns",
 		title: "VOD Jobs",
+		importWorkOrders: "Import work orders",
 		newJob: "New VOD Job",
 		// QC gate column + filter .
 		qc: "QC",
@@ -2764,6 +2784,8 @@ export const en = {
 		noTerminalInSelection:
 			"Selection contains no terminal jobs — cancel them first",
 		rerunFailed: "Re-run failed",
+		rerunUnconfirmed:
+			"The new job was created, but queue delivery is unconfirmed. Check the job before starting another run.",
 		cancelFailed: "Cancel failed",
 		bulkDeleteFailed: "Bulk delete failed",
 		deleteFailed: "Delete failed",
@@ -3678,6 +3700,8 @@ export const en = {
 		},
 	},
 	qc: {
+		requiredForDelivery:
+			"The encoding job needs this report for delivery or retry.",
 		metricView: "Quality metric",
 		referencePreparationSummary:
 			"Coded-raster comparison · display scaling ignored",
@@ -8967,11 +8991,12 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
-		deleteConfirm: "Delete watch folder “{name}”?",
+		deleteConfirm:
+			"Delete watch folder “{name}” and its history? Linked jobs will lose the upload record needed for retries, QC overrides and full-reference VMAF.",
 
 		title: "Watch folders",
 		explainer:
-			"Watch a bucket prefix and automatically submit encoding jobs from a FULL_PLAN preset. Use scheduled scans or receive upload notifications from AWS S3.",
+			"Watch a bucket prefix and automatically submit encoding jobs from a FULL_PLAN preset. Use scheduled scans or receive upload notifications from S3, GCS or Azure Blob Storage.",
 		noWritesPromise:
 			"The app uses read-only access to watch your input files and stores processing records in its own database.",
 		name: "Rule name",
@@ -8988,29 +9013,31 @@ export const en = {
 			"Tokens (write them in curly braces): basename, ext, date, uuid, rule — outputs land under this per-object prefix.",
 		trigger: "Trigger",
 		triggerHelp:
-			"Choose S3 events to start when an upload completes. Set up Lambda after creating the rule.",
+			"Select events to start on upload completion. Configure the forwarding function after creating the rule.",
 		triggerPoll: "Scheduled scans",
 		triggerS3: "S3 events (Lambda)",
-		eventDetails: "Lambda & objects",
+		triggerGcs: "GCS events (Pub/Sub)",
+		triggerAzure: "Azure Blob events (Event Grid)",
+		eventDetails: "Events & objects",
 		eventError: "Processing error",
-		eventSetup: "Lambda setup",
+		eventSetup: "Event setup",
 		eventSetupGuide: "Setup guide",
 		eventWebhookPath: "Webhook path",
 		eventWebhookPathHelp:
-			"Append this path to the console’s public URL and use the full URL in Lambda.",
+			"Append this path to the console’s public URL and configure the forwarding function with the full URL.",
 		copyEventWebhookPath: "Copy webhook path",
 		generateEventToken: "Generate token",
 		rotateEventToken: "Rotate token",
 		rotateEventTokenConfirm:
-			"Rotation revokes the previous token immediately. Update the token in Lambda.",
-		eventToken: "Lambda token",
+			"Rotation revokes the previous token immediately. Update the token in the forwarding function.",
+		eventToken: "Event token",
 		eventTokenOnce:
-			"Copy this token before closing and add it to the Lambda configuration.",
-		copyEventToken: "Copy Lambda token",
-		eventTokenFailed: "The Lambda token could not be issued. Try again.",
-		eventResetTitle: "Enable this S3 event rule?",
+			"Copy this token before closing and add it to the forwarding function.",
+		copyEventToken: "Copy event token",
+		eventTokenFailed: "The event token could not be issued. Try again.",
+		eventResetTitle: "Enable this event rule?",
 		eventResetBody:
-			"The reset removed the processing records and token for “{name}”. Enable the rule and issue a new Lambda token to resume. Replaying old notifications can start billable encodings again.",
+			"The reset removed the processing records and token for “{name}”. Enable the rule and issue a new event token to resume. Replaying old notifications can start billable encodings again.",
 		createButton: "Create rule",
 		createFailed: "Creating the rule failed",
 		noRules: "No watch rules yet — new objects go unnoticed until one exists.",

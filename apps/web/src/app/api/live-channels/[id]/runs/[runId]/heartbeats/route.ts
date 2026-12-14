@@ -14,11 +14,19 @@ import {
 	validationError,
 } from "@/lib/server/http";
 
+import { afterHeartbeat } from "./pagination";
+
 type RouteParams = { params: Promise<{ id: string; runId: string }> };
 
 /** Rows per page; the query is `take: limit + 1` so a full page is not "the end". */
 export const HEARTBEAT_LOG_PAGE_MAX = 500;
 const HEARTBEAT_LOG_PAGE_DEFAULT = 200;
+
+const positionSchema = z
+	.string()
+	.max(100)
+	.transform((value) => value.split("|"))
+	.pipe(z.tuple([z.iso.datetime({ precision: 3 }), z.uuid()]));
 
 const querySchema = z
 	.object({
@@ -26,8 +34,8 @@ const querySchema = z
 		from: z.iso.datetime({ offset: true }).optional(),
 		/** Inclusive upper bound on the poll time (ISO). */
 		to: z.iso.datetime({ offset: true }).optional(),
-		/** The `id` of the last row of the previous page (`nextCursor`). */
-		cursor: z.uuid().optional(),
+		/** Accept legacy row IDs as long as the original sample still exists. */
+		cursor: z.union([z.uuid(), positionSchema]).optional(),
 		limit: z.coerce
 			.number()
 			.int()
@@ -79,7 +87,7 @@ export type HeartbeatLogResponse = {
 
 /**
  * The per-run heartbeat LOG: every persisted poll of ONE run, oldest first,
- * paged by row id, optionally windowed by poll time. Rows are returned as
+ * paged by poll time and row id, optionally windowed by poll time. Rows are returned as
  * persisted — `raw` is the redacted provider sample in full, so a field the
  * UI does not know still reaches the operator through the raw drawer.
  *
@@ -134,21 +142,28 @@ export async function GET(req: Request, { params }: RouteParams) {
 					}
 				: {}),
 		};
+		const after =
+			typeof cursor === "string"
+				? await ctx.prisma.liveHeartbeat.findFirst({
+						where: { ...where, id: cursor },
+						select: { at: true, id: true },
+					})
+				: cursor
+					? { at: new Date(cursor[0]), id: cursor[1] }
+					: undefined;
+		if (after === null)
+			return jsonError(
+				409,
+				"Heartbeat cursor expired. Restart at the first page.",
+			);
 		const rows = await ctx.prisma.liveHeartbeat.findMany({
-			where,
-			// `at` then `id`: two polls cannot share a poll time on one run, but
-			// the tiebreak keeps the cursor total if one ever does.
-			// A `cursor` must come from a page of the SAME `from`/`to` window
-			// (every cursor this route hands back does): Prisma applies
-			// `skip: 1` to the filtered result, so a cursor row that falls
-			// outside the window would cost the window's first row instead
-			// of the cursor row (rev409 O2). The panel never mixes them.
+			where: { ...where, ...afterHeartbeat(after) },
 			orderBy: [{ at: "asc" }, { id: "asc" }],
 			take: limit + 1,
-			...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
 			select: { id: true, at: true, raw: true, deltas: true },
 		});
 		const page = rows.slice(0, limit);
+		const last = page.at(-1);
 		const body: HeartbeatLogResponse = {
 			run: {
 				id: run.id,
@@ -164,7 +179,9 @@ export async function GET(req: Request, { params }: RouteParams) {
 				raw: row.raw,
 				deltas: row.deltas,
 			})),
-			...(rows.length > limit ? { nextCursor: page[page.length - 1]?.id } : {}),
+			...(rows.length > limit && last
+				? { nextCursor: `${last.at.toISOString()}|${last.id}` }
+				: {}),
 		};
 		if (!cursor) {
 			// The newest sample of the WHOLE run (un-windowed): its cumulative

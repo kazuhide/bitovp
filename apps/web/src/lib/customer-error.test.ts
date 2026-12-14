@@ -166,6 +166,16 @@ describe("structured customer errors", () => {
 			ja: /ファイル QC.*疑似ライブ配信.*完了を待つか停止/,
 		},
 		{
+			code: "VMAF_MEASUREMENT_ACTIVE",
+			en: /VMAF measurement.*finish.*deleting/i,
+			ja: /VMAF.*測定.*完了.*削除/,
+		},
+		{
+			code: "VMAF_REPORT_REQUIRED",
+			en: /automatic QC report.*encoding job/i,
+			ja: /自動 QC レポート.*ジョブ.*確認/,
+		},
+		{
 			code: "RESET_ACTIVE_WORK",
 			en: /encoding or live processing.*stop/i,
 			ja: /エンコーディングまたはライブ処理.*停止/,

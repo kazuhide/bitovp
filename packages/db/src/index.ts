@@ -93,11 +93,13 @@ export {
 	requestFileQcCancellation,
 } from "./file-qc-jobs";
 export type {
+	FileQcPackageRendition,
 	FileQcPublicationLease,
 	VerifiedFileQcDelivery,
 } from "./file-qc-publication";
 export {
 	admitFileQcPublication,
+	assertFileQcPackageReady,
 	attemptLeaseAvailable,
 	authorizeFileQcStageStart,
 	beginFileQcPromotion,
@@ -300,6 +302,12 @@ export {
 	labManualTriggerPrefix,
 	vmafTriggerKind,
 } from "./vmaf-trigger-key";
+export { azureWatchAccountName, watchAzureOutputAccounts } from "./watch-azure";
+export {
+	watchMeasurementOutput,
+	watchMeasurementReservation,
+	watchOutputConflict,
+} from "./watch-measurement-output";
 export {
 	findProcessableWebhookEvents,
 	pendingBitmovinWebhook,

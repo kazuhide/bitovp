@@ -185,6 +185,7 @@ function fixture(
 		speechIntervals?: { startUs: number; endUs: number }[];
 		modelSha256?: string;
 		pinnedAsrModelSha256?: string | null;
+		cudaDigest?: string;
 		changeLedger?(
 			ledger: LocalStoryLedger,
 			chunk: LocalStoryChunk,
@@ -429,6 +430,8 @@ function fixture(
 			"run"
 		>,
 		env: {
+			WHISPER_CUDA_CLI_PATH: "/models/whisper-cuda",
+			WHISPER_CUDA_CLI_SHA256: options.cudaDigest,
 			BITOVP_LOCAL_STORY_CHOICE_ENABLED: options.choiceEnabled
 				? "1"
 				: undefined,
@@ -746,6 +749,65 @@ describe("local story engine with real evidence contracts and a fake local model
 		);
 	});
 
+	it("requires a CUDA model only for a source with audio", async () => {
+		const cudaDigest = "d".repeat(64);
+		const f = fixture({ cudaDigest, pinnedAsrModelSha256: "b".repeat(64) });
+		const context = {
+			...f.context,
+			parameters: { ...f.context.parameters, asrBackend: "cuda" as const },
+		};
+		context.verified.envelope.identity.asrCudaBinarySha256 = cudaDigest;
+		await expect(f.engine.plan(context)).rejects.toMatchObject({
+			code: "ASR_MODEL_NOT_CONFIGURED",
+		});
+		expect(mocks.prepareTranscript).not.toHaveBeenCalled();
+		mocks.prepareTranscript.mockResolvedValueOnce({
+			...f.transcript,
+			status: "NO_AUDIO",
+			segments: [],
+			warnings: ["SOURCE_HAS_NO_AUDIO"],
+			modelSha256: null,
+		});
+		const story = await f.engine.plan({ ...context, hasAudio: false });
+		expect(story.segments).toEqual([]);
+		expect(story.warnings).toContain("SOURCE_HAS_NO_AUDIO");
+	});
+	it("checks the executable again at story preparation and forbids a CUDA-to-metadata fallback", async () => {
+		const cudaDigest = "d".repeat(64);
+		const modelSha256 = "b".repeat(64);
+		const f = fixture({
+			cudaDigest,
+			modelSha256,
+			pinnedAsrModelSha256: modelSha256,
+		});
+		const context = {
+			...f.context,
+			parameters: { ...f.context.parameters, asrBackend: "cuda" as const },
+		};
+		context.verified.envelope.identity.asrCudaBinarySha256 = "e".repeat(64);
+		await expect(f.engine.plan(context)).rejects.toMatchObject({
+			code: "ASR_CUDA_NOT_CONFIGURED",
+		});
+		expect(mocks.prepareTranscript).not.toHaveBeenCalled();
+		context.verified.envelope.identity.asrCudaBinarySha256 = cudaDigest;
+		mocks.prepareTranscript.mockResolvedValueOnce({
+			...f.transcript,
+			status: "UNAVAILABLE",
+			segments: [],
+		});
+		await expect(f.engine.plan(context)).rejects.toMatchObject({
+			code: "LOCAL_STORY_TRANSCRIPT_REQUIRED",
+		});
+		expect(mocks.prepareTranscript).toHaveBeenCalledWith(
+			expect.objectContaining({
+				cuda: { binaryPath: "/models/whisper-cuda", binarySha256: cudaDigest },
+			}),
+		);
+		expect(f.run).not.toHaveBeenCalled();
+		const story = await f.engine.plan(context);
+		expect(story.segments).toEqual(f.segments);
+		expect(story.metrics.localStoryTranscriptCached).toBe(1);
+	});
 	it("does not fall back to scene metadata alone when full-source audio transcription is unavailable", async () => {
 		const f = fixture();
 		const { storyMode: _storyMode, ...parameters } = f.context.parameters;

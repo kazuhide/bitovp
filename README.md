@@ -31,6 +31,9 @@ The default local application address is **http://localhost:3100**.
 - [Installation details and alternative local ports](./docs/user-guide/INSTALLATION.md)
 - User guide: [English](https://kazuhide.github.io/bitovp/guide/) · [日本語](https://kazuhide.github.io/bitovp/ja/guide/)
 - [Configure a VOD encoding](./docs/user-guide/VOD.md)
+- [Queue and resume a VOD Work Order](./docs/VOD-WORK-ORDER.md#queue-and-resume-a-batch)
+- [Set up Watch folders](./docs/user-guide/LIBRARY-AND-ADMIN.md#watch-folders)
+- [Inspect and publish a private video-only HLS or DASH package](./docs/FILE-QC-ABR.md)
 - [Configure and monitor Live](./docs/user-guide/LIVE.md)
 - [Optional Grafana live dashboard](./deploy/observability/README.md)
 
@@ -76,8 +79,26 @@ explains configuration, authentication, database roles, and startup.
 Authentication is required by default. There are no default sign-in credentials.
 Starting an encoding or creating a live channel can incur provider charges.
 
-For service administration, read [Operations](./docs/OPERATIONS.md).
+For upgrades, follow the [site reopening checklist](./docs/OPERATIONS.md#reopen-a-site-after-an-upgrade).
+Review [history retention](./docs/OPERATIONS.md#history-retention) before enabling optional deletion.
 For automation alongside the GUI, read [API usage](./docs/API-USAGE.md).
+
+### Compose health and shutdown
+
+Use `docker compose ps` to check Web and Worker. In production, `/api/health`
+checks the Web SDK, database and Redis login limits. The worker checks its
+queue connections and database on the container's loopback interface.
+A draining worker stops answering. Compose gives it 120 seconds
+to stop before forced termination. Avoid overriding this with a shorter stop timeout.
+Long jobs can still exceed the grace period.
+
+The worker alone mounts the project-scoped `file-qc-scratch` volume. It holds
+temporary media, can survive a restart and shares the Docker host's capacity by
+default. Monitor free space and protect the volume like the input material.
+
+The worker image sets `FILE_QC_WORKDIR=/file-qc-scratch` as a default. A worker
+env file can still select another directory. Keep its existing writable mount
+and capacity when upgrading. Drain pending work before migrating scratch storage.
 
 ## Development checks
 
@@ -99,19 +120,3 @@ defines the required CI, defect-detection controls and speed measurements.
 ## License
 
 [MIT](./LICENSE).
-
-### Compose health and shutdown
-
-Use `docker compose ps` to check Web and Worker. Web checks the SDK and database at
-`/api/health`. The worker checks its consumers and database on the container's
-loopback interface. A draining worker stops answering. Compose gives it 120 seconds
-to stop before forced termination. Avoid overriding this with a shorter stop timeout.
-Long jobs can still exceed the grace period.
-
-The worker alone mounts the project-scoped `file-qc-scratch` volume. It holds
-temporary media, can survive a restart and shares the Docker host's capacity by
-default. Monitor free space and protect the volume like the input material.
-
-The worker image sets `FILE_QC_WORKDIR=/file-qc-scratch` as a default. A worker
-env file can still select another directory. Keep its existing writable mount
-and capacity when upgrading. Drain pending work before migrating scratch storage.

@@ -15,10 +15,17 @@ import {
 	VMAF_STATUSES,
 	type VmafStatus,
 } from "@/app/qc/vmaf-shared";
-import { isActiveJobStatus, JOB_STATUSES, type JobStatus } from "../job-status";
+import {
+	isJobDeletionBlocked,
+	JOB_STATUSES,
+	type JobStatus,
+} from "../job-status";
 import { writeAuditLog } from "./audit";
 import type { ServerContext } from "./context";
-import { isPendingResourceRemovalConflict } from "./http";
+import {
+	isPendingResourceRemovalConflict,
+	vmafRetentionConflict,
+} from "./http";
 import {
 	assertNoJobEvidenceReferences,
 	countJobEvidenceReferences,
@@ -26,6 +33,7 @@ import {
 	type JOB_LIBRARY_EVIDENCE_REFERENCES,
 	JobLibraryEvidenceRequired,
 } from "./job-evidence-retention";
+import { requiredForQc } from "./vmaf-retention";
 
 /**
  * The single LOCAL-delete implementation for VOD jobs and VMAF reports, shared
@@ -50,6 +58,8 @@ import {
 
 /** Sentinel: the atomic terminal-guard matched 0 rows → roll back the tx. */
 class NotDeletable extends Error {}
+
+class RequiredForQc extends Error {}
 
 export class StandaloneVodWorkRetained extends Error {}
 
@@ -173,7 +183,12 @@ export async function assertAisaSnapshotCaptured(
 
 export type LocalDeleteOutcome =
 	| { ok: true; deletedVmafJobs: number }
-	| { ok: false; code: "NOT_FOUND" | "ACTIVE" | "RACED"; message: string }
+	| {
+			ok: false;
+			code: "NOT_FOUND" | "ACTIVE" | "RACED";
+			message: string;
+			qcCode?: "VMAF_REPORT_REQUIRED" | "VMAF_MEASUREMENT_ACTIVE";
+	  }
 	| {
 			ok: false;
 			code: typeof JOB_LIBRARY_EVIDENCE_REFERENCES;
@@ -181,17 +196,21 @@ export type LocalDeleteOutcome =
 			protectedCount: number;
 	  };
 
-/** Statuses the orchestrator owns — never deletable (cancel them first). */
-/**
- * Derived from the shared predicate rather than re-listed, because
- * `job-status.ts` DOCUMENTS itself as the single source of truth for this and
- * STATUS.md repeats the claim — and this file was quietly the counter-example,
- * with a local array here AND a hand-written `=== "QUEUED" || === "RUNNING"` at
- * the pre-check (review catch). Three spellings meant adding a status to the
- * predicate would hide the UI's delete button while this route still deleted the
- * row out from under the orchestrator.
- */
-const JOB_ACTIVE_STATUSES = JOB_STATUSES.filter(isActiveJobStatus);
+const JOB_DELETE_BLOCKERS = JOB_STATUSES.filter(isJobDeletionBlocked);
+
+function retainedVmafOutcome(
+	qcCode: NonNullable<ReturnType<typeof vmafRetentionConflict>>,
+): LocalDeleteOutcome {
+	return {
+		ok: false,
+		code: "ACTIVE",
+		qcCode,
+		message:
+			qcCode === "VMAF_REPORT_REQUIRED"
+				? "The encoding job still needs its automatic QC report for delivery or retry. Resolve or remove the job before deleting this report."
+				: "Wait for the VMAF measurement to finish before deleting it or its encoding job.",
+	};
+}
 /** VMAF terminal set (the worker is still scoring in PENDING/RUNNING). */
 /**
  * Derived from `isActiveVmafStatus`, which already documents itself as the
@@ -246,16 +265,27 @@ export async function deleteEncodingJobLocally(
 ): Promise<LocalDeleteOutcome> {
 	const row = await ctx.prisma.encodingJob.findUnique({
 		where: { id },
-		select: { id: true, status: true, bitmovinAccountId: true },
+		select: {
+			id: true,
+			status: true,
+			bitmovinAccountId: true,
+			fileQcPublicationPhase: true,
+		},
 	});
 	if (!row) {
 		return { ok: false, code: "NOT_FOUND", message: "Not found" };
 	}
-	if (isActiveJobStatus(row.status as JobStatus)) {
+	if (isJobDeletionBlocked(row.status)) {
 		return {
 			ok: false,
 			code: "ACTIVE",
-			message: `Job is still ${row.status} — cancel it before deleting`,
+			...(row.status === "AWAITING_QC" && !row.fileQcPublicationPhase
+				? { qcCode: "VMAF_REPORT_REQUIRED" as const }
+				: {}),
+			message:
+				row.status === "AWAITING_QC"
+					? "Wait for the QC gate and delivery to settle before deleting this job."
+					: `Job is still ${row.status} — cancel it before deleting`,
 		};
 	}
 	const protectedCount = await countJobEvidenceReferences(ctx.prisma, [id]);
@@ -281,6 +311,7 @@ export async function deleteEncodingJobLocally(
 		return {
 			ok: false,
 			code: "ACTIVE",
+			qcCode: "VMAF_MEASUREMENT_ACTIVE",
 			message: `A VMAF report for this job is still ${scoring.status} — wait for it to finish before deleting`,
 		};
 	}
@@ -291,6 +322,8 @@ export async function deleteEncodingJobLocally(
 			const locked = await tx.$queryRaw<{ status: JobStatus }[]>`
 				SELECT status FROM "EncodingJob" WHERE id = ${id}::uuid FOR UPDATE
 			`;
+			if (locked[0] && isJobDeletionBlocked(locked[0].status))
+				throw new NotDeletable();
 			await assertNoJobEvidenceReferences(tx, [id]);
 			await assertAisaSnapshotCaptured(tx, [id]);
 			await assertStandaloneVodWorkCanBeDeleted(tx, id, locked[0]?.status);
@@ -315,7 +348,7 @@ export async function deleteEncodingJobLocally(
 				},
 			});
 			const { count } = await tx.encodingJob.deleteMany({
-				where: { id, status: { notIn: [...JOB_ACTIVE_STATUSES] } },
+				where: { id, status: { notIn: [...JOB_DELETE_BLOCKERS] } },
 			});
 			if (count === 0) {
 				throw new NotDeletable();
@@ -323,6 +356,8 @@ export async function deleteEncodingJobLocally(
 			return vmafJobs.count;
 		});
 	} catch (err) {
+		const qcCode = vmafRetentionConflict(err);
+		if (qcCode) return retainedVmafOutcome(qcCode);
 		if (isPendingResourceRemovalConflict(err)) {
 			return {
 				ok: false,
@@ -357,6 +392,7 @@ export async function deleteEncodingJobLocally(
 			return {
 				ok: false,
 				code: "ACTIVE",
+				qcCode: "VMAF_MEASUREMENT_ACTIVE",
 				message:
 					"A VMAF report for this job started scoring — wait for it to finish before deleting",
 			};
@@ -395,8 +431,8 @@ export async function deleteEncodingJobLocally(
 
 /**
  * Deletes a finished/errored VMAF report (its frame results cascade by FK
- * `onDelete: Cascade`). Kept in `$transaction` form even though it is a single
- * guarded delete, for a uniform throw-on-0 across every DELETE path.
+ * `onDelete: Cascade`). Lock the parent first, like gate retries. A terminal
+ * report can still be the authority for a queued continuation.
  */
 export async function deleteVmafJobLocally(
 	ctx: ServerContext,
@@ -405,7 +441,13 @@ export async function deleteVmafJobLocally(
 ): Promise<LocalDeleteOutcome> {
 	const row = await ctx.prisma.vmafJob.findUnique({
 		where: { id },
-		select: { id: true, status: true },
+		select: {
+			id: true,
+			status: true,
+			mode: true,
+			encodingJobId: true,
+			triggerKey: true,
+		},
 	});
 	if (!row) {
 		return { ok: false, code: "NOT_FOUND", message: "Not found" };
@@ -420,19 +462,38 @@ export async function deleteVmafJobLocally(
 		return {
 			ok: false,
 			code: "ACTIVE",
+			qcCode: "VMAF_MEASUREMENT_ACTIVE",
 			message: `VMAF report is still ${row.status} — wait for it to finish before deleting`,
 		};
 	}
 	try {
 		await ctx.prisma.$transaction(async (tx) => {
+			const { encodingJobId, triggerKey, mode } = row;
+			if (mode === "VOD" && encodingJobId) {
+				const [parent] = await tx.$queryRaw<{ status: JobStatus }[]>`
+					SELECT status FROM "EncodingJob" WHERE id = ${encodingJobId}::uuid FOR UPDATE
+				`;
+				if (!parent) throw new NotDeletable();
+				if (requiredForQc(row, parent.status)) throw new RequiredForQc();
+			}
 			const { count } = await tx.vmafJob.deleteMany({
-				where: { id, status: { in: [...VMAF_TERMINAL_STATUSES] } },
+				where: {
+					id,
+					mode,
+					encodingJobId,
+					triggerKey,
+					status: { in: [...VMAF_TERMINAL_STATUSES] },
+				},
 			});
 			if (count === 0) {
 				throw new NotDeletable();
 			}
 		});
 	} catch (err) {
+		if (err instanceof RequiredForQc)
+			return retainedVmafOutcome("VMAF_REPORT_REQUIRED");
+		const qcCode = vmafRetentionConflict(err);
+		if (qcCode) return retainedVmafOutcome(qcCode);
 		if (err instanceof NotDeletable) {
 			return {
 				ok: false,

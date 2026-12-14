@@ -22,7 +22,11 @@ type RouteParams = { params: Promise<{ id: string }> };
  * requests and a realistic burst is single digits. Per-INSTALL until
  * TRUSTED_PROXY_HOPS is set (row 33), so all operators share the 30.
  */
-const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "live-channels-playback-cors",
+	limit: 30,
+	windowMs: 60_000,
+});
 
 /**
  * The live channel's half of the VOD route next door: whether this manifest's
@@ -33,9 +37,8 @@ const limiter = createFixedWindowLimiter({ limit: 30, windowMs: 60_000 });
  * bucket withholds the range headers" is the likelier answer here.
  */
 export async function GET(req: Request, { params }: RouteParams) {
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const { id } = await params;
 	const invalid = invalidIdResponse(id);
 	if (invalid) {

@@ -2,8 +2,8 @@
 
 import { Languages } from "lucide-react";
 import { useId } from "react";
-import { LOCALES, type Locale } from "@/lib/i18n";
 import { persistLocale, useT } from "@/lib/i18n/context";
+import { LOCALES, type Locale } from "@/lib/i18n/runtime";
 import { cn } from "@/lib/utils";
 import { SelectNative } from "./ui/input";
 

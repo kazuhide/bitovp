@@ -1,4 +1,4 @@
-import { type Locale, type Messages, messagesFor } from "@/lib/i18n";
+import type { Locale, Messages } from "@/lib/i18n";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import { clock, reviewMetadata } from "./review-clock";
 import { checks, readingIssue, readingLimits } from "./subtitle-reading";
@@ -211,11 +211,11 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 
 export function reviewSummary(
 	locale: Locale,
+	m: Copy,
 	job: FileQcDetail,
 	findings: readonly FileQcFindingItem[],
 	track: SubtitleTrack | null,
 ): string {
-	const m = messagesFor(locale).fileQc;
 	const h = m.handoff;
 	const { durationMs } = reviewMetadata(job);
 	const date = job.finishedAt ? Date.parse(job.finishedAt) : NaN;

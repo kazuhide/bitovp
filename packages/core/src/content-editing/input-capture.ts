@@ -7,7 +7,10 @@ import {
 } from "../plan/audio-file-source";
 import type { EncodingPlan } from "../plan/schema";
 import { canonicalEditingJson } from "./automatic-binding";
+import { parseInputCaptureGatewayUrl } from "./input-capture-url";
 import { editingNormalizationSourceSchema } from "./normalization-evidence";
+
+export { parseInputCaptureGatewayUrl };
 
 const integer = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
@@ -96,20 +99,6 @@ const clock = () => Math.floor(Date.now() / 1000);
 
 export function inputCaptureContentPath(receiptId: string): string {
 	return `/api/encoding-input-captures/${uuid.parse(receiptId).toLowerCase()}/content`;
-}
-
-export function parseInputCaptureGatewayUrl(
-	value: string | undefined,
-): URL | null {
-	const url = value ? URL.parse(value) : null;
-	return url?.protocol === "https:" &&
-		!url.username &&
-		!url.password &&
-		!url.search &&
-		!url.hash &&
-		url.pathname === "/"
-		? url
-		: null;
 }
 
 export function configuredInputCaptureGatewayOrigin(

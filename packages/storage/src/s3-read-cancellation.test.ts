@@ -20,6 +20,7 @@ vi.mock("@aws-sdk/client-s3", async (importOriginal) => {
 });
 
 it.each([
+	"listObjects",
 	"headObject",
 	"getObject",
 ] as const)("never connects when %s is canceled while the SDK is resolving credentials", async (method) => {

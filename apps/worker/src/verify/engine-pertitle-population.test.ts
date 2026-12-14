@@ -3,9 +3,20 @@ import type {
 	ExpectedMuxing,
 	PerTitleActualPopulations,
 } from "@bitovp/core";
-import { describe, expect, it } from "vitest";
+import {
+	compileExpectedArtefacts,
+	instantiateWatchPlan,
+	PER_TITLE_ATTRIBUTION_VERSION,
+	PER_TITLE_SCHEMA_VERSION,
+	perTitleActualPopulations,
+	validatePlan,
+} from "@bitovp/core";
+import { describe, expect, it, vi } from "vitest";
+import base from "../../../../packages/core/src/plan/__fixtures__/vmaf-only-h264.plan.json";
 import type { EngineDeps, ObjectEntry } from "./engine";
 import { verifyArtefacts } from "./engine";
+import { makeForeignKeyFilter } from "./job";
+import { vodOutcomeForReport } from "./verification-report";
 
 const pathPattern = (pattern: string) => ({
 	pattern,
@@ -121,6 +132,219 @@ const twoResults: PerTitleActualPopulations = {
 		},
 	],
 };
+
+describe("Watch Folder QC proof", () => {
+	const now = new Date("2026-04-01T00:00:00Z");
+	function watch(basename: string, only = false) {
+		const created = instantiateWatchPlan({
+			presetBody: {
+				...base,
+				bitmovin: {
+					...base.bitmovin,
+					accountId: "00000000-0000-4000-8000-000000000abc",
+				},
+				renditions: [
+					{
+						...base.renditions[0],
+						key: "v",
+						...(only
+							? {
+									mode: "PER_TITLE_TEMPLATE_FIXED_RESOLUTION_AND_BITRATE",
+									bitrate: null,
+								}
+							: {}),
+					},
+				],
+				muxings: [
+					{
+						key: "media",
+						kind: "MP4",
+						streamKey: "v",
+						filename: "v.mp4",
+						destination: {
+							outputKey: "origin",
+							path: only ? "media/{uuid}" : "media",
+						},
+					},
+				],
+				...(only ? { perTitle: { h264Configuration: {} } } : {}),
+				qc: { vmaf: true, only, mirrorPath: only ? "review/{uuid}" : "review" },
+			},
+			objectKey: `in/${basename}.mov`,
+			rule: {
+				name: "source",
+				bucket: "upload",
+				prefix: "in/",
+				credentialId: "00000000-0000-4000-8000-000000000def",
+				outputPrefixTemplate: "out/{basename}-{uuid}",
+				labels: [],
+			},
+			now,
+			uuid: "unique",
+		});
+		if (!created.ok) throw new Error(JSON.stringify(created.issues));
+		expect(
+			validatePlan(created.plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		return created.plan;
+	}
+	it.each([
+		"movie{cut}",
+		"movie{height}",
+	])("checks the exact standard mirror for %s, even for an overbroad listing", async (basename) => {
+		const expected = compileExpectedArtefacts(watch(basename));
+		const root = `out/${basename}-unique/`;
+		const dir = `${root}review/qc/`;
+		const key = `${dir}v.mp4`;
+		const media = `${root}media/v.mp4`;
+		const foreignKeyFilter = makeForeignKeyFilter(expected, now);
+		expect(
+			foreignKeyFilter("out/movie360-unique/review/qc/v.mp4", {}, "origin"),
+		).toBe(true);
+		for (const status of ["missing", "stale", "present"]) {
+			const probeKeys: string[] = [];
+			const listAll = vi.fn(async () => [
+				{ key: media, size: 200 },
+				{ key: `${dir}nested/v.mp4`, size: 200 },
+				{ key: `${dir}another-v.mp4`, size: 200 },
+				{ key: "out/movie360-unique/review/qc/v.mp4", size: 200 },
+				...(status === "missing"
+					? []
+					: [
+							{
+								key,
+								size: 200,
+								lastModified:
+									status === "stale"
+										? "2025-01-01T00:00:00Z"
+										: now.toISOString(),
+							},
+						]),
+			]);
+			const report = await verifyArtefacts(
+				expected,
+				engineDeps([], {
+					foreignKeyFilter,
+					listAll,
+					fetchConcatenated: async (_output, keys) => {
+						probeKeys.push(...keys);
+						return keys.join("+");
+					},
+				}),
+			);
+			expect(listAll).toHaveBeenCalledWith("origin", dir);
+			expect(listAll.mock.calls).not.toContainEqual(["origin", "out/movie"]);
+			expect(report.checks).toContainEqual(
+				expect.objectContaining({
+					id: "qc:mirror:v",
+					verdict: status === "present" ? "PASS" : "FAIL",
+				}),
+			);
+			expect(probeKeys.filter((path) => path !== media)).toEqual(
+				status === "present" ? [key] : [],
+			);
+		}
+	});
+	it("requires complete evidence for a QC-only Per-Title plan, including the exact primary output", async () => {
+		const plan = watch("movie{cut}", true);
+		const expected = compileExpectedArtefacts(plan);
+		const path = "out/movie{cut}-unique/review/result-a/qc/";
+		const providerOutputIds = { origin: "primary" };
+		const population = perTitleActualPopulations(
+			{
+				origin: "step",
+				snapshot: {
+					capturedAt: now.toISOString(),
+					schemaVersion: PER_TITLE_SCHEMA_VERSION,
+					attributionVersion: PER_TITLE_ATTRIBUTION_VERSION,
+					streams: [
+						{
+							streamId: "stream-a",
+							templateRendition: "v",
+							mode: "PER_TITLE_RESULT",
+							codecType: "H264",
+							params: {},
+							muxings: [
+								{
+									muxingId: "mirror",
+									muxingType: "MP4",
+									filename: "v.mp4",
+									outputs: [{ outputId: "primary", outputPath: path }],
+									drm: [],
+								},
+							],
+						},
+					],
+					scan: {
+						streamsListed: 2,
+						templatesListed: 1,
+						templatesDeclared: 1,
+						resultsCaptured: 1,
+						muxingsListed: 1,
+						complete: true,
+						codecConfigErrors: 0,
+						unattributed: 0,
+					},
+				},
+			},
+			plan,
+			providerOutputIds,
+		);
+		if (population.status !== "complete") throw new Error(population.reason);
+		const verify = async (
+			actual?: PerTitleActualPopulations,
+			artifacts = expected,
+		) => {
+			const deps = engineDeps([{ key: `${path}v.mp4`, size: 200 }], {
+				perTitlePopulations: actual,
+				providerOutputIds,
+				foreignKeyFilter: makeForeignKeyFilter(artifacts, now),
+			});
+			const report = await verifyArtefacts(artifacts, deps);
+			return {
+				report,
+				verdict: vodOutcomeForReport(report, "watch", true).verdict,
+				calls: deps.calls,
+			};
+		};
+		const valid = await verify(population);
+		expect(valid.verdict).toBe("PASS");
+		expect(valid.report.counts).toMatchObject({ SKIP: 0, WARN: 0, FAIL: 0 });
+		expect(valid.calls).toEqual([`origin:${path}`]);
+		for (const missing of [
+			undefined,
+			{ status: "incomplete", reason: "legacy" } as const,
+		]) {
+			const result = await verify(missing);
+			expect(result.verdict).toBe("INVALID");
+			expect(result.calls).toEqual([]);
+		}
+		for (const broken of [
+			{ ...population, results: [] },
+			{ ...population, qc: [] },
+			{ ...population, qc: [...population.qc, ...population.qc] },
+			{ ...population, deliveryMuxings: twoResults.deliveryMuxings },
+		])
+			expect((await verify(broken)).verdict).not.toBe("PASS");
+		const additional = structuredClone(expected);
+		if (!additional.qc) throw Error("Missing QC expectation");
+		additional.qc.requiredPerTitleRenditionKeys = ["v", "required"];
+		expect((await verify(population, additional)).verdict).toBe("FAIL");
+		for (const patch of [
+			{ outputId: "copy" },
+			{ resolvedPath: path.replace("{cut}", "X") },
+			{ filename: "other.mp4" },
+		]) {
+			const modified = structuredClone(population);
+			const first = modified.qc[0]?.mirrors[0];
+			if (!first) throw Error("Missing test mirror");
+			Object.assign(first, patch);
+			const result = await verify(modified);
+			expect(result.verdict).not.toBe("PASS");
+			expect(result.calls).toEqual([]);
+		}
+	});
+});
 
 describe("verifyArtefacts — per-title actual RESULT population", () => {
 	it("never reports an empty eligible/checked output-leg set as a closed delivery", async () => {
@@ -371,7 +595,10 @@ describe("verifyArtefacts — per-title actual RESULT population", () => {
 		).toBe(false);
 	});
 
-	it("checks one QC mirror per RESULT even when each RESULT has a delivery-mirror candidate", async () => {
+	it.each([
+		true,
+		false,
+	])("checks one QC mirror per RESULT with a delivery-mirror candidate (QC only = %s)", async (only) => {
 		const populations: PerTitleActualPopulations = {
 			...twoResults,
 			status: "complete",
@@ -416,10 +643,17 @@ describe("verifyArtefacts — per-title actual RESULT population", () => {
 			},
 		);
 		const report = await verifyArtefacts(
-			expected([muxing("fixed-a")], {
+			expected(only ? [] : [muxing("fixed-a")], {
 				outputKeys: ["origin", "mirror"],
 				deliveryMirrorOutputKeys: ["mirror"],
 				qc: {
+					...(only
+						? {
+								only: true as const,
+								perTitleRenditionKeys: ["fixed-a"],
+								requiredPerTitleRenditionKeys: ["fixed-a"],
+							}
+						: {}),
 					vmaf: true,
 					psnr: false,
 					mirrorRenditionKeys: ["fixed-a"],
@@ -438,6 +672,21 @@ describe("verifyArtefacts — per-title actual RESULT population", () => {
 		);
 
 		expect(deps.calls).toEqual(["origin:video/shared/360p_400000_a/qc/"]);
+		if (only) {
+			expect(report.failed).toBe(0);
+			expect(report.counts).toMatchObject({ WARN: 0, SKIP: 0 });
+			expect(
+				report.checks.some((row) => row.id.startsWith("pertitle:delivery:")),
+			).toBe(false);
+		} else {
+			expect(report.failed).toBeGreaterThan(0);
+			expect(report.checks).toContainEqual(
+				expect.objectContaining({
+					id: "pertitle:delivery:closure",
+					verdict: "FAIL",
+				}),
+			);
+		}
 		expect(
 			report.checks.find((check) => check.id === "qc:pertitle:closure"),
 		).toMatchObject({ verdict: "PASS" });

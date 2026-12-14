@@ -7,14 +7,17 @@ import {
 	encodingPlanSchema,
 	type FileQcPublicationAdmission,
 	initStepLog,
+	ordinaryRecoveryId,
 	reseedFailedSteps,
 	type StepLogEntry,
+	watchDeliveryId,
 } from "@bitovp/core";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
 import * as db from "@bitovp/db";
 import { ObjectCreateSizeLimitError } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { qcContinuationJobId } from "./delivery-identity";
 import type { ResolvedCredential } from "./executor";
 import { fakeSdk as baseFakeSdk } from "./fake-sdk";
 import type {
@@ -80,6 +83,13 @@ function whereMatches(
 			if (!(actual instanceof Date) || actual.getTime() !== cond.getTime()) {
 				return false;
 			}
+			continue;
+		}
+		if (field === "vmafJobs" && Array.isArray(actual)) {
+			const { some, none } = cond as { some?: WhereClause; none?: WhereClause };
+			if (some && !actual.some((job) => whereMatches(job, some))) return false;
+			if (none && actual.some((job) => whereMatches(job, none))) return false;
+			if (!some && !none) throw new Error("Unknown VmafJob relation filter");
 			continue;
 		}
 		if (typeof cond === "object") {
@@ -231,6 +241,287 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+describe("ordinary VOD delivery ownership", () => {
+	const payload = { encodingJobId: JOB_ID };
+	it.each([
+		JOB_ID,
+		ordinaryRecoveryId(JOB_ID, 2, "RETRY"),
+		ordinaryRecoveryId(JOB_ID, 2, "QC_OVERRIDE"),
+	])("does not claim the current retry with an obsolete ID %s", async (queueId) => {
+		const h = setup({ queueGeneration: 3 });
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "STALE_DELIVERY",
+		});
+		expect(h.updateMany).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+	it("declines a claim raced by another retry without entering the SDK", async () => {
+		const h = setup({ queueGeneration: 2 });
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw new Error("Missing fixture");
+		h.updateMany.mockImplementationOnce(async (args) => {
+			h.row.queueGeneration = 3;
+			return write(args);
+		});
+		await expect(
+			h.processor(payload, ordinaryRecoveryId(JOB_ID, 2, "RETRY")),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(h.updates).toHaveLength(0);
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0, JOB_ID],
+		[1, JOB_ID],
+		[2, ordinaryRecoveryId(JOB_ID, 2, "RETRY")],
+	] as const)("keeps the unversioned producer payload and completes generation %i", async (queueGeneration, queueId) => {
+		const h = setup({ queueGeneration });
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(h.updateMany).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({
+				where: expect.objectContaining({ queueGeneration }),
+			}),
+		);
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+	});
+});
+
+describe("Watch Folder delivery ownership", () => {
+	const watch = {
+		createdBy: "worker:watch-sweep",
+		queueGeneration: 1,
+		watchHandoff: "RETRY",
+		attemptClaimedAt: null,
+	};
+	const payload = { encodingJobId: JOB_ID, queueGeneration: 1 };
+	const queueId = watchDeliveryId(JOB_ID, 1);
+	it.each([
+		[0, JOB_ID],
+		[1, JOB_ID],
+		[undefined, queueId],
+		[1, watchDeliveryId(JOB_ID, 2)],
+		[undefined, JOB_ID],
+		[1, undefined],
+	] as const)("skips an obsolete or mismatched generation %s on %s", async (queueGeneration, id) => {
+		const h = setup(watch);
+		await expect(
+			h.processor({ encodingJobId: JOB_ID, queueGeneration }, id),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(h.updateMany).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		null,
+		"user:archive",
+	])("does not accept an ordinary retry after a Watch receipt is removed (creator=%s)", async (createdBy) => {
+		const h = setup({
+			createdBy,
+			watchSourceDetached: true,
+			watchedObjects: [],
+			queueGeneration: 2,
+			watchHandoff: null,
+		});
+		await expect(
+			h.processor(
+				{ encodingJobId: JOB_ID },
+				ordinaryRecoveryId(JOB_ID, 2, "RETRY"),
+			),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(h.updateMany).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+	it("does not use a later receipt to authorize a Watch retry after detachment", async () => {
+		const h = setup({
+			...watch,
+			createdBy: null,
+			watchSourceDetached: true,
+			watchedObjects: [{ id: "replacement" }],
+		});
+		const verify = vi.fn(async () => {});
+		h.deps.validateWatchSourceForDelivery = verify;
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			/original Watch Folder upload receipt was removed/,
+		);
+		expect(verify).not.toHaveBeenCalled();
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			attemptClaimedAt: null,
+			watchSourceDetached: true,
+		});
+	});
+	it("checks generation in the claim even if another retry commits after the first read", async () => {
+		const h = setup(watch);
+		const write = h.updateMany.getMockImplementation();
+		if (!write) throw new Error("Missing fixture");
+		h.updateMany.mockImplementationOnce(async (args) => {
+			h.row.queueGeneration = 2;
+			return write(args);
+		});
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "STALE_DELIVERY",
+		});
+		expect(h.row).toMatchObject({
+			...watch,
+			status: "QUEUED",
+			queueGeneration: 2,
+		});
+		expect(h.updates).toHaveLength(0);
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		0, 1, 2,
+	])("checks Watch upload identity before any SDK call for generation %i", async (generation) => {
+		const h = setup({
+			...watch,
+			queueGeneration: generation,
+			watchHandoff: generation === 0 ? null : "RETRY",
+		});
+		const validate = vi.fn(async () => {
+			throw Error("Watch upload replaced");
+		});
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(
+			h.processor(
+				{ encodingJobId: JOB_ID, queueGeneration: generation },
+				watchDeliveryId(JOB_ID, generation),
+			),
+		).rejects.toThrow("Watch upload replaced");
+		expect(validate).toHaveBeenCalledExactlyOnceWith(JOB_ID, generation);
+		expect(h.updates[0]).toMatchObject({
+			watchHandoff: null,
+			attemptClaimedAt: expect.any(Date),
+		});
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			watchHandoff: null,
+			attemptClaimedAt: null,
+		});
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("requires source verification after provisioning and immediately before START", async () => {
+		const h = setup(watch);
+		const validate = vi
+			.fn(async () => {})
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error("Source changed before START"));
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			"Source changed before START",
+		);
+		expect(validate).toHaveBeenCalledTimes(2);
+		expect(h.sdk.createEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row).toMatchObject({ status: "ERROR", attemptClaimedAt: null });
+	});
+
+	it("checks the Watch source again before an SDK retry after START backoff", async () => {
+		const h = setup(watch);
+		const validate = vi
+			.fn(async () => {})
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error("Upload changed during backoff"));
+		h.deps.validateWatchSourceForDelivery = validate;
+		const send = vi.fn(async () => {
+			throw new BitmovinCallError("POST", "/encoding/encodings/x/start", {
+				httpStatusCode: 500,
+				errorCode: 1004,
+			});
+		});
+		h.deps.makeSdk = ({ startControl }) => ({
+			...h.sdk,
+			startEncoding: async () => {
+				await startWithRetry1004(
+					send,
+					async () => ({ status: "CREATED" }),
+					startControl,
+					{ requireCreatedBeforeRetry: true },
+				);
+			},
+		});
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			"Upload changed during backoff",
+		);
+		expect(validate).toHaveBeenCalledTimes(3);
+		expect(send).toHaveBeenCalledOnce();
+	});
+
+	it("does not acknowledge a same-generation lease held before RUNNING and can resume it once stale", async () => {
+		const h = setup({
+			...watch,
+			watchHandoff: null,
+			attemptClaimedAt: new Date("2026-06-11T00:00:00.000Z"),
+		});
+		const verify = vi.fn(async () => {});
+		h.deps.validateWatchSourceForDelivery = verify;
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "LEASE_HELD",
+		});
+		expect(verify).not.toHaveBeenCalled();
+		h.row.attemptClaimedAt = new Date(0);
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(verify).toHaveBeenCalledTimes(2);
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		"DONE",
+		"RUNNING",
+	] as const)("does not re-read a replaced upload when recovering an accepted %s START", async (status) => {
+		const h = setup(watch);
+		h.deps.validateWatchSourceForDelivery = vi.fn(async () => {});
+		await h.processor(payload, queueId);
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((e) => e.kind === "START_ENCODING");
+		const wait = entries.find((e) => e.kind === "AWAIT_ENCODING");
+		if (!start || !wait) throw new Error("Missing fixture");
+		start.status = status;
+		wait.status = "PENDING";
+		h.row.status = "RUNNING";
+		const validate = vi.fn(async () => {
+			throw Error("Source no longer available");
+		});
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(h.processor(payload, queueId)).resolves.toMatchObject({
+			status: "FINISHED",
+		});
+		expect(validate).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("does not authorize a fresh START on recovery until source identity is re-established", async () => {
+		const h = setup(watch);
+		h.deps.validateWatchSourceForDelivery = vi.fn(async () => {});
+		await h.processor(payload, queueId);
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "START_ENCODING",
+		);
+		if (!start) throw new Error("Missing fixture");
+		start.status = "RUNNING";
+		h.row.status = "RUNNING";
+		h.sdk.getEncodingStatus = vi.fn(async () => ({ status: "CREATED" }));
+		const validate = vi.fn(async () => {
+			throw Error("Source replaced before redelivery");
+		});
+		h.deps.validateWatchSourceForDelivery = validate;
+		await expect(h.processor(payload, queueId)).rejects.toThrow(
+			"Source replaced before redelivery",
+		);
+		expect(validate).toHaveBeenCalledOnce();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+});
 
 describe("VOD lifecycle through the SDK transport", () => {
 	const collection = "/v1/encoding/encodings";
@@ -4313,6 +4604,8 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const row: Record<string, unknown> = {
 			id: JOB_ID,
 			name: "gated-job",
+			queueGeneration: 0,
+			vmafJobs: [],
 			labels: ["qc"],
 			status: opts.rowStatus ?? "QUEUED",
 			plan: parsed,
@@ -4323,6 +4616,9 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const updates: Record<string, unknown>[] = [];
 		const emitted: Record<string, unknown>[] = [];
 		const prisma = {
+			$transaction: async (run: (tx: AppPrismaClient) => Promise<unknown>) =>
+				run(prisma),
+			$queryRaw: vi.fn(async () => [{ id: JOB_ID }]),
 			encodingJob: {
 				findUnique: vi.fn(async () => row),
 				update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -4410,6 +4706,174 @@ describe("orchestrator processor — QC gate boundary", () => {
 		return { processor, row, updates, emitted, sdk, stepLog };
 	}
 
+	it.each([
+		false,
+		true,
+	])("fences trigger failure after the Watch park (superseded=%s)", async (superseded) => {
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: async () => {
+				expect(row).toMatchObject({
+					status: "AWAITING_QC",
+					queueGeneration: 1,
+					attemptClaimedAt: null,
+				});
+				if (superseded) row.queueGeneration = 2;
+				throw new Error("Trigger could not queue a report");
+			},
+		});
+		Object.assign(row, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 0,
+			watchHandoff: null,
+			watchContinuationId: null,
+		});
+		const run = processor(
+			{ encodingJobId: JOB_ID, queueGeneration: 0 },
+			JOB_ID,
+		);
+		if (superseded) {
+			await expect(run).resolves.toMatchObject({ status: "LEASE_LOST" });
+			expect(row).toMatchObject({
+				status: "AWAITING_QC",
+				queueGeneration: 2,
+				attemptClaimedAt: null,
+			});
+		} else {
+			await expect(run).rejects.toThrow("Trigger could not queue a report");
+			expect(row).toMatchObject({
+				status: "ERROR",
+				queueGeneration: 1,
+				attemptClaimedAt: null,
+				watchContinuationId: null,
+			});
+		}
+	});
+	it("keeps the measured gate parked after a committed trigger loses its acknowledgement", async () => {
+		const trigger = vi.fn(async () => {
+			row.vmafJobs = [
+				{
+					triggerKey: db.autoTriggerKey(JOB_ID),
+					mode: "VOD",
+					status: "PENDING",
+				},
+			];
+			throw new Error("commit receipt unavailable");
+		});
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: trigger,
+		});
+		Object.assign(row, {
+			createdBy: "worker:watch-sweep",
+			queueGeneration: 0,
+			watchHandoff: null,
+			watchContinuationId: null,
+		});
+		await expect(
+			processor({ encodingJobId: JOB_ID, queueGeneration: 0 }, JOB_ID),
+		).resolves.toMatchObject({ status: "LEASE_LOST" });
+		expect(trigger).toHaveBeenCalledWith(
+			expect.objectContaining({
+				owner: {
+					watch: true,
+					status: "AWAITING_QC",
+					queueGeneration: 1,
+				},
+			}),
+		);
+		expect(row).toMatchObject({
+			status: "AWAITING_QC",
+			queueGeneration: 1,
+			attemptClaimedAt: null,
+		});
+	});
+	it.each([
+		[true, 2, false, false],
+		[true, 2, true, false],
+		[false, 1, false, false],
+		[false, 1, true, true],
+		[false, 2, false, false],
+		[false, 3, true, false],
+	] as const)("persists and releases the exact measurement on a continuation (watch=%s, generation=%i, stale redelivery=%s, migrated=%s)", async (watch, queueGeneration, redelivery, migrated) => {
+		const measurement = "00000000-0000-4000-8000-0000000000ee";
+		const { processor, row, updates, sdk } = gateSetup({
+			preGateDone: true,
+			rowStatus: redelivery ? "RUNNING" : "AWAITING_QC",
+			vmafRow: {
+				status: "ERROR",
+				gateVerdict: null,
+				error: "measurement interrupted",
+			},
+		});
+		Object.assign(row, {
+			createdBy: watch ? "worker:watch-sweep" : null,
+			queueGeneration,
+			watchHandoff: null,
+			watchContinuationId: redelivery && !migrated ? measurement : null,
+			attemptClaimedAt: redelivery ? new Date(0) : null,
+			vmafJobs: [
+				{
+					id: measurement,
+					mode: "VOD",
+					triggerKey: db.autoTriggerKey(JOB_ID),
+					status: "ERROR",
+				},
+			],
+		});
+		await expect(
+			processor(
+				{ encodingJobId: JOB_ID, ...(watch && { queueGeneration }) },
+				qcContinuationJobId(JOB_ID, measurement, { queueGeneration, watch }),
+			),
+		).resolves.toMatchObject({ status: "QC_FAILED" });
+		expect(updates[0]).toMatchObject({
+			attemptClaimedAt: expect.any(Date),
+			status: "RUNNING",
+			watchContinuationId: measurement,
+		});
+		expect(row).toMatchObject({
+			status: "QC_FAILED",
+			queueGeneration,
+			attemptClaimedAt: null,
+			watchContinuationId: null,
+		});
+		expect(sdk.createEncoding).not.toHaveBeenCalled();
+		expect(sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it.each([
+		[0, JOB_ID, 2],
+		[1, `${JOB_ID}-retry-1721111111111`, 2],
+		[2, ordinaryRecoveryId(JOB_ID, 2, "RETRY"), 3],
+	] as const)("advances ordinary generation %i on park without entering the Watch flow", async (queueGeneration, queueId, parked) => {
+		const hook = vi.fn(async () => {});
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: hook,
+		});
+		Object.assign(row, {
+			queueGeneration,
+			watchHandoff: null,
+			watchContinuationId: null,
+		});
+		await expect(
+			processor({ encodingJobId: JOB_ID }, queueId),
+		).resolves.toMatchObject({ status: "AWAITING_QC" });
+		expect(row).toMatchObject({
+			status: "AWAITING_QC",
+			queueGeneration: parked,
+			attemptClaimedAt: null,
+		});
+		expect(hook).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				owner: { queueGeneration: parked, status: "AWAITING_QC", watch: false },
+			}),
+		);
+		await expect(
+			processor({ encodingJobId: JOB_ID }, queueId),
+		).resolves.toMatchObject({ status: "STALE_DELIVERY" });
+		expect(hook).toHaveBeenCalledOnce();
+	});
 	it("compiles the manifest group deferred and parks the job AWAITING_QC", async () => {
 		// The trigger reads the SHARED row at call time: a fast measurement's
 		// continuation can only find the park if it was persisted FIRST, so
@@ -4453,10 +4917,90 @@ describe("orchestrator processor — QC gate boundary", () => {
 		expect(trigger).toHaveBeenCalledWith(
 			expect.objectContaining({ encodingJobId: JOB_ID }),
 		);
+		expect(trigger).toHaveBeenCalledWith(
+			expect.objectContaining({
+				owner: { queueGeneration: 2, status: "AWAITING_QC", watch: false },
+			}),
+		);
 		expect(statusAtTriggerTime).toEqual(["AWAITING_QC"]);
 		expect(emitted.map((e) => e.kind)).not.toContain("JOB_FINISHED");
 	});
 
+	it.each([
+		"superseded",
+		"committed",
+	])("preserves an ordinary gate if a late trigger failed after it was %s", async (reason) => {
+		const { processor, row } = gateSetup({
+			preGateDone: true,
+			onVodFinished: async () => {
+				if (reason === "superseded") row.queueGeneration = 3;
+				else
+					row.vmafJobs = [
+						{
+							mode: "VOD",
+							triggerKey: db.autoTriggerKey(JOB_ID),
+							status: "PENDING",
+						},
+					];
+				throw new Error("late trigger");
+			},
+		});
+		await expect(processor({ encodingJobId: JOB_ID })).resolves.toMatchObject({
+			status: "LEASE_LOST",
+		});
+		expect(row.status).toBe("AWAITING_QC");
+		expect(row.error).toBeNull();
+	});
+	it.each([
+		false,
+		true,
+	])("invokes the FINISHED Watch hook once when BLOCK_MANIFESTS has no deferred work (qc.only=%s)", async (only) => {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		plan.generation.timing = "POST_ENCODING";
+		plan.manifests = [];
+		if (only) {
+			plan.renditions = plan.renditions.filter((r) => r.key.startsWith("v"));
+			plan.muxings = plan.muxings.filter((m) => m.key.startsWith("v"));
+			plan.ingest = plan.ingest.filter((i) => i.key === "video");
+		}
+		plan.qc = {
+			only,
+			vmaf: true,
+			model: "vmaf_v0.6.1",
+			gate: {
+				onFail: "BLOCK_MANIFESTS",
+				rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+			},
+		};
+		const steps = initStepLog(compilePlan(plan));
+		expect(steps.some((step) => step.phase === "post-qc")).toBe(false);
+		for (const step of steps) {
+			step.status = "DONE";
+			step.resourceId = `bm-${step.step}`;
+		}
+		const trigger = vi.fn(async () => {});
+		const { processor } = setup(
+			{
+				plan,
+				stepLog: steps,
+				createdBy: "worker:watch-sweep",
+				queueGeneration: 0,
+				watchHandoff: null,
+				watchContinuationId: null,
+			},
+			{},
+			trigger,
+		);
+		await expect(
+			processor({ encodingJobId: JOB_ID, queueGeneration: 0 }, JOB_ID),
+		).resolves.toMatchObject({ status: "FINISHED" });
+		expect(trigger).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				owner: { queueGeneration: 0, status: "FINISHED", watch: true },
+			}),
+		);
+	});
 	it("a trigger failure after the park cannot ERROR a row another attempt has since finished (review-322 C1)", async () => {
 		// The park RELEASES the lease (token null). While attempt A's trigger call
 		// is in flight, attempt C claims the open row, runs the deferred group,
@@ -4551,7 +5095,9 @@ describe("orchestrator processor — QC gate boundary", () => {
 	});
 
 	it("continuation with a PASSING verdict runs the deferred group to FINISHED", async () => {
+		const trigger = vi.fn(async () => {});
 		const { processor, row, sdk, emitted } = gateSetup({
+			onVodFinished: trigger,
 			rowStatus: "AWAITING_QC",
 			preGateDone: true,
 			vmafRow: {
@@ -4563,6 +5109,7 @@ describe("orchestrator processor — QC gate boundary", () => {
 		const result = await processor({ encodingJobId: JOB_ID });
 		expect(result.status).toBe("FINISHED");
 		expect(row.status).toBe("FINISHED");
+		expect(trigger).not.toHaveBeenCalled();
 		// The continuation ends through the same persist funnel → same stamp.
 		expect(row.finishedAt).toBeDefined();
 		expect(sdk.createHlsManifest).toHaveBeenCalled();
@@ -4647,11 +5194,8 @@ describe("orchestrator processor — QC gate boundary", () => {
 		expect(result.status).toBe("AWAITING_QC");
 		expect(row.status).toBe("AWAITING_QC");
 		expect(sdk.createHlsManifest).not.toHaveBeenCalled();
-		// The park re-fires the trigger. Load-bearing since review-201 C1:
-		// the trigger re-ENQUEUES an existing PENDING VmafJob (a crash in its
-		// create→enqueue gap left a row with nothing queued), so this re-fire
-		// is the parked job's only exit from that state — trigger.test.ts
-		// pins the re-enqueue itself.
+		// The re-fired trigger is generation-bound and leaves an accepted
+		// report with its worker or the owner reconciliation sweep.
 		expect(trigger).toHaveBeenCalled();
 	});
 
@@ -4737,6 +5281,29 @@ describe("orchestrator processor — QC gate boundary", () => {
 		});
 	});
 
+	it("does not request another Watch measurement after an authorized override ran the deferred steps", async () => {
+		const trigger = vi.fn(async () => {});
+		const { processor, row, sdk } = gateSetup({
+			preGateDone: true,
+			onVodFinished: trigger,
+		});
+		Object.assign(row, {
+			queueGeneration: 2,
+			createdBy: "worker:watch-sweep",
+			watchHandoff: "QC_OVERRIDE",
+			watchContinuationId: null,
+			attemptClaimedAt: null,
+			qcOverriddenAt: new Date("2026-08-14T00:00:00.000Z"),
+		});
+		await expect(
+			processor(
+				{ encodingJobId: JOB_ID, queueGeneration: 2 },
+				watchDeliveryId(JOB_ID, 2),
+			),
+		).resolves.toMatchObject({ status: "FINISHED" });
+		expect(sdk.createHlsManifest).toHaveBeenCalled();
+		expect(trigger).not.toHaveBeenCalled();
+	});
 	it("qcOverriddenAt runs the deferred group DESPITE a failing verdict (ledger #86 PR4)", async () => {
 		// The override route flips QC_FAILED→QUEUED and stamps the flag; the
 		// boundary must then deliver without re-judging — the verdict stays
@@ -5345,6 +5912,311 @@ it.each([
 		);
 		expect(sdk.startEncoding).toHaveBeenCalled();
 	}
+});
+
+describe("retained VOD destinations", () => {
+	function legacy(side: "azure" | "qc") {
+		const plan = encodingPlanSchema.parse({
+			...basePlan,
+			bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+			ingest: basePlan.ingest.filter((input) => input.key === "video"),
+			renditions: basePlan.renditions.filter((r) => r.codec === "H264"),
+			...(side === "azure"
+				? {
+						outputs: ["hd", "sd"].map((key, i) => ({
+							kind: "AZURE",
+							container: "media",
+							key,
+							credentialId: i
+								? "00000000-0000-4000-8000-0000000000b2"
+								: "00000000-0000-4000-8000-0000000000b1",
+						})),
+						muxings: ["hd", "sd"].map((outputKey, i) => ({
+							kind: "MP4",
+							key: outputKey,
+							streamKey: i ? "v360" : "v540",
+							filename: "master.mp4",
+							destination: { outputKey, path: "video" },
+						})),
+					}
+				: {
+						muxings: [
+							{
+								key: "v540",
+								kind: "MP4",
+								streamKey: "v540",
+								filename: "v540.mp4",
+								destination: { outputKey: "origin", path: "media/qc" },
+							},
+						],
+						qc: { vmaf: true, mirrorPath: "media" },
+					}),
+			manifests: [],
+		});
+		const steps = initStepLog(compilePlan(plan));
+		const start = steps.find((step) => step.kind === "START_ENCODING");
+		if (!start) throw new Error("Missing START");
+		const h = setup({
+			plan,
+			stepLog: steps,
+			bitmovinEncodingId: "bm-encoding",
+		});
+		return {
+			...h,
+			steps,
+			start,
+			run: () => h.processor({ encodingJobId: JOB_ID }),
+		};
+	}
+	function completeBefore(steps: StepLogEntry[], stop: StepLogEntry) {
+		for (const entry of steps) {
+			if (entry === stop) return;
+			Object.assign(entry, {
+				status: "DONE",
+				resourceId:
+					entry.kind === "CREATE_ENCODING" ? "bm-encoding" : entry.step,
+			});
+		}
+	}
+	it("never mixes a retained unbound Azure output with a newly resolved account", async () => {
+		const h = legacy("azure");
+		const second = h.steps.find((step) => step.step === "output:sd");
+		if (!second) throw new Error("Missing second output");
+		completeBefore(h.steps, second);
+		expect(h.steps.find((step) => step.step === "output:hd")?.status).toBe(
+			"DONE",
+		);
+		await expect(h.run()).rejects.toThrow(/Azure/i);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.deps.resolveCredential).not.toHaveBeenCalled();
+		expect(h.sdk.createAzureOutput).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("holds an old S3 job with a delivery file at its QC mirror before paid start", async () => {
+		const h = legacy("qc");
+		completeBefore(h.steps, h.start);
+		await expect(h.run()).rejects.toThrow(/QC|mirror/i);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it.each([
+		"CREATED",
+		"FINISHED",
+	])("reconciles a prior Azure start (%s) without admitting a new write", async (remote) => {
+		const h = legacy("azure");
+		completeBefore(h.steps, h.start);
+		Object.assign(h.start, {
+			status: "RUNNING",
+			startedAt: "2026-06-10T00:00:00.000Z",
+		});
+		vi.mocked(h.sdk.getEncodingStatus).mockResolvedValueOnce({
+			status: remote,
+		});
+		if (remote === "CREATED") await expect(h.run()).rejects.toThrow(/Azure/i);
+		else await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+});
+
+describe("VOD Azure account pins", () => {
+	const credential = (accountName: string): ResolvedCredential => ({
+		provider: "AZURE_BLOB",
+		config: { accountName },
+		secret: { accountKey: "fixture" },
+	});
+	function pinned(
+		side: "inputs" | "outputs" = "outputs",
+		resume = true,
+		postEncoding = false,
+	) {
+		const plan = encodingPlanSchema.parse({
+			...basePlan,
+			bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+			...(postEncoding
+				? { generation: { ...basePlan.generation, timing: "POST_ENCODING" } }
+				: {}),
+			[side]: basePlan[side].map((io) => ({
+				key: io.key,
+				kind: "AZURE",
+				credentialId: azureCredentialId,
+				container: "media",
+				expectedAccountName: "original",
+			})),
+		});
+		const stepLog = initStepLog(compilePlan(plan));
+		const start = stepLog.find((entry) => entry.kind === "START_ENCODING");
+		if (!start) throw new Error("Missing START fixture");
+		if (resume)
+			for (const entry of stepLog) {
+				if (entry === start) break;
+				Object.assign(entry, {
+					status: "DONE",
+					resourceId:
+						entry.kind === "CREATE_ENCODING" ? "bm-encoding" : entry.step,
+				});
+			}
+		const h = setup({
+			plan,
+			stepLog,
+			...(resume ? { bitmovinEncodingId: "bm-encoding" } : {}),
+		});
+		const resolve = vi
+			.mocked(h.deps.resolveCredential)
+			.mockResolvedValue(credential("rotated"));
+		return {
+			...h,
+			start,
+			resolve,
+			run: () => h.processor({ encodingJobId: JOB_ID }),
+		};
+	}
+	it.each([
+		"inputs",
+		"outputs",
+	] as const)("checks a single pinned Azure %s account before provisioning and on DONE replay", async (side) => {
+		for (const resume of [false, true]) {
+			const h = pinned(side, resume);
+			await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+			expect(h.row.status).toBe("ERROR");
+			expect(h.resolve).toHaveBeenCalledExactlyOnceWith(azureCredentialId);
+			expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+			expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		}
+	});
+	it.each([
+		"RUNNING",
+		"PENDING",
+	] as const)("reconciles a %s START before deciding if saved Azure outputs need revalidation", async (status) => {
+		for (const remote of ["CREATED", "RUNNING", "QUEUED", "FINISHED"]) {
+			const h = pinned();
+			Object.assign(h.start, { status, startedAt: "2026-06-10T00:00:00.000Z" });
+			vi.mocked(h.sdk.getEncodingStatus).mockResolvedValueOnce({
+				status: remote,
+			});
+			if (remote === "CREATED") {
+				await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+				expect(h.resolve).toHaveBeenCalledExactlyOnceWith(azureCredentialId);
+			} else {
+				await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+				expect(h.resolve).not.toHaveBeenCalled();
+			}
+			expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		}
+	});
+	it("keeps monitoring a committed START when a pinned account is unavailable", async () => {
+		const h = pinned();
+		h.start.status = "DONE";
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.resolve).not.toHaveBeenCalled();
+	});
+	it("honors cancellation without opening the rotated pinned credential", async () => {
+		const h = pinned();
+		h.row.cancelRequested = true;
+		await expect(h.run()).resolves.toMatchObject({ status: "CANCELED" });
+		expect(h.resolve).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("completes an active encoding poll before refusing a new manifest START on the rotated account", async () => {
+		const h = pinned("outputs", true, true);
+		h.start.status = "DONE";
+		await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+		expect(h.sdk.getEncodingStatus).toHaveBeenCalledWith("bm-encoding");
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createHlsManifest).not.toHaveBeenCalled();
+		expect(h.sdk.startHlsManifest).not.toHaveBeenCalled();
+	});
+	it("refuses an unreadable saved credential without persisting resolver diagnostics", async () => {
+		const h = pinned();
+		h.resolve.mockRejectedValue(new Error("synthetic private detail"));
+		await expect(h.run()).rejects.toThrow(
+			/Azure storage account could not be verified/,
+		);
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(JSON.stringify([h.row, h.emitted])).not.toContain(
+			"synthetic private detail",
+		);
+	});
+	it("rechecks the pin after the resource was admitted and before starting", async () => {
+		const h = pinned();
+		h.resolve.mockResolvedValueOnce(credential("original"));
+		await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+		expect(h.resolve).toHaveBeenCalledTimes(2);
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it("uses the admitted account for a new output and checks it again before START", async () => {
+		const h = pinned("outputs", false);
+		h.resolve.mockImplementation(async (id) =>
+			id === azureCredentialId
+				? credential("original")
+				: { provider: "AWS_S3", config: {}, secret: {} },
+		);
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.createAzureOutput).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ accountName: "original", container: "media" }),
+		);
+		expect(
+			h.resolve.mock.calls.filter(([id]) => id === azureCredentialId),
+		).toHaveLength(2);
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("keeps a completed legacy Azure output without a saved pin", async () => {
+		const h = pinned();
+		const plan = encodingPlanSchema.parse(h.row.plan);
+		for (const output of plan.outputs)
+			if (output.kind === "AZURE") delete output.expectedAccountName;
+		h.row.plan = plan;
+		for (const step of h.row.stepLog as StepLogEntry[])
+			if (step.kind === "CREATE_OUTPUT_AZURE")
+				delete step.payload.expectedAccountName;
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.resolve).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("allows the same pinned account on recovery without recreating the output", async () => {
+		const h = pinned();
+		h.resolve.mockResolvedValue(credential("original"));
+		await expect(h.run()).resolves.toMatchObject({ status: "FINISHED" });
+		expect(h.sdk.createAzureOutput).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+	it("blocks a new start after a provider retry or a JIT downgrade observes rotation", async () => {
+		for (const retry of ["SDK", "JIT"]) {
+			const h = pinned();
+			const send = vi.fn(async () => {
+				h.resolve.mockResolvedValue(credential("rotated"));
+				throw new BitmovinCallError("POST", "/encoding/encodings/x/start", {
+					httpStatusCode: 500,
+					errorCode: 1004,
+				});
+			});
+			h.resolve.mockResolvedValue(credential("original"));
+			vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({
+				status: "CREATED",
+			});
+			h.deps.makeSdk = ({ startControl }) => ({
+				...h.sdk,
+				startEncoding: async () => {
+					if (retry === "JIT") return send();
+					await startWithRetry1004(
+						send,
+						() => h.sdk.getEncodingStatus("bm-encoding"),
+						startControl,
+						{ requireCreatedBeforeRetry: true },
+					);
+				},
+			});
+			await expect(h.run()).rejects.toThrow(/Azure storage account changed/);
+			expect(send).toHaveBeenCalledOnce();
+			expect(h.sdk.getEncodingStatus).toHaveBeenCalled();
+		}
+	});
 });
 
 it("refuses a retained BLOCK_PUBLISH plan before any provider setup", async () => {

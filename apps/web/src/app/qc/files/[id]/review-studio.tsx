@@ -13,7 +13,7 @@ import {
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import type { FileQcAudioSeries } from "../file-qc-series";
 import {
 	type FileQcDetail,
@@ -62,6 +62,8 @@ export function ReviewStudio({
 	renderDetail,
 }: Props) {
 	const { t, locale } = useT();
+	const fileQc = useNamespace("fileQc");
+	const labelsByRule = fileQc.studio.rule;
 	const panel = useRef<HTMLDivElement>(null);
 	const [expanded, expand] = useState(false);
 	const [enabled, enable] = useState(false);
@@ -237,7 +239,7 @@ export function ReviewStudio({
 						}}
 						className="wrap-anywhere font-medium underline underline-offset-4"
 					>
-						{findingLabel(item, locale)} ·{" "}
+						{findingLabel(item, labelsByRule)} ·{" "}
 						{item.startSec === null
 							? t("fileQc.studio.global")
 							: clock(item.startSec * 1000)}
@@ -445,7 +447,13 @@ export function ReviewStudio({
 						size="sm"
 						disabled={!!summaryBlocked || subtitles.loading}
 						onClick={() =>
-							downloadReviewSummary(locale, job, findings, subtitles.track)
+							downloadReviewSummary(
+								locale,
+								fileQc,
+								job,
+								findings,
+								subtitles.track,
+							)
 						}
 					>
 						<FileDown aria-hidden size={14} />

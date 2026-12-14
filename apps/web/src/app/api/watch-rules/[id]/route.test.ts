@@ -1,3 +1,4 @@
+import { samplePresetPlan } from "@bitovp/core/presets";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -33,6 +34,7 @@ const params = { params: Promise.resolve({ id: RULE_ID }) };
 const RULE = {
 	id: RULE_ID,
 	name: "drop",
+	triggerMode: "POLL",
 	enabled: true,
 	credential: { label: "prod-s3" },
 	preset: { name: "mezz-1080p" },
@@ -100,9 +102,24 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		expect(ruleUpdateMany).not.toHaveBeenCalled();
 	});
 
-	it("accepts a template carrying {uuid}", async () => {
-		const res = await patch({ outputPrefixTemplate: "watch/{uuid}" });
-		expect(res.status).toBe(200);
+	it("checks the stored preset before accepting a new output prefix", async () => {
+		const rule = {
+			...RULE,
+			credential: { provider: "AWS_S3" },
+			credentialId: RULE_ID,
+			bucket: "hot",
+			prefix: "in/",
+		};
+		const body = samplePresetPlan("fixed-bitrate-hls-on-aws");
+		const edit = () => patch({ outputPrefixTemplate: "watch/{uuid}" });
+		ruleFindUnique.mockResolvedValueOnce({
+			...rule,
+			preset: { body: { ...body, qc: { vmaf: true, mirrorPath: "../in" } } },
+		});
+		expect((await edit()).status).toBe(422);
+		expect(ruleUpdateMany).not.toHaveBeenCalled();
+		ruleFindUnique.mockResolvedValueOnce({ ...rule, preset: { body } });
+		expect((await edit()).status).toBe(200);
 	});
 
 	it("enabling a reset-disarmed rule REFUSES without the acknowledgement (ledger #132)", async () => {
@@ -145,10 +162,15 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		});
 	});
 
-	it("refuses an enable if a reset stamps the event rule before the write", async () => {
+	it.each([
+		"POLL",
+		"AWS_S3_EVENT",
+		"GCS_PUBSUB",
+		"AZURE_EVENT_GRID",
+	])("refuses an enable if a reset stamps the %s rule before the write", async (triggerMode) => {
 		ruleFindUnique
 			.mockResolvedValueOnce({
-				triggerMode: "AWS_S3_EVENT",
+				triggerMode,
 				disarmedByResetAt: null,
 			})
 			.mockResolvedValueOnce({ id: RULE_ID });
@@ -159,7 +181,7 @@ describe("PATCH /api/watch-rules/[id]", () => {
 		expect(res.status).toBe(409);
 		expect(ruleUpdateMany).toHaveBeenCalledWith({
 			where: { id: RULE_ID, disarmedByResetAt: null },
-			data: { eventEnabled: true },
+			data: triggerMode === "POLL" ? { enabled: true } : { eventEnabled: true },
 		});
 	});
 
@@ -191,6 +213,18 @@ describe("PATCH /api/watch-rules/[id]", () => {
 });
 
 describe("DELETE /api/watch-rules/[id]", () => {
+	it("returns actionable guidance when a running job or its measurement still owns a receipt", async () => {
+		ruleDeleteMany.mockRejectedValueOnce({
+			code: "P2003",
+			meta: { constraint: "WatchedObject_pendingS3Handoff_fkey" },
+		});
+		const response = await DELETE(new Request("http://test"), params);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			error: expect.stringContaining("QC measurements to finish"),
+			details: { code: "WATCH_S3_HANDOFF_PENDING" },
+		});
+	});
 	it("deletes and reports; 404 when already gone", async () => {
 		const res = await DELETE(new Request("http://test"), params);
 		expect(await res.json()).toEqual({ id: RULE_ID, deleted: true });

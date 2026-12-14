@@ -83,6 +83,11 @@ final clean candidate. The rehearsal creates no release or tag.
 
 ## Verify VOD drafts across the v1.3.6 Web upgrade
 
+Install `redis-server` on PATH or set `VMAF_RESOURCE_LEASE_TEST_REDIS_SERVER`
+to a local executable. The runner starts its own loopback instance and checks
+Web readiness with the same login budgets as a normal deployment. CI extracts
+the server from the pinned Redis image.
+
 ```sh
 pnpm --filter @bitovp/db build
 pnpm exec playwright install chromium
@@ -123,6 +128,75 @@ worker, production credentials or an encoding submission.
 
 Run migrations with the private administrative environment; web and worker use
 restricted runtime roles. Preserve [organization isolation](./OPERATIONS.md#upgrades).
+
+## Upgrade Work Order batches on native Linux
+
+`20261213152000_work_order_batches` creates a tenant-scoped receipt table,
+a row security policy and an ownership trigger.
+`20261213162600_work_order_queue_generation` adds
+`EncodingJob.queueGeneration` plus two nullable fields, `watchHandoff` and
+`watchContinuationId`. New jobs start at zero. Existing jobs start at one
+and require an observed worker status before a batch can continue. Retry and QC
+override increment that value when they requeue an existing job. Watch Folder
+jobs also advance when waiting for automatic QC. These checks prevent a stale tab from using an earlier delivery acknowledgement while
+the new attempt waits for a worker. The [native main updater](../deploy/main/README.md#cutover-and-database-recovery)
+returns `WAIT_DEPLOY` for this change from an older release, even when the SQL
+was already applied. Plan a coordinated cutover.
+
+1. Pause native activation, close admission and drain pending work. Reconcile
+   earlier Work Order submissions with their VOD job IDs while the original
+   tabs and files are available. The old database has no document-to-seed map.
+   While the original worker is available, check for pending Watch Folder
+   handoffs with the private migration administrator. The query must see
+   all organizations. PostgreSQL will reject a partially filtered view.
+
+   ```sql
+   BEGIN READ ONLY;
+   SET LOCAL row_security = off;
+   SELECT count(*) AS active_watch_jobs
+   FROM "EncodingJob" AS job
+   WHERE job.status IN ('QUEUED', 'RUNNING', 'AWAITING_QC')
+     AND (
+       job."createdBy" IN ('worker:watch-sweep', 'worker:watch')
+       OR EXISTS (
+         SELECT 1 FROM "WatchedObject" AS receipt
+         WHERE receipt."encodingJobId" = job.id
+           AND receipt."organizationId" = job."organizationId"
+       )
+     );
+   COMMIT;
+   ```
+
+   Proceed when the count is zero. An earlier S3 receipt may have committed
+   before Redis received the job. Let the original worker reconcile the
+   handoff and check the linked job before requesting any further encoding.
+   The generation migration repeats this check under a lock and aborts
+   if a Watch Folder job is queued, running or waiting for QC.
+   This includes older jobs identified by creator after a rule was deleted.
+   If the migration aborts, keep admission closed
+   and restore the pre-upgrade database and matching services for recovery.
+   Keep the receipts intact. Resetting a generation or re-arming an upload
+   can cause duplicate billing.
+2. Follow the [existing database procedure](#before-upgrading-an-existing-database).
+   Stop every writer, take a restorable backup and apply the migration with
+   the private administrator configuration.
+3. Verify both migration checksums, the `WorkOrderBatch` ownership trigger and
+   forced row security. Verify that `EncodingJob.queueGeneration` is a
+   non-null integer with default zero. Verify that `watchHandoff` and
+   `watchContinuationId` are null for existing jobs and that the
+   `EncodingJob_watchHandoff_check` and `EncodingJob_watchContinuationId_check`
+   constraints are present.
+   Replace Web and Worker together with the matching
+   release. Check runtime readiness before reopening admission and resuming
+   native activation. Keep the old Web instances out of service.
+4. Reload the original tabs and preview their unchanged documents first to
+   register the prior seeds. Investigate missing receipts and conflicts before
+   queueing. With no original seed, reconcile earlier jobs manually before
+   another submission to avoid duplicate charges.
+
+If rollback is necessary, keep admission closed while restoring the matching
+database and binaries. Reconcile any jobs accepted after the backup before
+resuming submissions.
 
 ## Upgrade File QC on native Linux
 
@@ -241,6 +315,10 @@ allowing reviewer writes from the older release.
 
 ### Enable File QC publication
 
+For already inspected video ladders, see the separate
+[operator HLS and DASH publication procedure](FILE-QC-ABR.md).
+It uses the same database evidence and requires the active organization guard.
+
 Apply `20261212132000_file_qc_publication`,
 `20261212133000_file_qc_publication_targets`,
 `20261212134000_file_qc_publication_key_roles`, and
@@ -256,6 +334,56 @@ Verify that outstanding attempts have reached a terminal state and archive
 their audit records with the corresponding storage versions. Restore the
 verified pre-upgrade database with the matching application only after
 reconciling any publication or encoding created after the backup.
+
+## Upgrade cloud Watch Folder events on native Linux
+
+`20261213143000_cloud_watch_events` adds trigger modes, an Azure account
+binding and revised activation rules. Queued polling jobs also retain their
+upload receipts during handoff. Deleting only their history or rule returns
+HTTP 409 until the job leaves the queue. A job awaiting QC still owns
+its slot until it finishes or fails delivery. The [native updater](../deploy/main/README.md#cutover-and-database-recovery)
+returns `WAIT_DEPLOY` from a release without this migration, even after
+manual SQL application. Use the [coordinated native cutover](#add-structural-file-qc-acquisition)
+with the matching, reviewed Web and Worker builds.
+
+Pause native activation, uploads and event delivery, drain pending receipts
+and jobs, then close admission and stop writers. Verify the backup and a
+test restore. Apply the pending migrations with the administrative wrapper.
+Advance Web and all Workers together. Verify their release identity, migration
+history, queue connections and application health. Check that existing S3
+rules retain their activation state and upload history before resuming
+delivery. Review existing presets for [single-object source and output
+requirements](./user-guide/LIBRARY-AND-ADMIN.md#watch-folders). A fixed
+source or an unresolved Azure output now prevents submission. An explicit
+QC mirror folder moves under the rendered output prefix for new jobs.
+Introduce GCS and Azure subscriptions only after the cutover.
+
+New receipts preserve the rendered output directory in `watchOutputPrefix`.
+Old receipts use the destinations and QC mirror from the original job plan.
+Check their output paths and separate output roots across rules before
+reopening. A terminal measurement now wakes the associated event rule,
+including when the worker rejected a superseded measurement during recovery.
+
+Keep each upload receipt for as long as the original job might need a retry,
+a QC override or a full-reference measurement. When a receipt is removed,
+the database now marks the surviving job with `watchSourceDetached`, even
+if the old record had no creator. Linking another receipt cannot restore
+that evidence. A completed job can still use output-only banding analysis.
+If both the receipt and the creator marker were already missing before
+upgrade, reconcile the job with external upload records before any retry.
+
+Check polling rules that were already paused during a history reset on an
+older installation. Such a reset could leave no record that confirmation
+was needed. An empty history cannot tell you whether the files were already
+processed. Compare the matching objects with prior jobs before resuming,
+even if the console does not prompt. Keep the rule paused if that history
+is uncertain. Future resets require confirmation for paused rules too.
+
+For rollback, keep delivery paused and use compatible workers to settle any
+pending cloud receipts. Older versions cannot read the new modes or account
+bindings. Reconcile post-backup uploads and billable jobs before restoring
+the verified backup with the matching previous release. Preserve detection
+history to avoid submitting an upload twice.
 
 ## Prepare independent VOD timelines
 
@@ -604,8 +732,12 @@ Check migration status and the schema diff. Verify the `POLL` mode on existing
 rules and the notification triggers against the SQL migration. On an isolated
 database, check that a committed S3 receipt wakes the worker and a duplicate
 delivery preserves the same tracked object. The receipt also survives rule or
-history deletion attempts while its encoding job is queued. A reset that
-deletes both the receipt and its job in the same transaction can proceed.
+history deletion attempts while its encoding job is queued, running or
+waiting for QC, and while a linked VOD measurement is pending or running.
+Verify that these attempts return HTTP 409. A VOD measurement in progress
+must remain linked to its parent. An automatic report that a surviving job
+can still need for QC or retry remains protected. A reset can remove a
+terminal report and its idle parent together in one transaction.
 Start compatible Web and Worker processes before sending AWS notifications to
 the updated installation.
 

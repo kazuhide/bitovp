@@ -147,6 +147,7 @@ export async function GET(req: Request) {
 					kind: true,
 					sweptThrough: true,
 					sweptAt: true,
+					bitmovinAccount: { select: { resourceScopeSince: true } },
 				},
 			}),
 		]);
@@ -181,12 +182,19 @@ export async function GET(req: Request) {
 				accountIds: parsed.data.accountId
 					? [parsed.data.accountId]
 					: accounts.map((a) => a.id),
-				cursors: cursors.map((c) => ({
-					bitmovinAccountId: c.bitmovinAccountId,
-					kind: c.kind,
-					sweptThrough: utcDayKey(c.sweptThrough),
-					sweptAt: c.sweptAt,
-				})),
+				// A previous upstream's snapshots remain historical data. They
+				// cannot attest to the freshness of the new upstream.
+				cursors: cursors
+					.filter((cursor) => {
+						const since = cursor.bitmovinAccount.resourceScopeSince;
+						return !since || cursor.sweptAt >= since;
+					})
+					.map((c) => ({
+						bitmovinAccountId: c.bitmovinAccountId,
+						kind: c.kind,
+						sweptThrough: utcDayKey(c.sweptThrough),
+						sweptAt: c.sweptAt,
+					})),
 			}),
 		);
 	} catch (err) {

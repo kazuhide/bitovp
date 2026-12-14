@@ -2,6 +2,7 @@ import {
 	createMoqCanvasSurface,
 	type MoqCanvasSurface,
 } from "./canvas-surface";
+import { MOQ_FRAME_GAP_MS } from "./continuity";
 import type { MoqPlaybackStage } from "./observations";
 import type { MoqSource } from "./types";
 import {
@@ -9,7 +10,6 @@ import {
 	type MoqVideoStatistics,
 } from "./video-statistics";
 
-const FRAME_GAP_MS = 3000;
 const FRAME_OBSERVATION_BOUNDARIES = [
 	"pause",
 	"play",
@@ -54,6 +54,7 @@ export function observeMoqVideo(
 		() => telemetry?.source(),
 	);
 	function resetObservationWindow() {
+		statistics.interruptContinuity();
 		observedSince = performance.now();
 	}
 	function canObserveFrames() {
@@ -66,16 +67,17 @@ export function observeMoqVideo(
 		);
 	}
 	function observeFrameGap() {
-		if (!onStage) return;
 		if (!canObserveFrames()) {
 			resetObservationWindow();
 			return;
 		}
+		if (!onStage) return;
 		const lastFrameAt = statistics.lastFrameAt();
 		if (
 			!hasFrameGap &&
 			lastFrameAt !== null &&
-			performance.now() - Math.max(lastFrameAt, observedSince) >= FRAME_GAP_MS
+			performance.now() - Math.max(lastFrameAt, observedSince) >=
+				MOQ_FRAME_GAP_MS
 		) {
 			hasFrameGap = true;
 			onStage(surface ? "canvas-unchanged" : "frame-gap");
@@ -109,7 +111,7 @@ export function observeMoqVideo(
 			if (!changed) return;
 		}
 		const previous = hasFrameGap ? statistics.lastFrameAt() : null;
-		if (statistics.frame(presented, mediaTime)) {
+		if (statistics.frame(presented, mediaTime, Boolean(canObserveFrames()))) {
 			if (!surface) reportFirstVisibleFrame();
 			progress(video);
 		}
@@ -135,7 +137,7 @@ export function observeMoqVideo(
 			callback = video.requestVideoFrameCallback(frame);
 	}
 	function detach() {
-		if (onStage)
+		if (telemetry)
 			for (const type of FRAME_OBSERVATION_BOUNDARIES)
 				video?.removeEventListener(type, resetObservationWindow);
 		video?.removeEventListener("timeupdate", onTime);
@@ -170,7 +172,7 @@ export function observeMoqVideo(
 		video.controls = !surface;
 		video.addEventListener("timeupdate", onTime);
 		video.addEventListener("error", failure);
-		if (onStage)
+		if (telemetry)
 			for (const type of FRAME_OBSERVATION_BOUNDARIES)
 				video.addEventListener(type, resetObservationWindow);
 		if (video.requestVideoFrameCallback)
@@ -180,20 +182,23 @@ export function observeMoqVideo(
 	const observer = new MutationObserver(findVideo);
 	observer.observe(host, { childList: true, subtree: true });
 	findVideo();
-	if (onStage)
+	if (telemetry)
 		ownerDocument.addEventListener("visibilitychange", resetObservationWindow);
 	const timer = telemetry
 		? window.setInterval(() => {
 				if (!stopped) {
 					observeFrameGap();
-					telemetry.onStatistics(statistics.snapshot());
+					telemetry.onStatistics({
+						...statistics.snapshot(),
+						continuity: statistics.continuity(),
+					});
 				}
 			}, 1000)
 		: undefined;
 	function stop() {
 		stopped = true;
 		observer.disconnect();
-		if (onStage)
+		if (telemetry)
 			ownerDocument.removeEventListener(
 				"visibilitychange",
 				resetObservationWindow,

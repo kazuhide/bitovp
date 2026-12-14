@@ -17,7 +17,11 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { serverPlanValidationOptions } from "@/lib/server/plan-validation";
+import {
+	resolveAzureDeliveryPlan,
+	serverPlanValidationOptions,
+} from "@/lib/server/plan-validation";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 /**
  * User plan presets  — `Preset` rows with
@@ -134,16 +138,15 @@ export async function POST(req: Request) {
 	if (!parsed.success) {
 		return validationError(parsed.error);
 	}
-	// Reject plans that fail cross-field constraints (C1–C11 / structural) —
-	// the schema parse above only covers shape. A saved preset must be a plan
-	// the wizard could actually start.
-	if (
-		planHasErrors(validatePlan(parsed.data.plan, serverPlanValidationOptions()))
-	) {
-		return jsonError(400, "Plan has validation errors");
-	}
 	try {
 		const ctx = await getServerContext();
+		const { plan } = await resolveAzureDeliveryPlan(
+			ctx.prisma,
+			parsed.data.plan,
+		);
+		if (!plan) return jsonError(400, azureOutputAccountError);
+		if (planHasErrors(validatePlan(plan, serverPlanValidationOptions())))
+			return jsonError(400, "Plan has validation errors");
 		const preset = await ctx.prisma.preset.create({
 			data: {
 				kind: "FULL_PLAN",
@@ -156,7 +159,7 @@ export async function POST(req: Request) {
 				spec: (parsed.data.spec ?? undefined) as
 					| Prisma.InputJsonValue
 					| undefined,
-				body: parsed.data.plan,
+				body: plan,
 			},
 			select: {
 				id: true,

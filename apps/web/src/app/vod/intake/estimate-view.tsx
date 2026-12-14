@@ -8,8 +8,31 @@ import {
 	type WorkOrderReceipt,
 	type WorkOrderReviewedBatch,
 	workOrderCanQueue,
+	workOrderQueueMode,
 } from "./contract";
 import type { IntakeCopy } from "./copy";
+
+function receiptMessage(
+	receipt: WorkOrderReceipt | undefined,
+	copy: IntakeCopy,
+) {
+	switch (receipt?.status) {
+		case "failed":
+			return receipt.jobStatus === "CANCELED"
+				? copy.receiptCanceled
+				: copy.receiptFailed;
+		case "gone":
+			return copy.receiptGone;
+		case "unconfirmed":
+			return copy.queueUnconfirmed;
+		case "stale":
+			return copy.previewChanged;
+		case "quarantined":
+			return copy.receiptQuarantined;
+		case "pending":
+			return copy.receiptPending;
+	}
+}
 
 export function valueFormat(locale: string, copy: IntakeCopy) {
 	const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
@@ -117,9 +140,18 @@ export function IntakeResults({
 	receipts: ReadonlyMap<string, WorkOrderReceipt>;
 	working?: string;
 	canSubmit: boolean;
-	queue: (row: WorkOrderPreviewRow) => Promise<void>;
+	queue: (rows: WorkOrderPreviewRow[]) => Promise<void>;
 }) {
 	const { result, request, rowDigests } = reviewed;
+	const queueMode = workOrderQueueMode(receipts);
+	const ready = result.rows.filter((row) => {
+		const key = rowDigests.get(row.id);
+		return (
+			key &&
+			!row.errors.length &&
+			workOrderCanQueue(row.launchDigest, receipts.get(key), queueMode)
+		);
+	});
 	const { numeric, currency } = valueFormat(locale, copy);
 	return (
 		<section aria-labelledby="intake-review" className="space-y-5">
@@ -133,6 +165,27 @@ export function IntakeResults({
 						: copy.policyInactive}
 				</p>
 			</div>
+			{result.rows.length > 1 && (
+				<div className="flex flex-wrap items-center gap-3">
+					<Button
+						type="button"
+						onClick={() => void queue(ready)}
+						disabled={!canSubmit || working !== undefined || !ready.length}
+					>
+						{copy.queueReady} ({ready.length})
+					</Button>
+					<p role="status" className="text-sm text-zinc-400">
+						{copy.accepted}{" "}
+						{
+							result.rows.filter(
+								({ id }) =>
+									receipts.get(rowDigests.get(id) ?? "")?.status === "accepted",
+							).length
+						}{" "}
+						/ {result.rows.length}
+					</p>
+				</div>
+			)}
 			<ul className="divide-y divide-zinc-700 rounded-lg border border-zinc-700">
 				{result.rows.map((row) => {
 					const estimate = row.estimate;
@@ -144,18 +197,13 @@ export function IntakeResults({
 					const intentDigest = rowDigests.get(row.id);
 					const receipt = intentDigest ? receipts.get(intentDigest) : undefined;
 					const jobId =
-						receipt?.status === "accepted" ? receipt.resourceId : undefined;
-					const canQueue = workOrderCanQueue(row.launchDigest, receipt);
-					const receiptNotice =
-						receipt?.status === "gone"
-							? copy.receiptGone
-							: receipt?.status === "stale"
-								? copy.previewChanged
-								: receipt?.status === "quarantined"
-									? copy.receiptQuarantined
-									: receipt?.status === "pending" && !canQueue
-										? copy.receiptPending
-										: undefined;
+						canSubmit && receipt && "resourceId" in receipt
+							? receipt.resourceId
+							: undefined;
+					const canQueue =
+						!row.errors.length &&
+						workOrderCanQueue(row.launchDigest, receipt, queueMode);
+					const receiptNotice = receiptMessage(receipt, copy);
 					return (
 						<li
 							key={row.id}
@@ -256,9 +304,13 @@ export function IntakeResults({
 							{jobId ? (
 								<Link
 									href={`/vod/jobs/${jobId}`}
-									className="justify-self-start text-sm text-emerald-300 underline underline-offset-4 lg:col-start-3"
+									className={`justify-self-start text-sm underline underline-offset-4 lg:col-start-3 ${receipt?.status === "accepted" ? "text-emerald-300" : "text-amber-300"}`}
 								>
-									{copy.queued}
+									{receipt && "jobStatus" in receipt
+										? `${copy.inspectFailed} (${receipt.jobStatus})`
+										: receipt?.status === "quarantined"
+											? copy.inspectFailed
+											: copy.queued}
 								</Link>
 							) : (
 								<Button
@@ -266,7 +318,7 @@ export function IntakeResults({
 									variant="secondary"
 									disabled={!canSubmit || !canQueue || working !== undefined}
 									className="justify-self-start"
-									onClick={() => void queue(row)}
+									onClick={() => void queue([row])}
 								>
 									{working === row.id ? copy.queuing : copy.queue}
 								</Button>

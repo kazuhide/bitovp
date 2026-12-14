@@ -12,7 +12,7 @@ import {
 	validatePlan,
 } from "@bitovp/core";
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
-import { type Ref, useMemo, useState } from "react";
+import { type Ref, useEffect, useMemo, useState } from "react";
 import {
 	WizardPlanIssues,
 	WizardPlanPreview,
@@ -21,8 +21,16 @@ import { codecControlIssueMessage } from "@/lib/i18n/codec-control";
 import type { Translator } from "@/lib/i18n/context";
 import { useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
+import {
+	azureOutputAccountError,
+	bindAzureOutputAccounts,
+} from "@/lib/vod-azure-outputs";
 import type { WizardState } from "./build-plan";
 import { buildPlan, WizardCodecError } from "./build-plan";
+
+type PreviewOptions = PlanValidationOptions & {
+	azureOutputAccounts?: ReadonlyMap<string, string>;
+};
 
 export type PlanEvaluation =
 	| {
@@ -110,11 +118,48 @@ function rawMuxingTarget(
 	};
 }
 
+/** A background credential refresh must not retarget an already reviewed
+ * destination. Forget its binding once the user selects a different output. */
+export function useAzurePreview(
+	candidate: PlanEvaluation,
+	accounts: ReadonlyMap<string, string>,
+): PlanEvaluation {
+	const [reviewed, setReviewed] = useState<ReadonlyMap<string, string>>(
+		() => new Map(),
+	);
+	const next = new Map<string, string>();
+	let rotated = false;
+	if (candidate.ok) {
+		for (const io of [...candidate.plan.inputs, ...candidate.plan.outputs]) {
+			if (io.kind !== "AZURE" || !io.expectedAccountName) continue;
+			const { credentialId, expectedAccountName } = io;
+			if (
+				accounts.get(credentialId) !== expectedAccountName ||
+				(reviewed.has(credentialId) &&
+					reviewed.get(credentialId) !== expectedAccountName)
+			)
+				rotated = true;
+			next.set(credentialId, expectedAccountName);
+		}
+	}
+	useEffect(() => {
+		if (!candidate.ok || rotated) return;
+		if (
+			reviewed.size !== next.size ||
+			[...next.keys()].some((id) => !reviewed.has(id))
+		)
+			setReviewed(next);
+	}, [candidate.ok, rotated, reviewed, next]);
+	return rotated
+		? { ok: false, zodMessage: azureOutputAccountError }
+		: candidate;
+}
+
 /** Client-side evaluation — the same core code the server runs. */
 export function evaluateWizardState(
 	state: WizardState,
 	translate?: Translator,
-	options: PlanValidationOptions = {},
+	options: PreviewOptions = {},
 ): PlanEvaluation {
 	try {
 		return evaluatePlanDocument(buildPlan(state), translate, options);
@@ -147,7 +192,7 @@ export function evaluateWizardState(
 export function evaluatePlanDocument(
 	raw: unknown,
 	translate?: Translator,
-	options: PlanValidationOptions = {},
+	options: PreviewOptions = {},
 ): PlanEvaluation {
 	const parsed = encodingPlanSchema.safeParse(raw);
 	if (!parsed.success) {
@@ -168,11 +213,13 @@ export function evaluatePlanDocument(
 				: "",
 		};
 	}
-	const issues = validatePlan(parsed.data, options);
-	const ops = issues.some((i) => i.level === "error")
-		? []
-		: compilePlan(parsed.data);
-	return { ok: true, plan: parsed.data, issues, opCount: ops.length, ops };
+	const plan = options.azureOutputAccounts
+		? bindAzureOutputAccounts(parsed.data, options.azureOutputAccounts)
+		: parsed.data;
+	if (!plan) return { ok: false, zodMessage: azureOutputAccountError };
+	const issues = validatePlan(plan, options);
+	const ops = issues.some((i) => i.level === "error") ? [] : compilePlan(plan);
+	return { ok: true, plan, issues, opCount: ops.length, ops };
 }
 
 /** Plan-internal codes translated for ladder editors. */

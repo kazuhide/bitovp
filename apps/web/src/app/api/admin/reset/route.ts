@@ -74,6 +74,8 @@ import {
 	SelectedResetLibraryEditingBlocked,
 	type SelectedResetOutcome,
 	SelectedResetPublisherActive,
+	SelectedResetVmafActive,
+	selectedVmafBlocker,
 } from "@/lib/server/selected-reset";
 
 /**
@@ -218,27 +220,67 @@ export async function GET(req: Request) {
 					: resetSelectionSchema.safeParse(requested.split(","));
 			if (!parsed.success) return validationError(parsed.error);
 			const selected = new Set(parsed.data);
-			const [analyses, archives, feeders, deleteCounts, fileQcWorkActive] =
-				await Promise.all([
-					selected.has("liveChannels")
-						? resetLiveAnalysisBlockers(ctx.prisma)
-						: [],
-					selected.has("liveChannels")
-						? readResetRtmpArchives(ctx.prisma).then((r) => r.incomplete)
-						: [],
-					selected.has("pseudoLiveFeeds")
-						? resetFeederBlockers(ctx.prisma)
-						: { rows: [], total: 0 },
-					countResetCategories(ctx.prisma, selected),
-					hasActiveFileQcWork(ctx.prisma, selected),
-				]);
+			// A history-only reset can remove the source evidence without
+			// selecting jobs or reports. Preview the same constraints that
+			// PostgreSQL enforces at commit, including manual VOD measurements.
+			const [
+				analyses,
+				archives,
+				feeders,
+				deleteCounts,
+				fileQcWorkActive,
+				measurementBlocker,
+				protectedReceipts,
+			] = await Promise.all([
+				selected.has("liveChannels")
+					? resetLiveAnalysisBlockers(ctx.prisma)
+					: [],
+				selected.has("liveChannels")
+					? readResetRtmpArchives(ctx.prisma).then((r) => r.incomplete)
+					: [],
+				selected.has("pseudoLiveFeeds")
+					? resetFeederBlockers(ctx.prisma)
+					: { rows: [], total: 0 },
+				countResetCategories(ctx.prisma, selected),
+				hasActiveFileQcWork(ctx.prisma, selected),
+				selectedVmafBlocker(ctx.prisma, selected),
+				selected.has("watchFolderHistory")
+					? ctx.prisma.watchedObject.findMany({
+							where: {
+								encodingJob: {
+									is: {
+										OR: [
+											{ status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+											{
+												vmafJobs: {
+													some: {
+														mode: "VOD",
+														status: { in: ["PENDING", "RUNNING"] },
+													},
+												},
+											},
+										],
+									},
+								},
+							},
+							select: { id: true },
+							take: 1,
+						})
+					: [],
+			]);
+			const selectionBlocker = protectedReceipts.length
+				? "WATCH_S3_HANDOFF_PENDING"
+				: measurementBlocker;
 			const channels = [
 				...new Map(
 					[...analyses, ...archives].map((row) => [row.id, row]),
 				).values(),
 			];
 			const selectionBlocked =
-				channels.length > 0 || feeders.total > 0 || fileQcWorkActive;
+				channels.length > 0 ||
+				feeders.total > 0 ||
+				fileQcWorkActive ||
+				!!selectionBlocker;
 			return NextResponse.json(
 				resetPreviewResponseSchema.parse({
 					active: {
@@ -272,6 +314,7 @@ export async function GET(req: Request) {
 					aisaSnapshotRequiredJobHref: null,
 					selectionBlocked,
 					...(fileQcWorkActive ? { fileQcWorkActive: true } : {}),
+					...(selectionBlocker && { selectionBlocker }),
 					deleteCounts,
 					channelAlertsToDelete: selected.has("channelAlertRules")
 						? await ctx.prisma.alertRule.count({
@@ -468,6 +511,8 @@ export async function POST(req: Request) {
 				return resetConflict("RESET_VOD_CLIPPING_RETAINED");
 			if (err instanceof SelectedResetFileQcActive)
 				return resetConflict("RESET_LOCAL_WORK_ACTIVE");
+			if (err instanceof SelectedResetVmafActive)
+				return resetConflict(err.code);
 			if (err instanceof SelectedResetPublisherActive)
 				return resetConflict("RESET_ACTIVE_WORK");
 			if (err instanceof IncompleteRtmpArchive)

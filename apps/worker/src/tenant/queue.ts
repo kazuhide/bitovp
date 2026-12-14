@@ -34,14 +34,20 @@ function ownedJob(job: Job, organizationId: string): Job | undefined {
 }
 
 /** Provider-neutral queue wrapper: preserve names, job IDs and repeatable scheduling. */
-export function tenantQueue<T extends Queue>(queue: T): T {
+export function tenantQueue<T extends Queue>(queue: T): T & RecoveryLookup {
 	return new Proxy(queue, {
 		get(target, key, receiver) {
-			if (key === "getJob")
+			if (key === "getJob" || key === "getJobForRecovery")
 				return async (id: string) => {
 					const organizationId = requireOrganizationId();
 					const job = await target.getJob(id);
-					return job ? ownedJob(job, organizationId) : undefined;
+					if (!job) return undefined;
+					const owned = ownedJob(job, organizationId);
+					// A hidden job must never look like an available queue ID
+					// during reconciliation. Ordinary reads still hide it.
+					if (!owned && key === "getJobForRecovery")
+						throw new Error("Tenant queue job unavailable");
+					return owned;
 				};
 			if (key === "add") {
 				return (name: string, payload: unknown, options?: object) => {
@@ -74,5 +80,9 @@ export function tenantQueue<T extends Queue>(queue: T): T {
 			const value = Reflect.get(target, key, receiver);
 			return typeof value === "function" ? value.bind(target) : value;
 		},
-	});
+	}) as T & RecoveryLookup;
 }
+
+export type RecoveryLookup = {
+	getJobForRecovery(id: string): Promise<Job | undefined>;
+};

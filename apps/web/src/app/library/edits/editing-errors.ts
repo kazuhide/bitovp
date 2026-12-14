@@ -18,6 +18,16 @@ export function editingFailureCode(failure: unknown): string {
 			: "";
 }
 
+/** This response rejects the current attempt. It cannot settle an earlier
+ * request whose outcome is unknown, even when both used the same key. */
+export function isCudaCreationRejected(failure: unknown) {
+	return (
+		failure instanceof ApiError &&
+		failure.status === 503 &&
+		editingFailureCode(failure) === "ASR_CUDA_NOT_CONFIGURED"
+	);
+}
+
 export function editingErrorMessage(failure: unknown, t: Translator): string {
 	if (failure instanceof ApiError && failure.status === 401)
 		return t("editing.errors.signIn");

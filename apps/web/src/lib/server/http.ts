@@ -70,12 +70,45 @@ export function isPendingResourceRemovalConflict(err: unknown) {
 	);
 }
 
+/** Bulk and single deletion expose the same conflict even if a
+ * concurrent writer made it visible only at commit. */
+export function vmafRetentionConflict(
+	err: unknown,
+): "VMAF_MEASUREMENT_ACTIVE" | "VMAF_REPORT_REQUIRED" | undefined {
+	switch (foreignKeyConstraint(err)) {
+		case "VmafJob_activeMeasurement_fkey":
+			return "VMAF_MEASUREMENT_ACTIVE";
+		case "VmafJob_requiredReport_fkey":
+			return "VMAF_REPORT_REQUIRED";
+		default:
+			return undefined;
+	}
+}
+
 /** Maps store/crypto/config failures to safe HTTP responses. */
 export function routeError(err: unknown) {
-	if (foreignKeyConstraint(err) === "WatchedObject_pendingS3Handoff_fkey") {
+	const code = vmafRetentionConflict(err);
+	if (code) {
 		return jsonError(
 			409,
-			"Wait for the queued S3 watch-folder job to start before deleting its rule or history.",
+			code === "VMAF_MEASUREMENT_ACTIVE"
+				? "Wait for the VMAF measurement to finish before deleting it or its encoding job."
+				: "The encoding job still needs this automatic QC report. Check the job before deleting the report.",
+			{ code },
+		);
+	}
+	const constraint = foreignKeyConstraint(err);
+	if (constraint === "VmafJob_watchReceipt_fkey") {
+		return jsonError(
+			409,
+			"The Watch Folder upload history changed. Check the source and its latest job before starting a measurement.",
+			{ code: "WATCH_UPLOAD_CHANGED" },
+		);
+	}
+	if (constraint === "WatchedObject_pendingS3Handoff_fkey") {
+		return jsonError(
+			409,
+			"Wait for the watch-folder job and its QC measurements to finish before deleting the rule or its history.",
 			{ code: "WATCH_S3_HANDOFF_PENDING" },
 		);
 	}

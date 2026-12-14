@@ -5,6 +5,7 @@ import type { SessionDto } from "@/lib/auth/dto";
 import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
 import type { Locale } from "@/lib/i18n";
 import { LocaleProvider } from "@/lib/i18n/context";
+import { messagesFor } from "@/lib/i18n/messages";
 
 /**
  * The two render wrappers every component test needs.
@@ -35,7 +36,9 @@ function withRewrap(result: Rendered, wrap: (node: ReactNode) => ReactNode) {
 /** Render inside a `LocaleProvider`. Defaults to `en` so existing assertions hold. */
 export function renderLocalized(node: ReactNode, locale: Locale = "en") {
 	const wrap = (inner: ReactNode) => (
-		<LocaleProvider locale={locale}>{inner}</LocaleProvider>
+		<LocaleProvider locale={locale} messages={messagesFor(locale)}>
+			{inner}
+		</LocaleProvider>
 	);
 	return withRewrap(rtlRender(wrap(node)), wrap);
 }
@@ -61,7 +64,7 @@ export function renderWithQuery(node: ReactNode, locale: Locale = "en") {
 		},
 	});
 	const wrap = (inner: ReactNode) => (
-		<LocaleProvider locale={locale}>
+		<LocaleProvider locale={locale} messages={messagesFor(locale)}>
 			<QueryClientProvider client={client}>{inner}</QueryClientProvider>
 		</LocaleProvider>
 	);

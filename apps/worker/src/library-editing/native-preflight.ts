@@ -29,11 +29,16 @@ import {
 import {
 	type AnalysisBudget,
 	analysisBudget,
+	MAX_ANALYSIS_FILE_BYTES,
+	stageCudaAsrExecutable,
 	verifyAnalysisFile,
 	verifyAsrModelFile,
 } from "./analysis-io";
 import { MediaOperationError, runMediaProcess } from "./process";
-import { WHISPER_CPP_VERSION } from "./transcription";
+import {
+	readCudaTranscriptionRuntime,
+	WHISPER_CPP_VERSION,
+} from "./transcription";
 
 const alignmentProbe = `import hashlib, importlib, importlib.metadata, json, platform, runpy, sys
 from pathlib import Path
@@ -100,8 +105,23 @@ async function resolveExecutable(binary: string) {
 	throw new MediaOperationError(accessDenied ? "ACCESS_DENIED" : "MISSING");
 }
 
+/** Queue routing checks for an installed CPU command. The task preflight
+ * still verifies its adapter, model and runtime before processing media. */
+export async function cpuWhisperExecutableAvailable() {
+	try {
+		await resolveExecutable(process.env.WHISPER_CLI_PATH ?? "whisper-cli");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Detect the fixed quality adapter in the executable selected for the command probes. */
-async function requireQualityAdapter(binary: string, budget: AnalysisBudget) {
+async function requireQualityAdapter(
+	binary: string,
+	budget: AnalysisBudget,
+	maxBytes: number,
+) {
 	const file = await open(binary, "r");
 	try {
 		const marker = "bitovp-mapped-quality-v1";
@@ -113,7 +133,7 @@ async function requireQualityAdapter(binary: string, budget: AnalysisBudget) {
 			const { bytesRead } = await file.read(buffer);
 			if (!bytesRead) break;
 			total += bytesRead;
-			if (total > 64 * 1024 ** 2) throw new MediaOperationError("MISMATCH");
+			if (total > maxBytes) throw new MediaOperationError("MISMATCH");
 			const text = tail + buffer.subarray(0, bytesRead).toString("latin1");
 			if (text.includes(marker)) return;
 			tail = text.slice(-marker.length);
@@ -173,6 +193,7 @@ function failureCode(
 	if (
 		code === "MISMATCH" ||
 		code === "MODEL_CHANGED" ||
+		code === "ASR_CUDA_BINARY_CHANGED" ||
 		code === "FONT_CHANGED" ||
 		code === "VAD_MODEL_CHANGED"
 	)
@@ -185,6 +206,7 @@ type ProbeOptions = {
 	signal?: AbortSignal;
 	components?: readonly NativeEditingComponent[];
 	scratchRoot?: string;
+	asrCudaBinarySha256?: string;
 	run?: typeof runMediaProcess;
 };
 
@@ -205,6 +227,36 @@ async function probeRuntime(
 			timeoutMs: Math.min(25_000, budget.remaining()),
 			maxOutputBytes: 65536,
 		});
+	const probeWhisper = async (binary: string, maxBytes: number) => {
+		const result = await run(binary, ["--version"]);
+		if (result.stdout.trim() !== `whisper.cpp version: ${WHISPER_CPP_VERSION}`)
+			throw new MediaOperationError("MISMATCH");
+		const help = await run(binary, ["--help"]);
+		for (const flag of [
+			"--vad",
+			"-vm",
+			"-vt",
+			"-vspd",
+			"-vsd",
+			"-vp",
+			"-vo",
+			"-nth",
+			"-lpt",
+			"-ng",
+			"-nf",
+			"-tp",
+			"-bs",
+			"-bo",
+			"-ojf",
+		])
+			if (
+				!new RegExp(`(^|[\\s,])${flag}(?=[\\s,]|$)`).test(
+					`${help.stdout}\n${help.stderr}`,
+				)
+			)
+				throw new MediaOperationError("MISMATCH");
+		await requireQualityAdapter(binary, budget, maxBytes);
+	};
 	const checks: Record<NativeEditingComponent, () => Promise<void>> = {
 		MEDIA_TOOLS: async () => {
 			// Drafts consume frames for analysis without scheduling an encode.
@@ -242,39 +294,26 @@ async function probeRuntime(
 			await run(env.FFPROBE_PATH ?? "ffprobe", ["-version"]);
 		},
 		ASR_RUNTIME: async () => {
-			const binary = await resolveExecutable(
-				env.WHISPER_CLI_PATH ?? "whisper-cli",
-			);
-			const result = await run(binary, ["--version"]);
-			if (
-				result.stdout.trim() !== `whisper.cpp version: ${WHISPER_CPP_VERSION}`
-			)
+			if (input.asrCudaBinarySha256 === undefined)
+				return probeWhisper(
+					await resolveExecutable(env.WHISPER_CLI_PATH ?? "whisper-cli"),
+					64 * 1024 ** 2,
+				);
+			const cuda = readCudaTranscriptionRuntime(env);
+			if (!cuda) throw new MediaOperationError("MISSING");
+			if (cuda.binarySha256 !== input.asrCudaBinarySha256)
 				throw new MediaOperationError("MISMATCH");
-			const help = await run(binary, ["--help"]);
-			for (const flag of [
-				"--vad",
-				"-vm",
-				"-vt",
-				"-vspd",
-				"-vsd",
-				"-vp",
-				"-vo",
-				"-nth",
-				"-lpt",
-				"-ng",
-				"-nf",
-				"-tp",
-				"-bs",
-				"-bo",
-				"-ojf",
-			])
-				if (
-					!new RegExp(`(^|[\\s,])${flag}(?=[\\s,]|$)`).test(
-						`${help.stdout}\n${help.stderr}`,
-					)
-				)
-					throw new MediaOperationError("MISMATCH");
-			await requireQualityAdapter(binary, budget);
+			// As in transcription, never execute the mutable source path. Both
+			// probes and the adapter check share a verified, bounded private copy.
+			const directory = await mkdtemp(
+				join(input.scratchRoot ?? tmpdir(), ".bitovp-asr-preflight-"),
+			);
+			try {
+				const binary = await stageCudaAsrExecutable(cuda, directory, budget);
+				await probeWhisper(binary, MAX_ANALYSIS_FILE_BYTES);
+			} finally {
+				await rm(directory, { recursive: true, force: true });
+			}
 		},
 		ASR_MODEL: async () => {
 			if (!env.WHISPER_MODEL_PATH) throw new MediaOperationError("MISSING");
@@ -435,15 +474,21 @@ export function assertNativeGenerationReady(
 export async function preflightNativeGeneration(
 	parameters: Pick<
 		GenerationTaskParameters,
-		"policy" | "captions" | "renderMode"
+		"policy" | "captions" | "asrBackend" | "renderMode"
 	>,
 	signal: AbortSignal,
 	hasAudio: boolean,
+	asrCudaBinarySha256?: string,
 	options: Pick<ProbeOptions, "run" | "env" | "scratchRoot"> = {},
 ) {
+	if (
+		(parameters.asrBackend === "cuda") !==
+		(asrCudaBinarySha256 !== undefined)
+	)
+		throw new MediaOperationError("ASR_CUDA_NOT_CONFIGURED");
 	const components = nativeGenerationComponents(parameters, hasAudio);
 	const result = await probeRuntime(
-		{ ...options, components, signal },
+		{ ...options, components, signal, asrCudaBinarySha256 },
 		parameters.renderMode ?? "EXPORT",
 	);
 	if (signal.aborted) throw new MediaOperationError("CANCELED");

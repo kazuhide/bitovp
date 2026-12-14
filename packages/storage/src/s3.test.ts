@@ -189,6 +189,14 @@ describe("createS3Browser", () => {
 		expect(result.objects).toEqual([{ key, size, lastModified: undefined }]);
 	});
 
+	it("passes listing cancellation to the S3 request handler", async () => {
+		send.mockResolvedValueOnce({ IsTruncated: false, Contents: [] });
+		const browser = createS3Browser({ credentials, region: "us-east-1" });
+		const { signal } = new AbortController();
+		await browser.listObjects({ bucket: "media", recursive: true, signal });
+		expect(send.mock.calls[0]?.[1]?.abortSignal).toBe(signal);
+	});
+
 	it("returns no cursor when the listing is complete", async () => {
 		send.mockResolvedValueOnce({ IsTruncated: false, Contents: [] });
 		const browser = createS3Browser({ credentials, region: "us-east-1" });

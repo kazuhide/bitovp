@@ -76,6 +76,7 @@ it.each([
 ])("publishes local capabilities only with verified worker GPU availability %s", async (available) => {
 	fixture();
 	state.availability.mockResolvedValue(available);
+	vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "b".repeat(64));
 	const settings = {
 		ENABLED: "1",
 		GATEWAY_URL: "https://192.168.68.62:11437",
@@ -88,6 +89,12 @@ it.each([
 		vi.stubEnv(`BITOVP_LOCAL_SEMANTIC_${key}`, value);
 	const view = await editingEligibility("33333333-3333-4333-8333-333333333333");
 	expect(view.localStoryAvailable).toBe(available);
+	expect(view.asrCudaConfigured).toBe(available);
+	expect(JSON.stringify(view)).not.toContain("b".repeat(64));
+	vi.stubEnv("WHISPER_CUDA_CLI_SHA256", "malformed");
+	expect((await editingEligibility(view.sourceId)).asrCudaConfigured).toBe(
+		false,
+	);
 	expect(view.captionTranslationAvailable).toBe(available);
 	expect(view.storyAvailable).toBe(false);
 	expect(JSON.stringify(view)).not.toMatch(

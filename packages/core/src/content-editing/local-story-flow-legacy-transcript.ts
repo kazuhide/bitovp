@@ -77,6 +77,7 @@ export type LocalStoryLegacyTranscriptIdentityInput = {
 	mediaSha256: string;
 	timeMap: unknown;
 	configuredModel: null | { sha256: string };
+	cudaBinarySha256?: string;
 	sceneScope?: LocalStorySceneScope;
 	language: "ja" | "en" | "auto";
 };
@@ -105,7 +106,8 @@ type RetryWarning =
 	| "LOCAL_STORY_TRANSCRIPT_SHORT_WINDOWS"
 	| "LOCAL_STORY_TRANSCRIPT_WINDOW_BOUNDARIES";
 export type LocalStoryLegacyTranscriptStoredValue = {
-	version: "local-story-transcript-v3";
+	version: "local-story-transcript-v3" | "local-story-transcript-v4";
+	cudaBinarySha256?: string;
 	retryPolicyVersion: typeof RETRY_POLICY_VERSION;
 	engineVersion: typeof WHISPER_CPP_VERSION;
 	mediaSha256: string;
@@ -116,7 +118,12 @@ export type LocalStoryLegacyTranscriptStoredValue = {
 	sourceTimeDomain: "ORIGINAL_PRESENTATION_US";
 	segments: CompositionSourceSegment[];
 	warnings: string[];
-	mediaWindows: { fromUs: number; toUs: number; language: string }[];
+	mediaWindows: {
+		fromUs: number;
+		toUs: number;
+		language: string;
+		cudaExecution?: { binarySha256: string; device: string | null };
+	}[];
 	qualityPolicyFingerprint: string;
 	rawSegments: RawTranscriptSegment[];
 	speechIntervals: SpeechInterval[];
@@ -155,8 +162,21 @@ export function createLocalStoryLegacyTranscriptRecipe(
 		throw new LocalStoryLegacyTranscriptError("LOCAL_STORY_CONTEXT_LIMIT");
 	if (input.model && !validDigest(input.model.sha256))
 		throw new LocalStoryLegacyTranscriptError("ASR_MODEL_CHANGED");
+	// The historical CPU key and sealed v3 payload must remain byte-identical.
+	const { cudaBinarySha256 } = values;
+	if (
+		cudaBinarySha256 !== undefined &&
+		(!validDigest(cudaBinarySha256) || !input.model || sceneScope)
+	)
+		throw new LocalStoryLegacyTranscriptError(
+			"LOCAL_STORY_ARTIFACT_UNVERIFIED",
+		);
+	const backend =
+		cudaBinarySha256 === undefined
+			? { version: "local-story-transcript-v3" as const }
+			: { version: "local-story-transcript-v4" as const, cudaBinarySha256 };
 	const key = {
-		version: "local-story-transcript-v3" as const,
+		...backend,
 		qualityPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
 		retryPolicyVersion: RETRY_POLICY_VERSION,
 		engineVersion: WHISPER_CPP_VERSION,
@@ -182,7 +202,10 @@ export function createLocalStoryLegacyTranscriptRecipe(
 		if (!model) throw new LocalStoryLegacyTranscriptError("ASR_MODEL_CHANGED");
 		if (
 			!object(value) ||
-			Object.keys(value).length !== (sceneScope ? 15 : 14) ||
+			Object.keys(value).length !==
+				(sceneScope || cudaBinarySha256 ? 15 : 14) ||
+			value.cudaBinarySha256 !== cudaBinarySha256 ||
+			(recoverDerivedMean && cudaBinarySha256 !== undefined) ||
 			hashEditingEvidence(value.sceneScope ?? null) !==
 				hashEditingEvidence(sceneScope ?? null) ||
 			value.version !== key.version ||
@@ -205,28 +228,53 @@ export function createLocalStoryLegacyTranscriptRecipe(
 				"LOCAL_STORY_ARTIFACT_UNVERIFIED",
 			);
 		let coverageEnd = 0;
-		const mediaWindows = value.mediaWindows.map((w) => {
-			if (
-				!object(w) ||
-				Object.keys(w).length !== 3 ||
-				!Number.isSafeInteger(w.fromUs) ||
-				!Number.isSafeInteger(w.toUs) ||
-				w.fromUs !== coverageEnd ||
-				typeof w.toUs !== "number" ||
-				w.toUs <= coverageEnd ||
-				w.toUs > durationUs ||
-				w.toUs - coverageEnd > MAX_ANALYSIS_DURATION_US ||
-				typeof w.language !== "string" ||
-				!validLanguage(w.language, false)
-			)
-				throw new LocalStoryLegacyTranscriptError(
-					"LOCAL_STORY_ARTIFACT_UNVERIFIED",
-				);
-			const fromUs = coverageEnd,
-				toUs = w.toUs;
-			coverageEnd = toUs;
-			return { fromUs, toUs, language: w.language };
-		});
+		let observedDevice: string | undefined;
+		const mediaWindows: StoredTranscript["mediaWindows"] =
+			value.mediaWindows.map((w) => {
+				if (
+					!object(w) ||
+					Object.keys(w).length !== (cudaBinarySha256 ? 4 : 3) ||
+					!Number.isSafeInteger(w.fromUs) ||
+					!Number.isSafeInteger(w.toUs) ||
+					w.fromUs !== coverageEnd ||
+					typeof w.toUs !== "number" ||
+					w.toUs <= coverageEnd ||
+					w.toUs > durationUs ||
+					w.toUs - coverageEnd > MAX_ANALYSIS_DURATION_US ||
+					typeof w.language !== "string" ||
+					!validLanguage(w.language, false)
+				)
+					throw new LocalStoryLegacyTranscriptError(
+						"LOCAL_STORY_ARTIFACT_UNVERIFIED",
+					);
+				const fromUs = coverageEnd,
+					toUs = w.toUs;
+				coverageEnd = toUs;
+				const window = { fromUs, toUs, language: w.language };
+				if (cudaBinarySha256 === undefined) return window;
+				const execution = w.cudaExecution;
+				if (
+					!object(execution) ||
+					Object.keys(execution).length !== 2 ||
+					execution.binarySha256 !== cudaBinarySha256 ||
+					(execution.device !== null &&
+						(typeof execution.device !== "string" ||
+							!/^CUDA[0-9]+$/.test(execution.device) ||
+							(observedDevice !== undefined &&
+								execution.device !== observedDevice)))
+				)
+					throw new LocalStoryLegacyTranscriptError(
+						"LOCAL_STORY_ARTIFACT_UNVERIFIED",
+					);
+				if (execution.device !== null) observedDevice = execution.device;
+				return {
+					...window,
+					cudaExecution: {
+						binarySha256: cudaBinarySha256,
+						device: execution.device,
+					},
+				};
+			});
 		if (coverageEnd !== durationUs)
 			throw new LocalStoryLegacyTranscriptError(
 				"LOCAL_STORY_ARTIFACT_UNVERIFIED",
@@ -291,6 +339,14 @@ export function createLocalStoryLegacyTranscriptRecipe(
 			const speech = speechIntervals.filter(
 				(s) => s.startUs >= from && s.endUs <= to,
 			);
+			// The adapter skips the decoder only for silent PCM.
+			if (
+				window.cudaExecution?.device === null &&
+				(raw.length || speech.length)
+			)
+				throw new LocalStoryLegacyTranscriptError(
+					"LOCAL_STORY_ARTIFACT_UNVERIFIED",
+				);
 			rawCount += raw.length;
 			intervalCount += speech.length;
 			const observed = parseLegacyWhisperTranscript(
@@ -370,7 +426,7 @@ export function createLocalStoryLegacyTranscriptRecipe(
 				"LOCAL_STORY_ARTIFACT_UNVERIFIED",
 			);
 		return {
-			version: "local-story-transcript-v3",
+			...backend,
 			qualityPolicyFingerprint: TRANSCRIPTION_POLICY_FINGERPRINT,
 			rawSegments,
 			speechIntervals,

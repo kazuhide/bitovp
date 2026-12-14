@@ -19,6 +19,7 @@ import {
 	localSemanticInventoryKey,
 	localSemanticInventoryView,
 	localSemanticTargetsEqual,
+	matchesExpectedAzureAccount,
 	PUBLISH_LOCAL_SEMANTIC_DIAGNOSTIC,
 	PUBLISH_LOCAL_STORY_CHOICE_DIAGNOSTIC,
 	parseIngressConfig,
@@ -47,7 +48,6 @@ import {
 	createCredentialStore,
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
-	recordAbandonedFileQcStagingFailure,
 	recordUnrestrictedEgress,
 	resolveInspectedAudioSource,
 } from "@bitovp/db";
@@ -58,6 +58,7 @@ import {
 import type { BrowserCredential } from "@bitovp/storage";
 import {
 	createBrowserForCredential,
+	readWatchObject,
 	verifyInputTimelinePreparation,
 } from "@bitovp/storage";
 import { type Job, Queue, Worker } from "bullmq";
@@ -78,6 +79,7 @@ import { startOwnedFileQcSweep } from "./file-qc/sweep";
 import { createHandlers, HEARTBEAT_SWEEP_JOB } from "./handlers";
 import { workerHealthServer } from "./health";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "./heartbeat-cadence";
+import { pruneTenantHistory } from "./history-retention";
 import { createIngressMonitor } from "./ingress/monitor";
 import {
 	createBoundedObjectProbe,
@@ -136,9 +138,12 @@ import {
 import { createExhaustedProvisionRecovery } from "./live/exhausted-provisions";
 import { createExhaustedScheduledStopRecovery } from "./live/exhausted-scheduled-stops";
 import { releaseDeadLiveToVodIfFinal } from "./live/live-to-vod-release";
-import { createOriginObserver } from "./live/origin-observer";
 import {
-	createAbandonedProbeSweep,
+	createOriginObserver,
+	ORIGIN_SWEEP_INTERVAL_MS,
+} from "./live/origin-observer";
+import {
+	createAbandonedProbeLoop,
 	createProbeBatchProcessor,
 } from "./live/probe-runner";
 import {
@@ -166,6 +171,7 @@ import { createNotifyProcessor } from "./notify/processor";
 import { withPendingReceiptRetry } from "./notify/receipt-retry";
 import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "./notify/wake-bus";
 import { pruneOperationAttempts } from "./operation-analytics/retention";
+import { failOrchestratorDelivery } from "./orchestrator/failed-delivery";
 import {
 	createLiveChannelProcessor,
 	createLiveHeartbeatSweep,
@@ -173,18 +179,9 @@ import {
 	type LiveChannelDeps,
 } from "./orchestrator/live-processor";
 import { makeWorkerSdk } from "./orchestrator/make-sdk";
-import {
-	createManifestStopRecovery,
-	roleManifestStopPendingWhere,
-} from "./orchestrator/manifest-stop-recovery";
-import {
-	claimableWhere,
-	createOrchestratorProcessor,
-} from "./orchestrator/processor";
-import {
-	createUnstoppedEncodingReconciler,
-	stopRemoteEncodingsFor,
-} from "./orchestrator/stop-remote-encodings";
+import { createManifestStopRecovery } from "./orchestrator/manifest-stop-recovery";
+import { createOrchestratorProcessor } from "./orchestrator/processor";
+import { createUnstoppedEncodingReconciler } from "./orchestrator/stop-remote-encodings";
 import { createResetCleanupSweep } from "./reset/cleanup";
 import { resetCleanupProvider } from "./reset/provider";
 import {
@@ -217,6 +214,14 @@ import {
 	runInOrganization,
 	tenantService,
 } from "./tenant/scope";
+import {
+	readStorageSecretForSnapshot,
+	StorageCredentialChangedError,
+} from "./tenant/storage-credential";
+import {
+	createSweepConnection,
+	createSweepCoordinator,
+} from "./tenant/sweep-coordinator";
 import { tenantVodEncodingWake, tenantWakeSleep } from "./tenant/wake";
 import {
 	createWorkerStorageCredentialResolver,
@@ -225,8 +230,8 @@ import {
 import { createUsageBackfillProcessor } from "./usage/statistics-backfill";
 import {
 	createUsageStatisticsProvider,
-	sweepUsageStatistics,
-	USAGE_SWEEP_FIRST_DELAY_MS,
+	runScheduledUsageSweep,
+	scheduleUsageSweep,
 	USAGE_SWEEP_INTERVAL_MS,
 } from "./usage/statistics-sweep";
 import {
@@ -246,8 +251,19 @@ import { createVmafWorkerServices } from "./vmaf/worker-services";
 import { createVodInputPreviewSweep } from "./vod-input-preview/cleanup";
 import { createVodInputPreviewProcessor } from "./vod-input-preview/processor";
 import { createVodInputPreviewReservation } from "./vod-input-preview/resources";
-import { WatchStorageConfigurationError } from "./watch/s3-event";
-import { createWatchEncodingJob, createWatchSweep } from "./watch/sweep";
+import {
+	type HeadWatchObject,
+	type WatchSource,
+	WatchStorageConfigurationError,
+} from "./watch/event-identity";
+import { listWatchPage } from "./watch/list-page";
+import { watchQueueState } from "./watch/queue-state";
+import { verifyLinkedWatchSource } from "./watch/source-identity";
+import {
+	createWatchEncodingJob,
+	createWatchSweep,
+	markWatchEnqueueFailed,
+} from "./watch/sweep";
 import { createRegistrarProvider } from "./webhooks/provider";
 import { createWebhookRegistrar } from "./webhooks/registrar";
 
@@ -276,6 +292,8 @@ const {
 } = createWorkerTenantContext(env.DATABASE_URL);
 
 let stopping = false;
+const sweepConnection = createSweepConnection(env.REDIS_URL);
+const coordinate = createSweepCoordinator(sweepConnection, () => stopping);
 function runTenantTick(run: () => unknown): void {
 	if (stopping) return;
 	void forEachOrganization(() => (stopping ? undefined : run())).catch(() =>
@@ -284,9 +302,6 @@ function runTenantTick(run: () => unknown): void {
 }
 function setTenantInterval(run: () => unknown, ms: number) {
 	return setInterval(() => runTenantTick(run), ms);
-}
-function setTenantTimeout(run: () => unknown, ms: number) {
-	return setTimeout(() => runTenantTick(run), ms);
 }
 const cipher = cipherFromEnv();
 const credentials = createCredentialStore(prisma, cipher);
@@ -306,9 +321,24 @@ const resetCleanupLoop = tenantService(() =>
 runTenantTick(() => resetCleanupLoop.run());
 setTenantInterval(() => resetCleanupLoop.run(), 30_000).unref();
 
-const pruneAttempts = () => pruneOperationAttempts(prisma);
+const pruneAttempts = coordinate(
+	"operation-attempts",
+	60 * 60 * 1000,
+	async () => {
+		await pruneOperationAttempts(prisma);
+		return true;
+	},
+);
 runTenantTick(pruneAttempts);
-setTenantInterval(pruneAttempts, 60 * 60 * 1000).unref();
+// Probe admission after restarts while Redis keeps the hourly cadence.
+setTenantInterval(pruneAttempts, 60_000).unref();
+setTenantInterval(
+	coordinate("history", 60_000, async () => {
+		await pruneTenantHistory(prisma, env);
+		return true;
+	}),
+	60_000,
+).unref();
 
 // Producer side of the feeder queue: the live channel worker enqueues
 // feeder stops when a channel stops (P3-PR3 lifecycle coupling). The
@@ -460,7 +490,7 @@ const inboundWake = createInboundWakePump({
 			"[dispatch] verified webhook handoff failed; pending receipts retained",
 		),
 });
-// Polling rules list objects; S3 event rules verify the reported key with HEAD.
+// Polling rules list objects; event rules verify the reported key with HEAD.
 // Both submit through the existing encoding pipeline and use its queue.
 /** Validation context for watch-folder submissions, including DRM and secret egress. */
 const workerValidationOptions = async () => ({
@@ -481,30 +511,42 @@ const workerValidationOptions = async () => ({
 	// diverged once on a gate: this one was declared and never passed.
 	credentialHasPublishingAuth: await credentials.publishingAuthCredentialIds(),
 });
-async function watchBrowser(credentialId: string, s3Event = false) {
+async function watchBrowser(credentialId: string, source?: WatchSource) {
 	const credential = await credentials.get(credentialId);
-	if (!credential || (s3Event && credential.provider !== "AWS_S3")) {
+	if (
+		!credential ||
+		(source && credential.provider !== source.provider) ||
+		(source?.provider === "AZURE_BLOB" &&
+			(credential.config as { accountName?: unknown } | null)?.accountName !==
+				source.accountName)
+	) {
 		throw new WatchStorageConfigurationError(
 			"Watch rule storage credential is unavailable",
 		);
 	}
 	let secret: Record<string, string>;
 	try {
-		secret = JSON.parse(await credentials.revealSecret(credentialId)) as Record<
-			string,
-			string
-		>;
+		secret = await readStorageSecretForSnapshot(
+			credentials,
+			credentialId,
+			credential,
+		);
 	} catch (error) {
 		if (
-			s3Event &&
-			(error instanceof SyntaxError || error instanceof SecretDecryptError)
+			source &&
+			(error instanceof SyntaxError ||
+				error instanceof SecretDecryptError ||
+				error instanceof StorageCredentialChangedError)
 		)
 			throw new WatchStorageConfigurationError(
 				"Watch storage secret could not be read",
 			);
 		throw error;
 	}
-	if (s3Event && (!secret?.accessKeyId || !secret?.secretAccessKey)) {
+	if (
+		source?.provider === "AWS_S3" &&
+		(!secret?.accessKeyId || !secret?.secretAccessKey)
+	) {
 		throw new WatchStorageConfigurationError("S3 access keys are missing");
 	}
 	return createBrowserForCredential(
@@ -521,14 +563,65 @@ async function watchBrowser(credentialId: string, s3Event = false) {
 							process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
 						),
 			onWarning: (message) => console.warn(`[watch] ${message}`),
-			...(s3Event ? { readTimeoutMs: 5_000 } : {}),
+			// Bound transport requests and authentication in addition to the
+			// whole-page deadline used by polling.
+			readTimeoutMs: 5_000,
 		},
 	);
 }
+const headWatchObject: HeadWatchObject = async ({
+	credentialId,
+	bucket,
+	key,
+	source,
+	poll,
+	signal,
+}) => {
+	const browser = await watchBrowser(credentialId, source);
+	let disposed = false;
+	const dispose = () => {
+		if (disposed) return;
+		disposed = true;
+		browser.dispose?.();
+	};
+	try {
+		signal?.throwIfAborted();
+		signal?.addEventListener("abort", dispose, { once: true });
+		if (!browser.headObject)
+			throw new WatchStorageConfigurationError("Storage HEAD unavailable");
+		return await readWatchObject(browser, {
+			bucket,
+			key,
+			signal,
+			provider: source.provider,
+			poll,
+		});
+	} finally {
+		signal?.removeEventListener("abort", dispose);
+		dispose();
+	}
+};
+
+async function validateWatchSourceForDelivery(
+	encodingJobId: string,
+	queueGeneration: number,
+) {
+	const failure = await verifyLinkedWatchSource(
+		prisma,
+		encodingJobId,
+		queueGeneration,
+		headWatchObject,
+	).catch(
+		() =>
+			"The Watch Folder source could not be verified. Check storage availability before retrying.",
+	);
+	if (failure) throw new Error(failure);
+}
+
 async function enqueueWatchEncoding(jobId: string) {
 	await orchestratorProducerQueue.add(
 		"orchestrate",
-		{ encodingJobId: jobId },
+		{ encodingJobId: jobId, queueGeneration: 0 },
 		{ jobId, removeOnComplete: 1000, removeOnFail: 1000 },
 	);
 }
@@ -536,32 +629,18 @@ async function enqueueWatchEncoding(jobId: string) {
 const watchSweep = tenantService(() =>
 	createWatchSweep({
 		prisma,
-		listPage: async (rule, cursor) => {
-			const browser = await watchBrowser(rule.credentialId);
-			try {
-				const page = await browser.listObjects({
-					bucket: rule.bucket,
-					prefix: rule.prefix,
-					cursor,
-					recursive: true,
-				});
-				return { objects: page.objects, nextCursor: page.nextCursor };
-			} finally {
-				browser.dispose?.();
-			}
-		},
-		headObject: async ({ credentialId, bucket, key }) => {
-			const browser = await watchBrowser(credentialId, true);
-			try {
-				if (!browser.headObject)
-					throw new WatchStorageConfigurationError("S3 HEAD unavailable");
-				return await browser.headObject({ bucket, key });
-			} finally {
-				browser.dispose?.();
-			}
-		},
+		listPage: (rule, cursor) =>
+			listWatchPage(
+				() => watchBrowser(rule.credentialId, rule.source),
+				rule,
+				cursor,
+			),
+		headObject: headWatchObject,
 		enqueueEventJob: enqueueWatchEncoding,
-		submitPlan: async (plan, provenance, eventObjectId) =>
+		stopRemoteDeps: () => processorDeps,
+		watchQueueState: (jobId, generation) =>
+			watchQueueState(orchestratorProducerQueue, jobId, generation),
+		submitPlan: async (plan, provenance, objectId, mode, watchOutputPrefix) =>
 			submitEncodingJob(plan, {
 				loadDeliveryPreset: (presetId) =>
 					findOrganizationDeliveryPreset(
@@ -605,19 +684,15 @@ const watchSweep = tenantService(() =>
 							plan: data.plan as unknown as Prisma.InputJsonValue,
 							stepLog: data.stepLog as unknown as Prisma.InputJsonValue,
 						},
-						eventObjectId,
+						objectId,
+						mode,
+						watchOutputPrefix,
 					),
-				enqueue: async (jobId) => {
-					// Event jobs use the same notification and queue handoff in
-					// the initial path and recovery, after the database commit.
-					if (!eventObjectId) await enqueueWatchEncoding(jobId);
-				},
-				markEnqueueFailed: async (jobId) => {
-					await prisma.encodingJob.update({
-						where: { id: jobId },
-						data: { status: "ERROR", error: "Enqueue failed — retry the job" },
-					});
-				},
+				// The sweep verifies and hands off the committed receipt. A
+				// transient HEAD failure leaves it queued for recovery.
+				enqueue: async () => {},
+				markEnqueueFailed: (jobId) =>
+					markWatchEnqueueFailed(prisma, jobId, objectId),
 			}),
 		emitEvent,
 		now: () => new Date(),
@@ -639,18 +714,19 @@ const watchWake = createInboundWakePump({
 			if (await isOrganizationActive()) await watchSweep.recoverEventRules();
 		}),
 	failed: () =>
-		console.error("[watch] S3 event dispatch failed; pending uploads retained"),
+		console.error(
+			"[watch] storage event dispatch failed; pending uploads retained",
+		),
 });
 const WATCH_SWEEP_INTERVAL_MS = 30_000;
-setTenantInterval(async () => {
-	if (!(await isOrganizationActive())) return;
-	return watchSweep().catch((err) =>
-		console.error(
-			"[watch] sweep tick failed (next tick retries):",
-			err instanceof Error ? err.message : err,
-		),
-	);
-}, WATCH_SWEEP_INTERVAL_MS).unref();
+setTenantInterval(
+	coordinate("watch-poll", WATCH_SWEEP_INTERVAL_MS, async () => {
+		if (!(await isOrganizationActive())) return false;
+		const stats = await watchSweep();
+		return stats.errors === 0;
+	}),
+	WATCH_SWEEP_INTERVAL_MS,
+).unref();
 
 // Public ingress monitor (WP-G G-1): resolves this install's public base URL
 // in the configured INGRESS_MODE, persists it under AppSetting[ingress.current]
@@ -715,30 +791,42 @@ const registrarLoop = tenantService(() =>
 const captureLibrarySources = tenantService(() =>
 	createLibraryCaptureSweep({ prisma }),
 );
+const editingBrowserFor = async (
+	credentialId: string,
+	expectedAccountName?: string,
+) => {
+	const credential = await credentials.get(credentialId);
+	if (
+		!credential ||
+		!matchesExpectedAzureAccount(expectedAccountName, credential)
+	)
+		throw new Error("Editing storage credential unavailable");
+	return createBrowserForCredential(
+		{
+			provider: credential.provider as BrowserCredential["provider"],
+			config: (credential.config ?? {}) as Record<string, unknown>,
+			secret: await readStorageSecretForSnapshot(
+				credentials,
+				credentialId,
+				credential,
+			),
+		},
+		{
+			readTimeoutMs: 25_000,
+			endpointAllowlist:
+				process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
+					? undefined
+					: parseStorageEndpointAllowlist(
+							process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
+						),
+		},
+	);
+};
 const importLibraryAnalysis = tenantService(() =>
 	createAnalysisSweep({
 		prisma,
 		captureBindings: true,
-		readOutput: createStoredAnalysisReader(async (credentialId) => {
-			const credential = await credentials.get(credentialId);
-			if (!credential) throw new Error("Storage credential no longer exists");
-			return createBrowserForCredential(
-				{
-					provider: credential.provider as BrowserCredential["provider"],
-					config: (credential.config ?? {}) as Record<string, unknown>,
-					secret: JSON.parse(await credentials.revealSecret(credentialId)),
-				},
-				{
-					readTimeoutMs: 25_000,
-					endpointAllowlist:
-						process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
-							? undefined
-							: parseStorageEndpointAllowlist(
-									process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
-								),
-				},
-			);
-		}),
+		readOutput: createStoredAnalysisReader(editingBrowserFor),
 		providerFor: createAnalysisProvider({
 			revealBitmovinAccount: async (accountId) => {
 				const account = await bitmovinAccounts.get(accountId);
@@ -753,10 +841,11 @@ const importLibraryAnalysis = tenantService(() =>
 );
 const analysisSweepLoop = tenantService(() =>
 	createSweepLoop(
-		async () => {
+		coordinate("library-analysis", ANALYSIS_SWEEP_INTERVAL_MS, async () => {
 			await captureLibrarySources();
 			await importLibraryAnalysis();
-		},
+			return true;
+		}),
 		() => console.error("[library-analysis] sweep failed; next tick retries"),
 	),
 );
@@ -767,26 +856,6 @@ setTenantInterval(
 ).unref();
 
 const editingShutdownController = new AbortController();
-const editingBrowserFor = async (credentialId: string) => {
-	const credential = await credentials.get(credentialId);
-	if (!credential) throw new Error("Editing storage credential unavailable");
-	return createBrowserForCredential(
-		{
-			provider: credential.provider as BrowserCredential["provider"],
-			config: (credential.config ?? {}) as Record<string, unknown>,
-			secret: JSON.parse(await credentials.revealSecret(credentialId)),
-		},
-		{
-			readTimeoutMs: 25_000,
-			endpointAllowlist:
-				process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
-					? undefined
-					: parseStorageEndpointAllowlist(
-							process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
-						),
-		},
-	);
-};
 if (vodClipEnabled(process.env)) {
 	const vodClipping = tenantService(() =>
 		createSweepLoop(
@@ -936,27 +1005,7 @@ const editingSweepLoop = createConfiguredLibraryEditing(
 				canClaim: gpuGate.canClaim,
 				prisma,
 				signal: editingShutdownController.signal,
-				browserFor: async (credentialId) => {
-					const credential = await credentials.get(credentialId);
-					if (!credential)
-						throw new Error("Editing storage credential unavailable");
-					return createBrowserForCredential(
-						{
-							provider: credential.provider as BrowserCredential["provider"],
-							config: (credential.config ?? {}) as Record<string, unknown>,
-							secret: JSON.parse(await credentials.revealSecret(credentialId)),
-						},
-						{
-							readTimeoutMs: 25_000,
-							endpointAllowlist:
-								process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS === undefined
-									? undefined
-									: parseStorageEndpointAllowlist(
-											process.env.STORAGE_ENDPOINT_ALLOWED_HOSTS,
-										),
-						},
-					);
-				},
+				browserFor: editingBrowserFor,
 			}),
 		);
 		const sweepLoop = tenantService(() =>
@@ -1100,31 +1149,19 @@ setTenantInterval(() => ingressLoop.run(), INGRESS_RESOLVE_INTERVAL_MS).unref();
 const usageProviderFor = tenantService(() =>
 	createUsageStatisticsProvider({
 		revealBitmovinAccount: async (accountId) => {
-			const account = await bitmovinAccounts.get(accountId);
+			const account = await bitmovinAccounts.revealForEncoding(accountId);
 			if (!account) {
 				throw new Error("Bitmovin account no longer exists");
 			}
-			return {
-				apiKey: await bitmovinAccounts.revealApiKey(accountId),
-				tenantOrgId: account.tenantOrgId,
-			};
+			return account;
 		},
 	}),
 );
-const runUsageSweep = async () => {
-	if (!(await isOrganizationActive())) return;
-	return sweepUsageStatistics({ prisma, providerFor: usageProviderFor })
-		.then((stats) => {
-			if (stats.rowsUpserted > 0 || stats.errors.length > 0) {
-				console.log(
-					`[usage-sweep] accounts=${stats.accounts} rows=${stats.rowsUpserted} skipped=${stats.skippedNoDate} errors=${stats.errors.length}`,
-				);
-			}
-		})
-		.catch((err) => console.error("[usage-sweep] tick failed:", err));
-};
-setTenantTimeout(runUsageSweep, USAGE_SWEEP_FIRST_DELAY_MS).unref();
-setTenantInterval(runUsageSweep, USAGE_SWEEP_INTERVAL_MS).unref();
+const runUsageSweep = coordinate("usage", USAGE_SWEEP_INTERVAL_MS, async () => {
+	if (!(await isOrganizationActive())) return false;
+	return runScheduledUsageSweep({ prisma, providerFor: usageProviderFor });
+});
+scheduleUsageSweep(() => runTenantTick(runUsageSweep));
 runTenantTick(() => registrarLoop.run());
 setTenantInterval(
 	() => registrarLoop.run(),
@@ -1176,6 +1213,7 @@ const processorDeps: LiveChannelDeps = {
 const orchestrate = tenantService(() =>
 	createOrchestratorProcessor({
 		...processorDeps,
+		validateWatchSourceForDelivery,
 		validateInputPreparation: async (plan) => {
 			if (plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH")) {
 				if (
@@ -1389,22 +1427,15 @@ const reconcileStrandedInspections = tenantService(() =>
 		queue: storageInspectQueue,
 	}),
 );
-const strandedInspectionSweep = () => {
-	reconcileStrandedInspections()
-		.then((retired) => {
-			if (retired > 0) {
-				console.warn(
-					`[inspect] retired ${retired} stranded RUNNING inspection(s) — their worker went away`,
-				);
-			}
-		})
-		.catch((err) =>
-			console.error(
-				"[inspect] stranded-inspection reconcile failed (inspections still work):",
-				err instanceof Error ? err.message : err,
-			),
+const strandedInspectionSweep = coordinate("inspection", 60_000, async () => {
+	const retired = await reconcileStrandedInspections();
+	if (retired > 0) {
+		console.warn(
+			`[inspect] retired ${retired} stranded RUNNING inspection(s) — their worker went away`,
 		);
-};
+	}
+	return true;
+});
 setTenantInterval(strandedInspectionSweep, 60_000).unref();
 runTenantTick(() => strandedInspectionSweep());
 // Review-336 I1: a channel whose provisioning lease went stale with no
@@ -1618,6 +1649,8 @@ const vmafRuntime = await createVmafWorkerServices({
 	vmafWorkDir,
 	feederSpoolDir,
 });
+// VMAF cleanup uses host-specific cloud permissions. Every worker must be
+// able to recover billable resources independently, including during Redis outages.
 const cloudReconcile = () =>
 	vmafRuntime
 		.reconcileCloud()
@@ -1771,8 +1804,10 @@ const enqueueLiveJob = async (
 		removeOnFail: 1000,
 	});
 };
-const sweepAbandonedProbes = tenantService(() =>
-	createAbandonedProbeSweep(prisma),
+const abandonedProbeLoop = tenantService(() =>
+	createAbandonedProbeLoop(prisma, () =>
+		console.error("[probe] STOP recovery failed. The next tick will retry."),
+	),
 );
 const processProbeBatch = tenantService(() =>
 	createProbeBatchProcessor({
@@ -1883,40 +1918,20 @@ const originObserver = tenantService(() =>
 		emitEvent,
 	}),
 );
-// review-161-162 M5: an in-flight latch (the scheduler sweep's idiom) — a
-// tick is up to 10 pages × 50 channels × N playlists of SEQUENTIAL network
-// reads , so
-// un-latched 10s ticks would overlap and stack without bound, each
-// re-reading cursors the previous tick had not yet written.
-const originSweepInFlight = new Set<string>();
-setTenantInterval(() => {
-	const organizationId = requireOrganizationId();
-	if (originSweepInFlight.has(organizationId)) {
-		return;
-	}
-	originSweepInFlight.add(organizationId);
-	return originObserver()
-		.catch((err) =>
-			console.error(
-				"origin observer failed:",
-				err instanceof Error ? err.message : err,
-			),
-		)
-		.finally(() => {
-			originSweepInFlight.delete(organizationId);
-		});
-}, 10_000).unref();
+// A single origin pass can outlast the interval by several network reads.
+// Keep both the process-local latch and renewable per-tenant coordination.
+setTenantInterval(
+	coordinate("origin", ORIGIN_SWEEP_INTERVAL_MS, async () => {
+		const stats = await originObserver();
+		return stats.failed === 0;
+	}),
+	ORIGIN_SWEEP_INTERVAL_MS,
+).unref();
 
 // #160 PR4 §4: the out-of-process probe teardown — a dead runner's RUNNING
 // probe is stopped by the next minute's pass, independent of any batch job.
-setTenantInterval(() => {
-	sweepAbandonedProbes(new Date()).catch((err) =>
-		console.error(
-			"probe reconcile failed:",
-			err instanceof Error ? err.message : err,
-		),
-	);
-}, 60_000).unref();
+// STOP recovery must still run when Redis cannot grant sweep leases.
+setTenantInterval(() => abandonedProbeLoop.run(), 60_000).unref();
 
 async function enqueueScheduledLiveJob(job: LiveChannelJob, dedupeId: string) {
 	await liveChannelQueue.add("live-channel", job, {
@@ -2120,78 +2135,16 @@ function startQueueWorker(
 				// A job can die outside the processor (stalled twice, lock lost).
 				// Without this, the row wedges in QUEUED/RUNNING and /retry 409s.
 				if (key === "orchestrator") {
-					const encodingJobId = (job?.data as { encodingJobId?: string })
-						?.encodingJobId;
-					if (encodingJobId) {
-						const fallbackError = redactSecrets(failureMessage);
-						await prisma.encodingJob
-							.updateMany({
-								// Only a row nobody holds — or one whose holder stopped
-								// renewing a lease window ago. BullMQ raises `failed` for a
-								// delivery that stalled twice regardless of whether a
-								// REDELIVERY has since claimed the row and is running
-								// correctly ; on status alone this
-								// handler ERRORed that winner and stopped its encoding
-								// (review-322 C2). Same derivation as the processor's claim.
-								where: {
-									...claimableWhere(
-										encodingJobId,
-										["QUEUED", "RUNNING"],
-										new Date(),
-									),
-									// The tenant recovery sweep requeues durable manifest stops
-									// even if this BullMQ delivery could not move to delayed.
-									NOT: roleManifestStopPendingWhere,
-									fileQcPublicationPhase: null,
-								},
-								// Redacted like every other persisted error string —
-								// this is the one path outside the processors.
-								// The lease is RELEASED here too (CRITICAL-1): this handler
-								// fires when a job died outside the processor, and a retry
-								// must be able to claim at once rather than wait out a
-								// window nobody is renewing.
-								data: {
-									status: "ERROR",
-									error: fallbackError,
-									attemptClaimedAt: null,
-								},
-							})
-							.then(async ({ count }) => {
-								// marking the row
-								// ERROR stops it wedging, but the ENCODING this job may have
-								// started at Bitmovin keeps billing — and the cancel API
-								// claims `status in (QUEUED, RUNNING)`, so the write above is
-								// what makes every later cancel 409. Nothing else in the
-								// product could stop it. Guarded on count so only the handler
-								// that actually performed the transition acts.
-								if (
-									count === 0 &&
-									!(await recordAbandonedFileQcStagingFailure(
-										prisma,
-										encodingJobId,
-										fallbackError,
-									))
-								) {
-									return;
-								}
-								// unattendedOnly: stopping an ATTENDED job's encoding would
-								// destroy the documented Retry resume —  measured
-								// a stalled job going FINISHED 34/34 in seventy seconds,
-								// untouched, and a stopped encoding makes that throw on
-								// CANCELED instead. Unattended jobs (watch sweep, scheduler)
-								// have nobody to press Retry, so they stop at once; attended
-								// ones are bounded by the boot sweep's grace window.
-								return stopRemoteEncodingsFor(processorDeps, encodingJobId, {
-									unattendedOnly: true,
-								}).then(() => undefined);
-							})
-							.catch((updateErr) =>
-								console.error(
-									"[worker:orchestrator] failed to mark job ERROR or stop its encodings:",
-									updateErr,
-								),
-							);
-					}
+					await failOrchestratorDelivery(
+						processorDeps,
+						job,
+						failureMessage,
+					).catch((updateErr) =>
+						console.error(
+							"[worker:orchestrator] failed to mark job ERROR or stop its encodings:",
+							updateErr,
+						),
+					);
 				}
 				// Same wedge prevention for live channels stuck mid-transition.
 				// Scoped twice: heartbeat sweeps never flip status, and neither do
@@ -2413,7 +2366,7 @@ const stopWatchNotifications = listenForDatabaseNotifications({
 	ready: watchWake.recover,
 	unavailable: () =>
 		console.warn(
-			"[watch] S3 event subscription disconnected; reconnect will recover pending uploads",
+			"[watch] storage event subscription disconnected; reconnect will recover pending uploads",
 		),
 	message(payload) {
 		const wake = parseInboundWebhookNotification(payload);
@@ -2564,6 +2517,11 @@ const shutdown = createShutdown({
 			recovery: "durable STOP claims are inspected after restart",
 		},
 		{
+			name: "abandoned probe STOP recovery",
+			run: () => drainTenantLoop(abandonedProbeLoop),
+			recovery: "abandoned probes are checked again after restart",
+		},
+		{
 			name: "live STOP notification",
 			run: () => drainTenantLoop(stopNotificationLoop),
 			recovery: "pending STOP notifications resume after restart",
@@ -2653,7 +2611,7 @@ const shutdown = createShutdown({
 				"pending receipts are recovered on the next listener connection",
 		},
 		{
-			name: "S3 watch-folder events",
+			name: "watch-folder events",
 			run: async () => {
 				try {
 					await stopWatchNotifications();
@@ -2721,6 +2679,7 @@ const shutdown = createShutdown({
 			]);
 			await notifyQueue.close();
 		} finally {
+			sweepConnection.disconnect();
 			vmafOwnerRedis.disconnect();
 			await basePrisma.$disconnect();
 		}

@@ -24,8 +24,10 @@ import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import {
 	type BulkCancelResult,
 	type BulkDeleteResult,
+	type BulkReRunResult,
 	bulkSummary,
 	MAX_BULK_IDS,
+	type ReRunReceipt,
 } from "@/lib/bulk-ops";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { formatDateTime, formatDuration } from "@/lib/format";
@@ -33,6 +35,7 @@ import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
 	isActiveJobStatus,
+	isJobDeletionBlocked,
 	JOB_STATUSES,
 	type JobStatus,
 	STATUS_TONE,
@@ -44,7 +47,6 @@ import {
 	readOperationListReturn,
 	recordOperationListOpen,
 } from "@/lib/operation-list-return";
-import { intakeCopy } from "../intake/copy";
 
 // The status contract lives in a UI-free module (`lib/job-status`) because the
 // server routes gate on the SAME `isActiveJobStatus`; re-exported here so every
@@ -87,11 +89,6 @@ function regionDisplay(raw: string): string {
 }
 
 type Page = { items: JobListItem[]; nextCursor?: string };
-
-type BulkReRunResult = {
-	created: { sourceId: string; newId: string }[];
-	failed: { sourceId: string; error: string }[];
-};
 
 /* Selectable columns are persisted per browser. Name and actions stay visible. */
 const TOGGLEABLE_COLUMNS = [
@@ -153,7 +150,7 @@ function readStoredColumns(): Set<ColumnKey> {
 
 export function JobsClient() {
 	const qcVmafEnabled = useQcVmafEnabled();
-	const { t, locale } = useT();
+	const { t } = useT();
 	const organizationId = useDocumentOrganization();
 	const canOperate = useMutationAccess("vod.jobs.list");
 	const queryClient = useQueryClient();
@@ -242,6 +239,8 @@ export function JobsClient() {
 			pageCount,
 		);
 
+	// A later retry of unrelated failures must not replace a retained receipt.
+	const [unconfirmed, setUnconfirmed] = useState<ReRunReceipt[]>([]);
 	const reRun = useMutation({
 		mutationFn: (ids: string[]) =>
 			apiFetch<BulkReRunResult>("/api/encoding-jobs/bulk-re-run", {
@@ -249,6 +248,11 @@ export function JobsClient() {
 				body: JSON.stringify({ ids }),
 			}),
 		onSuccess: (result) => {
+			const retained = result.created.filter(
+				(item) => item.enqueueConfirmed === false,
+			);
+			if (retained.length)
+				setUnconfirmed((previous) => [...previous, ...retained]);
 			const failed = new Set(result.failed.map((item) => item.sourceId));
 			setSelected(
 				(previous) => new Set([...previous].filter((id) => failed.has(id))),
@@ -256,6 +260,12 @@ export function JobsClient() {
 			jobs.refetch();
 		},
 	});
+	const confirmedCount =
+		reRun.data?.created.filter((item) => item.enqueueConfirmed !== false)
+			.length ?? 0;
+	const selectionNeedsReview = unconfirmed.some(
+		({ sourceId, newId }) => selected.has(sourceId) || selected.has(newId),
+	);
 
 	// Per-row delete (terminal-only — the button is disabled for active jobs,
 	// mirroring the route's 409 guard). LOCAL records only; refetch on success.
@@ -313,10 +323,7 @@ export function JobsClient() {
 		() => selectedJobs.map((job) => job.id),
 		[selectedJobs],
 	);
-	// Per-action eligible subsets, both derived from the SHARED
-	// `isActiveJobStatus` — the same predicate the routes' guards use, so the
-	// buttons can never offer (or hide) something the server would answer
-	// differently.
+	// A parked gate can neither be cancelled nor removed.
 	const cancelableSelected = useMemo(
 		() =>
 			selectedJobs
@@ -327,7 +334,7 @@ export function JobsClient() {
 	const deletableSelected = useMemo(
 		() =>
 			selectedJobs
-				.filter((job) => !isActiveJobStatus(job.status))
+				.filter((job) => !isJobDeletionBlocked(job.status))
 				.map((j) => j.id),
 		[selectedJobs],
 	);
@@ -405,7 +412,7 @@ export function JobsClient() {
 							href="/vod/intake"
 							className="inline-flex h-9 items-center rounded-md border border-zinc-700 px-4 font-medium text-sm text-zinc-100 hover:bg-zinc-800"
 						>
-							{intakeCopy(locale).title}
+							{t("jobs.importWorkOrders")}
 						</Link>
 						<Link
 							href="/vod/new"
@@ -533,12 +540,16 @@ export function JobsClient() {
 							<Button
 								size="sm"
 								disabled={
-									reRun.isPending || visibleSelected.length > MAX_BULK_IDS
+									reRun.isPending ||
+									selectionNeedsReview ||
+									visibleSelected.length > MAX_BULK_IDS
 								}
 								title={
-									visibleSelected.length > MAX_BULK_IDS
-										? t("uiX.upToNJobsPerBulk", { max: MAX_BULK_IDS })
-										: undefined
+									selectionNeedsReview
+										? t("jobs.rerunUnconfirmed")
+										: visibleSelected.length > MAX_BULK_IDS
+											? t("uiX.upToNJobsPerBulk", { max: MAX_BULK_IDS })
+											: undefined
 								}
 								onClick={() => reRun.mutate(visibleSelected)}
 							>
@@ -600,6 +611,28 @@ export function JobsClient() {
 			</RoleAccess>
 
 			{/* Outcomes remain visible after the successful rows leave the selection. */}
+			{unconfirmed.length > 0 ? (
+				<div
+					role="status"
+					className="mt-3 space-y-2 text-amber-400 text-sm [overflow-wrap:anywhere]"
+				>
+					{unconfirmed.map(({ sourceId, newId }) => (
+						<p key={newId}>
+							<strong>
+								{items.find((job) => job.id === sourceId)?.name ?? sourceId}
+							</strong>{" "}
+							{t("jobs.rerunUnconfirmed")}{" "}
+							<Link
+								href={`/vod/jobs/${newId}`}
+								onNavigate={() => rememberOpenedJob(sourceId)}
+								className="font-medium underline"
+							>
+								{t("uiX.openJobId", { id: newId })}
+							</Link>
+						</p>
+					))}
+				</div>
+			) : null}
 			{reRun.data ||
 			bulkCancel.data ||
 			bulkDelete.data ||
@@ -607,13 +640,10 @@ export function JobsClient() {
 			bulkCancel.isError ||
 			bulkDelete.isError ? (
 				<div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-					{reRun.data ? (
+					{reRun.data &&
+					(confirmedCount > 0 || reRun.data.failed.length > 0) ? (
 						<span className="text-zinc-400">
-							{bulkSummary(
-								reRun.data.created.length,
-								reRun.data.failed.length,
-								"re-run",
-							)}
+							{bulkSummary(confirmedCount, reRun.data.failed.length, "re-run")}
 						</span>
 					) : null}
 					{bulkCancel.data ? (
@@ -676,13 +706,17 @@ export function JobsClient() {
 					</Link>
 					{": "}
 					<span>
-						{item.reason === "Re-run failed"
-							? t("jobs.rerunFailed")
-							: item.reason === "Cancel failed"
-								? t("jobs.cancelFailed")
-								: item.reason === "Delete failed"
-									? t("jobs.deleteFailed")
-									: item.reason}
+						{"code" in item && item.code === "VMAF_REPORT_REQUIRED"
+							? t("customerError.vmafReportRequired")
+							: "code" in item && item.code === "VMAF_MEASUREMENT_ACTIVE"
+								? t("customerError.vmafMeasurementActive")
+								: item.reason === "Re-run failed"
+									? t("jobs.rerunFailed")
+									: item.reason === "Cancel failed"
+										? t("jobs.cancelFailed")
+										: item.reason === "Delete failed"
+											? t("jobs.deleteFailed")
+											: item.reason}
 					</span>
 				</p>
 			))}
@@ -822,8 +856,12 @@ export function JobsClient() {
 											<RoleAccess control="vod.jobs.list">
 												<DeleteResourceButton
 													resourceLabel={job.name}
-													disabled={isActiveJobStatus(job.status)}
-													disabledReason={t("ui.cancelTheJobBeforeDeleting")}
+													disabled={isJobDeletionBlocked(job.status)}
+													disabledReason={t(
+														job.status === "AWAITING_QC"
+															? "jobs.awaitingQcDeletionBlocked"
+															: "ui.cancelTheJobBeforeDeleting",
+													)}
 													confirmTitle={t("uiX.deleteJobNamed", {
 														name: job.name,
 													})}

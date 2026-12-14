@@ -116,6 +116,11 @@ describe("derivative editing input", () => {
 			run: { id: runId, state: "SUCCEEDED", profile: { kind: "EXPORT" } },
 		};
 		const findSource = vi.fn().mockResolvedValue(row);
+		const findCredentials = vi
+			.fn()
+			.mockResolvedValue([
+				{ id: source.credentialId, provider: "AWS_S3", config: {} },
+			]);
 		const findArtifact = vi.fn().mockResolvedValue(artifact);
 		const create = vi.fn().mockImplementation(async ({ data }) => ({
 			...data,
@@ -142,14 +147,69 @@ describe("derivative editing input", () => {
 		contextState.current = {
 			tenant: { organizationId: org },
 			prisma: {
+				credential: { findMany: findCredentials },
 				librarySource: { findUnique: findSource },
 				renderArtifact: { findFirst: findArtifact },
 				libraryMediaVersion: { create },
 				watchRule: { findMany: watches },
 			},
 		} as unknown as ServerContext;
-		return { row, artifact, findArtifact, create, headObject, watches };
+		return {
+			row,
+			artifact,
+			findArtifact,
+			create,
+			headObject,
+			watches,
+			findCredentials,
+		};
 	}
+	it("binds preparation to the original Azure account even after the VOD job was removed", async () => {
+		const { row, create, findCredentials } = fixture();
+		findCredentials.mockResolvedValueOnce([
+			{
+				id: source.credentialId,
+				provider: "AZURE_BLOB",
+				config: { accountName: "original" },
+			},
+		]);
+		Object.assign(row, {
+			sourceKind: "VOD_JOB",
+			renderArtifactId: null,
+			snapshot: {
+				schemaVersion: 1,
+				kind: "VOD_JOB",
+				name: "Movie",
+				identity: "UNVERIFIED",
+				planHash: "a".repeat(64),
+				inputs: [],
+				playbackLinks: [],
+				fileOutputs: [
+					{ ...file, key: "mp4:main", expectedAccountName: "original" },
+				],
+				qcVerdict: null,
+				qcOverriddenAt: null,
+			},
+		});
+		browserFor.mockImplementation(async () => ({
+			headObject: async () => ({ size: 100, etag: "same" }),
+			putObject: vi.fn(),
+			getObject: vi.fn(),
+			dispose: vi.fn(),
+		}));
+		await requestEditingMedia(org, { ...value, fileKey: "mp4:main" });
+		expect(browserFor).toHaveBeenCalledWith(
+			expect.anything(),
+			file.credentialId,
+			undefined,
+			expect.objectContaining({ expectedAccountName: "original" }),
+		);
+		expect(create.mock.calls[0]?.[0].data.storage.source).toMatchObject({
+			expectedAccountName: "original",
+			key: file.path,
+			expect: { etag: "same" },
+		});
+	});
 	it.each([
 		"safe/",
 		"safe/bitovp-editing/",

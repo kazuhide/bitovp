@@ -1,3 +1,7 @@
+import {
+	matchesExpectedAzureAccount,
+	sharedAzureContainers,
+} from "../credentials/azure-account";
 import type { LiveOriginPlayback } from "../live/origin-playback";
 import type { LiveChannelPlan } from "../live/schema";
 import { joinFilePath } from "../plan/compiler";
@@ -88,6 +92,8 @@ export function manifestPlaybackLinks(
 		})),
 		plan.outputs,
 		credentials,
+		false,
+		sharedAzureContainers(plan),
 	);
 }
 
@@ -152,11 +158,30 @@ type ManifestLike = {
 	destination: { outputKey: string; path: string; acl?: Acl };
 };
 
+/** A CDN mapping belongs to the same account as the captured VOD output.
+ * Preserve a missing-credential result instead of deriving a different URL. */
+export function playbackCredential(
+	output: PlanOutput | undefined,
+	credentials: readonly ({ id: string } & PublicUrlCredential)[],
+	shared?: ReadonlySet<string>,
+) {
+	if (!output) return undefined;
+	const credential = credentials.find((c) => c.id === output.credentialId);
+	if (
+		output.kind === "AZURE" &&
+		((!output.expectedAccountName && shared?.has(output.container)) ||
+			!matchesExpectedAzureAccount(output.expectedAccountName, credential))
+	)
+		return undefined;
+	return credential;
+}
+
 function linksFor(
 	manifests: readonly ManifestLike[],
 	outputs: readonly PlanOutput[],
 	credentials: readonly ({ id: string } & PublicUrlCredential)[],
 	allowAnonymousHlsCheck = false,
+	shared?: ReadonlySet<string>,
 ): ManifestPlaybackLink[] {
 	return manifests.map((manifest) => {
 		const output = outputs.find(
@@ -171,15 +196,7 @@ function linksFor(
 		 * Every VOD fixture happens to end in `/`, so the corpus never showed it.
 		 */
 		const path = joinFilePath(manifest.destination.path, manifest.filename);
-		// The lookup is guarded by the FIELD rather than by the kind — a kind
-		// list here would need editing every time the union grows. (It used to
-		// say AKAMAI_MSL "is the one output with no credential"; since the
-		// 2026-08-19 remodel it has one, and the field guard is what kept this
-		// correct through that change.)
-		const credential =
-			output && "credentialId" in output
-				? credentials.find((c) => c.id === output.credentialId)
-				: undefined;
+		const credential = playbackCredential(output, credentials, shared);
 		// MSL has no object to address: the link is the credential's declared
 		// Akamai delivery root plus the manifest NAME (not the ingest path — the
 		// edge serves the event root). Every other kind is an object URL.

@@ -10,7 +10,7 @@ import {
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
 } from "@bitovp/core";
-import { DB_NULL, type Prisma } from "@bitovp/db";
+import { DB_NULL, type Prisma, watchAzureOutputAccounts } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { getServerContext } from "@/lib/server/context";
@@ -21,8 +21,12 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { serverPlanValidationOptions } from "@/lib/server/plan-validation";
+import {
+	resolveAzureDeliveryPlan,
+	serverPlanValidationOptions,
+} from "@/lib/server/plan-validation";
 import { equivalentVodPlanDefaults } from "@/lib/server/vod-plan-defaults";
+import { azureOutputAccountError } from "@/lib/vod-azure-outputs";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -150,6 +154,16 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 		)
 			return jsonError(404, "Not found");
 		if (parsed.data.plan !== undefined) {
+			let azureOutputAccounts: ReadonlyMap<string, string> | undefined;
+			if (!isLive) {
+				const resolved = await resolveAzureDeliveryPlan(
+					ctx.prisma,
+					parsed.data.plan as Parameters<typeof validatePlan>[0],
+				);
+				if (!resolved.plan) return jsonError(400, azureOutputAccountError);
+				parsed.data.plan = resolved.plan;
+				azureOutputAccounts = resolved.accounts;
+			}
 			const gate = isLive
 				? validateLiveChannel(
 						parsed.data.plan as Parameters<typeof validateLiveChannel>[0],
@@ -180,18 +194,27 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				select: {
 					name: true,
 					credentialId: true,
+					azureAccountName: true,
 					bucket: true,
 					prefix: true,
 					outputPrefixTemplate: true,
 					credential: { select: { provider: true } },
 				},
 			});
+			if (watchers.length && !azureOutputAccounts)
+				azureOutputAccounts = await watchAzureOutputAccounts(
+					ctx.prisma,
+					parsed.data.plan,
+				);
 			for (const rule of watchers) {
-				const issues = watchSelfIntersectionIssues(parsed.data.plan, rule);
+				const issues = watchSelfIntersectionIssues(parsed.data.plan, {
+					...rule,
+					azureOutputAccounts,
+				});
 				if (issues.length > 0) {
 					return jsonError(
 						422,
-						`This preset is the template for watch rule "${rule.name}", and the edit would make its outputs land where that rule watches`,
+						`Watch rule "${rule.name}" cannot use these output settings. ${issues[0]?.message}`,
 						{ issues },
 					);
 				}

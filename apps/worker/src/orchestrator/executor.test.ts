@@ -167,6 +167,50 @@ describe("executeStep", () => {
 		});
 	});
 
+	it.each([
+		"CREATE_INPUT_AZURE",
+		"CREATE_OUTPUT_AZURE",
+	] as const)("refuses %s before dispatch if its account changed after verification", async (kind) => {
+		const sdk = fakeSdk();
+		const op = {
+			step: "azure",
+			kind,
+			payload: {
+				name: "watch",
+				credentialId: "c",
+				container: "media",
+				expectedAccountName: "sourceacct",
+			},
+			refs: {},
+		};
+		const resolve = (accountName: string) =>
+			ctx(
+				sdk,
+				{},
+				{
+					provider: "AZURE_BLOB",
+					config: { accountName },
+					secret: { accountKey: "replaced-key" },
+				},
+			);
+		await expect(executeStep(op, resolve("otheracct"))).rejects.toThrow(
+			/account/i,
+		);
+		expect(sdk.createAzureInput).not.toHaveBeenCalled();
+		expect(sdk.createAzureOutput).not.toHaveBeenCalled();
+		await executeStep(op, resolve("sourceacct"));
+		expect(
+			kind === "CREATE_INPUT_AZURE"
+				? sdk.createAzureInput
+				: sdk.createAzureOutput,
+		).toHaveBeenCalledWith(
+			expect.objectContaining({
+				accountName: "sourceacct",
+				accountKey: "replaced-key",
+			}),
+		);
+	});
+
 	it("creates HTTPS inputs without resolving any credential", async () => {
 		const sdk = fakeSdk();
 		const context = ctx(sdk);

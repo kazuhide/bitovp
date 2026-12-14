@@ -20,7 +20,6 @@ import {
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const appUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
 const at = new Date("2026-10-19T00:00:00Z");
-const credentialId = "00000000-0000-4000-8000-000000000002";
 const publicLink = {
 	key: "hls",
 	kind: "HLS",
@@ -36,21 +35,23 @@ const privateLink = {
 	url: null,
 	reason: { code: "NOT_PUBLIC" },
 };
-const fileOutput = {
+const fileOutput = (credentialId: string) => ({
 	key: "mp4:video",
 	kind: "MP4",
 	credentialId,
 	bucket: "synthetic-private-output",
 	path: "output/video.mp4",
-};
-function snapshot(index: number): Prisma.InputJsonValue {
-	return {
-		planHash: "retained",
-		fileOutputs: index % 3 === 1 ? [fileOutput] : [],
-		playbackLinks:
-			index % 3 === 2 ? [] : [index % 3 === 1 ? privateLink : publicLink],
+});
+const snapshotFor =
+	(credentialId: string) =>
+	(index: number): Prisma.InputJsonValue => {
+		return {
+			planHash: "retained",
+			fileOutputs: index % 3 === 1 ? [fileOutput(credentialId)] : [],
+			playbackLinks:
+				index % 3 === 2 ? [] : [index % 3 === 1 ? privateLink : publicLink],
+		};
 	};
-}
 
 function instrument(
 	base: AppPrismaClient,
@@ -402,6 +403,19 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 			expect(JSON.stringify(all)).not.toContain(privateLocator);
 		});
+		async function privateCredential(db: AppPrismaClient) {
+			const credential = await db.credential.create({
+				data: {
+					label: "Synthetic private playback",
+					provider: "AWS_S3",
+					config: { region: "us-east-1" },
+					encryptedSecret: "unused-synthetic-secret",
+				},
+				select: { id: true },
+			});
+			return credential.id;
+		}
+
 		async function seed(
 			db: AppPrismaClient,
 			size: number,
@@ -411,6 +425,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				heavy?: boolean;
 			} = {},
 		) {
+			const capture =
+				options.snapshot ?? snapshotFor(await privateCredential(db));
 			const ids: string[] = Array.from({ length: size }, () => randomUUID())
 				.sort()
 				.reverse();
@@ -431,7 +447,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						accountId: randomUUID(),
 						locales: ["en"],
 						state: "READY",
-						snapshot: options.snapshot?.(index) ?? snapshot(index),
+						snapshot: capture(index),
 					})),
 				});
 				await db.content.createMany({
@@ -948,6 +964,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 
 		it("keeps legacy plan identity, private MP4, raw-link fallback and unsupported-link classification before paging", async () => {
 			const { db, organizationId: documentOrganizationId } = await tenant();
+			const credentialId = await privateCredential(db);
 			const plan = encodingPlanSchema.parse(
 				JSON.parse(
 					readFileSync(
@@ -959,6 +976,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					),
 				),
 			);
+			for (const output of plan.outputs) output.credentialId = credentialId;
 			plan.muxings = [
 				{
 					key: "video",
@@ -987,7 +1005,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						return {
 							planHash: "retained",
 							playbackLinks: [privateLink],
-							fileOutputs: [fileOutput],
+							fileOutputs: [fileOutput(credentialId)],
 						};
 					if (index === 33)
 						return {
@@ -1052,7 +1070,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					encodingId: "synthetic",
 					accountId: randomUUID(),
 					locales: ["en", "ja"],
-					snapshot: snapshot(0),
+					snapshot: {
+						planHash: "retained",
+						fileOutputs: [],
+						playbackLinks: [publicLink],
+					},
 				},
 			});
 			await db.contentRevision.create({
@@ -1157,7 +1179,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const { db: own, organizationId: documentOrganizationId } =
 				await tenant();
 			const { db: foreign } = await tenant();
-			await seed(own, 2);
+			const { sources: ownSources } = await seed(own, 2);
 			const { ids } = await seed(foreign, 3);
 			await foreign.content.update({
 				where: { id: ids[0] },
@@ -1188,6 +1210,33 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					)
 				).total,
 			).toBe(1);
+			// Neither a missing credential nor another tenant's credential
+			// provides authority for a private playback link after job deletion.
+			const sourceId = ownSources[1];
+			if (!sourceId) throw new Error("Missing private source");
+			const original = await own.credential.findFirstOrThrow({
+				select: { id: true },
+			});
+			const other = await foreign.credential.findFirstOrThrow({
+				select: { id: true },
+			});
+			await own.credential.delete({ where: { id: original.id } });
+			for (const credentialId of [original.id, other.id]) {
+				if (credentialId !== original.id)
+					await own.librarySource.update({
+						where: { id: sourceId },
+						data: { snapshot: snapshotFor(credentialId)(1) },
+					});
+				const missing = await listContents(
+					own,
+					listQuery.parse({}),
+					documentOrganizationId,
+				);
+				expect(missing.counts).toEqual({ all: 2, playback: 1, metadata: 1 });
+				expect(missing.items[0]?.catalogPreview?.url).toBe(publicLink.url);
+				expect(missing.items[1]?.catalogPreview).toBeUndefined();
+				expect(missing.items[1]?.catalogMetadata.formats).toEqual([]);
+			}
 		});
 
 		it("uses one read snapshot when a concurrent edit would move an unseen row above the keyset cursor", async () => {

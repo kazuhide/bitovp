@@ -64,7 +64,10 @@ export {
 	missingLibraryHdrInputs,
 	recoverLibraryIngestInputs,
 } from "./content-library/hdr-inputs";
-export { sceneAnalysisLocales } from "./content-library/languages";
+export {
+	sceneAnalysisFilename,
+	sceneAnalysisLocales,
+} from "./content-library/languages";
 export {
 	libraryFileOutputs,
 	libraryPlaybackLinks,
@@ -78,6 +81,10 @@ export {
 	bucketAddressing,
 	resolveAwsS3CloudRegion,
 } from "./credentials/addressing";
+export {
+	matchesExpectedAzureAccount,
+	sharedAzureContainers,
+} from "./credentials/azure-account";
 export {
 	PROVIDERS_FOR_IO_KIND,
 	providersForIoKind,
@@ -241,6 +248,7 @@ export {
 	fileQcPublicationAdmissionSchema,
 	fileQcPublicationIntentSchema,
 	isNamedFileQcConflictVersion,
+	isPublicationStagingKey,
 	mayBeginFileQcPromotion,
 	mayCompleteFileQcPublication,
 	mayRejectFirstFileQcPublicationConflict,
@@ -441,7 +449,10 @@ export {
 } from "./live/feeder-target";
 export {
 	createFilenameMatcher,
+	createPerTitleKeyMatcher,
+	createResultDirectoryMatcher,
 	type FilenameMembership,
+	hasPerTitleDirectoryVariable,
 	isValidInitSegmentNameTemplate,
 } from "./live/filename-language";
 export type {
@@ -1036,6 +1047,10 @@ export {
 	vodObjectPathFields,
 } from "./plan/object-input-path";
 export {
+	outputFileCollisions,
+	qcMirrorOutputCollisions,
+} from "./plan/output-file-collisions";
+export {
 	outputFileKeys,
 	outputFilePath,
 	outputStorageKeys,
@@ -1162,6 +1177,7 @@ export {
 	RESOURCE_GROUP_LABEL,
 	RESOURCE_GROUP_ORDER,
 } from "./plan/resource-tree";
+export { retainedVodOutputConflict } from "./plan/retained-vod-outputs";
 export {
 	applyRoleOutputAcl,
 	hasRecordedRoleOutputAcl,
@@ -1342,14 +1358,21 @@ export {
 	UNVERIFIED_MUXING_CODECS,
 	validatePlan,
 } from "./plan/validate";
+export {
+	canPinWatchReference,
+	compareWatchEvent,
+	watchEventIdentity,
+} from "./plan/watch-event-identity";
 export type {
 	InstantiateWatchPlanInput,
 	InstantiateWatchPlanResult,
 	WatchTemplateIssue,
 } from "./plan/watch-instantiate";
 export {
+	hasUnsafeWatchOutput,
 	instantiateWatchPlan,
 	renderWatchOutputPrefix,
+	watchEventTriggerFor,
 	watchObjectExtension,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
@@ -1423,8 +1446,10 @@ export {
 	liveToVodParamsSchema,
 	notifyJobSchema,
 	orchestratorJobSchema,
+	ordinaryRecoveryId,
 	probeBatchJobSchema,
 	QUEUE_NAMES,
+	recoveryGenerationIncrement,
 	SLATE_NORMALIZE_PROMOTE_JOB,
 	type SlateNormalizeJob,
 	scheduledStopJobId,
@@ -1434,6 +1459,7 @@ export {
 	verifiedWebhookJobSchema,
 	vmafJobSchema,
 	vodInputPreviewJobSchema,
+	watchDeliveryId,
 } from "./queues";
 export {
 	ipAllowedByPolicy,
@@ -1776,10 +1802,12 @@ export {
 	nativeVmafReceiptSchema,
 } from "./vmaf/native-receipt";
 export {
+	createPerTitleQcKeyMatcher,
 	type PerTitleProviderResult,
 	type PerTitleRung,
 	perTitleRungDirsFromSnapshot,
 	perTitleRungsFromSnapshot,
+	perTitleVariantFromPath,
 } from "./vmaf/per-title-population";
 export type {
 	ParsedVmaf,

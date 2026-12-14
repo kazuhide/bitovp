@@ -2,12 +2,21 @@
 
 Open **VOD jobs → Import work orders** as an organization operator. Select a saved VOD template or include its UUID in each order. Upload a UTF-8 XML or JSON document with up to 40 orders and 256 KiB of data. Preview displays the effective region, priority, output prefix, operation count and blockers. **Queue encoding** submits an individual previewed order through the standard VOD job API.
 
-The browser keeps a receipt for each queued row in the current tab. Reopening the
-same document and job settings checks these receipts before showing the refreshed
-preview. Rows with a confirmed receipt link to their existing jobs. A row whose
-receipt cannot be verified stays blocked while the other rows remain available.
-A template change that rejects the first queue attempt before creation lets you
-preview and queue that row again.
+## Queue and resume a batch
+
+**Queue all eligible orders** submits reviewed rows in document order, one at a time. Each accepted row can incur encoding charges. Rows with validation errors and confirmed jobs are skipped. Submission stops on the first error or uncertain response. Accepted jobs keep their links. A replayed job in `ERROR`, `QC_FAILED`, `CANCELED` or `DRAFT` stops dispatch. Its link opens the existing job for review and it stays outside the queued count. Leaving the page stops further launches, and the current request may still complete. Preview again after navigating back.
+
+Preview and submit check every Azure account saved with the template, including a single input or output. If several credentials share a container name, the job also records the verified account for each destination. If an account changes, review the template and save the intended sources and destinations. Preview the original document again. Check existing job links before authorizing any new launches.
+
+After validation the server locks the batch and reconciles its other rows. It saves the row digest, job and creation receipt in one database transaction. A validation failure leaves no new launch record. Queue delivery happens after that transaction. A second tab holding an old preview cannot advance past a missing receipt, failed job or uncertain delivery. If recovery cannot complete, links from the same verified batch remain available for inspection. Refresh the preview after restoring connectivity and browser storage.
+
+A managed launch records queue delivery after the VOD API returns HTTP 201. While a job is still `QUEUED`, continuing requires both the server record and the acknowledgement received by the open page. A replayed `QUEUED` receipt can exist before the queue accepts the job. In this case, the job link stays available, the queued count excludes it, and the batch pauses. Check the existing job and preview again. A worker update to `RUNNING`, `AWAITING_QC` or `FINISHED` confirms acceptance. If delivery failed, use the existing job’s retry action. A retry or QC override invalidates the original delivery acknowledgement, even if the job ID stays the same. Wait for the worker to start the new attempt and preview again. If a job was canceled or deleted, review the remaining orders before submitting a separate document. Exclude all previously accepted orders to avoid duplicate charges.
+
+To resume, preview the same document with the original organization, operator, format, mapping, default template and AISA selection. The server recovers the batch across tabs and browsers. Each row is checked against the original launch digest and the normal VOD receipt before templates are refreshed. If the response was lost and the server has no job on record, only the original row can be retried with its original launch digest and request key. The retry excludes new rows. A conflicting or temporarily unavailable receipt pauses the entire batch. A previously observed job link remains available for inspection even if the status lookup fails. Preview again to confirm its status before continuing. A template change rejected before the first launch can be reviewed again.
+
+Preview registers a batch identity. The database stores a hash of the inputs, a random batch seed, submitted row keys and digests, and the job IDs confirmed after enqueue. Original files and pricing estimates stay out of this record. The tab keeps a local copy of the row digests and observed job IDs to protect in-flight requests across upgrades. Changing pricing alone preserves the batch. Editing any document text, including whitespace, can create a new batch and allow new charges. Keep the original file for recovery. For a deliberate repeat, use a new document containing only the intended orders with new IDs.
+
+If the browser cannot read or save receipts, keep the page open. It can retain attempted rows and known job links for the same operator and document, including a job recovered from another tab. These links are for inspection only. Restore browser storage and preview again before sending more orders. After both the page and its tab data are lost, only the server record remains. Reconcile any unanswered request against the job list before resubmitting.
 
 ## Standard document
 

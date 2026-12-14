@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { type Locale, messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
+import type { Locale } from "../../apps/web/src/lib/i18n/runtime";
 import {
 	type Box,
 	centerInWindow,

@@ -11,8 +11,11 @@ import {
 	liveResetTimeshiftParamsSchema,
 	liveScte35ParamsSchema,
 	orchestratorJobSchema,
+	ordinaryRecoveryId,
 	QUEUE_NAMES,
+	recoveryGenerationIncrement,
 	vmafJobSchema,
+	watchDeliveryId,
 } from "./queues";
 
 describe("QUEUE_NAMES", () => {
@@ -31,6 +34,49 @@ describe("job payload schemas", () => {
 		).toBe(uuid);
 	});
 
+	it("keeps a stable delivery ID and a bounded generation across Watch Folder retries", () => {
+		for (const queueGeneration of [0, 1, 2147483647]) {
+			const payload = { encodingJobId: uuid, queueGeneration };
+			expect(orchestratorJobSchema.parse(payload)).toEqual(payload);
+			expect(watchDeliveryId(uuid, queueGeneration)).toBe(
+				queueGeneration === 0 ? uuid : `${uuid}-watch-${queueGeneration}`,
+			);
+		}
+		for (const queueGeneration of [-1, 1.5, 2147483648, null, "1"]) {
+			expect(
+				orchestratorJobSchema.safeParse({
+					encodingJobId: uuid,
+					queueGeneration,
+				}).success,
+			).toBe(false);
+		}
+	});
+
+	it("reserves generation one only for ordinary deliveries on upgrade", () => {
+		expect(recoveryGenerationIncrement(0, false)).toBe(2);
+		expect(recoveryGenerationIncrement(0, true)).toBe(1);
+		for (const watch of [true, false]) {
+			for (const generation of [1, 2, 135])
+				expect(recoveryGenerationIncrement(generation, watch)).toBe(1);
+		}
+	});
+	it("distinguishes ordinary recoveries from initial, upgraded and Watch deliveries", () => {
+		expect(ordinaryRecoveryId(uuid, 2, "RETRY")).toBe(`${uuid}-retry-g2`);
+		expect(ordinaryRecoveryId(uuid, 3, "QC_OVERRIDE")).toBe(
+			`${uuid}-qc-override-g3`,
+		);
+		expect(
+			new Set([
+				uuid,
+				watchDeliveryId(uuid, 2),
+				ordinaryRecoveryId(uuid, 2, "RETRY"),
+				ordinaryRecoveryId(uuid, 3, "RETRY"),
+				ordinaryRecoveryId(uuid, 2, "QC_OVERRIDE"),
+			]).size,
+		).toBe(5);
+		for (const invalid of [0, 1, 2.5, 2147483648])
+			expect(() => ordinaryRecoveryId(uuid, invalid, "RETRY")).toThrow();
+	});
 	it("rejects non-uuid ids", () => {
 		expect(() =>
 			orchestratorJobSchema.parse({ encodingJobId: "42" }),

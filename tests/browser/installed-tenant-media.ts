@@ -6,7 +6,8 @@ import {
 	type Page,
 	type TestInfo,
 } from "@playwright/test";
-import { LOCALE_COOKIE, messagesFor } from "../../apps/web/src/lib/i18n";
+import { messagesFor } from "../../apps/web/src/lib/i18n/messages";
+import { LOCALE_COOKIE } from "../../apps/web/src/lib/i18n/runtime";
 import {
 	cfrTimeMapSchema,
 	editingDocumentSchema,
@@ -14,6 +15,7 @@ import {
 import { encodingPlanSchema } from "../../packages/core/src/plan/schema";
 import { FEATURE_FLAGS_KEY } from "../../packages/core/src/settings/feature-flags";
 import { enumerateExistingQcMirrorTargets } from "../../packages/core/src/vmaf/targets";
+import { detectBlockedScriptCompilation } from "./installed-csp";
 import {
 	type InstalledDatabase,
 	installedPostgres,
@@ -290,6 +292,7 @@ COMMIT;`);
 		seeded = true;
 		const page = await context.newPage();
 		page.on("pageerror", () => externalRequests.push("Browser page error"));
+		await detectBlockedScriptCompilation(page);
 		await page.goto("/login");
 		await page.locator("#email").fill(userEmail);
 		await page.locator("#password").fill(fixture.password);

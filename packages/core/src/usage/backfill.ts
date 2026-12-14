@@ -27,9 +27,13 @@ export const usageBackfillDataSchema = usageStatisticsBackfillSchema.safeExtend(
 );
 export const usageBackfillJobSchema = usageBackfillDataSchema.safeExtend({
 	generation: z.uuid(),
+	// Optional only for jobs enqueued before scope pinning was introduced.
+	resourceScopeVersion: z.uuid().optional(),
 });
 
 export const usageBackfillProgressSchema = z.object({
+	// Keep the same account across retries of older jobs without a payload pin.
+	resourceScopeVersion: z.uuid().optional(),
 	completedChunks: z.number().int().nonnegative(),
 	totalChunks: z.number().int().positive(),
 	rowsUpserted: z.number().int().nonnegative(),

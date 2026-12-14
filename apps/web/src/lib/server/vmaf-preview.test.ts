@@ -67,6 +67,32 @@ function fixture() {
 const ctx = {} as Parameters<typeof serveVmafPreview>[0];
 beforeEach(() => vi.clearAllMocks());
 
+it("withholds a pinned fixed-ladder preview if another delivery wrote the mirror path", () => {
+	const f = fixture();
+	const plan = f.encodingJob.plan;
+	const key = f.result.provenance.distorted.key;
+	const split = key.lastIndexOf("/");
+	const delivery = {
+		key: "other-file",
+		kind: "MP4",
+		streamKey: "v540",
+		filename: key.slice(split + 1),
+		destination: { outputKey: "origin", path: key.slice(0, split) },
+	};
+	f.encodingJob.plan = encodingPlanSchema.parse({
+		...plan,
+		muxings: [...plan.muxings, delivery],
+	});
+	expect(resolveVmafPreview(f, f.result)).toEqual({
+		unavailableReason: "UNSUPPORTED_SOURCE",
+	});
+	expect(
+		resolveBandingPreview(
+			{ ...f, params: { kind: "BANDING", source: "QC_MIRROR" } },
+			f.result,
+		),
+	).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+});
 describe("retained HDR HLS preview binding", () => {
 	function hlsFixture(initSegmentNameTemplate?: string) {
 		const f = fixture();
@@ -573,8 +599,153 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 			unavailableReason: "UNSUPPORTED_SOURCE",
 		});
 	});
-	it("accepts captured and legacy-listing variants for multi-segment per-title paths", () => {
+	function perTitlePreviewFixture(fixed = false) {
 		const f = fixture();
+		const plan = f.encodingJob.plan;
+		f.encodingJob.plan = encodingPlanSchema.parse({
+			...plan,
+			perTitle: {
+				h264Configuration: { minBitrate: 100000, maxBitrate: 200000 },
+			},
+			renditions: plan.renditions.map((r) =>
+				r.key !== "v360"
+					? r
+					: {
+							...r,
+							mode: fixed
+								? "PER_TITLE_TEMPLATE_FIXED_RESOLUTION"
+								: "PER_TITLE_TEMPLATE",
+							height: fixed ? 360 : null,
+							bitrate: null,
+						},
+			),
+		});
+		return f;
+	}
+	it.each([
+		["{bitrate}/100000", "200000/{bitrate}", "200000/100000", "100000"],
+		["200000/{bitrate}", "{bitrate}/100000", "200000/100000", "200000"],
+		["{bitrate}", "{uuid}", "200000", "200000"],
+		["{uuid}", "{bitrate}", "200000", "200000"],
+	])("refuses a historically pinned delivery at %s that could be read through the QC template %s", (delivery, mirror, dir, perTitleVariant) => {
+		const f = perTitlePreviewFixture(true);
+		f.encodingJob.plan = encodingPlanSchema.parse({
+			...f.encodingJob.plan,
+			qc: { vmaf: true, mirrorPath: `media/${mirror}` },
+			muxings: [
+				{
+					key: "delivery",
+					kind: "MP4",
+					streamKey: "v360",
+					filename: "v360.mp4",
+					destination: { outputKey: "origin", path: `media/${delivery}/qc` },
+				},
+			],
+		});
+		const job = { ...f, params: { ...f.params, banding: true } };
+		const result = {
+			...f.result,
+			renditionRef: { renditionKey: "v360", perTitleVariant },
+			provenance: {
+				distorted: {
+					...f.result.provenance.distorted,
+					key: `media/${dir}/qc/v360.mp4`,
+				},
+			},
+		};
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview])
+			expect(resolve(job, result)).toEqual({
+				unavailableReason: "UNSUPPORTED_SOURCE",
+			});
+	});
+	it("does not open a same-name delivery file at a different height for a fixed Per-Title result", () => {
+		const f = perTitlePreviewFixture(true);
+		if (!f.encodingJob.plan.qc) throw Error("missing QC settings");
+		f.encodingJob.plan.qc.mirrorPath = "media/{height}p/{bitrate}";
+		const job = { ...f, params: { ...f.params, banding: true } };
+		const at = (height: number) => ({
+			...f.result,
+			renditionRef: {
+				renditionKey: "v360",
+				perTitleVariant: `${height}p/150000`,
+			},
+			provenance: {
+				distorted: {
+					...f.result.provenance.distorted,
+					key: `media/${height}p/150000/qc/v360.mp4`,
+				},
+			},
+		});
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview]) {
+			expect(resolve(job, at(360))).toMatchObject({
+				key: "media/360p/150000/qc/v360.mp4",
+			});
+			expect(resolve(job, at(720))).toEqual({
+				unavailableReason: "UNSUPPORTED_SOURCE",
+			});
+		}
+	});
+	it.each([
+		"copies",
+		"movie{cut}/copies",
+	])("previews the pinned fixed Per-Title mirror %s with the captured literal variant", (mirrorPath) => {
+		const f = perTitlePreviewFixture(true);
+		if (!f.encodingJob.plan.qc) throw new Error("missing QC settings");
+		f.encodingJob.plan.qc.mirrorPath = mirrorPath;
+		const key = `${mirrorPath}/qc/v360.mp4`;
+		f.result.provenance.distorted.key = key;
+		const result = {
+			...f.result,
+			renditionRef: { renditionKey: "v360", perTitleVariant: "copies" },
+		};
+		const job = { ...f, params: { ...f.params, banding: true } };
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview]) {
+			expect(resolve(job, result)).toMatchObject({ key });
+			expect(
+				resolve(job, {
+					...result,
+					renditionRef: { renditionKey: "v360", perTitleVariant: "wrong" },
+				}),
+			).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+			expect(
+				resolve(job, {
+					...result,
+					provenance: {
+						distorted: {
+							...f.result.provenance.distorted,
+							key: "other/qc/v360.mp4",
+						},
+					},
+				}),
+			).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+		}
+	});
+	it.each([
+		"movie{cut}",
+		"movie{uuid}",
+		"movie{height}",
+		"movie{",
+	])("uses exact literal brace paths for standard preview of %s", (mirrorPath) => {
+		const f = fixture();
+		if (!f.encodingJob.plan.qc) throw new Error("missing QC settings");
+		f.encodingJob.plan.qc.mirrorPath = mirrorPath;
+		const job = { ...f, params: { ...f.params, banding: true } };
+		for (const resolve of [resolveVmafPreview, resolveBandingPreview]) {
+			const key = `${mirrorPath}/qc/v360.mp4`;
+			f.result.provenance.distorted.key = key;
+			expect(resolve(job, f.result)).toMatchObject({ key });
+			f.result.provenance.distorted.key = "other/qc/v360.mp4";
+			expect(
+				resolve(job, {
+					...f.result,
+					renditionRef: { renditionKey: "v360", perTitleVariant: "other" },
+				}),
+			).toEqual({ unavailableReason: "UNSUPPORTED_SOURCE" });
+		}
+	});
+
+	it("accepts canonical and historical captured variants for multi-segment per-title paths", () => {
+		const f = perTitlePreviewFixture();
 		const destination = f.encodingJob.plan.muxings[0]?.destination;
 		if (!destination) throw new Error("Missing fixture destination");
 		destination.path = "runs/run-1/{height}/{bitrate}_{uuid}";
@@ -619,9 +790,9 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		);
 		if (!captured || "missing" in captured)
 			throw new Error("Missing captured rung");
-		expect(captured.variant).toBe("720");
+		expect(captured.variant).toBe("720/1000_abcd");
 		f.result.provenance.distorted.key = captured.key;
-		for (const perTitleVariant of [captured.variant, "720/1000_abcd"]) {
+		for (const perTitleVariant of [captured.variant, "720"]) {
 			const result = {
 				...f.result,
 				renditionRef: { renditionKey: "v360", perTitleVariant },
@@ -665,7 +836,7 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		}
 	});
 	it("matches each per-title template segment and the recorded variant", () => {
-		const f = fixture();
+		const f = perTitlePreviewFixture();
 		const destination = f.encodingJob.plan.muxings[0]?.destination;
 		if (!destination) throw new Error("Missing fixture destination");
 		destination.path = "runs/run-1/{height}_{bitrate}_{uuid}";

@@ -6,17 +6,38 @@ import {
 	watchObjectExtension,
 	watchSelfIntersectionIssues,
 } from "@bitovp/core";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	type AppTransactionClient,
+	type Prisma,
+	watchAzureOutputAccounts,
+	watchMeasurementReservation,
+	watchOutputConflict,
+} from "@bitovp/db";
 import type { EmitProductEvent } from "../notify/emitter";
 import {
+	type StopRemoteDeps,
+	stopRemoteEncodingsFor,
+} from "../orchestrator/stop-remote-encodings";
+import {
 	type HeadWatchObject,
-	verifyS3WatchObject,
+	type WatchSource,
 	WatchStorageConfigurationError,
-} from "./s3-event";
+} from "./event-identity";
+import {
+	handoffSnapshot,
+	interruptedWatchHandoff,
+	recoverInterruptedHandoff,
+} from "./manual-handoff";
+import type { WatchQueueState } from "./queue-state";
+import {
+	verifyEventCandidate,
+	verifyLinkedWatchSource,
+} from "./source-identity";
 
 /**
- * Watch-folder sweep . LISTS the customer's own
- * bucket — never writes a byte to it; processed-state lives in OUR rows.
+ * Watch-folder sweeps list the customer's bucket read-only. The worker
+ * keeps processed objects and queue handoffs in the tenant database.
  *
  * Multi-worker safety is layered: the SEEN→STABLE→SUBMITTED transitions
  * are status-guarded updateMany claims. A rule-row lock serializes capacity
@@ -29,14 +50,17 @@ import {
 const MAX_PAGES_PER_SWEEP = 5;
 const BACKOFF_CAP_MS = 15 * 60_000;
 /**
- * review-87b I-2: a worker that dies between the claim and the submit
- * leaves SUBMITTED ∧ encodingJobId NULL forever — unretried, unsurfaced,
- * and keeps a capacity reservation. After this window such rows are swept to
- * ERROR (visible, re-armable). NOT back to STABLE: the crash may have
- * landed AFTER the job row was created but BEFORE the link write, and an
- * auto-retry there is a second paid encoding. At-most-once wins.
+ * A worker can die between claim and job creation. After this window,
+ * a reservation with no job becomes a visible ERROR for operator review.
+ * Legacy workers could create jobs without a link, so auto-submission
+ * of unlinked rows could charge twice. Linked POLL jobs recover separately.
  */
 const LOST_CLAIM_REAP_MS = 15 * 60_000;
+const HANDOFF_RETRY_MS = 30_000;
+const HANDOFF_BATCH = 64;
+const POLL_HANDOFF_ERROR = "Enqueue failed — retry the job";
+const TERMINAL_HANDOFF_ERROR =
+	"Queue delivery ended while the job remained queued. Inspect the linked encoding and use Retry.";
 const RESERVED_EDITING_OUTPUT_REASON =
 	"The bitovp-editing namespace is reserved for Content Library output and is never encoded automatically.";
 
@@ -50,17 +74,29 @@ export type WatchSweepDeps = {
 	prisma: AppPrismaClient;
 	/** One page of RECURSIVE listing under the rule's prefix. */
 	listPage(
-		rule: { credentialId: string; bucket: string; prefix: string },
+		rule: {
+			credentialId: string;
+			bucket: string;
+			prefix: string;
+			source?: WatchSource;
+		},
 		cursor: string | undefined,
 	): Promise<{ objects: WatchListedObject[]; nextCursor?: string }>;
 	headObject?: HeadWatchObject;
-	/** Idempotent handoff for a linked QUEUED event job. */
+	/** Idempotent handoff for a linked initial QUEUED job. */
 	enqueueEventJob?(jobId: string): Promise<void>;
-	/** Core's submitEncodingJob wrapped with worker deps (queue + egress). */
+	/** Inspect the original tenant-scoped BullMQ job before redelivery. */
+	watchQueueState?(jobId: string, generation: number): Promise<WatchQueueState>;
+	/** Only the orchestrator's tenant-scoped runtime can reconcile a lost RUNNING attempt. */
+	stopRemoteDeps?(): StopRemoteDeps;
+	/** The create callback commits the job and its object link together,
+	 * before attempting any queue handoff. */
 	submitPlan(
 		plan: unknown,
-		provenance?: { presetId: string; presetRevision: number },
-		eventObjectId?: string,
+		provenance: { presetId: string; presetRevision: number },
+		objectId: string,
+		mode: "POLL" | "EVENT",
+		watchOutputPrefix: string,
 	): Promise<SubmitOutcome>;
 	emitEvent?: EmitProductEvent;
 	now(): Date;
@@ -99,13 +135,36 @@ type WatchRuleWithTemplate = Prisma.WatchRuleGetPayload<{
 function activeReservations(ruleId: string): Prisma.WatchedObjectWhereInput {
 	return {
 		watchRuleId: ruleId,
-		state: "SUBMITTED",
+		// A manual /retry may reactivate a linked job after the original
+		// queue failure. It must consume the same slot and per-key exclusion.
+		state: { in: ["SUBMITTED", "ERROR"] },
 		OR: [
-			{ encodingJobId: null },
-			{ encodingJob: { is: { status: { in: ["QUEUED", "RUNNING"] } } } },
+			{ state: "SUBMITTED", encodingJobId: null },
+			{
+				encodingJob: {
+					is: { status: { in: ["QUEUED", "RUNNING", "AWAITING_QC"] } },
+				},
+			},
 		],
 	};
 }
+
+// A measurement can outlive the encoder. Its output must remain available
+// for this key, without using up a concurrent encoding slot for another key.
+async function measuringKeys(
+	db: Pick<AppTransactionClient, "watchedObject">,
+	watchRuleId: string,
+) {
+	return db.watchedObject.findMany({
+		where: { watchRuleId, ...watchMeasurementReservation },
+		distinct: ["objectKey"],
+		select: { objectKey: true },
+	});
+}
+
+// Let another key use the slot even at capacity one. Stop after two
+// failed checks so a provider outage cannot stall the whole event inbox.
+const MAX_DEFERRED_EVENT_KEYS = 2;
 
 const WATCH_OBJECT_ORDER = [
 	{ createdAt: "asc" },
@@ -114,60 +173,186 @@ const WATCH_OBJECT_ORDER = [
 
 const LINKED_QUEUED_WATCH_OBJECT = {
 	state: "SUBMITTED",
-	encodingJob: { is: { status: "QUEUED" } },
+	encodingJob: {
+		is: {
+			status: "QUEUED",
+			queueGeneration: 0,
+			attemptClaimedAt: null,
+			watchHandoff: null,
+		},
+	},
 } satisfies Prisma.WatchedObjectWhereInput;
 
-class DeferredWatchEventAdmission extends Error {
+class WatchOutputCollision extends Error {
 	constructor() {
-		super("S3 watch-folder claim is no longer active");
+		super(
+			"The output directory overlaps another upload or its previous destinations could not be verified. Check the earlier job and use separate directories with {uuid} before re-arming.",
+		);
 	}
+}
+
+class DeferredWatchAdmission extends Error {
+	constructor() {
+		super("The watch-folder claim is no longer active");
+	}
+}
+
+class ConfirmedPollEnqueueFailure extends Error {
+	constructor(readonly objectId: string) {
+		super(POLL_HANDOFF_ERROR);
+	}
+}
+
+/** Only polling submits directly. A lost Redis acknowledgement is not a
+ * failure if a consumer or a retry owns the job. Never separate a failed
+ * attempt from its receipt or publish its failure before commit. */
+export async function markWatchEnqueueFailed(
+	prisma: AppPrismaClient,
+	id: string,
+	objectId: string,
+): Promise<"retained" | undefined> {
+	const result = await failUnclaimedHandoff(
+		prisma,
+		id,
+		objectId,
+		"POLL_ENQUEUE",
+	);
+	if (result === "failed") throw new ConfirmedPollEnqueueFailure(objectId);
+	return result;
+}
+
+async function failUnclaimedHandoff(
+	prisma: AppPrismaClient,
+	id: string,
+	objectId: string,
+	reason: "POLL_ENQUEUE" | "TERMINAL" | "SOURCE",
+	error = reason === "POLL_ENQUEUE"
+		? POLL_HANDOFF_ERROR
+		: TERMINAL_HANDOFF_ERROR,
+) {
+	return prisma.$transaction(async (tx) => {
+		const { count } = await tx.encodingJob.updateMany({
+			where: {
+				id,
+				status: "QUEUED",
+				queueGeneration: 0,
+				watchHandoff: null,
+				attemptClaimedAt: null,
+			},
+			data: { status: "ERROR", error, watchHandoff: null },
+		});
+		if (!count) {
+			const existing = await tx.encodingJob.findUnique({
+				where: { id },
+				select: { id: true },
+			});
+			return existing ? ("retained" as const) : undefined;
+		}
+		const receipt = await tx.watchedObject.updateMany({
+			where: {
+				id: objectId,
+				encodingJobId: id,
+				state: "SUBMITTED",
+				...(reason === "POLL_ENQUEUE"
+					? { watchRule: { is: { triggerMode: "POLL" as const } } }
+					: {}),
+			},
+			data: { state: "ERROR", error },
+		});
+		if (receipt.count !== 1)
+			throw new Error("Watch job no longer has its reservation");
+		return "failed" as const;
+	});
 }
 
 export async function createWatchEncodingJob(
 	prisma: AppPrismaClient,
 	data: Prisma.EncodingJobUncheckedCreateInput,
-	eventObjectId?: string,
+	objectId: string,
+	mode: "POLL" | "EVENT",
+	watchOutputPrefix: string,
 ) {
 	const args = { data, select: { id: true } } as const;
-	if (!eventObjectId) return prisma.encodingJob.create(args);
-	return prisma.$transaction(async (tx) => {
-		// Reserve capacity, create and link atomically. A process death
-		// before commit leaves the verified receipt STABLE for recovery.
-		const [rule] = await tx.$queryRaw<
-			{ id: string; maxConcurrentJobs: number; objectKey: string }[]
-		>`
+	return prisma.$transaction(
+		async (tx) => {
+			if (mode === "POLL") {
+				// A polling reservation precedes plan instantiation. Serialize the
+				// rendered path with event jobs, retries and measurements at link
+				// time, after rendering and before creating or enqueuing a job.
+				const [rule] = await tx.$queryRaw<{ id: string }[]>`
+				SELECT rule.id FROM "WatchRule" AS rule
+				JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
+					AND object."organizationId" = rule."organizationId"
+				WHERE object.id = ${objectId}::uuid AND object.state = 'SUBMITTED'
+					AND object."encodingJobId" IS NULL AND rule."triggerMode" = 'POLL'
+				FOR UPDATE OF rule`;
+				if (!rule) throw new DeferredWatchAdmission();
+				if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
+					throw new WatchOutputCollision();
+				// The claim already consumes capacity. If the reaper won or this
+				// reservation was consumed, roll back creation before reaching Redis.
+				const job = await tx.encodingJob.create(args);
+				const { count } = await tx.watchedObject.updateMany({
+					where: {
+						id: objectId,
+						state: "SUBMITTED",
+						encodingJobId: null,
+						watchRule: { is: { triggerMode: "POLL" } },
+					},
+					data: { encodingJobId: job.id, watchOutputPrefix },
+				});
+				if (count !== 1) throw new DeferredWatchAdmission();
+				return job;
+			}
+			// Reserve capacity, create and link atomically. A process death
+			// before commit leaves the verified receipt STABLE for recovery.
+			const [rule] = await tx.$queryRaw<
+				{ id: string; maxConcurrentJobs: number; objectKey: string }[]
+			>`
 			SELECT rule.id, rule."maxConcurrentJobs", object."objectKey"
 			FROM "WatchRule" AS rule
 			JOIN "WatchedObject" AS object ON object."watchRuleId" = rule.id
 				AND object."organizationId" = rule."organizationId"
-			WHERE object.id = ${eventObjectId}::uuid AND object.state = 'STABLE'
+			WHERE object.id = ${objectId}::uuid AND object.state = 'STABLE'
 				AND object."encodingJobId" IS NULL
-				AND rule."triggerMode" = 'AWS_S3_EVENT' AND rule."eventEnabled"
+				AND rule."triggerMode" <> 'POLL' AND rule."eventEnabled"
 			FOR UPDATE OF rule`;
-		if (!rule) throw new DeferredWatchEventAdmission();
-		const active = activeReservations(rule.id);
-		const inFlight = await tx.watchedObject.findMany({
-			where: active,
-			select: { objectKey: true },
-		});
-		if (
-			inFlight.length >= rule.maxConcurrentJobs ||
-			inFlight.some(({ objectKey }) => objectKey === rule.objectKey)
-		) {
-			throw new DeferredWatchEventAdmission();
-		}
-		const job = await tx.encodingJob.create(args);
-		const { count } = await tx.watchedObject.updateMany({
-			where: {
-				id: eventObjectId,
-				state: "STABLE",
-				encodingJobId: null,
-			},
-			data: { state: "SUBMITTED", encodingJobId: job.id },
-		});
-		if (count !== 1) throw new DeferredWatchEventAdmission();
-		return job;
-	});
+			if (!rule) throw new DeferredWatchAdmission();
+			const active = activeReservations(rule.id);
+			const inFlight = await tx.watchedObject.findMany({
+				where: active,
+				select: { objectKey: true },
+			});
+			if (
+				inFlight.length >= rule.maxConcurrentJobs ||
+				inFlight.some(({ objectKey }) => objectKey === rule.objectKey) ||
+				(await tx.watchedObject.findFirst({
+					where: {
+						watchRuleId: rule.id,
+						objectKey: rule.objectKey,
+						...watchMeasurementReservation,
+					},
+					select: { id: true },
+				}))
+			) {
+				throw new DeferredWatchAdmission();
+			}
+			if (await watchOutputConflict(tx, objectId, watchOutputPrefix))
+				throw new WatchOutputCollision();
+			const job = await tx.encodingJob.create(args);
+			const { count } = await tx.watchedObject.updateMany({
+				where: {
+					id: objectId,
+					state: "STABLE",
+					encodingJobId: null,
+				},
+				data: { state: "SUBMITTED", encodingJobId: job.id, watchOutputPrefix },
+			});
+			if (count !== 1) throw new DeferredWatchAdmission();
+			return job;
+		},
+		{ isolationLevel: "ReadCommitted" },
+	);
 }
 
 /**
@@ -188,11 +373,24 @@ export async function claimStableWatchObjects(
 			FOR UPDATE`;
 			if (!rule) return [];
 			const active = activeReservations(ruleId);
-			const inFlight = await tx.watchedObject.count({ where: active });
-			const budget = Math.max(0, rule.maxConcurrentJobs - inFlight);
+			const inFlight = await tx.watchedObject.findMany({
+				where: active,
+				select: { objectKey: true },
+				take: rule.maxConcurrentJobs,
+			});
+			const budget = Math.max(0, rule.maxConcurrentJobs - inFlight.length);
 			if (budget === 0) return [];
+			const measuring = await measuringKeys(tx, ruleId);
 			const stable = await tx.watchedObject.findMany({
-				where: { watchRuleId: ruleId, state: "STABLE" },
+				// Exclude occupied keys before limiting so an upload waiting on
+				// manifest delivery cannot starve unrelated keys behind it.
+				where: {
+					watchRuleId: ruleId,
+					state: "STABLE",
+					objectKey: {
+						notIn: [...inFlight, ...measuring].map((row) => row.objectKey),
+					},
+				},
 				orderBy: WATCH_OBJECT_ORDER,
 				take: budget,
 				select: { id: true, objectKey: true },
@@ -206,12 +404,6 @@ export async function claimStableWatchObjects(
 					});
 					continue;
 				}
-				// A re-upload of the same key waits for the earlier reservation.
-				const sameKey = await tx.watchedObject.findFirst({
-					where: { ...active, objectKey: object.objectKey },
-					select: { id: true },
-				});
-				if (sameKey) continue;
 				const { count } = await tx.watchedObject.updateMany({
 					where: { id: object.id, state: "STABLE" },
 					data: { state: "SUBMITTED" },
@@ -226,15 +418,13 @@ export async function claimStableWatchObjects(
 
 export function createWatchSweep(deps: WatchSweepDeps) {
 	/** List + upsert + stability advance for ONE rule. */
-	async function scan(rule: {
-		id: string;
-		credentialId: string;
-		bucket: string;
-		prefix: string;
-		extensions: string[];
-		stabilityChecks: number;
-		scanCursor: string | null;
-	}): Promise<{ seen: number; nextCursor: string | null }> {
+	async function scan(
+		rule: WatchRuleWithTemplate,
+	): Promise<{ seen: number; nextCursor: string | null }> {
+		if (rule.credential.provider === "AZURE_BLOB" && !rule.azureAccountName)
+			throw new WatchStorageConfigurationError(
+				"Azure watch rule has no bound account",
+			);
 		let cursor = rule.scanCursor ?? undefined;
 		let seen = 0;
 		for (let page = 0; page < MAX_PAGES_PER_SWEEP; page++) {
@@ -243,6 +433,14 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					credentialId: rule.credentialId,
 					bucket: rule.bucket,
 					prefix: rule.prefix,
+					...(rule.azureAccountName
+						? {
+								source: {
+									provider: "AZURE_BLOB",
+									accountName: rule.azureAccountName,
+								} as const,
+							}
+						: {}),
 				},
 				cursor,
 			);
@@ -314,51 +512,36 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		return { seen, nextCursor: cursor ?? null };
 	}
 
-	async function nextS3EventObject(rule: WatchRuleWithTemplate) {
+	async function nextEventObject(
+		rule: WatchRuleWithTemplate,
+		deferredKeys: string[],
+	) {
 		const active = await deps.prisma.watchedObject.findMany({
 			where: activeReservations(rule.id),
 			select: { objectKey: true },
 		});
 		if (active.length >= rule.maxConcurrentJobs) return null;
+		const measuring = await measuringKeys(deps.prisma, rule.id);
+		const reserved = [...active, ...measuring].map(
+			({ objectKey }) => objectKey,
+		);
 		return await deps.prisma.watchedObject.findFirst({
 			where: {
 				watchRuleId: rule.id,
 				state: "STABLE",
 				// A blocked upload of one key must not hide other eligible keys.
-				objectKey: { notIn: active.map(({ objectKey }) => objectKey) },
+				encodingJobId: null,
+				objectKey: { notIn: [...reserved, ...deferredKeys] },
 			},
-			orderBy: WATCH_OBJECT_ORDER,
-			select: { id: true, objectKey: true, size: true, s3Event: true },
-		});
-	}
-
-	async function verifyEventCandidate(
-		rule: WatchRuleWithTemplate,
-		candidate: {
-			objectKey: string;
-			size: bigint | null;
-			s3Event: Prisma.JsonValue;
-		},
-	) {
-		const extension = watchObjectExtension(candidate.objectKey);
-		if (
-			!candidate.objectKey.startsWith(rule.prefix) ||
-			candidate.objectKey.endsWith("/") ||
-			(rule.extensions.length > 0 && !rule.extensions.includes(extension))
-		) {
-			return {
-				state: "SKIPPED" as const,
-				reason: "S3 object is outside this watch rule.",
-			};
-		}
-		return await verifyS3WatchObject(candidate, async () => {
-			if (!deps.headObject)
-				throw new WatchStorageConfigurationError("S3 HEAD unavailable");
-			return await deps.headObject({
-				credentialId: rule.credentialId,
-				bucket: rule.bucket,
-				key: candidate.objectKey,
-			});
+			// Revisit older untouched receipts first, across workers and restarts.
+			orderBy: [{ updatedAt: "asc" }, ...WATCH_OBJECT_ORDER],
+			select: {
+				id: true,
+				objectKey: true,
+				size: true,
+				s3Event: true,
+				updatedAt: true,
+			},
 		});
 	}
 
@@ -371,23 +554,85 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		const { count } = await deps.prisma.watchedObject.updateMany({
 			where: {
 				id: object.id,
-				state: rule.triggerMode === "AWS_S3_EVENT" ? "STABLE" : "SUBMITTED",
+				state: rule.triggerMode !== "POLL" ? "STABLE" : "SUBMITTED",
 				encodingJobId: null,
 			},
 			data: { state: failure.state, error },
 		});
 		if (count !== 1 || failure.state !== "ERROR") return 0;
-		await deps.emitEvent?.({
-			kind: "WATCH_ERROR",
-			watchFolderId: rule.id,
-			objectPath: object.objectKey,
-			error,
-			path: "/settings/watch-folders",
-		});
+		await notifyWatchError(rule.id, object.objectKey, error);
 		return 1;
 	}
 
-	async function handoffEventJob(
+	async function notifyWatchError(
+		watchFolderId: string,
+		objectPath: string,
+		error: string,
+	) {
+		await deps.emitEvent?.({
+			kind: "WATCH_ERROR",
+			watchFolderId,
+			objectPath,
+			error,
+			path: "/settings/watch-folders",
+		});
+	}
+
+	async function notifyPollSubmission(
+		watchFolderId: string,
+		objectPath: string,
+		jobId: string,
+	) {
+		await deps.emitEvent?.({
+			kind: "WATCH_SUBMITTED",
+			watchFolderId,
+			objectPath,
+			jobId,
+			path: `/vod/jobs/${jobId}`,
+		});
+	}
+
+	async function prepareHandoff(
+		ruleId: string,
+		objectId: string,
+		objectKey: string,
+		jobId: string,
+		verifySource = true,
+	): Promise<"READY" | "OWNED" | "FAILED"> {
+		const state = await deps.watchQueueState?.(jobId, 0);
+		if (state === "ACTIVE") return "OWNED";
+		const terminal = state === "TERMINAL";
+		// Never dispatch an unversioned path using a stale receipt. A
+		// transient read throws and leaves the linked QUEUED attempt intact.
+		const failure = terminal
+			? TERMINAL_HANDOFF_ERROR
+			: verifySource
+				? await verifyLinkedWatchSource(
+						deps.prisma,
+						jobId,
+						0,
+						deps.headObject,
+						objectId,
+					)
+				: null;
+		if (failure) {
+			const result = await failUnclaimedHandoff(
+				deps.prisma,
+				jobId,
+				objectId,
+				terminal ? "TERMINAL" : "SOURCE",
+				failure,
+			);
+			if (result === "failed") {
+				await notifyWatchError(ruleId, objectKey, failure);
+				return "FAILED";
+			}
+			return "OWNED";
+		}
+		return "READY";
+	}
+
+	async function handoffLinkedJob(
 		ruleId: string,
 		objectKey: string,
 		jobId: string,
@@ -405,7 +650,21 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			undefined,
 			{ requireEnqueue: true },
 		);
-		await deps.enqueueEventJob?.(jobId);
+		// The consumer, a cancellation or /retry may have advanced the
+		// attempt while the notification was in flight. Never recover a
+		// later generation using the original BullMQ ID.
+		if (
+			deps.enqueueEventJob &&
+			(await deps.prisma.watchedObject.findFirst({
+				where: {
+					watchRuleId: ruleId,
+					encodingJobId: jobId,
+					...LINKED_QUEUED_WATCH_OBJECT,
+				},
+				select: { id: true },
+			}))
+		)
+			await deps.enqueueEventJob(jobId);
 	}
 
 	async function submitStable(
@@ -413,12 +672,25 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 	): Promise<{ submitted: number; errors: number }> {
 		let submitted = 0;
 		let errors = 0;
-		const eventMode = rule.triggerMode === "AWS_S3_EVENT";
-		const templateIssues = eventMode
-			? watchSelfIntersectionIssues(rule.preset.body, rule)
-			: [];
-		for (let attempt = 0; attempt < rule.maxConcurrentJobs; attempt++) {
-			const candidate = eventMode ? await nextS3EventObject(rule) : null;
+		const eventMode = rule.triggerMode !== "POLL";
+		const azureOutputAccounts = await watchAzureOutputAccounts(
+			deps.prisma,
+			rule.preset.body,
+		);
+		const templateIssues = watchSelfIntersectionIssues(rule.preset.body, {
+			...rule,
+			azureOutputAccounts,
+		});
+		const deferredKeys: string[] = [];
+		let firstFailure: unknown;
+		for (
+			let attempt = 0;
+			attempt < rule.maxConcurrentJobs + deferredKeys.length;
+			attempt++
+		) {
+			const candidate = eventMode
+				? await nextEventObject(rule, deferredKeys)
+				: null;
 			const object = eventMode
 				? candidate
 				: (await claimStableWatchObjects(deps.prisma, rule.id))[0];
@@ -429,15 +701,6 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					reason: RESERVED_EDITING_OUTPUT_REASON,
 				});
 				continue;
-			}
-			if (candidate && templateIssues.length === 0) {
-				// HEAD does not reserve capacity. Leave transient failures in the
-				// durable STABLE inbox so the wake pump can retry them.
-				const verification = await verifyEventCandidate(rule, candidate);
-				if (verification) {
-					errors += await finishUnsubmittedObject(rule, object, verification);
-					continue;
-				}
 			}
 			const instantiated = instantiateWatchPlan({
 				presetBody: rule.preset.body,
@@ -450,6 +713,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					outputPrefixTemplate: rule.outputPrefixTemplate,
 					labels: rule.labels,
 					credentialProvider: rule.credential.provider,
+					azureAccountName: rule.azureAccountName,
+					azureOutputAccounts,
 				},
 				now: deps.now(),
 				uuid: deps.uuid(),
@@ -462,14 +727,59 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				});
 				continue;
 			}
+			if (candidate) {
+				// HEAD does not reserve capacity. Leave transient failures in the
+				// durable STABLE inbox so the wake pump can retry them.
+				let verification: Awaited<ReturnType<typeof verifyEventCandidate>>;
+				try {
+					verification = await verifyEventCandidate(
+						rule,
+						candidate,
+						deps.headObject,
+					);
+				} catch (error) {
+					// Verification has not reserved a slot. Rotate only the
+					// exact unclaimed receipt we read. Another worker may have
+					// admitted it while the provider request was outstanding.
+					await deps.prisma.watchedObject.updateMany({
+						where: {
+							id: candidate.id,
+							watchRuleId: rule.id,
+							state: "STABLE",
+							encodingJobId: null,
+							updatedAt: candidate.updatedAt,
+						},
+						data: {
+							updatedAt: new Date(
+								Math.max(
+									candidate.updatedAt.getTime() + 1,
+									deps.now().getTime(),
+								),
+							),
+						},
+					});
+					if (!deferredKeys.length) firstFailure = error;
+					deferredKeys.push(candidate.objectKey);
+					if (deferredKeys.length >= MAX_DEFERRED_EVENT_KEYS) break;
+					continue;
+				}
+				if (verification) {
+					errors += await finishUnsubmittedObject(rule, object, verification);
+					continue;
+				}
+			}
 			try {
 				const provenance = {
 					presetId: rule.presetId,
 					presetRevision: rule.preset.revision,
 				};
-				const outcome = eventMode
-					? await deps.submitPlan(instantiated.plan, provenance, object.id)
-					: await deps.submitPlan(instantiated.plan, provenance);
+				const outcome = await deps.submitPlan(
+					instantiated.plan,
+					provenance,
+					object.id,
+					eventMode ? "EVENT" : "POLL",
+					instantiated.outputPrefix,
+				);
 				if (!outcome.ok) {
 					// Keep actionable validation diagnostics within the notification
 					// payload budget shared by watch errors.
@@ -486,63 +796,123 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					});
 					continue;
 				}
+				if (deps.enqueueEventJob) {
+					const handoff = await prepareHandoff(
+						rule.id,
+						object.id,
+						object.objectKey,
+						outcome.id,
+						!eventMode,
+					);
+					if (handoff === "FAILED") {
+						errors++;
+						continue;
+					}
+					if (handoff === "OWNED") continue;
+				}
 				if (eventMode) {
-					await handoffEventJob(rule.id, object.objectKey, outcome.id);
+					await handoffLinkedJob(rule.id, object.objectKey, outcome.id);
 				} else {
-					await deps.prisma.watchedObject.updateMany({
-						where: { id: object.id },
-						data: { encodingJobId: outcome.id },
-					});
-					await deps.emitEvent?.({
-						kind: "WATCH_SUBMITTED",
-						watchFolderId: rule.id,
-						objectPath: object.objectKey,
-						jobId: outcome.id,
-						path: `/vod/jobs/${outcome.id}`,
-					});
+					if (deps.enqueueEventJob) {
+						const current = await deps.prisma.watchedObject.findFirst({
+							where: {
+								id: object.id,
+								encodingJobId: outcome.id,
+								...LINKED_QUEUED_WATCH_OBJECT,
+							},
+							select: { id: true },
+						});
+						if (!current) continue;
+						try {
+							await deps.enqueueEventJob(outcome.id);
+						} catch (error) {
+							if (
+								(await markWatchEnqueueFailed(
+									deps.prisma,
+									outcome.id,
+									object.id,
+								)) !== "retained"
+							)
+								throw error;
+						}
+					}
+					await notifyPollSubmission(rule.id, object.objectKey, outcome.id);
 				}
 				submitted += 1;
 			} catch (err) {
-				if (err instanceof DeferredWatchEventAdmission) break;
+				if (err instanceof DeferredWatchAdmission) break;
+				if (err instanceof WatchOutputCollision) {
+					errors += await finishUnsubmittedObject(rule, object, {
+						state: "ERROR",
+						reason: err.message,
+					});
+					continue;
+				}
 				// Event errors leave either a STABLE receipt or a linked QUEUED
 				// job. Retry from that committed state without changing it here.
 				if (eventMode) throw err;
+				if (
+					err instanceof ConfirmedPollEnqueueFailure &&
+					err.objectId === object.id
+				) {
+					await notifyWatchError(rule.id, object.objectKey, err.message);
+					errors++;
+					continue;
+				}
+				// A POLL failure is safe to release only before commit. This
+				// conditional write cannot release a linked job, even when the
+				// database lost its COMMIT or rollback acknowledgement.
 				const recorded = await finishUnsubmittedObject(rule, object, {
 					state: "ERROR",
 					reason: err instanceof Error ? err.message : String(err),
 				});
-				if (recorded === 0) throw err;
+				if (!recorded) throw err;
 				errors += recorded;
 			}
 		}
+		// Keep the wake pump's failure signal even if a different key succeeded.
+		if (deferredKeys.length) throw firstFailure;
 		return { submitted, errors };
 	}
 
 	async function processEventRule(ruleId: string) {
 		const rule = await deps.prisma.watchRule.findFirst({
-			where: { id: ruleId, triggerMode: "AWS_S3_EVENT" },
+			where: { id: ruleId, triggerMode: { not: "POLL" } },
 			include: WATCH_RULE_INCLUDE,
 		});
 		if (!rule) return;
+		const interrupted: unknown[] = [];
 		if (deps.enqueueEventJob) {
 			const pendingJobs = await deps.prisma.watchedObject.findMany({
 				where: { watchRuleId: ruleId, ...LINKED_QUEUED_WATCH_OBJECT },
-				select: { encodingJobId: true, objectKey: true },
+				select: { id: true, encodingJobId: true, objectKey: true },
 			});
-			// jobId is stable, so recovering a handoff that already reached
-			// Redis is a no-op. QUEUED rows are retained before the first add.
-			for (const { encodingJobId, objectKey } of pendingJobs) {
-				if (encodingJobId)
-					await handoffEventJob(ruleId, objectKey, encodingJobId);
+			for (const { id, encodingJobId, objectKey } of pendingJobs) {
+				if (!encodingJobId) continue;
+				try {
+					if (
+						(await prepareHandoff(ruleId, id, objectKey, encodingJobId)) !==
+						"READY"
+					)
+						continue;
+				} catch (error) {
+					// The linked job keeps its reservation. Its source check
+					// must not strand unrelated keys in other available slots.
+					interrupted.push(error);
+					continue;
+				}
+				await handoffLinkedJob(ruleId, objectKey, encodingJobId);
 			}
 		}
-		if (rule.eventEnabled) return submitStable(rule);
+		const result = rule.eventEnabled ? await submitStable(rule) : undefined;
+		if (interrupted.length) throw interrupted[0];
+		return result;
 	}
 
 	async function recoverEventRules() {
 		const rules = await deps.prisma.watchRule.findMany({
 			where: {
-				triggerMode: "AWS_S3_EVENT",
+				triggerMode: { not: "POLL" },
 				OR: [
 					{ eventEnabled: true, objects: { some: { state: "STABLE" } } },
 					{ objects: { some: LINKED_QUEUED_WATCH_OBJECT } },
@@ -562,6 +932,141 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			throw new AggregateError(failures, "Watch event recovery failed");
 	}
 
+	// A producer can die after committing the link. Even event jobs can
+	// fail in Redis before the consumer reaches the database, with no new
+	// notification. Reconcile both modes even when new uploads are disabled.
+	async function recoverWatchHandoffs(now: Date) {
+		if (!deps.enqueueEventJob || !deps.watchQueueState) return 0;
+		const eligible = LINKED_QUEUED_WATCH_OBJECT;
+		const cutoff = new Date(now.getTime() - HANDOFF_RETRY_MS);
+		const deadline = performance.now() + HANDOFF_RETRY_MS;
+		const pending = await deps.prisma.watchedObject.findMany({
+			where: {
+				OR: [eligible, interruptedWatchHandoff(now, !!deps.stopRemoteDeps)],
+				updatedAt: { lte: cutoff },
+			},
+			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+			take: HANDOFF_BATCH,
+			select: {
+				id: true,
+				updatedAt: true,
+				watchRuleId: true,
+				watchRule: { select: { triggerMode: true } },
+				state: true,
+				encodingJob: { select: handoffSnapshot },
+				objectKey: true,
+				encodingJobId: true,
+			},
+		});
+		let errors = 0;
+		for (const {
+			id,
+			updatedAt,
+			watchRuleId,
+			watchRule,
+			state,
+			encodingJob,
+			objectKey,
+			encodingJobId,
+		} of pending) {
+			// A slow storage provider cannot consume an entire backlog's
+			// worth of HEAD timeouts in one tenant tick. Claimed rows rotate.
+			if (performance.now() >= deadline) break;
+			if (
+				!encodingJobId ||
+				!encodingJob ||
+				(state !== "ERROR" && state !== "SUBMITTED")
+			)
+				continue;
+			try {
+				// Advance even ordinary backlog so an old queue entry cannot
+				// starve later jobs. Recheck the same generation before any write.
+				const initial =
+					encodingJob.status === "QUEUED" &&
+					encodingJob.queueGeneration === 0 &&
+					!encodingJob.attemptClaimedAt;
+				const { count } = await deps.prisma.watchedObject.updateMany({
+					where: {
+						id,
+						updatedAt,
+						state,
+						encodingJobId,
+						encodingJob: {
+							is: {
+								watchContinuationId: null,
+								remoteStopRequestedAt: null,
+								fileQcPublicationPhase: null,
+								...encodingJob,
+							},
+						},
+					},
+					data: { updatedAt: now },
+				});
+				if (count !== 1) continue;
+				if (!initial) {
+					const failure = await recoverInterruptedHandoff(
+						deps.prisma,
+						{ id, state, watchRuleId, encodingJobId, updatedAt: now },
+						encodingJob,
+						cutoff,
+						deps.watchQueueState,
+					);
+					if (failure) {
+						errors++;
+						if (encodingJob.status === "RUNNING" && deps.stopRemoteDeps) {
+							// Only the owner of the committed ERROR may reconcile remote
+							// resources. A concurrent retry competes with STOP on that row.
+							try {
+								await stopRemoteEncodingsFor(
+									deps.stopRemoteDeps(),
+									encodingJobId,
+									{
+										unattendedOnly: true,
+										queueGeneration: encodingJob.queueGeneration,
+									},
+								);
+							} catch {
+								// The periodic orphan cleanup can revisit ERROR attempts.
+								console.error(
+									"[watch] Could not check the interrupted encoding. Remote cleanup is pending.",
+								);
+							}
+						}
+						await notifyWatchError(watchRuleId, objectKey, failure);
+					}
+					continue;
+				}
+				const ready = await prepareHandoff(
+					watchRuleId,
+					id,
+					objectKey,
+					encodingJobId,
+				);
+				if (ready !== "READY") {
+					if (ready === "FAILED") errors++;
+					continue;
+				}
+				// The consumer or a manual retry may have acted during the
+				// Redis read. Only this same still-unclaimed attempt can replay.
+				const pendingAttempt = await deps.prisma.watchedObject.findFirst({
+					where: { ...eligible, id, encodingJobId, updatedAt: now },
+					select: { id: true },
+				});
+				if (!pendingAttempt) continue;
+				if (watchRule.triggerMode === "POLL") {
+					await deps.enqueueEventJob(encodingJobId);
+					await notifyPollSubmission(watchRuleId, objectKey, encodingJobId);
+				} else {
+					await handoffLinkedJob(watchRuleId, objectKey, encodingJobId);
+				}
+			} catch {
+				// Leave the link intact and continue with independent receipts.
+				errors++;
+			}
+		}
+		return errors;
+	}
+
 	async function runOnce(): Promise<WatchSweepStats> {
 		const stats: WatchSweepStats = {
 			rulesSwept: 0,
@@ -570,6 +1075,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			errors: 0,
 		};
 		const now = deps.now();
+		stats.errors += await recoverWatchHandoffs(now);
 		// review-87b I-2 reaper: lost claims (worker died between claim and
 		// submit) surface as ERROR after LOST_CLAIM_REAP_MS. Global — a rule
 		// disabled after the crash must still surface its stranded row. The
@@ -593,13 +1099,11 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			});
 			if (count === 1) {
 				stats.errors += 1;
-				await deps.emitEvent?.({
-					kind: "WATCH_ERROR",
-					watchFolderId: lost.watchRuleId,
-					objectPath: lost.objectKey,
-					error: "claimed but never submitted (lost claim reaped)",
-					path: "/settings/watch-folders",
-				});
+				await notifyWatchError(
+					lost.watchRuleId,
+					lost.objectKey,
+					"claimed but never submitted (lost claim reaped)",
+				);
 			}
 		}
 		const rules = await deps.prisma.watchRule.findMany({

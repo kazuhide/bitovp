@@ -1,6 +1,7 @@
 import {
 	type FilenameTokens,
 	filenamePartsLanguage,
+	type OutputFilenamePattern,
 } from "../live/filename-language";
 import {
 	referencedObjectKey,
@@ -21,22 +22,68 @@ export type OutputFile = { destination: Destination; filename: string };
 type PlannedOutputFile = OutputFile & { owner: string; path: string };
 
 /** Output keys and names are aliases, not separate storage namespaces. */
-function storageIdentity(output: PlanOutput): string {
+export function storageIdentity(
+	output: PlanOutput,
+	outputs?: readonly PlanOutput[],
+): string {
 	// These services have globally unique bucket names, independent of login.
 	if (output.kind === "S3" || output.kind === "S3_ROLE_BASED")
 		return JSON.stringify(["S3", output.bucket]);
 	if (output.kind === "GCS" || output.kind === "GCS_SERVICE_ACCOUNT")
 		return JSON.stringify(["GCS", output.bucket]);
+	if (output.kind === "AZURE") {
+		// The account owns the container. Two credentials for that account
+		// address the same objects, and a partial pin still binds every use
+		// of the same credential in a legacy plan.
+		const pinned = outputs?.find(
+			(candidate) =>
+				candidate.kind === "AZURE" &&
+				candidate.credentialId === output.credentialId &&
+				candidate.container === output.container &&
+				candidate.expectedAccountName,
+		);
+		const account =
+			pinned?.kind === "AZURE"
+				? pinned.expectedAccountName
+				: output.expectedAccountName;
+		return JSON.stringify([
+			"AZURE",
+			account ?? output.credentialId,
+			output.container,
+		]);
+	}
 	// Other account or host identities resolve from their vault reference.
 	return JSON.stringify([
 		output.kind,
 		output.credentialId,
-		"bucket" in output
-			? output.bucket
-			: "container" in output
-				? output.container
-				: "",
+		"bucket" in output ? output.bucket : "",
 	]);
+}
+
+/** Use physical names where two different credentials may reach one object.
+ * A watch rule has resolved accounts before they are pinned on the plan. */
+export function outputsMayShareStorage(
+	left: PlanOutput,
+	right: PlanOutput,
+	azureAccounts?: ReadonlyMap<string, string>,
+): boolean {
+	if (left.kind === "AZURE" && right.kind === "AZURE") {
+		const a = left.expectedAccountName ?? azureAccounts?.get(left.credentialId);
+		const b =
+			right.expectedAccountName ?? azureAccounts?.get(right.credentialId);
+		return (
+			left.container === right.container &&
+			(left.credentialId === right.credentialId || !a || !b || a === b)
+		);
+	}
+	// A generic endpoint can alias a native bucket. Its host is held in the vault.
+	if (
+		(left.kind === "GENERIC_S3" || right.kind === "GENERIC_S3") &&
+		"bucket" in left &&
+		"bucket" in right
+	)
+		return left.bucket === right.bucket;
+	return storageIdentity(left) === storageIdentity(right);
 }
 
 export function outputFilePath(base: string, filename: string): string {
@@ -65,7 +112,8 @@ export function outputStorageKeys(
 	return new Set(
 		outputStorageTargets(plan, outputKey).map(
 			(output) =>
-				resolvedStorageKeys?.get(output.key) ?? storageIdentity(output),
+				resolvedStorageKeys?.get(output.key) ??
+				storageIdentity(output, plan.outputs),
 		),
 	);
 }
@@ -107,7 +155,7 @@ type OutputObjectTarget = { storage: string; policy: StoragePathPolicy };
 function outputObjectTargets(plan: OutputPlan, outputKey: string) {
 	return outputStorageTargets(plan, outputKey).flatMap<OutputObjectTarget>(
 		(output) => {
-			const storage = storageIdentity(output);
+			const storage = storageIdentity(output, plan.outputs);
 			if (output.kind !== "AKAMAI_NETSTORAGE")
 				return [
 					{ storage, policy: output.kind === "SFTP" ? "SFTP" : "LITERAL" },
@@ -128,9 +176,55 @@ function outputObjectTargets(plan: OutputPlan, outputKey: string) {
 	);
 }
 
-function literalOutputPath(folder: string, filename: string): string {
+// Azure accepts a leading root separator on output directories. Keep all
+// other empty components. Use the same spelling for fixed keys and templates.
+function azureBlobDirectory(folder: string) {
+	return folder.replace(/^\//u, "");
+}
+
+export function literalOutputPath(
+	directory: string,
+	filename: string,
+	azure = false,
+): string {
+	const folder = azure ? azureBlobDirectory(directory) : directory;
 	const separator = folder && !folder.endsWith("/") ? "/" : "";
 	return `${folder}${separator}${filename}`;
+}
+
+function outputParts(
+	folder: string,
+	filename: string,
+	tokens: FilenameTokens,
+	perTitleDirectoryTokens = false,
+) {
+	const folderParts = folder ? folder.replace(/\/$/u, "").split("/") : [];
+	return [
+		...folderParts.map((value) => ({
+			value,
+			perTitleDirectoryTokens,
+			policyTokens: false,
+			randomTokens: false,
+		})),
+		...filename.split("/").map((value) => ({ value, ...tokens })),
+	];
+}
+
+/** Azure blob keys preserve empty path components. Only template folders
+ * expand Per-Title fields, even when a literal watch prefix resembles one. */
+export function azureBlobPattern(
+	folder: string,
+	filename: string,
+	tokens: FilenameTokens,
+	perTitleTemplate?: string,
+): OutputFilenamePattern {
+	const parts = outputParts(
+		azureBlobDirectory(folder),
+		filename,
+		tokens,
+		perTitleTemplate !== undefined,
+	);
+	return { parts, language: filenamePartsLanguage(parts), perTitleTemplate };
 }
 
 /** A writer's naming policy expands anywhere in the filename, including subfolders. */
@@ -140,17 +234,7 @@ export function outputStorageFilenameLanguages(
 	filename: string,
 	tokens: FilenameTokens,
 ) {
-	const folderParts = destination.path
-		? destination.path.replace(/\/$/u, "").split("/")
-		: [];
-	const parts = [
-		...folderParts.map((value) => ({
-			value,
-			policyTokens: false,
-			randomTokens: false,
-		})),
-		...filename.split("/").map((value) => ({ value, ...tokens })),
-	];
+	const parts = outputParts(destination.path, filename, tokens);
 	return new Map(
 		outputObjectTargets(plan, destination.outputKey).map(
 			({ storage, policy }) => [
@@ -203,17 +287,22 @@ export function hlsPlaylistStorageResolver(
 	};
 }
 
-function addresses(
+/** Keep the provider with the physical file. One muxing can write both
+ * Azure and unrelated destinations through the same delivery mirror list. */
+export function outputFileTargets(
 	plan: OutputPlan,
 	file: OutputFile,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ) {
-	return [
-		...outputStorageKeys(plan, file.destination.outputKey, resolvedStorageKeys),
-	].map((storage) => ({
-		storage,
-		path: outputFilePath(file.destination.path, file.filename),
-	}));
+	const path = outputFilePath(file.destination.path, file.filename);
+	const targets = new Map<string, PlanOutput["kind"]>();
+	for (const output of outputStorageTargets(plan, file.destination.outputKey)) {
+		const storage =
+			resolvedStorageKeys?.get(output.key) ??
+			storageIdentity(output, plan.outputs);
+		targets.set(JSON.stringify({ storage, path }), output.kind);
+	}
+	return targets;
 }
 
 /** One writer may reach a physical file through several output aliases. */
@@ -222,11 +311,7 @@ export function outputFileKeys(
 	file: OutputFile,
 	resolvedStorageKeys?: ReadonlyMap<string, string>,
 ): Set<string> {
-	return new Set(
-		addresses(plan, file, resolvedStorageKeys).map((address) =>
-			JSON.stringify(address),
-		),
-	);
+	return new Set(outputFileTargets(plan, file, resolvedStorageKeys).keys());
 }
 
 /** Select the naming policy sent for a muxing that writes segments. */

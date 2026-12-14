@@ -208,7 +208,7 @@ export type PlanValidationOptions = {
 	 */
 	demoteUnmuxedAudio?: boolean;
 	/**
-	 * Demote `PLAN_OUTPUT_FILE_COLLISION` and `PLAN_HLS_AUDIO_UNSELECTED` to
+	 * Demote non-Azure `PLAN_OUTPUT_FILE_COLLISION` and `PLAN_HLS_AUDIO_UNSELECTED` to
 	 * warnings — RE-RUN ONLY.
 	 *
 	 * Both arrived with the whole-file muxings, and both refuse a plan that was

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 type InboxWake = { organizationId: string; eventId: string };
 
 const MAX_PENDING_HINTS = 1_000;
@@ -12,6 +14,10 @@ export function createInboundWakePump(deps: {
 	recover(): Promise<void>;
 	failed(): void;
 }) {
+	// The shared pump is constructed at worker startup, outside any tenant.
+	// A full scan replaces all pending hints, so it must run in that same
+	// context even when a scoped notification scheduled the retry timer.
+	const recoverAll = AsyncLocalStorage.bind(deps.recover);
 	const pending = new Map<string, InboxWake>();
 	let needsRecovery = false;
 	let stopped = false;
@@ -24,7 +30,7 @@ export function createInboundWakePump(deps: {
 			if (needsRecovery) {
 				needsRecovery = false;
 				pending.clear();
-				await deps.recover();
+				await recoverAll();
 				continue;
 			}
 			if (pending.size === 0) return;

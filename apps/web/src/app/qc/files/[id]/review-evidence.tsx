@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import {
 	type FileQcFindingItem,
@@ -89,7 +89,8 @@ export function ReviewEvidence({
 	open: boolean;
 	toggle: () => void;
 }) {
-	const { t, locale } = useT();
+	const { t } = useT();
+	const labelsByRule = useNamespace("fileQc").studio.rule;
 	// The selected finding drives both the page and timeline. Filters, newly
 	// loaded rows and navigation from outside this strip can move it.
 	const active = rows.findIndex(({ item }) => item === selected);
@@ -174,7 +175,7 @@ export function ReviewEvidence({
 					className="mt-2 grid grid-cols-1 @[15rem]:grid-cols-2 @md:grid-cols-3 @4xl:grid-cols-6 gap-2 pb-1"
 				>
 					{rows.slice(start, end).map(({ item, from, to }, i) => {
-						const name = findingLabel(item, locale);
+						const name = findingLabel(item, labelsByRule);
 						const time = clock(from);
 						const src = bindPassiveRequestUrl(
 							`/api/file-qc/jobs/${jobId}/findings/${item.id}/thumbnail`,

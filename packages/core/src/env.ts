@@ -1,6 +1,19 @@
 import { z } from "zod";
 import { AVC_ENCODERS, resolveAvcHardware } from "./local-avc";
 
+// Invalid retention values must never shorten an existing history.
+function optionalRetentionDays(minimum = 1) {
+	return z
+		.string()
+		.regex(/^(0|[1-9][0-9]{0,4})$/)
+		.transform(Number)
+		.refine(
+			(days) => days === 0 || days >= minimum,
+			`Use 0 to disable or at least ${minimum} days`,
+		)
+		.optional();
+}
+
 /**
  * Server-side environment. Local URLs name the restricted runtime role;
  * db:runtime:prepare supplies its private password. Secrets (Bitmovin API keys, storage
@@ -120,6 +133,11 @@ const envSchema = z.object({
 	    hold CUSTOMER data (bucket, key, probed media metadata) and accumulated
 	    forever; the prune rides the heartbeat sweep. 0 disables. */
 	INSPECTION_RETENTION_DAYS: z.coerce.number().int().nonnegative().optional(),
+	ACCESS_EVENT_RETENTION_DAYS: optionalRetentionDays(),
+	AUDIT_READ_RETENTION_DAYS: optionalRetentionDays(),
+	ALERT_EVENT_RETENTION_DAYS: optionalRetentionDays(),
+	// Startup profiles expose a full year of history.
+	STARTUP_SAMPLE_RETENTION_DAYS: optionalRetentionDays(365),
 	/**
 	 * Frame subsample stride (libvmaf `n_subsample`); default unset = full
 	 * precision. When > 1, libvmaf scores every Nth frame — faster, but a sparser

@@ -29,7 +29,11 @@ import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
  * deliberately NOT limited — it is a cheap local row read, and throttling it
  * would break the dialog. Per-process, per-client-IP: a speed bump, not a quota.
  */
-const limiter = createFixedWindowLimiter({ limit: 20, windowMs: 60_000 });
+const limiter = createFixedWindowLimiter({
+	scope: "storage-inspections",
+	limit: 20,
+	windowMs: 60_000,
+});
 
 /**
  * Storage object inspection (P5 PR-5) — "what actually is this file?" for the
@@ -143,9 +147,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-	if (!limiter.check(clientKey(req))) {
-		return jsonError(429, "Too many requests");
-	}
+	const refusal = await limiter.refusal(clientKey(req));
+	if (refusal) return refusal;
 	const parsed = bodySchema.safeParse(await readJson(req));
 	if (!parsed.success) {
 		return validationError(parsed.error);

@@ -613,6 +613,17 @@ describe("VmafReport", () => {
 		).toBeDisabled();
 	});
 
+	it("retains a completed automatic report while delivery still needs it", async () => {
+		const job = detail({ requiredForQc: true });
+		apiFetch.mockResolvedValue(job);
+		wrap(<VmafReport id={job.id} />);
+		expect(
+			await screen.findByRole("button", {
+				name: /Delete VMAF report \(disabled\)/,
+			}),
+		).toBeDisabled();
+	});
+
 	it("confirms then DELETEs a finished report and redirects to the lab", async () => {
 		const id = "00000000-0000-4000-8000-0000000000a4";
 		apiFetch.mockResolvedValue(detail());
@@ -937,6 +948,42 @@ describe("VmafLabClient (index)", () => {
 		expect(compare).toBeEnabled();
 		await userEvent.setup().click(compare);
 		expect(routerPush).toHaveBeenCalledWith(`/qc/compare?jobs=${a},${b}`);
+	});
+
+	it("allows comparison of required reports but excludes them from bulk deletion", async () => {
+		const required = "11111111-1111-4111-8111-111111111111";
+		const other = "22222222-2222-4222-8222-222222222222";
+		apiFetch.mockImplementation(async (input: string) =>
+			String(input).endsWith("/bulk-delete")
+				? { deleted: [other], skipped: [] }
+				: page([
+						listItem({ id: required, requiredForQc: true }),
+						listItem({ id: other }),
+					]),
+		);
+		wrap(<VmafLabClient />);
+		const user = userEvent.setup();
+		await user.click(await screen.findByLabelText("Select all loaded reports"));
+		expect(
+			screen.getByRole("button", {
+				name: /Delete report 11111111 \(disabled\)/,
+			}),
+		).toBeDisabled();
+		expect(
+			screen.getByRole("button", { name: "Compare selected" }),
+		).toBeEnabled();
+		await user.click(
+			screen.getByRole("button", { name: "Delete 1 selected reports" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Delete" }));
+		await waitFor(() => {
+			const submitted = apiFetch.mock.calls.find(([url]) =>
+				String(url).endsWith("/bulk-delete"),
+			);
+			expect(JSON.parse(String((submitted?.[1] as RequestInit)?.body))).toEqual(
+				{ ids: [other] },
+			);
+		});
 	});
 
 	it("select-all picks every TERMINAL report and bulk-deletes the selection", async () => {

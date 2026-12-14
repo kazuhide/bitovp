@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTenantDispatcher } from "../tenant/dispatch";
+import { requireOrganizationId, runInOrganization } from "../tenant/scope";
 import { createInboundWakePump } from "./inbound-wake";
 
 const row = {
@@ -43,6 +45,41 @@ describe("inbound webhook wake pump", () => {
 		await pump.close();
 	});
 
+	it("recovers all tenants if the first wake failed within one tenant and another arrived during backoff", async () => {
+		vi.useFakeTimers();
+		const first = row.organizationId;
+		const second = "00000000-0000-4000-8000-000000000002";
+		const forEachOrganization = createTenantDispatcher({
+			organization: { findMany: async () => [{ id: first }, { id: second }] },
+		});
+		const recoveries: string[] = [];
+		const failed = vi.fn();
+		const pump = createInboundWakePump({
+			dispatch: async () => {
+				throw new Error("broker unavailable");
+			},
+			failed,
+			recover: () =>
+				forEachOrganization(() => {
+					recoveries.push(requireOrganizationId());
+				}),
+		});
+		try {
+			await runInOrganization(first, async () => {
+				pump.message(row);
+				await vi.advanceTimersByTimeAsync(0);
+				expect(failed).toHaveBeenCalledOnce();
+				runInOrganization(second, () =>
+					pump.message({ ...row, organizationId: second }),
+				);
+				await vi.advanceTimersByTimeAsync(1000);
+				expect(requireOrganizationId()).toBe(first);
+				expect(recoveries).toEqual([first, second]);
+			});
+		} finally {
+			await pump.close();
+		}
+	});
 	it("keeps notifications that commit while the startup recovery is still running", async () => {
 		vi.useFakeTimers();
 		const dispatch = vi.fn(async () => {});

@@ -31,3 +31,4 @@ export {
 	selectWorkOrderAisa,
 	workOrderPolicyProblems,
 } from "./policy";
+export { workOrderAttemptFingerprint } from "./receipt";

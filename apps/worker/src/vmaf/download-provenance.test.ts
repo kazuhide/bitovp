@@ -92,6 +92,46 @@ describe("defaultVmafDownload — provenance", () => {
 		expect(readFileSync(join(dir, "out.mp4"), "utf8")).toBe("hello");
 	});
 
+	it("a Watch transfer demands the checked version even if another HEAD could select a replacement", async () => {
+		const watchIdentity = { etag: '"a"', versionId: "old", size: 5 };
+		behaviour.head = async () => ({ etag: '"b"', versionId: "new", size: 5 });
+		const result = await defaultVmafDownload({
+			credential,
+			bucket: "b",
+			key: "k",
+			destPath: join(dir, "out.mp4"),
+			watchIdentity,
+		});
+		expect(calls.head).toBe(0);
+		expect(calls.get).toEqual([{ expect: watchIdentity }]);
+		expect(result).toMatchObject({
+			identity: watchIdentity,
+			sha256: HELLO_SHA256,
+			pinned: true,
+		});
+	});
+	it("a Watch transfer cannot fall back to an unconditional GET", async () => {
+		const watchIdentity = { generation: "123", size: 5 };
+		behaviour.get = async () => {
+			throw new VersionExpectationUnsupportedError(
+				"b",
+				"k",
+				watchIdentity,
+				"unsupported",
+			);
+		};
+		await expect(
+			defaultVmafDownload({
+				credential,
+				bucket: "b",
+				key: "k",
+				destPath: join(dir, "out.mp4"),
+				watchIdentity,
+			}),
+		).rejects.toThrow("unsupported");
+		expect(calls.get).toEqual([{ expect: watchIdentity }]);
+	});
+
 	it("a driver that cannot express the expectation reads unconditionally and SAYS pinned=false", async () => {
 		behaviour.head = async () => ({ etag: '"abc"', size: 5 });
 		let first = true;

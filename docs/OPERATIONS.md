@@ -42,7 +42,11 @@ the correct deployed library. Remove or update any older release-specific
 override when changing the release path. This uses Prisma 6's
 [documented engine override](https://docs.prisma.io/docs/orm/v6/reference/environment-variables-reference#prisma_query_engine_library).
 
-`/api/health` requires both SDK resolution and an actual identity database read.
+`/api/health` checks SDK resolution, the identity database and the shared
+Web rate limiter. It runs the sign-in debit script on two reserved one-second
+Redis keys. These keys never consume a user's sign-in budget. A failed
+check returns HTTP 503 with `rateLimit: "unavailable"`. Check Redis reachability
+and the Web process's command and key permissions before reopening admission.
 A database or native-engine failure returns HTTP 503 with
 `database: "unavailable"`; it does not return database connection details.
 Also verify that an unauthenticated request to `/library` redirects to `/login`
@@ -163,6 +167,208 @@ installed package targets, Worker runtime helpers, shared application
 packages, and the packaged Prisma runtime and engine. System libraries and
 external media tools use their separate installation checks. A failed smoke
 keeps admission closed until the mismatch is resolved or rollback completes.
+
+### Reopen a site after an upgrade
+
+Use these checks while automatic admission and external event delivery remain
+paused. Use existing job IDs and recordings. The checks require no encoding
+orders, paid sessions or test uploads to a production bucket.
+
+1. Confirm the migration ledger, release identities and the restored backup.
+   When upgrading across the 2026-12-13 migrations, plan one coordinated
+   window for [history indexes](#upgrade-tenant-history-indexes-on-native-linux),
+   [event rules](./DATABASE-UPGRADES.md#upgrade-cloud-watch-folder-events-on-native-linux)
+   and [batch receipts](./DATABASE-UPGRADES.md#upgrade-work-order-batches-on-native-linux).
+   A native updater result of `WAIT_DEPLOY` leaves activation pending.
+2. Check Web and Worker readiness. For Compose, use the same project and
+   ordered files as the running installation. Check `docker compose ps`, the
+   actual mount and free space at `FILE_QC_WORKDIR`, then sign in through the
+   configured management hostname. Verify a read-only page in each supported
+   language. A healthy loopback check cannot detect a missing site override.
+3. Open a known completed job. Compare its ID, outcome and QC evidence with the
+   pre-upgrade record. On an account with two organizations, switch away and
+   confirm that the previous media, playback and private data disappear.
+   Verify ordinary Live monitoring with AISA disabled.
+4. Reconcile [Work Order receipts](./VOD-WORK-ORDER.md#queue-and-resume-a-batch)
+   against accepted jobs before resuming a batch. A replayed `QUEUED` record
+   alone cannot establish delivery to Redis. Keep the original document and
+   mapping. Check pending Watch Folder events against their object versions,
+   account bindings and destinations before resuming notifications.
+   Before retrying an old job, reconcile any running encoding, then check
+   the original delivery and QC destinations. A shared Azure container
+   across credentials requires the original account in both the plan and
+   each saved output step. If the account cannot be proven, avoid reusing
+   those resources. Review the current accounts and use **Re-run as new**
+   with unused paths. For a QC mirror collision, separate the destinations
+   in the plan before submitting a new job. Re-running can incur charges.
+   For Per-Title QC, verify the output ID, stream, muxing and measured object
+   when a delivery and a QC copy use the same path in different buckets.
+   A legacy short variant name is usable only when exactly one result matches
+   and its recorded origin agrees. Review ambiguous results before release.
+   When a QC copy and a delivery share an object key, either writer may
+   have replaced the other. Selecting the delivered MP4 for a new VMAF or
+   CAMBI measurement cannot establish which rendition survived. Keep the
+   original report and choose separate destinations before encoding again.
+   Include translated analysis files when allocating paths. For example,
+   Japanese analysis for `asset.json` also writes `asset_ja.json`.
+5. For an inspected [video package](./FILE-QC-ABR.md#check-and-publish),
+   use `--check` on the original private inputs. This checks the package and
+   its database evidence. It does not establish destination access or delivery.
+   Leave optional history deletion off until the site approves the periods.
+
+Record the release, UTC times, affected job IDs, observed outcomes and any
+unverified items in the private change log. Omit environment files, object
+URLs, secrets and personal identifiers. For a mismatch, keep admission paused,
+preserve the database and queue state, and reconcile external jobs before
+[rollback](#backup-and-rollback). Reopen admission only for verified paths.
+
+### Shared Web rate limits
+
+All production Web replicas must use the same `REDIS_URL` and trusted proxy
+depth. Reserve that Redis database for one installation. Each operation has
+its own expiring budget, shared across replicas and restarts. Keys contain
+digests of client identifiers. Redis provides the clock for token refills.
+Sign-in and setup debit their failure budgets only after a failed check.
+The CPU concurrency limit and the additional account backoff remain local.
+The receiver limits each client to 1,320 heartbeat lookup attempts per
+minute before resolving the organization. Registered heartbeats use their
+own budget of 1,200 per minute. Other notifications and unknown probes
+share a separate budget of 120 per minute so a burst of valid heartbeats
+leaves room for completion events. Replicas share confirmed registration
+hints for one minute. The receiver still checks the current registration
+and signature before recording each delivery.
+
+A depleted budget returns HTTP 429. A failed Redis check returns HTTP 503.
+The Web process stops waiting after one second and allows another connection
+attempt after a one-second delay. It never replaces an unavailable shared
+budget with fresh process-local credit. Development without a configured
+Redis URL and isolated unit tests use local counters.
+
+### Periodic worker tasks
+
+Workers sharing a Redis database coordinate polling per organization for
+watch folders, library analysis, usage statistics, origin monitoring,
+inspection recovery and history cleanup. Workers check every minute whether
+the hourly operation attempt cleanup is due. Usage checks begin 30 seconds
+after startup and repeat every minute. Each account's VOD and Live statistics
+refresh independently. Completed pairs wait six hours from the start of their
+final successful request. The worker checks UTC day coverage on a competing
+writer's results. Partial results and HTTP 429 trigger retries
+after five minutes for outstanding pairs. Each statistics request has a
+20-second deadline including retries and body reads, with an 8 MiB limit
+on the decoded response.
+An exception releases the claim immediately so a later check can retry.
+After a usage reset, check the full 90-day window. A request started on the
+old cursor cannot advance its replacement. A worker rebuilding history
+starts at the oldest retained day, saves each completed window and resumes
+partial coverage on retry. A recent timestamp alone cannot show that the
+account has all 90 days.
+
+Use a separate saved connection for a different upstream organization if its
+usage must be reported separately. Changing the upstream account on an
+existing connection keeps the historical daily totals already recorded there.
+The worker rejects responses still in flight for the previous account and
+stops its pending imports. Start a new import for older dates if required.
+On the next scheduled refresh, a cursor from before the change no longer
+enforces a six-hour wait. With a cursor the worker reads from three days
+before its last recorded day through today, within the 90-day window.
+Without a cursor it rebuilds the full window.
+
+Each origin playlist request has five seconds to receive the entire body.
+
+For Watch Folders, `QUEUED`, `RUNNING` and `AWAITING_QC` all occupy a
+slot. A job waiting for QC still owns its deferred manifest delivery.
+Check the linked job before retrying or re-arming. A re-arm replaces the
+previous attempt for that upload. Deleting history can remove the evidence
+needed to authorize a retry. Keep the rule and receipt until the job has
+settled, even if the rule is disabled. If a handoff is uncertain, reconcile
+the queue and the recorded job before authorizing a new encoding.
+
+Leave the rule and upload history in place while any VOD measurement is
+pending or running, even when the encoding has finished. Deleting an
+active measurement or its parent returns HTTP 409. Keep the current
+automatic report while its job is waiting for QC, delivering or eligible
+for retry. If the delivery was interrupted, check the report and the
+output before deciding whether to retry.
+
+Ordinary VOD retries and QC overrides carry the attempt number in the
+queue ID. Generation zero is the original submission. Generation one is
+reserved for records created before this upgrade. New retries and overrides
+start at two, so a late callback from the initial submission cannot claim
+the retry. Match the queue ID with the current database record when
+investigating a failure. A generation is not a count of paid encodes.
+
+A manual Watch Folder retry or forced QC delivery increments the job's
+`queueGeneration`. While Web is handing it to Redis, `watchHandoff`
+records the requested action. The worker clears this marker when it takes
+ownership. A missing or terminal queue entry after the recovery interval
+can return an unclaimed retry to `ERROR` or an unclaimed override to
+`QC_FAILED`. Check the job, source identity, existing outputs and remote
+encoding before repeating the action. An uncertain queue read cannot
+authorize a new submission. Never clear the marker or change a generation
+by hand.
+
+An ordinary VOD or Watch Folder job advances its generation when it waits
+for automatic QC and again when a failed measurement is retried. When the
+worker resumes deferred delivery, `watchContinuationId`
+identifies the measurement that authorized it. If the worker dies, check
+the existing job and the associated measurement before attempting recovery.
+An expired lease alone cannot prove that delivery stopped. Reconcile
+published manifests and provider status before retrying a failed delivery.
+
+Before upgrading, drain ordinary VOD jobs that are publishing deferred
+manifests. An older worker may have entered `RUNNING` before it could record
+a continuation owner. If an older job has no marker and no surviving queue
+record, check the provider, outputs and worker logs before taking action.
+An expired timestamp alone cannot identify which attempt was running.
+
+If an encoding waits for automatic QC for more than five minutes without
+a report, recovery can move it to `ERROR` once its processing lease is free.
+Check the QC feature setting and the encoding history before using Retry.
+A pending VOD measurement whose queue entry is missing or terminal can
+also move to `ERROR` after the same grace period. Check the measurement
+and the resulting QC decision before retrying or overriding the gate.
+
+For a Watch Folder encoding interrupted in `RUNNING`, recovery checks both
+the expired lease and the original queue delivery. A missing or terminal
+delivery can leave the job in `ERROR` even if the provider is still running.
+Check the remote encoding and output paths first. Stop any remaining
+provider work and confirm it has stopped before retrying. Recovery does
+not submit a replacement encoding.
+
+If a storage check times out before event admission, the upload stays
+`STABLE` and moves behind other waiting keys. After two transient
+verification failures in one pass the worker leaves the remaining checks
+to the next pass. A failed wake can therefore coincide with a successful
+submission for another key. Check the individual receipts before retrying.
+A linked job keeps its existing slot while its source remains unavailable.
+
+For S3-compatible polling, retain both listing and object metadata
+permissions. When HEAD returns a whole second, verification uses a fresh
+listing for the exact key to compare its original size and millisecond
+timestamp. A missing or ambiguous match cannot authorize delivery. Preserve
+an immutable key per upload. Even exact size and timestamp matches cannot
+identify every overwrite or prevent a change after verification.
+
+A Watch Folder polling page has a 15-second deadline including connection
+setup. The storage client also receives a five-second request timeout.
+When the deadline expires, the worker discards late results, disposes of
+the client where supported and applies backoff to that rule. The S3 and
+Azure clients also receive a cancellation signal. Probe stop recovery runs
+independently for each organization so a blocked channel cannot delay
+another organization's recovery.
+
+A replica renews its claim every ten seconds while the pass runs. An idle
+claim suppresses redundant passes until the next interval. A lost worker's
+active claim expires after 30 seconds. A failed Redis admission skips that
+pass. The next scheduled pass retries it.
+
+Database claims and queue job IDs remain authoritative after failover.
+Cloud VMAF recovery runs on each host because cloud permissions can differ.
+A worker can still reconcile cloud resources and recover abandoned probes
+during a Redis outage. Host-local cleanup, hardware availability, urgent stop
+recovery and event-driven work keep their existing ownership rules. Each
+host remains responsible for its local files.
 
 ### Redis queue memory
 
@@ -436,13 +642,60 @@ receipts after a restart or reconnect. It reads the authoritative VOD state
 after a valid terminal notification. Active encodings also have a 60-second
 reconciliation deadline while all terminal hooks are registered.
 
+## History retention
+
+### Upgrade tenant history indexes on native Linux
+
+`20261213141000_tenant_history_indexes` creates four indexes.
+`20261213162500_audit_read_retention` replaces the full audit index with
+a partial index covering only eligible reads. Its SQL predicate must match the
+worker query so retained writes cannot delay every cleanup pass. When the
+running release predates this migration, the native updater returns
+`WAIT_DEPLOY` even if the SQL is already applied. Follow the
+[coordinated native schema and application cutover](./DATABASE-UPGRADES.md#add-structural-file-qc-acquisition)
+using one reviewed release. Pause native activation, close admission, drain
+work and stop writers. Verify a database backup and test restore. Budget
+disk space and time for index creation on the history tables.
+
+Use the administrative migration wrapper and verify the migration ledger.
+Advance Web and all Workers together. Confirm their release identity,
+health and queue connections before resuming updates and admission. Leave
+optional deletion disabled until the retention schedule is approved.
+For rollback, stop writers and reconcile any new work and pruned data
+before restoring the matching previous release and database backup.
+
+### Configure optional history deletion
+
+Before enabling automatic deletion, agree on retention periods, archive any
+required records and check backups. Set the same values on all worker replicas.
+A blank value or `0` disables the corresponding policy. Each option applies
+to every organization, including inactive ones. The values below are examples.
+
+| Worker variable | Days | Eligible history |
+| --- | ---: | --- |
+| `ACCESS_EVENT_RETENTION_DAYS` | 30 | Access records, including IP addresses, actors and display names |
+| `AUDIT_READ_RETENTION_DAYS` | 180 | GET and HEAD audit traffic. Writes, policy markers, playback provenance and publication receipts remain available |
+| `ALERT_EVENT_RETENTION_DAYS` | 90 | Resolved alerts, measured from resolution |
+| `STARTUP_SAMPLE_RETENTION_DAYS` | 365 | Startup samples with no outstanding cleanup error or active run. The minimum preserves the 365-day profile window |
+
+The worker checks once a minute. Each pass deletes up to 500 rows per table
+and organization, oldest first. The database clock defines the cutoff. Rows
+at the cutoff and rows locked by another writer wait for a later pass. Large
+backlogs take multiple passes. Disabling a policy stops future deletion.
+It cannot restore deleted rows or remove copies from backups.
+
 ## Heartbeat history
 
-Heartbeat history is retained for seven days per channel. Pruning runs during
-monitoring; an inactive channel can retain older rows until it runs again or is
-deleted. Ended runs retain a summary. When a measurement is pruned, the summary
-preserves the available evidence. Avoid manually deleting live history while
-alerts depend on it.
+Heartbeat history is retained for seven days per channel. Monitoring prunes
+active channels. The worker also checks stopped and failed channels every
+minute. It retains run-linked samples until a readable summary covers their
+timestamps. An `ERROR` run also needs a provider terminal timestamp because a
+retry can clear its summary. Legacy samples without a run are eligible on
+stopped channels only. The worker examines up to 500 stale samples per
+organization per minute and saves its position across restarts. Each pass
+uses a fixed cutoff. At the end it returns to the oldest samples so it can
+recheck locked rows and new summaries. Avoid manually deleting live history
+while alerts depend on it.
 
 During channel changes, background heartbeat and terminal updates may wait for
 the next monitoring sweep so cancellation can finish promptly. A skipped

@@ -1,41 +1,75 @@
-import { createFilenameMatcher, type ExpectedMuxing } from "@bitovp/core";
+import {
+	createFilenameMatcher,
+	createResultDirectoryMatcher,
+	type ExpectedMuxing,
+	isFileOnlyMuxingKind,
+	type PathPattern,
+} from "@bitovp/core";
 
 export const PER_TITLE_PATH_VARIABLE = /\{(uuid|bitrate|height|width)\}/;
 
 /** Match an object's directory using the provenance of the VOD output path. */
-export function vodDestinationPath(path: string, perTitle: boolean) {
+export function vodDestinationPath(path: string, mode: boolean | "uuid") {
 	const pattern = path === "" || path.endsWith("/") ? path : `${path}/`;
-	const firstVariable = perTitle ? PER_TITLE_PATH_VARIABLE.exec(pattern) : null;
-	if (!firstVariable) {
+	const variable = mode === "uuid" ? /\{(uuid)\}/ : PER_TITLE_PATH_VARIABLE;
+	const firstVariable = mode ? variable.exec(pattern) : null;
+	if (!mode || !firstVariable) {
 		return {
 			prefix: pattern,
 			directoryOf: (key: string) =>
 				key.startsWith(pattern) ? pattern : undefined,
 		};
 	}
-	const boundVariables = new Set<string>();
-	const source = pattern
-		.split(PER_TITLE_PATH_VARIABLE)
-		.map((part, index) => {
-			if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-			if (boundVariables.has(part)) return `\\k<${part}>`;
-			boundVariables.add(part);
-			const value = part === "uuid" ? "[^/{}]+" : "[0-9]+";
-			// Keep an explicit placeholder match for the legacy listing diagnostic.
-			return `(?<${part}>${value}|\\{${part}\\})`;
-		})
-		.join("");
-	const matcher = new RegExp(`^${source}`);
+	const match = createResultDirectoryMatcher(pattern, mode);
+	const components = pattern.split("/").length - 1;
 	return {
 		prefix: pattern.slice(0, firstVariable.index),
 		directoryOf: (key: string, includeUnexpanded = false) => {
-			const match = matcher.exec(key);
-			if (!match) return undefined;
-			const wroteTemplate = match
-				.slice(1)
-				.some((value) => PER_TITLE_PATH_VARIABLE.test(value));
-			return includeUnexpanded || !wroteTemplate ? match[0] : undefined;
+			let end = 0;
+			for (let i = 0; i < components; i++) {
+				end = key.indexOf("/", end) + 1;
+				if (!end) return undefined;
+			}
+			const directory = key.slice(0, end);
+			const result = match(directory, includeUnexpanded);
+			if (result === "UNVERIFIED")
+				throw new Error("Could not verify VOD result directory");
+			return result === "MATCH" ? directory : undefined;
 		},
+	};
+}
+
+/** Only a standalone output explicitly marked as templated can expand a
+ * UUID outside Per-Title. A captured RESULT directory is already resolved. */
+export function muxingDestinationPath(path: string, muxing?: ExpectedMuxing) {
+	const standalone =
+		muxing?.dir.templated &&
+		muxing.dir.pattern === path &&
+		isFileOnlyMuxingKind(muxing.container);
+	return vodDestinationPath(
+		path,
+		muxing?.perTitle || (standalone ? "uuid" : false),
+	);
+}
+
+/** Thumbnail positions can contain a fractional second (for example 25_5).
+ * Sprite indices are integers. Both policies apply only to the filename. */
+export function imagePathMatcher(
+	dir: PathPattern,
+	filename: string,
+	kind: "thumbnail" | "sprite",
+) {
+	const { directoryOf } = vodDestinationPath(dir.pattern, dir.templated);
+	const matches = createFilenameMatcher(filename, {
+		policyTokens: true,
+		randomTokens: false,
+		thumbnailPosition: kind === "thumbnail",
+	});
+	return (key: string) => {
+		const folder = directoryOf(key);
+		return (
+			folder !== undefined && matches(key.slice(folder.length)) === "MATCH"
+		);
 	};
 }
 

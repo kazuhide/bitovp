@@ -11,7 +11,7 @@ import { MediaOperationError } from "./process";
 import { MAX_EDITING_SOURCE_BYTES } from "./source-limits";
 
 export const MAX_ANALYSIS_DURATION_US = 180_000_000;
-const MAX_ANALYSIS_FILE_BYTES = 512 * 1024 * 1024;
+export const MAX_ANALYSIS_FILE_BYTES = 512 * 1024 * 1024;
 export const validDigest = (value: string) => /^[a-f0-9]{64}$/.test(value);
 export function boundedInteger(value: number, min: number, max: number) {
 	if (!Number.isSafeInteger(value) || value < min || value > max)

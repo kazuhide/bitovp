@@ -1190,3 +1190,131 @@ it.each([
 	);
 	expect(apiFetch).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+	"tab",
+	"server",
+	"wrong digest",
+	"wrong row",
+	"wrong seed",
+	"wrong principal",
+	"absent",
+] as const)("exposes an early acceptance with blocked reads only on exact corroboration (%s)", async (mode) => {
+	const { request, key, tab, digest, id, settle } = await delayedReply();
+	const memory: WorkOrderMemory = new Map();
+	const onKnownJobs = vi.fn();
+	const unsubscribe = observeWorkOrderSettlements(memory, {
+		refresh: vi.fn(),
+		revoke: vi.fn(),
+	});
+	try {
+		tab.failure = "blocked";
+		await settle(true);
+		tab.failure = "none";
+		const prior = JSON.parse(String(tab.bytes));
+		if (mode === "wrong digest") prior.rows[key].requestSha256 = "e".repeat(64);
+		if (mode === "wrong row")
+			prior.rows = { ["b".repeat(64)]: prior.rows[key] };
+		if (mode === "wrong seed") prior.seed = "d".repeat(32);
+		if (mode === "server" || mode === "absent") prior.rows = {};
+		tab.bytes = JSON.stringify(prior);
+		const session = {
+			...authority,
+			memory,
+			onKnownJobs,
+			scope:
+				mode === "wrong principal"
+					? ["organization", "another"]
+					: authority.scope,
+		};
+		if (mode === "server" || mode === "absent") {
+			vi.mocked(apiFetch).mockResolvedValueOnce({
+				seed: request.seed,
+				rows: mode === "server" ? { [key]: { requestSha256: digest } } : {},
+			});
+			const active = await openWorkOrderBatch(input, session, tab);
+			vi.mocked(apiFetch).mockRejectedValueOnce(new ApiError(503, "Offline"));
+			expect((await active.recover()).get(key)).toEqual(
+				mode === "server"
+					? { status: "quarantined", resourceId: id }
+					: { status: "quarantined" },
+			);
+		} else {
+			vi.mocked(apiFetch).mockRejectedValueOnce(new ApiError(503, "Offline"));
+			await expect(
+				openWorkOrderBatch(input, session, tab),
+			).rejects.toMatchObject({ status: 503 });
+		}
+		if (mode === "tab" || mode === "server")
+			expect(onKnownJobs).toHaveBeenLastCalledWith([id]);
+		else expect(onKnownJobs).not.toHaveBeenCalledWith([id]);
+	} finally {
+		unsubscribe();
+	}
+});
+
+it.each([
+	"cleared",
+	"blocked",
+] as const)("carries the pending original across a retry refusal with a %s tab before fresh preview", async (mode) => {
+	const { key, tab, digest, request, missing, rejection, settle } =
+		await delayedReply();
+	let active = true;
+	vi.mocked(apiFetch).mockResolvedValueOnce({ seed: request.seed, rows: {} });
+	const retry = await openWorkOrderBatch(
+		input,
+		{
+			...authority,
+			beforeSend() {
+				if (!active) throw new Error("Review closed");
+			},
+		},
+		tab,
+	);
+	vi.mocked(apiFetch).mockRejectedValueOnce(missing);
+	await retry.recover();
+	let refuse!: (error: Error) => void;
+	const send = vi.fn(
+		() =>
+			new Promise<never>((_, reject) => {
+				refuse = reject;
+			}),
+	);
+	vi.mocked(apiFetch).mockImplementationOnce(send);
+	const posting = retry.submit(request, "A", digest).catch((error) => error);
+	await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { interval: 5 });
+	active = false;
+	const memory: WorkOrderMemory = new Map();
+	const unsubscribe = observeWorkOrderSettlements(memory, {
+		refresh: vi.fn(),
+		revoke: vi.fn(),
+	});
+	try {
+		if (mode === "blocked") tab.failure = "blocked";
+		refuse(rejection);
+		expect(await posting).toBeInstanceOf(Error);
+		tab.failure = "none";
+		tab.bytes = null;
+		vi.mocked(apiFetch)
+			.mockResolvedValueOnce({ seed: request.seed, rows: {} })
+			.mockRejectedValueOnce(missing);
+		const fresh = await openWorkOrderBatch(
+			input,
+			{ ...authority, memory },
+			tab,
+		);
+		expect((await fresh.recover()).get(key)).toEqual({
+			status: "pending",
+			requestSha256: digest,
+		});
+		await expect(
+			fresh.submit(request, "A", "c".repeat(64)),
+		).rejects.toMatchObject({
+			details: { code: "WORK_ORDER_RECEIPT_PENDING" },
+		});
+		await settle();
+		expect(JSON.parse(String(tab.bytes)).rows).toEqual({});
+	} finally {
+		unsubscribe();
+	}
+});

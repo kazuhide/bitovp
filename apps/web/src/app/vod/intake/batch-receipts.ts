@@ -133,6 +133,9 @@ type BatchStorage = Pick<Storage, "getItem" | "setItem">;
  * retain the same evidence as the tab, including attempts without a job ID.
  * No raw documents, delivery acknowledgements or launch permissions. */
 type BatchEvidence = StoredBatch & {
+	// Replies held by a new form before it observes matching tab/server
+	// seals. Never serialize these, count them as queued or expose their IDs.
+	unverified: StoredBatch["rows"];
 	gone: Set<string>;
 	retired: Set<string>;
 	needsRegistration?: boolean;
@@ -140,7 +143,13 @@ type BatchEvidence = StoredBatch & {
 export type WorkOrderMemory = Map<string, BatchEvidence>;
 
 function emptyEvidence(seed: string): BatchEvidence {
-	return { seed, rows: {}, gone: new Set(), retired: new Set() };
+	return {
+		seed,
+		rows: {},
+		unverified: {},
+		gone: new Set(),
+		retired: new Set(),
+	};
 }
 
 // An SPA navigation can mount a new form and import the same tab attempt
@@ -152,8 +161,17 @@ type Observer = {
 	revoke: (scopeKey: string, error: ApiError) => void;
 };
 const mountedForms = new Map<WorkOrderMemory, Observer>();
-// A page can be suspended before any receipt or refusal reaches its memory.
-const suspendedForms = new WeakSet<WorkOrderMemory>();
+// After suspension only an exact, newly registered batch may be shown.
+// This applies even to replies arriving after a different document opens.
+const restoredBatches = new WeakMap<WorkOrderMemory, Map<string, string>>();
+function suspended(
+	memory: WorkOrderMemory | undefined,
+	storageKey: string,
+	seed: string,
+) {
+	const restored = memory && restoredBatches.get(memory);
+	return restored !== undefined && restored.get(storageKey) !== seed;
+}
 
 // Revocation applies to the same authenticated principal, even when a
 // request from an earlier review finishes after an SPA navigation.
@@ -200,8 +218,7 @@ export function observeWorkOrderSettlements(
 /** Hide links until a fresh registration re-verifies their batch. Do not
  * drop an outstanding attempt when navigating via the back-forward cache. */
 export function suspendWorkOrderMemory(memory: WorkOrderMemory) {
-	suspendedForms.add(memory);
-	for (const batch of memory.values()) batch.needsRegistration = true;
+	restoredBatches.set(memory, new Map());
 }
 
 function storageUnavailable() {
@@ -243,7 +260,7 @@ export async function openWorkOrderBatch(
 	const retirements = retirementHints();
 
 	function inspect(batch: BatchEvidence) {
-		if (batch.needsRegistration || (memory && suspendedForms.has(memory)))
+		if (batch.needsRegistration || suspended(memory, storageKey, batch.seed))
 			return;
 		const ids = new Set<string>();
 		for (const [key, row] of Object.entries(batch.rows))
@@ -259,7 +276,28 @@ export async function openWorkOrderBatch(
 			conflicts.clear();
 			remembered = emptyEvidence(batch.seed);
 		}
-		for (const [key, incoming] of Object.entries(batch.rows)) {
+		for (const [key, seal] of Object.entries(batch.rows)) {
+			const held = remembered.unverified[key];
+			let incoming = seal;
+			if (held) {
+				if (
+					held.requestSha256 === seal.requestSha256 &&
+					(!held.resourceId ||
+						!seal.resourceId ||
+						held.resourceId === seal.resourceId)
+				) {
+					if (held.resourceId)
+						incoming = { ...seal, resourceId: held.resourceId };
+					delete remembered.unverified[key];
+				} else if (source === "server" && seal.resourceId && !held.resourceId) {
+					// A different plan may have won admission in another tab.
+					delete remembered.unverified[key];
+				} else
+					conflicts.set(
+						key,
+						held.resourceId && seal.resourceId ? "job" : "digest",
+					);
+			}
 			const local = remembered.rows[key];
 			if (
 				local?.resourceId &&
@@ -298,9 +336,16 @@ export async function openWorkOrderBatch(
 			if (incoming.resourceId) local.resourceId = incoming.resourceId;
 			if (incoming.repeated) local.repeated = true;
 		}
-		if (remembered.retired.size || Object.keys(remembered.rows).length)
-			memory?.set(storageKey, remembered);
-		else memory?.delete(storageKey);
+		if (source === "server") {
+			// A surviving local attempt still needs lookup even when the
+			// tab was cleared and the registered batch has no committed job.
+			for (const [key, pending] of Object.entries(remembered.unverified)) {
+				if (pending.resourceId || remembered.rows[key]) continue;
+				remembered.rows[key] = pending;
+				delete remembered.unverified[key];
+			}
+		}
+		memory?.set(storageKey, remembered);
 		inspect(remembered);
 		return remembered;
 	}
@@ -426,7 +471,10 @@ export async function openWorkOrderBatch(
 	const { seed } = registered;
 	// A verified server snapshot can be the only copy of another tab's
 	// launch if reading or writing storage fails at the next instruction.
-	if (memory) suspendedForms.delete(memory);
+	// An earlier launch may have reached a newly mounted form while
+	// registration was outstanding and before any tab receipt was read.
+	remembered ??= memory?.get(storageKey);
+	if (memory) restoredBatches.get(memory)?.set(storageKey, seed);
 	if (remembered) remembered.needsRegistration = false;
 	const evidence = retain(registered, "server");
 	const currentTab = read();
@@ -448,16 +496,12 @@ export async function openWorkOrderBatch(
 		return batch;
 	}
 
-	function mountedCopies(retiring = false) {
+	function mountedCopies() {
 		const copies = new Set([evidence]);
 		for (const form of mountedForms.keys()) {
 			let batch = form.get(storageKey);
-			if (!batch && retiring) {
-				// An exact refusal is independent of any access suspension.
-				// The empty entry cannot produce links by itself. It can later
-				// join a matching tab seal, even if registration is offline.
+			if (!batch) {
 				batch = emptyEvidence(seed);
-				if (suspendedForms.has(form)) batch.needsRegistration = true;
 				form.set(storageKey, batch);
 			}
 			if (batch?.seed === seed) copies.add(batch);
@@ -468,8 +512,28 @@ export async function openWorkOrderBatch(
 	function refreshMounted() {
 		for (const [form, { refresh }] of mountedForms) {
 			const batch = form.get(storageKey);
-			if (batch?.seed === seed && !batch.needsRegistration) refresh();
+			if (
+				batch?.seed === seed &&
+				!batch.needsRegistration &&
+				!suspended(form, storageKey, seed)
+			)
+				refresh();
 		}
+	}
+
+	// Hold the exact result independently of the tab and of the expired
+	// submitter's UI authority. A mounted form binds it only on an exact
+	// observation in retain(). A refusal cannot erase a later acceptance.
+	function holdUnverified(
+		copy: BatchEvidence,
+		key: string,
+		row: Seal | undefined,
+	) {
+		if (!row || copy.rows[key] || copy.gone.has(key)) return;
+		const held = copy.unverified[key];
+		if (!held || (held.requestSha256 === row.requestSha256 && !held.resourceId))
+			copy.unverified[key] = { ...row };
+		trimRetired({ seed, rows: copy.unverified }, key, copy.retired);
 	}
 
 	function retire(
@@ -481,12 +545,14 @@ export async function openWorkOrderBatch(
 		// Keep proof before any fallible storage operations, even if
 		// the initiating form was unmounted while waiting for the reply.
 		noteRetirement(retirements, fingerprint);
-		for (const copy of mountedCopies(submitted)) {
+		for (const copy of submitted ? mountedCopies() : [evidence]) {
 			copy.retired.add(attempt);
 			trimRetired(copy, key, copy.retired);
+			trimRetired({ seed, rows: copy.unverified }, key, copy.retired);
+			if (submitted && copy !== evidence)
+				holdUnverified(copy, key, evidence.rows[key]);
 		}
-		if (submitted) refreshMounted();
-		else memory?.set(storageKey, evidence);
+		if (!submitted) memory?.set(storageKey, evidence);
 	}
 
 	function settleRejection(
@@ -508,7 +574,11 @@ export async function openWorkOrderBatch(
 				failed = true;
 			}
 		}
+		// Preserve any surviving original even if the old review has closed.
 		// Only a current review can expose newly observed siblings.
+		for (const copy of mountedCopies()) {
+			if (copy !== evidence) holdUnverified(copy, key, latest.rows[key]);
+		}
 		retain(excludeRetired(latest));
 		if (failed || (!retry && latest.rows[key])) throw storageUnavailable();
 	}
@@ -530,6 +600,11 @@ export async function openWorkOrderBatch(
 		// Only negative evidence depends on a single local attempt ID.
 		for (const copy of mountedCopies()) {
 			const issued = copy.rows[key];
+			if (!issued && copy !== evidence)
+				holdUnverified(copy, key, {
+					requestSha256,
+					resourceId: receipt.resourceId,
+				});
 			if (
 				issued?.requestSha256 === requestSha256 &&
 				!issued.resourceId &&
@@ -552,13 +627,6 @@ export async function openWorkOrderBatch(
 				return quarantine(receipt.resourceId);
 			if (row.resourceId && row.resourceId !== receipt.resourceId)
 				return quarantine(row.resourceId);
-			// A mounted form may only have the refusal of a later retry.
-			// The matching tab row binds the original acceptance even if
-			// persisting its job ID is about to fail.
-			for (const copy of mountedCopies()) {
-				if (!copy.rows[key] && !copy.gone.has(key))
-					copy.rows[key] = { requestSha256, resourceId: receipt.resourceId };
-			}
 			if (!row.resourceId) {
 				row.resourceId = receipt.resourceId;
 				write(batch);
@@ -576,6 +644,8 @@ export async function openWorkOrderBatch(
 	// updates may only block dispatch or supply an inspection link.
 	function reconcile(entries: ReadonlyMap<string, WorkOrderReceipt>) {
 		const receipts = new Map(entries);
+		for (const key of Object.keys(evidence.unverified))
+			receipts.set(key, quarantine());
 		for (const [key, receipt] of entries) {
 			if (evidence.gone.has(key)) {
 				receipts.set(key, { status: "gone" });
@@ -700,6 +770,7 @@ export async function openWorkOrderBatch(
 				return quarantine(known?.resourceId ?? prior?.resourceId);
 			if (
 				conflicts.has(key) ||
+				Object.keys(evidence.unverified).length > 0 ||
 				evidence.gone.has(key) ||
 				known?.requestSha256 !== prior?.requestSha256 ||
 				(prior && prior.requestSha256 !== launchDigest)
@@ -760,6 +831,10 @@ export async function openWorkOrderBatch(
 							creationErrorCode(cleanup) !== WORK_ORDER_RECEIPT_STORAGE
 						)
 							throw cleanup;
+					} finally {
+						// Publish only after preserving surviving attempts, including
+						// those learned during cleanup of a closed review.
+						refreshMounted();
 					}
 				}
 				beforeSend();

@@ -2259,6 +2259,9 @@ it.each([
 	["before", "quota", true],
 	["during", "quota", true],
 	["after", "blocked read", true],
+	["before", "blocked read", true],
+	["before", "accepted before refusal", true],
+	["before", "other document after suspension", false],
 	["during", "different document", false],
 	["after", "changed seed", false],
 	["before", "page hidden before refusal", false],
@@ -2285,8 +2288,10 @@ it.each([
 	const openBatch = vi
 		.fn()
 		.mockReturnValueOnce({ seed, rows: {} })
-		.mockReturnValueOnce({ seed, rows: {} })
-		.mockImplementationOnce(() => registration);
+		.mockReturnValueOnce({ seed, rows: {} });
+	if (mode === "other document after suspension")
+		openBatch.mockReturnValueOnce({ seed: "d".repeat(32), rows: {} });
+	openBatch.mockImplementationOnce(() => registration);
 	const lookup = vi.fn(() => {
 		throw new ApiError(404, "Missing", { code: "CREATE_REQUEST_NOT_FOUND" });
 	});
@@ -2319,12 +2324,21 @@ it.each([
 		fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
 	};
 	if (mode === "page hidden before refusal") hide();
-	await act(async () => {
-		decline(
-			new ApiError(409, "Rejected", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
-		);
-		await retry.catch(() => {});
-	});
+	if (mode === "other document after suspension") {
+		hide();
+		fireEvent.change(documentField(), { target: { value: beta } });
+		await previewButton();
+		await screen.findByRole("heading", { name: "A" });
+		fireEvent.change(documentField(), { target: { value: alpha } });
+	}
+	const refuseRetry = async () =>
+		act(async () => {
+			decline(
+				new ApiError(409, "Rejected", { code: "WORK_ORDER_PREVIEW_CHANGED" }),
+			);
+			await retry.catch(() => {});
+		});
+	if (mode !== "accepted before refusal") await refuseRetry();
 	if (mode === "page hidden after refusal") hide();
 	if (mode === "changed seed") {
 		const key = String(sessionStorage.key(0));
@@ -2340,7 +2354,10 @@ it.each([
 		const get = vi
 			.spyOn(Storage.prototype, "getItem")
 			.mockImplementation(function (this: Storage, key) {
-				if (this === sessionStorage && mode === "blocked read")
+				if (
+					this === sessionStorage &&
+					(mode === "blocked read" || mode === "accepted before refusal")
+				)
 					throw new Error("Storage blocked");
 				return read.call(this, key);
 			});
@@ -2366,8 +2383,13 @@ it.each([
 		}
 	};
 	if (timing === "before") await acknowledge();
+	if (mode === "accepted before refusal") await refuseRetry();
 	await previewButton();
-	await waitFor(() => expect(openBatch).toHaveBeenCalledTimes(3));
+	await waitFor(() =>
+		expect(openBatch).toHaveBeenCalledTimes(
+			mode === "other document after suspension" ? 4 : 3,
+		),
+	);
 	if (timing === "during") await acknowledge();
 	await act(async () => {
 		fail(

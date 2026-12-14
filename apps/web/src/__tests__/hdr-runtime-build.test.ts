@@ -39,7 +39,9 @@ describe("unified HDR QC runtime source contract", () => {
 		);
 		expect(dockerfile).toContain("-Denable_zimg=true");
 		expect(dockerfile).toContain("--enable-libzimg");
-		expect(dockerfile).toContain("--fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch");
+		expect(dockerfile).not.toContain("ffmpeg-hdr-wrap.patch");
+		expect(dockerfile).toContain("HAVE_LIBVMAF_PICTURE_WRAP=yes");
+		expect(dockerfile).toContain("HAVE_LIBVMAF_PICTURE_CONVERT=yes");
 		expect(dockerfile).toContain(
 			"--fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch",
 		);

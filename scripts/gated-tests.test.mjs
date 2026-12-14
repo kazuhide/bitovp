@@ -2481,7 +2481,6 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	const copies = [
 		copyPatch,
 		`COPY ${area} ${areaTarget}`,
-		"COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch",
 		"COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch",
 		"COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256",
 		"COPY LICENSE /out/share/licenses/bitovp/LICENSE",
@@ -2493,7 +2492,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		`ARG FFMPEG_FILE_QC_PATCH_SHA256="${pin}"`,
 		`ARG FFMPEG_ACTIVE_AREA_SHA256="${areaPin}"`,
 		...copies,
-		"RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 && cd /src/ffmpeg && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch",
+		"RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 && cd /src/ffmpeg && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch",
 		installPatch,
 	])
 		assert.equal(release.filter((line) => line === instruction).length, 1);
@@ -2503,7 +2502,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
 		`printf '%s  %s\\n' "$FFMPEG_ACTIVE_AREA_SHA256" ${areaTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${areaTarget}`,
-		`printf '%s-fileqc14-lgpl1\\n' "$FFMPEG_VER" > VERSION`,
+		`printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2630,12 +2629,23 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	const commit = /^ARG FFMPEG_COMMIT="([a-f0-9]{40})"$/m.exec(dockerfile);
 	assert(version && commit);
 	assert.equal(version[2], commit[1].slice(0, 10));
+	// A pin change must also update both offline runtime fixtures.
+	for (const file of [
+		"apps/worker/src/testing/media-smoke.ts",
+		"verification/lean/file-qc/sampled-field-order.native.ts",
+	])
+		assert(
+			readFileSync(resolve(root, file), "utf8").includes(
+				`"${version[1]}-fileqc15-lgpl1"`,
+			),
+			`${file}: stale FFmpeg tool version`,
+		);
 	// An archive of a commit holds no history to read a version from. FFmpeg
 	// is told its version, which the installer prints, and libvmaf its
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc14-lgpl1\\n' "$FFMPEG_VER" > VERSION && ./configure `,
+		` && printf '%s-fileqc15-lgpl1\\n' "$FFMPEG_VER" > VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(
@@ -2853,27 +2863,20 @@ test("the isolated HDR runtime pins every added source and patch, closes compile
 	const patchLines = manifest
 		.split("\n")
 		.filter((line) => line && !line.startsWith("#"));
-	assert.equal(patchLines.length, 2);
-	const patchNames = [];
-	for (const line of patchLines) {
-		const match =
-			/^([a-f0-9]{64}) {2}(ffmpeg-hdr-(?:wrap|colorimetry)\.patch)$/.exec(line);
-		assert(match, line);
-		patchNames.push(match[2]);
-		assert.equal(
-			createHash("sha256")
-				.update(readFileSync(resolve(root, "docker", match[2])))
-				.digest("hex"),
-			match[1],
-		);
-	}
-	assert.deepEqual(patchNames, [
-		"ffmpeg-hdr-wrap.patch",
-		"ffmpeg-hdr-colorimetry.patch",
-	]);
+	const colorimetry = "ffmpeg-hdr-colorimetry.patch";
+	const digest = createHash("sha256")
+		.update(readFileSync(resolve(root, "docker", colorimetry)))
+		.digest("hex");
+	assert.deepEqual(patchLines, [`${digest}  ${colorimetry}`]);
 	assert(dockerfile.includes("-Denable_zimg=true"));
 	assert(dockerfile.includes("--enable-libzimg"));
-	assert(dockerfile.includes("--fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch"));
+	assert(!dockerfile.includes("ffmpeg-hdr-wrap.patch"));
+	for (const api of ["WRAP", "CONVERT"])
+		assert(
+			dockerfile.includes(
+				`grep -qx 'HAVE_LIBVMAF_PICTURE_${api}=yes' ffbuild/config.mak`,
+			),
+		);
 	assert(dockerfile.includes("--fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch"));
 	assert(block.includes("sh /tmp/hdr-build-proof.sh"));
 	const section = readFileSync(
@@ -3473,7 +3476,6 @@ const withMediaInstaller = (check) => {
 		const sharedInputs = [
 			"LICENSE",
 			"docker/ffmpeg-active-area.patch",
-			"docker/ffmpeg-hdr-wrap.patch",
 			"docker/ffmpeg-hdr-colorimetry.patch",
 			"docker/hdr-ffmpeg-patches.sha256",
 		];
@@ -3712,7 +3714,7 @@ const withMediaInstaller = (check) => {
 			// What the key of a build is made from, then the key itself, from
 			// the installer's input.
 			INPUTS: ({ checkout }) =>
-				`sha256sum[9] Dockerfile LICENSE docker/ffmpeg-active-area.patch docker/ffmpeg-hdr-wrap.patch docker/ffmpeg-hdr-colorimetry.patch docker/hdr-ffmpeg-patches.sha256 docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
+				`sha256sum[8] Dockerfile LICENSE docker/ffmpeg-active-area.patch docker/ffmpeg-hdr-colorimetry.patch docker/hdr-ffmpeg-patches.sha256 docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
 			KEY: ({ directory }) => `sha256sum[0]  in ${directory}`,
 			// The check of a build that is kept, in its directory.
 			KEPT: (entry) =>
@@ -5538,7 +5540,6 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"Dockerfile",
 		"LICENSE",
 		"docker/ffmpeg-active-area.patch",
-		"docker/ffmpeg-hdr-wrap.patch",
 		"docker/ffmpeg-hdr-colorimetry.patch",
 		"docker/hdr-ffmpeg-patches.sha256",
 		"docker/ffmpeg-file-qc.patch",
@@ -5570,7 +5571,6 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"LICENSE",
 		"docker/ffmpeg-file-qc.patch",
 		"docker/ffmpeg-active-area.patch",
-		"docker/ffmpeg-hdr-wrap.patch",
 		"docker/ffmpeg-hdr-colorimetry.patch",
 		"docker/hdr-ffmpeg-patches.sha256",
 		"docker/hdr-vmaf-models.sha256",

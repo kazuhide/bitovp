@@ -39,14 +39,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-build
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'LICENSE', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-wrap.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'LICENSE', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
       - name: Get the worker image's FFmpeg and the VMAF models that it pins
         run: sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"
       - name: Reuse the HDR build for these exact native sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-hdr-build
-          key: ffmpeg-hdr-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', '.dockerignore', 'LICENSE', 'docker/ffmpeg-file-qc.patch', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-wrap.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/hdr-vmaf-models.sha256', 'docker/hdr-build-proof.sh', 'docker/hdr-build-proof.py', 'scripts/native-hdr-tools.mjs') }}
+          key: ffmpeg-hdr-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', '.dockerignore', 'LICENSE', 'docker/ffmpeg-file-qc.patch', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/hdr-vmaf-models.sha256', 'docker/hdr-build-proof.sh', 'docker/hdr-build-proof.py', 'scripts/native-hdr-tools.mjs') }}
       - name: Verify HDR binaries and rerun the current HDR proof
         run: node scripts/native-hdr-tools.mjs --cache "$RUNNER_TEMP/ffmpeg-hdr-build" --shared-tools "$RUNNER_TEMP/native-media" "$RUNNER_TEMP/native-hdr"
       - name: Validate the ten-second asset with the worker image

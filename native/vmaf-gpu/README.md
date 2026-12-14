@@ -62,9 +62,10 @@ FFmpeg has to convert neither file's range or colour matrix nor the reference's
 pixel format. The bitovp worker passes these values and refuses the pairs that
 FFmpeg converts; the
 [GPU quality guide](../../docs/user-guide/GPU-QUALITY.md#gpu-scores-and-local-cpu-scores)
-names them. The pictures are decoded and scaled with the FFmpeg libraries that
-the scorer is built against; the comparison with FFmpeg n8.1.3 used those of
-FFmpeg 6.1.1.
+names them. The scorer decodes and scales pictures using the FFmpeg libraries
+on its build host. The November comparison paired FFmpeg 6.1.1 libraries with
+the worker's FFmpeg n8.1.3. Record both versions when comparing scores with
+the [current worker build](../../docs/FFMPEG-BUILD.md#sources).
 
 Use `--backend cpu` without `--verify-cpu` for the official CPU reference.
 Use `--backend vulkan --vendor amd` for an AMD GPU. `--device` selects a device

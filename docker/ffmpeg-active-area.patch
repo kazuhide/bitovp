@@ -1,9 +1,9 @@
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -208,6 +208,7 @@
- OBJS-$(CONFIG_BENCH_FILTER)                  += f_bench.o
  OBJS-$(CONFIG_BILATERAL_FILTER)              += vf_bilateral.o
- OBJS-$(CONFIG_BILATERAL_CUDA_FILTER)         += vf_bilateral_cuda.o vf_bilateral_cuda.ptx.o
+ OBJS-$(CONFIG_BILATERAL_CUDA_FILTER)         += vf_bilateral_cuda.o vf_bilateral_cuda.ptx.o \
+                                                 cuda/load_helper.o
 +OBJS-$(CONFIG_BITOVP_ACTIVE_AREA_FILTER)     += vf_bitovp_active_area.o
  OBJS-$(CONFIG_BITPLANENOISE_FILTER)          += vf_bitplanenoise.o
  OBJS-$(CONFIG_BLACKDETECT_FILTER)            += vf_blackdetect.o

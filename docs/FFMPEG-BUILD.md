@@ -79,9 +79,9 @@ appendix is written in the same way.
 
 ## What is built and where
 
-The unified recipe writes `n8.1.3-34-ga35157abb9-fileqc14-lgpl1` to
-`VERSION`. The FFmpeg revision `a35157abb9` is 34 commits after `n8.1.3` on
-`release/8.1`. The suffix records the File QC patches for per-track audio
+The unified recipe pins FFmpeg release `n9.1` at `74e4393595` and writes
+`n9.1-0-g74e4393595-fileqc15-lgpl1` to `VERSION`. The zero counts commits
+since the release tag. The File QC patches provide per-track audio
 evidence, exact video intervals and the independent active-picture estimator.
 During a transition to digital silence, subtracting the previous samples
 can leave a small negative running sum. In File QC mode, the EBU R128
@@ -95,10 +95,10 @@ sample with an exact source end remains measurable when an edit covers it
 even if the movie clock rounds the edit duration.
 
 The main target builds nine stages. It compiles libvmaf once with zimg support
-and applies both HDR patches before the two File QC patches. Software AV1
-encoding remains available through SVT-AV1. Hardware AVC requires a compatible
-driver and a device accessible to the worker. A compiled encoder name alone
-cannot establish that a device can open the requested profile.
+and applies the HDR colour metadata patch before the two File QC patches.
+Software AV1 encoding remains available through SVT-AV1. Hardware AVC requires
+a compatible driver and a device accessible to the worker. A compiled encoder
+name alone cannot establish that a device can open the requested profile.
 
 | Stage | Starts from | What it adds |
 |---|---|---|
@@ -207,7 +207,7 @@ obtains this build").
 - The Debian package installation steps use the network. Compilation runs
   with `--network=none` and every `meson setup` uses `--wrap-mode=nodownload`.
   No compile step can fetch what is not pinned.
-- `SOURCE_DATE_EPOCH=1793770217` is 2026-11-04 05:30:17 UTC, the date of the
+- `SOURCE_DATE_EPOCH=1795114060` is 2026-11-19 18:47:40 UTC, the date of the
   pinned FFmpeg commit. OpenSSL and SVT-AV1 store their build time, and this
   value fixes it.
 - The base image is pinned by digest.
@@ -460,7 +460,7 @@ SHA-256 of each archive.
 | SVT-AV1 | commit `ad11d76a6c9cb05ec49d166cf20ec5d286715dc1` | `a27ef1d03167efd516682bf740d76c0bce70770c59ecc6d1cbb639daa5b3f2f2` | 11283471 |
 | dav1d | commit `b8b2d726b4b78a2fb174cb45baff441b5969672c` | `9c97302591bc60d51cc8583ac179fdebc661e45542b9c12fd41de585f2e67882` | 1755660 |
 | nv-codec-headers | commit `ced4f8eba3ba5dd431932cba17928f0dffdaeb2b` | `625ddd8f2a603699fdba101bebcde0e7a97bcc7b8a82ec7f45a7d06d61336597` | 84047 |
-| FFmpeg | commit `a35157abb96167fd7308edc92b55408d5bb084b0` | `0dd30eb8eca5370dc2dad5f9958d9d7221fa4e8a1d407fd06fbc305c15c9314e` | 16924021 |
+| FFmpeg | commit `74e4393595cf2b5857f0da925c4e0dd74ea306e5` | `4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de` | 18036608 |
 
 All sixteen commit archives come from `codeload.github.com`. Meson and
 OpenSSL use their projects' GitHub releases.
@@ -484,12 +484,12 @@ OpenSSL use their projects' GitHub releases.
 | SVT-AV1 | `https://codeload.github.com/AOMediaCodec/SVT-AV1/tar.gz/ad11d76a6c9cb05ec49d166cf20ec5d286715dc1` |
 | dav1d | `https://codeload.github.com/videolan/dav1d/tar.gz/b8b2d726b4b78a2fb174cb45baff441b5969672c` |
 | nv-codec-headers | `https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/ced4f8eba3ba5dd431932cba17928f0dffdaeb2b` |
-| FFmpeg | `https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/a35157abb96167fd7308edc92b55408d5bb084b0` |
+| FFmpeg | `https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/74e4393595cf2b5857f0da925c4e0dd74ea306e5` |
 
-The version column records historical log output for the unchanged inputs.
-The zimg and libvmaf rows identify the inputs to the shared recipe.
+The version column shows historical log output for unchanged inputs. For
+zimg, libvmaf and FFmpeg it describes the current configuration.
 
-| Source | Branch or tag of the pin | Version in the build logs |
+| Source | Branch or tag of the pin | Configured or logged version |
 |---|---|---|
 | Meson | release tag `1.12.1` | 1.12.1 |
 | zlib | `develop` | 1.3.2.1-motley |
@@ -508,7 +508,7 @@ The zimg and libvmaf rows identify the inputs to the shared recipe.
 | SVT-AV1 | `main` | v4.3.0; the library is told to report `v4.3.0-gad11d76a6` |
 | dav1d | `master` | 1.5.4; the library is told to report `b8b2d72` |
 | nv-codec-headers | `sdk/13.0` | not printed |
-| FFmpeg | `release/8.1` | `n8.1.3-34-ga35157abb9` |
+| FFmpeg | release tag `n9.1` | `n9.1-0-g74e4393595-fileqc15-lgpl1` |
 
 The uses are those that the design note, `Dockerfile` and `docs/OPERATIONS.md`
 give. A licence is named where the shipped text or the security review names it;
@@ -546,17 +546,16 @@ relinking materials and third-party terms.
 
 `share/licenses/bitovp/LICENSE` contains the MIT terms for the independent
 active-area source. `share/licenses/ffmpeg/` contains `COPYING.LGPLv3`,
-`COPYING.GPLv3`, `LICENSE.md`, `config.mak` and the four applied patch files.
+`COPYING.GPLv3`, `LICENSE.md`, `config.mak` and the three applied patch files.
 The source and executable hashes serve different purposes. The values below
 identify patch inputs. Record fresh hashes for each architecture's exported
 programs when building for distribution.
 
 | Patch in application order | SHA-256 |
 |---|---|
-| `ffmpeg-hdr-wrap.patch` | `84ca00f17015d72dfd8b153c88a2f235c9707ae8a3b30bbfe75e37068babef79` |
-| `ffmpeg-hdr-colorimetry.patch` | `93971124ecd29e88da8960491281f317529be49a3be0effa5d3df053bc19b3e3` |
-| `ffmpeg-file-qc.patch` | `66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6` |
-| `ffmpeg-active-area.patch` | `7aff8c3965960ada7f619ea04275d43ee2ab72607b0b8f25b4a83a66a7a6a924` |
+| `ffmpeg-hdr-colorimetry.patch` | `885087d5856cedb1079358bdf241733ca50288bda27f94f389b5a8b1b0eb1c3e` |
+| `ffmpeg-file-qc.patch` | `fb0f3d4eaad6e0f66bd956ba92d34e7e0865ac5b715f05e6b81b04300301beb2` |
+| `ffmpeg-active-area.patch` | `1a118d124b7e88916567f61ff1e8935e29cbc124c8974bcb1a7ce9707cdf1f2f` |
 
 ## Toolchain
 
@@ -664,7 +663,7 @@ The stage ends with the environment that every later step inherits, and with the
 working directory:
 
 ```dockerfile
-ENV SOURCE_DATE_EPOCH=1793770217 \
+ENV SOURCE_DATE_EPOCH=1795114060 \
   PKG_CONFIG_LIBDIR=/opt/ffbuild/lib/pkgconfig \
   CFLAGS="-I/opt/ffbuild/include -O2 -pipe -fPIC -DPIC -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fstack-clash-protection -pthread" \
   CXXFLAGS="-I/opt/ffbuild/include -O2 -pipe -fPIC -DPIC -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fstack-clash-protection -pthread" \
@@ -1579,30 +1578,28 @@ and writes the version suffix before configuration. A configuration failure
 prints the last 60 lines of `ffbuild/config.log`.
 
 ```dockerfile
-ARG FFMPEG_VER="n8.1.3-34-ga35157abb9"
-ARG FFMPEG_COMMIT="a35157abb96167fd7308edc92b55408d5bb084b0"
+ARG FFMPEG_VER="n9.1-0-g74e4393595"
+ARG FFMPEG_COMMIT="74e4393595cf2b5857f0da925c4e0dd74ea306e5"
 RUN --network=none mkdir ffmpeg && tar xzf ffmpeg.tar.gz -C ffmpeg --strip-components=1 && cd ffmpeg \
   && case "$FFMPEG_VER" in *-g"$(printf '%.10s' "$FFMPEG_COMMIT")") ;; *) echo "FFMPEG_VER does not end with the revision of FFMPEG_COMMIT" >&2; exit 1 ;; esac
 COPY --from=ffmpeg-vmaf /opt/ffbuild/ /opt/ffbuild/
-ARG FFMPEG_FILE_QC_PATCH_SHA256="66ab4e14a956df1697868c73f580a52dccd8c9cda50dc68a416e43951ebd24e6"
+ARG FFMPEG_FILE_QC_PATCH_SHA256="fb0f3d4eaad6e0f66bd956ba92d34e7e0865ac5b715f05e6b81b04300301beb2"
 COPY docker/ffmpeg-file-qc.patch /tmp/ffmpeg-file-qc.patch
-COPY docker/ffmpeg-hdr-wrap.patch /tmp/ffmpeg-hdr-wrap.patch
 COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256
 RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev libdrm-dev && rm -rf /var/lib/apt/lists/* \
   && cp /usr/lib/*/pkgconfig/libva.pc /usr/lib/*/pkgconfig/libva-drm.pc /usr/lib/*/pkgconfig/libdrm.pc /opt/ffbuild/lib/pkgconfig/
 RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
   && cd /src/ffmpeg \
-  && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-wrap.patch \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
-ARG FFMPEG_ACTIVE_AREA_SHA256="7aff8c3965960ada7f619ea04275d43ee2ab72607b0b8f25b4a83a66a7a6a924"
+ARG FFMPEG_ACTIVE_AREA_SHA256="1a118d124b7e88916567f61ff1e8935e29cbc124c8974bcb1a7ce9707cdf1f2f"
 RUN --network=none cd ffmpeg \
   && printf '%s  %s\n' "$FFMPEG_FILE_QC_PATCH_SHA256" /tmp/ffmpeg-file-qc.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
   && printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-  && printf '%s-fileqc14-lgpl1\n' "$FFMPEG_VER" > VERSION \
+  && printf '%s-fileqc15-lgpl1\n' "$FFMPEG_VER" > VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -1788,7 +1785,10 @@ of the summary.
 ### Make, install and checks
 
 ```dockerfile
-RUN --network=none cd ffmpeg && make -j"$(nproc)" && make install \
+RUN --network=none cd ffmpeg \
+  && grep -qx 'HAVE_LIBVMAF_PICTURE_WRAP=yes' ffbuild/config.mak \
+  && grep -qx 'HAVE_LIBVMAF_PICTURE_CONVERT=yes' ffbuild/config.mak \
+  && make -j"$(nproc)" && make install \
   && mkdir -p /out/bin /out/share/licenses \
   && cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /out/bin/ \
   && cp -a /opt/ffbuild/share/licenses/. /out/share/licenses/ \
@@ -4524,9 +4524,8 @@ What the records state about this:
    `--long` keeps the number of commits and the revision in the name of a
    commit that is itself a tag. The build checks only that `FFMPEG_VER` ends
    with the first ten characters of the revision. For the pinned commit the
-   command prints `n8.1.3-34-ga35157abb9`; for the commit of the tag `n8.1.3`
-   it prints `n8.1.3-0-g1041abdc96`, where `git describe --tags` prints
-   `n8.1.3` alone.
+   command prints `n9.1-0-g74e4393595`. Without `--long`, the same commit
+   prints as `n9.1`.
 4. With a new FreeType commit, take the dlg revision that it records for
    `subprojects/dlg`. With a newer FFmpeg release, check which branch of the
    NVIDIA headers that release needs.
@@ -5144,11 +5143,13 @@ copies of `ffmpeg` and `ffprobe` from the same build. The HDR stage only
 installs runtime dependencies, verifies the four model files, runs
 `docker/hdr-build-proof.sh` and exports the results.
 
-The HDR patches are backports of upstream FFmpeg commits
-`179d08349347e00b2a24593cfa8b3cbbde2a6cfb` and
-`58584087cfc34a6b0894886b23e3d912ca4568f2`. Their configure hunk context
-was adapted for release/8.1. The main build verifies the backport bytes
-with `docker/hdr-ffmpeg-patches.sha256`.
+FFmpeg 9.1 includes [picture wrapping](https://github.com/FFmpeg/FFmpeg/commit/179d08349347e00b2a24593cfa8b3cbbde2a6cfb).
+The only HDR backport is the upstream [frame colour metadata change](https://github.com/FFmpeg/FFmpeg/commit/58584087cfc34a6b0894886b23e3d912ca4568f2).
+It passes range, primaries, transfer characteristics and matrix coefficients
+to libvmaf. The shared build checks the unmodified patch against
+`docker/hdr-ffmpeg-patches.sha256` and requires both
+`HAVE_LIBVMAF_PICTURE_WRAP=yes` and `HAVE_LIBVMAF_PICTURE_CONVERT=yes`
+in `ffbuild/config.mak` before compiling FFmpeg.
 
 For the native export, `scripts/native-hdr-tools.mjs` checks the cached
 files and model pins and reruns the HDR proof in a temporary directory.

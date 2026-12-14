@@ -457,10 +457,11 @@ What follows:
   that is not that of its frames
   ([Frame rates and frames that are left out](./QUALITY-AND-MONITORING.md#frame-rates-and-frames-that-are-left-out)
   shows how to see such files). Banding measurements work with either scorer.
-- The scorer decodes and scales with the FFmpeg libraries of the machine on
-  which it is built, not with the worker's FFmpeg. The comparison used those of
-  Ubuntu 24.04 (FFmpeg 6.1.1) next to the worker's FFmpeg n8.1.3. A scorer
-  that is built against other FFmpeg libraries was not measured.
+- The native scorer uses the FFmpeg libraries on its build host for decoding
+  and scaling. The November comparisons paired Ubuntu 24.04 libraries
+  (FFmpeg 6.1.1) with the worker's FFmpeg n8.1.3. For a new installation,
+  measure the differences with your scorer and the
+  [current worker build](../FFMPEG-BUILD.md#sources).
 
 Where a GPU score and a **Local CPU** score of one pair can still differ:
 

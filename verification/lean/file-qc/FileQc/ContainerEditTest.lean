@@ -26,6 +26,16 @@ example : coversTail.floorEnd = 18948 ∧ coversTail.ceilEnd = 18949 ∧
   unfold coversTail Edit.floorEnd Edit.ceilEnd Edit.containsWholeSample Edit.endNumerator
   decide
 
+-- Reordered VFR fixture in scan.ffmpeg.test.ts. At PTS 360, the next PTS
+-- is 400 but the sample table reports a 120 tick delta. An edit ending
+-- at 410 distinguishes the two bounds even with identical clock scales.
+private def reordered : Edit := ⟨0, 410, 1000, 1000⟩
+
+example : reordered.containsWholeSample 360 400 ∧
+    ¬ reordered.containsWholeSample 360 (360 + 120) := by
+  unfold reordered Edit.containsWholeSample Edit.endNumerator
+  decide
+
 -- One hour plus one movie tick, with a nonzero media start and a 90 kHz track.
 private def longClip : Edit := ⟨900000, 3603601, 1001, 90000⟩
 

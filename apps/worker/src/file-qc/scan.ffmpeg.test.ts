@@ -550,6 +550,53 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(JSON.stringify(structure)).not.toContain(root);
 	});
 
+	it("keeps source sample durations for strict MOV inspection with reordered VFR frames", () => {
+		const file = media("reordered-vfr.mov", [
+			...lavfi("testsrc2=s=160x96:r=25:d=0.4"),
+			"-vf",
+			"setpts='if(gte(N,4),N+2,N)'",
+			"-fps_mode",
+			"passthrough",
+			"-c:v",
+			"mpeg4",
+			"-bf",
+			"2",
+			"-g",
+			"12",
+			"-video_track_timescale",
+			"1000",
+			"-use_editlist",
+			"0",
+		]);
+		const packets = (options: string[]) =>
+			JSON.parse(
+				execFileSync(
+					ffprobe,
+					[
+						"-v",
+						"error",
+						...options,
+						"-show_entries",
+						"packet=pts,dts,duration",
+						"-of",
+						"json",
+						file,
+					],
+					{ encoding: "utf8", timeout: 15_000 },
+				),
+			).packets as { pts: number; dts: number; duration: number }[];
+		const playback = packets([]);
+		const strict = packets(["-err_detect", "explode"]);
+		expect(strict).toHaveLength(10);
+		// FFmpeg 9.1 derives playback durations from the next presentation
+		// timestamp. The source's 120 ms decode interval belongs to DTS 160.
+		expect(playback[4]).toEqual({ pts: 360, dts: 160, duration: 40 });
+		expect(strict[4]).toEqual({ pts: 360, dts: 160, duration: 120 });
+		expect(
+			strict.slice(0, -1).map(({ dts, duration }) => dts + duration),
+		).toEqual(strict.slice(1).map(({ dts }) => dts));
+	});
+
 	it("keeps the presentation end of MOV frames decoded out of order", async () => {
 		const file = media("presentation-order.mov", [
 			...lavfi("testsrc2=s=160x96:r=25:d=1"),

@@ -33,8 +33,8 @@ fetch() {
 
 fetch vmaf Netflix/vmaf f85a853692a8c730d0270cd733c8bb30b5b93b7c \
     0cafe43e1798e6ba5d47cb1cb475665cd8b81a8f6965ff19112d062449b6bacd
-fetch ffmpeg FFmpeg/FFmpeg a35157abb96167fd7308edc92b55408d5bb084b0 \
-    0dd30eb8eca5370dc2dad5f9958d9d7221fa4e8a1d407fd06fbc305c15c9314e
+fetch ffmpeg FFmpeg/FFmpeg 74e4393595cf2b5857f0da925c4e0dd74ea306e5 \
+    4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de
 
 meson setup vmaf/build vmaf/libvmaf --prefix "$prefix" --libdir lib --wrap-mode=nodownload \
     --default-library static --buildtype release -Denable_tools=false -Denable_tests=false -Denable_docs=false
@@ -43,7 +43,7 @@ meson install -C vmaf/build
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 (
     cd ffmpeg
-    printf '%s\n' n8.1.3-34-ga35157abb9 > VERSION
+    printf '%s\n' n9.1-0-g74e4393595 > VERSION
     ./configure --prefix="$prefix" --disable-autodetect --disable-everything --disable-network \
         --disable-doc --disable-debug --disable-ffplay --enable-gpl --enable-version3 --extra-libs='-lstdc++ -lm' \
         --enable-libvmaf --enable-libx264 --enable-libx265 --enable-libvpx --enable-libsvtav1 --enable-libdav1d \

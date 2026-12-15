@@ -946,6 +946,43 @@ response contains `model` and ordered `translations` with `number` and
 The browser keeps the original timings and requires the full translation
 before using it for review. Machine translation does not approve a report.
 
+#### Download a checked MP4
+
+Use `POST /api/file-qc/jobs/{id}/delivery` with a personal OPERATOR or
+ADMIN session in the active organization. The path identifies the manual
+output report. The server resolves the storage targets. The first request
+supplies only the expected evidence from the report.
+
+```json
+{
+  "action": "DOWNLOAD",
+  "organizationId": "aa000000-0000-4000-8000-000000000001",
+  "inputId": "bb000000-0000-4000-8000-000000000002",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "size": 12345678
+}
+```
+
+This operation requires current, independently measured and explicitly
+linked full signal reports for two versioned S3 or Generic S3 objects.
+Use a zero-offset timeline and an AVC MP4 with AAC audio. Resolve warnings
+and keep the applicable profile and delivery preset current. Reports
+created for private staging, remediation validation or reuse of known
+input findings do not qualify.
+
+Read the complete binary response. Keep the `X-QC-Receipt` header.
+Verify both the byte count and SHA-256 before committing the local file.
+Repeat the POST with the same fields, set `action` to `CONFIRM` and
+include the header value as `receipt`. Save only if the response returns
+`authorized: true` with the same receipt. A receipt identifies the
+checked pair and operator. It cannot replace authorization. The audit
+records permissions to read and save. It does not certify receipt by a third party.
+
+Requests are limited to 2 KiB and 24 per operator per organization per
+minute. The output is limited to 4 GiB. HTTP 409 requires review of the
+linked reports. HTTP 412 requires a fresh version check. Discard the
+partial transfer on any error or if confirmation is absent.
+
 #### File QC remediation
 
 For a finished File QC report, an OPERATOR can submit a correction to

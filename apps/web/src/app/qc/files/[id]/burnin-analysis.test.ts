@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { compareLine, sampleCue } from "./burnin-analysis";
 import { difference, inspect, lineSlots, type Sample } from "./burnin-inspect";
 import { closeRows, detectLines, similarity } from "./burnin-pixels";
-import { grids } from "./burnin-sampler";
+import { grids, measureLines } from "./burnin-sampler";
 
 const grid = { width: 240, height: 128, top: 48, bottom: 128 };
 const height = grid.bottom - grid.top;
@@ -309,6 +309,147 @@ it("matches each visible row once under dropped and reordered horizontal or vert
 			},
 		),
 		{ numRuns: 150, seed: 6102 },
+	);
+});
+
+it("retains a blurred survivor when only the input has a preceding gap", () => {
+	const input = {
+		grid,
+		crop: null,
+		moment: {
+			before: frame({ rows: [10, 40] }, 875),
+			center: frame({ rows: [40] }),
+			after: frame({ rows: [10, 40] }, 1125),
+		},
+	};
+	const output = {
+		grid,
+		crop: null,
+		moment: {
+			before: frame({ rows: [40], blur: 1 }, 875),
+			center: frame({ rows: [40], blur: 1 }),
+			after: frame({ rows: [40], blur: 1 }, 1125),
+		},
+	};
+	const result = measureLines([input, output], true);
+	expect(result.comparison).toBeNull();
+	expect(result.observations[0]?.metrics.flags).toEqual(["gap"]);
+	expect(result.observations[1]?.metrics.line).toBeNull();
+	expect(result.observations[1]?.metrics.flags).toEqual([]);
+	expect(result.otherLines).toHaveLength(1);
+	expect(result.otherLines[0]?.comparison?.flags).toContain("blurred");
+	expect(
+		measureLines([input, output], false).otherLines[0]?.comparison,
+	).toBeNull();
+});
+
+it("leaves repeated masks unmatched at unrelated or ambiguous positions", () => {
+	const line = frame().detection?.lines[0];
+	if (!line) throw new Error("Expected sample line");
+	const capture = (...rows: number[]) => ({
+		grid: { ...grid, top: 0 },
+		crop: null,
+		moment: {
+			center: {
+				ptsMs: 1000,
+				detection: { lines: rows.map((y) => ({ ...line, y })), close: false },
+			},
+		},
+	});
+	const result = measureLines([capture(10, 40), capture(40, 70)], true);
+	expect(
+		[result, ...result.otherLines].map((row) => row.comparison?.score ?? null),
+	).toEqual([null, 100, null]);
+	const one = capture(40),
+		two = capture(40, 41);
+	for (const sides of [
+		[one, two],
+		[two, one],
+	]) {
+		const ambiguous = measureLines(sides, true);
+		const rows = [ambiguous, ...ambiguous.otherLines];
+		expect(rows).toHaveLength(3);
+		for (const row of rows) {
+			expect(row.comparison).toBeNull();
+			expect(row.observations.filter((o) => o?.metrics.line)).toHaveLength(1);
+		}
+	}
+	const missing = measureLines([null, one], true);
+	expect(missing.observations[0]).toBeNull();
+	expect(missing.observations[1]?.metrics.line?.y).toBe(40);
+	expect(missing.comparison).toBeNull();
+});
+
+it("compares only common center rows across independent gaps, permutations and display sizes", () => {
+	const line = frame().detection?.lines[0];
+	if (!line) throw new Error("Expected sample line");
+	const ids = [0, 1, 2, 3];
+	const side = fc.record({
+		flanks: fc.shuffledSubarray(ids),
+		center: fc.shuffledSubarray(ids),
+		scale: fc.integer({ min: 1, max: 3 }),
+	});
+	fc.assert(
+		fc.property(side, side, fc.boolean(), (input, output, vertical) => {
+			const sides = [input, output];
+			const captures = sides.map(({ flanks, center, scale }, sideIndex) => {
+				const sample = (rows: number[], ptsMs: number) => {
+					const lines = rows.map((i) => ({
+						...line,
+						...(vertical
+							? { x: 160 - i * 32, y: 64 * scale - 42, width: 20, height: 84 }
+							: { x: 12, y: (20 + i * 32) * scale - 10 }),
+						edge: 100 - sideIndex * 30,
+						shade: i,
+					}));
+					return { ptsMs, detection: { lines, close: false } };
+				};
+				return {
+					grid: {
+						width: 240,
+						height: 160 * scale,
+						top: 0,
+						bottom: 160 * scale,
+						vertical,
+					},
+					crop: null,
+					moment: {
+						before: sample(flanks, 875),
+						center: sample(center, 1000),
+						after: sample(flanks, 1125),
+					},
+				};
+			});
+			const result = measureLines(captures, true, (l) => ({
+				text: String(l.shade),
+				score: 100,
+				cueScore: null,
+				assisted: false,
+			}));
+			const rows = [result, ...result.otherLines];
+			const expected = ids.filter((i) =>
+				sides.some((s) => s.center.includes(i) || s.flanks.includes(i)),
+			);
+			expect(rows).toHaveLength(Math.max(1, expected.length));
+			for (const [index, id] of expected.entries()) {
+				const row = rows[index];
+				for (const [j, s] of sides.entries()) {
+					const metrics = row?.observations[j]?.metrics;
+					const present = s.center.includes(id);
+					expect(metrics?.reading?.text ?? null).toBe(
+						present ? String(id) : null,
+					);
+					expect(metrics?.line?.shade ?? null).toBe(present ? id : null);
+					expect(metrics?.flags).toEqual(
+						!present && s.flanks.includes(id) ? ["gap"] : [],
+					);
+				}
+				expect(row?.comparison?.flags ?? null).toEqual(
+					sides.every((s) => s.center.includes(id)) ? ["blurred"] : null,
+				);
+			}
+		}),
+		{ numRuns: 160, seed: 721 },
 	);
 });
 

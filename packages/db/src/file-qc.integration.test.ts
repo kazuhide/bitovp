@@ -32,6 +32,7 @@ import {
 	parseFileQcSourceIdentity,
 	prepareFileQcJobData,
 } from "./file-qc-admission";
+import { readFileQcDownload } from "./file-qc-download";
 import { assertIntakeQcForSubmission, readIntakeQc } from "./file-qc-intake";
 import {
 	authorizeFileQcSpoolReclaim,
@@ -355,6 +356,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				missingConstraint?: boolean;
 				missingTimeline?: boolean;
 				missingAudio?: boolean;
+				mp4?: boolean;
 				audio?: { channels: number | null; channelLayout: string | null };
 			} = {},
 		) {
@@ -402,6 +404,15 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						? {}
 						: {
 								observedVideoTimeline: timelineFixture,
+								...(options.mp4
+									? {
+											container: {
+												formats: ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"],
+												mediaInfoFormat: "MPEG-4",
+												formatProfile: "Base Media",
+											},
+										}
+									: {}),
 								audio: options.missingAudio
 									? []
 									: [
@@ -496,6 +507,87 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			).toBe(true);
 			return target;
 		}
+
+		it("delivers only the current manual pair and renews the receipt on either review", async () => {
+			const profileSnapshot = {
+				formatVersion: 1,
+				rules: { formatVersion: 1, standardProfile: "FULL_SIGNAL_REVIEW" },
+			};
+			const path = randomUUID();
+			const source = {
+				...runtimeJobData(credentialA),
+				namespaceId: "s3:aws",
+				objectKey: `${path}/input.mov`,
+				sourceIdentity: publicationSourceVersion,
+				profileSnapshot,
+			};
+			const { job: input } = await createFileQcJob(a, source);
+			await finishPublicationReport(input, digest, { warning: true });
+			const delivery = {
+				...source,
+				direction: "OUTPUT" as const,
+				referenceQcJobId: input.id,
+				objectKey: `${path}/encoded.mp4`,
+				sourceIdentity: publicationOutputVersion,
+			};
+			const { job: output } = await createFileQcJob(a, delivery);
+			await finishPublicationReport(output, publicationDigest, {
+				warning: true,
+				mp4: true,
+			});
+			const read = () => readFileQcDownload(a, output.id, input.id);
+			async function review(job: FileQcJob, reason: string) {
+				const issue = await a.fileQcFinding.findFirstOrThrow({
+					where: { qcJobId: job.id },
+				});
+				expect(
+					await reviewFileQcFinding(a, job.id, issue.id, {
+						actor: "user:delivery",
+						reviewStatus: "WAIVED",
+						reason,
+						expectedReviewedAt: issue.reviewedAt,
+					}),
+				).not.toBeNull();
+			}
+			expect(await read()).toBeNull();
+			await review(output, "Checked the output");
+			expect(await read()).toBeNull();
+			await review(input, "Checked the source");
+			const first = await read();
+			expect(first).toMatchObject({
+				input: {
+					id: input.id,
+					key: source.objectKey,
+					sha256: digest,
+					...publicationSourceVersion,
+				},
+				output: {
+					id: output.id,
+					key: delivery.objectKey,
+					sha256: publicationDigest,
+					...publicationOutputVersion,
+				},
+				receipt: expect.stringMatching(/^[a-f0-9]{64}$/u),
+			});
+			expect(await read()).toEqual(first);
+			expect(await readFileQcDownload(b, output.id, input.id)).toBeNull();
+			await review(input, "Checked the master again");
+			const second = await read();
+			expect(second).not.toBeNull();
+			expect(second?.receipt).not.toBe(first?.receipt);
+			await review(output, "Checked delivery again");
+			const third = await read();
+			expect(third).not.toBeNull();
+			expect(third?.receipt).not.toBe(second?.receipt);
+			const alias = await a.credential.create({ data: credentialData() });
+			const newer = await createFileQcJob(a, {
+				...source,
+				credentialId: alias.id,
+			});
+			expect(await read()).toBeNull();
+			await requestFileQcCancellation(a, newer.job.id);
+			expect(await read()).toBeNull();
+		});
 
 		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
 			async function evidence(staged?: "source" | "output" | "duplicate") {

@@ -7,6 +7,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import {
+	type QcTranslationBatch,
 	qcTranslationBatches,
 	readQcTranslations,
 } from "@/lib/file-qc-translation";
@@ -76,9 +77,21 @@ export function LocalTranslationButton({
 			const batches = qcTranslationBatches(segments, targetLanguage);
 			const translations: { number: number; translation: string }[] = [];
 			let model: string | undefined;
+			function appendBatch(batch: QcTranslationBatch, response: unknown) {
+				const data = responseSchema.parse(response);
+				if (model !== undefined && data.model !== model)
+					throw new Error("Translator changed");
+				const verified = readQcTranslations(
+					{ translations: data.translations },
+					batch.segments,
+				);
+				model = data.model;
+				translations.push(...verified);
+			}
 			for (const batch of batches) {
 				controller.signal.throwIfAborted();
-				const data = responseSchema.parse(
+				appendBatch(
+					batch,
 					await requestTranslationWindow(
 						() =>
 							apiFetch<unknown>(
@@ -92,15 +105,6 @@ export function LocalTranslationButton({
 							),
 						controller.signal,
 						wait,
-					),
-				);
-				if (model !== undefined && data.model !== model)
-					throw new Error("Translator changed");
-				model = data.model;
-				translations.push(
-					...readQcTranslations(
-						{ translations: data.translations },
-						batch.segments,
 					),
 				);
 				if (!controller.signal.aborted) setProgress(translations.length);

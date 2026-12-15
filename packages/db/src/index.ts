@@ -74,6 +74,7 @@ export {
 	parseFileQcSourceIdentity,
 	verifiedFileQcIntakeReference,
 } from "./file-qc-admission";
+export { readFileQcDownload } from "./file-qc-download";
 export {
 	FILE_QC_GATE_FINDING_SELECT,
 	FILE_QC_GATE_SELECT,

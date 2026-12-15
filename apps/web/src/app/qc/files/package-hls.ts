@@ -80,7 +80,10 @@ class Master {
 	private alternates = 0;
 	private variants = 0;
 	private captionNone = 0;
-	private readonly included = new Map<string, TrackKind>();
+	private readonly included = new Map<
+		string,
+		{ uri: string; kind: TrackKind }
+	>();
 	get expectsUri() {
 		return !!this.next;
 	}
@@ -182,7 +185,9 @@ class Master {
 				),
 			);
 		this.next =
-			fields.has("RESOLUTION") || fields.has("VIDEO")
+			fields.has("RESOLUTION") ||
+			fields.has("FRAME-RATE") ||
+			fields.has("VIDEO")
 				? "video"
 				: audioOnly
 					? "audio"
@@ -196,12 +201,17 @@ class Master {
 		// same video with different audio groups. Inspect its bytes just once.
 		const previous = this.included.get(path);
 		if (previous) {
-			if (previous !== kind) invalid();
+			if (previous.kind !== kind) {
+				if (kind === "text" || previous.kind === "text") invalid();
+				if (previous.kind === "unspecified") previous.kind = kind;
+				else if (kind !== "unspecified") invalid();
+			}
 			return;
 		}
 		if (this.children.length >= MAX_TRACKS) throw new PackageFault("limit");
-		this.included.set(path, kind);
-		this.children.push({ uri: uri(path), kind });
+		const child = { uri: uri(path), kind };
+		this.included.set(path, child);
+		this.children.push(child);
 	}
 	path(value: string) {
 		if (!this.next) invalid();

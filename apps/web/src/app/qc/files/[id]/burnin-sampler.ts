@@ -2,8 +2,8 @@ import { sampleCue } from "./burnin-analysis";
 import {
 	difference,
 	inspect,
-	lineSlots,
 	type Moment,
+	pairedSlots,
 	type Sample,
 } from "./burnin-inspect";
 import { localReader } from "./burnin-ocr";
@@ -276,7 +276,7 @@ async function sampleSide(
 	const crop = preview(canvas, grid, center, before);
 	const after = span.after > span.at ? await capture(span.after) : undefined;
 	const moment: Moment = { before, center, after };
-	return { moment, crop, grid, slots: lineSlots(moment, grid) };
+	return { moment, crop, grid };
 }
 
 async function scanTarget(
@@ -295,29 +295,43 @@ async function scanTarget(
 		}),
 	);
 	signal.throwIfAborted();
-	const [a, b] = captures;
 	const aligned = scope.timed && loaded.every((v) => v.origin <= 2);
-	const count = Math.max(1, ...captures.map((c) => c?.slots.length ?? 0));
+	return {
+		target,
+		...measureLines(captures, aligned, reader, target.cue?.text),
+	};
+}
+
+export function measureLines<Crop>(
+	captures: ({ moment: Moment; grid: Grid; crop: Crop } | null)[],
+	aligned: boolean,
+	reader: ReturnType<typeof localReader> | null = null,
+	text?: string,
+) {
+	const [a, b] = captures;
+	const columns = pairedSlots(a, b);
+	const count = Math.max(1, columns[0].length);
 	function measure(index: number) {
-		const observations = captures.map((c) => {
-			if (!c) return null;
-			const metrics = inspect(c.moment, c.grid, index, c.slots);
-			const original = c.slots[index]?.index;
+		const observations = captures.map((c, i) => {
+			const slots = columns[i];
+			if (!c || !slots) return null;
+			const metrics = inspect(c.moment, c.grid, index, slots);
+			const original = slots[index]?.index;
 			const line =
 				original === undefined
 					? undefined
 					: c.moment.center.detection?.lines[original];
 			if (reader && line) {
 				try {
-					metrics.reading = reader(line, target.cue?.text);
+					metrics.reading = reader(line, text);
 				} catch {
 					/* OCR unavailable. */
 				}
 			}
 			return { metrics, crop: c.crop };
 		});
-		const inputIndex = a?.slots[index]?.index,
-			outputIndex = b?.slots[index]?.index;
+		const inputIndex = columns[0][index]?.index,
+			outputIndex = columns[1][index]?.index;
 		return {
 			observations,
 			comparison:
@@ -333,7 +347,6 @@ async function scanTarget(
 		};
 	}
 	return {
-		target,
 		...measure(0),
 		otherLines: Array.from({ length: count - 1 }, (_, i) => measure(i + 1)),
 	};

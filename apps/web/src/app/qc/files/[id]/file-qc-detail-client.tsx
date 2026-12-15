@@ -35,6 +35,7 @@ import {
 } from "../file-qc-shared";
 import { GateStatus } from "../stage-review";
 import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
+import { QcDownload } from "./qc-download";
 import { findingLabel } from "./review-label";
 import { ReviewStudio, reviewAudioKey } from "./review-studio";
 
@@ -620,6 +621,16 @@ export function FileQcDetailClient({
 							</div>
 						</div>
 						<div className="flex flex-wrap gap-2">
+							{finished &&
+							job.id === id &&
+							job.direction === "OUTPUT" &&
+							assetOrganizationId ? (
+								<QcDownload
+									job={job}
+									organizationId={assetOrganizationId}
+									pending={!!summaryPending}
+								/>
+							) : null}
 							{finished && assetOrganizationId ? (
 								<div className="flex flex-wrap gap-2">
 									{downloads

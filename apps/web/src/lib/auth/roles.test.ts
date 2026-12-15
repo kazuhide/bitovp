@@ -593,13 +593,14 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		// Remediation adds one read handler and two operator mutation handlers.
 		// Completed work order object ACLs add one OPERATOR GET.
 		for (const path of [
+			"/api/file-qc/jobs/job-id/delivery",
 			"/api/file-qc/jobs/job-id/speech-translation",
 			"/api/file-qc/encoding-input",
 		]) {
 			expect(evaluateRole("VIEWER", path, "POST").allowed).toBe(false);
 			expect(evaluateRole("OPERATOR", path, "POST").minRole).toBe("OPERATOR");
 		}
-		expect(guarded.length).toBe(248);
-		expect(methods.length).toBe(349);
+		expect(guarded.length).toBe(249);
+		expect(methods.length).toBe(350);
 	});
 });

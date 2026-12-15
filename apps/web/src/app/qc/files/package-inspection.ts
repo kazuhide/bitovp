@@ -216,7 +216,6 @@ export async function inspectPackage(
 			}
 		}
 		if (!all.length && !report.count) throw new PackageFault("incomplete");
-		compareTracks(all, issue);
 	} catch (e) {
 		signal.throwIfAborted();
 		issue({ code: issueCode(e), path });
@@ -274,12 +273,17 @@ export async function inspectPackage(
 				mediaBytes +=
 					media.end - media.start + (init ? init.end - init.start : 0);
 				if (mediaBytes > 32 * 1024 ** 3) throw new PackageFault("limit");
-				const status = await inspectSegment(init, media, signal, kind);
+				const status = await inspectSegment(init, media, signal, review.kind);
 				signal.throwIfAborted();
-				if (status !== "valid")
+				if (status === "invalid" || status === "unsupported")
 					throw new PackageFault(
 						status === "invalid" ? "badMedia" : "unsupportedMedia",
 					);
+				// Undeclared HLS variants join the matching switching set only
+				// after a segment establishes their role. All later segments
+				// must contain the same type, even across initialization changes.
+				review.kind = status;
+				track.kind = status;
 				review.checked++;
 				if (
 					index === 0 ||
@@ -306,5 +310,6 @@ export async function inspectPackage(
 			}
 		}
 	}
+	compareTracks(all, issue);
 	return report;
 }

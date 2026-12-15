@@ -139,15 +139,35 @@ it("flags encryption even if later segments clear it, and never fetches or retai
 it("deduplicates repeated rendition paths but rejects contradictory kinds and malformed time declarations", () => {
 	const variant = "#EXT-X-STREAM-INF:BANDWIDTH=1\nshared.m3u8\n";
 	const playlist = parseHls(header + variant + variant);
+	expect(
+		parseHls(
+			header + variant.replace("BANDWIDTH=1", "BANDWIDTH=1,FRAME-RATE=29.970"),
+		),
+	).toEqual({
+		kind: "master",
+		children: [{ uri: "shared.m3u8", kind: "video" }],
+	});
 	expect(playlist).toEqual({
 		kind: "master",
 		children: [{ uri: "shared.m3u8", kind: "unspecified" }],
 	});
-	expect(() =>
-		parseHls(
-			`${header}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="s",NAME="en",URI="shared.m3u8"\n${variant}`,
-		),
-	).toThrow("invalid");
+	const declared = variant.replace(
+		"BANDWIDTH=1",
+		"BANDWIDTH=2,RESOLUTION=640x360",
+	);
+	for (const pair of [variant + declared, declared + variant]) {
+		expect(parseHls(header + pair)).toEqual({
+			kind: "master",
+			children: [{ uri: "shared.m3u8", kind: "video" }],
+		});
+	}
+	const audio =
+		'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="s",NAME="en",URI="shared.m3u8"\n';
+	expect(parseHls(header + audio + variant)).toEqual({
+		kind: "master",
+		children: [{ uri: "shared.m3u8", kind: "audio" }],
+	});
+	expect(() => parseHls(header + audio + declared)).toThrow("invalid");
 	expect(() =>
 		parseHls(
 			`${header}#EXT-X-STREAM-INF:BANDWIDTH=1,CLOSED-CAPTIONS=NONE\nv0.m3u8\n${variant}`,

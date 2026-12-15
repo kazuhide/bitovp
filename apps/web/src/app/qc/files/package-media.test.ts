@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import fc from "fast-check";
 import { afterEach, expect, it, vi } from "vitest";
+import { inspectPackage, packageFolder } from "./package-inspection";
 import {
 	decodeSegment,
 	inspectSegment,
@@ -37,18 +38,72 @@ function word(data: Buffer, type: string, offset: number, n: number) {
 }
 
 it("does not credit video bytes to a declared audio rendition, or decode a different role", async () => {
-	expect(await inspectSegment(init, media, signal, "video")).toBe("valid");
+	expect(await inspectSegment(init, media, signal, "video")).toBe("video");
 	expect(await inspectSegment(init, media, signal, "audio")).toBe("invalid");
 	expect(await decodeSegment(init, media, signal, "audio")).toBe("failed");
 });
+it("compares a bandwidth-only video variant with declared video after inspecting the fragments", async () => {
+	const master = new File(
+		[
+			"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200\nb.m3u8\n",
+		],
+		"main.m3u8",
+	);
+	const list = (name: string, d: number) =>
+		new File(
+			[
+				`#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:3
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:${d.toFixed(3)},
+s1.m4s
+#EXTINF:${(4 - d).toFixed(3)},
+s2.m4s
+#EXT-X-ENDLIST
+`,
+			],
+			name,
+		);
+	const report = async (d: number) =>
+		inspectPackage(
+			packageFolder([
+				master,
+				list("a.m3u8", 2),
+				list("b.m3u8", d),
+				local(header, "init.mp4").file,
+				local(segment, "s1.m4s").file,
+				local(segment, "s2.m4s").file,
+			]),
+			master.name,
+			signal,
+			() => {},
+		);
+	for (const n of [0, 49, 50, 51, 200]) {
+		const result = await report(2 + n / 1000);
+		expect(result.issues).toEqual(
+			n <= 50
+				? []
+				: [
+						{ code: "alignment", path: "a.m3u8", atUs: 2000000 },
+						{ code: "alignment", path: "b.m3u8", atUs: 2000000 + 1000 * n },
+					],
+		);
+		expect(result.tracks.map((t) => [t.kind, t.checked])).toEqual([
+			["video", 2],
+			["video", 2],
+		]);
+	}
+});
+
 it("validates a real fMP4, even when assembled from two slices of one file", async () => {
-	expect(await inspectSegment(init, media, signal)).toBe("valid");
+	expect(await inspectSegment(init, media, signal)).toBe("video");
 	const joined = local(
 		Buffer.concat([Buffer.alloc(11), header, segment, Buffer.alloc(11)]),
 	);
 	const a = { ...joined, start: 11, end: 11 + header.length };
 	const b = { ...joined, start: a.end, end: joined.end - 11 };
-	expect(await inspectSegment(a, b, signal)).toBe("valid");
+	expect(await inspectSegment(a, b, signal)).toBe("video");
 	expect(await inspectSegment(a, { ...b, start: a.end - 1 }, signal)).toBe(
 		"invalid",
 	);
@@ -97,7 +152,7 @@ it.each([
 it("bounds 64-bit boxes, metadata counts and open-ended mdat", async () => {
 	const large = Buffer.from("00000001667265650000000000000010", "hex");
 	const before = () => local(Buffer.concat([large, segment]));
-	expect(await inspectSegment(init, before(), signal)).toBe("valid");
+	expect(await inspectSegment(init, before(), signal)).toBe("video");
 	large.writeBigUInt64BE(2n ** 63n, 8);
 	expect(await inspectSegment(init, before(), signal)).toBe("invalid");
 	const free = Buffer.from("0000000866726565", "hex");
@@ -109,7 +164,7 @@ it("bounds 64-bit boxes, metadata counts and open-ended mdat", async () => {
 		),
 	).toBe("unsupported");
 	const tail = word(segment, "mdat", -4, 0);
-	expect(await inspectSegment(init, local(tail), signal)).toBe("valid");
+	expect(await inspectSegment(init, local(tail), signal)).toBe("video");
 	const extra = local(Buffer.concat([tail, Buffer.alloc(4)]));
 	expect(
 		await inspectSegment(init, { ...extra, end: tail.length }, signal),
@@ -153,7 +208,8 @@ it("PBT checks TS packet alignment and every sync byte", async () => {
 			async (n, index) => {
 				const data = packets(n);
 				const inspect = () => inspectSegment(null, local(data, "x.ts"), signal);
-				expect(await inspect()).toBe("valid");
+				// Packet headers alone provide no PAT, PMT or elementary stream.
+				expect(await inspect()).toBe("unsupported");
 				data[(index % n) * 188] = 0;
 				expect(await inspect()).toBe("invalid");
 			},

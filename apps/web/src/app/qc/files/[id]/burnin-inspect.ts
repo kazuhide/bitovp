@@ -125,11 +125,68 @@ export function lineSlots(
 		slot.before = a;
 		slot.after = b;
 	}
-	return slots.sort((a, b) =>
-		grid.vertical
-			? b.anchor.x - a.anchor.x || a.anchor.y - b.anchor.y
-			: a.anchor.y - b.anchor.y || a.anchor.x - b.anchor.x,
+	return slots.sort((a, b) => readingOrder(a.anchor, b.anchor, grid.vertical));
+}
+
+function readingOrder(a: Box, b: Box, vertical = false) {
+	return vertical ? b.x - a.x || a.y - b.y : a.y - b.y || a.x - b.x;
+}
+
+type Side = { moment: Moment; grid: Grid } | null | undefined;
+
+function positioned(side: Side) {
+	if (!side) return [];
+	const { moment, grid } = side;
+	return lineSlots(moment, grid).map((slot) => {
+		// Coordinates already include the search band's offset in the full frame.
+		const { x, y, width, height } = slot.anchor;
+		return {
+			slot,
+			box: {
+				x: x / grid.width,
+				y: y / grid.height,
+				width: width / grid.width,
+				height: height / grid.height,
+			},
+		};
+	});
+}
+
+// Each center must fall inside the other box on both axes. A repeated glyph
+// mask alone cannot identify which subtitle row or column it belongs to.
+function sameLocation(a: Box, b: Box) {
+	return (
+		Math.abs(2 * (a.x - b.x) + a.width - b.width) <=
+			Math.min(a.width, b.width) &&
+		Math.abs(2 * (a.y - b.y) + a.height - b.height) <=
+			Math.min(a.height, b.height)
 	);
+}
+
+// Join only mutually unique locations. Preserve unmatched slots and temporal
+// gaps on their own side, including the original indices for OCR and deltas.
+export function pairedSlots(input: Side, output: Side) {
+	const left = positioned(input),
+		right = positioned(output);
+	const rows: { box: Box; input?: Slot; output?: Slot }[] = [];
+	const paired = new Set<Slot>();
+	for (const a of left) {
+		const matches = right.filter((b) => sameLocation(a.box, b.box));
+		const match = matches[0];
+		if (
+			match &&
+			matches.length === 1 &&
+			!left.some((other) => other !== a && sameLocation(other.box, match.box))
+		) {
+			paired.add(match.slot);
+			rows.push({ box: a.box, input: a.slot, output: match.slot });
+		} else rows.push({ box: a.box, input: a.slot });
+	}
+	for (const b of right)
+		if (!paired.has(b.slot)) rows.push({ box: b.box, output: b.slot });
+	const vertical = (input ?? output)?.grid.vertical;
+	rows.sort((a, b) => readingOrder(a.box, b.box, vertical));
+	return [rows.map((r) => r.input), rows.map((r) => r.output)] as const;
 }
 
 function temporal(slot: Slot | undefined, flags: Flag[]) {
@@ -153,7 +210,7 @@ export function inspect(
 	moment: Moment,
 	grid: Grid,
 	index = 0,
-	slots = lineSlots(moment, grid),
+	slots: readonly (Slot | undefined)[] = lineSlots(moment, grid),
 ): Observation {
 	const d = moment.center.detection,
 		slot = slots[index],

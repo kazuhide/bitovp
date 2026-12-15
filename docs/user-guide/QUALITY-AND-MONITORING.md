@@ -50,6 +50,31 @@ written to the destination. The dedicated private publication workflow
 checks its own intake and output reports before publication, including
 the required track inventory. The local review tools do not issue that approval.
 
+## Download an inspected MP4 for handoff
+
+1. Use a private working prefix on versioned S3 or Generic S3. Keep the
+   final destination separate. A download check cannot protect a publicly
+   readable working file.
+2. Run full input QC, then run **Full input and output scan** on the
+   H.264/AAC MP4. Select the input report. Leave the option to carry over
+   known input findings off so the output is judged independently. Review
+   all warnings. Each applicable exception needs a reason.
+3. As an operator, open the finished output in **File QC** and choose
+   **Download delivery file**. Keep this tab active. Choose a new file
+   name. The browser checks the byte count and SHA-256 before requesting
+   a final decision. An interrupted save can leave an empty file name.
+   Browsers with a save picker support up to 4 GiB. Other browsers can
+   offer a verified download up to 128 MiB.
+
+Both full signal scans must still be current. The decision covers the
+selected reports, their review history, the measured video timelines,
+the applicable QC profiles and any delivery constraints captured in the
+output report. If a file has changed, run QC again. If someone reopened a
+warning, record the decision before trying again. A recorded download
+permission does not establish that the recipient received a copy. The
+action does not change storage permissions, run an encode, publish a
+manifest or switch on the separate single-MP4 staging driver.
+
 ## Inspect a local VOD package
 
 Choose **HLS / DASH → Choose folder**, select the master playlist or static
@@ -61,7 +86,11 @@ with the total count. Review the paths before sharing.
 
 The checks cover HLS playlists, DASH SegmentTemplate and SegmentList,
 declared timelines and byte ranges, and the structure of supported fMP4
-and 188-byte MPEG-TS segments. The inspector flags switching boundaries
+and 188-byte MPEG-TS segments. For clear single-program TS with H.264 and
+AAC, the inspector checks the program tables and elementary streams. An
+unverified track type cannot count as checked. A playlist that omits the
+type joins the matching switching set after the media identifies it.
+The inspector flags switching boundaries
 more than 50 ms apart within a switching set and overall durations differing
 by more than 100 ms in one period. These are review thresholds. A segment
 can still contain damaged pictures or incorrectly timed samples. Encrypted

@@ -1,13 +1,15 @@
 /** A byte range in a File selected by the operator. Never accept URLs from
  * package manifests or pass playlist bytes to a native media element. */
 export type MediaSlice = { file: File; start: number; end: number };
-type Inspection = "valid" | "invalid" | "unsupported";
+type MeasuredRole = "video" | "audio";
+type Inspection = MeasuredRole | "invalid" | "unsupported";
 type Decode = "decoded" | "unavailable" | "failed";
 
+import { transportRole } from "./package-transport";
 import type { TrackKind } from "./package-types";
 
 type Kind = "video/mp4" | "audio/mp4" | "video/mp2t";
-type Segment = { kind: Kind; parts: Blob[] };
+type Segment = { kind: Kind; measured: MeasuredRole; parts: Blob[] };
 
 const mib = 1024 * 1024;
 const metadataLimit = 8 * mib;
@@ -291,6 +293,7 @@ async function fragmented(
 async function transport(media: Blob, name: string, signal: AbortSignal) {
 	// Inspect every packet, not just the sync byte at the head of a large file.
 	const chunk = packetSize * 2048;
+	const evidence = transportRole();
 	for (let at = 0; at < media.size; at += chunk) {
 		const data = await read(media.slice(at, at + chunk), signal);
 		if (!at && data.getUint8(0) !== 0x47 && !/\.(?:ts|m2ts)$/iu.test(name))
@@ -303,8 +306,12 @@ async function transport(media: Blob, name: string, signal: AbortSignal) {
 			check(mode);
 			if (mode === 2) check(data.getUint8(i + 4) === 183);
 			if (mode === 3) check(data.getUint8(i + 4) <= 182);
+			evidence.packet(data, i);
 		}
 	}
+	const role = evidence.result();
+	if (role === "unspecified") throw new Unsupported();
+	return role;
 }
 
 async function examine(
@@ -317,9 +324,9 @@ async function examine(
 	if (role === "text") throw new Unsupported();
 	const part = slice(media, mediaLimit);
 	if (!init) {
-		await transport(part, media.file.name, signal);
-		if (role !== "unspecified") throw new Unsupported();
-		return { kind: "video/mp2t", parts: [part] };
+		const measured = await transport(part, media.file.name, signal);
+		check(role === "unspecified" || role === measured);
+		return { kind: "video/mp2t", measured, parts: [part] };
 	}
 	if (init.file === media.file)
 		check(init.end <= media.start || media.end <= init.start);
@@ -332,7 +339,11 @@ async function examine(
 	);
 	if (role === "video") check(kind === "video/mp4");
 	if (role === "audio") check(kind === "audio/mp4");
-	return { kind, parts: [first, part] };
+	return {
+		kind,
+		measured: kind === "audio/mp4" ? "audio" : "video",
+		parts: [first, part],
+	};
 }
 
 /** Structural sample-bound and transport checks only. A valid result
@@ -344,8 +355,7 @@ export async function inspectSegment(
 	role: TrackKind = "unspecified",
 ): Promise<Inspection> {
 	try {
-		await examine(init, media, signal, role);
-		return "valid";
+		return (await examine(init, media, signal, role)).measured;
 	} catch (error) {
 		signal.throwIfAborted();
 		return error instanceof Invalid ? "invalid" : "unsupported";
@@ -421,7 +431,7 @@ export async function decodeSegment(
 					return finish("failed");
 				if (video.readyState < 2) return;
 				if (video.videoWidth && video.videoHeight) {
-					if (role === "audio") return finish("failed");
+					if (segment.measured !== "video") return finish("failed");
 					try {
 						finish(firstFrame(video));
 					} catch {
@@ -430,6 +440,7 @@ export async function decodeSegment(
 				} else if (
 					event.type === "canplay" &&
 					video.readyState >= 3 &&
+					segment.measured === "audio" &&
 					(kind === "audio/mp4" ||
 						(kind === "video/mp2t" &&
 							((

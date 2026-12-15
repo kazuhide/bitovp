@@ -104,7 +104,7 @@ function PairedResults({
 		studio.truePeak,
 		studio.rule.VIDEO_BLACK,
 		studio.rule.VIDEO_FREEZE,
-		studio.rule.AUDIO_SILENCE,
+		copy.quietIntervals,
 	];
 	const left = fileProof(input),
 		right = fileProof(output);

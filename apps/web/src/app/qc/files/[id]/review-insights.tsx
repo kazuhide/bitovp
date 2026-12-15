@@ -9,6 +9,7 @@ import type {
 	FileQcFindingItem as Finding,
 } from "../file-qc-shared";
 import { clock, reviewMetadata } from "./review-clock";
+import { findingLabel, isLowLevelAudio } from "./review-label";
 import { blocking, deviation, pending, reportRules } from "./review-priority";
 
 const source = z.object({
@@ -112,7 +113,9 @@ export function ReviewOverview({
 
 const evidence = z.object({
 	sceneReview: z.string().optional(),
-	sceneEvidence: observationsSchema.optional(),
+	sceneEvidence: observationsSchema
+		.extend({ lowLevelOverlap: z.boolean().optional() })
+		.optional(),
 	referenceComparison: z.object({ status: z.string() }).optional(),
 });
 const captions = {
@@ -135,6 +138,14 @@ const captions = {
 	FADE_SILENCE: [
 		"暗転と無音が重なっています。前後の音を確認してください。",
 		"Listen across the fade and the overlapping silence.",
+	],
+	LOW_LEVEL_AUDIO: [
+		"左右のチャンネルで小さな音を検出しました。",
+		"Low-level audio was detected in both channels.",
+	],
+	SOUNDED_TRANSITION: [
+		"暗転中も音声が続き、音量が変化しています。",
+		"Audio continues during the blackout and changes in level.",
 	],
 	SOUNDED_BLACK: [
 		"暗転中も音声が続いています。",
@@ -186,12 +197,32 @@ export function ReviewReason({
 	const labels = useNamespace("fileQc").studio.rule;
 	const value = deviation(item, job.profileSnapshot);
 	const scene = evidence.safeParse(item.measured).data;
+	const proof = scene?.sceneEvidence;
 	const code = scene?.sceneReview;
+	const matches =
+		code === "LOW_LEVEL_AUDIO"
+			? isLowLevelAudio(item) && proof?.sound === "PRESENT"
+			: code !== "SOUNDED_TRANSITION" ||
+				(item.ruleId === "VIDEO_BLACK" &&
+					item.category === "VIDEO_DEFECT" &&
+					item.severity === "INFO" &&
+					proof?.sound === "PRESENT");
 	const context =
-		code && Object.hasOwn(captions, code)
+		matches && code && Object.hasOwn(captions, code)
 			? captions[code as keyof typeof captions][ja ? 0 : 1]
 			: null;
-	const proof = scene?.sceneEvidence;
+	const overlap =
+		item.ruleId === "AUDIO_SILENCE"
+			? ja
+				? "黒画面と重複"
+				: "Black overlap"
+			: proof?.lowLevelOverlap && proof.sound === "PRESENT"
+				? ja
+					? "低音量区間と重複"
+					: "Low-level audio overlap"
+				: ja
+					? "無音と重複"
+					: "Silent overlap";
 	const diff = scene?.referenceComparison?.status;
 	const precision = value?.unit === "s" ? 3 : 1;
 	if (!value && !context && !proof && !related.length && !diff) return null;
@@ -232,7 +263,7 @@ export function ReviewReason({
 									: " · Silent"
 								: ""}
 					{proof.overlapMs
-						? ` · ${item.ruleId === "AUDIO_SILENCE" ? (ja ? "黒画面と重複" : "Black overlap") : ja ? "無音と重複" : "Silent overlap"} ${(proof.overlapMs / 1000).toFixed(3)} s`
+						? ` · ${overlap} ${(proof.overlapMs / 1000).toFixed(3)} s`
 						: ""}
 				</span>
 			) : null}
@@ -262,10 +293,7 @@ export function ReviewReason({
 							className="text-emerald-300 underline underline-offset-4"
 							onClick={() => open(f)}
 						>
-							{Object.hasOwn(labels, f.ruleId)
-								? labels[f.ruleId as keyof typeof labels]
-								: f.ruleId}{" "}
-							{clock((f.startSec ?? 0) * 1000)}
+							{findingLabel(f, labels)} {clock((f.startSec ?? 0) * 1000)}
 						</button>
 					))}
 				</span>

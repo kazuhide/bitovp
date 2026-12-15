@@ -7,6 +7,7 @@ import {
 	intakeBlackReview,
 	intakeSceneDisposition,
 	sceneOverlap,
+	standardIntakeSceneNote,
 } from "./scene-review";
 
 it("keeps every finite, unrounded blackout level inside 3 LU when matching a re-encode", () => {
@@ -160,6 +161,104 @@ it("never treats PTS alone, a silent track, an edge or an abrupt cut as a cinema
 		{ seed: 58052, numRuns: 2000 },
 	);
 });
+
+const sceneNoteCases = [
+	["PICTURE_SILENCE", false, 2000, 5000, -7500, 3, "LOW_LEVEL_AUDIO"],
+	["FADE_SILENCE", true, 2000, 5000, -8500, 3, "LOW_LEVEL_AUDIO"],
+	["SOUNDED_BLACK", false, 500, 1000, -3500, 0, "SOUNDED_TRANSITION"],
+] as const;
+
+for (const [
+	sceneReview,
+	pairedFade,
+	minMs,
+	maxMs,
+	minPeak,
+	minSpan,
+	note,
+] of sceneNoteCases) {
+	it(`keeps ${sceneReview} under review outside the measured note boundaries`, () => {
+		const input = {
+			standardIntake: true,
+			continuousPts: true,
+			interior: true,
+			sceneReview,
+			pairedFade,
+			durationMs: minMs,
+			stereoFloorCentiDbTp: minPeak,
+			levelSpanLu: minSpan,
+			visualRamp: true,
+			audioAccent: true,
+		};
+		expect(standardIntakeSceneNote(input)).toBe(note);
+		expect(
+			standardIntakeSceneNote({
+				...input,
+				durationMs: maxMs,
+				stereoFloorCentiDbTp: 2000,
+				levelSpanLu: 128,
+			}),
+		).toBe(note);
+		for (const invalid of [
+			{ durationMs: minMs - 1 },
+			{ durationMs: maxMs + 1 },
+			{ stereoFloorCentiDbTp: minPeak - 1 },
+			{ stereoFloorCentiDbTp: -32768 },
+			{ stereoFloorCentiDbTp: 2001 },
+			{ levelSpanLu: minSpan - 1 },
+			{ levelSpanLu: 129 },
+			{ durationMs: minMs + 0.5 },
+			{ stereoFloorCentiDbTp: minPeak + 0.5 },
+			{ levelSpanLu: minSpan + 0.5 },
+			{ durationMs: NaN },
+			{ stereoFloorCentiDbTp: NaN },
+			{ levelSpanLu: Infinity },
+		]) {
+			expect(standardIntakeSceneNote({ ...input, ...invalid })).toBeNull();
+		}
+	});
+
+	it(`requires each independent source of evidence for ${sceneReview}`, () => {
+		const transition = note === "SOUNDED_TRANSITION";
+		fc.assert(
+			fc.property(
+				fc.record({
+					durationMs: fc.integer({ min: minMs, max: maxMs }),
+					stereoFloorCentiDbTp: fc.integer({ min: minPeak, max: 2000 }),
+					levelSpanLu: fc.integer({ min: minSpan, max: 128 }),
+					visualRamp: transition ? fc.constant(true) : fc.boolean(),
+					audioAccent: transition ? fc.constant(true) : fc.boolean(),
+				}),
+				(evidence) => {
+					const input = {
+						standardIntake: true,
+						continuousPts: true,
+						interior: true,
+						sceneReview,
+						pairedFade,
+						...evidence,
+					};
+					expect(standardIntakeSceneNote(input)).toBe(note);
+					for (const missing of [
+						{ standardIntake: false },
+						{ continuousPts: false },
+						{ interior: false },
+						{ pairedFade: !pairedFade },
+						{ sceneReview: "UNKNOWN" },
+						...(transition
+							? [{ visualRamp: false }, { audioAccent: false }]
+							: []),
+					]) {
+						expect(
+							standardIntakeSceneNote({ ...input, ...missing }),
+						).toBeNull();
+					}
+				},
+			),
+			{ seed: 58054, numRuns: 500 },
+		);
+	});
+}
 
 it("no observation transfers across an extension, missing evidence or revoked decision", () => {
 	fc.assert(

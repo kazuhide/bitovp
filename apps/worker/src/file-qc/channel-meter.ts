@@ -79,8 +79,11 @@ function peakValues(message: string, previous: Peak[]) {
 	return peaks;
 }
 
-/** Optional operator evidence. Never affects a pass, a gate or a finding. */
-export function channelMeter() {
+/** Transient centi-dBTP for each complete 100 ms block. -32768 denotes silence or underflow. */
+export type StereoBed = { firstEndMs: number; values: Int16Array };
+
+export function channelMeter(captureStereoBed = false) {
+	let stereo: Int16Array | undefined;
 	let valid = true,
 		count = 0,
 		first = 0,
@@ -109,6 +112,8 @@ export function channelMeter() {
 		if (!count) {
 			first = atMs;
 			audible = new Uint8Array(maxWindows);
+			if (captureStereoBed && peaks.length >= 2 && peaks.length <= 8)
+				stereo = new Int16Array(maxWindows);
 			rows = peaks.map(() => ({
 				peak: silence,
 				endMs: null,
@@ -117,6 +122,13 @@ export function channelMeter() {
 				quietEndMs: null,
 				bins: [],
 			}));
+		}
+		// Use simultaneous block peaks. The display bins can contain maxima
+		// from different instants and tolerate timing jitter.
+		if (stereo) {
+			const weaker = Math.min(peaks[0] ?? silence, peaks[1] ?? silence);
+			if (atMs !== first + 100 * count || weaker > 32767) stereo = undefined;
+			else stereo[count] = Math.max(-32768, weaker);
 		}
 		if (count === width * stride) {
 			for (const row of rows) {
@@ -225,7 +237,25 @@ export function channelMeter() {
 			phase: receipt.pairs.flatMap(phase),
 		};
 	}
-	return { observe, finish };
+	function finishWithScene(receipt: Parameters<typeof finish>[0]) {
+		const channelReview = finish(receipt);
+		if (!channelReview) return;
+		// A partial final block has no FTPK reading. Never infer its level.
+		if (
+			!stereo ||
+			receipt.endMs === null ||
+			!Number.isSafeInteger(receipt.endMs) ||
+			receipt.endMs < last ||
+			receipt.endMs - last >= 100 ||
+			receipt.negativeInfinity !== (receipt.truePeakCentiDbTp === null)
+		)
+			return { channelReview };
+		return {
+			channelReview,
+			stereoBed: { firstEndMs: first, values: stereo.slice(0, count) },
+		};
+	}
+	return { observe, finish, finishWithScene };
 }
 
 export type ChannelReviewEvidence = NonNullable<

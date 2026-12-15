@@ -3,6 +3,7 @@ import {
 	type ChannelReviewEvidence,
 	channelMeter,
 	type ReviewPhasePair,
+	type StereoBed,
 } from "./channel-meter";
 import { channelWave, type ReviewWave, type WaveTap } from "./channel-wave";
 import {
@@ -121,6 +122,7 @@ type AudioAnalysis = {
 	soundMeter?: SceneMeter;
 	track: AudioTrack;
 	channelReview?: ChannelReviewEvidence;
+	stereoBed?: StereoBed;
 	signedWave?: ReviewWave;
 	observedEndMs?: number;
 	observedClock?: AudioPresentationClock;
@@ -833,7 +835,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	const audio: AudioState[] = options.audioTracks.map((track) => ({
 		track: { ...track },
 		soundMeter: options.captureScene ? createSoundMeter() : undefined,
-		meter: channelMeter(),
+		meter: channelMeter(
+			options.captureScene && options.audioTracks.length === 1,
+		),
 		presentationUnavailable: false,
 		timing: trackTiming(track.stream, options.audioTrackEndsMs),
 		silence: { open: null, intervals: [], pending: [] },
@@ -1938,12 +1942,12 @@ export function createFileQcParser(options: FileQcParserOptions) {
 										track.timing.observedEndMs,
 									)
 							: undefined;
-					const channelReview =
+					const channelEvidence =
 						completed &&
 						progress.ended &&
 						track.loudness &&
 						!truncated.stderrLines
-							? track.meter.finish({
+							? track.meter.finishWithScene({
 									channels: options.channelCounts?.[track.track.stream],
 									windows: track.loudnessWindowReceipt,
 									endMs: track.timing.observedEndMs,
@@ -1966,7 +1970,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 							: undefined;
 					return {
 						track: track.track,
-						...(channelReview ? { channelReview } : {}),
+						...channelEvidence,
 						...(signedWave ? { signedWave } : {}),
 						...(track.timing.observedEndMs === null
 							? {}

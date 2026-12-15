@@ -22,6 +22,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Standard input File QC keeps measured quiet passages and short transitions as Info when continuous picture timing, changing sound and both front channels support them. Missing evidence, custom rules, detailed review and output checks keep their existing decisions.
 - Update the public Bitmovin API SDK to [1.292.0](https://developer.bitmovin.com/encoding/docs/rest-api-services-12500-12990). AV1 supports single-pass bitrate encoding, H.264 supports up to 135 slices, and HEVC exposes access unit delimiters and B-pyramid control.
 - Replace retired H.264 and HEVC presets before launching older plans. Choose a supported output for former FTP or SFTP destinations and Dolby Digital or Dolby Digital Plus for former AC3 or EAC3 configurations. Existing records remain available.
 - Simplify Japanese status messages and Per-Title guidance, standardize terms across the app and demo, and group the Japanese guide into six parts while keeping existing chapter URLs.

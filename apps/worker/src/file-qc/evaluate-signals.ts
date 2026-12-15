@@ -105,7 +105,13 @@ function serializeSeries(
 			...(sceneSignature ? { sceneSignature } : {}),
 			audio: analysis.audio.map(
 				(
-					{ soundMeter: _soundMeter, loudnessSamples, phaseSamples, ...track },
+					{
+						soundMeter: _soundMeter,
+						stereoBed: _stereoBed,
+						loudnessSamples,
+						phaseSamples,
+						...track
+					},
 					ordinal,
 				) => {
 					save(`a${ordinal}`, "LOUDNESS", loudnessSamples);
@@ -202,6 +208,12 @@ export async function evaluateFileQcSignals(options: {
 		clock: pictureClock,
 		enabled:
 			options.direction === "INTAKE" || !!options.compareKnownIntakeFinding,
+		standardIntake:
+			options.direction === "INTAKE" &&
+			options.requiresSignals &&
+			!options.referenceRequested &&
+			!options.compareKnownIntakeFinding &&
+			options.artifactConstraints.length === 0,
 		remediation: !!options.remediation,
 	});
 	// Output classifications are evidence for a pinned pair only. Never
@@ -624,7 +636,9 @@ export async function evaluateFileQcSignals(options: {
 				"AUDIO_SILENCE",
 				"AUDIO_DEFECT",
 				scene?.severity ?? "ERROR",
-				"Sustained audio silence",
+				scene?.sceneReview === "LOW_LEVEL_AUDIO"
+					? "Low-level audio continues through the interval"
+					: "Sustained audio silence",
 				scene
 					? {
 							...(scene.sceneReview ? { sceneReview: scene.sceneReview } : {}),

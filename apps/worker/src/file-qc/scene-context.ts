@@ -5,7 +5,9 @@ import {
 	intakeSceneDisposition,
 	isStandardFileQcFrameRate,
 	type QcProfileRules,
+	standardIntakeSceneNote,
 } from "@bitovp/core";
+import { surroundPairs } from "./channel-meter";
 import type { FileQcAnalysis, FileQcInterval } from "./parser";
 import type { SceneMeter } from "./scene-meter";
 import type { NormalizedStructuralProbe } from "./structure";
@@ -265,6 +267,78 @@ function boundedQuiet(track: Audio, w: FileQcInterval) {
 	);
 }
 
+// A fast iris or dip can have a larger step than a slow fade. Require
+// consecutive changes at the black boundary, never a jump then flat frames.
+function compactEdge(p: Picture, edge: number, dir: 1 | -1) {
+	const first = p.frames[edge];
+	if (first === undefined || first > 41) return false;
+	let last = first,
+		steepest = 0;
+	for (let i = 1; i * p.period <= 320; i++) {
+		const value = p.frames[edge + dir * i];
+		if (value === undefined || value - last < 2) return false;
+		steepest = Math.max(steepest, value - last);
+		const rise = value - first;
+		if (i >= 4 && i * p.period >= 120 && rise >= 60 && steepest * 5 <= rise * 2)
+			return true;
+		last = value;
+	}
+	return false;
+}
+
+// Compare only complete 400 ms windows. A local accent must stand out
+// against both sides, with no abrupt interruption between them.
+function measuredAccent(meter: SceneMeter, w: FileQcInterval, crest: number) {
+	const before = meterRange(meter, w.startMs - 1000, w.startMs - 600);
+	const after = meterRange(meter, w.endMs + 1000, w.endMs + 1400);
+	const span = meterRange(meter, w.startMs - 1000, w.endMs + 1400);
+	if (
+		crest < 98 ||
+		!before ||
+		!after ||
+		!span ||
+		!span.every(
+			(level, i) =>
+				level > 78 && Math.abs(level - (span[i - 1] ?? level)) <= 10,
+		)
+	)
+		return false;
+	return [before, after].every(
+		(side) => side.reduce((sum, n) => sum + n, 0) <= (crest - 4) * side.length,
+	);
+}
+
+function measuredBed(track: Audio, w: FileQcInterval, black: boolean) {
+	const { stereoBed: bed, soundMeter: meter } = track;
+	if (
+		!bed ||
+		!meter ||
+		bed.firstEndMs !== meter.first ||
+		bed.values.length !== meter.values.length ||
+		w.endMs - w.startMs > 5000 ||
+		w.endMs <= w.startMs
+	)
+		return null;
+	// Cover all 100 ms peak blocks touching the interval, including partial edges.
+	const origin = bed.firstEndMs - 100;
+	const start = Math.floor((w.startMs - origin) / 100),
+		stop = Math.ceil((w.endMs - origin) / 100);
+	if (start < 0 || stop > bed.values.length || start >= stop) return null;
+	const levels = meterRange(meter, w.startMs + 400, w.endMs);
+	if (
+		!levels ||
+		levels.some((v) => v <= 33) ||
+		(!black && new Set(levels).size < 3)
+	)
+		return null;
+	const crest = Math.max(...levels);
+	return {
+		stereoFloorCentiDbTp: Math.min(...bed.values.subarray(start, stop)),
+		levelSpanLu: crest - Math.min(...levels),
+		audioAccent: black && measuredAccent(meter, w, crest),
+	};
+}
+
 export function classifyFileQcScenes(input: {
 	profile: QcProfileRules;
 	enabled: boolean;
@@ -273,6 +347,7 @@ export function classifyFileQcScenes(input: {
 	durationMs: number | null;
 	clock?: FileQcVideoTimeline;
 	remediation: boolean;
+	standardIntake?: boolean;
 }) {
 	const { profile, analysis, structure, durationMs, clock } = input;
 	const readings = new Map<
@@ -286,6 +361,12 @@ export function classifyFileQcScenes(input: {
 				fadeIn: boolean;
 				sound: string;
 				soundFade?: boolean;
+				stereoFloorCentiDbTp?: number;
+				levelSpanLu?: number;
+				pairedFade?: boolean;
+				visualRamp?: boolean;
+				audioAccent?: boolean;
+				lowLevelOverlap?: boolean;
 				overlapMs: number;
 			};
 		}
@@ -506,7 +587,7 @@ export function classifyFileQcScenes(input: {
 			silence: true,
 			boundedQuiet: true,
 			audible: false,
-			// The quiet observation itself always retains its own review.
+			// Evaluate the quiet observation separately from the picture.
 			soundFade: false,
 			movingPicture: moving,
 			durationMs: s.endMs - s.startMs,
@@ -523,6 +604,91 @@ export function classifyFileQcScenes(input: {
 					overlapMs: w ? overlap(s, w) : 0,
 				},
 			});
+	}
+	const track = audio[0],
+		stream = structure.audio[0];
+	if (
+		!input.standardIntake ||
+		profile.standardProfile !== "STANDARD_FULL_GUARD" ||
+		profile.rules.length ||
+		!picture ||
+		audio.length !== 1 ||
+		!track ||
+		!stream ||
+		!track.observedClock ||
+		stream.sampleRate !== track.observedClock.sampleRate ||
+		!(
+			(stream.channels === 2 && stream.channelLayout === "stereo") ||
+			surroundPairs(stream.channelLayout ?? undefined, stream.channels ?? 0)
+				.length
+		)
+	)
+		return readings;
+
+	// Refine warnings only. Neither errors nor separate delivery evidence can
+	// inherit this standard-intake convenience decision.
+	for (const [w, reading] of readings) {
+		const { sceneReview, sceneEvidence } = reading;
+		if (reading.severity !== "WARN" || !sceneReview) continue;
+		const black = sceneReview === "SOUNDED_BLACK";
+		if (
+			!black &&
+			sceneReview !== "PICTURE_SILENCE" &&
+			sceneReview !== "FADE_SILENCE"
+		)
+			continue;
+		const pair = paired.get(w);
+		if (
+			video.freeze.some(
+				(f) => overlap(f, w) > 0 && (!pair || !coversFileQcScene(pair, f)),
+			)
+		)
+			continue;
+		const levels = measuredBed(track, w, black);
+		if (!levels) continue;
+		const pairedReading = pair && readings.get(pair);
+		const pairedFade =
+			pairedReading?.sceneReview === "CINEMATIC_FADE" &&
+			pairedReading.sceneEvidence.soundFade === true;
+		const visualRamp =
+			black &&
+			(sceneEvidence.fadeIn ||
+				sceneEvidence.fadeOut ||
+				compactEdge(picture, picture.at(w.startMs), -1) ||
+				compactEdge(picture, picture.at(w.endMs) - 1, 1));
+		const note = standardIntakeSceneNote({
+			standardIntake: true,
+			continuousPts: sceneEvidence.continuousPts,
+			interior: picture.interior(w),
+			sceneReview,
+			durationMs: w.endMs - w.startMs,
+			pairedFade,
+			visualRamp,
+			...levels,
+		});
+		if (!note) continue;
+		reading.severity = "INFO";
+		reading.sceneReview = note;
+		Object.assign(sceneEvidence, {
+			...levels,
+			pairedFade,
+			visualRamp,
+			sound: "PRESENT",
+		});
+		if (pair && pairedReading && pairedFade) {
+			Object.assign(pairedReading.sceneEvidence, {
+				lowLevelOverlap: true,
+				sound: "PRESENT",
+			});
+			for (const f of video.freeze) {
+				const freeze = readings.get(f);
+				if (freeze && coversFileQcScene(pair, f) && overlap(f, w) > 0)
+					Object.assign(freeze.sceneEvidence, {
+						lowLevelOverlap: true,
+						sound: "PRESENT",
+					});
+			}
+		}
 	}
 	return readings;
 }

@@ -103,7 +103,12 @@ import {
 } from "./sampled-field-order";
 
 import { inspectWindow } from "../../../apps/web/src/app/qc/files/package-window";
-import { fileQcSceneTransfer, intakeSceneDisposition, sceneOverlap } from "../../../packages/core/src/file-qc/scene-review";
+import {
+	fileQcSceneTransfer,
+	intakeSceneDisposition,
+	sceneOverlap,
+	standardIntakeSceneNote,
+} from "../../../packages/core/src/file-qc/scene-review";
 import { fileQcWarningAccepted, fileQcPromotionReadiness, fileQcStageGateDecision } from "../../../packages/core/src/file-qc/stage-gates";
 
 type Fraction = { num: number; den: number };
@@ -144,6 +149,7 @@ type InputByOperation = {
 	window: Parameters<typeof inspectWindow>[0];
 	sceneTransfer: Parameters<typeof fileQcSceneTransfer>[0];
 	sceneDisposition: Parameters<typeof intakeSceneDisposition>[0];
+	standardIntakeSceneNote: Parameters<typeof standardIntakeSceneNote>[0];
 	sceneOverlap: Parameters<typeof sceneOverlap>[0];
 	promotionReadiness: Parameters<typeof fileQcPromotionReadiness>[0];
 	warningAccepted: Parameters<typeof fileQcWarningAccepted>[0];
@@ -286,6 +292,7 @@ function evaluateInTypeScript(entry: Request): unknown {
 		case "window": return inspectWindow(entry.input);
 		case "sceneTransfer": return fileQcSceneTransfer(entry.input);
 		case "sceneDisposition": return intakeSceneDisposition(entry.input);
+		case "standardIntakeSceneNote": return standardIntakeSceneNote(entry.input);
 		case "sceneOverlap": return sceneOverlap(entry.input);
 		case "promotionReadiness":
 			return fileQcPromotionReadiness(entry.input);
@@ -474,6 +481,38 @@ test("scene decisions agree for every evidence combination and at every duration
   audible:!!(i&32),silence:!!(i&64),boundedQuiet:!!(i&128),movingPicture:!!(i&256),soundFade:!!(i&512),durationMs,
  }));
  checkMeasures(cases);
+});
+
+test("standard intake scene notes agree across evidence flags, missing peaks and numeric limits", () => {
+	const cases: Request[] = [];
+	for (const sceneReview of ["PICTURE_SILENCE", "FADE_SILENCE", "SOUNDED_BLACK", "UNKNOWN"]) {
+		for (let bits = 0; bits < 64; bits++) {
+			const input = {
+				standardIntake: !!(bits & 1),
+				continuousPts: !!(bits & 2),
+				interior: !!(bits & 4),
+				pairedFade: !!(bits & 8),
+				visualRamp: !!(bits & 16),
+				audioAccent: !!(bits & 32),
+				sceneReview,
+				durationMs: sceneReview === "SOUNDED_BLACK" ? 500 : 2000,
+				levelSpanLu: 3,
+				stereoFloorCentiDbTp: -3500,
+			};
+			for (const durationMs of [-1, 0, 1, 499, 500, 1000, 1001, 1999, 2000, 5000, 5001]) {
+				cases.push(request("standardIntakeSceneNote", { ...input, durationMs }));
+			}
+			for (const levelSpanLu of [-1, 0, 2, 3, 128, 129]) {
+				cases.push(request("standardIntakeSceneNote", { ...input, levelSpanLu }));
+			}
+			for (const stereoFloorCentiDbTp of [
+				-32768, -12001, -12000, -8501, -8500, -7501, -7500, -3501, -3500, 2000, 2001,
+			]) {
+				cases.push(request("standardIntakeSceneNote", { ...input, stereoFloorCentiDbTp }));
+			}
+		}
+	}
+	checkMeasures(cases);
 });
 
 test("black and freeze interval intersections agree including equality, touching and invalid bounds", () => {

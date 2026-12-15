@@ -255,7 +255,8 @@ describe("catalogue parity", () => {
 		// Live delivery preset and relay controls.
 		// Counts normalized labels once, including the conditional active-area breakdown.
 		// Includes the File QC review and recovery labels.
-		pinWithDriftAid(short.size, 4487, "short");
+		// Distinct labels for a measured low-level finding and the combined detector count.
+		pinWithDriftAid(short.size, 4489, "short");
 	});
 
 	/**

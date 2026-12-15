@@ -138,3 +138,115 @@ it("restricts phase to explicitly identified pairs with coincident energy", () =
 	expect(graph.reviewPairs).toHaveLength(2);
 	expect(graph.phaseStreams).toHaveLength(0);
 });
+
+it("retains the weaker of the two simultaneous FTPK readings before display compression", () => {
+	const peak = fc.integer({ min: -9999, max: 20 });
+	const format = (n: number) => (n / 10).toFixed(1);
+	fc.assert(
+		fc.property(
+			fc.array(fc.tuple(peak, peak), { minLength: 1, maxLength: 64 }),
+			fc.integer({ min: 2, max: 8 }),
+			fc.integer({ min: 0, max: 99 }),
+			(blocks, channels, tail) => {
+				const meter = channelMeter(true);
+				const extra = " -inf".repeat(channels - 2);
+				let l = -Infinity,
+					r = -Infinity;
+				for (const [i, [left, right]] of blocks.entries()) {
+					l = Math.max(l, left);
+					r = Math.max(r, right);
+					meter.observe(
+						(i + 1) * 100,
+						`FTPK: ${format(left)} ${format(right)}${extra} dBFS TPK: ${format(l)} ${format(r)}${extra} dBFS`,
+					);
+				}
+				const data = meter.finishWithScene({
+					...receipt,
+					channels,
+					windows: blocks.length,
+					endMs: blocks.length * 100 + tail,
+					truePeakCentiDbTp: Math.max(l, r) * 10,
+				});
+				expect(data?.stereoBed).toEqual({
+					firstEndMs: 100,
+					values: Int16Array.from(blocks, ([a, b]) =>
+						Math.max(-32768, Math.min(a, b) * 10),
+					),
+				});
+				expect(data?.channelReview).not.toHaveProperty("stereoBed");
+			},
+		),
+	);
+});
+
+it("keeps quiet blocks distinct from loud neighbors and never promotes silence or underflow", () => {
+	const meter = channelMeter(true);
+	meter.observe(100, row("-1.0 -2.0"));
+	for (let i = 2; i <= 513; i++) {
+		const peak = i === 2 ? "-inf" : i === 3 ? "-999.0" : "-3.0";
+		meter.observe(i * 100, `FTPK: ${peak} -2.0 dBFS TPK: -1.0 -2.0 dBFS`);
+	}
+	const evidence = meter.finishWithScene({
+		...receipt,
+		windows: 513,
+		endMs: 51300,
+	});
+	expect(evidence?.channelReview.stride).toBe(2);
+	expect(evidence?.stereoBed?.values).toHaveLength(513);
+	expect(evidence?.stereoBed?.values.slice(0, 4)).toEqual(
+		new Int16Array([-200, -32768, -32768, -300]),
+	);
+});
+
+it("requires opt-in, supported channel count, exact cadence and complete terminal coverage", () => {
+	for (const [capture, channels, atMs, endMs] of [
+		[false, 2, 200, 200],
+		[true, 1, 200, 200],
+		[true, 9, 200, 200],
+		[true, 2, 201, 201],
+		[true, 2, 200, 199],
+		[true, 2, 200, 300],
+	] as const) {
+		const meter = channelMeter(capture);
+		const line = row(Array(channels).fill("-1.0").join(" "));
+		meter.observe(100, line);
+		meter.observe(atMs, line);
+		const terminal = { ...receipt, channels, windows: 2, endMs };
+		const data = meter.finishWithScene(terminal);
+		expect(data?.channelReview).toBeDefined();
+		expect(data?.channelReview).toEqual(meter.finish(terminal));
+		expect(data).not.toHaveProperty("stereoBed");
+	}
+});
+
+it("rejects invalid stereo readings, incomplete receipts and excess windows", () => {
+	for (const invalid of [
+		row("-1.0 NaN"),
+		row("-1.0 inf"),
+		"FTPK: -1.0 -2.0 dBFS TPK: -1.0 -3.0 dBFS",
+	]) {
+		const meter = channelMeter(true);
+		meter.observe(100, invalid);
+		expect(meter.finishWithScene(receipt)).toBeUndefined();
+	}
+	const meter = channelMeter(true);
+	const line = row("-1.0 -3.0");
+	meter.observe(100, line);
+	for (const mismatch of [
+		{ windows: null },
+		{ windows: 2 },
+		{ truePeakCentiDbTp: -200 },
+		{ endMs: null },
+		{ channels: 3 },
+	])
+		expect(meter.finishWithScene({ ...receipt, ...mismatch })).toBeUndefined();
+	for (let i = 2; i <= 144000; i++) meter.observe(i * 100, line);
+	expect(
+		meter.finishWithScene({ ...receipt, windows: 144000, endMs: 14400000 })
+			?.stereoBed?.values,
+	).toHaveLength(144000);
+	meter.observe(14400100, line);
+	expect(
+		meter.finishWithScene({ ...receipt, windows: 144001, endMs: 14400100 }),
+	).toBeUndefined();
+});

@@ -93,6 +93,58 @@ theorem unresolved_quiet_cannot_pass (d : SceneDecision)
     (quiet : d.silence = true) (unresolved : d.boundedQuiet = false) :
     d.classify = none := by
   simp [SceneDecision.classify, quiet, unresolved]
+
+/-- Signed values preserve out-of-range inputs and the missing peak sentinel. -/
+structure StandardIntakeScene where
+  standardIntake : Bool
+  continuousPts : Bool
+  interior : Bool
+  sceneReview : String
+  durationMs : Int
+  stereoFloorCentiDbTp : Int
+  levelSpanLu : Int
+  pairedFade : Bool
+  visualRamp : Bool
+  audioAccent : Bool
+  deriving FromJson, ToJson
+
+def StandardIntakeScene.note (d : StandardIntakeScene) : Option String :=
+  if d.standardIntake ∧ d.continuousPts ∧ d.interior ∧
+      1 ≤ d.durationMs ∧ d.durationMs ≤ 5000 ∧ 0 ≤ d.levelSpanLu ∧ d.levelSpanLu ≤ 128 ∧
+      -12000 ≤ d.stereoFloorCentiDbTp ∧ d.stereoFloorCentiDbTp ≤ 2000 then
+    if d.sceneReview = "SOUNDED_BLACK" ∧ 500 ≤ d.durationMs ∧ d.durationMs ≤ 1000 ∧
+        ¬d.pairedFade ∧ d.visualRamp ∧ d.audioAccent ∧ -3500 ≤ d.stereoFloorCentiDbTp then
+      some "SOUNDED_TRANSITION"
+    else if 2000 ≤ d.durationMs ∧ 3 ≤ d.levelSpanLu ∧
+        ((d.sceneReview = "PICTURE_SILENCE" ∧ ¬d.pairedFade ∧ -7500 ≤ d.stereoFloorCentiDbTp) ∨
+         (d.sceneReview = "FADE_SILENCE" ∧ d.pairedFade ∧ -8500 ≤ d.stereoFloorCentiDbTp)) then
+      some "LOW_LEVEL_AUDIO"
+    else none
+  else none
+
+theorem low_level_audio_iff (d : StandardIntakeScene) :
+    d.note = some "LOW_LEVEL_AUDIO" ↔
+      d.standardIntake ∧ d.continuousPts ∧ d.interior ∧
+      2000 ≤ d.durationMs ∧ d.durationMs ≤ 5000 ∧ 3 ≤ d.levelSpanLu ∧ d.levelSpanLu ≤ 128 ∧
+      d.stereoFloorCentiDbTp ≤ 2000 ∧
+      ((d.sceneReview = "PICTURE_SILENCE" ∧ ¬d.pairedFade ∧ -7500 ≤ d.stereoFloorCentiDbTp) ∨
+       (d.sceneReview = "FADE_SILENCE" ∧ d.pairedFade ∧ -8500 ≤ d.stereoFloorCentiDbTp)) := by
+  unfold StandardIntakeScene.note
+  grind
+
+theorem sounded_transition_iff (d : StandardIntakeScene) :
+    d.note = some "SOUNDED_TRANSITION" ↔
+      d.standardIntake ∧ d.continuousPts ∧ d.interior ∧
+      d.sceneReview = "SOUNDED_BLACK" ∧ ¬d.pairedFade ∧ d.visualRamp ∧ d.audioAccent ∧
+      500 ≤ d.durationMs ∧ d.durationMs ≤ 1000 ∧ 0 ≤ d.levelSpanLu ∧ d.levelSpanLu ≤ 128 ∧
+      -3500 ≤ d.stereoFloorCentiDbTp ∧ d.stereoFloorCentiDbTp ≤ 2000 := by
+  unfold StandardIntakeScene.note
+  grind
+
+theorem missing_peak_preserves_review (d : StandardIntakeScene)
+    (missing : d.stereoFloorCentiDbTp = -32768) : d.note = none := by
+  simp [StandardIntakeScene.note, missing]
+
 structure SceneTransfer where
   aligned : Bool
   overlap : Bool

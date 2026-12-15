@@ -103,3 +103,22 @@ describe("PresetChecklist (ledger #149 batch 2e)", () => {
 		expect(screen.getByText("placeholders resolved")).toBeInTheDocument();
 	});
 });
+
+it("distinguishes retired SFTP output from the input credential hint", () => {
+	const imported = importedWithZeros();
+	const raw = {
+		...imported.raw,
+		inputs: [{ kind: "SFTP", key: "source" }],
+		outputs: [{ kind: "SFTP", key: "destination" }],
+	};
+	render(
+		<PresetChecklist
+			imported={{ ...imported, raw }}
+			credentials={[]}
+			onUpdate={vi.fn()}
+		/>,
+		"ja",
+	);
+	expect(screen.getByText(/SFTP 出力は廃止/)).toBeVisible();
+	expect(screen.getAllByText(/ホストとポートは SFTP/)).toHaveLength(1);
+});

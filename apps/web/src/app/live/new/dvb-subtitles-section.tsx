@@ -52,7 +52,7 @@ export function LiveDvbSubtitlesSection({
 		});
 	}
 	return (
-		<section aria-labelledby={id} className="mt-6 space-y-3">
+		<section aria-labelledby={id} className="@container/dvb mt-6 space-y-3">
 			<WizardSectionHeader as="h3" titleId={id} title={t("liveDvb.title")}>
 				<Button
 					size="sm"
@@ -76,7 +76,7 @@ export function LiveDvbSubtitlesSection({
 					<fieldset
 						key={row.key}
 						aria-label={row.label || t("liveDvb.title")}
-						className="grid gap-3 rounded border border-zinc-800 p-3 sm:grid-cols-2"
+						className="grid min-w-0 grid-cols-1 gap-3 rounded border border-zinc-800 p-3 @min-[38rem]/dvb:grid-cols-2"
 					>
 						<Field
 							htmlFor={`${prefix}-inputFormat`}

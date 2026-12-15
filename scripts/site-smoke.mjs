@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
-import { runGuideSmoke } from "./guide-smoke.mjs";
+import { assertUnbrokenWord, runGuideSmoke } from "./guide-smoke.mjs";
 import { runVodDraftBrowserPbt } from "./vod-draft-browser-pbt.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -458,8 +458,15 @@ async function runLocale(locale, copy) {
 				source.includes(`/screenshots/${locale}/`),
 				`The ${locale} guide must use its own GUI screenshots`,
 			);
-		for (const width of [320, 768, 1024, 1440]) {
+		for (const width of [320, 390, 768, 1024, 1440]) {
 			await page.setViewportSize({ width, height: 960 });
+			if (locale === "ja") {
+				await assertUnbrokenWord(
+					page.locator(".landing-intro h1"),
+					"エンコーダー",
+					width,
+				);
+			}
 			assert(
 				await page.evaluate(
 					() => document.documentElement.scrollWidth <= innerWidth,

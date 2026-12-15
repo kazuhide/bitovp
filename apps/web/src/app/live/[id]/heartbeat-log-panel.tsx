@@ -435,8 +435,13 @@ export function HeartbeatLogPanel({
 				</p>
 			) : null}
 			{rows.length > 0 ? (
-				<div className="overflow-x-auto rounded-md border border-zinc-800">
-					<table className="w-full text-xs">
+				<section
+					aria-label={pollTitle}
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to scroll to columns before the first disclosure.
+					tabIndex={0}
+					className="@container overflow-x-auto rounded-md border border-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+				>
+					<table className="w-full whitespace-nowrap text-xs">
 						<thead>
 							<tr className="border-zinc-800 border-b text-left text-[11px] text-zinc-500">
 								<th className="px-2 py-1.5 font-medium">
@@ -513,6 +518,7 @@ export function HeartbeatLogPanel({
 									<td className="px-2 py-1.5 font-mono text-zinc-300">
 										{ms(row.segmentMeanMs)}
 										<UploadOutliers
+											utc={utc}
 											uploads={liveUploadOutliers(rawById.get(row.id)?.raw)}
 										/>
 									</td>
@@ -545,7 +551,7 @@ export function HeartbeatLogPanel({
 							))}
 						</tbody>
 					</table>
-				</div>
+				</section>
 			) : null}
 			<div className="flex flex-wrap items-center gap-3">
 				{rows.length > 0 ? (

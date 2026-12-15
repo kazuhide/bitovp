@@ -546,7 +546,9 @@ function FileEditor({
 							? undefined
 							: codec === "H264" || codec === "H265" || codec === "VP9"
 								? t("vodFlow.bitrateOrCrf")
-								: t("vodFlow.bitrateRequired")
+								: codec === "AV1"
+									? t("vodFlow.av1BitrateHint")
+									: t("vodFlow.bitrateRequired")
 					}
 				>
 					<Input

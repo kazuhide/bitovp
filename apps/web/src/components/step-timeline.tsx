@@ -1,7 +1,8 @@
 "use client";
 
-import type { StepLogEntry } from "@bitovp/core";
+import { curlForStep, type StepLogEntry } from "@bitovp/core";
 import type { ComponentType, ReactNode } from "react";
+import { CopyCurlButton } from "@/components/copy-curl-button";
 import { CopyableId } from "@/components/copyable-id";
 import { Badge } from "@/components/ui/badge";
 import { DetailPopover } from "@/components/ui/detail-popover";
@@ -15,6 +16,20 @@ const STEP_TONE: Record<StepLogEntry["status"], "neutral" | "ok" | "error"> = {
 	DONE: "ok",
 	FAILED: "error",
 };
+
+function LiveStartCurl({ entry }: { entry: StepLogEntry }) {
+	// Only a recorded, complete provider request can be reconstructed safely.
+	if (
+		entry.kind !== "START_LIVE_ENCODING" ||
+		entry.status !== "DONE" ||
+		entry.request === undefined
+	)
+		return null;
+	const curl = curlForStep(entry);
+	return curl.ok ? (
+		<CopyCurlButton key={entry.step} command={curl.command} />
+	) : null;
+}
 
 function TimelineDetailsSummary({ children }: { children: ReactNode }) {
 	return (
@@ -129,6 +144,7 @@ export function StepTimeline({
 									when: formatDateTime(entry.finishedAt),
 								})}
 							</DetailsSummary>
+							<LiveStartCurl entry={entry} />
 							<pre className="mt-1 overflow-auto rounded bg-zinc-900 p-2 text-[11px] text-zinc-400">
 								{JSON.stringify(
 									{ request: entry.request, response: entry.response },

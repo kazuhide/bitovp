@@ -134,6 +134,21 @@ export const ja = {
 		},
 	},
 	liveDvb: {
+		versionError:
+			"DVB TTML の IMSC 変換にはエンコーダー 2.295.0 以降が必要です。",
+		versionWarning:
+			"DVB TTML に対応するエンコーダー 2.295.0 以降を指定して、互換性を確認してください。",
+		keyConflict: "字幕トラックごとに異なるキーを指定してください。",
+		positionConflict:
+			"別のトラックが使用している入力位置です。異なる位置を指定してください。",
+		cmafInput: "CMAF 字幕には DVB TTML 入力を指定してください。",
+		destination:
+			"すべての対象マニフェストから参照できるファイルストレージを字幕の出力先に指定してください。",
+		labelConflict: "同じ HLS グループ内で字幕トラックの名前が重複しています。",
+		ttmlManifest:
+			"分割 TTML には暗号化なしの DASH を、fMP4・CMAF の IMSC には暗号化なしの HLS または DASH を指定してください。",
+		webVttManifest:
+			"fMP4 の WebVTT には暗号化なしの DASH を、分割 WebVTT には暗号化なしの HLS または DASH を指定してください。",
 		burnIn: "DVB 字幕の焼き込み",
 		burnInPositionHint:
 			"Zixi の MPEG-TS 入力でのトラックの絶対位置を指定します。",
@@ -142,7 +157,7 @@ export const ja = {
 		add: "DVB 字幕トラックを追加",
 		help: "MPEG-TS 内の字幕トラックの位置を 0 から数えて指定してください。",
 		inputFormat: "入力字幕",
-		bitmap: "DVB 画像字幕を WebVTT に変換（OCR）",
+		bitmap: "DVB 画像字幕 → WebVTT（OCR）",
 		ttml: "DVB TTML を IMSC に変換",
 		ttmlHint:
 			"エンコーダー 2.295.0 以降が必要です。入力字幕のスタイルは引き継ぎません。",
@@ -1155,6 +1170,8 @@ export const ja = {
 		hint: "このブラウザーに保存されます。",
 	},
 	vodFlow: {
+		av1BitrateHint:
+			"AV1 の目標ビットレートを指定する場合は bps で入力してください。CRF は指定できません。",
 		switchTitle: "作成するものを変更しますか？",
 		switchExplanation:
 			"この作成方法の設定は切り替えて戻ったときも残ります。ジョブ名、アカウント、リージョン、エンコーダーバージョン、入力ファイルを引き継ぎます。",
@@ -1576,6 +1593,8 @@ export const ja = {
 		received: "Analytics 記録 {count} 点",
 	},
 	providerDiagnostics: {
+		channelStartHint:
+			"24/7 常時配信チャンネルとして開始した配信のみ確認できます。",
 		title: "エンコーダーの診断",
 		view: "表示",
 		summary: "状態",
@@ -4232,6 +4251,9 @@ export const ja = {
 		evidenceMissing: "欠落",
 	},
 	hevcV2: {
+		incompatibleHeaders:
+			"HEVCv2 では H.265 の AUD と B ピラミッドを指定できません。設定を解除するか、H265 に戻してください。",
+		clearHeaders: "AUD と B ピラミッドの設定を解除",
 		mctf: "動き補償付き時間方向フィルター (MCTF)",
 		mctfHelp:
 			"未設定はプロバイダー既定値を使用します。OFF は時間方向フィルターを無効化し、AUTO と ON は明示指定です。Per-Title の TargetQualityQP とは別のコーデック設定です。",
@@ -4472,6 +4494,21 @@ export const ja = {
 			"この配信の S3 プレフィックスを中継設定の source.prefix に指定します。再配信ごとに更新してください。",
 	},
 	live: {
+		retiredVideo:
+			"旧映像設定では配信を開始できません。「設定をコピーして編集」でプリセットと H.264 のスライス数（1〜135）を確認してください。",
+		retiredAudio:
+			"AC3・EAC3 では配信を開始できません。「設定をコピーして編集」から「JSONを編集」を開き、音声設定を変更してください。",
+		retiredAudioChecks: "音声に関連する診断（{n}件）",
+		retiredTrack: "この音声コーデックでは Live 配信を開始できません。",
+		retiredMuxing: "この出力形式には指定の音声を格納できません。",
+		retiredContainer:
+			"Dolby Digital または Dolby Digital Plus には fMP4 を指定してください。{kind} を維持する場合は AAC を選択できます。",
+		retiredManifest:
+			"この出力は再生用マニフェストから参照されていません。マニフェストの形式と映像・音声の出力指定を確認してください。",
+		retiredAudioEdit:
+			"音声の codec は AC3 なら DD（Dolby Digital）、EAC3 なら DDPLUS（Dolby Digital Plus）に変更します。音声の cutoffFrequency があれば削除し、channelLayout を確認してから「プランを読み込む」を選んでください。",
+		retiredOutput:
+			"SFTP 出力では配信を開始できません。「設定をコピーして編集」で出力先を変更してください。",
 		setup: {
 			missing: "未入力・要確認",
 			preset: "配信プリセット",
@@ -4874,6 +4911,14 @@ export const ja = {
 			"約30秒間隔で取得し、JSONでエクスポートできます。受信Mbps、fps、keyFrameIntervalAvg / Maxは先頭の映像ストリームの値です。マニフェスト経過は最新HLS更新からの経過時間です。各行にその回で新たに確認したイベントを表示します。取得した全項目はJSONで確認できます。",
 	},
 	dvr: {
+		fullResetTitle: "タイムシフトの履歴をリセットしますか？",
+		fullResetAll: "すべてのマニフェストが対象です。",
+		fullResetSelection: "選択したマニフェスト（{count} 件）が対象です。",
+		fullResetEffect:
+			"直近のセグメントを残し、過去の再生区間がマニフェストから外れます。DASH では設定に応じて追加の区間が残ります。",
+		fullResetAction: "履歴をリセット",
+		runUnavailable:
+			"配信とエンコーダーの対応を確認できません。画面を更新してください。",
 		resetTitle: "タイムシフトをリセット(RUNNING 時のみ)",
 		resetEnqueued:
 			"リセットを登録しました。実行中のエンコーディングに順次適用します。",
@@ -5775,6 +5820,8 @@ export const ja = {
 		languageHint: "ja、en、en-US などの言語コードを入力します。",
 	},
 	nielsen: {
+		enabled: "有効",
+		disabled: "無効",
 		title: "Nielsen PCM から ID3 への変換",
 		enable: "Nielsen の音声ウォーターマークを ID3 タグに変換する",
 		help: "デコードした音声から Nielsen のウォーターマークを検出し、音声セグメントに ID3 タグを書き込みます。",
@@ -6300,6 +6347,8 @@ export const ja = {
 			"Bitmovin に送信し、このアプリには保存しません",
 	},
 	fields: {
+		lmiEnableNielsen:
+			"ID3 タグを生成するには「6. エンコーディング」で Nielsen の変換を有効にしてください。",
 		spekeUrl: "SPEKEエンドポイント",
 		spekeApiKey: "APIキー（任意）",
 		spekeGatewayRegion: "API Gatewayリージョン（任意）",
@@ -6501,6 +6550,9 @@ export const ja = {
 		title: "通知を受信する公開アクセス先",
 	},
 	wizard: {
+		retiredSftp: "SFTP 出力は廃止されました。別の出力先を選択してください。",
+		retiredDolby:
+			"AC3 は Dolby Digital、EAC3 は Dolby Digital Plus に変更し、音声設定を確認してください。",
 		codecDarPair: "表示アスペクト比の分子と分母を両方設定してください。",
 		minGopFrames: "最小GOP長（フレーム）",
 		maxGopFrames: "最大GOP長（フレーム）",
@@ -9207,6 +9259,46 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
+		presetUnavailable:
+			"ページを再読み込みし、利用可能な FULL_PLAN プリセットを選び直してください。",
+		credentialUnavailable:
+			"選択した認証情報が見つかりません。利用可能な認証情報で監視場所を選び直してください。",
+		triggerCredential:
+			"開始条件に対応するストレージの認証情報を選ぶか、「定期確認」に変更してください。",
+		folderPrefixInvalid:
+			"監視場所を選び直してください。プレフィックスの先頭に / を付けず、末尾の / は1つだけにして、全体を1,024バイト以内にしてください。",
+		azureAccountInvalid:
+			"有効なストレージアカウント名を設定した Azure の認証情報を選んでください。",
+		ruleInvalid:
+			"監視場所、開始条件、ジョブテンプレートを確認してから、もう一度お試しください。",
+		templatePerTitlePrefix:
+			"Per-Title では、監視ルールの出力プレフィックスに高さ・幅・ビットレートなどのエンコーダー変数は使えません。{example} のように、ファイルごとに生成する UUID を使ってください。",
+		templateInputCount: "入力が1つだけのテンプレートを使用してください。",
+		templateNoIngest: "テンプレートに入力ストリームを1つ以上追加してください。",
+		templateHdrSidecar:
+			"HDR10+ の映像とメタデータ JSON は VOD ジョブで一緒に指定してください。",
+		templateCaptionSource:
+			"入力映像と同じファイルに埋め込まれた字幕を指定してください。",
+		templateAudioCopy:
+			"音声をコピーするには VOD ファイルジョブで入力ファイルを解析してください。",
+		templateSource:
+			"監視では1つのファイルだけを処理できます。複数の素材や固定の素材を使う場合は VOD ジョブを作成してください。",
+		templateOutputPath:
+			"出力プレフィックスとファイル名を確認し、各出力に重複しない相対パスを指定してください。",
+		templateOverlap:
+			"出力ファイルが再検知され、繰り返し課金されるおそれがあります。出力先を監視場所と重ならないバケットまたはプレフィックスに変更してください。",
+		templateInputKind:
+			"テンプレートの入力にはストレージブラウザーで選べるバケットまたはコンテナを指定してください。",
+		templateCredential:
+			"監視場所の認証情報をテンプレートの入力の種類に合わせてください。Azure では入出力のストレージアカウントも確認してください。",
+		templateUnknown:
+			"監視場所とテンプレートの入出力設定を確認してから、もう一度お試しください。",
+		invalidTemplate: "このテンプレートは監視に使用できません。",
+		invalidPlan:
+			"テンプレートを開き、廃止されたプリセットや無効な設定を変更してください。",
+		retiredOutput: "テンプレートの SFTP 出力を別の出力先に変更してください。",
+		retiredCodec:
+			"テンプレートの AC3 は Dolby Digital、EAC3 は Dolby Digital Plus に変更してください。",
 		reArmCost:
 			"{bucket}/{key} を {preset} で再エンコードすると、別のジョブが作成され追加料金がかかる場合があります。",
 		reArmDisabled: "このルールは無効です。",

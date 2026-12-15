@@ -2,6 +2,9 @@ import type { Translator } from "./context";
 import type { MessageKey } from "./index";
 
 const messages: Record<string, MessageKey> = {
+	PLAN_RETIRED_OUTPUT: "wizard.retiredSftp",
+	PLAN_RETIRED_AUDIO_CODEC: "wizard.retiredDolby",
+	PLAN_NIELSEN_NEEDS_AUDIO: "nielsen.needsAudio",
 	PLAN_CODEC_BITRATE_RANGE: "wizard.codecBitrateRange",
 	PLAN_CODEC_GOP_RANGE: "wizard.codecGopRange",
 	PLAN_CODEC_SAR_PAIR: "wizard.codecSarPair",

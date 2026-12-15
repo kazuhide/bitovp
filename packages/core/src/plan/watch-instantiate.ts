@@ -8,6 +8,7 @@ import {
 import { collectDestinationPaths } from "./destinations";
 import { outputFileCollisions } from "./output-file-collisions";
 import { planHasPerTitle } from "./per-title-results";
+import { checkRetiredEncodingOptions } from "./retired-options";
 import {
 	type EncodingPlan,
 	encodingPlanSchema,
@@ -37,6 +38,8 @@ import { rebaseDestinations } from "./template-instantiate";
 export type WatchTemplateIssue = {
 	code:
 		| "NOT_A_PLAN"
+		| "PLAN_RETIRED_AUDIO_CODEC"
+		| "PLAN_RETIRED_OUTPUT"
 		| "INPUT_COUNT"
 		| "NO_INGEST"
 		| "HDR10_PLUS_SIDECAR"
@@ -47,6 +50,7 @@ export type WatchTemplateIssue = {
 		| "SELF_INTERSECTION"
 		| "INPUT_KIND"
 		| "CREDENTIAL_PROVIDER";
+	reason?: "PER_TITLE_VARIABLE";
 	message: string;
 };
 
@@ -223,6 +227,7 @@ function hasInjectedDirectoryToken(plan: EncodingPlan, prefix: string) {
 function watchTokenIssue(): WatchTemplateIssue {
 	return {
 		code: "OUTPUT_PATH",
+		reason: "PER_TITLE_VARIABLE",
 		message:
 			"A watched Per-Title output prefix cannot include an encoder variable. Use a generated job ID in the prefix.",
 	};
@@ -388,6 +393,18 @@ export function watchTemplateIssues(
 		});
 	}
 	const plan = parsed.data;
+	// Legacy plans remain readable, but rebinding the input never changes the
+	// output provider or audio codec. Reject them before a rule claims a file.
+	for (const { code, message } of checkRetiredEncodingOptions(plan)) {
+		if (!issues.some((issue) => issue.message === message))
+			issues.push({
+				code:
+					code === "PLAN_RETIRED_OUTPUT" || code === "PLAN_RETIRED_AUDIO_CODEC"
+						? code
+						: "NOT_A_PLAN",
+				message,
+			});
+	}
 	// Substitution only covers media ingest and captions embedded in that
 	// same object. Moving the storage input would leave the other paths
 	// pointing at old assets in the watched location.

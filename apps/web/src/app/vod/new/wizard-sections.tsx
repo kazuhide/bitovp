@@ -63,6 +63,7 @@ import {
 	DolbyAtmosDrcEditor,
 	DolbyDigitalMetadataEditor,
 } from "./dolby-digital-metadata-editor";
+import { sequenceLeavesOutAudio } from "./file-output";
 import { editFilter } from "./filter-editing";
 import {
 	audioCodecLabel,
@@ -605,6 +606,11 @@ export function LadderSection({
 										<Field
 											label={t("wizard.bitrateBps")}
 											htmlFor={`wz-v-${index}-bitrate`}
+											hint={
+												codec === "AV1" && !perTitle && video.bitrate === null
+													? t("vodFlow.av1BitrateHint")
+													: undefined
+											}
 										>
 											<Input
 												id={`wz-v-${index}-bitrate`}
@@ -677,6 +683,31 @@ export function LadderSection({
 										</Button>
 									</FieldRowAction>
 								</FieldRow>
+								{codec === "H265V2" &&
+									(video.h265?.accessUnitDelimiter !== undefined ||
+										video.h265?.bPyramid !== undefined) && (
+										<div className="flex flex-wrap items-center gap-2 text-amber-400 text-xs">
+											<span role="alert">
+												{t("hevcV2.incompatibleHeaders")}
+											</span>
+											<Button
+												type="button"
+												size="sm"
+												variant="secondary"
+												onClick={() => {
+													const h265 = { ...video.h265 };
+													delete h265.accessUnitDelimiter;
+													delete h265.bPyramid;
+													patchVideo(index, {
+														h265: Object.keys(h265).length ? h265 : undefined,
+													});
+												}}
+											>
+												{t("hevcV2.clearHeaders")}
+											</Button>
+										</div>
+									)}
+
 								<div className="rounded-md border border-zinc-800 bg-zinc-900/40">
 									<div className="flex items-center gap-1 pr-1">
 										<button
@@ -3941,7 +3972,7 @@ export function EncodingOptionsSection({
 			{!qcOnly && (
 				<NielsenWatermarking
 					value={state.nielsen}
-					hasAudio={state.audios.length > 0}
+					hasAudio={state.audios.length > 0 && !sequenceLeavesOutAudio(state)}
 					onChange={(nielsen) => onPatch({ nielsen })}
 				/>
 			)}

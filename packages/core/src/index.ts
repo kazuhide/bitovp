@@ -1207,6 +1207,7 @@ export {
 	RESOURCE_GROUP_ORDER,
 } from "./plan/resource-tree";
 export { retainedVodOutputConflict } from "./plan/retained-vod-outputs";
+export { checkRetiredEncodingOptions } from "./plan/retired-options";
 export {
 	applyRoleOutputAcl,
 	hasRecordedRoleOutputAcl,

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
 	aisaLiveFinalization,
 	aisaLiveNeverStarted,
+	checkRetiredEncodingOptions,
 	compileLiveRunStepLog,
 	deriveProviderLifecycle,
 	historicalLiveChannelPlanSchema,
@@ -695,6 +696,15 @@ const actionSchema = z.discriminatedUnion("action", [
 	z.object({ action: z.literal("restart") }),
 	liveResetTimeshiftParamsSchema.safeExtend({
 		action: z.literal("reset-timeshift"),
+		// Older API clients omit this. A console reset must stay tied to the
+		// broadcast the operator reviewed, even when a poll is still pending.
+		target: z
+			.strictObject({
+				runId: z.uuid(),
+				encodingId: z.string().min(1),
+				generation: z.number().int().min(0),
+			})
+			.optional(),
 	}),
 	z.object({
 		action: z.literal("scte35"),
@@ -830,7 +840,10 @@ export async function POST(req: Request, { params }: RouteParams) {
 		if (action.action === "start" || action.action === "restart") {
 			const parsedPlan = liveChannelPlanSchema.safeParse(row.plan);
 			if (!parsedPlan.success) return validationError(parsedPlan.error);
-			const issues = liveFallbackRegionIssues(parsedPlan.data);
+			const issues = [
+				...liveFallbackRegionIssues(parsedPlan.data),
+				...checkRetiredEncodingOptions(parsedPlan.data),
+			];
 			if (issues.length > 0) {
 				return jsonError(400, "Live channel plan validation failed", {
 					issues,
@@ -1912,29 +1925,44 @@ export async function POST(req: Request, { params }: RouteParams) {
 					id,
 					row.bitmovinEncodingId,
 				);
-				const timeshiftRefusal =
-					"error" in timeshiftPlan
-						? { message: timeshiftPlan.error, code: timeshiftPlan.code }
-						: timeshiftPlan.providerRefusal && timeshiftPlan.providerRefusalCode
-							? {
-									message: timeshiftPlan.providerRefusal,
-									code: timeshiftPlan.providerRefusalCode,
-								}
-							: null;
-				if (timeshiftRefusal) {
+				if ("error" in timeshiftPlan) {
 					return codedError(
 						409,
-						`Timeshift reset refused — ${timeshiftRefusal.message}`,
-						timeshiftRefusal.code,
+						`Timeshift reset refused — ${timeshiftPlan.error}`,
+						timeshiftPlan.code,
 					);
 				}
-				const { action: _action, ...timeshiftParams } = action;
+				const { action: _action, target, ...timeshiftParams } = action;
+				if (
+					target &&
+					(target.generation !== (row.liveEffectFenceVersion ?? 0) ||
+						target.encodingId !== row.bitmovinEncodingId ||
+						target.runId !== timeshiftPlan.runId ||
+						target.encodingId !== timeshiftPlan.providerEncodingId ||
+						timeshiftPlan.runStatus !== "RUNNING")
+				) {
+					return codedError(
+						409,
+						"The displayed airing changed before the timeshift reset",
+						"LIVE_ACTION_STATE_CHANGED",
+					);
+				}
+				if (
+					timeshiftPlan.providerRefusal &&
+					timeshiftPlan.providerRefusalCode
+				) {
+					return codedError(
+						409,
+						`Timeshift reset refused — ${timeshiftPlan.providerRefusal}`,
+						timeshiftPlan.providerRefusalCode,
+					);
+				}
 				await enqueue(
 					id,
 					"reset-timeshift",
 					timeshiftParams,
 					effectIntent(
-						timeshiftPlan as EffectPlan,
+						timeshiftPlan,
 						"TIMESHIFT_RESET",
 						row.liveEffectFenceVersion ?? 0,
 					),

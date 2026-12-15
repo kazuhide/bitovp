@@ -783,6 +783,7 @@ describe("live wizard — Origin credential transitions", () => {
 		expect((await previewPlan()).outputs[0]).toMatchObject({
 			id3Passthrough: true,
 		});
+		expect(screen.getByText(/Enable Nielsen.*Encoding/)).toBeVisible();
 		await userEvent.selectOptions(select, storageId);
 		expect(checkbox()).toBeNull();
 		await userEvent.keyboard("{Escape}");

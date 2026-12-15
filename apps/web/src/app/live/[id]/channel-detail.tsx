@@ -68,6 +68,7 @@ import {
 	ChannelLifecycleActions,
 	ChannelRtmpIngestPoints,
 	DuplicateChannelButton,
+	liveStartRestriction,
 } from "./channel-actions";
 import { ChannelDnsMappingsPanel } from "./channel-dns-mappings-panel";
 import { ContentInsertionPanel } from "./content-insertion-panel";
@@ -1458,6 +1459,18 @@ function ChannelConsole({
 			>
 				{plan.success ? (
 					<DvrPanel
+						key={ingestRunKey}
+						target={
+							run?.status === "RUNNING" &&
+							sameEncoding &&
+							run.bitmovinEncodingId
+								? {
+										runId: run.id,
+										encodingId: run.bitmovinEncodingId,
+										generation,
+									}
+								: null
+						}
 						channelId={id}
 						status={encoderStatus}
 						plan={plan.data}
@@ -1490,16 +1503,18 @@ function ChannelConsole({
 			<SectionCard
 				key="sec-live-to-vod"
 				id="sec-live-to-vod"
-				restriction={
-					sectionRestriction("sec-live-to-vod") ??
-					(retiredRecordingOutput ? t("liveToVod.retiredOutput") : undefined)
-				}
+				restriction={sectionRestriction("sec-live-to-vod")}
 				level={3}
 				title={t(LIVE_SECTION_TITLE_KEYS["sec-live-to-vod"])}
 				help={sectionHelp("sec-live-to-vod")}
 				defaultOpen={sectionOpen("sec-live-to-vod")}
 				summary={effectiveLiveToVod?.status ?? undefined}
 			>
+				{retiredRecordingOutput ? (
+					<p className="text-xs text-amber-400">
+						{t("liveToVod.retiredOutput")}
+					</p>
+				) : null}
 				<LiveToVodPanel
 					channelId={id}
 					status={row.status}
@@ -1774,7 +1789,10 @@ function ChannelConsole({
 	const showNextAction =
 		imported ||
 		(nextActionAllowed &&
-			!(startRequested && nextAction.code === "START_ENCODER") &&
+			!(
+				nextAction.code === "START_ENCODER" &&
+				(startRequested || (plan.success && liveStartRestriction(plan.data)))
+			) &&
 			nextAction.code !== "START_NEW_RUN" &&
 			nextAction.code !== "PROVIDER_UNKNOWN" &&
 			(nextAction.code !== "RECOVER_FROM_ERROR" || !row.bitmovinEncodingId) &&

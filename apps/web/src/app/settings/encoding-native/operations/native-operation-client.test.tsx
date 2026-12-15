@@ -530,3 +530,24 @@ it("lets a different command start explicitly after a lost response and reload w
 	).not.toBe(original);
 	expect(JSON.stringify(sessionStorage)).toContain(original);
 });
+
+it("labels historical FTP outputs in Japanese without offering retired actions", async () => {
+	readHistory.mockImplementation(() =>
+		Response.json({
+			scopeVersion: scope,
+			rows: [
+				{ id: outputId, state: "ACCEPTED", action: "create-ftp-output" },
+				{ id: inputId, state: "ACCEPTED", action: "delete-ftp-output" },
+			],
+		}),
+	);
+	renderWithQuery(<NativeOperationClient />, "ja");
+	await screen.findByRole("option", { name: "Studio" });
+	fill("Bitmovin アカウント", account);
+	expect(await screen.findByText("FTP 出力を作成")).toBeVisible();
+	expect(screen.getByText("FTP 出力を削除")).toBeVisible();
+	expect(
+		screen.queryByRole("option", { name: "FTP 出力を作成" }),
+	).not.toBeInTheDocument();
+	expect(operation).not.toHaveBeenCalled();
+});

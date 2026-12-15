@@ -522,3 +522,87 @@
 	letter-spacing: 0;
 	line-height: 1.5;
 }
+
+/* Keep the encoder name intact, even when balancing a two-line title. */
+.site-landing:lang(ja) .landing-intro h1 {
+	word-break: keep-all;
+}
+
+.site-landing:lang(ja) :is(p, li, figcaption, td, th) {
+	text-wrap: pretty;
+}
+
+.site-landing:lang(ja)
+	:is(
+		.landing-lead,
+		.landing-intro-note,
+		.landing-screenshot figcaption > span,
+		.landing-footer p,
+		.landing-tour-copy li,
+		h3
+	) {
+	text-wrap: balance;
+}
+
+@supports (word-break: auto-phrase) {
+	.site-landing:lang(ja) :is(p, li, figcaption, h2, h3) {
+		word-break: auto-phrase;
+	}
+}
+
+@media (max-width: 42rem) {
+	.site-landing:lang(ja) .landing-header-inner {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 0.75rem;
+		padding-block: 0.75rem;
+	}
+
+	.site-landing:lang(ja) .landing-header-links {
+		display: contents;
+	}
+
+	.site-landing:lang(ja) .landing-language-switch {
+		grid-area: 1 / 2;
+		padding: 0;
+		border: none;
+	}
+
+	.site-landing:lang(ja) .landing-header-nav {
+		grid-column: 1 / -1;
+		justify-content: space-between;
+		gap: 0.5rem;
+		font-size: clamp(0.8125rem, 3.75vw, 0.875rem);
+	}
+
+	.site-landing:lang(ja) .landing-button-small {
+		padding-inline: 0.625rem;
+		font-size: inherit;
+	}
+
+	.site-landing:lang(ja) .landing-intro {
+		padding-block: 1.75rem 1.5rem;
+	}
+
+	.site-landing:lang(ja) .landing-intro h1 {
+		font-size: clamp(1.5rem, 6.6vw, 1.75rem);
+	}
+
+	.site-landing:lang(ja) .landing-actions {
+		gap: 0.75rem 1rem;
+	}
+
+	.site-landing:lang(ja) .landing-actions .landing-button {
+		padding-inline: 0.75rem;
+	}
+
+	.site-landing:lang(ja) .landing-tour-nav {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+		gap: 0.5rem 1rem;
+	}
+
+	.site-landing:lang(ja) .landing-footer nav {
+		gap: 0.75rem;
+	}
+}

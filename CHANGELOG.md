@@ -25,12 +25,17 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Show sampled subject boxes with one toggle in Content Library MP4 and WebM previews. Crop diagrams appear when the video dimensions load. Neither action records an editing approval.
 - Update the public Bitmovin API SDK to [1.292.0](https://developer.bitmovin.com/encoding/docs/rest-api-services-12500-12990). AV1 supports single-pass bitrate encoding, H.264 supports up to 135 slices, and HEVC exposes access unit delimiters and B-pyramid control.
 - Replace retired H.264 and HEVC presets before launching older plans. Choose a supported output for former FTP or SFTP destinations and Dolby Digital or Dolby Digital Plus for former AC3 or EAC3 configurations. Existing records remain available.
+- Improve Japanese line breaks, mobile navigation, and chapter layouts on the public site and clarify instructions throughout the Japanese user guide.
 - Simplify Japanese status messages and Per-Title guidance, standardize terms across the app and demo, and group the Japanese guide into six parts while keeping existing chapter URLs.
 - Refresh Live, MoQ, VOD, VMAF Lab, and clip editing from committed activity updates. Keep the selected view current after reconnecting.
 - Use registered Live Heartbeat Push for monitoring and retain 30-second Pull for runs without Push. Check a registered run when its Push observations stop arriving.
 - Deliver verified provider notifications from the durable inbox. Use terminal VOD notifications to check the encoding state promptly, with reconciliation when delivery is missed.
 
 ### Fixed
+
+- Confirm DVR resets that discard playback history and prevent a reset from following the operator into a different broadcast. Keep upload details readable on narrow screens and use the selected time zone.
+- Check retired settings before enabling watch rules or starting Live channels. Preserve access to previous recordings and provider history.
+- Keep subtitle choices legible and show when audio, watermarking or codec settings are incompatible. Copy a redacted Live start request from the recorded step when enough details are available.
 
 - Show the failed VOD output and what to check when an upload fails. Keep technical details available and open the matching error definition when a code was recorded. The catalogue now loads with Bitmovin's undefined retry entry.
 - Keep File QC loudness measurements and silence findings when a loud signal cuts to digital silence. Update the worker media tools to the matching `fileqc14` build.

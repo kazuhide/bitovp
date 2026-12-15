@@ -1,3 +1,4 @@
+import { normalizeVodInputTimelineDocument } from "@bitovp/core/vod-input-timeline";
 import { fireEvent, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -17,6 +18,7 @@ import {
 	DEFAULT_WIZARD_STATE,
 	type WizardState,
 } from "./build-plan";
+import { timeline } from "./input-timeline/test-fixtures";
 import { NielsenWatermarking } from "./nielsen-watermarking";
 import { EncodingOptionsSection } from "./wizard-sections";
 
@@ -133,4 +135,32 @@ it("persists and clears the distributor ID in Live and VOD drafts", () => {
 	if (!vodCleared || !liveCleared) throw new Error("Missing cleared drafts");
 	expect(restoreVodWizardDraft(vod, vodCleared).nielsen).toBeUndefined();
 	expect(restoreLiveWizardDraft(live, liveCleared).nielsen).toBeUndefined();
+});
+
+it.each([
+	[false, "muted"],
+	[true, "empty"],
+] as const)("does not offer Nielsen in file view %s with a %s timeline audio track", (fileView, condition) => {
+	const doc = normalizeVodInputTimelineDocument(timeline());
+	const state = {
+		...DEFAULT_WIZARD_STATE,
+		inputTimeline: {
+			...doc,
+			...(condition === "muted" ? { audioEnabled: false } : { audioClips: [] }),
+		},
+	};
+	expect(state.audios.length).toBeGreaterThan(0);
+	renderWithQuery(
+		<EncodingOptionsSection
+			state={state}
+			fileView={fileView}
+			onPatch={vi.fn()}
+		/>,
+	);
+	fireEvent.click(
+		screen.getByText("Nielsen PCM to ID3", { selector: "summary" }),
+	);
+	expect(
+		screen.getByLabelText("Convert Nielsen audio watermarks to ID3 tags"),
+	).toBeDisabled();
 });

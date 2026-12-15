@@ -134,7 +134,11 @@ function RunDiagnostics({ channelId, runId, status, utc = false }: Props) {
 						))}
 					</select>
 				</label>
-				{kind === "hd-start" || kind === "channel-start" ? (
+				{kind === "channel-start" ? (
+					<span className="text-xs text-zinc-400">
+						{t("providerDiagnostics.channelStartHint")}
+					</span>
+				) : kind === "hd-start" ? (
 					<InfoHint text={t("providerDiagnostics.hdStartHint")} />
 				) : null}
 				<Button

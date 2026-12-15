@@ -3,6 +3,7 @@
 import {
 	BROWSABLE_CREDENTIAL_PROVIDERS,
 	type CredentialSummaryWire,
+	type WatchTemplateIssue,
 	watchEventTriggerFor,
 } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,7 +24,8 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
-import { useT } from "@/lib/i18n/context";
+import { type Translator, useT } from "@/lib/i18n/context";
+import type { MessageKey } from "@/lib/i18n/runtime";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
 import {
 	type WatchRuleCreate,
@@ -88,6 +90,73 @@ const STATE_TONE: Record<ObjectRow["state"], "neutral" | "ok" | "error"> = {
 
 const SELECT_CLASS =
 	"h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2 text-sm text-zinc-200";
+
+const templateIssueMessages: Record<WatchTemplateIssue["code"], MessageKey> = {
+	NOT_A_PLAN: "watch.invalidPlan",
+	PLAN_RETIRED_AUDIO_CODEC: "watch.retiredCodec",
+	PLAN_RETIRED_OUTPUT: "watch.retiredOutput",
+	INPUT_COUNT: "watch.templateInputCount",
+	NO_INGEST: "watch.templateNoIngest",
+	HDR10_PLUS_SIDECAR: "watch.templateHdrSidecar",
+	CAPTION_SOURCE: "watch.templateCaptionSource",
+	VERIFIED_AUDIO_SOURCE: "watch.templateAudioCopy",
+	UNSUPPORTED_SOURCE: "watch.templateSource",
+	OUTPUT_PATH: "watch.templateOutputPath",
+	SELF_INTERSECTION: "watch.templateOverlap",
+	INPUT_KIND: "watch.templateInputKind",
+	CREDENTIAL_PROVIDER: "watch.templateCredential",
+};
+
+function watchRuleValidationError(t: Translator, error: unknown) {
+	if (!(error instanceof ApiError) || error.status !== 422) return null;
+	const { details } = error;
+	// Older responses may carry only an English diagnostic in the top-level error.
+	if (!details || typeof details !== "object") return t("watch.ruleInvalid");
+	if (!("issues" in details)) {
+		switch ("code" in details ? details.code : undefined) {
+			case "WATCH_PRESET_UNAVAILABLE":
+				return t("watch.presetUnavailable");
+			case "WATCH_CREDENTIAL_UNAVAILABLE":
+				return t("watch.credentialUnavailable");
+			case "WATCH_TRIGGER_CREDENTIAL_MISMATCH":
+				return t("watch.triggerCredential");
+			case "WATCH_FOLDER_PREFIX_INVALID":
+				return t("watch.folderPrefixInvalid");
+			case "WATCH_AZURE_ACCOUNT_INVALID":
+				return t("watch.azureAccountInvalid");
+			default:
+				return t("watch.ruleInvalid");
+		}
+	}
+	// Create and re-enable share template issues. Show repeated instructions once.
+	const messages = new Set<string>();
+	const issues = details.issues;
+	for (const issue of Array.isArray(issues) ? issues : []) {
+		const code = issue?.code;
+		if (code === "OUTPUT_PATH" && issue.reason === "PER_TITLE_VARIABLE") {
+			messages.add(
+				t("watch.templatePerTitlePrefix", { example: "out/{uuid}" }),
+			);
+			continue;
+		}
+		const key =
+			typeof code === "string" && Object.hasOwn(templateIssueMessages, code)
+				? templateIssueMessages[code as WatchTemplateIssue["code"]]
+				: "watch.templateUnknown";
+		messages.add(t(key));
+	}
+	if (!messages.size) messages.add(t("watch.templateUnknown"));
+	return (
+		<>
+			{t("watch.invalidTemplate")}
+			{[...messages].map((message) => (
+				<span className="block" key={message}>
+					{message}
+				</span>
+			))}
+		</>
+	);
+}
 
 export function WatchFoldersClient() {
 	const { t } = useT();
@@ -371,33 +440,10 @@ export function WatchFoldersClient() {
 					) : null}
 					{create.isError ? (
 						<div role="alert" className="mt-2 text-red-400 text-xs">
-							<p>
-								{/* N-5: narrow on ApiError, not Error — every throw is an
-							    Error, so the fallback was dead and raw transport noise
-							    reached the screen. */}
-								{create.error instanceof ApiError
+							{watchRuleValidationError(t, create.error) ??
+								(create.error instanceof ApiError
 									? create.error.message
-									: t("watch.createFailed")}
-							</p>
-							{/* N-6: the 422's per-issue details were computed server-side
-						    and thrown away here — the operator saw the verdict with
-						    no reason. */}
-							{create.error instanceof ApiError &&
-							typeof create.error.details === "object" &&
-							create.error.details !== null &&
-							Array.isArray(
-								(create.error.details as { issues?: unknown }).issues,
-							)
-								? (
-										create.error.details as {
-											issues: { code?: string; message?: string }[];
-										}
-									).issues.map((issue) => (
-										<p key={`${issue.code}-${issue.message}`} className="pl-3">
-											{issue.message}
-										</p>
-									))
-								: null}
+									: t("watch.createFailed"))}
 						</div>
 					) : null}
 					<div className="mt-3">
@@ -423,11 +469,12 @@ export function WatchFoldersClient() {
 			)}
 			{(toggle.isError || remove.isError) && (
 				<p role="alert" className="mt-4 text-red-400 text-sm">
-					{localizedCustomerError(
-						t,
-						remove.error ?? toggle.error,
-						"common.requestFailed",
-					)}
+					{watchRuleValidationError(t, remove.error ?? toggle.error) ??
+						localizedCustomerError(
+							t,
+							remove.error ?? toggle.error,
+							"common.requestFailed",
+						)}
 				</p>
 			)}
 			{/* Rules */}

@@ -109,7 +109,7 @@ export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 				"DVB subtitles need a transport-stream feed over SRT, Zixi or HLS",
 			);
 		if (track.packaging === "CMAF" && track.inputFormat !== "TTML")
-			detail(`${path}.packaging`, "CMAF subtitles require DVB TTML input");
+			detail(`${path}.inputFormat`, "CMAF subtitles require DVB TTML input");
 		const targets = [
 			track.destination.outputKey,
 			...(plan.deliveryMirrors ?? []).map((m) => m.outputKey),

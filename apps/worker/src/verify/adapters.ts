@@ -590,9 +590,10 @@ export async function parseDashText(
 			? (contentType[1] as "video" | "audio" | "text" | "image")
 			: mime
 				? (mime[1] as "video" | "audio" | "text" | "image")
-				: codecs?.[1]
+				: /mimeType="application\/ttml\+xml"/i.test(attrs + setOpen) ||
+						codecs?.[1]
 							?.split(",")
-							.some((codec) => codec.trim().toLowerCase() === "wvtt")
+							.some((codec) => /^(?:wvtt|stpp(?:\..+)?)$/i.test(codec.trim()))
 					? "text"
 					: height || /width="\d+"/.test(attrs) || /width="\d+"/.test(setOpen)
 						? "video"

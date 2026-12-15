@@ -77,6 +77,7 @@ import {
 	manifestResources,
 } from "./manifest-detail-editor";
 import { MediaFilterEditor } from "./media-filter-editor";
+import { NielsenWatermarking } from "./nielsen-watermarking";
 import { XdcamFrameRateField } from "./packaging-compatibility-fields";
 import { PerTitleSimulatorLauncher } from "./per-title-simulator-launcher";
 import {
@@ -896,6 +897,12 @@ export function LadderSection({
 												})
 											}
 										>
+											{codec === "AC3" || codec === "EAC3" ? (
+												<option value={codec} disabled>
+													{audioCodecLabel(codec)} (
+													{ja ? "提供終了" : "retired"})
+												</option>
+											) : null}
 											{(codec === "PCM" ? ["PCM" as const] : AUDIO_CODECS).map(
 												(c) => (
 													<option key={c} value={c}>
@@ -3930,6 +3937,13 @@ export function EncodingOptionsSection({
 			) : null}
 			{qcOnly ? null : (
 				<SupplementalOutputs purpose="adCues" state={state} onPatch={onPatch} />
+			)}
+			{!qcOnly && (
+				<NielsenWatermarking
+					value={state.nielsen}
+					hasAudio={state.audios.length > 0}
+					onChange={(nielsen) => onPatch({ nielsen })}
+				/>
 			)}
 			<Collapsible
 				summary={

@@ -184,6 +184,7 @@ export function collectCredentialRefs(
 	});
 	asArray(raw.outputs).forEach((entry, index) => {
 		const kind = isRecord(entry) ? entry.kind : undefined;
+		if (kind === "SFTP") return; // A retired output cannot be remapped by changing its credential.
 		record(
 			entry,
 			`outputs[${index}] ${String(kind ?? "")}`,

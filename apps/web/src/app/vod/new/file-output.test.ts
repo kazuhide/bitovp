@@ -276,26 +276,26 @@ describe("the containers the flow offers", () => {
 				kind: "MP4",
 				extension: "mp4",
 				video: ["H264", "H265", "AV1"],
-				audio: ["AAC", "AC3", "EAC3", "OPUS", "DOLBY_ATMOS", "DDPLUS", "DD"],
+				audio: ["AAC", "OPUS", "DOLBY_ATMOS", "DDPLUS", "DD"],
 			},
 			{
 				kind: "PROGRESSIVE_TS",
 				extension: "ts",
 				video: ["H264", "H265"],
-				audio: ["AAC", "AC3", "EAC3", "DDPLUS", "DD"],
+				audio: ["AAC", "DDPLUS", "DD"],
 			},
 			{
 				kind: "BROADCAST_TS",
 				extension: "ts",
 				video: ["H264"],
-				audio: ["AAC", "AC3"],
+				audio: ["AAC", "DD"],
 			},
 			{ kind: "MXF", extension: "mxf", video: ["H262"], audio: ["PCM"] },
 			{
 				kind: "PROGRESSIVE_MOV",
 				extension: "mov",
 				video: ["H264", "H265"],
-				audio: ["AAC", "AC3", "DD"],
+				audio: ["AAC", "DD"],
 			},
 			{
 				kind: "PROGRESSIVE_WEBM",
@@ -354,6 +354,41 @@ describe("the containers the flow offers", () => {
 		});
 	});
 
+	it("preserves an older AC3 track's ATSC setting through a bitrate edit and explicit DD migration", () => {
+		const broadcast = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const legacy: WizardState = {
+			...broadcast,
+			audios: broadcast.audios.map((audio) => ({
+				...audio,
+				codec: "AC3" as const,
+			})),
+		};
+		const configured = apply(
+			legacy,
+			editFile(legacy, 0, {
+				broadcastTsConfiguration: {
+					trackSettings: { a192: { useATSCBufferModel: true } },
+				},
+			}),
+		);
+		const retuned = apply(configured, {
+			audios: configured.audios.map((audio) => ({ ...audio, bitrate: 128000 })),
+		});
+		const migrated = apply(retuned, {
+			audios: retuned.audios.map((audio) => ({
+				...audio,
+				codec: "DD" as const,
+			})),
+		});
+		expect(planOf(migrated).muxings[0]).toMatchObject({
+			configuration: { trackSettings: { a128: { useATSCBufferModel: true } } },
+		});
+		expect(errorsOf(migrated)).toEqual([]);
+	});
+
 	it.each([
 		"compact file",
 		"expanded ladder",
@@ -362,13 +397,13 @@ describe("the containers the flow offers", () => {
 			started,
 			editFile(started, 0, { kind: "BROADCAST_TS" }),
 		);
-		const withAc3 = apply(
+		const withDd = apply(
 			broadcast,
-			editFileAudio(broadcast, 0, { codec: "AC3" }),
+			editFileAudio(broadcast, 0, { codec: "DD" }),
 		);
 		const configured = apply(
-			withAc3,
-			editFile(withAc3, 0, {
+			withDd,
+			editFile(withDd, 0, {
 				broadcastTsConfiguration: {
 					streamPids: { a192: 301 },
 					trackAlignPes: { a192: true },
@@ -567,12 +602,8 @@ describe("the containers the flow offers", () => {
 		};
 		expect(said("MP4", "AV1", "AAC")).toEqual([]);
 		expect(said("MP4", "H264", "OPUS")).toEqual(["unverifiedAudio"]);
-		expect(said("PROGRESSIVE_TS", "H265", "EAC3")).toEqual(["unverifiedAudio"]);
 		expect(said("PROGRESSIVE_TS", "H265", "DDPLUS")).toEqual([]);
-		expect(said("PROGRESSIVE_MOV", "H264", "AC3")).toEqual([
-			"unmeasured",
-			"unverifiedAudio",
-		]);
+		expect(said("PROGRESSIVE_MOV", "H264", "DD")).toEqual(["unmeasured"]);
 		expect(said("PROGRESSIVE_WEBM", "VP9", "OPUS")).toEqual(["unmeasured"]);
 		expect(said("PROGRESSIVE_WEBM", "AV1", "OPUS")).toEqual([
 			"unmeasured",
@@ -622,9 +653,9 @@ describe("the containers the flow offers", () => {
 			other,
 			editFileAudio(other, 0, { codec: "DOLBY_ATMOS" }),
 		);
-		const back = apply(there, editFileAudio(there, 0, { codec: "AC3" }));
+		const back = apply(there, editFileAudio(there, 0, { codec: "DD" }));
 		expect(back.audios[0]).toMatchObject({
-			codec: "AC3",
+			codec: "DD",
 			extras: { source: "trimmed" },
 		});
 	});
@@ -1210,15 +1241,38 @@ describe("changing a file's container", () => {
 		expect(errorsOf(kept)).toEqual([]);
 	});
 
+	it.each([
+		"AC3",
+		"EAC3",
+	] as const)("retains historical %s until the operator selects a replacement", (codec) => {
+		const draft = apply(
+			started,
+			editFileAudio(started, 0, { codec, cutoffFrequency: 16000 }),
+		);
+		const moved = apply(draft, editFile(draft, 0, { kind: "PROGRESSIVE_TS" }));
+		expect(moved.audios[0]).toMatchObject({ codec, cutoffFrequency: 16000 });
+		expect(errorsOf(moved)).toContainEqual(
+			expect.objectContaining({ code: "PLAN_RETIRED_AUDIO_CODEC" }),
+		);
+		const replacement = codec === "AC3" ? "DD" : "DDPLUS";
+		const migrated = apply(
+			moved,
+			editFileAudio(moved, 0, { codec: replacement }),
+		);
+		expect(migrated.audios[0]?.codec).toBe(replacement);
+		expect(migrated.audios[0]?.cutoffFrequency).toBeUndefined();
+		expect(errorsOf(migrated)).toEqual([]);
+	});
+
 	it("moves the file's audio to a codec the new container can hold, and keeps one it holds", () => {
 		const opus = apply(started, editFileAudio(started, 0, { codec: "OPUS" }));
 		const ts = apply(opus, editFile(opus, 0, { kind: "PROGRESSIVE_TS" }));
 		expect(ts.audios.map((audio) => audio.codec)).toEqual(["AAC"]);
 		expect(errorsOf(ts)).toEqual([]);
 
-		const ac3 = apply(started, editFileAudio(started, 0, { codec: "AC3" }));
-		const kept = apply(ac3, editFile(ac3, 0, { kind: "PROGRESSIVE_TS" }));
-		expect(kept.audios.map((audio) => audio.codec)).toEqual(["AC3"]);
+		const dd = apply(started, editFileAudio(started, 0, { codec: "DD" }));
+		const kept = apply(dd, editFile(dd, 0, { kind: "PROGRESSIVE_TS" }));
+		expect(kept.audios.map((audio) => audio.codec)).toEqual(["DD"]);
 		expect(errorsOf(kept)).toEqual([]);
 	});
 
@@ -1267,30 +1321,23 @@ describe("changing a file's container", () => {
 			undefined,
 			"DDPLUS",
 		]);
-		expect(codecsOf(moved(withAudio("EAC3"), "PROGRESSIVE_TS"))).toEqual([
+		expect(codecsOf(moved(withAudio("OPUS"), "PROGRESSIVE_TS"))).toEqual([
 			undefined,
 			"AAC",
 		]);
-		expect(codecsOf(moved(withAudio("AC3"), "PROGRESSIVE_MOV"))).toEqual([
+		expect(codecsOf(moved(withAudio("DDPLUS"), "PROGRESSIVE_MOV"))).toEqual([
 			undefined,
 			"AAC",
 		]);
 
-		// Chosen in the container, the same pair stays, with its note and the plan's
-		// warning, and the job is not refused for it.
+		// A compatible Dolby Digital track stays selected through further edits.
 		const mov = moved(started, "PROGRESSIVE_MOV");
-		const chosen = apply(mov, editFileAudio(mov, 0, { codec: "AC3" }));
-		expect(codecsOf(chosen)).toEqual([undefined, "AC3"]);
-		expect(
-			fileCaveats(
-				chosen.videos[0] as WizardState["videos"][number],
-				fileAudios(chosen)[0],
-			),
-		).toContain("unverifiedAudio");
+		const chosen = apply(mov, editFileAudio(mov, 0, { codec: "DD" }));
+		expect(codecsOf(chosen)).toEqual([undefined, "DD"]);
 		expect(errorsOf(chosen)).toEqual([]);
 		// An edit of something else in the same container leaves it alone.
 		const taller = apply(chosen, editFile(chosen, 0, { height: 720 }));
-		expect(codecsOf(taller)).toEqual([undefined, "AC3"]);
+		expect(codecsOf(taller)).toEqual([undefined, "DD"]);
 	});
 
 	it("says so on the file when a state from elsewhere has audio its container cannot hold", () => {
@@ -1495,22 +1542,20 @@ describe("the audio track", () => {
 
 	it("gets a key of its own beside a track at the same bitrate in another codec, and loses the number when they differ again", () => {
 		const two = apply(started, addFile(started));
-		const ac3 = apply(two, editFileAudio(two, 1, { codec: "AC3" }));
-		expect(filesOf(ac3).map((item) => item.streams)).toEqual([
+		const dd = apply(two, editFileAudio(two, 1, { codec: "DD" }));
+		expect(filesOf(dd).map((item) => item.streams)).toEqual([
 			["v1080", "a192"],
 			["v540", "a192-2"],
 		]);
-		expect(ac3.audios.map((audio) => [audio.codec, audio.extras?.key])).toEqual(
-			[
-				["AAC", undefined],
-				["AC3", "a192-2"],
-			],
-		);
-		expect(errorsOf(ac3)).toEqual([]);
-		expect(fileOutputBlockers(ac3)).toEqual([]);
+		expect(dd.audios.map((audio) => [audio.codec, audio.extras?.key])).toEqual([
+			["AAC", undefined],
+			["DD", "a192-2"],
+		]);
+		expect(errorsOf(dd)).toEqual([]);
+		expect(fileOutputBlockers(dd)).toEqual([]);
 		// A third in a third codec is numbered on.
-		const three = apply(ac3, addFile(ac3));
-		const third = apply(three, editFileAudio(three, 2, { codec: "EAC3" }));
+		const three = apply(dd, addFile(dd));
+		const third = apply(three, editFileAudio(three, 2, { codec: "DDPLUS" }));
 		expect(filesOf(third).map((item) => item.streams[1])).toEqual([
 			"a192",
 			"a192-2",
@@ -1518,7 +1563,7 @@ describe("the audio track", () => {
 		]);
 		expect(errorsOf(third)).toEqual([]);
 
-		const apartAgain = apply(ac3, editFileAudio(ac3, 1, { bitrate: 128_000 }));
+		const apartAgain = apply(dd, editFileAudio(dd, 1, { bitrate: 128_000 }));
 		expect(filesOf(apartAgain).map((item) => item.streams)).toEqual([
 			["v1080", "a192"],
 			["v540", "a128"],
@@ -1528,9 +1573,9 @@ describe("the audio track", () => {
 			undefined,
 		]);
 		// And the way back from the full view derives the same keys.
-		expect(collapseToFileOutput(ac3)).toMatchObject({
-			videos: ac3.videos,
-			audios: ac3.audios,
+		expect(collapseToFileOutput(dd)).toMatchObject({
+			videos: dd.videos,
+			audios: dd.audios,
 		});
 	});
 
@@ -1538,17 +1583,17 @@ describe("the audio track", () => {
 		const cd = apply(started, editFileAudio(started, 0, { rate: 44_100 }));
 		const opus = apply(cd, editFileAudio(cd, 0, { codec: "OPUS" }));
 		expect(opus.audios[0]).toMatchObject({ codec: "OPUS", rate: 48_000 });
-		const ac3 = apply(cd, editFileAudio(cd, 0, { codec: "AC3" }));
-		expect(ac3.audios[0]).toMatchObject({ codec: "AC3", rate: 44_100 });
+		const dd = apply(cd, editFileAudio(cd, 0, { codec: "DD" }));
+		expect(dd.audios[0]).toMatchObject({ codec: "DD", rate: 44_100 });
 	});
 
 	it("is put back as the nearest file's where the container holds that, and as the container's first codec where not", () => {
 		const two = apply(started, addFile(started));
-		const ac3 = apply(two, editFileAudio(two, 0, { codec: "AC3" }));
-		const silent = apply(ac3, setFileAudio(ac3, 1, false));
+		const dd = apply(two, editFileAudio(two, 0, { codec: "DD" }));
+		const silent = apply(dd, setFileAudio(dd, 1, false));
 		expect(silent.audios).toHaveLength(1);
 		const copied = apply(silent, setFileAudio(silent, 1, true));
-		expect(copied.audios.map((audio) => audio.codec)).toEqual(["AC3"]);
+		expect(copied.audios.map((audio) => audio.codec)).toEqual(["DD"]);
 		expect(filesOf(copied).map((item) => item.streams[1])).toEqual([
 			"a192",
 			"a192",
@@ -1560,7 +1605,7 @@ describe("the audio track", () => {
 			editFile(silent, 1, { kind: "PROGRESSIVE_WEBM" }),
 		);
 		const own = apply(webm, setFileAudio(webm, 1, true));
-		expect(own.audios.map((audio) => audio.codec)).toEqual(["AC3", "OPUS"]);
+		expect(own.audios.map((audio) => audio.codec)).toEqual(["DD", "OPUS"]);
 		expect(
 			errorsOf(own).filter(
 				(issue) =>
@@ -1601,10 +1646,10 @@ describe("the audio track", () => {
 	it("keeps a channel layout the new codec has too, and drops one that belongs to the codec it leaves", () => {
 		const both = AUDIO_CHANNEL_LAYOUTS.AAC.find(
 			(layout) =>
-				layout !== "NONE" && AUDIO_CHANNEL_LAYOUTS.AC3.includes(layout),
+				layout !== "NONE" && AUDIO_CHANNEL_LAYOUTS.DD.includes(layout),
 		);
 		const aacOnly = AUDIO_CHANNEL_LAYOUTS.AAC.find(
-			(layout) => !AUDIO_CHANNEL_LAYOUTS.AC3.includes(layout),
+			(layout) => !AUDIO_CHANNEL_LAYOUTS.DD.includes(layout),
 		);
 		expect([both, aacOnly]).not.toContain(undefined);
 		const recoded = (channelLayout: string | undefined) => {
@@ -1612,11 +1657,11 @@ describe("the audio track", () => {
 				started,
 				editFileAudio(started, 0, { channelLayout }),
 			);
-			return apply(laidOut, editFileAudio(laidOut, 0, { codec: "AC3" }))
+			return apply(laidOut, editFileAudio(laidOut, 0, { codec: "DD" }))
 				.audios[0];
 		};
-		expect(recoded(both)).toMatchObject({ codec: "AC3", channelLayout: both });
-		expect(recoded(aacOnly)).toMatchObject({ codec: "AC3" });
+		expect(recoded(both)).toMatchObject({ codec: "DD", channelLayout: both });
+		expect(recoded(aacOnly)).toMatchObject({ codec: "DD" });
 		expect(recoded(aacOnly)?.channelLayout).toBeUndefined();
 	});
 });
@@ -1844,7 +1889,7 @@ describe("what the simple view cannot show", () => {
 	it("two audio tracks under one key, which leaves nothing to tell which a file holds", () => {
 		const twin: WizardState = {
 			...started,
-			audios: [track, { ...track, codec: "AC3" }],
+			audios: [track, { ...track, codec: "DD" }],
 		};
 		expect(fileOutputBlockers(twin)).toContain("ladder");
 	});
@@ -2082,6 +2127,12 @@ describe("the Encoding step, which the simple view shows", () => {
 		},
 		encoderPsnr: { encoderPsnr: true },
 		qc: { qc: { vmaf: true, psnr: false, model: "vmaf_v0.6.1" } },
+		nielsen: {
+			nielsen: {
+				pcmToId3TaggingEnabled: true,
+				distributorId: "station.example",
+			},
+		},
 		kantar: {
 			kantar: {
 				credentialId,
@@ -2981,7 +3032,7 @@ describe("a plan this flow built, loaded again", () => {
 	const perFileAudio = (() => {
 		let state = apply(two, addFile(two));
 		state = apply(state, addFile(state));
-		state = apply(state, editFileAudio(state, 1, { codec: "AC3" }));
+		state = apply(state, editFileAudio(state, 1, { codec: "DD" }));
 		return apply(state, setFileAudio(state, 2, false));
 	})();
 
@@ -3025,7 +3076,7 @@ describe("a plan this flow built, loaded again", () => {
 		const { state } = loaded(perFileAudio);
 		expect(
 			fileAudios(collapseToFileOutput(state)).map((track) => track?.codec),
-		).toEqual(["AAC", "AC3", undefined, "AAC"]);
+		).toEqual(["AAC", "DD", undefined, "AAC"]);
 	});
 
 	it.each([

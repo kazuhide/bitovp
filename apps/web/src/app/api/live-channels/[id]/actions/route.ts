@@ -4,6 +4,7 @@ import {
 	aisaLiveNeverStarted,
 	compileLiveRunStepLog,
 	deriveProviderLifecycle,
+	historicalLiveChannelPlanSchema,
 	isAisaManagedLivePlan,
 	isLiveRunStatus,
 	isRestartingExistingLiveRun,
@@ -25,6 +26,7 @@ import {
 	restoreLiveProvisionEvidence,
 	selectRtmpIngestPoints,
 	stepLogSchema,
+	supportsLiveResetOptions,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import {
@@ -691,9 +693,8 @@ const actionSchema = z.discriminatedUnion("action", [
 		encodingId: z.string().min(1),
 	}),
 	z.object({ action: z.literal("restart") }),
-	z.object({
+	liveResetTimeshiftParamsSchema.safeExtend({
 		action: z.literal("reset-timeshift"),
-		...liveResetTimeshiftParamsSchema.shape,
 	}),
 	z.object({
 		action: z.literal("scte35"),
@@ -1773,7 +1774,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 				const params = liveRtmpIngestParamsSchema.parse({
 					pointIndexes: action.pointIndexes,
 				});
-				const parsedPlan = liveChannelPlanSchema.safeParse(row.plan);
+				const parsedPlan = historicalLiveChannelPlanSchema.safeParse(row.plan);
 				if (!parsedPlan.success)
 					return jsonError(409, "Channel plan is unavailable");
 				let points: ReturnType<typeof selectRtmpIngestPoints>;
@@ -1900,6 +1901,12 @@ export async function POST(req: Request, { params }: RouteParams) {
 				}
 				//  item 4: a new encoder effect waits for a confirmed
 				// provider view (the worker re-checks the same view at execution).
+				if (!supportsLiveResetOptions(row.plan, action)) {
+					return jsonError(
+						400,
+						"UTC cuts and HLS sequence resets require encoder 2.295.0 or later.",
+					);
+				}
 				const timeshiftPlan = await effectPlan(
 					ctx.prisma,
 					id,

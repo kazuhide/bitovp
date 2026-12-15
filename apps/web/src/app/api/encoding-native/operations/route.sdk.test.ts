@@ -432,26 +432,18 @@ it("dispatches inputs.sftp.delete", async () => {
 	});
 });
 
-it("dispatches outputs.ftp.create", async () => {
-	await effect({
-		action: "create-ftp-output",
-		verb: "POST",
-		path: `/encoding/outputs/ftp`,
-		request: { name, host, port: 2121, username: "studio", password: secret },
-		body: { name, host, port: 2121, username: "studio", password: secret },
-		type: "FTP",
-	});
-});
-
-it("dispatches outputs.ftp.delete", async () => {
-	await effect({
-		action: "delete-ftp-output",
-		verb: "DELETE",
-		path: `/encoding/outputs/ftp/${providerId}`,
-		request: target,
-		type: "FTP",
-		preflights: [`/encoding/outputs/ftp/${providerId}`],
-	});
+it.each([
+	"create-ftp-output",
+	"delete-ftp-output",
+	"create-sftp-output",
+	"delete-sftp-output",
+])("rejects retired %s before a provider call", async (action) => {
+	const response = await POST(
+		request(action, action.startsWith("create") ? { name, host } : target),
+	);
+	expect(response.status).toBe(400);
+	expect(mocks.claim).not.toHaveBeenCalled();
+	expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
 it("dispatches outputs.local.create", async () => {
@@ -586,24 +578,6 @@ it("sends explicit false FTP input connection controls", async () => {
 		action: "create-ftp-input",
 		verb: "POST",
 		path: "/encoding/inputs/ftp",
-		request: settings,
-		body: settings,
-		type: "FTP",
-	});
-});
-
-it("sends FTP output transfer mode and parallel connection limit", async () => {
-	const settings = {
-		name,
-		host,
-		passive: false,
-		transferVersion: "POOL",
-		maxConcurrentConnections: 4,
-	};
-	await effect({
-		action: "create-ftp-output",
-		verb: "POST",
-		path: "/encoding/outputs/ftp",
 		request: settings,
 		body: settings,
 		type: "FTP",

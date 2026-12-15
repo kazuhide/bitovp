@@ -55,7 +55,6 @@ def inScope (key : FieldKey) : Bool :=
   let excludedOperation :=
     operation.startsWith "encoding.manifests.smooth." ||
     operation == "encoding.inputs.sftp.create" ||
-    operation == "encoding.outputs.sftp.create" ||
     operation.startsWith "encoding.encodings.muxings.progressiveWebm.drm." ||
     operation == "encoding.manifests.dash.periods.adaptationsets.representations.cmaf.contentprotection.create" ||
     (isMuxing && (operation.endsWith ".drm.marlin.create" ||

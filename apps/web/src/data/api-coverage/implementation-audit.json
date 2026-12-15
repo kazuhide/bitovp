@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 2,
-	"sdkVersion": "1.289.0",
+	"sdkVersion": "1.292.0",
 	"operations": [
 		{
 			"sdkMethod": "encoding.configurations.audio.aac.customdata.get",
@@ -60,72 +60,6 @@
 			"transport": {
 				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
 				"anchor": "api.encoding.configurations.audio.aac.list("
-			},
-			"contractTest": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.test.ts",
-				"anchor": "\"sends exact paginated list and detail GETs for $kind/$protocol\"",
-				"caseGroup": "native-codec-pairs"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.ac3.customdata.get",
-			"httpVerb": "GET",
-			"path": "/encoding/configurations/audio/ac3/{configuration_id}/customData",
-			"scope": "settings",
-			"scenario": "Inspect the number of custom metadata fields on an account-scoped provider resource.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "await reader.metadata(api, id)"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-				"anchor": "api.encoding.configurations.audio.ac3.customdata.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.catalogue.sdk.test.ts",
-				"caseGroup": "native-metadata-reads",
-				"anchor": "\"counts custom metadata for $kind/$protocol without returning the contents\""
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.ac3.get",
-			"httpVerb": "GET",
-			"path": "/encoding/configurations/audio/ac3/{configuration_id}",
-			"scope": "settings",
-			"scenario": "Inspect AC-3 codec settings in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.get(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-				"anchor": "api.encoding.configurations.audio.ac3.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.test.ts",
-				"anchor": "\"sends exact paginated list and detail GETs for $kind/$protocol\"",
-				"caseGroup": "native-codec-pairs"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.ac3.list",
-			"httpVerb": "GET",
-			"path": "/encoding/configurations/audio/ac3",
-			"scope": "settings",
-			"scenario": "List AC-3 codec settings in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.list(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-				"anchor": "api.encoding.configurations.audio.ac3.list("
 			},
 			"contractTest": {
 				"file": "apps/web/src/lib/server/encoding-codec-catalogue.test.ts",
@@ -654,72 +588,6 @@
 			"transport": {
 				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
 				"anchor": "api.encoding.configurations.audio.dtsx.list("
-			},
-			"contractTest": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.test.ts",
-				"anchor": "\"sends exact paginated list and detail GETs for $kind/$protocol\"",
-				"caseGroup": "native-codec-pairs"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.customdata.get",
-			"httpVerb": "GET",
-			"path": "/encoding/configurations/audio/eac3/{configuration_id}/customData",
-			"scope": "settings",
-			"scenario": "Inspect the number of custom metadata fields on an account-scoped provider resource.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "await reader.metadata(api, id)"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-				"anchor": "api.encoding.configurations.audio.eac3.customdata.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.catalogue.sdk.test.ts",
-				"caseGroup": "native-metadata-reads",
-				"anchor": "\"counts custom metadata for $kind/$protocol without returning the contents\""
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.get",
-			"httpVerb": "GET",
-			"path": "/encoding/configurations/audio/eac3/{configuration_id}",
-			"scope": "settings",
-			"scenario": "Inspect E-AC-3 codec settings in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.get(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-				"anchor": "api.encoding.configurations.audio.eac3.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.test.ts",
-				"anchor": "\"sends exact paginated list and detail GETs for $kind/$protocol\"",
-				"caseGroup": "native-codec-pairs"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.list",
-			"httpVerb": "GET",
-			"path": "/encoding/configurations/audio/eac3",
-			"scope": "settings",
-			"scenario": "List E-AC-3 codec settings in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.list(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-				"anchor": "api.encoding.configurations.audio.eac3.list("
 			},
 			"contractTest": {
 				"file": "apps/web/src/lib/server/encoding-codec-catalogue.test.ts",
@@ -2466,6 +2334,27 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.create",
+			"httpVerb": "POST",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"scope": "vod",
+			"scenario": "Enable Nielsen PCM-to-ID3 extraction for VOD encodings that include audio.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/encoding-jobs",
+				"anchor": "await getOrchestratorQueue().add("
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+				"anchor": "api.encoding.encodings.watermarking.nielsen.create("
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/sdk-ops.nielsen.test.ts",
+				"anchor": "\"sends only the two Nielsen settings to the encoding"
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.encodings.get",
 			"httpVerb": "GET",
 			"path": "/encoding/encodings/{encoding_id}",
@@ -2685,6 +2574,28 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.get",
+			"httpVerb": "GET",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"scope": "vod",
+			"scenario": "Inspect recorded provider diagnostics through the original Bitmovin account and scoped resource selection.",
+			"entrypoint": {
+				"httpVerb": "GET",
+				"path": "/api/encoding-jobs/[id]/resources",
+				"anchor": "readResources(req, { jobId: id })"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/encoding-resources/diagnostics.ts",
+				"anchor": "api.encoding.encodings.watermarking.nielsen.get("
+			},
+			"contractTest": {
+				"file": "apps/web/src/lib/server/encoding-resources/muxing-children.test.ts",
+				"anchor": "\"reads the documented recorded diagnostic $sdkMethod\"",
+				"caseGroup": "recorded-job-diagnostics"
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.encodings.live.hd.start",
 			"httpVerb": "POST",
 			"path": "/encoding/encodings/{encoding_id}/live/hd/start",
@@ -2701,7 +2612,50 @@
 			},
 			"contractTest": {
 				"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
-				"anchor": "expect(Boolean(match[2])).toBe(encodingOption === \"HD\");",
+				"anchor": "expect(match[2]).toBe(",
+				"caseGroup": "worker-live-start"
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.getStartRequest",
+			"httpVerb": "GET",
+			"path": "/encoding/encodings/{encoding_id}/live/channel/start",
+			"scope": "live",
+			"scenario": "Inspect a recorded 24/7 channel start using the original provider account without disclosing secrets or playback URLs.",
+			"entrypoint": {
+				"httpVerb": "GET",
+				"path": "/api/live-channels/[id]/runs/[runId]/diagnostics",
+				"anchor": "getLiveRunDiagnostics(req, await params)"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/live-run-diagnostics.ts",
+				"anchor": "api.encoding.encodings.live.channel.getStartRequest("
+			},
+			"contractTest": {
+				"file": "apps/web/src/app/api/live-channels/[id]/runs/[runId]/diagnostics/route.test.ts",
+				"anchor": "\"reads only the original 24/7 start endpoint and withholds keys, credentials and URLs"
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"httpVerb": "POST",
+			"path": "/encoding/encodings/{encoding_id}/live/channel/start",
+			"scope": "live",
+			"scenario": "Start an explicitly selected 24/7 Live channel and apply its manifest reupload intervals.",
+			"entrypoint": {
+				"httpVerb": "POST",
+				"path": "/api/live-channels/[id]/actions",
+				"anchor": "case \"start\":"
+			},
+			"transport": {
+				"file": "apps/worker/src/orchestrator/ops/live.ts",
+				"anchor": "live.channel.start(encodingId, request)"
+			},
+			"contractTest": {
+				"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+				"anchor": "expect(match[2]).toBe(",
 				"caseGroup": "worker-live-start"
 			},
 			"provider": "unverified"
@@ -2786,7 +2740,7 @@
 			},
 			"contractTest": {
 				"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
-				"anchor": "expect(Boolean(match[2])).toBe(encodingOption === \"HD\");",
+				"anchor": "expect(match[2]).toBe(",
 				"caseGroup": "worker-live-start"
 			},
 			"provider": "unverified"
@@ -7469,72 +7423,6 @@
 			"provider": "unverified"
 		},
 		{
-			"sdkMethod": "encoding.outputs.ftp.customdata.get",
-			"httpVerb": "GET",
-			"path": "/encoding/outputs/ftp/{output_id}/customData",
-			"scope": "settings",
-			"scenario": "Inspect the number of custom metadata fields on an account-scoped provider resource.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "await reader.metadata(api, id)"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-				"anchor": "api.encoding.outputs.ftp.customdata.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.catalogue.sdk.test.ts",
-				"caseGroup": "native-metadata-reads",
-				"anchor": "\"counts custom metadata for $kind/$protocol without returning the contents\""
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.get",
-			"httpVerb": "GET",
-			"path": "/encoding/outputs/ftp/{output_id}",
-			"scope": "settings",
-			"scenario": "Read FTP output metadata in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.get(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-				"anchor": "api.encoding.outputs.ftp.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.sdk.test.ts",
-				"anchor": "\"reads $kind/$protocol details without connection secrets",
-				"caseGroup": "native-io-get"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.list",
-			"httpVerb": "GET",
-			"path": "/encoding/outputs/ftp",
-			"scope": "settings",
-			"scenario": "List FTP output resources in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.list(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-				"anchor": "api.encoding.outputs.ftp.list("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.sdk.test.ts",
-				"anchor": "\"lists $kind/$protocol and withholds provider credentials",
-				"caseGroup": "native-io-list"
-			},
-			"provider": "unverified"
-		},
-		{
 			"sdkMethod": "encoding.outputs.gcs.customdata.get",
 			"httpVerb": "GET",
 			"path": "/encoding/outputs/gcs/{output_id}/customData",
@@ -8142,72 +8030,6 @@
 			"transport": {
 				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
 				"anchor": "api.encoding.outputs.s3RoleBased.list("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.sdk.test.ts",
-				"anchor": "\"lists $kind/$protocol and withholds provider credentials",
-				"caseGroup": "native-io-list"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.customdata.get",
-			"httpVerb": "GET",
-			"path": "/encoding/outputs/sftp/{output_id}/customData",
-			"scope": "settings",
-			"scenario": "Inspect the number of custom metadata fields on an account-scoped provider resource.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "await reader.metadata(api, id)"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-				"anchor": "api.encoding.outputs.sftp.customdata.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.catalogue.sdk.test.ts",
-				"caseGroup": "native-metadata-reads",
-				"anchor": "\"counts custom metadata for $kind/$protocol without returning the contents\""
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.get",
-			"httpVerb": "GET",
-			"path": "/encoding/outputs/sftp/{output_id}",
-			"scope": "settings",
-			"scenario": "Read SFTP output metadata in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.get(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-				"anchor": "api.encoding.outputs.sftp.get("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/route.sdk.test.ts",
-				"anchor": "\"reads $kind/$protocol details without connection secrets",
-				"caseGroup": "native-io-get"
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.list",
-			"httpVerb": "GET",
-			"path": "/encoding/outputs/sftp",
-			"scope": "settings",
-			"scenario": "List SFTP output resources in the selected Bitmovin account.",
-			"entrypoint": {
-				"httpVerb": "GET",
-				"path": "/api/encoding-native",
-				"anchor": "reader.list(api,"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-				"anchor": "api.encoding.outputs.sftp.list("
 			},
 			"contractTest": {
 				"file": "apps/web/src/app/api/encoding-native/route.sdk.test.ts",
@@ -9048,6 +8870,28 @@
 			"provider": "unverified"
 		},
 		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.delete",
+			"httpVerb": "DELETE",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"scope": "vod",
+			"scenario": "Remove a recorded Nielsen watermark from its original VOD encoding and provider-account scope.",
+			"entrypoint": {
+				"httpVerb": "DELETE",
+				"path": "/api/encoding-jobs/[id]/resources",
+				"anchor": "removeResource(req, { jobId: id }, \"remove\")"
+			},
+			"transport": {
+				"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
+				"anchor": "api.encoding.encodings.watermarking.nielsen.delete("
+			},
+			"contractTest": {
+				"file": "apps/web/src/lib/server/encoding-resources/removal.integration.test.ts",
+				"anchor": "\"removes the recorded $kind through its exact SDK path and persists the result",
+				"caseGroup": "recorded-resource-deletes"
+			},
+			"provider": "unverified"
+		},
+		{
 			"sdkMethod": "encoding.encodings.streams.filters.deleteAll",
 			"httpVerb": "DELETE",
 			"path": "/encoding/encodings/{encoding_id}/streams/{stream_id}/filters",
@@ -9339,48 +9183,6 @@
 			"contractTest": {
 				"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
 				"anchor": "\"dispatches inputs.sftp.delete\""
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"httpVerb": "POST",
-			"path": "/encoding/outputs/ftp",
-			"scope": "settings",
-			"scenario": "create-ftp-output in account-scoped Encoding resources Settings.",
-			"entrypoint": {
-				"httpVerb": "POST",
-				"path": "/api/encoding-native/operations",
-				"anchor": "await runOperation(req)"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/native-account-provider.ts",
-				"anchor": "api.encoding.outputs.ftp.create("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-				"anchor": "\"dispatches outputs.ftp.create\""
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.delete",
-			"httpVerb": "DELETE",
-			"path": "/encoding/outputs/ftp/{output_id}",
-			"scope": "settings",
-			"scenario": "delete-ftp-output in account-scoped Encoding resources Settings.",
-			"entrypoint": {
-				"httpVerb": "POST",
-				"path": "/api/encoding-native/operations",
-				"anchor": "await runOperation(req)"
-			},
-			"transport": {
-				"file": "apps/web/src/lib/server/native-account-provider.ts",
-				"anchor": "api.encoding.outputs.ftp.delete("
-			},
-			"contractTest": {
-				"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-				"anchor": "\"dispatches outputs.ftp.delete\""
 			},
 			"provider": "unverified"
 		},
@@ -12952,6 +12754,100 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
 						"anchor": "cutree:"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.h265.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["bPyramid"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/rendition-editors.tsx",
+						"anchor": "codec=\"H265\""
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/codec-detail-fields.ts",
+						"anchor": "key: \"bPyramid\""
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "...codecDetailControls(\"H265\", o)"
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "...codecDetailControls(\"H265\", rendition)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "...codecDetailWireControls(\"H265\", p)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends all additional %s controls through the executor and SDK mapper"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "bPyramid: false"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.configurations.video.h265.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["accessUnitDelimiter"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/rendition-editors.tsx",
+						"anchor": "codec=\"H265\""
+					}
+				],
+				"guiControls": [
+					{
+						"file": "apps/web/src/app/vod/new/codec-detail-fields.ts",
+						"anchor": "key: \"accessUnitDelimiter\""
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/wizard/build-plan.ts",
+						"anchor": "...codecDetailControls(\"H265\", o)"
+					},
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "...codecDetailControls(\"H265\", rendition)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/configs.ts",
+						"anchor": "...codecDetailWireControls(\"H265\", p)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "sends all additional %s controls through the executor and SDK mapper"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
+						"anchor": "accessUnitDelimiter:"
 					}
 				]
 			},
@@ -16573,92 +16469,6 @@
 			"provider": "unverified"
 		},
 		{
-			"sdkMethod": "encoding.configurations.audio.ac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["cutoffFrequency"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "([\"AAC\", \"AC3\", \"EAC3\"] as string[]).includes(codec)"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "Cutoff frequency (Hz)"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.ac3.create("
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "cutoffFrequency: p.cutoffFrequency,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/vod/new/codec-detail-editor.test.tsx",
-						"anchor": "keeps Hz explicit and makes cutoff optional in %s"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["cutoffFrequency"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "([\"AAC\", \"AC3\", \"EAC3\"] as string[]).includes(codec)"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/vod/new/codec-detail-editor.tsx",
-						"anchor": "Cutoff frequency (Hz)"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.eac3.create("
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "cutoffFrequency: p.cutoffFrequency,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/vod/new/codec-detail-editor.test.tsx",
-						"anchor": "keeps Hz explicit and makes cutoff optional in %s"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
 			"sdkMethod": "encoding.inputs.aspera.create",
 			"target": {
 				"location": "body",
@@ -17222,158 +17032,6 @@
 					{
 						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
 						"anchor": "\"dispatches inputs.sftp.create\""
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the Encoding operations form and checked at the installed SDK transport."
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["name"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "case \"create-ftp-output\":"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "{renderFields(formFields)}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "api.encoding.outputs.ftp.create("
-					},
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "name: command.name,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "\"dispatches outputs.ftp.create\""
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the Encoding operations form and checked at the installed SDK transport."
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["host"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "case \"create-ftp-output\":"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "{renderFields(formFields)}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "api.encoding.outputs.ftp.create("
-					},
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "host: command.host,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "\"dispatches outputs.ftp.create\""
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the Encoding operations form and checked at the installed SDK transport."
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["username"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "case \"create-ftp-output\":"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "{renderFields(formFields)}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "api.encoding.outputs.ftp.create("
-					},
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "username: command.username,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "\"dispatches outputs.ftp.create\""
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the Encoding operations form and checked at the installed SDK transport."
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["password"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "case \"create-ftp-output\":"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "{renderFields(formFields)}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "api.encoding.outputs.ftp.create("
-					},
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "password: command.password,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "\"dispatches outputs.ftp.create\""
 					}
 				]
 			},
@@ -18839,182 +18497,6 @@
 			},
 			"provider": "unverified",
 			"note": "Entered in the GENERIC S3 credential form and mapped into the provider secretKey field."
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["host"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": ".map((def) => renderField(\"config\", def))"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "SFTP: {"
-					},
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "placeholder: \"sftp.example.com\""
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
-						"anchor": "host: str(cred.config.host),"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "api.encoding.outputs.sftp.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/executor.test.ts",
-						"anchor": "builds SFTP outputs from credential config + secret"
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the SFTP credential form and mapped into the provider host field."
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["port"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": ".map((def) => renderField(\"config\", def))"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "SFTP: {"
-					},
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "name: \"port\", labelKey: \"fields.port\", type: \"number\""
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
-						"anchor": "port: num(cred.config.port, 22),"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "api.encoding.outputs.sftp.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/executor.test.ts",
-						"anchor": "builds SFTP outputs from credential config + secret"
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the SFTP credential form and mapped into the provider port field."
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["username"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": ".map((def) => renderField(\"config\", def))"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "SFTP: {"
-					},
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "name: \"username\", labelKey: \"fields.username\""
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
-						"anchor": "username: str(cred.config.username),"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "api.encoding.outputs.sftp.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/executor.test.ts",
-						"anchor": "builds SFTP outputs from credential config + secret"
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the SFTP credential form and mapped into the provider username field."
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["password"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "SFTP: {"
-					},
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "name: \"password\", labelKey: \"fields.password\""
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
-						"anchor": "password: cred.secret.password ?? \"\""
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "api.encoding.outputs.sftp.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/executor.test.ts",
-						"anchor": "builds SFTP outputs from credential config + secret"
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "Entered in the SFTP credential form and mapped into the provider password field."
 		},
 		{
 			"sdkMethod": "encoding.inputs.akamaiNetstorage.create",
@@ -22296,228 +21778,6 @@
 			"provider": "unverified"
 		},
 		{
-			"sdkMethod": "encoding.configurations.audio.ac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["bitrate"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "id={`wz-a-${index}-bitrate`}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
-						"anchor": "case \"CREATE_CODEC_AC3\":"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.ac3.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "bitrate: 128000,"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.ac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["rate"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "id={`wz-a-${index}-rate`}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
-						"anchor": "case \"CREATE_CODEC_AC3\":"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.ac3.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "rate: 48000,"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.ac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["channelLayout"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "id={`wz-a-${index}-cl`}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
-						"anchor": "case \"CREATE_CODEC_AC3\":"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.ac3.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "channelLayout: \"STEREO\","
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["bitrate"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "id={`wz-a-${index}-bitrate`}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
-						"anchor": "case \"CREATE_CODEC_EAC3\":"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.eac3.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "bitrate: 128000,"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["rate"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "id={`wz-a-${index}-rate`}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
-						"anchor": "case \"CREATE_CODEC_EAC3\":"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.eac3.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "rate: 48000,"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["channelLayout"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/vod/new/wizard-sections.tsx",
-						"anchor": "id={`wz-a-${index}-cl`}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-configs.ts",
-						"anchor": "case \"CREATE_CODEC_EAC3\":"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/configs.ts",
-						"anchor": "api.encoding.configurations.audio.eac3.create("
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "sends %s cutoffFrequency to its own audio API"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.codec-detail-controls.test.ts",
-						"anchor": "channelLayout: \"STEREO\","
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
 			"sdkMethod": "encoding.configurations.audio.opus.create",
 			"target": {
 				"location": "body",
@@ -24659,39 +23919,6 @@
 					{
 						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
 						"anchor": "dispatches inputs.http.create"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["port"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "case \"create-ftp-output\":"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "name={field}"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "new FtpOutput({"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "dispatches outputs.ftp.create"
 					}
 				]
 			},
@@ -26997,7 +26224,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-media-ingest.test.ts",
-						"anchor": "sends the publishing point to the SDK but excludes it from audit snapshots"
+						"anchor": "sends ID3 passthrough %s and keeps the publishing point out of audit snapshots"
 					}
 				],
 				"guiControls": [
@@ -27044,7 +26271,44 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-media-ingest.test.ts",
-						"anchor": "sends the publishing point to the SDK but excludes it from audit snapshots"
+						"anchor": "sends ID3 passthrough %s and keeps the publishing point out of audit snapshots"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.outputs.liveMediaIngest.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["id3Passthrough"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/live-wizard.tsx",
+						"anchor": "id=\"lw-lmi-id3\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/io.ts",
+						"anchor": "new LiveMediaIngestOutput(p)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
+						"anchor": "{ id3Passthrough: p.id3Passthrough }"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-media-ingest.test.ts",
+						"anchor": "sends ID3 passthrough %s and keeps the publishing point out of audit snapshots"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-media-ingest.test.ts",
+						"anchor": "id3Passthrough === undefined"
 					}
 				]
 			},
@@ -27591,34 +26855,6 @@
 			},
 			"provider": "unverified",
 			"note": "The VOD dispatch journal generates the resource lookup name and preserves the plan name in the description."
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["name"]
-			},
-			"access": "automatic-confirmed",
-			"evidence": {
-				"payload": [
-					{
-						"file": "packages/core/src/plan/schema.ts",
-						"anchor": "name: z.string().min(1).default(\"SFTP Output\")"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "new SftpOutput({"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
-						"anchor": "sends exact request fields for $kind at $path"
-					}
-				]
-			},
-			"provider": "unverified",
-			"note": "The application supplies a resource name when the name is omitted; the emitted SDK request carries the value."
 		},
 		{
 			"sdkMethod": "encoding.inputs.akamaiNetstorage.create",
@@ -47544,6 +46780,72 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
 						"anchor": "offsetInSeconds: 30"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.resetLiveManifestTimeshift.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["resetMediaSequence"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/dvr-panel.tsx",
+						"anchor": "checked={resetMediaSequence}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "resetMediaSequence: p.resetMediaSequence"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "resetMediaSequence: true"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.resetLiveManifestTimeshift.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["cutoffDateTime"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/[id]/dvr-panel.tsx",
+						"anchor": "value={cutoffDateTime}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new Date(p.cutoffDateTime)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "sends exact Live DVR reset requests through the installed SDK for $name"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.live-lifecycle.test.ts",
+						"anchor": "cutoffDateTime: \"2026-12-15T12:34:56Z\""
 					}
 				]
 			},
@@ -71013,37 +70315,6 @@
 			"provider": "unverified"
 		},
 		{
-			"sdkMethod": "encoding.configurations.audio.ac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["customData"]
-			},
-			"access": "automatic-confirmed",
-			"evidence": {
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.ts",
-						"anchor": "options.stamp ? createStampingFetch(retrying, options.stamp) : retrying"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/stamping-fetch.ts",
-						"anchor": "job: stamp.jobId"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.normal-post-metadata.test.ts",
-						"anchor": "handles the application ownership marker on %s"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.normal-post-metadata.test.ts",
-						"anchor": "\"audio.ac3\""
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
 			"sdkMethod": "encoding.configurations.audio.dolbyAtmos.create",
 			"target": {
 				"location": "body",
@@ -71131,37 +70402,6 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.normal-post-metadata.test.ts",
 						"anchor": "\"audio.dolbyDigitalPlus\""
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["customData"]
-			},
-			"access": "automatic-confirmed",
-			"evidence": {
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.ts",
-						"anchor": "options.stamp ? createStampingFetch(retrying, options.stamp) : retrying"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/stamping-fetch.ts",
-						"anchor": "job: stamp.jobId"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.normal-post-metadata.test.ts",
-						"anchor": "handles the application ownership marker on %s"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.normal-post-metadata.test.ts",
-						"anchor": "\"audio.eac3\""
 					}
 				]
 			},
@@ -76491,129 +75731,6 @@
 					{
 						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
 						"anchor": "sends explicit false FTP input connection controls"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["passive"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "\"create-ftp-output\""
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "\"passive\""
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "renderFields(advancedFields, true)"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "passive: command.passive"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "sends FTP output transfer mode and parallel connection limit"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.test.tsx",
-						"anchor": "uses a tri-state FTP connection control and omits fields left at provider defaults"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["transferVersion"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "\"create-ftp-output\""
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "\"transferVersion\""
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "renderFields(advancedFields, true)"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "transferVersion: command.transferVersion"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "sends FTP output transfer mode and parallel connection limit"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.test.tsx",
-						"anchor": "uses a tri-state FTP connection control and omits fields left at provider defaults"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["maxConcurrentConnections"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "\"create-ftp-output\""
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "\"maxConcurrentConnections\""
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.tsx",
-						"anchor": "renderFields(advancedFields, true)"
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/web/src/lib/server/native-account-provider.ts",
-						"anchor": "maxConcurrentConnections: command.maxConcurrentConnections"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/api/encoding-native/operations/route.sdk.test.ts",
-						"anchor": "sends FTP output transfer mode and parallel connection limit"
-					},
-					{
-						"file": "apps/web/src/app/settings/encoding-native/operations/native-operation-client.test.tsx",
-						"anchor": "uses a tri-state FTP connection control and omits fields left at provider defaults"
 					}
 				]
 			},
@@ -82853,100 +81970,6 @@
 			"provider": "unverified"
 		},
 		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["transferVersion"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "name: \"transferVersion\""
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
-						"anchor": "optStr(cred.config.transferVersion)"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "p.transferVersion,"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
-						"anchor": "submits SFTP transfer version and parallelism from transfer details"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
-						"anchor": "serializes configured storage authentication and transfer options for $kind at $path"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
-						"anchor": "transferVersion: \"POOL\""
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"target": {
-				"location": "body",
-				"propertyPath": ["maxConcurrentConnections"]
-			},
-			"access": "gui-confirmed",
-			"evidence": {
-				"gui": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
-						"anchor": "advancedConfig.map((def) => renderField(\"config\", def))"
-					}
-				],
-				"guiControls": [
-					{
-						"file": "apps/web/src/app/settings/credentials/provider-fields.ts",
-						"anchor": "name: \"maxConcurrentConnections\""
-					}
-				],
-				"payload": [
-					{
-						"file": "apps/worker/src/orchestrator/ops/exec-io.ts",
-						"anchor": "optNum(cred.config.maxConcurrentConnections)"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/ops/io.ts",
-						"anchor": "maxConcurrentConnections: p.maxConcurrentConnections"
-					}
-				],
-				"contractTests": [
-					{
-						"file": "apps/web/src/app/settings/credentials/credential-form.test.tsx",
-						"anchor": "submits SFTP transfer version and parallelism from transfer details"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
-						"anchor": "serializes configured storage authentication and transfer options for $kind at $path"
-					},
-					{
-						"file": "apps/worker/src/orchestrator/sdk-ops.io-fields.test.ts",
-						"anchor": "maxConcurrentConnections: 4"
-					}
-				]
-			},
-			"provider": "unverified"
-		},
-		{
 			"sdkMethod": "encoding.configurations.video.h262.create",
 			"target": {
 				"location": "body",
@@ -86100,7 +85123,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86144,7 +85167,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86192,7 +85215,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86240,7 +85263,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86288,7 +85311,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86331,7 +85354,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86374,7 +85397,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86410,7 +85433,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86453,7 +85476,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86501,7 +85524,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86549,7 +85572,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86592,7 +85615,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86640,7 +85663,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -86683,7 +85706,7 @@
 				"contractTests": [
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
-						"anchor": "routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration"
+						"anchor": "routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration"
 					},
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
@@ -90976,6 +89999,1680 @@
 					{
 						"file": "apps/worker/src/orchestrator/sdk-ops.native-packaging.test.ts",
 						"anchor": "acl: [{ permission: \"PRIVATE\" }]"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["reuploadSettings", "dashManifestInterval"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={start.reupload.dashManifestInterval}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "dashManifestInterval: p.reuploadSettings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "keeps concurrent %s Live reupload controls independent"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "dashManifestInterval: 60"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["reuploadSettings", "muxingInitFileInterval"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={start.reupload.muxingInitFileInterval}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "muxingInitFileInterval: p.reuploadSettings"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "keeps concurrent %s Live reupload controls independent"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "muxingInitFileInterval: null"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["streamKey"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/input-section.tsx",
+						"anchor": "id=\"lw-streamkey\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "streamKey: p.streamKey"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["liveEncodingMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "id=\"lw-encmode\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "liveEncodingMode: optEnum"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoRestartConfiguration", "segmentsWrittenTimeout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"segmentsWrittenTimeout\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoRestartConfiguration", "bytesWrittenTimeout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"bytesWrittenTimeout\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoRestartConfiguration", "framesWrittenTimeout"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"framesWrittenTimeout\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"autoRestartConfiguration",
+					"hlsManifestsUpdateTimeout"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"hlsManifestsUpdateTimeout\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"autoRestartConfiguration",
+					"dashManifestsUpdateTimeout"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"dashManifestsUpdateTimeout\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoRestartConfiguration", "scheduleExpression"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={start.autoRestart.scheduleExpression}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoRestartConfiguration", "restartOnEncoderError"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "checked={start.autoRestart.restartOnEncoderError === true}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new AutoRestartConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoShutdownConfiguration", "bytesReadTimeoutSeconds"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "start.autoShutdown.bytesReadTimeoutSeconds ?? \"\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new LiveAutoShutdownConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["autoShutdownConfiguration", "streamTimeoutMinutes"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "start.autoShutdown.streamTimeoutMinutes ?? \"\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new LiveAutoShutdownConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"autoShutdownConfiguration",
+					"waitingForFirstConnectTimeoutMinutes"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "start.autoShutdown.waitingForFirstConnectTimeoutMinutes ?? \"\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new LiveAutoShutdownConfiguration"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cacheControlSettings",
+					"hls",
+					"multiVariantPlaylist",
+					"cacheControl"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={cacheControl?.hls?.multiVariantPlaylist}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.cacheControlSettings.hls.multiVariantPlaylist"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cacheControlSettings",
+					"hls",
+					"variantPlaylist",
+					"cacheControl"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={cacheControl?.hls?.variantPlaylist}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.cacheControlSettings.hls.variantPlaylist"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cacheControlSettings",
+					"dash",
+					"timelineManifest",
+					"cacheControl"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={cacheControl?.dash?.timelineManifest}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.cacheControlSettings.dash.timelineManifest"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cacheControlSettings",
+					"dash",
+					"templateManifest",
+					"cacheControl"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={cacheControl?.dash?.templateManifest}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.cacheControlSettings.dash.templateManifest"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cacheControlSettings",
+					"segments",
+					"initSegment",
+					"cacheControl"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={cacheControl?.segments?.initSegment}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.cacheControlSettings.segments.initSegment"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"cacheControlSettings",
+					"segments",
+					"mediaSegment",
+					"cacheControl"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={cacheControl?.segments?.mediaSegment}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.cacheControlSettings.segments.mediaSegment"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "poisEndpoint"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"poisEndpoint\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.esamSettings.poisEndpoint"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "acquisitionPointIdentity"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"acquisitionPointIdentity\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.esamSettings.acquisitionPointIdentity"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "zoneIdentity"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "key: \"zoneIdentity\""
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.esamSettings.zoneIdentity"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "adAvailOffset"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.adAvailOffset"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "adAvailOffset: p.esamSettings.adAvailOffset"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["adInsertionSettings", "enableEsamMediaPointInsertion"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "checked={adInsertion?.enableEsamMediaPointInsertion"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.adInsertionSettings.enableEsamMediaPointInsertion"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["adInsertionSettings", "clockSynchronizationMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={adInsertion?.clockSynchronizationMode"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "p.adInsertionSettings.clockSynchronizationMode"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsManifests", "[]", "timeshift"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={hls.timeshift"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "timeshift: m.timeshift"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsManifests", "[]", "liveEdgeOffset"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={hls.liveEdgeOffset"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "liveEdgeOffset: m.liveEdgeOffset"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsManifests", "[]", "manifestId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "manifestId: m.manifestId"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashManifests", "[]", "timeshift"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={dash.timeshift"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "timeshift: m.timeshift"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashManifests", "[]", "liveEdgeOffset"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={dash.liveEdgeOffset"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "liveEdgeOffset: m.liveEdgeOffset"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashManifests", "[]", "manifestId"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "manifestId: m.manifestId"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashManifests", "[]", "suggestedPresentationDelay"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={dash.suggestedPresentationDelay"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.suggestedPresentationDelay"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashManifests", "[]", "minimumUpdatePeriod"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={dash.minimumUpdatePeriod"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.minimumUpdatePeriod"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["dashManifests", "[]", "availabilityStartTimeMode"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={dash.availabilityStartTimeMode"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.availabilityStartTimeMode"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"dashManifests",
+					"[]",
+					"adMarkerSettings",
+					"periodOption"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={markerOptions?.dashPeriodOption"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.adMarkerSettings.periodOption"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"dashManifests",
+					"[]",
+					"adMarkerSettings",
+					"eventStreamSignalling"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={markerOptions?.dashEventStreamSignalling"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.adMarkerSettings.eventStreamSignalling"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"hlsManifests",
+					"[]",
+					"adMarkerSettings",
+					"enabledMarkerTypes"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "markerOptions?.hlsMarkerTypes?.includes(type)"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.adMarkerSettings.enabledMarkerTypes"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"hlsManifests",
+					"[]",
+					"adMarkerSettings",
+					"disablePreannouncing"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "checked={markerOptions?.hlsDisablePreannouncing"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.adMarkerSettings.disablePreannouncing"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["hlsManifests", "[]", "insertProgramDateTime"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "checked={hls.insertProgramDateTime}"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "insertProgramDateTime: m.insertProgramDateTime"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"hlsManifests",
+					"[]",
+					"programDateTimeSettings",
+					"programDateTimeSource"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={pdt?.source"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.programDateTimeSettings.source"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"hlsManifests",
+					"[]",
+					"programDateTimeSettings",
+					"programDateTimePlacement",
+					"programDateTimePlacementMode"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={placementMode"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "m.programDateTimeSettings.placement.mode"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": [
+					"hlsManifests",
+					"[]",
+					"programDateTimeSettings",
+					"programDateTimePlacement",
+					"interval"
+				]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/manifests-section.tsx",
+						"anchor": "value={pdt?.placement?.interval"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "new ProgramDateTimePlacement"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["manifestGenerator"]
+			},
+			"access": "automatic-confirmed",
+			"evidence": {
+				"payload": [
+					{
+						"file": "packages/core/src/live/compiler.ts",
+						"anchor": "manifestGenerator: \"V2\""
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "poisEndpointCredentials", "username"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.poisCredentialId"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-live.ts",
+						"anchor": "username = cred.secret.username"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "username: p.esamSettings.username"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"target": {
+				"location": "body",
+				"propertyPath": ["esamSettings", "poisEndpointCredentials", "password"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/live/new/start-section.tsx",
+						"anchor": "value={esam?.poisCredentialId"
+					},
+					{
+						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
+						"anchor": "fields.secret.map((def) => renderField(\"secret\", def))"
+					}
+				],
+				"payload": [
+					{
+						"file": "apps/worker/src/orchestrator/ops/exec-live.ts",
+						"anchor": "password = cred.secret.password"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "password: p.esamSettings.password"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/live.ts",
+						"anchor": "live.channel.start(encodingId, request)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/start-sdk-contract.test.ts",
+						"anchor": "serializes authored %s Live timeouts, signaling and cache controls"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["pcmToId3TaggingEnabled"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/nielsen-watermarking.tsx",
+						"anchor": "t(\"nielsen.enable\")"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "nielsenOperation(enc.step, plan.nielsen)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+						"anchor": "new NielsenWatermarkingConfiguration(p)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.nielsen.test.ts",
+						"anchor": "sends only the two Nielsen settings to the encoding"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.nielsen.test.ts",
+						"anchor": "pcmToId3TaggingEnabled:"
+					}
+				]
+			},
+			"provider": "unverified"
+		},
+		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.create",
+			"target": {
+				"location": "body",
+				"propertyPath": ["distributorId"]
+			},
+			"access": "gui-confirmed",
+			"evidence": {
+				"gui": [
+					{
+						"file": "apps/web/src/app/vod/new/nielsen-watermarking.tsx",
+						"anchor": "value={value.distributorId}"
+					}
+				],
+				"payload": [
+					{
+						"file": "packages/core/src/plan/compiler.ts",
+						"anchor": "nielsenOperation(enc.step, plan.nielsen)"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/ops/encoding.ts",
+						"anchor": "new NielsenWatermarkingConfiguration(p)"
+					}
+				],
+				"contractTests": [
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.nielsen.test.ts",
+						"anchor": "sends only the two Nielsen settings to the encoding"
+					},
+					{
+						"file": "apps/worker/src/orchestrator/sdk-ops.nielsen.test.ts",
+						"anchor": "distributorId:"
 					}
 				]
 			},

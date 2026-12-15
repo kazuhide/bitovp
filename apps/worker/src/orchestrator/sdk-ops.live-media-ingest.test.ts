@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createBitmovinSdkOps } from "./sdk-ops";
 
 afterEach(() => vi.unstubAllGlobals());
-it("sends the publishing point to the SDK but excludes it from audit snapshots", async () => {
+it.each([
+	true,
+	false,
+	undefined,
+])("sends ID3 passthrough %s and keeps the publishing point out of audit snapshots", async (id3Passthrough) => {
 	const fetch = vi.fn(
 		async (_url: string | URL, _init?: RequestInit) =>
 			new Response(
@@ -20,13 +24,22 @@ it("sends the publishing point to the SDK but excludes it from audit snapshots",
 		name: "Origin",
 		publishingPoint: "https://origin.example/live/channel.isml?token=secret",
 		scte35Passthrough: true,
+		...(id3Passthrough === undefined ? {} : { id3Passthrough }),
 	});
 	expect(fetch).toHaveBeenCalledOnce();
 	const init = fetch.mock.calls[0]?.[1] as RequestInit;
 	expect(JSON.parse(String(init.body))).toMatchObject({
 		publishingPoint: "https://origin.example/live/channel.isml?token=secret",
 		scte35Passthrough: true,
+		...(id3Passthrough === undefined ? {} : { id3Passthrough }),
 	});
+	const body = JSON.parse(String(init.body));
+	if (id3Passthrough === undefined)
+		expect(body).not.toHaveProperty("id3Passthrough");
+	else
+		expect(JSON.stringify(record.mock.calls)).toContain(
+			`"id3Passthrough":${id3Passthrough}`,
+		);
 	expect(JSON.stringify(record.mock.calls)).not.toContain("token=secret");
 });
 

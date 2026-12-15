@@ -305,6 +305,26 @@ function mixedFixture(
 
 function protectedFixture(): Fixture {
 	const plan = fragmentedPlan();
+	plan.bitmovin.encoderVersion = "2.295.0";
+	assert.ok(plan.dvbSubtitles);
+	const imscTracks = [
+		["de", "FMP4"],
+		["it", "CMAF"],
+		["es", "CHUNKED_TEXT"],
+	] as const;
+	for (const [index, [language, packaging]] of imscTracks.entries()) {
+		plan.dvbSubtitles.push({
+			key: language,
+			label: language,
+			language,
+			position: index + 4,
+			inputPath: "/",
+			inputFormat: "TTML",
+			packaging,
+			segmentLength: index + 2,
+			destination: destination(`${directory}/text/${language}`),
+		});
+	}
 	plan.drm = plan.muxings.map(({ key }) => ({
 		key: `${key}-cenc`,
 		kind: "CENC",
@@ -465,11 +485,14 @@ function toLean({ plan, hlsUris }: Fixture) {
 			kind,
 			cadenceMs: "segmentLength" in rest ? ms(rest.segmentLength) : 0,
 		})),
-		dvb: (plan.dvbSubtitles ?? []).map(({ key, packaging, segmentLength }) => ({
-			key,
-			packaging,
-			cadenceMs: ms(segmentLength),
-		})),
+		dvb: (plan.dvbSubtitles ?? []).map(
+			({ key, inputFormat, packaging, segmentLength }) => ({
+				key,
+				inputFormat: inputFormat ?? "BITMAP",
+				packaging,
+				cadenceMs: ms(segmentLength),
+			}),
+		),
 		manifests: plan.liveManifests.map((manifest) => ({
 			key: manifest.key,
 			protocol: manifest.kind,

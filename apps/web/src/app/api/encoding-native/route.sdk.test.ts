@@ -33,7 +33,7 @@ function request(kind: string, suffix = "") {
 	);
 }
 
-// Fixed wire spellings from SDK 1.289.0. Keep independent of the app dispatcher.
+// Fixed wire spellings from SDK 1.292.0. Keep independent of the app dispatcher.
 const ioProtocols = {
 	inputs: [
 		"akamai-netstorage",
@@ -61,7 +61,6 @@ const ioProtocols = {
 		"akamai-netstorage",
 		"azure",
 		"cdn",
-		"ftp",
 		"gcs",
 		"gcs-service-account",
 		"generic-s3",
@@ -70,7 +69,6 @@ const ioProtocols = {
 		"moq",
 		"s3",
 		"s3-role-based",
-		"sftp",
 	],
 };
 const ioCases = Object.entries(ioProtocols).flatMap(([kind, protocols]) =>
@@ -435,6 +433,53 @@ describe("native Encoding resources through the installed SDK", () => {
 			item: { id: RESOURCE, name: "Broadcast", ...fields },
 		});
 		assertGet(transport, `/v1/encoding/${path}/${RESOURCE}`);
+	});
+
+	it.each([
+		["h264", { slices: 135, presetConfiguration: "VOD_STANDARD" }],
+		[
+			"h265",
+			{
+				accessUnitDelimiter: true,
+				bPyramid: false,
+				presetConfiguration: "VOD_SPEED",
+			},
+		],
+		[
+			"av1",
+			{ encodingMode: "SINGLE_PASS", presetConfiguration: "VOD_QUALITY" },
+		],
+	] as const)("returns only the supported video settings for %s details", async (protocol, fields) => {
+		const item = {
+			id: RESOURCE,
+			bitrate: 1800000,
+			crf: 30,
+			slices: 136,
+			accessUnitDelimiter: true,
+			bPyramid: false,
+			...fields,
+		};
+		mockTransport(item);
+		const detail = await GET(
+			request("video-codecs", `&protocol=${protocol}&id=${RESOURCE}`),
+		);
+		expect(await detail.json()).toEqual({
+			kind: "video-codecs",
+			protocol,
+			item: { id: RESOURCE, bitrateBps: 1800000, ...fields },
+		});
+		mockTransport({
+			id: RESOURCE,
+			encodingMode: secret,
+			presetConfiguration: secret,
+			accessUnitDelimiter: "true",
+			bPyramid: "false",
+			slices: 136,
+		});
+		const invalid = await GET(
+			request("video-codecs", `&protocol=${protocol}&id=${RESOURCE}`),
+		);
+		expect((await invalid.json()).item).toEqual({ id: RESOURCE });
 	});
 
 	it.each([

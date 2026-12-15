@@ -1,7 +1,7 @@
 import {
 	bitmovinCapturePort,
 	capturePerTitleResults,
-	encodingPlanSchema,
+	historicalEncodingPlanSchema,
 	perTitleTemplates,
 	planHasPerTitle,
 } from "@bitovp/core";
@@ -62,7 +62,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		if (!row) {
 			return jsonError(404, "Not found");
 		}
-		const plan = encodingPlanSchema.safeParse(row.plan);
+		const plan = historicalEncodingPlanSchema.safeParse(row.plan);
 		if (!plan.success) {
 			return jsonError(409, "Job plan is not readable");
 		}

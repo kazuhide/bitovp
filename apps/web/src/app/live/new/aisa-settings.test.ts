@@ -92,6 +92,40 @@ describe("AISA settings in the shared Live wizard", () => {
 		expect(source).toEqual(before);
 	});
 
+	it.each([
+		"Nielsen",
+		"DVB TTML",
+	] as const)("requires explicit removal of %s when switching to Preview", (kind) => {
+		const source = state();
+		if (kind === "Nielsen")
+			source.nielsen = {
+				pcmToId3TaggingEnabled: true,
+				distributorId: "station.example",
+			};
+		else
+			source.dvbSubtitles = [
+				{
+					key: "jpn",
+					language: "ja",
+					label: "Japanese",
+					inputFormat: "TTML",
+					packaging: "CMAF",
+					position: 2,
+				},
+			];
+		expect(evaluateLiveWizardState(source)).toMatchObject({
+			ok: false,
+			zodMessage: "aisaLive.unsupportedSettings",
+		});
+		const normal = setAisaLiveEnabled(source, false);
+		expect(normal.nielsen).toEqual(source.nielsen);
+		expect(normal.dvbSubtitles).toEqual(source.dvbSubtitles);
+		const cleared = clearAisaUnsupportedSettings(source);
+		expect(aisaWizardProblem(cleared)).toBeNull();
+		expect(cleared.nielsen).toBeUndefined();
+		expect(cleared.dvbSubtitles).toBeUndefined();
+	});
+
 	it("blocks configured advanced settings until explicitly cleared", () => {
 		const source = state();
 		source.start.autoShutdown = { streamTimeoutMinutes: 90 };

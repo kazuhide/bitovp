@@ -500,7 +500,7 @@ export function TransportStreamFields({
 									control: "num",
 								},
 							);
-						if (codec === "AC3")
+						if (codec === "DD")
 							fields.push({
 								key: "useATSCBufferModel",
 								labelKey: "transportStream.atscBuffer",

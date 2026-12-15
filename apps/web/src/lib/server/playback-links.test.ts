@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { encodingPlanSchema, liveChannelPlanSchema } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ServerContext } from "./context";
 import {
@@ -42,6 +43,44 @@ function ctxFor(
 		},
 	} as unknown as ServerContext;
 }
+
+it.each([
+	"VOD",
+	"Live",
+] as const)("retains %s playback for retired presets without admitting a new encoding", async (kind) => {
+	const live = kind === "Live";
+	const path = live
+		? "live/__fixtures__/live-rtmp-simple"
+		: "plan/__fixtures__/fixed-bitrate-hls-on-aws";
+	const plan = JSON.parse(
+		readFileSync(
+			join(__dirname, "../../../../../packages/core/src", `${path}.plan.json`),
+			"utf8",
+		),
+	);
+	const ctx = ctxFor([
+		{
+			id: plan.outputs[0].credentialId,
+			provider: "AWS_S3",
+			config: { region: "ap-northeast-1" },
+		},
+	]);
+	const read = () =>
+		live
+			? playbackLinksForLivePlan(ctx, plan, true)
+			: playbackLinksForPlan(ctx, plan);
+	const before = await read();
+	expect(before.length).toBeGreaterThan(0);
+	plan.renditions[0].presetConfiguration = live
+		? "LIVE_LOWER_LATENCY"
+		: "VOD_HIGH_SPEED";
+	expect(
+		(live ? liveChannelPlanSchema : encodingPlanSchema).safeParse(plan).success,
+	).toBe(false);
+	expect(await read()).toEqual(before);
+	plan.renditions[0].presetConfiguration = "NONEXISTENT";
+	expect(await read()).toEqual([]);
+});
 
 describe("playbackLinksForPlan", () => {
 	it("derives the link from the referenced credential's config", async () => {

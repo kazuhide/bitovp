@@ -11,6 +11,7 @@ import {
 	FILE_QC_UNAVAILABLE_MESSAGE,
 	fileQcPublicationAdmissionSchema,
 	hasRecordedRoleOutputAcl,
+	historicalEncodingPlanSchema,
 	type JitDowngrade,
 	orchestratorJobSchema,
 	planRequestsFileQc,
@@ -19,6 +20,7 @@ import {
 	recoveryGenerationIncrement,
 	redactSecrets,
 	redactStepRequest,
+	retiredProvisioningError,
 	type StepLogEntry,
 	soleEncodingStepId,
 	stepLogSchema,
@@ -114,6 +116,40 @@ import {
 	vodOutputCheck,
 } from "./vod-output-admission";
 import { createVodStatusWait } from "./vod-status-wait";
+
+/** Preserve the actual settings of an admitted encoding for monitoring and
+ * cancellation. An interrupted START still has to prove it was accepted. */
+function readStoredVodPlan(
+	stored: unknown,
+	entries: readonly StepLogEntry[],
+	cleanupOnly: boolean,
+) {
+	const current = encodingPlanSchema.safeParse(stored);
+	if (current.success)
+		return {
+			plan: current.data,
+			startError: retiredProvisioningError(entries, "dispatch"),
+		};
+	const starts = entries.filter((e) => e.kind === "START_ENCODING");
+	if (
+		!cleanupOnly &&
+		(!starts.length ||
+			starts.some(
+				(e) =>
+					e.status !== "DONE" &&
+					e.status !== "RUNNING" &&
+					e.startedAt === undefined,
+			))
+	)
+		throw current.error;
+	const historical = historicalEncodingPlanSchema.safeParse(stored);
+	if (!historical.success) throw current.error;
+	return {
+		plan: historical.data,
+		startError:
+			"The saved video settings are no longer supported. Review the encoder preset and H.264 slice count before starting a new job.",
+	};
+}
 
 /**
  * Orchestrator (ARCHITECTURE §3): replays the job's persisted step log —
@@ -1011,31 +1047,38 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let accountId: string;
 		let resourceAccount: StepLogEntry["resourceAccount"];
 		let cancelAtSetup = row.cancelRequested === true;
+		let retiredStartError: string | undefined;
 		for (;;) {
 			try {
 				// Stopping an admitted job uses its recorded provider IDs. Historical
 				// HDR source declarations are never executed on this cancellation path.
 				const stored = row.plan;
-				plan = encodingPlanSchema.parse(
+				entries = stepLogSchema.parse(row.stepLog);
+				const deliveryBlocked = entries.some(
+					(entry) => entry.roleDeliveryBlocked,
+				);
+				const cleanupOnly = cancelAtSetup || deliveryBlocked;
+				const recovery = readStoredVodPlan(
 					cancelAtSetup &&
 						stored &&
 						typeof stored === "object" &&
 						!Array.isArray(stored)
 						? { ...stored, hdr10PlusStreams: [] }
 						: stored,
+					entries,
+					cleanupOnly,
 				);
-				entries = stepLogSchema.parse(row.stepLog);
+				plan = recovery.plan;
+				retiredStartError = recovery.startError;
 				resetOwner.entries = entries;
-				const deliveryBlocked = entries.some(
-					(entry) => entry.roleDeliveryBlocked,
-				);
 				const manifestStopPending =
 					deliveryBlocked ||
 					(cancelAtSetup &&
 						recordedRoleManifests(entries, vodOutputKinds(plan.outputs)).some(
 							({ entry, attempted }) => attempted && entry.resourceId,
 						));
-				const cleanupOnly = cancelAtSetup || deliveryBlocked;
+				const retired = retiredProvisioningError(entries);
+				if (!cleanupOnly && retired) throw new Error(retired);
 				if (publicationPhase === "ADMITTED") {
 					const driver = deps.fileQcStaging;
 					const parsed = fileQcPublicationAdmissionSchema.safeParse(
@@ -1537,6 +1580,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const soleStep = soleEncodingStepId(entries);
 
 		for (const entry of entries) {
+			if (entry.kind === "CREATE_OUTPUT_SFTP")
+				outputKinds.set(entry.step, "SFTP");
 			if (entry.kind === "CREATE_OUTPUT_S3_ROLE_BASED") {
 				outputKinds.set(entry.step, "S3_ROLE_BASED");
 			}
@@ -1544,6 +1589,29 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				ids.set(entry.step, entry.resourceId);
 			}
 		}
+
+		// A resumed POST_ENCODING run can still write a manifest even after
+		// the encoder has finished. Check both its primary output and mirrors.
+		const retiredManifests = new Set(
+			entries
+				.filter(
+					({ kind, refs }) =>
+						kind.startsWith("CREATE_MANIFEST_") &&
+						[refs.outputId, refs.mirrorOutputIds]
+							.flat()
+							.some(
+								(ref) =>
+									typeof ref === "string" && outputKinds.get(ref) === "SFTP",
+							),
+				)
+				.map(({ step }) => step),
+		);
+		const retiredManifestStart = (entry: StepLogEntry) =>
+			entry.kind.startsWith("START_MANIFEST_") &&
+			typeof entry.refs.manifestId === "string" &&
+			retiredManifests.has(entry.refs.manifestId);
+		const retiredOutputMessage =
+			"SFTP output is no longer supported. Select a different output.";
 
 		// Cooperative cancel , re-read from the DB each loop so a
 		// crash+resume re-honors it idempotently. The row loaded above may be
@@ -1560,6 +1628,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			return fresh.cancelRequested === true;
 		};
 		const beforeOutputDispatch = async (attempted: boolean) => {
+			if (activeEntry && retiredManifestStart(activeEntry))
+				throw new Error(retiredOutputMessage);
+			if (activeEntry?.kind === "START_ENCODING" && retiredStartError)
+				throw new Error(retiredStartError);
 			await checkOutputs?.();
 			if (activeEntry?.kind === "START_ENCODING") {
 				await checkWatchSource?.();
@@ -1771,7 +1843,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			),
 			resolveCredential,
 			beforeVodStart:
-				checkOutputs || checkWatchSource || checkIntake
+				retiredStartError ||
+				retiredManifests.size ||
+				checkOutputs ||
+				checkWatchSource ||
+				checkIntake
 					? () => beforeOutputDispatch(false)
 					: undefined,
 			captureIngestInput: captureIngestInput
@@ -2158,8 +2234,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					entry.kind === "CREATE_ENCODING" &&
 					(entry.startedAt !== undefined || entry.finishedAt !== undefined);
 				const inspectStartOnResume =
-					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
+					wasRunning ||
+					((entry.kind === "START_ENCODING" || retiredManifestStart(entry)) &&
+						hasStartAttempt);
 				try {
+					if (retiredManifests.has(entry.step))
+						throw new Error(retiredOutputMessage);
 					// A poll can span a credential change. Recheck at the next
 					// provisioning boundary, before reusing an output to
 					// create a post-encoding manifest or a deferred delivery.

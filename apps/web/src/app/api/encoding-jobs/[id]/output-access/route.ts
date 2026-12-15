@@ -1,4 +1,4 @@
-import { encodingPlanSchema } from "@bitovp/core";
+import { historicalEncodingPlanSchema } from "@bitovp/core";
 import { workOrderFileTargets } from "@bitovp/core/work-order";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { NextResponse } from "next/server";
@@ -125,7 +125,7 @@ export async function GET(
 			select: { plan: true, createdAt: true },
 		});
 		if (!job) return jsonError(404, "Completed job unavailable");
-		const parsed = encodingPlanSchema.safeParse(job.plan);
+		const parsed = historicalEncodingPlanSchema.safeParse(job.plan);
 		const targets = parsed.success ? workOrderFileTargets(parsed.data) : [];
 		if (!targets.length) return jsonError(404, "No work order outputs");
 		const budget = {

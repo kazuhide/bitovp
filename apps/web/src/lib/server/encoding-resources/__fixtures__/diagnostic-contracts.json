@@ -35,6 +35,24 @@
 		}
 	},
 	{
+		"sdkMethod": "encoding.encodings.watermarking.nielsen.get",
+		"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+		"transport": "diagnostics.ts",
+		"kind": "CREATE_ENCODING",
+		"view": "diagnostic",
+		"diagnostic": "nielsen",
+		"raw": {
+			"id": "$other",
+			"pcmToId3TaggingEnabled": true,
+			"distributorId": "PRIVATE_TEST_VALUE"
+		},
+		"expected": {
+			"fields": {
+				"pcmToId3TaggingEnabled": true
+			}
+		}
+	},
+	{
 		"sdkMethod": "encoding.encodings.kantarWatermark.get",
 		"path": "/encoding/encodings/{encoding_id}/kantar-watermark",
 		"transport": "diagnostics.ts",

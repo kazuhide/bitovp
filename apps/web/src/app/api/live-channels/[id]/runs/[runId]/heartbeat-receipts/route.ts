@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getServerContext } from "@/lib/server/context";
 import {
 	type HeartbeatReceiptPage,
-	safeHeartbeatReceipt,
+	operatorHeartbeatReceipt,
 } from "@/lib/server/heartbeat-receipt-value";
 import {
 	invalidIdResponse,
@@ -77,14 +77,15 @@ export async function GET(
 		});
 		const page = rows.slice(0, limit);
 		for (const row of page) {
-			const value = safeHeartbeatReceipt(row.raw, run.bitmovinEncodingId);
-			if (value)
+			const receipt = operatorHeartbeatReceipt(row.raw, run.bitmovinEncodingId);
+			if (receipt) {
 				body.rows.push({
+					...receipt,
 					id: row.id,
 					receivedAt: row.receivedAt.toISOString(),
-					sampledAt: value.timestamp ?? null,
-					value,
+					sampledAt: receipt.value.timestamp ?? null,
 				});
+			}
 		}
 		const last = page.at(-1);
 		// Cursor follows scanned records, even a malformed legacy envelope, so an

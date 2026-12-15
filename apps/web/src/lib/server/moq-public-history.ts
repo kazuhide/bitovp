@@ -8,6 +8,20 @@ import {
 } from "@bitovp/core";
 import type { ServerContext } from "./context";
 
+// Both channel and run snapshots are available to viewers. Keep per-output
+// paths and upload timing on the operator-only history endpoints, including
+// for samples retained before an upgrade.
+function publicPollSnapshot(sample: unknown) {
+	const isRecord = (value: unknown): value is Record<string, unknown> =>
+		typeof value === "object" && value !== null && !Array.isArray(value);
+	if (!isRecord(sample) || !isRecord(sample.raw)) return sample;
+	const { raw } = sample;
+	if (!isRecord(raw.output) || !isRecord(raw.output.segments)) return sample;
+	const { output } = raw;
+	const { uploadOutliers: _uploads, ...segments } = raw.output.segments;
+	return { ...sample, raw: { ...raw, output: { ...output, segments } } };
+}
+
 /** Project retained Task snapshots before any channel or run detail is returned. */
 export function publicLiveHistory<
 	T extends { stepLog: unknown; error: string | null },
@@ -15,6 +29,9 @@ export function publicLiveHistory<
 	const history = projectMoqTaskHistory(row.stepLog, row.error);
 	return {
 		...row,
+		...("lastHeartbeat" in row && {
+			lastHeartbeat: publicPollSnapshot(row.lastHeartbeat),
+		}),
 		stepLog: publicHdrSourceProjection(history.stepLog),
 		error: publicStorageDiagnostic(history.moq ? history.error : row.error),
 	};

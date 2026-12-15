@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-	compileFileQcStagingOperations,
+	expectedFileQcStagingOperations,
 	type FileQcStagingTarget,
 	type PlanValidationOptions,
 	parseSecretEgressAllowlist,
@@ -17,7 +17,7 @@ export function verifyFileQcStagingStepLog(
 	storedStepLog: unknown,
 	validationOptions?: PlanValidationOptions,
 ) {
-	const expected = compileFileQcStagingOperations(plan, target, {
+	const expected = expectedFileQcStagingOperations(plan, target, {
 		...validationOptions,
 		secretEgressAllowedHosts: parseSecretEgressAllowlist(
 			process.env.SECRET_EGRESS_ALLOWED_HOSTS,

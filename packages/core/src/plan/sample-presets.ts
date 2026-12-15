@@ -13,8 +13,6 @@ import plan_aiSceneAnalysisPertitle from "./__fixtures__/ai-scene-analysis-perti
 import plan_aiSceneAnalysisPertitleTest from "./__fixtures__/ai-scene-analysis-pertitle-test.plan.json";
 import plan_audioOnlyAacFmp4HlsDash from "./__fixtures__/audio-only-aac-fmp4-hls-dash.plan.json";
 import plan_cencCbcDrmOnAws from "./__fixtures__/cenc-cbc-drm-on-aws.plan.json";
-import plan_dashHlsSftpOutputJustInTime from "./__fixtures__/dash-hls-sftp-output-just-in-time.plan.json";
-import plan_dashHlsSftpOutputPostEncoding from "./__fixtures__/dash-hls-sftp-output-post-encoding.plan.json";
 import plan_dashTemplateAndTimelineOnAws from "./__fixtures__/dash-template-and-timeline-on-aws.plan.json";
 import plan_deinterlaceFilter from "./__fixtures__/deinterlace-filter.plan.json";
 import plan_dolbyAtmosProgressiveMp4 from "./__fixtures__/dolby-atmos-progressive-mp4.plan.json";
@@ -106,18 +104,6 @@ export const SAMPLE_PRESET_FAMILIES: {
 ];
 
 export const SAMPLE_PRESETS: SamplePreset[] = [
-	{
-		name: "dash-hls-sftp-output-just-in-time",
-		family: "fixed-bitrate",
-		fixture: "dash-hls-sftp-output-just-in-time.plan.json",
-		opCount: 22,
-	},
-	{
-		name: "dash-hls-sftp-output-post-encoding",
-		family: "fixed-bitrate",
-		fixture: "dash-hls-sftp-output-post-encoding.plan.json",
-		opCount: 26,
-	},
 	{
 		name: "fixed-bitrate-dash-hls-streamcondition-on-aws",
 		family: "fixed-bitrate",
@@ -447,8 +433,6 @@ export const SAMPLE_PRESETS: SamplePreset[] = [
 ];
 
 const PLANS: Record<string, unknown> = {
-	"dash-hls-sftp-output-just-in-time": plan_dashHlsSftpOutputJustInTime,
-	"dash-hls-sftp-output-post-encoding": plan_dashHlsSftpOutputPostEncoding,
 	"fixed-bitrate-dash-hls-streamcondition-on-aws":
 		plan_fixedBitrateDashHlsStreamconditionOnAws,
 	"fixed-bitrate-dash-hls-streamcondition-on-azure":

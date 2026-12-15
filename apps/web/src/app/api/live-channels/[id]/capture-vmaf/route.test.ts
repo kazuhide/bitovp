@@ -394,6 +394,28 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect(vmafCreate).not.toHaveBeenCalled();
 	});
 
+	it("pins a Live capture to its run even with a retired video preset", async () => {
+		const plan = liveChannelPlanSchema.parse(PLAN);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = "LIVE_LOWER_LATENCY";
+		channelFindUnique.mockResolvedValue({
+			id: CHANNEL_ID,
+			status: "RUNNING",
+			bitmovinEncodingId: RUN.bitmovinEncodingId,
+			plan,
+		});
+		expect((await postCapture()).status).toBe(201);
+		expect(vmafCreate).toHaveBeenCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({
+					params: expect.objectContaining({ liveChannelRunId: RUN.id }),
+				}),
+			}),
+		);
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
 	it("creates a LIVE VmafJob and enqueues it (default window)", async () => {
 		const res = await postCapture();
 		expect(res.status).toBe(201);

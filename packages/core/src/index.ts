@@ -444,6 +444,7 @@ export {
 	RECOMMENDED_MAX_TIMESHIFT_SEC,
 	recommendedMaxTimeshiftSec,
 } from "./live/dvr";
+export { liveEncoderSupports2295 } from "./live/encoder-version";
 export type {
 	LiveEncodingOptionReason,
 	LiveEncodingOptionReasonCode,
@@ -731,6 +732,7 @@ export type {
 	RedundantRtmpStaticIngestPoint,
 } from "./live/schema";
 export {
+	historicalLiveChannelPlanSchema,
 	LIVE_CHANNEL_PLAN_VERSION,
 	liveChannelPlanSchema,
 	liveDashManifestPlanSchema,
@@ -800,6 +802,10 @@ export {
 	startupProfile,
 } from "./live/startup";
 export {
+	type LiveUploadOutlier,
+	liveUploadOutliers,
+} from "./live/upload-outliers";
+export {
 	LIVE_AUDIO_CODECS,
 	LIVE_VIDEO_CODECS,
 	validateLiveChannel,
@@ -813,7 +819,9 @@ export {
 	commonPathParent,
 	isPathParentOf,
 	joinManifestPath,
+	liveToVodDefaultOutput,
 	liveToVodFamilySupport,
+	liveToVodOutputError,
 	priorRollManifestFiles,
 	recordedLiveOutputs,
 	resolveLiveToVodTarget,
@@ -972,6 +980,7 @@ export {
 } from "./plan/encoding-supplements";
 export {
 	compileFileQcStagingOperations,
+	expectedFileQcStagingOperations,
 	type FileQcStagingTarget,
 } from "./plan/file-qc-staging";
 export { VOD_FIXTURES } from "./plan/fixtures";
@@ -1239,6 +1248,7 @@ export {
 	h265V2PerceptualQualityModeConfigSchema,
 	h265V2QualityControlsSchema,
 	hdr10PlusStreamSchema,
+	historicalEncodingPlanSchema,
 	hlsVersionSchema,
 	imscRenditionSchema,
 	ingestStreamSchema,
@@ -1246,6 +1256,7 @@ export {
 	LIBVMAF_BUILTIN_MODELS,
 	moqDraftVersionSchema,
 	moqTrackNamespaceSchema,
+	nielsenWatermarkingSchema,
 	OPUS_CHANNEL_LAYOUTS,
 	opusRenditionSchema,
 	PER_TITLE_MIN_BITRATE,
@@ -1290,6 +1301,7 @@ export {
 	OPERATION_KINDS,
 	RUNTIME_RECORD_KINDS,
 	reseedFailedSteps,
+	retiredProvisioningError,
 	soleEncodingStepId,
 	stepLogEntrySchema,
 	stepLogSchema,
@@ -1465,6 +1477,7 @@ export {
 	scheduledStopScheduleId,
 	slateNormalizeJobSchema,
 	storageInspectJobSchema,
+	supportsLiveResetOptions,
 	verifiedWebhookJobSchema,
 	vmafJobSchema,
 	vodInputPreviewJobSchema,

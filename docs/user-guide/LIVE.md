@@ -49,7 +49,9 @@ In **Encoding → Custom data**, add optional key-value metadata for the Bitmovi
 encoding. Choose the value type for each key. Templates and copied settings
 carry the metadata into new channels.
 
-bitovp selects Live HD automatically when the configured channel meets the HD limits. For Custom Live, Review and the template launch dialog show the reasons before creation. For example, leaving a video rendition’s frame rate unspecified inherits the input rate, so bitovp uses Custom Live. The same assessment applies to imported and saved plans. Bitmovin account eligibility and provider acceptance still apply.
+Select [24/7 Live](https://developer.bitmovin.com/encoding/reference/livepostencodingencodingslive247channelstartbyencodingid) explicitly for continuous service. Check charges and the account’s channel limit first. Each running channel also counts against the live encoding limit.
+
+By default, bitovp selects Live HD automatically when the configured channel meets the HD limits. For Custom Live, Review and the template launch dialog show the reasons before creation. For example, leaving a video rendition’s frame rate unspecified inherits the input rate, so bitovp uses Custom Live. The same assessment applies to imported and saved plans. Bitmovin account eligibility and provider acceptance still apply.
 
 Each rendition's **Ladder → Advanced** section lets you select its input track position
 (zero-based; blank keeps video `0` or audio `1`) and protocol input path.
@@ -84,6 +86,10 @@ bitrate as a floor. The encoder supplies this correction; bitovp does not rewrit
 the values. VOD manifests are unchanged. See the [Encoder release notes](https://developer.bitmovin.com/encoding/docs/encoder-22500-22990#22940-beta).
 
 Ordinary Live supports HE-AAC v1 (up to 128,000 bps) and v2 (up to 64,000 bps) with segmented fMP4 for HLS/DASH, or TS for HLS. The Live HD encoding option, dedicated CMAF muxings, MP4 archive and MoQ retain their existing codec requirements. A saved template keeps each track’s profile, optional sample rate, channel layout and signaling. [Bitmovin Live muxing support](https://bitmovin.com/wp-content/uploads/2023/09/Product-Support-Matrix-ENCODING-Live-Muxings.pdf)
+
+With Encoder `2.295.0` or later, select **DVB TTML** for an incoming TTML subtitle stream. Choose CMAF or fMP4 segments for clear HLS or DASH. Text TTML segments require DASH. Conversion to IMSC drops source styling.
+
+Nielsen PCM-to-ID3 extraction uses the distributor ID to tag audio segments. Enabling ID3 passthrough on a Live Media Ingest output moves these generated tags to that output’s timed metadata track and removes them from audio segments across all muxings.
 
 ## Experimental MoQ delivery
 
@@ -296,6 +302,10 @@ The API replaces the complete configuration. The runtime timer starts again when
 The organization's maximum live runtime still applies, and the encoder can reject changes within ten seconds of an armed shutdown. If a response is lost, bitovp does not resend the update automatically: another send could move the shutdown again. Reload the status and resolve an uncertain result before trying again. If no delivery record is found, **Review and retry** lets you check the proposed settings and retry the same update. **Stop** remains available. See the [Bitmovin API reference](https://developer.bitmovin.com/encoding/reference/livepostencodingencodingsliveupdateautoshutdownconfigbyencodingid).
 
 ## Heartbeat and status history
+
+Expand **Slow uploads** to see upload duration, segment path and start time where available. The same segment can appear more than once when a muxing writes to multiple outputs.
+
+A running channel can reset DVR by retained duration, offset from event start, or UTC timestamp. Choose only one. With Encoder `2.295.0` or later a UTC cut removes segments starting at or before the timestamp. A future cut goes to the live edge. Restarting HLS media sequence numbers at zero can stall viewers, so enable it only before playback begins. DASH ignores this flag.
 
 The incoming-rate charts convert the measured bytes per second to Mbps.
 They preserve missing samples. The video chart uses the video stream even

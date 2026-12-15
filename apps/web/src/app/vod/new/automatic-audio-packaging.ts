@@ -80,7 +80,10 @@ export function followRenamedAudioKeys(
 		edited === 1
 			? next.audios.findIndex(
 					(audio, index) =>
-						previous.audios[index]?.codec === "AC3" && audio.codec !== "AC3",
+						(previous.audios[index]?.codec === "DD" ||
+							previous.audios[index]?.codec === "AC3") &&
+						audio.codec !== "DD" &&
+						audio.codec !== "AC3",
 				)
 			: -1;
 	const previousName = names[recoded];

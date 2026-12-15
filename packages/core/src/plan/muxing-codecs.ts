@@ -24,10 +24,9 @@ import type { PlanMuxing } from "./schema";
  *    Digital (Plus) Encodings", and the encoder release notes:
  *      MP4: H.264, H.265, AAC, Dolby Digital, Dolby Digital Plus and Dolby
  *        Atmos (the matrix); AV1, with audio in the same file (encoder
- *        2.105.0); the older AC3 and E-AC3 configurations (encoder 2.19.0).
+ *        2.105.0).
  *      PROGRESSIVE_TS: H.264, H.265, AAC, Dolby Digital and Dolby Digital Plus
- *        (the matrix; the Dolby guide names ProgressiveTS); AC3 (encoder
- *        2.6.0).
+ *        (the matrix; the Dolby guide names ProgressiveTS).
  *      PROGRESSIVE_WEBM: VP9 and AV1 (the matrix); Opus beside VP9 (two
  *        examples in Bitmovin's older API clients).
  *      PROGRESSIVE_MOV: Dolby Digital ("MOV (DD only)"). H.264, H.265 and AAC
@@ -61,8 +60,6 @@ export const MUXING_CODEC_MATRIX: Record<
 		"DOLBY_ATMOS",
 		"DDPLUS",
 		"DD",
-		"AC3",
-		"EAC3",
 	],
 	CMAF: ["H264", "AAC"],
 	MP4: [
@@ -75,19 +72,17 @@ export const MUXING_CODEC_MATRIX: Record<
 		"DOLBY_ATMOS",
 		"DDPLUS",
 		"DD",
-		"AC3",
-		"EAC3",
 	],
-	TS: ["H264", "AAC", "AC3"],
+	TS: ["H264", "AAC"],
 	WEBM: ["VP9", "AV1", "OPUS"],
 	// Encoder 2.22 documents sidecar WebVTT with a Text muxing.
 	TEXT: ["IMSC", "WEBVTT"],
 	CHUNKED_TEXT: ["WEBVTT"],
-	PROGRESSIVE_TS: ["H264", "H265", "AAC", "DDPLUS", "DD", "AC3", "EAC3"],
-	PROGRESSIVE_MOV: ["H264", "H265", "AAC", "DD", "AC3", "AUDIO_PASSTHROUGH"],
+	PROGRESSIVE_TS: ["H264", "H265", "AAC", "DDPLUS", "DD"],
+	PROGRESSIVE_MOV: ["H264", "H265", "AAC", "DD", "AUDIO_PASSTHROUGH"],
 	PROGRESSIVE_WAV: ["PCM", "AUDIO_PASSTHROUGH"],
 	PROGRESSIVE_WEBM: ["VP9", "AV1", "OPUS"],
-	BROADCAST_TS: ["H264", "AAC", "AC3", "DVB_SUBTITLE"],
+	BROADCAST_TS: ["H264", "AAC", "DD", "DVB_SUBTITLE"],
 	MP3: ["MP3"],
 	MXF: ["H262", "PCM"],
 	PACKED_AUDIO: ["AAC"],
@@ -109,10 +104,7 @@ export const UNVERIFIED_DOLBY_VISION_MUXING_KINDS: readonly PlanMuxing["kind"][]
  * The audio codecs Bitmovin's VOD rulebook takes beside Dolby Vision video in
  * one muxing: "Muxings carrying Dolby Vision video may only contain AAC or
  * DOLBY_ATMOS audio streams." Another audio codec there raises
- * `PLAN_MUXING_DOLBY_VISION_AUDIO`, a warning and not a refusal: `AC3` and
- * `EAC3` were accepted beside Dolby Vision before the rule was read, no encode
- * of the pair has been run by this app, and a plan that was accepted is not
- * refused on a reading.
+ * `PLAN_MUXING_DOLBY_VISION_AUDIO` to flag the unverified combination.
  */
 export const DOLBY_VISION_AUDIO_CODECS: readonly string[] = [
 	"AAC",
@@ -160,10 +152,6 @@ export function unmeasuredKindDetail(kind: PlanMuxing["kind"]): string {
  *  - Opus in MP4: the format defines it ("Encapsulation of Opus in ISO Base
  *    Media File Format", 1.0.0). Bitmovin names no container for Opus anywhere
  *    but in its two WebM examples.
- *  - E-AC3 in progressive TS, AC3 in MOV: Bitmovin documents the container
- *    with its Dolby Digital Plus and Dolby Digital configurations, which write
- *    the same two bitstream formats, and names the older E-AC3 and AC3
- *    configurations for other containers only.
  *
  * Exported for the same reason as the matrix: a form that offers one of these
  * says so where it is chosen.
@@ -172,6 +160,4 @@ export const UNVERIFIED_MUXING_CODECS: Partial<
 	Record<PlanMuxing["kind"], readonly string[]>
 > = {
 	MP4: ["OPUS"],
-	PROGRESSIVE_TS: ["EAC3"],
-	PROGRESSIVE_MOV: ["AC3"],
 };

@@ -51,6 +51,48 @@ import type { StepLogEntry } from "../plan/steplog";
  * output base.
  */
 
+/** The default is the first provisioned destination, even if it has since been retired. */
+export function liveToVodDefaultOutput(
+	entries: readonly StepLogEntry[],
+): string | undefined {
+	return entries
+		.find(
+			(entry) => entry.step.startsWith("output:") && entry.status === "DONE",
+		)
+		?.step.slice("output:".length);
+}
+
+/**
+ * A recording can outlive both the output type and the plan schema that
+ * provisioned it. Check only its selected destination, including the exact
+ * run's stored log. Never substitute another output on behalf of the caller.
+ */
+export function liveToVodOutputError(
+	outputKey: string,
+	plan: unknown,
+	stepLog: unknown,
+	runStepLog?: unknown,
+): string | undefined {
+	const outputs = (plan as { outputs?: unknown } | null)?.outputs;
+	const step = `output:${outputKey}`;
+	const retired =
+		(Array.isArray(outputs) &&
+			outputs.some(
+				(output) => output?.key === outputKey && output?.kind === "SFTP",
+			)) ||
+		[stepLog, runStepLog].some(
+			(log) =>
+				Array.isArray(log) &&
+				log.some(
+					(entry) =>
+						entry?.step === step && entry?.kind === "CREATE_OUTPUT_SFTP",
+				),
+		);
+	return retired
+		? "SFTP output is no longer supported. Select a different output."
+		: undefined;
+}
+
 /** Path segments, with leading/trailing/double slashes dropped. */
 function segmentsOf(path: string): string[] {
 	return path.split("/").filter((segment) => segment !== "");

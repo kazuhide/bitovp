@@ -56,9 +56,17 @@ describe("JIT downgrade — the population", () => {
 		 * PLAN_PREVIEW_REQUIRES_JIT rejects, which made the finished job
 		 * un-re-runnable and blamed the operator's plan for it.
 		 */
+		// Changing manifest timing must keep legacy SFTP outputs blocked.
+		const retired = fixture.plan.outputs.flatMap((output, index) =>
+			output.kind === "SFTP" ? [`outputs[${index}].kind`] : [],
+		);
 		expect(
 			validatePlan(result.plan).filter((i) => i.level === "error"),
-		).toEqual([]);
+		).toEqual(
+			retired.map((path) =>
+				expect.objectContaining({ code: "PLAN_RETIRED_OUTPUT", path }),
+			),
+		);
 
 		// Every rewritten start is a start, and none of them still rides a
 		// manifest list — the exact property the failing request violated.

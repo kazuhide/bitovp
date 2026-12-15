@@ -1,7 +1,4 @@
 import {
-	Ac3AudioConfiguration,
-	Ac3ChannelLayout,
-	Eac3AudioConfiguration,
 	HeAacV1AudioConfiguration,
 	HeAacV1Signaling,
 	HeAacV2AudioConfiguration,
@@ -107,8 +104,6 @@ export function createConfigOps(
 	| "createHeAacV1Config"
 	| "createHeAacV2Config"
 	| "createAacConfig"
-	| "createAc3Config"
-	| "createEac3Config"
 	| "createDolbyAtmosConfig"
 	| "createDolbyDigitalPlusConfig"
 	| "createDolbyDigitalConfig"
@@ -547,48 +542,6 @@ export function createConfigOps(
 				(r) => ({ id: r.id }),
 			).then(id),
 
-		createAc3Config: (p) =>
-			audited(
-				"POST",
-				"/encoding/configurations/audio/ac3",
-				p,
-				() =>
-					api.encoding.configurations.audio.ac3.create(
-						new Ac3AudioConfiguration({
-							name: p.name,
-							bitrate: p.bitrate,
-							rate: p.rate,
-							cutoffFrequency: p.cutoffFrequency,
-							channelLayout: sdkEnumValue(
-								Ac3ChannelLayout,
-								p.channelLayout,
-								"Ac3ChannelLayout",
-							),
-						}),
-					),
-				(r) => ({ id: r.id }),
-			).then(id),
-		createEac3Config: (p) =>
-			audited(
-				"POST",
-				"/encoding/configurations/audio/eac3",
-				p,
-				() =>
-					api.encoding.configurations.audio.eac3.create(
-						new Eac3AudioConfiguration({
-							name: p.name,
-							bitrate: p.bitrate,
-							rate: p.rate,
-							cutoffFrequency: p.cutoffFrequency,
-							channelLayout: sdkEnumValue(
-								Ac3ChannelLayout,
-								p.channelLayout,
-								"Ac3ChannelLayout",
-							),
-						}),
-					),
-				(r) => ({ id: r.id }),
-			).then(id),
 		createDolbyAtmosConfig: (p) =>
 			audited(
 				"POST",

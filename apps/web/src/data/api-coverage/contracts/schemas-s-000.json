@@ -1879,75 +1879,6 @@
 			}
 		],
 		[
-			"encoding/outputs/sftp/SftpOutputListQueryParams.d.ts#SftpOutputListQueryParams",
-			{
-				"kind": "object",
-				"sdkEvidence": {
-					"file": "encoding/outputs/sftp/SftpOutputListQueryParams.d.ts",
-					"line": 1
-				},
-				"properties": [
-					{
-						"name": "limit",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "union",
-							"variants": [{ "kind": "undefined" }, { "kind": "number" }]
-						},
-						"sdkEvidence": {
-							"file": "encoding/outputs/sftp/SftpOutputListQueryParams.d.ts",
-							"line": 13
-						},
-						"documentation": "Maximum number of items to return. Default is 25, maximum is 100",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "SftpOutputListQueryParams" }
-						]
-					},
-					{
-						"name": "name",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "union",
-							"variants": [{ "kind": "undefined" }, { "kind": "string" }]
-						},
-						"sdkEvidence": {
-							"file": "encoding/outputs/sftp/SftpOutputListQueryParams.d.ts",
-							"line": 19
-						},
-						"documentation": "Filter output by name",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "SftpOutputListQueryParams" }
-						]
-					},
-					{
-						"name": "offset",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "union",
-							"variants": [{ "kind": "undefined" }, { "kind": "number" }]
-						},
-						"sdkEvidence": {
-							"file": "encoding/outputs/sftp/SftpOutputListQueryParams.d.ts",
-							"line": 7
-						},
-						"documentation": "Index of the first item to return, starting at 0. Default is 0",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "SftpOutputListQueryParams" }
-						]
-					}
-				]
-			}
-		],
-		[
 			"encoding/statistics/encodings/liveStatistics/srt/SrtStatisticsListBySrtInputIdQueryParams.d.ts#SrtStatisticsListBySrtInputIdQueryParams",
 			{
 				"kind": "object",
@@ -2523,7 +2454,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },
@@ -2952,7 +2883,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },
@@ -3870,7 +3801,7 @@
 						"apiWriteability": "unconfirmed",
 						"type": { "kind": "string" },
 						"sdkEvidence": { "file": "models/Scte35Trigger.d.ts", "line": 12 },
-						"documentation": "The base 64 encoded data for the SCTE trigger (required)",
+						"documentation": "The SCTE-35 trigger: exactly one `splice_info_section` with a valid `CRC_32`, encoded as standard Base64 (not the URL-safe variant, no whitespace or line breaks). A section is at most 4096 bytes, which is 5464 Base64 characters. (required)",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{string}" },
 							{ "name": "memberof", "text": "Scte35Trigger" }
@@ -4358,239 +4289,6 @@
 						"sdkDocTags": [
 							{ "name": "type", "text": "{string}" },
 							{ "name": "memberof", "text": "SftpInput" }
-						]
-					}
-				]
-			}
-		],
-		[
-			"models/SftpOutput.d.ts#SftpOutput",
-			{
-				"kind": "object",
-				"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 8 },
-				"properties": [
-					{
-						"name": "acl",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "array",
-							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
-						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
-						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{AclEntry[]}" },
-							{ "name": "memberof", "text": "Output" }
-						]
-					},
-					{
-						"name": "createdAt",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "builtin",
-							"type": "Date",
-							"scope": "TypeScript builtin; wire representation unconfirmed"
-						},
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 24
-						},
-						"documentation": "Creation timestamp, returned as UTC expressed in ISO 8601 format: YYYY-MM-DDThh:mm:ssZ",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{Date}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "customData",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "ref": "models/BitmovinResource.d.ts#anonymous:1019" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 36
-						},
-						"documentation": "User-specific meta data. This can hold anything.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{{ [key: string]: any; }}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "description",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 18
-						},
-						"documentation": "Description of the resource. Can be freely chosen by the user.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "host",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 20 },
-						"documentation": "Host Url or IP of the SFTP server (required)",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "id",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResponse.d.ts",
-							"line": 11
-						},
-						"documentation": "Id of the resource (required)",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "BitmovinResponse" }
-						]
-					},
-					{
-						"name": "maxConcurrentConnections",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "number" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 56 },
-						"documentation": "Restrict maximum concurrent connections. Requires at least version 1.1.0.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "modifiedAt",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "builtin",
-							"type": "Date",
-							"scope": "TypeScript builtin; wire representation unconfirmed"
-						},
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 30
-						},
-						"documentation": "Modified timestamp, returned as UTC expressed in ISO 8601 format: YYYY-MM-DDThh:mm:ssZ",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{Date}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "name",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 12
-						},
-						"documentation": "Name of the resource. Can be freely chosen by the user.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "passive",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "boolean" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 32 },
-						"documentation": "Use passive mode. Default is true.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{boolean}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "password",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 44 },
-						"documentation": "Your SFTP password",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "port",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "number" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 26 },
-						"documentation": "Port to use, standard for SFTP: 22",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "transferVersion",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "ref": "models/TransferVersion.d.ts#TransferVersion" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 50 },
-						"documentation": "Controls which transfer version should be used",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{TransferVersion}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "type",
-						"optional": false,
-						"sdkReadonly": true,
-						"apiWriteability": "unconfirmed",
-						"type": { "ref": "models/OutputType.d.ts#OutputType" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 14 },
-						"documentation": "Discriminator property for Output",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "SftpOutput" }
-						]
-					},
-					{
-						"name": "username",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": { "file": "models/SftpOutput.d.ts", "line": 38 },
-						"documentation": "Your SFTP Username",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "SftpOutput" }
 						]
 					}
 				]
@@ -7083,6 +6781,212 @@
 				"kind": "object",
 				"sdkEvidence": {
 					"file": "models/StartLiveChannelEncodingRequest.d.ts",
+					"line": 6
+				},
+				"properties": [
+					{
+						"name": "adInsertionSettings",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"ref": "models/AdInsertionSettings.d.ts#AdInsertionSettings"
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 81
+						},
+						"documentation": "Configuration for ad insertion features like ESAM MediaPoint insertion",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{AdInsertionSettings}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "autoRestartConfiguration",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"ref": "models/AutoRestartConfiguration.d.ts#AutoRestartConfiguration"
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 57
+						},
+						"documentation": "Configuration for auto restarting the live encoding",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{AutoRestartConfiguration}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "autoShutdownConfiguration",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"ref": "models/LiveAutoShutdownConfiguration.d.ts#LiveAutoShutdownConfiguration"
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 63
+						},
+						"documentation": "Configuration for auto shutdown of the live encoding",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{LiveAutoShutdownConfiguration}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "cacheControlSettings",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"ref": "models/CacheControlSettings.d.ts#CacheControlSettings"
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 75
+						},
+						"documentation": "Configuration of cache control policies for media segments, HLS, and DASH manifests.  You can set caching for the HLS multivariant playlist, HLS media playlist, DASH timeline manifest,  DASH template manifest, initialization segment, and media segment.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{CacheControlSettings}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "dashManifests",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"kind": "array",
+							"items": {
+								"ref": "models/LiveDashManifest.d.ts#LiveDashManifest"
+							}
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 33
+						},
+						"documentation": "DASH manifests to be generated during the encoding. See [documentation](https://developer.bitmovin.com/encoding/docs/how-to-create-manifests-for-your-encodings#just-in-time-jit)",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{LiveDashManifest[]}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "esamSettings",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "ref": "models/EsamSettings.d.ts#EsamSettings" },
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 69
+						},
+						"documentation": "Configuration for Event Signaling and Management (ESAM) system,  allowing the encoder to communicate with an ESAM server for signal processing and dynamic ad insertion update.'",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{EsamSettings}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "hlsManifests",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"kind": "array",
+							"items": { "ref": "models/LiveHlsManifest.d.ts#LiveHlsManifest" }
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 27
+						},
+						"documentation": "HLS manifests to be generated during the encoding. See [documentation](https://developer.bitmovin.com/encoding/docs/how-to-create-manifests-for-your-encodings#just-in-time-jit)",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{LiveHlsManifest[]}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "liveEncodingMode",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "ref": "models/EncodingMode.d.ts#EncodingMode" },
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 39
+						},
+						"documentation": "The pass mode of the encoding. Must only be set when `encodingMode` is not set on any codec configuration used by this encoding.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{EncodingMode}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "manifestGenerator",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"ref": "models/ManifestGenerator.d.ts#ManifestGenerator"
+						},
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 51
+						},
+						"documentation": "Major version of the manifest generator to be used for manifests referenced in this request (by properties dashManifests, dashManifests). `V2` is available for encoder versions 2.70.0 and above and is the recommended option. The default value depends on the sign-up date of your organization. See [documentation](https://developer.bitmovin.com/encoding/docs/manifest-generator-v2) page for a detailed explanation.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{ManifestGenerator}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "reuploadSettings",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "ref": "models/ReuploadSettings.d.ts#ReuploadSettings" },
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 45
+						},
+						"documentation": "Reupload specific files during a live encoding. This can be helpful if an automatic life cycle policy is enabled on the output storage",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{ReuploadSettings}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					},
+					{
+						"name": "streamKey",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "string" },
+						"sdkEvidence": {
+							"file": "models/StartLiveEncodingRequest.d.ts",
+							"line": 21
+						},
+						"documentation": "Key for the stream. (a-zA-Z, 3-20 characters) (required)",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{string}" },
+							{ "name": "memberof", "text": "StartLiveEncodingRequest" }
+						]
+					}
+				]
+			}
+		],
+		[
+			"models/StartLiveChannelRequest.d.ts#StartLiveChannelRequest",
+			{
+				"kind": "object",
+				"sdkEvidence": {
+					"file": "models/StartLiveChannelRequest.d.ts",
 					"line": 6
 				},
 				"properties": [

@@ -205,16 +205,6 @@ export const nativeOperationSchema = z.discriminatedUnion("action", [
 		})
 		.refine(matchedCredentials),
 	remove("delete-sftp-input"),
-	z
-		.strictObject({
-			...account,
-			action: z.literal("create-ftp-output"),
-			...ftp,
-			transferVersion: z.enum(["DEFAULT", "POOL"]).optional(),
-			maxConcurrentConnections: z.int().min(1).optional(),
-		})
-		.refine(matchedCredentials),
-	remove("delete-ftp-output"),
 	z.strictObject({
 		...account,
 		action: z.literal("create-local-output"),

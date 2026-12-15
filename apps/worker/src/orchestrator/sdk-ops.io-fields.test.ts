@@ -406,29 +406,6 @@ const cases: RequestFixture[] = [
 		},
 	},
 	{
-		kind: "CREATE_OUTPUT_SFTP",
-		path: "outputs/sftp",
-		type: "SFTP",
-		payload: {},
-		credential: {
-			provider: "SFTP",
-			config: {
-				host: "sftp.example.test",
-				port: 2200,
-				username: "fixture-user",
-			},
-			secret: { password: "fixture-password" },
-		},
-		wire: {
-			host: "sftp.example.test",
-			port: 2200,
-			username: "fixture-user",
-			password: "fixture-password",
-		},
-		defaultName: "SFTP Output",
-		declaration: {},
-	},
-	{
 		kind: "CREATE_INPUT_AKAMAI_NETSTORAGE",
 		path: "inputs/akamai-netstorage",
 		type: "AKAMAI_NETSTORAGE",
@@ -452,7 +429,7 @@ const cases: RequestFixture[] = [
 		kind: "CREATE_OUTPUT_LIVE_MEDIA_INGEST",
 		path: "outputs/live-media-ingest",
 		type: "LIVE_MEDIA_INGEST",
-		payload: { scte35Passthrough: true },
+		payload: { scte35Passthrough: true, id3Passthrough: true },
 		credential: {
 			provider: "LIVE_MEDIA_INGEST",
 			config: {},
@@ -461,6 +438,7 @@ const cases: RequestFixture[] = [
 		wire: {
 			publishingPoint: "https://origin.example.test/channel.isml",
 			scte35Passthrough: true,
+			id3Passthrough: true,
 		},
 		defaultName: "Live Media Ingest Output",
 		declaration: {},
@@ -562,31 +540,6 @@ const storageCases: RequestFixture[] = [
 			storageClass: "INTELLIGENT_TIERING",
 			md5MetaTag: "output-md5",
 			signatureVersion: "S3_V4",
-		},
-	},
-	{
-		kind: "CREATE_OUTPUT_SFTP",
-		path: "outputs/sftp",
-		type: "SFTP",
-		payload: {},
-		credential: {
-			provider: "SFTP",
-			config: {
-				host: "sftp.example.test",
-				port: 2200,
-				username: "fixture-user",
-				transferVersion: "POOL",
-				maxConcurrentConnections: 4,
-			},
-			secret: { password: "fixture-password" },
-		},
-		wire: {
-			host: "sftp.example.test",
-			port: 2200,
-			username: "fixture-user",
-			password: "fixture-password",
-			transferVersion: "POOL",
-			maxConcurrentConnections: 4,
 		},
 	},
 ];

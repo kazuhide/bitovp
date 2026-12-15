@@ -35,13 +35,11 @@ import {
 	S3RoleBasedOutput,
 	S3SignatureVersion,
 	S3StorageClass,
-	SftpOutput,
 	SrtInput,
 	SrtMode,
 	StaticRtmpIngestPoint,
 	StreamKeyConfiguration,
 	StreamKeyConfigurationType,
-	TransferVersion,
 	ZixiInput,
 } from "@bitmovin/api-sdk";
 import { resolveAwsS3CloudRegion } from "@bitovp/core";
@@ -84,7 +82,6 @@ export function createIoOps(
 	| "createS3Output"
 	| "createS3RoleBasedOutput"
 	| "createAzureOutput"
-	| "createSftpOutput"
 	| "createGenericS3Output"
 	| "createGcsOutput"
 	| "createGcsServiceAccountOutput"
@@ -304,7 +301,11 @@ export function createIoOps(
 			audited(
 				"POST",
 				"/encoding/outputs/live-media-ingest",
-				{ name: p.name, scte35Passthrough: p.scte35Passthrough },
+				{
+					name: p.name,
+					scte35Passthrough: p.scte35Passthrough,
+					id3Passthrough: p.id3Passthrough,
+				},
 				() =>
 					api.encoding.outputs.liveMediaIngest
 						.create(new LiveMediaIngestOutput(p))
@@ -534,10 +535,7 @@ export function createIoOps(
 			audited(
 				"POST",
 				"/encoding/inputs/akamai-netstorage",
-				// Username and password are withheld from the audit snapshot,
-				// exactly as the SFTP factory below withholds them: a snapshot
-				// is read by humans and stored, and NetStorage credentials are
-				// vault material .
+				// Keep NetStorage usernames and passwords out of the audit snapshot.
 				{ name: p.name, host: p.host },
 				() =>
 					api.encoding.inputs.akamaiNetstorage.create(
@@ -563,30 +561,6 @@ export function createIoOps(
 							host: p.host,
 							username: p.username,
 							password: p.password,
-						}),
-					),
-				(r) => ({ id: r.id }),
-			).then(id),
-
-		createSftpOutput: (p) =>
-			audited(
-				"POST",
-				"/encoding/outputs/sftp",
-				{ name: p.name, host: p.host, port: p.port },
-				() =>
-					api.encoding.outputs.sftp.create(
-						new SftpOutput({
-							name: p.name,
-							host: p.host,
-							port: p.port,
-							username: p.username,
-							password: p.password,
-							transferVersion: optEnum(
-								TransferVersion,
-								p.transferVersion,
-								"TransferVersion",
-							),
-							maxConcurrentConnections: p.maxConcurrentConnections,
 						}),
 					),
 				(r) => ({ id: r.id }),

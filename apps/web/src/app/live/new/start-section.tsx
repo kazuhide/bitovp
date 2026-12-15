@@ -258,6 +258,29 @@ export function LiveStartSection({
 
 	return (
 		<div className="space-y-4">
+			<Field
+				label={t("liveWizard.liveService")}
+				htmlFor="lw-service"
+				hint={
+					start.encodingOption === "CHANNEL"
+						? t("liveWizard.channelNotice")
+						: undefined
+				}
+			>
+				<SelectNative
+					id="lw-service"
+					className="max-w-full sm:max-w-80"
+					value={start.encodingOption === "CHANNEL" ? "CHANNEL" : "AUTO"}
+					onChange={(e) =>
+						patchStart({
+							encodingOption: e.target.value === "CHANNEL" ? "CHANNEL" : "AUTO",
+						})
+					}
+				>
+					<option value="AUTO">{t("liveWizard.liveAutomatic")}</option>
+					<option value="CHANNEL">{t("liveWizard.liveChannel")}</option>
+				</SelectNative>
+			</Field>
 			<div className="max-w-56">
 				<Field
 					label={t("ui.liveEncodingMode")}

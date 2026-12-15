@@ -232,7 +232,7 @@ describe("which rows are offered a whole-file container", () => {
 
 	it.each([
 		["DDPLUS", ["FMP4", "MP4", "TS", "PROGRESSIVE_TS"]],
-		["AC3", ["FMP4", "MP4", "TS", "PROGRESSIVE_TS", "BROADCAST_TS"]],
+		["DD", ["FMP4", "MP4", "TS", "PROGRESSIVE_TS", "BROADCAST_TS"]],
 		// A .ts file holds no Dolby Atmos: the plan is refused for the pair.
 		["DOLBY_ATMOS", ["FMP4", "MP4", "TS"]],
 	] as const)("a %s audio row is offered a .ts file of its own only where the file holds the codec", (codec, kinds) => {

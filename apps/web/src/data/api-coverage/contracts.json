@@ -1,30 +1,30 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-11-24T16:57:44.664Z",
-		"sdkVersion": "1.289.0",
+		"generatedAt": "2026-12-15T16:19:43.102Z",
+		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",
-		"sdkFingerprint": "c41d6b1ac49908970ea0181e0f598b23203e4a03dfd7878dde63ffcb9044d236",
+		"sdkFingerprint": "7a896814acb52fe9badc7d8aba8cefb9c86286075bcde4fb7fdaa1199f8ae1ca",
 		"method": "sdk-transport-request-contracts-v1",
 		"scope": "encoding",
 		"limitations": "SDK declarations and comments, not the complete server contract. API writeability and conditional acceptance remain unconfirmed. Callable query-builder alternatives are SDK helpers, not wire fields."
 	},
 	"summary": {
-		"totalOperations": 1098,
-		"pathParameters": 1613,
-		"queryParameters": 242,
-		"bodyParameters": 231,
-		"schemas": 789,
-		"properties": 3517
+		"totalOperations": 1083,
+		"pathParameters": 1606,
+		"queryParameters": 238,
+		"bodyParameters": 229,
+		"schemas": 782,
+		"properties": 3472
 	},
 	"operationShards": [
 		{
 			"file": "contracts/operations-configurations-000.json",
-			"sha256": "caf5e2175379a6cb0fba78f9e955dcda6a8fc2bc1758e845eb4daed06e0448e7"
+			"sha256": "5f41bdefa7d05e5d0b301ab5dd29759ec20d23ac6b65c85211f10348481c300b"
 		},
 		{
 			"file": "contracts/operations-encodings-000.json",
-			"sha256": "93350289cf8c8c491e4e309e7342deb74fcb1a7619cda6ef930b7bdcba57ae14"
+			"sha256": "4406cddb17905c2ce9b2d078132c3bb3b905ee898177266fb6be7161ea2e9570"
 		},
 		{
 			"file": "contracts/operations-errordefinitions-000.json",
@@ -52,7 +52,7 @@
 		},
 		{
 			"file": "contracts/operations-outputs-000.json",
-			"sha256": "74ca70397164eccd74654a088c5f82ef88f668fb7645c6a9ba4fda0189b1fba4"
+			"sha256": "2059c977ead74372db746382d4f65f2febea8e0b83f7e21c9b8d745db96254de"
 		},
 		{
 			"file": "contracts/operations-statistics-000.json",
@@ -70,31 +70,27 @@
 	"schemaShards": [
 		{
 			"file": "contracts/schemas-a-000.json",
-			"sha256": "0a72dfb297d9208e1ac310375dd0c961437c76b713cd0dee17db1c7558eb9442"
+			"sha256": "14f42cfa2bf85ffc859938753968344564d33d3cfcb4e8f7393a6ed9b6159e63"
 		},
 		{
 			"file": "contracts/schemas-d-000.json",
 			"sha256": "0b3bd3150c0ba4b353f403c20e1af719fc1b37a5dc4b442139c9e961b8e44929"
 		},
 		{
-			"file": "contracts/schemas-e-000.json",
-			"sha256": "15342e25ea46e6bf9fa3ad6d4d360fb4b67c9d8924e57bd1774bf79c8366f200"
-		},
-		{
 			"file": "contracts/schemas-h-000.json",
-			"sha256": "87aaf29259acac06c1de9bfaaab0bcdcd4c4b14a118b06e37cbb345eee4915b4"
+			"sha256": "fd2e498ed712245005b9730bb8a01cd0279e7624465188a17c415b05239d53d0"
 		},
 		{
 			"file": "contracts/schemas-m-000.json",
-			"sha256": "ee41dfd8043fd763da0a7abaf20b3636a91d9a656d634e020014cfd84a30ab6b"
+			"sha256": "8084b53fba120040c6402e1432ee74f7b22cb21299ba16fe803931ff34fd8368"
 		},
 		{
 			"file": "contracts/schemas-o-000.json",
-			"sha256": "068c24dc9ce290c7672426dc338284c08affe18fbcffccccffc1c3822bcb7955"
+			"sha256": "fea12649c36969b03405836629ad0fef9a334feb48febc96f46af02640b3504c"
 		},
 		{
 			"file": "contracts/schemas-p-000.json",
-			"sha256": "88629b4a555bd9bb871c847517eeae1172cd03241250265fd3ca71b064ed4d41"
+			"sha256": "b38bdae6782c215552a1db6a4e32fa5b60d52c81e199b5f2d038eb2f8773e430"
 		},
 		{
 			"file": "contracts/schemas-v-000.json",
@@ -102,7 +98,7 @@
 		},
 		{
 			"file": "contracts/schemas-c-000.json",
-			"sha256": "4ec3c5f0bf6eff39f479a7616e0f471ffddd349d86544cf336a9db7cb0fc6eda"
+			"sha256": "821504558410f40349fc2ccf1dae450210d07917fba586e487f396da1774661e"
 		},
 		{
 			"file": "contracts/schemas-i-000.json",
@@ -113,12 +109,16 @@
 			"sha256": "8bf52031fbb2aec2a2c86d288923a822c711aa3426c5e4f8c2e7f1c2e47095f6"
 		},
 		{
+			"file": "contracts/schemas-e-000.json",
+			"sha256": "86326bef9ad3c7041f8bc724b44a5353d7d684878f6db5798e4ba945a1fb04e8"
+		},
+		{
 			"file": "contracts/schemas-f-000.json",
-			"sha256": "1a397031e15dbd150be39f9c09a1a69e352c3ff011c16c5625d131c5adc130ce"
+			"sha256": "3c058321303d204dd4f52e2634e0f44570a2b51dec10a78fdaef848ad56770b7"
 		},
 		{
 			"file": "contracts/schemas-t-000.json",
-			"sha256": "8eed55e0c7ae9066feb922dd41c56fa0696bc514d779e1f9c14955c71ee762dd"
+			"sha256": "3a0a79b2553272c9d9676687e9f000af082e9470a41f05ae01638e4814cce308"
 		},
 		{
 			"file": "contracts/schemas-k-000.json",
@@ -126,7 +126,7 @@
 		},
 		{
 			"file": "contracts/schemas-s-000.json",
-			"sha256": "460251da509f518d95f10873589afa7afce32dd5574440a1a696a1efc9c66a45"
+			"sha256": "cfbed095066df2a9f1ec0bb465623ea27a2644ec8126d9bc8d041aa8bf808f39"
 		},
 		{
 			"file": "contracts/schemas-b-000.json",
@@ -134,11 +134,11 @@
 		},
 		{
 			"file": "contracts/schemas-r-000.json",
-			"sha256": "4f3bf8c3d2fa56f790a25a11046f91ab5c731cc3f561a474cf24e77da2e56e93"
+			"sha256": "de208b2adf75aff4106bde6f6a1f9808b581d5a92f06d452cd91974fc348f1aa"
 		},
 		{
 			"file": "contracts/schemas-n-000.json",
-			"sha256": "41e1cd11e3b64edb8cc73fe1c9ab77a1307d8160589b53d1930869f04fdbec16"
+			"sha256": "e8ad3bfdf2816574b3eef8f3e30b65b2c13e3348253225e456fa64ec7331502b"
 		},
 		{
 			"file": "contracts/schemas-u-000.json",
@@ -146,11 +146,11 @@
 		},
 		{
 			"file": "contracts/schemas-g-000.json",
-			"sha256": "f36e836e67ec2afe7facca297559b667ecf8edb01090b5af6b000b4846a34617"
+			"sha256": "2dc5b5f6c66c516c3e714adaee3d0fe35c8b8b00b01518bd7bddd67cc951c494"
 		},
 		{
 			"file": "contracts/schemas-l-000.json",
-			"sha256": "b9092c9d40b2087558a18d1cb338ad3bc31f9fcb3e5edf91a694bfc34fff274c"
+			"sha256": "9566a959e191da3aeed8fc7fd651f34809b049bd60aed967763e097f60401eb1"
 		},
 		{
 			"file": "contracts/schemas-z-000.json",

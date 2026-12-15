@@ -180,8 +180,8 @@ describe("catalogue parity", () => {
 		// Includes the S3 output guidance from VOD failure reporting.
 		// Live delivery presets, external relay and PWX measurement help.
 		// Clip format guidance distinguishes preparation and render validation failures.
-		// Revised guidance and long vowels move three strings below and two above the cutoff.
-		pinWithDriftAid(long.length, 1908, "long");
+		// SDK 1.292.0 includes DVR, Live channel and Nielsen guidance.
+		pinWithDriftAid(long.length, 1920, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -253,7 +253,7 @@ describe("catalogue parity", () => {
 		// Includes the VOD failure messages and error code links.
 		// Live delivery preset and relay controls.
 		// Counts normalized labels once, including the conditional active-area breakdown.
-		pinWithDriftAid(short.size, 4470, "short");
+		pinWithDriftAid(short.size, 4486, "short");
 	});
 
 	/**

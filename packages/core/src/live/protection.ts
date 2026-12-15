@@ -137,7 +137,7 @@ export function liveOutputWriters(plan: LiveChannelPlan) {
 				randomTokens: false,
 			},
 		];
-		if (track.packaging === "FMP4")
+		if (track.packaging !== "CHUNKED_TEXT")
 			files.push({
 				pattern: "init.mp4",
 				field: "destination",

@@ -24,6 +24,7 @@ import {
 	NexGuardFileMarker,
 	NexGuardWatermarkingStrength,
 	NexGuardWatermarkingType,
+	NielsenWatermarkingConfiguration,
 	RegulatoryAdvisoryTopic,
 	Scheduling,
 	StartEncodingRequest,
@@ -102,6 +103,7 @@ export function createEncodingLifecycleOps(
 	| "createEncoding"
 	| "findVerificationEncodings"
 	| "createKantarWatermark"
+	| "createNielsenWatermark"
 	| "createNexGuardFileMarker"
 	| "startEncoding"
 	| "stopEncoding"
@@ -399,6 +401,19 @@ export function createEncodingLifecycleOps(
 					).then(id),
 			});
 		},
+
+		createNielsenWatermark: (encodingId, p) =>
+			audited(
+				"POST",
+				`/encoding/encodings/${encodingId}/watermarking/nielsen`,
+				p,
+				() =>
+					api.encoding.encodings.watermarking.nielsen.create(
+						encodingId,
+						new NielsenWatermarkingConfiguration(p),
+					),
+				(r) => ({ id: r.id }),
+			).then(id),
 
 		createKantarWatermark: (encodingId, p) =>
 			audited(

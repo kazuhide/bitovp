@@ -76,13 +76,6 @@ const codecReaders = {
 			metadata: (api, id) =>
 				api.encoding.configurations.audio.aac.customdata.get(id),
 		},
-		ac3: {
-			list: (api, page) => api.encoding.configurations.audio.ac3.list(page),
-			get: (api, id) => api.encoding.configurations.audio.ac3.get(id),
-			expectedType: "AC3",
-			metadata: (api, id) =>
-				api.encoding.configurations.audio.ac3.customdata.get(id),
-		},
 		"dolby-atmos": {
 			list: (api, page) =>
 				api.encoding.configurations.audio.dolbyAtmos.list(page),
@@ -130,13 +123,6 @@ const codecReaders = {
 			expectedType: "DTSX",
 			metadata: (api, id) =>
 				api.encoding.configurations.audio.dtsx.customdata.get(id),
-		},
-		eac3: {
-			list: (api, page) => api.encoding.configurations.audio.eac3.list(page),
-			get: (api, id) => api.encoding.configurations.audio.eac3.get(id),
-			expectedType: "EAC3",
-			metadata: (api, id) =>
-				api.encoding.configurations.audio.eac3.customdata.get(id),
 		},
 		"he-aac-v1": {
 			list: (api, page) => api.encoding.configurations.audio.heAacV1.list(page),

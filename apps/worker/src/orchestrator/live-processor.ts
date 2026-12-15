@@ -15,6 +15,7 @@ import {
 	feederOccupancyWhere,
 	hasAisaLiveBinding,
 	hasAisaLiveStepLog,
+	historicalLiveChannelPlanSchema,
 	interruptedLiveChildCreate,
 	isAisaManagedLivePlan,
 	isRuntimeRecordKind,
@@ -54,6 +55,7 @@ import {
 	readLiveAutoShutdownUpdate,
 	redactSecrets,
 	restoreLiveProvisionEvidence,
+	retiredProvisioningError,
 	type SlateSource,
 	type StepLogEntry,
 	scheduledStopJobId,
@@ -61,6 +63,7 @@ import {
 	selectRtmpIngestPoints,
 	slateConversionDestination,
 	stepLogSchema,
+	supportsLiveResetOptions,
 	vodOutputKinds,
 } from "@bitovp/core";
 import type {
@@ -1731,7 +1734,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					"RTMP ingest update channel encoding does not match its admitted claim",
 				);
 			const points = selectRtmpIngestPoints(
-				liveChannelPlanSchema.parse(row.plan),
+				historicalLiveChannelPlanSchema.parse(row.plan),
 				params,
 			);
 			const digest = createHash("sha256")
@@ -1863,6 +1866,11 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 			if (row.status !== "RUNNING") {
 				throw new ChannelStateError(
 					`Timeshift can only be reset on a RUNNING channel (status ${row.status})`,
+				);
+			}
+			if (!supportsLiveResetOptions(row.plan, params)) {
+				throw new ChannelStateError(
+					"UTC cuts and HLS sequence resets require encoder 2.295.0 or later.",
 				);
 			}
 			await assertProviderEffectAllowed(liveChannelId, "Timeshift reset");
@@ -2107,7 +2115,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					return "SUPERSEDED";
 				}
 			}
-			const plan = liveChannelPlanSchema.parse(row.plan);
+			const plan = historicalLiveChannelPlanSchema.parse(row.plan);
 			//  PR2b (R5 consumer move): the CURRENT RUN owns the
 			// ingest coordinates — a restart provisions a fresh encoder with a
 			// new IP and (for GENERATE) a new key on a NEW run row. The channel
@@ -4690,15 +4698,54 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		let cancelRecovery = false;
 		let activeEntry: StepLogEntry | undefined;
 		let isVerificationRun = false;
+		let isChannelStart = false;
 		let fallbackError: string | undefined;
+		let liveStartError: string | undefined;
 		let outputKinds: ReturnType<typeof vodOutputKinds>;
 		try {
-			const plan = liveChannelPlanSchema.parse(row.plan);
+			const current = liveChannelPlanSchema.safeParse(row.plan);
+			const plan = current.success
+				? current.data
+				: historicalLiveChannelPlanSchema.parse(row.plan);
 			outputKinds = vodOutputKinds(plan.outputs);
 			const parsedEntries = provisionLog;
 			taskHistory = projectMoqTaskHistory(parsedEntries, row.error);
 			entries = taskHistory.moq ? taskHistory.stepLog : parsedEntries;
 			resetOwner.entries = entries;
+			const starts = entries.filter(
+				(entry) => entry.kind === "START_LIVE_ENCODING",
+			);
+			isChannelStart = starts.some(
+				(entry) => entry.payload.encodingOption === "CHANNEL",
+			);
+			// Keep the explicit paid channel opt-in bound to the persisted START.
+			if (
+				!cancelling &&
+				(isChannelStart !== (plan.start.encodingOption === "CHANNEL") ||
+					(isChannelStart && starts.length !== 1))
+			)
+				throw new Error(
+					"The saved 24/7 channel selection does not match the Live start request",
+				);
+			// A retained START can be reconciled even when its output, codec or
+			// video settings have since been retired. Never issue a new START.
+			liveStartError = current.success
+				? retiredProvisioningError(entries, "dispatch")
+				: "The saved Live video preset or slice count is no longer supported.";
+			if (
+				!cancelling &&
+				liveStartError &&
+				(starts.length !== 1 ||
+					!starts.every(nativeProvisionMayHaveSent) ||
+					entries.some(
+						(e) =>
+							e.status !== "DONE" &&
+							e.kind !== "START_LIVE_ENCODING" &&
+							e.kind !== "AWAIT_LIVE_RUNNING" &&
+							!isRuntimeRecordKind(e.kind),
+					))
+			)
+				throw new Error(liveStartError);
 			fallbackError = liveFallbackAdmissionError(plan, entries);
 			if (fallbackError && !cancelling) throw new Error(fallbackError);
 			const verification = verificationCreateIdentity(
@@ -5019,7 +5066,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		 * A first provision (no DONE CREATE_ENCODING) has nothing to ask about.
 		 */
 		let reviveStatus: string | null = null;
-		if (reviveEncodingId && !(await shouldCancel())) {
+		if (!cancelling && reviveEncodingId && !(await shouldCancel())) {
 			const reviveRun =
 				await actions.providerLifecycle.loadCurrentRun(liveChannelId);
 			const verdict = await actions.providerLifecycle.reconcile({
@@ -5088,6 +5135,8 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		// resolve-by-list input; SRT/Zixi/HLS created inputs are a separate case.)
 		const rtmpStep = entries.find((e) => e.kind === "CREATE_INPUT_RTMP");
 		if (
+			!cancelling &&
+			!liveStartError &&
 			rtmpStep?.status === "DONE" &&
 			rtmpStep.resourceId &&
 			!(await shouldCancel())
@@ -5320,6 +5369,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			sdk,
 			ids,
 			outputKinds,
+			liveStartError,
 			resolveCredential: deps.resolveCredential,
 			shouldCancel,
 			poll: {
@@ -5737,6 +5787,11 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			// Inspect this attempt's effective steps before dispatching any of them.
 			if (await shouldCancel()) return finishCancellation();
 			try {
+				// A cleanup-only claim cannot turn into new work if revoked mid-read.
+				if (cancelling)
+					throw new Error(
+						fallbackError ?? "Live cancellation is no longer current",
+					);
 				ctx.resolveCredential = await preflightAzureEncoderCredentials(
 					entries,
 					deps.resolveCredential,
@@ -5814,8 +5869,6 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 				await persist(entries);
 
 				try {
-					// A cancellation-only setup cannot become new provisioning work.
-					if (fallbackError) throw new Error(fallbackError);
 					activeEntry = entry;
 					stampStep = entry.attempt
 						? `${entry.step}#${entry.attempt}`
@@ -6082,7 +6135,9 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 				);
 			}
 			const live = await sdk.getLiveEncodingDetails(encodingId);
-			const startRequest = await sdk.getLiveStartRequest(encodingId);
+			const startRequest = isChannelStart
+				? await sdk.getLiveStartRequest(encodingId, "CHANNEL")
+				: await sdk.getLiveStartRequest(encodingId);
 			// Details and the C7 start-request snapshot are independent GETs and can
 			// be slow. Re-observe after both: the earlier RUNNING word must not green
 			// an encoding that ended or became unreadable while they were in flight.

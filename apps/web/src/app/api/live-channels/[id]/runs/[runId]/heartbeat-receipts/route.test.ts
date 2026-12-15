@@ -155,6 +155,44 @@ it("allows only known numeric/enum/time values, never secrets even under recogni
 	);
 	expect(body.rows[0].sampledAt).toBe("2026-09-07T00:00:00.000Z");
 });
+it("keeps separate segment uploads only in operator diagnostics, with no signed locators", async () => {
+	const receipt = row(1);
+	const common = {
+		durationMs: 1450,
+		segmentNumber: 3,
+		encodingReferenceMuxingId: channel,
+		uploadStartTime: "2026-09-07T00:00:00.123Z",
+	};
+	const uploads = ["first", "second"].map((dir) => ({
+		...common,
+		segmentOutputPath: dir + "/a_3.m4s",
+	}));
+	const value = {
+		...receipt.raw.value,
+		output: {
+			segments: {
+				uploadOutliers: [
+					...uploads,
+					{
+						...common,
+						segmentOutputPath: "https://user:PASSWORD@host/a.m4s?sig=SECRET",
+						uploadStartTime: "SECRET",
+						url: "SECRET",
+					},
+					{ durationMs: "SECRET" },
+				],
+			},
+		},
+	};
+	eventFind.mockResolvedValue([{ ...receipt, raw: { ...receipt.raw, value } }]);
+	const body = await (await get()).json();
+	expect(body.rows[0].uploadOutliers).toEqual([
+		...uploads,
+		{ durationMs: 1450, segmentNumber: 3, encodingReferenceMuxingId: channel },
+	]);
+	expect(body.rows[0].value.output.segments.uploadOutliers).toBeUndefined();
+	expect(JSON.stringify(body)).not.toMatch(/SECRET|PASSWORD/);
+});
 it("never returns mismatched/malformed envelopes even if the store is inconsistent", async () => {
 	const r = row(1);
 	eventFind.mockResolvedValue([

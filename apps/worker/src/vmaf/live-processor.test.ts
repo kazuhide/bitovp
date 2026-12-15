@@ -49,7 +49,7 @@ const SRC_CRED = "00000000-0000-4000-8000-000000000001";
 const OUT_CRED = "00000000-0000-4000-8000-000000000002";
 
 /** A minimal one-video-rendition pseudo-live plan (fMP4). */
-function livePlan(): Record<string, unknown> {
+function livePlan(presetConfiguration?: string): Record<string, unknown> {
 	return {
 		planVersion: 1,
 		name: "live-vmaf-test",
@@ -72,6 +72,7 @@ function livePlan(): Record<string, unknown> {
 				ingestKey: "video",
 				height: 1080,
 				bitrate: 4500000,
+				...(presetConfiguration ? { presetConfiguration } : {}),
 			},
 		],
 		muxings: [
@@ -859,8 +860,12 @@ describe("createLiveVmafProcessor", () => {
 		expect(t.job.status).toBe("ERROR");
 	});
 
-	it("captures under the RUN's subtree — a re-aired run's segments are not at the plan's paths (ledger #155)", async () => {
+	it.each([
+		undefined,
+		"LIVE_LOWER_LATENCY",
+	])("captures under the RUN's subtree for preset %s (ledger #155)", async (presetConfiguration) => {
 		const t = setup({
+			plan: livePlan(presetConfiguration),
 			run: {
 				id: "cafebabe-0000-4000-8000-000000000000",
 				seq: 2,

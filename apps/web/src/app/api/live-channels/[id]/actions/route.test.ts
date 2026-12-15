@@ -1102,6 +1102,23 @@ describe("POST /api/live-channels/[id]/actions", () => {
 		]);
 	});
 
+	it.each([
+		"start",
+		"restart",
+	])("refuses %s with a retired video preset before claiming or enqueueing", async (action) => {
+		const plan = liveChannelPlanSchema.parse(reairPlan());
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = "LIVE_LOWER_LATENCY";
+		findUnique.mockResolvedValue(
+			channel({ status: action === "start" ? "STOPPED" : "RUNNING", plan }),
+		);
+		const response = await postAction({ action });
+		expect(response.status).toBe(400);
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("still allows stopping a legacy fallback-bearing channel", async () => {
 		const saved = liveChannelPlanSchema.parse(reairPlan());
 		saved.bitmovin.fallbackCloudRegions = ["AUTO"];
@@ -1169,11 +1186,18 @@ describe("POST /api/live-channels/[id]/actions", () => {
 			).status,
 		).toBe(409);
 	});
-	it("queues only declared redundant RTMP points, bound to the displayed run", async () => {
-		const plan = reairPlan();
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("queues only declared redundant RTMP points for %s, bound to the displayed run", async (presetConfiguration) => {
+		const plan = liveChannelPlanSchema.parse(reairPlan());
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
 		plan.liveInput = {
 			key: "main",
 			kind: "REDUNDANT_RTMP",
+			name: "Redundant RTMP Input",
 			ingestPoints: [
 				{ applicationName: "primary", streamKey: "private-primary" },
 				{ applicationName: "backup", streamKey: "private-backup" },
@@ -2460,6 +2484,41 @@ describe("POST /api/live-channels/[id]/actions", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
+	it("rejects conflicting DVR positions and unsupported encoder pins before queueing", async () => {
+		const cutoffDateTime = "2026-12-15T12:34:56Z";
+		for (const pair of [
+			{ offsetInSeconds: 0, cutoffDateTime },
+			{ residualPeriodInSeconds: 0, offsetInSeconds: 0 },
+			{ cutoffDateTime, residualPeriodInSeconds: 1 },
+			{ cutoffDatetime: cutoffDateTime },
+		]) {
+			expect(
+				(await postAction({ action: "reset-timeshift", ...pair })).status,
+			).toBe(400);
+		}
+		findUnique.mockResolvedValueOnce({
+			...channel({ status: "RUNNING" }),
+			plan: { bitmovin: { encoderVersion: "2.294.0" } },
+		});
+		expect(
+			(await postAction({ action: "reset-timeshift", cutoffDateTime })).status,
+		).toBe(400);
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it("forwards UTC cuts and an explicit HLS reset without defaulting a duration", async () => {
+		const params = {
+			cutoffDateTime: "2026-12-15T12:34:56Z",
+			resetMediaSequence: true,
+		};
+		expect(
+			(await postAction({ action: "reset-timeshift", ...params })).status,
+		).toBe(200);
+		expect(queueAdd).toHaveBeenCalledWith(
+			"live-channel",
+			expect.objectContaining({ action: "reset-timeshift", params }),
+			expect.anything(),
+		);
+	});
 	it("reset-timeshift: validates params and forwards them to the worker", async () => {
 		const res = await postAction({
 			action: "reset-timeshift",

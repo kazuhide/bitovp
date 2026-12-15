@@ -343,7 +343,7 @@ export async function verifyLiveChannel(
 				);
 				if (
 					(media.type === "VIDEO" ||
-						media.resource?.container === "CHUNKED_TEXT") &&
+						(media.type === "SUBTITLES" && media.muxingKey)) &&
 					media.uri
 				)
 					report.skip(

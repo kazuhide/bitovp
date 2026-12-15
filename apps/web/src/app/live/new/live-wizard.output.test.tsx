@@ -767,6 +767,30 @@ describe("live wizard — Origin credential transitions", () => {
 		await userEvent.keyboard("{Escape}");
 		return plan;
 	}
+	it("offers Nielsen ID3 metadata only for Origin and leaves it off by default", async () => {
+		const select = await mountStorageDraft();
+		const checkbox = () =>
+			screen.queryByRole("checkbox", { name: /Nielsen ID3/ });
+		expect(checkbox()).toBeNull();
+		await userEvent.selectOptions(select, originId);
+		expect(checkbox()).not.toBeChecked();
+		expect((await previewPlan()).outputs[0]).not.toHaveProperty(
+			"id3Passthrough",
+		);
+		await userEvent.click(
+			screen.getByRole("checkbox", { name: /Nielsen ID3/ }),
+		);
+		expect((await previewPlan()).outputs[0]).toMatchObject({
+			id3Passthrough: true,
+		});
+		await userEvent.selectOptions(select, storageId);
+		expect(checkbox()).toBeNull();
+		await userEvent.keyboard("{Escape}");
+		expect((await previewPlan()).outputs[0]).not.toHaveProperty(
+			"id3Passthrough",
+		);
+	});
+
 	it.each([
 		["HLS", true],
 		["HLS", false],

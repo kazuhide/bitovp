@@ -126,6 +126,7 @@ const GROUP_OF_KIND: Record<OperationKind, ResourceGroupId> = {
 	CREATE_ENCODING_SUPPLEMENT: "other",
 	// Encoding-level singleton (not a stream attachment like NexGuard).
 	CREATE_KANTAR_WATERMARK: "encoding",
+	CREATE_NIELSEN_WATERMARK: "encoding",
 	CREATE_NEXGUARD_FILE_MARKER: "streams",
 	CREATE_THUMBNAIL: "streams",
 	CREATE_SPRITE: "streams",

@@ -225,8 +225,18 @@ describe("instantiateTemplatePlan — the corpus sweep (the #87 bar, generalized
 				"a plan with no destinations verifies nothing",
 			).toBeGreaterThan(0);
 
-			// Instantiation preserves the valid quality settings of every template.
-			expect(planHasErrors(validatePlan(launched))).toBe(false);
+			// Rebinding paths must keep legacy SFTP outputs blocked without
+			// introducing any other errors, including invalid quality settings.
+			const issues = validatePlan(launched);
+			const retired = plan.outputs.flatMap((output, index) =>
+				output.kind === "SFTP" ? [`outputs[${index}].kind`] : [],
+			);
+			expect(planHasErrors(issues)).toBe(retired.length > 0);
+			expect(issues.filter(({ level }) => level === "error")).toEqual(
+				retired.map((path) =>
+					expect.objectContaining({ code: "PLAN_RETIRED_OUTPUT", path }),
+				),
+			);
 			expect(() => compilePlan(launched)).not.toThrow();
 			expect(launched.name).toBe(`${name} [launch]`);
 		});

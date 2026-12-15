@@ -789,7 +789,11 @@ function FileAudioEditor({
 								}
 							>
 								{offered.map((item) => (
-									<option key={item} value={item}>
+									<option
+										key={item}
+										value={item}
+										disabled={item === "AC3" || item === "EAC3"}
+									>
 										{item}
 									</option>
 								))}

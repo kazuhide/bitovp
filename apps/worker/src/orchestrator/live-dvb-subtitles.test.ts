@@ -8,11 +8,15 @@ import { createBitmovinSdkOps } from "./sdk-ops";
 
 afterEach(() => vi.unstubAllGlobals());
 it.each([
-	"CHUNKED_TEXT",
-	"FMP4",
-] as const)("executes %s Live OCR across the installed SDK using generated resource IDs", async (packaging) => {
+	[undefined, "CHUNKED_TEXT", true],
+	[undefined, "FMP4", false],
+	["TTML", "CHUNKED_TEXT", false],
+	["TTML", "FMP4", true],
+	["TTML", "CMAF", true],
+] as const)("executes Live %s subtitles in %s through the installed SDK using generated resource IDs", async (inputFormat, packaging, hls) => {
 	const track = {
 		key: "ja",
+		inputFormat,
 		position: 2,
 		inputPath: "/",
 		language: "ja",
@@ -21,7 +25,11 @@ it.each([
 		segmentLength: 6,
 		destination: { outputKey: "origin", path: "out/subtitles/ja" },
 	};
-	const p = liveChannelPlanSchema.parse({ ...fixture, dvbSubtitles: [track] });
+	const p = liveChannelPlanSchema.parse({
+		...fixture,
+		bitmovin: { ...fixture.bitmovin, encoderVersion: "2.295.0" },
+		dvbSubtitles: [track],
+	});
 	const operations = compileLiveChannel(p).filter(
 		(o) => o.step.startsWith("dvb:") || o.step.includes(":dvb:"),
 	);
@@ -78,9 +86,15 @@ it.each([
 			selectionMode: "POSITION_ABSOLUTE",
 		},
 	});
-	expect(requests[1]?.path).toBe(
-		"/v1/encoding/configurations/subtitles/webvtt",
-	);
+	if (inputFormat === "TTML")
+		expect(requests[1]).toEqual({
+			path: "/v1/encoding/configurations/subtitles/imsc",
+			body: { type: "IMSC", styling: { mode: "DROP_STYLING" } },
+		});
+	else
+		expect(requests[1]?.path).toBe(
+			"/v1/encoding/configurations/subtitles/webvtt",
+		);
 	expect(requests[2]).toMatchObject({
 		path: "/v1/encoding/encodings/enc/streams",
 		body: {
@@ -88,14 +102,24 @@ it.each([
 			inputStreams: [{ inputStreamId: "receipt-1" }],
 		},
 	});
-	const name = packaging === "FMP4" ? "fmp4" : "chunked-text";
+	const name = packaging.toLowerCase().replace("_", "-");
 	expect(requests[3]).toMatchObject({
 		path: `/v1/encoding/encodings/enc/muxings/${name}`,
 		body: {
+			segmentLength: 6,
+			segmentNaming:
+				packaging === "CHUNKED_TEXT"
+					? inputFormat === "TTML"
+						? "segment_%number%.ttml"
+						: "segment_%number%.vtt"
+					: "segment_%number%.m4s",
 			streams: [{ streamId: "receipt-3" }],
 			outputs: [{ outputId: "store", outputPath: "out/subtitles/ja" }],
 		},
 	});
+	expect(requests[3]?.body.initSegmentName).toBe(
+		packaging === "CHUNKED_TEXT" ? undefined : "init.mp4",
+	);
 	const sub = requests.find((r) => r.path.includes("/adaptationsets/subtitle"));
 	expect(sub?.body).toMatchObject({ lang: "ja" });
 	const rep = requests.find((r) => r.path.includes("/representations/"));
@@ -104,7 +128,7 @@ it.each([
 	);
 	expect(rep?.body).toMatchObject({ muxingId: "receipt-4", encodingId: "enc" });
 	const media = requests.find((r) => r.path.includes("/media/subtitles"));
-	if (packaging === "CHUNKED_TEXT")
+	if (hls)
 		expect(media?.body).toMatchObject({
 			muxingId: "receipt-4",
 			streamId: "receipt-3",

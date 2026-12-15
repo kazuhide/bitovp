@@ -345,8 +345,7 @@ function originLeg(
 			manifest.hlsAdditionalMedia?.findIndex(
 				(media) =>
 					(media.type === "VIDEO" && media.uri === m.muxingKey) ||
-					(media.resource?.container === "CHUNKED_TEXT" &&
-						media.muxingKey === m.muxingKey),
+					(media.type === "SUBTITLES" && media.muxingKey === m.muxingKey),
 			) ?? -1;
 		const checks =
 			additional >= 0

@@ -3,8 +3,8 @@ import {
 	diffPlans,
 	dolbyDigitalMetadata,
 	type HeAacCodec,
+	historicalLiveChannelPlanSchema,
 	isHeAac,
-	liveChannelPlanSchema,
 	outputFileKeys,
 } from "@bitovp/core";
 import { plansDeepEqual, readH26xCodecOptions } from "@bitovp/core/wizard";
@@ -401,10 +401,13 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		},
 		// Absent adMarkers ⇒ off, so a plain plan rebuilds with no adMarkers key.
 		scte35AdMarkers: plan.adMarkers?.scte35 === true,
+		nielsen: plan.nielsen,
 		...(adMarkerOptions ? { adMarkerOptions } : {}),
 		start: startState(plan.start, D),
 	};
-	const defaults = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const defaults = historicalLiveChannelPlanSchema.parse(
+		buildLiveChannelPlan(state),
+	);
 	for (const row of [...state.videos, ...state.audios]) {
 		const muxing = plan.muxings.find((entry) => entry.key === row.extras?.key);
 		const original = defaults.muxings.find(
@@ -571,6 +574,7 @@ function outputState(
 			credentialId: o.credentialId,
 			name: o.name,
 			scte35Passthrough: o.scte35Passthrough,
+			id3Passthrough: o.id3Passthrough,
 		};
 	if (o.kind === "AKAMAI_MSL") {
 		// . The identity rides the credential now, so this is the
@@ -886,7 +890,9 @@ export type LiveChannelImportResult =
 export function tryImportLiveChannelIntoWizard(
 	raw: unknown,
 ): LiveChannelImportResult {
-	const parsed = liveChannelPlanSchema.safeParse(raw);
+	// Copy and restore must round-trip the original settings. The Live preview
+	// and submission continue to require a currently supported configuration.
+	const parsed = historicalLiveChannelPlanSchema.safeParse(raw);
 	if (!parsed.success) {
 		return { ok: false, reasonKey: "uiX.couldNotDuplicateInvalidPlan" };
 	}
@@ -900,7 +906,9 @@ export function tryImportLiveChannelIntoWizard(
 	let rebuilt: Plan;
 	try {
 		state = planToLiveWizardState(parsed.data);
-		const result = liveChannelPlanSchema.safeParse(buildLiveChannelPlan(state));
+		const result = historicalLiveChannelPlanSchema.safeParse(
+			buildLiveChannelPlan(state),
+		);
 		if (!result.success) {
 			return {
 				ok: false,

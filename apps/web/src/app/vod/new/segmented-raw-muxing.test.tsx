@@ -107,7 +107,7 @@ it.each([
 it("does not offer Segmented RAW as a container for non-AAC renditions", () => {
 	renderLocalized(
 		<MuxingsSection
-			state={{ ...initial, audios: [{ codec: "AC3", bitrate: 192_000 }] }}
+			state={{ ...initial, audios: [{ codec: "DD", bitrate: 192_000 }] }}
 			credentials={[]}
 			onPatch={() => {}}
 		/>,

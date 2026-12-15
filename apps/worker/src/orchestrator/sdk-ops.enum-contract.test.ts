@@ -1,6 +1,5 @@
 import {
 	AacChannelLayout,
-	Ac3ChannelLayout,
 	AdaptiveQuantMode,
 	AutoLevelSetup,
 	Av1DetailPreservationMode,
@@ -55,7 +54,6 @@ afterEach(() => vi.unstubAllGlobals());
 const sdkEnums = {
 	ChromaLocation,
 	ColorRange,
-	Ac3ChannelLayout,
 	AutoLevelSetup,
 	Av1DetailPreservationMode,
 	BAdapt,

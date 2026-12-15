@@ -148,6 +148,18 @@ describe("POST /api/encoding-jobs/[id]/capture-per-title-results", () => {
 		expect(streamsList).not.toHaveBeenCalled();
 	});
 
+	it("reads completed jobs with retired presets but rejects unknown values", async () => {
+		const plan = structuredClone(PER_TITLE_PLAN);
+		plan.renditions[0].presetConfiguration = "VOD_HIGH_SPEED";
+		findUnique.mockResolvedValue(jobRow({ plan }));
+		expect((await POST(postRequest(), ctx(JOB_ID))).status).toBe(200);
+		expect(mergeSnapshot).toHaveBeenCalledTimes(1);
+		plan.renditions[0].presetConfiguration = "UNKNOWN_PRESET";
+		expect((await POST(postRequest(), ctx(JOB_ID))).status).toBe(409);
+		expect(streamsList).toHaveBeenCalledTimes(1);
+		expect(mergeSnapshot).toHaveBeenCalledTimes(1);
+	});
+
 	it("captures, attributes and stores the snapshot", async () => {
 		const res = await POST(postRequest(), ctx(JOB_ID));
 		expect(res.status).toBe(200);

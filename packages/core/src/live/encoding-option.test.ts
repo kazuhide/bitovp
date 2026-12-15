@@ -456,8 +456,27 @@ describe("Live HD option resolution", () => {
 		Object.assign(video(p), { codec: "H265" });
 		expect(codes(p)).toContain("CODEC_UNSUPPORTED");
 	});
-	it("schema preserves AUTO/HD/CUSTOM and optional positive H264 width", () => {
-		for (const encodingOption of ["AUTO", "HD", "CUSTOM"] as const) {
+	it("keeps 24/7 opt-in across HD and Custom ladders without changing the selected service", () => {
+		const p = plan();
+		p.start.encodingOption = "CHANNEL";
+		for (const rate of [30, 60]) {
+			video(p).rate = rate;
+			const parsed = liveChannelPlanSchema.parse(p);
+			expect(core.resolveLiveEncodingOption(parsed)).toEqual({
+				encodingOption: "CHANNEL",
+				reasons: [],
+			});
+			expect(
+				compileLiveChannel(parsed).filter(
+					(op) => op.kind === "START_LIVE_ENCODING",
+				),
+			).toMatchObject([
+				{ payload: { encodingOption: "CHANNEL", manifestGenerator: "V2" } },
+			]);
+		}
+	});
+	it("schema preserves saved services and optional positive H264 width", () => {
+		for (const encodingOption of ["AUTO", "HD", "CUSTOM", "CHANNEL"] as const) {
 			const p = plan();
 			p.start.encodingOption = encodingOption;
 			expect(liveChannelPlanSchema.parse(p).start.encodingOption).toBe(

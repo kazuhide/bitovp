@@ -1,31 +1,14 @@
 {
 	"schemaVersion": 1,
-	"sdkVersion": "1.289.0",
-	"sdkFingerprint": "c41d6b1ac49908970ea0181e0f598b23203e4a03dfd7878dde63ffcb9044d236",
-	"reviewedAt": "2026-11-29",
+	"sdkVersion": "1.292.0",
+	"sdkFingerprint": "7a896814acb52fe9badc7d8aba8cefb9c86286075bcde4fb7fdaa1199f8ae1ca",
+	"reviewedAt": "2026-12-15",
 	"operations": [
 		{
 			"sdkMethod": "encoding.configurations.audio.aac.create",
 			"path": "/encoding/configurations/audio/aac",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsaudioaac",
 			"sha256": "5eaa90fc619b4046fd63ba81e4fbdca4e90fe0b019f3d2d66fa24dfa046f375a",
-			"status": "documented",
-			"body": "named",
-			"fields": [
-				"bitrate",
-				"channelLayout",
-				"customData",
-				"cutoffFrequency",
-				"description",
-				"name",
-				"rate"
-			]
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.ac3.create",
-			"path": "/encoding/configurations/audio/ac3",
-			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsaudioac3",
-			"sha256": "56a2dfbc00f3535acbd68bc99f8c71460dce3e72ef5a761e86b349703107534f",
 			"status": "documented",
 			"body": "named",
 			"fields": [
@@ -161,23 +144,6 @@
 				"ottLoudnessMode",
 				"rate",
 				"syncInterval"
-			]
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.create",
-			"path": "/encoding/configurations/audio/eac3",
-			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsaudioeac3",
-			"sha256": "f09bfbe2f3f06629a0054c11facbf584c19db2da0782d81f2d3b6615a730d31b",
-			"status": "documented",
-			"body": "named",
-			"fields": [
-				"bitrate",
-				"channelLayout",
-				"customData",
-				"cutoffFrequency",
-				"description",
-				"name",
-				"rate"
 			]
 		},
 		{
@@ -435,7 +401,7 @@
 			"sdkMethod": "encoding.configurations.video.h264.create",
 			"path": "/encoding/configurations/video/h264",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsvideoh264",
-			"sha256": "f2b7519362263cc0199a33eddd3945daa3bc68578aec9b73f0156f0713a42cd0",
+			"sha256": "14ac18c469771245b39fffeb4735440742c20035c5dc7982a3cb9314583b5efb",
 			"status": "documented",
 			"body": "named",
 			"fields": [
@@ -519,10 +485,11 @@
 			"sdkMethod": "encoding.configurations.video.h265.create",
 			"path": "/encoding/configurations/video/h265",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsvideoh265",
-			"sha256": "1796095ae7ca602603c31a9803128504f31352622298bf6563b5bb432419a603",
+			"sha256": "6f3d6daa624392aff8a169012b8ced6e9d38edde410016fcbcb6a63aff59e098",
 			"status": "documented",
 			"body": "named",
 			"fields": [
+				"accessUnitDelimiter",
 				"adaptiveQuantizationMode",
 				"adaptiveQuantizationMotion",
 				"adaptiveQuantizationStrength",
@@ -531,6 +498,7 @@
 				"asymetricMotionPartitionsAnalysis",
 				"autoLevelSetup",
 				"bAdapt",
+				"bPyramid",
 				"bframeBias",
 				"bframes",
 				"bitrate",
@@ -769,7 +737,7 @@
 			"sdkMethod": "encoding.configurations.video.vp9.create",
 			"path": "/encoding/configurations/video/vp9",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingconfigurationsvideovp9",
-			"sha256": "642c470b4fe64eb513f353c0c88727533c58f295ad922708f8935e3f79312cca",
+			"sha256": "005f590a514b0d7279448525c3417cec1c10093a62a462e58afe4cb79b336662",
 			"status": "documented",
 			"body": "named",
 			"fields": [
@@ -863,7 +831,7 @@
 			"sdkMethod": "encoding.encodings.create",
 			"path": "/encoding/encodings",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingencodings",
-			"sha256": "c5927fe3abf2eab4b065b8173c443bd350325020b1fc2e9d2130f7c362d01177",
+			"sha256": "a8b465cf7ac66225fbd9fd00f4ecdb1335cc1d58d7ff7c1811d58f6c3c2336a9",
 			"status": "documented",
 			"body": "named",
 			"fields": [
@@ -1138,6 +1106,62 @@
 			"fields": ["customData", "description", "name", "time"]
 		},
 		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"path": "/encoding/encodings/{encoding_id}/live/channel/start",
+			"reference": "https://developer.bitmovin.com/encoding/reference/livepostencodingencodingslive247channelstartbyencodingid",
+			"sha256": "a57e803b86f8bbc56a40b4319306edb970a67736ee708a2df3c433b91010ce05",
+			"status": "documented",
+			"body": "named",
+			"fields": [
+				"adInsertionSettings.clockSynchronizationMode",
+				"adInsertionSettings.enableEsamMediaPointInsertion",
+				"autoRestartConfiguration.bytesWrittenTimeout",
+				"autoRestartConfiguration.dashManifestsUpdateTimeout",
+				"autoRestartConfiguration.framesWrittenTimeout",
+				"autoRestartConfiguration.hlsManifestsUpdateTimeout",
+				"autoRestartConfiguration.restartOnEncoderError",
+				"autoRestartConfiguration.scheduleExpression",
+				"autoRestartConfiguration.segmentsWrittenTimeout",
+				"autoShutdownConfiguration.bytesReadTimeoutSeconds",
+				"autoShutdownConfiguration.streamTimeoutMinutes",
+				"autoShutdownConfiguration.waitingForFirstConnectTimeoutMinutes",
+				"cacheControlSettings.dash.templateManifest.cacheControl",
+				"cacheControlSettings.dash.timelineManifest.cacheControl",
+				"cacheControlSettings.hls.multiVariantPlaylist.cacheControl",
+				"cacheControlSettings.hls.variantPlaylist.cacheControl",
+				"cacheControlSettings.segments.initSegment.cacheControl",
+				"cacheControlSettings.segments.mediaSegment.cacheControl",
+				"dashManifests[].adMarkerSettings.eventStreamSignalling",
+				"dashManifests[].adMarkerSettings.periodOption",
+				"dashManifests[].availabilityStartTimeMode",
+				"dashManifests[].liveEdgeOffset",
+				"dashManifests[].manifestId",
+				"dashManifests[].minimumUpdatePeriod",
+				"dashManifests[].suggestedPresentationDelay",
+				"dashManifests[].timeshift",
+				"esamSettings.acquisitionPointIdentity",
+				"esamSettings.adAvailOffset",
+				"esamSettings.poisEndpoint",
+				"esamSettings.poisEndpointCredentials.password",
+				"esamSettings.poisEndpointCredentials.username",
+				"esamSettings.zoneIdentity",
+				"hlsManifests[].adMarkerSettings.disablePreannouncing",
+				"hlsManifests[].adMarkerSettings.enabledMarkerTypes",
+				"hlsManifests[].insertProgramDateTime",
+				"hlsManifests[].liveEdgeOffset",
+				"hlsManifests[].manifestId",
+				"hlsManifests[].programDateTimeSettings.programDateTimePlacement.interval",
+				"hlsManifests[].programDateTimeSettings.programDateTimePlacement.programDateTimePlacementMode",
+				"hlsManifests[].programDateTimeSettings.programDateTimeSource",
+				"hlsManifests[].timeshift",
+				"liveEncodingMode",
+				"manifestGenerator",
+				"reuploadSettings.dashManifestInterval",
+				"reuploadSettings.muxingInitFileInterval",
+				"streamKey"
+			]
+		},
+		{
 			"sdkMethod": "encoding.encodings.live.esam.mediaPoints.create",
 			"path": "/encoding/encodings/{encoding_id}/live/esam/media-points",
 			"reference": "https://developer.bitmovin.com/encoding/reference/livepostencodingencodingsliveesammediapointsbyencodingid",
@@ -1247,12 +1271,14 @@
 			"sdkMethod": "encoding.encodings.live.resetLiveManifestTimeshift.create",
 			"path": "/encoding/encodings/{encoding_id}/live/reset-live-manifest-timeshift",
 			"reference": "https://developer.bitmovin.com/encoding/reference/livepostencodingencodingsresetlivemanifesttimeshiftbyencodingid",
-			"sha256": "dbd67c178f564b162a6b4030851f067e0f6d2766f3075ae7bde1239007146d46",
+			"sha256": "1e4f9f7113ddb24c345774b91b9eb8aa222e30e371c555bb45aa7612c37063c5",
 			"status": "documented",
 			"body": "named",
 			"fields": [
+				"cutoffDateTime",
 				"manifestIds",
 				"offsetInSeconds",
+				"resetMediaSequence",
 				"residualPeriodInSeconds",
 				"shiftProgressiveMuxingStartPosition"
 			]
@@ -2399,7 +2425,7 @@
 			"sdkMethod": "encoding.encodings.scte35Triggers.create",
 			"path": "/encoding/encodings/{encoding_id}/scte-35-triggers",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingencodingsscte35triggersbyencodingid",
-			"sha256": "859c06119ce097dd7282f4e9de278d60fdad0df3b456cf783519baad78757526",
+			"sha256": "5b62c7c566e244aedf920970f2f13100e725df3c7ee4507469efcbfbb58044c8",
 			"status": "documented",
 			"body": "named",
 			"fields": ["base64EncodedMetadata"]
@@ -2787,6 +2813,15 @@
 				"strength",
 				"watermarkType"
 			]
+		},
+		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.create",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingencodingswatermarkingnielsenbyencodingid",
+			"sha256": "f7c0fd2b5ed949c75bef31bb1127c2f781a0b0a8efd1a10a49a0f92a7e916ea6",
+			"status": "documented",
+			"body": "named",
+			"fields": ["distributorId", "pcmToId3TaggingEnabled"]
 		},
 		{
 			"sdkMethod": "encoding.filters.audioMix.create",
@@ -4324,8 +4359,7 @@
 				"outputs[].acl[].permission",
 				"outputs[].outputId",
 				"outputs[].outputPath",
-				"serverManifestName",
-				"version"
+				"serverManifestName"
 			]
 		},
 		{
@@ -4425,30 +4459,10 @@
 			"sdkMethod": "encoding.outputs.checkPermissions",
 			"path": "/encoding/outputs/{output_id}/check-permissions",
 			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingoutputscheckpermissionsbyoutputid",
-			"sha256": "0fbe437f08a1c1ae27d92bdd71bc7a73674b29b906b479779c5dc8f3a7abe19a",
+			"sha256": "bdb50d7e64e4afa7856e1925dbd344e66fc7725840deba8af92275222ad2c376",
 			"status": "documented",
 			"body": "named",
 			"fields": ["path"]
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"path": "/encoding/outputs/ftp",
-			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingoutputsftp",
-			"sha256": "e993627da55b297717ae26504f1a0e5820aa3d48ac17e17f42384ecba77c5fc1",
-			"status": "documented",
-			"body": "named",
-			"fields": [
-				"customData",
-				"description",
-				"host",
-				"maxConcurrentConnections",
-				"name",
-				"passive",
-				"password",
-				"port",
-				"transferVersion",
-				"username"
-			]
 		},
 		{
 			"sdkMethod": "encoding.outputs.gcs.create",
@@ -4509,12 +4523,13 @@
 			"sdkMethod": "encoding.outputs.liveMediaIngest.create",
 			"path": "/encoding/outputs/live-media-ingest",
 			"reference": "https://developer.bitmovin.com/encoding/reference/livepostencodingoutputslivemediaingest",
-			"sha256": "1bff46eddb1ef51d8b995da5ed101d2c9ca0580eb95cf6f3178d74dd81d45da1",
+			"sha256": "d1a70c51a0e65a0720919d4b45ba6e2998f7a6af2e335afaecb880be9a14b43e",
 			"status": "documented",
 			"body": "named",
 			"fields": [
 				"customData",
 				"description",
+				"id3Passthrough",
 				"name",
 				"publishingPoint",
 				"scte35Passthrough"
@@ -4585,26 +4600,6 @@
 				"name",
 				"roleArn",
 				"signatureVersion"
-			]
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"path": "/encoding/outputs/sftp",
-			"reference": "https://developer.bitmovin.com/encoding/reference/postencodingoutputssftp",
-			"sha256": "dd1f8cbf1ffe40f34dc4d39c21d33ee045af8ca8f60bd388afc66705f5ed4485",
-			"status": "documented",
-			"body": "named",
-			"fields": [
-				"customData",
-				"description",
-				"host",
-				"maxConcurrentConnections",
-				"name",
-				"passive",
-				"password",
-				"port",
-				"transferVersion",
-				"username"
 			]
 		},
 		{

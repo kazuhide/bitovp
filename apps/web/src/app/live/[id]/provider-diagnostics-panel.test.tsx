@@ -85,29 +85,33 @@ beforeEach(() => {
 			return response("srt", [
 				{ srtInputId: inputId, recv: { mbitRate: 8, packetsLost: 2 } },
 			]);
-		if (url.includes("kind=hd-start"))
-			return response("hd-start", {
-				manifestGenerator: "V2",
-				liveEncodingMode: "STANDARD",
-				hlsManifests: [{ manifestId: inputId }],
-			});
+		if (url.includes("kind=hd-start") || url.includes("kind=channel-start"))
+			return response(
+				url.includes("kind=channel-start") ? "channel-start" : "hd-start",
+				{
+					manifestGenerator: "V2",
+					liveEncodingMode: "STANDARD",
+					hlsManifests: [{ manifestId: inputId }],
+				},
+			);
 		return response();
 	});
 });
 afterEach(() => vi.useRealTimers());
 describe("ProviderDiagnosticsPanel", () => {
-	it("fetches HD start settings on selection without list paging controls", async () => {
+	it.each([
+		"hd-start",
+		"channel-start",
+	])("fetches %s settings on selection without list paging controls", async (kind) => {
 		renderWithQuery(panel());
 		await expand();
 		await userEvent.selectOptions(
 			screen.getByRole("combobox", { name: "View" }),
-			"hd-start",
+			kind,
 		);
 		await screen.findByText(/V2 · STANDARD · HLS 1/);
 		expect(
-			apiFetch.mock.calls.some(([url]) =>
-				String(url).includes("kind=hd-start"),
-			),
+			apiFetch.mock.calls.some(([url]) => String(url).includes(`kind=${kind}`)),
 		).toBe(true);
 		expect(
 			screen.queryByRole("button", { name: "Next" }),

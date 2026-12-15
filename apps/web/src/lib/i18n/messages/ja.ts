@@ -35,6 +35,10 @@ export const ja = {
 		bitrate: "ビットレート",
 		resolution: "解像度",
 		frameRate: "フレームレート",
+		accessUnitDelimiter: "アクセスユニット区切り（AUD）",
+		bPyramid: "B ピラミッド",
+		on: "有効",
+		off: "無効",
 		sampleRate: "サンプルレート",
 		protocol: "ストレージ・プロトコル",
 		region: "クラウドリージョン",
@@ -136,7 +140,16 @@ export const ja = {
 		burnInEligibility: "DVB 字幕を焼き込むには Zixi 入力と H.264 を選びます。",
 		title: "DVB 字幕",
 		add: "DVB 字幕トラックを追加",
-		help: "MPEG-TS に含まれる画像字幕を OCR でテキスト化します。入力ストリームの位置を 0 から数えて指定してください。",
+		help: "MPEG-TS 内の字幕トラックの位置を 0 から数えて指定してください。",
+		inputFormat: "入力字幕",
+		bitmap: "DVB 画像字幕を WebVTT に変換（OCR）",
+		ttml: "DVB TTML を IMSC に変換",
+		ttmlHint:
+			"エンコーダー 2.295.0 以降が必要です。入力字幕のスタイルは引き継ぎません。",
+		imscPackaging: "IMSC の配信形式",
+		imscFmp4: "fMP4 内の IMSC（HLS・DASH）",
+		imscCmaf: "CMAF 内の IMSC（HLS・DASH）",
+		ttmlText: "分割 TTML（DASH のみ）",
 		position: "入力ストリームの位置",
 		language: "言語タグ",
 		label: "字幕名",
@@ -668,7 +681,7 @@ export const ja = {
 		managedGraphRequired:
 			"カスタムのエンコード構成を置き換えるには、プレビュー対応の配信構成の使用を選択してください。",
 		unsupportedSettings:
-			"カスタムラダー、高度なエンコード設定、DRM、ミラー、アーカイブ、広告設定はプレビューで利用できません。続けるには明示的に解除してください。",
+			"カスタムラダー、高度なエンコード設定、Nielsen、DVB 字幕、DRM、ミラー、アーカイブ、広告設定はプレビューで利用できません。続けるには明示的に解除してください。",
 		clearUnsupportedSettings: "プレビュー非対応の設定を解除",
 		previewUnavailable:
 			"このサーバーではキーモーメント検出のプレビューが無効です。通常の配信を作成するには、この追加機能を無効にしてください。",
@@ -1570,6 +1583,7 @@ export const ja = {
 		streams: "ストリーム",
 		srt: "SRT統計",
 		"hd-start": "HD 開始リクエスト",
+		"channel-start": "24/7 チャンネル開始リクエスト",
 		hdStartHint:
 			"この配信の開始設定を、ストリームキー・URL・認証情報を除いて表示します。",
 		refresh: "更新",
@@ -2585,6 +2599,11 @@ export const ja = {
 		outputWidthHint:
 			"空欄は入力の縦横比を継承します。幅と高さの両方を指定すると出力サイズを固定します。片方だけの指定は 16:9 として Live HD の範囲を判定します。",
 		customLiveNotice: "この設定では Custom Live になります。",
+		liveService: "ライブ配信方式",
+		liveAutomatic: "自動（Live HD または Custom Live）",
+		liveChannel: "24/7 常時配信チャンネル",
+		channelNotice:
+			"24/7 対応の契約が必要です。停止まで課金が続く場合があります。配信中は組織の同時チャンネル数とライブエンコード数の両方にカウントされます。",
 		customLiveExplanation:
 			"次の理由により、Custom Live の課金方式で開始します。",
 		customMissingFps:
@@ -4810,6 +4829,8 @@ export const ja = {
 		poll: "定期取得（Poll）",
 	},
 	heartbeatLog: {
+		slowUploads: "アップロード遅延（{count}件）",
+		uploadStarted: "開始",
 		showLocal: "UTC 表示中・現地時刻に切替",
 		showUtc: "現地時刻表示中・UTC に切替",
 		openRun: "配信 #{n} を Grafana で開く",
@@ -4854,6 +4875,15 @@ export const ja = {
 		offsetSeconds: "オフセット (秒)",
 		resetting: "リセットしています…",
 		reset: "タイムシフトをリセット",
+		cutoff: "削除する区間の終点（UTC）",
+		cutoffHelp:
+			"指定時刻以前に始まるセグメントを除きます。未来の時刻を指定すると現在の配信位置まで進みます。",
+		resetSequence:
+			"HLS のメディアシーケンスを 0 に戻す。再生が止まる場合があるため、視聴開始前にのみ使用してください。",
+		version:
+			"UTC 時刻指定と HLS の連番リセットにはエンコーダー 2.295.0 以降が必要です。",
+		invalid:
+			"UTC 時刻（例 2026-12-15T12:34:56Z）または 0 以上の秒数を指定してください。",
 		shiftArchiveStart: "MP4 アーカイブの開始位置も移動",
 	},
 	feeder: {
@@ -5168,6 +5198,8 @@ export const ja = {
 		manifestPath: "マニフェストのパス",
 		manifestPathPlaceholder: "output/my-channel",
 		startFailed: "ライブ → VOD を開始できませんでした",
+		retiredOutput:
+			"SFTP 出力は廃止されたため、この録画の出力先には新しいマニフェストを書き込めません。",
 		startUnsupportedFamily:
 			"選択したマニフェストは、この録画形式では生成できません。選択内容を変更してください。",
 		startInvalidPath:
@@ -5736,6 +5768,18 @@ export const ja = {
 		labelLanguage: "表示名の言語",
 		languageHint: "ja、en、en-US などの言語コードを入力します。",
 	},
+	nielsen: {
+		title: "Nielsen PCM から ID3 への変換",
+		enable: "Nielsen の音声ウォーターマークを ID3 タグに変換する",
+		help: "デコードした音声から Nielsen のウォーターマークを検出し、音声セグメントに ID3 タグを書き込みます。",
+		liveHelp:
+			"音声セグメントに Nielsen の ID3 タグを書き込みます。Live Media Ingest 出力で ID3 パススルーを有効にすると、その出力の時刻付きメタデータトラックにだけ書き込みます。",
+		needsAudio: "Nielsen タグを使用するには音声のエンコードが必要です。",
+		distributorId: "Nielsen 配信事業者 ID",
+		distributorHelp:
+			"Nielsen が発行した ID を 1〜48 文字で入力します。ウォーターマークから読み取ったソース ID とともにタグに含まれます。",
+		missingId: "Nielsen 配信事業者 ID を入力してください。",
+	},
 	encodingCustomData: {
 		title: "カスタムデータ",
 		titleCount: "カスタムデータ（{count}件）",
@@ -5802,7 +5846,7 @@ export const ja = {
 			definitionsColumn: "公式定義",
 			audited: "GUI / 自動 / 集計対象",
 			exclusions:
-				"name、description、Smooth Streaming、Marlin、Primetime、PIFF 互換、CMAF DASH の Content Protection、VOD 開始時のトリミング、Progressive TS AES の IV は集計対象外です。SFTP 入出力、HLS 字幕の drmId、Progressive WebM の DRM、Stream.outputs も除外します。customData はエンコード作成時のみ集計します。",
+				"name、description、Smooth Streaming、Marlin、Primetime、PIFF 互換、CMAF DASH の Content Protection、VOD 開始時のトリミング、Progressive TS AES の IV は集計対象外です。SFTP 入力、HLS 字幕の drmId、Progressive WebM の DRM、Stream.outputs も除外します。customData はエンコード作成時のみ集計します。",
 			sdkMismatch: "このバージョンの POST パラメーターは監査待ちです。",
 		},
 		currentNotice:
@@ -6268,6 +6312,9 @@ export const ja = {
 		lmiPublishingPointHelp:
 			"Originの公開先URL（例：https://origin.example/live/channel.isml）。暗号化して保存します。",
 		lmiScte35Passthrough: "SCTE-35を引き継ぐ",
+		lmiId3Passthrough: "Nielsen ID3 タグをメタデータトラックに送信",
+		lmiId3Help:
+			"Nielsen の PCM から ID3 への変換で生成したタグを送信します。有効にすると音声セグメントへの書き込みは停止します。入力に含まれる ID3 タグは転送されません。",
 		k165535: "1–65535",
 		k16ByteCencFairplayContentKey:
 			"16 バイトの CENC / FairPlay コンテンツキー。kid はプランに残ります",
@@ -8137,7 +8184,7 @@ export const ja = {
 		rtmpInputId: "RTMP 入力 ID",
 		running: "稼働中",
 		s3AzureBlobSftpLiveSegmentsAnd:
-			"S3 / Azure Blob / SFTP:ライブのセグメントとマニフェストがここに書き込まれます",
+			"ライブのセグメントとマニフェストの出力先です",
 		sameForAudioLegs: "音声のコンテナ出力も同様に選択します",
 		samplePresets: "サンプルプリセット",
 		sampleRateHz: "サンプリング周波数 (Hz)",
@@ -8739,16 +8786,6 @@ export const ja = {
 			title: "CENC cbcs DRM(Widevine+PlayReady+FairPlay)fMP4、DASH+HLS",
 			description:
 				"5段の H264 ラダーです。全 fMP4 出力を CENC CBC で暗号化し、Widevine PSSH・PlayReady LA-URL・FairPlay iv/uri を設定します（IV は16バイト）。",
-		},
-		"dash-hls-sftp-output-just-in-time": {
-			title: "SFTP オリジン出力 — JIT マニフェスト",
-			description:
-				"H264+AAC fMP4 を SFTP オリジンへ。HLS+DASH はエンコーディング開始と同時に just-in-time 生成。",
-		},
-		"dash-hls-sftp-output-post-encoding": {
-			title: "SFTP オリジン出力 — post-encoding マニフェスト",
-			description:
-				"SFTP 出力の POST_ENCODING 版です。JIT 版と同じプランを使い、マニフェストは FINISHED 後に生成します。",
 		},
 		"dash-template-and-timeline-on-aws": {
 			title: "DASH SegmentTemplate と SegmentTimeline の同時出力",

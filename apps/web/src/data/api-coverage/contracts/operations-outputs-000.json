@@ -16,7 +16,7 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/outputs/OutputsApi.d.ts",
-						"line": 53
+						"line": 49
 					}
 				},
 				{
@@ -30,11 +30,11 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/outputs/OutputsApi.d.ts",
-						"line": 53
+						"line": 49
 					}
 				}
 			],
-			"sdkEvidence": { "file": "encoding/outputs/OutputsApi.d.ts", "line": 53 }
+			"sdkEvidence": { "file": "encoding/outputs/OutputsApi.d.ts", "line": 49 }
 		},
 		{
 			"sdkMethod": "encoding.outputs.get",
@@ -50,11 +50,11 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/outputs/OutputsApi.d.ts",
-						"line": 60
+						"line": 56
 					}
 				}
 			],
-			"sdkEvidence": { "file": "encoding/outputs/OutputsApi.d.ts", "line": 60 }
+			"sdkEvidence": { "file": "encoding/outputs/OutputsApi.d.ts", "line": 56 }
 		},
 		{
 			"sdkMethod": "encoding.outputs.list",
@@ -82,11 +82,11 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/outputs/OutputsApi.d.ts",
-						"line": 67
+						"line": 63
 					}
 				}
 			],
-			"sdkEvidence": { "file": "encoding/outputs/OutputsApi.d.ts", "line": 67 }
+			"sdkEvidence": { "file": "encoding/outputs/OutputsApi.d.ts", "line": 63 }
 		},
 		{
 			"sdkMethod": "encoding.outputs.akamaiMsl.create",
@@ -522,121 +522,6 @@
 				}
 			],
 			"sdkEvidence": { "file": "encoding/outputs/cdn/CdnApi.d.ts", "line": 27 }
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.create",
-			"path": "/encoding/outputs/ftp",
-			"httpVerb": "POST",
-			"parameters": [
-				{
-					"name": "ftpOutput",
-					"parameterIndex": 0,
-					"location": "body",
-					"binding": "direct",
-					"optional": true,
-					"type": { "ref": "models/FtpOutput.d.ts#FtpOutput" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/ftp/FtpApi.d.ts",
-						"line": 22
-					}
-				}
-			],
-			"sdkEvidence": { "file": "encoding/outputs/ftp/FtpApi.d.ts", "line": 22 }
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.delete",
-			"path": "/encoding/outputs/ftp/{output_id}",
-			"httpVerb": "DELETE",
-			"parameters": [
-				{
-					"name": "outputId",
-					"parameterIndex": 0,
-					"location": "path",
-					"wireName": "output_id",
-					"optional": false,
-					"type": { "kind": "string" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/ftp/FtpApi.d.ts",
-						"line": 29
-					}
-				}
-			],
-			"sdkEvidence": { "file": "encoding/outputs/ftp/FtpApi.d.ts", "line": 29 }
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.get",
-			"path": "/encoding/outputs/ftp/{output_id}",
-			"httpVerb": "GET",
-			"parameters": [
-				{
-					"name": "outputId",
-					"parameterIndex": 0,
-					"location": "path",
-					"wireName": "output_id",
-					"optional": false,
-					"type": { "kind": "string" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/ftp/FtpApi.d.ts",
-						"line": 36
-					}
-				}
-			],
-			"sdkEvidence": { "file": "encoding/outputs/ftp/FtpApi.d.ts", "line": 36 }
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.list",
-			"path": "/encoding/outputs/ftp",
-			"httpVerb": "GET",
-			"parameters": [
-				{
-					"name": "queryParameters",
-					"parameterIndex": 0,
-					"location": "query",
-					"binding": "sdk-query-builder",
-					"optional": true,
-					"type": {
-						"kind": "union",
-						"variants": [
-							{
-								"ref": "encoding/outputs/ftp/FtpOutputListQueryParams.d.ts#FtpOutputListQueryParams"
-							},
-							{
-								"kind": "function",
-								"type": "(q: FtpOutputListQueryParamsBuilder) => FtpOutputListQueryParamsBuilder",
-								"scope": "SDK callable helper; not wire fields"
-							}
-						]
-					},
-					"sdkEvidence": {
-						"file": "encoding/outputs/ftp/FtpApi.d.ts",
-						"line": 43
-					}
-				}
-			],
-			"sdkEvidence": { "file": "encoding/outputs/ftp/FtpApi.d.ts", "line": 43 }
-		},
-		{
-			"sdkMethod": "encoding.outputs.ftp.customdata.get",
-			"path": "/encoding/outputs/ftp/{output_id}/customData",
-			"httpVerb": "GET",
-			"parameters": [
-				{
-					"name": "outputId",
-					"parameterIndex": 0,
-					"location": "path",
-					"wireName": "output_id",
-					"optional": false,
-					"type": { "kind": "string" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/ftp/customdata/CustomdataApi.d.ts",
-						"line": 18
-					}
-				}
-			],
-			"sdkEvidence": {
-				"file": "encoding/outputs/ftp/customdata/CustomdataApi.d.ts",
-				"line": 18
-			}
 		},
 		{
 			"sdkMethod": "encoding.outputs.gcs.create",
@@ -1619,133 +1504,6 @@
 			],
 			"sdkEvidence": {
 				"file": "encoding/outputs/s3RoleBased/customdata/CustomdataApi.d.ts",
-				"line": 18
-			}
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.create",
-			"path": "/encoding/outputs/sftp",
-			"httpVerb": "POST",
-			"parameters": [
-				{
-					"name": "sftpOutput",
-					"parameterIndex": 0,
-					"location": "body",
-					"binding": "direct",
-					"optional": true,
-					"type": { "ref": "models/SftpOutput.d.ts#SftpOutput" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/sftp/SftpApi.d.ts",
-						"line": 22
-					}
-				}
-			],
-			"sdkEvidence": {
-				"file": "encoding/outputs/sftp/SftpApi.d.ts",
-				"line": 22
-			}
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.delete",
-			"path": "/encoding/outputs/sftp/{output_id}",
-			"httpVerb": "DELETE",
-			"parameters": [
-				{
-					"name": "outputId",
-					"parameterIndex": 0,
-					"location": "path",
-					"wireName": "output_id",
-					"optional": false,
-					"type": { "kind": "string" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/sftp/SftpApi.d.ts",
-						"line": 29
-					}
-				}
-			],
-			"sdkEvidence": {
-				"file": "encoding/outputs/sftp/SftpApi.d.ts",
-				"line": 29
-			}
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.get",
-			"path": "/encoding/outputs/sftp/{output_id}",
-			"httpVerb": "GET",
-			"parameters": [
-				{
-					"name": "outputId",
-					"parameterIndex": 0,
-					"location": "path",
-					"wireName": "output_id",
-					"optional": false,
-					"type": { "kind": "string" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/sftp/SftpApi.d.ts",
-						"line": 36
-					}
-				}
-			],
-			"sdkEvidence": {
-				"file": "encoding/outputs/sftp/SftpApi.d.ts",
-				"line": 36
-			}
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.list",
-			"path": "/encoding/outputs/sftp",
-			"httpVerb": "GET",
-			"parameters": [
-				{
-					"name": "queryParameters",
-					"parameterIndex": 0,
-					"location": "query",
-					"binding": "sdk-query-builder",
-					"optional": true,
-					"type": {
-						"kind": "union",
-						"variants": [
-							{
-								"ref": "encoding/outputs/sftp/SftpOutputListQueryParams.d.ts#SftpOutputListQueryParams"
-							},
-							{
-								"kind": "function",
-								"type": "(q: SftpOutputListQueryParamsBuilder) => SftpOutputListQueryParamsBuilder",
-								"scope": "SDK callable helper; not wire fields"
-							}
-						]
-					},
-					"sdkEvidence": {
-						"file": "encoding/outputs/sftp/SftpApi.d.ts",
-						"line": 43
-					}
-				}
-			],
-			"sdkEvidence": {
-				"file": "encoding/outputs/sftp/SftpApi.d.ts",
-				"line": 43
-			}
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.customdata.get",
-			"path": "/encoding/outputs/sftp/{output_id}/customData",
-			"httpVerb": "GET",
-			"parameters": [
-				{
-					"name": "outputId",
-					"parameterIndex": 0,
-					"location": "path",
-					"wireName": "output_id",
-					"optional": false,
-					"type": { "kind": "string" },
-					"sdkEvidence": {
-						"file": "encoding/outputs/sftp/customdata/CustomdataApi.d.ts",
-						"line": 18
-					}
-				}
-			],
-			"sdkEvidence": {
-				"file": "encoding/outputs/sftp/customdata/CustomdataApi.d.ts",
 				"line": 18
 			}
 		},

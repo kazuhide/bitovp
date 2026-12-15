@@ -1296,8 +1296,16 @@ describe("run-bound redundant RTMP ingest update", () => {
 			job,
 		};
 	}
-	it("sends only selected declared points after the durable send fence", async () => {
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("sends only selected declared points for %s after the durable send fence", async (presetConfiguration) => {
 		const t = harness();
+		const plan = liveChannelPlanSchema.parse(t.row.plan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
+		t.row.plan = plan;
 		expect(await t.rawProcess(t.job)).toMatchObject({ status: "RUNNING" });
 		expect(t.sdk.updateLiveRtmpIngestPoints).toHaveBeenCalledWith(
 			"bm-live-enc",
@@ -1415,6 +1423,23 @@ describe("live channel provisioning", () => {
 		await h.process({ liveChannelId: CHANNEL_ID, action: "provision" });
 		expect(h.sdk.createAisaLiveAnalysis).toHaveBeenCalledOnce();
 	});
+	it("rejects historical SFTP delivery before creating a Live encoding", async () => {
+		const stepLog = initStepLog(compileLiveChannel(basePlan));
+		stepLog.push({
+			kind: "CREATE_OUTPUT_SFTP",
+			step: "retired",
+			payload: {},
+			refs: {},
+			status: "PENDING",
+		});
+		const h = setup({ stepLog });
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID, action: "provision" }),
+		).rejects.toThrow(/SFTP output is no longer supported/);
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+	});
+
 	it("two concurrent provisions build ONE encoding tree, not two", async () => {
 		/**
 		 * AKR-E57-003, RUNTIME-VERIFIED against the real API before this fix:
@@ -1830,6 +1855,53 @@ describe("live channel provisioning", () => {
 		expect(h.deps.emitEvent).not.toHaveBeenCalledWith(
 			expect.objectContaining({ kind: "CHANNEL_RUNNING" }),
 		);
+	});
+
+	it("uses the opted-in 24/7 service for both START and its redacted C7 snapshot", async () => {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		plan.start.encodingOption = "CHANNEL";
+		const h = setup(
+			{ plan, stepLog: initStepLog(compileLiveChannel(plan)) },
+			{
+				getLiveStartRequest: vi.fn(async () => ({
+					streamKey: "privateChannelKey",
+					manifestGenerator: "V2",
+				})),
+			},
+		);
+		await h.process({ liveChannelId: CHANNEL_ID });
+		expect(h.row.status).toBe("RUNNING");
+		expect(h.sdk.startLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			expect.objectContaining({ encodingOption: "CHANNEL" }),
+		);
+		expect(h.sdk.getLiveStartRequest).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			"CHANNEL",
+		);
+		const entry = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "AWAIT_LIVE_RUNNING",
+		);
+		expect(entry?.response).toMatchObject({
+			startRequest: { streamKey: REDACTED, manifestGenerator: "V2" },
+		});
+		expect(
+			JSON.stringify([h.row.stepLog, h.runRows[0]?.stepLog]),
+		).not.toContain("privateChannelKey");
+	});
+
+	it("refuses a queued 24/7 start without the matching plan opt-in", async () => {
+		const plan = structuredClone(basePlan);
+		plan.start.encodingOption = "CHANNEL";
+		const h = setup({ stepLog: initStepLog(compileLiveChannel(plan)) });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			"24/7",
+		);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.row.error).toContain("24/7");
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
 	});
 
 	it("snapshots the C7 start request onto the await entry, redacted", async () => {
@@ -4903,11 +4975,14 @@ describe("live channel actions", () => {
 		});
 	});
 
-	it("feeder-start creates a session with the DERIVED rtmp target and hands it to the feeder queue (ledger #96)", async () => {
-		const rtmpPlan = structuredClone(basePlan) as unknown as {
-			liveInput: unknown;
-		};
-		rtmpPlan.liveInput = { key: "main", kind: "RTMP" };
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("feeder-start for %s derives the RTMP target and hands the session to the feeder queue (ledger #96)", async (presetConfiguration) => {
+		const rtmpPlan = structuredClone(basePlan);
+		const video = rtmpPlan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
 		const t = setup({
 			status: "RUNNING",
 			bitmovinAccountId: ACCOUNT_ID,
@@ -8212,12 +8287,18 @@ describe("live-to-VOD", () => {
 	});
 
 	it.each([
-		true,
-		false,
-	])("reconciles a lost installed-SDK create without another POST (provider accepted: %s)", async (accepted) => {
+		{ accepted: true, retired: false },
+		{ accepted: false, retired: false },
+		{ accepted: true, retired: true },
+		{ accepted: false, retired: true },
+	])("reconciles a lost installed-SDK create without another POST (accepted $accepted, retired $retired)", async ({
+		accepted,
+		retired,
+	}) => {
 		const t = stoppedChannel();
 		let resource: Record<string, unknown> | undefined,
 			creates = 0,
+			starts = 0,
 			lookupUnavailable = false;
 		t.deps.makeSdk = (options) => createBitmovinSdkOps(options, async () => {});
 		const response = (result: unknown, status = 200) =>
@@ -8246,7 +8327,10 @@ describe("live-to-VOD", () => {
 					lookupUnavailable = true;
 					return response({}, 500);
 				}
-				if (method === "POST" && path.endsWith("/start")) return response({});
+				if (method === "POST" && path.endsWith("/start")) {
+					starts++;
+					return response({});
+				}
 				if (method === "GET" && path.endsWith("/status"))
 					return response({ status: "FINISHED" });
 				throw new Error(
@@ -8268,6 +8352,13 @@ describe("live-to-VOD", () => {
 				createIntent: { status: "LOOKUP_UNKNOWN" },
 			});
 			lookupUnavailable = false;
+			if (retired) {
+				const origin = (t.row.stepLog as StepLogEntry[]).find(
+					(e) => e.step === "output:origin",
+				);
+				if (!origin) throw new Error("Missing recording destination");
+				origin.kind = "CREATE_OUTPUT_SFTP";
+			}
 			if (accepted) {
 				await t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
 				expect((t.row.liveToVod as LiveToVodRecord).status).toBe("FINISHED");
@@ -8276,6 +8367,7 @@ describe("live-to-VOD", () => {
 					t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] }),
 				).rejects.toThrow(/window|unresolved|identity/i);
 			expect(creates).toBe(1);
+			expect(starts).toBe(accepted && !retired ? 1 : 0);
 		} finally {
 			vi.unstubAllGlobals();
 		}
@@ -8772,6 +8864,212 @@ describe("live-to-VOD", () => {
 		);
 	});
 
+	describe("retired SFTP output", () => {
+		function retireOrigin(
+			t: ReturnType<typeof stoppedChannel>,
+			source: string,
+		) {
+			const entries = t.row.stepLog as StepLogEntry[];
+			const origin = entries.find((e) => e.step === "output:origin");
+			const run = t.runRows.at(-1);
+			if (!origin || !run) throw new Error("Missing recording destination");
+			if (source === "plan") {
+				const plan = liveChannelPlanSchema.parse(t.row.plan);
+				plan.outputs = [
+					{
+						key: "origin",
+						kind: "SFTP",
+						credentialId: "00000000-0000-4000-8000-000000000002",
+						name: "Old SFTP",
+					},
+				];
+				t.row.plan = plan;
+			} else if (source === "exact run") {
+				run.stepLog = [{ ...origin, kind: "CREATE_OUTPUT_SFTP" }];
+			} else origin.kind = "CREATE_OUTPUT_SFTP";
+		}
+		it.each([
+			"plan",
+			"step",
+			"exact run",
+		])("refuses a queued create on a retired %s destination", async (source) => {
+			const t = stoppedChannel(finishedManifests());
+			retireOrigin(t, source);
+			await expect(
+				t.process({
+					liveChannelId: CHANNEL_ID,
+					action: "live-to-vod",
+					params: source === "plan" ? {} : { outputKey: "origin" },
+					attemptId: (t.row.liveToVod as LiveToVodRecord).attemptId,
+					liveChannelRunId: LIVE_TO_VOD_RUN_ID,
+					encodingId: "bm-live-enc",
+				}),
+			).rejects.toThrow(/SFTP/);
+			expect(t.sdk.createDefaultHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.createDefaultDashManifest).not.toHaveBeenCalled();
+			expect(t.sdk.startHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.startDashManifest).not.toHaveBeenCalled();
+			expect(normalizeLiveToVodRecord(t.row.liveToVod)).toMatchObject({
+				status: "ERROR",
+				errorCode: "L2V_RETIRED_OUTPUT",
+			});
+		});
+
+		it.each([
+			"CREATED",
+			"RUNNING",
+			"FINISHED",
+			"unknown",
+		] as const)("recovers a lost create response by lookup only after retirement (%s)", async (status) => {
+			const t = stoppedChannel(finishedManifests());
+			const create = vi.mocked(t.sdk.createDefaultHlsManifest);
+			create.mockRejectedValueOnce(new Error("lost create response"));
+			const roll = () =>
+				t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
+			await expect(roll()).rejects.toThrow(/lost create response/);
+			retireOrigin(t, "exact run");
+			if (status === "unknown")
+				create.mockRejectedValueOnce(new Error("lookup unavailable"));
+			else
+				vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({ status });
+			if (status === "CREATED") await expect(roll()).rejects.toThrow(/SFTP/);
+			else if (status === "unknown")
+				await expect(roll()).rejects.toThrow(/lookup unavailable/);
+			else {
+				await roll();
+				expect(t.row.liveToVod).toMatchObject({ status: "FINISHED" });
+			}
+			expect(create.mock.calls.map(([request]) => request.allowCreate)).toEqual(
+				[true, false],
+			);
+			expect(create.mock.calls[1]?.[0]).toEqual({
+				...create.mock.calls[0]?.[0],
+				allowCreate: false,
+			});
+			expect(recordedManifestIds(t)).toEqual(
+				status === "unknown" ? [] : ["bm-vod-hls"],
+			);
+			expect(t.sdk.startHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			true,
+			false,
+		])("keeps a pending CREATE identity after losing the ID save (retired %s)", async (retired) => {
+			const t = stoppedChannel(finishedManifests());
+			const create = vi.mocked(t.sdk.createDefaultHlsManifest);
+			create.mockImplementationOnce(async () => {
+				t.liveChannel.updateMany.mockRejectedValueOnce(
+					new Error("connection reset"),
+				);
+				return "bm-vod-hls";
+			});
+			const roll = () =>
+				t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
+			await expect(roll()).rejects.toThrow(/could not be persisted/);
+			expect((t.row.liveToVod as LiveToVodRecord).families?.[0]).toMatchObject({
+				status: "PENDING",
+				providerIdentity: { manifestName: "vod.m3u8" },
+				createIntent: { status: "CREATE_PENDING" },
+			});
+			if (retired) {
+				retireOrigin(t, "exact run");
+				vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({
+					status: "CREATED",
+				});
+				await expect(roll()).rejects.toThrow(/SFTP/);
+			} else {
+				await roll();
+			}
+			expect(create.mock.calls.map(([request]) => request.allowCreate)).toEqual(
+				[true, false],
+			);
+			expect(create.mock.calls[1]?.[0]).toEqual({
+				...create.mock.calls[0]?.[0],
+				allowCreate: false,
+			});
+			expect(recordedManifestIds(t)).toEqual(["bm-vod-hls"]);
+			expect(t.sdk.startHlsManifest).toHaveBeenCalledTimes(retired ? 0 : 1);
+			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
+		});
+
+		it("blocks start and subsequent creates if the recorded destination changes after create", async () => {
+			const t = stoppedChannel(finishedManifests());
+			vi.mocked(t.sdk.createDefaultHlsManifest).mockImplementationOnce(
+				async () => {
+					retireOrigin(t, "exact run");
+					return "bm-vod-hls";
+				},
+			);
+			await expect(t.actions.liveToVod(CHANNEL_ID, {})).rejects.toThrow(/SFTP/);
+			expect(t.sdk.startHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.createDefaultDashManifest).not.toHaveBeenCalled();
+			expect(recordedManifestIds(t)).toEqual(["bm-vod-hls"]);
+		});
+
+		it("finishes an accepted DASH start even if HLS still requires a new start", async () => {
+			const t = stoppedChannel(finishedManifests());
+			vi.mocked(t.sdk.startHlsManifest).mockRejectedValueOnce(
+				new Error("lost HLS response"),
+			);
+			vi.mocked(t.sdk.startDashManifest).mockRejectedValueOnce(
+				new Error("lost DASH response"),
+			);
+			await expect(t.actions.liveToVod(CHANNEL_ID, {})).rejects.toThrow(
+				/lost DASH response/,
+			);
+			retireOrigin(t, "plan");
+			vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({
+				status: "CREATED",
+			});
+			vi.mocked(t.sdk.getDashManifestStatus).mockResolvedValueOnce({
+				status: "RUNNING",
+			});
+			await expect(t.actions.liveToVod(CHANNEL_ID, {})).rejects.toThrow(/SFTP/);
+			expect(t.sdk.startHlsManifest).toHaveBeenCalledTimes(1);
+			expect(t.sdk.startDashManifest).toHaveBeenCalledTimes(1);
+			expect(normalizeLiveToVodRecord(t.row.liveToVod)).toMatchObject({
+				status: "PARTIAL",
+				errorCode: "L2V_RETIRED_OUTPUT",
+				manifests: [{ type: "DASH", manifestId: "bm-vod-dash" }],
+				families: [
+					{ type: "HLS", status: "ERROR", manifestId: "bm-vod-hls" },
+					{ type: "DASH", status: "FINISHED" },
+				],
+			});
+		});
+
+		it.each([
+			"CREATED",
+			"RUNNING",
+			"FINISHED",
+			"ERROR",
+		] as const)("only observes a saved manifest when the provider reports %s", async (status) => {
+			const t = stoppedChannel(finishedManifests());
+			vi.mocked(t.sdk.startHlsManifest).mockRejectedValueOnce(
+				new Error("lost response"),
+			);
+			await expect(
+				t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] }),
+			).rejects.toThrow(/lost response/);
+			retireOrigin(t, "step");
+			vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({ status });
+			const retry = t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
+			if (status === "RUNNING" || status === "FINISHED") {
+				await retry;
+				expect(t.row.liveToVod).toMatchObject({
+					status: "FINISHED",
+					manifests: [{ manifestId: "bm-vod-hls" }],
+				});
+			} else await expect(retry).rejects.toThrow(/SFTP/);
+			expect(t.sdk.getHlsManifestStatus).toHaveBeenCalledWith("bm-vod-hls");
+			expect(t.sdk.createDefaultHlsManifest).toHaveBeenCalledTimes(1);
+			expect(t.sdk.startHlsManifest).toHaveBeenCalledTimes(1);
+			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
+		});
+	});
+
 	it("refuses an Akamai MSL output — it has no path to write a VOD asset to", async () => {
 		//  / review-4 #7. MSL is addressed by streamId + eventName;
 		// there is no bucket and no path, so `${name}/vod` means nothing there.
@@ -9002,8 +9300,16 @@ describe("live-to-VOD", () => {
 		warn.mockRestore();
 	});
 
-	it("dispatches the live-to-vod action through the queue processor", async () => {
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("dispatches the live-to-vod action through the queue processor for %s", async (presetConfiguration) => {
 		const t = stoppedChannel(finishedManifests());
+		const plan = liveChannelPlanSchema.parse(t.row.plan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
+		t.row.plan = plan;
 		await expect(
 			t.process({
 				liveChannelId: CHANNEL_ID,
@@ -9018,6 +9324,9 @@ describe("live-to-VOD", () => {
 			action: "live-to-vod",
 			status: "VOD_MANIFESTS_GENERATED",
 		});
+		expect(t.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(t.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(t.sdk.startEncoding).not.toHaveBeenCalled();
 	});
 
 	it("refuses a queue delivery whose claimed new-format record normalized to invalid", async () => {
@@ -11416,6 +11725,159 @@ function cancelCurrentRun(h: ReturnType<typeof setup>) {
 	if (!run) throw new Error("Expected current fixture run");
 	run.cancelRequested = true;
 }
+
+describe("Live start recovery", () => {
+	function interruptedStart(retired = false) {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		if (retired) {
+			plan.outputs = [
+				{
+					key: "origin",
+					kind: "SFTP",
+					credentialId: "00000000-0000-4000-8000-000000000002",
+					name: "Historical output",
+				},
+			];
+		} else plan.start.encodingOption = "CHANNEL";
+		const stepLog = initStepLog(compileLiveChannel(plan));
+		for (const entry of stepLog) {
+			if (entry.kind === "START_LIVE_ENCODING") {
+				entry.status = "RUNNING";
+				entry.startedAt = "2026-06-11T23:59:00.000Z";
+				break;
+			}
+			entry.status = "DONE";
+			entry.resourceId =
+				entry.kind === "CREATE_INPUT_RTMP"
+					? "bm-rtmp-default"
+					: entry.kind === "CREATE_ENCODING"
+						? "bm-live-enc"
+						: `existing-${entry.step}`;
+		}
+		const h = setup({
+			plan,
+			stepLog,
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+			bitmovinAccountId: ACCOUNT_ID,
+		});
+		h.runRows.push({
+			id: LIVE_TO_VOD_RUN_ID,
+			seq: 1,
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+		});
+		return h;
+	}
+
+	it("checks the latest status before resending an interrupted 24/7 start", async () => {
+		const h = interruptedStart();
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "QUEUED" })
+			.mockResolvedValueOnce({ status: "ERROR" });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			/Live encoding can be started/,
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.row.status).toBe("ERROR");
+	});
+
+	it("blocks a new START even when the retired output already has a provider id", async () => {
+		const h = interruptedStart(true);
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "CREATED" })
+			.mockResolvedValueOnce({ status: "CREATED" });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			/SFTP output is no longer supported/,
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	it("can recover a running encoding with a retired output after reseeding START", async () => {
+		const h = interruptedStart(true);
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "START_LIVE_ENCODING",
+		);
+		if (!start) throw new Error("Missing START fixture");
+		start.status = "PENDING";
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID }),
+		).resolves.toMatchObject({
+			status: "RUNNING",
+		});
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	function useRetiredPreset(h: ReturnType<typeof setup>) {
+		const plan = liveChannelPlanSchema.parse(h.row.plan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = "LIVE_VERYHIGH_QUALITY";
+		expect(liveChannelPlanSchema.safeParse(plan).success).toBe(false);
+		h.row.plan = plan;
+	}
+
+	it("can observe a running legacy preset and reset its DVR without a fresh start", async () => {
+		const h = interruptedStart();
+		useRetiredPreset(h);
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID }),
+		).resolves.toMatchObject({
+			status: "RUNNING",
+		});
+		await h.process({
+			liveChannelId: CHANNEL_ID,
+			action: "reset-timeshift",
+			params: { residualPeriodInSeconds: 600 },
+		});
+		expect(h.sdk.resetLiveManifestTimeshift).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			{ residualPeriodInSeconds: 600 },
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	it("never dispatches a retired preset when the provider still reports CREATED", async () => {
+		const h = interruptedStart();
+		useRetiredPreset(h);
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "CREATED" })
+			.mockResolvedValueOnce({ status: "CREATED" });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			/Live video preset or slice count/,
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	it("cancels an interrupted START with a retired video preset and SFTP output", async () => {
+		const h = interruptedStart(true);
+		useRetiredPreset(h);
+		h.row.status = "STOPPING";
+		Object.assign(requiredFixtureRun(h), {
+			status: "STOPPING",
+			cancelRequested: true,
+		});
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "RUNNING" })
+			.mockResolvedValue({ status: "FINISHED" });
+		await expect(
+			h.process({
+				liveChannelId: CHANNEL_ID,
+				params: { cancelRunId: LIVE_TO_VOD_RUN_ID },
+			}),
+		).resolves.toMatchObject({ status: "STOPPED" });
+		expect(h.sdk.stopLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+});
 
 describe("Live fallback admission for queued work", () => {
 	function restarting() {

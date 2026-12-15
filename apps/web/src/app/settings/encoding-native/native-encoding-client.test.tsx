@@ -52,6 +52,13 @@ beforeEach(() => {
 				height: 1080,
 				bitrateBps: 1800000,
 				frameRate: 29.97,
+				...(params.get("protocol") === "h264"
+					? { slices: 135, presetConfiguration: "VOD_STANDARD" }
+					: {
+							accessUnitDelimiter: true,
+							bPyramid: false,
+							encodingMode: "SINGLE_PASS",
+						}),
 			};
 			return params.has("id")
 				? { item }
@@ -257,6 +264,22 @@ describe("NativeEncodingClient", () => {
 		expect(await screen.findByText("1920 × 1080")).toBeInTheDocument();
 		expect(screen.getByText("1.8 Mbps")).toBeInTheDocument();
 		expect(screen.getByText("29.97 fps")).toBeInTheDocument();
+		expect(screen.getByText("VOD_STANDARD")).toBeInTheDocument();
+		expect(screen.getByText("135")).toBeInTheDocument();
+		fireEvent.change(screen.getByRole("combobox", { name: "Type" }), {
+			target: { value: "h265" },
+		});
+		fireEvent.click(
+			await screen.findByRole("button", { name: /Main encoder/ }),
+		);
+		expect(await screen.findByText("SINGLE_PASS")).toBeInTheDocument();
+		expect(screen.queryByText("135")).toBeNull();
+		expect(
+			screen.getByText("Access unit delimiter (AUD)").nextElementSibling,
+		).toHaveTextContent("On");
+		expect(
+			screen.getByText("B-frame pyramid").nextElementSibling,
+		).toHaveTextContent("Off");
 		fireEvent.change(resource, { target: { value: "filters" } });
 		expect(screen.getByRole("combobox", { name: "Type" })).toHaveValue("");
 		expect(

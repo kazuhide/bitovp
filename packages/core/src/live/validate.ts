@@ -7,7 +7,9 @@ import {
 	muxingStreamKeys,
 	supportsSingleTrackMuxingConditionMode,
 } from "../plan/muxing-streams";
+import { checkNielsenAudio } from "../plan/nielsen";
 import { outputStorageKeys } from "../plan/output-files";
+import { checkRetiredEncodingOptions } from "../plan/retired-options";
 import { AUDIO_CODECS } from "../plan/schema";
 import { checkStreamConditions } from "../plan/stream-condition-validation";
 import type { PlanIssue, PlanValidationOptions } from "../plan/validate";
@@ -267,6 +269,8 @@ export function validateLiveChannel(
 ): PlanIssue[] {
 	if (isAisaManagedLivePlan(plan)) return validateAisaManagedLivePlan(plan);
 	const issues: PlanIssue[] = [
+		...checkRetiredEncodingOptions(plan),
+		...checkNielsenAudio(plan),
 		...moqOutputIssues(plan, options),
 		...liveManifestPathIssues(plan),
 		...liveDvbIssues(plan),

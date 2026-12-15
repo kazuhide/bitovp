@@ -16,6 +16,7 @@ import {
 	heartbeatWindowContains,
 } from "./heartbeat-correlation";
 import { SectionHelp } from "./section-card";
+import { UploadOutliers } from "./upload-outliers";
 
 const RECEIPTS_API = "/api/live-channels/[id]/runs/[runId]/heartbeat-receipts";
 const ended = (status: string | undefined) =>
@@ -200,6 +201,7 @@ export function PushHeartbeatLog({
 										<td className="px-2 py-1.5">
 											{row.value.output?.segments?.totalProcessingStatsMs
 												?.mean ?? "—"}
+											<UploadOutliers uploads={row.uploadOutliers} />
 										</td>
 										<td className="px-2 py-1.5">
 											<details

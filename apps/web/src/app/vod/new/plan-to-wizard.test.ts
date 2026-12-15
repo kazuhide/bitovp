@@ -55,6 +55,15 @@ const coreFixturesDir = join(
 	"../../../../../../packages/core/src/plan/__fixtures__",
 );
 
+function historicalJitPlan(): Record<string, unknown> {
+	return JSON.parse(
+		readFileSync(
+			join(coreFixturesDir, "dash-hls-sftp-output-just-in-time.plan.json"),
+			"utf8",
+		),
+	);
+}
+
 describe("mixed-codec ladder round-trip", () => {
 	it("mixed-codec-dash-hls rebuilds through the wizard exactly", () => {
 		const raw = JSON.parse(
@@ -74,7 +83,7 @@ describe("mixed-codec ladder round-trip", () => {
 describe("fixed WebM ladder round-trip", () => {
 	it("vp9-webm-fixed-dash rebuilds through the wizard exactly", () => {
 		/*
-		 * The fixture is synthetic (no encoding examples), so the 56-preset loop
+		 * The fixture is synthetic (no encoding examples), so the 54-preset loop
 		 * above never sees it. It gets its own round-trip because the claim it
 		 * backs is a UI one: "reproducible via the wizard" is the acceptance
 		 * bar, and a WebM leg selected for DASH was exactly the thing the
@@ -103,7 +112,7 @@ describe("fixed WebM ladder round-trip", () => {
  * dropped and re-emitted as something else.
  *
  * The two halves of the widening are NOT equally covered, measured by reverting
- * each: pass `audios: []` to the importer's derivation and the whole 56-preset
+ * each: pass `audios: []` to the importer's derivation and the whole 54-preset
  * round-trip stays green (the three audio-only fixtures spell V6, V8, V8, and
  * each round-trips under either derivation — the discriminating spelling, V4
  * where the new default is V6, appears in none of them), so the audio
@@ -212,13 +221,29 @@ describe("HLS default version lockstep — audio legs (2026-08-29 re-audit HIGH-
 });
 
 describe("plan-to-wizard coverage", () => {
+	it("opens a retired VOD preset for editing and requires replacement before submission", () => {
+		const plan = encodingPlanSchema.parse(
+			presetPlan("fixed-bitrate-hls-on-aws"),
+		);
+		const video = plan.renditions.find((r) => r.codec === "H264");
+		if (!video) throw new Error("Missing H.264 fixture");
+		Object.assign(video, { presetConfiguration: "VOD_HIGH_SPEED" });
+		const copy = tryImportPresetIntoWizard(plan);
+		if (!copy.ok) throw new Error(copy.reasonKey);
+		expect(copy.state.videos[0]?.h264?.presetConfiguration).toBe(
+			"VOD_HIGH_SPEED",
+		);
+		expect(encodingPlanSchema.safeParse(buildPlan(copy.state)).success).toBe(
+			false,
+		);
+	});
 	it("maps EVERY sample preset into the form (zero fall-back)", () => {
 		// Waves 1-4 complete: every encoding examples scenario opens in the wizard.
 		const fellBack = SAMPLE_PRESETS.filter(
 			(preset) => !tryImportPresetIntoWizard(presetPlan(preset.name)).ok,
 		).map((preset) => preset.name);
 		expect(fellBack).toEqual([]);
-		expect(SAMPLE_PRESETS.length).toBe(56);
+		expect(SAMPLE_PRESETS.length).toBe(54);
 	});
 
 	it("every preset rebuilds the fixture byte-for-byte", () => {
@@ -238,7 +263,7 @@ describe("plan-to-wizard coverage", () => {
 			expect(rebuilt, `${preset.name} did not round-trip`).toEqual(original);
 			expect(plansDeepEqual(rebuilt, original)).toBe(true);
 		}
-		// Non-vacuous: all 56 map and round-trip.
+		// Non-vacuous: all 54 map and round-trip.
 		expect(rebuiltCount).toBe(SAMPLE_PRESETS.length);
 	});
 
@@ -285,7 +310,7 @@ describe("labels / infrastructure / start tweaks / preview placement round-trip"
 	// manifests) — the same shape as the infra-ops golden: labels +
 	// infrastructure + tweaks/VFR + HLS VOD_AND_PREVIEW + DASH PREVIEW.
 	const infraPlan = (): Record<string, unknown> => {
-		const base = presetPlan("dash-hls-sftp-output-just-in-time");
+		const base = historicalJitPlan();
 		const bitmovin = base.bitmovin as Record<string, unknown>;
 		const generation = base.generation as Record<string, unknown>;
 		const manifests = base.manifests as Record<string, unknown>[];
@@ -365,7 +390,7 @@ describe("labels / infrastructure / start tweaks / preview placement round-trip"
 		// normalises rather than seeding an off-list select value. The rebuilt
 		// plan therefore DIFFERS from the verbatim raw — which is exactly what
 		// sends such an import down the imported-plan path, bytes preserved.
-		const base = presetPlan("dash-hls-sftp-output-just-in-time");
+		const base = historicalJitPlan();
 		const manifests = base.manifests as Record<string, unknown>[];
 		const raw = {
 			...base,
@@ -381,9 +406,7 @@ describe("labels / infrastructure / start tweaks / preview placement round-trip"
 	});
 
 	it("leaves the new state fields undefined when the plan carries none", () => {
-		const state = planToWizardState(
-			presetPlan("dash-hls-sftp-output-just-in-time"),
-		);
+		const state = planToWizardState(historicalJitPlan());
 		expect(state.labels).toBeUndefined();
 		expect(state.infrastructure).toBeUndefined();
 		expect(state.startOptions).toBeUndefined();

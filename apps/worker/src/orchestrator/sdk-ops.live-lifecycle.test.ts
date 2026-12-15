@@ -100,6 +100,17 @@ describe("owned Live lifecycle operations through the installed SDK", () => {
 			},
 		},
 		{
+			name: "UTC cut with HLS sequence restart",
+			parameters: {
+				cutoffDateTime: "2026-12-15T12:34:56Z",
+				resetMediaSequence: true,
+			},
+			body: {
+				cutoffDateTime: "2026-12-15T12:34:56.000Z",
+				resetMediaSequence: true,
+			},
+		},
+		{
 			name: "selected manifests with archive shift off",
 			parameters: {
 				manifestIds: ["hls-1", "dash-1"],
@@ -144,11 +155,23 @@ describe("owned Live lifecycle operations through the installed SDK", () => {
 
 	it("reads the scoped current Live heartbeat through the installed SDK", async () => {
 		const timestamp = "2026-11-18T01:02:03.000Z";
+		const output = {
+			segments: {
+				uploadOutliers: ["a", "b"].map((dir) => ({
+					segmentNumber: 23,
+					encodingReferenceMuxingId: encodingId,
+					durationMs: 1250,
+					uploadStartTime: timestamp,
+					segmentOutputPath: dir + "/seg_23.m4s",
+				})),
+			},
+		};
 		const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
 			async () =>
 				providerResult({
 					timestamp,
 					ingest: { status: "CONNECTED", droppedPacketsVideo: 0 },
+					output,
 					events: [],
 				}),
 		);
@@ -158,6 +181,7 @@ describe("owned Live lifecycle operations through the installed SDK", () => {
 		expect(await sdk.getLiveHeartbeat(encodingId)).toMatchObject({
 			timestamp,
 			ingest: { status: "CONNECTED", droppedPacketsVideo: 0 },
+			output,
 			events: [],
 		});
 		expect(send).toHaveBeenCalledOnce();

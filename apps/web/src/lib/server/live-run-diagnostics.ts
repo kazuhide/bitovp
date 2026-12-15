@@ -184,6 +184,7 @@ async function handleDiagnostics(
 				OR: [
 					{ path: `/encoding/encodings/${encodingId}/live/start` },
 					{ path: `/encoding/encodings/${encodingId}/live/hd/start` },
+					{ path: `/encoding/encodings/${encodingId}/live/channel/start` },
 					{
 						path: "/encoding/encodings",
 						response: { path: ["id"], equals: encodingId },
@@ -254,7 +255,9 @@ async function handleDiagnostics(
 					? `/encoding/encodings/${encodingId}/status`
 					: query.kind === "hd-start"
 						? `/encoding/encodings/${encodingId}/live/hd/start`
-						: `${basePath}${query.kind === "summary" ? "" : `/${query.kind}`}${query.srtInputId ? `/${query.srtInputId}` : ""}`;
+						: query.kind === "channel-start"
+							? `/encoding/encodings/${encodingId}/live/channel/start`
+							: `${basePath}${query.kind === "summary" ? "" : `/${query.kind}`}${query.srtInputId ? `/${query.srtInputId}` : ""}`;
 		const started = Date.now();
 		try {
 			const stats = api.encoding.statistics.encodings.liveStatistics;
@@ -297,11 +300,17 @@ async function handleDiagnostics(
 							}
 						: safe,
 				};
-			} else if (query.kind === "hd-start") {
+			} else if (query.kind === "hd-start" || query.kind === "channel-start") {
 				result = {
 					...envelope,
 					data: diagnosticsHdStartSchema.parse(
-						await api.encoding.encodings.live.hd.getStartRequest(encodingId),
+						query.kind === "channel-start"
+							? await api.encoding.encodings.live.channel.getStartRequest(
+									encodingId,
+								)
+							: await api.encoding.encodings.live.hd.getStartRequest(
+									encodingId,
+								),
 					),
 				};
 			} else if (query.kind === "summary") {

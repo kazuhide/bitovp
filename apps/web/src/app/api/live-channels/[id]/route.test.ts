@@ -250,6 +250,43 @@ describe("GET /api/live-channels/[id]", () => {
 		expect(getLiveChannelQueue).not.toHaveBeenCalled();
 	});
 
+	it("keeps slow upload details in the operator log and out of both public heartbeat snapshots", async () => {
+		const uploadOutliers = [
+			{ segmentOutputPath: "private/sub/part-1.m4s", durationMs: 100 },
+		];
+		const lastHeartbeat = {
+			raw: {
+				ingest: { status: "CONNECTED" },
+				output: {
+					segments: { uploadOutliers, totalProcessingStatsMs: { mean: 3 } },
+				},
+			},
+		};
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			status: "RUNNING",
+			plan: {},
+			lastHeartbeat,
+			runs: [{ id: "run-1", seq: 1, status: "RUNNING", lastHeartbeat }],
+		});
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		for (const snapshot of [
+			body.lastHeartbeat,
+			body.currentRun.lastHeartbeat,
+		]) {
+			expect(snapshot.raw.ingest.status).toBe("CONNECTED");
+			expect(snapshot.raw.output.segments).toEqual({
+				totalProcessingStatsMs: { mean: 3 },
+			});
+		}
+		expect(JSON.stringify(body)).not.toContain("private/sub/");
+		expect(lastHeartbeat.raw.output.segments.uploadOutliers).toBe(
+			uploadOutliers,
+		);
+	});
+
 	it("adds run-bound Push reception without rewriting the poll observation", async () => {
 		const encodingId = "525a5c3b-7116-448e-ad00-4830a509b709";
 		const run = {
@@ -1300,7 +1337,10 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 		);
 	});
 
-	it("updates a running channel's viewing URLs without touching the encoder plan, and rejects stale edits", async () => {
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("updates a running %s channel's viewing URLs without touching the encoder plan, and rejects stale edits", async (presetConfiguration) => {
 		const plan = JSON.parse(
 			readFileSync(
 				join(
@@ -1310,6 +1350,14 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 				"utf8",
 			),
 		);
+		plan.renditions[0].presetConfiguration = presetConfiguration;
+		const next =
+			presetConfiguration === "LIVE_STANDARD"
+				? {}
+				: {
+						hls: "https://view.example.com/updated.m3u8",
+						dash: "https://view.example.com/updated.mpd",
+					};
 		const originPlayback = { hls: "https://view.example.com/master.m3u8" };
 		const row = {
 			id: CHANNEL_ID,
@@ -1322,16 +1370,16 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 		lockedChannel.mockResolvedValue(row);
 		const edit = (previousOriginPlayback: Record<string, string>) =>
 			PATCH(
-				patchReq({ originPlayback: {}, previousOriginPlayback }),
+				patchReq({ originPlayback: next, previousOriginPlayback }),
 				ctx(CHANNEL_ID),
 			);
 		expect((await edit({})).status).toBe(409);
 		expect(update).not.toHaveBeenCalled();
-		update.mockResolvedValueOnce({ id: CHANNEL_ID, originPlayback: {} });
+		update.mockResolvedValueOnce({ id: CHANNEL_ID, originPlayback: next });
 		expect((await edit(originPlayback)).status).toBe(200);
 		expect(update).toHaveBeenCalledWith({
 			where: { id: CHANNEL_ID },
-			data: { originPlayback: {} },
+			data: { originPlayback: next },
 			select: { id: true, originPlayback: true },
 		});
 		expect(JSON.stringify(auditCreate.mock.calls)).not.toContain(

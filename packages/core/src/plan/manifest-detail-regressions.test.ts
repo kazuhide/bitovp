@@ -313,7 +313,11 @@ describe("manifest reference validation", () => {
 				}),
 			);
 		} else {
-			expect(issues).toEqual([]);
+			expect(issues).toEqual(
+				kind === "SFTP"
+					? [expect.objectContaining({ code: "PLAN_RETIRED_OUTPUT" })]
+					: [],
+			);
 		}
 	});
 	it("keeps the invalid master path diagnostic when SFTP would drop a component", () => {
@@ -369,9 +373,12 @@ describe("manifest reference validation", () => {
 				},
 			];
 		}
-		expect(errors(encodingPlanSchema.parse(plan))).toEqual(
-			collision ? [alternatePlaylistCollision] : [],
-		);
+		expect(errors(encodingPlanSchema.parse(plan))).toEqual([
+			...(kind === "SFTP"
+				? [expect.objectContaining({ code: "PLAN_RETIRED_OUTPUT" })]
+				: []),
+			...(collision ? [alternatePlaylistCollision] : []),
+		]);
 	});
 	it("compiles per-media encryption paths and rejects physically unreachable encrypted outputs", () => {
 		const plan = base();

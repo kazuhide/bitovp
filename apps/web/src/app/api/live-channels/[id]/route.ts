@@ -1,6 +1,6 @@
 import {
 	effectiveLivePlanForRun,
-	liveChannelPlanSchema,
+	historicalLiveChannelPlanSchema,
 	liveOriginManifestLinks,
 	liveOriginPlaybackSchema,
 	liveRunWindow,
@@ -708,7 +708,7 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 			if ("originPlayback" in parsed.data) {
 				const refused = rejectAisaGraphMutation(existing, ctx.tenant);
 				if (refused) return refused;
-				const plan = liveChannelPlanSchema.safeParse(existing.plan);
+				const plan = historicalLiveChannelPlanSchema.safeParse(existing.plan);
 				if (
 					!plan.success ||
 					plan.data.outputs.some((output) => output.kind === "MOQ")

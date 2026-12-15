@@ -93,6 +93,14 @@ export async function executeLiveStep(
 
 		case "START_LIVE_ENCODING": {
 			const encodingId = refId(op, ctx, "encodingId");
+			const { encodingOption } = p;
+			if (
+				encodingOption !== undefined &&
+				encodingOption !== "HD" &&
+				encodingOption !== "CUSTOM" &&
+				encodingOption !== "CHANNEL"
+			)
+				throw new Error("The Live start service has not been resolved");
 			// Same crash-window contract as VOD starts: re-starting an
 			// already-started live encoding 400s forever and wedges the
 			// channel. FINISHED counts as started too — it means the channel
@@ -175,9 +183,7 @@ export async function executeLiveStep(
 				if (ctx.shouldCancel && (await ctx.shouldCancel()))
 					throw new CancelRequested(op.step, true);
 				await ctx.sdk.startLiveEncoding(encodingId, {
-					...(p.encodingOption !== undefined
-						? { encodingOption: p.encodingOption as "HD" | "CUSTOM" }
-						: {}),
+					...(encodingOption !== undefined ? { encodingOption } : {}),
 					streamKey: str(p.streamKey),
 					hlsManifests: zipLiveManifests(
 						op,

@@ -848,6 +848,25 @@ describe("planToLiveWizardState inverse — branches beyond the goldens", () => 
 		);
 	});
 
+	it("preserves opt-in Nielsen tagging when editing an existing channel", () => {
+		const nielsen = {
+			pcmToId3TaggingEnabled: true,
+			distributorId: "station.example",
+		};
+		const plan = liveChannelPlanSchema.parse({
+			...loadFixture("live-rtmp-simple"),
+			nielsen,
+		});
+		const state = planToLiveWizardState(plan);
+		expect(state.nielsen).toEqual(nielsen);
+		expect(liveChannelPlanSchema.parse(buildLiveChannelPlan(state))).toEqual(
+			plan,
+		);
+		expect(
+			buildLiveChannelPlan({ ...state, nielsen: undefined }),
+		).not.toHaveProperty("nielsen");
+	});
+
 	it("SCTE-35 ad markers on (C14) round-trips and emits adMarkers.scte35", () => {
 		const state = baseState({
 			name: "scte35",

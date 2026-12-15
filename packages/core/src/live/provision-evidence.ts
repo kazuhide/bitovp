@@ -255,6 +255,12 @@ export function restoreLiveProvisionEvidence(
 		if ((saved.attempt ?? 0) < (target.attempt ?? 0)) continue;
 		if (
 			(saved.attempt ?? 0) > (target.attempt ?? 0) ||
+			// Only a matching 24/7 opt-in may adopt a paid channel start.
+			// Cancellation still needs the receipt even for a damaged plan.
+			(restoreCompletedGraph &&
+				saved.kind === "START_LIVE_ENCODING" &&
+				(saved.payload.encodingOption === "CHANNEL") !==
+					(target.payload.encodingOption === "CHANNEL")) ||
 			(target.resourceId &&
 				saved.resourceId &&
 				target.resourceId !== saved.resourceId) ||

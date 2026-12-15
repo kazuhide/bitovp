@@ -14,6 +14,7 @@ import {
 	muxingStreamConditionFields,
 	muxingStreamKeys,
 } from "../plan/muxing-streams";
+import { hasDecodedAudio, nielsenOperation } from "../plan/nielsen";
 import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
 import { implicitDashAudioTracks } from "../plan/track-metadata";
@@ -23,6 +24,7 @@ import {
 	compileDvbManifest,
 	compileDvbStreams,
 	liveDvbBurnInIssues,
+	liveDvbIssues,
 } from "./dvb-subtitles";
 import { resolveLiveEncodingOption } from "./encoding-option";
 import { compileLiveManifestDetails } from "./manifest-details";
@@ -739,6 +741,8 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 		throw new Error(
 			"This plan requires the dedicated AISA Live managed execution path",
 		);
+	const dvbIssue = liveDvbIssues(plan).find((issue) => issue.level === "error");
+	if (dvbIssue) throw new Error(dvbIssue.message);
 	const dvbBurnInIssue = liveDvbBurnInIssues(plan)[0];
 	if (dvbBurnInIssue) throw new Error(dvbBurnInIssue.message);
 	const fallbackIssue = liveFallbackRegionIssues(plan)[0];
@@ -835,6 +839,9 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 					name: output.name,
 					credentialId: output.credentialId,
 					scte35Passthrough: output.scte35Passthrough,
+					...(output.id3Passthrough !== undefined && {
+						id3Passthrough: output.id3Passthrough,
+					}),
 				},
 				refs: {},
 			});
@@ -906,6 +913,9 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 		},
 		refs: {},
 	});
+
+	if (plan.nielsen && plan.renditions.some((r) => hasDecodedAudio(r.codec)))
+		ops.push(nielsenOperation(ENCODING_STEP, plan.nielsen));
 
 	// 3. Per rendition: codec config → stream → its muxings (VOD order).
 	//    Live streams reference the live input DIRECTLY on their StreamInput

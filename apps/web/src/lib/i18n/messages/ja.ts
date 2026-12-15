@@ -4501,8 +4501,10 @@ export const ja = {
 		retiredAudioChecks: "音声に関連する診断（{n}件）",
 		retiredTrack: "この音声コーデックでは Live 配信を開始できません。",
 		retiredMuxing: "この出力形式には指定の音声を格納できません。",
+		retiredContainer:
+			"Dolby Digital または Dolby Digital Plus には fMP4 を指定してください。{kind} を維持する場合は AAC を選択できます。",
 		retiredManifest:
-			"この出力は再生用マニフェストから参照されていません。音声の変更後も残る場合はマニフェストの設定を確認してください。",
+			"この出力は再生用マニフェストから参照されていません。マニフェストの形式と映像・音声の出力指定を確認してください。",
 		retiredAudioEdit:
 			"音声の codec は AC3 なら DD（Dolby Digital）、EAC3 なら DDPLUS（Dolby Digital Plus）に変更します。音声の cutoffFrequency があれば削除し、channelLayout を確認してから「プランを読み込む」を選んでください。",
 		retiredOutput:

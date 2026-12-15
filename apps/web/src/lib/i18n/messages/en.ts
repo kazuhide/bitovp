@@ -4540,8 +4540,10 @@ export const en = {
 		retiredAudioChecks: "Related audio diagnostics ({n})",
 		retiredTrack: "Live cannot start with this audio codec.",
 		retiredMuxing: "The selected output format cannot carry this audio track.",
+		retiredContainer:
+			"For Dolby Digital or Dolby Digital Plus, choose fMP4. To keep {kind}, you can use AAC instead.",
 		retiredManifest:
-			"This output is not referenced by a playable manifest. If this warning remains after you change the audio, check the manifest settings.",
+			"This output is not referenced by a playable manifest. Check the manifest format and the video and audio muxing selections.",
 		retiredAudioEdit:
 			"Change the audio codec from AC3 to DD (Dolby Digital) or EAC3 to DDPLUS (Dolby Digital Plus). Remove cutoffFrequency from those tracks if present, review channelLayout, then select Load plan.",
 		retiredOutput:

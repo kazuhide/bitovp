@@ -227,12 +227,15 @@ function retiredAudioDiagnostics(
 			.map((i) => i.path),
 	);
 	if (!retired.size) return { visible: issues, related: [] };
-	const streams = new Set(
-		plan.renditions
-			.filter((_, index) => retired.has(`renditions[${index}].codec`))
-			.map((r) => r.key),
-	);
-	const streamPaths = new Set<string>();
+	// A repeated key cannot identify the codec of a muxed stream unambiguously.
+	const seen = new Set<string>();
+	const streams = new Set<string>();
+	for (const [index, { key }] of plan.renditions.entries()) {
+		if (seen.has(key)) streams.delete(key);
+		else if (retired.has(`renditions[${index}].codec`)) streams.add(key);
+		seen.add(key);
+	}
+	const streamPaths = new Map<string, string>();
 	const muxingPaths = new Set<string>();
 	for (const [index, muxing] of plan.muxings.entries()) {
 		const path = `muxings[${index}]`;
@@ -240,33 +243,40 @@ function retiredAudioDiagnostics(
 			"additionalStreamKeys" in muxing
 				? muxing.additionalStreamKeys
 				: undefined;
-		if (streams.has(muxing.streamKey)) {
-			streamPaths.add(`${path}.streamKey`);
+		for (const [at, key] of [muxing.streamKey, ...(extras ?? [])].entries()) {
+			if (!streams.has(key)) continue;
+			const field = at === 0 ? "streamKey" : `additionalStreamKeys[${at - 1}]`;
+			streamPaths.set(`${path}.${field}`, muxing.kind);
 			muxingPaths.add(path);
-		}
-		for (const [at, key] of (extras ?? []).entries()) {
-			if (streams.has(key)) {
-				streamPaths.add(`${path}.additionalStreamKeys[${at}]`);
-				muxingPaths.add(path);
-			}
 		}
 	}
 	const visible: PlanIssue[] = [];
 	const related: PlanIssue[] = [];
 	for (const issue of issues) {
 		const { code, path } = issue;
-		let message: string | undefined;
 		if (
 			retired.has(path) &&
 			(code === "PLAN_RETIRED_AUDIO_CODEC" || code === "LIVE_CODEC_UNSUPPORTED")
-		)
-			message = t("live.retiredTrack");
-		if (code === "LIVE_MUXING_CODEC_MISMATCH" && streamPaths.has(path))
-			message = t("live.retiredMuxing");
-		if (code === "LIVE_MUXING_UNREFERENCED" && muxingPaths.has(path))
-			message = t("live.retiredManifest");
-		if (message) related.push({ ...issue, message });
-		else visible.push(issue);
+		) {
+			related.push({ ...issue, message: t("live.retiredTrack") });
+			continue;
+		}
+		// Only fMP4 can carry the recommended DD / DDPLUS replacement.
+		// A manifest or container problem may still block the corrected track.
+		if (code === "LIVE_MUXING_CODEC_MISMATCH" && streamPaths.has(path)) {
+			if (streamPaths.get(path) === "FMP4")
+				related.push({ ...issue, message: t("live.retiredMuxing") });
+			else
+				visible.push({
+					...issue,
+					message: `${path} — ${t("live.retiredContainer", { kind: streamPaths.get(path) ?? "" })}`,
+				});
+		} else if (code === "LIVE_MUXING_UNREFERENCED" && muxingPaths.has(path)) {
+			visible.push({
+				...issue,
+				message: `${path} — ${t("live.retiredManifest")}`,
+			});
+		} else visible.push(issue);
 	}
 	return { visible, related };
 }

@@ -183,7 +183,7 @@ describe("catalogue parity", () => {
 		// SDK 1.292.0 includes DVR, Live channel and Nielsen guidance.
 		// Includes the File QC review and recovery labels.
 		// DVR confirmation and validation guidance for retired options, subtitles and watch rules.
-		pinWithDriftAid(long.length, 1965, "long");
+		pinWithDriftAid(long.length, 1966, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

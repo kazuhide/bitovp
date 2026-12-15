@@ -282,13 +282,108 @@ it.each([
 	expect(
 		screen.queryByText(/is not live-encodable|is selected by no playable/),
 	).toBeNull();
+	expect(screen.getByText(remedy)).toBeVisible();
+	expect(disclosure.closest("details")).not.toHaveTextContent(
+		"LIVE_MUXING_UNREFERENCED",
+	);
 	await userEvent.click(disclosure);
 	expect(disclosure.closest("details")).toHaveAttribute("open");
-	expect(screen.getByText(remedy)).toBeVisible();
 	expect(disclosure.closest("details")).toHaveTextContent(
 		"LIVE_MUXING_CODEC_MISMATCH",
 	);
 	expect(disclosure.closest("details")).not.toHaveTextContent(
 		"Independent video issue",
 	);
+});
+
+it("keeps an unreferenced TS video visible while its additional audio is retired", () => {
+	const raw = buildLiveChannelPlan(completeState);
+	const video = raw.muxings.find((m) => m.kind === "FMP4");
+	const audio = raw.renditions.find((r) => r.codec === "AAC");
+	if (!video?.destination || !audio) throw Error("missing fixture streams");
+	raw.liveManifests = raw.liveManifests.filter((m) => m.kind === "DASH");
+	const tsPath = `muxings[${raw.muxings.length}]`;
+	raw.muxings.push({
+		kind: "TS",
+		key: "additional-ts",
+		streamKey: video.streamKey,
+		additionalStreamKeys: [audio.key],
+		segmentNaming: "segment_%number%.ts",
+		segmentLength: 2,
+		destination: {
+			outputKey: video.destination.outputKey,
+			path: "output/live-rtmp-simple/extra-ts",
+		},
+	});
+	for (const codec of ["AAC", "AC3"]) {
+		Object.assign(audio, { codec });
+		const evaluation = evaluateLivePlanDocument(raw);
+		if (!evaluation.ok) throw Error(evaluation.zodMessage);
+		expect(evaluation.issues).toContainEqual(
+			expect.objectContaining({
+				code: "LIVE_MUXING_UNREFERENCED",
+				path: tsPath,
+				level: "error",
+			}),
+		);
+		if (codec === "AAC") continue;
+		renderL(<LivePlanPreview evaluation={evaluation} />, "ja");
+		const disclosure = screen
+			.getByText(/音声に関連する診断/)
+			.closest("details");
+		expect(disclosure).not.toHaveAttribute("open");
+		expect(disclosure).not.toHaveTextContent(tsPath);
+		const visible = screen
+			.getAllByRole("alert")
+			.find(
+				(a) =>
+					a.textContent?.includes("LIVE_MUXING_UNREFERENCED") &&
+					a.textContent.includes(tsPath),
+			);
+		expect(visible).toBeVisible();
+		expect(visible).toHaveTextContent("マニフェスト");
+		expect(
+			screen.getByText(
+				/LIVE_MUXING_CODEC_MISMATCH.*additionalStreamKeys.*fMP4.*AAC/,
+			),
+		).toBeVisible();
+	}
+});
+
+it("leaves a video codec error visible when an earlier retired track shares its key", () => {
+	const raw = buildLiveChannelPlan(completeState);
+	const audio = raw.renditions.find((r) => r.codec === "AAC");
+	const video = raw.renditions.find((r) => r.codec === "H264");
+	const mux = raw.muxings.find((m) => m.kind === "FMP4");
+	if (!audio || !video || !mux?.destination)
+		throw Error("missing fixture streams");
+	Object.assign(audio, { codec: "AC3" });
+	raw.renditions.push({
+		key: audio.key,
+		codec: "H265",
+		ingestKey: video.ingestKey,
+		height: 480,
+		bitrate: 800000,
+	});
+	raw.muxings.push({
+		kind: "TS",
+		key: "ambiguous-ts",
+		streamKey: audio.key,
+		segmentNaming: "segment_%number%.ts",
+		segmentLength: 2,
+		destination: {
+			outputKey: mux.destination.outputKey,
+			path: "output/live-rtmp-simple/ambiguous-ts",
+		},
+	});
+	const evaluation = evaluateLivePlanDocument(raw);
+	if (!evaluation.ok) throw Error(evaluation.zodMessage);
+	const original = evaluation.issues.find(
+		(issue) =>
+			issue.code === "LIVE_MUXING_CODEC_MISMATCH" &&
+			issue.message.includes("H265 rendition"),
+	);
+	if (!original) throw Error("missing video codec mismatch");
+	renderL(<LivePlanPreview evaluation={evaluation} />);
+	expect(screen.getByText(original.message, { exact: false })).toBeVisible();
 });

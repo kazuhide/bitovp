@@ -18,8 +18,8 @@ const clipCounts = {
 			`${count} clip ${count === 1 ? "draft" : "drafts"}`,
 		unavailable: "Export count unavailable",
 		analyzed: "Analyzed",
-		boxes: "Boxes · confirm framing in preview",
-		fileRequired: "Boxes need a matching MP4 or WebM",
+		boxes: "Subject boxes",
+		fileRequired: "Boxes require MP4 or WebM",
 		noBoxes: "No rectangle data",
 	},
 	ja: {
@@ -27,8 +27,8 @@ const clipCounts = {
 		drafts: (count: number) => `クリップ案 ${count}件`,
 		unavailable: "書き出し件数を取得できません",
 		analyzed: "解析済み",
-		boxes: "矩形あり・再生時に画角を確認",
-		fileRequired: "矩形表示には同じ画角の MP4 / WebM が必要",
+		boxes: "被写体の矩形あり",
+		fileRequired: "矩形表示には MP4 / WebM が必要",
 		noBoxes: "矩形データなし",
 	},
 };

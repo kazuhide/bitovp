@@ -1,4 +1,4 @@
-import { suggestShotFraming } from "../content-editing/framing";
+import { projectSubjectBoxCrop } from "../content-editing/framing";
 import type { NormalizedCropRect } from "../content-editing/schema";
 import {
 	aisaBoxRect,
@@ -111,23 +111,35 @@ export function suggestAisaFrameCrop(
 	aspect: AisaFramingAspect,
 	coordinateSpaceVerified: boolean,
 ) {
+	if (coordinateSpaceVerified !== true)
+		return {
+			subjects: aisaBoxRect(candidate.box),
+			crop: null,
+			openRegion: null,
+		};
+	return projectAisaSampleCrop(candidate, geometry, aspect);
+}
+
+/** Illustrate the AISA sample at a given aspect without attesting source alignment. */
+export function projectAisaSampleCrop(
+	candidate: AisaFrameCandidate,
+	geometry: AisaPreviewGeometry,
+	aspect: AisaFramingAspect,
+) {
 	const [targetWidth, targetHeight] = ASPECTS[aspect];
-	const result = suggestShotFraming({
-		sourceWidth: geometry.width,
-		sourceHeight: geometry.height,
-		targetWidth,
-		targetHeight,
-		coordinateSpaceVerified,
-		mainSubjects: [{ box2d: candidate.box }],
-	});
+	const crop = projectSubjectBoxCrop(
+		{
+			sourceWidth: geometry.width,
+			sourceHeight: geometry.height,
+			targetWidth,
+			targetHeight,
+		},
+		candidate.box,
+	);
 	const subjects = aisaBoxRect(candidate.box);
-	if (result.mode !== "CROP" || !aisaRectContains(result.rect, subjects))
+	if (!crop || !aisaRectContains(crop, subjects))
 		return { subjects, crop: null, openRegion: null };
-	return {
-		subjects,
-		crop: result.rect,
-		openRegion: openMargin(result.rect, subjects),
-	};
+	return { subjects, crop, openRegion: openMargin(crop, subjects) };
 }
 
 function openMargin(crop: NormalizedCropRect, subjects: NormalizedCropRect) {

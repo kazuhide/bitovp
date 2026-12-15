@@ -14,12 +14,13 @@ import {
 	formatAisaMarkers,
 	MAX_AISA_REVIEW_REFERENCE_BYTES,
 	parseAisaReviewReference,
-	suggestAisaFrameCrop,
+	projectAisaSampleCrop,
 	suggestAisaFrames,
 } from "@bitovp/core/aisa-insights";
 import { useMemo, useState } from "react";
 import type { VideoPreviewGeometry } from "@/app/vod/jobs/[id]/playback-surface";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { SelectNative } from "@/components/ui/input";
 import { useAisaCopy } from "@/lib/aisa-copy";
 import { useT } from "@/lib/i18n/context";
@@ -176,11 +177,10 @@ function CropDiagram({
 	aspect: AisaFramingAspect;
 }) {
 	const copy = useAisaCopy();
-	const { subjects, crop, openRegion } = suggestAisaFrameCrop(
+	const { subjects, crop, openRegion } = projectAisaSampleCrop(
 		candidate,
 		geometry,
 		aspect,
-		true,
 	);
 	return (
 		<div className="flex flex-wrap items-start gap-3">
@@ -236,14 +236,16 @@ function FrameSuggestions({
 	const copy = useAisaCopy();
 	const candidates = useMemo(() => suggestAisaFrames(analysis), [analysis]);
 	const [aspect, setAspect] = useState<AisaFramingAspect>("9:16");
-	const fileGeometry = filePreview && !fileUnavailable ? geometry : undefined;
-	const cropGeometry = fileGeometry?.aisaFramingConfirmed
-		? fileGeometry
-		: undefined;
+	const cropGeometry = filePreview && !fileUnavailable ? geometry : undefined;
 	return (
 		<section className="space-y-2" aria-label={copy.frames}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<h4 className="font-medium">{copy.frames}</h4>
+				<h4 className="flex items-center gap-2 font-medium">
+					{copy.frames}
+					{cropGeometry && candidates.length > 0 && (
+						<InfoHint text={copy.sampleHint} labelFor={copy.frames} />
+					)}
+				</h4>
 				{cropGeometry && candidates.length > 0 && (
 					<SelectNative
 						className="w-auto"
@@ -266,19 +268,17 @@ function FrameSuggestions({
 				<p className="text-sm text-zinc-400">{copy.noFrames}</p>
 			) : (
 				<>
-					<p className="text-xs text-zinc-400">
-						{fileUnavailable === "failed"
-							? copy.previewFailed
-							: fileUnavailable === "absent"
-								? copy.noFile
-								: cropGeometry
-									? copy.sampleHint
-									: fileGeometry
-										? copy.geometryUnconfirmed
-										: filePreview
-											? copy.geometryPending
-											: copy.filePreviewRequired}
-					</p>
+					{!cropGeometry && (
+						<p className="text-xs text-zinc-400">
+							{fileUnavailable === "failed"
+								? copy.previewFailed
+								: fileUnavailable === "absent"
+									? copy.noFile
+									: filePreview
+										? copy.geometryPending
+										: copy.filePreviewRequired}
+						</p>
+					)}
 					<ul className="grid gap-2">
 						{candidates.map((candidate) => (
 							<li

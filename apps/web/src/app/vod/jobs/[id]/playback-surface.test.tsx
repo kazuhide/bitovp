@@ -313,7 +313,6 @@ describe("PlaybackSurface — scene overlay", () => {
 		expect(dimensions).toHaveBeenLastCalledWith({
 			width: 1920,
 			height: 1080,
-			aisaFramingConfirmed: false,
 		});
 		Object.defineProperties(video, {
 			videoWidth: { value: 1280 },
@@ -323,7 +322,6 @@ describe("PlaybackSurface — scene overlay", () => {
 		expect(dimensions).toHaveBeenLastCalledWith({
 			width: 1280,
 			height: 720,
-			aisaFramingConfirmed: false,
 		});
 
 		view.rerender(
@@ -345,7 +343,6 @@ describe("PlaybackSurface — scene overlay", () => {
 		expect(dimensions).toHaveBeenLastCalledWith({
 			width: 720,
 			height: 1280,
-			aisaFramingConfirmed: false,
 		});
 		act(() => fatal?.());
 		expect(dimensions).toHaveBeenLastCalledWith(null);
@@ -372,7 +369,6 @@ describe("PlaybackSurface — scene overlay", () => {
 		expect(dimensions).toHaveBeenLastCalledWith({
 			width: 1080,
 			height: 1920,
-			aisaFramingConfirmed: false,
 		});
 		fireEvent.emptied(video);
 		expect(dimensions).toHaveBeenLastCalledWith(null);
@@ -428,7 +424,7 @@ describe("PlaybackSurface — scene overlay", () => {
 		"kind",
 		"preview",
 		"revision",
-	] as const)("requires framing confirmation for rectangles and clears it when the %s changes at equal dimensions", (changed) => {
+	] as const)("shows sampled boxes with one toggle and uses the current %s at equal dimensions", (changed) => {
 		const file = "https://example.test/preview";
 		const geometry = vi.fn();
 		const preview = (overrides?: Partial<PlaybackSurfaceProps>) => (
@@ -455,8 +451,6 @@ describe("PlaybackSurface — scene overlay", () => {
 		const toggle = screen.getByRole("checkbox", {
 			name: "Show subject observations",
 		});
-		const confirm = () =>
-			screen.getByRole("checkbox", { name: aisaCopy.en.confirmGeometry });
 		const expectedGeometry = {
 			width: 1920,
 			height: 1080,
@@ -464,47 +458,85 @@ describe("PlaybackSurface — scene overlay", () => {
 		};
 		fireEvent.loadedMetadata(video);
 		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+		expect(toggle).not.toBeChecked();
+		expect(geometry).toHaveBeenLastCalledWith(expectedGeometry);
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
 		fireEvent.click(toggle);
-		expect(confirm()).not.toBeChecked();
-		expect(screen.getByTitle("At this shot").style.width).toBe("");
-		expect(geometry).toHaveBeenLastCalledWith({
-			...expectedGeometry,
-			aisaFramingConfirmed: false,
-		});
-		fireEvent.click(confirm());
 		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
-		expect(geometry).toHaveBeenLastCalledWith({
-			...expectedGeometry,
-			aisaFramingConfirmed: true,
-		});
-		fireEvent.click(confirm());
-		expect(screen.getByTitle("At this shot").style.width).toBe("");
-		fireEvent.click(confirm());
+		fireEvent.click(toggle);
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		fireEvent.click(toggle);
+		const nextAnalysis = structuredClone(subjectAnalysis);
+		const subject = nextAnalysis.scenes[0]?.shots[0]?.mainSubjects[0];
+		if (!subject) throw new Error("Missing subject");
+		subject.box2d = [100, 200, 700, 600];
 		const changes: Record<typeof changed, Partial<PlaybackSurfaceProps>> = {
 			url: { url: `${file}?alternate=1` },
 			kind: { kind: "WEBM" },
 			preview: { previewId: "preview-b" },
-			revision: { sceneAnalysisRevisionId: "revision-b" },
+			revision: {
+				sceneAnalysisRevisionId: "revision-b",
+				sceneAnalysis: nextAnalysis,
+			},
 		};
 		view.rerender(preview(changes[changed]));
 		if (changed === "revision") {
 			expect(toggle).toBeChecked();
-			expect(screen.getByTitle("At this shot").style.width).toBe("");
+			expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "40%" });
 			expect(geometry).toHaveBeenLastCalledWith({
 				...expectedGeometry,
 				analysisRevisionId: "revision-b",
-				aisaFramingConfirmed: false,
 			});
 		} else {
 			expect(toggle).not.toBeChecked();
+			expect(geometry).toHaveBeenLastCalledWith(null);
 			fireEvent.loadedMetadata(video);
 			fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
 			expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+			fireEvent.click(toggle);
+			expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
 		}
-		expect(confirm()).not.toBeChecked();
-		view.rerender(preview());
+		expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+	});
+	it.each([
+		["ja", "MP4", ja],
+		["en", "WEBM", en],
+	] as const)("keeps %s preview controls simple and waits for metadata and the shot sample on %s", (locale, kind, messages) => {
+		const view = renderL(
+			<PlaybackSurface
+				url="https://example.test/file"
+				kind={kind}
+				sceneAnalysis={subjectAnalysis}
+				sceneAnalysisRevisionId="revision"
+			/>,
+			locale,
+		);
+		const video = view.container.querySelector("video");
+		if (!video) throw new Error("Missing video");
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			clientWidth: { value: 400 },
+			clientHeight: { value: 225 },
+			videoWidth: { value: 1920 },
+			videoHeight: { value: 1080 },
+		});
+		const name = messages.library.subjectOverlay;
+		const toggle = screen.getByRole("checkbox", { name });
+		const help = screen.getByRole("button", {
+			name: messages.uiX.moreInformationFor.replace("{label}", name),
+		});
+		expect(help).toHaveAccessibleDescription(aisaCopy[locale].overlayHint);
+		fireEvent.click(toggle);
+		fireEvent.timeUpdate(video, { target: { currentTime: 2.99 } });
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
 		fireEvent.loadedMetadata(video);
-		expect(confirm()).not.toBeChecked();
+		expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		fireEvent.timeUpdate(video, { target: { currentTime: 3 } });
+		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
+		fireEvent.emptied(video);
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
 	});
 	it.each([
 		"rail",

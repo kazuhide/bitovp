@@ -3,6 +3,7 @@ export {
 	type AisaFramingAspect,
 	type AisaPreviewGeometry,
 	aisaFramingAspects,
+	projectAisaSampleCrop,
 	suggestAisaFrameCrop,
 	suggestAisaFrames,
 } from "./content-library/aisa-framing";

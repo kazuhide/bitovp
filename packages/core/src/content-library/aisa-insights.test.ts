@@ -1,5 +1,12 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { suggestAisaFrameCrop, suggestAisaFrames } from "./aisa-framing";
+import { suggestShotFraming } from "../content-editing/framing";
+import {
+	type AisaFrameCandidate,
+	projectAisaSampleCrop,
+	suggestAisaFrameCrop,
+	suggestAisaFrames,
+} from "./aisa-framing";
 import { collectAisaMarkers, formatAisaMarkers } from "./aisa-markers";
 import { aisaRectContains } from "./aisa-observation";
 import {
@@ -129,6 +136,93 @@ describe("AISA editorial projections", () => {
 				true,
 			).crop,
 		).toBeNull();
+	});
+
+	it("projects each sample within its bounds without authorizing an edit", () => {
+		const [candidate] = suggestAisaFrames(analysis());
+		if (!candidate) throw new Error("Missing test candidate");
+		const edge = fc.integer({ min: 0, max: 999 });
+		const dimension = fc.integer({ min: 1, max: 8192 });
+		const aspect = fc.constantFrom(
+			["16:9", 16, 9] as const,
+			["9:16", 9, 16] as const,
+			["1:1", 1, 1] as const,
+		);
+		fc.assert(
+			fc.property(
+				dimension,
+				dimension,
+				edge,
+				edge,
+				edge,
+				edge,
+				aspect,
+				(width, height, a, b, c, d, [ratio, targetWidth, targetHeight]) => {
+					const box: AisaFrameCandidate["box"] = [
+						Math.min(a, b),
+						Math.min(c, d),
+						Math.max(a, b) + 1,
+						Math.max(c, d) + 1,
+					];
+					const sample = { ...candidate, box };
+					const { subjects, crop, openRegion } = projectAisaSampleCrop(
+						sample,
+						{ width, height },
+						ratio,
+					);
+					const shot = {
+						sourceWidth: width,
+						sourceHeight: height,
+						targetWidth,
+						targetHeight,
+						mainSubjects: [{ box2d: box }],
+					};
+					const verified = suggestShotFraming({
+						...shot,
+						coordinateSpaceVerified: true,
+					});
+					expect(crop).toEqual(verified.mode === "CROP" ? verified.rect : null);
+					if (crop) {
+						expect(aisaRectContains(crop, subjects)).toBe(true);
+						if (openRegion)
+							expect(aisaRectContains(crop, openRegion)).toBe(true);
+					} else expect(openRegion).toBeNull();
+					expect(
+						suggestAisaFrameCrop(sample, { width, height }, ratio, false),
+					).toEqual({ subjects, crop: null, openRegion: null });
+					expect(
+						suggestShotFraming({ ...shot, coordinateSpaceVerified: false }),
+					).toMatchObject({
+						mode: "FIT",
+						reasonCode: "DISPLAY_GEOMETRY_UNVERIFIED",
+					});
+				},
+			),
+			{ numRuns: 300 },
+		);
+	});
+
+	it("rejects invalid sample boxes and dimensions and omits oversized crop diagrams", () => {
+		const [candidate] = suggestAisaFrames(analysis());
+		if (!candidate) throw new Error("Missing test candidate");
+		const size = { width: 1920, height: 1080 };
+		expect(() =>
+			projectAisaSampleCrop(
+				{ ...candidate, box: [100, 450, 100, 550] },
+				size,
+				"9:16",
+			),
+		).toThrow(RangeError);
+		expect(() =>
+			projectAisaSampleCrop(candidate, { ...size, height: 0 }, "9:16"),
+		).toThrow(RangeError);
+		expect(
+			projectAisaSampleCrop(
+				{ ...candidate, box: [0, 0, 1000, 1000] },
+				size,
+				"9:16",
+			),
+		).toMatchObject({ crop: null, openRegion: null });
 	});
 
 	it("keeps withheld advisories and missing catalog evidence distinct", () => {

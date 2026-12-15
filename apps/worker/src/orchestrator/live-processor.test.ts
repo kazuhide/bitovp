@@ -8953,6 +8953,47 @@ describe("live-to-VOD", () => {
 			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
 		});
 
+		it.each([
+			true,
+			false,
+		])("keeps a pending CREATE identity after losing the ID save (retired %s)", async (retired) => {
+			const t = stoppedChannel(finishedManifests());
+			const create = vi.mocked(t.sdk.createDefaultHlsManifest);
+			create.mockImplementationOnce(async () => {
+				t.liveChannel.updateMany.mockRejectedValueOnce(
+					new Error("connection reset"),
+				);
+				return "bm-vod-hls";
+			});
+			const roll = () =>
+				t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
+			await expect(roll()).rejects.toThrow(/could not be persisted/);
+			expect((t.row.liveToVod as LiveToVodRecord).families?.[0]).toMatchObject({
+				status: "PENDING",
+				providerIdentity: { manifestName: "vod.m3u8" },
+				createIntent: { status: "CREATE_PENDING" },
+			});
+			if (retired) {
+				retireOrigin(t, "exact run");
+				vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({
+					status: "CREATED",
+				});
+				await expect(roll()).rejects.toThrow(/SFTP/);
+			} else {
+				await roll();
+			}
+			expect(create.mock.calls.map(([request]) => request.allowCreate)).toEqual(
+				[true, false],
+			);
+			expect(create.mock.calls[1]?.[0]).toEqual({
+				...create.mock.calls[0]?.[0],
+				allowCreate: false,
+			});
+			expect(recordedManifestIds(t)).toEqual(["bm-vod-hls"]);
+			expect(t.sdk.startHlsManifest).toHaveBeenCalledTimes(retired ? 0 : 1);
+			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
+		});
+
 		it("blocks start and subsequent creates if the recorded destination changes after create", async () => {
 			const t = stoppedChannel(finishedManifests());
 			vi.mocked(t.sdk.createDefaultHlsManifest).mockImplementationOnce(

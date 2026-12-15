@@ -635,7 +635,9 @@ export function isRetryableLiveToVod(
  *  - a carried family with a manifest id is kept verbatim: the worker reads
  *    that id back before deciding to adopt, reuse or clean it up, and never
  *    creates a second manifest before that decision (item 4);
- *  - a carried family with no id that is requested again restarts PENDING;
+ *  - a PENDING family retains the identity and create intent needed for
+ *    lookup if the worker stopped before saving the provider id;
+ *  - a carried failure with no id or intent restarts PENDING when requested;
  *    one that is not requested keeps its recorded history;
  *  - an uncarried requested family starts PENDING;
  *  - on a DEFAULT request, an unsupported family is recorded
@@ -671,6 +673,7 @@ export function liveToVodFamilyPlan(args: {
 			if (
 				wanted &&
 				prior.status !== "FINISHED" &&
+				prior.status !== "PENDING" &&
 				!("manifestId" in prior && prior.manifestId !== undefined)
 			) {
 				plan.push({ type, status: "PENDING" });

@@ -117,6 +117,8 @@ describe("GET /api/encoding-error-definitions", () => {
 		{},
 		{ totalCount: 1, items: [] },
 		{ totalCount: 1, items: [{ code: "123" }] },
+		{ totalCount: 1, items: [{ code: -2 }] },
+		{ totalCount: 1, items: [{ code: -0.5 }] },
 		{ totalCount: 1, items: [{ code: 1, message: { unsafe: true } }] },
 		{ totalCount: 1, items: [{ code: 1, description: "x".repeat(16_001) }] },
 		{ totalCount: 1, offset: 100, items: [{ code: 1 }] },

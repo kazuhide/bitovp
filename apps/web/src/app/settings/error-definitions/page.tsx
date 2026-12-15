@@ -6,19 +6,24 @@ export const generateMetadata = localizedTitle("pageTitles.errorDefinitions");
 export default async function ErrorDefinitionsPage({
 	searchParams,
 }: {
-	searchParams: Promise<{ bitmovinAccountId?: string | string[] }>;
+	searchParams: Promise<{
+		bitmovinAccountId?: string | string[];
+		code?: string | string[];
+	}>;
 }) {
-	const { bitmovinAccountId } = await searchParams;
+	const { bitmovinAccountId, code } = await searchParams;
+	const account = Array.isArray(bitmovinAccountId) ? "" : bitmovinAccountId;
+	const initialCode =
+		typeof code === "string" &&
+		/^(?:-1|0|[1-9]\d*)$/.test(code) &&
+		Number.isSafeInteger(Number(code))
+			? code
+			: undefined;
 	return (
 		<ErrorDefinitionsClient
-			key={
-				Array.isArray(bitmovinAccountId)
-					? "invalid-account"
-					: (bitmovinAccountId ?? "")
-			}
-			initialAccountId={
-				Array.isArray(bitmovinAccountId) ? "" : bitmovinAccountId
-			}
+			key={JSON.stringify([account, initialCode])}
+			initialAccountId={account}
+			initialCode={initialCode}
 		/>
 	);
 }

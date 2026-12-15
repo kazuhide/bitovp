@@ -29,7 +29,6 @@ import { isActiveVmafStatus, VMAF_STATUS_TONE } from "@/app/qc/vmaf-shared";
 import type { JobListItem } from "@/app/vod/jobs/jobs-client";
 import { isActiveJobStatus, STATUS_TONE } from "@/app/vod/jobs/jobs-client";
 import { DeleteResourceButton } from "@/components/delete-resource-button";
-import { EncodingErrorDefinitionsLink } from "@/components/encoding-error-definitions-link";
 import { OperationListBack } from "@/components/operation-list-navigation";
 import { SaveAsTemplateButton } from "@/components/save-as-template";
 import { StepTimeline } from "@/components/step-timeline";
@@ -55,6 +54,7 @@ import {
 } from "./encoding-priority";
 import { FileQcPublicationStatus } from "./file-qc-publication-status";
 import { InputFilesPanel } from "./input-files-panel";
+import { JobError } from "./job-error";
 import { OutputAccess } from "./output-access";
 import { OverviewStrip } from "./overview-strip";
 import { PerTitleResultsPanel } from "./per-title-results-panel";
@@ -592,14 +592,7 @@ export function JobDetail({
 			</header>
 
 			{row.error ? (
-				<div className="mt-2">
-					<p role="alert" className="text-red-400 text-sm">
-						{row.error}
-					</p>
-					<EncodingErrorDefinitionsLink
-						bitmovinAccountId={row.bitmovinAccountId}
-					/>
-				</div>
+				<JobError error={row.error} bitmovinAccountId={row.bitmovinAccountId} />
 			) : null}
 
 			{/* Cancel outcome. A 409 (the route's "not cancelable") means the job

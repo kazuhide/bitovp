@@ -622,8 +622,12 @@ export async function awaitTask(
 			task.status === "CANCELED" ||
 			task.status === "TRANSFER_ERROR"
 		) {
-			const detail = task.messages?.length
-				? `: ${task.messages.map(publicStorageDiagnostic).join("; ")}`
+			const messages =
+				op.kind === "AWAIT_ENCODING"
+					? (task.failureMessages ?? task.messages)
+					: task.messages;
+			const detail = messages?.length
+				? `: ${messages.map(publicStorageDiagnostic).join("; ")}`
 				: "";
 			throw new Error(`${op.step} ended ${task.status}${detail}`);
 		}

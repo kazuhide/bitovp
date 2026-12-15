@@ -80,8 +80,17 @@ function hasDimensions(row: Record<string, unknown>) {
 	);
 }
 
+function knownVideoCodec(row: Record<string, unknown>) {
+	return (
+		typeof row.codec === "string" &&
+		/^(?:h\.?26[45]|avc1?|hevc|hev1|hvc1|av1|av01|vp[89]|mpeg2video)(?:\b|_)/i.test(
+			row.codec.trim(),
+		)
+	);
+}
+
 /** Older receipts may lack mediaType. Do not turn an audio sample rate into fps. */
-function plausibleLegacyVideo(row: Record<string, unknown>) {
+function legacyCandidate(row: Record<string, unknown>) {
 	const rate = measurement(row.rate ?? row.fps ?? row.frameRate);
 	if (
 		row.mediaType != null ||
@@ -92,8 +101,8 @@ function plausibleLegacyVideo(row: Record<string, unknown>) {
 		row.channels != null ||
 		row.channelLayout != null ||
 		(typeof row.codec === "string" &&
-			/^(?:aac|mp4a|mp3|opus|vorbis|flac|e?ac-?3|pcm)(?:\b|_)/i.test(
-				row.codec,
+			/^(?:aac|mp4a|mp[23]|opus|vorbis|flac|e?ac-?3|pcm)(?:\b|_)/i.test(
+				row.codec.trim(),
 			)) ||
 		// Untagged streams with rates in kHz are ambiguous. Withhold them.
 		(rate !== undefined && rate >= 1000)
@@ -101,6 +110,7 @@ function plausibleLegacyVideo(row: Record<string, unknown>) {
 		return false;
 	return (
 		hasDimensions(row) ||
+		knownVideoCodec(row) ||
 		rate !== undefined ||
 		measurement(row.bitrate) !== undefined ||
 		measurement(row.incomingBitrate) !== undefined
@@ -120,11 +130,16 @@ function representativeStream(ingest: Record<string, unknown> | null): {
 			typeof row.mediaType === "string" &&
 			row.mediaType.toUpperCase() === "VIDEO",
 	);
-	const legacy = explicit ? [] : streams.filter(plausibleLegacyVideo);
+	const legacy = explicit ? [] : streams.filter(legacyCandidate);
+	// A bitrate alone cannot identify video. A frame rate is a weaker hint
+	// than dimensions or codec and only usable for a single candidate.
+	const only = legacy.length === 1 ? legacy[0] : undefined;
+	const rate = measurement(only?.rate ?? only?.fps ?? only?.frameRate);
 	const stream =
 		explicit ??
 		legacy.find(hasDimensions) ??
-		(legacy.length === 1 ? legacy[0] : undefined);
+		legacy.find(knownVideoCodec) ??
+		(rate !== undefined && rate > 0 ? only : undefined);
 	if (!stream) return {};
 	const bitrate = measurement(stream.bitrate);
 	const fps = measurement(stream.rate ?? stream.fps ?? stream.frameRate);

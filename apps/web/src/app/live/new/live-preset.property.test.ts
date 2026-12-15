@@ -337,3 +337,24 @@ it("recognizes the channel layout even when the segment path has no trailing sla
 	state.videos[0].muxing.path = state.output.basePath;
 	expect(hasRelayLayout(state)).toBe(true);
 });
+
+it.each([
+	"events/video/news",
+	"events/audio/news",
+	"video/720p",
+	"events/video/720p",
+])("keeps the complete v1 source when duplicating a slashless %s", (folder) => {
+	const state = relayPrefixState(channel("mediapackage-v1"), folder);
+	if (!state.videos[0]?.muxing) throw new Error("Missing video muxing");
+	state.videos[0].muxing.path = folder;
+	const input = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(relaySourcePrefix(input)).toBe(folder);
+	const copy = tryImportLiveChannelIntoWizard(input);
+	if (!copy.ok) throw new Error(copy.reasonKey);
+	expect(copy.state.output.basePath).toBe(folder);
+	expect(hasRelayLayout(copy.state)).toBe(true);
+	const moved = relayPrefixState(copy.state, "events/replay");
+	expect(
+		relaySourcePrefix(liveChannelPlanSchema.parse(buildLiveChannelPlan(moved))),
+	).toBe("events/replay");
+});

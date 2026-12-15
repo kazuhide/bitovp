@@ -1,3 +1,4 @@
+import { parsePushHeartbeatEvidence } from "@bitovp/core";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
@@ -370,6 +371,54 @@ describe("heartbeat video evidence", () => {
 		const widthOnly = { width: 1280, fps: 24, incomingBitrate: 0 };
 		for (const sample of observations([unknown, widthOnly]))
 			expect(sample).toEqual({ fps: 24, incomingBitrate: 0 });
+	});
+	it("filters audio after the Push receipt is projected", () => {
+		for (const hint of [
+			{ channels: 2 },
+			{ channelLayout: "stereo" },
+			{ codec: "mp2" },
+			{},
+		]) {
+			const at = new Date(BASE);
+			const value = parsePushHeartbeatEvidence({
+				timestamp: at.toISOString(),
+				ingest: {
+					streams: [
+						{
+							incomingBitrate: 16000,
+							...(Object.keys(hint).length ? { rate: 30 } : {}),
+							...hint,
+						},
+					],
+				},
+			});
+			expect(value).not.toBeNull();
+			const [point] = pushHeartbeatPoints([{ at, value }]);
+			expect(point).toBeDefined();
+			expect(point?.incomingBitrate).toBeUndefined();
+			expect(point?.fps).toBeUndefined();
+		}
+	});
+	it("requires video evidence before plotting untyped Push and Poll bitrates", () => {
+		fc.assert(
+			fc.property(
+				fc.constantFrom(undefined, "mp2", "MP2", "aac", "opus", "unknown"),
+				fc.integer({ min: 0, max: 10000000 }),
+				(codec, incomingBitrate) => {
+					for (const sample of observations([
+						{ codec, incomingBitrate, bitrate: incomingBitrate * 8 },
+					]))
+						expect(sample).toEqual({});
+				},
+			),
+			{ numRuns: 100, seed: 1245 },
+		);
+		for (const sample of observations([
+			{ codec: "mp2", rate: 30, incomingBitrate: 16000 },
+		]))
+			expect(sample).toEqual({});
+		for (const sample of observations([{ codec: "h264", incomingBitrate: 0 }]))
+			expect(sample).toEqual({ incomingBitrate: 0 });
 	});
 	it("retains a sole plausible legacy video while ignoring audio evidence, empty tracks and invalid values", () => {
 		const audio = { incomingBitrate: 16000 };

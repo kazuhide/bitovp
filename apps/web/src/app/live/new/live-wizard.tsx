@@ -1776,6 +1776,37 @@ export function LiveWizard({
 									)}
 								</div>
 							) : null}
+							{relay &&
+							(state.output.publicRead ||
+								state.manifests.hls.destination?.acl === "PUBLIC_READ") ? (
+								<Button
+									variant="secondary"
+									onClick={() => {
+										const { hls } = state.manifests;
+										patch({
+											output: {
+												...state.output,
+												publicRead: false,
+												explicitPrivateAcl: true,
+											},
+											manifests: {
+												...state.manifests,
+												hls: hls.destination
+													? {
+															...hls,
+															destination: {
+																...hls.destination,
+																acl: "PRIVATE",
+															},
+														}
+													: hls,
+											},
+										});
+									}}
+								>
+									{t("liveArchive.private")}
+								</Button>
+							) : null}
 							{!relay &&
 							!isMoq &&
 							state.output.kind !== "SFTP" &&

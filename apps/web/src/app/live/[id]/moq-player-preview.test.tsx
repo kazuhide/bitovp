@@ -691,13 +691,13 @@ describe("explicit MoQ preview", () => {
 			standalone: false,
 			commits: true,
 			issue: "MOQ_ARCHIVE_STORAGE_UNAVAILABLE",
-			expected: /archive directory/,
+			expected: /recording location.*write permissions/,
 		},
 		{
 			standalone: true,
 			commits: false,
 			issue: "MOQ_ARCHIVE_MEDIA_INVALID",
-			expected: /FFmpeg/,
+			expected: /process WebM.*conversion and analysis/,
 		},
 	])("reconciles an uncertain recording after the run ends ($standalone, $commits, $issue)", async ({
 		standalone,

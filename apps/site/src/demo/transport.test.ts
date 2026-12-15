@@ -4,8 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { HeartbeatHistoryResponse } from "@/app/api/live-channels/[id]/heartbeats/route";
 import type { RunHealthResponse } from "@/app/api/live-channels/[id]/runs/[runId]/health/route";
 import type { HeartbeatLogResponse } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
+import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
+import { newLiveState } from "@/app/live/new/live-presets";
+import { relaySourcePrefix } from "@/lib/live-delivery";
 import {
 	DEMO_ACCOUNT_ID,
+	DEMO_BUCKET,
+	DEMO_GENERIC_S3_ID,
 	DEMO_LIVE_CHANNEL_ID,
 	DEMO_STORAGE_ID,
 	DEMO_VMAF_JOB_ID,
@@ -475,6 +480,78 @@ describe("isolated demo transport", () => {
 		).json();
 		expect(usage.days).toHaveLength(19);
 		expect(usage.totals.VOD.bytesEncoded).toBeGreaterThan(0);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+
+	it("browses the v1 credential without exposing storage routes for streaming destinations", async () => {
+		const { transport, assetFetch } = fixture();
+		const credentials: { id: string; provider: string }[] = await (
+			await transport.fetch("/api/credentials")
+		).json();
+		const generic = credentials.find((row) => row.provider === "GENERIC_S3");
+		expect(generic?.id).toBe("de000000-0000-4000-8000-000000000403");
+		for (const { id, provider } of credentials) {
+			const path = `/api/credentials/${id}/storage`;
+			const buckets = await transport.fetch(`${path}/buckets`);
+			const objects = await transport.fetch(
+				`${path}/objects?bucket=${DEMO_BUCKET}&prefix=live%2F`,
+			);
+			if (provider === "GENERIC_S3" || provider === "AWS_S3") {
+				expect(await buckets.json()).toEqual({ buckets: [DEMO_BUCKET] });
+				expect(await objects.json()).toMatchObject({
+					prefixes: ["live/studio/"],
+				});
+			} else {
+				expect(buckets.status).toBe(501);
+				expect(objects.status).toBe(501);
+			}
+		}
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+
+	it("keeps the v1 copyable prefix aligned with the simulated steps on first air and re-air", async () => {
+		const { transport, assetFetch, advance } = fixture();
+		const base = "live/sample";
+		const state = newLiveState("mediapackage-v1", base);
+		state.accountId = DEMO_ACCOUNT_ID;
+		state.output.credentialId = DEMO_GENERIC_S3_ID;
+		state.output.bucket = DEMO_BUCKET;
+		const created = await transport.fetch(
+			"/api/live-channels",
+			post({ plan: buildLiveChannelPlan(state) }),
+		);
+		expect(created.status).toBe(201);
+		const { id } = await created.json();
+		const path = `/api/live-channels/${id}`;
+		advance(1_200);
+		const first = await (await transport.fetch(path)).json();
+		expect(relaySourcePrefix(first.plan, first.currentRun)).toBe(base);
+		for (const action of ["stop", "start"]) {
+			expect(
+				(await transport.fetch(`${path}/actions`, post({ action }))).ok,
+			).toBe(true);
+		}
+		const second = await (await transport.fetch(path)).json();
+		const prefix = `${base}/runs/2-${second.currentRun.id.slice(0, 8)}`;
+		expect(relaySourcePrefix(second.plan, second.currentRun)).toBe(prefix);
+		const { runs } = await (await transport.fetch(`${path}/runs`)).json();
+		expect(runs).toMatchObject([
+			{
+				seq: 2,
+				outputPrefix: prefix,
+				stepLog: expect.arrayContaining([
+					expect.objectContaining({
+						kind: "CREATE_MUXING_TS",
+						request: expect.objectContaining({ outputPath: prefix }),
+					}),
+					expect.objectContaining({
+						kind: "CREATE_MANIFEST_HLS",
+						request: expect.objectContaining({ outputPath: prefix }),
+					}),
+				]),
+			},
+			{ seq: 1, outputPrefix: "", stepLog: first.currentRun.stepLog },
+		]);
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 

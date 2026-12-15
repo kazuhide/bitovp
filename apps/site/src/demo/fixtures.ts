@@ -1,6 +1,6 @@
 import {
 	buildUsageSeries,
-	compileLiveChannel,
+	compileLiveRunStepLog,
 	compilePlan,
 	computePooled,
 	encodingPlanSchema,
@@ -20,6 +20,7 @@ export const DEMO_LIVE_CHANNEL_ID = "00000000-0000-4000-8000-000000000201";
 export const DEMO_ACCOUNT_ID = "de000000-0000-4000-8000-000000000301";
 export const DEMO_LIVE_INGEST_ID = "de000000-0000-4000-8000-000000000402";
 export const DEMO_STORAGE_ID = "de000000-0000-4000-8000-000000000401";
+export const DEMO_GENERIC_S3_ID = "de000000-0000-4000-8000-000000000403";
 export const DEMO_ORGANIZATION_ID = "00000000-0000-4000-8000-000000000501";
 export const DEMO_USER_ID = "00000000-0000-4000-8000-000000000601";
 export const DEMO_BUCKET = "demo-media";
@@ -79,17 +80,21 @@ export function demoCredentials(now = Date.now()) {
 			createdAt: new Date(now - 86_400_000).toISOString(),
 			updatedAt: new Date(now).toISOString(),
 		},
-		...(["GENERIC_S3", "AKAMAI_MSL", "MOQ"] as const).map(
-			(provider, index) => ({
-				id: `de000000-0000-4000-8000-00000000040${3 + index}`,
-				label: `${provider === "GENERIC_S3" ? "S3 compatible" : provider === "MOQ" ? "MoQ" : "Akamai MSL"} (simulated)`,
-				provider,
-				config: {},
-				hasSecret: false,
-				createdAt: new Date(now - 86_400_000).toISOString(),
-				updatedAt: new Date(now).toISOString(),
-			}),
-		),
+		...(
+			[
+				[DEMO_GENERIC_S3_ID, "GENERIC_S3", "S3 compatible"],
+				["de000000-0000-4000-8000-000000000404", "AKAMAI_MSL", "Akamai MSL"],
+				["de000000-0000-4000-8000-000000000405", "MOQ", "MoQ"],
+			] as const
+		).map(([id, provider, label]) => ({
+			id,
+			label: `${label} (simulated)`,
+			provider,
+			config: {},
+			hasSecret: false,
+			createdAt: new Date(now - 86_400_000).toISOString(),
+			updatedAt: new Date(now).toISOString(),
+		})),
 		{
 			id: DEMO_LIVE_INGEST_ID,
 			label: "CMAF ingest (simulated)",
@@ -326,7 +331,10 @@ export function liveRecord(
 ): DemoRecord {
 	const plan = liveChannelPlanSchema.parse(rawPlan);
 	const start = run?.createdAt ?? now - 18 * 60_000;
-	const stepLog = completedSteps(compileLiveChannel(plan), now, start);
+	const runId = run?.id ?? initialDemoRunId(id);
+	const seq = run?.seq ?? 1;
+	const { entries, outputPrefix } = compileLiveRunStepLog(plan, { seq, runId });
+	const stepLog = completedSteps(entries, now, start);
 	const running = status === "RUNNING";
 	const at = new Date(now).toISOString();
 	const started = new Date(start).toISOString();
@@ -337,8 +345,6 @@ export function liveRecord(
 	const providerStatus = endedAt ? "FINISHED" : status;
 	const previousAt =
 		now - 20_000 >= start ? new Date(now - 20_000).toISOString() : null;
-	const runId = run?.id ?? initialDemoRunId(id);
-	const seq = run?.seq ?? 1;
 	const encodingId = `demo-encoding-${seq === 1 ? id : runId}`;
 	const raw = heartbeatRaw(now, running, start);
 	const sample = {
@@ -422,7 +428,7 @@ export function liveRecord(
 			bitmovinEncodingId: encodingId,
 			encoderIp: "203.0.113.10",
 			streamKey: "demo-stream-key",
-			outputPrefix: "live/studio/",
+			outputPrefix,
 			runningSince,
 			endedAt,
 			programStartAt: null,

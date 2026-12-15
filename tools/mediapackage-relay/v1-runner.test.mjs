@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -32,6 +33,12 @@ test("requires private settings and binds checkpoints to output and run, not cre
 	const file = join(path, "settings.json");
 	await writeFile(file, JSON.stringify(config), { mode: 0o600 });
 	const { id } = createRelay(await loadRelayConfig(file), path);
+	// Preserve the original playlist-based watermark when AWS returns /channel.
+	const original = JSON.stringify([
+		createV1Source(source).url,
+		destination.upstream,
+	]);
+	assert.equal(id, createHash("sha256").update(original).digest("hex"));
 	assert.equal(
 		createRelay(
 			{

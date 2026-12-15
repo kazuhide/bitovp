@@ -40,7 +40,8 @@ export function createRelay(config, stateDir) {
 	const put = createV1Upload(config.destination);
 	const identity = JSON.stringify([
 		url,
-		config.destination.upstream.replace(/\.m3u8$/, ""),
+		// Keep the original checkpoint identity for both AWS URL spellings.
+		config.destination.upstream.replace(/\/channel$/, "/channel.m3u8"),
 	]);
 	const id = createHash("sha256").update(identity).digest("hex");
 	const publisher = createHlsPublisher({

@@ -153,6 +153,41 @@ it("blocks reuse of a copied v1 prefix until the operator selects a fresh one", 
 	noSubmission();
 });
 
+it("allows a copied public v1 source to move to a new private folder", async () => {
+	const original = apiFetch.getMockImplementation();
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url !== `/api/live-channels/${channelId}`) return original?.(url);
+		const state = newLiveState("mediapackage-v1", "events/video/720p");
+		state.accountId = accountId;
+		state.output.credentialId = credentialId;
+		state.output.bucket = "example";
+		state.output.publicRead = true;
+		if (!state.videos[0]?.muxing) throw new Error("Missing video");
+		state.videos[0].muxing.path = state.output.basePath;
+		return { name: state.name, plan: buildLiveChannelPlan(state) };
+	});
+	renderWithQuery(<LiveWizard duplicateFrom={channelId} />);
+	await screen.findByDisplayValue("MediaPackage v1");
+	step("4. Output");
+	expect(document.getElementById("lw-out-base")).toHaveAttribute(
+		"aria-invalid",
+		"true",
+	);
+	step("Generate");
+	step("Request private access (default)");
+	step("8. Review");
+	const plan = JSON.parse(
+		screen.getByTestId("live-plan-json").textContent || "null",
+	);
+	expect(plan.muxings[0].destination.acl).toBe("PRIVATE");
+	expect(plan.liveManifests[0].destination.acl).toBe("PRIVATE");
+	expect(plan.liveManifests[0].destination.path).not.toBe("events/video/720p");
+	expect(
+		screen.getByRole("button", { name: "Create live channel" }),
+	).toBeEnabled();
+	noSubmission();
+});
+
 it("links missing setup fields back to their controls in Japanese", async () => {
 	renderWithQuery(<LiveWizard initialPreset="moq" />, "ja");
 	step("8. 確認");

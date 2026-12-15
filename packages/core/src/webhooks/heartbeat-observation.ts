@@ -66,6 +66,9 @@ const streamObservation = z.object({
 	aspectRatio: z.union([z.string(), z.number()]).optional().catch(undefined),
 	numberOfAudioChannels: number,
 	audioChannelFormat: text,
+	// Preserve legacy audio hints so a Push sample is classified like a Poll.
+	channels: number,
+	channelLayout: text,
 	keyFrameIntervalAvg: number,
 	keyFrameIntervalMax: number,
 	keyFrameIntervalAvgLastMinute: number,
@@ -177,8 +180,9 @@ export function parsePushHeartbeatEvidence(value: unknown) {
 		ingest?.droppedPacketsAudio !== undefined ||
 		ingest?.corruptPacketsVideo !== undefined ||
 		ingest?.corruptPacketsAudio !== undefined ||
-		ingest?.streams?.some(({ mediaType, streamId, ...metrics }) =>
-			Object.values(metrics).some((metric) => metric !== undefined),
+		ingest?.streams?.some(
+			({ mediaType, streamId, channels, channelLayout, ...metrics }) =>
+				Object.values(metrics).some((metric) => metric !== undefined),
 		);
 	const outputMeasured =
 		output?.manifests?.hls?.some((manifest) =>

@@ -16,6 +16,7 @@ import { createDemoFeederRoutes } from "./feeder-routes";
 import {
 	DEMO_ACCOUNT_ID,
 	DEMO_BUCKET,
+	DEMO_GENERIC_S3_ID,
 	DEMO_LIVE_CHANNEL_ID,
 	DEMO_ORGANIZATION_ID,
 	DEMO_STORAGE_ID,
@@ -787,9 +788,14 @@ export function createDemoTransport(
 			return json(demoAccount(timestamp));
 		if (get && path === "/api/credentials")
 			return json(demoCredentials(timestamp));
-		if (get && path === `/api/credentials/${DEMO_STORAGE_ID}/storage/buckets`)
-			return json({ buckets: [DEMO_BUCKET] });
-		if (get && path === `/api/credentials/${DEMO_STORAGE_ID}/storage/objects`) {
+		const storage =
+			/^\/api\/credentials\/([^/]+)\/storage\/(buckets|objects)$/.exec(path);
+		if (
+			get &&
+			storage &&
+			(storage[1] === DEMO_STORAGE_ID || storage[1] === DEMO_GENERIC_S3_ID)
+		) {
+			if (storage[2] === "buckets") return json({ buckets: [DEMO_BUCKET] });
 			const prefix = url.searchParams.get("prefix") ?? "";
 			const keys = [DEMO_VOD_SAMPLE_KEY, "encodings/", "live/studio/"];
 			const prefixes = [

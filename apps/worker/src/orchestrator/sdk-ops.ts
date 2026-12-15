@@ -81,6 +81,8 @@ export type TaskStatusResult = {
 	status: string;
 	progress?: number;
 	messages?: string[];
+	/** Failure-only projection for VOD awaits. Empty means no diagnostic, not "use progress". */
+	failureMessages?: string[];
 };
 
 /**

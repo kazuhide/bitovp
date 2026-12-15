@@ -18,12 +18,15 @@ type Catalogue = { items: ErrorDefinition[]; totalCount: number };
 
 export function ErrorDefinitionsClient({
 	initialAccountId,
+	initialCode,
 }: {
 	initialAccountId?: string;
+	initialCode?: string;
 }) {
 	const { t } = useT();
 	const [accountId, setAccountId] = useState(initialAccountId);
-	const [search, setSearch] = useState("");
+	const [editedSearch, setSearch] = useState<string>();
+	const search = editedSearch ?? initialCode ?? "";
 	const accounts = useQuery({
 		queryKey: ["bitmovin-accounts"],
 		queryFn: ({ signal }) =>
@@ -118,6 +121,9 @@ export function ErrorDefinitionsClient({
 							key={`${selectedId}:${search}`}
 							catalogue={definitions.data}
 							search={search}
+							exactCode={
+								editedSearch === undefined && initialCode !== undefined
+							}
 						/>
 					)}
 				</>

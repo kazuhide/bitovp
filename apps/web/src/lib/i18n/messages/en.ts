@@ -2910,6 +2910,13 @@ export const en = {
 		openCredentialSettings: "Open credentials",
 	},
 	jobDetail: {
+		uploadFailed: "Could not upload “{file}”",
+		outputFailed: "Could not upload the output file",
+		checkS3Output:
+			"Check the output path and write permissions on your S3-compatible storage.",
+		checkOutput: "Check the output path and write permissions on your storage.",
+		encodingFailed: "Encoding failed",
+		jobFailed: "Job failed",
 		standaloneAnalysisComplete: "Analysis complete",
 		standaloneAnalysisPaused: "Paused in this release",
 		standaloneAnalysisJson: "Analysis JSON",
@@ -5516,6 +5523,7 @@ export const en = {
 		caption: "Codes, descriptions and retry guidance",
 		help: "General Bitmovin error definitions, not job history. Retry guidance is informational; check the cause before restarting a job.",
 		lookup: "Look up error codes",
+		lookupCode: "Look up error code {code}",
 		account: "Bitmovin account",
 		chooseAccount: "Choose an account",
 		accountUnavailable: "The linked account is unavailable. Choose an account.",

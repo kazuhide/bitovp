@@ -196,6 +196,145 @@ function jobRow(over: Record<string, unknown> = {}) {
 	};
 }
 
+describe("VOD failure guidance", () => {
+	it("explains a stored upload failure once and keeps the original log available on demand", async () => {
+		const transfer =
+			"Error transferring movie-1080.mp4 to your storage: Error uploading file 'movie-1080.mp4' to GENERICS3 storage";
+		const error = `await:encoding ended ERROR: Progressive MP4 muxing finished; Encoding in progress.; Progressive MP4 muxing failed. ${transfer}; Download of input file in progress.; ${transfer}; Download of inp`;
+		mockApi({
+			row: { status: "ERROR", error, bitmovinAccountId: "saved-account" },
+		});
+		wrap(<JobDetail id={JOB_ID} />, "ja");
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent(
+			"「movie-1080.mp4」のアップロードに失敗しました",
+		);
+		expect(alert).toHaveTextContent(
+			"S3 互換ストレージの出力先パスと書き込み権限を確認してください。",
+		);
+		expect(alert.textContent?.match(/movie-1080\.mp4/g)).toHaveLength(1);
+		expect(alert).not.toHaveTextContent(
+			/await:|in progress|finished|Download|GENERICS3/,
+		);
+		expect(screen.queryByText(error)).not.toBeInTheDocument();
+		expect(
+			screen.getByRole("link", { name: "エラーコード一覧を見る" }),
+		).toHaveAttribute(
+			"href",
+			"/settings/error-definitions?bitmovinAccountId=saved-account",
+		);
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "技術情報" }));
+		expect(screen.getByText(error)).toBeVisible();
+		await user.keyboard("{Escape}");
+		expect(screen.queryByText(error)).not.toBeInTheDocument();
+	});
+
+	it("links an explicit task code and surfaces a specific failure ahead of generic status text", async () => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error:
+					"await:main ended ERROR: Bitmovin error code 10000; Encoding has failed.; Unable to decode input video stream.; Encoding in progress.",
+				bitmovinAccountId: "account-2",
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent("Unable to decode input video stream.");
+		expect(alert).not.toHaveTextContent(/await:|in progress|has failed/);
+		expect(
+			screen.getByRole("link", { name: "Look up error code 10000" }),
+		).toHaveAttribute(
+			"href",
+			"/settings/error-definitions?bitmovinAccountId=account-2&code=10000",
+		);
+	});
+
+	it("does not infer a cause from progress alone or an unrelated number", async () => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error:
+					"await:encoding ended ERROR: Encoding in progress.; 1080p muxing finished; Download of inp",
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent("Encoding failed");
+		expect(alert).not.toHaveTextContent(
+			/progress|finished|1080|Download|upload/i,
+		);
+		expect(
+			screen.queryByRole("link", { name: /error code/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("keeps a transfer failure distinct from a failed encode even without provider text", async () => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error: "await:encoding ended TRANSFER_ERROR: Bitmovin error code -1",
+				bitmovinAccountId: "saved-account",
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />, "ja");
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent("出力ファイルのアップロードに失敗しました");
+		expect(alert).not.toHaveTextContent("S3");
+		expect(
+			screen.getByRole("link", { name: "エラーコード -1 を調べる" }),
+		).toHaveAttribute(
+			"href",
+			"/settings/error-definitions?bitmovinAccountId=saved-account&code=-1",
+		);
+	});
+
+	it("keeps a concise cause that has no failure verb", async () => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error: "await:encoding ended ERROR: Destination unavailable",
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Destination unavailable",
+		);
+	});
+
+	it("retains the filename from a transfer message without an upload clause", async () => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error:
+					"await:encoding ended ERROR: Error transferring folder/output.mp4 to your storage",
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Could not upload “output.mp4”",
+		);
+	});
+
+	it.each([
+		"Uploading…",
+		"Downloading file...",
+		"Muxing in progress.",
+	])("does not headline a lone progress report %s", async (progress) => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error: `await:encoding ended ERROR: ${progress}`,
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Encoding failed",
+		);
+	});
+});
+
 describe("File QC publication on the VOD detail", () => {
 	const reportId = "00000000-0000-4000-8000-000000000002";
 

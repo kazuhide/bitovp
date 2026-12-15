@@ -177,7 +177,8 @@ describe("catalogue parity", () => {
 		// Measured with revised file QC guidance, queue summaries and pair review.
 		// Full input and output scan help.
 		// A delivery request is distinct from a completed delivery and a missing verdict.
-		pinWithDriftAid(long.length, 1880, "long");
+		// Includes the S3 output guidance from VOD failure reporting.
+		pinWithDriftAid(long.length, 1881, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -246,7 +247,8 @@ describe("catalogue parity", () => {
 		// Includes subtitle reading, video scope and audio timing controls.
 		// Includes deduplicated Japanese QC result and comparison labels.
 		// Full input and output scan profile.
-		pinWithDriftAid(short.size, 4446, "short");
+		// Includes the VOD failure messages and error code links.
+		pinWithDriftAid(short.size, 4452, "short");
 	});
 
 	/**

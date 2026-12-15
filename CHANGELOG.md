@@ -23,6 +23,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Show the failed VOD output and what to check when an upload fails. Keep technical details available and open the matching error definition when a code was recorded. The catalogue now loads with Bitmovin's undefined retry entry.
 - Keep File QC loudness measurements and silence findings when a loud signal cuts to digital silence. Update the worker media tools to the matching `fileqc14` build.
 - Use consistent typography in Live detail disclosures and wrap long section labels within the available width. Clear the previous end time after a successful restart of the same Live run.
 - Show a compact broadcast summary in Grafana with the run status, first verified input connection and end time. When input history is unavailable, show the run creation time with its own label. Keep Push and Poll measurements in the history and charts.

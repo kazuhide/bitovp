@@ -2960,6 +2960,15 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				triggerKey: randomUUID(),
 			};
 			const { job: bound } = await createFileQcJob(a, boundRequest);
+			const { job: reviewBound } = await createFileQcJob(a, {
+				...boundRequest,
+				triggerKey: randomUUID(),
+				profileSnapshot: {
+					formatVersion: 1,
+					rules: { ...runtimeProfile, standardProfile: "FULL_SIGNAL_REVIEW" },
+				},
+			});
+			expect(reviewBound.referenceSnapshot).toEqual(bound.referenceSnapshot);
 			const select = {
 				provenance: true,
 				structuralProbe: true,

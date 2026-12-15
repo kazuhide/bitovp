@@ -2,6 +2,23 @@
 // Exact-clock publication and remediation still require v2 evidence.
 export const FILE_QC_ALGORITHM_VERSION = "file-qc-v2";
 
+/** Explicit scene intent can resolve a warning on intake. It never converts an
+ * error to a warning or substitutes for the immutable report checks below. */
+export function fileQcWarningAccepted(e: {
+	documented: boolean;
+	waivedOrFalsePositive: boolean;
+	confirmed: boolean;
+	intake: boolean;
+	intentional: boolean;
+	eligibleInterval: boolean;
+}) {
+	return (
+		e.documented &&
+		(e.waivedOrFalsePositive ||
+			(e.confirmed && e.intake && e.intentional && e.eligibleInterval))
+	);
+}
+
 export type FileQcStageEvidence = {
 	full: boolean;
 	finished: boolean;

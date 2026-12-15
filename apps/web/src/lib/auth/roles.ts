@@ -82,6 +82,18 @@ export const ROUTE_RULES: readonly RouteRule[] = [
 			"Checks the ACL of saved job outputs through the organization storage connection",
 	},
 	{
+		prefix: "/api/file-qc/jobs/[id]/preview",
+		methods: ["GET", "HEAD"],
+		minRole: "OPERATOR",
+		reason: "Report playback and channel audition read the measured object",
+	},
+	{
+		prefix: "/api/file-qc/jobs/[id]/findings/[findingId]/assessment",
+		methods: ["POST"],
+		minRole: "OPERATOR",
+		reason: "Request a local review of a finding",
+	},
+	{
 		prefix: "/api/file-qc/jobs/[id]/findings/[findingId]/preview",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

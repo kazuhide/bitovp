@@ -1,8 +1,12 @@
 import {
+	compareFileQcVideoTimelines,
+	coversFileQcScene,
 	createFileQcReferenceEvaluator,
 	type FileQcOutputFinding,
+	type FileQcReferenceDecision,
 	fileQcReferenceRule,
 	fileQcReferenceSnapshotSchema,
+	fileQcSceneTransfer,
 	fileQcTargetIdentitySchema,
 	matchesFileQcReferenceAudioClock,
 	type StandardFileQcProfile,
@@ -11,6 +15,11 @@ import {
 import { fileQcReferenceMeasurementSha256 } from "@bitovp/db";
 import { z } from "zod";
 import type { FileQcAnalysis, FileQcInterval } from "./parser";
+import {
+	comparableSceneSignatures,
+	fileQcSceneSignature,
+	sceneSignatureSchema,
+} from "./scene-signature";
 import {
 	type FileQcVideoTimeline,
 	fileQcVideoTimelineSchema,
@@ -31,7 +40,14 @@ const scan = z
 			intervalEdges: z.literal(0),
 			filterInstances: z.literal(0),
 		}),
-		video: z.array(z.object({ stream: index, black: z.array(interval) })),
+		sceneSignature: sceneSignatureSchema.optional(),
+		video: z.array(
+			z.object({
+				stream: index,
+				black: z.array(interval),
+				freeze: z.array(interval).optional(),
+			}),
+		),
 		audio: z.array(
 			z.object({
 				track: z.object({ stream: index, isDolbyE: z.boolean() }),
@@ -78,9 +94,19 @@ export type FileQcIntakeComparison = (
 	streamIndex: number,
 	interval: FileQcInterval,
 	severity: FileQcOutputFinding["severity"],
-) => ReturnType<ReturnType<typeof createFileQcReferenceEvaluator>> | null;
+	sceneReview?: string,
+) =>
+	| (Omit<FileQcReferenceDecision, "status"> & {
+			status:
+				| FileQcReferenceDecision["status"]
+				| ReturnType<typeof fileQcSceneTransfer>;
+			basis?: "SAME_BYTES" | "MEASURED_SIGNALS";
+	  })
+	| null;
 
-/** Same complete bytes and matching measured clocks give an identity mapping, without guessing a transform. */
+/** Strict comparisons retain the existing byte-identity requirement. For a
+ * manually paired re-encode the full review path also checks measured content,
+ * physical clocks and the original approved observation, without time warping. */
 export function createObservedFileQcIntakeComparison(input: {
 	profile: StandardFileQcProfile;
 	jobId: string;
@@ -104,15 +130,20 @@ export function createObservedFileQcIntakeComparison(input: {
 }): FileQcIntakeComparison | undefined {
 	const { reference, file } = input;
 	const expected = fileQcReferenceSnapshotSchema.safeParse(input.expected).data;
+	const review = input.profile === "FULL_SIGNAL_REVIEW";
+	const sameBytes = file.sha256 === expected?.target.sha256;
 	if (
-		input.profile !== "STRICT_DUAL_FULL" ||
-		!expected?.findings.length ||
+		(!review && input.profile !== "STRICT_DUAL_FULL") ||
+		!expected ||
+		(!review && !expected.findings.length) ||
 		reference?.mode !== "FULL" ||
 		reference.direction !== "INTAKE" ||
 		reference.status !== "FINISHED" ||
 		reference.targetSha256 !== expected.target.sha256 ||
-		file.sha256 !== expected.target.sha256 ||
-		file.bytes !== expected.byteCount ||
+		!Number.isSafeInteger(file.bytes) ||
+		file.bytes <= 0 ||
+		!/^[a-f0-9]{64}$/u.test(file.sha256) ||
+		(sameBytes ? file.bytes !== expected.byteCount : !review) ||
 		input.outputAlgorithmVersion !== expected.target.algorithmVersion ||
 		fileQcReferenceMeasurementSha256(reference) !== expected.measurementSha256
 	)
@@ -141,13 +172,19 @@ export function createObservedFileQcIntakeComparison(input: {
 	// scan. Compare the same measured clock fields as before it was introduced.
 	const { quantizedCadence: _intakeCountProof, ...measuredClock } =
 		intakeTimeline ?? {};
-	const videoStreamIndex =
-		intakeTimeline &&
-		outputTimeline &&
-		verificationRequestSha256(measuredClock) ===
-			verificationRequestSha256(outputTimeline)
-			? outputTimeline.streamIndex
-			: null;
+	const alignedVideo =
+		!!intakeTimeline &&
+		!!outputTimeline &&
+		intakeTimeline.streamIndex === outputTimeline.streamIndex &&
+		(review
+			? compareFileQcVideoTimelines({
+					expected: intakeTimeline,
+					output: outputTimeline,
+					outputToExpectedOffsetSeconds: { num: 0, den: 1 },
+				}).status === "MATCH"
+			: verificationRequestSha256(measuredClock) ===
+				verificationRequestSha256(outputTimeline));
+	const videoStreamIndex = alignedVideo ? outputTimeline.streamIndex : null;
 	const inputVideo = intake.video.find(
 		({ stream }) => stream === videoStreamIndex,
 	);
@@ -175,6 +212,27 @@ export function createObservedFileQcIntakeComparison(input: {
 			];
 		}),
 	);
+	const source = intake.sceneSignature;
+	const destination =
+		review && input.outputAnalysis
+			? fileQcSceneSignature(input.outputAnalysis)
+			: undefined;
+	const signalsMatch =
+		review &&
+		!!inputVideo &&
+		!!outputVideo &&
+		intake.video.length === 1 &&
+		output.video.length === 1 &&
+		intake.audio.length === 1 &&
+		output.audio.length === 1 &&
+		matchingAudio.size === 1 &&
+		source?.audio === intake.audio[0]?.track.stream &&
+		comparableSceneSignatures(
+			source,
+			destination,
+			intakeTimeline,
+			outputTimeline,
+		);
 	const evaluate = createFileQcReferenceEvaluator({
 		profile: input.profile,
 		outputReportId: input.jobId,
@@ -205,21 +263,120 @@ export function createObservedFileQcIntakeComparison(input: {
 			}),
 		},
 	});
-	return (ruleId, category, index, interval, severity) => {
-		const mappedRule = fileQcReferenceRule(ruleId, category);
+	return (ruleId, category, index, interval, severity, sceneReview) => {
+		const freeze =
+			review && ruleId === "VIDEO_FREEZE" && category === "VIDEO_DEFECT";
+		const mappedRule = freeze
+			? "VIDEO_BLACK_FRAME"
+			: fileQcReferenceRule(ruleId, category);
 		if (!mappedRule) return null;
-		const ranges =
-			mappedRule === "VIDEO_BLACK_FRAME"
-				? index === videoStreamIndex
-					? outputVideo?.black
-					: undefined
-				: matchingAudio.get(index)?.output;
-		if (!ranges || !containsInterval(ranges, interval)) return null;
-		return evaluate({
+		const black = mappedRule === "VIDEO_BLACK_FRAME";
+		const ranges = black
+			? index === videoStreamIndex
+				? outputVideo?.black
+				: undefined
+			: matchingAudio.get(index)?.output;
+		const original = black
+			? inputVideo?.black
+			: matchingAudio.get(index)?.intake;
+		// A remux can move the audio stream even when its timestamps are
+		// identical. Surface the unverified mapping without guessing equivalence.
+		if (!ranges || !original)
+			return review
+				? {
+						status: "UNVERIFIED",
+						originalSeverity: severity,
+						effectiveSeverity: severity,
+						matchedIntakeReportId: null,
+					}
+				: null;
+		// A repeated frame may be inherent to a blackout. A freeze with even
+		// one additional millisecond must retain its own failure.
+		const event = freeze
+			? ranges.find((w) => coversFileQcScene(w, interval))
+			: interval;
+		if (
+			!event ||
+			!containsInterval(ranges, event) ||
+			(freeze &&
+				(!containsInterval(inputVideo?.freeze ?? [], interval) ||
+					!containsInterval(outputVideo?.freeze ?? [], interval)))
+		)
+			return null;
+		const decision = evaluate({
 			ruleId: mappedRule,
-			interval,
+			interval: event,
 			severity,
 			referenceStreamId: String(index),
 		});
+		if (!review || !["MATCHED", "UNCOVERED"].includes(decision.status))
+			return decision;
+		const originalIndex = original.findIndex(
+			(w) => w.startMs === event.startMs && w.endMs === event.endMs,
+		);
+		const eligible =
+			decision.status === "MATCHED" &&
+			expected.findings.some(
+				(f) =>
+					f.ruleId === mappedRule &&
+					f.streamIndex === index &&
+					f.interval.startMs === event.startMs &&
+					f.interval.endMs === event.endMs,
+			);
+		// Require positive agreement on the audio heard *during* black, even
+		// when the global sample happens to miss this part of a long program.
+		const sound = source?.blackSound[originalIndex];
+		const sameSound =
+			!black ||
+			(!!sound &&
+				sound !== "?" &&
+				sound ===
+					destination?.blackSound[
+						ranges.findIndex(
+							(w) => w.startMs === event.startMs && w.endMs === event.endMs,
+						)
+					]);
+		// An independently measured cinematic observation is reported
+		// separately from an explicit operator approval. Neither an old
+		// source without the per-event proof nor an output-only fade qualifies.
+		const code = source?.fades[originalIndex];
+		const matchingFade =
+			black &&
+			signalsMatch &&
+			((code === "C" &&
+				(sceneReview === "CINEMATIC_FADE" ||
+					(freeze && sceneReview === "FREEZE_INSIDE_CINEMATIC_FADE"))) ||
+				(code === "O" && sceneReview === "OPENING_FADE"));
+		const status = fileQcSceneTransfer({
+			aligned: alignedVideo,
+			overlap: original.some(
+				(w) => w.startMs < event.endMs && event.startMs < w.endMs,
+			),
+			contained: original.some((w) => coversFileQcScene(w, event)),
+			exact: originalIndex >= 0,
+			comparable: sameBytes || (signalsMatch && sameSound) || matchingFade,
+			approved: eligible,
+			matchingFade,
+		});
+		if (status === "CINEMATIC_MATCH")
+			return {
+				status,
+				originalSeverity: severity,
+				effectiveSeverity: "INFO",
+				matchedIntakeReportId: reference.id,
+				basis: "MEASURED_SIGNALS",
+			};
+		return status === "MATCHED"
+			? {
+					...decision,
+					status,
+					basis: sameBytes ? "SAME_BYTES" : "MEASURED_SIGNALS",
+				}
+			: {
+					status,
+					originalSeverity: severity,
+					effectiveSeverity: severity,
+					matchedIntakeReportId: null,
+				};
 	};
 }

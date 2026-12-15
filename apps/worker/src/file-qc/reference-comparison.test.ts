@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { evaluateFileQcSignals } from "./evaluate-signals";
 import type { FileQcAnalysis } from "./parser";
 import { createObservedFileQcIntakeComparison } from "./reference-comparison";
+import { fileQcSceneSignature } from "./scene-signature";
 import { normalizeFileQcStructure } from "./structure";
 import type { FileQcVideoTimeline } from "./timeline";
 
@@ -422,4 +423,405 @@ it("does not clear fatal, unapproved, partially covered or unmeasured-track obse
 		expected: { ...expected, findings: [] },
 	});
 	expect(noReview).toBeUndefined();
+});
+
+const sourceBlack = { startMs: 520, endMs: 1240 };
+const sourceSilence = { startMs: 1600, endMs: 3600 };
+function transformed() {
+	const original = structuredClone(scan);
+	const v = original.video[0],
+		a = original.audio[0];
+	if (!v || !a) throw new Error("Missing source observations");
+	v.black = [sourceBlack];
+	v.freeze = [{ startMs: 600, endMs: 1200 }];
+	v.lumaMeter = {
+		first: 0,
+		step: 1,
+		values: Uint8Array.from({ length: 100 }, (_, i) =>
+			i >= 13 && i < 31 ? 16 : 90 + ((i * 3) % 53),
+		),
+	};
+	v.motionMeter = {
+		first: 0,
+		step: 1,
+		values: Uint8Array.from({ length: 100 }, (_, i) =>
+			i >= 13 && i < 31 ? 0 : 4,
+		),
+	};
+	a.observedClock = { ...audioClock, firstPts: 0 };
+	a.soundMeter = {
+		first: 100,
+		step: 100,
+		values: new Uint8Array(40).fill(106),
+	};
+	a.soundMeter.values.fill(0, 19, 36);
+	a.silence = [sourceSilence];
+	const outputAnalysis = structuredClone(original);
+	const outputVideo = outputAnalysis.video[0],
+		outputAudio = outputAnalysis.audio[0];
+	const y = outputVideo?.lumaMeter,
+		motion = outputVideo?.motionMeter,
+		sound = outputAudio?.soundMeter,
+		clock = outputAudio?.observedClock;
+	if (!outputVideo || !outputAudio || !y || !motion || !sound || !clock)
+		throw new Error("Missing output observations");
+	y.step = 512;
+	y.values[50] = (y.values[50] ?? 0) - 1;
+	motion.step = 512;
+	const signalSummary = {
+		...scan,
+		video: [{ ...scan.video[0], black: v.black, freeze: v.freeze }],
+		audio: [
+			{ ...scan.audio[0], observedClock: a.observedClock, silence: a.silence },
+		],
+		sceneSignature: fileQcSceneSignature(original),
+	};
+	const retained = { ...reference, signalSummary };
+	const options = {
+		...input,
+		reference: retained,
+		profile: "FULL_SIGNAL_REVIEW" as const,
+		expected: {
+			...expected,
+			measurementSha256: verificationRequestSha256({
+				provenance: retained.provenance,
+				structuralProbe: retained.structuralProbe,
+				signalSummary,
+			}),
+			findings: expected.findings.map((f) => ({
+				...f,
+				interval:
+					f.ruleId === "VIDEO_BLACK_FRAME" ? sourceBlack : sourceSilence,
+			})),
+		},
+		file: { sha256: "e".repeat(64), bytes: 501 },
+		outputTimeline: {
+			...timeline,
+			timeBase: { num: 1, den: 12800 },
+			cadenceTicks: 512,
+			lastPts: 99 * 512,
+		},
+		outputAnalysis,
+	};
+	return {
+		options,
+		original,
+		v: outputVideo,
+		y,
+		motion,
+		sound,
+		clock,
+		compare: () => createObservedFileQcIntakeComparison(options),
+	};
+}
+
+it("matches verified re-encodes across time bases only for exact approved intervals", () => {
+	const t = transformed();
+	const compare = t.compare();
+	const matched = {
+		status: "MATCHED",
+		effectiveSeverity: "INFO",
+		basis: "MEASURED_SIGNALS",
+		matchedIntakeReportId: reportId,
+	};
+	expect(
+		compare?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, { ...sourceBlack }, "ERROR"),
+	).toMatchObject(matched);
+	expect(
+		compare?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, { ...sourceSilence }, "WARN"),
+	).toMatchObject(matched);
+	expect(
+		compare?.(
+			"VIDEO_FREEZE",
+			"VIDEO_DEFECT",
+			0,
+			{ startMs: 600, endMs: 1200 },
+			"ERROR",
+		),
+	).toMatchObject(matched);
+	const extended = { startMs: 600, endMs: 1201 };
+	t.v.freeze = [extended];
+	expect(
+		t.compare()?.("VIDEO_FREEZE", "VIDEO_DEFECT", 0, extended, "ERROR"),
+	).toBeNull();
+});
+
+it.each([
+	["new black", { startMs: 2000, endMs: 3000 }, "NEW"],
+	[
+		"one millisecond extension",
+		{ ...sourceBlack, endMs: sourceBlack.endMs + 1 },
+		"EXTENDED",
+	],
+	[
+		"one millisecond delay",
+		{ ...sourceBlack, startMs: sourceBlack.startMs + 1 },
+		"UNVERIFIED",
+	],
+] as const)("keeps failure for %s and records its relation", (_, event, status) => {
+	const t = transformed();
+	t.v.black = [event];
+	expect(
+		t.compare()?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, event, "ERROR"),
+	).toMatchObject({
+		status,
+		effectiveSeverity: "ERROR",
+		matchedIntakeReportId: null,
+	});
+});
+
+type Transformed = ReturnType<typeof transformed>;
+it.each([
+	[
+		"source digest",
+		(t: Transformed) => {
+			t.options.expected.measurementSha256 = "d".repeat(64);
+		},
+	],
+	[
+		"source target",
+		(t: Transformed) => {
+			t.options.expected.target = { ...target, sha256: "f".repeat(64) };
+		},
+	],
+	[
+		"approval",
+		(t: Transformed) => {
+			t.options.expected.findings = [];
+		},
+	],
+	[
+		"clock",
+		(t: Transformed) => {
+			t.options.outputTimeline.lastPts++;
+		},
+	],
+	[
+		"missing signature",
+		(t: Transformed) => {
+			t.v.lumaMeter = undefined;
+		},
+	],
+	[
+		"flat picture",
+		(t: Transformed) => {
+			t.y.values.fill(16);
+		},
+	],
+	[
+		"audio dropout",
+		(t: Transformed) => {
+			t.sound.values[10] = 0;
+		},
+	],
+	[
+		"shifted audio clock",
+		(t: Transformed) => {
+			t.clock.firstPts++;
+		},
+	],
+	[
+		"changed luma",
+		(t: Transformed) => {
+			t.y.values[52] = 209;
+		},
+	],
+	[
+		"changed motion",
+		(t: Transformed) => {
+			t.motion.values[33] = 40;
+		},
+	],
+	[
+		"truncated signals",
+		(t: Transformed) => {
+			t.options.outputAnalysis.truncated.samples++;
+		},
+	],
+	[
+		"unknown video track",
+		(t: Transformed) => {
+			t.v.stream = 2;
+		},
+	],
+	[
+		"new tool version",
+		(t: Transformed) => {
+			t.options.outputTools = { ...runtime, ffmpegVersion: "unmatched" };
+		},
+	],
+] as const)("withholds approval after a change in %s", (_, change) => {
+	const t = transformed();
+	change(t);
+	const compare = t.compare();
+	expect(
+		compare?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, sourceBlack, "ERROR")?.status,
+	).not.toBe("MATCHED");
+	expect(
+		compare?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, sourceSilence, "ERROR")
+			?.status,
+	).not.toBe("MATCHED");
+});
+
+it("shows a missing audio mapping without transferring the source approval", () => {
+	const t = transformed();
+	const track = t.options.outputAnalysis.audio[0];
+	if (!track) throw new Error("missing track");
+	track.track = { ...track.track, stream: 2 };
+	expect(
+		t.compare()?.("AUDIO_SILENCE", "AUDIO_DEFECT", 2, sourceSilence, "ERROR"),
+	).toEqual({
+		status: "UNVERIFIED",
+		originalSeverity: "ERROR",
+		effectiveSeverity: "ERROR",
+		matchedIntakeReportId: null,
+	});
+});
+
+it("records an unapproved scene and never weakens an explicit output policy", async () => {
+	const t = transformed();
+	const structure = normalizeFileQcStructure(
+		{
+			format: { format_name: "mov", duration: "4" },
+			streams: [
+				{ index: 0, codec_type: "video", codec_name: "h264" },
+				{ index: 1, codec_type: "audio", codec_name: "aac", channels: 1 },
+			],
+		},
+		{
+			media: {
+				track: [
+					{ "@type": "General", Format: "MPEG-4" },
+					{ "@type": "Audio", Format: "AAC" },
+				],
+			},
+		},
+	);
+	const evaluate = (rules: unknown[]) =>
+		evaluateFileQcSignals({
+			structure,
+			analysis: t.options.outputAnalysis,
+			direction: "OUTPUT",
+			requiresSignals: true,
+			profile: qcProfileRulesSchema.parse({
+				formatVersion: 1,
+				standardProfile: "FULL_SIGNAL_REVIEW",
+				rules,
+			}),
+			artifactConstraints: [],
+			signal: new AbortController().signal,
+			compareKnownIntakeFinding: t.compare(),
+		});
+	const black = async (rules: unknown[] = []) =>
+		(await evaluate(rules)).findings.find((f) => f.ruleId === "VIDEO_BLACK");
+	expect(await black()).toMatchObject({
+		severity: "INFO",
+		measured: { referenceComparison: { status: "MATCHED" } },
+	});
+	expect(await black([{ id: "VIDEO_BLACK", severity: "ERROR" }])).toMatchObject(
+		{ severity: "ERROR" },
+	);
+	t.options.expected.findings = [];
+	expect(await black()).toMatchObject({
+		severity: "ERROR",
+		measured: { referenceComparison: { status: "UNAPPROVED" } },
+	});
+});
+
+it("keeps independently measured matching fades distinct from an operator's approval", async () => {
+	const t = transformed();
+	t.options.expected.findings = [];
+	const source = t.original.video[0]?.lumaMeter;
+	if (!source) throw new Error("Missing source meter");
+	for (const meter of [source, t.y]) {
+		for (let i = 1; i < 12; i++) {
+			meter.values[13 - i] = 16 + i * 5;
+			meter.values[30 + i] = 16 + i * 5;
+		}
+	}
+	const structure = normalizeFileQcStructure(
+		{
+			format: { format_name: "mov", duration: "4" },
+			streams: [
+				{
+					index: 0,
+					codec_type: "video",
+					codec_name: "h264",
+					avg_frame_rate: "25/1",
+					width: 640,
+					height: 360,
+				},
+				{
+					index: 1,
+					codec_type: "audio",
+					codec_name: "aac",
+					channels: 1,
+					sample_rate: "48000",
+				},
+			],
+		},
+		{
+			media: {
+				track: [
+					{ "@type": "General", Format: "MPEG-4" },
+					{ "@type": "Audio", Format: "AAC" },
+				],
+			},
+		},
+	);
+	const common = {
+		structure,
+		requiresSignals: true,
+		profile: qcProfileRulesSchema.parse({
+			formatVersion: 1,
+			standardProfile: "FULL_SIGNAL_REVIEW",
+		}),
+		artifactConstraints: [],
+		signal: new AbortController().signal,
+	};
+	const intake = await evaluateFileQcSignals({
+		...common,
+		direction: "INTAKE",
+		analysis: t.original,
+		observedVideoTimeline: timeline,
+	});
+	expect(intake.signalSummary?.sceneSignature).toMatchObject({ fades: "C" });
+	const current = {
+		...t.options.reference,
+		signalSummary: intake.signalSummary,
+	};
+	const measurementSha256 = verificationRequestSha256({
+		provenance: current.provenance,
+		structuralProbe: current.structuralProbe,
+		signalSummary: current.signalSummary,
+	});
+	const compare = () =>
+		createObservedFileQcIntakeComparison({
+			...t.options,
+			reference: current,
+			expected: { ...t.options.expected, measurementSha256 },
+		});
+	const output = async () => {
+		const report = await evaluateFileQcSignals({
+			...common,
+			direction: "OUTPUT",
+			analysis: t.options.outputAnalysis,
+			observedVideoTimeline: t.options.outputTimeline,
+			compareKnownIntakeFinding: compare(),
+		});
+		return report.findings.find((f) => f.ruleId === "VIDEO_BLACK");
+	};
+	expect(await output()).toMatchObject({
+		severity: "INFO",
+		measured: {
+			sceneReview: "CINEMATIC_FADE",
+			referenceComparison: {
+				status: "CINEMATIC_MATCH",
+				basis: "MEASURED_SIGNALS",
+				matchedIntakeReportId: reportId,
+			},
+		},
+	});
+	t.y.values.fill(100, 0, 13);
+	expect(await output()).toMatchObject({ severity: "ERROR" });
 });

@@ -1,0 +1,412 @@
+import {
+	type FileQcVideoTimeline,
+	qcProfileRulesSchema,
+	type StandardFileQcProfile,
+} from "@bitovp/core";
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { evaluateFileQcSignals } from "./evaluate-signals";
+import { createFileQcParser } from "./parser";
+import { createLumaMeter, createSoundMeter } from "./scene-meter";
+import { normalizeFileQcStructure } from "./structure";
+
+const video = {
+	index: 0,
+	codec_type: "video",
+	codec_name: "h264",
+	avg_frame_rate: "25/1",
+	width: 1280,
+	height: 720,
+};
+const probe = (audio = true) =>
+	normalizeFileQcStructure(
+		{
+			format: { format_name: "mov", duration: "12" },
+			streams: [
+				video,
+				...(audio
+					? [
+							{
+								index: 1,
+								codec_type: "audio",
+								codec_name: "pcm_s16le",
+								channels: 2,
+								sample_rate: "48000",
+							},
+						]
+					: []),
+			],
+		},
+		{
+			media: {
+				track: [
+					{ "@type": "General", Format: "MPEG-4" },
+					...(audio ? [{ "@type": "Audio", Format: "PCM" }] : []),
+				],
+			},
+		},
+	);
+
+function scene(standardProfile: StandardFileQcProfile = "STANDARD_FULL_GUARD") {
+	const parser = createFileQcParser({
+		videoTracks: [0],
+		audioTracks: [{ stream: 1, isDolbyE: false }],
+		durationMs: 12000,
+	});
+	parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+	const analysis = parser.finish(),
+		v = analysis.video[0],
+		a = analysis.audio[0];
+	if (!v || !a) throw new Error("Missing scene fixture");
+	const luma = Uint8Array.from({ length: 300 }, (_, i) =>
+		Math.min(116, 16 + Math.max(75 - i, i - 149, 0) * 5),
+	);
+	const motion = Uint8Array.from({ length: 300 }, (_, i) =>
+		i > 75 && i < 150 ? 0 : 5,
+	);
+	const sound = new Uint8Array(120).fill(106);
+	v.lumaMeter = { first: 0, step: 40, values: luma };
+	v.motionMeter = { first: 0, step: 40, values: motion };
+	v.black.push({ startMs: 3000, endMs: 6000 });
+	v.freeze.push({ startMs: 3200, endMs: 6000 });
+	a.observedEndMs = 12000;
+	a.observedClock = { firstPts: 0, endPts: 576000, sampleRate: 48000 };
+	a.soundMeter = { first: 100, step: 100, values: sound };
+	const clock: FileQcVideoTimeline = {
+		clock: "FILTER_PRESENTATION",
+		streamIndex: 0,
+		timeBase: { num: 1, den: 1000 },
+		frameCount: 300,
+		firstPts: 0,
+		lastPts: 11960,
+		cadenceTicks: 40,
+	};
+	const profile = qcProfileRulesSchema.parse({
+		formatVersion: 1,
+		standardProfile,
+	});
+	const evaluate = (
+		overrides: Partial<Parameters<typeof evaluateFileQcSignals>[0]> = {},
+	) =>
+		evaluateFileQcSignals({
+			structure: probe(),
+			profile,
+			analysis,
+			requiresSignals: true,
+			observedVideoTimeline: clock,
+			artifactConstraints: [],
+			direction: "INTAKE",
+			signal: new AbortController().signal,
+			...overrides,
+		});
+	return { v, a, clock, analysis, luma, motion, sound, profile, evaluate };
+}
+type Fixture = ReturnType<typeof scene>;
+const decisions = (report: Awaited<ReturnType<Fixture["evaluate"]>>) =>
+	report.findings
+		.filter((f) =>
+			["VIDEO_BLACK", "VIDEO_FREEZE", "AUDIO_SILENCE"].includes(f.ruleId),
+		)
+		.map((f) => f.severity);
+
+describe("measured scene context", () => {
+	it.each([
+		"STANDARD_FULL_GUARD",
+		"FULL_SIGNAL_REVIEW",
+	] as const)("requires a two-sided sounded fade for Info under %s", async (profile) => {
+		const { evaluate, v } = scene(profile);
+		const report = await evaluate();
+		expect(decisions(report)).toEqual(["INFO", "INFO"]);
+		expect(
+			report.findings.find((f) => f.ruleId === "VIDEO_BLACK"),
+		).toMatchObject({
+			startSec: 3,
+			endSec: 6,
+			measured: {
+				sceneReview: "CINEMATIC_FADE",
+				sceneEvidence: {
+					continuousPts: true,
+					fadeIn: true,
+					fadeOut: true,
+					sound: "PRESENT",
+					overlapMs: 0,
+				},
+			},
+		});
+		expect(report.signalSummary?.sceneSignature).toBeDefined();
+		expect(JSON.stringify(report.signalSummary)).not.toMatch(
+			/lumaMeter|motionMeter|soundMeter/u,
+		);
+		v.freeze = [{ startMs: 3200, endMs: 6001 }];
+		expect(decisions(await evaluate())).toEqual(["INFO", "ERROR"]);
+	});
+	it("recognizes an opening only with two measured rises and a subsecond limit", async () => {
+		const { v, luma, sound, evaluate } = scene();
+		v.freeze = [];
+		v.black = [{ startMs: 0, endMs: 520 }];
+		luma.set(
+			Uint8Array.from({ length: 32 }, (_, i) =>
+				Math.max(16, 34 + (i - 12) * 3),
+			),
+		);
+		sound.set(
+			[
+				-121, -121, -121, -52, -51, -52, -52, -51, -51, -50, -49, -48, -48, -47,
+			].map((x) => 128 + x),
+		);
+		expect(
+			(await evaluate()).findings.find((f) => f.ruleId === "VIDEO_BLACK"),
+		).toMatchObject({
+			severity: "INFO",
+			measured: {
+				sceneReview: "OPENING_FADE",
+				sceneEvidence: { soundFade: true },
+			},
+		});
+		sound.fill(0);
+		expect(decisions(await evaluate())).toEqual(["ERROR"]);
+		sound.fill(106);
+		expect(decisions(await evaluate())).toEqual(["WARN"]);
+	});
+	it("allows a smooth dip below -50 LUFS but preserves a quiet finding independently", async () => {
+		const { a, sound, evaluate } = scene();
+		sound.fill(66, 29, 59);
+		sound.set(
+			[
+				-55, -57, -59, -61, -63, -65, -67, -69, -72, -75, -78, -81, -84, -87,
+				-84, -70, -61, -55, -52, -50, -49, -47,
+			].map((x) => 128 + x),
+			44,
+		);
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO"]);
+		a.silence.push({ startMs: 3000, endMs: 6000 });
+		// Keep the recovery below the threshold until this silence ends.
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "WARN"]);
+		sound.fill(0, 38, 58);
+		expect(decisions(await evaluate())).toEqual(["WARN", "WARN", "WARN"]);
+	});
+	it("retains review for a moving, low-level sound bed followed by resolved sound", async () => {
+		const { a, motion, sound, evaluate } = scene();
+		a.silence.push({ startMs: 8000, endMs: 10500 });
+		motion.fill(0, 200, 265);
+		for (let i = 201; i < 265; i += 15) motion[i] = 1;
+		sound.set(
+			[-56, -57, -57, -58, -58, -58, -59, -58, -57, -57, -56, -56].map(
+				(x) => 128 + x,
+			),
+			67,
+		);
+		sound.fill(68, 79, 105);
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "WARN"]);
+		sound.fill(0, 67, 80);
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "ERROR"]);
+	});
+	it.each([
+		"abrupt",
+		"one side",
+	] as const)("retains an operator warning on %s cuts despite continuous clocks", async (kind) => {
+		const { luma, evaluate } = scene();
+		luma.fill(116, 0, 75);
+		if (kind === "abrupt") luma.fill(116, 150);
+		expect(decisions(await evaluate())).toEqual(["WARN", "WARN"]);
+	});
+	it("retains errors on abrupt black with silence and reviews coincident silence only with a measured fade and sound before and after", async () => {
+		const { a, sound, luma, evaluate } = scene();
+		a.silence.push({ startMs: 3000, endMs: 6000 });
+		sound.fill(0, 33, 60);
+		expect(decisions(await evaluate())).toEqual(["WARN", "WARN", "WARN"]);
+		luma.fill(116, 0, 75);
+		expect(decisions(await evaluate())).toEqual(["ERROR", "ERROR", "ERROR"]);
+	});
+	it("reviews quiet over moving picture but preserves tail loss, frozen picture and overlap errors", async () => {
+		const { a, motion, sound, evaluate } = scene();
+		a.silence.push({ startMs: 8000, endMs: 11000 });
+		sound.fill(0, 83, 110);
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "WARN"]);
+		motion.fill(0);
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "ERROR"]);
+		motion.fill(5);
+		sound.fill(0, 110);
+		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "ERROR"]);
+		a.silence = [{ startMs: 5500, endMs: 11000 }];
+		expect(decisions(await evaluate())).toEqual(["ERROR", "ERROR", "ERROR"]);
+	});
+	it.each([
+		[
+			"unknown clock",
+			(f: Fixture) => {
+				f.clock.cadenceTicks = null;
+			},
+		],
+		[
+			"wrong media stream",
+			(f: Fixture) => {
+				f.clock.streamIndex = 7;
+			},
+		],
+		[
+			"sample count",
+			(f: Fixture) => {
+				f.v.lumaMeter = { first: 0, step: 40, values: f.luma.subarray(0, 299) };
+			},
+		],
+		[
+			"rate mismatch",
+			(f: Fixture) => {
+				f.clock.timeBase.den = 1001;
+			},
+		],
+		[
+			"one millisecond skew",
+			(f: Fixture) => {
+				f.v.black = [{ startMs: 3001, endMs: 6000 }];
+			},
+		],
+		[
+			"missing meter",
+			(f: Fixture) => {
+				f.v.lumaMeter = undefined;
+			},
+		],
+		[
+			"reversed clock",
+			(f: Fixture) => {
+				f.v.lumaMeter = { first: 0, step: -40, values: f.luma };
+			},
+		],
+		[
+			"undecodable",
+			(f: Fixture) => {
+				f.analysis.decodeErrors.count++;
+			},
+		],
+		[
+			"truncated",
+			(f: Fixture) => {
+				f.analysis.truncated.samples++;
+			},
+		],
+		[
+			"incomplete",
+			(f: Fixture) => {
+				f.analysis.completed = false;
+			},
+		],
+		[
+			"missing audio clock",
+			(f: Fixture) => {
+				f.a.observedClock = undefined;
+			},
+		],
+		[
+			"missing sound",
+			(f: Fixture) => {
+				f.a.soundMeter = undefined;
+			},
+		],
+		[
+			"one quiet integration",
+			(f: Fixture) => {
+				f.sound[44] = 78;
+			},
+		],
+		[
+			"custom severity",
+			(f: Fixture) => {
+				f.profile.rules.push({
+					id: "VIDEO_BLACK",
+					enabled: true,
+					severity: "ERROR",
+					thresholds: {},
+				});
+			},
+		],
+		[
+			"custom threshold",
+			(f: Fixture) => {
+				f.profile.rules.push({
+					id: "AUDIO_SILENCE",
+					enabled: true,
+					severity: "ERROR",
+					thresholds: { minimumMs: 1000 },
+				});
+			},
+		],
+		[
+			"ignore regions",
+			(f: Fixture) => {
+				f.profile.ignoreRegions.headSec = 1;
+			},
+		],
+	] as const)("never softens observations with %s", async (_, change) => {
+		const f = scene();
+		change(f);
+		expect(decisions(await f.evaluate())).toEqual(["ERROR", "ERROR"]);
+	});
+	it("does not inherit an intake inference in a strict or standalone output report", async () => {
+		expect(decisions(await scene("STRICT_DUAL_FULL").evaluate())).toEqual([
+			"ERROR",
+			"ERROR",
+		]);
+		expect(
+			decisions(
+				await scene("FULL_SIGNAL_REVIEW").evaluate({ direction: "OUTPUT" }),
+			),
+		).toEqual(["ERROR", "ERROR"]);
+	});
+	it("reports an output missing the source audio stream even when manually disabled", async () => {
+		const { evaluate, profile } = scene("FULL_SIGNAL_REVIEW");
+		profile.rules.push({
+			id: "OUTPUT_AUDIO_MISSING",
+			enabled: false,
+			severity: "INFO",
+			thresholds: {},
+		});
+		const report = await evaluate({
+			structure: probe(false),
+			direction: "OUTPUT",
+			referenceRequested: true,
+			referenceAudioTracks: 1,
+		});
+		expect(report.findings).toContainEqual(
+			expect.objectContaining({
+				ruleId: "OUTPUT_AUDIO_MISSING",
+				severity: "ERROR",
+			}),
+		);
+	});
+});
+
+it("rejects missing, duplicated, reordered and mixed-instance FFmpeg metadata", () => {
+	fc.assert(
+		fc.property(
+			fc.integer({ min: 1, max: 118 }),
+			fc.constantFrom("gap", "duplicate", "instance", "clock"),
+			(at, kind) => {
+				const meter = createLumaMeter();
+				for (let i = 0; i < 120; i++) {
+					if (i === at && kind === "gap") continue;
+					const pointer = i === at && kind === "instance" ? "0x1" : "0x2";
+					meter.observe(
+						pointer,
+						`frame:${i} pts:${i * 40 + Number(i === at && kind === "clock")} pts_time:${i / 25}`,
+					);
+					meter.observe(pointer, "lavfi.signalstats.YAVG=28.1");
+					if (i === at && kind === "duplicate")
+						meter.observe(pointer, "lavfi.signalstats.YAVG=28.1");
+				}
+				expect(meter.finish()).toBeUndefined();
+			},
+		),
+		{ numRuns: 200, seed: 6085 },
+	);
+});
+
+it("requires each EBU window and the terminal count before trusting sound", () => {
+	const meter = createSoundMeter();
+	for (let i = 1; i <= 120; i++) meter.observe(i * 100, -2300);
+	expect(meter.finish(120)?.values.length).toBe(120);
+	expect(meter.finish(121)).toBeUndefined();
+	meter.observe(12200, -2300);
+	expect(meter.finish(121)).toBeUndefined();
+});

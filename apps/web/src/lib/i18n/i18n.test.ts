@@ -180,7 +180,7 @@ describe("catalogue parity", () => {
 		// Includes the S3 output guidance from VOD failure reporting.
 		// Live delivery presets, external relay and PWX measurement help.
 		// Clip format guidance distinguishes preparation and render validation failures.
-		pinWithDriftAid(long.length, 1909, "long");
+		pinWithDriftAid(long.length, 1910, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -251,7 +251,7 @@ describe("catalogue parity", () => {
 		// Full input and output scan profile.
 		// Includes the VOD failure messages and error code links.
 		// Live delivery preset and relay controls.
-		pinWithDriftAid(short.size, 4473, "short");
+		pinWithDriftAid(short.size, 4474, "short");
 	});
 
 	/**
@@ -267,6 +267,7 @@ describe("catalogue parity", () => {
 		"fileQc.verdict.PASS",
 		"fileQc.verdict.PASS_WITH_WARNINGS",
 		"fileQc.verdict.FAIL",
+		"fileQc.severity.INFO",
 		"fileQc.constraint.pass",
 		"fileQc.constraint.fail",
 		"tenant.slug", // Short identifier label, used consistently in both locales.

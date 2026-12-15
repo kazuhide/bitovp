@@ -370,6 +370,8 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									rules: {
 										signalScan,
+										captureScene:
+											signalScan === "FULL" && !requiresRemediationVerification,
 										captureAudioClock:
 											job.direction === "INTAKE" ||
 											!!(
@@ -490,6 +492,17 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									? referenceTimeline.data
 									: null,
 								referenceRequested: job.referenceQcJobId !== null,
+								referenceAudioTracks:
+									referenceQcJob?.direction === "INTAKE" &&
+									referenceQcJob.status === "FINISHED" &&
+									referenceQcJob.mode === "FULL" &&
+									referenceQcJob.targetSha256 &&
+									typeof referenceProbe === "object" &&
+									referenceProbe !== null &&
+									"audio" in referenceProbe &&
+									Array.isArray(referenceProbe.audio)
+										? referenceProbe.audio.length
+										: undefined,
 								compareKnownIntakeFinding: knownIntakeComparison,
 								remediationEnabled:
 									credential.provider === "AWS_S3" &&

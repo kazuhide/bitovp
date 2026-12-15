@@ -23,6 +23,7 @@ import {
 } from "../file-qc-shared";
 import { AudioSync } from "./audio-sync";
 import { BurninLocal } from "./burnin-local";
+import { ChannelReview } from "./channel-review";
 import { PairReview } from "./pair-review";
 import { blackContext } from "./pair-review-data";
 import {
@@ -32,12 +33,15 @@ import {
 	reviewMetadata,
 } from "./review-clock";
 import { ReviewEvidence, timedEvidence } from "./review-evidence";
+import { ReviewOverview, ReviewReason } from "./review-insights";
 import { findingLabel } from "./review-label";
 import { ReviewNavigator } from "./review-navigator";
+import { pending, priorityGroups, reviewQueue } from "./review-priority";
 import { reviewAudioKey } from "./review-reference";
 import { ReviewScreen } from "./review-screen";
 import { downloadReviewSummary } from "./review-summary";
 import { ReviewTimeline, useReviewWindow } from "./review-timeline";
+
 import { ScenePanel } from "./scene-panel";
 import { SubtitleReadout } from "./subtitle-lane";
 import { SubtitleReview } from "./subtitle-review";
@@ -90,7 +94,8 @@ export function ReviewStudio({
 	const [preview, setPreview] = useState<{
 		jobId: string;
 		organizationId?: string;
-		findingId: string;
+		findingId?: string;
+		initialSeconds?: number;
 		compareId?: string;
 	}>();
 	const [override, choose] = useState<{ id?: string; ordinal: number }>();
@@ -114,19 +119,29 @@ export function ReviewStudio({
 		summaryBlocked = t("fileQc.reading.waiting");
 	else if (subtitles.reading.unavailable)
 		summaryBlocked = t("fileQc.reading.unavailable");
+	const [priority, prioritize] = useState(true);
+	const indexed = useMemo(() => priorityGroups(findings), [findings]);
+	const queue = useMemo(
+		() => (priority ? reviewQueue(findings) : findings),
+		[findings, priority],
+	);
 	const items = useMemo(
 		() =>
-			findings.filter(
+			queue.filter(
 				(item) =>
 					(!severity || item.severity === severity) &&
-					(!onlyOpen || item.reviewStatus === "OPEN"),
+					(!onlyOpen || pending(item)),
 			),
-		[findings, severity, onlyOpen],
+		[queue, severity, onlyOpen],
 	);
 	const openCount = findings.filter(
 		(item) => item.reviewStatus === "OPEN",
 	).length;
 	const selected = items.find((item) => item.id === selectedId) ?? items[0];
+	const related = selected
+		? (indexed.groups.get(selected)?.rows.filter((row) => row !== selected) ??
+			[])
+		: [];
 	const hints = selected
 		? blackContext(selected, findings, meta.durationMs)
 		: [];
@@ -176,8 +191,11 @@ export function ReviewStudio({
 		canPreview && organizationId && job.canPreviewFindings && job.objectKey
 			? fileQcPlaybackVideo(job.objectKey, job.structuralProbe)
 			: null;
+	const fullProgram =
+		!selected || (selected.startSec == null && selected.endSec == null);
 	const canPlay = Boolean(
-		selected && video && fileQcPlaybackRange(video, selected),
+		video &&
+			(fullProgram || (selected && fileQcPlaybackRange(video, selected))),
 	);
 	const inputId =
 		job.direction === "OUTPUT"
@@ -235,9 +253,9 @@ export function ReviewStudio({
 		(s: number) =>
 			setPosition({
 				finding: selected?.id,
-				ms: playbackCursor(s, compare ? undefined : selected?.endSec),
+				ms: playbackCursor(s),
 			}),
-		[selected?.id, selected?.endSec, compare],
+		[selected?.id],
 	);
 	return (
 		<section
@@ -268,6 +286,7 @@ export function ReviewStudio({
 					{t("fileQc.reviewFailed")}
 				</div>
 			))}
+			{scope && <ReviewOverview job={job} items={findings} more={!!more} />}
 			{inputId && organizationId && scope ? (
 				<PairReview
 					key={JSON.stringify([scope, inputId])}
@@ -306,15 +325,18 @@ export function ReviewStudio({
 					metadata={meta}
 					track={track}
 					canPlay={canPlay}
+					fullProgram={fullProgram}
+					initialSeconds={preview?.initialSeconds}
 					playing={play}
 					setPlaying={(state) => {
 						if (state) setShowPair(false);
 						setPreview(
-							state && selected
+							state
 								? {
 										jobId: job.id,
 										organizationId,
-										findingId: selected.id,
+										findingId: selected?.id,
+										initialSeconds: fullProgram ? cursor / 1000 : undefined,
 										compareId: state === "compare" ? inputId : undefined,
 									}
 								: undefined,
@@ -334,6 +356,14 @@ export function ReviewStudio({
 					}
 				/>
 				<ReviewNavigator
+					priority={priority}
+					onPriority={() => {
+						prioritize(!priority);
+						setSelectedId(undefined);
+						setPosition(undefined);
+						setPreview(undefined);
+						choose(undefined);
+					}}
 					jobId={job.id}
 					organizationId={stripOpen ? undefined : organizationId}
 					items={items}
@@ -382,6 +412,14 @@ export function ReviewStudio({
 					}}
 				/>
 			</div>
+			{scope && selected ? (
+				<ReviewReason
+					item={selected}
+					related={related}
+					job={job}
+					open={openFinding}
+				/>
+			) : null}
 			{organizationId && evidence && evidence.rows.length > 0 ? (
 				<ReviewEvidence
 					evidence={evidence}
@@ -426,6 +464,7 @@ export function ReviewStudio({
 			) : null}
 			{duration > 0 || tracks.length > 0 ? (
 				<ReviewTimeline
+					profile={job.profileSnapshot}
 					view={view}
 					subtitles={scope ? subtitles : undefined}
 					reference={
@@ -471,6 +510,74 @@ export function ReviewStudio({
 					) : null}
 				</>
 			)}
+			{job.status === "FINISHED" && findings.length > 0 ? (
+				<p
+					role="status"
+					className="flex flex-wrap gap-x-3 border-zinc-700 border-t px-3 py-2 text-sm text-zinc-200"
+				>
+					{saved ? (
+						<span className="wrap-anywhere text-emerald-300">
+							{t("fileQc.workflow.savedReview", {
+								name: findingLabel(saved, labelsByRule),
+								status: t(`fileQc.review.${saved.reviewStatus}`),
+							})}
+						</span>
+					) : selected ? (
+						<span className="wrap-anywhere">
+							{findingLabel(selected, labelsByRule)} ·{" "}
+							{t(`fileQc.review.${selected.reviewStatus}`)}
+						</span>
+					) : null}
+					<span>
+						{t(more ? "fileQc.workflow.openLoaded" : "fileQc.workflow.open", {
+							count: findings.filter(pending).length,
+						})}
+					</span>
+					<span>
+						{t("fileQc.verdictLabel")} ·{" "}
+						{job.verdict
+							? t(`fileQc.verdict.${job.verdict}`)
+							: t("fileQc.notAssessed")}
+					</span>
+				</p>
+			) : null}
+			{selected ? (
+				<section
+					className="border-zinc-700 border-t bg-zinc-900"
+					aria-label={t("fileQc.studio.selected")}
+				>
+					{hints.length ? (
+						<p className="border-zinc-800 border-b bg-zinc-950 px-3 py-2 text-sm text-zinc-200">
+							{hints
+								.map((key) => fileQc.pairReview[key])
+								.join(locale === "ja" ? "" : " ")}
+							{more ? (
+								<span className="ml-1 text-xs text-zinc-400">
+									{fileQc.pairReview.scope}
+								</span>
+							) : null}
+						</p>
+					) : null}
+
+					{renderDetail(selected)}
+				</section>
+			) : null}
+			{scope && organizationId && track ? (
+				<ChannelReview
+					beforeListen={() => setPreview(undefined)}
+					priority={selected?.ruleId === "AUDIO_TRUE_PEAK"}
+					job={job}
+					track={track}
+					cursor={cursor}
+					seek={(ms) => {
+						if (ms < view.domain.from || ms >= view.domain.to)
+							view.setZoom(false);
+						seek(ms);
+					}}
+					org={organizationId}
+					canPreview={canPreview}
+				/>
+			) : null}
 			{scope && canPreview && organizationId ? (
 				<BurninLocal
 					key={scope}
@@ -531,57 +638,6 @@ export function ReviewStudio({
 						{t("fileQc.handoff.download")}
 					</Button>
 				</div>
-			) : null}
-			{job.status === "FINISHED" && findings.length > 0 ? (
-				<p
-					role="status"
-					className="flex flex-wrap gap-x-3 border-zinc-700 border-t px-3 py-2 text-sm text-zinc-200"
-				>
-					{saved ? (
-						<span className="wrap-anywhere text-emerald-300">
-							{t("fileQc.workflow.savedReview", {
-								name: findingLabel(saved, labelsByRule),
-								status: t(`fileQc.review.${saved.reviewStatus}`),
-							})}
-						</span>
-					) : selected ? (
-						<span className="wrap-anywhere">
-							{findingLabel(selected, labelsByRule)} ·{" "}
-							{t(`fileQc.review.${selected.reviewStatus}`)}
-						</span>
-					) : null}
-					<span>
-						{t(more ? "fileQc.workflow.openLoaded" : "fileQc.workflow.open", {
-							count: openCount,
-						})}
-					</span>
-					<span>
-						{t("fileQc.verdictLabel")} ·{" "}
-						{job.verdict
-							? t(`fileQc.verdict.${job.verdict}`)
-							: t("fileQc.notAssessed")}
-					</span>
-				</p>
-			) : null}
-			{selected ? (
-				<section
-					className="border-zinc-700 border-t bg-zinc-900"
-					aria-label={t("fileQc.studio.selected")}
-				>
-					{hints.length ? (
-						<p className="border-zinc-800 border-b bg-zinc-950 px-3 py-2 text-sm text-zinc-200">
-							{hints
-								.map((key) => fileQc.pairReview[key])
-								.join(locale === "ja" ? "" : " ")}
-							{more ? (
-								<span className="ml-1 text-xs text-zinc-400">
-									{fileQc.pairReview.scope}
-								</span>
-							) : null}
-						</p>
-					) : null}
-					{renderDetail(selected)}
-				</section>
 			) : null}
 		</section>
 	);

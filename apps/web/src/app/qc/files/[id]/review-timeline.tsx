@@ -162,6 +162,7 @@ export function useReviewWindow(
 }
 
 type Props = {
+	profile?: unknown;
 	view: ReturnType<typeof useReviewWindow>;
 	subtitles?: SubtitleFile;
 	reference?: Reference;
@@ -180,6 +181,7 @@ type Props = {
 };
 
 export function ReviewTimeline({
+	profile,
 	view,
 	subtitles,
 	reference,
@@ -211,6 +213,7 @@ export function ReviewTimeline({
 	const chart = data ? (
 		compare.audio ? (
 			<ReviewOverlay
+				profile={profile}
 				input={compare.audio}
 				output={data}
 				metric={displayed}
@@ -220,7 +223,12 @@ export function ReviewTimeline({
 			/>
 		) : (
 			<Scrubber domain={domain} seek={seek}>
-				<ReviewChart data={data} domain={domain} cursor={cursor} />
+				<ReviewChart
+					profile={profile}
+					data={data}
+					domain={domain}
+					cursor={cursor}
+				/>
 			</Scrubber>
 		)
 	) : null;

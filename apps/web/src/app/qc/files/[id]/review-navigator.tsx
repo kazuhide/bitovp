@@ -50,6 +50,8 @@ export function ReviewNavigator({
 	expand,
 	onlyOpen,
 	toggleOpen,
+	priority,
+	onPriority,
 }: {
 	items: FileQcFindingItem[];
 	selected?: FileQcFindingItem;
@@ -63,8 +65,10 @@ export function ReviewNavigator({
 	expand: ReactNode;
 	onlyOpen: boolean;
 	toggleOpen: () => void;
+	priority: boolean;
+	onPriority: () => void;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
 	const labelsByRule = useNamespace("fileQc").studio.rule;
 	const list = useRef<HTMLUListElement>(null);
 	const index = selected ? items.indexOf(selected) : -1;
@@ -121,6 +125,17 @@ export function ReviewNavigator({
 			</header>
 			{hasFindings ? (
 				<div className="flex flex-wrap items-center gap-2 p-2">
+					<button
+						type="button"
+						aria-pressed={priority}
+						className="h-8 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-300 aria-pressed:border-emerald-500 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200"
+						onClick={() => {
+							resetScroll();
+							onPriority();
+						}}
+					>
+						{locale === "ja" ? "優先順" : "Priority"}
+					</button>
 					<SelectNative
 						value={severity}
 						className="h-8 w-auto min-w-0 flex-1 py-0 text-xs"

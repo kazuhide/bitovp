@@ -2,7 +2,9 @@ import fc from "fast-check";
 import { expect, it } from "vitest";
 import {
 	coversFileQcScene,
+	fileQcSceneTransfer,
 	intakeBlackReview,
+	intakeSceneDisposition,
 	sceneOverlap,
 } from "./scene-review";
 
@@ -78,5 +80,83 @@ it("even a single millisecond of overlapping detected silence retains the origin
 				}),
 			).toBe(false);
 		}),
+	);
+});
+
+it("never treats PTS alone, a silent track, an edge or an abrupt cut as a cinematic fade", () => {
+	fc.assert(
+		fc.property(
+			fc.record({
+				eligible: fc.boolean(),
+				continuousPts: fc.boolean(),
+				interior: fc.boolean(),
+				fadeOut: fc.boolean(),
+				fadeIn: fc.boolean(),
+				audible: fc.boolean(),
+				soundFade: fc.boolean(),
+				silence: fc.boolean(),
+				boundedQuiet: fc.boolean(),
+				movingPicture: fc.boolean(),
+				durationMs: fc.oneof(
+					fc.integer({ min: -1000, max: 8000 }),
+					fc.constantFrom(0, 1, 1000, 1001, 5000, 5001, Infinity, NaN, 0.5),
+				),
+			}),
+			(d) => {
+				const decision = intakeSceneDisposition(d);
+				const valid =
+					d.eligible &&
+					d.continuousPts &&
+					Number.isSafeInteger(d.durationMs) &&
+					d.durationMs > 0 &&
+					d.durationMs <= 5000;
+				expect(decision === "CINEMATIC_FADE").toBe(
+					valid &&
+						d.interior &&
+						d.fadeIn &&
+						d.fadeOut &&
+						(d.silence
+							? d.boundedQuiet && !d.audible && d.soundFade
+							: d.audible || d.soundFade),
+				);
+				if (
+					!valid ||
+					(d.audible && d.silence) ||
+					(!d.audible && !d.soundFade && !d.silence) ||
+					(d.silence && (!d.boundedQuiet || !d.interior))
+				)
+					expect(decision).toBeNull();
+			},
+		),
+		{ seed: 58052, numRuns: 2000 },
+	);
+});
+
+it("no observation transfers across an extension, missing evidence or revoked decision", () => {
+	fc.assert(
+		fc.property(
+			fc.record({
+				aligned: fc.boolean(),
+				overlap: fc.boolean(),
+				contained: fc.boolean(),
+				exact: fc.boolean(),
+				comparable: fc.boolean(),
+				approved: fc.boolean(),
+				matchingFade: fc.boolean(),
+			}),
+			(d) => {
+				const result = fileQcSceneTransfer(d);
+				const comparable =
+					d.aligned && d.overlap && d.contained && d.exact && d.comparable;
+				expect(result === "MATCHED").toBe(comparable && d.approved);
+				expect(result === "CINEMATIC_MATCH").toBe(
+					comparable && !d.approved && d.matchingFade,
+				);
+				if (d.aligned && d.overlap && !d.contained)
+					expect(result).toBe("EXTENDED");
+				if (d.aligned && !d.overlap) expect(result).toBe("NEW");
+			},
+		),
+		{ seed: 58053, numRuns: 500 },
 	);
 });

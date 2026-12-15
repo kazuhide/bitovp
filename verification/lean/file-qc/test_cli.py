@@ -221,7 +221,7 @@ def profile_cases():
                 perceptualQuality=perceptual,
                 deliveryConstraints=output,
                 compareTimelineToIntake=output,
-                compareKnownIntakeFindings=output and profile == "STRICT_DUAL_FULL",
+                compareKnownIntakeFindings=output and profile in ("STRICT_DUAL_FULL", "FULL_SIGNAL_REVIEW"),
                 requirePrivateOutput=output,
                 publicationGate="BLOCK_PUBLISH" if output else None,
             )

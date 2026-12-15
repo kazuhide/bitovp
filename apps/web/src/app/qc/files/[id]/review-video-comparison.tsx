@@ -20,13 +20,15 @@ import {
 } from "react";
 import { z } from "zod";
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
+import { ProxyLabel, ReviewControls } from "@/app/qc/[id]/review-controls";
 import { Button } from "@/components/ui/button";
-import { apiFetch } from "@/lib/api";
+import { InfoHint } from "@/components/ui/info-hint";
 import { useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { fileQcComparisonBoundary } from "../file-qc-shared";
 import { clock, playbackCursor } from "./review-clock";
 import { reviewFrameIndex, stepReviewFrame } from "./review-frames";
+import { readReviewDescriptor, reviewMediaPath } from "./review-media";
 import {
 	connectReviewVideos,
 	type VideoPosition,
@@ -35,9 +37,7 @@ import { VideoScopes } from "./video-scopes";
 
 const grant = z.string().min(1).max(100);
 const positive = z.int().positive();
-const descriptor = z.object({
-	inputGrant: grant,
-	outputGrant: grant,
+const comparisonSchema = z.object({
 	range: z.object({
 		startSeconds: z.number().nonnegative(),
 		endSeconds: z.number().positive(),
@@ -47,13 +47,20 @@ const descriptor = z.object({
 		.nullable(),
 });
 
+const descriptor = comparisonSchema.extend({
+	inputGrant: grant,
+	proxy: z.boolean().optional(),
+	outputGrant: grant,
+	context: comparisonSchema.optional(),
+});
+
 type Props = {
 	organizationId: string;
 	jobId: string;
-	findingId: string;
+	findingId?: string;
 	inputId: string;
 	start: number;
-	end: number;
+	end?: number;
 	onClose: () => void;
 	onPosition: (seconds: number) => void;
 	transport: Ref<IntervalTransport>;
@@ -88,7 +95,7 @@ export function ReviewVideoComparison({
 	const region = useRef<HTMLElement>(null);
 	const [split, setSplit] = useState(false);
 	const [attempt, retry] = useState(0);
-	const path = `/api/file-qc/jobs/${jobId}/findings/${findingId}/preview?compare=${encodeURIComponent(inputId)}`;
+	const path = `${reviewMediaPath(jobId, findingId)}?compare=${encodeURIComponent(inputId)}`;
 	const preview = useQuery({
 		queryKey: [
 			"file-qc-video-comparison",
@@ -101,16 +108,23 @@ export function ReviewVideoComparison({
 			attempt,
 		],
 		queryFn: async ({ signal }) => {
-			const data = descriptor.parse(
-				await apiFetch(bindPassiveRequestUrl(path, organizationId), { signal }),
+			const response = descriptor.parse(
+				await readReviewDescriptor(path, organizationId, signal),
 			);
+			const data = { ...response, ...response.context };
+			const span = response.context ? 5 : 2;
 			if (
-				data.range.startSeconds > start ||
-				data.range.endSeconds < end ||
-				!(start < end) ||
-				data.range.startSeconds < fileQcComparisonBoundary(start, -2) ||
-				data.range.endSeconds > fileQcComparisonBoundary(end, 2) ||
-				data.inputGrant === data.outputGrant
+				data.range.startSeconds >= data.range.endSeconds ||
+				data.inputGrant === data.outputGrant ||
+				(findingId
+					? end === undefined ||
+						data.range.startSeconds > start ||
+						data.range.endSeconds < end ||
+						!(start < end) ||
+						data.range.startSeconds <
+							fileQcComparisonBoundary(start, span === 5 ? -5 : -2) ||
+						data.range.endSeconds > fileQcComparisonBoundary(end, span)
+					: data.range.startSeconds !== 0)
 			)
 				throw new Error("Invalid comparison window");
 			const source = (side: "input" | "output", token: string) =>
@@ -165,6 +179,7 @@ export function ReviewVideoComparison({
 						);
 					})}
 				</div>
+				{preview.data?.proxy ? <ProxyLabel /> : null}
 				<Button
 					size="icon"
 					variant="ghost"
@@ -186,7 +201,12 @@ export function ReviewVideoComparison({
 				<PairedVideo
 					key={attempt}
 					split={split}
-					start={start}
+					start={
+						start >= preview.data.range.startSeconds &&
+						start < preview.data.range.endSeconds
+							? start
+							: preview.data.range.startSeconds
+					}
 					end={end}
 					data={preview.data}
 					transport={transport}
@@ -403,7 +423,7 @@ export function PairedVideo({
 				</div>
 				<div className="relative flex h-5 items-center">
 					<div className="h-1.5 w-full overflow-hidden rounded bg-zinc-700">
-						{!local ? (
+						{!local && end !== undefined ? (
 							<div
 								className="h-full bg-amber-400/80"
 								style={{
@@ -464,6 +484,7 @@ export function PairedVideo({
 					>
 						<Repeat size={15} aria-hidden />
 					</Button>
+					<ReviewControls input={input} output={output} />
 					<Button
 						variant="ghost"
 						size="sm"
@@ -472,18 +493,23 @@ export function PairedVideo({
 						onClick={() => seek(start)}
 					>
 						<RotateCcw size={13} className="text-amber-300" aria-hidden />
-						{t(local ? "fileQc.pairReview.start" : "fileQc.videoCompare.jump")}
+						{t(
+							local || end === undefined
+								? "fileQc.pairReview.start"
+								: "fileQc.videoCompare.jump",
+						)}
 					</Button>
+					<InfoHint
+						labelFor={t("fileQc.videoCompare.title")}
+						text={t(
+							local
+								? "fileQc.pairReview.elapsed"
+								: frameGrid
+									? "fileQc.videoCompare.approx"
+									: "fileQc.videoCompare.noGrid",
+						)}
+					/>
 				</div>
-				<p className="text-xs text-zinc-400">
-					{t(
-						local
-							? "fileQc.pairReview.elapsed"
-							: frameGrid
-								? "fileQc.videoCompare.approx"
-								: "fileQc.videoCompare.noGrid",
-					)}
-				</p>
 			</div>
 			<VideoScopes
 				input={input}

@@ -80,4 +80,31 @@ theorem review_holds_but_does_not_reject (r : PromotionReview) :
   rcases r with ⟨i,o,b⟩
   cases b <;> cases i <;> cases o <;> decide
 
+structure WarningReview where
+  documented : Bool
+  waivedOrFalsePositive : Bool
+  confirmed : Bool
+  intake : Bool
+  intentional : Bool
+  eligibleInterval : Bool
+  deriving FromJson, ToJson
+
+def warningAccepted (r : WarningReview) : Bool :=
+  r.documented && (r.waivedOrFalsePositive ||
+    (r.confirmed && r.intake && r.intentional && r.eligibleInterval))
+
+theorem intent_requires_documented_intake (r : WarningReview)
+    (noOverride : r.waivedOrFalsePositive = false) :
+    warningAccepted r = true ↔ r.documented = true ∧
+      r.confirmed = true ∧ r.intake = true ∧ r.intentional = true ∧
+      r.eligibleInterval = true := by
+  simp [warningAccepted, noOverride, and_assoc]
+
+theorem review_never_clears_failure (e : StageGateEvidence)
+    (failed : e.failed = true) (r : WarningReview) :
+    stageGateDecision {e with openWarning := !(warningAccepted r)} ≠ .PASSED := by
+  intro h
+  have nope := (stage_gate_passed_iff _).mp h
+  simp [failed] at nope
+
 end bitovp.FileQc

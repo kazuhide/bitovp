@@ -7,9 +7,15 @@ import {
 	fileQcTargetIdentitySchema,
 	pinFileQcRangeSource,
 	qcProfileRulesSchema,
+	standardFileQcStageChecks,
 	verificationRequestSha256,
 } from "@bitovp/core";
-import type { FileQcDirection, FileQcMode, Prisma } from "../generated/client";
+import type {
+	FileQcDirection,
+	FileQcFinding,
+	FileQcMode,
+	Prisma,
+} from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
 	fileQcModes,
@@ -250,11 +256,14 @@ export function prepareFileQcJobData(
 		(direction.data !== "OUTPUT" ||
 			fast ||
 			referenceQcJobId === null ||
-			evidence.profileSnapshot.rules.standardProfile !== "STRICT_DUAL_FULL" ||
+			!standardFileQcStageChecks(
+				evidence.profileSnapshot.rules.standardProfile,
+				"OUTPUT",
+			).compareKnownIntakeFindings ||
 			!fileQcHasImmutableVersion(evidence.sourceIdentity))
 	)
 		throw new FileQcInvalidRequest(
-			"Intentional intake comparison requires a versioned strict output with a reference",
+			"Intentional intake comparison requires a versioned full output with a reference",
 		);
 	if (fast && evidence.profileSnapshot.artifactConstraints.length)
 		throw new FileQcInvalidRequest("Invalid structural inspection evidence");
@@ -381,9 +390,34 @@ async function retainIntakeReference(
 		new FileQcRequestConflict(
 			"The finished intake evidence cannot be retained",
 		);
-	const reference =
-		report && verifiedFileQcIntakeReference(report, organizationId);
-	if (!reference || !report) throw unavailable();
+	const snapshot = report && buildFileQcIntakeSnapshot(report, organizationId);
+	if (!snapshot) throw unavailable();
+	return snapshot;
+}
+
+/** Canonical evidence retained at admission and rechecked before manual delivery. */
+export function buildFileQcIntakeSnapshot(
+	report: Prisma.FileQcJobGetPayload<{
+		select: typeof FILE_QC_INTAKE_REFERENCE_SELECT;
+	}> & {
+		id: string;
+		structuralProbe: unknown;
+		signalSummary: unknown;
+		findings: readonly Pick<
+			FileQcFinding,
+			| "id"
+			| "ruleId"
+			| "category"
+			| "streamIndex"
+			| "startSec"
+			| "endSec"
+			| "reviewedAt"
+		>[];
+	},
+	organizationId: string,
+) {
+	const reference = verifiedFileQcIntakeReference(report, organizationId);
+	if (!reference || report.findings.length > 4000) return null;
 	const findings = report.findings.flatMap((finding) => {
 		const ruleId = fileQcReferenceRule(finding.ruleId, finding.category);
 		const interval = fileQcReviewedInterval(finding.startSec, finding.endSec);
@@ -411,8 +445,9 @@ async function retainIntakeReference(
 		measurementSha256: fileQcReferenceMeasurementSha256(report),
 		findings,
 	});
-	if (!snapshot.success) throw unavailable();
-	return snapshot.data;
+	return snapshot.success && findings.length === report.findings.length
+		? snapshot.data
+		: null;
 }
 
 async function persistFileQcJobRequest(

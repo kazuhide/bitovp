@@ -243,6 +243,81 @@ function pair(preset = false) {
 }
 
 describe("manual QC download", () => {
+	it.each([
+		"revoked",
+		"changed review",
+		"changed measurement",
+		"swapped reference",
+		"changed target",
+		"forged approval",
+	])("binds the intentional snapshot and blocks a %s", async (mutation) => {
+		const { read, input, output } = pair();
+		const [audio] = input.signalSummary.audio;
+		const [item] = input.findings;
+		if (!audio || !item) throw new Error("Missing intake finding");
+		const finding = Object.assign(item, {
+			ruleId: "AUDIO_SILENCE",
+			category: "AUDIO_DEFECT",
+			streamIndex: 1,
+			startSec: 0.1,
+			endSec: 0.5,
+			reviewStatus: "CONFIRMED",
+			confirmedIntentional: true,
+		});
+		const snapshot = {
+			formatVersion: 1,
+			reportId: input.id,
+			target: { ...input.provenance.target },
+			byteCount: 1234,
+			measurementSha256: verificationRequestSha256({
+				provenance: input.provenance,
+				structuralProbe: input.structuralProbe,
+				signalSummary: input.signalSummary,
+			}),
+			findings: [
+				{
+					findingId: finding.id,
+					streamIndex: 1,
+					ruleId: finding.ruleId,
+					interval: { startMs: 100, endMs: 500 },
+					reviewedAt: finding.reviewedAt.toISOString(),
+				},
+			],
+		};
+		const [approval] = snapshot.findings;
+		if (!approval) throw new Error("Missing approval");
+		Object.assign(output, {
+			referenceSnapshot: snapshot,
+			requestHash: prepareFileQcJobData(organizationId, {
+				...output,
+				compareKnownIntakeFindings: true,
+			}).requestHash,
+		});
+		expect((await read())?.receipt).toMatch(/^[0-9a-f]{64}$/u);
+		switch (mutation) {
+			case "revoked":
+				finding.confirmedIntentional = false;
+				finding.reviewStatus = "WAIVED";
+				break;
+			case "changed review":
+				finding.reviewedAt = new Date(2000);
+				break;
+			case "changed measurement":
+				audio.loudness.integratedCentiLufs++;
+				break;
+			case "swapped reference":
+				snapshot.reportId = randomUUID();
+				break;
+			case "changed target":
+				snapshot.target.sha256 = "b".repeat(64);
+				break;
+			case "forged approval":
+				approval.interval.endMs++;
+				break;
+		}
+		expect(await read()).toBeNull();
+	});
+
 	it("binds both reports and every review in a stable receipt without exposing review details", async () => {
 		const t = pair();
 		const initial = await t.read();

@@ -99,3 +99,69 @@ export function intakeBlackReview(input: {
 		return seen && w.endMs - last <= 1000;
 	});
 }
+
+/** Decide only the disposition of a measured intake event. The adapter
+ * supplies evidence from the same file. No rule changes the original interval. */
+export function intakeSceneDisposition(input: {
+	eligible: boolean;
+	continuousPts: boolean;
+	interior: boolean;
+	fadeOut: boolean;
+	fadeIn: boolean;
+	audible: boolean;
+	soundFade: boolean;
+	silence: boolean;
+	boundedQuiet: boolean;
+	movingPicture: boolean;
+	durationMs: number;
+}) {
+	if (
+		!input.eligible ||
+		!input.continuousPts ||
+		!Number.isSafeInteger(input.durationMs) ||
+		input.durationMs < 1 ||
+		input.durationMs > 5000
+	)
+		return null;
+	const fade = input.fadeOut && input.fadeIn;
+	if (input.silence) {
+		if (!input.interior || !input.boundedQuiet || input.audible) return null;
+		if (fade) return input.soundFade ? "CINEMATIC_FADE" : "FADE_SILENCE";
+		return input.movingPicture ? "PICTURE_SILENCE" : null;
+	}
+	if (input.soundFade) {
+		if (input.interior && fade) return "CINEMATIC_FADE";
+		if (
+			!input.interior &&
+			input.fadeIn &&
+			!input.fadeOut &&
+			input.durationMs <= 1000
+		)
+			return "OPENING_FADE";
+	}
+	if (!input.audible) return null;
+	if (!input.interior)
+		return input.durationMs <= 1000 && (input.fadeIn || input.fadeOut)
+			? "EDGE_FADE"
+			: null;
+	return fade ? "CINEMATIC_FADE" : "SOUNDED_BLACK";
+}
+
+/** Only the original, operator-approved observation can be inherited.
+ * Increased coverage never transfers even by a single millisecond. */
+export function fileQcSceneTransfer(input: {
+	aligned: boolean;
+	overlap: boolean;
+	contained: boolean;
+	exact: boolean;
+	comparable: boolean;
+	approved: boolean;
+	matchingFade: boolean;
+}) {
+	if (!input.aligned) return "UNVERIFIED";
+	if (!input.overlap) return "NEW";
+	if (!input.contained) return "EXTENDED";
+	if (!input.exact || !input.comparable) return "UNVERIFIED";
+	if (input.approved) return "MATCHED";
+	return input.matchingFade ? "CINEMATIC_MATCH" : "UNAPPROVED";
+}

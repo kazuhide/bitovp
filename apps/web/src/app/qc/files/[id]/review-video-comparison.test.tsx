@@ -118,3 +118,32 @@ it("keeps millisecond scrubber bounds exclusive across fractional-second roundin
 	expect(slider).toHaveAttribute("min", "3");
 	expect(slider).toHaveAttribute("max", "4000");
 });
+
+it("starts a full comparison without findings, changing both rates but auditioning only one side", async () => {
+	const user = userEvent.setup();
+	apiFetch.mockResolvedValue(descriptor);
+	connect.mockReturnValue({
+		setLoop: vi.fn(),
+		dispose: vi.fn(),
+		seek: vi.fn(),
+	});
+	renderWithQuery(
+		<ReviewVideoComparison {...props} findingId={undefined} end={undefined} />,
+	);
+	const input = (await screen.findByLabelText(
+		"Input video",
+	)) as HTMLVideoElement;
+	const output = screen.getByLabelText("Output video") as HTMLVideoElement;
+	expect(apiFetch).toHaveBeenCalledWith(
+		`/api/file-qc/jobs/${props.jobId}/preview?compare=${props.inputId}&expectedOrganizationId=${props.organizationId}`,
+		expect.objectContaining({ headers: { "X-QC-Review": "1" } }),
+	);
+	expect(connect.mock.calls[0]?.[4]).toBe(props.start);
+	await user.selectOptions(screen.getByLabelText("Playback speed"), "0.25");
+	expect(input.playbackRate).toBe(0.25);
+	expect(output.playbackRate).toBe(0.25);
+	await user.click(screen.getByRole("button", { name: "Input audio" }));
+	expect([input.muted, output.muted]).toEqual([false, true]);
+	await user.click(screen.getByRole("button", { name: "Output audio" }));
+	expect([input.muted, output.muted]).toEqual([true, false]);
+});

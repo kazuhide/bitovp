@@ -80,12 +80,18 @@ export async function scanFileQcSignals(options: {
 			minimumBlackMs: options.rules?.minimumBlackMs,
 			minimumFreezeMs: options.rules?.minimumFreezeMs,
 			requireActiveArea: fullVideo,
+			captureScene: fullVideo && options.rules?.captureScene === true,
 			requireExactVideoEnd: fullVideo,
 			filterInstanceSuffix,
 			analyzedAudioStreams: command.analyzedAudioStreams,
 			loudnessStreams: command.loudnessStreams,
 			loudnessTimeSeries: options.rules?.loudnessTimeSeries,
 			phaseStreams: command.phaseStreams,
+			reviewPairs: command.reviewPairs,
+			waveTaps: command.waveTaps,
+			channelCounts: Object.fromEntries(
+				structure.audio.map((t) => [t.index, t.channels ?? undefined]),
+			),
 			videoTrackEndsMs: declaredTrackEnds(
 				structure.video,
 				structure.container.startMs,

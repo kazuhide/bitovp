@@ -288,7 +288,9 @@ export {
 } from "./file-qc/remediation-recipes";
 export {
 	coversFileQcScene,
+	fileQcSceneTransfer,
 	intakeBlackReview,
+	intakeSceneDisposition,
 	sceneOverlap,
 } from "./file-qc/scene-review";
 export type {

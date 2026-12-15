@@ -89,7 +89,7 @@ function MonitorSlate({
 					))}
 				</dl>
 			) : null}
-			{finding ? (
+			{finding && !finding.category.startsWith("AUDIO") ? (
 				<span className="text-xs text-zinc-400">
 					{t("fileQc.studio.noImage")}
 				</span>
@@ -105,6 +105,8 @@ export function ReviewScreen({
 	finding,
 	organizationId,
 	canPlay,
+	initialSeconds,
+	fullProgram,
 	playing,
 	setPlaying,
 	transport,
@@ -119,6 +121,8 @@ export function ReviewScreen({
 	finding?: FileQcFindingItem;
 	organizationId?: string;
 	canPlay: boolean;
+	initialSeconds?: number;
+	fullProgram: boolean;
 	playing: boolean;
 	setPlaying: (state: "single" | "compare" | undefined) => void;
 	transport: Ref<IntervalTransport>;
@@ -128,6 +132,7 @@ export function ReviewScreen({
 	track?: ReviewTrack;
 }) {
 	const { t } = useT();
+	const labels = useNamespace("fileQc").studio.rule;
 	const compareButton = useRef<HTMLButtonElement>(null);
 	const previewButton = useRef<HTMLButtonElement>(null);
 	const [broken, setBroken] = useState(false);
@@ -138,22 +143,19 @@ export function ReviewScreen({
 					organizationId,
 				)
 			: null;
-	const preview = canPlay && organizationId && finding;
+	const preview = canPlay && organizationId;
+	const timed = fullProgram ? undefined : finding;
 	return (
 		<div className="flex min-w-0 flex-col bg-zinc-950">
 			<div className="flex min-h-52 flex-1 items-center justify-center overflow-hidden">
-				{comparing &&
-				inputId &&
-				preview &&
-				finding.startSec !== null &&
-				finding.endSec !== null ? (
+				{comparing && inputId && preview && organizationId ? (
 					<ReviewVideoComparison
 						organizationId={organizationId}
 						jobId={id}
 						inputId={inputId}
-						findingId={finding.id}
-						start={finding.startSec}
-						end={finding.endSec}
+						findingId={timed?.id}
+						start={timed?.startSec ?? initialSeconds ?? 0}
+						end={timed?.endSec ?? undefined}
 						onPosition={onPosition}
 						transport={transport}
 						onClose={() => {
@@ -161,13 +163,18 @@ export function ReviewScreen({
 							compareButton.current?.focus();
 						}}
 					/>
-				) : playing && preview ? (
+				) : playing && preview && organizationId ? (
 					<div className="w-full px-2">
 						<FileQcFindingPlayback
 							jobId={id}
-							findingId={finding.id}
+							findingId={timed?.id}
+							initialSeconds={initialSeconds}
 							organizationId={organizationId}
-							label={finding.ruleId}
+							label={
+								finding
+									? findingLabel(finding, labels)
+									: t("fileQc.studio.summary")
+							}
 							frameInterval={metadata.interval}
 							transport={transport}
 							onPosition={onPosition}
@@ -217,20 +224,29 @@ export function ReviewScreen({
 								onClick={() => setPlaying(comparing ? undefined : "compare")}
 							>
 								<SplitSquareHorizontal size={14} aria-hidden />
-								{t("fileQc.videoCompare.open")}
+								{t(
+									comparing
+										? "fileQc.videoCompare.close"
+										: "fileQc.videoCompare.open",
+								)}
 							</Button>
 						) : null}
 						<Button
 							ref={previewButton}
 							type="button"
+							variant={playing && !comparing ? "secondary" : "default"}
 							size="sm"
 							aria-expanded={playing && !comparing}
 							onClick={() =>
 								setPlaying(playing && !comparing ? undefined : "single")
 							}
 						>
-							<Play size={14} aria-hidden />
-							{t("fileQc.playFinding")}
+							{playing && !comparing ? null : <Play size={14} aria-hidden />}
+							{playing && !comparing
+								? t("banding.previewClose")
+								: fullProgram
+									? t("fileQc.studio.playProgram")
+									: t("fileQc.playFinding")}
 						</Button>
 					</div>
 				) : null}

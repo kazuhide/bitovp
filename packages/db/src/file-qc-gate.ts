@@ -3,9 +3,12 @@ import {
 	FILE_QC_ALGORITHM_VERSION,
 	type FileQcReportGate,
 	type FileQcTargetIdentity,
+	fileQcReferenceRule,
+	fileQcReviewedInterval,
 	fileQcStageGateDecision,
 	fileQcTargetIdentitySchema,
 	fileQcVideoTimelineSchema,
+	fileQcWarningAccepted,
 	matchesFileQcTargetIdentity,
 	standardFileQcStageChecks,
 	verificationRequestSha256,
@@ -43,6 +46,12 @@ export const FILE_QC_GATE_SELECT = {
 } satisfies Prisma.FileQcJobSelect;
 
 export const FILE_QC_GATE_FINDING_SELECT = {
+	ruleId: true,
+	category: true,
+	confirmedIntentional: true,
+	startSec: true,
+	endSec: true,
+	streamIndex: true,
 	severity: true,
 	ignoredByRegion: true,
 	reviewStatus: true,
@@ -54,9 +63,18 @@ export const FILE_QC_GATE_FINDING_SELECT = {
 type Report = Prisma.FileQcJobGetPayload<{
 	select: typeof FILE_QC_GATE_SELECT;
 }>;
-type Finding = Prisma.FileQcFindingGetPayload<{
+type SelectedFinding = Prisma.FileQcFindingGetPayload<{
 	select: typeof FILE_QC_GATE_FINDING_SELECT;
 }>;
+type SceneField =
+	| "ruleId"
+	| "category"
+	| "confirmedIntentional"
+	| "startSec"
+	| "endSec"
+	| "streamIndex";
+type Finding = Omit<SelectedFinding, SceneField> &
+	Partial<Pick<SelectedFinding, SceneField>>;
 
 export function verifiedFileQcTarget(
 	report: Report,
@@ -312,15 +330,31 @@ export function fileQcReportGate(
 		counts[finding.severity]++;
 		if (
 			finding.severity === "WARN" &&
-			!(
-				(finding.reviewStatus === "WAIVED" ||
-					finding.reviewStatus === "FALSE_POSITIVE") &&
-				isFileQcText(finding.reviewedBy) &&
-				isFileQcText(finding.reviewNote) &&
-				finding.reviewedAt &&
-				report.finishedAt &&
-				finding.reviewedAt >= report.finishedAt
-			)
+			!fileQcWarningAccepted({
+				documented: Boolean(
+					isFileQcText(finding.reviewedBy) &&
+						isFileQcText(finding.reviewNote) &&
+						finding.reviewedAt &&
+						report.finishedAt &&
+						finding.reviewedAt >= report.finishedAt,
+				),
+				waivedOrFalsePositive:
+					finding.reviewStatus === "WAIVED" ||
+					finding.reviewStatus === "FALSE_POSITIVE",
+				confirmed: finding.reviewStatus === "CONFIRMED",
+				intake: report.direction === "INTAKE",
+				intentional: finding.confirmedIntentional === true,
+				eligibleInterval: Boolean(
+					finding.streamIndex != null &&
+						Number.isSafeInteger(finding.streamIndex) &&
+						finding.streamIndex >= 0 &&
+						fileQcReferenceRule(finding.ruleId ?? "", finding.category ?? "") &&
+						fileQcReviewedInterval(
+							finding.startSec ?? null,
+							finding.endSec ?? null,
+						),
+				),
+			})
 		)
 			openWarning = true;
 	}

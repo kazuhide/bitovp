@@ -857,19 +857,39 @@ through `POST /api/file-qc/jobs/<id>/cancel` and review findings with
 `PATCH /api/file-qc/jobs/<id>/findings/<findingId>`. A waiver requires a reason.
 An OPERATOR signed in to the browser can request
 `GET /api/file-qc/jobs/<id>/findings/<findingId>/preview?expectedOrganizationId=<org-id>`
-for a visual finding. The response includes a short-lived `grant` and the finding
-`range` in seconds. Append `&grant=<grant>` to read the recorded object version.
-Playback requires a versioned MP4 on AWS S3 or compatible generic S3 storage,
-with a single H.264 video stream and zero container and stream start times.
+for an eligible timed finding. For the full program use
+`GET /api/file-qc/jobs/<id>/preview?expectedOrganizationId=<org-id>`.
+Send `X-QC-Review: 1` on the initial request. Follow HTTP 202 with the same
+request after the indicated `Retry-After` delay. A successful response includes
+a short-lived `grant` and the playback `range` in seconds. Append `&grant=<grant>`
+for media GET or HEAD. Request a single byte range at a time.
+
+A versioned AVC MP4 on S3 or Generic S3 can play directly. For eligible MOV,
+MXF or MP4 sources up to 4 GiB, the private proxy checks the measured SHA-256
+before FFmpeg runs. One video stream and zero container and video start
+times are required. The review copy grants no delivery or publication rights.
+For a selected original audio channel, add
+`&series=audition&audioStream=<stream>&channel=<zero-based-channel>&atMs=<ms>`
+to the full-program URL and send `X-QC-Audition: 1`. The response is a
+bounded mono PCM WAV centered on the requested time, clipped at the edges.
 
 For a finished full output, append `&compare=<referenceQcJobId>` to the initial
 request to include its linked, finished full intake in the same organization.
 Both files must support playback and cover the entire output finding. The
 response includes `inputGrant`, `outputGrant`, `range` and `frameGrid`. The range
-adds up to two seconds on each side within both durations. Keep both query
+adds up to five seconds on either side with the review header, otherwise up to two seconds, within both durations. Keep both query
 parameters and append `&side=input&grant=<inputGrant>` or
 `&side=output&grant=<outputGrant>` for media GET or HEAD requests. Each grant
-binds the session, finding, both reports and object versions, and the chosen side.
+binds the session, review target, both reports, measured sources and chosen side.
+
+Use `POST /api/file-qc/jobs/<id>/findings/<findingId>/assessment` with
+`{"organizationId":"<active-org-id>"}` as an OPERATOR to read prior decisions
+for a black, freeze or silence finding. The last 20 matching decisions use
+the same source bytes, location, profile, direction, rule, stream and interval.
+The configured local model receives only selected measurements and rule names.
+A missing response returns null advice. Neither history nor advice changes any
+review, gate or verdict. A waiver, false positive or explicit confirmation of
+intent for an eligible intake warning must include a reason to release the gate.
 
 When both measured timelines start at zero and share a constant cadence
 covering the range, `frameGrid` gives the frame period in seconds as `num / den`
@@ -978,8 +998,13 @@ This operation requires current, independently measured and explicitly
 linked full signal reports for two versioned S3 or Generic S3 objects.
 Use a zero-offset timeline and an AVC MP4 with AAC audio. Resolve warnings
 and keep the applicable profile and delivery preset current. Reports
-created for private staging, remediation validation or reuse of known
-input findings do not qualify.
+created for private staging or remediation validation do not qualify.
+If `compareKnownIntakeFindings` was requested with `FULL_SIGNAL_REVIEW`, the
+intake approvals captured before the output scan must still match the saved
+snapshot. Changed, missing or late approvals block delivery.
+A new `CINEMATIC_MATCH` represents a verified transition measured on both
+files and carries no operator approval. `MATCHED` identifies an explicitly
+approved scene. New and extended intervals keep their independent assessment.
 
 Read the complete binary response. Keep the `X-QC-Receipt` header.
 Verify both the byte count and SHA-256 before committing the local file.

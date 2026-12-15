@@ -1157,7 +1157,8 @@ function lockGateFindings(
 			"id" | "ruleId" | keyof typeof FILE_QC_GATE_FINDING_SELECT
 		>[]
 	>`
-		SELECT id, "ruleId", severity, "ignoredByRegion", "reviewStatus", "reviewedBy", "reviewNote", "reviewedAt"
+		SELECT id, "ruleId", category, "confirmedIntentional", "startSec", "endSec", "streamIndex",
+          severity, "ignoredByRegion", "reviewStatus", "reviewedBy", "reviewNote", "reviewedAt"
 		FROM "FileQcFinding"
 		WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${id}::uuid
 		ORDER BY id FOR SHARE
@@ -1815,7 +1816,6 @@ export async function assertFileQcPackageReady(
 					findings: {
 						select: {
 							id: true,
-							ruleId: true,
 							...FILE_QC_GATE_FINDING_SELECT,
 						},
 					},

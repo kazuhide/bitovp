@@ -1,5 +1,11 @@
 import { redactSecrets } from "@bitovp/core";
 import {
+	type ChannelReviewEvidence,
+	channelMeter,
+	type ReviewPhasePair,
+} from "./channel-meter";
+import { channelWave, type ReviewWave, type WaveTap } from "./channel-wave";
+import {
 	assertFileQcFilterInstanceSuffix,
 	DEFAULT_MINIMUM_BLACK_MS,
 	DEFAULT_MINIMUM_FREEZE_MS,
@@ -7,6 +13,11 @@ import {
 	type FileQcPhaseStream,
 } from "./filter-graph";
 import { createLineReader } from "./parser-lines";
+import {
+	createLumaMeter,
+	createSoundMeter,
+	type SceneMeter,
+} from "./scene-meter";
 
 const MAX_TRACKS = 128;
 const MAX_CHANNELS = 64;
@@ -107,7 +118,10 @@ type AudioPresentationClock = {
 };
 
 type AudioAnalysis = {
+	soundMeter?: SceneMeter;
 	track: AudioTrack;
+	channelReview?: ChannelReviewEvidence;
+	signedWave?: ReviewWave;
 	observedEndMs?: number;
 	observedClock?: AudioPresentationClock;
 	silence: FileQcInterval[];
@@ -126,6 +140,8 @@ type ActiveAreaEvidence = {
 };
 
 type VideoAnalysis = {
+	lumaMeter?: SceneMeter;
+	motionMeter?: SceneMeter;
 	activeArea?: ActiveAreaEvidence;
 	stream: number;
 	idet: IdetSummary[];
@@ -155,6 +171,7 @@ export type FileQcAnalysis = {
 };
 
 export type FileQcParserOptions = {
+	captureScene?: boolean;
 	durationMs: number | null;
 	captureAudioClock?: boolean;
 	minimumBlackMs?: number;
@@ -170,6 +187,9 @@ export type FileQcParserOptions = {
 	loudnessStreams?: readonly number[];
 	loudnessTimeSeries?: boolean;
 	phaseStreams?: readonly FileQcPhaseStream[];
+	reviewPairs?: readonly ReviewPhasePair[];
+	waveTaps?: readonly WaveTap[];
+	channelCounts?: Readonly<Record<number, number | undefined>>;
 	/** Declared stream ends relative to the input's presentation origin. */
 	audioTrackEndsMs?: Readonly<Record<number, number | null>>;
 	videoTrackEndsMs?: Readonly<Record<number, number | null>>;
@@ -210,7 +230,9 @@ type PhaseState = {
 	incomplete: boolean;
 };
 type AudioState = {
+	soundMeter?: ReturnType<typeof createSoundMeter>;
 	track: AudioTrack;
+	meter: ReturnType<typeof channelMeter>;
 	presentationUnavailable: boolean;
 	timing: TrackTiming;
 	clockStart?: Omit<AudioPresentationClock, "endPts"> | null;
@@ -237,6 +259,8 @@ type VideoRange = {
 };
 type VideoEdge = { starts: boolean; at: VideoTime };
 type VideoState = {
+	lumaMeter?: ReturnType<typeof createLumaMeter>;
+	motionMeter?: ReturnType<typeof createLumaMeter>;
 	stream: number;
 	presentationUnavailable: boolean;
 	timingUnavailable: boolean;
@@ -808,6 +832,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	);
 	const audio: AudioState[] = options.audioTracks.map((track) => ({
 		track: { ...track },
+		soundMeter: options.captureScene ? createSoundMeter() : undefined,
+		meter: channelMeter(),
 		presentationUnavailable: false,
 		timing: trackTiming(track.stream, options.audioTrackEndsMs),
 		silence: { open: null, intervals: [], pending: [] },
@@ -823,6 +849,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	}));
 	const video: VideoState[] = options.videoTracks.map((stream) => ({
 		stream,
+		lumaMeter: options.captureScene ? createLumaMeter() : undefined,
+		motionMeter: options.captureScene ? createLumaMeter("YDIF") : undefined,
 		presentationUnavailable: false,
 		timingUnavailable: false,
 		timing: trackTiming(stream, options.videoTrackEndsMs),
@@ -848,6 +876,20 @@ export function createFileQcParser(options: FileQcParserOptions) {
 	);
 	const expectedLoudness =
 		loudnessStreams === undefined ? null : new Set(loudnessStreams);
+	const waves = new Map(
+		(options.waveTaps ?? []).map((tap) => [tap.tag, channelWave(tap)]),
+	);
+	const pairTaps = new Map(
+		(options.reviewPairs ?? []).map((pair) => [
+			pair.tag,
+			{
+				...pair,
+				samples: [] as PhaseSample[],
+				incomplete: false,
+				pending: null as number | null,
+			},
+		]),
+	);
 	const progress: FileQcAnalysis["progress"] = {
 		outTimeUs: null,
 		speed: null,
@@ -1202,6 +1244,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			)
 				return;
 			track.loudnessWindows++;
+			track.soundMeter?.observe(atMs, scaledNumber(values[1], 100));
+			if (options.channelCounts?.[track.track.stream])
+				track.meter.observe(atMs, message);
 		}
 		addSample(track.loudnessSamples, {
 			atMs,
@@ -1309,6 +1354,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		message: string,
 	): void {
 		switch (filter) {
+			case "metadata":
+				track.lumaMeter?.observe(pointer, message);
+				break;
 			case "idet":
 				parseIdet(track, pointer, message);
 				break;
@@ -1560,6 +1608,47 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		)
 			return;
 		if (filter === "ametadata" && tag.startsWith("p")) {
+			const wave = waves.get(tag);
+			if (wave) {
+				const frame = METADATA_FRAME.exec(entry.message);
+				if (frame) wave.frame(pointer, Number(frame[1]), Number(frame[2]));
+				else if (entry.message) wave.observe(pointer, entry.message);
+				return;
+			}
+			const pair = pairTaps.get(tag);
+			if (pair) {
+				if (pair.incomplete || !entry.message) return;
+				const frame = METADATA_FRAME.exec(entry.message);
+				if (frame) {
+					const atMs = timestamp(frame[3]);
+					if (
+						pair.pending !== null ||
+						nonnegativeInteger(frame[1]) !== pair.samples.length ||
+						atMs === null ||
+						parsePts(frame[2]) === null
+					)
+						pair.incomplete = true;
+					else pair.pending = atMs;
+				} else {
+					const value = numberOf(
+						/^lavfi\.aphasemeter\.phase=(\S+)$/u.exec(entry.message)?.[1],
+					);
+					if (
+						pair.pending === null ||
+						pair.samples.length >= maxSamples ||
+						value === null ||
+						Math.abs(value) > 1
+					)
+						pair.incomplete = true;
+					else
+						pair.samples.push({
+							atMs: pair.pending,
+							correlationMilli: Math.round(value * 1000),
+						});
+					pair.pending = null;
+				}
+				return;
+			}
 			const phaseTrack = audioByTag.get(`a${tag.slice(1)}`);
 			if (
 				phaseTrack?.phase &&
@@ -1567,6 +1656,16 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				entry.message !== ""
 			)
 				parsePhase(phaseTrack, phaseTrack.phase, entry.message);
+			return;
+		}
+		// The secondary metadata tap measures differences on the same video.
+		if (
+			options.captureScene &&
+			filter === "metadata" &&
+			tag === "v1" &&
+			video.length === 1
+		) {
+			video[0]?.motionMeter?.observe(pointer, entry.message);
 			return;
 		}
 		const videoTrack = videoByTag.get(tag);
@@ -1827,12 +1926,59 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					).map(({ atMs, correlationMilli }) => ({ atMs, correlationMilli }));
 					for (const sample of phaseSamples)
 						emitAudio(track, { phaseSample: { sample } });
+					const waveTap = options.waveTaps?.find(
+						(tap) => tap.stream === track.track.stream,
+					);
+					const signedWave =
+						completed && progress.ended && !truncated.stderrLines && waveTap
+							? waves
+									.get(waveTap.tag)
+									?.finish(
+										track.overall?.sampleCount,
+										track.timing.observedEndMs,
+									)
+							: undefined;
+					const channelReview =
+						completed &&
+						progress.ended &&
+						track.loudness &&
+						!truncated.stderrLines
+							? track.meter.finish({
+									channels: options.channelCounts?.[track.track.stream],
+									windows: track.loudnessWindowReceipt,
+									endMs: track.timing.observedEndMs,
+									truePeakCentiDbTp: track.loudness.truePeakCentiDbTp,
+									negativeInfinity: track.loudness.truePeakIsNegativeInfinity,
+									pairs: track.phase
+										? [{ left: 0, right: 1, samples: phaseSamples }]
+										: [...pairTaps.values()].filter(
+												(pair) =>
+													pair.stream === track.track.stream &&
+													!pair.incomplete &&
+													pair.pending === null &&
+													pair.samples.length ===
+														Math.ceil(
+															(track.overall?.sampleCount ?? 0) /
+																pair.sampleRate,
+														),
+											),
+								})
+							: undefined;
 					return {
 						track: track.track,
+						...(channelReview ? { channelReview } : {}),
+						...(signedWave ? { signedWave } : {}),
 						...(track.timing.observedEndMs === null
 							? {}
 							: { observedEndMs: track.timing.observedEndMs }),
 						...(clock ? { observedClock: clock } : {}),
+						...(track.soundMeter
+							? {
+									soundMeter: track.soundMeter.finish(
+										track.loudnessWindowReceipt,
+									),
+								}
+							: {}),
 						silence: track.silence.intervals,
 						openSilenceAtMs: track.silence.open,
 						channels: [...track.channels].map(([channel, stats]) => ({
@@ -1897,6 +2043,12 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					return {
 						stream: track.stream,
 						idet: [...track.idet.values()],
+						...(track.lumaMeter
+							? {
+									lumaMeter: track.lumaMeter.finish(),
+									motionMeter: track.motionMeter?.finish(),
+								}
+							: {}),
 						black,
 						...finishVideoFreeze(track.freezeEdges, end, videoCompleted),
 						...(track.activeArea ? { activeArea: track.activeArea } : {}),

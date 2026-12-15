@@ -101,7 +101,16 @@ export type FileQcDetail = FileQcListItem & {
 	intentionalIntake?: { hasConfirmedFindings: boolean };
 };
 
+const playbackTrack = z.object({
+	index: z.int().nonnegative(),
+	startMs: z.literal(0),
+	channels: z.int().positive().max(64),
+	skipAudioAnalysis: z.literal(false),
+	isDolbyE: z.literal(false),
+});
+
 const playbackProbe = z.object({
+	audio: z.array(z.unknown()).max(128).optional(),
 	container: z.object({
 		formats: z.array(z.string()),
 		startMs: z.literal(0),
@@ -111,7 +120,10 @@ const playbackProbe = z.object({
 		.array(
 			z.object({
 				index: z.number().int().nonnegative(),
-				codec: z.literal("h264"),
+				codec: z.string().min(1),
+				width: z.int().positive().nullish(),
+				height: z.int().positive().nullish(),
+				pixelFormat: z.string().nullish(),
 				attachedPicture: z.literal(false),
 				startMs: z.literal(0),
 				durationMs: z.number().positive(),
@@ -142,14 +154,34 @@ export type FileQcPlaybackStorage = NonNullable<
 >;
 
 export function fileQcPlaybackVideo(key: string, structuralProbe: unknown) {
-	if (!/\.mp4$/iu.test(key)) return null;
+	const suffix = /\.(mp4|mov|mxf)$/iu.exec(key)?.[1]?.toLowerCase();
+	if (!suffix) return null;
 	const probe = playbackProbe.safeParse(structuralProbe);
 	const video = probe.data?.video[0];
 	// The existing interval player addresses offsets from the first frame.
 	// File QC timings are relative to the container, so the two must align.
-	if (!video || !probe.data?.container.formats.includes("mp4")) return null;
+	const formats = probe.data?.container.formats;
+	if (!probe.success || !video || !formats?.includes(suffix)) return null;
+	const avc =
+		video.codec === "h264" &&
+		(!video.pixelFormat || video.pixelFormat === "yuv420p");
+	// A non-AVC preview must be transcoded. Never infer a valid source from
+	// the extension alone or offer a direct range over an arbitrary codec.
+	if (
+		!avc &&
+		(!video.width || !video.height || video.width > 8192 || video.height > 8192)
+	)
+		return null;
+	const tracks = (probe.data.audio ?? []).flatMap((row) => {
+		const track = playbackTrack.safeParse(row);
+		return track.success ? [track.data] : [];
+	});
 	return {
 		index: video.index,
+		tracks,
+		direct: suffix === "mp4" && avc,
+		demuxer: suffix === "mxf" ? ("mxf" as const) : ("mov" as const),
+		copyVideo: avc && suffix !== "mxf",
 		durationSec:
 			Math.min(video.durationMs, probe.data.container.durationMs) / 1000,
 	};
@@ -161,7 +193,8 @@ export function fileQcPlaybackRange(
 ) {
 	const { streamIndex, startSec, endSec } = finding;
 	if (
-		streamIndex !== video.index ||
+		(streamIndex !== video.index &&
+			!video.tracks.some((track) => track.index === streamIndex)) ||
 		startSec === null ||
 		endSec === null ||
 		!Number.isFinite(startSec) ||
@@ -176,7 +209,10 @@ export function fileQcPlaybackRange(
 
 /** Shift normalized times in integer ticks. Adding two seconds in binary
  * can otherwise expose a whole extra frame at an exclusive boundary. */
-export function fileQcComparisonBoundary(seconds: number, offset: -2 | 2) {
+export function fileQcComparisonBoundary(
+	seconds: number,
+	offset: -2 | 2 | -5 | 5,
+) {
 	const us = Math.round(seconds * 1e6);
 	const shifted = us + offset * 1e6;
 	return Math.max(

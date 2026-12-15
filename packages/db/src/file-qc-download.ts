@@ -12,6 +12,7 @@ import {
 import type { Prisma } from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
+	buildFileQcIntakeSnapshot,
 	type FileQcProfileSnapshot,
 	isRecord,
 	parseFileQcProfileSnapshot,
@@ -134,7 +135,6 @@ function reportEvidence(row: Report, now: Date) {
 	if (
 		row.mode !== "FULL" ||
 		row.encodingJobId !== null ||
-		row.referenceSnapshot !== null ||
 		(row.triggerKey !== null && !row.triggerKey.startsWith("manual:")) ||
 		!row.startedAt ||
 		!finishedAt ||
@@ -162,8 +162,11 @@ function reportEvidence(row: Report, now: Date) {
 	const profile = parseFileQcProfileSnapshot(row.profileSnapshot);
 	if (
 		!currentPolicy(row, profile) ||
-		prepareFileQcJobData(row.organizationId, { ...row, sourceIdentity })
-			.requestHash !== row.requestHash
+		prepareFileQcJobData(row.organizationId, {
+			...row,
+			sourceIdentity,
+			compareKnownIntakeFindings: row.referenceSnapshot !== null,
+		}).requestHash !== row.requestHash
 	)
 		return null;
 	const timeline =
@@ -307,6 +310,29 @@ export async function readFileQcDownload(
 			let inputProof: ReturnType<typeof reportEvidence>;
 			let outputProof: ReturnType<typeof reportEvidence>;
 			try {
+				if (output.referenceSnapshot !== null) {
+					if (
+						parseFileQcProfileSnapshot(output.profileSnapshot).rules
+							.standardProfile !== "FULL_SIGNAL_REVIEW"
+					)
+						return null;
+					const findings = input.findings.filter((f) => f.confirmedIntentional);
+					if (
+						findings.some(
+							(f) =>
+								!f.reviewedAt ||
+								f.reviewedAt > output.createdAt ||
+								f.reviewStatus !== "CONFIRMED",
+						)
+					)
+						return null;
+					const snapshot = buildFileQcIntakeSnapshot(
+						{ ...input, findings },
+						organizationId,
+					);
+					if (!snapshot || hash(snapshot) !== hash(output.referenceSnapshot))
+						return null;
+				}
 				inputProof = reportEvidence(input, clock.now);
 				outputProof = reportEvidence(output, clock.now);
 			} catch {

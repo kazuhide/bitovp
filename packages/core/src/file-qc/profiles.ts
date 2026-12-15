@@ -155,7 +155,8 @@ export function standardFileQcStageChecks(
 		dualStructuralProbe: true,
 		deliveryConstraints: output,
 		compareTimelineToIntake: output,
-		compareKnownIntakeFindings: output && profile === "STRICT_DUAL_FULL",
+		compareKnownIntakeFindings:
+			output && stagePolicies[profile].OUTPUT.signalScan === "FULL",
 		requirePrivateOutput: output,
 		publicationGate: output ? "BLOCK_PUBLISH" : null,
 	};

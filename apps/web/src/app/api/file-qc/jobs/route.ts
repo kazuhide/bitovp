@@ -407,11 +407,12 @@ export async function POST(req: Request) {
 		if (!rules.success) return jsonError(409, "QC profile cannot be used");
 		if (
 			compareKnownIntakeFindings &&
-			rules.data.standardProfile !== "STRICT_DUAL_FULL"
+			rules.data.standardProfile !== "STRICT_DUAL_FULL" &&
+			rules.data.standardProfile !== "FULL_SIGNAL_REVIEW"
 		)
 			return jsonError(
 				400,
-				"Intentional intake comparison requires the strict full profile",
+				"Intentional intake comparison requires a full input and output scan",
 			);
 
 		if (referenceQcJobId) {

@@ -285,31 +285,76 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		expect(apiFetch).not.toHaveBeenCalled();
 	});
 
-	it("drops the pending confirmation, HLS choice and cutoff across broadcasts", () => {
-		const panel = (generation: number) => (
+	function runningDvr(binding: typeof target) {
+		return (
 			<DvrPanel
-				target={{ ...target, generation }}
+				target={binding}
 				channelId="ch-1"
 				status="RUNNING"
 				plan={PLAN}
 				stepEntries={[]}
 			/>
 		);
-		const view = renderWithQuery(panel(1));
+	}
+
+	it.each([
+		{ generation: target.generation + 1 },
+		{ runId: "00000000-0000-4000-8000-0000000000c3" },
+		{ encodingId: "replacement" },
+	])("drops the pending confirmation, HLS choice and cut on a target change %j", (change) => {
+		const view = renderWithQuery(runningDvr(target));
+		fireEvent.click(screen.getByText("Reset timeshift (RUNNING only)"));
 		fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
+		fireEvent.change(screen.getByLabelText("Residual period (s)"), {
+			target: { value: "0" },
+		});
 		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
 		expect(screen.getByRole("dialog")).toBeVisible();
-		view.rerender(panel(2));
+		view.rerender(runningDvr({ ...target, ...change }));
 		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(
 			screen.getByRole("checkbox", { name: /Restart HLS/ }),
 		).not.toBeChecked();
+		expect(screen.getByLabelText("Residual period (s)")).toHaveValue("");
+		// Returning to the previous target must not revive the confirmation.
+		view.rerender(runningDvr(target));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(apiFetch).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"success",
+		"failure",
+	] as const)("keeps the open DVR, pending request and %s across fence updates within one broadcast", async (outcome) => {
+		const request = Promise.withResolvers<void>();
+		apiFetch.mockReturnValueOnce(request.promise);
+		const view = renderWithQuery(runningDvr(target));
+		fireEvent.click(screen.getByText("Reset timeshift (RUNNING only)"));
 		fireEvent.change(screen.getByLabelText("Residual period (s)"), {
 			target: { value: "30" },
 		});
-		view.rerender(panel(3));
+		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
+		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+		const next = { ...target, generation: target.generation + 1 };
+		view.rerender(runningDvr(next));
+		const pending = screen.getByRole("button", { name: "Resetting…" });
+		expect(pending).toBeVisible();
+		expect(pending).toBeDisabled();
 		expect(screen.getByLabelText("Residual period (s)")).toHaveValue("");
-		expect(apiFetch).not.toHaveBeenCalled();
+
+		if (outcome === "success") request.resolve();
+		else request.reject(new ApiError(409, "Target changed"));
+		const feedback =
+			outcome === "success" ? /Reset enqueued/ : /Timeshift reset rejected/;
+		expect(await screen.findByText(feedback)).toBeVisible();
+		const last = { ...next, generation: next.generation + 1 };
+		view.rerender(runningDvr(last));
+		expect(screen.getByText(feedback)).toBeVisible();
+		expect(apiFetch).toHaveBeenCalledOnce();
+
+		view.rerender(runningDvr({ ...last, encodingId: "replacement" }));
+		expect(screen.queryByText(feedback)).toBeNull();
+		expect(screen.getByLabelText("Residual period (s)")).not.toBeVisible();
 	});
 
 	it("shifts a provisioned progressive MP4 archive when resetting the DVR window", async () => {

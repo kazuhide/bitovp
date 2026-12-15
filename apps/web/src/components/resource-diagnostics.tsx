@@ -81,7 +81,7 @@ function Details({ fields }: { fields: FieldSet }) {
 						</dt>
 						<dd className="break-all">
 							{key === nielsenTaggingField && typeof value === "boolean"
-								? t(value ? "encodingNative.on" : "encodingNative.off")
+								? t(value ? "nielsen.enabled" : "nielsen.disabled")
 								: String(value)}
 						</dd>
 					</div>

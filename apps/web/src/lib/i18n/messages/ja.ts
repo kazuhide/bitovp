@@ -5811,6 +5811,8 @@ export const ja = {
 		languageHint: "ja、en、en-US などの言語コードを入力します。",
 	},
 	nielsen: {
+		enabled: "有効",
+		disabled: "無効",
 		title: "Nielsen PCM から ID3 への変換",
 		enable: "Nielsen の音声ウォーターマークを ID3 タグに変換する",
 		help: "デコードした音声から Nielsen のウォーターマークを検出し、音声セグメントに ID3 タグを書き込みます。",

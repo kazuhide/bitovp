@@ -5865,6 +5865,8 @@ export const en = {
 		languageHint: "Use a language code such as en, ja, or en-US.",
 	},
 	nielsen: {
+		enabled: "Enabled",
+		disabled: "Disabled",
 		title: "Nielsen PCM to ID3",
 		enable: "Convert Nielsen audio watermarks to ID3 tags",
 		help: "The encoder detects Nielsen watermarks in decoded audio and writes ID3 tags into audio segments.",

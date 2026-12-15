@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { identifyFileQcRangeContainer } from "@bitovp/core";
+import {
+	identifyFileQcRangeContainer,
+	isStandardFileQcFrameRate,
+} from "@bitovp/core";
 import { z } from "zod";
 import {
 	FILE_QC_SINGLE_FILE_DEMUXERS,
@@ -29,22 +32,6 @@ const mediaInfoSchema = z.object({
 type RawFields = Record<string, unknown>;
 type ScanOrder = "TFF" | "BFF" | "PROGRESSIVE";
 type Ratio = { num: number; den: number };
-
-const standardVideoRates = new Set([
-	"15/1",
-	"24000/1001",
-	"24/1",
-	"25/1",
-	"30000/1001",
-	"30/1",
-	"48/1",
-	"50/1",
-	"60000/1001",
-	"60/1",
-	"100/1",
-	"120000/1001",
-	"120/1",
-]);
 
 function record(value: unknown): RawFields {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -485,7 +472,7 @@ export function normalizeFileQcStructure(
 				frameRate,
 				nominalFrameRate,
 				standardFrameRate: frameRate
-					? standardVideoRates.has(`${frameRate.num}/${frameRate.den}`)
+					? isStandardFileQcFrameRate(frameRate)
 					: null,
 				frameRateMode: token(media.FrameRate_Mode),
 				ffprobeScanOrder,

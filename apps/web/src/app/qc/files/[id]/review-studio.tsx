@@ -22,6 +22,8 @@ import {
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
 import { AudioSync } from "./audio-sync";
+import { PairReview } from "./pair-review";
+import { blackContext } from "./pair-review-data";
 import {
 	clock,
 	intervalOf,
@@ -79,6 +81,7 @@ export function ReviewStudio({
 	}, []);
 	const monitor = useRef<HTMLDivElement>(null);
 	const [showEvidence, setShowEvidence] = useState(false);
+	const [showPair, setShowPair] = useState(false);
 	const [onlyOpen, setOpen] = useState(false);
 	const [severity, filter] = useState("");
 	const [selectedId, setSelectedId] = useState<string>();
@@ -122,6 +125,9 @@ export function ReviewStudio({
 		(item) => item.reviewStatus === "OPEN",
 	).length;
 	const selected = items.find((item) => item.id === selectedId) ?? items[0];
+	const hints = selected
+		? blackContext(selected, findings, meta.durationMs)
+		: [];
 	const evidence = useMemo(
 		() =>
 			job.status === "FINISHED" && organizationId
@@ -252,6 +258,24 @@ export function ReviewStudio({
 					{t("fileQc.reviewFailed")}
 				</div>
 			))}
+			{inputId && organizationId && scope ? (
+				<PairReview
+					key={JSON.stringify([scope, inputId])}
+					job={{
+						...job,
+						findings,
+						nextFindingCursor: more ? job.nextFindingCursor : undefined,
+					}}
+					inputId={inputId}
+					org={organizationId}
+					canPreview={canPreview}
+					open={showPair}
+					toggle={() => {
+						setPreview(undefined);
+						setShowPair((value) => !value);
+					}}
+				/>
+			) : null}
 			<div
 				ref={monitor}
 				className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0"
@@ -268,6 +292,7 @@ export function ReviewStudio({
 					canPlay={canPlay}
 					playing={play}
 					setPlaying={(state) => {
+						if (state) setShowPair(false);
 						setPreview(
 							state && selected
 								? {
@@ -358,6 +383,7 @@ export function ReviewStudio({
 						// An already mounted pair keeps playing at its current time. Do
 						// not reset the shared cursor or audio selection underneath it.
 						if (compare && selected === item) return;
+						setShowPair(false);
 						select(item);
 						setPreview({
 							jobId: job.id,
@@ -512,6 +538,18 @@ export function ReviewStudio({
 					className="border-zinc-700 border-t bg-zinc-900"
 					aria-label={t("fileQc.studio.selected")}
 				>
+					{hints.length ? (
+						<p className="border-zinc-800 border-b bg-zinc-950 px-3 py-2 text-sm text-zinc-200">
+							{hints
+								.map((key) => fileQc.pairReview[key])
+								.join(locale === "ja" ? "" : " ")}
+							{more ? (
+								<span className="ml-1 text-xs text-zinc-400">
+									{fileQc.pairReview.scope}
+								</span>
+							) : null}
+						</p>
+					) : null}
 					{renderDetail(selected)}
 				</section>
 			) : null}

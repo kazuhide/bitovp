@@ -239,10 +239,10 @@ it("shows the CPU gate exception only for automatic VOD processing with a gate",
 	);
 	expect(screen.getByLabelText("実行先")).toHaveValue(":auto");
 	expect(
-		screen.getByText("合否判定を行う測定はCPUで実行します。"),
+		screen.getByText("QC の判定に使う測定は CPU で実行します。"),
 	).toBeInTheDocument();
 	await userEvent.selectOptions(screen.getByLabelText("実行先"), "");
 	expect(
-		screen.queryByText("合否判定を行う測定はCPUで実行します。"),
+		screen.queryByText("QC の判定に使う測定は CPU で実行します。"),
 	).not.toBeInTheDocument();
 });

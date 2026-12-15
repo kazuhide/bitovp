@@ -172,7 +172,7 @@ it("separates Japanese local timing checks, omits unflagged cues and never expos
 	const text = doc.body.textContent;
 	const m = messagesFor("ja").fileQc;
 	for (const label of [
-		"不合格",
+		"NG",
 		"入力",
 		"黒画面",
 		"WebVTT",

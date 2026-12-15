@@ -44,6 +44,15 @@ export type FileQcListItem = Pick<
 	cancelRequestedAt: string | null;
 	mode?: "FAST_STRUCTURAL";
 	acquisition?: FileQcFastStructuralAcquisition | null;
+	queueSummary?: Pick<
+		FileQcFinding,
+		| "severity"
+		| "ruleId"
+		| "category"
+		| "startSec"
+		| "reviewStatus"
+		| "confirmedIntentional"
+	> & { count: number; unmeasured: boolean };
 };
 
 export type FileQcFindingItem = Pick<
@@ -73,6 +82,7 @@ export type FileQcFindingItem = Pick<
 };
 
 export type FileQcDetail = FileQcListItem & {
+	fullRemediationScan?: true;
 	profileSnapshot: Prisma.JsonValue;
 	provenance: Prisma.JsonValue;
 	sourceIdentity: FileQcSourceIdentity | null;

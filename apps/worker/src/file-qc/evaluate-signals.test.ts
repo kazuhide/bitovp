@@ -511,6 +511,74 @@ describe("File QC measured report", () => {
 		]);
 	});
 
+	it("uses an all-frame rounded intake cadence only to compare counts with an exact standard output", async () => {
+		const parser = measuredParser();
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const output: FileQcVideoTimeline = {
+			clock: "FILTER_PRESENTATION",
+			streamIndex: 0,
+			timeBase: { num: 1, den: 24_000 },
+			frameCount: 21_312,
+			firstPts: 0,
+			lastPts: 21_311_000,
+			cadenceTicks: 1000,
+		};
+		const reference: FileQcVideoTimeline = {
+			...output,
+			timeBase: { num: 1, den: 1000 },
+			lastPts: 887958,
+			cadenceTicks: null,
+			quantizedCadence: {
+				version: 1,
+				frameRate: { num: 24, den: 1 },
+				checkedFrames: 21_312,
+			},
+		};
+		const options: Partial<Evaluation> = {
+			direction: "OUTPUT",
+			analysis: parser.finish(),
+			referenceRequested: true,
+			referenceVideoTimeline: reference,
+			observedVideoTimeline: output,
+		};
+		await expect(evaluate(options)).resolves.toMatchObject({
+			verdict: "PASS",
+			findings: [],
+		});
+		await expect(
+			evaluate({
+				...options,
+				observedVideoTimeline: {
+					...output,
+					frameCount: 21_311,
+					lastPts: 21_310_000,
+				},
+			}),
+		).resolves.toMatchObject({
+			verdict: "FAIL",
+			findings: [
+				{
+					ruleId: "OUTPUT_DURATION_FRAME_DELTA",
+					measured: { frameDelta: -1 },
+				},
+			],
+		});
+		for (const overrides of [
+			{ referenceVideoTimeline: { ...reference, quantizedCadence: undefined } },
+			{ remediation: { recipes: [], loudness: [], cadence: null } },
+			{ observedVideoTimeline: reference },
+			{
+				observedVideoTimeline: { ...output, timeBase: { num: 1, den: 25_000 } },
+			},
+			{ profile: { ...profile, standardProfile: "STRICT_DUAL_FULL" } as const },
+		]) {
+			const report = await evaluate({ ...options, ...overrides });
+			expect(report.findings.map((f) => f.ruleId)).toContain(
+				"OUTPUT_TIMELINE_COMPARISON_UNAVAILABLE",
+			);
+		}
+	});
+
 	it("permits a complete standard output when perceptual quality is by policy", async () => {
 		const parser = measuredParser();
 		parser.writeProgress("out_time_us=12000000\nprogress=end\n");

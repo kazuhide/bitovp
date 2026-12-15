@@ -222,7 +222,7 @@ it("supports keyboard inspection, a Japanese label and bounded seeking", async (
 	await user.keyboard("{Enter}");
 	expect(
 		screen.getByRole("button", {
-			name: "字幕 #5 の重なり 00:00:23.000 に移動",
+			name: "字幕 #5 と無音区間が重なる 00:00:23.000 に移動",
 		}),
 	).toBeDisabled();
 });

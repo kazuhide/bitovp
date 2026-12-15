@@ -5,6 +5,65 @@ import { expect, it } from "vitest";
 import { scanFileQcSignals } from "./scan";
 import { normalizeFileQcStructure } from "./structure";
 
+it.each([
+	["CFR", "24/1", true, true],
+	["CFR", "24/1", false, false],
+	["CFR", "25/1", true, false],
+	["VFR", "24/1", true, false],
+	[null, "24/1", true, false],
+] as const)("uses the observed clock for eligible %s intake streams (%s, enabled %s)", async (mode, nominal, checkIntakeCadence, expected) => {
+	const structure = normalizeFileQcStructure(
+		{
+			format: { format_name: "matroska" },
+			streams: [
+				{
+					index: 3,
+					codec_type: "video",
+					avg_frame_rate: "24/1",
+					r_frame_rate: nominal,
+				},
+			],
+		},
+		{ media: { track: [{ "@type": "Video", FrameRate_Mode: mode }] } },
+	);
+	const { timeline } = await scanFileQcSignals({
+		inputPath: join(tmpdir(), "master.mkv"),
+		scratchDir: tmpdir(),
+		structure,
+		captureTimeline: true,
+		checkIntakeCadence,
+		ffmpegVersion: "fixture",
+		supervisedRunner: {
+			spawn() {
+				throw new Error("unexpected spawn");
+			},
+			async run(_bin, args, options) {
+				const tag = /activeareadetect@(v0_[0-9a-f]+)/.exec(args.join(" "))?.[1];
+				options?.onStderrChunk?.(
+					Buffer.from(
+						`[activeareadetect@${tag} @ 0x111] [info] active=unknown reason=signal\n` +
+							`[tpad@${tag} @ 0x222] [info] Decoded video frame end: pts=167 tb=1/1000\n`,
+					),
+				);
+				options?.onStdoutChunk?.(
+					Buffer.from("out_time_us=167000\nprogress=end\n"),
+				);
+				options?.extraOutput?.onChunk(
+					Buffer.from("0 1/1000 0\n1 1/1000 42\n2 1/1000 83\n3 1/1000 125\n"),
+				);
+				options?.extraOutput?.onEnd();
+				return { code: 0, stdout: "", stderr: "" };
+			},
+		},
+	});
+	expect(timeline).toMatchObject({
+		streamIndex: 3,
+		frameCount: 4,
+		cadenceTicks: null,
+	});
+	expect(Boolean(timeline?.quantizedCadence)).toBe(expected);
+});
+
 it("redacts the normalized input path from FFmpeg errors", async () => {
 	const root = await mkdtemp(join(tmpdir(), "file-qc-scan-"));
 	try {

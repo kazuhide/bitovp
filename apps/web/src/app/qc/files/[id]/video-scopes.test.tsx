@@ -189,7 +189,7 @@ it("reports a private read failure without exposing the browser error or drawing
 	});
 	fireEvent.click(screen.getByRole("button", { name: "映像スコープ" }));
 	expect(screen.getByRole("status")).toHaveTextContent(
-		"プレビューを取得できません",
+		"入力と出力のプレビューがそろいません",
 	);
 	expect(view.container.innerHTML).not.toContain("grant=");
 	expect(screen.queryAllByRole("img")).toHaveLength(0);

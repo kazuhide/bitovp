@@ -153,7 +153,7 @@ describe("local execution facts", () => {
 			screen.getByText("VMAFの計算: GPU（VMAFx、試験機能）"),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText("デコード — 元映像: CPU、比較映像: CPU"),
+			screen.getByText("デコード処理（元映像 CPU、比較映像 CPU）"),
 		).toBeInTheDocument();
 	});
 });
@@ -283,7 +283,7 @@ it("keeps unknown safe selection codes visible without interpreting them", () =>
 	expect(
 		screen.getByText("処理方法の選択理由: FUTURE_GPU_REASON"),
 	).toBeInTheDocument();
-	expect(screen.queryByText(/CPUでデコードした理由/)).not.toBeInTheDocument();
+	expect(screen.queryByText(/CPU でデコードした理由/)).not.toBeInTheDocument();
 });
 
 it("distinguishes a GPU request from missing score evidence in Japanese", () => {

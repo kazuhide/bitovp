@@ -709,11 +709,21 @@ export async function evaluateFileQcSignals(options: {
 		const input = options.referenceVideoTimeline;
 		const cadence = (timeline: FileQcVideoTimeline) =>
 			BigInt(timeline.cadenceTicks ?? 0) * BigInt(timeline.timeBase.num);
+		// Only a complete rounded intake clock may anchor a count comparison
+		// against an exact output period. Never infer a common presentation origin.
+		const rate =
+			!options.remediation && profile.standardProfile === "STANDARD_FULL_GUARD"
+				? input?.quantizedCadence?.frameRate
+				: undefined;
 		const comparable =
 			output?.cadenceTicks &&
-			input?.cadenceTicks &&
-			cadence(output) * BigInt(input.timeBase.den) ===
-				cadence(input) * BigInt(output.timeBase.den);
+			input &&
+			(input.cadenceTicks !== null
+				? cadence(output) * BigInt(input.timeBase.den) ===
+					cadence(input) * BigInt(output.timeBase.den)
+				: rate &&
+					cadence(output) * BigInt(rate.num) ===
+						BigInt(rate.den) * BigInt(output.timeBase.den));
 		if (!comparable) {
 			emit(
 				"OUTPUT_TIMELINE_COMPARISON_UNAVAILABLE",

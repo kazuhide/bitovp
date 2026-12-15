@@ -281,8 +281,8 @@ it("preserves unresolved evidence during polling and localizes completed report 
 		"ja",
 	);
 	expect((await screen.findAllByText("未確定")).length).toBeGreaterThan(0);
-	expect(screen.getByText("信号検査中")).toBeInTheDocument();
-	expect(screen.queryByText("合格")).not.toBeInTheDocument();
+	expect(screen.getByText("映像・音声を解析中")).toBeInTheDocument();
+	expect(screen.queryByText("OK")).not.toBeInTheDocument();
 	expect(
 		screen.queryByRole("link", { name: "JSON レポートをダウンロード" }),
 	).not.toBeInTheDocument();
@@ -310,9 +310,11 @@ it("preserves unresolved evidence during polling and localizes completed report 
 		findings: [finding],
 	};
 	await user.click(screen.getByRole("button", { name: "更新" }));
-	expect(await screen.findByText("不合格")).toBeInTheDocument();
-	expect(screen.getByText("必須項目の測定なし")).toBeInTheDocument();
-	expect(screen.getByText("任意項目の測定なし")).toBeInTheDocument();
+	expect(await screen.findByText("NG")).toBeInTheDocument();
+	expect(screen.getByText("ファイル形式とトラック")).toBeInTheDocument();
+	expect(screen.getByText("映像・音声の測定結果")).toBeInTheDocument();
+	expect(screen.getByText("必須項目が未測定")).toBeInTheDocument();
+	expect(screen.getByText("任意項目が未測定")).toBeInTheDocument();
 	expect(
 		screen.getByRole("link", { name: "JSON レポートをダウンロード" }),
 	).toHaveAttribute(
@@ -320,9 +322,9 @@ it("preserves unresolved evidence during polling and localizes completed report 
 		`/api/file-qc/jobs/${id}/report?format=json&expectedOrganizationId=${org}`,
 	);
 	expect(
-		screen.getByRole("link", { name: "不備連絡の下書きをダウンロード" }),
+		screen.getByRole("link", { name: "確認依頼の下書きをダウンロード" }),
 	).toHaveAttribute("href", expect.stringContaining("format=notice-ja"));
-	expect(screen.getByRole("img", { name: "証拠サムネイル" })).toHaveAttribute(
+	expect(screen.getByRole("img", { name: "指摘箇所の画像" })).toHaveAttribute(
 		"src",
 		`/api/file-qc/jobs/${id}/findings/${finding.id}/thumbnail?expectedOrganizationId=${org}`,
 	);
@@ -451,19 +453,22 @@ it("requires a reason to confirm an intentional intake interval in Japanese", as
 		};
 	});
 	const user = userEvent.setup();
-	renderWithQuery(<FileQcDetailClient id={id} />, "ja");
+	const { client } = renderWithQuery(<FileQcDetailClient id={id} />, "ja");
+	const queues = [["file-qc-jobs"], ["file-qc-jobs", { ops: "qc" }]];
+	for (const key of queues)
+		client.setQueryData(key, { pages: [], pageParams: [] });
 	expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
 	await user.selectOptions(
-		await screen.findByLabelText("レビュー状態"),
+		await screen.findByLabelText("確認状況"),
 		"CONFIRMED",
 	);
 	const intentional = screen.getByRole("checkbox", {
-		name: "意図的な区間として確認",
+		name: "この区間を「意図どおり」として記録",
 	});
 	await user.click(intentional);
 	const save = screen.getByRole("button", { name: "保存" });
 	expect(save).toBeDisabled();
-	const reason = screen.getByLabelText("レビュー理由");
+	const reason = screen.getByLabelText("判断の理由");
 	expect(reason).toBeRequired();
 	await user.type(reason, "演出上の無音区間");
 	await user.click(save);
@@ -482,10 +487,14 @@ it("requires a reason to confirm an intentional intake interval in Japanese", as
 		),
 	);
 	expect(
-		await screen.findByText("意図的な区間", { exact: true }),
+		await screen.findByText("意図どおり", { exact: true }),
 	).toBeInTheDocument();
+	for (const key of queues)
+		expect(client.getQueryState(key)?.isInvalidated).toBe(true);
 	expect(
-		screen.getByRole("link", { name: "ストレージで出力コピーを選択" }),
+		screen.getByRole("link", {
+			name: "ストレージから出力ファイルのコピーを選択",
+		}),
 	).toHaveAttribute("href", `/storage?qcInput=${id}`);
 });
 
@@ -1587,14 +1596,16 @@ it("explains unavailable perceptual evidence and shows measured crop coverage se
 	);
 	expect(
 		await screen.findByText(
-			/有効映像領域 · 映像 0 · 観測20件 · 未確定3件 · クロップ標本17件/,
+			/有効映像領域 · 映像 0 · 観測20件 · 未確定3件 · クロップのサンプル17件/,
 		),
 	).toBeVisible();
 	expect(screen.getByRole("link", { name: "VMAF ラボ" })).toHaveAttribute(
 		"href",
 		"/qc",
 	);
-	expect(screen.getByText(/オブジェクトの版を特定できません/)).toBeVisible();
+	expect(
+		screen.getByText(/オブジェクトのバージョンを特定できません/),
+	).toBeVisible();
 	expect(
 		screen.getAllByText("画質評価の結果がありません").length,
 	).toBeGreaterThan(0);

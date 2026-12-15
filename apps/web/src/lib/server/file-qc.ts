@@ -304,6 +304,13 @@ export function publicFileQcDetail(
 	}
 	return {
 		...publicFileQcListItem(row, canReadPublicationStorage),
+		...(!fast &&
+		!withheld &&
+		row.status === "FINISHED" &&
+		row.direction === "OUTPUT" &&
+		row.triggerKey?.startsWith("remediation-validation:")
+			? { fullRemediationScan: true as const }
+			: {}),
 		profileSnapshot: fast ? null : redactSecrets(row.profileSnapshot),
 		provenance: safeProvenance,
 		sourceIdentity,

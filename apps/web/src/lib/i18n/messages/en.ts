@@ -3209,6 +3209,58 @@ export const en = {
 		language: "Language",
 	},
 	fileQc: {
+		pairReview: {
+			open: "Compare input and output",
+			hide: "Close results comparison",
+			title: "Input and output QC results",
+			report: "Open input QC",
+			missing:
+				"Could not load the input report. Check the reference and your access.",
+			retry: "Retry input report",
+			format: "Video format",
+			frames: "Observed frames",
+			duration: "File duration",
+			timeBase: "Time base (seconds)",
+			loudness: "Integrated loudness",
+			multiple: "Multiple tracks",
+			details: "Detected intervals",
+			excluded: "Outside profile",
+			unknown: "Not recorded",
+			none: "None detected",
+			count: "{count} intervals",
+			profile:
+				"Coverage of black frames, freezes and silence depends on each profile. An unchecked output cannot confirm that an issue was resolved.",
+			timeline:
+				"The frame intervals could not be matched. Equal frame counts alone do not establish timing alignment.",
+			edges:
+				"Black at a file boundary. Check the lead-in or tail against the delivery requirements.",
+			middle:
+				"Review the surrounding frames for a transition, an intentional fade or a picture dropout.",
+			still:
+				"A freeze is contained in this black interval on the same video track.",
+			inside:
+				"This freeze is contained in a black interval. Review the two findings together.",
+			quiet:
+				"Part of this interval overlaps detected silence. Check the audio too.",
+			scope: "Overlaps reflect the findings loaded so far.",
+			local: "Compare local video files",
+			localHelp:
+				"Choose both files. Playback starts locally only after both SHA-256 hashes match the QC records. Files are never uploaded.",
+			noCloud:
+				"Storage playback requires versioned H.264 MP4 files and a timed video finding on the output.",
+			checking: "Checking {progress}%",
+			verified: "File matches the scan",
+			mismatch: "Not the file that was scanned. Select another file.",
+			failed: "Could not read the file. Select it again.",
+			clear: "Clear selected files",
+			unsupported:
+				"The browser could not play both files. Check the containers and codecs.",
+			elapsed:
+				"Compare elapsed time from each first frame within the common playback range.",
+			start: "Return to start",
+			nextBlack: "Go to start of black interval",
+			item: "Check",
+		},
 		workflow: {
 			savedReview: "Saved · {name} · {status}",
 			openVideo: "Check a video in Storage",
@@ -3639,6 +3691,10 @@ export const en = {
 			FINISHED: "Finished",
 			ERROR: "Error",
 			CANCELED: "Canceled",
+		},
+		queueSummary: {
+			count: "Errors and warnings: {count}",
+			intentional: "Confirmed intentional",
 		},
 		verdict: {
 			PASS: "Pass",

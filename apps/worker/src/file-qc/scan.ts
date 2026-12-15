@@ -37,6 +37,7 @@ export async function scanFileQcSignals(options: {
 	rules?: FileQcGraphRules;
 	threads?: number;
 	captureTimeline?: boolean;
+	checkIntakeCadence?: boolean;
 	ffmpegPath?: string;
 	ffmpegVersion: string;
 	supervisedRunner?: ProcessRunner;
@@ -102,9 +103,21 @@ export async function scanFileQcSignals(options: {
 			onEvent: options.onEvent,
 		});
 
+		const intake =
+			fullVideo && options.checkIntakeCadence
+				? structure.video.find((track) => track.index === command.video?.index)
+				: undefined;
+		const candidate =
+			intake?.frameRateMode === "CFR" &&
+			intake.frameRate &&
+			(!intake.nominalFrameRate ||
+				(intake.frameRate.num === intake.nominalFrameRate.num &&
+					intake.frameRate.den === intake.nominalFrameRate.den))
+				? intake.frameRate
+				: undefined;
 		const timelineCapture =
 			options.captureTimeline && command.video
-				? createFileQcTimelineCapture(command.video.index)
+				? createFileQcTimelineCapture(command.video.index, candidate)
 				: null;
 		// Output options precede the null muxer destination. The stats pipe
 		// is drained during the scan so it retains no per-frame file.

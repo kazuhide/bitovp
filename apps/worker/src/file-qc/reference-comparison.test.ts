@@ -136,6 +136,54 @@ const input = {
 	outputTimeline: timeline,
 } as const satisfies Parameters<typeof createObservedFileQcIntakeComparison>[0];
 
+it("compares the original measured clock when only intake has a validated rounding proof", () => {
+	const outputTimeline = {
+		...timeline,
+		timeBase: { num: 1, den: 1000 },
+		frameCount: 96,
+		lastPts: 3958,
+		cadenceTicks: null,
+	};
+	const observedVideoTimeline = {
+		...outputTimeline,
+		quantizedCadence: {
+			version: 1,
+			frameRate: { num: 24, den: 1 },
+			checkedFrames: 96,
+		},
+	};
+	const structuralProbe = { observedVideoTimeline };
+	const measurementSha256 = verificationRequestSha256({
+		provenance: reference.provenance,
+		signalSummary: reference.signalSummary,
+		structuralProbe,
+	});
+	const same = {
+		...input,
+		reference: { ...reference, structuralProbe },
+		expected: { ...expected, measurementSha256 },
+		outputTimeline,
+	};
+	const result = (
+		options: Parameters<typeof createObservedFileQcIntakeComparison>[0],
+	) =>
+		createObservedFileQcIntakeComparison(options)?.(
+			"VIDEO_BLACK",
+			"VIDEO_DEFECT",
+			0,
+			outputBlack,
+			"ERROR",
+		)?.status;
+	expect(result(same)).toBe("MATCHED");
+	expect(
+		result({ ...same, outputTimeline: { ...outputTimeline, lastPts: 3959 } }),
+	).not.toBe("MATCHED");
+	expect(result({ ...same, expected })).not.toBe("MATCHED");
+	expect(
+		result({ ...same, file: { ...same.file, sha256: "f".repeat(64) } }),
+	).not.toBe("MATCHED");
+});
+
 it("retains matched findings and their original severity in the measured output report", async () => {
 	const comparison = createObservedFileQcIntakeComparison(input);
 	const structure = normalizeFileQcStructure(

@@ -1,4 +1,4 @@
-import Lean
+import Lean.Data.Json
 
 /-!
 Evidence policy for the MoQ WebM preview. The browser supplies a local recorder

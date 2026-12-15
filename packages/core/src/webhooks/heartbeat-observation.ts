@@ -48,10 +48,14 @@ function observations<T>(schema: z.ZodType<T>, cap: number) {
 }
 
 const streamObservation = z.object({
-	mediaType: z
-		.enum(["VIDEO", "AUDIO", "video", "audio"])
-		.optional()
-		.catch(undefined),
+	// Only an absent type can use the legacy video heuristic. observations()
+	// skips individual unsupported tracks without discarding valid neighbours.
+	mediaType: z.preprocess((value) => {
+		if (value == null) return undefined;
+		if (typeof value !== "string") return value;
+		const upper = value.toUpperCase();
+		return value === value.toLowerCase() ? value : upper;
+	}, z.enum(["VIDEO", "AUDIO", "video", "audio"]).optional()),
 	streamId: text,
 	codec: text,
 	width: number,

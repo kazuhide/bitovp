@@ -372,6 +372,39 @@ describe("heartbeat video evidence", () => {
 		for (const sample of observations([unknown, widthOnly]))
 			expect(sample).toEqual({ fps: 24, incomingBitrate: 0 });
 	});
+	it.each([
+		"SUBTITLE",
+		"data",
+		"CAPTION",
+		"UNKNOWN",
+		"",
+		1,
+	])("keeps an explicitly unsupported %s track out of legacy video selection", (mediaType) => {
+		const at = new Date(BASE);
+		const subtitle = {
+			mediaType,
+			codec: "dvb_subtitle",
+			width: 720,
+			height: 576,
+			incomingBitrate: 2500,
+		};
+		const video = { rate: 30, incomingBitrate: 500000 };
+		for (const streams of [
+			[subtitle, video],
+			[video, subtitle],
+		]) {
+			const value = parsePushHeartbeatEvidence({
+				timestamp: at.toISOString(),
+				ingest: { streams },
+			});
+			expect(value?.ingest?.streams).toEqual([video]);
+			for (const point of [
+				...observations(streams),
+				...pushHeartbeatPoints([{ at, value }]),
+			])
+				expect(point).toMatchObject({ fps: 30, incomingBitrate: 500000 });
+		}
+	});
 	it("filters audio after the Push receipt is projected", () => {
 		for (const hint of [
 			{ channels: 2 },

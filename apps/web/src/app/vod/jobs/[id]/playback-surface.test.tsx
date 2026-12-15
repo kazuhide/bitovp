@@ -205,6 +205,7 @@ beforeEach(() => {
 	bitmovinLoadError = undefined;
 	bitmovinError = null;
 	bitmovinDecodedVideo = null;
+	bitmovinSeeked = null;
 	// jsdom's canPlayType returns "" so the native-HLS branch is skipped and the
 	// hls.js path (the one every non-Safari browser takes) is exercised.
 });
@@ -646,6 +647,53 @@ describe("PlaybackSurface — scene overlay", () => {
 		} finally {
 			native.mockRestore();
 		}
+	});
+	it.each([
+		"MP4",
+		"WEBM",
+	] as const)("syncs paused Bitmovin %s boxes on seek completion and clears the clock when emptied", async (kind) => {
+		const onTimeChange = vi.fn();
+		const view = renderL(
+			<PlaybackSurface
+				url="https://example.test/file"
+				kind={kind}
+				player={{ provider: "bitmovin", playerLicenseKey: "test" }}
+				sceneAnalysis={subjectAnalysis}
+				sceneAnalysisRevisionId="revision"
+				onTimeChange={onTimeChange}
+			/>,
+		);
+		await waitFor(() => expect(bitmovinDecodedVideo).not.toBeNull());
+		const video = bitmovinDecodedVideo;
+		if (!video) throw new Error("Missing Bitmovin video");
+		screen.getByTestId("bitmovin-player-container").append(video);
+		Object.defineProperties(video, {
+			readyState: { value: 1 },
+			clientWidth: { value: 400 },
+			clientHeight: { value: 225 },
+			videoWidth: { value: 1920 },
+			videoHeight: { value: 1080 },
+		});
+		fireEvent.loadedMetadata(video);
+		fireEvent.click(
+			screen.getByRole("checkbox", { name: en.library.subjectOverlay }),
+		);
+		act(() => bitmovinTime?.({ time: 3 }));
+		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
+		// No TimeChanged event accompanies these seeks while paused.
+		video.currentTime = 2.5;
+		act(() => bitmovinSeeked?.());
+		expect(onTimeChange).toHaveBeenLastCalledWith(2.5);
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		video.currentTime = 3;
+		act(() => bitmovinSeeked?.());
+		expect(screen.getByTitle("At this shot")).toHaveStyle({ width: "70%" });
+		fireEvent.emptied(video);
+		expect(onTimeChange).toHaveBeenLastCalledWith(null);
+		fireEvent.loadedMetadata(video);
+		expect(screen.queryByTitle("At this shot")).not.toBeInTheDocument();
+		view.unmount();
+		expect(bitmovinSeeked).toBeNull();
 	});
 	it("uses Bitmovin time events and removes its listener on unmount", async () => {
 		bitmovinCalls.length = 0;
@@ -1737,6 +1785,7 @@ let bitmovinError:
 	| null = null;
 let bitmovinTime: ((event: { time: number }) => void) | null = null;
 let bitmovinDecodedVideo: HTMLVideoElement | null = null;
+let bitmovinSeeked: (() => void) | null = null;
 let uiBuilt = 0;
 let uiReleased = 0;
 let playerDestroyed = 0;
@@ -1765,16 +1814,23 @@ vi.mock("bitmovin-player", () => {
 		}
 		on(
 			event: string,
-			cb: (event: { code?: number; name?: string; time: number }) => void,
+			cb:
+				| ((event: { code?: number; name?: string; time: number }) => void)
+				| (() => void),
 		) {
 			if (event === "error") bitmovinError = cb as typeof bitmovinError;
 			if (event === "timechanged") bitmovinTime = cb;
+			if (event === "seeked") bitmovinSeeked = cb as () => void;
 		}
 		off(event: string) {
 			if (event === "timechanged") bitmovinTime = null;
+			if (event === "seeked") bitmovinSeeked = null;
 		}
 		seek(seconds: number) {
 			return bitmovinSeek(seconds);
+		}
+		getCurrentTime() {
+			return this.decodedVideo.currentTime;
 		}
 		getVideoElement() {
 			bitmovinDecodedVideo = this.decodedVideo;
@@ -1796,7 +1852,11 @@ vi.mock("bitmovin-player", () => {
 	}
 	return {
 		Player,
-		PlayerEvent: { Error: "error", TimeChanged: "timechanged" },
+		PlayerEvent: {
+			Error: "error",
+			TimeChanged: "timechanged",
+			Seeked: "seeked",
+		},
 	};
 });
 

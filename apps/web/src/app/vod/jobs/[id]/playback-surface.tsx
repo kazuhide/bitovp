@@ -606,18 +606,30 @@ function PlaybackAttempt({
 				void instance.destroy();
 				return;
 			}
-			const unbindSeek = loaded
-				? bindSeek((seconds) => {
-						if (cancelled) return false;
-						return instance.seek(seconds);
-					})
-				: () => {};
+			const decodedVideo = loaded ? instance.getVideoElement() : null;
+			const fileVideo = isLibraryFileKind(kind) ? decodedVideo : null;
 			const onTimeChanged = ({ time }: { time: number }) => {
 				if (!cancelled && sceneClockEnabled.current)
-					setMediaTime(Number.isFinite(time) ? time : null);
+					setMediaTime(
+						Number.isFinite(time) && (!fileVideo || fileVideo.readyState >= 1)
+							? time
+							: null,
+					);
+			};
+			// A paused file seek can finish without a TimeChanged notification.
+			// Read the landed position, including when seeking to an earlier sample.
+			const onSeeked = () => {
+				if (!cancelled && sceneClockEnabled.current)
+					onTimeChanged({ time: instance.getCurrentTime() });
+			};
+			const onEmptied = () => {
+				if (!cancelled) setMediaTime(null);
 			};
 			if (loaded) instance.on(PlayerEvent.TimeChanged, onTimeChanged);
-			const decodedVideo = loaded ? instance.getVideoElement() : null;
+			if (fileVideo) {
+				instance.on(PlayerEvent.Seeked, onSeeked);
+				fileVideo.addEventListener("emptied", onEmptied);
+			}
 			const dimensionObserver = decodedVideo
 				? observeVideoDimensions(
 						decodedVideo,
@@ -627,6 +639,12 @@ function PlaybackAttempt({
 						true,
 					)
 				: null;
+			const unbindSeek = loaded
+				? bindSeek((seconds) => {
+						if (cancelled) return false;
+						return instance.seek(seconds);
+					})
+				: () => {};
 			const port =
 				decodedVideo && onControl
 					? videoPlaybackControl(decodedVideo, {
@@ -668,6 +686,10 @@ function PlaybackAttempt({
 				}
 				dimensionObserver?.stop();
 				unbindSeek();
+				if (fileVideo) {
+					instance.off(PlayerEvent.Seeked, onSeeked);
+					fileVideo.removeEventListener("emptied", onEmptied);
+				}
 				instance.off(PlayerEvent.TimeChanged, onTimeChanged);
 				instance.off(PlayerEvent.Error, onError as never);
 				ui?.release();

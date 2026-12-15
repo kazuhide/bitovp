@@ -946,7 +946,13 @@ COMMIT;`);
 		await expect(
 			page.getByText("Required measurement missing", { exact: true }),
 		).toBeVisible();
-		await expect(page.getByText(result.sha256, { exact: true })).toBeVisible();
+		const technical = page.getByText("Technical details", { exact: true });
+		const checksum = page.getByText(result.sha256, { exact: true });
+		await expect(checksum).toBeHidden();
+		await technical.click();
+		await expect(checksum).toBeVisible();
+		await technical.click();
+		await expect(checksum).toBeHidden();
 		const timeline = page.getByRole("region", { name: "Review timeline" });
 		const slider = timeline.getByRole("slider", { name: "Timeline position" });
 		await slider.press("Home");
@@ -1121,9 +1127,13 @@ COMMIT;`);
 		expect(position.time).toBeCloseTo(PREVIEW.endSeconds, 1);
 		const savedPreview = new URL(transfer.url());
 		expect(savedPreview.searchParams.get("grant") === grant).toBe(true);
-		await interval
-			.getByRole("button", { name: "Close interval preview" })
-			.click();
+		const closePreview = page.getByRole("button", {
+			name: "Close interval preview",
+			exact: true,
+		});
+		await expect(closePreview).toHaveCount(1);
+		await closePreview.click();
+		await expect(interval).toHaveCount(0);
 		await expect(preview).toBeFocused();
 		expect(videoComparisonRequests).toBe(0);
 		const comparisonLinks = await verifyVideoComparison(

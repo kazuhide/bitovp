@@ -231,6 +231,19 @@ describe("downsampleHeartbeats — transitions survive the reduction", () => {
 });
 
 describe("projectHeartbeatRow incoming bitrate", () => {
+	it("uses only video measurements even when audio appears first", () => {
+		const audio = { mediaType: "AUDIO", rate: 48000, incomingBitrate: 16000 };
+		const video = { mediaType: "video", rate: 30, bitrate: 3000000 };
+		for (const streams of [[audio, video], [video, audio], [audio]]) {
+			const point = projectHeartbeatRow({
+				at: new Date(BASE),
+				raw: { ingest: { streams } },
+				deltas: {},
+			});
+			expect(point.fps).toBe(streams.length > 1 ? 30 : undefined);
+			expect(point.incomingBitrate).toBeUndefined();
+		}
+	});
 	it("lifts the first stream's measured incomingBitrate onto the point", () => {
 		const projected = projectHeartbeatRow({
 			at: new Date("2026-09-08T00:00:00.000Z"),

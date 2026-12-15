@@ -1380,7 +1380,7 @@ export const en = {
 		endpointDraft: "Relay endpoint draft",
 		draftMismatch:
 			"The configured draft differs from the Cloudflare playback endpoint.",
-		clientPlaybackTime: "Client playback time",
+		clientPlaybackTime: "Browser clock",
 		archivedClientPlaybackTime: "Client playback time (original, estimated)",
 		archiveClockBasis:
 			"Estimated from the recording start and current position. Older recordings use the first observed frame.",
@@ -1417,7 +1417,7 @@ export const en = {
 		renderingCanvas: "Canvas (video-only capture)",
 		canvasUpdates: "Canvas image updates",
 		canvasMeasurement:
-			"The browser counts distinct images observed on the Player Web X Canvas each second. This is a browser observation of image changes.",
+			"The browser counts distinct images observed on the Player Web X Canvas each second. Static content can reduce the update count even at a steady source frame rate.",
 		frameHistory: "Frame observations",
 		frameHistoryMeasurement:
 			"These rates use browser frame counts for the video element and observed image changes for Canvas. Older samples may omit the rendering source.",
@@ -1432,10 +1432,26 @@ export const en = {
 		totalFrames: "Total video frames",
 		latency: "Video latency (barcode)",
 		unmeasured: "Unmeasured",
-		latencyMethod: "Estimate from timestamps within the video image.",
+		latencyMethod:
+			"Player Web X estimates video latency from compatible timecodes within the image. Browser time and buffer level do not measure end-to-end latency.",
 		draft: "Configured draft",
 		namespace: "Configured namespace",
 		catalog: "Catalog track",
+		liveClockBasis:
+			"Current UTC on this device. The clock continues during a stall. Video latency requires a compatible in-picture timecode.",
+		targetSummary: "Target buffer {value} ms",
+		targetHelp:
+			"Choose a suggestion or enter milliseconds, then apply. A smaller target can increase stalls. The player reports actual buffer in seconds. Video latency is measured separately.",
+		qualityHelp:
+			"Choose a video track advertised by this playback session. The selection follows the active track reported by Player Web X.",
+		copyHistory: "Copy run history link",
+		sessionHelp:
+			"Select a playback start in UTC. The recording and player charts follow this session. Encoder readings cover the run.",
+		scope: "Save limits · metrics {minutes} min · recording {seconds} s",
+		savedSamples: "Samples {count}",
+		captureOnly: "Recording started · save unconfirmed",
+		archivePlaybackFailed: "Could not play the saved recording",
+		retry: "Retry",
 		settings: "Playback settings",
 		targetBuffer: "Target buffer (ms)",
 		applySetting: "Apply",
@@ -1449,7 +1465,8 @@ export const en = {
 		openPlayer: "Open player",
 		backToChannel: "Back to Live channel",
 		relayConfigured: "Cloudflare Relay (configured)",
-		relayClaims: "Configured values from unverified token claims.",
+		relayClaims:
+			"Relay ID, expiry and operations come from unverified token claims.",
 		relayOrigin: "Relay origin",
 		relayId: "Relay ID",
 		relayExpiry: "Configured token expiry",
@@ -1466,10 +1483,16 @@ export const en = {
 			"Player Web X reports its buffer level when available. In video-element playback, the browser can also report the seconds buffered ahead. Earlier observations may lack a source label.",
 		noSamples: "No saved samples",
 		recordedScope:
-			"Recording covers received preview playback only, up to 90 seconds.",
+			"Up to {sessions} playback sessions per run. Metrics start at Play. WebM covers received preview video only, up to {megabytes} MiB. Playback continues past these limits.",
 		receivedVideo: "Received MoQ video recording",
 		downloadRecording: "Download received video",
 		noRecording: "No received-video recording",
+		archiveIssue: {
+			storage:
+				"The Web server could not access its archive directory. Check BITOVP_MOQ_ARCHIVE_DIR and its owner and permissions.",
+			media:
+				"The Web server could not process WebM. Check the FFmpeg and FFprobe executables.",
+		},
 		recording: {
 			idle: "Recording waits for received video",
 			recording: "Recording received video",
@@ -4435,7 +4458,57 @@ export const en = {
 		s7Hint:
 			"While stopping, wait for completion. An ended encoding cannot be restarted. After stopping, Start new run creates a new encoder. Register insertable content again for that run.",
 	},
+	liveDelivery: {
+		filter: "Delivery",
+		filterHelp:
+			"Search saved output settings across all channels. v1 matches the relay HLS layout and v2 matches Live Media Ingest. A channel may match multiple options.",
+		manifests: "HLS / DASH",
+		v1: "HLS for MediaPackage v1",
+		ingest: "v2 / Live Media Ingest",
+		msl5: "Akamai MSL5",
+		moq: "MoQ",
+		prefix: "v1 source",
+		prefixHelp:
+			"Set source.prefix in the relay configuration to this S3 prefix. Update it for each broadcast.",
+	},
 	live: {
+		setup: {
+			missing: "Required fields",
+			preset: "Delivery preset",
+			standard: "Standard Live",
+			"mediapackage-v1": "MediaPackage v1 · HLS / TS",
+			"mediapackage-v1Help":
+				"Choose the relay’s Generic S3 credential. It reads channel.m3u8, video.m3u8 and TS segments with H.264 and AAC from one private folder. Configure the relay and the v1 channel separately.",
+			"cmaf-abr": "MediaPackage v2 · CMAF ABR",
+			"cmaf-abrHelp":
+				"Select a Live Media Ingest credential for the relay. The encoder publishes two video tracks and one audio track at the ingest root. MediaPackage generates HLS and DASH.",
+			msl5: "Akamai MSL5 · CMAF",
+			msl5Help:
+				"Choose an Akamai MSL credential for a provisioned MSL5 stream. Select the matching stream format in Output and use encoder 2.283.0 or newer.",
+			moq: "MoQ · fMP4 200 ms",
+			moqHelp:
+				"Choose a MoQ credential. The relay and player must support the selected draft. This preset uses Custom Live, 720p30 and 200 ms segments. Segment duration is independent of end-to-end latency.",
+			draft: "Choose the MoQT draft supported by the relay and player.",
+			keep: "Keep your current edits in this tab",
+			open: "Open the selected preset in a new tab",
+			account: "Manage Bitmovin accounts in a new tab",
+			region:
+				"Choose a deployment region close to the source. AUTO lets Bitmovin choose. Selecting an account applies its region and encoder defaults.",
+			encoder:
+				"STABLE and BETA follow release channels. Pin a version to request a specific encoder build.",
+			selectProvider: "Select a {provider} credential",
+			bucket: "Use the bucket read by the v1 relay.",
+			prefix: "Relay object prefix",
+			prefixHelp:
+				"Use a fresh prefix per broadcast. Set the same prefix on the relay. Later runs use a subfolder under runs/.",
+			generate: "Generate",
+			invalidBucket:
+				"Use 3 to 63 lowercase letters, digits, dots or hyphens. Start and end with a letter or digit.",
+			invalidPrefix:
+				"Use a new prefix of up to 775 characters. Start each folder name with a letter or digit and use only A–Z, a–z, 0–9, dot, hyphen or underscore.",
+			invalidRelay:
+				"The v1 relay needs one H.264 + AAC TS stream, video-%number%.ts, video.m3u8 and channel.m3u8 in the same private folder. Check the ladder, packaging and HLS settings.",
+		},
 		cancelStartFailed:
 			"Start cancellation could not be requested. Please retry.",
 		cancelStartAccepted: "Start cancellation requested.",

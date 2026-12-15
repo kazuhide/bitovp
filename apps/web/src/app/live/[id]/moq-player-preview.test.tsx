@@ -164,6 +164,29 @@ afterEach(() => {
 });
 
 describe("MoQ playback operation analytics", () => {
+	it("copies the authenticated run page for active and ended previews, independent of the current tab", async () => {
+		const user = userEvent.setup();
+		const rendered = renderWithQuery(view());
+		const copy = () =>
+			user.click(screen.getByRole("button", { name: "Copy run history link" }));
+		const canonical = (runId: string) =>
+			`/live/${CHANNEL}/runs/${runId}/moq#moq-preview`;
+		expect(screen.getByRole("link", { name: "Open player" })).toHaveAttribute(
+			"href",
+			canonical(RUN),
+		);
+		await copy();
+		expect(await navigator.clipboard.readText()).toBe(
+			window.location.origin + canonical(RUN),
+		);
+		rendered.rerender(view(NEXT, false, true));
+		expect(screen.queryByRole("link", { name: "Open player" })).toBeNull();
+		await copy();
+		expect(await navigator.clipboard.readText()).toBe(
+			window.location.origin + canonical(NEXT),
+		);
+		expect(mocks.api).not.toHaveBeenCalled();
+	});
 	it("records click-to-first-frame once and waits for the start acknowledgement without delaying playback", async () => {
 		vi.useFakeTimers({ toFake: ["performance"] });
 		let acknowledge!: (response: { ok: boolean }) => void;
@@ -574,12 +597,35 @@ describe("explicit MoQ preview", () => {
 		{ standalone: false, commits: true },
 		{ standalone: true, commits: true },
 		{ standalone: true, commits: false },
-	])("reconciles an uncertain recording after the run ends ($standalone, $commits)", async ({
+		{
+			standalone: false,
+			commits: true,
+			issue: "MOQ_ARCHIVE_STORAGE_UNAVAILABLE",
+			expected: /archive directory/,
+		},
+		{
+			standalone: true,
+			commits: false,
+			issue: "MOQ_ARCHIVE_MEDIA_INVALID",
+			expected: /FFmpeg/,
+		},
+	])("reconciles an uncertain recording after the run ends ($standalone, $commits, $issue)", async ({
 		standalone,
 		commits,
+		issue,
+		expected,
 	}) => {
 		vi.useFakeTimers();
-		const upload = vi.fn().mockRejectedValue(new TypeError("Connection lost"));
+		const upload = issue
+			? vi
+					.fn()
+					.mockResolvedValue(
+						Response.json(
+							{ error: "SYNTHETIC_INTERNAL_PATH", details: { code: issue } },
+							{ status: 503 },
+						),
+					)
+			: vi.fn().mockRejectedValue(new TypeError("Connection lost"));
 		vi.stubGlobal("fetch", upload);
 		class Recorder extends EventTarget {
 			static isTypeSupported = () => true;
@@ -653,6 +699,13 @@ describe("explicit MoQ preview", () => {
 			`[data-moq-history="${RUN}"]`,
 		);
 		expect(history).toHaveTextContent("Recording save could not be confirmed");
+		expect(history).not.toHaveTextContent("SYNTHETIC_INTERNAL_PATH");
+		if (expected)
+			expect(
+				screen.getByRole("button", {
+					name: "Recording save could not be confirmed — more information",
+				}),
+			).toHaveAccessibleDescription(expected);
 		expect(history).not.toHaveTextContent("No received-video recording");
 		expect(history?.querySelector("video")).toBeNull();
 
@@ -779,6 +832,12 @@ describe("explicit MoQ preview", () => {
 		const target = screen.getByRole("spinbutton", {
 			name: "Target buffer (ms)",
 		});
+		expect(
+			screen.getByRole("button", {
+				name: "Target buffer (ms) — more information",
+			}),
+		).toHaveAccessibleDescription(/actual buffer in seconds/);
+		expect(screen.getByText("Target buffer 2000 ms")).toBeVisible();
 		const apply = screen.getByRole("button", { name: "Apply" });
 		await user.clear(target);
 		await user.type(target, "750");
@@ -793,6 +852,7 @@ describe("explicit MoQ preview", () => {
 		await user.type(target, "1250");
 		await user.click(apply);
 		expect(source.setTargetBufferLevel).toHaveBeenLastCalledWith(1.25);
+		expect(screen.getByText("Target buffer 1250 ms")).toBeVisible();
 		expect(factory).toHaveBeenCalledOnce();
 		expect(player.sources.remove).not.toHaveBeenCalled();
 		expect(source.play).toHaveBeenCalledOnce();

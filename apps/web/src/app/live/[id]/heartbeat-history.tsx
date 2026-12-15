@@ -20,6 +20,7 @@ import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
+import { incomingRateMbps } from "@/lib/live-signals";
 
 /** The four per-poll packet-delta series, with the VMAF-report color family. */
 const SERIES = [
@@ -157,12 +158,7 @@ export function HeartbeatHistory({
 	const points = (history.data?.points ?? []).map((point) => ({
 		...point,
 		atMs: Date.parse(point.at),
-		// Right-axis series in Mbps (the payload carries bps). Undefined when the
-		// sample never reported an incoming bitrate, so the line simply gaps.
-		incomingMbps:
-			point.incomingBitrate != null
-				? point.incomingBitrate / 1_000_000
-				: undefined,
+		incomingMbps: incomingRateMbps(point.incomingBitrate) ?? undefined,
 	}));
 	const mixed = history.data?.source === "mixed";
 	const chartPoints = mixed

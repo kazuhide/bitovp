@@ -79,8 +79,8 @@ jobs:
       - uses: ./.github/actions/setup-workspace
       - run: pnpm check
       - run: pnpm typecheck
-      - name: Test the MediaPackage CMAF relay
-        run: node --test tools/mediapackage-relay/relay.test.mjs
+      - name: Test MediaPackage CMAF and HLS relays
+        run: pnpm test:mediapackage-relay
       - name: Test the S3 watch folder Lambda
         run: pnpm test:s3-watch-folder
       - name: Test caption alignment without loading models

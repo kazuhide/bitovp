@@ -48,6 +48,21 @@ describe("Push timeline history window notice", () => {
 			"sec-heartbeat-log",
 		);
 	});
+	it("keeps the input and encoder history when there is no HLS telemetry", () => {
+		renderLocalized(
+			<RunTimelineChart
+				window={{ startMs: 0, endMs: 2000 }}
+				events={[]}
+				points={[{ atMs: 0, ingest: true, encoder: true, output: false }]}
+				nowMs={2000}
+				outputObservable={false}
+			/>,
+			"en",
+		);
+		const history = screen.getByRole("list", { name: "Observed states" });
+		expect(history).toHaveTextContent("Input: Healthy; Encoder: Healthy");
+		expect(history).not.toHaveTextContent("Output:");
+	});
 	it("does not show the overflow notice when the bounded window is complete", () => {
 		renderLocalized(chart(false));
 		expect(

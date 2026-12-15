@@ -9,10 +9,11 @@
 	"scripts": {
 		"dev": "turbo run dev",
 		"preview:editing": "node scripts/editing-preview.mjs",
+		"mediapackage:relay:v1": "node tools/mediapackage-relay/v1-runner.mjs",
 		"mediapackage:relay": "node tools/mediapackage-relay/relay.mjs",
 		"build": "turbo run build",
 		"test": "turbo run test && pnpm test:api-coverage && pnpm test:release-gates && pnpm test:postgres-runner && pnpm test:editing-preview && pnpm test:feature-verification && pnpm test:change-verification && pnpm test:semantic-controls && pnpm test:mediapackage-relay && pnpm test:s3-watch-folder",
-		"test:mediapackage-relay": "node --test tools/mediapackage-relay/relay.test.mjs",
+		"test:mediapackage-relay": "node --test tools/mediapackage-relay/relay.test.mjs tools/mediapackage-relay/v1-publish.test.mjs tools/mediapackage-relay/v1-upload.test.mjs tools/mediapackage-relay/v1-runner.test.mjs",
 		"test:s3-watch-folder": "node --test tools/s3-watch-folder/index.test.mjs",
 		"verify:change": "node scripts/change-verification.mjs",
 		"test:change-verification": "node --test scripts/change-verification.test.mjs",

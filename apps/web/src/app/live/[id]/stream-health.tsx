@@ -281,6 +281,7 @@ export function StreamHealth({
 					window={timeline.window}
 					events={displayEvents}
 					points={points}
+					outputObservable={outputObservable}
 					nowMs={tickingNowMs}
 					pushTimeline={pushTimeline}
 					laneSources={laneSources}

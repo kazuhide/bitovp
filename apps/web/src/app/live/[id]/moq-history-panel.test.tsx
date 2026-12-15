@@ -87,6 +87,91 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 describe("saved MoQ history and received video", () => {
+	it("reports a capture without a verified upload after reopening, distinct from a missing recording", async () => {
+		const response = await mocks.api();
+		response.sessions[0].archive = null;
+		response.sessions[0].events.push({
+			type: "recording-started",
+			elapsedMs: 1800,
+		});
+		mocks.api.mockResolvedValue(response);
+		const { container } = renderWithQuery(view());
+		expect(
+			await screen.findByText("Recording started · save unconfirmed"),
+		).toBeVisible();
+		expect(screen.queryByText("No received-video recording")).toBeNull();
+		expect(screen.queryByText("Received-video recording failed")).toBeNull();
+		expect(container.querySelector("video")).toBeNull();
+		expect(
+			screen.getByText("Save limits · metrics 10 min · recording 90 s"),
+		).toBeVisible();
+		expect(
+			screen.getByRole("button", {
+				name: "Saved MoQ observations — more information",
+			}),
+		).toHaveAccessibleDescription(/5 playback sessions.*16 MiB/);
+	});
+	it("keeps recorder outcomes on the corresponding session only until history confirms its upload", async () => {
+		const saved = await mocks.api();
+		const pending = structuredClone(saved);
+		pending.sessions[0].archive = null;
+		mocks.api.mockResolvedValue(pending);
+		const recording = (state: "recording" | "failed") => (
+			<DocumentOrganizationContext.Provider value={ORG}>
+				<MoqHistoryPanel
+					channelId={CHANNEL}
+					runId={RUN}
+					active={false}
+					archiveSaves={[{ sessionId: SESSION, startedAt: at, state }]}
+				/>
+			</DocumentOrganizationContext.Provider>
+		);
+		const rendered = renderWithQuery(recording("recording"));
+		expect(await screen.findByText(/Recording received video/)).toBeVisible();
+		await screen.findByText("Frame observations");
+		expect(screen.queryByText("No received-video recording")).toBeNull();
+		rendered.rerender(recording("failed"));
+		expect(screen.getByText("Received-video recording failed")).toBeVisible();
+		expect(rendered.container.querySelector("video")).toBeNull();
+		mocks.api.mockResolvedValue(saved);
+		await act(async () => {
+			await rendered.client.invalidateQueries({
+				queryKey: ["moq-observations", CHANNEL, RUN],
+			});
+		});
+		expect(
+			await screen.findByRole("link", { name: "Download received video" }),
+		).toBeVisible();
+		expect(screen.queryByText(/Received-video recording failed/)).toBeNull();
+	});
+	it("lets the operator retry a failed history read without reloading the player", async () => {
+		mocks.api.mockRejectedValueOnce(new Error("network"));
+		renderWithQuery(view());
+		fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+		expect(
+			await screen.findByRole("link", { name: "Download received video" }),
+		).toBeVisible();
+		expect(mocks.api).toHaveBeenCalledTimes(2);
+	});
+	it("distinguishes a saved WebM load failure and retries only the same bound resource", async () => {
+		const rendered = renderWithQuery(view());
+		await screen.findByRole("link", { name: "Download received video" });
+		const video = rendered.container.querySelector("video");
+		if (!video) throw new Error("Missing recording");
+		const before = video.src;
+		const load = vi.spyOn(video, "load").mockImplementation(() => {});
+		fireEvent.error(video);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"Could not play the saved recording",
+		);
+		expect(screen.queryByText("No received-video recording")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(load).toHaveBeenCalledOnce();
+		expect(video.src).toBe(before);
+		fireEvent.loadedData(video);
+		expect(screen.queryByRole("alert")).toBeNull();
+		load.mockRestore();
+	});
 	it("withholds cached archive data until reopening is authorized", async () => {
 		const response = await mocks.api();
 		response.configuration = {

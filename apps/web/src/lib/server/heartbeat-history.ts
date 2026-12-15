@@ -27,7 +27,7 @@ export type HeartbeatHistoryPoint = {
 	/** Representative stream frame rate (fps) when present in raw — else undefined. */
 	fps?: number;
 	/**
-	 * Representative measured incoming bitrate (bps) when present — the actual
+	 * Representative measured incoming bitrate (bytes/s) when present — the actual
 	 * received rate, distinct from the configured `bitrate`. Charted as its own
 	 * (right-axis) trend so an input bitrate sag is visible next to packet loss.
 	 */
@@ -68,7 +68,7 @@ function asNumber(value: unknown): number | undefined {
 		: undefined;
 }
 
-/** Pull a representative bitrate/fps from the first stream that carries one. */
+/** Use a single video track. Audio rate is in Hz and cannot stand in for video fps. */
 function representativeStream(ingest: Record<string, unknown> | null): {
 	bitrate?: number;
 	fps?: number;
@@ -77,25 +77,17 @@ function representativeStream(ingest: Record<string, unknown> | null): {
 	if (!ingest || !Array.isArray(ingest.streams)) {
 		return {};
 	}
-	let bitrate: number | undefined;
-	let fps: number | undefined;
-	let incomingBitrate: number | undefined;
-	for (const entry of ingest.streams) {
-		const stream = asRecord(entry);
-		if (!stream) {
-			continue;
-		}
-		bitrate ??= asNumber(stream.bitrate);
-		fps ??= asNumber(stream.rate ?? stream.fps ?? stream.frameRate);
-		incomingBitrate ??= asNumber(stream.incomingBitrate);
-		if (
-			bitrate !== undefined &&
-			fps !== undefined &&
-			incomingBitrate !== undefined
-		) {
-			break;
-		}
-	}
+	const streams = ingest.streams.map(asRecord);
+	const stream =
+		streams.find(
+			(row) =>
+				typeof row?.mediaType === "string" &&
+				row.mediaType.toUpperCase() === "VIDEO",
+		) ?? streams.find((row) => row && row.mediaType == null);
+	if (!stream) return {};
+	const bitrate = asNumber(stream.bitrate);
+	const fps = asNumber(stream.rate ?? stream.fps ?? stream.frameRate);
+	const incomingBitrate = asNumber(stream.incomingBitrate);
 	return {
 		...(bitrate !== undefined ? { bitrate } : {}),
 		...(fps !== undefined ? { fps } : {}),

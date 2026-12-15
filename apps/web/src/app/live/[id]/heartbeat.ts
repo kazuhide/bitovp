@@ -8,6 +8,7 @@ import {
 	heartbeatAudioChannelFormat,
 	heartbeatAudioChannels,
 } from "@/lib/live-heartbeat-metadata";
+import { incomingRateMbps } from "@/lib/live-signals";
 
 /**
  * Defensive parsing of the persisted heartbeat column ({ at, raw, deltas }
@@ -87,8 +88,7 @@ function asNumber(value: unknown): number | undefined {
  * video, ~16.9k for ~132 kbps audio. Keep persisted/raw/parsed values intact.
  */
 export function incomingMbps(bytesPerSecond: unknown): string {
-	const value = asNumber(bytesPerSecond);
-	return value === undefined ? "—" : ((value / 1_000_000) * 8).toFixed(2);
+	return incomingRateMbps(bytesPerSecond)?.toFixed(2) ?? "—";
 }
 
 function show(value: unknown, suffix = ""): string {

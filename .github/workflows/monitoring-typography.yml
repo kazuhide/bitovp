@@ -8,6 +8,15 @@ on:
       - .github/actions/setup-workspace/**
       - .github/workflows/monitoring-typography.yml
       - apps/web/src/app/live/**
+      - apps/web/src/app/api/live-channels/**
+      - apps/web/src/lib/live-*.ts
+      - apps/web/src/lib/moq-player/**
+      - apps/web/src/lib/server/*heartbeat*.ts
+      - apps/web/scripts/verify-live-*.ts
+      - packages/core/src/live/**
+      - tools/mediapackage-relay/**
+      - verification/lean/Live*.lean
+      - verification/lean/MoqPlaybackArchive.lean
       - apps/web/src/**/*.css
       - apps/web/src/components/**
       - deploy/observability/**
@@ -54,6 +63,14 @@ jobs:
           use-github-cache: "false"
           use-mathlib-cache: "false"
       - run: pnpm --filter @bitovp/db build
+      - name: Check Live delivery, HLS publication, signal units and recording status against Lean
+        run: |
+          ELAN_TOOLCHAIN="$(cat verification/lean/encoding-resources/lean-toolchain)"
+          export ELAN_TOOLCHAIN
+          pnpm --filter @bitovp/web exec tsx scripts/verify-live-presets.ts
+          pnpm --filter @bitovp/web exec tsx scripts/verify-live-signals.ts
+          node tools/mediapackage-relay/v1-verify.mjs
+          MOQ_ARCHIVE_LEAN=1 pnpm --filter @bitovp/web exec vitest run src/lib/moq-player/archive-status.test.ts
       - name: Measure all Live detail disclosures in Chromium
         env:
           DATABASE_URL: postgresql://bitovp:fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/bitovp

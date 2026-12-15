@@ -144,7 +144,7 @@ it("keeps past delivery signatures separate from current key availability", asyn
 		/>,
 		"ja",
 	);
-	expect(await screen.findByText("有効な署名なし")).toBeVisible();
+	expect(await screen.findByText("署名を確認できず")).toBeVisible();
 	expect(screen.getByText("検証済み")).toBeVisible();
 	expect(screen.getByText(/署名鍵を利用できません/)).toBeVisible();
 });

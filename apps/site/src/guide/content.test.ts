@@ -505,6 +505,7 @@ describe("published bilingual guides", () => {
 		}
 		const appendixIds = [
 			"installation-and-first-sign-in",
+			"public-receivers-and-multiple-installations",
 			"upgrades-backups-and-shutdown",
 			"units-and-unspecified-values",
 			"glossary",
@@ -520,13 +521,20 @@ describe("published bilingual guides", () => {
 			expect(chapter.headings.map(({ id, level }) => ({ id, level }))).toEqual(
 				expected.map(({ id, level }) => ({ id, level })),
 			);
-			if (chapter.id === "appendix") {
+			if (chapter.id === "appendix")
 				expect(chapter.headings.map(({ id }) => id)).toEqual(appendixIds);
-				expect(chapter.html).toContain(
-					'id="public-receivers-and-multiple-installations"',
-				);
-			}
 		}
+	});
+
+	it("lands the Japanese public receiver bookmark on its focusable subsection before the setup steps", () => {
+		const appendix = loadGuides().ja.find(
+			(chapter) => chapter.id === "appendix",
+		);
+		const id = "public-receivers-and-multiple-installations";
+		expect(appendix?.html.match(new RegExp(`id="${id}"`, "g"))).toHaveLength(1);
+		expect(appendix?.html).toContain(
+			`<h3 id="${id}" tabindex="-1">公開受信先と複数環境</h3>\n<p>署名付き Webhook`,
+		);
 	});
 
 	it("links to the Japanese Per-Title details from VOD settings", () => {

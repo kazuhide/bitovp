@@ -75,7 +75,7 @@ export function OutputAccess({ id }: { id: string }) {
 								)}
 								{row.unknown > 0 && (
 									<span className="text-amber-300">
-										{ja ? "読取不可" : "Unverified"} {row.unknown}
+										{ja ? "判定できず" : "Unverified"} {row.unknown}
 									</span>
 								)}
 								{!row.files && (

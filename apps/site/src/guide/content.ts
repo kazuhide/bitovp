@@ -20,6 +20,7 @@ const sourceFiles = {
 // Retain the original English-derived fragments for its remaining sections.
 const japaneseAppendixSections = new Set([
 	"installation-and-first-sign-in",
+	"public-receivers-and-multiple-installations",
 	"upgrades-backups-and-shutdown",
 	"units-and-unspecified-values",
 	"glossary",
@@ -29,15 +30,14 @@ const japaneseAppendixSections = new Set([
 
 // Old installation bookmarks now target the corresponding inline links.
 const installationPath = `${SITE_ORIGIN}${guidePath("ja", "getting-started")}`;
-const appendixBookmarks = new Map([
-	...[
+const appendixBookmarks = new Map(
+	[
 		"getting-the-app",
 		"encryption-keys-and-authentication",
 		"preparing-the-database",
 		"startup-and-first-sign-in",
 	].map((id) => [`${installationPath}#${id}`, id] as const),
-	["./INSTALLATION.md", "public-receivers-and-multiple-installations"] as const,
-]);
+);
 
 export interface GuideHeading {
 	id: string;

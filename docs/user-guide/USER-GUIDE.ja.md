@@ -312,7 +312,7 @@ VOD は保存済みの映像や音声を配信用のファイルに変換する�
 | MP4 | H264、H265、AV1 | AAC、AC3、EAC3、OPUS、DOLBY_ATMOS、DDPLUS、DD |
 | MPEG-TS | H264、H265 | AAC、AC3、EAC3、DDPLUS、DD |
 | QuickTime | H264、H265 | AAC、AC3、DD |
-| WebM | VP9、AV1 | VP9 には OPUS、AV1 は映像のみ |
+| WebM | VP9、AV1 | VP9 には OPUS、AV1 では「音声を入れる」をオフにする |
 
 VOD・Live の音声ラダーでは HE-AAC v1（最大 128,000 bps）と v2（最大 64,000 bps）を選べます。サンプリング周波数、チャンネル配置、シグナリングを空欄にするとエンコーダーの既定値を使います。明示的なパラメトリックステレオ（EXPLICIT_PS）は v2 で選べます。VOD は fMP4 の HLS・DASH、通常の Live はこれに加えて HLS の TS に対応します。保存したテンプレートから同じ音声設定を再利用できます。
 
@@ -324,7 +324,7 @@ HEVCv2 を使う場合は、対応アカウントを選び、すべてのファ�
 
 Dolby Atmos の音声には「ソース」で追加した Dolby Atmos ストリームを使います。他のコーデックに変えると、元の入力音声に戻ります。Dolby Vision の入力ストリームは H.264、H.265、AV1 で使えます。映像や音声ソースの欄にエラーが出たときは、対応するソースを選び直します。
 
-- AV1 の WebM は映像のみで書き出します。音声付きにする場合は MP4 を使います。
+- AV1 の WebM は映像のみにします。「音声を入れる」をオフにしてください。音声が残っているとジョブが拒否されることがあります。音声付きにする場合は MP4 を使います。
 - Dolby Vision の映像に同梱する音声には AAC または Dolby Atmos を選びます。
 - MOV・WebM、MP4 の OPUS、MPEG-TS の EAC3、MOV の AC3、MPEG-TS・MOV の Dolby Vision は、初回の処理結果と出力ファイルを確認してください。
 
@@ -501,7 +501,7 @@ Scaleは片方の寸法だけを指定すると元の縦横比を保ち、両方
 | fMP4・TS・WebM | セグメント長は秒。初期化ファイル名、セグメント名、パスも確認 |
 | MP4 | ファイル名、断片長はミリ秒、対応するマニフェスト種別 |
 | CMAF | 専用 muxing は H.264／AAC と DASH TEMPLATE／TIMELINE の対応条件を確認 |
-| Progressive TS・MOV・WebM | 映像ごとに単独の `.ts`、`.mov`、`.webm` を作成。TS・MOV は H.264／H.265、WebM は VP9 と Opus、または AV1 の映像のみ。TS は音声単独でも出力可能。ファイル名を指定し、MOV・WebM は初回出力を確認 |
+| Progressive TS・MOV・WebM | 映像ごとに単独の `.ts`、`.mov`、`.webm` を作成。TS・MOV は H.264／H.265、WebM は VP9 と Opus、または AV1（「音声を入れる」をオフにする）。TS は音声単独でも出力可能。ファイル名を指定し、MOV・WebM は初回出力を確認 |
 | 同梱する音声 | 映像コンテナに含める音声を選択 |
 | 独立コンテナ | 音声単独のコンテナを作り、音声グループから参照 |
 | サムネイル・スプライト | 生成位置や間隔、単位、画像寸法、配置、画像名、VTT の出力先 |
@@ -1485,7 +1485,7 @@ Heartbeat の更新が止まったときは、Push 通知の受信、API への�
 
 第1章の HTTP 設定は信頼できるローカル環境向けです。ネットワーク経由で利用する場合は、HTTPS の `PUBLIC_BASE_URL`、受け付けるホスト、リバースプロキシの設定を行い、`AUTH_ALLOW_INSECURE_HTTP=true` を取り除きます。詳細は[運用ガイド（英語）](../OPERATIONS.md)を参照してください。
 
-**公開受信先と複数環境**
+#### 公開受信先と複数環境
 
 署名付き Webhook や Live Heartbeat を受信するには、Bitmovin から到達できる公開受信先が必要です。任意の quick tunnel を使う場合は、起動前に次を設定します。
 

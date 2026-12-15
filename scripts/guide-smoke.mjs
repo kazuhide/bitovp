@@ -539,6 +539,15 @@ async function assertResponsive(page, entry, locale) {
 				},
 			)
 			.toBe(true);
+		if (locale === "ja" && entry.chapter === "appendix/") {
+			await page.goto(
+				`${entry.href}#public-receivers-and-multiple-installations`,
+			);
+			const receiver = page.locator(".guide-prose h3:target");
+			await expect(receiver).toHaveText("公開受信先と複数環境");
+			await expect(receiver).toBeFocused();
+			await expect(receiver).toBeInViewport();
+		}
 		for (const region of await page
 			.locator(".guide-table, .guide-prose pre")
 			.all()) {
@@ -664,6 +673,7 @@ export async function runGuideSmoke({ createContext, base, unexpected }) {
 				.filter(
 					({ id, level }) =>
 						chapter.chapter !== "appendix/" ||
+						id === "public-receivers-and-multiple-installations" ||
 						(level === 2 &&
 							!/^(a-short-media-verification-example|provider-encoded-samples-)/.test(
 								id,

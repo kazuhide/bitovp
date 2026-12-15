@@ -472,14 +472,14 @@ afterEach(() => {
 });
 
 describe("customer copy gate — render arm", () => {
-	it("keeps unreadable ACLs, missing targets, and a failed request distinct after a retry", async () => {
+	it("distinguishes undetermined ACLs including skipped checks from missing targets and a failed request", async () => {
 		const row = { kind: "S3", publicRead: 0, other: 0, ownerOnly: 0 };
 		apiFetch
 			.mockRejectedValueOnce(new Error("unavailable"))
 			.mockResolvedValueOnce({
 				checkedAt: "2026-12-11T00:00:00Z",
 				outputs: [
-					{ ...row, key: "video", files: 2, unknown: 2 },
+					{ ...row, key: "video", files: 26, ownerOnly: 24, unknown: 2 },
 					{ ...row, key: "segments", files: 0, unknown: 0 },
 				],
 			});
@@ -491,9 +491,9 @@ describe("customer copy gate — render arm", () => {
 		).toBeVisible();
 		expectClean("ja");
 		await userEvent.click(screen.getByRole("button", { name: "再確認" }));
-		expect(await screen.findByText("読取不可 2")).toBeVisible();
+		expect(await screen.findByText("判定できず 2")).toBeVisible();
 		expect(screen.getByText("対象ファイルなし")).toBeVisible();
-		expect(screen.queryByText(/所有者のみ/)).toBeNull();
+		expect(screen.getByText("所有者のみ 24")).toBeVisible();
 		expectClean("ja");
 	});
 

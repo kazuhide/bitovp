@@ -1997,7 +1997,8 @@ export const ja = {
 			"別のセッションで更新されています。最新の内容を再読み込みしてから保存してください。",
 		reload: "最新の内容を再読み込み",
 		linked: "登録済みコンテンツ",
-		identity: "参照パスをもとに入力ファイルを関連付けます。",
+		identity:
+			"登録時の参照情報を使います。ファイルを上書きした場合は内容を確認してください。",
 		newContent: "新しいコンテンツを作成",
 		destination: "登録先",
 		registerSuccess: "コンテンツを登録しました",
@@ -4582,12 +4583,12 @@ export const ja = {
 				PUSH_UNAVAILABLE:
 					"Push 通知の更新を確認できないため、定期取得した状態を表示しています。配信停止を示すものではありません。",
 				HEALTHY:
-					"入力接続と出力更新を確認しました。再生はプレビューで確認できます。",
+					"入力接続と出力更新を確認しました。プレビューが表示されていれば、再生も確認できます。",
 			},
 			source: "状態の根拠: {source}",
 			qualityTitle: "入力品質の注意 {count} 件",
 			qualityHint:
-				"直近 1 分間の入力計測値（平均フレームレート・最大 GOP 間隔）です。",
+				"平均フレームレートと最大 GOP 間隔は直近 1 分間の入力計測値です。",
 			packetStalled:
 				"入力 {streamIndex} ({mediaType}): {ageSeconds} 秒パケットなし。送信元を確認してください。",
 			rateLow:
@@ -6224,7 +6225,7 @@ export const ja = {
 			"すべての API 呼び出しで X-Tenant-Org-Id として送信されます",
 		serviceAccountCredentialsJson: "サービスアカウントの認証情報（JSON）",
 		signature: "署名",
-		signatureUnverified: "有効な署名なし",
+		signatureUnverified: "署名を確認できず",
 		signatureVerified: "検証済み",
 		stableBetaOrAPinnedVersion: "STABLE / BETA、またはバージョン固定",
 		standingInstancesKeptWarmWhileStarted:

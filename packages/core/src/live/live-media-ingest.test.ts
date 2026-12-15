@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { createCredentialSchema } from "../credentials/schemas";
 import { redactSecrets } from "../crypto/redact";
 import { compileLiveChannel } from "./compiler";
+import {
+	compileLiveRunStepLog,
+	effectiveLivePlanForRun,
+	rebaseLivePlanForRun,
+} from "./run-rebase";
 import { liveChannelPlanSchema } from "./schema";
 import { validateLiveChannel } from "./validate";
 
@@ -26,6 +31,29 @@ function originPlan() {
 	return liveChannelPlanSchema.parse(raw);
 }
 describe("Live Media Ingest delivery", () => {
+	it("keeps a dedicated publishing root on re-air without rewriting historical runs", () => {
+		const plan = originPlan();
+		for (const m of plan.muxings) {
+			if (m.destination) m.destination.path = "/";
+		}
+		const run = { seq: 2, runId: "ab12cd34-5678-90ef-1234-567890abcdef" };
+		const live = compileLiveRunStepLog(plan, run);
+		expect(live.outputPrefix).toBe("");
+		expect(live.entries).toEqual(
+			compileLiveRunStepLog(plan, { ...run, seq: 1 }).entries,
+		);
+		const historic = rebaseLivePlanForRun(plan, run);
+		expect(
+			effectiveLivePlanForRun(plan, {
+				...run,
+				id: run.runId,
+				outputPrefix: historic.outputPrefix,
+			}),
+		).toEqual(historic.plan);
+		expect(compileLiveRunStepLog(originPlan(), run).outputPrefix).toContain(
+			"runs/2-ab12cd34",
+		);
+	});
 	it("allows fMP4 delivery without Bitmovin manifests and compiles vault references only", () => {
 		const plan = originPlan();
 		expect(

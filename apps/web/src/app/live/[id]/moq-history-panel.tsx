@@ -4,8 +4,13 @@ import { focusManager, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useDocumentOrganization } from "@/components/providers";
+import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { useT } from "@/lib/i18n/context";
+import {
+	type MoqArchiveSave,
+	moqArchiveStatus,
+} from "@/lib/moq-player/archive-status";
 import { moqArchiveClientOrigin } from "@/lib/moq-player/client-playback-time";
 import type { MoqHeartbeatHistory } from "@/lib/moq-player/heartbeat";
 import { moqObservationPath } from "@/lib/moq-player/history-client";
@@ -15,7 +20,9 @@ import { DetailSummary, DetailTitle } from "./detail-typography";
 import { MoqAnalyticsHistory } from "./moq-analytics-history";
 import { MoqClientPlaybackClock } from "./moq-client-playback-clock";
 import { MoqEncoderHistory } from "./moq-encoder-history";
+import { MoqObservationScope } from "./moq-observation-scope";
 import { MoqPlaybackStages } from "./moq-playback-stages";
+import { MoqRunLinks } from "./moq-run-links";
 import { MoqViewerMetrics } from "./moq-viewer-metrics";
 import {
 	moqObservationHistoryKey,
@@ -25,22 +32,23 @@ import {
 const fullUtc = (value: string) =>
 	`${value.slice(0, 10)} ${value.slice(11, 19)}`;
 
-export type MoqArchiveSave = { sessionId: string; startedAt: string } & (
-	| { state: "saving" }
-	| { state: "unconfirmed"; confirmUntilMs: number }
-);
+export type { MoqArchiveSave } from "@/lib/moq-player/archive-status";
 
 export function MoqHistoryPanel({
 	channelId,
 	runId,
 	active,
 	hideEncoder = false,
+	standalone = false,
+	localSessionId,
 	archiveSaves = [],
 }: {
 	channelId: string;
 	runId: string;
 	active: boolean;
 	hideEncoder?: boolean;
+	standalone?: boolean;
+	localSessionId?: string;
 	archiveSaves?: readonly MoqArchiveSave[];
 }) {
 	const { t } = useT();
@@ -117,63 +125,99 @@ export function MoqHistoryPanel({
 			className="@container min-w-0 space-y-4 border-t border-zinc-800 pt-4"
 		>
 			<header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-				<div className="flex min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					<DetailTitle as="h3">{historyLabel}</DetailTitle>
-					{session ? (
-						<InfoHint
-							labelFor={historyLabel}
-							text={`${t("moqPlayback.historyClock")} ${t("moqPlayback.recordedScope")}`}
-						/>
-					) : null}
+					<MoqObservationScope historyLabel={historyLabel} />
 				</div>
-				{session && sessions.length > 1 ? (
-					<label className="flex max-w-full flex-wrap items-center gap-2 text-xs text-zinc-400">
-						<span className="sr-only">
-							{t("moqPlayback.observationSession")}
-						</span>
-						<select
-							value={session.id}
-							onChange={(event) => select(event.target.value)}
-							className="h-8 max-w-full truncate rounded-md border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-200 tabular-nums"
-						>
-							{sessions.map((value) => {
-								const sameStart = sessions.filter(
-									(entry) => entry.startedAt === value.startedAt,
-								);
-								const time = value.startedAt
-									.replace("T", " ")
-									.replace(/Z$/, " UTC");
-								const suffix =
-									sameStart.length > 1
-										? ` · ${sameStart.indexOf(value) + 1}`
-										: "";
-								return (
-									<option key={value.id} value={value.id}>
-										{time}
-										{suffix}
-									</option>
-								);
-							})}
-						</select>
-					</label>
+				{!active ? (
+					<MoqRunLinks
+						channelId={channelId}
+						runId={runId}
+						standalone={standalone}
+					/>
 				) : null}
 			</header>
-			{unresolvedSaves.map((save) => (
-				<p
-					key={save.sessionId}
-					role="status"
-					data-moq-recording={save.state}
-					data-moq-recording-session={save.sessionId}
-					className="text-xs text-zinc-400"
-				>
-					{t(`moqPlayback.recording.${save.state}`)} ·{" "}
-					<time dateTime={save.startedAt}>{fullUtc(save.startedAt)} UTC</time>
-				</p>
-			))}
+			{session && sessions.length > 1 ? (
+				<div className="flex max-w-full flex-wrap items-center gap-2 text-xs text-zinc-400">
+					<span>{t("moqPlayback.observationSession")}</span>
+					<InfoHint
+						labelFor={t("moqPlayback.observationSession")}
+						text={t("moqPlayback.sessionHelp")}
+					/>
+					<select
+						aria-label={t("moqPlayback.observationSession")}
+						value={session.id}
+						onChange={(event) => select(event.target.value)}
+						className="h-8 max-w-full truncate rounded-md border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-200 tabular-nums"
+					>
+						{sessions.map((value) => {
+							const sameStart = sessions.filter(
+								(entry) => entry.startedAt === value.startedAt,
+							);
+							const time = value.startedAt
+								.replace("T", " ")
+								.replace(/Z$/, " UTC");
+							const suffix =
+								sameStart.length > 1
+									? ` · ${sameStart.indexOf(value) + 1}`
+									: "";
+							return (
+								<option key={value.id} value={value.id}>
+									{time}
+									{suffix}
+								</option>
+							);
+						})}
+					</select>
+				</div>
+			) : null}
+			{/* The local recorder and the selected archive can belong to different sessions. */}
+			{unresolvedSaves
+				.filter(
+					(save) =>
+						save.sessionId === localSessionId ||
+						save.sessionId === session?.id ||
+						save.state === "unconfirmed" ||
+						save.state === "saving" ||
+						!sessions.some((value) => value.id === save.sessionId),
+				)
+				.map((save) => (
+					<p
+						key={save.sessionId}
+						aria-live="polite"
+						data-moq-recording={save.state}
+						data-moq-recording-session={save.sessionId}
+						className={
+							save.state === "failed"
+								? "text-xs text-red-300"
+								: "text-xs text-zinc-400"
+						}
+					>
+						<span>{t(`moqPlayback.recording.${save.state}`)}</span> ·{" "}
+						<time dateTime={save.startedAt}>{fullUtc(save.startedAt)} UTC</time>
+						{save.state === "unconfirmed" && save.issue ? (
+							<InfoHint
+								labelFor={t("moqPlayback.recording.unconfirmed")}
+								text={t(`moqPlayback.archiveIssue.${save.issue}`)}
+							/>
+						) : null}
+					</p>
+				))}
 			{pending && history.fetchStatus !== "idle" ? (
 				<p className="text-xs text-zinc-500">{t("moqPlayback.loading")}</p>
 			) : !data ? (
-				<p className="text-xs text-red-300">{t("moqPlayback.historyFailed")}</p>
+				<div className="flex flex-wrap items-center gap-2 text-xs text-red-300">
+					{t("moqPlayback.historyFailed")}
+					<Button
+						type="button"
+						variant="secondary"
+						size="sm"
+						disabled={history.isFetching}
+						onClick={() => void refetch({ cancelRefetch: false })}
+					>
+						{t("moqPlayback.retry")}
+					</Button>
+				</div>
 			) : session ? (
 				<MoqHistoryObservation
 					key={`${session.id}:${archiveUrl ?? ""}:${session.archive?.sha256 ?? ""}:${session.archive?.durationMs ?? ""}:${archiveOrigin ?? ""}`}
@@ -181,9 +225,10 @@ export function MoqHistoryPanel({
 					runId={runId}
 					session={session}
 					active={active}
-					archiveUnresolved={unresolvedSaves.some(
-						(save) => save.sessionId === session.id,
-					)}
+					localState={
+						unresolvedSaves.find((save) => save.sessionId === session.id)
+							?.state ?? null
+					}
 					archiveUrl={archiveUrl}
 					origin={archiveOrigin}
 					encoder={encoder}
@@ -228,7 +273,7 @@ function MoqHistoryObservation({
 	runId,
 	session,
 	active,
-	archiveUnresolved,
+	localState,
 	archiveUrl,
 	origin,
 	encoder,
@@ -237,7 +282,7 @@ function MoqHistoryObservation({
 	runId: string;
 	session: MoqObservationSession;
 	active: boolean;
-	archiveUnresolved: boolean;
+	localState: MoqArchiveSave["state"] | null;
 	archiveUrl: string | null;
 	origin: number | null;
 	encoder?: MoqHeartbeatHistory;
@@ -247,6 +292,16 @@ function MoqHistoryObservation({
 	const [playhead, setPlayhead] = useState<number | null>(null);
 	const archive = session.archive;
 	const analyticsEncodingId = session.analyticsVideoId?.split(":")[1];
+	const [mediaError, setMediaError] = useState(false);
+	const archiveStatus = moqArchiveStatus({
+		hasMetadata: archive !== null,
+		hasBoundUrl: archiveUrl !== null,
+		mediaError,
+		captureStarted: session.events.some(
+			({ type }) => type === "recording-started",
+		),
+		local: localState,
+	});
 	const hasArchive = archive !== null && archiveUrl !== null;
 	const endedAt = session.endedAt;
 	return (
@@ -264,9 +319,16 @@ function MoqHistoryObservation({
 					</>
 				) : null}
 				<span>UTC</span>
+				<span>
+					· {t("moqPlayback.savedSamples", { count: session.samples.length })}
+				</span>
+				{session.events.some(({ type }) => type === "observation-limit") ? (
+					<span>· {t("moqPlayback.observationWindowEnded")}</span>
+				) : null}
 			</p>
 			<div
 				data-moq-history-layout
+				data-moq-archive-status={archiveStatus}
 				className={
 					hasArchive
 						? "grid min-w-0 items-start gap-4 @3xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
@@ -279,6 +341,11 @@ function MoqHistoryObservation({
 							ref={mediaRef}
 							data-moq-archive={session.id}
 							src={archiveUrl}
+							onError={() => {
+								setMediaError(true);
+								setPlayhead(null);
+							}}
+							onLoadedData={() => setMediaError(false)}
 							controls
 							muted
 							playsInline
@@ -287,7 +354,21 @@ function MoqHistoryObservation({
 							className="block aspect-video w-full bg-black object-contain"
 						/>
 						<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-zinc-800 p-3">
-							{origin !== null ? (
+							{archiveStatus === "playbackFailed" ? (
+								<div className="flex flex-wrap items-center gap-2 text-xs">
+									<span role="alert" className="text-red-300">
+										{t("moqPlayback.archivePlaybackFailed")}
+									</span>
+									<Button
+										size="sm"
+										type="button"
+										variant="secondary"
+										onClick={() => mediaRef.current?.load()}
+									>
+										{t("moqPlayback.retry")}
+									</Button>
+								</div>
+							) : origin !== null ? (
 								<MoqClientPlaybackClock
 									mode="archive"
 									mediaRef={mediaRef}
@@ -296,6 +377,9 @@ function MoqHistoryObservation({
 									onTimeChange={setPlayhead}
 								/>
 							) : null}
+							<span className="text-xs text-zinc-400 tabular-nums">
+								WebM · {archive.durationMs / 1000} s
+							</span>
 							<a
 								href={archiveUrl}
 								download={`moq-${session.id}.webm`}
@@ -306,11 +390,19 @@ function MoqHistoryObservation({
 							</a>
 						</div>
 					</div>
-				) : archiveUnresolved ? null : (
-					<p className="text-xs text-zinc-500">
-						{t(archive ? "moqPlayback.unavailable" : "moqPlayback.noRecording")}
+				) : archiveStatus === "unavailable" ||
+					archiveStatus === "missing" ||
+					archiveStatus === "startedOnly" ? (
+					<p className="text-xs text-zinc-400">
+						{t(
+							archiveStatus === "unavailable"
+								? "moqPlayback.unavailable"
+								: archiveStatus === "startedOnly"
+									? "moqPlayback.captureOnly"
+									: "moqPlayback.noRecording",
+						)}
 					</p>
-				)}
+				) : null}
 				<div
 					data-moq-history-metrics={session.id}
 					className="min-w-0 space-y-3"

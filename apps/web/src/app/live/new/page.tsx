@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { localizedTitle } from "@/lib/i18n/metadata";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { getServerContext } from "@/lib/server/context";
-import { CMAF_ABR_PRESET } from "./cmaf-abr-preset";
+import { parseLivePreset } from "./live-presets";
 import { LiveWizard } from "./live-wizard";
 
 export const generateMetadata = localizedTitle("pageTitles.newLiveChannel");
@@ -19,8 +19,8 @@ export default async function NewLiveChannelPage({
 }) {
 	const { from, mode, preset } = await searchParams;
 	const selectedPreset =
-		from === undefined && mode !== "aisa-preview" && preset === CMAF_ABR_PRESET
-			? preset
+		from === undefined && mode !== "aisa-preview"
+			? parseLivePreset(preset)
 			: undefined;
 	const ctx = await getServerContext();
 	const preview = aisaLiveAccessAllowed(ctx.tenant);
@@ -37,6 +37,11 @@ export default async function NewLiveChannelPage({
 				ctx.tenant?.effectiveUserId,
 			])}
 			initialPreset={selectedPreset}
+			initialRelayPrefix={
+				selectedPreset === "mediapackage-v1"
+					? `live/${crypto.randomUUID()}`
+					: undefined
+			}
 			duplicateFrom={Array.isArray(from) ? "" : from}
 			aisaPreviewEnabled={preview}
 			aisaFeatureOrganizationId={

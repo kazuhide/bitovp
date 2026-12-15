@@ -11,10 +11,12 @@ import type {
 	HeartbeatLogResponse,
 	HeartbeatLogRow,
 } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
+import { deliveryTerms, liveDeliveryFilter } from "@/lib/live-delivery";
 import { createDemoFeederRoutes } from "./feeder-routes";
 import {
 	DEMO_ACCOUNT_ID,
 	DEMO_BUCKET,
+	DEMO_GENERIC_S3_ID,
 	DEMO_LIVE_CHANNEL_ID,
 	DEMO_ORGANIZATION_ID,
 	DEMO_STORAGE_ID,
@@ -786,9 +788,14 @@ export function createDemoTransport(
 			return json(demoAccount(timestamp));
 		if (get && path === "/api/credentials")
 			return json(demoCredentials(timestamp));
-		if (get && path === `/api/credentials/${DEMO_STORAGE_ID}/storage/buckets`)
-			return json({ buckets: [DEMO_BUCKET] });
-		if (get && path === `/api/credentials/${DEMO_STORAGE_ID}/storage/objects`) {
+		const storage =
+			/^\/api\/credentials\/([^/]+)\/storage\/(buckets|objects)$/.exec(path);
+		if (
+			get &&
+			storage &&
+			(storage[1] === DEMO_STORAGE_ID || storage[1] === DEMO_GENERIC_S3_ID)
+		) {
+			if (storage[2] === "buckets") return json({ buckets: [DEMO_BUCKET] });
 			const prefix = url.searchParams.get("prefix") ?? "";
 			const keys = [DEMO_VOD_SAMPLE_KEY, "encodings/", "live/studio/"];
 			const prefixes = [
@@ -999,8 +1006,25 @@ export function createDemoTransport(
 			const id = resource[2];
 			const suffix = resource[3];
 			if (!id && get) {
+				const delivery =
+					kind === "live"
+						? liveDeliveryFilter(url.searchParams.get("delivery"))
+						: undefined;
+				const criteria = delivery && deliveryTerms(delivery);
 				let items = state.entries
 					.filter((entry) => entry.kind === kind)
+					.filter(({ plan }) => {
+						if (!criteria) return true;
+						const parsed = liveChannelPlanSchema.safeParse(plan);
+						if (!parsed.success) return false;
+						return criteria.terms[criteria.match](({ field, entry }) =>
+							parsed.data[field].some((row) =>
+								Object.entries(entry).every(
+									([key, value]) => Reflect.get(row, key) === value,
+								),
+							),
+						);
+					})
 					.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
 					.map((entry) =>
 						record(

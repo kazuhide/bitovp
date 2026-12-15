@@ -7,6 +7,7 @@ import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
+import { newLiveState } from "@/app/live/new/live-presets";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery as wrap } from "@/test/render";
 
@@ -654,6 +655,53 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 		expect(
 			screen.queryByRole("button", { name: /Start channel|Cancel start/i }),
 		).toBeNull();
+	});
+
+	it("hides the previous relay prefix from start acknowledgement until the new run arrives", async () => {
+		const state = newLiveState("mediapackage-v1", "live/season");
+		state.output.credentialId = "11111111-1111-4111-8111-111111111111";
+		state.output.bucket = "hierarchy-bucket";
+		state.start.streamKey = "hkey";
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		const previous = {
+			plan,
+			status: "STOPPED",
+			currentRun: run({ status: "STOPPED", seq: 1, outputPrefix: "" }),
+			liveEffectFenceVersion: 3,
+		};
+		mockChannel(previous, {
+			lifecycleResponse: {
+				id: CHANNEL,
+				action: "start",
+				status: "PROVISIONING",
+				generation: 4,
+			},
+		});
+		const view = wrap(<ChannelDetail id={CHANNEL} />);
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+		await screen.findByText("live/season");
+		await user.click(screen.getByRole("button", { name: "Start a new run" }));
+		await within(screen.getByRole("region", { name: "Actions" })).findByText(
+			"Channel start accepted.",
+		);
+		expect(screen.queryByText("live/season")).toBeNull();
+		mockChannel({
+			...previous,
+			status: "PROVISIONING",
+			currentRun: run({
+				status: "PROVISIONING",
+				seq: 2,
+				id: "abcd1234-1234-4123-8123-123456789abc",
+				outputPrefix: "live/season/runs/2-abcd1234",
+			}),
+			liveEffectFenceVersion: 4,
+		});
+		await view.client.invalidateQueries({
+			queryKey: ["live-channel", CHANNEL],
+		});
+		expect(
+			await screen.findByText("live/season/runs/2-abcd1234"),
+		).toBeInTheDocument();
 	});
 
 	it("shows the acknowledged start while detail still returns the original idle generation", async () => {

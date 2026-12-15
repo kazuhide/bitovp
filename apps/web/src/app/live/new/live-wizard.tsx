@@ -87,9 +87,9 @@ import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 	type LiveWizardState,
+	streamKeyManagedByIngestPoint,
 	withMslStreamFormat,
 } from "./build-live-plan";
-import { CMAF_ABR_PRESET, cmafAbrWizardState } from "./cmaf-abr-preset";
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { LiveFallbackRegions } from "./fallback-regions-section";
 import { InputSection } from "./input-section";
@@ -109,6 +109,21 @@ import {
 	LivePlanSummary,
 } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
+import { LivePresetSelect } from "./live-preset-select";
+import {
+	atCmafIngestRoot,
+	hasRelayLayout,
+	type LivePreset,
+	MAX_RELAY_BASE,
+	newLiveState,
+	PRESET_PROVIDER,
+	relayLayoutSupported,
+	relayPrefixState,
+	relayTagsSupported,
+	relayWindowSupported,
+	validRelayBucket,
+	validRelayPrefix,
+} from "./live-presets";
 import { LiveManifestListSection } from "./manifest-list-section";
 import { LiveMirrorListSection } from "./mirror-list-section";
 import { LivePackagingSection } from "./packaging-section";
@@ -184,6 +199,7 @@ function chooseLiveEditor(
 
 export function LiveWizard({
 	initialPreset,
+	initialRelayPrefix,
 	duplicateFrom,
 	submitLabel,
 	aisaPreviewEnabled: configuredAisa = false,
@@ -191,7 +207,8 @@ export function LiveWizard({
 	aisaFeatureOrganizationId,
 	initialAisaEnabled = false,
 }: {
-	initialPreset?: typeof CMAF_ABR_PRESET;
+	initialPreset?: LivePreset;
+	initialRelayPrefix?: string;
 	duplicateFrom?: string;
 	submitLabel?: string;
 	aisaPreviewEnabled?: boolean;
@@ -245,8 +262,7 @@ export function LiveWizard({
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
 	const [state, setFormState] = useState<LiveWizardState>(() => {
-		const initial = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
-		if (initialPreset === CMAF_ABR_PRESET) return cmafAbrWizardState(initial);
+		const initial = newLiveState(initialPreset, initialRelayPrefix);
 		return initialAisaEnabled && configuredAisa && aisaFeatureUserId
 			? setAisaLiveEnabled({ ...initial, inputKind: "RTMP" }, true)
 			: initial;
@@ -280,6 +296,7 @@ export function LiveWizard({
 		duplicateFrom: string | undefined;
 		raw: Record<string, unknown>;
 	} | null>(null);
+	const [copiedPrefix, setCopiedPrefix] = useState<string>();
 	const [duplicatedFrom, setDuplicatedFrom] = useState<string | null>(null);
 	const [duplicateError, setDuplicateError] = useState<string | null>(null);
 	const [duplicateAwaitingReceipt, setDuplicateAwaitingReceipt] =
@@ -363,6 +380,8 @@ export function LiveWizard({
 				fillImportedAccount:
 					!form.state.accountId && hasNewlyEditableAudio(form.state),
 			};
+			if (hasRelayLayout(form.state))
+				setCopiedPrefix(form.state.output.basePath);
 			setState(form.state);
 			setImported(null);
 			draftBase.current = form.state;
@@ -459,16 +478,72 @@ export function LiveWizard({
 	const aisaEnabled = aisaPreviewEnabled && aisaRequested;
 	const aisaBlocked =
 		aisaRequested && (!aisaPreviewEnabled || scheduleDraft.enabled);
-	const evaluation = aisaBlocked
-		? {
-				ok: false as const,
-				zodMessage: t(
-					!aisaPreviewEnabled
-						? "aisaLive.previewUnavailable"
-						: "aisaLive.managedSchedule",
-				),
-			}
-		: rawEvaluation;
+	const preset =
+		!imported && !importLoadedForEditing && !aisaRequested
+			? initialPreset
+			: undefined;
+	const relay =
+		preset === "mediapackage-v1" ||
+		(!imported &&
+			!importLoadedForEditing &&
+			!aisaRequested &&
+			copiedPrefix !== undefined);
+	const requiredProvider = relay
+		? "GENERIC_S3"
+		: preset
+			? PRESET_PROVIDER[preset]
+			: undefined;
+	const providerMatches = (provider: string) =>
+		!requiredProvider ||
+		liveOutputKindForProvider(provider) === requiredProvider;
+	const pickerProviders = BROWSABLE_STORAGE_PROVIDERS.filter(providerMatches);
+	const prefixError =
+		relay &&
+		(!validRelayPrefix(state.output.basePath) ||
+			state.output.basePath === copiedPrefix)
+			? t("live.setup.invalidPrefix")
+			: undefined;
+	const bucketError =
+		relay && state.output.bucket && !validRelayBucket(state.output.bucket)
+			? t("live.setup.invalidBucket")
+			: undefined;
+	const providerProblem =
+		requiredProvider &&
+		state.output.credentialId &&
+		!allCredentials.some(
+			(entry) =>
+				entry.id === state.output.credentialId &&
+				providerMatches(entry.provider),
+		)
+			? t("live.setup.selectProvider", {
+					provider: CREDENTIAL_PROVIDER_LABELS[requiredProvider],
+				})
+			: undefined;
+	const presetProblem =
+		providerProblem ??
+		bucketError ??
+		prefixError ??
+		(relay && !relayLayoutSupported(state)
+			? t(
+					!relayWindowSupported(state)
+						? "live.setup.relayWindow"
+						: !relayTagsSupported(state)
+							? "live.setup.relayTags"
+							: "live.setup.invalidRelay",
+				)
+			: undefined);
+	const evaluation = presetProblem
+		? { ok: false as const, zodMessage: presetProblem }
+		: aisaBlocked
+			? {
+					ok: false as const,
+					zodMessage: t(
+						!aisaPreviewEnabled
+							? "aisaLive.previewUnavailable"
+							: "aisaLive.managedSchedule",
+					),
+				}
+			: rawEvaluation;
 	const planAccount = imported ? importedAccountId(imported) : undefined;
 	const moqOutput = evaluation.ok
 		? evaluation.plan.outputs.find((output) => output.kind === "MOQ")
@@ -529,6 +604,7 @@ export function LiveWizard({
 		() => {
 			if (fileToLoad)
 				throw new LocalizedWizardError(t("wizardX.importReceiptChecking"));
+			if (presetProblem) throw new LocalizedWizardError(presetProblem);
 			if (aisaBlocked)
 				throw new LocalizedWizardError(
 					evaluation.ok ? t("ui.blocked") : evaluation.zodMessage,
@@ -614,7 +690,9 @@ export function LiveWizard({
 	// Live segment outputs: S3 / GenericS3 (Akamai/OCI) / GCS (HMAC + service
 	// account) / Azure / SFTP per the plan output union.
 	const outputSelectable = (provider: string) =>
-		liveOutputKindForProvider(provider) !== null;
+		requiredProvider
+			? providerMatches(provider)
+			: liveOutputKindForProvider(provider) !== null;
 
 	function patchMoqOutput(
 		partial: Partial<NonNullable<LiveWizardState["output"]["moq"]>>,
@@ -646,7 +724,7 @@ export function LiveWizard({
 		// Shared provider→kind mapping (see stream-model). A provider with no I/O
 		// kind (role-based, DRM, live-ingest) is skipped — never collapsed to S3.
 		const kind = liveOutputKindForProvider(provider);
-		if (kind === null) {
+		if (kind === null || (requiredProvider && kind !== requiredProvider)) {
 			console.warn(
 				`[live-wizard] Unsupported output provider "${provider}" is not selectable as live I/O; ignoring selection.`,
 			);
@@ -713,6 +791,7 @@ export function LiveWizard({
 		// Owner request 2026-09-06: browsable destinations open the prefix picker
 		// on selection, as the VOD output step does — no extra "browse" click.
 		if (
+			!relay &&
 			provider !== undefined &&
 			(BROWSABLE_STORAGE_PROVIDERS as readonly string[]).includes(provider)
 		) {
@@ -731,6 +810,7 @@ export function LiveWizard({
 	 */
 
 	const submitDisabled =
+		!scheduleVerdict.ok ||
 		fileToLoad !== null ||
 		!evaluation.ok ||
 		(!state.accountId && !planAccount) ||
@@ -801,6 +881,45 @@ export function LiveWizard({
 		);
 	}
 
+	const missing = [
+		!state.name.trim() && {
+			step: 0,
+			id: "lw-name",
+			label: t("ui.channelName"),
+		},
+		!state.accountId && {
+			step: 0,
+			id: "lw-account",
+			label: t("wizard.bitmovinAccount"),
+		},
+		!streamKeyManagedByIngestPoint(state) &&
+			!state.start.streamKey && {
+				step: 1,
+				id: "lw-streamkey",
+				label: t("ui.streamKey"),
+			},
+		(!state.output.credentialId || providerProblem) && {
+			step: 3,
+			id: "lw-out-cred",
+			label: t("wizard.credential"),
+		},
+		((state.output.kind !== "AKAMAI_MSL" &&
+			outputKindIsBrowsable(state.output.kind)) ||
+			state.output.kind === "AZURE") &&
+			state.output.credentialId &&
+			(!state.output.bucket || bucketError) && {
+				step: 3,
+				id: "lw-out-bucket",
+				label: t(
+					state.output.kind === "AZURE" ? "wizard.container" : "wizard.bucket",
+				),
+			},
+		prefixError && {
+			step: 3,
+			id: "lw-out-base",
+			label: t("live.setup.prefix"),
+		},
+	].filter((field) => typeof field === "object");
 	const stepNavigation = {
 		steps: STEPS.map((label, index) => ({
 			step: label === "wizard.review" ? REVIEW_STEP : index,
@@ -1094,11 +1213,14 @@ export function LiveWizard({
 												// unless the base still follows the folder/name shape).
 												output: {
 													...prev.output,
-													basePath: renameLiveOutputBase(
-														prev.output.basePath,
-														prev.name,
-														e.target.value,
-													),
+													basePath:
+														relay || atCmafIngestRoot(prev)
+															? prev.output.basePath
+															: renameLiveOutputBase(
+																	prev.output.basePath,
+																	prev.name,
+																	e.target.value,
+																),
 												},
 											}))
 										}
@@ -1130,10 +1252,53 @@ export function LiveWizard({
 											</option>
 										))}
 									</SelectNative>
+									{accounts.isSuccess && accounts.data.length === 0 ? (
+										<RoleAccess control="settings.bitmovin">
+											<a
+												className="text-xs text-emerald-400 hover:underline"
+												href="/settings/bitmovin"
+												target="_blank"
+												rel="noopener noreferrer"
+												onClick={() =>
+													window.addEventListener(
+														"focus",
+														() =>
+															void queryClient.invalidateQueries({
+																queryKey: ["bitmovin-accounts"],
+															}),
+														{ once: true },
+													)
+												}
+											>
+												{t("live.setup.account")}
+											</a>
+										</RoleAccess>
+									) : null}
 								</Field>
 							</div>
 							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-								<Field label={t("wizard.cloudRegion")} htmlFor="lw-region">
+								{duplicateFrom === undefined &&
+								!importLoadedForEditing &&
+								!imported &&
+								!aisaRequested &&
+								!initialAisaEnabled &&
+								!showImport ? (
+									<div className="w-72 min-w-0 max-w-full">
+										<LivePresetSelect
+											preset={preset}
+											edited={
+												state !== draftBase.current ||
+												scheduleDraft !== EMPTY_SCHEDULE_DRAFT ||
+												Boolean(importText || fileToLoad)
+											}
+										/>
+									</div>
+								) : null}
+								<Field
+									label={t("wizard.cloudRegion")}
+									htmlFor="lw-region"
+									help={t("live.setup.region")}
+								>
 									<SelectNative
 										id="lw-region"
 										className="w-56 max-w-full"
@@ -1162,7 +1327,9 @@ export function LiveWizard({
 									label={t("wizard.encoderVersion")}
 									htmlFor="lw-version"
 									help={
-										pinnedVersion ? t("ui.pinnedVersionEG22660") : undefined
+										pinnedVersion
+											? t("ui.pinnedVersionEG22660")
+											: t("live.setup.encoder")
 									}
 								>
 									<div className="flex flex-wrap gap-2">
@@ -1270,8 +1437,17 @@ export function LiveWizard({
 								<Field
 									label={t("wizard.credential")}
 									htmlFor="lw-out-cred"
+									error={providerProblem}
 									help={
-										isMoq ? undefined : t("ui.s3AzureBlobSftpLiveSegmentsAnd")
+										relay
+											? t("live.setup.mediapackage-v1Help")
+											: isMoq
+												? t("live.setup.moqHelp")
+												: state.output.kind === "LIVE_MEDIA_INGEST"
+													? t("live.setup.cmaf-abrHelp")
+													: state.output.kind === "AKAMAI_MSL"
+														? t("live.mslVersionHelp")
+														: t("ui.s3AzureBlobSftpLiveSegmentsAnd")
 									}
 								>
 									<SelectNative
@@ -1279,34 +1455,45 @@ export function LiveWizard({
 										value={state.output.credentialId}
 										onChange={(e) => selectOutputCredential(e.target.value)}
 									>
-										<option value="">{t("wizard.selectCredential")}</option>
+										<option value="">
+											{requiredProvider
+												? t("live.setup.selectProvider", {
+														provider:
+															CREDENTIAL_PROVIDER_LABELS[requiredProvider],
+													})
+												: t("wizard.selectCredential")}
+										</option>
 										{state.output.credentialId &&
 										!allCredentials.some(
-											(c) => c.id === state.output.credentialId,
+											(c) =>
+												c.id === state.output.credentialId &&
+												providerMatches(c.provider),
 										) ? (
 											<option value={state.output.credentialId}>
 												{state.output.credentialId}{" "}
 												{credentials.isSuccess ? t("wizardX.missingParen") : ""}
 											</option>
 										) : null}
-										{allCredentials.map((c) => (
-											<option
-												key={c.id}
-												value={c.id}
-												disabled={!outputSelectable(c.provider)}
-											>
-												{/* The provider's LABEL, not its enum — same reason
+										{allCredentials
+											.filter((c) => providerMatches(c.provider))
+											.map((c) => (
+												<option
+													key={c.id}
+													value={c.id}
+													disabled={!outputSelectable(c.provider)}
+												>
+													{/* The provider's LABEL, not its enum — same reason
 											 * as the VOD source step: this is the name the
 											    credentials screen uses for the same thing. */}
-												{c.label} (
-												{
-													CREDENTIAL_PROVIDER_LABELS[
-														c.provider as CredentialProviderId
-													]
-												}
-												)
-											</option>
-										))}
+													{c.label} (
+													{
+														CREDENTIAL_PROVIDER_LABELS[
+															c.provider as CredentialProviderId
+														]
+													}
+													)
+												</option>
+											))}
 									</SelectNative>
 									<NewCredentialLink />
 								</Field>
@@ -1316,6 +1503,7 @@ export function LiveWizard({
 									<Field
 										label={t("liveWizard.moqDraft")}
 										htmlFor="lw-moq-draft"
+										help={t("live.setup.draft")}
 									>
 										<SelectNative
 											id="lw-moq-draft"
@@ -1470,7 +1658,7 @@ export function LiveWizard({
 							 * credential and a streamFormat and NO bucket, so asking for one
 							 * invites a value the plan has no field to put it in. Only the
 							    Browse BUTTON was guarded — the box itself still rendered. */}
-							{!isMoq ? (
+							{!isMoq && !atCmafIngestRoot(state) ? (
 								<div className="grid min-w-0 gap-3 @min-[36rem]/wizard:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[36rem]/wizard:[&>*:only-child]:col-span-2">
 									{state.output.kind !== "SFTP" &&
 									state.output.kind !== "AKAMAI_MSL" &&
@@ -1483,10 +1671,13 @@ export function LiveWizard({
 													: t("wizard.bucket")
 											}
 											htmlFor="lw-out-bucket"
+											error={bucketError}
+											help={relay ? t("live.setup.bucket") : undefined}
 										>
 											<div className="flex min-w-0 gap-2">
 												<Input
 													id="lw-out-bucket"
+													aria-invalid={Boolean(bucketError)}
 													className="min-w-0"
 													value={state.output.bucket}
 													onChange={(e) =>
@@ -1515,39 +1706,111 @@ export function LiveWizard({
 											</div>
 										</Field>
 									) : null}
-									<Field
-										label={t("uiX.outputFolderLabel")}
-										htmlFor="lw-out-base"
-										help={t("ui.theChannelNameIsAppendedAutomaticallyOutputs", {
-											heightToken: "{height}",
-											bitrateToken: "{bitrate}",
-										})}
-									>
-										<Input
-											id="lw-out-base"
-											placeholder="output"
-											value={
-												splitLiveOutputFolder(
-													state.output.basePath,
-													state.name,
-												) ?? state.output.basePath
+									{relay ? (
+										<Field
+											label={t("live.setup.prefix")}
+											htmlFor="lw-out-base"
+											help={t("live.setup.prefixHelp")}
+											error={prefixError}
+											trailing={
+												<Button
+													size="sm"
+													variant="secondary"
+													onClick={() =>
+														setState(
+															relayPrefixState(
+																state,
+																`live/${crypto.randomUUID()}`,
+															),
+														)
+													}
+												>
+													{t("live.setup.generate")}
+												</Button>
 											}
-											onChange={(e) =>
-												patch({
-													output: {
-														...state.output,
-														basePath: joinOutputName(
-															e.target.value,
-															liveOutputName(state.name),
-														),
-													},
-												})
-											}
-										/>
-									</Field>
+										>
+											<Input
+												id="lw-out-base"
+												autoComplete="off"
+												spellCheck={false}
+												maxLength={MAX_RELAY_BASE}
+												aria-invalid={Boolean(prefixError)}
+												value={state.output.basePath}
+												onChange={(event) =>
+													setState(relayPrefixState(state, event.target.value))
+												}
+											/>
+										</Field>
+									) : (
+										<Field
+											label={t("uiX.outputFolderLabel")}
+											htmlFor="lw-out-base"
+											help={t(
+												"ui.theChannelNameIsAppendedAutomaticallyOutputs",
+												{
+													heightToken: "{height}",
+													bitrateToken: "{bitrate}",
+												},
+											)}
+										>
+											<Input
+												id="lw-out-base"
+												placeholder="output"
+												value={
+													splitLiveOutputFolder(
+														state.output.basePath,
+														state.name,
+													) ?? state.output.basePath
+												}
+												onChange={(e) =>
+													patch({
+														output: {
+															...state.output,
+															basePath: joinOutputName(
+																e.target.value,
+																liveOutputName(state.name),
+															),
+														},
+													})
+												}
+											/>
+										</Field>
+									)}
 								</div>
 							) : null}
-							{!isMoq &&
+							{relay &&
+							(state.output.publicRead ||
+								state.manifests.hls.destination?.acl === "PUBLIC_READ") ? (
+								<Button
+									variant="secondary"
+									onClick={() => {
+										const { hls } = state.manifests;
+										patch({
+											output: {
+												...state.output,
+												publicRead: false,
+												explicitPrivateAcl: true,
+											},
+											manifests: {
+												...state.manifests,
+												hls: hls.destination
+													? {
+															...hls,
+															destination: {
+																...hls.destination,
+																acl: "PRIVATE",
+															},
+														}
+													: hls,
+											},
+										});
+									}}
+								>
+									{t("liveArchive.private")}
+								</Button>
+							) : null}
+							{!relay &&
+							!isMoq &&
 							state.output.kind !== "SFTP" &&
 							state.output.kind !== "LIVE_MEDIA_INGEST" &&
 							state.output.kind !== "AKAMAI_NETSTORAGE" ? (
@@ -1576,7 +1839,14 @@ export function LiveWizard({
 					) : null}
 
 					{step === 3 && !aisaEnabled && !isMoq ? (
-						<Collapsible summary={t("liveOrigin.title")}>
+						<Collapsible
+							summary={t("liveOrigin.title")}
+							initialOpen={
+								relay ||
+								state.output.kind === "LIVE_MEDIA_INGEST" ||
+								state.output.kind === "AKAMAI_MSL"
+							}
+						>
 							<OriginPlaybackFields
 								value={state.originPlayback ?? {}}
 								onChange={(originPlayback) => patch({ originPlayback })}
@@ -1603,7 +1873,11 @@ export function LiveWizard({
 								{t("liveWizard.moqCatalog")}
 							</p>
 						) : (
-							<LiveManifestListSection state={state} onPatch={patch} />
+							<LiveManifestListSection
+								state={state}
+								onPatch={patch}
+								relay={relay}
+							/>
 						)
 					) : null}
 
@@ -1667,6 +1941,28 @@ export function LiveWizard({
 							{evaluation.ok ? (
 								<CustomLiveNotice plan={evaluation.plan} />
 							) : null}
+							{!aisaRequested && missing.length ? (
+								<div className="flex flex-wrap items-center gap-2">
+									<span className="text-sm text-amber-400">
+										{t("live.setup.missing")}
+									</span>
+									{missing.map((field) => (
+										<Button
+											key={field.id}
+											size="sm"
+											variant="secondary"
+											onClick={() => {
+												setStep(field.step);
+												requestAnimationFrame(() =>
+													document.getElementById(field.id)?.focus(),
+												);
+											}}
+										>
+											{field.label}
+										</Button>
+									))}
+								</div>
+							) : null}
 							<LivePlanDiagnostics evaluation={evaluation} />
 							{docked ? null : (
 								<LivePlanPreview
@@ -1700,7 +1996,7 @@ export function LiveWizard({
 									)}
 								</p>
 							) : null}
-							{!state.accountId ? (
+							{aisaRequested && !state.accountId ? (
 								<p role="alert" className="text-amber-400 text-sm">
 									{t("ui.selectABitmovinAccountInStep1")}
 								</p>
@@ -1765,7 +2061,7 @@ export function LiveWizard({
 			<StoragePicker
 				open={browseOutput}
 				mode="prefix"
-				providers={[...BROWSABLE_STORAGE_PROVIDERS]}
+				providers={pickerProviders}
 				initialCredentialId={state.output.credentialId}
 				initialBucket={state.output.bucket}
 				onClose={() => setBrowseOutput(false)}
@@ -1776,6 +2072,20 @@ export function LiveWizard({
 						(c) => c.id === credentialId,
 					)?.provider;
 					const kind = liveOutputKindForProvider(provider) ?? "S3";
+					if (relay) {
+						if (kind !== "GENERIC_S3") return;
+						setState((prev) =>
+							relayPrefixState(
+								{
+									...prev,
+									output: { ...prev.output, bucket, credentialId },
+								},
+								path.replace(/\/+$/, "") || prev.output.basePath,
+							),
+						);
+						setBrowseOutput(false);
+						return;
+					}
 					setState((prev) => ({
 						...prev,
 						output: {

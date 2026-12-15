@@ -84,6 +84,7 @@ export function MoqViewerMetrics({
 						unit="ms"
 						decimals={0}
 						help={t("moqPlayback.latencyMethod")}
+						emptyLabel={live ? t("moqPlayback.unmeasured") : undefined}
 						playhead={playhead}
 					/>
 					<MoqMetricChart

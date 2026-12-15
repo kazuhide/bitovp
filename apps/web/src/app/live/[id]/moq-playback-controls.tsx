@@ -2,11 +2,13 @@
 
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
-import type {
-	MoqPlaybackSettings,
-	MoqVideoQualitySelection,
+import {
+	DEFAULT_MOQ_PLAYBACK_SETTINGS,
+	type MoqPlaybackSettings,
+	type MoqVideoQualitySelection,
 } from "@/lib/moq-player/session";
 import { DetailSummary } from "./detail-typography";
 
@@ -44,7 +46,7 @@ export function MoqPlaybackControls({
 			<DetailSummary className="w-fit">
 				{t("moqPlayback.settings")}{" "}
 				<span className="ml-1 text-zinc-400 tabular-nums">
-					{settings.targetBufferMs} ms
+					{t("moqPlayback.targetSummary", { value: settings.targetBufferMs })}
 				</span>
 			</DetailSummary>
 			<div className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -63,13 +65,17 @@ export function MoqPlaybackControls({
 						);
 					}}
 				>
-					<label
-						htmlFor={targetId}
-						className="grid gap-1 text-xs text-zinc-400"
-					>
-						{t("moqPlayback.targetBuffer")}
+					<div className="grid gap-1 text-xs text-zinc-400">
+						<span className="flex items-center gap-1">
+							<label htmlFor={targetId}>{t("moqPlayback.targetBuffer")}</label>
+							<InfoHint
+								labelFor={t("moqPlayback.targetBuffer")}
+								text={t("moqPlayback.targetHelp")}
+							/>
+						</span>
 						<Input
 							id={targetId}
+							list={`${targetId}-suggestions`}
 							type="number"
 							min={0}
 							step={1}
@@ -83,7 +89,20 @@ export function MoqPlaybackControls({
 								setBufferError(undefined);
 							}}
 						/>
-					</label>
+						<datalist id={`${targetId}-suggestions`}>
+							{[
+								100,
+								200,
+								500,
+								1000,
+								DEFAULT_MOQ_PLAYBACK_SETTINGS.targetBufferMs,
+							].map((ms) => (
+								<option key={ms} value={ms}>
+									{ms} ms
+								</option>
+							))}
+						</datalist>
+					</div>
 					<Button size="sm" variant="secondary" type="submit">
 						{t("moqPlayback.applySetting")}
 					</Button>
@@ -111,11 +130,14 @@ export function MoqPlaybackControls({
 					</span>
 				</label>
 				{qualitySelection ? (
-					<label
-						htmlFor={qualityId}
-						className="grid min-w-0 max-w-full gap-1 text-xs text-zinc-400"
-					>
-						{t("moqPlayback.videoQuality")}
+					<div className="grid min-w-0 max-w-full gap-1 text-xs text-zinc-400">
+						<span className="flex items-center gap-1">
+							<label htmlFor={qualityId}>{t("moqPlayback.videoQuality")}</label>
+							<InfoHint
+								labelFor={t("moqPlayback.videoQuality")}
+								text={t("moqPlayback.qualityHelp")}
+							/>
+						</span>
 						<SelectNative
 							id={qualityId}
 							value={qualitySelection.current ?? ""}
@@ -139,7 +161,7 @@ export function MoqPlaybackControls({
 								</option>
 							))}
 						</SelectNative>
-					</label>
+					</div>
 				) : null}
 			</div>
 			{bufferError ? (

@@ -17,12 +17,18 @@ import {
 	type ResizableTableColumn,
 } from "@/components/resizable-table";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { Input, SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
+import {
+	LIVE_DELIVERY_FILTERS,
+	type LiveDeliveryFilter,
+	liveDeliveryFilter,
+} from "@/lib/live-delivery";
 import {
 	discardOperationListReturn,
 	type OperationListReturn,
@@ -110,6 +116,7 @@ export function ChannelsClient() {
 	];
 	const queryClient = useQueryClient();
 	const [prefs, setPrefs] = useState(DEFAULT_LIVE_LIST_PREFS);
+	const [delivery, setDelivery] = useState<LiveDeliveryFilter | "">("");
 	const [query, setQuery] = useState("");
 	const [restore, setRestore] = useState<OperationListReturn>();
 	/**
@@ -125,17 +132,19 @@ export function ChannelsClient() {
 		);
 		const sort = LIVE_LIST_SORTS.find((value) => value === state?.filters.sort);
 		setPrefs({ filter: filter ?? stored.filter, sort: sort ?? stored.sort });
+		setDelivery(liveDeliveryFilter(state?.filters.delivery) ?? "");
 		setQuery(state?.filters.query ?? "");
 		setRestore(state);
 	}, [organizationId]);
 
 	const channels = useInfiniteQuery({
-		queryKey: ["live-channels"],
+		queryKey: delivery ? ["live-channels", delivery] : ["live-channels"],
 		queryFn: async ({ pageParam }) => {
+			const params = new URLSearchParams();
+			if (delivery) params.set("delivery", delivery);
+			if (pageParam) params.set("cursor", pageParam);
 			const page = await apiFetch<Page>(
-				pageParam
-					? `/api/live-channels?cursor=${encodeURIComponent(pageParam)}`
-					: "/api/live-channels",
+				`/api/live-channels${params.size ? `?${params}` : ""}`,
 			);
 			// Keep a distinct clock anchor for each successful fetch even if
 			// the three clock readings match a preceding response.
@@ -151,11 +160,10 @@ export function ChannelsClient() {
 		},
 		initialPageParam: "",
 		getNextPageParam: (last) => last.nextCursor ?? null,
-		// Refetching re-loads every accumulated page — poll fast only while
-		// the first page shows transitional or running channels.
+		// A live channel can be on a later page after the operator loads more.
 		refetchInterval: (query_) =>
-			query_.state.data?.pages[0]?.items.some((channel) =>
-				isActiveChannelStatus(channel.status),
+			query_.state.data?.pages.some((page) =>
+				page.items.some((channel) => isActiveChannelStatus(channel.status)),
 			)
 				? 10_000
 				: 60_000,
@@ -253,7 +261,34 @@ export function ChannelsClient() {
 
 			<div className="mt-6 flex flex-wrap items-center gap-3">
 				<div className="flex items-center gap-2 text-xs text-zinc-400">
+					<label htmlFor="live-list-delivery">{t("liveDelivery.filter")}</label>
+					<InfoHint
+						labelFor={t("liveDelivery.filter")}
+						text={t("liveDelivery.filterHelp")}
+					/>
+					<SelectNative
+						id="live-list-delivery"
+						value={delivery}
+						className="w-48"
+						onChange={(e) => {
+							discardRestoredList();
+							setDelivery(liveDeliveryFilter(e.target.value) ?? "");
+						}}
+					>
+						<option value="">{t("live.list.filterAll")}</option>
+						{LIVE_DELIVERY_FILTERS.map((key) => (
+							<option key={key} value={key}>
+								{t(`liveDelivery.${key}`)}
+							</option>
+						))}
+					</SelectNative>
+				</div>
+				<div className="flex items-center gap-2 text-xs text-zinc-400">
 					<label htmlFor="live-list-filter">{t("live.list.filter")}</label>
+					<InfoHint
+						labelFor={t("live.list.filter")}
+						text={t("live.list.filterErrorHint")}
+					/>
 					<SelectNative
 						id="live-list-filter"
 						className="w-44"
@@ -291,12 +326,13 @@ export function ChannelsClient() {
 						}}
 					/>
 				</div>
-				{prefs.filter !== "all" || query ? (
+				{prefs.filter !== "all" || query || delivery ? (
 					<Button
 						variant="ghost"
 						size="sm"
 						onClick={() => {
 							setFilter("all");
+							setDelivery("");
 							setQuery("");
 						}}
 					>
@@ -304,14 +340,6 @@ export function ChannelsClient() {
 					</Button>
 				) : null}
 			</div>
-			{/* The definition, where the operator meets it — "Error" here is
-			 * wider than the ERROR status, and a filter whose population you
-			    have to guess is one you stop trusting. */}
-			{prefs.filter === "error" ? (
-				<p className="mt-2 text-xs text-zinc-500">
-					{t("live.list.filterErrorHint")}
-				</p>
-			) : null}
 			{/* Honest about scope: sorting and filtering see the LOADED rows,
 			    not the whole table — the route pages by createdAt. */}
 			{channels.hasNextPage ? (
@@ -363,7 +391,7 @@ export function ChannelsClient() {
 													"live",
 													organizationId,
 													channel.id,
-													{ ...prefs, query },
+													{ ...prefs, query, ...(delivery && { delivery }) },
 													pageCount,
 												)
 											}

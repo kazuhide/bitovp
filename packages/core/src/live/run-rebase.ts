@@ -269,7 +269,21 @@ export function compileLiveRunStepLog(
 	const compile = isAisaManagedLivePlan(plan)
 		? compileAisaManagedLiveChannel
 		: compileLiveChannel;
-	if (run.seq >= 2) {
+	// A dedicated Live Media Ingest publishing point expects all tracks
+	// at its root on every broadcast. Keep the historical rebase function
+	// intact for old runs and for any storage or mirrored plan.
+	const fixedIngestRoot =
+		plan.outputs.length === 1 &&
+		plan.outputs[0]?.kind === "LIVE_MEDIA_INGEST" &&
+		!plan.deliveryMirrors?.length &&
+		!plan.liveManifests.length &&
+		plan.muxings.length > 0 &&
+		plan.muxings.every(
+			(m) =>
+				m.destination?.outputKey === plan.outputs[0]?.key &&
+				m.destination?.path === "/",
+		);
+	if (run.seq >= 2 && !fixedIngestRoot) {
 		const rebased = rebaseLivePlanForRun(plan, run);
 		return {
 			entries: initStepLog(compile(rebased.plan)),

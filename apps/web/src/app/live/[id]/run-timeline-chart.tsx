@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import { useT } from "@/lib/i18n/context";
 import type { MessageKey } from "@/lib/i18n/messages/en";
+import { timelineLanes } from "@/lib/live-signals";
 import type { PushTimeline } from "../live-shared";
 import type { DisplayTimelineEvent } from "./push-timeline";
 import { jumpToLiveSection } from "./section-focus";
@@ -114,6 +115,7 @@ export function RunTimelineChart({
 	window: win,
 	events,
 	points,
+	outputObservable = true,
 	nowMs,
 	pushTimeline,
 	laneSources,
@@ -121,6 +123,7 @@ export function RunTimelineChart({
 	window: RunTimelineWindow;
 	events: DisplayTimelineEvent[];
 	points: RunHealthPoint[];
+	outputObservable?: boolean;
 	/** The axis end for a still-live run — the caller's clock, not ours. */
 	nowMs: number;
 	pushTimeline?: PushTimeline;
@@ -129,6 +132,11 @@ export function RunTimelineChart({
 }) {
 	const { t } = useT();
 	const descriptionId = useId();
+	const lanes = timelineLanes(outputObservable);
+	// A discrete output event can exist without continuous HLS measurements.
+	const showOutputAxis =
+		outputObservable || events.some((event) => event.kind === "OUTPUT_ACTIVE");
+	const floor = showOutputAxis ? LANE_BASE.output : LANE_BASE.encoder;
 	// Keep every change and the time bounds, not thousands of identical polls.
 	// These are observations only, never inferred states between samples.
 	const stateHistory = points
@@ -140,7 +148,7 @@ export function RunTimelineChart({
 				i === all.length - 1 ||
 				p.ingest !== previous.ingest ||
 				p.encoder !== previous.encoder ||
-				p.output !== previous.output
+				(outputObservable && p.output !== previous.output)
 			);
 		});
 	const endMs = win.endMs ?? nowMs;
@@ -158,7 +166,7 @@ export function RunTimelineChart({
 		atMs: p.atMs,
 		ingest: laneY("ingest", p.ingest),
 		encoder: laneY("encoder", p.encoder),
-		output: laneY("output", p.output),
+		...(outputObservable ? { output: laneY("output", p.output) } : {}),
 	}));
 	// Axis anchors (review-294 C3): with an empty data array recharts builds
 	// NO scales and every ReferenceDot/ReferenceLine silently returns null —
@@ -168,7 +176,7 @@ export function RunTimelineChart({
 	// nobody observed. (The allocation BAND this fix originally served was
 	// removed by the owner's axis-from-RUNNING follow-up; the mechanism
 	// stays for the dots.)
-	rows.push({ atMs: domain[0], _axis: 0 }, { atMs: domain[1], _axis: 3.6 });
+	rows.push({ atMs: domain[0], _axis: floor }, { atMs: domain[1], _axis: 3.6 });
 	rows.sort((a, b) => (a.atMs ?? 0) - (b.atMs ?? 0));
 	const stoppedAt = events.find((e) => e.kind === "ENCODER_STOPPED")?.atMs;
 	const laneLabel = (y: number) =>
@@ -223,9 +231,9 @@ export function RunTimelineChart({
 							minTickGap={48}
 						/>
 						<YAxis
-							domain={[0, 3.6]}
+							domain={[floor, 3.6]}
 							ticks={[
-								LANE_BASE.output + ON / 2,
+								...(showOutputAxis ? [LANE_BASE.output + ON / 2] : []),
 								LANE_BASE.encoder + ON / 2,
 								LANE_BASE.ingest + ON / 2,
 							]}
@@ -276,7 +284,7 @@ export function RunTimelineChart({
 								ifOverflow="hidden"
 							/>
 						) : null}
-						{(["ingest", "encoder", "output"] as const).map((lane) => (
+						{lanes.map((lane) => (
 							<Line
 								key={lane}
 								type="stepAfter"
@@ -332,15 +340,13 @@ export function RunTimelineChart({
 								<time dateTime={new Date(p.atMs).toISOString()}>
 									{clock(p.atMs)}
 								</time>{" "}
-								{(["ingest", "encoder", "output"] as const).map(
-									(lane, index) => (
-										<span key={lane}>
-											{index > 0 ? "; " : ""}
-											{t(`live.health.${lane}`)}:{" "}
-											{t(p[lane] ? "live.health.ok" : "live.health.down")}
-										</span>
-									),
-								)}
+								{lanes.map((lane, index) => (
+									<span key={lane}>
+										{index > 0 ? "; " : ""}
+										{t(`live.health.${lane}`)}:{" "}
+										{t(p[lane] ? "live.health.ok" : "live.health.down")}
+									</span>
+								))}
 							</li>
 						))}
 					</ol>

@@ -1,0 +1,18 @@
+[Unit]
+Description=HLS TS relay for AWS Elemental MediaPackage v1
+ConditionPathExists=%h/.config/bitovp/hls-v1.json
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/bitovp-hls-v1
+StateDirectory=bitovp-hls-v1
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=/usr/bin/flock -n -F ${STATE_DIRECTORY}/writer.lock /opt/bitovp/node/bin/node v1-runner.mjs --run %h/.config/bitovp/hls-v1.json ${STATE_DIRECTORY}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=65
+
+[Install]
+WantedBy=default.target

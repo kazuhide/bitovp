@@ -4,7 +4,11 @@ import {
 	type MoqHistorySaveState,
 } from "./history-client";
 import type { MoqObservationEvent } from "./observations";
-import { createMoqRecording, type MoqRecordingState } from "./recording";
+import {
+	createMoqRecording,
+	type MoqArchiveIssue,
+	type MoqRecordingState,
+} from "./recording";
 import type { MoqPlaybackDescriptor } from "./types";
 import type { MoqVideoStatistics } from "./video-statistics";
 
@@ -14,7 +18,7 @@ type Options = {
 	descriptor: MoqPlaybackDescriptor;
 	startedAt: string;
 	startedMonotonicMs: number;
-	onRecordingState(state: MoqRecordingState): void;
+	onRecordingState(state: MoqRecordingState, issue?: MoqArchiveIssue): void;
 	onHistoryState(state: MoqHistorySaveState): void;
 	onAnalyticsState(state: "ready" | "unavailable" | "not-configured"): void;
 	onPersisted(): void;
@@ -48,9 +52,10 @@ export function createMoqPreviewArchive(options: Options) {
 		if (closed || !owned || !receivingVideo || recording) return;
 		recording = createMoqRecording(receivingVideo, {
 			upload: writer.archive,
-			onState: (state) => {
+			onState: (state, issue) => {
 				if (state === "recording") writer.recordingStarted();
-				options.onRecordingState(state);
+				if (issue) options.onRecordingState(state, issue);
+				else options.onRecordingState(state);
 				if (state === "unconfirmed") options.onPersisted();
 			},
 		});

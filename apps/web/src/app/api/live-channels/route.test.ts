@@ -1156,6 +1156,31 @@ describe("POST /api/live-channels with a program schedule (ledger #94)", () => {
 });
 
 describe("GET /api/live-channels", () => {
+	it.each([
+		["ingest", "LIVE_MEDIA_INGEST"],
+		["v1", "channel.m3u8"],
+		["msl5", "MSL5"],
+		["moq", "MOQ"],
+		["manifests", "DASH"],
+	])("filters %s in the database while keeping probes and plan contents out of the page", async (delivery, marker) => {
+		findMany.mockResolvedValueOnce([]);
+		const res = await GET(
+			new Request(`http://test/api/live-channels?delivery=${delivery}&limit=2`),
+		);
+		expect(res.status).toBe(200);
+		const query = findMany.mock.calls[0]?.[0];
+		expect(query.where).toMatchObject({ purpose: null });
+		expect(JSON.stringify(query.where)).toContain(marker);
+		expect(query.take).toBe(3);
+		expect(query.select).not.toHaveProperty("plan");
+	});
+	it("rejects unknown delivery filters before reading any rows", async () => {
+		expect(
+			(await GET(new Request("http://test/api/live-channels?delivery=other")))
+				.status,
+		).toBe(400);
+		expect(findMany).not.toHaveBeenCalled();
+	});
 	it("returns a lean paginated projection (no plan/stepLog/lastHeartbeat)", async () => {
 		// `schedules` is what real Prisma returns for the  relation
 		// select; the route folds it to `nextSchedule`.

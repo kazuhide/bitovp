@@ -8,7 +8,21 @@ operate channels; administrators configure shared credentials and Live defaults.
 
 ## Configure a channel
 
-Open `/live/new` and configure the existing wizard from top to bottom:
+Open `/live/new` and choose a delivery preset. Use the info button for its
+requirements. Supply your account and output credentials before creating.
+
+| Delivery | Setup | Check |
+| --- | --- | --- |
+| Standard | Select storage and HLS or DASH | Look for advancing media and playback |
+| [MediaPackage v1](../MEDIAPACKAGE-HLS-RELAY.md) | Private Generic S3 and a new run prefix | Confirm the relay and the AWS origin separately |
+| [MediaPackage v2](../MEDIAPACKAGE-CMAF-RELAY.md) | Live Media Ingest and the two origin playback URLs | Switch between HLS and DASH |
+| MSL5 | Select a matching Akamai credential, event and stream format | Check the edge URL and playback |
+| MoQ | Select the relay and set a unique track namespace | Open PWX and copy the run history link |
+
+On `/live`, **Delivery** filters stored output settings before pagination.
+The status, name and sort controls work on loaded pages. A channel can match
+more than one delivery filter. Configured delivery alone does not establish
+that playback has started.
 
 New configurations start with region `AUTO`, which lets Bitmovin select a
 region. Review the selected account and any saved or copied region settings.
@@ -282,6 +296,13 @@ The API replaces the complete configuration. The runtime timer starts again when
 The organization's maximum live runtime still applies, and the encoder can reject changes within ten seconds of an armed shutdown. If a response is lost, bitovp does not resend the update automatically: another send could move the shutdown again. Reload the status and resolve an uncertain result before trying again. If no delivery record is found, **Review and retry** lets you check the proposed settings and retry the same update. **Stop** remains available. See the [Bitmovin API reference](https://developer.bitmovin.com/encoding/reference/livepostencodingencodingsliveupdateautoshutdownconfigbyencodingid).
 
 ## Heartbeat and status history
+
+The incoming-rate charts convert the measured bytes per second to Mbps.
+They preserve missing samples. The video chart uses the video stream even
+when the encoder lists audio first. Without encoder HLS telemetry the timeline
+shows only input and encoder observations. Use the origin preview or PWX to
+inspect playback. Target buffer duration and origin edge delay measure
+different stages of delivery and cannot establish end-to-end latency.
 
 Installations with the [optional Grafana dashboard](../../deploy/observability/README.md)
 show **Open in Grafana** on the channel once it has a run. The link selects that

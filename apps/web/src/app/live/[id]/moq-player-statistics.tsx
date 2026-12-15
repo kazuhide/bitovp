@@ -158,7 +158,16 @@ export function MoqPlayerStatistics({
 						{relay ? (
 							<>
 								{row(t("moqPlayback.relayOrigin"), relay.endpointOrigin)}
-								{row(t("moqPlayback.relayId"), relay.configuredRelayId)}
+								{row(
+									t("moqPlayback.relayId"),
+									<span className="inline-flex flex-wrap items-center gap-1">
+										{relay.configuredRelayId}
+										<InfoHint
+											labelFor={t("moqPlayback.relayId")}
+											text={t("moqPlayback.relayClaims")}
+										/>
+									</span>,
+								)}
 								{row(t("moqPlayback.relayExpiry"), relay.tokenExpiresAt)}
 								{row(
 									t("moqPlayback.relayOperations"),
@@ -173,15 +182,6 @@ export function MoqPlayerStatistics({
 						<p className="mt-2 text-amber-300">
 							{t("moqPlayback.draftMismatch")}
 						</p>
-					) : null}
-					<p className="mt-2 text-zinc-500">{t("moqPlayback.latencyMethod")}</p>
-					{s.renderingSource === "canvas" ? (
-						<p className="mt-1 text-zinc-500">
-							{t("moqPlayback.canvasMeasurement")}
-						</p>
-					) : null}
-					{relay ? (
-						<p className="mt-1 text-zinc-500">{t("moqPlayback.relayClaims")}</p>
 					) : null}
 				</details>
 			) : null}

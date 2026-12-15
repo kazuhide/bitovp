@@ -274,6 +274,18 @@ export function createMoqObservationWriter(options: Options) {
 			throw new MoqArchiveSaveUnconfirmed();
 		});
 		if (!response.ok) {
+			if (response.status === 503) {
+				// A specific 503 can guide the operator. Keep reconciling against
+				// history and never surface server text or resource paths.
+				const code = errorCode(await response.json().catch(() => null));
+				throw new MoqArchiveSaveUnconfirmed(
+					code === "MOQ_ARCHIVE_STORAGE_UNAVAILABLE"
+						? "storage"
+						: code === "MOQ_ARCHIVE_MEDIA_INVALID"
+							? "media"
+							: undefined,
+				);
+			}
 			if (response.status >= 500) throw new MoqArchiveSaveUnconfirmed();
 			throw new Error("MoQ recording could not be saved");
 		}

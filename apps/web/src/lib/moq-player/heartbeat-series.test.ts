@@ -21,12 +21,12 @@ const encoderPoint: MoqHeartbeatPoint = {
 };
 
 describe("Encoder heartbeat chart units", () => {
-	it("uses server UTC observations, converts only bits/s to Mbits/s and preserves missing values and actual zero counters", () => {
+	it("uses server UTC observations, converts provider bytes/s to Mbits/s and preserves missing values and actual zero counters", () => {
 		expect(moqHeartbeatSeries([encoderPoint])).toEqual([
 			{
 				...encoderPoint,
 				timestamp: Date.parse(encoderPoint.observedAt),
-				videoMbps: 2.5,
+				videoMbps: 20,
 				audioMbps: null,
 			},
 		]);

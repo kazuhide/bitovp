@@ -1,8 +1,10 @@
 import { MOQ_ARCHIVE_SAVE_TIMEOUT_MS } from "../../../config/moq-policy";
 import { MOQ_OBSERVATION_LIMITS as LIMITS } from "./observations";
 
+export type MoqArchiveIssue = "storage" | "media";
+
 export class MoqArchiveSaveUnconfirmed extends Error {
-	constructor() {
+	constructor(readonly issue?: MoqArchiveIssue) {
 		super("MoQ recording save could not be confirmed");
 	}
 }
@@ -19,7 +21,7 @@ export type MoqRecordingState =
 	| "unavailable";
 type Options = {
 	upload(blob: Blob, durationMs: number, signal: AbortSignal): Promise<void>;
-	onState(state: MoqRecordingState): void;
+	onState(state: MoqRecordingState, issue?: MoqArchiveIssue): void;
 };
 /** Capture only the supplied, owned received-video element. No input substitution. */
 export function createMoqRecording(video: HTMLVideoElement, options: Options) {
@@ -96,12 +98,13 @@ export function createMoqRecording(video: HTMLVideoElement, options: Options) {
 		}
 		chunks = [];
 	}
-	function completeFailure(unconfirmed = false) {
+	function completeFailure(unconfirmed = false, issue?: MoqArchiveIssue) {
 		if (settled) return;
 		settled = true;
 		abort.abort();
 		cleanup();
-		options.onState(unconfirmed ? "unconfirmed" : "failed");
+		if (unconfirmed && issue) options.onState("unconfirmed", issue);
+		else options.onState(unconfirmed ? "unconfirmed" : "failed");
 		reject(
 			unconfirmed
 				? new MoqArchiveSaveUnconfirmed()
@@ -151,7 +154,9 @@ export function createMoqRecording(video: HTMLVideoElement, options: Options) {
 			options.onState("saved");
 			resolve();
 		} catch (error) {
-			completeFailure(error instanceof MoqArchiveSaveUnconfirmed);
+			if (error instanceof MoqArchiveSaveUnconfirmed)
+				completeFailure(true, error.issue);
+			else completeFailure();
 		}
 	}
 	function finish(): Promise<void> {

@@ -1356,7 +1356,7 @@ export const ja = {
 		endpointDraft: "リレー URL のドラフト",
 		draftMismatch:
 			"設定したドラフトと Cloudflare の再生用 URL が一致しません。",
-		clientPlaybackTime: "クライアント再生時刻",
+		clientPlaybackTime: "ブラウザー時計",
 		archivedClientPlaybackTime: "再生時刻（推定）",
 		archiveClockBasis:
 			"録画開始時刻と再生位置から推定。旧録画では最初のフレームの観測時刻が基準です。",
@@ -1393,7 +1393,7 @@ export const ja = {
 		renderingCanvas: "Canvas（映像のみのキャプチャー）",
 		canvasUpdates: "Canvas 描画更新",
 		canvasMeasurement:
-			"Player Web X の Canvas で画像の変化を観測した回数を、ブラウザーで毎秒集計します。",
+			"Player Web X の Canvas で観測した画像の変化を毎秒集計します。送信元の FPS が一定でも、静止画では更新回数が少なくなります。",
 		frameHistory: "フレーム観測値",
 		frameHistoryMeasurement:
 			"video 要素ではブラウザーが報告する描画フレーム数、Canvas では観測した画像の変化を毎秒に換算します。古い観測値には描画元が記録されていない場合があります。",
@@ -1409,10 +1409,25 @@ export const ja = {
 		latency: "映像遅延（時刻コード）",
 		unmeasured: "未計測",
 		latencyMethod:
-			"Player Web X が映像内の互換時刻コードを読み取り、映像遅延を推定します。",
+			"Player Web X が映像内の対応時刻コードから遅延を推定します。ブラウザー時計やバッファ量から配信経路全体の遅延は計測できません。",
 		draft: "設定draft",
 		namespace: "設定namespace",
 		catalog: "catalogトラック",
+		liveClockBasis:
+			"この端末の現在時刻（UTC）です。映像が止まっても進みます。映像遅延の推定には映像内の対応時刻コードが必要です。",
+		targetSummary: "目標バッファ {value} ms",
+		targetHelp:
+			"候補を選ぶかミリ秒で入力し、適用します。値を下げると再生が途切れやすくなります。実際のバッファは秒単位で表示し、映像遅延は別に計測します。",
+		qualityHelp:
+			"この再生セッションで配信されている映像トラックを選びます。選択欄には Player Web X が報告する現在のトラックを表示します。",
+		copyHistory: "配信回の履歴リンクをコピー",
+		sessionHelp:
+			"再生開始時刻（UTC）を選ぶと、録画とプレイヤーのグラフが切り替わります。エンコーダの値は配信回全体が対象です。",
+		scope: "保存上限　観測 {minutes} 分・録画 {seconds} 秒",
+		savedSamples: "観測値 {count} 件",
+		captureOnly: "録画開始済み・保存結果は不明",
+		archivePlaybackFailed: "保存された録画を再生できませんでした",
+		retry: "再試行",
 		settings: "再生設定",
 		targetBuffer: "目標バッファ (ms)",
 		applySetting: "適用",
@@ -1426,7 +1441,8 @@ export const ja = {
 		openPlayer: "Playerを開く",
 		backToChannel: "Liveに戻る",
 		relayConfigured: "Cloudflare Relay（設定値）",
-		relayClaims: "接続設定に含まれるトークンの記載値です。",
+		relayClaims:
+			"リレー ID・有効期限・権限はトークンに記載された値で、検証前です。",
 		relayOrigin: "リレーの接続先",
 		relayId: "リレー ID",
 		relayExpiry: "設定トークンの有効期限",
@@ -1442,10 +1458,17 @@ export const ja = {
 		bufferMeasurement:
 			"Player Web X が報告するバッファ量を優先します。video 要素で再生する場合は、ブラウザーが示す再生位置より先のバッファ秒数も使います。古い観測値には取得元が記録されていない場合があります。",
 		noSamples: "保存済みの観測値なし",
-		recordedScope: "受信したプレビューの範囲のみ、最大90秒の録画です。",
+		recordedScope:
+			"配信回ごとに最大 {sessions} セッション。観測は再生操作から、WebM 録画は映像の受信後からで、容量上限は {megabytes} MiB です。上限後も再生は継続します。",
 		receivedVideo: "受信したMoQ映像の録画",
 		downloadRecording: "録画を保存",
 		noRecording: "受信映像の録画なし",
+		archiveIssue: {
+			storage:
+				"録画の保存先にアクセスできません。管理者に保存先と書き込み権限の確認を依頼してください。",
+			media:
+				"WebM を処理できません。管理者に録画の変換・解析設定の確認を依頼してください。",
+		},
 		recording: {
 			idle: "映像受信後に録画を開始します",
 			recording: "受信映像を録画中",
@@ -4404,7 +4427,61 @@ export const ja = {
 		s7Hint:
 			"停止中は完了を待ってください。終了したエンコーディングは再起動できません。停止後は「新しい配信を開始」で新しいエンコーダを作成します。差し込み素材は新しい配信で再登録します。",
 	},
+	liveDelivery: {
+		filter: "配信方式",
+		filterHelp:
+			"配信方式は全件から検索します。v1 候補は Generic S3、channel.m3u8、連番の映像 TS で抽出します。中継元は詳細で確認してください。v2 は Live Media Ingest が対象です。",
+		manifests: "HLS / DASH 出力",
+		v1: "MediaPackage v1 候補",
+		ingest: "Live Media Ingest（v2 等）",
+		msl5: "Akamai MSL5 配信",
+		moq: "MoQ 配信",
+		prefix: "v1 中継元",
+		prefixHelp:
+			"この配信の S3 プレフィックスを中継設定の source.prefix に指定します。再配信ごとに更新してください。",
+	},
 	live: {
+		setup: {
+			missing: "未入力・要確認",
+			preset: "配信プリセット",
+			standard: "通常のライブ配信",
+			"mediapackage-v1": "MediaPackage v1（HLS / TS 中継）",
+			"mediapackage-v1Help":
+				"中継用の Generic S3 認証情報を選びます。中継は非公開の同じフォルダーから channel.m3u8、video.m3u8、映像と音声を多重化した TS を読み込みます。中継と v1 チャンネルは別途設定してください。",
+			"cmaf-abr": "MediaPackage v2（CMAF ABR 中継）",
+			"cmaf-abrHelp":
+				"中継用の Live Media Ingest 認証情報を選びます。映像 2 段と音声 1 本を取り込み先のルートに送り、MediaPackage で HLS と DASH を生成します。",
+			msl5: "Akamai MSL5（CMAF 配信）",
+			msl5Help:
+				"MSL5 ストリームの Akamai MSL 認証情報を選び、出力で配信形式を合わせます。エンコーダは 2.283.0 以降を使います。",
+			moq: "MoQ（fMP4、200 ms）",
+			moqHelp:
+				"MoQ 認証情報を選び、リレーとプレイヤーのドラフトを合わせます。Custom Live で 720p30 を配信します。200 ms はセグメント長です。視聴までの遅延は別に計測します。",
+			draft: "リレーとプレイヤーの両方に対応する MoQT ドラフトを選びます。",
+			keep: "このタブに編集中の内容を残します",
+			open: "選択したプリセットを新しいタブで開く",
+			account: "新しいタブで Bitmovin アカウントを管理",
+			region:
+				"送信元に近いリージョンを選びます。AUTO は Bitmovin に任せます。アカウント選択時にリージョンとエンコーダの既定値が反映されます。",
+			encoder:
+				"STABLE と BETA は各リリースに追従します。特定のバージョンを使うには固定を選びます。",
+			selectProvider: "{provider} の認証情報を選択",
+			bucket: "v1 中継が読み込むバケットを指定します。",
+			prefix: "中継用プレフィックス",
+			prefixHelp:
+				"配信ごとに新しく作成し、中継にも同じ値を設定します。再配信時は runs/ 以下のサブフォルダーに出力します。",
+			generate: "生成",
+			invalidBucket:
+				"バケット名は 3〜63 文字の半角英小文字、数字、ピリオド、ハイフンで指定し、先頭と末尾は英数字にしてください。",
+			invalidPrefix:
+				"新しいプレフィックスを 775 文字以内で指定してください。各フォルダー名は半角英数字で始め、半角英数字と . - _ が使えます。",
+			relayWindow:
+				"HLS のタイムシフトは 0 秒より長く、TS 256 セグメント以内に設定します。パッケージングで指定した映像のセグメント長が基準です。",
+			relayTags:
+				"v1 中継は映像と音声を多重化した TS 専用です。クローズドキャプションは NONE を選び、DVB 字幕、追加メディア、カスタムタグ、SCTE-35 マーカーを外してください。",
+			invalidRelay:
+				"v1 中継では H.264 と AAC を 1 本の TS に多重化し、video-%number%.ts、video.m3u8、channel.m3u8 を同じ非公開フォルダーに出力します。ラダー、パッケージング、HLS を確認してください。",
+		},
 		cancelStartFailed: "開始を取り消せませんでした。再試行してください。",
 		cancelStartAccepted: "開始の取り消しを受け付けました。",
 		cancelStartPending: "取り消し処理中",

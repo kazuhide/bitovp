@@ -1304,7 +1304,11 @@ COMMIT;`);
 			`件名　納品ファイルの QC 結果（${NAME}）`,
 		);
 		expect(japanese.toString()).toContain(START_TIMECODE);
-		await page.getByLabel("確認状況").selectOption("WAIVED");
+		const reviewStatus = page.getByRole("combobox", {
+			name: "確認状況",
+			exact: true,
+		});
+		await reviewStatus.selectOption("WAIVED");
 		const save = page.getByRole("button", { name: "保存", exact: true });
 		await expect(save).toBeDisabled();
 		await page.getByLabel("判断の理由").fill(NOTE);
@@ -1324,7 +1328,7 @@ COMMIT;`);
 		});
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await expect(page.getByText(NOTE, { exact: true })).toBeVisible();
-		await expect(page.getByLabel("確認状況")).toHaveValue("WAIVED");
+		await expect(reviewStatus).toHaveValue("WAIVED");
 		await expect(page.getByText("Failure", { exact: true })).toBeVisible();
 		await expect
 			.poll(() =>

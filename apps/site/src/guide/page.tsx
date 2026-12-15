@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { localePath, type SiteLocale } from "../site-config";
 import { SiteFooter, SiteHeader } from "../site-layout";
-import type { GuideChapter } from "./content";
+import { type GuideChapter, headingPhrases } from "./content";
 import { type GuideChapterId, guidePath } from "./routes";
 
 const labels = {
@@ -36,9 +36,9 @@ const labels = {
 		previous: "前の章",
 		next: "次の章",
 		intro:
-			"VOD・Live の設定と実行、出力の確認、アプリの管理について説明します。",
+			"VOD と Live のエンコード設定、ジョブの実行、出力の確認、アプリの管理について説明します。",
 		start:
-			"初めて使う場合は「導入と初回設定」を開いてください。インストールから、管理者の作成、Bitmovin とストレージへの接続、最初のエンコードまでを説明しています。導入済みの環境に接続する手順も掲載しています。",
+			"初めて使う方は「導入と初回設定」を開いてください。インストール、管理者の作成、Bitmovin とストレージへの接続、最初のエンコードの順に説明します。導入済みの環境に接続する手順もこの章にあります。",
 		startLink: "導入と初回設定",
 		groups: [
 			{ first: 1, title: "導入と基本操作" },
@@ -80,14 +80,26 @@ function ChapterLinks({
 	);
 }
 
-function SectionLinks({ chapter }: { chapter: GuideChapter }) {
+function SectionLinks({
+	chapter,
+	locale,
+}: {
+	chapter: GuideChapter;
+	locale: SiteLocale;
+}) {
 	return (
 		<ul>
 			{chapter.headings
 				.filter((heading) => heading.level === 2)
 				.map((heading) => (
 					<li key={heading.id}>
-						<a href={`#${heading.id}`}>{heading.title}</a>
+						<a href={`#${heading.id}`}>
+							{locale === "ja"
+								? headingPhrases(heading.title).map((part, i) => (
+										<span key={`${heading.id}-${i}`}>{part}</span>
+									))
+								: heading.title}
+						</a>
 					</li>
 				))}
 		</ul>
@@ -104,6 +116,7 @@ export function renderGuidePage(
 		? chapters.find((candidate) => candidate.id === id)
 		: undefined;
 	if (id && !chapter) throw new Error(`Unknown guide chapter: ${id}`);
+	const directoryOnly = locale === "ja" && !chapter;
 	const index = chapter ? chapters.indexOf(chapter) : -1;
 	const previous = chapters[index - 1];
 	const next = chapters[index + 1];
@@ -133,15 +146,23 @@ export function renderGuidePage(
 				{copy.skip}
 			</a>
 			<SiteHeader locale={locale} guideChapter={id ?? null} />
-			<div className="landing-container guide-layout">
-				<aside className="guide-sidebar">
-					<nav aria-label={copy.chapters}>
-						<a className="guide-index-link" href={guidePath(locale)}>
-							{copy.title}
-						</a>
-						{chapterLinks}
-					</nav>
-				</aside>
+			<div
+				className={
+					directoryOnly
+						? "landing-container guide-layout guide-index"
+						: "landing-container guide-layout"
+				}
+			>
+				{!directoryOnly && (
+					<aside className="guide-sidebar">
+						<nav aria-label={copy.chapters}>
+							<a className="guide-index-link" href={guidePath(locale)}>
+								{copy.title}
+							</a>
+							{chapterLinks}
+						</nav>
+					</aside>
+				)}
 				<main id="guide-main" className="guide-main" tabIndex={-1}>
 					<nav
 						aria-label={locale === "ja" ? "現在の位置" : "Breadcrumb"}
@@ -165,10 +186,12 @@ export function renderGuidePage(
 							) : null}
 						</ol>
 					</nav>
-					<details className="guide-mobile-chapters">
-						<summary>{copy.chapters}</summary>
-						<nav aria-label={copy.chapters}>{chapterLinks}</nav>
-					</details>
+					{!directoryOnly && (
+						<details className="guide-mobile-chapters">
+							<summary>{copy.chapters}</summary>
+							<nav aria-label={copy.chapters}>{chapterLinks}</nav>
+						</details>
+					)}
 					<header className="guide-title">
 						{chapter ? (
 							<p>
@@ -196,7 +219,7 @@ export function renderGuidePage(
 							<details className="guide-inline-toc">
 								<summary>{copy.contents}</summary>
 								<nav aria-label={copy.contents}>
-									<SectionLinks chapter={chapter} />
+									<SectionLinks chapter={chapter} locale={locale} />
 								</nav>
 							</details>
 							<div className="guide-prose" id="guide-content" />
@@ -237,7 +260,7 @@ export function renderGuidePage(
 					<aside className="guide-page-toc">
 						<nav aria-label={copy.contents}>
 							<h2>{copy.contents}</h2>
-							<SectionLinks chapter={chapter} />
+							<SectionLinks chapter={chapter} locale={locale} />
 						</nav>
 					</aside>
 				) : null}

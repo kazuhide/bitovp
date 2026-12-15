@@ -6,8 +6,34 @@ const locales = {
 	en: { path: "", browserLocale: "en-US", title: "User guide" },
 	ja: { path: "ja/", browserLocale: "ja-JP", title: "ユーザーガイド" },
 };
-const representativeChapters = ["vod-encoding", "quality", "appendix"];
+const representativeChapters = [
+	"vod-encoding",
+	"vod-settings",
+	"quality",
+	"appendix",
+];
 const widths = [320, 768, 1024, 1440];
+
+// Check the rendered line, since the page can fit even when a word splits.
+export async function assertUnbrokenWord(locator, word, width) {
+	const intact = await locator.evaluate((element, target) => {
+		const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+		for (let text = nodes.nextNode(); text; text = nodes.nextNode()) {
+			const start = text.data.indexOf(target);
+			if (start < 0) continue;
+			const range = document.createRange();
+			range.setStart(text, start);
+			range.setEnd(text, start + target.length);
+			const height = range.getBoundingClientRect().height;
+			return (
+				height > 0 &&
+				height <= parseFloat(getComputedStyle(element).lineHeight) * 1.25
+			);
+		}
+		return false;
+	}, word);
+	assert(intact, `${word} must stay on one line at ${width}px`);
+}
 
 function guideUrl(base, locale, chapter = "") {
 	return new URL(`${locales[locale].path}guide/${chapter}`, base).href;
@@ -134,33 +160,36 @@ async function assertGuideNavigation(page, base, locale) {
 	}
 }
 
+async function assertJapaneseChapterGroups(page, selector) {
+	const parts = [
+		["導入と基本操作", 1, 3],
+		["VOD エンコード", 4, 3],
+		["Live・疑似ライブ", 7, 4],
+		["品質管理と利用状況", 11, 2],
+		["コンテンツ・自動化", 13, 2],
+		["管理設定・トラブル解決", 15, 4],
+	];
+	const groups = await page
+		.locator(`${selector} ol`)
+		.evaluateAll((lists) =>
+			lists.map((list) => [
+				list.previousElementSibling?.textContent?.trim(),
+				list.start,
+				list.children.length,
+			]),
+		);
+	assert.deepEqual(groups, parts, `${page.url()}: ${selector} chapter groups`);
+}
+
 async function readDirectory(page, base, locale) {
 	const url = guideUrl(base, locale);
 	if (locale === "ja") {
-		const parts = [
-			["導入と基本操作", 1, 3],
-			["VOD エンコード", 4, 3],
-			["Live・疑似ライブ", 7, 4],
-			["品質管理と利用状況", 11, 2],
-			["コンテンツ・自動化", 13, 2],
-			["管理設定・トラブル解決", 15, 4],
-		];
-		for (const selector of [
-			".guide-directory",
-			".guide-sidebar",
-			".guide-mobile-chapters",
-		]) {
-			const groups = await page
-				.locator(`${selector} ol`)
-				.evaluateAll((lists) =>
-					lists.map((list) => [
-						list.previousElementSibling?.textContent?.trim(),
-						list.start,
-						list.children.length,
-					]),
-				);
-			assert.deepEqual(groups, parts, `${url}: ${selector} chapter groups`);
-		}
+		await assertJapaneseChapterGroups(page, ".guide-directory");
+		assert.equal(
+			await page.locator(".guide-sidebar, .guide-mobile-chapters").count(),
+			0,
+			`${url}: list the chapters only once`,
+		);
 	}
 	const entries = await page
 		.locator(".guide-directory li a")
@@ -306,6 +335,7 @@ async function assertChapter(page, base, locale, entries, index) {
 			`${url}: adjacent chapter title`,
 		);
 	for (const selector of [".guide-sidebar", ".guide-mobile-chapters"]) {
+		if (locale === "ja") await assertJapaneseChapterGroups(page, selector);
 		const current = page.locator(`${selector} a[aria-current="page"]`);
 		assert.equal(
 			await current.count(),
@@ -509,6 +539,15 @@ async function assertResponsive(page, entry, locale) {
 			sections = inline.locator("nav a");
 		} else {
 			sections = page.locator(".guide-page-toc nav a");
+		}
+		if (locale === "ja" && entry.chapter === "vod-settings/") {
+			const section = { hasText: "ソースの割り当て" };
+			await assertUnbrokenWord(sections.filter(section), "ソース", width);
+			await assertUnbrokenWord(
+				page.locator(".guide-prose h2").filter(section),
+				"ソース",
+				width,
+			);
 		}
 		const anchor = sections.last();
 		assert(

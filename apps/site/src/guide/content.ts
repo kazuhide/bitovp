@@ -188,6 +188,14 @@ function screenshotPath(href: string, source: string, locale: SiteLocale) {
 	return `${SITE_BASE}${relative(resolve(ROOT, "apps/site/public"), path).split(sep).map(encodeURIComponent).join("/")}`;
 }
 
+// Offer the same optional breaks in a section title and its navigation links.
+// Keep the title itself intact for search, copied text and bilingual fragment IDs.
+export function headingPhrases(title: string) {
+	return title.split(
+		/(?<=[・、とのをた])(?=[\p{Script=Han}\p{Script=Katakana}A-Z])|(?=（)/u,
+	);
+}
+
 export function renderChapter(
 	markdown: string,
 	source: string,
@@ -207,6 +215,15 @@ export function renderChapter(
 			token.tag = `h${heading.level}`;
 			token.attrSet("id", heading.id);
 			token.attrSet("tabindex", "-1");
+			const title = tokens[i + 1]?.children;
+			if (
+				locale === "ja" &&
+				heading.level === 2 &&
+				title?.length === 1 &&
+				title[0]?.type === "text"
+			) {
+				title[0].type = "ja_section_title";
+			}
 			if (tokens[i + 2]?.type !== "heading_close")
 				throw new Error("Malformed guide heading");
 			required(tokens[i + 2], "Missing heading closer").tag = token.tag;
@@ -248,6 +265,10 @@ export function renderChapter(
 	if (headingIndex !== headings.length)
 		throw new Error("Unused bilingual heading identities");
 	const escapeHtml = md.utils.escapeHtml;
+	md.renderer.rules.ja_section_title = (items, i) =>
+		headingPhrases(required(items[i], "Missing title").content)
+			.map((part) => `<span>${escapeHtml(part)}</span>`)
+			.join("");
 	const linkIds = new Map(bookmarks);
 	md.renderer.rules.link_open = (items, i, options, _env, renderer) => {
 		const link = required(items[i], "Missing link token");

@@ -104,23 +104,19 @@ const index = z.int().nonnegative();
 const video = z.object({
 	video: z
 		.array(
-			z
-				.object({
-					stream: index,
-					black: z.array(interval),
-					freeze: z.array(interval),
-					openFreezeAtMs: z.null(),
-					activeArea: z
-						.object({
-							version: z.literal(1),
-							observations: z.int().positive(),
-						})
-						.optional(),
-					cropSampleCount: z.int().nonnegative().optional(),
-				})
-				.refine(
-					(v) => v.activeArea !== undefined || (v.cropSampleCount ?? 0) > 0,
-				),
+			z.object({
+				stream: index,
+				black: z.array(interval),
+				freeze: z.array(interval),
+				openFreezeAtMs: z.null(),
+				activeArea: z
+					.object({
+						version: z.literal(1),
+						observations: z.int().nonnegative(),
+					})
+					.optional(),
+				cropSampleCount: z.int().nonnegative().optional(),
+			}),
 		)
 		.length(1),
 });
@@ -246,9 +242,16 @@ export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
 		if (scan !== "FULL" && !amount) return "excluded";
 		return normal && amount !== undefined ? amount : null;
 	};
+	// Positive intervals stand on their own. An empty array only establishes
+	// absence when there is independent evidence that the picture was scanned.
+	const measuredPicture =
+		(recorded?.activeArea?.observations ?? 0) > 0 ||
+		(recorded?.cropSampleCount ?? 0) > 0;
+	const videoCount = (n?: number) =>
+		value(n || measuredPicture ? n : undefined);
 	return [
-		value(recorded?.black.length),
-		value(recorded?.freeze.length),
+		videoCount(recorded?.black.length),
+		videoCount(recorded?.freeze.length),
 		value(tracks?.reduce((n, a) => n + a.silence.length, 0)),
 	];
 }

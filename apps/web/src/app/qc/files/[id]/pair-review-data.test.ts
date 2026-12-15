@@ -229,6 +229,26 @@ it("honors legacy crop measurements and indexes all measured starts, including a
 		},
 	};
 	expect(intervalCounts(empty)).toEqual([null, null, null]);
+	const withoutCrops = (rule: "black" | "freeze") => ({
+		...job,
+		signalSummary: {
+			...job.signalSummary,
+			video: [
+				{
+					stream: 0,
+					black: [],
+					freeze: [],
+					openFreezeAtMs: null,
+					cropSampleCount: 0,
+					[rule]: black,
+				},
+			],
+		},
+	});
+	const legacy = withoutCrops("black");
+	expect(intervalCounts(legacy)).toEqual([105, null, null]);
+	expect(blackStarts(legacy, 104040)).toEqual(black.map((i) => i.startMs));
+	expect(intervalCounts(withoutCrops("freeze"))).toEqual([null, 105, null]);
 });
 
 it("reads the short-track peak independently of time-series availability and keeps the full inventory", () => {

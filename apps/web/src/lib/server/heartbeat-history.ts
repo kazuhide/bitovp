@@ -100,8 +100,10 @@ function legacyCandidate(row: Record<string, unknown>) {
 		row.audioChannelFormat != null ||
 		row.channels != null ||
 		row.channelLayout != null ||
-		// Do not interpret a rate from an unclassified codec as video fps.
-		(row.codec != null && !knownVideoCodec(row)) ||
+		(typeof row.codec === "string" &&
+			/^(?:aac|he_?aac|mp4a|mp[23]|opus|vorbis|flac|e?ac-?3|dd(?:plus)?|pcm)(?:\b|_)/i.test(
+				row.codec.trim(),
+			)) ||
 		// Untagged streams with rates in kHz are ambiguous. Withhold them.
 		(rate !== undefined && rate >= 1000)
 	)
@@ -129,15 +131,16 @@ function representativeStream(ingest: Record<string, unknown> | null): {
 			row.mediaType.toUpperCase() === "VIDEO",
 	);
 	const legacy = explicit ? [] : streams.filter(legacyCandidate);
-	// A bitrate alone cannot identify video. A frame rate is a weaker hint
-	// than dimensions or codec and only usable for a single candidate.
+	// Dimensions identify video even when a codec token is unfamiliar. A
+	// generic rate is only a fallback for one candidate with no codec hint.
+	// Keep unrecognized tracks in the count to avoid promoting a neighbour.
 	const only = legacy.length === 1 ? legacy[0] : undefined;
 	const rate = measurement(only?.rate ?? only?.fps ?? only?.frameRate);
 	const stream =
 		explicit ??
 		legacy.find(hasDimensions) ??
 		legacy.find(knownVideoCodec) ??
-		(rate !== undefined && rate > 0 ? only : undefined);
+		(only?.codec == null && rate !== undefined && rate > 0 ? only : undefined);
 	if (!stream) return {};
 	const bitrate = measurement(stream.bitrate);
 	const fps = measurement(stream.rate ?? stream.fps ?? stream.frameRate);

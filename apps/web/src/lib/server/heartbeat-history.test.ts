@@ -399,6 +399,46 @@ describe("heartbeat video evidence", () => {
 			expect(point?.fps).toBeUndefined();
 		}
 	});
+	it("preserves dimensioned video ahead of weaker rate-only hints after Push parsing and Poll projection", () => {
+		const at = new Date(BASE);
+		const weak = { rate: 48, incomingBitrate: 24000 };
+		fc.assert(
+			fc.property(
+				fc.constantFrom(
+					"avc3.640028",
+					"vp09.00",
+					"video-next",
+					"vvc1",
+					"mpeg4",
+				),
+				fc.boolean(),
+				(codec, reverse) => {
+					const video = {
+						codec,
+						width: 1920,
+						height: 1080,
+						rate: 25,
+						incomingBitrate: 500000,
+					};
+					const streams = reverse ? [weak, video] : [video, weak];
+					const value = parsePushHeartbeatEvidence({
+						timestamp: at.toISOString(),
+						ingest: { streams },
+					});
+					expect(value).not.toBeNull();
+					for (const point of [
+						...observations(streams),
+						...pushHeartbeatPoints([{ at, value }]),
+					])
+						expect(point).toMatchObject({ fps: 25, incomingBitrate: 500000 });
+				},
+			),
+			{ seed: 22101, numRuns: 60 },
+		);
+		for (const sample of observations([weak, { codec: "unknown", rate: 30 }]))
+			expect(sample).toEqual({});
+	});
+
 	it("does not infer video from an unrecognized codec with a plausible rate", () => {
 		const at = new Date(BASE);
 		fc.assert(

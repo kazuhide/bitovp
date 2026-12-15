@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	deriveLiveToVodStatus,
 	hasAisaLiveBinding,
+	historicalLiveChannelPlanSchema,
 	joinManifestPath,
 	type LiveToVodErrorCode,
 	type LiveToVodFamily,
@@ -9,7 +10,6 @@ import {
 	type LiveToVodParams,
 	type LiveToVodProviderIdentity,
 	type LiveToVodRecord,
-	liveChannelPlanSchema,
 	liveToVodFamilyPlan,
 	liveToVodFamilySupport,
 	liveToVodManifestsOf,
@@ -407,7 +407,7 @@ export function createLiveToVodAction(
 				);
 		};
 		await assertPublishable();
-		const plan = liveChannelPlanSchema.parse(row.plan);
+		const plan = historicalLiveChannelPlanSchema.parse(row.plan);
 		const outputKey = claimed.outputKey;
 		if (!outputKey) {
 			throw new ChannelStateError(

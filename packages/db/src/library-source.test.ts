@@ -78,9 +78,15 @@ function setup(overrides = {}) {
 	return { job, tx, prisma };
 }
 
-it("retains the HDR input roles even when job deletion runs before the capture sweep", async () => {
+it.each([
+	"VOD_HIGH_QUALITY",
+	"VOD_HIGH_SPEED",
+])("retains the %s job's HDR input roles even when deletion runs before the capture sweep", async (presetConfiguration) => {
 	const plan = {
 		...planFixture,
+		renditions: planFixture.renditions.map((row) =>
+			row.codec === "H264" ? { ...row, presetConfiguration } : row,
+		),
 		hdr10PlusStreams: [
 			{
 				key: "hdr",

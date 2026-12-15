@@ -3643,6 +3643,89 @@ describe("orchestrator processor", () => {
 		});
 
 		it.each([
+			["HLS", "Hls"],
+			["DASH", "Dash"],
+			["SMOOTH", "Smooth"],
+		] as const)("does not initiate %s delivery to a retained SFTP destination", async (kind, sdkKind) => {
+			for (const state of ["create", "new", "retry", "running", "other"]) {
+				const stepLog = midRunLog();
+				stepLog.unshift(
+					{
+						step: "output:old",
+						kind: "CREATE_OUTPUT_SFTP",
+						status: "DONE",
+						resourceId: "old-output",
+						payload: {},
+						refs: {},
+					},
+					{
+						step: "output:other",
+						kind: "CREATE_OUTPUT_S3",
+						status: "DONE",
+						resourceId: "other-output",
+						payload: {},
+						refs: {},
+					},
+				);
+				const start = stepLog.find((e) => e.kind === "START_ENCODING");
+				if (!start) throw new Error("Missing START");
+				start.status = "PENDING";
+				start.startedAt = "2026-06-10T00:00:00.000Z";
+				stepLog.push(
+					{
+						step: "manifest",
+						kind: `CREATE_MANIFEST_${kind}`,
+						status: state === "create" ? "PENDING" : "DONE",
+						resourceId: state === "create" ? undefined : "bm-manifest",
+						payload: { manifestName: "index.m3u8", outputPath: "video/" },
+						refs:
+							state === "other"
+								? { outputId: "output:other" }
+								: state === "retry"
+									? {
+											outputId: "output:other",
+											mirrorOutputIds: ["output:old"],
+										}
+									: { outputId: "output:old" },
+					},
+					{
+						step: "publish",
+						kind: `START_MANIFEST_${kind}`,
+						status: "PENDING",
+						startedAt: ["retry", "running"].includes(state)
+							? "2026-06-10T00:01:00.000Z"
+							: undefined,
+						payload: {},
+						refs: { manifestId: "manifest" },
+					},
+				);
+				const getStatus = vi.fn(async () => ({
+					status: state === "running" ? "FINISHED" : "CREATED",
+				}));
+				const h = setup(
+					{ stepLog, status: "RUNNING", bitmovinEncodingId: "bm-enc" },
+					{
+						getEncodingStatus: vi.fn(async () => ({ status: "FINISHED" })),
+						[`get${sdkKind}ManifestStatus`]: getStatus,
+					},
+				);
+				const result = h.processor({ encodingJobId: JOB_ID });
+				if (state === "running" || state === "other")
+					await expect(result).resolves.toMatchObject({ status: "FINISHED" });
+				else
+					await expect(result).rejects.toThrow(
+						/SFTP output is no longer supported/,
+					);
+				if (state === "running" || state === "retry")
+					expect(getStatus).toHaveBeenCalledWith("bm-manifest");
+				expect(h.sdk[`start${sdkKind}Manifest`]).toHaveBeenCalledTimes(
+					state === "other" ? 1 : 0,
+				);
+				expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+			}
+		});
+
+		it.each([
 			{ presetConfiguration: "VOD_VERYHIGH_SPEED" },
 			{ slices: 136 },
 		])("stops or monitors an existing VOD with historical video controls %j", async (controls) => {
@@ -6936,6 +7019,66 @@ describe("trusted staged File QC publication", () => {
 		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
 		expect(h.sdk.stopEncoding).not.toHaveBeenCalled();
 		expect(h.emitted.map(({ kind }) => kind)).toEqual(["JOB_CANCELED"]);
+	});
+
+	it.each([
+		{ presetConfiguration: "VOD_HIGH_SPEED" },
+		{ slices: 136 },
+	])("recovers only the matching, already started File QC run with historical video controls %j", async (controls) => {
+		const plan = structuredClone(publicationPlan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing publication video");
+		Object.assign(video, controls);
+		const stage = {
+			credentialId: publicationStagingCredential,
+			bucket: "private-stage",
+			objectKey: "bitovp-file-qc-staging/encoded.mp4",
+		};
+		expect(() => compileFileQcStagingOperations(plan, stage)).toThrow();
+		const fresh = publicationSetup({ plan });
+		await expect(fresh.run({ encodingJobId: JOB_ID })).rejects.toThrow();
+		expect(fresh.qualify).not.toHaveBeenCalled();
+		expect(fresh.sdk.startEncoding).not.toHaveBeenCalled();
+		for (const action of ["cancel", "monitor", "mismatch"]) {
+			const h = publicationSetup({
+				plan,
+				status: "RUNNING",
+				cancelRequested: action === "cancel",
+				bitmovinEncodingId: "bm-encoding",
+			});
+			// Use the retained operation shape that predates the SDK upgrade.
+			const entries = h.row.stepLog as StepLogEntry[];
+			for (const entry of entries) {
+				if (entry.kind === "AWAIT_ENCODING") continue;
+				entry.status = "DONE";
+				if (entry.kind === "CREATE_ENCODING") entry.resourceId = "bm-encoding";
+				if (entry.kind === "CREATE_CODEC_H264" && action !== "mismatch")
+					Object.assign(entry.payload, controls);
+			}
+			h.io.readStagedObject.mockResolvedValueOnce(null);
+			vi.mocked(h.sdk.getEncodingStatus)
+				.mockResolvedValueOnce({ status: "RUNNING" })
+				.mockResolvedValue({
+					status: action === "cancel" ? "CANCELED" : "FINISHED",
+				});
+			const result = h.run({ encodingJobId: JOB_ID });
+			if (action === "mismatch") {
+				await expect(result).rejects.toThrow("staging operations do not match");
+				expect(h.qualify).not.toHaveBeenCalled();
+			} else if (action === "cancel") {
+				await expect(result).resolves.toMatchObject({ status: "CANCELED" });
+				expect(h.sdk.stopEncoding).toHaveBeenCalledExactlyOnceWith(
+					"bm-encoding",
+				);
+			} else {
+				await expect(result).resolves.toMatchObject({
+					status: "FILE_QC_STAGING_PENDING",
+				});
+				expect(h.io.readStagedObject).toHaveBeenCalledOnce();
+			}
+			expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+			expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		}
 	});
 
 	it("uses the recorded provider encoding to stop staged work after losing the staging driver", async () => {

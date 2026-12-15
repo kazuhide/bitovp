@@ -1580,6 +1580,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const soleStep = soleEncodingStepId(entries);
 
 		for (const entry of entries) {
+			if (entry.kind === "CREATE_OUTPUT_SFTP")
+				outputKinds.set(entry.step, "SFTP");
 			if (entry.kind === "CREATE_OUTPUT_S3_ROLE_BASED") {
 				outputKinds.set(entry.step, "S3_ROLE_BASED");
 			}
@@ -1587,6 +1589,29 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				ids.set(entry.step, entry.resourceId);
 			}
 		}
+
+		// A resumed POST_ENCODING run can still write a manifest even after
+		// the encoder has finished. Check both its primary output and mirrors.
+		const retiredManifests = new Set(
+			entries
+				.filter(
+					({ kind, refs }) =>
+						kind.startsWith("CREATE_MANIFEST_") &&
+						[refs.outputId, refs.mirrorOutputIds]
+							.flat()
+							.some(
+								(ref) =>
+									typeof ref === "string" && outputKinds.get(ref) === "SFTP",
+							),
+				)
+				.map(({ step }) => step),
+		);
+		const retiredManifestStart = (entry: StepLogEntry) =>
+			entry.kind.startsWith("START_MANIFEST_") &&
+			typeof entry.refs.manifestId === "string" &&
+			retiredManifests.has(entry.refs.manifestId);
+		const retiredOutputMessage =
+			"SFTP output is no longer supported. Select a different output.";
 
 		// Cooperative cancel , re-read from the DB each loop so a
 		// crash+resume re-honors it idempotently. The row loaded above may be
@@ -1603,6 +1628,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			return fresh.cancelRequested === true;
 		};
 		const beforeOutputDispatch = async (attempted: boolean) => {
+			if (activeEntry && retiredManifestStart(activeEntry))
+				throw new Error(retiredOutputMessage);
 			if (activeEntry?.kind === "START_ENCODING" && retiredStartError)
 				throw new Error(retiredStartError);
 			await checkOutputs?.();
@@ -1816,7 +1843,11 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			),
 			resolveCredential,
 			beforeVodStart:
-				retiredStartError || checkOutputs || checkWatchSource || checkIntake
+				retiredStartError ||
+				retiredManifests.size ||
+				checkOutputs ||
+				checkWatchSource ||
+				checkIntake
 					? () => beforeOutputDispatch(false)
 					: undefined,
 			captureIngestInput: captureIngestInput
@@ -2203,8 +2234,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					entry.kind === "CREATE_ENCODING" &&
 					(entry.startedAt !== undefined || entry.finishedAt !== undefined);
 				const inspectStartOnResume =
-					wasRunning || (entry.kind === "START_ENCODING" && hasStartAttempt);
+					wasRunning ||
+					((entry.kind === "START_ENCODING" || retiredManifestStart(entry)) &&
+						hasStartAttempt);
 				try {
+					if (retiredManifests.has(entry.step))
+						throw new Error(retiredOutputMessage);
 					// A poll can span a credential change. Recheck at the next
 					// provisioning boundary, before reusing an output to
 					// create a post-encoding manifest or a deferred delivery.

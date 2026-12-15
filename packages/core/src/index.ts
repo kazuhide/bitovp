@@ -978,6 +978,7 @@ export {
 } from "./plan/encoding-supplements";
 export {
 	compileFileQcStagingOperations,
+	expectedFileQcStagingOperations,
 	type FileQcStagingTarget,
 } from "./plan/file-qc-staging";
 export { VOD_FIXTURES } from "./plan/fixtures";

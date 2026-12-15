@@ -2,7 +2,7 @@ import {
 	DEFAULT_VMAF_MODEL,
 	effectiveLivePlanForRun,
 	enumerateLiveCaptureTargets,
-	liveChannelPlanSchema,
+	historicalLiveChannelPlanSchema,
 	masterKeyFromEnv,
 	VMAF_SCORING_VERSION,
 	vmafModelNameSchema,
@@ -128,7 +128,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		// stores. Both sites now ask the same shared rule, which is the point:
 		// this rail exists to say what the worker will say, and it can only do
 		// that if it is the same sentence.
-		const parsedPlan = liveChannelPlanSchema.safeParse(channel.plan);
+		const parsedPlan = historicalLiveChannelPlanSchema.safeParse(channel.plan);
 		if (!parsedPlan.success) return unobservable();
 		if (parsedPlan.success) {
 			// EVERY target, not just the first (review of #190).

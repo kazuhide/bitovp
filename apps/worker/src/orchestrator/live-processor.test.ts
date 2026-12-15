@@ -1296,8 +1296,16 @@ describe("run-bound redundant RTMP ingest update", () => {
 			job,
 		};
 	}
-	it("sends only selected declared points after the durable send fence", async () => {
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("sends only selected declared points for %s after the durable send fence", async (presetConfiguration) => {
 		const t = harness();
+		const plan = liveChannelPlanSchema.parse(t.row.plan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
+		t.row.plan = plan;
 		expect(await t.rawProcess(t.job)).toMatchObject({ status: "RUNNING" });
 		expect(t.sdk.updateLiveRtmpIngestPoints).toHaveBeenCalledWith(
 			"bm-live-enc",
@@ -4967,11 +4975,14 @@ describe("live channel actions", () => {
 		});
 	});
 
-	it("feeder-start creates a session with the DERIVED rtmp target and hands it to the feeder queue (ledger #96)", async () => {
-		const rtmpPlan = structuredClone(basePlan) as unknown as {
-			liveInput: unknown;
-		};
-		rtmpPlan.liveInput = { key: "main", kind: "RTMP" };
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("feeder-start for %s derives the RTMP target and hands the session to the feeder queue (ledger #96)", async (presetConfiguration) => {
+		const rtmpPlan = structuredClone(basePlan);
+		const video = rtmpPlan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
 		const t = setup({
 			status: "RUNNING",
 			bitmovinAccountId: ACCOUNT_ID,
@@ -9066,8 +9077,16 @@ describe("live-to-VOD", () => {
 		warn.mockRestore();
 	});
 
-	it("dispatches the live-to-vod action through the queue processor", async () => {
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("dispatches the live-to-vod action through the queue processor for %s", async (presetConfiguration) => {
 		const t = stoppedChannel(finishedManifests());
+		const plan = liveChannelPlanSchema.parse(t.row.plan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = presetConfiguration;
+		t.row.plan = plan;
 		await expect(
 			t.process({
 				liveChannelId: CHANNEL_ID,
@@ -9082,6 +9101,9 @@ describe("live-to-VOD", () => {
 			action: "live-to-vod",
 			status: "VOD_MANIFESTS_GENERATED",
 		});
+		expect(t.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(t.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(t.sdk.startEncoding).not.toHaveBeenCalled();
 	});
 
 	it("refuses a queue delivery whose claimed new-format record normalized to invalid", async () => {

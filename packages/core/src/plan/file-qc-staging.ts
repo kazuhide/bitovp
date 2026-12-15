@@ -3,7 +3,11 @@ import { type CompiledOperation, compilePlan } from "./compiler";
 import { muxingStreamKeys } from "./muxing-streams";
 import { outputFilePath } from "./output-files";
 import { planHasPerTitle } from "./per-title-results";
-import { encodingPlanSchema } from "./schema";
+import {
+	type EncodingPlan,
+	encodingPlanSchema,
+	historicalEncodingPlanSchema,
+} from "./schema";
 import {
 	type PlanValidationOptions,
 	planHasErrors,
@@ -65,7 +69,32 @@ export function compileFileQcStagingOperations(
 	stagingTarget: FileQcStagingTarget,
 	validationOptions?: PlanValidationOptions,
 ): CompiledOperation[] {
-	const plan = encodingPlanSchema.parse(requestedPlan);
+	return compileStaging(
+		encodingPlanSchema.parse(requestedPlan),
+		stagingTarget,
+		validationOptions,
+	);
+}
+
+/** Reconstruct an admitted job's expected journal for exact comparison only.
+ * New staging requests must use compileFileQcStagingOperations. */
+export function expectedFileQcStagingOperations(
+	storedPlan: unknown,
+	stagingTarget: FileQcStagingTarget,
+	validationOptions?: PlanValidationOptions,
+): CompiledOperation[] {
+	return compileStaging(
+		historicalEncodingPlanSchema.parse(storedPlan),
+		stagingTarget,
+		validationOptions,
+	);
+}
+
+function compileStaging(
+	plan: EncodingPlan,
+	stagingTarget: FileQcStagingTarget,
+	validationOptions?: PlanValidationOptions,
+): CompiledOperation[] {
 	const staging = stagingTargetSchema.parse(stagingTarget);
 	const [input] = plan.inputs;
 	const [output] = plan.outputs;

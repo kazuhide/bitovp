@@ -4,6 +4,7 @@ import {
 	aisaLiveNeverStarted,
 	compileLiveRunStepLog,
 	deriveProviderLifecycle,
+	historicalLiveChannelPlanSchema,
 	isAisaManagedLivePlan,
 	isLiveRunStatus,
 	isRestartingExistingLiveRun,
@@ -1773,7 +1774,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 				const params = liveRtmpIngestParamsSchema.parse({
 					pointIndexes: action.pointIndexes,
 				});
-				const parsedPlan = liveChannelPlanSchema.safeParse(row.plan);
+				const parsedPlan = historicalLiveChannelPlanSchema.safeParse(row.plan);
 				if (!parsedPlan.success)
 					return jsonError(409, "Channel plan is unavailable");
 				let points: ReturnType<typeof selectRtmpIngestPoints>;

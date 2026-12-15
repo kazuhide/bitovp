@@ -1337,7 +1337,10 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 		);
 	});
 
-	it("updates a running channel's viewing URLs without touching the encoder plan, and rejects stale edits", async () => {
+	it.each([
+		"LIVE_STANDARD",
+		"LIVE_LOWER_LATENCY",
+	])("updates a running %s channel's viewing URLs without touching the encoder plan, and rejects stale edits", async (presetConfiguration) => {
 		const plan = JSON.parse(
 			readFileSync(
 				join(
@@ -1347,6 +1350,14 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 				"utf8",
 			),
 		);
+		plan.renditions[0].presetConfiguration = presetConfiguration;
+		const next =
+			presetConfiguration === "LIVE_STANDARD"
+				? {}
+				: {
+						hls: "https://view.example.com/updated.m3u8",
+						dash: "https://view.example.com/updated.mpd",
+					};
 		const originPlayback = { hls: "https://view.example.com/master.m3u8" };
 		const row = {
 			id: CHANNEL_ID,
@@ -1359,16 +1370,16 @@ describe("PATCH /api/live-channels/[id] — the cap against the program window",
 		lockedChannel.mockResolvedValue(row);
 		const edit = (previousOriginPlayback: Record<string, string>) =>
 			PATCH(
-				patchReq({ originPlayback: {}, previousOriginPlayback }),
+				patchReq({ originPlayback: next, previousOriginPlayback }),
 				ctx(CHANNEL_ID),
 			);
 		expect((await edit({})).status).toBe(409);
 		expect(update).not.toHaveBeenCalled();
-		update.mockResolvedValueOnce({ id: CHANNEL_ID, originPlayback: {} });
+		update.mockResolvedValueOnce({ id: CHANNEL_ID, originPlayback: next });
 		expect((await edit(originPlayback)).status).toBe(200);
 		expect(update).toHaveBeenCalledWith({
 			where: { id: CHANNEL_ID },
-			data: { originPlayback: {} },
+			data: { originPlayback: next },
 			select: { id: true, originPlayback: true },
 		});
 		expect(JSON.stringify(auditCreate.mock.calls)).not.toContain(

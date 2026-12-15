@@ -1734,7 +1734,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					"RTMP ingest update channel encoding does not match its admitted claim",
 				);
 			const points = selectRtmpIngestPoints(
-				liveChannelPlanSchema.parse(row.plan),
+				historicalLiveChannelPlanSchema.parse(row.plan),
 				params,
 			);
 			const digest = createHash("sha256")
@@ -2115,7 +2115,7 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 					return "SUPERSEDED";
 				}
 			}
-			const plan = liveChannelPlanSchema.parse(row.plan);
+			const plan = historicalLiveChannelPlanSchema.parse(row.plan);
 			//  PR2b (R5 consumer move): the CURRENT RUN owns the
 			// ingest coordinates — a restart provisions a fresh encoder with a
 			// new IP and (for GENERATE) a new key on a NEW run row. The channel

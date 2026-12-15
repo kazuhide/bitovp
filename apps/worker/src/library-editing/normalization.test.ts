@@ -209,7 +209,7 @@ describe("indexed SDR normalization admission", () => {
 		if (sar === "2:1") {
 			expect(args).toEqual(expect.arrayContaining(["-flags:v", "+unaligned"]));
 			expect(args).toContain(
-				"frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_side_data=rotation",
+				"frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_tags=:frame_side_data=rotation",
 			);
 		}
 	});

@@ -424,14 +424,14 @@ async function readNormalizationSource(
 	let videoIndex = paired?.times.ticks;
 	if (videoIndex === undefined) {
 		try {
-			// Project geometry only. Repeated SEI entries and multiline matrix
-			// payloads must not consume the index budget or add spurious rows.
+			// Exclude frame tags (e.g. stereo_mode=mono) and side-data payloads.
+			// They add unrelated CSV fields or rows and can exhaust the index budget.
 			const decoded = await read([
 				// Match the FFmpeg CLI when an SPS crops an unaligned left edge.
 				...(metadata.sampleAspectRatio ? ["-flags:v", "+unaligned"] : []),
 				...videoArgs,
 				metadata.sampleAspectRatio
-					? "frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_side_data=rotation"
+					? "frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_tags=:frame_side_data=rotation"
 					: "frame=best_effort_timestamp",
 				"-of",
 				"csv=p=0",

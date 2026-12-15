@@ -56,7 +56,6 @@ function postFieldInScope(sdkMethod: string, field: string): boolean {
 	if (
 		sdkMethod.startsWith("encoding.manifests.smooth.") ||
 		sdkMethod === "encoding.inputs.sftp.create" ||
-		sdkMethod === "encoding.outputs.sftp.create" ||
 		sdkMethod.startsWith("encoding.encodings.muxings.progressiveWebm.drm.") ||
 		(sdkMethod === "encoding.manifests.hls.media.subtitles.create" &&
 			field === "drmId") ||

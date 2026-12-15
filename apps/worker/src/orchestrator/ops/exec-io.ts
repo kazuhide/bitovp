@@ -270,24 +270,10 @@ export async function executeIoStep(
 			return { resourceId, request, response: { id: resourceId } };
 		}
 
-		case "CREATE_OUTPUT_SFTP": {
-			const cred = await ctx.resolveCredential(str(p.credentialId));
-			if (cred.provider !== "SFTP") {
-				throw new Error(
-					`step "${op.step}" needs an SFTP credential but got provider "${cred.provider}"`,
-				);
-			}
-			const resourceId = await ctx.sdk.createSftpOutput({
-				name: str(p.name),
-				host: str(cred.config.host),
-				port: num(cred.config.port, 22),
-				username: str(cred.config.username),
-				password: cred.secret.password ?? "",
-				transferVersion: optStr(cred.config.transferVersion),
-				maxConcurrentConnections: optNum(cred.config.maxConcurrentConnections),
-			});
-			return { resourceId, request, response: { id: resourceId } };
-		}
+		case "CREATE_OUTPUT_SFTP":
+			throw new Error(
+				"SFTP output is no longer supported. Select a different output.",
+			);
 
 		case "CREATE_INPUT_AKAMAI_NETSTORAGE":
 		case "CREATE_OUTPUT_AKAMAI_NETSTORAGE": {
@@ -297,14 +283,7 @@ export async function executeIoStep(
 			const cred = await ctx.resolveCredential(str(p.credentialId));
 			// `cred.config.host` reads a host off ANY provider's config, so an
 			// S3 credential picked by mistake would send its endpoint as a
-			// NetStorage host and fail somewhere unrecognisable. This comment
-			// used to add "the check the SFTP branch above does NOT do, and
-			// should" — that gap stayed open until audit AA972-CONTRACT-001
-			// found it (along with Azure in, S3/Azure out); SFTP guards itself
-			// now, and `no credential-backed IO op reaches the vendor with a
-			// mismatched credential` in executor.test.ts derives the population
-			// from OPERATION_KINDS so the next such branch cannot be added
-			// unclassified.
+			// NetStorage host and fail somewhere unrecognisable.
 			if (cred.provider !== "AKAMAI_NETSTORAGE") {
 				throw new Error(
 					`step "${op.step}" needs an AKAMAI_NETSTORAGE credential but got provider "${cred.provider}"`,
@@ -410,6 +389,9 @@ export async function executeIoStep(
 				publishingPoint: secret.publishingPoint,
 				...(typeof p.scte35Passthrough === "boolean"
 					? { scte35Passthrough: p.scte35Passthrough }
+					: {}),
+				...(typeof p.id3Passthrough === "boolean"
+					? { id3Passthrough: p.id3Passthrough }
 					: {}),
 			});
 			return { resourceId, request, response: { id: resourceId } };

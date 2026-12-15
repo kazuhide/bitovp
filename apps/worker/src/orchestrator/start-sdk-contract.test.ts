@@ -48,9 +48,11 @@ async function captureStart(
 	const livePath =
 		start.kind !== "START_LIVE_ENCODING"
 			? ""
-			: start.payload.encodingOption === "HD"
-				? "live/hd/"
-				: "live/";
+			: start.payload.encodingOption === "CHANNEL"
+				? "live/channel/"
+				: start.payload.encodingOption === "HD"
+					? "live/hd/"
+					: "live/";
 	const startPath = `/v1/encoding/encodings/${encodingId}/${livePath}start`;
 	vi.stubGlobal(
 		"fetch",
@@ -274,6 +276,35 @@ describe("compiled START through the installed SDK transport", () => {
 		}
 	});
 
+	it("reads the 24/7 channel start request by its encoding ID through the installed SDK", async () => {
+		const requests: string[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			requests.push(`${init.method} ${new URL(url).pathname}`);
+			return Response.json({
+				status: "SUCCESS",
+				data: {
+					result: {
+						manifestGenerator: "V2",
+						autoShutdownConfiguration: { streamTimeoutMinutes: 10 },
+					},
+				},
+			});
+		});
+		const sdk = createBitmovinSdkOps(
+			{ apiKey: "synthetic-only" },
+			async () => {},
+		);
+		expect(
+			await sdk.getLiveStartRequest("owned-encoding", "CHANNEL"),
+		).toMatchObject({
+			manifestGenerator: "V2",
+			autoShutdownConfiguration: { streamTimeoutMinutes: 10 },
+		});
+		expect(requests).toEqual([
+			"GET /v1/encoding/encodings/owned-encoding/live/channel/start",
+		]);
+	});
+
 	it("preserves Live manifest units, explicit null, zero and false through START", async () => {
 		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
 		plan.start.encodingOption = "CUSTOM";
@@ -333,6 +364,7 @@ describe("compiled START through the installed SDK transport", () => {
 	it.each([
 		"CUSTOM",
 		"HD",
+		"CHANNEL",
 	] as const)("serializes authored %s Live timeouts, signaling and cache controls", async (encodingOption) => {
 		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
 		plan.start.encodingOption = encodingOption;
@@ -436,6 +468,7 @@ describe("compiled START through the installed SDK transport", () => {
 				secret: poisEndpointCredentials,
 			};
 		});
+		expect(body).not.toHaveProperty("encodingOption");
 		expect(body).toMatchObject({
 			streamKey: plan.start.streamKey,
 			liveEncodingMode: "SINGLE_PASS",
@@ -485,9 +518,9 @@ describe("compiled START through the installed SDK transport", () => {
 		auditedOperationCases(
 			import.meta.url,
 			"worker-live-start",
-			["CUSTOM", "HD"] as const,
+			["CUSTOM", "HD", "CHANNEL"] as const,
 			(variant) => [
-				`POST /encoding/encodings/{encoding_id}/live/${variant === "HD" ? "hd/" : ""}start`,
+				`POST /encoding/encodings/{encoding_id}/live/${variant === "CHANNEL" ? "channel/" : variant === "HD" ? "hd/" : ""}start`,
 			],
 		),
 	)("keeps concurrent %s Live reupload controls independent", async (encodingOption) => {
@@ -502,11 +535,17 @@ describe("compiled START through the installed SDK transport", () => {
 					"synthetic-only",
 				);
 				const match =
-					/^\/v1\/encoding\/encodings\/(nulls|interval|default)\/live\/(hd\/)?start$/.exec(
+					/^\/v1\/encoding\/encodings\/(nulls|interval|default)\/live\/((?:hd|channel)\/)?start$/.exec(
 						url.pathname,
 					);
 				if (!match) throw new Error("Unexpected synthetic START target");
-				expect(Boolean(match[2])).toBe(encodingOption === "HD");
+				expect(match[2]).toBe(
+					encodingOption === "CHANNEL"
+						? "channel/"
+						: encodingOption === "HD"
+							? "hd/"
+							: undefined,
+				);
 				bodies.set(match[1] as string, JSON.parse(String(init?.body)));
 				await Promise.resolve();
 				return new Response(JSON.stringify({ data: { result: {} } }), {

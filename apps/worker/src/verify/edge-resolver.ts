@@ -904,7 +904,7 @@ export async function observeEdgeLeg(
 			const video = manifest.hlsAdditionalMedia?.find(
 				(media) =>
 					(media.type === "VIDEO" ||
-						media.resource?.container === "CHUNKED_TEXT") &&
+						(media.type === "SUBTITLES" && media.muxingKey)) &&
 					media.uri === id,
 			);
 			if (video) {

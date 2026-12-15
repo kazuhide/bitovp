@@ -242,6 +242,28 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs());
 
+it.each([
+	"CREATE_OUTPUT_SFTP",
+	"CREATE_CODEC_AC3",
+	"CREATE_CODEC_EAC3",
+] as const)("blocks queued %s before resolving any credential or creating resources", async (kind) => {
+	const stepLog = initStepLog(compilePlan(basePlan));
+	stepLog.push({
+		kind,
+		step: "retired",
+		payload: {},
+		refs: {},
+		status: "PENDING",
+	});
+	const h = setup({ stepLog, queueGeneration: 1 });
+	await expect(h.processor({ encodingJobId: JOB_ID }, JOB_ID)).rejects.toThrow(
+		/no longer supported/,
+	);
+	expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	expect(h.row.status).toBe("ERROR");
+});
+
 describe("ordinary VOD delivery ownership", () => {
 	const payload = { encodingJobId: JOB_ID };
 	it.each([

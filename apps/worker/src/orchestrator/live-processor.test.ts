@@ -1415,6 +1415,23 @@ describe("live channel provisioning", () => {
 		await h.process({ liveChannelId: CHANNEL_ID, action: "provision" });
 		expect(h.sdk.createAisaLiveAnalysis).toHaveBeenCalledOnce();
 	});
+	it("rejects historical SFTP delivery before creating a Live encoding", async () => {
+		const stepLog = initStepLog(compileLiveChannel(basePlan));
+		stepLog.push({
+			kind: "CREATE_OUTPUT_SFTP",
+			step: "retired",
+			payload: {},
+			refs: {},
+			status: "PENDING",
+		});
+		const h = setup({ stepLog });
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID, action: "provision" }),
+		).rejects.toThrow(/SFTP output is no longer supported/);
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+	});
+
 	it("two concurrent provisions build ONE encoding tree, not two", async () => {
 		/**
 		 * AKR-E57-003, RUNTIME-VERIFIED against the real API before this fix:
@@ -1830,6 +1847,53 @@ describe("live channel provisioning", () => {
 		expect(h.deps.emitEvent).not.toHaveBeenCalledWith(
 			expect.objectContaining({ kind: "CHANNEL_RUNNING" }),
 		);
+	});
+
+	it("uses the opted-in 24/7 service for both START and its redacted C7 snapshot", async () => {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		plan.start.encodingOption = "CHANNEL";
+		const h = setup(
+			{ plan, stepLog: initStepLog(compileLiveChannel(plan)) },
+			{
+				getLiveStartRequest: vi.fn(async () => ({
+					streamKey: "privateChannelKey",
+					manifestGenerator: "V2",
+				})),
+			},
+		);
+		await h.process({ liveChannelId: CHANNEL_ID });
+		expect(h.row.status).toBe("RUNNING");
+		expect(h.sdk.startLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			expect.objectContaining({ encodingOption: "CHANNEL" }),
+		);
+		expect(h.sdk.getLiveStartRequest).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			"CHANNEL",
+		);
+		const entry = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "AWAIT_LIVE_RUNNING",
+		);
+		expect(entry?.response).toMatchObject({
+			startRequest: { streamKey: REDACTED, manifestGenerator: "V2" },
+		});
+		expect(
+			JSON.stringify([h.row.stepLog, h.runRows[0]?.stepLog]),
+		).not.toContain("privateChannelKey");
+	});
+
+	it("refuses a queued 24/7 start without the matching plan opt-in", async () => {
+		const plan = structuredClone(basePlan);
+		plan.start.encodingOption = "CHANNEL";
+		const h = setup({ stepLog: initStepLog(compileLiveChannel(plan)) });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			"24/7",
+		);
+		expect(h.row.status).toBe("ERROR");
+		expect(h.row.error).toContain("24/7");
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
 	});
 
 	it("snapshots the C7 start request onto the await entry, redacted", async () => {

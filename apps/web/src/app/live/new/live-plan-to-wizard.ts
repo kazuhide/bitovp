@@ -401,6 +401,7 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		},
 		// Absent adMarkers ⇒ off, so a plain plan rebuilds with no adMarkers key.
 		scte35AdMarkers: plan.adMarkers?.scte35 === true,
+		nielsen: plan.nielsen,
 		...(adMarkerOptions ? { adMarkerOptions } : {}),
 		start: startState(plan.start, D),
 	};
@@ -571,6 +572,7 @@ function outputState(
 			credentialId: o.credentialId,
 			name: o.name,
 			scte35Passthrough: o.scte35Passthrough,
+			id3Passthrough: o.id3Passthrough,
 		};
 	if (o.kind === "AKAMAI_MSL") {
 		// . The identity rides the credential now, so this is the

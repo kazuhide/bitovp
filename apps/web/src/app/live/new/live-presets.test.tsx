@@ -132,12 +132,11 @@ describe("Live video preset selection", () => {
 					"VOD_QUALITY",
 					"VOD_STANDARD",
 					"VOD_SPEED",
-					"VOD_HIGH_SPEED",
 				].filter((value) => CODEC_OPTIONS.PresetConfiguration.includes(value)),
 			].sort(),
 		);
 		const vodGroup = within(select).getByRole("group", { name: /VOD/ });
-		expect(within(vodGroup).getAllByRole("option")).toHaveLength(5);
+		expect(within(vodGroup).getAllByRole("option")).toHaveLength(4);
 		fireEvent.change(select, { target: { value: "LIVE_LOW_LATENCY" } });
 		expect(select).toHaveValue("LIVE_LOW_LATENCY");
 		const restored: LiveWizardState = JSON.parse(JSON.stringify(latest));
@@ -179,6 +178,9 @@ describe("Live video preset selection", () => {
 	it.each([
 		["H264", "VOD_STANDARD"],
 		["H265", "VOD_STANDARD"],
+		["H264", "LIVE_LOWER_LATENCY"],
+		["H264", "LIVE_ULTRAHIGH_QUALITY"],
+		["H265", "VOD_HIGH_SPEED"],
 		["H264", "LIVE_ULTRALOW_LATENCY"],
 		["H265", "LIVE_ULTRALOW_LATENCY"],
 	] as const)("displays saved %s preset %s without substituting a valid choice", (codec, presetConfiguration) => {

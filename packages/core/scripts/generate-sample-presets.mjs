@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Generates src/plan/sample-presets.ts from the __fixtures__ *.plan.json
- * goldens — the 56 encoding examples scenarios become one-click wizard presets.
+ * goldens. Only supported scenarios become one-click wizard presets.
  *
  * The output is CHECKED IN (no build-time codegen): it embeds static JSON
  * imports of the fixtures plus hand-written title/description metadata from
@@ -72,11 +72,7 @@ function familyOf(name) {
 	if (name.startsWith("dash-template-and-timeline")) {
 		return "dash-timeline";
 	}
-	if (name.startsWith("dash-hls-sftp")) {
-		return "fixed-bitrate";
-	}
-	// . Grouped with fixed-bitrate for the same reason
-	// dash-hls-sftp is: the fixture exists to exercise a STORAGE kind, and its
+	// The fixture exists to exercise a storage kind, and its
 	// ladder is an ordinary fixed-bitrate one. The family names what the plan
 	// encodes, not where it writes.
 	if (name.startsWith("akamai-netstorage")) {
@@ -131,6 +127,8 @@ const names = readdirSync(fixturesDir)
 	.filter((file) => file.endsWith(".plan.json"))
 	.map((file) => file.replace(/\.plan\.json$/, ""))
 	.filter((name) => !SYNTHETIC_FIXTURES.has(name))
+	// SFTP outputs are historical fixtures only.
+	.filter((name) => !name.startsWith("dash-hls-sftp-output-"))
 	.sort();
 
 const familyIds = FAMILIES.map(([id]) => id);

@@ -51,6 +51,11 @@ type Item = {
 	width?: number;
 	height?: number;
 	frameRate?: number;
+	encodingMode?: string;
+	presetConfiguration?: string;
+	slices?: number;
+	accessUnitDelimiter?: boolean;
+	bPyramid?: boolean;
 	sampleRateHz?: number;
 };
 type Page = { offset: number; totalCount: number; items: Item[] };
@@ -529,6 +534,44 @@ function ResourceDetail({
 						<>
 							<dt>{t("encodingNative.frameRate")}</dt>
 							<dd>{item.frameRate} fps</dd>
+						</>
+					)}
+					{item.encodingMode && (
+						<>
+							<dt>{t("wizard.encodingMode")}</dt>
+							<dd>{item.encodingMode}</dd>
+						</>
+					)}
+					{item.presetConfiguration && (
+						<>
+							<dt>{t("wizard.presetConfiguration")}</dt>
+							<dd>{item.presetConfiguration}</dd>
+						</>
+					)}
+					{item.slices !== undefined && (
+						<>
+							<dt>{t("wizard.slices")}</dt>
+							<dd>{item.slices}</dd>
+						</>
+					)}
+					{item.accessUnitDelimiter !== undefined && (
+						<>
+							<dt>{t("encodingNative.accessUnitDelimiter")}</dt>
+							<dd>
+								{t(
+									item.accessUnitDelimiter
+										? "encodingNative.on"
+										: "encodingNative.off",
+								)}
+							</dd>
+						</>
+					)}
+					{item.bPyramid !== undefined && (
+						<>
+							<dt>{t("encodingNative.bPyramid")}</dt>
+							<dd>
+								{t(item.bPyramid ? "encodingNative.on" : "encodingNative.off")}
+							</dd>
 						</>
 					)}
 					{item.sampleRateHz !== undefined && (

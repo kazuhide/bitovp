@@ -39,12 +39,14 @@ import {
 	ScheduledInsertableContent,
 	Scte35Cue,
 	StartLiveChannelEncodingRequest,
+	StartLiveChannelRequest,
 	StartLiveEncodingRequest,
 	UpdateEncodingRtmpIngestPointRequest,
 } from "@bitmovin/api-sdk";
 import {
 	liveAutoShutdownFingerprint,
 	liveAutoShutdownUpdateParamsSchema,
+	liveUploadOutliers,
 } from "@bitovp/core";
 import type { LiveHeartbeatSample, SdkOps } from "../sdk-ops";
 import { startWithRetry1004 } from "../start-1004-retry";
@@ -200,19 +202,28 @@ export function createLiveOps(
 				requestParams.dashManifests = dashManifests;
 			}
 			const live = api.encoding.encodings.live;
+			const channel = encodingOption === "CHANNEL";
 			const start = (request: StartLiveEncodingRequest) =>
 				runLiveStart(encodingId, p.reuploadSettings, () =>
-					encodingOption === "HD"
-						? live.hd.start(encodingId, request)
-						: live.start(encodingId, request),
+					channel
+						? live.channel.start(encodingId, request)
+						: encodingOption === "HD"
+							? live.hd.start(encodingId, request)
+							: live.start(encodingId, request),
 				);
-			const Request =
-				encodingOption === "HD"
+			const Request = channel
+				? StartLiveChannelRequest
+				: encodingOption === "HD"
 					? StartLiveChannelEncodingRequest
 					: StartLiveEncodingRequest;
+			const service = channel
+				? "channel/"
+				: encodingOption === "HD"
+					? "hd/"
+					: "";
 			return audited(
 				"POST",
-				`/encoding/encodings/${encodingId}/live/${encodingOption === "HD" ? "hd/" : ""}start`,
+				`/encoding/encodings/${encodingId}/live/${service}start`,
 				// streamKey rides the snapshot; redactSecrets masks it at
 				// persistence (the ledgered structural exception). The POIS
 				// basic-auth pair does NOT: it is replaced by presence flags
@@ -426,6 +437,9 @@ export function createLiveOps(
 								.status(encodingId)
 								.then((task) => ({ status: String(task.status) })),
 						options.startControl,
+						channel
+							? { requireCreatedBeforeRetry: true, service: "24/7 channel" }
+							: undefined,
 					),
 				(done: { retries: number; reconciledFrom?: string }) => ({
 					started: true,
@@ -527,24 +541,39 @@ export function createLiveOps(
 			};
 		},
 
-		getLiveStartRequest: async (encodingId) => {
+		getLiveStartRequest: async (encodingId, option) => {
 			// C7 snapshot source — plain JSON (model instances/Dates don't
 			// belong in Json columns). Persisting callers MUST redactSecrets.
+			const live = api.encoding.encodings.live;
 			const startRequest =
-				await api.encoding.encodings.live.getStartRequest(encodingId);
+				option === "CHANNEL"
+					? await live.channel.getStartRequest(encodingId)
+					: option === "HD"
+						? await live.hd.getStartRequest(encodingId)
+						: await live.getStartRequest(encodingId);
 			return JSON.parse(JSON.stringify(startRequest)) as unknown;
 		},
 
 		getLiveHeartbeat: async (encodingId) => {
 			const heartbeat =
 				await api.encoding.encodings.live.heartbeat.get(encodingId);
-			return JSON.parse(JSON.stringify(heartbeat)) as LiveHeartbeatSample;
+			const sample = JSON.parse(
+				JSON.stringify(heartbeat),
+			) as LiveHeartbeatSample;
+			const segments = sample.output?.segments;
+			if (segments?.uploadOutliers)
+				segments.uploadOutliers = liveUploadOutliers(sample);
+			return sample;
 		},
 
 		resetLiveManifestTimeshift: (encodingId, p) => {
 			const request = new ResetLiveManifestTimeShift({
 				residualPeriodInSeconds: p.residualPeriodInSeconds,
 				offsetInSeconds: p.offsetInSeconds,
+				cutoffDateTime: p.cutoffDateTime
+					? new Date(p.cutoffDateTime)
+					: undefined,
+				resetMediaSequence: p.resetMediaSequence,
 				manifestIds: p.manifestIds,
 				shiftProgressiveMuxingStartPosition:
 					p.shiftProgressiveMuxingStartPosition,

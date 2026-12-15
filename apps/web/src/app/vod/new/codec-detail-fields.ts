@@ -59,6 +59,16 @@ export const CODEC_DETAIL_FIELDS: Record<DetailCodec, OptionFieldSpec[]> = {
 	],
 	H265: [
 		{
+			key: "accessUnitDelimiter",
+			control: "bool",
+			help: "Insert an access unit delimiter (AUD) before each access unit.",
+		},
+		{
+			key: "bPyramid",
+			control: "bool",
+			help: "Allow B-frames to serve as reference frames.",
+		},
+		{
 			key: "adaptiveQuantizationMotion",
 			control: "bool",
 		},

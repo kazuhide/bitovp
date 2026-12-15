@@ -25,6 +25,7 @@ const families: Partial<Record<OperationKind, ResourceFamily>> = {
 	...configurations,
 	...encodings,
 	CREATE_KANTAR_WATERMARK: encodingSupplements.KANTAR,
+	CREATE_NIELSEN_WATERMARK: encodingSupplements.NIELSEN,
 	CREATE_NEXGUARD_FILE_MARKER: encodingSupplements.NEXGUARD,
 	...filters,
 	...heAac,

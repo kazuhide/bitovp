@@ -444,6 +444,7 @@ export {
 	RECOMMENDED_MAX_TIMESHIFT_SEC,
 	recommendedMaxTimeshiftSec,
 } from "./live/dvr";
+export { liveEncoderSupports2295 } from "./live/encoder-version";
 export type {
 	LiveEncodingOptionReason,
 	LiveEncodingOptionReasonCode,
@@ -799,6 +800,10 @@ export {
 	SCHEDULE_LEAD_MARGIN_SECONDS,
 	startupProfile,
 } from "./live/startup";
+export {
+	type LiveUploadOutlier,
+	liveUploadOutliers,
+} from "./live/upload-outliers";
 export {
 	LIVE_AUDIO_CODECS,
 	LIVE_VIDEO_CODECS,
@@ -1246,6 +1251,7 @@ export {
 	LIBVMAF_BUILTIN_MODELS,
 	moqDraftVersionSchema,
 	moqTrackNamespaceSchema,
+	nielsenWatermarkingSchema,
 	OPUS_CHANNEL_LAYOUTS,
 	opusRenditionSchema,
 	PER_TITLE_MIN_BITRATE,
@@ -1290,6 +1296,7 @@ export {
 	OPERATION_KINDS,
 	RUNTIME_RECORD_KINDS,
 	reseedFailedSteps,
+	retiredProvisioningError,
 	soleEncodingStepId,
 	stepLogEntrySchema,
 	stepLogSchema,
@@ -1465,6 +1472,7 @@ export {
 	scheduledStopScheduleId,
 	slateNormalizeJobSchema,
 	storageInspectJobSchema,
+	supportsLiveResetOptions,
 	verifiedWebhookJobSchema,
 	vmafJobSchema,
 	vodInputPreviewJobSchema,

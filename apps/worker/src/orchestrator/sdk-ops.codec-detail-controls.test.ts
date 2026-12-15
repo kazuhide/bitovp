@@ -48,6 +48,38 @@ it.each([
 	});
 	expect(body).not.toHaveProperty("displayAspectRatio");
 });
+it.each([
+	["H264", { slices: 136 }],
+	["H264", { presetConfiguration: "LIVE_VERYHIGH_QUALITY" }],
+	["H265", { presetConfiguration: "VOD_SUPERHIGH_SPEED" }],
+	["AV1", { crf: 0, encodingMode: "TWO_PASS" }],
+	["AV1", { crf: 30, encodingMode: "THREE_PASS" }],
+] as const)("rejects stale %s settings %j before contacting the API", async (codec, fields) => {
+	const fetch = vi.fn();
+	vi.stubGlobal("fetch", fetch);
+	const sdk = createBitmovinSdkOps(
+		{ apiKey: "test-only", tenantOrgId: null, bitmovinAccountId: "account" },
+		async () => {},
+	);
+	await expect(
+		executeStep(
+			{
+				step: "codec:invalid",
+				kind: `CREATE_CODEC_${codec}`,
+				refs: {},
+				payload: { height: 360, bitrate: 600000, ...fields },
+			},
+			{
+				sdk,
+				ids: new Map(),
+				resolveCredential: vi.fn(),
+				poll: { intervalMs: 1, timeoutMs: 50, sleep: async () => {} },
+			},
+		),
+	).rejects.toThrow();
+	expect(fetch).not.toHaveBeenCalled();
+});
+
 const cases = [
 	[
 		"H264",
@@ -55,6 +87,7 @@ const cases = [
 			autoLevelSetup: "DISABLED",
 			bAdaptiveStrategy: "FULL",
 			bPyramid: "NORMAL",
+			slices: 135,
 			cea608708SubtitleConfig: {
 				passthroughActivated: true,
 				passthroughMode: "VIDEO_CAPTION_STREAM",
@@ -78,6 +111,7 @@ const cases = [
 			autoLevelSetup: "DISABLED",
 			bAdaptiveStrategy: "FULL",
 			bPyramid: "NORMAL",
+			slices: 135,
 			cea608708SubtitleConfig: {
 				passthroughActivated: true,
 				passthroughMode: "VIDEO_CAPTION_STREAM",
@@ -101,6 +135,8 @@ const cases = [
 	[
 		"H265",
 		{
+			accessUnitDelimiter: true,
+			bPyramid: false,
 			adaptiveQuantizationMotion: false,
 			allowedRADLBeforeIDR: 0,
 			analyzeSourceFramePixels: false,
@@ -164,6 +200,8 @@ const cases = [
 			wavefrontParallelProcessing: false,
 		},
 		{
+			accessUnitDelimiter: true,
+			bPyramid: false,
 			adaptiveQuantizationMotion: false,
 			allowedRADLBeforeIDR: 0,
 			analyzeSourceFramePixels: false,
@@ -291,6 +329,8 @@ const cases = [
 	[
 		"AV1",
 		{
+			encodingMode: "SINGLE_PASS",
+			bitrate: 600000,
 			displayAspectRatio: {
 				numerator: 16,
 				denominator: 9,
@@ -298,6 +338,8 @@ const cases = [
 			pixelFormat: "YUV444P12BE",
 		},
 		{
+			encodingMode: "SINGLE_PASS",
+			bitrate: 600000,
 			displayAspectRatio: {
 				numerator: 16,
 				denominator: 9,
@@ -341,8 +383,6 @@ it.each(
 
 it.each([
 	"AAC",
-	"AC3",
-	"EAC3",
 ] as const)("sends %s cutoffFrequency to its own audio API", async (codec) => {
 	for (const cutoffFrequency of [0, 16000]) {
 		const fetch = vi.fn(

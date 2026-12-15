@@ -24,6 +24,7 @@ import { z } from "zod";
 import { CustomLiveNotice } from "@/app/live/custom-live-notice";
 import { OriginPlaybackFields } from "@/app/live/origin-playback-fields";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
+import { NielsenWatermarking } from "@/app/vod/new/nielsen-watermarking";
 import {
 	buildSubmissionPlan,
 	importedAccountId,
@@ -745,6 +746,7 @@ export function LiveWizard({
 					...prev.output,
 					credentialId: id,
 					kind,
+					...(kind !== "LIVE_MEDIA_INGEST" && { id3Passthrough: undefined }),
 					...(kind === "AKAMAI_MSL"
 						? {}
 						: { mslStreamFormat: undefined, mslVersion: undefined }),
@@ -1543,25 +1545,46 @@ export function LiveWizard({
 								</>
 							) : null}
 							{state.output.kind === "LIVE_MEDIA_INGEST" ? (
-								<Field
-									label={t("fields.lmiScte35Passthrough")}
-									htmlFor="lw-lmi-scte35"
-									tooltip={t("fields.lmiScte35Help")}
-								>
-									<input
-										id="lw-lmi-scte35"
-										type="checkbox"
-										checked={state.output.scte35Passthrough ?? false}
-										onChange={(e) =>
-											patch({
-												output: {
-													...state.output,
-													scte35Passthrough: e.target.checked,
-												},
-											})
-										}
-									/>
-								</Field>
+								<>
+									<Field
+										label={t("fields.lmiScte35Passthrough")}
+										htmlFor="lw-lmi-scte35"
+										tooltip={t("fields.lmiScte35Help")}
+									>
+										<input
+											id="lw-lmi-scte35"
+											type="checkbox"
+											checked={state.output.scte35Passthrough ?? false}
+											onChange={(e) =>
+												patch({
+													output: {
+														...state.output,
+														scte35Passthrough: e.target.checked,
+													},
+												})
+											}
+										/>
+									</Field>
+									<Field
+										label={t("fields.lmiId3Passthrough")}
+										htmlFor="lw-lmi-id3"
+										help={t("fields.lmiId3Help")}
+									>
+										<input
+											id="lw-lmi-id3"
+											type="checkbox"
+											checked={state.output.id3Passthrough ?? false}
+											onChange={(e) =>
+												patch({
+													output: {
+														...state.output,
+														id3Passthrough: e.target.checked,
+													},
+												})
+											}
+										/>
+									</Field>
+								</>
 							) : null}
 							{state.output.kind === "AKAMAI_MSL" ? (
 								<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
@@ -1891,6 +1914,12 @@ export function LiveWizard({
 										? scheduleVerdict.schedule.programEndAt
 										: null
 								}
+							/>
+							<NielsenWatermarking
+								live
+								value={state.nielsen}
+								hasAudio={state.audios.length > 0}
+								onChange={(nielsen) => patch({ nielsen })}
 							/>
 							<Collapsible
 								summary={t("encodingCustomData.titleCount", {

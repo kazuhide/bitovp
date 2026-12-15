@@ -2504,6 +2504,7 @@ export function planToWizardState(
 		cloudRegion: asString(bitmovin.cloudRegion) ?? "AUTO",
 		encoderVersion: asString(bitmovin.encoderVersion) ?? "STABLE",
 		customData: encodingCustomDataSchema.safeParse(bitmovin.customData).data,
+		nielsen: encodingPlanSchema.shape.nielsen.safeParse(raw.nielsen).data,
 		decodingErrorMode:
 			encodingPlanSchema.shape.bitmovin.shape.decodingErrorMode.safeParse(
 				bitmovin.decodingErrorMode,

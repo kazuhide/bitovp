@@ -293,16 +293,16 @@ The container is MP4, MPEG-TS (`.ts`), QuickTime (`.mov`), or WebM (`.webm`). Ea
 
 | Container | Video codec | Audio codec |
 |---|---|---|
-| MP4 | H264, H265, AV1 | AAC, AC3, EAC3, OPUS, DOLBY_ATMOS, DDPLUS, DD |
-| MPEG-TS | H264, H265 | AAC, AC3, EAC3, DDPLUS, DD |
-| QuickTime | H264, H265 | AAC, AC3, DD |
+| MP4 | H264, H265, AV1 | AAC, OPUS, DOLBY_ATMOS, DDPLUS, DD |
+| MPEG-TS | H264, H265 | AAC, DDPLUS, DD |
+| QuickTime | H264, H265 | AAC, DD |
 | WebM | VP9, AV1 | OPUS |
 
 HEVCv2 is offered beside H265 to an account that may use it. It has to be the codec of every file, with "BCF override" left on in "Basics", and each file needs a height and a bitrate. A file changed from H.265 to HEVCv2 keeps the H.265 settings HEVCv2 also has and drops the others, such as a CRF. A file changed from HEVCv2 to another codec, or turned into H.265 because another account was selected, drops the settings only HEVCv2 has. When you change the container, the file keeps a codec that the new container holds and that Bitmovin lists for it. Otherwise it moves to the first codec of the new container: a file changed from MP4 to WebM becomes VP9 with Opus, and changed back it becomes H.264 with AAC. Files in more than one video codec, such as an MP4 in H.264 beside a WebM in VP9, need the same "Encoding mode" on every file, and one other than "(default)", because a job runs in one mode. The fields report it, and the job cannot start until the modes match.
 
-Each file has its own audio. With "Include audio" selected, set the audio codec, channel layout, bitrate, sample rate, and, when the job has more than one source, the audio source. AAC, AC3 and EAC3 also have a cutoff frequency, and Dolby Atmos has loudness control. Without "Include audio", the file is written with no audio track. Files with the same audio settings share one audio track, which is encoded once. Dolby Atmos is encoded from a Dolby Atmos stream: add one in "Sources" and select it as the file's audio source. No other codec can read that stream, so a track changed from Dolby Atmos to another codec goes back to the input's own audio. A Dolby Vision stream can be read by H.264, H.265 or AV1 video only. When a file reads a stream it cannot be made from, the "Video source" or "Audio source" field reports it, and the job cannot start until another source is chosen.
+Each file has its own audio. With "Include audio" selected, set the audio codec, channel layout, bitrate, sample rate, and, when the job has more than one source, the audio source. AAC also has a cutoff frequency, and Dolby Atmos has loudness control. Without "Include audio", the file is written with no audio track. Files with the same audio settings share one audio track, which is encoded once. Dolby Atmos is encoded from a Dolby Atmos stream: add one in "Sources" and select it as the file's audio source. No other codec can read that stream, so a track changed from Dolby Atmos to another codec goes back to the input's own audio. A Dolby Vision stream can be read by H.264, H.265 or AV1 video only. When a file reads a stream it cannot be made from, the "Video source" or "Audio source" field reports it, and the job cannot start until another source is chosen.
 
-The screen notes four cases in which the job starts but may be refused by Bitmovin, so check the first file. QuickTime and WebM have not been verified on a real encode. No Bitmovin document that was read for this lists OPUS in MP4, EAC3 in MPEG-TS, or AC3 in QuickTime, although each container's format defines the codec; the same holds for Dolby Vision in MPEG-TS and QuickTime, which Bitmovin names for MP4. Bitmovin's release notes say that a WebM file with AV1 video takes no other stream, so write such a file without audio, or use MP4, to be sure. Bitmovin's rules name only AAC and Dolby Atmos audio beside Dolby Vision video in one file, so another audio codec in such a file is noted as well.
+The screen notes four cases in which the job starts but may be refused by Bitmovin, so check the first file. QuickTime and WebM have not been verified on a real encode. No Bitmovin document that was read for this lists OPUS in MP4, although each container's format defines the codec; the same holds for Dolby Vision in MPEG-TS and QuickTime, which Bitmovin names for MP4. Bitmovin's release notes say that a WebM file with AV1 video takes no other stream, so write such a file without audio, or use MP4, to be sure. Bitmovin's rules name only AAC and Dolby Atmos audio beside Dolby Vision video in one file, so another audio codec in such a file is noted as well.
 
 AV1 with Dolby Vision can be written as fMP4 only, which no file of this screen is. The "Codec" field reports it, and the job cannot start until another dynamic range is chosen in the AV1 options.
 
@@ -417,7 +417,11 @@ With H.264 VOD_STANDARD, selecting HIGH can still produce a Main-profile bitstre
 
 For audio, choose a suitable codec such as AAC, Opus, Dolby Digital, Dolby Digital Plus, or Dolby Atmos. In addition to bitrate, sample rate, and channel layout, supported codecs provide loudness measurement methods and dialogue detection. "Audio channel mix" defines the mapping and gain from input channels to output channels.
 
-AAC, AC3 and EAC3 provide an optional cutoff frequency in Hz: the highest audio frequency passed by the encoder. Blank uses the API default. The cutoff cannot exceed half the sample rate. AC3/EAC3 use their own configuration endpoints; they are distinct choices from Dolby Digital/Dolby Digital Plus, whose API models do not expose this setting. For VOD, native AC3/EAC3 can use fMP4 or progressive MP4; AC3 also supports unencrypted TS. AC3/EAC3 audio in encrypted TS is rejected before submission. Live retains AAC and the existing Dolby Digital choices; cutoff is available for Live AAC.
+AAC accepts an optional cutoff frequency up to half the sample rate. Blank uses the API default. For older AC3 or EAC3 configurations, explicitly choose Dolby Digital or Dolby Digital Plus and check the new settings. Their APIs omit the cutoff field.
+
+AV1 accepts a bitrate with SINGLE_PASS. H.264 supports up to 135 slices. HEVC provides controls for access unit delimiters and B-frame references. Replace retired presets and FTP or SFTP outputs before launching an older plan. See the [VOD guide](VOD.md#advanced-video-audio-and-subtitles) for the retired values.
+
+For Nielsen PCM-to-ID3, supply a distributor ID and include an audio track that the encoder decodes. Audio passthrough alone cannot supply decoded audio.
 
 Open **Input conditions** on a rendition to select an input attribute, comparison and value. Use **Require another condition (AND)** to require both rules, or **Allow an alternative (OR)** to accept either. For example, require an input height of at least 1080 pixels before creating a 1080p output. For stream IDs you can enter a decimal value or a hexadecimal PID such as `0x101`. VOD supports duration in seconds and audio/video bitrate in bps.
 
@@ -806,7 +810,9 @@ Figure 7-1. Live ladder settings in the demo. The screen uses sample settings.
 
 For a transport stream delivered over SRT, Zixi or HLS, open **Ladder → DVB subtitles**. Add one row for each bitmap subtitle track. Enter its zero-based position in the input, its language tag and the display name viewers should see. Choose **Segmented WebVTT** for clear HLS or DASH, or **WebVTT in fMP4** for clear DASH. Encrypted manifests exclude these unencrypted subtitles. The encoder applies OCR to the incoming pictures. The Live wizard writes each track to its own subtitle folder under the channel’s storage output. Saving a Live template or restoring a browser draft retains the tracks. Actual text accuracy depends on the incoming pictures. The Live HD assessment uses the existing input and ladder rules. Fixed-price eligibility for DVB OCR has not been separately verified. [Bitmovin Encoder 2.51.0 release notes](https://developer.bitmovin.com/encoding/docs/encoder-2500-2990)
 
-bitovp selects Live HD automatically when the configured channel meets its limits. For Custom Live, the creation screen shows the reasons, including any rendition that inherits its frame rate from the input. In addition to this assessment, check the account's eligibility and the provider's acceptance. As with VOD, copying settings or loading a plan does not start a new broadcast. Use JSON editing for settings that cannot be represented in the form. After restoring a draft, also check the settings excluded from draft storage.
+For DVB TTML with Encoder 2.295.0 or later, choose CMAF or fMP4 for clear DASH or HLS. Segmented TTML text is available for DASH. Conversion to IMSC discards styling. For Live Media Ingest, ID3 passthrough moves generated Nielsen tags from all audio segments to the timed metadata track.
+
+Choose 24/7 Live explicitly after checking charges and account limits. A running channel counts towards both channel and live encoding limits. By default, bitovp selects Live HD automatically when the configured channel meets its limits. For Custom Live, the creation screen shows the reasons, including any rendition that inherits its frame rate from the input. In addition to this assessment, check the account's eligibility and the provider's acceptance. As with VOD, copying settings or loading a plan does not start a new broadcast. Use JSON editing for settings that cannot be represented in the form. After restoring a draft, also check the settings excluded from draft storage.
 
 ### Input protocols and connection direction
 
@@ -928,7 +934,7 @@ The detail page groups information into operations, program, input, output, diag
 
 ### DVR, DNS, and diagnostics
 
-“DVR / timeshift” shows the window and element count for each manifest. A reset while running takes the window to retain and the start-position offset in seconds. If no manifests are selected, the reset applies to all of them. Before resetting, check that it will not remove a viewing window you still need.
+“DVR / timeshift” shows the window and element count for each manifest. To reset a running channel, choose one of retained duration, offset from event start, or UTC cut time. Encoder 2.295.0 or later can remove segments starting at or before the UTC time. A future time cuts to the live edge. On that version you can also restart HLS numbering at zero before playback. Doing this mid-playback may stall players. Expand **Slow uploads** in the heartbeat history to compare paths and start times for the same segment across outputs. If no manifests are selected, the reset applies to all of them. Before resetting, check that it will not remove a viewing window you still need.
 
 The DNS section lets you view and copy hostnames pointing to the running channel's encoder. Create and delete mappings in the account-level Live settings. These hostnames serve a different purpose from public playback URLs.
 
@@ -1004,7 +1010,7 @@ Under “Insert SCTE-35 cue”, specify a duration in seconds and select the tar
 
 A mirror does not create an independent ladder. Choose a different storage credential or bucket from the primary output to avoid duplicate writes. Also check the mirror's permissions and delivery paths.
 
-After enabling a storage mirror in “Output”, use “Add storage mirror” to add more. Each mirror has its own credential and bucket or container. The editor supports S3, compatible S3 storage, Azure and Google Cloud Storage; it does not add MSL or SFTP mirror authoring. If an archive or manifest references a mirror, change that destination before removing the mirror.
+After enabling a storage mirror in “Output”, use “Add storage mirror” to add more. Each mirror has its own credential and bucket or container. The editor supports S3, compatible S3 storage, Azure and Google Cloud Storage. MSL mirrors require JSON. FTP and SFTP destinations are no longer available. If an archive or manifest references a mirror, change that destination before removing the mirror.
 
 In “Manifests”, use “Add HLS manifest” or “Add DASH manifest” for additional manifests. Each has independent settings and an output folder. New entries start in separate folders so HLS media playlists do not overwrite one another. Review the path and access setting before saving. Copying and reopening a supported plan retains all entries; manifests still use the channel's shared ladder rather than selecting different renditions for each output.
 
@@ -1247,16 +1253,16 @@ Search covers scene titles, keywords, summaries, and shot descriptions. The rele
 
 ### Credential types and storage browsing
 
-Credentials contain the information used to connect to external services. You can register 20 credential types, but only 7 support bucket and object browsing in the storage screen.
+Credentials contain the information used to connect to external services. You can register 19 credential types, but only 7 support bucket and object browsing in the storage screen.
 
 | Category | Available credential types |
 |---|---|
-| Storage and ingest: 12 types | AWS S3, AWS S3 (role-based), Akamai Object Storage, OCI Object Storage, Generic S3, Google Cloud Storage (HMAC keys), Google Cloud Storage (service account), Azure Blob Storage, SFTP (encoding output), Akamai NetStorage, Akamai MSL (live delivery), Live Media Ingest |
+| Storage and ingest: 11 types | AWS S3, AWS S3 (role-based), Akamai Object Storage, OCI Object Storage, Generic S3, Google Cloud Storage (HMAC keys), Google Cloud Storage (service account), Azure Blob Storage, Akamai NetStorage, Akamai MSL (live delivery), Live Media Ingest |
 | DRM and watermarking: 3 types | DRM content key (CENC/FairPlay), SPEKE key provider, Nagra NexGuard license |
 | Live connections: 2 types | SRT passphrase (live ingest), Zixi credentials (live ingest) |
 | External integrations: 3 types | POIS endpoint (ESAM basic auth), Kantar audio watermarking, Notification webhook (Slack/generic) |
 
-The 7 types that support browsing are key-based AWS S3, Akamai Object Storage, OCI Object Storage, Generic S3, Google Cloud Storage using HMAC keys, Google Cloud Storage (service account), and Azure Blob Storage. AWS S3 (role-based), SFTP, and NetStorage are not included. Some types without browsing support can still be used for encoding inputs or outputs. Enter the path directly in the corresponding field. See "Registering and updating connections" in Chapter 15 for credential creation and secret handling.
+The 7 types that support browsing are key-based AWS S3, Akamai Object Storage, OCI Object Storage, Generic S3, Google Cloud Storage using HMAC keys, Google Cloud Storage (service account), and Azure Blob Storage. AWS S3 (role-based) and NetStorage are not included. Some types without browsing support can still be used for encoding inputs or outputs. Enter the path directly in the corresponding field. See "Registering and updating connections" in Chapter 15 for credential creation and secret handling.
 
 ### Selecting input files and output destinations
 

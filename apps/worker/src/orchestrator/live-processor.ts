@@ -54,6 +54,7 @@ import {
 	readLiveAutoShutdownUpdate,
 	redactSecrets,
 	restoreLiveProvisionEvidence,
+	retiredProvisioningError,
 	type SlateSource,
 	type StepLogEntry,
 	scheduledStopJobId,
@@ -61,6 +62,7 @@ import {
 	selectRtmpIngestPoints,
 	slateConversionDestination,
 	stepLogSchema,
+	supportsLiveResetOptions,
 	vodOutputKinds,
 } from "@bitovp/core";
 import type {
@@ -1863,6 +1865,11 @@ export function createLiveChannelActions(deps: LiveChannelDeps) {
 			if (row.status !== "RUNNING") {
 				throw new ChannelStateError(
 					`Timeshift can only be reset on a RUNNING channel (status ${row.status})`,
+				);
+			}
+			if (!supportsLiveResetOptions(row.plan, params)) {
+				throw new ChannelStateError(
+					"UTC cuts and HLS sequence resets require encoder 2.295.0 or later.",
 				);
 			}
 			await assertProviderEffectAllowed(liveChannelId, "Timeshift reset");
@@ -4690,6 +4697,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		let cancelRecovery = false;
 		let activeEntry: StepLogEntry | undefined;
 		let isVerificationRun = false;
+		let isChannelStart = false;
 		let fallbackError: string | undefined;
 		let outputKinds: ReturnType<typeof vodOutputKinds>;
 		try {
@@ -4699,6 +4707,23 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			taskHistory = projectMoqTaskHistory(parsedEntries, row.error);
 			entries = taskHistory.moq ? taskHistory.stepLog : parsedEntries;
 			resetOwner.entries = entries;
+			const starts = entries.filter(
+				(entry) => entry.kind === "START_LIVE_ENCODING",
+			);
+			isChannelStart = starts.some(
+				(entry) => entry.payload.encodingOption === "CHANNEL",
+			);
+			// Keep the explicit paid channel opt-in bound to the persisted START.
+			if (
+				!cancelling &&
+				(isChannelStart !== (plan.start.encodingOption === "CHANNEL") ||
+					(isChannelStart && starts.length !== 1))
+			)
+				throw new Error(
+					"The saved 24/7 channel selection does not match the Live start request",
+				);
+			const retired = retiredProvisioningError(entries);
+			if (!cancelling && retired) throw new Error(retired);
 			fallbackError = liveFallbackAdmissionError(plan, entries);
 			if (fallbackError && !cancelling) throw new Error(fallbackError);
 			const verification = verificationCreateIdentity(
@@ -6082,7 +6107,9 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 				);
 			}
 			const live = await sdk.getLiveEncodingDetails(encodingId);
-			const startRequest = await sdk.getLiveStartRequest(encodingId);
+			const startRequest = isChannelStart
+				? await sdk.getLiveStartRequest(encodingId, "CHANNEL")
+				: await sdk.getLiveStartRequest(encodingId);
 			// Details and the C7 start-request snapshot are independent GETs and can
 			// be slow. Re-observe after both: the earlier RUNNING word must not green
 			// an encoding that ended or became unreadable while they were in flight.

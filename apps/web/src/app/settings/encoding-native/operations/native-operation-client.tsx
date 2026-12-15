@@ -160,7 +160,6 @@ const subjects: Record<string, readonly [string, string]> = {
 	"http-input": ["HTTP input", "HTTP 入力"],
 	"local-input": ["local input", "ローカル入力"],
 	"sftp-input": ["SFTP input", "SFTP 入力"],
-	"ftp-output": ["FTP output", "FTP 出力"],
 	"local-output": ["local output", "ローカル出力"],
 	"azure-captions": [
 		"Azure Speech captions filter",
@@ -208,11 +207,6 @@ const fields = {
 	remoteVerificationEnabled: [
 		"Verify data connection host",
 		"データ接続先のホストを検証",
-	],
-	transferVersion: ["Transfer version", "転送バージョン"],
-	maxConcurrentConnections: [
-		"Maximum concurrent connections",
-		"最大同時接続数",
 	],
 	path: ["Storage path", "ストレージパス"],
 	region: ["Speech region", "Speech リージョン"],
@@ -289,7 +283,6 @@ const numeric: Partial<Record<Field, { min: number; max?: number }>> = {
 	port: { min: 1, max: 65535 },
 	sshPort: { min: 1, max: 65535 },
 	faspPort: { min: 1, max: 65535 },
-	maxConcurrentConnections: { min: 1 },
 	captionDelay: { min: 0 },
 	captionRemainTime: { min: 0 },
 	captionMaxLineLength: { min: 20 },
@@ -305,10 +298,6 @@ const choices: Partial<Record<Field, readonly [string, string, string][]>> = {
 		["true", "Verify", "検証する"],
 		["false", "Skip verification", "検証しない"],
 	],
-	transferVersion: [
-		["DEFAULT", "Standard", "標準"],
-		["POOL", "Connection pool", "接続プール"],
-	],
 	profanityOption: [
 		["MASKED", "Mask", "伏せ字にする"],
 		["REMOVED", "Remove", "削除する"],
@@ -320,11 +309,6 @@ const advancedFieldsByAction: Partial<
 > = {
 	"create-aspera-input": ["minBandwidth", "maxBandwidth"],
 	"create-ftp-input": ["passive", "remoteVerificationEnabled"],
-	"create-ftp-output": [
-		"passive",
-		"transferVersion",
-		"maxConcurrentConnections",
-	],
 	"create-azure-captions": [
 		"description",
 		"apiEndpoint",
@@ -376,7 +360,6 @@ function commandFields(action: NativeOperationAction): readonly Field[] {
 		case "create-http-input":
 		case "create-ftp-input":
 		case "create-sftp-input":
-		case "create-ftp-output":
 			return ["name", "host", "port", "username", "password"];
 		case "create-direct-upload":
 			return ["name"];

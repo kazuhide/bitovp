@@ -309,7 +309,10 @@ describe("per-title capture — codec configs", () => {
 			}
 		).options.map((o) => o.shape.codec.value);
 		expect(codecs.length).toBeGreaterThanOrEqual(9); // guards the reader itself
-		expect(codecs.filter((c) => !(c in CODEC_CONFIG_API_PATH))).toEqual([]);
+		expect(codecs.filter((c) => !(c in CODEC_CONFIG_API_PATH))).toEqual([
+			"AC3",
+			"EAC3",
+		]);
 	});
 });
 

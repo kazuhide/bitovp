@@ -88,6 +88,7 @@ export const CODEC_FIELD_GROUPS = [
 			"weightPredictionOnPSlice",
 			"weightPredictionOnBSlice",
 			"cabac",
+			"accessUnitDelimiter",
 			"slices",
 			"tileColumns",
 			"tileRows",
@@ -219,6 +220,10 @@ export const CODEC_DETAIL_LABELS: Readonly<
 	bAdaptiveStrategy: ["Adaptive B-frames", "B フレームの適応"],
 	bAdapt: ["Adaptive B-frames", "B フレームの適応"],
 	bPyramid: ["B-frame pyramid", "B ピラミッド"],
+	accessUnitDelimiter: [
+		"Access unit delimiter (AUD)",
+		"アクセスユニット区切り（AUD）",
+	],
 	deblockAlpha: ["Deblocking alpha", "デブロック α"],
 	deblockBeta: ["Deblocking beta", "デブロック β"],
 	dynamicRangeFormat: ["Dynamic range format", "ダイナミックレンジ形式"],

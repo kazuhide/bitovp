@@ -35,6 +35,8 @@ it.each([
 		"H264",
 		{
 			autoLevelSetup: "DISABLED",
+			bPyramid: "NORMAL",
+			slices: 135,
 			deblockAlpha: 0,
 			mixedReferences: false,
 			partitions: ["P8X8", "I4X4"],
@@ -47,6 +49,8 @@ it.each([
 	[
 		"H265",
 		{
+			accessUnitDelimiter: true,
+			bPyramid: false,
 			bAdapt: "FULL",
 			forceFlush: "DISABLED",
 			maxMerge: 3,
@@ -69,6 +73,8 @@ it.each([
 	[
 		"AV1",
 		{
+			encodingMode: "SINGLE_PASS",
+			bitrate: 600000,
 			pixelFormat: "YUV420P10LE",
 			displayAspectRatio: { numerator: 16, denominator: 9 },
 		},
@@ -88,17 +94,72 @@ it.each([
 		plan,
 	);
 	expect(validatePlan(plan).filter((i) => i.level === "error")).toEqual([]);
-	for (const op of compilePlan(plan).filter(
+	const operations = compilePlan(plan).filter(
 		(op) => op.kind === `CREATE_CODEC_${codec}`,
-	)) {
+	);
+	expect(operations.length).toBeGreaterThan(0);
+	for (const op of operations) {
 		expect(op.payload).toMatchObject(options);
 		const curl = curlForStep({
 			...op,
 			status: "DONE",
 			request: { ...op.payload, refs: {} },
 		});
-		expect(curl.ok).toBe(true);
+		if (!curl.ok) throw new Error("Missing codec cURL");
+		const body = curl.command.match(/--data '([\s\S]*)'$/)?.[1];
+		expect(JSON.parse(body ?? "null")).toMatchObject(controls);
 	}
+	const template = parse(planToEncodingTemplateYaml(plan));
+	for (const row of plan.renditions.filter((row) => row.codec === codec))
+		expect(
+			template.configurations.video[codec.toLowerCase()][row.key].properties,
+		).toMatchObject(controls);
+});
+
+it.each([
+	"VOD_HIGH_SPEED",
+	"VOD_VERYHIGH_SPEED",
+	"VOD_EXTRAHIGH_SPEED",
+	"VOD_SUPERHIGH_SPEED",
+	"LIVE_LOWER_LATENCY",
+	"LIVE_VERYHIGH_QUALITY",
+	"LIVE_ULTRAHIGH_QUALITY",
+])("rejects the retired %s preset without choosing a replacement", (presetConfiguration) => {
+	for (const codec of ["H264", "H265", "VP9"] as const) {
+		expect(() => configured(codec, { presetConfiguration })).toThrow();
+		expect(
+			curlForStep({
+				step: "codec:legacy",
+				payload: {},
+				refs: {},
+				kind: `CREATE_CODEC_${codec}`,
+				status: "DONE",
+				request: { presetConfiguration, refs: {} },
+			}),
+		).toMatchObject({ ok: false });
+	}
+});
+
+it.each([
+	"TWO_PASS",
+	"THREE_PASS",
+] as const)("rejects stale AV1 CRF with %s in wizard state and saved operations", (encodingMode) => {
+	const state = planToWizardState(configured("AV1", { encodingMode }));
+	const video = state.videos[0];
+	if (!video) throw new Error("Missing AV1 video");
+	video.av1 ??= {};
+	Object.assign(video.av1, { crf: 0 });
+	expect(encodingPlanSchema.safeParse(buildPlan(state)).success).toBe(false);
+	expect(
+		curlForStep({
+			step: "codec:legacy",
+			payload: {},
+			refs: {},
+			kind: "CREATE_CODEC_AV1",
+			status: "DONE",
+			request: { crf: 0, encodingMode, refs: {} },
+		}),
+	).toMatchObject({ ok: false });
 });
 
 it.each([
@@ -138,6 +199,10 @@ it.each([
 			refs: {},
 		});
 		const curl = curlForStep({ ...op, status: "DONE", request });
+		if (codec !== "AAC") {
+			expect(curl).toMatchObject({ ok: false, code: "NO_ENDPOINT" });
+			continue;
+		}
 		if (!curl.ok) throw new Error("Missing audio cURL");
 		expect(curl.command).toContain(
 			`/encoding/configurations/audio/${codec.toLowerCase()}`,
@@ -145,6 +210,12 @@ it.each([
 		expect(curl.command).toContain('"cutoffFrequency": 16000');
 		expect(curl.command).toContain('"channelLayout": "STEREO"');
 		expect(request.channelLayout).toBe("CL_STEREO");
+	}
+	if (codec !== "AAC") {
+		expect(() => planToEncodingTemplateYaml(plan)).toThrow(
+			/no longer supported/,
+		);
+		return;
 	}
 	const tree = parse(planToEncodingTemplateYaml(plan));
 	expect(
@@ -227,6 +298,14 @@ it.each([
 	["H264", { quantizerCurveCompression: 1.01 }],
 	["H264", { deblockAlpha: -7 }],
 	["H264", { bPyramid: "INVALID" }],
+	["H264", { bPyramid: false }],
+	["H264", { slices: 0 }],
+	["H264", { slices: 1.5 }],
+	["H264", { slices: 136 }],
+	["H265", { bPyramid: "NORMAL" }],
+	["H265", { accessUnitDelimiter: 0 }],
+	["AV1", { crf: 0, encodingMode: "TWO_PASS" }],
+	["AV1", { crf: 30, encodingMode: "THREE_PASS" }],
 	["H265", { maxMerge: 0 }],
 	["H265", { lookaheadSlices: 17 }],
 	["H265", { rateDistortionLevelForModeDecision: 5 }],
@@ -259,7 +338,7 @@ it.each([
 it.each([
 	"AC3",
 	"EAC3",
-] as const)("accepts native %s progressive MP4 and rejects TS encryption", (codec) => {
+] as const)("retains legacy %s MP4 and TS settings but rejects new encodes", (codec) => {
 	const base = loadPlan("av1-fmp4-dash-hls");
 	const audio = base.renditions.find((r) => r.codec === "AAC");
 	const source = base.muxings.find((m) => m.streamKey === audio?.key);
@@ -291,8 +370,11 @@ it.each([
 		),
 	};
 	const mp4 = encodingPlanSchema.parse(raw);
-	expect(validatePlan(mp4).filter((issue) => issue.level === "error")).toEqual(
-		[],
+	expect(validatePlan(mp4)).toContainEqual(
+		expect.objectContaining({
+			code: "PLAN_RETIRED_AUDIO_CODEC",
+			level: "error",
+		}),
 	);
 	expect(encodingPlanSchema.parse(buildPlan(planToWizardState(mp4)))).toEqual(
 		mp4,
@@ -314,13 +396,9 @@ it.each([
 	const errors = validatePlan(clearTs).filter(
 		(issue) => issue.level === "error",
 	);
-	if (codec === "AC3") expect(errors).toEqual([]);
-	else
-		expect(errors).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ code: "PLAN_MUXING_CODEC_MISMATCH" }),
-			]),
-		);
+	expect(errors).toContainEqual(
+		expect.objectContaining({ code: "PLAN_RETIRED_AUDIO_CODEC" }),
+	);
 	const encryptedTs = encodingPlanSchema.parse({
 		...clearTs,
 		drm: [

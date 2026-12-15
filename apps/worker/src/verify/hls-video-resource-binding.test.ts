@@ -811,6 +811,93 @@ it.each([
 		);
 });
 
+it.each([
+	"CMAF",
+	"FMP4",
+	"CHUNKED_TEXT",
+])("binds %s DVB TTML references and requires initialization only for fragments", async (packaging) => {
+	const raw = JSON.parse(
+		readFileSync(
+			join(FIXTURES, "live/__fixtures__/live-srt-listener.plan.json"),
+			"utf8",
+		),
+	);
+	const root = "output/live-srt-listener";
+	const expected = compileExpectedLiveArtefacts(
+		liveChannelPlanSchema.parse({
+			...raw,
+			bitmovin: { ...raw.bitmovin, encoderVersion: "2.295.0" },
+			dvbSubtitles: [
+				{
+					key: "ja",
+					position: 2,
+					inputPath: "/",
+					language: "ja",
+					label: "Japanese",
+					inputFormat: "TTML",
+					packaging,
+					segmentLength: 6,
+					destination: { outputKey: "origin", path: `${root}/subs` },
+				},
+			],
+		}),
+	);
+	const fragmented = packaging !== "CHUNKED_TEXT";
+	const dash = expected.manifests.find((m) => m.kind === "DASH");
+	const uri = "https://origin.invalid/live/stream.mpd";
+	const type = fragmented
+		? 'mimeType="application/mp4" codecs="stpp.ttml.im1t"'
+		: 'mimeType="application/ttml+xml"';
+	const template = fragmented
+		? 'media="subs/segment_$Number$.m4s" initialization="subs/init.mp4"'
+		: 'media="subs/segment_$Number$.ttml"';
+	const xml = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT6S">
+		<Period><AdaptationSet lang="ja" ${type}>
+		<SegmentTemplate ${template} duration="6"/><Representation id="ja" bandwidth="1000"/>
+		</AdaptationSet></Period></MPD>`;
+	const [binding] = bindDashDvbSubtitles(
+		"mpd",
+		dash?.dashDvbSubtitles ?? [],
+		await parseDashText(xml, uri),
+		uri,
+	);
+	expect(binding?.check.verdict).toBe("PASS");
+	expect(binding?.objects).toHaveLength(fragmented ? 2 : 1);
+	const hls = expected.manifests.find((m) => m.kind === "HLS");
+	if (!hls) throw Error("No HLS fixture");
+	if (!fragmented) {
+		expect(hls.hlsAdditionalMedia).toBeUndefined();
+		return;
+	}
+	expect(hls.hlsAdditionalMedia?.[0]).toMatchObject({
+		type: "SUBTITLES",
+		requiresInit: true,
+		resource: { container: packaging, initSegment: "init.mp4" },
+	});
+	const master = await parseHlsText(
+		'#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subtitles",NAME="Japanese",LANGUAGE="ja",URI="subtitles_ja.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,SUBTITLES="subtitles"\nvideo.m3u8\n',
+	);
+	for (const init of ["subs/init.mp4", "other/init.mp4", undefined]) {
+		const map = init ? `#EXT-X-MAP:URI="${init}"\n` : "";
+		const checks = await collectHlsReferenceChecks(
+			originDeps(`#EXTM3U\n${map}#EXTINF:6,\nsubs/segment_1.m4s\n`, [
+				`${root}/subs/segment_1.m4s`,
+				`${root}/subs/init.mp4`,
+			]),
+			"dvb",
+			hls,
+			master,
+		);
+		expect(checks.find((c) => c.id.endsWith(":binding"))?.verdict).toBe(
+			init === "subs/init.mp4" ? "PASS" : "FAIL",
+		);
+		if (init === "subs/init.mp4")
+			expect(checks.find((c) => c.id.endsWith(":objects"))?.verdict).toBe(
+				"PASS",
+			);
+	}
+});
+
 it("binds each segmented DVB subtitle to its language and output directory", async () => {
 	const uri = "https://origin.invalid/live/manifests/show.mpd";
 	const xml =

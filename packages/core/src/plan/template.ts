@@ -31,7 +31,9 @@ import {
 	segmentedWebmFields,
 } from "./muxing-streams";
 import { nativeDeliveryCodecBody } from "./native-delivery-codec";
+import { hasDecodedAudio } from "./nielsen";
 import { streamPerTitleSettings } from "./per-title-settings";
+import { checkRetiredEncodingOptions } from "./retired-options";
 import type { EncodingPlan } from "./schema";
 import { AUDIO_CODECS } from "./schema";
 import { SRT_CHARACTER_ENCODING_VALUES } from "./srt-character-encodings";
@@ -423,7 +425,6 @@ function buildTemplate(plan: EncodingPlan): Tree {
 	const outputsS3: Tree = resourceTable();
 	const outputsS3RoleBased: Tree = resourceTable();
 	const outputsAzure: Tree = resourceTable();
-	const outputsSftp: Tree = resourceTable();
 	const outputsGenericS3: Tree = resourceTable();
 	const outputsGcs: Tree = resourceTable();
 	const outputsGcsServiceAccount: Tree = resourceTable();
@@ -462,16 +463,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			};
 			outputRef.set(output.key, `$/outputs/s3RoleBased/${output.key}`);
 		} else if (output.kind === "SFTP") {
-			outputsSftp[output.key] = {
-				properties: {
-					name: output.name,
-					host: ph("OUTPUT", output.key, "SFTP_HOST"),
-					port: ph("OUTPUT", output.key, "SFTP_PORT"),
-					username: ph("OUTPUT", output.key, "SFTP_USERNAME"),
-					password: ph("OUTPUT", output.key, "SFTP_PASSWORD"),
-				},
-			};
-			outputRef.set(output.key, `$/outputs/sftp/${output.key}`);
+			throw new Error("SFTP output is no longer supported.");
 		} else if (output.kind === "GENERIC_S3") {
 			outputsGenericS3[output.key] = {
 				properties: {
@@ -591,8 +583,6 @@ function buildTemplate(plan: EncodingPlan): Tree {
 	const mp3: Tree = resourceTable();
 	const heAacV1: Tree = resourceTable();
 	const heAacV2: Tree = resourceTable();
-	const ac3: Tree = resourceTable();
-	const eac3: Tree = resourceTable();
 	const opus: Tree = resourceTable();
 	const pcm: Tree = resourceTable();
 	const passthrough: Tree = resourceTable();
@@ -909,23 +899,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				`$/configurations/audio/aac/${rendition.key}`,
 			);
 		} else if (rendition.codec === "AC3" || rendition.codec === "EAC3") {
-			const tree = rendition.codec === "AC3" ? ac3 : eac3;
-			tree[rendition.key] = {
-				properties: dense({
-					name: rendition.name,
-					bitrate: rendition.bitrate,
-					rate: rendition.rate,
-					cutoffFrequency: rendition.cutoffFrequency,
-					channelLayout:
-						CODEC_ENUM_VALUES.Ac3ChannelLayout[
-							rendition.channelLayout as keyof typeof CODEC_ENUM_VALUES.Ac3ChannelLayout
-						],
-				}),
-			};
-			codecRef.set(
-				rendition.key,
-				`$/configurations/audio/${rendition.codec.toLowerCase()}/${rendition.key}`,
-			);
+			throw new Error("Legacy AC3/EAC3 encoding is no longer supported.");
 		} else if (rendition.codec === "DOLBY_ATMOS") {
 			dolbyAtmos[rendition.key] = {
 				properties: dense({
@@ -2341,7 +2315,7 @@ function buildTemplate(plan: EncodingPlan): Tree {
 	const encodingCarriesAudio = (encodingName: string): boolean =>
 		plan.renditions.some(
 			(r) =>
-				AUDIO_CODECS.has(r.codec) &&
+				hasDecodedAudio(r.codec) &&
 				(renditionEnc.get(r.key) ?? ENCODING_NAME) === encodingName,
 		);
 	return {
@@ -2370,7 +2344,6 @@ function buildTemplate(plan: EncodingPlan): Tree {
 				? { s3RoleBased: outputsS3RoleBased }
 				: {}),
 			...(Object.keys(outputsAzure).length > 0 ? { azure: outputsAzure } : {}),
-			...(Object.keys(outputsSftp).length > 0 ? { sftp: outputsSftp } : {}),
 			...(Object.keys(outputsGenericS3).length > 0
 				? { genericS3: outputsGenericS3 }
 				: {}),
@@ -2405,8 +2378,6 @@ function buildTemplate(plan: EncodingPlan): Tree {
 			Object.keys(mp3).length > 0 ||
 			Object.keys(heAacV1).length > 0 ||
 			Object.keys(heAacV2).length > 0 ||
-			Object.keys(ac3).length > 0 ||
-			Object.keys(eac3).length > 0 ||
 			Object.keys(opus).length > 0 ||
 			Object.keys(pcm).length > 0 ||
 			Object.keys(passthrough).length > 0 ||
@@ -2419,8 +2390,6 @@ function buildTemplate(plan: EncodingPlan): Tree {
 							...(Object.keys(mp3).length > 0 ? { mp3 } : {}),
 							...(Object.keys(heAacV1).length ? { heAacV1 } : {}),
 							...(Object.keys(heAacV2).length ? { heAacV2 } : {}),
-							...(Object.keys(ac3).length > 0 ? { ac3 } : {}),
-							...(Object.keys(eac3).length > 0 ? { eac3 } : {}),
 							...(Object.keys(opus).length > 0 ? { opus } : {}),
 							...(Object.keys(pcm).length > 0 ? { pcm } : {}),
 							...(Object.keys(passthrough).length > 0 ? { passthrough } : {}),
@@ -2507,6 +2476,13 @@ function buildTemplate(plan: EncodingPlan): Tree {
 						},
 						...(Object.keys(inputStreamsNode).length > 0
 							? { inputStreams: inputStreamsNode }
+							: {}),
+						...(plan.nielsen && encodingCarriesAudio(name)
+							? {
+									watermarking: {
+										nielsen: { nielsen: { properties: { ...plan.nielsen } } },
+									},
+								}
 							: {}),
 						// Kantar is a template-schema node under the encoding
 						// (encodings.<k>.kantarWatermark.<name>.properties). The
@@ -2715,11 +2691,14 @@ export function encodingTemplateExportUnavailableReason(
 ):
 	| "SPEKE"
 	| "DASH_ON_DEMAND_MP4_DRM"
+	| "RETIRED_ENCODING_OPTION"
 	| "MANIFEST_DETAILS"
 	| "PINNED_AUDIO_INPUT"
 	| "DOLBY_LOUDNESS"
 	| "ENCODING_SUPPLEMENTS"
 	| undefined {
+	if (checkRetiredEncodingOptions(plan).length)
+		return "RETIRED_ENCODING_OPTION";
 	if (
 		plan.supplements?.length ||
 		plan.renditions.some(
@@ -2819,6 +2798,8 @@ export function planToEncodingTemplateYaml(plan: EncodingPlan): string {
 			"Re-select the HDR10+ video and metadata objects before exporting the template.",
 		);
 	const unavailable = encodingTemplateExportUnavailableReason(plan);
+	if (unavailable === "RETIRED_ENCODING_OPTION")
+		throw new Error(checkRetiredEncodingOptions(plan)[0]?.message);
 	if (unavailable === "ENCODING_SUPPLEMENTS")
 		throw new Error(
 			"Use Plan JSON to preserve supplementary captions, thumbnails and provider metrics.",

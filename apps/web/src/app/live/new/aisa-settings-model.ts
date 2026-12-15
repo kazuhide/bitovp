@@ -59,6 +59,7 @@ export function hasAisaUnsupportedSettings(state: LiveWizardState): boolean {
 		state.scte35AdMarkers ||
 		configured(state.adMarkerOptions) ||
 		state.output.scte35Passthrough === true ||
+		state.output.id3Passthrough === true ||
 		state.hlsIn.adMarkersSource !== "" ||
 		(start.encodingOption !== undefined && start.encodingOption !== "AUTO") ||
 		start.liveEncodingMode !== "" ||
@@ -98,7 +99,11 @@ export function clearAisaUnsupportedSettings(
 		fallbackCloudRegions: undefined,
 		scte35AdMarkers: false,
 		adMarkerOptions: undefined,
-		output: { ...state.output, scte35Passthrough: undefined },
+		output: {
+			...state.output,
+			scte35Passthrough: undefined,
+			id3Passthrough: undefined,
+		},
 		hlsIn: { ...state.hlsIn, adMarkersSource: "" },
 		start: {
 			encodingOption: "AUTO",

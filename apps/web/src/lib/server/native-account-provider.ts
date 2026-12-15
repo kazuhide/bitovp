@@ -9,12 +9,10 @@ import {
 	CheckOutputPermissionsRequest,
 	DirectFileUploadInput,
 	FtpInput,
-	FtpOutput,
 	HttpInput,
 	LocalInput,
 	LocalOutput,
 	SftpInput,
-	TransferVersion,
 	WatchFolder,
 	WatchFolderInput,
 	WatchFolderOutput,
@@ -86,8 +84,6 @@ const resourceTypes: Partial<Record<NativeOperationAction, string>> = {
 	"delete-local-input": "LOCAL",
 	"create-sftp-input": "SFTP",
 	"delete-sftp-input": "SFTP",
-	"create-ftp-output": "FTP",
-	"delete-ftp-output": "FTP",
 	"create-local-output": "LOCAL",
 	"delete-local-output": "LOCAL",
 	"create-azure-captions": "AZURE_SPEECH_TO_CAPTIONS",
@@ -122,8 +118,6 @@ async function readTarget(
 			return api.encoding.inputs.local.get(id);
 		case "delete-sftp-input":
 			return api.encoding.inputs.sftp.get(id);
-		case "delete-ftp-output":
-			return api.encoding.outputs.ftp.get(id);
 		case "delete-local-output":
 			return api.encoding.outputs.local.get(id);
 		case "delete-azure-captions":
@@ -360,20 +354,6 @@ async function write(api: AccountApi, command: NativeOperation, id: string) {
 			);
 		case "delete-sftp-input":
 			return api.encoding.inputs.sftp.delete(command.resourceId);
-		case "create-ftp-output":
-			return api.encoding.outputs.ftp.create(
-				new FtpOutput({
-					...location(command),
-					port: command.port,
-					passive: command.passive,
-					transferVersion: command.transferVersion
-						? TransferVersion[command.transferVersion]
-						: undefined,
-					maxConcurrentConnections: command.maxConcurrentConnections,
-				}),
-			);
-		case "delete-ftp-output":
-			return api.encoding.outputs.ftp.delete(command.resourceId);
 		case "create-local-output":
 			return api.encoding.outputs.local.create(
 				new LocalOutput({ name: command.name, path: command.path }),

@@ -19,7 +19,12 @@ import {
 	hasRecordedObjectInput,
 	matchesRecordedObjectPath,
 } from "./object-input-path";
-import { hdr10PlusStreamSchema } from "./schema";
+import {
+	h264RenditionSchema,
+	h265RenditionSchema,
+	hdr10PlusStreamSchema,
+	nielsenWatermarkingSchema,
+} from "./schema";
 import type { StepLogEntry } from "./steplog";
 
 /**
@@ -90,7 +95,6 @@ const ENDPOINTS: Partial<Record<OperationKind, EndpointDef>> = {
 	},
 	CREATE_OUTPUT_S3: { method: "POST", template: "/encoding/outputs/s3" },
 	CREATE_OUTPUT_AZURE: { method: "POST", template: "/encoding/outputs/azure" },
-	CREATE_OUTPUT_SFTP: { method: "POST", template: "/encoding/outputs/sftp" },
 	CREATE_OUTPUT_GENERIC_S3: {
 		method: "POST",
 		template: "/encoding/outputs/generic-s3",
@@ -278,14 +282,6 @@ const ENDPOINTS: Partial<Record<OperationKind, EndpointDef>> = {
 		method: "POST",
 		template: "/encoding/configurations/audio/dolby-atmos",
 	},
-	CREATE_CODEC_AC3: {
-		method: "POST",
-		template: "/encoding/configurations/audio/ac3",
-	},
-	CREATE_CODEC_EAC3: {
-		method: "POST",
-		template: "/encoding/configurations/audio/eac3",
-	},
 	CREATE_CODEC_DDPLUS: {
 		method: "POST",
 		template: "/encoding/configurations/audio/dolby-digital-plus",
@@ -357,6 +353,10 @@ const ENDPOINTS: Partial<Record<OperationKind, EndpointDef>> = {
 	CREATE_KEYFRAME: {
 		method: "POST",
 		template: "/encoding/encodings/:encodingId/keyframes",
+	},
+	CREATE_NIELSEN_WATERMARK: {
+		method: "POST",
+		template: "/encoding/encodings/:encodingId/watermarking/nielsen",
 	},
 	CREATE_KANTAR_WATERMARK: {
 		method: "POST",
@@ -623,6 +623,10 @@ function refScalar(entry: StepLogEntry, key: string): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
+const providerId = (id: unknown): id is string =>
+	typeof id === "string" &&
+	/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+
 /** The persisted request, unlike the compiled operation, has the provider IDs.
  * A missing or unresolved historical snapshot cannot reproduce this POST. */
 function streamFilterAttachment(snapshot: unknown) {
@@ -643,9 +647,6 @@ function streamFilterAttachment(snapshot: unknown) {
 		!("filterIds" in refs)
 	)
 		return;
-	const providerId = (id: unknown): id is string =>
-		typeof id === "string" &&
-		/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
 	if (
 		!providerId(refs.encodingId) ||
 		!providerId(refs.streamId) ||
@@ -858,18 +859,38 @@ export function curlForStep(
 		};
 	if (entry.kind === "START_LIVE_ENCODING") {
 		const option = entry.payload.encodingOption;
-		if (option !== undefined && option !== "HD" && option !== "CUSTOM")
+		if (
+			option !== undefined &&
+			option !== "HD" &&
+			option !== "CUSTOM" &&
+			option !== "CHANNEL"
+		)
 			return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
-		if (option === "HD")
+		if (option === "HD" || option === "CHANNEL")
 			endpoint = {
 				method: "POST",
-				template: "/encoding/encodings/:encodingId/live/hd/start",
+				template: `/encoding/encodings/:encodingId/live/${option === "HD" ? "hd" : "channel"}/start`,
 			};
 	}
 	if (!endpoint) {
 		return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
 	}
 	let request = entry.request;
+	if (entry.kind === "CREATE_NIELSEN_WATERMARK") {
+		const { refs, ...body } = (request ?? {}) as Record<string, unknown>;
+		if (
+			!refs ||
+			typeof refs !== "object" ||
+			!("encodingId" in refs) ||
+			!providerId(refs.encodingId)
+		)
+			return { ok: false, code: "UNRESOLVED_PATH_PARAMS", kind: entry.kind };
+		const parsed = nielsenWatermarkingSchema.safeParse(body);
+		if (!parsed.success)
+			return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
+		entry = { ...entry, refs: { encodingId: refs.encodingId } };
+		request = parsed.data;
+	}
 	const ingest = entry.kind === "CREATE_INGEST_INPUT_STREAM";
 	const snapshotPath =
 		entry.request &&
@@ -1037,8 +1058,6 @@ export function curlForStep(
 			"CREATE_CODEC_AAC",
 			"CREATE_CODEC_HE_AAC_V1",
 			"CREATE_CODEC_HE_AAC_V2",
-			"CREATE_CODEC_AC3",
-			"CREATE_CODEC_EAC3",
 		].includes(entry.kind) &&
 		request !== null &&
 		typeof request === "object" &&
@@ -1046,13 +1065,7 @@ export function curlForStep(
 	) {
 		const snapshot = request as Record<string, unknown>;
 		if (snapshot.channelLayout !== undefined) {
-			const name = [
-				"CREATE_CODEC_AAC",
-				"CREATE_CODEC_HE_AAC_V1",
-				"CREATE_CODEC_HE_AAC_V2",
-			].includes(entry.kind)
-				? "AacChannelLayout"
-				: "Ac3ChannelLayout";
+			const name = "AacChannelLayout";
 			const layout = codecEnumSchema(name).safeParse(snapshot.channelLayout);
 			if (!layout.success)
 				return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
@@ -1073,6 +1086,18 @@ export function curlForStep(
 	) {
 		try {
 			const codec = entry.kind.slice("CREATE_CODEC_".length) as DetailCodec;
+			const snapshot = request as Record<string, unknown>;
+			// A historical request may contain a preset or slice count no longer accepted.
+			if (codec === "H264") {
+				h264RenditionSchema.shape.slices.parse(snapshot.slices);
+				h264RenditionSchema.shape.presetConfiguration.parse(
+					snapshot.presetConfiguration,
+				);
+			} else if (codec === "H265") {
+				h265RenditionSchema.shape.presetConfiguration.parse(
+					snapshot.presetConfiguration,
+				);
+			}
 			request = { ...request, ...codecDetailWireControls(codec, request) };
 		} catch {
 			return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };

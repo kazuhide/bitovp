@@ -319,7 +319,8 @@ export function PlanPreview({
 							? t("manifestDetail.templateUnavailable")
 							: templateUnavailable === "ENCODING_SUPPLEMENTS"
 								? t("wizard.supplementTemplateUnavailable")
-								: templateFailed
+								: templateFailed ||
+										templateUnavailable === "RETIRED_ENCODING_OPTION"
 									? t("wizard.templateGenerationUnavailable")
 									: undefined;
 	const templateDisabled =

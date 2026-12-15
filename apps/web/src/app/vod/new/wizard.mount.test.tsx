@@ -400,7 +400,6 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 	it.each([
 		["AWS_S3_ROLE_BASED", "S3_ROLE_BASED"],
 		["AZURE_BLOB", "AZURE"],
-		["SFTP", "SFTP"],
 		["AKAMAI_NETSTORAGE", "AKAMAI_NETSTORAGE"],
 	])("authors role-based input and submits the selected %s output ACL", async (provider, outputKind) => {
 		const accountId = "33333333-3333-4333-8333-333333333333";

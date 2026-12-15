@@ -3,6 +3,7 @@ import {
 	isRuntimeRecordKind,
 	OPERATION_KINDS,
 	RUNTIME_RECORD_KINDS,
+	retiredProvisioningError,
 	soleEncodingStepId,
 	stepLogEntrySchema,
 } from "./steplog";
@@ -203,6 +204,27 @@ describe("soleEncodingStepId", () => {
 			]),
 		).toBeNull();
 	});
+});
+
+it("blocks a pending start using retired resources but allows monitoring an already started job", () => {
+	const oldOutput = {
+		kind: "CREATE_OUTPUT_SFTP",
+		step: "output:origin",
+		status: "DONE",
+		payload: {},
+		refs: {},
+	} as const;
+	const start = {
+		kind: "START_ENCODING",
+		step: "start",
+		status: "PENDING",
+		payload: {},
+		refs: {},
+	} as const;
+	expect(retiredProvisioningError([oldOutput, start])).toMatch(/SFTP output/);
+	expect(
+		retiredProvisioningError([oldOutput, { ...start, status: "DONE" }]),
+	).toBeUndefined();
 });
 
 describe("isRuntimeRecordKind", () => {

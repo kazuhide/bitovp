@@ -11,7 +11,7 @@ import {
 	h265DetailControlsSchema,
 	vp9DetailControlsSchema,
 } from "./codec-detail-controls";
-import { codecEnumSchema } from "./codec-enums";
+import { codecEnumSchema, legacyAc3LayoutSchema } from "./codec-enums";
 import {
 	checkDolbyDigitalPreprocessing,
 	dolbyAtmosPreprocessingSchema,
@@ -52,7 +52,7 @@ import { SRT_CHARACTER_ENCODINGS } from "./srt-character-encodings";
 
 /**
  * EncodingPlan v1 — the single zod-validated JSON every encoding flows
- * through (ARCHITECTURE §3). P1 scope: S3 input, S3/SFTP outputs, ingest
+ * through (ARCHITECTURE §3). P1 scope: S3 input, S3 outputs, ingest
  * streams, H264+AAC renditions, fMP4 muxings, sample-style HLS/DASH
  * manifests, JIT/post generation. Field surface mirrors the encoding examples
  * fixed-bitrate family (the acceptance fixtures) and widens per phase.
@@ -282,6 +282,7 @@ export const planOutputSchema = z.discriminatedUnion("kind", [
 		kind: z.literal("LIVE_MEDIA_INGEST"),
 		credentialId: z.uuid(),
 		scte35Passthrough: z.boolean().optional(),
+		id3Passthrough: z.boolean().optional(),
 		name: z.string().min(1).default("Live Media Ingest Output"),
 	}),
 	z.strictObject({
@@ -312,8 +313,7 @@ export const planOutputSchema = z.discriminatedUnion("kind", [
 	z.strictObject({
 		key: refKey,
 		kind: z.literal("SFTP"),
-		// Host/port/username/password live in an SFTP vault credential
-		// (P1 decision — encoding examples passes them inline, we never do).
+		// Historical output only. New jobs must choose another destination.
 		credentialId: z.uuid(),
 		name: z.string().min(1).default("SFTP Output"),
 	}),
@@ -861,7 +861,7 @@ export const h264RenditionSchema = z.strictObject({
 	minKeyframeInterval: z.number().positive().optional(),
 	maxKeyframeInterval: z.number().positive().optional(),
 	// Per-title tuning surface (pertitle samples set all of these).
-	slices: z.number().int().positive().optional(),
+	slices: z.number().int().min(1).max(135).optional(),
 	trellis: codecEnumSchema("H264Trellis").optional(),
 	mvSearchRangeMax: z.number().int().positive().optional(),
 	rcLookahead: z.number().int().positive().optional(),
@@ -1019,14 +1019,14 @@ export const ddPlusRenditionSchema = z
 	})
 	.superRefine(checkDolbyDigitalPreprocessing);
 
-/** AC3/EAC3 configuration endpoints, distinct from the Dolby Digital models. */
+/** Retain historical keys and aliases for readback only. The Dolby models have different controls. */
 export const ac3RenditionSchema = z.strictObject({
 	...renditionBase,
 	codec: z.literal("AC3"),
 	name: z.string().optional(),
 	bitrate: z.number().int().positive(),
 	rate: z.number().positive(),
-	channelLayout: codecEnumSchema("Ac3ChannelLayout").default("CL_STEREO"),
+	channelLayout: legacyAc3LayoutSchema.default("CL_STEREO"),
 	cutoffFrequency: z.number().int().nonnegative().optional(),
 });
 export const eac3RenditionSchema = ac3RenditionSchema.extend({
@@ -2484,6 +2484,12 @@ export function planRequestsFileQc(qc: PlanQc | undefined): boolean {
 	return qc?.fileQc !== undefined || qc?.gate?.onFail === "BLOCK_PUBLISH";
 }
 
+/** Omit this encoding-level configuration unless extraction is explicitly enabled. */
+export const nielsenWatermarkingSchema = z.strictObject({
+	pcmToId3TaggingEnabled: z.literal(true),
+	distributorId: z.string().trim().min(1).max(48),
+});
+
 /**
  * Kantar audio watermarking (P5). An ENCODING-level singleton in the API
  * (`encodings/{id}/kantar-watermark`, create = create-or-replace), unlike
@@ -2832,6 +2838,7 @@ export const encodingPlanSchema = z.strictObject({
 	 * encoding. Absent ⇒ no op at all (the existing VOD goldens stay byte-identical).
 	 */
 	kantar: kantarWatermarkSchema.optional(),
+	nielsen: nielsenWatermarkingSchema.optional(),
 });
 
 export type EncodingPlan = z.infer<typeof encodingPlanSchema>;

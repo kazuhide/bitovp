@@ -48,6 +48,8 @@ describe("sample presets", () => {
 		.filter((file) => file.endsWith(".plan.json"))
 		.map((file) => file.replace(/\.plan\.json$/, ""))
 		.filter((name) => !SYNTHETIC_FIXTURES.has(name))
+		// SFTP outputs are historical fixtures only.
+		.filter((name) => !name.startsWith("dash-hls-sftp-output-"))
 		.sort();
 
 	it("has exactly one preset per plan fixture (regenerate when this fails)", () => {
@@ -112,7 +114,7 @@ describe("sample presets", () => {
 			counts.set(preset.family, (counts.get(preset.family) ?? 0) + 1);
 		}
 		expect(Object.fromEntries(counts)).toEqual({
-			"fixed-bitrate": 12,
+			"fixed-bitrate": 10,
 			pertitle: 5,
 			drm: 5,
 			dolby: 18,

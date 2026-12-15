@@ -1571,14 +1571,6 @@
 			}
 		],
 		[
-			"models/TransferVersion.d.ts#TransferVersion",
-			{
-				"kind": "enum",
-				"values": ["DEFAULT", "POOL"],
-				"sdkEvidence": { "file": "models/TransferVersion.d.ts", "line": 5 }
-			}
-		],
-		[
 			"models/TransformSkipMode.d.ts#TransformSkipMode",
 			{
 				"kind": "enum",

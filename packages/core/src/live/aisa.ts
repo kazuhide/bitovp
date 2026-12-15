@@ -59,6 +59,7 @@ type AisaPlanLike = {
 	drm?: readonly unknown[];
 	deliveryMirrors?: readonly unknown[];
 	adMarkers?: unknown;
+	nielsen?: unknown;
 	start: {
 		streamKey: string;
 		aiSceneAnalysisLive?: AisaManagedLiveSetting;
@@ -129,6 +130,7 @@ export function validateAisaManagedLivePlan(plan: AisaPlanLike): PlanIssue[] {
 		if (plan.bitmovin[key] !== undefined) reject(`bitmovin.${key}`);
 	}
 	if (plan.adMarkers !== undefined) reject("adMarkers");
+	if (plan.nielsen !== undefined) reject("nielsen");
 	if (!plan.bitmovin.accountId) reject("bitmovin.accountId");
 	if (plan.bitmovin.cloudRegion === "EXTERNAL") reject("bitmovin.cloudRegion");
 	if (plan.liveInput.kind !== "RTMP" && plan.liveInput.kind !== "HLS")

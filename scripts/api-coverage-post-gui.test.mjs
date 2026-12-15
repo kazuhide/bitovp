@@ -96,8 +96,7 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 		[aes, ["method"], ["iv"]],
 		["encoding.encodings.muxings.ts.drm.aes.create", ["iv"], []],
 		["encoding.inputs.sftp.create", [], ["host", "passive"]],
-		["encoding.outputs.sftp.create", [], ["password", "passive"]],
-		["encoding.outputs.ftp.create", ["host"], []],
+		["encoding.inputs.ftp.create", ["host"], []],
 		["encoding.manifests.hls.media.subtitles.create", ["uri"], ["drmId"]],
 		["encoding.manifests.hls.media.audio.create", ["drmId"], []],
 		[
@@ -142,8 +141,8 @@ test("removes deferred workflows and the forbidden Progressive TS IV from both c
 		sdkVersion,
 	);
 	assert.deepEqual(report.summary, {
-		postOperations: 18,
-		documentedOperations: 18,
+		postOperations: 17,
+		documentedOperations: 17,
 		writableFields: 13,
 		guiConfirmedFields: 12,
 		automaticConfirmedFields: 1,

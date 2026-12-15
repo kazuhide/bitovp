@@ -95,7 +95,7 @@ function liveState(): LiveWizardState {
 			codec: "H265",
 			height: 720,
 			bitrate: 1_500_000,
-			presetConfiguration: "LIVE_VERYHIGH_QUALITY",
+			presetConfiguration: "LIVE_HIGH_QUALITY",
 			h265: { rcLookahead: 20, colorConfig: { colorSpace: "BT709" } },
 			container: "TS",
 			muxedAudioKeys: ["configured-audio"],
@@ -445,7 +445,7 @@ describe("rendition Add reuses complete settings", () => {
 		const video = onPatch.mock.lastCall?.[0].videos[2];
 		expect(video).toMatchObject({
 			codec: "H265",
-			presetConfiguration: "LIVE_VERYHIGH_QUALITY",
+			presetConfiguration: "LIVE_HIGH_QUALITY",
 			h265: state.videos[1]?.h265,
 			container: "TS",
 			muxedAudioKeys: ["configured-audio"],

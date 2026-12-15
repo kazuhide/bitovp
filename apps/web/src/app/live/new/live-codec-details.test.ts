@@ -51,13 +51,21 @@ it.each([
 						...(codec === "H264"
 							? {
 									mixedReferences: false,
+									slices: 135,
+									bPyramid: "NORMAL",
 									deblockAlpha: 0,
 									cea608708SubtitleConfig: {
 										passthroughActivated: false,
 										passthroughMode: "VIDEO_STREAM",
 									},
 								}
-							: { earlySkip: false, gopLookahead: 0, maxMerge: 3 }),
+							: {
+									accessUnitDelimiter: false,
+									bPyramid: true,
+									earlySkip: false,
+									gopLookahead: 0,
+									maxMerge: 3,
+								}),
 					}
 				: r.codec === "AAC"
 					? { ...r, cutoffFrequency: 16000 }
@@ -81,15 +89,25 @@ it.each([
 		ops.find((op) => op.kind === `CREATE_CODEC_${codec}`)?.payload,
 	).toMatchObject(
 		codec === "H264"
-			? { mixedReferences: false, deblockAlpha: 0 }
-			: { earlySkip: false, maxMerge: 3 },
+			? {
+					mixedReferences: false,
+					slices: 135,
+					bPyramid: "NORMAL",
+					deblockAlpha: 0,
+				}
+			: {
+					accessUnitDelimiter: false,
+					bPyramid: true,
+					earlySkip: false,
+					maxMerge: 3,
+				},
 	);
 });
 
 it.each([
 	"AC3",
 	"EAC3",
-] as const)("keeps native %s configuration imports out of Live until their route is qualified", (codec) => {
+] as const)("rejects legacy %s on Live without rewriting the saved codec", (codec) => {
 	const raw = fixture();
 	raw.renditions = raw.renditions.map((r: { codec: string }) =>
 		r.codec === "AAC" ? { ...r, codec, cutoffFrequency: 16000 } : r,
@@ -98,7 +116,7 @@ it.each([
 	expect(validateLiveChannel(plan)).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({
-				code: "LIVE_CODEC_UNSUPPORTED",
+				code: "PLAN_RETIRED_AUDIO_CODEC",
 				level: "error",
 			}),
 		]),

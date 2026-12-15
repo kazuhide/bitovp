@@ -4,6 +4,7 @@ import base from "./__fixtures__/live-srt-listener.plan.json";
 import zixi from "./__fixtures__/live-zixi.plan.json";
 import { compileLiveChannel } from "./compiler";
 import { resolveLiveEncodingOption } from "./encoding-option";
+import { liveManifestSegmentLists } from "./manifest-segment-lists";
 import { rebaseLivePlanForRun } from "./run-rebase";
 import { liveChannelPlanSchema } from "./schema";
 import { validateLiveChannel } from "./validate";
@@ -24,6 +25,115 @@ const track = {
 function plan(tracks = [track]) {
 	return liveChannelPlanSchema.parse({ ...base, dvbSubtitles: tracks });
 }
+
+const ttml = { ...track, inputFormat: "TTML" };
+function ttmlPlan(packaging: string, encoderVersion = "2.295.0") {
+	return liveChannelPlanSchema.parse({
+		...base,
+		bitmovin: { ...base.bitmovin, encoderVersion },
+		dvbSubtitles: [{ ...ttml, packaging }],
+	});
+}
+
+it.each([
+	"CHUNKED_TEXT",
+	"FMP4",
+	"CMAF",
+])("publishes DVB TTML as %s IMSC without styling", (packaging) => {
+	const p = ttmlPlan(packaging);
+	const fragmented = packaging !== "CHUNKED_TEXT";
+	expect(
+		validateLiveChannel(p).filter((issue) => issue.level === "error"),
+	).toEqual([]);
+	const ops = compileLiveChannel(p);
+	expect(ops.find((op) => op.step === "dvb:jpn:codec")).toMatchObject({
+		kind: "CREATE_CODEC_IMSC",
+		payload: { styling: { mode: "DROP_STYLING" } },
+	});
+	expect(
+		ops.find((op) => op.step === "manifest:dash:dvb:jpn:rep"),
+	).toMatchObject({
+		kind: `CREATE_DASH_REPRESENTATION_${packaging}`,
+		refs: { muxingId: "dvb:jpn:muxing" },
+		payload: { type: "TEMPLATE", segmentPath: "subtitles/jpn" },
+	});
+	expect(ops.some((op) => op.kind === "CREATE_HLS_SUBTITLES_MEDIA")).toBe(
+		fragmented,
+	);
+	for (const op of ops.filter((op) => op.kind === "CREATE_HLS_STREAM_INFO"))
+		expect(op.payload.subtitles).toBe(fragmented ? "subtitles" : undefined);
+	const expected = compileExpectedLiveArtefacts(p);
+	const subtitle = expected.muxings.find((m) => m.muxingKey === "dvb:jpn");
+	expect(subtitle?.initSegment).toBe(fragmented ? "init.mp4" : undefined);
+	expect(subtitle?.segmentNaming).toBe(
+		fragmented ? "segment_%number%.m4s" : "segment_%number%.ttml",
+	);
+	expect(subtitle?.muxingKind).toBe(packaging === "CMAF" ? "CMAF" : undefined);
+	for (const manifest of p.liveManifests) {
+		const visible = manifest.kind === "DASH" || fragmented;
+		expect(
+			liveManifestSegmentLists(p, manifest).some(
+				(list) => list.muxingKey === "dvb:jpn",
+			),
+		).toBe(visible);
+		expect(
+			expected.manifests
+				.find((m) => m.kind === manifest.kind)
+				?.muxingKeys.includes("dvb:jpn"),
+		).toBe(visible);
+	}
+});
+
+it("rejects unsupported DVB input, delivery and styling without changing OCR defaults", () => {
+	const text = ttmlPlan("CHUNKED_TEXT");
+	text.liveManifests = text.liveManifests.filter((m) => m.kind === "HLS");
+	const bitmap = plan([{ ...track, packaging: "CMAF" }]);
+	for (const invalid of [text, bitmap]) {
+		expect(validateLiveChannel(invalid)).toContainEqual(
+			expect.objectContaining({
+				path: "dvbSubtitles[0].packaging",
+				level: "error",
+			}),
+		);
+		expect(() => compileLiveChannel(invalid)).toThrow();
+	}
+	for (const packaging of ["CMAF", "FMP4"]) {
+		const p = ttmlPlan(packaging);
+		p.liveManifests = p.liveManifests.filter((m) => m.kind === "HLS");
+		expect(validateLiveChannel(p).filter((i) => i.level === "error")).toEqual(
+			[],
+		);
+	}
+	expect(
+		liveChannelPlanSchema.safeParse({
+			...base,
+			dvbSubtitles: [{ ...ttml, styling: { mode: "PASSTHROUGH" } }],
+		}).success,
+	).toBe(false);
+	expect(
+		compileLiveChannel(plan()).find((op) => op.step === "dvb:jpn:codec")?.kind,
+	).toBe("CREATE_CODEC_WEBVTT");
+});
+
+it("guards the Live encoder boundary for TTML at validation and replay", () => {
+	const old = ttmlPlan("FMP4", "2.294.9");
+	expect(validateLiveChannel(old)).toContainEqual(
+		expect.objectContaining({
+			path: "bitmovin.encoderVersion",
+			level: "error",
+		}),
+	);
+	expect(() => compileLiveChannel(old)).toThrow(/2\.295\.0/);
+	const unresolved = ttmlPlan("CMAF", "BETA");
+	expect(validateLiveChannel(unresolved)).toContainEqual(
+		expect.objectContaining({
+			path: "bitmovin.encoderVersion",
+			level: "warning",
+		}),
+	);
+	expect(() => compileLiveChannel(unresolved)).not.toThrow();
+});
+
 it("routes the live input through the selected DVB service and a WebVTT codec on both manifests", () => {
 	const p = plan();
 	expect(validateLiveChannel(p).filter((x) => x.level === "error")).toEqual([]);

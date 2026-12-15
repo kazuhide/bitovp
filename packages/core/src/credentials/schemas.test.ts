@@ -515,6 +515,19 @@ const INVALID_CASES = [
 ] as const;
 
 describe("createCredentialSchema", () => {
+	it("keeps existing SFTP credentials editable but refuses new output credentials", () => {
+		const credential = {
+			provider: "SFTP",
+			label: "legacy",
+			config: { host: "sftp.example.com", port: 22, username: "test" },
+			secret: { password: "test" },
+		};
+		expect(createCredentialSchema.safeParse(credential).success).toBe(false);
+		expect(updateCredentialSchema("SFTP").safeParse(credential).success).toBe(
+			true,
+		);
+	});
+
 	for (const tc of VALID_CASES) {
 		it(`accepts ${tc.name}`, () => {
 			const parsed = createCredentialSchema.parse(tc.input);
@@ -953,7 +966,9 @@ describe("POST and PATCH agree about every provider's secret", () => {
 		}
 	}
 
-	it.each(CREDENTIAL_PROVIDERS)("%s", (provider) => {
+	it.each(
+		CREDENTIAL_PROVIDERS.filter((provider) => provider !== "SFTP"),
+	)("%s", (provider) => {
 		const viaPatch = updateCredentialSchema(provider).safeParse({
 			secret: {},
 		}).success;

@@ -263,6 +263,9 @@ it("omits the VOD start diagnostic for a recorded Live encoding", async () => {
 	const response = await ask(request, true);
 	expect(index.status).toBe(200);
 	expect(body.resources[0].diagnostics).toContainEqual(
+		expect.objectContaining({ key: "nielsen" }),
+	);
+	expect(body.resources[0].diagnostics).toContainEqual(
 		expect.objectContaining({ key: "kantar" }),
 	);
 	expect(body.resources[0].diagnostics).not.toContainEqual(

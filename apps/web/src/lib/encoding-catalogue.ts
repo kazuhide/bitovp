@@ -41,7 +41,6 @@ export const encodingIoProtocols = {
 		"akamai-netstorage": "Akamai NetStorage",
 		azure: "Azure",
 		cdn: "Bitmovin CDN",
-		ftp: "FTP",
 		gcs: "Google Cloud Storage",
 		"gcs-service-account": "GCS service account",
 		"generic-s3": "S3-compatible",
@@ -50,7 +49,6 @@ export const encodingIoProtocols = {
 		moq: "MoQ",
 		s3: "Amazon S3",
 		"s3-role-based": "Amazon S3 (IAM role)",
-		sftp: "SFTP",
 	},
 } as const;
 

@@ -16,13 +16,13 @@
 					"type": { "ref": "models/Encoding.d.ts#Encoding" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 49
+						"line": 51
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 49
+				"line": 51
 			}
 		},
 		{
@@ -39,13 +39,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 56
+						"line": 58
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 56
+				"line": 58
 			}
 		},
 		{
@@ -62,13 +62,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 63
+						"line": 65
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 63
+				"line": 65
 			}
 		},
 		{
@@ -85,13 +85,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 70
+						"line": 72
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 70
+				"line": 72
 			}
 		},
 		{
@@ -120,13 +120,13 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 77
+						"line": 79
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 77
+				"line": 79
 			}
 		},
 		{
@@ -143,7 +143,7 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 85
+						"line": 87
 					}
 				},
 				{
@@ -157,13 +157,13 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 85
+						"line": 87
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 85
+				"line": 87
 			}
 		},
 		{
@@ -180,7 +180,7 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 93
+						"line": 95
 					}
 				},
 				{
@@ -194,13 +194,13 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 93
+						"line": 95
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 93
+				"line": 95
 			}
 		},
 		{
@@ -217,7 +217,7 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 101
+						"line": 103
 					}
 				},
 				{
@@ -231,13 +231,13 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 101
+						"line": 103
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 101
+				"line": 103
 			}
 		},
 		{
@@ -254,13 +254,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 108
+						"line": 110
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 108
+				"line": 110
 			}
 		},
 		{
@@ -277,13 +277,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/EncodingsApi.d.ts",
-						"line": 115
+						"line": 117
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/EncodingsApi.d.ts",
-				"line": 115
+				"line": 117
 			}
 		},
 		{
@@ -3012,13 +3012,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/live/LiveApi.d.ts",
-						"line": 36
+						"line": 38
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/live/LiveApi.d.ts",
-				"line": 36
+				"line": 38
 			}
 		},
 		{
@@ -3035,13 +3035,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/live/LiveApi.d.ts",
-						"line": 43
+						"line": 45
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/live/LiveApi.d.ts",
-				"line": 43
+				"line": 45
 			}
 		},
 		{
@@ -3058,13 +3058,13 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/live/LiveApi.d.ts",
-						"line": 50
+						"line": 52
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/live/LiveApi.d.ts",
-				"line": 50
+				"line": 52
 			}
 		},
 		{
@@ -3081,7 +3081,7 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/live/LiveApi.d.ts",
-						"line": 58
+						"line": 60
 					}
 				},
 				{
@@ -3095,13 +3095,13 @@
 					},
 					"sdkEvidence": {
 						"file": "encoding/encodings/live/LiveApi.d.ts",
-						"line": 58
+						"line": 60
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/live/LiveApi.d.ts",
-				"line": 58
+				"line": 60
 			}
 		},
 		{
@@ -3118,13 +3118,73 @@
 					"type": { "kind": "string" },
 					"sdkEvidence": {
 						"file": "encoding/encodings/live/LiveApi.d.ts",
-						"line": 65
+						"line": 67
 					}
 				}
 			],
 			"sdkEvidence": {
 				"file": "encoding/encodings/live/LiveApi.d.ts",
-				"line": 65
+				"line": 67
+			}
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.getStartRequest",
+			"path": "/encoding/encodings/{encoding_id}/live/channel/start",
+			"httpVerb": "GET",
+			"parameters": [
+				{
+					"name": "encodingId",
+					"parameterIndex": 0,
+					"location": "path",
+					"wireName": "encoding_id",
+					"optional": false,
+					"type": { "kind": "string" },
+					"sdkEvidence": {
+						"file": "encoding/encodings/live/channel/ChannelApi.d.ts",
+						"line": 19
+					}
+				}
+			],
+			"sdkEvidence": {
+				"file": "encoding/encodings/live/channel/ChannelApi.d.ts",
+				"line": 19
+			}
+		},
+		{
+			"sdkMethod": "encoding.encodings.live.channel.start",
+			"path": "/encoding/encodings/{encoding_id}/live/channel/start",
+			"httpVerb": "POST",
+			"parameters": [
+				{
+					"name": "encodingId",
+					"parameterIndex": 0,
+					"location": "path",
+					"wireName": "encoding_id",
+					"optional": false,
+					"type": { "kind": "string" },
+					"sdkEvidence": {
+						"file": "encoding/encodings/live/channel/ChannelApi.d.ts",
+						"line": 27
+					}
+				},
+				{
+					"name": "startLiveChannelRequest",
+					"parameterIndex": 1,
+					"location": "body",
+					"binding": "direct",
+					"optional": true,
+					"type": {
+						"ref": "models/StartLiveChannelRequest.d.ts#StartLiveChannelRequest"
+					},
+					"sdkEvidence": {
+						"file": "encoding/encodings/live/channel/ChannelApi.d.ts",
+						"line": 27
+					}
+				}
+			],
+			"sdkEvidence": {
+				"file": "encoding/encodings/live/channel/ChannelApi.d.ts",
+				"line": 27
 			}
 		},
 		{
@@ -18142,6 +18202,89 @@
 			"sdkEvidence": {
 				"file": "encoding/encodings/template/TemplateApi.d.ts",
 				"line": 18
+			}
+		},
+		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.create",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"httpVerb": "POST",
+			"parameters": [
+				{
+					"name": "encodingId",
+					"parameterIndex": 0,
+					"location": "path",
+					"wireName": "encoding_id",
+					"optional": false,
+					"type": { "kind": "string" },
+					"sdkEvidence": {
+						"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+						"line": 20
+					}
+				},
+				{
+					"name": "nielsenWatermarkingConfiguration",
+					"parameterIndex": 1,
+					"location": "body",
+					"binding": "direct",
+					"optional": true,
+					"type": {
+						"ref": "models/NielsenWatermarkingConfiguration.d.ts#NielsenWatermarkingConfiguration"
+					},
+					"sdkEvidence": {
+						"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+						"line": 20
+					}
+				}
+			],
+			"sdkEvidence": {
+				"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+				"line": 20
+			}
+		},
+		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.delete",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"httpVerb": "DELETE",
+			"parameters": [
+				{
+					"name": "encodingId",
+					"parameterIndex": 0,
+					"location": "path",
+					"wireName": "encoding_id",
+					"optional": false,
+					"type": { "kind": "string" },
+					"sdkEvidence": {
+						"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+						"line": 27
+					}
+				}
+			],
+			"sdkEvidence": {
+				"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+				"line": 27
+			}
+		},
+		{
+			"sdkMethod": "encoding.encodings.watermarking.nielsen.get",
+			"path": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
+			"httpVerb": "GET",
+			"parameters": [
+				{
+					"name": "encodingId",
+					"parameterIndex": 0,
+					"location": "path",
+					"wireName": "encoding_id",
+					"optional": false,
+					"type": { "kind": "string" },
+					"sdkEvidence": {
+						"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+						"line": 34
+					}
+				}
+			],
+			"sdkEvidence": {
+				"file": "encoding/encodings/watermarking/nielsen/NielsenApi.d.ts",
+				"line": 34
 			}
 		}
 	]

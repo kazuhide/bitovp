@@ -414,31 +414,62 @@ test("a census that cannot be compared entry by entry fails closed", () => {
 	}
 });
 
+test("regenerating a partial census never satisfies either Encoding coverage gate", () => {
+	const directory = mkdtempSync(join(tmpdir(), "api-census-partial-"));
+	const file = join(directory, "current.json");
+	try {
+		for (const generate of [censusFixture, () => {
+			const census = completeCensus();
+			census.endpoints[1].evidence = [];
+			return census;
+		}]) {
+			assert.equal(runCensus("--write", file, generate).status, 0);
+			for (const mode of ["--check", "--check-exact"]) {
+				const result = runCensus(mode, file, generate);
+				assert.equal(result.status, 1);
+				assert.deepEqual(result.stdout, []);
+				assert.match(result.stderr.join("\n"), /encoding\.items\.get/);
+			}
+		}
+	} finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+function completeCensus() {
+	const census = censusFixture();
+	for (const row of [census.summary, census.families[0]]) {
+		row.sourceConfirmed = 2;
+		row.unconfirmed = 0;
+	}
+	census.endpoints[1].status = "source-confirmed";
+	census.endpoints[1].evidence = [{ file: "apps/web/src/b.ts", line: 8 }];
+	return census;
+}
+
 test("each mode reports and exits as the gate that calls it expects", () => {
 	const directory = mkdtempSync(join(tmpdir(), "api-census-modes-"));
 	const file = join(directory, "current.json");
 	const refresh = "Regenerate it with: node scripts/api-coverage-current.mjs --write";
-	const passed = (mode, fingerprint = "b".repeat(64)) => JSON.stringify({ mode, sdkVersion: "1.287.0", totalOperations: 2, sourceConfirmed: 1, unconfirmed: 1, createTotal: 1, createSourceConfirmed: 1, sourceFingerprint: fingerprint });
+	const passed = (mode, fingerprint = "b".repeat(64)) => JSON.stringify({ mode, sdkVersion: "1.287.0", totalOperations: 2, sourceConfirmed: 2, unconfirmed: 0, createTotal: 1, createSourceConfirmed: 1, sourceFingerprint: fingerprint });
 	const usage = { status: 1, stdout: [], stderr: ["Usage: node scripts/api-coverage-current.mjs --write | --check | --check-exact"] };
 	try {
 		// An unknown mode is refused before anything is generated or written.
 		for (const mode of ["--check-exactly", "", undefined]) assert.deepEqual(runCensus(mode, file, () => assert.fail("generated a census")), usage);
 		// A missing or unreadable committed census fails with the way to create it.
 		for (const mode of ["--check", "--check-exact"]) {
-			const missing = runCensus(mode, file, censusFixture);
+			const missing = runCensus(mode, file, completeCensus);
 			assert.equal(missing.status, 1);
 			assert.deepEqual(missing.stdout, []);
 			assert.match(missing.stderr[0], /^API census cannot be checked: ENOENT/);
 			assert.equal(missing.stderr[1], refresh);
 		}
-		assert.deepEqual(runCensus("--write", file, censusFixture), { status: 0, stdout: [passed("--write")], stderr: [] });
-		assert.equal(readFileSync(file, "utf8"), `${JSON.stringify(censusFixture(), null, "\t")}\n`);
-		for (const mode of ["--check", "--check-exact"]) assert.deepEqual(runCensus(mode, file, censusFixture), { status: 0, stdout: [passed(mode)], stderr: [] });
+		assert.deepEqual(runCensus("--write", file, completeCensus), { status: 0, stdout: [passed("--write")], stderr: [] });
+		assert.equal(readFileSync(file, "utf8"), `${JSON.stringify(completeCensus(), null, "\t")}\n`);
+		for (const mode of ["--check", "--check-exact"]) assert.deepEqual(runCensus(mode, file, completeCensus), { status: 0, stdout: [passed(mode)], stderr: [] });
 		const written = readFileSync(file, "utf8");
 
 		// An unrelated change: the content check passes and says a refresh is owed; the exact check fails.
 		const shifted = () => {
-			const census = censusFixture();
+			const census = completeCensus();
 			census.provenance.sourceFingerprint = "e".repeat(64);
 			census.endpoints[0].evidence[0].line += 3;
 			return census;
@@ -455,20 +486,20 @@ test("each mode reports and exits as the gate that calls it expects", () => {
 		});
 
 		// A content change fails both checks the same way and never prints the passing summary.
-		const reached = () => {
+		const lost = () => {
 			const census = shifted();
-			census.endpoints[1].status = "source-confirmed";
+			census.endpoints[1].status = "unconfirmed";
 			return census;
 		};
-		for (const mode of ["--check", "--check-exact"]) assert.deepEqual(runCensus(mode, file, reached), {
+		for (const mode of ["--check", "--check-exact"]) assert.deepEqual(runCensus(mode, file, lost), {
 			status: 1,
 			stdout: [],
-			stderr: ["API census is stale: 1 difference from the source.", '  encoding.items.get (GET /encoding/items/{id}): status "unconfirmed" -> "source-confirmed"', refresh],
+			stderr: ["API census is stale: 1 difference from the source.", '  encoding.items.get (GET /encoding/items/{id}): status "source-confirmed" -> "unconfirmed"', refresh],
 		});
 
 		// A list is cut after 40 lines and then says how many remain.
 		const added = (count) => () => {
-			const census = censusFixture();
+			const census = completeCensus();
 			for (let index = 0; index < count; index++) census.endpoints.push({ ...census.endpoints[1], sdkMethod: `encoding.items.extra${index}`, path: `/encoding/extra/${index}` });
 			return census;
 		};
@@ -484,9 +515,9 @@ test("each mode reports and exits as the gate that calls it expects", () => {
 		assert.equal(readFileSync(file, "utf8"), written);
 
 		// A committed file that is not a census is reported, not thrown.
-		for (const [content, reason] of [["not json", /^API census cannot be checked: Unexpected token/], [JSON.stringify({ ...censusFixture(), notes: [] }), /^API census cannot be checked: The committed census cannot be compared: Unknown census section: notes$/], [JSON.stringify({ schemaVersion: 1 }), /^API census cannot be checked: The committed census cannot be compared: /]]) {
+		for (const [content, reason] of [["not json", /^API census cannot be checked: Unexpected token/], [JSON.stringify({ ...completeCensus(), notes: [] }), /^API census cannot be checked: The committed census cannot be compared: Unknown census section: notes$/], [JSON.stringify({ schemaVersion: 1 }), /^API census cannot be checked: The committed census cannot be compared: /]]) {
 			writeFileSync(file, content);
-			const broken = runCensus("--check", file, censusFixture);
+			const broken = runCensus("--check", file, completeCensus);
 			assert.equal(broken.status, 1);
 			assert.deepEqual(broken.stdout, []);
 			assert.match(broken.stderr[0], reason);

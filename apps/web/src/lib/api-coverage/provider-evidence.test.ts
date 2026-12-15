@@ -17,7 +17,8 @@ function watchFolderFixture() {
 
 describe("archived Encoding provider runs", () => {
 	it("does not attach a same-version observation to a different REST operation", () => {
-		const { archive, list } = watchFolderFixture();
+		const { archive, entry, list } = watchFolderFixture();
+		entry.run.sdkVersion = current.provenance.sdkVersion;
 		list.httpVerb = "POST";
 		expect(() => buildProviderEvidence(current, archive)).toThrow(
 			"Unknown provider operation",

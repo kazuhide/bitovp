@@ -66,8 +66,6 @@ function resolutionFactorMilli(width: number, height: number) {
 
 const standardH26xPresets: Readonly<Record<string, number>> = Object.freeze({
 	VOD_ULTRA_HIGH_SPEED: 500,
-	VOD_SUPER_HIGH_SPEED: 1000,
-	VOD_VERY_HIGH_SPEED: 1000,
 	VOD_SPEED: 750,
 	VOD_STANDARD: 1000,
 	VOD_HIGH_QUALITY: 2200,
@@ -106,12 +104,9 @@ function renditionFactorMilli(stream: PlanRendition): number | null {
 		const weight =
 			stream.codec === "H264" && preset === "VOD_QUALITY"
 				? 1800
-				: stream.codec === "H265" &&
-						(preset === "VOD_EXTRA_HIGH_SPEED" || preset === "VOD_HIGH_SPEED")
-					? 1000
-					: Object.hasOwn(standardH26xPresets, preset)
-						? standardH26xPresets[preset]
-						: undefined;
+				: Object.hasOwn(standardH26xPresets, preset)
+					? standardH26xPresets[preset]
+					: undefined;
 		return weight === undefined
 			? null
 			: (resolution * (stream.codec === "H264" ? 1 : 2) * weight) / 1000;

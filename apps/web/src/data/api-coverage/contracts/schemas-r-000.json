@@ -733,6 +733,26 @@
 				},
 				"properties": [
 					{
+						"name": "cutoffDateTime",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": {
+							"kind": "builtin",
+							"type": "Date",
+							"scope": "TypeScript builtin; wire representation unconfirmed"
+						},
+						"sdkEvidence": {
+							"file": "models/ResetLiveManifestTimeShift.d.ts",
+							"line": 24
+						},
+						"documentation": "Specifies the cut position as a UTC timestamp, expressed in ISO 8601 format: YYYY-MM-DDThh:mm:ssZ. The timestamp refers to the `EXT-X-PROGRAM-DATE-TIME` values as written to the HLS playlists. All segments that start at or before this timestamp are removed from the affected manifests, so the first remaining segment is the first one that starts after it. To keep a segment that starts exactly at the timestamp, choose a value slightly before it. The cut is applied to all affected manifests, including DASH manifests and HLS manifests that do not contain `EXT-X-PROGRAM-DATE-TIME` tags. A timestamp in the future resets the manifests at the current live position. A timestamp before the start of the current time-shift window removes nothing. The request is rejected with a conflict error (HTTP 409) while the start time of the live stream is not yet known, e.g. shortly after the live encoding was started.  *Note:* `offsetInSeconds`, `residualPeriodInSeconds` and `cutoffDateTime` are mutually exclusive. A request that sets more than one of them is rejected with a bad request error (HTTP 400).",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{Date}" },
+							{ "name": "memberof", "text": "ResetLiveManifestTimeShift" }
+						]
+					},
+					{
 						"name": "id",
 						"optional": true,
 						"sdkReadonly": false,
@@ -756,7 +776,7 @@
 						"type": { "kind": "array", "items": { "kind": "string" } },
 						"sdkEvidence": {
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
-							"line": 24
+							"line": 36
 						},
 						"documentation": "The IDs of the manifests to update. If omitted, all supported manifests associated with the encoding are updated. HLS live manifests are supported. DASH live manifests require encoder version 2.235.0 or later.",
 						"sdkDocTags": [
@@ -774,9 +794,25 @@
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
 							"line": 18
 						},
-						"documentation": "Specifies an offset, in seconds, from the start of the live event. All segments before this position are removed from the affected manifests. For example, assume a segment length of 2 seconds and a configured `timeshift` of 120 seconds (2 minutes). If the most recent segment is `segment_80.ts`, the manifest contains 60 segments, from `segment_21.ts` through `segment_80.ts`. Setting `offsetInSeconds` to `120` sets the target segment number to 60 (`targetSegmentNumber = offsetInSeconds / segmentLength`). All segments before `segment_60.ts` are removed. Each affected manifest then contains `segment_60.ts` through `segment_80.ts`.  *Note:* Do not set both `offsetInSeconds` and `residualPeriodInSeconds`.",
+						"documentation": "Specifies an offset, in seconds, from the start of the live event. All segments before this position are removed from the affected manifests. For example, assume a segment length of 2 seconds and a configured `timeshift` of 120 seconds (2 minutes). If the most recent segment is `segment_80.ts`, the manifest contains 60 segments, from `segment_21.ts` through `segment_80.ts`. Setting `offsetInSeconds` to `120` sets the target segment number to 60 (`targetSegmentNumber = offsetInSeconds / segmentLength`). All segments before `segment_60.ts` are removed. Each affected manifest then contains `segment_60.ts` through `segment_80.ts`.  *Note:* `offsetInSeconds`, `residualPeriodInSeconds` and `cutoffDateTime` are mutually exclusive. A request that sets more than one of them is rejected with a bad request error (HTTP 400).",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{number}" },
+							{ "name": "memberof", "text": "ResetLiveManifestTimeShift" }
+						]
+					},
+					{
+						"name": "resetMediaSequence",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "boolean" },
+						"sdkEvidence": {
+							"file": "models/ResetLiveManifestTimeShift.d.ts",
+							"line": 30
+						},
+						"documentation": "If set to true, the `EXT-X-MEDIA-SEQUENCE` of all media playlists (video, audio, subtitles and I-frame) of the affected HLS manifests restarts at 0 after the removal. The first remaining segment gets media sequence number 0 and counting continues from there. Segment file names and URIs do not change. Each reset with this flag restarts the media sequence at 0. A later reset without this flag keeps counting from the restarted value. This only applies to HLS manifests. DASH manifests are reset as usual and ignore this flag.  *Note:* A decreasing media sequence number violates the HLS specification (RFC 8216), so players that already play the manifest may stall. Use this flag only before playback of the manifest starts.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{boolean}" },
 							{ "name": "memberof", "text": "ResetLiveManifestTimeShift" }
 						]
 					},
@@ -790,7 +826,7 @@
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
 							"line": 12
 						},
-						"documentation": "Specifies how many seconds of content remain in the manifest after older segments are removed. At least one segment is always retained. If neither `residualPeriodInSeconds` nor `offsetInSeconds` is set, all segments except the most recent are removed. For DASH manifests that use SegmentTemplate, the retained duration also includes the value configured for `liveEdgeOffset`.",
+						"documentation": "Specifies how many seconds of content remain in the manifest after older segments are removed. At least one segment is always retained. If none of `residualPeriodInSeconds`, `offsetInSeconds` and `cutoffDateTime` is set, all segments except the most recent are removed. For DASH manifests that use SegmentTemplate, the retained duration also includes the value configured for `liveEdgeOffset`.  *Note:* `offsetInSeconds`, `residualPeriodInSeconds` and `cutoffDateTime` are mutually exclusive. A request that sets more than one of them is rejected with a bad request error (HTTP 400).",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{number}" },
 							{ "name": "memberof", "text": "ResetLiveManifestTimeShift" }
@@ -804,7 +840,7 @@
 						"type": { "kind": "boolean" },
 						"sdkEvidence": {
 							"file": "models/ResetLiveManifestTimeShift.d.ts",
-							"line": 30
+							"line": 42
 						},
 						"documentation": "If set to true, the Progressive muxing start position will be shifted to the start of the first remaining segment after the removal.  NOTE: This only works for Progressive MP4 muxings.",
 						"sdkDocTags": [

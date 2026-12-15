@@ -9,7 +9,6 @@ import type {
 	MoqOutput,
 	S3Output,
 	S3RoleBasedOutput,
-	SftpOutput,
 } from "@bitmovin/api-sdk";
 import { defineFamily } from "../family";
 
@@ -73,11 +72,5 @@ export const outputs = {
 		fields: ["cloudRegion", "createdAt", "id", "modifiedAt", "name"],
 		get: (api, { id }) => api.encoding.outputs.s3RoleBased.get(id),
 		remove: (api, { id }) => api.encoding.outputs.s3RoleBased.delete(id),
-	}),
-	CREATE_OUTPUT_SFTP: defineFamily<SftpOutput>({
-		parents: [],
-		fields: ["createdAt", "id", "modifiedAt", "name"],
-		get: (api, { id }) => api.encoding.outputs.sftp.get(id),
-		remove: (api, { id }) => api.encoding.outputs.sftp.delete(id),
 	}),
 };

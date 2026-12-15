@@ -15,6 +15,9 @@ import type {
 	HlsStreamOptions,
 	LiveAutoShutdownConfiguration,
 	LiveChannelPlan,
+	LiveEncodingOptionResolution,
+	LiveResetTimeshiftParams,
+	LiveUploadOutlier,
 	ManifestCondition,
 	PlayReadyAdditionalInformation,
 	ScannedMuxing,
@@ -404,7 +407,7 @@ export type LiveDashStartOptions = {
 
 export type StartLiveEncodingParams = {
 	/** Resolved by the compiler; absent legacy payloads keep Custom Live. */
-	encodingOption?: "HD" | "CUSTOM";
+	encodingOption?: LiveEncodingOptionResolution["encodingOption"];
 	/** Connection-routing material (NOT vault) — rides the audit snapshot;
 	 * redactSecrets masks it at persistence (the ledgered exception). */
 	streamKey: string;
@@ -524,7 +527,7 @@ export type LiveHeartbeatSample = {
 			[key: string]: unknown;
 		};
 		segments?: {
-			uploadOutliers?: unknown[];
+			uploadOutliers?: LiveUploadOutlier[];
 			totalProcessingOutliers?: unknown[];
 			totalProcessingStatsMs?: {
 				max?: number;
@@ -539,13 +542,7 @@ export type LiveHeartbeatSample = {
 	events?: unknown[];
 };
 
-export type ResetLiveTimeshiftParams = {
-	residualPeriodInSeconds?: number;
-	offsetInSeconds?: number;
-	/** Absent = all manifests (SDK semantics). */
-	manifestIds?: string[];
-	shiftProgressiveMuxingStartPosition?: boolean;
-};
+export type ResetLiveTimeshiftParams = LiveResetTimeshiftParams;
 
 export type Scte35CueParams = {
 	cueDuration: number;
@@ -648,15 +645,6 @@ export type SdkOps = NativePackagingOps & {
 			accountName: string;
 		} & AzureStorageAuthentication,
 	): Promise<string>;
-	createSftpOutput(p: {
-		name: string;
-		host: string;
-		port: number;
-		username: string;
-		password: string;
-		transferVersion?: string;
-		maxConcurrentConnections?: number;
-	}): Promise<string>;
 	/**
 	 * Akamai NetStorage . Input and output take the identical
 	 * three fields — the SDK models differ only in which resource they create —
@@ -731,6 +719,7 @@ export type SdkOps = NativePackagingOps & {
 		name: string;
 		publishingPoint: string;
 		scte35Passthrough?: boolean;
+		id3Passthrough?: boolean;
 	}): Promise<string>;
 	createMoqOutput(p: {
 		name: string;
@@ -902,20 +891,6 @@ export type SdkOps = NativePackagingOps & {
 			speechThreshold?: number;
 		};
 	}): Promise<string>;
-	createAc3Config(p: {
-		name?: string;
-		bitrate: number;
-		rate: number;
-		channelLayout: string;
-		cutoffFrequency?: number;
-	}): Promise<string>;
-	createEac3Config(p: {
-		name?: string;
-		bitrate: number;
-		rate: number;
-		channelLayout: string;
-		cutoffFrequency?: number;
-	}): Promise<string>;
 	createDolbyDigitalPlusConfig(
 		p: {
 			name?: string;
@@ -1032,6 +1007,10 @@ export type SdkOps = NativePackagingOps & {
 		filters: { id: string; position: number }[],
 	): Promise<void>;
 	createKeyframe(encodingId: string, p: { time: number }): Promise<string>;
+	createNielsenWatermark(
+		encodingId: string,
+		p: NonNullable<EncodingPlan["nielsen"]>,
+	): Promise<string>;
 	/**
 	 * Kantar audio watermarking — an encoding-level SINGLETON (create acts as
 	 * create-or-replace). login/password are the vaulted service credentials
@@ -1913,7 +1892,10 @@ export type SdkOps = NativePackagingOps & {
 	): Promise<void>;
 	getLiveEncodingDetails(encodingId: string): Promise<LiveEncodingDetails>;
 	/** The submitted start request as plain JSON — the C7 snapshot source. */
-	getLiveStartRequest(encodingId: string): Promise<unknown>;
+	getLiveStartRequest(
+		encodingId: string,
+		option?: StartLiveEncodingParams["encodingOption"],
+	): Promise<unknown>;
 	getLiveHeartbeat(encodingId: string): Promise<LiveHeartbeatSample>;
 	resetLiveManifestTimeshift(
 		encodingId: string,

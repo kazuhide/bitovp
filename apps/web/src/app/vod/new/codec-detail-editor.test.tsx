@@ -62,6 +62,22 @@ it.each([
 		earlySkip: false,
 	});
 	expect(screen.getByLabelText(earlySkip)).toBeVisible();
+	const delimiter = screen.getByLabelText(
+		locale === "ja"
+			? "アクセスユニット区切り（AUD）"
+			: "Access unit delimiter (AUD)",
+	);
+	const pyramid = screen.getByLabelText(
+		locale === "ja" ? "B ピラミッド" : "B-frame pyramid",
+	);
+	fireEvent.change(delimiter, { target: { value: "true" } });
+	expect(onChange).toHaveBeenLastCalledWith(
+		expect.objectContaining({ accessUnitDelimiter: true }),
+	);
+	fireEvent.change(pyramid, { target: { value: "false" } });
+	expect(onChange).toHaveBeenLastCalledWith(
+		expect.objectContaining({ bPyramid: false }),
+	);
 });
 
 it("groups the existing and additional H.264 controls under the same headings", async () => {
@@ -88,6 +104,12 @@ it("groups the existing and additional H.264 controls under the same headings", 
 		for (const id of ids)
 			expect(group?.querySelector(`#video-${id}`)).toBeVisible();
 	}
+	const slices = settings.getByLabelText("スライス数");
+	expect(slices).toHaveAttribute("min", "1");
+	expect(slices).toHaveAttribute("max", "135");
+	expect(slices).toHaveAttribute("step", "1");
+	expect(slices).toHaveAttribute("placeholder", "1–135");
+	expect(settings.queryByRole("option", { name: "VOD_HIGH_SPEED" })).toBeNull();
 	const controls = Array.from(advanced.querySelectorAll("input, select"));
 	expect(controls.every((control) => control.closest("section") !== null)).toBe(
 		true,
@@ -165,6 +187,8 @@ it("shows HEVCv2 picture and color settings directly while preserving codec limi
 	).toBeVisible();
 	expect(settings.getByLabelText("Color space")).toBeVisible();
 	expect(settings.queryByLabelText("Maximum merge candidates")).toBeNull();
+	expect(settings.queryByLabelText("Access unit delimiter (AUD)")).toBeNull();
+	expect(settings.queryByLabelText("B-frame pyramid")).toBeNull();
 	expect(advanced.querySelector("details")).toBeNull();
 });
 
@@ -217,6 +241,49 @@ it.each([
 	expect(onChange).toHaveBeenLastCalledWith(12000);
 	fireEvent.change(input, { target: { value: "" } });
 	expect(onChange).toHaveBeenLastCalledWith(undefined);
+});
+
+it("keeps codec-specific B-frame controls and obsolete presets in saved drafts for correction", () => {
+	const state = structuredClone(DEFAULT_WIZARD_STATE);
+	state.videos = [
+		{
+			codec: "H264",
+			height: 720,
+			bitrate: 1000000,
+			h264: {
+				bPyramid: "NORMAL",
+				slices: 135,
+				presetConfiguration: "VOD_HIGH_SPEED",
+			},
+		},
+		{
+			codec: "H265",
+			height: 360,
+			bitrate: 600000,
+			h265: { bPyramid: false, accessUnitDelimiter: true },
+		},
+	];
+	writeWizardDraft("video-settings", "vod", state, 2);
+	const draft = readWizardDraft("video-settings", "vod");
+	if (!draft) throw new Error("Missing saved video settings");
+	const restored = mergeWizardDraft(
+		structuredClone(DEFAULT_WIZARD_STATE),
+		draft.value,
+		"vod",
+	);
+	expect(restored.videos).toEqual(state.videos);
+	expect(encodingPlanSchema.safeParse(buildPlan(restored)).success).toBe(false);
+	render(
+		<H264AdvancedEditor
+			idBase="saved-video"
+			inline
+			value={restored.videos[0]?.h264}
+			onChange={vi.fn()}
+		/>,
+	);
+	expect(screen.getByLabelText("Preset configuration")).toHaveValue(
+		"VOD_HIGH_SPEED",
+	);
 });
 
 it("keeps detailed values and invalid values in the saved draft for correction", () => {

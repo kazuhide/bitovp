@@ -53,7 +53,7 @@ function lookup(
 
 describe("preset gallery copy — totality over both locales", () => {
 	it("has a corpus to check against", () => {
-		expect(SAMPLE_PRESETS.length).toBe(56);
+		expect(SAMPLE_PRESETS.length).toBe(54);
 		expect(SAMPLE_PRESET_FAMILIES.length).toBe(12);
 	});
 
@@ -115,7 +115,7 @@ describe("preset gallery — rendered in ja", () => {
 			/>,
 		);
 		expect(screen.getAllByRole("button", { name: /^\d+ ops$/ })).toHaveLength(
-			56,
+			54,
 		);
 	});
 
@@ -187,9 +187,9 @@ describe("preset gallery — rendered in ja", () => {
 		);
 		await userEvent.type(screen.getByRole("searchbox"), "ラダー");
 		// The grid survived the keystroke (no interpolator throw) and the filter
-		// actually ran: a strict subset of the 56 remains.
+		// actually ran: a strict subset of the 54 remains.
 		const remaining = screen.getAllByRole("listitem").length;
 		expect(remaining).toBeGreaterThan(0);
-		expect(remaining).toBeLessThan(56);
+		expect(remaining).toBeLessThan(54);
 	});
 });

@@ -213,7 +213,7 @@ it("opens one Advanced group and submits the optional Azure Speech captions sett
 
 it("uses a tri-state FTP connection control and omits fields left at provider defaults", async () => {
 	operation.mockImplementation(() => Response.json({ state: "ACCEPTED" }));
-	await select("create-ftp-output");
+	await select("create-ftp-input");
 	fill("Name", "FTP origin");
 	fill("Host", "files.example.test");
 	submit();
@@ -221,7 +221,7 @@ it("uses a tri-state FTP connection control and omits fields left at provider de
 	const base = {
 		bitmovinAccountId: account,
 		scopeVersion: scope,
-		action: "create-ftp-output",
+		action: "create-ftp-input",
 		name: "FTP origin",
 		host: "files.example.test",
 	};
@@ -233,16 +233,12 @@ it("uses a tri-state FTP connection control and omits fields left at provider de
 	fill("Name", "FTP origin");
 	fill("Host", "files.example.test");
 	fill("FTP connection mode", "false");
-	fill("Transfer version", "POOL");
-	fill("Maximum concurrent connections", "4");
 	submit();
 	expect(await screen.findByText("Accepted by Bitmovin")).toBeVisible();
 	const [init] = operation.mock.calls[1] ?? [];
 	expect(JSON.parse(String(init?.body))).toEqual({
 		...base,
 		passive: false,
-		transferVersion: "POOL",
-		maxConcurrentConnections: 4,
 	});
 });
 

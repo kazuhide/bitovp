@@ -64,6 +64,19 @@ function plan(
 	});
 }
 describe("VOD audio files", () => {
+	it("prevents Nielsen extraction on an undecoded audio copy", () => {
+		const value = plan(copy("AAC"), "MP4", "track.mp4");
+		value.nielsen = {
+			pcmToId3TaggingEnabled: true,
+			distributorId: "station.example",
+		};
+		expect(validatePlan(value)).toContainEqual(
+			expect.objectContaining({ code: "PLAN_NIELSEN_NEEDS_AUDIO" }),
+		);
+		expect(
+			compilePlan(value).some((op) => op.kind === "CREATE_NIELSEN_WATERMARK"),
+		).toBe(false);
+	});
 	it("compiles one PCM encoder, its audio stream and the named whole WAV file", () => {
 		const value = plan(pcm, "PROGRESSIVE_WAV", "master.wav");
 		expect(validatePlan(value).filter((i) => i.level === "error")).toEqual([]);

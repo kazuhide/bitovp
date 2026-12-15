@@ -1169,8 +1169,6 @@ describe("validation rails", () => {
 			"DOLBY_ATMOS",
 			"DDPLUS",
 			"DD",
-			"AC3",
-			"EAC3",
 		]);
 		expect(MUXING_CODEC_MATRIX.PROGRESSIVE_TS).toEqual([
 			"H264",
@@ -1178,15 +1176,12 @@ describe("validation rails", () => {
 			"AAC",
 			"DDPLUS",
 			"DD",
-			"AC3",
-			"EAC3",
 		]);
 		expect(MUXING_CODEC_MATRIX.PROGRESSIVE_MOV).toEqual([
 			"H264",
 			"H265",
 			"AAC",
 			"DD",
-			"AC3",
 			"AUDIO_PASSTHROUGH",
 		]);
 		expect(MUXING_CODEC_MATRIX.PROGRESSIVE_WAV).toEqual([
@@ -1218,8 +1213,6 @@ describe("validation rails", () => {
 	it("lists as unverified only pairs the matrix admits", () => {
 		expect(UNVERIFIED_MUXING_CODECS).toEqual({
 			MP4: ["OPUS"],
-			PROGRESSIVE_TS: ["EAC3"],
-			PROGRESSIVE_MOV: ["AC3"],
 		});
 		for (const [kind, codecs] of Object.entries(UNVERIFIED_MUXING_CODECS)) {
 			for (const codec of codecs) {
@@ -1250,12 +1243,10 @@ describe("validation rails", () => {
 			],
 		];
 		expect(issuesOf("MP4", [H264, OPUS])).toEqual(warned);
-		expect(issuesOf("PROGRESSIVE_TS", [H264, audio("EAC3")])).toEqual(warned);
-		expect(issuesOf("PROGRESSIVE_MOV", [H264, audio("AC3")])).toEqual(warned);
 		// A pair Bitmovin documents is not warned of.
 		expect(issuesOf("MP4", [AV1, AAC])).toEqual([]);
 		expect(
-			issuesOf("PROGRESSIVE_TS", [{ ...H264, codec: "H265" }, audio("AC3")]),
+			issuesOf("PROGRESSIVE_TS", [{ ...H264, codec: "H265" }, audio("DD")]),
 		).toEqual([]);
 		expect(
 			issuesOf("PROGRESSIVE_MOV", [{ ...H264, codec: "H265" }, AAC]),
@@ -1368,7 +1359,7 @@ describe("validation rails", () => {
 		];
 		expect(DOLBY_VISION_AUDIO_CODECS).toEqual(["AAC", "DOLBY_ATMOS"]);
 		expect(issuesOf(vision, "AAC")).toEqual([]);
-		for (const codec of ["DDPLUS", "DD", "AC3", "EAC3"]) {
+		for (const codec of ["DDPLUS", "DD"]) {
 			expect(issuesOf(vision, codec), codec).toEqual(warned);
 			// Beside video in another dynamic range the codec is the row's own.
 			expect(
@@ -1385,7 +1376,7 @@ describe("validation rails", () => {
 				"muxings[0].additionalStreamKeys[0]",
 			],
 		]);
-		for (const codec of ["DDPLUS", "DD", "AC3"]) {
+		for (const codec of ["DDPLUS", "DD"]) {
 			expect(issuesOf(vision, codec, "PROGRESSIVE_TS"), codec).toEqual(warned);
 		}
 		expect(issuesOf(vision, "AAC", "PROGRESSIVE_TS")).toEqual([]);
@@ -1559,7 +1550,7 @@ describe("validation rails", () => {
 			kind === "PROGRESSIVE_WEBM"
 				? [
 						{ ...H264, codec: "H265" },
-						{ ...AAC, codec: "AC3", bitrate: 192000 },
+						{ ...AAC, codec: "DD", bitrate: 192000 },
 					]
 				: [VP9, OPUS];
 		const mismatches = validatePlan(

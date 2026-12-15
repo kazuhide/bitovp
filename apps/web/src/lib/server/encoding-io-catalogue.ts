@@ -156,12 +156,6 @@ const outputs = {
 		list: (api, page) => api.encoding.outputs.cdn.list(page),
 		get: (api, id) => api.encoding.outputs.cdn.get(id),
 	},
-	ftp: {
-		list: (api, page) => api.encoding.outputs.ftp.list(page),
-		get: (api, id) => api.encoding.outputs.ftp.get(id),
-		expectedType: "FTP",
-		metadata: (api, id) => api.encoding.outputs.ftp.customdata.get(id),
-	},
 	gcs: {
 		list: (api, page) => api.encoding.outputs.gcs.list(page),
 		get: (api, id) => api.encoding.outputs.gcs.get(id),
@@ -211,12 +205,6 @@ const outputs = {
 		get: (api, id) => api.encoding.outputs.s3RoleBased.get(id),
 		expectedType: "S3_ROLE_BASED",
 		metadata: (api, id) => api.encoding.outputs.s3RoleBased.customdata.get(id),
-	},
-	sftp: {
-		list: (api, page) => api.encoding.outputs.sftp.list(page),
-		get: (api, id) => api.encoding.outputs.sftp.get(id),
-		expectedType: "SFTP",
-		metadata: (api, id) => api.encoding.outputs.sftp.customdata.get(id),
 	},
 } satisfies Record<keyof typeof encodingIoProtocols.outputs, Reader>;
 

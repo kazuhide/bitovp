@@ -295,6 +295,7 @@ export async function executeStep(
 			return executeManifestStep(op, ec);
 		case "CREATE_ENCODING":
 		case "CREATE_KANTAR_WATERMARK":
+		case "CREATE_NIELSEN_WATERMARK":
 		case "CREATE_NEXGUARD_FILE_MARKER":
 		case "START_ENCODING":
 		case "AWAIT_ENCODING":

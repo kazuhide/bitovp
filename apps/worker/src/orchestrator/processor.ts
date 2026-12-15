@@ -19,6 +19,7 @@ import {
 	recoveryGenerationIncrement,
 	redactSecrets,
 	redactStepRequest,
+	retiredProvisioningError,
 	type StepLogEntry,
 	soleEncodingStepId,
 	stepLogSchema,
@@ -1036,6 +1037,8 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							({ entry, attempted }) => attempted && entry.resourceId,
 						));
 				const cleanupOnly = cancelAtSetup || deliveryBlocked;
+				const retired = retiredProvisioningError(entries);
+				if (!cleanupOnly && retired) throw new Error(retired);
 				if (publicationPhase === "ADMITTED") {
 					const driver = deps.fileQcStaging;
 					const parsed = fileQcPublicationAdmissionSchema.safeParse(

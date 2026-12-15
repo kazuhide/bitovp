@@ -276,6 +276,66 @@
 					"line": 5
 				}
 			}
+		],
+		[
+			"models/NielsenWatermarkingConfiguration.d.ts#NielsenWatermarkingConfiguration",
+			{
+				"kind": "object",
+				"sdkEvidence": {
+					"file": "models/NielsenWatermarkingConfiguration.d.ts",
+					"line": 7
+				},
+				"properties": [
+					{
+						"name": "distributorId",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "string" },
+						"sdkEvidence": {
+							"file": "models/NielsenWatermarkingConfiguration.d.ts",
+							"line": 19
+						},
+						"documentation": "Nielsen-assigned distributor identifier. Included in the ID3 metadata alongside the Source ID (SID) extracted from the PCM watermark. (required)",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{string}" },
+							{ "name": "memberof", "text": "NielsenWatermarkingConfiguration" }
+						]
+					},
+					{
+						"name": "id",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "string" },
+						"sdkEvidence": {
+							"file": "models/BitmovinResponse.d.ts",
+							"line": 11
+						},
+						"documentation": "Id of the resource (required)",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{string}" },
+							{ "name": "memberof", "text": "BitmovinResponse" }
+						]
+					},
+					{
+						"name": "pcmToId3TaggingEnabled",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "boolean" },
+						"sdkEvidence": {
+							"file": "models/NielsenWatermarkingConfiguration.d.ts",
+							"line": 13
+						},
+						"documentation": "Enable PCM-to-ID3 timed metadata extraction for Nielsen audio watermarks. (required)",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{boolean}" },
+							{ "name": "memberof", "text": "NielsenWatermarkingConfiguration" }
+						]
+					}
+				]
+			}
 		]
 	]
 }

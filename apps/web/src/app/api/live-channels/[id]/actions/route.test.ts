@@ -2460,6 +2460,41 @@ describe("POST /api/live-channels/[id]/actions", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
+	it("rejects conflicting DVR positions and unsupported encoder pins before queueing", async () => {
+		const cutoffDateTime = "2026-12-15T12:34:56Z";
+		for (const pair of [
+			{ offsetInSeconds: 0, cutoffDateTime },
+			{ residualPeriodInSeconds: 0, offsetInSeconds: 0 },
+			{ cutoffDateTime, residualPeriodInSeconds: 1 },
+			{ cutoffDatetime: cutoffDateTime },
+		]) {
+			expect(
+				(await postAction({ action: "reset-timeshift", ...pair })).status,
+			).toBe(400);
+		}
+		findUnique.mockResolvedValueOnce({
+			...channel({ status: "RUNNING" }),
+			plan: { bitmovin: { encoderVersion: "2.294.0" } },
+		});
+		expect(
+			(await postAction({ action: "reset-timeshift", cutoffDateTime })).status,
+		).toBe(400);
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it("forwards UTC cuts and an explicit HLS reset without defaulting a duration", async () => {
+		const params = {
+			cutoffDateTime: "2026-12-15T12:34:56Z",
+			resetMediaSequence: true,
+		};
+		expect(
+			(await postAction({ action: "reset-timeshift", ...params })).status,
+		).toBe(200);
+		expect(queueAdd).toHaveBeenCalledWith(
+			"live-channel",
+			expect.objectContaining({ action: "reset-timeshift", params }),
+			expect.anything(),
+		);
+	});
 	it("reset-timeshift: validates params and forwards them to the worker", async () => {
 		const res = await postAction({
 			action: "reset-timeshift",

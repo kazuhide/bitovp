@@ -47,6 +47,17 @@ export function CustomLiveNotice({ plan }: { plan: LiveChannelPlan }) {
 	if (isAisaManagedLivePlan(plan)) return null;
 	const choice = resolveLiveEncodingOption(plan);
 	if (choice.encodingOption === "HD") return null;
+	if (choice.encodingOption === "CHANNEL")
+		return (
+			<div
+				role="note"
+				aria-label={t("liveWizard.liveChannel")}
+				className="space-y-2 rounded-md border border-amber-800 bg-amber-950/20 p-3 text-amber-200 text-xs"
+			>
+				<p className="font-medium">{t("liveWizard.liveChannel")}</p>
+				<p>{t("liveWizard.channelNotice")}</p>
+			</div>
+		);
 
 	return (
 		<div

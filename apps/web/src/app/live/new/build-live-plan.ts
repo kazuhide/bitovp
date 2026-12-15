@@ -298,8 +298,8 @@ export type LiveDashManifestState = LiveManifestIdentity & {
 };
 
 export type LiveStartState = {
-	/** Internal policy; omitted saved plans retain their original Custom start. */
-	encodingOption?: "AUTO" | "HD" | "CUSTOM";
+	/** Only CHANNEL explicitly selects 24/7. All other plans use automatic tiers. */
+	encodingOption?: LiveChannelPlanInput["start"]["encodingOption"];
 	streamKey: string;
 	liveEncodingMode: "" | "STANDARD" | "SINGLE_PASS" | "TWO_PASS" | "THREE_PASS";
 	autoRestart: {
@@ -334,7 +334,7 @@ export type LiveStartState = {
 type LiveDvbTrack = NonNullable<LiveChannelPlanInput["dvbSubtitles"]>[number];
 export type LiveDvbRow = Pick<
 	LiveDvbTrack,
-	"key" | "language" | "label" | "packaging"
+	"key" | "language" | "label" | "inputFormat" | "packaging"
 > &
 	Partial<
 		Pick<
@@ -471,6 +471,7 @@ export type LiveWizardState = {
 		 */
 		mslVersion?: "MSL4" | "MSL5";
 		scte35Passthrough?: boolean;
+		id3Passthrough?: boolean;
 	};
 	/**
 	 * Optional SECOND destination, delivered as a live deliveryMirror
@@ -516,6 +517,7 @@ export type LiveWizardState = {
 	};
 	/** SCTE-35 ad markers (C14) — off by default; plan-level (fMP4 + manifests). */
 	scte35AdMarkers: boolean;
+	nielsen?: LiveChannelPlanInput["nielsen"];
 	/**
 	 * Carrier knobs beside the gate. Emitted INTO plan.adMarkers only while
 	 * scte35AdMarkers is on; absent ⇒ the C14 defaults ([EXT_X_DATERANGE] /
@@ -1111,6 +1113,7 @@ function buildOutputFrom(
 			credentialId: o.credentialId,
 			name: str(o.name),
 			scte35Passthrough: o.scte35Passthrough,
+			id3Passthrough: o.id3Passthrough,
 		});
 	if (o.kind === "AKAMAI_MSL") {
 		return prune({
@@ -1903,6 +1906,7 @@ export function buildLiveChannelPlan(
 						hls: str(state.originPlayback?.hls),
 						dash: str(state.originPlayback?.dash),
 					}),
+		nielsen: state.nielsen,
 		// Pruned when off ⇒ default plans (and the 5 goldens) stay byte-identical.
 		// The carrier knobs ride INSIDE adMarkers, so they can only reach the plan
 		// while the gate is on; each absent knob keeps the exact C14 payload.

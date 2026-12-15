@@ -1131,7 +1131,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },
@@ -1207,6 +1207,22 @@
 						]
 					},
 					{
+						"name": "id3Passthrough",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "boolean" },
+						"sdkEvidence": {
+							"file": "models/LiveMediaIngestOutput.d.ts",
+							"line": 32
+						},
+						"documentation": "Enable writing ID3 timed metadata to this output. Default is false. Currently, these are only the ID3 tags created by Nielsen watermarking (`pcmToId3TaggingEnabled` in the Nielsen watermarking configuration of the encoding). ID3 tags in the input are not passed through. With this flag enabled, the Nielsen tags are no longer written into the audio segments of the muxings.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{boolean}" },
+							{ "name": "memberof", "text": "LiveMediaIngestOutput" }
+						]
+					},
+					{
 						"name": "modifiedAt",
 						"optional": true,
 						"sdkReadonly": false,
@@ -1268,7 +1284,7 @@
 							"file": "models/LiveMediaIngestOutput.d.ts",
 							"line": 26
 						},
-						"documentation": "Enable passthrough of SCTE-35 messages from input to output. Default is false.",
+						"documentation": "Enable passthrough of SCTE-35 messages to this output. Default is false. This covers the SCTE-35 messages in the input and the messages inserted through the [ESAM media points](#/Encoding/PostEncodingEncodingsLiveEsamMediaPointsByEncodingId) endpoint.",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{boolean}" },
 							{ "name": "memberof", "text": "LiveMediaIngestOutput" }
@@ -1291,6 +1307,14 @@
 						]
 					}
 				]
+			}
+		],
+		[
+			"models/LiveOptionsType.d.ts#LiveOptionsType",
+			{
+				"kind": "enum",
+				"values": ["HD", "CHANNEL"],
+				"sdkEvidence": { "file": "models/LiveOptionsType.d.ts", "line": 5 }
 			}
 		],
 		[
@@ -1725,7 +1749,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },

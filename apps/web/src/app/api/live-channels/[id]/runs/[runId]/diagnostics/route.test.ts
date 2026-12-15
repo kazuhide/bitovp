@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	srtInput: vi.fn(),
 	final: vi.fn(),
 	hdStart: vi.fn(),
+	channelStart: vi.fn(),
 }));
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
@@ -85,6 +86,7 @@ beforeEach(() => {
 				live: {
 					heartbeatFinal: { get: mocks.final },
 					hd: { getStartRequest: mocks.hdStart },
+					channel: { getStartRequest: mocks.channelStart },
 				},
 			},
 		},
@@ -695,6 +697,73 @@ describe("run-bound provider diagnostics", () => {
 		expect(mocks.summary).toHaveBeenCalledWith(ENCODING);
 		expect(mocks.account).toHaveBeenCalledWith(expect.anything(), ACCOUNT);
 	});
+	it("reads only the original 24/7 start endpoint and withholds keys, credentials and URLs", async () => {
+		const path = `/encoding/encodings/${ENCODING}/live/channel/start`;
+		mocks.provenance.mockImplementation(async ({ where }) =>
+			where.OR.some((row: { path: string }) => row.path === path)
+				? [{ bitmovinAccountId: ACCOUNT }]
+				: [],
+		);
+		const requests: string[] = [];
+		mocks.account.mockResolvedValue(
+			new BitmovinApi({
+				apiKey: "synthetic",
+				fetch: async (url, init) => {
+					requests.push(
+						`${(init as RequestInit).method} ${new URL(url).pathname}`,
+					);
+					return Response.json({
+						status: "SUCCESS",
+						data: {
+							result: {
+								streamKey: "secret-key",
+								manifestGenerator: "V2",
+								hlsManifests: [
+									{
+										manifestId: INPUT,
+										timeshift: 300,
+										url: "https://secret.invalid",
+									},
+								],
+								esamSettings: {
+									poisEndpoint: "https://secret.invalid",
+									poisEndpointCredentials: { password: "secret" },
+								},
+							},
+						},
+					});
+				},
+			}),
+		);
+		const res = await GET(request("?kind=channel-start"), context());
+		expect(res.status).toBe(200);
+		expect(requests).toEqual([`GET /v1${path}`]);
+		expect(mocks.account).toHaveBeenCalledWith(expect.anything(), ACCOUNT);
+		const result = await res.json();
+		expect(result).toMatchObject({
+			kind: "channel-start",
+			data: {
+				manifestGenerator: "V2",
+				hlsManifests: [{ manifestId: INPUT, timeshift: 300 }],
+			},
+		});
+		expect(JSON.stringify([result, mocks.audit.mock.calls])).not.toContain(
+			"secret",
+		);
+		expect(mocks.audit.mock.calls[0]?.[1]?.path).toBe(path);
+	});
+	it("does not fall back from 24/7 diagnostics or expose a provider failure message", async () => {
+		mocks.channelStart.mockRejectedValue(
+			Object.assign(new Error("secret-key"), { httpStatusCode: 404 }),
+		);
+		const res = await GET(request("?kind=channel-start"), context());
+		expect(res.status).toBe(404);
+		expect(
+			JSON.stringify([await res.json(), mocks.audit.mock.calls]),
+		).not.toContain("secret-key");
+		expect(mocks.hdStart).not.toHaveBeenCalled();
+		expect(mocks.summary).not.toHaveBeenCalled();
+	});
 	it("reports HD start provider errors without falling back to regular start or blank data", async () => {
 		mocks.hdStart.mockRejectedValue(
 			Object.assign(new Error("secret-key"), { httpStatusCode: 404 }),
@@ -768,6 +837,7 @@ describe("run-bound provider diagnostics", () => {
 					OR: [
 						{ path: `/encoding/encodings/${ENCODING}/live/start` },
 						{ path: `/encoding/encodings/${ENCODING}/live/hd/start` },
+						{ path: `/encoding/encodings/${ENCODING}/live/channel/start` },
 						{
 							path: "/encoding/encodings",
 							response: { path: ["id"], equals: ENCODING },

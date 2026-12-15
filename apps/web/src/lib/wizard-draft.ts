@@ -137,7 +137,7 @@ const rows = (schema: z.ZodType) =>
 const location = fields(
 	"credentialId kind bucket region basePath name mslStreamFormat mslVersion",
 	"",
-	"publicRead explicitPrivateAcl scte35Passthrough",
+	"publicRead explicitPrivateAcl scte35Passthrough id3Passthrough",
 );
 const vodLocation = location.extend({
 	expectedAccountName: z
@@ -155,7 +155,7 @@ const color = fields(
 	"copyColorPrimariesFlag copyColorTransferFlag copyColorSpaceFlag copyChromaLocationFlag copyColorRangeFlag",
 );
 const codec = fields(
-	"motionCompensatedTemporalFiltering profile level maxLevel detailPreservationMode presetConfiguration trellis subMe motionEstimationMethod adaptiveQuantizationMode mvPredictionMode weightedPredictionPFrames dynamicRangeFormat maxCtuSize motionSearch tuIntraDepth tuInterDepth masterDisplay pixelFormat quality aqMode arnrType autoLevelSetup bAdapt bAdaptiveStrategy bPyramid forceFlush interlaceMode limitReferences limitTransformUnitDepthRecursion maximumTransformUnitSize minCodingUnitSize nalHrd quantizationGroupSize rateDistortionLevelForQuantization rateDistortionPenalty transformSkip videoFormat",
+	"motionCompensatedTemporalFiltering profile level maxLevel detailPreservationMode presetConfiguration trellis subMe motionEstimationMethod adaptiveQuantizationMode mvPredictionMode weightedPredictionPFrames dynamicRangeFormat maxCtuSize motionSearch tuIntraDepth tuInterDepth masterDisplay pixelFormat quality aqMode arnrType autoLevelSetup bAdapt bAdaptiveStrategy forceFlush interlaceMode limitReferences limitTransformUnitDepthRecursion maximumTransformUnitSize minCodingUnitSize nalHrd quantizationGroupSize rateDistortionLevelForQuantization rateDistortionPenalty transformSkip videoFormat",
 	"crf minBitrate minGop maxGop qp sampleAspectRatioNumerator sampleAspectRatioDenominator rate minKeyframeInterval maxKeyframeInterval slices mvSearchRangeMax rcLookahead sceneCutThreshold adaptiveQuantizationStrength psyRateDistortionOptimization psyTrellis refFrames bframes maxBitrate bufsize motionSearchRange psyRateDistortionOptimizedQuantization qpMin qpMax maxContentLightLevel maxPictureAverageLightLevel cpuUsed tileColumns rateUndershootPct rateOvershootPct arnrMaxFrames arnrStrength allowedRADLBeforeIDR bframeBias biasPct blurComplexity blurQuants clientBufferSize clientInitialBufferSize deblockAlpha deblockBeta dynamicRateDistortionStrength gopLookahead ipRatio lagInFrames lookaheadSlices maxIntraRate maxMerge noiseReductionInter noiseReductionIntra pbRatio qpOffsetChromaCb qpOffsetChromaCr qpStep quantizerCurveCompression quantizerCurveCompressionFactor rateDistortionLevelForModeDecision scenecutBias sharpness staticThresh targetLevel tileRows",
 	"openGop strictCbr cabac adaptiveSpatialTransform levelHighTier weightPredictionOnPSlice weightPredictionOnBSlice sao hdr lossless adaptiveQuantizationMotion analyzeSourceFramePixels asymetricMotionPartitionsAnalysis automaticAltRefFramesEnabled codingUnitLossless constrainedIntraPrediction copyPicture cutree earlySkip enableHlgSignaling enableHrdSignaling errorResiliencyEnabled evaluationOfIntraModesInBSlices fastSearchForAngularIntraPredictions fastSkipDetectionPFrames frameParallel grainOptimizedRateControl limitModes limitSao lowpassDct macroblockTreeRatecontrol mixedReferences noiseSensitivity rectangularMotionPartitionsAnalysis recursionSkip refineRateDistortionCost rowMultiThreadingEnabled saoNonDeblock signHide skipSplitRateDistortionAnalysis ssimRateDistortionOptimization strongIntraSmoothing temporalMotionVectorPredictors wavefrontParallelProcessing weightedPredictionBFrames",
 	{
@@ -344,8 +344,8 @@ const rendition = fields(
 	{
 		conditions: group(streamConditionSchema),
 		signaling: group(z.enum(HE_AAC_V2_SIGNALING)),
-		h264: group(codec),
-		h265: group(codec),
+		h264: group(codec.extend({ bPyramid: text })),
+		h265: group(codec.extend({ bPyramid: flag, accessUnitDelimiter: flag })),
 		vp9: group(codec),
 		av1: group(codec),
 		extras: group(extras),
@@ -747,6 +747,12 @@ const perTitle = fields(
 	"autoRepresentations",
 );
 const common = {
+	nielsen: group(
+		z.object({
+			pcmToId3TaggingEnabled: z.literal(true),
+			distributorId: text.default(""),
+		}),
+	),
 	labels: strings,
 	infrastructure: group(fields("infrastructureId cloudRegion")),
 	output: group(location),
@@ -1433,7 +1439,7 @@ const live = fields(
 		rtmp: group(fields("inputId")),
 		dvbSubtitles: rows(
 			fields(
-				"key language label packaging inputPath",
+				"key language label inputFormat packaging inputPath",
 				"position segmentLength",
 				"",
 				{
@@ -1879,6 +1885,7 @@ export function mergeWizardDraft<T>(
 		"sprites.*": ["key", "streamKey", "distance", "filename"],
 		"supplements.*": ["kind", "key"],
 		kantar: ["credentialId", "channelName", "contentReference", "reportPath"],
+		nielsen: ["pcmToId3TaggingEnabled", "distributorId"],
 		"startOptions.aiSceneAnalysis": ["filename", "path"],
 		schedule: [
 			"enabled",

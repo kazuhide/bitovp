@@ -61,7 +61,6 @@ const VOD_PRESETS = [
 	"VOD_QUALITY",
 	"VOD_STANDARD",
 	"VOD_SPEED",
-	"VOD_HIGH_SPEED",
 ].filter((preset) => CODEC_OPTIONS.PresetConfiguration.includes(preset));
 const PRESET_CHOICES = [...LIVE_PRESETS, ...VOD_PRESETS];
 const H264_NO_PRESET = "__none__";

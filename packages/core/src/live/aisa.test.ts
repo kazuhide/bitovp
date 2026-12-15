@@ -223,6 +223,17 @@ describe("the explicit AISA preset inside a normal Live plan", () => {
 			}).success,
 		).toBe(false);
 	});
+	it("rejects Nielsen tagging on an AISA-managed graph without audio renditions", () => {
+		expect(
+			liveChannelPlanSchema.safeParse({
+				...managedPlan(),
+				nielsen: {
+					pcmToId3TaggingEnabled: true,
+					distributorId: "station.example",
+				},
+			}).success,
+		).toBe(false);
+	});
 	it("rejects unsupported source/region and inconsistent output paths", () => {
 		expect(
 			liveChannelPlanSchema.safeParse({

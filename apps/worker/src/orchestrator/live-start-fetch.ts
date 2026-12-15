@@ -19,7 +19,11 @@ export function createLiveStartFetch(base: SdkFetch) {
 		if (
 			target.origin !== "https://api.bitmovin.com" ||
 			request?.method !== "POST" ||
-			![`${prefix}start`, `${prefix}hd/start`].includes(target.pathname)
+			![
+				`${prefix}start`,
+				`${prefix}hd/start`,
+				`${prefix}channel/start`,
+			].includes(target.pathname)
 		)
 			return base(url, init);
 		if (typeof request.body !== "string")

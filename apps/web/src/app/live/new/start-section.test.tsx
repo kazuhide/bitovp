@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
 import { DEFAULT_LIVE_WIZARD_STATE } from "./build-live-plan";
@@ -40,6 +40,30 @@ const apiFetch = vi.fn(async (..._args: unknown[]) => ({
 vi.mock("@/lib/api", () => ({
 	apiFetch: (...args: unknown[]) => apiFetch(...args),
 }));
+
+it("requires explicit 24/7 selection, explains billing and can return to automatic selection", () => {
+	const onPatch = vi.fn();
+	const view = renderWithQuery(
+		<LiveStartSection state={STATE} onPatch={onPatch} />,
+	);
+	const service = screen.getByLabelText("Live service");
+	expect(service).toHaveValue("AUTO");
+	expect(screen.queryByText(/Charges may continue/)).toBeNull();
+	fireEvent.change(service, { target: { value: "CHANNEL" } });
+	const start = { ...STATE.start, encodingOption: "CHANNEL" as const };
+	expect(onPatch).toHaveBeenCalledWith({ start });
+	view.rerender(
+		<LiveStartSection state={{ ...STATE, start }} onPatch={onPatch} />,
+	);
+	expect(service).toHaveValue("CHANNEL");
+	expect(
+		screen.getByText(
+			/Charges may continue.*channel limit.*live encoding limit/,
+		),
+	).toBeVisible();
+	fireEvent.change(service, { target: { value: "AUTO" } });
+	expect(onPatch).toHaveBeenLastCalledWith({ start: STATE.start });
+});
 
 describe("LiveStartSection — automatic stop minimums", () => {
 	it.each([

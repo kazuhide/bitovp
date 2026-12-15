@@ -41,10 +41,7 @@ const SENSITIVE_SUFFIX =
 // less: it exists nowhere else in the codebase as a readable field (the
 // only other hits are the vendored template JSON Schema, which never passes
 // through redactSecrets, and comment prose).
-// It costs nothing today: the credential routes don't call redactSecrets,
-// createSftpOutput's audit snapshot deliberately omits username, and the
-// template exporter emits a placeholder. If SFTP config is ever added to an
-// audit snapshot, expect the username to read [REDACTED] there.
+// Keep usernames redacted in historical SFTP output snapshots as well.
 const SENSITIVE_EXACT =
 	/^(ask|keyseed|serviceaccountjson|clientcertificate|username|login|publishingpoint|relayurl|playbackurl)$/i;
 

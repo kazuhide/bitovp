@@ -68,7 +68,7 @@ export async function executeConfigStep(
 				profile: optStr(p.profile),
 				minKeyframeInterval: optNum(p.minKeyframeInterval),
 				maxKeyframeInterval: optNum(p.maxKeyframeInterval),
-				slices: optNum(p.slices),
+				slices: h264RenditionSchema.shape.slices.parse(p.slices),
 				trellis: optStr(p.trellis),
 				mvSearchRangeMax: optNum(p.mvSearchRangeMax),
 				rcLookahead: optNum(p.rcLookahead),
@@ -283,20 +283,10 @@ export async function executeConfigStep(
 		}
 
 		case "CREATE_CODEC_AC3":
-		case "CREATE_CODEC_EAC3": {
-			const params = {
-				name: optStr(p.name),
-				bitrate: num(p.bitrate, 0),
-				rate: num(p.rate, 0),
-				channelLayout: str(p.channelLayout),
-				cutoffFrequency: optNum(p.cutoffFrequency),
-			};
-			const resourceId =
-				op.kind === "CREATE_CODEC_AC3"
-					? await ctx.sdk.createAc3Config(params)
-					: await ctx.sdk.createEac3Config(params);
-			return { resourceId, request, response: { id: resourceId } };
-		}
+		case "CREATE_CODEC_EAC3":
+			throw new Error(
+				"Legacy AC3 and EAC3 encoding is no longer supported. Select Dolby Digital or Dolby Digital Plus.",
+			);
 		case "CREATE_CODEC_DDPLUS":
 		case "CREATE_CODEC_DD": {
 			const metadata = dolbyDigitalCodecMetadataSchema.parse({

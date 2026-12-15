@@ -54,12 +54,14 @@ export const h264DetailControlsSchema = z.strictObject({
 export type H264DetailControls = z.input<typeof h264DetailControlsSchema>;
 
 export const h265DetailControlsSchema = z.strictObject({
+	accessUnitDelimiter: z.boolean().optional(),
 	adaptiveQuantizationMotion: z.boolean().optional(),
 	allowedRADLBeforeIDR: z.number().int().nonnegative().optional(),
 	analyzeSourceFramePixels: z.boolean().optional(),
 	asymetricMotionPartitionsAnalysis: z.boolean().optional(),
 	autoLevelSetup: codecEnumSchema("AutoLevelSetup").optional(),
 	bAdapt: codecEnumSchema("BAdapt").optional(),
+	bPyramid: z.boolean().optional(),
 	bframeBias: z.number().int().optional(),
 	blurComplexity: z.number().nonnegative().optional(),
 	blurQuants: z.number().nonnegative().optional(),
@@ -154,6 +156,14 @@ export const vp9DetailControlsSchema = z.strictObject({
 export type VP9DetailControls = z.input<typeof vp9DetailControlsSchema>;
 
 export const av1DetailControlsSchema = z.strictObject({
+	// Preserve an invalid saved CRF through field selection so it fails validation.
+	// The AV1 POST model has no crf field, including in SINGLE_PASS mode.
+	crf: z
+		.never({
+			error:
+				"AV1 codec configurations do not support crf. Use bitrate instead.",
+		})
+		.optional(),
 	detailPreservationMode: codecEnumSchema(
 		"Av1DetailPreservationMode",
 	).optional(),

@@ -31,6 +31,28 @@ function originPlan() {
 	return liveChannelPlanSchema.parse(raw);
 }
 describe("Live Media Ingest delivery", () => {
+	it.each([
+		true,
+		false,
+		undefined,
+	])("preserves explicit ID3 passthrough %s without changing SCTE-35", (id3Passthrough) => {
+		const source = originPlan();
+		const plan = liveChannelPlanSchema.parse({
+			...source,
+			outputs: source.outputs.map((o) => ({
+				...o,
+				...(id3Passthrough === undefined ? {} : { id3Passthrough }),
+			})),
+		});
+		const output = compileLiveChannel(plan).find(
+			(op) => op.kind === "CREATE_OUTPUT_LIVE_MEDIA_INGEST",
+		);
+		expect(output?.payload.scte35Passthrough).toBe(true);
+		if (id3Passthrough === undefined)
+			expect(output?.payload).not.toHaveProperty("id3Passthrough");
+		else expect(output?.payload.id3Passthrough).toBe(id3Passthrough);
+	});
+
 	it("keeps a dedicated publishing root on re-air without rewriting historical runs", () => {
 		const plan = originPlan();
 		for (const m of plan.muxings) {

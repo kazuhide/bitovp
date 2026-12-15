@@ -1,3 +1,4 @@
+import type { NielsenWatermarkingConfiguration } from "@bitmovin/api-sdk";
 import { defineFamily } from "../family";
 
 export const encodingSupplements = {
@@ -138,5 +139,15 @@ export const encodingSupplements = {
 			api.encoding.encodings.kantarWatermark.get(parent("encodingId")),
 		remove: (api, { parent }) =>
 			api.encoding.encodings.kantarWatermark.delete(parent("encodingId")),
+	}),
+	NIELSEN: defineFamily<NielsenWatermarkingConfiguration>({
+		parents: ["encodingId"],
+		fields: ["pcmToId3TaggingEnabled"],
+		fixedDetailPath: ({ parent }) =>
+			`/v1/encoding/encodings/${parent("encodingId")}/watermarking/nielsen`,
+		get: (api, { parent }) =>
+			api.encoding.encodings.watermarking.nielsen.get(parent("encodingId")),
+		remove: (api, { parent }) =>
+			api.encoding.encodings.watermarking.nielsen.delete(parent("encodingId")),
 	}),
 };

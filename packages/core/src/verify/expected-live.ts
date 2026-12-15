@@ -475,13 +475,17 @@ export function compileExpectedLiveArtefacts(
 		muxings.push({
 			muxingKey: `dvb:${track.key}`,
 			streamKey: `dvb:${track.key}`,
-			container: track.packaging === "FMP4" ? "FMP4_SEGMENTED" : "CHUNKED_TEXT",
+			container:
+				track.packaging === "CHUNKED_TEXT" ? "CHUNKED_TEXT" : "FMP4_SEGMENTED",
+			...(track.packaging === "CMAF" ? { muxingKind: "CMAF" as const } : {}),
 			outputKey: track.destination.outputKey,
 			...(aliases.length ? { namingOnlyOutputKeys: aliases } : {}),
 			dir: pathPattern(withTrailingSlash(track.destination.path)),
 			segmentNaming: dvbSegmentNaming(track),
 			segmentLengthSec: track.segmentLength,
-			...(track.packaging === "FMP4" ? { initSegment: "init.mp4" } : {}),
+			...(track.packaging !== "CHUNKED_TEXT"
+				? { initSegment: "init.mp4" }
+				: {}),
 		});
 	}
 	const renditionByKey = new Map(plan.renditions.map((r) => [r.key, r]));
@@ -529,6 +533,9 @@ export function compileExpectedLiveArtefacts(
 						name: track.label,
 						language: track.language,
 						uri: dvbUri(track),
+						...(track.packaging !== "CHUNKED_TEXT"
+							? { requiresInit: true as const }
+							: {}),
 						resource: expectedHlsWriterResource(
 							{
 								...plan,
@@ -538,6 +545,9 @@ export function compileExpectedLiveArtefacts(
 										kind: track.packaging,
 										destination: track.destination,
 										segmentNaming: dvbSegmentNaming(track),
+										...(track.packaging !== "CHUNKED_TEXT"
+											? { initSegmentName: "init.mp4" }
+											: {}),
 									},
 								],
 							},
@@ -646,7 +656,9 @@ export function compileExpectedLiveArtefacts(
 								key: t.key,
 								language: t.language,
 								segmentNaming: dvbSegmentNaming(t),
-								...(t.packaging === "FMP4" ? { initSegment: "init.mp4" } : {}),
+								...(t.packaging !== "CHUNKED_TEXT"
+									? { initSegment: "init.mp4" }
+									: {}),
 								segmentPath: relativeSegmentPath(
 									t.destination.path,
 									manifest.destination.path,

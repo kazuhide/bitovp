@@ -382,7 +382,7 @@ describe("ApiCoverageClient current source census", () => {
 			locale: "en",
 			label: "Breakdown by API family",
 			exclusions: [
-				"SFTP inputs and outputs",
+				"SFTP inputs",
 				"HLS subtitle drmId",
 				"Progressive WebM DRM",
 				"Stream.outputs",
@@ -392,7 +392,7 @@ describe("ApiCoverageClient current source census", () => {
 			locale: "ja",
 			label: "API 分類ごとの内訳",
 			exclusions: [
-				"SFTP 入出力",
+				"SFTP 入力",
 				"HLS 字幕の drmId",
 				"Progressive WebM の DRM",
 				"Stream.outputs",

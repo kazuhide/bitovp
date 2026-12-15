@@ -81,84 +81,6 @@
 			}
 		],
 		[
-			"encoding/configurations/audio/ac3/Ac3AudioConfigurationListQueryParams.d.ts#Ac3AudioConfigurationListQueryParams",
-			{
-				"kind": "object",
-				"sdkEvidence": {
-					"file": "encoding/configurations/audio/ac3/Ac3AudioConfigurationListQueryParams.d.ts",
-					"line": 1
-				},
-				"properties": [
-					{
-						"name": "limit",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "union",
-							"variants": [{ "kind": "undefined" }, { "kind": "number" }]
-						},
-						"sdkEvidence": {
-							"file": "encoding/configurations/audio/ac3/Ac3AudioConfigurationListQueryParams.d.ts",
-							"line": 13
-						},
-						"documentation": "Maximum number of items to return. Default is 25, maximum is 100",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{
-								"name": "memberof",
-								"text": "Ac3AudioConfigurationListQueryParams"
-							}
-						]
-					},
-					{
-						"name": "name",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "union",
-							"variants": [{ "kind": "undefined" }, { "kind": "string" }]
-						},
-						"sdkEvidence": {
-							"file": "encoding/configurations/audio/ac3/Ac3AudioConfigurationListQueryParams.d.ts",
-							"line": 19
-						},
-						"documentation": "Filter configuration by name",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{
-								"name": "memberof",
-								"text": "Ac3AudioConfigurationListQueryParams"
-							}
-						]
-					},
-					{
-						"name": "offset",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "union",
-							"variants": [{ "kind": "undefined" }, { "kind": "number" }]
-						},
-						"sdkEvidence": {
-							"file": "encoding/configurations/audio/ac3/Ac3AudioConfigurationListQueryParams.d.ts",
-							"line": 7
-						},
-						"documentation": "Index of the first item to return, starting at 0. Default is 0",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{
-								"name": "memberof",
-								"text": "Ac3AudioConfigurationListQueryParams"
-							}
-						]
-					}
-				]
-			}
-		],
-		[
 			"encoding/configurations/video/av1/Av1VideoConfigurationListQueryParams.d.ts#Av1VideoConfigurationListQueryParams",
 			{
 				"kind": "object",
@@ -1815,225 +1737,6 @@
 			}
 		],
 		[
-			"models/Ac3AudioConfiguration.d.ts#Ac3AudioConfiguration",
-			{
-				"kind": "object",
-				"sdkEvidence": {
-					"file": "models/Ac3AudioConfiguration.d.ts",
-					"line": 8
-				},
-				"properties": [
-					{
-						"name": "bitrate",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "number" },
-						"sdkEvidence": {
-							"file": "models/AudioConfiguration.d.ts",
-							"line": 12
-						},
-						"documentation": "Target bitrate for the encoded audio in bps (required)",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "AudioConfiguration" }
-						]
-					},
-					{
-						"name": "channelLayout",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "ref": "models/Ac3ChannelLayout.d.ts#Ac3ChannelLayout" },
-						"sdkEvidence": {
-							"file": "models/Ac3AudioConfiguration.d.ts",
-							"line": 20
-						},
-						"documentation": "Channel layout of the audio codec configuration",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{Ac3ChannelLayout}" },
-							{ "name": "memberof", "text": "Ac3AudioConfiguration" }
-						]
-					},
-					{
-						"name": "createdAt",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "builtin",
-							"type": "Date",
-							"scope": "TypeScript builtin; wire representation unconfirmed"
-						},
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 24
-						},
-						"documentation": "Creation timestamp, returned as UTC expressed in ISO 8601 format: YYYY-MM-DDThh:mm:ssZ",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{Date}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "customData",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "ref": "models/BitmovinResource.d.ts#anonymous:1019" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 36
-						},
-						"documentation": "User-specific meta data. This can hold anything.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{{ [key: string]: any; }}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "cutoffFrequency",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "number" },
-						"sdkEvidence": {
-							"file": "models/Ac3AudioConfiguration.d.ts",
-							"line": 26
-						},
-						"documentation": "The highest frequency that will pass the audio encoder. This value is optional.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "Ac3AudioConfiguration" }
-						]
-					},
-					{
-						"name": "description",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 18
-						},
-						"documentation": "Description of the resource. Can be freely chosen by the user.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "id",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResponse.d.ts",
-							"line": 11
-						},
-						"documentation": "Id of the resource (required)",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "BitmovinResponse" }
-						]
-					},
-					{
-						"name": "modifiedAt",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": {
-							"kind": "builtin",
-							"type": "Date",
-							"scope": "TypeScript builtin; wire representation unconfirmed"
-						},
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 30
-						},
-						"documentation": "Modified timestamp, returned as UTC expressed in ISO 8601 format: YYYY-MM-DDThh:mm:ssZ",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{Date}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "name",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "string" },
-						"sdkEvidence": {
-							"file": "models/BitmovinResource.d.ts",
-							"line": 12
-						},
-						"documentation": "Name of the resource. Can be freely chosen by the user.",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "BitmovinResource" }
-						]
-					},
-					{
-						"name": "rate",
-						"optional": true,
-						"sdkReadonly": false,
-						"apiWriteability": "unconfirmed",
-						"type": { "kind": "number" },
-						"sdkEvidence": {
-							"file": "models/AudioConfiguration.d.ts",
-							"line": 18
-						},
-						"documentation": "Audio sampling rate in Hz",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{number}" },
-							{ "name": "memberof", "text": "AudioConfiguration" }
-						]
-					},
-					{
-						"name": "type",
-						"optional": false,
-						"sdkReadonly": true,
-						"apiWriteability": "unconfirmed",
-						"type": { "ref": "models/CodecConfigType.d.ts#CodecConfigType" },
-						"sdkEvidence": {
-							"file": "models/Ac3AudioConfiguration.d.ts",
-							"line": 14
-						},
-						"documentation": "Discriminator property for CodecConfiguration",
-						"sdkDocTags": [
-							{ "name": "type", "text": "{string}" },
-							{ "name": "memberof", "text": "Ac3AudioConfiguration" }
-						]
-					}
-				]
-			}
-		],
-		[
-			"models/Ac3ChannelLayout.d.ts#Ac3ChannelLayout",
-			{
-				"kind": "enum",
-				"values": [
-					"NONE",
-					"MONO",
-					"STEREO",
-					"SURROUND",
-					"QUAD",
-					"2.1",
-					"2.2",
-					"3.1",
-					"4.0",
-					"4.1",
-					"5.0",
-					"5.0_BACK",
-					"5.1",
-					"5.1_BACK"
-				],
-				"sdkEvidence": { "file": "models/Ac3ChannelLayout.d.ts", "line": 5 }
-			}
-		],
-		[
 			"models/Accessibility.d.ts#Accessibility",
 			{
 				"kind": "object",
@@ -3032,7 +2735,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },
@@ -3463,7 +3166,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },
@@ -7239,7 +6942,7 @@
 							"kind": "array",
 							"items": { "ref": "models/AclEntry.d.ts#AclEntry" }
 						},
-						"sdkEvidence": { "file": "models/Output.d.ts", "line": 32 },
+						"sdkEvidence": { "file": "models/Output.d.ts", "line": 30 },
 						"documentation": "Deprecation notice: This property does not have any effect and will not be returned by GET endpoints",
 						"sdkDocTags": [
 							{ "name": "type", "text": "{AclEntry[]}" },

@@ -20,6 +20,8 @@ import {
 } from "./wizard-fields";
 
 const JAPANESE_HELP: Record<string, string> = {
+	accessUnitDelimiter: "各アクセスユニットの先頭に区切り（AUD）を挿入します。",
+	bPyramid: "B フレームを参照フレームとして使用できるようにします。",
 	autoLevelSetup:
 		"maxBitrateやbufsizeを指定すると、レベルから算出する上限より指定値が優先されます。",
 	nalHrd:
@@ -173,7 +175,7 @@ export function CodecDetailEditor<T extends object>({
 				...spec,
 				label,
 				help: fieldHelp(api, help, defaultValue),
-				placeholder: defaultValue,
+				placeholder: defaultValue ?? spec.placeholder,
 				defaultLabel: defaultValue
 					? `${copy.unset} · ${defaultValue}`
 					: copy.unset,

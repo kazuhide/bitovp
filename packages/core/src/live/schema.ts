@@ -6,6 +6,7 @@ import {
 	fmp4MuxingSchema,
 	hlsVersionSchema,
 	mp4MuxingSchema,
+	nielsenWatermarkingSchema,
 	planDrmSchema,
 	planOutputSchema,
 	renditionSchema,
@@ -566,8 +567,8 @@ export const liveAdInsertionSchema = z.strictObject({
  */
 export const liveStartSchema = z
 	.strictObject({
-		/** Accepted in saved plans. Newly compiled starts derive the tier from the plan. */
-		encodingOption: z.enum(["AUTO", "HD", "CUSTOM"]).optional(),
+		/** CHANNEL opts into 24/7 service. Legacy choices retain automatic HD/Custom selection. */
+		encodingOption: z.enum(["AUTO", "HD", "CUSTOM", "CHANNEL"]).optional(),
 		/** StartLiveEncodingRequest.streamKey: a-zA-Z, 3–20 characters. */
 		streamKey: z.string(),
 		/** Only valid when no codec config sets encodingMode (SDK contract). */
@@ -666,7 +667,7 @@ export const liveChannelPlanSchema = z
 			.min(1)
 			.max(64)
 			.optional(),
-		/** Absolute track positions within the live transport stream, OCR to WebVTT. */
+		/** Absolute positions in the transport stream. Legacy tracks use bitmap OCR. */
 		dvbSubtitles: z
 			.array(
 				z.strictObject({
@@ -679,7 +680,8 @@ export const liveChannelPlanSchema = z
 						.max(64)
 						.regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/),
 					label: z.string().trim().min(1).max(256),
-					packaging: z.enum(["CHUNKED_TEXT", "FMP4"]),
+					inputFormat: z.enum(["BITMAP", "TTML"]).optional(),
+					packaging: z.enum(["CHUNKED_TEXT", "FMP4", "CMAF"]),
 					segmentLength: z.number().positive(),
 					destination: destinationSchema,
 				}),
@@ -699,6 +701,7 @@ export const liveChannelPlanSchema = z
 		liveManifests: z.array(liveManifestPlanSchema),
 		/** SCTE-35 ad-marker output (C14). Absent = off (no SCTE carriers). */
 		adMarkers: liveAdMarkersSchema.optional(),
+		nielsen: nielsenWatermarkingSchema.optional(),
 		start: liveStartSchema,
 	})
 	.superRefine((plan, ctx) => {

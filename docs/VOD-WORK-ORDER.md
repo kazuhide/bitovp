@@ -67,7 +67,7 @@ Set BITOVP_WORK_ORDER_ALLOWED_REGIONS on the web process to a comma-separated li
 
 Select the test label when preparing a new trial batch to identify it on the operations dashboard. Changing the label starts a different batch and can incur another charge. Reuse the original selection to resume. Existing template labels are retained.
 
-For outputs that accept an ACL, intake fills an omitted grant with PRIVATE on the launched copy. It checks the compiled destinations, including mirrors, reports and AISA, before issuing a launch digest. The template is unchanged. Transports such as Azure and SFTP manage access externally. Set BITOVP_WORK_ORDER_REQUIRE_PRIVATE_ACL=1 on the web process to also block those transports. These checks apply to individual and bulk intake.
+For outputs that accept an ACL, intake fills an omitted grant with PRIVATE on the launched copy. It checks the compiled destinations, including mirrors, reports and AISA, before issuing a launch digest. The template is unchanged. Azure manages access externally. Set BITOVP_WORK_ORDER_REQUIRE_PRIVATE_ACL=1 on the web process to also block those transports. These checks apply to individual and bulk intake.
 
 Operators can open a completed work order job to inspect the current object ACLs for up to 24 fixed filenames on supported S3-compatible connections. The application requires read access to the object ACL. Missing permissions, changed credentials, dynamically generated segments and unsupported storage cannot establish a private result. Bucket policy and public reachability are outside this check. The read does not change grants.
 

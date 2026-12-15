@@ -293,7 +293,7 @@ export function validateMuxings(
 							settings?.trackAlignPes?.[key] !== undefined)) ||
 					(codec !== "DVB_SUBTITLE" &&
 						settings?.subtitleTrackRates?.[key] !== undefined) ||
-					(codec !== "AC3" && track?.useATSCBufferModel !== undefined) ||
+					(codec !== "DD" && track?.useATSCBufferModel !== undefined) ||
 					(codec !== "H264" &&
 						(track?.insertAccessUnitDelimiterInAvc !== undefined ||
 							track?.maxDecodeDelay !== undefined))
@@ -332,6 +332,8 @@ export function validateMuxings(
 				if (!packaged) {
 					continue; // already reported as an unresolved ref above
 				}
+				// Historical audio already has a migration error on the rendition itself.
+				if (packaged.codec === "AC3" || packaged.codec === "EAC3") continue;
 				// The AV1 Dolby Vision path exposed here is fMP4 only.
 				const av1DolbyVision =
 					packaged.codec === "AV1" &&

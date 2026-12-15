@@ -18,6 +18,7 @@ import { createLiveEncryptionModel } from "./encryption-section";
 import { LiveLadderSection } from "./ladder-section";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveManifestListSection } from "./manifest-list-section";
+import { manifestLegs } from "./manifests-section";
 
 function normal() {
 	const s = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
@@ -32,6 +33,75 @@ function normal() {
 	s.manifests.dash.enabled = true;
 	return s;
 }
+
+it("selects IMSC delivery per DVB TTML track and restores its manifest lists", () => {
+	const initial = normal();
+	initial.encoderVersion = "2.295.0";
+	initial.dvbSubtitles = [
+		{
+			key: "ja",
+			label: "Japanese",
+			language: "ja",
+			position: 2,
+			packaging: "CHUNKED_TEXT",
+			segmentLength: 3,
+		},
+	];
+	function Form() {
+		const [state, setState] = useState(initial);
+		return (
+			<>
+				<LiveDvbSubtitlesSection
+					state={state}
+					onPatch={(p) => setState({ ...state, ...p })}
+				/>
+				<output data-testid="draft">{JSON.stringify(state)}</output>
+			</>
+		);
+	}
+	renderWithQuery(<Form />);
+	const input = screen.getByLabelText("Subtitle input");
+	expect(input).toHaveValue("BITMAP");
+	fireEvent.change(input, { target: { value: "TTML" } });
+	expect(screen.getByText(/2\.295\.0.*styling is removed/)).toBeVisible();
+	const delivery = screen.getByLabelText("IMSC delivery");
+	expect(delivery).toHaveValue("FMP4");
+	for (const packaging of ["FMP4", "CHUNKED_TEXT", "CMAF"]) {
+		fireEvent.change(delivery, { target: { value: packaging } });
+		const state = JSON.parse(
+			screen.getByTestId("draft").textContent ?? "",
+		) as LiveWizardState;
+		const restored = mergeWizardDraft(
+			initial,
+			projectWizardDraft("live", state),
+			"live",
+		);
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(restored));
+		expect(plan.dvbSubtitles?.[0]).toMatchObject({
+			inputFormat: "TTML",
+			packaging,
+		});
+		expect(
+			validateLiveChannel(plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		const imported = tryImportLiveChannelIntoWizard(plan);
+		if (!imported.ok) throw Error(imported.reasonKey);
+		expect(
+			liveChannelPlanSchema.parse(buildLiveChannelPlan(imported.state)),
+		).toEqual(plan);
+		for (const kind of ["HLS", "DASH"] as const) {
+			expect(
+				manifestLegs(imported.state, kind).some(
+					(leg) => leg.segmentLengthSec === 3,
+				),
+			).toBe(kind === "DASH" || packaging !== "CHUNKED_TEXT");
+		}
+	}
+	fireEvent.change(input, { target: { value: "BITMAP" } });
+	expect(screen.getByLabelText("WebVTT delivery")).toHaveValue("CHUNKED_TEXT");
+	expect(screen.queryByRole("option", { name: /CMAF/ })).toBeNull();
+});
+
 it("creates two editable tracks, preserves their destinations and selection through draft and preset restoration", () => {
 	const initial = normal();
 	function Form() {

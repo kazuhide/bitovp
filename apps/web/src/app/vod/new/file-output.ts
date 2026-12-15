@@ -399,7 +399,10 @@ function withAudio(
 			);
 			const codec = at === undefined ? undefined : keyed[at]?.codec;
 			const muxing =
-				next.muxing && audioKey !== undefined && codec !== "AC3"
+				next.muxing &&
+				audioKey !== undefined &&
+				codec !== "DD" &&
+				codec !== "AC3"
 					? removeBroadcastAtscBufferModel(next.muxing, audioKey)
 					: next.muxing;
 			return {
@@ -1028,6 +1031,9 @@ export function editFile(
 		!track ||
 		!container ||
 		!moved ||
+		// Historical codec choices require an explicit replacement, including when the container changes.
+		track.codec === "AC3" ||
+		track.codec === "EAC3" ||
 		carriedOver(container, track.codec ?? "AAC")
 	)
 		return { videos, ...internal, ...bif };
@@ -1256,6 +1262,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	infrastructure: "shown",
 	prewarmedEncoderPoolIds: "shown",
 	kantar: "shown",
+	nielsen: "shown",
 	// Shown but for the settings judged apart (`HELD_BACK`).
 	startOptions: "shown",
 	standaloneVodAnalysis: "shown",

@@ -1541,33 +1541,27 @@ describe("VodWizard — the file-output flow", () => {
 		]);
 	};
 
-	it("reports partially qualified QuickTime support and warns for an unlisted codec", async () => {
+	it("offers Dolby Digital for QuickTime and excludes retired audio codecs", async () => {
 		const user = userEvent.setup();
 		await restore(ready);
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		const container = screen.getByRole("combobox", { name: "Container" });
 		const audioCodec = screen.getByRole("combobox", { name: "Audio codec" });
 
-		await user.selectOptions(audioCodec, "AC3");
-		expect(audioCodec).not.toHaveAccessibleDescription();
+		expect(options(audioCodec)).not.toContain("AC3");
+		expect(options(audioCodec)).not.toContain("EAC3");
+		await user.selectOptions(audioCodec, "DDPLUS");
 		await user.selectOptions(container, "QuickTime (.mov)");
 		expect(container).toHaveAccessibleDescription(
 			"Some codec combinations for this container remain unverified. Inspect an initial output.",
 		);
 		expect(screen.getByLabelText("File name")).toHaveValue("clip.mov");
-		// AC-3 is a codec the format has and Bitmovin does not list for it: the
-		// change of container does not take the file into that pair by itself.
 		expect(audioCodec).toHaveValue("AAC");
+		expect(options(audioCodec)).toEqual(["AAC", "DD"]);
+		await user.selectOptions(audioCodec, "DD");
 		expect(audioCodec).not.toHaveAccessibleDescription();
-		expect(options(audioCodec)).toEqual(["AAC", "AC3", "DD"]);
-
-		// Chosen here, it is kept and said to be unlisted, and the job starts.
-		await user.selectOptions(audioCodec, "AC3");
-		expect(audioCodec).toHaveAccessibleDescription(UNVERIFIED);
 		await user.click(screen.getByRole("button", { name: "6. Review" }));
-		expect(
-			countVodPlanIssues(/\[PLAN_MUXING_UNVERIFIED_CODEC\]/),
-		).toBeGreaterThan(0);
+		expect(countVodPlanIssues(/\[PLAN_MUXING_UNVERIFIED_CODEC\]/)).toBe(0);
 		await waitFor(() =>
 			expect(
 				screen.getByRole("button", { name: "Start encoding" }),
@@ -1589,15 +1583,15 @@ describe("VodWizard — the file-output flow", () => {
 
 		expect([options(codec), options(audioCodec)]).toEqual([
 			["H264", "H265", "AV1"],
-			["AAC", "AC3", "EAC3", "OPUS", "DOLBY_ATMOS", "DDPLUS", "DD"],
+			["AAC", "OPUS", "DOLBY_ATMOS", "DDPLUS", "DD"],
 		]);
 		expect(await offered("MPEG-TS (.ts)")).toEqual([
 			["H264", "H265"],
-			["AAC", "AC3", "EAC3", "DDPLUS", "DD"],
+			["AAC", "DDPLUS", "DD"],
 		]);
 		expect(await offered("QuickTime (.mov)")).toEqual([
 			["H264", "H265"],
-			["AAC", "AC3", "DD"],
+			["AAC", "DD"],
 		]);
 		expect(await offered("WebM (.webm)")).toEqual([["VP9", "AV1"], ["OPUS"]]);
 	});
@@ -1903,11 +1897,11 @@ describe("VodWizard — the file-output flow", () => {
 		]);
 		await user.selectOptions(
 			second.getByRole("combobox", { name: "Audio codec" }),
-			"AC3",
+			"DD",
 		);
 		expect(planned()).toEqual([
 			["MP4", "clip.mp4", "v1080:H264", "a192:AAC"],
-			["MP4", "clip-540p.mp4", "v540:H264", "a192-2:AC3"],
+			["MP4", "clip-540p.mp4", "v540:H264", "a192-2:DD"],
 		]);
 		expect(countVodPlanIssues(/\[PLAN_DUPLICATE_KEY\]/)).toBe(0);
 		expect(steps()).toHaveLength(6);
@@ -1915,11 +1909,11 @@ describe("VodWizard — the file-output flow", () => {
 		// The first file in the same codec holds the same track again.
 		await user.selectOptions(
 			first.getByRole("combobox", { name: "Audio codec" }),
-			"AC3",
+			"DD",
 		);
 		expect(planned()).toEqual([
-			["MP4", "clip.mp4", "v1080:H264", "a192:AC3"],
-			["MP4", "clip-540p.mp4", "v540:H264", "a192:AC3"],
+			["MP4", "clip.mp4", "v1080:H264", "a192:DD"],
+			["MP4", "clip-540p.mp4", "v540:H264", "a192:DD"],
 		]);
 		expect(steps()).toHaveLength(6);
 	});

@@ -316,6 +316,7 @@ describe("curlForStep — endpoint mapping", () => {
 	it.each([
 		"HD",
 		"CUSTOM",
+		"CHANNEL",
 		undefined,
 	] as const)("routes Live %s and strips the application selector", (encodingOption) => {
 		const result = curlForStep(
@@ -329,7 +330,7 @@ describe("curlForStep — endpoint mapping", () => {
 		expect(result.ok).toBe(true);
 		if (!result.ok) return;
 		expect(result.command).toContain(
-			`/encoding/encodings/enc-hd/live/${encodingOption === "HD" ? "hd/" : ""}start`,
+			`/encoding/encodings/enc-hd/live/${encodingOption === "CHANNEL" ? "channel/" : encodingOption === "HD" ? "hd/" : ""}start`,
 		);
 		expect(result.command).not.toContain("encodingOption");
 		expect(result.command).toContain('"streamKey": "example"');
@@ -613,6 +614,9 @@ describe("every operation kind is classified", () => {
 	 * therefore be either curl-able or listed below WITH a reason.
 	 */
 	const NO_CURL_BY_DESIGN: Record<string, string> = {
+		CREATE_CODEC_AC3: "The legacy AC3 encoder was retired",
+		CREATE_CODEC_EAC3: "The legacy EAC3 encoder was retired",
+		CREATE_OUTPUT_SFTP: "SFTP outputs were retired",
 		CREATE_PROGRESSIVE_TS_ID3: "The public snapshot omits the ID3 payload",
 		CREATE_DRM_TYPED: "The request contains a vaulted DRM key",
 		CREATE_INPUT_S3_ROLE_BASED: "the role ARN is resolved from the vault",
@@ -680,6 +684,16 @@ describe("every operation kind is classified", () => {
 					kind === "CREATE_CODEC_H262"
 						? { name: "XDCAM", bitrate: 50000000, profile: "MPEG2_422" }
 						: { name: "MP3", bitrate: 128000 },
+			});
+		if (kind === "CREATE_NIELSEN_WATERMARK")
+			return step({
+				kind,
+				refs: { encodingId: "encoding" },
+				request: {
+					pcmToId3TaggingEnabled: true,
+					distributorId: "station.example",
+					refs: { encodingId: randomUUID() },
+				},
 			});
 		if (kind === "CREATE_STREAM_FILTERS")
 			return step({

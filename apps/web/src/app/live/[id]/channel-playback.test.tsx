@@ -467,6 +467,40 @@ describe("ChannelDetail — live playback preview", () => {
 		).toBe(false);
 	});
 
+	it("explains why a recording with a retired SFTP destination cannot publish new manifests", async () => {
+		const at = new Date().toISOString();
+		const stepLog = [
+			{
+				step: "output:legacy",
+				status: "DONE",
+				kind: "CREATE_OUTPUT_SFTP",
+				refs: {},
+				payload: {},
+				resourceId: "existing-output",
+			},
+		];
+		mockChannel({
+			status: "STOPPED",
+			stepLog,
+			currentRun: {
+				...confirmedRun("RUNNING"),
+				status: "STOPPED",
+				providerStatus: "FINISHED",
+				providerTerminalAt: at,
+				endedAt: at,
+				stepLog,
+			},
+			playbackLinks: [],
+		});
+		mockRole("OPERATOR");
+		wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByRole("heading", { name: "Last broadcast" });
+		const section = document.getElementById("sec-live-to-vod");
+		expect(section).toHaveTextContent("SFTP output is no longer supported");
+		expect(section?.querySelector("form")).toBeNull();
+		expect(section).not.toHaveTextContent("Publish as VOD");
+	});
+
 	it("omits Live-to-VOD manifest creation for a finished MoQ-only run", async () => {
 		const at = new Date().toISOString();
 		mockChannel({

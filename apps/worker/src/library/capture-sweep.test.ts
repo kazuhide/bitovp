@@ -261,8 +261,14 @@ it.each([
 	expect(capture).not.toHaveBeenCalled();
 });
 
-it("revisits a registered HDR source with a missing sidecar once its lease ends", async () => {
+it.each([
+	"VOD_HIGH_QUALITY",
+	"VOD_HIGH_SPEED",
+])("revisits a registered %s HDR source with a missing sidecar once its lease ends", async (presetConfiguration) => {
 	const plan = qcPlan();
+	const video = plan.renditions[0];
+	if (video?.codec !== "H264") throw new Error("Missing video");
+	video.presetConfiguration = presetConfiguration;
 	plan.hdr10PlusStreams = [
 		{
 			key: "hdr",

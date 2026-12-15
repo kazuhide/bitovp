@@ -59,6 +59,8 @@ function customerErrorLabel(
 	code: LiveToVodErrorCode | undefined,
 ): string {
 	switch (code) {
+		case "L2V_RETIRED_OUTPUT":
+			return t("liveToVod.retiredOutput");
 		case "L2V_ENQUEUE_FAILED":
 			return t("liveToVod.errorEnqueue");
 		case "L2V_QUEUE_STATE_UNKNOWN":
@@ -90,6 +92,8 @@ function startErrorLabel(t: Translator, error: unknown): string {
 			return t("liveToVod.startNotStopped");
 		case "L2V_QUEUE_STATE_UNKNOWN":
 			return t("liveToVod.errorQueueUnknown");
+		case "L2V_RETIRED_OUTPUT":
+			return t("liveToVod.retiredOutput");
 		case "L2V_ENQUEUE_FAILED":
 			return t("liveToVod.errorEnqueue");
 		case "L2V_RECORD_INVALID":
@@ -189,6 +193,14 @@ export function LiveToVodPanel({
 		onError: (mutationError) => setError(startErrorLabel(t, mutationError)),
 	});
 
+	// The section already explains a retired destination. Show that reason
+	// once for a saved roll even if both HLS and DASH reported it.
+	const retiredFailure =
+		record?.errorCode === "L2V_RETIRED_OUTPUT" ||
+		record?.families?.some(
+			(family) =>
+				family.status === "ERROR" && family.errorCode === "L2V_RETIRED_OUTPUT",
+		);
 	const running = record?.status === "RUNNING";
 	const noFamily = !chosen.hls && !chosen.dash;
 	const nothingSupported = families !== null && families.supported.length === 0;
@@ -295,7 +307,13 @@ export function LiveToVodPanel({
 							: null}
 						{record.status === "RUNNING" ? t("liveToVod.refreshSuffix") : null}
 					</p>
-					{record.errorCode || record.error || record.technicalDetail ? (
+					{retiredFailure ? (
+						unsupported ? null : (
+							<p className="text-xs text-red-400">
+								{t("liveToVod.retiredOutput")}
+							</p>
+						)
+					) : record.errorCode || record.error || record.technicalDetail ? (
 						<p className="text-xs text-red-400">
 							{customerErrorLabel(t, record.errorCode)}
 						</p>
@@ -304,7 +322,7 @@ export function LiveToVodPanel({
 					    default leaves out a family the recording cannot carry (TS → no
 					    DASH). Each family's own state is shown, so a PARTIAL roll reads
 					    as "HLS delivered, DASH failed" rather than as nothing. */}
-					{record.status === "PARTIAL" ? (
+					{record.status === "PARTIAL" && !unsupported && !retiredFailure ? (
 						<p className="text-xs text-amber-400">
 							{t("liveToVod.partialHint")}
 						</p>
@@ -317,7 +335,8 @@ export function LiveToVodPanel({
 										? t("liveToVod.unsupportedFamily", {
 												family: family.type,
 											})
-										: family.status === "ERROR"
+										: family.status === "ERROR" &&
+												family.errorCode !== "L2V_RETIRED_OUTPUT"
 											? customerErrorLabel(t, family.errorCode)
 											: undefined;
 								return (

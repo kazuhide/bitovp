@@ -3,9 +3,9 @@ import {
 	BANDING_DETECTOR_ID,
 	BANDING_JOB_SCORING_VERSION,
 	bandingPooledSchema,
-	encodingPlanSchema,
 	enumerateFrameIndexQcTargets,
 	HDR_VMAF_SCORING_VERSION,
+	historicalEncodingPlanSchema,
 	isHdrVmafModel,
 	qcMirrorOutputCollisions,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
@@ -314,7 +314,7 @@ export async function POST(req: Request) {
 				`VMAF needs a FINISHED encode (status: ${job.status})`,
 			);
 		}
-		const plan = encodingPlanSchema.safeParse(job.plan);
+		const plan = historicalEncodingPlanSchema.safeParse(job.plan);
 		if (!plan.success) {
 			return jsonError(409, "The stored plan no longer parses");
 		}

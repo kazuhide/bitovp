@@ -4209,6 +4209,23 @@ describe("QC gate verdict", () => {
 		expect(t.queueAdds).toEqual([]);
 		expect(t.emitted.map((e) => e.kind)).toContain("JOB_QC_FAILED");
 	});
+	it("checks an admitted QC gate with a retired video preset and wakes its continuation", async () => {
+		const plan = gatePlan("BLOCK_MANIFESTS", 80);
+		const [video] = plan.renditions as Row[];
+		if (!video) throw new Error("Missing video fixture");
+		video.presetConfiguration = "VOD_HIGH_SPEED";
+		const t = setup({ plan });
+		const score = await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(score).toMatchObject({ status: "FINISHED", results: 2 });
+		expect(t.job.gateVerdict).toMatchObject({ pass: true });
+		expect(t.queueAdds).toEqual([
+			expect.objectContaining({
+				data: { encodingJobId: ENCODING_JOB_ID },
+				opts: expect.objectContaining({ jobId: CONTINUATION_ID }),
+			}),
+		]);
+	});
+
 	it("BLOCK pass: the continuation is enqueued (dash id) and the runner emits NO gate event", async () => {
 		const t = setup({ plan: gatePlan("BLOCK_MANIFESTS", 80) });
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });

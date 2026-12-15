@@ -59,6 +59,7 @@ export type LiveToVodFamilyStatus = z.infer<typeof liveToVodFamilyStatusSchema>;
 
 export const LIVE_TO_VOD_ERROR_CODES = [
 	"L2V_ENQUEUE_FAILED",
+	"L2V_RETIRED_OUTPUT",
 	"L2V_QUEUE_STATE_UNKNOWN",
 	"L2V_PROVIDER_LOOKUP_FAILED",
 	"L2V_PROVIDER_LOOKUP_AMBIGUOUS",

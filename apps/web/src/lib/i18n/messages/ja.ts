@@ -5198,6 +5198,8 @@ export const ja = {
 		manifestPath: "マニフェストのパス",
 		manifestPathPlaceholder: "output/my-channel",
 		startFailed: "ライブ → VOD を開始できませんでした",
+		retiredOutput:
+			"SFTP 出力は廃止されたため、この録画の出力先には新しいマニフェストを書き込めません。",
 		startUnsupportedFamily:
 			"選択したマニフェストは、この録画形式では生成できません。選択内容を変更してください。",
 		startInvalidPath:

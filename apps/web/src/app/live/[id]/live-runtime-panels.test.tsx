@@ -1334,6 +1334,30 @@ describe("LiveToVodPanel", () => {
 		expect(screen.queryByText(/Select at least one/)).not.toBeInTheDocument();
 	});
 
+	it("explains a retired recording destination once across the failed families", () => {
+		wrap(
+			<LiveToVodPanel
+				channelId={CHANNEL_ID}
+				status="STOPPED"
+				record={{
+					status: "ERROR",
+					errorCode: "L2V_RETIRED_OUTPUT",
+					manifests: [],
+					families: [
+						{ type: "HLS", status: "ERROR", errorCode: "L2V_RETIRED_OUTPUT" },
+						{ type: "DASH", status: "ERROR", errorCode: "L2V_RETIRED_OUTPUT" },
+					],
+				}}
+				onStarted={() => {}}
+			/>,
+			"ja",
+		);
+		expect(screen.getAllByText(/SFTP 出力は廃止/)).toHaveLength(1);
+		expect(
+			screen.getByRole("list", { name: "マニフェストの種類" }),
+		).toHaveTextContent(/HLS.*DASH/);
+	});
+
 	it("maps a stable start error code to localized copy without exposing route prose", async () => {
 		apiFetch.mockRejectedValue(
 			new ApiError(422, "DASH provider-specific raw English", {

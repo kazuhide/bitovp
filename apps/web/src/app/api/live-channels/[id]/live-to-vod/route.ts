@@ -5,7 +5,9 @@ import {
 	type LiveToVodFamilyRecord,
 	type LiveToVodRecord,
 	liveToVodClaim,
+	liveToVodDefaultOutput,
 	liveToVodFamilySupport,
+	liveToVodOutputError,
 	liveToVodParamsSchema,
 	masterKeyFromEnv,
 	normalizeLiveToVodRecord,
@@ -237,13 +239,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 			);
 		}
 		const outputKey =
-			parsed.data.outputKey ??
-			entries.data
-				.find(
-					(entry) =>
-						entry.step.startsWith("output:") && entry.status === "DONE",
-				)
-				?.step.slice("output:".length);
+			parsed.data.outputKey ?? liveToVodDefaultOutput(entries.data);
 		if (!outputKey) {
 			return liveToVodRequestError(
 				400,
@@ -251,6 +247,14 @@ export async function POST(req: Request, { params }: RouteParams) {
 				"Channel step log carries no provisioned output; re-provision the channel",
 			);
 		}
+		const outputError = liveToVodOutputError(
+			outputKey,
+			row.plan,
+			entries.data,
+			run.stepLog,
+		);
+		if (outputError)
+			return liveToVodRequestError(400, "L2V_RETIRED_OUTPUT", outputError);
 		// Unconditional since : the DERIVED default can be unusable
 		// too (a step log with no muxing entry), and that refusal belongs here
 		// for the same reason the explicit one does.

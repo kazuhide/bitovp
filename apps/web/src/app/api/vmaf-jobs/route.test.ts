@@ -905,6 +905,25 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		expect(vmafCreate).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
+	it("measures an existing QC mirror with a retired video preset", async () => {
+		const plan = {
+			...qcPlan,
+			renditions: [
+				{ ...qcPlan.renditions[0], presetConfiguration: "VOD_HIGH_SPEED" },
+			],
+		};
+		jobFindUnique.mockResolvedValueOnce({ id: JOB, status: "FINISHED", plan });
+		vmafCount.mockResolvedValueOnce(0);
+		vmafCreate.mockResolvedValueOnce({ id: "report" });
+		const response = await post({
+			encodingJobId: JOB,
+			source: "QC_MIRROR",
+			execution: { backend: "LOCAL", localMode: "AUTO" },
+		});
+		expect(response.status).toBe(201);
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
 	it("creates target-only CAMBI measurement without a reference or model", async () => {
 		const plan = {
 			...qcPlan,

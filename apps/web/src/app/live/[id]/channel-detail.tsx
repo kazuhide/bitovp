@@ -11,6 +11,8 @@ import {
 	isAisaManagedLivePlan,
 	isRuntimeRecordKind,
 	liveNextAction,
+	liveToVodDefaultOutput,
+	liveToVodOutputError,
 	stepLogSchema,
 } from "@bitovp/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -965,6 +967,21 @@ function ChannelConsole({
 		"sec-runtime-cap",
 		"sec-advanced",
 	]);
+	// The form omits outputKey, so check exactly the destination the POST
+	// route would use. Preserve older roll results even when publishing stops.
+	const retiredRecordingOutput = (() => {
+		if (row.status !== "STOPPED" || aisaRow || moqPlayback) return false;
+		const channelLog =
+			effectiveStepLog === row.stepLog
+				? entries
+				: stepLogSchema.safeParse(row.stepLog);
+		if (!channelLog.success) return false;
+		const key = liveToVodDefaultOutput(channelLog.data);
+		return (
+			!!key &&
+			!!liveToVodOutputError(key, row.plan, channelLog.data, run?.stepLog)
+		);
+	})();
 	const unsupportedOperation = (section: LiveSectionId) => {
 		switch (section) {
 			case "sec-dvr":
@@ -1473,7 +1490,10 @@ function ChannelConsole({
 			<SectionCard
 				key="sec-live-to-vod"
 				id="sec-live-to-vod"
-				restriction={sectionRestriction("sec-live-to-vod")}
+				restriction={
+					sectionRestriction("sec-live-to-vod") ??
+					(retiredRecordingOutput ? t("liveToVod.retiredOutput") : undefined)
+				}
 				level={3}
 				title={t(LIVE_SECTION_TITLE_KEYS["sec-live-to-vod"])}
 				help={sectionHelp("sec-live-to-vod")}
@@ -1484,7 +1504,7 @@ function ChannelConsole({
 					channelId={id}
 					status={row.status}
 					providerTerminal={providerTerminal}
-					unsupported={aisaRow || moqPlayback}
+					unsupported={aisaRow || moqPlayback || retiredRecordingOutput}
 					record={effectiveLiveToVod}
 					families={
 						aisaRow && !aisaOperatorAllowed

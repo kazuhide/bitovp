@@ -8847,6 +8847,133 @@ describe("live-to-VOD", () => {
 		);
 	});
 
+	describe("retired SFTP output", () => {
+		function retireOrigin(
+			t: ReturnType<typeof stoppedChannel>,
+			source: string,
+		) {
+			const entries = t.row.stepLog as StepLogEntry[];
+			const origin = entries.find((e) => e.step === "output:origin");
+			const run = t.runRows.at(-1);
+			if (!origin || !run) throw new Error("Missing recording destination");
+			if (source === "plan") {
+				const plan = liveChannelPlanSchema.parse(t.row.plan);
+				plan.outputs = [
+					{
+						key: "origin",
+						kind: "SFTP",
+						credentialId: "00000000-0000-4000-8000-000000000002",
+						name: "Old SFTP",
+					},
+				];
+				t.row.plan = plan;
+			} else if (source === "exact run") {
+				run.stepLog = [{ ...origin, kind: "CREATE_OUTPUT_SFTP" }];
+			} else origin.kind = "CREATE_OUTPUT_SFTP";
+		}
+		it.each([
+			"plan",
+			"step",
+			"exact run",
+		])("refuses a queued create on a retired %s destination", async (source) => {
+			const t = stoppedChannel(finishedManifests());
+			retireOrigin(t, source);
+			await expect(
+				t.process({
+					liveChannelId: CHANNEL_ID,
+					action: "live-to-vod",
+					params: source === "plan" ? {} : { outputKey: "origin" },
+					attemptId: (t.row.liveToVod as LiveToVodRecord).attemptId,
+					liveChannelRunId: LIVE_TO_VOD_RUN_ID,
+					encodingId: "bm-live-enc",
+				}),
+			).rejects.toThrow(/SFTP/);
+			expect(t.sdk.createDefaultHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.createDefaultDashManifest).not.toHaveBeenCalled();
+			expect(t.sdk.startHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.startDashManifest).not.toHaveBeenCalled();
+			expect(normalizeLiveToVodRecord(t.row.liveToVod)).toMatchObject({
+				status: "ERROR",
+				errorCode: "L2V_RETIRED_OUTPUT",
+			});
+		});
+
+		it("blocks start and subsequent creates if the recorded destination changes after create", async () => {
+			const t = stoppedChannel(finishedManifests());
+			vi.mocked(t.sdk.createDefaultHlsManifest).mockImplementationOnce(
+				async () => {
+					retireOrigin(t, "exact run");
+					return "bm-vod-hls";
+				},
+			);
+			await expect(t.actions.liveToVod(CHANNEL_ID, {})).rejects.toThrow(/SFTP/);
+			expect(t.sdk.startHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.createDefaultDashManifest).not.toHaveBeenCalled();
+			expect(recordedManifestIds(t)).toEqual(["bm-vod-hls"]);
+		});
+
+		it("finishes an accepted DASH start even if HLS still requires a new start", async () => {
+			const t = stoppedChannel(finishedManifests());
+			vi.mocked(t.sdk.startHlsManifest).mockRejectedValueOnce(
+				new Error("lost HLS response"),
+			);
+			vi.mocked(t.sdk.startDashManifest).mockRejectedValueOnce(
+				new Error("lost DASH response"),
+			);
+			await expect(t.actions.liveToVod(CHANNEL_ID, {})).rejects.toThrow(
+				/lost DASH response/,
+			);
+			retireOrigin(t, "plan");
+			vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({
+				status: "CREATED",
+			});
+			vi.mocked(t.sdk.getDashManifestStatus).mockResolvedValueOnce({
+				status: "RUNNING",
+			});
+			await expect(t.actions.liveToVod(CHANNEL_ID, {})).rejects.toThrow(/SFTP/);
+			expect(t.sdk.startHlsManifest).toHaveBeenCalledTimes(1);
+			expect(t.sdk.startDashManifest).toHaveBeenCalledTimes(1);
+			expect(normalizeLiveToVodRecord(t.row.liveToVod)).toMatchObject({
+				status: "PARTIAL",
+				errorCode: "L2V_RETIRED_OUTPUT",
+				manifests: [{ type: "DASH", manifestId: "bm-vod-dash" }],
+				families: [
+					{ type: "HLS", status: "ERROR", manifestId: "bm-vod-hls" },
+					{ type: "DASH", status: "FINISHED" },
+				],
+			});
+		});
+
+		it.each([
+			"CREATED",
+			"RUNNING",
+			"FINISHED",
+			"ERROR",
+		] as const)("only observes a saved manifest when the provider reports %s", async (status) => {
+			const t = stoppedChannel(finishedManifests());
+			vi.mocked(t.sdk.startHlsManifest).mockRejectedValueOnce(
+				new Error("lost response"),
+			);
+			await expect(
+				t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] }),
+			).rejects.toThrow(/lost response/);
+			retireOrigin(t, "step");
+			vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({ status });
+			const retry = t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
+			if (status === "RUNNING" || status === "FINISHED") {
+				await retry;
+				expect(t.row.liveToVod).toMatchObject({
+					status: "FINISHED",
+					manifests: [{ manifestId: "bm-vod-hls" }],
+				});
+			} else await expect(retry).rejects.toThrow(/SFTP/);
+			expect(t.sdk.getHlsManifestStatus).toHaveBeenCalledWith("bm-vod-hls");
+			expect(t.sdk.createDefaultHlsManifest).toHaveBeenCalledTimes(1);
+			expect(t.sdk.startHlsManifest).toHaveBeenCalledTimes(1);
+			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
+		});
+	});
+
 	it("refuses an Akamai MSL output — it has no path to write a VOD asset to", async () => {
 		//  / review-4 #7. MSL is addressed by streamId + eventName;
 		// there is no bucket and no path, so `${name}/vod` means nothing there.

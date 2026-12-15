@@ -7,7 +7,6 @@ import {
 	computePooled,
 	computePsnrPooled,
 	type EncodingPlan,
-	encodingPlanSchema,
 	enumerateBandingTargets,
 	enumerateExistingHlsQcTargets,
 	enumerateExistingMp4Targets,
@@ -24,6 +23,7 @@ import {
 	type HlsQcTarget,
 	hasOnlyXdcamVideo,
 	hdrInputFromProbe,
+	historicalEncodingPlanSchema,
 	isHdrVmafModel,
 	isPerTitleRendition,
 	matchesExpectedAzureAccount,
@@ -1749,9 +1749,8 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			};
 		}
 
-		// Gate context : parsed LENIENTLY here because the claim
-		// -failed self-heal below needs it on a row the strict path never
-		// reaches. The strict parse inside the try still governs scoring.
+		// A lost claim can still require a gate wake. Read its saved settings
+		// here, then require a valid historical plan before scoring.
 		const gateCtx = ((): GateContext | undefined => {
 			if (
 				!row.encodingJob ||
@@ -1760,7 +1759,9 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			) {
 				return undefined;
 			}
-			const parsed = encodingPlanSchema.safeParse(row.encodingJob.plan);
+			const parsed = historicalEncodingPlanSchema.safeParse(
+				row.encodingJob.plan,
+			);
 			if (!parsed.success || !parsed.data.qc?.gate) {
 				return undefined;
 			}
@@ -1908,7 +1909,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 					"VMAF job has no encoding job (the encoding was deleted)",
 				);
 			}
-			const plan = encodingPlanSchema.parse(row.encodingJob.plan);
+			const plan = historicalEncodingPlanSchema.parse(row.encodingJob.plan);
 			// Jobs and retries queued before mirror collision checks must also pass them.
 			if (qcMirrorOutputCollisions(plan).length > 0)
 				throw new Error("Ambiguous QC mirror output in stored plan");
@@ -3137,7 +3138,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		if (row.status !== "ERROR" && row.status !== "FINISHED") throw reason;
 		// ERROR was persisted by cancel or expiry. Wake a parked encoding only
 		// after work has drained; its existing continuation treats ERROR as failure.
-		const plan = encodingPlanSchema.safeParse(row.encodingJob?.plan);
+		const plan = historicalEncodingPlanSchema.safeParse(row.encodingJob?.plan);
 		if (
 			row.status === "ERROR" &&
 			row.encodingJobId &&

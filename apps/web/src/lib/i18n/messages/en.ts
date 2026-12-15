@@ -5257,6 +5257,8 @@ export const en = {
 		manifestPath: "Manifest path",
 		manifestPathPlaceholder: "output/my-channel",
 		startFailed: "Could not start live-to-VOD",
+		retiredOutput:
+			"SFTP output is no longer supported. New manifests cannot be written to this recording’s destination.",
 		startUnsupportedFamily:
 			"The selected manifest cannot be generated from this recording format. Change the selection and try again.",
 		startInvalidPath:

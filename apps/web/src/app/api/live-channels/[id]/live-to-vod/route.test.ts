@@ -160,6 +160,71 @@ describe("POST /api/live-channels/[id]/live-to-vod", () => {
 		);
 	});
 
+	describe("retired SFTP output", () => {
+		const retiredStep = {
+			...STEP_LOG[0],
+			step: "output:archive",
+			kind: "CREATE_OUTPUT_SFTP",
+			resourceId: "bm-output-archive",
+		};
+		const retiredPlan = {
+			outputs: [
+				{ key: "archive", kind: "SFTP" },
+				{ key: "origin", kind: "S3" },
+			],
+		};
+		it.each([
+			"default",
+			"explicit",
+			"plan",
+			"exact run",
+		])("refuses %s before claiming or queueing", async (source) => {
+			const storedStep =
+				source === "plan" || source === "exact run"
+					? { ...retiredStep, kind: "CREATE_OUTPUT_S3" }
+					: retiredStep;
+			findUnique.mockResolvedValue(
+				channel({
+					stepLog:
+						source === "default"
+							? [storedStep, ...STEP_LOG]
+							: [...STEP_LOG, storedStep],
+					...(source === "plan" ? { plan: retiredPlan } : {}),
+				}),
+			);
+			if (source === "exact run")
+				runFindUnique.mockResolvedValue({
+					id: RUN_ID,
+					liveChannelId: CHANNEL_ID,
+					stepLog: [retiredStep],
+				});
+			const res = await POST(
+				postRequest(source === "default" ? {} : { outputKey: "archive" }),
+				params,
+			);
+			expect(res.status).toBe(400);
+			await expect(res.json()).resolves.toMatchObject({
+				error: expect.stringContaining("SFTP"),
+				details: { code: "L2V_RETIRED_OUTPUT" },
+			});
+			expect(updateMany).not.toHaveBeenCalled();
+			expect(runUpdateMany).not.toHaveBeenCalled();
+			expect(queueAdd).not.toHaveBeenCalled();
+		});
+
+		it("allows the operator to select a different provisioned output", async () => {
+			findUnique.mockResolvedValue(
+				channel({ stepLog: [retiredStep, ...STEP_LOG], plan: retiredPlan }),
+			);
+			expect(
+				(await POST(postRequest({ outputKey: "origin" }), params)).status,
+			).toBe(200);
+			expect(updateMany.mock.calls[0]?.[0].data.liveToVod.outputKey).toBe(
+				"origin",
+			);
+		});
+	});
+
 	it("409s on a channel that is not STOPPED (a growing recording truncates)", async () => {
 		findUnique.mockResolvedValue(channel({ status: "RUNNING" }));
 		const res = await POST(postRequest(), params);

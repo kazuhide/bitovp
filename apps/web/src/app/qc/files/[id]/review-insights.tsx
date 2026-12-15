@@ -102,7 +102,7 @@ export function ReviewOverview({
 						) : null,
 					)}
 					<span>
-						{ja ? "未確認" : "Pending"} {items.filter(pending).length}
+						{t("fileQc.review.OPEN")} {items.filter(pending).length}
 					</span>
 				</div>
 			) : null}

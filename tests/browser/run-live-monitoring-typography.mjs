@@ -143,7 +143,8 @@ try {
 			// The provider response adds a disclosure asynchronously. Wait for that
 			// response before opening the rest of the details on the page.
 			const diagnostics = log.locator("summary").filter({
-				hasText: locale === "ja" ? "エンコーダの診断" : "Provider diagnostics",
+				hasText:
+					locale === "ja" ? "エンコーダーの診断" : "Provider diagnostics",
 			});
 			const provider = diagnostics.locator("..");
 			const wasClosed = (await provider.getAttribute("open")) === null;

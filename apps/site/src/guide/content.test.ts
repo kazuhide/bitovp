@@ -407,12 +407,7 @@ describe("guide HTML rendering", () => {
 			"Figure 4-1. Sample settings, not measured results.",
 			"Full-size image",
 		],
-		[
-			"ja",
-			JA_IMAGE,
-			"図4-1　設定の表示例。実測値ではありません。",
-			"原寸の画像",
-		],
+		["ja", JA_IMAGE, "図4-1　VOD のラダー・コーデック詳細設定", "原寸の画像"],
 	] as const)("keeps the %s caption and full-size link inside the image figure", (locale, image, caption, linkLabel) => {
 		const html = renderChapter(
 			`![Configuration example](${image})\n\n${caption}\n\nFollowing instructions.`,
@@ -508,14 +503,38 @@ describe("published bilingual guides", () => {
 				}
 			}
 		}
-		expect(
-			guides.ja.map((chapter) =>
-				chapter.headings.map(({ id, level }) => ({ id, level })),
-			),
-		).toEqual(
-			guides.en.map((chapter) =>
-				chapter.headings.map(({ id, level }) => ({ id, level })),
-			),
+		const appendixIds = [
+			"installation-and-first-sign-in",
+			"upgrades-backups-and-shutdown",
+			"units-and-unspecified-values",
+			"glossary",
+			"screen-reference",
+			"references",
+		];
+		for (const [i, chapter] of guides.ja.entries()) {
+			const english = guides.en[i]?.headings ?? [];
+			const expected =
+				chapter.id === "appendix"
+					? english.filter((heading) => appendixIds.includes(heading.id))
+					: english;
+			expect(chapter.headings.map(({ id, level }) => ({ id, level }))).toEqual(
+				expected.map(({ id, level }) => ({ id, level })),
+			);
+			if (chapter.id === "appendix") {
+				expect(chapter.headings.map(({ id }) => id)).toEqual(appendixIds);
+				expect(chapter.html).toContain(
+					'id="public-receivers-and-multiple-installations"',
+				);
+			}
+		}
+	});
+
+	it("links to the Japanese Per-Title details from VOD settings", () => {
+		const settings = loadGuides().ja.find(
+			(chapter) => chapter.id === "vod-settings",
+		);
+		expect(settings?.html).toContain(
+			'href="https://github.com/kazuhide/bitovp/blob/main/docs/user-guide/PER-TITLE-SIMULATOR.ja.md"',
 		);
 	});
 

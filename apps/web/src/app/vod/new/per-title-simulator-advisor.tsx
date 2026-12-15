@@ -235,17 +235,17 @@ function AdviceOption({
 				{advice.reason === "joint-range" ? (
 					<p>
 						{ja
-							? "全体の下限と維持する各段の端点を支点に、ほかの範囲を調整します。間隔・追加倍率と独立した複雑度境界を、丸め後の配置余地・接続・上限で再確認します。実際の出力本数は確定しません。"
+							? "全体の下限と維持する各段の端点を支点に、ほかの範囲を調整します。間隔・追加倍率と独立した複雑度境界を、丸め後の配置余地・接続・上限で再確認します。"
 							: "The overall minimum and kept rendition endpoints anchor the other ranges. Bitrate steps, the additional factor and independent complexity boundaries are rechecked against rounded placement room, connections and the cap. These checks do not establish output count."}
 					</p>
 				) : null}
 				<p>
 					{advice.proof === "model-count"
 						? ja
-							? "本数条件をこの計算モデルで確認しています。実際の出力本数・解像度・画質の確認には素材解析が必要です。"
+							? "本数条件をこの計算モデルで確認しています。"
 							: "Count conditions are checked in this model. Actual output count, resolutions and quality still require content analysis."
 						: ja
-							? "変更後の設定を再計算した案です。自動生成を含む実際の本数や画質は、この計算では確定しません。"
+							? "変更後の設定を再計算した案です。"
 							: "The edited settings are recalculated. This check does not establish the actual generated count or quality."}
 				</p>
 			</details>

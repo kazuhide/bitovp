@@ -279,7 +279,7 @@ export function PerTitleRecommendation({
 			<details className="space-y-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
 				<summary className="cursor-pointer">{copy.apiParameters}</summary>
 				<p>{copy.modeGuidance[goal.strategy]}</p>
-				<p>{copy.countScope}</p>
+				{locale === "en" ? <p>{copy.countScope}</p> : null}
 				<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 pt-2">
 					<dt>{copy.minimumRatio}</dt>
 					<dd className="text-right tabular-nums text-zinc-100">

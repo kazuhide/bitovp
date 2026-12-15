@@ -531,7 +531,7 @@ export function DrmRowEditor({
 						help={
 							progressiveTsAes?.emptyPath === ""
 								? locale === "ja"
-									? "出力フォルダからの相対パス。空欄の場合は出力フォルダに保存します。"
+									? "出力フォルダーからの相対パス。空欄の場合は出力フォルダーに保存します。"
 									: "Relative to the output folder. Leave blank to write there."
 								: t("wizard.relativeToBaseEmptyTheMuxingS")
 						}

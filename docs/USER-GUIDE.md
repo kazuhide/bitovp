@@ -19,6 +19,7 @@ or [Japanese](https://kazuhide.github.io/bitovp/ja/guide/). Editable sources:
 | Install and sign in | [Installation](./user-guide/INSTALLATION.md) | `/setup`, `/login` |
 | Connect accounts and storage | [Getting started](./user-guide/GETTING-STARTED.md) | `/settings`, `/storage` |
 | Encode a file | [VOD](./user-guide/VOD.md) | `/vod/new`, `/vod/jobs` |
+| Review a Per-Title ladder (Japanese) | [Per-Title シミュレーターの計算と設定](./user-guide/PER-TITLE-SIMULATOR.ja.md) | `/vod/new` |
 | Broadcast and monitor a live stream | [Live](./user-guide/LIVE.md) | `/live/new`, `/live`, `/live/feeders` |
 | Configure HLS and DASH playback descriptions | [Manifest options](./user-guide/MANIFESTS.md) | VOD and Live manifest settings |
 | Review usage and video quality | [Quality and monitoring](./user-guide/QUALITY-AND-MONITORING.md) | `/`, `/qc` |

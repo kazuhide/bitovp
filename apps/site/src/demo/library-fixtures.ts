@@ -10,6 +10,7 @@ const samples = [
 	{
 		title: "Big Buck Bunny",
 		description: "A meadow, an unexpected encounter and a comic pursuit.",
+		analysisJa: "草原でウサギが目を覚ますと、森の動物たちが現れる。",
 		tags: ["animation", "bunny", "meadow"],
 		scenes: [
 			[
@@ -35,6 +36,7 @@ const samples = [
 	{
 		title: "Harbor at Sunrise",
 		description: "A fictional harbor documentary with timed scene notes.",
+		analysisJa: "夜明け前の港に漁船が戻り、朝市が始まる。",
 		tags: ["documentary", "harbor", "sunrise"],
 		scenes: [
 			[
@@ -61,6 +63,8 @@ const samples = [
 		title: "Studio Interview",
 		description:
 			"A fictional interview for experimenting with rough cuts and captions.",
+		analysisJa:
+			"ゲストが短編映像の編集について語り、司会者が次の作品を尋ねる。",
 		tags: ["interview", "studio", "captions"],
 		scenes: [
 			[
@@ -102,7 +106,7 @@ function demoAnalysis(
 		duration,
 		title: sample.title,
 		description: japanese
-			? "デモ用に作成したシーン解析のサンプルです。"
+			? sample.analysisJa
 			: "Scene analysis prepared for the demo.",
 		keywords: sample.tags,
 		scenes: sample.scenes.map(([name, summary, jaName, jaSummary], index) => {

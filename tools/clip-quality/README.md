@@ -153,4 +153,4 @@ operatorの中断時も、作成したchild process/sessionだけをcleanupし�
 
 技術的成功（decode、frame/clock、hash）、意味的品質（重要場面・物体の保持）、操作性、速度/メモリは別に評価する。LLM自身の引用整合や自己採点、tracker自身のbox包含率を、独立した人手正解と呼ばない。
 
-人手annotationはprivate別layerに、annotator、確認日時、source/excerpt SHA、clock、対象ID、bbox/区間、注釈方法、未確定箇所を持たせる。実際の反復発話や映像の飛びを消すための正解にはしない。未注釈のcaseへ自動的に合格値を付けない。生成した編集案は通常のpreviewで確認してから、明示したEXPORTで評価する。
+人手annotationはprivate別layerに、annotator、確認日時、source/excerpt SHA、clock、対象ID、bbox/区間、注釈方法、判断を保留した箇所を持たせる。実際の反復発話や映像の飛びを消すための正解にはしない。未注釈のcaseへ自動的に合格値を付けない。生成した編集案は通常のpreviewで確認してから、明示したEXPORTで評価する。

@@ -325,8 +325,8 @@ describe("ApiCoverageClient current source census", () => {
 		expect(
 			within(details).getAllByText("試験時のアプリのリビジョン"),
 		).toHaveLength(2);
-		expect(within(details).getByText("指定エンコーダ")).toBeVisible();
-		expect(within(details).getByText("実行時エンコーダ")).toBeVisible();
+		expect(within(details).getByText("指定エンコーダー")).toBeVisible();
+		expect(within(details).getByText("実行時エンコーダー")).toBeVisible();
 		expect(screen.getByRole("option", { name: "実機試験あり" })).toHaveValue(
 			"recorded",
 		);

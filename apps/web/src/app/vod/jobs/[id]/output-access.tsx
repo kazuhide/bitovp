@@ -43,7 +43,7 @@ export function OutputAccess({ id }: { id: string }) {
 					)
 				) : checks.isError || !checks.data ? (
 					ja ? (
-						"未確認。接続先と ACL 読み取り権限を確認してください。"
+						"ACL を読み取れませんでした。接続先と読み取り権限を確認してください。"
 					) : (
 						"Unverified. Check the connection and permission to read object ACLs."
 					)
@@ -75,13 +75,13 @@ export function OutputAccess({ id }: { id: string }) {
 								)}
 								{row.unknown > 0 && (
 									<span className="text-amber-300">
-										{ja ? "未確認" : "Unverified"} {row.unknown}
+										{ja ? "読取不可" : "Unverified"} {row.unknown}
 									</span>
 								)}
 								{!row.files && (
 									<span>
 										{ja
-											? "固定名ファイルなし・未確認"
+											? "対象ファイルなし"
 											: "No fixed file names · unverified"}
 									</span>
 								)}

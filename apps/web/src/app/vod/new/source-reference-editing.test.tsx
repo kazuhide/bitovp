@@ -251,7 +251,7 @@ describe("source resource editing", () => {
 		);
 		mount(planToWizardState(plan), false, locale);
 		const input = screen.getByLabelText(
-			locale === "ja" ? "エンコーダバージョン" : "Encoder version",
+			locale === "ja" ? "エンコーダーバージョン" : "Encoder version",
 		);
 		expect(input).toHaveValue("2.287.0");
 		expect(input).toHaveAttribute(

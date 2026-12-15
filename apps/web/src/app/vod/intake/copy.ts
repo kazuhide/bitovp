@@ -203,8 +203,8 @@ const ja: typeof en = {
 		PRIVATE: "非公開 ACL を指定済み",
 		DEFAULT_PRIVATE: "作業指示の取込時に非公開 ACL を適用",
 		PUBLIC_READ: "公開指定あり・投入不可",
-		EXTERNAL: "保存先でアクセス管理・未確認",
-		UNRESOLVED: "非公開 ACL 未確定・投入不可",
+		EXTERNAL: "保存先側でアクセス管理",
+		UNRESOLVED: "非公開設定を確認できないため投入不可",
 	},
 	policyInactive:
 		"リージョン制限なし。実ファイルの ACL は完了後にジョブで確認できます。",
@@ -266,7 +266,7 @@ const ja: typeof en = {
 		SUPPLEMENT_SOURCE_UNSUPPORTED:
 			"別ファイルの字幕を参照する補助設定のないテンプレートを選択してください。",
 		QC_MIRROR_PATH_UNSUPPORTED:
-			"テンプレートの QC ミラーに有効な相対フォルダを設定してください。",
+			"テンプレートの QC ミラーに有効な相対フォルダーを設定してください。",
 		AISA_TEMPLATE_REQUIRED: "AISA を設定済みのテンプレートを指定してください。",
 		SOURCE_MAPPING_REQUIRED:
 			"テンプレートの各入力箇所にファイルを割り当ててください。",

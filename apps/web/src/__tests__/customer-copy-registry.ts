@@ -1,14 +1,15 @@
 import type { Messages } from "@/lib/i18n";
 
 /**
- * the customer-surface copy gate's ONE pattern registry
-
+ * Shared customer copy rules.
  *
- * Two arms read it, and both must use THIS list rather than a copy:
+ * The catalogue, source, and render checks share this list:
  *
  * - the catalogue arm scans every customer-facing value of BOTH catalogues
  * (`customer-copy-gate.test.tsx`), with the explicit per-key allowlist
  * below and nothing wider;
+ * - the source check covers Japanese terms in direct copy, including TSX
+ *   branches and separate TS dictionaries that may not be mounted in tests;
  * - the render arm scans the DOM of the customer screens in JA and EN
  * across their loading / empty / error / pending / unsupported / deleted
  * states, because a literal that never entered the catalogue is invisible
@@ -34,6 +35,22 @@ export const FORBIDDEN_CUSTOMER_TERMS: readonly ForbiddenTerm[] = [
 		id: "unconfirmed-ja",
 		pattern: /未確認/,
 		why: "name the missing evidence or the operation in progress",
+	},
+	{
+		id: "unobserved-ja",
+		pattern: /未観測/,
+		why: "distinguish an output in progress from a missing reading",
+	},
+	{
+		id: "unresolved-ja",
+		pattern: /未確定|未検証/,
+		why: "describe the relevant limit, check, or next action",
+	},
+	{
+		id: "spelling-ja",
+		pattern:
+			/擬似ライブ|フォルダ(?!ー)|ブラウザ(?!ー)|エンコーダ(?!ー)|コンテナー|フィルタ(?!ー|リング)|パラメータ(?!ー)|プレーヤー|プロバイダ(?!ー)/,
+		why: "use the same Japanese terminology in controls and help text",
 	},
 	{
 		id: "status-number",
@@ -118,7 +135,7 @@ export const FORBIDDEN_CUSTOMER_TERMS: readonly ForbiddenTerm[] = [
 	{
 		id: "endpoint-implementation",
 		pattern:
-			/implementation state per endpoint|エンドポイント\/パラメータ単位の実装状況/i,
+			/implementation state per endpoint|エンドポイント\/パラメーター?単位の実装状況/i,
 		why: "implementation census vocabulary",
 	},
 	{

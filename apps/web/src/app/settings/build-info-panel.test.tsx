@@ -91,8 +91,31 @@ it("separates the current deployment, an unavailable check and a weekly rebuild 
 		fireEvent.click(screen.getByRole("button", { name: /公開 GitHub/ }));
 		expect(await screen.findByText("失敗")).toBeVisible();
 		expect(screen.getByText("成功")).toBeVisible();
-		expect(screen.getByText("未確認")).toBeVisible();
+		expect(screen.getByText("取得不可")).toBeVisible();
 		expect(screen.getByText(/別コミット/)).toBeVisible();
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+it("only labels an empty workflow history as having no runs", async () => {
+	const fetch = vi
+		.spyOn(globalThis, "fetch")
+		.mockResolvedValueOnce(Response.json({ workflow_runs: [] }))
+		.mockResolvedValueOnce(
+			Response.json({ workflow_runs: [] }, { status: 403 }),
+		)
+		.mockResolvedValueOnce(Response.json({}));
+	try {
+		renderLocalized(
+			<BuildInfoPanel version="1" commit={"a".repeat(40)} />,
+			"ja",
+		);
+		fireEvent.click(screen.getByRole("button", { name: /公開 GitHub/ }));
+		expect(
+			await screen.findByRole("link", { name: "履歴なし" }),
+		).toHaveAttribute("href", expect.stringContaining("workflows/ci.yml"));
+		expect(screen.getAllByRole("link", { name: "取得不可" })).toHaveLength(2);
 	} finally {
 		fetch.mockRestore();
 	}

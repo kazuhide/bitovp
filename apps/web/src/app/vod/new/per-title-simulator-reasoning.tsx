@@ -4,6 +4,7 @@ import type { PerTitleGoal, PerTitleProposal } from "@bitovp/core";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
+import { perTitleSimulationFallback } from "./per-title-simulator-copy";
 import {
 	type PerTitleSuggestion,
 	perTitleSuggestions,
@@ -96,7 +97,7 @@ const texts = {
 			"必須の解像度とビットレート範囲を維持し、本数や配置の条件を満たすために必要な設定を変更します。",
 		methods: {
 			"joint-constraints":
-				"各段の範囲・複雑度境界・追加レンディションのルールを組み合わせ、指定した入力範囲と行順で確認しています。数値と条件は「パラメータの導出」で確認できます。",
+				"各段の範囲・複雑度境界・追加レンディションのルールを組み合わせ、指定した入力範囲と行順で確認しています。数値と条件は「パラメーターの導出」で確認できます。",
 			"preserved-existing":
 				"元のビットレート間隔で確認対象の条件を満たすため、その値を維持します。全体の上限を上げても、各段のビットレート範囲は比例して変更しません。",
 			"geometric-count":
@@ -120,9 +121,9 @@ const texts = {
 		checkedOrder: "確認した並びで配置できる間隔の上限",
 		witness: "整数ビットレートの配置例 (kbps)",
 		witnessHint:
-			"モデルではbit/s単位の整数を配置し、ここではkbpsで表示しています。許容範囲内に値を置けることを示す計算例で、エンコーダの出力を予測したものではありません。",
+			"許容範囲内に 1 bps 単位で配置した値を kbps で表示しています。",
 		unrestricted: "制限なし",
-		undetermined: "未確定",
+		undetermined: perTitleSimulationFallback.ja.unknown,
 		exact: (count: number) => `${count}本ちょうど`,
 		atMost: (count: number) => `${count}本以下`,
 		definitions:
@@ -139,8 +140,7 @@ const texts = {
 			"並び順の探索には上限があります。すべての並びについて最良の間隔であることを証明するものではありません。",
 		unknown:
 			"このモデルでは、本数の要件を満たすことを確認できていません。下の変更案と条件を確認してください。",
-		limit:
-			"生成される解像度、画質、実際の本数の判断には素材解析が必要です。計算例だけで画質の最適値は求められません。",
+		limit: null,
 		suggestions: "先に見直す設定",
 		otherSuggestions: "ほかの変更案",
 		ranking:
@@ -167,7 +167,7 @@ const texts = {
 		maximum: "全体の最大ビットレート (kbps)",
 		count: "希望する本数",
 		range: "上限値でのモデル上の本数",
-		source: "パラメータの定義",
+		source: "パラメーターの定義",
 		constraints: "ビットレート条件の組み合わせ",
 	},
 };
@@ -431,7 +431,9 @@ export function PerTitleReasoning({
 						</details>
 					</>
 				) : null}
-				<p className="text-xs text-zinc-400">{copy.limit}</p>
+				{copy.limit ? (
+					<p className="text-xs text-zinc-400">{copy.limit}</p>
+				) : null}
 				<div className="flex flex-wrap gap-3 text-xs text-emerald-400">
 					<a
 						href="https://developer.bitmovin.com/encoding/docs/per-title-configuration-options"

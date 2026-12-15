@@ -3,6 +3,7 @@
 import type { PerTitleProposal } from "@bitovp/core";
 import { useId } from "react";
 import { useT } from "@/lib/i18n/context";
+import { perTitleSimulationFallback } from "./per-title-simulator-copy";
 import { perTitleStreamLabel } from "./per-title-stream-mode";
 
 const copy = {
@@ -27,14 +28,13 @@ const copy = {
 		title: "許容ビットレート範囲",
 		data: "許容ビットレート範囲（データ）",
 		axis: "kbps（対数目盛）",
-		description:
-			"設定した許容範囲で、エンコード結果ではありません。Streamテンプレート数は出力本数を保証しません。",
+		description: "各 Stream テンプレートの許容ビットレート範囲です。",
 		height: "高さ (px)",
 		range: "範囲 (kbps)",
 		mode: "Streamモード",
 		unspecified: "未指定",
 		globalRange: (range: string) => `未指定（全体の制約 ${range}）`,
-		analysis: "未指定（素材解析で決定）",
+		analysis: `未指定（${perTitleSimulationFallback.ja.media}）`,
 		candidates: (count: number) => `Streamテンプレート: ${count}`,
 		empty: "Streamテンプレートがありません",
 		invalid: "範囲を表示できません",

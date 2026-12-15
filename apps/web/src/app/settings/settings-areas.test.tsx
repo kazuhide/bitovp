@@ -206,7 +206,7 @@ describe("SettingsAreas — audience sections (row #278)", () => {
 			screen.getByRole("link", { name: /API カバレッジ/ }),
 		).toHaveAttribute("href", COVERAGE_HREF);
 		expect(
-			screen.queryByText(/最新ソース集計.*過去のパラメータ調査は別欄/),
+			screen.queryByText(/最新ソース集計.*過去のパラメーター調査は別欄/),
 		).not.toBeInTheDocument();
 	});
 });

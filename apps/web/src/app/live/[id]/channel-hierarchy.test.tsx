@@ -1360,12 +1360,12 @@ describe("the reorganised page renders in both catalogues", () => {
 	const JA = [
 		"チャンネルの状態",
 		"番組・スケジュール",
-		"入力・擬似ライブ",
+		"入力・疑似ライブ",
 		"出力・配信",
 		"診断・履歴",
 		"取り消せない操作",
 		"次の予定",
-		"エンコーダ稼働",
+		"エンコーダー稼働",
 		"スレートの予約",
 		"差し込みコンテンツの緊急停止",
 		"アラートルールと解決済み履歴",
@@ -1378,7 +1378,7 @@ describe("the reorganised page renders in both catalogues", () => {
 		"入力の詳細",
 		"入力エンドポイント",
 		"出力モニタリング",
-		"ファイル入力（擬似ライブ）",
+		"ファイル入力（疑似ライブ）",
 		"スケジュールアクション",
 	];
 
@@ -1403,7 +1403,7 @@ describe("the reorganised page renders in both catalogues", () => {
 		// the title-level help is ON THE PAGE, named for
 		// its title in the locale's own frame, with the §8.5 body as the
 		// trigger's accessible description (a short help) or behind it (a long
-		// one, `role=note` on click). Output monitoring's help is long.
+		// one, `role=note` on click). Japanese now fits in a tooltip.
 		const trigger = screen.getByRole("button", {
 			name:
 				locale === "ja"
@@ -1411,11 +1411,14 @@ describe("the reorganised page renders in both catalogues", () => {
 					: "Output monitoring — more information",
 		});
 		await userEvent.click(trigger);
-		expect(screen.getByRole("note")).toHaveTextContent(
-			locale === "ja"
-				? "出力先の HLS メディアプレイリスト"
-				: "HLS media playlists",
-		);
+		if (locale === "ja") {
+			const help =
+				"HLS プレイリストのセグメント更新、ENDLIST、ライブエッジの遅延を表示します。";
+			expect(trigger).toHaveAccessibleDescription(help);
+			expect(screen.getByRole("tooltip", { name: help })).toBeVisible();
+		} else {
+			expect(screen.getByRole("note")).toHaveTextContent("HLS media playlists");
+		}
 		fireEvent.keyDown(document, { key: "Escape" });
 		expect(trigger).toHaveFocus();
 	});

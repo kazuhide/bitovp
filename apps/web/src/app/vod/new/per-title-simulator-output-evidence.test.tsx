@@ -93,15 +93,16 @@ const copy = {
 	ja: {
 		group: "PER_TITLE_TEMPLATE",
 		assumed: "仮定の範囲 100–2,000",
-		groupHint: "本数と解像度は素材解析で決まります。",
+		groupHint: "自動生成する段はまとめて表示します。",
 		effective: "有効範囲 400–600",
 		configured: "設定範囲 200–1,200",
 		point: "計算点 400",
 		floor: "複雑度の計算値 150 → 200 kbps（固定段の下限を適用）。",
-		unknownFloor: "固定段の下限が未確定のため、複雑度に応じた値は未確定です。",
+		unknownFloor:
+			"固定段の下限を算出できないため、複雑度に応じた値を表示できません。",
 		aspect:
 			"高さのみを指定したテンプレートは、共通のアスペクト比を仮定しています。",
-		unresolved: "追加出力は未確定",
+		unresolved: "追加出力 —",
 	},
 };
 

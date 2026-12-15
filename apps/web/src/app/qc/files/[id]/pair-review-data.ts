@@ -1,4 +1,5 @@
 import {
+	fileQcVideoTimelineSchema,
 	standardFileQcProfileSchema,
 	standardFileQcStageChecks,
 } from "@bitovp/core";
@@ -99,16 +100,44 @@ const counts = z.object({
 		.object({ intervals: z.literal(0), intervalEdges: z.literal(0) })
 		.catchall(z.literal(0)),
 });
+const index = z.int().nonnegative();
 const video = z.object({
 	video: z
-		.array(z.object({ black: z.array(interval), freeze: z.array(interval) }))
+		.array(
+			z.object({
+				stream: index,
+				black: z.array(interval),
+				freeze: z.array(interval),
+				openFreezeAtMs: z.null(),
+				activeArea: z.object({
+					version: z.literal(1),
+					observations: z.int().positive(),
+				}),
+			}),
+		)
+		.length(1),
+});
+const videoProbe = z.object({
+	video: z.array(z.object({ index, attachedPicture: z.boolean() })),
+});
+const audioProbe = z.object({
+	audio: z
+		.array(
+			z.object({
+				index,
+				skipAudioAnalysis: z.literal(false),
+				isDolbyE: z.literal(false).nullable(),
+			}),
+		)
 		.min(1),
 });
 const audio = z.object({
 	audio: z
 		.array(
 			z.object({
-				track: z.object({ isDolbyE: z.literal(false) }),
+				track: z.object({ stream: index, isDolbyE: z.literal(false) }),
+				observedEndMs: z.int().positive(),
+				openSilenceAtMs: z.null(),
 				silence: z.array(interval),
 			}),
 		)
@@ -126,16 +155,35 @@ export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
 			? "FULL"
 			: standardFileQcStageChecks(standard, job.direction).signalScan;
 	const summary = job.signalSummary;
-	const videos = video.safeParse(summary).data?.video;
-	const tracks = audio.safeParse(summary).data?.audio;
+	// Empty arrays are also emitted for a track whose presentation could not
+	// be measured. Require the actual stream inventory and measurement receipts.
+	const picture = videoProbe
+		.safeParse(job.structuralProbe)
+		.data?.video.filter((v) => !v.attachedPicture);
+	const measured = video.safeParse(summary).data?.video[0];
+	const recorded =
+		picture?.length === 1 && measured?.stream === picture[0]?.index
+			? measured
+			: undefined;
+	const sources = audioProbe.safeParse(job.structuralProbe).data?.audio;
+	const signals = audio.safeParse(summary).data?.audio;
+	const indices = new Set(sources?.map((x) => x.index));
+	const tracks =
+		signals &&
+		sources &&
+		indices.size === sources.length &&
+		signals.length === sources.length &&
+		signals.every((s) => indices.delete(s.track.stream))
+			? signals
+			: undefined;
 	const normal = counts.safeParse(summary).success;
 	const value = (amount?: number): Check => {
 		if (scan !== "FULL" && !amount) return "excluded";
 		return normal && amount !== undefined ? amount : null;
 	};
 	return [
-		value(videos?.reduce((n, v) => n + v.black.length, 0)),
-		value(videos?.reduce((n, v) => n + v.freeze.length, 0)),
+		value(recorded?.black.length),
+		value(recorded?.freeze.length),
 		value(tracks?.reduce((n, a) => n + a.silence.length, 0)),
 	];
 }
@@ -151,6 +199,7 @@ export function videoObservations(job: FileQcDetail) {
 
 const localVideo = z.object({
 	container: z.object({ startMs: z.int().nullish() }),
+	observedVideoTimeline: z.unknown(),
 	video: z
 		.array(
 			z.object({
@@ -168,8 +217,25 @@ export function localTrack(job: FileQcDetail, durationMs: number | null) {
 	const media = localVideo.safeParse(job.structuralProbe).data;
 	const video = media?.video[0];
 	if (!media || !video || !durationMs) return null;
+	// An MKV may only declare container duration, including a longer audio tail.
+	// The span through the last observed video timestamp is a conservative
+	// playback bound. Never guess the unmeasured length of the final frame.
+	let end = video.durationMs;
+	if (end == null) {
+		const clock = fileQcVideoTimelineSchema.safeParse(
+			media.observedVideoTimeline,
+		).data;
+		if (!clock || clock.streamIndex !== video.index) return null;
+		const span =
+			((BigInt(clock.lastPts) - BigInt(clock.firstPts)) *
+				BigInt(clock.timeBase.num) *
+				1000n) /
+			BigInt(clock.timeBase.den);
+		if (span <= 0n || span > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+		end = Number(span);
+	}
 	return {
-		endMs: Math.min(durationMs, video.durationMs ?? durationMs),
+		endMs: Math.min(durationMs, end),
 		index:
 			media.container.startMs === 0 && video.startMs === 0 ? video.index : null,
 	};

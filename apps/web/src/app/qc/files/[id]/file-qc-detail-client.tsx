@@ -257,6 +257,7 @@ function FindingReview({
 			if (item?.id === finding.id && item.reviewedAt) onSaved(item);
 			return Promise.all([
 				queryClient.invalidateQueries({ queryKey: detailKey(id) }),
+				queryClient.invalidateQueries({ queryKey: ["file-qc-jobs"] }),
 				queryClient.invalidateQueries({
 					queryKey: ["file-qc-intentional-reference", id],
 				}),

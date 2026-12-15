@@ -453,7 +453,10 @@ it("requires a reason to confirm an intentional intake interval in Japanese", as
 		};
 	});
 	const user = userEvent.setup();
-	renderWithQuery(<FileQcDetailClient id={id} />, "ja");
+	const { client } = renderWithQuery(<FileQcDetailClient id={id} />, "ja");
+	const queues = [["file-qc-jobs"], ["file-qc-jobs", { ops: "qc" }]];
+	for (const key of queues)
+		client.setQueryData(key, { pages: [], pageParams: [] });
 	expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
 	await user.selectOptions(
 		await screen.findByLabelText("確認状況"),
@@ -486,6 +489,8 @@ it("requires a reason to confirm an intentional intake interval in Japanese", as
 	expect(
 		await screen.findByText("意図どおり", { exact: true }),
 	).toBeInTheDocument();
+	for (const key of queues)
+		expect(client.getQueryState(key)?.isInvalidated).toBe(true);
 	expect(
 		screen.getByRole("link", {
 			name: "ストレージから出力ファイルのコピーを選択",

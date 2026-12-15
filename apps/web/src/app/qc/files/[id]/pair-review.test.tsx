@@ -2,7 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderWithQuery } from "@/test/render";
-import type { FileQcDetail } from "../file-qc-shared";
+import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import { localTrack } from "./pair-review-data";
 import { ReviewStudio } from "./review-studio";
 
@@ -55,7 +55,13 @@ function report(input: boolean, orgId = org) {
 			decodeErrors: { count: 0 },
 			truncated: { intervals: 0, intervalEdges: 0 },
 			video: [
-				{ black: input ? [{ startMs: 0, endMs: 3625 }] : [], freeze: [] },
+				{
+					stream: 0,
+					black: input ? [{ startMs: 0, endMs: 3625 }] : [],
+					freeze: [],
+					openFreezeAtMs: null,
+					activeArea: { version: 1, observations: 21312 },
+				},
 			],
 			audio: [],
 		},
@@ -131,6 +137,38 @@ it("rejects a mismatched organization before showing the report and respects vie
 	expect(await screen.findByText("source.mkv")).toBeVisible();
 	expect(screen.queryByText("Compare local video files")).toBeNull();
 });
+it("updates the comparison with output findings loaded after the first page", async () => {
+	const job = { ...report(false), nextFindingCursor: inputId };
+	const warning = {
+		id: org,
+		streamIndex: null,
+		category: "VIDEO_TECH",
+		severity: "WARN",
+		ruleId: "OUTPUT_TIMELINE_COMPARISON_UNAVAILABLE",
+		reviewStatus: "OPEN",
+		startSec: null,
+		endSec: null,
+	} as FileQcFindingItem;
+	fetchReport.mockResolvedValue(report(true));
+	const studio = (findings: FileQcFindingItem[]) => (
+		<ReviewStudio
+			job={job}
+			findings={findings}
+			organizationId={org}
+			canPreview={false}
+			failedSaves={[]}
+			more={!findings.length ? <button type="button">more</button> : null}
+			renderDetail={() => null}
+		/>
+	);
+	const { rerender } = renderWithQuery(studio([]), "ja");
+	await userEvent.setup().click(screen.getByText("入力と出力を比較"));
+	await screen.findByText("source.mkv");
+	expect(screen.queryByText(/枚数が同じでも/)).toBeNull();
+	rerender(studio([warning]));
+	expect(await screen.findByText(/枚数が同じでも/)).toBeVisible();
+});
+
 it("cancels in-flight work when closed", async () => {
 	fetchReport.mockImplementation(() => new Promise(() => {}));
 	const user = show();
@@ -186,7 +224,39 @@ it("bounds playback by the video duration and maps marks only for one zero-origi
 			},
 			100,
 		),
-	).toEqual({ index: null, endMs: 100 });
+	).toBeNull();
+	const mkv = {
+		container: { startMs: 0 },
+		video: [track],
+		observedVideoTimeline: {
+			clock: "FILTER_PRESENTATION",
+			streamIndex: 2,
+			timeBase: { num: 1, den: 1000 },
+			frameCount: 21312,
+			firstPts: 20,
+			lastPts: 887978,
+			cadenceTicks: null,
+		},
+	};
+	expect(localTrack({ ...job, structuralProbe: mkv }, 888032)).toEqual({
+		index: null,
+		endMs: 887958,
+	});
+	expect(
+		localTrack(
+			{ ...job, structuralProbe: { ...mkv, video: [{ ...track, index: 1 }] } },
+			888032,
+		),
+	).toBeNull();
+	expect(
+		localTrack(
+			{
+				...job,
+				structuralProbe: { ...mkv, video: [{ ...track, durationMs: 80 }] },
+			},
+			100,
+		),
+	).toEqual({ index: null, endMs: 80 });
 	expect(
 		localTrack(
 			{

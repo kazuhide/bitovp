@@ -80,6 +80,6 @@ it("shows each file’s detection count and leading review without fabricating a
 	const second = screen.getByText("b.mp4").closest("li");
 	expect(second).toHaveTextContent("duration");
 	expect(second).toHaveTextContent("未測定");
-	expect(second).toHaveTextContent("未確認");
+	expect(second).toHaveTextContent("確認待ち");
 	expect(second).not.toHaveTextContent("00:00:00.000");
 });

@@ -261,7 +261,11 @@ export function ReviewStudio({
 			{inputId && organizationId && scope ? (
 				<PairReview
 					key={JSON.stringify([scope, inputId])}
-					job={job}
+					job={{
+						...job,
+						findings,
+						nextFindingCursor: more ? job.nextFindingCursor : undefined,
+					}}
 					inputId={inputId}
 					org={organizationId}
 					canPreview={canPreview}

@@ -174,6 +174,11 @@ function PairedResults({
 				</tbody>
 			</table>
 			<div className="space-y-2 border-zinc-800 border-t p-3 text-xs text-zinc-300">
+				{output.nextFindingCursor ? (
+					<p>
+						{t("fileQc.videoCompare.outputShort")} · {studio.more}
+					</p>
+				) : null}
 				{[a, b].some((s) => s.counts.includes("excluded")) ? (
 					<p>{copy.profile}</p>
 				) : null}

@@ -67,19 +67,37 @@ const input = {
 	direction: "INTAKE",
 	status: "FINISHED",
 	profileSnapshot: { rules: { standardProfile: "STANDARD_FULL_GUARD" } },
+	structuralProbe: { video: [{ index: 0, attachedPicture: false }] },
 	signalSummary: {
 		completed: true,
 		progress: { ended: true },
 		processErrors: { count: 0 },
 		decodeErrors: { count: 0 },
 		truncated: { intervals: 0, intervalEdges: 0 },
-		video: [{ black: [{ startMs: 0, endMs: 3625 }], freeze: [] }],
+		video: [
+			{
+				stream: 0,
+				black: [{ startMs: 0, endMs: 3625 }],
+				freeze: [],
+				openFreezeAtMs: null,
+				activeArea: { version: 1, observations: 21312 },
+			},
+		],
 		audio: [],
 	},
 } as unknown as FileQcDetail;
 
 it("distinguishes omitted filters, missing or truncated evidence, and zero measured intervals", () => {
 	expect(intervalCounts(input)).toEqual([1, 0, null]);
+	expect(
+		intervalCounts({
+			...input,
+			signalSummary: {
+				...(input.signalSummary as object),
+				video: [{ stream: 0, black: [], freeze: [], openFreezeAtMs: null }],
+			},
+		}),
+	).toEqual([null, null, null]);
 	expect(
 		intervalCounts({
 			...input,
@@ -116,6 +134,37 @@ it("distinguishes omitted filters, missing or truncated evidence, and zero measu
 			}),
 		).toEqual([null, null, null]);
 });
+it("requires measured audio covering the probe before claiming no silence", () => {
+	const measured = {
+		track: { stream: 2, isDolbyE: false },
+		silence: [],
+		observedEndMs: 4000,
+		openSilenceAtMs: null,
+	};
+	const probe = { index: 2, skipAudioAnalysis: false, isDolbyE: false };
+	const count = (audio: unknown[], observations: unknown[]) =>
+		intervalCounts({
+			...input,
+			structuralProbe: { audio },
+			signalSummary: {
+				...(input.signalSummary as object),
+				audio: observations,
+			},
+		} as FileQcDetail)[2];
+	expect(count([probe], [measured])).toBe(0);
+	expect(
+		count([probe], [{ ...measured, silence: [{ startMs: 0, endMs: 2000 }] }]),
+	).toBe(1);
+	expect(
+		count([{ ...probe, isDolbyE: null, skipAudioAnalysis: true }], [measured]),
+	).toBeNull();
+	expect(count([{ index: 2 }], [measured])).toBeNull();
+	expect(count([probe, { ...probe, index: 3 }], [measured])).toBeNull();
+	expect(count([{ ...probe, index: 1 }], [measured])).toBeNull();
+	expect(count([probe], [{ ...measured, observedEndMs: null }])).toBeNull();
+	expect(count([probe], [{ ...measured, openSilenceAtMs: 100 }])).toBeNull();
+});
+
 it("requires the retained reference, scope and a finished full report", () => {
 	expect(matchReport(input, org, inputId, "INTAKE")).toBe(true);
 	for (const change of [

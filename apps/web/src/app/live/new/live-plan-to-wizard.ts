@@ -1,5 +1,6 @@
 import type { LiveChannelPlan } from "@bitovp/core";
 import {
+	checkRetiredEncodingOptions,
 	diffPlans,
 	dolbyDigitalMetadata,
 	type HeAacCodec,
@@ -901,6 +902,19 @@ export function tryImportLiveChannelIntoWizard(
 		// The form uses the rendition key for both row identity and references.
 		// Preserve ambiguous imports in the JSON editor so they can be repaired.
 		return { ok: false, reasonKey: "uiX.couldNotDuplicateInvalidPlan" };
+	}
+	// Legacy audio cannot be represented by the ladder. Keep the entire source
+	// in the JSON editor instead of reporting every downstream diff as a loss.
+	const retired = checkRetiredEncodingOptions(parsed.data);
+	if (retired.some((issue) => issue.code === "PLAN_RETIRED_AUDIO_CODEC")) {
+		return {
+			ok: false,
+			reasonKey: "uiX.couldNotDuplicateUnrepresentedOptions",
+			detailKey: "live.retiredAudioEdit",
+			fields: retired
+				.map((issue) => issue.path)
+				.filter((path): path is string => !!path),
+		};
 	}
 	let state: LiveWizardState;
 	let rebuilt: Plan;

@@ -300,6 +300,70 @@ describe("account-gated HEVCv2 ladder", () => {
 	});
 });
 
+it("keeps incompatible H265 flags visible until explicitly cleared after switching to HEVCv2", () => {
+	let current = stateWith([
+		{
+			codec: "H265",
+			height: 720,
+			bitrate: 1_000_000,
+			h265: { rate: 25, accessUnitDelimiter: true, bPyramid: false },
+		},
+	]);
+	function Harness() {
+		const [state, setState] = useState(current);
+		current = state;
+		return (
+			<LadderSection
+				state={state}
+				credentials={[]}
+				hevcV2Available
+				onPatch={(patch) => setState((prev) => ({ ...prev, ...patch }))}
+			/>
+		);
+	}
+	render(<Harness />);
+	const [codec] = selectsNamed("Codec");
+	if (!codec) throw new Error("Missing video codec control");
+	fireEvent.change(codec, { target: { value: "H265V2" } });
+	expect(current.videos[0]?.h265).toEqual({
+		rate: 25,
+		accessUnitDelimiter: true,
+		bPyramid: false,
+	});
+	expect(screen.getByText(/HEVCv2 cannot use/)).toBeVisible();
+	fireEvent.change(codec, { target: { value: "H265" } });
+	expect(screen.queryByText(/HEVCv2 cannot use/)).toBeNull();
+	expect(current.videos[0]?.h265).toEqual({
+		rate: 25,
+		accessUnitDelimiter: true,
+		bPyramid: false,
+	});
+	fireEvent.change(codec, { target: { value: "H265V2" } });
+	fireEvent.click(
+		screen.getByRole("button", { name: "Clear AUD and B-pyramid settings" }),
+	);
+	expect(current.videos[0]?.h265).toEqual({ rate: 25 });
+	expect(screen.queryByText(/HEVCv2 cannot use/)).toBeNull();
+});
+
+it("keeps AV1 target bitrate optional outside Per-Title mode", () => {
+	render(
+		<LadderSection
+			state={stateWith([
+				{
+					codec: "AV1",
+					height: 720,
+					bitrate: null,
+					encodingMode: "SINGLE_PASS",
+				},
+			])}
+			credentials={[]}
+			onPatch={vi.fn()}
+		/>,
+	);
+	expect(screen.getByText(/To set a target bitrate for AV1/)).toBeVisible();
+});
+
 it("switching Per-Title H265 to HEVCv2 preserves stream mode and fixed bitrate bounds", () => {
 	const onPatch = vi.fn();
 	const startOptions = { perTitle: { h265: { autoRepresentations: true } } };

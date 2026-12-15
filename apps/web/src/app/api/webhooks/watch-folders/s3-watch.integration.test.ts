@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { FEATURE_FLAGS_KEY } from "@bitovp/core";
+import { samplePresetPlan } from "@bitovp/core/presets";
 import {
 	type AppPrismaClient,
 	autoTriggerKey,
@@ -837,9 +838,6 @@ describe.runIf(appUrl && adminUrl)(
 				await tenant.appSetting.create({
 					data: { key: FEATURE_FLAGS_KEY, value: { qcVmaf: true } },
 				});
-				const preset = await tenant.preset.create({
-					data: { kind: "FULL_PLAN", name: "paused", body: {} },
-				});
 				const job = await tenant.encodingJob.create({
 					data: {
 						name: "Already encoded",
@@ -849,6 +847,7 @@ describe.runIf(appUrl && adminUrl)(
 						createdBy: null,
 					},
 				});
+				let restorePreset: (() => Promise<unknown>) | undefined;
 				const rules = [];
 				for (const provider of [
 					"AZURE_BLOB",
@@ -864,6 +863,45 @@ describe.runIf(appUrl && adminUrl)(
 							config: azureAccountName ? { accountName: azureAccountName } : {},
 						},
 					});
+					// Re-enabling also revalidates the current preset against its provider.
+					const storage = {
+						credentialId: credential.id,
+						...(provider === "AZURE_BLOB"
+							? { kind: "AZURE", container: "source-bucket" }
+							: {
+									kind: provider === "AWS_S3" ? "S3" : "GCS_SERVICE_ACCOUNT",
+									bucket: "source-bucket",
+								}),
+					};
+					const body = {
+						...samplePresetPlan("fixed-bitrate-hls-on-aws"),
+						inputs: [{ ...storage, key: "main" }],
+						outputs: [{ ...storage, key: "origin" }],
+					};
+					const preset = await tenant.preset.create({
+						data: { kind: "FULL_PLAN", name: provider, body },
+					});
+					if (provider === "AWS_S3") {
+						// Simulate a preset saved before SFTP output was retired.
+						const where = { id: preset.id };
+						await tenant.preset.update({
+							where,
+							data: {
+								body: {
+									...body,
+									outputs: [
+										{
+											key: "origin",
+											kind: "SFTP",
+											credentialId: credential.id,
+										},
+									],
+								},
+							},
+						});
+						restorePreset = () =>
+							tenant.preset.update({ where, data: { body } });
+					}
 					const base = {
 						credentialId: credential.id,
 						presetId: preset.id,
@@ -1001,6 +1039,15 @@ describe.runIf(appUrl && adminUrl)(
 						disarmedByResetAt: expect.any(Date),
 						azureAccountName: rule.azureAccountName,
 					});
+					if (rule.name === "AWS_S3") {
+						assert(restorePreset);
+						expect((await patch(rule.id, true, true)).status).toBe(422);
+						expect(await tenant.watchRule.findUnique({ where })).toMatchObject({
+							enabled: false,
+							disarmedByResetAt: expect.any(Date),
+						});
+						await restorePreset();
+					}
 					expect((await patch(rule.id, true, true)).status).toBe(200);
 					expect(await tenant.watchRule.findUnique({ where })).toMatchObject({
 						enabled: poll,

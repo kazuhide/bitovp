@@ -82,6 +82,43 @@ describe("renderWatchOutputPrefix", () => {
 });
 
 describe("instantiateWatchPlan", () => {
+	it.each([
+		["AC3", "PLAN_RETIRED_AUDIO_CODEC"],
+		["EAC3", "PLAN_RETIRED_AUDIO_CODEC"],
+		["SFTP", "PLAN_RETIRED_OUTPUT"],
+		["VOD_HIGH_SPEED", "NOT_A_PLAN"],
+	] as const)("rejects %s both before saving and before binding a discovered file", (option, code) => {
+		const plan = encodingPlanSchema.parse(TEMPLATE);
+		if (option === "SFTP") {
+			plan.outputs = [
+				{
+					key: "origin",
+					kind: "SFTP",
+					credentialId: RULE.credentialId,
+					name: "Legacy output",
+				},
+			];
+		} else if (option === "VOD_HIGH_SPEED") {
+			const first = plan.renditions[0];
+			if (!first) throw new Error("Missing H264 rendition");
+			Object.assign(first, { presetConfiguration: option });
+		} else {
+			for (const rendition of plan.renditions)
+				if (rendition.codec === "AAC")
+					Object.assign(rendition, { codec: option });
+		}
+		expect(watchTemplateIssues(plan)).toMatchObject([{ code }]);
+		expect(
+			instantiateWatchPlan({
+				presetBody: plan,
+				objectKey: "drops/new.mov",
+				rule: RULE,
+				now: NOW,
+				uuid: UUID,
+			}),
+		).toMatchObject({ ok: false, issues: [{ code }] });
+	});
+
 	it("refuses fixed HDR10+ video and JSON when a watch discovery only replaces ingest", () => {
 		const template = {
 			...TEMPLATE,
@@ -333,9 +370,7 @@ describe("watchSelfIntersectionIssues", () => {
 			code: "OUTPUT_PATH",
 			message: expect.stringContaining("media/qc/v360.mp4"),
 		};
-		expect(watchSelfIntersectionIssues(presetBody, RULE)).toMatchObject([
-			issue,
-		]);
+		expect(watchSelfIntersectionIssues(presetBody, RULE)).toEqual([issue]);
 		expect(instantiateWatchPlan(request)).toMatchObject({
 			ok: false,
 			issues: [issue],
@@ -545,6 +580,7 @@ describe("watchSelfIntersectionIssues", () => {
 				now: NOW,
 				uuid: UUID,
 			});
+		const issue = { code: "OUTPUT_PATH", reason: "PER_TITLE_VARIABLE" };
 		for (const variable of ["{height}", "{width}", "{bitrate}", "{uuid}"]) {
 			expect(fromKey(standard, `movie${variable}`)).toMatchObject({
 				ok: true,
@@ -552,7 +588,7 @@ describe("watchSelfIntersectionIssues", () => {
 			});
 			expect(fromKey(perTitle, `movie${variable}`)).toMatchObject({
 				ok: false,
-				issues: [{ code: "OUTPUT_PATH" }],
+				issues: [issue],
 			});
 		}
 		expect(
@@ -560,7 +596,7 @@ describe("watchSelfIntersectionIssues", () => {
 				...rule,
 				outputPrefixTemplate: "out/{height}-{uuid}",
 			}),
-		).toMatchObject([{ code: "OUTPUT_PATH" }]);
+		).toMatchObject([issue]);
 		expect(watchSelfIntersectionIssues(perTitle, rule)).toEqual([]);
 		expect(fromKey(perTitle, "movie{cut}")).toMatchObject({
 			ok: true,

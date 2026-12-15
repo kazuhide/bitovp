@@ -112,56 +112,28 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 		const { acknowledgeRedetection, ...patch } = parsed.data;
 		const data: Record<string, unknown> = { ...patch };
 		let expectedResetStamp: Date | null | undefined;
-		/**
-		 * A PATCH can move `outputPrefixTemplate`, and the create-time
-		 * self-intersection check would then be bypassable by editing the rule
-		 * afterwards — the same reasoning the uniquifying-token schema is
-		 * shared for (review-87b I-3). Re-checked against the rule's STORED
-		 * storage and preset, with the incoming template.
-		 */
-		if (patch.outputPrefixTemplate !== undefined) {
+		// Re-enabling a rule must pass the same checks as creating one, even
+		// when its output prefix is unchanged. A retired template can still be paused.
+		if (
+			patch.enabled !== undefined ||
+			patch.outputPrefixTemplate !== undefined
+		) {
 			const rule = await ctx.prisma.watchRule.findUnique({
 				where: { id },
 				select: {
+					disarmedByResetAt: true,
+					triggerMode: true,
 					credentialId: true,
 					credential: { select: { provider: true } },
 					azureAccountName: true,
 					bucket: true,
 					prefix: true,
+					outputPrefixTemplate: true,
 					preset: { select: { body: true } },
 				},
 			});
-			if (!rule) {
-				return jsonError(404, "Not found");
-			}
-			const issues = [
-				...watchTemplateIssues(rule.preset.body, {
-					credentialProvider: rule.credential.provider,
-				}),
-				...watchSelfIntersectionIssues(rule.preset.body, {
-					...rule,
-					azureOutputAccounts: await watchAzureOutputAccounts(
-						ctx.prisma,
-						rule.preset.body,
-					),
-					outputPrefixTemplate: patch.outputPrefixTemplate,
-				}),
-			];
-			if (issues.length > 0) {
-				return jsonError(422, "Preset cannot serve as a watch template", {
-					issues,
-				});
-			}
-		}
-		if (patch.enabled !== undefined) {
-			const rule = await ctx.prisma.watchRule.findUnique({
-				where: { id },
-				select: { disarmedByResetAt: true, triggerMode: true },
-			});
-			if (!rule) {
-				return jsonError(404, "Not found");
-			}
-			if (rule.triggerMode !== "POLL") {
+			if (!rule) return jsonError(404, "Not found");
+			if (patch.enabled !== undefined && rule.triggerMode !== "POLL") {
 				delete data.enabled;
 				data.eventEnabled = patch.enabled;
 			}
@@ -180,6 +152,28 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				// The acknowledgement consumes the stamp: the NEXT reset stamps
 				// again, and an un-stamped rule enables without ceremony.
 				data.disarmedByResetAt = null;
+			}
+
+			if (patch.enabled || patch.outputPrefixTemplate !== undefined) {
+				const issues = [
+					...watchTemplateIssues(rule.preset.body, {
+						credentialProvider: rule.credential.provider,
+					}),
+					...watchSelfIntersectionIssues(rule.preset.body, {
+						...rule,
+						azureOutputAccounts: await watchAzureOutputAccounts(
+							ctx.prisma,
+							rule.preset.body,
+						),
+						outputPrefixTemplate:
+							patch.outputPrefixTemplate ?? rule.outputPrefixTemplate,
+					}),
+				];
+				if (issues.length > 0) {
+					return jsonError(422, "Preset cannot serve as a watch template", {
+						issues,
+					});
+				}
 			}
 		}
 		const { count } = await ctx.prisma.watchRule.updateMany({

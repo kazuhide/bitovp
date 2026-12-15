@@ -176,6 +176,111 @@ export function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 	);
 }
 
+function liveDvbIssueMessage(
+	issue: PlanIssue,
+	plan: LiveChannelPlan,
+	t: Translator,
+) {
+	if (issue.code !== "LIVE_DVB_SUBTITLE_INVALID") return undefined;
+	if (issue.path === "bitmovin.encoderVersion")
+		return t(
+			issue.level === "error"
+				? "liveDvb.versionError"
+				: "liveDvb.versionWarning",
+		);
+	if (issue.path === "liveInput.kind") return t("liveDvb.transport");
+	const match = /^dvbSubtitles\[(\d+)\]\.(\w+)$/.exec(issue.path);
+	if (!match) return undefined;
+	const row = plan.dvbSubtitles?.[Number(match[1])];
+	if (!row) return undefined;
+	switch (match[2]) {
+		case "key":
+			return t("liveDvb.keyConflict");
+		case "label":
+			return t("liveDvb.labelConflict");
+		case "position":
+			return t("liveDvb.positionConflict");
+		case "destination":
+			return t("liveDvb.destination");
+		case "inputFormat":
+			return t("liveDvb.cmafInput");
+		case "packaging":
+			return t(
+				row.inputFormat === "TTML"
+					? "liveDvb.ttmlManifest"
+					: "liveDvb.webVttManifest",
+			);
+	}
+}
+
+// A retired track can generate codec, muxing and manifest errors for a single
+// repair. Only collect diagnostics whose exact paths lead back to that track.
+// Validation, the submitted document and unrelated blocking errors stay intact.
+function retiredAudioDiagnostics(
+	plan: LiveChannelPlan,
+	issues: PlanIssue[],
+	t: Translator,
+) {
+	const retired = new Set(
+		issues
+			.filter((i) => i.code === "PLAN_RETIRED_AUDIO_CODEC")
+			.map((i) => i.path),
+	);
+	if (!retired.size) return { visible: issues, related: [] };
+	// A repeated key cannot identify the codec of a muxed stream unambiguously.
+	const seen = new Set<string>();
+	const streams = new Set<string>();
+	for (const [index, { key }] of plan.renditions.entries()) {
+		if (seen.has(key)) streams.delete(key);
+		else if (retired.has(`renditions[${index}].codec`)) streams.add(key);
+		seen.add(key);
+	}
+	const streamPaths = new Map<string, string>();
+	const muxingPaths = new Set<string>();
+	for (const [index, muxing] of plan.muxings.entries()) {
+		const path = `muxings[${index}]`;
+		const extras =
+			"additionalStreamKeys" in muxing
+				? muxing.additionalStreamKeys
+				: undefined;
+		for (const [at, key] of [muxing.streamKey, ...(extras ?? [])].entries()) {
+			if (!streams.has(key)) continue;
+			const field = at === 0 ? "streamKey" : `additionalStreamKeys[${at - 1}]`;
+			streamPaths.set(`${path}.${field}`, muxing.kind);
+			muxingPaths.add(path);
+		}
+	}
+	const visible: PlanIssue[] = [];
+	const related: PlanIssue[] = [];
+	for (const issue of issues) {
+		const { code, path } = issue;
+		if (
+			retired.has(path) &&
+			(code === "PLAN_RETIRED_AUDIO_CODEC" || code === "LIVE_CODEC_UNSUPPORTED")
+		) {
+			related.push({ ...issue, message: t("live.retiredTrack") });
+			continue;
+		}
+		// Only fMP4 can carry the recommended DD / DDPLUS replacement.
+		// A manifest or container problem may still block the corrected track.
+		if (code === "LIVE_MUXING_CODEC_MISMATCH" && streamPaths.has(path)) {
+			if (streamPaths.get(path) === "FMP4")
+				related.push({ ...issue, message: t("live.retiredMuxing") });
+			else
+				visible.push({
+					...issue,
+					message: `${path} — ${t("live.retiredContainer", { kind: streamPaths.get(path) ?? "" })}`,
+				});
+		} else if (code === "LIVE_MUXING_UNREFERENCED" && muxingPaths.has(path)) {
+			visible.push({
+				...issue,
+				message: `${path} — ${t("live.retiredManifest")}`,
+			});
+		} else visible.push(issue);
+	}
+	return { visible, related };
+}
+
 export function LivePlanDiagnostics({
 	evaluation,
 }: {
@@ -189,13 +294,44 @@ export function LivePlanDiagnostics({
 			</p>
 		);
 
+	const { visible, related } = retiredAudioDiagnostics(
+		evaluation.plan,
+		evaluation.issues,
+		t,
+	);
 	return (
-		<WizardPlanIssues
-			issues={evaluation.issues}
-			formatIssue={(issue) =>
-				codecControlIssueMessage(issue.code, t) ?? issue.message
-			}
-		/>
+		<>
+			{related.length > 0 && (
+				<div className="space-y-1 wrap-anywhere text-xs">
+					<p role="alert" className="text-red-400">
+						{t("wizard.retiredDolby")}
+					</p>
+					<details>
+						<summary className="cursor-pointer text-zinc-300">
+							{t("live.retiredAudioChecks", { n: related.length })}
+						</summary>
+						<ul className="mt-1 space-y-2 text-zinc-300">
+							{related.map(({ code, path, message }) => (
+								<li key={`${code}:${path}`}>
+									<code className="block text-zinc-400">
+										{path} · {code}
+									</code>
+									{message}
+								</li>
+							))}
+						</ul>
+					</details>
+				</div>
+			)}
+			<WizardPlanIssues
+				issues={visible}
+				formatIssue={(issue) =>
+					codecControlIssueMessage(issue.code, t) ??
+					liveDvbIssueMessage(issue, evaluation.plan, t) ??
+					issue.message
+				}
+			/>
+		</>
 	);
 }
 

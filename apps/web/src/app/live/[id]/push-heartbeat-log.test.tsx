@@ -486,3 +486,48 @@ it("starts receiving events when the cached provisioning run becomes active", as
 	});
 	expect(screen.getAllByRole("row")).toHaveLength(3);
 });
+it.each([
+	"uploads",
+	"raw",
+])("freezes receipt and paging until both disclosures close (%s first)", async (first) => {
+	const initial = {
+		...page,
+		rows: [
+			{
+				...receipt("outlier", 2),
+				uploadOutliers: [{ durationMs: 1780, segmentOutputPath: "slow/a.m4s" }],
+			},
+		],
+	};
+	apiFetch.mockResolvedValue(initial);
+	const view = renderWithQuery(<PushHeartbeatLog {...props} />);
+	const uploads = await screen.findByText("Slow uploads (1)");
+	const raw = screen.getByText("Details", { selector: "summary" });
+	const user = userEvent.setup();
+	await user.click(uploads);
+	await screen.findByText("Inspecting · refresh paused");
+	expect(screen.queryByText(/"incomingBitrate"/)).not.toBeInTheDocument();
+	await user.click(raw);
+	await screen.findByText(/"incomingBitrate"/);
+
+	// A receipt already in flight may evict the displayed row and its cursor.
+	await act(async () => {
+		view.client.setQueriesData(
+			{ queryKey: ["live-run-heartbeat-receipts"] },
+			{ run: page.run, rows: [receipt("newest", 5)] },
+		);
+	});
+	await user.click(first === "uploads" ? uploads : raw);
+	await waitFor(() =>
+		expect(raw.closest("details")?.open).toBe(first === "uploads"),
+	);
+	expect(screen.getByText("Inspecting · refresh paused")).toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: "Older receipts" }),
+	).toBeInTheDocument();
+	expect(screen.getByText("2026-09-07T00:00:02.123Z")).toBeVisible();
+	await user.click(first === "uploads" ? raw : uploads);
+	expect(await screen.findByText("2026-09-07T00:00:05.123Z")).toBeVisible();
+	expect(screen.queryByRole("button", { name: "Older receipts" })).toBeNull();
+	expect(screen.getByText("Auto-refreshing")).toBeInTheDocument();
+});

@@ -56,9 +56,12 @@ const namedFields: Record<string, [en: string, ja: string]> = {
 	analyzedInputs: ["Analyzed inputs", "解析済み入力数"],
 };
 
+const nielsenTaggingField = "pcmToId3TaggingEnabled";
+
 function Details({ fields }: { fields: FieldSet }) {
 	const { locale, t } = useT();
 	const labels = {
+		[nielsenTaggingField]: t("nielsen.title"),
 		fileSizeBytes: t("providerResources.fileSizeBytes"),
 		durationSeconds: t("providerResources.durationSeconds"),
 		containerBitrateBps: t("providerResources.containerBitrateBps"),
@@ -67,7 +70,7 @@ function Details({ fields }: { fields: FieldSet }) {
 		toSeconds: locale === "ja" ? "終了 (秒)" : "End (s)",
 	} as const;
 	return (
-		<dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+		<dl className="grid grid-cols-[fit-content(70%)_minmax(0,1fr)] gap-x-4 gap-y-1 wrap-anywhere">
 			{Object.entries(fields).map(([key, value]) =>
 				key === "id" ? null : (
 					<div className="contents" key={key}>
@@ -76,7 +79,11 @@ function Details({ fields }: { fields: FieldSet }) {
 								? labels[key as keyof typeof labels]
 								: (namedFields[key]?.[locale === "ja" ? 1 : 0] ?? key)}
 						</dt>
-						<dd className="break-all">{String(value)}</dd>
+						<dd className="break-all">
+							{key === nielsenTaggingField && typeof value === "boolean"
+								? t(value ? "nielsen.enabled" : "nielsen.disabled")
+								: String(value)}
+						</dd>
 					</div>
 				),
 			)}

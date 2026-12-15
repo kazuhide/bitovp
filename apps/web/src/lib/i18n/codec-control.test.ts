@@ -9,6 +9,9 @@ it.each([
 	const t = (key: Parameters<typeof translate>[1]) =>
 		translate(messagesFor(locale), key);
 	for (const code of [
+		"PLAN_RETIRED_OUTPUT",
+		"PLAN_RETIRED_AUDIO_CODEC",
+		"PLAN_NIELSEN_NEEDS_AUDIO",
 		"PLAN_CODEC_BITRATE_RANGE",
 		"PLAN_CODEC_GOP_RANGE",
 		"PLAN_CODEC_SAR_PAIR",

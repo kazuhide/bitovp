@@ -110,6 +110,10 @@ describe("ProviderDiagnosticsPanel", () => {
 			kind,
 		);
 		await screen.findByText(/V2 · STANDARD · HLS 1/);
+		if (kind === "channel-start")
+			expect(
+				screen.getByText(/only for broadcasts started as 24\/7/),
+			).toBeVisible();
 		expect(
 			apiFetch.mock.calls.some(([url]) => String(url).includes(`kind=${kind}`)),
 		).toBe(true);

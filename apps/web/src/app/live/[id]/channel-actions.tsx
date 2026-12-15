@@ -1,7 +1,12 @@
 "use client";
 
 import type { LiveChannelPlan, StepLogEntry } from "@bitovp/core";
-import { isLiveRunStatus, isRestartingExistingLiveRun } from "@bitovp/core";
+import {
+	checkRetiredEncodingOptions,
+	isLiveRunStatus,
+	isRestartingExistingLiveRun,
+	renditionSchema,
+} from "@bitovp/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -79,6 +84,19 @@ type ConfirmationKind = keyof typeof LIFECYCLE_CONFIRMATIONS;
  * Each holds only the mutation it fires, so no state is shared across the
  * split and nothing had to become a context.
  */
+
+// The detail view deliberately parses historical video settings. Only new
+// starts and restarts must satisfy the current provider constraints.
+export function liveStartRestriction(plan?: LiveChannelPlan) {
+	if (!plan?.outputs || !plan.renditions) return;
+	const retired = checkRetiredEncodingOptions(plan)[0];
+	if (retired)
+		return retired.code === "PLAN_RETIRED_OUTPUT"
+			? ("live.retiredOutput" as const)
+			: ("live.retiredAudio" as const);
+	if (plan.renditions.some((r) => !renditionSchema.safeParse(r).success))
+		return "live.retiredVideo" as const;
+}
 
 /**
  * Start / Stop / Restart, with their confirm dialogs. Button availability
@@ -373,7 +391,7 @@ export function ChannelLifecycleActions({
 		providerTerminal &&
 		canRetryAisaFinalization &&
 		Boolean(runId && encodingId);
-	const canStart =
+	const startCandidate =
 		!awaitingStartProjection &&
 		!projectedStart &&
 		!uncleanStop &&
@@ -381,6 +399,8 @@ export function ChannelLifecycleActions({
 		!cancellationPending &&
 		!(runStatus && isLiveRunStatus(runStatus)) &&
 		(status === "CREATED" || status === "ERROR" || status === "STOPPED");
+	const restriction = liveStartRestriction(plan);
+	const canStart = startCandidate && !restriction;
 	const checkMoq =
 		canStart && plan?.outputs?.some((output) => output.kind === "MOQ");
 	const moqReadiness = useMoqPreviewReadiness(
@@ -411,12 +431,13 @@ export function ChannelLifecycleActions({
 	 * . The recovery for a
 	 * stopped channel is Start new run, with a fresh encoding.
 	 */
-	const canRestart =
+	const restartCandidate =
 		!managedAisa &&
 		!cancellationPending &&
 		hasEncoding &&
 		!providerTerminal &&
 		(status === "RUNNING" || status === "ERROR");
+	const canRestart = restartCandidate && !restriction;
 	const confirm = (kind: Confirmation["kind"]) =>
 		setConfirming({
 			kind,
@@ -517,6 +538,9 @@ export function ChannelLifecycleActions({
 					</HelpOverlay>
 				) : null}
 			</div>
+			{restriction && (startCandidate || restartCandidate) ? (
+				<p className="max-w-md text-xs text-amber-400">{t(restriction)}</p>
+			) : null}
 			{canStart && plan?.start?.encodingOption === "CHANNEL" ? (
 				<CustomLiveNotice plan={plan} />
 			) : null}

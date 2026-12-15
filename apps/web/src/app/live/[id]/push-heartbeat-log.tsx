@@ -46,10 +46,10 @@ export function PushHeartbeatLog({
 }) {
 	const { t } = useT();
 	const [cursor, setCursor] = useState<string>();
-	const [inspecting, setInspecting] = useState<Set<string>>(() => new Set());
-	const [inspectionRows, setInspectionRows] = useState<
-		HeartbeatReceiptPage["rows"] | null
-	>(null);
+	const [inspection, setInspection] = useState<{
+		page: HeartbeatReceiptPage;
+		drawers: Set<string>;
+	} | null>(null);
 	const [visible, setVisible] = useState(
 		() =>
 			typeof document !== "undefined" && document.visibilityState === "visible",
@@ -78,7 +78,7 @@ export function PushHeartbeatLog({
 			runId === currentRunId && !cursor ? currentRunStatus : null,
 		],
 		enabled: open,
-		...(eligible && inspecting.size === 0
+		...(eligible && !inspection
 			? activityQuery("live", {
 					channelId,
 					runId,
@@ -104,7 +104,17 @@ export function PushHeartbeatLog({
 	});
 	// Receipt order, not provider sample order; never force the reader's scroll.
 	// Freeze inspection even if a read already in flight completes after opening.
-	const loadedRows = inspectionRows ?? log.data?.rows ?? [];
+	const page = inspection?.page ?? log.data;
+	function inspect(drawer: string, expanded: boolean) {
+		if (!page) return;
+		setInspection((current) => {
+			const drawers = new Set(current?.drawers);
+			if (expanded) drawers.add(drawer);
+			else drawers.delete(drawer);
+			return drawers.size ? { page: current?.page ?? page, drawers } : null;
+		});
+	}
+	const loadedRows = page?.rows ?? [];
 	const rows = timeWindow
 		? loadedRows.filter((row) =>
 				heartbeatWindowContains(timeWindow, row.receivedAt),
@@ -115,7 +125,7 @@ export function PushHeartbeatLog({
 		runId !== currentRunId || currentRunEnded || ended(log.data?.run.status);
 	const title = t("pushLog.title");
 	return (
-		<section className="space-y-2" aria-label={title}>
+		<section className="space-y-2">
 			<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 				<DetailTitle>{title}</DetailTitle>
 				<SectionHelp title={title} help={t("pushLog.hint")} />
@@ -125,7 +135,7 @@ export function PushHeartbeatLog({
 							? "pushLog.history"
 							: !canResume
 								? "pushLog.paused"
-								: inspecting.size
+								: inspection
 									? "pushLog.inspecting"
 									: "pushLog.auto",
 					)}
@@ -150,8 +160,13 @@ export function PushHeartbeatLog({
 								)}
 				</p>
 			) : (
-				<div className="max-h-96 overflow-auto rounded-md border border-zinc-800">
-					<table className="w-full text-xs">
+				<section
+					aria-label={title}
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to scroll to columns before the first disclosure.
+					tabIndex={0}
+					className="@container max-h-96 overflow-auto rounded-md border border-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+				>
+					<table className="w-full whitespace-nowrap text-xs">
 						<thead>
 							<tr className="text-left text-zinc-500">
 								{(
@@ -201,24 +216,22 @@ export function PushHeartbeatLog({
 										<td className="px-2 py-1.5">
 											{row.value.output?.segments?.totalProcessingStatsMs
 												?.mean ?? "—"}
-											<UploadOutliers uploads={row.uploadOutliers} />
+											<UploadOutliers
+												uploads={row.uploadOutliers}
+												utc={utc}
+												onOpenChange={(open) =>
+													inspect(`uploads:${row.id}`, open)
+												}
+											/>
 										</td>
 										<td className="px-2 py-1.5">
 											<details
-												onToggle={(event) => {
-													const next = new Set(inspecting);
-													if (event.currentTarget.open) next.add(row.id);
-													else next.delete(row.id);
-													setInspecting(next);
-													setInspectionRows(
-														next.size
-															? (inspectionRows ?? log.data?.rows ?? [])
-															: null,
-													);
-												}}
+												onToggle={(event) =>
+													inspect(`raw:${row.id}`, event.currentTarget.open)
+												}
 											>
 												<DetailSummary>{t("pushLog.details")}</DetailSummary>
-												{inspecting.has(row.id) ? (
+												{inspection?.drawers.has(`raw:${row.id}`) ? (
 													<pre className="mt-1 max-h-80 max-w-xl overflow-auto rounded bg-zinc-950 p-2">
 														{JSON.stringify(row, null, 2)}
 													</pre>
@@ -230,7 +243,7 @@ export function PushHeartbeatLog({
 							})}
 						</tbody>
 					</table>
-				</div>
+				</section>
 			)}
 			<div className="flex flex-wrap items-center gap-3">
 				{rows.length > 0 ? (
@@ -238,15 +251,14 @@ export function PushHeartbeatLog({
 						{t("heartbeatLog.rowsLoaded", { count: rows.length })}
 					</span>
 				) : null}
-				{log.data?.nextCursor ? (
+				{page?.nextCursor ? (
 					<Button
 						variant="secondary"
 						size="sm"
 						disabled={log.isFetching}
 						onClick={() => {
-							setInspecting(new Set());
-							setInspectionRows(null);
-							setCursor(log.data?.nextCursor);
+							setInspection(null);
+							setCursor(page?.nextCursor);
 						}}
 					>
 						{t("pushLog.older")}
@@ -257,8 +269,7 @@ export function PushHeartbeatLog({
 						variant="secondary"
 						size="sm"
 						onClick={() => {
-							setInspecting(new Set());
-							setInspectionRows(null);
+							setInspection(null);
 							setCursor(undefined);
 						}}
 					>

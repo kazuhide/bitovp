@@ -2,17 +2,29 @@
 
 import type { LiveUploadOutlier } from "@bitovp/core";
 import { useT } from "@/lib/i18n/context";
+import { broadcastTime } from "./broadcast-clock";
 import { DetailSummary } from "./detail-typography";
 
-export function UploadOutliers({ uploads }: { uploads?: LiveUploadOutlier[] }) {
+export function UploadOutliers({
+	uploads,
+	utc = true,
+	onOpenChange,
+}: {
+	uploads?: LiveUploadOutlier[];
+	utc?: boolean;
+	onOpenChange?: (open: boolean) => void;
+}) {
 	const { t } = useT();
 	if (!uploads?.length) return null;
 	return (
-		<details className="mt-1 max-w-sm whitespace-normal text-xs">
+		<details
+			className="mt-1 text-xs"
+			onToggle={(event) => onOpenChange?.(event.currentTarget.open)}
+		>
 			<DetailSummary>
 				{t("heartbeatLog.slowUploads", { count: uploads.length })}
 			</DetailSummary>
-			<ul className="max-h-64 space-y-2 overflow-y-auto py-1 font-mono text-zinc-300">
+			<ul className="max-h-64 w-[min(20rem,90cqi)] space-y-2 overflow-y-auto whitespace-normal py-1 font-mono text-zinc-300">
 				{uploads.map((item, index) => (
 					<li
 						key={[
@@ -37,7 +49,7 @@ export function UploadOutliers({ uploads }: { uploads?: LiveUploadOutlier[] }) {
 							<div>
 								{t("heartbeatLog.uploadStarted")}{" "}
 								<time dateTime={item.uploadStartTime}>
-									{item.uploadStartTime}
+									{broadcastTime(item.uploadStartTime, utc)}
 								</time>
 							</div>
 						) : null}

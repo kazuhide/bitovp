@@ -489,6 +489,12 @@ describe("ChannelDetail — live playback preview", () => {
 				providerTerminalAt: at,
 				endedAt: at,
 				stepLog,
+				liveToVod: {
+					status: "FINISHED",
+					manifests: [
+						{ type: "HLS", manifestId: "existing-vod-id", url: HLS_URL },
+					],
+				},
 			},
 			playbackLinks: [],
 		});
@@ -499,6 +505,10 @@ describe("ChannelDetail — live playback preview", () => {
 		expect(section).toHaveTextContent("SFTP output is no longer supported");
 		expect(section?.querySelector("form")).toBeNull();
 		expect(section).not.toHaveTextContent("Publish as VOD");
+		expect(
+			within(section as HTMLElement).getByTitle("existing-vod-id"),
+		).toBeEnabled();
+		expect(section?.querySelector("fieldset[disabled]")).toBeNull();
 	});
 
 	it("omits Live-to-VOD manifest creation for a finished MoQ-only run", async () => {

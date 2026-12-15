@@ -160,6 +160,9 @@ const subjects: Record<string, readonly [string, string]> = {
 	"http-input": ["HTTP input", "HTTP 入力"],
 	"local-input": ["local input", "ローカル入力"],
 	"sftp-input": ["SFTP input", "SFTP 入力"],
+	// Historical receipts still include retired output operations.
+	"ftp-output": ["FTP output", "FTP 出力"],
+	"sftp-output": ["SFTP output", "SFTP 出力"],
 	"local-output": ["local output", "ローカル出力"],
 	"azure-captions": [
 		"Azure Speech captions filter",

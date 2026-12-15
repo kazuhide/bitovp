@@ -88,10 +88,13 @@ it("rejects unsupported DVB input, delivery and styling without changing OCR def
 	const text = ttmlPlan("CHUNKED_TEXT");
 	text.liveManifests = text.liveManifests.filter((m) => m.kind === "HLS");
 	const bitmap = plan([{ ...track, packaging: "CMAF" }]);
-	for (const invalid of [text, bitmap]) {
+	for (const [invalid, field] of [
+		[text, "packaging"],
+		[bitmap, "inputFormat"],
+	] as const) {
 		expect(validateLiveChannel(invalid)).toContainEqual(
 			expect.objectContaining({
-				path: "dvbSubtitles[0].packaging",
+				path: `dvbSubtitles[0].${field}`,
 				level: "error",
 			}),
 		);

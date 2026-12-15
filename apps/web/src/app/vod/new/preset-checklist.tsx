@@ -154,7 +154,13 @@ export function PresetChecklist({
 							</span>
 							{ref.location === null ? (
 								<span className="text-[11px] text-zinc-500">
-									{t("wizard.hostPortLiveInTheSftpCredential")}
+									{ref.kind === "SFTP"
+										? t(
+												ref.section === "outputs"
+													? "wizard.retiredSftp"
+													: "wizard.hostPortLiveInTheSftpCredential",
+											)
+										: "—"}
 								</span>
 							) : (
 								<>

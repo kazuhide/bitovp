@@ -1,3 +1,4 @@
+import { encodingPlanSchema } from "@bitovp/core";
 import { samplePresetPlan } from "@bitovp/core/presets";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,8 +37,15 @@ const RULE = {
 	name: "drop",
 	triggerMode: "POLL",
 	enabled: true,
-	credential: { label: "prod-s3" },
-	preset: { name: "mezz-1080p" },
+	credentialId: RULE_ID,
+	bucket: "hot",
+	prefix: "in/",
+	outputPrefixTemplate: "out/{uuid}",
+	credential: { label: "prod-s3", provider: "AWS_S3" },
+	preset: {
+		name: "mezz-1080p",
+		body: samplePresetPlan("fixed-bitrate-hls-on-aws"),
+	},
 };
 
 beforeEach(() => {
@@ -82,6 +90,60 @@ describe("PATCH /api/watch-rules/[id]", () => {
 			params,
 		);
 
+	it.each([
+		"POLL",
+		"AWS_S3_EVENT",
+	])("rechecks the stored template when enabling %s but still permits disabling", async (triggerMode) => {
+		ruleFindUnique.mockResolvedValue({
+			...RULE,
+			triggerMode,
+			disarmedByResetAt: null,
+			preset: {
+				body: {
+					...RULE.preset.body,
+					outputs: [{ key: "origin", kind: "SFTP", credentialId: RULE_ID }],
+				},
+			},
+		});
+		const response = await patch({ enabled: true });
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { issues: [{ code: "PLAN_RETIRED_OUTPUT" }] },
+		});
+		expect(ruleUpdateMany).not.toHaveBeenCalled();
+		expect((await patch({ enabled: false })).status).toBe(200);
+		expect(ruleUpdateMany).toHaveBeenCalledWith({
+			where: { id: RULE_ID },
+			data:
+				triggerMode === "POLL" ? { enabled: false } : { eventEnabled: false },
+		});
+	});
+	it("does not consume reset acknowledgement when a speed preset can no longer be used", async () => {
+		const plan = encodingPlanSchema.parse(RULE.preset.body);
+		ruleFindUnique.mockResolvedValue({
+			...RULE,
+			disarmedByResetAt: new Date(),
+			preset: {
+				body: {
+					...plan,
+					renditions: plan.renditions.map((r) =>
+						r.codec === "H264"
+							? { ...r, presetConfiguration: "VOD_HIGH_SPEED" }
+							: r,
+					),
+				},
+			},
+		});
+		const response = await patch({
+			enabled: true,
+			acknowledgeRedetection: true,
+		});
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { issues: [{ code: "NOT_A_PLAN" }] },
+		});
+		expect(ruleUpdateMany).not.toHaveBeenCalled();
+	});
 	it("updates the reversible knobs and echoes them", async () => {
 		const res = await patch({ enabled: false, maxConcurrentJobs: 5 });
 		expect(res.status).toBe(200);
@@ -170,6 +232,7 @@ describe("PATCH /api/watch-rules/[id]", () => {
 	])("refuses an enable if a reset stamps the %s rule before the write", async (triggerMode) => {
 		ruleFindUnique
 			.mockResolvedValueOnce({
+				...RULE,
 				triggerMode,
 				disarmedByResetAt: null,
 			})

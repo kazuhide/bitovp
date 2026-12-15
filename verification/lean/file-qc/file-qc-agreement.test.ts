@@ -1,9 +1,11 @@
+import { boundedReviewSlice, channelWindow } from "../../../apps/web/src/lib/file-qc-review-bounds";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { compareLine, sampleCue } from "../../../apps/web/src/app/qc/files/[id]/burnin-analysis";
+import { type GainInput, projectGain } from "../../../apps/web/src/app/qc/files/[id]/channel-gain";
 import { evidenceDurationMs } from "../../../apps/web/src/app/qc/files/[id]/review-coverage";
 import {
 	type FrameGrid,
@@ -101,8 +103,8 @@ import {
 } from "./sampled-field-order";
 
 import { inspectWindow } from "../../../apps/web/src/app/qc/files/package-window";
-import { sceneOverlap } from "../../../packages/core/src/file-qc/scene-review";
-import { fileQcPromotionReadiness, fileQcStageGateDecision } from "../../../packages/core/src/file-qc/stage-gates";
+import { fileQcSceneTransfer, intakeSceneDisposition, sceneOverlap } from "../../../packages/core/src/file-qc/scene-review";
+import { fileQcWarningAccepted, fileQcPromotionReadiness, fileQcStageGateDecision } from "../../../packages/core/src/file-qc/stage-gates";
 
 type Fraction = { num: number; den: number };
 type WireValue =
@@ -140,8 +142,11 @@ type WireInterval = { startMs: number; endMs: number };
 
 type InputByOperation = {
 	window: Parameters<typeof inspectWindow>[0];
+	sceneTransfer: Parameters<typeof fileQcSceneTransfer>[0];
+	sceneDisposition: Parameters<typeof intakeSceneDisposition>[0];
 	sceneOverlap: Parameters<typeof sceneOverlap>[0];
 	promotionReadiness: Parameters<typeof fileQcPromotionReadiness>[0];
+	warningAccepted: Parameters<typeof fileQcWarningAccepted>[0];
 	stageGate: Parameters<typeof fileQcStageGateDecision>[0];
 	readingFlags: {
 		metrics: Parameters<typeof readingFlags>[0];
@@ -158,6 +163,8 @@ type InputByOperation = {
 		startToleranceMs: number;
 		endToleranceMs: number;
 	};
+	reviewSlice: { size: number; start: number; limit: number };
+	channelWindow: { durationMs: number; atMs: number };
 	reviewFrameStep: {
 		grid: FrameGrid;
 		startUs: number;
@@ -165,6 +172,7 @@ type InputByOperation = {
 		currentUs: number;
 		direction: -1 | 1;
 	};
+	projectGain: GainInput;
 	reviewDelta: {
 		input: Parameters<typeof reviewDelta>[0];
 		output: Parameters<typeof reviewDelta>[1];
@@ -276,9 +284,12 @@ function interval({ startMs, endMs }: WireInterval) {
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
 		case "window": return inspectWindow(entry.input);
+		case "sceneTransfer": return fileQcSceneTransfer(entry.input);
+		case "sceneDisposition": return intakeSceneDisposition(entry.input);
 		case "sceneOverlap": return sceneOverlap(entry.input);
 		case "promotionReadiness":
 			return fileQcPromotionReadiness(entry.input);
+		case "warningAccepted": return fileQcWarningAccepted(entry.input);
 		case "stageGate":
 			return fileQcStageGateDecision(entry.input);
 		case "readingFlags":
@@ -299,6 +310,10 @@ function evaluateInTypeScript(entry: Request): unknown {
 				entry.input.speech ? interval(entry.input.speech) : null,
 				{ startMs: entry.input.startToleranceMs, endMs: entry.input.endToleranceMs },
 			);
+		case "reviewSlice":
+			return boundedReviewSlice(entry.input.size, entry.input.start, entry.input.limit);
+		case "channelWindow":
+			return channelWindow(entry.input.durationMs, entry.input.atMs);
 		case "reviewFrameStep": {
 			const { grid, startUs, endUs, currentUs, direction } = entry.input;
 			const step = stepReviewFrame(
@@ -309,6 +324,8 @@ function evaluateInTypeScript(entry: Request): unknown {
 			);
 			return step && { index: step.index, timeUs: Math.round(step.seconds * 1e6) };
 		}
+		case "projectGain":
+			return projectGain(entry.input);
 		case "reviewDelta":
 			return reviewDelta(entry.input.input, entry.input.output);
 		case "pcmPeak": {
@@ -442,12 +459,36 @@ function evaluateInLean(
 	return result;
 }
 
+test("scene transfer cannot accept an extension or infer consent",()=>{
+ checkMeasures(Array.from({length:128},(_,i)=>request("sceneTransfer",{
+  aligned:!!(i&1),overlap:!!(i&2),contained:!!(i&4),exact:!!(i&8),
+  comparable:!!(i&16),approved:!!(i&32),matchingFade:!!(i&64),
+ })));
+});
+
+test("scene decisions agree for every evidence combination and at every duration boundary", () => {
+ const cases: Request[]=[];
+ for(let i=0;i<1024;i++)for(const durationMs of [0,1,1000,1001,5000,5001])
+ cases.push(request("sceneDisposition",{
+  eligible:!!(i&1),continuousPts:!!(i&2),interior:!!(i&4),fadeOut:!!(i&8),fadeIn:!!(i&16),
+  audible:!!(i&32),silence:!!(i&64),boundedQuiet:!!(i&128),movingPicture:!!(i&256),soundFade:!!(i&512),durationMs,
+ }));
+ checkMeasures(cases);
+});
+
 test("black and freeze interval intersections agree including equality, touching and invalid bounds", () => {
  const cases: Request[]=[];
  for (let aStart=0;aStart<=5;aStart++)for(let aEnd=0;aEnd<=5;aEnd++)
  for (let bStart=0;bStart<=5;bStart++)for(let bEnd=0;bEnd<=5;bEnd++)
  cases.push(request("sceneOverlap",{aStart,aEnd,bStart,bEnd}));
  checkMeasures(cases);
+});
+
+test("documented intent resolves only intake scene warnings in Lean and TypeScript", () => {
+ checkMeasures(Array.from({length:64},(_,i)=>request("warningAccepted",{
+  documented:!!(i&1), waivedOrFalsePositive:!!(i&2), confirmed:!!(i&4),
+  intake:!!(i&8), intentional:!!(i&16), eligibleInterval:!!(i&32),
+ })));
 });
 
 test("every combination of the seven delivery and intake gate conditions agrees with Lean", () => {
@@ -770,6 +811,24 @@ test("frame steps agree on rational boundaries and clipped first and last frames
 		}
 	}
 	assert.equal(cases.length, 3_366);
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries()) {
+		assert.deepEqual(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
+	}
+});
+
+test("gain previews agree with Lean at both limits, missing measurements and the silence boundary", () => {
+	const cases: Request[] = [];
+	for (const integrated of [null, -7000, -6999, -2400, -1850, 100001]) {
+		for (const peak of [null, -100001, -2300, -200, -199, 60]) {
+			for (const target of [-100001, -2400, -2300]) {
+				for (const maximum of [-200, 0, 100001]) {
+					cases.push(request("projectGain", { integrated, peak, target, maximum }));
+				}
+			}
+		}
+	}
+	assert.equal(cases.length, 324);
 	const answers = evaluateInLean(cases);
 	for (const [i, entry] of cases.entries()) {
 		assert.deepEqual(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
@@ -1981,4 +2040,18 @@ test("The first conditional create conflict requires the prepared token, intent 
 		}),
 		false,
 	);
+});
+
+test("review byte bounds and audition windows agree with Lean through exact limits", () => {
+	const cases: Request[] = [];
+	for (const durationMs of [0, 1, 4999, 5000, 10000, 596462])
+		for (const atMs of [0, 1, 4999, 5000, 5001, 460833, 596461, 596462])
+			cases.push(request("channelWindow", { durationMs, atMs }));
+	for (const size of [0, 1, 4194304, 4194305, 4563402752, 4563402753])
+		for (const start of [0, 1, 4194303, 4563402751, 4563402752])
+			for (const limit of [0, 1, 4194303, 4194304, 4563402751, 4563402752])
+				cases.push(request("reviewSlice", { size, start, limit }));
+	const answers = evaluateInLean(cases);
+	for (const [i, entry] of cases.entries())
+		assert.deepEqual(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
 });

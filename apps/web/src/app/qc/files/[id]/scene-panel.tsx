@@ -30,7 +30,8 @@ export function ScenePanel({
 			<div className="flex items-start gap-2">
 				<details className="min-w-0 flex-1">
 					<summary className="cursor-pointer font-medium text-zinc-200 focus-visible:outline-2">
-						{title}　
+						{title}
+						{" · "}
 						{ja
 							? `${rows.length} 場面（${total} 件）`
 							: `${rows.length} scenes (${total} findings)`}
@@ -117,7 +118,9 @@ export function SceneDifferences({
 		<div className="flex items-start gap-2 border-zinc-800 border-t p-3 text-xs">
 			<details className="min-w-0 flex-1">
 				<summary className="cursor-pointer font-medium text-zinc-200">
-					{label}　{ja ? "出力のみ" : "Output only"}{" "}
+					{label}
+					{" · "}
+					{ja ? "出力のみ" : "Output only"}{" "}
 					{rows.filter((x) => x.side === "B").length} ·{" "}
 					{ja ? "入力のみ" : "Input only"}{" "}
 					{rows.filter((x) => x.side === "A").length}

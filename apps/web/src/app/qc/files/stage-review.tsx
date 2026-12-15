@@ -14,11 +14,11 @@ const reasons: Record<FileQcReportGate, readonly [string, string]> = {
 	INCOMPLETE: ["検査が終わるまで保留", "Waiting for the inspection"],
 	INSPECTION_ONLY: ["全編の検査が必要", "Run a full inspection"],
 	FAILED: [
-		"エラーや中断の理由を確認してください",
-		"Check the error or interruption",
+		"検査できなかった原因を確認し、もう一度実行してください",
+		"Resolve the inspection issue and run QC again",
 	],
 	REVIEW_REQUIRED: [
-		"警告の確認と理由の記録が必要",
+		"警告を確認し、判断の理由を記録してください",
 		"Review the warnings and record a reason",
 	],
 	UNVERSIONED: [
@@ -34,8 +34,12 @@ const reasons: Record<FileQcReportGate, readonly [string, string]> = {
 export function GateStatus({
 	gate,
 	direction,
+	status,
+	verdict,
 }: {
 	gate: FileQcReportGate;
+	status?: FileQcListItem["status"];
+	verdict?: FileQcListItem["verdict"];
 	direction: FileQcListItem["direction"];
 }) {
 	const ja = useT().locale === "ja";
@@ -53,7 +57,30 @@ export function GateStatus({
 			<span
 				className={gate === "PASSED" ? "text-emerald-300" : "text-amber-200"}
 			>
-				{reasons[gate][ja ? 0 : 1]}
+				{gate !== "PASSED" && (
+					<strong className="mr-2 font-medium">
+						{direction === "INTAKE"
+							? ja
+								? "エンコード保留"
+								: "Encoding on hold"
+							: ja
+								? "納品保留"
+								: "Delivery on hold"}
+					</strong>
+				)}
+				<span>
+					{gate === "FAILED" && status === "FINISHED" && verdict === "FAIL"
+						? ja
+							? "エラー箇所を確認し、修正後に再検査してください"
+							: "Check the errors, correct the file and run QC again"
+						: gate === "FAILED" &&
+								status === "FINISHED" &&
+								verdict === "NEEDS_REMEDIATION"
+							? ja
+								? "前処理後のファイルを再検査してください"
+								: "Run QC on the corrected file"
+							: reasons[gate][ja ? 0 : 1]}
+				</span>
 			</span>
 			<InfoHint
 				labelFor={stage}

@@ -3301,7 +3301,7 @@ export const en = {
 			localHelp:
 				"Choose both files. Playback starts locally only after both SHA-256 hashes match the QC records. Files are never uploaded.",
 			noCloud:
-				"Storage playback requires versioned H.264 MP4 files and a timed video finding on the output.",
+				"Storage comparison is unavailable. Check that both files can play and cover the selected interval.",
 			checking: "Checking {progress}%",
 			verified: "File matches the scan",
 			mismatch: "Not the file that was scanned. Select another file.",
@@ -3326,15 +3326,15 @@ export const en = {
 			group: "{count} overlapping findings",
 			checkVersion: "Check object version",
 			noVersion:
-				"No stable version. Interval playback and matching of intentional intervals are unavailable.",
+				"No stable version. Use a versioned source to carry a decision forward.",
 			versionFailed:
 				"Could not verify the version. Check the file and storage access.",
 			versionHint:
-				"Interval playback requires a versioned H.264 MP4 in S3. Matching intentional intervals requires a versioned, byte-identical copy.",
+				"Use versioned files to compare approved intervals. A private preview can be prepared after verifying the source.",
 			unversioned:
-				"No object version ID. Interval playback and intentional interval matching are unavailable for this report.",
+				"No object version ID. Recheck a versioned copy before using this report to clear the next stage or match approved intervals.",
 			strictHint:
-				"Choose the strict full profile to compare approved intervals.",
+				"Choose the full input and output scan or the strict full profile to compare approved intervals.",
 			intentionalHint:
 				"The selected version has no eligible approved intervals.",
 			unavailable:
@@ -3566,6 +3566,9 @@ export const en = {
 			retry: "Reload",
 		},
 		studio: {
+			playProgram: "Play full file",
+			reviewHint:
+				"Record a reason when waiving a warning or marking a false positive. Errors require correction and a new scan.",
 			rule: {
 				VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE:
 					"Missing perceptual quality results",
@@ -3584,6 +3587,7 @@ export const en = {
 				AUDIO_FAKE_STEREO: "Possible dual mono",
 				AUDIO_LOUDNESS_TARGET: "Loudness out of range",
 				AUDIO_TRUE_PEAK: "True peak above limit",
+				OUTPUT_AUDIO_MISSING: "Audio missing from output",
 				AUDIO_LOUDNESS_UNMEASURED: "Loudness unavailable",
 				OUTPUT_DURATION_FRAME_DELTA: "Duration or frame count mismatch",
 				OUTPUT_TIMELINE_COMPARISON_UNAVAILABLE:
@@ -3685,6 +3689,8 @@ export const en = {
 		cancelFailed: "Cancellation could not be requested.",
 		reviewFailed:
 			"The review could not be saved. Refresh the report and try again.",
+		approvalChanged:
+			"The input QC review changed. Check the input findings and run output QC again.",
 		processingFailed: "File QC could not finish.",
 		cancelPending: "Cancellation requested",
 		cancelJob: "Cancel File QC",
@@ -3695,7 +3701,7 @@ export const en = {
 		reference: "Reference intake report",
 		compareIntentional: "Compare approved intake intervals",
 		compareIntentionalHint:
-			"Use a versioned copy with identical bytes. QC verifies the match.",
+			"QC compares the selected versions and checks whether the approved intervals match. New defects still require attention.",
 		compareIntentionalUnavailable:
 			"The selected intake report no longer qualifies.",
 		chooseOutputCopy: "Choose an output copy in Storage",

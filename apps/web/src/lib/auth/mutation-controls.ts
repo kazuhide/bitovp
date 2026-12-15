@@ -286,6 +286,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/qc/files/[id]/qc-download.tsx",
 		bindings: 1,
 	},
+	"qc.files.assess": {
+		minRole: "OPERATOR",
+		source: "app/qc/files/[id]/scene-assessment.tsx",
+		bindings: 1,
+	},
 	"qc.files.translate": {
 		minRole: "OPERATOR",
 		source: "app/qc/files/[id]/local-translation.tsx",
@@ -685,6 +690,10 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/qc/files/[id]/qc-download.tsx": {
 		writeCalls: 1,
 		controls: ["qc.files.download"],
+	},
+	"app/qc/files/[id]/scene-assessment.tsx": {
+		writeCalls: 1,
+		controls: ["qc.files.assess"],
 	},
 	"app/qc/files/[id]/local-translation.tsx": {
 		writeCalls: 1,
@@ -1198,6 +1207,12 @@ export const MUTATION_WRITE_FAMILIES = {
 		{
 			write: "POST /api/file-qc/jobs/x/delivery",
 			controls: ["qc.files.download"],
+		},
+	],
+	"app/qc/files/[id]/scene-assessment.tsx": [
+		{
+			write: "POST /api/file-qc/jobs/x/findings/x/assessment",
+			controls: ["qc.files.assess"],
 		},
 	],
 	"app/qc/files/[id]/local-translation.tsx": [

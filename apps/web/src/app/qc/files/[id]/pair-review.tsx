@@ -15,6 +15,7 @@ import {
 	fileQcPlaybackRange,
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
+import { AudioCorrection } from "./channel-correction";
 import {
 	audioLevels,
 	blackStarts,
@@ -118,12 +119,14 @@ function PairedResults({
 	const cloud =
 		result &&
 		source &&
-		output.findings.some(
-			(finding) =>
-				fileQcPlaybackRange(result, finding) &&
-				finding.endSec !== null &&
-				finding.endSec <= source.durationSec,
-		);
+		(output.findings.length === 0 ||
+			output.findings.some(
+				(finding) =>
+					(finding.startSec == null && finding.endSec == null) ||
+					(fileQcPlaybackRange(result, finding) &&
+						finding.endSec !== null &&
+						finding.endSec <= source.durationSec),
+			));
 	return (
 		<>
 			<table className="w-full table-fixed border-collapse text-left text-xs tabular-nums sm:text-sm">
@@ -185,6 +188,7 @@ function PairedResults({
 					))}
 				</tbody>
 			</table>
+			<AudioCorrection input={input} output={output} />
 			<SceneDifferences input={input} output={output} select={onInspect} />
 			<div className="space-y-2 border-zinc-800 border-t p-3 text-xs text-zinc-300">
 				{output.nextFindingCursor ? (

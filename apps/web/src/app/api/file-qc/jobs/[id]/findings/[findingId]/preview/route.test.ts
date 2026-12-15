@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	getServerContext: vi.fn(),
 	findFinding: vi.fn(),
+	findJob: vi.fn(),
 	getCredential: vi.fn(),
 	revealVersioned: vi.fn(),
 	createBrowser: vi.fn(),
@@ -25,6 +27,9 @@ vi.mock("@bitovp/storage", async (original) => ({
 	createBrowserForCredential: mocks.createBrowser,
 }));
 
+import * as proxies from "@/lib/server/file-qc-proxy";
+import * as rendering from "@/lib/server/file-qc-proxy-media";
+import { GET as previewJob } from "../../../preview/route";
 import { GET } from "./route";
 
 const org = "10000000-0000-4000-8000-000000000001";
@@ -141,7 +146,12 @@ let tenant: {
 		sessionGeneration: number;
 	};
 };
-function request(query: string, method = "GET", range = "bytes=2-7") {
+function request(
+	query: string,
+	method = "GET",
+	range = "bytes=2-7",
+	review = false,
+) {
 	const url = new URL(
 		`https://example.invalid/api/file-qc/jobs/${jobId}/findings/${findingId}/preview`,
 	);
@@ -149,7 +159,11 @@ function request(query: string, method = "GET", range = "bytes=2-7") {
 	return GET(
 		new Request(url, {
 			method,
-			headers: url.searchParams.has("grant") ? { Range: range } : {},
+			headers: url.searchParams.has("grant")
+				? { Range: range }
+				: review
+					? { "X-QC-Review": "1" }
+					: {},
 		}),
 		{
 			params: Promise.resolve({ id: jobId, findingId }),
@@ -184,7 +198,10 @@ beforeEach(() => {
 	};
 	mocks.getServerContext.mockImplementation(async () => ({
 		tenant,
-		prisma: { fileQcFinding: { findFirst: mocks.findFinding } },
+		prisma: {
+			fileQcJob: { findFirst: mocks.findJob },
+			fileQcFinding: { findFirst: mocks.findFinding },
+		},
 		credentials: {
 			get: mocks.getCredential,
 			revealVersioned: mocks.revealVersioned,
@@ -231,7 +248,7 @@ it.each([
 				id: findingId,
 				organizationId: org,
 				qcJobId: jobId,
-				qcJob: { organizationId: org, status: "FINISHED" },
+				qcJob: { organizationId: org, status: "FINISHED", mode: "FULL" },
 			},
 		}),
 	);
@@ -804,4 +821,334 @@ it("revalidates both credential scopes before any GET or HEAD range response", a
 		}
 	}
 	expect(mocks.getObject).not.toHaveBeenCalled();
+});
+
+function fullPreview(
+	query = "",
+	headers: Record<string, string> = { "X-QC-Review": "1" },
+) {
+	return previewJob(
+		new Request(
+			`https://example.invalid/api/file-qc/jobs/${jobId}/preview?expectedOrganizationId=${org}${query}`,
+			{ headers },
+		),
+		{ params: Promise.resolve({ id: jobId }) },
+	);
+}
+
+it("previews a finished FULL report without findings, independently of finding grants", async () => {
+	mocks.findJob.mockResolvedValue(output);
+	const descriptor = await fullPreview();
+	expect(descriptor.status).toBe(200);
+	const { grant, range } = await descriptor.json();
+	expect(range).toEqual({ startSeconds: 0, endSeconds: 6 });
+	expect(grant).toMatch(new RegExp(`^${tenant.payload?.exp}\\.`));
+	expect((await route(grant)).status).toBe(403);
+	expect(
+		(await fullPreview(`&grant=${grant}`, { Range: "bytes=2-7" })).status,
+	).toBe(206);
+	expect(mocks.findJob).toHaveBeenCalledWith(
+		expect.objectContaining({
+			where: {
+				id: jobId,
+				organizationId: org,
+				status: "FINISHED",
+				mode: "FULL",
+			},
+		}),
+	);
+	for (const change of [
+		{ mode: "FAST_STRUCTURAL" },
+		{ status: "FAILED" },
+		{ organizationId: intakeId },
+		{ id: intakeId },
+	]) {
+		mocks.findJob.mockResolvedValue({ ...output, ...change });
+		expect((await fullPreview()).status).toBe(404);
+	}
+	mocks.findJob.mockResolvedValue(linked.qcJob);
+	const comparison = await fullPreview(`&compare=${intakeId}`);
+	expect(await comparison.json()).toMatchObject({
+		range: { startSeconds: 0, endSeconds: 5.5 },
+		frameGrid: { num: 1, den: 30, count: 165 },
+	});
+	tenant.isImpersonating = true;
+	expect((await fullPreview()).status).toBe(403);
+});
+
+function selectUnversioned(media: Buffer, ext: string, codec: string) {
+	const key = `measured.${ext}`;
+	const identity = { size: media.length, etag: sourceIdentity.etag };
+	const sha256 = createHash("sha256").update(media).digest("hex");
+	const measured = {
+		...output,
+		targetBytes: BigInt(media.length),
+		targetSha256: sha256,
+		sourceIdentity: identity,
+		objectKey: key,
+		provenance: {
+			target: {
+				...output.provenance.target,
+				key,
+				sha256,
+				objectVersion: verificationRequestSha256(identity),
+			},
+		},
+		structuralProbe: {
+			container: { formats: [ext], startMs: 0, durationMs: 3000 },
+			video: [{ ...video, codec, width: 320, height: 180, durationMs: 3000 }],
+			audio: [
+				{
+					index: 1,
+					channels: 2,
+					startMs: 0,
+					skipAudioAnalysis: false,
+					isDolbyE: false,
+				},
+			],
+		},
+	};
+	mocks.findJob.mockResolvedValue(measured);
+	mocks.findFinding.mockResolvedValue({
+		...evidence,
+		endSec: 2,
+		qcJob: measured,
+	});
+	const headObject = vi.fn().mockResolvedValue(identity);
+	mocks.getObject.mockImplementation(async () =>
+		Readable.from([media.subarray(0, 11), media.subarray(11)]),
+	);
+	mocks.createBrowser.mockReturnValue({
+		getObject: mocks.getObject,
+		dispose: mocks.dispose,
+		headObject,
+	});
+	return headObject;
+}
+
+const auditionQuery = "&series=audition&audioStream=1&channel=0&atMs=1500";
+const auditionHeaders = { "X-QC-Audition": "1" };
+
+it("refuses unverified bytes, non-explicit preparation, and invalid channel selectors", async () => {
+	selectUnversioned(Buffer.alloc(256), "mov", "h264");
+	expect((await fullPreview("", {})).status).toBe(404);
+	expect((await fullPreview(auditionQuery)).status).toBe(400);
+	for (const query of [
+		`${auditionQuery}&channel=0`,
+		auditionQuery.replace("channel=0", "channel=2"),
+		auditionQuery.replace("audioStream=1", "audioStream=0"),
+		auditionQuery.replace("atMs=1500", "atMs=3000"),
+	]) {
+		expect((await fullPreview(query, auditionHeaders)).status).toBe(400);
+	}
+	expect(mocks.getObject).not.toHaveBeenCalled();
+	mocks.getObject.mockImplementation(async () =>
+		Readable.from([Buffer.alloc(256, 1)]),
+	);
+	expect((await fullPreview()).status).toBe(503);
+	expect(mocks.getObject).toHaveBeenCalledWith(
+		expect.objectContaining({
+			expectSize: 256,
+			expect: expect.objectContaining({ etag: sourceIdentity.etag }),
+		}),
+	);
+});
+const audioRow = (index: number, language: string) => ({
+	index,
+	language,
+	channels: 2,
+	startMs: 0,
+	skipAudioAnalysis: false,
+	isDolbyE: false,
+});
+const bilingual = {
+	...output,
+	structuralProbe: {
+		...output.structuralProbe,
+		audio: [audioRow(1, "eng"), audioRow(2, "jpn")],
+	},
+};
+it("binds finding and full-report audio selections to a single stream, even on pinned AVC", async () => {
+	const prepare = vi
+		.spyOn(proxies, "prepareReviewProxy")
+		.mockResolvedValue(true);
+	try {
+		mocks.findJob.mockResolvedValue(bilingual);
+		mocks.findFinding.mockResolvedValue({
+			...evidence,
+			qcJob: bilingual,
+			streamIndex: 2,
+		});
+		const descriptor = await request(
+			`expectedOrganizationId=${org}`,
+			"GET",
+			"",
+			true,
+		);
+		expect(await descriptor.json()).toMatchObject({
+			proxy: true,
+			outputAudio: 2,
+		});
+		expect(prepare.mock.calls[0]?.[1].video.audioStream).toBe(2);
+		expect(
+			(
+				await request(
+					`expectedOrganizationId=${org}&audioStream=1`,
+					"GET",
+					"",
+					true,
+				)
+			).status,
+		).toBe(404);
+		expect(prepare).toHaveBeenCalledTimes(1);
+		const selected = await (await fullPreview("&audioStream=2")).json();
+		expect(selected).toMatchObject({ proxy: true, outputAudio: 2 });
+		const original = await (await fullPreview("&audioStream=1")).json();
+		expect(original.outputAudio).toBe(1);
+		expect(selected.grant).not.toEqual(original.grant);
+		expect(
+			(await fullPreview(`&audioStream=1&grant=${selected.grant}`)).status,
+		).toBe(403);
+		expect((await fullPreview("&audioStream=-2")).status).toBe(400);
+		expect((await fullPreview("&audioStream=1&audioStream=2")).status).toBe(
+			400,
+		);
+		for (const query of ["", "&audioStream=42"]) {
+			expect(await (await fullPreview(query)).json()).toMatchObject({
+				outputAudio: null,
+			});
+		}
+		mocks.findJob.mockResolvedValue({
+			...bilingual,
+			structuralProbe: {
+				...bilingual.structuralProbe,
+				audio: [audioRow(2, "eng"), audioRow(2, "jpn")],
+			},
+		});
+		expect(await (await fullPreview("&audioStream=2")).json()).toMatchObject({
+			outputAudio: null,
+		});
+	} finally {
+		prepare.mockRestore();
+	}
+});
+
+it("matches comparison audio by unique language across reordered input streams and suppresses ambiguous matches", async () => {
+	const prepare = vi
+		.spyOn(proxies, "prepareReviewProxy")
+		.mockResolvedValue(true);
+	try {
+		const report = (audio: unknown[]) => ({
+			...bilingual,
+			referenceQcJob: {
+				...intake,
+				structuralProbe: { ...intake.structuralProbe, audio },
+			},
+		});
+		const linked = report([audioRow(6, "jpn"), audioRow(7, "eng")]);
+		mocks.findJob.mockResolvedValue(linked);
+		mocks.findFinding.mockResolvedValue({
+			...evidence,
+			qcJob: linked,
+			streamIndex: 2,
+		});
+		expect(
+			(await request(`${comparisonQuery}&audioStream=1`, "GET", "", true))
+				.status,
+		).toBe(404);
+		expect(prepare).not.toHaveBeenCalled();
+		const query = `&compare=${intakeId}&audioStream=2`;
+		const selected = await (await fullPreview(query)).json();
+		expect(selected).toMatchObject({ inputAudio: 6, outputAudio: 2 });
+		expect(prepare.mock.calls.map((c) => c[1].video.audioStream)).toEqual([
+			6, 2,
+		]);
+		const descriptor = await request(comparisonQuery, "GET", "", true);
+		expect(await descriptor.json()).toMatchObject({
+			inputAudio: 6,
+			outputAudio: 2,
+		});
+		expect(
+			(
+				await fullPreview(
+					`&compare=${intakeId}&audioStream=1&side=input&grant=${selected.inputGrant}`,
+				)
+			).status,
+		).toBe(403);
+		for (const audio of [
+			[audioRow(6, "jpn"), audioRow(7, "jpn")],
+			[audioRow(6, "und")],
+			[{ ...audioRow(6, "jpn"), skipAudioAnalysis: true }],
+		]) {
+			mocks.findJob.mockResolvedValue(report(audio));
+			expect(await (await fullPreview(query)).json()).toMatchObject({
+				inputAudio: null,
+				outputAudio: 2,
+			});
+		}
+	} finally {
+		prepare.mockRestore();
+	}
+});
+
+it("keeps verified private media separate per selected stream and rechecks access before cached reads", async () => {
+	const media = Buffer.alloc(128, 13);
+	const head = selectUnversioned(media, "mov", "h264");
+	const measured = await mocks.findJob();
+	mocks.findJob.mockClear();
+	mocks.findJob.mockResolvedValue({
+		...measured,
+		structuralProbe: {
+			...measured.structuralProbe,
+			audio: bilingual.structuralProbe.audio,
+		},
+	});
+	const render = vi
+		.spyOn(rendering, "renderReviewMedia")
+		.mockImplementation(async (_source, video, _signal, channel) => {
+			const file = await rendering.anonymousReviewFile();
+			const data = Buffer.from(
+				`track-${video.audioStream}-${channel?.channel ?? "video"}`,
+			);
+			await file.writeFile(data);
+			return { file, size: data.byteLength };
+		});
+	try {
+		for (const index of [1, 2, 1]) {
+			const query = `&audioStream=${index}`;
+			const response = await fullPreview(query);
+			expect(response.status).toBe(200);
+			const { grant } = await response.json();
+			const bytes = await fullPreview(`${query}&grant=${grant}`, {
+				Range: "bytes=0-",
+			});
+			expect(bytes.status).toBe(206);
+			expect(await bytes.text()).toBe(`track-${index}-video`);
+			expect(bytes.headers.get("Cache-Control")).toBe("private, no-store");
+		}
+		const audition = await fullPreview(auditionQuery, auditionHeaders);
+		expect(audition.headers.get("Content-Type")).toBe("audio/wav");
+		expect(await audition.text()).toBe("track-1-0");
+		expect(render).toHaveBeenCalledTimes(3);
+		expect(mocks.getObject).toHaveBeenCalledTimes(2);
+		const { grant } = await (await fullPreview("&audioStream=1")).json();
+		head.mockResolvedValue({ size: 1, etag: "new version" });
+		expect(
+			(
+				await fullPreview(`&audioStream=1&grant=${grant}`, {
+					Range: "bytes=0-",
+				})
+			).status,
+		).toBe(409);
+		tenant.actor = "user:second";
+		expect(
+			(
+				await fullPreview(`&audioStream=1&grant=${grant}`, {
+					Range: "bytes=0-",
+				})
+			).status,
+		).toBe(403);
+	} finally {
+		render.mockRestore();
+	}
 });

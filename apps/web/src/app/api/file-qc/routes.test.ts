@@ -1844,3 +1844,74 @@ it("reports an ETag alone as unversioned, and never treats an invalid preview ke
 	).toBe(400);
 	expect(mocks.createJob).not.toHaveBeenCalled();
 });
+
+it("authorizes scene advice against the stored finding and reads matching review history only", async () => {
+	const { POST } = await import(
+		"./jobs/[id]/findings/[findingId]/assessment/route"
+	);
+	const invoke = (body: unknown = { organizationId: org }) =>
+		POST(req("assessment", "POST", body), findingParams());
+	for (const role of [context("VIEWER"), context("ADMIN", true)]) {
+		mocks.context.mockResolvedValueOnce(role);
+		expect((await invoke()).status).toBe(403);
+	}
+	expect((await invoke({ organizationId: id })).status).toBe(400);
+	expect(
+		(await invoke({ organizationId: org, endpoint: "override" })).status,
+	).toBe(400);
+	expect(mocks.prisma.fileQcFinding.findFirst).not.toHaveBeenCalled();
+	vi.stubEnv("BITOVP_AISA_TRANSLATION_BASE_URL", "");
+	vi.stubEnv("BITOVP_AISA_TRANSLATION_MODEL", "");
+	const identity = {
+		targetSha256: "6".repeat(64),
+		namespaceId: "s3:aws",
+		bucket: "test",
+		objectKey: "file.mov",
+		credentialId: id,
+		profileSnapshot: { formatVersion: 1 },
+		direction: "INTAKE",
+	};
+	mocks.prisma.fileQcFinding.findFirst.mockResolvedValueOnce({
+		ruleId: "VIDEO_BLACK",
+		category: "VIDEO_DEFECT",
+		streamIndex: 0,
+		startSec: 5,
+		endSec: 6,
+		qcJob: { ...identity, triggerKey: null, finishedAt: new Date(9000) },
+	});
+	mocks.prisma.fileQcFinding.findMany
+		.mockResolvedValueOnce([
+			{
+				qcJobId: "older",
+				reviewedAt: new Date(8000),
+				confirmedIntentional: true,
+				reviewStatus: "CONFIRMED",
+				qcJob: { finishedAt: new Date(6000) },
+			},
+		])
+		.mockResolvedValueOnce([]);
+	const response = await invoke();
+	expect(response.status).toBe(200);
+	expect(response.headers.get("cache-control")).toContain("no-store");
+	expect(await response.json()).toEqual({
+		jobId: id,
+		findingId,
+		organizationId: org,
+		advice: null,
+		previous: { intentional: 1, mistaken: 0, other: 0, partial: false },
+	});
+	const scope = mocks.prisma.fileQcFinding.findMany.mock.calls[0]?.[0].where;
+	expect(scope).toMatchObject({
+		organizationId: org,
+		ruleId: "VIDEO_BLACK",
+		streamIndex: 0,
+		startSec: 5,
+		endSec: 6,
+		qcJob: {
+			...identity,
+			organizationId: org,
+			profileSnapshot: { equals: identity.profileSnapshot },
+		},
+	});
+	expect(mocks.reviewFinding).not.toHaveBeenCalled();
+});

@@ -23,12 +23,13 @@ const props = {
 	inputId: "20000000-0000-4000-8000-000000000004",
 	start: 2,
 	end: 3,
-	onClose: vi.fn(),
 	onPosition: vi.fn(),
 	transport: createRef<IntervalTransport>(),
 };
 const descriptor = {
 	inputGrant: "a",
+	inputAudio: 1,
+	outputAudio: 1,
 	outputGrant: "b",
 	range: { startSeconds: 0, endSeconds: 5 },
 	frameGrid: null,
@@ -117,4 +118,68 @@ it("keeps millisecond scrubber bounds exclusive across fractional-second roundin
 	});
 	expect(slider).toHaveAttribute("min", "3");
 	expect(slider).toHaveAttribute("max", "4000");
+});
+
+it("starts a full comparison without findings, changing both rates but auditioning only one side", async () => {
+	const user = userEvent.setup();
+	apiFetch.mockResolvedValue(descriptor);
+	connect.mockReturnValue({
+		setLoop: vi.fn(),
+		dispose: vi.fn(),
+		seek: vi.fn(),
+	});
+	renderWithQuery(
+		<ReviewVideoComparison {...props} findingId={undefined} end={undefined} />,
+	);
+	const input = (await screen.findByLabelText(
+		"Input video",
+	)) as HTMLVideoElement;
+	const output = screen.getByLabelText("Output video") as HTMLVideoElement;
+	expect(apiFetch).toHaveBeenCalledWith(
+		`/api/file-qc/jobs/${props.jobId}/preview?compare=${props.inputId}&expectedOrganizationId=${props.organizationId}`,
+		expect.objectContaining({ headers: { "X-QC-Review": "1" } }),
+	);
+	expect(connect.mock.calls[0]?.[4]).toBe(props.start);
+	await user.selectOptions(screen.getByLabelText("Playback speed"), "0.25");
+	expect(input.playbackRate).toBe(0.25);
+	expect(output.playbackRate).toBe(0.25);
+	await user.click(screen.getByRole("button", { name: "Input audio" }));
+	expect([input.muted, output.muted]).toEqual([false, true]);
+	await user.click(screen.getByRole("button", { name: "Output audio" }));
+	expect([input.muted, output.muted]).toEqual([true, false]);
+});
+
+it("retires the active speaker when switching tracks and hides a missing input match", async () => {
+	const user = userEvent.setup();
+	apiFetch
+		.mockResolvedValueOnce(descriptor)
+		.mockResolvedValueOnce({ ...descriptor, inputAudio: null, outputAudio: 2 });
+	const dispose = vi.fn();
+	connect.mockReturnValue({ setLoop: vi.fn(), dispose, seek: vi.fn() });
+	const view = renderWithQuery(
+		<ReviewVideoComparison {...props} audioStream={1} />,
+	);
+	await user.click(await screen.findByRole("button", { name: "Output audio" }));
+	expect(screen.getByRole("button", { name: "Output audio" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	view.rerender(<ReviewVideoComparison {...props} audioStream={2} />);
+	await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+	expect(dispose).toHaveBeenCalledOnce();
+	expect(screen.queryByRole("button", { name: "Input audio" })).toBeNull();
+	expect(screen.getByRole("button", { name: "Output audio" })).toHaveAttribute(
+		"aria-pressed",
+		"false",
+	);
+	expect(
+		(screen.getByLabelText("Output video") as HTMLVideoElement).muted,
+	).toBe(true);
+	expect(apiFetch.mock.calls[1]?.[0]).toContain("&audioStream=2&");
+	expect(connect.mock.calls[1]?.[2].input).toContain(
+		"&audioStream=2&side=input",
+	);
+	expect(connect.mock.calls[1]?.[2].output).toContain(
+		"&audioStream=2&side=output",
+	);
 });

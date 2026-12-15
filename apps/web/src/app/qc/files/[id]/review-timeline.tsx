@@ -148,6 +148,7 @@ const Markers = memo(function Markers({
 export function useReviewWindow(
 	selected: FileQcFindingItem | undefined,
 	durationMs: number,
+	withContext = false,
 ) {
 	const [zoom, setZoom] = useState(false);
 	const interval = useMemo(
@@ -155,13 +156,14 @@ export function useReviewWindow(
 		[selected, durationMs],
 	);
 	const domain = useMemo(
-		() => timeWindow(interval, durationMs, zoom),
-		[interval, durationMs, zoom],
+		() => timeWindow(interval, durationMs, zoom, withContext),
+		[interval, durationMs, zoom, withContext],
 	);
-	return { interval, domain, zoom, setZoom };
+	return { interval, domain, zoom, setZoom, withContext };
 }
 
 type Props = {
+	profile?: unknown;
 	view: ReturnType<typeof useReviewWindow>;
 	subtitles?: SubtitleFile;
 	reference?: Reference;
@@ -180,6 +182,7 @@ type Props = {
 };
 
 export function ReviewTimeline({
+	profile,
 	view,
 	subtitles,
 	reference,
@@ -211,6 +214,7 @@ export function ReviewTimeline({
 	const chart = data ? (
 		compare.audio ? (
 			<ReviewOverlay
+				profile={profile}
 				input={compare.audio}
 				output={data}
 				metric={displayed}
@@ -220,7 +224,12 @@ export function ReviewTimeline({
 			/>
 		) : (
 			<Scrubber domain={domain} seek={seek}>
-				<ReviewChart data={data} domain={domain} cursor={cursor} />
+				<ReviewChart
+					profile={profile}
+					data={data}
+					domain={domain}
+					cursor={cursor}
+				/>
 			</Scrubber>
 		)
 	) : null;
@@ -228,7 +237,7 @@ export function ReviewTimeline({
 		{ length: 5 },
 		(_, i) => domain.from + (span * i) / 4,
 	);
-	const windowed = timeWindow(interval, durationMs, true);
+	const windowed = timeWindow(interval, durationMs, true, view.withContext);
 	const canZoom = interval && (windowed.from > 0 || windowed.to < durationMs);
 	const timeline = (
 		<section
@@ -281,7 +290,7 @@ export function ReviewTimeline({
 							size="sm"
 							aria-pressed={zoom}
 							onClick={() => {
-								if (!zoom && (cursor < interval.from || cursor > interval.to))
+								if (!zoom && (cursor < windowed.from || cursor > windowed.to))
 									seek(interval.from);
 								setZoom((v) => !v);
 							}}

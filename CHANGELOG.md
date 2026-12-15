@@ -10,6 +10,9 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Inspect slow Live uploads by output path and time, configure DVB TTML subtitles, and reset DVR at a UTC timestamp. Restarting the HLS media sequence requires a separate choice.
 - Opt in to 24/7 Live channels or Nielsen PCM-to-ID3 extraction. Live Media Ingest outputs can carry generated tags on a timed metadata track.
+- Review File QC scenes in priority order, see how each measurement compares with the saved limit, and preview eligible MOV, MXF and MP4 files with synchronized comparison, low speeds and channel audition. The viewer verifies the measured bytes before preparing a private proxy for a source without a version ID.
+- Distinguish short fades with continuous picture timing and sustained audio from losses of signal. Compare reviewed scenes in a linked full output scan and flag new or extended defects. Inspect prior decisions and request local model advice without changing the verdict.
+- Check channel peaks, signed waveforms, balance, phase and silent intervals. Compare a proposed gain adjustment with the measured result of a linked correction.
 - Compare an output File QC report with its linked intake. Overlay loudness or stereo phase and jump to the largest change between measurements taken at the same time.
 - Inspect sample peaks and signed PCM waveforms by physical channel in ADM BWF files. The browser reads at most one second and 2 MiB per selected interval.
 - Review File QC findings with evidence, interval playback, measured audio tracks and a shared timeline. Filter open findings, zoom to an interval and move between findings without losing draft review notes.

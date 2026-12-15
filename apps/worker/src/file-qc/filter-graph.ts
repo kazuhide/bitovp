@@ -1,4 +1,6 @@
 import { isAbsolute, normalize } from "node:path";
+import { type ReviewPhasePair, surroundPairs } from "./channel-meter";
+import type { WaveTap } from "./channel-wave";
 
 type VideoStream = { index: number; attachedPicture?: boolean };
 type AudioStream = {
@@ -24,6 +26,7 @@ export type FileQcGraphRules = {
 	stereoPhase?: boolean;
 	/** Observe exact audio clocks for reviewed-reference comparisons. */
 	captureAudioClock?: boolean;
+	captureScene?: boolean;
 	minimumBlackMs?: number;
 	minimumFreezeMs?: number;
 	minimumSilenceMs?: number;
@@ -210,6 +213,8 @@ export function buildFileQcFilterGraph(
 	const audioTracks: AudioTrack[] = [];
 	const analyzedAudioStreams: number[] = [];
 	const phaseStreams: FileQcPhaseStream[] = [];
+	const reviewPairs: ReviewPhasePair[] = [];
+	const waveTaps: WaveTap[] = [];
 	const loudnessStreams: number[] = [];
 	// FFmpeg can abort while draining unrelated input streams in the same
 	// graph. Give each decoded stream its own graph and keep a single input.
@@ -222,10 +227,13 @@ export function buildFileQcFilterGraph(
 		const idet = `idet@${instance}`;
 		// Tap the decoder before idet can negotiate an RGB-to-YUV conversion.
 		// Keep the field-order, black and freeze measurements on the same branch.
+		const captureScene = fullScan && rules.captureScene === true;
 		const branches = fullScan
 			? [
 					`${source}split=2[vtap][vscan]`,
-					`[vscan]${idet},split=3[vfull][vblack][vfreeze]`,
+					captureScene
+						? `[vscan]${idet},split=4[vfull][vblack][vfreeze][vscene]`
+						: `[vscan]${idet},split=3[vfull][vblack][vfreeze]`,
 				]
 			: [`${source}${idet}[vfull]`];
 		outputs.push("[vfull]");
@@ -236,6 +244,12 @@ export function buildFileQcFilterGraph(
 				DEFAULT_MINIMUM_FREEZE_MS,
 			);
 			branches.push(`[vtap]${activeArea}@${instance}[vcrop]`);
+			// An independent 8-bit tap keeps the original black threshold,
+			// decoded pixels and clock intact. Log mean luma and changes between successive frames.
+			if (captureScene)
+				branches.push(
+					`[vscene]scale=32:18:flags=area:out_range=tv,format=yuv420p,signalstats,metadata@${instance}=mode=print:key=lavfi.signalstats.YAVG${qcMetadataLog},metadata@v1${instanceSuffix}=mode=print:key=lavfi.signalstats.YDIF${qcMetadataLog},nullsink`,
+				);
 			// blackdetect otherwise reports an EOF tail through the last frame's
 			// start PTS and rounds its duration threshold to whole input ticks.
 			branches.push(
@@ -273,13 +287,45 @@ export function buildFileQcFilterGraph(
 		const measuresPhase =
 			stereoPhase && channels === 2 && channelLayout === "stereo";
 		const phaseTap = measuresPhase ? `[aphase_in${ordinal}]` : "";
-		const taps = 2 + Number(widePcm) + Number(measuresPhase);
+		// Isolate two original channels at a time. aphasemeter on a whole
+		// surround input would silently negotiate a stereo downmix.
+		const pairs =
+			stereoPhase &&
+			loudnessTimeSeries &&
+			sampleRate &&
+			boundedInt(sampleRate, 1, 768000)
+				? surroundPairs(channelLayout, channels)
+				: [];
+		const pairLabels = pairs.map((_, p) => `[apair${ordinal}_${p}]`);
+		const wave =
+			fullScan &&
+			rules.captureScene &&
+			loudnessTimeSeries &&
+			channels <= 8 &&
+			sampleRate &&
+			boundedInt(sampleRate, 1, 192000)
+				? `[wave${ordinal}]`
+				: "";
+		const taps =
+			2 +
+			Number(widePcm) +
+			Number(measuresPhase) +
+			pairs.length +
+			Number(!!wave);
 		const branches = [
-			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}`,
+			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}${pairLabels.join("")}${wave}`,
 			`${eof}${audioClockTap(instance, ordinal, qcMetadataLog, captureAudioClock)}`,
 		];
 		if (widePcm)
 			branches.push(`${statsTap}${astats},aresample=osf=dbl,anullsink`);
+		if (wave && sampleRate) {
+			// Delete inherited metadata so only these measured samples are logged.
+			const waveTag = `p${3000 + ordinal}`;
+			branches.push(
+				`${wave}aformat=sample_fmts=dbl,asettb=expr=1/sr,asetnsamples=n=${sampleRate}:p=0,ametadata=mode=delete,astats=metadata=1:reset=1:measure_perchannel=Min_level+Max_level:measure_overall=none,ametadata@${waveTag}${instanceSuffix}=mode=print${qcMetadataLog},anullsink`,
+			);
+			waveTaps.push({ stream: index, tag: waveTag, channels, sampleRate });
+		}
 
 		const filters: string[] = [];
 		if (fullScan) {
@@ -320,6 +366,20 @@ export function buildFileQcFilterGraph(
 			outputs.push(phaseOutput);
 			phaseStreams.push({ stream: index, samplesPerWindow: sampleRate });
 		}
+		for (const [p, [left, right]] of pairs.entries()) {
+			if (!sampleRate) continue;
+			const pairTag = `p${1000 + ordinal * 10 + p}`;
+			branches.push(
+				`${pairLabels[p]}pan=stereo|c0=c${left}|c1=c${right},asettb=expr=1/sr,asetnsamples=n=${sampleRate}:p=0,aphasemeter=video=0:rate=1,ametadata@${pairTag}${instanceSuffix}=mode=print:key=lavfi.aphasemeter.phase${qcMetadataLog},anullsink`,
+			);
+			reviewPairs.push({
+				stream: index,
+				tag: pairTag,
+				left,
+				right,
+				sampleRate,
+			});
+		}
 		filterGraphs.push(branches.join(";"));
 	}
 
@@ -333,6 +393,8 @@ export function buildFileQcFilterGraph(
 		audioTracks,
 		analyzedAudioStreams,
 		phaseStreams,
+		reviewPairs,
+		waveTaps,
 		loudnessStreams,
 		outputs,
 	};

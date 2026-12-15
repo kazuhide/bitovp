@@ -380,6 +380,56 @@ describe("report gate", () => {
 			),
 		);
 	});
+	it("resolves only attributed intentional scene warnings, never errors", () => {
+		const row: Row = {
+			...report(),
+			verdict: "PASS_WITH_WARNINGS",
+			findingCounts: { ...report().findingCounts, WARN: 1 },
+		};
+		const scene: Finding = {
+			...warning,
+			ruleId: "VIDEO_BLACK",
+			category: "VIDEO_DEFECT",
+			streamIndex: 0,
+			startSec: 0.12,
+			endSec: 0.7,
+			reviewStatus: "CONFIRMED",
+			confirmedIntentional: true,
+		};
+		expect(fileQcReportGate(row, [scene])).toBe("PASSED");
+		expect(fileQcReportGate(row, [{ ...scene, severity: "ERROR" }])).toBe(
+			"FAILED",
+		);
+		expect(fileQcReportGate({ ...row, direction: "OUTPUT" }, [scene])).not.toBe(
+			"PASSED",
+		);
+		fc.assert(
+			fc.property(
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				(intentional, valid, hasNote, current, attributed, known) => {
+					const finding: Finding = {
+						...scene,
+						confirmedIntentional: intentional,
+						endSec: valid ? 0.7 : 0.1,
+						reviewNote: hasNote ? "Fade" : "",
+						reviewedAt: current ? finishedAt : createdAt,
+						reviewedBy: attributed ? "operator" : null,
+						ruleId: known ? "VIDEO_BLACK" : "OTHER",
+					};
+					expect(fileQcReportGate(row, [finding])).toBe(
+						intentional && valid && hasNote && current && attributed && known
+							? "PASSED"
+							: "REVIEW_REQUIRED",
+					);
+				},
+			),
+		);
+	});
 	it("requires a reasoned, attributable waiver after completion for every active warning", () => {
 		const row: Row = {
 			...report(),

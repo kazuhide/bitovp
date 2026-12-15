@@ -3,6 +3,7 @@
 import { memo, useMemo } from "react";
 import { useT } from "@/lib/i18n/context";
 import type { FileQcAudioSeries } from "../file-qc-series";
+import { IntegratedBand } from "./channel-band";
 import { clock, type Domain, observedAt, plot } from "./review-clock";
 
 function number(value: number | null | undefined, scale: number) {
@@ -52,10 +53,12 @@ const Trace = memo(function Trace({
 });
 
 export function ReviewChart({
+	profile,
 	data,
 	domain,
 	cursor,
 }: {
+	profile?: unknown;
 	data: FileQcAudioSeries;
 	domain: Domain;
 	cursor: number;
@@ -121,6 +124,14 @@ export function ReviewChart({
 								{number(loudness?.shortTermCentiLufs, 100)} LUFS
 							</b>
 						</span>
+						{traces ? (
+							<IntegratedBand
+								profile={profile}
+								high={traces.high}
+								low={traces.low}
+								legend
+							/>
+						) : null}
 						<span className="ml-auto text-zinc-400">
 							{loudness
 								? t("fileQc.studio.sampleTime", { time: clock(loudness.atMs) })
@@ -130,6 +141,11 @@ export function ReviewChart({
 					{traces ? (
 						<div className="relative mt-2 h-20 bg-zinc-950">
 							<div className="absolute inset-x-0 top-1/2 border-zinc-700 border-t border-dashed" />
+							<IntegratedBand
+								profile={profile}
+								high={traces.high}
+								low={traces.low}
+							/>
 							<Trace path={traces.m} secondary={traces.s} />
 							<span className="absolute top-0 right-0 bg-zinc-950/75 px-1 text-xs text-zinc-400">
 								{traces.high / 100}

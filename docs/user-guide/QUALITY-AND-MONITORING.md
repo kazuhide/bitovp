@@ -30,15 +30,27 @@ positive needs a reviewer and a reason. An active error still stops the
 checked workflow.
 
 Choose **Full input and output scan** when both stages need black frame,
-freeze, silence and loudness measurements. During intake, a blackout up
-to five seconds inside the program can become a warning when all audio
-tracks have sustained level measurements above −50 LUFS and no overlapping
-silence. A freeze wholly within that blackout also needs review. This rule
-requires a clean scan without manual exclusions or overrides of either rule.
-It never softens an output defect. Use the scene list for overlapping
-silence and prolonged events first. The linked comparison separates times
-unique to either picture when both have complete comparable measurements.
-The comparison does not establish that both cuts are editorially identical.
+freeze, silence and loudness measurements. On a full standard or full signal
+intake scan, a blackout inside the program lasting up to five seconds can be
+**Info** when the picture clock stays continuous, the picture fades out and
+back in, and sound continues or fades smoothly on every track. A short opening fade can also qualify when picture and sound rise together. A freeze contained in that
+transition can share its disposition. A cut to black with continuing sound,
+a short edge fade or a bounded silence may still need review. Missing evidence,
+overrides and strict checks keep the original severity.
+
+Use **Priority** to find overlapping sound and picture events first. Open a
+related event to check its own measured duration, limit and review status.
+**Open only** focuses on unreviewed warnings and errors. Record a reason
+when confirming an eligible intentional warning at intake. An active error
+still blocks the stage. **History and AI review** compares prior decisions
+for that exact file, profile and interval. The optional local model uses the
+measurements. Only the reviewer can record a decision.
+
+When pairing an output with an approved input, explicitly select reuse of
+known findings for a full signal review. A matching measured fade can retain **Info** independently of a reviewer. A re-encode needs matching measured
+clocks, signals, stream mapping and exact event boundaries. Check new events,
+extended events and uncertain matches separately. Reopening an approval
+invalidates the original handoff. Run the output check again.
 
 For a single S3 video, choose **Input QC before encoding → Require a pass**
 in the VOD wizard. See [input requirements](../API-USAGE.md#require-input-qc-before-a-vod-encode).
@@ -132,7 +144,7 @@ output (B). **Preview finding interval** still plays the output alone.
 - Drag the **Wipe** divider or focus it and press the arrow keys. Choose
   **Side by side** to keep both pictures visible.
 - Playback starts paused at **Finding start**. The amber part of the scrubber
-  marks the finding. Up to two seconds on either side show how it begins
+  marks the finding. Up to five seconds on either side show how it begins
   and ends. **Loop comparison window** repeats the whole window.
 - The output drives elapsed time from the first picture in each file.
   A − B compares the latest presented frame timestamps in milliseconds.
@@ -142,11 +154,16 @@ output (B). **Preview finding interval** still plays the output alone.
   measured during both scans. The target number starts at 1. Browser seeks
   are approximate. Without a common measured period, use the time slider.
 
-Comparison requires an operator session and two accessible, versioned
-S3-compatible objects with completed full scans. Each MP4 must have one
-H.264 video starting at zero and cover the finding. Open the comparison
-again to renew expired access. Reviewing the videos leaves the verdict
-and publication status unchanged.
+Use the speed control for 0.25×, 0.5× or normal speed. On reports without
+a timed finding, open the program to review the complete file.
+
+Comparison requires an operator session and two accessible S3-compatible
+objects with completed full scans. Each source needs one video, a zero
+start time and coverage of the finding. A versioned AVC MP4 can play directly.
+For eligible MOV, MP4 and MXF files up to 4 GiB, the server can verify
+the bytes against the report and prepare a temporary private copy. A size or
+SHA-256 mismatch stops playback. Open the comparison again to renew expired
+access. Delivery still requires versioned objects and a current QC decision.
 
 Pause the comparison and expand **Video scopes**. Choose **Input** or
 **Output** to inspect the luma waveform by horizontal position and the RGB
@@ -272,6 +289,15 @@ timing, match type and available confidence.
 The original PDF and JSON downloads cover the stored report only.
 
 ## Review audio in File QC
+
+Open the channel view to locate the highest true peak by channel and time
+window. Select a position on the timeline and listen to a single original
+channel. Check silent runs, balance and phase against the track layout.
+A silent LFE channel or negative correlation merits a listen in context.
+A gain estimate predicts a level shift. Only a measured correction can
+confirm the resulting loudness and true peak. Older scans may lack these
+measurements. Use **Run intake QC again** to create a new report for the
+current object and review the profile before submitting.
 
 In **File QC** (`/qc/files`), open a finished output with a linked intake.
 Select an output stream with measurements and choose **Compare with input**.

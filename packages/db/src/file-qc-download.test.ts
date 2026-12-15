@@ -243,6 +243,166 @@ function pair(preset = false) {
 }
 
 describe("manual QC download", () => {
+	it.each([
+		"revoked",
+		"changed review",
+		"changed measurement",
+		"swapped reference",
+		"changed target",
+		"forged approval",
+		"legacy silence transfer",
+		"legacy cinematic transfer",
+		"legacy intake signature",
+		"missing output signature",
+	])("binds the intentional snapshot and blocks a %s", async (mutation) => {
+		const { read, input, output } = pair();
+		const [audio] = input.signalSummary.audio;
+		const [item] = input.findings;
+		if (!audio || !item) throw new Error("Missing intake finding");
+		const finding = Object.assign(item, {
+			ruleId: "AUDIO_SILENCE",
+			category: "AUDIO_DEFECT",
+			streamIndex: 1,
+			startSec: 0.1,
+			endSec: 0.5,
+			reviewStatus: "CONFIRMED",
+			confirmedIntentional: true,
+		});
+		const snapshot = {
+			formatVersion: 1,
+			reportId: input.id,
+			target: { ...input.provenance.target },
+			byteCount: 1234,
+			measurementSha256: verificationRequestSha256({
+				provenance: input.provenance,
+				structuralProbe: input.structuralProbe,
+				signalSummary: input.signalSummary,
+			}),
+			findings: [
+				{
+					findingId: finding.id,
+					streamIndex: 1,
+					ruleId: finding.ruleId,
+					interval: { startMs: 100, endMs: 500 },
+					reviewedAt: finding.reviewedAt.toISOString(),
+				},
+			],
+		};
+		const [approval] = snapshot.findings;
+		if (!approval) throw new Error("Missing approval");
+		Object.assign(output, {
+			referenceSnapshot: snapshot,
+			requestHash: prepareFileQcJobData(organizationId, {
+				...output,
+				compareKnownIntakeFindings: true,
+			}).requestHash,
+		});
+		expect((await read())?.receipt).toMatch(/^[0-9a-f]{64}$/u);
+		switch (mutation) {
+			case "revoked":
+				finding.confirmedIntentional = false;
+				finding.reviewStatus = "WAIVED";
+				break;
+			case "changed review":
+				finding.reviewedAt = new Date(2000);
+				break;
+			case "changed measurement":
+				audio.loudness.integratedCentiLufs++;
+				break;
+			case "swapped reference":
+				snapshot.reportId = randomUUID();
+				break;
+			case "changed target":
+				snapshot.target.sha256 = "b".repeat(64);
+				break;
+			case "forged approval":
+				approval.interval.endMs++;
+				break;
+			default: {
+				const observation = output.findings[0];
+				if (!observation) throw new Error("Missing output finding");
+				const comparison = {
+					status:
+						mutation === "legacy cinematic transfer"
+							? "CINEMATIC_MATCH"
+							: "MATCHED",
+					matchedIntakeReportId: input.id,
+					basis: "SAME_BYTES",
+				};
+				Object.assign(observation, {
+					measured: { referenceComparison: comparison },
+				});
+				expect(await read()).not.toBeNull();
+				const cinematic = mutation === "legacy cinematic transfer";
+				const window = { startMs: 100, endMs: 500 };
+				const bytes = (array: number[]) =>
+					Buffer.from(array).toString("base64");
+				const levels = bytes(Array(8).fill(106));
+				const signature = {
+					version: 2,
+					video: 0,
+					audio: 1,
+					firstPts: 0,
+					cadenceTicks: 1,
+					frameCount: 20,
+					firstMs: 100,
+					windows: 8,
+					luma: bytes(Array.from({ length: 20 }, (_, i) => i + 20)),
+					motion: bytes(Array(20).fill(4)),
+					sound: levels,
+					fades: "C",
+					blackSound: "A",
+					blackLevels: [bytes(Array(7).fill(106))],
+					silencePicture: [bytes(Array(22).fill(45))],
+				};
+				Object.assign(observation, {
+					ruleId: cinematic ? "VIDEO_BLACK" : "AUDIO_SILENCE",
+					category: cinematic ? "VIDEO_DEFECT" : "AUDIO_DEFECT",
+					streamIndex: cinematic ? 0 : 1,
+					startSec: 0.1,
+					endSec: 0.5,
+				});
+				for (const row of [input, output]) {
+					const image = row.signalSummary.video[0],
+						sound = row.signalSummary.audio[0];
+					if (!image || !sound) throw new Error("missing signal fixture");
+					Object.assign(image, { black: [window] });
+					Object.assign(sound, { silence: [window] });
+				}
+				const setIntake = (version: number) => {
+					Object.assign(input.signalSummary, {
+						sceneSignature: { ...signature, version },
+					});
+					snapshot.measurementSha256 = verificationRequestSha256({
+						provenance: input.provenance,
+						structuralProbe: input.structuralProbe,
+						signalSummary: input.signalSummary,
+					});
+				};
+				comparison.basis = "MEASURED_SIGNALS";
+				setIntake(2);
+				Object.assign(output.signalSummary, { sceneSignature: { version: 2 } });
+				expect(await read()).toBeNull();
+				const summary = Object.assign(output.signalSummary, {
+					sceneSignature: structuredClone(signature),
+				});
+				expect(await read()).not.toBeNull();
+				if (cinematic)
+					summary.sceneSignature.blackLevels = [bytes(Array(7).fill(82))];
+				else
+					summary.sceneSignature.silencePicture = [bytes(Array(20).fill(45))];
+				expect(await read()).toBeNull();
+				summary.sceneSignature = structuredClone(signature);
+				if (mutation === "legacy intake signature") setIntake(1);
+				else if (mutation === "missing output signature")
+					Reflect.deleteProperty(summary, "sceneSignature");
+				else summary.sceneSignature.version = 1;
+				break;
+			}
+		}
+		expect(await read()).toBeNull();
+	});
+
 	it("binds both reports and every review in a stable receipt without exposing review details", async () => {
 		const t = pair();
 		const initial = await t.read();

@@ -1,5 +1,6 @@
 "use client";
 
+import { Repeat } from "lucide-react";
 import {
 	type Ref,
 	useEffect,
@@ -8,9 +9,12 @@ import {
 	useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { useT } from "@/lib/i18n/context";
 import type { PublicBandingAssessment } from "@/lib/server/banding-public";
+import { clock } from "../files/[id]/review-clock";
 import { observePresentationOrigin } from "./presentation-origin";
+import { ReviewControls } from "./review-controls";
 
 type Interval = Pick<
 	PublicBandingAssessment["ranges"][number],
@@ -31,7 +35,9 @@ function useIntervalVideo(
 	url: string,
 	range: Interval,
 	onPosition?: (seconds: number) => void,
+	initialSeconds?: number,
 ) {
+	const loop = useRef(false);
 	const report = useRef(onPosition);
 	useEffect(() => {
 		report.current = onPosition;
@@ -53,6 +59,7 @@ function useIntervalVideo(
 		let end = 0;
 		let pendingPlay = true;
 		let pendingStart = true;
+		let requestedStart = 0;
 		let animation = 0;
 		let cancelOrigin = () => {};
 		let seekTimeout = 0;
@@ -75,6 +82,10 @@ function useIntervalVideo(
 			if (video.currentTime >= start)
 				report.current?.(Math.min(end, video.currentTime) - origin);
 			if (video.currentTime >= end) {
+				if (loop.current && (!video.paused || video.ended)) {
+					seekAndPlay();
+					return;
+				}
 				pause("ended");
 				// The end is exclusive. Browser seeking is approximate, not frame-exact.
 				video.currentTime = Math.max(
@@ -100,15 +111,19 @@ function useIntervalVideo(
 				video.readyState < 2
 			)
 				return;
-			if (video.currentTime < start - 0.000001) {
+			const minimum = pendingStart ? requestedStart : start;
+			if (video.currentTime < minimum - 0.000001) {
 				// Metadata duration can grow when the browser reads the tail of an MP4.
 				// Retry a clamped initial seek only after the requested start is seekable.
-				if (video.duration < start) return;
-				video.currentTime = start;
+				if (video.duration < minimum) return;
+				video.currentTime = minimum;
 				return;
 			}
 			if (video.currentTime >= end) return fail("range");
-			if (pendingStart && Math.abs(video.currentTime - start) > 0.000001)
+			if (
+				pendingStart &&
+				Math.abs(video.currentTime - requestedStart) > 0.000001
+			)
 				return fail("range");
 			pendingStart = false;
 			pendingPlay = false;
@@ -128,22 +143,25 @@ function useIntervalVideo(
 				if (!disposed && token === operation) fail("media");
 			}
 		}
-		function seekAndPlay() {
+		function seekAndPlay(at = start) {
 			if (origin === undefined || disposed || failed) return;
 			pause();
+			requestedStart = at;
 			pendingPlay = true;
 			pendingStart = true;
 			setStatus("loading");
 			seekTimeout = window.setTimeout(() => fail("range"), 10_000);
-			const alreadyThere = Math.abs(video.currentTime - start) < 0.000001;
-			video.currentTime = start;
+			const alreadyThere = Math.abs(video.currentTime - at) < 0.000001;
+			video.currentTime = at;
 			if (alreadyThere) void maybePlay();
 		}
 		const ready = () => void maybePlay();
 		const error = () => fail("media");
 		const ended = () => {
+			if (pendingPlay || failed || disposed) return;
 			if (origin !== undefined && video.currentTime < end - 0.000001)
 				fail("range");
+			else if (loop.current) seekAndPlay();
 			else pause("ended");
 		};
 		const playing = () => {
@@ -224,7 +242,13 @@ function useIntervalVideo(
 					video.duration <= 0
 				)
 					return fail("range");
-				seekAndPlay();
+				seekAndPlay(
+					initialSeconds != null &&
+						initialSeconds >= range.startSeconds &&
+						initialSeconds < range.endSeconds
+						? origin + initialSeconds
+						: start,
+				);
 			},
 			() => fail("timing"),
 		);
@@ -245,8 +269,8 @@ function useIntervalVideo(
 			video.removeAttribute("src");
 			video.load();
 		};
-	}, [url, range.startSeconds, range.endSeconds]);
-	return { videoRef, actions, status, failure };
+	}, [url, range.startSeconds, range.endSeconds, initialSeconds]);
+	return { videoRef, actions, status, failure, loop };
 }
 
 export function BandingIntervalPlayer({
@@ -258,6 +282,9 @@ export function BandingIntervalPlayer({
 	transport,
 	onPosition,
 	frameInterval,
+	fileReview = false,
+	audioStream,
+	initialSeconds,
 }: {
 	url: string;
 	label: string;
@@ -267,12 +294,18 @@ export function BandingIntervalPlayer({
 	transport?: Ref<IntervalTransport>;
 	onPosition?: (seconds: number) => void;
 	frameInterval?: number;
+	fileReview?: boolean;
+	audioStream?: number | null;
+	initialSeconds?: number;
 }) {
-	const { t } = useT();
-	const { videoRef, actions, status, failure } = useIntervalVideo(
+	const { t, locale } = useT();
+	const loopLabel = locale === "ja" ? "区間を繰り返す" : "Loop interval";
+	const [looping, repeat] = useState(false);
+	const { videoRef, actions, status, failure, loop } = useIntervalVideo(
 		url,
 		range,
 		onPosition,
+		initialSeconds,
 	);
 	useImperativeHandle(
 		transport,
@@ -290,12 +323,16 @@ export function BandingIntervalPlayer({
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<p className="text-sm text-zinc-200">
-					{label} · {range.startSeconds.toFixed(3)}–
-					{range.endSeconds.toFixed(3)} s
+					{label} ·{" "}
+					{fileReview
+						? `${clock(range.startSeconds * 1000)} – ${clock(range.endSeconds * 1000)}`
+						: `${range.startSeconds.toFixed(3)}–${range.endSeconds.toFixed(3)} s`}
 				</p>
-				<Button size="sm" variant="secondary" onClick={onClose}>
-					{t("banding.previewClose")}
-				</Button>
+				{!fileReview ? (
+					<Button size="sm" variant="secondary" onClick={onClose}>
+						{t("banding.previewClose")}
+					</Button>
+				) : null}
 			</div>
 			<video
 				ref={videoRef}
@@ -349,6 +386,26 @@ export function BandingIntervalPlayer({
 							</Button>
 						))
 					: null}
+				{fileReview ? (
+					<>
+						<Button
+							variant="ghost"
+							size="icon"
+							aria-label={loopLabel}
+							title={loopLabel}
+							aria-pressed={looping}
+							className="aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200"
+							onClick={() => {
+								loop.current = !loop.current;
+								repeat(loop.current);
+							}}
+						>
+							<Repeat size={15} aria-hidden />
+						</Button>
+						<ReviewControls output={videoRef} outputAudio={audioStream} />
+						<InfoHint labelFor={label} text={t("banding.previewCaveat")} />
+					</>
+				) : null}
 			</div>
 			{status === "loading" ? (
 				<p role="status" className="text-sm text-zinc-400">
@@ -371,7 +428,9 @@ export function BandingIntervalPlayer({
 					)}
 				</p>
 			) : null}
-			<p className="text-xs text-zinc-400">{t("banding.previewCaveat")}</p>
+			{!fileReview ? (
+				<p className="text-xs text-zinc-400">{t("banding.previewCaveat")}</p>
+			) : null}
 		</section>
 	);
 }

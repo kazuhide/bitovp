@@ -146,7 +146,11 @@ it("offers intentional interval comparison only for a qualified intake and the e
 		if (url === "/api/auth/session") return OPERATOR_SESSION;
 		if (url === "/api/file-qc/profiles")
 			return {
-				standards: ["STANDARD_FULL_GUARD", "STRICT_DUAL_FULL"],
+				standards: [
+					"STANDARD_FULL_GUARD",
+					"STRICT_DUAL_FULL",
+					"FULL_SIGNAL_REVIEW",
+				],
 				items: [
 					{
 						id: required,
@@ -204,6 +208,13 @@ it("offers intentional interval comparison only for a qualified intake and the e
 	expect(
 		within(dialog).queryByRole("checkbox", option),
 	).not.toBeInTheDocument();
+	await user.selectOptions(profile, "FULL_SIGNAL_REVIEW");
+	expect(
+		await within(dialog).findByRole("checkbox", {
+			name: "Compare intake transitions and silence",
+		}),
+	).not.toBeChecked();
+	await user.selectOptions(profile, "STRICT_DUAL_FULL");
 	await user.selectOptions(reference, id);
 	expect(await within(dialog).findByRole("checkbox", option)).not.toBeChecked();
 	await user.selectOptions(
@@ -261,7 +272,11 @@ function resumeApi(
 		if (url.startsWith("/api/file-qc/jobs?")) return { items: [] };
 		if (url === "/api/file-qc/profiles")
 			return {
-				standards: ["STANDARD_FULL_GUARD", "STRICT_DUAL_FULL"],
+				standards: [
+					"STANDARD_FULL_GUARD",
+					"STRICT_DUAL_FULL",
+					"FULL_SIGNAL_REVIEW",
+				],
 				items: [],
 			};
 		if (url === "/api/file-qc/specs") return { items: [] };
@@ -321,6 +336,15 @@ it("preselects the originating intake even outside the first 100 and rechecks th
 		}),
 	).toBeInTheDocument();
 	expect(dialog.getByText(/strict full profile/)).toBeVisible();
+	await user.selectOptions(
+		dialog.getByLabelText("QC profile"),
+		"FULL_SIGNAL_REVIEW",
+	);
+	const approved = await dialog.findByRole("checkbox", {
+		name: "Compare intake transitions and silence",
+	});
+	await user.click(approved);
+	expect(approved).toBeChecked();
 	await user.selectOptions(
 		dialog.getByLabelText("QC profile"),
 		"STRICT_DUAL_FULL",

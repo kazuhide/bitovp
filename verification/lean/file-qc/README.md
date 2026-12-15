@@ -39,14 +39,18 @@ positive denominator. Intervals use integer milliseconds and denote
 | Operation | Input contract | Result |
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
+| `warningAccepted` | Documentation, review status, direction, intentional flag and scene eligibility | An intake scene can use documented confirmation. A waiver or false positive also needs documentation. This operation only applies to warnings. |
 | `stageGate` | Seven booleans describing a report and its findings | A report passes only when complete, finished, full, current, versioned, and free of failures or open warnings. The worker separately checks the live input. |
 | `window` | Expected and actual presentation start plus duration in microseconds and an exclusive byte interval | A continuous, positive interval inside a non-empty file, or the first timing or range error |
+| `sceneTransfer` | Measured alignment, intersection, coverage, interval equality, signal comparison and approval | A transfer requires exact verified evidence. A paired cinematic fade is distinct from explicit approval. |
+| `sceneDisposition` | Bounded intake duration, decoded clock, picture transitions, sound and eligibility | Info requires continuous PTS and two picture fades with sound evidence, or a short opening with both picture and sound rising. A quiet interval retains independent review. |
 | `sceneOverlap` | Two half-open millisecond intervals | Duration of the intersection and both differences. Invalid intervals return `null`. |
 | `subtitleSpeechDelta` | Subtitle and matched speech intervals and independent tolerances | Signed start and end offsets and timing flags, or no decision for insufficient evidence |
 | `burninSample` | Subtitle start and exclusive end in milliseconds, shared video end | Midpoint and symmetric flanking seek times inside the cue and both videos. Partial or invalid intervals return `null`. Repeated seek times do not establish distinct frames. |
 | `burninShape` | Two measured line sizes, shape correspondence, alignment and crop evidence | Flags width-to-height ratio changes strictly outside ±12%. Returns `null` when comparison is unsupported. Does not establish text identity, recognition accuracy or a QC verdict. |
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
+| `projectGain` | Nullable measured `integrated` and `peak`, integer `target` and `maximum` in hundredths of LUFS and dBTP | Largest constant gain meeting both upper bounds, projected integrated loudness and peak, or `null` for missing, gated or out-of-range evidence |
 | `readingFlags` | Cue `metrics` and integer `policy` limits | Independent `short`, `fast`, `wide` and `tall` flags, or `null` for invalid inputs |
 | `avDelta` | Audio and video clocks with signed `startMs` and nullable `durationMs` | Signed audio minus video `startMs` and nullable `endMs`, or `null` for invalid starts |
 | `previewLuma` | Integer 8-bit preview channels `r`, `g`, `b` | Rounded weighted code in [0, 255], or `null` for invalid channels |
@@ -105,6 +109,14 @@ only when the bound intake report belongs to the same organization, the
 comparison timeline and stream mapping are established, and confirmed
 intentional intervals for that rule and stream cover the whole output finding.
 The original severity and matched report ID remain available for audit.
+
+Full signal review permits explicit comparison with a saved input approval.
+The `sceneTransfer` oracle requires exact boundaries, comparable signal evidence
+and either explicit approval or the same independently measured cinematic
+fade in both reports. It distinguishes these results. The application also
+checks the bound report, stream mapping, clock, storage and approval snapshot.
+A different or extended interval retains its own severity. A model response
+cannot grant approval.
 
 `BLOCK_PUBLISH` requires a completed output report bound to the exact target,
 including its canonical storage namespace. An audited override applies to the same report ID and cannot clear an active
@@ -174,6 +186,19 @@ bucket alone cannot establish matching sample times. The oracle proves that a
 difference requires two measured values, preserves its sign and fits the JSON
 safe integer range. The caller chooses the tracks and metric. Display deltas
 have no effect on findings or publication.
+
+The gain projection uses a uniform level shift. The oracle proves that the
+shift respects both limits and that increasing it would exceed at least one.
+Re-encoding and changes to the loudness gate are outside this model. Only a
+separate output scan supplies measured output levels.
+
+The channel overview retains signed PCM extrema and true peaks in separate
+series. A peak timestamp identifies a 100 ms EBU R128 block. The waveform
+starts with one-second PCM intervals, including any final partial interval.
+The compaction proofs show that merging neighboring intervals preserves both
+signed bounds and every threshold crossing of the maximum. They assume the
+decoder supplied the measured values. Native and property tests cover
+channel assignment, clock validation, silent channels and intersample peaks.
 
 A separate, user-initiated local waveform read covers at most 2 MiB of PCM.
 The signed extrema proof applies after decoding and channel selection. Both

@@ -215,7 +215,12 @@ async function verifyVideoComparison(
 		.toBe(2);
 	await panel.getByRole("button", { name: "Finding start" }).click();
 	await expectComparisonFrame(panel, 15, PREVIEW.startSeconds * 1000);
-	await panel.getByRole("button", { name: "Close comparison" }).click();
+	const close = page.getByRole("button", {
+		name: "Close comparison",
+		exact: true,
+	});
+	await expect(close).toHaveCount(1);
+	await close.click();
 	await expect(panel).toHaveCount(0);
 	await expect(open).toBeFocused();
 	return [new URL(input.url()), new URL(output.url())];
@@ -946,7 +951,13 @@ COMMIT;`);
 		await expect(
 			page.getByText("Required measurement missing", { exact: true }),
 		).toBeVisible();
-		await expect(page.getByText(result.sha256, { exact: true })).toBeVisible();
+		const technical = page.getByText("Technical details", { exact: true });
+		const checksum = page.getByText(result.sha256, { exact: true });
+		await expect(checksum).toBeHidden();
+		await technical.click();
+		await expect(checksum).toBeVisible();
+		await technical.click();
+		await expect(checksum).toBeHidden();
 		const timeline = page.getByRole("region", { name: "Review timeline" });
 		const slider = timeline.getByRole("slider", { name: "Timeline position" });
 		await slider.press("Home");
@@ -1121,9 +1132,13 @@ COMMIT;`);
 		expect(position.time).toBeCloseTo(PREVIEW.endSeconds, 1);
 		const savedPreview = new URL(transfer.url());
 		expect(savedPreview.searchParams.get("grant") === grant).toBe(true);
-		await interval
-			.getByRole("button", { name: "Close interval preview" })
-			.click();
+		const closePreview = page.getByRole("button", {
+			name: "Close interval preview",
+			exact: true,
+		});
+		await expect(closePreview).toHaveCount(1);
+		await closePreview.click();
+		await expect(interval).toHaveCount(0);
 		await expect(preview).toBeFocused();
 		expect(videoComparisonRequests).toBe(0);
 		const comparisonLinks = await verifyVideoComparison(
@@ -1289,7 +1304,11 @@ COMMIT;`);
 			`件名　納品ファイルの QC 結果（${NAME}）`,
 		);
 		expect(japanese.toString()).toContain(START_TIMECODE);
-		await page.getByLabel("確認状況").selectOption("WAIVED");
+		const reviewStatus = page.getByRole("combobox", {
+			name: "確認状況",
+			exact: true,
+		});
+		await reviewStatus.selectOption("WAIVED");
 		const save = page.getByRole("button", { name: "保存", exact: true });
 		await expect(save).toBeDisabled();
 		await page.getByLabel("判断の理由").fill(NOTE);
@@ -1309,7 +1328,7 @@ COMMIT;`);
 		});
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await expect(page.getByText(NOTE, { exact: true })).toBeVisible();
-		await expect(page.getByLabel("確認状況")).toHaveValue("WAIVED");
+		await expect(reviewStatus).toHaveValue("WAIVED");
 		await expect(page.getByText("Failure", { exact: true })).toBeVisible();
 		await expect
 			.poll(() =>

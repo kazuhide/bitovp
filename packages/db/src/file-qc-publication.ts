@@ -49,6 +49,7 @@ import {
 import { matchesFileQcAac } from "./file-qc-aac";
 import {
 	createFileQcJobInTransaction,
+	currentFileQcTransfer,
 	FileQcInvalidRequest,
 	type FileQcSourceIdentity,
 	parseFileQcProfileSnapshot,
@@ -1158,7 +1159,8 @@ function lockGateFindings(
 			"id" | "ruleId" | keyof typeof FILE_QC_GATE_FINDING_SELECT
 		>[]
 	>`
-		SELECT id, "ruleId", severity, "ignoredByRegion", "reviewStatus", "reviewedBy", "reviewNote", "reviewedAt"
+		SELECT id, "ruleId", category, "confirmedIntentional", "startSec", "endSec", "streamIndex",
+          severity, "ignoredByRegion", "reviewStatus", "reviewedBy", "reviewNote", "reviewedAt"
 		FROM "FileQcFinding"
 		WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${id}::uuid
 		ORDER BY id FOR SHARE
@@ -1784,6 +1786,29 @@ export type FileQcPackageRendition = {
 	duration: number;
 };
 
+/** A legacy PASS could infer a video-only rendition from FFprobe alone.
+ * The report gate already binds each measured result to the frozen rule.
+ * Require the worker's corroborated inventory and explicit zero-audio rule
+ * only when a rendition drops audio present in its intake. */
+function packageAudioMatches(reference: FileQcJob, output: FileQcJob) {
+	const inputAudio = jsonRecord(reference.structuralProbe)?.audio;
+	const probe = jsonRecord(output.structuralProbe);
+	if (!Array.isArray(inputAudio) || !Array.isArray(probe?.audio)) return false;
+	if (inputAudio.length === 0 || probe.audio.length > 0) return true;
+	return (
+		jsonRecord(probe.tools)?.mediaInfoAvailable === true &&
+		jsonRecord(probe.container)?.audioStreamCount === 0 &&
+		parseFileQcProfileSnapshot(output.profileSnapshot).artifactConstraints.some(
+			(rule) =>
+				rule.path === "container.audioStreamCount" &&
+				rule.requireMeasured &&
+				(rule.severity === "ERROR" || rule.severity === "FATAL") &&
+				rule.expect.eq === 0 &&
+				Object.keys(rule.expect).length === 1,
+		)
+	);
+}
+
 /**
  * A separate, read-only gate for manually inspected, already packaged renditions.
  * It cannot update an EncodingJob or authorize the single-object promotion path.
@@ -1817,7 +1842,7 @@ export async function assertFileQcPackageReady(
 					findings: {
 						select: {
 							id: true,
-							ruleId: true,
+							measured: true,
 							...FILE_QC_GATE_FINDING_SELECT,
 						},
 					},
@@ -1874,6 +1899,8 @@ export async function assertFileQcPackageReady(
 					!item ||
 					row.direction !== "OUTPUT" ||
 					row.referenceQcJobId !== referenceId ||
+					!packageAudioMatches(reference, row) ||
+					!currentFileQcTransfer(reference, row, organizationId) ||
 					item.sha256 !== target.sha256 ||
 					item.profileDigest !== target.profileDigest ||
 					item.bytes !== source.size ||

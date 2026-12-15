@@ -47,6 +47,7 @@ const view = {
 		interval: null,
 		domain: { from: 0, to: 3000 },
 		zoom: false,
+		withContext: false,
 		setZoom: vi.fn(),
 	},
 	reference,

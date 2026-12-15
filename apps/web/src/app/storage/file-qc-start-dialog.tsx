@@ -13,6 +13,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
+import { InfoHint } from "@/components/ui/info-hint";
 import { SelectNative } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
@@ -86,7 +87,7 @@ function StartForm({
 	target: FileQcStartTarget;
 	canInspectStructure: boolean;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
 	const fieldId = useId();
 	const [direction, setDirection] = useState<FileQcDirection>(
 		reference ? "OUTPUT" : (inspection?.direction ?? "INTAKE"),
@@ -147,7 +148,9 @@ function StartForm({
 	const selectedReference =
 		needsOutputChoices && choices.some((item) => item.id === referenceQcJobId);
 	const checkReference =
-		selectedReference && effectiveStandard === "STRICT_DUAL_FULL";
+		selectedReference &&
+		(effectiveStandard === "STRICT_DUAL_FULL" ||
+			effectiveStandard === "FULL_SIGNAL_REVIEW");
 	const referenceDetail = useQuery({
 		queryKey: ["file-qc-intentional-reference", referenceQcJobId],
 		queryFn: () =>
@@ -164,12 +167,19 @@ function StartForm({
 				},
 			),
 	});
+	const sceneComparison = effectiveStandard === "FULL_SIGNAL_REVIEW";
+	const compareName = sceneComparison
+		? locale === "ja"
+			? "入力の暗転・無音と照合"
+			: "Compare intake transitions and silence"
+		: t("fileQc.compareIntentional");
 	const canCompareIntentional =
 		version.data?.version !== null &&
 		checkReference &&
 		referenceDetail.isSuccess &&
 		!referenceDetail.isFetching &&
-		referenceDetail.data.intentionalIntake?.hasConfirmedFindings === true;
+		(referenceDetail.data.intentionalIntake?.hasConfirmedFindings === true ||
+			(sceneComparison && !!referenceDetail.data.intentionalIntake));
 	const comparisonUnavailable = compareIntentional && !canCompareIntentional;
 	const missingReference =
 		needsOutputChoices && !!referenceQcJobId && !selectedReference;
@@ -335,8 +345,7 @@ function StartForm({
 								? t("fileQc.workflow.noVersion")
 								: !checkReference
 									? t("fileQc.workflow.strictHint")
-									: !referenceDetail.data.intentionalIntake
-												?.hasConfirmedFindings
+									: !canCompareIntentional
 										? t("fileQc.workflow.intentionalHint")
 										: null}
 						</p>
@@ -412,24 +421,27 @@ function StartForm({
 				</div>
 			</div>
 			{canCompareIntentional || compareIntentional ? (
-				<div className="space-y-1">
+				<div className="flex items-center gap-2">
 					<label className="flex w-fit items-center gap-2 text-sm text-zinc-200">
 						<input
 							type="checkbox"
 							className="size-4 accent-emerald-500"
-							aria-describedby={`${fieldId}-intentional-hint`}
 							checked={compareIntentional}
 							disabled={start.isPending}
 							onChange={(event) => setCompareIntentional(event.target.checked)}
 						/>
-						{t("fileQc.compareIntentional")}
+						{compareName}
 					</label>
-					<p
-						id={`${fieldId}-intentional-hint`}
-						className="text-xs text-zinc-400"
-					>
-						{t("fileQc.compareIntentionalHint")}
-					</p>
+					<InfoHint
+						labelFor={compareName}
+						text={
+							sceneComparison
+								? locale === "ja"
+									? "入力で演出と確認した区間や、映像と音声の変化が一致するフェードを照合します。新たに発生した区間や長くなった区間は個別に判定します。"
+									: "Match approved intervals or the same measured fades. Check new or extended intervals independently."
+								: t("fileQc.compareIntentionalHint")
+						}
+					/>
 				</div>
 			) : null}
 			{comparisonUnavailable && !referenceDetail.isFetching ? (

@@ -181,7 +181,8 @@ describe("catalogue parity", () => {
 		// Live delivery presets, external relay and PWX measurement help.
 		// Clip format guidance distinguishes preparation and render validation failures.
 		// SDK 1.292.0 includes DVR, Live channel and Nielsen guidance.
-		pinWithDriftAid(long.length, 1920, "long");
+		// Includes the File QC review and recovery labels.
+		pinWithDriftAid(long.length, 1922, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -253,7 +254,8 @@ describe("catalogue parity", () => {
 		// Includes the VOD failure messages and error code links.
 		// Live delivery preset and relay controls.
 		// Counts normalized labels once, including the conditional active-area breakdown.
-		pinWithDriftAid(short.size, 4486, "short");
+		// Includes the File QC review and recovery labels.
+		pinWithDriftAid(short.size, 4487, "short");
 	});
 
 	/**
@@ -269,6 +271,7 @@ describe("catalogue parity", () => {
 		"fileQc.verdict.PASS",
 		"fileQc.verdict.PASS_WITH_WARNINGS",
 		"fileQc.verdict.FAIL",
+		"fileQc.severity.INFO",
 		"fileQc.constraint.pass",
 		"fileQc.constraint.fail",
 		"tenant.slug", // Short identifier label, used consistently in both locales.

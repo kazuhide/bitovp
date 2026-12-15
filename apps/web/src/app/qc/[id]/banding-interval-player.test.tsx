@@ -374,3 +374,49 @@ it("synchronizes the optional QC transport to the presentation origin inside the
 	view.unmount();
 	expect(transport.current).toBeNull();
 });
+
+it("starts a full file review at its cursor, steps, loops and controls audio independently of the rate", async () => {
+	renderWithQuery(
+		<BandingIntervalPlayer
+			url="/review.mp4"
+			label="Review video"
+			range={{ startSeconds: 0, endSeconds: 8 }}
+			fileReview
+			audioStream={1}
+			initialSeconds={4}
+			frameInterval={1 / 25}
+			onClose={() => {}}
+		/>,
+	);
+	// The review monitor owns a persistent close button, including during loading.
+	expect(
+		screen.queryByRole("button", { name: "Close interval preview" }),
+	).toBeNull();
+	const video = screen.getByLabelText("Review video") as HTMLVideoElement;
+	firstFrame(0.5);
+	await act(async () => fireEvent.canPlay(video));
+	expect(video.currentTime).toBe(4.5);
+	const rate = screen.getByLabelText("Playback speed");
+	for (const value of ["0.5", "0.25", "1"]) {
+		fireEvent.change(rate, { target: { value } });
+		expect(video.playbackRate).toBe(Number(value));
+	}
+	const audio = screen.getByRole("button", { name: "Audio" });
+	fireEvent.click(audio);
+	expect(video.muted).toBe(false);
+	fireEvent.click(audio);
+	expect(video.muted).toBe(true);
+	fireEvent.click(screen.getByText("−1 f"));
+	expect(video.currentTime).toBeCloseTo(4.46);
+	fireEvent.click(screen.getByText("+1 f"));
+	expect(video.currentTime).toBeCloseTo(4.5);
+	fireEvent.click(screen.getByRole("button", { name: /Loop/ }));
+	await act(async () =>
+		fireEvent.click(screen.getByRole("button", { name: "Play" })),
+	);
+	video.currentTime = 8.5;
+	fireEvent.ended(video);
+	expect(video.currentTime).toBe(0.5);
+	await act(async () => fireEvent.seeked(video));
+	expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+});

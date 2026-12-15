@@ -38,6 +38,7 @@ import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
 import { QcDownload } from "./qc-download";
 import { findingLabel } from "./review-label";
 import { ReviewStudio, reviewAudioKey } from "./review-studio";
+import { SceneAssessment } from "./scene-assessment";
 
 const structuralTrack = z.object({
 	index: z.int().nonnegative(),
@@ -137,7 +138,7 @@ const reviewStatuses = [
 ] as const;
 const matchedIntake = z.object({
 	referenceComparison: z.object({
-		status: z.literal("MATCHED"),
+		status: z.enum(["MATCHED", "CINEMATIC_MATCH"]),
 		originalSeverity: z.enum(["WARN", "ERROR"]),
 		matchedIntakeReportId: z.uuid(),
 	}),
@@ -268,7 +269,10 @@ function FindingReview({
 			]);
 		},
 	});
-	const needsReason = reviewStatus === "WAIVED" || confirmedIntentional;
+	const needsReason =
+		reviewStatus === "WAIVED" ||
+		(reviewStatus === "FALSE_POSITIVE" && finding.severity === "WARN") ||
+		confirmedIntentional;
 	const changed =
 		reviewStatus !== finding.reviewStatus ||
 		note.trim() !== (finding.reviewNote ?? "") ||
@@ -284,7 +288,11 @@ function FindingReview({
 			}}
 		>
 			<FieldRow>
-				<Field label={t("fileQc.reviewStatus")} htmlFor={`${controlId}-status`}>
+				<Field
+					label={t("fileQc.reviewStatus")}
+					tooltip={t("fileQc.studio.reviewHint")}
+					htmlFor={`${controlId}-status`}
+				>
 					<SelectNative
 						id={`${controlId}-status`}
 						value={reviewStatus}
@@ -381,11 +389,7 @@ function FindingCard({
 				<strong className="wrap-anywhere font-medium text-sm text-zinc-100">
 					{label}
 				</strong>
-				{!qualityMissing && label !== finding.ruleId ? (
-					<code className="wrap-anywhere text-xs text-zinc-400">
-						{finding.ruleId}
-					</code>
-				) : null}
+
 				<Badge
 					tone={
 						finding.severity === "INFO"
@@ -416,6 +420,11 @@ function FindingCard({
 						{finding.message}
 					</details>
 				</>
+			) : label !== finding.ruleId ? (
+				<details className="wrap-anywhere text-xs text-zinc-400">
+					<summary className="cursor-pointer">{finding.ruleId}</summary>
+					{finding.message}
+				</details>
 			) : (
 				<p className="wrap-anywhere text-sm text-zinc-200">{finding.message}</p>
 			)}
@@ -425,7 +434,9 @@ function FindingCard({
 						href={`/qc/files/${match.matchedIntakeReportId}`}
 						className="text-emerald-300 hover:underline"
 					>
-						{t("fileQc.matchedIntake")}
+						{match.status === "CINEMATIC_MATCH"
+							? t("fileQc.reference")
+							: t("fileQc.matchedIntake")}
 					</Link>
 					<span>
 						{t("fileQc.originalSeverity", {
@@ -616,6 +627,8 @@ export function FileQcDetailClient({
 									!summaryPending ? (
 										<GateStatus
 											gate={job.stageGate}
+											status={job.status}
+											verdict={job.verdict}
 											direction={job.direction}
 										/>
 									) : null}
@@ -656,9 +669,13 @@ export function FileQcDetailClient({
 										))}
 								</div>
 							) : null}
-							{target && structureOnly ? (
+							{target && (structureOnly || job.direction === "INTAKE") ? (
 								<Button size="sm" onClick={() => inspect(job.id)}>
-									{t("fileQc.workflow.runFull")}
+									{structureOnly
+										? t("fileQc.workflow.runFull")
+										: locale === "ja"
+											? "入力 QC を再実行"
+											: "Run intake QC again"}
 								</Button>
 							) : null}
 							{target ? (
@@ -672,7 +689,7 @@ export function FileQcDetailClient({
 									{t("fileQc.workflow.folder")}
 								</Link>
 							) : null}
-							{canStart && job.intentionalIntake?.hasConfirmedFindings ? (
+							{canStart && job.intentionalIntake ? (
 								<Link
 									href={`/storage?qcInput=${job.id}`}
 									className={buttonVariants({
@@ -715,16 +732,19 @@ export function FileQcDetailClient({
 							</Button>
 						</div>
 					</header>
-					{structureOnly && inspectId === job.id && target ? (
+					{(structureOnly || job.direction === "INTAKE") &&
+					inspectId === job.id &&
+					target ? (
 						<FileQcStartDialog
 							target={target}
-							inspection={job}
+							inspection={structureOnly ? job : undefined}
 							onClose={() => inspect(undefined)}
 						/>
 					) : null}
 					{!structureOnly &&
 					canStart &&
 					finished &&
+					job.stageGate !== "UNVERSIONED" &&
 					!structureVersionId &&
 					!job.sourceIdentity?.generation &&
 					job.objectKey ? (
@@ -734,7 +754,11 @@ export function FileQcDetailClient({
 					) : null}
 					{job.status === "ERROR" ? (
 						<p role="alert" className="text-red-300 text-sm">
-							{t("fileQc.processingFailed")}{" "}
+							{t(
+								job.error === "FILE_QC_INTAKE_APPROVAL_CHANGED"
+									? "fileQc.approvalChanged"
+									: "fileQc.processingFailed",
+							)}{" "}
 							{job.error ? <code>{job.error}</code> : null}
 						</p>
 					) : null}
@@ -784,103 +808,127 @@ export function FileQcDetailClient({
 								) : null
 							}
 							renderDetail={(finding) => (
-								<FindingCard
-									onSaved={(item) => setSavedKey(draftKey(item))}
-									draft={drafts.get(draftKey(finding))}
-									updateDraft={(value) =>
-										setDrafts((previous) => {
-											const next = new Map(previous);
-											if (value) next.set(draftKey(finding), value);
-											else next.delete(draftKey(finding));
-											return next;
-										})
-									}
-									key={finding.id}
-									id={id}
-									finding={finding}
-									finished={finished}
-									intakeReference={job.intentionalIntake !== undefined}
-									referenceQcJobId={job.referenceQcJobId}
-								/>
+								<>
+									{finished && assetOrganizationId && job.objectKey && (
+										<SceneAssessment
+											key={JSON.stringify([
+												assetOrganizationId,
+												id,
+												finding.id,
+											])}
+											item={finding}
+											id={id}
+											org={assetOrganizationId}
+										/>
+									)}
+									<FindingCard
+										onSaved={(item) => setSavedKey(draftKey(item))}
+										draft={drafts.get(draftKey(finding))}
+										updateDraft={(value) =>
+											setDrafts((previous) => {
+												const next = new Map(previous);
+												if (value) next.set(draftKey(finding), value);
+												else next.delete(draftKey(finding));
+												return next;
+											})
+										}
+										key={finding.id}
+										id={id}
+										finding={finding}
+										finished={finished}
+										intakeReference={job.intentionalIntake !== undefined}
+										referenceQcJobId={job.referenceQcJobId}
+									/>
+								</>
 							)}
 						/>
 					) : null}
-					<section className="space-y-2 rounded-md border border-zinc-800 p-3">
-						<h2 className="font-medium text-sm text-zinc-100">
-							{t("fileQc.provenance")}
-						</h2>
-						<InspectionSummary job={job} />
-						{structureOnly && job.acquisition ? (
-							<>
-								<p className="text-sm text-zinc-400">
-									{t("fileQc.notAssessed")}
-								</p>
+					<InspectionSummary job={job} />
+					<details
+						open={structureOnly ? true : undefined}
+						className="space-y-2 rounded-md border border-zinc-800 px-3 py-2"
+					>
+						<summary className="cursor-pointer text-sm font-medium text-zinc-200">
+							{locale === "ja" ? "技術情報" : "Technical details"}
+						</summary>
+						<section className="space-y-2">
+							<h2 className="font-medium text-sm text-zinc-100">
+								{t("fileQc.provenance")}
+							</h2>
+							{structureOnly && job.acquisition ? (
+								<>
+									<p className="text-sm text-zinc-400">
+										{t("fileQc.notAssessed")}
+									</p>
+									<dl className="grid gap-2 sm:grid-cols-2">
+										<Fact
+											title={t(
+												structureVersionId
+													? "fileQc.inspectionVersionId"
+													: "fileQc.inspectionEtag",
+											)}
+										>
+											<code>
+												{structureVersionId ??
+													job.sourceIdentity?.etag ??
+													t("fileQc.unresolved")}
+											</code>
+										</Fact>
+										<Fact title={t("fileQc.toolVersions")}>
+											ffprobe {job.acquisition.tools.ffprobeVersion} · MediaInfo{" "}
+											{job.acquisition.tools.mediaInfoVersion}
+										</Fact>
+										<Fact title={t("fileQc.structureBytesRead")}>
+											{formatBytes(job.acquisition.bytesTransferred)}
+										</Fact>
+										<Fact title={t("fileQc.structureRangeRequests")}>
+											{job.acquisition.requests.range}
+										</Fact>
+									</dl>
+								</>
+							) : provenance.success ? (
 								<dl className="grid gap-2 sm:grid-cols-2">
-									<Fact
-										title={t(
-											structureVersionId
-												? "fileQc.inspectionVersionId"
-												: "fileQc.inspectionEtag",
-										)}
-									>
-										<code>
-											{structureVersionId ??
-												job.sourceIdentity?.etag ??
-												t("fileQc.unresolved")}
-										</code>
+									<Fact title="SHA-256">
+										<code>{provenance.data.target.sha256}</code>
+									</Fact>
+									{provenance.data.target.objectVersion ? (
+										<Fact title={t("fileQc.sourceVersion")}>
+											<code>{provenance.data.target.objectVersion}</code>
+										</Fact>
+									) : null}
+									<Fact title={t("fileQc.profileDigest")}>
+										<code>{provenance.data.target.profileDigest}</code>
 									</Fact>
 									<Fact title={t("fileQc.toolVersions")}>
-										ffprobe {job.acquisition.tools.ffprobeVersion} · MediaInfo{" "}
-										{job.acquisition.tools.mediaInfoVersion}
-									</Fact>
-									<Fact title={t("fileQc.structureBytesRead")}>
-										{formatBytes(job.acquisition.bytesTransferred)}
-									</Fact>
-									<Fact title={t("fileQc.structureRangeRequests")}>
-										{job.acquisition.requests.range}
+										{[
+											["FFmpeg", provenance.data.runtime.ffmpegVersion],
+											["ffprobe", provenance.data.runtime.ffprobeVersion],
+											["MediaInfo", provenance.data.runtime.mediaInfoVersion],
+										]
+											.map(
+												([name, version]) =>
+													`${name} ${version ?? t("fileQc.unresolved")}`,
+											)
+											.join(" · ")}
 									</Fact>
 								</dl>
-							</>
-						) : provenance.success ? (
-							<dl className="grid gap-2 sm:grid-cols-2">
-								<Fact title="SHA-256">
-									<code>{provenance.data.target.sha256}</code>
-								</Fact>
-								{provenance.data.target.objectVersion ? (
-									<Fact title={t("fileQc.sourceVersion")}>
-										<code>{provenance.data.target.objectVersion}</code>
-									</Fact>
-								) : null}
-								<Fact title={t("fileQc.profileDigest")}>
-									<code>{provenance.data.target.profileDigest}</code>
-								</Fact>
-								<Fact title={t("fileQc.toolVersions")}>
-									{[
-										["FFmpeg", provenance.data.runtime.ffmpegVersion],
-										["ffprobe", provenance.data.runtime.ffprobeVersion],
-										["MediaInfo", provenance.data.runtime.mediaInfoVersion],
-									]
-										.map(
-											([name, version]) =>
-												`${name} ${version ?? t("fileQc.unresolved")}`,
-										)
-										.join(" · ")}
-								</Fact>
-							</dl>
-						) : (
-							<p className="text-sm text-zinc-400">{t("fileQc.unresolved")}</p>
-						)}
-					</section>
-					<JsonDetails
-						title={t("fileQc.measurements")}
-						value={job.structuralProbe}
-					/>
-					{!structureOnly ? (
+							) : (
+								<p className="text-sm text-zinc-400">
+									{t("fileQc.unresolved")}
+								</p>
+							)}
+						</section>
 						<JsonDetails
-							title={t("fileQc.signals")}
-							value={job.signalSummary}
+							title={t("fileQc.measurements")}
+							value={job.structuralProbe}
 						/>
-					) : null}
+						{!structureOnly ? (
+							<JsonDetails
+								title={t("fileQc.signals")}
+								value={job.signalSummary}
+							/>
+						) : null}
+					</details>
 					{job.recommendedActions !== null ? (
 						<JsonDetails
 							title={t("fileQc.actions")}

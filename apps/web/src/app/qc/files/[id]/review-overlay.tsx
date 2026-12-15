@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
 import type { FileQcAudioSeries } from "../file-qc-series";
 import { reviewDelta } from "../review-delta";
+import { IntegratedBand } from "./channel-band";
 import { clock, type Domain, observedAt } from "./review-clock";
 import { compareMeasurements, type Metric } from "./review-comparison";
 import { Scrubber } from "./review-scrubber";
@@ -37,6 +38,7 @@ const Lines = memo(function Lines({ a, b }: { a: string; b: string }) {
 });
 
 export function ReviewOverlay({
+	profile,
 	input,
 	output,
 	metric,
@@ -44,6 +46,7 @@ export function ReviewOverlay({
 	cursor,
 	seek,
 }: {
+	profile?: unknown;
 	input: FileQcAudioSeries;
 	output: FileQcAudioSeries;
 	metric: Metric;
@@ -107,6 +110,9 @@ export function ReviewOverlay({
 								: t("fileQc.compare.missing")}
 					</span>
 				</div>
+				{!phase && domain.to > domain.from ? (
+					<IntegratedBand profile={profile} high={high} low={low} legend />
+				) : null}
 				{peak && peak.delta !== 0 ? (
 					<Button
 						size="sm"
@@ -125,6 +131,9 @@ export function ReviewOverlay({
 			{domain.to > domain.from ? (
 				<Scrubber domain={domain} seek={seek}>
 					<div className="relative h-32 border-zinc-800 border-y">
+						{!phase ? (
+							<IntegratedBand profile={profile} high={high} low={low} />
+						) : null}
 						{[25, 50, 75].map((y) => (
 							<span
 								key={y}

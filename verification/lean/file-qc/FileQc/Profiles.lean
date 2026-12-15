@@ -50,7 +50,7 @@ def profileChecks (profile : StandardProfile) (direction : Direction) : StageChe
       perceptualQuality := if profile = .STANDARD_FULL_GUARD ∨ profile = .FULL_SIGNAL_REVIEW then .BY_POLICY else .REQUIRED
       deliveryConstraints := true
       compareTimelineToIntake := true
-      compareKnownIntakeFindings := decide (profile = .STRICT_DUAL_FULL)
+      compareKnownIntakeFindings := decide (profile = .STRICT_DUAL_FULL ∨ profile = .FULL_SIGNAL_REVIEW)
       requirePrivateOutput := true
       publicationGate := some .BLOCK_PUBLISH }
 
@@ -62,13 +62,13 @@ theorem standard_profiles_keep_output_checks (profile : StandardProfile) :
 
 theorem reference_comparison_requires_full_signal_scan (profile : StandardProfile) (direction : Direction)
     (enabled : (profileChecks profile direction).compareKnownIntakeFindings = true) :
-    profile = .STRICT_DUAL_FULL ∧ direction = .OUTPUT ∧ (profileChecks profile direction).signalScan = .FULL := by
+    (profile = .STRICT_DUAL_FULL ∨ profile = .FULL_SIGNAL_REVIEW) ∧ direction = .OUTPUT ∧ (profileChecks profile direction).signalScan = .FULL := by
   cases profile <;> cases direction <;> simp_all [profileChecks]
 
 theorem full_review_requires_both_measures (direction : Direction) :
     (profileChecks .FULL_SIGNAL_REVIEW direction).signalScan = .FULL ∧
     (profileChecks .FULL_SIGNAL_REVIEW direction).loudness = .REQUIRED ∧
-    (profileChecks .FULL_SIGNAL_REVIEW direction).compareKnownIntakeFindings = false := by
+    (profileChecks .FULL_SIGNAL_REVIEW direction).compareKnownIntakeFindings = decide (direction = .OUTPUT) := by
   cases direction <;> decide
 
 end bitovp.FileQc

@@ -3261,7 +3261,7 @@ export const ja = {
 			localHelp:
 				"入力と出力のファイルを選ぶと、検査時の SHA-256 と照合し、両方が一致した場合にこの端末で再生します。ファイルは送信しません。",
 			noCloud:
-				"保存先からの比較再生には、版を特定できる H.264 MP4 と、出力に時刻のある映像の指摘が必要です。",
+				"保存先の映像を比較できません。両方のファイルが再生可能で、同じ区間を含んでいるか確認してください。",
 			checking: "照合中 {progress}%",
 			verified: "検査時のファイルと一致",
 			mismatch: "検査時のファイルと一致しません。選び直してください。",
@@ -3286,15 +3286,15 @@ export const ja = {
 			group: "同じ時間帯の指摘 {count}件",
 			checkVersion: "オブジェクトのバージョンを確認",
 			noVersion:
-				"バージョンを特定できないため、区間再生と「意図どおり」と記録した区間の照合はできません。",
+				"バージョンを特定できません。確認結果を引き継ぐには、バージョンを指定できるファイルを選んでください。",
 			versionFailed:
 				"オブジェクトのバージョンを確認できませんでした。ファイルと保存先へのアクセス権を確認してください。",
 			versionHint:
-				"区間再生には、S3 上でバージョンを特定できる H.264 の MP4 が必要です。「意図どおり」と記録した区間を照合するには、バージョンを特定できる同一内容のコピーを使ってください。",
+				"確認済みの区間を照合するには、バージョンを指定できるファイルを選びます。プレビューでは、検査時と同じファイルかどうかを確認します。",
 			unversioned:
-				"オブジェクトのバージョンを特定できません。区間再生と「意図どおり」と記録した区間の照合はできません。",
+				"オブジェクトのバージョンを特定できません。次の工程や確認済み区間の照合に使うには、バージョンを指定して再検査してください。",
 			strictHint:
-				"「意図どおり」と記録した区間を照合するには「入出力ともに厳格」を選んでください。",
+				"確認済みの区間を照合するには「入出力の全編を検査」か「入出力ともに厳格」を選んでください。",
 			intentionalHint:
 				"選択したバージョンには、照合できる確認済みの区間がありません。",
 			unavailable:
@@ -3526,6 +3526,9 @@ export const ja = {
 			retry: "再読み込み",
 		},
 		studio: {
+			playProgram: "本編を再生",
+			reviewHint:
+				"警告を例外として承認する場合や誤検出と判断した場合は、理由を記録します。エラーがある場合は修正後の再検査が必要です。",
 			rule: {
 				VIDEO_PERCEPTUAL_QUALITY_UNAVAILABLE: "画質評価の結果がありません",
 				VIDEO_FREEZE: "映像の静止",
@@ -3543,6 +3546,7 @@ export const ja = {
 				AUDIO_FAKE_STEREO: "左右の音声がほぼ同位相",
 				AUDIO_LOUDNESS_TARGET: "ラウドネスが基準範囲外",
 				AUDIO_TRUE_PEAK: "トゥルーピークが上限を超過",
+				OUTPUT_AUDIO_MISSING: "出力ファイルに音声がありません",
 				AUDIO_LOUDNESS_UNMEASURED: "ラウドネス未測定",
 				OUTPUT_DURATION_FRAME_DELTA: "尺またはフレーム数の不一致",
 				OUTPUT_TIMELINE_COMPARISON_UNAVAILABLE:
@@ -3645,6 +3649,8 @@ export const ja = {
 		cancelFailed: "キャンセルを要求できませんでした。",
 		reviewFailed:
 			"レビューを保存できませんでした。レポートを更新して再試行してください。",
+		approvalChanged:
+			"入力 QC のレビュー結果が変わりました。入力の指摘を確認してから、出力 QC を再実行してください。",
 		processingFailed: "ファイル QC を完了できませんでした。",
 		cancelPending: "キャンセル要求済み",
 		cancelJob: "ファイル QC をキャンセル",
@@ -3655,7 +3661,7 @@ export const ja = {
 		reference: "参照する入力 QC レポート",
 		compareIntentional: "入力側で「意図どおり」と記録した区間を照合",
 		compareIntentionalHint:
-			"バージョンを指定できる同一内容のコピーを選んでください。QC でファイルの内容がバイト単位で一致するか確認します。",
+			"入力で確認済みの区間を、指定した出力と照合します。出力で新たに生じた異常は別に確認します。",
 		compareIntentionalUnavailable:
 			"選択した入力レポートは照合の要件を満たさなくなりました。",
 		chooseOutputCopy: "ストレージから出力ファイルのコピーを選択",
@@ -3720,7 +3726,7 @@ export const ja = {
 		},
 		direction: { INTAKE: "入力", OUTPUT: "出力" },
 		severity: {
-			INFO: "情報",
+			INFO: "Info",
 			WARN: "警告",
 			ERROR: "エラー",
 			FATAL: "重大なエラー",

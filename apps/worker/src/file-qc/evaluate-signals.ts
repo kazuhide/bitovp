@@ -5,11 +5,9 @@ import {
 	artifactConstraintFindingSeverity,
 	classifyFileQcIntervalFinding,
 	computeFileQcVerdict,
-	coversFileQcScene,
 	evaluateArtifactConstraint,
 	type FileQcDirection,
 	fileQcVideoTimelineSchema,
-	intakeBlackReview,
 	normalizeFileQcIgnoreRegions,
 	type QcProfileRules,
 	remediationLoudnessRecipeSchema,
@@ -31,6 +29,8 @@ import {
 	remediationLoudnessMeetsTarget,
 	remediationStructureMismatches,
 } from "./remediation-verification";
+import { classifyFileQcScenes } from "./scene-context";
+import { fileQcSceneSignature } from "./scene-signature";
 import type { NormalizedStructuralProbe } from "./structure";
 import type { FileQcVideoTimeline } from "./timeline";
 
@@ -67,7 +67,11 @@ export function fileQcDetectionLength(
 	return value > 0 && value <= 2_147_483_647 ? value : fallback;
 }
 
-function serializeSeries(analysis: FileQcAnalysis | null): {
+function serializeSeries(
+	analysis: FileQcAnalysis | null,
+	scenes: ReturnType<typeof classifyFileQcScenes>,
+	clock?: FileQcVideoTimeline | null,
+): {
 	summary: Prisma.InputJsonObject | undefined;
 	timeSeries: Series[];
 } {
@@ -94,11 +98,16 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 		});
 		return text;
 	};
+	const sceneSignature = fileQcSceneSignature(analysis, scenes, clock);
 	return {
 		summary: {
 			...analysis,
+			...(sceneSignature ? { sceneSignature } : {}),
 			audio: analysis.audio.map(
-				({ loudnessSamples, phaseSamples, ...track }, ordinal) => {
+				(
+					{ soundMeter: _soundMeter, loudnessSamples, phaseSamples, ...track },
+					ordinal,
+				) => {
 					save(`a${ordinal}`, "LOUDNESS", loudnessSamples);
 					save(`a${ordinal}`, "STEREO_PHASE", phaseSamples);
 					return {
@@ -108,23 +117,33 @@ function serializeSeries(analysis: FileQcAnalysis | null): {
 					};
 				},
 			),
-			video: analysis.video.map(({ cropSamples, ...track }, ordinal) => {
-				const text = save(`v${ordinal}`, "CROP", cropSamples);
-				return {
-					...track,
-					cropSampleCount: cropSamples.length,
-					...(track.activeArea
-						? {
-								activeArea: {
-									...track.activeArea,
-									samplesSha256: createHash("sha256")
-										.update(text)
-										.digest("hex"),
-								},
-							}
-						: {}),
-				};
-			}),
+			video: analysis.video.map(
+				(
+					{
+						lumaMeter: _lumaMeter,
+						motionMeter: _motionMeter,
+						cropSamples,
+						...track
+					},
+					ordinal,
+				) => {
+					const text = save(`v${ordinal}`, "CROP", cropSamples);
+					return {
+						...track,
+						cropSampleCount: cropSamples.length,
+						...(track.activeArea
+							? {
+									activeArea: {
+										...track.activeArea,
+										samplesSha256: createHash("sha256")
+											.update(text)
+											.digest("hex"),
+									},
+								}
+							: {}),
+					};
+				},
+			),
 		},
 		timeSeries,
 	};
@@ -143,6 +162,7 @@ export async function evaluateFileQcSignals(options: {
 	observedVideoTimeline?: FileQcVideoTimeline | null;
 	referenceVideoTimeline?: FileQcVideoTimeline | null;
 	referenceRequested?: boolean;
+	referenceAudioTracks?: number;
 	compareKnownIntakeFinding?: FileQcIntakeComparison;
 	remediationEnabled?: boolean;
 }) {
@@ -174,29 +194,19 @@ export async function evaluateFileQcSignals(options: {
 	const pictureClock = fileQcVideoTimelineSchema.safeParse(
 		options.observedVideoTimeline,
 	).data;
-	// out_time_us can describe a longer audio stream. Require actual video
-	// timestamps on both sides, allowing for rounding in the event clock.
-	function surroundedByPicture(
-		stream: number,
-		window: { startMs: number; endMs: number },
-	) {
-		if (
-			!pictureClock ||
-			pictureClock.streamIndex !== stream ||
-			pictureClock.frameCount < 3
-		)
-			return false;
-		const { timeBase, firstPts, lastPts } = pictureClock;
-		const multiplier = BigInt(timeBase.num) * 1000n,
-			denominator = BigInt(timeBase.den);
-		return (
-			Number.isSafeInteger(window.startMs) &&
-			Number.isSafeInteger(window.endMs) &&
-			BigInt(firstPts) * multiplier <
-				(BigInt(window.startMs) - 1n) * denominator &&
-			BigInt(lastPts) * multiplier > (BigInt(window.endMs) + 1n) * denominator
-		);
-	}
+	const observations = classifyFileQcScenes({
+		profile,
+		analysis,
+		structure,
+		durationMs,
+		clock: pictureClock,
+		enabled:
+			options.direction === "INTAKE" || !!options.compareKnownIntakeFinding,
+		remediation: !!options.remediation,
+	});
+	// Output classifications are evidence for a pinned pair only. Never
+	// import the standalone intake severity into an output report.
+	const scenes = options.direction === "INTAKE" ? observations : undefined;
 	let discarded = 0;
 	function emit(
 		ruleId: string,
@@ -241,16 +251,34 @@ export async function evaluateFileQcSignals(options: {
 			!details.required &&
 			(effectiveSeverity === "WARN" || effectiveSeverity === "ERROR") &&
 			options.direction === "OUTPUT" &&
-			profile.standardProfile === "STRICT_DUAL_FULL"
+			standardFileQcStageChecks(profile.standardProfile, "OUTPUT")
+				.compareKnownIntakeFindings &&
+			!options.remediation &&
+			!rule &&
+			!profile.ignoreRegions.headSec &&
+			!profile.ignoreRegions.tailSec &&
+			!profile.ignoreRegions.explicitRanges.length &&
+			!profile.rules.some((r) =>
+				["VIDEO_BLACK", "VIDEO_FREEZE", "AUDIO_SILENCE"].includes(r.id),
+			)
 				? options.compareKnownIntakeFinding?.(
 						ruleId,
 						category,
 						details.streamIndex,
 						interval,
 						effectiveSeverity,
+						observations.get(interval)?.sceneReview,
 					)
 				: null;
-		const match = comparison?.status === "MATCHED" ? comparison : null;
+		const match =
+			comparison?.status === "MATCHED" ||
+			comparison?.status === "CINEMATIC_MATCH"
+				? comparison
+				: null;
+		const pairedScene =
+			match?.status === "CINEMATIC_MATCH" && interval
+				? observations.get(interval)
+				: undefined;
 		findings.push({
 			ruleId,
 			category,
@@ -267,6 +295,12 @@ export async function evaluateFileQcSignals(options: {
 				: {}),
 			measured: {
 				...measured,
+				...(pairedScene?.sceneReview
+					? {
+							sceneReview: pairedScene.sceneReview,
+							sceneEvidence: pairedScene.sceneEvidence,
+						}
+					: {}),
 				...(effective
 					? {
 							remainingIntervals: effective.remainingIntervals,
@@ -274,7 +308,10 @@ export async function evaluateFileQcSignals(options: {
 							tailRegionUnavailable: effective.tailRegionUnavailable,
 						}
 					: {}),
-				...(match ? { referenceComparison: match } : {}),
+				...(comparison &&
+				(match || profile.standardProfile === "FULL_SIGNAL_REVIEW")
+					? { referenceComparison: comparison }
+					: {}),
 			},
 		});
 	}
@@ -344,6 +381,34 @@ export async function evaluateFileQcSignals(options: {
 				},
 				{ streamIndex, required: true },
 			);
+	}
+	if (
+		options.direction === "OUTPUT" &&
+		options.referenceRequested &&
+		(options.referenceAudioTracks ?? 0) > 0 &&
+		structure.audio.length === 0 &&
+		!(
+			structure.tools.mediaInfoAvailable &&
+			structure.container.audioStreamCount === 0 &&
+			structure.video.some((v) => !v.attachedPicture) &&
+			options.artifactConstraints.some(
+				(rule) =>
+					rule.path === "container.audioStreamCount" &&
+					rule.requireMeasured &&
+					(rule.severity === "ERROR" || rule.severity === "FATAL") &&
+					rule.expect.eq === 0 &&
+					Object.keys(rule.expect).length === 1,
+			)
+		)
+	) {
+		emit(
+			"OUTPUT_AUDIO_MISSING",
+			"AUDIO_TECH",
+			"ERROR",
+			"The referenced intake contains audio but the output has no audio stream",
+			{ referenceTracks: options.referenceAudioTracks, outputTracks: 0 },
+			{ required: true },
+		);
 	}
 	if (structure.unresolvedDolbyE) {
 		emit(
@@ -483,65 +548,23 @@ export async function evaluateFileQcSignals(options: {
 				);
 			}
 		}
-		// Only the explicitly selected intake profile can route a short sounded
-		// transition to human review. Existing rules and output checks win.
-		const reviewRanges =
-			profile.standardProfile === "FULL_SIGNAL_REVIEW" &&
-			options.direction === "INTAKE" &&
-			!options.remediation &&
-			analysis &&
-			signal &&
-			!settings.has("VIDEO_BLACK") &&
-			!settings.has("VIDEO_FREEZE") &&
-			!ignore.headMs &&
-			!ignore.tailMs &&
-			!ignore.explicit.length &&
-			structure.audio.length === analysis.audio.length &&
-			structure.audio.every(
-				(track, i) =>
-					!track.skipAudioAnalysis &&
-					!track.isDolbyE &&
-					track.index === analysis.audio[i]?.track.stream,
-			)
-				? signal.black.filter(
-						(window) =>
-							surroundedByPicture(streamIndex, window) &&
-							intakeBlackReview({
-								window,
-								durationMs,
-								audio: analysis.audio,
-								cleanScan:
-									analysis.completed &&
-									analysis.progress.ended &&
-									analysis.decodeErrors.count === 0 &&
-									analysis.processErrors.count === 0 &&
-									Object.values(analysis.truncated).every(
-										(count) => count === 0,
-									),
-							}),
-					)
-				: [];
-
 		for (const [id, message, intervals, minimumMs] of [
 			["VIDEO_BLACK", "Black video interval", signal?.black ?? [], 500],
 			["VIDEO_FREEZE", "Frozen video interval", signal?.freeze ?? [], 2_000],
 		] as const) {
 			for (const interval of intervals) {
-				const review =
-					id === "VIDEO_BLACK"
-						? reviewRanges.includes(interval)
-						: reviewRanges.some((black) => coversFileQcScene(black, interval));
+				const scene = scenes?.get(interval);
 				emit(
 					id,
 					"VIDEO_DEFECT",
-					review ? "WARN" : "ERROR",
+					scene?.severity ?? "ERROR",
 					message,
-					review
+					scene
 						? {
-								sceneReview:
-									id === "VIDEO_BLACK"
-										? "SOUNDED_BLACK"
-										: "FREEZE_INSIDE_SOUNDED_BLACK",
+								...(scene.sceneReview
+									? { sceneReview: scene.sceneReview }
+									: {}),
+								sceneEvidence: scene.sceneEvidence,
 							}
 						: {},
 					{
@@ -596,12 +619,18 @@ export async function evaluateFileQcSignals(options: {
 		}
 		if (!track) continue;
 		for (const interval of track.silence) {
+			const scene = scenes?.get(interval);
 			emit(
 				"AUDIO_SILENCE",
 				"AUDIO_DEFECT",
-				"ERROR",
+				scene?.severity ?? "ERROR",
 				"Sustained audio silence",
-				{},
+				scene
+					? {
+							...(scene.sceneReview ? { sceneReview: scene.sceneReview } : {}),
+							sceneEvidence: scene.sceneEvidence,
+						}
+					: {},
 				{
 					streamIndex,
 					interval,
@@ -829,7 +858,7 @@ export async function evaluateFileQcSignals(options: {
 	}
 
 	const facts = {
-		container: { ...structure.container },
+		container: structure.container,
 		video: structure.video
 			.filter((video) => !video.attachedPicture)
 			.map((video) => ({
@@ -1010,7 +1039,11 @@ export async function evaluateFileQcSignals(options: {
 	for (const finding of findings) {
 		if (!finding.ignoredByRegion) count[finding.severity]++;
 	}
-	const { summary, timeSeries } = serializeSeries(analysis);
+	const { summary, timeSeries } = serializeSeries(
+		analysis,
+		observations,
+		options.observedVideoTimeline,
+	);
 	return {
 		verdict,
 		findings,

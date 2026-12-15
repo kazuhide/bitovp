@@ -111,7 +111,7 @@ model FileQcJob {
   qcProfile         QcProfile?      @relation(fields: [qcProfileId], references: [id], onDelete: SetNull)
   qcProfileRevision Int?
   referenceQcJobId  String?         @db.Uuid
-  /// Intake identity and intentional findings retained when a strict byte-copy check is admitted.
+  /// Intake identity and intentional findings retained when an output comparison is admitted.
   referenceSnapshot Json?
   referenceQcJob    FileQcJob?      @relation("FileQcReference", fields: [organizationId, referenceQcJobId], references: [organizationId, id], onDelete: NoAction, onUpdate: NoAction, map: "FileQcJob_referenceQcJobId_tenant_fkey")
   comparedByJobs    FileQcJob[]     @relation("FileQcReference")

@@ -1,6 +1,7 @@
 import FileQc.AcquisitionPolicy
 import FileQc.ActiveArea
 import FileQc.Burnin
+import FileQc.ChannelReview
 import FileQc.StageGates
 import FileQc.SegmentWindows
 import FileQc.AdmCoverage
@@ -16,6 +17,7 @@ import FileQc.ReviewAudio
 import FileQc.ReviewCoverage
 import FileQc.ReviewFrames
 import FileQc.ReviewMeasures
+import FileQc.ReviewProxy
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
 import FileQc.SceneReview

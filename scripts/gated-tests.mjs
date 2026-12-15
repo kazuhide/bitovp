@@ -74,6 +74,8 @@ export const NATIVE_MEDIA = [
 			"src/file-qc/remediation-executor.ffmpeg.test.ts": 18,
 			"src/file-qc/remediation-recipes.ffmpeg.test.ts": 4,
 			"src/file-qc/scan.ffmpeg.test.ts": 37,
+			"src/file-qc/scene-meter.ffmpeg.test.ts": 1,
+			"src/file-qc/channel-meter.ffmpeg.test.ts": 2,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,
 			"src/vmaf/live-two-loop-ffmpeg.test.ts": 3,
@@ -94,6 +96,7 @@ export const FILE_QC_ROUND_TRIP = {
 		"src/app/storage/file-qc-round-trip.native.test.ts": 1,
 		"src/app/storage/file-qc-remediation-round-trip.native.test.ts": 1,
 		"src/app/storage/file-qc-fast-structural.native.test.ts": 1,
+		"src/lib/server/file-qc-proxy.native.test.ts": 3,
 	},
 };
 
@@ -463,6 +466,7 @@ export async function runFileQcRoundTrip(
 						FFPROBE_PATH: env.FFPROBE_PATH || "ffprobe",
 						MEDIAINFO_PATH: env.MEDIAINFO_PATH || "mediainfo",
 						BITOVP_FILE_QC_ROUND_TRIP_TEST: "1",
+						BITOVP_QC_PROXY_FFMPEG_TEST: "1",
 					},
 					signal,
 					timeout: LIMIT,

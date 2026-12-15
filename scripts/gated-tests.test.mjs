@@ -58,8 +58,8 @@ const paths = (groups) =>
 		Object.keys(group.files).map((file) => join(group.directory, file)),
 	);
 
-// Includes four additional native File QC cases.
-const EXPECTED_PLAIN_WORKER_SKIPS = 408;
+// Includes both channel measurements and the scene meter in native File QC.
+const EXPECTED_PLAIN_WORKER_SKIPS = 411;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -217,9 +217,9 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 92);
+	assert.equal(total(NATIVE_MEDIA), 95);
 	assert.equal(total([CLIP_RECOVERY]), 2);
-	assert.equal(total([FILE_QC_ROUND_TRIP]), 3);
+	assert.equal(total([FILE_QC_ROUND_TRIP]), 6);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 30);
 	assert.equal(total([REDIS.queues]), 5);
@@ -236,9 +236,9 @@ test("a plain run may skip the tests that another job runs", () => {
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
-		// events and history reset add seven PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips.
+		// events and history reset add seven PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips and three proxy fixtures.
 		// The retired output and audio families still require deletion guards.
-		["@bitovp/web", 440],
+		["@bitovp/web", 443],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -472,7 +472,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 67 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 70 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -761,7 +761,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 66, required 67",
+		"  - tests passed: 69, required 70",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -997,6 +997,7 @@ test("File QC round trip requires every report case with native media and dedica
 						assert.equal(env.BITOVP_TENANT_TEST_ADMIN_URL, ADMIN_URL);
 						assert.equal(env.BITOVP_TENANT_TEST_APP_URL, APP_URL);
 						assert.equal(env.BITOVP_FILE_QC_ROUND_TRIP_TEST, "1");
+						assert.equal(env.BITOVP_QC_PROXY_FFMPEG_TEST, "1");
 						for (const [key, path] of Object.entries(tools))
 							assert.equal(env[key], path);
 						writeFileSync(
@@ -1004,9 +1005,16 @@ test("File QC round trip requires every report case with native media and dedica
 							JSON.stringify(
 								reportOf(
 									files.map((file) =>
-										fileResult(join(FILE_QC_ROUND_TRIP.directory, file), [
-											file === skippedFile ? "skipped" : "passed",
-										]),
+										fileResult(
+											join(FILE_QC_ROUND_TRIP.directory, file),
+											Array.from(
+												{ length: FILE_QC_ROUND_TRIP.files[file] },
+												(_, index) =>
+													file === skippedFile && index === 0
+														? "skipped"
+														: "passed",
+											),
+										),
 									),
 								),
 							),

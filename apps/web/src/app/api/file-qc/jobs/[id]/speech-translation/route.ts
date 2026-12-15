@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
-import { translationBatch } from "@/lib/file-qc-translation";
+import {
+	QC_TRANSLATION_WAIT_MEDIA,
+	translationBatch,
+} from "@/lib/file-qc-translation";
 import { authorizeFileQcRequest } from "@/lib/server/file-qc";
-import { translateFileQcSpeech } from "@/lib/server/file-qc-translation";
+import {
+	translateFileQcSpeech,
+	waitForQcTranslation,
+} from "@/lib/server/file-qc-translation";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
@@ -34,11 +40,14 @@ export async function POST(
 		});
 		if (job?.status !== "FINISHED" || job.mode !== "FULL")
 			return jsonError(404, "Finished File QC not found");
+		if (req.headers.get("accept") === QC_TRANSLATION_WAIT_MEDIA) {
+			return waitForQcTranslation(batch.data, organizationId, req.signal);
+		}
 		try {
 			const result = await translateFileQcSpeech(
 				batch.data,
 				organizationId,
-				req.signal,
+				AbortSignal.any([req.signal, AbortSignal.timeout(90_000)]),
 			);
 			return NextResponse.json(result, {
 				headers: { "Cache-Control": "private, no-store" },

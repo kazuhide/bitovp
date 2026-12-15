@@ -7,6 +7,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import {
+	QC_TRANSLATION_WAIT_MEDIA,
 	type QcTranslationBatch,
 	qcTranslationBatches,
 	readQcTranslations,
@@ -25,9 +26,36 @@ type Props = {
 	}) => void;
 };
 const responseSchema = z.strictObject({
-	model: z.string().min(1).max(200),
+	status: z.literal("COMPLETE"),
+	model: z.string().max(200).regex(/\S/u),
 	translations: z.unknown(),
 });
+
+// The server allows 660 seconds per batch. Bound the whole exchange,
+// including a response that sent whitespace but never finished its JSON.
+async function withTranslationTimeout(
+	signal: AbortSignal,
+	send: (attempt: AbortSignal) => Promise<unknown>,
+) {
+	signal.throwIfAborted();
+	const attempt = new AbortController();
+	const stop = () => attempt.abort();
+	const interrupted = new Promise<never>((_, reject) => {
+		attempt.signal.addEventListener(
+			"abort",
+			() => reject(attempt.signal.reason),
+			{ once: true },
+		);
+	});
+	signal.addEventListener("abort", stop, { once: true });
+	const timer = setTimeout(stop, 690_000);
+	try {
+		return await Promise.race([send(attempt.signal), interrupted]);
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", stop);
+	}
+}
 
 export function LocalTranslationButton({
 	children,
@@ -94,14 +122,17 @@ export function LocalTranslationButton({
 					batch,
 					await requestTranslationWindow(
 						() =>
-							apiFetch<unknown>(
-								`/api/file-qc/jobs/${jobId}/speech-translation`,
-								{
-									method: "POST",
-									body: JSON.stringify(batch),
-									signal: controller.signal,
-									cache: "no-store",
-								},
+							withTranslationTimeout(controller.signal, (signal) =>
+								apiFetch<unknown>(
+									`/api/file-qc/jobs/${jobId}/speech-translation`,
+									{
+										method: "POST",
+										headers: { accept: QC_TRANSLATION_WAIT_MEDIA },
+										body: JSON.stringify(batch),
+										signal,
+										cache: "no-store",
+									},
+								),
 							),
 						controller.signal,
 						wait,

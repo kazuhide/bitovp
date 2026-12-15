@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import {
+	QC_TRANSLATION_WAIT_MEDIA,
 	type QcTranslationBatch,
 	qcTranslationLanguages,
 	readQcTranslations,
@@ -23,7 +24,7 @@ export async function translateFileQcSpeech(
 		method: "POST",
 		redirect: "error",
 		cache: "no-store",
-		signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+		signal,
 		headers: {
 			"Content-Type": "application/json",
 			"x-bitovp-organization-id": organizationId,
@@ -66,4 +67,73 @@ export async function translateFileQcSpeech(
 		batch.segments,
 	);
 	return { translations, model: config.model };
+}
+
+// A cold model can take minutes. Keep a single valid JSON document open
+// with bounded, non-sensitive whitespace. The status inside the completed
+// document is authoritative once the response headers have been sent.
+export function waitForQcTranslation(
+	batch: QcTranslationBatch,
+	organizationId: string,
+	request: AbortSignal,
+) {
+	const inference = new AbortController();
+	const encoder = new TextEncoder();
+	const space = encoder.encode(`${" ".repeat(2047)}\n`);
+	let cancel: (() => void) | undefined;
+	type Verified = Awaited<ReturnType<typeof translateFileQcSpeech>>;
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			let ended = false;
+			const limit = 660_000;
+			const deadline = performance.now() + limit;
+			const heartbeat = setInterval(
+				() => controller.enqueue(space.slice()),
+				15_000,
+			);
+			const timeout = setTimeout(unavailable, limit);
+			function unavailable() {
+				finish();
+			}
+			function finish(result?: Verified, discarded = false) {
+				if (ended) return;
+				ended = true;
+				clearTimeout(timeout);
+				clearInterval(heartbeat);
+				request.removeEventListener("abort", unavailable);
+				cancel = undefined;
+				const accepted =
+					result && !request.aborted && performance.now() < deadline;
+				if (!accepted) inference.abort();
+				if (discarded) return;
+				const message = accepted
+					? { status: "COMPLETE", ...result }
+					: { status: "UNAVAILABLE" };
+				controller.enqueue(encoder.encode(JSON.stringify(message)));
+				controller.close();
+			}
+			cancel = () => finish(undefined, true);
+			if (request.aborted) {
+				unavailable();
+				return;
+			}
+			request.addEventListener("abort", unavailable, { once: true });
+			controller.enqueue(space.slice());
+			void translateFileQcSpeech(batch, organizationId, inference.signal).then(
+				(verified) => finish(verified),
+				unavailable,
+			);
+		},
+		cancel() {
+			cancel?.();
+		},
+	});
+	return new Response(stream, {
+		headers: {
+			"content-type": QC_TRANSLATION_WAIT_MEDIA,
+			"cache-control": "private, no-store, no-transform",
+			"x-accel-buffering": "no",
+			vary: "Accept",
+		},
+	});
 }

@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const QC_TRANSLATION_WAIT_MEDIA =
+	"application/vnd.bitovp.qc-translation+json";
+
 export const qcTranslationLanguages = {
 	ja: "Japanese",
 	en: "English",

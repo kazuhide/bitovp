@@ -1,15 +1,16 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
+import { LocalTranslationButton } from "./local-translation";
 import { SubtitleReview } from "./subtitle-review";
 import { useSubtitleTrack } from "./subtitle-track";
 
 const api = vi.fn();
-vi.mock("@/lib/api", async (original) => ({
-	...(await original<Record<string, unknown>>()),
-	apiFetch: (...args: unknown[]) => api(...args),
-}));
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
 const id = "20000000-0000-4000-8000-000000000002";
 const seek = vi.fn();
 function Review({ scope = id }: { scope?: string }) {
@@ -40,16 +41,20 @@ const entries = () =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.stubGlobal("fetch", api);
 	api.mockImplementation(async (url: string) =>
-		url === "/api/auth/session"
-			? OPERATOR_SESSION
-			: {
-					model: "test-local",
-					translations: speech.map((row, i) => ({
-						number: i + 1,
-						translation: row.translation,
-					})),
-				},
+		Response.json(
+			url === "/api/auth/session"
+				? OPERATOR_SESSION
+				: {
+						status: "COMPLETE",
+						model: "test-local",
+						translations: speech.map((row, i) => ({
+							number: i + 1,
+							translation: row.translation,
+						})),
+					},
+		),
 	);
 });
 
@@ -177,4 +182,184 @@ it("keeps timing and text checks independent in Japanese, including repeated tex
 	await user.selectOptions(screen.getByLabelText("最短の表示間隔 (ms)"), "50");
 	expect(screen.queryByText("表示間隔が短い")).toBeNull();
 	expect(screen.getByText("直前と同じ字幕")).toBeVisible();
+});
+
+const mediaType = "application/vnd.bitovp.qc-translation+json";
+const complete = (first = 1, count = 1, model = "local") => ({
+	status: "COMPLETE",
+	model,
+	translations: Array.from({ length: count }, (_, i) => ({
+		number: first + i,
+		translation: "こんにちは",
+	})),
+});
+function streamResult(data: unknown) {
+	return new Response(`\n \t\n${JSON.stringify(data)}`, {
+		headers: { "content-type": mediaType },
+	});
+}
+async function launch(
+	send: (request: RequestInit) => Response | Promise<Response>,
+	count = 1,
+) {
+	api.mockImplementation(async (url: string, request: RequestInit) =>
+		url === "/api/auth/session"
+			? Response.json(OPERATOR_SESSION)
+			: send(request),
+	);
+	const onResult = vi.fn();
+	renderWithQuery(
+		<LocalTranslationButton
+			jobId={id}
+			segments={Array.from({ length: count }, (_, i) => ({
+				number: i + 1,
+				text: "Hello",
+			}))}
+			targetLanguage="ja"
+			onResult={onResult}
+		/>,
+	);
+	const button = await screen.findByRole("button", {
+		name: "Translate speech on the server",
+	});
+	vi.useFakeTimers();
+	await act(async () => {
+		fireEvent.click(button);
+		await vi.advanceTimersByTimeAsync(0);
+	});
+	return onResult;
+}
+async function tick(ms: number) {
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(ms);
+	});
+}
+it("waits through JSON whitespace and applies only a complete delayed translation", async () => {
+	const onResult = await launch(
+		() =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						const encode = (s: string) => new TextEncoder().encode(s);
+						controller.enqueue(encode(" \n"));
+						setTimeout(() => {
+							controller.enqueue(encode(`\n${JSON.stringify(complete())}`));
+							controller.close();
+						}, 210_000);
+					},
+				}),
+				{ headers: { "content-type": mediaType } },
+			),
+	);
+	expect(new Headers(entries()[0]?.[1].headers).get("accept")).toBe(mediaType);
+	await tick(209_999);
+	expect(onResult).not.toHaveBeenCalled();
+	await tick(1);
+	expect(onResult).toHaveBeenCalledExactlyOnceWith({
+		model: "local",
+		translations: complete().translations,
+	});
+	expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each([
+	{ status: "UNAVAILABLE" },
+	{ ...complete(), status: "UNAVAILABLE" },
+	{ ...complete(), status: undefined },
+	{ ...complete(), unexpected: true },
+	{ ...complete(), model: " " },
+	complete(2),
+])("rejects an unavailable or malformed successful HTTP response (%#)", async (data) => {
+	const onResult = await launch(() => streamResult(data));
+	expect(onResult).not.toHaveBeenCalled();
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		"Could not verify every translation",
+	);
+	expect(entries()).toHaveLength(1);
+});
+
+it.each([
+	complete(17, 1, "new"),
+	complete(16),
+	{ status: "UNAVAILABLE" },
+])("discards the completed prefix if a later batch disagrees (%#)", async (last) => {
+	const onResult = await launch(
+		() => streamResult(entries().length === 1 ? complete(1, 16) : last),
+		17,
+	);
+	expect(entries()).toHaveLength(2);
+	expect(onResult).not.toHaveBeenCalled();
+	expect(screen.getByRole("alert")).toBeVisible();
+});
+
+it("starts a fresh timeout for every POST, including a 429 retry", async () => {
+	const onResult = await launch(async () => {
+		const n = entries().length;
+		if (n === 2) return new Response(null, { status: 429 });
+		await new Promise<void>((resolve) => setTimeout(resolve, 600_000));
+		return streamResult(n === 1 ? complete(1, 16) : complete(17));
+	}, 17);
+	await tick(600_000);
+	expect(screen.getByRole("status")).toHaveTextContent("Waiting to resume");
+	expect(entries()).toHaveLength(2);
+	await tick(61_000);
+	expect(entries()).toHaveLength(3);
+	for (const [, req] of entries())
+		expect(new Headers(req.headers).get("accept")).toBe(mediaType);
+	await tick(600_000);
+	expect(onResult).toHaveBeenCalledOnce();
+	expect(onResult.mock.calls[0]?.[0].translations).toHaveLength(17);
+});
+
+it.each([
+	"cancel",
+	"timeout",
+] as const)("stops a stalled response body on %s and ignores late completion", async (cause) => {
+	const pending = Promise.withResolvers<void>();
+	const onResult = await launch(
+		() =>
+			new Response(
+				new ReadableStream({
+					async start(c) {
+						c.enqueue(new TextEncoder().encode("  \n"));
+						await pending.promise;
+						c.enqueue(new TextEncoder().encode(JSON.stringify(complete())));
+						c.close();
+					},
+				}),
+			),
+	);
+	const signal = entries()[0]?.[1].signal;
+	await tick(689_999);
+	expect(signal.aborted).toBe(false);
+	if (cause === "cancel") {
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await tick(0);
+		expect(screen.queryByRole("alert")).toBeNull();
+	} else {
+		await tick(1);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"Could not verify every translation",
+		);
+	}
+	expect(signal.aborted).toBe(true);
+	expect(
+		screen.getByRole("button", { name: "Translate speech on the server" }),
+	).toBeEnabled();
+	pending.resolve();
+	await tick(1);
+	expect(onResult).not.toHaveBeenCalled();
+	expect(entries()).toHaveLength(1);
+});
+
+it("bounds the wait before response headers and drops a late refusal", async () => {
+	const pending = Promise.withResolvers<Response>();
+	const onResult = await launch(() => pending.promise);
+	await tick(690_000);
+	expect(entries()[0]?.[1].signal.aborted).toBe(true);
+	expect(screen.getByRole("alert")).toBeVisible();
+	pending.resolve(new Response(null, { status: 429 }));
+	await tick(61_001);
+	expect(entries()).toHaveLength(1);
+	expect(onResult).not.toHaveBeenCalled();
 });

@@ -943,6 +943,17 @@ characters in total (500 per segment). The endpoint accepts up to 16 KiB
 and limits requests to 60 per minute per actor and organization. The
 response contains `model` and ordered `translations` with `number` and
 `translation`. A missing or incomplete model response returns HTTP 503.
+For a cold model, send `Accept: application/vnd.bitovp.qc-translation+json`
+as the only accepted media type. After authorization, validation and rate
+limiting, the server starts a private JSON response and sends only JSON
+whitespace while waiting. The inference budget is 660 seconds per batch.
+HTTP 200 means the wait was accepted. Use a translation only when the
+complete document contains `status: "COMPLETE"`, the expected model and
+all the numbered translations in order. Treat `status: "UNAVAILABLE"`,
+an interrupted response or an invalid document as a failed batch.
+Canceling the response aborts the upstream request. Requests without
+this header retain the ordinary JSON response and 90-second budget.
+
 The browser keeps the original timings and requires the full translation
 before using it for review. Machine translation does not approve a report.
 

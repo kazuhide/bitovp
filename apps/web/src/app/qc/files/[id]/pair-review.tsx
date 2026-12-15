@@ -15,6 +15,8 @@ import {
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
 import {
+	audioLevels,
+	blackStarts,
 	fileProof,
 	intervalCounts,
 	localTrack,
@@ -25,11 +27,12 @@ import { PairedLocalVideo } from "./paired-local-video";
 import { clock, reviewMetadata } from "./review-clock";
 
 function measurements(job: FileQcDetail, t: Translator) {
-	const { video, tracks, durationMs, fps } = reviewMetadata(job);
+	const { video, durationMs, fps } = reviewMetadata(job);
 	const timeline = videoObservations(job);
-	const audio = tracks[0]?.loudness;
+	const levels = audioLevels(job);
+	const audio = levels === "multiple" ? null : levels;
 	const level = (value: number | null | undefined, unit: string) =>
-		tracks.length > 1
+		levels === "multiple"
 			? t("fileQc.pairReview.multiple")
 			: typeof value === "number"
 				? `${(value / 100).toFixed(1)} ${unit}`
@@ -54,7 +57,9 @@ function measurements(job: FileQcDetail, t: Translator) {
 			timeline?.frameCount.toLocaleString("en-US"),
 			timeline ? `${timeline.timeBase.num}/${timeline.timeBase.den}` : null,
 			level(audio?.integratedCentiLufs, "LUFS"),
-			level(audio?.truePeakCentiDbTp, "dBTP"),
+			audio?.truePeakIsNegativeInfinity && audio.truePeakCentiDbTp === null
+				? "−∞ dBTP"
+				: level(audio?.truePeakCentiDbTp, "dBTP"),
 			...counts.map((count) =>
 				count === "excluded"
 					? t("fileQc.pairReview.excluded")
@@ -216,12 +221,7 @@ function PairedResults({
 					input={left}
 					output={right}
 					endMs={endMs}
-					black={
-						a.track?.index != null
-							? input.findings.filter((f) => f.streamIndex === a.track?.index)
-							: []
-					}
-					more={!!input.nextFindingCursor}
+					marks={blackStarts(input, endMs)}
 				/>
 			) : null}
 		</>

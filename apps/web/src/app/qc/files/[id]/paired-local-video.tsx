@@ -4,9 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
-import type { FileQcDetail } from "../file-qc-shared";
 import { type fileProof, verifiedLocalFile } from "./pair-review-data";
-import { clock, intervalOf } from "./review-clock";
+import { clock } from "./review-clock";
 import { PairedVideo } from "./review-video-comparison";
 
 type Proof = NonNullable<ReturnType<typeof fileProof>>;
@@ -101,14 +100,12 @@ export function PairedLocalVideo({
 	input,
 	output,
 	endMs,
-	black,
-	more,
+	marks,
 }: {
 	input: Proof;
 	output: Proof;
 	endMs: number;
-	black: FileQcDetail["findings"];
-	more: boolean;
+	marks: number[];
 }) {
 	const { t } = useT();
 	const [split, setSplit] = useState(true);
@@ -129,14 +126,7 @@ export function PairedLocalVideo({
 				: null,
 		[left, right, endMs],
 	);
-	const marks = black
-		.flatMap((item) => {
-			if (item.category !== "VIDEO_DEFECT" || item.ruleId !== "VIDEO_BLACK")
-				return [];
-			const mark = intervalOf(item, endMs);
-			return mark ? [{ id: item.id, ms: mark.from }] : [];
-		})
-		.sort((a, b) => a.ms - b.ms);
+	const [visible, show] = useState(24);
 	return (
 		<div className="space-y-3 border-zinc-700 border-t bg-zinc-950 px-3 py-3">
 			<p className="text-xs text-zinc-300">
@@ -198,19 +188,27 @@ export function PairedLocalVideo({
 							<span>
 								{t("fileQc.videoCompare.inputShort")} ·{" "}
 								{t("fileQc.pairReview.nextBlack")}
-								{more ? ` · ${t("fileQc.pairReview.scope")}` : null}
 							</span>
-							{marks.map((mark) => (
+							{marks.slice(0, visible).map((ms) => (
 								<Button
 									variant="secondary"
 									size="sm"
 									className="font-mono"
-									key={mark.id}
-									onClick={() => transport.current?.seek(mark.ms / 1000)}
+									key={ms}
+									onClick={() => transport.current?.seek(ms / 1000)}
 								>
-									{clock(mark.ms)}
+									{clock(ms)}
 								</Button>
 							))}
+							{visible < marks.length ? (
+								<Button
+									size="sm"
+									variant="ghost"
+									onClick={() => show((n) => n + 24)}
+								>
+									{t("fileQc.more")}
+								</Button>
+							) : null}
 						</div>
 					) : null}
 				</>

@@ -169,6 +169,31 @@ it("updates the comparison with output findings loaded after the first page", as
 	expect(await screen.findByText(/枚数が同じでも/)).toBeVisible();
 });
 
+it("shows a short-track true peak even without time series", async () => {
+	const source = report(true);
+	fetchReport.mockResolvedValue({
+		...source,
+		structuralProbe: {
+			...(source.structuralProbe as object),
+			audio: [{ index: 1, skipAudioAnalysis: false, isDolbyE: false }],
+		},
+		signalSummary: {
+			...(source.signalSummary as object),
+			audio: [
+				{
+					track: { stream: 1, isDolbyE: false },
+					loudnessSampleCount: 0,
+					phaseSampleCount: 0,
+					loudness: { integratedCentiLufs: null, truePeakCentiDbTp: -230 },
+				},
+			],
+		},
+	});
+	const user = show();
+	await user.click(screen.getByText("入力と出力を比較"));
+	expect(await screen.findByText("-2.3 dBTP")).toBeVisible();
+});
+
 it("cancels in-flight work when closed", async () => {
 	fetchReport.mockImplementation(() => new Promise(() => {}));
 	const user = show();

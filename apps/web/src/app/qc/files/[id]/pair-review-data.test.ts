@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import {
+	audioLevels,
 	blackContext,
+	blackStarts,
 	intervalCounts,
 	matchReport,
 	verifiedLocalFile,
@@ -163,6 +165,107 @@ it("requires measured audio covering the probe before claiming no silence", () =
 	expect(count([{ ...probe, index: 1 }], [measured])).toBeNull();
 	expect(count([probe], [{ ...measured, observedEndMs: null }])).toBeNull();
 	expect(count([probe], [{ ...measured, openSilenceAtMs: 100 }])).toBeNull();
+});
+
+it("honors legacy crop measurements and indexes all measured starts, including a clipped tail", () => {
+	const black = Array.from({ length: 105 }, (_, i) => ({
+		startMs: i * 1000,
+		endMs: i * 1000 + 600,
+	}));
+	const job = {
+		...input,
+		nextFindingCursor: org,
+		findings: [],
+		structuralProbe: {
+			container: { startMs: 0 },
+			video: [
+				{ index: 0, attachedPicture: false, startMs: 0, durationMs: 105000 },
+			],
+		},
+		signalSummary: {
+			...(input.signalSummary as object),
+			video: [
+				{
+					stream: 0,
+					cropSampleCount: 41,
+					black,
+					freeze: [],
+					openFreezeAtMs: null,
+				},
+			],
+		},
+	};
+	expect(intervalCounts(job)).toEqual([105, 0, null]);
+	expect(blackStarts(job, 104040)).toEqual(black.map((i) => i.startMs));
+	expect(blackStarts(job, 104000)).toHaveLength(104);
+	expect(
+		blackStarts(
+			{ ...job, signalSummary: { ...job.signalSummary, completed: false } },
+			105000,
+		),
+	).toEqual([]);
+	expect(
+		blackStarts(
+			{
+				...job,
+				structuralProbe: { ...job.structuralProbe, container: { startMs: 42 } },
+			},
+			105000,
+		),
+	).toEqual([]);
+	const empty = {
+		...job,
+		signalSummary: {
+			...job.signalSummary,
+			video: [
+				{
+					stream: 0,
+					black: [],
+					freeze: [],
+					cropSampleCount: 0,
+					openFreezeAtMs: null,
+				},
+			],
+		},
+	};
+	expect(intervalCounts(empty)).toEqual([null, null, null]);
+});
+
+it("reads the short-track peak independently of time-series availability and keeps the full inventory", () => {
+	const probe = { index: 1, skipAudioAnalysis: false, isDolbyE: false };
+	const measured = {
+		track: { stream: 1, isDolbyE: false },
+		loudnessSampleCount: 0,
+		phaseSampleCount: 0,
+		loudness: { integratedCentiLufs: null, truePeakCentiDbTp: -230 },
+	};
+	const job = {
+		...input,
+		structuralProbe: { audio: [probe] },
+		signalSummary: { audio: [measured] },
+	};
+	expect(audioLevels(job)).toEqual(measured.loudness);
+	expect(
+		audioLevels({
+			...job,
+			structuralProbe: { audio: [probe, { ...probe, index: 2 }] },
+		}),
+	).toBe("multiple");
+	expect(
+		audioLevels({ ...job, signalSummary: { audio: [measured, measured] } }),
+	).toBe("multiple");
+	expect(
+		audioLevels({
+			...job,
+			structuralProbe: { audio: [{ ...probe, skipAudioAnalysis: true }] },
+		}),
+	).toBeNull();
+	expect(
+		audioLevels({
+			...job,
+			structuralProbe: { audio: [{ ...probe, index: 4 }] },
+		}),
+	).toBeNull();
 });
 
 it("requires the retained reference, scope and a finished full report", () => {

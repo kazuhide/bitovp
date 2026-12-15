@@ -104,16 +104,23 @@ const index = z.int().nonnegative();
 const video = z.object({
 	video: z
 		.array(
-			z.object({
-				stream: index,
-				black: z.array(interval),
-				freeze: z.array(interval),
-				openFreezeAtMs: z.null(),
-				activeArea: z.object({
-					version: z.literal(1),
-					observations: z.int().positive(),
-				}),
-			}),
+			z
+				.object({
+					stream: index,
+					black: z.array(interval),
+					freeze: z.array(interval),
+					openFreezeAtMs: z.null(),
+					activeArea: z
+						.object({
+							version: z.literal(1),
+							observations: z.int().positive(),
+						})
+						.optional(),
+					cropSampleCount: z.int().nonnegative().optional(),
+				})
+				.refine(
+					(v) => v.activeArea !== undefined || (v.cropSampleCount ?? 0) > 0,
+				),
 		)
 		.length(1),
 });
@@ -144,6 +151,71 @@ const audio = z.object({
 		.min(1),
 });
 type Check = number | null | "excluded";
+
+// Historic full scans recorded crop samples before active-area receipts
+// existed. An empty placeholder has neither, even if the scan exited cleanly.
+function videoIntervals(job: FileQcDetail) {
+	const picture = videoProbe
+		.safeParse(job.structuralProbe)
+		.data?.video.filter((v) => !v.attachedPicture);
+	const measured = video.safeParse(job.signalSummary).data?.video[0];
+	return picture?.length === 1 && measured?.stream === picture[0]?.index
+		? measured
+		: undefined;
+}
+
+// The summary spans the entire scan even when findings are paginated.
+// A jump needs a playable start, not the end of the whole black interval.
+export function blackStarts(job: FileQcDetail, endMs: number): number[] {
+	if (
+		job.direction !== "INTAKE" ||
+		!counts.safeParse(job.signalSummary).success ||
+		!profile.safeParse(job.profileSnapshot).success
+	)
+		return [];
+	const track = localTrack(job, endMs);
+	const measured = videoIntervals(job);
+	if (!track || !measured || track.index !== measured.stream) return [];
+	return [
+		...new Set(
+			measured.black.map((x) => x.startMs).filter((x) => x < track.endMs),
+		),
+	].sort((a, b) => a - b);
+}
+
+const inputTracks = z.object({ audio: z.array(z.unknown()) });
+const meter = z.object({
+	audio: z
+		.array(
+			z.object({
+				track: z.object({ stream: index, isDolbyE: z.literal(false) }),
+				loudness: z
+					.object({
+						integratedCentiLufs: z.int().nullish(),
+						truePeakCentiDbTp: z.int().nullish(),
+						truePeakIsNegativeInfinity: z.boolean().optional(),
+					})
+					.nullish(),
+			}),
+		)
+		.length(1),
+});
+
+// Short audio can have a true-peak measurement without any series samples.
+// Count the original tracks before selecting a single track for display.
+export function audioLevels(job: FileQcDetail) {
+	if (
+		(inputTracks.safeParse(job.structuralProbe).data?.audio.length ?? 0) > 1 ||
+		(inputTracks.safeParse(job.signalSummary).data?.audio.length ?? 0) > 1
+	)
+		return "multiple";
+	const source = audioProbe.safeParse(job.structuralProbe).data?.audio[0];
+	const measured = meter.safeParse(job.signalSummary).data?.audio[0];
+	return source && measured?.track.stream === source.index
+		? measured.loudness
+		: null;
+}
+
 // "Excluded" describes the configured profile, never a clean measurement.
 // A remediation scan can explicitly extend that policy, even on OUTPUT.
 export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
@@ -157,14 +229,7 @@ export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
 	const summary = job.signalSummary;
 	// Empty arrays are also emitted for a track whose presentation could not
 	// be measured. Require the actual stream inventory and measurement receipts.
-	const picture = videoProbe
-		.safeParse(job.structuralProbe)
-		.data?.video.filter((v) => !v.attachedPicture);
-	const measured = video.safeParse(summary).data?.video[0];
-	const recorded =
-		picture?.length === 1 && measured?.stream === picture[0]?.index
-			? measured
-			: undefined;
+	const recorded = videoIntervals(job);
 	const sources = audioProbe.safeParse(job.structuralProbe).data?.audio;
 	const signals = audio.safeParse(summary).data?.audio;
 	const indices = new Set(sources?.map((x) => x.index));
@@ -199,7 +264,7 @@ export function videoObservations(job: FileQcDetail) {
 
 const localVideo = z.object({
 	container: z.object({ startMs: z.int().nullish() }),
-	observedVideoTimeline: z.unknown(),
+	observedVideoTimeline: z.unknown().optional(),
 	video: z
 		.array(
 			z.object({

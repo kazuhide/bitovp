@@ -395,6 +395,10 @@ export function normalizeFileQcStructure(
 		general["@type"] === "General" &&
 		miVideo === videoStreams.length &&
 		miAudio === audioStreams.length &&
+		(miAudio > 0 ||
+			videoStreams.some(
+				(stream) => integer(record(stream.disposition).attached_pic) !== 1,
+			)) &&
 		(general.AudioCount === undefined ||
 			integer(general.AudioCount) === miAudio) &&
 		(general.VideoCount === undefined ||

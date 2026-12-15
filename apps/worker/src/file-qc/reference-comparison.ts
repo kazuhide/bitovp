@@ -1,4 +1,5 @@
 import {
+	comparableSceneSignatures,
 	compareFileQcVideoTimelines,
 	coversFileQcScene,
 	createFileQcReferenceEvaluator,
@@ -9,19 +10,16 @@ import {
 	fileQcSceneTransfer,
 	fileQcTargetIdentitySchema,
 	matchesFileQcReferenceAudioClock,
+	matchingBlackLevels,
+	matchingSilencePicture,
 	type StandardFileQcProfile,
+	sceneSignatureSchema,
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { fileQcReferenceMeasurementSha256 } from "@bitovp/db";
 import { z } from "zod";
 import type { FileQcAnalysis, FileQcInterval } from "./parser";
-import {
-	comparableSceneSignatures,
-	fileQcSceneSignature,
-	matchingBlackLevels,
-	matchingSilencePicture,
-	sceneSignatureSchema,
-} from "./scene-signature";
+import { fileQcSceneSignature } from "./scene-signature";
 import {
 	type FileQcVideoTimeline,
 	fileQcVideoTimelineSchema,
@@ -42,7 +40,8 @@ const scan = z
 			intervalEdges: z.literal(0),
 			filterInstances: z.literal(0),
 		}),
-		sceneSignature: sceneSignatureSchema.optional(),
+		// Old reports remain valid for byte-identity transfers only.
+		sceneSignature: sceneSignatureSchema.optional().catch(undefined),
 		video: z.array(
 			z.object({
 				stream: index,

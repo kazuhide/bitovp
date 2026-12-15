@@ -287,6 +287,15 @@ export {
 	remediationTimecodePattern,
 } from "./file-qc/remediation-recipes";
 export {
+	comparableSceneSignatures,
+	createFileQcTransferProof,
+	FILE_QC_LOCAL_BUDGET,
+	FILE_QC_SCENE_SAMPLES,
+	matchingBlackLevels,
+	matchingSilencePicture,
+	sceneSignatureSchema,
+} from "./file-qc/scene-evidence";
+export {
 	coversFileQcScene,
 	fileQcSceneTransfer,
 	intakeBlackReview,

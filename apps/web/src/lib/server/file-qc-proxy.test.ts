@@ -27,6 +27,7 @@ vi.mock("./file-qc-proxy-media", async (original) => ({
 	renderReviewMedia: mocks.render,
 }));
 
+import { prepareReviewGroup } from "./file-qc-preview-response";
 import {
 	prepareReviewProxy,
 	serveReviewAudition,
@@ -227,6 +228,29 @@ function completedMedia() {
 	return released;
 }
 
+it.each([
+	"cancel",
+	"failure",
+])("frees an unused verified source on Solo render %s", async (mode) => {
+	mocks.getObject.mockImplementation(async () => Readable.from([bytes]));
+	for (let i = 0; i < 6; i++) {
+		const controller = new AbortController();
+		let aborted: boolean | undefined;
+		mocks.render.mockImplementationOnce(
+			async (_file, _video, signal: AbortSignal) => {
+				if (mode === "cancel") controller.abort();
+				aborted = signal.aborted;
+				throw new Error("interrupted conversion");
+			},
+		);
+		const result = await audition(`${mode}-after-verify-${i}`, controller);
+		expect(aborted).toBe(mode === "cancel");
+		expect(result.status).toBe(mode === "cancel" ? 408 : 503);
+		expect(mocks.render).toHaveBeenCalledTimes(i + 1);
+	}
+	completedMedia();
+	expect(await prepareReviewProxy(ctx, cacheVideo(`after-${mode}`))).toBe(true);
+});
 it("switches a comparison to a third language by retiring the two least recently used completed variants", async () => {
 	const released = completedMedia();
 	const pair = (track: number) =>
@@ -285,4 +309,52 @@ it("pins access checks and pending downloads under pressure, then reclaims an id
 	expect((await reading).status).toBe(200);
 	expect(await Promise.all(waiting)).toEqual([true, true, true]);
 	expect(await prepareReviewProxy(ctx, cacheVideo("extra"))).toBe(true);
+});
+
+it("holds the faster comparison side until the slower side is ready under LRU pressure", async () => {
+	completedMedia();
+	const fast = cacheVideo("pair-fast");
+	const slow = cacheVideo("pair-slow");
+	const release = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<void>();
+	await prepareReviewProxy(ctx, fast);
+	mocks.getObject.mockImplementationOnce(async () => {
+		started.resolve();
+		await release.promise;
+		return Readable.from([bytes]);
+	});
+	const pair = prepareReviewGroup(ctx, [fast, slow]);
+	await started.promise;
+	try {
+		// Force the already rendered side to the front of the LRU while the
+		// slower side still owns an active storage request.
+		for (let i = 0; i < 4; i++) {
+			expect(await prepareReviewProxy(ctx, cacheVideo("pressure", i))).toBe(
+				true,
+			);
+		}
+	} finally {
+		release.resolve();
+	}
+	expect(await pair).toBe(true);
+	expect((await cachedHead(fast)).status).toBe(200);
+	expect((await cachedHead(slow)).status).toBe(200);
+	// Once the descriptor is complete the two sides can both be reclaimed.
+	for (let i = 0; i < 4; i++)
+		await prepareReviewProxy(ctx, cacheVideo("released", i));
+	expect((await cachedHead(fast)).status).toBe(409);
+	expect((await cachedHead(slow)).status).toBe(409);
+});
+
+it("releases the other side's extra pin when paired preparation rejects", async () => {
+	completedMedia();
+	const fast = cacheVideo("rejected-fast");
+	await prepareReviewProxy(ctx, fast);
+	mocks.getObject.mockRejectedValueOnce(new Error("source unavailable"));
+	await expect(
+		prepareReviewGroup(ctx, [fast, cacheVideo("rejected-slow")]),
+	).rejects.toThrow("source unavailable");
+	for (let i = 0; i < 4; i++)
+		await prepareReviewProxy(ctx, cacheVideo("after-rejection", i));
+	expect((await cachedHead(fast)).status).toBe(409);
 });

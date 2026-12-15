@@ -515,6 +515,27 @@ function transformed() {
 	};
 }
 
+it("retains byte-verified approvals with older scene evidence without allowing measured transfer", () => {
+	const t = transformed();
+	Object.assign(t.options.reference.signalSummary, {
+		sceneSignature: { version: 1 },
+	});
+	const { provenance, structuralProbe, signalSummary } = t.options.reference;
+	t.options.expected.measurementSha256 = verificationRequestSha256({
+		provenance,
+		structuralProbe,
+		signalSummary,
+	});
+	const read = () =>
+		t.compare()?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, sourceSilence, "ERROR");
+	expect(read()?.status).toBe("UNVERIFIED");
+	t.options.file = {
+		sha256: target.sha256,
+		bytes: t.options.expected.byteCount,
+	};
+	expect(read()).toMatchObject({ status: "MATCHED", basis: "SAME_BYTES" });
+});
+
 it("requires local picture and sound even when global samples miss an edit in a two-hour film", () => {
 	const t = transformed();
 	const video = t.original.video[0],
@@ -613,6 +634,12 @@ it("requires local picture and sound even when global samples miss an edit in a 
 		).toMatchObject({ status: "UNVERIFIED", effectiveSeverity: "ERROR" });
 		t.sound.values.fill(106, start, end);
 	}
+	// Rounding -22.4 and -18.6 LUFS to 106 and 109 masks a 3.8 LU change.
+	t.sound.values[10] = 109;
+	expect(fade()).toMatchObject({
+		status: "UNVERIFIED",
+		effectiveSeverity: "ERROR",
+	});
 	t.sound.values.fill(0, 9, 12);
 	expect(fade()).toMatchObject({
 		status: "UNVERIFIED",

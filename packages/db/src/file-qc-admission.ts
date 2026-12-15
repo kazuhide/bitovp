@@ -1,5 +1,6 @@
 import {
 	artifactConstraintSchema,
+	createFileQcTransferProof,
 	fileQcDirectionSchema,
 	fileQcReferenceRule,
 	fileQcReferenceSnapshotSchema,
@@ -502,15 +503,27 @@ export function currentFileQcTransfer(
 	input: Parameters<typeof currentFileQcReference>[0],
 	output: Parameters<typeof currentFileQcReference>[1] & {
 		signalSummary: unknown;
-		findings: readonly Pick<FileQcFinding, "measured">[];
+		structuralProbe: unknown;
+		findings: readonly Pick<
+			FileQcFinding,
+			"measured" | "ruleId" | "category" | "streamIndex" | "startSec" | "endSec"
+		>[];
 	},
 	organizationId: string,
 ) {
-	const current = (summary: unknown) =>
-		isRecord(summary) &&
-		isRecord(summary.sceneSignature) &&
-		summary.sceneSignature.version === 2;
-	for (const { measured } of output.findings) {
+	if (!currentFileQcReference(input, output, organizationId)) return false;
+	let verify: ReturnType<typeof createFileQcTransferProof> = null;
+	let snapshot:
+		| ReturnType<typeof fileQcReferenceSnapshotSchema.parse>
+		| undefined;
+	for (const {
+		measured,
+		ruleId,
+		category,
+		streamIndex,
+		startSec,
+		endSec,
+	} of output.findings) {
 		const comparison = isRecord(measured) ? measured.referenceComparison : null;
 		if (
 			!isRecord(comparison) ||
@@ -522,12 +535,41 @@ export function currentFileQcTransfer(
 		if (
 			!output.referenceSnapshot ||
 			comparison.matchedIntakeReportId !== input.id ||
-			!current(input.signalSummary) ||
-			!current(output.signalSummary)
+			streamIndex === null
 		)
 			return false;
+		const freeze = ruleId === "VIDEO_FREEZE" && category === "VIDEO_DEFECT";
+		const rule = freeze
+			? "VIDEO_BLACK_FRAME"
+			: fileQcReferenceRule(ruleId, category);
+		const interval = fileQcReviewedInterval(startSec, endSec);
+		if (!rule || !interval) return false;
+		verify ??= createFileQcTransferProof(input, output);
+		const cinematic = comparison.status === "CINEMATIC_MATCH";
+		const window = verify?.(
+			interval,
+			freeze ? "freeze" : rule === "AUDIO_SILENCE" ? "silence" : "black",
+			streamIndex,
+			cinematic,
+		);
+		if (!window) return false;
+		if (!cinematic) {
+			snapshot ??= fileQcReferenceSnapshotSchema.safeParse(
+				output.referenceSnapshot,
+			).data;
+			if (
+				!snapshot?.findings.some(
+					(f) =>
+						f.ruleId === rule &&
+						f.streamIndex === streamIndex &&
+						f.interval.startMs === window.startMs &&
+						f.interval.endMs === window.endMs,
+				)
+			)
+				return false;
+		}
 	}
-	return currentFileQcReference(input, output, organizationId);
+	return true;
 }
 
 async function persistFileQcJobRequest(

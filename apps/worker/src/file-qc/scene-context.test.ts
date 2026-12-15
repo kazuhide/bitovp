@@ -481,6 +481,25 @@ describe("measured scene context", () => {
 			true,
 		);
 	});
+	it("never measures zero audio from two empty inventories or cover art alone", () => {
+		for (const streams of [
+			[],
+			[{ ...video, disposition: { attached_pic: 1 } }],
+		]) {
+			const structure = normalizeFileQcStructure(
+				{ format: {}, streams },
+				{
+					media: {
+						track: [
+							{ "@type": "General" },
+							...streams.map(() => ({ "@type": "Video" })),
+						],
+					},
+				},
+			);
+			expect(structure.container.audioStreamCount).toBeUndefined();
+		}
+	});
 	it("reports an output missing the source audio stream even when manually disabled", async () => {
 		const { evaluate, profile } = scene("FULL_SIGNAL_REVIEW");
 		profile.rules.push({

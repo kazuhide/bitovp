@@ -123,4 +123,13 @@ theorem independent_fade_is_distinct_from_consent (e : SceneTransfer) :
   unfold SceneTransfer.classify
   repeat' first | split | (simp_all; done) | grind
 
+/-- For finite, unclipped observations, each encoded level is rounded to
+the nearest whole LU. The 128-unit offset cancels in the comparison. -/
+theorem rounded_local_sound_bound (a b x y : Int)
+    (left : 100 * x - 50 ≤ a ∧ a < 100 * x + 50)
+    (right : 100 * y - 50 ≤ b ∧ b < 100 * y + 50)
+    (matchLevels : -2 ≤ x - y ∧ x - y ≤ 2) :
+    -300 < a - b ∧ a - b < 300 := by
+  omega
+
 end bitovp.FileQc

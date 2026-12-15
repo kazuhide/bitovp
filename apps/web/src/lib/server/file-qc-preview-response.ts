@@ -8,6 +8,7 @@ import {
 	canOpenFileQcPlayback,
 	fileQcPlaybackViewer,
 	issueFileQcPlaybackGrant,
+	type PlaybackSource,
 	readFileQcComparison,
 	readFileQcFullPlayback,
 	readFileQcPlayback,
@@ -16,11 +17,29 @@ import {
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { serveObjectPreview } from "@/lib/server/object-preview";
 import { fileQcPlaybackCredentialMatches } from "@/lib/server/storage";
+import type { ServerContext } from "./context";
 import {
 	prepareReviewProxy,
 	serveReviewAudition,
 	serveReviewProxy,
 } from "./file-qc-proxy";
+
+export async function prepareReviewGroup(
+	ctx: ServerContext,
+	sources: PlaybackSource[],
+) {
+	// Each side waits at most two seconds per poll. Hold completed media
+	// until the whole descriptor is decided, including errors and HTTP 202.
+	const group = sources.length > 1 ? new AbortController() : undefined;
+	try {
+		const ready = await Promise.all(
+			sources.map((s) => prepareReviewProxy(ctx, s, group?.signal)),
+		);
+		return ready.every(Boolean);
+	} finally {
+		group?.abort();
+	}
+}
 
 const channels = new Set([
 	EXPECTED_ORGANIZATION_QUERY,
@@ -117,17 +136,13 @@ export async function fileQcPreviewResponse(
 				),
 			);
 		}
-		const prepare = async (
-			sources: Parameters<typeof prepareReviewProxy>[1][],
-		) => {
+		const prepare = async (sources: PlaybackSource[]) => {
 			const pending = sources.filter((s) => s.proxy);
 			if (!pending.length) return null;
 			if (!review) return finish(jsonError(404, "Review unavailable"));
 			try {
-				const ready = await Promise.all(
-					pending.map((s) => prepareReviewProxy(auth.ctx, s)),
-				);
-				return ready.every(Boolean)
+				const ready = await prepareReviewGroup(auth.ctx, pending);
+				return ready
 					? null
 					: finish(
 							Response.json(

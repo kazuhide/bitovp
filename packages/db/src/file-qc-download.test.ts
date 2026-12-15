@@ -333,8 +333,46 @@ describe("manual QC download", () => {
 					measured: { referenceComparison: comparison },
 				});
 				expect(await read()).not.toBeNull();
+				const cinematic = mutation === "legacy cinematic transfer";
+				const window = { startMs: 100, endMs: 500 };
+				const bytes = (array: number[]) =>
+					Buffer.from(array).toString("base64");
+				const levels = bytes(Array(8).fill(106));
+				const signature = {
+					version: 2,
+					video: 0,
+					audio: 1,
+					firstPts: 0,
+					cadenceTicks: 1,
+					frameCount: 20,
+					firstMs: 100,
+					windows: 8,
+					luma: bytes(Array.from({ length: 20 }, (_, i) => i + 20)),
+					motion: bytes(Array(20).fill(4)),
+					sound: levels,
+					fades: "C",
+					blackSound: "A",
+					blackLevels: [bytes(Array(7).fill(106))],
+					silencePicture: [bytes(Array(22).fill(45))],
+				};
+				Object.assign(observation, {
+					ruleId: cinematic ? "VIDEO_BLACK" : "AUDIO_SILENCE",
+					category: cinematic ? "VIDEO_DEFECT" : "AUDIO_DEFECT",
+					streamIndex: cinematic ? 0 : 1,
+					startSec: 0.1,
+					endSec: 0.5,
+				});
+				for (const row of [input, output]) {
+					const image = row.signalSummary.video[0],
+						sound = row.signalSummary.audio[0];
+					if (!image || !sound) throw new Error("missing signal fixture");
+					Object.assign(image, { black: [window] });
+					Object.assign(sound, { silence: [window] });
+				}
 				const setIntake = (version: number) => {
-					Object.assign(input.signalSummary, { sceneSignature: { version } });
+					Object.assign(input.signalSummary, {
+						sceneSignature: { ...signature, version },
+					});
 					snapshot.measurementSha256 = verificationRequestSha256({
 						provenance: input.provenance,
 						structuralProbe: input.structuralProbe,
@@ -343,10 +381,18 @@ describe("manual QC download", () => {
 				};
 				comparison.basis = "MEASURED_SIGNALS";
 				setIntake(2);
+				Object.assign(output.signalSummary, { sceneSignature: { version: 2 } });
+				expect(await read()).toBeNull();
 				const summary = Object.assign(output.signalSummary, {
-					sceneSignature: { version: 2 },
+					sceneSignature: structuredClone(signature),
 				});
 				expect(await read()).not.toBeNull();
+				if (cinematic)
+					summary.sceneSignature.blackLevels = [bytes(Array(7).fill(82))];
+				else
+					summary.sceneSignature.silencePicture = [bytes(Array(20).fill(45))];
+				expect(await read()).toBeNull();
+				summary.sceneSignature = structuredClone(signature);
 				if (mutation === "legacy intake signature") setIntake(1);
 				else if (mutation === "missing output signature")
 					Reflect.deleteProperty(summary, "sceneSignature");

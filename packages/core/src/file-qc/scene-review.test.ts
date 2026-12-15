@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { expect, it } from "vitest";
+import { matchingBlackLevels } from "./scene-evidence";
 import {
 	coversFileQcScene,
 	fileQcSceneTransfer,
@@ -7,6 +8,34 @@ import {
 	intakeSceneDisposition,
 	sceneOverlap,
 } from "./scene-review";
+
+it("keeps every finite, unrounded blackout level inside 3 LU when matching a re-encode", () => {
+	const encoded = (level: number) =>
+		Buffer.from([
+			94,
+			94,
+			94,
+			Math.round(128 + level / 100),
+			94,
+			94,
+			94,
+		]).toString("base64");
+	fc.assert(
+		fc.property(
+			fc.integer({ min: -12000, max: 0 }),
+			fc.integer({ min: -550, max: 550 }),
+			(level, delta) => {
+				const a = encoded(level),
+					b = encoded(level + delta);
+				const matched = matchingBlackLevels(a, b);
+				expect(matched).toBe(matchingBlackLevels(b, a));
+				expect(matchingBlackLevels(a, a)).toBe(true);
+				if (matched) expect(Math.abs(delta)).toBeLessThan(300);
+			},
+		),
+		{ numRuns: 1000 },
+	);
+});
 
 it("conserves every measured millisecond in both directions and merges only full containment", () => {
 	fc.assert(

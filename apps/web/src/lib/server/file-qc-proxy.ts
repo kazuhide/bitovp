@@ -297,6 +297,7 @@ async function render(
 export async function prepareReviewProxy(
 	ctx: ServerContext,
 	source: PlaybackSource,
+	groupDone?: AbortSignal,
 ) {
 	const { id, entry } = reserve(ctx, source);
 	if (!entry.proxy) {
@@ -317,6 +318,19 @@ export async function prepareReviewProxy(
 		if (files.get(id) !== entry) throw new Error("Review expired");
 		entry.ready = true;
 		renew(id, entry);
+		// A faster side must not become the LRU victim while the other
+		// side is still preparing. The group owns only this extra pin,
+		// never the shared download or conversion.
+		if (groupDone && !groupDone.aborted) {
+			entry.users++;
+			groupDone.addEventListener(
+				"abort",
+				() => {
+					entry.users--;
+				},
+				{ once: true },
+			);
+		}
 		return true;
 	} finally {
 		entry.users--;
@@ -467,6 +481,10 @@ export async function serveReviewAudition(
 			}
 		} finally {
 			entry.users--;
+			// A canceled first solo can leave a verified source with neither a
+			// completed audition nor a proxy. Nothing else can use this reservation.
+			if (!entry.ready && !entry.proxy && !entry.busy && entry.users === 0)
+				expire(id, entry);
 		}
 	} catch {
 		if (signal.aborted)

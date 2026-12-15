@@ -357,6 +357,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				missingConstraint?: boolean;
 				missingTimeline?: boolean;
 				missingAudio?: boolean;
+				audioStreamCount?: number;
 				mp4?: boolean;
 				audio?: { channels: number | null; channelLayout: string | null };
 			} = {},
@@ -415,6 +416,12 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						? {}
 						: {
 								observedVideoTimeline: timelineFixture,
+								tools: { mediaInfoAvailable: true },
+								...(options.audioStreamCount === undefined
+									? {}
+									: {
+											container: { audioStreamCount: options.audioStreamCount },
+										}),
 								...(options.mp4
 									? {
 											container: {
@@ -602,7 +609,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 
 		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
 			async function evidence(
-				staged?: "source" | "output" | "duplicate" | "intent",
+				staged?: "source" | "output" | "duplicate" | "intent" | "silent",
 			) {
 				const { job: source } = await createFileQcJob(a, {
 					...runtimeJobData(credentialA),
@@ -614,6 +621,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await finishPublicationReport(source, digest, {
 					warning: staged === "intent",
 					sceneWarning: staged === "intent",
+					missingAudio: staged === "silent",
 				});
 				if (staged === "intent") {
 					const issue = await a.fileQcFinding.findFirstOrThrow({
@@ -659,7 +667,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						sourceIdentity: identity,
 					});
 					const sha256 = String(n + 1).repeat(64);
-					const { profileDigest } = await finishPublicationReport(job, sha256);
+					const { profileDigest } = await finishPublicationReport(job, sha256, {
+						missingAudio: staged === "silent",
+					});
 					renditions.push({
 						reportId: job.id,
 						sha256,
@@ -718,6 +728,63 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			).rejects.toThrow();
 			const [first, second] = renditions;
 			if (!first || !second) throw new Error("Missing renditions");
+			const silent = await evidence("silent");
+			await expect(
+				assertFileQcPackageReady(
+					a,
+					silent.source.id,
+					silent.renditions,
+					algorithm,
+				),
+			).resolves.toBeUndefined();
+			// All reports carry a recorded PASS. With audio in the source,
+			// neither the frozen rule alone nor an empty stream list suffices.
+			for (const [audioStreamCount, requireMeasured, severity, allowed] of [
+				[undefined, true, "ERROR", false],
+				[1, true, "ERROR", false],
+				[0, false, "ERROR", false],
+				[0, true, "WARN", false],
+				[0, true, "ERROR", true],
+				[0, true, "FATAL", true],
+			] as const) {
+				const { job: videoOnly } = await createFileQcJob(a, {
+					...runtimeJobData(credentialA),
+					direction: "OUTPUT",
+					referenceQcJobId: source.id,
+					objectKey: "video-only.mp4",
+					sourceIdentity: publicationStagedVersion,
+					profileSnapshot: {
+						formatVersion: 1,
+						rules: runtimeProfile,
+						artifactConstraints: [
+							{
+								id: "VIDEO_ONLY",
+								requirement: "Video only",
+								path: "container.audioStreamCount",
+								expect: { eq: 0 },
+								requireMeasured,
+								severity,
+							},
+						],
+					},
+				});
+				const { profileDigest } = await finishPublicationReport(
+					videoOnly,
+					first.sha256,
+					{ missingAudio: true, audioStreamCount },
+				);
+				const admission = assertFileQcPackageReady(
+					a,
+					source.id,
+					[{ ...first, reportId: videoOnly.id, profileDigest }, second],
+					algorithm,
+				);
+				if (allowed) await expect(admission).resolves.toBeUndefined();
+				else
+					await expect(admission).rejects.toThrow(
+						"Incomplete or mismatched package QC evidence",
+					);
+			}
 			for (const patch of [
 				{ reportId: source.id },
 				{ duration: 21 },

@@ -4,8 +4,8 @@ type Track = {
 	counter?: number;
 	remaining: number;
 	observed: boolean;
-	nal: number;
-	needsPrefix: boolean;
+	avc: "prefix" | "header" | "other" | "slice" | "escape" | "identified";
+	zeros: number;
 	searchBudget: number;
 };
 
@@ -83,8 +83,8 @@ function streams(map: DataView, pid: number, tracks: Map<number, Track>) {
 			video: type === 0x1b,
 			remaining: 0,
 			observed: false,
-			nal: -1,
-			needsPrefix: false,
+			avc: "identified",
+			zeros: 0,
 			searchBudget: 64 * 1024,
 		});
 		at = descriptors(map, at + 3, end);
@@ -93,6 +93,56 @@ function streams(map: DataView, pid: number, tracks: Map<number, Track>) {
 	return (
 		at === end && tracks.size > 0 && (clock === 0x1fff || tracks.has(clock))
 	);
+}
+
+function incompletePes(track: Track) {
+	return (
+		track.remaining > 0 || (track.avc !== "identified" && track.avc !== "other")
+	);
+}
+
+// Inspect the first coded slice of each AVC PES. A run of zeros can be
+// payload, trailing padding, or the beginning of the next Annex B prefix.
+// Keep it undecided across TS packets until a nonzero payload byte arrives.
+function inspectAvc(track: Track, data: DataView, at: number, end: number) {
+	if (track.avc === "identified") return true;
+	for (let i = at; i < end; i++) {
+		if (--track.searchBudget < 0) return false;
+		const byte = data.getUint8(i);
+		if (track.avc === "header") {
+			const type = byte & 31;
+			if (byte & 128 || !type || (type === 5 && !(byte & 0x60))) return false;
+			track.avc = type === 1 || type === 5 ? "slice" : "other";
+			continue;
+		}
+		if (track.avc === "escape") {
+			if (byte > 3) return false;
+			track.avc = "slice";
+		}
+		if (byte === 0) {
+			track.zeros++;
+			continue;
+		}
+		const zeros = track.zeros;
+		track.zeros = 0;
+		if (zeros >= 2 && byte === 1) {
+			if (track.avc === "slice") return false;
+			track.avc = "header";
+		} else if (track.avc === "prefix") {
+			return false;
+		} else if (track.avc === "slice") {
+			if (zeros >= 2) {
+				// An emulation-prevention byte is not payload either.
+				if (zeros !== 2 || byte !== 3) return false;
+				track.avc = "escape";
+				continue;
+			}
+			track.observed = true;
+			track.avc = "identified";
+			break;
+		}
+	}
+	return true;
 }
 
 function pes(
@@ -108,8 +158,7 @@ function pes(
 	track.counter = counter;
 	if (start) {
 		if (
-			track.remaining > 0 ||
-			track.needsPrefix ||
+			incompletePes(track) ||
 			at + 9 > end ||
 			data.getUint32(at) >>> 8 !== 1 ||
 			(data.getUint8(at + 6) & 0xf0) !== 0x80
@@ -128,8 +177,11 @@ function pes(
 		)
 			return false;
 		track.remaining = length ? length - 3 - header : -1;
-		track.nal = -1;
-		track.needsPrefix = track.video;
+		if (track.video) {
+			track.avc = "prefix";
+			track.zeros = 0;
+			if (track.observed) track.searchBudget = 64 * 1024;
+		}
 		at += 9 + header;
 		if (at >= end) return false;
 		if (!track.video) {
@@ -153,29 +205,7 @@ function pes(
 		if (end - at > track.remaining) return false;
 		track.remaining -= end - at;
 	}
-	// Require an Annex B prefix, then a coded AVC slice with payload. Both
-	// can straddle packets. After the first slice only check PES prefixes.
-	if (track.video && (!track.observed || track.needsPrefix)) {
-		for (let i = at; i < end; i++) {
-			const byte = data.getUint8(i);
-			if (!track.observed && --track.searchBudget < 0) return false;
-			if (track.needsPrefix && byte !== 0) {
-				if (byte !== 1 || (track.nal & 0xffff) !== 0) return false;
-				track.needsPrefix = false;
-				if (track.observed) break;
-			}
-			const type = track.nal & 0x9f;
-			if (
-				track.nal >>> 8 === 1 &&
-				(type === 1 || (type === 5 && track.nal & 0x60))
-			) {
-				track.observed = true;
-				break;
-			}
-			track.nal = (track.nal << 8) | byte;
-		}
-	}
-	return true;
+	return !track.video || inspectAvc(track, data, at, end);
 }
 
 /** Conservative role evidence for the caller's already validated 188-byte
@@ -232,8 +262,7 @@ export function transportRole() {
 			if (!valid || !pmt) return "unspecified";
 			let video = false;
 			for (const track of tracks.values()) {
-				if (!track.observed || track.needsPrefix || track.remaining > 0)
-					return "unspecified";
+				if (!track.observed || incompletePes(track)) return "unspecified";
 				video ||= track.video;
 			}
 			return video ? "video" : "audio";

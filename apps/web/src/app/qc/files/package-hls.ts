@@ -69,6 +69,42 @@ function groupKey(type: string, group: string) {
 	return `${type}/${group}`;
 }
 
+// CODECS describes the entire variant, including referenced rendition groups.
+// Video attributes cannot add a picture track to an audio-only declaration.
+function variantKind(fields: Attributes): TrackKind {
+	const videoRequired =
+		fields.has("RESOLUTION") ||
+		fields.has("FRAME-RATE") ||
+		fields.has("VIDEO") ||
+		fields.has("VIDEO-RANGE") ||
+		(fields.has("CLOSED-CAPTIONS") && fields.get("CLOSED-CAPTIONS") !== "NONE");
+	if (!fields.has("CODECS")) return videoRequired ? "video" : "unspecified";
+	let audio = false;
+	let video = false;
+	for (const item of quoted(fields, "CODECS").split(",")) {
+		const codec = item.trim();
+		if (!codec) invalid();
+		if (
+			/^(?:mp4a|ac-3|ec-3|opus|flac|alac|ac-4|mha1|mhm1|mha2|mhm2|dtsc|dtsh|dtsl|dtse|dtsx|dtsy|ipcm|fpcm)(?:\.|$)/iu.test(
+				codec,
+			)
+		)
+			audio = true;
+		else if (
+			/^(?:avc[1-4]|hvc1|hev1|dvhe|dvh1|dva1|dvav|dav1|av01|vp0?[89]|vvc1|vvi1|mp4v)(?:\.|$)/iu.test(
+				codec,
+			)
+		)
+			video = true;
+		else if (!/^(?:wvtt|stpp|cea608|cea708|c608|c708)(?:\.|$)/iu.test(codec))
+			throw new PackageFault("unsupported");
+	}
+	if ((videoRequired && !video) || (fields.has("AUDIO") && !audio)) invalid();
+	if (video) return "video";
+	if (audio) return "audio";
+	throw new PackageFault("unsupported");
+}
+
 class Master {
 	children: { uri: string; kind: TrackKind }[] = [];
 	private next?: TrackKind;
@@ -171,29 +207,7 @@ class Master {
 				continue;
 			this.required.add(groupKey(type, quoted(fields, type)));
 		}
-		const codecs = fields.has("CODECS")
-			? quoted(fields, "CODECS")
-					.split(",")
-					.map((s) => s.trim())
-			: [];
-		if (codecs.some((codec) => !codec)) invalid();
-		const audioOnly =
-			codecs.length > 0 &&
-			codecs.every((codec) =>
-				/^(?:mp4a|ac-3|ec-3|opus|flac|alac|ac-4|mha1|mhm1)(?:\.|$)/iu.test(
-					codec,
-				),
-			);
-		this.next =
-			fields.has("RESOLUTION") ||
-			fields.has("FRAME-RATE") ||
-			fields.has("VIDEO")
-				? "video"
-				: audioOnly
-					? "audio"
-					: codecs.length
-						? "video"
-						: "unspecified";
+		this.next = variantKind(fields);
 	}
 
 	private include(path: string, kind: TrackKind) {

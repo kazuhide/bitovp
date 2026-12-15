@@ -64,6 +64,99 @@ it("accepts the current fMP4 package layout and interprets alternate renditions 
 	});
 });
 
+const renditions =
+	'#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="camera",NAME="Main"\n' +
+	'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Audio"\n' +
+	'#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="CC",INSTREAM-ID="CC1"\n';
+const variant = (attributes: string) =>
+	parseHls(
+		`${header}${renditions}#EXT-X-STREAM-INF:BANDWIDTH=900000,${attributes}\nmain.m3u8\n`,
+	);
+
+it.each([
+	"FRAME-RATE=29.970",
+	"RESOLUTION=1280x720",
+	'VIDEO="camera"',
+	"VIDEO-RANGE=PQ",
+	'CLOSED-CAPTIONS="cc"',
+])("rejects audio-only CODECS alongside %s, even with valid rendition groups", (attribute) => {
+	expect(() => variant(`CODECS="mp4a.40.2",${attribute}`)).toThrow(
+		new PackageFault("invalid"),
+	);
+	expect(variant(attribute)).toMatchObject({ children: [{ kind: "video" }] });
+});
+
+it("requires an audio codec when a video codec list refers to an audio group", () => {
+	expect(() => variant('AUDIO="sound",CODECS="avc1.64001f"')).toThrow(
+		"invalid",
+	);
+	expect(
+		variant('AUDIO="sound",CODECS="mp4a.40.2",CLOSED-CAPTIONS=NONE'),
+	).toMatchObject({
+		children: [{ kind: "audio" }],
+	});
+	expect(variant('AUDIO="sound",CODECS="avc1.64001f,mp4a.40.2"')).toMatchObject(
+		{
+			children: [{ kind: "video" }],
+		},
+	);
+});
+
+it("never guesses video from unsupported or text-only codecs", () => {
+	for (const codecs of [
+		"wvtt",
+		"stpp.ttml.im1t",
+		"unknown",
+		"mp4a.40.2,unknown",
+	])
+		expect(() => variant(`CODECS="${codecs}"`)).toThrow("unsupported");
+	expect(() => variant('CODECS="mp4a.40.2,",FRAME-RATE=24')).toThrow("invalid");
+	expect(variant('CODECS="hvc1.1.6.L93.B0,ec-3",VIDEO-RANGE=PQ')).toMatchObject(
+		{
+			children: [{ kind: "video" }],
+		},
+	);
+});
+
+it("PBT rejects contradictory video declarations regardless of attribute or codec order", () => {
+	fc.assert(
+		fc.property(
+			fc.shuffledSubarray(
+				["mp4a.40.2", "ec-3", "ac-3", "Opus", "fLaC", "ac-4"],
+				{ minLength: 1 },
+			),
+			fc.shuffledSubarray(
+				[
+					"FRAME-RATE=24",
+					"RESOLUTION=640x360",
+					'VIDEO="camera"',
+					"VIDEO-RANGE=SDR",
+				],
+				{ minLength: 1 },
+			),
+			fc.boolean(),
+			fc.boolean(),
+			(audio, hints, codecsFirst, subtitle) => {
+				const list = subtitle ? [...audio, "wvtt"] : audio;
+				const fields = (codecs: string[]) => {
+					const value = `CODECS="${codecs.join(", ")}"`;
+					return (codecsFirst ? [value, ...hints] : [...hints, value]).join(
+						",",
+					);
+				};
+				expect(() => variant(fields(list))).toThrow("invalid");
+				expect(variant(fields([...list, "avc1.4d401f"]))).toMatchObject({
+					children: [{ kind: "video" }],
+				});
+				expect(variant(`CODECS="${list.join(",")}"`)).toMatchObject({
+					children: [{ kind: "audio" }],
+				});
+			},
+		),
+		{ numRuns: 140, seed: 2871 },
+	);
+});
+
 it("retains init and explicit/implicit ranges, discontinuities and anchored wall clocks with sub-millisecond precision", () => {
 	const playlist = media(
 		[

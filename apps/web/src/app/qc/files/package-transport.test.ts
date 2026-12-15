@@ -143,6 +143,74 @@ it("does not credit headers alone, wrong PES ids, mismatched elementary data or 
 	).toBe("unspecified");
 });
 
+function videoPes(payload: Buffer, bounded = false) {
+	const raw = Buffer.concat([videoBody.subarray(0, 14), payload]);
+	if (bounded) raw.writeUInt16BE(raw.length - 6, 4);
+	return raw;
+}
+
+it("withholds empty AVC slices before a NAL prefix, a PES boundary or the end of the segment", () => {
+	const map = psi(4096, avc);
+	for (const data of [
+		"0000016500000109f0",
+		"000001410000000109f0",
+		"00000165",
+		"0000016500",
+		"00000165000000",
+		"00000165000003",
+		"00000165000002",
+		"0000016500000380",
+	]) {
+		for (const bounded of [false, true]) {
+			const body = videoPes(Buffer.from(data, "hex"), bounded);
+			const empty = packet(256, body);
+			expect(inspect(association, map, empty)).toBe("unspecified");
+			expect(
+				inspect(association, map, empty, packet(256, videoBody, true, 1)),
+			).toBe("unspecified");
+			expect(inspect(association, map, video, packet(256, body, true, 1))).toBe(
+				"unspecified",
+			);
+		}
+	}
+});
+
+it("PBT separates leading slice bytes from the next start code across TS packets", () => {
+	fc.assert(
+		fc.property(
+			fc.integer({ min: 2, max: 12 }),
+			fc.integer({ min: 2, max: 12 }),
+			fc.nat(),
+			fc.constantFrom(0x01, 0x41, 0x65),
+			fc.boolean(),
+			(leading, trailing, split, header, bounded) => {
+				for (const payload of ["", "008884", "000003018884", "8884"]) {
+					const bytes = videoPes(
+						Buffer.concat([
+							Buffer.alloc(leading),
+							Buffer.from([1, header]),
+							Buffer.from(payload, "hex"),
+							Buffer.alloc(trailing),
+							Buffer.from("0109f0", "hex"),
+						]),
+						bounded,
+					);
+					const cut = 15 + (split % (bytes.length - 15));
+					expect(
+						inspect(
+							association,
+							psi(4096, avc),
+							packet(256, bytes.subarray(0, cut), true, 15),
+							packet(256, bytes.subarray(cut), false, 0),
+						),
+					).toBe(payload ? "video" : "unspecified");
+				}
+			},
+		),
+		{ seed: 655, numRuns: 256 },
+	);
+});
+
 it("PBT reads section pointers, repeated tables, offsets and PES cuts across buffers", () => {
 	fc.assert(
 		fc.property(

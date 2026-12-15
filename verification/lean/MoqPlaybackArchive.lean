@@ -6,8 +6,7 @@ result for the selected session, if known. History and document binding govern
 access to the recording. A start event alone cannot establish a save outcome.
 
 Run the exhaustive comparison with TypeScript from the repository root:
-ELAN_TOOLCHAIN=leanprover/lean4:v4.36.0 MOQ_ARCHIVE_LEAN=1 \
-pnpm --filter @bitovp/web exec vitest run src/lib/moq-player/archive-status.test.ts
+ELAN_TOOLCHAIN=leanprover/lean4:v4.36.0 pnpm --filter @bitovp/web exec tsx scripts/verify-live-moq-archive.ts
 -/
 namespace bitovp.MoqPlaybackArchive
 

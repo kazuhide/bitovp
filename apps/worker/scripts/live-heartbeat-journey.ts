@@ -176,7 +176,11 @@ function pollSample(timestamp: string, bitrate: number): LiveHeartbeatSample {
 		timestamp,
 		ingest: {
 			status: "CONNECTED",
-			streams: [{ bitrate }],
+			// Both Poll and signed Push must select video even with audio first.
+			streams: [
+				{ mediaType: "AUDIO", bitrate: 128 },
+				{ mediaType: "VIDEO", bitrate },
+			],
 			droppedPacketsVideo: 0,
 		},
 	};
@@ -438,7 +442,8 @@ async function exercise(
 			assert.equal(detail.currentRun.bitmovinEncodingId, current.encodingId);
 			assert.equal(detail.currentRun.lastHeartbeat.at, pollTime);
 			assert.deepEqual(detail.currentRun.lastHeartbeat.raw.ingest?.streams, [
-				{ bitrate: 1100 },
+				{ mediaType: "AUDIO", bitrate: 128 },
+				{ mediaType: "VIDEO", bitrate: 1100 },
 			]);
 			assert.equal(detail.heartbeatReception.runId, current.id);
 			const latest = arrivalSamples.includes(30)

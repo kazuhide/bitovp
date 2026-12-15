@@ -1,6 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { type MoqArchiveSave, moqArchiveStatus } from "./archive-status";
@@ -49,28 +46,19 @@ describe("MoQ recording evidence", () => {
 		);
 	});
 
-	it.runIf(process.env.MOQ_ARCHIVE_LEAN === "1")(
-		"agrees with the Lean oracle for every evidence combination",
-		() => {
-			const file = resolve(
-				dirname(fileURLToPath(import.meta.url)),
-				"../../../../../verification/lean/MoqPlaybackArchive.lean",
-			);
-			const cases = JSON.parse(
-				execFileSync("lean", ["--run", file], {
-					encoding: "utf8",
-					timeout: 15_000,
-				}),
-			) as (Parameters<typeof moqArchiveStatus>[0] & { expected: string })[];
-			const seen = new Set<string>();
-			for (const { expected, ...input } of cases) {
-				expect(moqArchiveStatus(input)).toBe(expected);
-				seen.add(JSON.stringify(input));
+	it("gives saved metadata precedence over every local recorder state", () => {
+		for (const local of localResults) {
+			for (const captureStarted of [true, false]) {
+				const saved = { local, captureStarted, hasMetadata: true };
+				for (const mediaError of [true, false]) {
+					expect(
+						moqArchiveStatus({ ...saved, hasBoundUrl: false, mediaError }),
+					).toBe("unavailable");
+					expect(
+						moqArchiveStatus({ ...saved, hasBoundUrl: true, mediaError }),
+					).toBe(mediaError ? "playbackFailed" : "ready");
+				}
 			}
-			expect(seen.size).toBe(2 ** 4 * localResults.length);
-			expect(new Set(cases.map(({ local }) => local))).toEqual(
-				new Set(localResults),
-			);
-		},
-	);
+		}
+	});
 });

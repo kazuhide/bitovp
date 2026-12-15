@@ -70,7 +70,7 @@ jobs:
           pnpm --filter @bitovp/web exec tsx scripts/verify-live-presets.ts
           pnpm --filter @bitovp/web exec tsx scripts/verify-live-signals.ts
           node tools/mediapackage-relay/v1-verify.mjs
-          MOQ_ARCHIVE_LEAN=1 pnpm --filter @bitovp/web exec vitest run src/lib/moq-player/archive-status.test.ts
+          pnpm --filter @bitovp/web exec tsx scripts/verify-live-moq-archive.ts
       - name: Measure all Live detail disclosures in Chromium
         env:
           DATABASE_URL: postgresql://bitovp:fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/bitovp

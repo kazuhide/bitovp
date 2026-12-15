@@ -107,21 +107,38 @@ const templateIssueMessages: Record<WatchTemplateIssue["code"], MessageKey> = {
 	CREDENTIAL_PROVIDER: "watch.templateCredential",
 };
 
-// The API supplies the same template diagnostics for create and re-enable.
-// Consolidate repeated migration instructions from a multi-rendition ladder.
-function templateError(t: Translator, error: unknown) {
-	if (
-		!(error instanceof ApiError) ||
-		error.status !== 422 ||
-		!error.details ||
-		typeof error.details !== "object" ||
-		!("issues" in error.details)
-	)
-		return null;
+function watchRuleValidationError(t: Translator, error: unknown) {
+	if (!(error instanceof ApiError) || error.status !== 422) return null;
+	const { details } = error;
+	// Older responses may carry only an English diagnostic in the top-level error.
+	if (!details || typeof details !== "object") return t("watch.ruleInvalid");
+	if (!("issues" in details)) {
+		switch ("code" in details ? details.code : undefined) {
+			case "WATCH_PRESET_UNAVAILABLE":
+				return t("watch.presetUnavailable");
+			case "WATCH_CREDENTIAL_UNAVAILABLE":
+				return t("watch.credentialUnavailable");
+			case "WATCH_TRIGGER_CREDENTIAL_MISMATCH":
+				return t("watch.triggerCredential");
+			case "WATCH_FOLDER_PREFIX_INVALID":
+				return t("watch.folderPrefixInvalid");
+			case "WATCH_AZURE_ACCOUNT_INVALID":
+				return t("watch.azureAccountInvalid");
+			default:
+				return t("watch.ruleInvalid");
+		}
+	}
+	// Create and re-enable share template issues. Show repeated instructions once.
 	const messages = new Set<string>();
-	const issues = error.details.issues;
+	const issues = details.issues;
 	for (const issue of Array.isArray(issues) ? issues : []) {
 		const code = issue?.code;
+		if (code === "OUTPUT_PATH" && issue.reason === "PER_TITLE_VARIABLE") {
+			messages.add(
+				t("watch.templatePerTitlePrefix", { example: "out/{uuid}" }),
+			);
+			continue;
+		}
 		const key =
 			typeof code === "string" && Object.hasOwn(templateIssueMessages, code)
 				? templateIssueMessages[code as WatchTemplateIssue["code"]]
@@ -423,7 +440,7 @@ export function WatchFoldersClient() {
 					) : null}
 					{create.isError ? (
 						<div role="alert" className="mt-2 text-red-400 text-xs">
-							{templateError(t, create.error) ??
+							{watchRuleValidationError(t, create.error) ??
 								(create.error instanceof ApiError
 									? create.error.message
 									: t("watch.createFailed"))}
@@ -452,7 +469,7 @@ export function WatchFoldersClient() {
 			)}
 			{(toggle.isError || remove.isError) && (
 				<p role="alert" className="mt-4 text-red-400 text-sm">
-					{templateError(t, remove.error ?? toggle.error) ??
+					{watchRuleValidationError(t, remove.error ?? toggle.error) ??
 						localizedCustomerError(
 							t,
 							remove.error ?? toggle.error,

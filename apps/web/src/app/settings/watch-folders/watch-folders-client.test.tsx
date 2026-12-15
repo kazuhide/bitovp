@@ -81,6 +81,7 @@ function mockApi(
 		objects?: unknown[];
 		reArmError?: Error;
 		templateIssues?: unknown[];
+		createError?: ApiError;
 		credentialProvider?:
 			| "AWS_S3"
 			| "GENERIC_S3"
@@ -92,6 +93,12 @@ function mockApi(
 	let tokenConfigured = over.eventTokenConfigured === true;
 	let tokenVersion = 0;
 	apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+		if (
+			over.createError &&
+			path === "/api/watch-rules" &&
+			init?.method === "POST"
+		)
+			throw over.createError;
 		if (
 			over.templateIssues &&
 			((path === "/api/watch-rules" && init?.method === "POST") ||
@@ -467,6 +474,80 @@ describe("WatchFoldersClient", () => {
 		});
 	});
 
+	it.each([
+		[
+			"WATCH_PRESET_UNAVAILABLE",
+			"FULL_PLAN プリセットを選び直して",
+			"choose an available FULL_PLAN preset",
+		],
+		[
+			"WATCH_CREDENTIAL_UNAVAILABLE",
+			"認証情報が見つかりません",
+			"selected credential is unavailable",
+		],
+		[
+			"WATCH_TRIGGER_CREDENTIAL_MISMATCH",
+			"「定期確認」に変更",
+			"switch to Scheduled scans",
+		],
+		["WATCH_FOLDER_PREFIX_INVALID", "1,024バイト以内", "1,024 bytes"],
+		[
+			"WATCH_AZURE_ACCOUNT_INVALID",
+			"有効なストレージアカウント名",
+			"valid storage account name",
+		],
+		[
+			"UNKNOWN_CODE",
+			"監視場所、開始条件、ジョブテンプレート",
+			"watched location, trigger and job template",
+		],
+		[
+			undefined,
+			"監視場所、開始条件、ジョブテンプレート",
+			"watched location, trigger and job template",
+		],
+	] as const)("shows localized recovery for a rejected rule (%s)", async (code, ja, en) => {
+		for (const locale of ["ja", "en"] as const) {
+			mockApi({
+				rules: [],
+				createError: new ApiError(
+					422,
+					"Raw API diagnostic",
+					code ? { code } : undefined,
+				),
+			});
+			const view = renderWithQuery(<WatchFoldersClient />, locale);
+			const japanese = locale === "ja";
+			await userEvent.type(
+				screen.getByLabelText(japanese ? "ルール名" : "Rule name"),
+				"drop",
+			);
+			await userEvent.click(
+				screen.getByText(
+					japanese
+						? "バケット / プレフィックスを選択…"
+						: "Choose bucket / prefix…",
+				),
+			);
+			await userEvent.click(screen.getByRole("button", { name: "mock-pick" }));
+			await userEvent.selectOptions(
+				screen.getByLabelText(/FULL_PLAN/),
+				RULE.presetId,
+			);
+			await userEvent.click(
+				screen.getByRole("button", {
+					name: japanese ? "ルールを作成" : "Create rule",
+				}),
+			);
+			const alert = await screen.findByRole("alert");
+			expect(alert).toHaveTextContent(japanese ? ja : en);
+			expect(alert).not.toHaveTextContent(
+				/Raw API diagnostic|監視に使用できません|cannot be used with a watch rule/,
+			);
+			view.unmount();
+		}
+	});
+
 	it("explains conflicting outputs and credentials in Japanese on create", async () => {
 		mockApi({
 			rules: [],
@@ -595,4 +676,29 @@ it("shows failed object reads and toggle failures with recovery", async () => {
 	).toBeInTheDocument();
 	await userEvent.click(screen.getByRole("button", { name: "Disable" }));
 	await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+});
+
+it.each([
+	["ja", "有効化", /Per-Title.*エンコーダー変数.*out\/\{uuid\}/],
+	["en", "Enable", /Per-Title.*encoder variables.*out\/\{uuid\}/],
+] as const)("explains a forbidden Per-Title prefix separately from file collisions (%s)", async (locale, button, remedy) => {
+	mockApi({
+		rules: [
+			{ ...RULE, enabled: false, outputPrefixTemplate: "out/{height}-{uuid}" },
+		],
+		templateIssues: [
+			{
+				code: "OUTPUT_PATH",
+				reason: "PER_TITLE_VARIABLE",
+				message: "Raw server message",
+			},
+		],
+	});
+	renderWithQuery(<WatchFoldersClient />, locale);
+	await userEvent.click(await screen.findByRole("button", { name: button }));
+	const error = await screen.findByRole("alert");
+	expect(error).toHaveTextContent(remedy);
+	expect(error).not.toHaveTextContent(
+		/Raw server message|重複しない相対パス|distinct relative path/,
+	);
 });

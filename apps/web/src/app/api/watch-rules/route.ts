@@ -70,7 +70,9 @@ export async function POST(req: Request) {
 			select: { kind: true, body: true },
 		});
 		if (preset?.kind !== "FULL_PLAN") {
-			return jsonError(422, "Preset must exist and be a FULL_PLAN preset");
+			return jsonError(422, "Preset must exist and be a FULL_PLAN preset", {
+				code: "WATCH_PRESET_UNAVAILABLE",
+			});
 		}
 		// Resolved BEFORE the template checks, because one of them needs the
 		// provider: a credential that cannot back the template's input kind is
@@ -81,7 +83,9 @@ export async function POST(req: Request) {
 			select: { id: true, provider: true, config: true },
 		});
 		if (!credential) {
-			return jsonError(422, "Credential does not exist");
+			return jsonError(422, "Credential does not exist", {
+				code: "WATCH_CREDENTIAL_UNAVAILABLE",
+			});
 		}
 		const azureAccountName =
 			credential.provider === "AZURE_BLOB"
@@ -93,6 +97,7 @@ export async function POST(req: Request) {
 				return jsonError(
 					422,
 					"Choose a storage credential that supports this event trigger",
+					{ code: "WATCH_TRIGGER_CREDENTIAL_MISMATCH" },
 				);
 			}
 			if (data.prefix && !data.prefix.endsWith("/")) data.prefix += "/";
@@ -101,7 +106,9 @@ export async function POST(req: Request) {
 				data.prefix.endsWith("//") ||
 				Buffer.byteLength(data.prefix) > 1024
 			) {
-				return jsonError(422, "Choose a valid folder prefix");
+				return jsonError(422, "Choose a valid folder prefix", {
+					code: "WATCH_FOLDER_PREFIX_INVALID",
+				});
 			}
 		}
 		const templateIssues = [
@@ -128,6 +135,7 @@ export async function POST(req: Request) {
 			return jsonError(
 				422,
 				"Choose an Azure credential with a valid storage account name",
+				{ code: "WATCH_AZURE_ACCOUNT_INVALID" },
 			);
 		const rule = await ctx.prisma.watchRule.create({
 			data:

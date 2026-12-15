@@ -4537,6 +4537,11 @@ export const en = {
 			"This video configuration can no longer start a broadcast. Use Copy settings and edit to review the preset and H.264 slice count (1–135).",
 		retiredAudio:
 			"AC3 and EAC3 can no longer start a broadcast. Choose Copy settings and edit, then Edit JSON to update the audio settings.",
+		retiredAudioChecks: "Related audio diagnostics ({n})",
+		retiredTrack: "Live cannot start with this audio codec.",
+		retiredMuxing: "The selected output format cannot carry this audio track.",
+		retiredManifest:
+			"This output is not referenced by a playable manifest. If this warning remains after you change the audio, check the manifest settings.",
 		retiredAudioEdit:
 			"Change the audio codec from AC3 to DD (Dolby Digital) or EAC3 to DDPLUS (Dolby Digital Plus). Remove cutoffFrequency from those tracks if present, review channelLayout, then select Load plan.",
 		retiredOutput:
@@ -9297,6 +9302,20 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
+		presetUnavailable:
+			"Reload the page and choose an available FULL_PLAN preset.",
+		credentialUnavailable:
+			"The selected credential is unavailable. Choose the watched location again with an available credential.",
+		triggerCredential:
+			"Choose a storage credential that supports this trigger or switch to Scheduled scans.",
+		folderPrefixInvalid:
+			"Choose the watched location again. Omit the leading slash and use a single trailing slash. Keep the entire prefix within 1,024 bytes.",
+		azureAccountInvalid:
+			"Select an Azure credential with a valid storage account name.",
+		ruleInvalid:
+			"Check the watched location, trigger and job template, then try again.",
+		templatePerTitlePrefix:
+			"Per-Title watch prefixes cannot contain encoder variables such as height, width or bitrate. Use a generated UUID for each file, for example {example}.",
 		templateInputCount: "Use a template with exactly one input.",
 		templateNoIngest: "Add at least one ingest stream to the template.",
 		templateHdrSidecar:

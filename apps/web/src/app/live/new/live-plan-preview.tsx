@@ -213,6 +213,64 @@ function liveDvbIssueMessage(
 	}
 }
 
+// A retired track can generate codec, muxing and manifest errors for a single
+// repair. Only collect diagnostics whose exact paths lead back to that track.
+// Validation, the submitted document and unrelated blocking errors stay intact.
+function retiredAudioDiagnostics(
+	plan: LiveChannelPlan,
+	issues: PlanIssue[],
+	t: Translator,
+) {
+	const retired = new Set(
+		issues
+			.filter((i) => i.code === "PLAN_RETIRED_AUDIO_CODEC")
+			.map((i) => i.path),
+	);
+	if (!retired.size) return { visible: issues, related: [] };
+	const streams = new Set(
+		plan.renditions
+			.filter((_, index) => retired.has(`renditions[${index}].codec`))
+			.map((r) => r.key),
+	);
+	const streamPaths = new Set<string>();
+	const muxingPaths = new Set<string>();
+	for (const [index, muxing] of plan.muxings.entries()) {
+		const path = `muxings[${index}]`;
+		const extras =
+			"additionalStreamKeys" in muxing
+				? muxing.additionalStreamKeys
+				: undefined;
+		if (streams.has(muxing.streamKey)) {
+			streamPaths.add(`${path}.streamKey`);
+			muxingPaths.add(path);
+		}
+		for (const [at, key] of (extras ?? []).entries()) {
+			if (streams.has(key)) {
+				streamPaths.add(`${path}.additionalStreamKeys[${at}]`);
+				muxingPaths.add(path);
+			}
+		}
+	}
+	const visible: PlanIssue[] = [];
+	const related: PlanIssue[] = [];
+	for (const issue of issues) {
+		const { code, path } = issue;
+		let message: string | undefined;
+		if (
+			retired.has(path) &&
+			(code === "PLAN_RETIRED_AUDIO_CODEC" || code === "LIVE_CODEC_UNSUPPORTED")
+		)
+			message = t("live.retiredTrack");
+		if (code === "LIVE_MUXING_CODEC_MISMATCH" && streamPaths.has(path))
+			message = t("live.retiredMuxing");
+		if (code === "LIVE_MUXING_UNREFERENCED" && muxingPaths.has(path))
+			message = t("live.retiredManifest");
+		if (message) related.push({ ...issue, message });
+		else visible.push(issue);
+	}
+	return { visible, related };
+}
+
 export function LivePlanDiagnostics({
 	evaluation,
 }: {
@@ -226,15 +284,44 @@ export function LivePlanDiagnostics({
 			</p>
 		);
 
+	const { visible, related } = retiredAudioDiagnostics(
+		evaluation.plan,
+		evaluation.issues,
+		t,
+	);
 	return (
-		<WizardPlanIssues
-			issues={evaluation.issues}
-			formatIssue={(issue) =>
-				codecControlIssueMessage(issue.code, t) ??
-				liveDvbIssueMessage(issue, evaluation.plan, t) ??
-				issue.message
-			}
-		/>
+		<>
+			{related.length > 0 && (
+				<div className="space-y-1 wrap-anywhere text-xs">
+					<p role="alert" className="text-red-400">
+						{t("wizard.retiredDolby")}
+					</p>
+					<details>
+						<summary className="cursor-pointer text-zinc-300">
+							{t("live.retiredAudioChecks", { n: related.length })}
+						</summary>
+						<ul className="mt-1 space-y-2 text-zinc-300">
+							{related.map(({ code, path, message }) => (
+								<li key={`${code}:${path}`}>
+									<code className="block text-zinc-400">
+										{path} · {code}
+									</code>
+									{message}
+								</li>
+							))}
+						</ul>
+					</details>
+				</div>
+			)}
+			<WizardPlanIssues
+				issues={visible}
+				formatIssue={(issue) =>
+					codecControlIssueMessage(issue.code, t) ??
+					liveDvbIssueMessage(issue, evaluation.plan, t) ??
+					issue.message
+				}
+			/>
+		</>
 	);
 }
 

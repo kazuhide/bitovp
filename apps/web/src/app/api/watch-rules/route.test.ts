@@ -122,8 +122,56 @@ describe("POST /api/watch-rules", () => {
 			id: CRED_ID,
 			provider: "GENERIC_S3",
 		});
-		expect((await POST(post(input))).status).toBe(422);
+		const mismatch = await POST(post(input));
+		expect(mismatch.status).toBe(422);
+		expect(await mismatch.json()).toEqual({
+			error: "Choose a storage credential that supports this event trigger",
+			details: { code: "WATCH_TRIGGER_CREDENTIAL_MISMATCH" },
+		});
 		expect(ruleCreate).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		"/in/",
+		"in//",
+		"映".repeat(342),
+	])("identifies an invalid event prefix (#%#)", async (prefix) => {
+		const res = await POST(post(body({ triggerMode: "AWS_S3_EVENT", prefix })));
+		expect(res.status).toBe(422);
+		expect(await res.json()).toEqual({
+			error: "Choose a valid folder prefix",
+			details: { code: "WATCH_FOLDER_PREFIX_INVALID" },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+	});
+
+	it("identifies an invalid Azure account on a matching Azure input", async () => {
+		presetFindUnique.mockResolvedValueOnce({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				inputs: [
+					{
+						key: "main",
+						kind: "AZURE",
+						container: "source",
+						credentialId: CRED_ID,
+					},
+				],
+			},
+		});
+		credentialFindUnique.mockResolvedValueOnce({
+			id: CRED_ID,
+			provider: "AZURE_BLOB",
+			config: { accountName: "invalid name" },
+		});
+		const res = await POST(post(body()));
+		expect(res.status).toBe(422);
+		expect(await res.json()).toEqual({
+			error: "Choose an Azure credential with a valid storage account name",
+			details: { code: "WATCH_AZURE_ACCOUNT_INVALID" },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -419,10 +467,17 @@ describe("POST /api/watch-rules", () => {
 		expect(ruleCreate).toHaveBeenCalled();
 	});
 
-	it("refuses a preset that is not FULL_PLAN", async () => {
-		presetFindUnique.mockResolvedValue({ kind: "LADDER", body: {} });
+	it.each([
+		null,
+		{ kind: "LADDER", body: {} },
+	])("identifies a missing or incompatible preset (#%#)", async (preset) => {
+		presetFindUnique.mockResolvedValueOnce(preset);
 		const res = await POST(post(body()));
 		expect(res.status).toBe(422);
+		expect(await res.json()).toEqual({
+			error: "Preset must exist and be a FULL_PLAN preset",
+			details: { code: "WATCH_PRESET_UNAVAILABLE" },
+		});
 		expect(ruleCreate).not.toHaveBeenCalled();
 	});
 
@@ -447,7 +502,13 @@ describe("POST /api/watch-rules", () => {
 
 	it("refuses a missing credential", async () => {
 		credentialFindUnique.mockResolvedValue(null);
-		expect((await POST(post(body()))).status).toBe(422);
+		const res = await POST(post(body()));
+		expect(res.status).toBe(422);
+		expect(await res.json()).toEqual({
+			error: "Credential does not exist",
+			details: { code: "WATCH_CREDENTIAL_UNAVAILABLE" },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
 	});
 
 	it("maps the unique-name P2002 to a 409", async () => {

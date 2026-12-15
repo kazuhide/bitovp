@@ -239,3 +239,56 @@ describe("LivePlanPreview", () => {
 		);
 	});
 });
+
+it.each([
+	["ja", "AC3", /音声に関連する診断/, /マニフェストから参照/],
+	[
+		"en",
+		"EAC3",
+		/Related audio diagnostics/,
+		/referenced by a playable manifest/,
+	],
+] as const)("summarizes retired audio once and keeps unrelated failures visible (%s)", async (locale, codec, summary, remedy) => {
+	const raw = buildLiveChannelPlan(completeState);
+	const audio = raw.renditions.find((r) => r.codec === "AAC");
+	if (!audio) throw Error("missing fixture audio");
+	Object.assign(audio, { codec });
+	const evaluation = evaluateLivePlanDocument(raw);
+	if (!evaluation.ok) throw Error(evaluation.zodMessage);
+	expect(evaluation.ops).toEqual([]);
+	expect(evaluation.issues.map((i) => i.code)).toEqual(
+		expect.arrayContaining([
+			"PLAN_RETIRED_AUDIO_CODEC",
+			"LIVE_CODEC_UNSUPPORTED",
+			"LIVE_MUXING_CODEC_MISMATCH",
+			"LIVE_MUXING_UNREFERENCED",
+		]),
+	);
+	evaluation.issues.push({
+		code: "LIVE_MUXING_UNREFERENCED",
+		level: "error",
+		path: "muxings[0]",
+		message: "Independent video issue",
+	});
+	renderL(<LivePlanPreview evaluation={evaluation} />, locale);
+	expect(
+		screen.getByText("Independent video issue", { exact: false }),
+	).toBeVisible();
+	const disclosure = screen.getByText(summary);
+	expect(disclosure.closest("details")).not.toHaveAttribute("open");
+	expect(
+		screen.getAllByText(/AC3 .*Dolby Digital.*EAC3 .*Dolby Digital Plus/),
+	).toHaveLength(1);
+	expect(
+		screen.queryByText(/is not live-encodable|is selected by no playable/),
+	).toBeNull();
+	await userEvent.click(disclosure);
+	expect(disclosure.closest("details")).toHaveAttribute("open");
+	expect(screen.getByText(remedy)).toBeVisible();
+	expect(disclosure.closest("details")).toHaveTextContent(
+		"LIVE_MUXING_CODEC_MISMATCH",
+	);
+	expect(disclosure.closest("details")).not.toHaveTextContent(
+		"Independent video issue",
+	);
+});

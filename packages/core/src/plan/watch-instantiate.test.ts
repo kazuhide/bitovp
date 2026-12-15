@@ -370,9 +370,7 @@ describe("watchSelfIntersectionIssues", () => {
 			code: "OUTPUT_PATH",
 			message: expect.stringContaining("media/qc/v360.mp4"),
 		};
-		expect(watchSelfIntersectionIssues(presetBody, RULE)).toMatchObject([
-			issue,
-		]);
+		expect(watchSelfIntersectionIssues(presetBody, RULE)).toEqual([issue]);
 		expect(instantiateWatchPlan(request)).toMatchObject({
 			ok: false,
 			issues: [issue],
@@ -582,6 +580,7 @@ describe("watchSelfIntersectionIssues", () => {
 				now: NOW,
 				uuid: UUID,
 			});
+		const issue = { code: "OUTPUT_PATH", reason: "PER_TITLE_VARIABLE" };
 		for (const variable of ["{height}", "{width}", "{bitrate}", "{uuid}"]) {
 			expect(fromKey(standard, `movie${variable}`)).toMatchObject({
 				ok: true,
@@ -589,7 +588,7 @@ describe("watchSelfIntersectionIssues", () => {
 			});
 			expect(fromKey(perTitle, `movie${variable}`)).toMatchObject({
 				ok: false,
-				issues: [{ code: "OUTPUT_PATH" }],
+				issues: [issue],
 			});
 		}
 		expect(
@@ -597,7 +596,7 @@ describe("watchSelfIntersectionIssues", () => {
 				...rule,
 				outputPrefixTemplate: "out/{height}-{uuid}",
 			}),
-		).toMatchObject([{ code: "OUTPUT_PATH" }]);
+		).toMatchObject([issue]);
 		expect(watchSelfIntersectionIssues(perTitle, rule)).toEqual([]);
 		expect(fromKey(perTitle, "movie{cut}")).toMatchObject({
 			ok: true,

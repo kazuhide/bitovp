@@ -50,6 +50,7 @@ export type WatchTemplateIssue = {
 		| "SELF_INTERSECTION"
 		| "INPUT_KIND"
 		| "CREDENTIAL_PROVIDER";
+	reason?: "PER_TITLE_VARIABLE";
 	message: string;
 };
 
@@ -226,6 +227,7 @@ function hasInjectedDirectoryToken(plan: EncodingPlan, prefix: string) {
 function watchTokenIssue(): WatchTemplateIssue {
 	return {
 		code: "OUTPUT_PATH",
+		reason: "PER_TITLE_VARIABLE",
 		message:
 			"A watched Per-Title output prefix cannot include an encoder variable. Use a generated job ID in the prefix.",
 	};

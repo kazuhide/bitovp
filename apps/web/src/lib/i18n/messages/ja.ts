@@ -4498,6 +4498,11 @@ export const ja = {
 			"旧映像設定では配信を開始できません。「設定をコピーして編集」でプリセットと H.264 のスライス数（1〜135）を確認してください。",
 		retiredAudio:
 			"AC3・EAC3 では配信を開始できません。「設定をコピーして編集」から「JSONを編集」を開き、音声設定を変更してください。",
+		retiredAudioChecks: "音声に関連する診断（{n}件）",
+		retiredTrack: "この音声コーデックでは Live 配信を開始できません。",
+		retiredMuxing: "この出力形式には指定の音声を格納できません。",
+		retiredManifest:
+			"この出力は再生用マニフェストから参照されていません。音声の変更後も残る場合はマニフェストの設定を確認してください。",
 		retiredAudioEdit:
 			"音声の codec は AC3 なら DD（Dolby Digital）、EAC3 なら DDPLUS（Dolby Digital Plus）に変更します。音声の cutoffFrequency があれば削除し、channelLayout を確認してから「プランを読み込む」を選んでください。",
 		retiredOutput:
@@ -9252,6 +9257,20 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
+		presetUnavailable:
+			"ページを再読み込みし、利用可能な FULL_PLAN プリセットを選び直してください。",
+		credentialUnavailable:
+			"選択した認証情報が見つかりません。利用可能な認証情報で監視場所を選び直してください。",
+		triggerCredential:
+			"開始条件に対応するストレージの認証情報を選ぶか、「定期確認」に変更してください。",
+		folderPrefixInvalid:
+			"監視場所を選び直してください。プレフィックスの先頭に / を付けず、末尾の / は1つだけにして、全体を1,024バイト以内にしてください。",
+		azureAccountInvalid:
+			"有効なストレージアカウント名を設定した Azure の認証情報を選んでください。",
+		ruleInvalid:
+			"監視場所、開始条件、ジョブテンプレートを確認してから、もう一度お試しください。",
+		templatePerTitlePrefix:
+			"Per-Title では、監視ルールの出力プレフィックスに高さ・幅・ビットレートなどのエンコーダー変数は使えません。{example} のように、ファイルごとに生成する UUID を使ってください。",
 		templateInputCount: "入力が1つだけのテンプレートを使用してください。",
 		templateNoIngest: "テンプレートに入力ストリームを1つ以上追加してください。",
 		templateHdrSidecar:

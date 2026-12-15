@@ -399,6 +399,39 @@ describe("heartbeat video evidence", () => {
 			expect(point?.fps).toBeUndefined();
 		}
 	});
+	it("does not infer video from an unrecognized codec with a plausible rate", () => {
+		const at = new Date(BASE);
+		fc.assert(
+			fc.property(
+				fc.constantFrom(
+					"DDPLUS",
+					"DD",
+					"HE_AAC_V2",
+					"pcm_s16le",
+					"unrecognized",
+				),
+				fc.integer({ min: 1, max: 120 }),
+				(codec, rate) => {
+					const streams = [
+						{ codec: "mp2", incomingBitrate: 16000 },
+						{ codec, rate, incomingBitrate: 24000 },
+					];
+					for (const sample of observations(streams))
+						expect(sample).toEqual({});
+					const value = parsePushHeartbeatEvidence({
+						timestamp: at.toISOString(),
+						ingest: { streams },
+					});
+					expect(value).not.toBeNull();
+					const [point] = pushHeartbeatPoints([{ at, value }]);
+					expect(point).toBeDefined();
+					expect(point?.incomingBitrate).toBeUndefined();
+					expect(point?.fps).toBeUndefined();
+				},
+			),
+			{ seed: 4567, numRuns: 100, examples: [["DDPLUS", 48]] },
+		);
+	});
 	it("requires video evidence before plotting untyped Push and Poll bitrates", () => {
 		fc.assert(
 			fc.property(

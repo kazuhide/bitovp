@@ -36,7 +36,7 @@ export function LivePresetSelect({
 		>
 			<SelectNative
 				id="lw-preset"
-				className="max-w-full w-96"
+				className="w-full min-w-0"
 				value={preset ?? ""}
 				onChange={({ target }) => {
 					const next = parseLivePreset(target.value);

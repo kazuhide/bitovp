@@ -100,10 +100,8 @@ function legacyCandidate(row: Record<string, unknown>) {
 		row.audioChannelFormat != null ||
 		row.channels != null ||
 		row.channelLayout != null ||
-		(typeof row.codec === "string" &&
-			/^(?:aac|mp4a|mp[23]|opus|vorbis|flac|e?ac-?3|pcm)(?:\b|_)/i.test(
-				row.codec.trim(),
-			)) ||
+		// Do not interpret a rate from an unclassified codec as video fps.
+		(row.codec != null && !knownVideoCodec(row)) ||
 		// Untagged streams with rates in kHz are ambiguous. Withhold them.
 		(rate !== undefined && rate >= 1000)
 	)

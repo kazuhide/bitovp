@@ -1283,14 +1283,16 @@ export function LiveWizard({
 								!aisaRequested &&
 								!initialAisaEnabled &&
 								!showImport ? (
-									<LivePresetSelect
-										preset={preset}
-										edited={
-											state !== draftBase.current ||
-											scheduleDraft !== EMPTY_SCHEDULE_DRAFT ||
-											Boolean(importText || fileToLoad)
-										}
-									/>
+									<div className="w-72 min-w-0 max-w-full">
+										<LivePresetSelect
+											preset={preset}
+											edited={
+												state !== draftBase.current ||
+												scheduleDraft !== EMPTY_SCHEDULE_DRAFT ||
+												Boolean(importText || fileToLoad)
+											}
+										/>
+									</div>
 								) : null}
 								<Field
 									label={t("wizard.cloudRegion")}

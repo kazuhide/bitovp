@@ -78,6 +78,42 @@ describe("VOD terminal status diagnostics", () => {
 		});
 	});
 
+	it("preserves a task-level reason when messages only report progress or generic failure", async () => {
+		const ctx = sdkStatus({
+			status: "ERROR",
+			error: { code: 10000, text: "Unable to decode input video stream." },
+			messages: [
+				{ type: "INFO", text: "Downloading…" },
+				{ type: "ERROR", text: "Encoding has failed." },
+			],
+		});
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message:
+				"await:encoding ended ERROR: Bitmovin error code 10000; Unable to decode input video stream.",
+		});
+	});
+
+	it.each([
+		true,
+		undefined,
+	] as const)("protects task-level error text with the same policy as messages (%s)", async (withhold) => {
+		const ctx = sdkStatus(
+			{
+				status: "ERROR",
+				error: {
+					code: 2104,
+					text: withhold
+						? "Internal media name"
+						: "Read https://fixture.invalid/video?token=private",
+				},
+			},
+			withhold,
+		);
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: `await:encoding ended ERROR: Bitmovin error code 2104${withhold ? "" : "; [withheld]"}`,
+		});
+	});
+
 	it("keeps an untyped cause when the only typed error is generic", async () => {
 		const ctx = sdkStatus({
 			status: "TRANSFER_ERROR",

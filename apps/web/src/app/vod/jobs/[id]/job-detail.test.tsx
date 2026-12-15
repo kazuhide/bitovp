@@ -302,6 +302,37 @@ describe("VOD failure guidance", () => {
 			"Destination unavailable",
 		);
 	});
+
+	it("retains the filename from a transfer message without an upload clause", async () => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error:
+					"await:encoding ended ERROR: Error transferring folder/output.mp4 to your storage",
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Could not upload “output.mp4”",
+		);
+	});
+
+	it.each([
+		"Uploading…",
+		"Downloading file...",
+		"Muxing in progress.",
+	])("does not headline a lone progress report %s", async (progress) => {
+		mockApi({
+			row: {
+				status: "ERROR",
+				error: `await:encoding ended ERROR: ${progress}`,
+			},
+		});
+		wrap(<JobDetail id={JOB_ID} />);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Encoding failed",
+		);
+	});
 });
 
 describe("File QC publication on the VOD detail", () => {

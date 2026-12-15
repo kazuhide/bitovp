@@ -704,13 +704,18 @@ export function createEncodingLifecycleOps(
 function encodingFailureMessages(task: Task): string[] {
 	const errors = new Set<string>();
 	const untyped = new Set<string>();
+	function addReason(target: Set<string>, value: unknown) {
+		if (typeof value !== "string") return;
+		const text = publicStorageDiagnostic(value).trim();
+		if (!text || /^Encoding (?:has )?failed\.?$/i.test(text)) return;
+		if (text === "Unable to determine if the error is retryable.") return;
+		target.add(text);
+	}
 	for (const message of task.messages ?? []) {
 		if (message.type && message.type !== "ERROR") continue;
-		if (typeof message.text !== "string") continue;
-		const text = publicStorageDiagnostic(message.text).trim();
-		if (!text || /^Encoding (?:has )?failed\.?$/i.test(text)) continue;
-		(message.type === "ERROR" ? errors : untyped).add(text);
+		addReason(message.type === "ERROR" ? errors : untyped, message.text);
 	}
+	if (!errors.size) addReason(errors, task.error?.text);
 	const details = errors.size ? errors : untyped;
 	// The encoder may repeat a transfer failure both by itself and after
 	// "Progressive MP4 muxing failed.". Keep the version with muxing context.

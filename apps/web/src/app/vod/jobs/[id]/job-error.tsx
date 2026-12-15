@@ -19,12 +19,11 @@ function describeFailure(error: string, t: Translator) {
 	const upload = /Error uploading file '([^'\r\n]+)' to (\w+) storage\b/i.exec(
 		detail,
 	);
-	if (
-		upload ||
-		task?.[1] === "TRANSFER_ERROR" ||
-		/Error transferring .+? to your storage\b/i.test(detail)
-	) {
-		const file = upload?.[1]?.split(/[/\\]/).pop();
+	const transfer = /Error transferring ([^;\r\n]+?) to your storage\b/i.exec(
+		detail,
+	);
+	if (upload || transfer || task?.[1] === "TRANSFER_ERROR") {
+		const file = (upload?.[1] ?? transfer?.[1])?.split(/[/\\]/).pop();
 		return {
 			code,
 			title: file
@@ -37,15 +36,14 @@ function describeFailure(error: string, t: Translator) {
 			),
 		};
 	}
-	// Prefer a concrete failure in legacy logs. A single diagnostic can also
-	// be a short reason such as "Destination unavailable".
+	// Legacy snapshots can contain just one progress update. Require evidence
+	// of a failure before promoting an untyped task message to the headline.
 	const summary = messages.find((message) => {
 		if (/^Encoding (?:has )?failed\.?$/i.test(message)) return false;
 		if (/\b(in progress|finished|started)\.?$/i.test(message)) return false;
 		return (
 			!task ||
-			messages.length === 1 ||
-			/\b(error|failed|unable|cannot|could not|denied|invalid|not found|missing|unsupported|unavailable|timed out)\b/i.test(
+			/\b(error|failed|unable|cannot|could not|denied|invalid|not found|missing|unsupported|unavailable|timed out|refused|unreachable|corrupt|exceeded|insufficient)\b/i.test(
 				message,
 			)
 		);

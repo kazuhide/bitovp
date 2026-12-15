@@ -7,6 +7,10 @@ import {
 	readQcTranslations,
 } from "@/lib/file-qc-translation";
 import { readAisaTranslationEngineConfig } from "./aisa-live-translations-engine";
+import {
+	postWaitingTranslation,
+	QC_TRANSLATION_RESPONSE_BYTES,
+} from "./file-qc-wait-transport";
 import { readBoundedBody } from "./request-body";
 
 // Use the installed, explicitly configured loopback service. A job never supplies
@@ -15,7 +19,7 @@ export async function translateFileQcSpeech(
 	batch: QcTranslationBatch,
 	organizationId: string,
 	signal: AbortSignal,
-	transport: typeof fetch = fetch,
+	transport: typeof postWaitingTranslation = fetch,
 ) {
 	const config = readAisaTranslationEngineConfig();
 	if (!config) throw new Error("No local translator");
@@ -49,7 +53,7 @@ export async function translateFileQcSpeech(
 		void response.body?.cancel().catch(() => {});
 		throw new Error("Local inference unavailable");
 	}
-	const bytes = await readBoundedBody(response, 128 * 1024);
+	const bytes = await readBoundedBody(response, QC_TRANSLATION_RESPONSE_BYTES);
 	if (!bytes) throw new Error("Local translation too large");
 	const result = z
 		.object({
@@ -119,10 +123,12 @@ export function waitForQcTranslation(
 			}
 			request.addEventListener("abort", unavailable, { once: true });
 			controller.enqueue(space.slice());
-			void translateFileQcSpeech(batch, organizationId, inference.signal).then(
-				(verified) => finish(verified),
-				unavailable,
-			);
+			void translateFileQcSpeech(
+				batch,
+				organizationId,
+				inference.signal,
+				postWaitingTranslation,
+			).then((verified) => finish(verified), unavailable);
 		},
 		cancel() {
 			cancel?.();

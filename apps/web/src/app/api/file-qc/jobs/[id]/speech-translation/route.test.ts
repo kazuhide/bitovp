@@ -1,5 +1,8 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import fc from "fast-check";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as waiting from "@/lib/server/file-qc-wait-transport";
 
 const mocks = vi.hoisted(() => ({
 	ctx: vi.fn(),
@@ -63,8 +66,12 @@ beforeEach(() => {
 	vi.stubEnv("BITOVP_AISA_TRANSLATION_BASE_URL", "http://127.0.0.1:11445/v1");
 	vi.stubEnv("BITOVP_AISA_TRANSLATION_MODEL", "installed");
 	vi.stubGlobal("fetch", mocks.transport);
+	vi.spyOn(waiting, "postWaitingTranslation").mockImplementation(
+		mocks.transport,
+	);
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
@@ -198,6 +205,69 @@ it("checks permission before writing and withholds mismatched model output in wa
 	mocks.transport.mockResolvedValueOnce(result(17));
 	const res = await waitForBatch();
 	expect(await res.json()).toEqual({ status: "UNAVAILABLE" });
+});
+
+it("uses a one-shot loopback request in wait mode and rejects redirects, truncation and oversized replies", async () => {
+	vi.restoreAllMocks();
+	const seen: string[] = [];
+	const reply = await result().text();
+	const server = createServer((req, res) => {
+		seen.push(
+			`${req.method} ${req.url} ${req.headers["x-bitovp-organization-id"]}`,
+		);
+		req.resume();
+		switch (seen.length) {
+			case 1:
+				res.writeHead(200, { "content-type": "application/json" });
+				res.write(reply.slice(0, 16));
+				res.end(reply.slice(16));
+				return;
+			case 2:
+				res.writeHead(307, { Location: "/unexpected" });
+				res.end();
+				return;
+			case 3:
+				res.writeHead(200, { "content-length": "131073" });
+				res.end(reply);
+				return;
+			case 4:
+				res.writeHead(200);
+				res.write(" ".repeat(131072));
+				res.end(reply);
+				return;
+			case 5:
+				res.writeHead(200, {
+					"content-length": String(Buffer.byteLength(reply) + 50),
+				});
+				res.end(reply);
+				return;
+			default:
+				res.writeHead(400);
+				res.end();
+		}
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const port = (server.address() as AddressInfo).port;
+		vi.stubEnv(
+			"BITOVP_AISA_TRANSLATION_BASE_URL",
+			`http://127.0.0.1:${port}/v1`,
+		);
+		expect(await (await waitForBatch()).json()).toEqual({
+			status: "COMPLETE",
+			model: "installed",
+			translations: [{ number: 15, translation: "まだです。" }],
+		});
+		for (let i = 0; i < 4; i++)
+			expect(await (await waitForBatch()).json()).toEqual({
+				status: "UNAVAILABLE",
+			});
+		expect(seen).toEqual(Array(5).fill(`POST /v1/chat/completions ${org}`));
+		expect(mocks.transport).not.toHaveBeenCalled();
+	} finally {
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
 });
 
 it("uses only a full report owned by the current organization; verifies an exact ordered response with no cache", async () => {

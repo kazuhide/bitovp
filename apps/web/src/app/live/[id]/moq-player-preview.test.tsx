@@ -594,6 +594,96 @@ describe("explicit MoQ preview", () => {
 	});
 
 	it.each([
+		"empty",
+		"failed",
+	] as const)("keeps the current recording and its %s outcome visible once while reviewing an older session", async (outcome) => {
+		vi.useFakeTimers();
+		let recorder!: Recorder;
+		class Recorder extends EventTarget {
+			static isTypeSupported = () => true;
+			state = "inactive";
+			start() {
+				this.state = "recording";
+				recorder = this;
+			}
+			stop() {
+				this.state = "inactive";
+				this.dispatchEvent(new Event("stop"));
+			}
+		}
+		vi.stubGlobal("MediaRecorder", Recorder);
+		const olderId = "00000000-0000-4000-8000-000000000080";
+		let current!: MoqObservationSession;
+		mocks.observation.mockImplementation((value) => {
+			current = value;
+		});
+		mocks.history.mockImplementation(() => {
+			if (!current) return [];
+			const olderTime = new Date(
+				Date.parse(current.startedAt) - 60_000,
+			).toISOString();
+			return [
+				current,
+				{
+					...current,
+					id: olderId,
+					startedAt: olderTime,
+					createdAt: olderTime,
+					updatedAt: olderTime,
+				},
+			];
+		});
+		const { container } = renderWithQuery(view());
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Play" }));
+			await vi.advanceTimersByTimeAsync(100);
+		});
+		Object.assign(video, {
+			captureStream: () => ({
+				getTracks: () => [{ stop: vi.fn() }],
+				getVideoTracks: () => [{}],
+			}),
+		});
+		await act(async () => {
+			frames = 3;
+			video.currentTime = 1;
+			video.dispatchEvent(new Event("timeupdate"));
+			await vi.advanceTimersByTimeAsync(100);
+		});
+		const selector = screen.getByRole("combobox", {
+			name: "Observation session",
+		});
+		const select = (id: string) =>
+			fireEvent.change(selector, { target: { value: id } });
+		function expectCurrent(state: string) {
+			const rows = container.querySelectorAll(
+				`[data-moq-recording-session="${current.id}"]`,
+			);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toBeVisible();
+			expect(rows[0]).toHaveAttribute("data-moq-recording", state);
+			expect(rows[0]?.querySelector("time")).toHaveAttribute(
+				"datetime",
+				current.startedAt,
+			);
+		}
+		expect(selector).toHaveValue(current.id);
+		select(olderId);
+		expectCurrent("recording");
+		select(current.id);
+		expectCurrent("recording");
+		select(olderId);
+		act(() => {
+			if (outcome === "failed") recorder.dispatchEvent(new Event("error"));
+			else recorder.stop();
+		});
+		expect(selector).toHaveValue(olderId);
+		expectCurrent(outcome);
+		select(current.id);
+		expectCurrent(outcome);
+		expect(screen.queryByText("No received-video recording")).toBeNull();
+	});
+	it.each([
 		{ standalone: false, commits: true },
 		{ standalone: true, commits: true },
 		{ standalone: true, commits: false },

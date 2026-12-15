@@ -8,7 +8,7 @@ import { join } from "node:path";
 // Standard MediaPackage (v1) uses /in/v2 for its redundant HLS inputs.
 // The v2 CMAF service has a different hostname and authentication scheme.
 const inputUrl =
-	/^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.mediapackage\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com(?:\.cn)?\/in\/(?:v2\/[a-zA-Z0-9_-]{1,128}\/|v1\/)[a-zA-Z0-9_-]{1,128}\/channel\.m3u8$/;
+	/^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.mediapackage\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com(?:\.cn)?\/in\/(?:v2\/[a-zA-Z0-9_-]{1,128}\/|v1\/)[a-zA-Z0-9_-]{1,128}\/channel(?:\.m3u8)?$/;
 
 function credential(value) {
 	return (
@@ -115,7 +115,8 @@ export function createV1Upload(
 		throw new Error("Invalid v1 upload configuration");
 
 	const user = JSON.stringify(`${username}:${password}`);
-	const base = upstream.slice(0, -"channel.m3u8".length);
+	// DescribeChannel returns /channel. Both forms publish channel.m3u8.
+	const base = upstream.slice(0, upstream.lastIndexOf("/") + 1);
 	return async (name, body, contentType) => {
 		if (
 			typeof name !== "string" ||

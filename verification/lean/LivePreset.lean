@@ -20,14 +20,15 @@ structure Delivery where
   segmentMs : Nat
   frameRate : Nat
   fixedGop : Nat
+  hlsWindowMs : Option Nat
   deriving Lean.ToJson
 
 def contract : Preset → Delivery
-  | .standard => ⟨"standard", "S3", ["FMP4","FMP4"], ["HLS"], 1, false, 6000, 30, 0⟩
-  | .mediaV1 => ⟨"mediapackage-v1", "GENERIC_S3", ["TS"], ["HLS"], 1, true, 6000, 30, 0⟩
-  | .mediaV2 => ⟨"cmaf-abr", "LIVE_MEDIA_INGEST", ["CMAF","CMAF","CMAF"], [], 2, false, 1920, 25, 48⟩
-  | .msl5 => ⟨"msl5", "AKAMAI_MSL", ["FMP4","FMP4"], ["HLS","DASH"], 1, false, 6000, 30, 0⟩
-  | .moq => ⟨"moq", "MOQ", ["FMP4","FMP4"], [], 1, false, 200, 30, 6⟩
+  | .standard => ⟨"standard", "S3", ["FMP4","FMP4"], ["HLS"], 1, false, 6000, 30, 0, none⟩
+  | .mediaV1 => ⟨"mediapackage-v1", "GENERIC_S3", ["TS"], ["HLS"], 1, true, 6000, 30, 0, some 60000⟩
+  | .mediaV2 => ⟨"cmaf-abr", "LIVE_MEDIA_INGEST", ["CMAF","CMAF","CMAF"], [], 2, false, 1920, 25, 48, none⟩
+  | .msl5 => ⟨"msl5", "AKAMAI_MSL", ["FMP4","FMP4"], ["HLS","DASH"], 1, false, 6000, 30, 0, none⟩
+  | .moq => ⟨"moq", "MOQ", ["FMP4","FMP4"], [], 1, false, 200, 30, 6, none⟩
 
 theorem tracksAccountedFor (p : Preset) :
     (contract p).containers.length + (if (contract p).muxedAudio then 1 else 0)
@@ -41,6 +42,12 @@ theorem manifestFree (p : Preset) :
 theorem alignedFixedGop (p : Preset) (fixed : 0 < (contract p).fixedGop) :
     (contract p).segmentMs * (contract p).frameRate = 1000 * (contract p).fixedGop := by
   cases p <;> simp [contract] at fixed ⊢
+
+theorem v1WindowFits :
+    let d := contract .mediaV1
+    let w := d.hlsWindowMs.getD 0
+    0 < w ∧ w ≤ 256 * d.segmentMs := by
+  decide
 
 theorem alignedV2Audio : (contract .mediaV2).segmentMs * 48000 = 90 * 1024 * 1000 := by
   decide

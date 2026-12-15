@@ -129,8 +129,11 @@ function MoqPlaybackAttempt({
 	const closing = useRef<Promise<void> | undefined>(undefined);
 	const archiveGeneration = useRef(0);
 	const mounted = useRef(true);
-	const [recordingState, setRecordingState] =
-		useState<MoqRecordingState>("idle");
+	const [recorder, setRecorder] = useState<{
+		state: MoqRecordingState;
+		sessionId?: string;
+	}>({ state: "idle" });
+	const { state: recordingState, sessionId: localSessionId } = recorder;
 	const [archiveSaves, setArchiveSaves] = useState<MoqArchiveSave[]>([]);
 	const [historyState, setHistoryState] = useState<
 		MoqHistorySaveState | "idle"
@@ -256,7 +259,7 @@ function MoqPlaybackAttempt({
 		setSamples([]);
 		setConfiguration(null);
 		setRelay(undefined);
-		setRecordingState("idle");
+		setRecorder({ state: "idle" });
 		setHistoryState("idle");
 		setAnalyticsState("not-configured");
 		if (typeof Reflect.get(window, "WebTransport") !== "function") {
@@ -317,8 +320,8 @@ function MoqPlaybackAttempt({
 				startedMonotonicMs: startedAt,
 				onRecordingState: (value, issue) => {
 					if (!visibleArchive()) return;
-					setRecordingState(value);
 					const sessionId = attempt.archive?.id;
+					setRecorder({ state: value, sessionId });
 					if (!sessionId) return;
 					const pending: MoqArchiveSave | undefined =
 						value === "unconfirmed"
@@ -474,6 +477,7 @@ function MoqPlaybackAttempt({
 					runId={runId}
 					active={false}
 					standalone={standalone}
+					localSessionId={localSessionId}
 					archiveSaves={archiveSaves}
 				/>
 			) : null}
@@ -642,6 +646,7 @@ function MoqPlaybackAttempt({
 					runId={runId}
 					active
 					hideEncoder
+					localSessionId={localSessionId}
 					archiveSaves={archiveSaves}
 				/>
 			) : null}

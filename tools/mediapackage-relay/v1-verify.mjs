@@ -12,7 +12,7 @@ const oracle = fileURLToPath(
 const { windows, traces } = JSON.parse(
 	execFileSync("lean", ["--run", oracle], { encoding: "utf8" }),
 );
-assert.equal(windows.length, 144);
+assert.equal(windows.length, 576);
 assert.equal(traces.length, 48);
 
 const dir = await mkdtemp(join(tmpdir(), "v1-lean-"));
@@ -29,7 +29,10 @@ function fixture(children) {
 		]),
 	].join("\n");
 	const calls = [];
-	function sync({ first, width, ended }, successes = Infinity) {
+	function sync(
+		{ first, width, ended, discontinuity = 0 },
+		successes = Infinity,
+	) {
 		calls.length = 0;
 		return createHlsPublisher({
 			identity: "lean",
@@ -43,6 +46,7 @@ function fixture(children) {
 						"#EXTM3U",
 						"#EXT-X-TARGETDURATION:6",
 						`#EXT-X-MEDIA-SEQUENCE:${first}`,
+						`#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuity}`,
 						...Array.from(
 							{ length: width },
 							(_, i) => `#EXTINF:6,\n${track}-${first + i}.ts`,
@@ -72,7 +76,10 @@ try {
 		await sync(prior);
 		if (accepted) await sync(next);
 		else {
-			await assert.rejects(sync(next), /Conflicting v1 HLS window/);
+			await assert.rejects(
+				sync(next),
+				/^Error: Conflicting v1 (HLS window|segment)$/,
+			);
 			assert.deepEqual(calls, []);
 		}
 	}

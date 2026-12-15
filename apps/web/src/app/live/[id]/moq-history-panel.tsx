@@ -40,6 +40,7 @@ export function MoqHistoryPanel({
 	active,
 	hideEncoder = false,
 	standalone = false,
+	localSessionId,
 	archiveSaves = [],
 }: {
 	channelId: string;
@@ -47,6 +48,7 @@ export function MoqHistoryPanel({
 	active: boolean;
 	hideEncoder?: boolean;
 	standalone?: boolean;
+	localSessionId?: string;
 	archiveSaves?: readonly MoqArchiveSave[];
 }) {
 	const { t } = useT();
@@ -169,9 +171,12 @@ export function MoqHistoryPanel({
 					</select>
 				</div>
 			) : null}
+			{/* The local recorder and the selected archive can belong to different sessions. */}
 			{unresolvedSaves
 				.filter(
 					(save) =>
+						save.sessionId === localSessionId ||
+						save.sessionId === session?.id ||
 						save.state === "unconfirmed" ||
 						save.state === "saving" ||
 						!sessions.some((value) => value.id === save.sessionId),
@@ -182,9 +187,13 @@ export function MoqHistoryPanel({
 						aria-live="polite"
 						data-moq-recording={save.state}
 						data-moq-recording-session={save.sessionId}
-						className="text-xs text-zinc-400"
+						className={
+							save.state === "failed"
+								? "text-xs text-red-300"
+								: "text-xs text-zinc-400"
+						}
 					>
-						{t(`moqPlayback.recording.${save.state}`)} ·{" "}
+						<span>{t(`moqPlayback.recording.${save.state}`)}</span> ·{" "}
 						<time dateTime={save.startedAt}>{fullUtc(save.startedAt)} UTC</time>
 						{save.state === "unconfirmed" && save.issue ? (
 							<InfoHint
@@ -392,21 +401,6 @@ function MoqHistoryObservation({
 									? "moqPlayback.captureOnly"
 									: "moqPlayback.noRecording",
 						)}
-					</p>
-				) : localState &&
-					localState !== "unconfirmed" &&
-					localState !== "saving" ? (
-					<p
-						aria-live="polite"
-						data-moq-recording={localState}
-						data-moq-recording-session={session.id}
-						className={
-							localState === "failed"
-								? "text-xs text-red-300"
-								: "text-xs text-zinc-400"
-						}
-					>
-						{t(`moqPlayback.recording.${localState}`)}
 					</p>
 				) : null}
 				<div

@@ -19,8 +19,10 @@ import type {
 import { buildLiveChannelPlan, collapseGroup } from "./build-live-plan";
 import { DvrGauge, type DvrLeg } from "./dvr-gauge";
 import { LiveManifestDetailEditor } from "./live-manifest-detail-editor";
+import { relayWindowSupported } from "./live-presets";
 
 type ManifestsSectionProps = {
+	relay?: boolean;
 	state: LiveWizardState;
 	onPatch: (partial: Partial<LiveWizardState>) => void;
 	manifestKind?: "HLS" | "DASH";
@@ -91,6 +93,7 @@ function ManifestCard({
 }
 
 export function LiveManifestsSection({
+	relay = false,
 	state,
 	onPatch,
 	manifestKind,
@@ -211,7 +214,16 @@ export function LiveManifestsSection({
 							<Field
 								label={t("ui.timeshiftDvrWindowS")}
 								htmlFor={`${idPrefix}-hls-timeshift`}
-								help={t("uiX.hlsTimeshiftDefaultHelp")}
+								help={t(
+									relay
+										? "live.setup.relayWindow"
+										: "uiX.hlsTimeshiftDefaultHelp",
+								)}
+								error={
+									relay && !relayWindowSupported(state)
+										? t("live.setup.relayWindow")
+										: undefined
+								}
 							>
 								<Input
 									id={`${idPrefix}-hls-timeshift`}
@@ -319,13 +331,29 @@ export function LiveManifestsSection({
 						<Field
 							label={t("wizard.closedCaptions")}
 							htmlFor={`${idPrefix}-hls-captions`}
+							help={relay ? t("live.setup.relayTags") : undefined}
 						>
-							<Input
-								id={`${idPrefix}-hls-captions`}
-								placeholder="NONE"
-								value={hls.closedCaptions ?? ""}
-								onChange={(e) => patchHls({ closedCaptions: e.target.value })}
-							/>
+							{relay ? (
+								<SelectNative
+									id={`${idPrefix}-hls-captions`}
+									value={hls.closedCaptions || "NONE"}
+									onChange={() => patchHls({ closedCaptions: "NONE" })}
+								>
+									{hls.closedCaptions && hls.closedCaptions !== "NONE" ? (
+										<option disabled value={hls.closedCaptions}>
+											{hls.closedCaptions}
+										</option>
+									) : null}
+									<option value="NONE">NONE</option>
+								</SelectNative>
+							) : (
+								<Input
+									id={`${idPrefix}-hls-captions`}
+									placeholder="NONE"
+									value={hls.closedCaptions ?? ""}
+									onChange={(e) => patchHls({ closedCaptions: e.target.value })}
+								/>
+							)}
 						</Field>
 						<label
 							htmlFor={`${idPrefix}-hls-pdt`}

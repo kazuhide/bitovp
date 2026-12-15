@@ -1,4 +1,5 @@
 import "server-only";
+import { incomingRateMbps } from "@/lib/live-signals";
 
 /**
  * Projection + downsampling for the live heartbeat time-series (the dashboard
@@ -68,26 +69,66 @@ function asNumber(value: unknown): number | undefined {
 		: undefined;
 }
 
-/** Use a single video track. Audio rate is in Hz and cannot stand in for video fps. */
+function measurement(value: unknown) {
+	const number = asNumber(value);
+	return number !== undefined && number >= 0 ? number : undefined;
+}
+
+function hasDimensions(row: Record<string, unknown>) {
+	return (
+		(measurement(row.width) ?? 0) > 0 || (measurement(row.height) ?? 0) > 0
+	);
+}
+
+/** Older receipts may lack mediaType. Do not turn an audio sample rate into fps. */
+function plausibleLegacyVideo(row: Record<string, unknown>) {
+	const rate = measurement(row.rate ?? row.fps ?? row.frameRate);
+	if (
+		row.mediaType != null ||
+		row.sampleRate != null ||
+		row.samplingRate != null ||
+		row.numberOfAudioChannels != null ||
+		row.audioChannelFormat != null ||
+		row.channels != null ||
+		row.channelLayout != null ||
+		(typeof row.codec === "string" &&
+			/^(?:aac|mp4a|mp3|opus|vorbis|flac|e?ac-?3|pcm)(?:\b|_)/i.test(
+				row.codec,
+			)) ||
+		// Untagged streams with rates in kHz are ambiguous. Withhold them.
+		(rate !== undefined && rate >= 1000)
+	)
+		return false;
+	return (
+		hasDimensions(row) ||
+		rate !== undefined ||
+		measurement(row.bitrate) !== undefined ||
+		measurement(row.incomingBitrate) !== undefined
+	);
+}
+
+/** Select one track before reading its metrics. Never fill a missing rate from a neighbour. */
 function representativeStream(ingest: Record<string, unknown> | null): {
 	bitrate?: number;
 	fps?: number;
 	incomingBitrate?: number;
 } {
-	if (!ingest || !Array.isArray(ingest.streams)) {
-		return {};
-	}
-	const streams = ingest.streams.map(asRecord);
+	if (!ingest || !Array.isArray(ingest.streams)) return {};
+	const streams = ingest.streams.map(asRecord).filter((row) => row !== null);
+	const explicit = streams.find(
+		(row) =>
+			typeof row.mediaType === "string" &&
+			row.mediaType.toUpperCase() === "VIDEO",
+	);
+	const legacy = explicit ? [] : streams.filter(plausibleLegacyVideo);
 	const stream =
-		streams.find(
-			(row) =>
-				typeof row?.mediaType === "string" &&
-				row.mediaType.toUpperCase() === "VIDEO",
-		) ?? streams.find((row) => row && row.mediaType == null);
+		explicit ??
+		legacy.find(hasDimensions) ??
+		(legacy.length === 1 ? legacy[0] : undefined);
 	if (!stream) return {};
-	const bitrate = asNumber(stream.bitrate);
-	const fps = asNumber(stream.rate ?? stream.fps ?? stream.frameRate);
-	const incomingBitrate = asNumber(stream.incomingBitrate);
+	const bitrate = measurement(stream.bitrate);
+	const fps = measurement(stream.rate ?? stream.fps ?? stream.frameRate);
+	const incomingBitrate = measurement(stream.incomingBitrate);
 	return {
 		...(bitrate !== undefined ? { bitrate } : {}),
 		...(fps !== undefined ? { fps } : {}),
@@ -197,20 +238,20 @@ function severity(point: HeartbeatHistoryPoint): number {
 	);
 }
 
-/** Preserve the first and last point of each status and source segment. */
-function statusRunBoundaries(points: HeartbeatHistoryPoint[]): Set<number> {
+/** A missing video sample must still split the line after downsampling. */
+function chartRunBoundaries(points: HeartbeatHistoryPoint[]): Set<number> {
 	const keep = new Set<number>();
-	const n = points.length;
-	for (let i = 0; i < n; i++) {
-		const point = points[i] as HeartbeatHistoryPoint;
+	for (const [i, point] of points.entries()) {
 		const previous = points[i - 1];
-		const next = points[i + 1];
-		if (
-			previous?.ingestStatus !== point.ingestStatus ||
+		if (!previous) {
+			keep.add(i);
+		} else if (
+			previous.ingestStatus !== point.ingestStatus ||
 			previous.source !== point.source ||
-			next?.ingestStatus !== point.ingestStatus ||
-			next.source !== point.source
+			(incomingRateMbps(previous.incomingBitrate) === null) !==
+				(incomingRateMbps(point.incomingBitrate) === null)
 		) {
+			keep.add(i - 1);
 			keep.add(i);
 		}
 	}
@@ -226,8 +267,8 @@ function statusRunBoundaries(points: HeartbeatHistoryPoint[]): Set<number> {
  * 1. **Packet-loss spikes** — each bucket keeps its WORST point (max delta
  * across the four counters) rather than the mean, so a single bad poll
  * survives reduction instead of being averaged away.
- * 2. **Ingest-status and source transitions** — every point at which status or source
- * differs from its predecessor is kept, along with the last point of each
+ * 2. **Chart transitions** — every change in status, source or availability
+ * of incoming video measurements is kept, along with the last point of each
  * segment. The UI derives its status dots by comparing each point with the
  * previous one (`heartbeat-history.tsx`), so without this the reduction
  * could DELETE a disconnect: a short
@@ -270,9 +311,8 @@ export function downsampleHeartbeats(
 
 	// Mandatory first — the spike buckets get whatever budget is left, so the
 	// transitions never compete with them for slots.
-	const keep = statusRunBoundaries(points);
-	// The final poll is the chart's right edge (the liveness signal); it is
-	// already a run boundary, kept explicitly so the guarantee is readable.
+	const keep = chartRunBoundaries(points);
+	// The final poll is the chart's right edge (the liveness signal).
 	keep.add(n - 1);
 	// Zero is a legal budget (review #348 M1): when the boundaries already
 	// fill the cap there is no slot left to spend on a spike, and the loop

@@ -434,7 +434,10 @@ function ChannelConsole({
 	const plan = liveChannelPlanSchema.safeParse(
 		aisaRow && !aisaOperatorAllowed ? null : row.plan,
 	);
-	const relayPrefix = plan.success ? relaySourcePrefix(plan.data, run) : null;
+	const relayPrefix =
+		plan.success && !(run && startRequested)
+			? relaySourcePrefix(plan.data, run)
+			: null;
 	const liveInput = plan.success ? plan.data.liveInput : null;
 	const rtmpInput =
 		liveInput?.kind === "RTMP" || liveInput?.kind === "REDUNDANT_RTMP";

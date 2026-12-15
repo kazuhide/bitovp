@@ -371,3 +371,28 @@ test("preserves FFmpeg program dates and discontinuity sequence for overlapping 
 	await start().sync();
 	assert.deepEqual(sent, ["video-2.ts", "video.m3u8"]);
 });
+
+test("a restart across disjoint windows cannot roll back a discontinuity", async (t) => {
+	const { start, source, sent } = fixture(join(await directory(t), "state"));
+	source.set(
+		"video.m3u8",
+		media("video", 10).replace(
+			"video-11.ts",
+			"#EXT-X-DISCONTINUITY\nvideo-11.ts",
+		),
+	);
+	await start().sync();
+	sent.length = 0;
+	source.set("video.m3u8", media("video", 12));
+	await assert.rejects(start().sync(), /Conflicting/);
+	assert.deepEqual(sent, []);
+	source.set(
+		"video.m3u8",
+		media("video", 12).replace(
+			"#EXTINF",
+			"#EXT-X-DISCONTINUITY-SEQUENCE:1\n#EXTINF",
+		),
+	);
+	await start().sync();
+	assert.deepEqual(sent, ["video-12.ts", "video-13.ts", "video.m3u8"]);
+});

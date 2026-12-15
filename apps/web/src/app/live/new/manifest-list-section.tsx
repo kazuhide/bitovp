@@ -127,7 +127,9 @@ function ManifestDestination({
 export function LiveManifestListSection({
 	state,
 	onPatch,
+	relay = false,
 }: {
+	relay?: boolean;
 	state: LiveWizardState;
 	onPatch: (patch: Partial<LiveWizardState>) => void;
 }) {
@@ -156,6 +158,7 @@ export function LiveManifestListSection({
 	return (
 		<div className="space-y-4">
 			<LiveManifestsSection
+				relay={relay}
 				state={state}
 				onPatch={onPatch}
 				outputSettings={{

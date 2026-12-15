@@ -15,13 +15,16 @@ structure Window where
   first : Nat
   width : Nat
   ended : Bool
+  discontinuity : Nat
   deriving Lean.ToJson, DecidableEq
 
 def Window.limit (w : Window) : Nat := w.first + w.width
 
 def accepts (prior next : Window) : Bool :=
   if prior.ended then decide (next = prior)
-  else decide (prior.first ≤ next.first ∧ prior.limit ≤ next.limit)
+  else decide (prior.first ≤ next.first ∧ prior.limit ≤ next.limit ∧
+    (if prior.limit ≤ next.first then prior.discontinuity ≤ next.discontinuity
+     else prior.discontinuity = next.discontinuity))
 
 theorem monotonic (prior next : Window) (ok : accepts prior next = true) :
     prior.first ≤ next.first ∧ prior.limit ≤ next.limit := by
@@ -29,7 +32,17 @@ theorem monotonic (prior next : Window) (ok : accepts prior next = true) :
   split at ok
   · have eq : next = prior := of_decide_eq_true ok
     simp [eq]
-  · exact of_decide_eq_true ok
+  · have h := of_decide_eq_true ok
+    exact ⟨h.1, h.2.1⟩
+
+theorem no_discontinuity_regression (prior next : Window)
+    (ok : accepts prior next = true) : prior.discontinuity ≤ next.discontinuity := by
+  unfold accepts at ok
+  split at ok
+  · have eq : next = prior := of_decide_eq_true ok
+    simp [eq]
+  · have h := (of_decide_eq_true ok).2.2
+    split at h <;> omega
 
 theorem terminal (prior next : Window) (ended : prior.ended = true)
     (ok : accepts prior next = true) : next = prior := by
@@ -71,7 +84,8 @@ private def windowCases : List Lean.Json := Id.run do
   for start in [0, 1, 3] do
     for width in [1, 2] do
       for ended in [true, false] do
-        windows := ⟨start, width, ended⟩ :: windows
+        for disc in [0, 1] do
+          windows := ⟨start, width, ended, disc⟩ :: windows
   return windows.flatMap fun prior => windows.map fun next =>
     Lean.Json.mkObj [
       ("prior", Lean.toJson prior), ("next", Lean.toJson next),

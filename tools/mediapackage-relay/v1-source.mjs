@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { isAbsolute } from "node:path";
 
 // The operator fixes one path-style S3 endpoint and run prefix. HLS may only
 // select an adjacent object. No URL resolution, redirects or bucket listing.
@@ -16,6 +17,7 @@ export function createV1Source(source, launch = spawn) {
 		accessKeyId,
 		secretAccessKey,
 		sessionToken,
+		caFile,
 	} = source ?? {};
 	if (
 		!field(endpoint, /^https:\/\/[a-zA-Z0-9.-]{1,253}(:[0-9]{1,5})?$/) ||
@@ -31,6 +33,8 @@ export function createV1Source(source, launch = spawn) {
 		!field(accessKeyId, printable) ||
 		accessKeyId.includes(":") ||
 		!field(secretAccessKey, printable) ||
+		(caFile !== undefined &&
+			(!field(caFile, /^[^\p{Cc}]{1,4096}$/u) || !isAbsolute(caFile))) ||
 		(sessionToken !== undefined &&
 			!field(sessionToken, /^[A-Za-z0-9+/=_-]{1,8192}$/))
 	)
@@ -54,6 +58,7 @@ export function createV1Source(source, launch = spawn) {
 					"--silent",
 					"--proto",
 					"=https",
+					...(caFile ? ["--cacert", caFile] : []),
 					"--aws-sigv4",
 					`aws:amz:${region}:s3`,
 					"--max-time",

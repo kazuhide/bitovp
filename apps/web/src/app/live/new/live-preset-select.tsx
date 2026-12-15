@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Dialog } from "@/components/ui/dialog";
@@ -59,15 +60,17 @@ export function LivePresetSelect({
 				}}
 				title={t("live.setup.keep")}
 			>
-				<a
-					href={pending}
-					target="_blank"
-					rel="noopener noreferrer"
-					onClick={() => setPending(undefined)}
-					className="text-sm text-emerald-400 hover:underline"
-				>
-					{t("live.setup.open")}
-				</a>
+				{pending ? (
+					<Link
+						href={pending}
+						target="_blank"
+						rel="noopener noreferrer"
+						onClick={() => setPending(undefined)}
+						className="text-sm text-emerald-400 hover:underline"
+					>
+						{t("live.setup.open")}
+					</Link>
+				) : null}
 			</Dialog>
 		</Field>
 	);

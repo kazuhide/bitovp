@@ -163,6 +163,8 @@ function checkWindow(old, next) {
 	if (
 		old.first > next.first ||
 		old.last > next.last ||
+		(next.first > old.last &&
+			next.segments[0].discontinuity < old.segments.at(-1).discontinuity) ||
 		old.prefix !== next.prefix ||
 		old.offset !== next.offset ||
 		(old.closed && old.hash !== next.hash) ||

@@ -24,7 +24,11 @@ beforeEach(() => {
 	sessionStorage.clear();
 	apiFetch.mockImplementation(async (url: string) => {
 		if (url === "/api/credentials")
-			return Object.values(PRESET_PROVIDER).map((provider, index) => ({
+			return [
+				...Object.values(PRESET_PROVIDER),
+				"AKAMAI_OBJECT_STORAGE",
+				"OCI_OBJECT_STORAGE",
+			].map((provider, index) => ({
 				id:
 					index === 0
 						? credentialId
@@ -93,9 +97,18 @@ it.each([
 		"option",
 		{ name: new RegExp(`Configured ${PRESET_PROVIDER[preset]}`) },
 	);
-	expect(within(credential).getAllByRole("option")).toHaveLength(2);
+	expect(within(credential).getAllByRole("option")).toHaveLength(
+		preset === "mediapackage-v1" ? 4 : 2,
+	);
 	change("lw-out-cred", option.value);
 	if (preset === "mediapackage-v1") {
+		for (const provider of ["AKAMAI_OBJECT_STORAGE", "OCI_OBJECT_STORAGE"]) {
+			const pick = within(credential).getByRole<HTMLOptionElement>("option", {
+				name: new RegExp(provider),
+			});
+			change("lw-out-cred", pick.value);
+			expect(credential).toHaveValue(pick.value);
+		}
 		change("lw-out-bucket", "sample-media");
 		change("lw-out-base", "events/news");
 		expect(document.getElementById("lw-out-acl")).toBeNull();
@@ -148,5 +161,41 @@ it("links missing setup fields back to their controls in Japanese", async () => 
 	await waitFor(() =>
 		expect(document.getElementById("lw-streamkey")).toHaveFocus(),
 	);
+	noSubmission();
+});
+
+it("blocks a 257-segment v1 playlist and supports correcting it in the form", async () => {
+	renderWithQuery(
+		<LiveWizard
+			initialPreset="mediapackage-v1"
+			initialRelayPrefix="live/test"
+		/>,
+	);
+	await screen.findByRole("option", { name: "Account" });
+	change("lw-account", accountId);
+	step("4. Output");
+	await screen.findByRole("option", { name: /Configured GENERIC_S3/ });
+	change("lw-out-cred", credentialId);
+	change("lw-out-bucket", "media-demo");
+	step("7. Manifests");
+	expect(document.getElementById("lw-hls-timeshift")).toHaveValue(60);
+	expect(document.getElementById("lw-hls-captions")).toBeInstanceOf(
+		HTMLSelectElement,
+	);
+	change("lw-hls-timeshift", "1542");
+	expect(screen.getByRole("alert")).toHaveTextContent("256 TS segments");
+	step("8. Review");
+	expect(
+		screen.getByRole("button", { name: "Create live channel" }),
+	).toBeDisabled();
+	step("7. Manifests");
+	change("lw-hls-timeshift", "1536");
+	change("lw-HLS-destination-path", "live/other");
+	change("lw-HLS-destination-path", "live/test");
+	change("lw-HLS-destination-access", "PRIVATE");
+	step("8. Review");
+	expect(
+		screen.getByRole("button", { name: "Create live channel" }),
+	).toBeEnabled();
 	noSubmission();
 });

@@ -10,6 +10,7 @@ import {
 	DEMO_STORAGE_ID,
 	DEMO_VMAF_JOB_ID,
 	DEMO_VOD_JOB_ID,
+	demoHeartbeatHistory,
 	demoLivePlan,
 	demoVodPlan,
 } from "./fixtures";
@@ -477,6 +478,22 @@ describe("isolated demo transport", () => {
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
+	it("keeps delivery selection and incoming rate consistent with the operator console", async () => {
+		const { transport } = fixture();
+		for (const key of ["v1", "ingest", "msl5", "moq", "manifests"]) {
+			const result = await transport.fetch(
+				`/api/live-channels?delivery=${key}`,
+			);
+			const page = await result.json();
+			expect(
+				page.items.some(
+					(item: { id: string }) => item.id === DEMO_LIVE_CHANNEL_ID,
+				),
+			).toBe(key === "manifests");
+		}
+		const points = demoHeartbeatHistory(initialTime, initialTime).points;
+		expect(points[0]?.incomingBitrate).toBe(725000);
+	});
 	it("serves the normal run Heartbeat log with the actual monitoring DTO", async () => {
 		const { transport, assetFetch } = fixture();
 		const channel = await (

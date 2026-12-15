@@ -1,3 +1,4 @@
+import { manifestElementEstimate } from "@bitovp/core";
 import {
 	DEFAULT_LIVE_WIZARD_STATE,
 	type LiveWizardState,
@@ -66,6 +67,9 @@ export function newLiveState(
 				},
 			];
 			state.manifests.hls.manifestName = "channel.m3u8";
+			// Keep the emitted playlist well inside the relay's 256-segment window.
+			state.manifests.hls.timeshift = 60;
+			state.manifests.hls.liveEdgeOffset = 6;
 			return state;
 		}
 		case "msl5":
@@ -136,9 +140,22 @@ export function relayPrefixState(
 	state: LiveWizardState,
 	basePath: string,
 ): LiveWizardState {
+	const { hls } = state.manifests;
+	const destination = hls.destination;
 	return {
 		...state,
 		output: { ...state.output, basePath },
+		// A matching explicit destination still follows the same source prefix.
+		// Retain any unrelated manual override so it can be corrected in Manifests.
+		...(destination?.outputKey === "origin" &&
+		destination.path === state.output.basePath
+			? {
+					manifests: {
+						...state.manifests,
+						hls: { ...hls, destination: { ...destination, path: basePath } },
+					},
+				}
+			: {}),
 		videos: state.videos.map((video, index) =>
 			index !== 0
 				? video
@@ -158,7 +175,8 @@ export function hasRelayLayout(state: LiveWizardState): boolean {
 		state.manifests.hls.manifestName === "channel.m3u8" &&
 		video?.extras?.hlsVariantUri === "video.m3u8" &&
 		video.muxing?.segmentNaming === "video-%number%.ts" &&
-		video.muxing?.path === `${state.output.basePath}/`
+		(video.muxing.path === `${state.output.basePath}/` ||
+			video.muxing.path === state.output.basePath)
 	);
 }
 
@@ -172,12 +190,51 @@ export function atCmafIngestRoot(state: LiveWizardState): boolean {
 	);
 }
 
+/** A single muxed TS playlist. Use the decimal arithmetic used by the core DVR gauge. */
+export function relayWindowSupported(state: LiveWizardState): boolean {
+	const timeshiftSec = state.manifests.hls.timeshift;
+	const segmentLengthSec =
+		state.videos[0]?.muxing?.segmentLength ?? state.segmentLength;
+	return (
+		timeshiftSec !== undefined &&
+		Number.isFinite(timeshiftSec) &&
+		timeshiftSec > 0 &&
+		Number.isFinite(segmentLengthSec) &&
+		segmentLengthSec > 0 &&
+		manifestElementEstimate({
+			timeshiftSec,
+			segmentLengthSec,
+			renditionCount: 1,
+		}).segmentsPerRendition <= 256
+	);
+}
+
+export function relayTagsSupported(state: LiveWizardState): boolean {
+	const { closedCaptions, detailed } = state.manifests.hls;
+	return (
+		(!closedCaptions || closedCaptions === "NONE") &&
+		!state.dvbSubtitles?.length &&
+		!state.scte35AdMarkers &&
+		!detailed?.additionalMedia?.length &&
+		!detailed?.mediaCustomTags?.length &&
+		!detailed?.streamCustomTags?.length &&
+		!detailed?.streams?.audioGroups &&
+		!detailed?.streams?.video
+	);
+}
+
 /** Only the dedicated v1 profile opts into this stricter contract. */
 export function relayLayoutSupported(state: LiveWizardState): boolean {
 	const [video] = state.videos;
 	const [audio] = state.audios;
+	const { destination, videoMuxingKind, drmKind } = state.manifests.hls;
 	return (
 		hasRelayLayout(state) &&
+		relayWindowSupported(state) &&
+		relayTagsSupported(state) &&
+		videoMuxingKind !== "FMP4" &&
+		!drmKind &&
+		video?.muxing?.segmentNamingTemplate === undefined &&
 		!state.output.publicRead &&
 		state.videos.length === 1 &&
 		state.audios.length === 1 &&
@@ -187,11 +244,13 @@ export function relayLayoutSupported(state: LiveWizardState): boolean {
 		audio.ownContainer === false &&
 		video.muxedAudioKeys?.length === 1 &&
 		video.muxedAudioKeys[0] === audio.extras?.key &&
-		!state.manifests.hls.destination &&
+		(!destination ||
+			(destination.outputKey === "origin" &&
+				destination.path === state.output.basePath &&
+				(destination.acl === undefined || destination.acl === "PRIVATE"))) &&
 		!state.manifests.dash.enabled &&
 		!state.manifests.additionalHls?.some((row) => row.enabled) &&
 		!state.manifests.additionalDash?.some((row) => row.enabled) &&
-		!state.scte35AdMarkers &&
 		!state.drm?.length
 	);
 }

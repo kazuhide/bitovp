@@ -11,7 +11,7 @@ publishing point and process.
 
 1. Check the [v1 input requirements](https://docs.aws.amazon.com/mediapackage/latest/ug/supported-inputs-live.html).
    In [channel details](https://docs.aws.amazon.com/mediapackage/latest/ug/channels-view.html)
-   choose one input, its URL ending in `channel.m3u8`, and its matching WebDAV
+   choose one input, its URL ending in `/channel` or `/channel.m3u8`, and its matching WebDAV
    credentials. The path of a v1 input can contain `/in/v2/`. Use the
    `mediapackage` input host shown by AWS. Reserve this input for one writer.
 2. Open `/live/new?preset=mediapackage-v1`. Choose a Bitmovin account,
@@ -24,6 +24,8 @@ publishing point and process.
    `~/.config/bitovp/hls-v1.json`. Use a separate read-only credential scoped
    to this run. For temporary S3 credentials add `source.sessionToken`. The S3
    service must support path-style GET, SigV4, TLS and atomic object updates.
+   For a private CA, set `source.caFile` to the absolute path of its PEM bundle.
+   That trust setting applies only to the source.
    Use the region expected by the storage service. Supply the host without a
    trailing slash. Copy the exact prefix from the channel header on each run.
 
@@ -38,7 +40,7 @@ publishing point and process.
     "secretAccessKey": "<read-only-secret>"
   },
   "destination": {
-    "upstream": "https://example.mediapackage.ap-northeast-1.amazonaws.com/in/v2/channel/input/channel.m3u8",
+    "upstream": "https://example.mediapackage.ap-northeast-1.amazonaws.com/in/v2/channel/input/channel",
     "username": "<input-user>",
     "password": "<input-password>"
   }

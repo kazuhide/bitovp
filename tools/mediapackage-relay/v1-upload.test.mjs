@@ -147,6 +147,17 @@ test("system curl handles a Digest challenge, replays every byte, ignores redire
 		});
 	}
 	assert.equal(observed.length, 16);
+	status = 201;
+	const rawInput = createV1Upload(
+		{ ...options, upstream: upstream.replace(".m3u8", "") },
+		launch,
+	);
+	await rawInput(
+		"channel.m3u8",
+		Buffer.from("#EXTM3U"),
+		"application/vnd.apple.mpegurl",
+	);
+	assert.equal(observed.at(-1).url, "/in/v2/9dj8/e333/channel.m3u8");
 	status = 0;
 	await assert.rejects(
 		put("video-2.ts", Buffer.from("unit"), type),

@@ -11,6 +11,7 @@ import { buildLiveChannelPlan } from "./build-live-plan";
 import { evaluateLiveWizardState } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import {
+	hasRelayLayout,
 	LIVE_PRESETS,
 	type LivePreset,
 	newLiveState,
@@ -191,4 +192,148 @@ it("accepts relay source bucket names only within the endpoint contract", () => 
 	]) {
 		expect(validRelayBucket(bucket)).toBe(false);
 	}
+});
+
+it("sends an explicit short v1 window to the encoder and preserves its effective segment count on copy", () => {
+	const state = channel("mediapackage-v1");
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(
+		compileLiveChannel(plan).find((op) => op.kind === "START_LIVE_ENCODING")
+			?.payload,
+	).toMatchObject({
+		hlsManifests: { hls: { timeshift: 60, liveEdgeOffset: 6 } },
+	});
+	fc.assert(
+		fc.property(
+			fc.integer({ min: 1, max: 120 }),
+			fc.boolean(),
+			(ticks, override) => {
+				const video = state.videos[0];
+				if (!video?.muxing) throw new Error("Missing TS muxing");
+				state.segmentLength = override ? 6 : ticks / 10;
+				video.muxing.segmentLength = override ? ticks / 10 : undefined;
+				state.manifests.hls.timeshift = (ticks * 256) / 10;
+				expect(relayLayoutSupported(state)).toBe(true);
+				const raw = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+				const restored = tryImportLiveChannelIntoWizard(raw);
+				if (!restored.ok) throw new Error(restored.reasonKey);
+				expect(relayLayoutSupported(restored.state)).toBe(true);
+				expect(
+					liveChannelPlanSchema.parse(buildLiveChannelPlan(restored.state)),
+				).toEqual(raw);
+				state.manifests.hls.timeshift = (ticks * 257) / 10;
+				expect(relayLayoutSupported(state)).toBe(false);
+				restored.state.manifests.hls.timeshift = (ticks * 257) / 10;
+				expect(relayLayoutSupported(restored.state)).toBe(false);
+			},
+		),
+		{ seed: 315, numRuns: 64 },
+	);
+	for (const timeshift of [
+		undefined,
+		Number.NaN,
+		0,
+		-1,
+		Number.POSITIVE_INFINITY,
+	]) {
+		state.manifests.hls.timeshift = timeshift;
+		expect(relayLayoutSupported(state)).toBe(false);
+	}
+});
+
+it("accepts a restored private v1 destination and moves it with the relay prefix", () => {
+	const state = channel("mediapackage-v1");
+	const hls = state.manifests.hls;
+	hls.destination = { outputKey: "origin", path: "live/other" };
+	expect(relayLayoutSupported(state)).toBe(false);
+	hls.destination.path = state.output.basePath;
+	expect(relayLayoutSupported(state)).toBe(true);
+	hls.destination.outputKey = "mirror";
+	expect(relayLayoutSupported(state)).toBe(false);
+	hls.destination.outputKey = "origin";
+	hls.destination.acl = "PUBLIC_READ";
+	expect(relayLayoutSupported(state)).toBe(false);
+	hls.destination.acl = "PRIVATE";
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const copy = tryImportLiveChannelIntoWizard(plan);
+	if (!copy.ok) throw new Error(copy.reasonKey);
+	expect(relayLayoutSupported(copy.state)).toBe(true);
+	const moved = relayPrefixState(copy.state, "live/moved");
+	expect(relayLayoutSupported(moved)).toBe(true);
+	const rebuilt = buildLiveChannelPlan(moved);
+	expect(rebuilt.liveManifests[0]?.destination).toEqual({
+		outputKey: "origin",
+		path: "live/moved",
+		acl: "PRIVATE",
+	});
+	expect(rebuilt.muxings[0]?.destination?.path).toBe("live/moved/");
+});
+
+it("keeps valid TS transport settings and blocks incompatible v1 playlist tags and media paths", () => {
+	const state = channel("mediapackage-v1");
+	const video = state.videos[0];
+	if (!video?.muxing) throw new Error("Missing TS muxing");
+	const hls = state.manifests.hls;
+	video.muxing.tsConfiguration = { programNumber: 1, pmtPid: 100 };
+	expect(relayLayoutSupported(state)).toBe(true);
+	video.muxing.segmentNamingTemplate = "other-%number%.ts";
+	expect(relayLayoutSupported(state)).toBe(false);
+	delete video.muxing.segmentNamingTemplate;
+	video.muxing.path = "live/something-else";
+	expect(relayLayoutSupported(state)).toBe(false);
+	video.muxing.path = "live/sample/";
+	video.container = "FMP4";
+	expect(relayLayoutSupported(state)).toBe(false);
+	video.container = "TS";
+	hls.closedCaptions = "custom";
+	expect(relayLayoutSupported(state)).toBe(false);
+	hls.closedCaptions = "NONE";
+	expect(relayLayoutSupported(state)).toBe(true);
+	state.dvbSubtitles = [
+		{
+			key: "captions",
+			position: 2,
+			language: "ja",
+			label: "Japanese",
+			packaging: "CHUNKED_TEXT",
+		},
+	];
+	expect(relayLayoutSupported(state)).toBe(false);
+	state.dvbSubtitles = [];
+	hls.detailed = {
+		additionalMedia: [
+			{
+				type: "CLOSED_CAPTIONS",
+				muxingKey: "v720",
+				groupId: "cc",
+				name: "cc",
+				instreamId: "CC1",
+			},
+		],
+	};
+	expect(relayLayoutSupported(state)).toBe(false);
+});
+
+it("shows the primary HLS path when a v1 plan also writes to a storage mirror", () => {
+	const state = channel("mediapackage-v1");
+	state.mirror = {
+		...state.output,
+		kind: "S3",
+		bucket: "archive",
+		credentialId: "11111111-2222-4333-8444-555555555555",
+	};
+	const input = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(input.outputs).toHaveLength(2);
+	const runId = "21abcd12-1234-4567-8000-123456789012";
+	const { outputPrefix } = compileLiveRunStepLog(input, { seq: 2, runId });
+	expect(relaySourcePrefix(input, { id: runId, seq: 2, outputPrefix })).toBe(
+		"live/sample/runs/2-21abcd12",
+	);
+});
+
+it("recognizes the channel layout even when the segment path has no trailing slash", () => {
+	const state = channel("mediapackage-v1");
+	if (!state.videos[0]?.muxing) throw new Error("Missing video muxing");
+	state.videos[0].muxing.path = state.output.basePath;
+	expect(hasRelayLayout(state)).toBe(true);
 });

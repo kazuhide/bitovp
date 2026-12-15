@@ -1489,9 +1489,9 @@ export const en = {
 		noRecording: "No received-video recording",
 		archiveIssue: {
 			storage:
-				"The Web server could not access its archive directory. Check BITOVP_MOQ_ARCHIVE_DIR and its owner and permissions.",
+				"The recording location is unavailable. Ask an administrator to check the directory and write permissions.",
 			media:
-				"The Web server could not process WebM. Check the FFmpeg and FFprobe executables.",
+				"The server could not process WebM. Ask an administrator to check recording conversion and analysis settings.",
 		},
 		recording: {
 			idle: "Recording waits for received video",
@@ -4461,10 +4461,10 @@ export const en = {
 	liveDelivery: {
 		filter: "Delivery",
 		filterHelp:
-			"Search saved output settings across all channels. v1 matches the relay HLS layout and v2 matches Live Media Ingest. A channel may match multiple options.",
+			"Search all channels. v1 candidates have Generic S3, channel.m3u8 and numbered video TS files. Check the source in channel details. The v2 option lists Live Media Ingest outputs.",
 		manifests: "HLS / DASH",
-		v1: "HLS for MediaPackage v1",
-		ingest: "v2 / Live Media Ingest",
+		v1: "MediaPackage v1 candidates",
+		ingest: "Live Media Ingest (incl. v2)",
 		msl5: "Akamai MSL5",
 		moq: "MoQ",
 		prefix: "v1 source",
@@ -4506,6 +4506,10 @@ export const en = {
 				"Use 3 to 63 lowercase letters, digits, dots or hyphens. Start and end with a letter or digit.",
 			invalidPrefix:
 				"Use a new prefix of up to 775 characters. Start each folder name with a letter or digit and use only A–Z, a–z, 0–9, dot, hyphen or underscore.",
+			relayWindow:
+				"Set a positive HLS timeshift covering at most 256 TS segments. Use the video segment length from Packaging.",
+			relayTags:
+				"The v1 relay accepts only muxed video and audio. Set closed captions to NONE and remove DVB subtitles, additional media groups, custom tags and SCTE-35 markers.",
 			invalidRelay:
 				"The v1 relay needs one H.264 + AAC TS stream, video-%number%.ts, video.m3u8 and channel.m3u8 in the same private folder. Check the ladder, packaging and HLS settings.",
 		},

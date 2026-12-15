@@ -430,3 +430,106 @@ it("shows an isolated Pull sample even when its ingest status is unchanged", asy
 		container.querySelector('circle[data-heartbeat-source-marker="push"]'),
 	).toBeNull();
 });
+
+describe("gaps in observed incoming video bitrate", () => {
+	const at = (index: number) =>
+		new Date(Date.parse("2026-06-12T00:00:00Z") + index * 2000).toISOString();
+	it("shows a single sample at startup before a line can be drawn", async () => {
+		apiFetch.mockResolvedValue({
+			windowMinutes: 120,
+			source: "push",
+			points: [
+				point(at(0), { incomingBitrate: 125000, droppedPacketsVideo: 2 }),
+			],
+		} satisfies HeartbeatHistoryResponse);
+		const { container } = wrap(
+			<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+		);
+		await waitFor(() => {
+			const samples = container.querySelectorAll(
+				'circle[data-heartbeat-source-marker="push"]',
+			);
+			expect(samples).toHaveLength(5);
+			for (const sample of samples)
+				expect(Number(sample.getAttribute("cx"))).toBeGreaterThan(0);
+		});
+	});
+	for (const source of ["push", "poll"] as const) {
+		it(
+			"preserves a one-sample gap and a measured zero on " +
+				source +
+				" after server reduction",
+			async () => {
+				const full = Array.from({ length: 720 }, (_, i) =>
+					point(at(i), {
+						incomingBitrate:
+							i === 241 || i === 243 ? undefined : i === 242 ? 0 : 500000,
+					}),
+				);
+				apiFetch.mockResolvedValue({
+					source,
+					windowMinutes: 120,
+					points: downsampleHeartbeats(full, 7),
+				} satisfies HeartbeatHistoryResponse);
+				const { container } = wrap(
+					<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+				);
+				const marker =
+					'circle[data-heartbeat-source-marker="' +
+					source +
+					'"][fill="#38bdf8"]';
+				await waitFor(() => {
+					const curves = Array.from(
+						container.querySelectorAll(".recharts-line-curve"),
+					);
+					const sections = curves.map(
+						(curve) => curve.getAttribute("d")?.match(/M/g)?.length,
+					);
+					expect(sections).toEqual([1, 1, 1, 1, 3]);
+					expect(container.querySelectorAll(marker)).toHaveLength(1);
+				});
+				const zero = container.querySelector(marker);
+				expect(Number(zero?.getAttribute("cx"))).toBeGreaterThan(0);
+				expect(zero).toBeVisible();
+				const toggle = screen.getByRole("button", { name: "In Mbps" });
+				fireEvent.click(toggle);
+				await waitFor(() => expect(container.querySelector(marker)).toBeNull());
+				fireEvent.click(toggle);
+				await waitFor(() =>
+					expect(container.querySelector(marker)).toBeVisible(),
+				);
+			},
+		);
+	}
+	it("separates missing data within a mixed source from a change of source", async () => {
+		apiFetch.mockResolvedValue({
+			windowMinutes: 120,
+			source: "mixed",
+			points: [
+				point(at(0), { source: "push" }),
+				point(at(1), { source: "push", incomingBitrate: 125000 }),
+				point(at(2), { source: "poll", incomingBitrate: 250000 }),
+				point(at(3), { source: "poll" }),
+			],
+		} satisfies HeartbeatHistoryResponse);
+		const { container } = wrap(
+			<HeartbeatHistory channelId={CHANNEL_ID} status="RUNNING" />,
+		);
+		await waitFor(() => {
+			const markers = Array.from(
+				container.querySelectorAll("circle[data-heartbeat-source-marker]"),
+			);
+			expect(
+				markers.map((node) =>
+					node.getAttribute("data-heartbeat-source-marker"),
+				),
+			).toEqual(["push", "poll"]);
+			expect(
+				markers.every((node) => node.getAttribute("fill") === "#38bdf8"),
+			).toBe(true);
+			expect(Number(markers[0]?.getAttribute("cx"))).toBeLessThan(
+				Number(markers[1]?.getAttribute("cx")),
+			);
+		});
+	});
+});

@@ -33,6 +33,19 @@ test("requires private settings and binds checkpoints to output and run, not cre
 	await writeFile(file, JSON.stringify(config), { mode: 0o600 });
 	const { id } = createRelay(await loadRelayConfig(file), path);
 	assert.equal(
+		createRelay(
+			{
+				source,
+				destination: {
+					...destination,
+					upstream: destination.upstream.replace(".m3u8", ""),
+				},
+			},
+			path,
+		).id,
+		id,
+	);
+	assert.equal(
 		id,
 		createRelay(
 			{ ...config, source: { ...source, secretAccessKey: "rotated" } },
@@ -63,6 +76,8 @@ test("requires private settings and binds checkpoints to output and run, not cre
 test("limits the source to the configured HTTPS prefix and flat objects", async () => {
 	for (const settings of [
 		{ prefix: "" },
+		{ caFile: "relative.pem" },
+		{ caFile: "/bad\nfile" },
 		{ prefix: "./live" },
 		{ prefix: "foo//hello" },
 		{ prefix: "live/../other" },

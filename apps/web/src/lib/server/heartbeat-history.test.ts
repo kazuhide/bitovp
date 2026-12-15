@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
 	downsampleHeartbeats,
@@ -333,4 +334,122 @@ describe("pushHeartbeatPoints", () => {
 		]);
 		expect(points[1]?.droppedPacketsVideo).toBe(15);
 	});
+});
+
+describe("heartbeat video evidence", () => {
+	function observations(streams: unknown[]) {
+		const at = new Date(BASE);
+		const raw = { ingest: { streams } };
+		return [
+			projectHeartbeatRow({ at, raw, deltas: {} }),
+			...pushHeartbeatPoints([{ at, value: raw }]),
+		].map(({ bitrate, fps, incomingBitrate }) => ({
+			bitrate,
+			fps,
+			incomingBitrate,
+		}));
+	}
+	it("selects one explicit video track, then positive dimensions, and never borrows another track's missing rate", () => {
+		const video = { mediaType: "video", rate: 30, bitrate: 3000000 };
+		const legacy = { height: 720, rate: 25, incomingBitrate: 500000 };
+		const unknown = { incomingBitrate: 16000 };
+		for (const rows of [
+			[unknown, legacy, video],
+			[legacy, video, unknown],
+		]) {
+			for (const sample of observations(rows))
+				expect(sample).toEqual({ fps: 30, bitrate: 3000000 });
+		}
+		for (const rows of [
+			[unknown, legacy],
+			[legacy, unknown],
+		]) {
+			for (const sample of observations(rows))
+				expect(sample).toEqual({ fps: 25, incomingBitrate: 500000 });
+		}
+		const widthOnly = { width: 1280, fps: 24, incomingBitrate: 0 };
+		for (const sample of observations([unknown, widthOnly]))
+			expect(sample).toEqual({ fps: 24, incomingBitrate: 0 });
+	});
+	it("retains a sole plausible legacy video while ignoring audio evidence, empty tracks and invalid values", () => {
+		const audio = { incomingBitrate: 16000 };
+		const ignored = [
+			null,
+			{},
+			[],
+			{ incomingBitrate: -1 },
+			{ rate: NaN },
+			{ bitrate: Infinity },
+			{ ...audio, mediaType: "AUDIO", width: 1280 },
+			{ ...audio, mediaType: "SUBTITLE" },
+			{ ...audio, sampleRate: 48000 },
+			{ ...audio, samplingRate: 44100 },
+			{ ...audio, rate: 48000 },
+			{ ...audio, numberOfAudioChannels: 2 },
+			{ ...audio, audioChannelFormat: "stereo" },
+			{ ...audio, codec: "mp4a.40.2" },
+			{ ...audio, codec: "pcm_s16le" },
+			{ ...audio, channels: 2 },
+		];
+		for (const item of ignored)
+			for (const sample of observations([item])) expect(sample).toEqual({});
+		const video = { incomingBitrate: 500000, frameRate: 24 };
+		for (const sample of observations([...ignored, video]))
+			expect(sample).toEqual({ incomingBitrate: 500000, fps: 24 });
+		for (const sample of observations([
+			video,
+			{ incomingBitrate: 600000, width: 0 },
+		]))
+			expect(sample).toEqual({});
+		for (const sample of observations([
+			{ mediaType: "VIDEO", incomingBitrate: -1, bitrate: -2, fps: -1 },
+		]))
+			expect(sample).toEqual({});
+	});
+});
+
+it("PBT preserves both edges of every source, status and incoming-measurement run, even beyond the budget", () => {
+	const row = fc.record({
+		source: fc.constantFrom("push" as const, "poll" as const, undefined),
+		ingestStatus: fc.constantFrom("CONNECTED", "DISCONNECTED"),
+		incomingBitrate: fc.constantFrom(undefined, Number.NaN, -1, 0, 400000),
+		count: fc.integer({ min: 1, max: 10 }),
+	});
+	fc.assert(
+		fc.property(
+			fc.array(row, { minLength: 1, maxLength: 32 }),
+			fc.integer({ min: 1, max: 50 }),
+			(runs, cap) => {
+				const full: HeartbeatHistoryPoint[] = [];
+				for (const { count, ...item } of runs) {
+					for (let i = 0; i < count; i++) full.push(point(full.length, item));
+				}
+				const signature = (item: HeartbeatHistoryPoint) => {
+					const rate = item.incomingBitrate;
+					return [
+						item.source,
+						item.ingestStatus,
+						typeof rate === "number" && Number.isFinite(rate) && rate >= 0,
+					].join("/");
+				};
+				const edges = (items: HeartbeatHistoryPoint[]) => {
+					const signatures = items.map(signature);
+					return items.filter(
+						(_, i) =>
+							signatures[i] !== signatures[i - 1] ||
+							signatures[i] !== signatures[i + 1],
+					);
+				};
+				const reduced = downsampleHeartbeats(full, cap);
+				const required = edges(full);
+				expect(edges(reduced)).toEqual(required);
+				expect(reduced.length).toBeLessThanOrEqual(
+					Math.max(cap, required.length),
+				);
+				const kept = new Set(reduced);
+				expect(full.filter((item) => kept.has(item))).toEqual(reduced);
+			},
+		),
+		{ numRuns: 150, seed: 7357 },
+	);
 });

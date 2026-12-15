@@ -11,6 +11,7 @@ import type {
 	HeartbeatLogResponse,
 	HeartbeatLogRow,
 } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
+import { deliveryTerms, liveDeliveryFilter } from "@/lib/live-delivery";
 import { createDemoFeederRoutes } from "./feeder-routes";
 import {
 	DEMO_ACCOUNT_ID,
@@ -999,8 +1000,25 @@ export function createDemoTransport(
 			const id = resource[2];
 			const suffix = resource[3];
 			if (!id && get) {
+				const delivery =
+					kind === "live"
+						? liveDeliveryFilter(url.searchParams.get("delivery"))
+						: undefined;
+				const criteria = delivery && deliveryTerms(delivery);
 				let items = state.entries
 					.filter((entry) => entry.kind === kind)
+					.filter(({ plan }) => {
+						if (!criteria) return true;
+						const parsed = liveChannelPlanSchema.safeParse(plan);
+						if (!parsed.success) return false;
+						return criteria.terms[criteria.match](({ field, entry }) =>
+							parsed.data[field].some((row) =>
+								Object.entries(entry).every(
+									([key, value]) => Reflect.get(row, key) === value,
+								),
+							),
+						);
+					})
 					.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
 					.map((entry) =>
 						record(

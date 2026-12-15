@@ -38,7 +38,10 @@ function measure(operation, handler) {
 export function createRelay(config, stateDir) {
 	const { url, read } = createV1Source(config.source);
 	const put = createV1Upload(config.destination);
-	const identity = JSON.stringify([url, config.destination.upstream]);
+	const identity = JSON.stringify([
+		url,
+		config.destination.upstream.replace(/\.m3u8$/, ""),
+	]);
 	const id = createHash("sha256").update(identity).digest("hex");
 	const publisher = createHlsPublisher({
 		identity,

@@ -119,6 +119,8 @@ import {
 	PRESET_PROVIDER,
 	relayLayoutSupported,
 	relayPrefixState,
+	relayTagsSupported,
+	relayWindowSupported,
 	validRelayBucket,
 	validRelayPrefix,
 } from "./live-presets";
@@ -491,6 +493,10 @@ export function LiveWizard({
 		: preset
 			? PRESET_PROVIDER[preset]
 			: undefined;
+	const providerMatches = (provider: string) =>
+		!requiredProvider ||
+		liveOutputKindForProvider(provider) === requiredProvider;
+	const pickerProviders = BROWSABLE_STORAGE_PROVIDERS.filter(providerMatches);
 	const prefixError =
 		relay &&
 		(!validRelayPrefix(state.output.basePath) ||
@@ -507,7 +513,7 @@ export function LiveWizard({
 		!allCredentials.some(
 			(entry) =>
 				entry.id === state.output.credentialId &&
-				entry.provider === requiredProvider,
+				providerMatches(entry.provider),
 		)
 			? t("live.setup.selectProvider", {
 					provider: CREDENTIAL_PROVIDER_LABELS[requiredProvider],
@@ -518,7 +524,13 @@ export function LiveWizard({
 		bucketError ??
 		prefixError ??
 		(relay && !relayLayoutSupported(state)
-			? t("live.setup.invalidRelay")
+			? t(
+					!relayWindowSupported(state)
+						? "live.setup.relayWindow"
+						: !relayTagsSupported(state)
+							? "live.setup.relayTags"
+							: "live.setup.invalidRelay",
+				)
 			: undefined);
 	const evaluation = presetProblem
 		? { ok: false as const, zodMessage: presetProblem }
@@ -679,7 +691,7 @@ export function LiveWizard({
 	// account) / Azure / SFTP per the plan output union.
 	const outputSelectable = (provider: string) =>
 		requiredProvider
-			? provider === requiredProvider
+			? providerMatches(provider)
 			: liveOutputKindForProvider(provider) !== null;
 
 	function patchMoqOutput(
@@ -712,7 +724,7 @@ export function LiveWizard({
 		// Shared provider→kind mapping (see stream-model). A provider with no I/O
 		// kind (role-based, DRM, live-ingest) is skipped — never collapsed to S3.
 		const kind = liveOutputKindForProvider(provider);
-		if (kind === null || (requiredProvider && provider !== requiredProvider)) {
+		if (kind === null || (requiredProvider && kind !== requiredProvider)) {
 			console.warn(
 				`[live-wizard] Unsupported output provider "${provider}" is not selectable as live I/O; ignoring selection.`,
 			);
@@ -1187,21 +1199,6 @@ export function LiveWizard({
 				>
 					{step === 0 ? (
 						<>
-							{duplicateFrom === undefined &&
-							!importLoadedForEditing &&
-							!imported &&
-							!aisaRequested &&
-							!initialAisaEnabled &&
-							!showImport ? (
-								<LivePresetSelect
-									preset={preset}
-									edited={
-										state !== draftBase.current ||
-										scheduleDraft !== EMPTY_SCHEDULE_DRAFT ||
-										Boolean(importText || fileToLoad)
-									}
-								/>
-							) : null}
 							<div className="grid gap-3 @min-[36rem]/wizard:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
 								<Field label={t("ui.channelName")} htmlFor="lw-name">
 									<Input
@@ -1280,6 +1277,21 @@ export function LiveWizard({
 								</Field>
 							</div>
 							<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+								{duplicateFrom === undefined &&
+								!importLoadedForEditing &&
+								!imported &&
+								!aisaRequested &&
+								!initialAisaEnabled &&
+								!showImport ? (
+									<LivePresetSelect
+										preset={preset}
+										edited={
+											state !== draftBase.current ||
+											scheduleDraft !== EMPTY_SCHEDULE_DRAFT ||
+											Boolean(importText || fileToLoad)
+										}
+									/>
+								) : null}
 								<Field
 									label={t("wizard.cloudRegion")}
 									htmlFor="lw-region"
@@ -1453,7 +1465,7 @@ export function LiveWizard({
 										!allCredentials.some(
 											(c) =>
 												c.id === state.output.credentialId &&
-												(!requiredProvider || c.provider === requiredProvider),
+												providerMatches(c.provider),
 										) ? (
 											<option value={state.output.credentialId}>
 												{state.output.credentialId}{" "}
@@ -1461,10 +1473,7 @@ export function LiveWizard({
 											</option>
 										) : null}
 										{allCredentials
-											.filter(
-												(c) =>
-													!requiredProvider || c.provider === requiredProvider,
-											)
+											.filter((c) => providerMatches(c.provider))
 											.map((c) => (
 												<option
 													key={c.id}
@@ -1831,7 +1840,11 @@ export function LiveWizard({
 								{t("liveWizard.moqCatalog")}
 							</p>
 						) : (
-							<LiveManifestListSection state={state} onPatch={patch} />
+							<LiveManifestListSection
+								state={state}
+								onPatch={patch}
+								relay={relay}
+							/>
 						)
 					) : null}
 
@@ -2015,7 +2028,7 @@ export function LiveWizard({
 			<StoragePicker
 				open={browseOutput}
 				mode="prefix"
-				providers={relay ? ["GENERIC_S3"] : [...BROWSABLE_STORAGE_PROVIDERS]}
+				providers={pickerProviders}
 				initialCredentialId={state.output.credentialId}
 				initialBucket={state.output.bucket}
 				onClose={() => setBrowseOutput(false)}
@@ -2027,7 +2040,7 @@ export function LiveWizard({
 					)?.provider;
 					const kind = liveOutputKindForProvider(provider) ?? "S3";
 					if (relay) {
-						if (provider !== "GENERIC_S3") return;
+						if (kind !== "GENERIC_S3") return;
 						setState((prev) =>
 							relayPrefixState(
 								{

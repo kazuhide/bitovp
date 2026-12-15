@@ -36,6 +36,9 @@ const actual = [undefined, ...LIVE_PRESETS].map((preset) => {
 	const muxings = ops.filter((op) => op.kind.startsWith("CREATE_MUXING_"));
 	const manifests = ops.filter((op) => op.kind.startsWith("CREATE_MANIFEST_"));
 	const segmentMs = Number(muxings[0]?.payload.segmentLength) * 1000;
+	const window = plan.liveManifests.find(
+		(manifest) => manifest.kind === "HLS",
+	)?.timeshift;
 	const frameRate = videos[0]?.payload.rate;
 	const fixedGop = videos[0]?.payload.minGop ?? 0;
 	for (const { payload } of videos) {
@@ -79,6 +82,7 @@ const actual = [undefined, ...LIVE_PRESETS].map((preset) => {
 		segmentMs,
 		frameRate,
 		fixedGop,
+		hlsWindowMs: window === undefined ? null : window * 1000,
 	};
 });
 assert.deepStrictEqual(actual, expected);

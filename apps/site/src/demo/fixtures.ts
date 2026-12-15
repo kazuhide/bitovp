@@ -79,6 +79,17 @@ export function demoCredentials(now = Date.now()) {
 			createdAt: new Date(now - 86_400_000).toISOString(),
 			updatedAt: new Date(now).toISOString(),
 		},
+		...(["GENERIC_S3", "AKAMAI_MSL", "MOQ"] as const).map(
+			(provider, index) => ({
+				id: `de000000-0000-4000-8000-00000000040${3 + index}`,
+				label: `${provider === "GENERIC_S3" ? "S3 compatible" : provider === "MOQ" ? "MoQ" : "Akamai MSL"} (simulated)`,
+				provider,
+				config: {},
+				hasSecret: false,
+				createdAt: new Date(now - 86_400_000).toISOString(),
+				updatedAt: new Date(now).toISOString(),
+			}),
+		),
 		{
 			id: DEMO_LIVE_INGEST_ID,
 			label: "CMAF ingest (simulated)",
@@ -503,7 +514,7 @@ export function demoHeartbeatHistory(
 			droppedPacketsAudio: 0,
 			corruptPacketsVideo: 0,
 			corruptPacketsAudio: 0,
-			incomingBitrate: 5_800_000 + Math.sin(index) * 150_000,
+			incomingBitrate: (5_800_000 + Math.sin(index) * 150_000) / 8,
 			fps: 30,
 			bitrate: 5_800_000,
 		})),

@@ -54,7 +54,11 @@ const SERIES = [
 const INCOMING_KEY = "incomingBitrate";
 const INCOMING_COLOR = "#38bdf8";
 
-function isolatedSourceDot({
+// Evaluate neighbours on the plotted series. A gap in video bitrate
+// should leave packet deltas intact, while a source switch splits both.
+function isolatedMeasurementDot({
+	points,
+	index,
 	cx,
 	cy,
 	payload,
@@ -62,8 +66,9 @@ function isolatedSourceDot({
 	value,
 }: DotItemDotProps) {
 	if (
-		payload?.isolatedSource !== true ||
-		typeof value !== "number" ||
+		Number.isFinite(points[index - 1]?.y) ||
+		Number.isFinite(points[index + 1]?.y) ||
+		!Number.isFinite(value) ||
 		!Number.isFinite(cx) ||
 		!Number.isFinite(cy)
 	)
@@ -155,27 +160,23 @@ export function HeartbeatHistory({
 	// collapses to cx=0 (the left border). Alert openedAt comes from a
 	// different clock than the poll samples, so EVERY alert dot landed
 	// there. A numeric epoch axis positions any timestamp truthfully.
+	const source = history.data?.source;
 	const points = (history.data?.points ?? []).map((point) => ({
 		...point,
+		source: point.source ?? (source === "mixed" ? undefined : source),
 		atMs: Date.parse(point.at),
 		incomingMbps: incomingRateMbps(point.incomingBitrate) ?? undefined,
 	}));
-	const mixed = history.data?.source === "mixed";
+	const mixed = source === "mixed";
 	const chartPoints = mixed
 		? points.flatMap<(typeof points)[number] | { atMs: number }>(
 				(point, index) => {
 					const previous = points[index - 1];
-					const next = points[index + 1];
-					const isolatedSource =
-						point.source !== undefined &&
-						previous?.source !== point.source &&
-						next?.source !== point.source;
-					const measured = { ...point, isolatedSource };
 					// A chart-only gap has no y value or status. Source switches
 					// cannot interpolate across disjoint measurement intervals.
 					return previous && previous.source !== point.source
-						? [{ atMs: (previous.atMs + point.atMs) / 2 }, measured]
-						: [measured];
+						? [{ atMs: (previous.atMs + point.atMs) / 2 }, point]
+						: [point];
 				},
 			)
 		: points;
@@ -360,7 +361,9 @@ export function HeartbeatHistory({
 								name={t(s.labelKey)}
 								stroke={s.color}
 								strokeWidth={1.5}
-								dot={mixed ? isolatedSourceDot : false}
+								dot={
+									mixed || points.length === 1 ? isolatedMeasurementDot : false
+								}
 								isAnimationActive={false}
 							/>
 						))}
@@ -372,9 +375,9 @@ export function HeartbeatHistory({
 								name={t("heartbeatLog.incomingMbps")}
 								stroke={INCOMING_COLOR}
 								strokeWidth={1.5}
-								dot={mixed ? isolatedSourceDot : false}
+								dot={isolatedMeasurementDot}
 								isAnimationActive={false}
-								connectNulls={!mixed}
+								connectNulls={false}
 							/>
 						) : null}
 						{statusChanges.map((mark) => (

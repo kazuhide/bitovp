@@ -25,6 +25,7 @@ const mime = {
 	".js": "text/javascript; charset=utf-8",
 	".css": "text/css; charset=utf-8",
 	".png": "image/png",
+	".jpg": "image/jpeg",
 	".svg": "image/svg+xml",
 	".json": "application/json",
 };
@@ -228,6 +229,91 @@ async function tryVodTimeline(page, copy) {
 	await expect(page.locator(".demo-notice")).toHaveCount(0);
 }
 
+async function expectStill(container, file) {
+	const image = container.locator(`img[src="/bitovp/demo-stills/${file}.jpg"]`);
+	await expect(image).toBeVisible();
+	await image.evaluate((element) => element.decode());
+}
+
+async function tryFileQc(page, localeBase) {
+	// A cold deep link used to flash the landing page, then repeatedly
+	// fetch a VMAF report named "files" and show its error state.
+	await page.addInitScript(() => {
+		if (location.hash !== "#/demo/qc/files") return;
+		function checkFrame() {
+			if (document.querySelector(".site-landing")?.getClientRects().length)
+				window.flashedLanding = true;
+			if (!document.querySelector(".demo-workspace"))
+				requestAnimationFrame(checkFrame);
+		}
+		requestAnimationFrame(checkFrame);
+	});
+	await page.goto(`${localeBase}#/demo/qc/files`);
+	await page.reload();
+	const main = page.locator("main");
+	const rows = main.locator('a[href^="#/demo/qc/files/"]');
+	await expect(rows).toHaveCount(3);
+	assert.equal(await page.evaluate(() => !!window.flashedLanding), false);
+	await expect(main.getByRole("heading", { level: 1 })).toHaveText(
+		/^(File QC|ファイル QC)$/,
+	);
+	await rows.first().click();
+	await expectStill(main, "bunny-2-1080");
+	const findings = main.locator("ul[aria-label]");
+	await findings
+		.getByRole("button", { name: /Frozen picture|映像の静止/ })
+		.click();
+	await expectStill(main, "bunny-5-1080");
+	await findings.getByRole("button", { name: /Black frames|黒画面/ }).click();
+	await main
+		.getByRole("combobox", { name: /Review status|確認状況/ })
+		.selectOption("WAIVED");
+	await main
+		.getByRole("textbox", { name: /Review reason|判断の理由/ })
+		.fill("Intentional fade");
+	await main.getByRole("button", { name: /^(Save|保存)$/ }).click();
+	await expect(
+		main.getByText(/Saved · Black frames|保存済み · 黒画面/),
+	).toBeVisible();
+	await expect(
+		page.locator('.demo-notice,main [role="alert"],main video'),
+	).toHaveCount(0);
+	await main.locator('a[href="#/demo/qc/files"]').click();
+	await expect(rows).toHaveCount(3);
+	await main.locator('a[href="#/demo/qc/profiles"]').click();
+	await expect(
+		main.getByText(/^(Read-only|読み取り専用)$/).first(),
+	).toBeVisible();
+}
+
+async function tryQualityComparison(page) {
+	const vmaf = page.getByRole("tabpanel", { name: "VMAF" });
+	await expect(vmaf.locator("path[data-violin]")).toHaveCount(3);
+	await expectStill(vmaf, "bunny-3-1080");
+	await expectStill(vmaf, "bunny-3-360");
+	const slider = vmaf.getByRole("slider", {
+		name: /Selected frame|選択フレーム/,
+	});
+	await slider.press("Home");
+	await expectStill(vmaf, "bunny-1-1080");
+	await slider.press("End");
+	await vmaf
+		.getByRole("combobox", { name: /Rendition B|レンディション B/ })
+		.selectOption("720");
+	await expectStill(vmaf, "bunny-5-720");
+	const psnr = vmaf.getByRole("button", { name: /PSNR/ });
+	await psnr.click();
+	await expect(psnr).toHaveAttribute("aria-pressed", "true");
+	await page.getByRole("tab", { name: "CAMBI" }).click();
+	const cambi = page.getByRole("tabpanel", { name: "CAMBI" });
+	await expectStill(cambi, "bunny-5-360");
+	await expect(cambi.getByRole("img", { name: /CAMBI/ })).toHaveCount(3);
+	await expect(
+		page.locator('.demo-notice,main [role="alert"],main video'),
+	).toHaveCount(0);
+	await page.getByRole("tab", { name: "VMAF" }).click();
+}
+
 async function tryLibraryDemo(page, locale, copy) {
 	await page.evaluate(() => {
 		const url = new URL(window.location.href);
@@ -264,9 +350,26 @@ async function tryLibraryDemo(page, locale, copy) {
 	await languageLink(locale).click();
 	await expect(page).toHaveURL(new URL(localeUrl(locale), page.url()).href);
 	await content.click();
-	await page
-		.getByRole("combobox", { name: copy.analysisLanguage })
-		.selectOption(locale);
+	const language = page.getByRole("combobox", { name: copy.analysisLanguage });
+	await expect(language).toHaveValue(locale);
+	const main = page.locator("main");
+	await expectStill(main, "bunny-1-1080");
+	await main.locator("figure input[type=checkbox]").check();
+	await expect(main.locator("[data-subject-box]")).toBeVisible();
+	await expect(main.locator('button[data-ad-opportunity="true"]')).toHaveCount(
+		1,
+	);
+	await main.locator("button[data-ad-opportunity]").nth(1).click();
+	await expectStill(main, "bunny-3-1080");
+	await main
+		.getByRole("button", { name: /^00:00:12\.000/ })
+		.first()
+		.click();
+	await expectStill(main, "bunny-4-1080");
+	await language.selectOption(other);
+	await expectStill(main, "bunny-4-1080");
+	await language.selectOption(locale);
+	await main.locator("button[data-ad-opportunity]").first().click();
 	await expect(
 		page.getByText(copy.bunnyScene, { exact: false }).first(),
 	).toBeVisible();
@@ -460,6 +563,34 @@ async function runLocale(locale, copy) {
 			);
 		for (const width of [320, 390, 768, 1024, 1440]) {
 			await page.setViewportSize({ width, height: 960 });
+			const hero = await page
+				.locator(".landing-hero-screenshot img")
+				.boundingBox();
+			const lead = await page.locator(".landing-lead").boundingBox();
+			const note = await page.locator(".landing-intro-note").boundingBox();
+			assert(lead && hero && note);
+			assert(
+				width >= 1024
+					? hero.x >= lead.x + lead.width &&
+							hero.y < lead.y + lead.height &&
+							hero.y + hero.height > lead.y
+					: hero.y >= note.y + note.height,
+				`${locale} hero layout at ${width}px`,
+			);
+			if (width >= 768) {
+				for (const id of ["vod", "live"]) {
+					const gap = await page.locator(`#${id}`).evaluate((label, ja) => {
+						const text = document.createRange();
+						text.selectNodeContents(label);
+						const edge = (ja ? text : label).getBoundingClientRect().right;
+						return label.nextElementSibling.getBoundingClientRect().left - edge;
+					}, locale === "ja");
+					assert(
+						gap >= 12 && gap <= (locale === "ja" ? 112 : 56),
+						`${locale} ${id} gap at ${width}px: ${gap}`,
+					);
+				}
+			}
 			if (locale === "ja") {
 				await assertUnbrokenWord(
 					page.locator(".landing-intro h1"),
@@ -508,6 +639,10 @@ async function runLocale(locale, copy) {
 	}
 	await page.setViewportSize({ width: 1680, height: 1120 });
 
+	await tryFileQc(page, localeBase);
+	console.log(
+		`PASS (${locale}): File QC direct link, stills, reviews and profiles.`,
+	);
 	await visit("/");
 	await page
 		.getByText("Demo account (simulated)", { exact: true })
@@ -625,7 +760,10 @@ async function runLocale(locale, copy) {
 	await screenshot("live-settings.png");
 	await visit(`/qc/${qualityId}`);
 	await page.locator(".recharts-surface").first().waitFor();
+	await expectStill(page, "bunny-3-360");
+	await expectStill(page, "bunny-3-1080");
 	await screenshot("quality.png");
+	await tryQualityComparison(page);
 	for (const format of ["JSON", "CSV"]) {
 		const result = page.waitForEvent("download");
 		await page.getByRole("link", { name: format, exact: true }).first().click();

@@ -53,8 +53,9 @@ export const jaCopy: LandingCopy = {
 			caption: "VOD と Live の利用状況を一覧で確認できます。",
 		},
 		quality: {
-			alt: "bitovp の画質評価レポート。出力ごとの集計とフレーム単位のスコアグラフ",
-			caption: "出力ごとの集計と各フレームの画質スコアを確認できます。",
+			alt: "bitovp の画質評価レポート。静止画の比較とフレーム単位の VMAF グラフ",
+			caption:
+				"解像度ごとに静止画を見比べながら、各フレームの画質スコアとその分布を確認できます。",
 		},
 	},
 	features: {

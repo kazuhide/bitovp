@@ -18,6 +18,24 @@ export default defineConfig({
 			},
 			{ find: "next/link", replacement: local("./src/shims/link.tsx") },
 			{ find: "next/image", replacement: local("./src/shims/image.tsx") },
+			// Reuse the application screens and replace only their media surfaces
+			// in Pages, where the CSP forbids video and private media routes.
+			{
+				find: "./measured-media-comparison",
+				replacement: local("./src/shims/measured-media-comparison.tsx"),
+			},
+			{
+				find: "./review-screen",
+				replacement: local("./src/shims/review-screen.tsx"),
+			},
+			{
+				find: "../source-panel",
+				replacement: local("./src/shims/source-panel.tsx"),
+			},
+			{
+				find: "./scene-timeline",
+				replacement: local("./src/shims/scene-timeline.tsx"),
+			},
 			{
 				find: /^(?:@\/components\/|\.\/)session-menu$/,
 				replacement: local("./src/shims/session-menu.tsx"),

@@ -1,0 +1,8 @@
+Big Buck Bunny (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org
+https://peach.blender.org/about/
+Creative Commons Attribution 3.0 https://creativecommons.org/licenses/by/3.0/
+
+Source https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_720p_stereo.ogg.zip
+Stills 1–6 were extracted at 50, 82, 126, 134, 318 and 378 seconds,
+resized and encoded as JPEG. The filename suffix identifies the illustrative
+rendition in the demo. Scores and timing are simulated.

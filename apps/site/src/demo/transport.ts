@@ -13,6 +13,7 @@ import type {
 } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import { deliveryTerms, liveDeliveryFilter } from "@/lib/live-delivery";
 import { createDemoFeederRoutes } from "./feeder-routes";
+import { createDemoFileQcRoutes } from "./file-qc-routes";
 import {
 	DEMO_ACCOUNT_ID,
 	DEMO_BUCKET,
@@ -476,6 +477,7 @@ export function createDemoTransport(
 	});
 	const demoRoutes = [
 		feeders,
+		createDemoFileQcRoutes(demoRouteOptions),
 		createDemoVodInputRoutes(demoRouteOptions),
 		createDemoLibraryRoutes(demoRouteOptions),
 	];
@@ -960,7 +962,7 @@ export function createDemoTransport(
 				: error(404, "This demo template was not found.");
 		}
 		if (get && path === "/api/vmaf-jobs") {
-			const report = demoVmafReport(timestamp);
+			const { results, ...report } = demoVmafReport(timestamp);
 			const encodingId = url.searchParams.get("encodingJobId");
 			return page(
 				!deletedReports.has(report.id) &&
@@ -968,9 +970,14 @@ export function createDemoTransport(
 					? [
 							{
 								...report,
-								renditionMeans: report.results.map((result) => ({
+								renditionMeans: results.map((result) => ({
 									label: result.renditionRef.label,
 									mean: result.pooled.mean,
+								})),
+								renditionBanding: results.map(({ renditionRef, pooled }) => ({
+									label: renditionRef.label,
+									mean: pooled.banding.mean,
+									max: pooled.banding.max,
 								})),
 							},
 						]

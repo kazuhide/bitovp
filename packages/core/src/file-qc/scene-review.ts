@@ -147,6 +147,61 @@ export function intakeSceneDisposition(input: {
 	return fade ? "CINEMATIC_FADE" : "SOUNDED_BLACK";
 }
 
+/** Additional evidence for a standard intake review. The floor is the
+ * minimum L/R true peak across every 100 ms block. Missing blocks (-32768)
+ * cannot support a note. Null preserves the existing review. */
+export function standardIntakeSceneNote(input: {
+	standardIntake: boolean;
+	continuousPts: boolean;
+	interior: boolean;
+	sceneReview: string;
+	durationMs: number;
+	stereoFloorCentiDbTp: number;
+	levelSpanLu: number;
+	pairedFade: boolean;
+	visualRamp: boolean;
+	audioAccent: boolean;
+}): "LOW_LEVEL_AUDIO" | "SOUNDED_TRANSITION" | null {
+	const { durationMs, stereoFloorCentiDbTp, levelSpanLu } = input;
+	if (
+		!input.standardIntake ||
+		!input.continuousPts ||
+		!input.interior ||
+		!Number.isSafeInteger(durationMs) ||
+		durationMs < 1 ||
+		durationMs > 5000 ||
+		!Number.isSafeInteger(stereoFloorCentiDbTp) ||
+		stereoFloorCentiDbTp < -12000 ||
+		stereoFloorCentiDbTp > 2000 ||
+		!Number.isSafeInteger(levelSpanLu) ||
+		levelSpanLu < 0 ||
+		levelSpanLu > 128
+	)
+		return null;
+
+	if (input.sceneReview === "SOUNDED_BLACK")
+		return durationMs >= 500 &&
+			durationMs <= 1000 &&
+			input.pairedFade === false &&
+			input.visualRamp &&
+			input.audioAccent &&
+			stereoFloorCentiDbTp >= -3500
+			? "SOUNDED_TRANSITION"
+			: null;
+
+	if (durationMs < 2000 || levelSpanLu < 3) return null;
+	if (
+		(input.sceneReview === "PICTURE_SILENCE" &&
+			input.pairedFade === false &&
+			stereoFloorCentiDbTp >= -7500) ||
+		(input.sceneReview === "FADE_SILENCE" &&
+			input.pairedFade === true &&
+			stereoFloorCentiDbTp >= -8500)
+	)
+		return "LOW_LEVEL_AUDIO";
+	return null;
+}
+
 /** Only the original, operator-approved observation can be inherited.
  * Increased coverage never transfers even by a single millisecond. */
 export function fileQcSceneTransfer(input: {

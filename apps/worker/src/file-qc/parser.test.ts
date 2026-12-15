@@ -134,6 +134,50 @@ describe("streaming File QC observations", () => {
 		});
 	});
 
+	it("exposes transient stereo blocks only for completed single-track scene scans", () => {
+		const trace =
+			row(
+				"ebur128@a0",
+				"t:0.1 M:-20.1 S:-26.1 I:-26.1 LUFS FTPK: -1.0 -3.0 dBFS TPK: -1.0 -3.0 dBFS",
+			) +
+			row("ametadata@a0", "frame:0 pts:4800 pts_time:0.1") +
+			row("ametadata@a0", "bitovp.qc.eof=yes") +
+			row("ebur128@a0", "Summary:") +
+			"\n  Integrated loudness:\n    I: -26.1 LUFS\n    Threshold: -35.0 LUFS\n\n" +
+			"  Loudness range:\n    LRA: 1.1 LU\n    Threshold: -45.0 LUFS\n" +
+			"    LRA low: -26.0 LUFS\n    LRA high: -24.9 LUFS\n\n" +
+			"  True peak:\n    Peak: -1.0 dBFS\n\n  File QC windows: 1\n";
+		for (const [captureScene, tracks, terminal] of [
+			[true, 1, true],
+			[false, 1, true],
+			[true, 2, true],
+			[true, 1, false],
+		] as const) {
+			const parser = createFileQcParser({
+				durationMs: 100,
+				captureScene,
+				audioTracks: Array.from({ length: tracks }, (_, i) => ({
+					stream: 7 + i,
+					isDolbyE: false,
+				})),
+				videoTracks: [],
+				channelCounts: { 7: 2 },
+				loudnessStreams: [7],
+				loudnessTimeSeries: true,
+			});
+			parser.writeStderr(trace);
+			if (terminal) parser.writeProgress("out_time_us=100000\nprogress=end\n");
+			const track = parser.finish().audio[0];
+			if (terminal) expect(track?.channelReview?.windows).toBe(1);
+			if (terminal && captureScene && tracks === 1)
+				expect(track?.stereoBed).toEqual({
+					firstEndMs: 100,
+					values: new Int16Array([-300]),
+				});
+			else expect(track).not.toHaveProperty("stereoBed");
+		}
+	});
+
 	it("requires complete terminal loudness and window coverage for every measured track", () => {
 		const filterInstanceSuffix = "01".repeat(16);
 		const options = {

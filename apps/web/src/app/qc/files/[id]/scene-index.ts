@@ -8,6 +8,7 @@ import {
 	videoObservations,
 } from "./pair-review-data";
 import { intervalOf, reviewMetadata } from "./review-clock";
+import { isLowLevelAudio } from "./review-label";
 
 type Clip = { item: FileQcFindingItem; startMs: number; endMs: number };
 export type ReviewScene = Clip & { related: Clip[]; silent: boolean };
@@ -38,7 +39,7 @@ export function reviewScenes(items: FileQcFindingItem[]) {
 		const time = measured(item);
 		if (!time || time.item.streamIndex === null) continue;
 		if (item.category === "AUDIO_DEFECT" && item.ruleId === "AUDIO_SILENCE") {
-			silence.push(time);
+			if (!isLowLevelAudio(item)) silence.push(time);
 			continue;
 		}
 		if (item.category !== "VIDEO_DEFECT") continue;

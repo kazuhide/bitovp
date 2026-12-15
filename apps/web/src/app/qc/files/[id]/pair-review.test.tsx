@@ -1,10 +1,14 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { renderWithQuery } from "@/test/render";
+import { messagesFor } from "@/lib/i18n";
+import { renderLocalized, renderWithQuery } from "@/test/render";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
-import { localTrack } from "./pair-review-data";
+import { blackContext, localTrack } from "./pair-review-data";
+import { ReviewReason } from "./review-insights";
+import { findingLabel } from "./review-label";
 import { ReviewStudio } from "./review-studio";
+import { reviewScenes } from "./scene-index";
 
 const fetchReport = vi.fn();
 vi.mock("@/lib/api", async (original) => ({
@@ -103,6 +107,7 @@ it("opens the exact intake on demand even with no timed output finding", async (
 	expect(screen.getAllByText("21,312")).toHaveLength(2);
 	expect(screen.getAllByText("検査対象外")).toHaveLength(3);
 	expect(screen.getByText("1 区間")).toBeVisible();
+	expect(screen.getByText("無音・低音量区間")).toBeVisible();
 	expect(screen.getByRole("link", { name: "入力 QC を開く" })).toHaveAttribute(
 		"href",
 		`/qc/files/${inputId}`,
@@ -291,4 +296,135 @@ it("bounds playback by the video duration and maps marks only for one zero-origi
 			100,
 		),
 	).toBeNull();
+});
+
+const sound = {
+	continuousPts: true,
+	fadeIn: true,
+	fadeOut: true,
+	sound: "PRESENT",
+	overlapMs: 750,
+	stereoFloorCentiDbTp: -6520,
+	levelSpanLu: 5,
+};
+const quiet: FileQcFindingItem = {
+	id: org,
+	message: "Low-level audio",
+	expected: null,
+	ignoredByRegion: false,
+	durationSec: 3,
+	startFrame: null,
+	endFrame: null,
+	timecodeStart: null,
+	timecodeEnd: null,
+	hasEvidenceThumbnail: false,
+	reviewStatus: "OPEN",
+	reviewNote: null,
+	reviewedAt: null,
+	ruleId: "AUDIO_SILENCE",
+	category: "AUDIO_DEFECT",
+	severity: "INFO",
+	startSec: 6,
+	endSec: 9,
+	streamIndex: 1,
+	measured: { sceneReview: "LOW_LEVEL_AUDIO", sceneEvidence: sound },
+};
+const black = {
+	...quiet,
+	id: inputId,
+	message: "Black video interval",
+	durationSec: 0.75,
+	ruleId: "VIDEO_BLACK",
+	category: "VIDEO_DEFECT",
+	streamIndex: 0,
+	endSec: 6.75,
+	measured: {
+		sceneReview: "CINEMATIC_FADE",
+		sceneEvidence: { ...sound, lowLevelOverlap: true },
+	},
+} satisfies FileQcFindingItem;
+
+it.each([
+	"ja",
+	"en",
+] as const)("distinguishes low-level audio from silence in the %s review", (locale) => {
+	const ja = locale === "ja";
+	const labels = messagesFor(locale).fileQc.studio.rule;
+	const title = ja ? "低音量区間" : "Low-level audio";
+	expect(findingLabel(quiet, labels)).toBe(title);
+	const reason = (
+		item: FileQcFindingItem,
+		related: FileQcFindingItem[] = [],
+	) => (
+		<ReviewReason
+			item={item}
+			job={report(true)}
+			related={related}
+			open={vi.fn()}
+		/>
+	);
+	const view = renderLocalized(reason(black, [quiet]), locale);
+	expect(screen.getByRole("button")).toHaveTextContent(title);
+	expect(view.container).toHaveTextContent(
+		ja ? "低音量区間と重複 0.750 s" : "Low-level audio overlap 0.750 s",
+	);
+	expect(view.container).not.toHaveTextContent(/無音|silen/i);
+	view.rerender(reason(quiet));
+	expect(view.container).toHaveTextContent(
+		ja ? "左右のチャンネル" : "both channels",
+	);
+	view.rerender(
+		reason({
+			...black,
+			measured: {
+				sceneReview: "SOUNDED_TRANSITION",
+				sceneEvidence: {
+					...sound,
+					overlapMs: 0,
+					audioAccent: true,
+					stereoFloorCentiDbTp: -3050,
+				},
+			},
+		}),
+	);
+	expect(view.container).toHaveTextContent(
+		ja ? "暗転中" : "during the blackout",
+	);
+	view.rerender(
+		reason({
+			...black,
+			measured: {
+				sceneReview: "FADE_SILENCE",
+				sceneEvidence: { ...sound, sound: "SILENT" },
+			},
+		}),
+	);
+	expect(view.container).toHaveTextContent(
+		ja ? "無音と重複" : "Silent overlap",
+	);
+});
+
+it("preserves custom rules, missing evidence and genuine silence on another track", () => {
+	const labels = messagesFor("en").fileQc.studio.rule;
+	const silence = { ...quiet, streamIndex: 2, measured: null };
+	expect(findingLabel(silence, labels)).toBe("Audio silence");
+	expect(findingLabel({ ...quiet, severity: "WARN" }, labels)).toBe(
+		"Audio silence",
+	);
+	expect(findingLabel({ ...quiet, category: "ARTIFACT_SPEC" }, labels)).toBe(
+		"AUDIO_SILENCE",
+	);
+	expect(findingLabel({ ...quiet, ruleId: "LOW_LEVEL_AUDIO" }, labels)).toBe(
+		"LOW_LEVEL_AUDIO",
+	);
+	expect(
+		findingLabel(
+			{ ...quiet, measured: { sceneReview: "PICTURE_SILENCE" } },
+			labels,
+		),
+	).toBe("Audio silence");
+	expect(blackContext(black, [quiet], 20000)).toEqual(["middle"]);
+	expect(blackContext(black, [quiet, silence], 20000)).toContain("quiet");
+	expect(reviewScenes([black, quiet])[0]?.silent).toBe(false);
+	expect(reviewScenes([black, quiet, silence])[0]?.silent).toBe(true);
 });

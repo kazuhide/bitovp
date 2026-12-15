@@ -3226,6 +3226,7 @@ export const ja = {
 	},
 	fileQc: {
 		pairReview: {
+			quietIntervals: "無音・低音量区間",
 			open: "入力と出力を比較",
 			hide: "比較を閉じる",
 			title: "入力と出力の検査結果",
@@ -3539,6 +3540,7 @@ export const ja = {
 				VIDEO_VARIABLE_FRAME_RATE: "可変フレームレート",
 				MEDIA_DECODE_ERROR: "デコードエラー",
 				MEDIA_SIGNAL_SCAN_INCOMPLETE: "全編の検査が完了していません",
+				LOW_LEVEL_AUDIO: "低音量区間",
 				AUDIO_SILENCE: "無音区間",
 				AUDIO_CLIPPING: "音声クリッピング",
 				AUDIO_CHANNEL_SILENT: "無音チャンネル",

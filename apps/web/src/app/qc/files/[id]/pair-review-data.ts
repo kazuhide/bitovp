@@ -5,6 +5,7 @@ import {
 } from "@bitovp/core";
 import { z } from "zod";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
+import { isLowLevelAudio } from "./review-label";
 
 // Never infer the relationship from matching object names or frame counts.
 const provenance = z.object({
@@ -380,6 +381,7 @@ export function blackContext(
 				timed(row) &&
 				row.category === "AUDIO_DEFECT" &&
 				row.ruleId === "AUDIO_SILENCE" &&
+				!isLowLevelAudio(row) &&
 				row.startSec < item.endSec &&
 				row.endSec > item.startSec,
 		)

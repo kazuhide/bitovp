@@ -3264,6 +3264,7 @@ export const en = {
 	},
 	fileQc: {
 		pairReview: {
+			quietIntervals: "Silence or low-level audio",
 			open: "Compare input and output",
 			hide: "Close results comparison",
 			title: "Input and output QC results",
@@ -3580,6 +3581,7 @@ export const en = {
 				VIDEO_VARIABLE_FRAME_RATE: "Variable frame rate",
 				MEDIA_DECODE_ERROR: "Decode error",
 				MEDIA_SIGNAL_SCAN_INCOMPLETE: "Incomplete scan",
+				LOW_LEVEL_AUDIO: "Low-level audio",
 				AUDIO_SILENCE: "Audio silence",
 				AUDIO_CLIPPING: "Audio clipping",
 				AUDIO_CHANNEL_SILENT: "Silent channel",

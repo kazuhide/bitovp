@@ -125,9 +125,9 @@ export const enCopy: LandingCopy = {
 				"The dashboard uses illustrative sample usage. These figures are not measurements of this project or estimates of your costs.",
 		},
 		quality: {
-			alt: "bitovp quality report with rendition summaries and frame score graphs",
+			alt: "bitovp quality report comparing two stills alongside a frame-by-frame VMAF graph",
 			caption:
-				"An illustrative quality report with sample scores. It demonstrates report navigation, not measured encoding performance.",
+				"Compare stills at different resolutions and explore illustrative frame scores and their distribution.",
 		},
 	},
 	features: {

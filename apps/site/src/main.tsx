@@ -12,6 +12,7 @@ const locale = localeFromPath(window.location.pathname);
 function Site() {
 	const [demo, setDemo] = useState(isDemo);
 	useEffect(() => {
+		delete document.documentElement.dataset.demoEntry;
 		const changed = () => setDemo(isDemo());
 		window.addEventListener("hashchange", changed);
 		return () => window.removeEventListener("hashchange", changed);
@@ -19,7 +20,7 @@ function Site() {
 	return demo ? (
 		<Suspense
 			fallback={
-				<p role="status">
+				<p role="status" className="site-demo-loading">
 					{locale === "ja"
 						? "デモを読み込んでいます…"
 						: "Loading the interactive demo…"}

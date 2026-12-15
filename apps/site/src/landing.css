@@ -2,6 +2,19 @@
 	margin: 0;
 }
 
+html[data-demo-entry],
+.site-body:has(.site-demo-loading) {
+	background: #09090b;
+	color: #e4e4e7;
+}
+
+.site-demo-loading {
+	padding: 1rem;
+	font:
+		0.875rem / 1.5 system-ui,
+		sans-serif;
+}
+
 .site-landing {
 	--landing-paper: #f6f7fa;
 	--landing-surface: #fff;
@@ -17,6 +30,10 @@
 	line-height: 1.7;
 	min-height: 100vh;
 	overflow-wrap: break-word;
+}
+
+html[data-demo-entry] .site-landing {
+	display: none;
 }
 
 .site-landing *,
@@ -169,8 +186,12 @@
 	text-decoration: underline;
 }
 
-.site-landing .landing-intro {
-	padding-block: 3rem 2rem;
+.site-landing .landing-hero {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+	align-items: center;
+	gap: clamp(2rem, 3.5vw, 3rem);
+	padding-top: 3rem;
 }
 
 .site-landing h1 {
@@ -228,8 +249,9 @@
 
 .site-landing .landing-tour-heading {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
-	gap: 4rem;
+	grid-template-columns: clamp(14rem, 21vw, 18rem) minmax(0, 47rem);
+	justify-content: center;
+	gap: clamp(1.5rem, 2.5vw, 2rem);
 }
 
 .site-landing h2 {
@@ -250,7 +272,6 @@
 }
 
 .site-landing .landing-tour-copy {
-	max-width: 47rem;
 	color: var(--landing-secondary);
 }
 
@@ -421,8 +442,8 @@
 		width: calc(100% - 4rem);
 	}
 
-	.site-landing .landing-tour-heading {
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+	.site-landing .landing-hero {
+		grid-template-columns: minmax(0, 1fr);
 		gap: 2rem;
 	}
 
@@ -450,8 +471,9 @@
 		padding-block: 0.5rem;
 	}
 
-	.site-landing .landing-intro {
-		padding-block: 2.25rem 1.75rem;
+	.site-landing .landing-hero {
+		padding-top: 2.25rem;
+		gap: 1.75rem;
 	}
 
 	.site-landing .landing-lead {
@@ -523,6 +545,12 @@
 	line-height: 1.5;
 }
 
+@media (min-width: 48rem) {
+	.site-landing:lang(ja) .landing-tour-heading {
+		grid-template-columns: clamp(11rem, 16vw, 14rem) minmax(0, 54rem);
+	}
+}
+
 /* Keep the encoder name intact, even when balancing a two-line title. */
 .site-landing:lang(ja) .landing-intro h1 {
 	word-break: keep-all;
@@ -580,8 +608,9 @@
 		font-size: inherit;
 	}
 
-	.site-landing:lang(ja) .landing-intro {
-		padding-block: 1.75rem 1.5rem;
+	.site-landing:lang(ja) .landing-hero {
+		padding-top: 1.75rem;
+		gap: 1.5rem;
 	}
 
 	.site-landing:lang(ja) .landing-intro h1 {

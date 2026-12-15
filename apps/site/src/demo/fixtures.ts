@@ -1,8 +1,11 @@
 import {
+	assessBandingFrames,
 	buildUsageSeries,
 	compileLiveRunStepLog,
 	compilePlan,
+	computeBandingPooled,
 	computePooled,
+	computePsnrPooled,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
 	type UsageDayRow,
@@ -13,6 +16,7 @@ import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
+import type { VmafJobDetail, VmafResultDetail } from "@/app/qc/vmaf-shared";
 
 export const DEMO_VOD_JOB_ID = "00000000-0000-4000-8000-000000000101";
 export const DEMO_LIVE_CHANNEL_ID = "00000000-0000-4000-8000-000000000201";
@@ -598,53 +602,133 @@ export function demoUsage(from: string, to: string, now = Date.now()) {
 	});
 }
 
+export const DEMO_QUALITY_RENDITIONS = [
+	{ id: "demo-quality-0", height: 1080, bitrate: 4_500_000, base: 96 },
+	{ id: "demo-quality-1", height: 720, bitrate: 2_400_000, base: 91 },
+	{ id: "demo-quality-2", height: 360, bitrate: 800_000, base: 78 },
+] as const;
+
 /** Illustrative scores for exploring the report UI, not measured results. */
 export function demoVmafReport(now = Date.now()) {
-	const results = [
-		{ height: 1080, bitrate: 4_500_000, base: 96 },
-		{ height: 720, bitrate: 2_400_000, base: 91 },
-		{ height: 360, bitrate: 800_000, base: 78 },
-	].map(({ height, bitrate, base }, index) => {
-		const frames = Array.from({ length: 240 }, (_, frameNum) => ({
-			frameNum,
-			vmaf:
-				base +
-				Math.sin(frameNum / 17) * 1.3 -
-				(frameNum > 125 && frameNum < 150 ? 3 : 0),
-		}));
-		const pooled = computePooled(frames);
-		return {
-			id: `demo-quality-${index}`,
-			renditionRef: { label: `${height}p`, height, bitrate },
-			pooled,
-			frames: frames.map((frame) => ({
-				...frame,
-				...(frame.frameNum === pooled.worstFrame.frameNum
-					? { worst: true }
-					: {}),
-			})),
-			frameCount: frames.length,
-			preview: { unavailableReason: "MISSING_PROVENANCE" },
-		};
-	});
+	const model = "vmaf_v0.6.1";
+	const fps = 24;
+	const frameCount = 10 * fps;
+	const thresholds = { warningThreshold: 5, failureThreshold: 10 };
+	const preview = { unavailableReason: "MISSING_PROVENANCE" } as const;
+	const results = DEMO_QUALITY_RENDITIONS.map(
+		({ id, height, bitrate, base }, index) => {
+			// The same high-motion passage has a larger impact on lower bitrates.
+			const frames = Array.from({ length: frameCount }, (_, frameNum) => {
+				const motion = Math.max(0, 1 - Math.abs(frameNum - 138) / 25);
+				const loss = (index + 1) * (9 * motion + 2 * Math.sin(frameNum / 15));
+				return {
+					frameNum,
+					vmaf: base - loss + Math.sin(frameNum / 3),
+					psnr: 42 - index * 5 - loss / 4 + Math.cos(frameNum / 9),
+				};
+			});
+			const pooled = computePooled(frames);
+			// Mirror the API histogram using all frames, without the Node stream reader.
+			const { min, max, mean } = pooled;
+			const binWidth = (max - min) / 64;
+			const bins = Array.from({ length: 64 }, (_, i) => ({
+				score: min + (i + 0.5) * binWidth,
+				count: 0,
+			}));
+			for (const { vmaf } of frames) {
+				const bin =
+					bins[Math.min(bins.length - 1, Math.floor((vmaf - min) / binWidth))];
+				if (!bin) throw new Error("Invalid illustrative VMAF score");
+				bin.count++;
+			}
+
+			// CAMBI follows output presentation time, independent of VMAF scores.
+			const bands = Array.from({ length: frameCount }, (_, frameNum) => {
+				const timestampSeconds = frameNum / fps;
+				const fade = Math.max(0, 1 - Math.abs(timestampSeconds - 7) / 1.5);
+				return {
+					frameNum,
+					timestampSeconds,
+					// Use the next timestamp as an exact, exclusive interval end.
+					durationSeconds: (frameNum + 1) / fps - timestampSeconds,
+					cambi:
+						(index + 1) * (1 + 3 * fade + 0.4 * Math.sin(timestampSeconds * 4)),
+				};
+			});
+			const banding = computeBandingPooled(bands);
+			return {
+				id,
+				renditionRef: { label: `${height}p`, height, bitrate },
+				localExecution: {
+					version: 1,
+					requestedDecode: "cpu",
+					decode: {
+						reference: { backend: "cpu" },
+						distorted: { backend: "cpu" },
+					},
+					scoring: { backend: "cpu", implementation: "libvmaf", model },
+					attempts: 1,
+				},
+				pooled: {
+					...pooled,
+					psnr: computePsnrPooled(frames.map((frame) => frame.psnr)),
+					banding,
+				},
+				frames: frames.map((frame) => ({
+					...frame,
+					...(frame.frameNum === pooled.worstFrame.frameNum
+						? { worst: true as const }
+						: {}),
+				})),
+				frameCount,
+				distribution: { frameCount, min, max, mean, binWidth, bins },
+				preview,
+				bandingPreview: preview,
+				bandingExecution: {
+					version: 1,
+					metric: "CAMBI_NR",
+					backend: "cpu",
+					implementation: "libvmaf",
+					decisionSource: "CPU_REFERENCE",
+					coverage: {
+						complete: true,
+						frameCount,
+						durationSeconds: banding.durationSeconds,
+					},
+				},
+				bandingFrames: bands.map((frame) =>
+					frame.cambi === banding.max
+						? { ...frame, worst: true as const }
+						: frame,
+				),
+				bandingFrameCount: bands.length,
+				bandingAssessment: {
+					...thresholds,
+					...assessBandingFrames(bands, thresholds),
+				},
+			} satisfies VmafResultDetail;
+		},
+	);
 	return {
 		id: DEMO_VMAF_JOB_ID,
 		encodingJobId: DEMO_VOD_JOB_ID,
 		encodingName: "Illustrative quality report · Big Buck Bunny",
 		mode: "VOD",
-		model: "vmaf_v0.6.1",
+		model,
+		banding: true,
+		execution: { backend: "LOCAL", localMode: "CPU" },
 		scoringVersion: VMAF_SCORING_VERSION,
 		subsample: null,
 		status: "FINISHED",
 		error: null,
-		totalUnits: 3,
-		doneUnits: 3,
+		totalUnits: results.length,
+		doneUnits: results.length,
 		cores: 4,
 		threads: 2,
 		concurrency: 2,
 		createdAt: new Date(now - 12 * 60_000).toISOString(),
 		updatedAt: new Date(now - 11 * 60_000).toISOString(),
-		reference: { width: 1920, height: 1080, fps: 24 },
+		reference: { width: 1920, height: 1080, fps },
 		results,
-	};
+	} satisfies VmafJobDetail;
 }

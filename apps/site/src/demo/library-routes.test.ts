@@ -1,4 +1,8 @@
 import { type ContentDetail, sceneAnalysisDocumentSchema } from "@bitovp/core";
+import {
+	collectAisaMarkers,
+	suggestAisaFrames,
+} from "@bitovp/core/aisa-insights";
 import { describe, expect, it } from "vitest";
 import type { LibraryCatalog } from "@/lib/library-catalog";
 import type {
@@ -68,6 +72,41 @@ describe("demo content library", () => {
 			expect.objectContaining({ id: scene?.sceneId, startInSeconds: 8 }),
 		);
 		expect(content.source.snapshot.playbackLinks).toEqual([]);
+	});
+
+	it("supplies bilingual scene scores, timed shots and framing candidates for each sample", async () => {
+		const { call } = setup();
+		const catalog: LibraryCatalog = await (await call("/api/library")).json();
+		for (const { id } of catalog.items) {
+			const content: ContentDetail = await (
+				await call(`/api/library/${id}`)
+			).json();
+			const { analyses } = content.source;
+			expect(analyses.map(({ locale }) => locale)).toEqual(["en", "ja"]);
+			for (const { document } of analyses) {
+				expect(document.providerVersion).toBe("simulated");
+				const { scenes } = document;
+				expect(scenes.map((scene) => scene.startInSeconds)).toEqual([0, 8, 16]);
+				expect(collectAisaMarkers(document).adBreaks).toHaveLength(1);
+				expect(document.credits?.persons.length ?? 0).toBeGreaterThan(0);
+				expect(suggestAisaFrames(document)).toHaveLength(scenes.length);
+				for (const scene of scenes) {
+					expect(scene.adOpportunityInformation?.score).toBeTypeOf("number");
+					expect(scene.adOpportunityInformation?.reason).toBeTruthy();
+					expect(scene.content?.dynamics?.tension).toMatch(
+						/^(LOW|MODERATE|HIGH|EXTREME)$/,
+					);
+					expect(scene.content?.dynamics?.pacing).toBeTruthy();
+					const start = scene.startInSeconds;
+					expect(
+						scene.shots.map((shot) => [shot.startInSeconds, shot.endInSeconds]),
+					).toEqual([
+						[start, start + 4],
+						[start + 4, scene.endInSeconds],
+					]);
+				}
+			}
+		}
 	});
 
 	it("ranks scene coverage and applies ordering before the page offset", async () => {

@@ -6,6 +6,8 @@ import {
 	type ReactNode,
 	Suspense,
 	useEffect,
+	useLayoutEffect,
+	useMemo,
 	useState,
 } from "react";
 import { parseLivePreset } from "@/app/live/new/live-presets";
@@ -31,6 +33,7 @@ import {
 import { DEMO_TEXT } from "./text";
 import {
 	DEMO_LIMITATION_EVENT,
+	DEMO_VMAF_JOB_ID,
 	installDemoTransport,
 	resetDemoData,
 } from "./transport";
@@ -87,6 +90,21 @@ const QualityLab = lazy(() =>
 		default: m.VmafLabClient,
 	})),
 );
+const FileQc = lazy(() =>
+	import("@/app/qc/files/file-qc-client").then((m) => ({
+		default: m.FileQcClient,
+	})),
+);
+const FileQcDetail = lazy(() =>
+	import("@/app/qc/files/[id]/file-qc-detail-client").then((m) => ({
+		default: m.FileQcDetailClient,
+	})),
+);
+const FileQcProfiles = lazy(() =>
+	import("@/app/qc/profiles/file-qc-profiles-client").then((m) => ({
+		default: m.FileQcProfilesClient,
+	})),
+);
 
 function preference(name: string) {
 	return document.cookie
@@ -126,6 +144,9 @@ function DemoScope() {
 				</li>
 				<li>
 					<a href="#/demo/library">{text.libraryLink}</a>
+				</li>
+				<li>
+					<a href="#/demo/qc/files">{text.fileQcLink}</a>
 				</li>
 				<li>
 					<a href="#/demo/qc">{text.qualityLink}</a>
@@ -209,9 +230,13 @@ function Screen({ route }: { route: string }) {
 	}
 	const channel = /^\/live\/([^/]+)$/.exec(path);
 	if (channel?.[1]) return <Channel id={channel[1]} />;
-	const quality = /^\/qc\/([^/]+)$/.exec(path);
-	if (quality?.[1]) return <QualityReport id={quality[1]} />;
 	if (path === "/qc") return <QualityLab />;
+	if (path === "/qc/files") return <FileQc />;
+	if (path === "/qc/profiles") return <FileQcProfiles />;
+	const file = /^\/qc\/files\/([^/]+)$/.exec(path);
+	if (file?.[1]) return <FileQcDetail id={file[1]} />;
+	if (path === `/qc/${DEMO_VMAF_JOB_ID}`)
+		return <QualityReport id={DEMO_VMAF_JOB_ID} />;
 	if (path === "/library" || path.startsWith("/library/"))
 		return <Library url={url} />;
 	return <DemoScope />;
@@ -247,9 +272,16 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 	const { route, revision } = useDemoNavigation();
 	const [theme] = useState(() => resolveTheme(preference(THEME_COOKIE)));
 	const text = DEMO_TEXT[locale];
+	const messages = useMemo(() => {
+		const app = messagesFor(locale);
+		return {
+			...app,
+			qc: { ...app.qc, comparisonUnknown: text.sampleConditions },
+		};
+	}, [locale, text]);
 	const [notice, setNotice] = useState("");
 	installDemoTransport();
-	useEffect(() => {
+	useLayoutEffect(() => {
 		// The URL selects the static document and its GUI language, including on refresh.
 		try {
 			persistLocale(locale);
@@ -323,7 +355,7 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 		return () => document.removeEventListener("click", download);
 	}, [locale]);
 	return (
-		<LocaleProvider locale={locale} messages={messagesFor(locale)}>
+		<LocaleProvider locale={locale} messages={messages}>
 			<FeatureFlagsProvider flags={{ ...DEFAULT_FEATURE_FLAGS, qcVmaf: true }}>
 				<ThemeProvider initialTheme={theme}>
 					<Providers>

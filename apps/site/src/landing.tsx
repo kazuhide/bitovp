@@ -124,23 +124,30 @@ export function LandingPage({ locale = "en" }: { locale?: SiteLocale }) {
 			</a>
 			<SiteHeader locale={locale} />
 			<main id="landing-main" tabIndex={-1} className="landing-container">
-				<div className="landing-intro">
-					<h1>{copy.hero.title}</h1>
-					<p className="landing-lead">{copy.hero.intro}</p>
-					<div className="landing-actions">
-						<a
-							className="landing-button"
-							href={guidePath(locale, "getting-started")}
-						>
-							{copy.hero.install}
-						</a>
-						<a className="landing-text-link" href="#/demo">
-							{copy.hero.demo}
-						</a>
+				<div className="landing-hero">
+					<div className="landing-intro">
+						<h1>{copy.hero.title}</h1>
+						<p className="landing-lead">{copy.hero.intro}</p>
+						<div className="landing-actions">
+							<a
+								className="landing-button"
+								href={guidePath(locale, "getting-started")}
+							>
+								{copy.hero.install}
+							</a>
+							<a className="landing-text-link" href="#/demo">
+								{copy.hero.demo}
+							</a>
+						</div>
+						<p className="landing-intro-note">{copy.hero.note}</p>
 					</div>
-					<p className="landing-intro-note">{copy.hero.note}</p>
+					<Screenshot
+						file="vod-settings"
+						locale={locale}
+						copy={copy}
+						priority
+					/>
 				</div>
-				<Screenshot file="vod-settings" locale={locale} copy={copy} priority />
 				<nav
 					aria-label={copy.navigation.tourLabel}
 					className="landing-tour-nav"

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import { renderWithQuery } from "@/test/render";
 import { ErrorDefinitionsClient } from "./error-definitions-client";
+import ErrorDefinitionsPage from "./page";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({
@@ -53,6 +54,38 @@ beforeEach(() => {
 });
 
 describe("ErrorDefinitionsClient", () => {
+	it("opens the exact linked code and clears it when the account changes", async () => {
+		const items = [
+			{
+				code: -1,
+				category: "UNDEFINED",
+				message: "Retry unknown",
+				description: "Retry unknown",
+				retryHint: "UNDEFINED",
+			},
+			{ code: 1000, message: "See section 2-1" },
+		];
+		apiFetch.mockImplementation(async (url: string) =>
+			url === "/api/bitmovin-accounts"
+				? accounts
+				: { items, totalCount: items.length },
+		);
+		renderWithQuery(
+			await ErrorDefinitionsPage({
+				searchParams: Promise.resolve({ bitmovinAccountId: B, code: "-1" }),
+			}),
+		);
+		expect(await screen.findByRole("heading", { name: "-1" })).toBeVisible();
+		expect(screen.getByRole("searchbox")).toHaveValue("-1");
+		expect(screen.getAllByText("Retry unknown")).toHaveLength(1);
+		expect(screen.getByText("No recommendation")).toBeVisible();
+		expect(screen.queryByText("See section 2-1")).not.toBeInTheDocument();
+		expect(apiFetch).toHaveBeenCalledWith(endpoint(B), expect.anything());
+		fireEvent.change(screen.getByRole("combobox"), { target: { value: A } });
+		expect(screen.getByRole("searchbox")).toHaveValue("");
+		expect(await screen.findByText("See section 2-1")).toBeVisible();
+	});
+
 	it("loads an account-scoped catalogue and preserves definition placeholders", async () => {
 		renderWithQuery(<ErrorDefinitionsClient />);
 		expect(await screen.findByText("Input {1} missing")).toBeInTheDocument();

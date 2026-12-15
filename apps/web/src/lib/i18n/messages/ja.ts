@@ -2870,6 +2870,13 @@ export const ja = {
 		openCredentialSettings: "認証情報を開く",
 	},
 	jobDetail: {
+		uploadFailed: "「{file}」のアップロードに失敗しました",
+		outputFailed: "出力ファイルのアップロードに失敗しました",
+		checkS3Output:
+			"S3 互換ストレージの出力先パスと書き込み権限を確認してください。",
+		checkOutput: "出力先のパスと書き込み権限を確認してください。",
+		encodingFailed: "エンコードに失敗しました",
+		jobFailed: "ジョブの処理に失敗しました",
 		standaloneAnalysisComplete: "解析完了",
 		standaloneAnalysisPaused: "提供停止中",
 		standaloneAnalysisJson: "解析 JSON",
@@ -5455,7 +5462,8 @@ export const ja = {
 	errorDefinitions: {
 		caption: "コード・説明・再試行の目安",
 		help: "Bitmovinの一般的なエラー定義です。ジョブの失敗履歴ではありません。\n再試行の目安は参考情報です。原因を確認してから再実行してください。",
-		lookup: "エラーコードを調べる",
+		lookup: "エラーコード一覧を見る",
+		lookupCode: "エラーコード {code} を調べる",
 		account: "Bitmovin アカウント",
 		chooseAccount: "アカウントを選択",
 		accountUnavailable:

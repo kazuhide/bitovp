@@ -28,6 +28,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Error Definitions through the installed SDK transport", () => {
+	it("keeps the undefined retry entry alongside ordinary definitions", async () => {
+		const items = [
+			{ code: -1, category: "UNDEFINED", retryHint: "UNDEFINED" },
+			{ code: 10000, category: "DECODING_ERROR", retryHint: "NO_RETRY" },
+		];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => providerResponse({ totalCount: 2, offset: 0, items })),
+		);
+		const response = await GET(req());
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ totalCount: 2, items });
+	});
+
 	it("uses GET, pagination and the selected tenant headers with the real SDK", async () => {
 		const transport = vi.fn(async () =>
 			providerResponse({

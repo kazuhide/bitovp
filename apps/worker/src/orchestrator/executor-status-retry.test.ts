@@ -5,7 +5,11 @@ import { runInOrganization } from "../tenant/scope";
 import { tenantVodEncodingWake } from "../tenant/wake";
 import { type ExecutorContext, executeStep } from "./executor";
 import { fakeSdk } from "./fake-sdk";
-import { BitmovinCallError, type SdkOps } from "./sdk-ops";
+import {
+	BitmovinCallError,
+	createBitmovinSdkOps,
+	type SdkOps,
+} from "./sdk-ops";
 import { createVodStatusWait } from "./vod-status-wait";
 
 const op: CompiledOperation = {
@@ -30,6 +34,153 @@ const transient = () =>
 		shortMessage: "Bad Gateway",
 	});
 afterEach(() => vi.restoreAllMocks());
+describe("VOD terminal status diagnostics", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	function sdkStatus(result: object, withholdProviderDetails?: true) {
+		vi.stubGlobal("fetch", async () => Response.json({ data: { result } }));
+		return context(
+			createBitmovinSdkOps(
+				{ apiKey: "fixture-only", withholdProviderDetails },
+				async () => {},
+			).getEncodingStatus,
+		);
+	}
+
+	it("retains the provider code and specific failure before the job error is truncated", async () => {
+		const cause = "Error transferring output.mp4 to your storage";
+		const messages = [
+			{ type: "INFO", text: "Encoding in progress. ".repeat(30) },
+			{ type: "ERROR", text: "Encoding has failed." },
+			{ type: "INFO", text: "Progressive MP4 muxing finished" },
+			{ type: "ERROR", text: `Progressive MP4 muxing failed. ${cause}` },
+			{ type: "ERROR", text: cause },
+			{ type: "ERROR", text: "Audio output unavailable" },
+			{ type: "ERROR", text: "Audio output unavailable" },
+		];
+		const ctx = sdkStatus({ status: "ERROR", error: { code: -1 }, messages });
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: `await:encoding ended ERROR: Bitmovin error code -1; Progressive MP4 muxing failed. ${cause}; Audio output unavailable`,
+		});
+		// Other consumers, including Live, still receive their full message list.
+		expect((await ctx.sdk.getEncodingStatus("enc")).messages).toEqual(
+			messages.map(({ text }) => text),
+		);
+	});
+
+	it("omits progress when the provider gives no failure message or code", async () => {
+		const ctx = sdkStatus({
+			status: "ERROR",
+			messages: [{ type: "INFO", text: "Download finished" }],
+		});
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: "await:encoding ended ERROR",
+		});
+	});
+
+	it("preserves a task-level reason when messages only report progress or generic failure", async () => {
+		const ctx = sdkStatus({
+			status: "ERROR",
+			error: { code: 10000, text: "Unable to decode input video stream." },
+			messages: [
+				{ type: "INFO", text: "Downloading…" },
+				{ type: "ERROR", text: "Encoding has failed." },
+			],
+		});
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message:
+				"await:encoding ended ERROR: Bitmovin error code 10000; Unable to decode input video stream.",
+		});
+	});
+
+	it.each([
+		true,
+		undefined,
+	] as const)("protects task-level error text with the same policy as messages (%s)", async (withhold) => {
+		const ctx = sdkStatus(
+			{
+				status: "ERROR",
+				error: {
+					code: 2104,
+					text: withhold
+						? "Internal media name"
+						: "Read https://fixture.invalid/video?token=private",
+				},
+			},
+			withhold,
+		);
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: `await:encoding ended ERROR: Bitmovin error code 2104${withhold ? "" : "; [withheld]"}`,
+		});
+	});
+
+	it("keeps an untyped cause when the only typed error is generic", async () => {
+		const ctx = sdkStatus({
+			status: "TRANSFER_ERROR",
+			error: { code: 1.5 },
+			messages: [
+				{ type: "INFO", text: "Uploading…" },
+				{ type: "ERROR", text: "Encoding has failed." },
+				{ text: "Destination unavailable" },
+			],
+		});
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: "await:encoding ended TRANSFER_ERROR: Destination unavailable",
+		});
+	});
+
+	it.each([
+		"task",
+		"message",
+	])("prefers an available reason to a withheld %s diagnostic", async (source) => {
+		const sensitive = "Read https://fixture.invalid/video?token=private";
+		const cause = "Error transferring folder/output.mp4 to your storage";
+		const ctx = sdkStatus({
+			status: "ERROR",
+			error: {
+				code: -1,
+				text:
+					source === "task"
+						? sensitive
+						: "Unable to determine if the error is retryable.",
+			},
+			messages: [
+				{
+					type: "ERROR",
+					text: source === "message" ? sensitive : "Encoding has failed.",
+				},
+				{ text: cause },
+			],
+		});
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: `await:encoding ended ERROR: Bitmovin error code -1; ${cause}`,
+		});
+	});
+
+	it.each([
+		true,
+		undefined,
+	] as const)("respects provider withholding (%s) and storage redaction", async (protectedJob) => {
+		const ctx = sdkStatus(
+			{
+				status: "ERROR",
+				error: { code: 2104 },
+				messages: [
+					{ type: "INFO", text: "Input downloaded" },
+					{
+						type: "ERROR",
+						text: "Read https://fixture.invalid/asset?sig=private",
+					},
+				],
+			},
+			protectedJob,
+		);
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: `await:encoding ended ERROR: Bitmovin error code 2104${protectedJob ? "" : "; [withheld]"}`,
+		});
+	});
+});
+
 describe("VOD status read recovery", () => {
 	it.each([429, 502, 503, 504])("recovers HTTP%s", async (code) => {
 		const get = vi

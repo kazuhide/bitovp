@@ -852,9 +852,22 @@ export function createLiveToVodAction(
 				let stage: "lookup" | "create" | "start" | "status" | "delete" =
 					"lookup";
 				try {
-					const existingId = familyManifestId(entry);
-					if (outputError && existingId === undefined)
-						throw new RetiredLiveToVodOutputError(outputError);
+					let existingId = familyManifestId(entry);
+					if (outputError && existingId === undefined) {
+						// A pre-upgrade CREATE may have committed without saving its ID.
+						// Only reconcile the retained intent. Never mint a new one here.
+						const identity = familyProviderIdentity(entry);
+						if (!identity || !("createIntent" in entry && entry.createIntent))
+							throw new RetiredLiveToVodOutputError(outputError);
+						existingId = await createFor(identity, false);
+						entry = {
+							type: family,
+							status: "CREATED",
+							providerIdentity: identity,
+							manifestId: existingId,
+						};
+						await save(replaceFamily(index, entry));
+					}
 					if (existingId !== undefined) {
 						const identity = familyProviderIdentity(entry);
 						if (!identity) {

@@ -8287,12 +8287,18 @@ describe("live-to-VOD", () => {
 	});
 
 	it.each([
-		true,
-		false,
-	])("reconciles a lost installed-SDK create without another POST (provider accepted: %s)", async (accepted) => {
+		{ accepted: true, retired: false },
+		{ accepted: false, retired: false },
+		{ accepted: true, retired: true },
+		{ accepted: false, retired: true },
+	])("reconciles a lost installed-SDK create without another POST (accepted $accepted, retired $retired)", async ({
+		accepted,
+		retired,
+	}) => {
 		const t = stoppedChannel();
 		let resource: Record<string, unknown> | undefined,
 			creates = 0,
+			starts = 0,
 			lookupUnavailable = false;
 		t.deps.makeSdk = (options) => createBitmovinSdkOps(options, async () => {});
 		const response = (result: unknown, status = 200) =>
@@ -8321,7 +8327,10 @@ describe("live-to-VOD", () => {
 					lookupUnavailable = true;
 					return response({}, 500);
 				}
-				if (method === "POST" && path.endsWith("/start")) return response({});
+				if (method === "POST" && path.endsWith("/start")) {
+					starts++;
+					return response({});
+				}
 				if (method === "GET" && path.endsWith("/status"))
 					return response({ status: "FINISHED" });
 				throw new Error(
@@ -8343,6 +8352,13 @@ describe("live-to-VOD", () => {
 				createIntent: { status: "LOOKUP_UNKNOWN" },
 			});
 			lookupUnavailable = false;
+			if (retired) {
+				const origin = (t.row.stepLog as StepLogEntry[]).find(
+					(e) => e.step === "output:origin",
+				);
+				if (!origin) throw new Error("Missing recording destination");
+				origin.kind = "CREATE_OUTPUT_SFTP";
+			}
 			if (accepted) {
 				await t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
 				expect((t.row.liveToVod as LiveToVodRecord).status).toBe("FINISHED");
@@ -8351,6 +8367,7 @@ describe("live-to-VOD", () => {
 					t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] }),
 				).rejects.toThrow(/window|unresolved|identity/i);
 			expect(creates).toBe(1);
+			expect(starts).toBe(accepted && !retired ? 1 : 0);
 		} finally {
 			vi.unstubAllGlobals();
 		}
@@ -8896,6 +8913,44 @@ describe("live-to-VOD", () => {
 				status: "ERROR",
 				errorCode: "L2V_RETIRED_OUTPUT",
 			});
+		});
+
+		it.each([
+			"CREATED",
+			"RUNNING",
+			"FINISHED",
+			"unknown",
+		] as const)("recovers a lost create response by lookup only after retirement (%s)", async (status) => {
+			const t = stoppedChannel(finishedManifests());
+			const create = vi.mocked(t.sdk.createDefaultHlsManifest);
+			create.mockRejectedValueOnce(new Error("lost create response"));
+			const roll = () =>
+				t.actions.liveToVod(CHANNEL_ID, { manifests: ["HLS"] });
+			await expect(roll()).rejects.toThrow(/lost create response/);
+			retireOrigin(t, "exact run");
+			if (status === "unknown")
+				create.mockRejectedValueOnce(new Error("lookup unavailable"));
+			else
+				vi.mocked(t.sdk.getHlsManifestStatus).mockResolvedValueOnce({ status });
+			if (status === "CREATED") await expect(roll()).rejects.toThrow(/SFTP/);
+			else if (status === "unknown")
+				await expect(roll()).rejects.toThrow(/lookup unavailable/);
+			else {
+				await roll();
+				expect(t.row.liveToVod).toMatchObject({ status: "FINISHED" });
+			}
+			expect(create.mock.calls.map(([request]) => request.allowCreate)).toEqual(
+				[true, false],
+			);
+			expect(create.mock.calls[1]?.[0]).toEqual({
+				...create.mock.calls[0]?.[0],
+				allowCreate: false,
+			});
+			expect(recordedManifestIds(t)).toEqual(
+				status === "unknown" ? [] : ["bm-vod-hls"],
+			);
+			expect(t.sdk.startHlsManifest).not.toHaveBeenCalled();
+			expect(t.sdk.deleteHlsManifest).not.toHaveBeenCalled();
 		});
 
 		it("blocks start and subsequent creates if the recorded destination changes after create", async () => {

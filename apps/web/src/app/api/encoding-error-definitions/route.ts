@@ -16,7 +16,8 @@ const querySchema = z.object({ bitmovinAccountId: z.uuid() });
 // SDK 1.288.0: EncodingErrorDefinition + ErrorRetryHint. Unknown future hints
 // remain informational; none of these definitions authorizes a retry.
 const definitionSchema = z.object({
-	code: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+	// Bitmovin includes -1 (UNDEFINED) in the catalogue when retryability is unknown.
+	code: z.number().int().min(-1).max(Number.MAX_SAFE_INTEGER),
 	category: z.string().max(500).optional(),
 	message: z.string().max(4_000).optional(),
 	description: z.string().max(16_000).optional(),

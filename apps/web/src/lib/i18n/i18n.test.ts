@@ -175,7 +175,7 @@ describe("catalogue parity", () => {
 		// Includes subtitle reading, video scope and audio timing controls.
 		// Production workflow guidance and playback states, measured together.
 		// Measured with revised file QC guidance, queue summaries and pair review.
-		pinWithDriftAid(long.length, 1877, "long");
+		pinWithDriftAid(long.length, 1878, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -243,7 +243,7 @@ describe("catalogue parity", () => {
 		// The Watch deletion warning moved from the short to the long list.
 		// Includes subtitle reading, video scope and audio timing controls.
 		// Includes deduplicated Japanese QC result and comparison labels.
-		pinWithDriftAid(short.size, 4449, "short");
+		pinWithDriftAid(short.size, 4455, "short");
 	});
 
 	/**

@@ -27,9 +27,14 @@ import {
 	RegulatoryAdvisoryTopic,
 	Scheduling,
 	StartEncodingRequest,
+	type Task,
 	Tweaks,
 } from "@bitmovin/api-sdk";
-import { encodingCustomDataSchema, verificationKeyLabel } from "@bitovp/core";
+import {
+	encodingCustomDataSchema,
+	publicStorageDiagnostic,
+	verificationKeyLabel,
+} from "@bitovp/core";
 import { assertInternalHevcV2Access } from "../internal-hevc-v2";
 import { withProviderCreateRefusal } from "../provider-create-refusal";
 import type { SdkOps } from "../sdk-ops";
@@ -643,10 +648,17 @@ export function createEncodingLifecycleOps(
 				(r) => ({ id: r.id }),
 			).then(() => undefined),
 
-		getEncodingStatus: (encodingId) =>
-			readStatus(encodingId).then((task) =>
-				taskResult(task, options.withholdProviderDetails),
-			),
+		getEncodingStatus: async (encodingId) => {
+			const task = await readStatus(encodingId);
+			const result = taskResult(task, options.withholdProviderDetails);
+			if (
+				!options.withholdProviderDetails &&
+				(task.status === "ERROR" || task.status === "TRANSFER_ERROR")
+			) {
+				result.failureMessages = encodingFailureMessages(task);
+			}
+			return result;
+		},
 
 		getVodStartManifestIds: async (encodingId) => {
 			const request = await readEncoding(encodingId, "start", () =>
@@ -686,6 +698,30 @@ export function createEncodingLifecycleOps(
 				}),
 			),
 	};
+}
+
+/** Select before the bounded job error is stored, while severities are still available. */
+function encodingFailureMessages(task: Task): string[] {
+	const errors = new Set<string>();
+	const untyped = new Set<string>();
+	for (const message of task.messages ?? []) {
+		if (message.type && message.type !== "ERROR") continue;
+		if (typeof message.text !== "string") continue;
+		const text = publicStorageDiagnostic(message.text).trim();
+		if (!text || /^Encoding (?:has )?failed\.?$/i.test(text)) continue;
+		(message.type === "ERROR" ? errors : untyped).add(text);
+	}
+	const details = errors.size ? errors : untyped;
+	// The encoder may repeat a transfer failure both by itself and after
+	// "Progressive MP4 muxing failed.". Keep the version with muxing context.
+	for (const message of details) {
+		const separator = message.indexOf(". ");
+		if (separator !== -1) details.delete(message.slice(separator + 2));
+	}
+	const code = task.error?.code;
+	return Number.isSafeInteger(code)
+		? [`Bitmovin error code ${code}`, ...details]
+		: [...details];
 }
 
 const COMPENSATION_TIMEOUT_MS = 10_000;

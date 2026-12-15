@@ -18,21 +18,25 @@ const PAGE_SIZE = 50;
 export function ErrorDefinitionsResults({
 	catalogue,
 	search,
+	exactCode = false,
 }: {
 	catalogue: { items: ErrorDefinition[]; totalCount: number };
 	search: string;
+	exactCode?: boolean;
 }) {
 	const { t } = useT();
 	const [page, setPage] = useState(0);
 	const query = search.trim().toLowerCase();
-	const filtered = catalogue.items.filter(
-		(item) =>
+	const filtered = catalogue.items.filter((item) => {
+		if (exactCode) return String(item.code) === query;
+		return (
 			!query ||
 			[item.code, item.category, item.message, item.description]
 				.join(" ")
 				.toLowerCase()
-				.includes(query),
-	);
+				.includes(query)
+		);
+	});
 	const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
 	const safePage = Math.min(page, pages - 1);
 	return (
@@ -121,7 +125,7 @@ export function ErrorDefinitionsList({ items }: { items: ErrorDefinition[] }) {
 							{item.message}
 						</p>
 					) : null}
-					{item.description ? (
+					{item.description && item.description !== item.message ? (
 						<p className="whitespace-pre-wrap break-words text-sm text-zinc-400 leading-relaxed">
 							{item.description}
 						</p>

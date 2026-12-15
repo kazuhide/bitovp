@@ -4,8 +4,11 @@ import {
 	type CompiledOperation,
 	compileLiveChannel,
 	compilePlan,
+	curlForStep,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
+	REDACTED,
+	redactSecrets,
 	validateLiveChannel,
 	validatePlan,
 } from "@bitovp/core";
@@ -39,7 +42,7 @@ async function captureStart(
 	const ids = new Map(
 		operations.map((operation, index) => [
 			operation.step,
-			`synthetic-${index}`,
+			`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
 		]),
 	);
 	const encodingId = ids.get(start.refs.encodingId as string);
@@ -76,7 +79,7 @@ async function captureStart(
 			);
 		},
 	);
-	await executeStep(start, {
+	const result = await executeStep(start, {
 		sdk: createBitmovinSdkOps({ apiKey: "synthetic-only" }, async () => {}),
 		ids,
 		resolveCredential:
@@ -87,7 +90,16 @@ async function captureStart(
 		poll: { intervalMs: 1, timeoutMs: 1, sleep: vi.fn() },
 	});
 	expect(requests.map((request) => request.method)).toEqual(["POST"]);
-	return { body: requests[0]?.body, ids };
+	return {
+		body: requests[0]?.body,
+		path: requests[0]?.path,
+		ids,
+		entry: {
+			...start,
+			status: "DONE" as const,
+			request: redactSecrets(result.request),
+		},
+	};
 }
 
 afterEach(() => {
@@ -305,6 +317,49 @@ describe("compiled START through the installed SDK transport", () => {
 		]);
 	});
 
+	it.each([
+		"CUSTOM",
+		"HD",
+		"CHANNEL",
+	] as const)("reconstructs a persisted %s Live start cURL from the SDK request snapshot", async (encodingOption) => {
+		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
+		plan.start.encodingOption = encodingOption;
+		for (const rendition of plan.renditions)
+			if (rendition.codec === "H264")
+				rendition.rate = encodingOption === "HD" ? 30 : 60;
+		plan.start.reupload = {
+			dashManifestInterval: null,
+			muxingInitFileInterval: 30,
+		};
+		plan.adMarkers = { scte35: true, hlsDisablePreannouncing: false };
+		for (const manifest of plan.liveManifests) {
+			manifest.liveEdgeOffset = 0;
+			if (manifest.kind === "HLS") {
+				manifest.insertProgramDateTime = true;
+				manifest.programDateTimeSettings = {
+					source: "SYSTEM_CLOCK",
+					placement: { mode: "SECONDS_INTERVAL", interval: 12 },
+				};
+			} else {
+				manifest.suggestedPresentationDelay = 1500;
+				manifest.minimumUpdatePeriod = 2250;
+			}
+		}
+		const { body, path, entry } = await captureStart(compileLiveChannel(plan));
+		expect(entry.payload.encodingOption).toBe(encodingOption);
+		expect(entry.refs.encodingId).toBe("encoding");
+		const before = structuredClone(entry);
+		const curl = curlForStep(entry);
+		if (!curl.ok) throw new Error(curl.code);
+		expect(curl.command).toContain(`https://api.bitmovin.com${path}`);
+		expect(curl.command).not.toContain(plan.start.streamKey);
+		expect(
+			JSON.parse(curl.command.split("--data '")[1]?.slice(0, -1) ?? ""),
+		).toEqual(redactSecrets(body));
+		expect(curl.command).toContain(REDACTED);
+		expect(entry).toEqual(before);
+	});
+
 	it("preserves Live manifest units, explicit null, zero and false through START", async () => {
 		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
 		plan.start.encodingOption = "CUSTOM";
@@ -460,13 +515,18 @@ describe("compiled START through the installed SDK transport", () => {
 			operations.find(({ kind }) => kind === "START_LIVE_ENCODING")?.payload
 				.encodingOption,
 		).toBe(encodingOption);
-		const { body, ids } = await captureStart(operations, async (id) => {
+		const { body, ids, entry } = await captureStart(operations, async (id) => {
 			expect(id).toBe(poisCredentialId);
 			return {
 				provider: "POIS_ENDPOINT",
 				config: {},
 				secret: poisEndpointCredentials,
 			};
+		});
+		expect(curlForStep(entry)).toEqual({
+			ok: false,
+			code: "VAULT_FIELDS_OMITTED",
+			kind: "START_LIVE_ENCODING",
 		});
 		expect(body).not.toHaveProperty("encodingOption");
 		expect(body).toMatchObject({

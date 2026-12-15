@@ -43,6 +43,21 @@ function stateFor(codec: "H264" | "H265"): LiveWizardState {
 }
 
 describe("Live video preset selection", () => {
+	it("opens a retired Live preset for editing without submitting or replacing it", () => {
+		const original = stateFor("H264");
+		const first = original.videos[0];
+		if (!first) throw new Error("Missing fixture");
+		first.presetConfiguration = "LIVE_LOWER_LATENCY";
+		const raw = buildLiveChannelPlan(original);
+		const copy = tryImportLiveChannelIntoWizard(raw);
+		if (!copy.ok) throw new Error(copy.reasonKey);
+		const rebuilt = buildLiveChannelPlan(copy.state);
+		expect(rebuilt.renditions[0]).toMatchObject({
+			presetConfiguration: "LIVE_LOWER_LATENCY",
+		});
+		expect(liveChannelPlanSchema.safeParse(rebuilt).success).toBe(false);
+		expect(evaluateLiveWizardState(copy.state).ok).toBe(false);
+	});
 	it.each([
 		"H264",
 		"H265",

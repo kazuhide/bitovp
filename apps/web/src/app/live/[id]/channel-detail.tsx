@@ -6,10 +6,10 @@ import {
 	DEFAULT_SCHEDULE_START_GRACE_MINUTES,
 	deriveLiveChannelStatus,
 	deriveProviderLifecycle,
+	historicalLiveChannelPlanSchema,
 	ingestConnectedTriState,
 	isAisaManagedLivePlan,
 	isRuntimeRecordKind,
-	liveChannelPlanSchema,
 	liveNextAction,
 	stepLogSchema,
 } from "@bitovp/core";
@@ -431,7 +431,7 @@ function ChannelConsole({
 	const sameEncoding =
 		typeof run?.bitmovinEncodingId === "string" &&
 		run.bitmovinEncodingId === row.bitmovinEncodingId;
-	const plan = liveChannelPlanSchema.safeParse(
+	const plan = historicalLiveChannelPlanSchema.safeParse(
 		aisaRow && !aisaOperatorAllowed ? null : row.plan,
 	);
 	const relayPrefix =

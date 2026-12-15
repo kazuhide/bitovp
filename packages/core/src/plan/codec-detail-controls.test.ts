@@ -4,7 +4,7 @@ import { buildPlan } from "../wizard/build-plan";
 import { planToWizardState } from "../wizard/plan-to-wizard";
 import { compilePlan } from "./compiler";
 import { curlForStep } from "./curl-from-step";
-import { encodingPlanSchema } from "./schema";
+import { encodingPlanSchema, legacyRenditionSchema } from "./schema";
 import { planToEncodingTemplateYaml } from "./template";
 import { loadPlan } from "./test-support";
 import { validatePlan } from "./validate";
@@ -127,6 +127,12 @@ it.each([
 ])("rejects the retired %s preset without choosing a replacement", (presetConfiguration) => {
 	for (const codec of ["H264", "H265", "VP9"] as const) {
 		expect(() => configured(codec, { presetConfiguration })).toThrow();
+		const video = configured(codec, {}).renditions.find(
+			(r) => r.codec === codec,
+		);
+		expect(
+			legacyRenditionSchema.parse({ ...video, presetConfiguration }),
+		).toMatchObject({ codec, presetConfiguration });
 		expect(
 			curlForStep({
 				step: "codec:legacy",

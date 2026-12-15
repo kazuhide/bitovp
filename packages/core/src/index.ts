@@ -732,6 +732,7 @@ export type {
 	RedundantRtmpStaticIngestPoint,
 } from "./live/schema";
 export {
+	historicalLiveChannelPlanSchema,
 	LIVE_CHANNEL_PLAN_VERSION,
 	liveChannelPlanSchema,
 	liveDashManifestPlanSchema,
@@ -1244,6 +1245,7 @@ export {
 	h265V2PerceptualQualityModeConfigSchema,
 	h265V2QualityControlsSchema,
 	hdr10PlusStreamSchema,
+	historicalEncodingPlanSchema,
 	hlsVersionSchema,
 	imscRenditionSchema,
 	ingestStreamSchema,

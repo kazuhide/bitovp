@@ -11481,6 +11481,159 @@ function cancelCurrentRun(h: ReturnType<typeof setup>) {
 	run.cancelRequested = true;
 }
 
+describe("Live start recovery", () => {
+	function interruptedStart(retired = false) {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		if (retired) {
+			plan.outputs = [
+				{
+					key: "origin",
+					kind: "SFTP",
+					credentialId: "00000000-0000-4000-8000-000000000002",
+					name: "Historical output",
+				},
+			];
+		} else plan.start.encodingOption = "CHANNEL";
+		const stepLog = initStepLog(compileLiveChannel(plan));
+		for (const entry of stepLog) {
+			if (entry.kind === "START_LIVE_ENCODING") {
+				entry.status = "RUNNING";
+				entry.startedAt = "2026-06-11T23:59:00.000Z";
+				break;
+			}
+			entry.status = "DONE";
+			entry.resourceId =
+				entry.kind === "CREATE_INPUT_RTMP"
+					? "bm-rtmp-default"
+					: entry.kind === "CREATE_ENCODING"
+						? "bm-live-enc"
+						: `existing-${entry.step}`;
+		}
+		const h = setup({
+			plan,
+			stepLog,
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+			bitmovinAccountId: ACCOUNT_ID,
+		});
+		h.runRows.push({
+			id: LIVE_TO_VOD_RUN_ID,
+			seq: 1,
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+		});
+		return h;
+	}
+
+	it("checks the latest status before resending an interrupted 24/7 start", async () => {
+		const h = interruptedStart();
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "QUEUED" })
+			.mockResolvedValueOnce({ status: "ERROR" });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			/Live encoding can be started/,
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.row.status).toBe("ERROR");
+	});
+
+	it("blocks a new START even when the retired output already has a provider id", async () => {
+		const h = interruptedStart(true);
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "CREATED" })
+			.mockResolvedValueOnce({ status: "CREATED" });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			/SFTP output is no longer supported/,
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	it("can recover a running encoding with a retired output after reseeding START", async () => {
+		const h = interruptedStart(true);
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "START_LIVE_ENCODING",
+		);
+		if (!start) throw new Error("Missing START fixture");
+		start.status = "PENDING";
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID }),
+		).resolves.toMatchObject({
+			status: "RUNNING",
+		});
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	function useRetiredPreset(h: ReturnType<typeof setup>) {
+		const plan = liveChannelPlanSchema.parse(h.row.plan);
+		const video = plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = "LIVE_VERYHIGH_QUALITY";
+		expect(liveChannelPlanSchema.safeParse(plan).success).toBe(false);
+		h.row.plan = plan;
+	}
+
+	it("can observe a running legacy preset and reset its DVR without a fresh start", async () => {
+		const h = interruptedStart();
+		useRetiredPreset(h);
+		await expect(
+			h.process({ liveChannelId: CHANNEL_ID }),
+		).resolves.toMatchObject({
+			status: "RUNNING",
+		});
+		await h.process({
+			liveChannelId: CHANNEL_ID,
+			action: "reset-timeshift",
+			params: { residualPeriodInSeconds: 600 },
+		});
+		expect(h.sdk.resetLiveManifestTimeshift).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+			{ residualPeriodInSeconds: 600 },
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	it("never dispatches a retired preset when the provider still reports CREATED", async () => {
+		const h = interruptedStart();
+		useRetiredPreset(h);
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "CREATED" })
+			.mockResolvedValueOnce({ status: "CREATED" });
+		await expect(h.process({ liveChannelId: CHANNEL_ID })).rejects.toThrow(
+			/Live video preset or slice count/,
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+
+	it("cancels an interrupted START with a retired video preset and SFTP output", async () => {
+		const h = interruptedStart(true);
+		useRetiredPreset(h);
+		h.row.status = "STOPPING";
+		Object.assign(requiredFixtureRun(h), {
+			status: "STOPPING",
+			cancelRequested: true,
+		});
+		vi.mocked(h.sdk.getEncodingStatus)
+			.mockResolvedValueOnce({ status: "RUNNING" })
+			.mockResolvedValue({ status: "FINISHED" });
+		await expect(
+			h.process({
+				liveChannelId: CHANNEL_ID,
+				params: { cancelRunId: LIVE_TO_VOD_RUN_ID },
+			}),
+		).resolves.toMatchObject({ status: "STOPPED" });
+		expect(h.sdk.stopLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+			"bm-live-enc",
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+});
+
 describe("Live fallback admission for queued work", () => {
 	function restarting() {
 		const h = setup({

@@ -3603,6 +3603,105 @@ describe("orchestrator processor", () => {
 		}
 
 		it.each([
+			"CREATE_OUTPUT_SFTP",
+			"CREATE_CODEC_AC3",
+			"CREATE_CODEC_EAC3",
+		] as const)("reconciles a retained %s START but never sends it again", async (kind) => {
+			for (const remote of ["CREATED", "RUNNING"]) {
+				for (const status of ["RUNNING", "PENDING"] as const) {
+					const stepLog = midRunLog();
+					stepLog.unshift({
+						step: "legacy",
+						kind,
+						status: "DONE",
+						resourceId: "legacy-resource",
+						payload: {},
+						refs: {},
+					});
+					const start = stepLog.find((e) => e.kind === "START_ENCODING");
+					if (!start) throw new Error("Missing START");
+					start.status = status;
+					start.startedAt = "2026-06-10T00:00:00.000Z";
+					const getEncodingStatus = vi
+						.fn(async () => ({ status: "FINISHED" }))
+						.mockResolvedValueOnce({ status: remote });
+					const h = setup(
+						{ stepLog, status: "RUNNING", bitmovinEncodingId: "bm-enc" },
+						{ getEncodingStatus },
+					);
+					const processing = h.processor({ encodingJobId: JOB_ID });
+					if (remote === "CREATED")
+						await expect(processing).rejects.toThrow(/no longer supported/);
+					else
+						await expect(processing).resolves.toMatchObject({
+							status: "FINISHED",
+						});
+					expect(getEncodingStatus).toHaveBeenCalledWith("bm-enc");
+					expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+				}
+			}
+		});
+
+		it.each([
+			{ presetConfiguration: "VOD_VERYHIGH_SPEED" },
+			{ slices: 136 },
+		])("stops or monitors an existing VOD with historical video controls %j", async (controls) => {
+			const plan = structuredClone(basePlan);
+			plan.bitmovin.accountId = ACCOUNT_ID;
+			const video = plan.renditions.find((r) => r.codec === "H264");
+			if (!video) throw new Error("Missing H.264");
+			Object.assign(video, controls);
+			expect(encodingPlanSchema.safeParse(plan).success).toBe(false);
+			const fresh = setup({ plan });
+			await expect(
+				fresh.processor({ encodingJobId: JOB_ID }),
+			).rejects.toThrow();
+			expect(fresh.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+			const stepLog = midRunLog();
+			const start = stepLog.find((e) => e.kind === "START_ENCODING");
+			if (!start) throw new Error("Missing START");
+			start.status = "RUNNING";
+			const interrupted = setup(
+				{ plan, stepLog, status: "RUNNING", bitmovinEncodingId: "bm-enc" },
+				{ getEncodingStatus: vi.fn(async () => ({ status: "CREATED" })) },
+			);
+			await expect(
+				interrupted.processor({ encodingJobId: JOB_ID }),
+			).rejects.toThrow(/no longer supported/);
+			expect(interrupted.sdk.startEncoding).not.toHaveBeenCalled();
+			for (const cancelRequested of [true, false]) {
+				const h = setup(
+					{
+						plan,
+						cancelRequested,
+						status: "RUNNING",
+						bitmovinEncodingId: "bm-enc",
+						stepLog: midRunLog(),
+					},
+					{
+						getEncodingStatus: vi
+							.fn(async () => ({
+								status: cancelRequested ? "CANCELED" : "FINISHED",
+							}))
+							.mockResolvedValueOnce({ status: "RUNNING" }),
+					},
+				);
+				await expect(
+					h.processor({ encodingJobId: JOB_ID }),
+				).resolves.toMatchObject({
+					status: cancelRequested ? "CANCELED" : "FINISHED",
+				});
+				if (cancelRequested) {
+					expect(h.sdk.stopEncoding).toHaveBeenCalledWith("bm-enc");
+					expect(h.row.encoderStoppedConfirmedFor).toBe("bm-enc");
+				}
+				expect(h.row.plan).toEqual(plan);
+				expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+				expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+			}
+		});
+
+		it.each([
 			"cancel",
 			"lease",
 		] as const)("stops START retry sends when %s wins during the first delay", async (race) => {

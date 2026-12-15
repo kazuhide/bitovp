@@ -1170,6 +1170,23 @@ describe.runIf(!!adminUrl && !!runtimeUrl)(
 			).toMatchObject({ state: "REMOVED", pendingJobId: null });
 		});
 
+		it.each([
+			"CREATE_CODEC_AC3",
+			"CREATE_CODEC_EAC3",
+			"CREATE_OUTPUT_SFTP",
+		])("keeps historical %s records out of provider deletion", async (kind) => {
+			if (!defaultContract) throw new Error("No contract");
+			const s = await seed(own, a, { ...defaultContract, kind });
+			const result = await submit(s);
+			expect(result.status).toBe(404);
+			expect(send).not.toHaveBeenCalled();
+			expect(
+				await own.encodingResourceRemoval.count({
+					where: { sourceId: s.sourceId },
+				}),
+			).toBe(0);
+		});
+
 		it.each(
 			auditedOperationCases(
 				import.meta.url,

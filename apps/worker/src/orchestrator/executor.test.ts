@@ -2985,7 +2985,7 @@ describe("executeStep", () => {
 			"HD",
 			"CHANNEL",
 		] as const)("skips re-starting a %s live encoding already started in the crash window", async (encodingOption) => {
-			for (const status of ["QUEUED", "RUNNING"]) {
+			for (const status of ["QUEUED", "RUNNING", "FINISHED"]) {
 				const sdk = fakeSdk({
 					getEncodingStatus: vi.fn(() => Promise.resolve({ status })),
 				});
@@ -3007,14 +3007,39 @@ describe("executeStep", () => {
 			}
 		});
 
-		it("still starts when the crash-window check finds CREATED", async () => {
+		it.each([
+			"HD",
+			"CUSTOM",
+			"CHANNEL",
+		])("only sends a %s start again when the provider confirms CREATED", async (encodingOption) => {
+			const op = {
+				...startLiveOp,
+				payload: { ...startLiveOp.payload, encodingOption },
+			};
+			for (const status of [
+				"ERROR",
+				"TRANSFER_ERROR",
+				"CANCELED",
+				"UNKNOWN",
+				"",
+				"UNRECOGNIZED",
+			]) {
+				const sdk = fakeSdk({
+					getEncodingStatus: vi.fn(async () => ({ status })),
+				});
+				await expect(
+					executeStep(op, ctx(sdk, startLiveIds), { wasRunning: true }),
+				).rejects.toThrow(/Live encoding can be started/);
+				expect(sdk.startLiveEncoding).not.toHaveBeenCalled();
+			}
 			const sdk = fakeSdk({
-				getEncodingStatus: vi.fn(() => Promise.resolve({ status: "CREATED" })),
+				getEncodingStatus: vi.fn(async () => ({ status: "CREATED" })),
 			});
-			await executeStep(startLiveOp, ctx(sdk, startLiveIds), {
-				wasRunning: true,
-			});
-			expect(sdk.startLiveEncoding).toHaveBeenCalled();
+			await executeStep(op, ctx(sdk, startLiveIds), { wasRunning: true });
+			expect(sdk.startLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+				"bm-enc",
+				expect.objectContaining({ encodingOption }),
+			);
 		});
 
 		it.each([

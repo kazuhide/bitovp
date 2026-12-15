@@ -354,6 +354,41 @@ describe("the containers the flow offers", () => {
 		});
 	});
 
+	it("preserves an older AC3 track's ATSC setting through a bitrate edit and explicit DD migration", () => {
+		const broadcast = apply(
+			started,
+			editFile(started, 0, { kind: "BROADCAST_TS" }),
+		);
+		const legacy: WizardState = {
+			...broadcast,
+			audios: broadcast.audios.map((audio) => ({
+				...audio,
+				codec: "AC3" as const,
+			})),
+		};
+		const configured = apply(
+			legacy,
+			editFile(legacy, 0, {
+				broadcastTsConfiguration: {
+					trackSettings: { a192: { useATSCBufferModel: true } },
+				},
+			}),
+		);
+		const retuned = apply(configured, {
+			audios: configured.audios.map((audio) => ({ ...audio, bitrate: 128000 })),
+		});
+		const migrated = apply(retuned, {
+			audios: retuned.audios.map((audio) => ({
+				...audio,
+				codec: "DD" as const,
+			})),
+		});
+		expect(planOf(migrated).muxings[0]).toMatchObject({
+			configuration: { trackSettings: { a128: { useATSCBufferModel: true } } },
+		});
+		expect(errorsOf(migrated)).toEqual([]);
+	});
+
 	it.each([
 		"compact file",
 		"expanded ladder",

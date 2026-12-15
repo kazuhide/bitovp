@@ -18,6 +18,7 @@ import {
 	encodingPlanSchema,
 	encodingSupplementSchema,
 	H264_DEFAULT_CONFIG_NAME,
+	historicalEncodingPlanSchema,
 	planRequestsFileQc,
 	progressiveTsMuxingSchema,
 } from "../plan/schema";
@@ -3129,7 +3130,9 @@ export function tryImportPresetIntoWizard(
 			),
 		};
 	}
-	const parsed = encodingPlanSchema.safeParse(raw);
+	// A saved preset must remain editable. Submission still checks the current
+	// schema, so a retired value must be replaced before creating a new job.
+	const parsed = historicalEncodingPlanSchema.safeParse(raw);
 	if (!parsed.success) {
 		return { ok: false, reasonKey: "wizardX.reasonNotAValidPlan" };
 	}
@@ -3145,7 +3148,7 @@ export function tryImportPresetIntoWizard(
 	const rebuild = (state: CopiedWizardState) => {
 		try {
 			return plansDeepEqual(
-				encodingPlanSchema.parse(buildPlan(state)),
+				historicalEncodingPlanSchema.parse(buildPlan(state)),
 				parsed.data,
 			)
 				? state

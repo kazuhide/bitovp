@@ -1241,6 +1241,28 @@ export const renditionSchema = z.discriminatedUnion("codec", [
 	webVttRenditionSchema,
 ]);
 export type PlanRendition = z.infer<typeof renditionSchema>;
+
+// Historical records only. New plans always use the strict renditionSchema.
+const retiredPreset = z.enum([
+	"VOD_HIGH_SPEED",
+	"VOD_VERYHIGH_SPEED",
+	"VOD_EXTRAHIGH_SPEED",
+	"VOD_SUPERHIGH_SPEED",
+	"LIVE_LOWER_LATENCY",
+	"LIVE_VERYHIGH_QUALITY",
+	"LIVE_ULTRAHIGH_QUALITY",
+]);
+export const legacyRenditionSchema = z.union([
+	renditionSchema,
+	h264RenditionSchema.extend({
+		presetConfiguration:
+			h264RenditionSchema.shape.presetConfiguration.or(retiredPreset),
+		slices: z.number().int().positive().optional(),
+	}),
+	h265RenditionSchema.extend({ presetConfiguration: retiredPreset }),
+	vp9RenditionSchema.extend({ presetConfiguration: retiredPreset }),
+]);
+
 /** Muxing / manifest / DRM members, exported for the verification compiler. */
 export type PlanMuxing = z.infer<typeof planMuxingSchema>;
 export type PlanManifest = z.infer<typeof planManifestSchema>;
@@ -2839,6 +2861,12 @@ export const encodingPlanSchema = z.strictObject({
 	 */
 	kantar: kantarWatermarkSchema.optional(),
 	nielsen: nielsenWatermarkingSchema.optional(),
+});
+
+/** Read-only projection of admitted jobs, including versioned preset values.
+ * New work (including retries) must use encodingPlanSchema. */
+export const historicalEncodingPlanSchema = encodingPlanSchema.extend({
+	renditions: legacyRenditionSchema.array().min(1),
 });
 
 export type EncodingPlan = z.infer<typeof encodingPlanSchema>;

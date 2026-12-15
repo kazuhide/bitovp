@@ -709,7 +709,7 @@ export const en = {
 		managedGraphRequired:
 			"Select the Preview delivery configuration before replacing your custom encoding settings.",
 		unsupportedSettings:
-			"Preview does not support custom ladders, advanced encoding, DRM, mirror, archive, or ad settings. Clear them explicitly to continue.",
+			"Preview does not support custom ladders, advanced encoding, Nielsen, DVB subtitles, DRM, mirror, archive, or ad settings. Clear them explicitly to continue.",
 		clearUnsupportedSettings: "Clear unsupported Preview settings",
 		previewUnavailable:
 			"Key moment detection Preview is disabled on this server. Turn off this feature to create a standard live stream.",

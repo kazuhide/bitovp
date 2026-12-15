@@ -15,6 +15,7 @@ import {
 	feederOccupancyWhere,
 	hasAisaLiveBinding,
 	hasAisaLiveStepLog,
+	historicalLiveChannelPlanSchema,
 	interruptedLiveChildCreate,
 	isAisaManagedLivePlan,
 	isRuntimeRecordKind,
@@ -4699,9 +4700,13 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		let isVerificationRun = false;
 		let isChannelStart = false;
 		let fallbackError: string | undefined;
+		let liveStartError: string | undefined;
 		let outputKinds: ReturnType<typeof vodOutputKinds>;
 		try {
-			const plan = liveChannelPlanSchema.parse(row.plan);
+			const current = liveChannelPlanSchema.safeParse(row.plan);
+			const plan = current.success
+				? current.data
+				: historicalLiveChannelPlanSchema.parse(row.plan);
 			outputKinds = vodOutputKinds(plan.outputs);
 			const parsedEntries = provisionLog;
 			taskHistory = projectMoqTaskHistory(parsedEntries, row.error);
@@ -4722,8 +4727,25 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 				throw new Error(
 					"The saved 24/7 channel selection does not match the Live start request",
 				);
-			const retired = retiredProvisioningError(entries);
-			if (!cancelling && retired) throw new Error(retired);
+			// A retained START can be reconciled even when its output, codec or
+			// video settings have since been retired. Never issue a new START.
+			liveStartError = current.success
+				? retiredProvisioningError(entries, "dispatch")
+				: "The saved Live video preset or slice count is no longer supported.";
+			if (
+				!cancelling &&
+				liveStartError &&
+				(starts.length !== 1 ||
+					!starts.every(nativeProvisionMayHaveSent) ||
+					entries.some(
+						(e) =>
+							e.status !== "DONE" &&
+							e.kind !== "START_LIVE_ENCODING" &&
+							e.kind !== "AWAIT_LIVE_RUNNING" &&
+							!isRuntimeRecordKind(e.kind),
+					))
+			)
+				throw new Error(liveStartError);
 			fallbackError = liveFallbackAdmissionError(plan, entries);
 			if (fallbackError && !cancelling) throw new Error(fallbackError);
 			const verification = verificationCreateIdentity(
@@ -5044,7 +5066,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		 * A first provision (no DONE CREATE_ENCODING) has nothing to ask about.
 		 */
 		let reviveStatus: string | null = null;
-		if (reviveEncodingId && !(await shouldCancel())) {
+		if (!cancelling && reviveEncodingId && !(await shouldCancel())) {
 			const reviveRun =
 				await actions.providerLifecycle.loadCurrentRun(liveChannelId);
 			const verdict = await actions.providerLifecycle.reconcile({
@@ -5113,6 +5135,8 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		// resolve-by-list input; SRT/Zixi/HLS created inputs are a separate case.)
 		const rtmpStep = entries.find((e) => e.kind === "CREATE_INPUT_RTMP");
 		if (
+			!cancelling &&
+			!liveStartError &&
 			rtmpStep?.status === "DONE" &&
 			rtmpStep.resourceId &&
 			!(await shouldCancel())
@@ -5345,6 +5369,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			sdk,
 			ids,
 			outputKinds,
+			liveStartError,
 			resolveCredential: deps.resolveCredential,
 			shouldCancel,
 			poll: {
@@ -5762,6 +5787,11 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			// Inspect this attempt's effective steps before dispatching any of them.
 			if (await shouldCancel()) return finishCancellation();
 			try {
+				// A cleanup-only claim cannot turn into new work if revoked mid-read.
+				if (cancelling)
+					throw new Error(
+						fallbackError ?? "Live cancellation is no longer current",
+					);
 				ctx.resolveCredential = await preflightAzureEncoderCredentials(
 					entries,
 					deps.resolveCredential,
@@ -5839,8 +5869,6 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 				await persist(entries);
 
 				try {
-					// A cancellation-only setup cannot become new provisioning work.
-					if (fallbackError) throw new Error(fallbackError);
 					activeEntry = entry;
 					stampStep = entry.attempt
 						? `${entry.step}#${entry.attempt}`

@@ -3,11 +3,11 @@ import "server-only";
 import {
 	createPerTitleQcKeyMatcher,
 	type EncodingPlan,
-	encodingPlanSchema,
 	enumerateBandingTargets,
 	enumerateExistingHlsQcTargets,
 	enumerateExistingQcMirrorTargets,
 	hasPerTitleDirectoryVariable,
+	historicalEncodingPlanSchema,
 	hlsQcEvidenceOf,
 	isPerTitleRendition,
 	matchesHlsQcInitKey,
@@ -107,7 +107,7 @@ function resolvePreview(
 		return unavailable("MISSING_FPS");
 	const provenance = recorded.safeParse(result.provenance);
 	if (!provenance.success) return unavailable("MISSING_PROVENANCE");
-	const plan = encodingPlanSchema.safeParse(job.encodingJob?.plan);
+	const plan = historicalEncodingPlanSchema.safeParse(job.encodingJob?.plan);
 	const ref = z
 		.object({
 			renditionKey: z.string(),

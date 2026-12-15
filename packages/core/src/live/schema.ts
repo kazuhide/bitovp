@@ -5,6 +5,7 @@ import {
 	destinationSchema,
 	fmp4MuxingSchema,
 	hlsVersionSchema,
+	legacyRenditionSchema,
 	mp4MuxingSchema,
 	nielsenWatermarkingSchema,
 	planDrmSchema,
@@ -780,6 +781,14 @@ export const liveChannelPlanSchema = z
 				"At least one manifest is required unless an Origin receives Live Media Ingest or a MoQ relay receives FMP4 or CMAF",
 		},
 	);
+
+/** Existing runs only. Retain the recorded video settings and all Live/AISA
+ * constraints for observation and cancellation. New plans use liveChannelPlanSchema. */
+export const historicalLiveChannelPlanSchema = liveChannelPlanSchema.safeExtend(
+	{
+		renditions: legacyRenditionSchema.array(),
+	},
+);
 
 export type LiveChannelPlan = z.infer<typeof liveChannelPlanSchema>;
 export type LiveChannelPlanInput = z.input<typeof liveChannelPlanSchema>;

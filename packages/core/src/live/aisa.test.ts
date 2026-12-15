@@ -7,7 +7,10 @@ import {
 } from "./aisa";
 import { compileLiveChannel } from "./compiler";
 import { compileLiveRunStepLog } from "./run-rebase";
-import { liveChannelPlanSchema } from "./schema";
+import {
+	historicalLiveChannelPlanSchema,
+	liveChannelPlanSchema,
+} from "./schema";
 import { validateLiveChannel } from "./validate";
 
 const accountId = "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee";
@@ -70,6 +73,16 @@ describe("the explicit AISA preset inside a normal Live plan", () => {
 		expect(liveChannelPlanSchema.safeParse({ ...input, start }).success).toBe(
 			false,
 		);
+	});
+	it("keeps the 24/7 channel restriction when reading historical AISA settings", () => {
+		const raw = managedPlan();
+		expect(historicalLiveChannelPlanSchema.safeParse(raw).success).toBe(true);
+		expect(
+			historicalLiveChannelPlanSchema.safeParse({
+				...raw,
+				start: { ...raw.start, encodingOption: "CHANNEL" },
+			}).success,
+		).toBe(false);
 	});
 	it("never sends an AISA plan through the ordinary compiler", () => {
 		const plan = liveChannelPlanSchema.parse(managedPlan());

@@ -225,6 +225,20 @@ it("blocks a pending start using retired resources but allows monitoring an alre
 	expect(
 		retiredProvisioningError([oldOutput, { ...start, status: "DONE" }]),
 	).toBeUndefined();
+	for (const kind of ["START_ENCODING", "START_LIVE_ENCODING"] as const) {
+		const attempted = {
+			...start,
+			kind,
+			startedAt: "2026-12-01T00:00:00.000Z",
+		};
+		for (const status of ["RUNNING", "PENDING"] as const) {
+			const entries = [oldOutput, { ...attempted, status }];
+			expect(retiredProvisioningError(entries)).toBeUndefined();
+			expect(retiredProvisioningError(entries, "dispatch")).toMatch(
+				/SFTP output/,
+			);
+		}
+	}
 });
 
 describe("isRuntimeRecordKind", () => {

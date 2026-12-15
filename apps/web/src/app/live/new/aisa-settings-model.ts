@@ -47,6 +47,8 @@ function configured(value: unknown): boolean {
 export function hasAisaUnsupportedSettings(state: LiveWizardState): boolean {
 	const start = state.start;
 	return (
+		state.nielsen !== undefined ||
+		!!state.dvbSubtitles?.length ||
 		configured(state.drm) ||
 		configured(state.unencryptedMuxingKeys) ||
 		state.mirror !== undefined ||
@@ -87,6 +89,9 @@ export function clearAisaUnsupportedSettings(
 ): LiveWizardState {
 	return {
 		...state,
+		nielsen: undefined,
+		dvbSubtitles: undefined,
+		dvbSource: undefined,
 		drm: undefined,
 		unencryptedMuxingKeys: undefined,
 		mirror: undefined,

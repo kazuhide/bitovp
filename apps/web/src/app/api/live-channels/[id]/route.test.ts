@@ -250,6 +250,43 @@ describe("GET /api/live-channels/[id]", () => {
 		expect(getLiveChannelQueue).not.toHaveBeenCalled();
 	});
 
+	it("keeps slow upload details in the operator log and out of both public heartbeat snapshots", async () => {
+		const uploadOutliers = [
+			{ segmentOutputPath: "private/sub/part-1.m4s", durationMs: 100 },
+		];
+		const lastHeartbeat = {
+			raw: {
+				ingest: { status: "CONNECTED" },
+				output: {
+					segments: { uploadOutliers, totalProcessingStatsMs: { mean: 3 } },
+				},
+			},
+		};
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			status: "RUNNING",
+			plan: {},
+			lastHeartbeat,
+			runs: [{ id: "run-1", seq: 1, status: "RUNNING", lastHeartbeat }],
+		});
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		for (const snapshot of [
+			body.lastHeartbeat,
+			body.currentRun.lastHeartbeat,
+		]) {
+			expect(snapshot.raw.ingest.status).toBe("CONNECTED");
+			expect(snapshot.raw.output.segments).toEqual({
+				totalProcessingStatsMs: { mean: 3 },
+			});
+		}
+		expect(JSON.stringify(body)).not.toContain("private/sub/");
+		expect(lastHeartbeat.raw.output.segments.uploadOutliers).toBe(
+			uploadOutliers,
+		);
+	});
+
 	it("adds run-bound Push reception without rewriting the poll observation", async () => {
 		const encodingId = "525a5c3b-7116-448e-ad00-4830a509b709";
 		const run = {

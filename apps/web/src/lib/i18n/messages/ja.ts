@@ -145,7 +145,7 @@ export const ja = {
 		bitmap: "DVB 画像字幕を WebVTT に変換（OCR）",
 		ttml: "DVB TTML を IMSC に変換",
 		ttmlHint:
-			"エンコーダー 2.295.0 以降が必要です。入力字幕のスタイルは引き継ぎません。",
+			"エンコーダ 2.295.0 以降が必要です。入力字幕のスタイルは引き継ぎません。",
 		imscPackaging: "IMSC の配信形式",
 		imscFmp4: "fMP4 内の IMSC（HLS・DASH）",
 		imscCmaf: "CMAF 内の IMSC（HLS・DASH）",
@@ -682,7 +682,7 @@ export const ja = {
 		managedGraphRequired:
 			"カスタムのエンコード構成を置き換えるには、プレビュー対応の配信構成の使用を選択してください。",
 		unsupportedSettings:
-			"カスタムラダー、高度なエンコード設定、DRM、ミラー、アーカイブ、広告設定はプレビューで利用できません。続けるには明示的に解除してください。",
+			"カスタムラダー、高度なエンコード設定、Nielsen、DVB 字幕、DRM、ミラー、アーカイブ、広告設定はプレビューで利用できません。続けるには明示的に解除してください。",
 		clearUnsupportedSettings: "プレビュー非対応の設定を解除",
 		previewUnavailable:
 			"このサーバーではキーモーメント検出のプレビューが無効です。通常の配信を作成するには、この追加機能を無効にしてください。",
@@ -4881,7 +4881,7 @@ export const ja = {
 		resetSequence:
 			"HLS のメディアシーケンスを 0 に戻す。再生が止まる場合があるため、視聴開始前にのみ使用してください。",
 		version:
-			"UTC 時刻指定と HLS の連番リセットにはエンコーダー 2.295.0 以降が必要です。",
+			"UTC 時刻指定と HLS の連番リセットにはエンコーダ 2.295.0 以降が必要です。",
 		invalid:
 			"UTC 時刻（例 2026-12-15T12:34:56Z）または 0 以上の秒数を指定してください。",
 		shiftArchiveStart: "MP4 アーカイブの開始位置も移動",

@@ -221,6 +221,22 @@ describe("HLS default version lockstep — audio legs (2026-08-29 re-audit HIGH-
 });
 
 describe("plan-to-wizard coverage", () => {
+	it("opens a retired VOD preset for editing and requires replacement before submission", () => {
+		const plan = encodingPlanSchema.parse(
+			presetPlan("fixed-bitrate-hls-on-aws"),
+		);
+		const video = plan.renditions.find((r) => r.codec === "H264");
+		if (!video) throw new Error("Missing H.264 fixture");
+		Object.assign(video, { presetConfiguration: "VOD_HIGH_SPEED" });
+		const copy = tryImportPresetIntoWizard(plan);
+		if (!copy.ok) throw new Error(copy.reasonKey);
+		expect(copy.state.videos[0]?.h264?.presetConfiguration).toBe(
+			"VOD_HIGH_SPEED",
+		);
+		expect(encodingPlanSchema.safeParse(buildPlan(copy.state)).success).toBe(
+			false,
+		);
+	});
 	it("maps EVERY sample preset into the form (zero fall-back)", () => {
 		// Waves 1-4 complete: every encoding examples scenario opens in the wizard.
 		const fellBack = SAMPLE_PRESETS.filter(

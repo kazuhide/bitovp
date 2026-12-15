@@ -9,6 +9,7 @@ import {
 import { CODEC_ENUM_VALUES, codecEnumSchema } from "./codec-enums";
 import type { OperationKind } from "./compiler";
 import { hasPrivateStorageLocator } from "./hdr-source-paths";
+import { liveStartCurlSnapshot } from "./live-start-curl";
 import { manifestCurlSnapshot } from "./manifest-curl";
 import { externalVttUrlSchema } from "./manifest-options";
 import { nativeDeliveryCodecBody } from "./native-delivery-codec";
@@ -38,7 +39,7 @@ import type { StepLogEntry } from "./steplog";
  * source of truth — keep these in lockstep). Path params (`{encodingId}`,
  * `{manifestId}`, `{muxingId}`, `{periodId}`, `{adaptationSetId}`,
  * `{streamId}`, `{streamInfoId}`, `{representationId}`) are filled from the
- * step's references. MP4 and ContentProtection use resolved IDs from the
+ * step's references. Live starts, MP4 and ContentProtection use IDs from the
  * persisted `request.refs` snapshot, rather than compiled step references.
  * DRM endpoints additionally splice a `{muxingKind}` path segment read
  * from the (redacted) payload.
@@ -720,11 +721,7 @@ function shellSingleQuote(value: string): string {
  * Strips the `refs` bookkeeping key from the snapshot so the `--data` body is
  * the actual (redacted) request JSON. Returns undefined when nothing remains.
  */
-function curlBody(
-	request: unknown,
-	liveStart = false,
-	watermark = false,
-): string | undefined {
+function curlBody(request: unknown, watermark = false): string | undefined {
 	if (request === null || typeof request !== "object") {
 		return undefined;
 	}
@@ -734,7 +731,6 @@ function curlBody(
 		bcfVersion: _bcfVersion,
 		...rest
 	} = request as Record<string, unknown>;
-	if (liveStart) delete rest.encodingOption;
 	if (watermark) {
 		delete rest.inputKey;
 		delete rest.imagePath;
@@ -857,6 +853,7 @@ export function curlForStep(
 			method: "POST",
 			template: "/encoding/configurations/video/h265v2",
 		};
+	let request = entry.request;
 	if (entry.kind === "START_LIVE_ENCODING") {
 		const option = entry.payload.encodingOption;
 		if (
@@ -866,6 +863,11 @@ export function curlForStep(
 			option !== "CHANNEL"
 		)
 			return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
+		const snapshot = liveStartCurlSnapshot(entry);
+		if (snapshot.code)
+			return { ok: false, code: snapshot.code, kind: entry.kind };
+		entry = { ...entry, refs: snapshot.refs };
+		request = snapshot.request;
 		if (option === "HD" || option === "CHANNEL")
 			endpoint = {
 				method: "POST",
@@ -875,7 +877,6 @@ export function curlForStep(
 	if (!endpoint) {
 		return { ok: false, code: "NO_ENDPOINT", kind: entry.kind };
 	}
-	let request = entry.request;
 	if (entry.kind === "CREATE_NIELSEN_WATERMARK") {
 		const { refs, ...body } = (request ?? {}) as Record<string, unknown>;
 		if (
@@ -1230,7 +1231,6 @@ export function curlForStep(
 		(hasBody(endpoint.method, request)
 			? curlBody(
 					request,
-					entry.kind === "START_LIVE_ENCODING",
 					entry.kind === "CREATE_FILTER_WATERMARK" ||
 						entry.kind === "CREATE_FILTER_ENHANCED_WATERMARK",
 				)

@@ -1253,12 +1253,12 @@ Search covers scene titles, keywords, summaries, and shot descriptions. The rele
 
 ### Credential types and storage browsing
 
-Credentials contain the information used to connect to external services. You can register 19 credential types, but only 7 support bucket and object browsing in the storage screen.
+Credentials contain the information used to connect to external services. You can register 21 credential types, but only 7 support bucket and object browsing in the storage screen.
 
 | Category | Available credential types |
 |---|---|
-| Storage and ingest: 11 types | AWS S3, AWS S3 (role-based), Akamai Object Storage, OCI Object Storage, Generic S3, Google Cloud Storage (HMAC keys), Google Cloud Storage (service account), Azure Blob Storage, Akamai NetStorage, Akamai MSL (live delivery), Live Media Ingest |
-| DRM and watermarking: 3 types | DRM content key (CENC/FairPlay), SPEKE key provider, Nagra NexGuard license |
+| Storage and ingest: 12 types | AWS S3, AWS S3 (role-based), Akamai Object Storage, OCI Object Storage, Generic S3, Google Cloud Storage (HMAC keys), Google Cloud Storage (service account), Azure Blob Storage, Akamai NetStorage, Akamai MSL (live delivery), Live Media Ingest, MoQ |
+| DRM and watermarking: 4 types | DRM content key (CENC/FairPlay), PlayReady key seed, SPEKE key provider, Nagra NexGuard license |
 | Live connections: 2 types | SRT passphrase (live ingest), Zixi credentials (live ingest) |
 | External integrations: 3 types | POIS endpoint (ESAM basic auth), Kantar audio watermarking, Notification webhook (Slack/generic) |
 

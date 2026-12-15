@@ -540,19 +540,22 @@ export type StepLogEntry = z.infer<typeof stepLogEntrySchema>;
 
 export const stepLogSchema = z.array(stepLogEntrySchema);
 
-/** Block queued provisioning before any creates. Started jobs can still be monitored and stopped. */
+/** A retained START attempt may already be running. Allow status reconciliation
+ * at setup, but never send a new START against a retired resource. */
 export function retiredProvisioningError(
 	entries: readonly StepLogEntry[],
+	phase: "setup" | "dispatch" = "setup",
 ): string | undefined {
 	const pendingStart = entries.some(
 		(e) =>
 			(e.kind === "START_ENCODING" || e.kind === "START_LIVE_ENCODING") &&
-			e.status === "PENDING",
+			e.status === "PENDING" &&
+			e.startedAt === undefined,
 	);
 	const retired = entries.find(
 		(e) =>
 			OPERATION_KIND_EXECUTION[e.kind] === "retired" &&
-			(e.status !== "DONE" || pendingStart),
+			(phase === "dispatch" || e.status !== "DONE" || pendingStart),
 	);
 	if (!retired) return undefined;
 	return retired.kind === "CREATE_OUTPUT_SFTP"

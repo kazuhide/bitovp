@@ -1308,12 +1308,12 @@ HTTPS 入力の相対パスにクエリーが付く場合は、パラメータ�
 
 ### 認証情報の種類とストレージの参照範囲
 
-認証情報は外部サービスへの接続に使う情報です。登録できる種類は19種類ありますが、ストレージ画面でバケットやオブジェクトの一覧を参照できるものは7種類です。
+認証情報は外部サービスへの接続に使う情報です。登録できる種類は21種類ありますが、ストレージ画面でバケットやオブジェクトの一覧を参照できるものは7種類です。
 
 | 分類 | 登録できる種類 |
 |---|---|
-| ストレージ・取込：11種類 | AWS S3、AWS S3 ロールベース、Akamai Object Storage、OCI Object Storage、Generic S3、GCS HMAC、GCS サービスアカウント、Azure Blob、Akamai NetStorage、Akamai MSL、Live Media Ingest |
-| DRM・透かし：3種類 | CENC、SPEKE、NexGuard |
+| ストレージ・取込：12種類 | AWS S3、AWS S3 ロールベース、Akamai Object Storage、OCI Object Storage、Generic S3、GCS HMAC、GCS サービスアカウント、Azure Blob、Akamai NetStorage、Akamai MSL、Live Media Ingest、MoQ |
+| DRM・透かし：4種類 | CENC、PlayReady キーシード、SPEKE、NexGuard |
 | ライブ接続：2種類 | SRT パスフレーズ、Zixi |
 | 外部連携：3種類 | POIS エンドポイント、Kantar、通知 Webhook |
 

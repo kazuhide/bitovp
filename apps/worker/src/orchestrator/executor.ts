@@ -41,6 +41,8 @@ export type ExecutorContext = {
 	resolveCredential(credentialId: string): Promise<ResolvedCredential>;
 	/** Check storage pins only when sending a new VOD encoding or manifest START. */
 	beforeVodStart?(): Promise<void>;
+	/** A historical Live start may be observed, but cannot be dispatched again. */
+	liveStartError?: string;
 	/** Enabled only for authoritative, version-pinned AISA input capture. */
 	captureIngestInput?(input: {
 		operation: CompiledOperation;
@@ -130,11 +132,17 @@ export async function executeStep(
 		if (options.wasRunning) {
 			const task = await getStatus();
 			if (STARTED_STATUSES.has(task.status)) return task;
+			if (op.kind === "START_LIVE_ENCODING" && task.status !== "CREATED")
+				throw new Error(
+					"Bitmovin did not establish that the Live encoding can be started",
+				);
 			if (op.kind === "START_ENCODING" && task.status !== "CREATED")
 				throw new Error(
 					"Bitmovin did not establish that the VOD encoding can be started",
 				);
 		}
+		if (op.kind === "START_LIVE_ENCODING" && ctx.liveStartError)
+			throw new Error(ctx.liveStartError);
 		if (ctx.beforeVodStart) await ctx.beforeVodStart();
 		return null;
 	}

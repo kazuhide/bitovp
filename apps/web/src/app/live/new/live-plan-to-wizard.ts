@@ -3,8 +3,8 @@ import {
 	diffPlans,
 	dolbyDigitalMetadata,
 	type HeAacCodec,
+	historicalLiveChannelPlanSchema,
 	isHeAac,
-	liveChannelPlanSchema,
 	outputFileKeys,
 } from "@bitovp/core";
 import { plansDeepEqual, readH26xCodecOptions } from "@bitovp/core/wizard";
@@ -405,7 +405,9 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		...(adMarkerOptions ? { adMarkerOptions } : {}),
 		start: startState(plan.start, D),
 	};
-	const defaults = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const defaults = historicalLiveChannelPlanSchema.parse(
+		buildLiveChannelPlan(state),
+	);
 	for (const row of [...state.videos, ...state.audios]) {
 		const muxing = plan.muxings.find((entry) => entry.key === row.extras?.key);
 		const original = defaults.muxings.find(
@@ -888,7 +890,9 @@ export type LiveChannelImportResult =
 export function tryImportLiveChannelIntoWizard(
 	raw: unknown,
 ): LiveChannelImportResult {
-	const parsed = liveChannelPlanSchema.safeParse(raw);
+	// Copy and restore must round-trip the original settings. The Live preview
+	// and submission continue to require a currently supported configuration.
+	const parsed = historicalLiveChannelPlanSchema.safeParse(raw);
 	if (!parsed.success) {
 		return { ok: false, reasonKey: "uiX.couldNotDuplicateInvalidPlan" };
 	}
@@ -902,7 +906,9 @@ export function tryImportLiveChannelIntoWizard(
 	let rebuilt: Plan;
 	try {
 		state = planToLiveWizardState(parsed.data);
-		const result = liveChannelPlanSchema.safeParse(buildLiveChannelPlan(state));
+		const result = historicalLiveChannelPlanSchema.safeParse(
+			buildLiveChannelPlan(state),
+		);
 		if (!result.success) {
 			return {
 				ok: false,

@@ -2,8 +2,8 @@ import "server-only";
 import {
 	checkPlaybackCors,
 	declaredBaseFor,
-	encodingPlanSchema,
-	liveChannelPlanSchema,
+	historicalEncodingPlanSchema,
+	historicalLiveChannelPlanSchema,
 	normalizeBaseUrl,
 	type PlaybackCorsVerdict,
 	planOutputBucket,
@@ -125,8 +125,8 @@ export async function playbackCorsForManifest(
 	}
 	const parsed =
 		args.scope === "live"
-			? liveChannelPlanSchema.safeParse(row.plan)
-			: encodingPlanSchema.safeParse(row.plan);
+			? historicalLiveChannelPlanSchema.safeParse(row.plan)
+			: historicalEncodingPlanSchema.safeParse(row.plan);
 	if (!parsed.success) {
 		return { supported: false, origin, reason: "NOT_FOUND" };
 	}

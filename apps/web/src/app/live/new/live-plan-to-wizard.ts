@@ -9,6 +9,7 @@ import {
 } from "@bitovp/core";
 import { plansDeepEqual, readH26xCodecOptions } from "@bitovp/core/wizard";
 import type { MessageKey } from "@/lib/i18n";
+import { relaySourcePrefix } from "@/lib/live-delivery";
 import {
 	buildLiveChannelPlan,
 	collapseGroup,
@@ -129,10 +130,13 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		? mediaDestination(muxPathMuxing)?.path
 		: undefined;
 	const manifestPath = plan.liveManifests[0]?.destination?.path;
+	// A v1 folder can itself end in video/720p or audio/news. The collocated
+	// master and TS files identify the full prefix before suffix inference.
 	const base =
-		muxPath !== undefined
+		relaySourcePrefix(plan) ??
+		(muxPath !== undefined
 			? muxPath.split("/").slice(0, -2).join("/")
-			: (manifestPath ?? "");
+			: (manifestPath ?? ""));
 	const selections = new Map(plan.ingest.map((entry) => [entry.key, entry]));
 	const inputOf = (rendition: Rendition, key: string, position: number) => {
 		const selection = selections.get(rendition.ingestKey);

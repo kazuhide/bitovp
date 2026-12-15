@@ -42,6 +42,40 @@ describe("MoQ metric panels", () => {
 		).toHaveTextContent("0 ms");
 	});
 
+	it("keeps the live latency unmeasured when only a buffer or update rate is available", () => {
+		const { container } = renderLocalized(
+			<MoqViewerMetrics
+				live
+				startedAt={startedAt}
+				samples={[
+					{
+						elapsedMs: 1000,
+						latencyMs: null,
+						renderingSource: "canvas",
+						fps: 12,
+						bufferSource: "player",
+						bufferSeconds: 0.375,
+					},
+				]}
+			/>,
+		);
+		const latency = container.querySelector('[data-moq-chart="latencyMs"]');
+		expect(latency).toHaveTextContent("Video latency (barcode)");
+		expect(latency).toHaveTextContent("Unmeasured");
+		expect(latency?.querySelector("[data-series]")).toBeNull();
+		expect(
+			screen.getByRole("button", {
+				name: "Video latency (barcode) — more information",
+			}),
+		).toHaveAccessibleDescription(/compatible timecodes/);
+		expect(
+			container.querySelector('[data-moq-chart="bufferSeconds"]'),
+		).toHaveTextContent("0.38 s");
+		expect(container.querySelector('[data-moq-chart="fps"]')).toHaveTextContent(
+			"Canvas image updates",
+		);
+	});
+
 	it("separates Canvas observations and Web X buffer from other sources", () => {
 		const { container } = renderLocalized(
 			<MoqViewerMetrics
@@ -93,7 +127,7 @@ describe("MoQ metric panels", () => {
 			source: "poll",
 			ingestStatus: null,
 			ingestHealthy: null,
-			videoIncomingBitrateBps: 2_400_000,
+			videoIncomingBitrateBps: 300_000,
 			audioIncomingBitrateBps: null,
 			videoFps: null,
 			droppedPacketsVideo: null,

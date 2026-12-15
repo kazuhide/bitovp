@@ -616,6 +616,21 @@ describe("ChannelsClient — filters", () => {
 		await user.selectOptions(screen.getByLabelText("Show"), value);
 	}
 
+	it("fetches a new first page for the selected delivery and clears it", async () => {
+		mockList(FLEET);
+		wrap(<ChannelsClient />);
+		await screen.findByText("Bravo healthy");
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+		const select = screen.getByLabelText("Delivery");
+		await user.selectOptions(select, "v1");
+		expect(
+			apiFetch.mock.calls.some(
+				([url]) => url === "/api/live-channels?delivery=v1",
+			),
+		).toBe(true);
+		await user.click(screen.getByRole("button", { name: "Clear" }));
+		expect(select).toHaveValue("");
+	});
 	it("Active narrows to the transitional/running rows", async () => {
 		mockList(FLEET);
 		wrap(<ChannelsClient />);

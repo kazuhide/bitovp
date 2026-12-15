@@ -747,15 +747,15 @@ it("preserves the first imported account binding and applies account defaults on
 	const select = (value: string) =>
 		fireEvent.change(account, { target: { value } });
 	select(fixtureAccountId);
-	expect(screen.getByLabelText(/Cloud region/i)).toHaveValue(
+	expect(screen.getByRole("combobox", { name: /Cloud region/i })).toHaveValue(
 		plan.bitmovin.cloudRegion,
 	);
 	select(otherAccountId);
-	expect(screen.getByLabelText(/Cloud region/i)).toHaveValue(
+	expect(screen.getByRole("combobox", { name: /Cloud region/i })).toHaveValue(
 		DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
 	);
 	// Give the deliberate switch an observable source distinct from account A's defaults.
-	fireEvent.change(screen.getByLabelText(/Cloud region/i), {
+	fireEvent.change(screen.getByRole("combobox", { name: /Cloud region/i }), {
 		target: { value: plan.bitmovin.cloudRegion },
 	});
 	select("");

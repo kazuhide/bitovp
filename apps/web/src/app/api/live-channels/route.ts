@@ -36,6 +36,7 @@ import {
 	summarizeOrigin,
 } from "@/app/live/[id]/delivery-status";
 import type { LiveChannelHealthDigest } from "@/app/live/live-shared";
+import { LIVE_DELIVERY_FILTERS } from "@/lib/live-delivery";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext, type ServerContext } from "@/lib/server/context";
@@ -57,6 +58,7 @@ import {
 	validationError,
 } from "@/lib/server/http";
 import { latestRunsFor } from "@/lib/server/latest-runs";
+import { deliveryWhere } from "@/lib/server/live-delivery-filter";
 import {
 	publicMoqListErrors,
 	publicScheduleOutcome,
@@ -154,6 +156,7 @@ const LIST_SELECT = {
 } as const;
 
 const querySchema = z.object({
+	delivery: z.enum(LIVE_DELIVERY_FILTERS).optional(),
 	limit: z.coerce.number().int().min(1).max(100).default(50),
 	cursor: z.uuid().optional(),
 	/** #160 PR4: probes are hidden by default; "only" feeds the probe list. */
@@ -287,6 +290,7 @@ async function openAlertCounts(
 export async function GET(req: Request) {
 	const url = new URL(req.url);
 	const parsed = querySchema.safeParse({
+		delivery: url.searchParams.get("delivery") ?? undefined,
 		limit: url.searchParams.get("limit") ?? undefined,
 		cursor: url.searchParams.get("cursor") ?? undefined,
 		probes: url.searchParams.get("probes") ?? undefined,
@@ -294,18 +298,20 @@ export async function GET(req: Request) {
 	if (!parsed.success) {
 		return validationError(parsed.error);
 	}
-	const { limit, cursor, probes } = parsed.data;
+	const { limit, cursor, probes, delivery } = parsed.data;
 	try {
 		const ctx = await getServerContext();
 		const rows = await ctx.prisma.liveChannel.findMany({
 			// Probes are infrastructure, not content (#160 PR4): the default
 			// list hides them; the settings probe list asks for "only".
-			where:
-				probes === "exclude"
+			where: {
+				...(delivery ? deliveryWhere(delivery) : {}),
+				...(probes === "exclude"
 					? { purpose: null }
 					: probes === "only"
 						? { purpose: "PROBE" }
-						: {},
+						: {}),
+			},
 			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
 			take: limit + 1,
 			...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

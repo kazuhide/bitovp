@@ -1,6 +1,7 @@
 "use client";
 
 import { type RefObject, useEffect, useState } from "react";
+import { InfoHint } from "@/components/ui/info-hint";
 import { useT } from "@/lib/i18n/context";
 import { moqArchiveClientTime } from "@/lib/moq-player/client-playback-time";
 
@@ -82,19 +83,27 @@ export function MoqClientPlaybackClock(props: Props) {
 	const date = !active || epoch === null ? null : new Date(epoch);
 	const iso =
 		date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+	const label = t(
+		live
+			? "moqPlayback.clientPlaybackTime"
+			: "moqPlayback.archivedClientPlaybackTime",
+	);
 	return (
 		<p
 			data-moq-client-playback-clock
 			aria-live="off"
-			title={live ? undefined : t("moqPlayback.archiveClockBasis")}
 			className="flex flex-wrap gap-x-2 text-xs text-zinc-400"
 		>
-			<span>
-				{t(
-					live
-						? "moqPlayback.clientPlaybackTime"
-						: "moqPlayback.archivedClientPlaybackTime",
-				)}
+			<span className="inline-flex items-center gap-1">
+				{label}
+				<InfoHint
+					labelFor={label}
+					text={t(
+						live
+							? "moqPlayback.liveClockBasis"
+							: "moqPlayback.archiveClockBasis",
+					)}
+				/>
 			</span>
 			{iso ? (
 				<time

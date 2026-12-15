@@ -48,10 +48,14 @@ function observations<T>(schema: z.ZodType<T>, cap: number) {
 }
 
 const streamObservation = z.object({
-	mediaType: z
-		.enum(["VIDEO", "AUDIO", "video", "audio"])
-		.optional()
-		.catch(undefined),
+	// Only an absent type can use the legacy video heuristic. observations()
+	// skips individual unsupported tracks without discarding valid neighbours.
+	mediaType: z.preprocess((value) => {
+		if (value == null) return undefined;
+		if (typeof value !== "string") return value;
+		const upper = value.toUpperCase();
+		return value === value.toLowerCase() ? value : upper;
+	}, z.enum(["VIDEO", "AUDIO", "video", "audio"]).optional()),
 	streamId: text,
 	codec: text,
 	width: number,
@@ -66,6 +70,9 @@ const streamObservation = z.object({
 	aspectRatio: z.union([z.string(), z.number()]).optional().catch(undefined),
 	numberOfAudioChannels: number,
 	audioChannelFormat: text,
+	// Preserve legacy audio hints so a Push sample is classified like a Poll.
+	channels: number,
+	channelLayout: text,
 	keyFrameIntervalAvg: number,
 	keyFrameIntervalMax: number,
 	keyFrameIntervalAvgLastMinute: number,
@@ -177,8 +184,9 @@ export function parsePushHeartbeatEvidence(value: unknown) {
 		ingest?.droppedPacketsAudio !== undefined ||
 		ingest?.corruptPacketsVideo !== undefined ||
 		ingest?.corruptPacketsAudio !== undefined ||
-		ingest?.streams?.some(({ mediaType, streamId, ...metrics }) =>
-			Object.values(metrics).some((metric) => metric !== undefined),
+		ingest?.streams?.some(
+			({ mediaType, streamId, channels, channelLayout, ...metrics }) =>
+				Object.values(metrics).some((metric) => metric !== undefined),
 		);
 	const outputMeasured =
 		output?.manifests?.hls?.some((manifest) =>

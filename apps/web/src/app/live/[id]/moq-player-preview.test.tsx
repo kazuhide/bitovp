@@ -164,6 +164,29 @@ afterEach(() => {
 });
 
 describe("MoQ playback operation analytics", () => {
+	it("copies the authenticated run page for active and ended previews, independent of the current tab", async () => {
+		const user = userEvent.setup();
+		const rendered = renderWithQuery(view());
+		const copy = () =>
+			user.click(screen.getByRole("button", { name: "Copy run history link" }));
+		const canonical = (runId: string) =>
+			`/live/${CHANNEL}/runs/${runId}/moq#moq-preview`;
+		expect(screen.getByRole("link", { name: "Open player" })).toHaveAttribute(
+			"href",
+			canonical(RUN),
+		);
+		await copy();
+		expect(await navigator.clipboard.readText()).toBe(
+			window.location.origin + canonical(RUN),
+		);
+		rendered.rerender(view(NEXT, false, true));
+		expect(screen.queryByRole("link", { name: "Open player" })).toBeNull();
+		await copy();
+		expect(await navigator.clipboard.readText()).toBe(
+			window.location.origin + canonical(NEXT),
+		);
+		expect(mocks.api).not.toHaveBeenCalled();
+	});
 	it("records click-to-first-frame once and waits for the start acknowledgement without delaying playback", async () => {
 		vi.useFakeTimers({ toFake: ["performance"] });
 		let acknowledge!: (response: { ok: boolean }) => void;
@@ -571,15 +594,128 @@ describe("explicit MoQ preview", () => {
 	});
 
 	it.each([
+		"empty",
+		"failed",
+	] as const)("keeps the current recording and its %s outcome visible once while reviewing an older session", async (outcome) => {
+		vi.useFakeTimers();
+		let recorder!: Recorder;
+		class Recorder extends EventTarget {
+			static isTypeSupported = () => true;
+			state = "inactive";
+			start() {
+				this.state = "recording";
+				recorder = this;
+			}
+			stop() {
+				this.state = "inactive";
+				this.dispatchEvent(new Event("stop"));
+			}
+		}
+		vi.stubGlobal("MediaRecorder", Recorder);
+		const olderId = "00000000-0000-4000-8000-000000000080";
+		let current!: MoqObservationSession;
+		mocks.observation.mockImplementation((value) => {
+			current = value;
+		});
+		mocks.history.mockImplementation(() => {
+			if (!current) return [];
+			const olderTime = new Date(
+				Date.parse(current.startedAt) - 60_000,
+			).toISOString();
+			return [
+				current,
+				{
+					...current,
+					id: olderId,
+					startedAt: olderTime,
+					createdAt: olderTime,
+					updatedAt: olderTime,
+				},
+			];
+		});
+		const { container } = renderWithQuery(view());
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Play" }));
+			await vi.advanceTimersByTimeAsync(100);
+		});
+		Object.assign(video, {
+			captureStream: () => ({
+				getTracks: () => [{ stop: vi.fn() }],
+				getVideoTracks: () => [{}],
+			}),
+		});
+		await act(async () => {
+			frames = 3;
+			video.currentTime = 1;
+			video.dispatchEvent(new Event("timeupdate"));
+			await vi.advanceTimersByTimeAsync(100);
+		});
+		const selector = screen.getByRole("combobox", {
+			name: "Observation session",
+		});
+		const select = (id: string) =>
+			fireEvent.change(selector, { target: { value: id } });
+		function expectCurrent(state: string) {
+			const rows = container.querySelectorAll(
+				`[data-moq-recording-session="${current.id}"]`,
+			);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toBeVisible();
+			expect(rows[0]).toHaveAttribute("data-moq-recording", state);
+			expect(rows[0]?.querySelector("time")).toHaveAttribute(
+				"datetime",
+				current.startedAt,
+			);
+		}
+		expect(selector).toHaveValue(current.id);
+		select(olderId);
+		expectCurrent("recording");
+		select(current.id);
+		expectCurrent("recording");
+		select(olderId);
+		act(() => {
+			if (outcome === "failed") recorder.dispatchEvent(new Event("error"));
+			else recorder.stop();
+		});
+		expect(selector).toHaveValue(olderId);
+		expectCurrent(outcome);
+		select(current.id);
+		expectCurrent(outcome);
+		expect(screen.queryByText("No received-video recording")).toBeNull();
+	});
+	it.each([
 		{ standalone: false, commits: true },
 		{ standalone: true, commits: true },
 		{ standalone: true, commits: false },
-	])("reconciles an uncertain recording after the run ends ($standalone, $commits)", async ({
+		{
+			standalone: false,
+			commits: true,
+			issue: "MOQ_ARCHIVE_STORAGE_UNAVAILABLE",
+			expected: /recording location.*write permissions/,
+		},
+		{
+			standalone: true,
+			commits: false,
+			issue: "MOQ_ARCHIVE_MEDIA_INVALID",
+			expected: /process WebM.*conversion and analysis/,
+		},
+	])("reconciles an uncertain recording after the run ends ($standalone, $commits, $issue)", async ({
 		standalone,
 		commits,
+		issue,
+		expected,
 	}) => {
 		vi.useFakeTimers();
-		const upload = vi.fn().mockRejectedValue(new TypeError("Connection lost"));
+		const upload = issue
+			? vi
+					.fn()
+					.mockResolvedValue(
+						Response.json(
+							{ error: "SYNTHETIC_INTERNAL_PATH", details: { code: issue } },
+							{ status: 503 },
+						),
+					)
+			: vi.fn().mockRejectedValue(new TypeError("Connection lost"));
 		vi.stubGlobal("fetch", upload);
 		class Recorder extends EventTarget {
 			static isTypeSupported = () => true;
@@ -653,6 +789,13 @@ describe("explicit MoQ preview", () => {
 			`[data-moq-history="${RUN}"]`,
 		);
 		expect(history).toHaveTextContent("Recording save could not be confirmed");
+		expect(history).not.toHaveTextContent("SYNTHETIC_INTERNAL_PATH");
+		if (expected)
+			expect(
+				screen.getByRole("button", {
+					name: "Recording save could not be confirmed — more information",
+				}),
+			).toHaveAccessibleDescription(expected);
 		expect(history).not.toHaveTextContent("No received-video recording");
 		expect(history?.querySelector("video")).toBeNull();
 
@@ -779,6 +922,12 @@ describe("explicit MoQ preview", () => {
 		const target = screen.getByRole("spinbutton", {
 			name: "Target buffer (ms)",
 		});
+		expect(
+			screen.getByRole("button", {
+				name: "Target buffer (ms) — more information",
+			}),
+		).toHaveAccessibleDescription(/actual buffer in seconds/);
+		expect(screen.getByText("Target buffer 2000 ms")).toBeVisible();
 		const apply = screen.getByRole("button", { name: "Apply" });
 		await user.clear(target);
 		await user.type(target, "750");
@@ -793,6 +942,7 @@ describe("explicit MoQ preview", () => {
 		await user.type(target, "1250");
 		await user.click(apply);
 		expect(source.setTargetBufferLevel).toHaveBeenLastCalledWith(1.25);
+		expect(screen.getByText("Target buffer 1250 ms")).toBeVisible();
 		expect(factory).toHaveBeenCalledOnce();
 		expect(player.sources.remove).not.toHaveBeenCalled();
 		expect(source.play).toHaveBeenCalledOnce();

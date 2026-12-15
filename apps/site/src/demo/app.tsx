@@ -8,7 +8,7 @@ import {
 	useEffect,
 	useState,
 } from "react";
-import { CMAF_ABR_PRESET } from "@/app/live/new/cmaf-abr-preset";
+import { parseLivePreset } from "@/app/live/new/live-presets";
 import { AppShell } from "@/components/app-shell";
 import { Providers } from "@/components/providers";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -188,21 +188,25 @@ function Screen({ route }: { route: string }) {
 	if (path === "/live/feeders") return <Feeders />;
 	const feeder = /^\/live\/feeders\/([^/]+)$/.exec(path);
 	if (feeder?.[1]) return <Feeder id={feeder[1]} />;
-	if (path === "/live/new")
+	if (path === "/live/new") {
+		const preset =
+			!url.searchParams.has("from") &&
+			url.searchParams.get("mode") !== "aisa-preview" &&
+			url.searchParams.getAll("preset").length === 1
+				? parseLivePreset(url.searchParams.get("preset"))
+				: undefined;
 		return (
 			<LiveWizard
-				initialPreset={
-					!url.searchParams.has("from") &&
-					url.searchParams.get("mode") !== "aisa-preview" &&
-					url.searchParams.getAll("preset").length === 1 &&
-					url.searchParams.get("preset") === CMAF_ABR_PRESET
-						? CMAF_ABR_PRESET
-						: undefined
+				key={route}
+				initialPreset={preset}
+				initialRelayPrefix={
+					preset === "mediapackage-v1" ? "live/sample" : undefined
 				}
 				duplicateFrom={url.searchParams.get("from") ?? undefined}
 				submitLabel={text.createChannel}
 			/>
 		);
+	}
 	const channel = /^\/live\/([^/]+)$/.exec(path);
 	if (channel?.[1]) return <Channel id={channel[1]} />;
 	const quality = /^\/qc\/([^/]+)$/.exec(path);

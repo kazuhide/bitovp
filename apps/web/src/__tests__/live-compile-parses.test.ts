@@ -88,6 +88,7 @@ describe("every live-run compile parses its plan first", () => {
 	 * guarantee silently and being wrong about it.
 	 */
 	const DECLARED = {
+		"apps/site/src/demo/fixtures.ts": 1,
 		"apps/web/src/app/api/live-channels/[id]/actions/route.ts": 1,
 		"apps/worker/src/scheduler/sweep.ts": 2,
 	} as const;
@@ -124,9 +125,27 @@ describe("every live-run compile parses its plan first", () => {
 	 * they edit and nobody reviews. Adding an entry is a decision with a name on
 	 * it; loosening a regex is not.
 	 *
-	 * Empty today, deliberately: no call site currently needs it.
+	 * Pin the demo's extracted argument separately below.
 	 */
-	const ARGUMENT_POSITION_EXEMPT: Record<string, string> = {};
+	const ARGUMENT_POSITION_EXEMPT: Record<string, string> = {
+		"apps/site/src/demo/fixtures.ts#0":
+			"liveRecord uses the same parsed plan for the simulated step log and the channel returned to the browser.",
+	};
+
+	it("the demo compiles the same validated plan it returns for playback", () => {
+		const src = readFileSync(
+			join(REPO_ROOT, "apps/site/src/demo/fixtures.ts"),
+			"utf8",
+		);
+		const body = src.slice(
+			src.indexOf("export function liveRecord("),
+			src.indexOf("export function demoChannels("),
+		);
+		expect(body).toMatch(
+			/const plan = liveChannelPlanSchema\.parse\(rawPlan\);\s*const \{ entries, outputPrefix \} = compileLiveRunStepLog\(plan,/,
+		);
+		expect(body).toMatch(/return \{[^}]*\bplan,\s*stepLog,/);
+	});
 
 	it.each(
 		Object.keys(DECLARED),

@@ -44,6 +44,7 @@ import { StepTimeline } from "@/components/step-timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CompactDetailText } from "@/components/ui/compact-detail-text";
+import { InfoHint } from "@/components/ui/info-hint";
 import { activityQuery } from "@/lib/activity-query";
 import { aisaResultSchema } from "@/lib/aisa-live/contracts";
 import { apiFetch } from "@/lib/api";
@@ -52,6 +53,7 @@ import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { useQcVmafEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
+import { relaySourcePrefix } from "@/lib/live-delivery";
 import type { LiveScheduleDto } from "@/lib/live-runtime/schemas";
 import type { AisaSelectedRun } from "./aisa-run-selection";
 import { AlertPanel, type ChannelAlertEvent } from "./alert-panel";
@@ -432,6 +434,10 @@ function ChannelConsole({
 	const plan = liveChannelPlanSchema.safeParse(
 		aisaRow && !aisaOperatorAllowed ? null : row.plan,
 	);
+	const relayPrefix =
+		plan.success && !(run && startRequested)
+			? relaySourcePrefix(plan.data, run)
+			: null;
 	const liveInput = plan.success ? plan.data.liveInput : null;
 	const rtmpInput =
 		liveInput?.kind === "RTMP" || liveInput?.kind === "REDUNDANT_RTMP";
@@ -1812,6 +1818,20 @@ function ChannelConsole({
 							<span className="text-xs text-zinc-500">
 								{plan.data.bitmovin.cloudRegion} · {plan.data.liveInput.kind}
 							</span>
+						) : null}
+						{relayPrefix ? (
+							<div className="flex min-w-0 max-w-full items-center gap-1.5 text-xs text-zinc-400">
+								<span className="shrink-0">{t("liveDelivery.prefix")}</span>
+								<InfoHint
+									labelFor={t("liveDelivery.prefix")}
+									text={t("liveDelivery.prefixHelp")}
+								/>
+								<CopyableId
+									className="min-w-0"
+									value={relayPrefix}
+									label={t("liveDelivery.prefix")}
+								/>
+							</div>
 						) : null}
 						{showAisaFeature ? (
 							<Badge>{t("aisaLive.featureBadge")}</Badge>

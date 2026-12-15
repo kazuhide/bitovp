@@ -277,7 +277,7 @@ test("fixed local gates include API freshness and the runner tests, never deploy
 	);
 	assert.equal(
 		pkg.scripts["test:mediapackage-relay"],
-		"node --test tools/mediapackage-relay/relay.test.mjs",
+		"node --test tools/mediapackage-relay/relay.test.mjs tools/mediapackage-relay/v1-publish.test.mjs tools/mediapackage-relay/v1-upload.test.mjs tools/mediapackage-relay/v1-runner.test.mjs",
 	);
 	assert.equal(
 		pkg.scripts["test:s3-watch-folder"],

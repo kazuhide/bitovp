@@ -2,7 +2,6 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { Play, Square } from "lucide-react";
-import Link from "next/link";
 import {
 	useCallback,
 	useEffect,
@@ -48,12 +47,14 @@ import { DetailSummary } from "./detail-typography";
 import { MoqClientPlaybackClock } from "./moq-client-playback-clock";
 import { MoqEncoderHistory } from "./moq-encoder-history";
 import { type MoqArchiveSave, MoqHistoryPanel } from "./moq-history-panel";
+import { MoqObservationScope } from "./moq-observation-scope";
 import { MoqPlaybackControls } from "./moq-playback-controls";
 import { MoqPlaybackStages } from "./moq-playback-stages";
 import {
 	MoqContinuityIndicator,
 	MoqPlayerStatistics,
 } from "./moq-player-statistics";
+import { MoqRunLinks } from "./moq-run-links";
 import { MoqViewerMetrics } from "./moq-viewer-metrics";
 import {
 	moqObservationHistoryKey,
@@ -128,8 +129,11 @@ function MoqPlaybackAttempt({
 	const closing = useRef<Promise<void> | undefined>(undefined);
 	const archiveGeneration = useRef(0);
 	const mounted = useRef(true);
-	const [recordingState, setRecordingState] =
-		useState<MoqRecordingState>("idle");
+	const [recorder, setRecorder] = useState<{
+		state: MoqRecordingState;
+		sessionId?: string;
+	}>({ state: "idle" });
+	const { state: recordingState, sessionId: localSessionId } = recorder;
 	const [archiveSaves, setArchiveSaves] = useState<MoqArchiveSave[]>([]);
 	const [historyState, setHistoryState] = useState<
 		MoqHistorySaveState | "idle"
@@ -255,7 +259,7 @@ function MoqPlaybackAttempt({
 		setSamples([]);
 		setConfiguration(null);
 		setRelay(undefined);
-		setRecordingState("idle");
+		setRecorder({ state: "idle" });
 		setHistoryState("idle");
 		setAnalyticsState("not-configured");
 		if (typeof Reflect.get(window, "WebTransport") !== "function") {
@@ -314,10 +318,10 @@ function MoqPlaybackAttempt({
 				descriptor,
 				startedAt: startedWall,
 				startedMonotonicMs: startedAt,
-				onRecordingState: (value) => {
+				onRecordingState: (value, issue) => {
 					if (!visibleArchive()) return;
-					setRecordingState(value);
 					const sessionId = attempt.archive?.id;
+					setRecorder({ state: value, sessionId });
 					if (!sessionId) return;
 					const pending: MoqArchiveSave | undefined =
 						value === "unconfirmed"
@@ -325,12 +329,13 @@ function MoqPlaybackAttempt({
 									sessionId,
 									startedAt: startedWall,
 									state: value,
+									issue,
 									confirmUntilMs:
 										performance.now() + MOQ_ARCHIVE_SAVE_TIMEOUT_MS,
 								}
-							: value === "saving"
-								? { sessionId, startedAt: startedWall, state: value }
-								: undefined;
+							: value === "idle" || value === "unavailable"
+								? undefined
+								: { sessionId, startedAt: startedWall, state: value };
 					setArchiveSaves((saves) => {
 						const others = saves.filter((save) => save.sessionId !== sessionId);
 						if (pending) return [...others, pending];
@@ -471,16 +476,10 @@ function MoqPlaybackAttempt({
 					channelId={channelId}
 					runId={runId}
 					active={false}
+					standalone={standalone}
+					localSessionId={localSessionId}
 					archiveSaves={archiveSaves}
 				/>
-			) : null}
-			{!active && !standalone ? (
-				<Link
-					href={`/live/${channelId}/runs/${runId}/moq#moq-preview`}
-					className="inline-block text-xs text-zinc-400 underline underline-offset-2 hover:text-zinc-200"
-				>
-					{t("moqPlayback.openPlayer")}
-				</Link>
 			) : null}
 			<details key="live" open={active} className="min-w-0 space-y-2">
 				<DetailSummary className={active ? "hidden" : undefined}>
@@ -555,13 +554,17 @@ function MoqPlaybackAttempt({
 									{t("moqPlayback.cleanupPending")}
 								</span>
 							) : null}
-							{active && !standalone ? (
-								<Link
-									href={`/live/${channelId}/runs/${runId}/moq#moq-preview`}
-									className="text-xs text-zinc-300 underline underline-offset-2 sm:ml-auto"
-								>
-									{t("moqPlayback.openPlayer")}
-								</Link>
+							{active ? (
+								<MoqRunLinks
+									channelId={channelId}
+									runId={runId}
+									standalone={standalone}
+								/>
+							) : null}
+							{active &&
+							!liveHistory?.sessions.length &&
+							!archiveSaves.length ? (
+								<MoqObservationScope />
 							) : null}
 						</div>
 						{active ? (
@@ -616,7 +619,7 @@ function MoqPlaybackAttempt({
 					</details>
 				) : null}
 				<div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-500">
-					{recordingState !== "saving" && recordingState !== "unconfirmed" ? (
+					{recordingState === "idle" || recordingState === "unavailable" ? (
 						<p
 							aria-live="polite"
 							data-moq-recording={recordingState}
@@ -643,6 +646,7 @@ function MoqPlaybackAttempt({
 					runId={runId}
 					active
 					hideEncoder
+					localSessionId={localSessionId}
 					archiveSaves={archiveSaves}
 				/>
 			) : null}

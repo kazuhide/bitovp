@@ -230,7 +230,20 @@ export function runCensus(mode, file, generate = generateCensus) {
 	} catch (error) {
 		return { status: 1, stdout: [], stderr: [`API census cannot be checked: ${error.message}`, REFRESH] };
 	}
-	if (!differences.length) return { status: 0, stdout: passed, stderr: [] };
+	// A refreshed snapshot can agree with source even after a call disappears.
+	// Only the development --write mode may produce an incomplete inventory.
+	if (!differences.length) {
+		const missing = current.endpoints.filter((row) => row.status !== "source-confirmed" || !row.evidence.length);
+		const total = current.endpoints.length;
+		if (!total || missing.length || current.summary.totalOperations !== total ||
+			current.summary.sourceConfirmed !== total || current.summary.unconfirmed !== 0) {
+			return { status: 1, stdout: [], stderr: [
+				"Encoding API source coverage must be 100%. Check the SDK inventory and implement each missing operation.",
+				...missing.map((row) => "  " + row.sdkMethod + " (" + row.httpVerb + " " + row.path + ")"),
+			] };
+		}
+		return { status: 0, stdout: passed, stderr: [] };
+	}
 	const shown = differences.slice(0, 40).map((line) => `  ${line}`);
 	if (differences.length > shown.length) shown.push(`  ... and ${differences.length - shown.length} more`);
 	return { status: 1, stdout: [], stderr: [`API census is stale: ${differences.length} difference${differences.length === 1 ? "" : "s"} from the source.`, ...shown, REFRESH] };

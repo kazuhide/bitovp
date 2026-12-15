@@ -316,23 +316,102 @@ describe("curlForStep — endpoint mapping", () => {
 	it.each([
 		"HD",
 		"CUSTOM",
+		"CHANNEL",
 		undefined,
 	] as const)("routes Live %s and strips the application selector", (encodingOption) => {
+		const encodingId = randomUUID();
 		const result = curlForStep(
 			step({
 				kind: "START_LIVE_ENCODING",
-				refs: { encodingId: "enc-hd" },
+				refs: { encodingId: "encoding" },
 				payload: encodingOption ? { encodingOption } : {},
-				request: { streamKey: "example", encodingOption, refs: {} },
+				request: { streamKey: "example", encodingOption, refs: { encodingId } },
 			}),
 		);
-		expect(result.ok).toBe(true);
-		if (!result.ok) return;
+		if (!result.ok) throw new Error(result.code);
 		expect(result.command).toContain(
-			`/encoding/encodings/enc-hd/live/${encodingOption === "HD" ? "hd/" : ""}start`,
+			`/encoding/encodings/${encodingId}/live/${encodingOption === "CHANNEL" ? "channel/" : encodingOption === "HD" ? "hd/" : ""}start`,
 		);
 		expect(result.command).not.toContain("encodingOption");
-		expect(result.command).toContain('"streamKey": "example"');
+		expect(result.command).not.toContain("example");
+		expect(result.command).toContain(`"streamKey": "${REDACTED}"`);
+	});
+	it("pairs 24/7 manifest options by compiled key in the order of resolved IDs", () => {
+		const first = randomUUID();
+		const second = randomUUID();
+		const result = curlForStep(
+			step({
+				kind: "START_LIVE_ENCODING",
+				refs: {
+					encodingId: "encoding",
+					liveHlsManifestIds: ["manifest:two", "manifest:one"],
+				},
+				payload: { encodingOption: "CHANNEL" },
+				request: {
+					streamKey: REDACTED,
+					encodingOption: "CHANNEL",
+					hlsManifests: {
+						one: { timeshift: 120 },
+						two: { insertProgramDateTime: false },
+					},
+					refs: {
+						encodingId: randomUUID(),
+						liveHlsManifestIds: [second, first],
+					},
+				},
+			}),
+		);
+		if (!result.ok) throw new Error(result.code);
+		expect(
+			JSON.parse(result.command.split("--data '")[1]?.slice(0, -1) ?? ""),
+		).toEqual({
+			streamKey: REDACTED,
+			hlsManifests: [
+				{ manifestId: second, insertProgramDateTime: false },
+				{ manifestId: first, timeshift: 120 },
+			],
+		});
+	});
+	it("withholds Live starts with incomplete or conflicting snapshots and private POIS data", () => {
+		const refs = {
+			encodingId: randomUUID(),
+			liveDashManifestIds: [randomUUID()],
+		};
+		const request = {
+			encodingOption: "CHANNEL",
+			streamKey: REDACTED,
+			dashManifests: { main: {} },
+			refs,
+		};
+		const entry = step({
+			kind: "START_LIVE_ENCODING",
+			refs: { encodingId: "encoding", liveDashManifestIds: ["manifest:main"] },
+			payload: { encodingOption: "CHANNEL" },
+		});
+		for (const snapshot of [
+			undefined,
+			{ ...request, encodingOption: "HD" },
+			{ ...request, refs: { ...refs, encodingId: "encoding" } },
+			{ ...request, refs: { ...refs, liveDashManifestIds: ["manifest:main"] } },
+			{ ...request, refs: { ...refs, liveDashManifestIds: [] } },
+			{ ...request, refs: { encodingId: refs.encodingId } },
+			{ ...request, dashManifests: { alternate: {} } },
+			{ ...request, dashManifests: { main: { manifestId: randomUUID() } } },
+			{
+				...request,
+				esamSettings: {
+					poisEndpoint: "https://pois.example.org/?token=hidden",
+				},
+			},
+			{
+				...request,
+				esamSettings: {
+					poisEndpoint: "https://pois.example.org/",
+					username: "private",
+				},
+			},
+		])
+			expect(canCurlStep({ ...entry, request: snapshot })).toBe(false);
 	});
 	it("does not guess a start endpoint for unresolved AUTO or malformed selectors", () => {
 		for (const encodingOption of ["AUTO", "invalid", null]) {
@@ -613,6 +692,9 @@ describe("every operation kind is classified", () => {
 	 * therefore be either curl-able or listed below WITH a reason.
 	 */
 	const NO_CURL_BY_DESIGN: Record<string, string> = {
+		CREATE_CODEC_AC3: "The legacy AC3 encoder was retired",
+		CREATE_CODEC_EAC3: "The legacy EAC3 encoder was retired",
+		CREATE_OUTPUT_SFTP: "SFTP outputs were retired",
 		CREATE_PROGRESSIVE_TS_ID3: "The public snapshot omits the ID3 payload",
 		CREATE_DRM_TYPED: "The request contains a vaulted DRM key",
 		CREATE_INPUT_S3_ROLE_BASED: "the role ARN is resolved from the vault",
@@ -680,6 +762,22 @@ describe("every operation kind is classified", () => {
 					kind === "CREATE_CODEC_H262"
 						? { name: "XDCAM", bitrate: 50000000, profile: "MPEG2_422" }
 						: { name: "MP3", bitrate: 128000 },
+			});
+		if (kind === "START_LIVE_ENCODING")
+			return step({
+				kind,
+				refs: { encodingId: "encoding" },
+				request: { streamKey: REDACTED, refs: { encodingId: randomUUID() } },
+			});
+		if (kind === "CREATE_NIELSEN_WATERMARK")
+			return step({
+				kind,
+				refs: { encodingId: "encoding" },
+				request: {
+					pcmToId3TaggingEnabled: true,
+					distributorId: "station.example",
+					refs: { encodingId: randomUUID() },
+				},
 			});
 		if (kind === "CREATE_STREAM_FILTERS")
 			return step({

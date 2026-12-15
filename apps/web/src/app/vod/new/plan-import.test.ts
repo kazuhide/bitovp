@@ -125,6 +125,16 @@ describe("plan import (expert mode)", () => {
 			expect(evaluation.plan).toEqual(
 				encodingPlanSchema.parse(JSON.parse(text)),
 			);
+			if (name.startsWith("dash-hls-sftp-output-")) {
+				expect(evaluation.issues).toContainEqual(
+					expect.objectContaining({
+						code: "PLAN_RETIRED_OUTPUT",
+						level: "error",
+					}),
+				);
+				expect(evaluation.ops).toEqual([]);
+				return;
+			}
 			expect(evaluation.issues.filter((i) => i.level === "error")).toEqual([]);
 			expect(evaluation.opCount).toBeGreaterThan(0);
 			// The OPS themselves, not just their count — review-170's mutation
@@ -239,14 +249,14 @@ describe("preset checklist helpers", () => {
 		expect(isPlaceholderCredentialId(input?.id ?? "")).toBe(true);
 	});
 
-	it("collects SFTP and NexGuard provider filters", () => {
+	it("skips retired SFTP outputs and keeps the NexGuard credential filter", () => {
 		const sftp = collectCredentialRefs(
 			load("dash-hls-sftp-output-post-encoding"),
 		);
 		expect(
 			sftp.find((ref) => ref.contexts.some((c) => c.includes("outputs")))
 				?.providers,
-		).toEqual(["SFTP"]);
+		).toBeUndefined();
 		const nexguard = collectCredentialRefs(load("nexguard-watermarking"));
 		expect(
 			nexguard.find((ref) => ref.contexts.some((c) => c.includes("nexguard")))
@@ -324,7 +334,7 @@ describe("preset checklist helpers", () => {
 			}
 			const rec = value as Record<string, unknown>;
 			const here = typeof rec.kind === "string" ? rec.kind : kind;
-			if (typeof rec.credentialId === "string") {
+			if (typeof rec.credentialId === "string" && here !== "SFTP") {
 				const entry = out.get(rec.credentialId) ?? {
 					kinds: new Set<string>(),
 					count: 0,

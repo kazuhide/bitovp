@@ -34,10 +34,12 @@ import type { LiveWizardState } from "./build-live-plan";
  * the new kind is classified. A hand-written array would have gone stale in
  * exactly the way the feature did.
  */
-const LIVE_OUTPUT_KINDS: Record<LiveWizardState["output"]["kind"], true> = {
+const LIVE_OUTPUT_KINDS: Record<
+	Exclude<LiveWizardState["output"]["kind"], "SFTP">,
+	true
+> = {
 	S3: true,
 	AZURE: true,
-	SFTP: true,
 	GENERIC_S3: true,
 	GCS: true,
 	GCS_SERVICE_ACCOUNT: true,
@@ -61,6 +63,11 @@ describe("every live output kind is reachable from a credential", () => {
 			unreachable,
 			"a destination the plan can express but no credential can select — this is how MSL was greyed out for an Akamai customer",
 		).toEqual([]);
+	});
+
+	it("does not offer historical SFTP outputs for Live or VOD", () => {
+		expect(liveOutputKindForProvider("SFTP")).toBeNull();
+		expect(outputKindForProvider("SFTP")).toBeNull();
 	});
 
 	it("makes an MSL credential selectable, by name", () => {

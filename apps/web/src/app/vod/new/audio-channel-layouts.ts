@@ -1,4 +1,4 @@
-import { CODEC_OPTIONS, OPUS_CHANNEL_LAYOUTS } from "@bitovp/core";
+import { OPUS_CHANNEL_LAYOUTS } from "@bitovp/core";
 
 // SDK enum keys, not wire values: sdkEnumValue resolves them at execution.
 // Kept browser-safe; parity with the installed SDK is covered by UI tests.
@@ -45,8 +45,8 @@ export const AUDIO_CHANNEL_LAYOUTS: Record<
 	AAC: AAC_CHANNEL_LAYOUTS,
 	HE_AAC_V1: AAC_CHANNEL_LAYOUTS,
 	HE_AAC_V2: AAC_CHANNEL_LAYOUTS,
-	AC3: CODEC_OPTIONS.Ac3ChannelLayout,
-	EAC3: CODEC_OPTIONS.Ac3ChannelLayout,
+	AC3: [],
+	EAC3: [],
 	OPUS: OPUS_CHANNEL_LAYOUTS,
 	PCM: ["MONO", "STEREO"],
 	DD: DOLBY_CHANNEL_LAYOUTS,

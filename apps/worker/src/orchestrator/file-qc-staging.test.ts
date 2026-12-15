@@ -1,6 +1,7 @@
 import {
 	compileFileQcStagingOperations,
 	type EncodingPlanInput,
+	expectedFileQcStagingOperations,
 	type FileQcStagingTarget,
 	initStepLog,
 	type StepLogEntry,
@@ -14,7 +15,9 @@ vi.mock("@bitovp/core", async (original) => {
 	const core = await original<typeof import("@bitovp/core")>();
 	return {
 		...core,
-		compileFileQcStagingOperations: vi.fn(core.compileFileQcStagingOperations),
+		expectedFileQcStagingOperations: vi.fn(
+			core.expectedFileQcStagingOperations,
+		),
 	};
 });
 
@@ -140,7 +143,7 @@ afterEach(() => {
 describe("File QC staging before VOD encoder setup", () => {
 	it("passes the worker egress policy into retained staging validation", () => {
 		const saved = persistedOperations();
-		const compile = vi.mocked(compileFileQcStagingOperations);
+		const compile = vi.mocked(expectedFileQcStagingOperations);
 		compile.mockClear();
 		vi.stubEnv(
 			"SECRET_EGRESS_ALLOWED_HOSTS",

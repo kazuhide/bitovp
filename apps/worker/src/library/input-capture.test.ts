@@ -252,6 +252,14 @@ describe("actual version-pinned encoding input capture", () => {
 		expect(JSON.stringify(receipt)).not.toContain(sent.password);
 		expect(JSON.stringify(result)).not.toContain(sent.password);
 	});
+	it("does not provision a new provider input for a retired video preset", async () => {
+		const f = setup();
+		required(f.job.plan.renditions[0]).presetConfiguration = "VOD_HIGH_SPEED";
+		expect(await f.make()(f.input)).toBeNull();
+		expect(f.browser.headObject).not.toHaveBeenCalled();
+		expect(f.receipts).toHaveLength(0);
+		expect(f.sdk.createHttpsInput).not.toHaveBeenCalled();
+	});
 	it("keeps ordinary encoding unchanged while capture is disabled", async () => {
 		const f = setup();
 		expect(await f.make(null)(f.input)).toBeNull();

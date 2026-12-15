@@ -1,11 +1,9 @@
 import type {
 	AacAudioConfiguration,
-	Ac3AudioConfiguration,
 	Av1VideoConfiguration,
 	DolbyAtmosAudioConfiguration,
 	DolbyDigitalAudioConfiguration,
 	DolbyDigitalPlusAudioConfiguration,
-	Eac3AudioConfiguration,
 	H264VideoConfiguration,
 	H265V2VideoConfiguration,
 	H265VideoConfiguration,
@@ -50,20 +48,6 @@ export const configurations = {
 		get: (api, { id }) => api.encoding.configurations.audio.aac.get(id),
 		remove: (api, { id }) => api.encoding.configurations.audio.aac.delete(id),
 	}),
-	CREATE_CODEC_AC3: defineFamily<Ac3AudioConfiguration>({
-		parents: [],
-		fields: [
-			"bitrate",
-			"channelLayout",
-			"createdAt",
-			"id",
-			"modifiedAt",
-			"name",
-			"rate",
-		],
-		get: (api, { id }) => api.encoding.configurations.audio.ac3.get(id),
-		remove: (api, { id }) => api.encoding.configurations.audio.ac3.delete(id),
-	}),
 	CREATE_CODEC_DOLBY_ATMOS: defineFamily<DolbyAtmosAudioConfiguration>({
 		parents: [],
 		fields: ["bitrate", "createdAt", "id", "modifiedAt", "name", "rate"],
@@ -102,20 +86,6 @@ export const configurations = {
 			api.encoding.configurations.audio.dolbyDigitalPlus.get(id),
 		remove: (api, { id }) =>
 			api.encoding.configurations.audio.dolbyDigitalPlus.delete(id),
-	}),
-	CREATE_CODEC_EAC3: defineFamily<Eac3AudioConfiguration>({
-		parents: [],
-		fields: [
-			"bitrate",
-			"channelLayout",
-			"createdAt",
-			"id",
-			"modifiedAt",
-			"name",
-			"rate",
-		],
-		get: (api, { id }) => api.encoding.configurations.audio.eac3.get(id),
-		remove: (api, { id }) => api.encoding.configurations.audio.eac3.delete(id),
 	}),
 	CREATE_CODEC_OPUS: defineFamily<OpusAudioConfiguration>({
 		parents: [],

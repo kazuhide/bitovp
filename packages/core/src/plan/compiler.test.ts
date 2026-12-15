@@ -13,7 +13,7 @@ const FIXTURES = VOD_FIXTURES;
 
 import { encodingPlanSchema } from "./schema";
 import { loadPlan } from "./test-support";
-import { planHasErrors, validatePlan } from "./validate";
+import { validatePlan } from "./validate";
 
 /**
  * Golden tests (REQUIREMENTS §7.1): each encoding examples scenario is a plan
@@ -234,8 +234,16 @@ describe("compilePlan golden fixtures", () => {
 			const ops = compilePlan(plan);
 			const expectedPath = join(dir, `${name}.ops.json`);
 
-			it("validates with codec modes separate from the start request", () => {
-				expect(planHasErrors(validatePlan(plan))).toBe(false);
+			it("only rejects historical plans using retired outputs", () => {
+				expect(
+					validatePlan(plan)
+						.filter((i) => i.level === "error")
+						.map((i) => i.code),
+				).toEqual(
+					name.startsWith("dash-hls-sftp-output-")
+						? ["PLAN_RETIRED_OUTPUT"]
+						: [],
+				);
 			});
 
 			it("matches the golden operation sequence", () => {

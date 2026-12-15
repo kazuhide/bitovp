@@ -1,23 +1,7 @@
 import { z } from "zod";
 
-/** SDK 1.287.0 enum names and wire values; safe to share with browser code. */
+/** SDK 1.292.0 enum names and wire values; safe to share with browser code. */
 export const CODEC_ENUM_VALUES = {
-	Ac3ChannelLayout: {
-		NONE: "NONE",
-		MONO: "MONO",
-		CL_STEREO: "STEREO",
-		CL_SURROUND: "SURROUND",
-		CL_QUAD: "QUAD",
-		CL_2_1: "2.1",
-		CL_2_2: "2.2",
-		CL_3_1: "3.1",
-		CL_4_0: "4.0",
-		CL_4_1: "4.1",
-		CL_5_0: "5.0",
-		CL_5_0_BACK: "5.0_BACK",
-		CL_5_1: "5.1",
-		CL_5_1_BACK: "5.1_BACK",
-	},
 	AutoLevelSetup: {
 		ENABLED: "ENABLED",
 		DISABLED: "DISABLED",
@@ -342,21 +326,14 @@ export const CODEC_ENUM_VALUES = {
 		CENTERED: "CENTERED",
 	},
 	PresetConfiguration: {
-		LIVE_ULTRAHIGH_QUALITY: "LIVE_ULTRAHIGH_QUALITY",
-		LIVE_VERYHIGH_QUALITY: "LIVE_VERYHIGH_QUALITY",
 		LIVE_HIGH_QUALITY: "LIVE_HIGH_QUALITY",
 		LIVE_STANDARD: "LIVE_STANDARD",
 		LIVE_LOW_LATENCY: "LIVE_LOW_LATENCY",
-		LIVE_LOWER_LATENCY: "LIVE_LOWER_LATENCY",
 		LIVE_VERYLOW_LATENCY: "LIVE_VERYLOW_LATENCY",
 		VOD_HIGH_QUALITY: "VOD_HIGH_QUALITY",
 		VOD_QUALITY: "VOD_QUALITY",
 		VOD_STANDARD: "VOD_STANDARD",
 		VOD_SPEED: "VOD_SPEED",
-		VOD_HIGH_SPEED: "VOD_HIGH_SPEED",
-		VOD_VERYHIGH_SPEED: "VOD_VERYHIGH_SPEED",
-		VOD_EXTRAHIGH_SPEED: "VOD_EXTRAHIGH_SPEED",
-		VOD_SUPERHIGH_SPEED: "VOD_SUPERHIGH_SPEED",
 		VOD_ULTRAHIGH_SPEED: "VOD_ULTRAHIGH_SPEED",
 		VOD_HARDWARE_SHORTFORM: "VOD_HARDWARE_SHORTFORM",
 	},
@@ -408,7 +385,6 @@ export type CodecEnumName = keyof typeof CODEC_ENUM_VALUES;
 export const CODEC_OPTIONS: {
 	readonly [K in CodecEnumName]: readonly string[];
 } = {
-	Ac3ChannelLayout: Object.keys(CODEC_ENUM_VALUES.Ac3ChannelLayout),
 	AutoLevelSetup: Object.keys(CODEC_ENUM_VALUES.AutoLevelSetup),
 	Av1DetailPreservationMode: Object.keys(
 		CODEC_ENUM_VALUES.Av1DetailPreservationMode,
@@ -472,7 +448,34 @@ export const CODEC_OPTIONS: {
 
 /** Canonical names keep imported API wire values editable in the same selects. */
 export function codecEnumSchema(name: CodecEnumName) {
-	const values: Readonly<Record<string, string>> = CODEC_ENUM_VALUES[name];
+	return namedCodecEnumSchema(name, CODEC_ENUM_VALUES[name]);
+}
+
+/** Previous plans can contain both the old SDK names and their wire aliases. */
+export const legacyAc3LayoutSchema = namedCodecEnumSchema(
+	"legacy AC3 channel layout",
+	{
+		NONE: "NONE",
+		MONO: "MONO",
+		CL_STEREO: "STEREO",
+		CL_SURROUND: "SURROUND",
+		CL_QUAD: "QUAD",
+		CL_2_1: "2.1",
+		CL_2_2: "2.2",
+		CL_3_1: "3.1",
+		CL_4_0: "4.0",
+		CL_4_1: "4.1",
+		CL_5_0: "5.0",
+		CL_5_0_BACK: "5.0_BACK",
+		CL_5_1: "5.1",
+		CL_5_1_BACK: "5.1_BACK",
+	},
+);
+
+function namedCodecEnumSchema(
+	name: string,
+	values: Readonly<Record<string, string>>,
+) {
 	return z.string().transform((value, ctx) => {
 		if (Object.hasOwn(values, value) && typeof values[value] === "string")
 			return value;

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-	encodingPlanSchema,
+	historicalEncodingPlanSchema,
 	libraryFileOutputs,
 	libraryHdr10PlusInputs,
 	libraryIngestInputs,
@@ -78,7 +78,7 @@ export function createLibraryCaptureSweep(deps: {
 				createHash("sha256").update(JSON.stringify(value)).digest("hex");
 			const planHash = hash(job.plan);
 			const key = hash([job.id, job.bitmovinEncodingId, planHash]);
-			const parsedPlan = encodingPlanSchema.safeParse(job.plan);
+			const parsedPlan = historicalEncodingPlanSchema.safeParse(job.plan);
 			const expectedFiles = parsedPlan.success
 				? libraryFileOutputs(parsedPlan.data)
 				: [];

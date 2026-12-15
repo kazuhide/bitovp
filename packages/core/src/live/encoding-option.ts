@@ -29,14 +29,13 @@ export type LiveEncodingOptionReason = {
 };
 
 export type LiveEncodingOptionResolution = {
-	encodingOption: "HD" | "CUSTOM";
+	encodingOption: "HD" | "CUSTOM" | "CHANNEL";
 	reasons: LiveEncodingOptionReason[];
 };
 
 const LIVE_PRESETS = new Set([
 	"LIVE_STANDARD",
 	"LIVE_LOW_LATENCY",
-	"LIVE_LOWER_LATENCY",
 	"LIVE_VERYLOW_LATENCY",
 ]);
 // SDK enum NAMES, not wire values: the worker resolves AacChannelLayout[name].
@@ -87,6 +86,8 @@ export function assumeSixteenNine(
 export function resolveLiveEncodingOption(
 	plan: LiveChannelPlan,
 ): LiveEncodingOptionResolution {
+	if (plan.start.encodingOption === "CHANNEL")
+		return { encodingOption: "CHANNEL", reasons: [] };
 	const reasons: LiveEncodingOptionReason[] = [];
 	if (plan.outputs.some((output) => output.kind === "MOQ"))
 		reasons.push({ code: "OUTPUT_PROTOCOL", actual: "MOQ" });

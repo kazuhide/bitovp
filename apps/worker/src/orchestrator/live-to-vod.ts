@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	deriveLiveToVodStatus,
 	hasAisaLiveBinding,
+	historicalLiveChannelPlanSchema,
 	joinManifestPath,
 	type LiveToVodErrorCode,
 	type LiveToVodFamily,
@@ -9,10 +10,10 @@ import {
 	type LiveToVodParams,
 	type LiveToVodProviderIdentity,
 	type LiveToVodRecord,
-	liveChannelPlanSchema,
 	liveToVodFamilyPlan,
 	liveToVodFamilySupport,
 	liveToVodManifestsOf,
+	liveToVodOutputError,
 	normalizeLiveToVodRecord,
 	priorRollManifestFiles,
 	redactSecrets,
@@ -56,6 +57,8 @@ type LiveToVodAttemptCoordinates = {
 };
 
 type LiveToVodErrorFamily = Extract<LiveToVodFamilyRecord, { status: "ERROR" }>;
+
+class RetiredLiveToVodOutputError extends Error {}
 
 class LiveToVodStaleAttemptError extends Error {
 	constructor() {
@@ -360,9 +363,20 @@ export function createLiveToVodAction(
 				`live-to-VOD needs a STOPPED channel (status: ${row.status}) — a running recording would yield a truncated manifest`,
 			);
 		}
+		const outputKey = claimed.outputKey;
+		if (!outputKey) {
+			throw new ChannelStateError(
+				"live-to-VOD claim carries no exact output identity",
+			);
+		}
+		if (params.outputKey !== undefined && params.outputKey !== outputKey) {
+			throw new ChannelStateError(
+				`Queued output "${params.outputKey}" does not match claimed output "${outputKey}"`,
+			);
+		}
 		// A delivery can outlive an upgrade or a change in the recording's binding.
 		// Read both the exact recording and the newest airing, as the public route does.
-		const assertPublishable = async () => {
+		const checkPublication = async () => {
 			const binding = {
 				stepLog: true,
 				aisaAnalysisId: true,
@@ -405,20 +419,24 @@ export function createLiveToVodAction(
 				throw new ChannelStateError(
 					"Live-to-VOD publication is unavailable for an AISA recording",
 				);
+			return liveToVodOutputError(
+				outputKey,
+				exact.liveChannel.plan,
+				exact.liveChannel.stepLog,
+				exact.stepLog,
+			);
 		};
-		await assertPublishable();
-		const plan = liveChannelPlanSchema.parse(row.plan);
-		const outputKey = claimed.outputKey;
-		if (!outputKey) {
-			throw new ChannelStateError(
-				"live-to-VOD claim carries no exact output identity",
-			);
-		}
-		if (params.outputKey !== undefined && params.outputKey !== outputKey) {
-			throw new ChannelStateError(
-				`Queued output "${params.outputKey}" does not match claimed output "${outputKey}"`,
-			);
-		}
+		// A previously dispatched manifest may still be observed. New writes
+		// must be safe both in the loaded snapshot and at the provider boundary.
+		let outputError =
+			(await checkPublication()) ??
+			liveToVodOutputError(outputKey, row.plan, row.stepLog);
+		const assertPublishable = async () => {
+			// Once retired, keep every remaining family read-only for this delivery.
+			outputError ??= await checkPublication();
+			if (outputError) throw new RetiredLiveToVodOutputError(outputError);
+		};
+		const plan = historicalLiveChannelPlanSchema.parse(row.plan);
 		const target = plan.outputs.find((o) => o.key === outputKey);
 		if (!target) {
 			throw new ChannelStateError(
@@ -433,7 +451,11 @@ export function createLiveToVodAction(
 		// build a request Akamai cannot honour.
 		if (target.kind === "AKAMAI_MSL") {
 			const usable = plan.outputs
-				.filter((o) => o.kind !== "AKAMAI_MSL")
+				.filter(
+					(o) =>
+						o.kind !== "AKAMAI_MSL" &&
+						!liveToVodOutputError(o.key, plan, row.stepLog),
+				)
 				.map((o) => `"${o.key}" (${o.kind})`);
 			throw new ChannelStateError(
 				`Output "${outputKey}" is an Akamai MSL live destination and cannot receive a live-to-VOD asset — ${
@@ -539,6 +561,15 @@ export function createLiveToVodAction(
 			claimed.outputId === outputId &&
 			claimed.path === path &&
 			everyFamilyAtDestination;
+		// Refuse a retarget before replacing the old destination or deleting
+		// any provider object that still belongs to it.
+		if (
+			outputError &&
+			!resumable &&
+			claimedFamilies.some((family) => familyManifestId(family) !== undefined)
+		) {
+			throw new ChannelStateError(outputError);
+		}
 		let record: LiveToVodWorkRecord = {
 			status: "RUNNING",
 			attemptId,
@@ -821,7 +852,22 @@ export function createLiveToVodAction(
 				let stage: "lookup" | "create" | "start" | "status" | "delete" =
 					"lookup";
 				try {
-					const existingId = familyManifestId(entry);
+					let existingId = familyManifestId(entry);
+					if (outputError && existingId === undefined) {
+						// A pre-upgrade CREATE may have committed without saving its ID.
+						// Only reconcile the retained intent. Never mint a new one here.
+						const identity = familyProviderIdentity(entry);
+						if (!identity || !("createIntent" in entry && entry.createIntent))
+							throw new RetiredLiveToVodOutputError(outputError);
+						existingId = await createFor(identity, false);
+						entry = {
+							type: family,
+							status: "CREATED",
+							providerIdentity: identity,
+							manifestId: existingId,
+						};
+						await save(replaceFamily(index, entry));
+					}
 					if (existingId !== undefined) {
 						const identity = familyProviderIdentity(entry);
 						if (!identity) {
@@ -847,6 +893,8 @@ export function createLiveToVodAction(
 							);
 							continue;
 						}
+						if (outputError && seen.kind !== "RUNNING")
+							throw new RetiredLiveToVodOutputError(outputError);
 						if (seen.kind === "RUNNING") {
 							entry = {
 								type: family,
@@ -1054,22 +1102,24 @@ export function createLiveToVodAction(
 						redactSecrets(err instanceof Error ? err.message : String(err)),
 					);
 					const code: LiveToVodErrorCode =
-						err instanceof ManifestIdentityAmbiguousError ||
-						err instanceof ManifestIdentityScanIncompleteError
-							? "L2V_PROVIDER_LOOKUP_AMBIGUOUS"
-							: err instanceof ManifestIdentityLookupError
-								? "L2V_PROVIDER_LOOKUP_FAILED"
-								: err instanceof ManifestCreateNotAuthorizedError
-									? "L2V_QUEUE_STATE_UNKNOWN"
-									: stage === "delete"
-										? "L2V_PROVIDER_DELETE_UNCONFIRMED"
-										: stage === "start"
-											? "L2V_PROVIDER_START_FAILED"
-											: stage === "status"
-												? "L2V_PROVIDER_STATUS_FAILED"
-												: stage === "lookup"
-													? "L2V_PROVIDER_LOOKUP_FAILED"
-													: "L2V_PROVIDER_CREATE_FAILED";
+						err instanceof RetiredLiveToVodOutputError
+							? "L2V_RETIRED_OUTPUT"
+							: err instanceof ManifestIdentityAmbiguousError ||
+									err instanceof ManifestIdentityScanIncompleteError
+								? "L2V_PROVIDER_LOOKUP_AMBIGUOUS"
+								: err instanceof ManifestIdentityLookupError
+									? "L2V_PROVIDER_LOOKUP_FAILED"
+									: err instanceof ManifestCreateNotAuthorizedError
+										? "L2V_QUEUE_STATE_UNKNOWN"
+										: stage === "delete"
+											? "L2V_PROVIDER_DELETE_UNCONFIRMED"
+											: stage === "start"
+												? "L2V_PROVIDER_START_FAILED"
+												: stage === "status"
+													? "L2V_PROVIDER_STATUS_FAILED"
+													: stage === "lookup"
+														? "L2V_PROVIDER_LOOKUP_FAILED"
+														: "L2V_PROVIDER_CREATE_FAILED";
 					entry = familyAt(index);
 					const failed = liveToVodFamilyError(entry, code, message, {
 						...("createIntent" in entry && entry.createIntent

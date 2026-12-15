@@ -149,6 +149,21 @@ describe("standalone VOD clipping input eligibility", () => {
 });
 
 describe("captured original eligibility reads only proved provider input", () => {
+	it("requires matching evidence for a finished job with a retired video preset", async () => {
+		const { input, job, receipt } = setup();
+		const video = job.plan.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = "VOD_HIGH_SPEED";
+		expect(encodingPlanSchema.safeParse(job.plan).success).toBe(false);
+		expect(await listCapturedOriginalInputs(input)).toEqual([]);
+		receipt.proof.planHash = hashEditingEvidence(job.plan);
+		receipt.proofHash = hashEditingEvidence(receipt.proof);
+		expect(await listCapturedOriginalInputs(input)).toMatchObject([
+			{ receiptId: receipt.id },
+		]);
+		job.status = "RUNNING";
+		expect(await listCapturedOriginalInputs(input)).toEqual([]);
+	});
 	it("returns the exact fixed storage and indexed source behind a finished ingest witness", async () => {
 		const f = setup();
 		expect(

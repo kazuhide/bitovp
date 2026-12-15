@@ -20,7 +20,14 @@ const FINAL_HEARTBEAT_API =
 const SELECT =
 	"h-8 max-w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-xs text-zinc-200";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const KINDS = ["summary", "events", "streams", "srt", "hd-start"] as const;
+const KINDS = [
+	"summary",
+	"events",
+	"streams",
+	"srt",
+	"hd-start",
+	"channel-start",
+] as const;
 type Props = {
 	channelId: string;
 	runId: string;
@@ -127,7 +134,7 @@ function RunDiagnostics({ channelId, runId, status, utc = false }: Props) {
 						))}
 					</select>
 				</label>
-				{kind === "hd-start" ? (
+				{kind === "hd-start" || kind === "channel-start" ? (
 					<InfoHint text={t("providerDiagnostics.hdStartHint")} />
 				) : null}
 				<Button
@@ -306,7 +313,7 @@ function DiagnosticResults({
 						{t("providerDiagnostics.status")}: {result.data.status ?? "—"}
 					</p>
 				) : null}
-				{result.kind === "hd-start" ? (
+				{result.kind === "hd-start" || result.kind === "channel-start" ? (
 					<p>
 						{result.data.manifestGenerator ?? "—"} ·{" "}
 						{result.data.liveEncodingMode ?? "—"} · HLS{" "}
@@ -316,6 +323,7 @@ function DiagnosticResults({
 				) : null}
 				{result.kind !== "summary" &&
 				result.kind !== "hd-start" &&
+				result.kind !== "channel-start" &&
 				rows.length === 0 ? (
 					<p className="text-zinc-500">{t("providerDiagnostics.empty")}</p>
 				) : null}

@@ -31,11 +31,16 @@ structure Muxing where
   deriving FromJson
 
 inductive SubtitlePackaging where
-  | CHUNKED_TEXT | FMP4
+  | CHUNKED_TEXT | FMP4 | CMAF
+  deriving FromJson
+
+inductive SubtitleInput where
+  | BITMAP | TTML
   deriving FromJson
 
 structure Dvb where
   key : String
+  inputFormat : SubtitleInput
   packaging : SubtitlePackaging
   cadenceMs : Nat
   deriving FromJson
@@ -106,10 +111,12 @@ def ordinaryIdentity (plan : Plan) (manifest : Manifest) (muxing : Muxing) : Opt
 
 def dvbIdentity (manifest : Manifest) (track : Dvb) : Option String :=
   if manifest.encrypted then none else
-    match manifest.protocol, track.packaging with
-    | .HLS, .CHUNKED_TEXT => some ("playlist:subtitles_" ++ track.key ++ ".m3u8")
-    | .HLS, .FMP4 => none
-    | .DASH, _ => some ("representation:dvb:" ++ track.key)
+    match manifest.protocol, track.inputFormat, track.packaging with
+    | .HLS, .BITMAP, .CHUNKED_TEXT
+    | .HLS, .TTML, .FMP4
+    | .HLS, .TTML, .CMAF => some ("playlist:subtitles_" ++ track.key ++ ".m3u8")
+    | .HLS, _, _ => none
+    | .DASH, _, _ => some ("representation:dvb:" ++ track.key)
 
 def collect (rows : List α) (source : α → Source) (identity : α → Option String) :
     List SegmentList :=

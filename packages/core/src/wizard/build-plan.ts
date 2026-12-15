@@ -1410,6 +1410,7 @@ export type WizardState = {
 	 * config per plan: the API resource is an encoding-level singleton.
 	 */
 	kantar?: WizardKantar;
+	nielsen?: EncodingPlanInput["nielsen"];
 };
 
 /**
@@ -2225,6 +2226,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 				}),
 			},
 			...(state.intakeQc ? { intakeQc: state.intakeQc } : {}),
+			...(state.nielsen ? { nielsen: { ...state.nielsen } } : {}),
 			inputs: inputDecls(),
 			outputs: outputDecls(),
 			...(state.additionalOutputs.length > 0 && {
@@ -3919,6 +3921,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					}),
 				}
 			: {}),
+		...(state.nielsen && !qcOnly ? { nielsen: { ...state.nielsen } } : {}),
 		// Kantar audio watermarking — ONE plan-root block (the API resource is an
 		// encoding-level singleton, so the compiler fans it out to every sibling
 		// encoding). Emitted VERBATIM whenever the section is on: a half-filled

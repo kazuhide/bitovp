@@ -71,12 +71,34 @@ export function LiveDvbSubtitlesSection({
 			)}
 			{rows.map((row, index) => {
 				const prefix = `${id}-${row.key}`;
+				const ttml = row.inputFormat === "TTML";
 				return (
 					<fieldset
 						key={row.key}
 						aria-label={row.label || t("liveDvb.title")}
 						className="grid gap-3 rounded border border-zinc-800 p-3 sm:grid-cols-2"
 					>
+						<Field
+							htmlFor={`${prefix}-inputFormat`}
+							label={t("liveDvb.inputFormat")}
+							hint={ttml ? t("liveDvb.ttmlHint") : undefined}
+						>
+							<SelectNative
+								id={`${prefix}-inputFormat`}
+								value={row.inputFormat ?? "BITMAP"}
+								onChange={(e) =>
+									update(
+										index,
+										e.target.value === "TTML"
+											? { inputFormat: "TTML", packaging: "FMP4" }
+											: { inputFormat: "BITMAP", packaging: "CHUNKED_TEXT" },
+									)
+								}
+							>
+								<option value="BITMAP">{t("liveDvb.bitmap")}</option>
+								<option value="TTML">{t("liveDvb.ttml")}</option>
+							</SelectNative>
+						</Field>
 						<Field htmlFor={`${prefix}-position`} label={t("liveDvb.position")}>
 							<Input
 								id={`${prefix}-position`}
@@ -111,20 +133,31 @@ export function LiveDvbSubtitlesSection({
 						</Field>
 						<Field
 							htmlFor={`${prefix}-packaging`}
-							label={t("liveDvb.packaging")}
+							label={t(ttml ? "liveDvb.imscPackaging" : "liveDvb.packaging")}
 						>
 							<SelectNative
 								id={`${prefix}-packaging`}
 								value={row.packaging}
 								onChange={(e) =>
 									update(index, {
-										packaging:
-											e.target.value === "FMP4" ? "FMP4" : "CHUNKED_TEXT",
+										packaging: e.target.value as LiveDvbRow["packaging"],
 									})
 								}
 							>
-								<option value="CHUNKED_TEXT">{t("liveDvb.chunked")}</option>
-								<option value="FMP4">{t("liveDvb.fmp4")}</option>
+								{ttml ? (
+									<>
+										<option value="FMP4">{t("liveDvb.imscFmp4")}</option>
+										<option value="CMAF">{t("liveDvb.imscCmaf")}</option>
+										<option value="CHUNKED_TEXT">
+											{t("liveDvb.ttmlText")}
+										</option>
+									</>
+								) : (
+									<>
+										<option value="CHUNKED_TEXT">{t("liveDvb.chunked")}</option>
+										<option value="FMP4">{t("liveDvb.fmp4")}</option>
+									</>
+								)}
 							</SelectNative>
 						</Field>
 						<LiveSegmentLengthField

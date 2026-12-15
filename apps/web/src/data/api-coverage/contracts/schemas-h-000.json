@@ -3707,6 +3707,22 @@
 				},
 				"properties": [
 					{
+						"name": "accessUnitDelimiter",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "boolean" },
+						"sdkEvidence": {
+							"file": "models/H265VideoConfiguration.d.ts",
+							"line": 605
+						},
+						"documentation": "Insert an Access Unit Delimiter NAL unit at the start of every access unit. Default false.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{boolean}" },
+							{ "name": "memberof", "text": "H265VideoConfiguration" }
+						]
+					},
+					{
 						"name": "adaptiveQuantizationMode",
 						"optional": true,
 						"sdkReadonly": false,
@@ -3812,7 +3828,7 @@
 						"type": { "ref": "models/AutoLevelSetup.d.ts#AutoLevelSetup" },
 						"sdkEvidence": {
 							"file": "models/H265VideoConfiguration.d.ts",
-							"line": 611
+							"line": 623
 						},
 						"documentation": "Enable/disable automatic calculation of level, maxBitrate, and bufsize based on the least level that satisfies maximum property values for picture resolution, frame rate, and bit rate. In the case the target level is set explicitly, the maximum bitrate and buffer size are calculated based on the defined level. Explicitly setting maxBitrate, or bufsize properties will disable the automatic calculation.",
 						"sdkDocTags": [
@@ -3917,6 +3933,22 @@
 						]
 					},
 					{
+						"name": "bPyramid",
+						"optional": true,
+						"sdkReadonly": false,
+						"apiWriteability": "unconfirmed",
+						"type": { "kind": "boolean" },
+						"sdkEvidence": {
+							"file": "models/H265VideoConfiguration.d.ts",
+							"line": 611
+						},
+						"documentation": "Allow B-frames to be used as references. If false, no B-frame is used as a reference. Default true.",
+						"sdkDocTags": [
+							{ "name": "type", "text": "{boolean}" },
+							{ "name": "memberof", "text": "H265VideoConfiguration" }
+						]
+					},
+					{
 						"name": "bufsize",
 						"optional": true,
 						"sdkReadonly": false,
@@ -3942,7 +3974,7 @@
 						},
 						"sdkEvidence": {
 							"file": "models/H265VideoConfiguration.d.ts",
-							"line": 605
+							"line": 617
 						},
 						"documentation": "Defines whether CEA 608/708 subtitles are extracted from the input video stream",
 						"sdkDocTags": [

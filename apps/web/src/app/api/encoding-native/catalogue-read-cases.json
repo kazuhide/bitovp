@@ -11,16 +11,6 @@
 			"entrypointAnchor": "await reader.metadata(api, id)"
 		},
 		{
-			"sdkMethod": "encoding.configurations.audio.ac3.customdata.get",
-			"path": "/encoding/configurations/audio/ac3/{configuration_id}/customData",
-			"transportFile": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-			"transportAnchor": "api.encoding.configurations.audio.ac3.customdata.get(",
-			"kind": "audio-codecs",
-			"protocol": "ac3",
-			"discriminator": "AC3",
-			"entrypointAnchor": "await reader.metadata(api, id)"
-		},
-		{
 			"sdkMethod": "encoding.configurations.audio.dolbyAtmos.customdata.get",
 			"path": "/encoding/configurations/audio/dolby-atmos/{configuration_id}/customData",
 			"transportFile": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
@@ -78,16 +68,6 @@
 			"kind": "audio-codecs",
 			"protocol": "dtsx",
 			"discriminator": "DTSX",
-			"entrypointAnchor": "await reader.metadata(api, id)"
-		},
-		{
-			"sdkMethod": "encoding.configurations.audio.eac3.customdata.get",
-			"path": "/encoding/configurations/audio/eac3/{configuration_id}/customData",
-			"transportFile": "apps/web/src/lib/server/encoding-codec-catalogue.ts",
-			"transportAnchor": "api.encoding.configurations.audio.eac3.customdata.get(",
-			"kind": "audio-codecs",
-			"protocol": "eac3",
-			"discriminator": "EAC3",
 			"entrypointAnchor": "await reader.metadata(api, id)"
 		},
 		{
@@ -621,16 +601,6 @@
 			"entrypointAnchor": "await reader.metadata(api, id)"
 		},
 		{
-			"sdkMethod": "encoding.outputs.ftp.customdata.get",
-			"path": "/encoding/outputs/ftp/{output_id}/customData",
-			"transportFile": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-			"transportAnchor": "api.encoding.outputs.ftp.customdata.get(",
-			"kind": "outputs",
-			"protocol": "ftp",
-			"discriminator": "FTP",
-			"entrypointAnchor": "await reader.metadata(api, id)"
-		},
-		{
 			"sdkMethod": "encoding.outputs.gcs.customdata.get",
 			"path": "/encoding/outputs/gcs/{output_id}/customData",
 			"transportFile": "apps/web/src/lib/server/encoding-io-catalogue.ts",
@@ -708,16 +678,6 @@
 			"kind": "outputs",
 			"protocol": "s3-role-based",
 			"discriminator": "S3_ROLE_BASED",
-			"entrypointAnchor": "await reader.metadata(api, id)"
-		},
-		{
-			"sdkMethod": "encoding.outputs.sftp.customdata.get",
-			"path": "/encoding/outputs/sftp/{output_id}/customData",
-			"transportFile": "apps/web/src/lib/server/encoding-io-catalogue.ts",
-			"transportAnchor": "api.encoding.outputs.sftp.customdata.get(",
-			"kind": "outputs",
-			"protocol": "sftp",
-			"discriminator": "SFTP",
 			"entrypointAnchor": "await reader.metadata(api, id)"
 		}
 	],

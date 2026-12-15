@@ -133,11 +133,9 @@ const manifests: StampCase[] = (
 const codecs: StampCase[] = (
 	[
 		["audio.aac", "AAC", audio],
-		["audio.ac3", "AC3", audio],
 		["audio.dolbyAtmos", "DOLBY_ATMOS", { bitrate: 768000, rate: 48000 }],
 		["audio.dolbyDigital", "DD", { ...audio, bitrate: 384000 }],
 		["audio.dolbyDigitalPlus", "DDPLUS", { ...audio, bitrate: 384000 }],
-		["audio.eac3", "EAC3", audio],
 		[
 			"audio.heAacV1",
 			"HE_AAC_V1",

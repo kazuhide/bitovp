@@ -284,7 +284,7 @@ account. To add one, select **Create CMAF DASH Content Protection** and enter th
 target manifest, period, adaptation set and representation IDs. Enter the source
 path and source Content Protection ID. bitovp reads the source protection from
 Bitmovin and checks that both native CMAF representations refer to the same
-encoding and muxing. The source supplies the DRM ID. SDK 1.289.0 does not expose
+encoding and muxing. The source supplies the DRM ID. SDK 1.292.0 does not expose
 a native CMAF muxing DRM registration method.
 
 To remove one, select **Delete CMAF DASH Content Protection**. Confirm the
@@ -717,7 +717,9 @@ records/1,000 channels. UUID400/account404; failed/malformed/unstable/incomplete
 or over-limit502: **no counts**, not0.
 
 DASH delay/update: plan/log ms → SDK request/audit seconds (once).
-New live encodings select Live HD when the configured input, renditions, and outputs meet the HD limits. Other configurations use Custom Live. For example, an H.264 rendition with an unspecified output frame rate uses Custom Live. Older plans may contain `plan.start.encodingOption`. The compiler accepts that field and resolves the tier from the current configuration when creating a new encoding, including a re-air. The worker and cURL export use the recorded start operation to select `/live/hd/start` or `/live/start`. A retry of an existing operation keeps its recorded route.
+By default, new encodings and re-airs use Live HD when the configured input, renditions and outputs meet the HD limits. All other configurations use Custom Live. Previous `AUTO`, `HD` and `CUSTOM` values keep this automatic assessment. Only `plan.start.encodingOption: "CHANNEL"` selects the [24/7 channel start](https://developer.bitmovin.com/encoding/reference/livepostencodingencodingslive247channelstartbyencodingid). Check entitlement, charges and both organization limits before starting. The worker and cURL export follow the recorded route, including on retry.
+
+For a running channel, POST `{"action":"reset-timeshift","cutoffDateTime":"2026-12-15T12:34:56Z"}` to `/api/live-channels/<id>/actions` to remove segments starting at or before that UTC instant. Choose at most one of `cutoffDateTime`, `offsetInSeconds` and `residualPeriodInSeconds`. Omitting all three resets to the live edge. Omit `manifestIds` for all manifests. A UTC cut and the independent `resetMediaSequence: true` flag require Encoder 2.295.0 or later. The flag restarts HLS numbering at zero and may stall existing players. Use it only before playback begins.
 
 ```bash
 # CREATION PROVISIONS IMMEDIATELY and bills, even with a schedule.

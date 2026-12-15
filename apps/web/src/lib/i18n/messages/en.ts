@@ -57,6 +57,10 @@ export const en = {
 		bitrate: "Bitrate",
 		resolution: "Resolution",
 		frameRate: "Frame rate",
+		accessUnitDelimiter: "Access unit delimiter (AUD)",
+		bPyramid: "B-frame pyramid",
+		on: "On",
+		off: "Off",
 		sampleRate: "Sample rate",
 		protocol: "Storage or protocol",
 		region: "Cloud region",
@@ -159,7 +163,15 @@ export const en = {
 			"Choose Zixi input and H.264 to use DVB subtitle burn-in.",
 		title: "DVB subtitles",
 		add: "Add DVB subtitle track",
-		help: "Extract bitmap subtitles from an MPEG transport stream using OCR. Set the zero-based track position in the live input.",
+		help: "Set the zero-based subtitle track position in the MPEG transport stream.",
+		inputFormat: "Subtitle input",
+		bitmap: "DVB bitmap → WebVTT (OCR)",
+		ttml: "DVB TTML → IMSC",
+		ttmlHint: "Requires encoder 2.295.0 or newer. Input styling is removed.",
+		imscPackaging: "IMSC delivery",
+		imscFmp4: "IMSC in fMP4 (HLS and DASH)",
+		imscCmaf: "IMSC in CMAF (HLS and DASH)",
+		ttmlText: "Segmented TTML (DASH only)",
 		position: "Input stream position",
 		language: "Language tag",
 		label: "Subtitle name",
@@ -697,7 +709,7 @@ export const en = {
 		managedGraphRequired:
 			"Select the Preview delivery configuration before replacing your custom encoding settings.",
 		unsupportedSettings:
-			"Preview does not support custom ladders, advanced encoding, DRM, mirror, archive, or ad settings. Clear them explicitly to continue.",
+			"Preview does not support custom ladders, advanced encoding, Nielsen, DVB subtitles, DRM, mirror, archive, or ad settings. Clear them explicitly to continue.",
 		clearUnsupportedSettings: "Clear unsupported Preview settings",
 		previewUnavailable:
 			"Key moment detection Preview is disabled on this server. Turn off this feature to create a standard live stream.",
@@ -1595,6 +1607,7 @@ export const en = {
 		streams: "Streams",
 		srt: "SRT statistics",
 		"hd-start": "HD start request",
+		"channel-start": "24/7 channel start request",
 		hdStartHint:
 			"Shows this run's provider start settings with stream keys, URLs and credentials omitted.",
 		refresh: "Refresh",
@@ -2616,6 +2629,11 @@ export const en = {
 		outputWidthHint:
 			"Blank inherits the input aspect ratio; specifying both dimensions fixes the output size. A single dimension is judged for Live HD at 16:9.",
 		customLiveNotice: "This configuration will use Custom Live.",
+		liveService: "Live service",
+		liveAutomatic: "Automatic (Live HD or Custom Live)",
+		liveChannel: "24/7 live channel",
+		channelNotice:
+			"Requires a plan with 24/7 channels. Charges may continue until stopped. Running channels count toward both the channel limit and the live encoding limit.",
 		customLiveExplanation:
 			"Custom Live billing applies for the following reasons.",
 		customMissingFps:
@@ -4869,6 +4887,8 @@ export const en = {
 		poll: "Poll history",
 	},
 	heartbeatLog: {
+		slowUploads: "Slow uploads ({count})",
+		uploadStarted: "Started",
 		showLocal: "UTC · Show local time",
 		showUtc: "Local · Show UTC",
 		openRun: "Open broadcast #{n} in Grafana",
@@ -4912,6 +4932,15 @@ export const en = {
 		offsetSeconds: "Offset (s)",
 		resetting: "Resetting…",
 		reset: "Reset timeshift",
+		cutoff: "Remove segments through (UTC)",
+		cutoffHelp:
+			"Remove segments starting at or before this UTC time. A future time cuts to the live edge.",
+		resetSequence:
+			"Restart HLS media sequence at 0. Use only before playback starts. Active players may stall.",
+		version:
+			"UTC cuts and HLS sequence resets require encoder 2.295.0 or later.",
+		invalid:
+			"Use a UTC timestamp such as 2026-12-15T12:34:56Z or a non-negative number of seconds.",
 		shiftArchiveStart: "Move the MP4 archive start",
 	},
 	feeder: {
@@ -5234,6 +5263,8 @@ export const en = {
 		manifestPath: "Manifest path",
 		manifestPathPlaceholder: "output/my-channel",
 		startFailed: "Could not start live-to-VOD",
+		retiredOutput:
+			"SFTP output is no longer supported. New manifests cannot be written to this recording’s destination.",
 		startUnsupportedFamily:
 			"The selected manifest cannot be generated from this recording format. Change the selection and try again.",
 		startInvalidPath:
@@ -5799,6 +5830,18 @@ export const en = {
 		dashLabelId: "Label ID",
 		languageHint: "Use a language code such as en, ja, or en-US.",
 	},
+	nielsen: {
+		title: "Nielsen PCM to ID3",
+		enable: "Convert Nielsen audio watermarks to ID3 tags",
+		help: "The encoder detects Nielsen watermarks in decoded audio and writes ID3 tags into audio segments.",
+		liveHelp:
+			"The encoder writes Nielsen ID3 tags into audio segments. If a Live Media Ingest output has ID3 passthrough enabled, the tags go only to its timed metadata track.",
+		needsAudio: "Nielsen tagging requires audio encoding.",
+		distributorId: "Nielsen distributor ID",
+		distributorHelp:
+			"Enter the 1–48 character ID assigned by Nielsen. Tags include this ID and the source ID from the watermark.",
+		missingId: "Enter your Nielsen distributor ID.",
+	},
 	encodingCustomData: {
 		title: "Custom data",
 		titleCount: "Custom data ({count})",
@@ -5865,7 +5908,7 @@ export const en = {
 			definitionsColumn: "Official definitions",
 			audited: "GUI / automatic / in scope",
 			exclusions:
-				"Scope excludes names, descriptions, Smooth Streaming, Marlin, Primetime, PIFF compatibility, CMAF DASH Content Protection, VOD start trimming, and Progressive TS AES IV. It also excludes SFTP inputs and outputs, the HLS subtitle drmId field, Progressive WebM DRM, and Stream.outputs. Custom data counts for encoding creation only.",
+				"Scope excludes names, descriptions, Smooth Streaming, Marlin, Primetime, PIFF compatibility, CMAF DASH Content Protection, VOD start trimming, and Progressive TS AES IV. It also excludes SFTP inputs, the HLS subtitle drmId field, Progressive WebM DRM, and Stream.outputs. Custom data counts for encoding creation only.",
 			sdkMismatch: "POST parameter audit pending for this version.",
 		},
 		currentNotice:
@@ -6331,6 +6374,9 @@ export const en = {
 		lmiPublishingPointHelp:
 			"Origin publishing URL, for example https://origin.example/live/channel.isml. Stored encrypted.",
 		lmiScte35Passthrough: "SCTE-35 passthrough",
+		lmiId3Passthrough: "Send Nielsen ID3 tags to the metadata track",
+		lmiId3Help:
+			"Only tags generated by Nielsen PCM-to-ID3 conversion are sent. Enabling this stops writing those tags to audio segments. ID3 tags in the input are ignored.",
 		k165535: "1–65535",
 		k16ByteCencFairplayContentKey:
 			"16-byte CENC/FairPlay content key; kid stays in the plan",
@@ -8183,7 +8229,7 @@ export const en = {
 		rtmpInputId: "RTMP input id",
 		running: "running",
 		s3AzureBlobSftpLiveSegmentsAnd:
-			"S3 / Azure Blob / SFTP — live segments and manifests land here",
+			"Live segments and manifests are written to this destination",
 		sameForAudioLegs: "Same for audio legs",
 		samplePresets: "Sample presets",
 		sampleRateHz: "Sample rate (Hz)",
@@ -8772,16 +8818,6 @@ export const en = {
 			title: "CENC cbcs DRM (Widevine+PlayReady+FairPlay) on fMP4, DASH+HLS",
 			description:
 				"Five-rung H264 ladder; every fMP4 muxing encrypted with CENC CBC carrying Widevine PSSH, PlayReady LA-URL and FairPlay iv/uri (16-byte IV).",
-		},
-		"dash-hls-sftp-output-just-in-time": {
-			title: "SFTP origin output — JIT manifests",
-			description:
-				"H264+AAC fMP4 to an SFTP origin with HLS+DASH generated just-in-time with the encoding start.",
-		},
-		"dash-hls-sftp-output-post-encoding": {
-			title: "SFTP origin output — post-encoding manifests",
-			description:
-				"The SFTP pair's POST_ENCODING half: the same plan with manifests generated after FINISHED.",
 		},
 		"dash-template-and-timeline-on-aws": {
 			title: "DASH SegmentTemplate vs SegmentTimeline, side by side",

@@ -2,7 +2,11 @@ import { mapDestinations } from "../plan/destinations";
 import { initStepLog, type StepLogEntry } from "../plan/steplog";
 import { compileAisaManagedLiveChannel, isAisaManagedLivePlan } from "./aisa";
 import { compileLiveChannel } from "./compiler";
-import { type LiveChannelPlan, liveChannelPlanSchema } from "./schema";
+import {
+	historicalLiveChannelPlanSchema,
+	type LiveChannelPlan,
+	liveChannelPlanSchema,
+} from "./schema";
 
 /**
  * Per-run output rebase .
@@ -143,6 +147,14 @@ export function rebaseLivePlanForRun(
 	plan: LiveChannelPlan,
 	run: { seq: number; runId: string },
 ): LiveRunRebase {
+	return rebasePaths(plan, run, liveChannelPlanSchema);
+}
+
+function rebasePaths(
+	plan: LiveChannelPlan,
+	run: { seq: number; runId: string },
+	schema: typeof liveChannelPlanSchema | typeof historicalLiveChannelPlanSchema,
+): LiveRunRebase {
 	if (isAisaManagedLivePlan(plan)) {
 		const setting = plan.start.aiSceneAnalysisLive;
 		if (!setting) throw new Error("AISA managed setting is required");
@@ -197,7 +209,7 @@ export function rebaseLivePlanForRun(
 	// The walk rewrites strings in place structurally; re-parse so the result
 	// is typed by the schema, not by assertion. Non-empty strings stay
 	// non-empty, so this cannot fail for a plan that parsed on the way in.
-	return { plan: liveChannelPlanSchema.parse(rebased), outputPrefix };
+	return { plan: schema.parse(rebased), outputPrefix };
 }
 
 /**
@@ -307,16 +319,17 @@ export function effectiveLivePlanForRun(
 	plan: unknown,
 	run: { seq: number; id: string; outputPrefix: string },
 ): LiveChannelPlan | null {
-	const parsed = liveChannelPlanSchema.safeParse(plan);
+	const parsed = historicalLiveChannelPlanSchema.safeParse(plan);
 	if (!parsed.success) {
 		return null;
 	}
 	if (run.outputPrefix === "") {
 		return parsed.data;
 	}
-	const rebased = rebaseLivePlanForRun(parsed.data, {
-		seq: run.seq,
-		runId: run.id,
-	});
+	const rebased = rebasePaths(
+		parsed.data,
+		{ seq: run.seq, runId: run.id },
+		historicalLiveChannelPlanSchema,
+	);
 	return rebased.outputPrefix === run.outputPrefix ? rebased.plan : null;
 }

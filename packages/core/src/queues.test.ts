@@ -172,6 +172,24 @@ describe("job payload schemas", () => {
 		expect(() => liveScte35ParamsSchema.parse({ cueDuration: -1 })).toThrow();
 	});
 
+	it("requires an unambiguous DVR reset and a valid UTC cut time", () => {
+		const cutoffDateTime = "2026-12-15T12:34:56Z";
+		const parse = (v: unknown) => liveResetTimeshiftParamsSchema.safeParse(v);
+		expect(parse({ cutoffDateTime, resetMediaSequence: true }).data).toEqual({
+			cutoffDateTime,
+			resetMediaSequence: true,
+		});
+		for (const params of [
+			{ cutoffDateTime, offsetInSeconds: 0 },
+			{ cutoffDateTime, residualPeriodInSeconds: 0 },
+			{ residualPeriodInSeconds: 0, offsetInSeconds: 0 },
+			{ cutoffDateTime: "2026-02-30T12:34:56Z" },
+			{ cutoffDateTime: "2026-12-15T12:34:56" },
+			{ cutoffDateTime: "2026-12-15T12:34:56+09:00" },
+			{ cutoffDatetime: cutoffDateTime },
+		])
+			expect(parse(params).success).toBe(false);
+	});
 	it("validates reset-timeshift params (all optional, manifestIds non-empty)", () => {
 		expect(liveResetTimeshiftParamsSchema.parse({})).toEqual({});
 		expect(

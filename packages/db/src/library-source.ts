@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {
-	encodingPlanSchema,
 	hasPrivateStorageLocator,
+	historicalEncodingPlanSchema,
 	isLibraryFileKind,
 	libraryFileOutputs,
 	libraryHdr10PlusInputs,
@@ -72,7 +72,7 @@ export async function retainLibraryInputsBeforeJobDeletion(
 			row.sourceKey !== hash([row.jobId, row.bitmovinEncodingId, planHash])
 		)
 			continue;
-		const parsed = encodingPlanSchema.safeParse(row.plan),
+		const parsed = historicalEncodingPlanSchema.safeParse(row.plan),
 			captured = librarySnapshotSchema.safeParse(row.snapshot);
 		if (!parsed.success || !captured.success) continue;
 		const inputs = recoverLibraryIngestInputs(
@@ -131,7 +131,7 @@ export async function requestLibrarySource(
 		}
 		if (job.status !== "FINISHED")
 			throw new LibrarySourceError(409, "Only finished jobs can be captured");
-		const parsed = encodingPlanSchema.safeParse(job.plan);
+		const parsed = historicalEncodingPlanSchema.safeParse(job.plan);
 		if (!parsed.success) {
 			throw new LibrarySourceError(409, "Job has no valid encoding plan");
 		}

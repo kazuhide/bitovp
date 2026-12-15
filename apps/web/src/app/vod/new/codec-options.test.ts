@@ -1,6 +1,5 @@
 import {
 	AacChannelLayout,
-	Ac3ChannelLayout,
 	AdaptiveQuantMode,
 	AutoLevelSetup,
 	Av1DetailPreservationMode,
@@ -54,7 +53,6 @@ import { describe, expect, it } from "vitest";
 import { CODEC_OPTIONS } from "./codec-options";
 
 const sdk = {
-	Ac3ChannelLayout,
 	AutoLevelSetup,
 	Av1DetailPreservationMode,
 	BAdapt,

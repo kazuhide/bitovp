@@ -1,7 +1,7 @@
 import {
 	BANDING_JOB_SCORING_VERSION,
-	encodingPlanSchema,
 	HDR_VMAF_SCORING_VERSION,
+	historicalEncodingPlanSchema,
 	isHdrVmafModel,
 	qcMirrorOutputCollisions,
 	recoveryGenerationIncrement,
@@ -161,7 +161,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 						"This measurement has already been retried or has unknown provenance",
 					);
 				const job = row.encodingJob;
-				const plan = encodingPlanSchema.safeParse(job.plan);
+				const plan = historicalEncodingPlanSchema.safeParse(job.plan);
 				if (!plan.success)
 					throw new RetryConflict("The stored plan no longer parses");
 				if (qcMirrorOutputCollisions(plan.data).length > 0)

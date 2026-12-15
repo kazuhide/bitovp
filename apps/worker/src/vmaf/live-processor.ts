@@ -11,11 +11,11 @@ import {
 	effectiveLivePlanForRun,
 	enumerateLiveCaptureTargets,
 	estimatePeriodFrames,
+	historicalLiveChannelPlanSchema,
 	type LiveCaptureTarget,
 	type LiveChannelPlan,
 	type LoopProfile,
 	type LoopTimeline,
-	liveChannelPlanSchema,
 	loopProfileSchema,
 	maskedOutputFrames,
 	type PooledMetrics,
@@ -1500,7 +1500,7 @@ function createLiveVmafProcessorRun(
 			// seq 1 / pre-#155 runs. A prefix this build cannot re-derive
 			// means guessed paths, and "no segments found" hours later; the
 			// named error here is the honest version of that failure.
-			const parsedPlan = liveChannelPlanSchema.parse(channel.plan);
+			const parsedPlan = historicalLiveChannelPlanSchema.parse(channel.plan);
 			// The run whose subtree the capture lists: the one PINNED at job
 			// creation (review-284 m4 — a re-air between queue and processing
 			// must not swap the paths under the job), falling back to the

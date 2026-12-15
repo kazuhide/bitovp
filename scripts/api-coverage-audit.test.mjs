@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildOperationLedger } from "../apps/web/src/lib/api-coverage/operation-ledger.ts";
-import { validateImplementationAudit, operationCoverage } from "./api-coverage-audit.mjs";
+import { validateImplementationAudit, operationCoverage, requirePostCoverage } from "./api-coverage-audit.mjs";
 import { auditedOperationCases } from "./api-coverage-test-cases.ts";
+
+test("the POST gate requires every counted writable field to have GUI or automatic support", () => {
+	const summary = { writableFields: 3, guiConfirmedFields: 2, automaticConfirmedFields: 1 };
+	const family = { family: "encodings", ...summary };
+	requirePostCoverage({ summary, families: [family] });
+	assert.throws(() => requirePostCoverage({
+		summary: { ...summary, writableFields: 4 }, families: [{ ...family, writableFields: 4 }],
+	}), /encodings.*3 of 4/);
+	assert.throws(() => requirePostCoverage({
+		summary: { writableFields: 0, guiConfirmedFields: 0, automaticConfirmedFields: 0 }, families: [],
+	}), /empty/);
+});
 
 function fixture() {
 	const sdkMethod = "encoding.configurations.video.h264.create";

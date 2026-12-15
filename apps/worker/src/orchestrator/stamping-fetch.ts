@@ -22,6 +22,7 @@
  *    at BitmovinResponse, no customData (review of PR #163; SMOOTH's
  *    representation/contentprotection models DO carry it and stay stamped);
  *  - `/kantar-watermark` — KantarWatermark has no customData;
+ *  - `/watermarking/nielsen` — NielsenWatermarkingConfiguration has no customData;
  *  - `/live/` runtime actions (scte-35-cue, reset-live-manifest-timeshift);
  *  - `/customData` — dead in practice (all 128 such SDK endpoints are GETs),
  *    kept as belt;
@@ -201,7 +202,7 @@ export function verificationCreateIdentity(
  * stay identifiable — that value does not survive breaking JIT delivery.
  */
 const DENIED_PATH =
-	/\/(start|stop|customData)(\/|\?|$)|\/encoding\/outputs\/|\/manifests\/dash\/[^/]+\/periods|\/manifests\/hls\/[^/]+\/media\/|\/(kantar-watermark|scte-35-triggers)(\/|\?|$)|\/live\//;
+	/\/(start|stop|customData)(\/|\?|$)|\/encoding\/outputs\/|\/manifests\/dash\/[^/]+\/periods|\/manifests\/hls\/[^/]+\/media\/|\/(kantar-watermark|watermarking\/nielsen|scte-35-triggers)(\/|\?|$)|\/live\//;
 
 export function createStampingFetch(
 	inner: SdkFetch,

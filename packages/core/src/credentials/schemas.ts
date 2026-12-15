@@ -180,7 +180,7 @@ export const CREDENTIAL_PROVIDER_LABELS: Record<CredentialProviderId, string> =
 		GCS_HMAC: "Google Cloud Storage",
 		GCS_SERVICE_ACCOUNT: "Google Cloud Storage (service account)",
 		AZURE_BLOB: "Azure Blob Storage",
-		SFTP: "SFTP (encoding output)",
+		SFTP: "SFTP (legacy output)",
 		AKAMAI_NETSTORAGE: "Akamai NetStorage",
 		AKAMAI_MSL: "Akamai MSL (live delivery)",
 		LIVE_MEDIA_INGEST: "Live Media Ingest",
@@ -421,7 +421,7 @@ export function azureStorageAuthentication(
 	return { servicePrincipal: parsed.data };
 }
 
-/** Bitmovin SftpOutput connection — password is the only secret part. */
+/** Historical SFTP output credentials remain readable and editable. */
 const sftpConfig = z.object({
 	host: z.string().min(1, "Host is required"),
 	port: z.number().int().min(1).max(65535).default(22),
@@ -941,12 +941,6 @@ export const createCredentialSchema = z.discriminatedUnion("provider", [
 		secret: azureSecret,
 	}),
 	z.object({
-		provider: z.literal("SFTP"),
-		label,
-		config: sftpConfig,
-		secret: sftpSecret,
-	}),
-	z.object({
 		provider: z.literal("AKAMAI_NETSTORAGE"),
 		label,
 		config: akamaiNetStorageConfig,
@@ -1034,9 +1028,6 @@ export function updateCredentialSchema(provider: CredentialProviderId) {
 		secret: shapes.secret.optional(),
 	});
 }
-
-// SFTP/FTP outputs stay inline job parameters as in encoding examples for now;
-// whether they enter the vault is a P1 decision (fixed-bitrate sftp fixtures).
 
 /**
  * Wire shape of a credential summary as served by the API (dates ISO,

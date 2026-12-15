@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import {
-	encodingPlanSchema,
+	historicalEncodingPlanSchema,
 	manifestPlaybackLinks,
 	sharedAzureContainers,
 	vmafSourceFor,
@@ -54,7 +54,7 @@ export async function libraryEditingHlsOutputs(
 			snapshot.planHash
 	)
 		return [];
-	const parsed = encodingPlanSchema.safeParse(job.plan);
+	const parsed = historicalEncodingPlanSchema.safeParse(job.plan);
 	if (!parsed.success) return [];
 	if (
 		!parsed.data.manifests.some(

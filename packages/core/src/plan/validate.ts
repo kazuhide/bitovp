@@ -59,8 +59,10 @@ import {
 	manualDashProgressiveWebmMuxing,
 	muxingStreamKeys,
 } from "./muxing-streams";
+import { checkNielsenAudio } from "./nielsen";
 import { outputFileCollisions } from "./output-file-collisions";
 import { isPerTitleRendition } from "./per-title-results";
+import { checkRetiredEncodingOptions } from "./retired-options";
 import { AUDIO_CODECS, type EncodingPlan, vmafModelNeedsFile } from "./schema";
 
 export {
@@ -241,6 +243,8 @@ export function validatePlan(
 	options: PlanValidationOptions = {},
 ): PlanIssue[] {
 	const issues: PlanIssue[] = checkInternalHevcV2Plan(plan);
+	issues.push(...checkRetiredEncodingOptions(plan));
+	issues.push(...checkNielsenAudio(plan));
 	if (plan.intakeQc && !intakeQcSource(plan))
 		issues.push({
 			code: "PLAN_INTAKE_QC_SOURCE",

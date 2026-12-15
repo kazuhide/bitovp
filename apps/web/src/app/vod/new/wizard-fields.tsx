@@ -72,6 +72,9 @@ export type OptionFieldSpec = {
 	label?: string;
 	help?: ReactNode;
 	placeholder?: string;
+	min?: number;
+	max?: number;
+	step?: number;
 	defaultLabel?: string;
 	/** "num" | "text" | "bool" | enum options for a select. */
 	control:
@@ -123,7 +126,9 @@ function OptionControl({
 					id={id}
 					type="number"
 					className={compactNumber ? COMPACT_NUMBER_INPUT_CLASS : "min-w-0"}
-					step="any"
+					min={spec.min}
+					max={spec.max}
+					step={spec.step ?? "any"}
 					disabled={raw === null}
 					value={typeof raw === "number" ? raw : ""}
 					placeholder={spec.placeholder}

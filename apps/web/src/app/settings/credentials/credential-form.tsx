@@ -353,7 +353,8 @@ export function CredentialForm({
 							{CREDENTIAL_GROUPS.map((group) => (
 								<optgroup key={group} label={t(GROUP_HEADING[group])}>
 									{CREDENTIAL_PROVIDERS.filter(
-										(p) => CREDENTIAL_PROVIDER_GROUP[p] === group,
+										(p) =>
+											p !== "SFTP" && CREDENTIAL_PROVIDER_GROUP[p] === group,
 									).map((p) => (
 										<option key={p} value={p}>
 											{CREDENTIAL_PROVIDER_LABELS[p]}

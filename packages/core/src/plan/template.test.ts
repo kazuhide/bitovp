@@ -8,11 +8,29 @@ import { loadPlan } from "./test-support";
 
 const dir = join(__dirname, "__fixtures__");
 
+function withSupportedOutput(name: string) {
+	const plan = loadPlan(name);
+	return encodingPlanSchema.parse({
+		...plan,
+		outputs: loadPlan("fixed-bitrate-hls-on-aws").outputs.map((output) => ({
+			...output,
+			key: "origin",
+		})),
+	});
+}
+
+it.each([
+	"dash-hls-sftp-output-just-in-time",
+	"dash-hls-sftp-output-post-encoding",
+])("refuses to export a retired SFTP destination in %s", (name) => {
+	const plan = loadPlan(name);
+	expect(plan.outputs[0]?.kind).toBe("SFTP");
+	expect(() => planToEncodingTemplateYaml(plan)).toThrow(/no longer supported/);
+});
+
 const FIXTURES = [
 	"fixed-bitrate-hls-on-aws",
 	"fixed-bitrate-dash-hls-streamcondition-on-aws",
-	"dash-hls-sftp-output-just-in-time",
-	"dash-hls-sftp-output-post-encoding",
 	"mp4-fixed-bitrate-hls-on-aws",
 	"mp4-fixed-bitrate-hls-on-azure",
 	"fixed-bitrate-hls-on-azure",
@@ -339,7 +357,9 @@ describe("planToEncodingTemplateYaml", () => {
 
 	it("emits required empty properties on DASH period and video set", () => {
 		const tree = parse(
-			planToEncodingTemplateYaml(loadPlan("dash-hls-sftp-output-just-in-time")),
+			planToEncodingTemplateYaml(
+				withSupportedOutput("dash-hls-sftp-output-just-in-time"),
+			),
 		) as unknown;
 		expect(at(tree, "manifests.dash.dash.periods.period.properties")).toEqual(
 			{},
@@ -543,14 +563,11 @@ describe("planToEncodingTemplateYaml", () => {
 
 	it("post-encoding plans start without manifest refs and carry the note", () => {
 		const yaml = planToEncodingTemplateYaml(
-			loadPlan("dash-hls-sftp-output-post-encoding"),
+			withSupportedOutput("dash-hls-sftp-output-post-encoding"),
 		);
 		expect(yaml).toContain("POST_ENCODING manifest generation");
 		const tree = parse(yaml) as unknown;
 		expect(at(tree, "encodings.main.start.properties")).toEqual({});
-		expect(at(tree, "outputs.sftp.origin.properties.password")).toBe(
-			"{{OUTPUT_ORIGIN_SFTP_PASSWORD}}",
-		);
 		expect(
 			at(
 				tree,

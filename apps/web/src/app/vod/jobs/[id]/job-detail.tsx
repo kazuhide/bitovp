@@ -2,7 +2,7 @@
 
 import type { PlayerClientConfig, QcVerdict } from "@bitovp/core";
 import {
-	encodingPlanSchema,
+	historicalEncodingPlanSchema,
 	inputFileSummaries,
 	type ManifestPlaybackLink,
 	perTitleResultsView,
@@ -124,14 +124,16 @@ function parseOverview(raw: unknown) {
 	const withheld = withheldPlanSources(raw);
 	const privatePaths = new Set<string>();
 	if (!withheld)
-		return { plan: encodingPlanSchema.safeParse(raw), privatePaths };
+		return { plan: historicalEncodingPlanSchema.safeParse(raw), privatePaths };
 	const wire = JSON.stringify(raw);
 	for (let index = 1; privatePaths.size < withheld.labels.length; index++) {
 		const key = `bitovp-display-source-${index}`;
 		if (!wire.includes(JSON.stringify(key))) privatePaths.add(key);
 	}
 	return {
-		plan: encodingPlanSchema.safeParse(withheld.fill([...privatePaths])),
+		plan: historicalEncodingPlanSchema.safeParse(
+			withheld.fill([...privatePaths]),
+		),
 		privatePaths,
 	};
 }

@@ -325,6 +325,27 @@ describe("effectiveLivePlanForRun — what a run actually wrote", () => {
 		).toEqual(rebaseLivePlanForRun(plan, RUN).plan);
 	});
 
+	it("reads a historical preset at its pinned prefix without admitting a fresh re-air", () => {
+		const old = structuredClone(plan);
+		const video = old.renditions[0];
+		if (video?.codec !== "H264") throw new Error("Missing H.264 fixture");
+		video.presetConfiguration = "LIVE_LOWER_LATENCY";
+		video.slices = 136;
+		const run = {
+			seq: 2,
+			id: RUN.runId,
+			outputPrefix: "output/live-esam-full/runs/2-ab12cd34",
+		};
+		expect(effectiveLivePlanForRun(old, run)?.renditions[0]).toEqual(video);
+		expect(
+			effectiveLivePlanForRun(old, { ...run, outputPrefix: "other" }),
+		).toBeNull();
+		expect(liveChannelPlanSchema.safeParse(old).success).toBe(false);
+		expect(() => compileLiveRunStepLog(old, RUN)).toThrow();
+		video.presetConfiguration = "NOT_A_REAL_PRESET";
+		expect(effectiveLivePlanForRun(old, run)).toBeNull();
+	});
+
 	it("a MISMATCHED stored prefix yields null — refuse to guess, never serve wrong paths", () => {
 		expect(
 			effectiveLivePlanForRun(plan, {

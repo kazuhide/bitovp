@@ -230,6 +230,55 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		});
 	});
 
+	it.each([
+		"-",
+		"1e",
+		" ",
+		"-0.5",
+	])("blocks an incomplete cut (%s) instead of sending a full reset", (value) => {
+		renderWithQuery(
+			<DvrPanel
+				channelId="ch-1"
+				status="RUNNING"
+				plan={PLAN}
+				stepEntries={[]}
+			/>,
+		);
+		fireEvent.change(screen.getByLabelText("Residual period (s)"), {
+			target: { value },
+		});
+		const submit = screen.getByRole("button", { name: "Reset timeshift" });
+		expect(submit).toBeDisabled();
+		fireEvent.click(submit);
+		expect(apiFetch).not.toHaveBeenCalled();
+	});
+	it("posts a UTC cut without relative offsets and opts in to HLS sequence restart", async () => {
+		apiFetch.mockResolvedValue({});
+		renderWithQuery(
+			<DvrPanel
+				channelId="ch-1"
+				status="RUNNING"
+				plan={PLAN}
+				stepEntries={[]}
+			/>,
+		);
+		const field = screen.getByLabelText("Remove segments through (UTC)");
+		const button = screen.getByRole("button", { name: "Reset timeshift" });
+		fireEvent.change(field, { target: { value: "2026-12-15T12:34:56" } });
+		expect(button).toBeDisabled();
+		expect(screen.getByLabelText("Residual period (s)")).toBeDisabled();
+		const cutoffDateTime = "2026-12-15T12:34:56Z";
+		fireEvent.change(field, { target: { value: cutoffDateTime } });
+		fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
+		fireEvent.click(button);
+		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+		const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
+		expect(JSON.parse(init.body)).toEqual({
+			action: "reset-timeshift",
+			cutoffDateTime,
+			resetMediaSequence: true,
+		});
+	});
 	it("RUNNING: posts reset-timeshift with only the fields the operator set", async () => {
 		apiFetch.mockResolvedValue({});
 		renderWithQuery(
@@ -250,7 +299,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		fireEvent.change(screen.getByLabelText("Residual period (s)"), {
 			target: { value: "600" },
 		});
-		fireEvent.click(screen.getByRole("checkbox"));
+		fireEvent.click(screen.getByRole("checkbox", { name: /manifest-hls/ }));
 		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
 		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
 		const [url, init] = apiFetch.mock.calls[0] as [string, { body: string }];

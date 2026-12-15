@@ -1,6 +1,6 @@
 import {
-	encodingPlanSchema,
 	hashEditingEvidence,
+	historicalEncodingPlanSchema,
 	INPUT_CAPTURE_MAX_BYTES,
 	type PinnedInputCapture,
 	pinnedInputCaptureSchema,
@@ -61,7 +61,7 @@ export async function listCapturedOriginalInputs(input: {
 		job.bitmovinAccountId !== source.accountId
 	)
 		return [];
-	const plan = encodingPlanSchema.safeParse(job.plan);
+	const plan = historicalEncodingPlanSchema.safeParse(job.plan);
 	const steps = stepLogSchema.safeParse(job.stepLog);
 	if (!plan.success || !steps.success) return [];
 	const p = plan.data;

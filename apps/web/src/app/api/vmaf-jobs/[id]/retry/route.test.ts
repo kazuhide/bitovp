@@ -723,6 +723,23 @@ describe("local VMAF-only retry", () => {
 			retryOf: ID,
 		});
 	});
+	it("retries only the measurement of existing outputs with a retired video preset", async () => {
+		const previous = structuredClone(row());
+		const video = previous.encodingJob.plan.renditions.find(
+			(r) => r.codec === "H264",
+		);
+		if (!video) throw new Error("Missing H264 fixture");
+		Object.assign(video, { presetConfiguration: "VOD_HIGH_SPEED" });
+		findUnique.mockResolvedValue(previous);
+		expect((await post()).status).toBe(201);
+		expect(add).toHaveBeenCalledWith(
+			"vmaf",
+			{ vmafJobId: "new-report" },
+			expect.objectContaining({ jobId: "new-report" }),
+		);
+		expect(encodingUpdate).not.toHaveBeenCalled();
+	});
+
 	it("keeps failed evidence and creates only a local VMAF queue item", async () => {
 		expect((await post()).status).toBe(201);
 		expect(create).toHaveBeenCalledWith(

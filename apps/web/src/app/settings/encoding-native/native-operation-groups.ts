@@ -19,12 +19,7 @@ export const nativeOperationGroups = {
 		"delete-local-input",
 		"delete-sftp-input",
 	],
-	outputs: [
-		"create-ftp-output",
-		"create-local-output",
-		"delete-ftp-output",
-		"delete-local-output",
-	],
+	outputs: ["create-local-output", "delete-local-output"],
 	filters: ["create-azure-captions", "delete-azure-captions"],
 	templates: ["create-template", "delete-template"],
 	"watch-folders": [

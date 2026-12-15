@@ -207,6 +207,20 @@ const recorded: Record<string, Diagnostics> = {
 				});
 			},
 		},
+		nielsen: {
+			label: "Nielsen audio watermark",
+			labelJa: "Nielsen音声ウォーターマーク",
+			resultId: "nested",
+			read: (api, { id }) =>
+				api.encoding.encodings.watermarking.nielsen.get(id),
+			project: (value) => {
+				const { pcmToId3TaggingEnabled } = parse(
+					z.object({ pcmToId3TaggingEnabled: z.boolean() }),
+					value,
+				);
+				return fields({ pcmToId3TaggingEnabled });
+			},
+		},
 		kantar: {
 			label: "Kantar watermark",
 			labelJa: "Kantarウォーターマーク",

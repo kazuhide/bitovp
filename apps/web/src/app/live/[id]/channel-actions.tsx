@@ -24,6 +24,7 @@ import { apiFetch } from "@/lib/api";
 import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { useT } from "@/lib/i18n/context";
+import { CustomLiveNotice } from "../custom-live-notice";
 import {
 	MoqPreviewReadiness,
 	useMoqPreviewReadiness,
@@ -516,6 +517,9 @@ export function ChannelLifecycleActions({
 					</HelpOverlay>
 				) : null}
 			</div>
+			{canStart && plan?.start?.encodingOption === "CHANNEL" ? (
+				<CustomLiveNotice plan={plan} />
+			) : null}
 			{checkMoq &&
 			!moqReadiness.checking &&
 			moqReadiness.result?.status !== "ready" ? (

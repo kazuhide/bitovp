@@ -11,6 +11,7 @@ export type LiveDiagnosticsKind =
 	| "streams"
 	| "srt"
 	| "hd-start"
+	| "channel-start"
 	| "task"
 	| "ladder";
 export type LiveDiagnosticsSummary = z.infer<typeof diagnosticsSummarySchema>;
@@ -87,7 +88,10 @@ export type LiveDiagnosticsResponse = Envelope &
 	(
 		| { kind: "summary"; data: LiveDiagnosticsSummary }
 		| { kind: "task"; data: z.infer<typeof diagnosticsTaskSchema> }
-		| { kind: "hd-start"; data: z.infer<typeof diagnosticsHdStartSchema> }
+		| {
+				kind: "hd-start" | "channel-start";
+				data: z.infer<typeof diagnosticsHdStartSchema>;
+		  }
 		| { kind: "ladder"; data: LiveDiagnosticsLadderRow[] | null }
 		| (Page & { kind: "events"; data: LiveDiagnosticsEvent[] })
 		| (Page & { kind: "streams"; data: LiveDiagnosticsStream[] })

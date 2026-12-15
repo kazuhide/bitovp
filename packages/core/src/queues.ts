@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { productEventSchema } from "./events/schema";
+import { liveEncoderSupports2295 } from "./live/encoder-version";
 import {
 	sealedFeederSourceSchema,
 	slateSourceSchema,
@@ -243,16 +244,48 @@ export type LiveFeederCommitParams = z.infer<
 export type LiveChannelAction = z.infer<typeof liveChannelActionSchema>;
 
 /** ResetLiveManifestTimeShift surface (manifestIds absent = all manifests). */
-export const liveResetTimeshiftParamsSchema = z.object({
-	residualPeriodInSeconds: z.number().min(0).optional(),
-	offsetInSeconds: z.number().min(0).optional(),
-	manifestIds: z.array(z.string().min(1)).min(1).optional(),
-	/** Shifts progressive MP4 start positions too (SDK: MP4 only). */
-	shiftProgressiveMuxingStartPosition: z.boolean().optional(),
-});
+export const liveResetTimeshiftParamsSchema = z
+	.strictObject({
+		residualPeriodInSeconds: z.number().min(0).optional(),
+		offsetInSeconds: z.number().min(0).optional(),
+		cutoffDateTime: z.iso.datetime({ precision: 0 }).optional(),
+		resetMediaSequence: z.boolean().optional(),
+		manifestIds: z.array(z.string().min(1)).min(1).optional(),
+		/** Shifts progressive MP4 start positions too (SDK: MP4 only). */
+		shiftProgressiveMuxingStartPosition: z.boolean().optional(),
+	})
+	.refine(
+		({ residualPeriodInSeconds, offsetInSeconds, cutoffDateTime }) =>
+			[residualPeriodInSeconds, offsetInSeconds, cutoffDateTime].filter(
+				(v) => v !== undefined,
+			).length <= 1,
+		{
+			message:
+				"Choose at most one of residualPeriodInSeconds, offsetInSeconds and cutoffDateTime.",
+		},
+	);
 export type LiveResetTimeshiftParams = z.infer<
 	typeof liveResetTimeshiftParamsSchema
 >;
+
+/** Older explicit pins must not silently fall back to a full reset. Aliases resolve at Bitmovin. */
+export function supportsLiveResetOptions(
+	plan: unknown,
+	params: LiveResetTimeshiftParams,
+): boolean {
+	if (
+		params.cutoffDateTime === undefined &&
+		params.resetMediaSequence === undefined
+	)
+		return true;
+	const version = z
+		.object({ bitmovin: z.object({ encoderVersion: z.string().optional() }) })
+		.safeParse(plan);
+	return (
+		liveEncoderSupports2295(version.data?.bitmovin.encoderVersion ?? "") !==
+		false
+	);
+}
 
 /**
  * live-to-VOD params. Bitmovin has NO live-to-VOD API: the operation is a

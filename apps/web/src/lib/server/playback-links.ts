@@ -1,8 +1,8 @@
 import "server-only";
 import {
 	type CredentialProviderId,
-	encodingPlanSchema,
-	liveChannelPlanSchema,
+	historicalEncodingPlanSchema,
+	historicalLiveChannelPlanSchema,
 	liveManifestPlaybackLinks,
 	type ManifestPlaybackLink,
 	manifestPlaybackLinks,
@@ -29,7 +29,7 @@ export async function playbackLinksForPlan(
 	ctx: ServerContext,
 	plan: unknown,
 ): Promise<ManifestPlaybackLink[]> {
-	const parsed = encodingPlanSchema.safeParse(plan);
+	const parsed = historicalEncodingPlanSchema.safeParse(plan);
 	if (!parsed.success) {
 		// A DRAFT row, or a plan from an older schema. The view still renders;
 		// it simply has no manifests to offer.
@@ -90,7 +90,7 @@ export async function playbackLinksForLivePlan(
 	plan: unknown,
 	allowAnonymousHlsCheck = false,
 ): Promise<ManifestPlaybackLink[]> {
-	const parsed = liveChannelPlanSchema.safeParse(plan);
+	const parsed = historicalLiveChannelPlanSchema.safeParse(plan);
 	if (!parsed.success) {
 		return [];
 	}

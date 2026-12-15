@@ -108,32 +108,23 @@ describe("executeStep", () => {
 		expect(JSON.stringify(result.response)).not.toContain("RESOLVED");
 	});
 
-	it("builds SFTP outputs from credential config + secret", async () => {
+	it.each([
+		"CREATE_OUTPUT_SFTP",
+		"CREATE_CODEC_AC3",
+		"CREATE_CODEC_EAC3",
+	] as const)("refuses historical %s without resolving credentials or calling the SDK", async (kind) => {
 		const sdk = fakeSdk();
-		await executeStep(
-			{
-				step: "output:origin",
-				kind: "CREATE_OUTPUT_SFTP",
-				payload: { name: "Test SFTP Output", credentialId: "c" },
-				refs: {},
-			},
-			ctx(
-				sdk,
-				{},
-				{
-					provider: "SFTP",
-					config: { host: "sftp.example.com", port: 2222, username: "ops" },
-					secret: { password: "RESOLVED-PASSWORD" },
-				},
+		const resolveCredential = vi.fn();
+		await expect(
+			executeStep(
+				{ step: "retired", kind, payload: { credentialId: "c" }, refs: {} },
+				{ ...ctx(sdk), resolveCredential },
 			),
-		);
-		expect(sdk.createSftpOutput).toHaveBeenCalledWith({
-			name: "Test SFTP Output",
-			host: "sftp.example.com",
-			port: 2222,
-			username: "ops",
-			password: "RESOLVED-PASSWORD",
-		});
+		).rejects.toThrow(/no longer supported/);
+		expect(resolveCredential).not.toHaveBeenCalled();
+		for (const method of Object.values(sdk)) {
+			if (vi.isMockFunction(method)) expect(method).not.toHaveBeenCalled();
+		}
 	});
 
 	it("builds Azure inputs from credential config (accountName) + secret", async () => {
@@ -2765,6 +2756,7 @@ describe("executeStep", () => {
 		it.each([
 			"HD",
 			"CUSTOM",
+			"CHANNEL",
 		] as const)("forwards the resolved %s option without recalculating it", async (encodingOption) => {
 			const sdk = fakeSdk();
 			await executeStep(
@@ -2775,6 +2767,20 @@ describe("executeStep", () => {
 				"bm-enc",
 				expect.objectContaining({ encodingOption }),
 			);
+		});
+
+		it("refuses an unresolved service before sending a paid START", async () => {
+			const sdk = fakeSdk();
+			await expect(
+				executeStep(
+					{
+						...startLiveOp,
+						payload: { ...startLiveOp.payload, encodingOption: "AUTO" },
+					},
+					ctx(sdk, startLiveIds),
+				),
+			).rejects.toThrow(/not been resolved/);
+			expect(sdk.startLiveEncoding).not.toHaveBeenCalled();
 		});
 
 		it("zips per-manifest start options onto the right manifest ids", async () => {
@@ -2977,8 +2983,9 @@ describe("executeStep", () => {
 		it.each([
 			undefined,
 			"HD",
+			"CHANNEL",
 		] as const)("skips re-starting a %s live encoding already started in the crash window", async (encodingOption) => {
-			for (const status of ["QUEUED", "RUNNING"]) {
+			for (const status of ["QUEUED", "RUNNING", "FINISHED"]) {
 				const sdk = fakeSdk({
 					getEncodingStatus: vi.fn(() => Promise.resolve({ status })),
 				});
@@ -3000,14 +3007,39 @@ describe("executeStep", () => {
 			}
 		});
 
-		it("still starts when the crash-window check finds CREATED", async () => {
+		it.each([
+			"HD",
+			"CUSTOM",
+			"CHANNEL",
+		])("only sends a %s start again when the provider confirms CREATED", async (encodingOption) => {
+			const op = {
+				...startLiveOp,
+				payload: { ...startLiveOp.payload, encodingOption },
+			};
+			for (const status of [
+				"ERROR",
+				"TRANSFER_ERROR",
+				"CANCELED",
+				"UNKNOWN",
+				"",
+				"UNRECOGNIZED",
+			]) {
+				const sdk = fakeSdk({
+					getEncodingStatus: vi.fn(async () => ({ status })),
+				});
+				await expect(
+					executeStep(op, ctx(sdk, startLiveIds), { wasRunning: true }),
+				).rejects.toThrow(/Live encoding can be started/);
+				expect(sdk.startLiveEncoding).not.toHaveBeenCalled();
+			}
 			const sdk = fakeSdk({
-				getEncodingStatus: vi.fn(() => Promise.resolve({ status: "CREATED" })),
+				getEncodingStatus: vi.fn(async () => ({ status: "CREATED" })),
 			});
-			await executeStep(startLiveOp, ctx(sdk, startLiveIds), {
-				wasRunning: true,
-			});
-			expect(sdk.startLiveEncoding).toHaveBeenCalled();
+			await executeStep(op, ctx(sdk, startLiveIds), { wasRunning: true });
+			expect(sdk.startLiveEncoding).toHaveBeenCalledExactlyOnceWith(
+				"bm-enc",
+				expect.objectContaining({ encodingOption }),
+			);
 		});
 
 		it.each([
@@ -3637,7 +3669,7 @@ describe("Akamai MSL output (ledger #137)", () => {
 /**
  * Audit AA972-CONTRACT-001. Four credential-backed IO branches resolved a
  * credential and went straight to the vendor with it: `CREATE_INPUT_AZURE`,
- * `CREATE_OUTPUT_S3`, `CREATE_OUTPUT_AZURE`, `CREATE_OUTPUT_SFTP`. A mismatched
+ * `CREATE_OUTPUT_S3`, `CREATE_OUTPUT_AZURE`. A mismatched
  * UUID therefore read fields off the wrong provider's config — `accessKey:
  * cred.secret.accessKeyId ?? ""` sends an EMPTY key rather than refusing — and
  * failed at the vendor, after the run had already created the remote resources
@@ -3696,7 +3728,6 @@ describe("no credential-backed IO op reaches the vendor with a mismatched creden
 			/needs an? AWS_S3_ROLE_BASED credential but got provider "KANTAR"/,
 		CREATE_OUTPUT_AZURE:
 			/needs an? AZURE_BLOB credential but got provider "KANTAR"/,
-		CREATE_OUTPUT_SFTP: /needs an? SFTP credential but got provider "KANTAR"/,
 		CREATE_OUTPUT_AKAMAI_NETSTORAGE:
 			/needs an? AKAMAI_NETSTORAGE credential but got provider "KANTAR"/,
 		CREATE_OUTPUT_GENERIC_S3:
@@ -3717,7 +3748,11 @@ describe("no credential-backed IO op reaches the vendor with a mismatched creden
 		// and a kind classified here but no longer real are different bugs, and
 		// a count would hide one behind the other.
 		expect([...IO_KINDS].sort()).toEqual(
-			[...CREDENTIAL_FREE, ...Object.keys(GUARDED)].sort(),
+			[
+				...CREDENTIAL_FREE,
+				...Object.keys(GUARDED),
+				"CREATE_OUTPUT_SFTP",
+			].sort(),
 		);
 	});
 

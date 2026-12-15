@@ -1,6 +1,7 @@
 import { type CompiledOperation, relativeSegmentPath } from "../plan/compiler";
 import { manifestMediaReachable } from "../plan/manifest-reference-validation";
 import type { PlanIssue } from "../plan/validate";
+import { liveEncoderSupports2295 } from "./encoder-version";
 import {
 	type LiveChannelPlan,
 	type LiveManifestPlan,
@@ -10,18 +11,33 @@ import {
 
 type Source = Pick<LiveChannelPlan, "dvbSubtitles">;
 export type LiveDvbTrack = NonNullable<Source["dvbSubtitles"]>[number];
+function publishesDvbTrack(
+	track: LiveDvbTrack,
+	manifest: Pick<LiveManifestPlan, "kind" | "drmKind">,
+) {
+	if (manifest.drmKind) return false;
+	if (manifest.kind === "DASH") return true;
+	// HLS accepts WebVTT as text and IMSC in ISO BMFF fragments.
+	return track.inputFormat === "TTML"
+		? track.packaging !== "CHUNKED_TEXT"
+		: track.packaging === "CHUNKED_TEXT";
+}
+
 export function dvbTracksForManifest(
 	plan: Source,
 	manifest: Pick<LiveManifestPlan, "kind" | "drmKind">,
 ) {
-	if (manifest.drmKind) return [];
-	return (plan.dvbSubtitles ?? []).filter(
-		(track) => manifest.kind === "DASH" || track.packaging === "CHUNKED_TEXT",
+	return (plan.dvbSubtitles ?? []).filter((track) =>
+		publishesDvbTrack(track, manifest),
 	);
 }
 export const dvbUri = (track: LiveDvbTrack) => `subtitles_${track.key}.m3u8`;
 export const dvbSegmentNaming = (track: LiveDvbTrack) =>
-	track.packaging === "FMP4" ? "segment_%number%.m4s" : "segment_%number%.vtt";
+	track.packaging !== "CHUNKED_TEXT"
+		? "segment_%number%.m4s"
+		: track.inputFormat === "TTML"
+			? "segment_%number%.ttml"
+			: "segment_%number%.vtt";
 export const dvbGroup = (
 	manifest: Extract<LiveManifestPlan, { kind: "HLS" }>,
 ) =>
@@ -38,6 +54,19 @@ function absoluteInputSelections(plan: LiveChannelPlan) {
 export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 	if (!plan.dvbSubtitles?.length) return [];
 	const issues: PlanIssue[] = [];
+	if (plan.dvbSubtitles.some((track) => track.inputFormat === "TTML")) {
+		const supported = liveEncoderSupports2295(plan.bitmovin.encoderVersion);
+		if (supported !== true)
+			issues.push({
+				code: "LIVE_DVB_SUBTITLE_INVALID",
+				level: supported === false ? "error" : "warning",
+				path: "bitmovin.encoderVersion",
+				message:
+					supported === false
+						? "DVB TTML to IMSC requires Live encoder 2.295.0 or newer."
+						: "DVB TTML to IMSC requires Live encoder 2.295.0 or newer. Pin a version to confirm compatibility.",
+			});
+	}
 	const keys = new Set<string>();
 	const positions = new Set(
 		absoluteInputSelections(plan).map((i) =>
@@ -77,8 +106,10 @@ export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 		if (["RTMP", "REDUNDANT_RTMP"].includes(plan.liveInput.kind))
 			detail(
 				"liveInput.kind",
-				"DVB bitmap subtitles need a transport-stream feed over SRT, Zixi or HLS",
+				"DVB subtitles need a transport-stream feed over SRT, Zixi or HLS",
 			);
+		if (track.packaging === "CMAF" && track.inputFormat !== "TTML")
+			detail(`${path}.packaging`, "CMAF subtitles require DVB TTML input");
 		const targets = [
 			track.destination.outputKey,
 			...(plan.deliveryMirrors ?? []).map((m) => m.outputKey),
@@ -93,15 +124,16 @@ export function liveDvbIssues(plan: LiveChannelPlan): PlanIssue[] {
 					),
 			)
 		)
-			detail(`${path}.destination`, "Publish OCR subtitles to file storage");
-		const manifests = plan.liveManifests.filter(
-			(m) =>
-				!m.drmKind && (m.kind === "DASH" || track.packaging === "CHUNKED_TEXT"),
+			detail(`${path}.destination`, "Publish DVB subtitles to file storage");
+		const manifests = plan.liveManifests.filter((m) =>
+			publishesDvbTrack(track, m),
 		);
 		if (!manifests.length)
 			detail(
 				`${path}.packaging`,
-				"Choose a clear DASH manifest for fMP4 WebVTT, or clear HLS or DASH for chunked WebVTT.",
+				track.inputFormat === "TTML"
+					? "Choose a clear DASH manifest for TTML text, or clear HLS or DASH for fMP4 or CMAF IMSC."
+					: "Choose a clear DASH manifest for fMP4 WebVTT, or clear HLS or DASH for chunked WebVTT.",
 			);
 		for (const manifest of manifests) {
 			const groupNames = names.get(manifest.key);
@@ -233,8 +265,14 @@ export function compileDvbStreams(plan: LiveChannelPlan): CompiledOperation[] {
 			},
 			{
 				step: `${stem}:codec`,
-				kind: "CREATE_CODEC_WEBVTT",
-				payload: { name: track.label },
+				kind:
+					track.inputFormat === "TTML"
+						? "CREATE_CODEC_IMSC"
+						: "CREATE_CODEC_WEBVTT",
+				payload:
+					track.inputFormat === "TTML"
+						? { styling: { mode: "DROP_STYLING" } }
+						: { name: track.label },
 				refs: {},
 			},
 			{
@@ -249,14 +287,11 @@ export function compileDvbStreams(plan: LiveChannelPlan): CompiledOperation[] {
 			},
 			{
 				step: `${stem}:muxing`,
-				kind:
-					track.packaging === "FMP4"
-						? "CREATE_MUXING_FMP4"
-						: "CREATE_MUXING_CHUNKED_TEXT",
+				kind: `CREATE_MUXING_${track.packaging}`,
 				payload: {
 					segmentLength: track.segmentLength,
 					segmentNaming: dvbSegmentNaming(track),
-					...(track.packaging === "FMP4"
+					...(track.packaging !== "CHUNKED_TEXT"
 						? { initSegmentName: "init.mp4" }
 						: {}),
 					outputPath: dest.path,
@@ -325,13 +360,10 @@ export function compileDvbManifest(
 				},
 				{
 					step: `${step}:rep`,
-					kind:
-						track.packaging === "FMP4"
-							? "CREATE_DASH_REPRESENTATION_FMP4"
-							: "CREATE_DASH_REPRESENTATION_CHUNKED_TEXT",
+					kind: `CREATE_DASH_REPRESENTATION_${track.packaging}`,
 					payload: {
 						type: manifest.representationType,
-						...(track.packaging === "FMP4"
+						...(track.packaging !== "CHUNKED_TEXT"
 							? { mode: "TEMPLATE_REPRESENTATION" }
 							: {}),
 						segmentPath,

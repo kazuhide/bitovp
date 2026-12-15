@@ -1,13 +1,16 @@
 import {
+	Av1PresetConfiguration,
 	AwsCloudRegion,
 	CodecConfigType,
+	EncodingMode,
 	EncodingTemplateType,
 	FilterType,
 	GoogleCloudRegion,
 	InputType,
 	OutputType,
+	PresetConfiguration,
 } from "@bitmovin/api-sdk";
-import { publicStorageDiagnostic } from "@bitovp/core";
+import { h264RenditionSchema, publicStorageDiagnostic } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -73,6 +76,10 @@ const watchInput = z.object({ inputId: uuid });
 const watchOutputs = z.array(z.object({ outputId: uuid }));
 const positiveInteger = z.int().positive();
 const positiveRate = z.number().positive();
+const videoMode = z.enum(EncodingMode);
+const av1Preset = z.enum(Av1PresetConfiguration);
+const videoPreset = z.enum(PresetConfiguration);
+const codecFlag = z.boolean();
 const resourceTypes: Partial<Record<EncodingCatalogueKind, z.ZodType<string>>> =
 	{
 		codecs: z.enum(CodecConfigType),
@@ -126,6 +133,24 @@ function project(item: Resource, { kind, protocol }: Target, detail = false) {
 			width: positiveInteger.safeParse(item.width).data,
 			height: positiveInteger.safeParse(item.height).data,
 			frameRate: positiveRate.safeParse(item.rate).data,
+			...(detail &&
+				(protocol === "h264" || protocol === "h265" || protocol === "av1") && {
+					encodingMode: videoMode.safeParse(item.encodingMode).data,
+					presetConfiguration: (protocol === "av1"
+						? av1Preset
+						: videoPreset
+					).safeParse(item.presetConfiguration).data,
+				}),
+			...(detail &&
+				protocol === "h264" && {
+					slices: h264RenditionSchema.shape.slices.safeParse(item.slices).data,
+				}),
+			...(detail &&
+				protocol === "h265" && {
+					accessUnitDelimiter: codecFlag.safeParse(item.accessUnitDelimiter)
+						.data,
+					bPyramid: codecFlag.safeParse(item.bPyramid).data,
+				}),
 		};
 	}
 	if (kind !== "watch-folders") return metadata;

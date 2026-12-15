@@ -5,11 +5,6 @@
     "parents": {}
   },
   {
-    "kind": "CREATE_CODEC_AC3",
-    "detail": "/encoding/configurations/audio/ac3/{configuration_id}",
-    "parents": {}
-  },
-  {
     "kind": "CREATE_CODEC_AUDIO_PASSTHROUGH",
     "detail": "/encoding/configurations/audio/passthrough/{configuration_id}",
     "parents": {}
@@ -27,11 +22,6 @@
   {
     "kind": "CREATE_CODEC_DDPLUS",
     "detail": "/encoding/configurations/audio/dolby-digital-plus/{configuration_id}",
-    "parents": {}
-  },
-  {
-    "kind": "CREATE_CODEC_EAC3",
-    "detail": "/encoding/configurations/audio/eac3/{configuration_id}",
     "parents": {}
   },
   {
@@ -692,11 +682,6 @@
     "parents": {}
   },
   {
-    "kind": "CREATE_OUTPUT_SFTP",
-    "detail": "/encoding/outputs/sftp/{output_id}",
-    "parents": {}
-  },
-  {
     "kind": "CREATE_DRM_CENC",
     "muxingKind": "FMP4",
     "detail": "/encoding/encodings/{encoding_id}/muxings/fmp4/{muxing_id}/drm/cenc/{drm_id}",
@@ -1033,6 +1018,13 @@
   {
     "kind": "CREATE_KANTAR_WATERMARK",
     "detail": "/encoding/encodings/{encoding_id}/kantar-watermark",
+    "parents": {
+      "encoding_id": "encodingId"
+    }
+  },
+  {
+    "kind": "CREATE_NIELSEN_WATERMARK",
+    "detail": "/encoding/encodings/{encoding_id}/watermarking/nielsen",
     "parents": {
       "encoding_id": "encodingId"
     }

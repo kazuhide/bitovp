@@ -85,11 +85,14 @@ class StartControlInterrupted extends Error {
 	}
 }
 
-class VodStartUnconfirmed extends Error {
-	constructor(cause?: unknown) {
-		super("Bitmovin did not establish whether the VOD start was accepted", {
-			cause,
-		});
+class StartUnconfirmed extends Error {
+	constructor(service: "VOD" | "24/7 channel" = "VOD", cause?: unknown) {
+		super(
+			`Bitmovin did not establish whether the ${service} start was accepted`,
+			{
+				cause,
+			},
+		);
 	}
 }
 
@@ -98,7 +101,7 @@ export async function startWithRetry1004<T>(
 	send: () => Promise<T>,
 	readStatus: () => Promise<{ status: string }>,
 	control?: StartRetryControl,
-	policy?: { requireCreatedBeforeRetry: true },
+	policy?: { requireCreatedBeforeRetry: true; service?: "24/7 channel" },
 ): Promise<{ result: T; retries: number; reconciledFrom?: string }> {
 	let attempted = false;
 	let reconciledFrom: string | undefined;
@@ -142,7 +145,7 @@ export async function startWithRetry1004<T>(
 						return undefined as T;
 					}
 					if (outcome.remoteStatus !== "CREATED")
-						throw new VodStartUnconfirmed();
+						throw new StartUnconfirmed(policy.service);
 				}
 				if (beforeSend) {
 					await check();
@@ -158,7 +161,7 @@ export async function startWithRetry1004<T>(
 		} catch (error) {
 			if (
 				error instanceof StartControlInterrupted ||
-				error instanceof VodStartUnconfirmed
+				error instanceof StartUnconfirmed
 			)
 				throw error;
 			const outcome = await probe();
@@ -175,7 +178,7 @@ export async function startWithRetry1004<T>(
 				isStart1004(error) &&
 				outcome.remoteStatus !== "CREATED"
 			)
-				throw new VodStartUnconfirmed(error);
+				throw new StartUnconfirmed(policy.service, error);
 			throw error;
 		}
 	} catch (error) {

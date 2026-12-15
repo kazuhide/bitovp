@@ -100,6 +100,7 @@ import {
 } from "./input-timeline/timeline-preparation";
 import { IntakeQcControl, pendingIntakeQc } from "./intake-qc";
 import { MuxingsSection, revealMuxingIssue } from "./muxings-section";
+import { NielsenWatermarking } from "./nielsen-watermarking";
 import { PlaceholderRefsList } from "./placeholder-refs-list";
 import {
 	buildSubmissionPlan,
@@ -1231,7 +1232,7 @@ export function VodWizard({
 		const provider = allCredentials.find((c) => c.id === id)?.provider;
 		// `outputSelectable` (the picker filter) and this provider→kind mapping are
 		// the single source of truth for which providers are offered as encoding
-		// I/O. AWS_S3→S3, Azure→AZURE, SFTP→SFTP, Akamai/OCI/GenericS3→GENERIC_S3
+		// I/O. AWS_S3→S3, Azure→AZURE, Akamai/OCI/GenericS3→GENERIC_S3
 		// (C10), GCS-HMAC→GCS, GCS-service-account→GCS_SERVICE_ACCOUNT.
 		// Role credentials map to their own kind and use manual bucket and path.
 		const kind = outputKindForProvider(provider);
@@ -2202,7 +2203,17 @@ export function VodWizard({
 					{step === 5 ? (
 						<>
 							{state.audioFile ? (
-								<LabelsAndInfrastructureSection state={state} onPatch={patch} />
+								<>
+									<LabelsAndInfrastructureSection
+										state={state}
+										onPatch={patch}
+									/>
+									<NielsenWatermarking
+										value={state.nielsen}
+										hasAudio={state.audioFile.mode !== "COPY"}
+										onChange={(nielsen) => patch({ nielsen })}
+									/>
+								</>
 							) : (
 								<EncodingOptionsSection
 									state={state}

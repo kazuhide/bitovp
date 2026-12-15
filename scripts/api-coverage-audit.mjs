@@ -230,6 +230,17 @@ export function validateImplementationAudit({ census, contracts, audit, readSour
 	return { ...summary, operationSummary: buildOperationLedger(census, audit, audit.sdkVersion).summary };
 }
 
+export function requirePostCoverage({ summary, families }) {
+	if (!summary.writableFields) throw new Error("POST coverage inventory is empty");
+	for (const row of [...families, summary]) {
+		const supported = row.guiConfirmedFields + row.automaticConfirmedFields;
+		if (supported !== row.writableFields) {
+			throw new Error("POST field coverage must be 100% for " + (row.family ?? "Encoding") +
+				". GUI and automatic evidence cover " + supported + " of " + row.writableFields + " fields.");
+		}
+	}
+}
+
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	try {
 		if (process.argv[2] !== "--check") throw new Error("Usage: node scripts/api-coverage-audit.mjs --check");
@@ -244,6 +255,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
 		} });
 		const postGuiCoverage = buildPostParameterCoverage(census, read("post-request-fields.json"), audit, audit.sdkVersion);
 		if (!postGuiCoverage) throw new Error("POST GUI coverage evidence uses differing SDK versions");
+		requirePostCoverage(postGuiCoverage);
 		console.log(JSON.stringify({ ...summary, postGuiCoverage: postGuiCoverage.summary, providerCoverage: "unverified" }));
 	} catch (error) {
 		console.error(error.message);

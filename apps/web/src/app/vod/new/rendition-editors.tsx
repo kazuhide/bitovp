@@ -264,7 +264,15 @@ const H264_FIELDS: OptionFieldSpec[] = [
 		labelKey: "wizard.weightedPredictionP",
 		control: { options: ["DISABLED", "SIMPLE", "SMART"] },
 	},
-	{ key: "slices", labelKey: "wizard.slices", control: "num" },
+	{
+		key: "slices",
+		labelKey: "wizard.slices",
+		control: "num",
+		min: 1,
+		max: 135,
+		step: 1,
+		placeholder: "1–135",
+	},
 	{
 		key: "trellis",
 		labelKey: "wizard.trellis",
@@ -572,10 +580,6 @@ const SHARED_VOD_PRESETS = [
 	"VOD_HIGH_QUALITY",
 	"VOD_STANDARD",
 	"VOD_SPEED",
-	"VOD_HIGH_SPEED",
-	"VOD_VERYHIGH_SPEED",
-	"VOD_EXTRAHIGH_SPEED",
-	"VOD_SUPERHIGH_SPEED",
 	"VOD_ULTRAHIGH_SPEED",
 	"VOD_HARDWARE_SHORTFORM",
 ];

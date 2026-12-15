@@ -6,8 +6,9 @@ import {
 	planToEncodingTemplateYaml,
 } from "./template";
 import { loadPlan } from "./test-support";
+import { validatePlan } from "./validate";
 
-function audioPlan(codec: "AC3" | "EAC3") {
+function audioPlan(codec: "DD" | "DDPLUS" | "AC3" | "EAC3") {
 	const source = loadPlan("audio-only-aac-fmp4-hls-dash");
 	return encodingPlanSchema.parse({
 		...source,
@@ -19,6 +20,27 @@ describe("native audio encoding templates", () => {
 	it.each([
 		"AC3",
 		"EAC3",
+	] as const)("preserves %s for history but rejects new encoding and export", (codec) => {
+		const plan = audioPlan(codec);
+		expect(plan.renditions[0]?.codec).toBe(codec);
+		expect(validatePlan(plan)).toContainEqual(
+			expect.objectContaining({
+				level: "error",
+				code: "PLAN_RETIRED_AUDIO_CODEC",
+				path: "renditions[0].codec",
+			}),
+		);
+		expect(encodingTemplateExportUnavailableReason(plan)).toBe(
+			"RETIRED_ENCODING_OPTION",
+		);
+		expect(() => planToEncodingTemplateYaml(plan)).toThrow(
+			/no longer supported/,
+		);
+	});
+
+	it.each([
+		"DD",
+		"DDPLUS",
 	] as const)("exports %s as HLS audio rather than a video stream", (codec) => {
 		const tree = parse(planToEncodingTemplateYaml(audioPlan(codec)));
 		expect(tree).toHaveProperty(
@@ -38,8 +60,8 @@ describe("native audio encoding templates", () => {
 	});
 
 	it.each([
-		"AC3",
-		"EAC3",
+		"DD",
+		"DDPLUS",
 	] as const)("keeps %s on the DASH audio leg when video uses WebM", (codec) => {
 		const source = audioPlan(codec);
 		const dash = source.manifests.find((manifest) => manifest.kind === "DASH");
@@ -82,8 +104,8 @@ describe("native audio encoding templates", () => {
 	});
 
 	it.each([
-		"AC3",
-		"EAC3",
+		"DD",
+		"DDPLUS",
 	] as const)("refuses to drop %s OnDemand MP4 encryption in template export", (codec) => {
 		const source = audioPlan(codec);
 		const plan = encodingPlanSchema.parse({

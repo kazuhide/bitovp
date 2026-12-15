@@ -2,7 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import {
 	type EncodingPlan,
-	encodingPlanSchema,
+	historicalEncodingPlanSchema,
 	isLibraryFileKind,
 	type LibrarySourceView,
 	libraryFileOutputs,
@@ -70,7 +70,7 @@ export async function matchingLibraryPlans(
 				)
 			)
 				return [];
-			const parsed = encodingPlanSchema.safeParse(job.plan);
+			const parsed = historicalEncodingPlanSchema.safeParse(job.plan);
 			return parsed.success
 				? [[job.id, { plan: parsed.data, hash }] as const]
 				: [];

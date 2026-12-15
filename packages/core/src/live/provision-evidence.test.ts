@@ -110,6 +110,32 @@ it("keeps the recorded start endpoint when recovering a pre-upgrade run", () => 
 	).toEqual([legacy]);
 });
 
+it("rejects a 24/7 START receipt for a different service but preserves cancellation evidence", () => {
+	const standard = pending("START_LIVE_ENCODING");
+	const channel = { ...standard, payload: { encodingOption: "CHANNEL" } };
+	for (const [current, saved] of [
+		[standard, channel],
+		[channel, standard],
+	] as const) {
+		const receipt = {
+			...saved,
+			status: "DONE",
+			startedAt: at,
+			response: { started: true },
+		};
+		expect(
+			restoreLiveProvisionEvidence([current], [receipt], null, true),
+		).toBeNull();
+		expect(
+			restoreLiveProvisionEvidence([current], [receipt])?.[0],
+		).toMatchObject({
+			status: "DONE",
+			startedAt: at,
+			response: { started: true },
+		});
+	}
+});
+
 it("restores only the archived generation of an exact-airing RTMP graph", () => {
 	const prefix = pending("CREATE_OUTPUT_S3");
 	const input = pending("CREATE_INPUT_RTMP");

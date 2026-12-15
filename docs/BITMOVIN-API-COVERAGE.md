@@ -46,7 +46,7 @@ not imply a control for every field.
 - The Live form supports multiple storage mirrors and multiple HLS and DASH
   manifests. Each manifest has its own settings and destination, using the
   channel's shared ladder. Mirror controls support S3, S3-compatible storage,
-  Azure, and Google Cloud Storage; MSL and SFTP mirror authoring is unavailable.
+  Azure, and Google Cloud Storage. Use JSON for MSL mirrors.
   A valid imported plan stays in the JSON editor whenever the form cannot
   preserve all its settings. Review the complete plan there before submitting.
 - Standard VOD and Live video renditions can set their HLS child-playlist
@@ -123,7 +123,7 @@ delete operations.
 | ID | What this means for your configuration |
 |---|---|
 | C10 | Akamai Object Storage and Oracle Cloud Infrastructure (OCI) Object Storage use GenericS3 credentials, V4 signing, and provider-specific endpoints/addressing. They are not Akamai NetStorage; choose the matching credential kind. |
-| C11 | Provider segment validation cannot read back GenericS3, S3 role-based outputs, FTP, or Live. Use available output inspection and independent playback checks. An unavailable validation option is not a successful check. |
+| C11 | Provider segment validation cannot read back GenericS3, S3 role-based outputs, or Live. Use available output inspection and independent playback checks. An unavailable validation option is not a successful check. |
 | C15 | Cloud Connect accounts, region settings, static IPs, and prewarmed pools require deletion/recreation to change; the provider has no update API. Check dependent encodings first. Akamai subnet/firewall identifiers are numeric. |
 | C16 | Assign a static IP (fixed public address) at creation; an IP in use fails. Prewarmed pools require a specific region, not `AUTO` or an aggregate region, and support VOD only. |
 | C18 | Cloud Connect requires infrastructure settings and `cloudRegion: EXTERNAL`; `EXTERNAL` without infrastructure is invalid. Live static-IP/infrastructure settings also need a specific region. Keep these selections consistent. |
@@ -156,17 +156,16 @@ The coverage data has separate purposes:
 
 Unknown SDK implementation syntax stops the request audit for review.
 
-Settings → API coverage lists operations under `/encoding/` in the installed
-provider SDK and marks calls found in application source code as source-confirmed.
-Account, notification, and other product APIs are outside this inventory. This is not a
-percentage of GUI fields, successful provider calls, or verified playback
-scenarios. An unconfirmed operation can still be used through a wrapper that
-the analysis cannot resolve.
+Settings → API coverage lists the installed SDK’s `/encoding/` operations.
+Account and other product APIs are outside this inventory. Each operation
+requires a source-resolved call. GUI controls, provider acceptance and playback
+need separate evidence. Export the filtered workflow ledger as CSV to inspect
+entry points, transport tests and provider status.
 
-The workflow ledger records app entry points, SDK transport tests, and provider
-execution status for each operation. It includes full filtered CSV exports.
-SDK 1.289.0 source coverage is 1,098 of 1,098 Encoding operations. Native
-CMAF DASH Content Protection requires an existing provider association for the
+SDK 1.292.0 covers 1,083 of 1,083 Encoding operations. `--check` and
+`--check-exact` reject partial coverage even after a refresh. The audit
+also requires GUI or automatic support for every counted POST field.
+Native CMAF DASH Content Protection requires an existing provider association for the
 same CMAF muxing. See the [API notes](API-USAGE.md#dash-cmaf-content-protection).
 
 See [coverage queries and evidence](API-USAGE.md#encoding-api-coverage).
@@ -213,8 +212,8 @@ VOD exposes Broadcast TS and XDCAM HD 422 MXF in the file export form.
 Broadcast TS offers optional service and clock settings. The XDCAM preset
 pairs H.262 video with PCM audio.
 Live output supports primary MSL.
-Author storage mirrors in the wizard and keep supported MSL or SFTP mirror
-configurations in expert JSON. MoQ setup and scope are covered in the
+Author storage mirrors in the wizard and keep supported MSL mirror
+configurations in expert JSON. FTP and SFTP outputs have been retired. MoQ setup and scope are covered in the
 [Live guide](user-guide/LIVE.md#experimental-moq-delivery).
 
 A successful encode, an available manifest, and browser playback are separate

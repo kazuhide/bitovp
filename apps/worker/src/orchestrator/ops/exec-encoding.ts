@@ -11,6 +11,7 @@ import {
 	type CompiledOperation,
 	capturePerTitleResults,
 	encodingCustomDataSchema,
+	nielsenWatermarkingSchema,
 	type PerTitleCaptureOutcome,
 	templateStreamRefSchema,
 } from "@bitovp/core";
@@ -51,6 +52,14 @@ export async function executeEncodingStep(
 				infrastructure: optInfrastructure(p.infrastructure),
 				staticIpId: optStr(p.staticIpId),
 			});
+			return { resourceId, request, response: { id: resourceId } };
+		}
+
+		case "CREATE_NIELSEN_WATERMARK": {
+			const resourceId = await ctx.sdk.createNielsenWatermark(
+				refId(op, ctx, "encodingId"),
+				nielsenWatermarkingSchema.parse(p),
+			);
 			return { resourceId, request, response: { id: resourceId } };
 		}
 

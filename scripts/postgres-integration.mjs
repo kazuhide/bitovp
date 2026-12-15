@@ -36,7 +36,7 @@ export const GROUPS = [
 			"src/runtime-role.integration.test.ts": 1,
 			"src/notifications.integration.test.ts": 3,
 			"src/tenant-db.integration.test.ts": 10,
-			"src/file-qc.integration.test.ts": 39,
+			"src/file-qc.integration.test.ts": 40,
 			"src/tenant-legacy-migration.integration.test.ts": 1,
 			"src/watch-queue-migration.integration.test.ts": 10,
 			"src/create-request.integration.test.ts": 7,
@@ -54,7 +54,7 @@ export const GROUPS = [
 		directory: "apps/web",
 		files: {
 			"src/lib/server/dns-mapping-writes.integration.test.ts": 15,
-			"src/lib/server/encoding-resources/removal.integration.test.ts": 212,
+			"src/lib/server/encoding-resources/removal.integration.test.ts": 213,
 			"src/lib/server/native-account-journal.integration.test.ts": 8,
 			"src/app/api/encoding-native/codecs/route.integration.test.ts": 21,
 			"src/lib/server/create-request.integration.test.ts": 4,

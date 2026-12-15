@@ -116,6 +116,7 @@ export const OPERATION_KINDS = [
 	"CREATE_DRM_FAIRPLAY",
 	"CREATE_DRM_SPEKE",
 	"CREATE_KANTAR_WATERMARK",
+	"CREATE_NIELSEN_WATERMARK",
 	"CREATE_NEXGUARD_FILE_MARKER",
 	"CREATE_THUMBNAIL",
 	"CREATE_SPRITE",
@@ -288,7 +289,7 @@ const OPERATION_KIND_EXECUTION = {
 	CREATE_OUTPUT_S3: "executable",
 	CREATE_OUTPUT_S3_ROLE_BASED: "executable",
 	CREATE_OUTPUT_AZURE: "executable",
-	CREATE_OUTPUT_SFTP: "executable",
+	CREATE_OUTPUT_SFTP: "retired",
 	CREATE_OUTPUT_GENERIC_S3: "executable",
 	CREATE_OUTPUT_GCS: "executable",
 	CREATE_OUTPUT_GCS_SERVICE_ACCOUNT: "executable",
@@ -336,8 +337,8 @@ const OPERATION_KIND_EXECUTION = {
 	CREATE_CODEC_IMSC: "executable",
 
 	CREATE_CODEC_DOLBY_ATMOS: "executable",
-	CREATE_CODEC_AC3: "executable",
-	CREATE_CODEC_EAC3: "executable",
+	CREATE_CODEC_AC3: "retired",
+	CREATE_CODEC_EAC3: "retired",
 	CREATE_CODEC_DDPLUS: "executable",
 	CREATE_CODEC_DD: "executable",
 	CREATE_CODEC_WEBVTT: "executable",
@@ -384,6 +385,7 @@ const OPERATION_KIND_EXECUTION = {
 	CREATE_DRM_FAIRPLAY: "executable",
 	CREATE_DRM_SPEKE: "executable",
 	CREATE_KANTAR_WATERMARK: "executable",
+	CREATE_NIELSEN_WATERMARK: "executable",
 	CREATE_NEXGUARD_FILE_MARKER: "executable",
 	CREATE_THUMBNAIL: "executable",
 	CREATE_SPRITE: "executable",
@@ -445,7 +447,7 @@ const OPERATION_KIND_EXECUTION = {
 	// derivation silently produces an empty set — a mistake this file made for
 	// one compile and tsc caught. `satisfies` keeps the literal values AND still
 	// requires every OperationKind to appear.
-} satisfies Record<OperationKind, "runtime-record" | "executable">;
+} satisfies Record<OperationKind, "runtime-record" | "executable" | "retired">;
 
 export type RuntimeRecordKind = {
 	[K in OperationKind]: (typeof OPERATION_KIND_EXECUTION)[K] extends "runtime-record"
@@ -537,6 +539,29 @@ export const stepLogEntrySchema = z.strictObject({
 export type StepLogEntry = z.infer<typeof stepLogEntrySchema>;
 
 export const stepLogSchema = z.array(stepLogEntrySchema);
+
+/** A retained START attempt may already be running. Allow status reconciliation
+ * at setup, but never send a new START against a retired resource. */
+export function retiredProvisioningError(
+	entries: readonly StepLogEntry[],
+	phase: "setup" | "dispatch" = "setup",
+): string | undefined {
+	const pendingStart = entries.some(
+		(e) =>
+			(e.kind === "START_ENCODING" || e.kind === "START_LIVE_ENCODING") &&
+			e.status === "PENDING" &&
+			e.startedAt === undefined,
+	);
+	const retired = entries.find(
+		(e) =>
+			OPERATION_KIND_EXECUTION[e.kind] === "retired" &&
+			(phase === "dispatch" || e.status !== "DONE" || pendingStart),
+	);
+	if (!retired) return undefined;
+	return retired.kind === "CREATE_OUTPUT_SFTP"
+		? "SFTP output is no longer supported. Select a different output."
+		: "Legacy AC3 and EAC3 encoding is no longer supported. Select Dolby Digital or Dolby Digital Plus.";
+}
 
 export function initStepLog(ops: CompiledOperation[]): StepLogEntry[] {
 	return ops.map((op) => ({ ...op, status: "PENDING" as const }));

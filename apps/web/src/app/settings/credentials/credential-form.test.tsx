@@ -249,31 +249,9 @@ describe("CredentialForm", () => {
 		});
 	});
 
-	it("submits SFTP transfer version and parallelism from transfer details", async () => {
-		const user = userEvent.setup();
-		const onSubmit = vi.fn();
-		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />);
-		await user.selectOptions(screen.getByLabelText("Provider"), "SFTP");
-		await user.type(screen.getByLabelText("Label"), "delivery");
-		await user.type(screen.getByLabelText("Host"), "sftp.example.test");
-		await user.type(screen.getByLabelText("Username"), "fixture-user");
-		await user.type(screen.getByLabelText("Password"), "fixture-password");
-		await user.click(screen.getByText("Transfer details"));
-		await user.selectOptions(screen.getByLabelText("Transfer version"), "POOL");
-		await user.type(
-			screen.getByLabelText("Maximum concurrent connections"),
-			"4",
-		);
-		await user.click(screen.getByRole("button", { name: "Create credential" }));
-		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
-		expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
-			config: {
-				port: 22,
-				transferVersion: "POOL",
-				maxConcurrentConnections: 4,
-			},
-			secret: { password: "fixture-password" },
-		});
+	it("does not offer a new credential for retired SFTP outputs", () => {
+		renderL(<CredentialForm submitting={false} onSubmit={vi.fn()} />);
+		expect(screen.queryByRole("option", { name: /SFTP/ })).toBeNull();
 	});
 
 	it("submits optional virtual hosting and signing region from Generic S3 connection details", async () => {
@@ -748,9 +726,8 @@ describe("CredentialForm", () => {
 			await user.selectOptions(provider, id);
 			expect(screen.queryByLabelText(label), id).toBeInTheDocument();
 		}
-		// SFTP outputs have no bucket to key the map on, and the rest hold no
-		// storage at all — offering the field there would imply otherwise.
-		for (const id of ["SFTP", "DRM_CENC", "KANTAR", "ZIXI"]) {
+		// These providers have no bucket to key the map on.
+		for (const id of ["DRM_CENC", "KANTAR", "ZIXI"]) {
 			await user.selectOptions(provider, id);
 			expect(screen.queryByLabelText(label), id).not.toBeInTheDocument();
 		}
@@ -891,18 +868,19 @@ describe("the provider dropdown is grouped by purpose (ledger #141)", () => {
 		);
 	}
 
-	it("offers EVERY provider — a grouping that drops one is worse than a flat list", () => {
+	it("offers every active provider", () => {
 		const options = optionsByProvider();
 		// Population is the schema's own list, so a provider added later joins
 		// this assertion without anyone remembering to.
 		const missing = CREDENTIAL_PROVIDERS.filter((p) => !options.has(p));
-		expect(missing, "these are unreachable in the add dialog").toEqual([]);
-		expect(options.size).toBe(CREDENTIAL_PROVIDERS.length);
+		expect(missing).toEqual(["SFTP"]);
+		expect(options.size).toBe(CREDENTIAL_PROVIDERS.length - 1);
 	});
 
 	it("files each provider under ITS group's heading, not merely under some heading", () => {
 		const options = optionsByProvider();
 		for (const provider of CREDENTIAL_PROVIDERS) {
+			if (provider === "SFTP") continue;
 			const option = options.get(provider);
 			const parent = option?.parentElement;
 			// Asserting "is inside an optgroup" would pass with all eighteen in

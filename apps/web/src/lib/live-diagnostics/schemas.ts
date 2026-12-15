@@ -15,6 +15,7 @@ export const liveDiagnosticsQuerySchema = z
 				"streams",
 				"srt",
 				"hd-start",
+				"channel-start",
 				"task",
 				"ladder",
 			])

@@ -214,6 +214,7 @@ export function VodPlanSummary({
 		plan.qc?.banding ? "CAMBI" : "",
 		plan.aiSceneAnalysis ? "AISA" : "",
 		plan.kantar ? "Kantar" : "",
+		plan.nielsen ? "Nielsen" : "",
 		plan.drm.length > 0 ? "DRM" : "",
 	].filter(Boolean);
 	const items = [

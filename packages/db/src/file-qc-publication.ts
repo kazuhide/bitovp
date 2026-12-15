@@ -17,6 +17,7 @@ import {
 	fileQcPublicationIntentSchema,
 	fileQcTargetIdentitySchema,
 	fileQcVideoTimelineSchema,
+	historicalEncodingPlanSchema,
 	initStepLog,
 	isNamedFileQcConflictVersion,
 	isPublicationStagingKey,
@@ -1344,7 +1345,8 @@ async function assessFileQcPromotion(
 		outputToExpectedOffsetSeconds: context.outputToReferenceOffsetSeconds,
 	});
 	const findings = await lockGateFindings(tx, organizationId, output.id);
-	const plan = encodingPlanSchema.safeParse(job.plan).data;
+	// Match the immutable admitted plan, including presets retired since admission.
+	const plan = historicalEncodingPlanSchema.safeParse(job.plan).data;
 	const outputGate = fileQcReportGate(output, findings);
 	// Both target identities are locked and checked above. Re-read the review
 	// decisions on each wake, including after reopening an input warning.

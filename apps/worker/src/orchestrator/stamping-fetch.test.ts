@@ -147,6 +147,10 @@ describe("createStampingFetch", () => {
 		const sdk = await import("@bitmovin/api-sdk");
 		const DENIED: Array<[string, new (o: object) => object]> = [
 			[
+				"https://api.bitmovin.com/v1/encoding/encodings/e1/watermarking/nielsen",
+				sdk.NielsenWatermarkingConfiguration,
+			],
+			[
 				"https://api.bitmovin.com/v1/encoding/encodings/e1/kantar-watermark",
 				sdk.KantarWatermark,
 			],

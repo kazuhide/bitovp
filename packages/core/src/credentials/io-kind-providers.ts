@@ -23,7 +23,7 @@ export const PROVIDERS_FOR_IO_KIND: Readonly<
 	S3: ["AWS_S3"],
 	S3_ROLE_BASED: ["AWS_S3_ROLE_BASED"],
 	AZURE: ["AZURE_BLOB"],
-	SFTP: ["SFTP"],
+	SFTP: [], // Historical output only. Never ask for a credential on replay.
 	GENERIC_S3: ["AKAMAI_OBJECT_STORAGE", "OCI_OBJECT_STORAGE", "GENERIC_S3"],
 	GCS: ["GCS_HMAC"],
 	GCS_SERVICE_ACCOUNT: ["GCS_SERVICE_ACCOUNT"],

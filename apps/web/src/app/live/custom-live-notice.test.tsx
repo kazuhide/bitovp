@@ -47,6 +47,16 @@ describe.each([
 ] as const)("Custom Live notice (%s), real policy and catalogue", (locale) => {
 	const messages = messagesFor(locale);
 	const title = messages.liveWizard.customLiveNotice;
+	it("shows the 24/7 limits and billing notice instead of the automatic tier", () => {
+		const plan = compatiblePlan();
+		plan.start.encodingOption = "CHANNEL";
+		firstVideo(plan).rate = 60;
+		renderLocalized(<CustomLiveNotice plan={plan} />, locale);
+		expect(
+			screen.getByRole("note", { name: messages.liveWizard.liveChannel }),
+		).toHaveTextContent(messages.liveWizard.channelNotice);
+		expect(screen.queryByText(title)).toBeNull();
+	});
 	it.each([
 		"ZIXI",
 		"HLS",
@@ -163,6 +173,23 @@ describe.each([
 				(key) => `${key}: ${messages.liveWizard.customMissingFps}`,
 			),
 		);
+	});
+
+	it("shows the 24/7 notice before launching a saved channel", () => {
+		const plan = compatiblePlan();
+		plan.start.encodingOption = "CHANNEL";
+		renderWithQuery(
+			<ChannelLifecycleActions
+				channelId="00000000-0000-4000-8000-000000000003"
+				hasEncoding={false}
+				status="CREATED"
+				plan={plan}
+			/>,
+			locale,
+		);
+		expect(
+			screen.getByRole("note", { name: messages.liveWizard.liveChannel }),
+		).toHaveTextContent(messages.liveWizard.channelNotice);
 	});
 
 	it("keeps lifecycle controls free of the Custom Live configuration notice", () => {

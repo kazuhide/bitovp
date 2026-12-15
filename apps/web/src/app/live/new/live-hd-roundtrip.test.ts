@@ -82,6 +82,7 @@ describe("Live HD wizard roundtrip with the real schema/compiler", () => {
 		"AUTO",
 		"HD",
 		"CUSTOM",
+		"CHANNEL",
 	] as const)("preserves explicit %s with width/fps through edit and rebuild", (option) => {
 		const plan = newPlan();
 		plan.start.encodingOption = option;
@@ -98,6 +99,8 @@ describe("Live HD wizard roundtrip with the real schema/compiler", () => {
 			height: 720,
 			rate: 25,
 		});
-		expect(resolveLiveEncodingOption(rebuilt).encodingOption).toBe("HD");
+		expect(resolveLiveEncodingOption(rebuilt).encodingOption).toBe(
+			option === "CHANNEL" ? "CHANNEL" : "HD",
+		);
 	});
 });

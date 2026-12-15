@@ -171,6 +171,12 @@ job-wide encoding mode; the form explains when per-rendition settings apply.
 
 ## Advanced video, audio, and subtitles
 
+With [REST API 1.292.0](https://developer.bitmovin.com/encoding/docs/rest-api-services-12500-12990), AV1 can use a bitrate with `SINGLE_PASS`. Avoid CRF with two or three passes. H.264 accepts 1–135 slices. For HEVC, set `accessUnitDelimiter` to insert access unit delimiters or set `bPyramid` to false to prevent B-frames from serving as references.
+
+Replace retired speed presets before reusing a plan. H.264 and HEVC no longer accept `VOD_SUPERHIGH_SPEED`, `VOD_VERYHIGH_SPEED`, `VOD_EXTRAHIGH_SPEED` or `VOD_HIGH_SPEED`. Live H.264 also drops `LIVE_LOWER_LATENCY`, `LIVE_VERYHIGH_QUALITY` and `LIVE_ULTRAHIGH_QUALITY`. Replace FTP and SFTP destinations with supported outputs. For AC3 and EAC3 configurations select Dolby Digital and Dolby Digital Plus respectively, then review the available settings.
+
+To extract existing Nielsen audio watermarks as ID3 tags, enable PCM-to-ID3 and enter the [Nielsen distributor ID](https://developer.bitmovin.com/encoding/reference/postencodingencodingswatermarkingnielsenbyencodingid). The encoder writes these tags to the audio segments.
+
 Expandable controls beside each rendition expose the supported codec parameters.
 Blank values generally leave the provider default; use field help for units and
 valid ranges.

@@ -5,6 +5,7 @@ import {
 } from "@bitovp/core";
 import { expect, it } from "vitest";
 import { liveOutputKindForProvider } from "@/app/vod/new/stream-model";
+import { projectWizardDraft } from "@/lib/wizard-draft";
 import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
@@ -49,6 +50,36 @@ it("authors and duplicates Origin delivery without manifests or bucket", () => {
 	);
 	expect(liveOutputKindForProvider("LIVE_MEDIA_INGEST")).toBe(
 		"LIVE_MEDIA_INGEST",
+	);
+});
+
+it.each([
+	true,
+	false,
+])("retains id3Passthrough=%s through draft, import and duplication", (id3Passthrough) => {
+	const state = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
+	state.name = "Timed metadata";
+	state.accountId = "00000000-0000-4000-8000-000000000002";
+	state.output = {
+		...state.output,
+		credentialId: "00000000-0000-4000-8000-000000000001",
+		kind: "LIVE_MEDIA_INGEST",
+		name: "Origin",
+		publicRead: false,
+		id3Passthrough,
+	};
+	state.manifests.hls.enabled = false;
+	state.manifests.dash.enabled = false;
+	expect(projectWizardDraft("live", state)).toMatchObject({
+		output: { id3Passthrough },
+	});
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	expect(plan.outputs[0]).toMatchObject({ id3Passthrough });
+	expect(tryImportLiveChannelIntoWizard(plan).ok).toBe(true);
+	const restored = planToLiveWizardState(plan);
+	expect(restored.output.id3Passthrough).toBe(id3Passthrough);
+	expect(liveChannelPlanSchema.parse(buildLiveChannelPlan(restored))).toEqual(
+		plan,
 	);
 });
 

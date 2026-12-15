@@ -188,9 +188,10 @@ it.each([
 		),
 	});
 	const errors = validatePlan(plan).filter(({ level }) => level === "error");
-	expect(errors.map(({ code }) => code)).toEqual(
-		conflict ? ["PLAN_HLS_MEDIA_URI_COLLISION"] : [],
-	);
+	expect(errors.map(({ code }) => code)).toEqual([
+		...(kind === "SFTP" ? ["PLAN_RETIRED_OUTPUT"] : []),
+		...(conflict ? ["PLAN_HLS_MEDIA_URI_COLLISION"] : []),
+	]);
 });
 
 it.each([

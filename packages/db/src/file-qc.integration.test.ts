@@ -6,6 +6,7 @@ import {
 	type EncodingJobCreateData,
 	type EncodingPlanInput,
 	encodingPlanSchema,
+	expectedFileQcStagingOperations,
 	type FileQcPublicationAdmission,
 	type FileQcTargetIdentity,
 	initStepLog,
@@ -845,6 +846,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 
 		async function publicationFixture(
 			beforeOutput?: (referenceReportId: string) => Promise<void>,
+			retiredPreset?: "VOD_VERYHIGH_SPEED",
 		) {
 			const [stagingCredential, destinationCredential] = await Promise.all([
 				a.credential.create({ data: credentialData() }),
@@ -892,6 +894,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						codec: "H264",
 						height: 720,
 						bitrate: 2_000_000,
+						...(retiredPreset ? { presetConfiguration: retiredPreset } : {}),
 					},
 					{
 						key: "audio",
@@ -933,17 +936,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				bucket: "staging-bucket",
 				objectKey: `bitovp-file-qc-staging/${id}/encoded.mp4`,
 			};
+			const steps = initStepLog(
+				retiredPreset
+					? expectedFileQcStagingOperations(plan, stagingTarget)
+					: compileFileQcStagingOperations(plan, stagingTarget),
+			);
 			await a.encodingJob.create({
 				data: {
 					id,
 					status: "QUEUED",
 					name: plan.name,
 					plan: JSON.parse(JSON.stringify(plan)),
-					stepLog: JSON.parse(
-						JSON.stringify(
-							initStepLog(compileFileQcStagingOperations(plan, stagingTarget)),
-						),
-					),
+					stepLog: JSON.parse(JSON.stringify(steps)),
 				},
 			});
 			const admission = {
@@ -974,7 +978,22 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				presetRevision: null,
 				algorithmVersion: "file-qc-v2",
 			} satisfies FileQcPublicationAdmission;
-			expect(await admitFileQcPublication(a, id, admission)).toBe(true);
+			if (retiredPreset) {
+				expect(await admitFileQcPublication(a, id, admission)).toBe(false);
+				// Reproduce an admission from before the preset was retired.
+				await a.encodingJob.update({
+					where: { id },
+					data: {
+						fileQcPublicationPhase: "ADMITTED",
+						fileQcPublicationContext: {
+							...admission,
+							profileSnapshot: parseFileQcProfileSnapshot(publicationProfile),
+						},
+					},
+				});
+			} else {
+				expect(await admitFileQcPublication(a, id, admission)).toBe(true);
+			}
 			await beforeOutput?.(source.id);
 			const attemptClaimedAt = new Date(Date.now() - 1_000);
 			const lease = { id, attemptClaimedAt };
@@ -987,9 +1006,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					attemptClaimedAt,
 					stepLog: JSON.parse(
 						JSON.stringify(
-							initStepLog(
-								compileFileQcStagingOperations(plan, stagingTarget),
-							).map((step) => ({
+							steps.map((step) => ({
 								...step,
 								status: "DONE",
 								...(step.kind === "CREATE_ENCODING"
@@ -4063,6 +4080,31 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			);
 			expect(removed.status).toBe("fulfilled");
 			expect(disqualified).toEqual({ status: "fulfilled", value: null });
+		});
+
+		it("rejects a retired preset at admission but checks the original tracks for an already admitted publication", async () => {
+			const f = await publicationFixture(undefined, "VOD_VERYHIGH_SPEED");
+			expect(encodingPlanSchema.safeParse(f.plan).success).toBe(false);
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			await finishPublicationReport(f.output, publicationDigest);
+			expect(await prepareFileQcPublication(a, f.lease)).toMatchObject({
+				decision: "AUTHORIZED",
+			});
+			expect(await beginFileQcPromotion(a, f.lease, f.readback)).not.toBeNull();
+			expect(await completeFileQcPublication(a, f.lease, f.delivery)).toBe(
+				true,
+			);
+
+			const invalid = await publicationFixture(undefined, "VOD_VERYHIGH_SPEED");
+			expect(
+				await pinFileQcPublicationReport(a, invalid.lease, invalid.staged),
+			).toBe(true);
+			await finishPublicationReport(invalid.output, publicationDigest, {
+				missingAudio: true,
+			});
+			expect(await prepareFileQcPublication(a, invalid.lease)).toEqual({
+				decision: "DENIED",
+			});
 		});
 
 		it("holds a staged output across early worker wakes until its warning has a recorded decision", async () => {

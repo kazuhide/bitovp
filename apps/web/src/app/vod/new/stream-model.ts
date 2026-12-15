@@ -176,7 +176,7 @@ export function isBrowsableProvider(provider: string | undefined): boolean {
  * Provider → wizard storage kind. Akamai/OCI/GenericS3 all collapse to the one
  * GENERIC_S3 plan kind (C10 — S3-compatible, V4 signing); GCS-HMAC → GCS;
  * GCS-service-account → GCS_SERVICE_ACCOUNT; AWS_S3 → S3; AZURE_BLOB → AZURE;
- * SFTP → SFTP. Role-based S3 has its own plan kind and uses manual coordinates.
+ * Role-based S3 has its own plan kind and uses manual coordinates.
  * Providers without a storage kind return null.
  */
 export function storageKindForProvider(
@@ -189,8 +189,6 @@ export function storageKindForProvider(
 			return "S3_ROLE_BASED";
 		case "AZURE_BLOB":
 			return "AZURE";
-		case "SFTP":
-			return "SFTP";
 		//  — NOT folded into GENERIC_S3 with AKAMAI_OBJECT_STORAGE
 		// below: that is Akamai's S3-compatible service and this is NetStorage,
 		// a different protocol with a different credential shape. One dropdown
@@ -211,17 +209,15 @@ export function storageKindForProvider(
 	}
 }
 
-/** Input authoring accepts storage providers except output-only SFTP. */
+/** Only active storage providers are available for authoring. */
 export function inputKindForProvider(
 	provider: string | undefined,
 ): WizardInputFile["kind"] | null {
 	const kind = storageKindForProvider(provider);
-	// SFTP is output-only; the input union also has HTTPS but no provider maps
-	// to it (HTTPS inputs are credential-less). Everything else is shared.
+	// The wider draft type also covers historical SFTP outputs.
 	return kind === null || kind === "SFTP" ? null : kind;
 }
 
-/** Output pickers additionally accept SFTP. */
 export function outputKindForProvider(
 	provider: string | undefined,
 ): WizardState["output"]["kind"] | null {

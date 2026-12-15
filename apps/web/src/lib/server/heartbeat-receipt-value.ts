@@ -1,3 +1,4 @@
+import { type LiveUploadOutlier, liveUploadOutliers } from "@bitovp/core";
 import { z } from "zod";
 import {
 	heartbeatAspectRatio,
@@ -97,6 +98,22 @@ export function safeHeartbeatReceipt(raw: unknown, encodingId: string) {
 		: null;
 }
 
+// The operator can inspect output details. Viewer and monitoring projections
+// use safeHeartbeatReceipt and must never inherit output paths.
+const operatorEnvelope = envelope.extend({ value: z.unknown() });
+export function operatorHeartbeatReceipt(raw: unknown, encodingId: string) {
+	const parsed = operatorEnvelope.safeParse(raw);
+	if (!parsed.success || parsed.data.encoding.id !== encodingId) return null;
+	const { value } = parsed.data;
+	const safe = heartbeatReceiptValue.safeParse(value);
+	if (!safe.success) return null;
+	const uploadOutliers = liveUploadOutliers(value);
+	return {
+		value: safe.data,
+		...(uploadOutliers.length ? { uploadOutliers } : {}),
+	};
+}
+
 export type HeartbeatReceiptPage = {
 	run: { id: string; status: string };
 	rows: {
@@ -104,6 +121,8 @@ export type HeartbeatReceiptPage = {
 		receivedAt: string;
 		sampledAt: string | null;
 		value: HeartbeatReceiptValue;
+		/** Operator-only. Never add paths to the shared viewer projection. */
+		uploadOutliers?: LiveUploadOutlier[];
 	}[];
 	nextCursor?: string;
 };

@@ -36,6 +36,7 @@ import {
 	physicalMuxingKind,
 	segmentedWebmFields,
 } from "./muxing-streams";
+import { hasDecodedAudio, nielsenOperation } from "./nielsen";
 import {
 	isPerTitleRendition,
 	PER_TITLE_CAPTURE_STEP,
@@ -183,6 +184,7 @@ export type OperationKind =
 	| "CREATE_DRM_FAIRPLAY"
 	| "CREATE_DRM_SPEKE"
 	| "CREATE_KANTAR_WATERMARK"
+	| "CREATE_NIELSEN_WATERMARK"
 	| "CREATE_NEXGUARD_FILE_MARKER"
 	| "CREATE_THUMBNAIL"
 	| "CREATE_SPRITE"
@@ -869,6 +871,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 					name: output.name,
 					credentialId: output.credentialId,
 					scte35Passthrough: output.scte35Passthrough,
+					...(output.id3Passthrough !== undefined && {
+						id3Passthrough: output.id3Passthrough,
+					}),
 				},
 				refs: {},
 			});
@@ -966,9 +971,10 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 		// consumed, nothing watermarked). Emit only where it can act; the
 		// plan-wide rail still rejects a plan with no audio at all.
 		const encodingHasAudio = plan.renditions.some(
-			(r) =>
-				AUDIO_CODECS.has(r.codec) && encOf(r.encodingKey).step === enc.step,
+			(r) => hasDecodedAudio(r.codec) && encOf(r.encodingKey).step === enc.step,
 		);
+		if (plan.nielsen && encodingHasAudio)
+			ops.push(nielsenOperation(enc.step, plan.nielsen));
 		if (plan.kantar && encodingHasAudio) {
 			ops.push({
 				step: `kantar:${enc.step}`,

@@ -275,7 +275,7 @@ it("submits the five typed delivery muxings through an admitted VOD plan", async
 	}
 });
 
-it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream configuration", async () => {
+it("routes embedded DVB, DD and AVC to the correct Broadcast TS SDK stream configuration", async () => {
 	const audioId = randomUUID();
 	const subtitleInputId = randomUUID();
 	const subtitleId = randomUUID();
@@ -286,8 +286,8 @@ it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream con
 		renditions: [
 			sample.renditions.find(({ key }) => key === "v360"),
 			{
-				key: "ac3",
-				codec: "AC3",
+				key: "dd",
+				codec: "DD",
 				ingestKey: "audio",
 				metadata: { language: "ja-JP" },
 				rate: 48000,
@@ -310,7 +310,7 @@ it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream con
 				key: "test",
 				kind: "BROADCAST_TS",
 				streamKey: "v360",
-				additionalStreamKeys: ["ac3", "dvb"],
+				additionalStreamKeys: ["dd", "dvb"],
 				filename: "output.ts",
 				segmentLength: 4,
 				destination: { ...dest, acl: "PRIVATE" },
@@ -325,13 +325,13 @@ it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream con
 							insertAccessUnitDelimiterInAvc: true,
 							maxDecodeDelay: 90_000,
 						},
-						ac3: {
+						dd: {
 							startWithDiscontinuityIndicator: false,
 							setRaiOnAu: "ALL_PES_PACKETS",
 							useATSCBufferModel: true,
 						},
 					},
-					streamPids: { v360: 256, ac3: 257, dvb: 258 },
+					streamPids: { v360: 256, dd: 257, dvb: 258 },
 					subtitleTrackRates: { dvb: 50_000 },
 				},
 			},
@@ -347,7 +347,7 @@ it("routes embedded DVB, AC-3 and AVC to the correct Broadcast TS SDK stream con
 	context.ids.set("encoding", enc);
 	context.ids.set("input:main", inputId);
 	context.ids.set("stream:v360", stream);
-	context.ids.set("stream:ac3", audioId);
+	context.ids.set("stream:dd", audioId);
 	context.ids.set("output:origin", output);
 	const creation = [
 		["caption:embedded-dvb", subtitleInputId],

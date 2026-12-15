@@ -4,7 +4,7 @@ import { encodingCodecProtocols } from "@/lib/encoding-codec-catalogue";
 import { auditedOperationCases } from "../../../../../scripts/api-coverage-test-cases";
 import { encodingCodecReader } from "./encoding-codec-catalogue";
 
-// SDK 1.289.0 wire spellings. Keep expected paths independent of the readers.
+// SDK 1.292.0 wire spellings. Keep expected paths independent of the readers.
 const groups = [
 	{
 		kind: "video-codecs",
@@ -16,14 +16,12 @@ const groups = [
 		family: "audio",
 		protocols: [
 			"aac",
-			"ac3",
 			"dolby-atmos",
 			"dolby-digital",
 			"dolby-digital-plus",
 			"dts",
 			"dts-passthrough",
 			"dtsx",
-			"eac3",
 			"he-aac-v1",
 			"he-aac-v2",
 			"mp2",

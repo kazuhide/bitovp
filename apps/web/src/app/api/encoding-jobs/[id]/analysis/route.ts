@@ -1,4 +1,4 @@
-import { encodingPlanSchema } from "@bitovp/core";
+import { historicalEncodingPlanSchema } from "@bitovp/core";
 import { requestLibrarySource } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import type { JobAnalysisResponse } from "@/lib/job-analysis";
@@ -26,7 +26,7 @@ export async function GET(_req: Request, { params }: Params) {
 			},
 		});
 		if (!job) return jsonError(404, "Not found");
-		const plan = encodingPlanSchema.safeParse(job.plan);
+		const plan = historicalEncodingPlanSchema.safeParse(job.plan);
 		const source = await prisma.librarySource.findFirst({
 			where: { jobId: id, encodingId: job.bitmovinEncodingId ?? "" },
 			orderBy: { createdAt: "desc" },

@@ -8,10 +8,11 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Inspect slow Live uploads by output path and time, configure DVB TTML subtitles, and reset DVR at a UTC timestamp. Restarting the HLS media sequence requires a separate choice.
+- Opt in to 24/7 Live channels or Nielsen PCM-to-ID3 extraction. Live Media Ingest outputs can carry generated tags on a timed metadata track.
 - Review File QC scenes in priority order, see how each measurement compares with the saved limit, and preview eligible MOV, MXF and MP4 files with synchronized comparison, low speeds and channel audition. The viewer verifies the measured bytes before preparing a private proxy for a source without a version ID.
 - Distinguish short fades with continuous picture timing and sustained audio from losses of signal. Compare reviewed scenes in a linked full output scan and flag new or extended defects. Inspect prior decisions and request local model advice without changing the verdict.
 - Check channel peaks, signed waveforms, balance, phase and silent intervals. Compare a proposed gain adjustment with the measured result of a linked correction.
-
 - Compare an output File QC report with its linked intake. Overlay loudness or stereo phase and jump to the largest change between measurements taken at the same time.
 - Inspect sample peaks and signed PCM waveforms by physical channel in ADM BWF files. The browser reads at most one second and 2 MiB per selected interval.
 - Review File QC findings with evidence, interval playback, measured audio tracks and a shared timeline. Filter open findings, zoom to an interval and move between findings without losing draft review notes.
@@ -21,6 +22,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Update the public Bitmovin API SDK to [1.292.0](https://developer.bitmovin.com/encoding/docs/rest-api-services-12500-12990). AV1 supports single-pass bitrate encoding, H.264 supports up to 135 slices, and HEVC exposes access unit delimiters and B-pyramid control.
+- Replace retired H.264 and HEVC presets before launching older plans. Choose a supported output for former FTP or SFTP destinations and Dolby Digital or Dolby Digital Plus for former AC3 or EAC3 configurations. Existing records remain available.
 - Simplify Japanese status messages and Per-Title guidance, standardize terms across the app and demo, and group the Japanese guide into six parts while keeping existing chapter URLs.
 - Refresh Live, MoQ, VOD, VMAF Lab, and clip editing from committed activity updates. Keep the selected view current after reconnecting.
 - Use registered Live Heartbeat Push for monitoring and retain 30-second Pull for runs without Push. Check a registered run when its Push observations stop arriving.

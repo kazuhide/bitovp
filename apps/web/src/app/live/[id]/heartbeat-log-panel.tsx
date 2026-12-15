@@ -1,6 +1,10 @@
 "use client";
 
-import type { LiveChannelStatus, ProviderHeartbeatEvent } from "@bitovp/core";
+import {
+	type LiveChannelStatus,
+	liveUploadOutliers,
+	type ProviderHeartbeatEvent,
+} from "@bitovp/core";
 import {
 	type InfiniteData,
 	useInfiniteQuery,
@@ -32,6 +36,7 @@ import {
 import { ProviderDiagnosticsPanel } from "./provider-diagnostics-panel";
 import { PushHeartbeatLog } from "./push-heartbeat-log";
 import { SectionHelp } from "./section-card";
+import { UploadOutliers } from "./upload-outliers";
 
 /**
  * The two contract paths, spelled exactly as `ROUTE_RULES` and API-USAGE
@@ -507,6 +512,9 @@ export function HeartbeatLogPanel({
 									</td>
 									<td className="px-2 py-1.5 font-mono text-zinc-300">
 										{ms(row.segmentMeanMs)}
+										<UploadOutliers
+											uploads={liveUploadOutliers(rawById.get(row.id)?.raw)}
+										/>
 									</td>
 									<td className="px-2 py-1.5">
 										{row.events.length > 0 ? (
